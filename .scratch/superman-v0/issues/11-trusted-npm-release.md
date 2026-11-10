@@ -6,7 +6,7 @@
 
 **Blocked by:** 10, 24, 32, 33, spec/superman-v0-dogfood-init, spec/superman-v0-gate-ci, spec/superman-v0-skills-pin, spec/superman-v0-overlay-catalog, spec/superman-v0-harness-catalogs, spec/superman-v0-remote-cache, spec/superman-v0-affected, spec/superman-v0-vault, spec/superman-v0-wiki-gate, spec/superman-v0-wiki-skills, spec/superman-v0-wiki-maintenance, spec/superman-v0-codegraph
 
-**Status:** ready-for-agent
+**Status:** blocked
 
 **Kind:** behavior
 

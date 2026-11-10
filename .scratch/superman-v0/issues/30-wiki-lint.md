@@ -6,7 +6,7 @@
 
 **Blocked by:** 29, 24, spec/superman-v0-wiki-skills
 
-**Status:** ready-for-agent
+**Status:** blocked
 
 **Kind:** behavior
 

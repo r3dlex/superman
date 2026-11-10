@@ -6,7 +6,7 @@
 
 **Blocked by:** 27, 10, spec/superman-v0-vault
 
-**Status:** ready-for-agent
+**Status:** blocked
 
 **Kind:** behavior
 

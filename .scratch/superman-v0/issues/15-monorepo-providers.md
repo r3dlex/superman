@@ -8,7 +8,7 @@ Also expose configured complete-project typecheck argv only after verifying the 
 
 **Blocked by:** 12
 
-**Status:** ready-for-agent
+**Status:** blocked
 
 **Kind:** behavior
 

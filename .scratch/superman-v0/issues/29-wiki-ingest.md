@@ -6,7 +6,7 @@
 
 **Blocked by:** 28, 09, spec/superman-v0-wiki-gate
 
-**Status:** ready-for-agent
+**Status:** blocked
 
 **Kind:** behavior
 

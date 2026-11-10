@@ -6,7 +6,7 @@
 
 **Blocked by:** 29, 30, 31, spec/superman-v0-wiki-skills, spec/superman-v0-wiki-maintenance, spec/superman-v0-codegraph
 
-**Status:** ready-for-agent
+**Status:** blocked
 
 **Kind:** knowledge
 

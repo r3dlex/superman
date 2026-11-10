@@ -8,7 +8,7 @@ Preserve the already reviewed bootstrap configs; this ticket does not first enab
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** blocked
 
 **Kind:** behavior
 

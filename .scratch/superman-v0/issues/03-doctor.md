@@ -8,7 +8,7 @@ App mode verifies JWT-authenticated App/installation metadata, issued-token gran
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** blocked
 
 **Kind:** behavior
 
