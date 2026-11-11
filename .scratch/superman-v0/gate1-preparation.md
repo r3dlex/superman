@@ -3128,6 +3128,107 @@ Spec §17 M01–M08 remains the closed acceptance list; §§5.3–5.4 own policy
 
 **Verify:** actual Deno loads the instrumented snapshot with the mutant active before import. The healthy control passes, the named behavioral fault is killed by its intended assertion, and removing that assertion makes it survive. Public reports bind the source/test/runtime inputs and demonstrate attribution, overlapping-worker isolation and cleanup. Native completion remains MP7.
 
+##### MP1 authorization and M01 map review — 2026-11-11
+
+**Authorization.** André approved this sentence on 2026-11-11, verbatim: "I authorize MP1 at local darwin-arm64 scope and nothing beyond it. (1) Files: one new .scratch/superman-v0/deno-operational-mutation.probe.test.ts, and a dated MP1 evidence append to .scratch/superman-v0/gate1-preparation.md. (2) Network: one re-download of https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-apple-darwin.zip into an owned temp, used as SUPERMAN_DENO_BIN only if the archive hashes 9f0bf660… and the binary d1e99265…. (3) Fixtures, in owned temp only: HEAD 89d605d's committed pr-policy.ts (39ada589…) and exec.ts (12926f98…), one fixture Git repo bound by -C with GIT_CEILING_DIRECTORIES set, the generated Stryker/Vitest configs, the bridge and the one Vitest case. (4) Pinned Stryker 10.1.1, vitest-runner 10.1.1 and Vitest 5.0.5, mutating only line 616 of the snapshot, with Deno launched under the operational profile, run twice: with the intended assertion and with it removed. (5) Commands: SUPERMAN_DENO_BIN=<owned deno> node --test --test-concurrency=1 <probe>, the single-file tsrs check, and node_modules/.bin/biome ci. No protected-path, config, ticket, readiness, commit, push or native-platform change."
+
+**M01 map, reviewed by André on 2026-11-11 before any measurement.** All paths are under `.superman/deno-bootstrap/`. Line numbers are the working tree's; only `pr-policy.ts` differs from HEAD `89d605d`, where the group 6 decision sits at line 616 because the uncommitted §5.7 change adds 18 lines above it. Each rejecting test runs the real Deno entry as a child process; none imports the decision.
+
+| # | Group | Fail-closed decision | Fail-open mutant | Rejecting Deno assertion |
+| --- | --- | --- | --- | --- |
+| 1 | Policy selection/result completeness | `raw-gates.ts:459` `satisfiesFullBar = !values.gate && declared.feedback === "full"` | right-hand side → `true` | `tests/bootstrap.test.ts:261`, parity of verdict and `satisfiesFullBar` (:265, :272) |
+| 2 | H/B/M identity and receipt safety | `raw-gates.ts:324` the tested merge's parents are the recorded base and head | condition → `false` | `tests/transition.test.ts:1506`, `/tested merge is not…/` |
+| 3 | Policy preflight/tool routing | `direct-gates.ts:422` `stagePolicy`: partial feedback must be staged | condition → `false` | `tests/staged-scope.test.ts:1342`, `/partial feedback must be staged/` and kind `skipped-required-work` |
+| 4 | Coverage inventory/floor safety | `coverage.ts:221` unmodeled source file; `:318` floor comparison | drop the throw; `<` → `false` | `tests/bootstrap.test.ts:700`/`:703`; `:1210` shortfall |
+| 5 | Duplication/mutation evidence | `quality.ts:771` declared clone floors 50/5 | condition → `false` | `tests/bootstrap.test.ts:571`/`:572` |
+| 6 | Protected paths/traceability | `pr-policy.ts:634` (HEAD :616) ticket PR touches a protected path | condition → `false` | `tests/launch.test.ts:381`–`382` |
+| 7 | Approval/credential boundaries | `fixture-env.ts:6` credential filter; `raw-gates.ts:273` `mergeAuthority: "none"` | condition → `false`; `"none"` → `""` | **None.** The twin's tests import the Node `../../ci/fixture-env.ts` (`tests/bootstrap.test.ts:25`), and the parity fields omit `mergeAuthority` |
+| 8 | Path/process safety | `exec.ts:377` `runOwned`'s process-group `SIGKILL` | drop the statement | `tests/path-and-process-safety.test.ts:247`–`253` |
+
+**Decisions.** André accepted the map as M01's reviewed draft. §5.4 requires a rejecting assertion for every group, so MP2 writes group 7's Deno assertion first. Four unasserted decisions inside covered groups are declared unselected locations (D2 accepts the unselected-fault risk): the `raw-gates.ts:556` accounting backstop, the `raw-gates.ts:258`–`266` receipt overwrite guard, the `raw-gates.ts:514` `policyError` routing, and `quality.ts` `introducedSurvivors`. **Platform allocation:** the bridge control and group 8 run natively on macOS-arm64, Linux-x64 and Linux-arm64. Groups 1–7 are measured on canonical Linux-x64, because they are policy logic whose behaviour does not depend on the OS. **MP1's control:** group 6, chosen because `pr-policy.ts` runs `main()` at import, so its mutant shows only if it was active before import. **Harness:** one probe under `.scratch/` in the accepted Step 4 bridge shape; MP2 decides the durable home for all eight groups.
+
+**Roles in the operational graph.** `exec.ts` is the only spawn seam. `raw-gates.ts` is the CLI driver and exports nothing. `direct-gates.ts` is the gate library and spawns `pr-policy.ts` for G4/G8. `pr-policy.ts` and `coverage.ts` are CLIs. `quality.ts` holds G5/G6, `replay.ts` G9 and owned snapshots, `evidence.ts` input binding, and `fixture-env.ts` the hermetic environment. **Scope today:** the mutation scope at `.superman/ci/bootstrap.json:65` is `src/**` and `.superman/ci/**`, so `.superman/deno-bootstrap/**` is outside it. The twin's suites run under `node --test` with `SUPERMAN_DENO_BIN`, started by the Deno coverage collector, not by Vitest.
+
+##### MP1 evidence — 2026-11-11
+
+**Authority, skill and seam.** Executed under the authorization above with `mattpocock-skills:tdd`. The seam is the confirmed actual Deno/Vitest/Stryker source-execution seam (§16, confirmed 2026-11-08, reconfirmed 2026-11-09). The control is observed only through Stryker's JSON report, the Deno child's exit status and stdout, and the bridge's own report. A two-axis review and then a verification pass ran after the first green, and both changed the probe. Every claim below rests on the final probe and the runs bound to it.
+
+**Environment.** Darwin arm64, macOS 27.2.1 (build `26B131`). Node `v26.5.0`, sha256 `cbee2298aee5cc476bf8d5441e7348b627254a39d869743a5b04489028c729d4`. `SUPERMAN_DENO_BIN` is the official Deno 2.9.8, re-downloaded once into an owned temp (`superman-mp1-deno.8p2Atq/bin/deno`): archive `9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e`, binary `d1e99265e5e6ee096c5780d88ff7d3e6cfdf33b1953a118b4889cab8ca6980ba`. That is a candidate artifact identity, not an accepted pin. The copy RB1 used had gone with its prunable worktree. The Homebrew build (`2e5e5177…`) was not used, and the probe refuses a `SUPERMAN_DENO_BIN` that resolves to the runner's own binary. Tool identities are asserted by package hash: Vitest 5.0.5 (`d00333f3…`), Stryker core 10.1.1 (`1b4b304c…`) and the Vitest runner 10.1.1 (`6ca8b7ce…`).
+
+**Inputs bound.**
+- The snapshot comes from HEAD `89d605da0ddda8995464dc1e7d1d88e1eb3541b0`: `pr-policy.ts` `39ada58997bca0a320bca5842d82549d874058e6902a6349750b446270a1f657` and `exec.ts` `12926f98101ab900784adcba26d5b4e1a063eb5dc51415e1a3f6f792e2f69636`. The mutated range is `subject/pr-policy.ts:616-616`, and the probe refuses unless line 616 is the protected-path decision.
+- The final probe is `.scratch/superman-v0/deno-operational-mutation.probe.test.ts`, 890 lines, `ea4ce8f696435457a486511417f2e63cf4c498afe8e34bc028a010bc50d5e754`. It generates the bridge, the launch module and the case. The report's own copy of the case hashes to `135db22f235918a8ba9c2f1779c69d9fd72ae50bce2b390ec18ea36ebc32608b` with the intended assertion, and to `7b3f752332727e6adefad45c4a7fca127dfbb608a41b0ce394d0a6bab31413e0` with it removed; the two differ only by the intended assertion.
+- **The intended assertion** is one expectation, `expect({ status: child.status, refused: child.stdout.includes(REFUSAL) }).toEqual({ status: 1, refused: true })`, so the exit status and the refusal diagnostic are judged together. The case asserts the ticket note before it.
+- Every child reports the profile its snapshot's exec seam declares (`DENO_LAUNCH_FLAGS` then `DENO_PERMISSIONS`), and it must equal the launched flags: `--no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run`.
+- The fixture is one Git repository in the owned root. Every call is bound with `-C`, the search is stopped by `GIT_CEILING_DIRECTORIES`, and system and global configuration are off. `main` carries `biome.json`, `.scratch/demo/spec.md` and ticket `01`; `ticket/demo-01` changes `biome.json`.
+
+**Red → green** — `SUPERMAN_DENO_BIN=<owned deno> node --test --test-concurrency=1 .scratch/superman-v0/deno-operational-mutation.probe.test.ts`. Each row names the probe it ran and the sha256 of its output:
+
+| Run | Probe | Output | Outcome |
+| --- | --- | --- | --- |
+| First probe, attempt 1 | first | `c969aaf9…` | **Not counted; a probe defect.** Two `ConditionalExpression → false` mutants sit on line 616, so the named-fault lookup was ambiguous. The fault is now named by the 1-based column where its whole condition starts |
+| First probe, red | first | `7b266df5…` | A hoisted static import of the subject: the named fault scored `Survived` and `static`; the children recorded no per-test counters and three load-time hits |
+| First probe, attempt 2 | first | `905a5ffe…` | **Not counted; a probe defect.** The attribution check compared the runner's raw test id with the report's renumbered id |
+| First probe, green twice | `24e52112…` | `439adf09…`, `8c5f5206…` | 3 pass. **Superseded:** the review found its cleanup, activation and attribution checks could not fail |
+| Revised probe, red | `aca16d5c…` | `8e4626d7…` | The revised probe plus one bridge line, a hoisted `import "./pr-policy.ts";`: 2 pass, 2 fail for the stated reason |
+| Revised probe, green twice | `4a557e55…` | `7bd5a319…`, `b0afcd0e…` | 4 pass. **Superseded** by the verification pass |
+| Final round, red A | `21916f8b…` | `0cacb84e…` | The final probe before the case's intended assertion became one expectation. 3 pass, 1 fail, for the stated reason: the kill's reason was `expected +0 to be 1`, the status expectation alone |
+| Final round, green | `ea4ce8f6…` | `7e4b8f0ab906324bee9c8982a037efede4b258d01b04ffac8fd5ff54b8674acd` | 4 pass, 0 fail. Reports `f2a7ff9e…` (intended assertion) and `b42de6a3…` (assertion removed) |
+| Final round, red B | `6f968df0…` | `009e32f84b42c6eebd3185f889a322c4cf7cc817331f1e42ffc1fa3b0304a031` | The final probe plus the one hoisted-import line. 2 pass, 2 fail, for the stated reason: the named fault `Survived` where `Killed` was expected, and in the survivor control its coverage fell outside the test (`coveredBy: []`) |
+| Final round, green repeated | `ea4ce8f6…` | `628f2576dda347f6090c548fb161c8decfa0848c1bc06aa9ac3f8b8d14ad7c6a` | The file re-hashed byte-identical after the red line was removed. 4 pass, 0 fail. Reports `a33abf23ef575b8aac533fbe9cde42b8a9403e1727336e3a64993e5a5011023d` and `5a87360b0c0ba2d862013e0841050aac622640b2cb673b1d8e0106620eccc474` |
+
+**What each Verify clause rests on (the final probe, both final greens).**
+- **Actual Deno loads the instrumented snapshot with the mutant active before import.** The bridge sets the active mutant and arms Stryker's hit counter, then imports the snapshot. Stryker 10.1.1's instrumenter counts a hit only when the code evaluates the active mutant's switch while the counter is armed (`isActive` in `syntax-helpers.js`), so the count is the subject's own observation. Every mutant's child counted at least one hit. The dry run counted none, and every coverage counter its code recorded is keyed to the case, none to load outside a test. Every child reported `instrumented: true`, the snapshot's path as its subject, and Deno 2.9.8 at the verified binary. Red B shows these checks failing on the same file when the import is hoisted.
+- **Healthy control.** The unmutated, uninstrumented snapshot exits 1 through actual Deno with `::error file=biome.json::G4: ticket PRs may not touch protected paths (use a spec-kind follow-up PR)` and `pr-policy: fail (1)`, with a hit count of 0 (stdout sha256 `1f691f7d…`). The instrumented dry run, with no mutant active, refuses the same way.
+- **Named fault, killed by its intended assertion.** Mutant 1 replaces the whole condition with `false` at 616:18. Its child exits 0 with `pr-policy: pass` and still prints the ticket note. It scored `Killed`, `killedBy` and `coveredBy` are the one case, and Stryker's `statusReason` is `expected { status: +0, refused: false } to deeply equal { status: 1, refused: true }`: the one intended expectation, with both its status and its refusal wrong.
+- **Removing that assertion.** With the one intended expectation removed and the note assertion kept, mutant 1 scored `Survived`, still covered by the case. The probe asserts it ran live: its child exits 0 with `pr-policy: pass` after at least one active hit.
+- **Public reports bind the inputs.** The report's own copy of the mutated source hashes to `39ada589…` and its copy of the case to the case's digest. Every child reports the runtime and the profile above.
+- **Overlapping-worker isolation.** The probe asserts that two children from different workers ran at the same time, each window being one child's own launch to exit. Its printed diagnostics name the pairs: 86447 running mutant 1 beside 86448 running mutant 0, and in the repeat 87211 and 87212 likewise. Every mutant's child counted hits for its own mutant, and only mutant 1's child failed open, so neither behaved as the other's mutant. Isolation itself rests on each child being its own process with its own namespace; the pair shows that concurrency happened, not a deliberate cross-activation attempt. A run without such a pair fails the probe; it cannot pass it.
+- **Cleanup.** The healthy run and each Stryker run led their own process group. The probe saw each group alive, then gave it five seconds after the leader's exit to empty on its own before killing anything, and found nothing left, so the runner cleaned up after itself; the reap followed. Every recorded worker pid is gone, checked per pid by a predicate that sees the probe's own pid alive. The in-place run restored the snapshot's bytes, and the last test asserts that the three owned roots were removed.
+
+**Raw outcomes on line 616: open, not disposed.** The probe asserts only the named fault. The rest were printed by its diagnostics and were identical in every green run of the revised and final probes; they are observed, not asserted:
+- Mutant 1, the whole condition → `false`: `Killed`.
+- Mutant 0, the whole condition → `true`: `Survived`. By reading the decision, it refuses every path in a ticket PR that reaches this branch, the fail-closed direction; no assertion here checks that an unprotected path is allowed.
+- Mutant 2, `||` → `&&`: `Survived`. By reading the twin's `effectivePolicy` at HEAD, `visit` adds every file it reaches to `policy.paths` (`pr-policy.ts:233`), including targets resolved through a configuration's `extends` (`:249`, `:319`). A referenced file such as `config/base.json` is therefore a policy input that matches no protected glob: the original refuses it and this mutant lets it through. This fixture's `biome.json` is both a policy input and a protected glob (`:23`), so it cannot tell them apart.
+- Mutants 3, 4 and 5, on the inner operand: `NoCoverage`. By reading the decision, `policy.paths.has(f)` short-circuits the `||` for `biome.json`, so the glob branch never runs here; a protected-glob path that is not a policy input, such as a workflow file, would run it.
+
+None of these is waived or judged equivalent. Each is an open finding for MP2's campaign, which must kill it with an intended assertion or record it as an undetected critical survivor under §5.4.
+
+**Two-axis review and verification, 2026-11-11.** Standards (12 findings: 5 medium, 7 low) and Spec (11) ran as independent read-only reviewers over the first green probe and this record. A third read-only verifier then checked each resolution: 12 resolved and one partial (the smells). It raised three more gaps, and after their fixes it re-verified the final probe and this record: pass, no blockers.
+
+| Finding | Resolution |
+| --- | --- |
+| Worker liveness signalled each worker's process group; a worker leads none, so the check passed while the worker lived | A per-pid check, with a sanity check that it sees the probe's own pid alive |
+| The group was killed before it was checked, so a leak could not show | A five-second no-kill grace after the leader exits; a member left then fails the probe; the reap follows |
+| `activeBeforeLoad` was the bridge's own assignment | Removed; activation rests on the subject's own hit counter and the coverage keys |
+| The hit counter was never armed, so it read 0 and disabled Stryker's hit limit across the process boundary | Armed before import, as the accepted bridge does; a child without a numeric count is a tool failure |
+| "Killed by the intended assertion" was inferred | Asserted through Stryker's `statusReason` |
+| The launch profile was hardcoded beside a text check that could not fail | Each child reports its exec seam's profile, which must equal the launched flags |
+| The record claimed per-child checks the probe made only for the named fault | Every child is checked for instrumentation, subject, runtime and profile |
+| Root removal was claimed, not asserted | The last test asserts it |
+| The survivors were called equivalent (ADR 0004) | Rewritten as open findings above |
+| Report retention wrote outside the owned temp | Removed |
+| Group 7 has no rejecting assertion, so M01 is partial | Recorded under the limits: M01 is not closed |
+| No Archgate run is recorded (ADR 0004 carried limits) | Recorded under the limits |
+| Duplicated test bodies, repeated snapshot reads, the `SNAPSHOT` and `Bridged` names, an untyped launch import | One measure function with shared assertions; the snapshot read once; `SNAPSHOT_SHA256` and `BridgeReport`; the launch import's shape (an array and a function) checked at run time, which is a shape check, not a type check. The two Stryker tests still share their opening lines, which is kept as a judgement call |
+| GLOSSARY: "pinned" for the candidate binary, and "ticket kind" | "Candidate", and "a ticket PR's protected-path decision" |
+| **Verifier:** the overlap compared whole worker spans, so one worker's child could sit in the other's idle gap | Two children from different workers must run at the same time, each window being one child's launch to exit |
+| **Verifier:** "that assertion" was two expectations, and only the status one was shown to kill | The intended assertion is one expectation over status and refusal; `statusReason` names it, and the survivor control removes exactly it |
+| **Verifier:** the runs were not bound to a probe digest | Each run above names its probe's digest; the final reds and greens ran on `ea4ce8f6…` or on it plus the one stated line |
+| **Verifier:** the survivor explanations and the identical-outcome claim are not asserted by the probe | Labelled above as readings and as printed observations |
+
+**Checks.** The single-file tsrs check over the final probe exits 0. `node_modules/.bin/biome ci` exits 0 over 87 files; the probe carries one info, the length of the kill test.
+
+**Limits carried, not waived.**
+- Local darwin-arm64 only; the three native platforms are MP7.
+- M01 is not closed: group 7 has no rejecting Deno assertion yet, and M01 closes when MP2 adds one. The four declared omissions stand on D2 and André's confirmation of 2026-11-11.
+- The probe is a measurement host in `.scratch/`, outside every mutation scope. `.superman/deno-bootstrap/**` stays outside `bootstrap.json`'s mutation scope, and MP2 decides the durable home.
+- One input: the control proves the operational bridge and pre-import activation, not the decision's assertion quality. The open outcomes above belong to MP2.
+- No Archgate run: it is not in the authorization, and the pinned 0.61.0 binary is absent locally (see the environment notes). The Standards reviewer read SUP-001, SUP-002, SUP-003 and SUP-006 against the probe and found no breach; that is a reading, not a run.
+- The first probe's runs added `--test-reporter=tap` and `SUPERMAN_MP1_EVIDENCE`, neither of which the authorization names; their retained copies sit in the session's scratchpad. Every later run used the authorized command alone, whose default reporter here is spec.
+- The snapshot is HEAD's blob, so the working tree's uncommitted §5.7 change is not in it.
+- No commit, push, ticket, readiness, protected-path or configuration change.
+
 #### MP2 — Complete the bounded eight-group campaign
 
 **Blocked by:** MP1.
