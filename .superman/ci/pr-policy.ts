@@ -576,7 +576,12 @@ function main(): number {
   if (!spec) findings.push(...checkConfiguredFields(base));
 
   if (spec) {
-    const allowed = [`.scratch/${spec[1]}/**`, ...policy.globs, ...policy.paths, ...SPEC_EXTRA, ...KNOWLEDGE];
+    // The lane form spec/<slug>--<lane> is judged as spec/<slug> (GC04): the
+    // suffix is stripped before the allow-list is built, so a lane carries its
+    // spec's .scratch/<slug>/ evidence under its own name and gains no other path.
+    // A spec slug therefore never contains "--"; the first "--" ends it.
+    const slug = spec[1].split("--")[0];
+    const allowed = [`.scratch/${slug}/**`, ...policy.globs, ...policy.paths, ...SPEC_EXTRA, ...KNOWLEDGE];
     for (const f of files) {
       if (f === "src" || f.startsWith("src/") || !matchesAny(f, allowed))
         findings.push({ file: f, message: "spec-kind PRs may not change this path (no source code at Gate 1)" });

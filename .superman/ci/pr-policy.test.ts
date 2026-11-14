@@ -136,6 +136,40 @@ test("spec and skill-maintenance PRs can carry their required wiki log", (t) => 
   }
 });
 
+test("a lane branch spec/<slug>--<lane> may change its spec's scratch directory", (t) => {
+  // The lane form is judged as spec/<slug>: its evidence lands under
+  // .scratch/<slug>/ while the branch keeps its own name (GC04).
+  const repo = fixture(t, "spec/superman-v0--snapshot-scan");
+  repo.write(".scratch/superman-v0/gate1-preparation.md", "# Gate 1 preparation\n");
+  const result = repo.check();
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /^kind: spec \(superman-v0--snapshot-scan\)$/mu);
+  assert.match(result.output, /^changed files: 1$/mu);
+});
+
+test("a lane branch may not change another spec's scratch directory", (t) => {
+  const repo = fixture(t, "spec/superman-v0--snapshot-scan");
+  repo.write(".scratch/superman-v0/gate1-preparation.md", "# Gate 1 preparation\n");
+  repo.write(".scratch/demo/spec.md", "# Rewritten by a lane of another spec\n");
+  const result = repo.check();
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /::error file=\.scratch\/demo\/spec\.md::spec-kind PRs may not change this path/u);
+  assert.doesNotMatch(result.output, /file=\.scratch\/superman-v0\//u);
+});
+
+test("a single hyphen names a spec of its own, not a lane", (t) => {
+  // Only the explicit -- separator makes a lane: spec/superman-v0-snapshot-scan
+  // is the spec superman-v0-snapshot-scan, and .scratch/superman-v0/ is not its own.
+  const repo = fixture(t, "spec/superman-v0-snapshot-scan");
+  repo.write(".scratch/superman-v0/gate1-preparation.md", "# Gate 1 preparation\n");
+  const result = repo.check();
+  assert.equal(result.status, 1, result.output);
+  assert.match(
+    result.output,
+    /::error file=\.scratch\/superman-v0\/gate1-preparation\.md::spec-kind PRs may not change this path/u,
+  );
+});
+
 test("ticket PRs cannot change the Lefthook pin or package lifecycle policy", (t) => {
   for (const pkg of [
     { name: "fixture", devDependencies: { lefthook: "2.2.3" } },

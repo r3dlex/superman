@@ -2,10 +2,11 @@
 // Declared critical module: .superman/ci/pr-policy.ts
 //
 // The path policy decides which paths a pull request kind may touch and
-// whether the ticket it claims exists on the approved base. Two false greens
-// live here: a ticket PR that changes protected policy, and a ticket PR whose
-// traceability files are absent. The policy is a process, so the case runs it
-// in-process against a fixture repository and reads what it decided.
+// whether the ticket it claims exists on the approved base. Three false greens
+// live here: a ticket PR that changes protected policy, a ticket PR whose
+// traceability files are absent, and a lane of one spec (spec/<slug>--<lane>)
+// that changes another spec's planning surface. The policy is a process, so the
+// case runs it in-process against a fixture repository and reads what it decided.
 import { spawnSync } from "node:child_process";
 import { describe, expect, test, vi } from "vitest";
 import { fixtureEnvironment } from "../fixture-env.ts";
@@ -149,5 +150,36 @@ describe("ticket traceability on the approved base", () => {
     expect(decision.exitCode).toBe(0);
     expect(decision.output).toContain("changed files: 1");
     expect(decision.output).toContain("pr-policy: pass");
+  }, 120_000);
+});
+
+describe("lane branches of a spec", () => {
+  test("a lane pull request may change its spec's planning surface", async () => {
+    const repo = fixture(fixtureContext(), "spec/demo--lane");
+    repo.write(".scratch/demo/notes.md", "# Lane evidence\n");
+    const headSha = repo.commit();
+
+    const decision = await decide(repo, "spec/demo--lane", headSha);
+
+    expect(decision.exitCode).toBe(0);
+    expect(decision.output).toContain("kind: spec (demo--lane)");
+    expect(decision.output).toContain("changed files: 1");
+    expect(decision.output).toContain("pr-policy: pass");
+  }, 120_000);
+
+  test("a lane pull request may not change another spec's planning surface", async () => {
+    const repo = fixture(fixtureContext(), "spec/demo--lane");
+    repo.write(".scratch/demo/notes.md", "# Lane evidence\n");
+    repo.write(".scratch/other/spec.md", "# Another spec's planning surface\n");
+    const headSha = repo.commit();
+
+    const decision = await decide(repo, "spec/demo--lane", headSha);
+
+    expect(decision.exitCode).toBe(1);
+    expect(decision.output).toContain(
+      "::error file=.scratch/other/spec.md::spec-kind PRs may not change this path (no source code at Gate 1)",
+    );
+    expect(decision.output).not.toContain("::error file=.scratch/demo/");
+    expect(decision.output).toContain("pr-policy: fail (1)");
   }, 120_000);
 });

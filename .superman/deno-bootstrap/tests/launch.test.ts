@@ -348,15 +348,13 @@ test("a relative executable resolves inside the directory the child is spawned i
   assert.equal(observed.stdout, "child-tool");
 });
 
-test("the Deno pr-policy decides protected paths exactly as the Node original does", (t) => {
-  const repo = fixture(t, "ticket/demo-01");
-  repo.write("biome.json", '{ "changed": true }\n');
-  const headSha = repo.commit();
+/** The Node original's and the Deno twin's pr-policy decisions on one fixture revision. */
+function policyDecisions(repo: { root: string; baseSha: string }, branch: string, headSha: string) {
   const environment = {
     PATH: process.env.PATH,
     HOME: repo.root,
     TMPDIR: repo.root,
-    HEAD_REF: "ticket/demo-01",
+    HEAD_REF: branch,
     HEAD_SHA: headSha,
     BASE_SHA: repo.baseSha,
   };
@@ -378,6 +376,42 @@ test("the Deno pr-policy decides protected paths exactly as the Node original do
       timeout: 60_000,
     },
   );
+  return { node, deno };
+}
+
+test("the Deno pr-policy decides protected paths exactly as the Node original does", (t) => {
+  const repo = fixture(t, "ticket/demo-01");
+  repo.write("biome.json", '{ "changed": true }\n');
+  const headSha = repo.commit();
+  const { node, deno } = policyDecisions(repo, "ticket/demo-01", headSha);
+  assert.equal(node.status, 1, `${node.stdout}${node.stderr}`);
+  assert.match(node.stdout, /::error file=biome\.json::G4: ticket PRs may not touch protected paths/u);
   assert.equal(deno.status, node.status, `${node.stdout}${node.stderr}`);
+  assert.equal(deno.stdout, node.stdout);
+});
+
+test("the Deno pr-policy judges a lane branch exactly as the Node original does", (t) => {
+  // spec/<slug>--<lane> is judged as spec/<slug> in both runtimes (GC04).
+  const repo = fixture(t, "spec/demo--lane");
+  repo.write(".scratch/demo/notes.md", "# Lane evidence\n");
+  const headSha = repo.commit();
+  const { node, deno } = policyDecisions(repo, "spec/demo--lane", headSha);
+  assert.equal(node.status, 0, `${node.stdout}${node.stderr}`);
+  assert.match(node.stdout, /^changed files: 1$/mu);
+  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
+  assert.equal(deno.stdout, node.stdout);
+});
+
+test("the Deno pr-policy refuses a lane's change to another spec exactly as the Node original does", (t) => {
+  // The lane is judged as its landing spec, so a foreign spec's directory stays refused (GC04).
+  const repo = fixture(t, "spec/demo--lane");
+  repo.write(".scratch/demo/notes.md", "# Lane evidence\n");
+  repo.write(".scratch/other/spec.md", "# Another spec's planning surface\n");
+  const headSha = repo.commit();
+  const { node, deno } = policyDecisions(repo, "spec/demo--lane", headSha);
+  assert.equal(node.status, 1, `${node.stdout}${node.stderr}`);
+  assert.match(node.stdout, /::error file=\.scratch\/other\/spec\.md::spec-kind PRs may not change this path/u);
+  assert.doesNotMatch(node.stdout, /::error file=\.scratch\/demo\//u);
+  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
   assert.equal(deno.stdout, node.stdout);
 });
