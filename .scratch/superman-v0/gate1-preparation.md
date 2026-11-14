@@ -3237,6 +3237,28 @@ None of these is waived or judged equivalent. Each is an open finding for MP2's 
 
 **Verify:** each fault fails its intended rejection assertion through the gate boundary. Missing declared files/tasks, wrong instrumented bytes or broken activation/child attribution invalidate measurement; a genuinely unreached mutant after successful discovery/activation retains valid NoCoverage. Ordinary critical acceptance remains fresh independently of mutation selection.
 
+##### MP2 authorization and campaign decisions — 2026-11-11
+
+**Authorization.** André approved this sentence on 2026-11-11, verbatim: "I authorize MP2 on lane branch spec/superman-v0--mp2, in a linked worktree cut from the spec/superman-v0 commit that carries the reviewed G4 lane-slug fix, at local darwin-arm64 scope and nothing beyond it. (1) Files: a new .superman/ci/critical-campaign.json declaring each group's text-anchored decision span, case file and name, and platform class, registered in .superman/ci/bootstrap.json's policyInputs. A new .superman/deno-bootstrap/critical/ with one Vitest *.critical.test.ts per group plus the cases needed to kill other mandatory mutants, a test-only bridge helper excluded in .superman/ci/coverage.json, and a plain-object vitest.config.mjs and stryker.config.json. A campaign host under .scratch/superman-v0/, and a dated MP2 evidence append in gate1-preparation.md. (2) Cases spawn actual Deno only through .superman/ci/replay.ts runOwned, never node:child_process (SUP-002), under the operational launch profile with the verified Deno 2.9.8 (binary d1e99265…), re-downloaded once into an owned temp if MP1's copy is gone. (3) Fixtures live in owned temps only: Git repos bound by -C with GIT_CEILING_DIRECTORIES set, fake tools on PATH, and the lane head's .superman/deno-bootstrap snapshot behind a bridge outside its root. (4) Pinned Stryker 10.1.1, vitest-runner 10.1.1 and Vitest 5.0.5 run inPlace in an owned snapshot, mutating only the declared spans. Every mutant on a span is mandatory: MP2 adds intended assertions for the fail-open or uncovered ones and proposes dispositions only for equivalents. (5) Commands: the campaign host and the touched Node and twin suites via node --test, node_modules/.bin/biome ci, the tsrs checks, and commits on the lane branch only. No change to any .superman/ci or .superman/deno-bootstrap module source, G6's scope, budget or ratchet, or the root Vitest and Stryker configs. No push, landing, ticket, readiness or native-platform change. A survivor that needs a source fix stops the slice for your decision."
+
+**Branch-name correction (André, 2026-11-14).** The sentence above originally named the lane `spec/superman-v0-mp2`. When G4's lane rule was settled on the accepted spec's form, `spec/<slug>--<lane>` (spec.md, the lane form; GC04), André approved this one correction with that choice: the lane is `spec/superman-v0--mp2`. Nothing else in the sentence changed.
+
+**Decisions, from the grilling on 2026-11-11.**
+- **Home.** The campaign is a separate leg: the protected declaration `.superman/ci/critical-campaign.json`, plus Deno critical Vitest cases under `.superman/deno-bootstrap/critical/` run by their own plain-object Vitest and Stryker configs in an owned snapshot. G6's broad scope, budget and ratchet are unchanged. Wiring the leg into the required lanes is MP5/MP6.
+- **Mandatory critical set** (shared with MP3). Every mutant Stryker generates on each declared decision span.
+- **Span anchors.** Each span records its decision's exact source text, plus an occurrence index if the text repeats. The runner resolves today's line and columns from it and refuses when the text is missing or ambiguous; the declaration then changes through a spec-kind PR.
+- **Group 1.** The mapped `--gate G4` assertion short-circuits the fault at `raw-gates.ts:459`, so it could only score `NoCoverage`. The intended case instead runs a partial-feedback stage without `--gate`, with fake tools on PATH, and asserts that `satisfiesFullBar` is false.
+- **Group 7.** The twin's credential filter (`fixture-env.ts:6`), reached through raw-gates with caller credentials and a pnpm that dumps its environment; no credential may reach the tool.
+- **Mandatory mutants the named case does not kill.** MP2 adds an intended assertion for every fail-open or uncovered mutant it can reach. For line 616 that is an extends-referenced policy input, an allowed unprotected path, and a protected workflow file that is not a policy input. It proposes a disposition only for a mutant it argues is equivalent. MP2 is done when every mandatory mutant is `Killed` or has a proposed disposition awaiting André's Gate 1 review.
+- **Lanes.** The G4 lane fix is reviewed and committed on `spec/superman-v0` first, as gap-analysis §6 orders; the MP2 and MP3 lanes are cut from that commit, named in the spec's lane form `spec/superman-v0--<lane>` (GC04).
+
+**Constraints found at intake.**
+- Only Stryker's Vitest runner is installed, so every intended assertion is a Vitest case that drives actual Deno through MP1's bridge.
+- SUP-002 forbids `node:child_process` under `.superman/deno-bootstrap/`, so the cases spawn through `.superman/ci/replay.ts` `runOwned`, as the twin's tests already do.
+- `coverage.json`'s Deno scope counts every non-test `.ts` under the root as a member, so the bridge helper is excluded explicitly, as `fixture-context.ts` is.
+- A nested Vitest config must not import `vitest/config`: pr-policy reviews that package resolution only for the root config.
+- G4 runs pr-policy as a separate Deno process, so group 6's cases import pr-policy directly, as MP1 does.
+
 #### MP3 — Enforce critical outcomes and reviewed dispositions
 
 **Blocked by:** MP1. May proceed alongside MP2.
@@ -3244,6 +3266,27 @@ None of these is waived or judged equivalent. Each is an open finding for MP2's 
 **Delivers:** public G6 verdicts distinguishing unresolved critical behavior, source-bound reviewed equivalence, attributable mutant hangs and invalid measurement. **Coverage:** M04.
 
 **Verify:** initialization and merge fail for unresolved mandatory critical Survived/NoCoverage outcomes despite aggregate improvement. Equivalence binds exact mutant/source/operator/domain assumptions. Positive induced-loop and negative slowdown/setup/resource fixtures distinguish confirmed nontermination from unexplained timeout and enforce at most two diagnostic replays. A temporal disposition resolves only a termination-contract fault; a named fail-open control still needs its intended behavioral kill. All dispositions retain raw status and the Killed/totalMutants denominator.
+
+##### MP3 authorization and decisions — 2026-11-11
+
+**Authorization.** André approved this sentence on 2026-11-11, verbatim: "I authorize MP3 on lane branch spec/superman-v0--mp3, in a linked worktree cut from the same commit, at local darwin-arm64 scope and nothing beyond it. (1) Files: .superman/ci/quality.ts and .superman/deno-bootstrap/quality.ts, changed together with no new module. They gain a source-bound mutant identity: the enclosing function or top-level statement, found by a dependency-free scanner that fails closed to the file's bytes. They also gain per-mutant outcome classification, critical verdicts over critical-campaign.json's schema, reviewed dispositions read from a new .superman/ci/mutation-dispositions.json, and nontermination confirmed only by Stryker's hit limit, with at most two isolated replays whose durations are recorded. Both new JSON files are registered in bootstrap.json's policyInputs and in qualityInputsHash. Fixtures go in .superman/ci/quality-gates.test.ts at the raw-gate process boundary, parity cases in .superman/deno-bootstrap/tests/, and a dated MP3 evidence append in gate1-preparation.md. (2) Fixtures live in owned temps only: real pinned Stryker for an induced loop and for a slowdown with a fixture-local timeoutMS, and rewritten statuses only for setup and resource failures. (3) Commands: node --test over the touched Node and twin suites with the verified Deno as SUPERMAN_DENO_BIN, node_modules/.bin/biome ci, the tsrs checks, and commits on the lane branch only. The G6 remeasurement and ratchet refresh wait until both lanes land, under their own authorization. No push, landing, ticket, readiness or native-platform change."
+
+**Branch-name correction (André, 2026-11-14).** The sentence above originally named the lane `spec/superman-v0-mp3`. When G4's lane rule was settled on the accepted spec's form, `spec/<slug>--<lane>` (spec.md, the lane form; GC04), André approved this one correction with that choice: the lane is `spec/superman-v0--mp3`. Nothing else in the sentence changed.
+
+**Decisions, from the grilling on 2026-11-11.**
+- **Dispositions.** They live in their own protected file, `.superman/ci/mutation-dispositions.json`. Each record carries the mutant's identity, its kind (equivalent or temporal), the observable behaviour and input domain, the argument, the evidence, and André's Gate 1 approval date.
+- **Identity.** André chose the enclosing function over the recommended file bytes. Where no function encloses the mutant, the identity is the enclosing top-level statement; the twin's `raw-gates.ts` decisions are top-level script statements. A dependency-free scanner in both runtimes computes it, because neither runtime may use a parser: both `quality.ts` files import only `node:` built-ins and local modules, and the twin runs `--no-npm`. Anything the scanner cannot establish falls back to the whole file's bytes, which is stricter, never looser.
+- **Mandatory critical set** (shared with MP2). Every mutant on each declared span. An unresolved `Survived` or `NoCoverage` outcome among them blocks initialization and merge, whatever the aggregate score does.
+- **Timeouts.** A timeout is confirmed nontermination only when an isolated replay of the exact mutant (its span, concurrency 1, at most two attempts) ends on Stryker's hit-count limit while the dry run and the surrounding mutants were healthy. Any other timeout is unexplained, which is invalid measurement. Replay durations are recorded for MP5's lane budgets.
+- **Fixtures.** Real pinned Stryker for the induced loop and for a slowdown with a fixture-local `timeoutMS`; rewritten statuses only for setup and resource failures, which cannot be staged reliably.
+
+**Facts at intake.**
+- G6 refuses every `Timeout`, `RuntimeError` and `CompileError` outright (`quality.ts:1276`).
+- Initialization checks no critical survivor. At merge, only survivors the base lacks block, matched by an identity that has no file, location or source.
+- No disposition file and no mutant replay exist.
+- The parity harness covers only G6's refusals before measurement.
+
+**Sequencing.** Both lanes change inputs to G6's identity hash: MP2 changes `bootstrap.json`, and MP3 changes `quality.ts`. The G6 remeasurement and ratchet refresh therefore wait until both lanes land. MP4 (M05) keeps the baseline-record schema and stale read-back.
 
 #### MP4 — Migrate and read back source-bound baselines
 
@@ -3781,3 +3824,38 @@ Node wrote both values from the receipt, and the score round-trips to `1473*100/
 - **The base is unreachable.** `baseSha` `9d135fd` exists only as an unreferenced object in this checkout. Its tree is stated above and can be rebuilt from `ea544b0` by removing one file. The evaluated head is reachable.
 - **Scoped, not full.** This verifies the ratchet; it is not a full-bar pre-PR receipt.
 - **Local evidence only.** The run was local, on darwin-arm64; no hosted run was made.
+
+## The spec lane form in G4 (GC04) — 2026-11-14
+
+**What landed.** Commit `1259ceb` on `spec/superman-v0`: G4 judges `spec/<slug>--<lane>` as `spec/<slug>`. Inside its spec-kind branch the landing slug is everything before the first `--`, so a lane carries its spec's `.scratch/<slug>/` evidence under its own name and gains no other path (spec.md, the lane form; GC04). A single hyphen still names a spec of its own. The Deno twin mirrors the one line and still differs from the Node original only in its 23 runtime lines. The other readers of a spec branch name (`quality.ts:803`, `raw-gates.ts:347` and their twins) only ask whether a branch is spec-kind and already accept the lane form.
+
+**Authority and history.** André asked for the fix on 2026-11-10 in the form `spec/<slug>-<lane>`, inferring the landing spec from the changed `.scratch` directories. That followed gap-analysis §5.7's first alternative, not the accepted decision (`gap-decisions.md:23`, folded into the spec as GC04). The inferred version was built, reviewed and then discarded on 2026-11-14, when André chose the accepted `--` form. Its review found a prefix hole (`spec/superman-v0` could edit `.scratch/superman/`) and a surviving mutant (`dir !== undefined` → `true`). Its diff is kept in the session scratchpad (`0618d4ca…`), and it does not ship. André also chose two-axis review, Vitest critical cases and a scoped G6 proof before the commit.
+
+**Red → green.** The tests were written first against the previous policy, and each lane test failed for the stated reason (the previous policy refused the landing spec's evidence):
+- **Node CLI fixtures.** `.superman/ci/pr-policy.test.ts`: a lane may change its spec's directory, may not change another spec's, and a single hyphen is not a lane. Red 2 of 3, green 3 of 3.
+- **Vitest critical cases.** The group-6 critical case, which is what G6's Stryker uses to kill `pr-policy.ts` mutants: the lane allowed and a foreign spec refused. Red 2 of 7, green 7 of 7.
+- **Twin.** `.superman/deno-bootstrap/tests/launch.test.ts` under actual Deno: Node and Deno decide a lane identically. Red, then green. A matching refusal case, added after green, completes GC04's refusal half at the twin seam.
+
+**Checks.** Node CLI and parity: 90 of 90. Critical case: 7 of 7. Twin launch suite: 11 of 11. `deno check`, tsrs and `node_modules/.bin/biome ci` all exit 0. A two-axis review (Spec and Standards) of the final diff found no violated standard and nothing wrong. Its applied findings are four assertions that close latent vacuous greens and two comment corrections. The kind note still prints the full branch slug, kept byte-identical on purpose (see the identity finding below).
+
+**G6 proof — a stand-in, not a gate receipt.** The scoped `--gate G6` cannot measure this module. With a ratchet present, each Stryker call gets the two-minute pull-request budget (`quality.ts:1043`), and one measurement of `pr-policy.ts` is 1,284 mutants. The first two attempts also failed on the pnpm shim's shebang (proto's `node` under G6's scratch `HOME`), a setup error and no verdict. André chose a direct comparison: a scratchpad driver (`g6-compare.ts`, `3ee6c2dc…`) that uses the clone's own `ownedSnapshot` from `replay.ts`, lifts `hermeticEnvironment`, `mutantIdentity` and `introducedSurvivors` from `quality.ts` as text, and runs G6's exact Stryker command with only the time limit raised.
+
+| `pr-policy.ts` | Mutants | Killed | Survived | NoCoverage | Invalid | Score |
+| --- | --- | --- | --- | --- | --- | --- |
+| base `dbd7977` | 1,284 | 245 | 378 | 661 | none | 19.081% |
+| candidate `dc111b4` (throwaway, same code and critical cases, fewer assertions) | 1,285 | 250 | 374 | 661 | none | 19.455% |
+
+There is no comparable-scope regression and no introduced survivor; both snapshots were restored. Verdict `f41f5792…`; reports `fd1c7d7b…` (base) and `8963e9f1…` (candidate). The fix adds one mutant (`"--"` → `""`), and it is killed. The lane cases also kill four mutants that survived at base. The committed files add only comments and stronger assertions to the measured candidate, which can only add kills.
+
+**Real-tree check (`/verify`).** Both runtimes' final files, run against the real superman tree at base `dbd7977` with throwaway branches in a disposable clone:
+- `spec/superman-v0--verify` changing `.scratch/superman-v0/gate1-preparation.md` passes.
+- Adding `.scratch/other-spec/notes.md` refuses that file only.
+- `spec/superman-v0-verify` is refused.
+
+Node and Deno printed identical output in every case.
+
+**Findings for later slices.**
+- **G6's budget.** The scoped G6 cannot measure a change to a large critical module inside its two-minute per-call budget. That is the normal and slow budget work of MP5.
+- **G6's mutant identity.** For a single-line mutant, `mutantIdentity` takes the rest of the line from the mutant's start column and ignores its end column. Reformatting an unchanged line therefore gives its surviving mutants new identities, which G6 then refuses as introduced. The superseded run showed exactly that on the `kind:` note line. MP3's source-bound identity replaces this function.
+
+**Limits carried, not waived.** The G6 evidence is a stand-in comparison, not a gate receipt. Local darwin-arm64 only, with no hosted run. The superseded version's artifacts sit in the session scratchpad and are not committed.
