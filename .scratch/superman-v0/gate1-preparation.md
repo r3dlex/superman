@@ -3340,6 +3340,14 @@ The whole critical suite stands against each mutant, so some group 3 mutants are
 
 The conflict is measured. The twin's "the coverage receipts have the same shape in both hosts" passes at intake inputs (`c6cdd547…`: `critical/` moved aside, `coverage.json` at `90dc0af`). It fails on the lane (`76daf24c…`: `1 !== 0`, that message). Resolving it needs André's decision, for example adding the two paths to `reviewedExclusions` in `.superman/ci/coverage.ts`, a source change, or another layout. A rename to `*.test.ts` would dodge the check, so it was not done.
 
+**Second STOP item for André — registering the campaign in `policyInputs` breaks fixture suites.** MP3 reported the mechanism: several suites copy the real `bootstrap.json` into their fixtures with a fixed list of policy files. Once a registered input is not copied, it fails G4 with "Effective policy inputs must exist as regular files, not aliases or symlinks". Measured here on `.superman/ci/raw-routing.test.ts` with `node --test`:
+- On the lane: 64 tests, 15 pass, 49 fail (`bc0eac72…`).
+- With only `bootstrap.json` put back to `90dc0af`: 15 + 11 = 26 pass, 38 fail (`39a3dccd…`).
+- The 38 failures are common to both runs; they are this machine's pre-existing environment failures.
+- The 11 extra failures all carry the `critical-campaign.json` G4 refusal.
+- `.superman/ci/pr-policy.test.ts` passes 88/88 either way.
+MP3 names the same copy lists in `.superman/deno-bootstrap/tests/staged-scope.test.ts`, `transition.test.ts` and `bootstrap.test.ts`; those twin suites were not measured on this lane. Fixing it means changing those suites' copy lists, which the authorization does not name. The registration stays as authorized, and the regression is open for André's decision.
+
 **Two-axis review, 2026-11-26.** Standards (`code-reviewer`; 2 high, 5 medium, 7 low, 1 info) and Spec (`critic`; 1 high, 4 medium, 7 low) ran as independent read-only reviewers over `90dc0af..9eebc58`. Both verdicts were "revise". The table below summarizes the findings, with overlapping findings merged into one row. The resolutions are in `b0a7a49` unless the table says otherwise. A read-only `verifier` then checked this section against `b0a7a49` and the run outputs. It passed, with no factual error, and its four wording fixes are applied.
 
 | Finding | Resolution |
@@ -3378,7 +3386,7 @@ The conflict is measured. The twin's "the coverage receipts have the same shape 
 
 **Limits carried, not waived.**
 - Local darwin-arm64 only. The allocation stands: groups 1–7 on canonical Linux-x64, group 8 natively on three platforms. All of that is MP7.
-- The coverage STOP item above is open, and with it the twin's parity test.
+- Both STOP items above are open: the coverage exclusion, with the twin's parity test, and the `policyInputs` fixture regression, with 11 `raw-routing` failures.
 - A mutant is active only in the bridged Deno process, not in Deno descendants the subject starts itself, such as raw-gates' G4 preflight child running pr-policy. Every declared decision runs in the bridged process.
 - The survivor control proves that the named case's intended expectation is what kills the named fault. It does not prove that every other mutant's killing assertion is its intended one; those rest on `Killed` from the whole critical suite, with each killer printed.
 - `tsconfig.json` does not include `critical/`; the single-file tsrs check stands in for it.
