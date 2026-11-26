@@ -3259,6 +3259,135 @@ None of these is waived or judged equivalent. Each is an open finding for MP2's 
 - A nested Vitest config must not import `vitest/config`: pr-policy reviews that package resolution only for the root config.
 - G4 runs pr-policy as a separate Deno process, so group 6's cases import pr-policy directly, as MP1 does.
 
+##### MP2 evidence — 2026-11-26
+
+**Authority, skill and seam.** Executed under the authorization above, on `spec/superman-v0--mp2` in its linked worktree cut at `90dc0af`, with `mattpocock-skills:tdd`. The seam is §16's confirmed actual Deno/Vitest/Stryker source-execution seam. Each case runs a twin entry (`raw-gates.ts`, `pr-policy.ts`, `coverage.ts`, or a fixture driver over `exec.ts`) as actual Deno through `.superman/ci/replay.ts` `runOwned`. Outcomes are observed only through Stryker's JSON report, each Deno child's exit status, output and receipt, and the bridge's own report. Commits: `9eebc58` (the campaign) and `b0a7a49` (the review fixes). Every final claim below rests on `b0a7a49`.
+
+**What was built.**
+- `.superman/ci/critical-campaign.json` declares the eight groups. For each it gives the case file, the named case, the platform class and the decision spans. A span is its module plus its exact source text, with an occurrence index only when the text repeats (none does today). The file is registered in `bootstrap.json` `policyInputs`.
+- `.superman/deno-bootstrap/critical/` holds:
+  - one `*.critical.test.ts` per group;
+  - the test-only `bridge.ts`;
+  - `vitest.config.mjs`, a plain object with no comments, no `process` and no import, because Node pr-policy's executable-policy check refuses all three;
+  - `stryker.config.json`.
+- The host is `.scratch/superman-v0/critical-campaign.host.test.ts`. For each group it:
+  - takes an owned snapshot of HEAD (`git archive` of `.superman`, `package.json` and `pnpm-lock.yaml`);
+  - runs the group's case file healthy under plain Vitest;
+  - runs Stryker in place over the group's resolved spans only, with all eight case files standing against every mutant;
+  - runs the survivor control: the same Stryker run again with the named case's intended expectation removed from the snapshot copy;
+  - re-checks every snapshot byte before and after.
+- **Bridge.** The bridge program is written to a temporary directory outside the Deno root. It takes its inputs from variables it deletes before the subject loads. It sets `activeMutant`, arms `hitCount = 0` and passes the runner's `hitLimit` before the dynamic import. It reports the instrumented modules, the exec seam's declared profile, its coverage and its hit count. Back in the Vitest worker, a launch, signal, missing-report or profile mismatch ends the worker inside a mutant run, so it is never a kill.
+
+**Environment.** Darwin arm64, macOS 27.2.1 (`26B131`). Node `v26.5.0`, `cbee2298aee5cc476bf8d5441e7348b627254a39d869743a5b04489028c729d4`. `SUPERMAN_DENO_BIN` is an owned copy of the session's verified Deno 2.9.8 (binary `d1e99265e5e6ee096c5780d88ff7d3e6cfdf33b1953a118b4889cab8ca6980ba`, the archive MP2's authorization allowed to be re-downloaded once). Nothing was downloaded during this slice, and the Homebrew build was not used. The host refuses any other digest, and refuses the runner's own binary. Tool identities are asserted by package hash, as in MP1: Vitest 5.0.5, Stryker core 10.1.1 and the Vitest runner 10.1.1. The raw fixtures use the pinned pnpm 12.16.1 at `~/.local/share/pnpm/.tools/pnpm/12.16.1/…/pnpm.mjs`. Stryker concurrency is 2. The machine was under memory pressure throughout: swap about 17.0–17.4 of 18.4 GB, load 4.7–6.6, with MP3's fixture runs in the sibling worktree. No timeout occurred in any run.
+
+**Inputs bound (final runs).** Snapshot of HEAD `b0a7a49a661433497119f04ff1a8133bee0609d1`, 75 files, digest `81175f31235a0ac924d91e91d08d2b6027380f8e350edd569da4c12feaf3916e`. Resolved spans (Stryker range: 1-based line, 0-based column):
+
+| # | Group | Span(s) | Case file sha256 |
+| --- | --- | --- | --- |
+| 1 | policy-selection-and-result-completeness | `raw-gates.ts:459:29-459:73` | `13c4d9c9…` |
+| 2 | hbm-artifact-identity-and-receipt-safety | `raw-gates.ts:324:10-324:94` | `5d064338…` |
+| 3 | policy-preflight-and-tool-routing | `direct-gates.ts:422:6-422:50` | `26ef5abf…` |
+| 4 | coverage-inventory-and-floor-safety | `coverage.ts:221:4-221:113`, `coverage.ts:318:11-318:71` | `db4aab83…` |
+| 5 | duplication-and-mutation-evidence | `quality.ts:771:6-771:40` | `9d93fd84…` |
+| 6 | protected-path-and-traceability-policy | `pr-policy.ts:621:17-621:98` | `34c52d70…` |
+| 7 | approval-and-credential-boundaries | `fixture-env.ts:6:6-7:68`, `raw-gates.ts:273:2-273:24` | `c3d30b5d…` |
+| 8 | path-and-process-safety | `exec.ts:376:8-378:5` | `4f0a7ca4…` |
+
+**Red → green.** Command: `SUPERMAN_DENO_BIN=<owned deno> node --test --test-concurrency=1 [--test-name-pattern=<group>] .scratch/superman-v0/critical-campaign.host.test.ts`. The development rows ran on the working tree, one group at a time. They used the earlier host (working-tree copy, no built-in control) and an earlier Vitest config that narrowed the run to one case file through an environment variable. That config was replaced because Node pr-policy refuses `process` and comments in an executable policy file. Each development red removed the named case's intended expectation, ran the group, then restored the file. Output hashes are sha256 of the run's output.
+
+| Run | Outcome |
+| --- | --- |
+| G6, named case only (`2283597c…`) | **Red.** Mutants 2 (`\|\|`→`&&`) and 0 (`→ true`) Survived, and 3, 4 and 5 were NoCoverage: MP1's open line-616 outcomes reproduced |
+| G6, plus the three line-616 cases (`734245dd…`) | **Green.** 6/6 Killed: the extends-referenced input kills 2, the workflow file kills 3 and 5, and the unprotected path kills 0 and 4 |
+| Development reds, one per group (G6 `6f80f58e…`, G1 `89d99072…`, G8 `f37cdb68…`, G2 `c7fc3f8c…`, G3 `b95b8588…`, G4 `3228f698…`, G5 `c269b086…`, G7 `f4b0e5bd…`) | **Red, for the stated reason.** With the intended expectation removed, the named fault Survived (G1, G3, G4, G7, G8) or was killed only by another case (G2, G5, G6) |
+| Development greens, per group | Green after the first-run fixes. Two fixes were needed: G3's precondition expectation (`verdict`) had been the one killing the named fault, so it became a `stage` precondition; G5 had two `ConditionalExpression → false` mutants at one column, so faults are now named by their replaced text |
+| Whole host before review (`8ce2871c…`) | 9 pass, 0 fail |
+| **Final, `b0a7a49`** (`4ce6881e8c4dd87494e884e4030eedbec2d25d7f9cd8c05a98eaece9e1bc89a0`) | **10 pass, 0 fail**: the resolver self-test, eight groups (healthy, every named kill, all mandatory mutants Killed, survivor control), and cleanup |
+| **Final, repeated** (`f29c92718522bc0a45205060df6bbb6b17b6b3aaa5a6996055daf01b5991f561`) | **10 pass, 0 fail** on the same snapshot digest. Every mutant's status and first killing case, and each group's control outcome for its named fault, are identical to the first final run |
+
+**Per-group outcomes (final run).** 63 mandatory mutants, **63 Killed**, none Survived, NoCoverage, Timeout or invalid. **No mandatory mutant is left as a proposed disposition.**
+
+| # | Mutants | Named fault → intended expectation (Stryker `statusReason`) | Survivor control (intended expectation removed) |
+| --- | --- | --- | --- |
+| 1 | 7/7 | RHS `declared.feedback === "full"` → `true`: `expected true to be false` | Survived |
+| 2 | 11/11 | whole condition → `false` (head alone accepted): `expected { refused: false, tested: null } to deeply equal { refused: true, tested: null }` | Killed by the third-parent case, not the named case |
+| 3 | 9/9 | whole condition → `false`: `expected { kind: null, refused: false } to deeply equal { kind: 'skipped-required-work', … }` | Survived |
+| 4 | 10/10 | `!denoScope.members.includes(file)` → `false`: `expected { status: +0, refused: false } to deeply equal { status: 1, refused: true }`; the floor comparison → `false` is killed by the shortfall case | Survived |
+| 5 | 7/7 | whole condition → `false`: `expected { kind: 'policy-refusal', … } to deeply equal { kind: 'policy-refusal', … }`. Vitest truncates the second key; the kinds match, so `refused` differs | Killed by the lowered-line case, not the named case |
+| 6 | 6/6 | whole condition → `false`: `expected { status: +0, refused: false } to deeply equal { status: 1, refused: true }` | Killed by the extends-input case, not the named case |
+| 7 | 10/10 | filter condition → `false`: `expected [ 'BASE_REF', 'BASE_SHA', …(6) ] to deeply equal []`; `mergeAuthority: "none"` → `""` is killed by the merge-authority case (its `statusReason` ends `expected '' to be 'none' // Object.is equality`) | Survived |
+| 8 | 3/3 | the group-kill block → `{}`: `expected { grandchildEnded: false } to deeply equal { grandchildEnded: true }` | Survived |
+
+Every outcome, with its killing case, is printed in the final output. The mutators Stryker generated on the spans were:
+- **ConditionalExpression, LogicalOperator, EqualityOperator, StringLiteral and BooleanLiteral**, on the conditions;
+- **ArithmeticOperator** twice, on group 4's floor;
+- **Regex** (`^` removed) and **ArrayDeclaration**, on group 7's filter. The anchor removal is killed by the case asserting that the caller's ordinary settings, including a non-prefixed `KEEP_GIT_SETTING`, reach the tool;
+- **UnaryOperator** (`-pid` → `+pid`) and **BlockStatement**, on group 8.
+
+The whole critical suite stands against each mutant, so some group 3 mutants are killed first by group 2's cases. The host requires that only of the named faults.
+
+**What each M03 clause rests on (the final run).**
+- **Healthy gate behavior.** Each group's case file passes unmutated through actual Deno under plain Vitest, and the named case is among the passed tests.
+- **Named fail-open fault fails its intended rejection assertion through the gate boundary.** For every named fault in the table, including group 4's floor fault and group 7's `mergeAuthority` fault, the host asserts three things: the fault is Killed, `killedBy[0]` is the named case, and `statusReason` matches that case's one intended expectation. The survivor control applies to each group's first named fault, the one its named case owns. It removes exactly that case's intended expectation, and the named case then no longer kills the fault: it Survived, or the first kill came from another case. Group 4's floor fault and group 7's `mergeAuthority` fault have no control.
+- **Missing declared files or tasks.** The report must cover exactly the declared modules and all eight case files. Every declared span must produce at least one mutant. Every mutant must lie inside a declared span, located by character offset.
+- **Wrong instrumented bytes.** The report's copy of each mutated module hashes to the snapshot's HEAD bytes. Each module is restored after each in-place run, and the whole snapshot re-hashes to HEAD before each group and after each control.
+- **Broken activation or child attribution.** Every child reports Deno 2.9.8 at the verified binary, with the declared modules instrumented. The dry-run children recorded no hits and no static coverage, and keyed their coverage only to their own test. Each mutant that ran recorded at least one active hit summed over its children. Children of different workers overlapped in time (the overlap pairs are printed).
+- **Cleanup.** Each Stryker and Vitest run led its own process group and was seen alive. After a five-second no-kill grace the group was empty, and then it was reaped. Every worker pid is gone, checked per pid. Every owned root except the shared snapshot is asserted removed; the snapshot is removed in the host's final hook, which is not asserted.
+- **Valid NoCoverage.** No outcome was NoCoverage, so this clause was not exercised beyond the check that a NoCoverage mutant has no child.
+- **Ordinary critical acceptance.** The healthy run is fresh on every host run, independent of mutation selection.
+
+**STOP item for André — the coverage registration conflicts with module source.** The authorization asks for the bridge helper to be excluded in `.superman/ci/coverage.json`. The Node collector `.superman/ci/coverage.ts:127-135` hardcodes `reviewedExclusions` and refuses any other exclude list ("Coverage exclusions require reviewed test-only modeling"). Reading the code, without the exclusion both collectors refuse `critical/bridge.ts` as an undeclared Deno-root source. The twin collector (`.superman/deno-bootstrap/coverage.ts:218`, `/\.[cm]?[jt]sx?$/`) also counts `critical/vitest.config.mjs` as a source file, so that file needs the same exclusion, which the sentence did not name. The lane carries both exclusions, and no module source was changed.
+
+The conflict is measured. The twin's "the coverage receipts have the same shape in both hosts" passes at intake inputs (`c6cdd547…`: `critical/` moved aside, `coverage.json` at `90dc0af`). It fails on the lane (`76daf24c…`: `1 !== 0`, that message). Resolving it needs André's decision, for example adding the two paths to `reviewedExclusions` in `.superman/ci/coverage.ts`, a source change, or another layout. A rename to `*.test.ts` would dodge the check, so it was not done.
+
+**Two-axis review, 2026-11-26.** Standards (`code-reviewer`; 2 high, 5 medium, 7 low, 1 info) and Spec (`critic`; 1 high, 4 medium, 7 low) ran as independent read-only reviewers over `90dc0af..9eebc58`. Both verdicts were "revise". The table below summarizes the findings, with overlapping findings merged into one row. The resolutions are in `b0a7a49` unless the table says otherwise. A read-only `verifier` then checked this section against `b0a7a49` and the run outputs. It passed, with no factual error, and its four wording fixes are applied.
+
+| Finding | Resolution |
+| --- | --- |
+| Std high: a group test's timeout (4.2M ms) was shorter than its runs, so a timed-out run could keep mutating the shared snapshot | Healthy 600 s, each Stryker run 2,400 s, test 6,000 s. Every started group is tracked and killed in the host's final hook |
+| Std high: a killed in-place run could leave mutated bytes for the next group | The snapshot keeps each file's HEAD digest and is re-checked before each group and after each control |
+| Std medium: the child ignored Stryker's `hitLimit`, so a looping mutant would end as a crash after the 180 s bound | The bridge passes `hitLimit` into the child before the import |
+| Std and Spec, high or medium: `!values.gate` → `true` (group 1) and `!matchesAny(f, KNOWLEDGE)` → `true` (group 6) "probably survive" | **Refuted by measurement.** Stryker 10.1.1 generated no such mutant on either span. The report lists 7 and 6 mutants, all Killed, and every one is printed. No case was added for a mutant that does not exist |
+| Std medium: group 8 depended on timing (3 s bound; a late pid file read as a kill) | The middle child waits for the grandchild's pid file before it blocks, and the bound is 10 s |
+| Std medium: `tsconfig.json` does not include `critical/` | Not changed (`tsconfig.json` is outside the authorized files). The single-file tsrs check covers all nine files and the host. Carried as a limit |
+| Std low: the bare `vitest` import inside the Deno root | The authorization places the cases there. SUP-001's rule flags only `npm:`, `jsr:` and `https:`. Recorded |
+| Std low: the critical configs are not listed in `policyInputs` | The authorization names only `critical-campaign.json`. Both configs are protected by `.superman/**`. Recorded |
+| Std low: `"mutate": []` with `break: null` is vacuous run standalone | The config is valid only behind the host, which passes `--mutate` and asserts every outcome. Recorded |
+| Std low: "owned snapshot" was used for a working-tree copy (GLOSSARY) | The snapshot is now a `git archive` of HEAD, a copy of one revision |
+| Std low: `key in CREDENTIALS` | `Object.hasOwn` |
+| Std low: a missing pinned pnpm was silent | The host prints the pnpm path it found, or "absent" |
+| Std low: a tool-failure kill leaked the bridge directory | The directory is removed before the kill |
+| Std info: the complexity advisories | Partly addressed: `assertGroup` was split into report-shape, location, named-fault and attribution helpers. Six Biome infos remain, all advisory |
+| Spec medium: the intended-assertion check covered only the first span | Named faults are declared per span: group 4's floor and group 7's `mergeAuthority` are asserted the same way |
+| Spec medium: the host measured the working tree, including untracked files | It now measures a `git archive` of HEAD and binds HEAD's SHA |
+| Spec medium: no evidence record | This section |
+| Spec low: groups 1, 3, 5 and 7 build repositories with `raw-fixture` (`--git-dir`/`--work-tree`, not `-C`) and set no ceiling | `runRawGates` sets `GIT_CEILING_DIRECTORIES`. Naming the repository with `--git-dir` in the arguments is the fixture's reviewed form (bypassing it would duplicate it). Recorded as a deviation from the sentence's `-C` |
+| Spec low: excluding `vitest.config.mjs` goes beyond the sentence | Part of the STOP item |
+| Spec low: the anchor refusal was not exercised | A resolver self-test covers a missing, a repeated and an out-of-range anchor, and a valid occurrence |
+| Spec low: no place for a proposed disposition | None is needed: every mandatory mutant is Killed. A mechanism was not added speculatively |
+| Spec low: M01's "drop the throw" became "condition → `false`" | Recorded. No Stryker mutator drops an unbraced `throw`, so the condition → `false` mutant is the drop-the-throw fault |
+| Spec low: the collector fixture launched Deno with `--no-config --allow-read` | It launches with the operational flags, through `runOwned` |
+| Spec low: "instrumented bytes" rests on the report's source copy and a marker scan | Kept as stated above: the report's source is HEAD's bytes, each child reports the instrumented modules, and each mutant recorded an active hit |
+
+**Checks.** On `b0a7a49`:
+- **tsrs:** project `node node_modules/tsrs/bin/tsrs --noEmit` exits 0. The single-file check (`--ignoreConfig --strict --module NodeNext --moduleResolution NodeNext --target ES2022 --types node --allowImportingTsExtensions`) over the nine `critical/*.ts` files and the host also exits 0.
+- **Biome:** `node_modules/.bin/biome ci` exits 0 over 100 files. The new files carry six complexity infos.
+- **Node suite:** `node --test .superman/ci/mutation-budget.test.ts` 3/3.
+- **Twin suite:** the twin's collector tests, `node --test --test-name-pattern='coverage collector|Deno coverage receipt' .superman/deno-bootstrap/tests/bootstrap.test.ts`, pass 5/5 (`be8ebd8a…`). The parity test fails for the STOP item above.
+- **Identity:** `git config --local --get-regexp '^user\.'` was empty before each commit.
+
+**Limits carried, not waived.**
+- Local darwin-arm64 only. The allocation stands: groups 1–7 on canonical Linux-x64, group 8 natively on three platforms. All of that is MP7.
+- The coverage STOP item above is open, and with it the twin's parity test.
+- A mutant is active only in the bridged Deno process, not in Deno descendants the subject starts itself, such as raw-gates' G4 preflight child running pr-policy. Every declared decision runs in the bridged process.
+- The survivor control proves that the named case's intended expectation is what kills the named fault. It does not prove that every other mutant's killing assertion is its intended one; those rest on `Killed` from the whole critical suite, with each killer printed.
+- `tsconfig.json` does not include `critical/`; the single-file tsrs check stands in for it.
+- No Archgate run. It is not in the authorization, and the pinned 0.61.0 binary is absent locally. The Standards reviewer read SUP-001, 002, 003, 005 and 006 against the new files and found no violation. That is a reading, not a run.
+- The development runs added `--test-name-pattern`. The authorization names `node --test`, not its flags.
+- The campaign is a separate leg: G6's scope, budget and ratchet and the root Vitest and Stryker configs are unchanged. Wiring the leg into the required lanes is MP5/MP6.
+- G6's identity hash changes, because `bootstrap.json` changed. The remeasurement waits for MP2 and MP3 to land, as sequenced.
+- No push, landing, ticket, readiness, native-platform or module-source change.
+
 #### MP3 — Enforce critical outcomes and reviewed dispositions
 
 **Blocked by:** MP1. May proceed alongside MP2.
