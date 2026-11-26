@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "root": ".superman/deno-bootstrap",
+  "groups": [
+    {
+      "id": "policy-selection-and-result-completeness",
+      "case": ".superman/deno-bootstrap/critical/policy-selection-and-result-completeness.critical.test.ts",
+      "name": "a partial stage run without a gate selection never claims the full bar",
+      "platform": "canonical-linux-x64",
+      "spans": [{ "module": "raw-gates.ts", "anchor": "!values.gate && declared.feedback === \"full\"" }]
+    },
+    {
+      "id": "hbm-artifact-identity-and-receipt-safety",
+      "case": ".superman/deno-bootstrap/critical/hbm-artifact-identity-and-receipt-safety.critical.test.ts",
+      "name": "a CI run over the head alone is refused as an untested merge",
+      "platform": "canonical-linux-x64",
+      "spans": [
+        {
+          "module": "raw-gates.ts",
+          "anchor": "parents.length !== 2 || parents[0] !== receipt.baseSha || parents[1] !== pr.head.sha"
+        }
+      ]
+    },
+    {
+      "id": "policy-preflight-and-tool-routing",
+      "case": ".superman/deno-bootstrap/critical/policy-preflight-and-tool-routing.critical.test.ts",
+      "name": "a partial stage declared over the whole repository is refused",
+      "platform": "canonical-linux-x64",
+      "spans": [{ "module": "direct-gates.ts", "anchor": "feedback === \"partial\" && scope !== \"staged\"" }]
+    },
+    {
+      "id": "coverage-inventory-and-floor-safety",
+      "case": ".superman/deno-bootstrap/critical/coverage-inventory-and-floor-safety.critical.test.ts",
+      "name": "an unmodeled source file in the Deno root is refused by name",
+      "platform": "canonical-linux-x64",
+      "spans": [
+        {
+          "module": "coverage.ts",
+          "anchor": "if (!denoScope.members.includes(file)) throw new Error(`Coverage scope does not model source file: ${file}`);"
+        },
+        {
+          "module": "coverage.ts",
+          "anchor": "counts.covered * 100 < policy.minimum[metric] * counts.total"
+        }
+      ]
+    },
+    {
+      "id": "duplication-and-mutation-evidence",
+      "case": ".superman/deno-bootstrap/critical/duplication-and-mutation-evidence.critical.test.ts",
+      "name": "a lowered token floor is refused",
+      "platform": "canonical-linux-x64",
+      "spans": [{ "module": "quality.ts", "anchor": "minTokens !== 50 || minLines !== 5" }]
+    },
+    {
+      "id": "protected-path-and-traceability-policy",
+      "case": ".superman/deno-bootstrap/critical/protected-path-and-traceability-policy.critical.test.ts",
+      "name": "a ticket PR that changes a protected path is refused",
+      "platform": "canonical-linux-x64",
+      "spans": [
+        {
+          "module": "pr-policy.ts",
+          "anchor": "policy.paths.has(f) || (matchesAny(f, policy.globs) && !matchesAny(f, KNOWLEDGE))"
+        }
+      ]
+    },
+    {
+      "id": "approval-and-credential-boundaries",
+      "case": ".superman/deno-bootstrap/critical/approval-and-credential-boundaries.critical.test.ts",
+      "name": "no caller credential reaches a gate's tool",
+      "platform": "canonical-linux-x64",
+      "spans": [
+        {
+          "module": "fixture-env.ts",
+          "anchor": "/^(?:GIT_|GITHUB_|GH_|SUPERMAN_APP_)/u.test(key) ||\n      [\"HEAD_SHA\", \"BASE_SHA\", \"HEAD_REF\", \"BASE_REF\"].includes(key)"
+        },
+        { "module": "raw-gates.ts", "anchor": "mergeAuthority: \"none\"" }
+      ]
+    },
+    {
+      "id": "path-and-process-safety",
+      "case": ".superman/deno-bootstrap/critical/path-and-process-safety.critical.test.ts",
+      "name": "an owned child's process group is killed with it",
+      "platform": "native-three-platform",
+      "spans": [{ "module": "exec.ts", "anchor": "{\n      Deno.kill(-result.pid, \"SIGKILL\");\n    }" }]
+    }
+  ]
+}
