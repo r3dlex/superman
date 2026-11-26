@@ -1382,3 +1382,151 @@ test("the Deno wizard clears the terminal with the Node original's escape sequen
   assert.ok(denoSource.includes(sequence), "the Deno wizard does not write the Node original's escape sequence");
   assert.equal(denoSource.includes("\u001b"), false, "the Deno wizard writes a raw escape byte");
 });
+
+/**
+ * A fixture both hosts can measure with real pinned Stryker: the reviewed
+ * quality policy inputs, and the given reviewed records registered among them,
+ * at the approved base; then the given candidate files.
+ */
+function mutationFixture(t: TestContext, files: Record<string, string>, policy: Record<string, string> = {}) {
+  const repo = fixture(t, "ticket/demo-01");
+  for (const file of [".jscpd.json", "stryker.config.json", "pnpm-lock.yaml", ".npmrc"])
+    repo.write(file, readFileSync(join(repository, file), "utf8"));
+  const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
+  config.policyInputs.push(".jscpd.json", "stryker.config.json", ...Object.keys(policy));
+  repo.write(".superman/ci/bootstrap.json", JSON.stringify(config));
+  for (const [file, content] of Object.entries(policy)) repo.write(file, content);
+  const pkg = JSON.parse(readFileSync(join(repository, "package.json"), "utf8"));
+  repo.write(
+    "package.json",
+    JSON.stringify({
+      name: "quality-fixture",
+      type: "module",
+      packageManager: pkg.packageManager,
+      engines: pkg.engines,
+      devDependencies: pkg.devDependencies,
+    }),
+  );
+  repo.write(".gitignore", "node_modules\n.tools/\n.superman-ci/\n.stryker-tmp/\nstryker-setup-*.js\n");
+  rmSync(join(repo.root, "src/value.ts"));
+  repo.commit();
+  repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  for (const [file, content] of Object.entries(files)) repo.write(file, content);
+  repo.commit();
+  return repo;
+}
+
+const CRITICAL_SOURCE = "export function classify(value: number) { return value > 0 ? 'positive' : 'other'; }\n";
+const CRITICAL_CASE =
+  "import { expect, test } from 'vitest'; import { classify } from '../src/critical.ts'; test('signs', () => { expect(classify(1)).toBe('positive'); expect(classify(-1)).toBe('other'); });\n";
+const CAMPAIGN = JSON.stringify({
+  version: 1,
+  root: "src",
+  groups: [
+    {
+      id: "classification-decision",
+      case: "test/critical.test.ts",
+      name: "signs",
+      platform: "canonical-linux-x64",
+      spans: [{ module: "critical.ts", anchor: "value > 0" }],
+    },
+  ],
+});
+
+/** One gate result's measured mutants, without the per-run replay durations. */
+function measuredMutants(receipt: Record<string, unknown> | undefined) {
+  const result = gateResult(receipt) as { evidence?: { mutants?: Record<string, unknown>[] } };
+  return (result.evidence?.mutants ?? []).map(({ replays, ...mutant }) => ({
+    ...mutant,
+    ...(Array.isArray(replays)
+      ? { replays: replays.map(({ durationMs: _durationMs, ...replay }: Record<string, unknown>) => replay) }
+      : {}),
+  }));
+}
+
+test("both quality hosts refuse the same unresolved mandatory critical outcome under the same identity", (t) => {
+  const repo = mutationFixture(
+    t,
+    { "src/critical.ts": CRITICAL_SOURCE, "test/critical.test.ts": CRITICAL_CASE },
+    { ".superman/ci/critical-campaign.json": CAMPAIGN },
+  );
+  const observed = observe(repo, "G6", "ticket/demo-01");
+  // The reason names each unresolved identity, so byte-equal results mean
+  // both hosts' scanners bound the survivor to the same function bytes.
+  assertParity(observed);
+  assert.equal(observed.deno.status, 1, observed.deno.output);
+  assert.equal(decisions(observed.denoEvidence)[0]?.kind, "critical-survivor");
+  assert.match(
+    observed.deno.output,
+    /"identity":"EqualityOperator:function:[a-f0-9]{64}\+49:value > 0->value >= 0","status":"Survived"/u,
+  );
+});
+
+test("both quality hosts resolve a reviewed equivalence the same way and keep its raw outcome", (t) => {
+  const probe = mutationFixture(
+    t,
+    { "src/critical.ts": CRITICAL_SOURCE, "test/critical.test.ts": CRITICAL_CASE },
+    { ".superman/ci/critical-campaign.json": CAMPAIGN },
+  );
+  const refused = probe.runGate("G6");
+  const identity = /"identity":"([^"]*->value >= 0)"/u.exec(refused.output)?.[1];
+  assert.ok(identity, refused.output);
+  const dispositions = JSON.stringify({
+    version: 1,
+    dispositions: [
+      {
+        identity,
+        file: "src/critical.ts",
+        kind: "equivalent",
+        status: "Survived",
+        behaviour: "classify's returned label",
+        domain: "value is never zero",
+        argument: "value > 0 and value >= 0 differ only at 0",
+        evidence: "the case asserts both signs",
+        approved: "2026-11-26",
+        assumptions: [
+          { path: "test/critical.test.ts", sha256: createHash("sha256").update(CRITICAL_CASE).digest("hex") },
+        ],
+      },
+    ],
+  });
+  const repo = mutationFixture(
+    t,
+    { "src/critical.ts": CRITICAL_SOURCE, "test/critical.test.ts": CRITICAL_CASE },
+    { ".superman/ci/critical-campaign.json": CAMPAIGN, ".superman/ci/mutation-dispositions.json": dispositions },
+  );
+  const observed = observe(repo, "G6", "ticket/demo-01");
+  assert.equal(observed.node.status, 0, observed.node.output);
+  assert.equal(observed.deno.status, 0, observed.deno.output);
+  // The measured identity hash names each host's own checker bytes, so the
+  // comparison is over what was measured: the metrics and every mutant.
+  const metrics = (receipt: Record<string, unknown> | undefined) =>
+    (gateResult(receipt) as { metrics?: unknown }).metrics;
+  assert.deepEqual(metrics(observed.denoEvidence), metrics(observed.nodeEvidence));
+  assert.deepEqual(measuredMutants(observed.denoEvidence), measuredMutants(observed.nodeEvidence));
+  const disposed = measuredMutants(observed.denoEvidence).filter((mutant) => mutant.disposition);
+  assert.deepEqual(
+    disposed.map((mutant) => [mutant.identity, mutant.status, mutant.critical]),
+    [[identity, "Survived", "classification-decision"]],
+  );
+});
+
+test("both quality hosts confirm an induced loop only on Stryker's hit limit", (t) => {
+  const repo = mutationFixture(t, {
+    "src/countdown.ts":
+      "export function countdown(start: number) { let left = start; while (left > 0) { left = left - 1; } return left; }\n",
+    "test/countdown.test.ts":
+      "import { expect, test } from 'vitest'; import { countdown } from '../src/countdown.ts'; test('counts down', () => { expect(countdown(3)).toBe(0); });\n",
+  });
+  const observed = observe(repo, "G6", "ticket/demo-01");
+  assert.equal(observed.node.status, 0, observed.node.output);
+  assert.equal(observed.deno.status, 0, observed.deno.output);
+  const mutants = measuredMutants(observed.denoEvidence);
+  assert.deepEqual(mutants, measuredMutants(observed.nodeEvidence));
+  const hangs = mutants.filter((mutant) => mutant.status === "Timeout");
+  assert.equal(hangs.length, 2);
+  for (const hang of hangs) {
+    assert.equal(hang.nontermination, "confirmed");
+    assert.match(String((hang.replays as { statusReason?: string }[])[0]?.statusReason), /^Hit limit reached/u);
+  }
+});
