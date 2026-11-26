@@ -50,7 +50,9 @@ test("no caller credential reaches a gate's tool", () => {
   const run = toolEnvironment();
   expect(run.received, run.output).toBeDefined();
   // The intended rejection assertion: the credentials and the caller's branch identity that reached the tool.
-  expect(Object.keys(run.received ?? {}).filter((key) => key in CREDENTIALS || key === "HEAD_REF")).toEqual([]);
+  expect(
+    Object.keys(run.received ?? {}).filter((key) => Object.hasOwn(CREDENTIALS, key) || key === "HEAD_REF"),
+  ).toEqual([]);
 });
 
 test("the caller's ordinary settings reach a gate's tool", () => {

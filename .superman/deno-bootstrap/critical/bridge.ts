@@ -44,6 +44,7 @@ type StrykerNamespace = {
   currentTestId?: string;
   mutantCoverage?: Coverage;
   hitCount?: number;
+  hitLimit?: number;
 };
 
 /** What the bridge program observed inside the Deno child, written after the subject loaded. */
@@ -79,12 +80,21 @@ const seamUrl = take("SUPERMAN_BRIDGE_SEAM");
 const mutantId = take("SUPERMAN_BRIDGE_MUTANT");
 const testId = take("SUPERMAN_BRIDGE_TEST");
 const reportPath = take("SUPERMAN_BRIDGE_REPORT");
+const hitLimit = take("SUPERMAN_BRIDGE_HIT_LIMIT");
 type Coverage = { static: Record<string, number>; perTest: Record<string, Record<string, number>> };
-type StrykerNamespace = { activeMutant?: string; currentTestId?: string; mutantCoverage?: Coverage; hitCount?: number };
+type StrykerNamespace = {
+  activeMutant?: string;
+  currentTestId?: string;
+  mutantCoverage?: Coverage;
+  hitCount?: number;
+  hitLimit?: number;
+};
 const host = globalThis as typeof globalThis & { __stryker__?: StrykerNamespace };
 const ns: StrykerNamespace = host.__stryker__ ?? (host.__stryker__ = {});
 ns.activeMutant = mutantId;
 ns.hitCount = 0;
+// The runner's hit limit applies inside the child too, so a mutant that loops ends as the runner's Timeout.
+if (hitLimit !== "") ns.hitLimit = Number(hitLimit);
 if (testId !== "") ns.currentTestId = testId;
 const root = new URL("./", seamUrl);
 const instrumented: string[] = [];
@@ -207,6 +217,7 @@ export function runRawGates(
   rmSync(receiptPath, { force: true });
   const env = childEnvironment(owned, {
     SUPERMAN_DENO_BIN: required("SUPERMAN_DENO_BIN"),
+    GIT_CEILING_DIRECTORIES: dirname(repo.root),
     ...extra,
   });
   env.PATH = `${join(repo.root, ".tools")}:${env.PATH}`;
@@ -238,7 +249,8 @@ function absorb(ns: StrykerNamespace, coverage: Coverage | null): void {
  * run the worker is ended, so the runner scores no Killed for it; outside one
  * the case fails with the reason.
  */
-function toolFailure(ns: StrykerNamespace, reason: string): never {
+function toolFailure(ns: StrykerNamespace, directory: string, reason: string): never {
+  rmSync(directory, { recursive: true, force: true });
   if (ns.activeMutant) process.kill(process.pid, "SIGKILL");
   throw new Error(`critical bridge: ${reason}`);
 }
@@ -276,6 +288,7 @@ export function runDeno(
         SUPERMAN_BRIDGE_MUTANT: requestedMutant,
         SUPERMAN_BRIDGE_TEST: testId,
         SUPERMAN_BRIDGE_REPORT: reportPath,
+        SUPERMAN_BRIDGE_HIT_LIMIT: ns.hitLimit === undefined ? "" : String(ns.hitLimit),
       },
       encoding: "utf8",
       shell: false,
@@ -309,11 +322,12 @@ export function runDeno(
         }),
       );
     }
-    if (child.error || child.signal) toolFailure(ns, `${child.error?.message ?? child.signal}\n${child.stderr}`);
+    if (child.error || child.signal)
+      toolFailure(ns, directory, `${child.error?.message ?? child.signal}\n${child.stderr}`);
     if (report === null || typeof report.hitCount !== "number")
-      toolFailure(ns, `the bridge wrote no report (status ${child.status})\n${child.stdout}${child.stderr}`);
+      toolFailure(ns, directory, `the bridge wrote no report (status ${child.status})\n${child.stdout}${child.stderr}`);
     if (JSON.stringify(report.profile) !== JSON.stringify(LAUNCH_FLAGS))
-      toolFailure(ns, `the exec seam declares ${report.profile.join(" ")}, not the launched profile`);
+      toolFailure(ns, directory, `the exec seam declares ${report.profile.join(" ")}, not the launched profile`);
     absorb(ns, report.coverage);
     ns.hitCount = (ns.hitCount ?? 0) + report.hitCount;
     return {

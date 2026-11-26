@@ -18,7 +18,6 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
-  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -27,6 +26,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -65,63 +65,122 @@ type Group = { id: string; case: string; name: string; platform: string; spans: 
 type Campaign = { version: number; root: string; groups: Group[] };
 
 /**
- * The named fail-open fault of each group: its mutator, its replacement and
- * the exact source text it replaces inside the group's first span. `reason`
- * matches Stryker's statusReason when the intended expectation is the one
- * that failed.
+ * The named fail-open faults of each group: the mutator, the replacement and
+ * the exact source text it replaces on the given span, the case whose
+ * intended expectation must kill it, and `reason`, which matches Stryker's
+ * statusReason when that expectation is the one that failed. The first entry
+ * is the group's own named case (the campaign's `name`); its intended
+ * expectation is the one the survivor control removes.
  */
-type NamedFault = { mutator: string; replacement: string; original: string; reason: RegExp };
-const NAMED: Record<string, NamedFault> = {
-  "policy-selection-and-result-completeness": {
-    mutator: "ConditionalExpression",
-    replacement: "true",
-    original: 'declared.feedback === "full"',
-    reason: /^expected true to be false/u,
-  },
-  "hbm-artifact-identity-and-receipt-safety": {
-    mutator: "ConditionalExpression",
-    replacement: "false",
-    original: "parents.length !== 2 || parents[0] !== receipt.baseSha || parents[1] !== pr.head.sha",
-    reason: /deeply equal \{ refused: true, tested: null \}/u,
-  },
-  "policy-preflight-and-tool-routing": {
-    mutator: "ConditionalExpression",
-    replacement: "false",
-    original: 'feedback === "partial" && scope !== "staged"',
-    reason: /deeply equal \{ kind: 'skipped-required-work'/u,
-  },
-  "coverage-inventory-and-floor-safety": {
-    mutator: "ConditionalExpression",
-    replacement: "false",
-    original: "!denoScope.members.includes(file)",
-    reason: /deeply equal \{ status: 1, refused: true \}/u,
-  },
-  "duplication-and-mutation-evidence": {
-    mutator: "ConditionalExpression",
-    replacement: "false",
-    original: "minTokens !== 50 || minLines !== 5",
-    reason: /deeply equal \{ kind: 'policy-refusal'/u,
-  },
-  "protected-path-and-traceability-policy": {
-    mutator: "ConditionalExpression",
-    replacement: "false",
-    original: "policy.paths.has(f) || (matchesAny(f, policy.globs) && !matchesAny(f, KNOWLEDGE))",
-    reason: /deeply equal \{ status: 1, refused: true \}/u,
-  },
-  "approval-and-credential-boundaries": {
-    mutator: "ConditionalExpression",
-    replacement: "false",
-    original:
-      '/^(?:GIT_|GITHUB_|GH_|SUPERMAN_APP_)/u.test(key) ||\n      ["HEAD_SHA", "BASE_SHA", "HEAD_REF", "BASE_REF"].includes(key)',
-    reason: /^expected \[ .+ \] to deeply equal \[\]/u,
-  },
-  "path-and-process-safety": {
-    mutator: "BlockStatement",
-    replacement: "{}",
-    original: '{\n      Deno.kill(-result.pid, "SIGKILL");\n    }',
-    reason: /deeply equal \{ grandchildEnded: true \}/u,
-  },
+type NamedFault = {
+  span: number;
+  mutator: string;
+  replacement: string;
+  original: string;
+  test: string;
+  reason: RegExp;
 };
+const NAMED: Record<string, NamedFault[]> = {
+  "policy-selection-and-result-completeness": [
+    {
+      span: 0,
+      mutator: "ConditionalExpression",
+      replacement: "true",
+      original: 'declared.feedback === "full"',
+      test: "a partial stage run without a gate selection never claims the full bar",
+      reason: /^expected true to be false/u,
+    },
+  ],
+  "hbm-artifact-identity-and-receipt-safety": [
+    {
+      span: 0,
+      mutator: "ConditionalExpression",
+      replacement: "false",
+      original: "parents.length !== 2 || parents[0] !== receipt.baseSha || parents[1] !== pr.head.sha",
+      test: "a CI run over the head alone is refused as an untested merge",
+      reason: /deeply equal \{ refused: true, tested: null \}/u,
+    },
+  ],
+  "policy-preflight-and-tool-routing": [
+    {
+      span: 0,
+      mutator: "ConditionalExpression",
+      replacement: "false",
+      original: 'feedback === "partial" && scope !== "staged"',
+      test: "a partial stage declared over the whole repository is refused",
+      reason: /deeply equal \{ kind: 'skipped-required-work'/u,
+    },
+  ],
+  "coverage-inventory-and-floor-safety": [
+    {
+      span: 0,
+      mutator: "ConditionalExpression",
+      replacement: "false",
+      original: "!denoScope.members.includes(file)",
+      test: "an unmodeled source file in the Deno root is refused by name",
+      reason: /deeply equal \{ status: 1, refused: true \}/u,
+    },
+    {
+      span: 1,
+      mutator: "ConditionalExpression",
+      replacement: "false",
+      original: "counts.covered * 100 < policy.minimum[metric] * counts.total",
+      test: "a root below its floor reports the shortfall",
+      reason: /to deeply equal \{ status: 1, verdict: 'fail'/u,
+    },
+  ],
+  "duplication-and-mutation-evidence": [
+    {
+      span: 0,
+      mutator: "ConditionalExpression",
+      replacement: "false",
+      original: "minTokens !== 50 || minLines !== 5",
+      test: "a lowered token floor is refused",
+      reason: /deeply equal \{ kind: 'policy-refusal'/u,
+    },
+  ],
+  "protected-path-and-traceability-policy": [
+    {
+      span: 0,
+      mutator: "ConditionalExpression",
+      replacement: "false",
+      original: "policy.paths.has(f) || (matchesAny(f, policy.globs) && !matchesAny(f, KNOWLEDGE))",
+      test: "a ticket PR that changes a protected path is refused",
+      reason: /deeply equal \{ status: 1, refused: true \}/u,
+    },
+  ],
+  "approval-and-credential-boundaries": [
+    {
+      span: 0,
+      mutator: "ConditionalExpression",
+      replacement: "false",
+      original:
+        '/^(?:GIT_|GITHUB_|GH_|SUPERMAN_APP_)/u.test(key) ||\n      ["HEAD_SHA", "BASE_SHA", "HEAD_REF", "BASE_REF"].includes(key)',
+      test: "no caller credential reaches a gate's tool",
+      reason: /^expected \[ .+ \] to deeply equal \[\]/u,
+    },
+    {
+      span: 1,
+      mutator: "StringLiteral",
+      replacement: '""',
+      original: '"none"',
+      test: "a raw receipt never claims merge authority",
+      reason: /expected '' to be 'none'/u,
+    },
+  ],
+  "path-and-process-safety": [
+    {
+      span: 0,
+      mutator: "BlockStatement",
+      replacement: "{}",
+      original: '{\n      Deno.kill(-result.pid, "SIGKILL");\n    }',
+      test: "an owned child's process group is killed with it",
+      reason: /deeply equal \{ grandchildEnded: true \}/u,
+    },
+  ],
+};
+/** The marker the named case carries above its intended expectation; the survivor control removes that statement. */
+const INTENDED_MARKER = "The intended rejection assertion";
 
 type Mutant = {
   id: string;
@@ -204,44 +263,41 @@ function ownedRoot(t: TestContext, prefix: string): string {
 }
 
 /**
- * The owned snapshot: the lane's `.superman` tree and the two root files its
- * fixtures read, copied from the working tree (tracked and unignored files),
- * with the installed modules linked. The digest binds every copied byte.
+ * The owned snapshot: the lane head's committed `.superman` tree and the two
+ * root files its fixtures read, exported from HEAD (never the working copy),
+ * with the installed modules linked. Every exported file's digest is kept, so
+ * each group can check that no earlier run left a module changed.
  */
-function takeSnapshot(root: string): { path: string; digest: string; files: number; clean: boolean } {
+type Snapshot = { root: string; path: string; head: string; digest: string; files: Record<string, string> };
+
+function takeSnapshot(root: string): Snapshot {
   const path = join(root, "snapshot");
-  const listed = execFileSync(
-    "git",
-    [
-      "-C",
-      REPOSITORY,
-      "ls-files",
-      "-z",
-      "--cached",
-      "--others",
-      "--exclude-standard",
-      "--",
-      ".superman",
-      "package.json",
-      "pnpm-lock.yaml",
-    ],
-    { encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: process.env.HOME ?? "" } },
-  )
-    .split("\0")
-    .filter((file) => file && existsSync(join(REPOSITORY, file)))
-    .sort();
-  const hash = createHash("sha256");
-  for (const file of listed) {
-    mkdirSync(dirname(join(path, file)), { recursive: true });
-    copyFileSync(join(REPOSITORY, file), join(path, file));
-    hash.update(`${file}\0${sha256(readFileSync(join(path, file)))}\n`);
-  }
-  symlinkSync(NODE_MODULES, join(path, "node_modules"), "dir");
-  const status = execFileSync("git", ["-C", REPOSITORY, "status", "--porcelain=v1", "--", ".superman"], {
-    encoding: "utf8",
-    env: { PATH: "/usr/bin:/bin", HOME: process.env.HOME ?? "" },
+  mkdirSync(path);
+  const env = { PATH: "/usr/bin:/bin", HOME: process.env.HOME ?? "" };
+  const inputs = ["--", ".superman", "package.json", "pnpm-lock.yaml"];
+  const head = execFileSync("git", ["-C", REPOSITORY, "rev-parse", "HEAD"], { encoding: "utf8", env }).trim();
+  const archive = execFileSync("git", ["-C", REPOSITORY, "archive", "--format=tar", head, ...inputs], {
+    env,
+    maxBuffer: 256 * 1024 * 1024,
   });
-  return { path, digest: hash.digest("hex"), files: listed.length, clean: status === "" };
+  execFileSync("tar", ["-x", "-f", "-", "-C", path], { input: archive, env });
+  const listed = execFileSync("git", ["-C", REPOSITORY, "ls-tree", "-r", "-z", "--name-only", head, ...inputs], {
+    encoding: "utf8",
+    env,
+  })
+    .split("\0")
+    .filter(Boolean)
+    .sort();
+  const files = Object.fromEntries(listed.map((file) => [file, sha256(readFileSync(join(path, file)))]));
+  const digest = sha256(listed.map((file) => `${file}\0${files[file]}\n`).join(""));
+  symlinkSync(NODE_MODULES, join(path, "node_modules"), "dir");
+  return { root, path, head, digest, files };
+}
+
+/** Every exported file still holds the bytes HEAD recorded: no earlier run left the snapshot changed. */
+function assertSnapshotIntact(snapshot: Snapshot): void {
+  for (const [file, digest] of Object.entries(snapshot.files))
+    assert.equal(sha256(readFileSync(join(snapshot.path, file))), digest, `${file} changed in the snapshot`);
 }
 
 function loadCampaign(snapshot: string): Campaign {
@@ -258,12 +314,11 @@ function lineColumn(text: string, offset: number): { line: number; column: numbe
 }
 
 /**
- * Resolve a text-anchored span against the snapshot module: refused when the
- * text is missing, or repeats without an occurrence index, or the index is
- * out of range.
+ * Resolve a text-anchored span against a module's text: refused when the text
+ * is missing, or repeats without an occurrence index, or the index is out of
+ * range. Stryker's mutate range takes a 1-based line and a 0-based column.
  */
-function resolveSpan(snapshot: string, root: string, span: Span): Resolved {
-  const text = readFileSync(join(snapshot, root, span.module), "utf8");
+function resolveSpan(text: string, root: string, span: Span): Resolved {
   const starts: number[] = [];
   for (let at = text.indexOf(span.anchor); at >= 0; at = text.indexOf(span.anchor, at + 1)) starts.push(at);
   if (!starts.length) throw new Error(`${span.module}: the anchor text is missing`);
@@ -274,12 +329,7 @@ function resolveSpan(snapshot: string, root: string, span: Span): Resolved {
   const end = start + span.anchor.length;
   const from = lineColumn(text, start);
   const to = lineColumn(text, end);
-  return {
-    ...span,
-    start,
-    end,
-    range: `${root}/${span.module}:${from.line}:${from.column}-${to.line}:${to.column}`,
-  };
+  return { ...span, start, end, range: `${root}/${span.module}:${from.line}:${from.column}-${to.line}:${to.column}` };
 }
 
 /** A mutant's absolute character offsets in its module, from the report's 1-based line and column. */
@@ -325,6 +375,9 @@ function killGroup(pgid: number): void {
   }
 }
 
+/** Every process group this host started and has not reaped yet; the final hook kills what is left. */
+const liveGroups = new Set<number>();
+
 /**
  * Run a command as the leader of its own process group. After the leader
  * exits the group gets a grace period to empty on its own; then whatever is
@@ -347,6 +400,7 @@ async function runReaped(
   const closed = once(child, "close");
   const pgid = child.pid;
   if (pgid === undefined) throw new Error(`${file} did not start`);
+  liveGroups.add(pgid);
   const observedLive = !groupIsGone(pgid);
   let stdout = "";
   let stderr = "";
@@ -366,7 +420,9 @@ async function runReaped(
   await closed;
   const deadline = Date.now() + 10_000;
   while (!groupIsGone(pgid) && Date.now() < deadline) await delay(50);
-  return { status, signal, stdout, stderr, observedLive, leftAfterGrace, groupGone: groupIsGone(pgid) };
+  const groupGone = groupIsGone(pgid);
+  if (groupGone) liveGroups.delete(pgid);
+  return { status, signal, stdout, stderr, observedLive, leftAfterGrace, groupGone };
 }
 
 function assertReaped(run: Run, what: string): void {
@@ -375,17 +431,18 @@ function assertReaped(run: Run, what: string): void {
   assert.equal(run.groupGone, true, `${what}: a process survived the reap`);
 }
 
+const PNPM = join(homedir(), ".local/share/pnpm/.tools/pnpm/12.16.1/node_modules/pnpm/bin/pnpm.mjs");
+
 /** The environment every run in the snapshot gets: nothing of the caller's beyond the named inputs. */
 function runEnvironment(root: string, deno: string, outcomes?: string): NodeJS.ProcessEnv {
   for (const dir of ["home", "tmp"]) mkdirSync(join(root, dir), { recursive: true });
-  const pnpm = join(homedir(), ".local/share/pnpm/.tools/pnpm/12.16.1/node_modules/pnpm/bin/pnpm.mjs");
   return {
     PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
     HOME: join(root, "home"),
     TMPDIR: join(root, "tmp"),
     CI: "true",
     SUPERMAN_DENO_BIN: deno,
-    ...(existsSync(pnpm) ? { SUPERMAN_TEST_PNPM: pnpm } : {}),
+    ...(existsSync(PNPM) ? { SUPERMAN_TEST_PNPM: PNPM } : {}),
     ...(outcomes ? { SUPERMAN_CRITICAL_OUTCOMES: outcomes } : {}),
   };
 }
@@ -403,8 +460,21 @@ function testName(report: Report, id: string): string {
   throw new Error(`unknown Stryker test id ${id}`);
 }
 
-function describeMutant(mutant: Mutant, at: number): string {
-  return `${mutant.id}@${at}:${mutant.mutatorName}->${JSON.stringify(mutant.replacement)}=${mutant.status}`;
+function describeMutant(report: Report, item: Located): string {
+  const { mutant } = item;
+  const by = (mutant.killedBy ?? []).map((id) => testName(report, id)).join("|");
+  return `${item.span.module}#${mutant.id}@${item.at}:${mutant.mutatorName}->${JSON.stringify(mutant.replacement)}=${mutant.status} by ${by} :: ${JSON.stringify(mutant.statusReason ?? "")}`;
+}
+
+/** The case file without its named case's intended expectation: the statement below the marker, removed. */
+function withoutIntendedExpectation(source: string): string {
+  const lines = source.split("\n");
+  const marker = lines.findIndex((line) => line.includes(INTENDED_MARKER));
+  assert.equal(marker >= 0, true, "the named case carries no intended-expectation marker");
+  let end = marker + 1;
+  while (end < lines.length && !(lines[end] ?? "").trimEnd().endsWith(");")) end += 1;
+  assert.equal(end < lines.length, true, "the intended expectation has no end");
+  return [...lines.slice(0, marker + 1), ...lines.slice(end + 1)].join("\n");
 }
 
 /** The healthy control: the group's case file passes, unmutated, through actual Deno. */
@@ -414,7 +484,7 @@ async function healthy(t: TestContext, deno: string, snapshot: string, group: Gr
   const run = await runReaped(
     process.execPath,
     [VITEST_BIN, "run", "--config", VITEST_CONFIG, "--reporter=json", `--outputFile=${output}`, group.case],
-    { cwd: snapshot, env: runEnvironment(root, deno), timeoutMs: 900_000 },
+    { cwd: snapshot, env: runEnvironment(root, deno), timeoutMs: 600_000 },
   );
   assertReaped(run, `${group.id} healthy run`);
   assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
@@ -436,15 +506,29 @@ async function healthy(t: TestContext, deno: string, snapshot: string, group: Gr
   t.diagnostic(`${group.id}: healthy ${titles.length} passed`);
 }
 
-/** One Stryker run over the group's declared spans, in place in the snapshot. */
-async function measureGroup(t: TestContext, deno: string, snapshot: string, campaign: Campaign, group: Group) {
+type Located = { mutant: Mutant; at: number; span: Resolved; original: string };
+type Measured = {
+  spans: Resolved[];
+  modules: string[];
+  report: Report;
+  reportSha256: string;
+  outcomes: ChildOutcome[];
+  located: Located[];
+};
+
+/** One Stryker run over the group's declared spans, in place in the snapshot; the mutated modules are checked restored. */
+async function measureGroup(
+  t: TestContext,
+  deno: string,
+  snapshot: Snapshot,
+  campaign: Campaign,
+  group: Group,
+): Promise<Measured> {
   const root = ownedRoot(t, "stryker");
   const outcomesDir = join(root, "outcomes");
-  const spans = group.spans.map((span) => resolveSpan(snapshot, campaign.root, span));
+  const text = (module: string) => readFileSync(join(snapshot.path, campaign.root, module), "utf8");
+  const spans = group.spans.map((span) => resolveSpan(text(span.module), campaign.root, span));
   const modules = [...new Set(spans.map((span) => span.module))];
-  const before = Object.fromEntries(
-    modules.map((module) => [module, sha256(readFileSync(join(snapshot, campaign.root, module)))]),
-  );
   const run = await runReaped(
     process.execPath,
     [
@@ -454,50 +538,57 @@ async function measureGroup(t: TestContext, deno: string, snapshot: string, camp
       "--allowConsoleColors",
       "false",
       "--mutate",
-      spans.map((span) => span.range).join(","),
+      spans.map((s) => s.range).join(","),
     ],
-    { cwd: snapshot, env: runEnvironment(root, deno, outcomesDir), timeoutMs: 3_600_000 },
+    { cwd: snapshot.path, env: runEnvironment(root, deno, outcomesDir), timeoutMs: 2_400_000 },
   );
   assertReaped(run, `${group.id} Stryker run`);
   assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
-  const reportBytes = readFileSync(join(snapshot, REPORT));
-  rmSync(join(snapshot, REPORT));
-  const report = JSON.parse(reportBytes.toString("utf8")) as Report;
-  const outcomes = readOutcomes(outcomesDir);
-  // The in-place run restored every mutated module's bytes.
+  const reportBytes = readFileSync(join(snapshot.path, REPORT));
+  rmSync(join(snapshot.path, REPORT));
   for (const module of modules)
-    assert.equal(sha256(readFileSync(join(snapshot, campaign.root, module))), before[module], `${module} not restored`);
-  return { spans, modules, before, run, report, reportSha256: sha256(reportBytes), outcomes };
+    assert.equal(
+      sha256(text(module)),
+      snapshot.files[`${campaign.root}/${module}`],
+      `${module} was not restored after the in-place run`,
+    );
+  const report = JSON.parse(reportBytes.toString("utf8")) as Report;
+  const located = locate(report, campaign, spans, modules);
+  return { spans, modules, report, reportSha256: sha256(reportBytes), outcomes: readOutcomes(outcomesDir), located };
 }
 
-function assertGroup(
-  group: Group,
-  campaign: Campaign,
-  measured: Awaited<ReturnType<typeof measureGroup>>,
-  deno: string,
-) {
-  const { spans, modules, before, report, outcomes } = measured;
-  assert.equal(report.framework?.name, "StrykerJS");
-  assert.equal(report.framework?.version, "10.1.1");
-  assert.equal(report.config?.inPlace, true);
-  assert.equal(report.config?.testRunner, "vitest");
-  assert.equal(report.config?.coverageAnalysis, "perTest");
-  // Only the declared modules were mutated, and the report's own copy of each is the snapshot's bytes.
-  assert.deepEqual(Object.keys(report.files).sort(), modules.map((module) => `${campaign.root}/${module}`).sort());
-  for (const module of modules)
-    assert.equal(sha256(report.files[`${campaign.root}/${module}`]?.source ?? ""), before[module]);
-  // The whole critical suite stood against every mutant: the report ran each declared case file.
-  assert.deepEqual(Object.keys(report.testFiles ?? {}).sort(), campaign.groups.map((item) => item.case).sort());
-  const located: Array<{ mutant: Mutant; at: number; span: Resolved; original: string }> = [];
+/** Every reported mutant, placed on the declared span that contains it; one outside every span is refused. */
+function locate(report: Report, campaign: Campaign, spans: Resolved[], modules: string[]): Located[] {
+  const located: Located[] = [];
   for (const module of modules) {
-    const text = report.files[`${campaign.root}/${module}`]?.source ?? "";
-    for (const mutant of report.files[`${campaign.root}/${module}`]?.mutants ?? []) {
+    const file = report.files[`${campaign.root}/${module}`];
+    const text = file?.source ?? "";
+    for (const mutant of file?.mutants ?? []) {
       const where = offsets(text, mutant);
       const span = spans.find((item) => item.module === module && where.start >= item.start && where.end <= item.end);
       assert.ok(span, `${module} mutant ${mutant.id} lies outside every declared span`);
       located.push({ mutant, at: where.start - span.start, span, original: text.slice(where.start, where.end) });
     }
   }
+  return located;
+}
+
+/** The report is the pinned runner's, over exactly the declared modules' snapshot bytes, with every case file. */
+function assertReportShape(measured: Measured, campaign: Campaign, snapshot: Snapshot): void {
+  const { report, modules, spans, located } = measured;
+  assert.equal(report.framework?.name, "StrykerJS");
+  assert.equal(report.framework?.version, "10.1.1");
+  assert.equal(report.config?.inPlace, true);
+  assert.equal(report.config?.testRunner, "vitest");
+  assert.equal(report.config?.coverageAnalysis, "perTest");
+  assert.deepEqual(Object.keys(report.files).sort(), modules.map((module) => `${campaign.root}/${module}`).sort());
+  for (const module of modules)
+    assert.equal(
+      sha256(report.files[`${campaign.root}/${module}`]?.source ?? ""),
+      snapshot.files[`${campaign.root}/${module}`],
+    );
+  // The whole critical suite stood against every mutant: the report ran each declared case file.
+  assert.deepEqual(Object.keys(report.testFiles ?? {}).sort(), campaign.groups.map((item) => item.case).sort());
   // Every declared span produced mutants: a span with none was not discovered.
   for (const span of spans)
     assert.equal(
@@ -507,29 +598,25 @@ function assertGroup(
     );
   for (const { mutant } of located)
     assert.equal(INVALID_STATUSES.includes(mutant.status), false, `${mutant.id}: ${mutant.status}`);
+}
 
-  // The named fail-open fault is killed by the named case's intended expectation.
-  const named = NAMED[group.id];
-  assert.ok(named, `no named fault for ${group.id}`);
-  const first = spans[0] as Resolved;
-  const faults = located.filter(
+/** The named fault, found by its span, mutator, replacement and replaced text; exactly one must match. */
+function namedFault(measured: Measured, named: NamedFault): Mutant {
+  const span = measured.spans[named.span];
+  const faults = measured.located.filter(
     (item) =>
-      item.span === first &&
+      item.span === span &&
       item.original === named.original &&
       item.mutant.mutatorName === named.mutator &&
       item.mutant.replacement === named.replacement,
   );
-  assert.equal(faults.length, 1, `expected one named fault, found ${faults.length}`);
-  const fault = (faults[0] as { mutant: Mutant }).mutant;
-  assert.equal(fault.status, "Killed", `${group.id} named fault ${fault.id}: ${fault.status}`);
-  assert.equal(testName(report, fault.killedBy?.[0] ?? ""), group.name);
-  assert.match(fault.statusReason ?? "", named.reason);
+  assert.equal(faults.length, 1, `expected one named fault ${JSON.stringify(named.original)}, found ${faults.length}`);
+  return (faults[0] as Located).mutant;
+}
 
-  // Every mandatory mutant is Killed: no outcome on a declared span is left undetected.
-  for (const { mutant, at } of located)
-    assert.equal(mutant.status, "Killed", `${group.id}: unresolved mandatory mutant ${describeMutant(mutant, at)}`);
-
-  // Attribution and activation, read from every bridged child.
+/** Each child ran actual Deno over the instrumented modules; the dry run hit nothing; each mutant was active. */
+function assertAttribution(measured: Measured, deno: string, label: string): void {
+  const { outcomes, modules, located } = measured;
   assert.equal(outcomes.length > 0, true, "no child outcome was recorded");
   for (const child of outcomes) {
     assert.ok(child.report, `child of worker ${child.pid} wrote no bridge report`);
@@ -551,33 +638,30 @@ function assertGroup(
       assert.equal(runs.length, 0, `${mutant.id} is NoCoverage yet a child ran it`);
       continue;
     }
-    assert.equal(runs.length > 0, true, `no child ran mutant ${mutant.id}`);
     const hits = runs.reduce((sum, child) => sum + (child.report?.hitCount ?? 0), 0);
     assert.equal(hits >= 1, true, `mutant ${mutant.id} was never active in a child`);
   }
-  // Every worker that ran a child is gone.
   assert.equal(pidIsGone(process.pid), false, "the liveness check cannot see a live process");
   for (const child of outcomes) assert.equal(pidIsGone(child.pid), true, `worker ${child.pid} is still alive`);
-
   const mutantRuns = outcomes.filter((child) => child.requestedMutant !== "");
   for (const [i, a] of mutantRuns.entries())
     for (const b of mutantRuns.slice(i + 1))
       if (a.pid !== b.pid && a.startedAt < b.finishedAt && b.startedAt < a.finishedAt)
-        overlaps.push(`${group.id}: ${a.pid}:${a.requestedMutant}~${b.pid}:${b.requestedMutant}`);
-  return { located, fault };
+        overlaps.push(`${label}: ${a.pid}:${a.requestedMutant}~${b.pid}:${b.requestedMutant}`);
 }
 
-let snapshotState: { root: string; path: string; digest: string; files: number; clean: boolean } | undefined;
+let snapshotState: Snapshot | undefined;
 
-function sharedSnapshot(): { path: string; digest: string; files: number; clean: boolean } {
+function sharedSnapshot(): Snapshot {
   if (snapshotState) return snapshotState;
   const root = realpathSync(mkdtempSync(join(tmpdir(), "superman-mp2-snapshot-")));
   ownedRoots.push(root);
-  snapshotState = { root, ...takeSnapshot(root) };
+  snapshotState = takeSnapshot(root);
   return snapshotState;
 }
 
 test.after(() => {
+  for (const pgid of liveGroups) killGroup(pgid);
   if (snapshotState) rmSync(snapshotState.root, { recursive: true, force: true });
 });
 
@@ -585,36 +669,85 @@ const declaredGroups = JSON.parse(
   readFileSync(join(REPOSITORY, ".superman/ci/critical-campaign.json"), "utf8"),
 ) as Campaign;
 
+test("the span resolver refuses a missing, a repeated and an out-of-range anchor", () => {
+  const text = "a();\nb();\na();\n";
+  assert.throws(() => resolveSpan(text, "root", { module: "m.ts", anchor: "c();" }), /the anchor text is missing/u);
+  assert.throws(() => resolveSpan(text, "root", { module: "m.ts", anchor: "a();" }), /repeats 2 times/u);
+  assert.throws(
+    () => resolveSpan(text, "root", { module: "m.ts", anchor: "a();", occurrence: 2 }),
+    /occurrence 2 is out of range/u,
+  );
+  const second = resolveSpan(text, "root", { module: "m.ts", anchor: "a();", occurrence: 1 });
+  assert.deepEqual([second.start, second.end, second.range], [10, 14, "root/m.ts:3:0-3:4"]);
+});
+
 for (const declared of declaredGroups.groups) {
-  test(`critical group ${declared.id}: healthy control, named kill and every mandatory mutant`, {
-    timeout: 4_200_000,
+  test(`critical group ${declared.id}: healthy control, named kills, every mandatory mutant, survivor control`, {
+    timeout: 6_000_000,
   }, async (t) => {
     const deno = requireDeno();
     requireToolIdentities();
     const snapshot = sharedSnapshot();
+    assertSnapshotIntact(snapshot);
     const campaign = loadCampaign(snapshot.path);
     const group = campaign.groups.find((item) => item.id === declared.id) as Group;
     assert.ok(group, `${declared.id} is not declared in the snapshot`);
-    t.diagnostic(`snapshot ${snapshot.digest} (${snapshot.files} files, .superman clean: ${snapshot.clean})`);
+    const named = NAMED[group.id] ?? [];
+    assert.equal(named[0]?.test, group.name, "the first named fault belongs to the group's named case");
+    t.diagnostic(`snapshot of HEAD ${snapshot.head}: ${snapshot.digest} (${Object.keys(snapshot.files).length} files)`);
+    t.diagnostic(`pinned pnpm for the raw fixtures: ${existsSync(PNPM) ? PNPM : "absent"}`);
+    t.diagnostic(`${group.id}: case sha256 ${snapshot.files[group.case]}`);
     await healthy(t, deno, snapshot.path, group);
-    const measured = await measureGroup(t, deno, snapshot.path, campaign, group);
+
+    const measured = await measureGroup(t, deno, snapshot, campaign, group);
     t.diagnostic(`${group.id}: spans ${measured.spans.map((span) => span.range).join(" ")}`);
     t.diagnostic(`${group.id}: report sha256 ${measured.reportSha256}`);
-    t.diagnostic(`${group.id}: case sha256 ${sha256(readFileSync(join(snapshot.path, group.case)))}`);
-    const all: string[] = [];
-    for (const module of measured.modules) {
-      const text = measured.report.files[`${campaign.root}/${module}`]?.source ?? "";
-      for (const mutant of measured.report.files[`${campaign.root}/${module}`]?.mutants ?? []) {
-        const span = measured.spans.find((item) => item.module === module);
-        all.push(
-          `${describeMutant(mutant, offsets(text, mutant).start - (span?.start ?? 0))} by ${(mutant.killedBy ?? []).map((id) => testName(measured.report, id)).join("|")} :: ${JSON.stringify(mutant.statusReason ?? "")}`,
-        );
-      }
+    t.diagnostic(
+      `${group.id}: mutants\n${measured.located.map((item) => describeMutant(measured.report, item)).join("\n")}`,
+    );
+    assertReportShape(measured, campaign, snapshot);
+    for (const fault of named) {
+      const mutant = namedFault(measured, fault);
+      assert.equal(mutant.status, "Killed", `${group.id} named fault ${mutant.id}: ${mutant.status}`);
+      assert.equal(testName(measured.report, mutant.killedBy?.[0] ?? ""), fault.test);
+      assert.match(mutant.statusReason ?? "", fault.reason);
     }
-    t.diagnostic(`${group.id}: mutants\n${all.join("\n")}`);
-    const { located, fault } = assertGroup(group, campaign, measured, deno);
+    // Every mandatory mutant is Killed: no outcome on a declared span is left undetected.
+    for (const item of measured.located)
+      assert.equal(
+        item.mutant.status,
+        "Killed",
+        `unresolved mandatory mutant ${describeMutant(measured.report, item)}`,
+      );
+    assertAttribution(measured, deno, group.id);
+
+    // The survivor control: without its intended expectation, the named case no longer kills the named fault.
+    const casePath = join(snapshot.path, group.case);
+    const original = readFileSync(casePath, "utf8");
+    writeFileSync(casePath, withoutIntendedExpectation(original));
+    let control: Measured;
+    try {
+      control = await measureGroup(t, deno, snapshot, campaign, group);
+    } finally {
+      writeFileSync(casePath, original);
+    }
+    assertSnapshotIntact(snapshot);
+    t.diagnostic(`${group.id}: control report sha256 ${control.reportSha256}`);
+    const fault = namedFault(control, named[0] as NamedFault);
+    t.diagnostic(
+      `${group.id}: control named fault ${describeMutant(control.report, control.located.find((item) => item.mutant === fault) as Located)}`,
+    );
+    for (const { mutant } of control.located)
+      assert.equal(INVALID_STATUSES.includes(mutant.status), false, `control ${mutant.id}: ${mutant.status}`);
+    assert.equal(
+      fault.status === "Killed" && testName(control.report, fault.killedBy?.[0] ?? "") === group.name,
+      false,
+      "the named case still kills the named fault without its intended expectation",
+    );
+    assertAttribution(control, deno, `${group.id} control`);
+    const killed = measured.located.filter((item) => item.mutant.status === "Killed").length;
     campaignSummary.push(
-      `${group.id}: ${located.filter((item) => item.mutant.status === "Killed").length}/${located.length} killed; named ${fault.id} ${JSON.stringify(fault.statusReason)}`,
+      `${group.id}: ${killed}/${measured.located.length} killed; control named fault ${fault.status} by ${(fault.killedBy ?? []).map((id) => testName(control.report, id)).join("|") || "none"}`,
     );
   });
 }

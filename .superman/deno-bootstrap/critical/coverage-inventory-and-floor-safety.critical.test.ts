@@ -10,21 +10,21 @@ import { readdirSync, readFileSync, symlinkSync } from "node:fs";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, test } from "vitest";
-import { childEnvironment, DENO_ROOT, fixtureGit, ownedDirectory, runDeno, writeIn } from "./bridge.ts";
+import { childEnvironment, DENO_ROOT, fixtureGit, LAUNCH_FLAGS, ownedDirectory, runDeno, writeIn } from "./bridge.ts";
 
 const SNAPSHOT = join(DENO_ROOT, "../..");
 
 /**
  * A process test that runs the member under actual Deno, so the collector
  * measures it. It spawns through the snapshot's own owned-child seam, as the
- * twin's process suites do.
+ * twin's process suites do, under the operational launch flags.
  */
 const SUITE = `import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runOwned } from ${JSON.stringify(pathToFileURL(join(SNAPSHOT, ".superman/ci/replay.ts")).href)};
 test("the member runs under Deno", () => {
   const member = new URL("../value.ts", import.meta.url).pathname;
-  const run = runOwned(process.env.FIXTURE_DENO ?? "", ["run", "--no-config", "--allow-read", member], {
+  const run = runOwned(process.env.FIXTURE_DENO ?? "", ["run", ...${JSON.stringify(LAUNCH_FLAGS)}, member], {
     env: process.env,
     encoding: "utf8",
     shell: false,

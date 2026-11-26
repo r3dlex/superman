@@ -3,8 +3,9 @@
 //
 // A fixture driver, written outside the Deno root, imports the twin's own exec
 // seam and runs a middle child under runOwned with a short bound. The middle
-// child starts a grandchild that would outlive it and then never returns. The
-// case reads whether the grandchild survived the bounded child.
+// child starts a grandchild that would outlive it, waits until the grandchild
+// has written its pid, and then never returns. The case reads whether the
+// grandchild survived the bounded child.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -21,13 +22,21 @@ const deno = Deno.env.get("SUPERMAN_DRIVER_DENO")!;
 spawn(deno, ["run", ...denoPermissions({ write: [root] }), root + "/grandchild.ts", root + "/grandchild.pid"], {
   stdio: ["ignore", "pipe", "pipe"],
 });
+for (;;) {
+  try {
+    Deno.statSync(root + "/grandchild.pid");
+    break;
+  } catch {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
 await new Promise(() => {});
 `;
 
 const DRIVER = `import { denoPermissions, runOwned } from "SEAM_URL";
 const root = Deno.env.get("SUPERMAN_DRIVER_ROOT")!;
 const deno = Deno.env.get("SUPERMAN_DRIVER_DENO")!;
-const result = await runOwned(deno, ["run", ...denoPermissions({ write: [root], env: true, run: [deno] }), root + "/middle.ts"], { timeout: 3000 });
+const result = await runOwned(deno, ["run", ...denoPermissions({ write: [root], env: true, run: [deno] }), root + "/middle.ts"], { timeout: 10000 });
 console.log(JSON.stringify({ code: result.error?.code, signal: result.signal, status: result.status }));
 `;
 
