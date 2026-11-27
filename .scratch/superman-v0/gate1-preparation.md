@@ -3505,6 +3505,15 @@ The `policyInputs` STOP item is **closed**: the registration's 11 raw-routing an
 - André's confirmation of the twin-refusal reading in A.
 - André's acceptance of the raw-fixture `--git-dir` repository naming.
 
+##### MP2 open items decided — 2026-11-27
+
+André's decisions of 2026-11-27, relayed by the coordinator, verbatim:
+1. "Twin coverage check: \"Accept the port\". The twin's collector now refuses any exclusion list other than the reviewed one, matching Node. That is accepted, not just the two entries."
+2. "Raw fixture naming: \"Accept --git-dir\". The shared raw fixture names its repo with `--git-dir` instead of `-C` + `GIT_CEILING_DIRECTORIES`. Accepted as a deviation from the authorization's wording."
+3. "MP3's unreviewed choices are accepted (containment, function-in-statement binding, killedBy \"includes\"). Your host keeping the stricter `killedBy[0]` stays as preparation evidence."
+
+These close MP2's open items on the twin-refusal reading and the raw-fixture naming. MP2's host keeps `killedBy[0]` as preparation evidence, and G6 enforces "includes". Still carried: G6's (`case`, `name`) match does not fire inside G6's own scope; that is MP5/MP6 wiring. Next, both lanes are reviewed once more and landed locally on `spec/superman-v0` by the coordinator, with no push. MP2 lands nothing itself.
+
 #### MP3 — Enforce critical outcomes and reviewed dispositions
 
 **Blocked by:** MP1. May proceed alongside MP2.
