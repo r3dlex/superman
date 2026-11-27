@@ -256,6 +256,11 @@ function whichPnpm(): string {
   return result.stdout.trim();
 }
 
+/** The reviewed bootstrap policy's registered inputs, copied into every fixture with the policy itself. */
+function policyInputs(): string[] {
+  return JSON.parse(readFileSync(join(repository, ".superman/ci/bootstrap.json"), "utf8")).policyInputs as string[];
+}
+
 /**
  * A disposable repository with a reviewed base, a candidate head and the
  * reviewed stage inventory the gate reads.
@@ -291,6 +296,9 @@ function fixture(
     "stryker.config.json",
     ".superman/ci/bootstrap.json",
     ".superman/ci/coverage.json",
+    // Every registered policy input, read from the reviewed bootstrap policy:
+    // G4 refuses a registered input the fixture does not hold.
+    ...policyInputs(),
   ]) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     copyFileSync(join(repository, file), join(root, file));
