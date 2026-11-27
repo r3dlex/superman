@@ -167,8 +167,8 @@ async function main() {
   )
     throw new Error("Coverage policy requires at least 90% in every metric and a 100% target");
   // Exclusions are reviewed test-only modeling, exactly as the Node original
-  // reviews them: an unreviewed path is refused, and removing a reviewed path
-  // only makes the scope model stricter.
+  // reviews them: the declared list must equal the reviewed list, so adding
+  // or removing a path is a reviewed policy change.
   const reviewedExclusions = [
     "**/*.d.ts",
     "**/*.test.ts",
@@ -178,7 +178,7 @@ async function main() {
     ".superman/deno-bootstrap/critical/vitest.config.mjs",
     "vitest.config.ts",
   ];
-  if (JSON.stringify([...(policy.exclude ?? [])].sort()) !== JSON.stringify([...reviewedExclusions].sort()))
+  if (JSON.stringify([...policy.exclude].sort()) !== JSON.stringify([...reviewedExclusions].sort()))
     throw new Error("Coverage exclusions require reviewed test-only modeling");
   const env = fixtureEnvironment();
   const revision = () =>
