@@ -3386,7 +3386,7 @@ MP3 names the same copy lists in `.superman/deno-bootstrap/tests/staged-scope.te
 
 **Limits carried, not waived.**
 - Local darwin-arm64 only. The allocation stands: groups 1–7 on canonical Linux-x64, group 8 natively on three platforms. All of that is MP7.
-- The `policyInputs` fixture regression above is open, with 11 `raw-routing` failures. The coverage exclusion item was closed on 2026-11-27 (below).
+- Both STOP items were closed on 2026-11-27 (below): the coverage exclusion by A, and the `policyInputs` fixture regression by B.
 - A mutant is active only in the bridged Deno process, not in Deno descendants the subject starts itself, such as raw-gates' G4 preflight child running pr-policy. Every declared decision runs in the bridged process.
 - The survivor control proves that the named case's intended expectation is what kills the named fault. It does not prove that every other mutant's killing assertion is its intended one; those rest on `Killed` from the whole critical suite, with each killer printed.
 - `tsconfig.json` does not include `critical/`; the single-file tsrs check stands in for it.
@@ -3438,11 +3438,71 @@ MP3 names the same copy lists in `.superman/deno-bootstrap/tests/staged-scope.te
   - The `raw-fixture` repository naming (`--git-dir` and `--work-tree`, not `-C`) still needs André's explicit acceptance.
 
 **Open items carried.**
-- The `policyInputs` fixture regression: a STOP item with 11 `raw-routing` failures.
+- The `policyInputs` fixture regression, closed later on 2026-11-27 by decision B (below).
 - Cross-lane: G6's intended-kill match on the campaign's (`case`, `name`) cannot fire in G6's own run. These case files run only in the campaign leg's config, outside G6's scope and the root Vitest config. Resolving that belongs to MP5/MP6 wiring or a decision by André; MP3 has the case identities.
 - The twin-refusal reading above.
 - Acceptance of the `raw-fixture` deviation.
 - The twin `bootstrap.test.ts` does not pass the Node-typed single-file tsrs check: it imports `../exec.ts`, which uses Deno globals, as it already did at `90dc0af`. The campaign's own files and the host pass that check.
+
+##### MP2 decisions B and C, evidence — 2026-11-27
+
+**Decisions.** André's decisions of 2026-11-27, relayed by the coordinator as amendments to MP2's authorization, verbatim:
+- "A) Coverage STOP: AMEND, decided earlier; check whether my previous message reached you. You may add `critical/bridge.ts` and `critical/vitest.config.mjs` to `reviewedExclusions` in `.superman/ci/coverage.ts` and the twin collector, with parity kept, written red→green. Nothing else in module source."
+- "B) policyInputs fixture breakage: AUTHORIZED. You may edit only the fixture copy lists in the suites that copy the real `bootstrap.json` (raw-routing, staged-scope, transition, bootstrap and any others with the same pattern, Node and twin), so that every registered policy input is copied. Preferred: derive the list from `bootstrap.json`'s policyInputs instead of hard-coding it, so it can't drift again. No other test changes. Do it in ONE self-contained commit on your lane, because MP3 will cherry-pick it to register `mutation-dispositions.json`. Send mp3 the SHA. Measure raw-routing and the twin suites against the 38-failure environment baseline."
+- "C) Named faults: per span, keyed by source text. Add to `critical-campaign.json` an optional per-span `faults: [{ replaced: <exact source text the mutant replaces>, mutatorName, replacement, case: <killing case name> }]`, and move your host's `NAMED` list into it. Define the exact shape, then send it to mp3 before it implements the reader. G6 (MP3) will enforce that each named fault is killed by its declared case."
+
+A is the amendment recorded above (`2b754cf`, `af1a028`).
+
+**B: `8f8aad2`.** One self-contained commit touching two test files.
+- `.superman/ci/raw-routing.test.ts` and `.superman/deno-bootstrap/tests/staged-scope.test.ts` now add every path in the real `bootstrap.json`'s `policyInputs`, read at fixture time, to their fixed copy lists.
+- The other suites B names need no edit. `transition.test.ts`, `pr-policy.test.ts` and `.superman/ci/raw-fixture.ts` write their own `bootstrap.json`. `bootstrap.test.ts` and `coverage.test.ts` copy the real one only into coverage-collector fixtures, which never run G4. Both reviewers checked this independently.
+- Files that already appear in the fixed lists are copied twice from the same source, which is harmless. Where a fixture's own model writes `tsconfig.json` or `knip.json`, it overwrites the copy afterwards. The only file new to the fixtures is the inert `critical-campaign.json`.
+- The SHA went to mp3. The Spec reviewer found MP3 carrying the identical patch as `a000abf`, with the same patch-id.
+
+Measured with `node --test`, each suite in a `git archive` snapshot of three revisions. The twin suites used the verified Deno (`--test-concurrency=1`). A number is a failure count, and "same set" compares the failing test names.
+
+| Suite | `90dc0af` intake | `af1a028` registered, unfixed | `8f8aad2` fixed |
+| --- | --- | --- | --- |
+| raw-routing (64) | 38 (`7555e6ba…`) | 49 (`dee21170…`) | 38, same set as intake (`a79ec060…`) |
+| twin staged-scope (52) | 0 (`5d57feeb…`) | 46 (`657f2d96…`) | 0 (`a23b03a8…`) |
+| twin transition (25) | 2 (`6db38ad2…`) | 2 (`541bdbf8…`) | 2, same set: environment pins, e.g. "an explicit archgate path is required" (`cf2b299f…`) |
+| twin bootstrap | 0 of 27 (`5d575d3e…`) | 0 of 28 (`9776be75…`) | 0 of 28 (`cf4fda6c…`); the 28th test is A's new exclusion fixture |
+
+The `policyInputs` STOP item is **closed**: the registration's 11 raw-routing and 46 staged-scope failures are gone, and every suite is back to its intake failure set.
+
+**C: `47aa26b` and `5e85b05`.**
+- **Shape.** Each `groups[].spans[]` entry may carry `faults: [{ "replaced", "mutatorName", "replacement", "case" }]`, all strings.
+  - `replaced` is the exact source text at the mutant's location, inside the span's anchor.
+  - `mutatorName` and `replacement` are compared exactly with Stryker's.
+  - Each fault must match exactly one mutant on its span.
+  - A fault's `case` is the full name of the killing test in the group's case file (`groups[].case`). The group's own `case` is that file's path.
+  - The first fault on the first span is the group's named case (`case === name`).
+- **Content.** The file declares 10 faults: one per span for groups 1, 2, 3, 5, 6 and 8, and one on each of the two spans for groups 4 and 7. They equal the host's former NAMED table field for field. The shape was sent to mp3 before its reader changed.
+- **Host.** It now reads the faults from the snapshot's campaign, and refuses any unknown group, span or fault key. Its own `REASONS` map holds one intended-expectation `statusReason` pattern per declared fault, keyed by group, span, mutator, replacement and replaced text. A fault without a pattern, or a pattern left over, is refused.
+- **Cross-lane, open until both lanes agree.** MP3's validator on its lane still accepts only a group-level `fault`, so combined with this file it would refuse. mp3 has been told; neither lane should land until the schemas match.
+
+**The campaign rerun on `5e85b05`** (`7b5cc68b50f54a22c60f8820bd9f2c3a0e4cbcd22776ab4833699ab593652bdd`):
+- **Result:** 10 pass, 0 fail.
+- **Snapshot:** HEAD `5e85b05152381fcac5a932c51a4a8d277862520d`, 75 files, digest `a0ccd14292628635a2607a21447035e130281bfcbc01bbec25f03fe347fa4c74`.
+- **Outcomes:** 63/63 Killed, all 10 declared faults killed first by their declared case with the intended reason, and the 8 survivor controls as before.
+- **Only difference from the `af1a028` run:** again, which case Stryker reports first as killing `fixture-env.ts` mutant 0, which fails every raw-gates case.
+
+**Re-review, 2026-11-27, over `80b28c8..47aa26b`.**
+- **Standards (COMMENT).** B and C stay inside their decisions, and the host fails closed. Its findings and what became of them:
+  - The reason key was text-only and could collide or be left unused: re-keyed, and the key set is asserted (`5e85b05`).
+  - A fault's `case` is a test name while a group's `case` is a path: recorded here. The name is decision C's.
+  - Unknown keys were ignored: they are now refused.
+  - The `policyInputs` helper is duplicated in Node and the twin: accepted as twin duplication.
+  - G6's identity hash moves again, because a registered input changed: carried to the remeasurement.
+- **Spec (ACCEPT-WITH-RESERVATIONS).** A, B and C stay inside their wording.
+  - Its reservations were the missing evidence (this section) and the cross-lane schema (above).
+  - Its "9 entries" is a miscount: the file and the former table both hold 10.
+
+**Open items carried.**
+- The cross-lane faults schema (MP3).
+- G6's (`case`, `name`) match not firing inside G6's own scope (MP5/MP6, or a decision by André).
+- André's confirmation of the twin-refusal reading in A.
+- André's acceptance of the raw-fixture `--git-dir` repository naming.
 
 #### MP3 — Enforce critical outcomes and reviewed dispositions
 
