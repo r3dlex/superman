@@ -3288,33 +3288,45 @@ None of these is waived or judged equivalent. Each is an open finding for MP2's 
 
 **Sequencing.** Both lanes change inputs to G6's identity hash: MP2 changes `bootstrap.json`, and MP3 changes `quality.ts`. The G6 remeasurement and ratchet refresh therefore wait until both lanes land. MP4 (M05) keeps the baseline-record schema and stale read-back.
 
-##### MP3 evidence — 2026-11-26
+##### MP3 evidence — 2026-11-26, revised 2026-11-27
 
-**Authority, skill and seam.** Executed under the authorization above, on `spec/superman-v0--mp3` in its linked worktree, cut at `90dc0af`. The skill is `mattpocock-skills:tdd`: red, then green, one behaviour per cycle. The seams are the confirmed raw-gate process boundary (`repo.runGate`: argv in; exit code, diagnostics and receipt out, in temporary Git repositories with fake tools on PATH) and the Node/Deno parity harness (§16, confirmed 2026-11-08 and 2026-11-09). The fixtures run real pinned Stryker, except where the authorization prescribes rewritten statuses. Review used `mattpocock-skills:code-review`: two read-only reviewers, Standards and Spec, ran in parallel over the diff, and their findings were fixed before the final runs.
+**Authority, skill and seam.** Executed on `spec/superman-v0--mp3` in its linked worktree, cut at `90dc0af`, under the authorization above and André's two amendments of 2026-11-27 quoted below. The skill is `mattpocock-skills:tdd`: red, then green, one behaviour per cycle. The seams are the confirmed raw-gate process boundary (`repo.runGate`: argv in; exit code, diagnostics and receipt out, in temporary Git repositories with fake tools on PATH) and the Node/Deno parity harness (§16, confirmed 2026-11-08 and 2026-11-09). The fixtures run real pinned Stryker, except where the authorization prescribes rewritten statuses. Review used `mattpocock-skills:code-review`: read-only Standards and Spec reviewers ran in parallel, in three rounds. The third covered everything after `be425d2`. Every finding was fixed or recorded below.
+
+**André's amendments, 2026-11-27, as relayed by the coordinator, verbatim.**
+- "B) policyInputs fixture breakage: AUTHORIZED, but implemented once. mp2 makes a single self-contained commit that changes only the fixture copy lists (derived from `bootstrap.json`'s policyInputs) and sends you its SHA. Cherry-pick it onto `spec/superman-v0--mp3`, then create `.superman/ci/mutation-dispositions.json` (empty records) and register it in policyInputs and `qualityInputsHash`, as your authorization asked. Re-run the Node and twin suites. Don't write your own version of the fixture fix, so the lanes don't conflict."
+- "C) Named faults: per span, keyed by source text. mp2 adds an optional per-span `faults: [{ replaced, mutatorName, replacement, case }]` to `critical-campaign.json` and will send you the exact shape. Replace your single `fault` field with that shape. G6 must then require each declared fault to be Killed by its declared case, matched by the exact replaced source text, never by mutator and replacement alone. Write it red→green at the raw-gate boundary, with parity."
+
+Decision B landed as MP2's `8f8aad2`, cherry-picked here as `a000abf`. It adds every registered policy input to the copy lists in `raw-routing.test.ts` and `staged-scope.test.ts`. This lane then created and registered the empty dispositions record. `critical-campaign.json` remains MP2's: this lane neither creates nor registers it. G6 refuses either record if it is present but unregistered.
+
+**Coordinator directions, 2026-11-27.**
+- Bind to the outermost enclosing function ("stricter, never looser").
+- Read exactly MP2's campaign fields.
+- Record what cannot be done here as open items.
 
 **Environment.** Darwin arm64, macOS 27.2.1 (build `26B131`). Node `v26.5.0`, sha256 `cbee2298aee5cc476bf8d5441e7348b627254a39d869743a5b04489028c729d4`. `SUPERMAN_DENO_BIN` was a copy of MP1's Deno 2.9.8 in an owned temp, rehashed before use to `d1e99265e5e6ee096c5780d88ff7d3e6cfdf33b1953a118b4889cab8ca6980ba`. That is a candidate identity, not an accepted pin, and nothing was downloaded. The other tools: Stryker core 10.1.1, vitest-runner 10.1.1, Vitest 5.0.5, Biome 2.6.4 and tsrs 0.20.1-ts7.1.0-beta. pnpm 12.16.1 ran through a scratchpad shim whose shebang is the real node. Archgate came from the lane's own `node_modules`, passed as `ARCHGATE_BIN` to the twin's transition suite. The machine was under memory pressure the whole time: swap stood at about 17.0 to 17.4 of 18.4 GB, the load at about 5 to 7, and MP2's campaign ran alongside. Every run used `--test-concurrency=1`.
 
 **Inputs bound.** Intake `90dc0afb5d4e1f3975e048d92972dd96e4379879`: `.superman/ci/quality.ts` `495a7b46…` and the twin's `86260c22…`. Final files:
-- `.superman/ci/quality.ts`: `49365216561dbbf88186849a6100286310e3a086301daa183f9e62f890d1cfde`
-- `.superman/deno-bootstrap/quality.ts`: `9956237d4604510798a1c7952024cc81f303cc40152f058b819366167448535e`
-- `.superman/ci/quality-gates.test.ts`: `2c1025718bb88514cc88ded0400b4747e9f16a3f1275fd3c91683e4895fe822d`
-- `.superman/deno-bootstrap/tests/bootstrap.test.ts`: `71872a3632a83491444c2c215b77666e641e0145da34ddd4431af93145946ec7`
+- `.superman/ci/quality.ts`: `6ef9185d897ae1518b54ccf0c28ea1a4f8ae8df00fcaa65d4f938c4c29dfab7b`
+- `.superman/deno-bootstrap/quality.ts`: `38b56a7e6b80c7f76c09d6f7e93355d1b47ea8a1acfaebe6310084580624d773`
+- `.superman/ci/quality-gates.test.ts`: `20f9069605eb7e7b8d646c726ecc3de862401d0b8588a2689f1739f6ff526a4a`
+- `.superman/deno-bootstrap/tests/bootstrap.test.ts`: `1837c5ab360cd65d033331e1bb2a2aae9c4a069ff652949aecf57e3b59a22ec5`
+- `.superman/ci/bootstrap.json`: `847f7c32099280ca35bf445fc3e2d2fabc252112117682bbf7c83811dd51ea5e`
+- `.superman/ci/mutation-dispositions.json`: `a0ae09341691e19ea3ba505ff008482532f6484c0501b7cb3046c4d093c5fcbf`
 
-The twin still differs from the Node original only in runtime lines. The diff of the two files is the intake diff plus the async `mutate` signature and its awaited replay call. `critical-campaign.json` was read in MP2's committed shape, `b0a7a49` on `spec/superman-v0--mp2`. A scratchpad probe ran this G6 reader over that file and resolved all ten spans against MP2's sources at `b0a7a49`: every span validates and resolves exactly once, three bind to a top-level statement and seven to an enclosing function.
+The twin differs from the Node original only in runtime lines. The diff of the two files is the intake diff plus the async `mutate` signature and its awaited replay call. `critical-campaign.json` follows MP2's committed shape: `b0a7a49` for groups and spans, and the per-span `faults` MP2 specified on 2026-11-27. A scratchpad probe ran this G6 reader over the file at `b0a7a49` and resolved all ten spans against MP2's sources there: every span resolves exactly once, three bind to a top-level statement and seven to a function.
 
 **What changed, in both `quality.ts` files, with no new module.**
-- **Source-bound identity.** A dependency-free scanner reads only what delimits code: comments, strings, templates and their `${}` expressions, regular expressions, words, numbers and punctuators. From these it finds top-level statements, and functions in shapes it can delimit for certain: `function` declarations, `name(…)` methods and arrows whose parameters it can see, each with a block body on the declaration's own line, and including their modifiers. A mutant's identity is its mutator, the kind and sha256 of its innermost enclosing function (else its top-level statement), its offset inside that unit, the exact source text it replaced, and its replacement. If the scanner cannot read the source, the unit is the whole file. A shape it does not recognise binds to a wider unit. Each receipt mutant carries its `unit`. This replaces the line-based identity in GC04's finding.
-- **Mandatory critical set.** Every mutant lying wholly inside a span of `critical-campaign.json` on the candidate is critical: `{ version, root, groups: [{ id, case, name, platform, spans: [{ module, anchor, occurrence? }] }] }`. A missing anchor, a repeated one without an occurrence, or an out-of-range occurrence is a policy refusal. An unresolved critical outcome, meaning anything not Killed that no disposition resolves, fails G6 with kind `critical-survivor`. That applies at measured initialization, at first-baseline follow-up and at merge, whatever the aggregate does. The reason names each mutant's group, identity and raw status, and the measured Killed/totalMutants.
-- **Reviewed dispositions** come from `.superman/ci/mutation-dispositions.json`. Each record binds:
+- **Source-bound identity.** A dependency-free scanner reads only what delimits code: comments, strings, templates and their `${}` expressions, regular expressions, words, numbers and punctuators. From these it finds top-level statements, and functions in shapes it can delimit for certain: `function` declarations, `name(…)` methods and arrows whose parameters it can see, each with a block body on the declaration's own line, and including their modifiers. A mutant's identity is its mutator, the kind and sha256 of its **outermost** enclosing function (else its top-level statement), its offset inside that unit, the exact source text it replaced, and its replacement. If the scanner cannot read the source, the unit is the whole file. A shape it does not recognise binds to a wider unit. Each receipt mutant carries its `unit`. This replaces the line-based identity in GC04's finding.
+- **Mandatory critical set.** `critical-campaign.json` is `{ version, root, groups: [{ id, case, name, platform, spans: [{ module, anchor, occurrence?, faults? }] }] }`, and anything else is refused. Every mutant lying wholly inside a span on the candidate is critical: the containment Stryker's `--mutate` range uses, and MP2's host uses. A missing anchor, a repeated one without an occurrence, or an out-of-range occurrence is a policy refusal, and so is a fault whose replaced text is outside its anchor. An unresolved critical outcome fails G6 with kind `critical-survivor`. That applies at measured initialization, at first-baseline follow-up and at merge, whatever the aggregate does. The reason names each mutant's group, identity and raw status, and the measured Killed/totalMutants.
+- **Named faults (decision C).** Each declared `{ replaced, mutatorName, replacement, case }` must match exactly one mutant on its span, by the exact `source.slice(start, end)` as well as its mutator and replacement. Zero or several matches is a policy refusal. It is resolved only when that mutant is Killed and Stryker's `killedBy` includes the test whose file is the declaring group's `case` and whose name is the fault's `case`. That group is the declaring one even where spans of two groups overlap. No disposition resolves a named fault. Faults are counted only in files G6 measures; a fault in an unmeasured file goes unchecked silently, like any span there (M06, below). The "several" refusal has no fixture: two distinct mutants with the same text, mutator and replacement at one location do not occur in Stryker 10.1.1's output. MP2's host additionally requires `killedBy[0]`; G6 requires inclusion, because Stryker's order among several killers is not a documented contract. MP2 confirmed that decision C asks only for "killed by its declared case", and that on its measurements both rules agree.
+- **Reviewed dispositions** come from the registered `.superman/ci/mutation-dispositions.json`, which is empty until Gate 1 approves a record. Each record binds:
   - the exact mutant, through its identity;
   - its raw outcome, through `status`;
   - its domain assumptions, as `{ path, sha256 }` over the candidate's bytes;
   - its behaviour, domain, argument, evidence and approval date.
 
-  An equivalence must name at least one assumption and resolves only Survived or NoCoverage. A temporal disposition resolves only Timeout. A changed assumption, a different raw outcome or an edit inside the unit reopens the decision. A disposition never changes a status, a count or the score.
-- **Records outside the hash.** A campaign or dispositions file that exists in the candidate but is not a declared policy input is refused, because it would sit outside `qualityInputsHash`.
+  An equivalence must name at least one assumption and pairs only with Survived or NoCoverage; a temporal disposition pairs only with Timeout. A changed assumption, a different raw outcome or an edit inside the unit reopens the decision. A disposition never changes a status, a count or the score.
 - **Timeouts.** Each Timeout is replayed in isolation: `--mutate <file>:<line>:<col>-<line>:<col>` over the mutant's own range, with `--concurrency 1`, at most two attempts. It is confirmed nontermination only when the same identity times out on Stryker's `Hit limit reached (n/m)` and no other mutant in the replay timed out without the hit limit. Any other timeout is unexplained and invalid measurement, reported as `incomplete-report`. Each attempt's duration, status, reason and any failure are recorded. A confirmed Timeout keeps its raw status and stays in the denominator.
-- **Named fault.** A group's optional named fail-open fault `fault: { mutatorName, replacement }` is resolved only by a kill from the group's own `case` file and `name`. See the open decision below.
 
 **Red → green.** Command: `node --test --test-concurrency=1` over `.superman/ci/quality-gates.test.ts`, and over `.superman/deno-bootstrap/tests/bootstrap.test.ts` with `SUPERMAN_DENO_BIN`.
 
@@ -3322,74 +3334,104 @@ During development each cycle ran red, then green. Two cycles first went red on 
 - A mutant whose branch never runs is NoCoverage, so the measured 4/7 was right.
 - Stryker mutates a loop condition only to `false`, so the loop has 6 mutants, not 7.
 
-The tests that passed on first run (the merge path, the temporal and the slowdown and setup/resource tests) rested on code from earlier cycles. All fourteen were therefore run against the intake `quality.ts` in both hosts, with the final tests and the implementation restored byte-identical afterwards. The intake run's output hashes are `b1ad2bcb…` (Node) and `ff390b61…` (parity). The final green outputs are `7e6605537a2416ebf04eb5d4e1cc82e6896e44f9050271a916dad0c558f81da8` (Node) and `a8bb52eed1e06371cac42a8159926320d69c3924707fab65f32f9f6c777b4309` (twin).
+The tests that passed on first run (the merge path, the temporal and the slowdown and setup/resource tests) rested on earlier cycles' code. They were therefore all run against the intake `quality.ts` in both hosts, with the implementation restored byte-identical afterwards: output hashes `b1ad2bcb…` (Node) and `ff390b61…` (parity). The later tests were red against the committed code they change:
+- The closure test against `be425d2` (innermost; output `afe32afb…`).
+- The three named-fault tests against the committed `be425d2` code, which `7491100` leaves unchanged: its reader refused `faults` as an unknown field (`f161cfaa…`). The registration test was red before registering.
+- The overlap test against the same tree with only its fix reverted: the fault was judged against the first group's case file (`d5e86ad4…`).
 
-| Test | Red at intake (the stated reason) | Green |
+| Test | Red (the stated reason) | Green |
 | --- | --- | --- |
-| a survivor's identity is its enclosing function's source, not the rest of its line | 3 survivors flagged as introduced after only a trailing comment changed (GC04) | pass; an edit inside the function is still introduced |
-| an unresolved mandatory critical survivor fails initialization, with its raw outcome and denominator | no mutant classified critical; G6 passes | `critical-survivor`, `Killed/totalMutants 4/7`, at initialization and at the first-baseline follow-up |
-| a reviewed equivalence resolves only its exact mutant under its bound domain, keeping raw status and denominator | `G6: pass` without any disposition | another operator, another raw outcome or a moved assumption stays unresolved; a temporal disposition on a survivor, or an equivalence without assumptions, is refused; the exact record passes with counts 6 Killed, 1 Survived, 2 NoCoverage of 9 |
-| merge refuses a reopened critical equivalence even when the aggregate improves | `G6: pass` | control: candidate score > base; with an edit inside `classify`, `critical-survivor` |
-| G6 refuses critical records it cannot bind: unregistered, malformed, missing or ambiguous | `G6: pass` | each refused by name; a second span is resolved as strictly as the first; the occurrence index selects the untested twin's 4 NoCoverage mutants |
-| an induced loop is confirmed nontermination only by an isolated replay on Stryker's hit limit | `incomplete or ambiguous mutation outcomes` | pass; 2 Timeouts confirmed after one replay each on `Hit limit reached`; durations recorded; 3 Stryker runs; score 4/6 |
-| a temporal disposition resolves only a confirmed critical hang, never a named fail-open fault | timeouts refused outright | open: both hangs unresolved; temporal: pass; the named fault stays unresolved |
-| a slowdown under a fixture-local timeoutMS is unexplained after exactly two replays | refused as `policy-refusal` with no replay | `incomplete-report` after attempts 1 and 2, both Timeout without the hit limit, each longer than 1 s; exactly 3 Stryker runs |
-| setup and resource timeouts, rewritten in the report, receive no confirmed-mutant credit | refused with no replay | setup: replays Killed, Killed; resource: Timeout, Timeout on ENOMEM; both `incomplete-report` after exactly 2 replays |
-| a named fail-open fault is resolved only by its intended case's kill | no named-fault handling; G6 passes | a kill by the declared case passes; the same kill under another declared name is unresolved |
-| a source the identity scanner cannot read binds every mutant to the whole file's bytes | no `unit` field | unreadable file: `file`; ordinary file: `function` |
-| both quality hosts refuse the same unresolved mandatory critical outcome under the same identity | both hosts pass, with host-specific hashes | byte-equal `results` naming `…function:<sha256>+49:value > 0->value >= 0` |
-| both quality hosts resolve a reviewed equivalence the same way and keep its raw outcome | `G6: pass` before any disposition | equal metrics and mutants in both hosts; the disposed mutant is still Survived |
-| both quality hosts confirm an induced loop only on Stryker's hit limit | timeouts refused | equal mutants and replays, durations aside; both hangs confirmed |
+| a survivor's identity is its enclosing function's source, not the rest of its line | intake: 3 survivors flagged as introduced after only a trailing comment changed (GC04) | pass; an edit inside the function is still introduced |
+| a mutant in a closure is bound to its outermost enclosing function, guards included | `be425d2` (innermost): `G6: pass` | an edit to the outer guard alone makes the closure's survivors introduced |
+| a source the identity scanner cannot read binds every mutant to the whole file's bytes | intake: no `unit` field | unreadable file: `file`; ordinary file: `function` |
+| an unresolved mandatory critical survivor fails initialization, with its raw outcome and denominator | intake: nothing classified critical; G6 passes | `critical-survivor`, `Killed/totalMutants 4/7`, at initialization and at the first-baseline follow-up |
+| a reviewed equivalence resolves only its exact mutant under its bound domain, keeping raw status and denominator | intake: `G6: pass` | another operator, another raw outcome or a moved assumption stays unresolved; a temporal disposition on a survivor, or an equivalence without assumptions, is refused; the exact record passes with counts 6 Killed, 1 Survived, 2 NoCoverage of 9 |
+| merge refuses a reopened critical equivalence even when the aggregate improves | intake: `G6: pass` | control run: candidate score > base; with an edit inside `classify`: `critical-survivor` |
+| G6 refuses critical records it cannot bind: unregistered, malformed, missing or ambiguous | intake: `G6: pass` | each refused by name; a second span is resolved as strictly as the first; the occurrence index selects the untested twin's 4 NoCoverage mutants |
+| a declared named fault is resolved only by its declared case's kill, matched by its exact replaced text | `be425d2`: `faults` refused as an unknown field | two faults with the same mutator, replacement and start column resolve to the whole condition and its left operand separately, both Killed by `floors`; under another declared case, unresolved (Killed); a fault matching no mutant, or outside its anchor, refused |
+| where two groups' spans overlap, a named fault is judged against the case of the group that declares it | fix reverted: unresolved, judged against the first group's case file | resolved, reported under the declaring group |
+| a reviewed equivalence never resolves a surviving named fault | `be425d2`: as above | the surviving fault stays unresolved with an exact equivalence present |
+| the reviewed dispositions record is a registered quality policy input, empty until Gate 1 approves one | before registration: not in policyInputs | registered; `{ version: 1, dispositions: [] }` |
+| an induced loop is confirmed nontermination only by an isolated replay on Stryker's hit limit | intake: `incomplete or ambiguous mutation outcomes` | 2 Timeouts confirmed after one replay each on `Hit limit reached`; durations recorded; 3 Stryker runs; score 4/6 |
+| a temporal disposition resolves only a confirmed critical hang | intake: timeouts refused outright | open: both hangs unresolved; temporal: pass; the same hang declared as a named fault stays unresolved under the temporal disposition |
+| a slowdown under a fixture-local timeoutMS is unexplained after exactly two replays | intake: `policy-refusal`, no replay | `incomplete-report` after attempts 1 and 2, both Timeout without the hit limit, each longer than 1 s; exactly 3 Stryker runs |
+| setup and resource timeouts, rewritten in the report, receive no confirmed-mutant credit | intake: refused, no replay | setup: replays Killed, Killed; resource: Timeout, Timeout on ENOMEM; both `incomplete-report` after exactly 2 replays |
+| both quality hosts refuse the same unresolved mandatory critical outcome under the same identity | intake: both pass, with host-specific hashes | byte-equal `results` naming `…function:<sha256>+49:value > 0->value >= 0` |
+| both quality hosts resolve a reviewed equivalence the same way and keep its raw outcome | intake: `G6: pass` | equal metrics and mutants; the disposed mutant is still Survived |
+| both quality hosts confirm an induced loop only on Stryker's hit limit | intake: timeouts refused | equal mutants and replays, durations aside |
+| both quality hosts refuse a named fault that its declared case did not kill | `be425d2`: refused for the unknown field, not as `critical-survivor` | byte-equal `results`, `critical-survivor`, the fault still `Killed` |
 
 **What each Verify clause rests on.**
-- **Initialization and merge fail for unresolved mandatory critical Survived/NoCoverage despite aggregate improvement.** The initialization and merge tests above. On the merge path, the control run shows the comparable score rising, and the same candidate with the reopened decision is refused. A plain unresolved survivor cannot reach merge without a reopened decision: its base could not have been initialized, and adding a campaign changes `qualityInputsHash`.
+- **Initialization and merge fail for unresolved mandatory critical Survived/NoCoverage despite aggregate improvement.** Initialization: the initialization test. Merge: the merge test's control run shows the comparable score rising, and the same candidate with its decision reopened is refused. That proves the verdict wherever G6 measures a span's file. It does **not** prove every merge measures it. A change that touches only tests, or only another file, does not put the span's file in the pull-request lane's measured set, so a span mutant turned Survived there would go unmeasured. Selecting implicated work is M06 (MP5) and is recorded below as a carried gap.
 - **Equivalence binds the exact mutant, source, operator and domain assumptions.** The equivalence and merge tests: a changed operator, a changed raw outcome, a changed assumption's bytes and an edit inside the enclosing function each leave the outcome unresolved.
 - **Positive induced loop; negative slowdown, setup and resource; at most two diagnostic replays.** The loop test confirms through real pinned Stryker's hit limit. The slowdown test uses real pinned Stryker with a fixture-local `timeoutMS: 1000` and `timeoutFactor: 1`. The setup and resource cases use rewritten statuses only. The Stryker run logs show exactly one measurement plus at most two replays.
-- **A temporal disposition resolves only a termination-contract fault; a named fail-open control still needs its intended behavioral kill.** The temporal and named-fault tests. A temporal record is accepted only on a confirmed Timeout. Whether a hang breaks a termination contract is André's reviewed argument in the record; the gate checks only that the hang is confirmed.
+- **A temporal disposition resolves only a termination-contract fault.** The temporal test: a temporal record is accepted only on a confirmed Timeout. Whether the broken contract includes termination is André's reviewed argument in the record; the gate checks the confirmation, not the argument.
+- **A named fail-open control still needs its intended behavioral kill.** The named-fault tests and their parity case: a declared fault resolves only by its declaring group's case's kill, never by an equivalence and never by a temporal disposition (the temporal test's last step). This holds wherever G6 measures the campaign. G6 does not yet run MP2's case files (see the open items), so for MP2's real campaign it takes effect only when the leg is wired.
 - **Raw status and the Killed/totalMutants denominator are retained.** Every disposed or confirmed mutant keeps its raw status in the receipt, the counts are untouched, the score stays Killed/totalMutants, and the refusal reasons print the measured Killed/totalMutants.
 
-**Two-axis review, 2026-11-26.** Standards and Spec reviewed the first complete diff in parallel and independently.
+**Review, round 1 (2026-11-26, first complete diff).**
 
 | Finding | Resolution |
 | --- | --- |
-| Standards: the template scan advanced in its body (`i++` after a backslash), so a reversed counter could hang it | The advance is in the header: `Math.max(i + (escape ? 2 : 1), at)` |
-| Standards: bounds were written with `??` (the span occurrence and the regex flags), which Stryker turns into a looser `&&` | Explicit `=== undefined` and `=== null` tests; the return-type skip uses a helper |
-| Standards: a method's unit started at its name and left out `static`, `async`, `get` and `export` | The unit includes its modifiers and a generator's `*`, by a loop-free lookback; identities moved accordingly (offset 42 → 49 under `export`) |
+| Standards: the template scan advanced in its body (`i++` after a backslash) | Moved to the header. Round 2 found that move incomplete; see below |
+| Standards: bounds written with `??` (the span occurrence, the regex flags) | Explicit `=== undefined` and `=== null`; the return-type skip uses a helper |
+| Standards: a method's unit left out its modifiers | Modifiers and a generator's `*` included, by a loop-free lookback (offset 42 → 49 under `export`) |
 | Standards: multi-line `import … from` split into two statements | `from` continues a statement |
 | Spec: a call followed by a block on the next line could be read as a method, which is narrower and so looser | A function's body must open on its declaration's own line |
-| Spec: a disposition did not bind the raw outcome | Records carry `status`; a different measured outcome reopens the decision; kind and status must pair |
-| Spec: domain binding was optional | An equivalence must name at least one assumption |
+| Spec: a disposition did not bind the raw outcome; domain binding was optional | Records carry `status`, which must pair with the kind; an equivalence needs at least one assumption |
 | Spec: the fallback to the file's bytes was untested | The unreadable-source test |
-| Standards: smells (the repeated candidate condition, the doubled `if (confirmed)`, two `text` helpers that differ) | One `judged` flag, one block and one trimming rule |
-| Spec: the campaign schema was guessed | Rewritten to MP2's committed shape (`b0a7a49`) and probed against it |
-| Spec: the dated evidence append was missing | This section |
-| Standards: the gate module grew (a tokenizer inside it), mutants are typed as `Record` through casts, and GLOSSARY has no terms for these concepts | Kept: the authorization allows no new module, and GLOSSARY is outside it. Recorded here, not fixed |
-| Spec: the innermost enclosing function lets an edit to an outer guard keep an inner closure's identity | Kept as the reading of "the enclosing function"; an open decision below |
-| Spec: `platform` is validated but unused; a group whose file is not measured and an unmatched disposition are silent | Kept; scope selection and stale read-back are MP5 and MP4 |
+| Standards: the repeated candidate condition, a doubled `if (confirmed)`, two `text` helpers | One `judged` flag and one block; the predicate is fixed in round 2 |
+| Spec: the campaign schema was guessed, and `fault` was outside it | MP2's committed shape; decision C's per-span `faults` replaced `fault` |
+| Spec: innermost enclosing function | Outermost, per the coordinator; the closure test |
+| Spec: the evidence append was missing | This section |
 
-No verification pass re-reviewed the fixes. They rest on the final runs below.
+**Review, round 2 (2026-11-27, everything after `90dc0af`, before decisions B and C).**
+
+| Finding | Resolution |
+| --- | --- |
+| Standards (high): the template loop still stalled under a `-` mutant of its step, because its floor `at` was constant; the span search `indexOf(anchor, Math.max(at + 1, 0))` re-found the same offset under one mutant and grew without bound | The template loop advances by `Math.max(i + 1, step)` with `step` set in the body, so no single mutant can stall it; occurrences come from one `matchAll` over an escaped lookahead, with no hand-advanced loop |
+| Standards: the `text` predicate was defined twice | One module-level `text`; `mutantIdentity`'s local became `unitText` |
+| Spec (high): the merge claim "a plain unresolved survivor cannot reach merge" was false; a test-only change leaves the span's file unmeasured | Claim rewritten above; carried as a gap below (MP5, M06) |
+| Spec: a named control was not enforced | Decision C, implemented and tested |
+| Spec: containment, not overlap, decides membership; nobody reviewed that choice | Kept: it is Stryker's `--mutate` range semantics and MP2's host's, so both legs agree on the set. Recorded as an open item |
+| Spec: a function inside a top-level statement binds to the function, narrower than the statement | Kept: the decision's order is "the enclosing function, else the top-level statement". Recorded as an open item |
+| Standards (low): a class-field arrow's `static`/`readonly` stay outside its unit | Kept; a wider unit would be stricter, a narrower one is this. Recorded under the limits |
+| Standards: the `mutate` closure carries classification, dispositions and replays; mutants are `Record`s; no GLOSSARY terms | Kept: no new module is authorized, and GLOSSARY is outside it |
+
+**Review, round 3 (2026-11-27, everything after `be425d2`, after decisions B and C).** Both reviewers found no remaining loop that a single mutant makes non-terminating, no hard violation, decision B met (`a000abf` equals `8f8aad2`; the empty record is registered and reaches `qualityInputsHash` through `policyInputs`), and decision C met.
+
+| Finding | Resolution |
+| --- | --- |
+| Standards and Spec: where spans of two groups overlap, a fault was judged against the first containing group's case file and reported under its id | Judged and reported under the group that declares it; the overlap test |
+| Spec: the temporal half of "a named control needs its intended kill" lost its test when `fault` was removed | Restored as the temporal test's last step, on the per-span shape |
+| Spec: "red at `7491100`" adds nothing over `be425d2`, whose code it leaves unchanged | Red columns cite `be425d2` |
+| Spec and Standards: a fault in an unmeasured file goes unchecked silently; the "several" refusal has no fixture | Stated under named faults above; the first is the M06 gap |
+| Spec: the parity harness also narrowed `metrics` | Disclosed under the checks |
+| Standards: `group.name` is required but G6 never reads it | Kept: it is MP2's schema field, which MP2's host reads; refusing it would break the shared file |
+| Standards: a 148-column comment line | Reflowed |
+| Standards: in the cherry-picked `raw-routing.test.ts`, a shadowed `checkout` parameter, and files copied twice | Kept: decision B forbids this lane's own version of the fixture fix; raised with MP2 |
+| Standards: the `mutate` closure keeps growing | Kept, as in round 2 |
 
 **Checks (final tree).**
-- `node --test --test-concurrency=1 .superman/ci/quality-gates.test.ts .superman/ci/raw-routing.test.ts .superman/ci/pr-policy.test.ts`: 254 pass, 0 fail, with the pinned pnpm shim on PATH. Without the shim, 38 tests in the latter two suites fail on the ambient pnpm 9.15.9 pin, as recorded before.
-- `node --test --test-concurrency=1 .superman/deno-bootstrap/tests/*.test.ts` with `SUPERMAN_DENO_BIN` and `ARCHGATE_BIN`: 123 pass, 0 fail.
-- `node_modules/.bin/tsrs --noEmit`: exit 0.
-- `deno check --no-config --no-lock --no-remote --no-npm` over the twin's `quality.ts` and `raw-gates.ts`: exit 0.
-- `node_modules/.bin/biome ci`: 0 errors over 87 files, with 163 infos (the 15/50/4 advisories, among them the new scanner functions).
+- `node --test --test-concurrency=1 .superman/ci/quality-gates.test.ts .superman/ci/raw-routing.test.ts .superman/ci/pr-policy.test.ts`, with the dispositions record registered and `a000abf` applied: 258 pass, 0 fail (output `83167e81…`), with the pinned pnpm shim on PATH. Without the shim, 38 tests in the latter two suites fail on the ambient pnpm 9.15.9 pin, as recorded before. MP2 measured `8f8aad2` against intake in snapshots: raw-routing back to the same 38 failures (49 with the registration alone), twin staged-scope back to 0 (46).
+- `node --test --test-concurrency=1 .superman/deno-bootstrap/tests/*.test.ts` with `SUPERMAN_DENO_BIN` and `ARCHGATE_BIN`: 124 pass, 0 fail (output `d724e7dc…`). An earlier full run failed two parity cases: Stryker numbered and ordered the same mutants differently in the two hosts, which the harness compared literally. The comparison now drops Stryker's per-run id, sorts by identity, and compares `metrics` by score, total and counts, since `survivors` is a subset of the mutants it compares in full. The parity cases then passed twice, and the full suite since.
+- `node_modules/.bin/tsrs --noEmit`: exit 0. `deno check --no-config --no-lock --no-remote --no-npm` over the twin's `quality.ts` and `raw-gates.ts`: exit 0.
+- `node_modules/.bin/biome ci`: 0 errors over 88 files, with 164 infos (the 15/50/4 advisories, among them the new scanner functions).
 
-**Open decisions for André.**
-- **Registering the two records.** The authorization registers both JSON files in `bootstrap.json` policyInputs. Registering `mutation-dispositions.json` made 11 Node tests (`raw-routing.test.ts`, `pr-policy.test.ts`) and 46 twin tests fail G4's "Effective policy inputs must exist", because their fixtures copy the real `bootstrap.json` with fixed file lists. Repairing them needs edits to those suites and to `staged-scope.test.ts` and `transition.test.ts`, which is outside this authorization. The item was therefore stopped: this commit neither creates nor registers `mutation-dispositions.json`, and `critical-campaign.json` is MP2's. G6 reads an absent record as none, and refuses one that is present but unregistered. MP2 was told that its registration meets the same fixtures.
-- **Named faults in the protected file.** MP2's file carries no fault, so in G6 the optional `fault` names nothing yet. MP2's measured data shows that one `{ mutatorName, replacement }` per group cannot name its control:
-  - Group 5's span has two `ConditionalExpression → false` mutants and group 2's has three.
-  - Groups 4 and 7 have named faults on a second span, killed by a case other than the group's `name`.
-
-  A protected declaration would need one fault per span, keyed by its replaced text and carrying its own killing test. MP2's host (`NAMED` in `critical-campaign.host.test.ts`) is the authoritative list today. Where `fault` matches several mutants, G6 requires the intended kill for all of them, which is stricter.
-- **Innermost or outermost enclosing function.** The scanner binds to the innermost one, as the decision is read. The Spec reviewer argued that outermost is stricter for closures, at the cost of identity stability in long functions.
+**Open items for André.**
+- **Intended kills inside G6.** G6 never runs MP2's case files. They run only under `.superman/deno-bootstrap/critical/vitest.config.mjs` through the campaign host, and `.superman/deno-bootstrap/**` is outside G6's scope and the root Vitest config. So the named-fault rule is fixture-proved in G6 but takes effect on MP2's real campaign only when the leg is wired (MP5/MP6), or when G6 is given the host's Stryker JSON. MP2 records the same item.
+- **Merge without measurement.** The pull-request lane measures changed files in scope and the touched bootstrap-critical modules, not the campaign's span files, so a change that only weakens a case does not re-measure the span (M06).
+- **Containment, outermost and inclusion.** Three choices made without review:
+  - membership by containment, not overlap;
+  - a function inside a top-level statement binds to the function;
+  - a named fault's kill requires the declared case in `killedBy`, not first in it.
+- **Outermost binding's cost.** An edit anywhere in a long function, such as `qualityGate`, gives all its survivors new identities. On a bootstrap-critical module they then read as introduced, and every disposition in it is reopened. That is stricter by design.
 
 **Limits carried, not waived.**
 - Local darwin-arm64 only; no native-platform or hosted run.
-- The G6 remeasurement and ratchet refresh were not run: `quality.ts` changes `qualityInputsHash`, and the refresh waits for both lanes under its own authorization.
-- `.superman/deno-bootstrap/**` stays outside G6's mutation scope. The verdicts judge whatever G6 measures; wiring the campaign leg in is MP5 and MP6.
-- The scanner is a delimiter scanner, not a parser. A balanced misread, such as a regex after `)` or `}`, read as a division or a regex, could still give a wrong unit. The tests cover the unreadable case only.
+- The G6 remeasurement and ratchet refresh were not run: `quality.ts` and the registered record change `qualityInputsHash`, and the refresh waits for both lanes under its own authorization.
+- `.superman/deno-bootstrap/**` stays outside G6's mutation scope.
+- The scanner is a delimiter scanner, not a parser. A balanced misread (a regex after `)` or `}`, read as a division or a regex) could still give a wrong unit, and a class-field arrow's modifiers stay outside its unit. The tests cover the unreadable case only.
 - No Archgate run: it is not in the authorization. SUP-002 was respected by reading: the twin imports no `node:child_process`.
 - The fixtures ran beside MP2's campaign under memory pressure. No timeout moved between runs.
 - No push, landing, ticket, readiness or native-platform change.
