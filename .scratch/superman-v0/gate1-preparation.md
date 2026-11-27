@@ -3421,10 +3421,13 @@ The tests that passed on first run (the merge path, the temporal and the slowdow
 **Open items for André.**
 - **Intended kills inside G6.** G6 never runs MP2's case files. They run only under `.superman/deno-bootstrap/critical/vitest.config.mjs` through the campaign host, and `.superman/deno-bootstrap/**` is outside G6's scope and the root Vitest config. So the named-fault rule is fixture-proved in G6 but takes effect on MP2's real campaign only when the leg is wired (MP5/MP6), or when G6 is given the host's Stryker JSON. MP2 records the same item.
 - **Merge without measurement.** The pull-request lane measures changed files in scope and the touched bootstrap-critical modules, not the campaign's span files, so a change that only weakens a case does not re-measure the span (M06).
-- **Containment, outermost and inclusion.** Three choices made without review:
+- **Containment, outermost and inclusion — accepted (André, 2026-11-27).** These three choices were made without review:
   - membership by containment, not overlap;
   - a function inside a top-level statement binds to the function;
   - a named fault's kill requires the declared case in `killedBy`, not first in it.
+
+  André's decision, as relayed by the coordinator, verbatim: "Accept all three": (1) a mutant is critical only if it lies wholly inside a span; (2) a function inside a top-level statement binds to the function; (3) a named fault's case need only appear in `killedBy`, not first.
+- **Still open for MP5/MP6 and Gate 1 review (André, 2026-11-27):** intended kills inside G6, merge without measurement, and the outermost binding's cost. The coordinator's relay: "Items 1, 2 and 4 of your open list (G6 not running the campaign cases, test-only merges, the cost of outermost binding) stay open for MP5/MP6 and Gate 1 review."
 - **Outermost binding's cost.** An edit anywhere in a long function, such as `qualityGate`, gives all its survivors new identities. On a bootstrap-critical module they then read as introduced, and every disposition in it is reopened. That is stricter by design.
 
 **Limits carried, not waived.**
