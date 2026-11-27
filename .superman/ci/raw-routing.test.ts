@@ -20,6 +20,10 @@ import { fixtureEnvironment } from "./fixture-env.ts";
 const checkout = resolve(import.meta.dirname, "../..");
 const env = fixtureEnvironment();
 
+/** The reviewed bootstrap policy's registered inputs, copied into every fixture with the policy itself. */
+function policyInputs(checkout: string): string[] {
+  return JSON.parse(readFileSync(join(checkout, ".superman/ci/bootstrap.json"), "utf8")).policyInputs as string[];
+}
 function fixture(
   t: TestContext,
   setup?: (tools: { root: string; write: (file: string, content: string) => void }) => void,
@@ -51,6 +55,9 @@ function fixture(
     "stryker.config.json",
     ".superman/ci/bootstrap.json",
     ".superman/ci/coverage.json",
+    // Every registered policy input, read from the reviewed bootstrap policy:
+    // G4 refuses a registered input the fixture does not hold.
+    ...policyInputs(checkout),
   ]) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     copyFileSync(join(checkout, file), join(root, file));
