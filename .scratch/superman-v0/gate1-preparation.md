@@ -3261,7 +3261,7 @@ None of these is waived or judged equivalent. Each is an open finding for MP2's 
 
 ##### MP2 evidence — 2026-11-26
 
-**Authority, skill and seam.** Executed under the authorization above, on `spec/superman-v0--mp2` in its linked worktree cut at `90dc0af`, with `mattpocock-skills:tdd`. The seam is §16's confirmed actual Deno/Vitest/Stryker source-execution seam. Each case runs a twin entry (`raw-gates.ts`, `pr-policy.ts`, `coverage.ts`, or a fixture driver over `exec.ts`) as actual Deno through `.superman/ci/replay.ts` `runOwned`. Outcomes are observed only through Stryker's JSON report, each Deno child's exit status, output and receipt, and the bridge's own report. Commits: `9eebc58` (the campaign) and `b0a7a49` (the review fixes). Every final claim below rests on `b0a7a49`.
+**Authority, skill and seam.** Executed under the authorization above, on `spec/superman-v0--mp2` in its linked worktree cut at `90dc0af`, with `mattpocock-skills:tdd`. The seam is §16's confirmed actual Deno/Vitest/Stryker source-execution seam. Each case runs a twin entry (`raw-gates.ts`, `pr-policy.ts`, `coverage.ts`, or a fixture driver over `exec.ts`) as actual Deno through `.superman/ci/replay.ts` `runOwned`. Outcomes are observed only through Stryker's JSON report, each Deno child's exit status, output and receipt, and the bridge's own report. Commits: `9eebc58` (the campaign) and `b0a7a49` (the review fixes). Every final claim below rests on `b0a7a49`; the amendment evidence of 2026-11-27 below supersedes it where the two differ.
 
 **What was built.**
 - `.superman/ci/critical-campaign.json` declares the eight groups. For each it gives the case file, the named case, the platform class and the decision spans. A span is its module plus its exact source text, with an occurrence index only when the text repeats (none does today). The file is registered in `bootstrap.json` `policyInputs`.
@@ -3336,7 +3336,7 @@ The whole critical suite stands against each mutant, so some group 3 mutants are
 - **Valid NoCoverage.** No outcome was NoCoverage, so this clause was not exercised beyond the check that a NoCoverage mutant has no child.
 - **Ordinary critical acceptance.** The healthy run is fresh on every host run, independent of mutation selection.
 
-**STOP item for André — the coverage registration conflicts with module source.** The authorization asks for the bridge helper to be excluded in `.superman/ci/coverage.json`. The Node collector `.superman/ci/coverage.ts:127-135` hardcodes `reviewedExclusions` and refuses any other exclude list ("Coverage exclusions require reviewed test-only modeling"). Reading the code, without the exclusion both collectors refuse `critical/bridge.ts` as an undeclared Deno-root source. The twin collector (`.superman/deno-bootstrap/coverage.ts:218`, `/\.[cm]?[jt]sx?$/`) also counts `critical/vitest.config.mjs` as a source file, so that file needs the same exclusion, which the sentence did not name. The lane carries both exclusions, and no module source was changed.
+**STOP item for André — the coverage registration conflicts with module source (closed 2026-11-27 by André's AMEND decision; see the amendment evidence below).** The authorization asks for the bridge helper to be excluded in `.superman/ci/coverage.json`. The Node collector `.superman/ci/coverage.ts:127-135` hardcodes `reviewedExclusions` and refuses any other exclude list ("Coverage exclusions require reviewed test-only modeling"). Reading the code, without the exclusion both collectors refuse `critical/bridge.ts` as an undeclared Deno-root source. The twin collector (`.superman/deno-bootstrap/coverage.ts:218`, `/\.[cm]?[jt]sx?$/`) also counts `critical/vitest.config.mjs` as a source file, so that file needs the same exclusion, which the sentence did not name. The lane carries both exclusions, and no module source was changed.
 
 The conflict is measured. The twin's "the coverage receipts have the same shape in both hosts" passes at intake inputs (`c6cdd547…`: `critical/` moved aside, `coverage.json` at `90dc0af`). It fails on the lane (`76daf24c…`: `1 !== 0`, that message). Resolving it needs André's decision, for example adding the two paths to `reviewedExclusions` in `.superman/ci/coverage.ts`, a source change, or another layout. A rename to `*.test.ts` would dodge the check, so it was not done.
 
@@ -3386,7 +3386,7 @@ MP3 names the same copy lists in `.superman/deno-bootstrap/tests/staged-scope.te
 
 **Limits carried, not waived.**
 - Local darwin-arm64 only. The allocation stands: groups 1–7 on canonical Linux-x64, group 8 natively on three platforms. All of that is MP7.
-- Both STOP items above are open: the coverage exclusion, with the twin's parity test, and the `policyInputs` fixture regression, with 11 `raw-routing` failures.
+- The `policyInputs` fixture regression above is open, with 11 `raw-routing` failures. The coverage exclusion item was closed on 2026-11-27 (below).
 - A mutant is active only in the bridged Deno process, not in Deno descendants the subject starts itself, such as raw-gates' G4 preflight child running pr-policy. Every declared decision runs in the bridged process.
 - The survivor control proves that the named case's intended expectation is what kills the named fault. It does not prove that every other mutant's killing assertion is its intended one; those rest on `Killed` from the whole critical suite, with each killer printed.
 - `tsconfig.json` does not include `critical/`; the single-file tsrs check stands in for it.
@@ -3394,7 +3394,55 @@ MP3 names the same copy lists in `.superman/deno-bootstrap/tests/staged-scope.te
 - The development runs added `--test-name-pattern`. The authorization names `node --test`, not its flags.
 - The campaign is a separate leg: G6's scope, budget and ratchet and the root Vitest and Stryker configs are unchanged. Wiring the leg into the required lanes is MP5/MP6.
 - G6's identity hash changes, because `bootstrap.json` changed. The remeasurement waits for MP2 and MP3 to land, as sequenced.
-- No push, landing, ticket, readiness, native-platform or module-source change.
+- No push, landing, ticket, readiness or native-platform change. The only module-source change is André's 2026-11-27 amendment, recorded below.
+
+##### MP2 amendment evidence — 2026-11-27
+
+**Decision.** André decided the coverage STOP item as **AMEND**, relayed by the coordinator: "Add `.superman/deno-bootstrap/critical/bridge.ts` and `critical/vitest.config.mjs` to `reviewedExclusions` in `.superman/ci/coverage.ts`, plus the matching change in the Deno twin's collector, with parity kept. Write it red→green with a fixture. That one source change is authorized and nothing beyond it."
+
+**Reading taken, for André's confirmation.** The twin collector had no reviewed-exclusion list at `90dc0af`: it applied any `exclude` list unreviewed. So "the matching change … with parity kept" adds the Node original's refusal to the twin, using the same reviewed list and the same message. That is new fail-closed twin behaviour, not two list entries. The twin reads `policy.exclude` exactly as Node does (no `?? []`). Its comment states the exact-equality rule. Node's own older comment ("removing a reviewed path only makes the scope model stricter") was left as it is, because it lies outside the authorized change.
+
+**Commits.**
+- `2b754cf`: the amendment, its tests, and the group-4 case. That case's fixture policy no longer empties `exclude`, which the twin now refuses.
+- `af1a028`: twin parity, the input expression and the comment.
+
+**Red → green** (`node --test`, plus `SUPERMAN_DENO_BIN=<owned deno>` for the twin):
+
+| Run | Outcome |
+| --- | --- |
+| Node red, `--test-name-pattern='reviewed exclusions of the Deno critical\|cannot add an exclusion'` `.superman/ci/coverage.test.ts` (`573c1568…`) | "coverage accepts the reviewed exclusions of the Deno critical campaign's bridge and Vitest config" fails for the stated reason: the output matches "Coverage exclusions require reviewed test-only modeling". The existing refusal test passes |
+| Twin red, `--test-name-pattern='unreviewed exclusion\|coverage receipts have the same shape'` `.superman/deno-bootstrap/tests/bootstrap.test.ts` (`4b40c4a4…`) | "the Deno coverage collector refuses an unreviewed exclusion, as the Node original does" fails for the stated reason: the twin accepted the added path and ran its measurement. The parity test fails with the Node refusal |
+| Node green, same pattern (`3d46a46a…`) | 2 pass |
+| Node coverage suites, `coverage.test.ts` and `bootstrap-coverage.test.ts` (`f35cffdd…`) | 142/142. Their fixtures copy the real `coverage.json`, so before the amendment the lane's two exclusions failed them |
+| Twin green on `af1a028`, the twin's seven collector, receipt-shape and exclusion tests (`c2f82d89…`) | 7/7, including "the coverage receipts have the same shape in both hosts": parity holds |
+
+**The campaign rerun on `af1a028`** (`153ef2e88508b1195d1edd389f7698393344efc3365fcf2a26874ef37997ef91`):
+- **Result:** 10 pass, 0 fail.
+- **Snapshot:** HEAD `af1a028c8bbea1359427b593f186684149696cad`, 75 files, digest `308804f59b0660ccb62637aee111890b6898c9b8db8cbc264a4035390dc6261b`.
+- **Group 4:** case `22e97562…`. Its spans resolve to `coverage.ts:235:4-235:113` and `coverage.ts:332:11-332:71`, moved by the 14 added lines, which the text anchors absorb.
+- **Other groups:** every other span and case digest is unchanged.
+- **Outcomes:** still 63/63 Killed, every named fault killed by its intended expectation, and the eight survivor controls as before.
+- **One difference from `b0a7a49`:** the first case to kill `fixture-env.ts` mutant 0 (the filter → `true`). That mutant fails every raw-gates case, so which case Stryker reports first depends on run order. It is not a named fault.
+
+**Re-review, 2026-11-27.** Standards (`code-reviewer`) and Spec (`critic`) re-ran read-only over `90dc0af..2b754cf`.
+- **Standards (COMMENT):** all nine earlier findings are resolved, apart from the advisory complexity infos. The new findings, and what became of them:
+  - The comment contradicted the twin's exact-equality test: fixed in the twin, and Node's is out of scope.
+  - The twin's `?? []` differed from Node: fixed.
+  - The unreachable `(policy.exclude ?? [])` at twin `coverage.ts:219` is older code, outside the amendment: recorded.
+  - The reviewed list is duplicated across the twins: accepted as twin duplication, and a divergence fails the parity test.
+  - `assertSnapshotIntact` checks only tracked files: recorded.
+  - The host reports an absent pinned pnpm but does not refuse it: recorded.
+- **Spec (ACCEPT-WITH-RESERVATIONS):** the source change stays within the decision.
+  - Its reservations were the stale evidence, the missing group-4 rerun and the missing parity run. All three are answered by this addendum and the run above.
+  - The twin-refusal reading goes to André, above.
+  - The `raw-fixture` repository naming (`--git-dir` and `--work-tree`, not `-C`) still needs André's explicit acceptance.
+
+**Open items carried.**
+- The `policyInputs` fixture regression: a STOP item with 11 `raw-routing` failures.
+- Cross-lane: G6's intended-kill match on the campaign's (`case`, `name`) cannot fire in G6's own run. These case files run only in the campaign leg's config, outside G6's scope and the root Vitest config. Resolving that belongs to MP5/MP6 wiring or a decision by André; MP3 has the case identities.
+- The twin-refusal reading above.
+- Acceptance of the `raw-fixture` deviation.
+- The twin `bootstrap.test.ts` does not pass the Node-typed single-file tsrs check: it imports `../exec.ts`, which uses Deno globals, as it already did at `90dc0af`. The campaign's own files and the host pass that check.
 
 #### MP3 — Enforce critical outcomes and reviewed dispositions
 
