@@ -60,125 +60,45 @@ const TOOL_IDENTITIES = [
   },
 ];
 
-type Span = { module: string; anchor: string; occurrence?: number };
+/** A named fail-open fault: the mutant replacing `replaced` on its span, which `case` must kill. */
+type Fault = { replaced: string; mutatorName: string; replacement: string; case: string };
+type Span = { module: string; anchor: string; occurrence?: number; faults?: Fault[] };
 type Group = { id: string; case: string; name: string; platform: string; spans: Span[] };
 type Campaign = { version: number; root: string; groups: Group[] };
 
 /**
- * The named fail-open faults of each group: the mutator, the replacement and
- * the exact source text it replaces on the given span, the case whose
- * intended expectation must kill it, and `reason`, which matches Stryker's
- * statusReason when that expectation is the one that failed. The first entry
- * is the group's own named case (the campaign's `name`); its intended
- * expectation is the one the survivor control removes.
+ * The statusReason each declared fault's intended expectation produces when it
+ * is the one that failed, keyed by group and the fault's replaced text. The
+ * faults themselves (span, replaced text, mutator, replacement and killing
+ * case) are declared in the protected campaign; these patterns are this
+ * measurement's own check of which expectation did the kill.
  */
-type NamedFault = {
-  span: number;
-  mutator: string;
-  replacement: string;
-  original: string;
-  test: string;
-  reason: RegExp;
+const REASONS: Record<string, RegExp> = {
+  'policy-selection-and-result-completeness#declared.feedback === "full"': /^expected true to be false/u,
+  "hbm-artifact-identity-and-receipt-safety#parents.length !== 2 || parents[0] !== receipt.baseSha || parents[1] !== pr.head.sha":
+    /deeply equal \{ refused: true, tested: null \}/u,
+  'policy-preflight-and-tool-routing#feedback === "partial" && scope !== "staged"':
+    /deeply equal \{ kind: 'skipped-required-work'/u,
+  "coverage-inventory-and-floor-safety#!denoScope.members.includes(file)":
+    /deeply equal \{ status: 1, refused: true \}/u,
+  "coverage-inventory-and-floor-safety#counts.covered * 100 < policy.minimum[metric] * counts.total":
+    /to deeply equal \{ status: 1, verdict: 'fail'/u,
+  "duplication-and-mutation-evidence#minTokens !== 50 || minLines !== 5": /deeply equal \{ kind: 'policy-refusal'/u,
+  "protected-path-and-traceability-policy#policy.paths.has(f) || (matchesAny(f, policy.globs) && !matchesAny(f, KNOWLEDGE))":
+    /deeply equal \{ status: 1, refused: true \}/u,
+  'approval-and-credential-boundaries#/^(?:GIT_|GITHUB_|GH_|SUPERMAN_APP_)/u.test(key) ||\n      ["HEAD_SHA", "BASE_SHA", "HEAD_REF", "BASE_REF"].includes(key)':
+    /^expected \[ .+ \] to deeply equal \[\]/u,
+  'approval-and-credential-boundaries#"none"': /expected '' to be 'none'/u,
+  'path-and-process-safety#{\n      Deno.kill(-result.pid, "SIGKILL");\n    }':
+    /deeply equal \{ grandchildEnded: true \}/u,
 };
-const NAMED: Record<string, NamedFault[]> = {
-  "policy-selection-and-result-completeness": [
-    {
-      span: 0,
-      mutator: "ConditionalExpression",
-      replacement: "true",
-      original: 'declared.feedback === "full"',
-      test: "a partial stage run without a gate selection never claims the full bar",
-      reason: /^expected true to be false/u,
-    },
-  ],
-  "hbm-artifact-identity-and-receipt-safety": [
-    {
-      span: 0,
-      mutator: "ConditionalExpression",
-      replacement: "false",
-      original: "parents.length !== 2 || parents[0] !== receipt.baseSha || parents[1] !== pr.head.sha",
-      test: "a CI run over the head alone is refused as an untested merge",
-      reason: /deeply equal \{ refused: true, tested: null \}/u,
-    },
-  ],
-  "policy-preflight-and-tool-routing": [
-    {
-      span: 0,
-      mutator: "ConditionalExpression",
-      replacement: "false",
-      original: 'feedback === "partial" && scope !== "staged"',
-      test: "a partial stage declared over the whole repository is refused",
-      reason: /deeply equal \{ kind: 'skipped-required-work'/u,
-    },
-  ],
-  "coverage-inventory-and-floor-safety": [
-    {
-      span: 0,
-      mutator: "ConditionalExpression",
-      replacement: "false",
-      original: "!denoScope.members.includes(file)",
-      test: "an unmodeled source file in the Deno root is refused by name",
-      reason: /deeply equal \{ status: 1, refused: true \}/u,
-    },
-    {
-      span: 1,
-      mutator: "ConditionalExpression",
-      replacement: "false",
-      original: "counts.covered * 100 < policy.minimum[metric] * counts.total",
-      test: "a root below its floor reports the shortfall",
-      reason: /to deeply equal \{ status: 1, verdict: 'fail'/u,
-    },
-  ],
-  "duplication-and-mutation-evidence": [
-    {
-      span: 0,
-      mutator: "ConditionalExpression",
-      replacement: "false",
-      original: "minTokens !== 50 || minLines !== 5",
-      test: "a lowered token floor is refused",
-      reason: /deeply equal \{ kind: 'policy-refusal'/u,
-    },
-  ],
-  "protected-path-and-traceability-policy": [
-    {
-      span: 0,
-      mutator: "ConditionalExpression",
-      replacement: "false",
-      original: "policy.paths.has(f) || (matchesAny(f, policy.globs) && !matchesAny(f, KNOWLEDGE))",
-      test: "a ticket PR that changes a protected path is refused",
-      reason: /deeply equal \{ status: 1, refused: true \}/u,
-    },
-  ],
-  "approval-and-credential-boundaries": [
-    {
-      span: 0,
-      mutator: "ConditionalExpression",
-      replacement: "false",
-      original:
-        '/^(?:GIT_|GITHUB_|GH_|SUPERMAN_APP_)/u.test(key) ||\n      ["HEAD_SHA", "BASE_SHA", "HEAD_REF", "BASE_REF"].includes(key)',
-      test: "no caller credential reaches a gate's tool",
-      reason: /^expected \[ .+ \] to deeply equal \[\]/u,
-    },
-    {
-      span: 1,
-      mutator: "StringLiteral",
-      replacement: '""',
-      original: '"none"',
-      test: "a raw receipt never claims merge authority",
-      reason: /expected '' to be 'none'/u,
-    },
-  ],
-  "path-and-process-safety": [
-    {
-      span: 0,
-      mutator: "BlockStatement",
-      replacement: "{}",
-      original: '{\n      Deno.kill(-result.pid, "SIGKILL");\n    }',
-      test: "an owned child's process group is killed with it",
-      reason: /deeply equal \{ grandchildEnded: true \}/u,
-    },
-  ],
-};
+/** A declared fault, with the index of the span that declares it. */
+type NamedFault = Fault & { span: number };
+
+/** The group's declared faults in declaration order; the first belongs to the group's named case. */
+function declaredFaults(group: Group): NamedFault[] {
+  return group.spans.flatMap((span, index) => (span.faults ?? []).map((fault) => ({ ...fault, span: index })));
+}
 /** The marker the named case carries above its intended expectation; the survivor control removes that statement. */
 const INTENDED_MARKER = "The intended rejection assertion";
 
@@ -606,11 +526,11 @@ function namedFault(measured: Measured, named: NamedFault): Mutant {
   const faults = measured.located.filter(
     (item) =>
       item.span === span &&
-      item.original === named.original &&
-      item.mutant.mutatorName === named.mutator &&
+      item.original === named.replaced &&
+      item.mutant.mutatorName === named.mutatorName &&
       item.mutant.replacement === named.replacement,
   );
-  assert.equal(faults.length, 1, `expected one named fault ${JSON.stringify(named.original)}, found ${faults.length}`);
+  assert.equal(faults.length, 1, `expected one named fault ${JSON.stringify(named.replaced)}, found ${faults.length}`);
   return (faults[0] as Located).mutant;
 }
 
@@ -692,8 +612,9 @@ for (const declared of declaredGroups.groups) {
     const campaign = loadCampaign(snapshot.path);
     const group = campaign.groups.find((item) => item.id === declared.id) as Group;
     assert.ok(group, `${declared.id} is not declared in the snapshot`);
-    const named = NAMED[group.id] ?? [];
-    assert.equal(named[0]?.test, group.name, "the first named fault belongs to the group's named case");
+    const named = declaredFaults(group);
+    assert.equal(named.length > 0, true, `${group.id} declares no named fault`);
+    assert.equal(named[0]?.case, group.name, "the first declared fault belongs to the group's named case");
     t.diagnostic(`snapshot of HEAD ${snapshot.head}: ${snapshot.digest} (${Object.keys(snapshot.files).length} files)`);
     t.diagnostic(`pinned pnpm for the raw fixtures: ${existsSync(PNPM) ? PNPM : "absent"}`);
     t.diagnostic(`${group.id}: case sha256 ${snapshot.files[group.case]}`);
@@ -709,8 +630,10 @@ for (const declared of declaredGroups.groups) {
     for (const fault of named) {
       const mutant = namedFault(measured, fault);
       assert.equal(mutant.status, "Killed", `${group.id} named fault ${mutant.id}: ${mutant.status}`);
-      assert.equal(testName(measured.report, mutant.killedBy?.[0] ?? ""), fault.test);
-      assert.match(mutant.statusReason ?? "", fault.reason);
+      assert.equal(testName(measured.report, mutant.killedBy?.[0] ?? ""), fault.case);
+      const reason = REASONS[`${group.id}#${fault.replaced}`];
+      assert.ok(reason, `no intended-expectation pattern for ${group.id} ${JSON.stringify(fault.replaced)}`);
+      assert.match(mutant.statusReason ?? "", reason);
     }
     // Every mandatory mutant is Killed: no outcome on a declared span is left undetected.
     for (const item of measured.located)

@@ -7,7 +7,20 @@
       "case": ".superman/deno-bootstrap/critical/policy-selection-and-result-completeness.critical.test.ts",
       "name": "a partial stage run without a gate selection never claims the full bar",
       "platform": "canonical-linux-x64",
-      "spans": [{ "module": "raw-gates.ts", "anchor": "!values.gate && declared.feedback === \"full\"" }]
+      "spans": [
+        {
+          "module": "raw-gates.ts",
+          "anchor": "!values.gate && declared.feedback === \"full\"",
+          "faults": [
+            {
+              "replaced": "declared.feedback === \"full\"",
+              "mutatorName": "ConditionalExpression",
+              "replacement": "true",
+              "case": "a partial stage run without a gate selection never claims the full bar"
+            }
+          ]
+        }
+      ]
     },
     {
       "id": "hbm-artifact-identity-and-receipt-safety",
@@ -17,7 +30,15 @@
       "spans": [
         {
           "module": "raw-gates.ts",
-          "anchor": "parents.length !== 2 || parents[0] !== receipt.baseSha || parents[1] !== pr.head.sha"
+          "anchor": "parents.length !== 2 || parents[0] !== receipt.baseSha || parents[1] !== pr.head.sha",
+          "faults": [
+            {
+              "replaced": "parents.length !== 2 || parents[0] !== receipt.baseSha || parents[1] !== pr.head.sha",
+              "mutatorName": "ConditionalExpression",
+              "replacement": "false",
+              "case": "a CI run over the head alone is refused as an untested merge"
+            }
+          ]
         }
       ]
     },
@@ -26,7 +47,20 @@
       "case": ".superman/deno-bootstrap/critical/policy-preflight-and-tool-routing.critical.test.ts",
       "name": "a partial stage declared over the whole repository is refused",
       "platform": "canonical-linux-x64",
-      "spans": [{ "module": "direct-gates.ts", "anchor": "feedback === \"partial\" && scope !== \"staged\"" }]
+      "spans": [
+        {
+          "module": "direct-gates.ts",
+          "anchor": "feedback === \"partial\" && scope !== \"staged\"",
+          "faults": [
+            {
+              "replaced": "feedback === \"partial\" && scope !== \"staged\"",
+              "mutatorName": "ConditionalExpression",
+              "replacement": "false",
+              "case": "a partial stage declared over the whole repository is refused"
+            }
+          ]
+        }
+      ]
     },
     {
       "id": "coverage-inventory-and-floor-safety",
@@ -36,11 +70,27 @@
       "spans": [
         {
           "module": "coverage.ts",
-          "anchor": "if (!denoScope.members.includes(file)) throw new Error(`Coverage scope does not model source file: ${file}`);"
+          "anchor": "if (!denoScope.members.includes(file)) throw new Error(`Coverage scope does not model source file: ${file}`);",
+          "faults": [
+            {
+              "replaced": "!denoScope.members.includes(file)",
+              "mutatorName": "ConditionalExpression",
+              "replacement": "false",
+              "case": "an unmodeled source file in the Deno root is refused by name"
+            }
+          ]
         },
         {
           "module": "coverage.ts",
-          "anchor": "counts.covered * 100 < policy.minimum[metric] * counts.total"
+          "anchor": "counts.covered * 100 < policy.minimum[metric] * counts.total",
+          "faults": [
+            {
+              "replaced": "counts.covered * 100 < policy.minimum[metric] * counts.total",
+              "mutatorName": "ConditionalExpression",
+              "replacement": "false",
+              "case": "a root below its floor reports the shortfall"
+            }
+          ]
         }
       ]
     },
@@ -49,7 +99,20 @@
       "case": ".superman/deno-bootstrap/critical/duplication-and-mutation-evidence.critical.test.ts",
       "name": "a lowered token floor is refused",
       "platform": "canonical-linux-x64",
-      "spans": [{ "module": "quality.ts", "anchor": "minTokens !== 50 || minLines !== 5" }]
+      "spans": [
+        {
+          "module": "quality.ts",
+          "anchor": "minTokens !== 50 || minLines !== 5",
+          "faults": [
+            {
+              "replaced": "minTokens !== 50 || minLines !== 5",
+              "mutatorName": "ConditionalExpression",
+              "replacement": "false",
+              "case": "a lowered token floor is refused"
+            }
+          ]
+        }
+      ]
     },
     {
       "id": "protected-path-and-traceability-policy",
@@ -59,7 +122,15 @@
       "spans": [
         {
           "module": "pr-policy.ts",
-          "anchor": "policy.paths.has(f) || (matchesAny(f, policy.globs) && !matchesAny(f, KNOWLEDGE))"
+          "anchor": "policy.paths.has(f) || (matchesAny(f, policy.globs) && !matchesAny(f, KNOWLEDGE))",
+          "faults": [
+            {
+              "replaced": "policy.paths.has(f) || (matchesAny(f, policy.globs) && !matchesAny(f, KNOWLEDGE))",
+              "mutatorName": "ConditionalExpression",
+              "replacement": "false",
+              "case": "a ticket PR that changes a protected path is refused"
+            }
+          ]
         }
       ]
     },
@@ -71,9 +142,28 @@
       "spans": [
         {
           "module": "fixture-env.ts",
-          "anchor": "/^(?:GIT_|GITHUB_|GH_|SUPERMAN_APP_)/u.test(key) ||\n      [\"HEAD_SHA\", \"BASE_SHA\", \"HEAD_REF\", \"BASE_REF\"].includes(key)"
+          "anchor": "/^(?:GIT_|GITHUB_|GH_|SUPERMAN_APP_)/u.test(key) ||\n      [\"HEAD_SHA\", \"BASE_SHA\", \"HEAD_REF\", \"BASE_REF\"].includes(key)",
+          "faults": [
+            {
+              "replaced": "/^(?:GIT_|GITHUB_|GH_|SUPERMAN_APP_)/u.test(key) ||\n      [\"HEAD_SHA\", \"BASE_SHA\", \"HEAD_REF\", \"BASE_REF\"].includes(key)",
+              "mutatorName": "ConditionalExpression",
+              "replacement": "false",
+              "case": "no caller credential reaches a gate's tool"
+            }
+          ]
         },
-        { "module": "raw-gates.ts", "anchor": "mergeAuthority: \"none\"" }
+        {
+          "module": "raw-gates.ts",
+          "anchor": "mergeAuthority: \"none\"",
+          "faults": [
+            {
+              "replaced": "\"none\"",
+              "mutatorName": "StringLiteral",
+              "replacement": "\"\"",
+              "case": "a raw receipt never claims merge authority"
+            }
+          ]
+        }
       ]
     },
     {
@@ -81,7 +171,20 @@
       "case": ".superman/deno-bootstrap/critical/path-and-process-safety.critical.test.ts",
       "name": "an owned child's process group is killed with it",
       "platform": "native-three-platform",
-      "spans": [{ "module": "exec.ts", "anchor": "{\n      Deno.kill(-result.pid, \"SIGKILL\");\n    }" }]
+      "spans": [
+        {
+          "module": "exec.ts",
+          "anchor": "{\n      Deno.kill(-result.pid, \"SIGKILL\");\n    }",
+          "faults": [
+            {
+              "replaced": "{\n      Deno.kill(-result.pid, \"SIGKILL\");\n    }",
+              "mutatorName": "BlockStatement",
+              "replacement": "{}",
+              "case": "an owned child's process group is killed with it"
+            }
+          ]
+        }
+      ]
     }
   ]
 }
