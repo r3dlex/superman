@@ -44,7 +44,6 @@ function collect(member: string, minimum: number, extra: Record<string, string> 
     unknown
   >;
   policy.minimum = { lines: minimum, statements: minimum, branches: minimum, functions: minimum };
-  policy.exclude = [];
   policy.deno = {
     root: "lib",
     patterns: ["lib/**/*.ts"],

@@ -921,6 +921,20 @@ test("coverage policy cannot add an exclusion for untested runtime code", (t) =>
   }
 });
 
+test("coverage accepts the reviewed exclusions of the Deno critical campaign's bridge and Vitest config", (t) => {
+  // The reviewed policy excludes the campaign's test-only bridge helper and its
+  // nested Vitest configuration; both are reviewed test-only modeling.
+  const repo = coveredBootstrap(t);
+  const policy = JSON.parse(readFileSync(join(repo.root, ".superman/ci/coverage.json"), "utf8"));
+  assert.deepEqual(
+    policy.exclude.filter((entry: string) => entry.startsWith(".superman/deno-bootstrap/critical/")).sort(),
+    [".superman/deno-bootstrap/critical/bridge.ts", ".superman/deno-bootstrap/critical/vitest.config.mjs"],
+  );
+  const result = repo.run();
+  assert.doesNotMatch(result.output, /Coverage exclusions require reviewed test-only modeling/u);
+  assert.equal(result.status, 0, result.output);
+});
+
 test("coverage rejects a test-time source change instead of certifying different bytes", (t) => {
   const repo = coveredBootstrap(t);
   repo.write(

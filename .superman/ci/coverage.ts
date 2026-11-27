@@ -129,6 +129,8 @@ async function main() {
     "**/*.test.ts",
     ".superman/ci/raw-fixture.ts",
     ".superman/ci/critical/fixture-context.ts",
+    ".superman/deno-bootstrap/critical/bridge.ts",
+    ".superman/deno-bootstrap/critical/vitest.config.mjs",
     "vitest.config.ts",
   ];
   if (JSON.stringify([...policy.exclude].sort()) !== JSON.stringify([...reviewedExclusions].sort()))

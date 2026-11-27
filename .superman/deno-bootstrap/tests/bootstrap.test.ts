@@ -1245,6 +1245,22 @@ test("the Deno coverage collector reports the shortfall it measured", (t) => {
   assert.match(obligations[0]?.binds ?? "", /merge-bound cutover/u);
 });
 
+test("the Deno coverage collector refuses an unreviewed exclusion, as the Node original does", (t) => {
+  for (const change of ["add", "drop"]) {
+    const root = collectorTree(t);
+    const path = join(root, ".superman/ci/coverage.json");
+    const policy = JSON.parse(readFileSync(path, "utf8")) as { exclude: string[] };
+    if (change === "add") policy.exclude.push(".superman/ci/unloaded.ts");
+    else policy.exclude = policy.exclude.filter((entry) => entry !== "**/*.d.ts");
+    writeFileSync(path, JSON.stringify(policy));
+    commitTree(root, `${change} an exclusion`);
+    const collected = collectDeno(root);
+    assert.equal(collected.status, 1, collected.output);
+    assert.match(collected.output, /Coverage exclusions require reviewed test-only modeling/u);
+    assert.equal(collected.receipt, undefined, "a refused policy cannot publish a receipt");
+  }
+});
+
 test("the Deno coverage collector exits zero when every floor is met", (t) => {
   const root = passingTree(t);
   const collected = collectDeno(root);
