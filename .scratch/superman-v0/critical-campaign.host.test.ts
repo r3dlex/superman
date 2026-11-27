@@ -71,29 +71,37 @@ type Campaign = { version: number; root: string; groups: Group[] };
  * is the one that failed, keyed by group and the fault's replaced text. The
  * faults themselves (span, replaced text, mutator, replacement and killing
  * case) are declared in the protected campaign; these patterns are this
- * measurement's own check of which expectation did the kill.
+ * measurement's own check of which expectation did the kill. The key is the
+ * fault's group, span index, mutator, replacement and replaced text.
  */
 const REASONS: Record<string, RegExp> = {
-  'policy-selection-and-result-completeness#declared.feedback === "full"': /^expected true to be false/u,
-  "hbm-artifact-identity-and-receipt-safety#parents.length !== 2 || parents[0] !== receipt.baseSha || parents[1] !== pr.head.sha":
+  'policy-selection-and-result-completeness#0#ConditionalExpression#true#declared.feedback === "full"':
+    /^expected true to be false/u,
+  "hbm-artifact-identity-and-receipt-safety#0#ConditionalExpression#false#parents.length !== 2 || parents[0] !== receipt.baseSha || parents[1] !== pr.head.sha":
     /deeply equal \{ refused: true, tested: null \}/u,
-  'policy-preflight-and-tool-routing#feedback === "partial" && scope !== "staged"':
+  'policy-preflight-and-tool-routing#0#ConditionalExpression#false#feedback === "partial" && scope !== "staged"':
     /deeply equal \{ kind: 'skipped-required-work'/u,
-  "coverage-inventory-and-floor-safety#!denoScope.members.includes(file)":
+  "coverage-inventory-and-floor-safety#0#ConditionalExpression#false#!denoScope.members.includes(file)":
     /deeply equal \{ status: 1, refused: true \}/u,
-  "coverage-inventory-and-floor-safety#counts.covered * 100 < policy.minimum[metric] * counts.total":
+  "coverage-inventory-and-floor-safety#1#ConditionalExpression#false#counts.covered * 100 < policy.minimum[metric] * counts.total":
     /to deeply equal \{ status: 1, verdict: 'fail'/u,
-  "duplication-and-mutation-evidence#minTokens !== 50 || minLines !== 5": /deeply equal \{ kind: 'policy-refusal'/u,
-  "protected-path-and-traceability-policy#policy.paths.has(f) || (matchesAny(f, policy.globs) && !matchesAny(f, KNOWLEDGE))":
+  "duplication-and-mutation-evidence#0#ConditionalExpression#false#minTokens !== 50 || minLines !== 5":
+    /deeply equal \{ kind: 'policy-refusal'/u,
+  "protected-path-and-traceability-policy#0#ConditionalExpression#false#policy.paths.has(f) || (matchesAny(f, policy.globs) && !matchesAny(f, KNOWLEDGE))":
     /deeply equal \{ status: 1, refused: true \}/u,
-  'approval-and-credential-boundaries#/^(?:GIT_|GITHUB_|GH_|SUPERMAN_APP_)/u.test(key) ||\n      ["HEAD_SHA", "BASE_SHA", "HEAD_REF", "BASE_REF"].includes(key)':
+  'approval-and-credential-boundaries#0#ConditionalExpression#false#/^(?:GIT_|GITHUB_|GH_|SUPERMAN_APP_)/u.test(key) ||\n      ["HEAD_SHA", "BASE_SHA", "HEAD_REF", "BASE_REF"].includes(key)':
     /^expected \[ .+ \] to deeply equal \[\]/u,
-  'approval-and-credential-boundaries#"none"': /expected '' to be 'none'/u,
-  'path-and-process-safety#{\n      Deno.kill(-result.pid, "SIGKILL");\n    }':
+  'approval-and-credential-boundaries#1#StringLiteral#""#"none"': /expected '' to be 'none'/u,
+  'path-and-process-safety#0#BlockStatement#{}#{\n      Deno.kill(-result.pid, "SIGKILL");\n    }':
     /deeply equal \{ grandchildEnded: true \}/u,
 };
 /** A declared fault, with the index of the span that declares it. */
 type NamedFault = Fault & { span: number };
+
+/** A fault's key among the intended-expectation patterns: its group, span, mutator, replacement and replaced text. */
+function reasonKey(group: Group, fault: NamedFault): string {
+  return `${group.id}#${fault.span}#${fault.mutatorName}#${fault.replacement}#${fault.replaced}`;
+}
 
 /** The group's declared faults in declaration order; the first belongs to the group's named case. */
 function declaredFaults(group: Group): NamedFault[] {
@@ -225,6 +233,28 @@ function loadCampaign(snapshot: string): Campaign {
   assert.equal(campaign.version, 1);
   assert.equal(campaign.root, ".superman/deno-bootstrap");
   assert.equal(campaign.groups.length, 8);
+  // The declaration's shape is exact: an unknown or misspelled key is refused, never ignored.
+  const keys = (value: object) => Object.keys(value).sort();
+  for (const group of campaign.groups) {
+    assert.deepEqual(keys(group), ["case", "id", "name", "platform", "spans"], group.id);
+    for (const span of group.spans) {
+      for (const key of keys(span)) assert.ok(["anchor", "faults", "module", "occurrence"].includes(key), key);
+      for (const fault of span.faults ?? []) {
+        assert.deepEqual(keys(fault), ["case", "mutatorName", "replaced", "replacement"], group.id);
+        for (const value of Object.values(fault)) assert.equal(typeof value, "string", group.id);
+      }
+    }
+    // Every declared fault has exactly one intended-expectation pattern, and no pattern is left over.
+    assert.deepEqual(
+      declaredFaults(group)
+        .map((fault) => reasonKey(group, fault))
+        .sort(),
+      Object.keys(REASONS)
+        .filter((key) => key.startsWith(`${group.id}#`))
+        .sort(),
+      group.id,
+    );
+  }
   return campaign;
 }
 
@@ -631,7 +661,7 @@ for (const declared of declaredGroups.groups) {
       const mutant = namedFault(measured, fault);
       assert.equal(mutant.status, "Killed", `${group.id} named fault ${mutant.id}: ${mutant.status}`);
       assert.equal(testName(measured.report, mutant.killedBy?.[0] ?? ""), fault.case);
-      const reason = REASONS[`${group.id}#${fault.replaced}`];
+      const reason = REASONS[reasonKey(group, fault)];
       assert.ok(reason, `no intended-expectation pattern for ${group.id} ${JSON.stringify(fault.replaced)}`);
       assert.match(mutant.statusReason ?? "", reason);
     }
