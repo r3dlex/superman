@@ -753,8 +753,12 @@ function scanTokens(source: string): SourceToken[] | undefined {
   const number = /\.?\d[\w.]*/uy;
   // A template's text from `at` to its end or to its next `${`.
   const template = (at: number): number | undefined => {
-    // The advance lives in the header: an escape skips the character it escapes.
-    for (let i = at; i < source.length; i = Math.max(i + (source[i] === "\\" ? 2 : 1), at)) {
+    // The advance lives in the header and takes the larger of two
+    // independent steps, so no single mutant of either can stall it; an
+    // escape skips the character it escapes.
+    let step = at;
+    for (let i = at; i < source.length; i = Math.max(i + 1, step)) {
+      step = i + (source[i] === "\\" ? 2 : 1);
       if (source[i] === "\\") continue;
       if (source[i] === "`") {
         tokens.push({ text: "`", kind: "literal", start: at - 1, end: i + 1 });
@@ -986,10 +990,12 @@ function sourceShape(source: string): SourceShape {
 /**
  * A mutant's identity, bound to the source of the unit that encloses it.
  *
- * The unit is the innermost enclosing function, else the enclosing top-level
+ * The unit is the outermost enclosing function, else the enclosing top-level
  * statement, else — when the scanner cannot establish either — the whole
- * file. The identity is the mutator, the unit's kind and bytes, the mutant's
- * offset inside the unit, the exact source text it replaced and the
+ * file. Outermost is the stricter binding: an edit anywhere in the function
+ * that contains a closure, its guards included, reopens the closure's
+ * mutants. The identity is the mutator, the unit's kind and bytes, the
+ * mutant's offset inside the unit, the exact source text it replaced and the
  * replacement. An edit outside the unit keeps the identity; an edit inside it
  * makes a different mutant, which is what "introduced" and a reopened
  * disposition have to mean.
@@ -1009,11 +1015,11 @@ function mutantIdentity(
   const enclosing =
     units
       ?.filter((candidate) => candidate.kind === "function" && inside(candidate))
-      .sort((a, b) => a.end - a.start - (b.end - b.start))[0] ??
+      .sort((a, b) => b.end - b.start - (a.end - a.start))[0] ??
     units?.find((candidate) => candidate.kind === "statement" && inside(candidate));
   const bound = enclosing ?? { kind: "file" as const, start: 0, end: source.length };
-  const text = source.slice(bound.start, bound.end);
-  const digest = createHash("sha256").update(text).digest("hex");
+  const unitText = source.slice(bound.start, bound.end);
+  const digest = createHash("sha256").update(unitText).digest("hex");
   return {
     identity: `${mutant.mutatorName}:${bound.kind}:${digest}+${start - bound.start}:${source.slice(start, end)}->${mutant.replacement}`,
     unit: bound.kind,
@@ -1022,10 +1028,15 @@ function mutantIdentity(
   };
 }
 
+/** A reviewed record's required text: a string with something besides whitespace. */
+function text(field: unknown): boolean {
+  return typeof field === "string" && field.trim().length > 0;
+}
+
 /** The reviewed critical campaign's declaration: each contract group's decision spans. */
 const CAMPAIGN = ".superman/ci/critical-campaign.json";
 
-/** One contract group: its named case and, optionally, its named fail-open fault. */
+/** One contract group and its named case. */
 type CampaignGroup = {
   id: string;
   /** The named case's repository-relative file. */
@@ -1033,11 +1044,24 @@ type CampaignGroup = {
   /** The named case's full Stryker test name. */
   name: string;
   platform: string;
-  fault?: { mutatorName: string; replacement: string };
 };
 
 /** One declared decision span: a group's anchor text in one file. */
-type CampaignSpan = { group: CampaignGroup; file: string; anchor: string; occurrence?: number };
+/**
+ * A span's named fail-open fault: the exact source text the mutant replaces
+ * (inside the span's anchor), its mutator and replacement, and the full name
+ * of the test in the group's case file that must kill it.
+ */
+type NamedFault = { replaced: string; mutatorName: string; replacement: string; case: string };
+
+/** One declared decision span: a group's anchor text in one file, and its named faults. */
+type CampaignSpan = {
+  group: CampaignGroup;
+  file: string;
+  anchor: string;
+  occurrence?: number;
+  faults: NamedFault[];
+};
 
 /**
  * A reviewed record the candidate carries, or undefined when it carries none.
@@ -1070,7 +1094,6 @@ function reviewedRecord(
  */
 function campaignSpans(value: unknown, gate: string): CampaignSpan[] {
   if (value === undefined) return [];
-  const text = (field: unknown) => typeof field === "string" && field.trim().length > 0;
   const { root, groups } = value as { root?: unknown; groups?: unknown };
   const relative = (path: unknown) =>
     text(path) && !(path as string).startsWith("/") && !(path as string).split("/").includes("..");
@@ -1085,33 +1108,39 @@ function campaignSpans(value: unknown, gate: string): CampaignSpan[] {
   const spans: CampaignSpan[] = [];
   for (const group of groups) {
     if (
-      !knownKeys(group, ["id", "case", "name", "platform", "spans"], ["fault"]) ||
+      !knownKeys(group, ["id", "case", "name", "platform", "spans"]) ||
       ![group.id, group.name, group.platform].every(text) ||
       !relative(group.case) ||
       ids.has(group.id) ||
       !Array.isArray(group.spans) ||
       !group.spans.length ||
       group.spans.some(
-        (span: { module?: unknown; anchor?: unknown; occurrence?: unknown }) =>
-          !knownKeys(span, ["module", "anchor"], ["occurrence"]) ||
+        (span: { module?: unknown; anchor?: unknown; occurrence?: unknown; faults?: unknown }) =>
+          !knownKeys(span, ["module", "anchor"], ["occurrence", "faults"]) ||
           !relative(span.module) ||
           !text(span.anchor) ||
-          (span.occurrence !== undefined && !nonnegativeInteger(span.occurrence)),
-      ) ||
-      (group.fault !== undefined &&
-        (!knownKeys(group.fault, ["mutatorName", "replacement"]) ||
-          !text(group.fault.mutatorName) ||
-          typeof group.fault.replacement !== "string"))
+          (span.occurrence !== undefined && !nonnegativeInteger(span.occurrence)) ||
+          (span.faults !== undefined &&
+            (!Array.isArray(span.faults) ||
+              span.faults.some(
+                (fault: Record<string, unknown>) =>
+                  !knownKeys(fault, ["replaced", "mutatorName", "replacement", "case"]) ||
+                  ![fault.replaced, fault.mutatorName, fault.case].every(text) ||
+                  typeof fault.replacement !== "string" ||
+                  !(span.anchor as string).includes(fault.replaced as string),
+              ))),
+      )
     )
       throw new GateFailure("policy-refusal", `${gate}: invalid reviewed ${CAMPAIGN} group ${JSON.stringify(group)}`);
     ids.add(group.id);
     const { spans: declared, ...declaration } = group;
-    for (const span of declared as { module: string; anchor: string; occurrence?: number }[])
+    for (const span of declared as { module: string; anchor: string; occurrence?: number; faults?: NamedFault[] }[])
       spans.push({
         group: declaration,
         file: posix.join(root as string, span.module),
         anchor: span.anchor,
         ...(span.occurrence === undefined ? {} : { occurrence: span.occurrence }),
+        faults: span.faults === undefined ? [] : span.faults,
       });
   }
   return spans;
@@ -1147,7 +1176,6 @@ function reviewedDispositions(
   headSha: string,
 ): Disposition[] {
   if (value === undefined) return [];
-  const text = (field: unknown) => typeof field === "string" && field.trim().length > 0;
   const records = (value as { dispositions?: unknown }).dispositions;
   if (
     !knownKeys(value, ["version", "dispositions"]) ||
@@ -1212,9 +1240,9 @@ function reviewedDispositions(
  * refused; the declaration then changes through a spec-kind PR.
  */
 function campaignSpan(span: CampaignSpan, source: string, gate: string): { start: number; end: number } {
-  const starts: number[] = [];
-  for (let at = source.indexOf(span.anchor); at >= 0; at = source.indexOf(span.anchor, Math.max(at + 1, 0)))
-    starts.push(at);
+  // Every occurrence, overlapping ones included, without a hand-advanced loop.
+  const escaped = span.anchor.replace(/[.*+?^${}()|[\]\\/]/gu, "\\$&");
+  const starts = [...source.matchAll(new RegExp(`(?=${escaped})`, "gu"))].map((match) => match.index);
   const start = starts[span.occurrence === undefined ? 0 : span.occurrence];
   if (start === undefined || (span.occurrence === undefined && starts.length > 1))
     throw new GateFailure(
@@ -1766,8 +1794,12 @@ export function qualityGate(
           const spans = judged
             ? campaign
                 .filter((span) => span.file === file)
-                .map((span) => ({ group: span.group, ...campaignSpan(span, entry.source, gate) }))
+                .map((span) => ({ group: span.group, faults: span.faults, ...campaignSpan(span, entry.source, gate) }))
             : [];
+          // How many mutants each declared named fault matched: exactly one is required.
+          const faultMatches = new Map<NamedFault, number>(
+            spans.flatMap((span) => span.faults.map((fault) => [fault, 0] as [NamedFault, number])),
+          );
           for (const mutant of entry.mutants) {
             if (
               !knownKeys(
@@ -1846,19 +1878,29 @@ export function qualityGate(
             const { identity, unit, start, end } = mutantIdentity(mutant, shape);
             // A mutant wholly inside a declared span is mandatory critical,
             // the containment Stryker's own `--mutate` range applies.
-            const span = spans.find((candidate) => candidate.start <= start && end <= candidate.end);
-            // A group's named fail-open fault needs its intended behavioral kill.
-            const fault = span?.group.fault;
-            const namedFault =
-              fault !== undefined &&
-              fault.mutatorName === mutant.mutatorName &&
-              fault.replacement === mutant.replacement;
-            // ... and that kill is its intended case's: the declared file and test name.
+            const containing = spans.filter((candidate) => candidate.start <= start && end <= candidate.end);
+            const span = containing[0];
+            // A named fault is matched by its exact replaced text as well as
+            // its mutator and replacement, never by those two alone, and is
+            // resolved only by a kill from its declared case.
+            const fault = containing
+              .flatMap((candidate) => candidate.faults)
+              .find(
+                (candidate) =>
+                  candidate.mutatorName === mutant.mutatorName &&
+                  candidate.replacement === mutant.replacement &&
+                  candidate.replaced === entry.source.slice(start, end),
+              );
+            if (fault) faultMatches.set(fault, (faultMatches.get(fault) as number) + 1);
+            // The fault is judged against the case file of the group that
+            // declares it, even where spans of two groups overlap.
+            const owner = containing.find((candidate) => fault !== undefined && candidate.faults.includes(fault));
             const intendedKill =
-              namedFault &&
+              fault !== undefined &&
+              owner !== undefined &&
               mutant.status === "Killed" &&
               (mutant.killedBy as string[]).some(
-                (id) => tests.get(id)?.file === span?.group.case && tests.get(id)?.name === span?.group.name,
+                (id) => tests.get(id)?.file === owner.group.case && tests.get(id)?.name === fault.case,
               );
             const reviewed = judged
               ? dispositions.find((record) => record.file === file && record.identity === identity)
@@ -1873,8 +1915,8 @@ export function qualityGate(
               file,
               identity,
               unit,
-              ...(span ? { critical: span.group.id } : {}),
-              ...(namedFault ? { namedFault, intendedKill } : {}),
+              ...(span ? { critical: (owner === undefined ? span : owner).group.id } : {}),
+              ...(fault ? { namedFault: { replaced: fault.replaced, case: fault.case, intendedKill } } : {}),
               ...(reviewed
                 ? {
                     disposition: {
@@ -1887,6 +1929,12 @@ export function qualityGate(
               ...stable,
             });
           }
+          for (const [fault, matched] of faultMatches)
+            if (matched !== 1)
+              throw new GateFailure(
+                "policy-refusal",
+                `${gate}: critical campaign named fault ${fault.mutatorName} ${fault.replaced} -> ${fault.replacement} matches ${matched} mutants in ${file}; a spec-kind PR must redeclare it`,
+              );
         }
         const instrumented = /Instrumented (\d+) source file\(s\) with (\d+) mutant\(s\)/u.exec(output);
         if (
@@ -1958,9 +2006,9 @@ export function qualityGate(
         // merge alike, whatever the aggregate score does. A disposition that
         // still holds resolves the outcome it was approved on (an equivalence
         // an undetected one, a temporal disposition a confirmed
-        // nontermination); nothing resolves a named fail-open fault but its
-        // intended kill. A disposition never changes the raw status or the
-        // Killed/totalMutants denominator.
+        // nontermination). A declared named fault is resolved only by its
+        // declared case's kill; no disposition resolves it. A disposition
+        // never changes the raw status or the Killed/totalMutants denominator.
         const resolves = (mutant: Record<string, unknown>) => {
           const disposition = mutant.disposition as { reopened?: string } | undefined;
           return disposition !== undefined && disposition.reopened === undefined;
@@ -1968,7 +2016,9 @@ export function qualityGate(
         const unresolved = mutants.filter(
           (mutant) =>
             mutant.critical &&
-            (mutant.namedFault ? !mutant.intendedKill : mutant.status !== "Killed" && !resolves(mutant)),
+            (mutant.namedFault
+              ? !(mutant.namedFault as { intendedKill: boolean }).intendedKill
+              : mutant.status !== "Killed" && !resolves(mutant)),
         );
         if (unresolved.length)
           throw new GateFailure(

@@ -1676,7 +1676,11 @@ test("the full-scope G5 needs no scope argument and keeps its result shape", (t)
 // --- Critical outcomes and reviewed dispositions (MP3, spec §5.4, M04) ------
 
 /** A declared critical module whose case leaves survivors, with its ratchet reviewed on base. */
-function survivingCriticalFixture(t: TestContext, source: string) {
+function survivingCriticalFixture(
+  t: TestContext,
+  source: string,
+  caseSource = "import { expect, test } from 'vitest'; import { classify } from '../src/critical.ts'; test('positive', () => { expect(classify(1)).toBe('positive'); });\n",
+) {
   const repo = qualityFixture(t, "ticket/demo-01", (repo) => {
     const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
     config.quality = {
@@ -1690,10 +1694,7 @@ function survivingCriticalFixture(t: TestContext, source: string) {
     repo.write(".superman/ci/bootstrap.json", JSON.stringify(config));
   });
   repo.write("src/critical.ts", source);
-  repo.write(
-    "test/critical.test.ts",
-    "import { expect, test } from 'vitest'; import { classify } from '../src/critical.ts'; test('positive', () => { expect(classify(1)).toBe('positive'); });\n",
-  );
+  repo.write("test/critical.test.ts", caseSource);
   repo.commit();
   const measured = repo.runGate("G6");
   assert.equal(measured.status, 0, measured.output);
@@ -1756,7 +1757,7 @@ function campaignGroup(
     occurrence?: number;
     spans?: Record<string, unknown>[];
     name?: string;
-    fault?: { mutatorName: string; replacement: string };
+    case?: string;
   } = {},
 ) {
   const { anchor = "value > 0", occurrence, spans, ...group } = overrides;
@@ -2102,7 +2103,7 @@ test("an induced loop is confirmed nontermination only by an isolated replay on 
   }
 });
 
-test("a temporal disposition resolves only a confirmed critical hang, never a named fail-open fault", (t) => {
+test("a temporal disposition resolves only a confirmed critical hang", (t) => {
   const source = COUNTDOWN;
   const testSource = COUNTDOWN_TEST.replace("../src/countdown.ts", "../src/critical.ts");
   const loopAnchor = "while (left > 0) { left = left - 1; }";
@@ -2139,16 +2140,24 @@ test("a temporal disposition resolves only a confirmed critical hang, never a na
       ["Timeout", "confirmed"],
     ],
   );
-  // Declared as the group's named fail-open fault, the same hang needs its kill.
+  // Declared as the span's named fail-open fault, the same hang needs its
+  // intended kill: the temporal disposition does not resolve it.
   const named = campaignGroup({
-    anchor: loopAnchor,
-    fault: { mutatorName: "ArithmeticOperator", replacement: "left + 1" },
+    spans: [
+      {
+        module: "critical.ts",
+        anchor: loopAnchor,
+        faults: [
+          { replaced: "left - 1", mutatorName: "ArithmeticOperator", replacement: "left + 1", case: "counts down" },
+        ],
+      },
+    ],
   });
   const refused = campaignFixture(t, testSource, { source, groups: [named], dispositions: temporal }).runGate("G6");
   assert.equal(refused.status, 1, refused.output);
   assert.deepEqual(
-    unresolvedOutcomes(refused.output).map((outcome) => outcome.identity),
-    hangs.filter((outcome) => outcome.identity.endsWith("->left + 1")).map((outcome) => outcome.identity),
+    unresolvedOutcomes(refused.output).map((outcome) => [outcome.status, outcome.identity.replace(/^.*->/u, "")]),
+    [["Timeout", "left + 1"]],
   );
 });
 
@@ -2234,29 +2243,6 @@ test("setup and resource timeouts, rewritten in the report, receive no confirmed
   assert.equal(resource.logged.length, 3);
 });
 
-test("a named fail-open fault is resolved only by its intended case's kill", (t) => {
-  const fault = { mutatorName: "EqualityOperator", replacement: "value >= 0" };
-  // Killed by the declared case `both sides`: the intended behavioral kill.
-  const intended = campaignFixture(t, CLASSIFY_ALL_SIDES, { groups: [campaignGroup({ fault })] }).runGate("G6");
-  assert.equal(intended.status, 0, intended.output);
-  const named = intended.receipt.results[0].evidence.mutants.filter(
-    (mutant: { namedFault?: boolean }) => mutant.namedFault,
-  );
-  assert.deepEqual(
-    named.map((mutant: { status: string; replacement: string }) => [mutant.status, mutant.replacement]),
-    [["Killed", "value >= 0"]],
-  );
-  // The same kill by a test the campaign does not name is not the intended one.
-  const other = campaignFixture(t, CLASSIFY_ALL_SIDES, {
-    groups: [campaignGroup({ fault, name: "the intended case" })],
-  }).runGate("G6");
-  assert.equal(other.status, 1, other.output);
-  assert.deepEqual(
-    unresolvedOutcomes(other.output).map((outcome) => [outcome.status, outcome.identity.replace(/^.*->/u, "")]),
-    [["Killed", "value >= 0"]],
-  );
-});
-
 test("a source the identity scanner cannot read binds every mutant to the whole file's bytes", (t) => {
   const repo = qualityFixture(t);
   // A regular expression after `)` reads to the scanner as a division, and its
@@ -2281,4 +2267,150 @@ test("a source the identity scanner cannot read binds every mutant to the whole 
     );
   assert.deepEqual([...units("src/unreadable.ts")], ["file:file"]);
   assert.deepEqual([...units("src/classify.ts")], ["function:function"]);
+});
+
+test("a mutant in a closure is bound to its outermost enclosing function, guards included", (t) => {
+  // The case kills every mutant of the outer guard and leaves survivors in the
+  // closure (`>=` and `true`).
+  const source =
+    "export function classify(values: number[], strict: boolean) { if (!strict) return []; return values.map((value) => { return value > 0 ? 'positive' : 'other'; }); }\n";
+  const repo = survivingCriticalFixture(
+    t,
+    source,
+    "import { expect, test } from 'vitest'; import { classify } from '../src/critical.ts'; test('positive', () => { expect(classify([1], true)).toEqual(['positive']); expect(classify([1], false)).toEqual([]); });\n",
+  );
+  // The guard changes, with the same behaviour and every guard mutant still
+  // killed; the closure's text does not change. Bound to the innermost
+  // function, its survivors would keep their identities.
+  repo.write("src/critical.ts", source.replace("if (!strict)", "if (strict === false)"));
+  repo.commit();
+  const edited = repo.runGate("G6");
+  assert.equal(edited.status, 1, edited.output);
+  assert.equal(edited.receipt.results[0].kind, "critical-survivor");
+  assert.match(edited.output, /introduced critical survivor in src\/critical\.ts/u);
+  assert.match(edited.output, /EqualityOperator:function:[a-f0-9]{64}\+\d+:value > 0->value >= 0/u);
+});
+
+const FLOORS =
+  "export function floors(a: number, b: number) { if (a !== 50 || b !== 5) return 'changed'; return 'reviewed'; }\n";
+const FLOORS_CASE =
+  "import { expect, test } from 'vitest'; import { floors } from '../src/critical.ts'; test('floors', () => { expect(floors(51, 5)).toBe('changed'); expect(floors(50, 6)).toBe('changed'); expect(floors(50, 5)).toBe('reviewed'); });\n";
+
+/** A floors group whose one span declares the given named faults. */
+function floorsGroup(faults: Record<string, unknown>[]) {
+  return campaignGroup({ name: "floors", spans: [{ module: "critical.ts", anchor: "a !== 50 || b !== 5", faults }] });
+}
+
+/** A named fault on the floors decision: `ConditionalExpression → false` over the given text. */
+const floorsFault = (replaced: string, overrides: Record<string, unknown> = {}) => ({
+  replaced,
+  mutatorName: "ConditionalExpression",
+  replacement: "false",
+  case: "floors",
+  ...overrides,
+});
+
+test("a declared named fault is resolved only by its declared case's kill, matched by its exact replaced text", (t) => {
+  // Two faults share mutator and replacement and start at the same column;
+  // only the replaced text tells the whole condition from its left operand.
+  const both = [floorsFault("a !== 50 || b !== 5"), floorsFault("a !== 50")];
+  const killed = campaignFixture(t, FLOORS_CASE, { source: FLOORS, groups: [floorsGroup(both)] }).runGate("G6");
+  assert.equal(killed.status, 0, killed.output);
+  const named = killed.receipt.results[0].evidence.mutants.filter(
+    (mutant: { namedFault?: unknown }) => mutant.namedFault,
+  );
+  assert.deepEqual(
+    named.map((mutant: { status: string; namedFault: { replaced: string; case: string } }) => [
+      mutant.status,
+      mutant.namedFault.replaced,
+      mutant.namedFault.case,
+    ]),
+    [
+      ["Killed", "a !== 50 || b !== 5", "floors"],
+      ["Killed", "a !== 50", "floors"],
+    ],
+  );
+  // Killed, but not by the declared case: unresolved.
+  const otherCase = campaignFixture(t, FLOORS_CASE, {
+    source: FLOORS,
+    groups: [floorsGroup([floorsFault("a !== 50", { case: "another case" })])],
+  }).runGate("G6");
+  assert.equal(otherCase.status, 1, otherCase.output);
+  assert.deepEqual(
+    unresolvedOutcomes(otherCase.output).map((outcome) => [outcome.status, outcome.identity.replace(/^.*\d:/u, "")]),
+    [["Killed", "a !== 50->false"]],
+  );
+  // A fault that names no mutant on its span is refused, not ignored.
+  const unmatched = campaignFixture(t, FLOORS_CASE, {
+    source: FLOORS,
+    groups: [floorsGroup([floorsFault("b !== 5", { replacement: "b === 5" })])],
+  }).runGate("G6");
+  assert.equal(unmatched.status, 1, unmatched.output);
+  assert.equal(unmatched.receipt.results[0].kind, "policy-refusal");
+  assert.match(unmatched.output, /named fault ConditionalExpression b !== 5 -> b === 5 matches 0 mutants/u);
+  // A fault outside its span's anchor is not a declaration of that span.
+  const outside = campaignFixture(t, FLOORS_CASE, {
+    source: FLOORS,
+    groups: [floorsGroup([floorsFault("return 'changed'")])],
+  }).runGate("G6");
+  assert.equal(outside.status, 1, outside.output);
+  assert.match(outside.output, /invalid reviewed \.superman\/ci\/critical-campaign\.json group/u);
+});
+
+test("a reviewed equivalence never resolves a surviving named fault", (t) => {
+  const fault = {
+    replaced: "value > 0",
+    mutatorName: "EqualityOperator",
+    replacement: "value >= 0",
+    case: "both sides",
+  };
+  const groups = [campaignGroup({ spans: [{ module: "critical.ts", anchor: "value > 0", faults: [fault] }] })];
+  const files = { "src/caller.ts": CALLER };
+  const [survivor] = unresolvedOutcomes(campaignFixture(t, CLASSIFY_NONZERO, { files, groups }).runGate("G6").output);
+  assert.equal(survivor.status, "Survived");
+  const disposed = campaignFixture(t, CLASSIFY_NONZERO, {
+    files,
+    groups,
+    dispositions: [equivalence(survivor.identity)],
+  }).runGate("G6");
+  assert.equal(disposed.status, 1, disposed.output);
+  assert.deepEqual(unresolvedOutcomes(disposed.output), [survivor]);
+});
+
+test("the reviewed dispositions record is a registered quality policy input, empty until Gate 1 approves one", () => {
+  const root = resolve(import.meta.dirname, "../..");
+  const config = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
+  // Registered, so its bytes are inside qualityInputsHash and G6 reads it.
+  assert.ok(config.policyInputs.includes(".superman/ci/mutation-dispositions.json"));
+  assert.deepEqual(JSON.parse(readFileSync(join(root, ".superman/ci/mutation-dispositions.json"), "utf8")), {
+    version: 1,
+    dispositions: [],
+  });
+});
+
+test("where two groups' spans overlap, a named fault is judged against the case of the group that declares it", (t) => {
+  const fault = {
+    replaced: "value > 0",
+    mutatorName: "EqualityOperator",
+    replacement: "value >= 0",
+    case: "both sides",
+  };
+  // The first group covers the same decision from another case file and
+  // declares no fault; the second declares the fault, killed in its own case.
+  const groups = [
+    campaignGroup({ case: "test/elsewhere.test.ts" }),
+    { ...campaignGroup({ spans: [{ module: "critical.ts", anchor: "value > 0", faults: [fault] }] }), id: "declaring" },
+  ];
+  const result = campaignFixture(t, CLASSIFY_ALL_SIDES, { groups }).runGate("G6");
+  assert.equal(result.status, 0, result.output);
+  const named = result.receipt.results[0].evidence.mutants.filter(
+    (mutant: { namedFault?: unknown }) => mutant.namedFault,
+  );
+  assert.deepEqual(
+    named.map((mutant: { critical: string; namedFault: { intendedKill: boolean } }) => [
+      mutant.critical,
+      mutant.namedFault.intendedKill,
+    ]),
+    [["declaring", true]],
+  );
 });

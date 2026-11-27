@@ -1433,15 +1433,21 @@ const CAMPAIGN = JSON.stringify({
   ],
 });
 
-/** One gate result's measured mutants, without the per-run replay durations. */
+/**
+ * One gate result's measured mutants, in identity order, without what differs
+ * between two runs of the same measurement: Stryker's per-run mutant id and
+ * report order, and the replay durations.
+ */
 function measuredMutants(receipt: Record<string, unknown> | undefined) {
   const result = gateResult(receipt) as { evidence?: { mutants?: Record<string, unknown>[] } };
-  return (result.evidence?.mutants ?? []).map(({ replays, ...mutant }) => ({
-    ...mutant,
-    ...(Array.isArray(replays)
-      ? { replays: replays.map(({ durationMs: _durationMs, ...replay }: Record<string, unknown>) => replay) }
-      : {}),
-  }));
+  return (result.evidence?.mutants ?? [])
+    .map(({ id: _id, replays, ...mutant }) => ({
+      ...mutant,
+      ...(Array.isArray(replays)
+        ? { replays: replays.map(({ durationMs: _durationMs, ...replay }: Record<string, unknown>) => replay) }
+        : {}),
+    }))
+    .sort((a, b) => String(a.identity).localeCompare(String(b.identity)));
 }
 
 test("both quality hosts refuse the same unresolved mandatory critical outcome under the same identity", (t) => {
@@ -1499,9 +1505,13 @@ test("both quality hosts resolve a reviewed equivalence the same way and keep it
   assert.equal(observed.node.status, 0, observed.node.output);
   assert.equal(observed.deno.status, 0, observed.deno.output);
   // The measured identity hash names each host's own checker bytes, so the
-  // comparison is over what was measured: the metrics and every mutant.
-  const metrics = (receipt: Record<string, unknown> | undefined) =>
-    (gateResult(receipt) as { metrics?: unknown }).metrics;
+  // comparison is over what was measured: the score, the counts and every
+  // mutant (the survivors are a subset of the mutants).
+  const metrics = (receipt: Record<string, unknown> | undefined) => {
+    const { mutationScore, totalMutants, counts } = ((gateResult(receipt) as { metrics?: Record<string, unknown> })
+      .metrics ?? {}) as Record<string, unknown>;
+    return { mutationScore, totalMutants, counts };
+  };
   assert.deepEqual(metrics(observed.denoEvidence), metrics(observed.nodeEvidence));
   assert.deepEqual(measuredMutants(observed.denoEvidence), measuredMutants(observed.nodeEvidence));
   const disposed = measuredMutants(observed.denoEvidence).filter((mutant) => mutant.disposition);
@@ -1529,4 +1539,49 @@ test("both quality hosts confirm an induced loop only on Stryker's hit limit", (
     assert.equal(hang.nontermination, "confirmed");
     assert.match(String((hang.replays as { statusReason?: string }[])[0]?.statusReason), /^Hit limit reached/u);
   }
+});
+
+test("both quality hosts refuse a named fault that its declared case did not kill", (t) => {
+  const source =
+    "export function floors(a: number, b: number) { if (a !== 50 || b !== 5) return 'changed'; return 'reviewed'; }\n";
+  const campaign = JSON.stringify({
+    version: 1,
+    root: "src",
+    groups: [
+      {
+        id: "floors-decision",
+        case: "test/critical.test.ts",
+        name: "floors",
+        platform: "canonical-linux-x64",
+        spans: [
+          {
+            module: "critical.ts",
+            anchor: "a !== 50 || b !== 5",
+            faults: [
+              {
+                replaced: "a !== 50",
+                mutatorName: "ConditionalExpression",
+                replacement: "false",
+                case: "another case",
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  const repo = mutationFixture(
+    t,
+    {
+      "src/critical.ts": source,
+      "test/critical.test.ts":
+        "import { expect, test } from 'vitest'; import { floors } from '../src/critical.ts'; test('floors', () => { expect(floors(51, 5)).toBe('changed'); expect(floors(50, 6)).toBe('changed'); expect(floors(50, 5)).toBe('reviewed'); });\n",
+    },
+    { ".superman/ci/critical-campaign.json": campaign },
+  );
+  const observed = observe(repo, "G6", "ticket/demo-01");
+  assertParity(observed);
+  assert.equal(observed.deno.status, 1, observed.deno.output);
+  assert.equal(decisions(observed.denoEvidence)[0]?.kind, "critical-survivor");
+  assert.match(observed.deno.output, /a !== 50->false","status":"Killed"/u);
 });

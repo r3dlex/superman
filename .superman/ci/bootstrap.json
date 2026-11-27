@@ -22,7 +22,8 @@
     "knip.json",
     ".superman/ci/coverage.json",
     ".jscpd.json",
-    "stryker.config.json"
+    "stryker.config.json",
+    ".superman/ci/mutation-dispositions.json"
   ],
   "test": {
     "files": ["test/**/*.test.ts", "src/**/*.test.ts"],
