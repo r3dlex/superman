@@ -652,15 +652,353 @@ function stagedDuplicationGate(
   }
 }
 
+/** A significant token of a TypeScript source: a word, a literal or a punctuator. */
+type SourceToken = { text: string; kind: "word" | "literal" | "punct"; start: number; end: number };
+
+/** The words after which a `/` starts a regular expression, not a division. */
+const REGEX_AFTER = new Set([
+  "return",
+  "typeof",
+  "instanceof",
+  "in",
+  "of",
+  "new",
+  "delete",
+  "void",
+  "throw",
+  "case",
+  "do",
+  "else",
+  "yield",
+  "await",
+]);
+
+/** The words a parenthesis follows when it is not a function's parameter list. */
+const NOT_A_FUNCTION_NAME = new Set([...REGEX_AFTER, "if", "for", "while", "switch", "catch", "with", "super"]);
+
 /**
- * A mutant's identity, derived from the source it mutates.
+ * The words that continue an expression or statement after a closing brace,
+ * so a following word on a later line does not start a new statement.
+ */
+const CONTINUES = new Set([
+  "in",
+  "instanceof",
+  "as",
+  "satisfies",
+  "of",
+  "else",
+  "catch",
+  "finally",
+  "while",
+  "extends",
+  "implements",
+  "from",
+]);
+
+/** The words that may precede a function or method and belong to its declaration. */
+const MODIFIERS = new Set([
+  "async",
+  "static",
+  "get",
+  "set",
+  "public",
+  "private",
+  "protected",
+  "readonly",
+  "override",
+  "accessor",
+  "abstract",
+  "declare",
+  "export",
+  "default",
+]);
+
+/** The words that cannot appear in a return type, so a scan for a function body stops at them. */
+const STATEMENT_WORDS = new Set([
+  "const",
+  "let",
+  "var",
+  "if",
+  "for",
+  "while",
+  "do",
+  "try",
+  "switch",
+  "return",
+  "throw",
+  "break",
+  "continue",
+  "case",
+  "default",
+  "function",
+  "class",
+  "export",
+  "import",
+  "else",
+]);
+
+/**
+ * The significant tokens of a source, or undefined when the scanner cannot
+ * read it: an unterminated string, template, comment or regular expression.
  *
- * The identity has to survive a change elsewhere in the same file, so it
- * cannot be the mutant's line number or its index. It is the mutator, the
- * source text the mutant replaced and the replacement itself: an unrelated
- * edit above the mutant shifts its position but not its text, and a mutant
- * whose own source changed is a different mutant, which is exactly what
- * "introduced" has to mean.
+ * The scanner knows only what delimits code: comments, strings, templates and
+ * their `${}` expressions, regular expressions, words, numbers and
+ * punctuators. It never guesses past what it cannot read.
+ */
+function scanTokens(source: string): SourceToken[] | undefined {
+  const tokens: SourceToken[] = [];
+  // Each open bracket, plus a "`" for each open template expression.
+  const open: string[] = [];
+  const word = /[\p{L}\p{Nl}$_#][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$_‌‍]*/uy;
+  const number = /\.?\d[\w.]*/uy;
+  // A template's text from `at` to its end or to its next `${`.
+  const template = (at: number): number | undefined => {
+    // The advance lives in the header and takes the larger of two
+    // independent steps, so no single mutant of either can stall it; an
+    // escape skips the character it escapes.
+    let step = at;
+    for (let i = at; i < source.length; i = Math.max(i + 1, step)) {
+      step = i + (source[i] === "\\" ? 2 : 1);
+      if (source[i] === "\\") continue;
+      if (source[i] === "`") {
+        tokens.push({ text: "`", kind: "literal", start: at - 1, end: i + 1 });
+        return i + 1;
+      }
+      if (source[i] === "$" && source[i + 1] === "{") {
+        tokens.push({ text: "`", kind: "literal", start: at - 1, end: i + 2 });
+        open.push("`");
+        return i + 2;
+      }
+    }
+    return undefined;
+  };
+  // A leading `#!` line is not code.
+  let next = source.startsWith("#!") ? Math.max(source.indexOf("\n"), 0) : 0;
+  for (let i = next; i < source.length; i = Math.max(i + 1, next)) {
+    const char = source[i];
+    next = i + 1;
+    if (/\s/u.test(char)) continue;
+    if (char === "/" && source[i + 1] === "/") {
+      const end = source.indexOf("\n", i);
+      next = end < 0 ? source.length : end;
+      continue;
+    }
+    if (char === "/" && source[i + 1] === "*") {
+      const end = source.indexOf("*/", i + 2);
+      if (end < 0) return undefined;
+      next = end + 2;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      let end = i + 1;
+      while (end < source.length && source[end] !== char && source[end] !== "\n")
+        end = Math.max(end + 1, end + (source[end] === "\\" ? 2 : 1));
+      if (source[end] !== char) return undefined;
+      tokens.push({ text: char, kind: "literal", start: i, end: end + 1 });
+      next = end + 1;
+      continue;
+    }
+    if (char === "`" || (char === "}" && open.at(-1) === "`")) {
+      if (char === "}") open.pop();
+      const end = template(i + 1);
+      if (end === undefined) return undefined;
+      next = end;
+      continue;
+    }
+    const previous = tokens.at(-1);
+    if (
+      char === "/" &&
+      (!previous ||
+        (previous.kind === "word" && REGEX_AFTER.has(previous.text)) ||
+        (previous.kind === "punct" && !/^[)\]]$/u.test(previous.text)))
+    ) {
+      let end = i + 1;
+      let inClass = false;
+      while (end < source.length && source[end] !== "\n" && (inClass || source[end] !== "/")) {
+        if (source[end] === "[") inClass = true;
+        else if (source[end] === "]") inClass = false;
+        end = Math.max(end + 1, end + (source[end] === "\\" ? 2 : 1));
+      }
+      if (source[end] !== "/") return undefined;
+      word.lastIndex = end + 1;
+      const flags = word.exec(source);
+      const close = end + 1 + (flags === null ? 0 : flags[0].length);
+      tokens.push({ text: "/", kind: "literal", start: i, end: close });
+      next = close;
+      continue;
+    }
+    word.lastIndex = i;
+    const name = word.exec(source);
+    if (name) {
+      tokens.push({ text: name[0], kind: "word", start: i, end: i + name[0].length });
+      next = i + name[0].length;
+      continue;
+    }
+    number.lastIndex = i;
+    const digits = number.exec(source);
+    if (digits) {
+      tokens.push({ text: digits[0], kind: "literal", start: i, end: i + digits[0].length });
+      next = i + digits[0].length;
+      continue;
+    }
+    const punct = source.startsWith("=>", i) ? "=>" : source.startsWith("...", i) ? "..." : char;
+    if ("([{".includes(punct)) open.push(punct);
+    else if (")]}".includes(punct) && open.pop() !== "([{"[")]}".indexOf(punct)]) return undefined;
+    tokens.push({ text: punct, kind: "punct", start: i, end: i + punct.length });
+    next = i + punct.length;
+  }
+  return open.length ? undefined : tokens;
+}
+
+/** A unit a mutant's identity can be bound to: an enclosing function or a top-level statement. */
+type SourceUnit = { kind: "function" | "statement"; start: number; end: number };
+
+/**
+ * The functions and top-level statements of a source, or undefined when the
+ * scanner cannot establish them.
+ *
+ * A function is recognized only in a shape the scanner can delimit for
+ * certain: `function` with its name and parameters, a method `name(…)`, or an
+ * arrow whose parameters it can see, each followed by a block body. Anything
+ * else is not a unit, so a mutant in it binds to a wider unit — the enclosing
+ * function, the top-level statement or the whole file — which is stricter,
+ * never looser. A top-level statement ends at a `;`, or at a closing brace
+ * followed on a later line by a word that does not continue it.
+ */
+function sourceUnits(source: string): SourceUnit[] | undefined {
+  const tokens = scanTokens(source);
+  if (!tokens) return undefined;
+  const closing = new Map<number, number>();
+  const opening = new Map<number, number>();
+  const stack: number[] = [];
+  for (const [index, token] of tokens.entries()) {
+    if (token.kind !== "punct") continue;
+    if ("([{".includes(token.text)) stack.push(index);
+    else if (")]}".includes(token.text)) {
+      const opener = stack.pop();
+      if (opener === undefined) return undefined;
+      closing.set(opener, index);
+      opening.set(index, opener);
+    }
+  }
+  const units: SourceUnit[] = [];
+  const unit = (kind: SourceUnit["kind"], first: number, last: number) =>
+    units.push({ kind, start: tokens[first].start, end: tokens[last].end });
+  // A function's unit includes its modifiers and a generator's `*`: changing
+  // one changes the function.
+  const declaration = (start: number): number => {
+    const leading = tokens.slice(Math.max(start - MODIFIERS.size, 0), start).reverse();
+    const count = leading.findIndex((token) => !MODIFIERS.has(token.text) && token.text !== "*");
+    return start - (count < 0 ? leading.length : count);
+  };
+  // The token after `at`, or after the bracket `at` opens.
+  const past = (at: number): number => {
+    const close = closing.get(at);
+    return close === undefined ? at + 1 : close + 1;
+  };
+  // Top-level statements.
+  let depth = 0;
+  let first = 0;
+  for (const [index, token] of tokens.entries()) {
+    if (token.kind === "punct" && "([{".includes(token.text)) depth++;
+    if (token.kind === "punct" && ")]}".includes(token.text)) depth--;
+    const following = tokens[index + 1];
+    const ends =
+      depth === 0 &&
+      (token.text === ";" ||
+        (token.text === "}" &&
+          (!following ||
+            (following.kind === "word" &&
+              !CONTINUES.has(following.text) &&
+              source.slice(token.end, following.start).includes("\n")))));
+    if (ends || (!following && depth === 0)) {
+      unit("statement", first, index);
+      first = index + 1;
+    }
+  }
+  // Functions with a block body.
+  const typeBefore = new Set([":", "|", "&", "<", ",", "(", "=>", "?", "[", "extends", "keyof", "typeof"]);
+  for (const [index, token] of tokens.entries()) {
+    if (token.text === "(" && token.kind === "punct") {
+      const name = tokens[index - 1];
+      const keyword = [1, 2, 3].map((back) => index - back).find((at) => tokens[at]?.text === "function");
+      const isFunction =
+        keyword !== undefined && tokens.slice(keyword + 1, index).every((t) => t.kind === "word" || t.text === "*");
+      const isMethod =
+        !isFunction && name?.kind === "word" && !NOT_A_FUNCTION_NAME.has(name.text) && tokens[index - 2]?.text !== ".";
+      if (!isFunction && !isMethod) continue;
+      const close = closing.get(index);
+      if (close === undefined) continue;
+      let body: number | undefined;
+      if (tokens[close + 1]?.text === "{") body = close + 1;
+      else if (tokens[close + 1]?.text === ":") {
+        // A return type: skip its brackets and type literals to the body.
+        for (let at = close + 2; at < tokens.length; at = Math.max(at + 1, past(at))) {
+          const candidate = tokens[at];
+          if (candidate.text === "{" && !typeBefore.has(tokens[at - 1].text)) {
+            body = at;
+            break;
+          }
+          if (
+            [";", "=", ")", "]", "}"].includes(candidate.text) ||
+            (candidate.kind === "word" && STATEMENT_WORDS.has(candidate.text))
+          )
+            break;
+        }
+      }
+      // The body opens on the declaration's own line: a block on a later line
+      // after a call is a statement of its own under ASI, not a method body.
+      const end =
+        body === undefined || source.slice(tokens[body - 1].end, tokens[body].start).includes("\n")
+          ? undefined
+          : closing.get(body);
+      if (end === undefined) continue;
+      unit("function", declaration(isFunction && keyword !== undefined ? keyword : index - 1), end);
+    }
+    if (token.text === "=>" && tokens[index + 1]?.text === "{") {
+      const end = closing.get(index + 1);
+      const before = tokens[index - 1];
+      let start: number | undefined;
+      if (before?.text === ")") {
+        const params = opening.get(index - 1);
+        if (params !== undefined && tokens[params - 1]?.text !== ":") start = params;
+      } else if (
+        before?.kind === "word" &&
+        ["(", ",", "=", "[", "return", "=>"].includes(tokens[index - 2]?.text ?? "")
+      )
+        start = index - 1;
+      if (start === undefined || end === undefined) continue;
+      unit("function", tokens[start - 1]?.text === "async" ? start - 1 : start, end);
+    }
+  }
+  return units;
+}
+
+/** What a mutant's identity is computed from: one file's source, its units and where each line starts. */
+type SourceShape = { source: string; units: SourceUnit[] | undefined; lineStarts: number[] };
+
+function sourceShape(source: string): SourceShape {
+  let at = 0;
+  const lineStarts = source.split("\n").map((line) => {
+    const start = at;
+    at += line.length + 1;
+    return start;
+  });
+  return { source, units: sourceUnits(source), lineStarts };
+}
+
+/**
+ * A mutant's identity, bound to the source of the unit that encloses it.
+ *
+ * The unit is the outermost enclosing function, else the enclosing top-level
+ * statement, else — when the scanner cannot establish either — the whole
+ * file. Outermost is the stricter binding: an edit anywhere in the function
+ * that contains a closure, its guards included, reopens the closure's
+ * mutants. The identity is the mutator, the unit's kind and bytes, the
+ * mutant's offset inside the unit, the exact source text it replaced and the
+ * replacement. An edit outside the unit keeps the identity; an edit inside it
+ * makes a different mutant, which is what "introduced" and a reopened
+ * disposition have to mean.
  */
 function mutantIdentity(
   mutant: {
@@ -668,16 +1006,262 @@ function mutantIdentity(
     replacement: string;
     location: { start: { line: number; column: number }; end: { line: number; column: number } };
   },
-  source: string,
-): string {
-  const lines = source.split("\n");
-  const at = (line: number) => lines[line - 1] ?? "";
-  const { start, end } = mutant.location;
-  const first = at(start.line).slice(start.column - 1);
-  const last = at(end.line).slice(0, end.column - 1);
-  const original = start.line === end.line ? first : [first, ...lines.slice(start.line, end.line - 1), last].join("\n");
-  return `${mutant.mutatorName}:${original}->${mutant.replacement}`;
+  shape: SourceShape,
+): { identity: string; unit: "function" | "statement" | "file"; start: number; end: number } {
+  const { source, units, lineStarts } = shape;
+  const start = lineStarts[mutant.location.start.line - 1] + mutant.location.start.column - 1;
+  const end = lineStarts[mutant.location.end.line - 1] + mutant.location.end.column - 1;
+  const inside = (candidate: SourceUnit) => candidate.start <= start && end <= candidate.end;
+  const enclosing =
+    units
+      ?.filter((candidate) => candidate.kind === "function" && inside(candidate))
+      .sort((a, b) => b.end - b.start - (a.end - a.start))[0] ??
+    units?.find((candidate) => candidate.kind === "statement" && inside(candidate));
+  const bound = enclosing ?? { kind: "file" as const, start: 0, end: source.length };
+  const unitText = source.slice(bound.start, bound.end);
+  const digest = createHash("sha256").update(unitText).digest("hex");
+  return {
+    identity: `${mutant.mutatorName}:${bound.kind}:${digest}+${start - bound.start}:${source.slice(start, end)}->${mutant.replacement}`,
+    unit: bound.kind,
+    start,
+    end,
+  };
 }
+
+/** A reviewed record's required text: a string with something besides whitespace. */
+function text(field: unknown): boolean {
+  return typeof field === "string" && field.trim().length > 0;
+}
+
+/** The reviewed critical campaign's declaration: each contract group's decision spans. */
+const CAMPAIGN = ".superman/ci/critical-campaign.json";
+
+/** One contract group and its named case. */
+type CampaignGroup = {
+  id: string;
+  /** The named case's repository-relative file. */
+  case: string;
+  /** The named case's full Stryker test name. */
+  name: string;
+  platform: string;
+};
+
+/** One declared decision span: a group's anchor text in one file. */
+/**
+ * A span's named fail-open fault: the exact source text the mutant replaces
+ * (inside the span's anchor), its mutator and replacement, and the full name
+ * of the test in the group's case file that must kill it.
+ */
+type NamedFault = { replaced: string; mutatorName: string; replacement: string; case: string };
+
+/** One declared decision span: a group's anchor text in one file, and its named faults. */
+type CampaignSpan = {
+  group: CampaignGroup;
+  file: string;
+  anchor: string;
+  occurrence?: number;
+  faults: NamedFault[];
+};
+
+/**
+ * A reviewed record the candidate carries, or undefined when it carries none.
+ * A record G6 reads must be a declared quality policy input, so it is inside
+ * `qualityInputsHash` and cannot change without a Gate 1 baseline refresh.
+ */
+function reviewedRecord(
+  gate: string,
+  git: (...args: string[]) => string,
+  headSha: string,
+  path: string,
+  policyInputs: string[],
+): unknown {
+  if (!/^100(?:644|755) blob /u.test(git("ls-tree", "-z", headSha, "--", path))) return undefined;
+  if (!policyInputs.includes(path))
+    throw new GateFailure(
+      "policy-refusal",
+      `${gate}: ${path} is not a declared quality policy input; register it in bootstrap.json policyInputs at Gate 1`,
+    );
+  try {
+    return JSON.parse(git("show", `${headSha}:${path}`));
+  } catch {
+    throw new GateFailure("policy-refusal", `${gate}: invalid reviewed ${path}`);
+  }
+}
+
+/**
+ * The declared decision spans of every campaign group; anything the schema
+ * does not name is refused. A span's module is relative to the declared root.
+ */
+function campaignSpans(value: unknown, gate: string): CampaignSpan[] {
+  if (value === undefined) return [];
+  const { root, groups } = value as { root?: unknown; groups?: unknown };
+  const relative = (path: unknown) =>
+    text(path) && !(path as string).startsWith("/") && !(path as string).split("/").includes("..");
+  if (
+    !knownKeys(value, ["version", "root", "groups"]) ||
+    (value as { version: unknown }).version !== 1 ||
+    !relative(root) ||
+    !Array.isArray(groups)
+  )
+    throw new GateFailure("policy-refusal", `${gate}: invalid reviewed ${CAMPAIGN}`);
+  const ids = new Set<string>();
+  const spans: CampaignSpan[] = [];
+  for (const group of groups) {
+    if (
+      !knownKeys(group, ["id", "case", "name", "platform", "spans"]) ||
+      ![group.id, group.name, group.platform].every(text) ||
+      !relative(group.case) ||
+      ids.has(group.id) ||
+      !Array.isArray(group.spans) ||
+      !group.spans.length ||
+      group.spans.some(
+        (span: { module?: unknown; anchor?: unknown; occurrence?: unknown; faults?: unknown }) =>
+          !knownKeys(span, ["module", "anchor"], ["occurrence", "faults"]) ||
+          !relative(span.module) ||
+          !text(span.anchor) ||
+          (span.occurrence !== undefined && !nonnegativeInteger(span.occurrence)) ||
+          (span.faults !== undefined &&
+            (!Array.isArray(span.faults) ||
+              span.faults.some(
+                (fault: Record<string, unknown>) =>
+                  !knownKeys(fault, ["replaced", "mutatorName", "replacement", "case"]) ||
+                  ![fault.replaced, fault.mutatorName, fault.case].every(text) ||
+                  typeof fault.replacement !== "string" ||
+                  !(span.anchor as string).includes(fault.replaced as string),
+              ))),
+      )
+    )
+      throw new GateFailure("policy-refusal", `${gate}: invalid reviewed ${CAMPAIGN} group ${JSON.stringify(group)}`);
+    ids.add(group.id);
+    const { spans: declared, ...declaration } = group;
+    for (const span of declared as { module: string; anchor: string; occurrence?: number; faults?: NamedFault[] }[])
+      spans.push({
+        group: declaration,
+        file: posix.join(root as string, span.module),
+        anchor: span.anchor,
+        ...(span.occurrence === undefined ? {} : { occurrence: span.occurrence }),
+        faults: span.faults === undefined ? [] : span.faults,
+      });
+  }
+  return spans;
+}
+
+/** André's reviewed Gate 1 dispositions of individual mutants. */
+const DISPOSITIONS = ".superman/ci/mutation-dispositions.json";
+
+type Disposition = {
+  identity: string;
+  file: string;
+  kind: "equivalent" | "temporal";
+  /** The raw outcome André reviewed; a different measured outcome reopens the decision. */
+  status: "Survived" | "NoCoverage" | "Timeout";
+  approved: string;
+  /** Why the decision no longer holds, when a bound assumption's bytes moved. */
+  reopened?: string;
+};
+
+/**
+ * The reviewed dispositions. Each binds the exact mutant through its
+ * source-bound identity (unit bytes, offset, original text, operator and
+ * replacement) and its domain assumptions through the candidate bytes of the
+ * files it names, and the raw outcome it was approved on; a moved assumption
+ * or a different outcome reopens the decision instead of silently keeping it.
+ * An equivalence resolves only an undetected outcome and names at least one
+ * domain assumption; a temporal disposition resolves only a timeout.
+ */
+function reviewedDispositions(
+  value: unknown,
+  gate: string,
+  git: (...args: string[]) => string,
+  headSha: string,
+): Disposition[] {
+  if (value === undefined) return [];
+  const records = (value as { dispositions?: unknown }).dispositions;
+  if (
+    !knownKeys(value, ["version", "dispositions"]) ||
+    (value as { version: unknown }).version !== 1 ||
+    !Array.isArray(records)
+  )
+    throw new GateFailure("policy-refusal", `${gate}: invalid reviewed ${DISPOSITIONS}`);
+  const seen = new Set<string>();
+  return records.map((record) => {
+    if (
+      !knownKeys(record, [
+        "identity",
+        "file",
+        "kind",
+        "status",
+        "behaviour",
+        "domain",
+        "argument",
+        "evidence",
+        "approved",
+        "assumptions",
+      ]) ||
+      ![record.identity, record.file, record.behaviour, record.domain, record.argument, record.evidence].every(text) ||
+      !(record.kind === "equivalent"
+        ? (record.status === "Survived" || record.status === "NoCoverage") && record.assumptions?.length > 0
+        : record.kind === "temporal" && record.status === "Timeout") ||
+      !/^\d{4}-\d{2}-\d{2}$/u.test(record.approved) ||
+      seen.has(`${record.file}\0${record.identity}`) ||
+      !Array.isArray(record.assumptions) ||
+      record.assumptions.some(
+        (assumption: unknown) =>
+          !knownKeys(assumption, ["path", "sha256"]) ||
+          !text((assumption as { path: unknown }).path) ||
+          !/^[a-f0-9]{64}$/u.test(String((assumption as { sha256: unknown }).sha256)),
+      )
+    )
+      throw new GateFailure("policy-refusal", `${gate}: invalid reviewed disposition ${JSON.stringify(record)}`);
+    seen.add(`${record.file}\0${record.identity}`);
+    const moved = (record.assumptions as { path: string; sha256: string }[]).find((assumption) => {
+      let bytes: string | undefined;
+      try {
+        bytes = git("show", `${headSha}:${assumption.path}`);
+      } catch {
+        bytes = undefined;
+      }
+      return bytes === undefined || createHash("sha256").update(bytes).digest("hex") !== assumption.sha256;
+    });
+    return {
+      identity: record.identity,
+      file: record.file,
+      kind: record.kind,
+      status: record.status,
+      approved: record.approved,
+      ...(moved ? { reopened: `domain assumption ${moved.path} changed` } : {}),
+    };
+  });
+}
+
+/**
+ * A declared group's decision span in today's source: its anchor text, at
+ * its occurrence when the text repeats. A missing or ambiguous anchor is
+ * refused; the declaration then changes through a spec-kind PR.
+ */
+function campaignSpan(span: CampaignSpan, source: string, gate: string): { start: number; end: number } {
+  // Every occurrence, overlapping ones included, without a hand-advanced loop.
+  const escaped = span.anchor.replace(/[.*+?^${}()|[\]\\/]/gu, "\\$&");
+  const starts = [...source.matchAll(new RegExp(`(?=${escaped})`, "gu"))].map((match) => match.index);
+  const start = starts[span.occurrence === undefined ? 0 : span.occurrence];
+  if (start === undefined || (span.occurrence === undefined && starts.length > 1))
+    throw new GateFailure(
+      "policy-refusal",
+      `${gate}: critical campaign group ${span.group.id} anchor is ${starts.length ? "ambiguous" : "missing"} in ${span.file} (${starts.length} occurrence(s)); a spec-kind PR must redeclare it`,
+    );
+  return { start, end: start + span.anchor.length };
+}
+
+/** One Stryker measurement as G6 reads it: raw counts, every mutant and the conservative score. */
+type Measurement = {
+  files: string[];
+  mutationScore: number;
+  totalMutants: number;
+  counts: Record<string, number>;
+  survivors: Record<string, unknown>[];
+  mutants: Record<string, unknown>[];
+  restored: boolean;
+};
 
 /**
  * The candidate survivors the approved base does not already have.
@@ -835,6 +1419,13 @@ export function qualityGate(
     )
   )
     throw new GateFailure("policy-refusal", `${gate}: invalid reviewed quality policy`);
+  // The mandatory critical set: every mutant on a declared decision span.
+  const campaign =
+    gate === "G6" ? campaignSpans(reviewedRecord(gate, git, headSha, CAMPAIGN, config.policyInputs), gate) : [];
+  const dispositions =
+    gate === "G6"
+      ? reviewedDispositions(reviewedRecord(gate, git, headSha, DISPOSITIONS, config.policyInputs), gate, git, headSha)
+      : [];
   const ignoreInputs = [baseSha, headSha].flatMap((sha) =>
     git("ls-tree", "-r", "--name-only", "-z", sha)
       .split("\0")
@@ -1079,7 +1670,13 @@ export function qualityGate(
       }
       if (config.tools.stryker !== "10.1.1" || config.tools.vitest !== "5.0.5")
         throw new GateFailure("incomplete-report", `${gate}: unsupported pinned mutation reporter schema`);
-      const mutate = (snapshot: string, after: string[]) => {
+      // Critical verdicts judge the candidate; a base measurement is only compared.
+      const candidateSnapshot = snapshot;
+      /**
+       * One Stryker measurement of `after`. A replay measures only `replay`,
+       * one mutant's own range, with one worker; it is judged by its caller.
+       */
+      const mutate = (snapshot: string, after: string[], replay?: string): Measurement => {
         const declared = JSON.parse(readFileSync(join(snapshot, "package.json"), "utf8")).devDependencies;
         if (Object.entries(tools).some(([name, pin]) => declared?.[name] !== (pin as { expected: string }).expected))
           throw new GateFailure("policy-refusal", `${gate}: snapshot tool declarations differ from reviewed pins`);
@@ -1098,9 +1695,9 @@ export function qualityGate(
             "--allowConsoleColors",
             "false",
             "--mutate",
-            after.join(","),
+            replay ?? after.join(","),
             "--concurrency",
-            String(declaredMutation.concurrency ?? 3),
+            replay ? "1" : String(declaredMutation.concurrency ?? 3),
           ],
           snapshot,
         );
@@ -1127,7 +1724,7 @@ export function qualityGate(
           report.config.incremental !== false ||
           report.config.dryRunOnly !== false ||
           report.config.testRunner !== "vitest" ||
-          JSON.stringify(report.config.mutate) !== JSON.stringify(after)
+          JSON.stringify(report.config.mutate) !== JSON.stringify(replay ? [replay] : after)
         )
           throw new GateFailure("incomplete-report", `${gate}: unknown Stryker schema or mismatched execution/scope`);
         if (
@@ -1146,7 +1743,12 @@ export function qualityGate(
             `${gate}: unknown Stryker threshold/test schema or unsupported global break floor`,
           );
         const testIds = new Set<string>();
-        for (const file of Object.values(report.testFiles) as { tests: { id: string; name: string }[] }[]) {
+        // Each test's file, relative to the snapshot root, and its full name.
+        const tests = new Map<string, { file: string; name: string }>();
+        for (const [testFile, file] of Object.entries(report.testFiles) as [
+          string,
+          { tests: { id: string; name: string }[] },
+        ][]) {
           if (!knownKeys(file, ["tests"], ["source"]) || !Array.isArray(file.tests))
             throw new GateFailure("incomplete-report", `${gate}: invalid Stryker test identities`);
           for (const test of file.tests) {
@@ -1159,6 +1761,7 @@ export function qualityGate(
             )
               throw new GateFailure("incomplete-report", `${gate}: invalid Stryker test identities`);
             testIds.add(test.id);
+            tests.set(test.id, { file: testFile, name: test.name });
           }
         }
         if (!testIds.size)
@@ -1184,6 +1787,19 @@ export function qualityGate(
             !Array.isArray(entry.mutants)
           )
             throw new GateFailure("incomplete-report", `${gate}: invalid Stryker file identity/source`);
+          const shape = sourceShape(entry.source);
+          // Only the candidate's own measurement is judged; a base measurement
+          // is compared and a replay is judged by its caller.
+          const judged = snapshot === candidateSnapshot && !replay;
+          const spans = judged
+            ? campaign
+                .filter((span) => span.file === file)
+                .map((span) => ({ group: span.group, faults: span.faults, ...campaignSpan(span, entry.source, gate) }))
+            : [];
+          // How many mutants each declared named fault matched: exactly one is required.
+          const faultMatches = new Map<NamedFault, number>(
+            spans.flatMap((span) => span.faults.map((fault) => [fault, 0] as [NamedFault, number])),
+          );
           for (const mutant of entry.mutants) {
             if (
               !knownKeys(
@@ -1259,8 +1875,66 @@ export function qualityGate(
               );
             counts[mutant.status]++;
             const { duration: _duration, ...stable } = mutant;
-            mutants.push({ file, identity: mutantIdentity(mutant, entry.source), ...stable });
+            const { identity, unit, start, end } = mutantIdentity(mutant, shape);
+            // A mutant wholly inside a declared span is mandatory critical,
+            // the containment Stryker's own `--mutate` range applies.
+            const containing = spans.filter((candidate) => candidate.start <= start && end <= candidate.end);
+            const span = containing[0];
+            // A named fault is matched by its exact replaced text as well as
+            // its mutator and replacement, never by those two alone, and is
+            // resolved only by a kill from its declared case.
+            const fault = containing
+              .flatMap((candidate) => candidate.faults)
+              .find(
+                (candidate) =>
+                  candidate.mutatorName === mutant.mutatorName &&
+                  candidate.replacement === mutant.replacement &&
+                  candidate.replaced === entry.source.slice(start, end),
+              );
+            if (fault) faultMatches.set(fault, (faultMatches.get(fault) as number) + 1);
+            // The fault is judged against the case file of the group that
+            // declares it, even where spans of two groups overlap.
+            const owner = containing.find((candidate) => fault !== undefined && candidate.faults.includes(fault));
+            const intendedKill =
+              fault !== undefined &&
+              owner !== undefined &&
+              mutant.status === "Killed" &&
+              (mutant.killedBy as string[]).some(
+                (id) => tests.get(id)?.file === owner.group.case && tests.get(id)?.name === fault.case,
+              );
+            const reviewed = judged
+              ? dispositions.find((record) => record.file === file && record.identity === identity)
+              : undefined;
+            const reopened =
+              reviewed?.reopened !== undefined
+                ? reviewed.reopened
+                : reviewed && reviewed.status !== mutant.status
+                  ? `raw outcome ${mutant.status} differs from the reviewed ${reviewed.status}`
+                  : undefined;
+            mutants.push({
+              file,
+              identity,
+              unit,
+              ...(span ? { critical: (owner === undefined ? span : owner).group.id } : {}),
+              ...(fault ? { namedFault: { replaced: fault.replaced, case: fault.case, intendedKill } } : {}),
+              ...(reviewed
+                ? {
+                    disposition: {
+                      kind: reviewed.kind,
+                      approved: reviewed.approved,
+                      ...(reopened ? { reopened } : {}),
+                    },
+                  }
+                : {}),
+              ...stable,
+            });
           }
+          for (const [fault, matched] of faultMatches)
+            if (matched !== 1)
+              throw new GateFailure(
+                "policy-refusal",
+                `${gate}: critical campaign named fault ${fault.mutatorName} ${fault.replaced} -> ${fault.replacement} matches ${matched} mutants in ${file}; a spec-kind PR must redeclare it`,
+              );
         }
         const instrumented = /Instrumented (\d+) source file\(s\) with (\d+) mutant\(s\)/u.exec(output);
         if (
@@ -1273,10 +1947,85 @@ export function qualityGate(
             "incomplete-report",
             `${gate}: zero mutants or inconsistent Stryker instrumented counters`,
           );
-        if (["CompileError", "RuntimeError", "Timeout", "Ignored", "Pending"].some((status) => counts[status]))
+        if (["CompileError", "RuntimeError", "Ignored", "Pending"].some((status) => counts[status]))
           throw new GateFailure(
             "policy-refusal",
             `${gate}: incomplete or ambiguous mutation outcomes: ${JSON.stringify({ counts, mutants })}`,
+          );
+        // A timeout is confirmed nontermination only when an isolated replay
+        // of the exact mutant — its own range, one worker, at most two
+        // attempts — ends on Stryker's hit-count limit while the dry run and
+        // the surrounding mutants were healthy. Any other timeout is
+        // unexplained, which is invalid measurement. Each attempt's duration is
+        // recorded for the lane budgets.
+        const onHitLimit = (reason: unknown) =>
+          typeof reason === "string" && /^Hit limit reached \(\d+\/\d+\)$/u.test(reason);
+        for (const mutant of replay ? [] : mutants.filter((candidate) => candidate.status === "Timeout")) {
+          const { start, end } = mutant.location as { start: { line: number; column: number }; end: typeof start };
+          const range = `${mutant.file}:${start.line}:${start.column - 1}-${end.line}:${end.column - 1}`;
+          const replays: Record<string, unknown>[] = [];
+          for (const attempt of [1, 2]) {
+            const began = performance.now();
+            let replayed: Record<string, unknown> | undefined;
+            let healthy = false;
+            let failure: string | undefined;
+            try {
+              const measured = mutate(snapshot, [mutant.file as string], range);
+              replayed = measured.mutants.find((candidate) => candidate.identity === mutant.identity);
+              healthy = measured.mutants.every(
+                (candidate) =>
+                  candidate === replayed || candidate.status !== "Timeout" || onHitLimit(candidate.statusReason),
+              );
+            } catch (error) {
+              failure = error instanceof Error ? error.message : String(error);
+            }
+            const confirmed = healthy && replayed?.status === "Timeout" && onHitLimit(replayed.statusReason);
+            replays.push({
+              attempt,
+              durationMs: Math.round(performance.now() - began),
+              status: replayed?.status ?? (failure ? "failed" : "not regenerated"),
+              ...(replayed?.statusReason !== undefined ? { statusReason: replayed.statusReason } : {}),
+              ...(failure ? { failure } : {}),
+              ...(replayed && !healthy ? { surrounding: "an unexplained timeout in the replayed range" } : {}),
+            });
+            if (confirmed) {
+              mutant.nontermination = "confirmed";
+              break;
+            }
+          }
+          mutant.replays = replays;
+          if (mutant.nontermination !== "confirmed")
+            throw new GateFailure(
+              "incomplete-report",
+              `${gate}: unexplained mutant timeout; invalid measurement after ${replays.length} isolated replay(s): ${JSON.stringify(
+                { file: mutant.file, identity: mutant.identity, statusReason: mutant.statusReason, replays },
+              )}`,
+            );
+        }
+        // An unresolved mandatory critical outcome blocks initialization and
+        // merge alike, whatever the aggregate score does. A disposition that
+        // still holds resolves the outcome it was approved on (an equivalence
+        // an undetected one, a temporal disposition a confirmed
+        // nontermination). A declared named fault is resolved only by its
+        // declared case's kill; no disposition resolves it. A disposition
+        // never changes the raw status or the Killed/totalMutants denominator.
+        const resolves = (mutant: Record<string, unknown>) => {
+          const disposition = mutant.disposition as { reopened?: string } | undefined;
+          return disposition !== undefined && disposition.reopened === undefined;
+        };
+        const unresolved = mutants.filter(
+          (mutant) =>
+            mutant.critical &&
+            (mutant.namedFault
+              ? !(mutant.namedFault as { intendedKill: boolean }).intendedKill
+              : mutant.status !== "Killed" && !resolves(mutant)),
+        );
+        if (unresolved.length)
+          throw new GateFailure(
+            "critical-survivor",
+            `${gate}: unresolved mandatory critical outcome(s), whatever the aggregate score: ${JSON.stringify(
+              unresolved.map(({ critical, file, identity, status }) => ({ group: critical, file, identity, status })),
+            )}; Killed/totalMutants ${counts.Killed}/${ids.size}`,
           );
         const survivors = mutants.filter((mutant) => mutant.status === "Survived" || mutant.status === "NoCoverage");
         return {

@@ -1,5 +1,6 @@
 // Approved raw-gates process seam; coverage depends on all product source src/**.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync, renameSync, rmSync, symlinkSync, utimesSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -1670,4 +1671,746 @@ test("the full-scope G5 needs no scope argument and keeps its result shape", (t)
   assert.equal(result.notChecked, undefined);
   assert.equal(result.metrics?.jscpdPct, 50);
   assert.deepEqual(result.evidence?.files, ["src/clone-a.ts", "src/clone-b.ts"]);
+});
+
+// --- Critical outcomes and reviewed dispositions (MP3, spec §5.4, M04) ------
+
+/** A declared critical module whose case leaves survivors, with its ratchet reviewed on base. */
+function survivingCriticalFixture(
+  t: TestContext,
+  source: string,
+  caseSource = "import { expect, test } from 'vitest'; import { classify } from '../src/critical.ts'; test('positive', () => { expect(classify(1)).toBe('positive'); });\n",
+) {
+  const repo = qualityFixture(t, "ticket/demo-01", (repo) => {
+    const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
+    config.quality = {
+      mutation: {
+        scope: ["src/**/*.ts", "!src/**/*.test.ts"],
+        critical: [
+          { id: "critical-classification", module: "src/critical.ts", case: "test/critical.test.ts", runner: "vitest" },
+        ],
+      },
+    };
+    repo.write(".superman/ci/bootstrap.json", JSON.stringify(config));
+  });
+  repo.write("src/critical.ts", source);
+  repo.write("test/critical.test.ts", caseSource);
+  repo.commit();
+  const measured = repo.runGate("G6");
+  assert.equal(measured.status, 0, measured.output);
+  const initial = measured.receipt.results[0];
+  assert.ok(initial.metrics.counts.Survived > 0, "the base must carry a critical survivor");
+  repo.write(
+    "superman.ratchet.json",
+    JSON.stringify({
+      jscpdPct: 0,
+      mutationScore: initial.metrics.mutationScore,
+      qualityInputsHash: initial.evidence.qualityInputsHash,
+    }),
+  );
+  repo.commit();
+  repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  return repo;
+}
+
+test("a survivor's identity is its enclosing function's source, not the rest of its line", (t) => {
+  const repo = survivingCriticalFixture(
+    t,
+    "export function classify(value: number) { return value > 0 ? 'positive' : 'other'; } // reviewed\n",
+  );
+  // Text after the function on the same line changes; the function does not.
+  // The line-based identity read the rest of the line, so every survivor
+  // looked introduced (GC04's finding).
+  repo.write(
+    "src/critical.ts",
+    "export function classify(value: number) { return value > 0 ? 'positive' : 'other'; } // reviewed again\n",
+  );
+  repo.commit();
+  const unchanged = repo.runGate("G6");
+  assert.equal(unchanged.status, 0, unchanged.output);
+  assert.deepEqual(unchanged.receipt.results[0].metrics.critical.introduced, { "src/critical.ts": [] });
+  // An edit inside the enclosing function makes its survivors different mutants.
+  repo.write(
+    "src/critical.ts",
+    "export function classify(value: number) { return value > 0 ? 'positive' : 'other' ; } // reviewed again\n",
+  );
+  repo.commit();
+  const edited = repo.runGate("G6");
+  assert.equal(edited.status, 1, edited.output);
+  assert.equal(edited.receipt.results[0].kind, "critical-survivor");
+  assert.match(edited.output, /introduced critical survivor in src\/critical\.ts/u);
+});
+
+const CLASSIFY = "export function classify(value: number) { return value > 0 ? 'positive' : 'other'; }\n";
+const CLASSIFY_ALL_SIDES =
+  "import { expect, test } from 'vitest'; import { classify } from '../src/critical.ts'; test('both sides', () => { expect(classify(1)).toBe('positive'); expect(classify(0)).toBe('other'); expect(classify(-1)).toBe('other'); });\n";
+const CLASSIFY_POSITIVE_ONLY =
+  "import { expect, test } from 'vitest'; import { classify } from '../src/critical.ts'; test('both sides', () => { expect(classify(1)).toBe('positive'); });\n";
+
+/**
+ * One critical-campaign group, in the campaign's declared shape (root `src`),
+ * with one decision span over `src/critical.ts` unless others are given.
+ */
+function campaignGroup(
+  overrides: {
+    anchor?: string;
+    occurrence?: number;
+    spans?: Record<string, unknown>[];
+    name?: string;
+    case?: string;
+  } = {},
+) {
+  const { anchor = "value > 0", occurrence, spans, ...group } = overrides;
+  return {
+    id: "classification-decision",
+    case: "test/critical.test.ts",
+    name: "both sides",
+    platform: "canonical-linux-x64",
+    spans: spans ?? [{ module: "critical.ts", anchor, ...(occurrence === undefined ? {} : { occurrence }) }],
+    ...group,
+  };
+}
+
+/**
+ * A fixture whose reviewed policy declares a critical campaign (and,
+ * optionally, reviewed dispositions) over `src/critical.ts`, registered as
+ * quality policy inputs. `src/critical.ts` and its case are committed with
+ * the given test source.
+ */
+function campaignFixture(
+  t: TestContext,
+  testSource: string,
+  options: {
+    groups?: Record<string, unknown>[];
+    dispositions?: Record<string, unknown>[];
+    source?: string;
+    files?: Record<string, string>;
+    unregistered?: boolean;
+  } = {},
+) {
+  const repo = qualityFixture(t, "ticket/demo-01", (repo) => {
+    const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
+    if (!options.unregistered) config.policyInputs.push(".superman/ci/critical-campaign.json");
+    repo.write(
+      ".superman/ci/critical-campaign.json",
+      JSON.stringify({ version: 1, root: "src", groups: options.groups ?? [campaignGroup()] }),
+    );
+    if (options.dispositions) {
+      config.policyInputs.push(".superman/ci/mutation-dispositions.json");
+      repo.write(
+        ".superman/ci/mutation-dispositions.json",
+        JSON.stringify({ version: 1, dispositions: options.dispositions }),
+      );
+    }
+    repo.write(".superman/ci/bootstrap.json", JSON.stringify(config));
+  });
+  for (const [file, content] of Object.entries(options.files ?? {})) repo.write(file, content);
+  repo.write("src/critical.ts", options.source ?? CLASSIFY);
+  repo.write("test/critical.test.ts", testSource);
+  repo.commit();
+  return repo;
+}
+
+test("an unresolved mandatory critical survivor fails initialization, with its raw outcome and denominator", (t) => {
+  const repo = campaignFixture(t, CLASSIFY_ALL_SIDES);
+  // Healthy control: every mutant on the declared span is killed.
+  const healthy = repo.runGate("G6");
+  assert.equal(healthy.status, 0, healthy.output);
+  const measured = healthy.receipt.results[0];
+  const critical = measured.evidence.mutants.filter((mutant: { critical?: string }) => mutant.critical);
+  assert.equal(critical.length, 4, JSON.stringify(measured.evidence.mutants));
+  assert.ok(critical.every((mutant: { status: string }) => mutant.status === "Killed"));
+  // The case loses its boundary assertions: two span mutants survive.
+  repo.write("test/critical.test.ts", CLASSIFY_POSITIVE_ONLY);
+  repo.commit();
+  const first = repo.runGate("G6");
+  assert.equal(first.status, 1, first.output);
+  assert.equal(first.receipt.results[0].kind, "critical-survivor");
+  assert.match(first.output, /unresolved mandatory critical outcome/u);
+  assert.match(first.output, /classification-decision/u);
+  assert.match(first.output, /"status":"Survived"/u);
+  // The raw denominator is reported as measured, not relabelled: 7 mutants, 4 Killed
+  // (the block, `false`, `<=` and the positive literal; the other literal is NoCoverage).
+  assert.match(first.output, /Killed\/totalMutants 4\/7/u);
+  // A spec-kind first-baseline follow-up over that measured source cannot record it either.
+  repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  repo.git("switch", "--quiet", "-c", "spec/critical-baseline");
+  repo.write(
+    "superman.ratchet.json",
+    JSON.stringify({
+      jscpdPct: 0,
+      mutationScore: (100 * 4) / 7,
+      qualityInputsHash: measured.evidence.qualityInputsHash,
+    }),
+  );
+  repo.commit();
+  const followUp = repo.runGate("G6", [], { HEAD_REF: "spec/critical-baseline" });
+  assert.equal(followUp.status, 1, followUp.output);
+  assert.equal(followUp.receipt.results[0].kind, "critical-survivor");
+});
+
+const CLASSIFY_NONZERO =
+  "import { expect, test } from 'vitest'; import { classify } from '../src/critical.ts'; test('both sides', () => { expect(classify(1)).toBe('positive'); expect(classify(-1)).toBe('other'); });\n";
+/** The domain assumption: the only caller never passes zero. */
+const CALLER = "import { classify } from './critical.ts';\nexport const signs = [3, -3].map(classify);\n";
+
+/** The unresolved critical outcomes a refused G6 run reports. */
+function unresolvedOutcomes(output: string): { group: string; file: string; identity: string; status: string }[] {
+  const match = /unresolved mandatory critical outcome\(s\), whatever the aggregate score: (\[.*?\]); Killed/u.exec(
+    output.replaceAll("\\n", "\n"),
+  );
+  assert.ok(match, output);
+  return JSON.parse(match[1]);
+}
+
+/** A reviewed equivalence for one mutant, bound to its domain assumption's bytes. */
+function equivalence(identity: string, overrides: Record<string, unknown> = {}) {
+  return {
+    identity,
+    file: "src/critical.ts",
+    kind: "equivalent",
+    status: "Survived",
+    behaviour: "classify's returned label",
+    domain: "value is a non-zero number: src/caller.ts, the only caller, passes 3 and -3",
+    argument: "value > 0 and value >= 0 differ only at 0, which the domain excludes",
+    evidence: "src/caller.ts at the bound bytes; the case asserts both signs",
+    approved: "2026-11-26",
+    assumptions: [{ path: "src/caller.ts", sha256: createHash("sha256").update(CALLER).digest("hex") }],
+    ...overrides,
+  };
+}
+
+test("a reviewed equivalence resolves only its exact mutant under its bound domain, keeping raw status and denominator", (t) => {
+  const files = { "src/caller.ts": CALLER };
+  // Without a disposition, `>=` is the one unresolved span survivor.
+  const open = campaignFixture(t, CLASSIFY_NONZERO, { files }).runGate("G6");
+  assert.equal(open.status, 1, open.output);
+  const [survivor, ...others] = unresolvedOutcomes(open.output);
+  assert.deepEqual(others, []);
+  assert.match(survivor.identity, /^EqualityOperator:function:[a-f0-9]{64}\+49:value > 0->value >= 0$/u);
+  // A disposition for another operator on the same span resolves nothing.
+  const otherOperator = campaignFixture(t, CLASSIFY_NONZERO, {
+    files,
+    dispositions: [equivalence(survivor.identity.replace(/->value >= 0$/u, "->value <= 0"))],
+  }).runGate("G6");
+  assert.equal(otherOperator.status, 1, otherOperator.output);
+  assert.deepEqual(unresolvedOutcomes(otherOperator.output), [survivor]);
+  // A temporal disposition cannot be approved on a survivor, and an
+  // equivalence cannot be approved without a domain assumption.
+  for (const invalid of [
+    equivalence(survivor.identity, { kind: "temporal" }),
+    equivalence(survivor.identity, { assumptions: [] }),
+  ]) {
+    const refused = campaignFixture(t, CLASSIFY_NONZERO, { files, dispositions: [invalid] }).runGate("G6");
+    assert.equal(refused.status, 1, refused.output);
+    assert.equal(refused.receipt.results[0].kind, "policy-refusal");
+    assert.match(refused.output, /invalid reviewed disposition/u);
+  }
+  // An equivalence approved on another raw outcome does not hold for this one.
+  const otherOutcome = campaignFixture(t, CLASSIFY_NONZERO, {
+    files,
+    dispositions: [equivalence(survivor.identity, { status: "NoCoverage" })],
+  });
+  const reopenedOutcome = otherOutcome.runGate("G6");
+  assert.equal(reopenedOutcome.status, 1, reopenedOutcome.output);
+  assert.deepEqual(unresolvedOutcomes(reopenedOutcome.output), [survivor]);
+  // The exact reviewed equivalence resolves it; the raw outcome stays Survived
+  // and the score stays Killed/totalMutants. By hand: src/critical.ts has 7
+  // mutants, 6 Killed and `>=` Survived; src/caller.ts has 2 (the array and
+  // the unary minus), both NoCoverage. So 6 Killed of 9.
+  const reviewed = campaignFixture(t, CLASSIFY_NONZERO, { files, dispositions: [equivalence(survivor.identity)] });
+  const resolved = reviewed.runGate("G6");
+  assert.equal(resolved.status, 0, resolved.output);
+  const outcome = resolved.receipt.results[0];
+  assert.deepEqual(outcome.metrics.counts, {
+    Killed: 6,
+    Survived: 1,
+    NoCoverage: 2,
+    CompileError: 0,
+    RuntimeError: 0,
+    Timeout: 0,
+    Ignored: 0,
+    Pending: 0,
+  });
+  assert.equal(outcome.metrics.totalMutants, 9);
+  assert.equal(outcome.metrics.mutationScore, (100 * 6) / 9);
+  const disposed = outcome.evidence.mutants.filter((mutant: { disposition?: unknown }) => mutant.disposition);
+  assert.equal(disposed.length, 1);
+  assert.equal(disposed[0].identity, survivor.identity);
+  assert.equal(disposed[0].status, "Survived");
+  assert.equal(disposed[0].critical, "classification-decision");
+  assert.deepEqual(disposed[0].disposition, { kind: "equivalent", approved: "2026-11-26" });
+  // The domain assumption's bytes change: the decision is reopened.
+  reviewed.write("src/caller.ts", CALLER.replace("[3, -3]", "[3, 0]"));
+  reviewed.commit();
+  const reopened = reviewed.runGate("G6");
+  assert.equal(reopened.status, 1, reopened.output);
+  assert.deepEqual(unresolvedOutcomes(reopened.output), [survivor]);
+});
+
+test("merge refuses a reopened critical equivalence even when the aggregate improves", (t) => {
+  const files = { "src/caller.ts": CALLER };
+  const label = "export function label(value: number) { return value > 9 ? 'big' : 'small'; }\n";
+  const source = `${CLASSIFY}${label}`;
+  const [survivor] = unresolvedOutcomes(campaignFixture(t, CLASSIFY_NONZERO, { files, source }).runGate("G6").output);
+  const repo = campaignFixture(t, CLASSIFY_NONZERO, { files, source, dispositions: [equivalence(survivor.identity)] });
+  const measured = repo.runGate("G6");
+  assert.equal(measured.status, 0, measured.output);
+  repo.write(
+    "superman.ratchet.json",
+    JSON.stringify({
+      jscpdPct: 0,
+      mutationScore: measured.receipt.results[0].metrics.mutationScore,
+      qualityInputsHash: measured.receipt.results[0].evidence.qualityInputsHash,
+    }),
+  );
+  repo.commit();
+  repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  // Control: the candidate kills `label`'s mutants and touches the module; the
+  // comparable score rises and the reviewed equivalence still holds.
+  const labelled = CLASSIFY_NONZERO.replace(
+    "});\n",
+    "}); test('label', () => { expect(label(10)).toBe('big'); expect(label(9)).toBe('small'); });\n",
+  ).replace("import { classify }", "import { classify, label }");
+  repo.write("test/critical.test.ts", labelled);
+  repo.write("src/critical.ts", `${source}// labelled\n`);
+  repo.commit();
+  const control = repo.runGate("G6");
+  assert.equal(control.status, 0, control.output);
+  const comparison = control.receipt.results[0].metrics.comparison;
+  assert.ok(comparison.candidate.mutationScore > comparison.base.mutationScore, JSON.stringify(comparison));
+  // The same improvement plus an edit inside `classify`: the equivalence was
+  // bound to the function's old bytes, so its survivor is unresolved again.
+  repo.write("src/critical.ts", `${CLASSIFY.replace("? 'positive'", "?  'positive'")}${label}// labelled\n`);
+  repo.commit();
+  const merge = repo.runGate("G6");
+  assert.equal(merge.status, 1, merge.output);
+  assert.equal(merge.receipt.results[0].kind, "critical-survivor");
+  const [reopened, ...others] = unresolvedOutcomes(merge.output);
+  assert.deepEqual(others, []);
+  assert.equal(reopened.status, "Survived");
+  assert.match(reopened.identity, /->value >= 0$/u);
+  assert.notEqual(reopened.identity, survivor.identity);
+});
+
+test("G6 refuses critical records it cannot bind: unregistered, malformed, missing or ambiguous", (t) => {
+  // A record outside qualityInputsHash could change without a Gate 1 refresh.
+  const unregistered = campaignFixture(t, CLASSIFY_ALL_SIDES, { unregistered: true }).runGate("G6");
+  assert.equal(unregistered.status, 1, unregistered.output);
+  assert.equal(unregistered.receipt.results[0].kind, "policy-refusal");
+  assert.match(unregistered.output, /critical-campaign\.json is not a declared quality policy input/u);
+  // A disposition without its argument is not a reviewed decision.
+  const { argument: _argument, ...unargued } = equivalence("EqualityOperator:x");
+  const malformed = campaignFixture(t, CLASSIFY_ALL_SIDES, { dispositions: [unargued] }).runGate("G6");
+  assert.equal(malformed.status, 1, malformed.output);
+  assert.equal(malformed.receipt.results[0].kind, "policy-refusal");
+  assert.match(malformed.output, /invalid reviewed disposition/u);
+  // A span whose text is gone, or repeats without an occurrence, is refused.
+  const missing = campaignFixture(t, CLASSIFY_ALL_SIDES, { groups: [campaignGroup({ anchor: "value >= 0" })] });
+  const refusedMissing = missing.runGate("G6");
+  assert.equal(refusedMissing.status, 1, refusedMissing.output);
+  assert.match(refusedMissing.output, /anchor is missing in src\/critical\.ts \(0 occurrence\(s\)\)/u);
+  // A group's second span is resolved as strictly as its first.
+  const second = campaignFixture(t, CLASSIFY_ALL_SIDES, {
+    groups: [
+      campaignGroup({
+        spans: [
+          { module: "critical.ts", anchor: "value > 0" },
+          { module: "critical.ts", anchor: "value < 0" },
+        ],
+      }),
+    ],
+  }).runGate("G6");
+  assert.equal(second.status, 1, second.output);
+  assert.match(second.output, /anchor is missing in src\/critical\.ts \(0 occurrence\(s\)\)/u);
+  const ambiguous = campaignFixture(t, CLASSIFY_ALL_SIDES, { groups: [campaignGroup({ anchor: "value" })] });
+  const refusedAmbiguous = ambiguous.runGate("G6");
+  assert.equal(refusedAmbiguous.status, 1, refusedAmbiguous.output);
+  assert.match(refusedAmbiguous.output, /anchor is ambiguous in src\/critical\.ts \(2 occurrence\(s\)\)/u);
+  // The occurrence index selects one of a repeated decision: the second is
+  // an untested twin, so exactly its four span mutants are unresolved NoCoverage.
+  const twin = `${CLASSIFY}export function same(value: number) { return value > 0; }\n`;
+  const indexed = campaignFixture(t, CLASSIFY_ALL_SIDES, {
+    source: twin,
+    groups: [campaignGroup({ occurrence: 1 })],
+  }).runGate("G6");
+  assert.equal(indexed.status, 1, indexed.output);
+  const selected = unresolvedOutcomes(indexed.output);
+  assert.deepEqual(selected.map((outcome) => [outcome.status, outcome.identity.replace(/^.*->/u, "")]).sort(), [
+    ["NoCoverage", "false"],
+    ["NoCoverage", "true"],
+    ["NoCoverage", "value <= 0"],
+    ["NoCoverage", "value >= 0"],
+  ]);
+});
+
+/** Log every Stryker run the gate starts, so a test can count its replays. */
+function logStrykerRuns(repo: ReturnType<typeof fixture>, afterRun = ""): () => string[][] {
+  const log = join(repo.root, ".git", "stryker-runs.log");
+  interceptPnpm(
+    repo.root,
+    `if (args.includes('stryker') && args.includes('run')) writeFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n', { flag: 'a' });\n${afterRun}`,
+  );
+  return () =>
+    readFileSync(log, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+}
+
+/** The `--mutate` argument of a logged Stryker run. */
+const mutateArgument = (args: string[]) => args[args.indexOf("--mutate") + 1];
+
+const COUNTDOWN =
+  "export function countdown(start: number) { let left = start; while (left > 0) { left = left - 1; } return left; }\n";
+const COUNTDOWN_TEST =
+  "import { expect, test } from 'vitest'; import { countdown } from '../src/countdown.ts'; test('counts down', () => { expect(countdown(3)).toBe(0); });\n";
+
+test("an induced loop is confirmed nontermination only by an isolated replay on Stryker's hit limit", (t) => {
+  const repo = qualityFixture(t);
+  repo.write("src/countdown.ts", COUNTDOWN);
+  repo.write("test/countdown.test.ts", COUNTDOWN_TEST);
+  repo.commit();
+  const runs = logStrykerRuns(repo);
+  const result = repo.runGate("G6");
+  assert.equal(result.status, 0, result.output);
+  const outcome = result.receipt.results[0];
+  // By hand: 6 mutants (Stryker mutates a loop condition only to `false`).
+  // The emptied loop body and `left - 1` → `left + 1` never terminate; the
+  // other four are killed.
+  assert.equal(outcome.metrics.totalMutants, 6);
+  assert.equal(outcome.metrics.counts.Timeout, 2);
+  assert.equal(outcome.metrics.counts.Killed, 4);
+  // A confirmed timeout keeps its raw status and its place in the denominator.
+  assert.equal(outcome.metrics.mutationScore, (100 * 4) / 6);
+  const timeouts = outcome.evidence.mutants.filter((mutant: { status: string }) => mutant.status === "Timeout");
+  assert.equal(timeouts.length, 2);
+  for (const mutant of timeouts) {
+    assert.equal(mutant.nontermination, "confirmed", JSON.stringify(mutant));
+    assert.equal(mutant.replays.length, 1, JSON.stringify(mutant));
+    assert.equal(mutant.replays[0].status, "Timeout");
+    assert.match(mutant.replays[0].statusReason, /^Hit limit reached \(\d+\/\d+\)$/u);
+    assert.ok(Number.isFinite(mutant.replays[0].durationMs) && mutant.replays[0].durationMs > 0);
+  }
+  // One measurement, then one isolated replay per timeout: the exact mutant's
+  // range, one worker.
+  const logged = runs();
+  assert.equal(logged.length, 3, JSON.stringify(logged));
+  assert.equal(mutateArgument(logged[0]), "src/countdown.ts");
+  for (const replay of logged.slice(1)) {
+    assert.match(mutateArgument(replay), /^src\/countdown\.ts:1:\d+-1:\d+$/u);
+    assert.equal(replay[replay.indexOf("--concurrency") + 1], "1");
+  }
+});
+
+test("a temporal disposition resolves only a confirmed critical hang", (t) => {
+  const source = COUNTDOWN;
+  const testSource = COUNTDOWN_TEST.replace("../src/countdown.ts", "../src/critical.ts");
+  const loopAnchor = "while (left > 0) { left = left - 1; }";
+  const loop = campaignGroup({ anchor: loopAnchor });
+  // Two span mutants hang and are confirmed on the hit limit; confirmed or
+  // not, a critical hang is unresolved until its termination contract is reviewed.
+  const open = campaignFixture(t, testSource, { source, groups: [loop] }).runGate("G6");
+  assert.equal(open.status, 1, open.output);
+  const hangs = unresolvedOutcomes(open.output);
+  assert.deepEqual(hangs.map((outcome) => [outcome.status, outcome.identity.replace(/^.*->/u, "")]).sort(), [
+    ["Timeout", "left + 1"],
+    ["Timeout", "{}"],
+  ]);
+  const temporal = hangs.map((outcome) =>
+    equivalence(outcome.identity, {
+      kind: "temporal",
+      status: "Timeout",
+      behaviour: "countdown terminates for every start",
+      domain: "start is a non-negative integer",
+      argument: "the loop's contract includes termination; this mutant breaks only termination",
+      evidence: "isolated replay on Stryker's hit limit",
+      assumptions: [],
+    }),
+  );
+  const resolved = campaignFixture(t, testSource, { source, groups: [loop], dispositions: temporal }).runGate("G6");
+  assert.equal(resolved.status, 0, resolved.output);
+  const disposed = resolved.receipt.results[0].evidence.mutants.filter(
+    (mutant: { disposition?: unknown }) => mutant.disposition,
+  );
+  assert.deepEqual(
+    disposed.map((mutant: { status: string; nontermination: string }) => [mutant.status, mutant.nontermination]),
+    [
+      ["Timeout", "confirmed"],
+      ["Timeout", "confirmed"],
+    ],
+  );
+  // Declared as the span's named fail-open fault, the same hang needs its
+  // intended kill: the temporal disposition does not resolve it.
+  const named = campaignGroup({
+    spans: [
+      {
+        module: "critical.ts",
+        anchor: loopAnchor,
+        faults: [
+          { replaced: "left - 1", mutatorName: "ArithmeticOperator", replacement: "left + 1", case: "counts down" },
+        ],
+      },
+    ],
+  });
+  const refused = campaignFixture(t, testSource, { source, groups: [named], dispositions: temporal }).runGate("G6");
+  assert.equal(refused.status, 1, refused.output);
+  assert.deepEqual(
+    unresolvedOutcomes(refused.output).map((outcome) => [outcome.status, outcome.identity.replace(/^.*->/u, "")]),
+    [["Timeout", "left + 1"]],
+  );
+});
+
+/** The replays an unexplained-timeout refusal reports. */
+function refusedReplays(output: string): { attempt: number; durationMs: number; status: string }[] {
+  const match = /unexplained mutant timeout; invalid measurement after (\d) isolated replay\(s\): (\{.*?\})\n/u.exec(
+    output.replaceAll("\\n", "\n").replaceAll('\\"', '"'),
+  );
+  assert.ok(match, output);
+  const { replays } = JSON.parse(match[2]);
+  assert.equal(replays.length, Number(match[1]));
+  return replays;
+}
+
+test("a slowdown under a fixture-local timeoutMS is unexplained after exactly two replays", (t) => {
+  const repo = qualityFixture(t, "ticket/demo-01", (repo) => {
+    const config = JSON.parse(readFileSync(join(repo.root, "stryker.config.json"), "utf8"));
+    repo.write("stryker.config.json", JSON.stringify({ ...config, timeoutMS: 1000, timeoutFactor: 1 }));
+  });
+  // The slow branch busy-waits three seconds without re-entering any mutant's
+  // switch, so it outlives the per-mutant budget without reaching the hit limit.
+  repo.write("src/delay.ts", "export function delayFor(mode: string) { return mode === 'fast' ? 5 : 3000; }\n");
+  repo.write(
+    "test/delay.test.ts",
+    "import { expect, test } from 'vitest'; import { delayFor } from '../src/delay.ts'; test('fast', () => { const ms = delayFor('fast'); const end = Date.now() + ms; while (Date.now() < end) { /* wait */ } expect(ms).toBe(5); });\n",
+  );
+  repo.commit();
+  const runs = logStrykerRuns(repo);
+  const result = repo.runGate("G6");
+  assert.equal(result.status, 1, result.output);
+  assert.equal(result.receipt.results[0].kind, "incomplete-report");
+  const replays = refusedReplays(result.output);
+  assert.deepEqual(
+    replays.map((replay) => [replay.attempt, replay.status]),
+    [
+      [1, "Timeout"],
+      [2, "Timeout"],
+    ],
+  );
+  for (const replay of replays) assert.ok(replay.durationMs > 1000, JSON.stringify(replay));
+  // The measurement and exactly two isolated replays of one mutant; no third.
+  const logged = runs();
+  assert.equal(logged.length, 3, JSON.stringify(logged));
+  assert.equal(mutateArgument(logged[1]), mutateArgument(logged[2]));
+  assert.match(mutateArgument(logged[1]), /^src\/delay\.ts:1:\d+-1:\d+$/u);
+});
+
+test("setup and resource timeouts, rewritten in the report, receive no confirmed-mutant credit", (t) => {
+  // Rewrites one mutant of the measurement, or every mutant of a replay, to a
+  // timeout with a given reason; nothing else in the report changes.
+  const rewrite = (target: "measurement" | "replay", reason: string) =>
+    `if (args.includes('stryker') && args.includes('run') && args[args.indexOf('--mutate') + 1].includes(':') === ${target === "replay"}) { const path = process.cwd() + '/.superman-ci/mutation.json'; const report = JSON.parse(readFileSync(path, 'utf8')); const mutants = report.files['src/classify.ts'].mutants; for (const mutant of ${target === "replay" ? "mutants" : "mutants.slice(0, 1)"}) { mutant.status = 'Timeout'; mutant.statusReason = ${JSON.stringify(reason)}; delete mutant.killedBy; } writeFileSync(path, JSON.stringify(report)); }`;
+  const measure = (afterRun: string) => {
+    const repo = qualityFixture(t);
+    repo.write("src/classify.ts", CLASSIFY);
+    repo.write("test/classify.test.ts", CLASSIFY_ALL_SIDES.replace("../src/critical.ts", "../src/classify.ts"));
+    repo.commit();
+    const runs = logStrykerRuns(repo, afterRun);
+    const result = repo.runGate("G6");
+    return { result, logged: runs() };
+  };
+  // Setup: the measurement's worker never ran the mutant; an isolated replay
+  // kills it twice, so the timeout is not the mutant's.
+  const setup = measure(rewrite("measurement", "the test runner did not start"));
+  assert.equal(setup.result.status, 1, setup.result.output);
+  assert.equal(setup.result.receipt.results[0].kind, "incomplete-report");
+  assert.deepEqual(
+    refusedReplays(setup.result.output).map((replay) => replay.status),
+    ["Killed", "Killed"],
+  );
+  assert.equal(setup.logged.length, 3);
+  // Resource: the replays time out too, but on exhausted memory, not on the
+  // hit limit, so nontermination is never established.
+  const resource = measure(
+    `${rewrite("measurement", "worker exited: ENOMEM")}\n${rewrite("replay", "worker exited: ENOMEM")}`,
+  );
+  assert.equal(resource.result.status, 1, resource.result.output);
+  assert.equal(resource.result.receipt.results[0].kind, "incomplete-report");
+  assert.deepEqual(
+    refusedReplays(resource.result.output).map((replay) => replay.status),
+    ["Timeout", "Timeout"],
+  );
+  assert.equal(resource.logged.length, 3);
+});
+
+test("a source the identity scanner cannot read binds every mutant to the whole file's bytes", (t) => {
+  const repo = qualityFixture(t);
+  // A regular expression after `)` reads to the scanner as a division, and its
+  // quote then never closes: it fails closed instead of guessing a unit.
+  repo.write(
+    "src/unreadable.ts",
+    "export function shout(value: string) { if (value) /a\"/.test(value); return value.length > 1 ? 'long' : 'short'; }\n",
+  );
+  repo.write("src/classify.ts", CLASSIFY);
+  repo.write(
+    "test/units.test.ts",
+    "import { expect, test } from 'vitest'; import { classify } from '../src/classify.ts'; import { shout } from '../src/unreadable.ts'; test('units', () => { expect(classify(1)).toBe('positive'); expect(shout('ab')).toBe('long'); });\n",
+  );
+  repo.commit();
+  const result = repo.runGate("G6");
+  assert.equal(result.status, 0, result.output);
+  const units = (file: string) =>
+    new Set(
+      result.receipt.results[0].evidence.mutants
+        .filter((mutant: { file: string }) => mutant.file === file)
+        .map((mutant: { unit: string; identity: string }) => `${mutant.unit}:${mutant.identity.split(":")[1]}`),
+    );
+  assert.deepEqual([...units("src/unreadable.ts")], ["file:file"]);
+  assert.deepEqual([...units("src/classify.ts")], ["function:function"]);
+});
+
+test("a mutant in a closure is bound to its outermost enclosing function, guards included", (t) => {
+  // The case kills every mutant of the outer guard and leaves survivors in the
+  // closure (`>=` and `true`).
+  const source =
+    "export function classify(values: number[], strict: boolean) { if (!strict) return []; return values.map((value) => { return value > 0 ? 'positive' : 'other'; }); }\n";
+  const repo = survivingCriticalFixture(
+    t,
+    source,
+    "import { expect, test } from 'vitest'; import { classify } from '../src/critical.ts'; test('positive', () => { expect(classify([1], true)).toEqual(['positive']); expect(classify([1], false)).toEqual([]); });\n",
+  );
+  // The guard changes, with the same behaviour and every guard mutant still
+  // killed; the closure's text does not change. Bound to the innermost
+  // function, its survivors would keep their identities.
+  repo.write("src/critical.ts", source.replace("if (!strict)", "if (strict === false)"));
+  repo.commit();
+  const edited = repo.runGate("G6");
+  assert.equal(edited.status, 1, edited.output);
+  assert.equal(edited.receipt.results[0].kind, "critical-survivor");
+  assert.match(edited.output, /introduced critical survivor in src\/critical\.ts/u);
+  assert.match(edited.output, /EqualityOperator:function:[a-f0-9]{64}\+\d+:value > 0->value >= 0/u);
+});
+
+const FLOORS =
+  "export function floors(a: number, b: number) { if (a !== 50 || b !== 5) return 'changed'; return 'reviewed'; }\n";
+const FLOORS_CASE =
+  "import { expect, test } from 'vitest'; import { floors } from '../src/critical.ts'; test('floors', () => { expect(floors(51, 5)).toBe('changed'); expect(floors(50, 6)).toBe('changed'); expect(floors(50, 5)).toBe('reviewed'); });\n";
+
+/** A floors group whose one span declares the given named faults. */
+function floorsGroup(faults: Record<string, unknown>[]) {
+  return campaignGroup({ name: "floors", spans: [{ module: "critical.ts", anchor: "a !== 50 || b !== 5", faults }] });
+}
+
+/** A named fault on the floors decision: `ConditionalExpression → false` over the given text. */
+const floorsFault = (replaced: string, overrides: Record<string, unknown> = {}) => ({
+  replaced,
+  mutatorName: "ConditionalExpression",
+  replacement: "false",
+  case: "floors",
+  ...overrides,
+});
+
+test("a declared named fault is resolved only by its declared case's kill, matched by its exact replaced text", (t) => {
+  // Two faults share mutator and replacement and start at the same column;
+  // only the replaced text tells the whole condition from its left operand.
+  const both = [floorsFault("a !== 50 || b !== 5"), floorsFault("a !== 50")];
+  const killed = campaignFixture(t, FLOORS_CASE, { source: FLOORS, groups: [floorsGroup(both)] }).runGate("G6");
+  assert.equal(killed.status, 0, killed.output);
+  const named = killed.receipt.results[0].evidence.mutants.filter(
+    (mutant: { namedFault?: unknown }) => mutant.namedFault,
+  );
+  assert.deepEqual(
+    named.map((mutant: { status: string; namedFault: { replaced: string; case: string } }) => [
+      mutant.status,
+      mutant.namedFault.replaced,
+      mutant.namedFault.case,
+    ]),
+    [
+      ["Killed", "a !== 50 || b !== 5", "floors"],
+      ["Killed", "a !== 50", "floors"],
+    ],
+  );
+  // Killed, but not by the declared case: unresolved.
+  const otherCase = campaignFixture(t, FLOORS_CASE, {
+    source: FLOORS,
+    groups: [floorsGroup([floorsFault("a !== 50", { case: "another case" })])],
+  }).runGate("G6");
+  assert.equal(otherCase.status, 1, otherCase.output);
+  assert.deepEqual(
+    unresolvedOutcomes(otherCase.output).map((outcome) => [outcome.status, outcome.identity.replace(/^.*\d:/u, "")]),
+    [["Killed", "a !== 50->false"]],
+  );
+  // A fault that names no mutant on its span is refused, not ignored.
+  const unmatched = campaignFixture(t, FLOORS_CASE, {
+    source: FLOORS,
+    groups: [floorsGroup([floorsFault("b !== 5", { replacement: "b === 5" })])],
+  }).runGate("G6");
+  assert.equal(unmatched.status, 1, unmatched.output);
+  assert.equal(unmatched.receipt.results[0].kind, "policy-refusal");
+  assert.match(unmatched.output, /named fault ConditionalExpression b !== 5 -> b === 5 matches 0 mutants/u);
+  // A fault outside its span's anchor is not a declaration of that span.
+  const outside = campaignFixture(t, FLOORS_CASE, {
+    source: FLOORS,
+    groups: [floorsGroup([floorsFault("return 'changed'")])],
+  }).runGate("G6");
+  assert.equal(outside.status, 1, outside.output);
+  assert.match(outside.output, /invalid reviewed \.superman\/ci\/critical-campaign\.json group/u);
+});
+
+test("a reviewed equivalence never resolves a surviving named fault", (t) => {
+  const fault = {
+    replaced: "value > 0",
+    mutatorName: "EqualityOperator",
+    replacement: "value >= 0",
+    case: "both sides",
+  };
+  const groups = [campaignGroup({ spans: [{ module: "critical.ts", anchor: "value > 0", faults: [fault] }] })];
+  const files = { "src/caller.ts": CALLER };
+  const [survivor] = unresolvedOutcomes(campaignFixture(t, CLASSIFY_NONZERO, { files, groups }).runGate("G6").output);
+  assert.equal(survivor.status, "Survived");
+  const disposed = campaignFixture(t, CLASSIFY_NONZERO, {
+    files,
+    groups,
+    dispositions: [equivalence(survivor.identity)],
+  }).runGate("G6");
+  assert.equal(disposed.status, 1, disposed.output);
+  assert.deepEqual(unresolvedOutcomes(disposed.output), [survivor]);
+});
+
+test("the reviewed dispositions record is a registered quality policy input, empty until Gate 1 approves one", () => {
+  const root = resolve(import.meta.dirname, "../..");
+  const config = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
+  // Registered, so its bytes are inside qualityInputsHash and G6 reads it.
+  assert.ok(config.policyInputs.includes(".superman/ci/mutation-dispositions.json"));
+  assert.deepEqual(JSON.parse(readFileSync(join(root, ".superman/ci/mutation-dispositions.json"), "utf8")), {
+    version: 1,
+    dispositions: [],
+  });
+});
+
+test("where two groups' spans overlap, a named fault is judged against the case of the group that declares it", (t) => {
+  const fault = {
+    replaced: "value > 0",
+    mutatorName: "EqualityOperator",
+    replacement: "value >= 0",
+    case: "both sides",
+  };
+  // The first group covers the same decision from another case file and
+  // declares no fault; the second declares the fault, killed in its own case.
+  const groups = [
+    campaignGroup({ case: "test/elsewhere.test.ts" }),
+    { ...campaignGroup({ spans: [{ module: "critical.ts", anchor: "value > 0", faults: [fault] }] }), id: "declaring" },
+  ];
+  const result = campaignFixture(t, CLASSIFY_ALL_SIDES, { groups }).runGate("G6");
+  assert.equal(result.status, 0, result.output);
+  const named = result.receipt.results[0].evidence.mutants.filter(
+    (mutant: { namedFault?: unknown }) => mutant.namedFault,
+  );
+  assert.deepEqual(
+    named.map((mutant: { critical: string; namedFault: { intendedKill: boolean } }) => [
+      mutant.critical,
+      mutant.namedFault.intendedKill,
+    ]),
+    [["declaring", true]],
+  );
 });
