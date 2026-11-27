@@ -3498,8 +3498,9 @@ The `policyInputs` STOP item is **closed**: the registration's 11 raw-routing an
   - Its reservations were the missing evidence (this section) and the cross-lane schema (above).
   - Its "9 entries" is a miscount: the file and the former table both hold 10.
 
+**Cross-lane, resolved later the same day.** MP3's G6 reader now reads the per-span `faults` exactly as declared. It requires the fault to be `Killed`, with `killedBy` *including* the declared case in the group's case file. The MP2 host requires `killedBy[0]` to be that case, which also pins its survivor control. Decision C ("killed by its declared case") is met by either rule, and in every MP2 run the declared case was first.
+
 **Open items carried.**
-- The cross-lane faults schema (MP3).
 - G6's (`case`, `name`) match not firing inside G6's own scope (MP5/MP6, or a decision by André).
 - André's confirmation of the twin-refusal reading in A.
 - André's acceptance of the raw-fixture `--git-dir` repository naming.
