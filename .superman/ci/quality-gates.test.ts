@@ -239,6 +239,37 @@ test("the reviewed head mutates no bootstrap source and still runs its eight cri
   );
 });
 
+test("ticket 01's first product source over the reviewed head is a first measurement, not a refusal", (t) => {
+  // The input: the first ticket adds the first product source and its test
+  // over Gate 1's head. The outcome: no baseline exists before this source,
+  // so G5 and G6 measure it with no comparison; the spec-kind baselines
+  // follow-up records the first ratchet from these measurements. The source
+  // is over jscpd's 50-token floor, below which jscpd does not count a file.
+  const repo = reviewedHeadFixture(t);
+  repo.write("src/repetitive.ts", repeatedSource());
+  repo.write(
+    "test/repetitive.test.ts",
+    "import { test, expect } from 'vitest'; import { repetitive } from '../src/repetitive.ts'; test('sums', () => { expect(repetitive(0)).toBe(120); });\n",
+  );
+  repo.commit();
+  const measured = Object.fromEntries(
+    ["G5", "G6"].map((gate) => {
+      const result = repo.runGate(gate, [], {}, 600_000);
+      assert.equal(result.status, 0, `${gate}\n${result.output}`);
+      return [gate, result.receipt.results[0]];
+    }),
+  );
+  for (const outcome of Object.values(measured)) {
+    assert.equal(outcome.status, "pass");
+    assert.equal(outcome.reason, "measured initialization; no approved-base source comparison");
+    assert.deepEqual(outcome.evidence.files, ["src/repetitive.ts"]);
+    assert.equal(outcome.evidence.baseline, undefined);
+  }
+  // One source and no clone; fifteen additions and the body, each killed.
+  assert.deepEqual([measured.G5.metrics.sources, measured.G5.metrics.jscpdPct], [1, 0]);
+  assert.deepEqual([measured.G6.metrics.totalMutants, measured.G6.metrics.counts.Killed], [16, 16]);
+});
+
 test("a spec-kind follow-up can commit the exact measured duplication baseline", (t) => {
   const repo = qualityFixture(t);
   repo.write("src/clone-a.ts", repeatedSource());
