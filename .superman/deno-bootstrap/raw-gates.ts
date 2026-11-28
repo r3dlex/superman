@@ -356,12 +356,13 @@ try {
       if (!ticket) throw new Error("G9: invalid or missing HEAD_REF");
       const [, slug, number] = ticket;
       git("cat-file", "-e", `${receipt.baseSha}:.scratch/${slug}/spec.md`);
-      const numbered = (revision: string) =>
-        git("ls-tree", "-r", "--name-only", "-z", revision, "--", `.scratch/${slug}/issues/`)
+      const numbered = (commit: string) =>
+        git("ls-tree", "-r", "--name-only", "-z", commit, "--", `.scratch/${slug}/issues/`)
           .split("\0")
           .filter((file) => file.startsWith(`.scratch/${slug}/issues/${number}-`) && file.endsWith(".md"));
       // A ticket whose number the approved base lacks is brought by its PR,
-      // so its Kind is read from the head (G4/G8 admit only that one file).
+      // so its Kind is read from the head. The G4/G8 preflight admits only
+      // that one added file; G9 reads it.
       const approved = numbered(String(receipt.baseSha));
       const revision = String(approved.length ? receipt.baseSha : receipt.headSha);
       const files = approved.length ? approved : numbered(revision);

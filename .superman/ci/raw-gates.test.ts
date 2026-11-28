@@ -113,16 +113,20 @@ test("a ticket its PR brings as a refactor stays blocked in G9", (t) => {
   assert.equal(result.receipt.behaviorReplay, undefined);
 });
 
-test("a ticket its PR brings never makes G9 inapplicable as knowledge", (t) => {
+test("standalone G9 cannot make a ticket its PR brings inapplicable as knowledge", (t) => {
   // Knowledge marks G9 n/a, so only an approved-base ticket may declare it.
+  // The G4/G8 preflight refuses the brought knowledge ticket before G9 runs;
+  // G9's own refusal stands behind it.
   const repo = fixture(t, "ticket/demo-02");
   repo.write(".scratch/demo/issues/02-notes.md", "# 02: Notes\n\n**Kind:** knowledge\n");
   repo.write("wiki/lesson.md", "# Proposed knowledge\n");
   repo.commit();
   const result = repo.run();
   assert.equal(result.status, 1, result.output);
+  assert.equal(result.receipt.policyPreflight.status, "fail");
+  assert.match(result.receipt.policyPreflight.reason, /G8: a ticket its PR brings declares exactly one Kind/u);
   assert.equal(result.receipt.results[0].status, "fail");
-  assert.doesNotMatch(JSON.stringify(result.receipt.results), /knowledge-only ticket/u);
+  assert.equal(result.receipt.results[0].blockedBy, "G4/G8 policy preflight");
   assert.equal(result.receipt.behaviorReplay, undefined);
 });
 

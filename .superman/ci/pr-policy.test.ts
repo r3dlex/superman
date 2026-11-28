@@ -1466,6 +1466,52 @@ test("a ticket PR brings only its own number, and never a ticket whose number is
   });
 });
 
+test("a ticket PR brings only a file it adds, never an approved ticket the base has since renumbered", (t) => {
+  // The PR edits its approved ticket 01; the base then renumbers 01 to 05. The
+  // edit merges cleanly into 05, so the head's 01 file is not a ticket it adds.
+  const repo = fixture(t, "ticket/demo-01");
+  repo.write(".scratch/demo/issues/01-knowledge.md", "# Fixture\n\n**Status:** resolved\n\n**Kind:** behavior\n");
+  repo.git("add", "--all");
+  repo.git("commit", "--quiet", "-m", "candidate edits its ticket");
+  repo.git("switch", "--quiet", "main");
+  repo.git("mv", ".scratch/demo/issues/01-knowledge.md", ".scratch/demo/issues/05-knowledge.md");
+  repo.git("commit", "--quiet", "-m", "base renumbers ticket 01 to 05");
+  repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  repo.git("switch", "--quiet", "ticket/demo-01");
+  const result = repo.check(false);
+  assert.equal(result.status, 1, result.output);
+  assert.doesNotMatch(result.output, /brought by this PR/u);
+  assert.match(
+    result.output,
+    /::error::G8: expected exactly one \.scratch\/demo\/issues\/01-\*\.md on origin\/main, found 0/u,
+  );
+});
+
+test("a ticket its PR brings is a regular file, never a symlink whose target text names a Kind", (t) => {
+  const repo = fixture(t, "ticket/demo-02");
+  symlinkSync("../spec.md\n**Kind:** behavior", join(repo.root, ".scratch/demo/issues/02-fix.md"));
+  const result = repo.check();
+  assert.equal(result.status, 1, result.output);
+  assert.match(
+    result.output,
+    /::error file=\.scratch\/demo\/issues\/02-fix\.md::G8: a ticket its PR brings is a regular file, never a symlink or submodule/u,
+  );
+  assert.match(result.output, /^pr-policy: fail \(1\)$/mu);
+});
+
+test("a ticket PR cannot bring a number the base holds under another spelling", (t) => {
+  // Ticket 01 is on the base, so ticket/demo-001 names a number already held.
+  const repo = fixture(t, "ticket/demo-001");
+  repo.write(".scratch/demo/issues/001-fix.md", "# 001: Fix\n\n**Kind:** behavior\n");
+  const result = repo.check();
+  assert.equal(result.status, 1, result.output);
+  assert.doesNotMatch(result.output, /brought by this PR/u);
+  assert.match(
+    result.output,
+    /::error::G8: origin\/main holds ticket 1 as \.scratch\/demo\/issues\/01-knowledge\.md, so this PR cannot bring it/u,
+  );
+});
+
 test("policy gaps: ticket work cannot rewrite its own body, another ticket or the approved spec", (t) => {
   for (const file of [
     ".scratch/demo/issues/01-knowledge.md",

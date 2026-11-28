@@ -14,7 +14,7 @@
 // measurement host uses, and it is harness code: the modules under test never
 // see it.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -440,43 +440,91 @@ test("the Deno pr-policy accepts a ticket its PR brings exactly as the Node orig
   assert.equal(deno.stdout, node.stdout);
 });
 
-test("the Deno pr-policy refuses what a brought ticket cannot carry exactly as the Node original does", async (t) => {
-  // Each refusal of the brought-ticket route, and the refusal's reason, is the
-  // same in both runtimes: the spec it slices, another number, a second file
-  // with its number and a declared knowledge Kind.
-  const cases: [string, string, Record<string, string>, RegExp][] = [
-    [
-      "the spec beside its ticket",
-      "ticket/demo-02",
-      { ".scratch/demo/issues/02-fix.md": "**Kind:** behavior\n", ".scratch/demo/spec.md": "# Rewritten\n" },
-      /::error file=\.scratch\/demo\/spec\.md::G4: ticket PRs may only edit/u,
-    ],
-    [
-      "another number's ticket",
-      "ticket/demo-02",
-      { ".scratch/demo/issues/03-fix.md": "**Kind:** behavior\n" },
-      /::error::G8: expected exactly one \.scratch\/demo\/issues\/02-\*\.md on [0-9a-f]{40}, found 0/u,
-    ],
-    [
-      "a second file with its number",
-      "ticket/demo-02",
-      {
-        ".scratch/demo/issues/02-fix.md": "**Kind:** behavior\n",
-        ".scratch/demo/issues/02-more.md": "**Kind:** behavior\n",
-      },
-      /::error::G8: a ticket PR brings exactly one \.scratch\/demo\/issues\/02-\*\.md that it adds/u,
-    ],
-    [
-      "a declared knowledge Kind",
-      "ticket/demo-02",
-      { ".scratch/demo/issues/02-notes.md": "**Kind:** knowledge\n" },
+// Each refusal of the brought-ticket route, and its reason, is the same in
+// both runtimes.
+type Repo = ReturnType<typeof fixture>;
+const bring = (repo: Repo) => repo.write(".scratch/demo/issues/02-fix.md", "**Kind:** behavior\n");
+const BROUGHT_REFUSALS: { name: string; branch: string; prepare: (repo: Repo) => void; refusal: RegExp }[] = [
+  {
+    name: "the spec beside its ticket",
+    branch: "ticket/demo-02",
+    prepare: (repo) => {
+      bring(repo);
+      repo.write(".scratch/demo/spec.md", "# Rewritten\n");
+    },
+    refusal: /::error file=\.scratch\/demo\/spec\.md::G4: ticket PRs may only edit/u,
+  },
+  {
+    name: "a protected path beside its ticket",
+    branch: "ticket/demo-02",
+    prepare: (repo) => {
+      bring(repo);
+      repo.write(".github/workflows/ci.yml", "name: changed\n");
+    },
+    refusal: /::error file=\.github\/workflows\/ci\.yml::G4: ticket PRs may not touch protected paths/u,
+  },
+  {
+    name: "another number's ticket",
+    branch: "ticket/demo-02",
+    prepare: (repo) => repo.write(".scratch/demo/issues/03-fix.md", "**Kind:** behavior\n"),
+    refusal: /::error::G8: expected exactly one \.scratch\/demo\/issues\/02-\*\.md on [0-9a-f]{40}, found 0/u,
+  },
+  {
+    name: "a second file with its number",
+    branch: "ticket/demo-02",
+    prepare: (repo) => {
+      bring(repo);
+      repo.write(".scratch/demo/issues/02-more.md", "**Kind:** behavior\n");
+    },
+    refusal: /::error::G8: a ticket PR brings exactly one \.scratch\/demo\/issues\/02-\*\.md that it adds/u,
+  },
+  {
+    name: "a second ticket with a number the base holds",
+    branch: "ticket/demo-01",
+    prepare: (repo) => repo.write(".scratch/demo/issues/01-second.md", "**Kind:** behavior\n"),
+    refusal: /::error file=\.scratch\/demo\/issues\/01-second\.md::G4: ticket PRs may only edit/u,
+  },
+  {
+    name: "a number the base holds under another spelling",
+    branch: "ticket/demo-001",
+    prepare: (repo) => repo.write(".scratch/demo/issues/001-fix.md", "**Kind:** behavior\n"),
+    refusal: /::error::G8: [0-9a-f]{40} holds ticket 1 as \.scratch\/demo\/issues\/01-feature\.md/u,
+  },
+  {
+    name: "a declared knowledge Kind",
+    branch: "ticket/demo-02",
+    prepare: (repo) => repo.write(".scratch/demo/issues/02-notes.md", "**Kind:** knowledge\n"),
+    refusal:
       /::error file=\.scratch\/demo\/issues\/02-notes\.md::G8: a ticket its PR brings declares exactly one Kind/u,
-    ],
-  ];
-  for (const [name, branch, files, refusal] of cases) {
+  },
+  {
+    name: "a missing Kind",
+    branch: "ticket/demo-02",
+    prepare: (repo) => repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n"),
+    refusal: /::error file=\.scratch\/demo\/issues\/02-fix\.md::G8: .* found none/u,
+  },
+  {
+    name: "a symlink ticket",
+    branch: "ticket/demo-02",
+    prepare: (repo) => symlinkSync("../spec.md\n**Kind:** behavior", join(repo.root, ".scratch/demo/issues/02-fix.md")),
+    refusal: /::error file=\.scratch\/demo\/issues\/02-fix\.md::G8: a ticket its PR brings is a regular file/u,
+  },
+  {
+    name: "docs beyond the agent configuration in a spec PR",
+    branch: "spec/demo",
+    prepare: (repo) => {
+      repo.write("AGENTS.md", "# Agents\n");
+      repo.write("docs/notes.md", "# Notes\n");
+    },
+    refusal: /::error file=docs\/notes\.md::spec-kind PRs may not change this path/u,
+  },
+];
+
+test("the Deno pr-policy refuses what a brought ticket cannot carry exactly as the Node original does", async (t) => {
+  for (const { name, branch, prepare, refusal } of BROUGHT_REFUSALS) {
     await t.test(name, (t) => {
       const repo = fixture(t, branch);
-      for (const [file, content] of Object.entries(files)) repo.write(file, content);
+      prepare(repo);
       const headSha = repo.commit();
       const { node, deno } = policyDecisions(repo, branch, headSha);
       assert.equal(node.status, 1, `${node.stdout}${node.stderr}`);
@@ -485,4 +533,25 @@ test("the Deno pr-policy refuses what a brought ticket cannot carry exactly as t
       assert.equal(deno.stdout, node.stdout);
     });
   }
+});
+
+test("the Deno pr-policy refuses an approved ticket the base renumbered exactly as the Node original does", (t) => {
+  // The PR edits its approved ticket 01; the base then renumbers 01 to 05, so
+  // the head's 01 file is one the PR edits, not one it adds.
+  const repo = fixture(t, "ticket/demo-01");
+  repo.write(".scratch/demo/issues/01-feature.md", "# Ticket\n\n**Status:** resolved\n\n**Kind:** behavior\n");
+  const headSha = repo.commit();
+  repo.git("switch", "--quiet", "main");
+  repo.git("mv", ".scratch/demo/issues/01-feature.md", ".scratch/demo/issues/05-feature.md");
+  repo.git("commit", "--quiet", "-m", "base renumbers ticket 01 to 05");
+  const baseSha = repo.git("rev-parse", "HEAD").trim();
+  repo.git("switch", "--quiet", "ticket/demo-01");
+  const { node, deno } = policyDecisions({ root: repo.root, baseSha }, "ticket/demo-01", headSha);
+  assert.equal(node.status, 1, `${node.stdout}${node.stderr}`);
+  assert.match(
+    node.stdout,
+    /::error::G8: expected exactly one \.scratch\/demo\/issues\/01-\*\.md on [0-9a-f]{40}, found 0/u,
+  );
+  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
+  assert.equal(deno.stdout, node.stdout);
 });
