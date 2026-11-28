@@ -364,7 +364,7 @@ export function replayBehavior(
       );
     // Overlay only the declared candidate tests/support, never implementation.
     git(base, "restore", `--source=${candidateSha}`, "--worktree", "--", ...inputs);
-    const run = (cwd: string, name: string): { outcome: Outcome; identities: string[] } => {
+    const run = (cwd: string, name: string): { outcome: Outcome; identities: string[]; unloaded: string[] } => {
       const reportPath = join(temporary, `${name}.json`);
       const completionPath = join(temporary, `${name}-completion.json`);
       const result = runOwned(
@@ -407,7 +407,6 @@ export function replayBehavior(
       }
       if (!existsSync(completionPath)) throw new Error(`G9: ${name} missing completion evidence`);
       const completion = JSON.parse(readFileSync(completionPath, "utf8"));
-      if (completion.suiteErrors !== 0) throw new Error(`G9: ${name} fixture/setup or import failure`);
       if (completion.hookFailures !== 0 || completion.unfinishedHooks !== 0)
         throw new Error(`G9: ${name} fixture/hook failure`);
       if (
@@ -449,9 +448,25 @@ export function replayBehavior(
       const statuses: string[] = [];
       const reported: string[] = [];
       const suites = new Map<string, boolean>();
+      // A candidate test file the approved base cannot load: it imports a
+      // module the base does not have, so none of its tests runs there.
+      const unloaded: { path: string; specifier: string }[] = [];
       for (const file of report.testResults) {
         const path = relative(realpathSync(cwd), resolve(file.name));
         reported.push(path);
+        const load = /^Cannot find module '([^']+)' imported from /u.exec(file.message);
+        if (
+          name === "base" &&
+          load &&
+          tests.includes(path) &&
+          file.status === "failed" &&
+          Array.isArray(file.assertionResults) &&
+          !file.assertionResults.length
+        ) {
+          unloaded.push({ path, specifier: load[1] });
+          suites.set(`${path}#[]`, true);
+          continue;
+        }
         if (
           !tests.includes(path) ||
           file.message ||
@@ -509,7 +524,9 @@ export function replayBehavior(
           )
       )
         throw new Error(`G9: ${name} test identities disagree with completion evidence`);
-      if (missing.length) {
+      // Each file that could not load reports exactly one module error.
+      if (completion.suiteErrors !== unloaded.length) throw new Error(`G9: ${name} fixture/setup or import failure`);
+      if (missing.length || unloaded.length) {
         const actualTsrs = JSON.parse(readFileSync(join(root, "node_modules/tsrs/package.json"), "utf8")).version;
         tools.tsrs = {
           expected: config.tools?.tsrs,
@@ -540,27 +557,40 @@ export function replayBehavior(
           candidateTypes.stderr ||
           candidateTypes.stdout
         )
-          throw new Error("G9: missing symbol compiler evidence unavailable or candidate compilation failed");
-        const diagnostics = baseTypes.stdout
-          .trim()
-          .split("\n")
-          .map((line) =>
-            /^(.+)\(\d+,\d+\): error TS2305: Module '"([^"]+)"' has no exported member '([^']+)'\.$/u.exec(line),
-          );
+          throw new Error("G9: missing symbol or module compiler evidence unavailable or candidate compilation failed");
+        // Every base diagnostic is a confirmation: a missing export a failing
+        // test called, or a missing module a file that could not load imports.
+        const lines = baseTypes.stdout.trim().split("\n");
+        const symbols = lines.map((line) =>
+          /^(.+)\(\d+,\d+\): error TS2305: Module '"([^"]+)"' has no exported member '([^']+)'\.$/u.exec(line),
+        );
+        const modules = lines.map((line) =>
+          /^(.+)\(\d+,\d+\): error TS2307: Cannot find module '([^']+)' or its corresponding type declarations\.$/u.exec(
+            line,
+          ),
+        );
+        // The module a diagnostic names, resolved from the file that imports it.
+        const target = (item: RegExpExecArray) => relative(base, resolve(base, dirname(item[1]), item[2]));
+        const product = (item: RegExpExecArray) =>
+          target(item).startsWith("src/") && !matchesGlob(target(item), "src/**/*.test.ts");
         if (
-          !diagnostics.length ||
-          diagnostics.some(
+          lines.some((_, index) => !symbols[index] && !modules[index]) ||
+          symbols.some(
             (item) =>
-              !item ||
-              !missing.some((failure) => failure.path === item[1] && failure.symbol === item[3]) ||
-              !relative(base, resolve(base, dirname(item[1]), item[2])).startsWith("src/") ||
-              matchesGlob(relative(base, resolve(base, dirname(item[1]), item[2])), "src/**/*.test.ts"),
+              item &&
+              (!missing.some((failure) => failure.path === item[1] && failure.symbol === item[3]) || !product(item)),
           ) ||
           missing.some(
-            (failure) => !diagnostics.some((item) => item?.[1] === failure.path && item[3] === failure.symbol),
-          )
+            (failure) => !symbols.some((item) => item?.[1] === failure.path && item[3] === failure.symbol),
+          ) ||
+          modules.some(
+            (item) =>
+              item &&
+              (!unloaded.some((file) => file.path === item[1]) || !product(item) || !candidateTree.has(target(item))),
+          ) ||
+          unloaded.some((file) => !modules.some((item) => item?.[1] === file.path && item[2] === file.specifier))
         ) {
-          throw new Error("G9: failure is not a compiler-confirmed missing product symbol");
+          throw new Error("G9: failure is not a compiler-confirmed missing product symbol or module");
         }
       }
       if (
@@ -575,18 +605,22 @@ export function replayBehavior(
         report.numFailedTests !== failed ||
         report.numPendingTests !== 0 ||
         report.numTodoTests !== 0 ||
-        report.success !== (failed === 0) ||
-        result.status !== (failed ? 1 : 0)
+        report.success !== (failed === 0 && !unloaded.length) ||
+        result.status !== (failed || unloaded.length ? 1 : 0)
       ) {
         throw new Error(`G9: ${name} inconsistent report counters or process exit`);
       }
+      const red = failed || unloaded.length;
       return {
         outcome: {
-          status: failed ? "fail" : "pass",
-          ...(failed ? { category: missing.length ? "missing-symbol" : "assertion" } : {}),
+          status: red ? "fail" : "pass",
+          ...(red
+            ? { category: unloaded.length ? "missing-module" : missing.length ? "missing-symbol" : "assertion" }
+            : {}),
           testsCompleted: passed + failed,
         },
         identities: identities.sort(),
+        unloaded: unloaded.map((file) => file.path),
       };
     };
     const evaluate = (path: string, name: "base" | "candidate") => {
@@ -605,9 +639,15 @@ export function replayBehavior(
     };
     const before = evaluate(base, "base");
     const after = evaluate(candidate, "candidate");
+    // A file the base could not load ran none of its tests there: each of the
+    // candidate's tests in that file is red on the base.
+    const unrun = after.identities.filter((identity) =>
+      before.unloaded.some((path) => identity.startsWith(`${path}#`)),
+    );
+    before.outcome.testsCompleted += unrun.length;
     if (before.outcome.status !== "fail") throw new Error("G9: no behavior regression on approved base");
     if (after.outcome.status !== "pass") throw new Error("G9: candidate tests failed");
-    if (JSON.stringify(before.identities) !== JSON.stringify(after.identities))
+    if (JSON.stringify([...before.identities, ...unrun].sort()) !== JSON.stringify(after.identities))
       throw new Error("G9: base/candidate test identities differ");
   } finally {
     rmSync(temporary, { recursive: true, force: true });
