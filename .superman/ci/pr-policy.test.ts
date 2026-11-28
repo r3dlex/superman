@@ -1327,7 +1327,7 @@ test("policy gaps: traceability uses the event base SHA rather than a moved remo
   assert.match(movedRef.output, /G8: expected exactly one .* on origin\/main, found 0/u);
 });
 
-test("policy gaps: adding a spec and ticket only on the candidate cannot supply base traceability", (t) => {
+test("policy gaps: a spec added only on the candidate cannot supply base traceability, though its ticket is brought", (t) => {
   const repo = fixture(t, "ticket/demo-01");
   repo.git("rm", "--", ".scratch/demo/spec.md", ".scratch/demo/issues/01-knowledge.md");
   repo.git("commit", "--quiet", "-m", "base without approved planning artifacts");
@@ -1338,6 +1338,7 @@ test("policy gaps: adding a spec and ticket only on the candidate cannot supply 
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /G8: \.scratch\/demo\/spec\.md does not exist on origin\/main/u);
   // The PR may bring its ticket, but never the spec that ticket slices.
+  assert.match(result.output, /^kind: ticket \(demo #01, Kind: behavior, brought by this PR\)$/mu);
   assert.match(
     result.output,
     /::error file=\.scratch\/demo\/spec\.md::G4: ticket PRs may only edit the Status line of their own ticket/u,
@@ -1367,6 +1368,19 @@ test("policy gaps: a ticket without Kind defaults to behavior and may edit only 
   assert.equal(result.status, 0, result.output);
   assert.match(result.output, /Kind: behavior \(default\)/u);
   assert.match(result.output, /G9 test-first: delegated to raw-gates\.ts/u);
+});
+
+test("a base ticket's Kind line with more after the value is refused, never read as the default", (t) => {
+  // G8 reads a Kind line whole, so "knowledge (content only)" is no Kind: the
+  // ticket is refused instead of being taken as a behavior ticket.
+  const repo = fixture(t, "ticket/demo-01", "knowledge (content only)");
+  repo.write("src/feature.ts", "export const feature = 1;\n");
+  const result = repo.check();
+  assert.equal(result.status, 1, result.output);
+  assert.match(
+    result.output,
+    /::error file=\.scratch\/demo\/issues\/01-knowledge\.md::Kind must be behavior, refactor or knowledge, found "knowledge \(content only\)"/u,
+  );
 });
 
 test("a ticket PR whose number is not on the base brings its own ticket, and its Kind comes from the head", (t) => {
@@ -1470,9 +1484,12 @@ test("a ticket PR brings only a file it adds, never an approved ticket the base 
   // The PR edits its approved ticket 01; the base then renumbers 01 to 05. The
   // edit merges cleanly into 05, so the head's 01 file is not a ticket it adds.
   const repo = fixture(t, "ticket/demo-01");
-  repo.write(".scratch/demo/issues/01-knowledge.md", "# Fixture\n\n**Status:** resolved\n\n**Kind:** behavior\n");
+  repo.write(
+    ".scratch/demo/issues/01-knowledge.md",
+    "# Fixture, edited by the PR\n\n**Status:** resolved\n\n**Kind:** behavior\n",
+  );
   repo.git("add", "--all");
-  repo.git("commit", "--quiet", "-m", "candidate edits its ticket");
+  repo.git("commit", "--quiet", "-m", "candidate edits its ticket's body");
   repo.git("switch", "--quiet", "main");
   repo.git("mv", ".scratch/demo/issues/01-knowledge.md", ".scratch/demo/issues/05-knowledge.md");
   repo.git("commit", "--quiet", "-m", "base renumbers ticket 01 to 05");

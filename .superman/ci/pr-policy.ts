@@ -593,36 +593,31 @@ function main(): number {
   } else if (ticket) {
     const [, slug, nn] = ticket;
     const ticketDir = `.scratch/${slug}/issues/`;
-    // The ticket files of a revision, or of the index when the revision is
-    // empty (Git names an index entry ":<path>"). G9 in raw-gates.ts counts
-    // the same files: Markdown files directly under the issues directory, each
-    // named by its leading number, listed NUL-separated so no name is quoted.
+    // The ticket files of a revision. G9 in raw-gates.ts counts the same
+    // files: Markdown files directly under the issues directory, each named by
+    // its leading number, listed NUL-separated so no name is quoted.
     const ticketFiles = (revision: string) =>
-      git(
-        revision ? ["ls-tree", "-r", "-z", revision, "--", ticketDir] : ["ls-files", "--stage", "-z", "--", ticketDir],
-      )
+      git(["ls-tree", "-r", "-z", revision, "--", ticketDir])
         .split("\0")
         .map((entry) => ({ path: entry.slice(entry.indexOf("\t") + 1), mode: entry.slice(0, entry.indexOf(" ")) }))
         .filter(({ path }) => /^\d+-[^/]*\.md$/u.test(path.slice(ticketDir.length)));
-    // This branch's ticket files: its number, spelled as the branch spells it.
-    const thisTicket = (listed: { path: string; mode: string }[]) =>
+    // The files of the ticket this branch names: its number, spelled as the
+    // branch spells it.
+    const branchTicket = (listed: { path: string; mode: string }[]) =>
       listed.filter(({ path }) => path.startsWith(`${ticketDir}${nn}-`));
     const baseFiles = ticketFiles(base);
-    const approved = thisTicket(baseFiles).map(({ path }) => path);
+    const approved = branchTicket(baseFiles).map(({ path }) => path);
     // The base holds a number in any spelling: 01 and 001 name one ticket.
     const held = baseFiles
       .map(({ path }) => path)
       .filter((path) => Number.parseInt(path.slice(ticketDir.length), 10) === Number(nn));
     // A brought ticket: when the base holds no ticket of its number, a bugfix
     // or a small change request adds that one ticket file, absent where the PR
-    // branched from the base, and G8 reads it from the head. In the staged
-    // stage the head is the index (raw-gates.ts sets STAGED_INDEX), since the
-    // commit that brings a ticket stages it before HEAD holds it. An approved
-    // ticket the base has since renumbered is one the PR edits, not adds.
-    const head = process.env.STAGED_INDEX === "1" ? "" : candidate;
-    const onHead = held.length === 0 ? thisTicket(ticketFiles(head)) : [];
-    const forked = ticketFiles(git(["merge-base", base, candidate]).trim()).map(({ path }) => path);
-    const added = onHead.filter(({ path }) => !forked.includes(path));
+    // branched from the base, and G8 reads it from the head. An approved ticket
+    // the base has since renumbered is one the PR edits, not adds.
+    const onHead = held.length === 0 ? branchTicket(ticketFiles(candidate)) : [];
+    const atMergeBase = ticketFiles(git(["merge-base", base, candidate]).trim()).map(({ path }) => path);
+    const added = onHead.filter(({ path }) => !atMergeBase.includes(path));
     const brought = onHead.length === 1 && added.length === 1 ? onHead[0] : undefined;
     // G8: the spec exists on the base branch, and the ticket on the base branch or in this PR.
     if (!gitOk(["cat-file", "-e", `${base}:.scratch/${slug}/spec.md`])) {
@@ -636,23 +631,24 @@ function main(): number {
         message = `G8: a ticket PR brings exactly one ${ticketDir}${nn}-*.md that it adds and ${base} lacks; the head has ${onHead.length}`;
       findings.push({ message });
     }
-    const ticketFile = approved[0] ?? brought?.path;
-    // The Kinds a ticket declares, read the way G9 reads them: the value of
-    // each "Kind:" line.
+    const ticketFile = approved[0];
+    // The value of each "Kind:" line, read whole. G9 takes a Kind only when
+    // nothing follows it, so a value with more text is no Kind: G8 refuses it
+    // rather than reading the ticket as the default behavior one.
     const declared = (text: string | null) =>
-      [...(text ?? "").matchAll(/^(?:\*\*)?Kind:(?:\*\*)?\s*(\S+)\s*$/gmu)].map((match) => match[1]);
+      [...(text ?? "").matchAll(/^(?:\*\*)?Kind:(?:\*\*)?[ \t]*(.*?)[ \t]*$/gmu)].map((match) => match[1]);
     let kinds: string[] = [];
     if (brought) {
-      // A brought ticket is a regular file, since a symlink's target text could
-      // carry a Kind line. Only an approved-base ticket may declare knowledge,
-      // so a brought ticket names behavior or refactor, exactly once.
+      // A brought ticket is a regular, non-executable file: a symlink's target
+      // text could carry a Kind line. Only an approved-base ticket may declare
+      // knowledge, so a brought ticket names behavior or refactor, exactly once.
       if (brought.mode !== "100644") {
         findings.push({
           file: brought.path,
           message: "G8: a brought ticket is a regular, non-executable file (mode 100644), never a symlink or submodule",
         });
       } else {
-        kinds = declared(readAt(head, brought.path));
+        kinds = declared(readAt(candidate, brought.path));
         if (kinds.length !== 1 || !["behavior", "refactor"].includes(kinds[0]))
           findings.push({
             file: brought.path,
@@ -694,7 +690,11 @@ function main(): number {
         }
       }
     }
-    const shown = brought ? `${kinds.join(", ") || "none"}, brought by this PR` : (kinds[0] ?? "behavior (default)");
+    // The note names the Kind that was read: a brought ticket refused for its
+    // mode is never read.
+    const shown = !brought
+      ? (kinds[0] ?? "behavior (default)")
+      : `${brought.mode === "100644" ? kinds.join(", ") || "none" : "unread"}, brought by this PR`;
     notes.push(
       `kind: ticket (${slug} #${nn}, Kind: ${shown})`,
       knowledge

@@ -534,7 +534,7 @@ test("G9 requires one explicit approved-base Kind, never an inferred or duplicat
       const result = repo.run();
       assert.equal(result.status, 1, result.output);
       assert.equal(result.receipt.policyPreflight.status, "pass");
-      assert.match(result.output, /missing or unknown approved-base Kind/u);
+      assert.match(result.output, /missing or unknown ticket Kind/u);
       assert.equal(result.receipt.behaviorReplay, undefined);
     });
   }

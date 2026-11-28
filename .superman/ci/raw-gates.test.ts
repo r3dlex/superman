@@ -1433,7 +1433,7 @@ test("G9 never promotes incomplete or infrastructure failures to replay evidence
         assert.match(result.output, /refactor blocked.*every-commit/u);
       else if (scenario === "no tests") assert.match(result.output, /no added or changed test files/u);
       else if (scenario === "unknown Kind")
-        assert.match(result.output, /unknown approved-base Kind|Kind must be behavior, refactor or knowledge/u);
+        assert.match(result.output, /unknown ticket Kind|Kind must be behavior, refactor or knowledge/u);
       else assert.equal(result.receipt.behaviorReplay.baseOutcome.category, "infrastructure", result.output);
     });
   }

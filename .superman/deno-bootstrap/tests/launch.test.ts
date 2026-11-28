@@ -519,16 +519,30 @@ const BROUGHT_REFUSALS: { name: string; branch: string; prepare: (repo: Repo) =>
     refusal:
       /::error file=\.scratch\/demo\/issues\/02-fix\.md::G8: a brought ticket is a regular, non-executable file/u,
   },
-  {
-    name: "docs beyond the agent configuration in a spec PR",
-    branch: "spec/demo",
-    prepare: (repo) => {
-      repo.write("AGENTS.md", "# Agents\n");
-      repo.write("docs/notes.md", "# Notes\n");
-    },
-    refusal: /::error file=docs\/notes\.md::spec-kind PRs may not change this path/u,
-  },
 ];
+
+test("the Deno pr-policy refuses docs beyond the agent configuration in a spec PR exactly as the Node original does", (t) => {
+  const repo = fixture(t, "spec/demo");
+  repo.write("AGENTS.md", "# Agents\n");
+  repo.write("docs/notes.md", "# Notes\n");
+  const headSha = repo.commit();
+  const { node, deno } = policyDecisions(repo, "spec/demo", headSha);
+  assert.equal(node.status, 1, `${node.stdout}${node.stderr}`);
+  assert.match(node.stdout, /::error file=docs\/notes\.md::spec-kind PRs may not change this path/u);
+  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
+  assert.equal(deno.stdout, node.stdout);
+});
+
+test("the Deno pr-policy refuses a base Kind line with more after the value exactly as the Node original does", (t) => {
+  const repo = fixture(t, "ticket/demo-01", "knowledge (content only)");
+  repo.write("src/value.ts", "export const value = 1;\n");
+  const headSha = repo.commit();
+  const { node, deno } = policyDecisions(repo, "ticket/demo-01", headSha);
+  assert.equal(node.status, 1, `${node.stdout}${node.stderr}`);
+  assert.match(node.stdout, /Kind must be behavior, refactor or knowledge, found "knowledge \(content only\)"/u);
+  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
+  assert.equal(deno.stdout, node.stdout);
+});
 
 test("the Deno pr-policy refuses what a brought ticket cannot carry exactly as the Node original does", async (t) => {
   for (const { name, branch, prepare, refusal } of BROUGHT_REFUSALS) {

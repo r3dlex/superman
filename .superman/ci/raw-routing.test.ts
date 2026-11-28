@@ -754,15 +754,66 @@ test("the commit that brings its ticket passes the staged policy preflight", (t)
   assert.deepEqual(result.receipt.results, [{ gate: "G4", status: "pass", sharedCheck: "G4/G8 policy preflight" }]);
 });
 
+test("a commit that renames its brought ticket passes the staged policy preflight", (t) => {
+  // The staged preflight judges the snapshot the commit records, as CI later
+  // judges the commit: the renamed file is the brought ticket, and the old
+  // name is gone from it.
+  const repo = fixture(t, ({ root, write }) => {
+    const bootstrap = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
+    bootstrap.stages["pre-commit"].gates = ["G4"];
+    write(".superman/ci/bootstrap.json", `${JSON.stringify(bootstrap, null, 2)}\n`);
+  });
+  // The snapshot's tree and commit go to a temporary store, so the
+  // repository's index and objects are the same before and after the run.
+  const repository = () => ({
+    index: readFileSync(join(repo.root, ".git/index")),
+    objects: repo.git("count-objects", "-v"),
+  });
+  let before: ReturnType<typeof repository> | undefined;
+  const result = repo.run(undefined, { HEAD_REF: "ticket/demo-02" }, ["--stage", "pre-commit"], () => {
+    repo.git("switch", "--quiet", "-c", "ticket/demo-02");
+    repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+    repo.git("add", ".scratch/demo/issues/02-fix.md");
+    repo.git("commit", "--quiet", "-m", "bring ticket 02");
+    repo.git("mv", ".scratch/demo/issues/02-fix.md", ".scratch/demo/issues/02-bugfix.md");
+    before = repository();
+  });
+  assert.equal(result.status, 0, result.output);
+  assert.equal(result.receipt.inputScope, "staged");
+  assert.equal(result.receipt.policyPreflight.status, "pass");
+  assert.deepEqual(repository(), before);
+});
+
+test("the staged policy preflight refuses a staged protected-path edit, as CI would", (t) => {
+  // The preflight judges the staged snapshot, not HEAD, so a protected path
+  // the commit would record is refused before the commit exists.
+  const repo = fixture(t, ({ root, write }) => {
+    const bootstrap = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
+    bootstrap.stages["pre-commit"].gates = ["G4"];
+    write(".superman/ci/bootstrap.json", `${JSON.stringify(bootstrap, null, 2)}\n`);
+  });
+  const result = repo.run(undefined, {}, ["--stage", "pre-commit"], () => {
+    repo.write(".github/workflows/ci.yml", "name: changed\n");
+    repo.git("add", ".github/workflows/ci.yml");
+  });
+  assert.equal(result.status, 1, result.output);
+  assert.equal(result.receipt.policyPreflight.status, "fail");
+  assert.match(
+    result.receipt.policyPreflight.reason,
+    /::error file=\.github\/workflows\/ci\.yml::G4: ticket PRs may not touch protected paths/u,
+  );
+  assert.equal(result.receipt.results[0].blockedBy, "G4/G8 policy preflight");
+});
+
 test("a staged run evaluates a staged modification of a tracked file", (t) => {
   const repo = fixture(t, ({ root, write }) => {
     completePreCommitModel({ root, write });
     write("tsconfig.json", cleanTypeScriptPolicy);
-    write(".scratch/demo/note.md", "# Reviewed note\n");
+    write("docs/note.md", "# Reviewed note\n");
   });
   const result = repo.run(undefined, {}, ["--stage", "pre-commit"], () => {
-    repo.write(".scratch/demo/note.md", "# Edited note\n");
-    repo.git("add", ".scratch/demo/note.md");
+    repo.write("docs/note.md", "# Edited note\n");
+    repo.git("add", "docs/note.md");
   });
   assert.equal(result.status, 0, result.output);
   assert.equal(result.receipt.inputScope, "staged");
@@ -831,8 +882,8 @@ test("a staged G9 reports n/a when no staged file is a test file", (t) => {
     stagedG9Stage({ root, write });
   });
   const result = repo.run(undefined, {}, ["--stage", "pre-commit"], () => {
-    repo.write(".scratch/demo/note.md", "# Staged note\n");
-    repo.git("add", ".scratch/demo/note.md");
+    repo.write("docs/note.md", "# Staged note\n");
+    repo.git("add", "docs/note.md");
   });
   assert.equal(result.status, 0, result.output);
   const outcome = result.receipt.results[0];
