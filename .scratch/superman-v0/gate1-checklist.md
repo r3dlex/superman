@@ -7,7 +7,7 @@ This file is the only place Gate 1 status lives. [Spec §17](spec.md#17-protecte
 - A status changes only with its evidence in the same edit: a commit SHA, a run id, a receipt digest, a forge setting's id, or André's dated decision in the preparation record.
 - A row is added, removed or reworded only by André's decision, recorded in the preparation record.
 
-**Checked at:** `48d7707`, 2026-11-28.
+**Checked at:** `209963d`, 2026-11-28.
 
 ## Before ticket 01
 
@@ -20,7 +20,7 @@ This file is the only place Gate 1 status lives. [Spec §17](spec.md#17-protecte
 | 4 | An x64 runner is online for `bootstrap (ubuntu-24.04)` | André | done | All four `r3dlex-linux-x64-*` runners were offline in the morning; the org's runner list showed all four online later that day, and `bootstrap (ubuntu-24.04)` of run 46127013918 started on one at 09:18:57 UTC |
 | 5 | The registered Archgate linux-arm64 asset is accepted | André | done | André, 2026-11-28: "Accept it" ([freeze record](gate1-preparation.md#gate-1-freeze--2026-11-28), decision 9). Release `archgate-v0.61.0-linux-arm64`: archive sha256 `a8b860ae…`, pinned in `tool-assets.json`; binary sha256 `181ef65d…`, in the release notes only. The Deno cutover pins the binary's digest (spec §17) |
 | 6 | `main` is protected | André | done | Ruleset `main-protection`, id 26119791: the three required bootstrap checks, one approval, stale approvals dismissed, last-push approval, linear history, no bypass |
-| 7 | André approves PR #1's exact head and merges it | André | open | Waits for rows 1–6. The final push comes from the App (`r3dlex-superman-bot`), because `main-protection` requires the last push to be approved by someone other than its pusher (decision 18) |
+| 7 | André approves PR #1's exact head and merges it | André | done | PR #1 merged on 2026-11-28 at 15:12 UTC as squash `209963d` on `main` (tree identical to the approved head `c3ec920`, which the App pushed: decision 18); recorded by decision 24 |
 
 Ticket 01 then starts under today's Node gates.
 
@@ -30,6 +30,6 @@ Ticket 01 then starts under today's Node gates.
 | --- | --- | --- | --- |
 | A1 | The Deno cutover: its own spec PR; the Deno evaluator becomes the only one, and Node stays only until this PR merges | Alongside tickets, after Gate 1 merges | open |
 | A2 | `spec/superman-v0-baselines` records the first product baseline in `superman.ratchet.json` (decision 12) | After ticket 01, before ticket 02 | open |
-| A3 | `spec/superman-v0--flows`: the brought-ticket policy and the Matt-skills setup, authorized by decisions 20–22 | Right after Gate 1 merges, before ticket 01 (decision 10) | open |
+| A3 | `spec/superman-v0--flows`: the brought-ticket policy and the Matt-skills setup, authorized by decisions 20–24 | Right after Gate 1 merges, before ticket 01 (decision 10) | open |
 
 **Open for André:** whether tickets 05 and 06, which build on the Deno evaluator's fixtures, wait for the Deno cutover (A1). A test helper module under `test/` fails coverage today: `coverage.json`'s reviewed exclusions model `*.test.ts` and `*.d.ts`, not `bootstrap.json`'s `test.support`. Ticket 01 needs none; a later ticket that does needs a spec-kind change first (proposed: `spec/superman-v0-baselines`, before ticket 02). ADR 0016:30 still calls the Archgate linux-arm64 acceptance a blocker; the documentation PR corrects it.

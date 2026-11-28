@@ -10,7 +10,7 @@ On 2026-10-30 André confirmed that effective policy includes compiler/test-runn
 
 **M1 amendment 4:** Gate 1 may declare a content-only `Kind: knowledge` ticket (32). It can change only regular Markdown wiki/candidate content and its own Status, not code/tests/policy/raw/locks/ratchets. G9 code replay is inapplicable, not waived; G12, privacy checks and human approval still apply. Kind is read from the approved base, so an implementation PR cannot self-select this route.
 
-**2026-11-28 (brought tickets):** A ticket PR may declare the Kind of the one new ticket it brings, when the base holds no ticket of its number: `behavior` or `refactor`, never `knowledge`. Any later change to that Kind is spec-kind. G9 replays a brought ticket by the Kind its PR declares and is never inapplicable for it (spec §5.4).
+**2026-11-28 (brought tickets):** A ticket PR may declare the Kind of the one new ticket it brings, when the base holds no ticket of its number: `behavior` or `refactor`, never `knowledge`. Any later change to that Kind is spec-kind. G9 judges a brought ticket by the Kind its PR declares and is never inapplicable for it (spec §5.4).
 
 ## Consequences
 
