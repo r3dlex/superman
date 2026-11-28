@@ -244,12 +244,65 @@ type JscpdClone = {
   tokens: number;
 };
 
+/** A corpus file below a clone floor: its tokens as jscpd counts them, and its lines. */
+type BelowFloor = { file: string; tokens: number; lines: number };
+
 type JscpdScan = {
   /** The validated clones, with repository-relative file names. */
   clones: JscpdClone[];
   /** The report's total counters. */
   total: Record<string, number>;
+  /** The files jscpd left out because they are below a clone floor; each is a zero-duplication source. */
+  belowFloor: BelowFloor[];
 };
+
+/**
+ * The corpus files a scan left out, each proven below a clone floor by its
+ * own count rather than by the omission. A file below the floor cannot hold a
+ * clone, so it is a source with zero duplicated lines and tokens; jscpd's
+ * totals and percentages stay its own.
+ */
+function belowCloneFloor(
+  gate: string,
+  snapshot: string,
+  files: string[],
+  total: Record<string, number>,
+  counted: Map<string, { tokens: number; lines: number }>,
+): BelowFloor[] {
+  const below: BelowFloor[] = [];
+  // What the files above the floors hold, as jscpd counts it: the scan's totals.
+  const scanned = { tokens: 0, lines: 0 };
+  for (const file of files) {
+    const source = readFileSync(join(snapshot, file), "utf8");
+    // The line floor counts a file's lines as Rust's `str::lines` does:
+    // blank and comment lines count, and a final newline starts no line.
+    // jscpd's per-file `lines` is its last token's line, so it is not that count.
+    const lines = source === "" ? 0 : source.split("\n").length - (source.endsWith("\n") ? 1 : 0);
+    // A file with no token is the one file jscpd's count cannot list.
+    const measured = counted.get(file) ?? (source.trim() === "" ? { tokens: 0, lines: 0 } : undefined);
+    if (!measured)
+      throw new GateFailure(
+        "incomplete-report",
+        `${gate}: jscpd's control count does not list ${file}, which is not whitespace-only`,
+      );
+    if (measured.tokens < 50 || lines < 5) below.push({ file, tokens: measured.tokens, lines });
+    else {
+      scanned.tokens += measured.tokens;
+      scanned.lines += measured.lines;
+    }
+  }
+  if (total.sources !== files.length - below.length)
+    throw new GateFailure(
+      "incomplete-report",
+      `${gate}: incomplete jscpd corpus counters: expected ${files.length - below.length} sources (${files.length} files, ${below.length} below a clone floor), actual ${total.sources}`,
+    );
+  if (total.tokens !== scanned.tokens || total.lines !== scanned.lines)
+    throw new GateFailure(
+      "incomplete-report",
+      `${gate}: the scanned corpus is not the files above the clone floors: jscpd counted ${total.tokens} tokens on ${total.lines} lines, the files above the floors hold ${scanned.tokens} on ${scanned.lines}`,
+    );
+  return below;
+}
 
 /**
  * The jscpd report of one scan, validated against the file list the scan
@@ -263,6 +316,7 @@ function readJscpdScan(
   files: string[],
   reportPath: string,
   corpusLabel: string,
+  count: () => Map<string, { tokens: number; lines: number }>,
 ): JscpdScan {
   if (!existsSync(reportPath)) throw new GateFailure("incomplete-report", `${gate}: missing jscpd report`);
   const report = readReport(reportPath, gate, "jscpd");
@@ -284,16 +338,13 @@ function readJscpdScan(
     typeof report.statistics.detectionDate !== "string" ||
     !Number.isFinite(Date.parse(report.statistics.detectionDate)) ||
     !knownKeys(total, fields) ||
-    !knownKeys(report.statistics.formats, ["typescript"]) ||
-    !knownKeys(report.statistics.formats.typescript, fields)
+    // A scan that counted no source reports no format.
+    !(total.sources === 0
+      ? knownKeys(report.statistics.formats, [])
+      : knownKeys(report.statistics.formats, ["typescript"]) && knownKeys(report.statistics.formats.typescript, fields))
   )
     throw new GateFailure("incomplete-report", `${gate}: unknown jscpd reporter schema`);
-  if (total.sources !== files.length) {
-    throw new GateFailure(
-      "incomplete-report",
-      `${gate}: incomplete jscpd corpus counters: expected ${files.length} sources, actual ${total.sources}; filters or undersized files require reviewed policy modeling`,
-    );
-  }
+  const belowFloor = total.sources === files.length ? [] : belowCloneFloor(gate, snapshot, files, total, count());
   // A percentage below its own measured identity is a clipped percentage,
   // never a smaller duplication result.
   if (
@@ -314,11 +365,9 @@ function readJscpdScan(
     !Array.isArray(report.duplicates) ||
     !total ||
     !Number.isSafeInteger(total.sources) ||
-    total.sources <= 0 ||
     !Number.isSafeInteger(total.lines) ||
-    total.lines <= 0 ||
     !Number.isSafeInteger(total.tokens) ||
-    total.tokens <= 0 ||
+    (total.sources > 0 && (total.lines <= 0 || total.tokens <= 0)) ||
     !Number.isSafeInteger(total.duplicatedLines) ||
     total.duplicatedLines < 0 ||
     total.duplicatedLines > total.lines ||
@@ -329,11 +378,12 @@ function readJscpdScan(
     total.duplicatedTokens > total.tokens ||
     total.newClones !== 0 ||
     total.newDuplicatedLines !== 0 ||
-    !fields.every((key) => report.statistics.formats.typescript[key] === total[key]) ||
+    (total.sources > 0 && !fields.every((key) => report.statistics.formats.typescript[key] === total[key])) ||
     typeof total.percentageTokens !== "number" ||
     !Number.isFinite(total.percentageTokens) ||
-    Math.abs(total.percentageTokens - (100 * total.duplicatedTokens) / total.tokens) > 0.0051 ||
-    Math.abs(total.percentage - (100 * total.duplicatedLines) / total.lines) > 0.0051
+    // A scan that counted nothing reports a zero percentage, not a ratio of zeros.
+    Math.abs(total.percentageTokens - (total.tokens && (100 * total.duplicatedTokens) / total.tokens)) > 0.0051 ||
+    Math.abs(total.percentage - (total.lines && (100 * total.duplicatedLines) / total.lines)) > 0.0051
   )
     throw new GateFailure("incomplete-report", `${gate}: invalid or ambiguous jscpd report counters`);
   for (const clone of report.duplicates) {
@@ -381,7 +431,7 @@ function readJscpdScan(
       location.name = file;
     }
   }
-  return { clones: report.duplicates as JscpdClone[], total: total as Record<string, number> };
+  return { clones: report.duplicates as JscpdClone[], total: total as Record<string, number>, belowFloor };
 }
 
 /**
@@ -431,7 +481,72 @@ function jscpdScan(
     ],
     snapshot,
   );
-  return readJscpdScan(gate, snapshot, files, join(output, "jscpd-report.json"), corpusLabel);
+  // jscpd's own per-file counts, from a second run over the same files that
+  // detects nothing: complexity mode under control floors of 1 lists each
+  // file's tokens and lines, so a file the scan left out is measured, not
+  // assumed small. It runs only when the scan left a file out.
+  const count = () => {
+    const control = join(output, "control");
+    runner(
+      [
+        "jscpd",
+        "--config",
+        ".jscpd.json",
+        "--complexity",
+        "--min-tokens",
+        "1",
+        "--min-lines",
+        "1",
+        "--summary-top",
+        String(files.length),
+        "--reporters",
+        "json",
+        "--output",
+        control,
+        "--absolute",
+        "--no-gitignore",
+        "--max-size",
+        String(largestSourceBytes),
+        ...files.map((path) => `./${path}`),
+      ],
+      snapshot,
+    );
+    const summary = readReport(join(control, "jscpd-complexity.json"), gate, "jscpd").summary;
+    if (
+      !knownKeys(summary, ["by", "files", "folders", "totalFiles", "totalFolders"]) ||
+      summary.by !== "complexity" ||
+      !Array.isArray(summary.files) ||
+      summary.files.length !== summary.totalFiles
+    )
+      throw new GateFailure("incomplete-report", `${gate}: unknown jscpd control count schema`);
+    const counted = new Map<string, { tokens: number; lines: number }>();
+    for (const entry of summary.files) {
+      if (
+        !knownKeys(entry, [
+          "bytes",
+          "complexity",
+          "duplicatedLines",
+          "duplicatedTokens",
+          "format",
+          "lines",
+          "path",
+          "tokens",
+        ]) ||
+        entry.format !== "typescript" ||
+        typeof entry.path !== "string" ||
+        !isAbsolute(entry.path) ||
+        !nonnegativeInteger(entry.tokens) ||
+        !nonnegativeInteger(entry.lines)
+      )
+        throw new GateFailure("incomplete-report", `${gate}: unknown jscpd control count schema`);
+      const file = relative(realpathSync(snapshot), realpathSync(entry.path));
+      if (!files.includes(file) || counted.has(file))
+        throw new GateFailure("incomplete-report", `${gate}: jscpd's control count names ${file} outside or twice`);
+      counted.set(file, { tokens: entry.tokens, lines: entry.lines });
+    }
+    return counted;
+  };
+  return readJscpdScan(gate, snapshot, files, join(output, "jscpd-report.json"), corpusLabel, count);
 }
 
 /**
@@ -629,7 +744,7 @@ function stagedDuplicationGate(
       metrics: {
         changedFilesPct: scan.total.percentage,
         clones: scan.total.clones,
-        sources: scan.total.sources,
+        sources: scan.total.sources + scan.belowFloor.length,
         lines: scan.total.lines,
         tokens: scan.total.tokens,
       },
@@ -638,6 +753,7 @@ function stagedDuplicationGate(
         headSha,
         candidate: "the staged index",
         files,
+        ...(scan.belowFloor.length ? { belowCloneFloor: scan.belowFloor } : {}),
         clones: scan.clones,
         introduced: [],
         preexistingClones: scan.clones.length,
@@ -2258,7 +2374,7 @@ export function qualityGate(
     const metrics = {
       jscpdPct: total.percentage,
       clones: total.clones,
-      sources: total.sources,
+      sources: total.sources + scan.belowFloor.length,
       lines: total.lines,
       tokens: total.tokens,
     };
@@ -2287,6 +2403,7 @@ export function qualityGate(
         headSha,
         qualityInputsHash,
         files: after,
+        ...(scan.belowFloor.length ? { belowCloneFloor: scan.belowFloor } : {}),
         clones: scan.clones,
         ...(baseline || proposed ? { baseline: baseline ?? proposed } : {}),
         tools: { jscpd: { expected, declared, installed, executableVersion } },

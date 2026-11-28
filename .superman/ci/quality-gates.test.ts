@@ -1091,13 +1091,111 @@ test("an empty source base does not erase the retained reviewed duplication base
   assert.match(result.output, /duplication regression 50 > approved 0/u);
 });
 
-test("G5 never reports a partial real scan as a full declared corpus", (t) => {
+test("G5 counts a file jscpd leaves out below the token floor as a zero-duplication source beside the scanned corpus", (t) => {
   const repo = measuredCandidate(t, "G5");
   repo.write("src/small.ts", "export const small = 1;\n");
   repo.commit();
   const result = repo.runGate("G5");
+  assert.equal(result.status, 0, result.output);
+  const outcome = result.receipt.results[0];
+  // jscpd scans clone-a alone (18 lines, 103 tokens); small.ts is 6 tokens on 1 line.
+  assert.deepEqual(outcome.metrics, { jscpdPct: 0, clones: 0, sources: 2, lines: 18, tokens: 103 });
+  assert.deepEqual(outcome.evidence.belowCloneFloor, [{ file: "src/small.ts", tokens: 6, lines: 1 }]);
+});
+
+test("G5 refuses a scan whose left-out file count matches the small files but whose totals name another set", (t) => {
+  const repo = measuredCandidate(t, "G5");
+  repo.write("src/small.ts", "export const small = 1;\n");
+  repo.commit();
+  // One source, as expected, but with small.ts's totals: the scan left out
+  // clone-a, which is above both floors, and kept the file below them.
+  interceptPnpm(
+    repo.root,
+    "if (args.includes('jscpd') && args.includes('--config') && !args.includes('--complexity')) { const path = process.cwd() + '/.superman-ci/duplication/jscpd-report.json'; const report = JSON.parse(readFileSync(path, 'utf8')); for (const total of [report.statistics.total, report.statistics.formats.typescript]) { total.tokens = 6; total.lines = 1; } writeFileSync(path, JSON.stringify(report)); }",
+  );
+  const result = repo.runGate("G5");
   assert.equal(result.status, 1, result.output);
-  assert.match(result.output, /G5: incomplete jscpd corpus counters.*expected 2.*actual 1/u);
+  assert.match(result.output, /G5: the scanned corpus is not the files above the clone floors/u);
+});
+
+test("G5 counts a file jscpd leaves out below the line floor as a zero-duplication source, whatever its tokens", (t) => {
+  const repo = measuredCandidate(t, "G5");
+  // 56 tokens on one line: above the token floor, below the 5-line floor.
+  repo.write("src/wide.ts", `export const wide = [${Array.from({ length: 25 }, (_, i) => i).join(", ")}];\n`);
+  repo.commit();
+  const result = repo.runGate("G5");
+  assert.equal(result.status, 0, result.output);
+  assert.equal(result.receipt.results[0].metrics.sources, 2);
+  assert.deepEqual(result.receipt.results[0].evidence.belowCloneFloor, [{ file: "src/wide.ts", tokens: 56, lines: 1 }]);
+});
+
+test("G5 counts an empty file, which jscpd's per-file count cannot list, as a zero-duplication source", (t) => {
+  const repo = measuredCandidate(t, "G5");
+  repo.write("src/blank.ts", "");
+  repo.commit();
+  const result = repo.runGate("G5");
+  assert.equal(result.status, 0, result.output);
+  assert.equal(result.receipt.results[0].metrics.sources, 2);
+  assert.deepEqual(result.receipt.results[0].evidence.belowCloneFloor, [{ file: "src/blank.ts", tokens: 0, lines: 0 }]);
+});
+
+test("G5 accepts a report without formats only from a scan that counted no source", (t) => {
+  const repo = measuredCandidate(t, "G5");
+  // clone-a is scanned, so the report must carry its format.
+  interceptPnpm(
+    repo.root,
+    "if (args.includes('jscpd') && args.includes('--config') && !args.includes('--complexity')) { const path = process.cwd() + '/.superman-ci/duplication/jscpd-report.json'; const report = JSON.parse(readFileSync(path, 'utf8')); report.statistics.formats = {}; writeFileSync(path, JSON.stringify(report)); }",
+  );
+  const result = repo.runGate("G5");
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /G5: unknown jscpd reporter schema/u);
+});
+
+test("G5 refuses a per-file control count it cannot read, that omits a file with code, or that names a file twice", async (t) => {
+  const scenarios = [
+    ["unknown schema", "report.summary.by = 'tokens';", /unknown jscpd control count schema/u],
+    [
+      "an omitted file with code",
+      "report.summary.files = report.summary.files.filter((entry) => !entry.path.endsWith('/src/small.ts')); report.summary.totalFiles -= 1;",
+      /control count does not list src\/small\.ts, which is not whitespace-only/u,
+    ],
+    [
+      "a file named twice",
+      "report.summary.files.push(report.summary.files[0]); report.summary.totalFiles += 1;",
+      /control count names src\/[a-z-]+\.ts outside or twice/u,
+    ],
+  ] as const;
+  for (const [scenario, change, expected] of scenarios)
+    await t.test(scenario, (t) => {
+      const repo = measuredCandidate(t, "G5");
+      repo.write("src/small.ts", "export const small = 1;\n");
+      repo.commit();
+      interceptPnpm(
+        repo.root,
+        `if (args.includes('--complexity')) { const path = process.cwd() + '/.superman-ci/duplication/control/jscpd-complexity.json'; const report = JSON.parse(readFileSync(path, 'utf8')); ${change} writeFileSync(path, JSON.stringify(report)); }`,
+      );
+      const result = repo.runGate("G5");
+      assert.equal(result.status, 1, result.output);
+      assert.match(result.output, expected);
+    });
+});
+
+// --- G5: files below a clone floor --------------------------------------------
+// jscpd 5.4.2 leaves a file out of `sources` when it has fewer than 50 tokens
+// or fewer than 5 lines; such a file cannot hold a clone, so it counts as a
+// source with zero duplication once jscpd's own per-file counts prove it small.
+
+test("G5 counts a corpus whose every file is below the clone floor as zero-duplication sources", (t) => {
+  const repo = qualityFixture(t);
+  // Ticket 01's thin first module: 6 tokens on 1 line.
+  repo.write("src/version.ts", 'export const version = "1.0.0";\n');
+  repo.commit();
+  const result = repo.runGate("G5");
+  assert.equal(result.status, 0, result.output);
+  const outcome = result.receipt.results[0];
+  assert.equal(outcome.reason, "measured initialization; no approved-base source comparison");
+  assert.deepEqual(outcome.metrics, { jscpdPct: 0, clones: 0, sources: 1, lines: 0, tokens: 0 });
+  assert.deepEqual(outcome.evidence.belowCloneFloor, [{ file: "src/version.ts", tokens: 6, lines: 1 }]);
 });
 
 test("quality n/a cannot hide an unmodeled aliased filesystem policy input", (t) => {
@@ -1588,6 +1686,16 @@ test("a staged change whose clone already existed at the base passes", (t) => {
   assert.equal(result.evidence?.preexistingClones, 1);
   assert.equal(result.evidence?.baseClones, 1);
   assert.deepEqual(result.evidence?.introduced, []);
+});
+
+test("a staged file below the clone floor passes as a named zero-duplication source", (t) => {
+  const repo = qualityFixture(t);
+  repo.write("src/version.ts", 'export const version = "1.0.0";\n');
+  repo.git("add", "src/version.ts");
+  const result = stagedG5(repo, ["src/version.ts"]);
+  assert.equal(result.status, "pass");
+  assert.equal(result.metrics?.sources, 1);
+  assert.deepEqual(result.evidence?.belowCloneFloor, [{ file: "src/version.ts", tokens: 6, lines: 1 }]);
 });
 
 test("the staged scope refuses a gate that declares no staged form", (t) => {
