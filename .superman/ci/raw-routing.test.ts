@@ -628,6 +628,34 @@ test("the full local pre-PR run and the CI run share one tool profile and gate i
   }
 });
 
+test("the nightly delegates its Trivy scan to the required linux-x64 leg, as the CI run does", (t) => {
+  // The input: the nightly's full run on main, on the platform the suite runs
+  // on. The outcome: the workflow installs Trivy on the linux-x64 leg only,
+  // so the nightly scans there and every other leg delegates the scan. The
+  // fixture declares no critical cases and no mutation scope, so G6 stays
+  // cheap; only G11 is asserted.
+  const repo = fixture(t, ({ root, write }) => {
+    completePreCommitModel({ root, write });
+    write("tsconfig.json", cleanTypeScriptPolicy);
+    const bootstrap = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
+    bootstrap.quality.mutation.critical = [];
+    bootstrap.quality.mutation.scope = [];
+    bootstrap.quality.mutation.pullRequestScope = [];
+    write(".superman/ci/bootstrap.json", `${JSON.stringify(bootstrap, null, 2)}\n`);
+  });
+  repo.git("switch", "--quiet", "main");
+  const binary = trivyFixture(repo, emptyTrivyReport);
+  const result = repo.run(undefined, { HEAD_REF: "main", TRIVY_BIN: binary }, ["--stage", "nightly"]);
+  assert.equal(result.receipt?.stage, "nightly", result.output);
+  const g11 = result.receipt.results.find((item: { gate: string }) => item.gate === "G11");
+  if (process.platform === "linux" && process.arch === "x64") {
+    assert.equal(g11.status, "pass");
+  } else {
+    assert.equal(g11.status, "n/a");
+    assert.match(String(g11.reason), /delegated/u);
+  }
+});
+
 test("a partial pre-commit result is labeled partial feedback and never satisfies the full bar", (t) => {
   const repo = fixture(t, ({ root, write }) => {
     completePreCommitModel({ root, write });

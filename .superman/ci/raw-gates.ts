@@ -484,7 +484,7 @@ try {
     branch: String(receipt.branch),
     env,
     tools,
-    stage: (values.gate ? "scoped" : stage) as "scoped" | "pre-commit" | "pre-pr" | "ci",
+    stage: (values.gate ? "scoped" : stage) as "scoped" | "pre-commit" | "pre-pr" | "ci" | "nightly",
     scope: (values.gate ? "full" : declared.scope) as StageScope,
     // The owned snapshot the snapshot gates read, or why it could not be
     // built; absent where they read the checkout.

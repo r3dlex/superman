@@ -35,7 +35,7 @@ export function failureKind(error: unknown): FailureKind | undefined {
   return error instanceof GateFailure ? error.kind : undefined;
 }
 
-type GateStage = "pre-commit" | "pre-pr" | "ci" | "scoped";
+type GateStage = "pre-commit" | "pre-pr" | "ci" | "nightly" | "scoped";
 export type GateResult = { gate: string; status: "pass" | "n/a"; reason?: string; [key: string]: unknown };
 export type GateContext = {
   root: string;
@@ -330,9 +330,10 @@ export async function directGate(gate: string, ctx: GateContext): Promise<GateRe
       )
     )
       throw new GateFailure("policy-refusal", "G11: Trivy ignore/config files are forbidden");
-    // CI delegates the scan to the required linux-x64 leg. A full local
-    // pre-PR run has no other leg to delegate to: it runs the scan itself.
-    if (ctx.stage === "ci" && !(process.platform === "linux" && process.arch === "x64"))
+    // CI and the nightly delegate the scan to the required linux-x64 leg, the
+    // one leg the workflow installs Trivy on. A full local pre-PR run has no
+    // other leg to delegate to: it runs the scan itself.
+    if ((ctx.stage === "ci" || ctx.stage === "nightly") && !(process.platform === "linux" && process.arch === "x64"))
       return {
         gate,
         status: "n/a",
