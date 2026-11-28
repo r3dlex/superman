@@ -217,6 +217,13 @@ const REVIEWED_CRITICAL_GROUPS = [
   "path-and-process-safety",
 ];
 
+/**
+ * The bound of a gate run over the reviewed head. Its G6 runs eight declared
+ * cases before it measures, so it needs more than the default child bound; a
+ * hung child still ends well inside the collector's run.
+ */
+const REVIEWED_HEAD_GATE_TIMEOUT = 120_000;
+
 test("the reviewed head mutates no bootstrap source and still runs its eight critical cases fresh", (t) => {
   // The input: a scoped G6 run over Gate 1's head, which holds the bootstrap's
   // own sources and no product source. The outcome: the declared mutation
@@ -224,7 +231,7 @@ test("the reviewed head mutates no bootstrap source and still runs its eight cri
   // baseline, and the eight declared critical cases still execute fresh.
   const repo = reviewedHeadFixture(t, "spec/demo");
   repo.commit();
-  const result = repo.runGate("G6", [], {}, 600_000);
+  const result = repo.runGate("G6", [], {}, REVIEWED_HEAD_GATE_TIMEOUT);
   assert.equal(result.status, 0, result.output);
   const outcome = result.receipt.results[0];
   assert.equal(outcome.status, "n/a");
@@ -254,7 +261,7 @@ test("ticket 01's first product source over the reviewed head is a first measure
   repo.commit();
   const measured = Object.fromEntries(
     ["G5", "G6"].map((gate) => {
-      const result = repo.runGate(gate, [], {}, 600_000);
+      const result = repo.runGate(gate, [], {}, REVIEWED_HEAD_GATE_TIMEOUT);
       assert.equal(result.status, 0, `${gate}\n${result.output}`);
       return [gate, result.receipt.results[0]];
     }),
