@@ -2052,6 +2052,20 @@ export function qualityGate(
                 `${gate}: critical campaign named fault ${fault.mutatorName} ${fault.replaced} -> ${fault.replacement} matches ${matched} mutants in ${file}; a spec-kind PR must redeclare it`,
               );
         }
+        // Stryker writes a file's mutants in the order they finish, which
+        // differs by platform and load. One order, by file, identity and then
+        // location, makes the receipt, every outcome list and the timeout
+        // replayed first the same wherever G6 runs.
+        const position = (mutant: Record<string, unknown>) => {
+          const { start, end } = mutant.location as { start: { line: number; column: number }; end: typeof start };
+          return [start.line, start.column, end.line, end.column];
+        };
+        mutants.sort((a, b) => {
+          for (const key of ["file", "identity"])
+            if (a[key] !== b[key]) return String(a[key]) < String(b[key]) ? -1 : 1;
+          const [left, right] = [position(a), position(b)];
+          return left.reduce((difference, value, index) => difference || value - right[index], 0);
+        });
         const instrumented = /Instrumented (\d+) source file\(s\) with (\d+) mutant\(s\)/u.exec(output);
         if (
           !ids.size ||

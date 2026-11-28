@@ -2508,6 +2508,50 @@ test("a replay that fails, or regenerates no mutant of the identity, records why
   assert.equal(runs().length, 3);
 });
 
+// --- G6: one outcome order on every platform ----------------------------------
+// Stryker writes a file's mutants in the order they finish, which differs by
+// platform and load; G6's receipt and the timeout it replays first must not.
+
+/** Two identical functions: their mutants share identities, and only location orders them. */
+const TWIN_SIGNS =
+  "export const positive = (value: number) => { return value > 0; };\nexport const alsoPositive = (value: number) => { return value > 0; };\n";
+
+test("G6 reports the same receipt and replays the same timeouts whichever order Stryker lists its mutants in", (t) => {
+  const repo = qualityFixture(t);
+  repo.write("src/countdown.ts", COUNTDOWN);
+  repo.write("src/sign.ts", TWIN_SIGNS);
+  repo.write(
+    "test/order.test.ts",
+    "import { expect, test } from 'vitest'; import { countdown } from '../src/countdown.ts'; import { alsoPositive, positive } from '../src/sign.ts'; test('outcomes', () => { expect(countdown(3)).toBe(0); for (const sign of [positive, alsoPositive]) { expect(sign(1)).toBe(true); expect(sign(0)).toBe(false); } });\n",
+  );
+  repo.commit();
+  // The measurement's report lists each file's mutants by Stryker id, in the
+  // direction the test writes before each run: one interceptor, never wrapped twice.
+  const direction = join(repo.root, ".git", "mutant-order");
+  const runs = logStrykerRuns(
+    repo,
+    `if (args.includes('stryker') && args.includes('run') && !args[args.indexOf('--mutate') + 1].includes(':')) { const sign = Number(readFileSync(${JSON.stringify(direction)}, 'utf8')); const path = process.cwd() + '/.superman-ci/mutation.json'; const report = JSON.parse(readFileSync(path, 'utf8')); for (const entry of Object.values(report.files)) entry.mutants.sort((a, b) => sign * (Number(a.id) - Number(b.id))); writeFileSync(path, JSON.stringify(report)); }`,
+  );
+  const measure = (sign: number) => {
+    rmSync(join(repo.root, ".git", "stryker-runs.log"), { force: true });
+    repo.write(".git/mutant-order", String(sign));
+    const result = repo.runGate("G6");
+    assert.equal(result.status, 0, result.output);
+    // A replay's duration is wall-clock time, not an outcome.
+    const receipt = JSON.parse(
+      JSON.stringify(result.receipt.results[0], (key, value) => (key === "durationMs" ? undefined : value)),
+    );
+    return { receipt, replayed: runs().slice(1).map(mutateArgument) };
+  };
+  const ascending = measure(1);
+  const descending = measure(-1);
+  // By hand: countdown hangs on its emptied loop body and on `left + 1`.
+  assert.equal(ascending.receipt.metrics.counts.Timeout, 2);
+  assert.equal(ascending.replayed.length, 2);
+  assert.deepEqual(descending.replayed, ascending.replayed);
+  assert.deepEqual(descending.receipt, ascending.receipt);
+});
+
 test("a source the identity scanner cannot read binds every mutant to the whole file's bytes", (t) => {
   const repo = qualityFixture(t);
   // A regular expression after `)` reads to the scanner as a division, and its
