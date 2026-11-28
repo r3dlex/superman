@@ -415,3 +415,74 @@ test("the Deno pr-policy refuses a lane's change to another spec exactly as the 
   assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
   assert.equal(deno.stdout, node.stdout);
 });
+
+test("the Deno pr-policy lets a spec PR carry the agent skills' configuration exactly as the Node original does", (t) => {
+  const repo = fixture(t, "spec/demo");
+  repo.write("AGENTS.md", "# Agents\n");
+  repo.write("docs/agents/domain.md", "# Domain Docs\n");
+  const headSha = repo.commit();
+  const { node, deno } = policyDecisions(repo, "spec/demo", headSha);
+  assert.equal(node.status, 0, `${node.stdout}${node.stderr}`);
+  assert.match(node.stdout, /^changed files: 2$/mu);
+  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
+  assert.equal(deno.stdout, node.stdout);
+});
+
+test("the Deno pr-policy accepts a ticket its PR brings exactly as the Node original does", (t) => {
+  const repo = fixture(t, "ticket/demo-02");
+  repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+  repo.write("src/value.ts", "export const value = 1;\n");
+  const headSha = repo.commit();
+  const { node, deno } = policyDecisions(repo, "ticket/demo-02", headSha);
+  assert.equal(node.status, 0, `${node.stdout}${node.stderr}`);
+  assert.match(node.stdout, /^kind: ticket \(demo #02, Kind: behavior, brought by this PR\)$/mu);
+  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
+  assert.equal(deno.stdout, node.stdout);
+});
+
+test("the Deno pr-policy refuses what a brought ticket cannot carry exactly as the Node original does", async (t) => {
+  // Each refusal of the brought-ticket route, and the refusal's reason, is the
+  // same in both runtimes: the spec it slices, another number, a second file
+  // with its number and a declared knowledge Kind.
+  const cases: [string, string, Record<string, string>, RegExp][] = [
+    [
+      "the spec beside its ticket",
+      "ticket/demo-02",
+      { ".scratch/demo/issues/02-fix.md": "**Kind:** behavior\n", ".scratch/demo/spec.md": "# Rewritten\n" },
+      /::error file=\.scratch\/demo\/spec\.md::G4: ticket PRs may only edit/u,
+    ],
+    [
+      "another number's ticket",
+      "ticket/demo-02",
+      { ".scratch/demo/issues/03-fix.md": "**Kind:** behavior\n" },
+      /::error::G8: expected exactly one \.scratch\/demo\/issues\/02-\*\.md on [0-9a-f]{40}, found 0/u,
+    ],
+    [
+      "a second file with its number",
+      "ticket/demo-02",
+      {
+        ".scratch/demo/issues/02-fix.md": "**Kind:** behavior\n",
+        ".scratch/demo/issues/02-more.md": "**Kind:** behavior\n",
+      },
+      /::error::G8: a ticket PR brings exactly one \.scratch\/demo\/issues\/02-\*\.md that it adds/u,
+    ],
+    [
+      "a declared knowledge Kind",
+      "ticket/demo-02",
+      { ".scratch/demo/issues/02-notes.md": "**Kind:** knowledge\n" },
+      /::error file=\.scratch\/demo\/issues\/02-notes\.md::G8: a ticket its PR brings declares exactly one Kind/u,
+    ],
+  ];
+  for (const [name, branch, files, refusal] of cases) {
+    await t.test(name, (t) => {
+      const repo = fixture(t, branch);
+      for (const [file, content] of Object.entries(files)) repo.write(file, content);
+      const headSha = repo.commit();
+      const { node, deno } = policyDecisions(repo, branch, headSha);
+      assert.equal(node.status, 1, `${node.stdout}${node.stderr}`);
+      assert.match(node.stdout, refusal);
+      assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
+      assert.equal(deno.stdout, node.stdout);
+    });
+  }
+});

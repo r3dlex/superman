@@ -356,15 +356,22 @@ try {
       if (!ticket) throw new Error("G9: invalid or missing HEAD_REF");
       const [, slug, number] = ticket;
       git("cat-file", "-e", `${receipt.baseSha}:.scratch/${slug}/spec.md`);
-      const files = git("ls-tree", "-r", "--name-only", "-z", String(receipt.baseSha), "--", `.scratch/${slug}/issues/`)
-        .split("\0")
-        .filter((file) => file.startsWith(`.scratch/${slug}/issues/${number}-`) && file.endsWith(".md"));
-      if (files.length !== 1) throw new Error("G9: expected exactly one approved-base ticket");
-      const kinds = [
-        ...git("show", `${receipt.baseSha}:${files[0]}`).matchAll(/^(?:\*\*)?Kind:(?:\*\*)?\s*(\S+)\s*$/gmu),
-      ];
+      const numbered = (revision: string) =>
+        git("ls-tree", "-r", "--name-only", "-z", revision, "--", `.scratch/${slug}/issues/`)
+          .split("\0")
+          .filter((file) => file.startsWith(`.scratch/${slug}/issues/${number}-`) && file.endsWith(".md"));
+      // A ticket whose number the approved base lacks is brought by its PR,
+      // so its Kind is read from the head (G4/G8 admit only that one file).
+      const approved = numbered(String(receipt.baseSha));
+      const revision = String(approved.length ? receipt.baseSha : receipt.headSha);
+      const files = approved.length ? approved : numbered(revision);
+      if (files.length !== 1) throw new Error("G9: expected exactly one approved-base ticket, or one its PR brings");
+      const kinds = [...git("show", `${revision}:${files[0]}`).matchAll(/^(?:\*\*)?Kind:(?:\*\*)?\s*(\S+)\s*$/gmu)];
       if (kinds.length !== 1 || !["behavior", "refactor", "knowledge"].includes(kinds[0][1]))
         throw new Error("G9: missing or unknown approved-base Kind");
+      // Knowledge makes G9 inapplicable, so only the approved base may declare it.
+      if (kinds[0][1] === "knowledge" && !approved.length)
+        throw new Error("G9: only an approved-base ticket may declare Kind knowledge");
       if (kinds[0][1] === "knowledge") reason = "knowledge-only ticket";
       if (kinds[0][1] === "refactor")
         throw new Error("G9: refactor blocked; full-suite-at-every-commit replay is not implemented");

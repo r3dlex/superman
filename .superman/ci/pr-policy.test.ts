@@ -516,6 +516,28 @@ test("the root workflow map is a Gate 1 document, and a ticket PR may change it 
   assert.equal(documented.status, 0, documented.output);
 });
 
+test("a spec PR may carry the agent skills' configuration in AGENTS.md and docs/agents/", (t) => {
+  // setup-matt-pocock-skills writes its configuration there (spec §17).
+  const repo = fixture(t, "spec/demo");
+  repo.write("AGENTS.md", "# Agents\n\n## Agent skills\n");
+  repo.write("docs/agents/domain.md", "# Domain Docs\n");
+  const result = repo.check();
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /^changed files: 2$/mu);
+  assert.match(result.output, /^pr-policy: pass$/mu);
+});
+
+test("the agent skills' configuration does not open the rest of docs/ to a spec PR", (t) => {
+  const repo = fixture(t, "spec/demo");
+  repo.write("AGENTS.md", "# Agents\n");
+  repo.write("docs/agents/domain.md", "# Domain Docs\n");
+  repo.write("docs/notes.md", "# Notes outside the agent configuration\n");
+  const result = repo.check();
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /::error file=docs\/notes\.md::spec-kind PRs may not change this path/u);
+  assert.match(result.output, /^pr-policy: fail \(1\)$/mu);
+});
+
 test("package metadata stops being unrelated when an effective config imports it as policy", (t) => {
   const repo = fixture(t, "ticket/demo-01");
   const pkg = { name: "fixture", devDependencies: { lefthook: "2.2.2" }, testPolicy: { passWithNoTests: false } };
@@ -1315,7 +1337,11 @@ test("policy gaps: adding a spec and ticket only on the candidate cannot supply 
   const result = repo.check();
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /G8: \.scratch\/demo\/spec\.md does not exist on origin\/main/u);
-  assert.match(result.output, /G8: expected exactly one \.scratch\/demo\/issues\/01-\*\.md on origin\/main, found 0/u);
+  // The PR may bring its ticket, but never the spec that ticket slices.
+  assert.match(
+    result.output,
+    /::error file=\.scratch\/demo\/spec\.md::G4: ticket PRs may only edit the Status line of their own ticket/u,
+  );
 });
 
 test("policy gaps: duplicate approved ticket numbers are ambiguous rather than first-match traceability", (t) => {
@@ -1341,6 +1367,103 @@ test("policy gaps: a ticket without Kind defaults to behavior and may edit only 
   assert.equal(result.status, 0, result.output);
   assert.match(result.output, /Kind: behavior \(default\)/u);
   assert.match(result.output, /G9 test-first: delegated to raw-gates\.ts/u);
+});
+
+test("a ticket PR whose number is not on the base brings its own ticket, and its Kind comes from the head", (t) => {
+  // A bugfix or a small change request brings its ticket (spec §5.4): the PR
+  // adds exactly that ticket file, and G8 reads it from the PR's head.
+  for (const kind of ["behavior", "refactor"]) {
+    const repo = fixture(t, "ticket/demo-02");
+    repo.write(".scratch/demo/issues/02-fix.md", `# 02: Fix\n\n**Status:** ready-for-agent\n\n**Kind:** ${kind}\n`);
+    repo.write("src/fix.ts", "export const fixed = true;\n");
+    repo.write("test/fix.test.ts", "import { fixed } from '../src/fix.ts';\n");
+    const result = repo.check();
+    assert.equal(result.status, 0, `${kind}\n${result.output}`);
+    assert.match(result.output, new RegExp(`^kind: ticket \\(demo #02, Kind: ${kind}, brought by this PR\\)$`, "mu"));
+    assert.match(result.output, /^G9 test-first: delegated to raw-gates\.ts/mu);
+    assert.match(result.output, /^changed files: 3$/mu);
+  }
+});
+
+test("a ticket its PR brings cannot declare knowledge or leave its Kind out", (t) => {
+  // Knowledge is content-only and G9 n/a, so only an approved-base ticket may
+  // declare it; a brought ticket names behavior or refactor itself.
+  for (const [declaration, found] of [
+    ["**Kind:** knowledge\n", "knowledge"],
+    ["", "none"],
+  ]) {
+    const repo = fixture(t, "ticket/demo-02");
+    repo.write(".scratch/demo/issues/02-notes.md", `# 02: Notes\n\n**Status:** ready-for-agent\n\n${declaration}`);
+    repo.write("wiki/lesson.md", "---\ntype: note\n---\nReviewed memory.\n");
+    const result = repo.check();
+    assert.equal(result.status, 1, `${found}\n${result.output}`);
+    assert.match(
+      result.output,
+      new RegExp(
+        `::error file=\\.scratch/demo/issues/02-notes\\.md::G8: a ticket its PR brings declares exactly one Kind, behavior or refactor, found ${found}`,
+        "u",
+      ),
+    );
+    assert.doesNotMatch(result.output, /knowledge-only ticket/u);
+    assert.match(result.output, /^pr-policy: fail \(1\)$/mu);
+  }
+});
+
+test("a ticket PR brings one ticket file, never a second one with its number", (t) => {
+  const repo = fixture(t, "ticket/demo-02");
+  repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+  repo.write(".scratch/demo/issues/02-more.md", "# 02: More\n\n**Kind:** behavior\n");
+  repo.write("src/fix.ts", "export const fixed = true;\n");
+  const result = repo.check();
+  assert.equal(result.status, 1, result.output);
+  assert.match(
+    result.output,
+    /::error::G8: a ticket PR brings exactly one \.scratch\/demo\/issues\/02-\*\.md that it adds and origin\/main lacks; the head has 2/u,
+  );
+  assert.match(result.output, /::error file=\.scratch\/demo\/issues\/02-fix\.md::G4: ticket PRs may only edit/u);
+  assert.match(result.output, /::error file=\.scratch\/demo\/issues\/02-more\.md::G4: ticket PRs may only edit/u);
+  assert.match(result.output, /^pr-policy: fail \(3\)$/mu);
+});
+
+test("a brought ticket opens no other path: the spec, another ticket and protected policy stay refused", async (t) => {
+  for (const [file, refusal] of [
+    [".scratch/demo/spec.md", "G4: ticket PRs may only edit the Status line of their own ticket"],
+    [".scratch/demo/issues/01-knowledge.md", "G4: ticket PRs may only edit the Status line of their own ticket"],
+    [".github/workflows/ci.yml", "G4: ticket PRs may not touch protected paths (use a spec-kind follow-up PR)"],
+  ]) {
+    await t.test(file, (t) => {
+      const repo = fixture(t, "ticket/demo-02");
+      repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+      repo.write(file, "changed by the PR that brings ticket 02\n");
+      const result = repo.check();
+      assert.equal(result.status, 1, result.output);
+      assert.ok(result.output.includes(`::error file=${file}::${refusal}\n`), result.output);
+      assert.match(result.output, /^pr-policy: fail \(1\)$/mu);
+    });
+  }
+});
+
+test("a ticket PR brings only its own number, and never a ticket whose number is on the base", async (t) => {
+  await t.test("ticket 03's file on ticket/demo-02", (t) => {
+    const repo = fixture(t, "ticket/demo-02");
+    repo.write(".scratch/demo/issues/03-fix.md", "# 03: Fix\n\n**Kind:** behavior\n");
+    const result = repo.check();
+    assert.equal(result.status, 1, result.output);
+    assert.match(
+      result.output,
+      /::error::G8: expected exactly one \.scratch\/demo\/issues\/02-\*\.md on origin\/main, found 0/u,
+    );
+    assert.match(result.output, /::error file=\.scratch\/demo\/issues\/03-fix\.md::G4: ticket PRs may only edit/u);
+    assert.match(result.output, /^pr-policy: fail \(2\)$/mu);
+  });
+  await t.test("a second ticket 01 on ticket/demo-01", (t) => {
+    const repo = fixture(t, "ticket/demo-01");
+    repo.write(".scratch/demo/issues/01-second.md", "# 01: Second\n\n**Kind:** behavior\n");
+    const result = repo.check();
+    assert.equal(result.status, 1, result.output);
+    assert.match(result.output, /::error file=\.scratch\/demo\/issues\/01-second\.md::G4: ticket PRs may only edit/u);
+    assert.match(result.output, /^pr-policy: fail \(1\)$/mu);
+  });
 });
 
 test("policy gaps: ticket work cannot rewrite its own body, another ticket or the approved spec", (t) => {

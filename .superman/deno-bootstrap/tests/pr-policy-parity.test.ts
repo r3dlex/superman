@@ -116,6 +116,7 @@ const GLOBS = [
   "**/tsconfig*.json",
   "**/vitest.config.*",
   "docs/adr/**",
+  "docs/agents/**",
   "skills/**",
   "wiki/**.md",
 ];
@@ -128,6 +129,7 @@ const FILES = [
   ".superman/vault/candidates/one.md",
   ".superman/vault/raw/one.json",
   "docs/adr/0005-github-app-agent-identity.md",
+  "docs/agents/domain.md",
   "node_modules/pnpm/bin/pnpm.mjs",
   "skills/one/SKILL.md",
   "src/value.ts",
@@ -178,6 +180,8 @@ test("the twin's glob reader matches the Node original's on every glob the polic
     ".superman/vault/raw/one.json",
   ]);
   assert.deepEqual(matched("**/.gitignore"), []);
+  assert.deepEqual(matched("docs/agents/**"), ["docs/agents/domain.md"]);
+  assert.deepEqual(matched("docs/adr/**"), ["docs/adr/0005-github-app-agent-identity.md"]);
 });
 
 test("the twin's policy reader matches the Node original's on every policy file shape", async () => {

@@ -314,6 +314,36 @@ test("the Deno replay confirms a missing product symbol with the compiler eviden
   assert.equal(replay?.candidateOutcome?.status, "pass");
 });
 
+test("the Deno replay reads a brought ticket's Kind from the head the way the Node original does", (t) => {
+  // No ticket 02 is on the approved base, so the PR brings it (spec §5.4).
+  const repo = fixture(t, "ticket/demo-02");
+  repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+  regression(repo);
+  repo.commit();
+  const observed = observe(repo, "G9", "ticket/demo-02");
+  assertParity(observed);
+  assert.equal(gateResult(observed.denoEvidence).status, "pass");
+  const replay = observed.denoEvidence?.behaviorReplay as
+    | { baseOutcome?: { status?: string; category?: string }; candidateOutcome?: { status?: string } }
+    | undefined;
+  assert.equal(replay?.baseOutcome?.category, "assertion");
+  assert.equal(replay?.candidateOutcome?.status, "pass");
+});
+
+test("the Deno replay keeps a brought refactor blocked the way the Node original does", (t) => {
+  // The head's Kind reaches G9's own refactor refusal in both runtimes. A
+  // brought knowledge ticket never gets this far: the policy preflight refuses
+  // it, which the pr-policy parity cases compare.
+  const repo = fixture(t, "ticket/demo-02");
+  repo.write(".scratch/demo/issues/02-tidy.md", "# 02: Tidy\n\n**Kind:** refactor\n");
+  repo.write("src/value.ts", "export const value = 0;\nexport const unchanged = value;\n");
+  repo.commit();
+  const observed = observe(repo, "G9", "ticket/demo-02");
+  assertParity(observed);
+  assert.equal(gateResult(observed.denoEvidence).status, "fail");
+  assert.match(gateResult(observed.denoEvidence).reason ?? "", /^G9: refactor blocked/u);
+});
+
 test("the parity harness rejects a diverged Deno receipt", (t) => {
   const repo = fixture(t, "ticket/demo-01");
   repo.commit();
