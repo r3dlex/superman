@@ -1273,3 +1273,108 @@ test("raw receipts have deterministic sorted keys", (t) => {
   assert.deepEqual(Object.keys(result.receipt), Object.keys(result.receipt).sort());
   assert.deepEqual(Object.keys(result.receipt.results[0]), Object.keys(result.receipt.results[0]).sort());
 });
+
+/** A green test over the template's product module, so G2 reaches its checks. */
+const greenValueTest =
+  "import { expect, test } from 'vitest'; import { value } from '../src/value.ts'; test('behavior', () => expect(value).toBe(0));\n";
+
+test("G2 fails a type error only the pinned Deno reports, in the file that holds it", (t) => {
+  // The input that reaches the guard: a product module tsrs accepts, because
+  // Node's types declare `import.meta.dirname` a string, while Deno's declare
+  // it optional. The outcome it produces: G2 fails with Deno's own diagnostic,
+  // located in that module.
+  const repo = fixture(t);
+  repo.write("src/dir.ts", "export const dir: string = import.meta.dirname;\n");
+  repo.write("test/value.test.ts", greenValueTest);
+  repo.commit();
+  const result = repo.runGate("G2");
+  assert.equal(result.status, 1, result.output);
+  const outcome = result.receipt.results[0];
+  assert.equal(outcome.status, "fail");
+  assert.equal(outcome.kind, "failed-command");
+  assert.match(outcome.reason, /TS2322/u);
+  assert.match(outcome.reason, /src\/dir\.ts:1:14/u);
+});
+
+test("G2 passes a product graph that checks under the pinned Deno and records the check", (t) => {
+  // The input that reaches the check: two product modules, one importing the
+  // other, beside a test under src/ that imports the test runner. The outcome
+  // it produces: G2 passes, its result names the product modules the check
+  // covered and not the test, and the receipt binds the pinned runtime.
+  const repo = fixture(t);
+  repo.write("src/helper.ts", "export const helper = 0;\n");
+  repo.write("src/value.ts", 'import { helper } from "./helper.ts";\n\nexport const value = helper;\n');
+  repo.write(
+    "src/value.test.ts",
+    "import { expect, test } from 'vitest'; import { value } from './value.ts'; test('behavior', () => expect(value).toBe(0));\n",
+  );
+  repo.commit();
+  const result = repo.runGate("G2");
+  assert.equal(result.status, 0, result.output);
+  const outcome = result.receipt.results[0];
+  assert.equal(outcome.status, "pass");
+  assert.deepEqual(outcome.denoCheck, { status: "pass", modules: ["src/helper.ts", "src/value.ts"] });
+  assert.equal(result.receipt.tools.deno.expected, "2.9.8");
+  assert.equal(result.receipt.tools.deno.actual, "2.9.8");
+  assert.equal(result.receipt.tools.deno.executable, process.env.SUPERMAN_DENO_BIN);
+});
+
+test("G2 records the Deno check as n/a, never a pass, when there is no product source", (t) => {
+  // The input that reaches the check: a bootstrap-only tree, with no module
+  // under src/. The run names a Deno that is not there, so a check or a probe
+  // that ran would fail. The outcome it produces: G2 passes on its other
+  // parts and records the Deno check as n/a.
+  const repo = fixture(t);
+  rmSync(join(repo.root, "src/value.ts"));
+  repo.write("test/support.ts", "export {};\n");
+  repo.commit();
+  const result = repo.runGate("G2", [], { SUPERMAN_DENO_BIN: join(repo.root, ".tools", "absent-deno") });
+  assert.equal(result.status, 0, result.output);
+  const outcome = result.receipt.results[0];
+  assert.equal(outcome.status, "pass");
+  assert.equal(outcome.denoCheck.status, "n/a");
+  assert.match(outcome.denoCheck.reason, /no product source/u);
+  assert.equal(result.receipt.tools.deno, undefined);
+});
+
+test("G2 fails a missing pinned Deno as a missing tool that names it", async (t) => {
+  // The input that reaches the probe: product source, and a run that names no
+  // Deno or names one that is not there. The outcome it produces: G2 fails as
+  // a missing tool, and the reason says which Deno is missing.
+  for (const [name, deno, missing] of [
+    ["unnamed", undefined, /SUPERMAN_DENO_BIN/u],
+    ["absent", "absent-deno", /absent-deno/u],
+  ] as const) {
+    await t.test(name, (t) => {
+      const repo = fixture(t);
+      repo.write("test/value.test.ts", greenValueTest);
+      repo.commit();
+      const result = repo.runGate("G2", [], { SUPERMAN_DENO_BIN: deno && join(repo.root, ".tools", deno) });
+      assert.equal(result.status, 1, result.output);
+      const outcome = result.receipt.results[0];
+      assert.equal(outcome.status, "fail");
+      assert.equal(outcome.kind, "missing-tool");
+      assert.match(outcome.reason, missing);
+    });
+  }
+});
+
+test("G2 refuses a Deno whose version is not the pinned one", (t) => {
+  // The input that reaches the probe: product source, and a run that names a
+  // Deno reporting another version. The outcome it produces: G2 refuses the
+  // runtime as a pin refusal, never as a type error, and binds no runtime.
+  const repo = fixture(t);
+  repo.write("test/value.test.ts", greenValueTest);
+  repo.commit();
+  const deno = join(repo.root, ".tools", "stale-deno");
+  writeFileSync(deno, `#!${process.execPath}\nconsole.log("deno 2.9.7 (stable, release, aarch64-apple-darwin)");\n`, {
+    mode: 0o755,
+  });
+  const result = repo.runGate("G2", [], { SUPERMAN_DENO_BIN: deno });
+  assert.equal(result.status, 1, result.output);
+  const outcome = result.receipt.results[0];
+  assert.equal(outcome.status, "fail");
+  assert.equal(outcome.kind, "policy-refusal");
+  assert.equal(outcome.reason, "G2: Deno pin expected 2.9.8, actual 2.9.7");
+  assert.equal(result.receipt.tools.deno, undefined);
+});

@@ -697,6 +697,31 @@ test("a pre-commit run executes the staged forms and a pre-pr run executes the w
   }
 });
 
+test("a staged pre-commit G2 runs no Deno check, so it needs no Deno", (t) => {
+  // The input that reaches G2: the pre-commit stage over product source, run
+  // on its own, naming a Deno that is not there. The outcome it produces: G2
+  // passes and carries no Deno check. The supplemental check belongs to the
+  // whole-repository runs; the staged G2 stays the form the Deno twin's
+  // parity case reads.
+  const repo = fixture(t, ({ root, write }) => {
+    completePreCommitModel({ root, write });
+    write("tsconfig.json", cleanTypeScriptPolicy);
+    const bootstrap = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
+    bootstrap.stages["pre-commit"].gates = ["G2"];
+    write(".superman/ci/bootstrap.json", `${JSON.stringify(bootstrap, null, 2)}\n`);
+  });
+  const result = repo.run(undefined, { SUPERMAN_DENO_BIN: join(repo.root, ".git/absent-deno") }, [
+    "--stage",
+    "pre-commit",
+  ]);
+  assert.equal(result.status, 0, result.output);
+  assert.equal(result.receipt.inputScope, "staged");
+  const outcome = result.receipt.results[0];
+  assert.equal(outcome.gate, "G2");
+  assert.equal(outcome.status, "pass");
+  assert.equal(outcome.denoCheck, undefined);
+});
+
 test("a staged run refuses a tracked modification that was not staged", (t) => {
   const repo = fixture(t, ({ root, write }) => {
     completePreCommitModel({ root, write });

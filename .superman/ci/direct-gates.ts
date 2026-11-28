@@ -300,6 +300,42 @@ function judgedContext(gate: string, ctx: GateContext): GateContext {
   return { ...ctx, root: ctx.snapshot ?? ctx.root };
 }
 
+/**
+ * G2's supplemental `deno check` over product source (§5.4, ADR 0008).
+ *
+ * tsrs checks the Node graph; product source also runs under Deno, whose
+ * types differ, so the pinned Deno type-checks every module it is handed.
+ * The ambient configuration, the lockfile, npm and remote resolution are
+ * neutralized: product source has no runtime dependency to resolve.
+ */
+function denoProductCheck(ctx: GateContext, sources: string[]) {
+  // Without a module to hand it, `deno check` would check the whole working
+  // directory; with no product source there is nothing to check, never a pass.
+  if (!sources.length) return { status: "n/a", reason: "no product source (no tracked non-test src/**/*.ts)" };
+  // The binary the Deno twin trusts: the deployment names the verified Deno,
+  // as CI does. There is no PATH lookup, so no unverified build is picked up.
+  const runtime = ctx.env.SUPERMAN_DENO_BIN;
+  if (!runtime) throw new GateFailure("missing-tool", "missing tool: G2's pinned Deno (SUPERMAN_DENO_BIN is not set)");
+  // The pin is this evaluator's own reviewed declaration, the one CI installs
+  // the verified binary from.
+  const expected = JSON.parse(readFileSync(join(import.meta.dirname, "tool-assets.json"), "utf8")).deno.version;
+  const actual = /^deno (\S+)/mu.exec(execute(ctx, [runtime, "--version"], 60_000))?.[1];
+  if (actual !== expected)
+    throw new GateFailure("policy-refusal", `G2: Deno pin expected ${expected}, actual ${actual}`);
+  ctx.tools.deno = { expected, actual, executable: runtime, status: "pass" };
+  // Deno colours its diagnostics even into a pipe; the receipt keeps the text.
+  execute({ ...ctx, env: { ...ctx.env, NO_COLOR: "1" } }, [
+    runtime,
+    "check",
+    "--no-config",
+    "--no-lock",
+    "--no-npm",
+    "--no-remote",
+    ...sources,
+  ]);
+  return { status: "pass", modules: sources };
+}
+
 function readPatterns(value: unknown, name: string): string[] {
   if (!Array.isArray(value) || value.some((item: unknown) => typeof item !== "string" || !item))
     throw new GateFailure("incomplete-report", `Invalid declared ${name} pattern list`);
@@ -668,12 +704,28 @@ export async function directGate(gate: string, ctx: GateContext): Promise<GateRe
     .split("\0")
     .filter(Boolean);
   const tests = files.filter((file) => policy.test.files.some((glob: string) => matchesGlob(file, glob)));
+  // The supplemental check is the whole-repository runs' (pre-PR, CI, nightly,
+  // scoped). The staged pre-commit G2 keeps its form, the one the Deno twin's
+  // parity case reads. Tests import the test runner, which `--no-npm` cannot
+  // resolve; the check covers the product modules.
+  const denoCheck =
+    ctx.scope === "staged"
+      ? undefined
+      : denoProductCheck(
+          ctx,
+          files.filter((file) => matchesGlob(file, "src/**/*.ts") && !tests.includes(file)),
+        );
   if (!tests.length) {
     if (files.some((file) => file.startsWith("src/")))
       throw new Error("G2: product source exists without a test suite");
-    return { gate, status: "pass", tests: "n/a (no product source/tests; bootstrap process suites run separately)" };
+    return {
+      gate,
+      status: "pass",
+      tests: "n/a (no product source/tests; bootstrap process suites run separately)",
+      denoCheck,
+    };
   }
   pin(ctx, policy, "vitest", "vitest", "vitest");
   execute(ctx, ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts", "--no-cache"]);
-  return { gate, status: "pass", tests: tests.length };
+  return { gate, status: "pass", tests: tests.length, denoCheck };
 }
