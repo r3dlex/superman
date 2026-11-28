@@ -18,6 +18,7 @@
 - [ ] One process test checks that `superman --version` exits 0 under real Deno 2.9.8. A missing or wrong runtime there is a tool error, never feature-red.
 - [ ] Every required leg keeps §5.4's four independent 90% overall coverage floors with the new `src/` measured by plain V8 coverage, and plain Stryker measures it under G6's product-only scope.
 - [ ] The PR adds no runtime dependency, installer or download, and changes no protected path (G4).
+- [ ] G2's `deno check` over `src/` passes under the pinned Deno 2.9.8, alongside tsrs (André, 2026-11-28).
 - [ ] The three required legs pass every applicable gate on the PR's head.
 - [ ] The PR body records the first product measurements for André's review and for `spec/superman-v0-baselines`: full-corpus duplication, raw mutation outcomes and the tsrs result per platform.
 

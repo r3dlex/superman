@@ -7,14 +7,14 @@ This file is the only place Gate 1 status lives. [Spec §17](spec.md#17-protecte
 - A status changes only with its evidence in the same edit: a commit SHA, a run id, a receipt digest, a forge setting's id, or André's dated decision in the preparation record.
 - A row is added, removed or reworded only by André's decision, recorded in the preparation record.
 
-**Checked at:** `52759d7`, 2026-11-28.
+**Checked at:** `3f84949`, 2026-11-28.
 
 ## Before ticket 01
 
 | # | Row | Owner | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| 1 | The three required legs are green at the head | `spec/superman-v0--headfix` | fixed locally; CI pending | Red at `4389cc0` (run 45955784197): `bootstrap (macos-15)` failed "Coverage below 90%: branches 88.76% (node)"; `bootstrap (ubuntu-24.04-arm)` failed 1 of 634 tests, at `quality-gates.test.ts:2175`. The head-fix commits `c54ac99`…`d8af635` fix both. At `52759d7`, which contains them, the local run passed 641 of 641 tests with coverage verdict `pass`: node lines 96.35%, statements 95.52%, functions 96.76%, branches 91.26% (receipt sha256 `f77e82c6…`, darwin-arm64). The Deno collector passed 125 of 125 tests. `bootstrap (ubuntu-24.04)` cannot run until row 4 |
-| 2 | Product-code measurement: G6's declared scope is product `src/` only, and `superman.ratchet.json` is gone | `spec/superman-v0--g6product` | done | `76422be` narrows `bootstrap.json`'s G6 scope to `src/`, `372ac79` deletes `superman.ratchet.json`, and `1b762fd` makes the nightly hand G11 to linux-x64. Head `52759d7` passed the run in row 1 (receipt `f77e82c6…`) |
+| 1 | The three required legs are green at the head | `spec/superman-v0--headfix` | fixed locally; CI pending | Red at `4389cc0` (run 45955784197): `bootstrap (macos-15)` failed "Coverage below 90%: branches 88.76% (node)"; `bootstrap (ubuntu-24.04-arm)` failed 1 of 634 tests, at `quality-gates.test.ts:2175`. The head-fix commits `c54ac99`…`d8af635` fix both. At `52759d7`, which contains them, the local run passed 641 of 641 tests with coverage verdict `pass`: node lines 96.35%, statements 95.52%, functions 96.76%, branches 91.26% (receipt sha256 `f77e82c6…`, darwin-arm64). The Deno collector passed 125 of 125 tests. CI run 46125489889 at `3f84949`: `bootstrap (ubuntu-24.04-arm)` success; `bootstrap (macos-15)` cancelled by the 15-minute limit after runner `r3dlex-mbp-arm64-1` spent 14½ minutes in "Set up job", before any test ran; `bootstrap (ubuntu-24.04)` cannot run until row 4 |
+| 2 | Product-code measurement: G6's declared scope is product `src/` only, `superman.ratchet.json` is gone, and G2 runs the pinned Deno's `deno check` over `src/` | `spec/superman-v0--g6product`; the `deno check` lane | open: `deno check` | G6 part done: `76422be` narrows `bootstrap.json`'s G6 scope to `src/`, `372ac79` deletes `superman.ratchet.json`, and `1b762fd` makes the nightly hand G11 to linux-x64. Head `52759d7` passed the run in row 1 (receipt `f77e82c6…`). André added `deno check` on 2026-11-28 ([freeze record](gate1-preparation.md#gate-1-freeze--2026-11-28), decision 11); its lane waits for his authorization |
 | 3 | The Deno 2.9.8 pin is accepted | André | done | André, 2026-11-28: "Accept 2.9.8" ([freeze record](gate1-preparation.md#gate-1-freeze--2026-11-28), decision 8). `tool-assets.json` pins each platform's archive and binary sha256 (darwin binary `d1e99265…`) |
 | 4 | An x64 runner is online for `bootstrap (ubuntu-24.04)` | André | open | All four `r3dlex-linux-x64-*` runners offline, 2026-11-28 |
 | 5 | The registered Archgate linux-arm64 asset is accepted | André | done | André, 2026-11-28: "Accept it" ([freeze record](gate1-preparation.md#gate-1-freeze--2026-11-28), decision 9). Release `archgate-v0.61.0-linux-arm64`: archive sha256 `a8b860ae…`, pinned in `tool-assets.json`; binary sha256 `181ef65d…`, in the release notes only. The Deno cutover pins the binary's digest (spec §17) |
@@ -28,7 +28,7 @@ Ticket 01 then starts under today's Node gates.
 | # | Row | When | Status |
 | --- | --- | --- | --- |
 | A1 | The Deno cutover: its own spec PR; the Deno evaluator becomes the only one, and Node stays only until this PR merges | Alongside tickets, after Gate 1 merges | open |
-| A2 | `spec/superman-v0-baselines` records the first product baseline | After ticket 01, before ticket 02 | open |
-| A3 | `spec/superman-v0-flows` | Open question for André (below) | open |
+| A2 | `spec/superman-v0-baselines` records the first product baseline in `superman.ratchet.json` (decision 12) | After ticket 01, before ticket 02 | open |
+| A3 | `spec/superman-v0-flows` | Right after Gate 1 merges, before ticket 01 (decision 10) | open |
 
-**Open question for André: flows.** His 2026-11-08 decision put `spec/superman-v0-flows` right after Gate 1 merges and before ticket 01 (spec §17's follow-ups; ticket 01's `Blocked by:`). His 2026-11-28 freeze list does not name it. Until he decides, ticket 01's `Blocked by:` keeps it.
+**Open for André:** whether tickets 05 and 06, which build on the Deno evaluator's fixtures, wait for the Deno cutover (A1). ADR 0016:30 still calls the Archgate linux-arm64 acceptance a blocker; the documentation PR corrects it.
