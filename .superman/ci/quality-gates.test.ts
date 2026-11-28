@@ -2345,8 +2345,10 @@ const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
 
 test("the identity scanner delimits functions and statements through templates, comments, escapes and regular expressions", (t) => {
   // Each unit is written out, so the bytes its mutants bind to are known here.
-  // An arrow with a return type and a function type are not units the scanner
-  // can see: their mutants bind to the enclosing statement.
+  // An arrow with a return type, a function type and a bare-parameter arrow
+  // with nothing before it are not units the scanner can see: their mutants
+  // bind to the enclosing statement.
+  const bare = "value => { return value; };";
   const greeting = "export const greeting = 'it\\'s';";
   const label = `export function label(value: string): { text: string } | string[] {\n  return { text: \`it\\\`s \${value.trim()} $5\` };\n}`;
   const pairs = "export function* pairs(...values: number[]) {\n  for (const value of values) yield [value, value];\n}";
@@ -2359,7 +2361,7 @@ test("the identity scanner delimits functions and statements through templates, 
   const repo = qualityFixture(t);
   repo.write(
     "src/shapes.ts",
-    `#!/usr/bin/env node\n/* Neither the leading line nor this comment is code. */\n${greeting}\n${label}\n${pairs}\n${sizes}\nexport const check = ${check};\n${apply}\n${done} // the end, with no newline`,
+    `#!/usr/bin/env node\n/* Neither the leading line nor this comment is code. */\n${bare}\n${greeting}\n${label}\n${pairs}\n${sizes}\nexport const check = ${check};\n${apply}\n${done} // the end, with no newline`,
   );
   repo.write(
     "test/shapes.test.ts",
@@ -2371,6 +2373,7 @@ test("the identity scanner delimits functions and statements through templates, 
   assert.deepEqual(
     boundUnits(result),
     [
+      `statement:${sha256(bare)}`,
       `statement:${sha256(greeting)}`,
       `function:${sha256(label)}`,
       `function:${sha256(pairs)}`,
