@@ -559,7 +559,10 @@ export function replayBehavior(
         )
           throw new Error("G9: missing symbol or module compiler evidence unavailable or candidate compilation failed");
         // Every base diagnostic is a confirmation: a missing export a failing
-        // test called, or a missing module a file that could not load imports.
+        // test called, or a replayed test file's import of a src/ module the
+        // candidate adds. That import confirms only that the base lacks the
+        // module, whether its file loaded or not; a file that could not load
+        // still needs its own.
         const lines = baseTypes.stdout.trim().split("\n");
         const symbols = lines.map((line) =>
           /^(.+)\(\d+,\d+\): error TS2305: Module '"([^"]+)"' has no exported member '([^']+)'\.$/u.exec(line),
@@ -584,9 +587,7 @@ export function replayBehavior(
             (failure) => !symbols.some((item) => item?.[1] === failure.path && item[3] === failure.symbol),
           ) ||
           modules.some(
-            (item) =>
-              item &&
-              (!unloaded.some((file) => file.path === item[1]) || !product(item) || !candidateTree.has(target(item))),
+            (item) => item && (!tests.includes(item[1]) || !product(item) || !candidateTree.has(target(item))),
           ) ||
           unloaded.some((file) => !modules.some((item) => item?.[1] === file.path && item[2] === file.specifier))
         ) {

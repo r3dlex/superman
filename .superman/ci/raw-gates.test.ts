@@ -953,6 +953,57 @@ test("G9 keeps a base load failure for a missing module outside src/ as infrastr
   assert.equal(result.receipt.behaviorReplay.baseOutcome.category, "infrastructure");
 });
 
+/** A test file that loads on the base and asserts that its dynamic import of `specifier` loaded. */
+function dynamicImportTest(repo: ReturnType<typeof fixture>, file: string, specifier: string) {
+  repo.write(
+    file,
+    `import { expect, test } from 'vitest';\ntest('the module loads', async () => {\n  const loaded = await import('${specifier}').then(() => true, () => false);\n  expect(loaded).toBe(true);\n});\n`,
+  );
+}
+
+test("G9 accepts a loaded test file's TS2307 for a src/ module the candidate adds, beside a file that cannot load", (t) => {
+  const repo = fixture(t);
+  missingModuleCandidate(repo, "import { version } from '../src/cli.ts';");
+  // On the base the dynamic import fails, the file still loads, and its assertion fails.
+  repo.write("src/main.ts", "export const started = true;\n");
+  dynamicImportTest(repo, "test/main.test.ts", "../src/main.ts");
+  repo.commit();
+  const result = repo.run();
+  assert.equal(result.status, 0, result.output);
+  assert.deepEqual(result.receipt.behaviorReplay.baseOutcome, {
+    status: "fail",
+    category: "missing-module",
+    testsCompleted: 3,
+  });
+  assert.deepEqual(result.receipt.behaviorReplay.candidateOutcome, { status: "pass", testsCompleted: 3 });
+});
+
+test("G9 still needs a file that cannot load to carry its own TS2307 when a loaded file confirms another module", (t) => {
+  const repo = fixture(t);
+  // The suppression hides cli.test.ts's own TS2307; only main.test.ts's import is confirmed.
+  missingModuleCandidate(repo, "// @ts-ignore\nimport { version } from '../src/cli.ts';");
+  repo.write("src/main.ts", "export const started = true;\n");
+  dynamicImportTest(repo, "test/main.test.ts", "../src/main.ts");
+  repo.commit();
+  const result = repo.run();
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /not a compiler-confirmed missing product symbol or module/u);
+  assert.equal(result.receipt.behaviorReplay.baseOutcome.category, "infrastructure");
+});
+
+test("G9 keeps a loaded test file's TS2307 for a module outside src/ as infrastructure", (t) => {
+  const repo = fixture(t);
+  missingModuleCandidate(repo, "import { version } from '../src/cli.ts';");
+  // The candidate adds the module, so its test passes and it compiles; the module is not product source.
+  repo.write("lib/helper.ts", "export const helped = true;\n");
+  dynamicImportTest(repo, "test/helper.test.ts", "../lib/helper.ts");
+  repo.commit();
+  const result = repo.run();
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /not a compiler-confirmed missing product symbol or module/u);
+  assert.equal(result.receipt.behaviorReplay.baseOutcome.category, "infrastructure");
+});
+
 test("G9 classifies a real Vitest base syntax failure as blocked infrastructure, not regression evidence", (t) => {
   const repo = fixture(t);
   repo.write("src/value.ts", "export const value = ; // approved-base syntax failure\n");
