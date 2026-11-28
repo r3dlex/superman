@@ -1,0 +1,17 @@
+{
+  "testRunner": "vitest",
+  "plugins": ["@stryker-mutator/vitest-runner"],
+  "vitest": { "configFile": ".superman/deno-bootstrap/critical/vitest.config.mjs", "related": false },
+  "mutate": [],
+  "coverageAnalysis": "perTest",
+  "inPlace": true,
+  "force": true,
+  "incremental": false,
+  "symlinkNodeModules": false,
+  "concurrency": 2,
+  "timeoutMS": 180000,
+  "timeoutFactor": 1.5,
+  "reporters": ["clear-text", "json"],
+  "jsonReporter": { "fileName": ".superman-ci/critical-mutation.json" },
+  "thresholds": { "high": 100, "low": 0, "break": null }
+}
