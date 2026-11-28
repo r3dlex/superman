@@ -2278,6 +2278,56 @@ test("a source the identity scanner cannot read binds every mutant to the whole 
   assert.deepEqual([...units("src/classify.ts")], ["function:function"]);
 });
 
+/** The distinct units the measured mutants bind to, as `kind:sha256` of each unit's bytes. */
+function boundUnits(result: { receipt: { results: { evidence: { mutants: { identity: string }[] } }[] } }) {
+  const units = result.receipt.results[0].evidence.mutants.map(
+    (mutant) => mutant.identity.split(":").slice(1, 3).join(":").split("+")[0],
+  );
+  return [...new Set(units)].sort();
+}
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+
+test("the identity scanner delimits functions and statements through templates, comments, escapes and regular expressions", (t) => {
+  // Each unit is written out, so the bytes its mutants bind to are known here.
+  // An arrow with a return type and a function type are not units the scanner
+  // can see: their mutants bind to the enclosing statement.
+  const greeting = "export const greeting = 'it\\'s';";
+  const label = `export function label(value: string): { text: string } | string[] {\n  return { text: \`it\\\`s \${value.trim()} $5\` };\n}`;
+  const pairs = "export function* pairs(...values: number[]) {\n  for (const value of values) yield [value, value];\n}";
+  const measure = "measure(text: string) {\n    return /[/]\\./u.test(text) ? check(text) : 'none';\n  }";
+  const sizes = `export const sizes = {\n  ${measure},\n};`;
+  const check = "async (text: string) => {\n  return text.split(',').map(part => { return part; });\n}";
+  const apply =
+    "export const apply = (make: (a: number) => { n: number }, value: number): number => {\n  return make(value).n;\n};";
+  const done = "export const done = /x/.test('x')";
+  const repo = qualityFixture(t);
+  repo.write(
+    "src/shapes.ts",
+    `#!/usr/bin/env node\n/* Neither the leading line nor this comment is code. */\n${greeting}\n${label}\n${pairs}\n${sizes}\nexport const check = ${check};\n${apply}\n${done} // the end, with no newline`,
+  );
+  repo.write(
+    "test/shapes.test.ts",
+    "import { expect, test } from 'vitest'; import * as shapes from '../src/shapes.ts'; test('loads', () => { expect(Object.keys(shapes)).toHaveLength(7); });\n",
+  );
+  repo.commit();
+  const result = repo.runGate("G6");
+  assert.equal(result.status, 0, result.output);
+  assert.deepEqual(
+    boundUnits(result),
+    [
+      `statement:${sha256(greeting)}`,
+      `function:${sha256(label)}`,
+      `function:${sha256(pairs)}`,
+      `statement:${sha256(sizes)}`,
+      `function:${sha256(measure)}`,
+      `function:${sha256(check)}`,
+      `statement:${sha256(apply)}`,
+      `statement:${sha256(done)}`,
+    ].sort(),
+  );
+});
+
 test("a mutant in a closure is bound to its outermost enclosing function, guards included", (t) => {
   // The case kills every mutant of the outer guard and leaves survivors in the
   // closure (`>=` and `true`).
