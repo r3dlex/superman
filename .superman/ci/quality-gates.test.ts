@@ -2328,6 +2328,36 @@ test("the identity scanner delimits functions and statements through templates, 
   );
 });
 
+test("each way the identity scanner can fail to read a source binds that file's mutants to its whole bytes", (t) => {
+  // Valid TypeScript the scanner misreads: after `)` it takes a regular
+  // expression for a division, after `++` a division for a regular
+  // expression. Each file fails on a different read: a block comment, a
+  // template, a regular expression, a mismatched and an unclosed bracket.
+  const sources = {
+    "src/comment.ts": "export function a(value: string) { if (value) /\\/*/.test(value); return 'a'; }\n",
+    "src/template.ts": "export function b(value: string) { if (value) /`/.test(value); return 'b'; }\n",
+    "src/regex.ts": "export function c(value: number) { let n = value; return n++ / 2; }\n",
+    "src/mismatched.ts": "export function d(value: string) { if (value) /[(]/.test(value); return 'd'; }\n",
+    "src/unclosed.ts": "export const e = 'e';\nif (e) /\\[e/.test(e);\n",
+  };
+  const repo = qualityFixture(t);
+  for (const [file, source] of Object.entries(sources)) repo.write(file, source);
+  const modules = Object.keys(sources).map((file, index) => `import * as m${index} from '../${file}';`);
+  repo.write(
+    "test/sources.test.ts",
+    `import { expect, test } from 'vitest'; ${modules.join(" ")} test('loads', () => { expect([m0, m1, m2, m3, m4]).toHaveLength(5); });\n`,
+  );
+  repo.commit();
+  const result = repo.runGate("G6");
+  assert.equal(result.status, 0, result.output);
+  assert.deepEqual(
+    boundUnits(result),
+    Object.values(sources)
+      .map((source) => `file:${sha256(source)}`)
+      .sort(),
+  );
+});
+
 test("a mutant in a closure is bound to its outermost enclosing function, guards included", (t) => {
   // The case kills every mutant of the outer guard and leaves survivors in the
   // closure (`>=` and `true`).
