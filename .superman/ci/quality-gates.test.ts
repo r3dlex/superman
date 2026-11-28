@@ -2171,6 +2171,7 @@ function refusedReplays(receipt: { results: { reason: string }[] }): {
   attempt: number;
   durationMs: number;
   status: string;
+  failure?: string;
 }[] {
   const { reason } = receipt.results[0];
   const match =
@@ -2250,6 +2251,32 @@ test("setup and resource timeouts, rewritten in the report, receive no confirmed
     ["Timeout", "Timeout"],
   );
   assert.equal(resource.logged.length, 3);
+});
+
+test("a replay that fails, or regenerates no mutant of the identity, records why and leaves the timeout unexplained", (t) => {
+  const repo = qualityFixture(t);
+  repo.write("src/classify.ts", CLASSIFY);
+  repo.write("test/classify.test.ts", CLASSIFY_ALL_SIDES.replace("../src/critical.ts", "../src/classify.ts"));
+  repo.commit();
+  // The measurement reports one mutant as a resource timeout. Its first
+  // replay leaves no report; its second changes every replacement, so no
+  // mutant of the timed-out identity is regenerated.
+  const marker = JSON.stringify(join(repo.root, ".git", "replayed"));
+  const runs = logStrykerRuns(
+    repo,
+    `if (args.includes('stryker') && args.includes('run')) { const path = process.cwd() + '/.superman-ci/mutation.json'; const report = JSON.parse(readFileSync(path, 'utf8')); const mutants = report.files['src/classify.ts'].mutants; if (!args[args.indexOf('--mutate') + 1].includes(':')) { mutants[0].status = 'Timeout'; mutants[0].statusReason = 'worker exited: ENOMEM'; delete mutants[0].killedBy; writeFileSync(path, JSON.stringify(report)); } else if (!existsSync(${marker})) { writeFileSync(${marker}, ''); rmSync(path); } else { for (const mutant of mutants) mutant.replacement += ' '; writeFileSync(path, JSON.stringify(report)); } }`,
+  );
+  const result = repo.runGate("G6");
+  assert.equal(result.status, 1, result.output);
+  assert.equal(result.receipt.results[0].kind, "incomplete-report");
+  assert.deepEqual(
+    refusedReplays(result.receipt).map(({ attempt, status, failure }) => [attempt, status, failure]),
+    [
+      [1, "failed", "G6: missing Stryker mutation report"],
+      [2, "not regenerated", undefined],
+    ],
+  );
+  assert.equal(runs().length, 3);
 });
 
 test("a source the identity scanner cannot read binds every mutant to the whole file's bytes", (t) => {
