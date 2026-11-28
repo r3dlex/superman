@@ -2044,6 +2044,34 @@ test("G6 refuses critical records it cannot bind: unregistered, malformed, missi
   ]);
 });
 
+test("G6 refuses a campaign or dispositions record outside its versioned document shape", (t) => {
+  // A record's document names its version and its one list. Any other shape
+  // is not a reviewed record, whatever its groups or dispositions would say.
+  const refused = (path: string, document: Record<string, unknown>) => {
+    const repo = qualityFixture(t, "ticket/demo-01", (repo) => {
+      const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
+      config.policyInputs.push(path);
+      repo.write(".superman/ci/bootstrap.json", JSON.stringify(config));
+      repo.write(path, JSON.stringify(document));
+    });
+    repo.write("src/critical.ts", CLASSIFY);
+    repo.write("test/critical.test.ts", CLASSIFY_ALL_SIDES);
+    repo.commit();
+    const result = repo.runGate("G6");
+    assert.equal(result.status, 1, result.output);
+    const { kind, reason } = result.receipt.results[0];
+    return { kind, reason };
+  };
+  assert.deepEqual(
+    refused(".superman/ci/critical-campaign.json", { version: 2, root: "src", groups: [campaignGroup()] }),
+    { kind: "policy-refusal", reason: "G6: invalid reviewed .superman/ci/critical-campaign.json" },
+  );
+  assert.deepEqual(refused(".superman/ci/mutation-dispositions.json", { version: 1, dispositions: {} }), {
+    kind: "policy-refusal",
+    reason: "G6: invalid reviewed .superman/ci/mutation-dispositions.json",
+  });
+});
+
 /** Log every Stryker run the gate starts, so a test can count its replays. */
 function logStrykerRuns(repo: ReturnType<typeof fixture>, afterRun = ""): () => string[][] {
   const log = join(repo.root, ".git", "stryker-runs.log");
