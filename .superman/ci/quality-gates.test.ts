@@ -1,7 +1,7 @@
 // Approved raw-gates process seam; coverage depends on all product source src/**.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync, renameSync, rmSync, symlinkSync, utimesSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fixtureEnvironment } from "./fixture-env.ts";
@@ -182,6 +182,61 @@ test("G6 measures first-source mutants with real pinned Stryker and leaves calle
   assert.equal(readFileSync(join(repo.root, "src/classify.ts"), "utf8"), source);
   assert.equal(repo.git("rev-parse", "HEAD").trim(), head);
   assert.equal(repo.git("status", "--porcelain"), "");
+});
+
+/**
+ * The approved base shaped like Gate 1's final head: this checkout's reviewed
+ * quality policy and every input it registers, the retained baseline when the
+ * checkout still carries one, and no product source. Each declared critical
+ * module and case is present and each case passes: what the head proves is
+ * which cases G6 runs, not what they assert.
+ */
+function reviewedHeadFixture(t: TestContext, branch = "ticket/demo-01") {
+  const checkout = resolve(import.meta.dirname, "../..");
+  return qualityFixture(t, branch, (repo) => {
+    const copy = (file: string) => repo.write(file, readFileSync(join(checkout, file), "utf8"));
+    const policy = JSON.parse(readFileSync(join(checkout, ".superman/ci/bootstrap.json"), "utf8"));
+    for (const file of [".superman/ci/bootstrap.json", ...policy.policyInputs]) copy(file);
+    if (existsSync(join(checkout, "superman.ratchet.json"))) copy("superman.ratchet.json");
+    for (const declared of policy.quality.mutation.critical) {
+      repo.write(declared.module, "export {};\n");
+      repo.write(declared.case, "import { test } from 'vitest'; test('declared case', () => {});\n");
+    }
+  });
+}
+
+/** The eight critical-contract groups the reviewed policy declares. */
+const REVIEWED_CRITICAL_GROUPS = [
+  "policy-selection-and-result-completeness",
+  "hbm-artifact-identity-and-receipt-safety",
+  "policy-preflight-and-tool-routing",
+  "coverage-inventory-and-floor-safety",
+  "duplication-and-mutation-evidence",
+  "protected-path-and-traceability-policy",
+  "approval-and-credential-boundaries",
+  "path-and-process-safety",
+];
+
+test("the reviewed head mutates no bootstrap source and still runs its eight critical cases fresh", (t) => {
+  // The input: a scoped G6 run over Gate 1's head, which holds the bootstrap's
+  // own sources and no product source. The outcome: the declared mutation
+  // scope is the product's, so there is nothing to mutate and nothing to
+  // baseline, and the eight declared critical cases still execute fresh.
+  const repo = reviewedHeadFixture(t, "spec/demo");
+  repo.commit();
+  const result = repo.runGate("G6", [], {}, 600_000);
+  assert.equal(result.status, 0, result.output);
+  const outcome = result.receipt.results[0];
+  assert.equal(outcome.status, "n/a");
+  assert.equal(
+    outcome.reason,
+    "no TypeScript source in the applied mutation scope; the declared critical cases executed fresh",
+  );
+  assert.equal(outcome.metrics, undefined);
+  assert.deepEqual(
+    outcome.evidence.criticalCases.map(({ id, status }: { id: string; status: string }) => [id, status]),
+    REVIEWED_CRITICAL_GROUPS.map((id) => [id, "pass"]),
+  );
 });
 
 test("a spec-kind follow-up can commit the exact measured duplication baseline", (t) => {

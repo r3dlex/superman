@@ -64,7 +64,7 @@
       "minLines": 5
     },
     "mutation": {
-      "scope": ["src/**/*.ts", ".superman/ci/**/*.ts", "!**/*.test.ts"],
+      "scope": ["src/**/*.ts", "!**/*.test.ts"],
       "pullRequestScope": ["src/**/*.ts", "!**/*.test.ts"],
       "concurrency": 4,
       "critical": [
