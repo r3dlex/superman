@@ -2161,12 +2161,21 @@ test("a temporal disposition resolves only a confirmed critical hang", (t) => {
   );
 });
 
-/** The replays an unexplained-timeout refusal reports. */
-function refusedReplays(output: string): { attempt: number; durationMs: number; status: string }[] {
-  const match = /unexplained mutant timeout; invalid measurement after (\d) isolated replay\(s\): (\{.*?\})\n/u.exec(
-    output.replaceAll("\\n", "\n").replaceAll('\\"', '"'),
-  );
-  assert.ok(match, output);
+/**
+ * The replays an unexplained-timeout refusal records in the receipt. The
+ * reason is read decoded: the replayed mutant is whichever timeout Stryker
+ * reported first, and its identity may carry quotes (a StringLiteral's `""`)
+ * that no hand-unescaping of stdout restores.
+ */
+function refusedReplays(receipt: { results: { reason: string }[] }): {
+  attempt: number;
+  durationMs: number;
+  status: string;
+}[] {
+  const { reason } = receipt.results[0];
+  const match =
+    /^G6: unexplained mutant timeout; invalid measurement after (\d) isolated replay\(s\): (\{.*\})$/su.exec(reason);
+  assert.ok(match, reason);
   const { replays } = JSON.parse(match[2]);
   assert.equal(replays.length, Number(match[1]));
   return replays;
@@ -2189,7 +2198,7 @@ test("a slowdown under a fixture-local timeoutMS is unexplained after exactly tw
   const result = repo.runGate("G6");
   assert.equal(result.status, 1, result.output);
   assert.equal(result.receipt.results[0].kind, "incomplete-report");
-  const replays = refusedReplays(result.output);
+  const replays = refusedReplays(result.receipt);
   assert.deepEqual(
     replays.map((replay) => [replay.attempt, replay.status]),
     [
@@ -2225,7 +2234,7 @@ test("setup and resource timeouts, rewritten in the report, receive no confirmed
   assert.equal(setup.result.status, 1, setup.result.output);
   assert.equal(setup.result.receipt.results[0].kind, "incomplete-report");
   assert.deepEqual(
-    refusedReplays(setup.result.output).map((replay) => replay.status),
+    refusedReplays(setup.result.receipt).map((replay) => replay.status),
     ["Killed", "Killed"],
   );
   assert.equal(setup.logged.length, 3);
@@ -2237,7 +2246,7 @@ test("setup and resource timeouts, rewritten in the report, receive no confirmed
   assert.equal(resource.result.status, 1, resource.result.output);
   assert.equal(resource.result.receipt.results[0].kind, "incomplete-report");
   assert.deepEqual(
-    refusedReplays(resource.result.output).map((replay) => replay.status),
+    refusedReplays(resource.result.receipt).map((replay) => replay.status),
     ["Timeout", "Timeout"],
   );
   assert.equal(resource.logged.length, 3);
