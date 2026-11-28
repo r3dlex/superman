@@ -347,7 +347,7 @@ superman claim <ticket>          # reserve it across the clone's worktrees
 superman pr open <ticket>        # one PR, as the agent identity
 ```
 
-`next` reads eligibility from merged-base state and excludes tickets that are claimed or already have a PR. `claim` is explicit about release and recovery; it never steals a live claim. `pr open` refuses a conflicting claim or PR, and it never approves or merges. A ticket the PR brings skips `next`: `claim` reserves its new number, and `pr open` refuses unless the branch adds exactly that ticket file.
+`next` reads eligibility from merged-base state and excludes tickets that are claimed or already have a PR. `claim` is explicit about release and recovery; it never steals a live claim. `pr open` refuses a conflicting claim or PR, and it never approves or merges. A ticket the PR brings skips `next` and starts at `claim`.
 
 ### Get fast feedback before committing
 
