@@ -544,6 +544,29 @@ test("a staged run evaluates a staged modification of a tracked file", (t) => {
   assert.equal(typeof observed.deno.receipt?.stagedInputsId, "string");
 });
 
+test("the commit that brings its ticket passes the staged policy preflight in both hosts", (t) => {
+  // The input that reaches the preflight: ticket 02 staged on its own branch
+  // before HEAD holds it. The outcome it produces: both hosts read the
+  // brought ticket from the index, and G4 passes.
+  const repo = fixture(t, ({ root, write }) => {
+    const bootstrap = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
+    bootstrap.stages["pre-commit"].gates = ["G4"];
+    write(".superman/ci/bootstrap.json", `${JSON.stringify(bootstrap, null, 2)}\n`);
+  });
+  const observed = runBoth(repo, ["--stage", "pre-commit"], {}, () => {
+    repo.git("switch", "--quiet", "-c", "ticket/demo-02");
+    repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+    repo.git("add", ".scratch/demo/issues/02-fix.md");
+  });
+  assert.equal(observed.node.status, 0, observed.node.output);
+  assertParity(observed);
+  assert.equal(observed.deno.receipt?.branch, "ticket/demo-02");
+  assert.equal(observed.deno.receipt?.inputScope, "staged");
+  assert.deepEqual(observed.deno.receipt?.results, [
+    { gate: "G4", status: "pass", sharedCheck: "G4/G8 policy preflight" },
+  ]);
+});
+
 test("a local full run refuses a pull-request reference that names another branch", (t) => {
   // The input that reaches the guard: a pull-request reference that names a
   // branch other than the checked out one. The outcome it produces: the

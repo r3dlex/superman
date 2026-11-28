@@ -735,6 +735,25 @@ test("a staged run refuses a tracked modification that was not staged", (t) => {
   assert.match(result.output, /unstaged changes present/u);
 });
 
+test("the commit that brings its ticket passes the staged policy preflight", (t) => {
+  // A staged run's input is the index. The commit that brings ticket 02
+  // stages it before HEAD holds it, so the preflight reads it from the index.
+  const repo = fixture(t, ({ root, write }) => {
+    const bootstrap = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
+    bootstrap.stages["pre-commit"].gates = ["G4"];
+    write(".superman/ci/bootstrap.json", `${JSON.stringify(bootstrap, null, 2)}\n`);
+  });
+  const result = repo.run(undefined, { HEAD_REF: "ticket/demo-02" }, ["--stage", "pre-commit"], () => {
+    repo.git("switch", "--quiet", "-c", "ticket/demo-02");
+    repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+    repo.git("add", ".scratch/demo/issues/02-fix.md");
+  });
+  assert.equal(result.status, 0, result.output);
+  assert.equal(result.receipt.inputScope, "staged");
+  assert.equal(result.receipt.policyPreflight.status, "pass");
+  assert.deepEqual(result.receipt.results, [{ gate: "G4", status: "pass", sharedCheck: "G4/G8 policy preflight" }]);
+});
+
 test("a staged run evaluates a staged modification of a tracked file", (t) => {
   const repo = fixture(t, ({ root, write }) => {
     completePreCommitModel({ root, write });

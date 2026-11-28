@@ -330,6 +330,25 @@ test("the Deno replay reads a brought ticket's Kind from the head the way the No
   assert.equal(replay?.candidateOutcome?.status, "pass");
 });
 
+test("the Deno replay counts the ticket files the Node original counts", (t) => {
+  // A knowledge file in a subdirectory of the base's issues is no ticket 02,
+  // so both runtimes replay the brought ticket instead of reporting it n/a.
+  const repo = fixture(t, "ticket/demo-02");
+  repo.write(".scratch/demo/issues/02-notes/answer.md", "# Notes\n\n**Kind:** knowledge\n");
+  repo.git("update-ref", "refs/remotes/origin/main", repo.commit());
+  repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+  regression(repo);
+  repo.commit();
+  const observed = observe(repo, "G9", "ticket/demo-02");
+  assertParity(observed);
+  assert.equal(gateResult(observed.denoEvidence).status, "pass");
+  assert.equal(
+    (observed.denoEvidence?.behaviorReplay as { baseOutcome?: { category?: string } } | undefined)?.baseOutcome
+      ?.category,
+    "assertion",
+  );
+});
+
 test("the Deno replay keeps a brought refactor blocked the way the Node original does", (t) => {
   // The head's Kind reaches G9's own refactor refusal in both runtimes. A
   // brought knowledge ticket never gets this far: the policy preflight refuses

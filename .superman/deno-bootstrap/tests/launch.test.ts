@@ -14,7 +14,7 @@
 // measurement host uses, and it is harness code: the modules under test never
 // see it.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -428,7 +428,7 @@ test("the Deno pr-policy lets a spec PR carry the agent skills' configuration ex
   assert.equal(deno.stdout, node.stdout);
 });
 
-test("the Deno pr-policy accepts a ticket its PR brings exactly as the Node original does", (t) => {
+test("the Deno pr-policy accepts a brought ticket exactly as the Node original does", (t) => {
   const repo = fixture(t, "ticket/demo-02");
   repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
   repo.write("src/value.ts", "export const value = 1;\n");
@@ -494,8 +494,7 @@ const BROUGHT_REFUSALS: { name: string; branch: string; prepare: (repo: Repo) =>
     name: "a declared knowledge Kind",
     branch: "ticket/demo-02",
     prepare: (repo) => repo.write(".scratch/demo/issues/02-notes.md", "**Kind:** knowledge\n"),
-    refusal:
-      /::error file=\.scratch\/demo\/issues\/02-notes\.md::G8: a ticket its PR brings declares exactly one Kind/u,
+    refusal: /::error file=\.scratch\/demo\/issues\/02-notes\.md::G8: a brought ticket declares exactly one Kind/u,
   },
   {
     name: "a missing Kind",
@@ -507,7 +506,18 @@ const BROUGHT_REFUSALS: { name: string; branch: string; prepare: (repo: Repo) =>
     name: "a symlink ticket",
     branch: "ticket/demo-02",
     prepare: (repo) => symlinkSync("../spec.md\n**Kind:** behavior", join(repo.root, ".scratch/demo/issues/02-fix.md")),
-    refusal: /::error file=\.scratch\/demo\/issues\/02-fix\.md::G8: a ticket its PR brings is a regular file/u,
+    refusal:
+      /::error file=\.scratch\/demo\/issues\/02-fix\.md::G8: a brought ticket is a regular, non-executable file/u,
+  },
+  {
+    name: "an executable ticket",
+    branch: "ticket/demo-02",
+    prepare: (repo) => {
+      bring(repo);
+      chmodSync(join(repo.root, ".scratch/demo/issues/02-fix.md"), 0o755);
+    },
+    refusal:
+      /::error file=\.scratch\/demo\/issues\/02-fix\.md::G8: a brought ticket is a regular, non-executable file/u,
   },
   {
     name: "docs beyond the agent configuration in a spec PR",
@@ -533,6 +543,21 @@ test("the Deno pr-policy refuses what a brought ticket cannot carry exactly as t
       assert.equal(deno.stdout, node.stdout);
     });
   }
+});
+
+test("the Deno pr-policy counts a base ticket whose name is not ASCII exactly as the Node original does", (t) => {
+  // Both runtimes list ticket names unquoted, so the base's ticket 02 holds
+  // its number and the PR cannot bring another ticket 02 beside it.
+  const repo = fixture(t, "ticket/demo-02");
+  repo.write(".scratch/demo/issues/02-überblick.md", "# 02: Überblick\n\n**Kind:** behavior\n");
+  const baseSha = repo.commit();
+  repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+  const headSha = repo.commit();
+  const { node, deno } = policyDecisions({ root: repo.root, baseSha }, "ticket/demo-02", headSha);
+  assert.equal(node.status, 1, `${node.stdout}${node.stderr}`);
+  assert.match(node.stdout, /::error file=\.scratch\/demo\/issues\/02-fix\.md::G4: ticket PRs may only edit/u);
+  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
+  assert.equal(deno.stdout, node.stdout);
 });
 
 test("the Deno pr-policy refuses an approved ticket the base renumbered exactly as the Node original does", (t) => {

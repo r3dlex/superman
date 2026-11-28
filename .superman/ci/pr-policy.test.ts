@@ -1385,7 +1385,7 @@ test("a ticket PR whose number is not on the base brings its own ticket, and its
   }
 });
 
-test("a ticket its PR brings cannot declare knowledge or leave its Kind out", (t) => {
+test("a brought ticket cannot declare knowledge or leave its Kind out", (t) => {
   // Knowledge is content-only and G9 n/a, so only an approved-base ticket may
   // declare it; a brought ticket names behavior or refactor itself.
   for (const [declaration, found] of [
@@ -1400,7 +1400,7 @@ test("a ticket its PR brings cannot declare knowledge or leave its Kind out", (t
     assert.match(
       result.output,
       new RegExp(
-        `::error file=\\.scratch/demo/issues/02-notes\\.md::G8: a ticket its PR brings declares exactly one Kind, behavior or refactor, found ${found}`,
+        `::error file=\\.scratch/demo/issues/02-notes\\.md::G8: a brought ticket declares exactly one Kind, behavior or refactor, found ${found}`,
         "u",
       ),
     );
@@ -1487,14 +1487,29 @@ test("a ticket PR brings only a file it adds, never an approved ticket the base 
   );
 });
 
-test("a ticket its PR brings is a regular file, never a symlink whose target text names a Kind", (t) => {
+test("a brought ticket is a regular file, never a symlink whose target text names a Kind", (t) => {
   const repo = fixture(t, "ticket/demo-02");
   symlinkSync("../spec.md\n**Kind:** behavior", join(repo.root, ".scratch/demo/issues/02-fix.md"));
   const result = repo.check();
   assert.equal(result.status, 1, result.output);
   assert.match(
     result.output,
-    /::error file=\.scratch\/demo\/issues\/02-fix\.md::G8: a ticket its PR brings is a regular file, never a symlink or submodule/u,
+    /::error file=\.scratch\/demo\/issues\/02-fix\.md::G8: a brought ticket is a regular, non-executable file \(mode 100644\), never a symlink or submodule/u,
+  );
+  assert.match(result.output, /^pr-policy: fail \(1\)$/mu);
+});
+
+test("a brought ticket is never an executable file", (t) => {
+  const repo = fixture(t, "ticket/demo-02");
+  repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+  repo.git("add", "--all");
+  repo.git("update-index", "--chmod=+x", ".scratch/demo/issues/02-fix.md");
+  repo.git("commit", "--quiet", "-m", "candidate brings an executable ticket");
+  const result = repo.check(false);
+  assert.equal(result.status, 1, result.output);
+  assert.match(
+    result.output,
+    /::error file=\.scratch\/demo\/issues\/02-fix\.md::G8: a brought ticket is a regular, non-executable file \(mode 100644\)/u,
   );
   assert.match(result.output, /^pr-policy: fail \(1\)$/mu);
 });
@@ -1510,6 +1525,22 @@ test("a ticket PR cannot bring a number the base holds under another spelling", 
     result.output,
     /::error::G8: origin\/main holds ticket 1 as \.scratch\/demo\/issues\/01-knowledge\.md, so this PR cannot bring it/u,
   );
+});
+
+test("a base ticket whose name is not ASCII still holds its number", (t) => {
+  // G8 lists ticket names unquoted, as G9 does, so the base's ticket 02 is
+  // found and the PR cannot bring another ticket 02 beside it.
+  const repo = fixture(t, "ticket/demo-02");
+  repo.write(".scratch/demo/issues/02-überblick.md", "# 02: Überblick\n\n**Kind:** behavior\n");
+  repo.git("add", "--all");
+  repo.git("commit", "--quiet", "-m", "approved ticket 02");
+  repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+  const result = repo.check();
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /^kind: ticket \(demo #02, Kind: behavior\)$/mu);
+  assert.match(result.output, /::error file=\.scratch\/demo\/issues\/02-fix\.md::G4: ticket PRs may only edit/u);
+  assert.match(result.output, /^pr-policy: fail \(1\)$/mu);
 });
 
 test("policy gaps: ticket work cannot rewrite its own body, another ticket or the approved spec", (t) => {

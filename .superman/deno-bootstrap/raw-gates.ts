@@ -356,23 +356,25 @@ try {
       if (!ticket) throw new Error("G9: invalid or missing HEAD_REF");
       const [, slug, number] = ticket;
       git("cat-file", "-e", `${receipt.baseSha}:.scratch/${slug}/spec.md`);
-      const numbered = (commit: string) =>
-        git("ls-tree", "-r", "--name-only", "-z", commit, "--", `.scratch/${slug}/issues/`)
+      // This branch's ticket files, counted as G8 in pr-policy.ts counts them:
+      // Markdown files directly under the issues directory, each named by its
+      // leading number, spelled as the branch spells it.
+      const ticketDir = `.scratch/${slug}/issues/`;
+      const thisTicket = (commit: string) =>
+        git("ls-tree", "-r", "--name-only", "-z", commit, "--", ticketDir)
           .split("\0")
-          .filter((file) => file.startsWith(`.scratch/${slug}/issues/${number}-`) && file.endsWith(".md"));
-      // A ticket whose number the approved base lacks is brought by its PR,
-      // so its Kind is read from the head. The G4/G8 preflight admits only
-      // that one added file; G9 reads it.
-      const approved = numbered(String(receipt.baseSha));
+          .filter((file) => /^\d+-[^/]*\.md$/u.test(file.slice(ticketDir.length)))
+          .filter((file) => file.startsWith(`${ticketDir}${number}-`));
+      // A brought ticket's Kind is read from the head: the approved base lacks
+      // its number. The G4/G8 preflight admits only the one file the PR adds,
+      // with a behavior or refactor Kind, so knowledge comes from the base.
+      const approved = thisTicket(String(receipt.baseSha));
       const revision = String(approved.length ? receipt.baseSha : receipt.headSha);
-      const files = approved.length ? approved : numbered(revision);
-      if (files.length !== 1) throw new Error("G9: expected exactly one approved-base ticket, or one its PR brings");
+      const files = approved.length ? approved : thisTicket(revision);
+      if (files.length !== 1) throw new Error("G9: expected exactly one approved-base ticket, or one brought ticket");
       const kinds = [...git("show", `${revision}:${files[0]}`).matchAll(/^(?:\*\*)?Kind:(?:\*\*)?\s*(\S+)\s*$/gmu)];
       if (kinds.length !== 1 || !["behavior", "refactor", "knowledge"].includes(kinds[0][1]))
         throw new Error("G9: missing or unknown approved-base Kind");
-      // Knowledge makes G9 inapplicable, so only the approved base may declare it.
-      if (kinds[0][1] === "knowledge" && !approved.length)
-        throw new Error("G9: only an approved-base ticket may declare Kind knowledge");
       if (kinds[0][1] === "knowledge") reason = "knowledge-only ticket";
       if (kinds[0][1] === "refactor")
         throw new Error("G9: refactor blocked; full-suite-at-every-commit replay is not implemented");
@@ -506,7 +508,13 @@ try {
   const results: Record<string, unknown>[] = [];
   let policyError: string | undefined;
   try {
-    receipt.policyPreflight = await directGate("G4", context);
+    // A staged run's input is the index, and the commit that brings a ticket
+    // stages it before HEAD holds it: the preflight reads a brought ticket
+    // from the index (pr-policy.ts). Every other run reads the commit.
+    receipt.policyPreflight = await directGate("G4", {
+      ...context,
+      env: { ...context.env, STAGED_INDEX: declared.scope === "staged" ? "1" : "" },
+    });
   } catch (error) {
     policyError = error instanceof Error ? error.message : String(error);
     const kind = failureKind(error);
