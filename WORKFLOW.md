@@ -26,7 +26,7 @@ André's rule (2026-11-08) for every implementation and activity in this reposit
 
 A fitting Matt skill outside this set runs too. The set superman delivers and pins is the one [spec §5.6](.scratch/superman-v0/spec.md#56-skills-installation-and-context-budget) names; growing it is a §5.6 decision.
 
-The skills run configured for this repository: the tracker is `.scratch/<slug>/`, and the domain documents are [GLOSSARY.md](GLOSSARY.md) and [docs/adr/](docs/adr/). `setup-matt-pocock-skills` writes that configuration into `AGENTS.md` and `docs/agents/` in its own spec-kind PR, right after Gate 1 merges and before ticket 01 (André, 2026-11-08).
+The skills run configured for this repository: the tracker is `.scratch/<slug>/`, and the domain documents are [GLOSSARY.md](GLOSSARY.md) and [docs/adr/](docs/adr/). `setup-matt-pocock-skills` wrote that configuration into [AGENTS.md](AGENTS.md) and [docs/agents/](docs/agents/).
 
 **Once `superman` exists**, every command runs through it. superman invokes the skills — `ship` runs `implement`, `tdd`, `code-review` and `pr`, and planning stays `grill-with-docs` → `to-spec` → `to-tickets` — and keeps their configuration current through `superman init` and `superman skills lock|sync|verify`.
 
@@ -49,7 +49,7 @@ When it is unclear which flow applies, run `grill-with-docs` first.
 - **TDD is the only way to implement.** Every change to code, tests, config, workflows or policy goes red → green → refactor through `tdd`, directly or inside `implement`, with the red at the public seam that observes the change. Prose-only changes (records, WORKFLOW/README/GLOSSARY, ADR text) and evidence-only steps carry no red step.
 - **André decides five things:** his grilling answers, `to-spec`'s test seams, `to-tickets`' breakdown, the exact-head approval and the merge. The agent pushes and opens PRs as the App identity, so main's last-push rule always finds an approver other than the pusher.
 - **Gates are named by stage:** `pre-commit` on every commit, `pre-pr` before the push, `ci` on the PR. [Today's bootstrap](#todays-bootstrap--what-actually-runs) holds each stage's command; with superman each becomes `superman gate <stage>`.
-- **A bugfix or a small change request brings its own ticket.** Small means one ticket's worth that changes no spec section, ADR, Archgate rule or protected path. The branch is `ticket/<slug>-<nn>` with a new `<nn>`, and the PR adds exactly that ticket file under `.scratch/`; G8 reads the ticket from the PR's head and G9 applies by its `Kind:`. This route is live once the policy PR after Gate 1 merges. Until then the ticket lands first in a spec PR, and the ticket PR follows that merge.
+- **A bugfix or a small change request brings its own ticket.** Small means one ticket's worth that changes no spec section, ADR, Archgate rule or protected path. The branch is `ticket/<slug>-<nn>` with a `<nn>` the base has no ticket for, and the PR adds exactly that ticket file under `.scratch/`; G8 reads the ticket from the PR's head and G9 applies by its `Kind:`, which is `behavior` or `refactor` (spec §5.4).
 - **Each superman command replaces today's steps in the PR that makes it real.** When every step of a flow runs through superman, its superman diagram becomes the flow and today's is deleted.
 
 Optional in every flow:
@@ -300,8 +300,10 @@ sequenceDiagram
         A->>GH: approve the exact head, merge
     end
     loop each ticket
-        opt the ticket is already on main
+        alt the ticket is already on main
             Ag->>S: next, then claim TICKET
+        else the PR brings it
+            Ag->>S: claim TICKET, its new number
         end
         Note over Ag,S: ship drives the steps below
         Ag->>Ag: /implement, tdd, then code-review
@@ -345,7 +347,7 @@ superman claim <ticket>          # reserve it across the clone's worktrees
 superman pr open <ticket>        # one PR, as the agent identity
 ```
 
-`next` reads eligibility from merged-base state and excludes tickets that are claimed or already have a PR. `claim` is explicit about release and recovery; it never steals a live claim. `pr open` refuses a conflicting claim or PR, and it never approves or merges.
+`next` reads eligibility from merged-base state and excludes tickets that are claimed or already have a PR. `claim` is explicit about release and recovery; it never steals a live claim. `pr open` refuses a conflicting claim or PR, and it never approves or merges. A ticket the PR brings skips `next`: `claim` reserves its new number, and `pr open` refuses unless the branch adds exactly that ticket file.
 
 ### Get fast feedback before committing
 

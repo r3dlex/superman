@@ -30,6 +30,6 @@ Ticket 01 then starts under today's Node gates.
 | --- | --- | --- | --- |
 | A1 | The Deno cutover: its own spec PR; the Deno evaluator becomes the only one, and Node stays only until this PR merges | Alongside tickets, after Gate 1 merges | open |
 | A2 | `spec/superman-v0-baselines` records the first product baseline in `superman.ratchet.json` (decision 12) | After ticket 01, before ticket 02 | open |
-| A3 | `spec/superman-v0-flows` | Right after Gate 1 merges, before ticket 01 (decision 10) | open |
+| A3 | `spec/superman-v0--flows`: the small-ticket policy and the Matt-skills setup, authorized by decision 20 | Right after Gate 1 merges, before ticket 01 (decision 10) | open |
 
 **Open for André:** whether tickets 05 and 06, which build on the Deno evaluator's fixtures, wait for the Deno cutover (A1). A test helper module under `test/` fails coverage today: `coverage.json`'s reviewed exclusions model `*.test.ts` and `*.d.ts`, not `bootstrap.json`'s `test.support`. Ticket 01 needs none; a later ticket that does needs a spec-kind change first (proposed: `spec/superman-v0-baselines`, before ticket 02). ADR 0016:30 still calls the Archgate linux-arm64 acceptance a blocker; the documentation PR corrects it.

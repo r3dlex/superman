@@ -14,6 +14,7 @@
 
 - [ ] `ship` is ≤150 lines and `adr-rule` ≤80 lines; SUP-004 passes on them and fails on a fixture with 151 lines or a missing `disable-model-invocation`.
 - [ ] The workflow never requests a red commit, hook bypass, direct main status write or agent approval/merge; failure/conflict keeps the claim visible until explicit recovery.
+- [ ] **(2026-11-28)** `ship` takes a brought ticket from the PR's head.
 
 Start by walking the outline against a claimed ticket fixture and a normal green-only TDD history.
 - [ ] Both skills reference Pocock skills by their installed names and never copy Pocock text.

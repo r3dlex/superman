@@ -4,7 +4,7 @@
 
 **What to build:** `superman --version` prints the reviewed version: the first product source, built test-first. Tests import the CLI's portable TypeScript in-process under Vitest, so plain V8 coverage and plain Stryker measure it with no bridge, and one process test runs the command under real Deno 2.9.8 (spec §16's product-code seam, André 2026-11-28). The PR records the first product measurements.
 
-**Blocked by:** Gate 1 bootstrap, spec/superman-v0-flows
+**Blocked by:** Gate 1 bootstrap, spec/superman-v0--flows
 
 **Status:** blocked
 
@@ -12,7 +12,7 @@
 
 **Protected-path follow-up:** `spec/superman-v0-baselines` records the approved first product measurements before ticket 02 or another source ticket proceeds.
 
-`Gate 1 bootstrap` is spec §17's frozen list, and [gate1-checklist.md](../gate1-checklist.md) holds its status. Whether `spec/superman-v0-flows` still precedes this ticket is open for André there. Configuration, pin, rule and evaluator changes belong to spec PRs (G4).
+`Gate 1 bootstrap` is spec §17's frozen list, and [gate1-checklist.md](../gate1-checklist.md) holds its status and row A3's. `spec/superman-v0--flows` precedes this ticket (André, 2026-11-28: "Before ticket 01, as decided"). Configuration, pin, rule and evaluator changes belong to spec PRs (G4).
 
 - [ ] Red first: an in-process Vitest test imports the CLI's portable TypeScript and expects `--version` to print the reviewed version. It fails for the missing behavior, and G9 replays it red on the approved base and green on the candidate.
 - [ ] One process test checks that `superman --version` exits 0 under real Deno 2.9.8. A missing or wrong runtime there is a tool error, never feature-red.
