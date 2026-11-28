@@ -4292,12 +4292,12 @@ Node and Deno printed identical output in every case.
 - **Ticket 06:** GC01, GC02, GC05, M05, M06, and M07's audit workflow, cadence and clock.
 - **Ticket 07:** M07's merge consequences.
 - **The Deno cutover spec PR:** the Deno prerequisites outside the frozen rows, GC06, GC08, M02's and M03's native runs, M08's campaign review and the Deno inventory's carried floors.
-- **The documentation PR after merge:** GC07, GC09's owner criteria and GC10.
+- **The documentation spec-kind PR after merge (`spec/superman-v0-docs`):** GC07, GC09's owner criteria and GC10.
 - **MP4–MP7** follow their M rows: MP4 (M05) waits; MP5 (M06) and MP6 (M07, M08's recording) moved to tickets 06 and 07; MP7's native runs and review moved to the Deno cutover.
 
 **Two owners differ from the coordinator's proposal**, chosen on reading the tickets:
 - M06 goes to ticket 06, not tickets 12 and 13: ticket 06 already carries the interim risk selector and the deadline fixtures, and ticket 13 replaces that selector later.
-- GC07 goes to the documentation PR, not ticket 09: G4 refuses a ticket PR that changes `docs/adr/**` or `.archgate/**` (`pr-policy.ts:12–13`).
+- GC07 goes to the documentation spec-kind PR (`spec/superman-v0-docs`), not ticket 09: G4 refuses a ticket PR that changes `docs/adr/**` or `.archgate/**` (`pr-policy.ts:12–13`).
 
 **Skills.** `to-spec` and `to-tickets` ran from their installed OpenCode definitions, as amendments in place: the spec and tickets keep their ids, and no ticket was added. Their user checks map to André's popups: decision 5 is `to-spec`'s seam check, and decision 4's owner set is `to-tickets`' breakdown check. `mattpocock-skills:writing-for-agents` ran before writing; it is why Gate 1 status now lives in one file.
 

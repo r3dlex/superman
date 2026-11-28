@@ -22,4 +22,6 @@
 - [ ] The three required legs pass every applicable gate on the PR's head.
 - [ ] The PR body records the first product measurements for André's review and for `spec/superman-v0-baselines`: full-corpus duplication, raw mutation outcomes and the tsrs result per platform.
 
+**Mutation note (unverified).** G6 runs Stryker over `src/` in place, and the instrumented source reads `process.env.__STRYKER_ACTIVE_MUTANT__`. The Deno process test runs that instrumented source, so either its `deno run` grants `--allow-env=__STRYKER_ACTIVE_MUTANT__` or Stryker's run leaves it out. Settle which with a red run before relying on the mutation result.
+
 Start with the red in-process `--version` test.
