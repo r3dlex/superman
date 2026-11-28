@@ -49,7 +49,7 @@ When it is unclear which flow applies, run `grill-with-docs` first.
 - **TDD is the only way to implement.** Every change to code, tests, config, workflows or policy goes red → green → refactor through `tdd`, directly or inside `implement`, with the red at the public seam that observes the change. Prose-only changes (records, WORKFLOW/README/GLOSSARY, ADR text) and evidence-only steps carry no red step.
 - **André decides five things:** his grilling answers, `to-spec`'s test seams, `to-tickets`' breakdown, the exact-head approval and the merge. The agent pushes and opens PRs as the App identity, so main's last-push rule always finds an approver other than the pusher.
 - **Gates are named by stage:** `pre-commit` on every commit, `pre-pr` before the push, `ci` on the PR. [Today's bootstrap](#todays-bootstrap--what-actually-runs) holds each stage's command; with superman each becomes `superman gate <stage>`.
-- **A bugfix or a small change request brings its own ticket.** Small means one ticket's worth that changes no spec section, ADR, Archgate rule or protected path. The branch is `ticket/<slug>-<nn>` with a `<nn>` the base has no ticket for, and the PR adds exactly that ticket file under `.scratch/`; G8 reads the ticket from the PR's head and G9 applies by its `Kind:`, which is `behavior` or `refactor` (spec §5.4).
+- **A bugfix or a [small](#change-request) change request brings its own ticket, a brought ticket.** The branch is `ticket/<slug>-<nn>` with a `<nn>` that no ticket on main and no open PR holds, and the PR adds exactly that ticket file under `.scratch/`; G8 reads the ticket from the PR's head and G9 applies by the `Kind:` the PR declares, `behavior` or `refactor` (spec §5.4).
 - **Each superman command replaces today's steps in the PR that makes it real.** When every step of a flow runs through superman, its superman diagram becomes the flow and today's is deleted.
 
 Optional in every flow:
@@ -158,7 +158,8 @@ sequenceDiagram
         Ag->>Ag: move the test to the process seam, record why
     end
     Ag->>Ag: diagnose the cause from the red loop
-    Ag->>A: /to-tickets, a Kind behavior ticket naming the red test
+    Ag->>GH: pick NN, a number no ticket on main and no open PR holds
+    Ag->>A: /to-tickets, a Kind behavior ticket NN naming the red test
     A-->>Ag: approved
     Ag->>Ag: branch ticket/SLUG-NN, the PR brings its ticket
     Ag->>Ag: /implement, tdd turns the test green, then code-review
@@ -178,7 +179,7 @@ sequenceDiagram
 1. **Reproduce** with `diagnosing-bugs`: a unit test at the exported function of the module where the bug lives. *Done when* it is red for the bug itself (an assertion or a missing behavior, not a syntax, fixture or tool failure), before any diagnosis or fix.
 2. **Climb** only when the bug cannot show at that seam: move the test to the process seam and record why. *Done when* that test is red.
 3. **Diagnose** from the red loop. *Done when* the cause is named with the loop's evidence.
-4. **Ticket**: `to-tickets` writes a `Kind: behavior` ticket whose acceptance criterion is the red test. *Done when* André approves it.
+4. **Ticket**: `to-tickets` writes a `Kind: behavior` ticket whose acceptance criterion is the red test, numbered with a number that no ticket on main and no open PR holds. *Done when* André approves it.
 5. **Fix** with `implement`, which runs `tdd` and then `code-review`, on `ticket/<slug>-<nn>`, the PR bringing its ticket. *Done when* the red test is green, stays as the regression test, and code-review has no open finding.
 6. **Check** with `pre-commit` on each commit and `pre-pr` on the head. *Done when* both receipts are green.
 7. **Propose**: `pr` writes the body, and the agent pushes and opens the PR as the App. *Done when* `ci` passes, with G9 replaying the regression test red on the base and green on the head.
@@ -347,7 +348,7 @@ superman claim <ticket>          # reserve it across the clone's worktrees
 superman pr open <ticket>        # one PR, as the agent identity
 ```
 
-`next` reads eligibility from merged-base state and excludes tickets that are claimed or already have a PR. `claim` is explicit about release and recovery; it never steals a live claim. `pr open` refuses a conflicting claim or PR, and it never approves or merges. A ticket the PR brings skips `next` and starts at `claim`.
+`next` reads eligibility from merged-base state and excludes tickets that are claimed or already have a PR. `claim` is explicit about release and recovery; it never steals a live claim. A brought ticket skips `next` and starts at `claim`.
 
 ### Get fast feedback before committing
 

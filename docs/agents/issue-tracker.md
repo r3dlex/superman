@@ -7,13 +7,13 @@ Issues and specs for this repo live as markdown files in `.scratch/`.
 - One feature per directory: `.scratch/<feature-slug>/`
 - The spec is `.scratch/<feature-slug>/spec.md`
 - Implementation issues are one file per ticket at `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01`, never a single combined tickets file
-- Each ticket carries `**Blocked by:**`, `**Status:**` and `**Kind:**` lines near the top. `Kind` is `behavior`, `refactor` or `knowledge`, and `Status` agrees with the readiness its `Blocked by:` line computes (spec §5.3)
+- Each ticket carries `**Blocked by:**`, `**Status:**` and `**Kind:**` lines near the top. `Kind` is `behavior`, `refactor` or `knowledge`, and `Status` agrees with the readiness its `Blocked by:` line computes, where a blocker counts once it has merged (spec §5.3)
 - A ticket is claimed with `superman claim <ticket>` (spec §5.2), never by a `Status:` edit; until that command exists, today's flows in [WORKFLOW.md](../../WORKFLOW.md) take no claim
 - Comments and conversation history append to the bottom of the file under a `## Comments` heading
 
 ## Tracker files change through PRs
 
-A `spec/<slug>` PR may change any file under `.scratch/<slug>/`. A `ticket/<slug>-<nn>` PR changes only its own ticket's `Status:` line, or, when the base holds no ticket `<nn>`, adds exactly its own ticket file with `Kind: behavior` or `Kind: refactor` (spec §5.4). [WORKFLOW.md](../../WORKFLOW.md) holds the flow for each.
+A `spec/<slug>` PR may change any file under `.scratch/<slug>/`. A `ticket/<slug>-<nn>` PR changes only its own ticket's `Status:` line, or, when the base holds no ticket `<nn>`, adds its own brought ticket with `Kind: behavior` or `Kind: refactor` (spec §5.4). [WORKFLOW.md](../../WORKFLOW.md) holds the flow for each.
 
 ## When a skill says "publish to the issue tracker"
 

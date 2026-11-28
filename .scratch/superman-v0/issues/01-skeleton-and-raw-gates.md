@@ -6,7 +6,7 @@
 
 **Blocked by:** Gate 1 bootstrap, spec/superman-v0--flows
 
-**Status:** blocked
+**Status:** ready-for-agent
 
 **Kind:** behavior
 

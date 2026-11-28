@@ -4,12 +4,12 @@ Before a chore, change request or bugfix, follow its flow in WORKFLOW.md.
 
 ### Issue tracker
 
-Local Markdown under `.scratch/<slug>/`: the spec is `spec.md`, and each ticket is `issues/<NN>-<slug>.md`. See `docs/agents/issue-tracker.md`.
+Before you read, write or publish a ticket or spec, read `docs/agents/issue-tracker.md`. Both are local Markdown under `.scratch/<slug>/`.
 
 ### Triage labels
 
-The five default triage roles, each label string equal to its role name. See `docs/agents/triage-labels.md`.
+When a skill names a triage role, read `docs/agents/triage-labels.md`. Each label string equals its role name.
 
 ### Domain docs
 
-Single-context: `GLOSSARY.md` and `docs/adr/` at the root. See `docs/agents/domain.md`.
+Before you explore the code or name a domain concept, read `docs/agents/domain.md`. One context: `GLOSSARY.md` and `docs/adr/` at the root.

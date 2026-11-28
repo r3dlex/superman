@@ -24,12 +24,16 @@ _Avoid_: PRD, plan, design doc
 One thin vertical slice of a spec, built and merged as exactly one implementation PR.
 _Avoid_: issue, task, story
 
+**Brought ticket**:
+A ticket that the ticket PR implementing it adds, when the base holds no ticket of its number: a bugfix or a small change request. Its PR declares its Kind, behavior or refactor.
+_Avoid_: ticket its PR brings, self-filed ticket
+
 **Ticket claim**:
 An exclusive reservation of a ticket for one active worker, distinct from the ticket's completion status.
 _Avoid_: claimed status (alone does not coordinate workers)
 
 **Kind**:
-The ticket's declared change type, `behavior`, `refactor` or content-only `knowledge`, fixed at Gate 1. Knowledge work cannot change code or policy and has no code-behavior replay.
+The ticket's declared change type, `behavior`, `refactor` or content-only `knowledge`, fixed at Gate 1, except that a brought ticket's PR declares its Kind, behavior or refactor only; any later change is spec-kind. Knowledge work cannot change code or policy and has no code-behavior replay.
 _Avoid_: type, category
 
 **Spec-kind PR**:

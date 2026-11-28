@@ -19,7 +19,7 @@
 - [ ] Standalone local drift warnings are not full-gate exemptions: full pre-PR/CI applies the same required lock/catalog/list integrity checks under §5.4/§8.5. Preserve the upstream pin, unmodified skill files and existing distinction between a local warning and a full quality verdict.
 - [ ] `pocock:` prefixed handoffs between Pocock skills resolve (VERIFY resolved and recorded).
 - [ ] `next` lists only merged-base ready tickets with verified blockers, no shared claim and no conflicting ticket PR; a dirty/unmerged `Status: resolved` cannot unblock dependents.
-- [ ] **(2026-11-28)** `next` never lists a ticket its PR brings (spec §5.4), and `claim` reserves that ticket's number only when no base ticket, live claim or open PR holds it (spec §5.2).
+- [ ] **(2026-11-28)** `next` never lists a brought ticket (spec §5.4), and `claim` reserves its number only when no base ticket, live claim or open PR holds it (spec §5.2). This closes an open gap: until `claim` exists, two open PRs can bring one number, the first to merge holds it, and G8 refuses the other on a base that holds it.
 - [ ] No skill file is ever edited by superman (test asserts files are byte-identical after sync).
 - [ ] Lock updates preserve actual runtime/tool/profile identities (§5.10) and the one canonical release-tree skill hashes. A planning-complete spec or existing ready label does not satisfy Gate 1/named activation blockers; unknown evidence remains ineligible.
 - [ ] Two concurrent process fixtures attempting one claim yield exactly one winner across worktrees, including a worktree with a `.git` file; live claims cannot be silently stolen and stale recovery is explicit.
