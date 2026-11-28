@@ -186,8 +186,8 @@ test("G6 measures first-source mutants with real pinned Stryker and leaves calle
 
 /**
  * The approved base shaped like Gate 1's final head: this checkout's reviewed
- * quality policy and every input it registers, the retained baseline when the
- * checkout still carries one, and no product source. Each declared critical
+ * quality policy and every input it registers, no ratchet (Gate 1 deletes it)
+ * and no product source. Each declared critical
  * module and case is present and each case passes: what the head proves is
  * which cases G6 runs, not what they assert.
  */
@@ -197,7 +197,6 @@ function reviewedHeadFixture(t: TestContext, branch = "ticket/demo-01") {
     const copy = (file: string) => repo.write(file, readFileSync(join(checkout, file), "utf8"));
     const policy = JSON.parse(readFileSync(join(checkout, ".superman/ci/bootstrap.json"), "utf8"));
     for (const file of [".superman/ci/bootstrap.json", ...policy.policyInputs]) copy(file);
-    if (existsSync(join(checkout, "superman.ratchet.json"))) copy("superman.ratchet.json");
     for (const declared of policy.quality.mutation.critical) {
       repo.write(declared.module, "export {};\n");
       repo.write(declared.case, "import { test } from 'vitest'; test('declared case', () => {});\n");
