@@ -23,5 +23,6 @@
 - [ ] Base-declared Kind: knowledge permits only wiki/candidates/own Status and marks G9 inapplicable; attempted code/tests/ratchet/policy/raw/lock edits or self-reclassification fail, while G12/privacy/human approval remain required.
 - [ ] Preserve the already-proved Deno bootstrap fixtures for runtime/version/config/lock/import-map/declaration/permission/entrypoint/build input closure, prohibited imports/spawn/bypass/suppressions and unknown indirection. Real-Deno G9 rejects runtime/config/permission/tool/setup failures as feature-red evidence; it observes approved-base/candidate behavior with actual runtime/source identities. This ticket does not first implement the governing bootstrap support (§17).
 - [ ] Preserve SUP-005's declared Deno comment-namespace negative fixtures and inert literal/template/regex/documentation controls through the real pinned-engine process seam. The completed local preparation is not relabeled as actual-Deno collection or complete Gate 1 evidence.
+- [ ] **(2026-11-28, GC03 from Gate 1)** When G9's approved-base replay path is not implemented, the receipt records the distinct `unimplemented` kind and G9 still fails closed; fixtures distinguish it from `pass`, `n/a` and a feature-red failure (spec §5.4).
 
 Start with a single green commit whose test is red on base and green on candidate, then the broken-test counterexample.

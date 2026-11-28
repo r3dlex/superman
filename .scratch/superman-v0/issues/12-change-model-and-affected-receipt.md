@@ -12,7 +12,7 @@
 
 **Protected-path follow-up:** None (config wiring is ticket 24's follow-up; fixtures carry their own config).
 
-Raw bootstrap completion of §17 M01–M08 is a prerequisite to ticket 01. This later shared model supplies ticket 13's replacement for that proved risk selector; provider/cache activation follows its existing dependencies.
+Ticket 06 first implements M06's risk selection, moved there from Gate 1 on 2026-11-28 (spec §17). This later shared model supplies ticket 13's replacement for that selector; provider/cache activation follows its existing dependencies.
 
 - [ ] A fixture repo where a glob-mapped file changes yields `mode: "affected"` with one target, its provider `glob` and a reason naming the file; the test is written first and fails before the change model exists.
 - [ ] Changing a file under each built-in force-full group (a protected path, a lockfile, `tsconfig.json`, `.moon/workspace.yml`, a configured `global` path) yields `mode: "full"` and `forceFull` naming the file and group.

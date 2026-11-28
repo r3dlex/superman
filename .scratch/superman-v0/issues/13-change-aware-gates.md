@@ -2,7 +2,7 @@
 
 **Milestone:** M7b **(M1 amendment 3)**
 
-**What to build:** Apply spec §5.7's gate-specific conservative scope/eligibility table to one model: ordinary test targets, verified complete-project typechecks/reverse dependents with full fallback, fresh risk-affected mutation with complete invalidation inputs, and supported architecture/lint scopes. G5 retains the full approved corpus before merge; critical acceptance/policy/integrity/replay/security checks stay fresh outside narrowing/reuse. Replace ticket 06's interim selector while preserving the mutation behavior already proved before ticket 01.
+**What to build:** Apply spec §5.7's gate-specific conservative scope/eligibility table to one model: ordinary test targets, verified complete-project typechecks/reverse dependents with full fallback, fresh risk-affected mutation with complete invalidation inputs, and supported architecture/lint scopes. G5 retains the full approved corpus before merge; critical acceptance/policy/integrity/replay/security checks stay fresh outside narrowing/reuse. Replace ticket 06's interim selector while preserving the mutation behavior ticket 06 implements.
 
 **Blocked by:** 12
 

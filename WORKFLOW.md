@@ -1,6 +1,6 @@
 # superman workflows
 
-**Status.** The `superman` CLI is **specified, not implemented**. This repository currently runs the Node bootstrap described in [Today's bootstrap](#todays-bootstrap-what-actually-runs); the Deno candidate beside it is parallel and non-admitting.
+**Status.** The `superman` CLI is **specified, not implemented**. This repository currently runs the Node bootstrap described in [Today's bootstrap](#todays-bootstrap-what-actually-runs); the Deno candidate beside it is parallel and non-admitting. It becomes the only evaluator through its own spec PR after Gate 1 merges (André, 2026-11-28).
 
 **How to read this.** The command *contract* — exact flags, exit codes, what each command must refuse — lives in [spec §5.2](.scratch/superman-v0/spec.md#52-cli-commands) and is not repeated here. This document holds the operational map: **which command answers which question, in what order, and what its result does and does not prove.** Where a row here says "contract", the spec is the authority; where it says a number or a path, the repository is the authority and the environment wins.
 
@@ -432,7 +432,7 @@ The CLI does not exist yet. These are the real entry points in this repository, 
 | `<pinned deno> deno run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/coverage.ts` | The Deno candidate collector. Its receipt is what the Node collector binds; its floor is carried, not met. |
 | `<pinned archgate> check --strict --output json` | The rule engine for `.archgate/adrs/**`. |
 | `node --test .superman/ci/*.test.ts` | The bootstrap suites. |
-| `node .superman/ci/raw-gates.ts --gate G6` | The mutation measurement, on its own: the whole declared scope, the change compared at base and at candidate. It is the lane that carries the first-measurement survivor treatment. It is not part of the pull-request leg. |
+| `node .superman/ci/raw-gates.ts --gate G6` | The mutation measurement, on its own: the whole declared scope, the change compared at base and at candidate. André narrowed that scope to product `src/` on 2026-11-28; `.superman/ci/**` leaves it when `spec/superman-v0--g6product` lands, and the bootstrap's own mutation evidence is the critical campaign. It is the lane that carries the first-measurement survivor treatment. It is not part of the pull-request leg. |
 | `node .superman/ci/raw-gates.ts --stage nightly` | The uncached full run: the whole declared scope, measured whole, at the previous `main` and at `main`. The declared pull-request scope and the whole scope are two declared scopes, and each lane applies the one it declares. |
 
 The declared gate inventory per stage lives in `.superman/ci/bootstrap.json` under `stages` — read it there, not from this document. The pinned tool versions live in the same file under `tools`.
@@ -449,8 +449,8 @@ Each result is evidence for one question. Stating what it proves keeps the rest 
 | A red–green replay | Regression sensitivity: the behaviour test fails on the approved base and passes on the candidate. | The order in which the change was authored. |
 | A candidate measurement | The Deno surface's own numbers, attributed to the collector that produced them. | A substitute for the Node required result before approval and merge. |
 | A green gate | That gate's own deterministic check passed on the evaluated revision. | An approval. Only the [approver](GLOSSARY.md) merges, on the exact head. |
-| A pull-request G6 result | The declared pull-request mutation scope, compared at base and candidate, and the declared critical cases executed fresh outside affected selection and result caches. | The whole-scope measurement. That is the nightly's and the owner's, and the receipt names the scope it applied. |
-| A full-corpus G6 result | The measurement of the whole declared scope against the full-repository baseline, with the raw survivors. | A pull-request result. It is its own lane, and it is the one that carries the survivor treatment. |
+| A pull-request G6 result | The declared pull-request mutation scope, product `src/` only, compared at base and candidate, and the declared critical cases executed fresh outside affected selection and result caches. | The whole-scope measurement. That is the nightly's and the owner's, and the receipt names the scope it applied. |
+| A full-corpus G6 result | The measurement of the whole declared scope, product `src/` only, with the raw survivors, against the product baseline once `spec/superman-v0-baselines` records one after ticket 01. | A pull-request result, or mutation evidence for the bootstrap, which is the critical campaign's. It is its own lane, and it is the one that carries the survivor treatment. |
 
 ## Where the authority lives
 
@@ -464,5 +464,6 @@ Each result is evidence for one question. Stating what it proves keeps the rest 
 | How a preparation step is judged | [ADR 0018](docs/adr/0018-admission-evidence-not-tool-correctness.md) |
 | The vocabulary | [GLOSSARY.md](GLOSSARY.md) |
 | The decisions | [docs/adr/](docs/adr/) (why) and [.archgate/adrs/](.archgate/adrs/) (enforced) |
-| The preparation's live status | [.scratch/superman-v0/gate1-preparation.md](.scratch/superman-v0/gate1-preparation.md) |
+| The preparation's live status | [.scratch/superman-v0/gate1-checklist.md](.scratch/superman-v0/gate1-checklist.md) |
+| The preparation's decisions and history | [.scratch/superman-v0/gate1-preparation.md](.scratch/superman-v0/gate1-preparation.md) |
 | The measurements | [.superman/ci/bootstrap-evidence.md](.superman/ci/bootstrap-evidence.md) |
