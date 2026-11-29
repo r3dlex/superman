@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -99,4 +99,41 @@ test("a missing config file is one line and exit 2", () => {
     stdout: "",
     stderr: "superman.config.json: not found\n",
   });
+});
+
+test("invalid JSON is one line and exit 2", () => {
+  const directory = mkdtempSync(join(tmpdir(), "superman-config-"));
+  directories.push(directory);
+  writeFileSync(join(directory, "superman.config.json"), "{\n");
+  expect(doctor(directory)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "superman.config.json: invalid JSON\n",
+  });
+});
+
+test("an unreadable config path is one line and exit 2", () => {
+  const directory = mkdtempSync(join(tmpdir(), "superman-config-"));
+  directories.push(directory);
+  mkdirSync(join(directory, "superman.config.json"));
+  expect(doctor(directory)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "superman.config.json: cannot read\n",
+  });
+});
+
+test("doctor refuses extra arguments with the usage line", () => {
+  expect(run(["doctor", "extra"])).toEqual({ code: 2, stdout: "", stderr: "usage: superman --version | doctor\n" });
+});
+
+test("doctor without an explicit cwd reads the process cwd", () => {
+  const cwd = fixture();
+  const previous = process.cwd();
+  process.chdir(cwd);
+  try {
+    expect(run(["doctor"])).toEqual({ code: 0, stdout: "doctor: config ok\n", stderr: "" });
+  } finally {
+    process.chdir(previous);
+  }
 });

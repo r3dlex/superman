@@ -4,10 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, expect, test } from "vitest";
+import { exec } from "../src/exec.ts";
 
 const directories: string[] = [];
 afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+
+test("the process fixture uses the same exported seam", () => {
+  expect(exec).toBeTypeOf("function");
 });
 
 test("the real Deno host proves argv/cwd/env, bounds, timeout and descendant cleanup", () => {

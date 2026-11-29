@@ -1,4 +1,6 @@
-import { existsSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, vi } from "vitest";
 
@@ -6,7 +8,10 @@ import { expect, test, vi } from "vitest";
 // Deno first and then imports the entry afresh. A missing entry fails the
 // existence assertion, which G9 counts as red; any other load failure, such as
 // a syntax error, throws as it is, and G9 never counts it as red.
-async function runEntry(args: string[]): Promise<{ stdout: string; stderr: string; code: number }> {
+async function runEntry(
+  args: string[],
+  cwd = process.cwd(),
+): Promise<{ stdout: string; stderr: string; code: number }> {
   expect(existsSync(fileURLToPath(new URL("../src/main.ts", import.meta.url)))).toBe(true);
   const captured = { stdout: "", stderr: "", code: -1 };
   const decoder = new TextDecoder();
@@ -17,7 +22,7 @@ async function runEntry(args: string[]): Promise<{ stdout: string; stderr: strin
   const globals = globalThis as { Deno?: unknown };
   globals.Deno = {
     args,
-    cwd: () => process.cwd(),
+    cwd: () => cwd,
     stdout: { writeSync: record("stdout") },
     stderr: { writeSync: record("stderr") },
     exit: (code: number) => {
@@ -43,4 +48,14 @@ test("the Deno entry writes a refused argument's usage to stderr and exits 2", a
     stderr: "usage: superman --version | doctor\n",
     code: 2,
   });
+});
+
+test("the Deno entry passes its cwd into doctor", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "superman-main-doctor-"));
+  try {
+    cpSync(new URL("./fixtures/config.valid.json", import.meta.url), join(directory, "superman.config.json"));
+    expect(await runEntry(["doctor"], directory)).toEqual({ stdout: "doctor: config ok\n", stderr: "", code: 0 });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
