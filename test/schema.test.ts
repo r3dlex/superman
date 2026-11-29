@@ -44,6 +44,7 @@ test("a relocated source tree reads its own schema bytes from another cwd", () =
       "--no-npm",
       "--no-remote",
       "--allow-read",
+      "--allow-env",
       join(root, "driver.ts"),
     ],
     { cwd: tmpdir(), encoding: "utf8", timeout: 30_000 },
