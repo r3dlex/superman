@@ -26,4 +26,6 @@
 - [ ] Change only actual Deno/real-Node host executable content, source/compiled launch form, V8/bundled checker/declarations, effective config/capability/env policy, assets or applicable denort/compiler/build/artifact identity: each relevant change misses. A matching Node-compatible version label or source hash cannot authorize cross-runtime/form reuse. Unknown completeness forces uncached full checks, while missing required runtime/profile approval still blocks admission (§5.10).
 - [ ] Test-only/support/fixture/dependency changes invalidate implicated reusable test/coverage evidence; G6 independently selects and freshly executes its affected scope under §5.4. Duplication entries cover the complete approved corpus and comparison baseline; a selected-file result cannot satisfy G5. The first confirmed stale pass disables implicated reuse until a reviewed fix and fresh uncached full evidence, not eviction/reset alone.
 
+**Carried from ticket 02 (2026-11-30).** The per-gate/target cache-outcome half of the former ticket 02 bullet 8: receipts distinguish a cached test result from a fresh typecheck result for the same target, and a cache hit never conflates identities. Ticket 02 only reserves the field shape.
+
 Start with an identical-version/changed-checker fixture that must not hit a prior pass.
