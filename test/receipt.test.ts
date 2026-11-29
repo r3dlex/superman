@@ -162,3 +162,29 @@ test("an empty receipt cannot pass", () => {
   );
   expect(createReceipt({ ...input(), results: [], verdict: "fail" }).verdict).toBe("fail");
 });
+
+test("a disabled gate without a reason and an applicable gate without a status are refused", () => {
+  expect(() => createReceipt({ ...input(), results: [{ gate: "G11", applicable: false }], verdict: "fail" })).toThrow(
+    "a disabled gate needs a reason",
+  );
+  expect(() => createReceipt({ ...input(), results: [{ gate: "G1" }], verdict: "fail" })).toThrow(
+    "an applicable gate needs a status",
+  );
+  expect(() => createReceipt({ ...input(), results: [{ gate: "G1", status: "n/a" }], verdict: "fail" })).toThrow(
+    "n/a needs a reason",
+  );
+});
+
+test("an invalid commit id and a passing verdict over a failure are refused", () => {
+  expect(() => createReceipt({ ...input(), baseSha: "not-a-sha" })).toThrow("baseSha is not a commit id");
+  expect(() => createReceipt({ ...input(), results: [{ gate: "G1", status: "fail" }], verdict: "pass" })).toThrow(
+    "a passing verdict cannot contain a failing result",
+  );
+});
+
+test("writeReceipt refuses a receipt that does not validate against its schema", () => {
+  const directory = mkdtempSync(join(tmpdir(), "superman-receipt-invalid-"));
+  directories.push(directory);
+  const bad = { ...input(), kind: "doctor" as const, prKind: "bogus" as "ticket" };
+  expect(() => writeReceipt(join(directory, "bad.json"), bad)).toThrow("invalid receipt");
+});

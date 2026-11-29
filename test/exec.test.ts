@@ -191,3 +191,45 @@ test("only the exec seam may resolve a product spawn host", () => {
     expect(text, `${name} resolves the Deno host outside the entry/seam`).not.toMatch(/\bDeno\b/u);
   }
 });
+
+test("a non-NotFound spawn error is rethrown", async () => {
+  const host: ExecHost = {
+    Command: class {
+      constructor() {
+        throw new Error("boom");
+      }
+    } as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/fake",
+  };
+  await expect(exec(["tool"], {}, host)).rejects.toThrow("boom");
+});
+
+test("a stderr overflow is bounded and killed", async () => {
+  const fake = fakeHost(() => ({ stderr: "y".repeat(64), signal: "SIGTERM" }));
+  const result = await exec(["tool"], { maxBytes: 8 }, fake.host);
+  expect(result.error).toMatchObject({ code: "ENOBUFS" });
+  expect(fake.childKills).toContain("SIGTERM");
+});
+
+test("execText reports a spawn failure", async () => {
+  const host: ExecHost = {
+    Command: class {
+      constructor() {
+        throw Object.assign(new Error("not found"), { name: "NotFound" });
+      }
+    } as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/fake",
+  };
+  await expect(execText(["absent"], {}, host)).rejects.toThrow("spawn absent ENOENT");
+});
+
+test("runOwned tolerates EPERM and rethrows any other group-kill failure", async () => {
+  const eperm = fakeHost(() => ({ pid: 789 }), {
+    killError: Object.assign(new Error("permission"), { code: "EPERM" }),
+  });
+  await expect(runOwned(["tool"], {}, eperm.host)).resolves.toMatchObject({ status: 0 });
+  const generic = fakeHost(() => ({ pid: 790 }), { killError: new Error("boom") });
+  await expect(runOwned(["tool"], {}, generic.host)).rejects.toThrow("boom");
+});
