@@ -437,16 +437,21 @@ test("coverage rejects a source file that no declared scope models and names its
   assert.match(result.output, /Coverage scope does not model source file: tools\/unmodeled\.ts/u);
 });
 
+/** A module under test/, the test support bootstrap.json declares. */
+function writeSupport(repo: ReturnType<typeof fixture>) {
+  repo.write("test/support.ts", "export function support() {\n  return 'support';\n}\n");
+}
+
 test("a test support module under test/ is modeled as test support, not as unmodeled source", (t) => {
   const repo = coveredBootstrap(t);
-  repo.write("test/support.ts", "export function support() {\n  return 'support';\n}\n");
+  writeSupport(repo);
   const result = repo.run();
   assert.equal(result.status, 0, result.output);
 });
 
 test("a measured module cannot reach runtime that lives under test/ support", (t) => {
   const repo = coveredBootstrap(t);
-  repo.write("test/support.ts", "export function support() {\n  return 'support';\n}\n");
+  writeSupport(repo);
   repo.write(
     ".superman/ci/subject.ts",
     "import { support } from '../../test/support.ts';\nexport function sign(value: number) { return value > 0 ? support() : 'other'; }\n",
@@ -455,6 +460,29 @@ test("a measured module cannot reach runtime that lives under test/ support", (t
     ".superman/ci/subject.test.ts",
     'import assert from "node:assert/strict"; import { test } from "node:test"; import { sign } from "./subject.ts"; test("both sides", () => { assert.equal(sign(1), "support"); assert.equal(sign(0), "other"); });\n',
   );
+  const result = repo.run();
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /Coverage scope does not model runtime-reachable excluded module: test\/support\.ts/u);
+  assert.equal(result.directory, undefined);
+});
+
+test("a dynamic import in a template literal cannot reach runtime under test/ support", (t) => {
+  const repo = coveredBootstrap(t);
+  writeSupport(repo);
+  repo.write(
+    ".superman/ci/subject.ts",
+    "export function sign(value: number) { return value > 0 ? 'positive' : 'other'; }\nexport const load = () => import(`../../test/support.ts`);\n",
+  );
+  const result = repo.run();
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /Coverage scope does not model runtime-reachable excluded module: test\/support\.ts/u);
+  assert.equal(result.directory, undefined);
+});
+
+test("a product module cannot reach runtime that lives under test/ support", (t) => {
+  const repo = coveredBootstrap(t);
+  writeSupport(repo);
+  repo.write("src/subject.ts", "import { support } from '../test/support.ts';\nexport const subject = support();\n");
   const result = repo.run();
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /Coverage scope does not model runtime-reachable excluded module: test\/support\.ts/u);
@@ -486,6 +514,19 @@ function candidateFixture(t: TestContext) {
   );
   return repo;
 }
+
+test("a candidate module cannot reach runtime that lives under test/ support", (t) => {
+  const repo = candidateFixture(t);
+  writeSupport(repo);
+  repo.write(
+    ".superman/ci/deno-subject.ts",
+    "import { support } from '../../test/support.ts';\nexport function subject() { return support() && 'candidate'; }\n",
+  );
+  const result = repo.run();
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /Coverage scope does not model runtime-reachable excluded module: test\/support\.ts/u);
+  assert.equal(result.directory, undefined);
+});
 
 test("the runtime-reachable-excluded-module guard covers the candidate scope", (t) => {
   const repo = candidateFixture(t);
@@ -769,7 +810,7 @@ test("the Deno operational surface is measured by the Deno collector's receipt, 
 
 test("a Deno member cannot reach runtime that lives under test/ support", (t) => {
   const repo = denoFixture(t);
-  repo.write("test/support.ts", "export function support() {\n  return 'support';\n}\n");
+  writeSupport(repo);
   repo.write(
     ".superman/deno-bootstrap/subject.ts",
     "import { support } from '../../test/support.ts';\nexport function subject() { return support(); }\n",

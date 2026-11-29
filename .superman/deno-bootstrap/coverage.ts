@@ -26,7 +26,7 @@ import {
   realpathSync,
   writeFileSync,
 } from "node:fs";
-import { join, matchesGlob, relative } from "node:path";
+import { dirname, join, matchesGlob, normalize, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "./exec.ts";
 import { fixtureEnvironment } from "./fixture-env.ts";
@@ -169,7 +169,9 @@ async function main() {
   // Exclusions are reviewed test-only modeling, exactly as the Node original
   // reviews them: the declared list must equal the reviewed list, so adding
   // or removing a path is a reviewed policy change. `test/**` is the test
-  // support bootstrap.json declares.
+  // support bootstrap.json declares. The twin keeps its own copy on purpose:
+  // it stands alone once the Node evaluator retires at A1, so until then a
+  // change to the list edits both collectors.
   const reviewedExclusions = [
     "**/*.d.ts",
     "**/*.test.ts",
@@ -218,7 +220,9 @@ async function main() {
   // declared patterns, minus the reviewed exclusions.
   const inScope = (file: string, patterns: string[]) => patterns.some((glob: string) => matchesGlob(file, glob));
   const excluded = (file: string) =>
-    file.endsWith(".test.ts") || file.endsWith(".d.ts") || (policy.exclude ?? []).includes(file);
+    file.endsWith(".test.ts") ||
+    file.endsWith(".d.ts") ||
+    (policy.exclude ?? []).some((entry: string) => matchesGlob(file, entry));
   // The declared inventory is complete in both directions.
   for (const member of denoScope.members) {
     if (!files.includes(member)) throw new Error(`Coverage Deno inventory is missing a declared member: ${member}`);
@@ -235,6 +239,42 @@ async function main() {
   );
   for (const file of denoFiles) {
     if (!denoScope.members.includes(file)) throw new Error(`Coverage scope does not model source file: ${file}`);
+  }
+  // Runtime reached through an excluded module is still runtime, as the Node
+  // original walks it: follow static imports, and dynamic imports or requires
+  // of a fixed path, from the members and through excluded modules. Node
+  // measures such a module in the node or product scope its path matches and
+  // refuses any other: a candidate or Deno path is undeclared in its
+  // manifest. Node's child-script seed is not ported; gate1-checklist.md
+  // records it against A1.
+  const runtimeSpecifiers = (text: string) => {
+    const specs: string[] = [];
+    const stripped = text.replace(/\/\*[\s\S]*?\*\//gu, "").replace(/(^|[^:])\/\/.*$/gmu, "$1");
+    for (const match of stripped.matchAll(
+      /\b(?:import|export)\s+type\b[^;]*?\bfrom\s*["']([^"']+)["']|\bfrom\s*["']([^"']+)["']|\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)|(?:^|[;\r\n\u2028\u2029}])\s*import\s*["']([^"']+)["']|\b(?:import|require)\s*\(\s*`([^`$]+)`\s*\)/gu,
+    )) {
+      if (match[1]) continue;
+      const spec = match[2] ?? match[3] ?? match[4] ?? match[5];
+      if (spec?.startsWith(".")) specs.push(spec);
+    }
+    return specs;
+  };
+  const measuredByNode = (file: string) => inScope(file, [...(policy.node ?? []), ...(policy.product ?? [])]);
+  const reached = new Set<string>(denoScope.members);
+  const walk = [...denoScope.members];
+  for (let file = walk.shift(); file !== undefined; file = walk.shift()) {
+    if (!lstatSync(join(root, file)).isFile()) continue;
+    for (const spec of runtimeSpecifiers(readFileSync(join(root, file), "utf8"))) {
+      const base = normalize(join(dirname(file), spec));
+      const resolved = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.mjs`, `${base}.cjs`].find((path) =>
+        files.includes(path),
+      );
+      if (!resolved || reached.has(resolved)) continue;
+      reached.add(resolved);
+      walk.push(resolved);
+      if (excluded(resolved) && !measuredByNode(resolved))
+        throw new Error(`Coverage scope does not model runtime-reachable excluded module: ${resolved}`);
+    }
   }
   const sources = [...denoScope.members];
   // The process suites of this root are the measured surface.

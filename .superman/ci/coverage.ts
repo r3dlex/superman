@@ -370,14 +370,16 @@ async function main() {
   );
   // A test filename is not a runtime exclusion. Follow static imports from measured
   // modules, including through other excluded modules, and measure that closure.
+  // A dynamic import or require of a template literal with no substitution is a
+  // fixed path too.
   const runtimeSpecifiers = (text: string) => {
     const specs: string[] = [];
     const stripped = text.replace(/\/\*[\s\S]*?\*\//gu, "").replace(/(^|[^:])\/\/.*$/gmu, "$1");
     for (const match of stripped.matchAll(
-      /\b(?:import|export)\s+type\b[^;]*?\bfrom\s*["']([^"']+)["']|\bfrom\s*["']([^"']+)["']|\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)|(?:^|[;\r\n\u2028\u2029}])\s*import\s*["']([^"']+)["']/gu,
+      /\b(?:import|export)\s+type\b[^;]*?\bfrom\s*["']([^"']+)["']|\bfrom\s*["']([^"']+)["']|\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)|(?:^|[;\r\n\u2028\u2029}])\s*import\s*["']([^"']+)["']|\b(?:import|require)\s*\(\s*`([^`$]+)`\s*\)/gu,
     )) {
       if (match[1]) continue;
-      const spec = match[2] ?? match[3] ?? match[4];
+      const spec = match[2] ?? match[3] ?? match[4] ?? match[5];
       if (spec?.startsWith(".")) specs.push(spec);
     }
     return specs;
