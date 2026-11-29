@@ -8,6 +8,6 @@ test("--version prints the reviewed version and exits 0", () => {
 test.each<[readonly string[]]>([[[]], [["--version", "extra"]], [["no-such-command"]], [["--no-such-flag"]]])(
   "arguments %j print the usage and exit 2",
   (args) => {
-    expect(run(args)).toEqual({ code: 2, stdout: "", stderr: "usage: superman --version\n" });
+    expect(run(args)).toEqual({ code: 2, stdout: "", stderr: "usage: superman --version | doctor\n" });
   },
 );

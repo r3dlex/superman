@@ -1,0 +1,102 @@
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, test } from "vitest";
+import { run } from "../src/cli.ts";
+
+const valid = readFileSync(new URL("./fixtures/config.valid.json", import.meta.url), "utf8");
+const directories: string[] = [];
+
+afterEach(() => {
+  for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+
+function fixture(mutate?: (config: Record<string, unknown>) => void): string {
+  const directory = mkdtempSync(join(tmpdir(), "superman-config-"));
+  directories.push(directory);
+  cpSync(new URL("./fixtures/config.valid.json", import.meta.url), join(directory, "superman.config.json"));
+  if (mutate) {
+    const config = JSON.parse(valid) as Record<string, unknown>;
+    mutate(config);
+    writeFileSync(join(directory, "superman.config.json"), `${JSON.stringify(config, null, 2)}\n`);
+  }
+  return directory;
+}
+
+const doctor = (cwd: string) => run(["doctor"], { cwd });
+
+test("a valid config returns 0 with no error lines", () => {
+  expect(doctor(fixture())).toEqual({ code: 0, stdout: "doctor: config ok\n", stderr: "" });
+});
+
+test("an unknown key is one line naming its JSON pointer", () => {
+  const cwd = fixture((config) => {
+    (config.forge as Record<string, unknown>).kindX = "github";
+  });
+  expect(doctor(cwd)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "superman.config.json: /forge/kindX: unknown key\n",
+  });
+});
+
+test("a wrong type is one line and names the expected value", () => {
+  const cwd = fixture((config) => {
+    config.version = "1";
+  });
+  expect(doctor(cwd)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "superman.config.json: /version: expected 1\n",
+  });
+});
+
+test("a gate command given as a shell string is refused as an argv array", () => {
+  const cwd = fixture((config) => {
+    (config.gates as Record<string, unknown>).typecheck = "pnpm exec tsrs --noEmit";
+  });
+  expect(doctor(cwd)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "superman.config.json: /gates/typecheck: expected an argv array, not a shell string\n",
+  });
+});
+
+test("a shell interpreter in an argv array is refused", () => {
+  const cwd = fixture((config) => {
+    (config.gates as Record<string, unknown>).lint = ["sh", "-c", "biome ci"];
+  });
+  expect(doctor(cwd)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "superman.config.json: /gates/lint: shell interpreter is not allowed; pass an argv array without a shell\n",
+  });
+});
+
+test("errors print one sorted line each", () => {
+  const cwd = fixture((config) => {
+    (config.forge as Record<string, unknown>).kindX = "github";
+    config.version = "1";
+    (config.gates as Record<string, unknown>).typecheck = "pnpm exec tsrs --noEmit";
+  });
+  expect(doctor(cwd)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: [
+      "superman.config.json: /forge/kindX: unknown key",
+      "superman.config.json: /gates/typecheck: expected an argv array, not a shell string",
+      "superman.config.json: /version: expected 1",
+      "",
+    ].join("\n"),
+  });
+});
+
+test("a missing config file is one line and exit 2", () => {
+  const directory = mkdtempSync(join(tmpdir(), "superman-config-"));
+  directories.push(directory);
+  expect(doctor(directory)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "superman.config.json: not found\n",
+  });
+});

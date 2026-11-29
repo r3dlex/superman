@@ -1,0 +1,110 @@
+{
+  "$schema": "file:///release/schema/config.v1.json",
+  "version": 1,
+  "forge": {
+    "kind": "github",
+    "repo": "r3dlex/superman",
+    "baseBranch": "main",
+    "requiredChecks": [
+      {
+        "workflow": ".github/workflows/superman.yml",
+        "job": "gates (macos-15)",
+        "app": "github-actions"
+      },
+      {
+        "workflow": ".github/workflows/superman.yml",
+        "job": "gates (ubuntu-24.04)",
+        "app": "github-actions"
+      }
+    ]
+  },
+  "identity": {
+    "approvers": ["br4vesirrobin"],
+    "agent": {
+      "mode": "app",
+      "app": {
+        "appId": 123456,
+        "slug": "r3dlex-superman-bot",
+        "botLogin": "r3dlex-superman-bot[bot]",
+        "installationOwner": "r3dlex",
+        "repos": ["r3dlex/superman"]
+      }
+    }
+  },
+  "tracker": { "kind": "local", "root": ".scratch" },
+  "paths": {
+    "whyAdrs": "docs/adr",
+    "glossary": "GLOSSARY.md",
+    "rules": ".archgate/adrs",
+    "tests": ["test/**/*.test.ts", "src/**/*.test.ts"],
+    "testSupport": ["test/**"],
+    "protected": [".archgate/**", "docs/adr/**", "superman.lock.json", "superman.*.json", ".superman/**"],
+    "protectedFields": [
+      {
+        "file": "package.json",
+        "pointers": ["/packageManager", "/engines/node", "/scripts/coverage"]
+      }
+    ]
+  },
+  "branches": { "spec": "spec/{slug}", "ticket": "ticket/{slug}-{nn}" },
+  "gates": {
+    "typecheck": ["pnpm", "exec", "tsrs", "--noEmit"],
+    "lint": ["pnpm", "exec", "biome", "ci"],
+    "lintStaged": ["pnpm", "exec", "biome", "check", "--staged", "--no-errors-on-unmatched"],
+    "trivy": [
+      "trivy",
+      "fs",
+      "--scanners",
+      "vuln,secret,misconfig",
+      "--severity",
+      "HIGH,CRITICAL",
+      "--include-dev-deps",
+      "--exit-code",
+      "1",
+      "."
+    ],
+    "test": ["pnpm", "exec", "vitest", "run"],
+    "testRelated": ["pnpm", "exec", "vitest", "related", "--run"],
+    "knip": { "enabled": true, "workspaces": ["."] },
+    "jscpd": { "enabled": true, "minTokens": 50 },
+    "mutation": { "enabled": true, "tool": "stryker" },
+    "archgate": { "strict": true }
+  },
+  "affected": {
+    "enabled": true,
+    "providers": "auto",
+    "typecheck": { "mode": "verified-projects" },
+    "global": [],
+    "links": [],
+    "globs": [],
+    "ignore": ["docs/**", ".scratch/**"],
+    "forceFull": [],
+    "missWindowPrs": 50,
+    "missResetAt": null,
+    "safetyLedgerMaxAgeHours": 48,
+    "cache": {
+      "local": true,
+      "actions": true,
+      "resetAt": null,
+      "remote": { "url": null, "bucketPrefix": "superman", "publicKey": null }
+    },
+    "deploy": {}
+  },
+  "skills": {
+    "pocock": [
+      "grill-with-docs",
+      "grilling",
+      "domain-modeling",
+      "to-spec",
+      "to-tickets",
+      "implement",
+      "tdd",
+      "code-review",
+      "pr"
+    ],
+    "overlay": ["ship", "adr-rule", "wiki-ingest", "wiki-lint"],
+    "delivery": "plugin",
+    "catalog": { "repo": "r3dlex/superman", "pocockSha": "59db609eb1e18aaf59b63284d0e52255aff0c63c" },
+    "onDrift": "warn"
+  }
+}
