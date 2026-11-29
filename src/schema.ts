@@ -41,7 +41,7 @@ const KEYWORDS = new Set([
 ]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "cmd", "cmd.exe"]);
 
-function schemaUrl(name: SchemaName): URL {
+export function schemaUrl(name: SchemaName): URL {
   return new URL(`../schema/${name}.v1.json`, import.meta.url);
 }
 
