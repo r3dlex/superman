@@ -68,19 +68,16 @@ function isNotFound(error: unknown): boolean {
 }
 
 async function read(stream: ReadableStream<Uint8Array>, limit: number, overflow: () => void): Promise<string> {
-  const reader = stream.getReader();
   const decoder = new TextDecoder();
   const chunks: string[] = [];
   let size = 0;
-  for (;;) {
-    const next = await reader.read();
-    if (next.done) break;
-    size += next.value.byteLength;
+  for await (const chunk of stream) {
+    size += chunk.byteLength;
     if (size > limit) {
       overflow();
       break;
     }
-    chunks.push(decoder.decode(next.value, { stream: true }));
+    chunks.push(decoder.decode(chunk, { stream: true }));
   }
   chunks.push(decoder.decode());
   return chunks.join("");

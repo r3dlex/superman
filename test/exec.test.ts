@@ -11,6 +11,7 @@ type FakeChildSpec = {
   signal?: string | null;
   pid?: number;
   waitForKill?: boolean;
+  afterMs?: number;
 };
 type FakeHost = {
   host: ExecHost;
@@ -47,7 +48,13 @@ function fakeHost(factory: (call: FakeCall) => FakeChildSpec, options: { killErr
       const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
         settle = resolve;
       });
-      if (!spec.waitForKill) settle({ code: spec.code ?? 0, signal: spec.signal ?? null });
+      if (spec.waitForKill) {
+        // The child settles only when the seam kills it.
+      } else if (spec.afterMs === undefined) {
+        settle({ code: spec.code ?? 0, signal: spec.signal ?? null });
+      } else {
+        setTimeout(() => settle({ code: spec.code ?? 0, signal: spec.signal ?? null }), spec.afterMs);
+      }
       return {
         pid: spec.pid ?? 123,
         stdout: stream(spec.stdout ?? ""),
@@ -123,14 +130,14 @@ test("a missing executable is ENOENT, not a thrown host error", async () => {
 });
 
 test("output is bounded per stream and the child is killed", async () => {
-  const fake = fakeHost(() => ({ stdout: "x".repeat(64), waitForKill: true, signal: "SIGTERM" }));
+  const fake = fakeHost(() => ({ stdout: "x".repeat(64), signal: "SIGTERM" }));
   const result = await exec(["tool"], { maxBytes: 8 }, fake.host);
   expect(result.error).toMatchObject({ code: "ENOBUFS" });
   expect(fake.childKills).toContain("SIGTERM");
 });
 
 test("a timeout kills the child and reports ETIMEDOUT", async () => {
-  const fake = fakeHost(() => ({ waitForKill: true }));
+  const fake = fakeHost(() => ({ afterMs: 20 }));
   const result = await exec(["slow"], { timeoutMs: 5 }, fake.host);
   expect(result).toMatchObject({ status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } });
   expect(fake.childKills).toEqual(["SIGTERM"]);
@@ -144,7 +151,7 @@ test("execText returns stdout only on a zero exit", async () => {
 });
 
 test("runOwned kills the whole process group and tolerates ESRCH", async () => {
-  const owned = fakeHost(() => ({ waitForKill: true, pid: 456 }));
+  const owned = fakeHost(() => ({ afterMs: 20, pid: 456 }));
   await runOwned(["deno", "run"], { timeoutMs: 5 }, owned.host);
   expect(owned.kills).toContainEqual({ pid: -456, signal: "SIGKILL" });
   const gone = fakeHost(() => ({ pid: 789 }), {
