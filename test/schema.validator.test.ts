@@ -1,8 +1,8 @@
 import { expect, test } from "vitest";
 import { validateSchema } from "../src/schema.ts";
 
-const messages = (value: unknown, schema: Record<string, unknown>) =>
-  validateSchema(value, schema).map((e) => e.message);
+const messages = (value: unknown, schema: Record<string, unknown>): string[] =>
+  (validateSchema(value, schema) as { message: string }[]).map((entry) => entry.message);
 
 test("type arrays and type labels", () => {
   expect(messages("x", { type: ["string", "null"] })).toEqual([]);
