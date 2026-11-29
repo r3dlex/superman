@@ -138,3 +138,36 @@ test("doctor without an explicit cwd reads the process cwd", () => {
     process.chdir(previous);
   }
 });
+
+test("a shell interpreter anywhere in an argv array is refused", () => {
+  const cwd = fixture((config) => {
+    (config.gates as Record<string, unknown>).lint = ["env", "sh", "-c", "biome ci"];
+  });
+  expect(doctor(cwd)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "superman.config.json: /gates/lint: shell interpreter is not allowed; pass an argv array without a shell\n",
+  });
+});
+
+test("an empty argv item is refused", () => {
+  const cwd = fixture((config) => {
+    (config.gates as Record<string, unknown>).typecheck = ["pnpm", ""];
+  });
+  expect(doctor(cwd)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "superman.config.json: /gates/typecheck/1: expected at least 1 characters\n",
+  });
+});
+
+test("the schema reference is required", () => {
+  const cwd = fixture((config) => {
+    delete (config as Record<string, unknown>).$schema;
+  });
+  expect(doctor(cwd)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "superman.config.json: /$schema: required\n",
+  });
+});

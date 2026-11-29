@@ -115,8 +115,11 @@ function argvErrors(value: unknown, pointer: string): SchemaError[] {
   if (!value.every((entry) => typeof entry === "string")) {
     return [{ pointer, message: "expected argv items to be strings" }];
   }
-  const executable = String(value[0]).split(/[\\/]/u).at(-1)?.toLowerCase() ?? "";
-  if (SHELLS.has(executable)) {
+  const shell = value.some((entry) => {
+    const executable = String(entry).split(/[\\/]/u).at(-1)?.toLowerCase() ?? "";
+    return SHELLS.has(executable);
+  });
+  if (shell) {
     return [{ pointer, message: "shell interpreter is not allowed; pass an argv array without a shell" }];
   }
   return [];
