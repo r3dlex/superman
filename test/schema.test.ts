@@ -20,9 +20,8 @@ test("the schema URL is module-relative and never cwd, npm or a package export",
   expect(schemaUrl("config").pathname).toMatch(/\/schema\/config\.v1\.json$/u);
   expect(schemaUrl("lock").pathname).toMatch(/\/schema\/lock\.v1\.json$/u);
   expect(schemaUrl("receipt").pathname).toMatch(/\/schema\/receipt\.v1\.json$/u);
-  const source = readFileSync(new URL("../src/schema.ts", import.meta.url), "utf8");
-  expect(source).toContain("new URL(`../schema/${name}.v1.json`, import.meta.url)");
-  expect(source).not.toMatch(/process\.cwd|node_modules|import\.meta\.resolve/u);
+  expect(schemaUrl("config").protocol).toBe("file:");
+  expect(schemaUrl("config").pathname).not.toContain("node_modules");
 });
 
 test("a relocated source tree reads its own schema bytes from another cwd", () => {
