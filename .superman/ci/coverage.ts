@@ -123,10 +123,13 @@ async function main() {
     throw new Error("Coverage policy requires at least 90% in every metric and a 100% target");
   // Exclusions are reviewed test-only modeling. An unreviewed path is refused.
   // Removing a reviewed path only makes the scope model stricter: the scope
-  // model then rejects the unmodeled source file by name.
+  // model then rejects the unmodeled source file by name. `test/**` is the
+  // test support bootstrap.json declares; a measured module that imports it is
+  // still refused below, as runtime reached through an excluded module.
   const reviewedExclusions = [
     "**/*.d.ts",
     "**/*.test.ts",
+    "test/**",
     ".superman/ci/raw-fixture.ts",
     ".superman/ci/critical/fixture-context.ts",
     ".superman/deno-bootstrap/critical/bridge.ts",
@@ -169,7 +172,9 @@ async function main() {
   const files = inventory();
   // Node's globstar does not match hidden directories; suffix checks also apply there.
   const excluded = (file: string) =>
-    file.endsWith(".test.ts") || file.endsWith(".d.ts") || policy.exclude.includes(file);
+    file.endsWith(".test.ts") ||
+    file.endsWith(".d.ts") ||
+    policy.exclude.some((entry: string) => entry === file || (entry.includes("*") && matchesGlob(file, entry)));
   const inScope = (file: string, patterns: string[]) => patterns.some((glob: string) => matchesGlob(file, glob));
   // The candidate runtime is declared as its own scope with its own manifest.
   // A declared candidate inventory that exists but is incomplete fails visibly

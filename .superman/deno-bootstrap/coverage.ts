@@ -168,10 +168,12 @@ async function main() {
     throw new Error("Coverage policy requires at least 90% in every metric and a 100% target");
   // Exclusions are reviewed test-only modeling, exactly as the Node original
   // reviews them: the declared list must equal the reviewed list, so adding
-  // or removing a path is a reviewed policy change.
+  // or removing a path is a reviewed policy change. `test/**` is the test
+  // support bootstrap.json declares.
   const reviewedExclusions = [
     "**/*.d.ts",
     "**/*.test.ts",
+    "test/**",
     ".superman/ci/raw-fixture.ts",
     ".superman/ci/critical/fixture-context.ts",
     ".superman/deno-bootstrap/critical/bridge.ts",
@@ -216,7 +218,9 @@ async function main() {
   // declared patterns, minus the reviewed exclusions.
   const inScope = (file: string, patterns: string[]) => patterns.some((glob: string) => matchesGlob(file, glob));
   const excluded = (file: string) =>
-    file.endsWith(".test.ts") || file.endsWith(".d.ts") || (policy.exclude ?? []).includes(file);
+    file.endsWith(".test.ts") ||
+    file.endsWith(".d.ts") ||
+    (policy.exclude ?? []).some((entry: string) => entry === file || (entry.includes("*") && matchesGlob(file, entry)));
   // The declared inventory is complete in both directions.
   for (const member of denoScope.members) {
     if (!files.includes(member)) throw new Error(`Coverage Deno inventory is missing a declared member: ${member}`);

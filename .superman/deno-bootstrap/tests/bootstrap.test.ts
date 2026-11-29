@@ -1328,6 +1328,16 @@ test("the Deno coverage collector refuses an unreviewed exclusion, as the Node o
   }
 });
 
+test("the Deno coverage collector accepts the reviewed test support exclusion, as the Node original does", (t) => {
+  const root = passingTree(t);
+  const policy = JSON.parse(readFileSync(join(root, ".superman/ci/coverage.json"), "utf8")) as { exclude: string[] };
+  assert.ok(policy.exclude.includes("test/**"), "the reviewed policy declares test/** support");
+  const collected = collectDeno(root);
+  assert.doesNotMatch(collected.output, /Coverage exclusions require reviewed test-only modeling/u);
+  assert.equal(collected.status, 0, collected.output);
+  assert.ok(collected.receipt, "the collector wrote no receipt");
+});
+
 test("the Deno coverage collector exits zero when every floor is met", (t) => {
   const root = passingTree(t);
   const collected = collectDeno(root);
