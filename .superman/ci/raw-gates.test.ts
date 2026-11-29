@@ -79,6 +79,79 @@ test("standalone G9 cannot bypass G4 by reclassifying its approved-base knowledg
   assert.equal(result.receipt.behaviorReplay, undefined);
 });
 
+test("G9 replays a brought ticket, reading its Kind from the head", (t) => {
+  // No ticket 02 is on the approved base, so the bugfix brings it (spec §5.4).
+  const repo = fixture(t, "ticket/demo-02");
+  repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+  repo.write("src/value.ts", "export const value = 1;\n");
+  repo.write(
+    "test/value.test.ts",
+    "import { expect, test } from 'vitest';\nimport { value } from '../src/value.ts';\ntest('fixed behavior', () => expect(value).toBe(1));\n",
+  );
+  const candidateSha = repo.commit();
+  const result = repo.run();
+  assert.equal(result.status, 0, result.output);
+  assert.equal(result.receipt.policyPreflight.status, "pass");
+  const replay = result.receipt.behaviorReplay;
+  assert.equal(replay.candidateSha, candidateSha);
+  assert.deepEqual(replay.tests, ["test/value.test.ts"]);
+  assert.equal(replay.baseOutcome.status, "fail");
+  assert.equal(replay.baseOutcome.category, "assertion");
+  assert.equal(replay.candidateOutcome.status, "pass");
+});
+
+test("a brought refactor ticket stays blocked in G9", (t) => {
+  const repo = fixture(t, "ticket/demo-02");
+  repo.write(".scratch/demo/issues/02-tidy.md", "# 02: Tidy\n\n**Kind:** refactor\n");
+  repo.write("src/value.ts", "export const value = 0;\nexport const unchanged = value;\n");
+  repo.commit();
+  const result = repo.run();
+  assert.equal(result.status, 1, result.output);
+  assert.equal(result.receipt.policyPreflight.status, "pass");
+  assert.equal(result.receipt.results[0].status, "fail");
+  assert.match(result.receipt.results[0].reason, /^G9: refactor blocked; full-suite-at-every-commit replay/u);
+  assert.equal(result.receipt.behaviorReplay, undefined);
+});
+
+test("standalone G9 cannot make a brought ticket inapplicable as knowledge", (t) => {
+  // Knowledge marks G9 n/a, so only an approved-base ticket may declare it.
+  // The G4/G8 preflight refuses the brought knowledge ticket, and every
+  // selected gate, G9 included, is blocked by that refusal.
+  const repo = fixture(t, "ticket/demo-02");
+  repo.write(".scratch/demo/issues/02-notes.md", "# 02: Notes\n\n**Kind:** knowledge\n");
+  repo.write("wiki/lesson.md", "# Proposed knowledge\n");
+  repo.commit();
+  const result = repo.run();
+  assert.equal(result.status, 1, result.output);
+  assert.equal(result.receipt.policyPreflight.status, "fail");
+  assert.match(result.receipt.policyPreflight.reason, /G8: a brought ticket declares exactly one Kind/u);
+  assert.equal(result.receipt.results[0].status, "fail");
+  assert.equal(result.receipt.results[0].blockedBy, "G4/G8 policy preflight");
+  assert.equal(result.receipt.behaviorReplay, undefined);
+});
+
+test("G9 counts the ticket files G8 counts, so a base file below the issues directory is no ticket", (t) => {
+  // Ticket files sit directly under the issues directory. A knowledge file in
+  // a subdirectory is not ticket 02, so the PR brings ticket 02 and G9
+  // replays it instead of reporting it n/a.
+  const repo = fixture(t, "ticket/demo-02");
+  repo.write(".scratch/demo/issues/02-notes/answer.md", "# Notes\n\n**Kind:** knowledge\n");
+  repo.git("update-ref", "refs/remotes/origin/main", repo.commit());
+  repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+  repo.write("src/value.ts", "export const value = 1;\n");
+  repo.write(
+    "test/value.test.ts",
+    "import { expect, test } from 'vitest';\nimport { value } from '../src/value.ts';\ntest('fixed behavior', () => expect(value).toBe(1));\n",
+  );
+  repo.commit();
+  const result = repo.run();
+  assert.equal(result.status, 0, result.output);
+  assert.equal(result.receipt.policyPreflight.status, "pass");
+  assert.deepEqual(result.receipt.results, [{ gate: "G9", status: "pass" }]);
+  assert.equal(result.receipt.behaviorReplay.baseOutcome.category, "assertion");
+  assert.equal(result.receipt.behaviorReplay.candidateOutcome.status, "pass");
+});
+
 test("G9 refuses dirty inputs instead of claiming committed revisions tested the checkout", (t) => {
   const repo = fixture(t);
   repo.write(
@@ -1360,7 +1433,7 @@ test("G9 never promotes incomplete or infrastructure failures to replay evidence
         assert.match(result.output, /refactor blocked.*every-commit/u);
       else if (scenario === "no tests") assert.match(result.output, /no added or changed test files/u);
       else if (scenario === "unknown Kind")
-        assert.match(result.output, /unknown approved-base Kind|Kind must be behavior, refactor or knowledge/u);
+        assert.match(result.output, /unknown ticket Kind|Kind must be behavior, refactor or knowledge/u);
       else assert.equal(result.receipt.behaviorReplay.baseOutcome.category, "infrastructure", result.output);
     });
   }

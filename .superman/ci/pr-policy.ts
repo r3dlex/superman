@@ -55,12 +55,15 @@ const PROTECTED = [
 // rest of the protected list, plus the npm setup files. Never source code.
 // WORKFLOW.md is the root's operational map: which command answers which
 // question, and what each result proves. It is a Gate 1 document, reviewed
-// with the other root documents.
+// with the other root documents. AGENTS.md and docs/agents/ hold the agent
+// skills' repository configuration, which setup-matt-pocock-skills writes.
 const SPEC_EXTRA = [
   "GLOSSARY.md",
   "CONTEXT.md",
   "README.md",
   "WORKFLOW.md",
+  "AGENTS.md",
+  "docs/agents/**",
   "package.json",
   "pnpm-lock.yaml",
   ".gitignore",
@@ -77,9 +80,16 @@ const CHORE_SKILLS = [
 const RATCHET = "superman.ratchet.json";
 // Content only, never a carve-out for vault policy or raw source imports.
 const KNOWLEDGE = ["wiki/**.md", ".superman/vault/candidates/**.md"];
+// The Kinds a ticket declares; a brought ticket declares only the first two.
+const BROUGHT_KINDS = ["behavior", "refactor"];
+const TICKET_KINDS = [...BROUGHT_KINDS, "knowledge"];
+// A regular, non-executable file's mode in a Git tree.
+const REGULAR_FILE = "100644";
 const candidate = process.env.HEAD_SHA || "HEAD";
 
 type Finding = { file?: string; message: string };
+/** One `git ls-tree` entry, `<mode> <type> <object>\t<path>`. */
+type TreeEntry = { path: string; mode: string };
 
 function git(args: string[]): string {
   return execFileSync("git", args, {
@@ -590,29 +600,93 @@ function main(): number {
   } else if (ticket) {
     const [, slug, nn] = ticket;
     const ticketDir = `.scratch/${slug}/issues/`;
-    const onBase = git(["ls-tree", "--name-only", base, ticketDir])
-      .split("\n")
-      .filter((f) => f.startsWith(`${ticketDir}${nn}-`) && f.endsWith(".md"));
-    // G8: the ticket and its spec exist on the base branch.
+    // The ticket files of a revision. G9 in raw-gates.ts counts the same
+    // files: Markdown files directly under the issues directory, each named by
+    // its leading number, listed NUL-separated so no name is quoted.
+    const ticketFiles = (revision: string): TreeEntry[] =>
+      git(["ls-tree", "-r", "-z", revision, "--", ticketDir])
+        .split("\0")
+        .map((entry) => ({ path: entry.slice(entry.indexOf("\t") + 1), mode: entry.slice(0, entry.indexOf(" ")) }))
+        .filter(({ path }) => /^\d+-[^/]*\.md$/u.test(path.slice(ticketDir.length)));
+    // The files of the ticket this branch names: its number, spelled as the
+    // branch spells it.
+    const branchTicket = (listed: TreeEntry[]) => listed.filter(({ path }) => path.startsWith(`${ticketDir}${nn}-`));
+    const baseFiles = ticketFiles(base);
+    const approved = branchTicket(baseFiles).map(({ path }) => path);
+    // The base holds a number in any spelling: 01 and 001 name one ticket.
+    const sameNumberFiles = baseFiles
+      .map(({ path }) => path)
+      .filter((path) => Number.parseInt(path.slice(ticketDir.length), 10) === Number(nn));
+    // A brought ticket: when the base holds no ticket of its number, a bugfix
+    // or a small change request adds that one ticket file, absent where the PR
+    // branched from the base, and G8 reads it from the head. An approved ticket
+    // the base has since renumbered is one the PR edits, not adds.
+    const onHead = sameNumberFiles.length === 0 ? branchTicket(ticketFiles(candidate)) : [];
+    const atMergeBase = ticketFiles(git(["merge-base", base, candidate]).trim()).map(({ path }) => path);
+    const added = onHead.filter(({ path }) => !atMergeBase.includes(path));
+    const brought = onHead.length === 1 && added.length === 1 ? onHead[0] : undefined;
+    // G8: the spec exists on the base branch, and the ticket on the base branch or in this PR.
     if (!gitOk(["cat-file", "-e", `${base}:.scratch/${slug}/spec.md`])) {
       findings.push({ message: `G8: .scratch/${slug}/spec.md does not exist on ${base}` });
     }
-    if (onBase.length !== 1) {
-      findings.push({ message: `G8: expected exactly one ${ticketDir}${nn}-*.md on ${base}, found ${onBase.length}` });
+    if (approved.length !== 1 && !brought) {
+      let message = `G8: expected exactly one ${ticketDir}${nn}-*.md on ${base}, found ${approved.length}`;
+      if (approved.length === 0 && sameNumberFiles.length > 0)
+        message = `G8: ${base} holds ticket ${Number(nn)} as ${sameNumberFiles.join(", ")}, so this PR cannot bring it`;
+      else if (added.length > 0)
+        message = `G8: a ticket PR brings exactly one ${ticketDir}${nn}-*.md that it adds and ${base} lacks; the head has ${onHead.length}`;
+      findings.push({ message });
     }
-    const ticketFile = onBase[0];
-    let kind = "behavior";
-    if (ticketFile) {
-      const text = readAt(base, ticketFile) ?? "";
-      const m = /^(\*\*)?Kind:(\*\*)?\s*(\S+)/m.exec(text);
-      if (m && !["behavior", "refactor", "knowledge"].includes(m[3])) {
-        findings.push({ file: ticketFile, message: `Kind must be behavior, refactor or knowledge, found "${m[3]}"` });
+    const ticketFile = approved[0];
+    // The value of each "Kind:" line, read whole: a value with more text after
+    // it is no Kind, and G8 refuses it. G9 in raw-gates.ts reads the same
+    // lines and requires exactly one in every ticket. G8 requires that only of
+    // a brought ticket: of an approved-base ticket it takes the first Kind line
+    // and reads one with none as behavior, so G9 still refuses an approved-base
+    // ticket with no Kind line or several.
+    const kindValues = (text: string | null) =>
+      [...(text ?? "").matchAll(/^(?:\*\*)?Kind:(?:\*\*)?[ \t]*(.*?)[ \t]*$/gmu)].map((match) => match[1]);
+    let kinds: string[] = [];
+    // The note names the Kind that was read: a brought ticket refused for its
+    // mode is never read, and a ticket with no Kind line is behavior.
+    let kindNote = "behavior (default)";
+    if (brought) {
+      // A brought ticket is a regular, non-executable file: a symlink's target
+      // text could carry a Kind line. Only an approved-base ticket may declare
+      // knowledge, so a brought ticket names behavior or refactor, exactly once.
+      if (brought.mode !== REGULAR_FILE) {
+        findings.push({
+          file: brought.path,
+          message: `G8: a brought ticket is a regular, non-executable file (mode ${REGULAR_FILE}), never a symlink or submodule`,
+        });
+        kindNote = "unread, brought by this PR";
+      } else {
+        kinds = kindValues(readAt(candidate, brought.path));
+        const found = kinds.join(", ") || "none";
+        if (kinds.length !== 1 || !BROUGHT_KINDS.includes(kinds[0]))
+          findings.push({
+            file: brought.path,
+            message: `G8: a brought ticket declares exactly one Kind, behavior or refactor, found ${found}`,
+          });
+        kindNote = `${found}, brought by this PR`;
       }
-      kind = m ? m[3] : "behavior (default)";
+    } else if (ticketFile) {
+      // An approved-base ticket's first Kind line counts; with none, it is a
+      // behavior ticket.
+      kinds = kindValues(readAt(base, ticketFile)).slice(0, 1);
+      if (kinds.length && !TICKET_KINDS.includes(kinds[0])) {
+        findings.push({
+          file: ticketFile,
+          message: `Kind must be behavior, refactor or knowledge, found "${kinds[0]}"`,
+        });
+      }
+      if (kinds.length) kindNote = kinds[0];
     }
-    // G4: no protected paths; ratchet may only tighten; only the own ticket's Status line.
+    const knowledgeTicket = !brought && kinds[0] === "knowledge";
+    // G4: no protected paths; ratchet may only tighten; only the own ticket's
+    // Status line, or the brought ticket file.
     for (const f of files) {
-      if (kind === "knowledge" && !matchesAny(f, KNOWLEDGE) && !(f === ticketFile && onlyStatusLineChanged(base, f))) {
+      if (knowledgeTicket && !matchesAny(f, KNOWLEDGE) && !(f === ticketFile && onlyStatusLineChanged(base, f))) {
         findings.push({
           file: f,
           message: "G4: knowledge tickets may only change wiki/candidate content and their own Status line",
@@ -626,15 +700,15 @@ function main(): number {
           file: f,
           message: "G4: ticket PRs may not touch protected paths (use a spec-kind follow-up PR)",
         });
-      } else if (f.startsWith(".scratch/")) {
+      } else if (f.startsWith(".scratch/") && f !== brought?.path) {
         if (f !== ticketFile || !onlyStatusLineChanged(base, f)) {
           findings.push({ file: f, message: "G4: ticket PRs may only edit the Status line of their own ticket" });
         }
       }
     }
     notes.push(
-      `kind: ticket (${slug} #${nn}, Kind: ${kind})`,
-      kind === "knowledge"
+      `kind: ticket (${slug} #${nn}, Kind: ${kindNote})`,
+      knowledgeTicket
         ? "G9 test-first: n/a (knowledge-only ticket)"
         : "G9 test-first: delegated to raw-gates.ts (not evaluated by pr-policy)",
     );

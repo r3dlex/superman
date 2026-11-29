@@ -192,6 +192,35 @@ function stagedG5Stage(root: string, write: (file: string, content: string) => v
 }
 
 /**
+ * The pre-commit stage with G4 alone in its inventory, so a staged run's
+ * outcome is the policy preflight's own.
+ */
+function stagedG4Stage({ root, write }: { root: string; write: (file: string, content: string) => void }): void {
+  const policy = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8")) as StagedPolicy;
+  policy.stages["pre-commit"].gates = ["G4"];
+  write(".superman/ci/bootstrap.json", `${JSON.stringify(policy, null, 2)}\n`);
+}
+
+/**
+ * A ticket branch that brought ticket 02, then a merge of main that stopped
+ * before its commit, as a conflict leaves it. Main moved on with what
+ * `onMain` writes.
+ */
+function mergeMainIntoTicket(repo: ReturnType<typeof fixture>, onMain: () => void): void {
+  repo.git("switch", "--quiet", "-c", "ticket/demo-02");
+  repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+  repo.git("add", ".scratch/demo/issues/02-fix.md");
+  repo.git("commit", "--quiet", "-m", "bring ticket 02");
+  repo.git("switch", "--quiet", "main");
+  onMain();
+  repo.git("add", "--all");
+  repo.git("commit", "--quiet", "-m", "main moves on");
+  repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  repo.git("switch", "--quiet", "ticket/demo-02");
+  repo.git("merge", "--quiet", "--no-ff", "--no-commit", "origin/main");
+}
+
+/**
  * A source with a repeated block: fifteen identical statements, so the block
  * is over the reviewed clone floors (50 tokens, 5 lines) and two files that
  * carry it are an exact clone of one another.
@@ -530,11 +559,11 @@ test("a staged run evaluates a staged modification of a tracked file", (t) => {
   // staged. The outcome it produces: the staged checks run over the index and
   // the receipt names the staged scope.
   const repo = fixture(t, ({ write }) => {
-    write(".scratch/demo/note.md", "# Reviewed note\n");
+    write("docs/note.md", "# Reviewed note\n");
   });
   const observed = runBoth(repo, ["--stage", "pre-commit"], {}, () => {
-    repo.write(".scratch/demo/note.md", "# Edited note\n");
-    repo.git("add", ".scratch/demo/note.md");
+    repo.write("docs/note.md", "# Edited note\n");
+    repo.git("add", "docs/note.md");
   });
   assert.equal(observed.node.status, 0, observed.node.output);
   assertParity(observed);
@@ -542,6 +571,114 @@ test("a staged run evaluates a staged modification of a tracked file", (t) => {
   assert.equal(observed.deno.receipt?.verdict, "partial-feedback");
   assert.equal(observed.deno.receipt?.satisfiesFullBar, false);
   assert.equal(typeof observed.deno.receipt?.stagedInputsId, "string");
+});
+
+test("the commit that brings its ticket passes the staged policy preflight in both hosts", (t) => {
+  // The input that reaches the preflight: ticket 02 staged on its own branch
+  // before HEAD holds it. The outcome it produces: both hosts read the
+  // brought ticket from the index, and G4 passes.
+  const repo = fixture(t, stagedG4Stage);
+  const observed = runBoth(repo, ["--stage", "pre-commit"], {}, () => {
+    repo.git("switch", "--quiet", "-c", "ticket/demo-02");
+    repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+    repo.git("add", ".scratch/demo/issues/02-fix.md");
+  });
+  assert.equal(observed.node.status, 0, observed.node.output);
+  assertParity(observed);
+  assert.equal(observed.deno.receipt?.branch, "ticket/demo-02");
+  assert.equal(observed.deno.receipt?.inputScope, "staged");
+  assert.deepEqual(observed.deno.receipt?.results, [
+    { gate: "G4", status: "pass", sharedCheck: "G4/G8 policy preflight" },
+  ]);
+});
+
+test("a commit that renames its brought ticket passes the staged policy preflight in both hosts", (t) => {
+  // The input that reaches the preflight: a brought ticket committed under one
+  // name and staged under another. The outcome it produces: both hosts judge
+  // the staged snapshot, where only the new name exists, and G4 passes.
+  const repo = fixture(t, stagedG4Stage);
+  const observed = runBoth(repo, ["--stage", "pre-commit"], {}, () => {
+    repo.git("switch", "--quiet", "-c", "ticket/demo-02");
+    repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+    repo.git("add", ".scratch/demo/issues/02-fix.md");
+    repo.git("commit", "--quiet", "-m", "bring ticket 02");
+    repo.git("mv", ".scratch/demo/issues/02-fix.md", ".scratch/demo/issues/02-bugfix.md");
+  });
+  assert.equal(observed.node.status, 0, observed.node.output);
+  assertParity(observed);
+  assert.deepEqual(observed.deno.receipt?.results, [
+    { gate: "G4", status: "pass", sharedCheck: "G4/G8 policy preflight" },
+  ]);
+});
+
+test("a commit that concludes a merge of main passes the staged policy preflight in both hosts", (t) => {
+  // The input that reaches the preflight: a merge of main stopped before its
+  // commit, with a protected path and a .scratch note from main staged. The
+  // outcome it produces: both hosts judge a snapshot with main as its second
+  // parent, as CI judges the merge commit, and G4 passes.
+  const repo = fixture(t, stagedG4Stage);
+  const observed = runBoth(repo, ["--stage", "pre-commit"], {}, () =>
+    mergeMainIntoTicket(repo, () => {
+      repo.write(".github/workflows/ci.yml", "name: changed on main\n");
+      repo.write(".scratch/demo/note.md", "# Merged on main\n");
+    }),
+  );
+  assert.equal(observed.node.status, 0, observed.node.output);
+  assertParity(observed);
+  assert.deepEqual(observed.deno.receipt?.results, [
+    { gate: "G4", status: "pass", sharedCheck: "G4/G8 policy preflight" },
+  ]);
+});
+
+test("the staged policy preflight still refuses the ticket's own protected-path edit in a merge in both hosts", (t) => {
+  // The input that reaches the preflight: a merge of main stopped before its
+  // commit, with main's .scratch note and a protected path the ticket staged
+  // while concluding it. The outcome it produces: both hosts refuse the
+  // ticket's own protected path and leave main's note unnamed.
+  const repo = fixture(t, stagedG4Stage);
+  const observed = runBoth(repo, ["--stage", "pre-commit"], {}, () => {
+    mergeMainIntoTicket(repo, () => repo.write(".scratch/demo/note.md", "# Merged on main\n"));
+    repo.write(".github/workflows/ci.yml", "name: changed in the merge\n");
+    repo.git("add", ".github/workflows/ci.yml");
+  });
+  assert.equal(observed.node.status, 1, observed.node.output);
+  // The preflight's reason starts with each host's own command line, so the
+  // results are compared by the policy output after it.
+  assertParity(observed, ["results"]);
+  const decision = (receipt: Record<string, unknown> | undefined) => {
+    const reason = gateResult(receipt, "G4").reason ?? "";
+    return reason.slice(reason.indexOf(" failed (1):"));
+  };
+  assert.equal(decision(observed.deno.receipt), decision(observed.node.receipt));
+  assert.match(
+    decision(observed.deno.receipt),
+    /::error file=\.github\/workflows\/ci\.yml::G4: ticket PRs may not touch protected paths/u,
+  );
+  assert.doesNotMatch(decision(observed.deno.receipt), /note\.md/u);
+});
+
+test("a commit that concludes a merge of another branch keeps HEAD as its first parent in both hosts", (t) => {
+  // The input that reaches the preflight: a ticket that merged main, with
+  // main's protected change, then a merge of a side branch forked before that
+  // change. The outcome it produces: both hosts record HEAD first, so main
+  // stays an ancestor, and G4 passes.
+  const repo = fixture(t, stagedG4Stage);
+  const observed = runBoth(repo, ["--stage", "pre-commit"], {}, () => {
+    repo.git("branch", "side", "main");
+    mergeMainIntoTicket(repo, () => repo.write(".github/workflows/ci.yml", "name: changed on main\n"));
+    repo.git("commit", "--quiet", "-m", "merge main");
+    repo.git("switch", "--quiet", "side");
+    repo.write("docs/side.md", "# Side work\n");
+    repo.git("add", "docs/side.md");
+    repo.git("commit", "--quiet", "-m", "side work");
+    repo.git("switch", "--quiet", "ticket/demo-02");
+    repo.git("merge", "--quiet", "--no-ff", "--no-commit", "side");
+  });
+  assert.equal(observed.node.status, 0, observed.node.output);
+  assertParity(observed);
+  assert.deepEqual(observed.deno.receipt?.results, [
+    { gate: "G4", status: "pass", sharedCheck: "G4/G8 policy preflight" },
+  ]);
 });
 
 test("a local full run refuses a pull-request reference that names another branch", (t) => {
@@ -1490,11 +1627,11 @@ test("a staged G9 reports n/a when no staged file is a test file", (t) => {
   // with the same reason.
   const repo = fixture(t, ({ root, write }) => {
     stagedG9Stage(root, write);
-    write(".scratch/demo/note.md", "# Reviewed note\n");
+    write("docs/note.md", "# Reviewed note\n");
   });
   const observed = runBoth(repo, ["--stage", "pre-commit"], {}, () => {
-    repo.write(".scratch/demo/note.md", "# Staged note\n");
-    repo.git("add", ".scratch/demo/note.md");
+    repo.write("docs/note.md", "# Staged note\n");
+    repo.git("add", "docs/note.md");
   });
   assert.equal(observed.node.status, 0, observed.node.output);
   assertParity(observed);
@@ -1662,11 +1799,11 @@ test("a staged G5 reports n/a when no staged file is in the duplication corpus",
   // inapplicable with the same reason, and neither invents a pass.
   const repo = fixture(t, ({ root, write }) => {
     stagedG5Stage(root, write);
-    write(".scratch/demo/note.md", "# Reviewed note\n");
+    write("docs/note.md", "# Reviewed note\n");
   });
   const observed = runBoth(repo, ["--stage", "pre-commit"], {}, () => {
-    repo.write(".scratch/demo/note.md", "# Staged note\n");
-    repo.git("add", ".scratch/demo/note.md");
+    repo.write("docs/note.md", "# Staged note\n");
+    repo.git("add", "docs/note.md");
   });
   assert.equal(observed.node.status, 0, observed.node.output);
   assertParity(observed);
@@ -1746,11 +1883,12 @@ test("a staged G5 passes when the clone already existed at the approved base", (
   assert.equal(observed.deno.receipt?.verdict, "partial-feedback");
 });
 
-test("a staged G5 refuses a staged jscpd profile that differs from the reviewed base profile", (t) => {
-  // The input that reaches the guard: a staged jscpd profile whose clone
-  // floors differ from the reviewed base profile. The outcome it produces:
-  // both hosts refuse it, because the measurement policy is not the change's
-  // to alter.
+test("a staged jscpd profile change is refused by the staged policy preflight in both hosts", (t) => {
+  // The input that reaches the preflight: a staged jscpd profile, a protected
+  // path, beside a staged corpus file on a ticket branch. The outcome it
+  // produces: both hosts judge the staged snapshot and refuse it before G5
+  // runs. G5's own refusal of a changed profile stands behind the preflight;
+  // the Node original's quality suite reaches it directly.
   const repo = fixture(t, ({ root, write }) => {
     stagedG5Stage(root, write);
   });
@@ -1763,14 +1901,19 @@ test("a staged G5 refuses a staged jscpd profile that differs from the reviewed 
     repo.git("add", "src/clone-a.ts");
   });
   assert.equal(observed.node.status, 1, observed.node.output);
-  assertParity(observed);
-  const outcome = gateResult(observed.deno.receipt, "G5");
-  assert.equal(outcome.status, "fail");
-  assert.equal(outcome.kind, "policy-refusal");
-  assert.match(
-    outcome.reason ?? "",
-    /the staged jscpd profile differs from the reviewed base profile; the measurement policy is not the change's to alter/u,
+  // The preflight's reason starts with each host's own command line, so the
+  // results are compared by their decision and by the policy output after it.
+  assertParity(observed, ["results"]);
+  const node = gateResult(observed.node.receipt, "G5") as { status?: string; reason?: string; blockedBy?: string };
+  const deno = gateResult(observed.deno.receipt, "G5") as { status?: string; reason?: string; blockedBy?: string };
+  const decision = (reason = "") => reason.slice(reason.indexOf(" failed (1):"));
+  assert.deepEqual(
+    { status: deno.status, blockedBy: deno.blockedBy, decision: decision(deno.reason) },
+    { status: node.status, blockedBy: node.blockedBy, decision: decision(node.reason) },
   );
+  assert.equal(deno.status, "fail");
+  assert.equal(deno.blockedBy, "G4/G8 policy preflight");
+  assert.match(decision(deno.reason), /::error file=\.jscpd\.json::G4: ticket PRs may not touch protected paths/u);
   assert.equal(observed.deno.receipt?.verdict, "fail");
 });
 

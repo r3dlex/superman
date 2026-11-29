@@ -525,8 +525,13 @@ test("raw byte/mode binding detects hidden aliases, missing inputs and executabl
 });
 
 test("G9 requires one explicit approved-base Kind, never an inferred or duplicated one", async (t) => {
-  for (const declaration of ["", "Kind: behavior\nKind: behavior\n"]) {
-    await t.test(declaration ? "duplicate Kind" : "missing Kind", (t) => {
+  for (const [name, declaration] of [
+    ["missing Kind", ""],
+    ["duplicate Kind", "Kind: behavior\nKind: behavior\n"],
+    // Each "Kind:" line counts, read whole, though G8 reads only the first.
+    ["second Kind line with more text", "**Kind:** behavior\nKind: knowledge (content only)\n"],
+  ]) {
+    await t.test(name, (t) => {
       const repo = fixture(t);
       repo.write(".scratch/demo/issues/01-feature.md", `# Reviewed ticket\n\n${declaration}`);
       approve(repo);
@@ -534,7 +539,7 @@ test("G9 requires one explicit approved-base Kind, never an inferred or duplicat
       const result = repo.run();
       assert.equal(result.status, 1, result.output);
       assert.equal(result.receipt.policyPreflight.status, "pass");
-      assert.match(result.output, /missing or unknown approved-base Kind/u);
+      assert.match(result.output, /missing or unknown ticket Kind/u);
       assert.equal(result.receipt.behaviorReplay, undefined);
     });
   }

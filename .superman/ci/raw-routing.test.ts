@@ -216,6 +216,35 @@ function stagedG9Stage({ root, write }: { root: string; write: (file: string, co
   write(".superman/ci/bootstrap.json", `${JSON.stringify(bootstrap, null, 2)}\n`);
 }
 
+/**
+ * The pre-commit stage with G4 alone in its inventory, so a staged run's
+ * outcome is the policy preflight's own.
+ */
+function stagedG4Stage({ root, write }: { root: string; write: (file: string, content: string) => void }) {
+  const bootstrap = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
+  bootstrap.stages["pre-commit"].gates = ["G4"];
+  write(".superman/ci/bootstrap.json", `${JSON.stringify(bootstrap, null, 2)}\n`);
+}
+
+/**
+ * A ticket branch that brought ticket 02, then a merge of main that stopped
+ * before its commit, as a conflict leaves it. Main moved on with what
+ * `onMain` writes.
+ */
+function mergeMainIntoTicket(repo: ReturnType<typeof fixture>, onMain: () => void) {
+  repo.git("switch", "--quiet", "-c", "ticket/demo-02");
+  repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+  repo.git("add", ".scratch/demo/issues/02-fix.md");
+  repo.git("commit", "--quiet", "-m", "bring ticket 02");
+  repo.git("switch", "--quiet", "main");
+  onMain();
+  repo.git("add", "--all");
+  repo.git("commit", "--quiet", "-m", "main moves on");
+  repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  repo.git("switch", "--quiet", "ticket/demo-02");
+  repo.git("merge", "--quiet", "--no-ff", "--no-commit", "origin/main");
+}
+
 /** A staged test file whose staged content is green. */
 const greenStagedTest =
   'import { expect, test } from "vitest";\n\nimport { cli } from "../src/cli.ts";\n\ntest("staged behavior", () => expect(cli).toBe(1));\n';
@@ -735,15 +764,131 @@ test("a staged run refuses a tracked modification that was not staged", (t) => {
   assert.match(result.output, /unstaged changes present/u);
 });
 
+test("the commit that brings its ticket passes the staged policy preflight", (t) => {
+  // A staged run's input is the index. The commit that brings ticket 02
+  // stages it before HEAD holds it, so the preflight reads it from the index.
+  const repo = fixture(t, stagedG4Stage);
+  const result = repo.run(undefined, { HEAD_REF: "ticket/demo-02" }, ["--stage", "pre-commit"], () => {
+    repo.git("switch", "--quiet", "-c", "ticket/demo-02");
+    repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+    repo.git("add", ".scratch/demo/issues/02-fix.md");
+  });
+  assert.equal(result.status, 0, result.output);
+  assert.equal(result.receipt.inputScope, "staged");
+  assert.equal(result.receipt.policyPreflight.status, "pass");
+  assert.deepEqual(result.receipt.results, [{ gate: "G4", status: "pass", sharedCheck: "G4/G8 policy preflight" }]);
+});
+
+test("a commit that renames its brought ticket passes the staged policy preflight", (t) => {
+  // The staged preflight judges the snapshot the commit records, as CI later
+  // judges the commit: the renamed file is the brought ticket, and the old
+  // name is gone from it.
+  const repo = fixture(t, stagedG4Stage);
+  // The snapshot's tree and commit go to a temporary store, so the
+  // repository's index and objects are the same before and after the run.
+  const repository = () => ({
+    index: readFileSync(join(repo.root, ".git/index")),
+    objects: repo.git("count-objects", "-v"),
+  });
+  let before: ReturnType<typeof repository> | undefined;
+  const result = repo.run(undefined, { HEAD_REF: "ticket/demo-02" }, ["--stage", "pre-commit"], () => {
+    repo.git("switch", "--quiet", "-c", "ticket/demo-02");
+    repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+    repo.git("add", ".scratch/demo/issues/02-fix.md");
+    repo.git("commit", "--quiet", "-m", "bring ticket 02");
+    repo.git("mv", ".scratch/demo/issues/02-fix.md", ".scratch/demo/issues/02-bugfix.md");
+    before = repository();
+  });
+  assert.equal(result.status, 0, result.output);
+  assert.equal(result.receipt.inputScope, "staged");
+  assert.equal(result.receipt.policyPreflight.status, "pass");
+  assert.deepEqual(repository(), before);
+});
+
+test("the staged policy preflight refuses a staged protected-path edit, as CI would", (t) => {
+  // The preflight judges the staged snapshot, not HEAD, so a protected path
+  // the commit would record is refused before the commit exists.
+  const repo = fixture(t, stagedG4Stage);
+  const result = repo.run(undefined, {}, ["--stage", "pre-commit"], () => {
+    repo.write(".github/workflows/ci.yml", "name: changed\n");
+    repo.git("add", ".github/workflows/ci.yml");
+  });
+  assert.equal(result.status, 1, result.output);
+  assert.equal(result.receipt.policyPreflight.status, "fail");
+  assert.match(
+    result.receipt.policyPreflight.reason,
+    /::error file=\.github\/workflows\/ci\.yml::G4: ticket PRs may not touch protected paths/u,
+  );
+  assert.equal(result.receipt.results[0].blockedBy, "G4/G8 policy preflight");
+});
+
+test("a commit that concludes a merge of main passes the staged policy preflight, as CI would", (t) => {
+  // A merge that stops before its commit (a conflict, or --no-commit) is
+  // committed through the hook. The commit records main as its second
+  // parent, so CI's diff against main holds only the ticket's own changes:
+  // the protected path and the .scratch note came from main.
+  const repo = fixture(t, stagedG4Stage);
+  const result = repo.run(undefined, { HEAD_REF: "ticket/demo-02" }, ["--stage", "pre-commit"], () =>
+    mergeMainIntoTicket(repo, () => {
+      repo.write(".github/workflows/ci.yml", "name: changed on main\n");
+      repo.write(".scratch/demo/note.md", "# Merged on main\n");
+    }),
+  );
+  assert.equal(result.status, 0, result.output);
+  assert.equal(result.receipt.inputScope, "staged");
+  assert.equal(result.receipt.policyPreflight.status, "pass");
+  assert.deepEqual(result.receipt.results, [{ gate: "G4", status: "pass", sharedCheck: "G4/G8 policy preflight" }]);
+});
+
+test("the staged policy preflight still refuses the ticket's own protected-path edit in a merge, as CI would", (t) => {
+  // The merge's second parent takes main's changes out of the ticket's diff,
+  // and only those: a protected path staged while the merge is concluded is
+  // the ticket's own, and refused, while main's .scratch note is not named.
+  const repo = fixture(t, stagedG4Stage);
+  const result = repo.run(undefined, { HEAD_REF: "ticket/demo-02" }, ["--stage", "pre-commit"], () => {
+    mergeMainIntoTicket(repo, () => repo.write(".scratch/demo/note.md", "# Merged on main\n"));
+    repo.write(".github/workflows/ci.yml", "name: changed in the merge\n");
+    repo.git("add", ".github/workflows/ci.yml");
+  });
+  assert.equal(result.status, 1, result.output);
+  assert.equal(result.receipt.policyPreflight.status, "fail");
+  assert.match(
+    result.receipt.policyPreflight.reason,
+    /::error file=\.github\/workflows\/ci\.yml::G4: ticket PRs may not touch protected paths/u,
+  );
+  assert.doesNotMatch(result.receipt.policyPreflight.reason, /note\.md/u);
+});
+
+test("a commit that concludes a merge of another branch keeps HEAD as its first parent, as CI does", (t) => {
+  // The ticket already holds main's protected change through its own merge
+  // of main, and the side branch forked before that change. The commit
+  // records HEAD before the side branch, so main stays an ancestor and the
+  // diff against main holds only the ticket's own files.
+  const repo = fixture(t, stagedG4Stage);
+  const result = repo.run(undefined, { HEAD_REF: "ticket/demo-02" }, ["--stage", "pre-commit"], () => {
+    repo.git("branch", "side", "main");
+    mergeMainIntoTicket(repo, () => repo.write(".github/workflows/ci.yml", "name: changed on main\n"));
+    repo.git("commit", "--quiet", "-m", "merge main");
+    repo.git("switch", "--quiet", "side");
+    repo.write("docs/side.md", "# Side work\n");
+    repo.git("add", "docs/side.md");
+    repo.git("commit", "--quiet", "-m", "side work");
+    repo.git("switch", "--quiet", "ticket/demo-02");
+    repo.git("merge", "--quiet", "--no-ff", "--no-commit", "side");
+  });
+  assert.equal(result.status, 0, result.output);
+  assert.equal(result.receipt.policyPreflight.status, "pass");
+});
+
 test("a staged run evaluates a staged modification of a tracked file", (t) => {
   const repo = fixture(t, ({ root, write }) => {
     completePreCommitModel({ root, write });
     write("tsconfig.json", cleanTypeScriptPolicy);
-    write(".scratch/demo/note.md", "# Reviewed note\n");
+    write("docs/note.md", "# Reviewed note\n");
   });
   const result = repo.run(undefined, {}, ["--stage", "pre-commit"], () => {
-    repo.write(".scratch/demo/note.md", "# Edited note\n");
-    repo.git("add", ".scratch/demo/note.md");
+    repo.write("docs/note.md", "# Edited note\n");
+    repo.git("add", "docs/note.md");
   });
   assert.equal(result.status, 0, result.output);
   assert.equal(result.receipt.inputScope, "staged");
@@ -812,8 +957,8 @@ test("a staged G9 reports n/a when no staged file is a test file", (t) => {
     stagedG9Stage({ root, write });
   });
   const result = repo.run(undefined, {}, ["--stage", "pre-commit"], () => {
-    repo.write(".scratch/demo/note.md", "# Staged note\n");
-    repo.git("add", ".scratch/demo/note.md");
+    repo.write("docs/note.md", "# Staged note\n");
+    repo.git("add", "docs/note.md");
   });
   assert.equal(result.status, 0, result.output);
   const outcome = result.receipt.results[0];

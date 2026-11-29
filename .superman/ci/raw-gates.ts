@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
+  copyFileSync,
   existsSync,
   fsyncSync,
   lstatSync,
@@ -220,6 +221,57 @@ function runStagedG9(ctx: GateContext): StagedGateResult {
     };
   }
 }
+/**
+ * A commit of the index, written into a temporary object store.
+ *
+ * A staged run's input is the index, so its policy preflight judges the
+ * snapshot the next commit records, as CI later judges that commit. The store
+ * borrows the repository's objects and receives only the new tree and commit,
+ * so nothing is written into the repository.
+ */
+function stagedSnapshot(directory: string): { sha: string; store: Record<string, string> } {
+  // One Git invocation names the repository's objects, index and MERGE_HEAD.
+  const [objects, repositoryIndex, mergeHead] = git(
+    "rev-parse",
+    "--git-path",
+    "objects",
+    "--git-path",
+    "index",
+    "--git-path",
+    "MERGE_HEAD",
+  )
+    .split("\n")
+    .map((path) => resolve(path));
+  const store = {
+    GIT_OBJECT_DIRECTORY: join(directory, "objects"),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: objects,
+  };
+  mkdirSync(store.GIT_OBJECT_DIRECTORY);
+  const index = join(directory, "index");
+  copyFileSync(repositoryIndex, index);
+  const identity = "superman staged snapshot";
+  const email = "staged@superman.invalid";
+  const inStore = (...args: string[]) =>
+    execFileSync("git", args, {
+      env: {
+        ...env,
+        ...store,
+        GIT_INDEX_FILE: index,
+        GIT_AUTHOR_NAME: identity,
+        GIT_AUTHOR_EMAIL: email,
+        GIT_COMMITTER_NAME: identity,
+        GIT_COMMITTER_EMAIL: email,
+      },
+      encoding: "utf8",
+      shell: false,
+    }).trim();
+  const tree = inStore("write-tree");
+  // A merge that stops before its commit leaves MERGE_HEAD, one merged commit
+  // per line, and the commit that concludes it records them after HEAD.
+  const merged = existsSync(mergeHead) ? readFileSync(mergeHead, "utf8").split("\n").filter(Boolean) : [];
+  const parents = ["HEAD", ...merged].flatMap((parent) => ["-p", parent]);
+  return { sha: inStore("-c", "commit.gpgSign=false", "commit-tree", tree, ...parents, "-m", identity), store };
+}
 function safeReceipt(input: string): string {
   const requested = resolve(input);
   let parent = dirname(requested);
@@ -274,6 +326,8 @@ let receiptPath: string | undefined;
 // The temporary directory of the owned snapshot the snapshot gates read,
 // removed when the run ends, pass or fail.
 let snapshotTemporary: string | undefined;
+// The temporary object store of a staged run's index commit, removed the same way.
+let stagedStore: string | undefined;
 try {
   if (values.receipt) {
     receiptPath = safeReceipt(values.receipt);
@@ -351,17 +405,31 @@ try {
       if (!ticket) throw new Error("G9: invalid or missing HEAD_REF");
       const [, slug, number] = ticket;
       git("cat-file", "-e", `${receipt.baseSha}:.scratch/${slug}/spec.md`);
-      const files = git("ls-tree", "-r", "--name-only", "-z", String(receipt.baseSha), "--", `.scratch/${slug}/issues/`)
-        .split("\0")
-        .filter((file) => file.startsWith(`.scratch/${slug}/issues/${number}-`) && file.endsWith(".md"));
-      if (files.length !== 1) throw new Error("G9: expected exactly one approved-base ticket");
+      // The ticket files of a commit, counted as G8 in pr-policy.ts counts
+      // them: Markdown files directly under the issues directory, each named by
+      // its leading number. The branch's ticket is spelled as the branch
+      // spells its number.
+      const ticketDir = `.scratch/${slug}/issues/`;
+      const ticketFiles = (commit: string) =>
+        git("ls-tree", "-r", "--name-only", "-z", commit, "--", ticketDir)
+          .split("\0")
+          .filter((file) => /^\d+-[^/]*\.md$/u.test(file.slice(ticketDir.length)));
+      const branchTicket = (files: string[]) => files.filter((file) => file.startsWith(`${ticketDir}${number}-`));
+      // A brought ticket's Kind is read from the head: the approved base lacks
+      // its number. The G4/G8 preflight admits only the one file the PR adds,
+      // with a behavior or refactor Kind, so knowledge comes from the base.
+      const approved = branchTicket(ticketFiles(String(receipt.baseSha)));
+      const revision = String(approved.length ? receipt.baseSha : receipt.headSha);
+      const files = approved.length ? approved : branchTicket(ticketFiles(revision));
+      if (files.length !== 1) throw new Error("G9: expected exactly one approved-base ticket, or one brought ticket");
+      // Each "Kind:" line's value, read whole as G8 in pr-policy.ts reads it.
       const kinds = [
-        ...git("show", `${receipt.baseSha}:${files[0]}`).matchAll(/^(?:\*\*)?Kind:(?:\*\*)?\s*(\S+)\s*$/gmu),
-      ];
-      if (kinds.length !== 1 || !["behavior", "refactor", "knowledge"].includes(kinds[0][1]))
-        throw new Error("G9: missing or unknown approved-base Kind");
-      if (kinds[0][1] === "knowledge") reason = "knowledge-only ticket";
-      if (kinds[0][1] === "refactor")
+        ...git("show", `${revision}:${files[0]}`).matchAll(/^(?:\*\*)?Kind:(?:\*\*)?[ \t]*(.*?)[ \t]*$/gmu),
+      ].map((match) => match[1]);
+      if (kinds.length !== 1 || !["behavior", "refactor", "knowledge"].includes(kinds[0]))
+        throw new Error("G9: missing or unknown ticket Kind");
+      if (kinds[0] === "knowledge") reason = "knowledge-only ticket";
+      if (kinds[0] === "refactor")
         throw new Error("G9: refactor blocked; full-suite-at-every-commit replay is not implemented");
     }
     if (reason) {
@@ -493,7 +561,15 @@ try {
   const results: Record<string, unknown>[] = [];
   let policyError: string | undefined;
   try {
-    receipt.policyPreflight = await directGate("G4", context);
+    // A staged run's input is the index: its preflight judges a commit of the
+    // index, as CI later judges the commit (stagedSnapshot).
+    let preflight = context;
+    if (context.scope === "staged") {
+      stagedStore = mkdtempSync(join(tmpdir(), "superman-staged-"));
+      const staged = stagedSnapshot(stagedStore);
+      preflight = { ...context, headSha: staged.sha, env: { ...context.env, ...staged.store } };
+    }
+    receipt.policyPreflight = await directGate("G4", preflight);
   } catch (error) {
     policyError = error instanceof Error ? error.message : String(error);
     const kind = failureKind(error);
@@ -601,6 +677,7 @@ try {
   process.exitCode = 1;
 } finally {
   if (snapshotTemporary) rmSync(snapshotTemporary, { recursive: true, force: true });
+  if (stagedStore) rmSync(stagedStore, { recursive: true, force: true });
 }
 if (receiptPath && values.receipt) {
   const temporary = `${receiptPath}.${randomUUID()}.tmp`;
