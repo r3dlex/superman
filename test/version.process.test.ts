@@ -10,13 +10,14 @@ import { expect, test } from "vitest";
 // verified binary; SUPERMAN_DENO_BIN wins when it is set. The expected version
 // is the pin CI installs from, so a pin bump moves both.
 //
-// Only a run that completes can fail an assertion, as G9 counts only an
-// assertion as red: a missing entry, or a wrong exit code or output. A missing
-// or wrong runtime and a launch that fails or is killed are tool errors, and
-// whatever Deno reports as an error (its own failure, a denial under §5.10, a
-// syntax error or an uncaught exception) throws as it is. The child gets its
-// own home, temporary directory and Deno cache, and no other caller variable
-// but PATH. spawnSync blocks Vitest's own timeout, so each spawn carries one.
+// A missing entry, and a run that completes with a wrong exit code or output,
+// fail an assertion, which G9 counts as red. A missing or wrong runtime and a
+// launch that fails or is killed are tool errors, and a run that Deno ends with
+// an error of its own (its own failure, a denial under §5.10, a syntax error,
+// an uncaught exception or a panic) throws as it is: G9 never counts an error
+// this file throws as red. The child gets its own home, temporary directory
+// and Deno cache, and no other caller variable but PATH. spawnSync blocks
+// Vitest's own timeout, so each spawn carries one.
 test("superman --version exits 0 under the pinned Deno", () => {
   const assets = new URL("../.superman/ci/tool-assets.json", import.meta.url);
   const pinned: string = JSON.parse(readFileSync(assets, "utf8")).deno.version;
@@ -48,14 +49,16 @@ test("superman --version exits 0 under the pinned Deno", () => {
       options,
     );
     if (result.error || result.signal) {
-      throw new Error(`tool error: ${deno} could not run the entry (${result.error?.message ?? result.signal})`);
+      const cause = result.error?.message ?? `killed by ${result.signal}`;
+      throw new Error(`tool error: ${deno} could not run the entry (${cause})`);
     }
-    // Deno starts every error it reports with "error: " (NO_COLOR keeps the
-    // line plain); the program's own output never does.
-    if (result.status !== 0 && /^error: /mu.test(result.stderr)) {
-      throw new Error(`${deno} did not complete the entry (${result.stderr.trim()})`);
+    // When Deno itself ends the run, it exits 1 with an "error: " line or a
+    // panic banner (NO_COLOR keeps them plain). The program's refusals exit 2,
+    // and cli.test.ts and main.test.ts pin their text.
+    if (result.status === 1 && /^(?:error: |Deno has panicked)/mu.test(result.stderr)) {
+      throw new Error(`${deno} reported an error running the entry (${result.stderr.trim()})`);
     }
-    expect({ status: result.status, stdout: result.stdout }, result.stderr).toEqual({
+    expect({ status: result.status, stdout: result.stdout }, result.stderr.trim()).toEqual({
       status: 0,
       stdout: "superman 0.0.0\n",
     });
