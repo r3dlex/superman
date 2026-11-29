@@ -4,9 +4,9 @@
 
 **What to build:** Validate strict JSON using the hand-written config/schema contract in spec §5.3 and write deterministic receipts (§5.5/§5.10). Cover protected fields, declared test/support/runtime/profile inputs, App IDs/repository scope, required check origins, verified-project typechecking and safety/cache settings. Explicit test files use `gates.test`; `gates.testRelated` is for source-file selection. All product spawning uses `Deno.Command` through `src/exec.ts`, with explicit argv/no shell interpolation; resolve Git metadata paths correctly in worktrees.
 
-**Blocked by:** 01, spec/superman-v0-baselines
+**Blocked by:** 01, spec/superman-v0--baselines
 
-**Status:** blocked
+**Status:** ready-for-agent
 
 **Kind:** behavior
 

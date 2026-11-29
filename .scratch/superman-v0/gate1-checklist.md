@@ -7,7 +7,7 @@ This file is the only place Gate 1 status lives. [Spec §17](spec.md#17-protecte
 - A status changes only with its evidence in the same edit: a commit SHA, a run id, a receipt digest, a forge setting's id, or André's dated decision in the preparation record.
 - A row is added, removed or reworded only by André's decision, recorded in the preparation record.
 
-**Checked at:** `209963d`, 2026-11-28.
+**Checked at:** `41a62ce`, 2026-11-29.
 
 ## Before ticket 01
 
@@ -29,7 +29,7 @@ Ticket 01 then starts under today's Node gates.
 | # | Row | When | Status |
 | --- | --- | --- | --- |
 | A1 | The Deno cutover: its own spec PR; the Deno evaluator becomes the only one, and Node stays only until this PR merges | Alongside tickets, after Gate 1 merges | open |
-| A2 | `spec/superman-v0-baselines` records the first product baseline in `superman.ratchet.json` (decision 12) | After ticket 01, before ticket 02 | open |
-| A3 | `spec/superman-v0--flows`: the brought-ticket policy and the Matt-skills setup, authorized by decisions 20–26 | Right after Gate 1 merges, before ticket 01 (decision 10) | open |
+| A2 | `spec/superman-v0--baselines` records the first product baseline in `superman.ratchet.json` (decision 12) | After ticket 01, before ticket 02 | done: `509a5a0` records jscpdPct 0 and mutationScore 100, ticket 01's measurement on every platform (PR #3, CI run 46252568619), with this head's own qualityInputsHash `4f063bd1…`; G5 and G6 report "verified first-baseline initialization". `f54391c` models `test/**` support files in both coverage collectors ([post-merge decisions](gate1-preparation.md#post-merge-decisions--2026-11-29)) |
+| A3 | `spec/superman-v0--flows`: the brought-ticket policy and the Matt-skills setup, authorized by decisions 20–26 | Right after Gate 1 merges, before ticket 01 (decision 10) | done: PR #2 merged on 2026-11-29 at 07:24 UTC as squash `ddc91c3`, tree identical to the approved head `2d1eb6d`, which the App pushed |
 
-**Open for André:** whether tickets 05 and 06, which build on the Deno evaluator's fixtures, wait for the Deno cutover (A1). A test helper module under `test/` fails coverage today: `coverage.json`'s reviewed exclusions model `*.test.ts` and `*.d.ts`, not `bootstrap.json`'s `test.support`. Ticket 01 needs none; a later ticket that does needs a spec-kind change first (proposed: `spec/superman-v0-baselines`, before ticket 02). ADR 0016:30 still calls the Archgate linux-arm64 acceptance a blocker; the documentation PR corrects it.
+**Open for André:** whether tickets 05 and 06, which build on the Deno evaluator's fixtures, wait for the Deno cutover (A1). ADR 0016:30 still calls the Archgate linux-arm64 acceptance a blocker; the documentation PR corrects it.
