@@ -31,3 +31,5 @@ Preserve the already reviewed bootstrap configs; this ticket does not first enab
 - [ ] **(2026-11-08)** This PR replaces every today-step that `superman gate pre-commit` takes over in [WORKFLOW.md](../../../WORKFLOW.md#the-three-flows)'s three flows. Once every step of a flow runs through superman, that flow's superman diagram becomes the flow and today's is deleted.
 
 Start with partial-staging direct/hook parity, then twice-run init with pre-existing reviewed configs and a conflicting hook manager.
+
+**Carried from ticket 02 (2026-11-30).** The real-process exec fixtures from former ticket 02 bullet 5: explicit argv/cwd/child env, bounded output, timeout/signal/descendant cleanup and concurrent-worker isolation against the first real gate command. Ticket 02 keeps the fast fake-host unit seam because the normal mutation lane runs a covering test for every mutant.
