@@ -6,7 +6,7 @@ test("--version prints the reviewed version and exits 0", () => {
 });
 
 test("any other arguments print the usage and exit 2", () => {
-  for (const args of [[], ["--help"], ["--version", "extra"], ["gate", "pre-pr"]]) {
+  for (const args of [[], ["--version", "extra"], ["no-such-command"], ["--no-such-flag"]]) {
     expect(run(args)).toEqual({ code: 2, stdout: "", stderr: "usage: superman --version\n" });
   }
 });
