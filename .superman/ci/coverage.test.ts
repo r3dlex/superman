@@ -458,6 +458,7 @@ test("a measured module cannot reach runtime that lives under test/ support", (t
   const result = repo.run();
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /Coverage scope does not model runtime-reachable excluded module: test\/support\.ts/u);
+  assert.equal(result.directory, undefined);
 });
 
 function candidateFixture(t: TestContext) {
@@ -764,6 +765,23 @@ test("the Deno operational surface is measured by the Deno collector's receipt, 
   // so the Node gate and the Deno collector say one thing.
   assert.equal(obligation.binds, MERGE_BOUND_BINDING);
   assert.match(result.output, /Coverage carried obligation \(deno\)/u);
+});
+
+test("a Deno member cannot reach runtime that lives under test/ support", (t) => {
+  const repo = denoFixture(t);
+  repo.write("test/support.ts", "export function support() {\n  return 'support';\n}\n");
+  repo.write(
+    ".superman/deno-bootstrap/subject.ts",
+    "import { support } from '../../test/support.ts';\nexport function subject() { return support(); }\n",
+  );
+  repo.write(
+    ".superman-ci/coverage-deno-fixture/coverage-receipt.json",
+    JSON.stringify(denoReceipt(repo, denoMembers, denoCounts)),
+  );
+  const result = repo.run();
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /Coverage scope does not model runtime-reachable excluded module: test\/support\.ts/u);
+  assert.equal(result.directory, undefined);
 });
 
 test("a declared Deno inventory that is incomplete fails visibly instead of shrinking the aggregate", async (t) => {

@@ -124,8 +124,9 @@ async function main() {
   // Exclusions are reviewed test-only modeling. An unreviewed path is refused.
   // Removing a reviewed path only makes the scope model stricter: the scope
   // model then rejects the unmodeled source file by name. `test/**` is the
-  // test support bootstrap.json declares; a measured module that imports it is
-  // still refused below, as runtime reached through an excluded module.
+  // test support bootstrap.json declares; a node, product, candidate or Deno
+  // module that imports it is still refused below, as runtime reached through
+  // an excluded module.
   const reviewedExclusions = [
     "**/*.d.ts",
     "**/*.test.ts",
@@ -174,7 +175,7 @@ async function main() {
   const excluded = (file: string) =>
     file.endsWith(".test.ts") ||
     file.endsWith(".d.ts") ||
-    policy.exclude.some((entry: string) => entry === file || (entry.includes("*") && matchesGlob(file, entry)));
+    policy.exclude.some((entry: string) => matchesGlob(file, entry));
   const inScope = (file: string, patterns: string[]) => patterns.some((glob: string) => matchesGlob(file, glob));
   // The candidate runtime is declared as its own scope with its own manifest.
   // A declared candidate inventory that exists but is incomplete fails visibly
@@ -397,7 +398,7 @@ async function main() {
     else if (inScope(resolved, policy.product)) product.push(resolved);
     else throw new Error(`Coverage scope does not model runtime-reachable excluded module: ${resolved}`);
   };
-  const seen = new Set([...sources, ...product, ...candidateFiles]);
+  const seen = new Set([...sources, ...product, ...candidateFiles, ...denoFiles]);
   const queue = [...seen];
   // A child script is runtime even when its name looks like a test. Node resolves
   // that argument from the repository root, not from the spawning file.

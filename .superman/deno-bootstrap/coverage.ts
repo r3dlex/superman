@@ -218,9 +218,7 @@ async function main() {
   // declared patterns, minus the reviewed exclusions.
   const inScope = (file: string, patterns: string[]) => patterns.some((glob: string) => matchesGlob(file, glob));
   const excluded = (file: string) =>
-    file.endsWith(".test.ts") ||
-    file.endsWith(".d.ts") ||
-    (policy.exclude ?? []).some((entry: string) => entry === file || (entry.includes("*") && matchesGlob(file, entry)));
+    file.endsWith(".test.ts") || file.endsWith(".d.ts") || (policy.exclude ?? []).includes(file);
   // The declared inventory is complete in both directions.
   for (const member of denoScope.members) {
     if (!files.includes(member)) throw new Error(`Coverage Deno inventory is missing a declared member: ${member}`);
