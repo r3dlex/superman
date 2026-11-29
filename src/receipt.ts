@@ -4,7 +4,7 @@
 // reported as n/a. It writes only when the result validates against the
 // schema and only after sorting every object key.
 import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { readSchema, validateSchema } from "./schema.ts";
 
 type ReceiptStatus = "pass" | "n/a" | "unarmed" | "fail";
@@ -152,6 +152,15 @@ function sorted(value: unknown): unknown {
 
 export function serializeReceipt(receipt: Receipt): string {
   return `${JSON.stringify(sorted(receipt), null, 2)}\n`;
+}
+
+/**
+ * The local receipt directory from `git rev-parse --git-path superman/receipts`.
+ * A linked worktree's `.git` is a file, so the caller must use Git's answer
+ * rather than append to `.git`; this helper only resolves that answer.
+ */
+export function receiptDirectory(cwd: string, gitPath: string): string {
+  return resolve(cwd, gitPath);
 }
 
 export function writeReceipt(path: string, input: ReceiptInput): Receipt {
