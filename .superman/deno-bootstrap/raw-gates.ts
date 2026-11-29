@@ -234,14 +234,27 @@ async function runStagedG9(ctx: GateContext): Promise<StagedGateResult> {
  * so nothing is written into the repository.
  */
 function stagedSnapshot(directory: string): { sha: string; store: Record<string, string> } {
+  // One Git invocation names the repository's objects, index and MERGE_HEAD.
+  const [objects, repositoryIndex, mergeHead] = git(
+    "rev-parse",
+    "--git-path",
+    "objects",
+    "--git-path",
+    "index",
+    "--git-path",
+    "MERGE_HEAD",
+  )
+    .split("\n")
+    .map((path) => resolve(path));
   const store = {
     GIT_OBJECT_DIRECTORY: join(directory, "objects"),
-    GIT_ALTERNATE_OBJECT_DIRECTORIES: resolve(git("rev-parse", "--git-path", "objects")),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: objects,
   };
   mkdirSync(store.GIT_OBJECT_DIRECTORY);
   const index = join(directory, "index");
-  copyFileSync(resolve(git("rev-parse", "--git-path", "index")), index);
+  copyFileSync(repositoryIndex, index);
   const identity = "superman staged snapshot";
+  const email = "staged@superman.invalid";
   const inStore = (...args: string[]) =>
     execFileSync("git", args, {
       env: {
@@ -249,15 +262,19 @@ function stagedSnapshot(directory: string): { sha: string; store: Record<string,
         ...store,
         GIT_INDEX_FILE: index,
         GIT_AUTHOR_NAME: identity,
-        GIT_AUTHOR_EMAIL: "staged@superman.invalid",
+        GIT_AUTHOR_EMAIL: email,
         GIT_COMMITTER_NAME: identity,
-        GIT_COMMITTER_EMAIL: "staged@superman.invalid",
+        GIT_COMMITTER_EMAIL: email,
       },
       encoding: "utf8",
       shell: false,
     }).trim();
   const tree = inStore("write-tree");
-  return { sha: inStore("-c", "commit.gpgSign=false", "commit-tree", tree, "-p", "HEAD", "-m", identity), store };
+  // A merge that stops before its commit leaves MERGE_HEAD, one merged commit
+  // per line, and the commit that concludes it records them after HEAD.
+  const merged = existsSync(mergeHead) ? readFileSync(mergeHead, "utf8").split("\n").filter(Boolean) : [];
+  const parents = ["HEAD", ...merged].flatMap((parent) => ["-p", parent]);
+  return { sha: inStore("-c", "commit.gpgSign=false", "commit-tree", tree, ...parents, "-m", identity), store };
 }
 function safeReceipt(input: string): string {
   const requested = resolve(input);
@@ -410,11 +427,14 @@ try {
       const revision = String(approved.length ? receipt.baseSha : receipt.headSha);
       const files = approved.length ? approved : branchTicket(ticketFiles(revision));
       if (files.length !== 1) throw new Error("G9: expected exactly one approved-base ticket, or one brought ticket");
-      const kinds = [...git("show", `${revision}:${files[0]}`).matchAll(/^(?:\*\*)?Kind:(?:\*\*)?\s*(\S+)\s*$/gmu)];
-      if (kinds.length !== 1 || !["behavior", "refactor", "knowledge"].includes(kinds[0][1]))
+      // Each "Kind:" line's value, read whole as G8 in pr-policy.ts reads it.
+      const kinds = [
+        ...git("show", `${revision}:${files[0]}`).matchAll(/^(?:\*\*)?Kind:(?:\*\*)?[ \t]*(.*?)[ \t]*$/gmu),
+      ].map((match) => match[1]);
+      if (kinds.length !== 1 || !["behavior", "refactor", "knowledge"].includes(kinds[0]))
         throw new Error("G9: missing or unknown ticket Kind");
-      if (kinds[0][1] === "knowledge") reason = "knowledge-only ticket";
-      if (kinds[0][1] === "refactor")
+      if (kinds[0] === "knowledge") reason = "knowledge-only ticket";
+      if (kinds[0] === "refactor")
         throw new Error("G9: refactor blocked; full-suite-at-every-commit replay is not implemented");
     }
     if (reason) {

@@ -363,6 +363,24 @@ test("the Deno replay keeps a brought refactor blocked the way the Node original
   assert.match(gateResult(observed.denoEvidence).reason ?? "", /^G9: refactor blocked/u);
 });
 
+test("the Deno replay counts each Kind line whole the way the Node original does", (t) => {
+  // An approved-base ticket's first Kind line is valid, and a second one
+  // carries more text. G8 reads only the first; both runtimes' G9 count each
+  // Kind line, read whole, and refuse the ticket before any replay.
+  const repo = fixture(t, "ticket/demo-01");
+  repo.write(
+    ".scratch/demo/issues/01-feature.md",
+    "# Reviewed ticket\n\n**Kind:** behavior\nKind: knowledge (content only)\n",
+  );
+  repo.git("update-ref", "refs/remotes/origin/main", repo.commit());
+  regression(repo);
+  repo.commit();
+  const observed = observe(repo, "G9", "ticket/demo-01");
+  assertParity(observed);
+  assert.equal(gateResult(observed.denoEvidence).status, "fail");
+  assert.match(gateResult(observed.denoEvidence).reason ?? "", /^G9: missing or unknown ticket Kind/u);
+});
+
 test("the parity harness rejects a diverged Deno receipt", (t) => {
   const repo = fixture(t, "ticket/demo-01");
   repo.commit();
