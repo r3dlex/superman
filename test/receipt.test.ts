@@ -116,7 +116,7 @@ test("a receipt with no applicable result cannot pass", () => {
       results: [{ gate: "G11", applicable: false, reason: "local" }],
       verdict: "pass",
     }),
-  ).toThrow("a receipt with no applicable result cannot pass");
+  ).toThrow("a receipt with no passing result cannot pass");
 });
 
 test("a missing tool or report is fail, never n/a", () => {
@@ -154,4 +154,11 @@ test("a cached result and a fresh result for one target stay distinct", () => {
   expect(receipt.results[1]).toMatchObject({ gate: "G2", target: "src/receipt.ts", cached: { tier: "local" } });
   expect(receipt.results[2]).toMatchObject({ gate: "G6", target: "src/receipt.ts", status: "fail" });
   expect(receipt.results[2].cached).toBeUndefined();
+});
+
+test("an empty receipt cannot pass", () => {
+  expect(() => createReceipt({ ...input(), results: [], verdict: "pass" })).toThrow(
+    "a receipt with no passing result cannot pass",
+  );
+  expect(createReceipt({ ...input(), results: [], verdict: "fail" }).verdict).toBe("fail");
 });

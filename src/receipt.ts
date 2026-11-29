@@ -118,8 +118,8 @@ export function createReceipt(input: ReceiptInput): Receipt {
   const derived: Receipt["verdict"] = results.some((entry) => entry.status === "fail") ? "fail" : "pass";
   const verdict = input.verdict ?? derived;
   if (verdict === "pass" && derived === "fail") throw new Error("a passing verdict cannot contain a failing result");
-  if (verdict === "pass" && results.length > 0 && results.every((entry) => entry.status !== "pass")) {
-    throw new Error("a receipt with no applicable result cannot pass");
+  if (verdict === "pass" && (results.length === 0 || results.every((entry) => entry.status !== "pass"))) {
+    throw new Error("a receipt with no passing result cannot pass");
   }
   return {
     schema: "superman.receipt/1",
