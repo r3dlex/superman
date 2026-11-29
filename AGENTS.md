@@ -8,7 +8,7 @@ Before you read, write or publish a ticket or spec, read `docs/agents/issue-trac
 
 ### Triage labels
 
-When a skill names a triage role, read `docs/agents/triage-labels.md`. Each label string equals its role name.
+When a skill names a triage role, read `docs/agents/triage-labels.md`. Only `ready-for-agent` has a label here: a ticket's `Status:` value.
 
 ### Domain docs
 

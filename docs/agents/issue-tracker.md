@@ -1,12 +1,12 @@
 # Issue tracker: Local Markdown
 
-Issues and specs for this repo live as markdown files in `.scratch/`.
+Tickets and specs for this repo live as markdown files in `.scratch/`.
 
 ## Conventions
 
 - One feature per directory: `.scratch/<feature-slug>/`
 - The spec is `.scratch/<feature-slug>/spec.md`
-- Implementation issues are one file per ticket at `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01`, never a single combined tickets file
+- Tickets are one file each at `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01`, never a single combined tickets file
 - Each ticket carries `**Blocked by:**`, `**Status:**` and `**Kind:**` lines near the top. `Kind` is `behavior`, `refactor` or `knowledge`, and `Status` is `blocked`, `ready-for-agent`, `resolved` or `post-v0`: it agrees with the readiness its `Blocked by:` line computes, where a blocker counts once it has merged, and `resolved` takes effect when its PR merges (spec §5.3)
 - A ticket is claimed with `superman claim <ticket>` (spec §5.2), never by a `Status:` edit; until that command exists, today's flows in [WORKFLOW.md](../../WORKFLOW.md) take no claim
 - Comments and conversation history append to the bottom of the file under a `## Comments` heading
@@ -21,7 +21,7 @@ Create a new file under `.scratch/<feature-slug>/` (creating the directory if ne
 
 ## When a skill says "fetch the relevant ticket"
 
-Read the file at the referenced path. The user will normally pass the path or the issue number directly.
+Read the file at the referenced path. The user will normally pass the path or the ticket number directly.
 
 ## Wayfinding operations
 
