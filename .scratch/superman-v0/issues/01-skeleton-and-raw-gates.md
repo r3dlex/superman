@@ -10,7 +10,7 @@
 
 **Kind:** behavior
 
-**Protected-path follow-up:** `spec/superman-v0-baselines` records the approved first product measurements before ticket 02 or another source ticket proceeds.
+**Protected-path follow-up:** `spec/superman-v0--baselines` records the approved first product measurements before ticket 02 or another source ticket proceeds.
 
 `Gate 1 bootstrap` is spec §17's frozen list, and [gate1-checklist.md](../gate1-checklist.md) holds its status and row A3's. `spec/superman-v0--flows` precedes this ticket (André, 2026-11-28: "Before ticket 01, as decided"). Configuration, pin, rule and evaluator changes belong to spec PRs (G4).
 
@@ -20,7 +20,7 @@
 - [ ] The PR adds no runtime dependency, installer or download, and changes no protected path (G4).
 - [ ] G2's `deno check` over `src/` passes under the pinned Deno 2.9.8, alongside tsrs (André, 2026-11-28).
 - [ ] The three required legs pass every applicable gate on the PR's head.
-- [ ] The PR body records the first product measurements for André's review and for `spec/superman-v0-baselines`: full-corpus duplication, raw mutation outcomes and the tsrs result per platform.
+- [ ] The PR body records the first product measurements for André's review and for `spec/superman-v0--baselines`: full-corpus duplication, raw mutation outcomes and the tsrs result per platform.
 
 ## Layout the gates accept
 
@@ -47,6 +47,6 @@ A throwaway dry run on 2026-11-28 passed every applicable gate with this layout:
   - `SUPERMAN_DENO_BIN`, for G2's `deno check`;
   - `ARCHGATE_BIN`.
 
-G6's first measurement of that layout ran 20 mutants over the two files: 19 Killed and 1 Survived, with no Deno environment grant. Its raw outcomes go in the PR body for `spec/superman-v0-baselines`.
+G6's first measurement of that layout ran 20 mutants over the two files: 19 Killed and 1 Survived, with no Deno environment grant. Its raw outcomes go in the PR body for `spec/superman-v0--baselines`.
 
 Start with the red in-process `--version` test.

@@ -123,10 +123,14 @@ async function main() {
     throw new Error("Coverage policy requires at least 90% in every metric and a 100% target");
   // Exclusions are reviewed test-only modeling. An unreviewed path is refused.
   // Removing a reviewed path only makes the scope model stricter: the scope
-  // model then rejects the unmodeled source file by name.
+  // model then rejects the unmodeled source file by name. `test/**` is the
+  // test support bootstrap.json declares; a node, product, candidate or Deno
+  // module that imports it is still refused below, as runtime reached through
+  // an excluded module.
   const reviewedExclusions = [
     "**/*.d.ts",
     "**/*.test.ts",
+    "test/**",
     ".superman/ci/raw-fixture.ts",
     ".superman/ci/critical/fixture-context.ts",
     ".superman/deno-bootstrap/critical/bridge.ts",
@@ -169,7 +173,9 @@ async function main() {
   const files = inventory();
   // Node's globstar does not match hidden directories; suffix checks also apply there.
   const excluded = (file: string) =>
-    file.endsWith(".test.ts") || file.endsWith(".d.ts") || policy.exclude.includes(file);
+    file.endsWith(".test.ts") ||
+    file.endsWith(".d.ts") ||
+    policy.exclude.some((entry: string) => matchesGlob(file, entry));
   const inScope = (file: string, patterns: string[]) => patterns.some((glob: string) => matchesGlob(file, glob));
   // The candidate runtime is declared as its own scope with its own manifest.
   // A declared candidate inventory that exists but is incomplete fails visibly
@@ -364,14 +370,16 @@ async function main() {
   );
   // A test filename is not a runtime exclusion. Follow static imports from measured
   // modules, including through other excluded modules, and measure that closure.
+  // A dynamic import or require of a template literal with no substitution is a
+  // fixed path too.
   const runtimeSpecifiers = (text: string) => {
     const specs: string[] = [];
     const stripped = text.replace(/\/\*[\s\S]*?\*\//gu, "").replace(/(^|[^:])\/\/.*$/gmu, "$1");
     for (const match of stripped.matchAll(
-      /\b(?:import|export)\s+type\b[^;]*?\bfrom\s*["']([^"']+)["']|\bfrom\s*["']([^"']+)["']|\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)|(?:^|[;\r\n\u2028\u2029}])\s*import\s*["']([^"']+)["']/gu,
+      /\b(?:import|export)\s+type\b[^;]*?\bfrom\s*["']([^"']+)["']|\bfrom\s*["']([^"']+)["']|\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)|(?:^|[;\r\n\u2028\u2029}])\s*import\s*["']([^"']+)["']|\b(?:import|require)\s*\(\s*`([^`$]+)`\s*\)/gu,
     )) {
       if (match[1]) continue;
-      const spec = match[2] ?? match[3] ?? match[4];
+      const spec = match[2] ?? match[3] ?? match[4] ?? match[5];
       if (spec?.startsWith(".")) specs.push(spec);
     }
     return specs;
@@ -392,7 +400,7 @@ async function main() {
     else if (inScope(resolved, policy.product)) product.push(resolved);
     else throw new Error(`Coverage scope does not model runtime-reachable excluded module: ${resolved}`);
   };
-  const seen = new Set([...sources, ...product, ...candidateFiles]);
+  const seen = new Set([...sources, ...product, ...candidateFiles, ...denoFiles]);
   const queue = [...seen];
   // A child script is runtime even when its name looks like a test. Node resolves
   // that argument from the repository root, not from the spawning file.

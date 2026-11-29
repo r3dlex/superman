@@ -3063,3 +3063,19 @@ Per rule file, after:
 | `git status --porcelain` | 0 | 70 entries — 33 added, 36 modified, and one untracked (`.serena/`, another actor's directory, held outside the tree for every coverage run and restored afterwards); no stray path and nothing outside this slice's three files |
 
 This append changes no threshold, floor, pin, workflow, protected field or admission state, and it is not an acceptance.
+
+## 2026-11-29 — the first product measurements (ticket 01) and the first product baseline
+
+**Ticket 01.** PR #3 merged as squash `41a62ce` from head `6ff2c39` (`archive/superman-v0-01`): `src/cli.ts` and `src/main.ts`, the first product source. Its measurements, local on darwin-arm64 (pre-PR receipt sha256 `3fb34eaf…`) and on the three required legs of CI run 46252568619 (receipts `88fc645b…` macos-15, `04ad8130…` ubuntu-24.04, `31c21a48…` ubuntu-24.04-arm):
+
+| Measurement | Every platform |
+| --- | --- |
+| G2 | tsrs `0.20.1-ts7.1.0-beta` pass; `deno check` over `src/cli.ts`, `src/main.ts` pass |
+| G5, full corpus `src/**/*.ts` | 0 clones, 0%: 2 sources, 25 lines, 208 tokens |
+| G6, product scope `src/**` | 19 mutants: 19 Killed, 0 Survived, score 100; each leg's raw rows (identity, location, mutator, status, first killer) identical to the local ones |
+| Product coverage | 100% lines, statements, functions and branches |
+| G9 | red on `ddc91c3` (`missing-module`, 8 tests), green on the head |
+
+**The first product baseline.** `spec/superman-v0--baselines` writes `superman.ratchet.json` through the spec-kind first-baseline path (decision 12): jscpdPct 0 and mutationScore 100 from the table, and qualityInputsHash `4f063bd1bae6fcfbcb1b3950246c488f1c37428fc121df950f96440fe3be4c96`, that head's own measured identity. It differs from ticket 01's `58cafa09…` because `coverage.json`, a declared policy input, gained `test/**` (`f54391c`). Without the file, G5 and G6 at `f54391c` refused: "reviewed superman.ratchet.json is missing; first-source baseline follow-up required". With it (`509a5a0`, tree `3a246779…`), both report "verified first-baseline initialization" (receipts sha256 `84bf1e0e…` G5 and `770bec5a…` G6, darwin-arm64), and the gates check all three values against their own measurement.
+
+**Scope.** Ticket 01's numbers come from its local darwin-arm64 pre-PR receipt and the three required legs of one CI run; the first-baseline receipts are local darwin-arm64 only. This entry records a baseline and a changed policy input (`coverage.json`). The non-admitting Deno candidate hashes its own checker, so it reports a different identity until the Deno cutover.

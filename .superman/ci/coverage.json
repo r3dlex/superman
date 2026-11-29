@@ -66,6 +66,7 @@
   "exclude": [
     "**/*.test.ts",
     "**/*.d.ts",
+    "test/**",
     ".superman/ci/raw-fixture.ts",
     ".superman/ci/critical/fixture-context.ts",
     ".superman/deno-bootstrap/critical/bridge.ts",

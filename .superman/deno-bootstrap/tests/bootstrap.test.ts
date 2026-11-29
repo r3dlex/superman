@@ -1328,6 +1328,67 @@ test("the Deno coverage collector refuses an unreviewed exclusion, as the Node o
   }
 });
 
+test("the Deno coverage collector refuses a member that reaches runtime under test/ support, as the Node original does", (t) => {
+  for (const reach of [
+    "import { support } from '../../../test/support.ts';",
+    "const support = () => import(`../../../test/support.ts`);",
+  ]) {
+    const root = passingTree(t);
+    mkdirSync(join(root, "test"), { recursive: true });
+    writeFileSync(join(root, "test/support.ts"), "export function support() {\n  return 'support';\n}\n");
+    const member = join(root, ".superman/deno-bootstrap/scope/measured.ts");
+    writeFileSync(member, `${reach}\n${readFileSync(member, "utf8")}`);
+    commitTree(root, "a member reaches test support");
+    const collected = collectDeno(root);
+    assert.equal(collected.status, 1, collected.output);
+    assert.match(
+      collected.output,
+      /Coverage scope does not model runtime-reachable excluded module: test\/support\.ts/u,
+    );
+    assert.equal(collected.receipt, undefined, "a refused scope cannot publish a receipt");
+  }
+});
+
+test("the Deno coverage collector refuses a member that reaches an excluded module of its own scope, which the Node original finds undeclared", (t) => {
+  const root = passingTree(t);
+  writeFileSync(
+    join(root, ".superman/deno-bootstrap/scope/support.test.ts"),
+    "export function support() {\n  return 'support';\n}\n",
+  );
+  const member = join(root, ".superman/deno-bootstrap/scope/measured.ts");
+  writeFileSync(
+    member,
+    `import { support } from './support.test.ts';\nconsole.log(support());\n${readFileSync(member, "utf8")}`,
+  );
+  commitTree(root, "a member reaches an excluded module of its own scope");
+  const collected = collectDeno(root);
+  assert.equal(collected.status, 1, collected.output);
+  assert.match(
+    collected.output,
+    /Coverage scope does not model runtime-reachable excluded module: \.superman\/deno-bootstrap\/scope\/support\.test\.ts/u,
+  );
+  assert.equal(collected.receipt, undefined, "a refused scope cannot publish a receipt");
+});
+
+test("the Deno coverage collector accepts a member that reaches an excluded node or product module, which the Node original measures", (t) => {
+  for (const [path, specifier] of [
+    [".superman/ci/raw-fixture.ts", "../../ci/raw-fixture.ts"],
+    ["src/support.test.ts", "../../../src/support.test.ts"],
+  ]) {
+    const root = passingTree(t);
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    writeFileSync(join(root, path), "export function support() {\n  return 'support';\n}\n");
+    const member = join(root, ".superman/deno-bootstrap/scope/measured.ts");
+    writeFileSync(
+      member,
+      `import { support } from '${specifier}';\nconsole.log(support());\n${readFileSync(member, "utf8")}`,
+    );
+    commitTree(root, "a member reaches an excluded module the Node original measures");
+    const collected = collectDeno(root);
+    assert.equal(collected.status, 0, collected.output);
+  }
+});
+
 test("the Deno coverage collector exits zero when every floor is met", (t) => {
   const root = passingTree(t);
   const collected = collectDeno(root);

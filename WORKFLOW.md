@@ -453,7 +453,7 @@ Each result is evidence for one question. Stating what it proves keeps the rest 
 | A candidate measurement | The Deno surface's own numbers, attributed to the collector that produced them. | A substitute for the Node required result before approval and merge. |
 | A green gate | That gate's own deterministic check passed on the evaluated revision. | An approval. Only the [approver](GLOSSARY.md) merges, on the exact head. |
 | A pull-request G6 result | The declared pull-request mutation scope, product `src/` only, compared at base and candidate, and the declared critical cases executed fresh outside affected selection and result caches. | The whole-scope measurement. That is the nightly's and the owner's, and the receipt names the scope it applied. |
-| A full-corpus G6 result | The measurement of the whole declared scope, product `src/` only, with the raw survivors, against the product baseline once `spec/superman-v0-baselines` records one after ticket 01. | A pull-request result, or mutation evidence for the bootstrap, which is the critical campaign's. It is its own lane, and it is the one that carries the survivor treatment. |
+| A full-corpus G6 result | The measurement of the whole declared scope, product `src/` only, with the raw survivors, against the product baseline once `spec/superman-v0--baselines` records one after ticket 01. | A pull-request result, or mutation evidence for the bootstrap, which is the critical campaign's. It is its own lane, and it is the one that carries the survivor treatment. |
 
 ## Where the authority lives
 
