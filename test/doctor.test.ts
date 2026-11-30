@@ -727,3 +727,24 @@ test("missing repository coverage fails alone", async () => {
   expect(result.code).toBe(1);
   expect(result.stderr).toBe("doctor: installation does not cover: r3dlex/other\n");
 });
+
+test("an unexpected host failure is a one-line tool error", async () => {
+  const data = fixture();
+  const host: ExecHost = {
+    Command: class {
+      constructor() {
+        throw new Error("boom");
+      }
+    } as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/fake",
+  };
+  const result = await run(["doctor"], {
+    cwd: data.root,
+    host,
+    env: environment(data),
+    http: fakeHttp(appRoutes()).http,
+    now: () => now,
+  });
+  expect(result).toEqual({ code: 2, stdout: "", stderr: "doctor: tool failure\n" });
+});

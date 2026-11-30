@@ -228,9 +228,14 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
     }
   }
 
-  if (failures.length) {
-    return { code: toolError ? 2 : 1, stdout: "", stderr: `${failures.join("\n")}\n`, receipt: receiptPath };
-  }
   const diagnostic = diagnostics.length ? `${diagnostics.join("\n")}\n` : "";
+  if (failures.length) {
+    return {
+      code: toolError ? 2 : 1,
+      stdout: "",
+      stderr: `${failures.join("\n")}\n${diagnostic}`,
+      receipt: receiptPath,
+    };
+  }
   return { code: 0, stdout: `doctor: ok\n${diagnostic}`, stderr: "", receipt: receiptPath };
 }

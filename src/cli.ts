@@ -21,28 +21,36 @@ export async function run(args: readonly string[], options: RunOptions = { cwd: 
     return { code: 0, stdout: "superman 0.0.0\n", stderr: "" };
   }
   if (args.length === 1 && args[0] === "doctor") {
-    return runDoctor({
-      cwd: options.cwd,
-      host: options.host,
-      env: options.env,
-      http: options.http,
-      now: options.now,
-    });
+    try {
+      return await runDoctor({
+        cwd: options.cwd,
+        host: options.host,
+        env: options.env,
+        http: options.http,
+        now: options.now,
+      });
+    } catch {
+      return { code: 2, stdout: "", stderr: "doctor: tool failure\n" };
+    }
   }
   if (args[0] === "pr" && args[1] === "open") {
     const rest = args.slice(2);
     const draft = rest.includes("--draft");
     const positional = rest.filter((argument) => argument !== "--draft");
     if (positional.length !== 1) return { code: 2, stdout: "", stderr: USAGE };
-    return runPrOpen({
-      cwd: options.cwd,
-      host: options.host,
-      env: options.env,
-      http: options.http,
-      now: options.now,
-      draft,
-      ticket: positional[0] ?? "",
-    });
+    try {
+      return await runPrOpen({
+        cwd: options.cwd,
+        host: options.host,
+        env: options.env,
+        http: options.http,
+        now: options.now,
+        draft,
+        ticket: positional[0] ?? "",
+      });
+    } catch {
+      return { code: 2, stdout: "", stderr: "pr open: tool failure\n" };
+    }
   }
   return { code: 2, stdout: "", stderr: USAGE };
 }

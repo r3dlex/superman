@@ -631,3 +631,24 @@ test("a brought ticket Kind is read from the head, not the worktree", async () =
   const { result } = await open(data, routes, ["pr", "open", "77"]);
   expect(result.code).toBe(0);
 });
+
+test("an unexpected host failure is a one-line tool error", async () => {
+  const data = fixture("app");
+  const host: ExecHost = {
+    Command: class {
+      constructor() {
+        throw new Error("boom");
+      }
+    } as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/fake",
+  };
+  const result = await run(["pr", "open", "03"], {
+    cwd: data.root,
+    host,
+    env: data.env,
+    http: fakeHttp().http,
+    now: () => now,
+  });
+  expect(result).toEqual({ code: 2, stdout: "", stderr: "pr open: tool failure\n" });
+});
