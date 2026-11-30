@@ -2,8 +2,6 @@
 // the selected agent identity, opens or reuses that ticket's one PR, and never
 // approves, merges or requests a review. A brought ticket is accepted only when
 // the branch adds exactly its one regular ticket file, numbered as the branch.
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { formatConfigError, loadConfig, type SupermanConfig } from "./config.ts";
 import { type ExecHost, type ExecResult, exec } from "./exec.ts";
 import { createIdentity, defaultHttp, type Http, IdentityError } from "./identity.ts";
@@ -113,12 +111,8 @@ function parseChanges(text: string): Change[] {
   return changes;
 }
 
-function readTicket(cwd: string, path: string): string {
-  try {
-    return readFileSync(resolve(cwd, path), "utf8");
-  } catch {
-    throw new Refusal(`ticket file is missing from the worktree: ${path}`);
-  }
+async function readTicket(path: string, context: Context): Promise<string> {
+  return gitText(["show", `HEAD:${path}`], context, `ticket file is missing from the head: ${path}`);
 }
 
 function ticketTitle(content: string, number: number): string {
@@ -196,7 +190,7 @@ async function broughtTicket(changes: Change[], slug: string, number: number, co
   if (mode === "100755") throw new Refusal("brought ticket file is executable");
   if (mode === "120000") throw new Refusal("brought ticket file is a symlink");
   if (mode !== "100644") throw new Refusal("brought ticket file is not a regular file");
-  const content = readTicket(context.cwd, path);
+  const content = await readTicket(path, context);
   const kinds = content.split(/\r?\n/u).filter((line) => /^\*\*Kind:\*\*/u.test(line));
   if (kinds.length !== 1 || !/^\*\*Kind:\*\*\s+(behavior|refactor)\s*$/u.test(kinds[0] ?? "")) {
     throw new Refusal(`brought ticket ${padded(number)} must declare exactly one Kind: behavior or refactor`);
@@ -245,7 +239,7 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
   const ticketPath = baseTicket
     ? await normalTicket(changes, baseTicket.path, baseRef, context)
     : await broughtTicket(changes, slug, number, context);
-  const content = readTicket(context.cwd, ticketPath);
+  const content = await readTicket(ticketPath, context);
 
   const identity = createIdentity(config, {
     cwd: context.cwd,

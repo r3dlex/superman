@@ -88,14 +88,17 @@ function fakeHost(routes: Route[]): Host {
     });
   class FakeCommand {
     private readonly route: Route;
-    constructor(program: string, options: { args: string[]; env?: Record<string, string> }) {
+    constructor(program: string, options: { args: string[]; env?: Record<string, string>; cwd?: string }) {
       calls.push({ program, args: options.args, env: options.env ?? {} });
-      const route = routes.findLast(
-        (entry) =>
-          (entry.program === program || program.endsWith(`/${entry.program}`)) &&
-          (entry.args === undefined || entry.args.join("\u0000") === options.args.join("\u0000")) &&
-          (entry.startsWith === undefined || options.args.join(" ").startsWith(entry.startsWith)),
-      );
+      const shown =
+        options.args[0] === "show" && options.args[1]?.startsWith("HEAD:") ? options.args[1].slice(5) : undefined;
+      const route =
+        routes.findLast(
+          (entry) =>
+            (entry.program === program || program.endsWith(`/${entry.program}`)) &&
+            (entry.args === undefined || entry.args.join("\u0000") === options.args.join("\u0000")) &&
+            (entry.startsWith === undefined || options.args.join(" ").startsWith(entry.startsWith)),
+        ) ?? (shown && options.cwd ? { program, stdout: readFileSync(join(options.cwd, shown), "utf8") } : undefined);
       if (!route) throw new Error(`unexpected ${program} ${options.args.join(" ")}`);
       if (route.missing) throw Object.assign(new Error(`missing ${program}`), { name: "NotFound" });
       this.route = route;
@@ -598,4 +601,33 @@ test("a PR whose created author or head is not the selected agent is refused", a
   );
   expect(result.code).toBe(1);
   expect(result.stderr).toBe("pr open: PR author is br4vesirrobin, expected r3dlex-superman-bot[bot]\n");
+});
+
+test("a brought ticket Kind is read from the head, not the worktree", async () => {
+  const data = fixture("machine-user", BROUGHT_TICKET, "# 77: A bug\n\n**Kind:** knowledge\n");
+  const view = {
+    number: 43,
+    url: "https://github.com/r3dlex/superman/pull/43",
+    headRefOid: HEAD_SHA,
+    isDraft: false,
+    author: { login: "r3dlex-bot" },
+    headRefName: BROUGHT_BRANCH,
+    headRepositoryOwner: { login: "r3dlex-bot" },
+  };
+  const routes = prRoutes({
+    branch: BROUGHT_BRANCH,
+    baseFiles: [],
+    changes: [`A\t${BROUGHT_TICKET}`],
+    pushRemote: "https://github.com/r3dlex-bot/superman.git",
+    view,
+    createUrl: "https://github.com/r3dlex/superman/pull/43",
+  }).concat([
+    {
+      program: "git",
+      args: ["show", `HEAD:${BROUGHT_TICKET}`],
+      stdout: "# 77: A bug\n\n**Kind:** behavior\n",
+    },
+  ]);
+  const { result } = await open(data, routes, ["pr", "open", "77"]);
+  expect(result.code).toBe(0);
 });
