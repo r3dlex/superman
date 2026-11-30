@@ -233,6 +233,8 @@ async function doctor(
 }
 
 function receiptText(path: string): string {
+  // A missing receipt is an assertion failure (G9's base red), not an I/O throw.
+  expect(path).not.toBe("");
   return readFileSync(path, "utf8");
 }
 
