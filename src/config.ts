@@ -6,6 +6,25 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { readSchema, type SchemaError, validateSchema } from "./schema.ts";
 
+export type AppIdentity = {
+  appId: number;
+  slug: string;
+  botLogin: string;
+  installationOwner: string;
+  repos: string[];
+};
+
+export type AgentIdentity = { mode: "app"; app: AppIdentity } | { mode: "machine-user"; login: string };
+
+export type SupermanConfig = {
+  forge: { kind: "github"; repo: string; baseBranch: string; requiredChecks: unknown[] };
+  identity: { approvers: string[]; agent: AgentIdentity };
+  branches?: { spec: string; ticket: string };
+  tracker?: { kind: "local"; root: string };
+  paths?: Record<string, unknown>;
+  gates?: Record<string, unknown>;
+};
+
 function parseConfigText(text: string): { config?: unknown; errors: SchemaError[] } {
   let config: unknown;
   try {
