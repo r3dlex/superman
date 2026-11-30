@@ -32,6 +32,7 @@ function policy(overrides: Partial<RuntimePolicy> = {}): RuntimePolicy {
     denoVersion: "2.9.8",
     denoBinarySha256: sha("the pinned deno\n"),
     nodeMajor: "26",
+    entrypoint: "src/main.ts",
     ...overrides,
   };
 }
@@ -70,6 +71,11 @@ test.each<[string, Partial<RuntimeObservation>, string]>([
     "compiled runtime identity is not admitted",
   ],
   ["a missing source entrypoint", { mainModule: undefined }, "source runtime entrypoint is missing"],
+  [
+    "a source entrypoint other than the selected one",
+    { mainModule: "file:///repo/src/other.ts" },
+    "source runtime entrypoint is file:///repo/src/other.ts, expected src/main.ts",
+  ],
   [
     "a source entrypoint that is the executable",
     { mainModule: "file:///opt/deno", execPath: "/opt/deno" },

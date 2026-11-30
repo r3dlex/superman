@@ -15,6 +15,7 @@ export type RuntimePolicy = {
   denoVersion: string;
   denoBinarySha256: string;
   nodeMajor: string;
+  entrypoint?: string;
   sourceExtensions?: string[];
   digests?: RuntimeDigest[];
 };
@@ -73,16 +74,18 @@ function major(version: string | undefined): string | undefined {
   return version?.replace(/^v/u, "").split(".")[0];
 }
 
+function mainPath(mainModule: string): string {
+  if (!mainModule.startsWith("file://")) return mainModule;
+  try {
+    return decodeURIComponent(new URL(mainModule).pathname);
+  } catch {
+    return mainModule;
+  }
+}
+
 function isSourceEntrypoint(mainModule: string, execPath: string | undefined, extensions: string[]): boolean {
   if (execPath && (mainModule === execPath || mainModule === `file://${execPath}`)) return false;
-  let path = mainModule;
-  if (mainModule.startsWith("file://")) {
-    try {
-      path = decodeURIComponent(new URL(mainModule).pathname);
-    } catch {
-      return false;
-    }
-  }
+  const path = mainPath(mainModule);
   return extensions.some((extension) => path.endsWith(extension));
 }
 
@@ -120,6 +123,11 @@ export function verifyRuntime(policy: RuntimePolicy, observed: RuntimeObservatio
     !isSourceEntrypoint(observed.mainModule, observed.execPath, policy.sourceExtensions ?? SOURCE_EXTENSIONS)
   ) {
     failures.push("source runtime entrypoint is not a source file");
+  } else if (policy.entrypoint) {
+    const path = mainPath(observed.mainModule);
+    if (path !== policy.entrypoint && !path.endsWith(`/${policy.entrypoint}`)) {
+      failures.push(`source runtime entrypoint is ${observed.mainModule}, expected ${policy.entrypoint}`);
+    }
   }
 
   if (!observed.nodeVersion) failures.push("Node tool host version evidence is missing");
@@ -181,7 +189,14 @@ function readPolicy(cwd: string, options: RuntimeProbeOptions): RuntimePolicy {
   const denoBinarySha256 = text(platform?.binarySha256);
   if (!denoVersion || !denoBinarySha256) throw new RuntimeProbeError("deno pin is missing from tool-assets.json");
   const digests = declaredDigests(deno?.digests);
-  return { denoVersion, denoBinarySha256, nodeMajor: options.nodeMajor, ...(digests ? { digests } : {}) };
+  const entrypoint = text(deno?.entrypoint) ?? "src/main.ts";
+  return {
+    denoVersion,
+    denoBinarySha256,
+    nodeMajor: options.nodeMajor,
+    entrypoint,
+    ...(digests ? { digests } : {}),
+  };
 }
 
 async function probeDeno(
