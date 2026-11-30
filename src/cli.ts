@@ -3,6 +3,7 @@
 import { runDoctor } from "./doctor.ts";
 import type { ExecHost } from "./exec.ts";
 import type { Http } from "./identity.ts";
+import { runPrOpen } from "./pr.ts";
 
 export type RunOptions = {
   cwd: string;
@@ -13,7 +14,7 @@ export type RunOptions = {
 };
 export type RunResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
 
-const USAGE = "usage: superman --version | doctor\n";
+const USAGE = "usage: superman --version | doctor | pr open <ticket> [--draft]\n";
 
 export async function run(args: readonly string[], options: RunOptions = { cwd: process.cwd() }): Promise<RunResult> {
   if (args.length === 1 && args[0] === "--version") {
@@ -26,6 +27,21 @@ export async function run(args: readonly string[], options: RunOptions = { cwd: 
       env: options.env,
       http: options.http,
       now: options.now,
+    });
+  }
+  if (args[0] === "pr" && args[1] === "open") {
+    const rest = args.slice(2);
+    const draft = rest.includes("--draft");
+    const positional = rest.filter((argument) => argument !== "--draft");
+    if (positional.length !== 1) return { code: 2, stdout: "", stderr: USAGE };
+    return runPrOpen({
+      cwd: options.cwd,
+      host: options.host,
+      env: options.env,
+      http: options.http,
+      now: options.now,
+      draft,
+      ticket: positional[0] ?? "",
     });
   }
   return { code: 2, stdout: "", stderr: USAGE };

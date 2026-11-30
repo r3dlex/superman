@@ -1,0 +1,601 @@
+import { generateKeyPairSync } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, expect, test } from "vitest";
+import { run } from "../src/cli.ts";
+import type { ExecHost } from "../src/exec.ts";
+import type { Http, HttpRequest } from "../src/identity.ts";
+
+const directories: string[] = [];
+afterEach(() => {
+  for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+
+const valid = readFileSync(new URL("./fixtures/config.valid.json", import.meta.url), "utf8");
+const HEAD_SHA = "b".repeat(40);
+const APP_TOKEN = "ghs_installation_token";
+const MACHINE_TOKEN = "bot-pat";
+const now = 1_700_000_000_000;
+const BRANCH = "ticket/superman-v0-03";
+const TICKET = ".scratch/superman-v0/issues/03-doctor.md";
+const BROUGHT_BRANCH = "ticket/superman-v0-77";
+const BROUGHT_TICKET = ".scratch/superman-v0/issues/77-bug.md";
+
+const { privateKey } = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: "spki", format: "pem" },
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+});
+
+const EXPECTED_PERMISSIONS = {
+  actions: "read",
+  checks: "read",
+  contents: "write",
+  metadata: "read",
+  pull_requests: "write",
+  statuses: "read",
+  workflows: "write",
+};
+
+type Mode = "app" | "machine-user";
+
+type Fixture = { root: string; key: string; env: Record<string, string | undefined> };
+
+function fixture(
+  mode: Mode,
+  ticketPath = TICKET,
+  ticket = "# 03: Agent identity\n\n**Status:** ready-for-agent\n**Kind:** behavior\n",
+): Fixture {
+  const root = mkdtempSync(join(tmpdir(), "superman-pr-"));
+  directories.push(root);
+  const config = JSON.parse(valid) as Record<string, unknown>;
+  const identity = config.identity as Record<string, unknown>;
+  if (mode === "machine-user") identity.agent = { mode: "machine-user", login: "r3dlex-bot" };
+  writeFileSync(join(root, "superman.config.json"), JSON.stringify(config));
+  mkdirSync(dirname(join(root, ticketPath)), { recursive: true });
+  writeFileSync(join(root, ticketPath), ticket);
+  const key = join(root, "app.pem");
+  writeFileSync(key, privateKey);
+  chmodSync(key, 0o600);
+  return {
+    root,
+    key,
+    env: mode === "app" ? { SUPERMAN_APP_KEY_PATH: key, PATH: "/bin" } : { GH_TOKEN: MACHINE_TOKEN, PATH: "/bin" },
+  };
+}
+
+type Route = {
+  program: string;
+  args?: string[];
+  startsWith?: string;
+  stdout?: string;
+  stderr?: string;
+  code?: number;
+  missing?: boolean;
+};
+
+type Host = { host: ExecHost; calls: { program: string; args: string[]; env: Record<string, string> }[] };
+
+function fakeHost(routes: Route[]): Host {
+  const calls: { program: string; args: string[]; env: Record<string, string> }[] = [];
+  const stream = (value: string) =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        if (value) controller.enqueue(new TextEncoder().encode(value));
+        controller.close();
+      },
+    });
+  class FakeCommand {
+    private readonly route: Route;
+    constructor(program: string, options: { args: string[]; env?: Record<string, string> }) {
+      calls.push({ program, args: options.args, env: options.env ?? {} });
+      const route = routes.findLast(
+        (entry) =>
+          (entry.program === program || program.endsWith(`/${entry.program}`)) &&
+          (entry.args === undefined || entry.args.join("\u0000") === options.args.join("\u0000")) &&
+          (entry.startsWith === undefined || options.args.join(" ").startsWith(entry.startsWith)),
+      );
+      if (!route) throw new Error(`unexpected ${program} ${options.args.join(" ")}`);
+      if (route.missing) throw Object.assign(new Error(`missing ${program}`), { name: "NotFound" });
+      this.route = route;
+    }
+    spawn() {
+      return {
+        pid: 1,
+        stdout: stream(this.route.stdout ?? ""),
+        stderr: stream(this.route.stderr ?? ""),
+        status: Promise.resolve({ code: this.route.code ?? 0, signal: null }),
+        kill() {},
+      };
+    }
+  }
+  return {
+    host: { Command: FakeCommand as unknown as ExecHost["Command"], kill() {}, cwd: () => "/fake" },
+    calls,
+  };
+}
+
+type Call = { url: string; init: HttpRequest };
+
+function fakeHttp(routes: Record<string, { status?: number; body: unknown }> = {}): { http: Http; calls: Call[] } {
+  const calls: Call[] = [];
+  const all: Record<string, { status?: number; body: unknown }> = {
+    "https://api.github.com/app": { body: { id: 123456, slug: "r3dlex-superman-bot" } },
+    "https://api.github.com/app/installations?per_page=100": {
+      body: [
+        {
+          id: 99,
+          app_id: 123456,
+          account: { login: "r3dlex" },
+          permissions: EXPECTED_PERMISSIONS,
+          repository_selection: "selected",
+        },
+      ],
+    },
+    "https://api.github.com/app/installations/99": {
+      body: {
+        id: 99,
+        app_id: 123456,
+        account: { login: "r3dlex" },
+        permissions: EXPECTED_PERMISSIONS,
+        repository_selection: "selected",
+      },
+    },
+    "https://api.github.com/app/installations/99/access_tokens": {
+      body: {
+        token: APP_TOKEN,
+        expires_at: new Date(now + 3_600_000).toISOString(),
+        permissions: EXPECTED_PERMISSIONS,
+        repository_selection: "selected",
+      },
+    },
+    "https://api.github.com/installation/repositories?per_page=100&page=1": {
+      body: { total_count: 1, repositories: [{ full_name: "r3dlex/superman" }] },
+    },
+    ...routes,
+  };
+  const http: Http = async (url, init) => {
+    calls.push({ url, init });
+    const route = all[url];
+    if (!route) return { status: 404, text: async () => JSON.stringify({ message: "not found" }) };
+    return { status: route.status ?? 200, text: async () => JSON.stringify(route.body) };
+  };
+  return { http, calls };
+}
+
+type Pr = {
+  number: number;
+  headRefName: string;
+  url: string;
+  isDraft: boolean;
+  author: { login: string };
+};
+
+type RouteOptions = {
+  branch?: string;
+  baseFiles?: string[];
+  changes?: string[];
+  diff?: string;
+  lsTree?: string;
+  prs?: Pr[];
+  pushRemote?: string;
+  view?: Record<string, unknown>;
+  createUrl?: string;
+  ready?: Route;
+  list?: Route;
+};
+
+function prRoutes(options: RouteOptions = {}): Route[] {
+  const branch = options.branch ?? BRANCH;
+  const ticketPath = branch === BROUGHT_BRANCH ? BROUGHT_TICKET : TICKET;
+  const baseFiles = options.baseFiles ?? [ticketPath];
+  const changes = options.changes ?? [`M\t${ticketPath}`];
+  const prs = options.prs ?? [];
+  const pushRemote = options.pushRemote ?? "https://github.com/r3dlex/superman.git";
+  const view = options.view ?? {
+    number: 42,
+    url: "https://github.com/r3dlex/superman/pull/42",
+    headRefOid: HEAD_SHA,
+    isDraft: false,
+    author: { login: "r3dlex-superman-bot[bot]" },
+    headRefName: branch,
+    headRepositoryOwner: { login: "r3dlex" },
+  };
+  return [
+    { program: "git", args: ["rev-parse", "--abbrev-ref", "HEAD"], stdout: `${branch}\n` },
+    { program: "git", args: ["rev-parse", "--verify", "origin/main"], stdout: `${"a".repeat(40)}\n` },
+    { program: "git", args: ["remote", "get-url", "--push", "origin"], stdout: `${pushRemote}\n` },
+    { program: "git", args: ["ls-tree", "-r", "--name-only", "origin/main"], stdout: `${baseFiles.join("\n")}\n` },
+    { program: "git", args: ["diff", "--name-status", "origin/main...HEAD"], stdout: `${changes.join("\n")}\n` },
+    {
+      program: "git",
+      args: ["diff", "--unified=0", "origin/main...HEAD", "--", ticketPath],
+      stdout:
+        options.diff ??
+        "diff --git a/t b\n--- a/t\n+++ b/t\n@@ -4 +4 @@\n-**Status:** blocked\n+**Status:** ready-for-agent\n",
+    },
+    {
+      program: "git",
+      args: ["ls-tree", "HEAD", "--", ticketPath],
+      stdout: options.lsTree ?? `100644 blob ${"c".repeat(40)}\t${ticketPath}\n`,
+    },
+    { program: "git", startsWith: "push", stdout: "" },
+    { program: "gh", startsWith: "pr list", stdout: `${JSON.stringify(prs)}\n` },
+    {
+      program: "gh",
+      startsWith: "pr create",
+      stdout: `${options.createUrl ?? "https://github.com/r3dlex/superman/pull/42"}\n`,
+    },
+    { program: "gh", startsWith: "pr view", stdout: `${JSON.stringify(view)}\n` },
+    { program: "gh", startsWith: "pr ready", stdout: "" },
+    ...(options.list ? [options.list] : []),
+    ...(options.ready ? [options.ready] : []),
+  ];
+}
+
+async function open(
+  data: Fixture,
+  routes: Route[],
+  args: string[] = ["pr", "open", "03"],
+  http = fakeHttp(),
+  env = data.env,
+) {
+  const fake = fakeHost(routes);
+  const result = await run(args, { cwd: data.root, host: fake.host, env, http: http.http, now: () => now });
+  return { result, calls: fake.calls, http: http.calls };
+}
+
+function argv(calls: Host["calls"]): string[] {
+  return calls.flatMap((call) => [call.program, ...call.args]);
+}
+
+function expectNoCredential(calls: Host["calls"], result: { stdout: string; stderr: string }, token: string) {
+  expect(argv(calls).some((arg) => arg.includes(token))).toBe(false);
+  expect(result.stdout).not.toContain(token);
+  expect(result.stderr).not.toContain(token);
+}
+
+test("app mode pushes and opens a draft PR through the minted token without leaking it", async () => {
+  const data = fixture("app");
+  const fakeHttpClient = fakeHttp();
+  const view = {
+    number: 42,
+    url: "https://github.com/r3dlex/superman/pull/42",
+    headRefOid: HEAD_SHA,
+    isDraft: true,
+    author: { login: "r3dlex-superman-bot[bot]" },
+    headRefName: BRANCH,
+    headRepositoryOwner: { login: "r3dlex" },
+  };
+  const { result, calls, http } = await open(
+    data,
+    prRoutes({ view, createUrl: "https://github.com/r3dlex/superman/pull/42" }),
+    ["pr", "open", "03", "--draft"],
+    fakeHttpClient,
+  );
+
+  expect(result).toEqual({
+    code: 0,
+    stdout: `pr: r3dlex/superman#42 https://github.com/r3dlex/superman/pull/42 head=${HEAD_SHA} draft=true\n`,
+    stderr: "",
+  });
+  const push = calls.find((call) => call.program === "git" && call.args[0] === "push");
+  expect(push?.args).toEqual(["push", "origin", `HEAD:${BRANCH}`]);
+  expect(push?.env.GH_TOKEN).toBe(APP_TOKEN);
+  const create = calls.find((call) => call.program === "gh" && call.args[0] === "pr" && call.args[1] === "create");
+  expect(create?.args).toEqual(
+    expect.arrayContaining(["--repo", "r3dlex/superman", "--head", BRANCH, "--base", "main", "--draft"]),
+  );
+  expect(create?.env.GH_TOKEN).toBe(APP_TOKEN);
+  expect(http.some((call) => call.url.endsWith("/user"))).toBe(false);
+  expectNoCredential(calls, result, APP_TOKEN);
+  expect(argv(calls).some((arg) => /pr (review|merge)|--add-reviewer/u.test(arg))).toBe(false);
+});
+
+test("machine-user mode pushes to the bot fork and opens a PR as the fork head", async () => {
+  const data = fixture("machine-user");
+  const view = {
+    number: 42,
+    url: "https://github.com/r3dlex/superman/pull/42",
+    headRefOid: HEAD_SHA,
+    isDraft: false,
+    author: { login: "r3dlex-bot" },
+    headRefName: BRANCH,
+    headRepositoryOwner: { login: "r3dlex-bot" },
+  };
+  const { result, calls } = await open(
+    data,
+    prRoutes({
+      view,
+      pushRemote: "https://github.com/r3dlex-bot/superman.git",
+    }),
+  );
+
+  expect(result.code).toBe(0);
+  expect(result.stdout).toBe(
+    `pr: r3dlex/superman#42 https://github.com/r3dlex/superman/pull/42 head=${HEAD_SHA} draft=false\n`,
+  );
+  const push = calls.find((call) => call.program === "git" && call.args[0] === "push");
+  expect(push?.args).toEqual(["push", "origin", `HEAD:${BRANCH}`]);
+  expect(push?.env.GH_TOKEN).toBe(MACHINE_TOKEN);
+  const create = calls.find((call) => call.program === "gh" && call.args[0] === "pr" && call.args[1] === "create");
+  expect(create?.args).toEqual(expect.arrayContaining(["--head", `r3dlex-bot:${BRANCH}`, "--base", "main"]));
+  expect(create?.args).not.toContain("--draft");
+  expect(create?.env.GH_TOKEN).toBe(MACHINE_TOKEN);
+  expectNoCredential(calls, result, MACHINE_TOKEN);
+});
+
+test("a conflicting ticket claim is refused before any push", async () => {
+  const data = fixture("app");
+  const { result, calls } = await open(
+    data,
+    prRoutes({
+      prs: [
+        {
+          number: 7,
+          headRefName: "ticket/other-03",
+          url: "https://github.com/r3dlex/superman/pull/7",
+          isDraft: false,
+          author: { login: "someone" },
+        },
+      ],
+    }),
+  );
+  expect(result).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "pr open: ticket 03 is already claimed by open PR #7 (ticket/other-03)\n",
+  });
+  expect(calls.some((call) => call.program === "git" && call.args[0] === "push")).toBe(false);
+  expect(calls.some((call) => call.program === "gh" && call.args[1] === "create")).toBe(false);
+});
+
+test("a same-branch PR by another author is refused", async () => {
+  const data = fixture("app");
+  const { result } = await open(
+    data,
+    prRoutes({
+      prs: [
+        {
+          number: 7,
+          headRefName: BRANCH,
+          url: "https://github.com/r3dlex/superman/pull/7",
+          isDraft: false,
+          author: { login: "someone" },
+        },
+      ],
+    }),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(`pr open: ticket branch ${BRANCH} has an open PR by someone\n`);
+});
+
+test("the later completed head is pushed to the same draft PR and marked ready", async () => {
+  const data = fixture("app");
+  const view = {
+    number: 42,
+    url: "https://github.com/r3dlex/superman/pull/42",
+    headRefOid: HEAD_SHA,
+    isDraft: false,
+    author: { login: "r3dlex-superman-bot[bot]" },
+    headRefName: BRANCH,
+    headRepositoryOwner: { login: "r3dlex" },
+  };
+  const { result, calls } = await open(
+    data,
+    prRoutes({
+      view,
+      prs: [
+        {
+          number: 42,
+          headRefName: BRANCH,
+          url: "https://github.com/r3dlex/superman/pull/42",
+          isDraft: true,
+          author: { login: "r3dlex-superman-bot[bot]" },
+        },
+      ],
+    }),
+  );
+  expect(result.code).toBe(0);
+  expect(calls.some((call) => call.program === "git" && call.args[0] === "push")).toBe(true);
+  expect(calls.some((call) => call.program === "gh" && call.args[0] === "pr" && call.args[1] === "ready")).toBe(true);
+  expect(calls.some((call) => call.program === "gh" && call.args[1] === "create")).toBe(false);
+});
+
+test("a brought ticket that adds exactly its one ticket file opens", async () => {
+  const data = fixture("machine-user", BROUGHT_TICKET, "# 77: A bug\n\n**Kind:** behavior\n");
+  const view = {
+    number: 43,
+    url: "https://github.com/r3dlex/superman/pull/43",
+    headRefOid: HEAD_SHA,
+    isDraft: false,
+    author: { login: "r3dlex-bot" },
+    headRefName: BROUGHT_BRANCH,
+    headRepositoryOwner: { login: "r3dlex-bot" },
+  };
+  const { result, calls } = await open(
+    data,
+    prRoutes({
+      branch: BROUGHT_BRANCH,
+      baseFiles: [],
+      changes: [`A\t${BROUGHT_TICKET}`, "M\tsrc/x.ts"],
+      pushRemote: "https://github.com/r3dlex-bot/superman.git",
+      view,
+      createUrl: "https://github.com/r3dlex/superman/pull/43",
+    }),
+    ["pr", "open", "77"],
+  );
+  expect(result.code).toBe(0);
+  expect(calls.some((call) => call.program === "gh" && call.args[1] === "create")).toBe(true);
+});
+
+test("a brought ticket with a missing ticket file is refused", async () => {
+  const data = fixture("machine-user", BROUGHT_TICKET, "# 77: A bug\n\n**Kind:** behavior\n");
+  const { result } = await open(
+    data,
+    prRoutes({
+      branch: BROUGHT_BRANCH,
+      baseFiles: [],
+      changes: ["M\tsrc/x.ts"],
+      pushRemote: "https://github.com/r3dlex-bot/superman.git",
+    }),
+    ["pr", "open", "77"],
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(
+    "pr open: brought ticket 77 must add exactly one ticket file under .scratch/superman-v0/issues/\n",
+  );
+});
+
+test("a brought ticket that adds a second ticket file is refused", async () => {
+  const data = fixture("machine-user", BROUGHT_TICKET, "# 77: A bug\n\n**Kind:** behavior\n");
+  const { result } = await open(
+    data,
+    prRoutes({
+      branch: BROUGHT_BRANCH,
+      baseFiles: [],
+      changes: [`A\t${BROUGHT_TICKET}`, "A\t.scratch/superman-v0/issues/78-other.md"],
+      pushRemote: "https://github.com/r3dlex-bot/superman.git",
+    }),
+    ["pr", "open", "77"],
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(
+    "pr open: brought ticket 77 changes more than its one ticket file: .scratch/superman-v0/issues/78-other.md\n",
+  );
+});
+
+test("a brought ticket whose file number differs from the branch is refused", async () => {
+  const data = fixture("machine-user", BROUGHT_TICKET, "# 77: A bug\n\n**Kind:** behavior\n");
+  const { result } = await open(
+    data,
+    prRoutes({
+      branch: BROUGHT_BRANCH,
+      baseFiles: [],
+      changes: ["A\t.scratch/superman-v0/issues/76-other.md"],
+      pushRemote: "https://github.com/r3dlex-bot/superman.git",
+    }),
+    ["pr", "open", "77"],
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(
+    "pr open: brought ticket 77 must add exactly one ticket file under .scratch/superman-v0/issues/\n",
+  );
+});
+
+test("a brought ticket with a knowledge or duplicate Kind is refused", async () => {
+  const knowledge = fixture("machine-user", BROUGHT_TICKET, "# 77: A bug\n\n**Kind:** knowledge\n");
+  const first = await open(
+    knowledge,
+    prRoutes({
+      branch: BROUGHT_BRANCH,
+      baseFiles: [],
+      changes: [`A\t${BROUGHT_TICKET}`],
+      pushRemote: "https://github.com/r3dlex-bot/superman.git",
+    }),
+    ["pr", "open", "77"],
+  );
+  expect(first.result.code).toBe(1);
+  expect(first.result.stderr).toBe("pr open: brought ticket 77 must declare exactly one Kind: behavior or refactor\n");
+
+  const duplicate = fixture("machine-user", BROUGHT_TICKET, "# 77: A bug\n\n**Kind:** behavior\n**Kind:** refactor\n");
+  const second = await open(
+    duplicate,
+    prRoutes({
+      branch: BROUGHT_BRANCH,
+      baseFiles: [],
+      changes: [`A\t${BROUGHT_TICKET}`],
+      pushRemote: "https://github.com/r3dlex-bot/superman.git",
+    }),
+    ["pr", "open", "77"],
+  );
+  expect(second.result.code).toBe(1);
+  expect(second.result.stderr).toBe("pr open: brought ticket 77 must declare exactly one Kind: behavior or refactor\n");
+});
+
+test("a brought ticket file that is executable or a symlink is refused", async () => {
+  const data = fixture("machine-user", BROUGHT_TICKET, "# 77: A bug\n\n**Kind:** behavior\n");
+  const executable = await open(
+    data,
+    prRoutes({
+      branch: BROUGHT_BRANCH,
+      baseFiles: [],
+      changes: [`A\t${BROUGHT_TICKET}`],
+      lsTree: `100755 blob ${"c".repeat(40)}\t${BROUGHT_TICKET}\n`,
+      pushRemote: "https://github.com/r3dlex-bot/superman.git",
+    }),
+    ["pr", "open", "77"],
+  );
+  expect(executable.result.code).toBe(1);
+  expect(executable.result.stderr).toBe("pr open: brought ticket file is executable\n");
+
+  const symlink = await open(
+    data,
+    prRoutes({
+      branch: BROUGHT_BRANCH,
+      baseFiles: [],
+      changes: [`A\t${BROUGHT_TICKET}`],
+      lsTree: `120000 blob ${"c".repeat(40)}\t${BROUGHT_TICKET}\n`,
+      pushRemote: "https://github.com/r3dlex-bot/superman.git",
+    }),
+    ["pr", "open", "77"],
+  );
+  expect(symlink.result.code).toBe(1);
+  expect(symlink.result.stderr).toBe("pr open: brought ticket file is a symlink\n");
+});
+
+test("a ticket argument that disagrees with the branch number is refused", async () => {
+  const data = fixture("app");
+  const { result, calls } = await open(data, prRoutes(), ["pr", "open", "76"]);
+  expect(result).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "pr open: ticket 76 does not match branch ticket/superman-v0-03\n",
+  });
+  expect(calls.some((call) => call.program === "git" && call.args[0] === "push")).toBe(false);
+});
+
+test("a normal ticket PR that changes another tracker file is refused", async () => {
+  const data = fixture("app");
+  const { result } = await open(
+    data,
+    prRoutes({ changes: [`M\t${TICKET}`, "M\t.scratch/superman-v0/issues/04-other.md"] }),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(
+    "pr open: ticket PR changes another tracker file: .scratch/superman-v0/issues/04-other.md\n",
+  );
+});
+
+test("a normal ticket PR that changes its ticket outside the Status line is refused", async () => {
+  const data = fixture("app");
+  const { result } = await open(
+    data,
+    prRoutes({
+      diff: "diff --git a/t b/t\n--- a/t\n+++ b/t\n@@ -4 +4 @@\n-**Status:** blocked\n+**Status:** ready-for-agent\n@@ -9 +9 @@\n-**Kind:** behavior\n+**Kind:** refactor\n",
+    }),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(`pr open: ticket PR changes ${TICKET} outside its Status line\n`);
+});
+
+test("a PR whose created author or head is not the selected agent is refused", async () => {
+  const data = fixture("app");
+  const { result } = await open(
+    data,
+    prRoutes({
+      view: {
+        number: 42,
+        url: "https://github.com/r3dlex/superman/pull/42",
+        headRefOid: HEAD_SHA,
+        isDraft: false,
+        author: { login: "br4vesirrobin" },
+        headRefName: BRANCH,
+        headRepositoryOwner: { login: "r3dlex" },
+      },
+    }),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("pr open: PR author is br4vesirrobin, expected r3dlex-superman-bot[bot]\n");
+});

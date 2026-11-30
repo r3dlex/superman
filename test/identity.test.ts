@@ -274,3 +274,15 @@ test("app mode refuses a missing key before any network call", async () => {
   await expect(identity.token()).rejects.toThrow("SUPERMAN_APP_KEY_PATH is not set");
   expect(fake.calls).toEqual([]);
 });
+
+test("a network failure is an identity refusal, not a raw throw", async () => {
+  const identity = createIdentity(config({ mode: "app", app }), {
+    cwd: "/repo",
+    env: { SUPERMAN_APP_KEY_PATH: keyFile() },
+    http: async () => {
+      throw new Error("network down");
+    },
+    now: () => now,
+  });
+  await expect(identity.token()).rejects.toThrow("GitHub API /app failed");
+});
