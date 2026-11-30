@@ -1,0 +1,190 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, test } from "vitest";
+import { createReceipt, type ReceiptInput, serializeReceipt, writeReceipt } from "../src/receipt.ts";
+
+const BASE = "1".repeat(40);
+const HEAD = "2".repeat(40);
+const MERGE = "3".repeat(40);
+const PRODUCER = "4".repeat(40);
+const directories: string[] = [];
+
+afterEach(() => {
+  for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+
+function input(): ReceiptInput {
+  return {
+    kind: "gate.pre-pr",
+    repo: "r3dlex/superman",
+    baseSha: BASE,
+    headSha: HEAD,
+    testedMergeSha: MERGE,
+    evaluatedSha: MERGE,
+    branch: "ticket/superman-v0-02",
+    prKind: "ticket",
+    tools: { superman: "0.0.0", node: "26.5.0" },
+    results: [
+      { gate: "G1", status: "pass", durationMs: 41 },
+      {
+        gate: "G2",
+        status: "pass",
+        target: "src/receipt.ts",
+        durationMs: 50,
+        cached: { key: "sha256-abc", tier: "local", producerSha: PRODUCER },
+      },
+      {
+        gate: "G6",
+        status: "fail",
+        target: "src/receipt.ts",
+        durationMs: 120,
+        score: 74.1,
+        baseScore: 80,
+        survivors: [{ file: "src/x.ts", line: 12, mutator: "ConditionalExpression" }],
+      },
+    ],
+    unarmed: [{ rule: "SUP-007", reason: "no tracked .trivyignore" }],
+    verdict: "fail",
+    startedAt: "2026-11-30T00:00:00.000Z",
+    durationMs: 48210,
+  };
+}
+
+function redact(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redact);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .filter(([key]) => key !== "startedAt" && key !== "durationMs")
+      .map(([key, entry]) => [key, redact(entry)]),
+  );
+}
+
+test("the writer emits the golden receipt byte for byte", () => {
+  const directory = mkdtempSync(join(tmpdir(), "superman-receipt-"));
+  directories.push(directory);
+  const path = join(directory, "receipt.json");
+  writeReceipt(path, input());
+  expect(readFileSync(path, "utf8")).toBe(
+    readFileSync(new URL("./fixtures/receipt.golden.json", import.meta.url), "utf8"),
+  );
+});
+
+test("two runs differ only in startedAt and durationMs", () => {
+  const first = createReceipt({ ...input(), startedAt: "2026-11-30T00:00:00.000Z", durationMs: 1 });
+  const second = createReceipt({ ...input(), startedAt: "2026-11-30T01:00:00.000Z", durationMs: 2 });
+  expect(redact(second)).toEqual(redact(first));
+  expect(serializeReceipt(second)).not.toBe(serializeReceipt(first));
+});
+
+test("every object key is sorted", () => {
+  const receipt = createReceipt(input());
+  const sorted = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const entry of value) sorted(entry);
+      return;
+    }
+    if (typeof value !== "object" || value === null) return;
+    const keys = Object.keys(value);
+    expect(keys).toEqual([...keys].sort());
+    for (const key of keys) sorted((value as Record<string, unknown>)[key]);
+  };
+  sorted(JSON.parse(serializeReceipt(receipt)));
+});
+
+test("a disabled gate is n/a with a reason and never pass", () => {
+  const receipt = createReceipt({
+    ...input(),
+    results: [{ gate: "G11", applicable: false, reason: "local pre-commit omits G11" }],
+    verdict: "fail",
+  });
+  expect(receipt.results).toEqual([{ gate: "G11", status: "n/a", reason: "local pre-commit omits G11" }]);
+  expect(() =>
+    createReceipt({
+      ...input(),
+      results: [{ gate: "G11", applicable: false, status: "pass", reason: "local" }],
+      verdict: "fail",
+    }),
+  ).toThrow("a disabled gate cannot be reported as pass");
+});
+
+test("a receipt with no applicable result cannot pass", () => {
+  expect(() =>
+    createReceipt({
+      ...input(),
+      results: [{ gate: "G11", applicable: false, reason: "local" }],
+      verdict: "pass",
+    }),
+  ).toThrow("a receipt with no passing result cannot pass");
+});
+
+test("a missing tool or report is fail, never n/a", () => {
+  const tool = createReceipt({
+    ...input(),
+    results: [{ gate: "G11", evidence: "missing-tool" }],
+    verdict: "fail",
+  });
+  expect(tool.results).toEqual([{ gate: "G11", status: "fail", reason: "missing tool" }]);
+  expect(() =>
+    createReceipt({
+      ...input(),
+      results: [{ gate: "G11", evidence: "missing-report", status: "n/a", reason: "not generated" }],
+      verdict: "fail",
+    }),
+  ).toThrow("missing-report cannot be reported as n/a");
+});
+
+test("a PR receipt requires a tested merge and evaluates it", () => {
+  expect(() => createReceipt({ ...input(), testedMergeSha: undefined, evaluatedSha: HEAD })).toThrow(
+    "testedMergeSha is required",
+  );
+  expect(() => createReceipt({ ...input(), evaluatedSha: HEAD })).toThrow("evaluatedSha must be the tested merge");
+  expect(createReceipt(input())).toMatchObject({
+    schema: "superman.receipt/1",
+    baseSha: BASE,
+    headSha: HEAD,
+    testedMergeSha: MERGE,
+    evaluatedSha: MERGE,
+  });
+});
+
+test("a cached result and a fresh result for one target stay distinct", () => {
+  const receipt = createReceipt(input());
+  expect(receipt.results[1]).toMatchObject({ gate: "G2", target: "src/receipt.ts", cached: { tier: "local" } });
+  expect(receipt.results[2]).toMatchObject({ gate: "G6", target: "src/receipt.ts", status: "fail" });
+  expect(receipt.results[2].cached).toBeUndefined();
+});
+
+test("an empty receipt cannot pass", () => {
+  expect(() => createReceipt({ ...input(), results: [], verdict: "pass" })).toThrow(
+    "a receipt with no passing result cannot pass",
+  );
+  expect(createReceipt({ ...input(), results: [], verdict: "fail" }).verdict).toBe("fail");
+});
+
+test("a disabled gate without a reason and an applicable gate without a status are refused", () => {
+  expect(() => createReceipt({ ...input(), results: [{ gate: "G11", applicable: false }], verdict: "fail" })).toThrow(
+    "a disabled gate needs a reason",
+  );
+  expect(() => createReceipt({ ...input(), results: [{ gate: "G1" }], verdict: "fail" })).toThrow(
+    "an applicable gate needs a status",
+  );
+  expect(() => createReceipt({ ...input(), results: [{ gate: "G1", status: "n/a" }], verdict: "fail" })).toThrow(
+    "n/a needs a reason",
+  );
+});
+
+test("an invalid commit id and a passing verdict over a failure are refused", () => {
+  expect(() => createReceipt({ ...input(), baseSha: "not-a-sha" })).toThrow("baseSha is not a commit id");
+  expect(() => createReceipt({ ...input(), results: [{ gate: "G1", status: "fail" }], verdict: "pass" })).toThrow(
+    "a passing verdict cannot contain a failing result",
+  );
+});
+
+test("writeReceipt refuses a receipt that does not validate against its schema", () => {
+  const directory = mkdtempSync(join(tmpdir(), "superman-receipt-invalid-"));
+  directories.push(directory);
+  const bad = { ...input(), kind: "doctor" as const, prKind: "bogus" as "ticket" };
+  expect(() => writeReceipt(join(directory, "bad.json"), bad)).toThrow("invalid receipt");
+});

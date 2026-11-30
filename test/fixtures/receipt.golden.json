@@ -1,0 +1,57 @@
+{
+  "baseSha": "1111111111111111111111111111111111111111",
+  "branch": "ticket/superman-v0-02",
+  "durationMs": 48210,
+  "evaluatedSha": "3333333333333333333333333333333333333333",
+  "headSha": "2222222222222222222222222222222222222222",
+  "kind": "gate.pre-pr",
+  "prKind": "ticket",
+  "repo": "r3dlex/superman",
+  "results": [
+    {
+      "durationMs": 41,
+      "gate": "G1",
+      "status": "pass"
+    },
+    {
+      "cached": {
+        "key": "sha256-abc",
+        "producerSha": "4444444444444444444444444444444444444444",
+        "tier": "local"
+      },
+      "durationMs": 50,
+      "gate": "G2",
+      "status": "pass",
+      "target": "src/receipt.ts"
+    },
+    {
+      "baseScore": 80,
+      "durationMs": 120,
+      "gate": "G6",
+      "score": 74.1,
+      "status": "fail",
+      "survivors": [
+        {
+          "file": "src/x.ts",
+          "line": 12,
+          "mutator": "ConditionalExpression"
+        }
+      ],
+      "target": "src/receipt.ts"
+    }
+  ],
+  "schema": "superman.receipt/1",
+  "startedAt": "2026-11-30T00:00:00.000Z",
+  "testedMergeSha": "3333333333333333333333333333333333333333",
+  "tools": {
+    "node": "26.5.0",
+    "superman": "0.0.0"
+  },
+  "unarmed": [
+    {
+      "reason": "no tracked .trivyignore",
+      "rule": "SUP-007"
+    }
+  ],
+  "verdict": "fail"
+}

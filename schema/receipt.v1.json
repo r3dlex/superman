@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://superman.dev/schema/receipt.v1.json",
+  "title": "superman.receipt/1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "kind", "results", "verdict", "startedAt", "durationMs"],
+  "properties": {
+    "schema": { "const": "superman.receipt/1" },
+    "kind": {
+      "type": "string",
+      "enum": ["gate.pre-commit", "gate.pre-pr", "gate.ci", "doctor"]
+    },
+    "repo": { "type": "string", "minLength": 1 },
+    "baseSha": { "$ref": "#/$defs/sha" },
+    "headSha": { "$ref": "#/$defs/sha" },
+    "testedMergeSha": { "$ref": "#/$defs/sha" },
+    "evaluatedSha": { "$ref": "#/$defs/sha" },
+    "branch": { "type": "string", "minLength": 1 },
+    "prKind": { "type": "string", "enum": ["spec", "ticket", "chore"] },
+    "tools": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "results": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/result" }
+    },
+    "unarmed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["rule", "reason"],
+        "properties": {
+          "rule": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "verdict": { "type": "string", "enum": ["pass", "fail"] },
+    "startedAt": { "type": "string", "minLength": 1 },
+    "durationMs": { "type": "integer", "minimum": 0 }
+  },
+  "$defs": {
+    "sha": {
+      "type": "string",
+      "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gate", "status"],
+      "properties": {
+        "gate": { "type": "string", "minLength": 1 },
+        "status": { "type": "string", "enum": ["pass", "n/a", "unarmed", "fail"] },
+        "reason": { "type": "string", "minLength": 1 },
+        "target": { "type": "string", "minLength": 1 },
+        "durationMs": { "type": "integer", "minimum": 0 },
+        "score": { "type": "number" },
+        "baseScore": { "type": "number" },
+        "survivors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "cached": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["key", "tier"],
+          "properties": {
+            "key": { "type": "string", "minLength": 1 },
+            "tier": { "type": "string", "enum": ["local", "actions", "remote"] },
+            "producerSha": { "$ref": "#/$defs/sha" }
+          }
+        }
+      }
+    }
+  }
+}

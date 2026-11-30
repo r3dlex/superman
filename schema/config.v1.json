@@ -1,0 +1,571 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://superman.dev/schema/config.v1.json",
+  "title": "superman.config/1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "version", "forge", "identity", "paths", "gates"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "pattern": "^file:.*/schema/config\\.v1\\.json$"
+    },
+    "version": {
+      "const": 1
+    },
+    "forge": {
+      "$ref": "#/$defs/forge"
+    },
+    "identity": {
+      "$ref": "#/$defs/identity"
+    },
+    "tracker": {
+      "$ref": "#/$defs/tracker"
+    },
+    "paths": {
+      "$ref": "#/$defs/paths"
+    },
+    "branches": {
+      "$ref": "#/$defs/branches"
+    },
+    "gates": {
+      "$ref": "#/$defs/gates"
+    },
+    "affected": {
+      "$ref": "#/$defs/affected"
+    },
+    "skills": {
+      "$ref": "#/$defs/skills"
+    }
+  },
+  "$defs": {
+    "argv": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "x-superman-argv": true
+    },
+    "repo": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    },
+    "pointer": {
+      "type": "string",
+      "pattern": "^/"
+    },
+    "forge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "repo", "baseBranch", "requiredChecks"],
+      "properties": {
+        "kind": {
+          "const": "github"
+        },
+        "repo": {
+          "$ref": "#/$defs/repo"
+        },
+        "baseBranch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requiredChecks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["workflow", "job", "app"],
+            "properties": {
+              "workflow": {
+                "type": "string",
+                "minLength": 1
+              },
+              "job": {
+                "type": "string",
+                "minLength": 1
+              },
+              "app": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["appId", "slug", "botLogin", "installationOwner", "repos"],
+      "properties": {
+        "appId": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 1
+        },
+        "botLogin": {
+          "type": "string",
+          "minLength": 1
+        },
+        "installationOwner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repos": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/repo"
+          }
+        }
+      }
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["approvers", "agent"],
+      "properties": {
+        "approvers": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "agent": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["mode", "app"],
+              "properties": {
+                "mode": {
+                  "const": "app"
+                },
+                "app": {
+                  "$ref": "#/$defs/app"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["mode", "login"],
+              "properties": {
+                "mode": {
+                  "const": "machine-user"
+                },
+                "login": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "tracker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "root"],
+      "properties": {
+        "kind": {
+          "const": "local"
+        },
+        "root": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "paths": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["whyAdrs", "glossary", "rules", "tests", "testSupport", "protected", "protectedFields"],
+      "properties": {
+        "whyAdrs": {
+          "type": "string",
+          "minLength": 1
+        },
+        "glossary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rules": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tests": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "testSupport": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "protected": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "protectedFields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["file", "pointers"],
+            "properties": {
+              "file": {
+                "type": "string",
+                "minLength": 1
+              },
+              "pointers": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/$defs/pointer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "branches": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["spec", "ticket"],
+      "properties": {
+        "spec": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ticket": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "gates": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["typecheck", "lint", "test"],
+      "properties": {
+        "typecheck": {
+          "$ref": "#/$defs/argv"
+        },
+        "lint": {
+          "$ref": "#/$defs/argv"
+        },
+        "lintStaged": {
+          "$ref": "#/$defs/argv"
+        },
+        "trivy": {
+          "$ref": "#/$defs/argv"
+        },
+        "test": {
+          "$ref": "#/$defs/argv"
+        },
+        "testRelated": {
+          "$ref": "#/$defs/argv"
+        },
+        "knip": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "workspaces": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "jscpd": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "minTokens": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "mutation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "tool": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "archgate": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["strict"],
+          "properties": {
+            "strict": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "affected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "providers", "typecheck"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "providers": {
+          "oneOf": [
+            {
+              "const": "auto"
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "enum": ["moon", "nx", "turbo", "ts", "elixir", "rust", "csharp", "python", "haskell", "glob"]
+              }
+            }
+          ]
+        },
+        "typecheck": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {
+            "mode": {
+              "const": "verified-projects"
+            }
+          }
+        },
+        "global": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "to"],
+            "properties": {
+              "from": {
+                "type": "string",
+                "minLength": 1
+              },
+              "to": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "globs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["match", "target"],
+            "properties": {
+              "match": {
+                "type": "string",
+                "minLength": 1
+              },
+              "target": {
+                "type": "string",
+                "minLength": 1
+              },
+              "test": {
+                "$ref": "#/$defs/argv"
+              }
+            }
+          }
+        },
+        "ignore": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "forceFull": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "missWindowPrs": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "missResetAt": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "safetyLedgerMaxAgeHours": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cache": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["local", "actions", "resetAt", "remote"],
+          "properties": {
+            "local": {
+              "type": "boolean"
+            },
+            "actions": {
+              "type": "boolean"
+            },
+            "resetAt": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "remote": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["url", "bucketPrefix", "publicKey"],
+              "properties": {
+                "url": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "bucketPrefix": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "publicKey": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "deploy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {}
+        }
+      }
+    },
+    "skills": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pocock", "overlay", "delivery", "catalog", "onDrift"],
+      "properties": {
+        "pocock": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "overlay": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "delivery": {
+          "const": "plugin"
+        },
+        "catalog": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["repo", "pocockSha"],
+          "properties": {
+            "repo": {
+              "$ref": "#/$defs/repo"
+            },
+            "pocockSha": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{40}$"
+            }
+          }
+        },
+        "onDrift": {
+          "type": "string",
+          "enum": ["warn", "fail"]
+        }
+      }
+    }
+  }
+}

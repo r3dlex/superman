@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://superman.dev/schema/lock.v1.json",
+  "title": "superman.lock/1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "pocock", "overlay", "tools"],
+  "properties": {
+    "version": { "const": 1 },
+    "pocock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo", "sha", "files"],
+      "properties": {
+        "repo": { "type": "string", "minLength": 1 },
+        "sha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+        "files": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "overlay": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo", "version", "files"],
+      "properties": {
+        "repo": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 },
+        "files": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    }
+  }
+}

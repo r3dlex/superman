@@ -6,7 +6,7 @@
 
 **Blocked by:** 01, spec/superman-v0--baselines
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Kind:** behavior
 

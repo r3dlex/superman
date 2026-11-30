@@ -1,0 +1,232 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "vitest";
+import { type ExecHost, exec, execText, runOwned } from "../src/exec.ts";
+
+type FakeCall = { program: string; options: Record<string, unknown> };
+type FakeChildSpec = {
+  stdout?: string;
+  stderr?: string;
+  code?: number;
+  signal?: string | null;
+  pid?: number;
+  afterMs?: number;
+};
+type FakeHost = {
+  host: ExecHost;
+  calls: FakeCall[];
+  kills: { pid: number; signal: string }[];
+  childKills: string[];
+};
+
+function stream(text: string): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (text) controller.enqueue(new TextEncoder().encode(text));
+      controller.close();
+    },
+  });
+}
+
+function fakeHost(factory: (call: FakeCall) => FakeChildSpec, options: { killError?: unknown } = {}): FakeHost {
+  const calls: FakeCall[] = [];
+  const kills: { pid: number; signal: string }[] = [];
+  const childKills: string[] = [];
+
+  class FakeCommand {
+    private readonly call: FakeCall;
+
+    constructor(program: string, commandOptions: Record<string, unknown>) {
+      this.call = { program, options: commandOptions };
+      calls.push(this.call);
+    }
+
+    spawn() {
+      const spec = factory(this.call);
+      let settle: (value: { code: number; signal: string | null }) => void = () => {};
+      const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
+        settle = resolve;
+      });
+      if (spec.afterMs === undefined) {
+        settle({ code: spec.code ?? 0, signal: spec.signal ?? null });
+      } else {
+        setTimeout(() => settle({ code: spec.code ?? 0, signal: spec.signal ?? null }), spec.afterMs);
+      }
+      return {
+        pid: spec.pid ?? 123,
+        stdout: stream(spec.stdout ?? ""),
+        stderr: stream(spec.stderr ?? ""),
+        status,
+        kill(signal: string) {
+          childKills.push(signal);
+          settle({ code: spec.code ?? 0, signal: spec.signal ?? signal });
+        },
+      };
+    }
+  }
+
+  return {
+    host: {
+      Command: FakeCommand as unknown as ExecHost["Command"],
+      kill(pid: number, signal: string) {
+        if (options.killError) throw options.killError;
+        kills.push({ pid, signal });
+      },
+      cwd: () => "/fake/cwd",
+    },
+    calls,
+    kills,
+    childKills,
+  };
+}
+
+test("an argv, cwd and child environment are explicit and no shell is used", async () => {
+  const fake = fakeHost(() => ({ stdout: "ok\n" }));
+  const result = await exec(
+    ["pnpm", "exec", "tsrs", "--noEmit"],
+    { cwd: "/repo", env: { PATH: "/bin", TSRS_FAST: undefined } },
+    fake.host,
+  );
+  expect(result).toMatchObject({ status: 0, signal: null, stdout: "ok\n", stderr: "" });
+  expect(fake.calls).toHaveLength(1);
+  expect(fake.calls[0].program).toBe("pnpm");
+  expect(fake.calls[0].options).toMatchObject({
+    args: ["exec", "tsrs", "--noEmit"],
+    cwd: "/repo",
+    env: { PATH: "/bin" },
+    clearEnv: true,
+    stdin: "null",
+    stdout: "piped",
+    stderr: "piped",
+    detached: false,
+  });
+  expect(fake.calls[0].options).not.toHaveProperty("shell");
+});
+
+test("a shell option and an empty argv are refused", async () => {
+  const fake = fakeHost(() => ({}));
+  await expect(exec(["pnpm"], { shell: true }, fake.host)).rejects.toThrow("a shell spawn is refused");
+  await expect(exec([], {}, fake.host)).rejects.toThrow("non-empty argv");
+  expect(fake.calls).toHaveLength(0);
+});
+
+test("a missing executable is ENOENT, not a thrown host error", async () => {
+  const host: ExecHost = {
+    Command: class {
+      constructor() {
+        throw Object.assign(new Error("not found"), { name: "NotFound" });
+      }
+    } as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/fake",
+  };
+  await expect(exec(["absent"], {}, host)).resolves.toMatchObject({
+    status: null,
+    error: { code: "ENOENT" },
+  });
+});
+
+test("output is bounded per stream and the child is killed", async () => {
+  const fake = fakeHost(() => ({ stdout: "x".repeat(64), signal: "SIGTERM" }));
+  const result = await exec(["tool"], { maxBytes: 8 }, fake.host);
+  expect(result.error).toMatchObject({ code: "ENOBUFS" });
+  expect(fake.childKills).toContain("SIGTERM");
+});
+
+test("a timeout kills the child and reports ETIMEDOUT", async () => {
+  const fake = fakeHost(() => ({ afterMs: 20 }));
+  const result = await exec(["slow"], { timeoutMs: 5 }, fake.host);
+  expect(result).toMatchObject({ status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } });
+  expect(fake.childKills).toEqual(["SIGTERM"]);
+});
+
+test("execText returns stdout only on a zero exit", async () => {
+  const ok = fakeHost(() => ({ stdout: "value\n" }));
+  await expect(execText(["git", "rev-parse", "HEAD"], {}, ok.host)).resolves.toBe("value\n");
+  const bad = fakeHost(() => ({ code: 2, stderr: "no\n" }));
+  await expect(execText(["git", "show"], {}, bad.host)).rejects.toThrow("command failed (2)");
+});
+
+test("runOwned kills the whole process group and tolerates ESRCH", async () => {
+  const owned = fakeHost(() => ({ afterMs: 20, pid: 456 }));
+  await runOwned(["deno", "run"], { timeoutMs: 5 }, owned.host);
+  expect(owned.kills).toContainEqual({ pid: -456, signal: "SIGKILL" });
+  const gone = fakeHost(() => ({ pid: 789 }), {
+    killError: Object.assign(new Error("already gone"), { code: "ESRCH" }),
+  });
+  await expect(runOwned(["deno", "run"], {}, gone.host)).resolves.toMatchObject({ status: 0 });
+});
+
+test("concurrent calls keep their own streams and environments", async () => {
+  const fake = fakeHost((call) => ({ stdout: `${String(call.program)}\n` }));
+  const [left, right] = await Promise.all([
+    exec(["left"], { env: { SIDE: "left" } }, fake.host),
+    exec(["right"], { env: { SIDE: "right" } }, fake.host),
+  ]);
+  expect(left.stdout).toBe("left\n");
+  expect(right.stdout).toBe("right\n");
+  expect(fake.calls.map((call) => call.options.env)).toEqual([{ SIDE: "left" }, { SIDE: "right" }]);
+});
+
+function sources(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) return sources(path);
+    return entry.isFile() && entry.name.endsWith(".ts") ? [path] : [];
+  });
+}
+
+test("only the exec seam may resolve a product spawn host", () => {
+  const root = new URL("../src", import.meta.url).pathname;
+  for (const file of sources(root)) {
+    const text = readFileSync(file, "utf8");
+    const name = file.slice(root.length + 1);
+    expect(text, `${name} imports node:child_process`).not.toMatch(/node:child_process|child_process/u);
+    if (name === "exec.ts") continue;
+    expect(text, `${name} names a Deno spawn API`).not.toMatch(/\bDeno\.(?:Command|run|spawn)\b/u);
+    if (name === "main.ts") continue;
+    expect(text, `${name} resolves the Deno host outside the entry/seam`).not.toMatch(/\bDeno\b/u);
+  }
+});
+
+test("a non-NotFound spawn error is rethrown", async () => {
+  const host: ExecHost = {
+    Command: class {
+      constructor() {
+        throw new Error("boom");
+      }
+    } as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/fake",
+  };
+  await expect(exec(["tool"], {}, host)).rejects.toThrow("boom");
+});
+
+test("a stderr overflow is bounded and killed", async () => {
+  const fake = fakeHost(() => ({ stderr: "y".repeat(64), signal: "SIGTERM" }));
+  const result = await exec(["tool"], { maxBytes: 8 }, fake.host);
+  expect(result.error).toMatchObject({ code: "ENOBUFS" });
+  expect(fake.childKills).toContain("SIGTERM");
+});
+
+test("execText reports a spawn failure", async () => {
+  const host: ExecHost = {
+    Command: class {
+      constructor() {
+        throw Object.assign(new Error("not found"), { name: "NotFound" });
+      }
+    } as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/fake",
+  };
+  await expect(execText(["absent"], {}, host)).rejects.toThrow("spawn absent ENOENT");
+});
+
+test("runOwned tolerates EPERM and rethrows any other group-kill failure", async () => {
+  const eperm = fakeHost(() => ({ pid: 789 }), {
+    killError: Object.assign(new Error("permission"), { code: "EPERM" }),
+  });
+  await expect(runOwned(["tool"], {}, eperm.host)).resolves.toMatchObject({ status: 0 });
+  const generic = fakeHost(() => ({ pid: 790 }), { killError: new Error("boom") });
+  await expect(runOwned(["tool"], {}, generic.host)).rejects.toThrow("boom");
+});
