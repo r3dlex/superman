@@ -231,7 +231,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
         verdict: failures.length ? "fail" : undefined,
         tools,
         startedAt: new Date(started).toISOString(),
-        durationMs: Math.max(0, now() - started),
+        durationMs: Math.max(0, Math.round(now() - started)),
       });
     } catch (error) {
       receiptPath = undefined;
