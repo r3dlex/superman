@@ -682,3 +682,14 @@ test("a normal ticket file that is not regular is refused", async () => {
   expect(result.code).toBe(1);
   expect(result.stderr).toBe("pr open: ticket file is not a regular file\n");
 });
+
+test("an App API failure is a tool error with exit 2", async () => {
+  const data = fixture("app");
+  const { result } = await open(
+    data,
+    prRoutes(),
+    ["pr", "open", "03"],
+    fakeHttp({ "https://api.github.com/app": { status: 500, body: { message: "boom" } } }),
+  );
+  expect(result).toEqual({ code: 2, stdout: "", stderr: "pr open: GitHub API /app failed with 500\n" });
+});
