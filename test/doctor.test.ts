@@ -637,7 +637,15 @@ test("an app key file wider than 600 fails with one line", async () => {
   chmodSync(data.key, 0o644);
   const result = await doctor(data);
   expect(result.code).toBe(1);
-  expect(result.stderr).toBe(`doctor: app key file is readable by others: ${data.key}\n`);
+  expect(result.stderr).toBe(`doctor: app key file mode is wider than 600: ${data.key}\n`);
+});
+
+test("an app key file with owner execute is wider than 600", async () => {
+  const data = fixture();
+  chmodSync(data.key, 0o700);
+  const result = await doctor(data);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(`doctor: app key file mode is wider than 600: ${data.key}\n`);
 });
 
 test("a missing or unset app key file fails closed", async () => {

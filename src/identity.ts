@@ -100,7 +100,7 @@ function appKeyProblem(env: Record<string, string | undefined>): string | undefi
   try {
     const stat = statSync(keyPath);
     if (!stat.isFile()) return `app key file is missing: ${keyPath}`;
-    if ((stat.mode & 0o077) !== 0) return `app key file is readable by others: ${keyPath}`;
+    if ((stat.mode & 0o177) !== 0) return `app key file mode is wider than 600: ${keyPath}`;
   } catch {
     return `app key file is missing: ${keyPath}`;
   }
