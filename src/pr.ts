@@ -262,6 +262,19 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
     if (!(error instanceof IdentityError)) throw error;
     throw new Refusal(error.message);
   }
+  if (config.identity.agent.mode === "machine-user") {
+    const user = parseJson<{ login?: string }>(
+      await gh(["api", "/user"], context, token, "identity check failed"),
+      "cannot read the agent identity",
+    );
+    if (typeof user.login !== "string") throw new Refusal("identity check failed", 2);
+    if (config.identity.approvers.includes(user.login)) {
+      throw new Refusal(`agent identity is an approver: ${user.login}`);
+    }
+    if (user.login !== identity.expectedAuthor()) {
+      throw new Refusal(`agent login is ${user.login}, expected ${identity.expectedAuthor()}`);
+    }
+  }
 
   const listed = parseJson<PullRequest[]>(
     await gh(

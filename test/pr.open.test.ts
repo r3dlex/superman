@@ -224,6 +224,7 @@ function prRoutes(options: RouteOptions = {}): Route[] {
       stdout: options.lsTree ?? `100644 blob ${"c".repeat(40)}\t${ticketPath}\n`,
     },
     { program: "git", startsWith: "push", stdout: "" },
+    { program: "gh", args: ["api", "/user"], stdout: '{"login":"r3dlex-bot"}\n' },
     { program: "gh", startsWith: "pr list", stdout: `${JSON.stringify(prs)}\n` },
     {
       program: "gh",
@@ -292,6 +293,7 @@ test("app mode pushes and opens a draft PR through the minted token without leak
   );
   expect(create?.env.GH_TOKEN).toBe(APP_TOKEN);
   expect(http.some((call) => call.url.endsWith("/user"))).toBe(false);
+  expect(calls.some((call) => call.program === "gh" && call.args.includes("/user"))).toBe(false);
   expectNoCredential(calls, result, APP_TOKEN);
   expect(argv(calls).some((arg) => /pr (review|merge)|--add-reviewer/u.test(arg))).toBe(false);
 });
@@ -651,4 +653,17 @@ test("an unexpected host failure is a one-line tool error", async () => {
     now: () => now,
   });
   expect(result).toEqual({ code: 2, stdout: "", stderr: "pr open: tool failure\n" });
+});
+
+test("machine-user mode refuses an approver token before the push", async () => {
+  const data = fixture("machine-user");
+  const { result, calls } = await open(
+    data,
+    prRoutes({ pushRemote: "https://github.com/r3dlex-bot/superman.git" }).concat([
+      { program: "gh", args: ["api", "/user"], stdout: '{"login":"br4vesirrobin"}\n' },
+    ]),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("pr open: agent identity is an approver: br4vesirrobin\n");
+  expect(calls.some((call) => call.program === "git" && call.args[0] === "push")).toBe(false);
 });
