@@ -177,6 +177,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
     const actual = trivyVersion(trivy.stdout);
     const expected = lock?.tools.trivy;
     if (!actual) fail("trivy", "trivy version is missing");
+    else if (lock && !expected) fail("trivy", "trivy pin is missing from superman.lock.json");
     else if (expected && actual !== expected) fail("trivy", `trivy ${actual} does not match the lock pin ${expected}`);
     else {
       tools.trivy = actual;

@@ -748,3 +748,15 @@ test("an unexpected host failure is a one-line tool error", async () => {
   });
   expect(result).toEqual({ code: 2, stdout: "", stderr: "doctor: tool failure\n" });
 });
+
+test("a lock without a Trivy pin fails", async () => {
+  const data = fixture();
+  const lock = JSON.parse(readFileSync(join(data.root, "superman.lock.json"), "utf8")) as {
+    tools: Record<string, string>;
+  };
+  delete lock.tools.trivy;
+  writeFileSync(join(data.root, "superman.lock.json"), JSON.stringify(lock));
+  const result = await doctor(data);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: trivy pin is missing from superman.lock.json\n");
+});
