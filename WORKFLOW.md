@@ -69,7 +69,6 @@ sequenceDiagram
     actor A as André
     participant Ag as Agent
     participant G as Gates
-    participant S as superman
     participant GH as GitHub
     opt the scope is unclear
         Ag->>A: /grill-with-docs questions
@@ -98,8 +97,7 @@ sequenceDiagram
     Ag->>G: pre-pr
     G-->>Ag: green receipt
     Ag->>Ag: /pr writes the body
-    Ag->>S: pr open TICKET
-    S->>GH: push and open the PR as the App
+    Ag->>GH: push and open the PR as the App
     GH->>G: ci
     G-->>GH: required checks green
     A->>GH: approve the exact head
@@ -109,7 +107,7 @@ sequenceDiagram
 1. **Route** the change by what it touches: the skill lock or catalog goes on `chore/skills-<name>`, wiki content on `chore/wiki-<name>`, a protected file or a root document on `spec/<slug>`. Anything else takes the [change request](#change-request) flow with a `Kind: refactor` ticket. *Done when* every changed path is one the branch kind allows.
 2. **Implement** each code, config, workflow or policy change with `tdd`. *Done when* each red was seen at its seam and is green now.
 3. **Check** with `pre-commit` on each commit and `pre-pr` on the head. *Done when* both receipts are green.
-4. **Propose**: `pr` writes the body, and `superman pr open <ticket>` pushes and opens the PR as the App. *Done when* `ci`'s required checks pass on the exact head.
+4. **Propose**: `pr` writes the body, and the agent pushes and opens the PR as the App. *Done when* `ci`'s required checks pass on the exact head.
 5. **André** approves the exact head and merges.
 
 Optional: `grill-with-docs` when the scope is unclear; `writing-for-agents` when an agent-read document or skill changes; `wizard` for a human-only step such as a secret or a setting, with its script kept outside the repository.
@@ -135,8 +133,7 @@ sequenceDiagram
     end
     Ag->>S: gate pre-pr
     Ag->>Ag: /pr writes the body
-    Ag->>S: pr open TICKET
-    S->>GH: push and open the PR as the App
+    Ag->>GH: push and open the PR as the App
     GH->>S: gate ci
     A->>GH: approve the exact head
     A->>S: merge-ready PR
