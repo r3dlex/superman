@@ -244,6 +244,15 @@ test.each<[string, Record<string, { status?: number; body: unknown }>, string]>(
     "beyond identity.agent.app.repos",
   ],
   [
+    "an incomplete repository page set",
+    {
+      "https://api.github.com/installation/repositories?per_page=100&page=2": {
+        body: { total_count: 3, repositories: [] },
+      },
+    },
+    "incomplete page set",
+  ],
+  [
     "missing repository coverage",
     {
       "https://api.github.com/installation/repositories?per_page=100&page=2": {

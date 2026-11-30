@@ -174,15 +174,18 @@ async function listRepositories(http: Http, token: string): Promise<string[]> {
       throw new IdentityError("GitHub API installation/repositories returned invalid JSON");
     }
     const pageBody = asObject(body);
-    if (!pageBody || !Array.isArray(pageBody.repositories)) {
+    if (!pageBody || !Array.isArray(pageBody.repositories) || typeof pageBody.total_count !== "number") {
       throw new IdentityError("GitHub API installation/repositories returned an unknown shape");
     }
-    total = typeof pageBody.total_count === "number" ? pageBody.total_count : repositories.length;
+    total = pageBody.total_count;
     for (const repository of pageBody.repositories) {
       const name = text(asObject(repository)?.full_name);
       if (name) repositories.push(name);
     }
     if (pageBody.repositories.length === 0) break;
+  }
+  if (repositories.length < total) {
+    throw new IdentityError("GitHub API installation/repositories returned an incomplete page set");
   }
   return repositories;
 }
