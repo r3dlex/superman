@@ -209,7 +209,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
       };
     } catch (error) {
       if (!(error instanceof RuntimeProbeError)) throw error;
-      fail("runtime", error.message);
+      fail("runtime", error.message, true);
     }
   }
 

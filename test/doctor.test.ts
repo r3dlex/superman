@@ -794,3 +794,14 @@ test("an App API failure is a tool error with exit 2", async () => {
   expect(result.code).toBe(2);
   expect(result.stderr).toBe("doctor: GitHub API /app failed with 500\n");
 });
+
+test("a missing runtime is a tool error with exit 2", async () => {
+  const data = fixture();
+  const result = await doctor(data, baseRoutes(), environment(data, { SUPERMAN_DENO_BIN: undefined }));
+  expect(result).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "doctor: SUPERMAN_DENO_BIN is not set\n",
+    receipt: expect.any(String),
+  });
+});
