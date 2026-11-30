@@ -332,6 +332,9 @@ function fixture(
     mkdirSync(dirname(join(root, file)), { recursive: true });
     copyFileSync(join(repository, file), join(root, file));
   }
+  // The Deno quality baseline the cutover records: the staged G5 exercises
+  // the post-cutover path where the sibling's own baseline exists.
+  write(".superman/deno-bootstrap/quality-baseline.json", "{}\n");
   // The fixture's own ignore list: the toolchain's links and the rules
   // Archgate generates are not tracked inputs, so a whole-repository run sees
   // the clean tree the precondition requires.

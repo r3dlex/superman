@@ -1081,6 +1081,79 @@ test("SUP-008 rejects a direct Deno test or gate invocation in a workflow", (t) 
   assert.equal(benched.status, 0, benched.output);
 });
 
+/** A workflow whose one job installs pnpm with the given action-setup step. */
+function pnpmWorkflow(setup: string): string {
+  return [
+    "name: ci",
+    "on:",
+    "  pull_request:",
+    "jobs:",
+    "  bootstrap:",
+    "    runs-on: ubuntu-24.04",
+    "    steps:",
+    "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+    setup,
+    "      - run: pnpm install --frozen-lockfile",
+    "",
+  ].join("\n");
+}
+
+const pnpmSetup = "      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0";
+
+test("SUP-010 refuses a pnpm install directory that the host's runners share", (t) => {
+  // The action's default directory is ~/setup-pnpm, and a home-relative name
+  // of the workflow's own is shared just the same: runners of one host user
+  // have one home. An expression after the runner's directory can lead back
+  // out of it, and the forge reads an action's owner and name in any case.
+  for (const [file, setup, finding] of [
+    [".github/workflows/ci.yml", pnpmSetup, /has no `dest`, so it installs into ~\/setup-pnpm/u],
+    [
+      ".github/workflows/candidate.yaml",
+      `${pnpmSetup}\n        with:\n          dest: ~/setup-pnpm-candidate`,
+      /installs into `~\/setup-pnpm-candidate`, outside the runner's own/u,
+    ],
+    [
+      ".github/workflows/expression.yml",
+      `${pnpmSetup}\n        with:\n          dest: \${{ runner.temp }}/\${{ env.UP }}/setup-pnpm`,
+      /installs into `\$\{\{ runner\.temp \}\}\/\$\{\{ env\.UP \}\}\/setup-pnpm`, outside the runner's own/u,
+    ],
+    [
+      ".github/workflows/climb.yml",
+      `${pnpmSetup}\n        with:\n          dest: \${{ runner.temp }}/\${{ '..' }}/setup-pnpm`,
+      /installs into `\$\{\{ runner\.temp \}\}\/\$\{\{ '\.\.' \}\}\/setup-pnpm`, outside the runner's own/u,
+    ],
+    [
+      ".github/workflows/capitals.yml",
+      "      - uses: PNPM/Action-Setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0",
+      /has no `dest`, so it installs into ~\/setup-pnpm/u,
+    ],
+  ] as const) {
+    const repo = fixture(t, "SUP-010", "per-runner-pnpm-install", "0019-per-runner-pnpm-install.md");
+    repo.write(file, pnpmWorkflow(setup));
+    const result = repo.check();
+    assert.equal(result.status, 1, result.output);
+    const violations = JSON.parse(result.stdout).results.flatMap(
+      (rule: { violations: { file: string; message: string }[] }) => rule.violations,
+    );
+    assert.deepEqual(
+      violations.map((violation: { file: string }) => violation.file),
+      [file],
+      result.output,
+    );
+    assert.match(violations[0].message, finding);
+  }
+});
+
+test("SUP-010 accepts a pnpm install under the runner's own temporary directory", (t) => {
+  const repo = fixture(t, "SUP-010", "per-runner-pnpm-install", "0019-per-runner-pnpm-install.md");
+  repo.write(
+    ".github/workflows/ci.yml",
+    pnpmWorkflow(`${pnpmSetup}\n        with:\n          dest: \${{ runner.temp }}/setup-pnpm`),
+  );
+  const result = repo.check();
+  assert.equal(result.status, 0, result.output);
+});
+
 test("the Deno declaration and build inputs are effective and protected", (t) => {
   const declaration = fixture(t, "SUP-001", "zero-runtime-deps", "0003-zero-runtime-deps-typescript-only.md");
   declaration.write(".superman/deno-bootstrap/types.d.ts", 'declare module "npm:chalk";\n');

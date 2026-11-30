@@ -161,6 +161,12 @@ function buildTemplate(kind: string): Template {
     }),
   );
   write("src/value.ts", "export const value = 0;\n");
+  // The Deno quality baseline the cutover records (§17). Every fixture holds
+  // it, so the Deno sibling's quality gates exercise the post-cutover path
+  // where its own baseline exists; tests of the pre-cutover n/a remove it in
+  // a candidate commit. The marker is not a measurement input, so it is not
+  // part of the sibling's measured identity, and the Node gates never read it.
+  write(".superman/deno-bootstrap/quality-baseline.json", "{}\n");
   git("add", "--all");
   git("commit", "--quiet", "-m", "approved base");
   git("update-ref", "refs/remotes/origin/main", "HEAD");
@@ -239,6 +245,21 @@ export function fixture(t: TestContext, branch = "ticket/demo-01", kind = "behav
       return runGate("G9", args, extraEnv, 30_000);
     },
   };
+}
+
+/**
+ * The environment the forge gives a run that carries no pull request: the
+ * event's name, the ref the run names, and the event payload the forge writes
+ * for every run, whose ref is the run's and which names no pull request. A
+ * branch is named bare, as `github.ref_name` names it; any other ref in full.
+ * It also writes the payload beside the fixture's `.git/`, because the
+ * evaluator reads the payload from `GITHUB_EVENT_PATH`, not from the air.
+ */
+export function forgeRunEnv(root: string, event: string, headRef: string): Record<string, string> {
+  const payload = join(root, ".git", "event.json");
+  const ref = headRef.startsWith("refs/") ? headRef : `refs/heads/${headRef}`;
+  writeFileSync(payload, `${JSON.stringify({ ref, inputs: {} })}\n`);
+  return { HEAD_REF: headRef, GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: payload };
 }
 
 export function interceptPnpm(root: string, afterRun: string) {

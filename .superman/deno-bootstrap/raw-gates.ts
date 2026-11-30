@@ -353,10 +353,15 @@ try {
   if (Deno.env.get("GITHUB_ACTIONS") === "true" || Deno.env.get("GITHUB_EVENT_PATH")) {
     const eventPath = Deno.env.get("GITHUB_EVENT_PATH");
     if (stage === "nightly") {
-      // The nightly runs on the schedule event, on main, against the previous
-      // main. It is not a pull request and has no pull-request identity.
-      if (Deno.env.get("GITHUB_ACTIONS") === "true" && Deno.env.get("GITHUB_EVENT_NAME") !== "schedule")
-        throw new Error("G9: the nightly stage runs on the schedule event");
+      // The nightly runs on the schedule event, or on a dispatch by hand, on
+      // main, against the previous main. It is not a pull request and has no
+      // pull-request identity.
+      if (
+        Deno.env.get("GITHUB_ACTIONS") === "true" &&
+        Deno.env.get("GITHUB_EVENT_NAME") !== "schedule" &&
+        Deno.env.get("GITHUB_EVENT_NAME") !== "workflow_dispatch"
+      )
+        throw new Error("G9: the nightly stage runs on the schedule or workflow_dispatch event");
     } else {
       if (Deno.env.get("GITHUB_EVENT_NAME") !== "pull_request" || !eventPath)
         throw new Error("G9: missing CI pull-request identity evidence");

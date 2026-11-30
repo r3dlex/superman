@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fixtureEnvironment } from "./fixture-env.ts";
+import { forgeRunEnv } from "./raw-fixture.ts";
 
 const checkout = resolve(import.meta.dirname, "../..");
 const env = fixtureEnvironment();
@@ -395,6 +396,21 @@ const cleanTypeScriptPolicy = `{
 }
 `;
 
+/**
+ * A repository complete enough for a full nightly whose G6 stays cheap: the
+ * reviewed pre-commit model under the clean TypeScript policy, with no critical
+ * cases and no mutation scope, so G6's measurement path reports its own n/a.
+ */
+function cheapNightlyModel({ root, write }: { root: string; write: (file: string, content: string) => void }) {
+  completePreCommitModel({ root, write });
+  write("tsconfig.json", cleanTypeScriptPolicy);
+  const bootstrap = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
+  bootstrap.quality.mutation.critical = [];
+  bootstrap.quality.mutation.scope = [];
+  bootstrap.quality.mutation.pullRequestScope = [];
+  write(".superman/ci/bootstrap.json", `${JSON.stringify(bootstrap, null, 2)}\n`);
+}
+
 /** A source file that trips the reviewed 15/50/4 advisory calibration only. */
 function advisorySource(): string {
   const lines = [
@@ -626,7 +642,54 @@ test("the nightly stage refuses a pull-request event", (t) => {
     ["--stage", "nightly"],
   );
   assert.equal(result.status, 1, result.output);
-  assert.match(result.output, /the nightly stage runs on the schedule event/u);
+  assert.match(result.output, /the nightly stage runs on the schedule or workflow_dispatch event/u);
+});
+
+test("the nightly stage accepts the schedule and a run dispatched by hand on main", async (t) => {
+  // The input: the nightly stage on main, started by the schedule or by
+  // `gh workflow run`. The outcome: both are accepted, so the run reaches its
+  // gates and records the nightly's facts.
+  for (const event of ["schedule", "workflow_dispatch"]) {
+    await t.test(event, (t) => {
+      const repo = fixture(t, cheapNightlyModel);
+      repo.git("switch", "--quiet", "main");
+      const binary = trivyFixture(repo, emptyTrivyReport);
+      const result = repo.run(undefined, { ...forgeRunEnv(repo.root, event, "main"), TRIVY_BIN: binary }, [
+        "--stage",
+        "nightly",
+      ]);
+      assert.equal(result.receipt.stage, "nightly", result.output);
+      const g9 = result.receipt.results.find((entry: { gate: string }) => entry.gate === "G9");
+      assert.equal(g9?.status, "n/a", result.output);
+      assert.match(String(g9?.reason), /nightly on main/u);
+    });
+  }
+});
+
+test("a dispatch reaches neither the CI stage nor a nightly off main", async (t) => {
+  // The dispatch opens the nightly and nothing wider. A dispatched CI stage
+  // carries no pull request, so it has no H/B/M identity to bind; a nightly
+  // dispatched from another branch is not the run on main, and neither is one
+  // dispatched from a tag named main, which the workflow names in full.
+  for (const [scenario, branch, stage, refusal] of [
+    ["the CI stage", "main", "ci", /missing CI pull-request identity evidence/u],
+    ["a nightly off main", "ticket/demo-01", "nightly", /the nightly stage runs on main, not ticket\/demo-01/u],
+    [
+      "a nightly from a tag named main",
+      "refs/tags/main",
+      "nightly",
+      /the nightly stage runs on main, not refs\/tags\/main/u,
+    ],
+  ] as const) {
+    await t.test(scenario, (t) => {
+      const repo = fixture(t);
+      if (branch === "main") repo.git("switch", "--quiet", "main");
+      const result = repo.run(undefined, forgeRunEnv(repo.root, "workflow_dispatch", branch), ["--stage", stage]);
+      assert.equal(result.status, 1, result.output);
+      assert.match(result.output, refusal);
+      assert.equal(result.receipt.stage, undefined, result.output);
+    });
+  }
 });
 
 test("the full local pre-PR run and the CI run share one tool profile and gate inventory", (t) => {
@@ -660,18 +723,9 @@ test("the full local pre-PR run and the CI run share one tool profile and gate i
 test("the nightly delegates its Trivy scan to the required linux-x64 leg, as the CI run does", (t) => {
   // The input: the nightly's full run on main, on the platform the suite runs
   // on. The outcome: the workflow installs Trivy on the linux-x64 leg only,
-  // so the nightly scans there and every other leg delegates the scan. The
-  // fixture declares no critical cases and no mutation scope, so G6 stays
-  // cheap; only G11 is asserted.
-  const repo = fixture(t, ({ root, write }) => {
-    completePreCommitModel({ root, write });
-    write("tsconfig.json", cleanTypeScriptPolicy);
-    const bootstrap = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
-    bootstrap.quality.mutation.critical = [];
-    bootstrap.quality.mutation.scope = [];
-    bootstrap.quality.mutation.pullRequestScope = [];
-    write(".superman/ci/bootstrap.json", `${JSON.stringify(bootstrap, null, 2)}\n`);
-  });
+  // so the nightly scans there and every other leg delegates the scan. Only
+  // G11 is asserted.
+  const repo = fixture(t, cheapNightlyModel);
   repo.git("switch", "--quiet", "main");
   const binary = trivyFixture(repo, emptyTrivyReport);
   const result = repo.run(undefined, { HEAD_REF: "main", TRIVY_BIN: binary }, ["--stage", "nightly"]);

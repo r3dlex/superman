@@ -23,7 +23,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { fixtureEnvironment } from "../../ci/fixture-env.ts";
-import { fixture } from "../../ci/raw-fixture.ts";
+import { fixture, forgeRunEnv } from "../../ci/raw-fixture.ts";
 import { runOwned } from "../../ci/replay.ts";
 import { DENO_LAUNCH_FLAGS, DENO_PERMISSIONS } from "../exec.ts";
 import { parseNodeVersion } from "../replay.ts";
@@ -240,6 +240,58 @@ test("the Deno raw gates keep the applicability decision the Node original makes
   assert.equal(gateResult(observed.denoEvidence).status, "n/a");
   assert.equal(gateResult(observed.denoEvidence).reason, "spec-kind");
   assert.equal(observed.denoEvidence?.verdict, observed.nodeEvidence?.verdict);
+});
+
+test("the Deno raw gates decide a dispatched run the way the Node original does", async (t) => {
+  // The forge starts the nightly by hand with the dispatch event. Both hosts
+  // accept a dispatched nightly on main as they accept the scheduled one, and
+  // neither lets a dispatch reach the CI stage or a nightly off main. The
+  // gate is G9, which a nightly on main records as n/a.
+  for (const [scenario, branch, stage, event, outcome] of [
+    ["a scheduled nightly on main", "main", "nightly", "schedule", "nightly on main (no pull request to replay)"],
+    [
+      "a dispatched nightly on main",
+      "main",
+      "nightly",
+      "workflow_dispatch",
+      "nightly on main (no pull request to replay)",
+    ],
+    ["a dispatched CI stage", "main", "ci", "workflow_dispatch", "G9: missing CI pull-request identity evidence"],
+    [
+      "a dispatched nightly off main",
+      "ticket/demo-01",
+      "nightly",
+      "workflow_dispatch",
+      "G9: the nightly stage runs on main, not ticket/demo-01",
+    ],
+    [
+      "a dispatched nightly from a tag named main",
+      "refs/tags/main",
+      "nightly",
+      "workflow_dispatch",
+      "G9: the nightly stage runs on main, not refs/tags/main",
+    ],
+    [
+      "a nightly on a pull-request event",
+      "main",
+      "nightly",
+      "pull_request",
+      "G9: the nightly stage runs on the schedule or workflow_dispatch event",
+    ],
+  ] as const) {
+    await t.test(scenario, (t) => {
+      const repo = fixture(t);
+      if (branch === "main") repo.git("switch", "--quiet", "main");
+      // The nightly compares its head with the main before it.
+      repo.commit();
+      const extra = forgeRunEnv(repo.root, event, branch);
+      const node = repo.runGate("G9", ["--stage", stage], { NODE_TEST_CONTEXT: undefined, ...extra });
+      const nodeEvidence = nodeReceipt(repo);
+      const deno = runDenoGate(repo, { gate: "G9", branch, extra, args: ["--stage", stage] });
+      assertParity({ node, nodeEvidence, deno, denoEvidence: deno.receipt });
+      assert.equal(gateResult(deno.receipt).reason, outcome, deno.output);
+    });
+  }
 });
 
 test("the Deno raw gates distinguish zero, one and two outcomes the Node original distinguishes", (t) => {
@@ -679,6 +731,86 @@ test("both quality hosts reject an invalid proposed baseline over an empty sourc
     assert.match(observed.deno.output, /invalid reviewed superman\.ratchet\.json/u);
     assert.equal(decisions(observed.denoEvidence)[0]?.kind, "policy-refusal");
   }
+});
+
+/** The Deno quality baseline the cutover records; the fixture template holds it. */
+const twinQualityBaseline = ".superman/deno-bootstrap/quality-baseline.json";
+
+/** The quality policy inputs the sibling's gates require the fixture to hold. */
+const twinQualityInputs = {
+  ".jscpd.json": readFileSync(join(repository, ".jscpd.json"), "utf8"),
+  "stryker.config.json": readFileSync(join(repository, "stryker.config.json"), "utf8"),
+  "vitest.config.ts": "export default { test: { include: ['.superman/ci/critical/*.critical.test.ts'] } };\n",
+};
+
+test("the Deno sibling's quality gates report n/a until its own baseline is recorded", (t) => {
+  // The cutover records the twin's own baseline; until then the twin measures
+  // nothing against the reviewed ratchet, which holds the Node evaluator's
+  // identity, not the twin's. The fixture's head removes the marker, so the
+  // pre-cutover path is what the sibling evaluates. A spec-kind branch may
+  // change the protected Deno root the marker sits in.
+  const repo = qualityFixture(
+    t,
+    { duplication: { corpus: "src/**/*.ts", minTokens: 50, minLines: 5 } },
+    twinQualityInputs,
+  );
+  repo.git("switch", "--quiet", "-c", "spec/demo");
+  repo.git("rm", "--quiet", "--", twinQualityBaseline);
+  repo.commit();
+  const observed = runDenoGate(repo, { gate: "G5", branch: "spec/demo" });
+  assert.equal(observed.status, 0, observed.output);
+  const result = gateResult(observed.receipt);
+  assert.equal(result.status, "n/a");
+  assert.match(result.reason ?? "", /quality-baseline integration is the Deno cutover's \(§17\)/u);
+  assert.match(result.reason ?? "", /not yet recorded/u);
+});
+
+test("the Deno sibling's G6 n/a still executes the declared critical cases fresh", (t) => {
+  // Owner-governed critical cases run before any baseline decision, and the
+  // pre-cutover n/a does not skip them.
+  const repo = qualityFixture(
+    t,
+    {
+      mutation: {
+        critical: [{ id: "live", module: "src/value.ts", case: "test/critical.test.ts", runner: "node-test" }],
+      },
+    },
+    {
+      ...twinQualityInputs,
+      "test/critical.test.ts":
+        'import assert from "node:assert/strict";\nimport { test } from "node:test";\ntest("the declared critical case passes", () => {\n  assert.equal(1, 1);\n});\n',
+    },
+  );
+  repo.git("switch", "--quiet", "-c", "spec/demo");
+  repo.git("rm", "--quiet", "--", twinQualityBaseline);
+  repo.commit();
+  const observed = runDenoGate(repo, { gate: "G6", branch: "spec/demo" });
+  assert.equal(observed.status, 0, observed.output);
+  const result = gateResult(observed.receipt);
+  assert.equal(result.status, "n/a");
+  assert.match(result.reason ?? "", /not yet recorded/u);
+  const evidence = (result as { evidence?: { criticalCases?: unknown[] } }).evidence;
+  assert.ok(Array.isArray(evidence?.criticalCases) && evidence.criticalCases.length > 0, observed.output);
+});
+
+test("the recorded Deno quality baseline restores the sibling's identity refusal", (t) => {
+  // With the twin's own baseline recorded (the post-cutover world), a ratchet
+  // whose identity matches nothing still refuses; the pre-cutover n/a never
+  // swallows that refusal.
+  const repo = qualityFixture(
+    t,
+    { duplication: { corpus: "src/**/*.ts", minTokens: 50, minLines: 5 } },
+    twinQualityInputs,
+  );
+  repo.git("switch", "--quiet", "-c", "spec/demo");
+  repo.write(
+    "superman.ratchet.json",
+    JSON.stringify({ jscpdPct: 0, mutationScore: 100, qualityInputsHash: "0".repeat(64) }),
+  );
+  repo.commit();
+  const observed = runDenoGate(repo, { gate: "G5", branch: "spec/demo" });
+  assert.equal(observed.status, 1, observed.output);
+  assert.match(observed.output, /forged qualityInputsHash/u);
 });
 
 test("the Deno quality gate keeps the corrected critical-case decisions the Node original makes", (t) => {
@@ -1394,7 +1526,9 @@ test("the Deno coverage collector exits zero when every floor is met", (t) => {
   const collected = collectDeno(root);
   // The measured scope meets every floor, so the exit status is the truth
   // about that measurement: zero. The receipt says the same thing, and the
-  // run claims no shortfall it did not measure.
+  // run claims no shortfall it did not measure. The reviewed policy it reads
+  // includes the test/** support exclusion.
+  assert.doesNotMatch(collected.output, /Coverage exclusions require reviewed test-only modeling/u);
   assert.equal(collected.status, 0, collected.output);
   assert.ok(collected.receipt, "the collector wrote no receipt");
   assert.equal(collected.receipt?.verdict, "pass");

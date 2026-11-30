@@ -1393,6 +1393,24 @@ export async function qualityGate(
       ...(criticalCases.length ? { evidence: { criticalCases } } : {}),
     };
   }
+  // The Deno evaluator's own baseline is the Deno cutover's (§17). Until the
+  // cutover records it, the twin measures nothing against the reviewed
+  // ratchet, which holds the Node evaluator's measured identity, not the
+  // twin's. The marker is a switch, not a measurement input: it is not part
+  // of the measured identity, and a spec-kind PR alone may record it.
+  if (
+    !/^100(?:644|755) blob /u.test(
+      git("ls-tree", "-z", headSha, "--", ".superman/deno-bootstrap/quality-baseline.json"),
+    )
+  ) {
+    return {
+      gate,
+      status: "n/a",
+      reason:
+        "the Deno quality-baseline integration is the Deno cutover's (§17); .superman/deno-bootstrap/quality-baseline.json is not yet recorded",
+      ...(criticalCases.length ? { evidence: { criticalCases } } : {}),
+    };
+  }
   let baseline: { jscpdPct: number; mutationScore: number; qualityInputsHash: string } | undefined;
   let proposed: { jscpdPct: number; mutationScore: number; qualityInputsHash: string } | undefined;
   const validBaseline = (value: { jscpdPct: number; mutationScore: number; qualityInputsHash: string }): boolean =>
