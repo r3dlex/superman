@@ -214,7 +214,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
 
   const pins = await checkPins(lock, cwd, env, host);
   for (const failure of pins.failures) fail("pins", failure.line, failure.tool);
-  if (lock && !pins.failures.length) pass("pins");
+  if (lock && !pins.failures.length && Object.keys(pins.versions).length) pass("pins");
   for (const [name, version] of Object.entries(pins.versions)) tools[name] = version;
 
   const trivy = await exec(["trivy", "--version"], { cwd, env }, host);
