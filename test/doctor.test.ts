@@ -775,3 +775,10 @@ test("a lock without a Trivy pin fails", async () => {
   expect(result.code).toBe(1);
   expect(result.stderr).toBe("doctor: trivy pin is missing from superman.lock.json\n");
 });
+
+test("an independently supplied GITHUB_TOKEN is unverifiable as the agent", async () => {
+  const data = fixture();
+  const result = await doctor(data, baseRoutes(), environment(data, { GITHUB_TOKEN: "a-user-token" }));
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: independently supplied GITHUB_TOKEN cannot be verified as the agent\n");
+});
