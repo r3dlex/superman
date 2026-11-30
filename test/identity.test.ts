@@ -39,7 +39,7 @@ type Call = { url: string; init: HttpRequest };
 
 function fakeHttp(routes: Record<string, { status?: number; body: unknown }>): { http: Http; calls: Call[] } {
   const calls: Call[] = [];
-  const http: Http = async (url, init) => {
+  const http: Http = async (url: string, init: HttpRequest) => {
     calls.push({ url, init });
     const route = routes[url];
     if (!route) return { status: 404, text: async () => JSON.stringify({ message: "not found" }) };

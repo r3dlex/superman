@@ -92,7 +92,7 @@ test.each<[string, Partial<RuntimeObservation>, string]>([
     "Node tool host exposes deno; it is a deno shim, not real Node",
   ],
 ])("verifyRuntime refuses %s", (_name, override, message) => {
-  expect(verifyRuntime(policy(), observation(override)).failures.some((failure) => failure.includes(message))).toBe(
+  expect(verifyRuntime(policy(), observation(override)).failures.some((failure: string) => failure.includes(message))).toBe(
     true,
   );
 });

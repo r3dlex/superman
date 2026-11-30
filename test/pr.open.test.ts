@@ -3,9 +3,15 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { run } from "../src/cli.ts";
+import { run as cliRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import type { Http, HttpRequest } from "../src/identity.ts";
+
+// The base's run() carries the ticket 02 options/result. The cast keeps G9's
+// base compile to missing modules instead of properties this ticket adds.
+type OpenResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
+type OpenOptions = { cwd: string; host?: ExecHost; env?: NodeJS.ProcessEnv; http?: Http; now?: () => number };
+const run = cliRun as unknown as (args: string[], options: OpenOptions) => Promise<OpenResult>;
 
 const directories: string[] = [];
 afterEach(() => {
@@ -158,7 +164,7 @@ function fakeHttp(routes: Record<string, { status?: number; body: unknown }> = {
     },
     ...routes,
   };
-  const http: Http = async (url, init) => {
+  const http: Http = async (url: string, init: HttpRequest) => {
     calls.push({ url, init });
     const route = all[url];
     if (!route) return { status: 404, text: async () => JSON.stringify({ message: "not found" }) };
