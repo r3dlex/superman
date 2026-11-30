@@ -253,10 +253,12 @@ test("declared config, environment and declaration digests are checked from the 
       { name: "config", path: "deno.json", sha256: sha('{"tasks":{}}') },
       { name: "env", path: ".superman/runtime-env.json", sha256: sha('{"PATH":"/bin"}') },
       { name: "declaration", path: "types.d.ts", sha256: sha("declare const x: 1;\n") },
+      { name: "capability", path: ".superman/runtime-capabilities.json", sha256: sha('{"allow":["read"]}') },
     ],
   });
   writeFileSync(join(root, "deno.json"), '{"tasks":{}}');
   writeFileSync(join(root, "types.d.ts"), "declare const x: 1;\n");
+  writeFileSync(join(root, ".superman", "runtime-capabilities.json"), '{"allow":["read"]}');
   const fake = fakeHost(routes());
   const result = await probe(root, fake.host);
   expect(result.check.failures).toEqual(["runtime digest env is missing"]);
