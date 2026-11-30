@@ -10,7 +10,6 @@ type FakeChildSpec = {
   code?: number;
   signal?: string | null;
   pid?: number;
-  waitForKill?: boolean;
   afterMs?: number;
 };
 type FakeHost = {
@@ -48,9 +47,7 @@ function fakeHost(factory: (call: FakeCall) => FakeChildSpec, options: { killErr
       const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
         settle = resolve;
       });
-      if (spec.waitForKill) {
-        // The child settles only when the seam kills it.
-      } else if (spec.afterMs === undefined) {
+      if (spec.afterMs === undefined) {
         settle({ code: spec.code ?? 0, signal: spec.signal ?? null });
       } else {
         setTimeout(() => settle({ code: spec.code ?? 0, signal: spec.signal ?? null }), spec.afterMs);

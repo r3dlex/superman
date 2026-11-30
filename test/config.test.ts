@@ -23,8 +23,7 @@ function fixture(mutate?: (config: Record<string, unknown>) => void): string {
   return directory;
 }
 
-type DoctorRun = (args: string[], options?: { cwd: string }) => { code: number; stdout: string; stderr: string };
-const doctor = (cwd: string) => (run as unknown as DoctorRun)(["doctor"], { cwd });
+const doctor = (cwd: string) => run(["doctor"], { cwd });
 
 test("a valid config returns 0 with no error lines", () => {
   expect(doctor(fixture())).toEqual({ code: 0, stdout: "doctor: config ok\n", stderr: "" });

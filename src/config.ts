@@ -6,14 +6,14 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { readSchema, type SchemaError, validateSchema } from "./schema.ts";
 
-function validateConfigText(text: string): SchemaError[] {
+function parseConfigText(text: string): { config?: unknown; errors: SchemaError[] } {
   let config: unknown;
   try {
     config = JSON.parse(text);
   } catch {
-    return [{ pointer: "", message: "invalid JSON" }];
+    return { errors: [{ pointer: "", message: "invalid JSON" }] };
   }
-  return validateSchema(config, readSchema("config"));
+  return { config, errors: validateSchema(config, readSchema("config")) };
 }
 
 export function loadConfig(cwd: string): { config?: unknown; errors: SchemaError[] } {
@@ -24,9 +24,9 @@ export function loadConfig(cwd: string): { config?: unknown; errors: SchemaError
     const code = (error as { code?: string }).code;
     return { errors: [{ pointer: "", message: code === "ENOENT" ? "not found" : "cannot read" }] };
   }
-  const errors = validateConfigText(text);
-  if (errors.length) return { errors };
-  return { config: JSON.parse(text), errors };
+  const parsed = parseConfigText(text);
+  if (parsed.errors.length) return { errors: parsed.errors };
+  return parsed;
 }
 
 export function formatConfigError(error: SchemaError): string {
