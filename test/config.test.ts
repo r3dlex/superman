@@ -23,7 +23,10 @@ function fixture(mutate?: (config: Record<string, unknown>) => void): string {
   return directory;
 }
 
-const doctor = (cwd: string) => run(["doctor"], { cwd });
+// The approved base's `run` takes only args. The cast keeps the base replay's
+// compiler evidence to missing modules instead of an arity error (G9).
+type DoctorRun = (args: string[], options: { cwd: string }) => { code: 0 | 1 | 2; stdout: string; stderr: string };
+const doctor = (cwd: string) => (run as unknown as DoctorRun)(["doctor"], { cwd });
 
 test("a valid config returns 0 with no error lines", () => {
   expect(doctor(fixture())).toEqual({ code: 0, stdout: "doctor: config ok\n", stderr: "" });
