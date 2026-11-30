@@ -684,3 +684,46 @@ test("a wrong installation account fails alone", async () => {
   expect(result.code).toBe(1);
   expect(result.stderr).toBe("doctor: installation account is someone-else, expected r3dlex\n");
 });
+
+test("a wrong App slug fails alone", async () => {
+  const data = fixture({
+    mode: "app",
+    app: {
+      appId: 123456,
+      slug: "other-bot",
+      botLogin: "other-bot[bot]",
+      installationOwner: "r3dlex",
+      repos: ["r3dlex/superman"],
+    },
+  });
+  const result = await doctor(data);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: App slug is r3dlex-superman-bot, expected other-bot\n");
+});
+
+test("missing repository coverage fails alone", async () => {
+  const data = fixture({
+    mode: "app",
+    app: {
+      appId: 123456,
+      slug: "r3dlex-superman-bot",
+      botLogin: "r3dlex-superman-bot[bot]",
+      installationOwner: "r3dlex",
+      repos: ["r3dlex/superman", "r3dlex/other"],
+    },
+  });
+  const result = await doctor(
+    data,
+    baseRoutes(),
+    environment(data),
+    fakeHttp(
+      appRoutes({
+        "https://api.github.com/installation/repositories?per_page=100&page=1": {
+          body: { total_count: 1, repositories: [{ full_name: "r3dlex/superman" }] },
+        },
+      }),
+    ),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: installation does not cover: r3dlex/other\n");
+});
