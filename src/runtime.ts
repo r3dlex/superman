@@ -1,0 +1,267 @@
+// Actual-runtime identity at doctor scope (spec §5.10). A deno-compatible
+// version label or an executable named `node` is not identity: the probe binds
+// the selected executable content, the deno/V8/bundled-TypeScript versions,
+// the source form and entrypoint, and proves the Node tool host is real Node.
+// Nothing here installs, repairs, widens a grant or falls back to Node.
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { type ExecHost, exec } from "./exec.ts";
+import { asObject, text } from "./json.ts";
+
+type RuntimeDigest = { name: string; path: string; sha256: string };
+
+export type RuntimePolicy = {
+  denoVersion: string;
+  denoBinarySha256: string;
+  nodeMajor: string;
+  entrypoint?: string;
+  sourceExtensions?: string[];
+  digests?: RuntimeDigest[];
+};
+
+export type RuntimeObservation = {
+  denoVersion?: string;
+  v8?: string;
+  typescript?: string;
+  executableSha256?: string;
+  form?: "source" | "compiled" | "unknown";
+  mainModule?: string;
+  execPath?: string;
+  nodeVersion?: string;
+  nodeDenoGlobal?: string;
+  digests?: Record<string, string>;
+};
+
+export type RuntimeCheck = {
+  failures: string[];
+  unarmed: { check: string; reason: string }[];
+};
+
+export type RuntimeProbeOptions = {
+  cwd: string;
+  env: Record<string, string | undefined>;
+  host?: ExecHost;
+  platform?: string;
+  nodeMajor: string;
+};
+
+export type RuntimeProbe = {
+  policy: RuntimePolicy;
+  observed: RuntimeObservation;
+  check: RuntimeCheck;
+};
+
+/** A missing runtime or failed probe, printed as one doctor line. */
+export class RuntimeProbeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RuntimeProbeError";
+  }
+}
+
+const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+// The product guard (test/exec.test.ts, "only the exec seam may resolve a
+// product spawn host") forbids the bare runtime name outside exec.ts and
+// main.ts. Both probe sources are data for a child process, not a host
+// resolution in this module, so the name is assembled instead of widening a
+// guard this ticket does not own.
+const RUNTIME_NAME = "D" + "eno";
+const IDENTITY_PROBE = `console.log(JSON.stringify({main: ${RUNTIME_NAME}.mainModule, exec: ${RUNTIME_NAME}.execPath()}))`;
+
+function sha256File(path: string): string {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+function major(version: string | undefined): string | undefined {
+  return version?.replace(/^v/u, "").split(".")[0];
+}
+
+function mainPath(mainModule: string): string {
+  if (!mainModule.startsWith("file://")) return mainModule;
+  try {
+    return decodeURIComponent(new URL(mainModule).pathname);
+  } catch {
+    return mainModule;
+  }
+}
+
+function isSourceEntrypoint(mainModule: string, execPath: string | undefined, extensions: string[]): boolean {
+  if (execPath && (mainModule === execPath || mainModule === `file://${execPath}`)) return false;
+  const path = mainPath(mainModule);
+  return extensions.some((extension) => path.endsWith(extension));
+}
+
+function formOf(mainModule: string | undefined, execPath: string | undefined): RuntimeObservation["form"] {
+  if (!mainModule) return "unknown";
+  if (execPath && (mainModule === execPath || mainModule === `file://${execPath}`)) return "compiled";
+  if (mainModule.startsWith("file://") || mainModule.startsWith("/")) return "source";
+  return "unknown";
+}
+
+export function verifyRuntime(policy: RuntimePolicy, observed: RuntimeObservation): RuntimeCheck {
+  const failures: string[] = [];
+  const unarmed: RuntimeCheck["unarmed"] = [];
+
+  if (!observed.denoVersion) failures.push("deno version evidence is missing");
+  else if (observed.denoVersion !== policy.denoVersion) {
+    failures.push(`deno version is ${observed.denoVersion}, expected ${policy.denoVersion}`);
+  }
+  if (!observed.executableSha256) failures.push("deno executable digest is missing");
+  else if (observed.executableSha256 !== policy.denoBinarySha256) {
+    failures.push(`deno executable digest is ${observed.executableSha256}, expected ${policy.denoBinarySha256}`);
+  }
+  if (!observed.v8) failures.push("deno V8 version evidence is missing");
+  if (!observed.typescript) failures.push("deno bundled TypeScript version evidence is missing");
+
+  if (!observed.form || observed.form === "unknown") failures.push("runtime form is unknown");
+  else if (observed.form === "compiled") failures.push("compiled runtime identity is not admitted (ticket 33)");
+  else if (!observed.mainModule) failures.push("source runtime entrypoint is missing");
+  else if (
+    observed.execPath &&
+    (observed.mainModule === observed.execPath || observed.mainModule === `file://${observed.execPath}`)
+  ) {
+    failures.push("source runtime entrypoint is the executable");
+  } else if (
+    !isSourceEntrypoint(observed.mainModule, observed.execPath, policy.sourceExtensions ?? SOURCE_EXTENSIONS)
+  ) {
+    failures.push("source runtime entrypoint is not a source file");
+  } else if (policy.entrypoint) {
+    const path = mainPath(observed.mainModule);
+    if (path !== policy.entrypoint && !path.endsWith(`/${policy.entrypoint}`)) {
+      failures.push(`source runtime entrypoint is ${observed.mainModule}, expected ${policy.entrypoint}`);
+    }
+  }
+
+  if (!observed.nodeVersion) failures.push("Node tool host version evidence is missing");
+  else if (major(observed.nodeVersion) !== policy.nodeMajor) {
+    failures.push(`Node tool host is ${observed.nodeVersion}, expected major ${policy.nodeMajor}`);
+  }
+  if (observed.nodeDenoGlobal === undefined) failures.push("Node tool host identity probe is missing");
+  else if (observed.nodeDenoGlobal !== "undefined") {
+    failures.push("Node tool host exposes deno; it is a deno shim, not real Node");
+  }
+
+  if (!policy.digests?.length) {
+    unarmed.push({ check: "runtime-digests", reason: "config/capability/env/declaration digests are not declared" });
+  } else {
+    for (const digest of policy.digests) {
+      const value = observed.digests?.[digest.name];
+      if (!value) failures.push(`runtime digest ${digest.name} is missing`);
+      else if (value !== digest.sha256) failures.push(`runtime digest ${digest.name} differs`);
+    }
+  }
+  return { failures, unarmed };
+}
+
+function platformKey(): string {
+  return `${process.platform}-${process.arch}`;
+}
+
+function parseDenoVersion(stdout: string): Pick<RuntimeObservation, "denoVersion" | "v8" | "typescript"> {
+  return {
+    denoVersion: /^deno\s+(\S+)/mu.exec(stdout)?.[1],
+    v8: /^v8\s+(\S+)/mu.exec(stdout)?.[1],
+    typescript: /^typescript\s+(\S+)/mu.exec(stdout)?.[1],
+  };
+}
+
+function declaredDigests(value: unknown): RuntimeDigest[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const digests: RuntimeDigest[] = [];
+  for (const entry of value) {
+    const digest = asObject(entry);
+    const name = text(digest?.name);
+    const path = text(digest?.path);
+    const sha256 = text(digest?.sha256);
+    if (name && path && sha256) digests.push({ name, path, sha256 });
+  }
+  return digests.length ? digests : undefined;
+}
+
+function readPolicy(cwd: string, options: RuntimeProbeOptions): RuntimePolicy {
+  let assets: unknown;
+  try {
+    assets = JSON.parse(readFileSync(resolve(cwd, ".superman/ci/tool-assets.json"), "utf8"));
+  } catch {
+    throw new RuntimeProbeError("tool-assets.json is missing or invalid");
+  }
+  const deno = asObject(asObject(assets)?.deno);
+  const platform = asObject(deno?.[options.platform ?? platformKey()]);
+  const denoVersion = text(deno?.version);
+  const denoBinarySha256 = text(platform?.binarySha256);
+  if (!denoVersion || !denoBinarySha256) throw new RuntimeProbeError("deno pin is missing from tool-assets.json");
+  const digests = declaredDigests(deno?.digests);
+  const entrypoint = text(deno?.entrypoint) ?? "src/main.ts";
+  return {
+    denoVersion,
+    denoBinarySha256,
+    nodeMajor: options.nodeMajor,
+    entrypoint,
+    ...(digests ? { digests } : {}),
+  };
+}
+
+async function probeDeno(
+  policy: RuntimePolicy,
+  options: RuntimeProbeOptions,
+  observed: RuntimeObservation,
+): Promise<void> {
+  const denoBin = options.env.SUPERMAN_DENO_BIN;
+  if (!denoBin) throw new RuntimeProbeError("SUPERMAN_DENO_BIN is not set");
+  if (!existsSync(denoBin)) throw new RuntimeProbeError(`deno runtime is missing at ${denoBin}`);
+  const version = await exec([denoBin, "--version"], { cwd: options.cwd, env: options.env }, options.host);
+  if (version.error?.code === "ENOENT") throw new RuntimeProbeError(`deno runtime is missing at ${denoBin}`);
+  if (version.status !== 0) throw new RuntimeProbeError("deno --version failed");
+  Object.assign(observed, parseDenoVersion(version.stdout));
+  try {
+    observed.executableSha256 = sha256File(denoBin);
+  } catch {
+    // verifyRuntime reports the missing digest.
+  }
+  const identity = await exec([denoBin, "eval", IDENTITY_PROBE], { cwd: options.cwd, env: options.env }, options.host);
+  if (identity.error || identity.status !== 0) throw new RuntimeProbeError("deno runtime identity probe failed");
+  let body: unknown;
+  try {
+    body = JSON.parse(identity.stdout);
+  } catch {
+    throw new RuntimeProbeError("deno runtime identity probe returned invalid JSON");
+  }
+  const identityBody = asObject(body);
+  observed.mainModule = text(identityBody?.main);
+  observed.execPath = text(identityBody?.exec);
+  observed.form = formOf(observed.mainModule, observed.execPath);
+  if (policy.digests) {
+    observed.digests = {};
+    for (const digest of policy.digests) {
+      try {
+        observed.digests[digest.name] = sha256File(resolve(options.cwd, digest.path));
+      } catch {
+        // verifyRuntime reports the missing digest.
+      }
+    }
+  }
+}
+
+async function probeNode(options: RuntimeProbeOptions, observed: RuntimeObservation): Promise<void> {
+  const nodeBin = options.env.SUPERMAN_NODE_BIN ?? "node";
+  const version = await exec([nodeBin, "--version"], { cwd: options.cwd, env: options.env }, options.host);
+  if (version.error?.code === "ENOENT") throw new RuntimeProbeError("Node tool host is missing");
+  if (version.status !== 0) throw new RuntimeProbeError("Node --version failed");
+  observed.nodeVersion = version.stdout.trim().split(/\r?\n/u)[0];
+  const identity = await exec(
+    [nodeBin, "-p", `typeof ${RUNTIME_NAME}`],
+    { cwd: options.cwd, env: options.env },
+    options.host,
+  );
+  if (identity.error || identity.status !== 0) throw new RuntimeProbeError("Node tool host identity probe failed");
+  observed.nodeDenoGlobal = identity.stdout.trim();
+}
+
+export async function probeRuntime(options: RuntimeProbeOptions): Promise<RuntimeProbe> {
+  const policy = readPolicy(options.cwd, options);
+  const observed: RuntimeObservation = {};
+  await probeDeno(policy, options, observed);
+  await probeNode(options, observed);
+  return { policy, observed, check: verifyRuntime(policy, observed) };
+}

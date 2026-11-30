@@ -1,6 +1,6 @@
 # superman workflows
 
-**Status.** The `superman` CLI is **specified, not implemented**. This repository currently runs the Node bootstrap described in [Today's bootstrap](#todays-bootstrap-what-actually-runs); the Deno candidate beside it is parallel and non-admitting. It becomes the only evaluator through its own spec PR after Gate 1 merges (André, 2026-11-28).
+**Status.** The `superman` CLI is **partly implemented**: `doctor` and `pr open` run, and the rest is specified. This repository still runs the Node bootstrap described in [Today's bootstrap](#todays-bootstrap-what-actually-runs); the Deno candidate beside it is parallel and non-admitting. It becomes the only evaluator through its own spec PR after Gate 1 merges (André, 2026-11-28).
 
 **How to read this.** The command *contract* — exact flags, exit codes, what each command must refuse — lives in [spec §5.2](.scratch/superman-v0/spec.md#52-cli-commands) and is not repeated here. This document holds the operational map: **which command answers which question, in what order, and what its result does and does not prove.** Where a row here says "contract", the spec is the authority; where it says a number or a path, the repository is the authority and the environment wins.
 
@@ -148,6 +148,7 @@ sequenceDiagram
     actor A as André
     participant Ag as Agent
     participant G as Gates
+    participant S as superman
     participant GH as GitHub
     opt the report comes raw from someone else
         Ag->>Ag: /triage, local tracker only
@@ -169,7 +170,8 @@ sequenceDiagram
     Ag->>G: pre-pr
     G-->>Ag: green receipt
     Ag->>Ag: /pr writes the body
-    Ag->>GH: push and open the PR as the App
+    Ag->>S: pr open TICKET
+    S->>GH: push and open the PR as the App
     GH->>G: ci, G9 replays the test red on the base and green on the head
     G-->>GH: required checks green
     A->>GH: approve the exact head
@@ -182,7 +184,7 @@ sequenceDiagram
 4. **Ticket**: `to-tickets` writes a `Kind: behavior` ticket whose acceptance criterion is the red test, numbered with a number that no ticket on main and no open PR holds. *Done when* André approves it.
 5. **Fix** with `implement`, which runs `tdd` and then `code-review`, on `ticket/<slug>-<nn>`, the PR bringing its ticket. *Done when* the red test is green, stays as the regression test, and code-review has no open finding.
 6. **Check** with `pre-commit` on each commit and `pre-pr` on the head. *Done when* both receipts are green.
-7. **Propose**: `pr` writes the body, and the agent pushes and opens the PR as the App. *Done when* `ci` passes, with G9 replaying the regression test red on the base and green on the head.
+7. **Propose**: `pr` writes the body, and `superman pr open <ticket>` pushes and opens the PR as the App. *Done when* `ci` passes, with G9 replaying the regression test red on the base and green on the head.
 8. **André** approves the exact head and merges.
 
 Optional: `triage` when the report comes raw from someone else, with the local tracker only.
@@ -221,6 +223,7 @@ sequenceDiagram
     actor A as André
     participant Ag as Agent
     participant G as Gates
+    participant S as superman
     participant GH as GitHub
     opt a refactor
         Ag->>Ag: /improve-codebase-architecture picks the candidate
@@ -259,7 +262,8 @@ sequenceDiagram
         Ag->>G: pre-commit on each commit, pre-pr on the head
         G-->>Ag: green receipts
         Ag->>Ag: /pr writes the body
-        Ag->>GH: push and open the PR as the App
+        Ag->>S: pr open TICKET
+        S->>GH: push and open the PR as the App
         GH->>G: ci, G9 by Kind
         A->>GH: approve the exact head, merge
     end
@@ -270,7 +274,7 @@ sequenceDiagram
 3. **Larger**: `to-spec` amends `.scratch/<slug>/spec.md` in place, then `to-tickets` writes the tickets. *Done when* André has confirmed the test seams and approved the breakdown, and the `spec/<slug>` PR, with `pre-pr` green, pushed as the App and `ci` green, is approved on its exact head and merged.
 4. **Implement** each ticket with `implement`, which runs `tdd` and then `code-review`, on `ticket/<slug>-<nn>`. *Done when* every acceptance criterion has a test that went red first and is green now, and code-review has no open finding. A refactor adds no assertion and keeps the suite green at every commit.
 5. **Check** with `pre-commit` on each commit and `pre-pr` on the head. *Done when* both receipts are green.
-6. **Propose**: `pr` writes the body, and the agent pushes and opens the PR as the App. *Done when* `ci` passes: G9 replays a behavior ticket's tests red on the base and green on the head, and a refactor keeps the suite green and the mutation score from dropping.
+6. **Propose**: `pr` writes the body, and `superman pr open <ticket>` pushes and opens the PR as the App. *Done when* `ci` passes: G9 replays a behavior ticket's tests red on the base and green on the head, and a refactor keeps the suite green and the mutation score from dropping.
 7. **André** approves the exact head and merges.
 
 Optional: `improve-codebase-architecture` as the way into a refactor; `prototype` when a design question needs a throwaway answer, with its branch kept local; `codebase-design` when a module interface is being designed; `wayfinder` when the work is too foggy for one spec, its tracker writes under the authority rule; `to-questionnaire` when someone else holds the knowledge.

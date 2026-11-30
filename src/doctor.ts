@@ -1,0 +1,289 @@
+// `superman doctor` (spec §5.2, §9.3, §5.10). Every check is independent and
+// prints one line; a missing Trivy is a diagnostic that keeps exit 0 but says
+// the full local pre-PR/CI is blocked. The doctor never installs, repairs,
+// widens a grant or falls back to Node, and it never prints a credential.
+import { resolve } from "node:path";
+import { loadConfigOrFail } from "./config.ts";
+import { type ExecHost, exec } from "./exec.ts";
+import { appKeyProblem, createIdentity, defaultHttp, type Http, IdentityError } from "./identity.ts";
+import { asObject } from "./json.ts";
+import { formatLockError, type Lock, loadLock } from "./lock.ts";
+import { type ReceiptInput, receiptDirectory, writeReceipt } from "./receipt.ts";
+import { escapeRegex, normalizeRemote } from "./remote.ts";
+import { probeRuntime, RuntimeProbeError } from "./runtime.ts";
+
+export type DoctorOptions = {
+  cwd: string;
+  host?: ExecHost;
+  env?: Record<string, string | undefined>;
+  http?: Http;
+  now?: () => number;
+};
+
+export type DoctorResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
+
+function approverIn(output: string, approvers: string[]): string | undefined {
+  return approvers.find((approver) => new RegExp(`(^|[^\\w-])${escapeRegex(approver)}([^\\w-]|$)`, "mu").test(output));
+}
+
+function tokenScopes(output: string): string[] | undefined {
+  const line = /Token scopes:\s*(.+)/u.exec(output)?.[1];
+  if (!line) return undefined;
+  return line
+    .split(",")
+    .map((scope) => scope.trim().replace(/^['"]|['"]$/gu, ""))
+    .filter(Boolean);
+}
+
+function firstVersion(output: string): string | undefined {
+  return /(?:^|\s)(?:Version:\s*)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/mu.exec(output)?.[1];
+}
+
+const PINNED_TOOLS = [
+  { name: "pnpm", argv: ["pnpm", "--version"] },
+  { name: "archgate", argv: ["archgate", "--version"] },
+  { name: "tsrs", argv: ["tsrs", "--version"] },
+  { name: "biome", argv: ["biome", "--version"] },
+] as const;
+
+type PinFailure = { line: string; tool: boolean };
+
+async function checkPins(
+  lock: Lock | undefined,
+  cwd: string,
+  env: Record<string, string | undefined>,
+  host: ExecHost,
+): Promise<{ failures: PinFailure[]; versions: Record<string, string> }> {
+  const failures: PinFailure[] = [];
+  const versions: Record<string, string> = {};
+  if (!lock) return { failures, versions };
+  for (const tool of PINNED_TOOLS) {
+    const expected = lock.tools[tool.name];
+    if (!expected) continue;
+    const result = await exec([...tool.argv], { cwd, env }, host);
+    if (result.error?.code === "ENOENT") {
+      failures.push({ line: `${tool.name} is not installed`, tool: true });
+      continue;
+    }
+    if (result.error || result.status !== 0) {
+      failures.push({ line: `${tool.name} --version failed`, tool: true });
+      continue;
+    }
+    const actual = firstVersion(result.stdout);
+    if (!actual) {
+      failures.push({ line: `${tool.name} version is missing`, tool: false });
+      continue;
+    }
+    if (actual !== expected) {
+      failures.push({ line: `${tool.name} ${actual} does not match the lock pin ${expected}`, tool: false });
+      continue;
+    }
+    versions[tool.name] = actual;
+  }
+  return { failures, versions };
+}
+
+export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
+  const loaded = loadConfigOrFail(options.cwd);
+  if (!loaded.ok) return loaded.failure;
+  // A host-less run is the config-only doctor ticket 02 shipped; main.ts always
+  // wires the host, and `pr open` has no such mode.
+  if (!options.host) return { code: 0, stdout: "doctor: ok\n", stderr: "" };
+
+  const typed = loaded.config;
+  const env = options.env ?? process.env;
+  const now = options.now ?? Date.now;
+  const started = now();
+  const host = options.host;
+  const cwd = options.cwd;
+  const failures: string[] = [];
+  const diagnostics: string[] = [];
+  const results: ReceiptInput["results"] = [];
+  const tools: Record<string, unknown> = { superman: "0.0.0" };
+  let toolError = false;
+
+  const pass = (gate: string) => results.push({ gate, status: "pass" });
+  const fail = (gate: string, reason: string, tool = false) => {
+    failures.push(`doctor: ${reason}`);
+    results.push({ gate, status: "fail", reason });
+    if (tool) toolError = true;
+  };
+  const unarmed = (gate: string, reason: string) => {
+    diagnostics.push(`doctor: ${reason}`);
+    results.push({ gate, status: "unarmed", reason });
+  };
+
+  pass("config");
+
+  if (env.TSRS_FAST !== undefined) fail("tsrs", "TSRS_FAST is set; the pinned tsrs run is not reproducible");
+  else pass("tsrs");
+
+  if (env.ARCHGATE_TELEMETRY !== "0") {
+    const value = env.ARCHGATE_TELEMETRY === undefined ? "not set" : JSON.stringify(env.ARCHGATE_TELEMETRY);
+    fail("archgate", `ARCHGATE_TELEMETRY is ${value}; expected "0"`);
+  } else pass("archgate");
+
+  const auth = await exec(["gh", "auth", "status"], { cwd, env }, host);
+  const authOutput = `${auth.stdout}\n${auth.stderr}`;
+  if (auth.error?.code === "ENOENT") fail("auth-status", "gh is not installed", true);
+  else {
+    const approver = approverIn(authOutput, typed.identity.approvers);
+    if (approver) fail("auth-status", `gh auth status names an approver: ${approver}`);
+    else pass("auth-status");
+  }
+
+  const identity = createIdentity(typed, {
+    cwd,
+    env,
+    http: options.http ?? defaultHttp,
+    now,
+  });
+
+  const remote = identity.pushRemote();
+  const push = await exec(["git", "remote", "get-url", "--push", remote.name], { cwd, env }, host);
+  if (push.error || push.status !== 0) fail("push-remote", `push remote ${remote.name} is not configured`);
+  else if (normalizeRemote(push.stdout) !== remote.repo.toLowerCase()) {
+    fail("push-remote", `push remote ${remote.name} is ${normalizeRemote(push.stdout)}, expected ${remote.repo}`);
+  } else pass("push-remote");
+
+  let machineLogin: string | undefined;
+  if (typed.identity.agent.mode === "app") {
+    const suppliedKey = env.GH_TOKEN ? "GH_TOKEN" : env.GITHUB_TOKEN ? "GITHUB_TOKEN" : undefined;
+    if (suppliedKey) fail("identity", `independently supplied ${suppliedKey} cannot be verified as the agent`);
+    else {
+      const keyProblem = appKeyProblem(env);
+      if (keyProblem) fail("identity", keyProblem);
+      else {
+        try {
+          await identity.token();
+          pass("identity");
+        } catch (error) {
+          if (!(error instanceof IdentityError)) throw error;
+          fail("identity", error.message, error.tool);
+        }
+      }
+    }
+  } else {
+    const user = await exec(["gh", "api", "/user"], { cwd, env }, host);
+    if (user.error || user.status !== 0) fail("identity", "identity check failed", true);
+    else {
+      const login = asObject(JSON.parse(user.stdout))?.login;
+      if (typeof login !== "string") fail("identity", "identity check failed", true);
+      else if (typed.identity.approvers.includes(login)) fail("identity", `agent identity is an approver: ${login}`);
+      else if (login !== identity.expectedAuthor()) {
+        fail("identity", `agent login is ${login}, expected ${identity.expectedAuthor()}`);
+      } else {
+        machineLogin = login;
+        pass("identity");
+      }
+    }
+    const scopes = tokenScopes(authOutput);
+    if (!scopes) unarmed("scopes", "machine-user token scopes are not reported by gh auth status");
+    else if (!scopes.includes("repo") || !scopes.includes("workflow")) {
+      fail("scopes", `machine-user token lacks the repo/workflow scopes: ${scopes.join(", ")}`);
+    } else pass("scopes");
+    if (machineLogin) {
+      const permission = await exec(
+        ["gh", "api", `repos/${typed.forge.repo}/collaborators/${machineLogin}/permission`],
+        { cwd, env },
+        host,
+      );
+      const value = permission.status === 0 ? asObject(JSON.parse(permission.stdout))?.permission : undefined;
+      if (permission.error || permission.status !== 0 || typeof value !== "string") {
+        fail("permission", "cannot read the machine-user collaborator permission", true);
+      } else if (value !== "read") fail("permission", `machine-user permission is ${value}, expected read`);
+      else pass("permission");
+    }
+  }
+
+  const { lock, errors: lockErrors } = loadLock(cwd);
+  if (lockErrors.length) for (const error of lockErrors) fail("lock", formatLockError(error));
+  else pass("lock");
+
+  const pins = await checkPins(lock, cwd, env, host);
+  for (const failure of pins.failures) fail("pins", failure.line, failure.tool);
+  if (lock && !pins.failures.length && Object.keys(pins.versions).length) pass("pins");
+  for (const [name, version] of Object.entries(pins.versions)) tools[name] = version;
+
+  const trivy = await exec(["trivy", "--version"], { cwd, env }, host);
+  if (trivy.error?.code === "ENOENT") {
+    unarmed("trivy", "trivy not found; full local pre-PR/CI is blocked without the required scan");
+  } else if (trivy.error || trivy.status !== 0) {
+    fail("trivy", "trivy --version failed", true);
+  } else {
+    const actual = firstVersion(trivy.stdout);
+    const expected = lock?.tools.trivy;
+    if (!actual) fail("trivy", "trivy version is missing");
+    else if (lock && !expected) fail("trivy", "trivy pin is missing from superman.lock.json");
+    else if (expected && actual !== expected) fail("trivy", `trivy ${actual} does not match the lock pin ${expected}`);
+    else {
+      tools.trivy = actual;
+      pass("trivy");
+    }
+  }
+
+  const nodeMajor = lock?.tools.node;
+  if (!lock) {
+    // The lock failure above already names the missing policy input.
+  } else if (!nodeMajor) fail("runtime", "Node pin is missing from superman.lock.json");
+  else {
+    try {
+      const probe = await probeRuntime({ cwd, env, host, nodeMajor });
+      for (const failure of probe.check.failures) fail("runtime", failure);
+      if (!probe.check.failures.length) pass("runtime");
+      for (const item of probe.check.unarmed) unarmed(item.check, item.reason);
+      if (probe.observed.denoVersion) tools.deno = probe.observed.denoVersion;
+      if (probe.observed.nodeVersion) tools.node = probe.observed.nodeVersion;
+      tools.runtime = {
+        form: probe.observed.form,
+        entrypoint: probe.observed.mainModule,
+        executable: probe.observed.execPath,
+        executableSha256: probe.observed.executableSha256,
+        v8: probe.observed.v8,
+        typescript: probe.observed.typescript,
+        nodeDenoGlobal: probe.observed.nodeDenoGlobal,
+        digests: probe.observed.digests,
+      };
+    } catch (error) {
+      if (!(error instanceof RuntimeProbeError)) throw error;
+      fail("runtime", error.message, true);
+    }
+  }
+
+  let receiptPath: string | undefined;
+  const gitPath = await exec(["git", "rev-parse", "--git-path", "superman/receipts"], { cwd, env }, host);
+  const head = await exec(["git", "rev-parse", "HEAD"], { cwd, env }, host);
+  if (gitPath.error || gitPath.status !== 0 || head.error || head.status !== 0) {
+    fail("receipt", "cannot resolve the receipt location", true);
+  } else {
+    const directory = receiptDirectory(cwd, gitPath.stdout.trim());
+    const headSha = head.stdout.trim();
+    receiptPath = resolve(directory, `doctor-${headSha}-${started}.json`);
+    try {
+      writeReceipt(receiptPath, {
+        kind: "doctor",
+        repo: typed.forge.repo,
+        headSha,
+        results,
+        verdict: failures.length ? "fail" : undefined,
+        tools,
+        startedAt: new Date(started).toISOString(),
+        durationMs: Math.max(0, Math.round(now() - started)),
+      });
+    } catch (error) {
+      receiptPath = undefined;
+      fail("receipt", `cannot write the doctor receipt: ${(error as Error).message}`, true);
+    }
+  }
+
+  const diagnostic = diagnostics.length ? `${diagnostics.join("\n")}\n` : "";
+  if (failures.length) {
+    return {
+      code: toolError ? 2 : 1,
+      stdout: "",
+      stderr: `${failures.join("\n")}\n${diagnostic}`,
+      receipt: receiptPath,
+    };
+  }
+  return { code: 0, stdout: `doctor: ok\n${diagnostic}`, stderr: "", receipt: receiptPath };
+}

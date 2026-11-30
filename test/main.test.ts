@@ -28,6 +28,11 @@ async function runEntry(
     exit: (code: number) => {
       captured.code = code;
     },
+    Command: class {
+      constructor() {
+        throw Object.assign(new Error("not found"), { name: "NotFound" });
+      }
+    },
   };
   try {
     vi.resetModules();
@@ -45,7 +50,7 @@ test("the Deno entry writes the reviewed version through its host and exits 0", 
 test("the Deno entry writes a refused argument's usage to stderr and exits 2", async () => {
   expect(await runEntry(["no-such-command"])).toEqual({
     stdout: "",
-    stderr: "usage: superman --version | doctor\n",
+    stderr: "usage: superman --version | doctor | pr open <ticket> [--draft]\n",
     code: 2,
   });
 });
@@ -54,7 +59,11 @@ test("the Deno entry passes its cwd into doctor", async () => {
   const directory = mkdtempSync(join(tmpdir(), "superman-main-doctor-"));
   try {
     cpSync(new URL("./fixtures/config.valid.json", import.meta.url), join(directory, "superman.config.json"));
-    expect(await runEntry(["doctor"], directory)).toEqual({ stdout: "doctor: config ok\n", stderr: "", code: 0 });
+    const result = await runEntry(["doctor"], directory);
+    expect(result.code).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).not.toContain("superman.config.json: not found");
+    expect(result.stderr).toContain("doctor: gh is not installed");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

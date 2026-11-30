@@ -25,64 +25,67 @@ function fixture(mutate?: (config: Record<string, unknown>) => void): string {
 
 // The approved base's `run` takes only args. The cast keeps the base replay's
 // compiler evidence to missing modules instead of an arity error (G9).
-type DoctorRun = (args: string[], options: { cwd: string }) => { code: 0 | 1 | 2; stdout: string; stderr: string };
+type DoctorRun = (
+  args: string[],
+  options?: { cwd: string },
+) => Promise<{ code: 0 | 1 | 2; stdout: string; stderr: string }>;
 const doctor = (cwd: string) => (run as unknown as DoctorRun)(["doctor"], { cwd });
 
-test("a valid config returns 0 with no error lines", () => {
-  expect(doctor(fixture())).toEqual({ code: 0, stdout: "doctor: config ok\n", stderr: "" });
+test("a valid config returns 0 with no error lines", async () => {
+  expect(await doctor(fixture())).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "" });
 });
 
-test("an unknown key is one line naming its JSON pointer", () => {
+test("an unknown key is one line naming its JSON pointer", async () => {
   const cwd = fixture((config) => {
     (config.forge as Record<string, unknown>).kindX = "github";
   });
-  expect(doctor(cwd)).toEqual({
+  expect(await doctor(cwd)).toEqual({
     code: 2,
     stdout: "",
     stderr: "superman.config.json: /forge/kindX: unknown key\n",
   });
 });
 
-test("a wrong type is one line and names the expected value", () => {
+test("a wrong type is one line and names the expected value", async () => {
   const cwd = fixture((config) => {
     config.version = "1";
   });
-  expect(doctor(cwd)).toEqual({
+  expect(await doctor(cwd)).toEqual({
     code: 2,
     stdout: "",
     stderr: "superman.config.json: /version: expected 1\n",
   });
 });
 
-test("a gate command given as a shell string is refused as an argv array", () => {
+test("a gate command given as a shell string is refused as an argv array", async () => {
   const cwd = fixture((config) => {
     (config.gates as Record<string, unknown>).typecheck = "pnpm exec tsrs --noEmit";
   });
-  expect(doctor(cwd)).toEqual({
+  expect(await doctor(cwd)).toEqual({
     code: 2,
     stdout: "",
     stderr: "superman.config.json: /gates/typecheck: expected an argv array, not a shell string\n",
   });
 });
 
-test("a shell interpreter in an argv array is refused", () => {
+test("a shell interpreter in an argv array is refused", async () => {
   const cwd = fixture((config) => {
     (config.gates as Record<string, unknown>).lint = ["sh", "-c", "biome ci"];
   });
-  expect(doctor(cwd)).toEqual({
+  expect(await doctor(cwd)).toEqual({
     code: 2,
     stdout: "",
     stderr: "superman.config.json: /gates/lint: shell interpreter is not allowed; pass an argv array without a shell\n",
   });
 });
 
-test("errors print one sorted line each", () => {
+test("errors print one sorted line each", async () => {
   const cwd = fixture((config) => {
     (config.forge as Record<string, unknown>).kindX = "github";
     config.version = "1";
     (config.gates as Record<string, unknown>).typecheck = "pnpm exec tsrs --noEmit";
   });
-  expect(doctor(cwd)).toEqual({
+  expect(await doctor(cwd)).toEqual({
     code: 2,
     stdout: "",
     stderr: [
@@ -94,80 +97,84 @@ test("errors print one sorted line each", () => {
   });
 });
 
-test("a missing config file is one line and exit 2", () => {
+test("a missing config file is one line and exit 2", async () => {
   const directory = mkdtempSync(join(tmpdir(), "superman-config-"));
   directories.push(directory);
-  expect(doctor(directory)).toEqual({
+  expect(await doctor(directory)).toEqual({
     code: 2,
     stdout: "",
     stderr: "superman.config.json: not found\n",
   });
 });
 
-test("invalid JSON is one line and exit 2", () => {
+test("invalid JSON is one line and exit 2", async () => {
   const directory = mkdtempSync(join(tmpdir(), "superman-config-"));
   directories.push(directory);
   writeFileSync(join(directory, "superman.config.json"), "{\n");
-  expect(doctor(directory)).toEqual({
+  expect(await doctor(directory)).toEqual({
     code: 2,
     stdout: "",
     stderr: "superman.config.json: invalid JSON\n",
   });
 });
 
-test("an unreadable config path is one line and exit 2", () => {
+test("an unreadable config path is one line and exit 2", async () => {
   const directory = mkdtempSync(join(tmpdir(), "superman-config-"));
   directories.push(directory);
   mkdirSync(join(directory, "superman.config.json"));
-  expect(doctor(directory)).toEqual({
+  expect(await doctor(directory)).toEqual({
     code: 2,
     stdout: "",
     stderr: "superman.config.json: cannot read\n",
   });
 });
 
-test("doctor refuses extra arguments with the usage line", () => {
-  expect(run(["doctor", "extra"])).toEqual({ code: 2, stdout: "", stderr: "usage: superman --version | doctor\n" });
+test("doctor refuses extra arguments with the usage line", async () => {
+  expect(await run(["doctor", "extra"])).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "usage: superman --version | doctor | pr open <ticket> [--draft]\n",
+  });
 });
 
-test("doctor without an explicit cwd reads the process cwd", () => {
+test("doctor without an explicit cwd reads the process cwd", async () => {
   const cwd = fixture();
   const previous = process.cwd();
   process.chdir(cwd);
   try {
-    expect(run(["doctor"])).toEqual({ code: 0, stdout: "doctor: config ok\n", stderr: "" });
+    expect(await run(["doctor"])).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "" });
   } finally {
     process.chdir(previous);
   }
 });
 
-test("a shell interpreter anywhere in an argv array is refused", () => {
+test("a shell interpreter anywhere in an argv array is refused", async () => {
   const cwd = fixture((config) => {
     (config.gates as Record<string, unknown>).lint = ["env", "sh", "-c", "biome ci"];
   });
-  expect(doctor(cwd)).toEqual({
+  expect(await doctor(cwd)).toEqual({
     code: 2,
     stdout: "",
     stderr: "superman.config.json: /gates/lint: shell interpreter is not allowed; pass an argv array without a shell\n",
   });
 });
 
-test("an empty argv item is refused", () => {
+test("an empty argv item is refused", async () => {
   const cwd = fixture((config) => {
     (config.gates as Record<string, unknown>).typecheck = ["pnpm", ""];
   });
-  expect(doctor(cwd)).toEqual({
+  expect(await doctor(cwd)).toEqual({
     code: 2,
     stdout: "",
     stderr: "superman.config.json: /gates/typecheck/1: expected at least 1 characters\n",
   });
 });
 
-test("the schema reference is required", () => {
+test("the schema reference is required", async () => {
   const cwd = fixture((config) => {
     delete (config as Record<string, unknown>).$schema;
   });
-  expect(doctor(cwd)).toEqual({
+  expect(await doctor(cwd)).toEqual({
     code: 2,
     stdout: "",
     stderr: "superman.config.json: /$schema: required\n",
