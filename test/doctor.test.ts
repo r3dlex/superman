@@ -248,6 +248,7 @@ test("app mode passes with a verified installation, minted token and a doctor re
     kind: "doctor",
     repo: "r3dlex/superman",
     verdict: "pass",
+    tools: { deno: "2.9.8", node: "v26.0.0", trivy: "0.76.1" },
     results: expect.arrayContaining([
       { gate: "identity", status: "pass" },
       { gate: "trivy", status: "pass" },
