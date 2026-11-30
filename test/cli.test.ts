@@ -15,3 +15,9 @@ test.each<[readonly string[]]>([[[]], [["--version", "extra"]], [["no-such-comma
     });
   },
 );
+
+test("pr open without exactly one ticket prints the usage", async () => {
+  const usage = "usage: superman --version | doctor | pr open <ticket> [--draft]\n";
+  expect(await run(["pr", "open"])).toEqual({ code: 2, stdout: "", stderr: usage });
+  expect(await run(["pr", "open", "03", "extra"])).toEqual({ code: 2, stdout: "", stderr: usage });
+});

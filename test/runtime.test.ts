@@ -274,3 +274,140 @@ test("declared config, environment and declaration digests are checked from the 
   const complete = await probe(root, fakeHost(routes()).host);
   expect(complete.check).toEqual({ failures: [], unarmed: [] });
 });
+
+test("a missing tool-assets policy is a probe failure", async () => {
+  const root = directory();
+  mkdirSync(join(root, "src"), { recursive: true });
+  writeFileSync(join(root, "src", "main.ts"), "export {};\n");
+  await expect(
+    probeRuntime({
+      cwd: root,
+      env: { SUPERMAN_DENO_BIN: join(root, "deno") },
+      host: fakeHost(routes()).host,
+      platform: "test-platform",
+      nodeMajor: "26",
+    }),
+  ).rejects.toThrow("tool-assets.json is missing or invalid");
+});
+
+test("a tool-assets policy without a deno pin is a probe failure", async () => {
+  const root = directory();
+  mkdirSync(join(root, ".superman", "ci"), { recursive: true });
+  writeFileSync(join(root, ".superman", "ci", "tool-assets.json"), JSON.stringify({ deno: { version: "2.9.8" } }));
+  await expect(
+    probeRuntime({
+      cwd: root,
+      env: { SUPERMAN_DENO_BIN: join(root, "deno") },
+      host: fakeHost(routes()).host,
+      platform: "test-platform",
+      nodeMajor: "26",
+    }),
+  ).rejects.toThrow("deno pin is missing from tool-assets.json");
+});
+
+test("a deno --version that exits nonzero is a probe failure", async () => {
+  const root = runtimeFixture();
+  const fake = fakeHost(routes([{ program: "deno", args: ["--version"], code: 1 }]));
+  await expect(probe(root, fake.host)).rejects.toThrow("deno --version failed");
+});
+
+test("a deno identity probe that exits nonzero is a probe failure", async () => {
+  const root = runtimeFixture();
+  const fake = fakeHost(routes([{ program: "deno", startsWith: "eval", code: 1 }]));
+  await expect(probe(root, fake.host)).rejects.toThrow("deno runtime identity probe failed");
+});
+
+test("a deno identity probe that is not JSON is a probe failure", async () => {
+  const root = runtimeFixture();
+  const fake = fakeHost(routes([{ program: "deno", startsWith: "eval", stdout: "not json\n" }]));
+  await expect(probe(root, fake.host)).rejects.toThrow("deno runtime identity probe returned invalid JSON");
+});
+
+test("a probe without a main module reports an unknown form", async () => {
+  const root = runtimeFixture();
+  const fake = fakeHost(routes([{ program: "deno", startsWith: "eval", stdout: '{"exec":"/opt/deno"}\n' }]));
+  const result = await probe(root, fake.host);
+  expect(result.check.failures).toContain("runtime form is unknown");
+});
+
+test("a relative main module is an unknown form", async () => {
+  const root = runtimeFixture();
+  const fake = fakeHost(
+    routes([{ program: "deno", startsWith: "eval", stdout: '{"main":"src/main.ts","exec":"/opt/deno"}\n' }]),
+  );
+  const result = await probe(root, fake.host);
+  expect(result.check.failures).toContain("runtime form is unknown");
+});
+
+test("a source entrypoint that is not a source file is refused", async () => {
+  const root = runtimeFixture();
+  const fake = fakeHost(
+    routes([
+      { program: "deno", startsWith: "eval", stdout: '{"main":"file:///repo/src/main.txt","exec":"/opt/deno"}\n' },
+    ]),
+  );
+  const result = await probe(root, fake.host);
+  expect(result.check.failures).toContain("source runtime entrypoint is not a source file");
+});
+
+test("an invalid file URL main module is refused without a throw", async () => {
+  const root = runtimeFixture();
+  const fake = fakeHost(
+    routes([{ program: "deno", startsWith: "eval", stdout: '{"main":"file://%","exec":"/opt/deno"}\n' }]),
+  );
+  const result = await probe(root, fake.host);
+  expect(result.check.failures).toContain("source runtime entrypoint is not a source file");
+});
+
+test("an undeclared entrypoint skips the entrypoint comparison", () => {
+  expect(verifyRuntime(policy({ entrypoint: undefined }), observation()).failures).toEqual([]);
+});
+
+test("a declared digest with a malformed entry is ignored and the valid one is checked", async () => {
+  const root = runtimeFixture("the pinned deno\n", {
+    digests: [{ name: "entry", path: "src/main.ts", sha256: sha("export {};\n") }, { name: "broken" }],
+  });
+  const result = await probe(root, fakeHost(routes()).host);
+  expect(result.check.failures).toEqual([]);
+  expect(result.observed.digests).toEqual({ entry: sha("export {};\n") });
+});
+
+test("an empty digest declaration is unarmed", async () => {
+  const root = runtimeFixture("the pinned deno\n", { digests: [] });
+  const result = await probe(root, fakeHost(routes()).host);
+  expect(result.check.unarmed).toEqual([
+    { check: "runtime-digests", reason: "config/capability/env/declaration digests are not declared" },
+  ]);
+});
+
+test("a missing Node tool host is a probe failure", async () => {
+  const root = runtimeFixture();
+  const fake = fakeHost(routes([{ program: "node", args: ["--version"], missing: true }]));
+  await expect(probe(root, fake.host)).rejects.toThrow("Node tool host is missing");
+});
+
+test("a Node --version that exits nonzero is a probe failure", async () => {
+  const root = runtimeFixture();
+  const fake = fakeHost(routes([{ program: "node", args: ["--version"], code: 1 }]));
+  await expect(probe(root, fake.host)).rejects.toThrow("Node --version failed");
+});
+
+test("a Node identity probe that exits nonzero is a probe failure", async () => {
+  const root = runtimeFixture();
+  const fake = fakeHost(routes([{ program: "node", args: ["-p", "typeof Deno"], code: 1 }]));
+  await expect(probe(root, fake.host)).rejects.toThrow("Node tool host identity probe failed");
+});
+
+test("the Node probe falls back to the node executable", async () => {
+  const root = runtimeFixture();
+  const fake = fakeHost(routes());
+  const result = await probeRuntime({
+    cwd: root,
+    env: { SUPERMAN_DENO_BIN: join(root, "deno") },
+    host: fake.host,
+    platform: "test-platform",
+    nodeMajor: "26",
+  });
+  expect(result.check.failures).toEqual([]);
+  expect(result.observed.nodeVersion).toBe("v26.0.0");
+});

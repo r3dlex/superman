@@ -862,3 +862,166 @@ test("a correct pinned tool version passes and is recorded", async () => {
   expect(receipt.results).toContainEqual({ gate: "pins", status: "pass" });
   expect(receipt.tools).toMatchObject({ pnpm: "12.16.1" });
 });
+
+test("machine-user mode reports missing token scopes as an unarmed diagnostic", async () => {
+  const data = fixture(machineAgent);
+  const result = await doctor(
+    data,
+    machineRoutes([
+      {
+        program: "gh",
+        args: ["auth", "status"],
+        stdout: "github.com\n  ✓ Logged in to github.com account r3dlex-bot\n",
+      },
+    ]),
+    machineEnvironment(data),
+    fakeHttp({}),
+  );
+  expect(result.code).toBe(0);
+  expect(result.stdout).toBe("doctor: ok\ndoctor: machine-user token scopes are not reported by gh auth status\n");
+  expect(JSON.parse(receiptText(result.receipt ?? ""))).toMatchObject({
+    results: expect.arrayContaining([
+      { gate: "scopes", status: "unarmed", reason: "machine-user token scopes are not reported by gh auth status" },
+    ]),
+  });
+});
+
+test("machine-user mode refuses a /user body without a login", async () => {
+  const data = fixture(machineAgent);
+  const result = await doctor(
+    data,
+    machineRoutes([{ program: "gh", args: ["api", "/user"], stdout: "{}\n" }]),
+    machineEnvironment(data),
+    fakeHttp({}),
+  );
+  expect(result.code).toBe(2);
+  expect(result.stderr).toBe("doctor: identity check failed\n");
+});
+
+test("machine-user mode refuses an unreadable collaborator permission", async () => {
+  const data = fixture(machineAgent);
+  const result = await doctor(
+    data,
+    machineRoutes([
+      {
+        program: "gh",
+        args: ["api", "repos/r3dlex/superman/collaborators/r3dlex-bot/permission"],
+        stdout: "",
+        code: 1,
+      },
+    ]),
+    machineEnvironment(data),
+    fakeHttp({}),
+  );
+  expect(result.code).toBe(2);
+  expect(result.stderr).toBe("doctor: cannot read the machine-user collaborator permission\n");
+});
+
+test("a pinned tool whose --version exits nonzero is a tool error", async () => {
+  const data = fixture();
+  const lock = JSON.parse(readFileSync(join(data.root, "superman.lock.json"), "utf8")) as {
+    tools: Record<string, string>;
+  };
+  lock.tools.pnpm = "12.16.1";
+  writeFileSync(join(data.root, "superman.lock.json"), JSON.stringify(lock));
+  const result = await doctor(data, baseRoutes([{ program: "pnpm", args: ["--version"], code: 1 }]));
+  expect(result.code).toBe(2);
+  expect(result.stderr).toBe("doctor: pnpm --version failed\n");
+});
+
+test("a pinned tool without a parsable version fails", async () => {
+  const data = fixture();
+  const lock = JSON.parse(readFileSync(join(data.root, "superman.lock.json"), "utf8")) as {
+    tools: Record<string, string>;
+  };
+  lock.tools.pnpm = "12.16.1";
+  writeFileSync(join(data.root, "superman.lock.json"), JSON.stringify(lock));
+  const result = await doctor(
+    data,
+    baseRoutes([{ program: "pnpm", args: ["--version"], stdout: "no version here\n" }]),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: pnpm version is missing\n");
+});
+
+test("a Trivy --version that exits nonzero is a tool error", async () => {
+  const data = fixture();
+  const result = await doctor(data, baseRoutes([{ program: "trivy", args: ["--version"], code: 1 }]));
+  expect(result.code).toBe(2);
+  expect(result.stderr).toBe("doctor: trivy --version failed\n");
+});
+
+test("a Trivy output without a version fails", async () => {
+  const data = fixture();
+  const result = await doctor(
+    data,
+    baseRoutes([{ program: "trivy", args: ["--version"], stdout: "no version here\n" }]),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: trivy version is missing\n");
+});
+
+test("a lock without a Node pin fails", async () => {
+  const data = fixture();
+  const lock = JSON.parse(readFileSync(join(data.root, "superman.lock.json"), "utf8")) as {
+    tools: Record<string, string>;
+  };
+  delete lock.tools.node;
+  writeFileSync(join(data.root, "superman.lock.json"), JSON.stringify(lock));
+  const result = await doctor(data);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: Node pin is missing from superman.lock.json\n");
+});
+
+test("missing runtime version evidence fails without inventing a tool version", async () => {
+  const data = fixture();
+  const result = await doctor(
+    data,
+    baseRoutes([
+      { program: "deno", args: ["--version"], stdout: "" },
+      { program: "node", args: ["--version"], stdout: "" },
+    ]),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("doctor: deno version evidence is missing");
+  expect(result.stderr).toContain("doctor: Node tool host version evidence is missing");
+  const receipt = JSON.parse(receiptText(result.receipt ?? "")) as { tools: Record<string, unknown> };
+  expect(receipt.tools).not.toHaveProperty("deno");
+  expect(receipt.tools).not.toHaveProperty("node");
+});
+
+test("a lock schema error with a pointer prints the pointer", async () => {
+  const data = fixture();
+  const lock = JSON.parse(readFileSync(join(data.root, "superman.lock.json"), "utf8")) as Record<string, unknown>;
+  lock.extra = true;
+  writeFileSync(join(data.root, "superman.lock.json"), JSON.stringify(lock));
+  const result = await doctor(data);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: superman.lock.json: /extra: unknown key\n");
+});
+
+test("an app key path that is a directory fails closed", async () => {
+  const data = fixture();
+  const keyDirectory = mkdtempSync(join(tmpdir(), "superman-doctor-key-dir-"));
+  directories.push(keyDirectory);
+  const result = await doctor(data, baseRoutes(), environment(data, { SUPERMAN_APP_KEY_PATH: keyDirectory }));
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(`doctor: app key file is missing: ${keyDirectory}\n`);
+});
+
+test("an unresolvable receipt location is a tool error", async () => {
+  const data = fixture();
+  const result = await doctor(data, baseRoutes([{ program: "git", args: ["rev-parse", "HEAD"], stdout: "", code: 1 }]));
+  expect(result.code).toBe(2);
+  expect(result.stderr).toBe("doctor: cannot resolve the receipt location\n");
+});
+
+test("an invalid head is refused when writing the receipt", async () => {
+  const data = fixture();
+  const result = await doctor(
+    data,
+    baseRoutes([{ program: "git", args: ["rev-parse", "HEAD"], stdout: "not-a-sha\n" }]),
+  );
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("doctor: cannot write the doctor receipt: headSha is not a commit id");
+});

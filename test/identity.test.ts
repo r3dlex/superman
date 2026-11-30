@@ -48,16 +48,17 @@ function fakeHttp(routes: Record<string, { status?: number; body: unknown }>): {
   return { http, calls };
 }
 
+const { privateKey: sharedPrivateKey } = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: "spki", format: "pem" },
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+});
+
 function keyFile(): string {
   const directory = mkdtempSync(join(tmpdir(), "superman-identity-key-"));
   directories.push(directory);
   const path = join(directory, "app.pem");
-  const { privateKey } = generateKeyPairSync("rsa", {
-    modulusLength: 2048,
-    publicKeyEncoding: { type: "spki", format: "pem" },
-    privateKeyEncoding: { type: "pkcs8", format: "pem" },
-  });
-  writeFileSync(path, privateKey);
+  writeFileSync(path, sharedPrivateKey);
   chmodSync(path, 0o600);
   return path;
 }
@@ -300,4 +301,294 @@ test("a network failure is an identity refusal, not a raw throw", async () => {
     expect(error).toBeInstanceOf(IdentityError);
     expect((error as IdentityError).tool).toBe(true);
   }
+});
+
+function keyFileWith(content: string): string {
+  const directory = mkdtempSync(join(tmpdir(), "superman-identity-key-"));
+  directories.push(directory);
+  const path = join(directory, "app.pem");
+  writeFileSync(path, content);
+  chmodSync(path, 0o600);
+  return path;
+}
+
+test("an app key path that is a directory fails closed", async () => {
+  const directoryPath = mkdtempSync(join(tmpdir(), "superman-identity-dir-"));
+  directories.push(directoryPath);
+  const identity = createIdentity(config({ mode: "app", app }), {
+    cwd: "/repo",
+    env: { SUPERMAN_APP_KEY_PATH: directoryPath },
+    http: fakeHttp(appRoutes()).http,
+    now: () => now,
+  });
+  await expect(identity.token()).rejects.toThrow(`app key file is missing: ${directoryPath}`);
+});
+
+test("an app key that is not a PEM private key fails closed", async () => {
+  const identity = createIdentity(config({ mode: "app", app }), {
+    cwd: "/repo",
+    env: { SUPERMAN_APP_KEY_PATH: keyFileWith("not a key\n") },
+    http: fakeHttp(appRoutes()).http,
+    now: () => now,
+  });
+  await expect(identity.token()).rejects.toThrow("app key is not a PEM private key");
+});
+
+test.each<[string, Record<string, { status?: number; body: unknown }>, string]>([
+  ["a null App body", { "https://api.github.com/app": { body: null } }, "App id is undefined, expected 123456"],
+  [
+    "a bot login that does not match the App slug",
+    {
+      "https://api.github.com/app": { body: { id: 123456, slug: "r3dlex-superman-bot" } },
+    },
+    "botLogin other-bot[bot] does not match App slug r3dlex-superman-bot",
+  ],
+  [
+    "an installations body that is not an array",
+    { "https://api.github.com/app/installations?per_page=100": { body: {} } },
+    "no installation for r3dlex",
+  ],
+  [
+    "no installation for the owner",
+    { "https://api.github.com/app/installations?per_page=100": { body: [] } },
+    "no installation for r3dlex",
+  ],
+  [
+    "an installation without an id",
+    {
+      "https://api.github.com/app/installations?per_page=100": {
+        body: [{ app_id: 123456, account: { login: "r3dlex" } }],
+      },
+    },
+    "installation id is missing",
+  ],
+  [
+    "a wrong installation app id",
+    {
+      "https://api.github.com/app/installations/99": {
+        body: {
+          id: 99,
+          app_id: 1,
+          account: { login: "r3dlex" },
+          permissions: EXPECTED_PERMISSIONS,
+          repository_selection: "selected",
+        },
+      },
+    },
+    "installation app id is 1, expected 123456",
+  ],
+  [
+    "installation permissions that are missing",
+    {
+      "https://api.github.com/app/installations/99": {
+        body: {
+          id: 99,
+          app_id: 123456,
+          account: { login: "r3dlex" },
+          permissions: null,
+          repository_selection: "selected",
+        },
+      },
+    },
+    "installation permissions differ from the expected set (missing permissions)",
+  ],
+  [
+    "a non-string installation permission",
+    {
+      "https://api.github.com/app/installations/99": {
+        body: {
+          id: 99,
+          app_id: 123456,
+          account: { login: "r3dlex" },
+          permissions: { ...EXPECTED_PERMISSIONS, contents: 1 },
+          repository_selection: "selected",
+        },
+      },
+    },
+    "contents is absent, expected write",
+  ],
+  [
+    "an empty installation token",
+    {
+      "https://api.github.com/app/installations/99/access_tokens": {
+        body: {
+          token: "",
+          expires_at: new Date(now + 3_600_000).toISOString(),
+          permissions: EXPECTED_PERMISSIONS,
+        },
+      },
+    },
+    "installation token is empty",
+  ],
+  [
+    "a missing token expiry",
+    {
+      "https://api.github.com/app/installations/99/access_tokens": {
+        body: { token: "ghs_installation_token", permissions: EXPECTED_PERMISSIONS },
+      },
+    },
+    "installation token lifetime is not 1 hour: missing expires_at",
+  ],
+  [
+    "an invalid token expiry",
+    {
+      "https://api.github.com/app/installations/99/access_tokens": {
+        body: {
+          token: "ghs_installation_token",
+          expires_at: "not-a-date",
+          permissions: EXPECTED_PERMISSIONS,
+        },
+      },
+    },
+    "installation token lifetime is not 1 hour: not-a-date",
+  ],
+  [
+    "a repository page with an HTTP failure",
+    {
+      "https://api.github.com/installation/repositories?per_page=100&page=1": {
+        status: 500,
+        body: { message: "boom" },
+      },
+    },
+    "installation/repositories failed with 500",
+  ],
+  [
+    "a repository page with an unknown shape",
+    {
+      "https://api.github.com/installation/repositories?per_page=100&page=1": {
+        body: { total_count: 1 },
+      },
+    },
+    "installation/repositories returned an unknown shape",
+  ],
+  [
+    "a repository entry without a name",
+    {
+      "https://api.github.com/installation/repositories?per_page=100&page=1": {
+        body: { total_count: 1, repositories: [{}, { full_name: "r3dlex/superman" }] },
+      },
+    },
+    "installation does not cover: r3dlex/other",
+  ],
+])("app mode refuses %s", async (_name, overrides, message) => {
+  const identity = createIdentity(
+    config({
+      mode: "app",
+      app: _name === "a bot login that does not match the App slug" ? { ...app, botLogin: "other-bot[bot]" } : app,
+    }),
+    {
+      cwd: "/repo",
+      env: { SUPERMAN_APP_KEY_PATH: keyFile() },
+      http: fakeHttp(appRoutes(overrides)).http,
+      now: () => now,
+    },
+  );
+  await expect(identity.token()).rejects.toThrow(message);
+});
+
+test("an App response that is not JSON is a tool refusal", async () => {
+  const base = fakeHttp(appRoutes());
+  const identity = createIdentity(config({ mode: "app", app }), {
+    cwd: "/repo",
+    env: { SUPERMAN_APP_KEY_PATH: keyFile() },
+    http: async (url: string, init: HttpRequest) => {
+      if (url.endsWith("/app")) return { status: 200, text: async () => "not json" };
+      return base.http(url, init);
+    },
+    now: () => now,
+  });
+  await expect(identity.token()).rejects.toThrow("GitHub API /app returned invalid JSON");
+});
+
+test("a repository page network failure is a tool refusal", async () => {
+  const base = fakeHttp(appRoutes());
+  const identity = createIdentity(config({ mode: "app", app }), {
+    cwd: "/repo",
+    env: { SUPERMAN_APP_KEY_PATH: keyFile() },
+    http: async (url: string, init: HttpRequest) => {
+      if (url.includes("/installation/repositories")) throw new Error("network down");
+      return base.http(url, init);
+    },
+    now: () => now,
+  });
+  await expect(identity.token()).rejects.toThrow("installation/repositories failed");
+});
+
+test("a repository page that is not JSON is a tool refusal", async () => {
+  const base = fakeHttp(appRoutes());
+  const identity = createIdentity(config({ mode: "app", app }), {
+    cwd: "/repo",
+    env: { SUPERMAN_APP_KEY_PATH: keyFile() },
+    http: async (url: string, init: HttpRequest) => {
+      if (url.includes("/installation/repositories")) return { status: 200, text: async () => "not json" };
+      return base.http(url, init);
+    },
+    now: () => now,
+  });
+  await expect(identity.token()).rejects.toThrow("installation/repositories returned invalid JSON");
+});
+
+test("an installation list may contain unknown entries", async () => {
+  const fake = fakeHttp(
+    appRoutes({
+      "https://api.github.com/app/installations?per_page=100": {
+        body: [
+          null,
+          {
+            id: 99,
+            app_id: 123456,
+            account: { login: "r3dlex" },
+            permissions: EXPECTED_PERMISSIONS,
+            repository_selection: "selected",
+          },
+        ],
+      },
+    }),
+  );
+  const identity = createIdentity(config({ mode: "app", app }), {
+    cwd: "/repo",
+    env: { SUPERMAN_APP_KEY_PATH: keyFile() },
+    http: fake.http,
+    now: () => now,
+  });
+  await expect(identity.token()).resolves.toBe("ghs_installation_token");
+});
+
+test("machine-user mode falls back to GITHUB_TOKEN", async () => {
+  const identity = createIdentity(config({ mode: "machine-user", login: "r3dlex-bot" }), {
+    cwd: "/repo",
+    env: { GITHUB_TOKEN: "fallback-pat" },
+    now: () => now,
+  });
+  await expect(identity.token()).resolves.toBe("fallback-pat");
+});
+
+test("machine-user mode derives the fork from a repo without an owner slash", () => {
+  const identity = createIdentity(
+    {
+      forge: { repo: "superman", baseBranch: "main" },
+      identity: { approvers: [], agent: { mode: "machine-user", login: "r3dlex-bot" } },
+    },
+    { cwd: "/repo", env: {}, now: () => now },
+  );
+  expect(identity.pushRemote()).toEqual({ name: "origin", repo: "r3dlex-bot/superman" });
+});
+
+test("app mode uses the wall clock when no clock is injected", async () => {
+  const routes = appRoutes({
+    "https://api.github.com/app/installations/99/access_tokens": {
+      body: {
+        token: "ghs_installation_token",
+        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+        permissions: EXPECTED_PERMISSIONS,
+        repository_selection: "selected",
+      },
+    },
+  });
+  const identity = createIdentity(config({ mode: "app", app }), {
+    cwd: "/repo",
+    env: { SUPERMAN_APP_KEY_PATH: keyFile() },
+    http: fakeHttp(routes).http,
+  });
+  await expect(identity.token()).resolves.toBe("ghs_installation_token");
 });
