@@ -667,3 +667,11 @@ test("machine-user mode refuses an approver token before the push", async () => 
   expect(result.stderr).toBe("pr open: agent identity is an approver: br4vesirrobin\n");
   expect(calls.some((call) => call.program === "git" && call.args[0] === "push")).toBe(false);
 });
+
+test("pr open refuses a push remote that is not the selected agent's", async () => {
+  const data = fixture("machine-user");
+  const { result, calls } = await open(data, prRoutes({ pushRemote: "https://github.com/r3dlex/superman.git" }));
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("pr open: push remote origin is r3dlex/superman, expected r3dlex-bot/superman\n");
+  expect(calls.some((call) => call.program === "git" && call.args[0] === "push")).toBe(false);
+});
