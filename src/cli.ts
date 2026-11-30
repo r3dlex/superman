@@ -1,4 +1,5 @@
 /** Answers the CLI's arguments with an exit code from spec §5.2 and the text of both streams. */
+import { statSync } from "node:fs";
 import { formatConfigError, loadConfig } from "./config.ts";
 import { type ExecHost, exec } from "./exec.ts";
 
@@ -13,6 +14,17 @@ async function doctor(cwd: string, host?: ExecHost): Promise<RunResult> {
   const { config, errors } = loadConfig(cwd);
   if (errors.length) return { code: 2, stdout: "", stderr: `${errors.map(formatConfigError).join("\n")}\n` };
   const identity = (config as { identity?: Identity } | undefined)?.identity;
+  if (host && identity?.agent?.mode === "app") {
+    const keyPath = process.env.SUPERMAN_APP_KEY_PATH;
+    if (!keyPath) return { code: 1, stdout: "", stderr: "doctor: SUPERMAN_APP_KEY_PATH is not set\n" };
+    try {
+      if ((statSync(keyPath).mode & 0o077) !== 0) {
+        return { code: 1, stdout: "", stderr: `doctor: app key file is readable by others: ${keyPath}\n` };
+      }
+    } catch {
+      return { code: 1, stdout: "", stderr: `doctor: app key file is missing: ${keyPath}\n` };
+    }
+  }
   if (host && identity?.agent?.mode === "machine-user") {
     const result = await exec(["gh", "api", "/user"], {}, host);
     if (result.error || result.status !== 0) {
