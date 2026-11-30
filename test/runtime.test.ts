@@ -55,7 +55,7 @@ function observation(overrides: Partial<RuntimeObservation> = {}): RuntimeObserv
 test("a complete source observation of the pinned Deno and real Node is accepted", () => {
   expect(verifyRuntime(policy(), observation())).toEqual({
     failures: [],
-    unarmed: [{ check: "runtime-digests", reason: "config/env/declaration digests are not declared" }],
+    unarmed: [{ check: "runtime-digests", reason: "config/capability/env/declaration digests are not declared" }],
   });
 });
 
@@ -108,7 +108,7 @@ test("a declared digest is required and must match", () => {
 
 test("an undeclared digest set is reported as unarmed, not as a pass", () => {
   expect(verifyRuntime(policy(), observation()).unarmed).toEqual([
-    { check: "runtime-digests", reason: "config/env/declaration digests are not declared" },
+    { check: "runtime-digests", reason: "config/capability/env/declaration digests are not declared" },
   ]);
 });
 
@@ -206,7 +206,7 @@ test("the probe accepts actual Deno and real Node and records the evidence", asy
   const result = await probe(root, fake.host);
   expect(result.check).toEqual({
     failures: [],
-    unarmed: [{ check: "runtime-digests", reason: "config/env/declaration digests are not declared" }],
+    unarmed: [{ check: "runtime-digests", reason: "config/capability/env/declaration digests are not declared" }],
   });
   expect(result.observed).toMatchObject({
     denoVersion: "2.9.8",

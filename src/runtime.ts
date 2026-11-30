@@ -140,7 +140,7 @@ export function verifyRuntime(policy: RuntimePolicy, observed: RuntimeObservatio
   }
 
   if (!policy.digests?.length) {
-    unarmed.push({ check: "runtime-digests", reason: "config/env/declaration digests are not declared" });
+    unarmed.push({ check: "runtime-digests", reason: "config/capability/env/declaration digests are not declared" });
   } else {
     for (const digest of policy.digests) {
       const value = observed.digests?.[digest.name];
