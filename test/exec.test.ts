@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { type ExecHost, exec, execText, runOwned } from "../src/exec.ts";
+import { type ExecHost, exec, execText, hostRuntimeVersion, runOwned } from "../src/exec.ts";
 
 type FakeCall = { program: string; options: Record<string, unknown> };
 type FakeChildSpec = {
@@ -229,4 +229,30 @@ test("runOwned tolerates EPERM and rethrows any other group-kill failure", async
   await expect(runOwned(["tool"], {}, eperm.host)).resolves.toMatchObject({ status: 0 });
   const generic = fakeHost(() => ({ pid: 790 }), { killError: new Error("boom") });
   await expect(runOwned(["tool"], {}, generic.host)).rejects.toThrow("boom");
+});
+
+test("hostRuntimeVersion reads the operational runtime version", () => {
+  const runtime = globalThis as { Deno?: unknown };
+  const before = runtime.Deno;
+  try {
+    runtime.Deno = { version: { deno: "1.44.0" } };
+    expect(hostRuntimeVersion()).toBe("1.44.0");
+  } finally {
+    runtime.Deno = before;
+  }
+});
+
+test("hostRuntimeVersion is undefined when the host, version or deno value is absent", () => {
+  const runtime = globalThis as { Deno?: unknown };
+  const before = runtime.Deno;
+  try {
+    runtime.Deno = { version: {} };
+    expect(hostRuntimeVersion()).toBeUndefined();
+    runtime.Deno = {};
+    expect(hostRuntimeVersion()).toBeUndefined();
+    runtime.Deno = undefined;
+    expect(hostRuntimeVersion()).toBeUndefined();
+  } finally {
+    runtime.Deno = before;
+  }
 });
