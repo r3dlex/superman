@@ -197,6 +197,16 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
       for (const item of probe.check.unarmed) unarmed(item.check, item.reason);
       if (probe.observed.denoVersion) tools.deno = probe.observed.denoVersion;
       if (probe.observed.nodeVersion) tools.node = probe.observed.nodeVersion;
+      tools.runtime = {
+        form: probe.observed.form,
+        entrypoint: probe.observed.mainModule,
+        executable: probe.observed.execPath,
+        executableSha256: probe.observed.executableSha256,
+        v8: probe.observed.v8,
+        typescript: probe.observed.typescript,
+        nodeDenoGlobal: probe.observed.nodeDenoGlobal,
+        digests: probe.observed.digests,
+      };
     } catch (error) {
       if (!(error instanceof RuntimeProbeError)) throw error;
       fail("runtime", error.message);

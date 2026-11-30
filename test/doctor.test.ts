@@ -248,7 +248,21 @@ test("app mode passes with a verified installation, minted token and a doctor re
     kind: "doctor",
     repo: "r3dlex/superman",
     verdict: "pass",
-    tools: { deno: "2.9.8", node: "v26.0.0", trivy: "0.76.1" },
+    tools: {
+      deno: "2.9.8",
+      node: "v26.0.0",
+      trivy: "0.76.1",
+      runtime: {
+        form: "source",
+        entrypoint: "file:///repo/src/main.ts",
+        executable: "/opt/deno",
+        executableSha256: sha("deno"),
+        v8: "14.2.231.9",
+        typescript: "5.9.2",
+        nodeDenoGlobal: "undefined",
+        digests: { entry: sha("export {};\n") },
+      },
+    },
     results: expect.arrayContaining([
       { gate: "identity", status: "pass" },
       { gate: "trivy", status: "pass" },
