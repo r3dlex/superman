@@ -805,3 +805,27 @@ test("a missing runtime is a tool error with exit 2", async () => {
     receipt: expect.any(String),
   });
 });
+
+test("a pinned tool version different from the lock fails", async () => {
+  const data = fixture();
+  const lock = JSON.parse(readFileSync(join(data.root, "superman.lock.json"), "utf8")) as {
+    tools: Record<string, string>;
+  };
+  lock.tools.pnpm = "12.16.1";
+  writeFileSync(join(data.root, "superman.lock.json"), JSON.stringify(lock));
+  const result = await doctor(data, baseRoutes([{ program: "pnpm", args: ["--version"], stdout: "12.16.0\n" }]));
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: pnpm 12.16.0 does not match the lock pin 12.16.1\n");
+});
+
+test("a missing pinned tool is a tool error", async () => {
+  const data = fixture();
+  const lock = JSON.parse(readFileSync(join(data.root, "superman.lock.json"), "utf8")) as {
+    tools: Record<string, string>;
+  };
+  lock.tools.archgate = "0.61.0";
+  writeFileSync(join(data.root, "superman.lock.json"), JSON.stringify(lock));
+  const result = await doctor(data, baseRoutes([{ program: "archgate", args: ["--version"], missing: true }]));
+  expect(result.code).toBe(2);
+  expect(result.stderr).toBe("doctor: archgate is not installed\n");
+});

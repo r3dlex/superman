@@ -7,7 +7,7 @@ import { formatConfigError, loadConfig, type SupermanConfig } from "./config.ts"
 import { type ExecHost, exec } from "./exec.ts";
 import { appKeyProblem, createIdentity, defaultHttp, type Http, IdentityError } from "./identity.ts";
 import { asObject } from "./json.ts";
-import { formatLockError, loadLock } from "./lock.ts";
+import { formatLockError, type Lock, loadLock } from "./lock.ts";
 import { type ReceiptInput, receiptDirectory, writeReceipt } from "./receipt.ts";
 import { probeRuntime, RuntimeProbeError } from "./runtime.ts";
 
@@ -49,8 +49,52 @@ function tokenScopes(output: string): string[] | undefined {
     .filter(Boolean);
 }
 
-function trivyVersion(output: string): string | undefined {
+function firstVersion(output: string): string | undefined {
   return /(?:^|\s)(?:Version:\s*)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/mu.exec(output)?.[1];
+}
+
+const PINNED_TOOLS = [
+  { name: "pnpm", argv: ["pnpm", "--version"] },
+  { name: "archgate", argv: ["archgate", "--version"] },
+  { name: "tsrs", argv: ["tsrs", "--version"] },
+  { name: "biome", argv: ["biome", "--version"] },
+] as const;
+
+type PinFailure = { line: string; tool: boolean };
+
+async function checkPins(
+  lock: Lock | undefined,
+  cwd: string,
+  env: Record<string, string | undefined>,
+  host: ExecHost,
+): Promise<{ failures: PinFailure[]; versions: Record<string, string> }> {
+  const failures: PinFailure[] = [];
+  const versions: Record<string, string> = {};
+  if (!lock) return { failures, versions };
+  for (const tool of PINNED_TOOLS) {
+    const expected = lock.tools[tool.name];
+    if (!expected) continue;
+    const result = await exec([...tool.argv], { cwd, env }, host);
+    if (result.error?.code === "ENOENT") {
+      failures.push({ line: `${tool.name} is not installed`, tool: true });
+      continue;
+    }
+    if (result.error || result.status !== 0) {
+      failures.push({ line: `${tool.name} --version failed`, tool: true });
+      continue;
+    }
+    const actual = firstVersion(result.stdout);
+    if (!actual) {
+      failures.push({ line: `${tool.name} version is missing`, tool: false });
+      continue;
+    }
+    if (actual !== expected) {
+      failures.push({ line: `${tool.name} ${actual} does not match the lock pin ${expected}`, tool: false });
+      continue;
+    }
+    versions[tool.name] = actual;
+  }
+  return { failures, versions };
 }
 
 export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
@@ -168,13 +212,18 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
   if (lockErrors.length) for (const error of lockErrors) fail("lock", formatLockError(error));
   else pass("lock");
 
+  const pins = await checkPins(lock, cwd, env, host);
+  for (const failure of pins.failures) fail("pins", failure.line, failure.tool);
+  if (lock && !pins.failures.length) pass("pins");
+  for (const [name, version] of Object.entries(pins.versions)) tools[name] = version;
+
   const trivy = await exec(["trivy", "--version"], { cwd, env }, host);
   if (trivy.error?.code === "ENOENT") {
     unarmed("trivy", "trivy not found; full local pre-PR/CI is blocked without the required scan");
   } else if (trivy.error || trivy.status !== 0) {
     fail("trivy", "trivy --version failed", true);
   } else {
-    const actual = trivyVersion(trivy.stdout);
+    const actual = firstVersion(trivy.stdout);
     const expected = lock?.tools.trivy;
     if (!actual) fail("trivy", "trivy version is missing");
     else if (lock && !expected) fail("trivy", "trivy pin is missing from superman.lock.json");
