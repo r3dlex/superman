@@ -17,6 +17,7 @@ const ruleFiles = {
   "SUP-007": "SUP-007-no-trivy-ignore.rules.ts",
   "SUP-008": "SUP-008-tests-through-superman.rules.ts",
   "SUP-009": "SUP-009-no-sensitive-knowledge.rules.ts",
+  "SUP-010": "SUP-010-per-runner-pnpm-install.rules.ts",
 } as const;
 type Adr = keyof typeof ruleFiles;
 type Language = "typescript" | "javascript";
@@ -42,7 +43,7 @@ interface ExternalContext {
   scopedFiles: string[];
   readFile(file: string): Promise<string>;
   readJSON(file: string): Promise<unknown>;
-  readYAML(file: string): Promise<{ frontmatter: Record<string, unknown> | null }>;
+  readYAML(file: string): Promise<{ frontmatter: Record<string, unknown> | null; content?: unknown }>;
   glob(pattern: string): Promise<string[]>;
   grep(file: string, pattern: RegExp): Promise<{ file: string; line: number; column: number; content: string }[]>;
   ast(file: string, language: Language): Promise<AstFixture>;
@@ -57,6 +58,8 @@ interface ExternalRuleSet {
 interface CheckOptions {
   scopedFiles?: string[];
   frontmatter?: Record<string, Record<string, unknown> | null>;
+  /** A YAML document's content, as the engine's parser returns it. */
+  yaml?: Record<string, unknown>;
   ast?: Record<string, AstFixture>;
 }
 
@@ -88,6 +91,8 @@ function fixture(t: TestContext, initial: Record<string, string> = {}) {
           return JSON.parse(await ctx.readFile(file));
         },
         async readYAML(file) {
+          if (options.yaml && Object.hasOwn(options.yaml, file))
+            return { frontmatter: null, content: options.yaml[file] };
           assert.ok(options.frontmatter && Object.hasOwn(options.frontmatter, file), `Unplanned YAML read: ${file}`);
           return { frontmatter: options.frontmatter[file] };
         },
@@ -1382,4 +1387,106 @@ test("SUP-009 permits ordinary public concepts, budget policy, empty fields and 
   ])
     repo.write(file, text);
   assert.deepEqual(await repo.check("SUP-009", "no-sensitive-knowledge"), []);
+});
+
+test("SUP-010 reports every pnpm/action-setup step that installs where the host's runners share it", async (t) => {
+  const workflow = ".github/workflows/ci.yml";
+  const steps = [
+    { uses: "actions/checkout@v7" },
+    { run: "pnpm install" },
+    "not a step",
+    { uses: "pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413" },
+    { uses: "pnpm/action-setup@v6", with: null },
+    { uses: "pnpm/action-setup@v6", with: { version: 10 } },
+    { uses: "pnpm/action-setup@v6", with: { dest: "~/setup-pnpm-candidate" } },
+    { uses: "pnpm/action-setup@v6", with: { dest: "/opt/setup-pnpm" } },
+    { uses: "pnpm/action-setup@v6", with: { dest: `\${{ runner.temp }}/../setup-pnpm` } },
+    { uses: "pnpm/action-setup@v6", with: { dest: 1 } },
+    { uses: "pnpm/action-setup", with: { dest: `\${{ runner.temp }}-shared` } },
+    { uses: "pnpm/action-setup@v6", with: { dest: `\${{ runner.temp }}/\${{ env.UP }}/setup-pnpm` } },
+    { uses: "pnpm/action-setup@v6", with: { dest: `\${{ runner.temp }}/\${{ '..' }}/setup-pnpm` } },
+    { uses: "PNPM/Action-Setup@v6" },
+  ];
+  const findings = await fixture(t).check("SUP-010", "per-runner-pnpm-install", {
+    scopedFiles: [workflow],
+    yaml: { [workflow]: { name: "ci", jobs: { bootstrap: { steps } } } },
+  });
+  const shared = "has no `dest`, so it installs into ~/setup-pnpm, which every runner of the host user shares";
+  const outside = `outside the runner's own \${{ runner.temp }}`;
+  assert.deepEqual(diagnostics(findings), [
+    { file: workflow, line: undefined, message: `Job \`bootstrap\`, step 4: pnpm/action-setup ${shared}` },
+    { file: workflow, line: undefined, message: `Job \`bootstrap\`, step 5: pnpm/action-setup ${shared}` },
+    { file: workflow, line: undefined, message: `Job \`bootstrap\`, step 6: pnpm/action-setup ${shared}` },
+    {
+      file: workflow,
+      line: undefined,
+      message: `Job \`bootstrap\`, step 7: pnpm/action-setup installs into \`~/setup-pnpm-candidate\`, ${outside}`,
+    },
+    {
+      file: workflow,
+      line: undefined,
+      message: `Job \`bootstrap\`, step 8: pnpm/action-setup installs into \`/opt/setup-pnpm\`, ${outside}`,
+    },
+    {
+      file: workflow,
+      line: undefined,
+      message: `Job \`bootstrap\`, step 9: pnpm/action-setup installs into \`\${{ runner.temp }}/../setup-pnpm\`, ${outside}`,
+    },
+    {
+      file: workflow,
+      line: undefined,
+      message: `Job \`bootstrap\`, step 10: pnpm/action-setup installs into \`1\`, ${outside}`,
+    },
+    {
+      file: workflow,
+      line: undefined,
+      message: `Job \`bootstrap\`, step 11: pnpm/action-setup installs into \`\${{ runner.temp }}-shared\`, ${outside}`,
+    },
+    {
+      file: workflow,
+      line: undefined,
+      message: `Job \`bootstrap\`, step 12: pnpm/action-setup installs into \`\${{ runner.temp }}/\${{ env.UP }}/setup-pnpm\`, ${outside}`,
+    },
+    {
+      file: workflow,
+      line: undefined,
+      message: `Job \`bootstrap\`, step 13: pnpm/action-setup installs into \`\${{ runner.temp }}/\${{ '..' }}/setup-pnpm\`, ${outside}`,
+    },
+    { file: workflow, line: undefined, message: `Job \`bootstrap\`, step 14: pnpm/action-setup ${shared}` },
+  ]);
+  assert.ok(
+    findings.every(
+      (finding) => finding.fix === `Set \`dest: \${{ runner.temp }}/setup-pnpm\` under the step's \`with:\` (ADR 0019)`,
+    ),
+  );
+});
+
+test("SUP-010 accepts installs under the runner's own temporary directory and reads nothing else as one", async (t) => {
+  const documents: Record<string, unknown> = {
+    ".github/workflows/empty.yml": null,
+    ".github/workflows/scalar.yml": "not a workflow",
+    ".github/workflows/jobless.yml": { name: "jobless" },
+    ".github/workflows/listed.yaml": { jobs: ["bootstrap"] },
+    ".github/workflows/called.yml": {
+      jobs: { call: { uses: "r3dlex/superman/.github/workflows/reusable.yml@v1" }, odd: "not a job" },
+    },
+    ".github/workflows/ci.yml": {
+      jobs: {
+        bootstrap: {
+          steps: [
+            { uses: "pnpm/action-setup-lookalike@v1" },
+            { uses: 7 },
+            { uses: "pnpm/action-setup@v6", with: { dest: `\${{ runner.temp }}/setup-pnpm` } },
+            { uses: "pnpm/action-setup@v6", with: { dest: `\${{runner.temp}}` } },
+            { uses: "pnpm/action-setup@v6", with: { dest: `\${{ runner.temp }}/candidate/pnpm` } },
+          ],
+        },
+      },
+    },
+  };
+  const findings = await fixture(t).check("SUP-010", "per-runner-pnpm-install", {
+    scopedFiles: Object.keys(documents),
+    yaml: documents,
+  });
+  assert.deepEqual(findings, []);
 });

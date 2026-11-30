@@ -31,6 +31,7 @@ import { dirname, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import sup008 from "../../../.archgate/adrs/SUP-008-tests-through-superman.rules.ts";
+import sup010 from "../../../.archgate/adrs/SUP-010-per-runner-pnpm-install.rules.ts";
 import { fixtureEnvironment } from "../../ci/fixture-env.ts";
 import { fixture } from "../../ci/raw-fixture.ts";
 import { runOwned } from "../../ci/replay.ts";
@@ -1284,20 +1285,50 @@ test("both hosts' policy scan decide the same paths", () => {
   assert.deepEqual(findings(deno.stdout ?? ""), findings(node.stdout ?? ""));
 });
 
-test("the published candidate workflow installs pnpm into its own directory", () => {
-  // The hosted workflow and the candidate run on the same runners at the
-  // same time. Two installs into one directory collide, and one of them finds
-  // it half-installed and fails.
-  const candidate = readFileSync(join(repository, ".github/workflows/deno-candidate.yml"), "utf8");
-  const hosted = readFileSync(join(repository, ".github/workflows/ci.yml"), "utf8");
-  const candidateDirectory = /pnpm\/action-setup[\s\S]{0,400}?dest:\s*(\S+)/u.exec(candidate)?.[1];
-  assert.ok(candidateDirectory, "the candidate's install directory is not declared");
-  // The hosted workflow installs into the action's default directory.
-  assert.notEqual(candidateDirectory, "~/setup-pnpm");
-  assert.ok(
-    !/pnpm\/action-setup[\s\S]{0,400}?dest:/u.test(hosted),
-    "the hosted workflow declares an install directory",
+/**
+ * What SUP-010 reports for a workflow published at a path. The engine hands
+ * the rule the workflow's YAML; this suite's reader stands in for it, as it
+ * does for SUP-008: each job's steps, with what they use and what they pass.
+ */
+async function pnpmInstallFindings(source: string, path: string): Promise<string[]> {
+  const jobs = Object.fromEntries(
+    parseWorkflow(source).jobs.map((job) => [
+      job.id,
+      { steps: job.steps.map((step) => ({ uses: step.uses, with: step.with })) },
+    ]),
   );
+  const findings: string[] = [];
+  const context = {
+    scopedFiles: [path],
+    readYAML: async () => ({ frontmatter: null, content: { jobs } }),
+    report: {
+      violation: (detail: { message: string }) => findings.push(detail.message),
+      warning: () => {},
+      info: () => {},
+    },
+  } as unknown as RuleContext;
+  for (const rule of Object.values(sup010.rules)) await rule.check(context);
+  return findings;
+}
+
+test("every route installs pnpm into its own runner's directory", async () => {
+  // The runners of one host user share its home, so an install directory
+  // there is shared: one job reinstalled ~/setup-pnpm while another runner's
+  // job spawned the pnpm inside it (ADR 0019). SUP-010 judges the hosted
+  // route, the published candidate and its template; a mutated template shows
+  // the judgement reachable.
+  const published = ".github/workflows/deno-candidate.yml";
+  assert.deepEqual(await pnpmInstallFindings(readFileSync(join(repository, published), "utf8"), published), []);
+  assert.deepEqual(await pnpmInstallFindings(readTemplate().source, published), []);
+  assert.deepEqual(await pnpmInstallFindings(readFileSync(baseWorkflowPath, "utf8"), ".github/workflows/ci.yml"), []);
+  const shared = mutate(
+    readTemplate().source,
+    `dest: ${expression("runner.temp")}/setup-pnpm-candidate`,
+    "dest: ~/setup-pnpm-candidate",
+  );
+  const findings = await pnpmInstallFindings(shared, published);
+  assert.equal(findings.length, 1);
+  assert.match(findings[0], /installs into `~\/setup-pnpm-candidate`, outside the runner's own/u);
 });
 
 test("the published candidate workflow tolerates the Deno collector's carried shortfall", () => {

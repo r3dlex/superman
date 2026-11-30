@@ -4375,3 +4375,32 @@ Node and Deno printed identical output in every case.
 40. **A2's widened scope** (asked with decision 39). He was asked: "Commit `36ff039` generalizes exclusion matching to globs and guards Deno members' imports, slightly beyond decision 35's 'model `test/**` support files'. Accept that scope?" André answered "Yes, within decision 35", described as "both changes are needed for the two collectors to agree, and the twin's own glob matching is what keeps them from splitting on a future wildcard."
 
 **What this PR does.** Decisions 30, 34–36, 39 and 40: `f54391c` (decision 35), `509a5a0` (the baseline), `5f8272b` (the A2 code review's twin walk, scanner and test gaps), and these records. The CI PR (decisions 27–29, 31–33 and 37) follows this one.
+
+## The CI PR — 2026-11-29
+
+**Branch.** `spec/superman-v0--ci-dispatch`, on the baselines PR's head, with its own CI and André's approval (decision 28).
+
+**What it implements, by decision.**
+
+- **27, trigger.** `ci.yml` gains `workflow_dispatch`, and a dispatch runs what the schedule runs: the nightly stage, the nightly coverage mode and the 120-minute budget, through switches that test `schedule` or `workflow_dispatch` (`0cc7abd`, `0e1d460`). The job's first step stops a nightly on any ref but `refs/heads/main`, and `HEAD_REF` names any ref but a branch in full, so a tag named main is refused (`5319fd7`).
+- **29, evaluators.** Both evaluators accept the nightly stage on `workflow_dispatch` beside `schedule`; a dispatched `ci` stage and a nightly off main stay refused (`0e30245`).
+- **31, guard.** ADR 0019 and Archgate rule SUP-010 (`per-runner-pnpm-install`) refuse a `pnpm/action-setup` step whose `dest` is not under `${{ runner.temp }}` (`1de009a`; named for pnpm in `ea4f6b4`; expressions after the prefix and any case of the action refused in `8bba2d3`).
+- **32, concurrency.** The scheduled and the dispatched nightly share one group that never cancels a running nightly; a pull request's newer run still cancels its older one (`0cc7abd`).
+- **33, candidate.** `deno-candidate.yml` and its template install pnpm into `${{ runner.temp }}/setup-pnpm-candidate`, and `ci.yml` into `${{ runner.temp }}/setup-pnpm` (`1de009a`).
+- **37, dispatch red.** The red is in both evaluators' process suites (`0e30245`). The forge-level evidence, one `gh workflow run ci.yml --ref main` after this PR merges, is pending; the record will cite that run by its headBranch, `main`.
+
+The two-axis code-review of `f514f55..75bc5cf` raised seven findings; `91a3558`, `0e1d460`, `5319fd7`, `ea4f6b4`, `8bba2d3`, `3df543c` and this record apply them.
+
+**Twin G5/G6 n/a — 2026-11-29 (grilled after André's follow-up authorization).**
+
+**Context.** With the baselines PR's ratchet on `main` (merged as `c6ea0a0`), the three non-required `deno-candidate` legs fail G5 and G6 with "forged qualityInputsHash (recorded `4f063bd1…`, actual `874cf2d8…`)" — the ratchet holds the Node evaluator's measured identity, and the twin hashes its own checker, so the two can never agree until the cutover records the twin's own measurement. They would stay red on every PR until then.
+
+**Decisions.** André answered the follow-up grill.
+
+41. **Twin fix shape.** "B — n/a until cutover": the twin's G5 and G6 report `n/a` (never `pass`) after the declared critical cases execute, whenever `.superman/deno-bootstrap/quality-baseline.json` — the twin's own baseline, the cutover's to record — is absent from the evaluated head. The refusal logic is untouched and stays covered by the twin's own suites with the marker present; it becomes live when the cutover re-records the ratchet from the twin's measurement.
+42. **Critical cases.** "Yes, keep executing them": the `n/a` short-circuit lands after the owner-governed campaign, so the candidate legs keep running it fresh.
+43. **Lane.** "Keep `spec/superman-v0--ci-dispatch`": this PR's lane and title follow the prepared slug.
+
+**What it does.** `8c1d3da` (the twin's `quality.ts` `n/a` path, red first at the twin's process-suite seam), the fixture marker in both fixture builders, the three new twin cases, and the spec/checklist rows above. The Node evaluator is untouched.
+
+**Second code-review (both axes over `origin/main..HEAD`, after the A2 merge reconciliation).** Standards: no hard violations. Applied: ADR 0019's Consequences now name the candidate template (outside `.github/workflows/`, policed by the transition suite's stand-in, not the live rule); `forgeEvent` renamed `forgeRunEnv` (it returns the run's environment and writes the payload, it is not the event). Accepted as recorded judgement calls: the nightly polarity expression repeated per workflow field (the medium offers no extraction); the twin's marker check reuses the file's own `ls-tree` blob idiom; the parity rows and the transition suite's SUP-010 stand-in duplicate on purpose (twin-parity harness and the documented template scope). Spec: no missing or wrong requirements; one benign side effect stated now in `ci.yml` — every non-PR run shares the nightly group, and schedule/dispatch are the only such triggers.

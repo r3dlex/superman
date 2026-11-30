@@ -348,10 +348,15 @@ try {
     throw new Error(`G9: the nightly stage runs on main, not ${receipt.branch}`);
   if (process.env.GITHUB_ACTIONS === "true" || process.env.GITHUB_EVENT_PATH) {
     if (stage === "nightly") {
-      // The nightly runs on the schedule event, on main, against the previous
-      // main. It is not a pull request and has no pull-request identity.
-      if (process.env.GITHUB_ACTIONS === "true" && process.env.GITHUB_EVENT_NAME !== "schedule")
-        throw new Error("G9: the nightly stage runs on the schedule event");
+      // The nightly runs on the schedule event, or on a dispatch by hand, on
+      // main, against the previous main. It is not a pull request and has no
+      // pull-request identity.
+      if (
+        process.env.GITHUB_ACTIONS === "true" &&
+        process.env.GITHUB_EVENT_NAME !== "schedule" &&
+        process.env.GITHUB_EVENT_NAME !== "workflow_dispatch"
+      )
+        throw new Error("G9: the nightly stage runs on the schedule or workflow_dispatch event");
     } else {
       if (process.env.GITHUB_EVENT_NAME !== "pull_request" || !process.env.GITHUB_EVENT_PATH)
         throw new Error("G9: missing CI pull-request identity evidence");

@@ -436,7 +436,7 @@ The CLI does not exist yet. These are the real entry points in this repository, 
 | `<pinned archgate> check --strict --output json` | The rule engine for `.archgate/adrs/**`. |
 | `node --test .superman/ci/*.test.ts` | The bootstrap suites. |
 | `node .superman/ci/raw-gates.ts --gate G6` | The mutation measurement, on its own: the whole declared scope, the change compared at base and at candidate. André narrowed that scope to product `src/` on 2026-11-28 (`76422be`), and the bootstrap's own mutation evidence is the critical campaign. It is the lane that carries the first-measurement survivor treatment. It is not part of the pull-request leg. |
-| `node .superman/ci/raw-gates.ts --stage nightly` | The uncached full run: the whole declared scope, measured whole, at the previous `main` and at `main`. The declared pull-request scope and the whole scope are two declared scopes, and each lane applies the one it declares. |
+| `node .superman/ci/raw-gates.ts --stage nightly` | The uncached full run: the whole declared scope, measured whole, at the previous `main` and at `main`. CI runs it on the schedule, or by hand through `gh workflow run ci.yml --ref main`, on main only. The declared pull-request scope and the whole scope are two declared scopes, and each lane applies the one it declares. |
 
 The declared gate inventory per stage lives in `.superman/ci/bootstrap.json` under `stages` — read it there, not from this document. The pinned tool versions live in the same file under `tools`.
 
