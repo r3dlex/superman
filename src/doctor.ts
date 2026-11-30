@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { formatConfigError, loadConfig, type SupermanConfig } from "./config.ts";
 import { type ExecHost, exec } from "./exec.ts";
 import { appKeyProblem, createIdentity, defaultHttp, type Http, IdentityError } from "./identity.ts";
+import { asObject } from "./json.ts";
 import { formatLockError, loadLock } from "./lock.ts";
 import { type ReceiptInput, receiptDirectory, writeReceipt } from "./receipt.ts";
 import { probeRuntime, RuntimeProbeError } from "./runtime.ts";
@@ -50,12 +51,6 @@ function tokenScopes(output: string): string[] | undefined {
 
 function trivyVersion(output: string): string | undefined {
   return /(?:^|\s)(?:Version:\s*)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/mu.exec(output)?.[1];
-}
-
-function asObject(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 }
 
 export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {

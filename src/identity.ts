@@ -5,6 +5,7 @@
 import { createPrivateKey, sign } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import type { AgentIdentity, AppIdentity } from "./config.ts";
+import { asObject, text } from "./json.ts";
 
 export type IdentityConfig = {
   forge: { repo: string; baseBranch: string };
@@ -16,7 +17,7 @@ export type HttpRequest = {
   headers?: Record<string, string>;
 };
 
-export type HttpResponse = { status: number; text(): Promise<string> };
+type HttpResponse = { status: number; text(): Promise<string> };
 
 /** The narrow HTTP surface App metadata needs; tests pass a fake. */
 export type Http = (url: string, init: HttpRequest) => Promise<HttpResponse>;
@@ -28,7 +29,7 @@ export type IdentityContext = {
   now?: () => number;
 };
 
-export type PushRemote = { name: string; repo: string };
+type PushRemote = { name: string; repo: string };
 
 export type ForgeIdentity = {
   mode: AgentIdentity["mode"];
@@ -46,7 +47,7 @@ export class IdentityError extends Error {
   }
 }
 
-export const EXPECTED_APP_PERMISSIONS: Readonly<Record<string, string>> = {
+const EXPECTED_APP_PERMISSIONS: Readonly<Record<string, string>> = {
   actions: "read",
   checks: "read",
   contents: "write",
@@ -60,16 +61,6 @@ export const defaultHttp: Http = async (url, init) => {
   const response = await fetch(url, init);
   return { status: response.status, text: () => response.text() };
 };
-
-function asObject(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-function text(value: unknown): string | undefined {
-  return typeof value === "string" && value ? value : undefined;
-}
 
 function base64url(bytes: Uint8Array): string {
   let binary = "";
@@ -116,14 +107,19 @@ function appKeyProblem(env: Record<string, string | undefined>): string | undefi
 export { appKeyProblem };
 
 async function readJson(http: Http, url: string, jwt: string, method: "GET" | "POST" = "GET"): Promise<unknown> {
-  const response = await http(url, {
-    method,
-    headers: {
-      Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${jwt}`,
-      "X-GitHub-Api-Version": "2022-11-28",
-    },
-  });
+  let response: HttpResponse;
+  try {
+    response = await http(url, {
+      method,
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${jwt}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+    });
+  } catch {
+    throw new IdentityError(`GitHub API ${url.replace("https://api.github.com", "")} failed`);
+  }
   if (response.status < 200 || response.status >= 300) {
     throw new IdentityError(`GitHub API ${url.replace("https://api.github.com", "")} failed with ${response.status}`);
   }
@@ -156,13 +152,18 @@ async function listRepositories(http: Http, token: string): Promise<string[]> {
   let total = Number.POSITIVE_INFINITY;
   for (let page = 1; page <= 100 && repositories.length < total; page++) {
     const url = `https://api.github.com/installation/repositories?per_page=100&page=${page}`;
-    const response = await http(url, {
-      headers: {
-        Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${token}`,
-        "X-GitHub-Api-Version": "2022-11-28",
-      },
-    });
+    let response: HttpResponse;
+    try {
+      response = await http(url, {
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${token}`,
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+      });
+    } catch {
+      throw new IdentityError("GitHub API installation/repositories failed");
+    }
     if (response.status < 200 || response.status >= 300) {
       throw new IdentityError(`GitHub API installation/repositories failed with ${response.status}`);
     }

@@ -7,8 +7,9 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { type ExecHost, exec } from "./exec.ts";
+import { asObject, text } from "./json.ts";
 
-export type RuntimeDigest = { name: string; path: string; sha256: string };
+type RuntimeDigest = { name: string; path: string; sha256: string };
 
 export type RuntimePolicy = {
   denoVersion: string;
@@ -63,16 +64,6 @@ const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs",
 // name in two pieces keeps the source-scan guard from reading it as one.
 const RUNTIME_NAME = "D" + "eno";
 const IDENTITY_PROBE = `console.log(JSON.stringify({main: ${RUNTIME_NAME}.mainModule, exec: ${RUNTIME_NAME}.execPath()}))`;
-
-function asObject(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-function text(value: unknown): string | undefined {
-  return typeof value === "string" && value ? value : undefined;
-}
 
 function sha256File(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
