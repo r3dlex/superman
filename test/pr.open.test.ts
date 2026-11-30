@@ -173,6 +173,7 @@ type Pr = {
   url: string;
   isDraft: boolean;
   author: { login: string };
+  headRepositoryOwner?: { login: string };
 };
 
 type RouteOptions = {
@@ -692,4 +693,26 @@ test("an App API failure is a tool error with exit 2", async () => {
     fakeHttp({ "https://api.github.com/app": { status: 500, body: { message: "boom" } } }),
   );
   expect(result).toEqual({ code: 2, stdout: "", stderr: "pr open: GitHub API /app failed with 500\n" });
+});
+
+test("a same-branch PR from another fork is refused", async () => {
+  const data = fixture("app");
+  const { result, calls } = await open(
+    data,
+    prRoutes({
+      prs: [
+        {
+          number: 7,
+          headRefName: BRANCH,
+          url: "https://github.com/r3dlex/superman/pull/7",
+          isDraft: false,
+          author: { login: "r3dlex-superman-bot[bot]" },
+          headRepositoryOwner: { login: "someone" },
+        },
+      ],
+    }),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(`pr open: ticket branch ${BRANCH} has an open PR from someone\n`);
+  expect(calls.some((call) => call.program === "git" && call.args[0] === "push")).toBe(false);
 });

@@ -38,11 +38,15 @@ type Context = {
 
 type Change = { status: string; path: string };
 type Issue = { number: number; path: string };
-type PullRequest = { number: number; headRefName: string; url: string; isDraft: boolean; author: { login: string } };
-type PullRequestView = PullRequest & {
-  headRefOid: string;
+type PullRequest = {
+  number: number;
+  headRefName: string;
+  url: string;
+  isDraft: boolean;
+  author: { login: string };
   headRepositoryOwner?: { login: string };
 };
+type PullRequestView = PullRequest & { headRefOid: string };
 
 function normalizeRemote(url: string): string {
   return (url.trim().split(/\r?\n/u)[0] ?? "")
@@ -278,6 +282,8 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
     }
   }
 
+  const head = identity.prHead(branch);
+  const expectedOwner = head.includes(":") ? (head.split(":")[0] ?? "") : (config.forge.repo.split("/")[0] ?? "");
   const listed = parseJson<PullRequest[]>(
     await gh(
       [
@@ -290,7 +296,7 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
         "--limit",
         "100",
         "--json",
-        "number,headRefName,url,isDraft,author",
+        "number,headRefName,url,isDraft,author,headRepositoryOwner",
       ],
       context,
       token,
@@ -305,6 +311,9 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
   const existing = listed.find((pr) => pr.headRefName === branch);
   if (existing && existing.author?.login !== identity.expectedAuthor()) {
     throw new Refusal(`ticket branch ${branch} has an open PR by ${existing.author?.login}`);
+  }
+  if (existing?.headRepositoryOwner?.login && existing.headRepositoryOwner.login !== expectedOwner) {
+    throw new Refusal(`ticket branch ${branch} has an open PR from ${existing.headRepositoryOwner.login}`);
   }
 
   const pushed = await exec(
@@ -331,7 +340,7 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
       "--repo",
       config.forge.repo,
       "--head",
-      identity.prHead(branch),
+      head,
       "--base",
       config.forge.baseBranch,
       "--title",
@@ -363,9 +372,6 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
     ),
     "cannot read the PR",
   );
-  const expectedOwner = identity.prHead(branch).includes(":")
-    ? (identity.prHead(branch).split(":")[0] ?? "")
-    : (config.forge.repo.split("/")[0] ?? "");
   verifyView(view, identity, branch, expectedOwner, options.draft);
   return `pr: ${config.forge.repo}#${view.number} ${view.url} head=${view.headRefOid} draft=${view.isDraft === true}\n`;
 }
