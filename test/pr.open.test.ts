@@ -675,3 +675,10 @@ test("pr open refuses a push remote that is not the selected agent's", async () 
   expect(result.stderr).toBe("pr open: push remote origin is r3dlex/superman, expected r3dlex-bot/superman\n");
   expect(calls.some((call) => call.program === "git" && call.args[0] === "push")).toBe(false);
 });
+
+test("a normal ticket file that is not regular is refused", async () => {
+  const data = fixture("app");
+  const { result } = await open(data, prRoutes({ lsTree: `100755 blob ${"c".repeat(40)}\t${TICKET}\n` }));
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("pr open: ticket file is not a regular file\n");
+});

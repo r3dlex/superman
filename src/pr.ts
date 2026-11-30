@@ -144,6 +144,8 @@ async function normalTicket(changes: Change[], basePath: string, baseRef: string
   const tracker = changes.filter((change) => change.path.startsWith(".scratch/"));
   const other = tracker.find((change) => change.path !== basePath);
   if (other) throw new Refusal(`ticket PR changes another tracker file: ${other.path}`);
+  const tree = await gitText(["ls-tree", "HEAD", "--", basePath], context, "cannot read the ticket file mode");
+  if (tree.split(/\s+/u)[0] !== "100644") throw new Refusal("ticket file is not a regular file");
   if (tracker.some((change) => change.path === basePath)) {
     const diff = await gitText(
       ["diff", "--unified=0", `${baseRef}...HEAD`, "--", basePath],
