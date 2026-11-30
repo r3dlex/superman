@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { createIdentity, type Http, type HttpRequest, type IdentityConfig } from "../src/identity.ts";
+import { createIdentity, type Http, type HttpRequest, type IdentityConfig, IdentityError } from "../src/identity.ts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -294,4 +294,10 @@ test("a network failure is an identity refusal, not a raw throw", async () => {
     now: () => now,
   });
   await expect(identity.token()).rejects.toThrow("GitHub API /app failed");
+  try {
+    await identity.token();
+  } catch (error) {
+    expect(error).toBeInstanceOf(IdentityError);
+    expect((error as IdentityError).tool).toBe(true);
+  }
 });

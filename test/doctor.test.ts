@@ -782,3 +782,15 @@ test("an independently supplied GITHUB_TOKEN is unverifiable as the agent", asyn
   expect(result.code).toBe(1);
   expect(result.stderr).toBe("doctor: independently supplied GITHUB_TOKEN cannot be verified as the agent\n");
 });
+
+test("an App API failure is a tool error with exit 2", async () => {
+  const data = fixture();
+  const result = await doctor(
+    data,
+    baseRoutes(),
+    environment(data),
+    fakeHttp(appRoutes({ "https://api.github.com/app": { status: 500, body: { message: "boom" } } })),
+  );
+  expect(result.code).toBe(2);
+  expect(result.stderr).toBe("doctor: GitHub API /app failed with 500\n");
+});

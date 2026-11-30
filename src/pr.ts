@@ -262,7 +262,7 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
     token = await identity.token();
   } catch (error) {
     if (!(error instanceof IdentityError)) throw error;
-    throw new Refusal(error.message);
+    throw new Refusal(error.message, error.tool ? 2 : 1);
   }
   if (config.identity.agent.mode === "machine-user") {
     const user = parseJson<{ login?: string }>(

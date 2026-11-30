@@ -41,7 +41,10 @@ export type ForgeIdentity = {
 
 /** A refusal the doctor prints as its own one-line failure. */
 export class IdentityError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly tool = false,
+  ) {
     super(message);
     this.name = "IdentityError";
   }
@@ -118,16 +121,19 @@ async function readJson(http: Http, url: string, jwt: string, method: "GET" | "P
       },
     });
   } catch {
-    throw new IdentityError(`GitHub API ${url.replace("https://api.github.com", "")} failed`);
+    throw new IdentityError(`GitHub API ${url.replace("https://api.github.com", "")} failed`, true);
   }
   if (response.status < 200 || response.status >= 300) {
-    throw new IdentityError(`GitHub API ${url.replace("https://api.github.com", "")} failed with ${response.status}`);
+    throw new IdentityError(
+      `GitHub API ${url.replace("https://api.github.com", "")} failed with ${response.status}`,
+      true,
+    );
   }
   const body = await response.text();
   try {
     return JSON.parse(body);
   } catch {
-    throw new IdentityError(`GitHub API ${url.replace("https://api.github.com", "")} returned invalid JSON`);
+    throw new IdentityError(`GitHub API ${url.replace("https://api.github.com", "")} returned invalid JSON`, true);
   }
 }
 
@@ -162,20 +168,20 @@ async function listRepositories(http: Http, token: string): Promise<string[]> {
         },
       });
     } catch {
-      throw new IdentityError("GitHub API installation/repositories failed");
+      throw new IdentityError("GitHub API installation/repositories failed", true);
     }
     if (response.status < 200 || response.status >= 300) {
-      throw new IdentityError(`GitHub API installation/repositories failed with ${response.status}`);
+      throw new IdentityError(`GitHub API installation/repositories failed with ${response.status}`, true);
     }
     let body: unknown;
     try {
       body = JSON.parse(await response.text());
     } catch {
-      throw new IdentityError("GitHub API installation/repositories returned invalid JSON");
+      throw new IdentityError("GitHub API installation/repositories returned invalid JSON", true);
     }
     const pageBody = asObject(body);
     if (!pageBody || !Array.isArray(pageBody.repositories) || typeof pageBody.total_count !== "number") {
-      throw new IdentityError("GitHub API installation/repositories returned an unknown shape");
+      throw new IdentityError("GitHub API installation/repositories returned an unknown shape", true);
     }
     total = pageBody.total_count;
     for (const repository of pageBody.repositories) {
@@ -185,7 +191,7 @@ async function listRepositories(http: Http, token: string): Promise<string[]> {
     if (pageBody.repositories.length === 0) break;
   }
   if (repositories.length < total) {
-    throw new IdentityError("GitHub API installation/repositories returned an incomplete page set");
+    throw new IdentityError("GitHub API installation/repositories returned an incomplete page set", true);
   }
   return repositories;
 }

@@ -127,7 +127,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
           pass("identity");
         } catch (error) {
           if (!(error instanceof IdentityError)) throw error;
-          fail("identity", error.message);
+          fail("identity", error.message, error.tool);
         }
       }
     }
