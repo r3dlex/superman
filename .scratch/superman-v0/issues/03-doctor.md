@@ -28,4 +28,6 @@ App mode verifies JWT-authenticated App/installation metadata, issued-token gran
 - [ ] **(M1 amendment 4)** `pr open --draft` returns the repository/PR identity without requesting human review early; the later completed head can be pushed to that same PR. CodeGraph-specific warning-only diagnostics land in ticket 31, not a new mandatory doctor dependency here.
 - [ ] **(2026-11-08)** This PR replaces every today-step that `superman pr open` takes over in [WORKFLOW.md](../../../WORKFLOW.md#the-three-flows)'s three flows. Once every step of a flow runs through superman, that flow's superman diagram becomes the flow and today's is deleted.
 
+**Carried from ticket 02 (2026-11-30).** The source/actual-host execution-identity half of the former ticket 02 bullets 9–10: bind actual Deno versus real Node tool hosts, source/compiled form at doctor scope, executable/content, Deno/V8/bundled-TypeScript/target, entrypoint/argv, config/capability/env/declaration/asset hashes. Compiled-artifact provenance remains ticket 33's; admission remains ticket 07's.
+
 Start with the fixture that makes `/user` unsupported for an otherwise valid installation token.

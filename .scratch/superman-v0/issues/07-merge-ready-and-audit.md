@@ -25,4 +25,6 @@
 - [ ] **(2026-11-08)** This PR replaces every today-step that `superman merge-ready` takes over in [WORKFLOW.md](../../../WORKFLOW.md#the-three-flows)'s three flows. Once every step of a flow runs through superman, that flow's superman diagram becomes the flow and today's is deleted.
 - [ ] **(2026-11-28, M07's merge consequences from Gate 1)** The audit consequences above are first proved here, against fixture audit records: unresolved critical findings and fourteen days without accepted broad evidence each block a source merge, and recovery needs fresh accepted evidence.
 
+**Carried from ticket 02 (2026-11-30).** The execution-identity admission half of the former ticket 02 bullets 9–10 and the merge-ready half of former bullet 11: unknown or missing required runtime/profile/runner identities and incomplete gate outcomes block; local evidence is supporting, not remote admission proof.
+
 Start with a passing head approval paired with a stale or unrelated tested merge; admission must fail.

@@ -23,4 +23,6 @@
 - [ ] Produce data-only build/provenance/digest/conformance manifests for ticket 11 to validate, with source/run/attempt/platform identities and explicit failures/unknowns. No build/install/test job receives upload/cache-signing authority; no artifact is published by this ticket. Actual exact-format Trivy acceptance is required by ticket 11 before release.
 - [ ] Tests/assembly implementation remain outside protected governing policy. If manifests/recipes/configuration or measurement support are absent, stale or incompatible, stop for separately reviewed Gate 1 work rather than changing the policy this ticket must pass.
 
+**Carried from ticket 02 (2026-11-30).** The compiled release allowlist and compiled-artifact identity half of the former ticket 02 bullets 2, 9 and 10: the reviewed compile recipe embeds `schema/**` (for example `--include schema`), and the exact binary resolves the same bytes independently of cwd and binds compiled/denort/artifact provenance.
+
 Start with public conformance against an extracted source fixture and a deliberately mismatched embedded/on-disk asset; add the three exact native binary results before reporting this slice complete. Current status is blocked: Gate 1 and numerical/runtime-profile evidence remain unresolved; 06/10 and release-assets adoption are not complete.

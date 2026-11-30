@@ -26,4 +26,6 @@
 - [ ] Preserve SUP-005's declared Deno comment-namespace negative fixtures and inert literal/template/regex/documentation controls through the real pinned-engine process seam. The completed local preparation is not relabeled as actual-Deno collection or complete Gate 1 evidence.
 - [ ] **(2026-11-28, GC03 from Gate 1)** When G9's approved-base replay path is not implemented, the receipt records the distinct `unimplemented` kind and G9 still fails closed; fixtures distinguish it from `pass`, `n/a` and a feature-red failure (spec §5.4).
 
+**Carried from ticket 02 (2026-11-30).** The protected quality inventories/critical mappings/severities/cohorts half of the former ticket 02 bullet 11: protected path/inventory/traceability checks fail on missing, empty, stale or malformed declarations. Complete gate outcomes remain ticket 06's; merge-ready admission remains ticket 07's.
+
 Start with a single green commit whose test is red on base and green on candidate, then the broken-test counterexample.
