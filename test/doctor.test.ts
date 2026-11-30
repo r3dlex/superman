@@ -829,3 +829,20 @@ test("a missing pinned tool is a tool error", async () => {
   expect(result.code).toBe(2);
   expect(result.stderr).toBe("doctor: archgate is not installed\n");
 });
+
+test("a correct pinned tool version passes and is recorded", async () => {
+  const data = fixture();
+  const lock = JSON.parse(readFileSync(join(data.root, "superman.lock.json"), "utf8")) as {
+    tools: Record<string, string>;
+  };
+  lock.tools.pnpm = "12.16.1";
+  writeFileSync(join(data.root, "superman.lock.json"), JSON.stringify(lock));
+  const result = await doctor(data, baseRoutes([{ program: "pnpm", args: ["--version"], stdout: "12.16.1\n" }]));
+  expect(result.code).toBe(0);
+  const receipt = JSON.parse(receiptText(result.receipt ?? "")) as {
+    results: { gate: string; status: string }[];
+    tools: Record<string, unknown>;
+  };
+  expect(receipt.results).toContainEqual({ gate: "pins", status: "pass" });
+  expect(receipt.tools).toMatchObject({ pnpm: "12.16.1" });
+});
