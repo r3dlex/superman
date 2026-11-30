@@ -23,18 +23,18 @@ export type SupermanConfig = {
   gates?: Record<string, unknown>;
 };
 
-export function loadConfig(cwd: string): { config?: SupermanConfig; errors: SchemaError[] } {
+function loadConfig(cwd: string): { config?: SupermanConfig; errors: SchemaError[] } {
   const { value, errors } = loadJsonFile<SupermanConfig>(cwd, "superman.config.json", "config");
   return { config: value, errors };
 }
 
-export function formatConfigError(error: SchemaError): string {
+function formatConfigError(error: SchemaError): string {
   return error.pointer
     ? `superman.config.json: ${error.pointer}: ${error.message}`
     : `superman.config.json: ${error.message}`;
 }
 
-export function configErrorText(errors: SchemaError[]): string {
+function configErrorText(errors: SchemaError[]): string {
   return `${errors.map(formatConfigError).join("\n")}\n`;
 }
 
@@ -44,6 +44,6 @@ export function loadConfigOrFail(
   cwd: string,
 ): { ok: true; config: SupermanConfig } | { ok: false; failure: ConfigFailure } {
   const { config, errors } = loadConfig(cwd);
-  if (errors.length || !config) return { ok: false, failure: { code: 2, stdout: "", stderr: configErrorText(errors) } };
-  return { ok: true, config };
+  if (errors.length) return { ok: false, failure: { code: 2, stdout: "", stderr: configErrorText(errors) } };
+  return { ok: true, config: config as SupermanConfig };
 }
