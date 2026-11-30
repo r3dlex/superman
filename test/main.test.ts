@@ -50,7 +50,7 @@ test("the Deno entry writes the reviewed version through its host and exits 0", 
 test("the Deno entry writes a refused argument's usage to stderr and exits 2", async () => {
   expect(await runEntry(["no-such-command"])).toEqual({
     stdout: "",
-    stderr: "usage: superman --version | doctor | pr open <ticket> [--draft]\n",
+    stderr: "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit\n",
     code: 2,
   });
 });

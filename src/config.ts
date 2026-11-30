@@ -14,21 +14,51 @@ export type AppIdentity = {
 
 export type AgentIdentity = { mode: "app"; app: AppIdentity } | { mode: "machine-user"; login: string };
 
+export type ProtectedField = { file: string; pointers: string[] };
+
+/**
+ * The validated shape the gate reads. The shipped schema owns the accepted
+ * JSON; this type names only the fields this slice consumes, so the schema
+ * and the consumers cannot drift into two hand-written contracts.
+ */
 export type SupermanConfig = {
   forge: { kind: "github"; repo: string; baseBranch: string; requiredChecks: unknown[] };
   identity: { approvers: string[]; agent: AgentIdentity };
   branches?: { spec: string; ticket: string };
   tracker?: { kind: "local"; root: string };
-  paths?: Record<string, unknown>;
-  gates?: Record<string, unknown>;
+  paths: {
+    whyAdrs: string;
+    glossary: string;
+    rules: string;
+    tests: string[];
+    testSupport: string[];
+    protected: string[];
+    protectedFields: ProtectedField[];
+  };
+  gates: {
+    typecheck: string[];
+    lint: string[];
+    lintStaged?: string[];
+    trivy?: string[];
+    test: string[];
+    testRelated?: string[];
+    knip?: { enabled: boolean; workspaces?: string[] };
+    jscpd?: { enabled: boolean; minTokens?: number };
+    mutation?: { enabled: boolean; tool?: string };
+    archgate?: { strict: boolean };
+  };
 };
 
-function loadConfig(cwd: string): { config?: SupermanConfig; errors: SchemaError[] } {
+export function asConfig(value: unknown): SupermanConfig {
+  return value as SupermanConfig;
+}
+
+export function loadConfig(cwd: string): { config?: SupermanConfig; errors: SchemaError[] } {
   const { value, errors } = loadJsonFile<SupermanConfig>(cwd, "superman.config.json", "config");
   return { config: value, errors };
 }
 
-function formatConfigError(error: SchemaError): string {
+export function formatConfigError(error: SchemaError): string {
   return error.pointer
     ? `superman.config.json: ${error.pointer}: ${error.message}`
     : `superman.config.json: ${error.message}`;

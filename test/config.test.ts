@@ -133,7 +133,7 @@ test("doctor refuses extra arguments with the usage line", async () => {
   expect(await run(["doctor", "extra"])).toEqual({
     code: 2,
     stdout: "",
-    stderr: "usage: superman --version | doctor | pr open <ticket> [--draft]\n",
+    stderr: "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit\n",
   });
 });
 

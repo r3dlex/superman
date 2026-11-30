@@ -56,6 +56,16 @@ function productHost(): ExecHost {
   return (globalThis as unknown as { Deno: ExecHost }).Deno;
 }
 
+/**
+ * The actual operational runtime version. The lookup belongs to this seam so
+ * no other product module resolves the host; callers compare the value with
+ * the reviewed inventory.
+ */
+export function hostRuntimeVersion(): string | undefined {
+  const host = (globalThis as unknown as { Deno?: { version?: { deno?: string } } }).Deno;
+  return host?.version?.deno;
+}
+
 function childEnvironment(env: Record<string, string | undefined> | undefined): Record<string, string> | undefined {
   if (!env) return undefined;
   const result: Record<string, string> = {};

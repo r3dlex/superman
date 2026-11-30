@@ -8,7 +8,7 @@ Preserve the already reviewed bootstrap configs; this ticket does not first enab
 
 **Blocked by:** 02
 
-**Status:** blocked
+**Status:** resolved
 
 **Kind:** behavior
 
