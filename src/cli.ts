@@ -46,7 +46,7 @@ export async function run(args: readonly string[], options: RunOptions = { cwd: 
         http: options.http,
         now: options.now,
         draft,
-        ticket: positional[0] ?? "",
+        ticket: positional[0] as string,
       });
     } catch {
       return { code: 2, stdout: "", stderr: "pr open: tool failure\n" };

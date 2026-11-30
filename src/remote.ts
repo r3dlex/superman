@@ -3,7 +3,9 @@
 // comparison, so the rule lives here once.
 
 export function normalizeRemote(url: string): string {
-  return (url.trim().split(/\r?\n/u)[0] ?? "")
+  return url
+    .trim()
+    .split(/\r?\n/u)[0]
     .replace(/^git@github\.com:/u, "")
     .replace(/^ssh:\/\/git@github\.com\//u, "")
     .replace(/^https?:\/\/[^@/]+@github\.com\//u, "")
