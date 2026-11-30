@@ -217,6 +217,7 @@ test("the probe accepts actual Deno and real Node and records the evidence", asy
     nodeDenoGlobal: "undefined",
   });
   expect(fake.calls.some((call) => call.args.some((arg) => /install|upgrade/u.test(arg)))).toBe(false);
+  expect(fake.calls.some((call) => call.args.some((arg) => arg.startsWith("--allow")))).toBe(false);
 });
 
 test("a Deno Node-compatibility shim named node is refused", async () => {
