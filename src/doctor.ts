@@ -1,0 +1,241 @@
+// `superman doctor` (spec §5.2, §9.3, §5.10). Every check is independent and
+// prints one line; a missing Trivy is a diagnostic that keeps exit 0 but says
+// the full local pre-PR/CI is blocked. The doctor never installs, repairs,
+// widens a grant or falls back to Node, and it never prints a credential.
+import { resolve } from "node:path";
+import { formatConfigError, loadConfig, type SupermanConfig } from "./config.ts";
+import { type ExecHost, exec } from "./exec.ts";
+import { appKeyProblem, createIdentity, defaultHttp, type Http, IdentityError } from "./identity.ts";
+import { formatLockError, loadLock } from "./lock.ts";
+import { type ReceiptInput, receiptDirectory, writeReceipt } from "./receipt.ts";
+import { probeRuntime, RuntimeProbeError } from "./runtime.ts";
+
+export type DoctorOptions = {
+  cwd: string;
+  host?: ExecHost;
+  env?: Record<string, string | undefined>;
+  http?: Http;
+  now?: () => number;
+};
+
+export type DoctorResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
+
+function normalizeRemote(url: string): string {
+  let value = url.trim().split(/\r?\n/u)[0] ?? "";
+  value = value
+    .replace(/^git@github\.com:/u, "")
+    .replace(/^ssh:\/\/git@github\.com\//u, "")
+    .replace(/^https?:\/\/[^@/]+@github\.com\//u, "")
+    .replace(/^https?:\/\/github\.com\//u, "")
+    .replace(/\.git$/u, "");
+  return value.toLowerCase();
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+function approverIn(output: string, approvers: string[]): string | undefined {
+  return approvers.find((approver) => new RegExp(`(^|[^\\w-])${escapeRegex(approver)}([^\\w-]|$)`, "mu").test(output));
+}
+
+function tokenScopes(output: string): string[] | undefined {
+  const line = /Token scopes:\s*(.+)/u.exec(output)?.[1];
+  if (!line) return undefined;
+  return line
+    .split(",")
+    .map((scope) => scope.trim().replace(/^['"]|['"]$/gu, ""))
+    .filter(Boolean);
+}
+
+function trivyVersion(output: string): string | undefined {
+  return /(?:^|\s)(?:Version:\s*)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/mu.exec(output)?.[1];
+}
+
+function asObject(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
+  const { config, errors } = loadConfig(options.cwd);
+  if (errors.length) return { code: 2, stdout: "", stderr: `${errors.map(formatConfigError).join("\n")}\n` };
+  if (!options.host) return { code: 0, stdout: "doctor: ok\n", stderr: "" };
+
+  const typed = config as SupermanConfig;
+  const env = options.env ?? process.env;
+  const now = options.now ?? Date.now;
+  const started = now();
+  const host = options.host;
+  const cwd = options.cwd;
+  const failures: string[] = [];
+  const diagnostics: string[] = [];
+  const results: ReceiptInput["results"] = [];
+  const tools: Record<string, unknown> = { superman: "0.0.0" };
+  let toolError = false;
+
+  const pass = (gate: string) => results.push({ gate, status: "pass" });
+  const fail = (gate: string, reason: string, tool = false) => {
+    failures.push(`doctor: ${reason}`);
+    results.push({ gate, status: "fail", reason });
+    if (tool) toolError = true;
+  };
+  const unarmed = (gate: string, reason: string) => {
+    diagnostics.push(`doctor: ${reason}`);
+    results.push({ gate, status: "unarmed", reason });
+  };
+
+  pass("config");
+
+  if (env.TSRS_FAST !== undefined) fail("tsrs", "TSRS_FAST is set; the pinned tsrs run is not reproducible");
+  else pass("tsrs");
+
+  if (env.ARCHGATE_TELEMETRY !== "0") {
+    const value = env.ARCHGATE_TELEMETRY === undefined ? "not set" : JSON.stringify(env.ARCHGATE_TELEMETRY);
+    fail("archgate", `ARCHGATE_TELEMETRY is ${value}; expected "0"`);
+  } else pass("archgate");
+
+  const auth = await exec(["gh", "auth", "status"], { cwd, env }, host);
+  const authOutput = `${auth.stdout}\n${auth.stderr}`;
+  if (auth.error?.code === "ENOENT") fail("auth-status", "gh is not installed", true);
+  else {
+    const approver = approverIn(authOutput, typed.identity.approvers);
+    if (approver) fail("auth-status", `gh auth status names an approver: ${approver}`);
+    else pass("auth-status");
+  }
+
+  const identity = createIdentity(typed, {
+    cwd,
+    env,
+    http: options.http ?? defaultHttp,
+    now,
+  });
+
+  const remote = identity.pushRemote();
+  const push = await exec(["git", "remote", "get-url", "--push", remote.name], { cwd, env }, host);
+  if (push.error || push.status !== 0) fail("push-remote", `push remote ${remote.name} is not configured`);
+  else if (normalizeRemote(push.stdout) !== remote.repo.toLowerCase()) {
+    fail("push-remote", `push remote ${remote.name} is ${normalizeRemote(push.stdout)}, expected ${remote.repo}`);
+  } else pass("push-remote");
+
+  let machineLogin: string | undefined;
+  if (typed.identity.agent.mode === "app") {
+    const suppliedKey = env.GH_TOKEN ? "GH_TOKEN" : env.GITHUB_TOKEN ? "GITHUB_TOKEN" : undefined;
+    if (suppliedKey) fail("identity", `independently supplied ${suppliedKey} cannot be verified as the agent`);
+    else {
+      const keyProblem = appKeyProblem(env);
+      if (keyProblem) fail("identity", keyProblem);
+      else {
+        try {
+          await identity.token();
+          pass("identity");
+        } catch (error) {
+          if (!(error instanceof IdentityError)) throw error;
+          fail("identity", error.message);
+        }
+      }
+    }
+  } else {
+    const user = await exec(["gh", "api", "/user"], { cwd, env }, host);
+    if (user.error || user.status !== 0) fail("identity", "identity check failed", true);
+    else {
+      const login = asObject(JSON.parse(user.stdout))?.login;
+      if (typeof login !== "string") fail("identity", "identity check failed", true);
+      else if (typed.identity.approvers.includes(login)) fail("identity", `agent identity is an approver: ${login}`);
+      else if (login !== identity.expectedAuthor()) {
+        fail("identity", `agent login is ${login}, expected ${identity.expectedAuthor()}`);
+      } else {
+        machineLogin = login;
+        pass("identity");
+      }
+    }
+    const scopes = tokenScopes(authOutput);
+    if (!scopes) unarmed("scopes", "machine-user token scopes are not reported by gh auth status");
+    else if (!scopes.includes("repo") || !scopes.includes("workflow")) {
+      fail("scopes", `machine-user token lacks the repo/workflow scopes: ${scopes.join(", ")}`);
+    } else pass("scopes");
+    if (machineLogin) {
+      const permission = await exec(
+        ["gh", "api", `repos/${typed.forge.repo}/collaborators/${machineLogin}/permission`],
+        { cwd, env },
+        host,
+      );
+      const value = permission.status === 0 ? asObject(JSON.parse(permission.stdout))?.permission : undefined;
+      if (permission.error || permission.status !== 0 || typeof value !== "string") {
+        fail("permission", "cannot read the machine-user collaborator permission", true);
+      } else if (value !== "read") fail("permission", `machine-user permission is ${value}, expected read`);
+      else pass("permission");
+    }
+  }
+
+  const { lock, errors: lockErrors } = loadLock(cwd);
+  if (lockErrors.length) for (const error of lockErrors) fail("lock", formatLockError(error));
+  else pass("lock");
+
+  const trivy = await exec(["trivy", "--version"], { cwd, env }, host);
+  if (trivy.error?.code === "ENOENT") {
+    unarmed("trivy", "trivy not found; full local pre-PR/CI is blocked without the required scan");
+  } else if (trivy.error || trivy.status !== 0) {
+    fail("trivy", "trivy --version failed", true);
+  } else {
+    const actual = trivyVersion(trivy.stdout);
+    const expected = lock?.tools.trivy;
+    if (!actual) fail("trivy", "trivy version is missing");
+    else if (expected && actual !== expected) fail("trivy", `trivy ${actual} does not match the lock pin ${expected}`);
+    else {
+      tools.trivy = actual;
+      pass("trivy");
+    }
+  }
+
+  const nodeMajor = lock?.tools.node;
+  if (!lock) {
+    // The lock failure above already names the missing policy input.
+  } else if (!nodeMajor) fail("runtime", "Node pin is missing from superman.lock.json");
+  else {
+    try {
+      const probe = await probeRuntime({ cwd, env, host, nodeMajor });
+      for (const failure of probe.check.failures) fail("runtime", failure);
+      if (!probe.check.failures.length) pass("runtime");
+      for (const item of probe.check.unarmed) unarmed(item.check, item.reason);
+      if (probe.observed.denoVersion) tools.deno = probe.observed.denoVersion;
+      if (probe.observed.nodeVersion) tools.node = probe.observed.nodeVersion;
+    } catch (error) {
+      if (!(error instanceof RuntimeProbeError)) throw error;
+      fail("runtime", error.message);
+    }
+  }
+
+  let receiptPath: string | undefined;
+  const gitPath = await exec(["git", "rev-parse", "--git-path", "superman/receipts"], { cwd, env }, host);
+  const head = await exec(["git", "rev-parse", "HEAD"], { cwd, env }, host);
+  if (gitPath.error || gitPath.status !== 0 || head.error || head.status !== 0) {
+    fail("receipt", "cannot resolve the receipt location", true);
+  } else {
+    const directory = receiptDirectory(cwd, gitPath.stdout.trim());
+    const headSha = head.stdout.trim();
+    receiptPath = resolve(directory, `doctor-${headSha}-${started}.json`);
+    try {
+      writeReceipt(receiptPath, {
+        kind: "doctor",
+        repo: typed.forge.repo,
+        headSha,
+        results,
+        verdict: failures.length ? "fail" : undefined,
+        tools,
+        startedAt: new Date(started).toISOString(),
+        durationMs: Math.max(0, now() - started),
+      });
+    } catch (error) {
+      receiptPath = undefined;
+      fail("receipt", `cannot write the doctor receipt: ${(error as Error).message}`, true);
+    }
+  }
+
+  if (failures.length) {
+    return { code: toolError ? 2 : 1, stdout: "", stderr: `${failures.join("\n")}\n`, receipt: receiptPath };
+  }
+  const diagnostic = diagnostics.length ? `${diagnostics.join("\n")}\n` : "";
+  return { code: 0, stdout: `doctor: ok\n${diagnostic}`, stderr: "", receipt: receiptPath };
+}

@@ -1,0 +1,686 @@
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, test } from "vitest";
+import { run } from "../src/cli.ts";
+import type { ExecHost } from "../src/exec.ts";
+import type { Http, HttpRequest } from "../src/identity.ts";
+
+const directories: string[] = [];
+afterEach(() => {
+  for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+
+const valid = readFileSync(new URL("./fixtures/config.valid.json", import.meta.url), "utf8");
+const now = 1_700_000_000_000;
+const DENO_VERSION = "deno 2.9.8 (stable, release, aarch64-apple-darwin)\nv8 14.2.231.9\ntypescript 5.9.2\n";
+const PLATFORM = `${process.platform}-${process.arch}`;
+const { privateKey } = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: "spki", format: "pem" },
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+});
+
+const EXPECTED_PERMISSIONS = {
+  actions: "read",
+  checks: "read",
+  contents: "write",
+  metadata: "read",
+  pull_requests: "write",
+  statuses: "read",
+  workflows: "write",
+};
+
+function sha(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+function directory(): string {
+  const path = mkdtempSync(join(tmpdir(), "superman-doctor-app-"));
+  directories.push(path);
+  return path;
+}
+
+type Fixture = { root: string; key: string; denoBin: string };
+
+function fixture(agent?: unknown): Fixture {
+  const root = directory();
+  const config = JSON.parse(valid) as Record<string, unknown>;
+  if (agent) (config.identity as Record<string, unknown>).agent = agent;
+  writeFileSync(join(root, "superman.config.json"), JSON.stringify(config));
+  writeFileSync(
+    join(root, "superman.lock.json"),
+    JSON.stringify({
+      version: 1,
+      pocock: { repo: "mattpocock/skills", sha: "0".repeat(40), files: {} },
+      overlay: { repo: "r3dlex/superman", version: "0.1.0", files: {} },
+      tools: { trivy: "0.76.1", node: "26" },
+    }),
+  );
+  mkdirSync(join(root, ".superman", "ci"), { recursive: true });
+  mkdirSync(join(root, "src"), { recursive: true });
+  writeFileSync(join(root, "src", "main.ts"), "export {};\n");
+  writeFileSync(
+    join(root, ".superman", "ci", "tool-assets.json"),
+    JSON.stringify({
+      deno: {
+        version: "2.9.8",
+        [PLATFORM]: { binarySha256: sha("deno") },
+        digests: [{ name: "entry", path: "src/main.ts", sha256: sha("export {};\n") }],
+      },
+    }),
+  );
+  const denoBin = join(root, "deno");
+  writeFileSync(denoBin, "deno");
+  const key = join(root, "app.pem");
+  writeFileSync(key, privateKey);
+  chmodSync(key, 0o600);
+  return { root, key, denoBin };
+}
+
+type Route = {
+  program: string;
+  args?: string[];
+  startsWith?: string;
+  stdout?: string;
+  stderr?: string;
+  code?: number;
+  missing?: boolean;
+};
+
+type Host = { host: ExecHost; calls: { program: string; args: string[] }[] };
+
+function fakeHost(routes: Route[]): Host {
+  const calls: { program: string; args: string[] }[] = [];
+  const stream = (value: string) =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        if (value) controller.enqueue(new TextEncoder().encode(value));
+        controller.close();
+      },
+    });
+  class FakeCommand {
+    private readonly route: Route;
+    constructor(program: string, options: { args: string[] }) {
+      calls.push({ program, args: options.args });
+      const route = routes.findLast(
+        (entry) =>
+          (entry.program === program || program.endsWith(`/${entry.program}`)) &&
+          (entry.args === undefined || entry.args.join("\u0000") === options.args.join("\u0000")) &&
+          (entry.startsWith === undefined || options.args.join(" ").startsWith(entry.startsWith)),
+      );
+      if (!route) throw new Error(`unexpected ${program} ${options.args.join(" ")}`);
+      if (route.missing) throw Object.assign(new Error(`missing ${program}`), { name: "NotFound" });
+      this.route = route;
+    }
+    spawn() {
+      return {
+        pid: 1,
+        stdout: stream(this.route.stdout ?? ""),
+        stderr: stream(this.route.stderr ?? ""),
+        status: Promise.resolve({ code: this.route.code ?? 0, signal: null }),
+        kill() {},
+      };
+    }
+  }
+  return {
+    host: { Command: FakeCommand as unknown as ExecHost["Command"], kill() {}, cwd: () => "/fake" },
+    calls,
+  };
+}
+
+type Call = { url: string; init: HttpRequest };
+
+function fakeHttp(routes: Record<string, { status?: number; body: unknown }>): { http: Http; calls: Call[] } {
+  const calls: Call[] = [];
+  const http: Http = async (url, init) => {
+    calls.push({ url, init });
+    const route = routes[url];
+    if (!route) return { status: 404, text: async () => JSON.stringify({ message: "not found" }) };
+    return { status: route.status ?? 200, text: async () => JSON.stringify(route.body) };
+  };
+  return { http, calls };
+}
+
+function appRoutes(overrides: Record<string, { status?: number; body: unknown }> = {}) {
+  return {
+    "https://api.github.com/app": { body: { id: 123456, slug: "r3dlex-superman-bot" } },
+    "https://api.github.com/app/installations?per_page=100": {
+      body: [
+        {
+          id: 99,
+          app_id: 123456,
+          account: { login: "r3dlex" },
+          permissions: EXPECTED_PERMISSIONS,
+          repository_selection: "selected",
+        },
+      ],
+    },
+    "https://api.github.com/app/installations/99": {
+      body: {
+        id: 99,
+        app_id: 123456,
+        account: { login: "r3dlex" },
+        permissions: EXPECTED_PERMISSIONS,
+        repository_selection: "selected",
+      },
+    },
+    "https://api.github.com/app/installations/99/access_tokens": {
+      body: {
+        token: "ghs_installation_token",
+        expires_at: new Date(now + 3_600_000).toISOString(),
+        permissions: EXPECTED_PERMISSIONS,
+        repository_selection: "selected",
+      },
+    },
+    "https://api.github.com/installation/repositories?per_page=100&page=1": {
+      body: { total_count: 1, repositories: [{ full_name: "r3dlex/superman" }] },
+    },
+    ...overrides,
+  };
+}
+
+function baseRoutes(overrides: Route[] = []): Route[] {
+  return [
+    {
+      program: "git",
+      args: ["remote", "get-url", "--push", "origin"],
+      stdout: "https://github.com/r3dlex/superman.git\n",
+    },
+    {
+      program: "gh",
+      args: ["auth", "status"],
+      stdout:
+        "github.com\n  ✓ Logged in to github.com account r3dlex-superman-bot[bot]\n  - Token scopes: 'repo', 'workflow'\n",
+    },
+    { program: "trivy", args: ["--version"], stdout: "Version: 0.76.1\n" },
+    { program: "deno", args: ["--version"], stdout: DENO_VERSION },
+    {
+      program: "deno",
+      startsWith: "eval",
+      stdout: '{"main":"file:///repo/src/main.ts","exec":"/opt/deno"}\n',
+    },
+    { program: "node", args: ["--version"], stdout: "v26.0.0\n" },
+    { program: "node", args: ["-p", "typeof Deno"], stdout: "undefined\n" },
+    { program: "git", args: ["rev-parse", "--git-path", "superman/receipts"], stdout: ".git/superman/receipts\n" },
+    { program: "git", args: ["rev-parse", "HEAD"], stdout: `${"a".repeat(40)}\n` },
+    ...overrides,
+  ];
+}
+
+function environment(
+  data: Fixture,
+  overrides: Record<string, string | undefined> = {},
+): Record<string, string | undefined> {
+  return {
+    ARCHGATE_TELEMETRY: "0",
+    SUPERMAN_APP_KEY_PATH: data.key,
+    SUPERMAN_DENO_BIN: data.denoBin,
+    SUPERMAN_NODE_BIN: "node",
+    PATH: "/bin",
+    ...overrides,
+  };
+}
+
+async function doctor(
+  data: Fixture,
+  routes: Route[] = baseRoutes(),
+  env = environment(data),
+  http = fakeHttp(appRoutes()),
+) {
+  return run(["doctor"], { cwd: data.root, host: fakeHost(routes).host, env, http: http.http, now: () => now });
+}
+
+function receiptText(path: string): string {
+  return readFileSync(path, "utf8");
+}
+
+test("app mode passes with a verified installation, minted token and a doctor receipt", async () => {
+  const data = fixture();
+  const fake = fakeHttp(appRoutes());
+  const result = await doctor(data, baseRoutes(), environment(data), fake);
+
+  expect(result).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "", receipt: expect.any(String) });
+  const receipt = receiptText(result.receipt ?? "");
+  expect(receipt).not.toContain("ghs_installation_token");
+  expect(JSON.parse(receipt)).toMatchObject({
+    kind: "doctor",
+    repo: "r3dlex/superman",
+    verdict: "pass",
+    results: expect.arrayContaining([
+      { gate: "identity", status: "pass" },
+      { gate: "trivy", status: "pass" },
+      { gate: "runtime", status: "pass" },
+    ]),
+  });
+  expect(fake.calls.some((call) => call.url.endsWith("/user"))).toBe(false);
+});
+
+test("an independently supplied token is unverifiable as the agent and fails alone", async () => {
+  const data = fixture();
+  const fake = fakeHttp(appRoutes());
+  const result = await doctor(data, baseRoutes(), environment(data, { GH_TOKEN: "a-user-token" }), fake);
+  expect(result).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "doctor: independently supplied GH_TOKEN cannot be verified as the agent\n",
+    receipt: expect.any(String),
+  });
+  expect(fake.calls.some((call) => call.url.endsWith("/user"))).toBe(false);
+  expect(receiptText(result.receipt ?? "")).not.toContain("a-user-token");
+});
+
+test("a push remote that is not the App upstream fails alone", async () => {
+  const data = fixture();
+  const result = await doctor(
+    data,
+    baseRoutes([
+      { program: "git", args: ["remote", "get-url", "--push", "origin"], stdout: "git@github.com:other/repo.git\n" },
+    ]),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: push remote origin is other/repo, expected r3dlex/superman\n");
+});
+
+test("installation permissions outside the expected set fail alone", async () => {
+  const data = fixture();
+  const result = await doctor(
+    data,
+    baseRoutes(),
+    environment(data),
+    fakeHttp(
+      appRoutes({
+        "https://api.github.com/app/installations/99": {
+          body: {
+            id: 99,
+            app_id: 123456,
+            account: { login: "r3dlex" },
+            permissions: { ...EXPECTED_PERMISSIONS, administration: "write" },
+            repository_selection: "selected",
+          },
+        },
+      }),
+    ),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("doctor: installation permissions differ from the expected set");
+  expect(result.stderr.trim().split("\n")).toHaveLength(1);
+});
+
+test("token permissions outside the expected set fail alone", async () => {
+  const data = fixture();
+  const result = await doctor(
+    data,
+    baseRoutes(),
+    environment(data),
+    fakeHttp(
+      appRoutes({
+        "https://api.github.com/app/installations/99/access_tokens": {
+          body: {
+            token: "ghs_installation_token",
+            expires_at: new Date(now + 3_600_000).toISOString(),
+            permissions: { ...EXPECTED_PERMISSIONS, issues: "write" },
+            repository_selection: "selected",
+          },
+        },
+      }),
+    ),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("doctor: token permissions differ from the expected set");
+  expect(result.stderr.trim().split("\n")).toHaveLength(1);
+});
+
+test("repository coverage beyond identity.agent.app.repos fails alone", async () => {
+  const data = fixture();
+  const result = await doctor(
+    data,
+    baseRoutes(),
+    environment(data),
+    fakeHttp(
+      appRoutes({
+        "https://api.github.com/installation/repositories?per_page=100&page=1": {
+          body: {
+            total_count: 2,
+            repositories: [{ full_name: "r3dlex/superman" }, { full_name: "r3dlex/extra" }],
+          },
+        },
+      }),
+    ),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: installation covers repos beyond identity.agent.app.repos: r3dlex/extra\n");
+});
+
+test("an approver in gh auth status fails alone", async () => {
+  const data = fixture();
+  const result = await doctor(
+    data,
+    baseRoutes([
+      {
+        program: "gh",
+        args: ["auth", "status"],
+        stdout: "github.com\n  ✓ Logged in to github.com account br4vesirrobin\n  - Token scopes: 'repo', 'workflow'\n",
+      },
+    ]),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: gh auth status names an approver: br4vesirrobin\n");
+});
+
+test("TSRS_FAST and a non-zero ARCHGATE_TELEMETRY each fail on one line", async () => {
+  const data = fixture();
+  const fast = await doctor(data, baseRoutes(), environment(data, { TSRS_FAST: "1" }));
+  expect(fast.code).toBe(1);
+  expect(fast.stderr).toBe("doctor: TSRS_FAST is set; the pinned tsrs run is not reproducible\n");
+
+  const telemetry = await doctor(data, baseRoutes(), environment(data, { ARCHGATE_TELEMETRY: "1" }));
+  expect(telemetry.code).toBe(1);
+  expect(telemetry.stderr).toBe('doctor: ARCHGATE_TELEMETRY is "1"; expected "0"\n');
+});
+
+test("missing Trivy is a diagnostic with exit 0 that names the blocked full run", async () => {
+  const data = fixture();
+  const result = await doctor(data, baseRoutes([{ program: "trivy", args: ["--version"], missing: true }]));
+  expect(result.code).toBe(0);
+  expect(result.stdout).toBe(
+    "doctor: ok\ndoctor: trivy not found; full local pre-PR/CI is blocked without the required scan\n",
+  );
+  expect(result.stdout).not.toContain("G11 runs in CI only");
+  expect(JSON.parse(receiptText(result.receipt ?? ""))).toMatchObject({
+    verdict: "pass",
+    results: expect.arrayContaining([
+      {
+        gate: "trivy",
+        status: "unarmed",
+        reason: "trivy not found; full local pre-PR/CI is blocked without the required scan",
+      },
+    ]),
+  });
+});
+
+test("a Trivy version different from the lock pin fails", async () => {
+  const data = fixture();
+  const result = await doctor(
+    data,
+    baseRoutes([{ program: "trivy", args: ["--version"], stdout: "Version: 0.76.0\n" }]),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: trivy 0.76.0 does not match the lock pin 0.76.1\n");
+});
+
+test("a runtime version different from the pin fails", async () => {
+  const data = fixture();
+  const result = await doctor(
+    data,
+    baseRoutes([
+      {
+        program: "deno",
+        args: ["--version"],
+        stdout: "deno 2.9.7 (stable, release, aarch64-apple-darwin)\nv8 14.2.231.9\ntypescript 5.9.2\n",
+      },
+    ]),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: deno version is 2.9.7, expected 2.9.8\n");
+});
+
+test("a missing lock is one line and does not invent a Node pin", async () => {
+  const data = fixture();
+  rmSync(join(data.root, "superman.lock.json"));
+  const result = await doctor(data);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: superman.lock.json: not found\n");
+});
+
+test("every failing condition is one line and the whole output stays within about 2 KB", async () => {
+  const data = fixture();
+  const result = await doctor(
+    data,
+    baseRoutes([
+      { program: "git", args: ["remote", "get-url", "--push", "origin"], stdout: "git@github.com:other/repo.git\n" },
+      {
+        program: "gh",
+        args: ["auth", "status"],
+        stdout: "github.com\n  ✓ Logged in to github.com account br4vesirrobin\n  - Token scopes: 'repo', 'workflow'\n",
+      },
+      { program: "trivy", args: ["--version"], stdout: "Version: 0.76.0\n" },
+      {
+        program: "deno",
+        args: ["--version"],
+        stdout: "deno 2.9.7 (stable, release, aarch64-apple-darwin)\nv8 1\ntypescript 1\n",
+      },
+    ]),
+    environment(data, { GH_TOKEN: "supplied", TSRS_FAST: "1", ARCHGATE_TELEMETRY: "1" }),
+  );
+  const lines = result.stderr.trim().split("\n");
+  expect(result.code).toBe(1);
+  expect(lines.length).toBeGreaterThanOrEqual(6);
+  expect(lines.every((line) => line.startsWith("doctor: "))).toBe(true);
+  expect(Buffer.byteLength(result.stderr, "utf8")).toBeLessThan(2048);
+});
+
+test("the doctor receipt is deterministic across two runs with the same clock", async () => {
+  const data = fixture();
+  const first = await doctor(data);
+  const before = receiptText(first.receipt ?? "");
+  const second = await doctor(data);
+  expect(second.receipt).toBe(first.receipt);
+  expect(receiptText(second.receipt ?? "")).toBe(before);
+  expect(readdirSync(join(data.root, ".git", "superman", "receipts"))).toHaveLength(1);
+});
+
+const machineAgent = { mode: "machine-user", login: "r3dlex-bot" };
+
+function machineRoutes(overrides: Route[] = []): Route[] {
+  return baseRoutes([
+    {
+      program: "git",
+      args: ["remote", "get-url", "--push", "origin"],
+      stdout: "https://github.com/r3dlex-bot/superman.git\n",
+    },
+    {
+      program: "gh",
+      args: ["auth", "status"],
+      stdout: "github.com\n  ✓ Logged in to github.com account r3dlex-bot\n  - Token scopes: 'repo', 'workflow'\n",
+    },
+    { program: "gh", args: ["api", "/user"], stdout: '{"login":"r3dlex-bot"}\n' },
+    {
+      program: "gh",
+      args: ["api", "repos/r3dlex/superman/collaborators/r3dlex-bot/permission"],
+      stdout: '{"permission":"read"}\n',
+    },
+    ...overrides,
+  ]);
+}
+
+function machineEnvironment(
+  data: Fixture,
+  overrides: Record<string, string | undefined> = {},
+): Record<string, string | undefined> {
+  return {
+    ARCHGATE_TELEMETRY: "0",
+    GH_TOKEN: "bot-pat",
+    SUPERMAN_DENO_BIN: data.denoBin,
+    SUPERMAN_NODE_BIN: "node",
+    PATH: "/bin",
+    ...overrides,
+  };
+}
+
+test("machine-user mode passes with a read collaborator and the bot fork", async () => {
+  const data = fixture(machineAgent);
+  const result = await doctor(data, machineRoutes(), machineEnvironment(data), fakeHttp({}));
+  expect(result).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "", receipt: expect.any(String) });
+  const receipt = receiptText(result.receipt ?? "");
+  expect(receipt).not.toContain("bot-pat");
+});
+
+test("machine-user mode refuses an approver login", async () => {
+  const data = fixture(machineAgent);
+  const result = await doctor(
+    data,
+    machineRoutes([{ program: "gh", args: ["api", "/user"], stdout: '{"login":"br4vesirrobin"}\n' }]),
+    machineEnvironment(data),
+    fakeHttp({}),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: agent identity is an approver: br4vesirrobin\n");
+});
+
+test("machine-user mode refuses a login that is not the configured bot", async () => {
+  const data = fixture(machineAgent);
+  const result = await doctor(
+    data,
+    machineRoutes([{ program: "gh", args: ["api", "/user"], stdout: '{"login":"someone-else"}\n' }]),
+    machineEnvironment(data),
+    fakeHttp({}),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: agent login is someone-else, expected r3dlex-bot\n");
+});
+
+test("machine-user mode refuses a collaborator permission other than read", async () => {
+  const data = fixture(machineAgent);
+  const result = await doctor(
+    data,
+    machineRoutes([
+      {
+        program: "gh",
+        args: ["api", "repos/r3dlex/superman/collaborators/r3dlex-bot/permission"],
+        stdout: '{"permission":"write"}\n',
+      },
+    ]),
+    machineEnvironment(data),
+    fakeHttp({}),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: machine-user permission is write, expected read\n");
+});
+
+test("machine-user mode refuses a token without the repo/workflow scopes", async () => {
+  const data = fixture(machineAgent);
+  const result = await doctor(
+    data,
+    machineRoutes([
+      {
+        program: "gh",
+        args: ["auth", "status"],
+        stdout: "github.com\n  ✓ Logged in to github.com account r3dlex-bot\n  - Token scopes: 'read:org'\n",
+      },
+    ]),
+    machineEnvironment(data),
+    fakeHttp({}),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: machine-user token lacks the repo/workflow scopes: read:org\n");
+});
+
+test("machine-user mode refuses an upstream push remote", async () => {
+  const data = fixture(machineAgent);
+  const result = await doctor(data, machineRoutes(), machineEnvironment(data), fakeHttp({}));
+  expect(result.code).toBe(0);
+  const wrong = await doctor(
+    data,
+    machineRoutes([
+      {
+        program: "git",
+        args: ["remote", "get-url", "--push", "origin"],
+        stdout: "https://github.com/r3dlex/superman.git\n",
+      },
+    ]),
+    machineEnvironment(data),
+    fakeHttp({}),
+  );
+  expect(wrong.code).toBe(1);
+  expect(wrong.stderr).toBe("doctor: push remote origin is r3dlex/superman, expected r3dlex-bot/superman\n");
+});
+
+test("a failed identity read is a tool error, not a green result", async () => {
+  const data = fixture(machineAgent);
+  const result = await doctor(
+    data,
+    machineRoutes([{ program: "gh", args: ["api", "/user"], stdout: "", code: 1 }]),
+    machineEnvironment(data),
+    fakeHttp({}),
+  );
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("doctor: identity check failed");
+});
+
+test("an app key file wider than 600 fails with one line", async () => {
+  const data = fixture();
+  chmodSync(data.key, 0o644);
+  const result = await doctor(data);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(`doctor: app key file is readable by others: ${data.key}\n`);
+});
+
+test("a missing or unset app key file fails closed", async () => {
+  const data = fixture();
+  const missing = join(data.root, "absent.pem");
+  const missingResult = await doctor(data, baseRoutes(), environment(data, { SUPERMAN_APP_KEY_PATH: missing }));
+  expect(missingResult.code).toBe(1);
+  expect(missingResult.stderr).toBe(`doctor: app key file is missing: ${missing}\n`);
+
+  const unsetResult = await doctor(data, baseRoutes(), environment(data, { SUPERMAN_APP_KEY_PATH: undefined }));
+  expect(unsetResult.code).toBe(1);
+  expect(unsetResult.stderr).toBe("doctor: SUPERMAN_APP_KEY_PATH is not set\n");
+});
+
+test("a wrong App id fails alone", async () => {
+  const data = fixture({
+    mode: "app",
+    app: {
+      appId: 999,
+      slug: "r3dlex-superman-bot",
+      botLogin: "r3dlex-superman-bot[bot]",
+      installationOwner: "r3dlex",
+      repos: ["r3dlex/superman"],
+    },
+  });
+  const result = await doctor(data);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: App id is 123456, expected 999\n");
+});
+
+test("a bot login that does not match the App slug fails alone", async () => {
+  const data = fixture({
+    mode: "app",
+    app: {
+      appId: 123456,
+      slug: "r3dlex-superman-bot",
+      botLogin: "r3dlex-other[bot]",
+      installationOwner: "r3dlex",
+      repos: ["r3dlex/superman"],
+    },
+  });
+  const result = await doctor(data);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: botLogin r3dlex-other[bot] does not match App slug r3dlex-superman-bot\n");
+});
+
+test("a wrong installation account fails alone", async () => {
+  const data = fixture();
+  const result = await doctor(
+    data,
+    baseRoutes(),
+    environment(data),
+    fakeHttp(
+      appRoutes({
+        "https://api.github.com/app/installations/99": {
+          body: {
+            id: 99,
+            app_id: 123456,
+            account: { login: "someone-else" },
+            permissions: EXPECTED_PERMISSIONS,
+            repository_selection: "selected",
+          },
+        },
+      }),
+    ),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: installation account is someone-else, expected r3dlex\n");
+});

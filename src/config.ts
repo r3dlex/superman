@@ -35,7 +35,7 @@ function parseConfigText(text: string): { config?: unknown; errors: SchemaError[
   return { config, errors: validateSchema(config, readSchema("config")) };
 }
 
-export function loadConfig(cwd: string): { config?: unknown; errors: SchemaError[] } {
+export function loadConfig(cwd: string): { config?: SupermanConfig; errors: SchemaError[] } {
   let text: string;
   try {
     text = readFileSync(resolve(cwd, "superman.config.json"), "utf8");
@@ -45,7 +45,7 @@ export function loadConfig(cwd: string): { config?: unknown; errors: SchemaError
   }
   const parsed = parseConfigText(text);
   if (parsed.errors.length) return { errors: parsed.errors };
-  return parsed;
+  return { config: parsed.config as SupermanConfig, errors: [] };
 }
 
 export function formatConfigError(error: SchemaError): string {

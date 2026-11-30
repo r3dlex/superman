@@ -32,7 +32,7 @@ type DoctorRun = (
 const doctor = (cwd: string) => (run as unknown as DoctorRun)(["doctor"], { cwd });
 
 test("a valid config returns 0 with no error lines", async () => {
-  expect(await doctor(fixture())).toEqual({ code: 0, stdout: "doctor: config ok\n", stderr: "" });
+  expect(await doctor(fixture())).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "" });
 });
 
 test("an unknown key is one line naming its JSON pointer", async () => {
@@ -142,7 +142,7 @@ test("doctor without an explicit cwd reads the process cwd", async () => {
   const previous = process.cwd();
   process.chdir(cwd);
   try {
-    expect(await run(["doctor"])).toEqual({ code: 0, stdout: "doctor: config ok\n", stderr: "" });
+    expect(await run(["doctor"])).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "" });
   } finally {
     process.chdir(previous);
   }

@@ -28,6 +28,11 @@ async function runEntry(
     exit: (code: number) => {
       captured.code = code;
     },
+    Command: class {
+      constructor() {
+        throw Object.assign(new Error("not found"), { name: "NotFound" });
+      }
+    },
   };
   try {
     vi.resetModules();
@@ -54,7 +59,11 @@ test("the Deno entry passes its cwd into doctor", async () => {
   const directory = mkdtempSync(join(tmpdir(), "superman-main-doctor-"));
   try {
     cpSync(new URL("./fixtures/config.valid.json", import.meta.url), join(directory, "superman.config.json"));
-    expect(await runEntry(["doctor"], directory)).toEqual({ stdout: "doctor: config ok\n", stderr: "", code: 0 });
+    const result = await runEntry(["doctor"], directory);
+    expect(result.code).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).not.toContain("superman.config.json: not found");
+    expect(result.stderr).toContain("doctor: gh is not installed");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
