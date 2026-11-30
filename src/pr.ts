@@ -2,9 +2,10 @@
 // the selected agent identity, opens or reuses that ticket's one PR, and never
 // approves, merges or requests a review. A brought ticket is accepted only when
 // the branch adds exactly its one regular ticket file, numbered as the branch.
-import { formatConfigError, loadConfig, type SupermanConfig } from "./config.ts";
+import { loadConfigOrFail, type SupermanConfig } from "./config.ts";
 import { type ExecHost, type ExecResult, exec } from "./exec.ts";
 import { createIdentity, defaultHttp, type Http, IdentityError } from "./identity.ts";
+import { escapeRegex, normalizeRemote } from "./remote.ts";
 
 export type PrOpenOptions = {
   cwd: string;
@@ -48,18 +49,8 @@ type PullRequest = {
 };
 type PullRequestView = PullRequest & { headRefOid: string };
 
-function normalizeRemote(url: string): string {
-  return (url.trim().split(/\r?\n/u)[0] ?? "")
-    .replace(/^git@github\.com:/u, "")
-    .replace(/^ssh:\/\/git@github\.com\//u, "")
-    .replace(/^https?:\/\/[^@/]+@github\.com\//u, "")
-    .replace(/^https?:\/\/github\.com\//u, "")
-    .replace(/\.git$/u, "")
-    .toLowerCase();
-}
-
 function branchTemplate(template: string): RegExp {
-  const escaped = template.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const escaped = escapeRegex(template);
   return new RegExp(`^${escaped.replace("\\{slug\\}", "([A-Za-z0-9._-]+)").replace("\\{nn\\}", "(\\d+)")}$`, "u");
 }
 
@@ -377,8 +368,8 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
 }
 
 export async function runPrOpen(options: PrOpenOptions): Promise<PrOpenResult> {
-  const { config, errors } = loadConfig(options.cwd);
-  if (errors.length) return { code: 2, stdout: "", stderr: `${errors.map(formatConfigError).join("\n")}\n` };
+  const loaded = loadConfigOrFail(options.cwd);
+  if (!loaded.ok) return loaded.failure;
   if (!options.host) return { code: 2, stdout: "", stderr: "pr open: no exec host\n" };
   const context: Context = {
     cwd: options.cwd,
@@ -388,7 +379,7 @@ export async function runPrOpen(options: PrOpenOptions): Promise<PrOpenResult> {
     now: options.now ?? Date.now,
   };
   try {
-    return { code: 0, stdout: await openTicketPr(config as SupermanConfig, context, options), stderr: "" };
+    return { code: 0, stdout: await openTicketPr(loaded.config, context, options), stderr: "" };
   } catch (error) {
     if (error instanceof Refusal) return { code: error.code, stdout: "", stderr: `pr open: ${error.message}\n` };
     throw error;

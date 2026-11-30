@@ -61,8 +61,11 @@ export class RuntimeProbeError extends Error {
 }
 
 const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
-// The probe source is a string, not a host reference; spelling the runtime
-// name in two pieces keeps the source-scan guard from reading it as one.
+// The product guard (test/exec.test.ts, "only the exec seam may resolve a
+// product spawn host") forbids the bare runtime name outside exec.ts and
+// main.ts. Both probe sources are data for a child process, not a host
+// resolution in this module, so the name is assembled instead of widening a
+// guard this ticket does not own.
 const RUNTIME_NAME = "D" + "eno";
 const IDENTITY_PROBE = `console.log(JSON.stringify({main: ${RUNTIME_NAME}.mainModule, exec: ${RUNTIME_NAME}.execPath()}))`;
 

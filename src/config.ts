@@ -33,3 +33,17 @@ export function formatConfigError(error: SchemaError): string {
     ? `superman.config.json: ${error.pointer}: ${error.message}`
     : `superman.config.json: ${error.message}`;
 }
+
+export function configErrorText(errors: SchemaError[]): string {
+  return `${errors.map(formatConfigError).join("\n")}\n`;
+}
+
+export type ConfigFailure = { code: 2; stdout: ""; stderr: string };
+
+export function loadConfigOrFail(
+  cwd: string,
+): { ok: true; config: SupermanConfig } | { ok: false; failure: ConfigFailure } {
+  const { config, errors } = loadConfig(cwd);
+  if (errors.length || !config) return { ok: false, failure: { code: 2, stdout: "", stderr: configErrorText(errors) } };
+  return { ok: true, config };
+}

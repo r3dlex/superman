@@ -3,12 +3,13 @@
 // the full local pre-PR/CI is blocked. The doctor never installs, repairs,
 // widens a grant or falls back to Node, and it never prints a credential.
 import { resolve } from "node:path";
-import { formatConfigError, loadConfig, type SupermanConfig } from "./config.ts";
+import { loadConfigOrFail } from "./config.ts";
 import { type ExecHost, exec } from "./exec.ts";
 import { appKeyProblem, createIdentity, defaultHttp, type Http, IdentityError } from "./identity.ts";
 import { asObject } from "./json.ts";
 import { formatLockError, type Lock, loadLock } from "./lock.ts";
 import { type ReceiptInput, receiptDirectory, writeReceipt } from "./receipt.ts";
+import { escapeRegex, normalizeRemote } from "./remote.ts";
 import { probeRuntime, RuntimeProbeError } from "./runtime.ts";
 
 export type DoctorOptions = {
@@ -20,21 +21,6 @@ export type DoctorOptions = {
 };
 
 export type DoctorResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
-
-function normalizeRemote(url: string): string {
-  let value = url.trim().split(/\r?\n/u)[0] ?? "";
-  value = value
-    .replace(/^git@github\.com:/u, "")
-    .replace(/^ssh:\/\/git@github\.com\//u, "")
-    .replace(/^https?:\/\/[^@/]+@github\.com\//u, "")
-    .replace(/^https?:\/\/github\.com\//u, "")
-    .replace(/\.git$/u, "");
-  return value.toLowerCase();
-}
-
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-}
 
 function approverIn(output: string, approvers: string[]): string | undefined {
   return approvers.find((approver) => new RegExp(`(^|[^\\w-])${escapeRegex(approver)}([^\\w-]|$)`, "mu").test(output));
@@ -98,11 +84,13 @@ async function checkPins(
 }
 
 export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
-  const { config, errors } = loadConfig(options.cwd);
-  if (errors.length) return { code: 2, stdout: "", stderr: `${errors.map(formatConfigError).join("\n")}\n` };
+  const loaded = loadConfigOrFail(options.cwd);
+  if (!loaded.ok) return loaded.failure;
+  // A host-less run is the config-only doctor ticket 02 shipped; main.ts always
+  // wires the host, and `pr open` has no such mode.
   if (!options.host) return { code: 0, stdout: "doctor: ok\n", stderr: "" };
 
-  const typed = config as SupermanConfig;
+  const typed = loaded.config;
   const env = options.env ?? process.env;
   const now = options.now ?? Date.now;
   const started = now();
