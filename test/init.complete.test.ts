@@ -487,16 +487,20 @@ test("a global hooksPath is refused without changing global Git config", async (
   expect(git(cwd, "config", "--global", "--get", "core.hooksPath")).toBe("/tmp/foreign-hooks");
 });
 
-test("init runs no native installer, reset, stage or stash", async () => {
+test("init spawns only its read-only Git queries and the one repo-local hooksPath write", async () => {
   const cwd = fixture();
   const calls: string[] = [];
   expect((await init(cwd, [], calls)).code).toBe(0);
-  const joined = calls.join("\n");
-  expect(joined).not.toMatch(/lefthook\s+install/u);
-  expect(joined).not.toContain("--reset-hooks-path");
-  expect(joined).not.toMatch(/git\s+stash/u);
-  expect(joined).not.toMatch(/git\s+add/u);
-  expect(joined).toContain("git config --local core.hooksPath .superman/hooks");
+  // An allowlist, so any installer, reset, stage, stash or other spawn fails it.
+  expect(calls).toEqual([
+    "git rev-parse --show-toplevel",
+    "git rev-parse --git-path hooks",
+    "git config --global --get core.hooksPath",
+    "git config --local --get core.hooksPath",
+    "git config --local --get core.hooksPath",
+    "git rev-parse --path-format=absolute --git-dir --git-common-dir",
+    "git config --local core.hooksPath .superman/hooks",
+  ]);
 });
 
 test("a linked worktree leaves the shared core.hooksPath unchanged and says hooks are off", async () => {

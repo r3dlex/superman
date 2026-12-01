@@ -34,9 +34,7 @@ export function provisioningErrors(
   if (!argv.includes("--frozen-lockfile")) errors.push("provision: --frozen-lockfile is required");
   if (!argv.includes("--ignore-scripts") && !suppressedByNpmrc(npmrc)) {
     errors.push("provision: lifecycle scripts must be suppressed by --ignore-scripts or .npmrc");
-  }
-  if (env.LEFTHOOK !== undefined && !argv.includes("--ignore-scripts") && !suppressedByNpmrc(npmrc)) {
-    errors.push("provision: LEFTHOOK is not a lifecycle-script suppression");
+    if (env.LEFTHOOK !== undefined) errors.push("provision: LEFTHOOK is not a lifecycle-script suppression");
   }
   if (argv.includes("--force")) errors.push("provision: --force is not allowed");
   if (argv.some((entry) => entry === "lefthook" || entry === "postinstall" || entry === "install-scripts")) {

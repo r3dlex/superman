@@ -78,7 +78,7 @@ export function computeScope(entries: StagedEntry[], config: SupermanConfig, bra
  * as a pass.
  */
 export function testCommands(scope: Scope, config: SupermanConfig): string[][] {
-  if (scope.deleted.length && config.gates.test) return [[...config.gates.test]];
+  if (scope.deleted.length) return [[...config.gates.test]];
   const commands: string[][] = [];
   if (scope.testFiles.length) commands.push([...config.gates.test, ...scope.testFiles]);
   if (scope.sourceFiles.length && config.gates.testRelated) {

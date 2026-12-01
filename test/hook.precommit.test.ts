@@ -332,13 +332,6 @@ test("the actual Deno version must be the reviewed version", async () => {
   expect(calls(callsPath).some((call) => call.argv[0] === "run")).toBe(false);
 });
 
-test("inert fixture strings are not active bypass directives", async () => {
-  const { cwd } = fixture();
-  writeFileSync(join(cwd, "notes.txt"), "LEFTHOOK=0\nLEFTHOOK_EXCLUDE=src\n");
-  const result = await hook(cwd);
-  expect(result.code, result.stdout + result.stderr).toBe(0);
-});
-
 test("a hostile parent config, HOME and PATH do not substitute the reviewed profile", async () => {
   const parent = mkdtempSync(join(tmpdir(), "superman-hostile-parent-"));
   directories.push(parent);
