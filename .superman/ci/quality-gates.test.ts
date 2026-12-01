@@ -795,6 +795,24 @@ function overBudgetCandidate(repo: ReturnType<typeof reviewedMutationFixture>) {
   });
 }
 
+test("the ci stage hands a slow-lane-required G6 to g6-slow as deferred, never pass and never a job failure", (t) => {
+  const repo = reviewedMutationFixture(t, 2);
+  overBudgetCandidate(repo);
+  const ci = repo.runGate("G6", ["--stage", "ci", "--mutation-lane", "fast"], {}, 120_000);
+  assert.equal(ci.status, 0, ci.output);
+  const result = ci.receipt.results[0];
+  assert.equal(result.status, "deferred");
+  assert.equal(result.reason, "slow lane: g6-slow carries the verdict");
+  assert.equal(result.kind, "slow-lane-required");
+  assert.deepEqual(result.slowLane, { required: true, mutants: 3, budget: 2 });
+  assert.equal(ci.receipt.verdict, "deferred");
+  // A local stage has no g6-slow job to carry the verdict: it stays a failure.
+  const local = repo.runGate("G6", ["--mutation-lane", "fast"], {}, 120_000);
+  assert.equal(local.status, 1, local.output);
+  assert.equal(local.receipt.results[0].status, "fail");
+  assert.equal(local.receipt.verdict, "fail");
+});
+
 test("a recorded mutation refresh is measured whole, cites its decision and shows the floor it moves", (t) => {
   const repo = reviewedMutationFixture(t);
   const base = repo.git("rev-parse", "HEAD").trim();

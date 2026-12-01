@@ -627,6 +627,16 @@ try {
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       const kind = failureKind(error);
+      // In CI the required g6-slow job measures a selection the fast lane's
+      // budget routed to it, so the ci stage records that one failure kind as
+      // deferred: never pass, and not this job's failure. A local stage has no
+      // g6-slow job, so there it stays a failure.
+      if (kind === "slow-lane-required" && stage === "ci") {
+        const deferred = "slow lane: g6-slow carries the verdict";
+        results.push({ gate, status: "deferred", reason: deferred, kind, ...(error as GateFailure).evidence });
+        console.log(`${gate}: deferred (${deferred})`);
+        continue;
+      }
       results.push({
         gate,
         status: "fail",
@@ -657,7 +667,9 @@ try {
   const failed = results.some((result) => result.status === "fail");
   // A partial or scoped run never satisfies the full bar; only a complete
   // full-stage evaluation may be reported as a pass.
-  receipt.verdict = failed ? "fail" : receipt.satisfiesFullBar ? "pass" : "partial-feedback";
+  // A deferred G6 is not a pass: its verdict is g6-slow's.
+  const deferred = results.some((result) => result.status === "deferred");
+  receipt.verdict = failed ? "fail" : deferred ? "deferred" : receipt.satisfiesFullBar ? "pass" : "partial-feedback";
   if (failed) process.exitCode = 1;
   // The scope the receipt records says which rule produced the verdict: the
   // whole tree, the inputs the gates read, or the index of a staged run.
