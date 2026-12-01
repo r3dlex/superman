@@ -678,11 +678,8 @@ test("G5 enforces the reviewed measured percentage over the real full corpus", (
   assert.equal(regression.receipt.verdict, "fail");
 });
 
-test("G6 changed-line selection measures only the changed lines and defers new files", (t) => {
-  const repo = reviewedMutationFixture(t);
-  const base = repo.git("rev-parse", "HEAD").trim();
-  // Add a covered mutatable line to an existing file; the unchanged `unused`
-  // function (NoCoverage in the base) must not be re-measured.
+/** A pull-request candidate over the reviewed fixture: one killed line added to weak.ts, plus `extra` files. */
+function changedLineCandidate(repo: ReturnType<typeof reviewedMutationFixture>, extra: Record<string, string>) {
   repo.write(
     "src/weak.ts",
     "export function unused(value: number) { return value > 10 ? 'high' : 'low'; }\n" +
@@ -692,8 +689,20 @@ test("G6 changed-line selection measures only the changed lines and defers new f
     "test/weak.test.ts",
     "import { test, expect } from 'vitest'; import { marker } from '../src/weak.ts'; test('marker', () => { expect(marker).toBe(5); });\n",
   );
-  repo.write("src/new.ts", "export function added(value: number) { return value > 20 ? 'yes' : 'no'; }\n");
-  const head = repo.commit();
+  for (const [path, text] of Object.entries(extra)) repo.write(path, text);
+  return repo.commit();
+}
+
+test("G6 changed-line selection measures the changed lines and every line of a new file", (t) => {
+  const repo = reviewedMutationFixture(t);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  // The unchanged `unused` function (NoCoverage in the base) must not be
+  // re-measured; the new file is measured whole, in this lane.
+  const head = changedLineCandidate(repo, {
+    "src/new.ts": "export function added(value: number) { return value + 20; }\n",
+    "test/new.test.ts":
+      "import { test, expect } from 'vitest'; import { added } from '../src/new.ts'; test('added', () => { expect(added(1)).toBe(21); });\n",
+  });
   const outcome = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
     scope: "full",
     changedFiles: [],
@@ -701,16 +710,38 @@ test("G6 changed-line selection measures only the changed lines and defers new f
   });
   assert.equal(outcome.status, "pass", JSON.stringify(outcome));
   const metrics = outcome.metrics as {
-    comparison?: { files: string[]; base?: unknown; candidate: { mutationScore: number } };
+    comparison?: { files: string[]; base?: unknown; candidate: { mutationScore: number; totalMutants: number } };
     initialization?: unknown;
   };
-  assert.deepEqual(metrics.comparison?.files, ["src/weak.ts"]);
+  assert.deepEqual(metrics.comparison?.files, ["src/new.ts", "src/weak.ts"]);
   assert.equal(metrics.comparison?.base, undefined);
-  // Only the changed line's mutant was measured and killed: the unchanged
-  // `unused` function is absent, so the score is 100.
+  // weak.ts's one changed-line mutant and new.ts's two (the body and the +).
+  assert.equal(metrics.comparison?.candidate.totalMutants, 3);
   assert.equal(metrics.comparison?.candidate.mutationScore, 100);
   assert.equal(metrics.initialization, undefined);
-  assert.match(outcome.notChecked ?? "", /deferred to the corpus lane/);
+  assert.equal(outcome.notChecked, undefined);
+});
+
+test("a new file's survivor fails the pull-request lane instead of being deferred", (t) => {
+  const repo = reviewedMutationFixture(t);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  const head = changedLineCandidate(repo, {
+    "src/new.ts": "export function added(value: number) { return value > 20 ? 'yes' : 'no'; }\n",
+  });
+  assert.throws(
+    () =>
+      qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+        scope: "full",
+        changedFiles: [],
+        mutation: "pull-request",
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof GateFailure);
+      assert.equal(error.kind, "mutation-survivor");
+      assert.ok(changedLineSurvivors(error).every(({ file }) => file === "src/new.ts"));
+      return true;
+    },
+  );
 });
 
 test("G5 rejects unknown JSON schemas even when real jscpd exits successfully", (t) => {

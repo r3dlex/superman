@@ -2400,16 +2400,18 @@ export function qualityGate(
             candidate: ReturnType<typeof mutate>;
           }
         | undefined;
-      if (existing.length) {
-        if (lane === "pull-request" && pullRequestSelection === "changed-hunks") {
-          // The pull-request lane mutates only the candidate's added lines of
-          // the changed existing files. A changed line is new code, so its
-          // mutants are all introduced: every one must be killed or resolved
-          // by a reviewed disposition. There is no base comparison — the
-          // approved base has no survivor in a line that did not exist yet.
-          const selection = existing.flatMap(addedLineRanges);
+      const changedLines = lane === "pull-request" && pullRequestSelection === "changed-hunks";
+      if (existing.length || (changedLines && added.length)) {
+        if (changedLines) {
+          // The pull-request lane mutates the candidate's added lines of the
+          // changed existing files and every line of a new file. A changed
+          // line is new code, so its mutants are all introduced: every one
+          // must be killed or resolved by a reviewed disposition. There is no
+          // base comparison — the approved base has no survivor in a line
+          // that did not exist yet.
+          const selection = [...existing.flatMap(addedLineRanges), ...added];
           if (selection.length) {
-            const files = [...new Set(selection.map((selector) => selector.slice(0, selector.indexOf(":"))))];
+            const files = [...new Set(selection.map((selector) => selector.split(":")[0]))].sort();
             const candidate = mutate(snapshot, files, undefined, selection);
             const unresolved = candidate.mutants.filter(
               (mutant) => mutant.status !== "Killed" && !resolvedByDisposition(mutant),
@@ -2483,7 +2485,7 @@ export function qualityGate(
         }
         criticalOutcome = { modules: measuredCritical, base: baseSurvivors, candidate: candidateSurvivors, introduced };
       }
-      const initialization = lane !== "pull-request" && added.length ? mutate(snapshot, added) : undefined;
+      const initialization = !changedLines && added.length ? mutate(snapshot, added) : undefined;
       const ratchetTightening = tightening ? mutate(snapshot, after) : undefined;
       if (ratchetTightening && candidateBaseline && ratchetTightening.mutationScore < candidateBaseline.mutationScore)
         throw new GateFailure(
@@ -2491,12 +2493,10 @@ export function qualityGate(
           `${gate}: whole-repo mutation ratchet ${ratchetTightening.mutationScore} is below proposed ${candidateBaseline.mutationScore}; ${JSON.stringify(ratchetTightening)}`,
         );
       const reason =
-        lane === "pull-request"
-          ? !existing.length
-            ? "no changed-existing product source; new-file mutation measurement deferred to the corpus lane"
-            : !comparison || comparison.candidate.totalMutants === 0
-              ? "the changed files add no mutatable line; no changed-line comparison"
-              : "changed lines measured; every changed-line mutant killed or resolved"
+        changedLines
+          ? !comparison || comparison.candidate.totalMutants === 0
+            ? "the changed files add no mutatable line; no changed-line comparison"
+            : "changed lines and new files measured; every selected mutant killed or resolved"
           : added.length
             ? "equivalent existing scope nonregressing; new files have measured initialization"
             : tightening
@@ -2506,9 +2506,6 @@ export function qualityGate(
         gate,
         status: "pass",
         reason,
-        ...(lane === "pull-request" && added.length
-          ? { notChecked: "new-file mutation measurement deferred to the corpus lane" }
-          : {}),
         metrics: {
           ...(comparison ? { comparison } : {}),
           ...(initialization ? { initialization } : {}),
