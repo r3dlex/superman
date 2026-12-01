@@ -967,7 +967,7 @@ test("a NoCoverage changed-line mutant fails the pull-request lane", (t) => {
   // NoCoverage so the lane must still refuse it as a survivor.
   interceptPnpm(
     repo.root,
-    "if (args.includes('stryker') && args.includes('run')) { const path = process.cwd() + '/.superman-ci/mutation.json'; const report = JSON.parse(readFileSync(path, 'utf8')); for (const entry of Object.values(report.files)) for (const m of entry.mutants) if (m.status === 'Survived') { m.status = 'NoCoverage'; delete m.coveredBy; delete m.killedBy; } writeFileSync(path, JSON.stringify(report)); }",
+    "if (args.includes('stryker') && args.includes('run') && !args.includes('--dryRunOnly')) { const path = process.cwd() + '/.superman-ci/mutation.json'; const report = JSON.parse(readFileSync(path, 'utf8')); for (const entry of Object.values(report.files)) for (const m of entry.mutants) if (m.status === 'Survived') { m.status = 'NoCoverage'; delete m.coveredBy; delete m.killedBy; } writeFileSync(path, JSON.stringify(report)); }",
   );
   const env = {
     ...fixtureEnvironment(),
