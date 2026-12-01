@@ -402,6 +402,19 @@ test("the Deno pr-policy judges a lane branch exactly as the Node original does"
   assert.equal(deno.stdout, node.stdout);
 });
 
+test("the Deno pr-policy lands a single-hyphen lane on its base's spec exactly as the Node original does", (t) => {
+  // spec/<slug>-<lane> lands on the longest hyphen-boundary prefix whose
+  // .scratch/<prefix>/spec.md the base carries, in both runtimes (GC04).
+  const repo = fixture(t, "spec/demo-lane");
+  repo.write(".scratch/demo/notes.md", "# Lane evidence\n");
+  const headSha = repo.commit();
+  const { node, deno } = policyDecisions(repo, "spec/demo-lane", headSha);
+  assert.equal(node.status, 0, `${node.stdout}${node.stderr}`);
+  assert.match(node.stdout, /^kind: spec \(demo-lane\)$/mu);
+  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
+  assert.equal(deno.stdout, node.stdout);
+});
+
 test("the Deno pr-policy refuses a lane's change to another spec exactly as the Node original does", (t) => {
   // The lane is judged as its landing spec, so a foreign spec's directory stays refused (GC04).
   const repo = fixture(t, "spec/demo--lane");
