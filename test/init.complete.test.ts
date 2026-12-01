@@ -381,6 +381,63 @@ test("user content after the AGENTS block survives re-init byte for byte", async
   expect(git(cwd, "status", "--porcelain")).toBe("");
 });
 
+test("an end marker before the block does not end it", async () => {
+  const cwd = fixture();
+  const path = join(cwd, "AGENTS.md");
+  writeFileSync(path, "# Mine\n\nWe write `<!-- superman:end -->` to close the block.\n");
+  // A pre-existing AGENTS.md is the user's file: adding the block is a diff they accept with --force.
+  expect((await init(cwd, ["--force"])).code).toBe(0);
+  const bytes = readFileSync(path, "utf8");
+  expect(
+    bytes.startsWith("# Mine\n\nWe write `<!-- superman:end -->` to close the block.\n\n<!-- superman:start -->"),
+  ).toBe(true);
+  expect(await init(cwd)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+  expect(readFileSync(path, "utf8")).toBe(bytes);
+});
+
+test("the block is appended after a blank line, or is the whole of an empty AGENTS.md", async () => {
+  const unterminated = fixture();
+  writeFileSync(join(unterminated, "AGENTS.md"), "# Mine");
+  expect((await init(unterminated, ["--force"])).code).toBe(0);
+  expect(readFileSync(join(unterminated, "AGENTS.md"), "utf8").startsWith("# Mine\n\n<!-- superman:start -->\n")).toBe(
+    true,
+  );
+  const empty = fixture();
+  writeFileSync(join(empty, "AGENTS.md"), "");
+  expect((await init(empty, ["--force"])).code).toBe(0);
+  expect(readFileSync(join(empty, "AGENTS.md"), "utf8").startsWith("<!-- superman:start -->\n## Superman\n")).toBe(
+    true,
+  );
+});
+
+test("a start marker without an end marker is refused, even with --force", async () => {
+  const cwd = fixture();
+  const path = join(cwd, "AGENTS.md");
+  const text = "# Mine\n\n<!-- superman:start -->\nmy own notes\n";
+  writeFileSync(path, text);
+  const message =
+    "init: AGENTS.md has <!-- superman:start --> without a later <!-- superman:end -->; fix the markers\n";
+  expect(await init(cwd)).toEqual({ code: 1, stdout: "", stderr: message });
+  expect(await init(cwd, ["--force"])).toEqual({ code: 1, stdout: "", stderr: message });
+  expect(readFileSync(path, "utf8")).toBe(text);
+  expect(existsSync(join(cwd, "superman.config.json"))).toBe(false);
+});
+
+test("a CRLF AGENTS.md keeps its line endings and re-init is byte-stable", async () => {
+  const cwd = fixture();
+  const path = join(cwd, "AGENTS.md");
+  writeFileSync(path, "# Mine\r\n\r\nnotes\r\n");
+  expect((await init(cwd, ["--force"])).code).toBe(0);
+  const bytes = readFileSync(path, "utf8");
+  expect(bytes.startsWith("# Mine\r\n\r\nnotes\r\n\r\n<!-- superman:start -->\r\n")).toBe(true);
+  expect(bytes.replaceAll("\r\n", "")).not.toContain("\n");
+  writeFileSync(path, `${bytes}\r\n## After\r\n`);
+  const edited = readFileSync(path, "utf8");
+  expect(await init(cwd)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+  expect((await init(cwd, ["--force"])).code).toBe(0);
+  expect(readFileSync(path, "utf8")).toBe(edited);
+});
+
 test("an existing hook manager is refused without writing or replacing it", async () => {
   const cwd = fixture();
   mkdirSync(join(cwd, ".husky"), { recursive: true });

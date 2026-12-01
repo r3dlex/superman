@@ -27,22 +27,23 @@ function agentsBlock(): string {
 }
 
 /**
- * Merge the reviewed block into an existing document. Without markers the
- * block is appended; with markers the reviewed block replaces the region
- * between them. Every other byte of the caller's file is preserved.
+ * Merge the reviewed block into an existing document. Without a start marker
+ * the block is appended; otherwise the reviewed block replaces the region
+ * from the start marker to the first end marker after it. A start marker with
+ * no end after it cannot be merged without guessing where the user's text
+ * resumes, so it is undefined. The block takes the file's line endings, and
+ * every byte outside the block is preserved.
  */
-export function mergeAgents(existing: string | undefined): string {
-  const block = agentsBlock();
-  if (existing === undefined || existing === "") return block;
+export function mergeAgents(existing: string | undefined): string | undefined {
+  if (!existing) return agentsBlock();
+  const eol = existing.includes("\r\n") ? "\r\n" : "\n";
+  const block = agentsBlock().replaceAll("\n", eol);
   const start = existing.indexOf(AGENTS_START);
-  const end = existing.indexOf(AGENTS_END);
-  if (start < 0 || end < start) {
-    const separator = existing.endsWith("\n") ? "\n" : "\n\n";
-    return `${existing}${separator}${block}`;
-  }
-  const after = end + AGENTS_END.length;
+  if (start < 0) return `${existing}${existing.endsWith("\n") ? eol : eol + eol}${block}`;
+  const end = existing.indexOf(AGENTS_END, start);
+  if (end < 0) return undefined;
   // The block ends with the end marker's own line break; every byte after it is the user's.
-  const tail = existing.slice(after).replace(/^\n/u, "");
+  const tail = existing.slice(end + AGENTS_END.length).replace(/^\r?\n/u, "");
   return `${existing.slice(0, start)}${block}${tail}`;
 }
 

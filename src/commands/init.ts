@@ -156,12 +156,7 @@ function forceText(existing: string | undefined, generated: Generated): string {
 
 type Identity = { appId: number; approver: string; appSlug: string };
 
-function generatedFiles(
-  flags: Flags,
-  existingAgents: string | undefined,
-  profile: CiProfile,
-  identity: Identity,
-): Generated[] {
+function generatedFiles(flags: Flags, agents: string, profile: CiProfile, identity: Identity): Generated[] {
   const configOptions: ConfigOptions = {
     ...identity,
     repo: profile.repository,
@@ -181,7 +176,7 @@ function generatedFiles(
     { file: ".superman/runtime.json", text: runtimeTemplate() },
     { file: ".superman/deno.json", text: denoConfigTemplate() },
     { file: ".superman/hooks/pre-commit", text: hookTemplate(), mode: 0o755 },
-    { file: "AGENTS.md", text: mergeAgents(existingAgents), diffOnConflict: true },
+    { file: "AGENTS.md", text: agents, diffOnConflict: true },
     { file: "CODEOWNERS", text: codeownersTemplate(identity.approver) },
     { file: ".npmrc", text: npmrcTemplate() },
     { file: CI_WORKFLOW, text: ciTemplate(profile) },
@@ -288,7 +283,15 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
 
   const agentsPath = join(root, "AGENTS.md");
   const existingAgents = read(agentsPath);
-  const files = generatedFiles(flags, existingAgents, loaded.profile, {
+  const agents = mergeAgents(existingAgents);
+  if (agents === undefined) {
+    return {
+      code: 1,
+      stdout: "",
+      stderr: "init: AGENTS.md has <!-- superman:start --> without a later <!-- superman:end -->; fix the markers\n",
+    };
+  }
+  const files = generatedFiles(flags, agents, loaded.profile, {
     appId,
     approver: inputs.approver,
     appSlug: inputs.appSlug,
