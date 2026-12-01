@@ -8,5 +8,18 @@
   "timeoutFactor": 2,
   "timeoutMS": 10000,
   "reporters": ["clear-text", "json"],
-  "jsonReporter": { "fileName": ".superman-ci/mutation.json" }
+  "jsonReporter": { "fileName": ".superman-ci/mutation.json" },
+  "mutator": {
+    "excludedMutations": [
+      "StringLiteral",
+      "BooleanLiteral",
+      "ObjectLiteral",
+      "ArrayDeclaration",
+      "BlockStatement",
+      "Regex",
+      "CallExpression",
+      "MethodExpression",
+      "ArrowFunction"
+    ]
+  }
 }

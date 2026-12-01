@@ -55,3 +55,45 @@ test("the declared floor covers the start-up the sequenced run pays", () => {
     `the declared floor ${stryker.timeoutMS} does not cover the ${startUp} ms of start-up the ${mutation.critical.length} declared critical cases pay`,
   );
 });
+
+test("the measurement declares the minimal decision-operator set and excludes the literal and structural mutators", () => {
+  // Mutation minimalism (2026-12-01): the seven decision operators are the
+  // reviewed set; the nine literal/string/structural mutators are declared
+  // excluded, never silently inherited from Stryker's defaults.
+  const excluded = (
+    JSON.parse(readFileSync(join(root, "stryker.config.json"), "utf8")) as {
+      mutator?: { excludedMutations?: string[] };
+    }
+  ).mutator?.excludedMutations;
+  assert.deepEqual(excluded?.slice().sort(), [
+    "ArrayDeclaration",
+    "ArrowFunction",
+    "BlockStatement",
+    "BooleanLiteral",
+    "CallExpression",
+    "MethodExpression",
+    "ObjectLiteral",
+    "Regex",
+    "StringLiteral",
+  ]);
+});
+
+test("the excluded set leaves exactly the seven decision operators in the measured population", () => {
+  const strykerConfig = JSON.parse(readFileSync(join(root, "stryker.config.json"), "utf8")) as {
+    mutator?: { excludedMutations?: string[] };
+  };
+  const decision = [
+    "ArithmeticOperator",
+    "AssignmentOperator",
+    "ConditionalExpression",
+    "EqualityOperator",
+    "LogicalOperator",
+    "OptionalChaining",
+    "UnaryOperator",
+  ];
+  const excluded = new Set(strykerConfig.mutator?.excludedMutations ?? []);
+  const universe = new Set([...decision, ...excluded]);
+  assert.equal(universe.size, 16, "the declared operator universe is the sixteen recorded Stryker mutators");
+  for (const name of decision)
+    assert.ok(!excluded.has(name), `${name} is a decision operator and must not be excluded`);
+});

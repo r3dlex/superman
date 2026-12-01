@@ -1672,6 +1672,16 @@ function mutationFixture(t: TestContext, files: Record<string, string>, policy: 
     repo.write(file, readFileSync(join(repository, file), "utf8"));
   const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
   config.policyInputs.push(".jscpd.json", "stryker.config.json", ...Object.keys(policy));
+  config.quality = {
+    duplication: { corpus: "src/**/*.ts", minTokens: 50, minLines: 5 },
+    mutation: {
+      scope: ["src/**/*.ts", "!**/*.test.ts"],
+      pullRequestScope: ["src/**/*.ts", "!**/*.test.ts"],
+      concurrency: 4,
+      budget: 550,
+      critical: [],
+    },
+  };
   repo.write(".superman/ci/bootstrap.json", JSON.stringify(config));
   for (const [file, content] of Object.entries(policy)) repo.write(file, content);
   const pkg = JSON.parse(readFileSync(join(repository, "package.json"), "utf8"));

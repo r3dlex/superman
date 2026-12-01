@@ -23,13 +23,28 @@ test("the critical survivor rule compares identities, not counts", () => {
   assert.equal(introducedSurvivors([], candidate).length, 1);
 });
 
-function qualityFixture(t: TestContext, branch = "ticket/demo-01", setup?: (repo: ReturnType<typeof fixture>) => void) {
+function qualityFixture(
+  t: TestContext,
+  branch = "ticket/demo-01",
+  setup?: (repo: ReturnType<typeof fixture>) => void,
+  budget: number | null = 550,
+) {
   const repo = fixture(t, branch);
   const root = resolve(import.meta.dirname, "../..");
   for (const file of [".jscpd.json", "stryker.config.json", "pnpm-lock.yaml", ".npmrc"])
     repo.write(file, readFileSync(join(root, file), "utf8"));
   const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
   config.policyInputs.push(".jscpd.json", "stryker.config.json");
+  config.quality = {
+    duplication: { corpus: "src/**/*.ts", minTokens: 50, minLines: 5 },
+    mutation: {
+      scope: ["src/**/*.ts", "!**/*.test.ts"],
+      pullRequestScope: ["src/**/*.ts", "!**/*.test.ts"],
+      concurrency: 4,
+      ...(budget === null ? {} : { budget }),
+      critical: [],
+    },
+  };
   repo.write(".superman/ci/bootstrap.json", JSON.stringify(config));
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   repo.write(
@@ -54,8 +69,8 @@ function repeatedSource() {
   return `export function repetitive(value: number) {\n${Array.from({ length: 15 }, (_, i) => `  value = value + ${i + 1};`).join("\n")}\n  return value;\n}\n`;
 }
 
-function reviewedMutationFixture(t: TestContext) {
-  const repo = qualityFixture(t);
+function reviewedMutationFixture(t: TestContext, budget: number | null = 550, omit: string[] = []) {
+  const repo = qualityFixture(t, "ticket/demo-01", undefined, budget);
   repo.write(
     "src/classify.ts",
     "export function classify(value: number) { return value > 0 ? 'positive' : 'other'; }\n",
@@ -71,12 +86,21 @@ function reviewedMutationFixture(t: TestContext) {
   const initial = measured.receipt.results[0];
   assert.ok(initial.metrics.mutationScore > 0 && initial.metrics.mutationScore < 100);
   assert.ok(initial.metrics.counts.NoCoverage > 0);
+  const mutationFiles: Record<string, { total: number; killed: number }> = {};
+  for (const mutant of initial.evidence.mutants as { file: string; status: string }[]) {
+    mutationFiles[mutant.file] ??= { total: 0, killed: 0 };
+    const record = mutationFiles[mutant.file];
+    record.total += 1;
+    if (mutant.status === "Killed") record.killed += 1;
+  }
+  for (const file of omit) delete mutationFiles[file];
   repo.write(
     "superman.ratchet.json",
     JSON.stringify({
       jscpdPct: 0,
       mutationScore: initial.metrics.mutationScore,
       qualityInputsHash: initial.evidence.qualityInputsHash,
+      mutationFiles,
     }),
   );
   repo.commit();
@@ -173,9 +197,15 @@ test("G6 measures first-source mutants with real pinned Stryker and leaves calle
   const outcome = result.receipt.results.find((entry: { gate: string }) => entry.gate === "G6");
   assert.match(outcome.reason, /measured initialization/u);
   assert.equal(outcome.metrics.mutationScore, 100);
-  assert.equal(outcome.metrics.totalMutants, 7);
-  assert.equal(outcome.metrics.counts.Killed, 7);
+  assert.equal(outcome.metrics.totalMutants, 4);
+  assert.equal(outcome.metrics.counts.Killed, 4);
   assert.deepEqual(outcome.metrics.survivors, []);
+  assert.equal(outcome.metrics.excluded.length, 3);
+  assert.deepEqual(outcome.metrics.excluded.map((entry: { mutatorName: string }) => entry.mutatorName).sort(), [
+    "BlockStatement",
+    "StringLiteral",
+    "StringLiteral",
+  ]);
   assert.deepEqual(outcome.evidence.files, ["src/classify.ts"]);
   assert.equal(outcome.evidence.restored, true);
   assert.match(outcome.evidence.qualityInputsHash, /^[a-f0-9]{64}$/u);
@@ -273,7 +303,7 @@ test("ticket 01's first product source over the reviewed head is a first measure
   }
   // One source and no clone; fifteen additions and the body, each killed.
   assert.deepEqual([measured.G5.metrics.sources, measured.G5.metrics.jscpdPct], [1, 0]);
-  assert.deepEqual([measured.G6.metrics.totalMutants, measured.G6.metrics.counts.Killed], [16, 16]);
+  assert.deepEqual([measured.G6.metrics.totalMutants, measured.G6.metrics.counts.Killed], [15, 15]);
 });
 
 test("a spec-kind follow-up can commit the exact measured duplication baseline", (t) => {
@@ -561,12 +591,20 @@ test("a spec-kind follow-up can commit the exact measured mutation baseline and 
   };
   const exact = measure();
   exact.repo.git("switch", "--quiet", "-c", "spec/mutation-baseline");
+  const mutationFiles: Record<string, { total: number; killed: number }> = {};
+  for (const mutant of exact.initial.evidence.mutants as { file: string; status: string }[]) {
+    mutationFiles[mutant.file] ??= { total: 0, killed: 0 };
+    const record = mutationFiles[mutant.file];
+    record.total += 1;
+    if (mutant.status === "Killed") record.killed += 1;
+  }
   exact.repo.write(
     "superman.ratchet.json",
     JSON.stringify({
       jscpdPct: 0,
       mutationScore: exact.initial.metrics.mutationScore,
       qualityInputsHash: exact.initial.evidence.qualityInputsHash,
+      mutationFiles,
     }),
   );
   exact.repo.commit();
@@ -583,6 +621,7 @@ test("a spec-kind follow-up can commit the exact measured mutation baseline and 
       jscpdPct: 0,
       mutationScore: 0,
       qualityInputsHash: forged.initial.evidence.qualityInputsHash,
+      mutationFiles,
     }),
   );
   forged.repo.commit();
@@ -633,7 +672,7 @@ test("G5 enforces the reviewed measured percentage over the real full corpus", (
   assert.equal(regression.receipt.verdict, "fail");
 });
 
-test("G6 compares equivalent changed-existing scope, not a global floor, and measures new files separately", (t) => {
+test("G6 measures the changed-existing scope once, against the reviewed per-file records, and declares added source unmeasured", (t) => {
   const repo = reviewedMutationFixture(t);
   repo.write(
     "src/weak.ts",
@@ -649,13 +688,31 @@ test("G6 compares equivalent changed-existing scope, not a global floor, and mea
   assert.equal(result.status, 0, result.output);
   const outcome = result.receipt.results[0];
   assert.deepEqual(outcome.metrics.comparison.files, ["src/weak.ts"]);
-  assert.equal(outcome.metrics.comparison.base.mutationScore, 0);
+  assert.equal(outcome.metrics.comparison.lane, "pull-request");
   assert.equal(outcome.metrics.comparison.candidate.mutationScore, 0);
-  assert.ok(repo.initial.metrics.mutationScore > outcome.metrics.comparison.candidate.mutationScore);
-  assert.deepEqual(outcome.metrics.initialization.files, ["src/new.ts"]);
-  assert.equal(outcome.metrics.initialization.mutationScore, 0);
-  assert.ok(outcome.metrics.initialization.survivors.length > 0);
-  assert.match(outcome.reason, /new files.*measured initialization/u);
+  const recorded = outcome.metrics.comparison.recordedBase["src/weak.ts"];
+  assert.equal(recorded.killed, 0);
+  assert.ok(recorded.total > 0, "the reviewed per-file record carries the base population");
+  assert.equal(recorded.total, outcome.metrics.comparison.candidate.totalMutants);
+  assert.equal(outcome.metrics.comparison.budgetExhausted, false);
+  assert.equal(outcome.metrics.initialization, undefined);
+  assert.deepEqual(outcome.evidence.added, {
+    files: ["src/new.ts"],
+    owner: "the next baseline refresh and the broad audit",
+  });
+  assert.match(outcome.reason, /added source measured at the next baseline refresh and the broad audit/u);
+});
+
+test("G6 refuses a missing per-file record for a measured file and requires the baseline refresh", (t) => {
+  const repo = reviewedMutationFixture(t, 550, ["src/weak.ts"]);
+  repo.write(
+    "src/weak.ts",
+    "// changed existing file\nexport function unused(value: number) { return value > 10 ? 'high' : 'low'; }\n",
+  );
+  repo.commit();
+  const result = repo.runGate("G6");
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /recorded base population missing for src\/weak\.ts/u);
 });
 
 test("G5 rejects unknown JSON schemas even when real jscpd exits successfully", (t) => {
@@ -683,7 +740,7 @@ test("quality snapshots never treat source aliases as owned mutation or scan inp
   assert.equal(readFileSync(join(repo.root, "src/clone-a.ts"), "utf8"), before);
 });
 
-test("G6 rejects actual comparable-scope regression even when the candidate exceeds the global floor", (t) => {
+test("G6 rejects a comparable-scope regression against the reviewed per-file records", (t) => {
   const repo = reviewedMutationFixture(t);
   repo.write(
     "src/classify.ts",
@@ -694,10 +751,118 @@ test("G6 rejects actual comparable-scope regression even when the candidate exce
   repo.commit();
   const result = repo.runGate("G6");
   assert.equal(result.status, 1, result.output);
-  assert.match(result.output, /comparable-scope mutation regression 85\.714/u);
+  assert.match(result.output, /comparable-scope mutation regression in src\/classify\.ts: candidate/u);
+  assert.match(result.output, /vs reviewed base/u);
   assert.match(result.output, /Survived/u);
-  assert.match(result.output, /src\/classify\.ts/u);
-  assert.ok(repo.initial.metrics.mutationScore < 85);
+});
+
+test("G6 declares the slow lane when the changed population exceeds the declared budget", (t) => {
+  const repo = reviewedMutationFixture(t, 1);
+  repo.write(
+    "src/weak.ts",
+    "// changed existing file\nexport function unused(value: number) { return value > 10 ? 'high' : 'low'; }\n",
+  );
+  repo.commit();
+  const result = repo.runGate("G6");
+  assert.equal(result.status, 0, result.output);
+  const outcome = result.receipt.results[0];
+  assert.equal(outcome.metrics.comparison.budgetExhausted, true);
+  assert.equal(outcome.metrics.comparison.declaredBudget, 1);
+  assert.equal(outcome.metrics.comparison.exhausted, false);
+});
+
+test("G6 refuses a mutation scope without a declared budget", (t) => {
+  const repo = reviewedMutationFixture(t, null);
+  repo.write(
+    "src/weak.ts",
+    "// changed existing file\nexport function unused(value: number) { return value > 10 ? 'high' : 'low'; }\n",
+  );
+  repo.commit();
+  const result = repo.runGate("G6");
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /declared mutation budget must be a positive integer/u);
+});
+
+test("a spec-kind re-scope verifies the whole-scope measurement against the recorded baseline; ordinary work is refused", (t) => {
+  const repo = reviewedMutationFixture(t);
+  // The reviewed measurement-input change lives on the spec-kind branch: a
+  // ticket branch may not touch the reviewed policy inputs at all (G4).
+  repo.git("switch", "--quiet", "-c", "spec/mutation-re-scope");
+  const inputChange = JSON.stringify({
+    ...JSON.parse(readFileSync(join(repo.root, "stryker.config.json"), "utf8")),
+    timeoutMS: 10001,
+  });
+  repo.write("stryker.config.json", inputChange);
+  repo.commit();
+  // Step 1: the changed inputs move the measured identity; the refusal names
+  // the candidate's actual identity, which the reviewed re-scope records.
+  const first = repo.runGate("G6", [], { HEAD_REF: "spec/mutation-re-scope" });
+  assert.equal(first.status, 1, first.output);
+  const identity = /actual ([a-f0-9]{64})/u.exec(first.output)?.[1];
+  assert.ok(identity, first.output);
+  // Step 2: record the identity with a placeholder score; the whole-scope
+  // measurement echoes the measured score and per-file records.
+  repo.write(
+    "superman.ratchet.json",
+    JSON.stringify({ jscpdPct: 0, mutationScore: 0, qualityInputsHash: identity, mutationFiles: {} }),
+  );
+  repo.commit();
+  const second = repo.runGate("G6", [], { HEAD_REF: "spec/mutation-re-scope" });
+  assert.equal(second.status, 1, second.output);
+  const measured = /measured ([0-9.]+) \(measured per-file (\{[^)]*\})\)/u.exec(second.output);
+  assert.ok(measured, second.output);
+  const score = Number(measured[1]);
+  const mutationFiles = JSON.parse(measured[2]);
+  // Step 3: the recorded numbers match the measurement — the re-scope passes.
+  repo.write(
+    "superman.ratchet.json",
+    JSON.stringify({ jscpdPct: 0, mutationScore: score, qualityInputsHash: identity, mutationFiles }),
+  );
+  repo.commit();
+  const rescoped = repo.runGate("G6", [], { HEAD_REF: "spec/mutation-re-scope" });
+  assert.equal(rescoped.status, 0, rescoped.output);
+  assert.match(rescoped.receipt.results[0].reason, /verified reviewed re-scope/u);
+  // The same commits on ordinary work are refused: only a spec-kind PR may
+  // change the measurement inputs and re-scope the baseline.
+  repo.git("switch", "--quiet", "-c", "ticket/demo-05");
+  const ordinary = repo.runGate("G6", [], { HEAD_REF: "ticket/demo-05" });
+  assert.equal(ordinary.status, 1, ordinary.output);
+  assert.match(ordinary.output, /spec-kind/u);
+});
+
+test("G6 rejects a recorded per-file population that does not match the measured one at the re-scope", (t) => {
+  const repo = reviewedMutationFixture(t);
+  repo.git("switch", "--quiet", "-c", "spec/forged-re-scope");
+  const inputChange = JSON.stringify({
+    ...JSON.parse(readFileSync(join(repo.root, "stryker.config.json"), "utf8")),
+    timeoutMS: 10002,
+  });
+  repo.write("stryker.config.json", inputChange);
+  repo.commit();
+  const first = repo.runGate("G6", [], { HEAD_REF: "spec/forged-re-scope" });
+  assert.equal(first.status, 1, first.output);
+  const identity = /actual ([a-f0-9]{64})/u.exec(first.output)?.[1];
+  assert.ok(identity, first.output);
+  repo.write(
+    "superman.ratchet.json",
+    JSON.stringify({ jscpdPct: 0, mutationScore: 0, qualityInputsHash: identity, mutationFiles: {} }),
+  );
+  repo.commit();
+  const second = repo.runGate("G6", [], { HEAD_REF: "spec/forged-re-scope" });
+  assert.equal(second.status, 1, second.output);
+  const measured = /measured ([0-9.]+) \(measured per-file (\{[^)]*\})\)/u.exec(second.output);
+  assert.ok(measured, second.output);
+  const score = Number(measured[1]);
+  const mutationFiles = JSON.parse(measured[2]);
+  mutationFiles["src/classify.ts"] = { total: 99, killed: 0 };
+  repo.write(
+    "superman.ratchet.json",
+    JSON.stringify({ jscpdPct: 0, mutationScore: score, qualityInputsHash: identity, mutationFiles }),
+  );
+  repo.commit();
+  const forged = repo.runGate("G6", [], { HEAD_REF: "spec/forged-re-scope" });
+  assert.equal(forged.status, 1, forged.output);
+  assert.match(forged.output, /recorded per-file mutation records do not match the measured population/u);
 });
 
 test("G6 keeps caller work and indexes intact under inherited Git overrides and withholds runner credentials", (t) => {
@@ -1408,6 +1573,8 @@ function criticalMutationFixture(t: TestContext) {
     config.quality = {
       mutation: {
         scope: ["src/**/*.ts", "!src/**/*.test.ts"],
+        concurrency: 4,
+        budget: 550,
         critical: [
           {
             id: "critical-classification",
@@ -1437,12 +1604,20 @@ function criticalMutationFixture(t: TestContext) {
   const measured = repo.runGate("G6");
   assert.equal(measured.status, 0, measured.output);
   const initial = measured.receipt.results[0];
+  const mutationFiles: Record<string, { total: number; killed: number }> = {};
+  for (const mutant of initial.evidence.mutants as { file: string; status: string }[]) {
+    mutationFiles[mutant.file] ??= { total: 0, killed: 0 };
+    const record = mutationFiles[mutant.file];
+    record.total += 1;
+    if (mutant.status === "Killed") record.killed += 1;
+  }
   repo.write(
     "superman.ratchet.json",
     JSON.stringify({
       jscpdPct: 0,
       mutationScore: initial.metrics.mutationScore,
       qualityInputsHash: initial.evidence.qualityInputsHash,
+      mutationFiles,
     }),
   );
   repo.commit();
@@ -1549,6 +1724,8 @@ test("G6 measures a declared critical module outside src/ and blocks its introdu
         // The declared scope is the applied scope: it reaches outside
         // `src/`, so a declared critical module outside `src/` is measured.
         scope: ["src/**/*.ts", "lib/**/*.ts", "!**/*.test.ts"],
+        concurrency: 4,
+        budget: 550,
         critical: [
           {
             id: "critical-classification",
@@ -1583,12 +1760,20 @@ test("G6 measures a declared critical module outside src/ and blocks its introdu
       status: "pass",
     },
   ]);
+  const mutationFiles: Record<string, { total: number; killed: number }> = {};
+  for (const mutant of initial.evidence.mutants as { file: string; status: string }[]) {
+    mutationFiles[mutant.file] ??= { total: 0, killed: 0 };
+    const record = mutationFiles[mutant.file];
+    record.total += 1;
+    if (mutant.status === "Killed") record.killed += 1;
+  }
   repo.write(
     "superman.ratchet.json",
     JSON.stringify({
       jscpdPct: 0,
       mutationScore: initial.metrics.mutationScore,
       qualityInputsHash: initial.evidence.qualityInputsHash,
+      mutationFiles,
     }),
   );
   repo.commit();
@@ -1886,6 +2071,8 @@ function survivingCriticalFixture(
     config.quality = {
       mutation: {
         scope: ["src/**/*.ts", "!src/**/*.test.ts"],
+        concurrency: 4,
+        budget: 550,
         critical: [
           { id: "critical-classification", module: "src/critical.ts", case: "test/critical.test.ts", runner: "vitest" },
         ],
@@ -1900,12 +2087,20 @@ function survivingCriticalFixture(
   assert.equal(measured.status, 0, measured.output);
   const initial = measured.receipt.results[0];
   assert.ok(initial.metrics.counts.Survived > 0, "the base must carry a critical survivor");
+  const mutationFiles: Record<string, { total: number; killed: number }> = {};
+  for (const mutant of initial.evidence.mutants as { file: string; status: string }[]) {
+    mutationFiles[mutant.file] ??= { total: 0, killed: 0 };
+    const record = mutationFiles[mutant.file];
+    record.total += 1;
+    if (mutant.status === "Killed") record.killed += 1;
+  }
   repo.write(
     "superman.ratchet.json",
     JSON.stringify({
       jscpdPct: 0,
       mutationScore: initial.metrics.mutationScore,
       qualityInputsHash: initial.evidence.qualityInputsHash,
+      mutationFiles,
     }),
   );
   repo.commit();
@@ -2029,9 +2224,10 @@ test("an unresolved mandatory critical survivor fails initialization, with its r
   assert.match(first.output, /unresolved mandatory critical outcome/u);
   assert.match(first.output, /classification-decision/u);
   assert.match(first.output, /"status":"Survived"/u);
-  // The raw denominator is reported as measured, not relabelled: 7 mutants, 4 Killed
-  // (the block, `false`, `<=` and the positive literal; the other literal is NoCoverage).
-  assert.match(first.output, /Killed\/totalMutants 4\/7/u);
+  // The raw denominator is reported as measured, not relabelled: the seven
+  // decision operators leave 4 span mutants, 2 Killed before the assertion
+  // loss (the excluded literals and the block are out of the population).
+  assert.match(first.output, /Killed\/totalMutants 2\/4/u);
   // A spec-kind first-baseline follow-up over that measured source cannot record it either.
   repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
   repo.git("switch", "--quiet", "-c", "spec/critical-baseline");
@@ -2039,7 +2235,7 @@ test("an unresolved mandatory critical survivor fails initialization, with its r
     "superman.ratchet.json",
     JSON.stringify({
       jscpdPct: 0,
-      mutationScore: (100 * 4) / 7,
+      mutationScore: (100 * 2) / 4,
       qualityInputsHash: measured.evidence.qualityInputsHash,
     }),
   );
@@ -2115,25 +2311,26 @@ test("a reviewed equivalence resolves only its exact mutant under its bound doma
   assert.equal(reopenedOutcome.status, 1, reopenedOutcome.output);
   assert.deepEqual(unresolvedOutcomes(reopenedOutcome.output), [survivor]);
   // The exact reviewed equivalence resolves it; the raw outcome stays Survived
-  // and the score stays Killed/totalMutants. By hand: src/critical.ts has 7
-  // mutants, 6 Killed and `>=` Survived; src/caller.ts has 2 (the array and
-  // the unary minus), both NoCoverage. So 6 Killed of 9.
+  // and the score stays Killed/totalMutants. By hand, under the seven decision
+  // operators: src/critical.ts has 4 mutants, 3 Killed and `>=` Survived;
+  // src/caller.ts has 1 (the unary minus; the array is excluded), NoCoverage.
+  // So 3 Killed of 5.
   const reviewed = campaignFixture(t, CLASSIFY_NONZERO, { files, dispositions: [equivalence(survivor.identity)] });
   const resolved = reviewed.runGate("G6");
   assert.equal(resolved.status, 0, resolved.output);
   const outcome = resolved.receipt.results[0];
   assert.deepEqual(outcome.metrics.counts, {
-    Killed: 6,
+    Killed: 3,
     Survived: 1,
-    NoCoverage: 2,
+    NoCoverage: 1,
     CompileError: 0,
     RuntimeError: 0,
     Timeout: 0,
     Ignored: 0,
     Pending: 0,
   });
-  assert.equal(outcome.metrics.totalMutants, 9);
-  assert.equal(outcome.metrics.mutationScore, (100 * 6) / 9);
+  assert.equal(outcome.metrics.totalMutants, 5);
+  assert.equal(outcome.metrics.mutationScore, (100 * 3) / 5);
   const disposed = outcome.evidence.mutants.filter((mutant: { disposition?: unknown }) => mutant.disposition);
   assert.equal(disposed.length, 1);
   assert.equal(disposed[0].identity, survivor.identity);
@@ -2156,12 +2353,20 @@ test("merge refuses a reopened critical equivalence even when the aggregate impr
   const repo = campaignFixture(t, CLASSIFY_NONZERO, { files, source, dispositions: [equivalence(survivor.identity)] });
   const measured = repo.runGate("G6");
   assert.equal(measured.status, 0, measured.output);
+  const mutationFiles: Record<string, { total: number; killed: number }> = {};
+  for (const mutant of measured.receipt.results[0].evidence.mutants as { file: string; status: string }[]) {
+    mutationFiles[mutant.file] ??= { total: 0, killed: 0 };
+    const record = mutationFiles[mutant.file];
+    record.total += 1;
+    if (mutant.status === "Killed") record.killed += 1;
+  }
   repo.write(
     "superman.ratchet.json",
     JSON.stringify({
       jscpdPct: 0,
       mutationScore: measured.receipt.results[0].metrics.mutationScore,
       qualityInputsHash: measured.receipt.results[0].evidence.qualityInputsHash,
+      mutationFiles,
     }),
   );
   repo.commit();
@@ -2178,7 +2383,9 @@ test("merge refuses a reopened critical equivalence even when the aggregate impr
   const control = repo.runGate("G6");
   assert.equal(control.status, 0, control.output);
   const comparison = control.receipt.results[0].metrics.comparison;
-  assert.ok(comparison.candidate.mutationScore > comparison.base.mutationScore, JSON.stringify(comparison));
+  assert.deepEqual(comparison.files, ["src/critical.ts"]);
+  assert.deepEqual(Object.keys(comparison.recordedBase), ["src/critical.ts"]);
+  assert.ok(comparison.candidate.mutationScore > 0, JSON.stringify(comparison));
   // The same improvement plus an edit inside `classify`: the equivalence was
   // bound to the function's old bytes, so its survivor is unresolved again.
   repo.write("src/critical.ts", `${CLASSIFY.replace("? 'positive'", "?  'positive'")}${label}// labelled\n`);
@@ -2303,16 +2510,15 @@ test("an induced loop is confirmed nontermination only by an isolated replay on 
   const result = repo.runGate("G6");
   assert.equal(result.status, 0, result.output);
   const outcome = result.receipt.results[0];
-  // By hand: 6 mutants (Stryker mutates a loop condition only to `false`).
-  // The emptied loop body and `left - 1` → `left + 1` never terminate; the
-  // other four are killed.
-  assert.equal(outcome.metrics.totalMutants, 6);
-  assert.equal(outcome.metrics.counts.Timeout, 2);
-  assert.equal(outcome.metrics.counts.Killed, 4);
+  // By hand: 4 mutants (the emptied loop body is an excluded BlockStatement).
+  // `left - 1` → `left + 1` never terminates; the other three are killed.
+  assert.equal(outcome.metrics.totalMutants, 4);
+  assert.equal(outcome.metrics.counts.Timeout, 1);
+  assert.equal(outcome.metrics.counts.Killed, 3);
   // A confirmed timeout keeps its raw status and its place in the denominator.
-  assert.equal(outcome.metrics.mutationScore, (100 * 4) / 6);
+  assert.equal(outcome.metrics.mutationScore, (100 * 3) / 4);
   const timeouts = outcome.evidence.mutants.filter((mutant: { status: string }) => mutant.status === "Timeout");
-  assert.equal(timeouts.length, 2);
+  assert.equal(timeouts.length, 1);
   for (const mutant of timeouts) {
     assert.equal(mutant.nontermination, "confirmed", JSON.stringify(mutant));
     assert.equal(mutant.replays.length, 1, JSON.stringify(mutant));
@@ -2323,7 +2529,7 @@ test("an induced loop is confirmed nontermination only by an isolated replay on 
   // One measurement, then one isolated replay per timeout: the exact mutant's
   // range, one worker.
   const logged = runs();
-  assert.equal(logged.length, 3, JSON.stringify(logged));
+  assert.equal(logged.length, 2, JSON.stringify(logged));
   assert.equal(mutateArgument(logged[0]), "src/countdown.ts");
   for (const replay of logged.slice(1)) {
     assert.match(mutateArgument(replay), /^src\/countdown\.ts:1:\d+-1:\d+$/u);
@@ -2336,14 +2542,14 @@ test("a temporal disposition resolves only a confirmed critical hang", (t) => {
   const testSource = COUNTDOWN_TEST.replace("../src/countdown.ts", "../src/critical.ts");
   const loopAnchor = "while (left > 0) { left = left - 1; }";
   const loop = campaignGroup({ anchor: loopAnchor });
-  // Two span mutants hang and are confirmed on the hit limit; confirmed or
-  // not, a critical hang is unresolved until its termination contract is reviewed.
+  // One span mutant hangs and is confirmed on the hit limit (`left + 1`; the
+  // emptied loop body is an excluded BlockStatement); confirmed or not, a
+  // critical hang is unresolved until its termination contract is reviewed.
   const open = campaignFixture(t, testSource, { source, groups: [loop] }).runGate("G6");
   assert.equal(open.status, 1, open.output);
   const hangs = unresolvedOutcomes(open.output);
   assert.deepEqual(hangs.map((outcome) => [outcome.status, outcome.identity.replace(/^.*->/u, "")]).sort(), [
     ["Timeout", "left + 1"],
-    ["Timeout", "{}"],
   ]);
   const temporal = hangs.map((outcome) =>
     equivalence(outcome.identity, {
@@ -2363,10 +2569,7 @@ test("a temporal disposition resolves only a confirmed critical hang", (t) => {
   );
   assert.deepEqual(
     disposed.map((mutant: { status: string; nontermination: string }) => [mutant.status, mutant.nontermination]),
-    [
-      ["Timeout", "confirmed"],
-      ["Timeout", "confirmed"],
-    ],
+    [["Timeout", "confirmed"]],
   );
   // Declared as the span's named fail-open fault, the same hang needs its
   // intended kill: the temporal disposition does not resolve it.
@@ -2447,7 +2650,7 @@ test("setup and resource timeouts, rewritten in the report, receive no confirmed
   // Rewrites one mutant of the measurement, or every mutant of a replay, to a
   // timeout with a given reason; nothing else in the report changes.
   const rewrite = (target: "measurement" | "replay", reason: string) =>
-    `if (args.includes('stryker') && args.includes('run') && args[args.indexOf('--mutate') + 1].includes(':') === ${target === "replay"}) { const path = process.cwd() + '/.superman-ci/mutation.json'; const report = JSON.parse(readFileSync(path, 'utf8')); const mutants = report.files['src/classify.ts'].mutants; for (const mutant of ${target === "replay" ? "mutants" : "mutants.slice(0, 1)"}) { mutant.status = 'Timeout'; mutant.statusReason = ${JSON.stringify(reason)}; delete mutant.killedBy; } writeFileSync(path, JSON.stringify(report)); }`;
+    `if (args.includes('stryker') && args.includes('run') && args[args.indexOf('--mutate') + 1].includes(':') === ${target === "replay"}) { const path = process.cwd() + '/.superman-ci/mutation.json'; const report = JSON.parse(readFileSync(path, 'utf8')); const mutants = report.files['src/classify.ts'].mutants.filter((mutant) => mutant.status !== 'Ignored'); for (const mutant of ${target === "replay" ? "mutants" : "mutants.slice(0, 1)"}) { mutant.status = 'Timeout'; mutant.statusReason = ${JSON.stringify(reason)}; delete mutant.killedBy; } writeFileSync(path, JSON.stringify(report)); }`;
   const measure = (afterRun: string) => {
     const repo = qualityFixture(t);
     repo.write("src/classify.ts", CLASSIFY);
@@ -2544,9 +2747,10 @@ test("G6 reports the same receipt and replays the same timeouts whichever order 
   };
   const ascending = measure(1);
   const descending = measure(-1);
-  // By hand: countdown hangs on its emptied loop body and on `left + 1`.
-  assert.equal(ascending.receipt.metrics.counts.Timeout, 2);
-  assert.equal(ascending.replayed.length, 2);
+  // By hand: countdown hangs only on `left + 1`; the emptied loop body is an
+  // excluded BlockStatement.
+  assert.equal(ascending.receipt.metrics.counts.Timeout, 1);
+  assert.equal(ascending.replayed.length, 1);
   assert.deepEqual(descending.replayed, ascending.replayed);
   assert.deepEqual(descending.receipt, ascending.receipt);
 });
@@ -2591,17 +2795,20 @@ test("the identity scanner delimits functions and statements through templates, 
   // Each unit is written out, so the bytes its mutants bind to are known here.
   // An arrow with a return type, a function type and a bare-parameter arrow
   // with nothing before it are not units the scanner can see: their mutants
-  // bind to the enclosing statement.
-  const bare = "value => { return value; };";
-  const greeting = "export const greeting = 'it\\'s';";
-  const label = `export function label(value: string): { text: string } | string[] {\n  return { text: \`it\\\`s \${value.trim()} $5\` };\n}`;
-  const pairs = "export function* pairs(...values: number[]) {\n  for (const value of values) yield [value, value];\n}";
-  const measure = "measure(text: string) {\n    return /[/]\\./u.test(text) ? check(text) : 'none';\n  }";
-  const sizes = `export const sizes = {\n  ${measure},\n};`;
-  const check = "async (text: string) => {\n  return text.split(',').map(part => { return part; });\n}";
+  // bind to the enclosing statement. Every construct carries a decision
+  // operator, because the declared set excludes every other mutator.
+  const bare = "value => { return value > 0 ? value : 0; };";
+  const greeting = "export const greeting = 'it\\'s' || 'x';";
+  const label = `export function label(value: string): { text: string } | string[] {\n  if (!value.trim()) return [];\n  return { text: \`it\\\`s \${value.trim()} $5\` };\n}`;
+  const pairs =
+    "export function* pairs(...values: number[]) {\n  for (const value of values) yield value > 0 ? [value, value] : [];\n}";
+  const measure =
+    "measure(text: string) {\n    if (!text) return 'none';\n    return /[/]\\./u.test(text) ? check(text) : 'none';\n  }";
+  const sizes = `export const sizes = {\n  ${measure},\n  big: true || false,\n};`;
+  const check = "async (text: string) => {\n  return text.split(',').map(part => { return part || ''; });\n}";
   const apply =
-    "export const apply = (make: (a: number) => { n: number }, value: number): number => {\n  return make(value).n;\n};";
-  const done = "export const done = /x/.test('x')";
+    "export const apply = (make: (a: number) => { n: number }, value: number): number => {\n  return make(value).n || 0;\n};";
+  const done = "export const done = /x/.test('x') && true";
   const repo = qualityFixture(t);
   repo.write(
     "src/shapes.ts",

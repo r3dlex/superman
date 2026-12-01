@@ -392,6 +392,13 @@ function checkRatchet(base: string): Finding[] {
   for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
     const was = b[key];
     const now = a[key];
+    if (key === "mutationFiles") {
+      // The reviewed per-file mutation records (2026-12-01) are structural:
+      // their leaves are numeric, and any change to them needs a spec-kind PR.
+      if (JSON.stringify(was) !== JSON.stringify(now))
+        findings.push({ file: RATCHET, message: `Ratchet key "${key}" changed: needs a spec-kind PR` });
+      continue;
+    }
     if (was === now) continue;
     if (typeof was !== "number" || typeof now !== "number") {
       findings.push({
