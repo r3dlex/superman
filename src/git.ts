@@ -85,9 +85,14 @@ export async function configValue(
   return fact.ok ? fact.stdout.trim() : undefined;
 }
 
+/**
+ * A linked worktree's git dir differs from the common dir. Both paths are
+ * asked for in absolute form: Git otherwise prints one absolute and one
+ * relative from a subdirectory, and they never compare equal.
+ */
 export async function isLinkedWorktree(cwd: string, host?: ExecHost): Promise<boolean> {
-  const gitDir = await git(cwd, ["rev-parse", "--git-dir"], host);
-  const commonDir = await git(cwd, ["rev-parse", "--git-common-dir"], host);
-  if (!gitDir.ok || !commonDir.ok) return false;
-  return gitDir.stdout.trim() !== commonDir.stdout.trim();
+  const dirs = await git(cwd, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], host);
+  if (!dirs.ok) return false;
+  const [gitDir, commonDir] = dirs.stdout.trim().split("\n");
+  return gitDir !== commonDir;
 }

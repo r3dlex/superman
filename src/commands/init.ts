@@ -245,7 +245,9 @@ async function hooksPathConflict(cwd: string, host?: ExecHost): Promise<string |
 async function enableHooks(cwd: string, host?: ExecHost): Promise<string | undefined> {
   const local = await configValue(cwd, "core.hooksPath", "--local", host);
   if (local === HOOKS_PATH) return undefined;
-  if (await isLinkedWorktree(cwd, host)) return "init: linked worktree: core.hooksPath left unchanged\n";
+  if (await isLinkedWorktree(cwd, host)) {
+    return "init: linked worktree: the shared core.hooksPath is left unchanged, so the pre-commit hook is not enabled; run init in the main worktree\n";
+  }
   const result = await exec(
     ["git", "config", "--local", "core.hooksPath", HOOKS_PATH],
     { cwd, env: { ...process.env } },
@@ -331,7 +333,8 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
     }
   }
 
-  const warning = await enableHooks(root, options.host);
-  if (warning) return { code: 0, stdout: "init: ok\n", stderr: warning };
+  // Files written with the hook left off is not "ok": the commit path is not the reviewed one.
+  const hooksOff = await enableHooks(root, options.host);
+  if (hooksOff) return { code: 1, stdout: "", stderr: hooksOff };
   return { code: 0, stdout: "init: ok\n", stderr: "" };
 }

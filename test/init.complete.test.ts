@@ -6,6 +6,7 @@ import { Readable } from "node:stream";
 import { afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
+import { isLinkedWorktree } from "../src/git.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
 
 // The approved base's `run` is synchronous and has no `host` option. The
@@ -482,16 +483,36 @@ test("init runs no native installer, reset, stage or stash", async () => {
   expect(joined).toContain("git config --local core.hooksPath .superman/hooks");
 });
 
-test("a linked worktree leaves the shared core.hooksPath unchanged", async () => {
+test("a linked worktree leaves the shared core.hooksPath unchanged and says hooks are off", async () => {
   const cwd = fixture();
   const worktree = join(cwd, "..", `superman-wt-${Date.now()}`);
   directories.push(worktree);
   git(cwd, "worktree", "add", "-q", "-b", "side", worktree);
   const result = await init(worktree);
-  expect(result.code).toBe(0);
-  expect(result.stderr).toContain("linked worktree");
+  expect(result).toEqual({
+    code: 1,
+    stdout: "",
+    stderr:
+      "init: linked worktree: the shared core.hooksPath is left unchanged, so the pre-commit hook is not enabled; run init in the main worktree\n",
+  });
   expect(() => git(cwd, "config", "--local", "--get", "core.hooksPath")).toThrow();
   expect(existsSync(join(worktree, ".superman", "hooks", "pre-commit"))).toBe(true);
+});
+
+test("a linked worktree is told apart from a subdirectory of the main worktree", async () => {
+  const cwd = fixture();
+  mkdirSync(join(cwd, "sub"), { recursive: true });
+  const worktree = join(cwd, "..", `superman-wt-sub-${Date.now()}`);
+  directories.push(worktree);
+  git(cwd, "worktree", "add", "-q", "-b", "side-sub", worktree);
+  mkdirSync(join(worktree, "sub"), { recursive: true });
+  expect(await isLinkedWorktree(cwd, nodeHost())).toBe(false);
+  expect(await isLinkedWorktree(join(cwd, "sub"), nodeHost())).toBe(false);
+  expect(await isLinkedWorktree(worktree, nodeHost())).toBe(true);
+  expect(await isLinkedWorktree(join(worktree, "sub"), nodeHost())).toBe(true);
+  const outside = mkdtempSync(join(tmpdir(), "superman-not-git-"));
+  directories.push(outside);
+  expect(await isLinkedWorktree(outside, nodeHost())).toBe(false);
 });
 
 test("init from a subdirectory writes at the repository root", async () => {
