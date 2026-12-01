@@ -4,7 +4,7 @@
 
 **What to build:** Close the verified findings of the ticket 01–03 review in `superman pr open` and `superman doctor`, so a ticket PR is pushed as the agent identity `doctor` proved, and `doctor` reports only what it can actually observe. Every finding below was read on `origin/main` at `314c343` (2026-12-01); line numbers are that revision's.
 
-**Blocked by:** spec/superman-v0--g6-merged
+**Blocked by:** spec/superman-v0--g6-pr-lane-narrow
 
 **Status:** blocked
 

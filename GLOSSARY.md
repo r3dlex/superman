@@ -80,7 +80,7 @@ _Avoid_: locked file, frozen file
 
 **Ratchet**:
 A quality baseline that ticket work may only tighten: mutation scores may rise or hold, and duplication percentages may fall or hold. Mutation regressions are judged over equivalent source scopes.
-_Avoid_: threshold (a ratchet moves), budget
+_Avoid_: threshold (a ratchet moves); budget for the ratchet itself (`quality.mutation.budget` is the fast lane's mutant budget, which routes a selection, not a floor)
 
 **Receipt**:
 The evidence record of one gate run, including its inputs, outcomes and evaluated revisions. A PR integration receipt distinguishes the PR head, tested base and tested merge result.

@@ -1492,6 +1492,7 @@ Next: the first open row of [gate1-checklist.md](gate1-checklist.md).
 | 31 | M7c | Optional pinned CodeGraph MCP context | 27, 10, spec/superman-v0-vault | `spec/superman-v0-codegraph`: selected-harness config/ignore adoption, no installer |
 | 32 | M7c | Superman's own reviewed wiki | 29, 30, 31, spec/superman-v0-wiki-skills, spec/superman-v0-wiki-maintenance, spec/superman-v0-codegraph | No new policy; candidate→wiki/index/log dogfood PR closes M7c |
 | 33 | M10c | Deno release bundles and native binary parity | 06, 10, spec/superman-v0-release-assets | Consume already-reviewed policy; release workflow/uploader activation remains ticket 11's follow-up |
+| 34 | M1 follow-up | Harden pr open and doctor after the ticket 01–03 review | spec/superman-v0--g6-pr-lane-narrow | PR #10's branch; no new policy: the push uses the bot token and doctor refuses any other credential helper (gate1-preparation decision 51) |
 
 The **Blocked by** column is the machine-readable value from each ticket's own `**Blocked by:**` line; readiness is derived from that grammar, not declared here. `spec/superman-v0-release` is named in ticket 11's body as its later activation follow-up, not as a separate blocker.
 

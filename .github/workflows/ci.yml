@@ -43,13 +43,11 @@ jobs:
     runs-on: ${{ fromJSON(matrix.runner) }}
     # The nightly runs the full-corpus mutation measurement, which the
     # measured rate puts at about fifty minutes on a ten-core machine and
-    # hours on a hosted runner; the pull-request legs keep the minute.
-    # The pull-request leg works incrementally and must finish inside the
-    # fifteen minutes André set; the nightly, scheduled or dispatched, is the
-    # uncached full run and gets two hours, in the steps below.
-    # A pull-request baseline refresh measures the whole declared scope; the
-    # 15-minute PR cap cannot hold that run on the x64 runner. The ceiling is
-    # bounded, not a gate budget: an ordinary PR still finishes in about ten.
+    # hours on a hosted runner. The pull-request leg works incrementally and
+    # is capped at thirty minutes, because a pull-request baseline refresh
+    # measures the whole declared scope; the cap is a ceiling, not a gate
+    # budget, and an ordinary PR finishes in about ten. The nightly, scheduled
+    # or dispatched, is the uncached full run and gets two hours.
     timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 120 || 30 }}
     strategy:
       fail-fast: false
