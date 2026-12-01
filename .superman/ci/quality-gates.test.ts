@@ -686,11 +686,11 @@ test("G6 changed-line selection measures only the changed lines and defers new f
   repo.write(
     "src/weak.ts",
     "export function unused(value: number) { return value > 10 ? 'high' : 'low'; }\n" +
-      "export const marker = 'added';\n",
+      "export const marker = 2 + 3;\n",
   );
   repo.write(
     "test/weak.test.ts",
-    "import { test, expect } from 'vitest'; import { marker } from '../src/weak.ts'; test('marker', () => { expect(marker).toBe('added'); });\n",
+    "import { test, expect } from 'vitest'; import { marker } from '../src/weak.ts'; test('marker', () => { expect(marker).toBe(5); });\n",
   );
   repo.write("src/new.ts", "export function added(value: number) { return value > 20 ? 'yes' : 'no'; }\n");
   const head = repo.commit();
@@ -800,7 +800,7 @@ test("a NoCoverage changed-line mutant fails the pull-request lane", (t) => {
   repo.write(
     "src/classify.ts",
     "export function classify(value: number) { return value > 0 ? 'positive' : 'other'; }\n" +
-      "export const marker = 'changed';\n",
+      "export const marker = 1 + 1;\n",
   );
   const head = repo.commit();
   // The marker's changed-line mutant is measured; force its raw outcome to
@@ -832,7 +832,7 @@ test("a NoCoverage changed-line mutant fails the pull-request lane", (t) => {
 test("a reviewed disposition resolves a changed-line survivor in the pull-request lane", (t) => {
   const classifySource =
     "export function classify(value: number) { return value > 0 ? 'positive' : 'other'; }\n" +
-    "export const marker = 'changed';\n";
+    "export const marker = 1 + 1;\n";
   // Measure the survivor's identity in a fixture with no disposition.
   const probe = reviewedMutationFixture(t);
   const probeBase = probe.git("rev-parse", "HEAD").trim();
@@ -859,7 +859,7 @@ test("a reviewed disposition resolves a changed-line survivor in the pull-reques
       file: "src/classify.ts",
       kind: "equivalent",
       status: "Survived",
-      behaviour: "the marker string",
+      behaviour: "the marker sum",
       domain: "no caller reads marker",
       argument: "marker is exported for a later ticket and has no observer",
       evidence: "src/classify.ts at the bound bytes",
@@ -891,6 +891,30 @@ test("a reviewed disposition resolves a changed-line survivor in the pull-reques
   assert.equal(candidate?.mutants.length, 1);
   assert.equal(candidate?.mutants[0].status, "Survived");
   assert.ok(candidate?.mutants[0].disposition, "expected the changed-line survivor to be resolved by disposition");
+});
+
+test("a declared excluded mutator's mutants leave the measured population instead of refusing it as Ignored", (t) => {
+  const repo = reviewedMutationFixture(t);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  // The added line carries only a string literal, which the reviewed
+  // stryker.config.json excludes: Stryker still instruments the mutant and
+  // reports it Ignored, and the gate counts it as excluded, not as an
+  // ambiguous outcome and not in the denominator.
+  repo.write(
+    "src/weak.ts",
+    "export function unused(value: number) { return value > 10 ? 'high' : 'low'; }\nexport const label = 'added';\n",
+  );
+  const head = repo.commit();
+  const outcome = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+  });
+  assert.equal(outcome.status, "pass", JSON.stringify(outcome));
+  const candidate = (outcome.metrics as { comparison?: { candidate: { totalMutants: number; excluded: number } } })
+    .comparison?.candidate;
+  assert.equal(candidate?.totalMutants, 0);
+  assert.equal(candidate?.excluded, 1);
 });
 
 test("a deletion-only or comment-only change passes with no changed-line comparison", (t) => {

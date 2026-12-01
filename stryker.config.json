@@ -4,6 +4,7 @@
   "plugins": ["@stryker-mutator/vitest-runner"],
   "vitest": { "configFile": "vitest.config.ts", "pool": "forks" },
   "mutate": ["src/**/*.ts", "!src/**/*.test.ts"],
+  "mutator": { "excludedMutations": ["StringLiteral", "ObjectLiteral", "ArrayDeclaration"] },
   "incremental": false,
   "timeoutFactor": 2,
   "timeoutMS": 10000,

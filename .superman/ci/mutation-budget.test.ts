@@ -55,3 +55,16 @@ test("the declared floor covers the start-up the sequenced run pays", () => {
     `the declared floor ${stryker.timeoutMS} does not cover the ${startUp} ms of start-up the ${mutation.critical.length} declared critical cases pay`,
   );
 });
+
+test("the measurement excludes exactly the declared literal mutators, through the option Stryker reads", () => {
+  // Stryker 10.1.1 reads `mutator.excludedMutations` (its stryker-core.json
+  // schema); a top-level `ignoredMutators` is not an option and is ignored
+  // without a word, so the mutants it names would still be measured.
+  const declared = stryker as { mutator?: { excludedMutations?: string[] }; ignoredMutators?: unknown };
+  assert.equal(declared.ignoredMutators, undefined, "ignoredMutators is not a Stryker 10.1.1 option");
+  assert.deepEqual([...(declared.mutator?.excludedMutations ?? [])].sort(), [
+    "ArrayDeclaration",
+    "ObjectLiteral",
+    "StringLiteral",
+  ]);
+});
