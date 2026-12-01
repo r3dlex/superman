@@ -2447,10 +2447,14 @@ export function qualityGate(
       // base that moved on after the fork would otherwise make the
       // candidate's untouched lines look added.
       let forkPoint: string | undefined;
-      const addedLineRanges = (file: string): string[] => {
+      /**
+       * The candidate's added line numbers in one changed file, read from the
+       * hunk bodies against the merge-base, not the hunk headers' counts.
+       */
+      const addedLines = (file: string): Set<number> => {
         forkPoint ??= git("merge-base", baseSha, headSha).trim();
         const diff = git("diff", "--unified=0", "--no-renames", forkPoint, headSha, "--", file);
-        const added: number[] = [];
+        const added = new Set<number>();
         let line = 0;
         let inHunk = false;
         for (const row of diff.split("\n")) {
@@ -2466,37 +2470,13 @@ export function qualityGate(
           }
           if (!inHunk) continue;
           if (row.startsWith("+")) {
-            added.push(line);
+            added.add(line);
             line += 1;
           } else if (row.startsWith(" ")) {
             line += 1;
           }
         }
-        // One selector per contiguous run of added lines, not per hunk: the
-        // hunk header's count includes the context line Git keeps beside a
-        // one-line addition, and mutating that context is the bug this lane
-        // exists to avoid.
-        const ranges: string[] = [];
-        let start: number | undefined;
-        let end = 0;
-        const flush = () => {
-          if (start !== undefined) ranges.push(`${file}:${start}:0-${end}:999`);
-          start = undefined;
-        };
-        for (const current of added) {
-          if (start === undefined) {
-            start = current;
-            end = current;
-          } else if (current === end + 1) {
-            end = current;
-          } else {
-            flush();
-            start = current;
-            end = current;
-          }
-        }
-        flush();
-        return ranges;
+        return added;
       };
       let slowLane: { required: boolean; mutants: number; budget: number } | undefined;
       let comparison:
@@ -2504,17 +2484,38 @@ export function qualityGate(
             files: string[];
             base?: ReturnType<typeof mutate>;
             candidate: ReturnType<typeof mutate>;
+            /** The pull-request lane: how many mutants it judged, and the outcomes it only recorded. */
+            blocking?: number;
+            recorded?: Record<string, unknown>[];
           }
         | undefined;
       const changedLines = lane === "pull-request" && pullRequestSelection === "changed-hunks";
-      // The pull-request lane mutates the candidate's added lines of the
-      // changed existing files and every line of a new file. A changed line
-      // is new code, so its mutants are all introduced: every one must be
-      // killed or resolved by a reviewed disposition. There is no base
-      // comparison — the approved base has no survivor in a line that did
-      // not exist yet.
-      const selection = changedLines ? [...existing.flatMap(addedLineRanges), ...added] : [];
-      const selected = [...new Set(selection.map((selector) => selector.split(":")[0]))].sort();
+      // The pull-request lane measures each changed existing file whole and
+      // each new file whole (André, 2026-12-01, decision 55). In a new file
+      // every mutant is judged; in a changed file a mutant blocks only when
+      // its span overlaps a line the candidate added against the merge-base
+      // (Stryker's overlap, by line and column), and every other outcome is
+      // recorded without blocking. A change that only deletes lines blocks
+      // nothing, so its file is not measured. There is no base comparison.
+      const addedByFile = new Map(changedLines ? existing.map((file) => [file, addedLines(file)] as const) : []);
+      const selection = changedLines
+        ? [...existing.filter((file) => (addedByFile.get(file)?.size ?? 0) > 0), ...added].sort()
+        : [];
+      const selected = selection;
+      // Whether a measured mutant blocks: every mutant of a new file, and a
+      // changed file's mutant whose [start, end) span overlaps an added line
+      // [(L, 1), (L + 1, 1)).
+      const blocks = (mutant: Record<string, unknown>): boolean => {
+        const lines = addedByFile.get(mutant.file as string);
+        if (!lines) return true;
+        const { start, end } = mutant.location as { start: { line: number; column: number }; end: typeof start };
+        for (const line of lines) {
+          const startsBefore = start.line < line + 1;
+          const endsAfter = end.line > line || (end.line === line && end.column > 1);
+          if (startsBefore && endsAfter) return true;
+        }
+        return false;
+      };
       let instrumented = 0;
       if (changedLines) {
         // Routing happens before any measurement: the exact instrumented
@@ -2551,7 +2552,8 @@ export function qualityGate(
                 "incomplete-report",
                 `${gate}: the measurement instrumented ${candidate.totalMutants + candidate.excluded} mutant(s), not the ${instrumented} the routing counted`,
               );
-            const unresolved = candidate.mutants.filter(
+            const blocking = candidate.mutants.filter(blocks);
+            const unresolved = blocking.filter(
               (mutant) => mutant.status !== "Killed" && !resolvedByDisposition(mutant),
             );
             if (unresolved.length)
@@ -2561,7 +2563,11 @@ export function qualityGate(
                   unresolved.map(({ file, identity, status }) => ({ file, identity, status })),
                 )}`,
               );
-            comparison = { files, candidate };
+            // The outcomes outside the added lines are recorded, not judged.
+            const recorded = candidate.mutants
+              .filter((mutant) => !blocks(mutant) && mutant.status !== "Killed")
+              .map(({ file, identity, status }) => ({ file, identity, status }));
+            comparison = { files, candidate, blocking: blocking.length, recorded };
           }
         } else {
           const base = mutate(ownedBase(), existing);
@@ -2631,9 +2637,9 @@ export function qualityGate(
           `${gate}: whole-repo mutation ratchet ${ratchetTightening.mutationScore} is below proposed ${candidateBaseline.mutationScore}; ${JSON.stringify(ratchetTightening)}`,
         );
       const reason = changedLines
-        ? !comparison || comparison.candidate.totalMutants === 0
-          ? "the changed files add no mutatable line; no changed-line comparison"
-          : "changed lines and new files measured; every selected mutant killed or resolved"
+        ? !comparison || !comparison.blocking
+          ? "no mutant overlaps an added line; the changed files are measured and recorded"
+          : "changed files and new files measured whole; every mutant on an added line killed or resolved"
         : added.length
           ? "equivalent existing scope nonregressing; new files have measured initialization"
           : tightening

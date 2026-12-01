@@ -703,7 +703,7 @@ function changedLineCandidate(repo: ReturnType<typeof reviewedMutationFixture>, 
   return repo.commit();
 }
 
-test("G6 changed-line selection measures the changed lines and every line of a new file", (t) => {
+test("G6 measures changed files and new files whole, judging a changed file's added lines", (t) => {
   const repo = reviewedMutationFixture(t);
   const base = repo.git("rev-parse", "HEAD").trim();
   // The unchanged `unused` function (NoCoverage in the base) must not be
@@ -720,14 +720,16 @@ test("G6 changed-line selection measures the changed lines and every line of a n
   });
   assert.equal(outcome.status, "pass", JSON.stringify(outcome));
   const metrics = outcome.metrics as {
-    comparison?: { files: string[]; base?: unknown; candidate: { mutationScore: number; totalMutants: number } };
+    comparison?: { files: string[]; base?: unknown; blocking: number; candidate: { totalMutants: number } };
     initialization?: unknown;
   };
   assert.deepEqual(metrics.comparison?.files, ["src/new.ts", "src/weak.ts"]);
   assert.equal(metrics.comparison?.base, undefined);
-  // weak.ts's one changed-line mutant and new.ts's two (the body and the +).
-  assert.equal(metrics.comparison?.candidate.totalMutants, 3);
-  assert.equal(metrics.comparison?.candidate.mutationScore, 100);
+  // Both files are measured whole: weak.ts's five measured mutants (four on
+  // the untouched NoCoverage line) and its added line's one, and new.ts's two
+  // (the body and the +). Only the added line's and new.ts's three block.
+  assert.equal(metrics.comparison?.candidate.totalMutants, 8);
+  assert.equal(metrics.comparison?.blocking, 3);
   assert.equal(metrics.initialization, undefined);
   assert.equal(outcome.notChecked, undefined);
 });
@@ -804,7 +806,7 @@ test("the ci stage hands a slow-lane-required G6 to g6-slow as deferred, never p
   assert.equal(result.status, "deferred");
   assert.equal(result.reason, "slow lane: g6-slow carries the verdict");
   assert.equal(result.kind, "slow-lane-required");
-  assert.deepEqual(result.slowLane, { required: true, mutants: 3, budget: 2 });
+  assert.deepEqual(result.slowLane, { required: true, mutants: 10, budget: 2 });
   assert.equal(ci.receipt.verdict, "deferred");
   // A local stage has no g6-slow job to carry the verdict: it stays a failure.
   const local = repo.runGate("G6", ["--mutation-lane", "fast"], {}, 120_000);
@@ -871,7 +873,7 @@ test("a selection over the declared budget fails the fast lane as slow-lane-requ
       assert.ok(error instanceof GateFailure);
       assert.equal(error.kind, "slow-lane-required");
       assert.match(error.message, /slow lane required/u);
-      assert.deepEqual(error.evidence, { slowLane: { required: true, mutants: 3, budget: 2 } });
+      assert.deepEqual(error.evidence, { slowLane: { required: true, mutants: 10, budget: 2 } });
       return true;
     },
   );
@@ -909,15 +911,15 @@ test("the slow lane measures the over-budget selection under the same rule", (t)
     slowLane: true,
   });
   assert.equal(outcome.status, "pass", JSON.stringify(outcome));
-  const candidate = (outcome.metrics as { comparison?: { candidate: { totalMutants: number; mutationScore: number } } })
-    .comparison?.candidate;
-  assert.equal(candidate?.totalMutants, 3);
-  assert.equal(candidate?.mutationScore, 100);
-  assert.deepEqual((outcome.evidence as { slowLane?: unknown }).slowLane, { required: true, mutants: 3, budget: 2 });
+  const comparison = (outcome.metrics as { comparison?: { blocking: number; candidate: { totalMutants: number } } })
+    .comparison;
+  assert.equal(comparison?.candidate.totalMutants, 8);
+  assert.equal(comparison?.blocking, 3);
+  assert.deepEqual((outcome.evidence as { slowLane?: unknown }).slowLane, { required: true, mutants: 10, budget: 2 });
 });
 
 test("the slow lane is n/a when the fast lane's budget covers the selection", (t) => {
-  const repo = reviewedMutationFixture(t, 3);
+  const repo = reviewedMutationFixture(t, 10);
   const base = repo.git("rev-parse", "HEAD").trim();
   const head = overBudgetCandidate(repo);
   const outcome = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
@@ -937,7 +939,7 @@ test("the receipt names a slow-lane-required G6 with its count and budget", (t) 
   assert.equal(fast.status, 1, fast.output);
   const result = fast.receipt.results[0];
   assert.equal(result.kind, "slow-lane-required");
-  assert.deepEqual(result.slowLane, { required: true, mutants: 3, budget: 2 });
+  assert.deepEqual(result.slowLane, { required: true, mutants: 10, budget: 2 });
   const slow = repo.runGate("G6", ["--mutation-lane", "slow"], {}, 120_000);
   assert.equal(slow.status, 0, slow.output);
   assert.equal(slow.receipt.mutationLane, "slow");
@@ -1087,9 +1089,95 @@ test("a reviewed disposition resolves a changed-line survivor in the pull-reques
       };
     }
   ).comparison?.candidate;
-  assert.equal(candidate?.mutants.length, 1);
-  assert.equal(candidate?.mutants[0].status, "Survived");
-  assert.ok(candidate?.mutants[0].disposition, "expected the changed-line survivor to be resolved by disposition");
+  const resolved = candidate?.mutants.filter((mutant) => mutant.disposition) ?? [];
+  assert.equal(resolved.length, 1);
+  assert.equal(resolved[0].status, "Survived");
+});
+
+test("a change inside a multi-line expression is measured: the pull-request lane mutates the changed file whole", (t) => {
+  const repo = reviewedMutationFixture(t);
+  repo.write(
+    "src/logic.ts",
+    "export function either(a: boolean, b: boolean) {\n  return (\n    a\n    && b\n  );\n}\n",
+  );
+  repo.write(
+    "test/logic.test.ts",
+    "import { test, expect } from 'vitest'; import { either } from '../src/logic.ts'; test('both', () => { expect(either(true, true)).toBe(true); });\n",
+  );
+  const base = repo.commit();
+  // The change touches one line of a two-line logical expression. Every node
+  // it changes spans both lines, so a line-range selector measures nothing;
+  // the whole file is measured, and the weak test leaves `||` -> `&&` alive.
+  repo.write(
+    "src/logic.ts",
+    "export function either(a: boolean, b: boolean) {\n  return (\n    a\n    || b\n  );\n}\n",
+  );
+  const head = repo.commit();
+  assert.throws(
+    () =>
+      qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+        scope: "full",
+        changedFiles: [],
+        mutation: "pull-request",
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof GateFailure, String(error));
+      assert.equal(error.kind, "mutation-survivor");
+      assert.ok(changedLineSurvivors(error).some(({ file }) => file === "src/logic.ts"));
+      return true;
+    },
+  );
+});
+
+test("a survivor on an untouched line of a changed file is recorded, not blocking", (t) => {
+  const repo = reviewedMutationFixture(t);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  // weak.ts's first line has NoCoverage mutants in the base; the candidate
+  // adds one killed line below it. The file is measured whole, and only the
+  // added line's mutants block.
+  const head = changedLineCandidate(repo, {});
+  const outcome = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+  });
+  assert.equal(outcome.status, "pass", JSON.stringify(outcome));
+  const comparison = (
+    outcome.metrics as {
+      comparison?: { blocking: number; recorded: { file: string; status: string }[] };
+    }
+  ).comparison;
+  assert.equal(comparison?.blocking, 1);
+  assert.ok(comparison?.recorded.length, JSON.stringify(comparison));
+  assert.ok(comparison?.recorded.every(({ file, status }) => file === "src/weak.ts" && status === "NoCoverage"));
+});
+
+test("a mutant of an enclosing block that spans an added line blocks", (t) => {
+  const repo = reviewedMutationFixture(t);
+  repo.write("src/body.ts", "export function body(value: number) {\n  return value;\n}\n");
+  repo.write(
+    "test/body.test.ts",
+    "import { test } from 'vitest'; import { body } from '../src/body.ts'; test('called', () => { body(1); });\n",
+  );
+  const base = repo.commit();
+  // The added line is a comment inside the body: no mutant lies on it alone,
+  // but the function body's BlockStatement mutant spans it and survives.
+  repo.write("src/body.ts", "export function body(value: number) {\n  // the value, unchanged\n  return value;\n}\n");
+  const head = repo.commit();
+  assert.throws(
+    () =>
+      qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+        scope: "full",
+        changedFiles: [],
+        mutation: "pull-request",
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof GateFailure, String(error));
+      assert.equal(error.kind, "mutation-survivor");
+      assert.ok(changedLineSurvivors(error).some(({ identity }) => identity.startsWith("BlockStatement:")));
+      return true;
+    },
+  );
 });
 
 test("G6 changed lines are the candidate's own, read from the merge-base when the base moved on", (t) => {
@@ -1118,11 +1206,12 @@ test("G6 changed lines are the candidate's own, read from the merge-base when th
     mutation: "pull-request",
   });
   assert.equal(outcome.status, "pass", JSON.stringify(outcome));
-  const candidate = (
-    outcome.metrics as { comparison?: { candidate: { totalMutants: number; counts: Record<string, number> } } }
-  ).comparison?.candidate;
-  assert.equal(candidate?.totalMutants, 1);
-  assert.equal(candidate?.counts.Killed, 1);
+  const candidate = (outcome.metrics as { comparison?: { blocking: number; recorded: { status: string }[] } })
+    .comparison;
+  // Only the candidate's added line blocks; the base's rewrite of the first
+  // line is not the candidate's, so its NoCoverage outcomes are recorded.
+  assert.equal(candidate?.blocking, 1);
+  assert.ok(candidate?.recorded.length);
 });
 
 test("a declared excluded mutator's mutants leave the measured population instead of refusing it as Ignored", (t) => {
@@ -1143,10 +1232,11 @@ test("a declared excluded mutator's mutants leave the measured population instea
     mutation: "pull-request",
   });
   assert.equal(outcome.status, "pass", JSON.stringify(outcome));
-  const candidate = (outcome.metrics as { comparison?: { candidate: { totalMutants: number; excluded: number } } })
-    .comparison?.candidate;
-  assert.equal(candidate?.totalMutants, 0);
-  assert.equal(candidate?.excluded, 1);
+  const comparison = (outcome.metrics as { comparison?: { blocking: number; candidate: { excluded: number } } })
+    .comparison;
+  // weak.ts's two literals and the added label: all three excluded, none judged.
+  assert.equal(comparison?.candidate.excluded, 3);
+  assert.equal(comparison?.blocking, 0);
 });
 
 /** A measured first source whose Stryker report the interceptor rewrites before the gate reads it. */
@@ -1199,11 +1289,8 @@ test("a deletion-only or comment-only change passes with no changed-line compari
     mutation: "pull-request",
   });
   assert.equal(outcome.status, "pass", JSON.stringify(outcome));
-  assert.match(outcome.reason ?? "", /no mutatable line/u);
-  assert.equal(
-    (outcome.metrics as { comparison?: { candidate: { totalMutants: number } } }).comparison?.candidate.totalMutants,
-    0,
-  );
+  assert.match(outcome.reason ?? "", /no mutant overlaps an added line/u);
+  assert.equal((outcome.metrics as { comparison?: { blocking: number } }).comparison?.blocking, 0);
 });
 
 test("G6 keeps caller work and indexes intact under inherited Git overrides and withholds runner credentials", (t) => {
