@@ -877,6 +877,27 @@ test("a selection over the declared budget fails the fast lane as slow-lane-requ
   );
 });
 
+test("the fast lane's 60 s bounds its whole Stryker part, the count and the measurement together", (t) => {
+  const repo = reviewedMutationFixture(t);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  const head = changedLineCandidate(repo, {});
+  // Each Stryker call stays well inside 60 s on its own (40 s and 30 s of
+  // added wait); together they spend more than the fast lane's 60 s.
+  interceptPnpm(
+    repo.root,
+    "if (args.includes('stryker') && args.includes('run')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, args.includes('--dryRunOnly') ? 40_000 : 30_000);",
+  );
+  const env = { ...fixtureEnvironment(), PATH: `${join(repo.root, ".tools")}${delimiter}${fixtureEnvironment().PATH}` };
+  assert.throws(
+    () => qualityGate("G6", repo.root, base, head, env, { scope: "full", changedFiles: [], mutation: "pull-request" }),
+    (error: unknown) => {
+      assert.ok(error instanceof GateFailure, String(error));
+      assert.equal(error.kind, "failed-command");
+      return true;
+    },
+  );
+});
+
 test("the slow lane measures the over-budget selection under the same rule", (t) => {
   const repo = reviewedMutationFixture(t, 2);
   const base = repo.git("rev-parse", "HEAD").trim();

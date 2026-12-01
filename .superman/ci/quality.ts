@@ -209,17 +209,24 @@ function hermeticEnvironment(temporary: string, env: NodeJS.ProcessEnv): NodeJS.
   };
 }
 
+/** One quality tool call that no lane narrower than the whole scope narrows. */
+const TOOL_CALL_MS = 120_000;
+/** A whole-scope measurement: the corpus lane, a first baseline or a refresh. */
+const WHOLE_SCOPE_MS = 14_400_000;
+/** The fast pull-request lane's whole Stryker part: the count and the measurement. */
+const FAST_LANE_STRYKER_MS = 60_000;
+/** The g6-slow lane's whole Stryker part, inside its job's hour. */
+const SLOW_LANE_STRYKER_MS = 3_000_000;
+
 /** The owned pnpm seam a quality tool runs through. */
-function qualityRunner(gate: string, runnerEnv: NodeJS.ProcessEnv, toolTimeout = 120_000) {
-  return (args: string[], cwd: string): string => {
+function qualityRunner(gate: string, runnerEnv: NodeJS.ProcessEnv, toolTimeout = TOOL_CALL_MS) {
+  return (args: string[], cwd: string, timeout = toolTimeout): string => {
     const result = runOwned("pnpm", ["exec", ...args], {
       cwd,
       env: runnerEnv,
       encoding: "utf8",
       shell: false,
-      // The pull-request scope is measured inside two minutes; the corpus
-      // lane is the uncached full run and is given the hours it needs.
-      timeout: args.includes("--version") ? 10_000 : toolTimeout,
+      timeout: args.includes("--version") ? 10_000 : timeout,
       maxBuffer: 32 * 1024 * 1024,
     });
     if (result.error || result.signal || result.status !== 0)
@@ -1813,18 +1820,26 @@ export function qualityGate(
     const snapshot = ownedSnapshot(root, temporary, "candidate", headSha, gitEnv, binaries);
     // The whole scope is measured when there is no baseline to compare
     // against and when the corpus lane measures it whole; both are the
-    // uncached full run, and both are given the hours they need. The
-    // pull-request lane measures the change alone, inside two minutes.
+    // uncached full run, and both are given the hours they need.
     const wholeScope = lane === "corpus" || !baseline || proposed !== undefined;
-    // The pull-request lane's Stryker part is bounded at 60 s, routed to
-    // the slow lane by budget before it runs; the slow lane gets 50 minutes
-    // inside its job's hour.
-    const runner = qualityRunner(
-      gate,
-      runnerEnv,
-      wholeScope ? 14_400_000 : gate === "G5" ? 120_000 : scope.slowLane ? 3_000_000 : 60_000,
-    );
-    const execute = (args: string[], cwd = snapshot) => runner(args, cwd);
+    const runner = qualityRunner(gate, runnerEnv, wholeScope ? WHOLE_SCOPE_MS : TOOL_CALL_MS);
+    // The pull-request lane's Stryker part — the routing count and the
+    // measurement it routes — shares one deadline: 60 s in the fast lane,
+    // 50 minutes in g6-slow. An isolated timeout replay keeps its own call
+    // bound; the full/scoped comparison keeps the per-call bound.
+    const laneCap = scope.slowLane ? SLOW_LANE_STRYKER_MS : FAST_LANE_STRYKER_MS;
+    const laneDeadline = gate === "G6" && lane === "pull-request" && !wholeScope ? { at: 0 } : undefined;
+    const execute = (args: string[], cwd = snapshot, replay = false) => {
+      if (!laneDeadline || replay || args[0] !== "stryker" || args.includes("--version")) return runner(args, cwd);
+      laneDeadline.at ||= performance.now() + laneCap;
+      const remaining = Math.floor(laneDeadline.at - performance.now());
+      if (remaining <= 0)
+        throw new GateFailure(
+          "failed-command",
+          `${gate}: the pull-request lane's ${laneCap} ms Stryker deadline is spent`,
+        );
+      return runner(args, cwd, remaining);
+    };
     if (gate === "G6") {
       const tools: Record<string, unknown> = {};
       for (const [name, key, command, format] of [
@@ -1906,6 +1921,7 @@ export function qualityGate(
             replay ? "1" : String(declaredMutation.concurrency ?? 3),
           ],
           snapshot,
+          replay !== undefined,
         );
         if (after.some((file) => readFileSync(join(snapshot, file), "utf8") !== originals.get(file)))
           throw new GateFailure("incomplete-report", `${gate}: Stryker did not restore owned snapshot inputs`);
