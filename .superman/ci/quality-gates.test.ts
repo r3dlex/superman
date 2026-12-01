@@ -1128,6 +1128,41 @@ test("a declared excluded mutator's mutants leave the measured population instea
   assert.equal(candidate?.excluded, 1);
 });
 
+/** A measured first source whose Stryker report the interceptor rewrites before the gate reads it. */
+function rewrittenReport(t: TestContext, rewrite: string) {
+  const repo = qualityFixture(t);
+  repo.write(
+    "src/classify.ts",
+    "export function classify(value: number) { return value > 0 ? 'positive' : 'other'; }\n",
+  );
+  repo.write(
+    "src/classify.test.ts",
+    "import { test, expect } from 'vitest'; import { classify } from './classify.ts'; test('sides', () => { expect(classify(1)).toBe('positive'); expect(classify(0)).toBe('other'); });\n",
+  );
+  repo.commit();
+  interceptPnpm(
+    repo.root,
+    `if (args.includes('stryker') && args.includes('run') && !args.includes('--dryRunOnly')) { const path = process.cwd() + '/.superman-ci/mutation.json'; const report = JSON.parse(readFileSync(path, 'utf8')); ${rewrite} writeFileSync(path, JSON.stringify(report)); }`,
+  );
+  return repo.runGate("G6");
+}
+
+test("an Ignored mutant no declared exclusion caused is refused as an ambiguous outcome", (t) => {
+  // A Killed mutant rewritten to Ignored under an undeclared mutator's reason.
+  const result = rewrittenReport(
+    t,
+    "const m = Object.values(report.files)[0].mutants.find((m) => m.replacement === 'value >= 0'); m.status = 'Ignored'; m.statusReason = 'Ignored because of excluded mutation \"EqualityOperator\"'; delete m.killedBy; delete m.coveredBy; delete m.testsCompleted;",
+  );
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.receipt.results[0].reason, /incomplete or ambiguous mutation outcomes/u);
+});
+
+test("a declared exclusion the report's configuration did not apply is refused", (t) => {
+  const result = rewrittenReport(t, "report.config.mutator = { ...report.config.mutator, excludedMutations: [] };");
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.receipt.results[0].reason, /Stryker ran a different excluded-mutator set/u);
+});
+
 test("a deletion-only or comment-only change passes with no changed-line comparison", (t) => {
   const repo = reviewedMutationFixture(t);
   const base = repo.git("rev-parse", "HEAD").trim();
