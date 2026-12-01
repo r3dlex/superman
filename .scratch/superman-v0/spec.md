@@ -363,7 +363,7 @@ The eight contract groups are: policy selection/result completeness; H/B/M/artif
 
 | Lane | Mutation target | Mutation hard deadline | Total job contract |
 |---|---|---|---|
-| Normal PR/full local pre-PR | ≤20 s p95 for the Stryker part (2026-12-01) | 60 s for the Stryker part | ≤12-minute normal-leg target; 15-minute job cap |
+| Normal PR/full local pre-PR | ≤20 s p95 for the Stryker part (2026-12-01) | 60 s for the Stryker part | ≤12-minute normal-leg target; 30-minute job cap (a baseline refresh measures the whole declared scope) |
 | Slow pre-merge (`g6-slow`, a required check) | Report separately and include in overall PR latency | 50 minutes for the Stryker part | 60-minute job cap |
 | Broad audit | 30 minutes | 60 minutes | 120-minute job cap |
 
