@@ -276,6 +276,21 @@ test("a hand-edited AGENTS block exits 1 with a diff and --force restores it", a
   expect(git(cwd, "status", "--porcelain")).toBe("");
 });
 
+test("user content after the AGENTS block survives re-init byte for byte", async () => {
+  const cwd = fixture();
+  expect((await init(cwd)).code).toBe(0);
+  const path = join(cwd, "AGENTS.md");
+  const edited = `${readFileSync(path, "utf8")}\n## My section\n\nmine\n`;
+  writeFileSync(path, edited);
+  git(cwd, "add", "-A");
+  git(cwd, "commit", "-qm", "init");
+  expect(await init(cwd)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+  expect(readFileSync(path, "utf8")).toBe(edited);
+  expect((await init(cwd, ["--force"])).code).toBe(0);
+  expect(readFileSync(path, "utf8")).toBe(edited);
+  expect(git(cwd, "status", "--porcelain")).toBe("");
+});
+
 test("an existing hook manager is refused without writing or replacing it", async () => {
   const cwd = fixture();
   mkdirSync(join(cwd, ".husky"), { recursive: true });
