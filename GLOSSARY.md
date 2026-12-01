@@ -79,7 +79,7 @@ A path protected as a whole, rather than only selected fields. A ticket PR may c
 _Avoid_: locked file, frozen file
 
 **Ratchet**:
-A quality baseline that ticket work may only tighten: mutation scores may rise or hold, and duplication percentages may fall or hold. Mutation regressions are judged over equivalent source scopes.
+A quality baseline that ticket work may only tighten: mutation scores may rise or hold, and duplication percentages may fall or hold. Mutation regressions are judged over equivalent source scopes of one mutation engine.
 _Avoid_: threshold (a ratchet moves); budget for the ratchet itself (`quality.mutation.budget` is the fast lane's mutant budget, which routes a selection, not a floor)
 
 **Corpus lane**:
@@ -89,6 +89,14 @@ _Avoid_: broad audit (that is the whole operational inventory)
 **Broad audit**:
 The weekly and release-bound whole approved operational mutation inventory, including product, bootstrap/verifier and governing rule code. It is not the nightly product corpus lane.
 _Avoid_: corpus lane (that is the nightly product scope)
+
+**Mutation engine**:
+The language-specific tool that generates and runs the mutants of one declared language scope for G6.
+_Avoid_: mutator (one mutation operator), mutation runner, test runner
+
+**Compiler-rejected mutant**:
+A generated mutant that the compiler refuses to build, so no test can run against it.
+_Avoid_: unviable, invalid mutant
 
 **Receipt**:
 The evidence record of one gate run, including its inputs, outcomes and evaluated revisions. A PR integration receipt distinguishes the PR head, tested base and tested merge result.
