@@ -21,7 +21,9 @@
 - **C5.** G9's approved-base "not implemented" path records a distinct `unimplemented` receipt kind
   and still fails closed.
 - **§5.7 / A1.** G4 accepts a lane branch under its own name: `spec/<slug>--<lane>`, with the
-  `--<lane>` suffix stripped before the allow-list is built.
+  `--<lane>` suffix stripped before the allow-list is built. Superseded 2026-12-01 (gate1-preparation
+  decision 50): new lanes are `spec/<slug>-<lane>`, landing on the longest prefix with a spec on the
+  base; the `--` form stays accepted.
 - **§5.5 / A5.** Every `tool-assets.json` entry carries `status: candidate | accepted` and the record
   that approved it. Required legs refuse candidates; Deno 2.9.8 is a candidate, executed only by the
   non-required leg.
