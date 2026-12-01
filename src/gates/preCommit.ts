@@ -16,7 +16,7 @@ import { type ReceiptInput, receiptDirectory as resolveReceiptDirectory, writeRe
 import { loadRepoConfig } from "../repoConfig.ts";
 import { toolEnvironment } from "../toolEnv.ts";
 import { type FieldChange, protectedFieldChanges } from "./protectedFields.ts";
-import { computeScope, duplicationPaths, lintPaths, testCommand } from "./scope.ts";
+import { computeScope, duplicationPaths, lintPaths, testCommands } from "./scope.ts";
 
 export type PreCommitOptions = {
   host?: ExecHost;
@@ -84,6 +84,18 @@ async function tool(
     durationMs: Date.now() - started,
     error: result.error,
   };
+}
+
+/** Run every test argv in turn; the first failure, or else the last pass, is the outcome. */
+async function testRun(
+  root: string,
+  commands: string[][],
+  options: PreCommitOptions,
+  started: number,
+): Promise<ToolRun | undefined> {
+  const runs: ToolRun[] = [];
+  for (const argv of commands) runs.push(await tool(root, argv, options, started));
+  return runs.find((run) => run.error || run.status !== 0) ?? runs.at(-1);
 }
 
 function failure(toolRun: ToolRun): string {
@@ -262,7 +274,7 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
       : ["archgate", "check", "--staged"]),
   ];
   const lintArgv = config.gates.lintStaged ?? config.gates.lint;
-  const tests = testCommand(scope, config);
+  const tests = testCommands(scope, config);
   const lint = [...lintArgv, ...(scope.changed.length ? ["--", ...lintPaths(scope)] : [])];
   const duplication =
     config.gates.jscpd?.enabled && duplicationPaths(scope).length
@@ -274,7 +286,7 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
     tool(root, archgate, options, started),
     tool(root, config.gates.typecheck, options, started),
     scope.changed.length ? tool(root, lint, options, started) : Promise.resolve(undefined),
-    tests ? tool(root, tests, options, started) : Promise.resolve(undefined),
+    testRun(root, tests, options, started),
     knip ? tool(root, knip, options, started) : Promise.resolve(undefined),
     duplication ? tool(root, duplication, options, started) : Promise.resolve(undefined),
   ]);

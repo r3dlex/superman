@@ -273,6 +273,22 @@ test("a staged test file uses the explicit test command, not vitest related", as
   expect(recorded.some((call) => call.argv[0] === "testRelated")).toBe(false);
 });
 
+test("a staged source and a staged test run the union: related tests and the explicit test", async () => {
+  const { cwd, calls: callsPath } = fixture({ branch: "ticket/demo-01" });
+  mkdirSync(join(cwd, "test"), { recursive: true });
+  writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
+  writeFileSync(join(cwd, "test", "b.test.ts"), "export const test = 1;\n");
+  stage(cwd, "src/a.ts");
+  stage(cwd, "test/b.test.ts");
+
+  const result = await gate(cwd);
+
+  expect(result.code, result.stderr).toBe(0);
+  const recorded = calls(callsPath);
+  expect(recorded.find((call) => call.argv[0] === "test")?.argv).toEqual(["test", "test/b.test.ts"]);
+  expect(recorded.find((call) => call.argv[0] === "testRelated")?.argv).toEqual(["testRelated", "src/a.ts"]);
+});
+
 test("a pre-commit touching a protected path on a ticket branch fails one line naming it", async () => {
   const { cwd } = fixture({ branch: "ticket/demo-01" });
   writeFileSync(join(cwd, "lefthook.yml"), "min_version: 2.2.2\npre-commit: {}\n");

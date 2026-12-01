@@ -71,18 +71,20 @@ export function computeScope(entries: StagedEntry[], config: SupermanConfig, bra
 }
 
 /**
- * The argv a test gate runs. An explicit test file uses `gates.test`; a
- * source file uses `gates.testRelated`; a deletion cannot be named as a
- * present file, so it falls back to the complete test command. An empty
- * selection returns undefined and is recorded as `n/a`, never as a pass.
+ * The argv list the test gate runs. An explicit test file uses `gates.test`; a
+ * source file uses `gates.testRelated`; both staged run both. A deletion
+ * cannot be named as a present file, so it falls back to the complete test
+ * command, which covers the rest. An empty list is recorded as `n/a`, never
+ * as a pass.
  */
-export function testCommand(scope: Scope, config: SupermanConfig): string[] | undefined {
-  if (scope.testFiles.length) return [...config.gates.test, ...scope.testFiles];
-  if (scope.deleted.length && config.gates.test) return [...config.gates.test];
+export function testCommands(scope: Scope, config: SupermanConfig): string[][] {
+  if (scope.deleted.length && config.gates.test) return [[...config.gates.test]];
+  const commands: string[][] = [];
+  if (scope.testFiles.length) commands.push([...config.gates.test, ...scope.testFiles]);
   if (scope.sourceFiles.length && config.gates.testRelated) {
-    return [...config.gates.testRelated, ...scope.sourceFiles];
+    commands.push([...config.gates.testRelated, ...scope.sourceFiles]);
   }
-  return undefined;
+  return commands;
 }
 
 /** The changed paths a lint runner checks; a deletion has no content to lint. */
