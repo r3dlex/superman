@@ -302,7 +302,8 @@ function effectivePolicy(base: string): { paths: Set<string>; findings: Finding[
           // A lock can freeze a local package's destination without freezing its bytes.
           if (!ref.startsWith(".")) {
             // Only the existing external Vitest helper has a reviewed resolution profile.
-            // Pin/lock/workspace changes must establish a new profile at Gate 1.
+            // Pin/lock/workspace changes must establish a new profile at Gate 1. Each
+            // reviewed lock stays listed, so the base of a lock change still resolves.
             if (
               ref === "vitest/config" &&
               file === "vitest.config.ts" &&
@@ -310,9 +311,14 @@ function effectivePolicy(base: string): { paths: Set<string>; findings: Finding[
               JSON.parse(readAt(revision, "package.json") ?? "{}").devDependencies?.vitest === "5.0.5" &&
               JSON.parse(readAt(revision, ".superman/ci/bootstrap.json") ?? "{}").tools?.vitest === "5.0.5" &&
               !tree.has("pnpm-workspace.yaml") &&
-              createHash("sha256")
-                .update(readAt(revision, "pnpm-lock.yaml") ?? "")
-                .digest("hex") === "cdeabea99c80d8d4bbb3bf09d7f9677defbcd94ec22a0064d9c0b1159091772b"
+              [
+                "cdeabea99c80d8d4bbb3bf09d7f9677defbcd94ec22a0064d9c0b1159091772b",
+                "d5c245a6ce12ceebcf175d9eb4f1569486e36e590db1e17dece40590ec2755ed",
+              ].includes(
+                createHash("sha256")
+                  .update(readAt(revision, "pnpm-lock.yaml") ?? "")
+                  .digest("hex"),
+              )
             )
               continue;
             throw new Error("Package policy resolution requires reviewed input modeling");
