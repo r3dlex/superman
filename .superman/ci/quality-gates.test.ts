@@ -773,6 +773,27 @@ test("G6 rejects a changed-line survivor even when the candidate exceeds the glo
   );
 });
 
+test("G6 keeps the whole-file comparable-scope rejection in the full lane", (t) => {
+  const repo = reviewedMutationFixture(t);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  repo.write(
+    "src/classify.ts",
+    "// changed existing file\nexport function classify(value: number) { return value > 0 ? 'positive' : 'other'; }\n",
+  );
+  const originalTests = readFileSync(join(repo.root, "test/classify.test.ts"), "utf8");
+  repo.write("test/classify.test.ts", originalTests.replace("expect(classify(0)).toBe('other');", ""));
+  const head = repo.commit();
+  assert.throws(
+    () =>
+      qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+        scope: "full",
+        changedFiles: [],
+        mutation: "full",
+      }),
+    /comparable-scope mutation regression/u,
+  );
+});
+
 test("a NoCoverage changed-line mutant fails the pull-request lane", (t) => {
   const repo = reviewedMutationFixture(t);
   const base = repo.git("rev-parse", "HEAD").trim();
