@@ -1,10 +1,15 @@
 import { schemaUrl } from "../schema.ts";
-import { APPROVER, appAgent } from "./identity.ts";
+import type { RequiredCheck } from "./ci.ts";
+import { appAgent } from "./identity.ts";
 
 export type RepoKind = "ts" | "polyglot";
 
 export type ConfigOptions = {
   appId: number;
+  appSlug: string;
+  approver: string;
+  repo: string;
+  requiredChecks: RequiredCheck[];
   repoKind?: RepoKind;
   whyAdrs?: string;
   glossary?: string;
@@ -25,7 +30,8 @@ const TS_GATES = {
  * The initial reviewed config. It is deliberately minimal: every section the
  * schema requires, no optional section the follow-up init slices have not
  * reviewed yet. The dynamic values are the release-owned schema URI, the
- * caller's App id, repo kind and why-ADR/glossary paths. A polyglot repo gets
+ * adopting repository and the checks its generated workflow produces, its
+ * approver and App, repo kind and why-ADR/glossary paths. A polyglot repo gets
  * empty gate argv arrays: the commands are the repository's own, so `init`
  * leaves them for the user instead of guessing a language's toolchain.
  */
@@ -49,19 +55,13 @@ export function configTemplate(options: ConfigOptions): string {
     version: 1,
     forge: {
       kind: "github",
-      repo: "r3dlex/superman",
+      repo: options.repo,
       baseBranch: "main",
-      requiredChecks: [
-        {
-          workflow: ".github/workflows/superman.yml",
-          job: "gates (macos-15)",
-          app: "github-actions",
-        },
-      ],
+      requiredChecks: options.requiredChecks,
     },
     identity: {
-      approvers: [APPROVER],
-      agent: appAgent(options.appId),
+      approvers: [options.approver],
+      agent: appAgent(options.appId, options.appSlug, options.repo),
     },
     paths: {
       whyAdrs: options.whyAdrs ?? "docs/adr",

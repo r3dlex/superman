@@ -92,7 +92,15 @@ function fixture(options: FixtureOptions = {}): { cwd: string; calls: string } {
   git(directory, "config", "user.name", "fixture");
   git(directory, "config", "commit.gpgsign", "false");
   writeFileSync(join(directory, ".gitignore"), "node_modules\n");
-  const config = JSON.parse(configTemplate({ appId: 123456 })) as { gates: Record<string, unknown> };
+  const config = JSON.parse(
+    configTemplate({
+      appId: 123456,
+      appSlug: "acme-agent",
+      approver: "octo-approver",
+      repo: "acme/widgets",
+      requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates (linux)", app: "github-actions" }],
+    }),
+  ) as { gates: Record<string, unknown> };
   if (options.gates) config.gates = options.gates;
   writeFileSync(join(directory, "superman.config.json"), `${JSON.stringify(config, null, 2)}\n`);
   writeFileSync(join(directory, "lefthook.yml"), options.wrapper ?? lefthookTemplate());

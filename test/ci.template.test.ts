@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { ciProfileErrors } from "../src/templates/ci.ts";
+import { isLogin } from "../src/templates/identity.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
 
 const tools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: "2.9.8" };
@@ -43,6 +44,7 @@ test("a fully resolved profile has no errors", () => {
 test.each<[string, (value: Mutable) => void, string]>([
   ["version", (value) => (value.version = 2), "version must be 1"],
   ["repository", (value) => (value.repository = ""), "repository is required"],
+  ["repository without owner", (value) => (value.repository = "widgets"), "repository is required as owner/name"],
   ["cron", (value) => (value.scheduleCron = "daily"), "scheduleCron must be a five-field cron expression"],
   ["action", (value) => (value.actions.checkout = "abc"), "actions.checkout must be a full 40-character SHA"],
   [
@@ -93,4 +95,11 @@ test("a missing or extra platform profile is refused", () => {
   expect(ciProfileErrors(extra, tools)).toContain(
     "ci profile: exactly the three native platform profiles are required",
   );
+});
+
+test("a GitHub login is alphanumerics and single inner hyphens, at most 39 characters", () => {
+  for (const login of ["a", "octo-approver", "A1", "a".repeat(39)]) expect(isLogin(login), login).toBe(true);
+  for (const login of ["", "a".repeat(40), "-lead", "trail-", "a--b", "a_b", "a b", "a[bot]"]) {
+    expect(isLogin(login), login).toBe(false);
+  }
 });

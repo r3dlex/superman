@@ -7,6 +7,7 @@ import { afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { readSchema, validateSchema } from "../src/schema.ts";
+import { lockTemplate } from "../src/templates/lock.ts";
 
 // The approved base's `run` is synchronous and has no `host` option. The
 // cast keeps the base replay's compiler evidence to the missing product
@@ -97,11 +98,44 @@ function fixture(): string {
   return directory;
 }
 
+/** A resolved profile for the adopting repository, outside the fixture's tree. */
+function profilePath(): string {
+  const directory = mkdtempSync(join(tmpdir(), "superman-init-profile-"));
+  directories.push(directory);
+  const tools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: "2.9.8" };
+  const platform = (id: string, os: string, arch: string, labels: string[]) => ({
+    id,
+    check: `gates (${id})`,
+    os,
+    arch,
+    runsOn: ["self-hosted", ...labels],
+    runnerGroup: "acme/default",
+    access: "public-pr-read-only",
+    nativeInventory: { recordedAt: "2026-11-30", host: `runner-${id}`, tools },
+    tools,
+  });
+  const profile = {
+    version: 1,
+    repository: "acme/widgets",
+    scheduleCron: "17 3 * * *",
+    actions: { checkout: "a".repeat(40) },
+    profiles: [
+      platform("macos-arm64", "macos", "arm64", ["macOS", "ARM64"]),
+      platform("linux-x64", "linux", "x64", ["Linux", "X64"]),
+      platform("linux-arm64", "linux", "arm64", ["Linux", "ARM64"]),
+    ],
+  };
+  const path = join(directory, "profile.json");
+  writeFileSync(path, `${JSON.stringify(profile, null, 2)}\n`);
+  return path;
+}
+
 async function init(cwd: string, args: string[] = []) {
   const previous = process.env.SUPERMAN_APP_ID;
   process.env.SUPERMAN_APP_ID = "123456";
+  const inputs = ["--ci-profile", profilePath(), "--approver", "octo-approver", "--app-slug", "acme-agent"];
   try {
-    return await runWithHost(["init", ...args], { cwd, host: nodeHost() });
+    return await runWithHost(["init", ...args, ...inputs], { cwd, host: nodeHost() });
   } finally {
     if (previous === undefined) delete process.env.SUPERMAN_APP_ID;
     else process.env.SUPERMAN_APP_ID = previous;

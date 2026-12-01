@@ -5,10 +5,10 @@ import { unifiedDiff } from "../diff.ts";
 import { type ExecHost, exec } from "../exec.ts";
 import { configValue, isLinkedWorktree } from "../git.ts";
 import { npmrcTemplate } from "../provision.ts";
-import { agentsBlockLines, codeownersTemplate, mergeAgents } from "../templates/agents.ts";
-import { type CiProfile, ciProfileErrors, ciTemplate } from "../templates/ci.ts";
+import { codeownersTemplate, mergeAgents } from "../templates/agents.ts";
+import { CI_WORKFLOW, type CiProfile, ciProfileErrors, ciTemplate, requiredChecks } from "../templates/ci.ts";
 import { type ConfigOptions, configTemplate, type RepoKind } from "../templates/config.ts";
-import { parseAppId } from "../templates/identity.ts";
+import { isLogin, parseAppId } from "../templates/identity.ts";
 import { lefthookTemplate } from "../templates/lefthook.ts";
 import { lockTemplate } from "../templates/lock.ts";
 import { DENO_VERSION, denoConfigTemplate, hookTemplate, runtimeTemplate } from "../templates/runtime.ts";
@@ -17,7 +17,7 @@ export type InitResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
 export type InitOptions = { host?: ExecHost };
 
 const USAGE =
-  "usage: superman init [--force] [--repo-kind ts|polyglot] [--why-adrs <path>] [--glossary <path>] [--ci-profile <path>]\n";
+  "usage: superman init --ci-profile <path> --approver <login> --app-slug <slug> [--force] [--repo-kind ts|polyglot] [--why-adrs <path>] [--glossary <path>]\n";
 
 type Flags = {
   force: boolean;
@@ -25,6 +25,8 @@ type Flags = {
   whyAdrs?: string;
   glossary?: string;
   ciProfile?: string;
+  approver?: string;
+  appSlug?: string;
 };
 
 type Generated = {
@@ -97,6 +99,18 @@ function parse(args: readonly string[]): Flags | undefined {
       flags.ciProfile = value;
       continue;
     }
+    if (arg === "--approver") {
+      const value = args[++index];
+      if (!value) return undefined;
+      flags.approver = value;
+      continue;
+    }
+    if (arg === "--app-slug") {
+      const value = args[++index];
+      if (!value) return undefined;
+      flags.appSlug = value;
+      continue;
+    }
     return undefined;
   }
   return flags;
@@ -140,19 +154,23 @@ function forceText(existing: string | undefined, generated: Generated): string {
   }
 }
 
+type Identity = { appId: number; approver: string; appSlug: string };
+
 function generatedFiles(
   flags: Flags,
   existingAgents: string | undefined,
-  profile: CiProfile | undefined,
-  appId: number,
+  profile: CiProfile,
+  identity: Identity,
 ): Generated[] {
   const configOptions: ConfigOptions = {
-    appId,
+    ...identity,
+    repo: profile.repository,
+    requiredChecks: requiredChecks(profile),
     repoKind: flags.repoKind,
     ...(flags.whyAdrs === undefined ? {} : { whyAdrs: flags.whyAdrs }),
     ...(flags.glossary === undefined ? {} : { glossary: flags.glossary }),
   };
-  const files: Generated[] = [
+  return [
     {
       file: "superman.config.json",
       text: configTemplate(configOptions),
@@ -164,11 +182,26 @@ function generatedFiles(
     { file: ".superman/deno.json", text: denoConfigTemplate() },
     { file: ".superman/hooks/pre-commit", text: hookTemplate(), mode: 0o755 },
     { file: "AGENTS.md", text: mergeAgents(existingAgents), diffOnConflict: true },
-    { file: "CODEOWNERS", text: codeownersTemplate() },
+    { file: "CODEOWNERS", text: codeownersTemplate(identity.approver) },
     { file: ".npmrc", text: npmrcTemplate() },
+    { file: CI_WORKFLOW, text: ciTemplate(profile) },
   ];
-  if (profile) files.push({ file: ".github/workflows/superman.yml", text: ciTemplate(profile) });
-  return files;
+}
+
+type Inputs = { ciProfile: string; approver: string; appSlug: string };
+
+/**
+ * The adopting repository's own inputs, one refusal at a time. The
+ * repository comes from the CI profile, which also yields the required
+ * checks; nothing falls back to a built-in identity.
+ */
+function requiredInputs({ ciProfile, approver, appSlug }: Flags): Inputs | string {
+  if (ciProfile === undefined) return "init: --ci-profile <path> is required";
+  if (approver === undefined) return "init: --approver <login> is required";
+  if (appSlug === undefined) return "init: --app-slug <slug> is required";
+  if (!isLogin(approver)) return `init: --approver is not a GitHub login: ${approver}`;
+  if (!isLogin(appSlug)) return `init: --app-slug is not a GitHub App slug: ${appSlug}`;
+  return { ciProfile, approver, appSlug };
 }
 
 function profileErrors(path: string): { errors: string[]; profile?: CiProfile } {
@@ -235,7 +268,8 @@ async function enableHooks(cwd: string, host?: ExecHost): Promise<string | undef
 export async function init(cwd: string, args: readonly string[], options: InitOptions = {}): Promise<InitResult> {
   const flags = parse(args);
   if (!flags) return { code: 2, stdout: "", stderr: USAGE };
-  if (agentsBlockLines() > 25) return { code: 2, stdout: "", stderr: "init: AGENTS block exceeds 25 lines\n" };
+  const inputs = requiredInputs(flags);
+  if (typeof inputs === "string") return { code: 1, stdout: "", stderr: `${inputs}\n` };
   const appId = parseAppId(process.env.SUPERMAN_APP_ID);
   if (appId === undefined) {
     return { code: 1, stdout: "", stderr: "init: SUPERMAN_APP_ID must be a positive integer\n" };
@@ -249,16 +283,16 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
   const pathConflict = await hooksPathConflict(root, options.host);
   if (pathConflict) return { code: 1, stdout: "", stderr: `${pathConflict}\n` };
 
-  let profile: CiProfile | undefined;
-  if (flags.ciProfile) {
-    const loaded = profileErrors(resolve(cwd, flags.ciProfile));
-    if (!loaded.profile) return { code: 2, stdout: "", stderr: `${loaded.errors.join("\n")}\n` };
-    profile = loaded.profile;
-  }
+  const loaded = profileErrors(resolve(cwd, inputs.ciProfile));
+  if (!loaded.profile) return { code: 2, stdout: "", stderr: `${loaded.errors.join("\n")}\n` };
 
   const agentsPath = join(root, "AGENTS.md");
   const existingAgents = read(agentsPath);
-  const files = generatedFiles(flags, existingAgents, profile, appId);
+  const files = generatedFiles(flags, existingAgents, loaded.profile, {
+    appId,
+    approver: inputs.approver,
+    appSlug: inputs.appSlug,
+  });
   const conflicts: string[] = [];
   const diffs: string[] = [];
   for (const generated of files) {
@@ -268,7 +302,7 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
     if (sameText(generated.file, existing, generated)) continue;
     if (flags.force) continue;
     conflicts.push(generated.file);
-    if (generated.diffOnConflict) diffs.push(unifiedDiff(generated.file, existing ?? "", generated.text));
+    if (generated.diffOnConflict) diffs.push(unifiedDiff(generated.file, existing, generated.text));
   }
   if (conflicts.length) {
     const lines = conflicts.map((file) => `init: ${file} differs; rerun with --force\n`).join("");

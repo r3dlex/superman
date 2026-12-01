@@ -28,9 +28,15 @@ export type CiProfile = {
   profiles: CiPlatform[];
 };
 
+export type RequiredCheck = { workflow: string; job: string; app: string };
+
+/** The path the workflow is written to; the required checks name the same file. */
+export const CI_WORKFLOW = ".github/workflows/superman.yml";
+
 const REQUIRED_PLATFORMS: CiPlatform["id"][] = ["macos-arm64", "linux-x64", "linux-arm64"];
 const REQUIRED_TOOLS = ["archgate", "biome", "deno", "lefthook", "node", "pnpm", "trivy", "tsrs"];
 const HOSTED = /^(?:ubuntu|macos|windows)-(?:latest|\d)/u;
+const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
 const SHA = /^[a-f0-9]{40}$/u;
 const CRON = /^\d{1,2} \d{1,2} \* \* \*$/u;
 
@@ -41,7 +47,7 @@ function text(value: unknown): value is string {
 function headerErrors(value: Partial<CiProfile>): string[] {
   const errors: string[] = [];
   if (value.version !== 1) errors.push("ci profile: version must be 1");
-  if (!text(value.repository)) errors.push("ci profile: repository is required");
+  if (!REPO.test(String(value.repository))) errors.push("ci profile: repository is required as owner/name");
   if (!text(value.scheduleCron) || !CRON.test(value.scheduleCron)) {
     errors.push("ci profile: scheduleCron must be a five-field cron expression");
   }
@@ -154,6 +160,15 @@ function platformComment(platform: CiPlatform): string {
     ? `image ${platform.image.digest} (${platform.image.provenance})`
     : `native ${platform.nativeInventory?.host} recorded ${platform.nativeInventory?.recordedAt}`;
   return `    # ${platform.id}: runner group ${platform.runnerGroup}; access ${platform.access}; ${inventory}`;
+}
+
+/**
+ * The checks the rendered workflow produces: the gates job is named by each
+ * matrix entry's `check`, so the required checks are derived from the same
+ * profile entries the matrix is, never written separately.
+ */
+export function requiredChecks(profile: CiProfile): RequiredCheck[] {
+  return profile.profiles.map((platform) => ({ workflow: CI_WORKFLOW, job: platform.check, app: "github-actions" }));
 }
 
 /**

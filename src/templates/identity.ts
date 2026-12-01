@@ -1,18 +1,17 @@
 /**
- * The reviewed identity shared by the generated config and CODEOWNERS.
- *
- * ADR 0005 makes the App the v0 default; the machine-user `r3dlex-bot` in
- * GLOSSARY is the rejected old plan. The App ID is not committed: `init`
- * reads it from SUPERMAN_APP_ID and renders it into the config.
+ * The adopting repository's identity, rendered into the generated config and
+ * CODEOWNERS. ADR 0005 makes the App the v0 default. Nothing here names a
+ * repository, approver or App: `init` takes the repository from the CI
+ * profile, the approver and App slug from its flags and the App ID from
+ * SUPERMAN_APP_ID.
  */
-export const APPROVER = "br4vesirrobin";
 
-const APP_IDENTITY = {
-  slug: "r3dlex-superman-bot",
-  botLogin: "r3dlex-superman-bot[bot]",
-  installationOwner: "r3dlex",
-  repos: ["r3dlex/superman"],
-} as const;
+/** A GitHub login or App slug: alphanumerics and single inner hyphens, at most 39 characters. */
+const LOGIN = /^[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}$/u;
+
+export function isLogin(value: string): boolean {
+  return LOGIN.test(value);
+}
 
 export type AppAgent = {
   mode: "app";
@@ -25,15 +24,16 @@ export type AppAgent = {
   };
 };
 
-export function appAgent(appId: number): AppAgent {
+/** The App agent for `repo`: the installation belongs to the repository's owner. */
+export function appAgent(appId: number, slug: string, repo: string): AppAgent {
   return {
     mode: "app",
     app: {
       appId,
-      slug: APP_IDENTITY.slug,
-      botLogin: APP_IDENTITY.botLogin,
-      installationOwner: APP_IDENTITY.installationOwner,
-      repos: [...APP_IDENTITY.repos],
+      slug,
+      botLogin: `${slug}[bot]`,
+      installationOwner: repo.slice(0, repo.indexOf("/")),
+      repos: [repo],
     },
   };
 }
