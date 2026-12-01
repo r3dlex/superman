@@ -1,7 +1,7 @@
 {
   "jscpdPct": 0,
   "mutationScore": 83.69565217391305,
-  "qualityInputsHash": "10b5e2c263bd41060ca8a34f7812223e4b278c20f9d45df7f65939ed42051d54",
+  "qualityInputsHash": "d392017463a39de8eb0dc7ed38799bd947ec56335af64e4bf10bfeda82178984",
   "mutationFiles": {
     "src/cli.ts": { "total": 27, "killed": 27 },
     "src/config.ts": { "total": 2, "killed": 2 },
