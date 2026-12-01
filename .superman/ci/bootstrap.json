@@ -139,6 +139,12 @@
       "job": "bootstrap (ubuntu-24.04-arm)",
       "app": "github-actions",
       "appId": 15368
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "g6-slow",
+      "app": "github-actions",
+      "appId": 15368
     }
   ]
 }
