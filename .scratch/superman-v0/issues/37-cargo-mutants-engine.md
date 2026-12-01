@@ -12,7 +12,7 @@
 
 **Protected-path follow-up:** `spec/superman-v0-engine-ci` provisions the pinned Rust toolchain and cargo-mutants on the Linux-arm64 leg and adds cargo-mutants' real-tool process test.
 
-- [ ] Fixtures replay `outcomes.json` and `mutants.json` recorded once by hand from real cargo-mutants at its pin (27.1.0 unless a newer pin is reviewed), with that version recorded. `CaughtMutant`, `MissedMutant`, `Timeout`, `Unviable`, `Failure`, `Success` and a failed baseline each land in the class spec §5.4 names (written test-first).
+- [ ] Fixtures replay `outcomes.json` and `mutants.json` recorded once by hand from real cargo-mutants at its pin (27.1.0 unless a newer pin is reviewed), with that version recorded. `CaughtMutant`, `MissedMutant`, `Timeout`, `Unviable`, `Failure`, `Success` as a mutant outcome, a failed or timed-out baseline and a successful baseline each land in the class spec §5.4 names (written test-first); a successful baseline is the green control, not a mutant outcome.
 - [ ] A fixture with one changed existing file and one new file writes a diff that names only the changed file, with workspace-relative paths, and passes it with `--in-diff`. A recorded edit inside a function body shows its whole-body replacements selected.
 - [ ] A lane that compares base and candidate runs cargo-mutants at both revisions over the same whole files with `--file`, without `--in-diff`.
 - [ ] The population `--list --json` reports for the same arguments equals the mutants in `outcomes.json`. A missing outcome, a stale `mutants.out` left by an early exit, or no `outcomes.json` for a non-empty listed population fails G6.

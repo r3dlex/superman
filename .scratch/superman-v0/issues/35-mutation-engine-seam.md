@@ -13,7 +13,7 @@
 **Protected-path follow-up:** None.
 
 - [ ] Stryker runs through the engine seam and the existing Stryker G6 fixtures pass unchanged; every mutation result in the receipt names its engine and version (written test-first, at the seam that observes the receipt).
-- [ ] A polyglot fixture whose provider detects Elixir with no declared engine fails G6 and names the language. Declaring an engine, or `n/a` with a non-empty reason, satisfies the declaration; `n/a` with an empty reason fails.
+- [ ] A polyglot fixture whose provider detects Elixir with no declared engine fails G6 and names the language. Declaring an engine, or `{ "status": "n/a", "reason": <non-empty text> }`, satisfies the declaration; `n/a` with an empty reason fails.
 - [ ] An engine whose installed version differs from its pin (`superman.lock.json` `tools`, or Stryker's protected `package.json` fields) fails G6 and appears in `doctor`. A declared engine missing from `PATH` is a tool error, never `n/a`.
 - [ ] Two engines initialize and tighten separate profiles: a fixture in which one engine's score rises while another's falls fails G6 on the falling profile. No combined score is stored or compared.
 - [ ] A fake engine that reports an outcome its table does not name invalidates the measurement. Compiler-rejected mutants leave the denominator, appear in the receipt's raw counts and never count as Killed; a selection made only of them is an empty selection.
