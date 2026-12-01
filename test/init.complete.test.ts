@@ -332,6 +332,36 @@ test("a linked worktree leaves the shared core.hooksPath unchanged", async () =>
   expect(existsSync(join(worktree, ".superman", "hooks", "pre-commit"))).toBe(true);
 });
 
+test("init from a subdirectory writes at the repository root", async () => {
+  const cwd = fixture();
+  mkdirSync(join(cwd, "pkg", "nested"), { recursive: true });
+  const result = await init(join(cwd, "pkg", "nested"));
+  expect(result.code, result.stderr).toBe(0);
+  expect(existsSync(join(cwd, "superman.config.json"))).toBe(true);
+  expect(existsSync(join(cwd, ".superman", "hooks", "pre-commit"))).toBe(true);
+  expect(existsSync(join(cwd, "pkg", "nested", "superman.config.json"))).toBe(false);
+  expect(existsSync(join(cwd, "pkg", "nested", "AGENTS.md"))).toBe(false);
+});
+
+test("a native pre-commit hook is refused from a subdirectory and a linked worktree", async () => {
+  const cwd = fixture();
+  writeFileSync(join(cwd, ".git", "hooks", "pre-commit"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  mkdirSync(join(cwd, "sub"), { recursive: true });
+  const fromSub = await init(join(cwd, "sub"));
+  expect(fromSub.code).toBe(1);
+  expect(fromSub.stderr).toContain("conflicting hook manager");
+
+  const worktree = join(cwd, "..", `superman-wt-native-${Date.now()}`);
+  directories.push(worktree);
+  git(cwd, "worktree", "add", "-q", "-b", "side-native", worktree);
+  const fromWorktree = await init(worktree);
+  expect(fromWorktree.code).toBe(1);
+  expect(fromWorktree.stderr).toContain("conflicting hook manager");
+  expect(fromWorktree.stderr).toContain("hooks/pre-commit");
+  expect(existsSync(join(worktree, "superman.config.json"))).toBe(false);
+  expect(readFileSync(join(cwd, ".git", "hooks", "pre-commit"), "utf8")).toBe("#!/bin/sh\nexit 0\n");
+});
+
 test("polyglot writes the configured paths and leaves the gates to the user", async () => {
   const cwd = fixture();
   const result = await init(cwd, [

@@ -186,11 +186,18 @@ function profileErrors(path: string): { errors: string[]; profile?: CiProfile } 
     : { errors: [], profile: value as CiProfile };
 }
 
-async function conflictingHookManager(cwd: string, host?: ExecHost): Promise<string | undefined> {
-  for (const manager of HOOK_MANAGERS) if (existsSync(join(cwd, manager))) return manager;
-  const gitDir = await exec(["git", "rev-parse", "--git-dir"], { cwd, env: { ...process.env } }, host);
-  if (!gitDir.error && gitDir.status === 0) {
-    const native = join(cwd, gitDir.stdout.trim(), "hooks", "pre-commit");
+/**
+ * `--git-path hooks` is the directory Git runs hooks from: the shared common
+ * dir in a linked worktree, or `core.hooksPath` when set. Superman's own
+ * hooksPath is not a conflict; any other pre-commit there is.
+ */
+async function conflictingHookManager(root: string, host?: ExecHost): Promise<string | undefined> {
+  for (const manager of HOOK_MANAGERS) if (existsSync(join(root, manager))) return manager;
+  const hooks = await exec(["git", "rev-parse", "--git-path", "hooks"], { cwd: root, env: { ...process.env } }, host);
+  if (!hooks.error && hooks.status === 0) {
+    const directory = resolve(root, hooks.stdout.trim());
+    if (directory === resolve(root, HOOKS_PATH)) return undefined;
+    const native = join(directory, "pre-commit");
     if (existsSync(native)) return native;
   }
   return undefined;
@@ -235,10 +242,11 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
   }
   const top = await exec(["git", "rev-parse", "--show-toplevel"], { cwd, env: { ...process.env } }, options.host);
   if (top.error || top.status !== 0) return { code: 2, stdout: "", stderr: "init: not a Git repository\n" };
+  const root = top.stdout.trim();
 
-  const manager = await conflictingHookManager(cwd, options.host);
+  const manager = await conflictingHookManager(root, options.host);
   if (manager) return { code: 1, stdout: "", stderr: `init: conflicting hook manager: ${manager}\n` };
-  const pathConflict = await hooksPathConflict(cwd, options.host);
+  const pathConflict = await hooksPathConflict(root, options.host);
   if (pathConflict) return { code: 1, stdout: "", stderr: `${pathConflict}\n` };
 
   let profile: CiProfile | undefined;
@@ -248,13 +256,13 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
     profile = loaded.profile;
   }
 
-  const agentsPath = join(cwd, "AGENTS.md");
+  const agentsPath = join(root, "AGENTS.md");
   const existingAgents = read(agentsPath);
   const files = generatedFiles(flags, existingAgents, profile, appId);
   const conflicts: string[] = [];
   const diffs: string[] = [];
   for (const generated of files) {
-    const path = join(cwd, generated.file);
+    const path = join(root, generated.file);
     const existing = generated.file === "AGENTS.md" ? existingAgents : read(path);
     if (existing === undefined) continue;
     if (sameText(generated.file, existing, generated)) continue;
@@ -268,7 +276,7 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
   }
 
   for (const generated of files) {
-    const path = join(cwd, generated.file);
+    const path = join(root, generated.file);
     const existing = generated.file === "AGENTS.md" ? existingAgents : read(path);
     if (sameText(generated.file, existing, generated) && !flags.force) continue;
     const text = flags.force ? forceText(existing, generated) : generated.text;
@@ -286,7 +294,7 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
     }
   }
 
-  const warning = await enableHooks(cwd, options.host);
+  const warning = await enableHooks(root, options.host);
   if (warning) return { code: 0, stdout: "init: ok\n", stderr: warning };
   return { code: 0, stdout: "init: ok\n", stderr: "" };
 }
