@@ -893,6 +893,39 @@ test("a reviewed disposition resolves a changed-line survivor in the pull-reques
   assert.ok(candidate?.mutants[0].disposition, "expected the changed-line survivor to be resolved by disposition");
 });
 
+test("G6 changed lines are the candidate's own, read from the merge-base when the base moved on", (t) => {
+  const repo = reviewedMutationFixture(t);
+  const fork = repo.git("rev-parse", "HEAD").trim();
+  // The candidate adds one killed line to weak.ts and keeps its first line,
+  // whose mutants have no coverage.
+  repo.write(
+    "src/weak.ts",
+    "export function unused(value: number) { return value > 10 ? 'high' : 'low'; }\nexport const marker = 2 + 3;\n",
+  );
+  repo.write(
+    "test/weak.test.ts",
+    "import { test, expect } from 'vitest'; import { marker } from '../src/weak.ts'; test('marker', () => { expect(marker).toBe(5); });\n",
+  );
+  const head = repo.commit();
+  // The base then rewrites that first line. Read against the base, the
+  // candidate's untouched first line looks added; read against the
+  // merge-base, it is not the candidate's change.
+  repo.git("checkout", "--quiet", "-b", "base-advance", fork);
+  repo.write("src/weak.ts", "export function unused(value: number) { return value > 11 ? 'high' : 'low'; }\n");
+  const base = repo.commit();
+  const outcome = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+  });
+  assert.equal(outcome.status, "pass", JSON.stringify(outcome));
+  const candidate = (
+    outcome.metrics as { comparison?: { candidate: { totalMutants: number; counts: Record<string, number> } } }
+  ).comparison?.candidate;
+  assert.equal(candidate?.totalMutants, 1);
+  assert.equal(candidate?.counts.Killed, 1);
+});
+
 test("a declared excluded mutator's mutants leave the measured population instead of refusing it as Ignored", (t) => {
   const repo = reviewedMutationFixture(t);
   const base = repo.git("rev-parse", "HEAD").trim();

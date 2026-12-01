@@ -2338,8 +2338,13 @@ export function qualityGate(
       // selectors. Only the added (`+`) lines are mutated: a changed line is
       // new code, and its mutants are all introduced. A deletion-only hunk
       // (count 0) selects nothing.
+      // The lines are read against the merge-base of base and candidate: a
+      // base that moved on after the fork would otherwise make the
+      // candidate's untouched lines look added.
+      let forkPoint: string | undefined;
       const addedLineRanges = (file: string): string[] => {
-        const diff = git("diff", "--unified=0", "--no-renames", baseSha, headSha, "--", file);
+        forkPoint ??= git("merge-base", baseSha, headSha).trim();
+        const diff = git("diff", "--unified=0", "--no-renames", forkPoint, headSha, "--", file);
         const added: number[] = [];
         let line = 0;
         let inHunk = false;
