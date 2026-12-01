@@ -36,6 +36,8 @@ type Generated = {
   /** A polyglot config's gate argv belongs to the user; init never owns it. */
   userOwnedGates?: boolean;
   diffOnConflict?: boolean;
+  /** The hook compares this file's bytes, so init does too, not its JSON meaning. */
+  exact?: boolean;
 };
 
 /** The reviewed wrapper's one static job and no file/argument placeholders. */
@@ -131,7 +133,7 @@ function read(path: string): string | undefined {
 
 function sameText(file: string, existing: string | undefined, generated: Generated): boolean {
   if (existing === undefined) return false;
-  if (!file.endsWith(".json")) return existing === generated.text;
+  if (generated.exact || !file.endsWith(".json")) return existing === generated.text;
   try {
     const left = JSON.parse(existing) as Record<string, unknown>;
     const right = JSON.parse(generated.text) as Record<string, unknown>;
@@ -174,7 +176,7 @@ function generatedFiles(flags: Flags, agents: string, profile: CiProfile, identi
     { file: "superman.lock.json", text: lockTemplate() },
     { file: "lefthook.yml", text: lefthookTemplate() },
     { file: ".superman/runtime.json", text: runtimeTemplate() },
-    { file: ".superman/deno.json", text: denoConfigTemplate() },
+    { file: ".superman/deno.json", text: denoConfigTemplate(), exact: true },
     { file: ".superman/hooks/pre-commit", text: hookTemplate(), mode: 0o755 },
     { file: "AGENTS.md", text: agents, diffOnConflict: true },
     { file: "CODEOWNERS", text: codeownersTemplate(identity.approver) },

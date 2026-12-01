@@ -302,6 +302,22 @@ test("a semantically identical config with reordered keys is not a conflict", as
   expect(git(cwd, "status", "--porcelain")).toBe("");
 });
 
+test("init compares the owned runtime config byte for byte, as the hook does", async () => {
+  const cwd = fixture();
+  expect((await init(cwd)).code).toBe(0);
+  const path = join(cwd, ".superman", "deno.json");
+  const bytes = readFileSync(path, "utf8");
+  const reordered = Object.fromEntries(Object.entries(JSON.parse(bytes) as Record<string, unknown>).reverse());
+  writeFileSync(path, `${JSON.stringify(reordered, null, 2)}\n`);
+  expect(await init(cwd)).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "init: .superman/deno.json differs; rerun with --force\n",
+  });
+  expect((await init(cwd, ["--force"])).code).toBe(0);
+  expect(readFileSync(path, "utf8")).toBe(bytes);
+});
+
 test("init writes every reviewed surface byte-stably", async () => {
   const cwd = fixture();
   expect(await init(cwd)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
