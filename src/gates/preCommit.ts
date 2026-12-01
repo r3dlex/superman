@@ -127,6 +127,16 @@ function fromTool(gate: string, toolRun: ToolRun): Check {
   };
 }
 
+/**
+ * The tests read the checkout, not an index-only sandbox, so G9 names the
+ * working tree it checked and keeps the failure's own reason.
+ */
+function workingTreeG9(check: Check): Check {
+  return check.status === "pass"
+    ? { ...check, reason: "selected tests are green on the working tree, not an index-only sandbox" }
+    : { ...check, reason: `selected tests failed on the working tree: ${check.reason ?? "failed"}` };
+}
+
 function skipped(gate: string, reason: string): Check {
   return { gate, status: "n/a", reason, durationMs: 0 };
 }
@@ -298,9 +308,7 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
     knipRun ? fromTool("G3", knipRun) : skipped("G3", "disabled in config"),
     { gate: "G4", status: "pass", reason: "index scope", durationMs: 0 },
     duplicationRun ? fromTool("G5", duplicationRun) : skipped("G5", "no staged source files"),
-    testsRun
-      ? { ...fromTool("G9", testsRun), reason: "staged content is green for the selected tests" }
-      : skipped("G9", "no staged test targets"),
+    testsRun ? workingTreeG9(fromTool("G9", testsRun)) : skipped("G9", "no staged test targets"),
     lintRun ? fromTool("G10", lintRun) : skipped("G10", "no staged paths"),
   ];
 

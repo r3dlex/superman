@@ -289,6 +289,51 @@ test("a staged source and a staged test run the union: related tests and the exp
   expect(recorded.find((call) => call.argv[0] === "testRelated")?.argv).toEqual(["testRelated", "src/a.ts"]);
 });
 
+test("G9 says what it checked: the working tree, and a failure is not reported green", async () => {
+  const receiptG9 = (cwd: string) => {
+    const directory = join(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
+    const name = readdirSync(directory)
+      .filter((entry) => entry.startsWith("gate.pre-commit-"))
+      .sort()
+      .at(-1);
+    const receipt = JSON.parse(readFileSync(join(directory, name ?? ""), "utf8")) as {
+      results: { gate: string; status: string; reason?: string }[];
+    };
+    return receipt.results.find((result) => result.gate === "G9");
+  };
+  const green = fixture({ branch: "ticket/demo-01" });
+  writeFileSync(join(green.cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(green.cwd, "src/a.ts");
+  expect((await gate(green.cwd)).code).toBe(0);
+  expect(receiptG9(green.cwd)).toEqual({
+    gate: "G9",
+    status: "pass",
+    reason: "selected tests are green on the working tree, not an index-only sandbox",
+    durationMs: expect.any(Number),
+  });
+
+  const red = fixture({
+    branch: "ticket/demo-01",
+    gates: {
+      typecheck: ["node", "tools/fake.mjs", "typecheck"],
+      lint: ["node", "tools/fake.mjs", "lint"],
+      test: ["node", "-e", "process.exit(1)"],
+      testRelated: ["node", "-e", "process.exit(1)"],
+      knip: { enabled: false },
+      jscpd: { enabled: false },
+      archgate: { strict: false },
+    },
+  });
+  writeFileSync(join(red.cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(red.cwd, "src/a.ts");
+  expect((await gate(red.cwd)).code).toBe(1);
+  expect(receiptG9(red.cwd)).toMatchObject({
+    gate: "G9",
+    status: "fail",
+    reason: "selected tests failed on the working tree: exit 1",
+  });
+});
+
 test("a pre-commit touching a protected path on a ticket branch fails one line naming it", async () => {
   const { cwd } = fixture({ branch: "ticket/demo-01" });
   writeFileSync(join(cwd, "lefthook.yml"), "min_version: 2.2.2\npre-commit: {}\n");
