@@ -1,5 +1,6 @@
 {
   "jscpdPct": 0,
   "mutationScore": 85.32969176746,
-  "qualityInputsHash": "00b914dff4cf4bcad5a188454024b15633e06a9f9484072fcbcc02a030130799"
+  "qualityInputsHash": "00b914dff4cf4bcad5a188454024b15633e06a9f9484072fcbcc02a030130799",
+  "decision": "gate1-preparation.md#49"
 }

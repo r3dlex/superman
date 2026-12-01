@@ -1519,11 +1519,16 @@ export function qualityGate(
       ...(criticalCases.length ? { evidence: { criticalCases } } : {}),
     };
   }
-  let baseline: { jscpdPct: number; mutationScore: number; qualityInputsHash: string } | undefined;
-  let proposed: { jscpdPct: number; mutationScore: number; qualityInputsHash: string } | undefined;
-  const validBaseline = (value: { jscpdPct: number; mutationScore: number; qualityInputsHash: string }): boolean =>
+  type Ratchet = { jscpdPct: number; mutationScore: number; qualityInputsHash: string; decision?: string };
+  let baseline: Ratchet | undefined;
+  let proposed: Ratchet | undefined;
+  // A refresh cites the numbered decision that approves it, as
+  // `<record>#<number>` (e.g. gate1-preparation.md#49).
+  const citedDecision = /^[\w./-]+#\d+$/u;
+  const validBaseline = (value: Ratchet): boolean =>
     !!value &&
-    Object.keys(value).every((key) => ["jscpdPct", "mutationScore", "qualityInputsHash"].includes(key)) &&
+    Object.keys(value).every((key) => ["jscpdPct", "mutationScore", "qualityInputsHash", "decision"].includes(key)) &&
+    (value.decision === undefined || (typeof value.decision === "string" && citedDecision.test(value.decision))) &&
     [value.jscpdPct, value.mutationScore].every(
       (metric) => typeof metric === "number" && Number.isFinite(metric) && metric >= 0 && metric <= 100,
     ) &&
@@ -1736,6 +1741,13 @@ export function qualityGate(
         `${gate}: forged qualityInputsHash (recorded ${proposed.qualityInputsHash}, actual ${qualityInputsHash}); Gate 1 baseline refresh required`,
       );
     }
+    // A refresh of a recorded baseline moves a floor André approved, so it
+    // names his decision; the receipt prints the floor it moves.
+    if (baseline && proposed.decision === undefined)
+      throw new GateFailure(
+        "policy-refusal",
+        `${gate}: a baseline refresh must cite the decision that approves it (superman.ratchet.json "decision": "<record>#<number>")`,
+      );
     // The first-baseline follow-up must record the measured scope unchanged.
     // The scope is the declared one, not a hard-coded path.
     if (JSON.stringify(before) !== JSON.stringify(after))
@@ -2311,12 +2323,20 @@ export function qualityGate(
             "policy-refusal",
             `${gate}: forged baseline metric; recorded mutationScore ${proposed.mutationScore} does not match measured ${metrics.mutationScore}`,
           );
+        const floor = baseline
+          ? { from: baseline.mutationScore, to: proposed.mutationScore, decision: proposed.decision }
+          : undefined;
+        const reason = floor
+          ? `verified baseline refresh: mutation floor ${floor.from} -> ${floor.to} (decision ${floor.decision})`
+          : "verified first-baseline initialization";
+        console.log(`${gate}: ${reason}`);
         return {
           gate,
           status: "pass",
-          reason: baseline ? "verified baseline refresh" : "verified first-baseline initialization",
+          reason,
           metrics,
           evidence: {
+            ...(floor ? { floor } : {}),
             baseSha,
             headSha,
             qualityInputsHash,

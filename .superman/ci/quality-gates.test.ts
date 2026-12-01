@@ -33,7 +33,12 @@ function qualityFixture(t: TestContext, branch = "ticket/demo-01", setup?: (repo
   config.policyInputs.push(".jscpd.json", "stryker.config.json");
   config.quality = {
     ...(config.quality ?? {}),
-    mutation: { ...(config.quality?.mutation ?? {}), pullRequestSelection: "changed-hunks" },
+    mutation: {
+      ...(config.quality?.mutation ?? {}),
+      pullRequestSelection: "changed-hunks",
+      // The reviewed fast-lane budget, as the repository declares it.
+      budget: JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8")).quality.mutation.budget,
+    },
   };
   repo.write(".superman/ci/bootstrap.json", JSON.stringify(config));
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -789,6 +794,49 @@ function overBudgetCandidate(repo: ReturnType<typeof reviewedMutationFixture>) {
       "import { test, expect } from 'vitest'; import { added } from '../src/new.ts'; test('added', () => { expect(added(1)).toBe(21); });\n",
   });
 }
+
+test("a recorded mutation refresh is measured whole, cites its decision and shows the floor it moves", (t) => {
+  const repo = reviewedMutationFixture(t);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  const floor = repo.initial.metrics.mutationScore as number;
+  // The refresh moves a measurement input: the declared per-mutant floor.
+  const config = JSON.parse(readFileSync(join(repo.root, "stryker.config.json"), "utf8"));
+  repo.write("stryker.config.json", JSON.stringify({ ...config, timeoutMS: config.timeoutMS + 1 }));
+  const record = (fields: Record<string, unknown>) => {
+    repo.write("superman.ratchet.json", JSON.stringify({ jscpdPct: 0, mutationScore: floor, ...fields }));
+    return repo.commit();
+  };
+  const run = (head: string) =>
+    qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+      scope: "full",
+      changedFiles: [],
+      mutation: "pull-request",
+    });
+  let identity: string | undefined;
+  assert.throws(
+    () => run(record({ qualityInputsHash: repo.initial.evidence.qualityInputsHash })),
+    (error: unknown) => {
+      identity = /actual ([a-f0-9]{64})/u.exec(String(error))?.[1];
+      return identity !== undefined;
+    },
+  );
+  // Without a cited decision the refresh is refused before it is measured.
+  assert.throws(
+    () => run(record({ qualityInputsHash: identity })),
+    /baseline refresh must cite the decision that approves it/u,
+  );
+  const outcome = run(record({ qualityInputsHash: identity, decision: "gate1-preparation.md#49" }));
+  assert.equal(outcome.status, "pass", JSON.stringify(outcome));
+  assert.deepEqual((outcome.evidence as { floor?: unknown }).floor, {
+    from: floor,
+    to: floor,
+    decision: "gate1-preparation.md#49",
+  });
+  assert.match(
+    outcome.reason ?? "",
+    /verified baseline refresh: mutation floor .* -> .* \(decision gate1-preparation\.md#49\)/u,
+  );
+});
 
 test("a selection over the declared budget fails the fast lane as slow-lane-required before measuring", (t) => {
   const repo = reviewedMutationFixture(t, 2);
