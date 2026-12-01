@@ -197,22 +197,30 @@ async function tool(
 
 type GateReceipt = { state: "ok"; exitCode: number } | { state: "missing" | "invalid" };
 
-async function latestGateReceipt(cwd: string, host?: ExecHost): Promise<GateReceipt> {
+/**
+ * The gate receipt this run produced. Names sort by HEAD sha, not time, so a
+ * name cannot bind a receipt to a run: only a receipt whose `startedAt` is at
+ * or after this run's start counts, and two such receipts are ambiguous.
+ */
+async function runGateReceipt(cwd: string, runStartedAt: string, host?: ExecHost): Promise<GateReceipt> {
   const directory = await receiptDirectory(cwd, host);
   if (directory === undefined) return { state: "missing" };
   const resolved = resolve(cwd, directory);
   if (!existsSync(resolved)) return { state: "missing" };
-  const names = readdirSync(resolved)
-    .filter((name) => name.startsWith("gate.pre-commit-") && name.endsWith(".json"))
-    .sort();
-  const name = names.at(-1);
-  if (name === undefined) return { state: "missing" };
-  try {
-    const receipt = JSON.parse(readFileSync(join(resolved, name), "utf8")) as { exitCode?: unknown };
-    return typeof receipt.exitCode === "number" ? { state: "ok", exitCode: receipt.exitCode } : { state: "invalid" };
-  } catch {
-    return { state: "invalid" };
+  const names = readdirSync(resolved).filter((name) => name.startsWith("gate.pre-commit-") && name.endsWith(".json"));
+  const fresh: { exitCode?: unknown }[] = [];
+  for (const name of names) {
+    let receipt: { exitCode?: unknown; startedAt?: unknown };
+    try {
+      receipt = JSON.parse(readFileSync(join(resolved, name), "utf8")) as typeof receipt;
+    } catch {
+      continue; // an unreadable receipt cannot be placed in time, so it vouches for no run
+    }
+    if (typeof receipt.startedAt === "string" && receipt.startedAt >= runStartedAt) fresh.push(receipt);
   }
+  if (fresh.length !== 1) return { state: fresh.length ? "invalid" : "missing" };
+  const exitCode = fresh[0]?.exitCode;
+  return typeof exitCode === "number" ? { state: "ok", exitCode } : { state: "invalid" };
 }
 
 async function writeHookReceipt(
@@ -305,7 +313,7 @@ export async function hookPreCommit(
   if (run.error) {
     return { code: 2, stdout: "", stderr: line(`hook pre-commit: Lefthook could not run: ${run.error.message}`) };
   }
-  const receipt = await latestGateReceipt(root, options.host);
+  const receipt = await runGateReceipt(root, startedAt, options.host);
   const lefthookExit = run.status;
   const supermanExit = receipt.state === "ok" ? receipt.exitCode : undefined;
   await writeHookReceipt(root, supermanExit, lefthookExit, startedAt, Date.now() - started, options.host);

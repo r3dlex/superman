@@ -120,12 +120,13 @@ if (args[0] === "version") { process.stdout.write(${JSON.stringify(version)} + "
 if (args[0] === "dump") { process.stdout.write(${JSON.stringify(dump)}); process.exit(0); }
 if (args[0] === "run") {
   const gateExit = ${JSON.stringify(gateExit)};
+  const startedAt = new Date().toISOString();
   const dir = execFileSync("git", ["rev-parse", "--git-path", "superman/receipts"], { encoding: "utf8" }).trim();
   mkdirSync(dir, { recursive: true });
   const body = ${JSON.stringify(badReceipt)} ? "not json"
     : JSON.stringify({ schema: "superman.receipt/1", kind: "gate.pre-commit", results: [], verdict: "fail",
-      exitCode: Number(gateExit === "" ? "0" : gateExit), startedAt: "2026-11-30T00:00:00.000Z", durationMs: 1 });
-  writeFileSync(dir + "/gate.pre-commit-${"a".repeat(40)}-2026-11-30T00-00-00-000Z.json", body);
+      exitCode: Number(gateExit === "" ? "0" : gateExit), startedAt, durationMs: 1 });
+  writeFileSync(dir + "/gate.pre-commit-${"a".repeat(40)}-" + startedAt.replace(/[:.]/g, "-") + ".json", body);
   process.stdout.write("lefthook output\\n");
   process.exit(gateExit === "" ? 0 : 1);
 }
@@ -466,6 +467,36 @@ test("an invalid dump, unexpected arguments or invalid config fails closed", asy
   const configResult = await hook(invalidConfig.cwd);
   expect(configResult.code).toBe(2);
   expect(configResult.stderr).toContain("invalid JSON");
+});
+
+test("the gate receipt is this run's, not the lexically last HEAD's", async () => {
+  const { cwd } = fixture();
+  const directory = join(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
+  mkdirSync(directory, { recursive: true });
+  // An earlier run on another HEAD: its sha sorts after this run's "aaa…" receipt,
+  // but it started before this run and failed.
+  writeFileSync(
+    join(directory, `gate.pre-commit-${"f".repeat(40)}-2026-11-29T00-00-00-000Z.json`),
+    JSON.stringify({ kind: "gate.pre-commit", exitCode: 1, startedAt: "2026-11-29T00:00:00.000Z" }),
+  );
+  const result = await hook(cwd);
+  expect(result.code, result.stdout + result.stderr).toBe(0);
+  const name = readdirSync(directory).find((entry) => entry.startsWith("hook.pre-commit-"));
+  const receipt = JSON.parse(readFileSync(join(directory, name ?? ""), "utf8")) as Record<string, unknown>;
+  expect(receipt).toMatchObject({ supermanExit: 0, lefthookExit: 0 });
+});
+
+test("two gate receipts from this run are ambiguous, not a pass", async () => {
+  const { cwd } = fixture();
+  const directory = join(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, `gate.pre-commit-${"f".repeat(40)}-2999-01-01T00-00-00-000Z.json`),
+    JSON.stringify({ kind: "gate.pre-commit", exitCode: 0, startedAt: "2999-01-01T00:00:00.000Z" }),
+  );
+  const result = await hook(cwd);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("no matching Superman receipt");
 });
 
 test("a malformed gate receipt is not a pass", async () => {
