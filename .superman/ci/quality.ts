@@ -2507,32 +2507,44 @@ export function qualityGate(
           }
         | undefined;
       const changedLines = lane === "pull-request" && pullRequestSelection === "changed-hunks";
+      // The pull-request lane mutates the candidate's added lines of the
+      // changed existing files and every line of a new file. A changed line
+      // is new code, so its mutants are all introduced: every one must be
+      // killed or resolved by a reviewed disposition. There is no base
+      // comparison — the approved base has no survivor in a line that did
+      // not exist yet.
+      const selection = changedLines ? [...existing.flatMap(addedLineRanges), ...added] : [];
+      const selected = [...new Set(selection.map((selector) => selector.split(":")[0]))].sort();
+      let instrumented = 0;
+      if (changedLines) {
+        // Routing happens before any measurement: the exact instrumented
+        // count of every Stryker run the lane would make — the selection, and
+        // each critical module it measures at candidate and at base — from
+        // the same configuration, decides the lane.
+        instrumented = selection.length ? countMutants(snapshot, selected, selection) : 0;
+        const criticalBase = measuredCritical.filter((module) => before.includes(module));
+        const routed =
+          instrumented +
+          (measuredCritical.length ? countMutants(snapshot, measuredCritical, measuredCritical) : 0) +
+          (criticalBase.length ? countMutants(ownedBase(), criticalBase, criticalBase) : 0);
+        slowLane = { required: routed > budget, mutants: routed, budget };
+        if (slowLane.required && !scope.slowLane)
+          throw new GateFailure(
+            "slow-lane-required",
+            `${gate}: slow lane required: the lane instruments ${routed} mutant(s), over the declared fast-lane budget of ${budget}; the g6-slow job measures it`,
+            { slowLane },
+          );
+        // g6-slow measures only what the fast lane routed to it; a change
+        // the budget covers, a critical-case-only change included, is n/a.
+        if (!slowLane.required && scope.slowLane)
+          return slowNotApplicable(
+            `${routed} instrumented mutant(s) are within the fast lane's budget of ${budget}; the fast lane measures them`,
+          );
+      }
       if (existing.length || (changedLines && added.length)) {
         if (changedLines) {
-          // The pull-request lane mutates the candidate's added lines of the
-          // changed existing files and every line of a new file. A changed
-          // line is new code, so its mutants are all introduced: every one
-          // must be killed or resolved by a reviewed disposition. There is no
-          // base comparison — the approved base has no survivor in a line
-          // that did not exist yet.
-          const selection = [...existing.flatMap(addedLineRanges), ...added];
-          if (!selection.length && scope.slowLane) return slowNotApplicable("the changed files add no mutatable line");
           if (selection.length) {
-            const files = [...new Set(selection.map((selector) => selector.split(":")[0]))].sort();
-            // Routing happens before the measurement: the selection's exact
-            // instrumented count, from the same configuration, decides the lane.
-            const instrumented = countMutants(snapshot, files, selection);
-            slowLane = { required: instrumented > budget, mutants: instrumented, budget };
-            if (slowLane.required && !scope.slowLane)
-              throw new GateFailure(
-                "slow-lane-required",
-                `${gate}: slow lane required: the selection instruments ${instrumented} mutant(s), over the declared fast-lane budget of ${budget}; the g6-slow job measures it`,
-                { slowLane },
-              );
-            if (!slowLane.required && scope.slowLane)
-              return slowNotApplicable(
-                `${instrumented} instrumented mutant(s) are within the fast lane's budget of ${budget}; the fast lane measures them`,
-              );
+            const files = selected;
             const candidate = mutate(snapshot, files, undefined, selection);
             if (candidate.totalMutants + candidate.excluded !== instrumented)
               throw new GateFailure(

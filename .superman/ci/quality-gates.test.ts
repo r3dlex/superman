@@ -1908,12 +1908,13 @@ test("G6 blocks a missing critical module", (t) => {
   assert.match(result.output, /missing critical module src\/absent\.ts/u);
 });
 
-function criticalMutationFixture(t: TestContext) {
+function criticalMutationFixture(t: TestContext, budget?: number) {
   const repo = qualityFixture(t, "ticket/demo-01", (repo) => {
     const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
     config.quality = {
       mutation: {
         scope: ["src/**/*.ts", "!src/**/*.test.ts"],
+        ...(budget === undefined ? {} : { pullRequestSelection: "changed-hunks", budget }),
         critical: [
           {
             id: "critical-classification",
@@ -1982,6 +1983,56 @@ test("G6 blocks an introduced critical survivor even when the aggregate improves
   assert.match(result.output, /introduced critical survivor in src\/critical\.ts/u);
   assert.equal(result.receipt.results[0].kind, "critical-survivor");
   assert.ok(initial.metrics.counts.Survived + initial.metrics.counts.NoCoverage > 0);
+});
+
+/** A candidate that changes only the declared critical case: one more assertion, no source. */
+function criticalCaseOnly(repo: ReturnType<typeof criticalMutationFixture>["repo"]) {
+  const base = repo.git("rev-parse", "HEAD").trim();
+  repo.write(
+    "test/critical.test.ts",
+    "import { expect, test } from 'vitest'; import { classify } from '../src/critical.ts'; test('both sides', () => { expect(classify(1)).toBe('positive'); expect(classify(0)).toBe('other'); expect(classify(-1)).toBe('other'); expect(classify(2)).toBe('positive'); });\n",
+  );
+  return { base, head: repo.commit() };
+}
+
+test("a critical module the lane measures counts against the fast-lane budget", (t) => {
+  // classify instruments seven mutants (two of them excluded literals), and
+  // the lane measures it at candidate and at base: fourteen, over a budget of
+  // two, so the fast lane routes the change to g6-slow before it measures.
+  const { repo } = criticalMutationFixture(t, 2);
+  const { base, head } = criticalCaseOnly(repo);
+  const run = (slowLane: boolean) =>
+    qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+      scope: "full",
+      changedFiles: [],
+      mutation: "pull-request",
+      slowLane,
+    });
+  assert.throws(
+    () => run(false),
+    (error: unknown) => {
+      assert.ok(error instanceof GateFailure, String(error));
+      assert.equal(error.kind, "slow-lane-required");
+      assert.deepEqual(error.evidence, { slowLane: { required: true, mutants: 14, budget: 2 } });
+      return true;
+    },
+  );
+  const slow = run(true);
+  assert.equal(slow.status, "pass", JSON.stringify(slow));
+  assert.deepEqual((slow.metrics as { critical?: { modules: string[] } }).critical?.modules, ["src/critical.ts"]);
+});
+
+test("g6-slow is n/a for a critical-case-only change the fast-lane budget covers", (t) => {
+  const { repo } = criticalMutationFixture(t, 40);
+  const { base, head } = criticalCaseOnly(repo);
+  const outcome = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+    slowLane: true,
+  });
+  assert.equal(outcome.status, "n/a", JSON.stringify(outcome));
+  assert.match(outcome.reason ?? "", /within the fast lane's budget/u);
 });
 
 test("G6 blocks a critical module the candidate deleted", (t) => {
