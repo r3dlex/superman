@@ -69,51 +69,31 @@ const HOOK_MANAGERS = [
 
 const HOOKS_PATH = ".superman/hooks";
 
+/** The flags that take one non-empty path or name. */
+const VALUE_FLAGS = new Map<string, "whyAdrs" | "glossary" | "ciProfile" | "approver" | "appSlug">([
+  ["--why-adrs", "whyAdrs"],
+  ["--glossary", "glossary"],
+  ["--ci-profile", "ciProfile"],
+  ["--approver", "approver"],
+  ["--app-slug", "appSlug"],
+]);
+
 function parse(args: readonly string[]): Flags | undefined {
   const flags: Flags = { force: false, repoKind: "ts" };
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
-    if (arg === "--force") {
-      flags.force = true;
-      continue;
-    }
-    if (arg === "--repo-kind") {
+    const key = VALUE_FLAGS.get(arg);
+    if (arg === "--force") flags.force = true;
+    else if (arg === "--repo-kind") {
       const value = args[++index];
       if (value !== "ts" && value !== "polyglot") return undefined;
       flags.repoKind = value;
-      continue;
-    }
-    if (arg === "--why-adrs") {
+    } else if (key === undefined) return undefined;
+    else {
       const value = args[++index];
       if (!value) return undefined;
-      flags.whyAdrs = value;
-      continue;
+      flags[key] = value;
     }
-    if (arg === "--glossary") {
-      const value = args[++index];
-      if (!value) return undefined;
-      flags.glossary = value;
-      continue;
-    }
-    if (arg === "--ci-profile") {
-      const value = args[++index];
-      if (!value) return undefined;
-      flags.ciProfile = value;
-      continue;
-    }
-    if (arg === "--approver") {
-      const value = args[++index];
-      if (!value) return undefined;
-      flags.approver = value;
-      continue;
-    }
-    if (arg === "--app-slug") {
-      const value = args[++index];
-      if (!value) return undefined;
-      flags.appSlug = value;
-      continue;
-    }
-    return undefined;
   }
   return flags;
 }
@@ -259,6 +239,42 @@ async function enableHooks(cwd: string, host?: ExecHost): Promise<string | undef
   return undefined;
 }
 
+/** One line per existing generated file that differs, then the diffs init shows. */
+function conflictReport(root: string, files: Generated[]): string | undefined {
+  const conflicts: string[] = [];
+  const diffs: string[] = [];
+  for (const generated of files) {
+    const existing = read(join(root, generated.file));
+    if (existing === undefined || sameText(generated.file, existing, generated)) continue;
+    conflicts.push(`init: ${generated.file} differs; rerun with --force\n`);
+    if (generated.diffOnConflict) diffs.push(unifiedDiff(generated.file, existing, generated.text));
+  }
+  return conflicts.length ? `${conflicts.join("")}${diffs.join("")}` : undefined;
+}
+
+/** Write each file whose bytes change; the hook asset is made executable. */
+function writeFiles(root: string, files: Generated[], force: boolean): string | undefined {
+  for (const generated of files) {
+    const path = join(root, generated.file);
+    const existing = read(path);
+    if (sameText(generated.file, existing, generated) && !force) continue;
+    const text = force ? forceText(existing, generated) : generated.text;
+    if (existing === text) continue;
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text, "utf8");
+    if (generated.mode !== undefined) {
+      // `writeFileSync` keeps an existing file's mode; a fresh hook must be
+      // executable so Git can run it as the controlled adapter.
+      try {
+        chmodSync(path, generated.mode);
+      } catch {
+        return `init: cannot make ${generated.file} executable\n`;
+      }
+    }
+  }
+  return undefined;
+}
+
 /**
  * Write the reviewed files, then set only the safe repo-local hooksPath.
  * `--force` rewrites generated files; it is never translated into a native
@@ -285,9 +301,7 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
   const loaded = profileErrors(resolve(cwd, inputs.ciProfile));
   if (!loaded.profile) return { code: 2, stdout: "", stderr: `${loaded.errors.join("\n")}\n` };
 
-  const agentsPath = join(root, "AGENTS.md");
-  const existingAgents = read(agentsPath);
-  const agents = mergeAgents(existingAgents);
+  const agents = mergeAgents(read(join(root, "AGENTS.md")));
   if (agents === undefined) {
     return {
       code: 1,
@@ -300,40 +314,12 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
     approver: inputs.approver,
     appSlug: inputs.appSlug,
   });
-  const conflicts: string[] = [];
-  const diffs: string[] = [];
-  for (const generated of files) {
-    const path = join(root, generated.file);
-    const existing = generated.file === "AGENTS.md" ? existingAgents : read(path);
-    if (existing === undefined) continue;
-    if (sameText(generated.file, existing, generated)) continue;
-    if (flags.force) continue;
-    conflicts.push(generated.file);
-    if (generated.diffOnConflict) diffs.push(unifiedDiff(generated.file, existing, generated.text));
+  if (!flags.force) {
+    const refused = conflictReport(root, files);
+    if (refused) return { code: 1, stdout: "", stderr: refused };
   }
-  if (conflicts.length) {
-    const lines = conflicts.map((file) => `init: ${file} differs; rerun with --force\n`).join("");
-    return { code: 1, stdout: "", stderr: `${lines}${diffs.join("")}` };
-  }
-
-  for (const generated of files) {
-    const path = join(root, generated.file);
-    const existing = generated.file === "AGENTS.md" ? existingAgents : read(path);
-    if (sameText(generated.file, existing, generated) && !flags.force) continue;
-    const text = flags.force ? forceText(existing, generated) : generated.text;
-    if (existing === text) continue;
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, text, "utf8");
-    if (generated.mode !== undefined) {
-      // `writeFileSync` keeps an existing file's mode; a fresh hook must be
-      // executable so Git can run it as the controlled adapter.
-      try {
-        chmodSync(path, generated.mode);
-      } catch {
-        return { code: 2, stdout: "", stderr: `init: cannot make ${generated.file} executable\n` };
-      }
-    }
-  }
+  const unwritable = writeFiles(root, files, flags.force);
+  if (unwritable) return { code: 2, stdout: "", stderr: unwritable };
 
   // Files written with the hook left off is not "ok": the commit path is not the reviewed one.
   const hooksOff = await enableHooks(root, options.host);

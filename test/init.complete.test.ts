@@ -274,6 +274,26 @@ test.each<[string, string[], string]>([
   expect(existsSync(join(cwd, "superman.config.json"))).toBe(false);
 });
 
+test.each<[string, string[]]>([
+  ["an unknown flag", ["--bogus"]],
+  ["an unknown repo kind", ["--repo-kind", "rust"]],
+  ["a flag without its value", ["--approver"]],
+  ["an empty value", ["--why-adrs", ""]],
+])("%s prints the usage and writes nothing", async (_name, args) => {
+  const cwd = fixture();
+  const previous = process.env.SUPERMAN_APP_ID;
+  process.env.SUPERMAN_APP_ID = "123456";
+  try {
+    const result = await runWithHost(["init", ...inputs([]), ...args], { cwd, host: nodeHost() });
+    expect(result.code).toBe(2);
+    expect(result.stderr).toMatch(/^usage: superman init --ci-profile <path> --approver <login> --app-slug <slug>/u);
+  } finally {
+    if (previous === undefined) delete process.env.SUPERMAN_APP_ID;
+    else process.env.SUPERMAN_APP_ID = previous;
+  }
+  expect(existsSync(join(cwd, "superman.config.json"))).toBe(false);
+});
+
 test("the generated identity is not hard-coded in the init sources", () => {
   for (const file of [
     "commands/init.ts",
