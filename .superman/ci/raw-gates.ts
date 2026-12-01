@@ -47,6 +47,9 @@ const { values } = parseArgs({
     base: { type: "string", default: "origin/main" },
     receipt: { type: "string" },
     stage: { type: "string" },
+    // The G6 pull-request lane of a scoped run, under the fast or the slow
+    // cap: `g6-slow` runs `--gate G6 --mutation-lane slow`.
+    "mutation-lane": { type: "string" },
   },
 });
 const env = { ...fixtureEnvironment(), GIT_OPTIONAL_LOCKS: "0" };
@@ -458,6 +461,10 @@ try {
   // the inputs they read, or the whole tree while one of them reads it. None
   // does: G1 and G11 read an owned snapshot of the commit (evidence.ts).
   const selected = values.gate ? [values.gate] : declared.gates;
+  const requestedLane = values["mutation-lane"];
+  if (requestedLane !== undefined && (!["fast", "slow"].includes(requestedLane) || values.gate !== "G6"))
+    throw new Error("--mutation-lane is fast or slow, with --gate G6");
+  if (requestedLane) receipt.mutationLane = requestedLane;
   if (selected.some((gate) => !gates.includes(gate))) throw new Error("Unknown raw gate selector");
   // The CI leg keeps the whole-tree rule: there the checkout is the commit, so
   // a difference is a setup error rather than the caller's work in progress. A
@@ -611,7 +618,8 @@ try {
                       // measures the declared pull-request scope, the nightly
                       // measures the whole declared scope, and the owner's
                       // scoped run compares the change at base and candidate.
-                      mutation: mutationLane(context.stage),
+                      mutation: requestedLane ? "pull-request" : mutationLane(context.stage),
+                      ...(requestedLane === "slow" ? { slowLane: true } : {}),
                     })
                   : await directGate(gate, context);
       results.push(result);
@@ -619,7 +627,13 @@ try {
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       const kind = failureKind(error);
-      results.push({ gate, status: "fail", reason, ...(kind ? { kind } : {}) });
+      results.push({
+        gate,
+        status: "fail",
+        reason,
+        ...(kind ? { kind } : {}),
+        ...(error instanceof GateFailure ? error.evidence : {}),
+      });
       console.error(`${gate}: ${reason}`);
     }
   }

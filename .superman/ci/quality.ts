@@ -33,6 +33,12 @@ export type QualityScope = {
    * applies the narrowed scope, the full-corpus lane the whole one.
    */
   mutation: MutationLane;
+  /**
+   * The pull-request lane under the slow cap: the `g6-slow` job measures a
+   * selection the fast lane's declared budget routed to it, and is n/a for
+   * any other.
+   */
+  slowLane?: boolean;
 };
 
 /** The two lanes the mutation scope is declared for. */
@@ -1445,6 +1451,19 @@ export function qualityGate(
       "policy-refusal",
       `${gate}: unknown pull-request mutation selection ${JSON.stringify(pullRequestSelection)}`,
     );
+  // The fast lane's declared mutant budget: a changed-line selection with more
+  // instrumented mutants is routed to the slow lane before it is measured.
+  const budget = declaredMutation.budget;
+  if (gate === "G6" && pullRequestSelection === "changed-hunks" && !(Number.isSafeInteger(budget) && budget > 0))
+    throw new GateFailure(
+      "policy-refusal",
+      `${gate}: the changed-hunks selection needs a declared positive integer quality.mutation.budget, not ${JSON.stringify(budget)}`,
+    );
+  if (
+    scope.slowLane &&
+    (gate !== "G6" || scope.mutation !== "pull-request" || pullRequestSelection !== "changed-hunks")
+  )
+    throw new GateFailure("policy-refusal", `${gate}: the slow lane is the changed-hunks pull-request lane of G6 only`);
   // The reviewed clone floors stay pinned: a floor is never lowered. The
   // corpus and the mutation scope are the declared ones and the declared
   // ones are applied; a change to either is a change to the measurement
@@ -1785,7 +1804,14 @@ export function qualityGate(
     // uncached full run, and both are given the hours they need. The
     // pull-request lane measures the change alone, inside two minutes.
     const wholeScope = lane === "corpus" || !baseline || proposed !== undefined;
-    const runner = qualityRunner(gate, runnerEnv, wholeScope ? 14_400_000 : 120_000);
+    // The pull-request lane's Stryker part is bounded at 60 s, routed to
+    // the slow lane by budget before it runs; the slow lane gets 50 minutes
+    // inside its job's hour.
+    const runner = qualityRunner(
+      gate,
+      runnerEnv,
+      wholeScope ? 14_400_000 : gate === "G5" ? 120_000 : scope.slowLane ? 3_000_000 : 60_000,
+    );
     const execute = (args: string[], cwd = snapshot) => runner(args, cwd);
     if (gate === "G6") {
       const tools: Record<string, unknown> = {};
@@ -2237,6 +2263,47 @@ export function qualityGate(
           restored: true,
         };
       };
+      /**
+       * The exact number of mutants Stryker instruments for `selection`: the
+       * same configuration and selector, run with --dryRunOnly, which
+       * instruments and runs the initial test run but tests no mutant.
+       */
+      const countMutants = (snapshot: string, files: string[], selection: string[]): number => {
+        const originals = new Map(files.map((file) => [file, readFileSync(join(snapshot, file), "utf8")]));
+        const output = execute(
+          [
+            "stryker",
+            "run",
+            "stryker.config.json",
+            "--inPlace",
+            "--force",
+            "--dryRunOnly",
+            "--allowConsoleColors",
+            "false",
+            "--mutate",
+            selection.join(","),
+            "--concurrency",
+            String(declaredMutation.concurrency ?? 3),
+          ],
+          snapshot,
+        );
+        if (files.some((file) => readFileSync(join(snapshot, file), "utf8") !== originals.get(file)))
+          throw new GateFailure("incomplete-report", `${gate}: Stryker did not restore owned snapshot inputs`);
+        const counted = /Instrumented (\d+) source file\(s\) with (\d+) mutant\(s\)/u.exec(output);
+        if (!counted)
+          throw new GateFailure("incomplete-report", `${gate}: Stryker reported no instrumented mutant count`);
+        return Number(counted[2]);
+      };
+      // The slow lane measures only a changed-line selection the fast lane
+      // routed to it; a whole-scope measurement stays the fast job's.
+      const slowNotApplicable = (why: string): QualityResult => ({
+        gate,
+        status: "n/a",
+        reason: `slow lane: ${why}`,
+        evidence: { baseSha, headSha, qualityInputsHash, criticalCases, slowLane: { required: false } },
+      });
+      if (scope.slowLane && (proposed || !baseline))
+        return slowNotApplicable("no changed-line selection; the whole-scope measurement is the fast job's");
       if (proposed) {
         const { files, mutants, restored, ...metrics } = mutate(snapshot, after);
         if (metrics.mutationScore !== proposed.mutationScore)
@@ -2333,7 +2400,9 @@ export function qualityGate(
       // touches no other source: a lost assertion is a change to the case,
       // not to the module it declares.
       if (!existing.length && !added.length && !tightening && !measuredCritical.length)
-        return { gate, status: "n/a", reason: "no changed-existing or new product mutation scope", evidence };
+        return scope.slowLane
+          ? slowNotApplicable("no changed-existing or new product mutation scope")
+          : { gate, status: "n/a", reason: "no changed-existing or new product mutation scope", evidence };
       // The candidate's added lines of one changed file, as Stryker range
       // selectors. Only the added (`+`) lines are mutated: a changed line is
       // new code, and its mutants are all introduced. A deletion-only hunk
@@ -2393,6 +2462,7 @@ export function qualityGate(
         flush();
         return ranges;
       };
+      let slowLane: { required: boolean; mutants: number; budget: number } | undefined;
       let comparison:
         | {
             files: string[];
@@ -2410,9 +2480,29 @@ export function qualityGate(
           // base comparison — the approved base has no survivor in a line
           // that did not exist yet.
           const selection = [...existing.flatMap(addedLineRanges), ...added];
+          if (!selection.length && scope.slowLane) return slowNotApplicable("the changed files add no mutatable line");
           if (selection.length) {
             const files = [...new Set(selection.map((selector) => selector.split(":")[0]))].sort();
+            // Routing happens before the measurement: the selection's exact
+            // instrumented count, from the same configuration, decides the lane.
+            const instrumented = countMutants(snapshot, files, selection);
+            slowLane = { required: instrumented > budget, mutants: instrumented, budget };
+            if (slowLane.required && !scope.slowLane)
+              throw new GateFailure(
+                "slow-lane-required",
+                `${gate}: slow lane required: the selection instruments ${instrumented} mutant(s), over the declared fast-lane budget of ${budget}; the g6-slow job measures it`,
+                { slowLane },
+              );
+            if (!slowLane.required && scope.slowLane)
+              return slowNotApplicable(
+                `${instrumented} instrumented mutant(s) are within the fast lane's budget of ${budget}; the fast lane measures them`,
+              );
             const candidate = mutate(snapshot, files, undefined, selection);
+            if (candidate.totalMutants + candidate.excluded !== instrumented)
+              throw new GateFailure(
+                "incomplete-report",
+                `${gate}: the measurement instrumented ${candidate.totalMutants + candidate.excluded} mutant(s), not the ${instrumented} the routing counted`,
+              );
             const unresolved = candidate.mutants.filter(
               (mutant) => mutant.status !== "Killed" && !resolvedByDisposition(mutant),
             );
@@ -2492,16 +2582,15 @@ export function qualityGate(
           "policy-refusal",
           `${gate}: whole-repo mutation ratchet ${ratchetTightening.mutationScore} is below proposed ${candidateBaseline.mutationScore}; ${JSON.stringify(ratchetTightening)}`,
         );
-      const reason =
-        changedLines
-          ? !comparison || comparison.candidate.totalMutants === 0
-            ? "the changed files add no mutatable line; no changed-line comparison"
-            : "changed lines and new files measured; every selected mutant killed or resolved"
-          : added.length
-            ? "equivalent existing scope nonregressing; new files have measured initialization"
-            : tightening
-              ? "whole-repo mutation ratchet tightening measured"
-              : "equivalent existing mutation scope nonregressing";
+      const reason = changedLines
+        ? !comparison || comparison.candidate.totalMutants === 0
+          ? "the changed files add no mutatable line; no changed-line comparison"
+          : "changed lines and new files measured; every selected mutant killed or resolved"
+        : added.length
+          ? "equivalent existing scope nonregressing; new files have measured initialization"
+          : tightening
+            ? "whole-repo mutation ratchet tightening measured"
+            : "equivalent existing mutation scope nonregressing";
       return {
         gate,
         status: "pass",
@@ -2512,7 +2601,7 @@ export function qualityGate(
           ...(ratchetTightening ? { ratchetTightening } : {}),
           ...(criticalOutcome ? { critical: criticalOutcome } : {}),
         },
-        evidence,
+        evidence: { ...evidence, ...(slowLane ? { slowLane } : {}) },
       };
     }
     const expected = config.tools.jscpd;

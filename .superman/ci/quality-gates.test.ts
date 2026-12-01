@@ -59,8 +59,13 @@ function repeatedSource() {
   return `export function repetitive(value: number) {\n${Array.from({ length: 15 }, (_, i) => `  value = value + ${i + 1};`).join("\n")}\n  return value;\n}\n`;
 }
 
-function reviewedMutationFixture(t: TestContext) {
-  const repo = qualityFixture(t);
+function reviewedMutationFixture(t: TestContext, budget?: number) {
+  const repo = qualityFixture(t, "ticket/demo-01", (repo) => {
+    if (budget === undefined) return;
+    const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
+    config.quality.mutation.budget = budget;
+    repo.write(".superman/ci/bootstrap.json", JSON.stringify(config));
+  });
   repo.write(
     "src/classify.ts",
     "export function classify(value: number) { return value > 0 ? 'positive' : 'other'; }\n",
@@ -775,6 +780,82 @@ function changedLineSurvivors(error: GateFailure): { file: string; identity: str
   assert.ok(match, error.message);
   return JSON.parse(match[1]);
 }
+
+/** A candidate whose selection (one weak.ts line, two new.ts mutants) is three instrumented mutants. */
+function overBudgetCandidate(repo: ReturnType<typeof reviewedMutationFixture>) {
+  return changedLineCandidate(repo, {
+    "src/new.ts": "export function added(value: number) { return value + 20; }\n",
+    "test/new.test.ts":
+      "import { test, expect } from 'vitest'; import { added } from '../src/new.ts'; test('added', () => { expect(added(1)).toBe(21); });\n",
+  });
+}
+
+test("a selection over the declared budget fails the fast lane as slow-lane-required before measuring", (t) => {
+  const repo = reviewedMutationFixture(t, 2);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  const head = overBudgetCandidate(repo);
+  assert.throws(
+    () =>
+      qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+        scope: "full",
+        changedFiles: [],
+        mutation: "pull-request",
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof GateFailure);
+      assert.equal(error.kind, "slow-lane-required");
+      assert.match(error.message, /slow lane required/u);
+      assert.deepEqual(error.evidence, { slowLane: { required: true, mutants: 3, budget: 2 } });
+      return true;
+    },
+  );
+});
+
+test("the slow lane measures the over-budget selection under the same rule", (t) => {
+  const repo = reviewedMutationFixture(t, 2);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  const head = overBudgetCandidate(repo);
+  const outcome = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+    slowLane: true,
+  });
+  assert.equal(outcome.status, "pass", JSON.stringify(outcome));
+  const candidate = (outcome.metrics as { comparison?: { candidate: { totalMutants: number; mutationScore: number } } })
+    .comparison?.candidate;
+  assert.equal(candidate?.totalMutants, 3);
+  assert.equal(candidate?.mutationScore, 100);
+  assert.deepEqual((outcome.evidence as { slowLane?: unknown }).slowLane, { required: true, mutants: 3, budget: 2 });
+});
+
+test("the slow lane is n/a when the fast lane's budget covers the selection", (t) => {
+  const repo = reviewedMutationFixture(t, 3);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  const head = overBudgetCandidate(repo);
+  const outcome = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+    slowLane: true,
+  });
+  assert.equal(outcome.status, "n/a", JSON.stringify(outcome));
+  assert.match(outcome.reason ?? "", /within the fast lane's budget/u);
+});
+
+test("the receipt names a slow-lane-required G6 with its count and budget", (t) => {
+  const repo = reviewedMutationFixture(t, 2);
+  overBudgetCandidate(repo);
+  const fast = repo.runGate("G6", ["--mutation-lane", "fast"], {}, 120_000);
+  assert.equal(fast.status, 1, fast.output);
+  const result = fast.receipt.results[0];
+  assert.equal(result.kind, "slow-lane-required");
+  assert.deepEqual(result.slowLane, { required: true, mutants: 3, budget: 2 });
+  const slow = repo.runGate("G6", ["--mutation-lane", "slow"], {}, 120_000);
+  assert.equal(slow.status, 0, slow.output);
+  assert.equal(slow.receipt.mutationLane, "slow");
+  assert.equal(slow.receipt.results[0].status, "pass");
+});
 
 test("G6 rejects a changed-line survivor even when the candidate exceeds the global floor", (t) => {
   const repo = reviewedMutationFixture(t);

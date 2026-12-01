@@ -67,6 +67,7 @@
       "scope": ["src/**/*.ts", "!**/*.test.ts"],
       "pullRequestScope": ["src/**/*.ts", "!**/*.test.ts"],
       "pullRequestSelection": "changed-hunks",
+      "budget": 40,
       "concurrency": 4,
       "critical": [
         {
