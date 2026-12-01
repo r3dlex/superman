@@ -1397,6 +1397,16 @@ export function introducedSurvivors(
     .map((survivor) => ({ identity: survivor.identity ?? "", file: (survivor as { file?: string }).file }));
 }
 
+/**
+ * Whether a mutant's measured outcome is resolved by a reviewed disposition
+ * whose bound assumptions still hold. A disposition never changes the raw
+ * status; it only resolves the outcome the reviewer approved on.
+ */
+function resolvedByDisposition(mutant: Record<string, unknown>): boolean {
+  const disposition = mutant.disposition as { reopened?: string } | undefined;
+  return disposition !== undefined && disposition.reopened === undefined;
+}
+
 export function qualityGate(
   gate: string,
   root: string,
@@ -1427,6 +1437,12 @@ export function qualityGate(
   const declaredQuality = config.quality ?? {};
   const declaredDuplication = declaredQuality.duplication ?? {};
   const declaredMutation = declaredQuality.mutation ?? {};
+  const pullRequestSelection = declaredMutation.pullRequestSelection ?? "changed-files";
+  if (pullRequestSelection !== "changed-hunks" && pullRequestSelection !== "changed-files")
+    throw new GateFailure(
+      "policy-refusal",
+      `${gate}: unknown pull-request mutation selection ${JSON.stringify(pullRequestSelection)}`,
+    );
   // The reviewed clone floors stay pinned: a floor is never lowered. The
   // corpus and the mutation scope are the declared ones and the declared
   // ones are applied; a change to either is a change to the measurement
@@ -1516,8 +1532,20 @@ export function qualityGate(
       }
     } else {
       try {
-        baseline = JSON.parse(git("show", `${baseSha}:superman.ratchet.json`));
-        if (!baseline || !validBaseline(baseline)) throw new GateFailure("policy-refusal", "invalid baseline fields");
+        const recorded = JSON.parse(git("show", `${baseSha}:superman.ratchet.json`));
+        if (!recorded || !validBaseline(recorded)) throw new GateFailure("policy-refusal", "invalid baseline fields");
+        baseline = recorded;
+        // A candidate that records a different identity is a refresh: it is
+        // verified against the whole declared scope below. The base's identity
+        // is still the one an ordinary candidate must match.
+        try {
+          const candidate = JSON.parse(git("show", `${headSha}:superman.ratchet.json`));
+          if (validBaseline(candidate) && candidate.qualityInputsHash !== recorded.qualityInputsHash)
+            proposed = candidate;
+        } catch {
+          // No candidate record: the base's identity remains the only one, and
+          // the mismatch check below refuses the change.
+        }
       } catch {
         throw new GateFailure(
           "policy-refusal",
@@ -1639,6 +1667,7 @@ export function qualityGate(
             mutation: declaredMutation.scope ?? ["src/**/*.ts", "!src/**/*.test.ts"],
             pullRequest: declaredMutation.pullRequestScope ??
               declaredMutation.scope ?? ["src/**/*.ts", "!src/**/*.test.ts"],
+            pullRequestSelection: declaredMutation.pullRequestSelection ?? "changed-files",
           },
           execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
           critical: declaredMutation.critical ?? [],
@@ -1652,7 +1681,11 @@ export function qualityGate(
       )
       .digest("hex");
   const qualityInputsHash = measuredIdentity(identities);
-  if (baseline && baseline.qualityInputsHash !== qualityInputsHash)
+  // A recorded baseline verifies the inputs it was measured with. A candidate
+  // that moves them must record its own measured identity; that refresh is
+  // then verified against the whole declared scope below. A candidate that
+  // neither matches the base nor records the new identity is refused.
+  if (baseline && baseline.qualityInputsHash !== qualityInputsHash && proposed?.qualityInputsHash !== qualityInputsHash)
     throw new GateFailure(
       "policy-refusal",
       `${gate}: changed measurement inputs; qualityInputsHash scope/tool/config mismatch (expected ${baseline.qualityInputsHash}, actual ${qualityInputsHash}); Gate 1 baseline refresh required`,
@@ -1702,12 +1735,15 @@ export function qualityGate(
       candidateBaseline = JSON.parse(git("show", `${headSha}:superman.ratchet.json`));
       if (
         !candidateBaseline ||
-        candidateBaseline.qualityInputsHash !== baseline.qualityInputsHash ||
+        (!proposed && candidateBaseline.qualityInputsHash !== baseline.qualityInputsHash) ||
         ![candidateBaseline.jscpdPct, candidateBaseline.mutationScore].every(
           (value) => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100,
         ) ||
         candidateBaseline.jscpdPct > baseline.jscpdPct ||
-        candidateBaseline.mutationScore < baseline.mutationScore
+        // A recorded refresh may correct a floor that was measured above the
+        // current score; the whole-scope verification below proves the
+        // recorded number. An ordinary candidate may not lower it.
+        (candidateBaseline.mutationScore < baseline.mutationScore && proposed === undefined)
       )
         throw new GateFailure("policy-refusal", "invalid ratchet change");
     } catch {
@@ -1746,7 +1782,7 @@ export function qualityGate(
     // against and when the corpus lane measures it whole; both are the
     // uncached full run, and both are given the hours they need. The
     // pull-request lane measures the change alone, inside two minutes.
-    const wholeScope = lane === "corpus" || !baseline;
+    const wholeScope = lane === "corpus" || !baseline || proposed !== undefined;
     const runner = qualityRunner(gate, runnerEnv, wholeScope ? 14_400_000 : 120_000);
     const execute = (args: string[], cwd = snapshot) => runner(args, cwd);
     if (gate === "G6") {
@@ -1792,12 +1828,26 @@ export function qualityGate(
        * One Stryker measurement of `after`. A replay measures only `replay`,
        * one mutant's own range, with one worker; it is judged by its caller.
        */
-      const mutate = (snapshot: string, after: string[], replay?: string): Measurement => {
+      const mutate = (snapshot: string, after: string[], replay?: string, selection?: string[]): Measurement => {
         const declared = JSON.parse(readFileSync(join(snapshot, "package.json"), "utf8")).devDependencies;
         if (Object.entries(tools).some(([name, pin]) => declared?.[name] !== (pin as { expected: string }).expected))
           throw new GateFailure("policy-refusal", `${gate}: snapshot tool declarations differ from reviewed pins`);
         if (after.some((file) => /[,?*[\]{}!:\\\r\n]/u.test(file)))
           throw new GateFailure("policy-refusal", `${gate}: mutation scope contains unsupported glob or range syntax`);
+        // A selection is a list of range selectors, each a plain path or
+        // `file:line:col-line:col`; the path part must stay a plain committed
+        // source path.
+        for (const selector of selection ?? []) {
+          const path = selector.split(":")[0];
+          if (
+            /[,?*[\]{}!:\\\r\n]/u.test(path) ||
+            (selector.includes(":") && !/^[^:]+:\d+:\d+-\d+:\d+$/u.test(selector))
+          )
+            throw new GateFailure(
+              "policy-refusal",
+              `${gate}: mutation selection contains an unsupported selector: ${selector}`,
+            );
+        }
         const originals = new Map(after.map((file) => [file, readFileSync(join(snapshot, file), "utf8")]));
         const path = join(snapshot, ".superman-ci/mutation.json");
         rmSync(path, { force: true });
@@ -1811,7 +1861,7 @@ export function qualityGate(
             "--allowConsoleColors",
             "false",
             "--mutate",
-            replay ?? after.join(","),
+            replay ?? (selection ? selection.join(",") : after.join(",")),
             "--concurrency",
             replay ? "1" : String(declaredMutation.concurrency ?? 3),
           ],
@@ -1834,13 +1884,15 @@ export function qualityGate(
           report.projectRoot !== realpathSync(snapshot) ||
           !report.files ||
           Array.isArray(report.files) ||
-          JSON.stringify(Object.keys(report.files).sort()) !== JSON.stringify([...after].sort()) ||
+          (selection
+            ? Object.keys(report.files).some((file) => !after.includes(file))
+            : JSON.stringify(Object.keys(report.files).sort()) !== JSON.stringify([...after].sort())) ||
           report.config?.inPlace !== true ||
           report.config.force !== true ||
           report.config.incremental !== false ||
           report.config.dryRunOnly !== false ||
           report.config.testRunner !== "vitest" ||
-          JSON.stringify(report.config.mutate) !== JSON.stringify(replay ? [replay] : after)
+          JSON.stringify(report.config.mutate) !== JSON.stringify(replay ? [replay] : (selection ?? after))
         )
           throw new GateFailure("incomplete-report", `${gate}: unknown Stryker schema or mismatched execution/scope`);
         if (
@@ -1896,6 +1948,7 @@ export function qualityGate(
         const mutants: Record<string, unknown>[] = [];
         for (const file of after) {
           const entry = report.files[file];
+          if (entry === undefined && selection) continue; // a selected file with no mutants is omitted
           if (
             !knownKeys(entry, ["language", "source", "mutants"]) ||
             entry.language !== "typescript" ||
@@ -2046,7 +2099,7 @@ export function qualityGate(
             });
           }
           for (const [fault, matched] of faultMatches)
-            if (matched !== 1)
+            if (matched !== 1 && !selection)
               throw new GateFailure(
                 "policy-refusal",
                 `${gate}: critical campaign named fault ${fault.mutatorName} ${fault.replaced} -> ${fault.replacement} matches ${matched} mutants in ${file}; a spec-kind PR must redeclare it`,
@@ -2068,9 +2121,9 @@ export function qualityGate(
         });
         const instrumented = /Instrumented (\d+) source file\(s\) with (\d+) mutant\(s\)/u.exec(output);
         if (
-          !ids.size ||
+          (!ids.size && !selection) ||
           !instrumented ||
-          Number(instrumented[1]) !== after.length ||
+          (!selection && Number(instrumented[1]) !== after.length) ||
           Number(instrumented[2]) !== ids.size
         )
           throw new GateFailure(
@@ -2139,16 +2192,12 @@ export function qualityGate(
         // nontermination). A declared named fault is resolved only by its
         // declared case's kill; no disposition resolves it. A disposition
         // never changes the raw status or the Killed/totalMutants denominator.
-        const resolves = (mutant: Record<string, unknown>) => {
-          const disposition = mutant.disposition as { reopened?: string } | undefined;
-          return disposition !== undefined && disposition.reopened === undefined;
-        };
         const unresolved = mutants.filter(
           (mutant) =>
             mutant.critical &&
             (mutant.namedFault
               ? !(mutant.namedFault as { intendedKill: boolean }).intendedKill
-              : mutant.status !== "Killed" && !resolves(mutant)),
+              : mutant.status !== "Killed" && !resolvedByDisposition(mutant)),
         );
         if (unresolved.length)
           throw new GateFailure(
@@ -2160,7 +2209,7 @@ export function qualityGate(
         const survivors = mutants.filter((mutant) => mutant.status === "Survived" || mutant.status === "NoCoverage");
         return {
           files: after,
-          mutationScore: (100 * counts.Killed) / ids.size,
+          mutationScore: ids.size ? (100 * counts.Killed) / ids.size : 100,
           totalMutants: ids.size,
           counts,
           survivors,
@@ -2178,7 +2227,7 @@ export function qualityGate(
         return {
           gate,
           status: "pass",
-          reason: "verified first-baseline initialization",
+          reason: baseline ? "verified baseline refresh" : "verified first-baseline initialization",
           metrics,
           evidence: {
             baseSha,
@@ -2265,23 +2314,100 @@ export function qualityGate(
       // not to the module it declares.
       if (!existing.length && !added.length && !tightening && !measuredCritical.length)
         return { gate, status: "n/a", reason: "no changed-existing or new product mutation scope", evidence };
+      // The candidate's added lines of one changed file, as Stryker range
+      // selectors. Only the added (`+`) lines are mutated: a changed line is
+      // new code, and its mutants are all introduced. A deletion-only hunk
+      // (count 0) selects nothing.
+      const addedLineRanges = (file: string): string[] => {
+        const diff = git("diff", "--unified=0", "--no-renames", baseSha, headSha, "--", file);
+        const added: number[] = [];
+        let line = 0;
+        let inHunk = false;
+        for (const row of diff.split("\n")) {
+          if (row.startsWith("diff --git ")) {
+            inHunk = false;
+            continue;
+          }
+          const header = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/u.exec(row);
+          if (header) {
+            line = Number(header[1]);
+            inHunk = true;
+            continue;
+          }
+          if (!inHunk) continue;
+          if (row.startsWith("+")) {
+            added.push(line);
+            line += 1;
+          } else if (row.startsWith(" ")) {
+            line += 1;
+          }
+        }
+        // One selector per contiguous run of added lines, not per hunk: the
+        // hunk header's count includes the context line Git keeps beside a
+        // one-line addition, and mutating that context is the bug this lane
+        // exists to avoid.
+        const ranges: string[] = [];
+        let start: number | undefined;
+        let end = 0;
+        const flush = () => {
+          if (start !== undefined) ranges.push(`${file}:${start}:0-${end}:999`);
+          start = undefined;
+        };
+        for (const current of added) {
+          if (start === undefined) {
+            start = current;
+            end = current;
+          } else if (current === end + 1) {
+            end = current;
+          } else {
+            flush();
+            start = current;
+            end = current;
+          }
+        }
+        flush();
+        return ranges;
+      };
       let comparison:
         | {
             files: string[];
-            base: ReturnType<typeof mutate>;
+            base?: ReturnType<typeof mutate>;
             candidate: ReturnType<typeof mutate>;
           }
         | undefined;
       if (existing.length) {
-        comparison = { files: existing, base: mutate(ownedBase(), existing), candidate: mutate(snapshot, existing) };
-        if (
-          comparison.candidate.counts.Killed * comparison.base.totalMutants <
-          comparison.base.counts.Killed * comparison.candidate.totalMutants
-        )
-          throw new GateFailure(
-            "policy-refusal",
-            `${gate}: comparable-scope mutation regression ${comparison.candidate.mutationScore} < base ${comparison.base.mutationScore}; ${JSON.stringify(comparison)}`,
-          );
+        if (lane === "pull-request" && pullRequestSelection === "changed-hunks") {
+          // The pull-request lane mutates only the candidate's added lines of
+          // the changed existing files. A changed line is new code, so its
+          // mutants are all introduced: every one must be killed or resolved
+          // by a reviewed disposition. There is no base comparison — the
+          // approved base has no survivor in a line that did not exist yet.
+          const selection = existing.flatMap(addedLineRanges);
+          if (selection.length) {
+            const files = [...new Set(selection.map((selector) => selector.slice(0, selector.indexOf(":"))))];
+            const candidate = mutate(snapshot, files, undefined, selection);
+            const unresolved = candidate.mutants.filter(
+              (mutant) => mutant.status !== "Killed" && !resolvedByDisposition(mutant),
+            );
+            if (unresolved.length)
+              throw new GateFailure(
+                "mutation-survivor",
+                `${gate}: changed-line mutation survivor(s): ${JSON.stringify(
+                  unresolved.map(({ file, identity, status }) => ({ file, identity, status })),
+                )}`,
+              );
+            comparison = { files, candidate };
+          }
+        } else {
+          const base = mutate(ownedBase(), existing);
+          const candidate = mutate(snapshot, existing);
+          comparison = { files: existing, base, candidate };
+          if (candidate.counts.Killed * base.totalMutants < base.counts.Killed * candidate.totalMutants)
+            throw new GateFailure(
+              "policy-refusal",
+              `${gate}: comparable-scope mutation regression ${candidate.mutationScore} < base ${base.mutationScore}; ${JSON.stringify(comparison)}`,
+            );
+        }
       }
       let criticalOutcome:
         | {
@@ -2298,7 +2424,7 @@ export function qualityGate(
         const baseCritical =
           lane === "corpus" && comparison
             ? {
-                survivors: comparison.base.survivors.filter((survivor) =>
+                survivors: (comparison.base?.survivors ?? []).filter((survivor) =>
                   measuredCritical.some((module) => module === survivor.file),
                 ),
               }
@@ -2332,21 +2458,32 @@ export function qualityGate(
         }
         criticalOutcome = { modules: measuredCritical, base: baseSurvivors, candidate: candidateSurvivors, introduced };
       }
-      const initialization = added.length ? mutate(snapshot, added) : undefined;
+      const initialization = lane !== "pull-request" && added.length ? mutate(snapshot, added) : undefined;
       const ratchetTightening = tightening ? mutate(snapshot, after) : undefined;
       if (ratchetTightening && candidateBaseline && ratchetTightening.mutationScore < candidateBaseline.mutationScore)
         throw new GateFailure(
           "policy-refusal",
           `${gate}: whole-repo mutation ratchet ${ratchetTightening.mutationScore} is below proposed ${candidateBaseline.mutationScore}; ${JSON.stringify(ratchetTightening)}`,
         );
+      const reason =
+        lane === "pull-request"
+          ? !existing.length
+            ? "no changed-existing product source; new-file mutation measurement deferred to the corpus lane"
+            : !comparison || comparison.candidate.totalMutants === 0
+              ? "the changed files add no mutatable line; no changed-line comparison"
+              : "changed lines measured; every changed-line mutant killed or resolved"
+          : added.length
+            ? "equivalent existing scope nonregressing; new files have measured initialization"
+            : tightening
+              ? "whole-repo mutation ratchet tightening measured"
+              : "equivalent existing mutation scope nonregressing";
       return {
         gate,
         status: "pass",
-        reason: added.length
-          ? "equivalent existing scope nonregressing; new files have measured initialization"
-          : tightening
-            ? "whole-repo mutation ratchet tightening measured"
-            : "equivalent existing mutation scope nonregressing",
+        reason,
+        ...(lane === "pull-request" && added.length
+          ? { notChecked: "new-file mutation measurement deferred to the corpus lane" }
+          : {}),
         metrics: {
           ...(comparison ? { comparison } : {}),
           ...(initialization ? { initialization } : {}),

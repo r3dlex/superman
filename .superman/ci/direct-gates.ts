@@ -20,7 +20,8 @@ export type FailureKind =
   | "stale-report"
   | "skipped-required-work"
   | "policy-refusal"
-  | "critical-survivor";
+  | "critical-survivor"
+  | "mutation-survivor";
 
 export class GateFailure extends Error {
   readonly kind: FailureKind;
