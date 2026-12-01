@@ -90,6 +90,10 @@ _Avoid_: mutator (one mutation operator), mutation runner, test runner
 A generated mutant that the compiler refuses to build, so no test can run against it.
 _Avoid_: unviable, invalid mutant
 
+**Mutant budget**:
+The most mutants one mutation engine's pull-request selection may hold for the fast check; a larger selection is measured in the slow lane instead.
+_Avoid_: ratchet (a ratchet only tightens), threshold
+
 **Receipt**:
 The evidence record of one gate run, including its inputs, outcomes and evaluated revisions. A PR integration receipt distinguishes the PR head, tested base and tested merge result.
 _Avoid_: report, log, attestation
