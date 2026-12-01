@@ -1,5 +1,18 @@
 {
   "jscpdPct": 0,
-  "mutationScore": 100,
-  "qualityInputsHash": "4f063bd1bae6fcfbcb1b3950246c488f1c37428fc121df950f96440fe3be4c96"
+  "mutationScore": 83.69565217391305,
+  "qualityInputsHash": "10b5e2c263bd41060ca8a34f7812223e4b278c20f9d45df7f65939ed42051d54",
+  "mutationFiles": {
+    "src/cli.ts": { "total": 27, "killed": 27 },
+    "src/config.ts": { "total": 2, "killed": 2 },
+    "src/doctor.ts": { "total": 154, "killed": 126 },
+    "src/exec.ts": { "total": 67, "killed": 55 },
+    "src/identity.ts": { "total": 133, "killed": 112 },
+    "src/json.ts": { "total": 14, "killed": 13 },
+    "src/load.ts": { "total": 5, "killed": 5 },
+    "src/pr.ts": { "total": 201, "killed": 168 },
+    "src/receipt.ts": { "total": 145, "killed": 132 },
+    "src/runtime.ts": { "total": 146, "killed": 120 },
+    "src/schema.ts": { "total": 210, "killed": 164 }
+  }
 }
