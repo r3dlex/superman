@@ -19,7 +19,8 @@
       "Regex",
       "CallExpression",
       "MethodExpression",
-      "ArrowFunction"
+      "ArrowFunction",
+      "UpdateOperator"
     ]
   }
 }

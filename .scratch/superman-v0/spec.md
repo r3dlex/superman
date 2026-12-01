@@ -369,7 +369,7 @@ The eight contract groups are: policy selection/result completeness; H/B/M/artif
 5. **The budget bounds the Stryker part only.** The ≤20s target / 60s hard rows bound the mutation measurement; the eight fresh critical cases and the gate machinery report separately in the receipt.
 6. **Re-scope is the first-baseline follow-up generalized.** A reviewed change of the measurement inputs (mutator set, scope, ratchet schema) measures the whole scope at the spec-kind PR's own head and atomically records the refreshed score, per-file records and measured identity. Ordinary work cannot initialize or re-scope a baseline.
 
-**Aggregate performance budgets.** Each measurement leg accounts for the complete lane: startup/dry runs, base **and** candidate, triggered fault controls, diagnostic replay, reporting and cleanup. Per-tool invocation timeouts are not these aggregate deadlines.
+**Aggregate performance budgets.** Each measurement leg accounts for the complete lane: startup/dry runs, the candidate-side measurement, the triggered fault controls, diagnostic replay, reporting and cleanup. Per-tool invocation timeouts are not these aggregate deadlines.
 
 | Lane | Mutation target | Mutation hard deadline | Total job contract |
 |---|---|---|---|
@@ -377,7 +377,7 @@ The eight contract groups are: policy selection/result completeness; H/B/M/artif
 | Slow pre-merge | Report separately and include in overall PR latency | 60 minutes | 120-minute job cap |
 | Broad audit | 30 minutes | 60 minutes | 120-minute job cap |
 
-The normal-lane rows are the 2026-12-01 minimalism numbers and bound the Stryker measurement alone: the eight fresh critical cases and the gate machinery report separately in the receipt. Slow-lane entry is the recorded normal-lane budget exhaustion — a required changed population over the declared 550-mutant budget — and the slow lane completes the **same required scope** under the same verdict rules and required-check identities; a run is never truncated. The broad audit keeps its cadence and inherits the seven-operator mutator set; it is minimal, not exhaustive.
+The normal-lane rows are the 2026-12-01 minimalism numbers and bound the Stryker measurement alone: the eight fresh critical cases and the gate machinery report separately in the receipt. Slow-lane entry is the recorded normal-lane budget exhaustion: a completed changed population over the declared 550-mutant budget records the exhaustion in the receipt, and a run that cannot finish inside the 60-second bound re-runs the **same required scope** once under the slow-lane cap with both attempts recorded, under the same verdict rules and required-check identities; a run is never truncated. The broad audit keeps its cadence and inherits the seven-operator mutator set; it is minimal, not exhaustive.
 
 These are calibration targets and cancellation bounds, not measured feasibility. Missing a target is performance debt; reaching a deadline is incomplete/failed evidence. Emit a diagnostic receipt where execution permits; missing receipts remain missing evidence. Never truncate a required population to report success. Slow-lane entry requires resolved-scope/comparable-timing evidence or recorded normal-lane budget exhaustion. It completes the **same required scope** for the current H/B/M integration under the same verdict rules and required-check identities. A later successful slow attempt does not rewrite the fast failure. A slow timeout remains blocked. §13 counts slow runs rather than hiding their cost outside normal-lane statistics.
 

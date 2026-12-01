@@ -1703,10 +1703,11 @@ export async function qualityGate(
     // pull-request lane measures the change alone, inside two minutes.
     const wholeScope = lane === "corpus" || !baseline;
     // The normal lane's hard bound binds the Stryker part alone (the 60s
-    // budget); the slow lane and the whole-scope runs get the long cap.
+    // budget); the slow lane and the whole-scope runs get the long cap. G5's
+    // jscpd invocation keeps its own reviewed bound.
     const normalBound = 60_000;
     const slowBound = 14_400_000;
-    const runner = qualityRunner(gate, runnerEnv, wholeScope ? slowBound : normalBound);
+    const runner = qualityRunner(gate, runnerEnv, gate === "G5" ? 120_000 : wholeScope ? slowBound : normalBound);
     const execute = (args: string[], cwd = snapshot): Promise<string> => runner(args, cwd);
     if (gate === "G6") {
       const tools: Record<string, unknown> = {};
@@ -2178,12 +2179,20 @@ export async function qualityGate(
         const slowRun = qualityRunner(gate, runnerEnv, slowBound);
         let measurement: Measurement;
         let fastExhausted = false;
+        let fastFailure: string | undefined;
+        let measuredSnapshot = snapshotDir;
         try {
           measurement = await mutate(snapshotDir, files);
         } catch (error) {
           if (error instanceof Error && /ETIMEDOUT|SIGKILL/u.test(error.message)) {
+            // A killed run may leave its in-place instrumentation behind, so
+            // the slow attempt measures a freshly owned snapshot: the bytes
+            // the re-run reads are the committed bytes, never the failed
+            // attempt's leftovers.
             fastExhausted = true;
-            measurement = await mutate(snapshotDir, files, undefined, slowRun);
+            fastFailure = error.message;
+            measuredSnapshot = ownedSnapshot(root, temporary, "candidate-slow", headSha, gitEnv, binaries);
+            measurement = await mutate(measuredSnapshot, files, undefined, slowRun);
           } else {
             throw error;
           }
@@ -2191,9 +2200,9 @@ export async function qualityGate(
         const overBudget = measurement.totalMutants > budget;
         return {
           measurement,
-          lane: (fastExhausted || overBudget ? "slow" : "normal") as "slow" | "normal",
           budgetExhausted: fastExhausted || overBudget,
           exhausted: fastExhausted,
+          ...(fastFailure ? { fastAttempt: { failure: fastFailure } } : {}),
           declaredBudget: budget,
         };
       };
@@ -2373,6 +2382,7 @@ export async function qualityGate(
             declaredBudget: number;
             budgetExhausted: boolean;
             exhausted: boolean;
+            fastAttempt?: { failure: string };
           }
         | undefined;
       if (existing.length) {
@@ -2430,6 +2440,7 @@ export async function qualityGate(
             declaredBudget: bounded.declaredBudget,
             budgetExhausted: bounded.budgetExhausted,
             exhausted: bounded.exhausted,
+            ...(bounded.fastAttempt ? { fastAttempt: bounded.fastAttempt } : {}),
           };
         }
       }

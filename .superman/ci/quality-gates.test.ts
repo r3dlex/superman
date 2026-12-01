@@ -1,7 +1,16 @@
 // Approved raw-gates process seam; coverage depends on all product source src/**.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fixtureEnvironment } from "./fixture-env.ts";
@@ -69,6 +78,20 @@ function repeatedSource() {
   return `export function repetitive(value: number) {\n${Array.from({ length: 15 }, (_, i) => `  value = value + ${i + 1};`).join("\n")}\n  return value;\n}\n`;
 }
 
+/** One `{total, killed}` record per measured file, from a measurement's mutants. */
+function perFileRecords(evidence: {
+  mutants?: { file: string; status: string }[];
+}): Record<string, { total: number; killed: number }> {
+  const records: Record<string, { total: number; killed: number }> = {};
+  for (const mutant of evidence.mutants ?? []) {
+    records[mutant.file] ??= { total: 0, killed: 0 };
+    const record = records[mutant.file];
+    record.total += 1;
+    if (mutant.status === "Killed") record.killed += 1;
+  }
+  return records;
+}
+
 function reviewedMutationFixture(t: TestContext, budget: number | null = 550, omit: string[] = []) {
   const repo = qualityFixture(t, "ticket/demo-01", undefined, budget);
   repo.write(
@@ -86,13 +109,7 @@ function reviewedMutationFixture(t: TestContext, budget: number | null = 550, om
   const initial = measured.receipt.results[0];
   assert.ok(initial.metrics.mutationScore > 0 && initial.metrics.mutationScore < 100);
   assert.ok(initial.metrics.counts.NoCoverage > 0);
-  const mutationFiles: Record<string, { total: number; killed: number }> = {};
-  for (const mutant of initial.evidence.mutants as { file: string; status: string }[]) {
-    mutationFiles[mutant.file] ??= { total: 0, killed: 0 };
-    const record = mutationFiles[mutant.file];
-    record.total += 1;
-    if (mutant.status === "Killed") record.killed += 1;
-  }
+  const mutationFiles = perFileRecords(initial.evidence);
   for (const file of omit) delete mutationFiles[file];
   repo.write(
     "superman.ratchet.json",
@@ -591,13 +608,7 @@ test("a spec-kind follow-up can commit the exact measured mutation baseline and 
   };
   const exact = measure();
   exact.repo.git("switch", "--quiet", "-c", "spec/mutation-baseline");
-  const mutationFiles: Record<string, { total: number; killed: number }> = {};
-  for (const mutant of exact.initial.evidence.mutants as { file: string; status: string }[]) {
-    mutationFiles[mutant.file] ??= { total: 0, killed: 0 };
-    const record = mutationFiles[mutant.file];
-    record.total += 1;
-    if (mutant.status === "Killed") record.killed += 1;
-  }
+  const mutationFiles = perFileRecords(exact.initial.evidence);
   exact.repo.write(
     "superman.ratchet.json",
     JSON.stringify({
@@ -781,6 +792,35 @@ test("G6 refuses a mutation scope without a declared budget", (t) => {
   const result = repo.runGate("G6");
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /declared mutation budget must be a positive integer/u);
+});
+
+test("a run that cannot finish inside the normal bound re-runs once under the slow cap, both attempts recorded", (t) => {
+  const repo = reviewedMutationFixture(t);
+  // The first measurement run is killed; the second must measure the
+  // committed bytes in a fresh snapshot, and the receipt records both the
+  // exhaustion and the completed slow attempt.
+  const marker = join(repo.root, ".git", "killed-once");
+  const real = realpathSync(join(repo.root, ".tools/pnpm"));
+  rmSync(join(repo.root, ".tools/pnpm"), { force: true });
+  writeFileSync(
+    join(repo.root, ".tools/pnpm"),
+    `#!${process.execPath}\nimport { spawnSync } from 'node:child_process';\nimport { existsSync, writeFileSync } from 'node:fs';\nconst args = process.argv.slice(2);\nif (args.includes('--mutate') && !args[args.indexOf('--mutate') + 1].includes(':') && !existsSync(${JSON.stringify(marker)})) { writeFileSync(${JSON.stringify(marker)}, ''); process.kill(process.pid, 'SIGKILL'); }\nconst result = spawnSync(${JSON.stringify(real)}, args, { env: process.env, encoding: 'utf8', shell: false });\nif (result.error) throw result.error;\nprocess.stdout.write(result.stdout ?? ''); process.stderr.write(result.stderr ?? ''); process.exit(result.status ?? 1);\n`,
+    { mode: 0o755 },
+  );
+  repo.write(
+    "src/weak.ts",
+    "// changed existing file\nexport function unused(value: number) { return value > 10 ? 'high' : 'low'; }\n",
+  );
+  repo.commit();
+  const result = repo.runGate("G6");
+  assert.equal(result.status, 0, result.output);
+  const outcome = result.receipt.results[0];
+  assert.equal(outcome.metrics.comparison.budgetExhausted, true);
+  assert.equal(outcome.metrics.comparison.exhausted, true);
+  assert.equal(outcome.metrics.comparison.declaredBudget, 550);
+  assert.match(outcome.metrics.comparison.fastAttempt.failure, /SIGKILL/u);
+  assert.equal(outcome.metrics.comparison.candidate.restored, true);
+  assert.ok(existsSync(marker), "the first attempt exhausted the bound before the slow attempt ran");
 });
 
 test("a spec-kind re-scope verifies the whole-scope measurement against the recorded baseline; ordinary work is refused", (t) => {
@@ -1604,13 +1644,7 @@ function criticalMutationFixture(t: TestContext) {
   const measured = repo.runGate("G6");
   assert.equal(measured.status, 0, measured.output);
   const initial = measured.receipt.results[0];
-  const mutationFiles: Record<string, { total: number; killed: number }> = {};
-  for (const mutant of initial.evidence.mutants as { file: string; status: string }[]) {
-    mutationFiles[mutant.file] ??= { total: 0, killed: 0 };
-    const record = mutationFiles[mutant.file];
-    record.total += 1;
-    if (mutant.status === "Killed") record.killed += 1;
-  }
+  const mutationFiles = perFileRecords(initial.evidence);
   repo.write(
     "superman.ratchet.json",
     JSON.stringify({
@@ -1760,13 +1794,7 @@ test("G6 measures a declared critical module outside src/ and blocks its introdu
       status: "pass",
     },
   ]);
-  const mutationFiles: Record<string, { total: number; killed: number }> = {};
-  for (const mutant of initial.evidence.mutants as { file: string; status: string }[]) {
-    mutationFiles[mutant.file] ??= { total: 0, killed: 0 };
-    const record = mutationFiles[mutant.file];
-    record.total += 1;
-    if (mutant.status === "Killed") record.killed += 1;
-  }
+  const mutationFiles = perFileRecords(initial.evidence);
   repo.write(
     "superman.ratchet.json",
     JSON.stringify({
@@ -2087,13 +2115,7 @@ function survivingCriticalFixture(
   assert.equal(measured.status, 0, measured.output);
   const initial = measured.receipt.results[0];
   assert.ok(initial.metrics.counts.Survived > 0, "the base must carry a critical survivor");
-  const mutationFiles: Record<string, { total: number; killed: number }> = {};
-  for (const mutant of initial.evidence.mutants as { file: string; status: string }[]) {
-    mutationFiles[mutant.file] ??= { total: 0, killed: 0 };
-    const record = mutationFiles[mutant.file];
-    record.total += 1;
-    if (mutant.status === "Killed") record.killed += 1;
-  }
+  const mutationFiles = perFileRecords(initial.evidence);
   repo.write(
     "superman.ratchet.json",
     JSON.stringify({
@@ -2353,13 +2375,7 @@ test("merge refuses a reopened critical equivalence even when the aggregate impr
   const repo = campaignFixture(t, CLASSIFY_NONZERO, { files, source, dispositions: [equivalence(survivor.identity)] });
   const measured = repo.runGate("G6");
   assert.equal(measured.status, 0, measured.output);
-  const mutationFiles: Record<string, { total: number; killed: number }> = {};
-  for (const mutant of measured.receipt.results[0].evidence.mutants as { file: string; status: string }[]) {
-    mutationFiles[mutant.file] ??= { total: 0, killed: 0 };
-    const record = mutationFiles[mutant.file];
-    record.total += 1;
-    if (mutant.status === "Killed") record.killed += 1;
-  }
+  const mutationFiles = perFileRecords(measured.receipt.results[0].evidence);
   repo.write(
     "superman.ratchet.json",
     JSON.stringify({
