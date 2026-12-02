@@ -173,6 +173,15 @@ function calls(path: string): { argv: string[]; env: Record<string, string>; sta
     .map((line) => JSON.parse(line) as { argv: string[]; env: Record<string, string>; staged: string[] });
 }
 
+/**
+ * A ceiling for a recorded duration, not a speed target. It only catches a
+ * duration computed with the wrong arithmetic (e.g. `Date.now() + started`,
+ * an epoch-sized number). It is NOT evidence for ticket 04's AC 21 (the
+ * pre-commit p50 <= 10 s over 10 runs on the superman repo): that is the
+ * 10-run measurement reported in the PR body, never a timed test here.
+ */
+const DURATION_CEILING_MS = 100_000;
+
 test("the adapter validates then runs the one static Lefthook argv", async () => {
   const { cwd, calls: callsPath } = fixture();
   writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
@@ -563,12 +572,12 @@ function writeLefthook(cwd: string, body: string): void {
   writeFileSync(join(cwd, "node_modules", ".bin", "lefthook"), body, { mode: 0o755 });
 }
 
-test("the hook receipt keeps its duration bounded", async () => {
+test("the hook receipt records a plausible duration (a ceiling, not AC 21)", async () => {
   const { cwd } = fixture();
   const result = await hook(cwd);
   expect(result.code, result.stderr).toBe(0);
   expect(hookReceipt(cwd).durationMs as number).toBeGreaterThanOrEqual(0);
-  expect(hookReceipt(cwd).durationMs as number).toBeLessThan(100_000);
+  expect(hookReceipt(cwd).durationMs as number).toBeLessThan(DURATION_CEILING_MS);
 });
 
 test("a Lefthook version that fails without an error message is refused", async () => {
@@ -687,14 +696,14 @@ test("a non-receipt file in the directory is ignored", async () => {
   expect(result.code, result.stdout + result.stderr).toBe(0);
 });
 
-test("a refusal receipt keeps its duration bounded", async () => {
+test("a refusal hook receipt records a plausible duration (a ceiling, not AC 21)", async () => {
   const { cwd } = fixture();
   rmSync(join(cwd, ".superman", "deno.json"));
   const result = await hook(cwd);
   expect(result.code).toBe(2);
   const receipt = hookReceipt(cwd);
   expect(receipt.durationMs as number).toBeGreaterThanOrEqual(0);
-  expect(receipt.durationMs as number).toBeLessThan(100_000);
+  expect(receipt.durationMs as number).toBeLessThan(DURATION_CEILING_MS);
 });
 
 test("a gate receipt that starts exactly when the run starts is fresh", async () => {

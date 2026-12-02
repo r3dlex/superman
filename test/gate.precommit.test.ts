@@ -96,6 +96,15 @@ function receipt(cwd: string): Record<string, unknown> {
   return JSON.parse(readFileSync(join(directory, name ?? ""), "utf8")) as Record<string, unknown>;
 }
 
+/**
+ * A ceiling for a recorded duration, not a speed target. It only catches a
+ * duration computed with the wrong arithmetic (e.g. `Date.now() + started`,
+ * an epoch-sized number). It is NOT evidence for ticket 04's AC 21 (the
+ * pre-commit p50 <= 10 s over 10 runs on the superman repo): that is the
+ * 10-run measurement reported in the PR body, never a timed test here.
+ */
+const DURATION_CEILING_MS = 100_000;
+
 test("the receipt records the prKind for a ticket branch and omits it on main", async () => {
   const ticket = fixture({ branch: "ticket/demo-01" });
   writeFileSync(join(ticket.cwd, "src", "a.ts"), "export const a = 2;\n");
@@ -132,7 +141,7 @@ test("the default branch templates apply when branches is unset", async () => {
   expect(receipt(spec.cwd).prKind).toBe("spec");
 });
 
-test("a passing gate reports ok and keeps its receipt duration bounded", async () => {
+test("a passing gate reports ok and records a plausible duration (a ceiling, not AC 21)", async () => {
   const { cwd } = fixture({ branch: "ticket/demo-01" });
   writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
   stage(cwd, "src/a.ts");
@@ -141,23 +150,23 @@ test("a passing gate reports ok and keeps its receipt duration bounded", async (
   expect(result.stdout).toContain("gate pre-commit: ok");
   const entry = receipt(cwd);
   expect(entry.durationMs as number).toBeGreaterThanOrEqual(0);
-  expect(entry.durationMs as number).toBeLessThan(100_000);
+  expect(entry.durationMs as number).toBeLessThan(DURATION_CEILING_MS);
   expect(entry.headSha).toBe(git(cwd, "rev-parse", "HEAD"));
   const checks = entry.results as { gate: string; durationMs?: number }[];
   const archgate = checks.find((check) => check.gate === "G1");
-  expect(archgate?.durationMs as number).toBeLessThan(100_000);
+  expect(archgate?.durationMs as number).toBeLessThan(DURATION_CEILING_MS);
   const directory = join(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
   const names = readdirSync(directory).filter((name) => name.startsWith("gate.pre-commit-"));
   expect(names).toHaveLength(1);
   expect(names[0]).toMatch(/^gate\.pre-commit-[0-9a-f]{40}-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.json$/);
 });
 
-test("a refusal receipt keeps its duration bounded", async () => {
+test("a refusal receipt records a plausible duration (a ceiling, not AC 21)", async () => {
   const { cwd } = fixture({ branch: "ticket/demo-01" });
   writeFileSync(join(cwd, "lefthook.yml"), "min_version: 2.2.2\npre-commit: {}\n");
   stage(cwd, "lefthook.yml");
   expect((await preCommit(cwd, { host: nodeHost() })).code).toBe(1);
-  expect(receipt(cwd).durationMs as number).toBeLessThan(100_000);
+  expect(receipt(cwd).durationMs as number).toBeLessThan(DURATION_CEILING_MS);
 });
 
 test("the first failing test command is the gate outcome", async () => {
