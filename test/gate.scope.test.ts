@@ -5,11 +5,12 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, expect, test, vi } from "vitest";
 
+import { run } from "../src/cli.ts";
+import type { ExecHost } from "../src/exec.ts";
+
 // A child that inherits the test-runner environment can hang; fail the
 // test in five seconds so the mutation is a test failure, not a Timeout.
 vi.setConfig({ testTimeout: 5_000 });
-import { run } from "../src/cli.ts";
-import type { ExecHost } from "../src/exec.ts";
 
 // The approved base's `run` is synchronous and has no `host` option. The
 // cast keeps the base replay's compiler evidence to the missing product
