@@ -228,8 +228,10 @@ test("G6 measures first-source mutants with real pinned Stryker and leaves calle
   const outcome = result.receipt.results.find((entry: { gate: string }) => entry.gate === "G6");
   assert.match(outcome.reason, /measured initialization/u);
   assert.equal(outcome.metrics.mutationScore, 100);
-  assert.equal(outcome.metrics.totalMutants, 7);
-  assert.equal(outcome.metrics.counts.Killed, 7);
+  // Seven instrumented; the two string literals are declared exclusions.
+  assert.equal(outcome.metrics.totalMutants, 5);
+  assert.equal(outcome.metrics.excluded, 2);
+  assert.equal(outcome.metrics.counts.Killed, 5);
   assert.deepEqual(outcome.metrics.survivors, []);
   assert.deepEqual(outcome.evidence.files, ["src/classify.ts"]);
   assert.equal(outcome.evidence.restored, true);
@@ -2676,9 +2678,10 @@ test("an unresolved mandatory critical survivor fails initialization, with its r
   assert.match(first.output, /unresolved mandatory critical outcome/u);
   assert.match(first.output, /classification-decision/u);
   assert.match(first.output, /"status":"Survived"/u);
-  // The raw denominator is reported as measured, not relabelled: 7 mutants, 4 Killed
-  // (the block, `false`, `<=` and the positive literal; the other literal is NoCoverage).
-  assert.match(first.output, /Killed\/totalMutants 4\/7/u);
+  // The raw denominator is reported as measured, not relabelled: 5 measured
+  // mutants (the two string literals are declared exclusions), 3 Killed: the
+  // block, `false` and `<=`.
+  assert.match(first.output, /Killed\/totalMutants 3\/5/u);
   // A spec-kind first-baseline follow-up over that measured source cannot record it either.
   repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
   repo.git("switch", "--quiet", "-c", "spec/critical-baseline");
@@ -2686,7 +2689,7 @@ test("an unresolved mandatory critical survivor fails initialization, with its r
     "superman.ratchet.json",
     JSON.stringify({
       jscpdPct: 0,
-      mutationScore: (100 * 4) / 7,
+      mutationScore: (100 * 3) / 5,
       qualityInputsHash: measured.evidence.qualityInputsHash,
     }),
   );
@@ -2762,25 +2765,26 @@ test("a reviewed equivalence resolves only its exact mutant under its bound doma
   assert.equal(reopenedOutcome.status, 1, reopenedOutcome.output);
   assert.deepEqual(unresolvedOutcomes(reopenedOutcome.output), [survivor]);
   // The exact reviewed equivalence resolves it; the raw outcome stays Survived
-  // and the score stays Killed/totalMutants. By hand: src/critical.ts has 7
-  // mutants, 6 Killed and `>=` Survived; src/caller.ts has 2 (the array and
-  // the unary minus), both NoCoverage. So 6 Killed of 9.
+  // and the score stays Killed/totalMutants. By hand: src/critical.ts has 5
+  // measured mutants (its two string literals are declared exclusions), 4
+  // Killed and `>=` Survived; src/caller.ts has 1 (the unary minus; the array
+  // is a declared exclusion), NoCoverage. So 4 Killed of 6.
   const reviewed = campaignFixture(t, CLASSIFY_NONZERO, { files, dispositions: [equivalence(survivor.identity)] });
   const resolved = reviewed.runGate("G6");
   assert.equal(resolved.status, 0, resolved.output);
   const outcome = resolved.receipt.results[0];
   assert.deepEqual(outcome.metrics.counts, {
-    Killed: 6,
+    Killed: 4,
     Survived: 1,
-    NoCoverage: 2,
+    NoCoverage: 1,
     CompileError: 0,
     RuntimeError: 0,
     Timeout: 0,
     Ignored: 0,
     Pending: 0,
   });
-  assert.equal(outcome.metrics.totalMutants, 9);
-  assert.equal(outcome.metrics.mutationScore, (100 * 6) / 9);
+  assert.equal(outcome.metrics.totalMutants, 6);
+  assert.equal(outcome.metrics.mutationScore, (100 * 4) / 6);
   const disposed = outcome.evidence.mutants.filter((mutant: { disposition?: unknown }) => mutant.disposition);
   assert.equal(disposed.length, 1);
   assert.equal(disposed[0].identity, survivor.identity);
@@ -3094,7 +3098,7 @@ test("setup and resource timeouts, rewritten in the report, receive no confirmed
   // Rewrites one mutant of the measurement, or every mutant of a replay, to a
   // timeout with a given reason; nothing else in the report changes.
   const rewrite = (target: "measurement" | "replay", reason: string) =>
-    `if (args.includes('stryker') && args.includes('run') && args[args.indexOf('--mutate') + 1].includes(':') === ${target === "replay"}) { const path = process.cwd() + '/.superman-ci/mutation.json'; const report = JSON.parse(readFileSync(path, 'utf8')); const mutants = report.files['src/classify.ts'].mutants; for (const mutant of ${target === "replay" ? "mutants" : "mutants.slice(0, 1)"}) { mutant.status = 'Timeout'; mutant.statusReason = ${JSON.stringify(reason)}; delete mutant.killedBy; } writeFileSync(path, JSON.stringify(report)); }`;
+    `if (args.includes('stryker') && args.includes('run') && args[args.indexOf('--mutate') + 1].includes(':') === ${target === "replay"}) { const path = process.cwd() + '/.superman-ci/mutation.json'; const report = JSON.parse(readFileSync(path, 'utf8')); const mutants = report.files['src/classify.ts'].mutants.filter((mutant) => mutant.status !== 'Ignored'); for (const mutant of ${target === "replay" ? "mutants" : "mutants.slice(0, 1)"}) { mutant.status = 'Timeout'; mutant.statusReason = ${JSON.stringify(reason)}; delete mutant.killedBy; } writeFileSync(path, JSON.stringify(report)); }`;
   const measure = (afterRun: string) => {
     const repo = qualityFixture(t);
     repo.write("src/classify.ts", CLASSIFY);
@@ -3249,7 +3253,13 @@ test("the identity scanner delimits functions and statements through templates, 
   const apply =
     "export const apply = (make: (a: number) => { n: number }, value: number): number => {\n  return make(value).n;\n};";
   const done = "export const done = /x/.test('x')";
-  const repo = qualityFixture(t);
+  // Three of these statements carry only literal mutants, so the fixture
+  // measures without the reviewed literal exclusions: the scanner's binding
+  // is what this case pins, not the mutator set.
+  const repo = qualityFixture(t, "ticket/demo-01", (repo) => {
+    const { mutator: _mutator, ...config } = JSON.parse(readFileSync(join(repo.root, "stryker.config.json"), "utf8"));
+    repo.write("stryker.config.json", JSON.stringify(config));
+  });
   repo.write(
     "src/shapes.ts",
     `#!/usr/bin/env node\n/* Neither the leading line nor this comment is code. */\n${bare}\n${greeting}\n${label}\n${pairs}\n${sizes}\nexport const check = ${check};\n${apply}\n${done} // the end, with no newline`,
