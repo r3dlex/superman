@@ -6,6 +6,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import type { ExecHost } from "../src/exec.ts";
 import { protectedFieldChanges } from "../src/gates/protectedFields.ts";
 import type { StagedEntry } from "../src/git.ts";
+import { type Reply, responderHost } from "./support/execHost.ts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -18,53 +19,24 @@ function tmp(): string {
   return directory;
 }
 
-type Reply = { stdout?: string; status?: number };
-
-function textStream(text: string): ReadableStream<Uint8Array> {
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      if (text) controller.enqueue(new TextEncoder().encode(text));
-      controller.close();
-    },
-  });
-}
-
 /**
  * A git host that answers `show <rev>:<path>` from a blob map and
- * `rev-parse --git-path MERGE_HEAD` with a real file path (or nothing).
+ * `rev-parse --git-path MERGE_HEAD` with a real file path (or nothing). A
+ * blob with no stdout and a nonzero status is a missing object.
  */
 function fakeHost(blobs: Record<string, Reply>, mergeHead?: string): ExecHost {
-  class Command {
-    private readonly args: string[];
-    constructor(_program: string, options: { args: string[] }) {
-      this.args = options.args;
-    }
-    spawn() {
-      const [verb, spec] = this.args;
-      let reply: Reply = { status: 1 };
-      if (verb === "show" && spec) reply = blobs[spec] ?? { status: 1 };
-      if (verb === "rev-parse" && this.args[1] === "--git-path" && this.args[2] === "MERGE_HEAD" && mergeHead) {
-        reply = { stdout: mergeHead, status: 0 };
-      }
-      if (reply.status !== 0 && reply.stdout === undefined) {
-        return {
-          pid: 1,
-          stdout: textStream(""),
-          stderr: textStream(""),
-          status: Promise.resolve({ code: 1, signal: null }),
-          kill() {},
-        };
-      }
-      return {
-        pid: 1,
-        stdout: textStream(reply.stdout ?? ""),
-        stderr: textStream(""),
-        status: Promise.resolve({ code: 0, signal: null }),
-        kill() {},
-      };
-    }
-  }
-  return { Command: Command as unknown as ExecHost["Command"], kill() {}, cwd: () => process.cwd() };
+  const missing = (reply: Reply | undefined) =>
+    reply === undefined || (reply.status !== 0 && reply.stdout === undefined);
+  return responderHost([
+    [
+      ({ args }) => args[0] === "show" && args[1] !== undefined,
+      ({ args }) => (missing(blobs[args[1]]) ? { status: 1 } : { stdout: blobs[args[1]].stdout }),
+    ],
+    [
+      ({ args }) => args[0] === "rev-parse" && args[1] === "--git-path" && args[2] === "MERGE_HEAD" && !!mergeHead,
+      { stdout: mergeHead },
+    ],
+  ]).host;
 }
 
 function entry(status: StagedEntry["status"], path: string): StagedEntry {

@@ -15,7 +15,7 @@ import {
   showBlob,
   stagedEntries,
 } from "../src/git.ts";
-import { nodeHost } from "./support/execHost.ts";
+import { type Call, nodeHost, type Reply, responderHost } from "./support/execHost.ts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -28,42 +28,9 @@ function tmp(): string {
   return directory;
 }
 
-type Call = { args: string[]; env: Record<string, string> | undefined; cwd: string | undefined };
-type Reply = { stdout?: string; stderr?: string; status?: number | null; throwNotFound?: boolean };
-
-function textStream(text: string): ReadableStream<Uint8Array> {
-  return new ReadableStream({
-    start(controller) {
-      controller.enqueue(new TextEncoder().encode(text));
-      controller.close();
-    },
-  });
-}
-
+/** One reply for every command, or one computed from its arguments. */
 function fakeHost(reply: Reply | ((args: string[]) => Reply)): { host: ExecHost; calls: Call[] } {
-  const calls: Call[] = [];
-  class Command {
-    private readonly args: string[];
-    constructor(_program: string, options: { args: string[]; cwd?: string; env?: Record<string, string> }) {
-      this.args = options.args;
-      calls.push({ args: options.args, env: options.env, cwd: options.cwd });
-    }
-    spawn() {
-      const result = typeof reply === "function" ? reply(this.args) : reply;
-      if (result.throwNotFound) throw Object.assign(new Error(`spawn git ENOENT`), { name: "NotFound" });
-      return {
-        pid: 42,
-        stdout: textStream(result.stdout ?? ""),
-        stderr: textStream(result.stderr ?? ""),
-        status: Promise.resolve({ code: result.status ?? 0, signal: null }),
-        kill() {},
-      };
-    }
-  }
-  return {
-    host: { Command: Command as unknown as ExecHost["Command"], kill() {}, cwd: () => process.cwd() },
-    calls,
-  };
+  return responderHost([[() => true, typeof reply === "function" ? (call: Call) => reply(call.args) : reply]]);
 }
 
 describe("git facts", () => {

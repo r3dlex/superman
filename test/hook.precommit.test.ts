@@ -18,7 +18,7 @@ import { hookPreCommit } from "../src/hooks/preCommit.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { lefthookEffective, lefthookTemplate } from "../src/templates/lefthook.ts";
 import { denoConfigTemplate, hookTemplate, runtimeTemplate } from "../src/templates/runtime.ts";
-import { nodeHost } from "./support/execHost.ts";
+import { type Call, nodeHost, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
 const directories: string[] = [];
@@ -125,11 +125,7 @@ process.exit(0);
 }
 
 function hook(cwd: string, env: Record<string, string | undefined> = {}) {
-  return hookPreCommit(cwd, [], {
-    host: nodeHost(),
-    runtime: { denoVersion: "2.9.8" },
-    env: { ...process.env, ...env },
-  });
+  return hookWith(cwd, { env });
 }
 
 function hookWith(
@@ -149,49 +145,24 @@ function receiptsDirectory(cwd: string): string {
   return resolve(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
 }
 
-function textStream(text: string): ReadableStream<Uint8Array> {
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      if (text) controller.enqueue(new TextEncoder().encode(text));
-      controller.close();
-    },
-  });
-}
-
 /**
  * A host whose Git cannot resolve the receipt directory. Every other command
  * is the reviewed shape, so the adapter reaches the receipt seam and must
  * fail closed there instead of resolving an undefined path.
  */
 function receiptlessHost(cwd: string): ExecHost {
-  class Command {
-    private readonly program: string;
-    private readonly args: string[];
-    constructor(program: string, options: { args: string[] }) {
-      this.program = program;
-      this.args = options.args;
-    }
-    spawn() {
-      const reply = (stdout: string, code = 0) => ({
-        pid: 1,
-        stdout: textStream(stdout),
-        stderr: textStream(""),
-        status: Promise.resolve({ code, signal: null }),
-        kill() {},
-      });
-      if (this.program === "git" && this.args[0] === "rev-parse" && this.args[1] === "--show-toplevel") {
-        return reply(`${cwd}\n`);
-      }
-      if (this.program === "git" && this.args.includes("superman/receipts")) return reply("", 1);
-      if (this.program === "lefthook" && this.args[0] === "version") return reply("2.2.2\n");
-      if (this.program === "lefthook" && this.args[0] === "dump") {
-        return reply(JSON.stringify(lefthookEffective()));
-      }
-      if (this.program === "lefthook" && this.args[0] === "run") return reply("lefthook output\n");
-      return reply("", 1);
-    }
-  }
-  return { Command: Command as unknown as ExecHost["Command"], kill() {}, cwd: () => cwd };
+  const is = (program: string, test: (args: string[]) => boolean) => (call: Call) =>
+    call.program === program && test(call.args);
+  return responderHost(
+    [
+      [is("git", (args) => args[0] === "rev-parse" && args[1] === "--show-toplevel"), { stdout: `${cwd}\n` }],
+      [is("git", (args) => args.includes("superman/receipts")), { status: 1 }],
+      [is("lefthook", (args) => args[0] === "version"), { stdout: "2.2.2\n" }],
+      [is("lefthook", (args) => args[0] === "dump"), { stdout: JSON.stringify(lefthookEffective()) }],
+      [is("lefthook", (args) => args[0] === "run"), { stdout: "lefthook output\n" }],
+    ],
+    cwd,
+  ).host;
 }
 
 function calls(path: string): { argv: string[]; env: Record<string, string>; staged: string[] }[] {

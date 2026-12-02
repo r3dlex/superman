@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 
 import type { ExecHost } from "../../src/exec.ts";
+import { toolEnvironment } from "../../src/toolEnv.ts";
 
 /** A PATH lookup with the same bare-name rule the Deno host applies. */
 function resolveExecutable(program: string, path: string): string | undefined {
@@ -39,12 +40,12 @@ export function nodeHost(record?: string[]): ExecHost {
       // tools in `node_modules/.bin`, exactly as the product's tool
       // environment does. Without this a test that exercises an inherited
       // environment would run the host's real tool instead of the fixture.
+      // The PATH rule is the product's own (src/toolEnv.ts); TSRS_FAST is
+      // put back so an inherited environment stays exactly the caller's and a
+      // product spawn that forgot its explicit environment is still visible.
       const env = this.options.clearEnv
         ? this.options.env
-        : {
-            ...process.env,
-            PATH: `${join(cwd, "node_modules", ".bin")}:${process.env.PATH ?? ""}`,
-          };
+        : { ...toolEnvironment(cwd, process.env), TSRS_FAST: process.env.TSRS_FAST };
       const child = spawn(this.program, this.options.args, {
         cwd: this.options.cwd,
         env,
@@ -72,4 +73,53 @@ export function nodeHost(record?: string[]): ExecHost {
     },
     cwd: () => process.cwd(),
   };
+}
+
+/** One command as the host saw it. */
+export type Call = { program: string; args: string[]; cwd?: string; env?: Record<string, string> };
+
+/** What a command answers: its output and exit status, or a missing executable. */
+export type Reply = { stdout?: string; stderr?: string; status?: number | null; throwNotFound?: boolean };
+
+/** A table row: the first row whose test matches a command answers it. */
+export type Row = readonly [(call: Call) => boolean, Reply | ((call: Call) => Reply)];
+
+function textStream(text: string): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (text) controller.enqueue(new TextEncoder().encode(text));
+      controller.close();
+    },
+  });
+}
+
+/**
+ * A host that runs no process: each command is answered from `table`, and a
+ * command no row matches exits 1. Every call is recorded in `calls`.
+ */
+export function responderHost(table: readonly Row[], cwd = process.cwd()): { host: ExecHost; calls: Call[] } {
+  const calls: Call[] = [];
+  class Command {
+    private readonly call: Call;
+    constructor(program: string, options: { args: string[]; cwd?: string; env?: Record<string, string> }) {
+      this.call = { program, args: options.args, cwd: options.cwd, env: options.env };
+      calls.push(this.call);
+    }
+    spawn() {
+      const row = table.find(([matches]) => matches(this.call));
+      const answer = row ? row[1] : { status: 1 };
+      const reply = typeof answer === "function" ? answer(this.call) : answer;
+      if (reply.throwNotFound) {
+        throw Object.assign(new Error(`spawn ${this.call.program} ENOENT`), { name: "NotFound" });
+      }
+      return {
+        pid: 1,
+        stdout: textStream(reply.stdout ?? ""),
+        stderr: textStream(reply.stderr ?? ""),
+        status: Promise.resolve({ code: reply.status ?? 0, signal: null }),
+        kill() {},
+      };
+    }
+  }
+  return { host: { Command: Command as unknown as ExecHost["Command"], kill() {}, cwd: () => cwd }, calls };
 }
