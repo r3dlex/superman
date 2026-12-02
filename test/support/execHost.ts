@@ -33,9 +33,21 @@ export function nodeHost(record?: string[]): ExecHost {
       if (!resolveExecutable(this.program, this.options.env?.PATH ?? process.env.PATH ?? "")) {
         throw Object.assign(new Error(`spawn ${this.program} ENOENT`), { name: "NotFound" });
       }
+      const cwd = this.options.cwd ?? process.cwd();
+      // A child that inherits the caller's environment still resolves the
+      // fixture's own binaries first: every gate fixture installs its fake
+      // tools in `node_modules/.bin`, exactly as the product's tool
+      // environment does. Without this a test that exercises an inherited
+      // environment would run the host's real tool instead of the fixture.
+      const env = this.options.clearEnv
+        ? this.options.env
+        : {
+            ...process.env,
+            PATH: `${join(cwd, "node_modules", ".bin")}:${process.env.PATH ?? ""}`,
+          };
       const child = spawn(this.program, this.options.args, {
         cwd: this.options.cwd,
-        env: this.options.clearEnv ? this.options.env : process.env,
+        env,
         stdio: ["ignore", "pipe", "pipe"],
         detached: this.options.detached ?? false,
       });
