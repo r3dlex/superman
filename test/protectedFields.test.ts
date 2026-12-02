@@ -203,4 +203,88 @@ describe("protectedFieldChanges", () => {
       { file: "package.json", pointer: "/packageManager" },
     ]);
   });
+
+  test("two merge parents that both change a pointer's value report it once", async () => {
+    const cwd = tmp();
+    writeFileSync(join(cwd, "MERGE_HEAD"), "aaaa\nbbbb\n");
+    const host = fakeHost(
+      {
+        "HEAD:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
+        ":0:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
+        "aaaa:package.json": { stdout: '{"packageManager":"pnpm@9.0.0"}' },
+        "bbbb:package.json": { stdout: '{"packageManager":"pnpm@8.0.0"}' },
+      },
+      "MERGE_HEAD",
+    );
+    expect(await protectedFieldChanges(cwd, [entry("M", "package.json")], [FIELD], host)).toEqual([
+      { file: "package.json", pointer: "/packageManager" },
+    ]);
+  });
+
+  test("two merge parents that both introduce a pointer report it once", async () => {
+    const cwd = tmp();
+    writeFileSync(join(cwd, "MERGE_HEAD"), "aaaa\nbbbb\n");
+    const host = fakeHost(
+      {
+        "HEAD:package.json": { stdout: "{}" },
+        ":0:package.json": { stdout: "{}" },
+        "aaaa:package.json": { stdout: '{"packageManager":"pnpm@9.0.0"}' },
+        "bbbb:package.json": { stdout: '{"packageManager":"pnpm@8.0.0"}' },
+      },
+      "MERGE_HEAD",
+    );
+    expect(await protectedFieldChanges(cwd, [entry("M", "package.json")], [FIELD], host)).toEqual([
+      { file: "package.json", pointer: "/packageManager" },
+    ]);
+  });
+
+  test("an unstaged protected file is judged during a merge", async () => {
+    const cwd = tmp();
+    writeFileSync(join(cwd, "MERGE_HEAD"), "deadbeef\n");
+    const host = fakeHost(
+      {
+        "HEAD:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
+        ":0:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
+        "deadbeef:package.json": { stdout: '{"packageManager":"pnpm@9.0.0"}' },
+      },
+      "MERGE_HEAD",
+    );
+    expect(await protectedFieldChanges(cwd, [entry("M", "src/other.ts")], [FIELD], host)).toEqual([
+      { file: "package.json", pointer: "/packageManager" },
+    ]);
+  });
+
+  test("an added file whose HEAD blob equals the index blob still reports the pointer", async () => {
+    const cwd = tmp();
+    const host = fakeHost({
+      "HEAD:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
+      ":0:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
+    });
+    expect(await protectedFieldChanges(cwd, [entry("A", "package.json")], [FIELD], host)).toEqual([
+      { file: "package.json", pointer: "/packageManager" },
+    ]);
+  });
+
+  test("a deleted file whose index blob equals HEAD still reports the pointer", async () => {
+    const cwd = tmp();
+    const host = fakeHost({
+      "HEAD:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
+      ":0:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
+    });
+    expect(await protectedFieldChanges(cwd, [entry("D", "package.json")], [FIELD], host)).toEqual([
+      { file: "package.json", pointer: "/packageManager" },
+    ]);
+  });
+
+  test("a pointer descending through a null container is not-found, not a crash", async () => {
+    const cwd = tmp();
+    const host = fakeHost({
+      "HEAD:package.json": { stdout: '{"a":null}' },
+      ":0:package.json": { stdout: '{"a":{"b":1}}' },
+    });
+    const fields = [{ file: "package.json", pointers: ["/a/b"] }];
+    expect(await protectedFieldChanges(cwd, [entry("M", "package.json")], fields, host)).toEqual([
+      { file: "package.json", pointer: "/a/b" },
+    ]);
+  });
 });

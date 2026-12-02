@@ -53,6 +53,18 @@ test("the effective Lefthook wrapper pins stage_fixed to false", () => {
   expect(lefthookTemplate()).toContain("stage_fixed: false");
 });
 
+test("the Lefthook wrapper pins no_auto_install and assert_lefthook_installed to true", () => {
+  const effective = lefthookEffective() as {
+    no_auto_install: boolean;
+    assert_lefthook_installed: boolean;
+  };
+  expect(effective.no_auto_install).toBe(true);
+  expect(effective.assert_lefthook_installed).toBe(true);
+  const yaml = lefthookTemplate();
+  expect(yaml).toContain("no_auto_install: true");
+  expect(yaml).toContain("assert_lefthook_installed: true");
+});
+
 test("the runtime inventory grants env and the deno config is strict with no lock", () => {
   const runtime = JSON.parse(runtimeTemplate()) as { permissions: { env: boolean } };
   expect(runtime.permissions.env).toBe(true);

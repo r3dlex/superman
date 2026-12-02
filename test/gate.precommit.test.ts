@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 
@@ -22,7 +22,9 @@ type GateSpec = {
   archgate?: { strict: boolean } | false;
 };
 
-function fixture(options: { branch?: string; gates?: GateSpec; branches?: boolean } = {}): { cwd: string } {
+function fixture(options: { branch?: string; gates?: GateSpec; branches?: boolean; empty?: boolean } = {}): {
+  cwd: string;
+} {
   const directory = initRepo("superman-gate-");
   directories.push(directory);
   mkdirSync(join(directory, "src"), { recursive: true });
@@ -74,7 +76,8 @@ function fixture(options: { branch?: string; gates?: GateSpec; branches?: boolea
   writeFileSync(join(directory, "superman.config.json"), `${JSON.stringify(config, null, 2)}\n`);
   writeFileSync(join(directory, "lefthook.yml"), "min_version: 2.2.2\n");
   git(directory, "add", "-A");
-  git(directory, "commit", "-qm", "init");
+  // An unborn repository still holds the index, so the head is undefined.
+  if (!options.empty) git(directory, "commit", "-qm", "init");
   if (options.branch) git(directory, "checkout", "-qb", options.branch);
   return { cwd: directory };
 }
@@ -138,6 +141,14 @@ test("a passing gate reports ok and keeps its receipt duration bounded", async (
   const entry = receipt(cwd);
   expect(entry.durationMs as number).toBeGreaterThanOrEqual(0);
   expect(entry.durationMs as number).toBeLessThan(100_000);
+  expect(entry.headSha).toBe(git(cwd, "rev-parse", "HEAD"));
+  const checks = entry.results as { gate: string; durationMs?: number }[];
+  const archgate = checks.find((check) => check.gate === "G1");
+  expect(archgate?.durationMs as number).toBeLessThan(100_000);
+  const directory = join(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
+  const names = readdirSync(directory).filter((name) => name.startsWith("gate.pre-commit-"));
+  expect(names).toHaveLength(1);
+  expect(names[0]).toMatch(/^gate\.pre-commit-[0-9a-f]{40}-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.json$/);
 });
 
 test("a refusal receipt keeps its duration bounded", async () => {
@@ -276,4 +287,62 @@ test("a skipped check has no durationMs key in the receipt", async () => {
   const skipped = results.find((entry) => entry.status === "n/a");
   expect(skipped).toBeDefined();
   expect(skipped).not.toHaveProperty("durationMs");
+});
+
+test("an unborn repository names the receipt for the missing head", async () => {
+  const { cwd } = fixture({ empty: true });
+  writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(cwd, "src/a.ts");
+  const result = await preCommit(cwd, { host: nodeHost() });
+  expect(result.code, result.stderr).toBe(0);
+  expect(receipt(cwd)).not.toHaveProperty("headSha");
+  const directory = join(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
+  const names = readdirSync(directory).filter((name) => name.startsWith("gate.pre-commit-"));
+  expect(names).toHaveLength(1);
+  expect(names[0]).toContain("-unborn-");
+});
+
+test("a corrupt index is reported, not mapped", async () => {
+  const { cwd } = fixture({ branch: "ticket/demo-01" });
+  writeFileSync(join(cwd, ".git", "index"), "not an index");
+  const result = await preCommit(cwd, { host: nodeHost() });
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("cannot read the index");
+});
+
+test("a receipt directory that cannot be written is a tool error", async () => {
+  const { cwd } = fixture({ branch: "ticket/demo-01" });
+  writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(cwd, "src/a.ts");
+  const directory = join(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
+  mkdirSync(directory, { recursive: true });
+  chmodSync(directory, 0o555);
+  try {
+    const result = await preCommit(cwd, { host: nodeHost() });
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("cannot write the receipt");
+  } finally {
+    chmodSync(directory, 0o755);
+  }
+});
+
+test("tool output keeps its leading whitespace and trims only the end", async () => {
+  const { cwd } = fixture({
+    branch: "ticket/demo-01",
+    gates: {
+      typecheck: ["node", "-e", "process.stdout.write('  out  ');process.exit(1)"],
+      lint: ["node", "tools/fake.mjs", "lint"],
+      lintStaged: ["node", "tools/fake.mjs", "lint", "--staged"],
+      test: ["node", "tools/fake.mjs", "test"],
+      testRelated: ["node", "tools/fake.mjs", "testRelated"],
+      knip: { enabled: false },
+      jscpd: { enabled: false },
+      archgate: { strict: false },
+    },
+  });
+  writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(cwd, "src/a.ts");
+  const result = await preCommit(cwd, { host: nodeHost() });
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("\n  out\n");
 });

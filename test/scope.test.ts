@@ -115,6 +115,12 @@ describe("testCommands", () => {
     expect(testCommands(scope, base)).toEqual([]);
   });
 
+  test("a source change with an empty test command skips tests even when testRelated is set", () => {
+    const cfg = config({ test: [], testRelated: ["node", "vitest", "related"] });
+    const scope = computeScope([entry("M", "src/a.ts")], cfg, "main");
+    expect(testCommands(scope, cfg)).toEqual([]);
+  });
+
   test("a deletion falls back to the complete test command", () => {
     const cfg = config({ test: ["node", "vitest"] });
     const scope = computeScope([entry("D", "src/a.ts")], cfg, "main");

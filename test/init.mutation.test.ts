@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -238,6 +238,21 @@ test("a worktree hooksPath equal to the reviewed path is accepted", async () => 
   git(cwd, "config", "extensions.worktreeConfig", "true");
   git(cwd, "config", "--worktree", "core.hooksPath", ".superman/hooks");
   expect((await init(cwd)).code).toBe(0);
+});
+
+test("a repo-local hooksPath equal to the reviewed path is accepted", async () => {
+  const cwd = fixture();
+  git(cwd, "config", "--local", "core.hooksPath", ".superman/hooks");
+  expect((await init(cwd)).code).toBe(0);
+});
+
+test("--force leaves an identical pre-existing hook file at its own mode", async () => {
+  const cwd = fixture();
+  expect((await init(cwd)).code).toBe(0);
+  const hook = join(cwd, ".superman", "hooks", "pre-commit");
+  chmodSync(hook, 0o644);
+  expect((await init(cwd, ["--force"])).code).toBe(0);
+  expect(statSync(hook).mode & 0o777).toBe(0o644);
 });
 
 test("re-init does not rewrite the already-set hooksPath", async () => {

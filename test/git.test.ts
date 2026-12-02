@@ -15,6 +15,7 @@ import {
   showBlob,
   stagedEntries,
 } from "../src/git.ts";
+import { nodeHost } from "./support/execHost.ts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -75,6 +76,21 @@ describe("git facts", () => {
     expect(await repoRoot("x", fail.host)).toBeUndefined();
   });
 
+  test("repoRoot is undefined outside a repository", async () => {
+    const cwd = tmp();
+    expect(await repoRoot(cwd, nodeHost())).toBeUndefined();
+  });
+
+  test("repoRoot is undefined when git is not found, not a crash", async () => {
+    expect(await repoRoot("x", fakeHost({ throwNotFound: true }).host)).toBeUndefined();
+  });
+
+  test("repoRoot returns undefined when git output overflows, not the overflowed bytes", async () => {
+    const huge = "x".repeat(16 * 1024 * 1024 + 1);
+    const { host } = fakeHost({ stdout: huge, status: 0 });
+    expect(await repoRoot("x", host)).toBeUndefined();
+  });
+
   test("currentBranch returns the trimmed branch or empty", async () => {
     expect(await currentBranch("x", fakeHost({ stdout: "main\n" }).host)).toBe("main");
     expect(await currentBranch("x", fakeHost({ status: 128 }).host)).toBe("");
@@ -111,6 +127,15 @@ describe("git facts", () => {
     expect(await stagedEntries("x", host)).toEqual([
       { status: "A", path: "a.ts" },
       { status: "M", path: "b.ts" },
+    ]);
+  });
+
+  test("stagedEntries pairs each status with its own path and sorts by path", async () => {
+    const { host } = fakeHost({ stdout: "M\0z.ts\0A\0a.ts\0D\0m.ts\0" });
+    expect(await stagedEntries("x", host)).toEqual([
+      { status: "A", path: "a.ts" },
+      { status: "D", path: "m.ts" },
+      { status: "M", path: "z.ts" },
     ]);
   });
 

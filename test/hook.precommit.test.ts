@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -23,6 +32,8 @@ type FixtureOptions = {
   wrapper?: string;
   gateExit?: number;
   badReceipt?: boolean;
+  writeGateReceipt?: boolean;
+  empty?: boolean;
   parent?: string;
   gates?: Record<string, unknown>;
   branch?: string;
@@ -56,6 +67,7 @@ function fixture(options: FixtureOptions = {}): { cwd: string; calls: string } {
   const version = options.version ?? "2.2.2";
   const gateExit = options.gateExit === undefined ? "" : String(options.gateExit);
   const badReceipt = options.badReceipt === true;
+  const writeGateReceipt = options.writeGateReceipt !== false;
   writeFileSync(
     join(directory, "node_modules", ".bin", "lefthook"),
     `#!/usr/bin/env node
@@ -68,13 +80,15 @@ if (args[0] === "version") { process.stdout.write(${JSON.stringify(version)} + "
 if (args[0] === "dump") { process.stdout.write(${JSON.stringify(dump)}); process.exit(0); }
 if (args[0] === "run") {
   const gateExit = ${JSON.stringify(gateExit)};
-  const startedAt = new Date().toISOString();
-  const dir = execFileSync("git", ["rev-parse", "--git-path", "superman/receipts"], { encoding: "utf8" }).trim();
-  mkdirSync(dir, { recursive: true });
-  const body = ${JSON.stringify(badReceipt)} ? "not json"
-    : JSON.stringify({ schema: "superman.receipt/1", kind: "gate.pre-commit", results: [], verdict: "fail",
-      exitCode: Number(gateExit === "" ? "0" : gateExit), startedAt, durationMs: 1 });
-  writeFileSync(dir + "/gate.pre-commit-${"a".repeat(40)}-" + startedAt.replace(/[:.]/g, "-") + ".json", body);
+  if (${JSON.stringify(writeGateReceipt)}) {
+    const startedAt = new Date().toISOString();
+    const dir = execFileSync("git", ["rev-parse", "--git-path", "superman/receipts"], { encoding: "utf8" }).trim();
+    mkdirSync(dir, { recursive: true });
+    const body = ${JSON.stringify(badReceipt)} ? "not json"
+      : JSON.stringify({ schema: "superman.receipt/1", kind: "gate.pre-commit", results: [], verdict: "fail",
+        exitCode: Number(gateExit === "" ? "0" : gateExit), startedAt, durationMs: 1 });
+    writeFileSync(dir + "/gate.pre-commit-${"a".repeat(40)}-" + startedAt.replace(/[:.]/g, "-") + ".json", body);
+  }
   process.stdout.write("lefthook output\\n");
   process.exit(gateExit === "" ? 0 : 1);
 }
@@ -103,7 +117,8 @@ process.exit(0);
   }
   writeFileSync(join(directory, "README.md"), "# fixture\n");
   git(directory, "add", "-A");
-  git(directory, "commit", "-qm", "init");
+  // An unborn repository still holds the index, so the head is undefined.
+  if (!options.empty) git(directory, "commit", "-qm", "init");
   if (options.branch) git(directory, "checkout", "-qb", options.branch);
   return { cwd: directory, calls };
 }
@@ -114,6 +129,23 @@ function hook(cwd: string, env: Record<string, string | undefined> = {}) {
     runtime: { denoVersion: "2.9.8" },
     env: { ...process.env, ...env },
   });
+}
+
+function hookWith(
+  cwd: string,
+  options: { now?: () => Date; maxBytes?: number; env?: Record<string, string | undefined> } = {},
+) {
+  return hookPreCommit(cwd, [], {
+    host: nodeHost(),
+    runtime: { denoVersion: "2.9.8" },
+    env: { ...process.env, ...options.env },
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
+  });
+}
+
+function receiptsDirectory(cwd: string): string {
+  return resolve(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
 }
 
 function calls(path: string): { argv: string[]; env: Record<string, string>; staged: string[] }[] {
@@ -643,4 +675,144 @@ test("a multi-digit Lefthook version is extracted and refused", async () => {
   const result = await hook(cwd);
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("Lefthook 22.2.2 is not the reviewed");
+});
+
+test.each([
+  ["2.2.22", "2.2.22"],
+  ["2.22.2", "2.22.2"],
+  ["x2.2.2", "undefined"],
+])("Lefthook version %s is read whole and refused", async (version, reported) => {
+  const { cwd } = fixture({ version });
+  const result = await hook(cwd);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain(`Lefthook ${reported} is not the reviewed 2.2.2`);
+});
+
+test("a refusal receipt keeps its duration bounded", async () => {
+  const { cwd } = fixture();
+  rmSync(join(cwd, ".superman", "deno.json"));
+  const result = await hook(cwd);
+  expect(result.code).toBe(2);
+  const receipt = hookReceipt(cwd);
+  expect(receipt.durationMs as number).toBeGreaterThanOrEqual(0);
+  expect(receipt.durationMs as number).toBeLessThan(100_000);
+});
+
+test("a gate receipt that starts exactly when the run starts is fresh", async () => {
+  const { cwd } = fixture({ writeGateReceipt: false });
+  const startedAt = "2026-12-02T00:00:00.000Z";
+  const directory = receiptsDirectory(cwd);
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, `gate.pre-commit-${"a".repeat(40)}-2026-12-02T00-00-00-000Z.json`),
+    JSON.stringify({ kind: "gate.pre-commit", exitCode: 0, startedAt }),
+  );
+  const result = await hookWith(cwd, { now: () => new Date(startedAt) });
+  expect(result.code, result.stderr).toBe(0);
+});
+
+test("a decoy that only starts like a gate receipt is ignored", async () => {
+  const { cwd } = fixture();
+  const directory = receiptsDirectory(cwd);
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, "gate.pre-commit-notes.txt"),
+    JSON.stringify({ kind: "gate.pre-commit", exitCode: 0, startedAt: "2999-01-01T00:00:00.000Z" }),
+  );
+  const result = await hook(cwd);
+  expect(result.code, result.stdout + result.stderr).toBe(0);
+});
+
+test("a gate receipt with a non-number exit code is invalid, not a pass", async () => {
+  const { cwd } = fixture({ writeGateReceipt: false });
+  const directory = receiptsDirectory(cwd);
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, `gate.pre-commit-${"a".repeat(40)}-2999-01-01T00-00-00-000Z.json`),
+    JSON.stringify({ kind: "gate.pre-commit", exitCode: "0", startedAt: "2999-01-01T00:00:00.000Z" }),
+  );
+  const result = await hook(cwd);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("no matching Superman receipt");
+});
+
+test("a receipt directory that cannot be written is a tool error", async () => {
+  const { cwd } = fixture({ writeGateReceipt: false });
+  const startedAt = "2026-12-02T00:00:00.000Z";
+  const directory = receiptsDirectory(cwd);
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, `gate.pre-commit-${"a".repeat(40)}-2026-12-02T00-00-00-000Z.json`),
+    JSON.stringify({ kind: "gate.pre-commit", exitCode: 0, startedAt }),
+  );
+  chmodSync(directory, 0o555);
+  try {
+    const result = await hookWith(cwd, { now: () => new Date(startedAt) });
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("cannot write the receipt");
+  } finally {
+    chmodSync(directory, 0o755);
+  }
+});
+
+test("Lefthook failing while the receipt passes is a disagreement", async () => {
+  const { cwd } = fixture();
+  writeLefthook(
+    cwd,
+    `#!/usr/bin/env node
+import { mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+const args = process.argv.slice(2);
+if (args[0] === "version") { process.stdout.write("2.2.2\\n"); process.exit(0); }
+if (args[0] === "dump") { process.stdout.write(${JSON.stringify(JSON.stringify(lefthookEffective()))}); process.exit(0); }
+if (args[0] === "run") {
+  const startedAt = new Date().toISOString();
+  const dir = execFileSync("git", ["rev-parse", "--git-path", "superman/receipts"], { encoding: "utf8" }).trim();
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(dir + "/gate.pre-commit-${"a".repeat(40)}-" + startedAt.replace(/[:.]/g, "-") + ".json",
+    JSON.stringify({ kind: "gate.pre-commit", exitCode: 0, startedAt, durationMs: 1 }));
+  process.exit(1);
+}
+process.exit(0);
+`,
+  );
+  const result = await hook(cwd);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("disagree");
+});
+
+test("an overflowing Lefthook run keeps its spawn error", async () => {
+  const { cwd } = fixture();
+  writeLefthook(
+    cwd,
+    `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === "version") { process.stdout.write("2.2.2\\n"); process.exit(0); }
+if (args[0] === "dump") { process.stdout.write(${JSON.stringify(JSON.stringify(lefthookEffective()))}); process.exit(0); }
+process.stdout.write("x".repeat(600));
+process.exit(0);
+`,
+  );
+  const result = await hookWith(cwd, { maxBytes: 512 });
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("Lefthook could not run");
+});
+
+test("an unborn repository names its receipt for the missing head", async () => {
+  const { cwd } = fixture({ empty: true });
+  const result = await hook(cwd);
+  expect(result.code, result.stdout + result.stderr).toBe(0);
+  const names = readdirSync(receiptsDirectory(cwd)).filter((name) => name.startsWith("hook.pre-commit-"));
+  expect(names).toHaveLength(1);
+  expect(names[0]).toContain("-unborn-");
+});
+
+test("the receipt name replaces timestamp punctuation and keeps a six-character suffix", async () => {
+  const { cwd } = fixture();
+  expect((await hook(cwd)).code).toBe(0);
+  const names = readdirSync(receiptsDirectory(cwd)).filter((name) => name.startsWith("hook.pre-commit-"));
+  expect(names).toHaveLength(1);
+  expect(names[0]).toMatch(
+    /^hook\.pre-commit-[0-9a-f]{40}-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-\d+-[a-z0-9]{6}\.json$/,
+  );
 });
