@@ -276,6 +276,9 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
   const top = await exec(["git", "rev-parse", "--show-toplevel"], { cwd, env: { ...process.env } }, options.host);
   if (top.error || top.status !== 0) return { code: 2, stdout: "", stderr: "init: not a Git repository\n" };
   const root = top.stdout.trim();
+  if (!root || /[\r\n]/u.test(root)) {
+    return { code: 2, stdout: "", stderr: "init: the repository root is empty or contains a line break\n" };
+  }
 
   // The reviewed provisioning command is validated here, before any file is
   // written: a lifecycle script, a native installer or `LEFTHOOK=0` alone is
