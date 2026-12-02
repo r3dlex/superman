@@ -103,6 +103,13 @@ test("an argv, cwd and child environment are explicit and no shell is used", asy
   expect(fake.calls[0].options).not.toHaveProperty("shell");
 });
 
+test("without an explicit environment the child inherits and nothing is cleared", async () => {
+  const fake = fakeHost(() => ({ stdout: "ok\n" }));
+  await exec(["pnpm", "--version"], { cwd: "/repo" }, fake.host);
+  expect(fake.calls[0].options).toMatchObject({ clearEnv: false });
+  expect(fake.calls[0].options.env).toBeUndefined();
+});
+
 test("a shell option and an empty argv are refused", async () => {
   const fake = fakeHost(() => ({}));
   await expect(exec(["pnpm"], { shell: true }, fake.host)).rejects.toThrow("a shell spawn is refused");
