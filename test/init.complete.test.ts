@@ -424,6 +424,9 @@ test("an existing hook manager is refused without writing or replacing it", asyn
 
 test("a foreign repo-local hooksPath is refused and never reset", async () => {
   const cwd = fixture();
+  // Keep the worktree scope separate: `git config --worktree` otherwise falls
+  // back to the local value, which would mask the local-scope branch.
+  git(cwd, "config", "extensions.worktreeConfig", "true");
   git(cwd, "config", "--local", "core.hooksPath", ".git/hooks");
   const refused = await init(cwd);
   expect(refused.code).toBe(1);

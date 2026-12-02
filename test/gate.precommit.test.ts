@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync 
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 
+import type { ExecHost } from "../src/exec.ts";
 import { preCommit } from "../src/gates/preCommit.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
@@ -324,6 +325,55 @@ test("a receipt directory that cannot be written is a tool error", async () => {
   } finally {
     chmodSync(directory, 0o755);
   }
+});
+
+function textStream(text: string): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (text) controller.enqueue(new TextEncoder().encode(text));
+      controller.close();
+    },
+  });
+}
+
+/** A host whose Git cannot resolve the receipt directory; the checks pass. */
+function receiptlessHost(cwd: string): ExecHost {
+  class Command {
+    private readonly program: string;
+    private readonly args: string[];
+    constructor(program: string, options: { args: string[] }) {
+      this.program = program;
+      this.args = options.args;
+    }
+    spawn() {
+      const reply = (stdout: string, code = 0) => ({
+        pid: 1,
+        stdout: textStream(stdout),
+        stderr: textStream(""),
+        status: Promise.resolve({ code, signal: null }),
+        kill() {},
+      });
+      const args = this.args;
+      if (this.program === "git" && args[1] === "--show-toplevel") return reply(`${cwd}\n`);
+      if (this.program === "git" && args[0] === "diff" && args[1] === "--cached") return reply("M\0src/a.ts\0");
+      if (this.program === "git" && args[0] === "symbolic-ref") return reply("main\n");
+      if (this.program === "git" && args[0] === "rev-parse" && args[1] === "HEAD") return reply(`${"a".repeat(40)}\n`);
+      if (this.program === "git" && args.includes("superman/receipts")) return reply("", 1);
+      if (this.program === "git" && args.includes("MERGE_HEAD")) return reply("", 1);
+      if (this.program === "archgate" || this.program === "node") return reply("");
+      return reply("", 1);
+    }
+  }
+  return { Command: Command as unknown as ExecHost["Command"], kill() {}, cwd: () => cwd };
+}
+
+test("a receipt directory Git cannot resolve is a tool error", async () => {
+  const { cwd } = fixture();
+  writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(cwd, "src/a.ts");
+  const result = await preCommit(cwd, { host: receiptlessHost(cwd) });
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("cannot resolve the receipt directory");
 });
 
 test("tool output keeps its leading whitespace and trims only the end", async () => {
