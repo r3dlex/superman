@@ -212,7 +212,11 @@ function hermeticEnvironment(temporary: string, env: NodeJS.ProcessEnv): NodeJS.
 /** One quality tool call that no lane narrower than the whole scope narrows. */
 const TOOL_CALL_MS = 120_000;
 /** A whole-scope measurement: the corpus lane, a first baseline or a refresh. */
-const WHOLE_SCOPE_MS = 14_400_000;
+const WHOLE_SCOPE_MS = 6_000_000; // 100 min, inside the nightly's 120-minute job cap
+/** A spec-kind refresh runs in the normal PR job, whose cap is 30 minutes. */
+const REFRESH_MS = 1_500_000; // 25 min, leaving the job's setup and other gates
+/** A mutation path or range selector must not carry glob or delimiter syntax. */
+const UNSUPPORTED_SELECTOR = /[,?*[\]{}!:\\\r\n]/u;
 /** The fast pull-request lane's whole Stryker part: the count and the measurement. */
 const FAST_LANE_STRYKER_MS = 60_000;
 /** The g6-slow lane's whole Stryker part, inside its job's hour. */
@@ -1527,6 +1531,10 @@ export function qualityGate(
     };
   }
   type Ratchet = { jscpdPct: number; mutationScore: number; qualityInputsHash: string; decision?: string };
+  // Only a spec-kind branch may initialize or refresh the baseline. The
+  // candidate's own identity is not proof: an ordinary branch could change a
+  // policy input and record the new identity.
+  const specKind = /^spec\/[a-z0-9][a-z0-9-]*$/u.test(process.env.HEAD_REF ?? "");
   let baseline: Ratchet | undefined;
   let proposed: Ratchet | undefined;
   // A refresh cites the numbered decision that approves it, as
@@ -1549,7 +1557,7 @@ export function qualityGate(
           "policy-refusal",
           `${gate}: reviewed superman.ratchet.json is missing; first-source baseline follow-up required`,
         );
-      if (!/^spec\/[a-z0-9][a-z0-9-]*$/u.test(process.env.HEAD_REF ?? ""))
+      if (!specKind)
         throw new GateFailure(
           "policy-refusal",
           `${gate}: ordinary work cannot initialize the baseline; spec-kind follow-up required`,
@@ -1587,6 +1595,11 @@ export function qualityGate(
       }
     }
   }
+  if (baseline && proposed && !specKind)
+    throw new GateFailure(
+      "policy-refusal",
+      `${gate}: only a spec-kind PR can refresh a recorded baseline; ordinary work cannot change the measured identity`,
+    );
   if (
     config.version !== 1 ||
     !config.tools ||
@@ -1822,7 +1835,10 @@ export function qualityGate(
     // against and when the corpus lane measures it whole; both are the
     // uncached full run, and both are given the hours they need.
     const wholeScope = lane === "corpus" || !baseline || proposed !== undefined;
-    const runner = qualityRunner(gate, runnerEnv, wholeScope ? WHOLE_SCOPE_MS : TOOL_CALL_MS);
+    // A spec-kind refresh runs inside the normal PR job (30-minute cap), not
+    // the nightly's 120-minute job; the two whole-scope bounds stay separate.
+    const wholeScopeBound = lane === "corpus" ? WHOLE_SCOPE_MS : proposed !== undefined ? REFRESH_MS : WHOLE_SCOPE_MS;
+    const runner = qualityRunner(gate, runnerEnv, wholeScope ? wholeScopeBound : TOOL_CALL_MS);
     // The pull-request lane's Stryker part — the routing count and the
     // measurement it routes — shares one deadline: 60 s in the fast lane,
     // 50 minutes in g6-slow. An isolated timeout replay keeps its own call
@@ -1883,21 +1899,20 @@ export function qualityGate(
        * One Stryker measurement of `after`. A replay measures only `replay`,
        * one mutant's own range, with one worker; it is judged by its caller.
        */
-      const mutate = (snapshot: string, after: string[], replay?: string, selection?: string[]): Measurement => {
+      const mutate = (
+        snapshot: string,
+        after: string[],
+        { replay, selection }: { replay?: string; selection?: string[] } = {},
+      ): Measurement => {
         const declared = JSON.parse(readFileSync(join(snapshot, "package.json"), "utf8")).devDependencies;
         if (Object.entries(tools).some(([name, pin]) => declared?.[name] !== (pin as { expected: string }).expected))
           throw new GateFailure("policy-refusal", `${gate}: snapshot tool declarations differ from reviewed pins`);
-        if (after.some((file) => /[,?*[\]{}!:\\\r\n]/u.test(file)))
+        if (after.some((file) => UNSUPPORTED_SELECTOR.test(file)))
           throw new GateFailure("policy-refusal", `${gate}: mutation scope contains unsupported glob or range syntax`);
-        // A selection is a list of range selectors, each a plain path or
-        // `file:line:col-line:col`; the path part must stay a plain committed
-        // source path.
+        // A selection is a list of whole committed source paths (decision 55);
+        // a range selector is not part of the reviewed lane.
         for (const selector of selection ?? []) {
-          const path = selector.split(":")[0];
-          if (
-            /[,?*[\]{}!:\\\r\n]/u.test(path) ||
-            (selector.includes(":") && !/^[^:]+:\d+:\d+-\d+:\d+$/u.test(selector))
-          )
+          if (UNSUPPORTED_SELECTOR.test(selector))
             throw new GateFailure(
               "policy-refusal",
               `${gate}: mutation selection contains an unsupported selector: ${selector}`,
@@ -2226,7 +2241,7 @@ export function qualityGate(
             let healthy = false;
             let failure: string | undefined;
             try {
-              const measured = mutate(snapshot, [mutant.file as string], range);
+              const measured = mutate(snapshot, [mutant.file as string], { replay: range });
               replayed = measured.mutants.find((candidate) => candidate.identity === mutant.identity);
               healthy = measured.mutants.every(
                 (candidate) =>
@@ -2546,7 +2561,7 @@ export function qualityGate(
         if (changedLines) {
           if (selection.length) {
             const files = selected;
-            const candidate = mutate(snapshot, files, undefined, selection);
+            const candidate = mutate(snapshot, files, { selection });
             if (candidate.totalMutants + candidate.excluded !== instrumented)
               throw new GateFailure(
                 "incomplete-report",
@@ -2615,8 +2630,15 @@ export function qualityGate(
         const candidateSurvivors: Record<string, number> = {};
         const introduced: Record<string, string[]> = {};
         for (const module of measuredCritical) {
-          const baseRecords = (ownBase?.survivors ?? []).filter((survivor) => survivor.file === module);
-          const candidateRecords = candidateCritical.survivors.filter((survivor) => survivor.file === module);
+          // A reviewed disposition resolves a survivor in a critical module
+          // exactly as it resolves one on an added line; the campaign compares
+          // the unresolved survivors, not the raw ones.
+          const baseRecords = (ownBase?.survivors ?? []).filter(
+            (survivor) => survivor.file === module && !resolvedByDisposition(survivor),
+          );
+          const candidateRecords = candidateCritical.survivors.filter(
+            (survivor) => survivor.file === module && !resolvedByDisposition(survivor),
+          );
           baseSurvivors[module] = baseRecords.length;
           candidateSurvivors[module] = candidateRecords.length;
           const new_ = introducedSurvivors(baseRecords, candidateRecords);
@@ -2637,7 +2659,7 @@ export function qualityGate(
           `${gate}: whole-repo mutation ratchet ${ratchetTightening.mutationScore} is below proposed ${candidateBaseline.mutationScore}; ${JSON.stringify(ratchetTightening)}`,
         );
       const reason = changedLines
-        ? !comparison || !comparison.blocking
+        ? !comparison?.blocking
           ? "no mutant overlaps an added line; the changed files are measured and recorded"
           : "changed files and new files measured whole; every mutant on an added line killed or resolved"
         : added.length

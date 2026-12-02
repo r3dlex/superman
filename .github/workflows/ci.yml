@@ -211,6 +211,43 @@ jobs:
         with:
           dest: ${{ runner.temp }}/setup-pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
+      - name: Install the pinned Deno the critical cases execute
+        # G6's declared critical cases include the approval/credential case,
+        # which runs G2 and needs the pinned Deno. G6 itself uses Stryker and
+        # Vitest, so the slow job does not install archgate or trivy.
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+          import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const platform = `${process.platform}-${process.arch}`;
+          if (platform !== 'linux-x64') throw new Error(`Wrong runner platform: ${platform}`);
+          const asset = JSON.parse(readFileSync('.superman/ci/tool-assets.json', 'utf8')).deno[platform];
+          if (!asset) throw new Error('Gate 1 blocked: reviewed Deno asset is missing');
+          if (!/^[a-f0-9]{64}$/.test(asset.sha256) || !asset.url.startsWith('https://github.com/')) throw new Error('Invalid Deno asset identity');
+          const response = await fetch(asset.url);
+          if (!response.ok) throw new Error(`Asset download failed: ${response.status}`);
+          const bytes = Buffer.from(await response.arrayBuffer());
+          if (createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw new Error('Deno checksum mismatch');
+          const directory = join(process.env.RUNNER_TEMP, 'superman-deno');
+          mkdirSync(directory, { recursive: true });
+          writeFileSync(join(directory, 'asset.zip'), bytes);
+          const { zipContent, zipEntry } = await import(
+            new URL('.superman/ci/extract-zip.ts', `file://${process.cwd()}/`).href
+          );
+          const entry = zipEntry(bytes, 'deno');
+          if (!entry) throw new Error('deno is not in the downloaded archive');
+          const binary = join(directory, 'deno');
+          writeFileSync(binary, zipContent(bytes, entry), { mode: 0o755 });
+          if (asset.binarySha256) {
+            const digest = createHash('sha256').update(readFileSync(binary)).digest('hex');
+            if (digest !== asset.binarySha256) throw new Error(`Deno executable checksum mismatch: ${digest}`);
+          }
+          console.log(execFileSync(binary, ['--version'], { encoding: 'utf8', shell: false }));
+          appendFileSync(process.env.GITHUB_ENV, `SUPERMAN_DENO_BIN=${binary}\n`);
+          appendFileSync(process.env.GITHUB_PATH, `${directory}\n`);
+          NODE
       - name: G6 slow lane (direct tools, no package scripts)
         run: node .superman/ci/raw-gates.ts --stage ci --gate G6 --mutation-lane slow --receipt .superman-ci/g6-slow.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

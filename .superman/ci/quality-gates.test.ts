@@ -1,7 +1,7 @@
 // Approved raw-gates process seam; coverage depends on all product source src/**.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, symlinkSync, utimesSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
 import { GateFailure } from "./direct-gates.ts";
@@ -64,8 +64,9 @@ function repeatedSource() {
   return `export function repetitive(value: number) {\n${Array.from({ length: 15 }, (_, i) => `  value = value + ${i + 1};`).join("\n")}\n  return value;\n}\n`;
 }
 
-function reviewedMutationFixture(t: TestContext, budget?: number) {
+function reviewedMutationFixture(t: TestContext, budget?: number, setup?: (repo: ReturnType<typeof fixture>) => void) {
   const repo = qualityFixture(t, "ticket/demo-01", (repo) => {
+    setup?.(repo);
     if (budget === undefined) return;
     const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
     config.quality.mutation.budget = budget;
@@ -104,39 +105,12 @@ function reviewedMutationFixture(t: TestContext, budget?: number) {
 
 /** `reviewedMutationFixture` with a registered mutation-dispositions input. */
 function dispositionMutationFixture(t: TestContext, dispositions: Record<string, unknown>[] = []) {
-  const repo = qualityFixture(t, "ticket/demo-01", (repo) => {
+  return reviewedMutationFixture(t, undefined, (repo) => {
     const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
     config.policyInputs.push(".superman/ci/mutation-dispositions.json");
     repo.write(".superman/ci/mutation-dispositions.json", JSON.stringify({ version: 1, dispositions }));
     repo.write(".superman/ci/bootstrap.json", JSON.stringify(config));
   });
-  repo.write(
-    "src/classify.ts",
-    "export function classify(value: number) { return value > 0 ? 'positive' : 'other'; }\n",
-  );
-  repo.write("src/weak.ts", "export function unused(value: number) { return value > 10 ? 'high' : 'low'; }\n");
-  repo.write(
-    "test/classify.test.ts",
-    "import { test, expect } from 'vitest'; import { classify } from '../src/classify.ts'; import { unused } from '../src/weak.ts'; test('boundary and both sides', () => { expect(typeof unused).toBe('function'); expect(classify(1)).toBe('positive'); expect(classify(0)).toBe('other'); expect(classify(-1)).toBe('other'); });\n",
-  );
-  repo.commit();
-  // The fixture's own baseline initialization is a real Stryker measurement;
-  // under the declared four-file test concurrency its child needs the
-  // product's own mutation budget, not the 45 s fixture default.
-  const measured = repo.runGate("G6", [], {}, 120_000);
-  assert.equal(measured.status, 0, measured.output);
-  const initial = measured.receipt.results[0];
-  repo.write(
-    "superman.ratchet.json",
-    JSON.stringify({
-      jscpdPct: 0,
-      mutationScore: initial.metrics.mutationScore,
-      qualityInputsHash: initial.evidence.qualityInputsHash,
-    }),
-  );
-  repo.commit();
-  repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
-  return { ...repo, initial };
 }
 
 function measuredCandidate(t: TestContext, gate: string, mismatchedDeclaration?: string) {
@@ -818,6 +792,12 @@ test("the ci stage hands a slow-lane-required G6 to g6-slow as deferred, never p
 });
 
 test("a recorded mutation refresh is measured whole, cites its decision and shows the floor it moves", (t) => {
+  const previousRef = process.env.HEAD_REF;
+  process.env.HEAD_REF = "spec/demo";
+  t.after(() => {
+    if (previousRef === undefined) delete process.env.HEAD_REF;
+    else process.env.HEAD_REF = previousRef;
+  });
   const repo = reviewedMutationFixture(t);
   const base = repo.git("rev-parse", "HEAD").trim();
   const floor = repo.initial.metrics.mutationScore as number;
@@ -857,6 +837,13 @@ test("a recorded mutation refresh is measured whole, cites its decision and show
   assert.match(
     outcome.reason ?? "",
     /verified baseline refresh: mutation floor .* -> .* \(decision gate1-preparation\.md#49\)/u,
+  );
+  // The same record on an ordinary branch is refused: the candidate's own
+  // identity is not proof that a spec-kind PR reviewed the change.
+  process.env.HEAD_REF = "ticket/demo-01";
+  assert.throws(
+    () => run(record({ qualityInputsHash: identity, decision: "gate1-preparation.md#49" })),
+    /only a spec-kind PR can refresh a recorded baseline/u,
   );
 });
 
