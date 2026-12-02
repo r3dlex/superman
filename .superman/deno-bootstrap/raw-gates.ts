@@ -382,24 +382,14 @@ try {
       const parents = git("rev-list", "--parents", "-n", "1", String(receipt.evaluatedSha)).split(" ").slice(1);
       if (parents.length !== 2 || parents[0] !== receipt.baseSha || parents[1] !== pr.head.sha)
         throw new Error("G9: tested merge is not the recorded base/head integration");
-      // The forge rebuilds refs/pull/<n>/merge after it serializes the synchronize
-      // payload, so the recorded merge pointer can still name an earlier merge of
-      // the same base while the tested tree is the current one. A merge commit is
-      // therefore identified by its parent pair, not by a byte-identical commit id
-      // (spec: CI proves the integration of that head with a recorded base).
+      // The tested merge is identified by its parent pair (base, head), never by
+      // a byte-identical commit id: the forge rebuilds refs/pull/<n>/merge after
+      // it serializes the synchronize payload, so the event pointer can still name
+      // an earlier merge of an earlier base after a rebase. The pointer is recorded
+      // as provenance, not used as an independent admission condition.
       const eventMergeSha = typeof pr.merge_commit_sha === "string" ? pr.merge_commit_sha : undefined;
-      if (eventMergeSha) {
-        if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(eventMergeSha))
-          throw new Error(`G9: CI H/B/M identity mismatch: merge_commit_sha=${eventMergeSha} is not a commit id`);
-        const recorded = gitOptional("rev-list", "--parents", "-n", "1", eventMergeSha);
-        if (recorded) {
-          const recordedParents = recorded.split(" ").slice(1);
-          if (recordedParents.length !== 2 || recordedParents[0] !== receipt.baseSha)
-            throw new Error(
-              `G9: CI H/B/M identity mismatch: merge_commit_sha=${eventMergeSha} does not integrate the recorded base ${String(receipt.baseSha)}`,
-            );
-        }
-      }
+      if (eventMergeSha && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(eventMergeSha))
+        throw new Error(`G9: CI H/B/M identity mismatch: merge_commit_sha=${eventMergeSha} is not a commit id`);
       receipt.headSha = git("rev-parse", "--verify", `${pr.head.sha}^{commit}`);
       receipt.testedMergeSha = receipt.evaluatedSha;
       receipt.eventMergeSha = eventMergeSha ?? null;
