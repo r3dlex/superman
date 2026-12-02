@@ -716,24 +716,6 @@ test("a non-receipt file in the directory is ignored", async () => {
   expect(result.code, result.stdout + result.stderr).toBe(0);
 });
 
-test("a multi-digit Lefthook version is extracted and refused", async () => {
-  const { cwd } = fixture({ version: "22.2.2" });
-  const result = await hook(cwd);
-  expect(result.code).toBe(2);
-  expect(result.stderr).toContain("Lefthook 22.2.2 is not the reviewed");
-});
-
-test.each([
-  ["2.2.22", "2.2.22"],
-  ["2.22.2", "2.22.2"],
-  ["x2.2.2", "undefined"],
-])("Lefthook version %s is read whole and refused", async (version, reported) => {
-  const { cwd } = fixture({ version });
-  const result = await hook(cwd);
-  expect(result.code).toBe(2);
-  expect(result.stderr).toContain(`Lefthook ${reported} is not the reviewed 2.2.2`);
-});
-
 test("a refusal receipt keeps its duration bounded", async () => {
   const { cwd } = fixture();
   rmSync(join(cwd, ".superman", "deno.json"));

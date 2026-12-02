@@ -8,6 +8,11 @@
 export const LEFTHOOK_VERSION = "2.2.2";
 const LEFTHOOK_JOB = "superman gate pre-commit";
 
+/** The first whole `x.y.z` in `lefthook version`'s output, or undefined. */
+export function lefthookVersion(output: string): string | undefined {
+  return /\b(\d+\.\d+\.\d+)\b/u.exec(output)?.[1];
+}
+
 export function lefthookTemplate(): string {
   return [
     `min_version: ${LEFTHOOK_VERSION}`,

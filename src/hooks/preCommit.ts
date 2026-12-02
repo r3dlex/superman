@@ -23,7 +23,7 @@ import { sorted } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { runTool } from "../runTool.ts";
 import { readSchema, validateSchema } from "../schema.ts";
-import { LEFTHOOK_VERSION, lefthookEffective, lefthookTemplate } from "../templates/lefthook.ts";
+import { LEFTHOOK_VERSION, lefthookEffective, lefthookTemplate, lefthookVersion } from "../templates/lefthook.ts";
 import { DENO_CHANNEL, DENO_VERSION, denoConfigTemplate, hookTemplate } from "../templates/runtime.ts";
 
 export type HookOptions = {
@@ -252,7 +252,7 @@ export async function hookPreCommit(
   if (version.error || version.status !== 0) {
     return refuse(line(`hook pre-commit: cannot run Lefthook: ${version.error?.message ?? "failed"}`));
   }
-  const reported = /\b(\d+\.\d+\.\d+)\b/u.exec(`${version.stdout}${version.stderr}`)?.[1];
+  const reported = lefthookVersion(`${version.stdout}${version.stderr}`);
   if (reported !== LEFTHOOK_VERSION) {
     return refuse(line(`hook pre-commit: Lefthook ${String(reported)} is not the reviewed ${LEFTHOOK_VERSION}`));
   }

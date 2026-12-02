@@ -4,7 +4,7 @@ import { matchesAny } from "../src/glob.ts";
 import { mergeAgents } from "../src/templates/agents.ts";
 import { type ConfigOptions, configTemplate } from "../src/templates/config.ts";
 import { parseAppId } from "../src/templates/identity.ts";
-import { lefthookEffective, lefthookTemplate } from "../src/templates/lefthook.ts";
+import { lefthookEffective, lefthookTemplate, lefthookVersion } from "../src/templates/lefthook.ts";
 import { denoConfigTemplate, runtimeTemplate } from "../src/templates/runtime.ts";
 
 function options(repoKind?: ConfigOptions["repoKind"]): ConfigOptions {
@@ -87,4 +87,21 @@ test("mergeAgents keeps every byte after the end marker even without a leading n
   expect(merged).toBeDefined();
   expect(merged?.endsWith("tail\nmore\n")).toBe(true);
   expect(merged).not.toContain("tailmore");
+});
+
+// The version parser is a pure function, so its edge cases run without a
+// process: a mutant of the pattern dies here in milliseconds, not in the
+// end-to-end hook suite (G6 slow lane, PR #9 run 46964692538).
+test.each<[string, string | undefined]>([
+  ["2.2.2\n", "2.2.2"],
+  ["lefthook version 2.2.2 (abc1234)\n", "2.2.2"],
+  ["22.2.2\n", "22.2.2"],
+  ["2.22.2\n", "2.22.2"],
+  ["2.2.22\n", "2.2.22"],
+  ["x2.2.2\n", undefined],
+  ["2.2.2x\n", undefined],
+  ["2.2\n", undefined],
+  ["", undefined],
+])("Lefthook's version output %j reads as %s", (output, version) => {
+  expect(lefthookVersion(output)).toBe(version);
 });
