@@ -68,3 +68,50 @@ test("the measurement excludes exactly the declared literal mutators, through th
     "StringLiteral",
   ]);
 });
+
+/** The Stryker-only config's test sequencer, over a fake Vitest context. */
+async function sequenced(
+  results: Record<string, { failed: boolean; duration: number } | undefined>,
+  sizes: Record<string, number>,
+): Promise<string[]> {
+  const config = (await import("../../vitest.config.stryker.ts")).default as {
+    test: {
+      sequence: { sequencer: new (ctx: unknown) => { sort(files: unknown[]): Promise<{ moduleId: string }[]> } };
+    };
+  };
+  const root = "/repo";
+  const ctx = {
+    config: { root },
+    cache: {
+      getTestSpecificationResult: (spec: { moduleId: string }) => results[spec.moduleId.slice(root.length + 1)],
+      getFileStats: (key: string) => ({ size: sizes[key.slice(1)] }),
+    },
+  };
+  const specs = Object.keys(sizes).map((file) => ({ moduleId: `${root}/${file}`, project: { name: "" } }));
+  const sorted = await new config.test.sequence.sequencer(ctx).sort(specs);
+  return sorted.map((spec) => spec.moduleId.slice(root.length + 1));
+}
+
+test("with a cold cache the mutant run orders its files smallest first, then by path", async () => {
+  // No cached result: Vitest's own order would run the largest first.
+  assert.deepEqual(await sequenced({}, { "test/slow.test.ts": 9_000, "test/b.test.ts": 300, "test/a.test.ts": 300 }), [
+    "test/a.test.ts",
+    "test/b.test.ts",
+    "test/slow.test.ts",
+  ]);
+});
+
+test("with a warm cache the mutant run orders last-failed first, then shortest, then smallest", async () => {
+  assert.deepEqual(
+    await sequenced(
+      {
+        "test/slow.test.ts": { failed: false, duration: 26_000 },
+        "test/fast.test.ts": { failed: false, duration: 40 },
+        "test/killer.test.ts": { failed: true, duration: 900 },
+        "test/tie.test.ts": { failed: false, duration: 40 },
+      },
+      { "test/slow.test.ts": 100, "test/fast.test.ts": 700, "test/killer.test.ts": 5_000, "test/tie.test.ts": 600 },
+    ),
+    ["test/killer.test.ts", "test/tie.test.ts", "test/fast.test.ts", "test/slow.test.ts"],
+  );
+});

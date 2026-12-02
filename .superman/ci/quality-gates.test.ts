@@ -27,10 +27,10 @@ test("the critical survivor rule compares identities, not counts", () => {
 function qualityFixture(t: TestContext, branch = "ticket/demo-01", setup?: (repo: ReturnType<typeof fixture>) => void) {
   const repo = fixture(t, branch);
   const root = resolve(import.meta.dirname, "../..");
-  for (const file of [".jscpd.json", "stryker.config.json", "pnpm-lock.yaml", ".npmrc"])
+  for (const file of [".jscpd.json", "stryker.config.json", "vitest.config.stryker.ts", "pnpm-lock.yaml", ".npmrc"])
     repo.write(file, readFileSync(join(root, file), "utf8"));
   const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
-  config.policyInputs.push(".jscpd.json", "stryker.config.json");
+  config.policyInputs.push(".jscpd.json", "stryker.config.json", "vitest.config.stryker.ts");
   config.quality = {
     ...(config.quality ?? {}),
     mutation: {
@@ -186,6 +186,40 @@ test("G5 clone locations are repository-relative and stable across owned snapsho
     "src/clone-a.ts",
     "src/clone-b.ts",
   ]);
+});
+
+test("a mutant run orders its covering test files shortest-first, so a fast killer runs before a slow non-killer", (t) => {
+  // The reviewed vitest configuration is the one under test, at the base.
+  const repo = qualityFixture(t, "ticket/demo-01", (repo) =>
+    repo.write("vitest.config.ts", readFileSync(join(import.meta.dirname, "../../vitest.config.ts"), "utf8")),
+  );
+  repo.write("src/sign.ts", "export function positive(value: number) {\n  return value > 0;\n}\n");
+  // The fast file kills `value > 0 -> true`. The slow file covers it without
+  // asserting, and it is the larger file and the slower one, so Vitest's
+  // default order (larger first while the cache is cold, longer first once it
+  // is warm) runs it first.
+  repo.write(
+    "test/fast.test.ts",
+    "import { expect, test } from 'vitest'; import { positive } from '../src/sign.ts'; test('zero is not positive', () => { expect(positive(0)).toBe(false); expect(positive(1)).toBe(true); });\n",
+  );
+  repo.write(
+    "test/slow.test.ts",
+    `import { test } from 'vitest'; import { positive } from '../src/sign.ts';\n${Array.from(
+      { length: 3 },
+      (_, i) =>
+        `test('slow ${i}', () => { positive(${i}); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_000); });`,
+    ).join("\n")}\n// ${"padding ".repeat(200)}\n`,
+  );
+  repo.commit();
+  const result = repo.runGate("G6", [], {}, 180_000);
+  assert.equal(result.status, 0, result.output);
+  const mutant = (
+    result.receipt.results[0].evidence.mutants as { identity: string; status: string; testsCompleted?: number }[]
+  ).find((candidate) => candidate.identity.endsWith("value > 0->true"));
+  assert.ok(mutant, JSON.stringify(result.receipt.results[0].evidence.mutants));
+  assert.equal(mutant.status, "Killed");
+  // Bail stops at the first failing test: the fast file's, run first.
+  assert.equal(mutant.testsCompleted, 1);
 });
 
 test("G6 measures first-source mutants with real pinned Stryker and leaves caller source untouched", (t) => {

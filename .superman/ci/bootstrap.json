@@ -23,6 +23,7 @@
     ".superman/ci/coverage.json",
     ".jscpd.json",
     "stryker.config.json",
+    "vitest.config.stryker.ts",
     ".superman/ci/critical-campaign.json",
     ".superman/ci/mutation-dispositions.json"
   ],

@@ -710,6 +710,7 @@ test("both quality hosts reject an invalid proposed baseline over an empty sourc
     {
       ".jscpd.json": readFileSync(join(repository, ".jscpd.json"), "utf8"),
       "stryker.config.json": readFileSync(join(repository, "stryker.config.json"), "utf8"),
+      "vitest.config.stryker.ts": readFileSync(join(repository, "vitest.config.stryker.ts"), "utf8"),
       "vitest.config.ts": "export default { test: { include: ['.superman/ci/critical/*.critical.test.ts'] } };\n",
     },
   );
@@ -740,6 +741,7 @@ const twinQualityBaseline = ".superman/deno-bootstrap/quality-baseline.json";
 const twinQualityInputs = {
   ".jscpd.json": readFileSync(join(repository, ".jscpd.json"), "utf8"),
   "stryker.config.json": readFileSync(join(repository, "stryker.config.json"), "utf8"),
+  "vitest.config.stryker.ts": readFileSync(join(repository, "vitest.config.stryker.ts"), "utf8"),
   "vitest.config.ts": "export default { test: { include: ['.superman/ci/critical/*.critical.test.ts'] } };\n",
 };
 
@@ -1668,10 +1670,10 @@ test("the Deno wizard clears the terminal with the Node original's escape sequen
  */
 function mutationFixture(t: TestContext, files: Record<string, string>, policy: Record<string, string> = {}) {
   const repo = fixture(t, "ticket/demo-01");
-  for (const file of [".jscpd.json", "stryker.config.json", "pnpm-lock.yaml", ".npmrc"])
+  for (const file of [".jscpd.json", "stryker.config.json", "vitest.config.stryker.ts", "pnpm-lock.yaml", ".npmrc"])
     repo.write(file, readFileSync(join(repository, file), "utf8"));
   const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
-  config.policyInputs.push(".jscpd.json", "stryker.config.json", ...Object.keys(policy));
+  config.policyInputs.push(".jscpd.json", "stryker.config.json", "vitest.config.stryker.ts", ...Object.keys(policy));
   repo.write(".superman/ci/bootstrap.json", JSON.stringify(config));
   for (const [file, content] of Object.entries(policy)) repo.write(file, content);
   const pkg = JSON.parse(readFileSync(join(repository, "package.json"), "utf8"));
