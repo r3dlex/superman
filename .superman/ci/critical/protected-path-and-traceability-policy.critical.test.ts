@@ -4,7 +4,8 @@
 // The path policy decides which paths a pull request kind may touch and
 // whether the ticket it claims exists on the approved base. Three false greens
 // live here: a ticket PR that changes protected policy, a ticket PR whose
-// traceability files are absent, and a lane of one spec (spec/<slug>--<lane>)
+// traceability files are absent, and a lane of one spec (spec/<slug>-<lane>,
+// or the legacy spec/<slug>--<lane>)
 // that changes another spec's planning surface. The policy is a process, so the
 // case runs it in-process against a fixture repository and reads what it decided.
 import { spawnSync } from "node:child_process";
@@ -154,6 +155,33 @@ describe("ticket traceability on the approved base", () => {
 });
 
 describe("lane branches of a spec", () => {
+  test("a single-hyphen lane lands on the spec its base carries and may change its planning surface", async () => {
+    const repo = fixture(fixtureContext(), "spec/demo-lane");
+    repo.write(".scratch/demo/notes.md", "# Lane evidence\n");
+    const headSha = repo.commit();
+
+    const decision = await decide(repo, "spec/demo-lane", headSha);
+
+    expect(decision.exitCode).toBe(0);
+    expect(decision.output).toContain("kind: spec (demo-lane)");
+    expect(decision.output).toContain("pr-policy: pass");
+  }, 120_000);
+
+  test("a single-hyphen lane may not change another spec's planning surface", async () => {
+    const repo = fixture(fixtureContext(), "spec/demo-lane");
+    repo.write(".scratch/demo/notes.md", "# Lane evidence\n");
+    repo.write(".scratch/other/spec.md", "# Another spec's planning surface\n");
+    const headSha = repo.commit();
+
+    const decision = await decide(repo, "spec/demo-lane", headSha);
+
+    expect(decision.exitCode).toBe(1);
+    expect(decision.output).toContain(
+      "::error file=.scratch/other/spec.md::spec-kind PRs may not change this path (no source code at Gate 1)",
+    );
+    expect(decision.output).not.toContain("::error file=.scratch/demo/");
+  }, 120_000);
+
   test("a lane pull request may change its spec's planning surface", async () => {
     const repo = fixture(fixtureContext(), "spec/demo--lane");
     repo.write(".scratch/demo/notes.md", "# Lane evidence\n");

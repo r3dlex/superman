@@ -157,9 +157,10 @@ test("a lane branch may not change another spec's scratch directory", (t) => {
   assert.doesNotMatch(result.output, /file=\.scratch\/superman-v0\//u);
 });
 
-test("a single hyphen names a spec of its own, not a lane", (t) => {
-  // Only the explicit -- separator makes a lane: spec/superman-v0-snapshot-scan
-  // is the spec superman-v0-snapshot-scan, and .scratch/superman-v0/ is not its own.
+test("a single hyphen with no landing spec on the base names a spec of its own", (t) => {
+  // No hyphen-boundary prefix of superman-v0-snapshot-scan has a spec.md on
+  // the base, so the branch is the new spec superman-v0-snapshot-scan, and
+  // .scratch/superman-v0/ is not its own.
   const repo = fixture(t, "spec/superman-v0-snapshot-scan");
   repo.write(".scratch/superman-v0/gate1-preparation.md", "# Gate 1 preparation\n");
   const result = repo.check();
@@ -167,6 +168,58 @@ test("a single hyphen names a spec of its own, not a lane", (t) => {
   assert.match(
     result.output,
     /::error file=\.scratch\/superman-v0\/gate1-preparation\.md::spec-kind PRs may not change this path/u,
+  );
+});
+
+/** A fixture whose approved base also carries the specs `slugs`, on `branch`. */
+function multiSpecFixture(t: TestContext, branch: string, slugs: string[]) {
+  const repo = fixture(t, branch);
+  repo.git("switch", "--quiet", "main");
+  for (const slug of slugs) repo.write(`.scratch/${slug}/spec.md`, `# Approved spec ${slug}\n`);
+  repo.git("add", "--all");
+  repo.git("commit", "--quiet", "-m", "approved specs");
+  repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  repo.git("switch", "--quiet", "-C", branch);
+  return repo;
+}
+
+test("a single-hyphen lane spec/<slug>-<lane> lands on the spec whose spec.md the base carries", (t) => {
+  const repo = fixture(t, "spec/demo-lane");
+  repo.write(".scratch/demo/notes.md", "# Lane evidence\n");
+  const result = repo.check();
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /^kind: spec \(demo-lane\)$/mu);
+});
+
+test("the landing spec is the longest hyphen-boundary prefix with a spec on the base, by exact directory", (t) => {
+  // demo and demo-two are both specs: spec/demo-two-lane lands on demo-two,
+  // so it may change .scratch/demo-two/ and not .scratch/demo/.
+  const repo = multiSpecFixture(t, "spec/demo-two-lane", ["demo-two"]);
+  repo.write(".scratch/demo-two/notes.md", "# Lane evidence\n");
+  repo.write(".scratch/demo/notes.md", "# Not this lane's spec\n");
+  const result = repo.check();
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /::error file=\.scratch\/demo\/notes\.md::spec-kind PRs may not change this path/u);
+  assert.doesNotMatch(result.output, /file=\.scratch\/demo-two\//u);
+});
+
+test("spec/<slug> itself still lands on its own spec when a shorter prefix is a spec too", (t) => {
+  const repo = multiSpecFixture(t, "spec/demo-two", ["demo-two"]);
+  repo.write(".scratch/demo-two/notes.md", "# Spec evidence\n");
+  const result = repo.check();
+  assert.equal(result.status, 0, result.output);
+});
+
+test("a branch that extends an existing slug is judged as a lane of that slug, even for a new spec", (t) => {
+  // Documented consequence: spec/demo-new-idea cannot found .scratch/demo-new-idea/
+  // while demo is a spec on the base; a new spec needs a name no spec prefixes.
+  const repo = fixture(t, "spec/demo-new-idea");
+  repo.write(".scratch/demo-new-idea/spec.md", "# A new spec\n");
+  const result = repo.check();
+  assert.equal(result.status, 1, result.output);
+  assert.match(
+    result.output,
+    /::error file=\.scratch\/demo-new-idea\/spec\.md::spec-kind PRs may not change this path/u,
   );
 });
 

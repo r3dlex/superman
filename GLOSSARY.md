@@ -80,7 +80,15 @@ _Avoid_: locked file, frozen file
 
 **Ratchet**:
 A quality baseline that ticket work may only tighten: mutation scores may rise or hold, and duplication percentages may fall or hold. Mutation regressions are judged over equivalent source scopes.
-_Avoid_: threshold (a ratchet moves), budget
+_Avoid_: threshold (a ratchet moves); budget for the ratchet itself (`quality.mutation.budget` is the fast lane's mutant budget, which routes a selection, not a floor)
+
+**Corpus lane**:
+The whole declared product `src/` mutation measurement: the nightly run and a spec-kind baseline refresh. It is not the weekly broad audit.
+_Avoid_: broad audit (that is the whole operational inventory)
+
+**Broad audit**:
+The weekly and release-bound whole approved operational mutation inventory, including product, bootstrap/verifier and governing rule code. It is not the nightly product corpus lane.
+_Avoid_: corpus lane (that is the nightly product scope)
 
 **Receipt**:
 The evidence record of one gate run, including its inputs, outcomes and evaluated revisions. A PR integration receipt distinguishes the PR head, tested base and tested merge result.

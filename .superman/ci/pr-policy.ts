@@ -302,7 +302,8 @@ function effectivePolicy(base: string): { paths: Set<string>; findings: Finding[
           // A lock can freeze a local package's destination without freezing its bytes.
           if (!ref.startsWith(".")) {
             // Only the existing external Vitest helper has a reviewed resolution profile.
-            // Pin/lock/workspace changes must establish a new profile at Gate 1.
+            // Pin/lock/workspace changes must establish a new profile at Gate 1. Each
+            // reviewed lock stays listed, so the base of a lock change still resolves.
             if (
               ref === "vitest/config" &&
               file === "vitest.config.ts" &&
@@ -310,9 +311,14 @@ function effectivePolicy(base: string): { paths: Set<string>; findings: Finding[
               JSON.parse(readAt(revision, "package.json") ?? "{}").devDependencies?.vitest === "5.0.5" &&
               JSON.parse(readAt(revision, ".superman/ci/bootstrap.json") ?? "{}").tools?.vitest === "5.0.5" &&
               !tree.has("pnpm-workspace.yaml") &&
-              createHash("sha256")
-                .update(readAt(revision, "pnpm-lock.yaml") ?? "")
-                .digest("hex") === "cdeabea99c80d8d4bbb3bf09d7f9677defbcd94ec22a0064d9c0b1159091772b"
+              [
+                "cdeabea99c80d8d4bbb3bf09d7f9677defbcd94ec22a0064d9c0b1159091772b",
+                "d5c245a6ce12ceebcf175d9eb4f1569486e36e590db1e17dece40590ec2755ed",
+              ].includes(
+                createHash("sha256")
+                  .update(readAt(revision, "pnpm-lock.yaml") ?? "")
+                  .digest("hex"),
+              )
             )
               continue;
             throw new Error("Package policy resolution requires reviewed input modeling");
@@ -586,11 +592,23 @@ function main(): number {
   if (!spec) findings.push(...checkConfiguredFields(base));
 
   if (spec) {
-    // The lane form spec/<slug>--<lane> is judged as spec/<slug> (GC04): the
-    // suffix is stripped before the allow-list is built, so a lane carries its
-    // spec's .scratch/<slug>/ evidence under its own name and gains no other path.
-    // A spec slug therefore never contains "--"; the first "--" ends it.
-    const slug = spec[1].split("--")[0];
+    // A lane is judged as its landing spec (GC04): it carries that spec's
+    // .scratch/<slug>/ evidence under its own name and gains no other path.
+    // The lane form is spec/<slug>-<lane>: the landing slug is the longest
+    // hyphen-boundary prefix of the name whose .scratch/<prefix>/spec.md the
+    // base carries, by exact directory, and the whole name when none does (a
+    // new spec). So a name that extends an existing slug is a lane of it,
+    // even when it means a new spec. The legacy spec/<slug>--<lane> form
+    // stays: everything before the first "--" is the slug.
+    const name = spec[1];
+    const prefixes = name.includes("--")
+      ? [name.split("--")[0]]
+      : [...name.matchAll(/-/gu)].map((hyphen) => name.slice(0, hyphen.index)).concat(name);
+    const slug =
+      prefixes.length === 1
+        ? prefixes[0]
+        : ([...prefixes].reverse().find((prefix) => gitOk(["cat-file", "-e", `${base}:.scratch/${prefix}/spec.md`])) ??
+          name);
     const allowed = [`.scratch/${slug}/**`, ...policy.globs, ...policy.paths, ...SPEC_EXTRA, ...KNOWLEDGE];
     for (const f of files) {
       if (f === "src" || f.startsWith("src/") || !matchesAny(f, allowed))

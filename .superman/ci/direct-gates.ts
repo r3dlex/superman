@@ -20,14 +20,19 @@ export type FailureKind =
   | "stale-report"
   | "skipped-required-work"
   | "policy-refusal"
-  | "critical-survivor";
+  | "critical-survivor"
+  | "mutation-survivor"
+  | "slow-lane-required";
 
 export class GateFailure extends Error {
   readonly kind: FailureKind;
-  constructor(kind: FailureKind, message: string) {
+  /** Fields the failed result records in the receipt beside its reason. */
+  readonly evidence?: Record<string, unknown>;
+  constructor(kind: FailureKind, message: string, evidence?: Record<string, unknown>) {
     super(message);
     this.name = "GateFailure";
     this.kind = kind;
+    if (evidence) this.evidence = evidence;
   }
 }
 

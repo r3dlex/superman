@@ -1284,6 +1284,8 @@ type Measurement = {
   files: string[];
   mutationScore: number;
   totalMutants: number;
+  /** Mutants of a declared excluded mutator: instrumented, never measured. */
+  excluded: number;
   counts: Record<string, number>;
   survivors: Record<string, unknown>[];
   mutants: Record<string, unknown>[];
@@ -1770,6 +1772,14 @@ export async function qualityGate(
           JSON.stringify(report.config.mutate) !== JSON.stringify(replay ? [replay] : after)
         )
           throw new GateFailure("incomplete-report", `${gate}: unknown Stryker schema or mismatched execution/scope`);
+        // The declared excluded mutators are the measured configuration's
+        // own: Stryker instruments their mutants and reports each Ignored with
+        // a fixed reason, so the report must run the declaration the snapshot
+        // carries, and only those mutants leave the measured population.
+        const excludedMutations: string[] =
+          JSON.parse(readFileSync(join(snapshot, "stryker.config.json"), "utf8")).mutator?.excludedMutations ?? [];
+        if (JSON.stringify(report.config.mutator?.excludedMutations ?? []) !== JSON.stringify(excludedMutations))
+          throw new GateFailure("incomplete-report", `${gate}: Stryker ran a different excluded-mutator set`);
         if (
           !knownKeys(report.thresholds, ["high", "low", "break"]) ||
           ![report.thresholds.high, report.thresholds.low].every(
@@ -1820,6 +1830,7 @@ export async function qualityGate(
           Pending: 0,
         };
         const ids = new Set<string>();
+        let excluded = 0;
         const mutants: Record<string, unknown>[] = [];
         for (const file of after) {
           const entry = report.files[file];
@@ -1916,6 +1927,14 @@ export async function qualityGate(
                 "incomplete-report",
                 `${gate}: inconsistent Stryker mutant status/completion evidence`,
               );
+            if (
+              mutant.status === "Ignored" &&
+              excludedMutations.includes(mutant.mutatorName) &&
+              mutant.statusReason === `Ignored because of excluded mutation "${mutant.mutatorName}"`
+            ) {
+              excluded++;
+              continue;
+            }
             counts[mutant.status]++;
             const { duration: _duration, ...stable } = mutant;
             const { identity, unit, start, end } = mutantIdentity(mutant, shape);
@@ -2068,13 +2087,14 @@ export async function qualityGate(
             "critical-survivor",
             `${gate}: unresolved mandatory critical outcome(s), whatever the aggregate score: ${JSON.stringify(
               unresolved.map(({ critical, file, identity, status }) => ({ group: critical, file, identity, status })),
-            )}; Killed/totalMutants ${counts.Killed}/${ids.size}`,
+            )}; Killed/totalMutants ${counts.Killed}/${ids.size - excluded}`,
           );
         const survivors = mutants.filter((mutant) => mutant.status === "Survived" || mutant.status === "NoCoverage");
         return {
           files: after,
-          mutationScore: (100 * counts.Killed) / ids.size,
-          totalMutants: ids.size,
+          mutationScore: ids.size - excluded ? (100 * counts.Killed) / (ids.size - excluded) : 100,
+          totalMutants: ids.size - excluded,
+          excluded,
           counts,
           survivors,
           mutants,

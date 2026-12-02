@@ -66,6 +66,8 @@
     "mutation": {
       "scope": ["src/**/*.ts", "!**/*.test.ts"],
       "pullRequestScope": ["src/**/*.ts", "!**/*.test.ts"],
+      "pullRequestSelection": "changed-hunks",
+      "budget": 40,
       "concurrency": 4,
       "critical": [
         {
@@ -135,6 +137,12 @@
     {
       "workflow": ".github/workflows/ci.yml",
       "job": "bootstrap (ubuntu-24.04-arm)",
+      "app": "github-actions",
+      "appId": 15368
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "g6-slow",
       "app": "github-actions",
       "appId": 15368
     }

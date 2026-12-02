@@ -23,7 +23,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { fixtureEnvironment } from "../../ci/fixture-env.ts";
-import { fixture, forgeRunEnv } from "../../ci/raw-fixture.ts";
+import { fixture, forgeRunEnv, interceptPnpm } from "../../ci/raw-fixture.ts";
 import { runOwned } from "../../ci/replay.ts";
 import { DENO_LAUNCH_FLAGS, DENO_PERMISSIONS } from "../exec.ts";
 import { parseNodeVersion } from "../replay.ts";
@@ -1862,4 +1862,43 @@ test("both quality hosts refuse a named fault that its declared case did not kil
   assert.equal(observed.deno.status, 1, observed.deno.output);
   assert.equal(decisions(observed.denoEvidence)[0]?.kind, "critical-survivor");
   assert.match(observed.deno.output, /a !== 50->false","status":"Killed"/u);
+});
+
+/** Both hosts' G6 over one measured source whose Stryker report the interceptor rewrites. */
+function rewrittenReportParity(t: TestContext, rewrite: string): Observed {
+  const repo = mutationFixture(t, {
+    "src/classify.ts": "export function classify(value: number) { return value > 0 ? 'positive' : 'other'; }\n",
+    "test/classify.test.ts":
+      "import { expect, test } from 'vitest'; import { classify } from '../src/classify.ts'; test('sides', () => { expect(classify(1)).toBe('positive'); expect(classify(0)).toBe('other'); });\n",
+  });
+  interceptPnpm(
+    repo.root,
+    `if (args.includes('stryker') && args.includes('run') && !args.includes('--dryRunOnly')) { const path = process.cwd() + '/.superman-ci/mutation.json'; const report = JSON.parse(readFileSync(path, 'utf8')); ${rewrite} writeFileSync(path, JSON.stringify(report)); }`,
+  );
+  return observe(repo, "G6", "ticket/demo-01");
+}
+
+test("both quality hosts refuse an Ignored mutant no declared exclusion caused", (t) => {
+  const observed = rewrittenReportParity(
+    t,
+    "const m = Object.values(report.files)[0].mutants.find((m) => m.replacement === 'value >= 0'); m.status = 'Ignored'; m.statusReason = 'Ignored because of excluded mutation \"EqualityOperator\"'; delete m.killedBy; delete m.coveredBy; delete m.testsCompleted;",
+  );
+  // The refusal lists the outcomes, and only the Node evaluator sorts them
+  // yet (the deterministic outcome order is in the Deno cutover row), so the
+  // two hosts are compared on the decision, not on the listing's bytes.
+  assert.equal(observed.node.status, 1, observed.node.output);
+  assert.equal(observed.deno.status, 1, observed.deno.output);
+  assert.deepEqual(decisions(observed.denoEvidence)[0]?.kind, decisions(observed.nodeEvidence)[0]?.kind);
+  assert.match(observed.node.output, /incomplete or ambiguous mutation outcomes/u);
+  assert.match(observed.deno.output, /incomplete or ambiguous mutation outcomes/u);
+});
+
+test("both quality hosts refuse a declared exclusion the report's configuration did not apply", (t) => {
+  const observed = rewrittenReportParity(
+    t,
+    "report.config.mutator = { ...report.config.mutator, excludedMutations: [] };",
+  );
+  assertParity(observed);
+  assert.equal(observed.deno.status, 1, observed.deno.output);
+  assert.match(observed.deno.output, /Stryker ran a different excluded-mutator set/u);
 });

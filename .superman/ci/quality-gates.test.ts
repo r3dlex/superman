@@ -1,9 +1,10 @@
 // Approved raw-gates process seam; coverage depends on all product source src/**.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, symlinkSync, utimesSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
+import { GateFailure } from "./direct-gates.ts";
 import { fixtureEnvironment } from "./fixture-env.ts";
 import { introducedSurvivors, qualityGate } from "./quality.ts";
 import { fixture, interceptPnpm } from "./raw-fixture.ts";
@@ -30,6 +31,15 @@ function qualityFixture(t: TestContext, branch = "ticket/demo-01", setup?: (repo
     repo.write(file, readFileSync(join(root, file), "utf8"));
   const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
   config.policyInputs.push(".jscpd.json", "stryker.config.json");
+  config.quality = {
+    ...(config.quality ?? {}),
+    mutation: {
+      ...(config.quality?.mutation ?? {}),
+      pullRequestSelection: "changed-hunks",
+      // The reviewed fast-lane budget, as the repository declares it.
+      budget: JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8")).quality.mutation.budget,
+    },
+  };
   repo.write(".superman/ci/bootstrap.json", JSON.stringify(config));
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   repo.write(
@@ -54,8 +64,14 @@ function repeatedSource() {
   return `export function repetitive(value: number) {\n${Array.from({ length: 15 }, (_, i) => `  value = value + ${i + 1};`).join("\n")}\n  return value;\n}\n`;
 }
 
-function reviewedMutationFixture(t: TestContext) {
-  const repo = qualityFixture(t);
+function reviewedMutationFixture(t: TestContext, budget?: number, setup?: (repo: ReturnType<typeof fixture>) => void) {
+  const repo = qualityFixture(t, "ticket/demo-01", (repo) => {
+    setup?.(repo);
+    if (budget === undefined) return;
+    const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
+    config.quality.mutation.budget = budget;
+    repo.write(".superman/ci/bootstrap.json", JSON.stringify(config));
+  });
   repo.write(
     "src/classify.ts",
     "export function classify(value: number) { return value > 0 ? 'positive' : 'other'; }\n",
@@ -66,7 +82,10 @@ function reviewedMutationFixture(t: TestContext) {
     "import { test, expect } from 'vitest'; import { classify } from '../src/classify.ts'; import { unused } from '../src/weak.ts'; test('boundary and both sides', () => { expect(typeof unused).toBe('function'); expect(classify(1)).toBe('positive'); expect(classify(0)).toBe('other'); expect(classify(-1)).toBe('other'); });\n",
   );
   repo.commit();
-  const measured = repo.runGate("G6");
+  // The fixture's own initialization measures a real Stryker report; under
+  // the declared four-file test concurrency its child needs the product's
+  // own mutation budget, not the 45 s fixture default.
+  const measured = repo.runGate("G6", [], {}, 120_000);
   assert.equal(measured.status, 0, measured.output);
   const initial = measured.receipt.results[0];
   assert.ok(initial.metrics.mutationScore > 0 && initial.metrics.mutationScore < 100);
@@ -82,6 +101,16 @@ function reviewedMutationFixture(t: TestContext) {
   repo.commit();
   repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
   return { ...repo, initial };
+}
+
+/** `reviewedMutationFixture` with a registered mutation-dispositions input. */
+function dispositionMutationFixture(t: TestContext, dispositions: Record<string, unknown>[] = []) {
+  return reviewedMutationFixture(t, undefined, (repo) => {
+    const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
+    config.policyInputs.push(".superman/ci/mutation-dispositions.json");
+    repo.write(".superman/ci/mutation-dispositions.json", JSON.stringify({ version: 1, dispositions }));
+    repo.write(".superman/ci/bootstrap.json", JSON.stringify(config));
+  });
 }
 
 function measuredCandidate(t: TestContext, gate: string, mismatchedDeclaration?: string) {
@@ -173,8 +202,10 @@ test("G6 measures first-source mutants with real pinned Stryker and leaves calle
   const outcome = result.receipt.results.find((entry: { gate: string }) => entry.gate === "G6");
   assert.match(outcome.reason, /measured initialization/u);
   assert.equal(outcome.metrics.mutationScore, 100);
-  assert.equal(outcome.metrics.totalMutants, 7);
-  assert.equal(outcome.metrics.counts.Killed, 7);
+  // Seven instrumented; the two string literals are declared exclusions.
+  assert.equal(outcome.metrics.totalMutants, 5);
+  assert.equal(outcome.metrics.excluded, 2);
+  assert.equal(outcome.metrics.counts.Killed, 5);
   assert.deepEqual(outcome.metrics.survivors, []);
   assert.deepEqual(outcome.evidence.files, ["src/classify.ts"]);
   assert.equal(outcome.evidence.restored, true);
@@ -633,29 +664,72 @@ test("G5 enforces the reviewed measured percentage over the real full corpus", (
   assert.equal(regression.receipt.verdict, "fail");
 });
 
-test("G6 compares equivalent changed-existing scope, not a global floor, and measures new files separately", (t) => {
-  const repo = reviewedMutationFixture(t);
+/** A pull-request candidate over the reviewed fixture: one killed line added to weak.ts, plus `extra` files. */
+function changedLineCandidate(repo: ReturnType<typeof reviewedMutationFixture>, extra: Record<string, string>) {
   repo.write(
     "src/weak.ts",
-    "// existing file changed, without inventing new coverage\nexport function unused(value: number) { return value > 10 ? 'high' : 'low'; }\n",
+    "export function unused(value: number) { return value > 10 ? 'high' : 'low'; }\n" +
+      "export const marker = 2 + 3;\n",
   );
-  repo.write("src/new.ts", "export function added(value: number) { return value > 20 ? 'yes' : 'no'; }\n");
   repo.write(
-    "test/new.test.ts",
-    "import { test, expect } from 'vitest'; import { added } from '../src/new.ts'; test('new API is exported', () => expect(typeof added).toBe('function'));\n",
+    "test/weak.test.ts",
+    "import { test, expect } from 'vitest'; import { marker } from '../src/weak.ts'; test('marker', () => { expect(marker).toBe(5); });\n",
   );
-  repo.commit();
-  const result = repo.runGate("G6");
-  assert.equal(result.status, 0, result.output);
-  const outcome = result.receipt.results[0];
-  assert.deepEqual(outcome.metrics.comparison.files, ["src/weak.ts"]);
-  assert.equal(outcome.metrics.comparison.base.mutationScore, 0);
-  assert.equal(outcome.metrics.comparison.candidate.mutationScore, 0);
-  assert.ok(repo.initial.metrics.mutationScore > outcome.metrics.comparison.candidate.mutationScore);
-  assert.deepEqual(outcome.metrics.initialization.files, ["src/new.ts"]);
-  assert.equal(outcome.metrics.initialization.mutationScore, 0);
-  assert.ok(outcome.metrics.initialization.survivors.length > 0);
-  assert.match(outcome.reason, /new files.*measured initialization/u);
+  for (const [path, text] of Object.entries(extra)) repo.write(path, text);
+  return repo.commit();
+}
+
+test("G6 measures changed files and new files whole, judging a changed file's added lines", (t) => {
+  const repo = reviewedMutationFixture(t);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  // The unchanged `unused` function (NoCoverage in the base) must not be
+  // re-measured; the new file is measured whole, in this lane.
+  const head = changedLineCandidate(repo, {
+    "src/new.ts": "export function added(value: number) { return value + 20; }\n",
+    "test/new.test.ts":
+      "import { test, expect } from 'vitest'; import { added } from '../src/new.ts'; test('added', () => { expect(added(1)).toBe(21); });\n",
+  });
+  const outcome = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+  });
+  assert.equal(outcome.status, "pass", JSON.stringify(outcome));
+  const metrics = outcome.metrics as {
+    comparison?: { files: string[]; base?: unknown; blocking: number; candidate: { totalMutants: number } };
+    initialization?: unknown;
+  };
+  assert.deepEqual(metrics.comparison?.files, ["src/new.ts", "src/weak.ts"]);
+  assert.equal(metrics.comparison?.base, undefined);
+  // Both files are measured whole: weak.ts's five measured mutants (four on
+  // the untouched NoCoverage line) and its added line's one, and new.ts's two
+  // (the body and the +). Only the added line's and new.ts's three block.
+  assert.equal(metrics.comparison?.candidate.totalMutants, 8);
+  assert.equal(metrics.comparison?.blocking, 3);
+  assert.equal(metrics.initialization, undefined);
+  assert.equal(outcome.notChecked, undefined);
+});
+
+test("a new file's survivor fails the pull-request lane instead of being deferred", (t) => {
+  const repo = reviewedMutationFixture(t);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  const head = changedLineCandidate(repo, {
+    "src/new.ts": "export function added(value: number) { return value > 20 ? 'yes' : 'no'; }\n",
+  });
+  assert.throws(
+    () =>
+      qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+        scope: "full",
+        changedFiles: [],
+        mutation: "pull-request",
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof GateFailure);
+      assert.equal(error.kind, "mutation-survivor");
+      assert.ok(changedLineSurvivors(error).every(({ file }) => file === "src/new.ts"));
+      return true;
+    },
+  );
 });
 
 test("G5 rejects unknown JSON schemas even when real jscpd exits successfully", (t) => {
@@ -683,21 +757,529 @@ test("quality snapshots never treat source aliases as owned mutation or scan inp
   assert.equal(readFileSync(join(repo.root, "src/clone-a.ts"), "utf8"), before);
 });
 
-test("G6 rejects actual comparable-scope regression even when the candidate exceeds the global floor", (t) => {
+/** The changed-line survivors a refused pull-request G6 run reports. */
+function changedLineSurvivors(error: GateFailure): { file: string; identity: string; status: string }[] {
+  const match = /changed-line mutation survivor\(s\): (\[.*\])$/u.exec(error.message);
+  assert.ok(match, error.message);
+  return JSON.parse(match[1]);
+}
+
+/** A candidate whose selection (one weak.ts line, two new.ts mutants) is three instrumented mutants. */
+function overBudgetCandidate(repo: ReturnType<typeof reviewedMutationFixture>) {
+  return changedLineCandidate(repo, {
+    "src/new.ts": "export function added(value: number) { return value + 20; }\n",
+    "test/new.test.ts":
+      "import { test, expect } from 'vitest'; import { added } from '../src/new.ts'; test('added', () => { expect(added(1)).toBe(21); });\n",
+  });
+}
+
+test("the ci stage hands a slow-lane-required G6 to g6-slow as deferred, never pass and never a job failure", (t) => {
+  const repo = reviewedMutationFixture(t, 2);
+  overBudgetCandidate(repo);
+  const ci = repo.runGate("G6", ["--stage", "ci", "--mutation-lane", "fast"], {}, 120_000);
+  assert.equal(ci.status, 0, ci.output);
+  const result = ci.receipt.results[0];
+  assert.equal(result.status, "deferred");
+  assert.equal(result.reason, "slow lane: g6-slow carries the verdict");
+  assert.equal(result.kind, "slow-lane-required");
+  assert.deepEqual(result.slowLane, { required: true, mutants: 10, budget: 2 });
+  assert.equal(ci.receipt.verdict, "deferred");
+  // A local stage has no g6-slow job to carry the verdict: it stays a failure.
+  const local = repo.runGate("G6", ["--mutation-lane", "fast"], {}, 120_000);
+  assert.equal(local.status, 1, local.output);
+  assert.equal(local.receipt.results[0].status, "fail");
+  assert.equal(local.receipt.verdict, "fail");
+});
+
+test("a recorded mutation refresh is measured whole, cites its decision and shows the floor it moves", (t) => {
+  const previousRef = process.env.HEAD_REF;
+  process.env.HEAD_REF = "spec/demo";
+  t.after(() => {
+    if (previousRef === undefined) delete process.env.HEAD_REF;
+    else process.env.HEAD_REF = previousRef;
+  });
   const repo = reviewedMutationFixture(t);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  const floor = repo.initial.metrics.mutationScore as number;
+  // The refresh moves a measurement input: the declared per-mutant floor.
+  const config = JSON.parse(readFileSync(join(repo.root, "stryker.config.json"), "utf8"));
+  repo.write("stryker.config.json", JSON.stringify({ ...config, timeoutMS: config.timeoutMS + 1 }));
+  const record = (fields: Record<string, unknown>) => {
+    repo.write("superman.ratchet.json", JSON.stringify({ jscpdPct: 0, mutationScore: floor, ...fields }));
+    return repo.commit();
+  };
+  const run = (head: string) =>
+    qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+      scope: "full",
+      changedFiles: [],
+      mutation: "pull-request",
+    });
+  let identity: string | undefined;
+  assert.throws(
+    () => run(record({ qualityInputsHash: repo.initial.evidence.qualityInputsHash })),
+    (error: unknown) => {
+      identity = /actual ([a-f0-9]{64})/u.exec(String(error))?.[1];
+      return identity !== undefined;
+    },
+  );
+  // Without a cited decision the refresh is refused before it is measured.
+  assert.throws(
+    () => run(record({ qualityInputsHash: identity })),
+    /baseline refresh must cite the decision that approves it/u,
+  );
+  const outcome = run(record({ qualityInputsHash: identity, decision: "gate1-preparation.md#49" }));
+  assert.equal(outcome.status, "pass", JSON.stringify(outcome));
+  assert.deepEqual((outcome.evidence as { floor?: unknown }).floor, {
+    from: floor,
+    to: floor,
+    decision: "gate1-preparation.md#49",
+  });
+  assert.match(
+    outcome.reason ?? "",
+    /verified baseline refresh: mutation floor .* -> .* \(decision gate1-preparation\.md#49\)/u,
+  );
+  // The same record on an ordinary branch is refused: the candidate's own
+  // identity is not proof that a spec-kind PR reviewed the change.
+  process.env.HEAD_REF = "ticket/demo-01";
+  assert.throws(
+    () => run(record({ qualityInputsHash: identity, decision: "gate1-preparation.md#49" })),
+    /only a spec-kind PR can refresh a recorded baseline/u,
+  );
+});
+
+test("a selection over the declared budget fails the fast lane as slow-lane-required before measuring", (t) => {
+  const repo = reviewedMutationFixture(t, 2);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  const head = overBudgetCandidate(repo);
+  assert.throws(
+    () =>
+      qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+        scope: "full",
+        changedFiles: [],
+        mutation: "pull-request",
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof GateFailure);
+      assert.equal(error.kind, "slow-lane-required");
+      assert.match(error.message, /slow lane required/u);
+      assert.deepEqual(error.evidence, { slowLane: { required: true, mutants: 10, budget: 2 } });
+      return true;
+    },
+  );
+});
+
+test("the fast lane's 60 s bounds its whole Stryker part, the count and the measurement together", (t) => {
+  const repo = reviewedMutationFixture(t);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  const head = changedLineCandidate(repo, {});
+  // Each Stryker call stays well inside 60 s on its own (40 s and 30 s of
+  // added wait); together they spend more than the fast lane's 60 s.
+  interceptPnpm(
+    repo.root,
+    "if (args.includes('stryker') && args.includes('run')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, args.includes('--dryRunOnly') ? 40_000 : 30_000);",
+  );
+  const env = { ...fixtureEnvironment(), PATH: `${join(repo.root, ".tools")}${delimiter}${fixtureEnvironment().PATH}` };
+  assert.throws(
+    () => qualityGate("G6", repo.root, base, head, env, { scope: "full", changedFiles: [], mutation: "pull-request" }),
+    (error: unknown) => {
+      assert.ok(error instanceof GateFailure, String(error));
+      assert.equal(error.kind, "failed-command");
+      return true;
+    },
+  );
+});
+
+test("the slow lane measures the over-budget selection under the same rule", (t) => {
+  const repo = reviewedMutationFixture(t, 2);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  const head = overBudgetCandidate(repo);
+  const outcome = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+    slowLane: true,
+  });
+  assert.equal(outcome.status, "pass", JSON.stringify(outcome));
+  const comparison = (outcome.metrics as { comparison?: { blocking: number; candidate: { totalMutants: number } } })
+    .comparison;
+  assert.equal(comparison?.candidate.totalMutants, 8);
+  assert.equal(comparison?.blocking, 3);
+  assert.deepEqual((outcome.evidence as { slowLane?: unknown }).slowLane, { required: true, mutants: 10, budget: 2 });
+});
+
+test("the slow lane is n/a when the fast lane's budget covers the selection", (t) => {
+  const repo = reviewedMutationFixture(t, 10);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  const head = overBudgetCandidate(repo);
+  const outcome = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+    slowLane: true,
+  });
+  assert.equal(outcome.status, "n/a", JSON.stringify(outcome));
+  assert.match(outcome.reason ?? "", /within the fast lane's budget/u);
+});
+
+test("the receipt names a slow-lane-required G6 with its count and budget", (t) => {
+  const repo = reviewedMutationFixture(t, 2);
+  overBudgetCandidate(repo);
+  const fast = repo.runGate("G6", ["--mutation-lane", "fast"], {}, 120_000);
+  assert.equal(fast.status, 1, fast.output);
+  const result = fast.receipt.results[0];
+  assert.equal(result.kind, "slow-lane-required");
+  assert.deepEqual(result.slowLane, { required: true, mutants: 10, budget: 2 });
+  const slow = repo.runGate("G6", ["--mutation-lane", "slow"], {}, 120_000);
+  assert.equal(slow.status, 0, slow.output);
+  assert.equal(slow.receipt.mutationLane, "slow");
+  assert.equal(slow.receipt.results[0].status, "pass");
+});
+
+test("G6 rejects a changed-line survivor even when the candidate exceeds the global floor", (t) => {
+  const repo = reviewedMutationFixture(t);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  // Change a code line (`>` becomes `>=`) and drop the boundary assertion that
+  // would kill the `>=` -> `>` mutant: it survives on the changed line.
+  repo.write(
+    "src/classify.ts",
+    "export function classify(value: number) { return value >= 0 ? 'positive' : 'other'; }\n",
+  );
+  const originalTests = readFileSync(join(repo.root, "test/classify.test.ts"), "utf8");
+  repo.write("test/classify.test.ts", originalTests.replace("expect(classify(0)).toBe('other');", ""));
+  const head = repo.commit();
+  assert.throws(
+    () =>
+      qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+        scope: "full",
+        changedFiles: [],
+        mutation: "pull-request",
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof GateFailure);
+      assert.equal(error.kind, "mutation-survivor");
+      assert.match(error.message, /src\/classify\.ts/);
+      return true;
+    },
+  );
+});
+
+test("G6 keeps the whole-file comparable-scope rejection in the full lane", (t) => {
+  const repo = reviewedMutationFixture(t);
+  const base = repo.git("rev-parse", "HEAD").trim();
   repo.write(
     "src/classify.ts",
     "// changed existing file\nexport function classify(value: number) { return value > 0 ? 'positive' : 'other'; }\n",
   );
   const originalTests = readFileSync(join(repo.root, "test/classify.test.ts"), "utf8");
   repo.write("test/classify.test.ts", originalTests.replace("expect(classify(0)).toBe('other');", ""));
+  const head = repo.commit();
+  assert.throws(
+    () =>
+      qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+        scope: "full",
+        changedFiles: [],
+        mutation: "full",
+      }),
+    /comparable-scope mutation regression/u,
+  );
+});
+
+test("a NoCoverage changed-line mutant fails the pull-request lane", (t) => {
+  const repo = reviewedMutationFixture(t);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  repo.write(
+    "src/classify.ts",
+    "export function classify(value: number) { return value > 0 ? 'positive' : 'other'; }\n" +
+      "export const marker = 1 + 1;\n",
+  );
+  const head = repo.commit();
+  // The marker's changed-line mutant is measured; force its raw outcome to
+  // NoCoverage so the lane must still refuse it as a survivor.
+  interceptPnpm(
+    repo.root,
+    "if (args.includes('stryker') && args.includes('run') && !args.includes('--dryRunOnly')) { const path = process.cwd() + '/.superman-ci/mutation.json'; const report = JSON.parse(readFileSync(path, 'utf8')); for (const entry of Object.values(report.files)) for (const m of entry.mutants) if (m.status === 'Survived') { m.status = 'NoCoverage'; delete m.coveredBy; delete m.killedBy; } writeFileSync(path, JSON.stringify(report)); }",
+  );
+  const env = {
+    ...fixtureEnvironment(),
+    PATH: `${join(repo.root, ".tools")}${delimiter}${fixtureEnvironment().PATH}`,
+  };
+  assert.throws(
+    () =>
+      qualityGate("G6", repo.root, base, head, env, {
+        scope: "full",
+        changedFiles: [],
+        mutation: "pull-request",
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof GateFailure);
+      assert.equal(error.kind, "mutation-survivor");
+      assert.ok(changedLineSurvivors(error).some(({ status }) => status === "NoCoverage"));
+      return true;
+    },
+  );
+});
+
+test("a reviewed disposition resolves a changed-line survivor in the pull-request lane", (t) => {
+  const classifySource =
+    "export function classify(value: number) { return value > 0 ? 'positive' : 'other'; }\n" +
+    "export const marker = 1 + 1;\n";
+  // Measure the survivor's identity in a fixture with no disposition.
+  const probe = reviewedMutationFixture(t);
+  const probeBase = probe.git("rev-parse", "HEAD").trim();
+  probe.write("src/classify.ts", classifySource);
+  const probeHead = probe.commit();
+  let identity: string | undefined;
+  try {
+    qualityGate("G6", probe.root, probeBase, probeHead, fixtureEnvironment(), {
+      scope: "full",
+      changedFiles: [],
+      mutation: "pull-request",
+    });
+  } catch (error) {
+    assert.ok(error instanceof GateFailure);
+    assert.equal(error.kind, "mutation-survivor");
+    identity = changedLineSurvivors(error)[0].identity;
+  }
+  assert.ok(identity, "expected a changed-line survivor");
+  // A fresh fixture records the reviewed equivalence alongside its baseline,
+  // so the exact changed-line survivor resolves in the pull-request lane.
+  const repo = dispositionMutationFixture(t, [
+    {
+      identity,
+      file: "src/classify.ts",
+      kind: "equivalent",
+      status: "Survived",
+      behaviour: "the marker sum",
+      domain: "no caller reads marker",
+      argument: "marker is exported for a later ticket and has no observer",
+      evidence: "src/classify.ts at the bound bytes",
+      approved: "2026-11-26",
+      assumptions: [
+        {
+          path: "src/classify.ts",
+          sha256: createHash("sha256").update(classifySource).digest("hex"),
+        },
+      ],
+    },
+  ]);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  repo.write("src/classify.ts", classifySource);
+  const head = repo.commit();
+  const outcome = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+  });
+  assert.equal(outcome.status, "pass", JSON.stringify(outcome));
+  const candidate = (
+    outcome.metrics as {
+      comparison?: {
+        candidate: { mutants: { status: string; disposition?: unknown }[] };
+      };
+    }
+  ).comparison?.candidate;
+  const resolved = candidate?.mutants.filter((mutant) => mutant.disposition) ?? [];
+  assert.equal(resolved.length, 1);
+  assert.equal(resolved[0].status, "Survived");
+});
+
+test("a change inside a multi-line expression is measured: the pull-request lane mutates the changed file whole", (t) => {
+  const repo = reviewedMutationFixture(t);
+  repo.write(
+    "src/logic.ts",
+    "export function either(a: boolean, b: boolean) {\n  return (\n    a\n    && b\n  );\n}\n",
+  );
+  repo.write(
+    "test/logic.test.ts",
+    "import { test, expect } from 'vitest'; import { either } from '../src/logic.ts'; test('both', () => { expect(either(true, true)).toBe(true); });\n",
+  );
+  const base = repo.commit();
+  // The change touches one line of a two-line logical expression. Every node
+  // it changes spans both lines, so a line-range selector measures nothing;
+  // the whole file is measured, and the weak test leaves `||` -> `&&` alive.
+  repo.write(
+    "src/logic.ts",
+    "export function either(a: boolean, b: boolean) {\n  return (\n    a\n    || b\n  );\n}\n",
+  );
+  const head = repo.commit();
+  assert.throws(
+    () =>
+      qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+        scope: "full",
+        changedFiles: [],
+        mutation: "pull-request",
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof GateFailure, String(error));
+      assert.equal(error.kind, "mutation-survivor");
+      assert.ok(changedLineSurvivors(error).some(({ file }) => file === "src/logic.ts"));
+      return true;
+    },
+  );
+});
+
+test("a survivor on an untouched line of a changed file is recorded, not blocking", (t) => {
+  const repo = reviewedMutationFixture(t);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  // weak.ts's first line has NoCoverage mutants in the base; the candidate
+  // adds one killed line below it. The file is measured whole, and only the
+  // added line's mutants block.
+  const head = changedLineCandidate(repo, {});
+  const outcome = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+  });
+  assert.equal(outcome.status, "pass", JSON.stringify(outcome));
+  const comparison = (
+    outcome.metrics as {
+      comparison?: { blocking: number; recorded: { file: string; status: string }[] };
+    }
+  ).comparison;
+  assert.equal(comparison?.blocking, 1);
+  assert.ok(comparison?.recorded.length, JSON.stringify(comparison));
+  assert.ok(comparison?.recorded.every(({ file, status }) => file === "src/weak.ts" && status === "NoCoverage"));
+});
+
+test("a mutant of an enclosing block that spans an added line blocks", (t) => {
+  const repo = reviewedMutationFixture(t);
+  repo.write("src/body.ts", "export function body(value: number) {\n  return value;\n}\n");
+  repo.write(
+    "test/body.test.ts",
+    "import { test } from 'vitest'; import { body } from '../src/body.ts'; test('called', () => { body(1); });\n",
+  );
+  const base = repo.commit();
+  // The added line is a comment inside the body: no mutant lies on it alone,
+  // but the function body's BlockStatement mutant spans it and survives.
+  repo.write("src/body.ts", "export function body(value: number) {\n  // the value, unchanged\n  return value;\n}\n");
+  const head = repo.commit();
+  assert.throws(
+    () =>
+      qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+        scope: "full",
+        changedFiles: [],
+        mutation: "pull-request",
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof GateFailure, String(error));
+      assert.equal(error.kind, "mutation-survivor");
+      assert.ok(changedLineSurvivors(error).some(({ identity }) => identity.startsWith("BlockStatement:")));
+      return true;
+    },
+  );
+});
+
+test("G6 changed lines are the candidate's own, read from the merge-base when the base moved on", (t) => {
+  const repo = reviewedMutationFixture(t);
+  const fork = repo.git("rev-parse", "HEAD").trim();
+  // The candidate adds one killed line to weak.ts and keeps its first line,
+  // whose mutants have no coverage.
+  repo.write(
+    "src/weak.ts",
+    "export function unused(value: number) { return value > 10 ? 'high' : 'low'; }\nexport const marker = 2 + 3;\n",
+  );
+  repo.write(
+    "test/weak.test.ts",
+    "import { test, expect } from 'vitest'; import { marker } from '../src/weak.ts'; test('marker', () => { expect(marker).toBe(5); });\n",
+  );
+  const head = repo.commit();
+  // The base then rewrites that first line. Read against the base, the
+  // candidate's untouched first line looks added; read against the
+  // merge-base, it is not the candidate's change.
+  repo.git("checkout", "--quiet", "-b", "base-advance", fork);
+  repo.write("src/weak.ts", "export function unused(value: number) { return value > 11 ? 'high' : 'low'; }\n");
+  const base = repo.commit();
+  const outcome = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+  });
+  assert.equal(outcome.status, "pass", JSON.stringify(outcome));
+  const candidate = (outcome.metrics as { comparison?: { blocking: number; recorded: { status: string }[] } })
+    .comparison;
+  // Only the candidate's added line blocks; the base's rewrite of the first
+  // line is not the candidate's, so its NoCoverage outcomes are recorded.
+  assert.equal(candidate?.blocking, 1);
+  assert.ok(candidate?.recorded.length);
+});
+
+test("a declared excluded mutator's mutants leave the measured population instead of refusing it as Ignored", (t) => {
+  const repo = reviewedMutationFixture(t);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  // The added line carries only a string literal, which the reviewed
+  // stryker.config.json excludes: Stryker still instruments the mutant and
+  // reports it Ignored, and the gate counts it as excluded, not as an
+  // ambiguous outcome and not in the denominator.
+  repo.write(
+    "src/weak.ts",
+    "export function unused(value: number) { return value > 10 ? 'high' : 'low'; }\nexport const label = 'added';\n",
+  );
+  const head = repo.commit();
+  const outcome = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+  });
+  assert.equal(outcome.status, "pass", JSON.stringify(outcome));
+  const comparison = (outcome.metrics as { comparison?: { blocking: number; candidate: { excluded: number } } })
+    .comparison;
+  // weak.ts's two literals and the added label: all three excluded, none judged.
+  assert.equal(comparison?.candidate.excluded, 3);
+  assert.equal(comparison?.blocking, 0);
+});
+
+/** A measured first source whose Stryker report the interceptor rewrites before the gate reads it. */
+function rewrittenReport(t: TestContext, rewrite: string) {
+  const repo = qualityFixture(t);
+  repo.write(
+    "src/classify.ts",
+    "export function classify(value: number) { return value > 0 ? 'positive' : 'other'; }\n",
+  );
+  repo.write(
+    "src/classify.test.ts",
+    "import { test, expect } from 'vitest'; import { classify } from './classify.ts'; test('sides', () => { expect(classify(1)).toBe('positive'); expect(classify(0)).toBe('other'); });\n",
+  );
   repo.commit();
-  const result = repo.runGate("G6");
+  interceptPnpm(
+    repo.root,
+    `if (args.includes('stryker') && args.includes('run') && !args.includes('--dryRunOnly')) { const path = process.cwd() + '/.superman-ci/mutation.json'; const report = JSON.parse(readFileSync(path, 'utf8')); ${rewrite} writeFileSync(path, JSON.stringify(report)); }`,
+  );
+  return repo.runGate("G6");
+}
+
+test("an Ignored mutant no declared exclusion caused is refused as an ambiguous outcome", (t) => {
+  // A Killed mutant rewritten to Ignored under an undeclared mutator's reason.
+  const result = rewrittenReport(
+    t,
+    "const m = Object.values(report.files)[0].mutants.find((m) => m.replacement === 'value >= 0'); m.status = 'Ignored'; m.statusReason = 'Ignored because of excluded mutation \"EqualityOperator\"'; delete m.killedBy; delete m.coveredBy; delete m.testsCompleted;",
+  );
   assert.equal(result.status, 1, result.output);
-  assert.match(result.output, /comparable-scope mutation regression 85\.714/u);
-  assert.match(result.output, /Survived/u);
-  assert.match(result.output, /src\/classify\.ts/u);
-  assert.ok(repo.initial.metrics.mutationScore < 85);
+  assert.match(result.receipt.results[0].reason, /incomplete or ambiguous mutation outcomes/u);
+});
+
+test("a declared exclusion the report's configuration did not apply is refused", (t) => {
+  const result = rewrittenReport(t, "report.config.mutator = { ...report.config.mutator, excludedMutations: [] };");
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.receipt.results[0].reason, /Stryker ran a different excluded-mutator set/u);
+});
+
+test("a deletion-only or comment-only change passes with no changed-line comparison", (t) => {
+  const repo = reviewedMutationFixture(t);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  // Only a comment is added to the existing file: no mutatable changed line.
+  repo.write(
+    "src/weak.ts",
+    "// a comment, no code change\nexport function unused(value: number) { return value > 10 ? 'high' : 'low'; }\n",
+  );
+  const head = repo.commit();
+  const outcome = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+  });
+  assert.equal(outcome.status, "pass", JSON.stringify(outcome));
+  assert.match(outcome.reason ?? "", /no mutant overlaps an added line/u);
+  assert.equal((outcome.metrics as { comparison?: { blocking: number } }).comparison?.blocking, 0);
 });
 
 test("G6 keeps caller work and indexes intact under inherited Git overrides and withholds runner credentials", (t) => {
@@ -1402,12 +1984,13 @@ test("G6 blocks a missing critical module", (t) => {
   assert.match(result.output, /missing critical module src\/absent\.ts/u);
 });
 
-function criticalMutationFixture(t: TestContext) {
+function criticalMutationFixture(t: TestContext, budget?: number) {
   const repo = qualityFixture(t, "ticket/demo-01", (repo) => {
     const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
     config.quality = {
       mutation: {
         scope: ["src/**/*.ts", "!src/**/*.test.ts"],
+        ...(budget === undefined ? {} : { pullRequestSelection: "changed-hunks", budget }),
         critical: [
           {
             id: "critical-classification",
@@ -1434,7 +2017,10 @@ function criticalMutationFixture(t: TestContext) {
     "import { expect, test } from 'vitest'; import { other } from '../src/other.ts'; test('other', () => { expect(other(11)).toBe('high'); expect(other(9)).toBe('low'); });\n",
   );
   repo.commit();
-  const measured = repo.runGate("G6");
+  // The fixture's own baseline initialization is a real Stryker measurement;
+  // under the declared four-file test concurrency its child needs the
+  // product's own mutation budget, not the 45 s fixture default.
+  const measured = repo.runGate("G6", [], {}, 120_000);
   assert.equal(measured.status, 0, measured.output);
   const initial = measured.receipt.results[0];
   repo.write(
@@ -1473,6 +2059,56 @@ test("G6 blocks an introduced critical survivor even when the aggregate improves
   assert.match(result.output, /introduced critical survivor in src\/critical\.ts/u);
   assert.equal(result.receipt.results[0].kind, "critical-survivor");
   assert.ok(initial.metrics.counts.Survived + initial.metrics.counts.NoCoverage > 0);
+});
+
+/** A candidate that changes only the declared critical case: one more assertion, no source. */
+function criticalCaseOnly(repo: ReturnType<typeof criticalMutationFixture>["repo"]) {
+  const base = repo.git("rev-parse", "HEAD").trim();
+  repo.write(
+    "test/critical.test.ts",
+    "import { expect, test } from 'vitest'; import { classify } from '../src/critical.ts'; test('both sides', () => { expect(classify(1)).toBe('positive'); expect(classify(0)).toBe('other'); expect(classify(-1)).toBe('other'); expect(classify(2)).toBe('positive'); });\n",
+  );
+  return { base, head: repo.commit() };
+}
+
+test("a critical module the lane measures counts against the fast-lane budget", (t) => {
+  // classify instruments seven mutants (two of them excluded literals), and
+  // the lane measures it at candidate and at base: fourteen, over a budget of
+  // two, so the fast lane routes the change to g6-slow before it measures.
+  const { repo } = criticalMutationFixture(t, 2);
+  const { base, head } = criticalCaseOnly(repo);
+  const run = (slowLane: boolean) =>
+    qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+      scope: "full",
+      changedFiles: [],
+      mutation: "pull-request",
+      slowLane,
+    });
+  assert.throws(
+    () => run(false),
+    (error: unknown) => {
+      assert.ok(error instanceof GateFailure, String(error));
+      assert.equal(error.kind, "slow-lane-required");
+      assert.deepEqual(error.evidence, { slowLane: { required: true, mutants: 14, budget: 2 } });
+      return true;
+    },
+  );
+  const slow = run(true);
+  assert.equal(slow.status, "pass", JSON.stringify(slow));
+  assert.deepEqual((slow.metrics as { critical?: { modules: string[] } }).critical?.modules, ["src/critical.ts"]);
+});
+
+test("g6-slow is n/a for a critical-case-only change the fast-lane budget covers", (t) => {
+  const { repo } = criticalMutationFixture(t, 40);
+  const { base, head } = criticalCaseOnly(repo);
+  const outcome = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+    slowLane: true,
+  });
+  assert.equal(outcome.status, "n/a", JSON.stringify(outcome));
+  assert.match(outcome.reason ?? "", /within the fast lane's budget/u);
 });
 
 test("G6 blocks a critical module the candidate deleted", (t) => {
@@ -2029,9 +2665,10 @@ test("an unresolved mandatory critical survivor fails initialization, with its r
   assert.match(first.output, /unresolved mandatory critical outcome/u);
   assert.match(first.output, /classification-decision/u);
   assert.match(first.output, /"status":"Survived"/u);
-  // The raw denominator is reported as measured, not relabelled: 7 mutants, 4 Killed
-  // (the block, `false`, `<=` and the positive literal; the other literal is NoCoverage).
-  assert.match(first.output, /Killed\/totalMutants 4\/7/u);
+  // The raw denominator is reported as measured, not relabelled: 5 measured
+  // mutants (the two string literals are declared exclusions), 3 Killed: the
+  // block, `false` and `<=`.
+  assert.match(first.output, /Killed\/totalMutants 3\/5/u);
   // A spec-kind first-baseline follow-up over that measured source cannot record it either.
   repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
   repo.git("switch", "--quiet", "-c", "spec/critical-baseline");
@@ -2039,7 +2676,7 @@ test("an unresolved mandatory critical survivor fails initialization, with its r
     "superman.ratchet.json",
     JSON.stringify({
       jscpdPct: 0,
-      mutationScore: (100 * 4) / 7,
+      mutationScore: (100 * 3) / 5,
       qualityInputsHash: measured.evidence.qualityInputsHash,
     }),
   );
@@ -2115,25 +2752,26 @@ test("a reviewed equivalence resolves only its exact mutant under its bound doma
   assert.equal(reopenedOutcome.status, 1, reopenedOutcome.output);
   assert.deepEqual(unresolvedOutcomes(reopenedOutcome.output), [survivor]);
   // The exact reviewed equivalence resolves it; the raw outcome stays Survived
-  // and the score stays Killed/totalMutants. By hand: src/critical.ts has 7
-  // mutants, 6 Killed and `>=` Survived; src/caller.ts has 2 (the array and
-  // the unary minus), both NoCoverage. So 6 Killed of 9.
+  // and the score stays Killed/totalMutants. By hand: src/critical.ts has 5
+  // measured mutants (its two string literals are declared exclusions), 4
+  // Killed and `>=` Survived; src/caller.ts has 1 (the unary minus; the array
+  // is a declared exclusion), NoCoverage. So 4 Killed of 6.
   const reviewed = campaignFixture(t, CLASSIFY_NONZERO, { files, dispositions: [equivalence(survivor.identity)] });
   const resolved = reviewed.runGate("G6");
   assert.equal(resolved.status, 0, resolved.output);
   const outcome = resolved.receipt.results[0];
   assert.deepEqual(outcome.metrics.counts, {
-    Killed: 6,
+    Killed: 4,
     Survived: 1,
-    NoCoverage: 2,
+    NoCoverage: 1,
     CompileError: 0,
     RuntimeError: 0,
     Timeout: 0,
     Ignored: 0,
     Pending: 0,
   });
-  assert.equal(outcome.metrics.totalMutants, 9);
-  assert.equal(outcome.metrics.mutationScore, (100 * 6) / 9);
+  assert.equal(outcome.metrics.totalMutants, 6);
+  assert.equal(outcome.metrics.mutationScore, (100 * 4) / 6);
   const disposed = outcome.evidence.mutants.filter((mutant: { disposition?: unknown }) => mutant.disposition);
   assert.equal(disposed.length, 1);
   assert.equal(disposed[0].identity, survivor.identity);
@@ -2447,7 +3085,7 @@ test("setup and resource timeouts, rewritten in the report, receive no confirmed
   // Rewrites one mutant of the measurement, or every mutant of a replay, to a
   // timeout with a given reason; nothing else in the report changes.
   const rewrite = (target: "measurement" | "replay", reason: string) =>
-    `if (args.includes('stryker') && args.includes('run') && args[args.indexOf('--mutate') + 1].includes(':') === ${target === "replay"}) { const path = process.cwd() + '/.superman-ci/mutation.json'; const report = JSON.parse(readFileSync(path, 'utf8')); const mutants = report.files['src/classify.ts'].mutants; for (const mutant of ${target === "replay" ? "mutants" : "mutants.slice(0, 1)"}) { mutant.status = 'Timeout'; mutant.statusReason = ${JSON.stringify(reason)}; delete mutant.killedBy; } writeFileSync(path, JSON.stringify(report)); }`;
+    `if (args.includes('stryker') && args.includes('run') && args[args.indexOf('--mutate') + 1].includes(':') === ${target === "replay"}) { const path = process.cwd() + '/.superman-ci/mutation.json'; const report = JSON.parse(readFileSync(path, 'utf8')); const mutants = report.files['src/classify.ts'].mutants.filter((mutant) => mutant.status !== 'Ignored'); for (const mutant of ${target === "replay" ? "mutants" : "mutants.slice(0, 1)"}) { mutant.status = 'Timeout'; mutant.statusReason = ${JSON.stringify(reason)}; delete mutant.killedBy; } writeFileSync(path, JSON.stringify(report)); }`;
   const measure = (afterRun: string) => {
     const repo = qualityFixture(t);
     repo.write("src/classify.ts", CLASSIFY);
@@ -2602,7 +3240,13 @@ test("the identity scanner delimits functions and statements through templates, 
   const apply =
     "export const apply = (make: (a: number) => { n: number }, value: number): number => {\n  return make(value).n;\n};";
   const done = "export const done = /x/.test('x')";
-  const repo = qualityFixture(t);
+  // Three of these statements carry only literal mutants, so the fixture
+  // measures without the reviewed literal exclusions: the scanner's binding
+  // is what this case pins, not the mutator set.
+  const repo = qualityFixture(t, "ticket/demo-01", (repo) => {
+    const { mutator: _mutator, ...config } = JSON.parse(readFileSync(join(repo.root, "stryker.config.json"), "utf8"));
+    repo.write("stryker.config.json", JSON.stringify(config));
+  });
   repo.write(
     "src/shapes.ts",
     `#!/usr/bin/env node\n/* Neither the leading line nor this comment is code. */\n${bare}\n${greeting}\n${label}\n${pairs}\n${sizes}\nexport const check = ${check};\n${apply}\n${done} // the end, with no newline`,
