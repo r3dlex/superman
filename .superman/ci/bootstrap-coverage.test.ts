@@ -320,7 +320,8 @@ test("raw CI rejects missing or mismatched H/B/M evidence even for a spec-kind g
     "wrong base",
     "wrong branch",
     "wrong checkout",
-    "wrong merge",
+    // A well-formed but stale merge pointer is provenance, not a mismatch;
+    // the stale-pointer acceptance is the critical H/B/M case.
     "malformed merge",
   ]) {
     await t.test(scenario, () => {
@@ -336,12 +337,7 @@ test("raw CI rejects missing or mismatched H/B/M evidence even for a spec-kind g
                       ? undefined
                       : { sha: tuple.head, ref: scenario === "wrong branch" ? "spec/other" : tuple.branch },
                   base: { sha: scenario === "wrong base" ? repo.baseSha : tuple.base },
-                  merge_commit_sha:
-                    scenario === "wrong merge"
-                      ? tuple.head
-                      : scenario === "malformed merge"
-                        ? "not-a-commit-id"
-                        : tuple.merge,
+                  merge_commit_sha: scenario === "malformed merge" ? "not-a-commit-id" : tuple.merge,
                 },
         }),
       );

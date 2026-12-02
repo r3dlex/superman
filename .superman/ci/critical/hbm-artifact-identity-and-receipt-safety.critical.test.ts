@@ -8,7 +8,7 @@
 // overwrite tracked input or Git metadata. The driver is a process, so the
 // case runs it in-process against a fixture repository.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
@@ -229,6 +229,7 @@ describe("the head/base/merge identity a continuous-integration run is bound to"
     expect(decision.exitCode, decision.output).toBe(0);
     expect(decision.receipt?.eventMergeSha).toBe(staleMerge);
     expect(decision.receipt?.testedMergeSha).toBe(testedMerge);
+    rmSync(eventPath, { force: true });
   }, 120_000);
 });
 

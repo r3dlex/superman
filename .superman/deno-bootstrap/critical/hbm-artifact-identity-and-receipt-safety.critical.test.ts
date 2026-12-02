@@ -17,7 +17,10 @@ const REFUSAL = "G9: tested merge is not the recorded base/head integration";
  * and a side commit off the approved base. `tested` builds the commit the CI
  * checkout is at and returns it.
  */
-function ciRun(tested: (repo: { git: (...args: string[]) => string; head: string; base: string }) => string) {
+function ciRun(
+  tested: (repo: { git: (...args: string[]) => string; head: string; base: string }) => string,
+  eventMerge?: (repo: { git: (...args: string[]) => string; head: string; base: string }) => string,
+) {
   const owned = ownedDirectory("hbm");
   const root = join(owned, "fixture");
   const git = fixtureGit(root);
@@ -55,12 +58,17 @@ function ciRun(tested: (repo: { git: (...args: string[]) => string; head: string
   const base = git("rev-parse", "HEAD");
   git("update-ref", "refs/remotes/origin/main", base);
   const evaluated = tested({ git, head, base });
+  const eventMergeSha = eventMerge?.({ git, head, base }) ?? evaluated;
   git("switch", "--quiet", "--detach", evaluated);
   const eventPath = join(owned, "event.json");
   writeFileSync(
     eventPath,
     `${JSON.stringify({
-      pull_request: { head: { sha: head, ref: "ticket/demo-01" }, base: { sha: base }, merge_commit_sha: evaluated },
+      pull_request: {
+        head: { sha: head, ref: "ticket/demo-01" },
+        base: { sha: base },
+        merge_commit_sha: eventMergeSha,
+      },
     })}\n`,
   );
   const run = runRawGates({ root }, ["--gate", "G4"], {
@@ -73,6 +81,7 @@ function ciRun(tested: (repo: { git: (...args: string[]) => string; head: string
   return {
     ...run,
     evaluated,
+    eventMergeSha,
     refused: String(run.receipt?.error ?? "").includes(REFUSAL),
     tested: run.receipt?.testedMergeSha ?? null,
   };
@@ -99,6 +108,15 @@ test("a CI run over the merge of the recorded head into the recorded base is bou
     error: null,
     tested: run.evaluated,
   });
+});
+
+test("a stale event merge pointer from an earlier base is recorded, not refused", () => {
+  const run = ciRun(
+    ({ git, base, head }) => mergeOf(git, base, head),
+    ({ git, head }) => mergeOf(git, "side", head),
+  );
+  expect({ refused: run.refused, tested: run.tested }).toEqual({ refused: false, tested: run.evaluated });
+  expect(run.receipt?.eventMergeSha).toBe(run.eventMergeSha);
 });
 
 test("a CI run over a merge with a third parent is refused", () => {
