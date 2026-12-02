@@ -656,6 +656,43 @@ test("the reviewed pinned Vitest config helper remains supported without accepti
   assert.match(unsupported.output, /G4: Cannot establish effective policy.*Package policy resolution/u);
 });
 
+/** A ticket fixture whose approved base carries the reviewed Vitest configs, pins and lock, with `stryker` as the Stryker-only config. */
+function reviewedVitestFixture(t: TestContext, stryker: string) {
+  const repo = fixture(t, "ticket/demo-01");
+  repo.write(
+    "package.json",
+    JSON.stringify({ name: "fixture", devDependencies: { lefthook: "2.2.2", vitest: "5.0.5" } }),
+  );
+  repo.write("vitest.config.ts", readFileSync(new URL("../../vitest.config.ts", import.meta.url), "utf8"));
+  repo.write("vitest.config.stryker.ts", stryker);
+  repo.write("pnpm-lock.yaml", readFileSync(new URL("../../pnpm-lock.yaml", import.meta.url), "utf8"));
+  repo.write(
+    ".superman/ci/bootstrap.json",
+    JSON.stringify({ tools: { vitest: "5.0.5" }, policyInputs: ["vitest.config.ts", "vitest.config.stryker.ts"] }),
+  );
+  repo.git("add", "--all");
+  repo.git("commit", "--quiet", "-m", "reviewed pinned Vitest helpers");
+  repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  repo.write("README.md", "# Unrelated ticket documentation\n");
+  return repo.check();
+}
+
+test("the Stryker-only Vitest config may use the reviewed vitest/node helper under the vitest/config profile", (t) => {
+  const supported = reviewedVitestFixture(
+    t,
+    readFileSync(new URL("../../vitest.config.stryker.ts", import.meta.url), "utf8"),
+  );
+  assert.equal(supported.status, 0, supported.output);
+});
+
+test("a sibling or deeper vitest subpath is still unmodeled package policy", (t) => {
+  for (const ref of ["vitest/node/x", "vitest/internal", "vitest"]) {
+    const refused = reviewedVitestFixture(t, `import { x } from "${ref}";\nexport default x;\n`);
+    assert.equal(refused.status, 1, `${ref}\n${refused.output}`);
+    assert.match(refused.output, /G4: Cannot establish effective policy.*Package policy resolution/u, ref);
+  }
+});
+
 test("package-based compiler policy needs reviewed resolution instead of a frozen-lockfile assumption", (t) => {
   for (const dependency of ["link:./settings", "workspace:*", "file:./settings"]) {
     const repo = fixture(t, "ticket/demo-01");

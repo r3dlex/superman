@@ -301,12 +301,14 @@ function effectivePolicy(base: string): { paths: Set<string>; findings: Finding[
           }
           // A lock can freeze a local package's destination without freezing its bytes.
           if (!ref.startsWith(".")) {
-            // Only the existing external Vitest helper has a reviewed resolution profile.
+            // Only the reviewed external Vitest helpers have a resolution profile:
+            // vitest/config, and vitest/node for the Stryker-only config's test
+            // sequencer (decision 57), each in the two reviewed Vitest configs.
             // Pin/lock/workspace changes must establish a new profile at Gate 1. Each
             // reviewed lock stays listed, so the base of a lock change still resolves.
             if (
-              ref === "vitest/config" &&
-              file === "vitest.config.ts" &&
+              (ref === "vitest/config" || ref === "vitest/node") &&
+              (file === "vitest.config.ts" || file === "vitest.config.stryker.ts") &&
               /^100(?:644|755) /u.test(tree.get("package.json") ?? "") &&
               JSON.parse(readAt(revision, "package.json") ?? "{}").devDependencies?.vitest === "5.0.5" &&
               JSON.parse(readAt(revision, ".superman/ci/bootstrap.json") ?? "{}").tools?.vitest === "5.0.5" &&

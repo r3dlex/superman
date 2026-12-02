@@ -9,6 +9,9 @@
 // that changes another spec's planning surface. The policy is a process, so the
 // case runs it in-process against a fixture repository and reads what it decided.
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, test, vi } from "vitest";
 import { fixtureEnvironment } from "../fixture-env.ts";
 import { fixture } from "../raw-fixture.ts";
@@ -125,6 +128,24 @@ describe("protected paths per pull request kind", () => {
     expect(decision.output).toContain(
       '::error::Unknown PR kind for branch "feature/demo"; use spec/<slug>, ticket/<slug>-<nn>, chore/skills-<name> or chore/wiki-<name>',
     );
+  }, 120_000);
+});
+
+describe("reviewed package helpers in executable policy", () => {
+  test("the Stryker-only Vitest config resolves vitest/node under the reviewed profile, and no sibling subpath", async () => {
+    const repository = fileURLToPath(new URL("../../../", import.meta.url));
+    const reviewed = fixture(fixtureContext(), "spec/demo");
+    for (const file of ["vitest.config.ts", "vitest.config.stryker.ts", "pnpm-lock.yaml"])
+      reviewed.write(file, readFileSync(join(repository, file), "utf8"));
+    const accepted = await decide(reviewed, "spec/demo", reviewed.commit());
+    expect(accepted.exitCode).toBe(0);
+
+    const sibling = fixture(fixtureContext(), "spec/demo");
+    sibling.write("pnpm-lock.yaml", readFileSync(join(repository, "pnpm-lock.yaml"), "utf8"));
+    sibling.write("vitest.config.stryker.ts", 'import { x } from "vitest/internal";\nexport default x;\n');
+    const refused = await decide(sibling, "spec/demo", sibling.commit());
+    expect(refused.exitCode).toBe(1);
+    expect(refused.output).toContain("Package policy resolution requires reviewed input modeling");
   }, 120_000);
 });
 
