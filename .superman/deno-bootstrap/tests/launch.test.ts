@@ -400,7 +400,7 @@ test("the Deno pr-policy decides protected paths exactly as the Node original do
 });
 
 test("the Deno pr-policy resolves the Stryker-only config's vitest/node helper exactly as the Node original does", (t) => {
-  // Decision 57: vitest/node has the vitest/config profile, in the two reviewed Vitest configs.
+  // Decision 58: vitest/node has the vitest/config profile, in the two reviewed Vitest configs.
   const repo = fixture(t, "spec/demo");
   const repository = fileURLToPath(new URL("../../../", import.meta.url));
   for (const file of ["vitest.config.ts", "vitest.config.stryker.ts", "pnpm-lock.yaml"])

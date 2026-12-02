@@ -384,6 +384,8 @@ These are calibration targets and cancellation bounds, not measured feasibility.
 
 **Per-mutant timeout sizing — retained November 8 decision.** The protected timeout factor/floor cover contended suite cost, declared concurrency and per-file startup, rather than only the solo dry run. The factor's declared relationship covers half the workers. The declaration and its Node-hosted test seam were already confirmed and implemented by the parallel slice; §16 carries that existing seam forward. Their changes invalidate `qualityInputsHash` and require reviewed affected-profile remeasurement under §5.3. This sizing rule does not classify the outcome: the active implementation still rejects every Timeout; the proposed confirmed-mutant-timeout disposition below needs its own acceptance proof. Neither a larger wait nor a refreshed baseline hash upgrades old evidence.
 
+**Covering-file order (André, 2026-12-03, decision 58).** A mutant's budget assumes its covering tests run in a useful order: Stryker runs them one worker at a time and stops at the first failure, so a slow covering file that runs before the fast file that kills the mutant spends the budget on a mutant already decided. Mutant runs therefore use the Stryker-only `vitest.config.stryker.ts` (a registered policy input inside `qualityInputsHash`), whose sequencer runs the last-failed file first, then the shortest cached duration, then the smallest cached size, then by path; ordinary test runs keep Vitest's order. The order sizes nothing: a mutant that outlives its budget is still refused.
+
 **Broad-audit cadence and consequences.** The final interview decision is **weekly plus every release**; the temporary release-only choice was withdrawn.
 
 | Rule | Independently observable acceptance |

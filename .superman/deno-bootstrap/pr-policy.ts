@@ -303,7 +303,7 @@ function effectivePolicy(base: string): { paths: Set<string>; findings: Finding[
           if (!ref.startsWith(".")) {
             // Only the reviewed external Vitest helpers have a resolution profile:
             // vitest/config, and vitest/node for the Stryker-only config's test
-            // sequencer (decision 57), each in the two reviewed Vitest configs.
+            // sequencer (decision 58), each in the two reviewed Vitest configs.
             // Pin/lock/workspace changes must establish a new profile at Gate 1. Each
             // reviewed lock stays listed, so the base of a lock change still resolves.
             if (
