@@ -4,7 +4,7 @@
  * protects every one; keeping the list in one module stops the three from
  * drifting apart.
  */
-export const REVIEWED_LEFTHOOK = "lefthook.yml";
+const REVIEWED_LEFTHOOK = "lefthook.yml";
 
 export const LEFTHOOK_PATHS = [
   "lefthook.yml",
@@ -40,7 +40,7 @@ export const LEFTHOOK_PATHS = [
   ".github/hooks/lefthook.json",
 ] as const;
 
-export const OTHER_HOOK_MANAGERS = [".husky", ".pre-commit-config.yaml"] as const;
+const OTHER_HOOK_MANAGERS = [".husky", ".pre-commit-config.yaml"] as const;
 
 /** Every Lefthook path except the reviewed wrapper this repository generates. */
 export const DISCOVERED_LEFTHOOK_PATHS = LEFTHOOK_PATHS.filter((path) => path !== REVIEWED_LEFTHOOK);
