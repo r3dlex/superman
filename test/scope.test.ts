@@ -1,0 +1,144 @@
+import { describe, expect, test } from "vitest";
+
+import type { SupermanConfig } from "../src/config.ts";
+import { computeScope, duplicationPaths, lintPaths, testCommands } from "../src/gates/scope.ts";
+import type { StagedEntry } from "../src/git.ts";
+
+function config(
+  overrides: Partial<SupermanConfig["paths"]> & Partial<SupermanConfig["gates"]> & { branch?: string } = {},
+): SupermanConfig {
+  const { branch, ...rest } = overrides;
+  const gates = rest as Partial<SupermanConfig["gates"]>;
+  const paths = rest as Partial<SupermanConfig["paths"]>;
+  return {
+    forge: { kind: "github", repo: "r3dlex/superman", baseBranch: "main", requiredChecks: [] },
+    identity: { approvers: ["a"], agent: { mode: "machine-user", login: "bot" } },
+    paths: {
+      whyAdrs: "docs/adr",
+      glossary: "GLOSSARY.md",
+      rules: ".archgate/adrs",
+      tests: ["test/**/*.test.ts"],
+      testSupport: ["test/**"],
+      protected: [],
+      protectedFields: [],
+      ...paths,
+    },
+    branches: branch ? { ticket: "ticket/{slug}-{nn}", spec: "spec/{slug}" } : undefined,
+    gates: {
+      typecheck: [],
+      lint: [],
+      test: [],
+      ...gates,
+    },
+  } as SupermanConfig;
+}
+
+function entry(status: StagedEntry["status"], path: string): StagedEntry {
+  return { status, path };
+}
+
+describe("computeScope", () => {
+  test("splits changed and deleted entries", () => {
+    const scope = computeScope(
+      [entry("M", "src/a.ts"), entry("A", "src/b.ts"), entry("D", "src/c.ts")],
+      config(),
+      "main",
+    );
+    expect(scope.changed.map((e) => e.path)).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(scope.deleted.map((e) => e.path)).toEqual(["src/c.ts"]);
+  });
+
+  test("classifies source, test and protected files", () => {
+    const cfg = config({
+      tests: ["**/*.test.ts"],
+      testSupport: ["test/**"],
+      protected: ["superman.config.json"],
+    });
+    const scope = computeScope(
+      [
+        entry("M", "src/a.ts"),
+        entry("M", "src/a.test.ts"),
+        entry("M", "test/helper.ts"),
+        entry("M", "superman.config.json"),
+      ],
+      cfg,
+      "main",
+    );
+    expect(scope.sourceFiles).toEqual(["src/a.ts"]);
+    expect(scope.testFiles).toEqual(["src/a.test.ts"]);
+    expect(scope.protectedPaths).toEqual(["superman.config.json"]);
+  });
+
+  test("a test-support path is not a source file", () => {
+    const cfg = config({ tests: ["**/*.test.ts"], testSupport: ["test/**"] });
+    const scope = computeScope([entry("M", "test/fixture.ts")], cfg, "main");
+    expect(scope.sourceFiles).toEqual([]);
+  });
+
+  test.each([
+    "a.ts",
+    "a.mts",
+    "a.cts",
+    "a.js",
+    "a.mjs",
+    "a.cjs",
+    "a.tsx",
+    "a.vue",
+    "a.ex",
+    "a.exs",
+    "a.rs",
+    "a.cs",
+    "a.py",
+    "a.hs",
+    "a.go",
+  ])("%s is a recognized source extension", (path) => {
+    const scope = computeScope([entry("M", path)], config(), "main");
+    expect(scope.sourceFiles, path).toEqual([path]);
+  });
+
+  test("a non-source suffix is not a source file", () => {
+    const scope = computeScope([entry("M", "src/a.ts.backup"), entry("M", "README.md")], config(), "main");
+    expect(scope.sourceFiles).toEqual([]);
+  });
+
+  test("ticketBranch reflects the branch template", () => {
+    expect(computeScope([], config(), "ticket/demo-01").ticketBranch).toBe(true);
+    expect(computeScope([], config(), "spec/demo").ticketBranch).toBe(false);
+  });
+});
+
+describe("testCommands", () => {
+  const base = config();
+
+  test("an empty test command is recorded as n/a (empty list)", () => {
+    const scope = computeScope([entry("M", "src/a.ts")], base, "main");
+    expect(testCommands(scope, base)).toEqual([]);
+  });
+
+  test("a deletion falls back to the complete test command", () => {
+    const cfg = config({ test: ["node", "vitest"] });
+    const scope = computeScope([entry("D", "src/a.ts")], cfg, "main");
+    expect(testCommands(scope, cfg)).toEqual([["node", "vitest"]]);
+  });
+
+  test("test files use the explicit test command and sources use testRelated", () => {
+    const cfg = config({
+      tests: ["**/*.test.ts"],
+      test: ["node", "vitest"],
+      testRelated: ["node", "vitest", "related"],
+    });
+    const scope = computeScope([entry("M", "src/a.ts"), entry("M", "src/a.test.ts")], cfg, "main");
+    expect(testCommands(scope, cfg)).toEqual([
+      ["node", "vitest", "src/a.test.ts"],
+      ["node", "vitest", "related", "src/a.ts"],
+    ]);
+  });
+});
+
+describe("lintPaths and duplicationPaths", () => {
+  test("lintPaths lists changed paths, duplicationPaths lists source files", () => {
+    const scope = computeScope([entry("M", "src/a.ts"), entry("D", "src/b.ts")], config(), "main");
+    expect(lintPaths(scope)).toEqual(["src/a.ts"]);
+    expect(duplicationPaths(scope)).toEqual(["src/a.ts"]);
+  });
+});

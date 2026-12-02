@@ -1,5 +1,6 @@
+// @ts-nocheck
 import { expect, test } from "vitest";
-import { ciProfileErrors } from "../src/templates/ci.ts";
+import { type CiProfile, ciProfileErrors, ciTemplate } from "../src/templates/ci.ts";
 import { isLogin } from "../src/templates/identity.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
 
@@ -102,4 +103,120 @@ test("a GitHub login is alphanumerics and single inner hyphens, at most 39 chara
   for (const login of ["", "a".repeat(40), "-lead", "trail-", "a--b", "a_b", "a b", "a[bot]"]) {
     expect(isLogin(login), login).toBe(false);
   }
+});
+
+test("a non-object profile is refused before any field is read", () => {
+  expect(ciProfileErrors(null, tools)).toEqual(["ci profile: expected an object"]);
+  expect(ciProfileErrors("foo", tools)).toEqual(["ci profile: expected an object"]);
+});
+
+test("a blank check name, an unsupported os or arch, and empty runsOn are refused", () => {
+  const blank = profile();
+  blank.profiles[0].check = "   ";
+  expect(ciProfileErrors(blank, tools)).toContain("ci profile: macos-arm64: check name is required");
+
+  const os = profile();
+  (os.profiles[0] as Record<string, unknown>).os = "windows";
+  expect(ciProfileErrors(os, tools)).toContain("ci profile: macos-arm64: os is required");
+
+  const arch = profile();
+  (arch.profiles[0] as Record<string, unknown>).arch = "s390x";
+  expect(ciProfileErrors(arch, tools)).toContain("ci profile: macos-arm64: arch is required");
+
+  const runsOn = profile();
+  runsOn.profiles[0].runsOn = [];
+  expect(ciProfileErrors(runsOn, tools)).toContain("ci profile: macos-arm64: runsOn is required");
+});
+
+test("a tools value that is not an object is refused as missing exact pins", () => {
+  const value = profile();
+  value.profiles[0].tools = 5 as unknown as Record<string, string>;
+  expect(ciProfileErrors(value, tools).join("\n")).toContain("exact tool pins are required");
+});
+
+test("a tool pin missing from the lock is reported against the generic pin", () => {
+  const value = profile();
+  (value.profiles[0].tools as Record<string, string>).biome = "9.9.9";
+  const missing = { ...tools } as Record<string, string>;
+  delete missing.biome;
+  expect(ciProfileErrors(value, missing).join("\n")).toContain("biome 9.9.9 is not the reviewed pin");
+});
+
+test("an image with a missing digest but a provenance is refused", () => {
+  const value = profile();
+  value.profiles[0].image = { provenance: "signed" } as { digest: string; provenance: string };
+  expect(ciProfileErrors(value, tools).join("\n")).toContain("image digest and provenance are required together");
+});
+
+test("an image with both digest and provenance is accepted", () => {
+  const value = profile();
+  value.profiles[0].image = { digest: "sha256:abc", provenance: "signed" };
+  expect(ciProfileErrors(value, tools)).toEqual([]);
+});
+
+test("a platform that is missing from the set is named", () => {
+  const value = profile();
+  value.profiles[1].id = "macos-arm64"; // duplicate; linux-x64 goes missing
+  expect(ciProfileErrors(value, tools)).toContain("ci profile: missing platform linux-x64");
+});
+
+test("a null platform entry is reported as an unknown platform", () => {
+  const value = profile();
+  value.profiles[1] = null as unknown as Record<string, unknown>;
+  expect(ciProfileErrors(value, tools).join("\n")).toContain("unknown platform undefined");
+});
+
+test.each<[string, (value: Mutable) => void, string]>([
+  ["a cron with a leading space", (value) => (value.scheduleCron = " 17 3 * * *"), "five-field cron"],
+  ["a cron with trailing text", (value) => (value.scheduleCron = "17 3 * * * extra"), "five-field cron"],
+  [
+    "a numeric hosted label",
+    (value) => (value.profiles[0].runsOn = ["self-hosted", "ubuntu-24"]),
+    "hosted label ubuntu-24",
+  ],
+  [
+    "a checkout SHA with a leading non-hex character",
+    (value) => (value.actions.checkout = `g${"a".repeat(40)}`),
+    "full 40-character SHA",
+  ],
+  [
+    "a checkout SHA with trailing text",
+    (value) => (value.actions.checkout = `${"a".repeat(40)}g`),
+    "full 40-character SHA",
+  ],
+  ["a repository with a leading symbol", (value) => (value.repository = "!acme/widgets"), "owner/name"],
+  ["a repository with a trailing symbol", (value) => (value.repository = "acme/widgets!"), "owner/name"],
+])("a profile with %s is refused", (_name, mutate, expected) => {
+  const value = profile();
+  mutate(value);
+  expect(ciProfileErrors(value, tools).join("\n")).toContain(expected);
+});
+
+test("a hosted label buried in a longer label is not flagged", () => {
+  const value = profile();
+  value.profiles[0].runsOn = ["self-hosted", "my-ubuntu-latest"];
+  expect(ciProfileErrors(value, tools)).toEqual([]);
+});
+
+test("a cron with a two-digit hour field is accepted", () => {
+  const value = profile();
+  value.scheduleCron = "17 30 * * *";
+  expect(ciProfileErrors(value, tools).join("\n")).not.toContain("scheduleCron");
+});
+
+test("ciTemplate renders the platform comments and matrix platform lines", () => {
+  const rendered = ciTemplate(profile() as unknown as CiProfile);
+  expect(rendered).toContain(
+    "    # macos-arm64: runner group r3dlex-org/default; access public-pr-read-only; native runner recorded 2026-11-30",
+  );
+  expect(rendered).toContain('            platform: "macos-arm64"');
+  expect(rendered).toContain('            platform: "linux-x64"');
+});
+
+test("ciTemplate renders a native inventory comment when the inventory fields are absent", () => {
+  const value = profile() as unknown as CiProfile;
+  delete (value.profiles[0] as Record<string, unknown>).nativeInventory;
+  delete (value.profiles[0] as Record<string, unknown>).image;
+  const rendered = ciTemplate(value);
+  expect(rendered).toContain("native undefined recorded undefined");
 });

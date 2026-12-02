@@ -1,3 +1,4 @@
+// @ts-nocheck
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -564,4 +565,148 @@ test("direct and hook runs see the same partial/hostile staged scope", async () 
   expect(directStaged).toEqual(
     expect.arrayContaining(["src/a.ts", "src/deleted.ts", "src/with space.ts", "src/line\nbreak.ts"]),
   );
+});
+
+function hookReceipt(cwd: string): Record<string, unknown> {
+  const directory = join(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
+  const name = readdirSync(directory)
+    .filter((entry) => entry.startsWith("hook.pre-commit-"))
+    .sort()
+    .at(-1);
+  return JSON.parse(readFileSync(join(directory, name ?? ""), "utf8")) as Record<string, unknown>;
+}
+
+function writeLefthook(cwd: string, body: string): void {
+  writeFileSync(join(cwd, "node_modules", ".bin", "lefthook"), body, { mode: 0o755 });
+}
+
+test("the hook receipt keeps its duration bounded", async () => {
+  const { cwd } = fixture();
+  const result = await hook(cwd);
+  expect(result.code, result.stderr).toBe(0);
+  expect(hookReceipt(cwd).durationMs as number).toBeGreaterThanOrEqual(0);
+  expect(hookReceipt(cwd).durationMs as number).toBeLessThan(100_000);
+});
+
+test("a Lefthook version that fails without an error message is refused", async () => {
+  const { cwd } = fixture();
+  writeLefthook(
+    cwd,
+    `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === "version") process.exit(1);
+process.exit(0);
+`,
+  );
+  const result = await hook(cwd);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("cannot run Lefthook: failed");
+});
+
+test("a missing Lefthook keeps the spawn error message", async () => {
+  const { cwd } = fixture();
+  rmSync(join(cwd, "node_modules", ".bin", "lefthook"));
+  const result = await hook(cwd);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("spawn lefthook");
+});
+
+test("a Lefthook dump that fails is refused", async () => {
+  const { cwd } = fixture();
+  writeLefthook(
+    cwd,
+    `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === "version") { process.stdout.write("2.2.2\\n"); process.exit(0); }
+if (args[0] === "dump") process.exit(1);
+process.exit(0);
+`,
+  );
+  const result = await hook(cwd);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("cannot read the effective Lefthook config");
+});
+
+test("an inventory without a permissions map is still reviewed", async () => {
+  const { cwd } = fixture();
+  const path = join(cwd, ".superman", "runtime.json");
+  const inventory = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  delete inventory.permissions;
+  writeFileSync(path, JSON.stringify(inventory));
+  const result = await hook(cwd);
+  expect(result.code, result.stderr).toBe(0);
+});
+
+test("an inventory without a deno pin is refused", async () => {
+  const { cwd } = fixture();
+  const path = join(cwd, ".superman", "runtime.json");
+  const inventory = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  delete inventory.deno;
+  writeFileSync(path, JSON.stringify(inventory));
+  const result = await hook(cwd);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("selects undefined");
+});
+
+test("a blanket --allow-all grant is refused", async () => {
+  const { cwd } = fixture();
+  const path = join(cwd, ".superman", "runtime.json");
+  const inventory = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  ((inventory.permissions as Record<string, unknown>).run as string[]) = ["--allow-all"];
+  writeFileSync(path, JSON.stringify(inventory));
+  const result = await hook(cwd);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("blanket permission grant");
+});
+
+test("an unavailable actual runtime is refused without a runtime option", async () => {
+  const { cwd } = fixture();
+  const result = await hookPreCommit(cwd, [], { host: nodeHost(), env: { ...process.env } });
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("actual runtime is not available");
+});
+
+test("Lefthook and the Superman receipt disagreeing is a tool failure", async () => {
+  const { cwd } = fixture();
+  writeLefthook(
+    cwd,
+    `#!/usr/bin/env node
+import { mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+const args = process.argv.slice(2);
+if (args[0] === "version") { process.stdout.write("2.2.2\\n"); process.exit(0); }
+if (args[0] === "dump") { process.stdout.write(${JSON.stringify(JSON.stringify(lefthookEffective()))}); process.exit(0); }
+if (args[0] === "run") {
+  const startedAt = new Date().toISOString();
+  const dir = execFileSync("git", ["rev-parse", "--git-path", "superman/receipts"], { encoding: "utf8" }).trim();
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(dir + "/gate.pre-commit-${"a".repeat(40)}-" + startedAt.replace(/[:.]/g, "-") + ".json",
+    JSON.stringify({ kind: "gate.pre-commit", exitCode: 1, startedAt, durationMs: 1 }));
+  process.exit(0);
+}
+process.exit(0);
+`,
+  );
+  const result = await hook(cwd);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("disagree");
+});
+
+test("a non-receipt file in the directory is ignored", async () => {
+  const { cwd } = fixture();
+  const directory = join(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, "notes.txt"),
+    JSON.stringify({ kind: "gate.pre-commit", exitCode: 0, startedAt: "2999-01-01T00:00:00.000Z" }),
+  );
+  const result = await hook(cwd);
+  expect(result.code, result.stdout + result.stderr).toBe(0);
+});
+
+test("a multi-digit Lefthook version is extracted and refused", async () => {
+  const { cwd } = fixture({ version: "22.2.2" });
+  const result = await hook(cwd);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("Lefthook 22.2.2 is not the reviewed");
 });

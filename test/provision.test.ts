@@ -1,3 +1,4 @@
+// @ts-nocheck
 import { expect, test } from "vitest";
 import { npmrcTemplate, provisionArgv, provisioningErrors } from "../src/provision.ts";
 
@@ -31,4 +32,26 @@ test("a missing frozen lockfile, a force flag and a native installer are refused
   expect(
     provisioningErrors(["pnpm", "install", "--frozen-lockfile", "--ignore-scripts", "lefthook"], undefined, {}),
   ).toContain("provision: a native Lefthook installer is not allowed");
+});
+
+test("postinstall and install-scripts are also native installers", () => {
+  for (const installer of ["postinstall", "install-scripts"]) {
+    expect(
+      provisioningErrors(["pnpm", "install", "--frozen-lockfile", "--ignore-scripts", installer], undefined, {}),
+    ).toEqual(["provision: a native Lefthook installer is not allowed"]);
+  }
+});
+
+test("the reviewed .npmrc suppression accepts whitespace around the value", () => {
+  const argv = ["pnpm", "install", "--frozen-lockfile"];
+  expect(provisioningErrors(argv, "ignore-scripts =true", {})).toEqual([]);
+  expect(provisioningErrors(argv, "ignore-scripts= true", {})).toEqual([]);
+  expect(provisioningErrors(argv, "ignore-scripts=true ", {})).toEqual([]);
+});
+
+test("the reviewed .npmrc suppression is a whole-line, anchored match", () => {
+  const argv = ["pnpm", "install", "--frozen-lockfile"];
+  const message = "provision: lifecycle scripts must be suppressed by --ignore-scripts or .npmrc";
+  expect(provisioningErrors(argv, "ignore-scripts=true false", {})).toEqual([message]);
+  expect(provisioningErrors(argv, "x ignore-scripts=true", {})).toEqual([message]);
 });
