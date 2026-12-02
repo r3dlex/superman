@@ -1,6 +1,9 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { branchMatches, matchesAny } from "../src/glob.ts";
+
+// A loop-carried mutant must fail a test, not time out the runner.
+vi.setConfig({ testTimeout: 5_000 });
 
 describe("matchesAny", () => {
   test("a basename pattern matches a file at any depth", () => {

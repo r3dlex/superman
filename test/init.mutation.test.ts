@@ -3,10 +3,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { run } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
+
+// A loop-carried mutant must fail a test, not time out the runner.
+vi.setConfig({ testTimeout: 10_000 });
 
 type RunWithHost = (
   args: string[],
