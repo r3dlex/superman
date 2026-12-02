@@ -3,7 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
+
+// A child that inherits the test-runner environment can hang; fail the
+// test in five seconds so the mutation is a test failure, not a Timeout.
+vi.setConfig({ testTimeout: 5_000 });
 import type { ExecHost } from "../src/exec.ts";
 import { preCommit } from "../src/gates/preCommit.ts";
 import { hookPreCommit } from "../src/hooks/preCommit.ts";
