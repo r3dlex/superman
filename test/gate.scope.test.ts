@@ -1,16 +1,12 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
-import { afterEach, expect, test, vi } from "vitest";
-
+import { afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
-
-// A child that inherits the test-runner environment can hang; fail the
-// test in five seconds so the mutation is a test failure, not a Timeout.
-vi.setConfig({ testTimeout: 5_000 });
+import { nodeHost } from "./support/execHost.ts";
+import { git, initRepo } from "./support/git.ts";
 
 // The approved base's `run` is synchronous and has no `host` option. The
 // cast keeps the base replay's compiler evidence to the missing product
@@ -31,71 +27,8 @@ afterEach(() => {
  * shape the product resolves under Deno. The seam itself is unchanged: every
  * call is an argv array with an explicit cwd and child environment.
  */
-function resolveExecutable(program: string, path: string): string | undefined {
-  if (program.includes("/")) return existsSync(program) ? program : undefined;
-  for (const directory of path.split(":")) {
-    if (directory && existsSync(join(directory, program))) return join(directory, program);
-  }
-  return undefined;
-}
-
-function nodeHost(): ExecHost {
-  type Options = {
-    args: string[];
-    cwd?: string;
-    env?: Record<string, string>;
-    clearEnv?: boolean;
-    detached?: boolean;
-  };
-  class Command {
-    constructor(
-      private readonly program: string,
-      private readonly options: Options,
-    ) {}
-
-    spawn() {
-      if (!resolveExecutable(this.program, this.options.env?.PATH ?? process.env.PATH ?? "")) {
-        throw Object.assign(new Error(`spawn ${this.program} ENOENT`), { name: "NotFound" });
-      }
-      const child = spawn(this.program, this.options.args, {
-        cwd: this.options.cwd,
-        env: this.options.clearEnv ? this.options.env : process.env,
-        stdio: ["ignore", "pipe", "pipe"],
-        detached: this.options.detached ?? false,
-      });
-      const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
-        child.on("close", (code, signal) => resolve({ code: code ?? 0, signal }));
-      });
-      return {
-        pid: child.pid ?? -1,
-        stdout: Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
-        stderr: Readable.toWeb(child.stderr) as ReadableStream<Uint8Array>,
-        status,
-        kill(signal: string) {
-          child.kill(signal as NodeJS.Signals);
-        },
-      };
-    }
-  }
-  return {
-    Command: Command as unknown as ExecHost["Command"],
-    kill(pid: number, signal: string) {
-      process.kill(pid, signal as NodeJS.Signals);
-    },
-    cwd: () => process.cwd(),
-  };
-}
-
 function gate(cwd: string) {
   return runWithHost(["gate", "pre-commit"], { cwd, host: nodeHost() });
-}
-
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" },
-  }).trim();
 }
 
 type ToolCall = { argv: string[]; cwd: string; env: Record<string, string>; staged: string[] };
@@ -104,12 +37,8 @@ function fixture(options: { branch?: string; gates?: Record<string, unknown> } =
   cwd: string;
   calls: string;
 } {
-  const directory = mkdtempSync(join(tmpdir(), "superman-gate-"));
+  const directory = initRepo("superman-gate-");
   directories.push(directory);
-  git(directory, "init", "-q", "-b", "main");
-  git(directory, "config", "user.email", "fixture@example.test");
-  git(directory, "config", "user.name", "fixture");
-  git(directory, "config", "commit.gpgsign", "false");
   mkdirSync(join(directory, "src"), { recursive: true });
   mkdirSync(join(directory, "tools"), { recursive: true });
   const calls = join(directory, "calls.jsonl");

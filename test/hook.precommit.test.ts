@@ -1,81 +1,20 @@
-import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { Readable } from "node:stream";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, test } from "vitest";
 
-import type { ExecHost } from "../src/exec.ts";
 import { preCommit } from "../src/gates/preCommit.ts";
 import { hookPreCommit } from "../src/hooks/preCommit.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { lefthookEffective, lefthookTemplate } from "../src/templates/lefthook.ts";
 import { denoConfigTemplate, hookTemplate, runtimeTemplate } from "../src/templates/runtime.ts";
-
-// A child that inherits the test-runner environment can hang; fail the
-// test in five seconds so the mutation is a test failure, not a Timeout.
-vi.setConfig({ testTimeout: 5_000 });
+import { nodeHost } from "./support/execHost.ts";
+import { git, initRepo } from "./support/git.ts";
 
 const directories: string[] = [];
 afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
-
-function resolveExecutable(program: string, path: string): string | undefined {
-  if (program.includes("/")) return existsSync(program) ? program : undefined;
-  for (const directory of path.split(":")) {
-    if (directory && existsSync(join(directory, program))) return join(directory, program);
-  }
-  return undefined;
-}
-
-function nodeHost(): ExecHost {
-  type Options = { args: string[]; cwd?: string; env?: Record<string, string>; clearEnv?: boolean; detached?: boolean };
-  class Command {
-    constructor(
-      private readonly program: string,
-      private readonly options: Options,
-    ) {}
-    spawn() {
-      if (!resolveExecutable(this.program, this.options.env?.PATH ?? process.env.PATH ?? "")) {
-        throw Object.assign(new Error(`spawn ${this.program} ENOENT`), { name: "NotFound" });
-      }
-      const child = spawn(this.program, this.options.args, {
-        cwd: this.options.cwd,
-        env: this.options.clearEnv ? this.options.env : process.env,
-        stdio: ["ignore", "pipe", "pipe"],
-        detached: this.options.detached ?? false,
-      });
-      const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
-        child.on("close", (code, signal) => resolve({ code: code ?? 0, signal }));
-      });
-      return {
-        pid: child.pid ?? -1,
-        stdout: Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
-        stderr: Readable.toWeb(child.stderr) as ReadableStream<Uint8Array>,
-        status,
-        kill(signal: string) {
-          child.kill(signal as NodeJS.Signals);
-        },
-      };
-    }
-  }
-  return {
-    Command: Command as unknown as ExecHost["Command"],
-    kill(pid: number, signal: string) {
-      process.kill(pid, signal as NodeJS.Signals);
-    },
-    cwd: () => process.cwd(),
-  };
-}
-
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" },
-  }).trim();
-}
 
 type FixtureOptions = {
   version?: string;
@@ -90,12 +29,8 @@ type FixtureOptions = {
 };
 
 function fixture(options: FixtureOptions = {}): { cwd: string; calls: string } {
-  const directory = mkdtempSync(join(options.parent ?? tmpdir(), "superman-hook-"));
+  const directory = initRepo("superman-hook-", { parent: options.parent });
   directories.push(directory);
-  git(directory, "init", "-q", "-b", "main");
-  git(directory, "config", "user.email", "fixture@example.test");
-  git(directory, "config", "user.name", "fixture");
-  git(directory, "config", "commit.gpgsign", "false");
   writeFileSync(join(directory, ".gitignore"), "node_modules\n");
   const config = JSON.parse(
     configTemplate({

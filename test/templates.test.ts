@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { canonicalJson } from "../src/canonicalJson.ts";
+import { matchesAny } from "../src/glob.ts";
 import { mergeAgents } from "../src/templates/agents.ts";
 import { type ConfigOptions, configTemplate } from "../src/templates/config.ts";
 import { parseAppId } from "../src/templates/identity.ts";
@@ -35,6 +36,15 @@ test("the polyglot config disables knip but keeps jscpd and a strict archgate", 
   expect((gates.gates.knip as { enabled: boolean }).enabled).toBe(false);
   expect((gates.gates.jscpd as { enabled: boolean }).enabled).toBe(true);
   expect((gates.gates.archgate as { strict: boolean }).strict).toBe(true);
+});
+
+test("the generated protected list covers every Lefthook config shape", () => {
+  const config = JSON.parse(configTemplate(options())) as { paths: { protected: string[] } };
+  const protectedPaths = config.paths.protected;
+  expect(matchesAny(protectedPaths, "lefthook.yml")).toBe(true);
+  expect(matchesAny(protectedPaths, ".lefthook-local.yml")).toBe(true);
+  expect(matchesAny(protectedPaths, ".config/lefthook.yml")).toBe(true);
+  expect(matchesAny(protectedPaths, ".config/lefthook/main.yml")).toBe(true);
 });
 
 test("the effective Lefthook wrapper pins stage_fixed to false", () => {

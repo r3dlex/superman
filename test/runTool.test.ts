@@ -61,10 +61,24 @@ test("runTool falls back to the caller max bytes and bounds the output", async (
   expect(result.error).toMatchObject({ code: "ENOBUFS" });
 });
 
+test("runTool accepts output exactly at the fallback byte bound", async () => {
+  const host = fakeHost(() => ({ stdout: "x".repeat(8) }));
+  const result = await runTool("/repo", ["tool"], { host }, 5000, 8);
+  expect(result.error).toBeUndefined();
+  expect(result.stdout).toBe("x".repeat(8));
+});
+
 test("runTool honors an explicit max bytes over the fallback", async () => {
   const host = fakeHost(() => ({ stdout: "x".repeat(64) }));
   const result = await runTool("/repo", ["tool"], { host, maxBytes: 4 }, 5000, 8);
   expect(result.error).toMatchObject({ code: "ENOBUFS" });
+});
+
+test("runTool accepts output exactly at an explicit byte bound", async () => {
+  const host = fakeHost(() => ({ stdout: "x".repeat(4) }));
+  const result = await runTool("/repo", ["tool"], { host, maxBytes: 4 }, 5000, 8);
+  expect(result.error).toBeUndefined();
+  expect(result.stdout).toBe("x".repeat(4));
 });
 
 test("runTool falls back to the caller timeout and reports ETIMEDOUT", async () => {

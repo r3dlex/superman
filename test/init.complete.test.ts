@@ -1,17 +1,14 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { isLinkedWorktree } from "../src/git.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
-
-// A malformed config can make a child process slow; fail it as a test
-// failure before Stryker's timeout, without tightening real init tests.
-vi.setConfig({ testTimeout: 10_000 });
+import { nodeHost } from "./support/execHost.ts";
+import { git, initRepo } from "./support/git.ts";
 
 // The approved base's `run` is synchronous and has no `host` option. The
 // cast keeps the base replay's compiler evidence to the missing product
@@ -30,74 +27,9 @@ afterEach(() => {
   else process.env.GIT_CONFIG_GLOBAL = previousGlobal;
 });
 
-function resolveExecutable(program: string, path: string): string | undefined {
-  if (program.includes("/")) return existsSync(program) ? program : undefined;
-  for (const directory of path.split(":")) {
-    if (directory && existsSync(join(directory, program))) return join(directory, program);
-  }
-  return undefined;
-}
-
-function nodeHost(record?: string[]): ExecHost {
-  type Options = { args: string[]; cwd?: string; env?: Record<string, string>; clearEnv?: boolean; detached?: boolean };
-  class Command {
-    constructor(
-      private readonly program: string,
-      private readonly options: Options,
-    ) {}
-    spawn() {
-      record?.push([this.program, ...this.options.args].join(" "));
-      if (!resolveExecutable(this.program, this.options.env?.PATH ?? process.env.PATH ?? "")) {
-        throw Object.assign(new Error(`spawn ${this.program} ENOENT`), { name: "NotFound" });
-      }
-      const child = spawn(this.program, this.options.args, {
-        cwd: this.options.cwd,
-        env: this.options.clearEnv ? this.options.env : process.env,
-        stdio: ["ignore", "pipe", "pipe"],
-        detached: this.options.detached ?? false,
-      });
-      const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
-        child.on("close", (code, signal) => resolve({ code: code ?? 0, signal }));
-      });
-      return {
-        pid: child.pid ?? -1,
-        stdout: Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
-        stderr: Readable.toWeb(child.stderr) as ReadableStream<Uint8Array>,
-        status,
-        kill(signal: string) {
-          child.kill(signal as NodeJS.Signals);
-        },
-      };
-    }
-  }
-  return {
-    Command: Command as unknown as ExecHost["Command"],
-    kill(pid: number, signal: string) {
-      process.kill(pid, signal as NodeJS.Signals);
-    },
-    cwd: () => process.cwd(),
-  };
-}
-
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      GIT_CONFIG_NOSYSTEM: "1",
-      PATH: `${join(cwd, "node_modules", ".bin")}:${process.env.PATH ?? ""}`,
-    },
-  }).trim();
-}
-
 function fixture(): string {
-  const directory = mkdtempSync(join(tmpdir(), "superman-init-complete-"));
+  const directory = initRepo("superman-init-complete-");
   directories.push(directory);
-  git(directory, "init", "-q", "-b", "main");
-  git(directory, "config", "user.email", "fixture@example.test");
-  git(directory, "config", "user.name", "fixture");
-  git(directory, "config", "commit.gpgsign", "false");
   writeFileSync(join(directory, ".gitignore"), "node_modules\n");
   mkdirSync(join(directory, "node_modules", ".bin"), { recursive: true });
   writeFileSync(join(directory, "node_modules", ".bin", "superman"), "#!/usr/bin/env node\nprocess.exit(0);\n", {

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 
 import type { ExecHost } from "../src/exec.ts";
 import {
@@ -15,9 +15,6 @@ import {
   showBlob,
   stagedEntries,
 } from "../src/git.ts";
-
-// A loop-carried mutant must fail a test, not time out the runner.
-vi.setConfig({ testTimeout: 5_000 });
 
 const directories: string[] = [];
 afterEach(() => {

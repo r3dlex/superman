@@ -1,0 +1,63 @@
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+
+import type { ExecHost } from "../../src/exec.ts";
+
+/** A PATH lookup with the same bare-name rule the Deno host applies. */
+function resolveExecutable(program: string, path: string): string | undefined {
+  if (program.includes("/")) return existsSync(program) ? program : undefined;
+  for (const directory of path.split(":")) {
+    if (directory && existsSync(join(directory, program))) return join(directory, program);
+  }
+  return undefined;
+}
+
+/**
+ * The real host: `node:child_process` behind the product's `ExecHost` seam.
+ * Vitest runs on Node, so the test supplies the same `Deno.Command` shape the
+ * product resolves under Deno; the seam itself is unchanged (an argv array
+ * with an explicit cwd and child environment). Only tests use it; it records
+ * argv strings when a `record` array is passed.
+ */
+export function nodeHost(record?: string[]): ExecHost {
+  type Options = { args: string[]; cwd?: string; env?: Record<string, string>; clearEnv?: boolean; detached?: boolean };
+  class Command {
+    constructor(
+      private readonly program: string,
+      private readonly options: Options,
+    ) {}
+    spawn() {
+      record?.push([this.program, ...this.options.args].join(" "));
+      if (!resolveExecutable(this.program, this.options.env?.PATH ?? process.env.PATH ?? "")) {
+        throw Object.assign(new Error(`spawn ${this.program} ENOENT`), { name: "NotFound" });
+      }
+      const child = spawn(this.program, this.options.args, {
+        cwd: this.options.cwd,
+        env: this.options.clearEnv ? this.options.env : process.env,
+        stdio: ["ignore", "pipe", "pipe"],
+        detached: this.options.detached ?? false,
+      });
+      const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
+        child.on("close", (code, signal) => resolve({ code: code ?? 0, signal }));
+      });
+      return {
+        pid: child.pid ?? -1,
+        stdout: Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
+        stderr: Readable.toWeb(child.stderr) as ReadableStream<Uint8Array>,
+        status,
+        kill(signal: string) {
+          child.kill(signal as NodeJS.Signals);
+        },
+      };
+    }
+  }
+  return {
+    Command: Command as unknown as ExecHost["Command"],
+    kill(pid: number, signal: string) {
+      process.kill(pid, signal as NodeJS.Signals);
+    },
+    cwd: () => process.cwd(),
+  };
+}
