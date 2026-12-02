@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, test } from "vitest";
 
+import type { ExecHost } from "../src/exec.ts";
 import { preCommit } from "../src/gates/preCommit.ts";
 import { hookPreCommit } from "../src/hooks/preCommit.ts";
 import { configTemplate } from "../src/templates/config.ts";
@@ -146,6 +147,51 @@ function hookWith(
 
 function receiptsDirectory(cwd: string): string {
   return resolve(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
+}
+
+function textStream(text: string): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (text) controller.enqueue(new TextEncoder().encode(text));
+      controller.close();
+    },
+  });
+}
+
+/**
+ * A host whose Git cannot resolve the receipt directory. Every other command
+ * is the reviewed shape, so the adapter reaches the receipt seam and must
+ * fail closed there instead of resolving an undefined path.
+ */
+function receiptlessHost(cwd: string): ExecHost {
+  class Command {
+    private readonly program: string;
+    private readonly args: string[];
+    constructor(program: string, options: { args: string[] }) {
+      this.program = program;
+      this.args = options.args;
+    }
+    spawn() {
+      const reply = (stdout: string, code = 0) => ({
+        pid: 1,
+        stdout: textStream(stdout),
+        stderr: textStream(""),
+        status: Promise.resolve({ code, signal: null }),
+        kill() {},
+      });
+      if (this.program === "git" && this.args[0] === "rev-parse" && this.args[1] === "--show-toplevel") {
+        return reply(`${cwd}\n`);
+      }
+      if (this.program === "git" && this.args.includes("superman/receipts")) return reply("", 1);
+      if (this.program === "lefthook" && this.args[0] === "version") return reply("2.2.2\n");
+      if (this.program === "lefthook" && this.args[0] === "dump") {
+        return reply(JSON.stringify(lefthookEffective()));
+      }
+      if (this.program === "lefthook" && this.args[0] === "run") return reply("lefthook output\n");
+      return reply("", 1);
+    }
+  }
+  return { Command: Command as unknown as ExecHost["Command"], kill() {}, cwd: () => cwd };
 }
 
 function calls(path: string): { argv: string[]; env: Record<string, string>; staged: string[] }[] {
@@ -711,6 +757,18 @@ test("a gate receipt that starts exactly when the run starts is fresh", async ()
   expect(result.code, result.stderr).toBe(0);
 });
 
+test("a gate receipt with an array startedAt is not fresh", async () => {
+  const { cwd } = fixture();
+  const directory = receiptsDirectory(cwd);
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, `gate.pre-commit-${"a".repeat(40)}-2999-01-01T00-00-00-000Z.json`),
+    JSON.stringify({ kind: "gate.pre-commit", exitCode: 0, startedAt: ["2999-01-01T00:00:00.000Z"] }),
+  );
+  const result = await hook(cwd);
+  expect(result.code, result.stdout + result.stderr).toBe(0);
+});
+
 test("a decoy that only starts like a gate receipt is ignored", async () => {
   const { cwd } = fixture();
   const directory = receiptsDirectory(cwd);
@@ -796,6 +854,17 @@ process.exit(0);
   const result = await hookWith(cwd, { maxBytes: 512 });
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("Lefthook could not run");
+});
+
+test("a receipt directory Git cannot resolve is a tool error", async () => {
+  const { cwd } = fixture();
+  const result = await hookPreCommit(cwd, [], {
+    host: receiptlessHost(cwd),
+    runtime: { denoVersion: "2.9.8" },
+    env: { ...process.env },
+  });
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("cannot resolve the receipt directory");
 });
 
 test("an unborn repository names its receipt for the missing head", async () => {
