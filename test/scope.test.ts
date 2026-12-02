@@ -44,8 +44,8 @@ describe("computeScope", () => {
       config(),
       "main",
     );
-    expect(scope.changed.map((e) => e.path)).toEqual(["src/a.ts", "src/b.ts"]);
-    expect(scope.deleted.map((e) => e.path)).toEqual(["src/c.ts"]);
+    expect(scope.changed.map((e: { path: string }) => e.path)).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(scope.deleted.map((e: { path: string }) => e.path)).toEqual(["src/c.ts"]);
   });
 
   test("classifies source, test and protected files", () => {

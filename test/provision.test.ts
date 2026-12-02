@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { expect, test } from "vitest";
 import { npmrcTemplate, provisionArgv, provisioningErrors } from "../src/provision.ts";
 

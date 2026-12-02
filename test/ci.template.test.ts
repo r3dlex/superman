@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { expect, test } from "vitest";
 import { type CiProfile, ciProfileErrors, ciTemplate } from "../src/templates/ci.ts";
 import { isLogin } from "../src/templates/identity.ts";

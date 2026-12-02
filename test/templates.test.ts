@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { expect, test } from "vitest";
 import { canonicalJson } from "../src/canonicalJson.ts";
 import { mergeAgents } from "../src/templates/agents.ts";
