@@ -9,6 +9,7 @@
 // case runs it in-process against a fixture repository.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { fixtureEnvironment } from "../fixture-env.ts";
@@ -136,8 +137,14 @@ async function drive(repo: { root: string; receiptPath: string }, run: Run): Pro
 }
 
 /** The pull-request payload a forge publishes for a synchronize event. */
-function pullRequest(headSha: string, ref: string, baseSha: string): string {
-  return JSON.stringify({ pull_request: { head: { sha: headSha, ref }, base: { sha: baseSha } } });
+function pullRequest(headSha: string, ref: string, baseSha: string, mergeSha?: string): string {
+  return JSON.stringify({
+    pull_request: {
+      head: { sha: headSha, ref },
+      base: { sha: baseSha },
+      ...(mergeSha === undefined ? {} : { merge_commit_sha: mergeSha }),
+    },
+  });
 }
 
 describe("the head/base/merge identity a continuous-integration run is bound to", () => {
@@ -192,6 +199,36 @@ describe("the head/base/merge identity a continuous-integration run is bound to"
     expect(decision.exitCode).toBe(1);
     expect(decision.output).toContain("G9: tested merge is not the recorded base/head integration");
     expect(decision.receipt?.verdict).toBe("fail");
+  }, 120_000);
+
+  test("a stale forge merge pointer from an earlier base is recorded, not refused", async () => {
+    const repo = fixture(fixtureContext(), "spec/demo");
+    const headSha = repo.commit();
+    const tree = repo.git("rev-parse", `${headSha}^{tree}`).trim();
+    // The tested merge is the recorded base/head integration.
+    const testedMerge = repo.git("commit-tree", tree, "-p", repo.baseSha, "-p", headSha, "-m", "tested merge").trim();
+    repo.git("update-ref", "HEAD", testedMerge);
+    // The event payload still names a merge of an earlier base and the same head,
+    // as the forge can after a rebase.
+    const olderBase = repo.git("commit-tree", tree, "-m", "older base").trim();
+    const staleMerge = repo.git("commit-tree", tree, "-p", olderBase, "-p", headSha, "-m", "stale merge").trim();
+    const eventPath = join(tmpdir(), `superman-hbm-event-${process.pid}-${Date.now()}.json`);
+    writeFileSync(eventPath, pullRequest(headSha, "spec/demo", repo.baseSha, staleMerge));
+
+    const decision = await drive(repo, {
+      branch: "spec/demo",
+      gate: "G9",
+      env: {
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_EVENT_PATH: eventPath,
+        GITHUB_SHA: testedMerge,
+      },
+    });
+
+    expect(decision.exitCode, decision.output).toBe(0);
+    expect(decision.receipt?.eventMergeSha).toBe(staleMerge);
+    expect(decision.receipt?.testedMergeSha).toBe(testedMerge);
   }, 120_000);
 });
 
