@@ -33,7 +33,12 @@ const TS_GATES = {
  * adopting repository and the checks its generated workflow produces, its
  * approver and App, repo kind and why-ADR/glossary paths. A polyglot repo gets
  * empty gate argv arrays: the commands are the repository's own, so `init`
- * leaves them for the user instead of guessing a language's toolchain.
+ * leaves them for the user instead of guessing a language's toolchain. The
+ * empty arrays are intentionally not schema-valid: `doctor` names the exact
+ * pointers until the user fills them, and `gate pre-commit` refuses the config
+ * rather than running an empty command. The generated CI template names the
+ * reviewed future `superman gate ci`/`gate nightly` verbs; they are adopted
+ * with ticket 06, so the template is reviewed but not runnable in bootstrap.
  */
 export function configTemplate(options: ConfigOptions): string {
   const repoKind = options.repoKind ?? "ts";
@@ -69,8 +74,30 @@ export function configTemplate(options: ConfigOptions): string {
       rules: ".archgate/adrs",
       tests: ["test/**/*.test.ts", "src/**/*.test.ts"],
       testSupport: ["test/**"],
-      protected: [".archgate/**", ".superman/**", "superman.*.json"],
-      protectedFields: [{ file: "package.json", pointers: ["/packageManager"] }],
+      protected: [
+        ".archgate/**",
+        ".superman/**",
+        "superman.*.json",
+        ".github/workflows/**",
+        ".github/hooks/**",
+        "CODEOWNERS",
+        "lefthook*",
+        ".lefthook*",
+        ".config/lefthook*",
+        "biome.json",
+        "biome.jsonc",
+        ".npmrc",
+        "**/tsconfig*.json",
+        "**/vitest.config.*",
+        "**/stryker.config.*",
+        "pnpm-lock.yaml",
+      ],
+      protectedFields: [
+        {
+          file: "package.json",
+          pointers: ["/packageManager", "/devDependencies/lefthook", "/devDependencies/tsrs"],
+        },
+      ],
     },
     gates,
   };

@@ -30,7 +30,7 @@ export function lefthookEffective(): Record<string, unknown> {
     no_auto_install: true,
     "pre-commit": {
       commands: {
-        superman: { run: LEFTHOOK_JOB },
+        superman: { run: LEFTHOOK_JOB, stage_fixed: false },
       },
     },
   };
