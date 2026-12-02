@@ -15,16 +15,16 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { canonicalJson } from "../canonicalJson.ts";
-import { type ExecHost, type ExecResult, hostRuntimeVersion, runOwned } from "../exec.ts";
+import { type ExecHost, type ExecResult, hostRuntimeVersion } from "../exec.ts";
 import { headSha, receiptDirectory } from "../git.ts";
 import { DISCOVERED_LEFTHOOK_PATHS } from "../lefthookPaths.ts";
 import { line } from "../line.ts";
 import { sorted } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
+import { runTool } from "../runTool.ts";
 import { readSchema, validateSchema } from "../schema.ts";
 import { LEFTHOOK_VERSION, lefthookEffective, lefthookTemplate } from "../templates/lefthook.ts";
 import { DENO_CHANNEL, DENO_VERSION, denoConfigTemplate, hookTemplate } from "../templates/runtime.ts";
-import { toolEnvironment } from "../toolEnv.ts";
 
 export type HookOptions = {
   host?: ExecHost;
@@ -153,16 +153,7 @@ async function tool(
   options: HookOptions,
   timeoutMs = 30_000,
 ): Promise<ExecResult> {
-  return runOwned(
-    argv,
-    {
-      cwd: root,
-      env: toolEnvironment(root, options.env),
-      timeoutMs: options.timeoutMs ?? timeoutMs,
-      maxBytes: options.maxBytes ?? 16 * 1024 * 1024,
-    },
-    options.host,
-  );
+  return runTool(root, argv, options, timeoutMs, 16 * 1024 * 1024);
 }
 
 type GateReceipt = { state: "ok"; exitCode: number } | { state: "missing" | "invalid" };

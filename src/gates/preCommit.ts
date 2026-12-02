@@ -10,13 +10,13 @@
  */
 import { join } from "node:path";
 import type { SupermanConfig } from "../config.ts";
-import { type ExecHost, type ExecResult, runOwned } from "../exec.ts";
+import type { ExecHost, ExecResult } from "../exec.ts";
 import { currentBranch, headSha, receiptDirectory, stagedEntries } from "../git.ts";
 import { branchMatches } from "../glob.ts";
 import { line } from "../line.ts";
 import { type ReceiptInput, receiptDirectory as resolveReceiptDirectory, writeReceipt } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
-import { toolEnvironment } from "../toolEnv.ts";
+import { runTool } from "../runTool.ts";
 import { type FieldChange, protectedFieldChanges } from "./protectedFields.ts";
 import { computeScope, duplicationPaths, lintPaths, testCommands } from "./scope.ts";
 
@@ -64,16 +64,7 @@ async function tool(
   options: PreCommitOptions,
   started: number,
 ): Promise<ToolRun> {
-  const result = await runOwned(
-    argv,
-    {
-      cwd: root,
-      env: toolEnvironment(root, options.env),
-      timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-      maxBytes: options.maxBytes,
-    },
-    options.host,
-  );
+  const result = await runTool(root, argv, options, DEFAULT_TIMEOUT_MS);
   return {
     argv: [...argv],
     status: result.status,

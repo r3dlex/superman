@@ -5,7 +5,7 @@ import { unifiedDiff } from "../diff.ts";
 import { type ExecHost, exec } from "../exec.ts";
 import { configValue, isLinkedWorktree } from "../git.ts";
 import { HOOK_MANAGER_PATHS } from "../lefthookPaths.ts";
-import { npmrcTemplate } from "../provision.ts";
+import { npmrcTemplate, provisionArgv, provisioningErrors } from "../provision.ts";
 import { codeownersTemplate, mergeAgents } from "../templates/agents.ts";
 import { CI_WORKFLOW, type CiProfile, ciProfileErrors, ciTemplate, requiredChecks } from "../templates/ci.ts";
 import { type ConfigOptions, configTemplate, type RepoKind } from "../templates/config.ts";
@@ -276,6 +276,12 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
   const top = await exec(["git", "rev-parse", "--show-toplevel"], { cwd, env: { ...process.env } }, options.host);
   if (top.error || top.status !== 0) return { code: 2, stdout: "", stderr: "init: not a Git repository\n" };
   const root = top.stdout.trim();
+
+  // The reviewed provisioning command is validated here, before any file is
+  // written: a lifecycle script, a native installer or `LEFTHOOK=0` alone is
+  // not a safe install.
+  const provisioning = provisioningErrors(provisionArgv(), npmrcTemplate(), process.env);
+  if (provisioning.length) return { code: 2, stdout: "", stderr: `${provisioning.join("\n")}\n` };
 
   const manager = await conflictingHookManager(root, options.host);
   if (manager) return { code: 1, stdout: "", stderr: `init: conflicting hook manager: ${manager}\n` };
