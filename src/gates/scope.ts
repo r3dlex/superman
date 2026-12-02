@@ -7,6 +7,7 @@
 import type { SupermanConfig } from "../config.ts";
 import type { StagedEntry } from "../git.ts";
 import { branchMatches, matchesAny } from "../glob.ts";
+import { LEFTHOOK_PATHS } from "../lefthookPaths.ts";
 
 export type Scope = {
   entries: StagedEntry[];
@@ -28,18 +29,7 @@ const SOURCE = /\.(?:[cm]?[jt]sx?|vue|exs?|rs|cs|py|hs|go)$/u;
 const BUILT_IN_PROTECTED = [
   "superman.config.json",
   "superman.lock.json",
-  "lefthook.yml",
-  "lefthook.yaml",
-  "lefthook-local.yml",
-  "lefthook-local.yaml",
-  ".lefthook.yml",
-  ".lefthook.yaml",
-  ".lefthook-local.yml",
-  ".lefthook-local.yaml",
-  ".config/lefthook.yml",
-  ".config/lefthook.yaml",
-  ".config/lefthook-local.yml",
-  ".config/lefthook-local.yaml",
+  ...LEFTHOOK_PATHS,
   ".superman/hooks/**",
   ".github/hooks/**",
 ] as const;
@@ -78,6 +68,9 @@ export function computeScope(entries: StagedEntry[], config: SupermanConfig, bra
  * as a pass.
  */
 export function testCommands(scope: Scope, config: SupermanConfig): string[][] {
+  // A polyglot config may leave its gate argv empty until the user fills it;
+  // an empty command is not a command, and the gate reports it as n/a.
+  if (!config.gates.test.length) return [];
   if (scope.deleted.length) return [[...config.gates.test]];
   const commands: string[][] = [];
   if (scope.testFiles.length) commands.push([...config.gates.test, ...scope.testFiles]);

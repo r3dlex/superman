@@ -17,8 +17,11 @@ import { join, resolve } from "node:path";
 import { canonicalJson } from "../canonicalJson.ts";
 import { type ExecHost, type ExecResult, hostRuntimeVersion, runOwned } from "../exec.ts";
 import { headSha, receiptDirectory } from "../git.ts";
+import { DISCOVERED_LEFTHOOK_PATHS } from "../lefthookPaths.ts";
+import { line } from "../line.ts";
 import { sorted } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
+import { readSchema, validateSchema } from "../schema.ts";
 import { LEFTHOOK_VERSION, lefthookEffective, lefthookTemplate } from "../templates/lefthook.ts";
 import { DENO_CHANNEL, DENO_VERSION, denoConfigTemplate, hookTemplate } from "../templates/runtime.ts";
 import { toolEnvironment } from "../toolEnv.ts";
@@ -46,35 +49,6 @@ const FORBIDDEN_ENV = [
   "LEFTHOOK_ALL_FILES",
   "LEFTHOOK_STAGE_FIXED",
 ] as const;
-const DISCOVERED = [
-  "lefthook.yaml",
-  ".lefthook.yml",
-  ".lefthook.yaml",
-  ".lefthook.json",
-  ".lefthook.jsonc",
-  ".lefthook.toml",
-  ".config/lefthook.yml",
-  ".config/lefthook.yaml",
-  ".config/lefthook.json",
-  ".config/lefthook.jsonc",
-  ".config/lefthook.toml",
-  "lefthook-local.yml",
-  "lefthook-local.yaml",
-  "lefthook-local.json",
-  "lefthook-local.jsonc",
-  "lefthook-local.toml",
-  ".lefthook-local.yml",
-  ".lefthook-local.yaml",
-  ".lefthook-local.json",
-  ".lefthook-local.jsonc",
-  ".lefthook-local.toml",
-  ".config/lefthook-local.yml",
-  ".config/lefthook-local.yaml",
-  ".config/lefthook-local.json",
-  ".config/lefthook-local.jsonc",
-  ".config/lefthook-local.toml",
-] as const;
-
 type RuntimeInventory = {
   version: 1;
   deno: { version: string; channel: string; executable: string };
@@ -83,10 +57,6 @@ type RuntimeInventory = {
   config: string;
   inputs: string[];
 };
-
-function line(message: string): string {
-  return `${message}\n`;
-}
 
 function actualRuntime(options: HookOptions): { denoVersion?: string; channel?: string } {
   if (options.runtime) return options.runtime;
@@ -165,7 +135,7 @@ function environmentErrors(env: Record<string, string | undefined>): string[] {
 
 function configErrors(cwd: string): string[] {
   const errors: string[] = [];
-  for (const name of DISCOVERED) {
+  for (const name of DISCOVERED_LEFTHOOK_PATHS) {
     if (existsSync(join(cwd, name))) errors.push(`hook pre-commit: unexpected discovered config: ${name}`);
   }
   const reviewed = join(cwd, "lefthook.yml");
@@ -230,11 +200,10 @@ async function writeHookReceipt(
   startedAt: string,
   durationMs: number,
   host?: ExecHost,
-): Promise<void> {
+): Promise<{ ok: true } | { ok: false; message: string }> {
   const directory = await receiptDirectory(cwd, host);
-  if (directory === undefined) return;
+  if (directory === undefined) return { ok: false, message: "hook pre-commit: cannot resolve the receipt directory" };
   const resolved = resolve(cwd, directory);
-  mkdirSync(resolved, { recursive: true });
   const head = (await headSha(cwd, host)) ?? "unborn";
   const unique = Math.random().toString(36).slice(2, 8);
   const name = `hook.pre-commit-${head}-${startedAt.replace(/[:.]/gu, "-")}-${process.pid}-${unique}.json`;
@@ -246,7 +215,16 @@ async function writeHookReceipt(
     startedAt,
     durationMs,
   };
-  writeFileSync(join(resolved, name), `${JSON.stringify(sorted(receipt), null, 2)}\n`, "utf8");
+  const errors = validateSchema(receipt, readSchema("hook"));
+  if (errors.length)
+    return { ok: false, message: `hook pre-commit: the receipt is not schema-valid: ${errors[0]?.pointer}` };
+  try {
+    mkdirSync(resolved, { recursive: true });
+    writeFileSync(join(resolved, name), `${JSON.stringify(sorted(receipt), null, 2)}\n`, "utf8");
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, message: `hook pre-commit: cannot write the receipt: ${(error as Error).message}` };
+  }
 }
 
 /**
@@ -266,57 +244,58 @@ export async function hookPreCommit(
   const repo = await loadRepoConfig(cwd, options.host, "hook pre-commit");
   if (!repo.ok) return { code: 2, stdout: "", stderr: repo.stderr };
   const { root } = repo;
+  const refuse = async (stderr: string): Promise<HookResult> => {
+    // A fail-closed pre-run refusal still leaves the diagnostic hook receipt.
+    await writeHookReceipt(root, 2, null, startedAt, Date.now() - started, options.host);
+    return { code: 2, stdout: "", stderr };
+  };
 
   const errors = [
     ...runtimeErrors(root, actualRuntime(options)),
     ...environmentErrors(options.env ?? process.env),
     ...configErrors(root),
   ];
-  if (errors.length) return { code: 2, stdout: "", stderr: `${errors.join("\n")}\n` };
+  if (errors.length) return refuse(`${errors.join("\n")}\n`);
 
   const version = await tool(root, ["lefthook", "version"], options);
   if (version.error || version.status !== 0) {
-    return {
-      code: 2,
-      stdout: "",
-      stderr: line(`hook pre-commit: cannot run Lefthook: ${version.error?.message ?? "failed"}`),
-    };
+    return refuse(line(`hook pre-commit: cannot run Lefthook: ${version.error?.message ?? "failed"}`));
   }
   const reported = /\b(\d+\.\d+\.\d+)\b/u.exec(`${version.stdout}${version.stderr}`)?.[1];
   if (reported !== LEFTHOOK_VERSION) {
-    return {
-      code: 2,
-      stdout: "",
-      stderr: line(`hook pre-commit: Lefthook ${String(reported)} is not the reviewed ${LEFTHOOK_VERSION}`),
-    };
+    return refuse(line(`hook pre-commit: Lefthook ${String(reported)} is not the reviewed ${LEFTHOOK_VERSION}`));
   }
 
   const dumped = await tool(root, ["lefthook", "dump", "--format", "json"], options);
   if (dumped.error || dumped.status !== 0) {
-    return { code: 2, stdout: "", stderr: line("hook pre-commit: cannot read the effective Lefthook config") };
+    return refuse(line("hook pre-commit: cannot read the effective Lefthook config"));
   }
   let effective: unknown;
   try {
     effective = JSON.parse(dumped.stdout);
   } catch {
-    return { code: 2, stdout: "", stderr: line("hook pre-commit: the effective Lefthook config is not JSON") };
+    return refuse(line("hook pre-commit: the effective Lefthook config is not JSON"));
   }
   if (canonicalJson(effective) !== canonicalJson(lefthookEffective())) {
-    return {
-      code: 2,
-      stdout: "",
-      stderr: line("hook pre-commit: the effective Lefthook config is not the reviewed wrapper"),
-    };
+    return refuse(line("hook pre-commit: the effective Lefthook config is not the reviewed wrapper"));
   }
 
   const run = await tool(root, RUN_ARGV, options, 600_000);
   if (run.error) {
-    return { code: 2, stdout: "", stderr: line(`hook pre-commit: Lefthook could not run: ${run.error.message}`) };
+    return refuse(line(`hook pre-commit: Lefthook could not run: ${run.error.message}`));
   }
   const receipt = await runGateReceipt(root, startedAt, options.host);
   const lefthookExit = run.status;
   const supermanExit = receipt.state === "ok" ? receipt.exitCode : undefined;
-  await writeHookReceipt(root, supermanExit, lefthookExit, startedAt, Date.now() - started, options.host);
+  const written = await writeHookReceipt(
+    root,
+    supermanExit,
+    lefthookExit,
+    startedAt,
+    Date.now() - started,
+    options.host,
+  );
+  if (!written.ok) return { code: 2, stdout: "", stderr: line(written.message) };
 
   const output = `${run.stdout}${run.stderr}`;
   if (receipt.state !== "ok") {

@@ -180,7 +180,7 @@ test("init refuses a missing or invalid SUPERMAN_APP_ID before writing", async (
       else process.env.SUPERMAN_APP_ID = value;
       const result = await runWithHost(["init", ...inputs([])], { cwd, host: nodeHost() });
       expect(result, String(value)).toEqual({
-        code: 1,
+        code: 2,
         stdout: "",
         stderr: "init: SUPERMAN_APP_ID must be a positive integer\n",
       });
@@ -517,7 +517,9 @@ test("init spawns only its read-only Git queries and the one repo-local hooksPat
     "git rev-parse --git-path hooks",
     "git config --global --get core.hooksPath",
     "git config --local --get core.hooksPath",
+    "git config --worktree --get core.hooksPath",
     "git config --local --get core.hooksPath",
+    "git config --worktree --get core.hooksPath",
     "git rev-parse --path-format=absolute --git-dir --git-common-dir",
     "git config --local core.hooksPath .superman/hooks",
   ]);
@@ -583,6 +585,16 @@ test("a native pre-commit hook is refused from a subdirectory and a linked workt
   expect(fromWorktree.stderr).toContain("hooks/pre-commit");
   expect(existsSync(join(worktree, "superman.config.json"))).toBe(false);
   expect(readFileSync(join(cwd, ".git", "hooks", "pre-commit"), "utf8")).toBe("#!/bin/sh\nexit 0\n");
+});
+
+test("a worktree-scoped core.hooksPath is refused, not silently overridden", async () => {
+  const cwd = fixture();
+  git(cwd, "config", "extensions.worktreeConfig", "true");
+  git(cwd, "config", "--worktree", "core.hooksPath", ".husky");
+  const result = await init(cwd);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("worktree core.hooksPath is .husky");
+  expect(() => git(cwd, "config", "--local", "--get", "core.hooksPath")).toThrow();
 });
 
 test("polyglot writes the configured paths and leaves the gates to the user", async () => {

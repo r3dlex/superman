@@ -4,6 +4,7 @@ import { canonicalJson } from "../canonicalJson.ts";
 import { unifiedDiff } from "../diff.ts";
 import { type ExecHost, exec } from "../exec.ts";
 import { configValue, isLinkedWorktree } from "../git.ts";
+import { HOOK_MANAGER_PATHS } from "../lefthookPaths.ts";
 import { npmrcTemplate } from "../provision.ts";
 import { codeownersTemplate, mergeAgents } from "../templates/agents.ts";
 import { CI_WORKFLOW, type CiProfile, ciProfileErrors, ciTemplate, requiredChecks } from "../templates/ci.ts";
@@ -41,32 +42,6 @@ type Generated = {
 };
 
 /** The reviewed wrapper's one static job and no file/argument placeholders. */
-const HOOK_MANAGERS = [
-  ".husky",
-  ".pre-commit-config.yaml",
-  ".lefthook.yml",
-  ".lefthook.yaml",
-  ".lefthook.json",
-  ".lefthook.toml",
-  "lefthook-local.yml",
-  "lefthook-local.yaml",
-  "lefthook-local.json",
-  "lefthook-local.toml",
-  ".lefthook-local.yml",
-  ".lefthook-local.yaml",
-  ".lefthook-local.json",
-  ".lefthook-local.toml",
-  ".config/lefthook.yml",
-  ".config/lefthook.yaml",
-  ".config/lefthook.json",
-  ".config/lefthook.toml",
-  ".config/lefthook-local.yml",
-  ".config/lefthook-local.yaml",
-  ".config/lefthook-local.json",
-  ".config/lefthook-local.toml",
-  ".github/hooks/lefthook.json",
-] as const;
-
 const HOOKS_PATH = ".superman/hooks";
 
 /** The flags that take one non-empty path or name. */
@@ -202,7 +177,7 @@ function profileErrors(path: string): { errors: string[]; profile?: CiProfile } 
  * hooksPath is not a conflict; any other pre-commit there is.
  */
 async function conflictingHookManager(root: string, host?: ExecHost): Promise<string | undefined> {
-  for (const manager of HOOK_MANAGERS) if (existsSync(join(root, manager))) return manager;
+  for (const manager of HOOK_MANAGER_PATHS) if (existsSync(join(root, manager))) return manager;
   const hooks = await exec(["git", "rev-parse", "--git-path", "hooks"], { cwd: root, env: { ...process.env } }, host);
   if (!hooks.error && hooks.status === 0) {
     const directory = resolve(root, hooks.stdout.trim());
@@ -221,12 +196,21 @@ async function hooksPathConflict(cwd: string, host?: ExecHost): Promise<string |
   if (local !== undefined && local !== HOOKS_PATH) {
     return `init: core.hooksPath is ${local}; refusing to replace another hook manager`;
   }
+  const worktree = await configValue(cwd, "core.hooksPath", "--worktree", host);
+  if (worktree !== undefined && worktree !== HOOKS_PATH) {
+    return `init: worktree core.hooksPath is ${worktree}; refusing to replace another hook manager`;
+  }
   return undefined;
 }
 
 async function enableHooks(cwd: string, host?: ExecHost): Promise<string | undefined> {
   const local = await configValue(cwd, "core.hooksPath", "--local", host);
   if (local === HOOKS_PATH) return undefined;
+  const worktree = await configValue(cwd, "core.hooksPath", "--worktree", host);
+  if (worktree === HOOKS_PATH) return undefined;
+  if (worktree !== undefined) {
+    return "init: cannot set the repo-local core.hooksPath; a worktree-scoped value takes precedence\n";
+  }
   if (await isLinkedWorktree(cwd, host)) {
     return "init: linked worktree: the shared core.hooksPath is left unchanged, so the pre-commit hook is not enabled; run init in the main worktree\n";
   }
@@ -287,7 +271,7 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
   if (typeof inputs === "string") return { code: 1, stdout: "", stderr: `${inputs}\n` };
   const appId = parseAppId(process.env.SUPERMAN_APP_ID);
   if (appId === undefined) {
-    return { code: 1, stdout: "", stderr: "init: SUPERMAN_APP_ID must be a positive integer\n" };
+    return { code: 2, stdout: "", stderr: "init: SUPERMAN_APP_ID must be a positive integer\n" };
   }
   const top = await exec(["git", "rev-parse", "--show-toplevel"], { cwd, env: { ...process.env } }, options.host);
   if (top.error || top.status !== 0) return { code: 2, stdout: "", stderr: "init: not a Git repository\n" };

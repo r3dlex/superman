@@ -365,6 +365,35 @@ test("a protected field change is rejected while unrelated package metadata stay
   expect(protectedField.stderr).toContain("gate pre-commit: protected field changed: package.json /packageManager");
 });
 
+test("a merge parent's protected-field change is judged even when the index matches HEAD", async () => {
+  const { cwd } = fixture({ branch: "ticket/demo-01" });
+  const path = join(cwd, "package.json");
+  const pkg = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  pkg.packageManager = "pnpm@13.0.0";
+  writeFileSync(path, `${JSON.stringify(pkg, null, 2)}\n`);
+  git(cwd, "add", "-A");
+  git(cwd, "commit", "-qm", "ticket field");
+  git(cwd, "checkout", "-q", "main");
+  git(cwd, "checkout", "-q", "-b", "side");
+  pkg.packageManager = "pnpm@9.0.0";
+  writeFileSync(path, `${JSON.stringify(pkg, null, 2)}\n`);
+  git(cwd, "add", "-A");
+  git(cwd, "commit", "-qm", "side field");
+  git(cwd, "checkout", "-q", "ticket/demo-01");
+  try {
+    git(cwd, "merge", "side", "-m", "merge");
+  } catch {
+    // The same line changed on both sides: resolve it to HEAD's value below.
+  }
+  const head = JSON.parse(execFileSync("git", ["show", "HEAD:package.json"], { cwd, encoding: "utf8" }));
+  writeFileSync(path, `${JSON.stringify(head, null, 2)}\n`);
+  git(cwd, "add", "package.json");
+
+  const result = await gate(cwd);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("gate pre-commit: protected field changed: package.json /packageManager");
+});
+
 test("a failed stage writes a partial-feedback receipt with the gate exit code", async () => {
   const { cwd } = fixture({ branch: "ticket/demo-01" });
   writeFileSync(join(cwd, "lefthook.yml"), "min_version: 2.2.2\npre-commit: {}\n");

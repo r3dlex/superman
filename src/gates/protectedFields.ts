@@ -6,7 +6,7 @@
  */
 import type { ProtectedField } from "../config.ts";
 import type { StagedEntry } from "../git.ts";
-import { showBlob } from "../git.ts";
+import { mergeParents, showBlob } from "../git.ts";
 
 type Json = Record<string, unknown>;
 
@@ -52,21 +52,31 @@ export async function protectedFieldChanges(
   host?: Parameters<typeof showBlob>[3],
 ): Promise<FieldChange[]> {
   const staged = new Map(entries.map((entry) => [entry.path, entry.status]));
+  const parents = ["HEAD", ...(await mergeParents(cwd, host))];
+  const merge = parents.length > 1;
   const changes: FieldChange[] = [];
   for (const field of fields) {
     const status = staged.get(field.file);
-    if (status === undefined) continue;
-    const before = status === "A" ? undefined : parse(await showBlob(cwd, "HEAD", field.file, host));
+    // A merge can leave the index equal to HEAD while another parent differs;
+    // the file then has no staged diff, but the merge still records it.
+    if (status === undefined && !merge) continue;
     const after = status === "D" ? undefined : parse(await showBlob(cwd, ":0", field.file, host));
-    for (const pointer of field.pointers) {
-      const left = lookup(before, pointer);
-      const right = lookup(after, pointer);
-      if (left.found !== right.found) {
-        changes.push({ file: field.file, pointer });
-        continue;
-      }
-      if (left.found && JSON.stringify(left.value) !== JSON.stringify(right.value)) {
-        changes.push({ file: field.file, pointer });
+    const seen = new Set<string>();
+    for (const parent of parents) {
+      const before = status === "A" ? undefined : parse(await showBlob(cwd, parent, field.file, host));
+      for (const pointer of field.pointers) {
+        if (seen.has(pointer)) continue;
+        const left = lookup(before, pointer);
+        const right = lookup(after, pointer);
+        if (left.found !== right.found) {
+          changes.push({ file: field.file, pointer });
+          seen.add(pointer);
+          continue;
+        }
+        if (left.found && JSON.stringify(left.value) !== JSON.stringify(right.value)) {
+          changes.push({ file: field.file, pointer });
+          seen.add(pointer);
+        }
       }
     }
   }

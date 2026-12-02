@@ -12,6 +12,8 @@ import { join } from "node:path";
 import type { SupermanConfig } from "../config.ts";
 import { type ExecHost, type ExecResult, runOwned } from "../exec.ts";
 import { currentBranch, headSha, receiptDirectory, stagedEntries } from "../git.ts";
+import { branchMatches } from "../glob.ts";
+import { line } from "../line.ts";
 import { type ReceiptInput, receiptDirectory as resolveReceiptDirectory, writeReceipt } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { toolEnvironment } from "../toolEnv.ts";
@@ -49,15 +51,11 @@ type Check = {
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 
-function prKind(branch: string): "spec" | "ticket" | "chore" | undefined {
-  if (branch.startsWith("ticket/")) return "ticket";
-  if (branch.startsWith("spec/")) return "spec";
+function prKind(branch: string, config: SupermanConfig): "spec" | "ticket" | "chore" | undefined {
+  if (branchMatches(config.branches?.ticket ?? "ticket/{slug}-{nn}", branch)) return "ticket";
+  if (branchMatches(config.branches?.spec ?? "spec/{slug}", branch)) return "spec";
   if (branch.startsWith("chore/")) return "chore";
   return undefined;
-}
-
-function line(...parts: string[]): string {
-  return `${parts.join("")}\n`;
 }
 
 async function tool(
@@ -150,18 +148,24 @@ function record(check: Check): ReceiptInput["results"][number] {
   };
 }
 
+type RunIdentity = {
+  root: string;
+  config: SupermanConfig;
+  branch: string;
+  head: string | undefined;
+  startedAt: string;
+  started: number;
+  options: PreCommitOptions;
+};
+
 async function write(
-  root: string,
-  config: SupermanConfig,
-  branch: string,
-  head: string | undefined,
-  startedAt: string,
+  run: RunIdentity,
   durationMs: number,
   checks: Check[],
   code: 0 | 1 | 2,
-  host?: ExecHost,
 ): Promise<{ ok: true } | { ok: false; message: string }> {
-  const directory = await receiptDirectory(root, host);
+  const { root, config, branch, head, startedAt, options } = run;
+  const directory = await receiptDirectory(root, options.host);
   if (directory === undefined) return { ok: false, message: "gate pre-commit: cannot resolve the receipt directory" };
   const name = `gate.pre-commit-${head ?? "unborn"}-${startedAt.replace(/[:.]/gu, "-")}.json`;
   try {
@@ -170,8 +174,8 @@ async function write(
       repo: config.forge.repo,
       ...(head === undefined ? {} : { headSha: head }),
       branch,
-      ...(prKind(branch) === undefined ? {} : { prKind: prKind(branch) }),
-      tools: { superman: "0.0.0", feedback: "partial" },
+      ...(prKind(branch, config) === undefined ? {} : { prKind: prKind(branch, config) }),
+      tools: { superman: "0.0.0" },
       results: checks.map(record),
       feedback: "partial",
       exitCode: code,
@@ -184,14 +188,7 @@ async function write(
   }
 }
 
-type Refusal = {
-  root: string;
-  config: SupermanConfig;
-  branch: string;
-  head: string | undefined;
-  startedAt: string;
-  started: number;
-  options: PreCommitOptions;
+type Refusal = RunIdentity & {
   reason: string;
   skipReason: string;
   stderr: string;
@@ -207,17 +204,7 @@ async function refuseBeforeTools(refusal: Refusal): Promise<GateOutcome> {
     { gate: "G4", status: "fail", reason: refusal.reason, durationMs: 0 },
     ...["G1", "G2", "G3", "G5", "G9", "G10"].map((gate) => skipped(gate, refusal.skipReason)),
   ];
-  const written = await write(
-    refusal.root,
-    refusal.config,
-    refusal.branch,
-    refusal.head,
-    refusal.startedAt,
-    Date.now() - refusal.started,
-    checks,
-    1,
-    refusal.options.host,
-  );
+  const written = await write(refusal, Date.now() - refusal.started, checks, 1);
   if (!written.ok) return { code: 2, stdout: "", stderr: line(written.message) };
   return { code: 1, stdout: "", stderr: refusal.stderr };
 }
@@ -294,8 +281,8 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
 
   const [archgateRun, typecheckRun, lintRun, testsRun, knipRun, duplicationRun] = await Promise.all([
     tool(root, archgate, options, started),
-    tool(root, config.gates.typecheck, options, started),
-    scope.changed.length ? tool(root, lint, options, started) : Promise.resolve(undefined),
+    config.gates.typecheck.length ? tool(root, config.gates.typecheck, options, started) : Promise.resolve(undefined),
+    scope.changed.length && lintArgv.length ? tool(root, lint, options, started) : Promise.resolve(undefined),
     testRun(root, tests, options, started),
     knip ? tool(root, knip, options, started) : Promise.resolve(undefined),
     duplication ? tool(root, duplication, options, started) : Promise.resolve(undefined),
@@ -303,19 +290,28 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
 
   const checks: Check[] = [
     fromTool("G1", archgateRun),
-    fromTool("G2 typecheck", typecheckRun),
+    typecheckRun
+      ? fromTool("G2 typecheck", typecheckRun)
+      : skipped("G2 typecheck", "not configured (polyglot gate left for the user)"),
     testsRun ? fromTool("G2 tests", testsRun) : skipped("G2 tests", "no staged test targets"),
     knipRun ? fromTool("G3", knipRun) : skipped("G3", "disabled in config"),
     { gate: "G4", status: "pass", reason: "index scope", durationMs: 0 },
     duplicationRun ? fromTool("G5", duplicationRun) : skipped("G5", "no staged source files"),
     testsRun ? workingTreeG9(fromTool("G9", testsRun)) : skipped("G9", "no staged test targets"),
-    lintRun ? fromTool("G10", lintRun) : skipped("G10", "no staged paths"),
+    lintRun
+      ? fromTool("G10", lintRun)
+      : skipped("G10", scope.changed.length ? "not configured (polyglot gate left for the user)" : "no staged paths"),
   ];
 
   const failed = checks.filter((check) => check.status === "fail");
   const toolError = failed.some((check) => check.toolError);
   const code: 0 | 1 | 2 = toolError ? 2 : failed.length ? 1 : 0;
-  const written = await write(root, config, branch, head, startedAt, Date.now() - started, checks, code, options.host);
+  const written = await write(
+    { root, config, branch, head, startedAt, started, options },
+    Date.now() - started,
+    checks,
+    code,
+  );
   if (!written.ok) return { code: 2, stdout: "", stderr: line(written.message) };
   if (code === 0) return { code: 0, stdout: line("gate pre-commit: ok (partial staged feedback)"), stderr: "" };
   const stderr = failed

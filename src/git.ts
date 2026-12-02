@@ -4,6 +4,8 @@
  * failure is returned as a fact, not thrown, so the gate can turn it into a
  * tool error or a fail-closed result at its own seam.
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { type ExecHost, exec } from "./exec.ts";
 
 type StagedStatus = "A" | "M" | "D" | "T" | "C" | "U" | "X";
@@ -37,6 +39,20 @@ export async function currentBranch(cwd: string, host?: ExecHost): Promise<strin
 export async function headSha(cwd: string, host?: ExecHost): Promise<string | undefined> {
   const fact = await git(cwd, ["rev-parse", "HEAD"], host);
   return fact.ok ? fact.stdout.trim() : undefined;
+}
+
+/**
+ * The other parents a merge commit will record. `MERGE_HEAD` holds one line
+ * per merged commit; an absent file is not a merge.
+ */
+export async function mergeParents(cwd: string, host?: ExecHost): Promise<string[]> {
+  const fact = await git(cwd, ["rev-parse", "--git-path", "MERGE_HEAD"], host);
+  if (!fact.ok) return [];
+  try {
+    return readFileSync(resolve(cwd, fact.stdout.trim()), "utf8").split(/\r?\n/u).filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 /**
