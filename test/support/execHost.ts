@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 
 import type { ExecHost } from "../../src/exec.ts";
-import { toolEnvironment } from "../../src/toolEnv.ts";
 
 /** A PATH lookup with the same bare-name rule the Deno host applies. */
 function resolveExecutable(program: string, path: string): string | undefined {
@@ -13,6 +12,25 @@ function resolveExecutable(program: string, path: string): string | undefined {
     if (directory && existsSync(join(directory, program))) return join(directory, program);
   }
   return undefined;
+}
+
+/**
+ * The environment a child gets when the product spawns it without an explicit
+ * one: the caller's, with the fixture's own `node_modules/.bin` first, as
+ * src/toolEnv.ts puts it first for a reviewed tool. Every gate fixture
+ * installs its fake tools there; without this a test that exercises an
+ * inherited environment would run the host's real tool. TSRS_FAST stays the
+ * caller's, so a product spawn that forgot its explicit environment is still
+ * visible to the TSRS_FAST test.
+ *
+ * It does not import src/toolEnv.ts: G9 replays the candidate's tests and
+ * support files against the base, and a support file must load there.
+ * test/toolEnv.test.ts pins that this PATH rule is toolEnvironment's.
+ */
+export function inheritedEnvironment(cwd: string): Record<string, string | undefined> {
+  const path = process.env.PATH ?? "";
+  const local = join(cwd, "node_modules", ".bin");
+  return { ...process.env, PATH: path ? `${local}:${path}` : local };
 }
 
 /**
@@ -35,17 +53,7 @@ export function nodeHost(record?: string[]): ExecHost {
         throw Object.assign(new Error(`spawn ${this.program} ENOENT`), { name: "NotFound" });
       }
       const cwd = this.options.cwd ?? process.cwd();
-      // A child that inherits the caller's environment still resolves the
-      // fixture's own binaries first: every gate fixture installs its fake
-      // tools in `node_modules/.bin`, exactly as the product's tool
-      // environment does. Without this a test that exercises an inherited
-      // environment would run the host's real tool instead of the fixture.
-      // The PATH rule is the product's own (src/toolEnv.ts); TSRS_FAST is
-      // put back so an inherited environment stays exactly the caller's and a
-      // product spawn that forgot its explicit environment is still visible.
-      const env = this.options.clearEnv
-        ? this.options.env
-        : { ...toolEnvironment(cwd, process.env), TSRS_FAST: process.env.TSRS_FAST };
+      const env = this.options.clearEnv ? this.options.env : inheritedEnvironment(cwd);
       const child = spawn(this.program, this.options.args, {
         cwd: this.options.cwd,
         env,
