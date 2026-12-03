@@ -437,6 +437,16 @@ test("coverage rejects a source file that no declared scope models and names its
   assert.match(result.output, /Coverage scope does not model source file: tools\/unmodeled\.ts/u);
 });
 
+test("the Stryker-only Vitest config is reviewed test tooling, not unmodeled source", (t) => {
+  // vitest.config.stryker.ts orders the covering files of a mutant run; like
+  // vitest.config.ts it configures the test runner and is no runtime code.
+  const repo = coveredBootstrap(t);
+  repo.write("vitest.config.stryker.ts", readFileSync(join(source, "vitest.config.stryker.ts"), "utf8"));
+  const result = repo.run();
+  assert.doesNotMatch(result.output, /Coverage scope does not model source file: vitest\.config\.stryker\.ts/u);
+  assert.equal(result.status, 0, result.output);
+});
+
 /** A module under test/, the test support bootstrap.json declares. */
 function writeSupport(repo: ReturnType<typeof fixture>) {
   repo.write("test/support.ts", "export function support() {\n  return 'support';\n}\n");

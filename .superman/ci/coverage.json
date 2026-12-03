@@ -71,7 +71,8 @@
     ".superman/ci/critical/fixture-context.ts",
     ".superman/deno-bootstrap/critical/bridge.ts",
     ".superman/deno-bootstrap/critical/vitest.config.mjs",
-    "vitest.config.ts"
+    "vitest.config.ts",
+    "vitest.config.stryker.ts"
   ],
   "tests": [".superman/ci/*.test.ts"]
 }
