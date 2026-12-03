@@ -119,6 +119,11 @@ function measuredCandidate(t: TestContext, gate: string, mismatchedDeclaration?:
     const pkg = JSON.parse(readFileSync(join(repo.root, "package.json"), "utf8"));
     pkg.devDependencies[mismatchedDeclaration] = "0.0.0";
     repo.write("package.json", JSON.stringify(pkg));
+    // The reviewed Vitest helpers resolve only under the reviewed pin, so the
+    // Stryker-only config is an import-free stand-in that runs the fixture's
+    // own Vitest configuration: the gate under test, not the policy
+    // preflight, refuses the mismatched declaration.
+    repo.write("vitest.config.stryker.ts", 'export { default } from "./vitest.config.ts";\n');
     repo.commit();
     repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
   }

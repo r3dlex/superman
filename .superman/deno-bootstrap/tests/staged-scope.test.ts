@@ -1452,8 +1452,11 @@ test("a local G11 run refuses a commit without the reviewed lockfile, though the
     // Vitest configuration, which G11 never reads; the raw-gates fixture's
     // configuration imports no package.
     rmSync(join(root, "vitest.config.ts"));
+    rmSync(join(root, "vitest.config.stryker.ts"));
     const policy = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
-    policy.policyInputs = policy.policyInputs.filter((file: string) => file !== "vitest.config.ts");
+    policy.policyInputs = policy.policyInputs.filter(
+      (file: string) => file !== "vitest.config.ts" && file !== "vitest.config.stryker.ts",
+    );
     write(".superman/ci/bootstrap.json", `${JSON.stringify(policy, null, 2)}\n`);
   });
   const trivy = scanRootTrivy(repo);
@@ -1731,6 +1734,7 @@ test("a staged G9 refuses a Vitest pin the declared and installed versions do no
     // declares its own Vitest configuration so the gate under test, not the
     // policy preflight, refuses the mismatched pin.
     write("vitest.config.ts", 'export default { test: { include: ["test/**/*.test.ts", "src/**/*.test.ts"] } };\n');
+    write("vitest.config.stryker.ts", 'export { default } from "./vitest.config.ts";\n');
   });
   const observed = runBoth(repo, ["--stage", "pre-commit"], {}, () => {
     repo.write("test/value.test.ts", greenStagedTest);

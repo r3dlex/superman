@@ -1124,6 +1124,7 @@ test("a staged G9 refuses a Vitest pin the declared and installed versions do no
     // declares its own Vitest configuration so the gate under test, not the
     // policy preflight, refuses the mismatched pin.
     write("vitest.config.ts", 'export default { test: { include: ["test/**/*.test.ts", "src/**/*.test.ts"] } };\n');
+    write("vitest.config.stryker.ts", 'export { default } from "./vitest.config.ts";\n');
     const bootstrap = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
     bootstrap.tools.vitest = "0.0.0";
     write(".superman/ci/bootstrap.json", `${JSON.stringify(bootstrap, null, 2)}\n`);
