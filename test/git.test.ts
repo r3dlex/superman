@@ -76,7 +76,9 @@ describe("git facts", () => {
   });
 
   test("mergeParents returns [] when git fails or the file is absent", async () => {
-    expect(await mergeParents("x", fakeHost({ status: 1 }).host)).toEqual([]);
+    const existing = tmp();
+    writeFileSync(join(existing, "MERGE_HEAD"), "aaa\n");
+    expect(await mergeParents(existing, fakeHost({ status: 1, stdout: "MERGE_HEAD" }).host)).toEqual([]);
     const cwd = tmp();
     const { host } = fakeHost({ stdout: "MERGE_HEAD" });
     expect(await mergeParents(cwd, host)).toEqual([]);
@@ -119,6 +121,26 @@ describe("git facts", () => {
     expect(await stagedEntries("x", host)).toEqual([]);
   });
 
+  test("stagedEntries drops a truncated trailing status without a path", async () => {
+    const { host } = fakeHost({ stdout: "M" });
+    expect(await stagedEntries("x", host)).toEqual([]);
+  });
+
+  test("stagedEntries keeps already-sorted pairs and preserves order for equal paths", async () => {
+    const sorted = fakeHost({ stdout: "A\0a.ts\0M\0b.ts\0" });
+    expect(await stagedEntries("x", sorted.host)).toEqual([
+      { status: "A", path: "a.ts" },
+      { status: "M", path: "b.ts" },
+    ]);
+    const equal = fakeHost({ stdout: "A\0same.ts\0M\0same.ts\0D\0a.ts\0M\0same.ts\0" });
+    expect(await stagedEntries("x", equal.host)).toEqual([
+      { status: "D", path: "a.ts" },
+      { status: "A", path: "same.ts" },
+      { status: "M", path: "same.ts" },
+      { status: "M", path: "same.ts" },
+    ]);
+  });
+
   test("stagedEntries returns undefined when the index cannot be read", async () => {
     expect(await stagedEntries("x", fakeHost({ status: 1 }).host)).toBeUndefined();
   });
@@ -142,6 +164,7 @@ describe("git facts", () => {
 
   test("isLinkedWorktree compares the two absolute git paths", async () => {
     expect(await isLinkedWorktree("x", fakeHost({ stdout: "/a/.git\n/a/.git\n" }).host)).toBe(false);
+    expect(await isLinkedWorktree("x", fakeHost({ stdout: "/a/.git\r\n/a/.git\r\n" }).host)).toBe(false);
     expect(await isLinkedWorktree("x", fakeHost({ stdout: "/a/.git/worktrees/w\n/a/.git\n" }).host)).toBe(true);
     expect(await isLinkedWorktree("x", fakeHost({ status: 1 }).host)).toBe(false);
   });

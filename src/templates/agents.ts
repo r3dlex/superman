@@ -41,7 +41,7 @@ export function mergeAgents(existing: string | undefined): string | undefined {
   const start = existing.indexOf(AGENTS_START);
   if (start < 0) return `${existing}${existing.endsWith("\n") ? eol : eol + eol}${block}`;
   const end = existing.indexOf(AGENTS_END, start);
-  if (end < 0) return undefined;
+  if (end === -1) return undefined;
   // The block ends with the end marker's own line break; every byte after it is the user's.
   const tail = existing.slice(end + AGENTS_END.length).replace(/^\r?\n/u, "");
   return `${existing.slice(0, start)}${block}${tail}`;

@@ -134,7 +134,7 @@ function record(check: Check): ReceiptInput["results"][number] {
   return {
     gate: check.gate,
     status: check.status,
-    ...(check.reason === undefined ? {} : { reason: check.reason }),
+    reason: check.reason,
     ...(check.durationMs === 0 ? {} : { durationMs: check.durationMs }),
   };
 }
@@ -163,9 +163,9 @@ async function write(
     writeReceipt(join(resolveReceiptDirectory(root, directory), name), {
       kind: "gate.pre-commit",
       repo: config.forge.repo,
-      ...(head === undefined ? {} : { headSha: head }),
+      headSha: head,
       branch,
-      ...(prKind(branch, config) === undefined ? {} : { prKind: prKind(branch, config) }),
+      prKind: prKind(branch, config),
       tools: { superman: "0.0.0" },
       results: checks.map(record),
       feedback: "partial",

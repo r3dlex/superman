@@ -109,6 +109,6 @@ export async function configValue(
 export async function isLinkedWorktree(cwd: string, host?: ExecHost): Promise<boolean> {
   const dirs = await git(cwd, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], host);
   if (!dirs.ok) return false;
-  const [gitDir, commonDir] = dirs.stdout.trim().split("\n");
+  const [gitDir, commonDir] = dirs.stdout.split(/\r?\n/u);
   return gitDir !== commonDir;
 }

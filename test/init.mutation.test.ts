@@ -397,3 +397,32 @@ test("a worktree hooksPath that appears between the two reads takes precedence",
     stderr: "init: cannot set the repo-local core.hooksPath; a worktree-scoped value takes precedence\n",
   });
 });
+
+test("re-init skips writing hooksPath when local is already set and worktree config is absent", async () => {
+  const cwd = fixture();
+  const root = cwd;
+  const host = fakeHost({
+    "git rev-parse --show-toplevel": { code: 0, stdout: root },
+    "git rev-parse --git-path hooks": { code: 0, stdout: ".superman/hooks" },
+    "git config --global --get core.hooksPath": { code: 1, stdout: "" },
+    "git config --local --get core.hooksPath": { code: 0, stdout: ".superman/hooks\n" },
+    "git config --worktree --get core.hooksPath": { code: 1, stdout: "" },
+  });
+  const result = await initRaw(
+    cwd,
+    ["--ci-profile", profilePath(), "--approver", "octo-approver", "--app-slug", "acme-agent"],
+    host,
+  );
+  expect(result).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+});
+
+test("an unwritable generated file path fails closed with exit 2", async () => {
+  const cwd = fixture();
+  mkdirSync(join(cwd, ".npmrc"));
+  const result = await initRaw(
+    cwd,
+    ["--force", "--ci-profile", profilePath(), "--approver", "octo-approver", "--app-slug", "acme-agent"],
+    nodeHost(),
+  );
+  expect(result).toEqual({ code: 2, stdout: "", stderr: "init: cannot write .npmrc\n" });
+});

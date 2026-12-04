@@ -99,7 +99,10 @@ describe("protectedFieldChanges", () => {
 
   test("a field whose file is not staged and not in a merge is skipped", async () => {
     const cwd = tmp();
-    const host = fakeHost({});
+    const host = fakeHost({
+      "HEAD:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
+      ":0:package.json": { stdout: '{"packageManager":"pnpm@9.0.0"}' },
+    });
     expect(await protectedFieldChanges(cwd, [entry("M", "src/a.ts")], [FIELD], host)).toEqual([]);
   });
 
@@ -258,5 +261,18 @@ describe("protectedFieldChanges", () => {
     expect(await protectedFieldChanges(cwd, [entry("M", "package.json")], fields, host)).toEqual([
       { file: "package.json", pointer: "/a/b" },
     ]);
+  });
+
+  test("non-object root JSON blobs (null, array, primitive) are treated as absent", async () => {
+    const cwd = tmp();
+    for (const root of ["null", "[]", "42", '"text"']) {
+      const host = fakeHost({
+        "HEAD:package.json": { stdout: root },
+        ":0:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
+      });
+      expect(await protectedFieldChanges(cwd, [entry("M", "package.json")], [FIELD], host)).toEqual([
+        { file: "package.json", pointer: "/packageManager" },
+      ]);
+    }
   });
 });

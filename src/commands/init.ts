@@ -119,8 +119,8 @@ function generatedFiles(flags: Flags, agents: string, profile: CiProfile, identi
     repo: profile.repository,
     requiredChecks: requiredChecks(profile),
     repoKind: flags.repoKind,
-    ...(flags.whyAdrs === undefined ? {} : { whyAdrs: flags.whyAdrs }),
-    ...(flags.glossary === undefined ? {} : { glossary: flags.glossary }),
+    whyAdrs: flags.whyAdrs,
+    glossary: flags.glossary,
   };
   return [
     {
@@ -244,16 +244,12 @@ function writeFiles(root: string, files: Generated[], force: boolean): string | 
     if (sameText(generated.file, existing, generated) && !force) continue;
     const text = force ? forceText(existing, generated) : generated.text;
     if (existing === text) continue;
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, text, "utf8");
-    if (generated.mode !== undefined) {
-      // `writeFileSync` keeps an existing file's mode; a fresh hook must be
-      // executable so Git can run it as the controlled adapter.
-      try {
-        chmodSync(path, generated.mode);
-      } catch {
-        return `init: cannot make ${generated.file} executable\n`;
-      }
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text, "utf8");
+      if (generated.mode !== undefined) chmodSync(path, generated.mode);
+    } catch {
+      return `init: cannot write ${generated.file}\n`;
     }
   }
   return undefined;

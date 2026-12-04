@@ -70,4 +70,14 @@ describe("unifiedDiff", () => {
       ["--- a/f", "+++ b/f", "@@ -1,1 +1,1 @@", "-x", "+y", " s1", " s2", " s3", ""].join("\n"),
     );
   });
+
+  test("appending or removing lines at the end handles asymmetric lengths", () => {
+    expect(unifiedDiff("f", "a", "a\nb")).toBe(["--- a/f", "+++ b/f", "@@ -2,0 +2,1 @@", " a", "+b", ""].join("\n"));
+    expect(unifiedDiff("f", "a\nb", "a")).toBe(["--- a/f", "+++ b/f", "@@ -2,1 +2,0 @@", " a", "-b", ""].join("\n"));
+  });
+
+  test("prepending or removing lines at the start handles asymmetric lengths", () => {
+    expect(unifiedDiff("f", "b", "a\nb")).toBe(["--- a/f", "+++ b/f", "@@ -1,0 +1,1 @@", "+a", " b", ""].join("\n"));
+    expect(unifiedDiff("f", "a\nb", "b")).toBe(["--- a/f", "+++ b/f", "@@ -1,1 +1,0 @@", "-a", " b", ""].join("\n"));
+  });
 });

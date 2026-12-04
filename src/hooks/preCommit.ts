@@ -156,7 +156,7 @@ async function tool(
   return runTool(root, argv, options, timeoutMs, 16 * 1024 * 1024);
 }
 
-type GateReceipt = { state: "ok"; exitCode: number } | { state: "missing" | "invalid" };
+type GateReceipt = { state: "ok"; exitCode: number } | { state: "missing" | "invalid"; exitCode?: undefined };
 
 /**
  * The gate receipt this run produced. Names sort by HEAD sha, not time, so a
@@ -180,7 +180,7 @@ async function runGateReceipt(cwd: string, runStartedAt: string, host?: ExecHost
     if (typeof receipt.startedAt === "string" && receipt.startedAt >= runStartedAt) fresh.push(receipt);
   }
   if (fresh.length !== 1) return { state: fresh.length ? "invalid" : "missing" };
-  const exitCode = fresh[0]?.exitCode;
+  const exitCode = fresh[0].exitCode;
   return typeof exitCode === "number" ? { state: "ok", exitCode } : { state: "invalid" };
 }
 
@@ -208,7 +208,7 @@ async function writeHookReceipt(
   };
   const errors = validateSchema(receipt, readSchema("hook"));
   if (errors.length)
-    return { ok: false, message: `hook pre-commit: the receipt is not schema-valid: ${errors[0]?.pointer}` };
+    return { ok: false, message: `hook pre-commit: the receipt is not schema-valid: ${errors[0].pointer}` };
   try {
     mkdirSync(resolved, { recursive: true });
     writeFileSync(join(resolved, name), `${JSON.stringify(sorted(receipt), null, 2)}\n`, "utf8");
@@ -277,7 +277,7 @@ export async function hookPreCommit(
   }
   const receipt = await runGateReceipt(root, startedAt, options.host);
   const lefthookExit = run.status;
-  const supermanExit = receipt.state === "ok" ? receipt.exitCode : undefined;
+  const supermanExit = receipt.exitCode;
   const written = await writeHookReceipt(
     root,
     supermanExit,

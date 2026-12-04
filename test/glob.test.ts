@@ -10,6 +10,7 @@ describe("matchesAny", () => {
 
   test("a basename pattern does not match a different extension", () => {
     expect(matchesAny(["*.ts"], "src/a.js")).toBe(false);
+    expect(matchesAny(["*.ts"], "src/aXts")).toBe(false);
   });
 
   test("a slash pattern anchors to the repository-relative path", () => {
@@ -26,6 +27,9 @@ describe("matchesAny", () => {
     expect(matchesAny(["src/**/"], "src/")).toBe(true);
     expect(matchesAny(["src/**/b"], "src/b")).toBe(true);
     expect(matchesAny(["src/**/b"], "src/x/y/b")).toBe(true);
+    expect(matchesAny(["**/*.ts"], "root.ts")).toBe(true);
+    expect(matchesAny(["**/*.ts"], "a/b/c.ts")).toBe(true);
+    expect(matchesAny(["**/b"], "xb")).toBe(false);
   });
 
   test("a question mark matches exactly one character", () => {

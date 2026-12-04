@@ -27,22 +27,15 @@ afterEach(() => {
 });
 
 type FixtureOptions = {
-  version?: string;
-  dump?: unknown;
-  dumpText?: string;
-  wrapper?: string;
-  gateExit?: number;
-  badReceipt?: boolean;
-  writeGateReceipt?: boolean;
-  empty?: boolean;
   parent?: string;
   gates?: Record<string, unknown>;
   branch?: string;
 };
 
-function fixture(options: FixtureOptions = {}): { cwd: string; calls: string } {
-  const directory = initRepo("superman-hook-", { parent: options.parent });
-  directories.push(directory);
+function writeHookFixtureFiles(
+  directory: string,
+  options: { wrapper?: string; gates?: Record<string, unknown> } = {},
+): void {
   writeFileSync(join(directory, ".gitignore"), "node_modules\n");
   const config = JSON.parse(
     configTemplate({
@@ -61,14 +54,20 @@ function fixture(options: FixtureOptions = {}): { cwd: string; calls: string } {
   writeFileSync(join(directory, ".superman", "deno.json"), denoConfigTemplate());
   mkdirSync(join(directory, ".superman", "hooks"), { recursive: true });
   writeFileSync(join(directory, ".superman", "hooks", "pre-commit"), hookTemplate(), { mode: 0o755 });
+}
+
+function matchCall(program: string, match: (args: string[]) => boolean): (call: Call) => boolean {
+  return (call) => call.program === program && match(call.args);
+}
+
+function fixture(options: FixtureOptions = {}): { cwd: string; calls: string } {
+  const directory = initRepo("superman-hook-", { parent: options.parent });
+  directories.push(directory);
+  writeHookFixtureFiles(directory, { gates: options.gates });
   mkdirSync(join(directory, "node_modules", ".bin"), { recursive: true });
   mkdirSync(join(directory, "tools"), { recursive: true });
   const calls = join(directory, "lefthook-calls.jsonl");
-  const dump = options.dumpText ?? JSON.stringify(options.dump ?? lefthookEffective());
-  const version = options.version ?? "2.2.2";
-  const gateExit = options.gateExit === undefined ? "" : String(options.gateExit);
-  const badReceipt = options.badReceipt === true;
-  const writeGateReceipt = options.writeGateReceipt !== false;
+  const dump = JSON.stringify(lefthookEffective());
   writeFileSync(
     join(directory, "node_modules", ".bin", "lefthook"),
     `#!/usr/bin/env node
@@ -77,21 +76,17 @@ import { execFileSync } from "node:child_process";
 const args = process.argv.slice(2);
 const staged = execFileSync("git", ["diff", "--cached", "--name-only", "-z"], { encoding: "utf8" }).split("\\0").filter(Boolean);
 appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ argv: args, env: process.env, cwd: process.cwd(), staged }) + "\\n");
-if (args[0] === "version") { process.stdout.write(${JSON.stringify(version)} + "\\n"); process.exit(0); }
+if (args[0] === "version") { process.stdout.write("2.2.2\\n"); process.exit(0); }
 if (args[0] === "dump") { process.stdout.write(${JSON.stringify(dump)}); process.exit(0); }
 if (args[0] === "run") {
-  const gateExit = ${JSON.stringify(gateExit)};
-  if (${JSON.stringify(writeGateReceipt)}) {
-    const startedAt = new Date().toISOString();
-    const dir = execFileSync("git", ["rev-parse", "--git-path", "superman/receipts"], { encoding: "utf8" }).trim();
-    mkdirSync(dir, { recursive: true });
-    const body = ${JSON.stringify(badReceipt)} ? "not json"
-      : JSON.stringify({ schema: "superman.receipt/1", kind: "gate.pre-commit", results: [], verdict: "fail",
-        exitCode: Number(gateExit === "" ? "0" : gateExit), startedAt, durationMs: 1 });
-    writeFileSync(dir + "/gate.pre-commit-${"a".repeat(40)}-" + startedAt.replace(/[:.]/g, "-") + ".json", body);
-  }
+  const startedAt = new Date().toISOString();
+  const dir = execFileSync("git", ["rev-parse", "--git-path", "superman/receipts"], { encoding: "utf8" }).trim();
+  mkdirSync(dir, { recursive: true });
+  const body = JSON.stringify({ schema: "superman.receipt/1", kind: "gate.pre-commit", results: [], verdict: "fail",
+    exitCode: 0, startedAt, durationMs: 1 });
+  writeFileSync(dir + "/gate.pre-commit-${"a".repeat(40)}-" + startedAt.replace(/[:.]/g, "-") + ".json", body);
   process.stdout.write("lefthook output\\n");
-  process.exit(gateExit === "" ? 0 : 1);
+  process.exit(0);
 }
 process.exit(0);
 `,
@@ -118,10 +113,129 @@ process.exit(0);
   }
   writeFileSync(join(directory, "README.md"), "# fixture\n");
   git(directory, "add", "-A");
-  // An unborn repository still holds the index, so the head is undefined.
-  if (!options.empty) git(directory, "commit", "-qm", "init");
+  git(directory, "commit", "-qm", "init");
   if (options.branch) git(directory, "checkout", "-qb", options.branch);
   return { cwd: directory, calls };
+}
+
+type FastFixtureOptions = {
+  version?: string;
+  versionStatus?: number;
+  versionMissing?: boolean;
+  dump?: unknown;
+  dumpText?: string;
+  dumpStatus?: number;
+  wrapper?: string;
+  gateExit?: number;
+  lefthookExit?: number;
+  badReceipt?: boolean;
+  writeGateReceipt?: boolean;
+  empty?: boolean;
+};
+
+function writeFakeGateReceipt(receiptDir: string, options: FastFixtureOptions): void {
+  if (options.writeGateReceipt === false) return;
+  const startedAt = new Date().toISOString();
+  mkdirSync(receiptDir, { recursive: true });
+  const body = options.badReceipt
+    ? "not json"
+    : JSON.stringify({
+        schema: "superman.receipt/1",
+        kind: "gate.pre-commit",
+        results: [],
+        verdict: "fail",
+        exitCode: options.gateExit ?? 0,
+        startedAt,
+        durationMs: 1,
+      });
+  writeFileSync(join(receiptDir, `gate.pre-commit-${"a".repeat(40)}-${startedAt.replace(/[:.]/g, "-")}.json`), body);
+}
+
+function fastFixture(options: FastFixtureOptions = {}): {
+  cwd: string;
+  receiptDir: string;
+  recorded: { argv: string[] }[];
+  run: (runOptions?: {
+    args?: readonly string[];
+    now?: () => Date;
+    env?: Record<string, string | undefined>;
+    runtime?: { denoVersion?: string; channel?: string } | null;
+  }) => ReturnType<typeof hookPreCommit>;
+} {
+  const directory = mkdtempSync(join(tmpdir(), "superman-hook-fast-"));
+  directories.push(directory);
+  const receiptDir = join(directory, ".git", "superman", "receipts");
+  mkdirSync(join(directory, ".git"), { recursive: true });
+  writeHookFixtureFiles(directory, { wrapper: options.wrapper });
+  const dump = options.dumpText ?? JSON.stringify(options.dump ?? lefthookEffective());
+  const version = options.version ?? "2.2.2";
+  const recorded: { argv: string[] }[] = [];
+  const { host } = responderHost(
+    [
+      [
+        matchCall("git", (args) => args[0] === "rev-parse" && args[1] === "--show-toplevel"),
+        { stdout: `${directory}\n` },
+      ],
+      [
+        matchCall(
+          "git",
+          (args) => args[0] === "rev-parse" && args[1] === "--git-path" && args[2] === "superman/receipts",
+        ),
+        { stdout: ".git/superman/receipts\n" },
+      ],
+      [
+        matchCall("git", (args) => args[0] === "rev-parse" && (args[1] === "HEAD" || args[2] === "HEAD")),
+        options.empty ? { status: 1 } : { stdout: `${"a".repeat(40)}\n` },
+      ],
+      [
+        matchCall("lefthook", (args) => args[0] === "version"),
+        (call) => {
+          recorded.push({ argv: [...call.args] });
+          if (options.versionMissing) return { throwNotFound: true };
+          return options.versionStatus === undefined ? { stdout: `${version}\n` } : { status: options.versionStatus };
+        },
+      ],
+      [
+        matchCall("lefthook", (args) => args[0] === "dump"),
+        (call) => {
+          recorded.push({ argv: [...call.args] });
+          return options.dumpStatus === undefined ? { stdout: dump } : { status: options.dumpStatus };
+        },
+      ],
+      [
+        matchCall("lefthook", (args) => args[0] === "run"),
+        (call) => {
+          recorded.push({ argv: [...call.args] });
+          writeFakeGateReceipt(receiptDir, options);
+          const exit = options.lefthookExit ?? (options.gateExit === undefined ? 0 : 1);
+          return { status: exit, stdout: "lefthook output\n" };
+        },
+      ],
+    ],
+    directory,
+  );
+  return {
+    cwd: directory,
+    receiptDir,
+    recorded,
+    run(runOptions = {}) {
+      const runtime = runOptions.runtime === null ? undefined : (runOptions.runtime ?? { denoVersion: "2.9.8" });
+      return hookPreCommit(directory, runOptions.args ?? [], {
+        host,
+        ...(runtime ? { runtime } : {}),
+        env: { ...process.env, ...runOptions.env },
+        ...(runOptions.now ? { now: runOptions.now } : {}),
+      });
+    },
+  };
+}
+
+function fastHookReceipt(receiptDir: string): Record<string, unknown> {
+  const name = readdirSync(receiptDir)
+    .filter((entry) => entry.startsWith("hook.pre-commit-"))
+    .sort()
+    .at(-1);
+  return JSON.parse(readFileSync(join(receiptDir, name ?? ""), "utf8")) as Record<string, unknown>;
 }
 
 function hook(cwd: string, env: Record<string, string | undefined> = {}) {
@@ -141,25 +255,19 @@ function hookWith(
   });
 }
 
-function receiptsDirectory(cwd: string): string {
-  return resolve(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
-}
-
 /**
  * A host whose Git cannot resolve the receipt directory. Every other command
  * is the reviewed shape, so the adapter reaches the receipt seam and must
  * fail closed there instead of resolving an undefined path.
  */
 function receiptlessHost(cwd: string): ExecHost {
-  const is = (program: string, test: (args: string[]) => boolean) => (call: Call) =>
-    call.program === program && test(call.args);
   return responderHost(
     [
-      [is("git", (args) => args[0] === "rev-parse" && args[1] === "--show-toplevel"), { stdout: `${cwd}\n` }],
-      [is("git", (args) => args.includes("superman/receipts")), { status: 1 }],
-      [is("lefthook", (args) => args[0] === "version"), { stdout: "2.2.2\n" }],
-      [is("lefthook", (args) => args[0] === "dump"), { stdout: JSON.stringify(lefthookEffective()) }],
-      [is("lefthook", (args) => args[0] === "run"), { stdout: "lefthook output\n" }],
+      [matchCall("git", (args) => args[0] === "rev-parse" && args[1] === "--show-toplevel"), { stdout: `${cwd}\n` }],
+      [matchCall("git", (args) => args.includes("superman/receipts")), { status: 1 }],
+      [matchCall("lefthook", (args) => args[0] === "version"), { stdout: "2.2.2\n" }],
+      [matchCall("lefthook", (args) => args[0] === "dump"), { stdout: JSON.stringify(lefthookEffective()) }],
+      [matchCall("lefthook", (args) => args[0] === "run"), { stdout: "lefthook output\n" }],
     ],
     cwd,
   ).host;
@@ -208,15 +316,14 @@ test("the adapter validates then runs the one static Lefthook argv", async () =>
 });
 
 test("a wrong or missing Lefthook fails closed before the run", async () => {
-  const wrong = fixture({ version: "2.2.1" });
-  const wrongResult = await hook(wrong.cwd);
+  const wrong = fastFixture({ version: "2.2.1" });
+  const wrongResult = await wrong.run();
   expect(wrongResult.code).toBe(2);
   expect(wrongResult.stderr).toContain("Lefthook 2.2.1 is not the reviewed 2.2.2");
-  expect(calls(wrong.calls).some((call) => call.argv[0] === "run")).toBe(false);
+  expect(wrong.recorded.some((call) => call.argv[0] === "run")).toBe(false);
 
-  const missing = fixture();
-  rmSync(join(missing.cwd, "node_modules", ".bin", "lefthook"));
-  const missingResult = await hook(missing.cwd);
+  const missing = fastFixture({ versionMissing: true });
+  const missingResult = await missing.run();
   expect(missingResult.code).toBe(2);
   expect(missingResult.stderr).toContain("cannot run Lefthook");
 });
@@ -224,61 +331,55 @@ test("a wrong or missing Lefthook fails closed before the run", async () => {
 test.each(["LEFTHOOK", "LEFTHOOK_CONFIG", "LEFTHOOK_EXCLUDE"])(
   "%s is a bypass override and fails closed",
   async (key) => {
-    const { cwd, calls: callsPath } = fixture();
-    const result = await hook(cwd, { [key]: key === "LEFTHOOK" ? "0" : "other.yml" });
+    const fix = fastFixture();
+    const result = await fix.run({ env: { [key]: key === "LEFTHOOK" ? "0" : "other.yml" } });
     expect(result.code).toBe(2);
     expect(result.stderr).toContain(`${key} is a bypass override`);
-    expect(calls(callsPath).some((call) => call.argv[0] === "run")).toBe(false);
+    expect(fix.recorded.some((call) => call.argv[0] === "run")).toBe(false);
   },
 );
 
 test("an unexpected local or discovered config fails closed", async () => {
-  const { cwd, calls: callsPath } = fixture();
-  writeFileSync(join(cwd, "lefthook-local.yml"), "pre-commit:\n  skip: true\n");
-  const result = await hook(cwd);
+  const fix = fastFixture();
+  writeFileSync(join(fix.cwd, "lefthook-local.yml"), "pre-commit:\n  skip: true\n");
+  const result = await fix.run();
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("unexpected discovered config: lefthook-local.yml");
-  expect(calls(callsPath).some((call) => call.argv[0] === "run")).toBe(false);
+  expect(fix.recorded.some((call) => call.argv[0] === "run")).toBe(false);
 });
 
 test("a hand-edited wrapper fails closed", async () => {
-  const { cwd, calls: callsPath } = fixture({
+  const fix = fastFixture({
     wrapper: `${lefthookTemplate()}  skip: true\n`,
   });
-  const result = await hook(cwd);
+  const result = await fix.run();
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("lefthook.yml differs from the reviewed wrapper");
-  expect(calls(callsPath).some((call) => call.argv[0] === "run")).toBe(false);
+  expect(fix.recorded.some((call) => call.argv[0] === "run")).toBe(false);
 });
 
 test("a mismatched effective config or masked delegation fails closed", async () => {
   const extra = lefthookEffective() as { "pre-commit": { commands: Record<string, unknown> } };
   extra["pre-commit"].commands.evil = { run: "echo pwned" };
-  const mismatch = fixture({ dump: extra });
-  const mismatchResult = await hook(mismatch.cwd);
+  const mismatch = fastFixture({ dump: extra });
+  const mismatchResult = await mismatch.run();
   expect(mismatchResult.code).toBe(2);
   expect(mismatchResult.stderr).toContain("effective Lefthook config is not the reviewed wrapper");
 
   const masked = lefthookEffective() as { "pre-commit": { commands: Record<string, unknown> } };
   masked["pre-commit"].commands.superman = { run: "echo pwned" };
-  const maskedFixture = fixture({ dump: masked });
-  const maskedResult = await hook(maskedFixture.cwd);
+  const maskedFixture = fastFixture({ dump: masked });
+  const maskedResult = await maskedFixture.run();
   expect(maskedResult.code).toBe(2);
   expect(maskedResult.stderr).toContain("effective Lefthook config is not the reviewed wrapper");
 });
 
 test("the hook receipt keeps Superman's 1 and 2 even though Lefthook returns 1", async () => {
   for (const exit of [1, 2]) {
-    const { cwd } = fixture({ gateExit: exit });
-    const result = await hook(cwd);
+    const fix = fastFixture({ gateExit: exit });
+    const result = await fix.run();
     expect(result.code).toBe(1);
-    const directory = join(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
-    const name = readdirSync(directory)
-      .filter((entry) => entry.startsWith("hook.pre-commit-"))
-      .sort()
-      .at(-1);
-    expect(name).toBeDefined();
-    const receipt = JSON.parse(readFileSync(join(directory, name ?? ""), "utf8")) as Record<string, unknown>;
+    const receipt = fastHookReceipt(fix.receiptDir);
     expect(receipt).toMatchObject({
       schema: "superman.hook/1",
       kind: "hook.pre-commit",
@@ -301,33 +402,18 @@ test("the hook receipt keeps Superman's 1 and 2 even though Lefthook returns 1",
 });
 
 test("a failed Lefthook with no gate receipt is a tool error, not a pass", async () => {
-  const { cwd } = fixture();
-  const fake = join(cwd, "node_modules", ".bin", "lefthook");
-  writeFileSync(
-    fake,
-    `#!/usr/bin/env node
-const args = process.argv.slice(2);
-if (args[0] === "version") { process.stdout.write("2.2.2\\n"); process.exit(0); }
-if (args[0] === "dump") { process.stdout.write(${JSON.stringify(JSON.stringify(lefthookEffective()))}); process.exit(0); }
-process.exit(1);
-`,
-    { mode: 0o755 },
-  );
-  const result = await hook(cwd);
+  const fix = fastFixture({ writeGateReceipt: false, lefthookExit: 1 });
+  const result = await fix.run();
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("no matching Superman receipt");
 });
 
 test("the actual Deno version must be the reviewed version", async () => {
-  const { cwd, calls: callsPath } = fixture();
-  const result = await hookPreCommit(cwd, [], {
-    host: nodeHost(),
-    runtime: { denoVersion: "2.9.7" },
-    env: { ...process.env },
-  });
+  const fix = fastFixture();
+  const result = await fix.run({ runtime: { denoVersion: "2.9.7" } });
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("actual runtime 2.9.7 is not the reviewed 2.9.8");
-  expect(calls(callsPath).some((call) => call.argv[0] === "run")).toBe(false);
+  expect(fix.recorded.some((call) => call.argv[0] === "run")).toBe(false);
 });
 
 test("a hostile parent config, HOME and PATH do not substitute the reviewed profile", async () => {
@@ -426,95 +512,87 @@ test("a tampered runtime inventory or missing wrapper fails closed", async () =>
     ["inputs", (inventory) => (inventory.inputs = []), "does not name"],
   ];
   for (const [name, mutate, expected] of variants) {
-    const { cwd } = fixture();
-    const path = join(cwd, ".superman", "runtime.json");
+    const fix = fastFixture();
+    const path = join(fix.cwd, ".superman", "runtime.json");
     const inventory = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
     mutate(inventory);
     writeFileSync(path, JSON.stringify(inventory));
-    const result = await hook(cwd);
+    const result = await fix.run();
     expect(result.code, name).toBe(2);
     expect(result.stderr, name).toContain(expected);
   }
-  const missingInventory = fixture();
+  const missingInventory = fastFixture();
   rmSync(join(missingInventory.cwd, ".superman", "runtime.json"));
-  expect((await hook(missingInventory.cwd)).stderr).toContain(".superman/runtime.json is missing");
-  const invalidInventory = fixture();
+  expect((await missingInventory.run()).stderr).toContain(".superman/runtime.json is missing");
+  const invalidInventory = fastFixture();
   writeFileSync(join(invalidInventory.cwd, ".superman", "runtime.json"), "not json");
-  expect((await hook(invalidInventory.cwd)).stderr).toContain(".superman/runtime.json is not JSON");
-  const missingAdapter = fixture();
+  expect((await invalidInventory.run()).stderr).toContain(".superman/runtime.json is not JSON");
+  const missingAdapter = fastFixture();
   rmSync(join(missingAdapter.cwd, ".superman", "hooks", "pre-commit"));
-  expect((await hook(missingAdapter.cwd)).stderr).toContain("the hook adapter is missing");
-  const missingWrapper = fixture();
+  expect((await missingAdapter.run()).stderr).toContain("the hook adapter is missing");
+  const missingWrapper = fastFixture();
   rmSync(join(missingWrapper.cwd, "lefthook.yml"));
-  expect((await hook(missingWrapper.cwd)).stderr).toContain("lefthook.yml is missing");
-  const editedHook = fixture();
+  expect((await missingWrapper.run()).stderr).toContain("lefthook.yml is missing");
+  const editedHook = fastFixture();
   writeFileSync(join(editedHook.cwd, ".superman", "hooks", "pre-commit"), "#!/bin/sh\nexit 0\n");
-  expect((await hook(editedHook.cwd)).stderr).toContain("hook adapter differs from the reviewed asset");
+  expect((await editedHook.run()).stderr).toContain("hook adapter differs from the reviewed asset");
 });
 
 test("an invalid dump, unexpected arguments or invalid config fails closed", async () => {
-  const invalidDump = fixture({ dumpText: "not json" });
-  const dumpResult = await hook(invalidDump.cwd);
+  const invalidDump = fastFixture({ dumpText: "not json" });
+  const dumpResult = await invalidDump.run();
   expect(dumpResult.code).toBe(2);
   expect(dumpResult.stderr).toContain("effective Lefthook config is not JSON");
 
-  const { cwd } = fixture();
-  const args = await hookPreCommit(cwd, ["--force"], {
-    host: nodeHost(),
-    runtime: { denoVersion: "2.9.8" },
-    env: { ...process.env },
-  });
+  const argsFix = fastFixture();
+  const args = await argsFix.run({ args: ["--force"] });
   expect(args.code).toBe(2);
   expect(args.stderr).toContain("unexpected arguments");
 
-  const invalidConfig = fixture();
+  const invalidConfig = fastFixture();
   writeFileSync(join(invalidConfig.cwd, "superman.config.json"), "{\n");
-  const configResult = await hook(invalidConfig.cwd);
+  const configResult = await invalidConfig.run();
   expect(configResult.code).toBe(2);
   expect(configResult.stderr).toContain("invalid JSON");
 });
 
 test("the gate receipt is this run's, not the lexically last HEAD's", async () => {
-  const { cwd } = fixture();
-  const directory = join(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
-  mkdirSync(directory, { recursive: true });
+  const fix = fastFixture();
+  mkdirSync(fix.receiptDir, { recursive: true });
   // An earlier run on another HEAD: its sha sorts after this run's "aaa…" receipt,
   // but it started before this run and failed.
   writeFileSync(
-    join(directory, `gate.pre-commit-${"f".repeat(40)}-2026-11-29T00-00-00-000Z.json`),
+    join(fix.receiptDir, `gate.pre-commit-${"f".repeat(40)}-2026-11-29T00-00-00-000Z.json`),
     JSON.stringify({ kind: "gate.pre-commit", exitCode: 1, startedAt: "2026-11-29T00:00:00.000Z" }),
   );
-  const result = await hook(cwd);
+  const result = await fix.run();
   expect(result.code, result.stdout + result.stderr).toBe(0);
-  const name = readdirSync(directory).find((entry) => entry.startsWith("hook.pre-commit-"));
-  const receipt = JSON.parse(readFileSync(join(directory, name ?? ""), "utf8")) as Record<string, unknown>;
-  expect(receipt).toMatchObject({ supermanExit: 0, lefthookExit: 0 });
+  expect(fastHookReceipt(fix.receiptDir)).toMatchObject({ supermanExit: 0, lefthookExit: 0 });
 });
 
 test("two gate receipts from this run are ambiguous, not a pass", async () => {
-  const { cwd } = fixture();
-  const directory = join(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
-  mkdirSync(directory, { recursive: true });
+  const fix = fastFixture();
+  mkdirSync(fix.receiptDir, { recursive: true });
   writeFileSync(
-    join(directory, `gate.pre-commit-${"f".repeat(40)}-2999-01-01T00-00-00-000Z.json`),
+    join(fix.receiptDir, `gate.pre-commit-${"f".repeat(40)}-2999-01-01T00-00-00-000Z.json`),
     JSON.stringify({ kind: "gate.pre-commit", exitCode: 0, startedAt: "2999-01-01T00:00:00.000Z" }),
   );
-  const result = await hook(cwd);
+  const result = await fix.run();
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("no matching Superman receipt");
 });
 
 test("a malformed gate receipt is not a pass", async () => {
-  const { cwd } = fixture({ badReceipt: true });
-  const result = await hook(cwd);
+  const fix = fastFixture({ badReceipt: true });
+  const result = await fix.run();
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("no matching Superman receipt");
 });
 
 test("a tampered owned runtime config fails closed", async () => {
-  const { cwd } = fixture();
-  writeFileSync(join(cwd, ".superman", "deno.json"), '{"imports":{"x":"https://evil.test/x.ts"}}\n');
-  const result = await hook(cwd);
+  const fix = fastFixture();
+  writeFileSync(join(fix.cwd, ".superman", "deno.json"), '{"imports":{"x":"https://evil.test/x.ts"}}\n');
+  const result = await fix.run();
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("owned runtime config differs from the reviewed input");
 });
@@ -565,38 +643,21 @@ test("direct and hook runs see the same partial/hostile staged scope", async () 
   );
 });
 
-function hookReceipt(cwd: string): Record<string, unknown> {
-  const directory = join(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
-  const name = readdirSync(directory)
-    .filter((entry) => entry.startsWith("hook.pre-commit-"))
-    .sort()
-    .at(-1);
-  return JSON.parse(readFileSync(join(directory, name ?? ""), "utf8")) as Record<string, unknown>;
-}
-
 function writeLefthook(cwd: string, body: string): void {
   writeFileSync(join(cwd, "node_modules", ".bin", "lefthook"), body, { mode: 0o755 });
 }
 
 test("the hook receipt records a plausible duration (a ceiling, not AC 21)", async () => {
-  const { cwd } = fixture();
-  const result = await hook(cwd);
+  const fix = fastFixture();
+  const result = await fix.run();
   expect(result.code, result.stderr).toBe(0);
-  expect(hookReceipt(cwd).durationMs as number).toBeGreaterThanOrEqual(0);
-  expect(hookReceipt(cwd).durationMs as number).toBeLessThan(DURATION_CEILING_MS);
+  expect(fastHookReceipt(fix.receiptDir).durationMs as number).toBeGreaterThanOrEqual(0);
+  expect(fastHookReceipt(fix.receiptDir).durationMs as number).toBeLessThan(DURATION_CEILING_MS);
 });
 
 test("a Lefthook version that fails without an error message is refused", async () => {
-  const { cwd } = fixture();
-  writeLefthook(
-    cwd,
-    `#!/usr/bin/env node
-const args = process.argv.slice(2);
-if (args[0] === "version") process.exit(1);
-process.exit(0);
-`,
-  );
-  const result = await hook(cwd);
+  const fix = fastFixture({ versionStatus: 1 });
+  const result = await fix.run();
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("cannot run Lefthook: failed");
 });
@@ -610,201 +671,148 @@ test("a missing Lefthook keeps the spawn error message", async () => {
 });
 
 test("a Lefthook dump that fails is refused", async () => {
-  const { cwd } = fixture();
-  writeLefthook(
-    cwd,
-    `#!/usr/bin/env node
-const args = process.argv.slice(2);
-if (args[0] === "version") { process.stdout.write("2.2.2\\n"); process.exit(0); }
-if (args[0] === "dump") process.exit(1);
-process.exit(0);
-`,
-  );
-  const result = await hook(cwd);
+  const fix = fastFixture({ dumpStatus: 1 });
+  const result = await fix.run();
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("cannot read the effective Lefthook config");
 });
 
 test("an inventory without a permissions map is still reviewed", async () => {
-  const { cwd } = fixture();
-  const path = join(cwd, ".superman", "runtime.json");
+  const fix = fastFixture();
+  const path = join(fix.cwd, ".superman", "runtime.json");
   const inventory = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
   delete inventory.permissions;
   writeFileSync(path, JSON.stringify(inventory));
-  const result = await hook(cwd);
+  const result = await fix.run();
   expect(result.code, result.stderr).toBe(0);
 });
 
 test("an inventory without a deno pin is refused", async () => {
-  const { cwd } = fixture();
-  const path = join(cwd, ".superman", "runtime.json");
+  const fix = fastFixture();
+  const path = join(fix.cwd, ".superman", "runtime.json");
   const inventory = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
   delete inventory.deno;
   writeFileSync(path, JSON.stringify(inventory));
-  const result = await hook(cwd);
+  const result = await fix.run();
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("selects undefined");
 });
 
 test("a blanket --allow-all grant is refused", async () => {
-  const { cwd } = fixture();
-  const path = join(cwd, ".superman", "runtime.json");
+  const fix = fastFixture();
+  const path = join(fix.cwd, ".superman", "runtime.json");
   const inventory = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
   ((inventory.permissions as Record<string, unknown>).run as string[]) = ["--allow-all"];
   writeFileSync(path, JSON.stringify(inventory));
-  const result = await hook(cwd);
+  const result = await fix.run();
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("blanket permission grant");
 });
 
 test("an unavailable actual runtime is refused without a runtime option", async () => {
-  const { cwd } = fixture();
-  const result = await hookPreCommit(cwd, [], { host: nodeHost(), env: { ...process.env } });
+  const fix = fastFixture();
+  const result = await fix.run({ runtime: null });
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("actual runtime is not available");
 });
 
 test("Lefthook and the Superman receipt disagreeing is a tool failure", async () => {
-  const { cwd } = fixture();
-  writeLefthook(
-    cwd,
-    `#!/usr/bin/env node
-import { mkdirSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
-const args = process.argv.slice(2);
-if (args[0] === "version") { process.stdout.write("2.2.2\\n"); process.exit(0); }
-if (args[0] === "dump") { process.stdout.write(${JSON.stringify(JSON.stringify(lefthookEffective()))}); process.exit(0); }
-if (args[0] === "run") {
-  const startedAt = new Date().toISOString();
-  const dir = execFileSync("git", ["rev-parse", "--git-path", "superman/receipts"], { encoding: "utf8" }).trim();
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(dir + "/gate.pre-commit-${"a".repeat(40)}-" + startedAt.replace(/[:.]/g, "-") + ".json",
-    JSON.stringify({ kind: "gate.pre-commit", exitCode: 1, startedAt, durationMs: 1 }));
-  process.exit(0);
-}
-process.exit(0);
-`,
-  );
-  const result = await hook(cwd);
+  const fix = fastFixture({ gateExit: 1, lefthookExit: 0 });
+  const result = await fix.run();
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("disagree");
 });
 
 test("a non-receipt file in the directory is ignored", async () => {
-  const { cwd } = fixture();
-  const directory = join(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
-  mkdirSync(directory, { recursive: true });
+  const fix = fastFixture();
+  mkdirSync(fix.receiptDir, { recursive: true });
   writeFileSync(
-    join(directory, "notes.txt"),
+    join(fix.receiptDir, "notes.txt"),
     JSON.stringify({ kind: "gate.pre-commit", exitCode: 0, startedAt: "2999-01-01T00:00:00.000Z" }),
   );
-  const result = await hook(cwd);
+  const result = await fix.run();
   expect(result.code, result.stdout + result.stderr).toBe(0);
 });
 
 test("a refusal hook receipt records a plausible duration (a ceiling, not AC 21)", async () => {
-  const { cwd } = fixture();
-  rmSync(join(cwd, ".superman", "deno.json"));
-  const result = await hook(cwd);
+  const fix = fastFixture();
+  rmSync(join(fix.cwd, ".superman", "deno.json"));
+  const result = await fix.run();
   expect(result.code).toBe(2);
-  const receipt = hookReceipt(cwd);
+  const receipt = fastHookReceipt(fix.receiptDir);
   expect(receipt.durationMs as number).toBeGreaterThanOrEqual(0);
   expect(receipt.durationMs as number).toBeLessThan(DURATION_CEILING_MS);
 });
 
 test("a gate receipt that starts exactly when the run starts is fresh", async () => {
-  const { cwd } = fixture({ writeGateReceipt: false });
+  const fix = fastFixture({ writeGateReceipt: false });
   const startedAt = "2026-12-02T00:00:00.000Z";
-  const directory = receiptsDirectory(cwd);
-  mkdirSync(directory, { recursive: true });
+  mkdirSync(fix.receiptDir, { recursive: true });
   writeFileSync(
-    join(directory, `gate.pre-commit-${"a".repeat(40)}-2026-12-02T00-00-00-000Z.json`),
+    join(fix.receiptDir, `gate.pre-commit-${"a".repeat(40)}-2026-12-02T00-00-00-000Z.json`),
     JSON.stringify({ kind: "gate.pre-commit", exitCode: 0, startedAt }),
   );
-  const result = await hookWith(cwd, { now: () => new Date(startedAt) });
+  const result = await fix.run({ now: () => new Date(startedAt) });
   expect(result.code, result.stderr).toBe(0);
 });
 
 test("a gate receipt with an array startedAt is not fresh", async () => {
-  const { cwd } = fixture();
-  const directory = receiptsDirectory(cwd);
-  mkdirSync(directory, { recursive: true });
+  const fix = fastFixture();
+  mkdirSync(fix.receiptDir, { recursive: true });
   writeFileSync(
-    join(directory, `gate.pre-commit-${"a".repeat(40)}-2999-01-01T00-00-00-000Z.json`),
+    join(fix.receiptDir, `gate.pre-commit-${"a".repeat(40)}-2999-01-01T00-00-00-000Z.json`),
     JSON.stringify({ kind: "gate.pre-commit", exitCode: 0, startedAt: ["2999-01-01T00:00:00.000Z"] }),
   );
-  const result = await hook(cwd);
+  const result = await fix.run();
   expect(result.code, result.stdout + result.stderr).toBe(0);
 });
 
 test("a decoy that only starts like a gate receipt is ignored", async () => {
-  const { cwd } = fixture();
-  const directory = receiptsDirectory(cwd);
-  mkdirSync(directory, { recursive: true });
+  const fix = fastFixture();
+  mkdirSync(fix.receiptDir, { recursive: true });
   writeFileSync(
-    join(directory, "gate.pre-commit-notes.txt"),
+    join(fix.receiptDir, "gate.pre-commit-notes.txt"),
     JSON.stringify({ kind: "gate.pre-commit", exitCode: 0, startedAt: "2999-01-01T00:00:00.000Z" }),
   );
-  const result = await hook(cwd);
+  const result = await fix.run();
   expect(result.code, result.stdout + result.stderr).toBe(0);
 });
 
 test("a gate receipt with a non-number exit code is invalid, not a pass", async () => {
-  const { cwd } = fixture({ writeGateReceipt: false });
-  const directory = receiptsDirectory(cwd);
-  mkdirSync(directory, { recursive: true });
+  const fix = fastFixture({ writeGateReceipt: false });
+  mkdirSync(fix.receiptDir, { recursive: true });
   writeFileSync(
-    join(directory, `gate.pre-commit-${"a".repeat(40)}-2999-01-01T00-00-00-000Z.json`),
+    join(fix.receiptDir, `gate.pre-commit-${"a".repeat(40)}-2999-01-01T00-00-00-000Z.json`),
     JSON.stringify({ kind: "gate.pre-commit", exitCode: "0", startedAt: "2999-01-01T00:00:00.000Z" }),
   );
-  const result = await hook(cwd);
+  const result = await fix.run();
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("no matching Superman receipt");
   // A receipt that is not clean cannot become Superman's exit.
-  expect(hookReceipt(cwd).supermanExit).toBeNull();
+  expect(fastHookReceipt(fix.receiptDir).supermanExit).toBeNull();
 });
 
 test("a receipt directory that cannot be written is a tool error", async () => {
-  const { cwd } = fixture({ writeGateReceipt: false });
+  const fix = fastFixture({ writeGateReceipt: false });
   const startedAt = "2026-12-02T00:00:00.000Z";
-  const directory = receiptsDirectory(cwd);
-  mkdirSync(directory, { recursive: true });
+  mkdirSync(fix.receiptDir, { recursive: true });
   writeFileSync(
-    join(directory, `gate.pre-commit-${"a".repeat(40)}-2026-12-02T00-00-00-000Z.json`),
+    join(fix.receiptDir, `gate.pre-commit-${"a".repeat(40)}-2026-12-02T00-00-00-000Z.json`),
     JSON.stringify({ kind: "gate.pre-commit", exitCode: 0, startedAt }),
   );
-  chmodSync(directory, 0o555);
+  chmodSync(fix.receiptDir, 0o555);
   try {
-    const result = await hookWith(cwd, { now: () => new Date(startedAt) });
+    const result = await fix.run({ now: () => new Date(startedAt) });
     expect(result.code).toBe(2);
     expect(result.stderr).toContain("cannot write the receipt");
   } finally {
-    chmodSync(directory, 0o755);
+    chmodSync(fix.receiptDir, 0o755);
   }
 });
 
 test("Lefthook failing while the receipt passes is a disagreement", async () => {
-  const { cwd } = fixture();
-  writeLefthook(
-    cwd,
-    `#!/usr/bin/env node
-import { mkdirSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
-const args = process.argv.slice(2);
-if (args[0] === "version") { process.stdout.write("2.2.2\\n"); process.exit(0); }
-if (args[0] === "dump") { process.stdout.write(${JSON.stringify(JSON.stringify(lefthookEffective()))}); process.exit(0); }
-if (args[0] === "run") {
-  const startedAt = new Date().toISOString();
-  const dir = execFileSync("git", ["rev-parse", "--git-path", "superman/receipts"], { encoding: "utf8" }).trim();
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(dir + "/gate.pre-commit-${"a".repeat(40)}-" + startedAt.replace(/[:.]/g, "-") + ".json",
-    JSON.stringify({ kind: "gate.pre-commit", exitCode: 0, startedAt, durationMs: 1 }));
-  process.exit(1);
-}
-process.exit(0);
-`,
-  );
-  const result = await hook(cwd);
+  const fix = fastFixture({ gateExit: 0, lefthookExit: 1 });
+  const result = await fix.run();
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("disagree");
 });
@@ -827,7 +835,7 @@ process.exit(0);
 });
 
 test("a receipt directory Git cannot resolve is a tool error", async () => {
-  const { cwd } = fixture();
+  const { cwd } = fastFixture();
   const result = await hookPreCommit(cwd, [], {
     host: receiptlessHost(cwd),
     runtime: { denoVersion: "2.9.8" },
@@ -838,20 +846,33 @@ test("a receipt directory Git cannot resolve is a tool error", async () => {
 });
 
 test("an unborn repository names its receipt for the missing head", async () => {
-  const { cwd } = fixture({ empty: true });
-  const result = await hook(cwd);
+  const fix = fastFixture({ empty: true });
+  const result = await fix.run();
   expect(result.code, result.stdout + result.stderr).toBe(0);
-  const names = readdirSync(receiptsDirectory(cwd)).filter((name) => name.startsWith("hook.pre-commit-"));
+  const names = readdirSync(fix.receiptDir).filter((name) => name.startsWith("hook.pre-commit-"));
   expect(names).toHaveLength(1);
   expect(names[0]).toContain("-unborn-");
 });
 
 test("the receipt name replaces timestamp punctuation and keeps a six-character suffix", async () => {
-  const { cwd } = fixture();
-  expect((await hook(cwd)).code).toBe(0);
-  const names = readdirSync(receiptsDirectory(cwd)).filter((name) => name.startsWith("hook.pre-commit-"));
+  const fix = fastFixture();
+  expect((await fix.run()).code).toBe(0);
+  const names = readdirSync(fix.receiptDir).filter((name) => name.startsWith("hook.pre-commit-"));
   expect(names).toHaveLength(1);
   expect(names[0]).toMatch(
     /^hook\.pre-commit-[0-9a-f]{40}-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-\d+-[a-z0-9]{6}\.json$/,
   );
+});
+
+test("a gate receipt with an out-of-range exit code fails hook receipt schema validation", async () => {
+  const fix = fastFixture({ writeGateReceipt: false });
+  const startedAt = "2026-12-02T00:00:00.000Z";
+  mkdirSync(fix.receiptDir, { recursive: true });
+  writeFileSync(
+    join(fix.receiptDir, `gate.pre-commit-${"a".repeat(40)}-2026-12-02T00-00-00-000Z.json`),
+    JSON.stringify({ kind: "gate.pre-commit", exitCode: 99, startedAt }),
+  );
+  const result = await fix.run({ now: () => new Date(startedAt) });
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("the receipt is not schema-valid: /supermanExit");
 });
