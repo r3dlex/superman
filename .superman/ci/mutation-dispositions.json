@@ -1,4 +1,564 @@
 {
   "version": 1,
-  "dispositions": []
+  "dispositions": [
+    {
+      "identity": "BlockStatement:function:9642550b7607a88792ea9dad2d14d0af4bf60de208f06f1a487581f02b4a0815+499:{\n    return false;\n  }->{}",
+      "file": "src/commands/init.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "sameText returns falsy when existing JSON cannot be parsed",
+      "domain": "sameText is file-private in src/commands/init.ts and called only in boolean conditions",
+      "argument": "Replacing return false with {} inside catch falls off the end of sameText, returning undefined; every caller tests sameText(...) in boolean context (if (existing === undefined || sameText(generated.file, existing, generated)) continue; and if (sameText(...) && !force)), where undefined and false evaluate identically.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/commands/init.ts",
+          "sha256": "0a74bceb68469a6ba3fc9aeffadb17b3502f31c11c194a43a90da6b64f995705"
+        }
+      ]
+    },
+    {
+      "identity": "BlockStatement:function:ccf30da894c0637994cb7ba92aa3cabc64dca0dd76f27aa4a41162ac490aa934+107:{\n    return undefined;\n  }->{}",
+      "file": "src/commands/init.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "read returns undefined when readFileSync throws",
+      "domain": "ECMAScript function return semantics",
+      "argument": "An empty catch block at the end of read() falls off the end of the function and implicitly returns undefined, identical to return undefined.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/commands/init.ts",
+          "sha256": "0a74bceb68469a6ba3fc9aeffadb17b3502f31c11c194a43a90da6b64f995705"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:25ae5574a2d941aae582b826ea8e14daf9005bd44844d546a95a426c2019a0f0+116:existing === undefined->false",
+      "file": "src/commands/init.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "forceText returns generated.text when existing is undefined",
+      "domain": "JSON.parse(undefined) throws SyntaxError in ECMAScript",
+      "argument": "When existing is undefined and the early guard is bypassed, JSON.parse(existing) converts undefined to \"undefined\" and throws SyntaxError, which catch handles by returning generated.text identically.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/commands/init.ts",
+          "sha256": "0a74bceb68469a6ba3fc9aeffadb17b3502f31c11c194a43a90da6b64f995705"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:5f1b86f272d71acc0562f84571b379b4d5e700e3da6bb9744e452482f15d609e+1209:provisioning.length->false",
+      "file": "src/commands/init.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "init self-checks its built-in provisioning argv and .npmrc template before writing files",
+      "domain": "provisionArgv() and npmrcTemplate() in src/provision.ts are fixed constants satisfying provisioningErrors()",
+      "argument": "provisionArgv() always includes --frozen-lockfile and --ignore-scripts with no forbidden flags, and npmrcTemplate() always includes ignore-scripts=true, so provisioningErrors(provisionArgv(), npmrcTemplate(), process.env) always returns an empty array.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/commands/init.ts",
+          "sha256": "0a74bceb68469a6ba3fc9aeffadb17b3502f31c11c194a43a90da6b64f995705"
+        },
+        {
+          "path": "src/provision.ts",
+          "sha256": "91265f6fec1b68b70af1fc1e57e7d6d335533ee52874c71e678bbcf986f75016"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:9642550b7607a88792ea9dad2d14d0af4bf60de208f06f1a487581f02b4a0815+101:existing === undefined->false",
+      "file": "src/commands/init.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "sameText returns false when existing is undefined",
+      "domain": "generated.text is always a string and JSON.parse(undefined) throws SyntaxError",
+      "argument": "When existing is undefined and the early guard is bypassed, exact/non-JSON comparison undefined === generated.text is false, and JSON parsing calls JSON.parse(undefined) which throws SyntaxError and returns false.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/commands/init.ts",
+          "sha256": "0a74bceb68469a6ba3fc9aeffadb17b3502f31c11c194a43a90da6b64f995705"
+        }
+      ]
+    },
+    {
+      "identity": "UpdateOperator:function:e87beffd7c6a6bdfdf531593ef2cac8ebec112490c94ac431b48c81530477af1+161:index++->index--",
+      "file": "src/commands/init.ts",
+      "kind": "temporal",
+      "status": "Timeout",
+      "behaviour": "Argument-parsing loop advances index across args",
+      "domain": "Indexed for-loop over args in parse()",
+      "argument": "Decrementing index in the loop update cancels the args[++index] advance on any two-token value flag (--ci-profile, --approver, --app-slug, --repo-kind, --why-adrs, --glossary), oscillating index between i and i + 1 forever until killed by timeout.",
+      "evidence": "Confirmed nontermination via isolated single-mutant replay in local G6 slow lane on PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": []
+    },
+    {
+      "identity": "BlockStatement:function:0fae60910ba052b120962fd5f74dde92296a8a71b2950e589bfdc16f955617ac+485:{\n    suffix++;\n  }->{}",
+      "file": "src/diff.ts",
+      "kind": "temporal",
+      "status": "Timeout",
+      "behaviour": "Common-suffix loop increments suffix on each matching trailing line",
+      "domain": "While-loop computing common suffix length in unifiedDiff()",
+      "argument": "Replacing { suffix++; } with {} never advances suffix when a trailing line matches, causing nontermination.",
+      "evidence": "Confirmed nontermination via isolated single-mutant replay in local G6 slow lane on PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": []
+    },
+    {
+      "identity": "ConditionalExpression:function:0fae60910ba052b120962fd5f74dde92296a8a71b2950e589bfdc16f955617ac+215:prefix < left.length && prefix < right.length->true",
+      "file": "src/diff.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "Common-prefix loop stops at the first differing line or shorter array end",
+      "domain": "before !== after guarantees left and right differ at some index < max(left.length, right.length)",
+      "argument": "Because before === after returns early on line 7, left and right cannot be identical. Once prefix reaches the shorter array's length, one element is undefined and the other is a string, so left[prefix] === right[prefix] is false and terminates at the exact same prefix.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/diff.ts",
+          "sha256": "24e08b62c5b76dfe1cb918634a5576a0b9c85c16587821c840dfa6c52d6cd3cd"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:0fae60910ba052b120962fd5f74dde92296a8a71b2950e589bfdc16f955617ac+215:prefix < left.length->true",
+      "file": "src/diff.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "Common-prefix loop stops when left ends before right",
+      "domain": "before !== after guarantees left[left.length] (undefined) !== right[left.length] (string)",
+      "argument": "If left is shorter than right and all its lines match, at prefix === left.length left[prefix] is undefined while right[prefix] is a string, so left[prefix] === right[prefix] is false and terminates identically.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/diff.ts",
+          "sha256": "24e08b62c5b76dfe1cb918634a5576a0b9c85c16587821c840dfa6c52d6cd3cd"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:0fae60910ba052b120962fd5f74dde92296a8a71b2950e589bfdc16f955617ac+239:prefix < right.length->true",
+      "file": "src/diff.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "Common-prefix loop stops when right ends before left",
+      "domain": "before !== after guarantees left[right.length] (string) !== right[right.length] (undefined)",
+      "argument": "If right is shorter than left and all its lines match, at prefix === right.length right[prefix] is undefined while left[prefix] is a string, so left[prefix] === right[prefix] is false and terminates identically.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/diff.ts",
+          "sha256": "24e08b62c5b76dfe1cb918634a5576a0b9c85c16587821c840dfa6c52d6cd3cd"
+        }
+      ]
+    },
+    {
+      "identity": "EqualityOperator:function:0fae60910ba052b120962fd5f74dde92296a8a71b2950e589bfdc16f955617ac+215:prefix < left.length->prefix <= left.length",
+      "file": "src/diff.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "Common-prefix loop upper bound on left",
+      "domain": "before !== after guarantees left and right cannot both be undefined at prefix === left.length",
+      "argument": "At prefix === left.length, left[prefix] is undefined; since before !== after, either prefix < right.length (right[prefix] is a string, unequal) or both already differed earlier, so the loop exits identically.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/diff.ts",
+          "sha256": "24e08b62c5b76dfe1cb918634a5576a0b9c85c16587821c840dfa6c52d6cd3cd"
+        }
+      ]
+    },
+    {
+      "identity": "EqualityOperator:function:0fae60910ba052b120962fd5f74dde92296a8a71b2950e589bfdc16f955617ac+239:prefix < right.length->prefix <= right.length",
+      "file": "src/diff.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "Common-prefix loop upper bound on right",
+      "domain": "before !== after guarantees left and right cannot both be undefined at prefix === right.length",
+      "argument": "At prefix === right.length, right[prefix] is undefined; since before !== after, either prefix < left.length (left[prefix] is a string, unequal) or both already differed earlier, so the loop exits identically.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/diff.ts",
+          "sha256": "24e08b62c5b76dfe1cb918634a5576a0b9c85c16587821c840dfa6c52d6cd3cd"
+        }
+      ]
+    },
+    {
+      "identity": "LogicalOperator:function:0fae60910ba052b120962fd5f74dde92296a8a71b2950e589bfdc16f955617ac+215:prefix < left.length && prefix < right.length && left[prefix] === right[prefix]->prefix < left.length && prefix < right.length || left[prefix] === right[prefix]",
+      "file": "src/diff.ts",
+      "kind": "temporal",
+      "status": "Timeout",
+      "behaviour": "Common-prefix loop requires both bounds and line equality",
+      "domain": "While-loop condition in unifiedDiff()",
+      "argument": "Replacing && with || makes the loop stay true for all prefix >= max(left.length, right.length) because undefined === undefined is true, causing nontermination.",
+      "evidence": "Confirmed nontermination via isolated single-mutant replay in local G6 slow lane on PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": []
+    },
+    {
+      "identity": "LogicalOperator:function:0fae60910ba052b120962fd5f74dde92296a8a71b2950e589bfdc16f955617ac+215:prefix < left.length && prefix < right.length->prefix < left.length || prefix < right.length",
+      "file": "src/diff.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "Common-prefix loop bounds conjunction",
+      "domain": "before !== after guarantees a string vs undefined mismatch at min(left.length, right.length)",
+      "argument": "Relaxing && to || only allows prefix to reach min(left.length, right.length) when one array is a strict prefix of the other, where left[prefix] === right[prefix] compares string to undefined and returns false identically.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/diff.ts",
+          "sha256": "24e08b62c5b76dfe1cb918634a5576a0b9c85c16587821c840dfa6c52d6cd3cd"
+        }
+      ]
+    },
+    {
+      "identity": "LogicalOperator:function:0fae60910ba052b120962fd5f74dde92296a8a71b2950e589bfdc16f955617ac+338:suffix < left.length - prefix &&\n    suffix < right.length - prefix &&\n    left[left.length - 1 - suffix] === right[right.length - 1 - suffix]->suffix < left.length - prefix && suffix < right.length - prefix || left[left.length - 1 - suffix] === right[right.length - 1 - suffix]",
+      "file": "src/diff.ts",
+      "kind": "temporal",
+      "status": "Timeout",
+      "behaviour": "Common-suffix loop requires both bounds and trailing-line equality",
+      "domain": "While-loop condition in unifiedDiff()",
+      "argument": "Replacing && with || makes the loop stay true for all suffix >= max(left.length, right.length) because out-of-range negative indices both evaluate to undefined === undefined, causing nontermination.",
+      "evidence": "Confirmed nontermination via isolated single-mutant replay in local G6 slow lane on PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": []
+    },
+    {
+      "identity": "UpdateOperator:function:0fae60910ba052b120962fd5f74dde92296a8a71b2950e589bfdc16f955617ac+296:prefix++->prefix--",
+      "file": "src/diff.ts",
+      "kind": "temporal",
+      "status": "Timeout",
+      "behaviour": "Common-prefix loop increments prefix",
+      "domain": "While-loop in unifiedDiff()",
+      "argument": "Decrementing prefix instead of incrementing moves prefix negative on any shared prefix line, where left[prefix] === right[prefix] (undefined === undefined) holds forever, causing nontermination.",
+      "evidence": "Confirmed nontermination via isolated single-mutant replay in local G6 slow lane on PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": []
+    },
+    {
+      "identity": "UpdateOperator:function:0fae60910ba052b120962fd5f74dde92296a8a71b2950e589bfdc16f955617ac+491:suffix++->suffix--",
+      "file": "src/diff.ts",
+      "kind": "temporal",
+      "status": "Timeout",
+      "behaviour": "Common-suffix loop increments suffix",
+      "domain": "While-loop in unifiedDiff()",
+      "argument": "Decrementing suffix instead of incrementing moves suffix negative on any shared trailing line, where out-of-range indices evaluate to undefined === undefined forever, causing nontermination.",
+      "evidence": "Confirmed nontermination via isolated single-mutant replay in local G6 slow lane on PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": []
+    },
+    {
+      "identity": "BlockStatement:function:ccc90ae7b49eae5bb499fcb8ab33729c61f69a3057e0be310dd77b962cd41d54+281:{\n    return undefined;\n  }->{}",
+      "file": "src/gates/protectedFields.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parse returns undefined when JSON.parse throws",
+      "domain": "ECMAScript function return semantics",
+      "argument": "An empty catch block at the end of parse() falls off the end of the function and implicitly returns undefined, identical to return undefined.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/gates/protectedFields.ts",
+          "sha256": "986b0c10b0ce6251a531ed905f651b3b037e754125010a4b5178455f627c24b8"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:ccc90ae7b49eae5bb499fcb8ab33729c61f69a3057e0be310dd77b962cd41d54+171:typeof value === \"object\" && value !== null && !Array.isArray(value)->true",
+      "file": "src/gates/protectedFields.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parse restricts JSON roots to plain objects before lookup",
+      "domain": "parse() is file-private and its result is consumed exclusively by lookup() with non-empty JSON pointers",
+      "argument": "lookup() checks typeof current !== 'object' || current === null || Array.isArray(current) on the first pointer segment, returning { found: false } for any non-object root identically to receiving undefined from parse().",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/gates/protectedFields.ts",
+          "sha256": "986b0c10b0ce6251a531ed905f651b3b037e754125010a4b5178455f627c24b8"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:ccc90ae7b49eae5bb499fcb8ab33729c61f69a3057e0be310dd77b962cd41d54+171:typeof value === \"object\" && value !== null->true",
+      "file": "src/gates/protectedFields.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parse restricts JSON roots to non-null objects before lookup",
+      "domain": "parse() is file-private and lookup() repeats the identical non-null object check on entry",
+      "argument": "Passing a primitive or null root from parse() into lookup() hits lookup()'s own typeof current !== 'object' || current === null guard and returns { found: false } identically.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/gates/protectedFields.ts",
+          "sha256": "986b0c10b0ce6251a531ed905f651b3b037e754125010a4b5178455f627c24b8"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:ccc90ae7b49eae5bb499fcb8ab33729c61f69a3057e0be310dd77b962cd41d54+171:typeof value === \"object\"->true",
+      "file": "src/gates/protectedFields.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parse checks typeof value === 'object' before lookup",
+      "domain": "parse() is file-private and lookup() repeats the identical typeof check on entry",
+      "argument": "Passing a primitive root from parse() into lookup() hits lookup()'s own typeof current !== 'object' guard and returns { found: false } identically.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/gates/protectedFields.ts",
+          "sha256": "986b0c10b0ce6251a531ed905f651b3b037e754125010a4b5178455f627c24b8"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:ccc90ae7b49eae5bb499fcb8ab33729c61f69a3057e0be310dd77b962cd41d54+200:value !== null->true",
+      "file": "src/gates/protectedFields.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parse checks value !== null before lookup",
+      "domain": "parse() is file-private and lookup() repeats the identical current === null check on entry",
+      "argument": "Passing null from parse() into lookup() hits lookup()'s own current === null guard and returns { found: false } identically.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/gates/protectedFields.ts",
+          "sha256": "986b0c10b0ce6251a531ed905f651b3b037e754125010a4b5178455f627c24b8"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:ccc90ae7b49eae5bb499fcb8ab33729c61f69a3057e0be310dd77b962cd41d54+67:text === undefined->false",
+      "file": "src/gates/protectedFields.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parse returns undefined when blob text is undefined",
+      "domain": "JSON.parse(undefined) throws SyntaxError in ECMAScript",
+      "argument": "Bypassing the early undefined check calls JSON.parse(undefined), which throws SyntaxError and returns undefined in the catch block identically.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/gates/protectedFields.ts",
+          "sha256": "986b0c10b0ce6251a531ed905f651b3b037e754125010a4b5178455f627c24b8"
+        }
+      ]
+    },
+    {
+      "identity": "LogicalOperator:function:ccc90ae7b49eae5bb499fcb8ab33729c61f69a3057e0be310dd77b962cd41d54+171:typeof value === \"object\" && value !== null && !Array.isArray(value)->typeof value === \"object\" && value !== null || !Array.isArray(value)",
+      "file": "src/gates/protectedFields.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parse rejects arrays and non-objects before lookup",
+      "domain": "parse() is file-private and lookup() repeats all three root checks on entry",
+      "argument": "Relaxing && !Array.isArray(value) to || !Array.isArray(value) lets non-object roots pass through parse(), where lookup() rejects them identically and returns { found: false }.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/gates/protectedFields.ts",
+          "sha256": "986b0c10b0ce6251a531ed905f651b3b037e754125010a4b5178455f627c24b8"
+        }
+      ]
+    },
+    {
+      "identity": "LogicalOperator:function:ccc90ae7b49eae5bb499fcb8ab33729c61f69a3057e0be310dd77b962cd41d54+171:typeof value === \"object\" && value !== null->typeof value === \"object\" || value !== null",
+      "file": "src/gates/protectedFields.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parse rejects primitives and null before lookup",
+      "domain": "parse() is file-private and lookup() repeats all three root checks on entry",
+      "argument": "Relaxing typeof value === 'object' && value !== null to || lets non-object roots pass through parse(), where lookup() rejects them identically and returns { found: false }.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/gates/protectedFields.ts",
+          "sha256": "986b0c10b0ce6251a531ed905f651b3b037e754125010a4b5178455f627c24b8"
+        }
+      ]
+    },
+    {
+      "identity": "ArithmeticOperator:function:0dcebe2fce982ad7ac26df0f2d9e4bd9c47ae5b2fb471fade1fc8df4a69c3d43+338:index + 1->index - 1",
+      "file": "src/git.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "stagedEntries loop stops when no status/path pair remains",
+      "domain": "Line 72 guards if (!status || path === undefined) continue on every iteration",
+      "argument": "With index - 1 < records.length, one extra iteration runs past the final pair (index === records.length - 1 when records.length is odd, or index === records.length when even), where status and/or path is undefined and line 72 skips it identically.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/git.ts",
+          "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
+        }
+      ]
+    },
+    {
+      "identity": "AssignmentOperator:function:0dcebe2fce982ad7ac26df0f2d9e4bd9c47ae5b2fb471fade1fc8df4a69c3d43+366:index += 2->index -= 2",
+      "file": "src/git.ts",
+      "kind": "temporal",
+      "status": "Timeout",
+      "behaviour": "stagedEntries advances index by 2 across status/path pairs",
+      "domain": "Indexed for-loop in stagedEntries()",
+      "argument": "Decrementing index by 2 instead of incrementing moves index negative while index + 1 < records.length remains true forever, causing nontermination.",
+      "evidence": "Confirmed nontermination via isolated single-mutant replay in local G6 slow lane on PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": []
+    },
+    {
+      "identity": "ConditionalExpression:function:0dcebe2fce982ad7ac26df0f2d9e4bd9c47ae5b2fb471fade1fc8df4a69c3d43+471:path === undefined->false",
+      "file": "src/git.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "stagedEntries skips a missing path in a pair",
+      "domain": "Loop condition index + 1 < records.length guarantees records[index + 1] is a defined string element",
+      "argument": "fact.stdout.split('\\0') produces a dense string[], and the loop bound index + 1 < records.length ensures index + 1 is always in bounds, so path is never undefined inside the loop body.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/git.ts",
+          "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:0dcebe2fce982ad7ac26df0f2d9e4bd9c47ae5b2fb471fade1fc8df4a69c3d43+647:left.path > right.path->false",
+      "file": "src/git.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "stagedEntries sorts entries lexicographically by path using a 3-way comparator",
+      "domain": "V8 Array.prototype.sort (TimSort) only tests comparator(b, a) < 0 for ordering",
+      "argument": "Because left.path < right.path returns -1 and V8's stable TimSort only branches on comparator(b, a) < 0, returning 0 vs 1 when left.path >= right.path yields the identical sorted array on every input.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/git.ts",
+          "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:0dcebe2fce982ad7ac26df0f2d9e4bd9c47ae5b2fb471fade1fc8df4a69c3d43+647:left.path > right.path->true",
+      "file": "src/git.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "stagedEntries sorts entries lexicographically by path using a 3-way comparator",
+      "domain": "V8 Array.prototype.sort (TimSort) only tests comparator(b, a) < 0 for ordering",
+      "argument": "Because left.path < right.path returns -1 and V8's stable TimSort only branches on comparator(b, a) < 0, returning 1 vs 0 when left.path === right.path yields the identical sorted array on every input.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/git.ts",
+          "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:7a60ee593904589a4feede0f5a8fd0237b99015d82f2b6ee90dce05d3bc13e3e+172:!fact.ok->false",
+      "file": "src/git.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "mergeParents returns [] when git rev-parse fails",
+      "domain": "git() in src/git.ts returns { ok: false, code, stderr } with no stdout property on failure",
+      "argument": "When !fact.ok holds, fact.stdout is undefined; bypassing the early guard calls fact.stdout.trim() inside try, throwing TypeError which catch handles by returning [] identically.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/git.ts",
+          "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
+        }
+      ]
+    },
+    {
+      "identity": "EqualityOperator:function:0dcebe2fce982ad7ac26df0f2d9e4bd9c47ae5b2fb471fade1fc8df4a69c3d43+338:index + 1 < records.length->index + 1 <= records.length",
+      "file": "src/git.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "stagedEntries loop stops at the final complete pair",
+      "domain": "Line 72 guards if (!status || path === undefined) continue on every iteration",
+      "argument": "When index + 1 === records.length, records[index + 1] is undefined and line 72 skips the iteration identically to exiting the loop.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/git.ts",
+          "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
+        }
+      ]
+    },
+    {
+      "identity": "EqualityOperator:function:0dcebe2fce982ad7ac26df0f2d9e4bd9c47ae5b2fb471fade1fc8df4a69c3d43+647:left.path > right.path->left.path <= right.path",
+      "file": "src/git.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "stagedEntries sorts entries lexicographically by path using a 3-way comparator",
+      "domain": "V8 Array.prototype.sort (TimSort) only tests comparator(b, a) < 0 for ordering",
+      "argument": "In the else branch of left.path < right.path, both 0 and 1 are non-negative, and V8's TimSort only branches on comparator(b, a) < 0, yielding the identical sorted array on every input.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/git.ts",
+          "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
+        }
+      ]
+    },
+    {
+      "identity": "EqualityOperator:function:0dcebe2fce982ad7ac26df0f2d9e4bd9c47ae5b2fb471fade1fc8df4a69c3d43+647:left.path > right.path->left.path >= right.path",
+      "file": "src/git.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "stagedEntries sorts entries lexicographically by path using a 3-way comparator",
+      "domain": "V8 Array.prototype.sort (TimSort) only tests comparator(b, a) < 0 for ordering",
+      "argument": "In the else branch of left.path < right.path, left.path >= right.path is always true (returning 1 vs 0 on equality); V8's TimSort only branches on comparator(b, a) < 0, yielding the identical sorted array on every input.",
+      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": [
+        {
+          "path": "src/git.ts",
+          "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
+        }
+      ]
+    },
+    {
+      "identity": "AssignmentOperator:function:cb3fa639430025b892622b43eb37b1b548a8729646f596d7c36539991e673b5a+224:index += 1->index -= 1",
+      "file": "src/glob.ts",
+      "kind": "temporal",
+      "status": "Timeout",
+      "behaviour": "toRegExp advances past the second asterisk in a ** token",
+      "domain": "Indexed for-loop in toRegExp()",
+      "argument": "Decrementing index by 1 before the for-loop's index++ keeps index fixed on the first '*' of '**', causing nontermination.",
+      "evidence": "Confirmed nontermination via isolated single-mutant replay in local G6 slow lane on PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
+      "approved": "2026-12-04",
+      "assumptions": []
+    }
+  ]
 }

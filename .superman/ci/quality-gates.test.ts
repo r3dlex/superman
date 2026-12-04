@@ -3451,15 +3451,58 @@ test("a reviewed equivalence never resolves a surviving named fault", (t) => {
   assert.deepEqual(unresolvedOutcomes(disposed.output), [survivor]);
 });
 
-test("the reviewed dispositions record is a registered quality policy input, empty until Gate 1 approves one", () => {
+test("the reviewed dispositions record is a registered quality policy input with valid Gate 1 entries", () => {
   const root = resolve(import.meta.dirname, "../..");
   const config = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
   // Registered, so its bytes are inside qualityInputsHash and G6 reads it.
   assert.ok(config.policyInputs.includes(".superman/ci/mutation-dispositions.json"));
-  assert.deepEqual(JSON.parse(readFileSync(join(root, ".superman/ci/mutation-dispositions.json"), "utf8")), {
-    version: 1,
-    dispositions: [],
-  });
+  const record = JSON.parse(readFileSync(join(root, ".superman/ci/mutation-dispositions.json"), "utf8")) as Record<
+    string,
+    unknown
+  >;
+  assert.deepEqual(Object.keys(record).sort(), ["dispositions", "version"]);
+  assert.equal(record.version, 1);
+  assert.ok(Array.isArray(record.dispositions) && record.dispositions.length > 0);
+  const expectedKeys = [
+    "approved",
+    "argument",
+    "assumptions",
+    "behaviour",
+    "domain",
+    "evidence",
+    "file",
+    "identity",
+    "kind",
+    "status",
+  ];
+  const seen = new Set<string>();
+  for (const raw of record.dispositions) {
+    assert.ok(raw && typeof raw === "object" && !Array.isArray(raw));
+    const entry = raw as Record<string, unknown>;
+    assert.deepEqual(Object.keys(entry).sort(), expectedKeys);
+    for (const field of ["identity", "file", "behaviour", "domain", "argument", "evidence"]) {
+      assert.ok(typeof entry[field] === "string" && entry[field].trim().length > 0, `empty ${field}`);
+    }
+    assert.match(String(entry.approved), /^\d{4}-\d{2}-\d{2}$/u);
+    const key = `${entry.file}\0${entry.identity}`;
+    assert.equal(seen.has(key), false, `duplicate disposition: ${key}`);
+    seen.add(key);
+    assert.ok(Array.isArray(entry.assumptions));
+    for (const assumption of entry.assumptions) {
+      assert.ok(assumption && typeof assumption === "object" && !Array.isArray(assumption));
+      const item = assumption as Record<string, unknown>;
+      assert.deepEqual(Object.keys(item).sort(), ["path", "sha256"]);
+      assert.ok(typeof item.path === "string" && item.path.length > 0);
+      assert.match(String(item.sha256), /^[0-9a-f]{64}$/u);
+    }
+    assert.ok(
+      entry.kind === "temporal"
+        ? entry.status === "Timeout"
+        : entry.kind === "equivalent" &&
+            (entry.status === "Survived" || entry.status === "NoCoverage") &&
+            entry.assumptions.length > 0,
+    );
+  }
 });
 
 test("where two groups' spans overlap, a named fault is judged against the case of the group that declares it", (t) => {

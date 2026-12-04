@@ -24,9 +24,9 @@ import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { fixtureEnvironment } from "../../ci/fixture-env.ts";
 import { fixture, forgeRunEnv, interceptPnpm } from "../../ci/raw-fixture.ts";
-import { runOwned } from "../../ci/replay.ts";
+import { REPLAY_TIMEOUT_MS as nodeReplayTimeoutMs, runOwned } from "../../ci/replay.ts";
 import { DENO_LAUNCH_FLAGS, DENO_PERMISSIONS } from "../exec.ts";
-import { parseNodeVersion } from "../replay.ts";
+import { REPLAY_TIMEOUT_MS as denoReplayTimeoutMs, parseNodeVersion } from "../replay.ts";
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const denoRoot = join(repository, ".superman/deno-bootstrap");
@@ -230,6 +230,11 @@ test("the Deno replay reads the Node runtime's version the way the runtime repor
   assert.equal(parseNodeVersion('{"level":"info","msg":"installing node"}\nv26.5.0\n'), "26.5.0");
   assert.equal(parseNodeVersion("v26.5.0\nv26.5.0\n"), "26.5.0");
   assert.throws(() => parseNodeVersion(""), /did not report a version/u);
+});
+
+test("the Deno replay keeps parity with Node's 90-second Vitest replay timeout (decision 61)", () => {
+  assert.equal(denoReplayTimeoutMs, 90_000);
+  assert.equal(denoReplayTimeoutMs, nodeReplayTimeoutMs);
 });
 
 test("the Deno raw gates keep the applicability decision the Node original makes", (t) => {

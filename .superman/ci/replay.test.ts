@@ -11,7 +11,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fixtureEnvironment } from "./fixture-env.ts";
 import { fixture } from "./raw-fixture.ts";
-import { ownedSnapshot } from "./replay.ts";
+import { ownedSnapshot, REPLAY_TIMEOUT_MS } from "./replay.ts";
+
+test("G9 Vitest replay timeout allows 90 seconds for multi-file ticket suites", () => {
+  assert.equal(REPLAY_TIMEOUT_MS, 90_000);
+});
 
 test("the snapshot carries the reviewed tree's whole tool surface", (t) => {
   const repo = fixture(t, "ticket/demo-01");

@@ -17,6 +17,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { fixtureEnvironment } from "./fixture-env.ts";
+import { REPLAY_TIMEOUT_MS } from "./replay.ts";
 
 // The fixture's own directory, read the way both runtimes read it: the
 // Deno twin loads this module too, and under Deno the dirname is optional.
@@ -242,7 +243,7 @@ export function fixture(t: TestContext, branch = "ticket/demo-01", kind = "behav
       return git("rev-parse", "HEAD").trim();
     },
     run(args: string[] = [], extraEnv: Record<string, string | undefined> = {}) {
-      return runGate("G9", args, extraEnv, 30_000);
+      return runGate("G9", args, extraEnv, REPLAY_TIMEOUT_MS + 30_000);
     },
   };
 }

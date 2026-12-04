@@ -18,6 +18,9 @@ import { type ExecOptions, execFileSync, runOwned as spawnOwned } from "./exec.t
 /** The environment a child receives, as the Node originals' `ProcessEnv`. */
 export type ProcessEnv = Record<string, string | undefined>;
 
+/** Per-snapshot Vitest replay bound (G9); sized for multi-file ticket suites (decision 61). */
+export const REPLAY_TIMEOUT_MS = 90_000;
+
 /**
  * An owned child is always bounded: an unbounded child outlives the run that
  * started it, and the run cannot finish while it is alive. The bound is part
@@ -412,7 +415,7 @@ export async function replayBehavior(
           env: { ...runnerEnv, SUPERMAN_REPLAY_COMPLETION: completionPath },
           encoding: "utf8",
           shell: false,
-          timeout: 20_000,
+          timeout: REPLAY_TIMEOUT_MS,
           killSignal: "SIGKILL",
           maxBuffer: 16 * 1024 * 1024,
         },
