@@ -550,6 +550,9 @@ test("machine-user mode passes with a read collaborator and the bot fork", async
   expect(result).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "", receipt: expect.any(String) });
   const receipt = receiptText(result.receipt ?? "");
   expect(receipt).not.toContain("bot-pat");
+  expect(JSON.parse(receipt)).toMatchObject({
+    results: expect.arrayContaining([{ gate: "permission", status: "pass" }]),
+  });
 });
 
 test("machine-user mode refuses an approver login", async () => {
@@ -1139,6 +1142,22 @@ test("machine-user mode treats malformed collaborator permission JSON as a tool 
   );
   expect(result.code).toBe(2);
   expect(result.stderr).toBe("doctor: cannot read the machine-user collaborator permission\n");
+
+  const nonZeroWithBody = await doctor(
+    data,
+    machineRoutes([
+      {
+        program: "gh",
+        args: ["api", "repos/r3dlex/superman/collaborators/r3dlex-bot/permission"],
+        stdout: '{"permission":"read"}\n',
+        code: 1,
+      },
+    ]),
+    machineEnvironment(data),
+    fakeHttp({}),
+  );
+  expect(nonZeroWithBody.code).toBe(2);
+  expect(nonZeroWithBody.stderr).toBe("doctor: cannot read the machine-user collaborator permission\n");
 });
 
 test("doctor bounds hanging gh and git subprocesses with explicit timeouts", async () => {
@@ -1170,6 +1189,26 @@ test("doctor bounds hanging gh and git subprocesses with explicit timeouts", asy
     );
     expect(missingRemote.code).toBe(1);
     expect(missingRemote.stderr).toBe("doctor: push remote origin is not configured\n");
+
+    const machine = fixture(machineAgent);
+    const permissionPending = doctor(
+      machine,
+      machineRoutes([
+        {
+          program: "gh",
+          args: ["api", "repos/r3dlex/superman/collaborators/r3dlex-bot/permission"],
+          hang: true,
+        },
+      ]),
+      machineEnvironment(machine),
+      fakeHttp({}),
+    );
+    await vi.advanceTimersByTimeAsync(120_000);
+    const permissionResult = await Promise.race([permissionPending, Promise.resolve("hung" as const)]);
+    expect(permissionResult).not.toBe("hung");
+    if (permissionResult === "hung") return;
+    expect(permissionResult.code).toBe(2);
+    expect(permissionResult.stderr).toBe("doctor: cannot read the machine-user collaborator permission\n");
   } finally {
     vi.useRealTimers();
   }
@@ -1203,6 +1242,8 @@ test("doctor ignores unrelated URL-scoped, scheme-less case, username, port, and
           "credential.GitHub.COM.helper\nosxkeychain",
           "credential.github.com/r3dlex.helper\nosxkeychain",
           "credential.https://github.com.username\nosxkeychain",
+          "credential.github.com.helper.extra\nosxkeychain",
+          "extra.credential.github.com.helper\nosxkeychain",
           "other.helper\nosxkeychain",
         ].join("\0")}\0`,
       ),
