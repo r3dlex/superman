@@ -2,7 +2,7 @@
 
 **Milestone:** M8
 
-**What to build:** Build the `superman merge-ready` checks that §9.2's arming order gives this ticket (gate1-preparation decision 59). Condition 5's path policy, the effective policy compliance the original ticket 07 named, is recomputed from `gh api …/pulls/<n>/files` with ticket 05's G4 policy and never trusted from CI. The §5.5/§8 execution identities with complete quality accounting, and the §5.10 runtime identities, are read from ticket 06's CI receipts and checked against protected policy and forge/operator evidence. §5.4's mutation-audit consequences block source merges. This runs the PR-owned checker; it is not an independent evaluator (ADR 0001).
+**What to build:** Build the `superman merge-ready` checks that §9.2's build order gives this ticket (gate1-preparation decision 59). Condition 5's path policy, the effective policy compliance the original ticket 07 named, is recomputed from `gh api …/pulls/<n>/files` with ticket 05's G4 policy and never trusted from CI. The §5.5/§8 execution identities with complete quality accounting, and the §5.10 runtime identities, are read from ticket 06's CI receipts and checked against protected policy and forge/operator evidence. §5.4's mutation-audit consequences block source merges. This runs the PR-owned checker; it is not an independent evaluator (ADR 0001).
 
 **Blocked by:** 05, 06, 07
 
