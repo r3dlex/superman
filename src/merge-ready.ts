@@ -132,16 +132,21 @@ function authorReasons(config: SupermanConfig, context: Context, pull: Pull): st
 
 /** The PR kind the head branch names under §5.3's templates and §5.4's chore patterns, if any. */
 function prKind(config: SupermanConfig, ref: string): PrKind | undefined {
-  if (branchTemplate(config.branches?.spec ?? "spec/{slug}").test(ref)) return "spec";
-  if (branchTemplate(config.branches?.ticket ?? "ticket/{slug}-{nn}").test(ref)) return "ticket";
+  const { spec, ticket } = templates(config);
+  if (branchTemplate(spec).test(ref)) return "spec";
+  if (branchTemplate(ticket).test(ref)) return "ticket";
   return CHORE.test(ref) ? "chore" : undefined;
+}
+
+/** The configured spec and ticket branch templates, or §5.3's defaults. */
+function templates(config: SupermanConfig): { spec: string; ticket: string } {
+  return { spec: config.branches?.spec ?? "spec/{slug}", ticket: config.branches?.ticket ?? "ticket/{slug}-{nn}" };
 }
 
 /** Condition 5's PR-kind check: the head branch names a PR kind. */
 function kindReasons(config: SupermanConfig, pull: Pull): string[] {
   if (prKind(config, pull.head.ref)) return [];
-  const spec = config.branches?.spec ?? "spec/{slug}";
-  const ticket = config.branches?.ticket ?? "ticket/{slug}-{nn}";
+  const { spec, ticket } = templates(config);
   return [`condition 5: branch ${pull.head.ref} names no PR kind (${spec}, ${ticket}, chore/skills-* or chore/wiki-*)`];
 }
 
@@ -267,9 +272,12 @@ function bindingReasons(receipt: Receipt, run: Run, pull: Pull): string[] {
 /** Condition 4: every gate the receipt's scope names has an outcome (spec §5.5's status completeness). */
 function outcomeReasons(receipt: Receipt, run: Run): string[] {
   const scope = Array.isArray(receipt.scope) ? (receipt.scope as unknown[]) : [];
-  const results = Array.isArray(receipt.results) ? (receipt.results as { gate?: unknown; status?: unknown }[]) : [];
+  // A malformed entry is no outcome; dropping it leaves the gate without one unless another names it.
+  const results = Array.isArray(receipt.results)
+    ? (receipt.results.filter(Boolean) as { gate?: unknown; status?: unknown }[])
+    : [];
   return scope
-    .filter((gate) => !results.some((result) => result?.gate === gate && OUTCOMES.has(String(result?.status))))
+    .filter((gate) => !results.some((result) => result.gate === gate && OUTCOMES.has(String(result.status))))
     .map((gate) => `condition 4: a CI receipt of run ${run.id} has no outcome for ${String(gate)}`);
 }
 

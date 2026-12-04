@@ -68,7 +68,8 @@ async function squashFindings(context: ForgeContext, pull: MergedPull): Promise<
 /** Every commit on the base branch since the date that no merged PR's squash produced. */
 async function directPushes(config: SupermanConfig, context: ForgeContext, since: string, pulls: MergedPull[]) {
   const branch = config.forge.baseBranch;
-  const after = new Date(Date.parse(since)).toISOString().replace(/\.\d{3}Z$/u, "Z");
+  // GitHub documents `since` as YYYY-MM-DDTHH:MM:SSZ, without milliseconds.
+  const after = `${new Date(Date.parse(since)).toISOString().slice(0, 19)}Z`;
   const commits = await list<{ sha: string }>(
     context,
     `repos/${context.repo}/commits?sha=${branch}&since=${after}&per_page=100`,
@@ -88,7 +89,7 @@ async function findings(config: SupermanConfig, context: ForgeContext, since: st
       `repos/${context.repo}/pulls?state=closed&base=${config.forge.baseBranch}&sort=updated&direction=desc&per_page=100`,
       "the closed PRs",
     )
-  ).filter((pull) => pull.merged_at !== null && Date.parse(pull.merged_at) >= Date.parse(since));
+  ).filter((pull) => Date.parse(pull.merged_at ?? "") >= Date.parse(since));
   const violations: string[] = [];
   for (const pull of pulls) violations.push(...(await mergeFindings(config, context, pull)));
   const { commits, pushes } = await directPushes(config, context, since, pulls);
