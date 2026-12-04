@@ -84,7 +84,9 @@ PR #11 merged without this reconciliation. It was cherry-picked onto main `cd074
 
 | # | Question | André's answer | Effect |
 |---|---|---|---|
-| E20 | muex prints `Testing N mutation(s)` only when N is not 0, and writes no report when it found only equivalents. How is an only-equivalents selection (N = 0, M > 0) judged? | "N = 0 is empty (Recommended)" | When N is 0, no measured run follows, whatever M is. The receipt records the M equivalents from the counting start's own output, and the budget still compares N + M. Ticket 36 carries the fixture |
+| E20 | muex prints `Testing N mutation(s)` only when N is not 0, and writes no report when it found only equivalents. How is an only-equivalents selection (N = 0, M > 0) judged? | "Ticket 36 settles it (Recommended)" | When N is 0, no measured run follows, whatever M is. The M equivalents still block on changed lines, like every engine-judged equivalent, until a reviewed disposition resolves them. Ticket 36 proves with a recorded fixture where their identities (row 8) come from before muex activates; without that source the selection fails as missing evidence. Such a selection never goes to a slow job |
+
+André first answered E20 with "N = 0 is empty (Recommended)", which recorded the equivalents but let them clear the selection. The re-check of both reviews found that this contradicts E6 and ADR 0020 ("a hint, not a disposition"): an engine-judged equivalent on a changed line blocks until a reviewed disposition resolves it, and that disposition needs an identity that no report carries when N is 0. He chose again, as above.
 
 The review's other findings were applied without a new decision:
 - Decision 58's per-mutant time limit is a mutant's timeout. **Mutant budget** stays a count, and its glossary entry says so.
@@ -94,5 +96,8 @@ The review's other findings were applied without a new decision:
 - `hardSeconds` bounds the pull-request normal run only. Slow, corpus and broad runs keep their own caps.
 - Each slow job is named `g6-slow (<tool>)`, so each has its own required-check identity.
 - Ticket 35 owns row 7's engine-neutral half, ticket 36 gains a row-11 bullet, and §5.3 lists `normalLane`'s three fields.
+- Only the changed-file selection rules are Stryker's; every engine measures a new file whole.
+- A missing `normalLane` fails the pull-request lane's G6 only, because the first full measurement sets those values.
+- An engine's own slow job is `n/a` while that engine's count is within its budget.
 
 These fixes were applied by hand as review findings, like the first review's. `to-spec` and `to-tickets` did not run again, because no section, ticket id or blocker changed.
