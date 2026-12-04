@@ -10,7 +10,7 @@
 
 **Kind:** behavior
 
-**Protected-path follow-up:** None.
+**Protected-path follow-up:** `spec/superman-v0-merge-ready-config` adds a reviewed `superman.config.json` whose `forge.requiredChecks` name today's required checks (the three `bootstrap` legs and `g6-slow`), so merge-ready can judge this repository's own PRs (gate1-preparation decision 59).
 
 - [ ] Fixture tests with a fake `gh` cover each of this ticket's checks in §9.2's build order failing alone.
 - [ ] A push after approval (head SHA differs from the review's `commit_id`) fails.
@@ -20,7 +20,7 @@
 - [ ] The printed command pins H only; public strict-up-to-date settings and private best-effort limits are represented accurately in evidence.
 - [ ] Until ticket 38 lands, the receipt and the output list merge-ready's scope: they name the checks it ran and name ticket 38 for the rest, with no status for those, and the command prints when every check in scope holds.
 - [ ] `audit` flags a fixture merge done by the App after approval and a direct push to `main`.
-- [ ] The first real ticket PR after this one is merged through `merge-ready`.
+- [ ] The first real ticket PR after this one and `spec/superman-v0-merge-ready-config` is merged through `merge-ready`.
 - [ ] **(2026-11-08)** This PR replaces every today-step that `superman merge-ready` takes over in [WORKFLOW.md](../../../WORKFLOW.md#the-three-flows)'s three flows. Once every step of a flow runs through superman, that flow's superman diagram becomes the flow and today's is deleted.
 
 **Carried from ticket 02 (2026-11-30).** The merge-ready half of former bullet 11: incomplete gate outcomes block; local evidence is supporting, not remote admission proof. The execution-identity admission half of former bullets 9–10 moved on to ticket 38 (2026-12-04).
