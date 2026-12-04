@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { type ExecHost, exec, execText, hostRuntimeVersion, runOwned } from "../src/exec.ts";
+import { type ExecHost, exec, execText, hostRuntimeIdentity, hostRuntimeVersion, runOwned } from "../src/exec.ts";
 
 type FakeCall = { program: string; options: Record<string, unknown> };
 type FakeChildSpec = {
@@ -232,6 +232,36 @@ test("the generated-text allowance covers runtime.ts string literals and nothing
   }
   expect(spawnHostFindings("main.ts", 'const host = "Deno";\n')).toEqual([]);
   expect(spawnHostFindings("exec.ts", "new Deno.Command('x');\n")).toEqual([]);
+});
+
+test("the exec boundary forbids probe evasion such as assembled runtime names", () => {
+  const runtime = readFileSync(new URL("../src/runtime.ts", import.meta.url), "utf8");
+  expect(runtime).not.toMatch(/["']D["']\s*\+\s*["']eno["']/u);
+});
+
+test("hostRuntimeIdentity reads mainModule, execPath, and build.standalone from the host seam", () => {
+  const baseHost = {
+    Command: class {} as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/fake",
+  };
+  expect(
+    hostRuntimeIdentity({
+      ...baseHost,
+      mainModule: "file:///repo/src/main.ts",
+      execPath: () => "/opt/deno",
+      build: { standalone: true },
+    } as unknown as ExecHost),
+  ).toEqual({ mainModule: "file:///repo/src/main.ts", execPath: "/opt/deno", standalone: true });
+  expect(hostRuntimeIdentity(baseHost as ExecHost)).toEqual({ mainModule: undefined, execPath: undefined });
+  expect(
+    hostRuntimeIdentity({
+      ...baseHost,
+      mainModule: 123,
+      execPath: () => 456,
+      build: { standalone: "yes" },
+    } as unknown as ExecHost),
+  ).toEqual({ mainModule: undefined, execPath: undefined });
 });
 
 test("a non-NotFound spawn error is rethrown", async () => {

@@ -206,7 +206,10 @@ function coverageProblem(actual: string[], expected: string[]): string | undefin
   return undefined;
 }
 
-async function appToken(app: AppIdentity, ctx: IdentityContext): Promise<string> {
+async function appToken(app: AppIdentity, approvers: string[], ctx: IdentityContext): Promise<string> {
+  if (approvers.includes(app.botLogin)) {
+    throw new IdentityError(`agent identity is an approver: ${app.botLogin}`);
+  }
   const keyProblem = appKeyProblem(ctx.env);
   if (keyProblem) throw new IdentityError(keyProblem);
   const keyPath = ctx.env.SUPERMAN_APP_KEY_PATH ?? "";
@@ -297,7 +300,7 @@ export function createIdentity(config: IdentityConfig, context: IdentityContext)
   return {
     mode: agent.mode,
     token() {
-      return appToken(agent.app, context);
+      return appToken(agent.app, config.identity.approvers, context);
     },
     pushRemote() {
       return { name: "origin", repo: config.forge.repo };

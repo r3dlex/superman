@@ -6,7 +6,13 @@ import { loadConfigOrFail, type SupermanConfig } from "./config.ts";
 import { type ExecHost, type ExecResult, exec } from "./exec.ts";
 import { branchTemplate } from "./glob.ts";
 import { createIdentity, defaultHttp, type Http, IdentityError } from "./identity.ts";
-import { normalizeRemote } from "./remote.ts";
+import { asObject, text } from "./json.ts";
+import { normalizeRemote, parseHttpsRemoteUrl } from "./remote.ts";
+
+const TOOL_TIMEOUT_MS = 30_000;
+const PUSH_TIMEOUT_MS = 60_000;
+const OPEN_PRS_JQ =
+  "[.[] | {number, draft, user: (if .user then {login: .user.login} else null end), head: {ref: .head.ref, repo: (if .head.repo then {owner: {login: .head.repo.owner.login}} else null end)}}]";
 
 export type PrOpenOptions = {
   cwd: string;
@@ -40,15 +46,47 @@ type Context = {
 
 type Change = { status: string; path: string };
 type Issue = { number: number; path: string };
-type PullRequest = {
+type OpenPullRequest = {
+  number: number;
+  headRefName: string;
+  isDraft: boolean;
+  authorLogin?: string;
+  headOwner?: string;
+};
+type PullRequestView = {
   number: number;
   headRefName: string;
   url: string;
   isDraft: boolean;
-  author: { login: string };
-  headRepositoryOwner?: { login: string };
+  author?: { login?: string };
+  headRepositoryOwner?: { login?: string };
+  headRefOid: string;
 };
-type PullRequestView = PullRequest & { headRefOid: string };
+
+type TicketBranchTemplate = {
+  pattern: RegExp;
+  slugGroup: number;
+  nnGroup: number;
+};
+
+function compileTicketBranch(rawTemplate: string): TicketBranchTemplate {
+  const placeholders = [...rawTemplate.matchAll(/\{(slug|nn)\}/gu)].map((match) => match[1]);
+  return {
+    pattern: branchTemplate(rawTemplate),
+    slugGroup: placeholders.indexOf("slug") + 1,
+    nnGroup: placeholders.indexOf("nn") + 1,
+  };
+}
+
+function parseTicketBranch(
+  template: TicketBranchTemplate,
+  branch: string,
+): { slug: string; number: number } | undefined {
+  if (!template.slugGroup || !template.nnGroup) return undefined;
+  const match = template.pattern.exec(branch);
+  if (!match) return undefined;
+  return { slug: match[template.slugGroup], number: Number(match[template.nnGroup]) };
+}
 
 function ticketNumber(value: string): number | undefined {
   const base = value.split("/").at(-1) ?? value;
@@ -56,9 +94,27 @@ function ticketNumber(value: string): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 
-function branchNumber(branch: string): number | undefined {
-  const match = /-(\d+)$/u.exec(branch);
-  return match ? Number(match[1]) : undefined;
+function parseOpenPullRequests(raw: string): OpenPullRequest[] {
+  const parsed = parseJson<unknown>(raw, "cannot read open PRs");
+  if (!Array.isArray(parsed)) throw new Refusal("cannot read open PRs", 2);
+  const items = parsed.every(Array.isArray) ? parsed.flat() : parsed;
+  const pulls: OpenPullRequest[] = [];
+  for (const item of items) {
+    const entry = asObject(item);
+    const head = asObject(entry?.head);
+    const headRefName = text(head?.ref);
+    if (!entry || typeof entry.number !== "number" || !headRefName) throw new Refusal("cannot read open PRs", 2);
+    const authorLogin = text(asObject(entry.user)?.login);
+    const headOwner = text(asObject(asObject(head?.repo)?.owner)?.login);
+    pulls.push({
+      number: entry.number,
+      headRefName,
+      isDraft: entry.draft === true,
+      ...(authorLogin ? { authorLogin } : {}),
+      ...(headOwner ? { headOwner } : {}),
+    });
+  }
+  return pulls;
 }
 
 function padded(number: number): string {
@@ -112,7 +168,7 @@ function ticketTitle(content: string, number: number): string {
 }
 
 async function git(args: string[], context: Context): Promise<ExecResult> {
-  return exec(["git", ...args], { cwd: context.cwd, env: context.env }, context.host);
+  return exec(["git", ...args], { cwd: context.cwd, env: context.env, timeoutMs: TOOL_TIMEOUT_MS }, context.host);
 }
 
 async function gitText(args: string[], context: Context, message: string): Promise<string> {
@@ -126,7 +182,11 @@ function ghEnvironment(context: Context, token: string | undefined): Record<stri
 }
 
 async function gh(args: string[], context: Context, token: string | undefined, message: string): Promise<string> {
-  const result = await exec(["gh", ...args], { cwd: context.cwd, env: ghEnvironment(context, token) }, context.host);
+  const result = await exec(
+    ["gh", ...args],
+    { cwd: context.cwd, env: ghEnvironment(context, token), timeoutMs: TOOL_TIMEOUT_MS },
+    context.host,
+  );
   if (result.error || result.status !== 0) throw new Refusal(message, 2);
   return result.stdout;
 }
@@ -202,8 +262,8 @@ function verifyView(
     throw new Refusal(`PR author is ${view.author?.login}, expected ${identity.expectedAuthor()}`);
   }
   if (view.headRefName !== branch) throw new Refusal(`PR head is ${view.headRefName}, expected ${branch}`);
-  if (view.headRepositoryOwner?.login && view.headRepositoryOwner.login !== expectedOwner) {
-    throw new Refusal(`PR head owner is ${view.headRepositoryOwner.login}, expected ${expectedOwner}`);
+  if (view.headRepositoryOwner?.login !== expectedOwner) {
+    throw new Refusal(`PR head owner is ${view.headRepositoryOwner?.login ?? "missing"}, expected ${expectedOwner}`);
   }
   if (draft && view.isDraft !== true) throw new Refusal("PR is not a draft");
 }
@@ -214,11 +274,11 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
   const branch = (
     await gitText(["rev-parse", "--abbrev-ref", "HEAD"], context, "cannot read the current branch")
   ).trim();
-  const template = branchTemplate(config.branches?.ticket ?? "ticket/{slug}-{nn}");
-  const parsed = template.exec(branch);
+  const template = compileTicketBranch(config.branches?.ticket ?? "ticket/{slug}-{nn}");
+  const parsed = parseTicketBranch(template, branch);
   if (!parsed) throw new Refusal(`branch ${branch} is not a ticket branch`);
-  const slug = parsed[1] ?? "";
-  if (Number(parsed[2]) !== number) throw new Refusal(`ticket ${padded(number)} does not match branch ${branch}`);
+  const slug = parsed.slug;
+  if (parsed.number !== number) throw new Refusal(`ticket ${padded(number)} does not match branch ${branch}`);
 
   const baseRef = `origin/${config.forge.baseBranch}`;
   await gitText(["rev-parse", "--verify", baseRef], context, `base ${baseRef} is missing`);
@@ -247,6 +307,11 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
   if (normalizeRemote(remoteUrl) !== remote.repo.toLowerCase()) {
     throw new Refusal(`push remote ${remote.name} is ${normalizeRemote(remoteUrl)}, expected ${remote.repo}`);
   }
+  if (!parseHttpsRemoteUrl(remoteUrl)) {
+    throw new Refusal(
+      `push remote ${remote.name} must use HTTPS without embedded credentials so Git authenticates with the agent token`,
+    );
+  }
 
   let token: string | undefined;
   try {
@@ -256,11 +321,13 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
     throw new Refusal(error.message, error.tool ? 2 : 1);
   }
   if (config.identity.agent.mode === "machine-user") {
-    const user = parseJson<{ login?: string }>(
-      await gh(["api", "/user"], context, token, "identity check failed"),
-      "cannot read the agent identity",
+    const user = asObject(
+      parseJson<unknown>(
+        await gh(["api", "/user"], context, token, "identity check failed"),
+        "cannot read the agent identity",
+      ),
     );
-    if (typeof user.login !== "string") throw new Refusal("identity check failed", 2);
+    if (typeof user?.login !== "string") throw new Refusal("identity check failed", 2);
     if (config.identity.approvers.includes(user.login)) {
       throw new Refusal(`agent identity is an approver: ${user.login}`);
     }
@@ -271,41 +338,40 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
 
   const head = identity.prHead(branch);
   const expectedOwner = head.includes(":") ? (head.split(":")[0] ?? "") : (config.forge.repo.split("/")[0] ?? "");
-  const listed = parseJson<PullRequest[]>(
+  const listed = parseOpenPullRequests(
     await gh(
-      [
-        "pr",
-        "list",
-        "--repo",
-        config.forge.repo,
-        "--state",
-        "open",
-        "--limit",
-        "100",
-        "--json",
-        "number,headRefName,url,isDraft,author,headRepositoryOwner",
-      ],
+      ["api", "--paginate", "--slurp", "--jq", OPEN_PRS_JQ, `repos/${config.forge.repo}/pulls?state=open&per_page=100`],
       context,
       token,
       "cannot list open PRs",
     ),
-    "cannot read open PRs",
   );
-  const claim = listed.find((pr) => pr.headRefName !== branch && branchNumber(pr.headRefName) === number);
+  const claim = listed.find(
+    (pr) => pr.headRefName !== branch && parseTicketBranch(template, pr.headRefName)?.number === number,
+  );
   if (claim) {
     throw new Refusal(`ticket ${padded(number)} is already claimed by open PR #${claim.number} (${claim.headRefName})`);
   }
   const existing = listed.find((pr) => pr.headRefName === branch);
-  if (existing && existing.author?.login !== identity.expectedAuthor()) {
-    throw new Refusal(`ticket branch ${branch} has an open PR by ${existing.author?.login}`);
+  if (existing && existing.authorLogin !== identity.expectedAuthor()) {
+    throw new Refusal(`ticket branch ${branch} has an open PR by ${existing.authorLogin}`);
   }
-  if (existing?.headRepositoryOwner?.login && existing.headRepositoryOwner.login !== expectedOwner) {
-    throw new Refusal(`ticket branch ${branch} has an open PR from ${existing.headRepositoryOwner.login}`);
+  if (existing && existing.headOwner !== expectedOwner) {
+    throw new Refusal(`ticket branch ${branch} has an open PR from ${existing.headOwner ?? "missing owner"}`);
   }
 
   const pushed = await exec(
-    ["git", "push", remote.name, `HEAD:${branch}`],
-    { cwd: context.cwd, env: ghEnvironment(context, token) },
+    [
+      "git",
+      "-c",
+      "credential.helper=",
+      "-c",
+      "credential.helper=!gh auth git-credential",
+      "push",
+      remote.name,
+      `HEAD:${branch}`,
+    ],
+    { cwd: context.cwd, env: ghEnvironment(context, token), timeoutMs: PUSH_TIMEOUT_MS },
     context.host,
   );
   if (pushed.error || pushed.status !== 0) throw new Refusal(`git push to ${remote.name} failed`, 2);
@@ -342,23 +408,27 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
     prNumber = Number(created[1]);
   }
 
-  const view = parseJson<PullRequestView>(
-    await gh(
-      [
-        "pr",
-        "view",
-        String(prNumber),
-        "--repo",
-        config.forge.repo,
-        "--json",
-        "number,url,headRefOid,isDraft,author,headRefName,headRepositoryOwner",
-      ],
-      context,
-      token,
-      "gh pr view failed",
+  const parsedView = asObject(
+    parseJson<unknown>(
+      await gh(
+        [
+          "pr",
+          "view",
+          String(prNumber),
+          "--repo",
+          config.forge.repo,
+          "--json",
+          "number,url,headRefOid,isDraft,author,headRefName,headRepositoryOwner",
+        ],
+        context,
+        token,
+        "gh pr view failed",
+      ),
+      "cannot read the PR",
     ),
-    "cannot read the PR",
   );
+  if (!parsedView) throw new Refusal("cannot read the PR", 2);
+  const view = parsedView as unknown as PullRequestView;
   verifyView(view, identity, branch, expectedOwner, options.draft);
   return `pr: ${config.forge.repo}#${view.number} ${view.url} head=${view.headRefOid} draft=${view.isDraft === true}\n`;
 }

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { ExecHost } from "../src/exec.ts";
 import {
   probeRuntime,
@@ -11,6 +11,7 @@ import {
   RuntimeProbeError,
   verifyRuntime,
 } from "../src/runtime.ts";
+import { hangingChild } from "./helpers/hangingChild.ts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -120,9 +121,24 @@ type Route = {
   stderr?: string;
   code?: number;
   missing?: boolean;
+  hang?: boolean;
 };
 
-function fakeHost(routes: Route[]): { host: ExecHost; calls: { program: string; args: string[] }[] } {
+type FakeIdentity = {
+  mainModule?: string;
+  execPath?: (() => string) | undefined;
+  standalone?: boolean;
+};
+
+const DEFAULT_IDENTITY: FakeIdentity = {
+  mainModule: "file:///repo/src/main.ts",
+  execPath: () => "/opt/deno",
+};
+
+function fakeHost(
+  routes: Route[],
+  identity: FakeIdentity = DEFAULT_IDENTITY,
+): { host: ExecHost; calls: { program: string; args: string[] }[] } {
   const calls: { program: string; args: string[] }[] = [];
   const stream = (value: string) =>
     new ReadableStream<Uint8Array>({
@@ -146,6 +162,7 @@ function fakeHost(routes: Route[]): { host: ExecHost; calls: { program: string; 
       this.route = route;
     }
     spawn() {
+      if (this.route.hang) return hangingChild();
       return {
         pid: 1,
         stdout: stream(this.route.stdout ?? ""),
@@ -155,10 +172,15 @@ function fakeHost(routes: Route[]): { host: ExecHost; calls: { program: string; 
       };
     }
   }
-  return {
-    host: { Command: FakeCommand as unknown as ExecHost["Command"], kill() {}, cwd: () => "/fake" },
-    calls,
-  };
+  const host = {
+    Command: FakeCommand as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/fake",
+    ...(identity.mainModule !== undefined ? { mainModule: identity.mainModule } : {}),
+    ...(identity.execPath !== undefined ? { execPath: identity.execPath } : {}),
+    ...(identity.standalone !== undefined ? { build: { standalone: identity.standalone } } : {}),
+  } as unknown as ExecHost;
+  return { host, calls };
 }
 
 function runtimeFixture(denoText = "the pinned deno\n", extra: Record<string, unknown> = {}): string {
@@ -179,11 +201,10 @@ const DENO_VERSION = "deno 2.9.8 (stable, release, aarch64-apple-darwin)\nv8 14.
 function routes(overrides: Route[] = []): Route[] {
   return [
     { program: "deno", args: ["--version"], stdout: DENO_VERSION },
-    {
-      program: "deno",
-      startsWith: "eval",
-      stdout: '{"main":"file:///repo/src/main.ts","exec":"/opt/deno"}\n',
-    },
+    // Real `deno eval` always sees `$deno$eval.mts`, never the caller's mainModule.
+    // Keeping this realistic route lets G9's base replay fail with an AssertionError
+    // instead of an uncaught probe error while candidate asserts `deno eval` is never called.
+    { program: "deno", startsWith: "eval", stdout: '{"main":"file:///tmp/$deno$eval.mts","exec":"/opt/deno"}\n' },
     { program: "node", args: ["--version"], stdout: "v26.0.0\n" },
     { program: "node", args: ["-p", "typeof Deno"], stdout: "undefined\n" },
     ...overrides,
@@ -218,6 +239,7 @@ test("the probe accepts actual Deno and real Node and records the evidence", asy
   });
   expect(fake.calls.some((call) => call.args.some((arg) => /install|upgrade/u.test(arg)))).toBe(false);
   expect(fake.calls.some((call) => call.args.some((arg) => arg.startsWith("--allow")))).toBe(false);
+  expect(fake.calls.some((call) => call.program.endsWith("deno") && call.args[0] === "eval")).toBe(false);
 });
 
 test("a Deno Node-compatibility shim named node is refused", async () => {
@@ -236,13 +258,18 @@ test("a Node binary named deno is refused", async () => {
 
 test("a compiled runtime form is refused at doctor scope", async () => {
   const root = runtimeFixture();
-  const fake = fakeHost(
-    routes([
-      { program: "deno", startsWith: "eval", stdout: '{"main":"file:///repo/superman","exec":"/repo/superman"}\n' },
-    ]),
-  );
-  const result = await probe(root, fake.host);
-  expect(result.check.failures).toContain("compiled runtime identity is not admitted (ticket 33)");
+  const matchingExec = fakeHost(routes(), { mainModule: "file:///repo/superman", execPath: () => "/repo/superman" });
+  const first = await probe(root, matchingExec.host);
+  expect(first.check.failures).toContain("compiled runtime identity is not admitted (ticket 33)");
+
+  // In Deno 2.x compiled binaries, Deno.mainModule stays a virtual source path while Deno.build.standalone is true.
+  const standalone = fakeHost(routes(), {
+    mainModule: "file:///repo/src/main.ts",
+    execPath: () => "/opt/superman",
+    standalone: true,
+  });
+  const second = await probe(root, standalone.host);
+  expect(second.check.failures).toContain("compiled runtime identity is not admitted (ticket 33)");
 });
 
 test("a missing or mismatched runtime is a probe failure, not an install", async () => {
@@ -311,50 +338,52 @@ test("a deno --version that exits nonzero is a probe failure", async () => {
   await expect(probe(root, fake.host)).rejects.toThrow("deno --version failed");
 });
 
-test("a deno identity probe that exits nonzero is a probe failure", async () => {
+test("an execPath failure during in-process runtime identity probe is a probe failure", async () => {
   const root = runtimeFixture();
-  const fake = fakeHost(routes([{ program: "deno", startsWith: "eval", code: 1 }]));
-  await expect(probe(root, fake.host)).rejects.toThrow("deno runtime identity probe failed");
+  const fake = fakeHost(routes(), {
+    mainModule: "file:///repo/src/main.ts",
+    execPath() {
+      throw new Error("permission denied");
+    },
+  });
+  const outcome = await probe(root, fake.host).then(
+    () => "resolved",
+    (error: unknown) => (error instanceof Error ? error.message : String(error)),
+  );
+  expect(outcome).toContain("deno runtime identity probe failed");
 });
 
-test("a deno identity probe that is not JSON is a probe failure", async () => {
+test("a probe without an in-process main module reports an unknown form", async () => {
   const root = runtimeFixture();
-  const fake = fakeHost(routes([{ program: "deno", startsWith: "eval", stdout: "not json\n" }]));
-  await expect(probe(root, fake.host)).rejects.toThrow("deno runtime identity probe returned invalid JSON");
+  const fake = fakeHost(routes(), { execPath: () => "/opt/deno" });
+  const result = await probe(root, fake.host);
+  expect(result.check.failures).toContain("runtime form is unknown");
 });
 
-test("a probe without a main module reports an unknown form", async () => {
+test("a probe without an in-process execPath reports an unknown form", async () => {
   const root = runtimeFixture();
-  const fake = fakeHost(routes([{ program: "deno", startsWith: "eval", stdout: '{"exec":"/opt/deno"}\n' }]));
+  const fake = fakeHost(routes(), { mainModule: "file:///repo/src/main.ts" });
   const result = await probe(root, fake.host);
   expect(result.check.failures).toContain("runtime form is unknown");
 });
 
 test("a relative main module is an unknown form", async () => {
   const root = runtimeFixture();
-  const fake = fakeHost(
-    routes([{ program: "deno", startsWith: "eval", stdout: '{"main":"src/main.ts","exec":"/opt/deno"}\n' }]),
-  );
+  const fake = fakeHost(routes(), { mainModule: "src/main.ts", execPath: () => "/opt/deno" });
   const result = await probe(root, fake.host);
   expect(result.check.failures).toContain("runtime form is unknown");
 });
 
 test("a source entrypoint that is not a source file is refused", async () => {
   const root = runtimeFixture();
-  const fake = fakeHost(
-    routes([
-      { program: "deno", startsWith: "eval", stdout: '{"main":"file:///repo/src/main.txt","exec":"/opt/deno"}\n' },
-    ]),
-  );
+  const fake = fakeHost(routes(), { mainModule: "file:///repo/src/main.txt", execPath: () => "/opt/deno" });
   const result = await probe(root, fake.host);
   expect(result.check.failures).toContain("source runtime entrypoint is not a source file");
 });
 
 test("an invalid file URL main module is refused without a throw", async () => {
   const root = runtimeFixture();
-  const fake = fakeHost(
-    routes([{ program: "deno", startsWith: "eval", stdout: '{"main":"file://%","exec":"/opt/deno"}\n' }]),
-  );
+  const fake = fakeHost(routes(), { mainModule: "file://%", execPath: () => "/opt/deno" });
   const result = await probe(root, fake.host);
   expect(result.check.failures).toContain("source runtime entrypoint is not a source file");
 });
@@ -410,4 +439,39 @@ test("the Node probe falls back to the node executable", async () => {
   });
   expect(result.check.failures).toEqual([]);
   expect(result.observed.nodeVersion).toBe("v26.0.0");
+});
+
+test("runtime probes bound hanging deno and node subprocesses with explicit timeouts", async () => {
+  vi.useFakeTimers();
+  try {
+    const root = runtimeFixture();
+    const fakeDeno = fakeHost(routes([{ program: "deno", args: ["--version"], hang: true }]));
+    const pendingDeno = probe(root, fakeDeno.host).then(
+      () => "ok" as const,
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(120_000);
+    const denoOutcome = await Promise.race([pendingDeno, Promise.resolve("hung" as const)]);
+    expect(denoOutcome).toBeInstanceOf(RuntimeProbeError);
+
+    const fakeNode = fakeHost(routes([{ program: "node", args: ["-p", "typeof Deno"], hang: true }]));
+    const pendingNode = probe(root, fakeNode.host).then(
+      () => "ok" as const,
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(120_000);
+    const nodeOutcome = await Promise.race([pendingNode, Promise.resolve("hung" as const)]);
+    expect(nodeOutcome).toBeInstanceOf(RuntimeProbeError);
+
+    const fakeNodeVersion = fakeHost(routes([{ program: "node", args: ["--version"], hang: true }]));
+    const pendingNodeVersion = probe(root, fakeNodeVersion.host).then(
+      () => "ok" as const,
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(120_000);
+    const nodeVersionOutcome = await Promise.race([pendingNodeVersion, Promise.resolve("hung" as const)]);
+    expect(nodeVersionOutcome).toBeInstanceOf(RuntimeProbeError);
+  } finally {
+    vi.useRealTimers();
+  }
 });

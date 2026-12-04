@@ -2,10 +2,11 @@ import { generateKeyPairSync } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { run as cliRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import type { Http, HttpRequest } from "../src/identity.ts";
+import { hangingChild } from "./helpers/hangingChild.ts";
 
 // The base's run() carries the ticket 02 options/result. The cast keeps G9's
 // base compile to missing modules instead of properties this ticket adds.
@@ -79,9 +80,21 @@ type Route = {
   stderr?: string;
   code?: number;
   missing?: boolean;
+  hang?: boolean;
 };
 
 type Host = { host: ExecHost; calls: { program: string; args: string[]; env: Record<string, string> }[] };
+
+const OPEN_PRS_JQ =
+  "[.[] | {number, draft, user: (if .user then {login: .user.login} else null end), head: {ref: .head.ref, repo: (if .head.repo then {owner: {login: .head.repo.owner.login}} else null end)}}]";
+const OPEN_PRS_ARGS = [
+  "api",
+  "--paginate",
+  "--slurp",
+  "--jq",
+  OPEN_PRS_JQ,
+  "repos/r3dlex/superman/pulls?state=open&per_page=100",
+];
 
 function fakeHost(routes: Route[]): Host {
   const calls: { program: string; args: string[]; env: Record<string, string> }[] = [];
@@ -110,6 +123,7 @@ function fakeHost(routes: Route[]): Host {
       this.route = route;
     }
     spawn() {
+      if (this.route.hang) return hangingChild();
       return {
         pid: 1,
         stdout: stream(this.route.stdout ?? ""),
@@ -231,8 +245,25 @@ function prRoutes(options: RouteOptions = {}): Route[] {
       stdout: options.lsTree ?? `100644 blob ${"c".repeat(40)}\t${ticketPath}\n`,
     },
     { program: "git", startsWith: "push", stdout: "" },
+    { program: "git", startsWith: "-c credential.helper=", stdout: "" },
     { program: "gh", args: ["api", "/user"], stdout: '{"login":"r3dlex-bot"}\n' },
     { program: "gh", startsWith: "pr list", stdout: `${JSON.stringify(prs)}\n` },
+    {
+      program: "gh",
+      args: OPEN_PRS_ARGS,
+      stdout: `${JSON.stringify([
+        prs.map((pr) => ({
+          number: pr.number,
+          html_url: pr.url,
+          draft: pr.isDraft,
+          user: pr.author,
+          head: {
+            ref: pr.headRefName,
+            repo: pr.headRepositoryOwner ? { owner: pr.headRepositoryOwner } : null,
+          },
+        })),
+      ])}\n`,
+    },
     {
       program: "gh",
       startsWith: "pr create",
@@ -291,8 +322,16 @@ test("app mode pushes and opens a draft PR through the minted token without leak
     stdout: `pr: r3dlex/superman#42 https://github.com/r3dlex/superman/pull/42 head=${HEAD_SHA} draft=true\n`,
     stderr: "",
   });
-  const push = calls.find((call) => call.program === "git" && call.args[0] === "push");
-  expect(push?.args).toEqual(["push", "origin", `HEAD:${BRANCH}`]);
+  const push = calls.find((call) => call.program === "git" && call.args.includes("push"));
+  expect(push?.args).toEqual([
+    "-c",
+    "credential.helper=",
+    "-c",
+    "credential.helper=!gh auth git-credential",
+    "push",
+    "origin",
+    `HEAD:${BRANCH}`,
+  ]);
   expect(push?.env.GH_TOKEN).toBe(APP_TOKEN);
   const create = calls.find((call) => call.program === "gh" && call.args[0] === "pr" && call.args[1] === "create");
   expect(create?.args).toEqual(
@@ -328,8 +367,16 @@ test("machine-user mode pushes to the bot fork and opens a PR as the fork head",
   expect(result.stdout).toBe(
     `pr: r3dlex/superman#42 https://github.com/r3dlex/superman/pull/42 head=${HEAD_SHA} draft=false\n`,
   );
-  const push = calls.find((call) => call.program === "git" && call.args[0] === "push");
-  expect(push?.args).toEqual(["push", "origin", `HEAD:${BRANCH}`]);
+  const push = calls.find((call) => call.program === "git" && call.args.includes("push"));
+  expect(push?.args).toEqual([
+    "-c",
+    "credential.helper=",
+    "-c",
+    "credential.helper=!gh auth git-credential",
+    "push",
+    "origin",
+    `HEAD:${BRANCH}`,
+  ]);
   expect(push?.env.GH_TOKEN).toBe(MACHINE_TOKEN);
   const create = calls.find((call) => call.program === "gh" && call.args[0] === "pr" && call.args[1] === "create");
   expect(create?.args).toEqual(expect.arrayContaining(["--head", `r3dlex-bot:${BRANCH}`, "--base", "main"]));
@@ -359,7 +406,7 @@ test("a conflicting ticket claim is refused before any push", async () => {
     stdout: "",
     stderr: "pr open: ticket 03 is already claimed by open PR #7 (ticket/other-03)\n",
   });
-  expect(calls.some((call) => call.program === "git" && call.args[0] === "push")).toBe(false);
+  expect(calls.some((call) => call.program === "git" && call.args.includes("push"))).toBe(false);
   expect(calls.some((call) => call.program === "gh" && call.args[1] === "create")).toBe(false);
 });
 
@@ -405,12 +452,13 @@ test("the later completed head is pushed to the same draft PR and marked ready",
           url: "https://github.com/r3dlex/superman/pull/42",
           isDraft: true,
           author: { login: "r3dlex-superman-bot[bot]" },
+          headRepositoryOwner: { login: "r3dlex" },
         },
       ],
     }),
   );
   expect(result.code).toBe(0);
-  expect(calls.some((call) => call.program === "git" && call.args[0] === "push")).toBe(true);
+  expect(calls.some((call) => call.program === "git" && call.args.includes("push"))).toBe(true);
   expect(calls.some((call) => call.program === "gh" && call.args[0] === "pr" && call.args[1] === "ready")).toBe(true);
   expect(calls.some((call) => call.program === "gh" && call.args[1] === "create")).toBe(false);
 });
@@ -565,7 +613,7 @@ test("a ticket argument that disagrees with the branch number is refused", async
     stdout: "",
     stderr: "pr open: ticket 76 does not match branch ticket/superman-v0-03\n",
   });
-  expect(calls.some((call) => call.program === "git" && call.args[0] === "push")).toBe(false);
+  expect(calls.some((call) => call.program === "git" && call.args.includes("push"))).toBe(false);
 });
 
 test("a normal ticket PR that changes another tracker file is refused", async () => {
@@ -672,7 +720,7 @@ test("machine-user mode refuses an approver token before the push", async () => 
   );
   expect(result.code).toBe(1);
   expect(result.stderr).toBe("pr open: agent identity is an approver: br4vesirrobin\n");
-  expect(calls.some((call) => call.program === "git" && call.args[0] === "push")).toBe(false);
+  expect(calls.some((call) => call.program === "git" && call.args.includes("push"))).toBe(false);
 });
 
 test("pr open refuses a push remote that is not the selected agent's", async () => {
@@ -680,7 +728,7 @@ test("pr open refuses a push remote that is not the selected agent's", async () 
   const { result, calls } = await open(data, prRoutes({ pushRemote: "https://github.com/r3dlex/superman.git" }));
   expect(result.code).toBe(1);
   expect(result.stderr).toBe("pr open: push remote origin is r3dlex/superman, expected r3dlex-bot/superman\n");
-  expect(calls.some((call) => call.program === "git" && call.args[0] === "push")).toBe(false);
+  expect(calls.some((call) => call.program === "git" && call.args.includes("push"))).toBe(false);
 });
 
 test("a normal ticket file that is not regular is refused", async () => {
@@ -720,7 +768,7 @@ test("a same-branch PR from another fork is refused", async () => {
   );
   expect(result.code).toBe(1);
   expect(result.stderr).toBe(`pr open: ticket branch ${BRANCH} has an open PR from someone\n`);
-  expect(calls.some((call) => call.program === "git" && call.args[0] === "push")).toBe(false);
+  expect(calls.some((call) => call.program === "git" && call.args.includes("push"))).toBe(false);
 });
 
 const MACHINE_VIEW = {
@@ -738,7 +786,7 @@ test("a ticket argument without a number is refused", async () => {
   const { result, calls } = await open(data, prRoutes(), ["pr", "open", "not-a-ticket"]);
   expect(result.code).toBe(1);
   expect(result.stderr).toBe("pr open: ticket not-a-ticket is not a ticket number\n");
-  expect(calls.some((call) => call.program === "git" && call.args[0] === "push")).toBe(false);
+  expect(calls.some((call) => call.program === "git" && call.args.includes("push"))).toBe(false);
 });
 
 test("a branch that is not a ticket branch is refused", async () => {
@@ -790,14 +838,23 @@ test("a push remote read failure is a tool error", async () => {
 
 test("a git push failure is a tool error", async () => {
   const data = fixture("app");
-  const { result } = await open(data, prRoutes().concat([{ program: "git", startsWith: "push", code: 1 }]));
+  const { result } = await open(
+    data,
+    prRoutes().concat([{ program: "git", startsWith: "-c credential.helper=", code: 1 }]),
+  );
   expect(result.code).toBe(2);
   expect(result.stderr).toBe("pr open: git push to origin failed\n");
 });
 
 test("a gh pr list failure is a tool error", async () => {
   const data = fixture("app");
-  const { result } = await open(data, prRoutes().concat([{ program: "gh", startsWith: "pr list", code: 1 }]));
+  const { result } = await open(
+    data,
+    prRoutes().concat([
+      { program: "gh", startsWith: "pr list", code: 1 },
+      { program: "gh", args: OPEN_PRS_ARGS, code: 1 },
+    ]),
+  );
   expect(result.code).toBe(2);
   expect(result.stderr).toBe("pr open: cannot list open PRs\n");
 });
@@ -806,7 +863,10 @@ test("a gh pr list that is not JSON is a tool error", async () => {
   const data = fixture("app");
   const { result } = await open(
     data,
-    prRoutes().concat([{ program: "gh", startsWith: "pr list", stdout: "not json\n" }]),
+    prRoutes().concat([
+      { program: "gh", startsWith: "pr list", stdout: "not json\n" },
+      { program: "gh", args: OPEN_PRS_ARGS, stdout: "not json\n" },
+    ]),
   );
   expect(result.code).toBe(2);
   expect(result.stderr).toBe("pr open: cannot read open PRs\n");
@@ -851,6 +911,7 @@ test("a gh pr ready failure is a tool error", async () => {
           url: "https://github.com/r3dlex/superman/pull/42",
           isDraft: true,
           author: { login: "r3dlex-superman-bot[bot]" },
+          headRepositoryOwner: { login: "r3dlex" },
         },
       ],
     }).concat([{ program: "gh", startsWith: "pr ready", code: 1 }]),
@@ -1042,7 +1103,16 @@ test("machine-user mode works without a supplied token", async () => {
     {},
   );
   expect(result.code).toBe(0);
-  const push = calls.find((call) => call.program === "git" && call.args[0] === "push");
+  const push = calls.find((call) => call.program === "git" && call.args.includes("push"));
+  expect(push?.args).toEqual([
+    "-c",
+    "credential.helper=",
+    "-c",
+    "credential.helper=!gh auth git-credential",
+    "push",
+    "origin",
+    `HEAD:${BRANCH}`,
+  ]);
   expect(push?.env.GH_TOKEN).toBeUndefined();
 });
 
@@ -1130,6 +1200,7 @@ test("an existing ready PR is reused without marking it ready again", async () =
           url: "https://github.com/r3dlex/superman/pull/42",
           isDraft: false,
           author: { login: "r3dlex-superman-bot[bot]" },
+          headRepositoryOwner: { login: "r3dlex" },
         },
       ],
     }),
@@ -1137,4 +1208,189 @@ test("an existing ready PR is reused without marking it ready again", async () =
   expect(result.code).toBe(0);
   expect(calls.some((call) => call.program === "gh" && call.args[1] === "ready")).toBe(false);
   expect(calls.some((call) => call.program === "gh" && call.args[1] === "create")).toBe(false);
+});
+
+test("a non-ticket branch such as spec/demo-03 does not claim ticket 03", async () => {
+  const data = fixture("app");
+  const { result } = await open(
+    data,
+    prRoutes({
+      prs: [
+        {
+          number: 9,
+          headRefName: "spec/demo-03",
+          url: "https://github.com/r3dlex/superman/pull/9",
+          isDraft: false,
+          author: { login: "someone" },
+          headRepositoryOwner: { login: "r3dlex" },
+        },
+      ],
+    }),
+  );
+  expect(result.code).toBe(0);
+});
+
+test("open PR claim detection reads every page instead of stopping at 100", async () => {
+  const data = fixture("app");
+  const firstPage = Array.from({ length: 100 }, (_, index) => ({
+    number: index + 1,
+    html_url: `https://github.com/r3dlex/superman/pull/${index + 1}`,
+    draft: false,
+    user: { login: "someone" },
+    head: { ref: `ticket/superman-v0-${index + 200}`, repo: { owner: { login: "r3dlex" } } },
+  }));
+  const secondPage = [
+    {
+      number: 101,
+      html_url: "https://github.com/r3dlex/superman/pull/101",
+      draft: false,
+      user: { login: "someone" },
+      head: { ref: "ticket/other-03", repo: { owner: { login: "r3dlex" } } },
+    },
+  ];
+  const { result, calls } = await open(
+    data,
+    prRoutes({
+      list: {
+        program: "gh",
+        args: OPEN_PRS_ARGS,
+        stdout: `${JSON.stringify([firstPage, secondPage])}\n`,
+      },
+    }),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("pr open: ticket 03 is already claimed by open PR #101 (ticket/other-03)\n");
+  expect(calls.some((call) => call.program === "git" && call.args.includes("push"))).toBe(false);
+});
+
+test("an existing same-branch PR with a missing head owner is refused", async () => {
+  const data = fixture("app");
+  const { result, calls } = await open(
+    data,
+    prRoutes({
+      prs: [
+        {
+          number: 7,
+          headRefName: BRANCH,
+          url: "https://github.com/r3dlex/superman/pull/7",
+          isDraft: false,
+          author: { login: "r3dlex-superman-bot[bot]" },
+        },
+      ],
+    }),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(`pr open: ticket branch ${BRANCH} has an open PR from missing owner\n`);
+  expect(calls.some((call) => call.program === "git" && call.args.includes("push"))).toBe(false);
+});
+
+test("a PR view with a missing head owner is refused", async () => {
+  const data = fixture("app");
+  const { result } = await open(
+    data,
+    prRoutes({
+      view: {
+        number: 42,
+        url: "https://github.com/r3dlex/superman/pull/42",
+        headRefOid: HEAD_SHA,
+        isDraft: false,
+        author: { login: "r3dlex-superman-bot[bot]" },
+        headRefName: BRANCH,
+      },
+    }),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("pr open: PR head owner is missing, expected r3dlex\n");
+});
+
+test("pr open bounds a hanging git push with an explicit timeout", async () => {
+  vi.useFakeTimers();
+  try {
+    const data = fixture("app");
+    const pending = open(
+      data,
+      prRoutes().concat([{ program: "git", startsWith: "-c credential.helper=", hang: true }]),
+    );
+    await vi.advanceTimersByTimeAsync(120_000);
+    const settled = await Promise.race([pending, Promise.resolve("hung" as const)]);
+    expect(settled).not.toBe("hung");
+    if (settled === "hung") return;
+    expect(settled.result.code).toBe(2);
+    expect(settled.result.stderr).toBe("pr open: git push to origin failed\n");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("pr open treats non-array or malformed open PR payloads as tool errors", async () => {
+  const data = fixture("app");
+  const notArray = await open(
+    data,
+    prRoutes({
+      list: {
+        program: "gh",
+        args: OPEN_PRS_ARGS,
+        stdout: "{}\n",
+      },
+    }),
+  );
+  expect(notArray.result.code).toBe(2);
+  expect(notArray.result.stderr).toBe("pr open: cannot read open PRs\n");
+
+  const malformed = await open(
+    data,
+    prRoutes({
+      list: {
+        program: "gh",
+        args: OPEN_PRS_ARGS,
+        stdout: '[[{ "number": "bad" }]]\n',
+      },
+    }),
+  );
+  expect(malformed.result.code).toBe(2);
+  expect(malformed.result.stderr).toBe("pr open: cannot read open PRs\n");
+});
+
+test.each<[string, string]>([
+  ["SSH", "git@github.com:r3dlex/superman.git"],
+  ["plaintext HTTP", "http://github.com/r3dlex/superman.git"],
+  ["embedded-credential HTTPS", "https://br4vesirrobin:ghp_secret@github.com/r3dlex/superman.git"],
+])("pr open refuses a %s push remote before any push", async (_name, pushRemote) => {
+  const data = fixture("app");
+  const { result, calls } = await open(data, prRoutes({ pushRemote }));
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(
+    "pr open: push remote origin must use HTTPS without embedded credentials so Git authenticates with the agent token\n",
+  );
+  expect(calls.some((call) => call.program === "git" && call.args.includes("push"))).toBe(false);
+});
+
+test("pr open handles null JSON from gh api /user or gh pr view as tool error", async () => {
+  const machine = fixture("machine-user");
+  const badUser = await open(
+    machine,
+    prRoutes({ pushRemote: "https://github.com/r3dlex-bot/superman.git", view: MACHINE_VIEW }).concat([
+      { program: "gh", args: ["api", "/user"], stdout: "null\n" },
+    ]),
+  );
+  expect(badUser.result.code).toBe(2);
+  expect(badUser.result.stderr).toBe("pr open: identity check failed\n");
+
+  const appData = fixture("app");
+  const badView = await open(appData, prRoutes().concat([{ program: "gh", startsWith: "pr view", stdout: "null\n" }]));
+  expect(badView.result.code).toBe(2);
+  expect(badView.result.stderr).toBe("pr open: cannot read the PR\n");
+});
+
+test("pr open app mode refuses a botLogin listed in identity.approvers", async () => {
+  const data = fixture("app");
+  const config = JSON.parse(readFileSync(join(data.root, "superman.config.json"), "utf8")) as {
+    identity: { approvers: string[] };
+  };
+  config.identity.approvers.push("r3dlex-superman-bot[bot]");
+  writeFileSync(join(data.root, "superman.config.json"), JSON.stringify(config));
+  const { result, calls } = await open(data, prRoutes());
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("pr open: agent identity is an approver: r3dlex-superman-bot[bot]\n");
+  expect(calls.some((call) => call.program === "git" && call.args.includes("push"))).toBe(false);
 });

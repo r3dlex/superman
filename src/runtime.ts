@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { type ExecHost, exec } from "./exec.ts";
+import { type ExecHost, exec, hostRuntimeIdentity, NODE_DENO_GLOBAL_PROBE } from "./exec.ts";
 import { asObject, text } from "./json.ts";
 
 type RuntimeDigest = { name: string; path: string; sha256: string };
@@ -26,6 +26,7 @@ export type RuntimeObservation = {
   typescript?: string;
   executableSha256?: string;
   form?: "source" | "compiled" | "unknown";
+  standalone?: boolean;
   mainModule?: string;
   execPath?: string;
   nodeVersion?: string;
@@ -61,13 +62,7 @@ export class RuntimeProbeError extends Error {
 }
 
 const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
-// The product guard (test/exec.test.ts, "only the exec seam may resolve a
-// product spawn host") forbids the bare runtime name outside exec.ts and
-// main.ts. Both probe sources are data for a child process, not a host
-// resolution in this module, so the name is assembled instead of widening a
-// guard this ticket does not own.
-const RUNTIME_NAME = "D" + "eno";
-const IDENTITY_PROBE = `console.log(JSON.stringify({main: ${RUNTIME_NAME}.mainModule, exec: ${RUNTIME_NAME}.execPath()}))`;
+const PROBE_TIMEOUT_MS = 30_000;
 
 function sha256File(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -92,9 +87,14 @@ function isSourceEntrypoint(mainModule: string, execPath: string | undefined, ex
   return extensions.some((extension) => path.endsWith(extension));
 }
 
-function formOf(mainModule: string | undefined, execPath: string | undefined): RuntimeObservation["form"] {
-  if (!mainModule) return "unknown";
-  if (execPath && (mainModule === execPath || mainModule === `file://${execPath}`)) return "compiled";
+function formOf(
+  mainModule: string | undefined,
+  execPath: string | undefined,
+  standalone: boolean | undefined,
+): RuntimeObservation["form"] {
+  if (standalone === true) return "compiled";
+  if (!mainModule || !execPath) return "unknown";
+  if (mainModule === execPath || mainModule === `file://${execPath}`) return "compiled";
   if (mainModule.startsWith("file://") || mainModule.startsWith("/")) return "source";
   return "unknown";
 }
@@ -210,27 +210,28 @@ async function probeDeno(
   const denoBin = options.env.SUPERMAN_DENO_BIN;
   if (!denoBin) throw new RuntimeProbeError("SUPERMAN_DENO_BIN is not set");
   if (!existsSync(denoBin)) throw new RuntimeProbeError(`deno runtime is missing at ${denoBin}`);
-  const version = await exec([denoBin, "--version"], { cwd: options.cwd, env: options.env }, options.host);
+  const version = await exec(
+    [denoBin, "--version"],
+    { cwd: options.cwd, env: options.env, timeoutMs: PROBE_TIMEOUT_MS },
+    options.host,
+  );
   if (version.error?.code === "ENOENT") throw new RuntimeProbeError(`deno runtime is missing at ${denoBin}`);
-  if (version.status !== 0) throw new RuntimeProbeError("deno --version failed");
+  if (version.error || version.status !== 0) throw new RuntimeProbeError("deno --version failed");
   Object.assign(observed, parseDenoVersion(version.stdout));
   try {
     observed.executableSha256 = sha256File(denoBin);
   } catch {
     // verifyRuntime reports the missing digest.
   }
-  const identity = await exec([denoBin, "eval", IDENTITY_PROBE], { cwd: options.cwd, env: options.env }, options.host);
-  if (identity.error || identity.status !== 0) throw new RuntimeProbeError("deno runtime identity probe failed");
-  let body: unknown;
   try {
-    body = JSON.parse(identity.stdout);
+    const identity = hostRuntimeIdentity(options.host);
+    observed.mainModule = identity.mainModule;
+    observed.execPath = identity.execPath;
+    if (identity.standalone !== undefined) observed.standalone = identity.standalone;
   } catch {
-    throw new RuntimeProbeError("deno runtime identity probe returned invalid JSON");
+    throw new RuntimeProbeError("deno runtime identity probe failed");
   }
-  const identityBody = asObject(body);
-  observed.mainModule = text(identityBody?.main);
-  observed.execPath = text(identityBody?.exec);
-  observed.form = formOf(observed.mainModule, observed.execPath);
+  observed.form = formOf(observed.mainModule, observed.execPath, observed.standalone);
   if (policy.digests) {
     observed.digests = {};
     for (const digest of policy.digests) {
@@ -245,13 +246,17 @@ async function probeDeno(
 
 async function probeNode(options: RuntimeProbeOptions, observed: RuntimeObservation): Promise<void> {
   const nodeBin = options.env.SUPERMAN_NODE_BIN ?? "node";
-  const version = await exec([nodeBin, "--version"], { cwd: options.cwd, env: options.env }, options.host);
+  const version = await exec(
+    [nodeBin, "--version"],
+    { cwd: options.cwd, env: options.env, timeoutMs: PROBE_TIMEOUT_MS },
+    options.host,
+  );
   if (version.error?.code === "ENOENT") throw new RuntimeProbeError("Node tool host is missing");
-  if (version.status !== 0) throw new RuntimeProbeError("Node --version failed");
+  if (version.error || version.status !== 0) throw new RuntimeProbeError("Node --version failed");
   observed.nodeVersion = version.stdout.trim().split(/\r?\n/u)[0];
   const identity = await exec(
-    [nodeBin, "-p", `typeof ${RUNTIME_NAME}`],
-    { cwd: options.cwd, env: options.env },
+    [nodeBin, "-p", NODE_DENO_GLOBAL_PROBE],
+    { cwd: options.cwd, env: options.env, timeoutMs: PROBE_TIMEOUT_MS },
     options.host,
   );
   if (identity.error || identity.status !== 0) throw new RuntimeProbeError("Node tool host identity probe failed");

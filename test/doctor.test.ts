@@ -2,10 +2,11 @@ import { createHash, generateKeyPairSync } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { run as cliRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import type { Http, HttpRequest } from "../src/identity.ts";
+import { hangingChild } from "./helpers/hangingChild.ts";
 
 // The base's run() carries the ticket 02 options/result. The cast keeps G9's
 // base compile to missing modules instead of properties this ticket adds.
@@ -93,6 +94,7 @@ type Route = {
   stderr?: string;
   code?: number;
   missing?: boolean;
+  hang?: boolean;
 };
 
 type Host = { host: ExecHost; calls: { program: string; args: string[] }[] };
@@ -121,6 +123,7 @@ function fakeHost(routes: Route[]): Host {
       this.route = route;
     }
     spawn() {
+      if (this.route.hang) return hangingChild();
       return {
         pid: 1,
         stdout: stream(this.route.stdout ?? ""),
@@ -131,7 +134,13 @@ function fakeHost(routes: Route[]): Host {
     }
   }
   return {
-    host: { Command: FakeCommand as unknown as ExecHost["Command"], kill() {}, cwd: () => "/fake" },
+    host: {
+      Command: FakeCommand as unknown as ExecHost["Command"],
+      kill() {},
+      cwd: () => "/fake",
+      mainModule: "file:///repo/src/main.ts",
+      execPath: () => "/opt/deno",
+    } as unknown as ExecHost,
     calls,
   };
 }
@@ -195,6 +204,11 @@ function baseRoutes(overrides: Route[] = []): Route[] {
       stdout: "https://github.com/r3dlex/superman.git\n",
     },
     {
+      program: "git",
+      args: ["config", "--null", "--get-regexp", "^credential(\\..+)?\\.helper$"],
+      code: 1,
+    },
+    {
       program: "gh",
       args: ["auth", "status"],
       stdout:
@@ -202,11 +216,7 @@ function baseRoutes(overrides: Route[] = []): Route[] {
     },
     { program: "trivy", args: ["--version"], stdout: "Version: 0.76.1\n" },
     { program: "deno", args: ["--version"], stdout: DENO_VERSION },
-    {
-      program: "deno",
-      startsWith: "eval",
-      stdout: '{"main":"file:///repo/src/main.ts","exec":"/opt/deno"}\n',
-    },
+    { program: "deno", startsWith: "eval", stdout: '{"main":"file:///tmp/$deno$eval.mts","exec":"/opt/deno"}\n' },
     { program: "node", args: ["--version"], stdout: "v26.0.0\n" },
     { program: "node", args: ["-p", "typeof Deno"], stdout: "undefined\n" },
     { program: "git", args: ["rev-parse", "--git-path", "superman/receipts"], stdout: ".git/superman/receipts\n" },
@@ -1024,4 +1034,225 @@ test("an invalid head is refused when writing the receipt", async () => {
   );
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("doctor: cannot write the doctor receipt: headSha is not a commit id");
+});
+
+test("doctor refuses an ambient credential helper for the push remote", async () => {
+  const data = fixture();
+  const result = await doctor(
+    data,
+    baseRoutes([
+      {
+        program: "git",
+        args: ["config", "--null", "--get-regexp", "^credential(\\..+)?\\.helper$"],
+        stdout: "credential.helper\nosxkeychain\0",
+      },
+    ]),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: push remote origin uses credential helper osxkeychain\n");
+});
+
+test("doctor refuses an ambient helper that is not reset before gh auth git-credential", async () => {
+  const data = fixture();
+  const result = await doctor(
+    data,
+    baseRoutes([
+      {
+        program: "git",
+        args: ["config", "--null", "--get-regexp", "^credential(\\..+)?\\.helper$"],
+        stdout: "credential.helper\nosxkeychain\0credential.https://github.com.helper\n!gh auth git-credential\0",
+      },
+    ]),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: push remote origin uses credential helper osxkeychain\n");
+});
+
+test("doctor allows a reset followed by gh auth git-credential for the push remote", async () => {
+  const data = fixture();
+  const result = await doctor(
+    data,
+    baseRoutes([
+      {
+        program: "git",
+        args: ["config", "--null", "--get-regexp", "^credential(\\..+)?\\.helper$"],
+        stdout:
+          "credential.helper\nosxkeychain\0credential.https://github.com.helper\n\0credential.https://github.com.helper\n!/opt/homebrew/bin/gh auth git-credential\0",
+      },
+    ]),
+  );
+  expect(result.code).toBe(0);
+});
+
+test("doctor refuses an SSH or embedded-credential push remote", async () => {
+  const data = fixture();
+  const ssh = await doctor(
+    data,
+    baseRoutes([
+      {
+        program: "git",
+        args: ["remote", "get-url", "--push", "origin"],
+        stdout: "git@github.com:r3dlex/superman.git\n",
+      },
+    ]),
+  );
+  expect(ssh.code).toBe(1);
+  expect(ssh.stderr).toBe(
+    "doctor: push remote origin must use HTTPS without embedded credentials so Git authenticates with the agent token\n",
+  );
+
+  const embedded = await doctor(
+    data,
+    baseRoutes([
+      {
+        program: "git",
+        args: ["remote", "get-url", "--push", "origin"],
+        stdout: "https://br4vesirrobin:ghp_secret@github.com/r3dlex/superman.git\n",
+      },
+    ]),
+  );
+  expect(embedded.code).toBe(1);
+  expect(embedded.stderr).toBe(
+    "doctor: push remote origin must use HTTPS without embedded credentials so Git authenticates with the agent token\n",
+  );
+});
+
+test("machine-user mode treats malformed /user JSON as a tool error instead of throwing", async () => {
+  const data = fixture(machineAgent);
+  const result = await doctor(
+    data,
+    machineRoutes([{ program: "gh", args: ["api", "/user"], stdout: "not json\n" }]),
+    machineEnvironment(data),
+    fakeHttp({}),
+  );
+  expect(result.code).toBe(2);
+  expect(result.stderr).toBe("doctor: identity check failed\n");
+});
+
+test("machine-user mode treats malformed collaborator permission JSON as a tool error", async () => {
+  const data = fixture(machineAgent);
+  const result = await doctor(
+    data,
+    machineRoutes([
+      {
+        program: "gh",
+        args: ["api", "repos/r3dlex/superman/collaborators/r3dlex-bot/permission"],
+        stdout: "not json\n",
+      },
+    ]),
+    machineEnvironment(data),
+    fakeHttp({}),
+  );
+  expect(result.code).toBe(2);
+  expect(result.stderr).toBe("doctor: cannot read the machine-user collaborator permission\n");
+});
+
+test("doctor bounds hanging gh and git subprocesses with explicit timeouts", async () => {
+  vi.useFakeTimers();
+  try {
+    const data = fixture();
+    const pending = doctor(data, baseRoutes([{ program: "gh", args: ["auth", "status"], hang: true }]));
+    await vi.advanceTimersByTimeAsync(120_000);
+    const result = await Promise.race([pending, Promise.resolve("hung" as const)]);
+    expect(result).not.toBe("hung");
+    if (result === "hung") return;
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("doctor: gh auth status failed");
+
+    const remotePending = doctor(
+      data,
+      baseRoutes([{ program: "git", args: ["remote", "get-url", "--push", "origin"], hang: true }]),
+    );
+    await vi.advanceTimersByTimeAsync(120_000);
+    const remoteResult = await Promise.race([remotePending, Promise.resolve("hung" as const)]);
+    expect(remoteResult).not.toBe("hung");
+    if (remoteResult === "hung") return;
+    expect(remoteResult.code).toBe(2);
+    expect(remoteResult.stderr).toContain("doctor: push remote origin is not configured");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+function helperRoute(stdout: string, code = 0): Route {
+  return {
+    program: "git",
+    args: ["config", "--null", "--get-regexp", "^credential(\\..+)?\\.helper$"],
+    stdout,
+    code,
+  };
+}
+
+test("doctor ignores unrelated URL-scoped, scheme-less case, username, port, and path helpers", async () => {
+  const data = fixture();
+  const unrelated = await doctor(
+    data,
+    baseRoutes([
+      helperRoute(
+        `${[
+          "credential.https://gitlab.com.helper\nosxkeychain",
+          "credential.http://github.com.helper\nosxkeychain",
+          "credential.https://github.com:8443.helper\nosxkeychain",
+          "credential.https://other@github.com.helper\nosxkeychain",
+          "credential.https://github.com/other.helper\nosxkeychain",
+          "credential.https://github.com/r3d.helper\nosxkeychain",
+          "credential.https://*.github.com.helper\nosxkeychain",
+          "credential.GitHub.COM.helper\nosxkeychain",
+          "credential.github.com/r3dlex.helper\nosxkeychain",
+        ].join("\0")}\0`,
+      ),
+    ]),
+  );
+  expect(unrelated.code).toBe(0);
+});
+
+test.each<[string, string, string]>([
+  ["host-only pattern", "credential.github.com.helper\nstore\0", "store"],
+  ["path-prefix pattern", "credential.https://github.com/r3dlex.helper\nstore\0", "store"],
+  ["trailing-label wildcard", "credential.https://github.*.helper\nosxkeychain\0", "osxkeychain"],
+  [
+    "invalid pattern cannot reset earlier helper",
+    "credential.helper\nosxkeychain\0credential.https://[bad.helper\n\0",
+    "osxkeychain",
+  ],
+  [
+    "username-scoped empty value cannot reset earlier helper",
+    "credential.helper\nosxkeychain\0credential.https://other@github.com.helper\n\0",
+    "osxkeychain",
+  ],
+  [
+    "valueless entry fails closed instead of resetting",
+    "credential.helper\nosxkeychain\0credential.helper\0",
+    "osxkeychain, credential.helper",
+  ],
+  ["shell chaining on gh helper", "credential.helper\n!gh auth git-credential; id\0", "!gh auth git-credential; id"],
+  ["newline injection in gh helper", "credential.helper\n!gh\nauth git-credential\0", "!gh\nauth git-credential"],
+  ["unparseable pattern with non-empty helper fails closed", "credential.https://[bad.helper\nstore\0", "store"],
+])("doctor refuses credential helper case: %s", async (_name, stdout, expected) => {
+  const data = fixture();
+  const result = await doctor(data, baseRoutes([helperRoute(stdout)]));
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(`doctor: push remote origin uses credential helper ${expected}\n`);
+});
+
+test("doctor treats a git config failure reading credential helpers as exit 2", async () => {
+  const data = fixture();
+  const toolFail = await doctor(data, baseRoutes([helperRoute("", 2)]));
+  expect(toolFail.code).toBe(2);
+  expect(toolFail.stderr).toBe("doctor: cannot read git credential helpers\n");
+});
+
+test("doctor app mode refuses a botLogin listed in identity.approvers", async () => {
+  const data = fixture();
+  const config = JSON.parse(readFileSync(join(data.root, "superman.config.json"), "utf8")) as {
+    identity: { approvers: string[] };
+  };
+  config.identity.approvers.push("r3dlex-superman-bot[bot]");
+  writeFileSync(join(data.root, "superman.config.json"), JSON.stringify(config));
+  const result = await doctor(
+    data,
+    baseRoutes([{ program: "gh", args: ["auth", "status"], stdout: "not logged in\n", code: 1 }]),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("doctor: agent identity is an approver: r3dlex-superman-bot[bot]\n");
 });
