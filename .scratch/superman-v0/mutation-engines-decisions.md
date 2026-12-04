@@ -59,7 +59,7 @@ PR #10's lane counts a pull-request selection's mutants before measuring. Over t
 
 ## After the reconciliation review
 
-`code-review` (Standards and Spec, against `0f4663b`) found two parts of E16's option text that could not stand. It also found that the slow lane's 50-minute limit for the engines was a new decision, not a derived one. André decided:
+`code-review` (Standards and Spec, against `0f4663b`, kept on `archive/superman-v0-mutation-engines`) found two parts of E16's option text that could not stand. It also found that the slow lane's 50-minute limit for the engines was a new decision, not a derived one. André decided:
 
 | # | Question | André's answer | Effect |
 |---|---|---|---|
@@ -77,3 +77,22 @@ The review's other findings, and those of its re-check, were applied without a n
 - Decision 48's excluded mutators are Stryker's. muex's and cargo-mutants' operators stay their declared profiles (row 6).
 
 **Glossary.** `domain-modeling` added **Mutant budget** (GLOSSARY.md). PR #10's lane uses "budget" for the pull-request mutant limit, while the glossary lists "budget" as a word to avoid for a ratchet, so the limit needed its own term.
+
+## After the rebase (2026-12-04)
+
+PR #11 merged without this reconciliation. It was cherry-picked onto main `cd07449`, after PR #16. Three `spec.md` conflicts kept main's text (decision 55's whole-file pull-request lane, row 6 and the `n/a` object form) and applied the reconciliation's insertions. `code-review` (Standards and Spec, against `cd07449`) found one gap that needed André:
+
+| # | Question | André's answer | Effect |
+|---|---|---|---|
+| E20 | muex prints `Testing N mutation(s)` only when N is not 0, and writes no report when it found only equivalents. How is an only-equivalents selection (N = 0, M > 0) judged? | "N = 0 is empty (Recommended)" | When N is 0, no measured run follows, whatever M is. The receipt records the M equivalents from the counting start's own output, and the budget still compares N + M. Ticket 36 carries the fixture |
+
+The review's other findings were applied without a new decision:
+- Decision 58's per-mutant time limit is a mutant's timeout. **Mutant budget** stays a count, and its glossary entry says so.
+- Decision 52 defers only a G6 whose only failures are `slow-lane-required`, so any other engine failure still fails the leg (row 11, ticket 35).
+- Decision 55's whole-file overlap rule is Stryker's selection. muex and cargo-mutants select a changed file's lines by row 5.
+- An engine's count is summed over its runs, because muex runs once per app. A leg's engines' `hardSeconds` are summed against its job cap.
+- `hardSeconds` bounds the pull-request normal run only. Slow, corpus and broad runs keep their own caps.
+- Each slow job is named `g6-slow (<tool>)`, so each has its own required-check identity.
+- Ticket 35 owns row 7's engine-neutral half, ticket 36 gains a row-11 bullet, and §5.3 lists `normalLane`'s three fields.
+
+These fixes were applied by hand as review findings, like the first review's. `to-spec` and `to-tickets` did not run again, because no section, ticket id or blocker changed.
