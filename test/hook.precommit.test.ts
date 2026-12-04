@@ -438,6 +438,12 @@ test("a tampered runtime inventory or missing wrapper fails closed", async () =>
   const missingInventory = fixture();
   rmSync(join(missingInventory.cwd, ".superman", "runtime.json"));
   expect((await hook(missingInventory.cwd)).stderr).toContain(".superman/runtime.json is missing");
+  const invalidInventory = fixture();
+  writeFileSync(join(invalidInventory.cwd, ".superman", "runtime.json"), "not json");
+  expect((await hook(invalidInventory.cwd)).stderr).toContain(".superman/runtime.json is not JSON");
+  const missingAdapter = fixture();
+  rmSync(join(missingAdapter.cwd, ".superman", "hooks", "pre-commit"));
+  expect((await hook(missingAdapter.cwd)).stderr).toContain("the hook adapter is missing");
   const missingWrapper = fixture();
   rmSync(join(missingWrapper.cwd, "lefthook.yml"));
   expect((await hook(missingWrapper.cwd)).stderr).toContain("lefthook.yml is missing");
@@ -754,6 +760,8 @@ test("a gate receipt with a non-number exit code is invalid, not a pass", async 
   const result = await hook(cwd);
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("no matching Superman receipt");
+  // A receipt that is not clean cannot become Superman's exit.
+  expect(hookReceipt(cwd).supermanExit).toBeNull();
 });
 
 test("a receipt directory that cannot be written is a tool error", async () => {

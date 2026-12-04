@@ -336,6 +336,22 @@ test("a receipt directory that cannot be written is a tool error", async () => {
   }
 });
 
+test("a refusal whose receipt cannot be written is a tool error", async () => {
+  const { cwd } = fixture({ branch: "ticket/demo-01" });
+  writeFileSync(join(cwd, "lefthook.yml"), "min_version: 2.2.2\npre-commit: {}\n");
+  stage(cwd, "lefthook.yml");
+  const directory = join(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
+  mkdirSync(directory, { recursive: true });
+  chmodSync(directory, 0o555);
+  try {
+    const result = await preCommit(cwd, { host: nodeHost() });
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("cannot write the receipt");
+  } finally {
+    chmodSync(directory, 0o755);
+  }
+});
+
 /** A host whose Git cannot resolve the receipt directory; the checks pass. */
 function receiptlessHost(cwd: string): ExecHost {
   const git = (test: (args: string[]) => boolean) => (call: Call) => call.program === "git" && test(call.args);
