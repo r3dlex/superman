@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
+import { type AuditIncidentInput, runAudit } from "../src/audit.ts";
 import { run as cliRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 
@@ -76,9 +77,11 @@ function cleanForge(): Forge {
         head_sha: sha("1"),
         head_branch: "ticket/superman-v0-40",
         run_number: 1,
+        run_attempt: 1,
+        created_at: "2026-12-03T08:00:00Z",
       },
     ],
-    receipts: { "700": { schema: "superman.receipt/1", testedMergeSha: sha("c") } },
+    receipts: { "700": { schema: "superman.receipt/1", baseSha: sha("b"), testedMergeSha: sha("c") } },
     activity: [
       { activity_type: "pr_merge", after: sha("a"), timestamp: "2026-12-03T10:00:00Z", actor: { login: APPROVER } },
     ],
@@ -92,7 +95,12 @@ function route(forge: Forge, path: string): unknown {
   const prefix = `repos/${REPO}/`;
   if (!resource.startsWith(prefix)) return undefined;
   const rest = resource.slice(prefix.length);
-  if (rest === "pulls" && url.searchParams.get("state") === "closed") return forge.pulls;
+  // GitHub's closed-PR list endpoint omits `merged_by`; only GET /pulls/{number} includes it.
+  if (rest === "pulls" && url.searchParams.get("state") === "closed") {
+    return forge.pulls.map(({ merged_by: _omitted, ...summary }) => summary);
+  }
+  let match = /^pulls\/(\d+)$/u.exec(rest);
+  if (match) return forge.pulls.find((pull) => String(pull.number) === match?.[1]);
   if (rest === "activity" && url.searchParams.get("ref") === "refs/heads/main") return forge.activity;
   if (rest === "actions/runs") {
     const runs = forge.runs.filter(
@@ -100,7 +108,7 @@ function route(forge: Forge, path: string): unknown {
     );
     return { workflow_runs: runs };
   }
-  let match = /^pulls\/(\d+)\/reviews$/u.exec(rest);
+  match = /^pulls\/(\d+)\/reviews$/u.exec(rest);
   if (match) return forge.reviews[match[1] as string] ?? [];
   match = /^commits\/([0-9a-f]{40})$/u.exec(rest);
   const tree = match ? forge.trees[match[1] as string] : undefined;
@@ -421,4 +429,143 @@ test("one direct push, at the window's first second, is judged and counted as on
   const result = await audit(forge);
   expect(result.code).toBe(1);
   expect(result.stdout).toContain("1 merge and 1 direct push to main judged, 1 violation(s)");
+});
+
+test("an approver who self-approved their own PR is flagged", async () => {
+  const forge = cleanForge();
+  forge.pulls = [{ ...forge.pulls[0], user: { login: APPROVER } }];
+  const result = await audit(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(`PR #40 was self-approved by ${APPROVER}`);
+});
+
+test("an approval submitted within N seconds of the head push is flagged as a heuristic", async () => {
+  const rapid = cleanForge();
+  rapid.runs = [{ ...rapid.runs[0], created_at: "2026-12-03T08:59:55Z" }];
+  const flagged = await audit(rapid);
+  expect(flagged.code).toBe(1);
+  expect(flagged.stderr).toContain("heuristic");
+  expect(flagged.stderr).toContain("5s");
+
+  const normal = cleanForge();
+  normal.runs = [{ ...normal.runs[0], created_at: "2026-12-03T08:59:29Z" }];
+  const clean = await audit(normal);
+  expect(clean.code).toBe(0);
+  expect(clean.stderr).toBe("");
+
+  const boundary = cleanForge();
+  boundary.runs = [{ ...boundary.runs[0], created_at: "2026-12-03T08:59:30Z" }];
+  expect((await audit(boundary)).code).toBe(1);
+
+  const sameInstant = cleanForge();
+  sameInstant.runs = [{ ...sameInstant.runs[0], created_at: "2026-12-03T09:00:00Z" }];
+  const zeroResult = await audit(sameInstant);
+  expect(zeroResult.code).toBe(1);
+  expect(zeroResult.stderr).toContain("0s after push");
+
+  const missingTimestamp = cleanForge();
+  const runWithoutTime = { ...missingTimestamp.runs[0] };
+  delete runWithoutTime.created_at;
+  missingTimestamp.runs = [runWithoutTime];
+  expect((await audit(missingTimestamp)).code).toBe(0);
+
+  const skewed = cleanForge();
+  skewed.runs = [{ ...skewed.runs[0], created_at: "2026-12-03T09:00:05Z" }];
+  expect((await audit(skewed)).code).toBe(0);
+});
+
+test("a merged PR whose author account was deleted (user: null) does not crash", async () => {
+  const forge = cleanForge();
+  forge.pulls = [{ ...forge.pulls[0], user: null }];
+  const result = await audit(forge);
+  expect(result.code).toBe(0);
+});
+
+test("audit supplies structured per-PR incident inputs for ticket 23", async () => {
+  const result = await runAudit({
+    cwd: configured(),
+    host: fakeHost(cleanForge()),
+    env: { PATH: "/bin" },
+    since: SINCE,
+  });
+  expect(result.code).toBe(0);
+  const inputs: AuditIncidentInput[] = result.incidentInputs ?? [];
+  expect(inputs).toEqual([
+    {
+      pr: 40,
+      branch: "ticket/superman-v0-40",
+      headSha: sha("1"),
+      baseSha: sha("b"),
+      testedMergeSha: sha("c"),
+      squashSha: sha("a"),
+      mergedAt: "2026-12-03T10:00:00Z",
+      mergedBy: APPROVER,
+      approver: APPROVER,
+      approvedAt: "2026-12-03T09:00:00Z",
+      runId: 700,
+      runAttempt: 1,
+      violations: [],
+    },
+  ]);
+
+  // When run/receipt/approval are absent, optional fields are omitted rather than set to undefined.
+});
+
+test("audit omits absent optional fields from incident inputs", async () => {
+  const bare = cleanForge();
+  bare.runs = [];
+  bare.reviews = { "40": [] };
+  const bareResult = await runAudit({
+    cwd: configured(),
+    host: fakeHost(bare),
+    env: { PATH: "/bin" },
+    since: SINCE,
+  });
+  expect(bareResult.code).toBe(1);
+  expect(Object.keys(bareResult.incidentInputs?.[0] ?? {}).sort()).toEqual([
+    "branch",
+    "headSha",
+    "mergedAt",
+    "mergedBy",
+    "pr",
+    "squashSha",
+    "violations",
+  ]);
+
+  // A carried receipt with no testedMergeSha or a non-string baseSha omits those fields cleanly.
+  const noMerge = cleanForge();
+  const runWithoutAttempt = { ...noMerge.runs[0] };
+  delete runWithoutAttempt.run_attempt;
+  noMerge.runs = [runWithoutAttempt];
+  noMerge.receipts["700"] = [{ schema: "superman.receipt/1", kind: "summary" }];
+  const noMergeResult = await runAudit({
+    cwd: configured(),
+    host: fakeHost(noMerge),
+    env: { PATH: "/bin" },
+    since: SINCE,
+  });
+  expect(noMergeResult.code).toBe(0);
+  expect(Object.keys(noMergeResult.incidentInputs?.[0] ?? {}).sort()).toEqual([
+    "approvedAt",
+    "approver",
+    "branch",
+    "headSha",
+    "mergedAt",
+    "mergedBy",
+    "pr",
+    "runId",
+    "squashSha",
+    "violations",
+  ]);
+
+  const badBase = cleanForge();
+  badBase.receipts["700"] = [{ schema: "superman.receipt/1", testedMergeSha: sha("c"), baseSha: 123 }];
+  const badBaseResult = await runAudit({
+    cwd: configured(),
+    host: fakeHost(badBase),
+    env: { PATH: "/bin" },
+    since: SINCE,
+  });
+  expect(badBaseResult.code).toBe(0);
+  expect("baseSha" in (badBaseResult.incidentInputs?.[0] ?? {})).toBe(false);
 });

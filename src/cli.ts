@@ -95,7 +95,8 @@ async function audit(rest: readonly string[], options: RunOptions): Promise<RunR
   }
   const since = given ? date : new Date((options.now ?? Date.now)() - 7 * DAY).toISOString().slice(0, 10);
   try {
-    return await runAudit({ cwd: options.cwd, host: options.host, env: options.env, since });
+    const result = await runAudit({ cwd: options.cwd, host: options.host, env: options.env, since });
+    return { code: result.code, stdout: result.stdout, stderr: result.stderr };
   } catch {
     return { code: 2, stdout: "", stderr: "audit: tool failure\n" };
   }

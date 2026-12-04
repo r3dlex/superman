@@ -34,7 +34,6 @@ type Forge = {
   reviews: Json[];
   baseHead: string;
   runs: Json[];
-  attempts: Record<string, Json>;
   jobs: Json[];
   checkRuns: Record<string, Json>;
   artifacts: Json[];
@@ -79,6 +78,10 @@ function ciReceipt(): Json {
   };
 }
 
+function bothReceipts(receipt: Json | string = ciReceipt()): Record<string, Json | string> {
+  return { "gates-darwin-arm64": receipt, "gates-linux-x64": receipt };
+}
+
 function passingForge(): Forge {
   const jobIds = JOBS.map((_, index) => 9000 + index);
   return {
@@ -110,7 +113,6 @@ function passingForge(): Forge {
         run_started_at: "2026-12-04T10:00:00Z",
       },
     ],
-    attempts: { [`${RUN}/1`]: { id: RUN, run_attempt: 1, run_started_at: "2026-12-04T10:00:00Z" } },
     jobs: JOBS.map((name, index) => ({
       id: jobIds[index],
       name,
@@ -135,8 +137,15 @@ function passingForge(): Forge {
         created_at: "2026-12-04T10:20:00Z",
         workflow_run: { id: RUN, head_sha: H, head_branch: BRANCH },
       },
+      {
+        id: 6,
+        name: "gates-linux-x64",
+        expired: false,
+        created_at: "2026-12-04T10:21:00Z",
+        workflow_run: { id: RUN, head_sha: H, head_branch: BRANCH },
+      },
     ],
-    receipts: { "gates-darwin-arm64": ciReceipt() },
+    receipts: bothReceipts(),
     commits: { [M]: { sha: M, parents: [{ sha: B }, { sha: H }] } },
     rules: [{ type: "required_status_checks", parameters: { strict_required_status_checks_policy: true } }],
   };
@@ -158,9 +167,7 @@ function route(forge: Forge, path: string): unknown {
     );
     return { total_count: runs.length, workflow_runs: runs };
   }
-  let match = /^actions\/runs\/(\d+)\/attempts\/(\d+)$/u.exec(rest);
-  if (match) return forge.attempts[`${match[1]}/${match[2]}`];
-  match = /^actions\/runs\/(\d+)\/jobs$/u.exec(rest);
+  let match = /^actions\/runs\/(\d+)\/jobs$/u.exec(rest);
   if (match) return { jobs: forge.jobsByRun?.[match[1] as string] ?? forge.jobs };
   match = /^actions\/runs\/(\d+)\/artifacts$/u.exec(rest);
   if (match) return { artifacts: forge.artifactsByRun?.[match[1] as string] ?? forge.artifacts };
@@ -420,7 +427,7 @@ test("a run whose artifacts hold no CI receipt fails: nothing binds its tested m
 test("a CI receipt that names another head fails: it is another integration's evidence", async () => {
   const forge = passingForge();
   const other = "9".repeat(40);
-  forge.receipts = { "gates-darwin-arm64": { ...ciReceipt(), headSha: other } };
+  forge.receipts = bothReceipts({ ...ciReceipt(), headSha: other });
   const result = await mergeReady(forge);
   expect(result.code).toBe(1);
   expect(result.stderr).toBe(`merge-ready: condition 4: a CI receipt of run ${RUN} names head ${other}, not ${H}\n`);
@@ -428,7 +435,7 @@ test("a CI receipt that names another head fails: it is another integration's ev
 
 test("a CI receipt that names another branch fails: the PR kind is the head branch's", async () => {
   const forge = passingForge();
-  forge.receipts = { "gates-darwin-arm64": { ...ciReceipt(), branch: "spec/superman-v0" } };
+  forge.receipts = bothReceipts({ ...ciReceipt(), branch: "spec/superman-v0" });
   const result = await mergeReady(forge);
   expect(result.code).toBe(1);
   expect(result.stderr).toBe(
@@ -438,7 +445,7 @@ test("a CI receipt that names another branch fails: the PR kind is the head bran
 
 test("a local receipt never stands in for the CI artifact", async () => {
   const forge = passingForge();
-  forge.receipts = { "gates-darwin-arm64": { ...ciReceipt(), stage: "pre-pr" } };
+  forge.receipts = bothReceipts({ ...ciReceipt(), stage: "pre-pr" });
   const result = await mergeReady(forge);
   expect(result.code).toBe(1);
   expect(result.stderr).toBe(`merge-ready: condition 4: a receipt of run ${RUN} comes from stage pre-pr, not ci\n`);
@@ -446,7 +453,7 @@ test("a local receipt never stands in for the CI artifact", async () => {
 
 test("a CI receipt with a gate in its scope but no outcome for it fails", async () => {
   const forge = passingForge();
-  forge.receipts = { "gates-darwin-arm64": { ...ciReceipt(), scope: ["G1", "G2"] } };
+  forge.receipts = bothReceipts({ ...ciReceipt(), scope: ["G1", "G2"] });
   const result = await mergeReady(forge);
   expect(result.code).toBe(1);
   expect(result.stderr).toBe(`merge-ready: condition 4: a CI receipt of run ${RUN} has no outcome for G2\n`);
@@ -475,7 +482,7 @@ test("a head branch that names no PR kind fails", async () => {
   const branch = "feature/merge-ready";
   forge.pull = { ...forge.pull, head: { ref: branch, sha: H, repo: { full_name: REPO } } };
   forge.runs = [{ ...forge.runs[0], head_branch: branch }];
-  forge.receipts = { "gates-darwin-arm64": { ...ciReceipt(), branch } };
+  forge.receipts = bothReceipts({ ...ciReceipt(), branch });
   const result = await mergeReady(forge);
   expect(result.code).toBe(1);
   expect(result.stderr).toBe(
@@ -793,7 +800,7 @@ function onBranch(branch: string): Forge {
   const forge = passingForge();
   forge.pull = { ...forge.pull, head: { ref: branch, sha: H, repo: { full_name: REPO } } };
   forge.runs = [{ ...forge.runs[0], head_branch: branch }];
-  forge.receipts = { "gates-darwin-arm64": { ...ciReceipt(), branch } };
+  forge.receipts = bothReceipts({ ...ciReceipt(), branch });
   return forge;
 }
 
@@ -836,13 +843,11 @@ test("configured branch templates replace the defaults", async () => {
 
 test("a malformed entry in a receipt's results is no outcome, and the gate still has its own", async () => {
   const forge = passingForge();
-  forge.receipts = {
-    "gates-darwin-arm64": {
-      ...ciReceipt(),
-      scope: ["G1", "G2"],
-      results: [null, { gate: "G1", status: "pass" }, { gate: "G2", status: "n/a" }],
-    },
-  };
+  forge.receipts = bothReceipts({
+    ...ciReceipt(),
+    scope: ["G1", "G2"],
+    results: [null, { gate: "G1", status: "pass" }, { gate: "G2", status: "n/a", reason: "no matching files" }],
+  });
   const result = await mergeReady(forge);
   expect(result.stderr).toBe("");
   expect(result.code).toBe(0);
@@ -863,7 +868,7 @@ test.each(["2026-12-04T10:01:00Z", "2026-12-04T10:25:00Z"])(
   "an upload at %s, a required job's first or last second, is that job's",
   async (at) => {
     const forge = passingForge();
-    forge.artifacts = [{ ...forge.artifacts[0], created_at: at }];
+    forge.artifacts = forge.artifacts.map((artifact) => ({ ...artifact, created_at: at }));
     const result = await mergeReady(forge);
     expect(result.stderr).toBe("");
     expect(result.code).toBe(0);
@@ -912,7 +917,7 @@ test.each([`x${B}`, `${B}x`, "a"])(
   "a CI receipt's base %s that is no commit id stays out of the receipt",
   async (base) => {
     const forge = passingForge();
-    forge.receipts = { "gates-darwin-arm64": { ...ciReceipt(), baseSha: base } };
+    forge.receipts = bothReceipts({ ...ciReceipt(), baseSha: base });
     const result = await mergeReady(forge);
     expect(result.code).toBe(1);
     const receipt = JSON.parse(readFileSync(result.receipt ?? "", "utf8"));
@@ -979,7 +984,7 @@ test("rulesets GitHub hides or lacks (HTTP 404) mean best effort", async () => {
 
 test("an artifact's receipt that is not JSON is a tool error that names it", async () => {
   const forge = passingForge();
-  forge.receipts = { "gates-darwin-arm64": "{ truncated" };
+  forge.receipts = { ...forge.receipts, "gates-darwin-arm64": "{ truncated" };
   expect(await mergeReady(forge)).toEqual({
     code: 2,
     stdout: "",
@@ -989,7 +994,7 @@ test("an artifact's receipt that is not JSON is a tool error that names it", asy
 
 test("an upload after its job finished is not that job's", async () => {
   const forge = passingForge();
-  forge.artifacts = [{ ...forge.artifacts[0], created_at: "2026-12-04T10:25:01Z" }];
+  forge.artifacts = forge.artifacts.map((artifact) => ({ ...artifact, created_at: "2026-12-04T10:25:01Z" }));
   const result = await mergeReady(forge);
   expect(result.code).toBe(1);
   expect(result.stderr).toBe(
@@ -1001,8 +1006,9 @@ test("an upload after its job finished is not that job's", async () => {
 test("a SHA-256 repository's tested base is recorded", async () => {
   const forge = passingForge();
   const base256 = "b".repeat(64);
-  forge.receipts = { "gates-darwin-arm64": { ...ciReceipt(), baseSha: base256 } };
+  forge.receipts = bothReceipts({ ...ciReceipt(), baseSha: base256 });
   const result = await mergeReady(forge);
+  expect(result.receipt).toBeTruthy();
   expect(JSON.parse(readFileSync(result.receipt ?? "", "utf8")).baseSha).toBe(base256);
 });
 
@@ -1011,4 +1017,220 @@ test("a ruleset read GitHub refuses (HTTP 403) means best effort", async () => {
   const result = await mergeReady(forge);
   expect(result.code).toBe(0);
   expect(result.stdout).toContain("main does not require up-to-date checks");
+});
+
+test("two overlapping required jobs cannot share one uploaded CI receipt", async () => {
+  const forge = passingForge();
+  forge.artifacts = [forge.artifacts[0]];
+  forge.receipts = { "gates-darwin-arm64": ciReceipt() };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("uploaded no CI receipt while it ran");
+});
+
+test("a CI receipt with a failing gate outcome fails admission", async () => {
+  const forge = passingForge();
+  forge.receipts = bothReceipts({ ...ciReceipt(), results: [{ gate: "G1", status: "fail" }] });
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("G1");
+});
+
+test.each([
+  ["empty scope", { scope: [] }],
+  ["missing scope", { scope: undefined }],
+])("a CI receipt with %s fails admission", async (_, patch) => {
+  const forge = passingForge();
+  const body = { ...ciReceipt(), ...patch };
+  if (patch.scope === undefined) delete body.scope;
+  forge.receipts = bothReceipts(body);
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("declares no gate scope");
+});
+
+test.each([
+  ["n/a without reason", { gate: "G2", status: "n/a" }, "reports n/a for G2 without a reason"],
+  [
+    "unarmed with blank reason",
+    { gate: "G2", status: "unarmed", reason: "   " },
+    "reports unarmed for G2 without a reason",
+  ],
+  ["an unknown gate status", { gate: "G2", status: "skipped" }, "has no outcome for G2"],
+])("a CI receipt with %s fails admission", async (_, entry, expected) => {
+  const forge = passingForge();
+  forge.receipts = bothReceipts({
+    ...ciReceipt(),
+    scope: ["G1", "G2"],
+    results: [{ gate: "G1", status: "pass" }, entry],
+  });
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(expected);
+});
+
+test.each<[string, Record<string, unknown>, string]>([
+  ["a non-pass verdict", { verdict: "fail" }, "reports verdict fail"],
+  ["a deferred verdict with no deferred gate", { verdict: "deferred" }, "reports verdict deferred"],
+  [
+    "a partial-feedback verdict without scoped feedback",
+    { verdict: "partial-feedback" },
+    "reports verdict partial-feedback",
+  ],
+  [
+    "an unknown verdict even with scoped feedback",
+    { verdict: "unknown", feedback: "scoped" },
+    "reports verdict unknown",
+  ],
+  ["a failed inputIntegrity object", { inputIntegrity: { status: "fail", reason: "dirty" } }, "inputIntegrity"],
+  ["a failed inputIntegrity string", { inputIntegrity: "fail" }, "inputIntegrity"],
+  ["a null inputIntegrity", { inputIntegrity: null }, "inputIntegrity"],
+  ["an evaluatedSha that differs from testedMergeSha", { evaluatedSha: H }, "evaluated"],
+  ["a missing evaluatedSha", { evaluatedSha: undefined }, "evaluated"],
+  ["missing evaluatedSha and testedMergeSha", { evaluatedSha: undefined, testedMergeSha: undefined }, "evaluated"],
+])("a CI receipt with %s fails admission", async (_, patch, expected) => {
+  const forge = passingForge();
+  const body: Record<string, unknown> = { ...ciReceipt(), ...patch };
+  if (patch.evaluatedSha === undefined && "evaluatedSha" in patch) delete body.evaluatedSha;
+  if (patch.testedMergeSha === undefined && "testedMergeSha" in patch) delete body.testedMergeSha;
+  forge.receipts = bothReceipts(body);
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(expected);
+});
+
+test("a CI receipt with verdict deferred (with deferred gate) or partial-feedback (with scoped feedback) passes", async () => {
+  const deferred = passingForge();
+  deferred.receipts = bothReceipts({
+    ...ciReceipt(),
+    verdict: "deferred",
+    scope: ["G1", "G6"],
+    results: [
+      { gate: "G1", status: "pass" },
+      { gate: "G6", status: "deferred", reason: "slow lane: g6-slow carries the verdict" },
+    ],
+  });
+  expect((await mergeReady(deferred)).code).toBe(0);
+
+  const scoped = passingForge();
+  scoped.receipts = bothReceipts({
+    ...ciReceipt(),
+    verdict: "partial-feedback",
+    feedback: "scoped",
+    scope: ["G6"],
+    results: [{ gate: "G6", status: "pass" }],
+  });
+  expect((await mergeReady(scoped)).code).toBe(0);
+});
+
+test("a failing gate outcome cannot hide behind a passing outcome or sit outside scope", async () => {
+  const masked = passingForge();
+  masked.receipts = bothReceipts({
+    ...ciReceipt(),
+    scope: ["G1"],
+    results: [
+      { gate: "G1", status: "pass" },
+      { gate: "G1", status: "fail" },
+    ],
+  });
+  const maskedResult = await mergeReady(masked);
+  expect(maskedResult.code).toBe(1);
+  expect(maskedResult.stderr).toContain("reports fail for G1");
+
+  const extraFail = passingForge();
+  extraFail.receipts = bothReceipts({
+    ...ciReceipt(),
+    scope: ["G1"],
+    results: [
+      { gate: "G1", status: "pass" },
+      { gate: "G5", status: "fail" },
+    ],
+  });
+  const extraResult = await mergeReady(extraFail);
+  expect(extraResult.code).toBe(1);
+  expect(extraResult.stderr).toContain("reports fail for G5");
+
+  const extraPass = passingForge();
+  extraPass.receipts = bothReceipts({
+    ...ciReceipt(),
+    scope: ["G1"],
+    results: [
+      { gate: "G1", status: "pass" },
+      { gate: "G5", status: "pass" },
+    ],
+  });
+  expect((await mergeReady(extraPass)).code).toBe(0);
+});
+
+test.each<[string, unknown]>([
+  ["missing", undefined],
+  ["non-hex string", "not-a-sha"],
+  ["non-string array matching hex regex", [M]],
+])("a CI receipt with a %s testedMergeSha exits 1, not 2", async (_, badMerge) => {
+  const forge = passingForge();
+  const body: Record<string, unknown> = { ...ciReceipt(), testedMergeSha: badMerge };
+  if (badMerge === undefined) delete body.testedMergeSha;
+  forge.receipts = bothReceipts(body);
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("invalid tested merge");
+});
+
+test("multiple matrix receipts sharing testedMergeSha and baseSha fetch the merge commit only once", async () => {
+  const seen: Seen = { calls: [], downloads: [] };
+  const result = await mergeReady(passingForge(), undefined, { seen });
+  expect(result.code).toBe(0);
+  const commitCalls = seen.calls.filter((call) => call.args.some((arg) => arg.includes(`/commits/${M}`)));
+  expect(commitCalls).toHaveLength(1);
+});
+
+test("a self-approval by the PR author fails condition 3", async () => {
+  const forge = passingForge();
+  forge.pull = { ...forge.pull, user: { login: APPROVER, type: "User" } };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(`condition 3: ${APPROVER} cannot approve their own PR`);
+});
+
+test("a draft PR fails condition 6", async () => {
+  const forge = passingForge();
+  forge.pull = { ...forge.pull, draft: true };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("merge-ready: condition 6: the PR is still a draft\n");
+});
+
+test("overlapping required jobs match distinct artifacts via augmenting paths", async () => {
+  const forge = passingForge();
+  // Job 0 runs 10:05-10:20 (overlaps both artifacts); Job 1 runs 10:00-10:10 (only artifact 0).
+  forge.jobs = [
+    { ...forge.jobs[0], started_at: "2026-12-04T10:05:00Z", completed_at: "2026-12-04T10:20:00Z" },
+    { ...forge.jobs[1], started_at: "2026-12-04T10:00:00Z", completed_at: "2026-12-04T10:10:00Z" },
+  ];
+  forge.artifacts = [
+    { ...forge.artifacts[0], created_at: "2026-12-04T10:08:00Z" },
+    { ...forge.artifacts[1], created_at: "2026-12-04T10:15:00Z" },
+  ];
+  const result = await mergeReady(forge);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+test.each([
+  ["string pass", "pass"],
+  ["object pass", { status: "pass" }],
+])("a CI receipt with inputIntegrity %s and reasoned unarmed gate passes", async (_, inputIntegrity) => {
+  const forge = passingForge();
+  forge.receipts = bothReceipts({
+    ...ciReceipt(),
+    inputIntegrity,
+    scope: ["G1", "G7"],
+    results: [
+      { gate: "G1", status: "pass" },
+      { gate: "G7", status: "unarmed", reason: "tickets 08-10" },
+    ],
+  });
+  const result = await mergeReady(forge);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
 });

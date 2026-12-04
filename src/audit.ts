@@ -21,32 +21,86 @@ export type AuditOptions = {
   since: string;
 };
 
-export type AuditResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
+/** Per-PR incident input supplied to ticket 23's attribution ledger (spec §5.7). */
+export type AuditIncidentInput = {
+  pr: number;
+  branch: string;
+  headSha: string;
+  baseSha?: string;
+  testedMergeSha?: string;
+  squashSha: string;
+  mergedAt: string;
+  mergedBy: string;
+  approver?: string;
+  approvedAt?: string;
+  runId?: number;
+  runAttempt?: number;
+  violations: string[];
+};
 
-type MergedPull = {
+export type AuditResult = {
+  code: 0 | 1 | 2;
+  stdout: string;
+  stderr: string;
+  incidentInputs?: AuditIncidentInput[];
+};
+
+type PullSummary = {
   number: number;
   merged_at: string | null;
+};
+type MergedPull = {
+  number: number;
+  merged_at: string;
   merged_by: { login: string } | null;
   merge_commit_sha: string;
+  user?: { login: string } | null;
   head: { sha: string; ref: string };
 };
-type Run = { id: number; path: string; head_branch: string; run_number: number };
+type Run = {
+  id: number;
+  path: string;
+  head_branch: string;
+  run_number: number;
+  run_attempt?: number;
+  created_at?: string;
+};
+type RunEvidence = {
+  runId?: number;
+  runAttempt?: number;
+  runCreatedAt?: string;
+  baseSha?: string;
+  testedMergeSha?: string;
+};
 /** One entry of the base branch's push history, as GitHub's activity feed records it. */
 type Activity = { activity_type: string; after: string; timestamp: string; actor: { login: string } | null };
 
-/** What one audit window judged: a line per merge, its direct pushes and every violation. */
-type Findings = { records: string[]; merges: number; pushes: number; violations: string[] };
+/** What one audit window judged: a line per merge, its direct pushes, violations and ticket-23 inputs. */
+type Findings = {
+  records: string[];
+  merges: number;
+  pushes: number;
+  violations: string[];
+  incidentInputs: AuditIncidentInput[];
+};
 
 // A merge through a PR is `pr_merge`; these reach the base without one.
 const DIRECT = new Set(["push", "force_push"]);
+// Spec §9.3 rapid-approval timing heuristic threshold in seconds.
+const RAPID_APPROVAL_SECONDS = 30;
 
 /** Who merged a PR, or pushed; a deleted account leaves nobody. */
 function login(account: { login: string } | null): string {
   return account?.login ?? "an unknown account";
 }
 
-/** §9.2 condition 7 for one merge: an approver merged it, and an approver approved its final head. */
-async function mergeFindings(config: SupermanConfig, context: ForgeContext, pull: MergedPull): Promise<string[]> {
+/** §9.2 condition 7 and §9.3 heuristic for one merge: an approver merged it and approved its final head. */
+async function mergeFindings(
+  config: SupermanConfig,
+  context: ForgeContext,
+  pull: MergedPull,
+  runCreatedAt: string | undefined,
+): Promise<{ violations: string[]; approver?: string; approvedAt?: string }> {
   const found: string[] = [];
   const merger = login(pull.merged_by);
   if (!config.identity.approvers.includes(merger)) {
@@ -55,12 +109,22 @@ async function mergeFindings(config: SupermanConfig, context: ForgeContext, pull
   const approval = latestApproverReview(await reviewsOf(context, pull.number), config.identity.approvers);
   if (approval?.state !== "APPROVED" || approval.commit_id !== pull.head.sha) {
     found.push(`PR #${pull.number} was merged without an approval of its head ${pull.head.sha}`);
+    return { violations: found };
   }
-  return found;
+  if (pull.user?.login === approval.user.login) {
+    found.push(`PR #${pull.number} was self-approved by ${approval.user.login}`);
+  }
+  const deltaSeconds = (Date.parse(approval.submitted_at) - Date.parse(runCreatedAt ?? "")) / 1000;
+  if (Number.isFinite(deltaSeconds) && deltaSeconds >= 0 && deltaSeconds <= RAPID_APPROVAL_SECONDS) {
+    found.push(
+      `PR #${pull.number} was approved by ${approval.user.login} ${Math.round(deltaSeconds)}s after push (heuristic: <= ${RAPID_APPROVAL_SECONDS}s)`,
+    );
+  }
+  return { violations: found, approver: approval.user.login, approvedAt: approval.submitted_at };
 }
 
 /** The tested merge CI's latest required run for the PR's final head recorded, if its receipts remain. */
-async function testedMerge(config: SupermanConfig, context: ForgeContext, pull: MergedPull) {
+async function runEvidence(config: SupermanConfig, context: ForgeContext, pull: MergedPull): Promise<RunEvidence> {
   const workflows = new Set((config.forge.requiredChecks as { workflow: string }[]).map((check) => check.workflow));
   const run = (
     await pages<Run>(
@@ -72,15 +136,25 @@ async function testedMerge(config: SupermanConfig, context: ForgeContext, pull: 
   )
     .filter((entry) => workflows.has(entry.path) && entry.head_branch === pull.head.ref)
     .sort((left, right) => right.run_number - left.run_number)[0];
-  if (!run) return undefined;
+  if (!run) return {};
+  const base: RunEvidence = {
+    runId: run.id,
+    runAttempt: run.run_attempt,
+    runCreatedAt: run.created_at,
+  };
   try {
     const merge = (await carriedReceipts(context, run.id)).find(
       ({ receipt }) => typeof receipt.testedMergeSha === "string",
     );
-    return merge?.receipt.testedMergeSha as string | undefined;
+    if (!merge) return base;
+    return {
+      ...base,
+      ...(typeof merge.receipt.baseSha === "string" ? { baseSha: merge.receipt.baseSha } : {}),
+      testedMergeSha: merge.receipt.testedMergeSha as string,
+    };
   } catch (error) {
     // Artifacts expire; a run whose receipts are gone leaves the mapping unverifiable, not violated.
-    if (error instanceof ToolFailure) return undefined;
+    if (error instanceof ToolFailure) return base;
     throw error;
   }
 }
@@ -89,9 +163,8 @@ async function testedMerge(config: SupermanConfig, context: ForgeContext, pull: 
  * The squash relates to the tested integration by content, not by SHA: it must
  * carry the tree of the merge CI tested, on a strict base and a best-effort one.
  */
-async function squashFindings(config: SupermanConfig, context: ForgeContext, pull: MergedPull) {
-  const merge = await testedMerge(config, context, pull);
-  if (!merge) {
+async function squashFindings(context: ForgeContext, pull: MergedPull, testedMergeSha: string | undefined) {
+  if (!testedMergeSha) {
     return { violations: [], notes: [`PR #${pull.number}: no CI receipt is left to map its squash; unverifiable`] };
   }
   const tree = async (sha: string) =>
@@ -103,11 +176,11 @@ async function squashFindings(config: SupermanConfig, context: ForgeContext, pul
       )
     ).commit.tree.sha;
   const squashTree = await tree(pull.merge_commit_sha);
-  const mergeTree = await tree(merge);
+  const mergeTree = await tree(testedMergeSha);
   if (squashTree === mergeTree) return { violations: [], notes: [] };
   return {
     violations: [
-      `PR #${pull.number}'s squash ${pull.merge_commit_sha} has tree ${squashTree}, not its tested merge ${merge}'s tree ${mergeTree}`,
+      `PR #${pull.number}'s squash ${pull.merge_commit_sha} has tree ${squashTree}, not its tested merge ${testedMergeSha}'s tree ${mergeTree}`,
     ],
     notes: [],
   };
@@ -130,8 +203,8 @@ async function directPushes(config: SupermanConfig, context: ForgeContext, since
 }
 
 async function findings(config: SupermanConfig, context: ForgeContext, since: string): Promise<Findings> {
-  const pulls = (
-    await list<MergedPull>(
+  const summaries = (
+    await list<PullSummary>(
       context,
       `repos/${context.repo}/pulls?state=closed&base=${config.forge.baseBranch}&sort=updated&direction=desc&per_page=100`,
       "the closed PRs",
@@ -139,17 +212,48 @@ async function findings(config: SupermanConfig, context: ForgeContext, since: st
   ).filter((pull) => Date.parse(pull.merged_at ?? "") >= Date.parse(since));
   const violations: string[] = [];
   const records: string[] = [];
-  for (const pull of pulls) {
-    violations.push(...(await mergeFindings(config, context, pull)));
-    const squash = await squashFindings(config, context, pull);
-    violations.push(...squash.violations);
+  const incidentInputs: AuditIncidentInput[] = [];
+  for (const entry of summaries) {
+    // GitHub's closed-PR list endpoint omits `merged_by`; read each merged PR directly.
+    const pull = await gh<MergedPull>(
+      context,
+      ["api", `repos/${context.repo}/pulls/${entry.number}`],
+      `PR #${entry.number}`,
+    );
+    const evidence = await runEvidence(config, context, pull);
+    const merge = await mergeFindings(config, context, pull, evidence.runCreatedAt);
+    const squash = await squashFindings(context, pull, evidence.testedMergeSha);
+    const prViolations = [...merge.violations, ...squash.violations];
+    violations.push(...prViolations);
+    const mergedBy = login(pull.merged_by);
     records.push(
-      `PR #${pull.number} head ${pull.head.sha} squash ${pull.merge_commit_sha} merged by ${login(pull.merged_by)} at ${pull.merged_at}`,
+      `PR #${pull.number} head ${pull.head.sha} squash ${pull.merge_commit_sha} merged by ${mergedBy} at ${pull.merged_at}`,
       ...squash.notes,
     );
+    incidentInputs.push({
+      pr: pull.number,
+      branch: pull.head.ref,
+      headSha: pull.head.sha,
+      ...(evidence.baseSha === undefined ? {} : { baseSha: evidence.baseSha }),
+      ...(evidence.testedMergeSha === undefined ? {} : { testedMergeSha: evidence.testedMergeSha }),
+      squashSha: pull.merge_commit_sha,
+      mergedAt: pull.merged_at,
+      mergedBy,
+      ...(merge.approver === undefined ? {} : { approver: merge.approver }),
+      ...(merge.approvedAt === undefined ? {} : { approvedAt: merge.approvedAt }),
+      ...(evidence.runId === undefined ? {} : { runId: evidence.runId }),
+      ...(evidence.runAttempt === undefined ? {} : { runAttempt: evidence.runAttempt }),
+      violations: prViolations,
+    });
   }
   const pushes = await directPushes(config, context, since);
-  return { records, merges: pulls.length, pushes: pushes.length, violations: [...violations, ...pushes] };
+  return {
+    records,
+    merges: summaries.length,
+    pushes: pushes.length,
+    violations: [...violations, ...pushes],
+    incidentInputs,
+  };
 }
 
 function summary(config: SupermanConfig, since: string, found: Findings): string {
@@ -174,7 +278,7 @@ export async function runAudit(options: AuditOptions): Promise<AuditResult> {
     const stdout =
       found.records.map((record) => `audit: ${record}\n`).join("") + summary(loaded.config, options.since, found);
     const stderr = found.violations.map((line) => `audit: ${line}\n`).join("");
-    return { code: found.violations.length ? 1 : 0, stdout, stderr };
+    return { code: found.violations.length ? 1 : 0, stdout, stderr, incidentInputs: found.incidentInputs };
   } catch (error) {
     if (error instanceof ToolFailure) return { code: 2, stdout: "", stderr: `audit: ${error.message}\n` };
     throw error;
