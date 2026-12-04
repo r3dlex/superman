@@ -949,6 +949,104 @@ test("SUP-002 rejects a Deno spawn outside the exec seam, a shell spawn and blan
   assert.match(bypassed.output, /node:child_process is not a Deno spawn API/u);
 });
 
+test("SUP-002 enforces the Deno exec boundary across product src/ sources", (t) => {
+  const outside = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
+  outside.write("src/tool.ts", 'const child = new Deno.Command("git", { args: ["status"] });\n');
+  const found = outside.check();
+  assert.equal(found.status, 1, found.output);
+  assert.match(found.output, /Deno\.Command outside the exec seam/u);
+
+  const seam = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
+  seam.write("src/exec.ts", 'const child = new Deno.Command("git", { args: ["status"] });\n');
+  const allowed = seam.check();
+  assert.equal(allowed.status, 0, allowed.output);
+
+  const shell = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
+  shell.write("src/exec.ts", 'const child = new Deno.Command("sh", { args: ["-c", "git status"] });\n');
+  const shelled = shell.check();
+  assert.equal(shelled.status, 1, shelled.output);
+  assert.match(shelled.output, /shell-equivalent spawn/u);
+
+  // Decision 56: src/templates/runtime.ts renders the hook body as string
+  // literals; real code in that file and literals in other files stay blocked.
+  const templateLiteral = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
+  templateLiteral.write(
+    "src/templates/runtime.ts",
+    "export const body = ['const status = await new Deno.Command(\"superman\", { args: [] }).spawn().status;'];\n",
+  );
+  const literalAllowed = templateLiteral.check();
+  assert.equal(literalAllowed.status, 0, literalAllowed.output);
+
+  const templateCode = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
+  templateCode.write("src/templates/runtime.ts", 'const status = new Deno.Command("superman", { args: [] });\n');
+  const codeBlocked = templateCode.check();
+  assert.equal(codeBlocked.status, 1, codeBlocked.output);
+  assert.match(codeBlocked.output, /Deno\.Command outside the exec seam/u);
+
+  const templateComment = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
+  templateComment.write("src/templates/runtime.ts", '// new Deno.Command("superman")\nexport const ok = 1;\n');
+  const commentBlocked = templateComment.check();
+  assert.equal(commentBlocked.status, 1, commentBlocked.output);
+  assert.match(commentBlocked.output, /Deno\.Command outside the exec seam/u);
+
+  const templateInterpolation = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
+  templateInterpolation.write(
+    "src/templates/runtime.ts",
+    'export const s = `${new Deno.Command("superman", { args: [] }).spawn()}`;\n',
+  );
+  const interpolationBlocked = templateInterpolation.check();
+  assert.equal(interpolationBlocked.status, 1, interpolationBlocked.output);
+  assert.match(interpolationBlocked.output, /Deno\.Command outside the exec seam/u);
+
+  const templateCommentQuote = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
+  templateCommentQuote.write(
+    "src/templates/runtime.ts",
+    'let a = 1;\nconst x = a++ / 2; // `\nfunction f() { return /`/; }\nconst status = new Deno.Command("superman", { args: [] });\n',
+  );
+  const commentQuoteBlocked = templateCommentQuote.check();
+  assert.equal(commentQuoteBlocked.status, 1, commentQuoteBlocked.output);
+  assert.match(commentQuoteBlocked.output, /Deno\.Command outside the exec seam/u);
+
+  const templateComputed = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
+  templateComputed.write("src/templates/runtime.ts", 'const C = Deno["Command"];\nexport { C };\n');
+  const computedBlocked = templateComputed.check();
+  assert.equal(computedBlocked.status, 1, computedBlocked.output);
+  assert.match(computedBlocked.output, /Deno\.Command outside the exec seam/u);
+
+  const mjsOutside = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
+  mjsOutside.write("src/tool.mjs", 'const child = new Deno.Command("git", { args: ["status"] });\n');
+  const mjsBlocked = mjsOutside.check();
+  assert.equal(mjsBlocked.status, 1, mjsBlocked.output);
+  assert.match(mjsBlocked.output, /Deno\.Command outside the exec seam/u);
+
+  const templateShell = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
+  templateShell.write(
+    "src/templates/runtime.ts",
+    'export const body = [\'const status = await new Deno.Command("sh", { args: ["-c", "id"] }).spawn();\'];\n',
+  );
+  const templateShellBlocked = templateShell.check();
+  assert.equal(templateShellBlocked.status, 1, templateShellBlocked.output);
+  assert.match(templateShellBlocked.output, /shell-equivalent spawn/u);
+
+  const templateChildProcess = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
+  templateChildProcess.write("src/templates/runtime.ts", 'import { spawn } from "node:child_process";\n');
+  const childProcessBlocked = templateChildProcess.check();
+  assert.equal(childProcessBlocked.status, 1, childProcessBlocked.output);
+  assert.match(childProcessBlocked.output, /child_process imported outside src\/exec\.ts/u);
+
+  const nestedSeam = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
+  nestedSeam.write("src/a/exec.ts", 'const child = new Deno.Command("git", { args: ["status"] });\n');
+  const nestedBlocked = nestedSeam.check();
+  assert.equal(nestedBlocked.status, 1, nestedBlocked.output);
+  assert.match(nestedBlocked.output, /Deno\.Command outside the exec seam/u);
+
+  const otherLiteral = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
+  otherLiteral.write("src/other.ts", "export const body = 'new Deno.Command(\"superman\")';\n");
+  const otherBlocked = otherLiteral.check();
+  assert.equal(otherBlocked.status, 1, otherBlocked.output);
+  assert.match(otherBlocked.output, /Deno\.Command outside the exec seam/u);
+});
+
 test("SUP-003 rejects a shell or Python file and a non-Node hook shebang in the Deno runtime graph", (t) => {
   const tracked = fixture(t, "SUP-003", "no-sh-py", "0003-zero-runtime-deps-typescript-only.md");
   tracked.write(".superman/deno-bootstrap/build.sh", "#!/bin/sh\nexit 0\n");
@@ -1036,7 +1134,7 @@ test("SUP-006 rejects fast mode, a floating tsrs pin and a remote type input on 
   assert.equal(allowed.status, 0, allowed.output);
 });
 
-test("the Deno rules leave the Node product tree to the Node rules", (t) => {
+test("SUP-006 leaves product sources to the Node rules while checking Deno config anywhere, and SUP-002 ignores plain flags in src/", (t) => {
   const exec = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
   exec.write("src/app.ts", 'const flags = ["-A"];\nexport const value = flags.length;\n');
   exec.write("src/editor.ts", "// A local editor may use --fast in a watch loop.\nexport const value = 1;\n");

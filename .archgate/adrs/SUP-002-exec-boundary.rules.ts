@@ -12,16 +12,99 @@ const CHILD_PROCESS =
   /(from\s+["'](node:)?child_process["'])|(require\(\s*["'](node:)?child_process["']\s*\))|(import\(\s*["'](node:)?child_process["']\s*\))/u;
 const SHELL_TRUE = /\bshell\s*:\s*true\b/u;
 
-// The Deno runtime graph as it exists today: the operational Deno root and the
-// Deno candidate surface, plus the Deno configuration inputs. The product
-// `src/` tree stays Node until ticket 01 and row 11 port it, so it is not part
-// of the Deno graph yet. Archgate 0.61.0's rule-file security scan blocks
-// imports between rule files, so this vocabulary is repeated verbatim in
-// SUP-001, SUP-002, SUP-003 and SUP-006 and must stay identical.
+// The Deno runtime graph plus the product `src/` tree (ticket 34, bullet 2):
+// product code already executes under Deno behind `src/exec.ts`, so SUP-002
+// enforces the Deno spawn boundary across `src/` too. SUP-001, SUP-003 and
+// SUP-006 keep their bootstrap-only `DENO_SOURCE` scope until Row A1 (Deno
+// cutover). Archgate 0.61.0's rule-file security scan blocks imports between
+// rule files, so the shared vocabulary is repeated here.
 const SOURCE = /\.[cm]?[jt]sx?$/u;
-const DENO_SOURCE = /^(?:\.superman\/deno-bootstrap\/|\.scratch\/superman-v0\/)/u;
+const DENO_SOURCE = /^(?:src\/|\.superman\/deno-bootstrap\/|\.scratch\/superman-v0\/)/u;
 const DENO_CONFIG = /(?:^|\/)(?:deno\.jsonc?|import_map\.json)$/u;
 const DENO_ROOT = /^\.superman\/deno-bootstrap\//u;
+// Decision 56: `src/templates/runtime.ts` renders the generated hook body as
+// string literals naming `Deno.Command`. That file alone is checked via the
+// TypeScript AST (`MemberExpression` + comments) so string literals do not
+// false-positive while executable code, `${...}` template expressions,
+// comments, `SHELL_EXECUTABLE` and every other `src/` file are checked strictly.
+const GENERATED_HOOK_TEMPLATE = "src/templates/runtime.ts";
+const SPAWN_APIS = new Set(["Command", "run", "spawn"]);
+
+function memberSpawnApi(node: EsTreeNode): string | undefined {
+  const object = node.object as EsTreeNode | undefined;
+  const property = node.property as EsTreeNode | undefined;
+  if (object?.type !== "Identifier" || object.name !== "Deno" || !property) return undefined;
+  if (!node.computed && property.type === "Identifier" && SPAWN_APIS.has(String(property.name))) {
+    return String(property.name);
+  }
+  if (node.computed && property.type === "Literal" && SPAWN_APIS.has(String(property.value))) {
+    return String(property.value);
+  }
+  return undefined;
+}
+
+async function checkGeneratedHookTemplate(ctx: RuleContext, file: string): Promise<void> {
+  const tree = await ctx.ast(file, "typescript", { comments: true });
+  for (const node of ctx.findAstNodes(tree, "MemberExpression")) {
+    const api = memberSpawnApi(node);
+    if (!api) continue;
+    ctx.report.violation({
+      message: `Deno.${api} outside the exec seam`,
+      file,
+      line: node.loc?.start.line ?? 1,
+      fix: "Call the spawn helper exported by the runtime's exec.ts instead",
+    });
+  }
+  for (const comment of tree.comments ?? []) {
+    const match = DENO_SPAWN.exec(comment.value);
+    if (!match) continue;
+    ctx.report.violation({
+      message: `Deno.${match[1]} outside the exec seam`,
+      file,
+      line: comment.loc.start.line,
+      fix: "Call the spawn helper exported by the runtime's exec.ts instead",
+    });
+  }
+}
+
+async function checkDenoSpawns(ctx: RuleContext, file: string): Promise<void> {
+  if (file === GENERATED_HOOK_TEMPLATE) {
+    await checkGeneratedHookTemplate(ctx, file);
+    return;
+  }
+  for (const m of await ctx.grep(file, DENO_SPAWN)) {
+    const match = DENO_SPAWN.exec(m.content);
+    if (!match) continue;
+    ctx.report.violation({
+      message: `Deno.${match[1]} outside the exec seam`,
+      file: m.file,
+      line: m.line,
+      fix: "Call the spawn helper exported by the runtime's exec.ts instead",
+    });
+  }
+}
+
+async function checkDenoSourceFile(ctx: RuleContext, file: string): Promise<void> {
+  if (!isExecSeam(file)) await checkDenoSpawns(ctx, file);
+  if (!NODE_SOURCE.test(file)) {
+    for (const m of await ctx.grep(file, SHELL_TRUE)) {
+      ctx.report.violation({
+        message: "shell: true is not allowed",
+        file: m.file,
+        line: m.line,
+        fix: "Pass an argv array to Deno.Command; never spawn a shell interpreter",
+      });
+    }
+  }
+  for (const m of await ctx.grep(file, SHELL_EXECUTABLE)) {
+    ctx.report.violation({
+      message: "Deno shell-equivalent spawn is not allowed",
+      file: m.file,
+      line: m.line,
+      fix: "Pass an argv array to Deno.Command; never spawn a shell interpreter",
+    });
+  }
+}
 
 // ADR 0016: `Deno.Command` is the sole Deno spawn API and it belongs to the
 // runtime's exec seam. No shell, no `node:child_process` bypass and no blanket
@@ -79,35 +162,7 @@ export default {
       async check(ctx) {
         for (const file of ctx.scopedFiles) {
           const source = SOURCE.test(file) && DENO_SOURCE.test(file);
-          if (source) {
-            if (!isExecSeam(file)) {
-              for (const m of await ctx.grep(file, DENO_SPAWN)) {
-                const api = DENO_SPAWN.exec(m.content)?.[1] ?? "Command";
-                ctx.report.violation({
-                  message: `Deno.${api} outside the exec seam`,
-                  file: m.file,
-                  line: m.line,
-                  fix: "Call the spawn helper exported by the runtime's exec.ts instead",
-                });
-              }
-            }
-            for (const m of await ctx.grep(file, SHELL_TRUE)) {
-              ctx.report.violation({
-                message: "shell: true is not allowed",
-                file: m.file,
-                line: m.line,
-                fix: "Pass an argv array to Deno.Command; never spawn a shell interpreter",
-              });
-            }
-            for (const m of await ctx.grep(file, SHELL_EXECUTABLE)) {
-              ctx.report.violation({
-                message: "Deno shell-equivalent spawn is not allowed",
-                file: m.file,
-                line: m.line,
-                fix: "Pass an argv array to Deno.Command; never spawn a shell interpreter",
-              });
-            }
-          }
+          if (source) await checkDenoSourceFile(ctx, file);
           if (DENO_ROOT.test(file)) {
             for (const m of await ctx.grep(file, CHILD_PROCESS)) {
               ctx.report.violation({

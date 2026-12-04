@@ -36,6 +36,8 @@ interface LiteralFixture {
 interface AstFixture {
   language: Language;
   literals: LiteralFixture[];
+  members?: Record<string, unknown>[];
+  comments?: { type: string; value: string; loc: { start: { line: number; column: number } } }[];
   error?: string;
 }
 
@@ -114,6 +116,7 @@ function fixture(t: TestContext, initial: Record<string, string> = {}) {
           return tree;
         },
         findAstNodes(tree, type) {
+          if (type === "MemberExpression") return (tree.members ?? []) as LiteralFixture[];
           assert.equal(type, "Literal");
           return tree.literals;
         },
@@ -447,7 +450,7 @@ test("SUP-002 reports a shell spawn, a node:child_process import and a blanket p
   ]);
 });
 
-test("SUP-002 leaves the Node product tree to the Node rules", async (t) => {
+test("SUP-002 keeps shell: true on no-shell-true in src/ and checks Deno spawns in src/ with decision 56's runtime.ts allowance", async (t) => {
   const repo = fixture(t, {
     "src/app.ts": 'import { spawn } from "node:child_process";\nconst options = { shell: true };\n',
     "docs/app.ts": 'import { spawn } from "node:child_process";\nconst options = { shell: true };\n',
@@ -459,6 +462,57 @@ test("SUP-002 leaves the Node product tree to the Node rules", async (t) => {
     { message: "shell: true is not allowed", file: "src/app.ts", line: 2 },
   ]);
   assert.deepEqual(await repo.check("SUP-002", "deno-exec-boundary"), []);
+
+  const product = fixture(t, {
+    "src/exec.ts": 'const child = new Deno.Command("git", { args: ["status"] });\n',
+    "src/a/exec.ts": 'const child = new Deno.Command("git", { args: ["status"] });\n',
+    "src/other.ts": "export const text = 'new Deno.Command(\"superman\")';\n",
+    "src/templates/runtime.ts":
+      'export const lines = [\'new Deno.Command("superman")\'];\nconst shell = \'new Deno.Command("sh", { args: ["-c", "id"] })\';\n',
+  });
+  const found = diagnostics(
+    await product.check("SUP-002", "deno-exec-boundary", {
+      ast: {
+        "src/templates/runtime.ts": {
+          language: "typescript",
+          literals: [],
+          members: [
+            {
+              type: "MemberExpression",
+              computed: false,
+              object: { type: "Identifier", name: "console" },
+              property: { type: "Identifier", name: "log" },
+            },
+            {
+              type: "MemberExpression",
+              computed: false,
+              object: { type: "Identifier", name: "Deno" },
+              property: { type: "Identifier", name: "Command" },
+              loc: { start: { line: 4, column: 0 } },
+            },
+            {
+              type: "MemberExpression",
+              computed: true,
+              object: { type: "Identifier", name: "Deno" },
+              property: { type: "Literal", value: "run" },
+            },
+          ],
+          comments: [
+            { type: "line", value: " ordinary comment", loc: { start: { line: 1, column: 0 } } },
+            { type: "line", value: ' new Deno.Command("superman")', loc: { start: { line: 5, column: 0 } } },
+          ],
+        },
+      },
+    }),
+  );
+  assert.deepEqual(found, [
+    { message: "Deno.Command outside the exec seam", file: "src/a/exec.ts", line: 1 },
+    { message: "Deno.Command outside the exec seam", file: "src/other.ts", line: 1 },
+    { message: "Deno.Command outside the exec seam", file: "src/templates/runtime.ts", line: 4 },
+    { message: "Deno.run outside the exec seam", file: "src/templates/runtime.ts", line: 1 },
+    { message: "Deno.Command outside the exec seam", file: "src/templates/runtime.ts", line: 5 },
+    { message: "Deno shell-equivalent spawn is not allowed", file: "src/templates/runtime.ts", line: 2 },
+  ]);
 });
 
 test("SUP-003 forbids shell and Python paths but checks only hooks for the exact Node shebang", async (t) => {

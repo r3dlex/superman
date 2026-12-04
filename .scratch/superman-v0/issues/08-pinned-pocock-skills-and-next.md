@@ -6,7 +6,7 @@
 
 **Blocked by:** 03
 
-**Status:** blocked
+**Status:** ready-for-agent
 
 **Kind:** behavior
 
