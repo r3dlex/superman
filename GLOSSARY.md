@@ -99,8 +99,8 @@ A generated mutant that the compiler refuses to build, so no test can run agains
 _Avoid_: unviable, invalid mutant
 
 **Mutant budget**:
-The most mutants one mutation engine's pull-request selection may hold for the fast check; a larger selection is measured in the slow lane instead.
-_Avoid_: ratchet (a ratchet only tightens), threshold
+The most mutants one mutation engine's pull-request selection may hold in the fast lane; a larger selection is measured in the slow lane instead.
+_Avoid_: ratchet (a ratchet only tightens), threshold, a mutant's budget (one mutant's time limit is its timeout)
 
 **Receipt**:
 The evidence record of one gate run, including its inputs, outcomes and evaluated revisions. A PR integration receipt distinguishes the PR head, tested base and tested merge result.
