@@ -1513,7 +1513,7 @@ Next: the first open row of [gate1-checklist.md](gate1-checklist.md).
 | 04 | M5 | Controlled Lefthook pre-commit and byte-stable init | 02 | `spec/superman-v0-dogfood-init`: hook/config/pins/lifecycle settings, AGENTS block; safe local hooksPath only |
 | 05 | M6 | Path policy, traceability and test-first gates | 04 | none (CI switch waits for 06) |
 | 06 | M7 | Ratchets and the switch to `superman gate ci` | 05 | `spec/superman-v0-gate-ci`: parity-proved replacement preserving §8 profiles/checks; retire only superseded bootstrap tooling, not evidence/writers; its broad-audit activation waits for ticket 38 (decision 59) |
-| 07 | M8 | `superman merge-ready` and `superman audit` | 03 | none |
+| 07 | M8 | `superman merge-ready` and `superman audit` | 03 | `spec/superman-v0-merge-ready-config`: a reviewed `superman.config.json` naming today's required checks (decision 59) |
 | 08 | M9 | Pinned skills, next and atomic shared claims | 03 | Catalog/lock/settings pin; runtime Markdown remains a declared input |
 | 09 | M10 | Overlay skills `ship` and `adr-rule` | 08, 07, 05 | `superman` catalog entry; also owns `plan-critic` (M15), activated when a spec needs it |
 | 10 | M10b | Harness plugin manifests from one release tree | 09 | `.agents/plugins/marketplace.json`, `.claude-plugin/marketplace.json` `superman` entry |
