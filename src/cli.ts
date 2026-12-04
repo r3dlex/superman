@@ -1,4 +1,5 @@
 /** Answers the CLI's arguments with an exit code from spec §5.2 and the text of both streams. */
+import { runAudit } from "./audit.ts";
 import { init } from "./commands/init.ts";
 import { runDoctor } from "./doctor.ts";
 import type { ExecHost } from "./exec.ts";
@@ -18,7 +19,8 @@ export type RunOptions = {
 export type RunResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
 
 const USAGE =
-  "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr>\n";
+  "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr> | audit [--since <date>]\n";
+const DAY = 86_400_000;
 
 export async function run(args: readonly string[], options: RunOptions = { cwd: process.cwd() }): Promise<RunResult> {
   if (args.length === 1 && args[0] === "--version") {
@@ -80,7 +82,23 @@ export async function run(args: readonly string[], options: RunOptions = { cwd: 
     }
   }
   if (args[0] === "merge-ready") return mergeReady(args.slice(1), options);
+  if (args[0] === "audit") return audit(args.slice(1), options);
   return { code: 2, stdout: "", stderr: USAGE };
+}
+
+/** `superman audit [--since <date>]`: an ISO date, or by default the last seven days. */
+async function audit(rest: readonly string[], options: RunOptions): Promise<RunResult> {
+  const date = rest[1];
+  const given = rest.length === 2 && rest[0] === "--since" && date !== undefined;
+  if (rest.length !== 0 && !(given && /^\d{4}-\d{2}-\d{2}/u.test(date) && !Number.isNaN(Date.parse(date)))) {
+    return { code: 2, stdout: "", stderr: USAGE };
+  }
+  const since = given ? date : new Date((options.now ?? Date.now)() - 7 * DAY).toISOString().slice(0, 10);
+  try {
+    return await runAudit({ cwd: options.cwd, host: options.host, env: options.env, since });
+  } catch {
+    return { code: 2, stdout: "", stderr: "audit: tool failure\n" };
+  }
 }
 
 /** `superman merge-ready <pr>`: exactly one PR number, as GitHub numbers them. */

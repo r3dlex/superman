@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { loadConfigOrFail, type SupermanConfig } from "./config.ts";
 import { type ExecHost, exec } from "./exec.ts";
+import { gh, latestApproverReview, pages, type Review, reviewsOf, ToolFailure } from "./forge.ts";
 import { branchTemplate } from "./glob.ts";
 import { createIdentity } from "./identity.ts";
 import { receiptDirectory, writeReceipt } from "./receipt.ts";
@@ -19,13 +20,6 @@ export type MergeReadyOptions = {
 };
 
 export type MergeReadyResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
-
-class ToolFailure extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ToolFailure";
-  }
-}
 
 type CheckIdentity = {
   workflow: string;
@@ -52,7 +46,6 @@ type Pull = {
   mergeable?: boolean | null;
   mergeable_state?: string;
 };
-type Review = { id: number; user: { login: string }; state: string; commit_id: string; submitted_at: string };
 type RequiredCheck = { workflow: string; job: string; app: string };
 type Run = { id: number; path: string; head_branch: string; run_number: number; run_attempt: number };
 type Job = { id: number; name: string; conclusion: string | null; run_attempt: number };
@@ -73,8 +66,6 @@ type Integration = { pull: Pull; runs: Run[]; base: Base };
 type Verdict = { pull: Pull; approval?: Review; base: Base; reasons: string[]; strict: boolean };
 type PrKind = "spec" | "ticket" | "chore";
 
-// A comment neither grants nor withdraws an approval, so only these states decide.
-const DECIDING = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
 // A gate's outcome statuses (spec §5.5), with the ci stage's slow-lane deferral (decision 52).
 const OUTCOMES = new Set(["pass", "n/a", "unarmed", "fail", "deferred"]);
 // §5.4's chore kinds are patterns, not configured templates.
@@ -99,22 +90,6 @@ const CONDITIONS: [string, string][] = [
   ["§9.2 condition 6", "condition 6:"],
 ];
 
-async function gh<T>(context: Context, args: string[], what: string): Promise<T> {
-  const result = await exec(["gh", ...args], { cwd: context.cwd, env: context.env }, context.host);
-  if (result.error || result.status !== 0) throw new ToolFailure(`cannot read ${what}`);
-  try {
-    return JSON.parse(result.stdout) as T;
-  } catch {
-    throw new ToolFailure(`cannot parse ${what}`);
-  }
-}
-
-/** Every page of a paginated list, each page's array under `key`. */
-async function pages<T>(context: Context, path: string, key: string, what: string): Promise<T[]> {
-  const all = await gh<Record<string, T[]>[]>(context, ["api", "--paginate", "--slurp", path], what);
-  return all.flatMap((page) => page[key] ?? []);
-}
-
 async function receipts(context: Context, run: Run): Promise<Receipt[]> {
   const directory = mkdtempSync(join(tmpdir(), "superman-merge-ready-"));
   try {
@@ -136,13 +111,6 @@ async function receipts(context: Context, run: Run): Promise<Receipt[]> {
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-}
-
-function latestApproverReview(reviews: Review[], approvers: string[]): Review | undefined {
-  return reviews
-    .filter((review) => approvers.includes(review.user?.login) && DECIDING.has(review.state))
-    .sort((left, right) => left.submitted_at.localeCompare(right.submitted_at))
-    .at(-1);
 }
 
 /** Condition 1: the agent identity authored the PR from the repository it pushes to. */
@@ -371,13 +339,7 @@ function pinLine(branch: string, strict: boolean): string {
 async function check(config: SupermanConfig, context: Context, number: string): Promise<Verdict> {
   const repo = config.forge.repo;
   const pull = await gh<Pull>(context, ["api", `repos/${repo}/pulls/${number}`], "the PR");
-  const reviews = (
-    await gh<Review[][]>(
-      context,
-      ["api", "--paginate", "--slurp", `repos/${repo}/pulls/${number}/reviews?per_page=100`],
-      "the PR's reviews",
-    )
-  ).flat();
+  const reviews = await reviewsOf(context, number);
   const branch = await gh<{ commit: { sha: string } }>(
     context,
     ["api", `repos/${repo}/branches/${config.forge.baseBranch}`],

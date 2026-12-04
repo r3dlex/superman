@@ -134,7 +134,7 @@ test("doctor refuses extra arguments with the usage line", async () => {
     code: 2,
     stdout: "",
     stderr:
-      "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr>\n",
+      "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr> | audit [--since <date>]\n",
   });
 });
 

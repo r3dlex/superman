@@ -51,7 +51,7 @@ test("the Deno entry writes a refused argument's usage to stderr and exits 2", a
   expect(await runEntry(["no-such-command"])).toEqual({
     stdout: "",
     stderr:
-      "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr>\n",
+      "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr> | audit [--since <date>]\n",
     code: 2,
   });
 });

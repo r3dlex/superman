@@ -583,7 +583,7 @@ test.each([[["merge-ready"]], [["merge-ready", "42", "43"]], [["merge-ready", "#
       code: 2,
       stdout: "",
       stderr:
-        "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr>\n",
+        "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr> | audit [--since <date>]\n",
     });
   },
 );
