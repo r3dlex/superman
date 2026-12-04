@@ -1077,7 +1077,7 @@ Generation/activation fixtures must prove these ordered steps:
 6. The base is configured `main`, the PR is mergeable, and evidence covers the current base. Public Superman also has strict server-side up-to-date protection. A changed head needs a new exact-head approval; a changed base needs fresh integration evidence. Private lx has only best-effort checks at this point and audit afterward, not an atomic base-freshness guarantee.
 7. The merge itself is checked by `audit`: in App mode the merge actor must be an approver; a merge by the App is flagged even after approval. *(M1: moved here from between items 1 and 2.)*
 
-**Arming order (2026-12-04, decision 59).** Ticket 07 arms conditions 1–4 and 6, condition 5's kind check and `audit`'s condition 7 from the evidence today's CI publishes. Until ticket 38 lands, condition 5's path recomputation and the §5.5/§8/§5.10 identity and §5.4 mutation-audit checks report `unarmed` (reason `ticket 38`), never `pass`, and the output names them beside the printed command. CI's G4 stays the path-policy check meanwhile.
+**Arming order (2026-12-04, decision 59).** Ticket 07 builds conditions 1–4 and 6, condition 5's PR-kind check (the head branch names exactly one PR kind under the configured branch templates, and every CI receipt names that branch) and `audit`'s condition 7, from the evidence today's CI publishes. Ticket 38 builds condition 5's path policy, recomputed from the forge; the §5.5/§8 execution identities with complete quality accounting; the §5.10 runtime identities; and §5.4's mutation-audit consequences. Until ticket 38 lands, merge-ready declares its scope: its receipt and output list the checks it ran and name ticket 38 for the rest, with no status for those, and it prints the command when every check in scope holds. The approver checks the rest by hand, as merges use this section's raw checklist today.
 
 **Output:**
 - On success, a receipt plus the merge command pinned to the SHA (`--match-head-commit`). It fails if the head moved.
@@ -1358,7 +1358,7 @@ Ticket 01 then starts under today's Node gates. The Deno evaluator replaces them
 | M08 | André's review of the campaign's raw outcomes and dispositions moved to the Deno cutover; the baseline read-back follows M05 to ticket 06; §13's outcome/cost recording moved to ticket 06 (existing criterion) |
 | SB01–SB06 | Done: RB1–RB4, `ea544b0` |
 | Done 1 | Raw enforcement is pre-wired: the three required legs ran green at `90dc0af` (run 43611300555), `30173dd` (run 42868894752) and `ea544b0` (run 42833718057). Its Deno prerequisite part moved to the Deno cutover; ticket 01's own tool execution is rows 1–2 |
-| Done 2 | Protection, the x64 runner and Archgate arm64 are rows 4–6. §8.4's inventory moved to the runner routing follow-up; App, installation and execution-identity evidence moved to tickets 03 and 07 (existing criteria) |
+| Done 2 | Protection, the x64 runner and Archgate arm64 are rows 4–6. §8.4's inventory moved to the runner routing follow-up; App, installation and execution-identity evidence moved to tickets 03 and 07 (existing criteria), and 07's execution identities on to ticket 38 (decision 59) |
 | Done 3 | Ticket 01's PR records the first product measurements, and `spec/superman-v0--baselines` records the baseline before ticket 02. The bounded profile's acceptance follows M08. The broad profile still initializes from its first accepted audit |
 | Done 4 | Row 7. Until ticket 07 provides `merge-ready`, merges use §9.2's raw forge checklist and the head-matched merge command |
 
@@ -1512,7 +1512,7 @@ Next: the first open row of [gate1-checklist.md](gate1-checklist.md).
 | 03 | M4 | `superman doctor` refuses approver identities | 02 | none |
 | 04 | M5 | Controlled Lefthook pre-commit and byte-stable init | 02 | `spec/superman-v0-dogfood-init`: hook/config/pins/lifecycle settings, AGENTS block; safe local hooksPath only |
 | 05 | M6 | Path policy, traceability and test-first gates | 04, spec/superman-v0-deno-cutover | none (CI switch waits for 06; waits for Row A1 per decision 60) |
-| 06 | M7 | Ratchets and the switch to `superman gate ci` | 05 | `spec/superman-v0-gate-ci`: parity-proved replacement preserving §8 profiles/checks; retire only superseded bootstrap tooling, not evidence/writers |
+| 06 | M7 | Ratchets and the switch to `superman gate ci` | 05 | `spec/superman-v0-gate-ci`: parity-proved replacement preserving §8 profiles/checks; retire only superseded bootstrap tooling, not evidence/writers; its broad-audit activation waits for ticket 38 (decision 59) |
 | 07 | M8 | `superman merge-ready` and `superman audit` | 03 | none |
 | 08 | M9 | Pinned skills, next and atomic shared claims | 03 | Catalog/lock/settings pin; runtime Markdown remains a declared input |
 | 09 | M10 | Overlay skills `ship` and `adr-rule` | 08, 07, 05 | `superman` catalog entry; also owns `plan-critic` (M15), activated when a spec needs it |
