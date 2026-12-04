@@ -387,7 +387,7 @@ test.each([
   ["another workflow's run", { id: 697, run_number: 6, path: ".github/workflows/other.yml" }],
 ])("%s does not map the squash", async (_, other) => {
   const forge = cleanForge();
-  forge.runs = [...forge.runs, { ...forge.runs[0], ...other }];
+  forge.runs = [{ ...forge.runs[0], ...other }, ...forge.runs];
   forge.receipts[String(other.id)] = { schema: "superman.receipt/1", testedMergeSha: sha("9") };
   forge.trees[sha("9")] = sha("6");
   const result = await audit(forge);
