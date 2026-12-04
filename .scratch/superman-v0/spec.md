@@ -1077,6 +1077,8 @@ Generation/activation fixtures must prove these ordered steps:
 6. The base is configured `main`, the PR is mergeable, and evidence covers the current base. Public Superman also has strict server-side up-to-date protection. A changed head needs a new exact-head approval; a changed base needs fresh integration evidence. Private lx has only best-effort checks at this point and audit afterward, not an atomic base-freshness guarantee.
 7. The merge itself is checked by `audit`: in App mode the merge actor must be an approver; a merge by the App is flagged even after approval. *(M1: moved here from between items 1 and 2.)*
 
+**Arming order (2026-12-04, decision 59).** Ticket 07 arms conditions 1–4 and 6, condition 5's kind check and `audit`'s condition 7 from the evidence today's CI publishes. Until ticket 38 lands, condition 5's path recomputation and the §5.5/§8/§5.10 identity and §5.4 mutation-audit checks report `unarmed` (reason `ticket 38`), never `pass`, and the output names them beside the printed command. CI's G4 stays the path-policy check meanwhile.
+
 **Output:**
 - On success, a receipt plus the merge command pinned to the SHA (`--match-head-commit`). It fails if the head moved.
 - On failure, one reason line per failed condition.
@@ -1352,7 +1354,7 @@ Ticket 01 then starts under today's Node gates. The Deno evaluator replaces them
 | M04 | Done at local darwin-arm64 scope: MP3, landed in `f86c93c` |
 | M05 | Moved to ticket 06 (MP4 waits) |
 | M06 | Moved to ticket 06 |
-| M07 | The audit workflow, cadence and freshness clock moved to ticket 06; their merge consequences moved to ticket 07 |
+| M07 | The audit workflow, cadence and freshness clock moved to ticket 06; their merge consequences moved to ticket 07, then to ticket 38 (decision 59) |
 | M08 | André's review of the campaign's raw outcomes and dispositions moved to the Deno cutover; the baseline read-back follows M05 to ticket 06; §13's outcome/cost recording moved to ticket 06 (existing criterion) |
 | SB01–SB06 | Done: RB1–RB4, `ea544b0` |
 | Done 1 | Raw enforcement is pre-wired: the three required legs ran green at `90dc0af` (run 43611300555), `30173dd` (run 42868894752) and `ea544b0` (run 42833718057). Its Deno prerequisite part moved to the Deno cutover; ticket 01's own tool execution is rows 1–2 |
@@ -1490,7 +1492,7 @@ Next: the first open row of [gate1-checklist.md](gate1-checklist.md).
 | M7b | Change-aware checks and cache, required before first usable release | Tickets 12–24: all v0 adapters, verified-project typechecks, declared process/runtime inputs, allowlisted caches, attributed incidents and fresh safety ledger, separate writers and GEN-002 adoption | Narrow unit tests are selected while declared broad process tests remain; typecheck fallback, stale ledger/cache incidents and PR write rejection are fixture-proven; reviewed activation is live |
 | M7c | Governed knowledge/context, **IN v0 (M1 amendment 4)** | Tickets 27–32: vault/scaffold, full-parser G12, wiki-ingest/wiki-lint, optional CodeGraph integration and Superman's own wiki | Protected imports/policy, change-aware blocking G12 on all PR kinds, nightly human-reviewed maintenance and context-only CodeGraph proven/activated before release |
 | M7d | Polyglot G6 engines, **in v0 (2026-12-01)** | Tickets 35–37: the engine seam, declarations and pins; muex for Elixir; cargo-mutants for Rust; then `spec/superman-v0-engine-ci` | Engine fixtures prove the outcome mapping, selection and refusals; the real-tool tests pass on Linux-arm64; an adopting repository runs an engine only after its own adoption proof |
-| M8 | `superman merge-ready` + `audit` | §9.2 checks via `gh api`; receipt; merge command | First real ticket PR merged through it |
+| M8 | `superman merge-ready` + `audit` | §9.2 checks via `gh api` (tickets 07 and 38, decision 59); receipt; merge command | First real ticket PR merged through it |
 | M9 | Pinned skills, next and shared claims | Pin/hash/drift policy plus atomic clone-wide worktree claims and existing-PR exclusion | Pin/handoff fixtures pass; concurrent agents cannot take the same ticket; completion comes only from merged-base state |
 | M10 | Overlay `ship` + `adr-rule` (+ `plugin.json`) | ≤150 / ≤80 lines; SUP-004 enforces the sizes | Next ticket shipped end-to-end through `ship` |
 | M10b | Harness manifests (M1 amendment, §12.1) | `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, repo marketplaces, `skills sync --harness` | Extracted source/assets tree installs in all three harnesses and `ship` loads; final compiled-archive parity follows in 33 |
@@ -1515,7 +1517,7 @@ Next: the first open row of [gate1-checklist.md](gate1-checklist.md).
 | 08 | M9 | Pinned skills, next and atomic shared claims | 03 | Catalog/lock/settings pin; runtime Markdown remains a declared input |
 | 09 | M10 | Overlay skills `ship` and `adr-rule` | 08, 07, 05 | `superman` catalog entry; also owns `plan-critic` (M15), activated when a spec needs it |
 | 10 | M10b | Harness plugin manifests from one release tree | 09 | `.agents/plugins/marketplace.json`, `.claude-plugin/marketplace.json` `superman` entry |
-| 11 | M11 | MIT/tag-authorized Deno usable release | 10, 24, 32, 33, 36, 37, spec/superman-v0-dogfood-init, spec/superman-v0-gate-ci, spec/superman-v0-skills-pin, spec/superman-v0-overlay-catalog, spec/superman-v0-harness-catalogs, spec/superman-v0-remote-cache, spec/superman-v0-affected, spec/superman-v0-vault, spec/superman-v0-wiki-gate, spec/superman-v0-wiki-skills, spec/superman-v0-wiki-maintenance, spec/superman-v0-codegraph, spec/superman-v0-engine-ci | `spec/superman-v0-release`: workflow/uploader and final settings; MIT/release-assets adoption already precedes 33. Re-adds npm manifest fields only if a reviewed npm distribution returns |
+| 11 | M11 | MIT/tag-authorized Deno usable release | 10, 24, 32, 33, 36, 37, 38, spec/superman-v0-dogfood-init, spec/superman-v0-gate-ci, spec/superman-v0-skills-pin, spec/superman-v0-overlay-catalog, spec/superman-v0-harness-catalogs, spec/superman-v0-remote-cache, spec/superman-v0-affected, spec/superman-v0-vault, spec/superman-v0-wiki-gate, spec/superman-v0-wiki-skills, spec/superman-v0-wiki-maintenance, spec/superman-v0-codegraph, spec/superman-v0-engine-ci | `spec/superman-v0-release`: workflow/uploader and final settings; MIT/release-assets adoption already precedes 33. Re-adds npm manifest fields only if a reviewed npm distribution returns |
 | 12 | M7b | Change model, provider interface and the receipt `affected` block **(M1 amendment 3)** | 06 | none |
 | 13 | M7b | Change-aware gates (tests, Stryker `--mutate`, jscpd, Archgate, Biome) | 12 | none (CI wiring in 24) |
 | 14 | M7b | TS/JS import-graph provider | 12 | none |
@@ -1542,6 +1544,7 @@ Next: the first open row of [gate1-checklist.md](gate1-checklist.md).
 | 35 | M7d | Mutation-engine seam, declarations and pins **(2026-12-01)** | 13 | none |
 | 36 | M7d | muex engine for Elixir | 35, 16 | `spec/superman-v0-engine-ci`: the pinned Elixir/OTP toolchain on Linux-arm64 and muex's real-tool test; lx-run acceptance moves to the lx-A/B/C spec PR, in-repo fixtures remain acceptance here |
 | 37 | M7d | cargo-mutants engine for Rust | 35, 17 | `spec/superman-v0-engine-ci`: the pinned Rust toolchain and cargo-mutants on Linux-arm64 and cargo-mutants' real-tool test; lx-run acceptance moves to the lx-A/B/C spec PR, in-repo fixtures remain acceptance here |
+| 38 | M8 | `merge-ready` path policy, execution identities and mutation-audit consequences **(2026-12-04)** | 05, 06, 07 | none |
 
 The **Blocked by** column is the machine-readable value from each ticket's own `**Blocked by:**` line; readiness is derived from that grammar, not declared here. `spec/superman-v0-release` is named in ticket 11's body as its later activation follow-up, not as a separate blocker.
 
