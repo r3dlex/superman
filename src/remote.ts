@@ -15,14 +15,16 @@ export function normalizeRemote(url: string): string {
 }
 
 export function parseHttpsRemoteUrl(raw: string): URL | undefined {
-  const first = raw.trim().split(/\r?\n/u)[0] ?? "";
+  const trimmed = raw.trim();
+  if (trimmed.includes("\n")) return undefined;
+  let parsed: URL;
   try {
-    const parsed = new URL(first);
-    if (parsed.protocol !== "https:" || parsed.username || parsed.password) return undefined;
-    return parsed;
+    parsed = new URL(trimmed);
   } catch {
     return undefined;
   }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) return undefined;
+  return parsed;
 }
 
 export function escapeRegex(value: string): string {

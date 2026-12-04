@@ -261,7 +261,8 @@ test("hostRuntimeIdentity reads mainModule, execPath, and build.standalone from 
       execPath: () => 456,
       build: { standalone: "yes" },
     } as unknown as ExecHost),
-  ).toEqual({ mainModule: undefined, execPath: undefined });
+  ).toEqual({ mainModule: undefined, execPath: undefined, standalone: undefined });
+  expect(hostRuntimeIdentity(undefined)).toEqual({ mainModule: undefined, execPath: undefined, standalone: undefined });
 });
 
 test("a non-NotFound spawn error is rethrown", async () => {

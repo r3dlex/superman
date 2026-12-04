@@ -282,6 +282,8 @@ test("app mode passes with a verified installation, minted token and a doctor re
       },
     },
     results: expect.arrayContaining([
+      { gate: "push-remote", status: "pass" },
+      { gate: "push-credential", status: "pass" },
       { gate: "identity", status: "pass" },
       { gate: "trivy", status: "pass" },
       { gate: "runtime", status: "pass" },
@@ -1070,51 +1072,43 @@ test("doctor refuses an ambient helper that is not reset before gh auth git-cred
 
 test("doctor allows a reset followed by gh auth git-credential for the push remote", async () => {
   const data = fixture();
-  const result = await doctor(
+  const scoped = await doctor(
     data,
     baseRoutes([
-      {
-        program: "git",
-        args: ["config", "--null", "--get-regexp", "^credential(\\..+)?\\.helper$"],
-        stdout:
-          "credential.helper\nosxkeychain\0credential.https://github.com.helper\n\0credential.https://github.com.helper\n!/opt/homebrew/bin/gh auth git-credential\0",
-      },
+      helperRoute(
+        "credential.helper\nosxkeychain\0credential.https://github.com.helper\n\0credential.https://github.com.helper\n!/opt/homebrew/bin/gh auth git-credential\0",
+      ),
     ]),
   );
-  expect(result.code).toBe(0);
+  expect(scoped.code).toBe(0);
+
+  const globalReset = await doctor(
+    data,
+    baseRoutes([helperRoute("credential.helper\nosxkeychain\0credential.helper\n\0")]),
+  );
+  expect(globalReset.code).toBe(0);
+
+  const spacedGh = await doctor(data, baseRoutes([helperRoute("credential.helper\n!gh  auth\t\tgit-credential\0")]));
+  expect(spacedGh.code).toBe(0);
 });
 
-test("doctor refuses an SSH or embedded-credential push remote", async () => {
+test("doctor refuses an SSH, multi-line, or embedded-credential push remote", async () => {
   const data = fixture();
-  const ssh = await doctor(
-    data,
-    baseRoutes([
-      {
-        program: "git",
-        args: ["remote", "get-url", "--push", "origin"],
-        stdout: "git@github.com:r3dlex/superman.git\n",
-      },
-    ]),
-  );
-  expect(ssh.code).toBe(1);
-  expect(ssh.stderr).toBe(
-    "doctor: push remote origin must use HTTPS without embedded credentials so Git authenticates with the agent token\n",
-  );
-
-  const embedded = await doctor(
-    data,
-    baseRoutes([
-      {
-        program: "git",
-        args: ["remote", "get-url", "--push", "origin"],
-        stdout: "https://br4vesirrobin:ghp_secret@github.com/r3dlex/superman.git\n",
-      },
-    ]),
-  );
-  expect(embedded.code).toBe(1);
-  expect(embedded.stderr).toBe(
-    "doctor: push remote origin must use HTTPS without embedded credentials so Git authenticates with the agent token\n",
-  );
+  for (const remoteUrl of [
+    "git@github.com:r3dlex/superman.git\n",
+    "https://br4vesirrobin:ghp_secret@github.com/r3dlex/superman.git\n",
+    "https://:ghp_secret@github.com/r3dlex/superman.git\n",
+    "https://github.com/r3dlex/superman.git\nssh://git@github.com/r3dlex/superman.git\n",
+  ]) {
+    const result = await doctor(
+      data,
+      baseRoutes([{ program: "git", args: ["remote", "get-url", "--push", "origin"], stdout: remoteUrl }]),
+    );
+    expect(result.code).toBe(1);
+    expect(result.stderr).toBe(
+      "doctor: push remote origin must use HTTPS without embedded credentials so Git authenticates with the agent token\n",
+    );
+  }
 });
 
 test("machine-user mode treats malformed /user JSON as a tool error instead of throwing", async () => {
@@ -1169,6 +1163,13 @@ test("doctor bounds hanging gh and git subprocesses with explicit timeouts", asy
     if (remoteResult === "hung") return;
     expect(remoteResult.code).toBe(2);
     expect(remoteResult.stderr).toContain("doctor: push remote origin is not configured");
+
+    const missingRemote = await doctor(
+      data,
+      baseRoutes([{ program: "git", args: ["remote", "get-url", "--push", "origin"], stdout: "", code: 1 }]),
+    );
+    expect(missingRemote.code).toBe(1);
+    expect(missingRemote.stderr).toBe("doctor: push remote origin is not configured\n");
   } finally {
     vi.useRealTimers();
   }
@@ -1194,11 +1195,15 @@ test("doctor ignores unrelated URL-scoped, scheme-less case, username, port, and
           "credential.http://github.com.helper\nosxkeychain",
           "credential.https://github.com:8443.helper\nosxkeychain",
           "credential.https://other@github.com.helper\nosxkeychain",
+          "credential.https://:secret@github.com.helper\nosxkeychain",
           "credential.https://github.com/other.helper\nosxkeychain",
           "credential.https://github.com/r3d.helper\nosxkeychain",
           "credential.https://*.github.com.helper\nosxkeychain",
+          "credential.https://*.helper\nosxkeychain",
           "credential.GitHub.COM.helper\nosxkeychain",
           "credential.github.com/r3dlex.helper\nosxkeychain",
+          "credential.https://github.com.username\nosxkeychain",
+          "other.helper\nosxkeychain",
         ].join("\0")}\0`,
       ),
     ]),
@@ -1209,7 +1214,10 @@ test("doctor ignores unrelated URL-scoped, scheme-less case, username, port, and
 test.each<[string, string, string]>([
   ["host-only pattern", "credential.github.com.helper\nstore\0", "store"],
   ["path-prefix pattern", "credential.https://github.com/r3dlex.helper\nstore\0", "store"],
+  ["exact path pattern", "credential.https://github.com/r3dlex/superman.git.helper\nstore\0", "store"],
+  ["multi-slash path prefix", "credential.https://github.com/r3dlex//.helper\nstore\0", "store"],
   ["trailing-label wildcard", "credential.https://github.*.helper\nosxkeychain\0", "osxkeychain"],
+  ["empty URL pattern fails closed", "credential..helper\nosxkeychain\0", "osxkeychain"],
   [
     "invalid pattern cannot reset earlier helper",
     "credential.helper\nosxkeychain\0credential.https://[bad.helper\n\0",
@@ -1221,10 +1229,16 @@ test.each<[string, string, string]>([
     "osxkeychain",
   ],
   [
+    "password-scoped empty value cannot reset earlier helper",
+    "credential.helper\nosxkeychain\0credential.https://:secret@github.com.helper\n\0",
+    "osxkeychain",
+  ],
+  [
     "valueless entry fails closed instead of resetting",
     "credential.helper\nosxkeychain\0credential.helper\0",
     "osxkeychain, credential.helper",
   ],
+  ["prefixed gh helper", "credential.helper\nfoo !gh auth git-credential\0", "foo !gh auth git-credential"],
   ["shell chaining on gh helper", "credential.helper\n!gh auth git-credential; id\0", "!gh auth git-credential; id"],
   ["newline injection in gh helper", "credential.helper\n!gh\nauth git-credential\0", "!gh\nauth git-credential"],
   ["unparseable pattern with non-empty helper fails closed", "credential.https://[bad.helper\nstore\0", "store"],

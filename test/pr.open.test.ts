@@ -87,14 +87,7 @@ type Host = { host: ExecHost; calls: { program: string; args: string[]; env: Rec
 
 const OPEN_PRS_JQ =
   "[.[] | {number, draft, user: (if .user then {login: .user.login} else null end), head: {ref: .head.ref, repo: (if .head.repo then {owner: {login: .head.repo.owner.login}} else null end)}}]";
-const OPEN_PRS_ARGS = [
-  "api",
-  "--paginate",
-  "--slurp",
-  "--jq",
-  OPEN_PRS_JQ,
-  "repos/r3dlex/superman/pulls?state=open&per_page=100",
-];
+const OPEN_PRS_ARGS = ["api", "--paginate", "--jq", OPEN_PRS_JQ, "repos/r3dlex/superman/pulls?state=open&per_page=100"];
 
 function fakeHost(routes: Route[]): Host {
   const calls: { program: string; args: string[]; env: Record<string, string> }[] = [];
@@ -251,10 +244,9 @@ function prRoutes(options: RouteOptions = {}): Route[] {
     {
       program: "gh",
       args: OPEN_PRS_ARGS,
-      stdout: `${JSON.stringify([
+      stdout: `${JSON.stringify(
         prs.map((pr) => ({
           number: pr.number,
-          html_url: pr.url,
           draft: pr.isDraft,
           user: pr.author,
           head: {
@@ -262,7 +254,7 @@ function prRoutes(options: RouteOptions = {}): Route[] {
             repo: pr.headRepositoryOwner ? { owner: pr.headRepositoryOwner } : null,
           },
         })),
-      ])}\n`,
+      )}\n`,
     },
     {
       program: "gh",
@@ -1215,26 +1207,30 @@ test("a non-ticket branch such as spec/demo-03 does not claim ticket 03", async 
   const { result } = await open(
     data,
     prRoutes({
-      prs: [
-        {
-          number: 9,
-          headRefName: "spec/demo-03",
-          url: "https://github.com/r3dlex/superman/pull/9",
-          isDraft: false,
-          author: { login: "someone" },
-          headRepositoryOwner: { login: "r3dlex" },
-        },
-      ],
+      list: {
+        program: "gh",
+        args: OPEN_PRS_ARGS,
+        stdout: `${JSON.stringify([
+          { number: 9, draft: false, user: null, head: { ref: "spec/demo-03", repo: { owner: null } } },
+        ])}\n  \n`,
+      },
     }),
   );
   expect(result.code).toBe(0);
+
+  const custom = fixture("app");
+  const config = JSON.parse(readFileSync(join(custom.root, "superman.config.json"), "utf8")) as Record<string, unknown>;
+  config.branches = { spec: "spec/{slug}", ticket: "ticket/fixed" };
+  writeFileSync(join(custom.root, "superman.config.json"), JSON.stringify(config));
+  const fixed = await open(custom, prRoutes({ branch: "ticket/fixed" }));
+  expect(fixed.result.code).toBe(1);
+  expect(fixed.result.stderr).toBe("pr open: branch ticket/fixed is not a ticket branch\n");
 });
 
 test("open PR claim detection reads every page instead of stopping at 100", async () => {
   const data = fixture("app");
   const firstPage = Array.from({ length: 100 }, (_, index) => ({
     number: index + 1,
-    html_url: `https://github.com/r3dlex/superman/pull/${index + 1}`,
     draft: false,
     user: { login: "someone" },
     head: { ref: `ticket/superman-v0-${index + 200}`, repo: { owner: { login: "r3dlex" } } },
@@ -1242,7 +1238,6 @@ test("open PR claim detection reads every page instead of stopping at 100", asyn
   const secondPage = [
     {
       number: 101,
-      html_url: "https://github.com/r3dlex/superman/pull/101",
       draft: false,
       user: { login: "someone" },
       head: { ref: "ticket/other-03", repo: { owner: { login: "r3dlex" } } },
@@ -1254,7 +1249,7 @@ test("open PR claim detection reads every page instead of stopping at 100", asyn
       list: {
         program: "gh",
         args: OPEN_PRS_ARGS,
-        stdout: `${JSON.stringify([firstPage, secondPage])}\n`,
+        stdout: `${JSON.stringify(firstPage)}\n${JSON.stringify(secondPage)}\n`,
       },
     }),
   );
@@ -1322,39 +1317,37 @@ test("pr open bounds a hanging git push with an explicit timeout", async () => {
   }
 });
 
-test("pr open treats non-array or malformed open PR payloads as tool errors", async () => {
+test("pr open treats empty, non-array, or malformed open PR payloads as tool errors", async () => {
   const data = fixture("app");
-  const notArray = await open(
-    data,
-    prRoutes({
-      list: {
-        program: "gh",
-        args: OPEN_PRS_ARGS,
-        stdout: "{}\n",
-      },
-    }),
-  );
-  expect(notArray.result.code).toBe(2);
-  expect(notArray.result.stderr).toBe("pr open: cannot read open PRs\n");
-
-  const malformed = await open(
-    data,
-    prRoutes({
-      list: {
-        program: "gh",
-        args: OPEN_PRS_ARGS,
-        stdout: '[[{ "number": "bad" }]]\n',
-      },
-    }),
-  );
-  expect(malformed.result.code).toBe(2);
-  expect(malformed.result.stderr).toBe("pr open: cannot read open PRs\n");
+  for (const stdout of [
+    "",
+    "{}\n",
+    "[null]\n",
+    '[{"number":"bad","head":{"ref":"ticket/superman-v0-09"}}]\n',
+    '[{"number":9,"head":null}]\n',
+    '[{"number":9,"head":{}}]\n',
+  ]) {
+    const { result } = await open(
+      data,
+      prRoutes({
+        list: {
+          program: "gh",
+          args: OPEN_PRS_ARGS,
+          stdout,
+        },
+      }),
+    );
+    expect(result.code).toBe(2);
+    expect(result.stderr).toBe("pr open: cannot read open PRs\n");
+  }
 });
 
 test.each<[string, string]>([
   ["SSH", "git@github.com:r3dlex/superman.git"],
   ["plaintext HTTP", "http://github.com/r3dlex/superman.git"],
   ["embedded-credential HTTPS", "https://br4vesirrobin:ghp_secret@github.com/r3dlex/superman.git"],
+  ["password-only HTTPS", "https://:ghp_secret@github.com/r3dlex/superman.git"],
+  ["multi-line push URL", "https://github.com/r3dlex/superman.git\nssh://git@github.com/r3dlex/superman.git"],
 ])("pr open refuses a %s push remote before any push", async (_name, pushRemote) => {
   const data = fixture("app");
   const { result, calls } = await open(data, prRoutes({ pushRemote }));

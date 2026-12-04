@@ -54,8 +54,9 @@ function parseJsonObject(raw: string): Record<string, unknown> | undefined {
   try {
     return asObject(JSON.parse(raw));
   } catch {
-    return undefined;
+    // Malformed JSON is reported as a tool error by the caller.
   }
+  return undefined;
 }
 
 function hostMatches(patternHost: string, targetHost: string): boolean {
@@ -66,7 +67,6 @@ function hostMatches(patternHost: string, targetHost: string): boolean {
 }
 
 function pathMatches(patternPath: string, targetPath: string): boolean {
-  if (!patternPath || patternPath === "/") return true;
   const prefix = patternPath.replace(/\/+$/u, "");
   return targetPath === prefix || targetPath.startsWith(`${prefix}/`);
 }
@@ -77,13 +77,20 @@ function credentialPatternMatch(pattern: string, target: URL): "match" | "no-mat
   try {
     const parsed = new URL(pattern);
     if (parsed.protocol !== target.protocol) return "no-match";
-    if (parsed.username !== target.username) return "no-match";
+    if (parsed.username !== target.username || parsed.password !== target.password) return "no-match";
     if (!hostMatches(parsed.hostname, target.hostname)) return "no-match";
     if (parsed.port !== target.port) return "no-match";
     return pathMatches(parsed.pathname, target.pathname) ? "match" : "no-match";
   } catch {
     return "invalid";
   }
+}
+
+function matchHelperKey(key: string, target: URL): "match" | "no-match" | "invalid" {
+  if (key === "credential.helper") return "match";
+  const matched = /^credential\.(.*)\.helper$/u.exec(key);
+  if (!matched) return "no-match";
+  return credentialPatternMatch(matched[1], target);
 }
 
 function effectiveCredentialHelpers(output: string, target: URL): string[] {
@@ -97,12 +104,7 @@ function effectiveCredentialHelpers(output: string, target: URL): string[] {
     }
     const key = entry.slice(0, newline);
     const value = entry.slice(newline + 1);
-    const match =
-      key === "credential.helper"
-        ? "match"
-        : key.startsWith("credential.") && key.endsWith(".helper")
-          ? credentialPatternMatch(key.slice("credential.".length, -".helper".length), target)
-          : "no-match";
+    const match = matchHelperKey(key, target);
     if (match === "no-match") continue;
     if (match === "invalid") {
       if (value) helpers.push(value);
@@ -137,7 +139,7 @@ async function checkPushCredential(options: {
   if (config.error || (config.status !== 0 && config.status !== 1)) {
     return { status: "fail", reason: "cannot read git credential helpers", tool: true };
   }
-  const effective = config.status === 0 ? effectiveCredentialHelpers(config.stdout, target) : [];
+  const effective = effectiveCredentialHelpers(config.stdout, target);
   const disallowed = effective.filter((helper) => !ALLOWED_CREDENTIAL_HELPER.test(helper));
   if (disallowed.length) {
     return {
@@ -308,11 +310,15 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
         { cwd, env, timeoutMs: TOOL_TIMEOUT_MS },
         host,
       );
-      const value = permission.status === 0 ? parseJsonObject(permission.stdout)?.permission : undefined;
-      if (permission.error || permission.status !== 0 || typeof value !== "string") {
+      if (permission.error || permission.status !== 0) {
         fail("permission", "cannot read the machine-user collaborator permission", true);
-      } else if (value !== "read") fail("permission", `machine-user permission is ${value}, expected read`);
-      else pass("permission");
+      } else {
+        const value = parseJsonObject(permission.stdout)?.permission;
+        if (typeof value !== "string") {
+          fail("permission", "cannot read the machine-user collaborator permission", true);
+        } else if (value !== "read") fail("permission", `machine-user permission is ${value}, expected read`);
+        else pass("permission");
+      }
     }
   }
 

@@ -270,6 +270,10 @@ test("a compiled runtime form is refused at doctor scope", async () => {
   });
   const second = await probe(root, standalone.host);
   expect(second.check.failures).toContain("compiled runtime identity is not admitted (ticket 33)");
+
+  const bareExec = fakeHost(routes(), { mainModule: "/repo/superman", execPath: () => "/repo/superman" });
+  const third = await probe(root, bareExec.host);
+  expect(third.check.failures).toContain("compiled runtime identity is not admitted (ticket 33)");
 });
 
 test("a missing or mismatched runtime is a probe failure, not an install", async () => {

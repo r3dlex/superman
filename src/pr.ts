@@ -94,25 +94,35 @@ function ticketNumber(value: string): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 
+function parseOpenPullRequestItem(item: unknown): OpenPullRequest {
+  const entry = asObject(item);
+  if (!entry || typeof entry.number !== "number") throw new Refusal("cannot read open PRs", 2);
+  const head = asObject(entry.head);
+  if (!head) throw new Refusal("cannot read open PRs", 2);
+  const headRefName = text(head.ref);
+  if (!headRefName) throw new Refusal("cannot read open PRs", 2);
+  const authorLogin = text(asObject(entry.user)?.login);
+  const headOwner = text(asObject(asObject(head.repo)?.owner)?.login);
+  return {
+    number: entry.number,
+    headRefName,
+    isDraft: entry.draft === true,
+    ...(authorLogin ? { authorLogin } : {}),
+    ...(headOwner ? { headOwner } : {}),
+  };
+}
+
 function parseOpenPullRequests(raw: string): OpenPullRequest[] {
-  const parsed = parseJson<unknown>(raw, "cannot read open PRs");
-  if (!Array.isArray(parsed)) throw new Refusal("cannot read open PRs", 2);
-  const items = parsed.every(Array.isArray) ? parsed.flat() : parsed;
+  const lines = raw
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!lines.length) throw new Refusal("cannot read open PRs", 2);
   const pulls: OpenPullRequest[] = [];
-  for (const item of items) {
-    const entry = asObject(item);
-    const head = asObject(entry?.head);
-    const headRefName = text(head?.ref);
-    if (!entry || typeof entry.number !== "number" || !headRefName) throw new Refusal("cannot read open PRs", 2);
-    const authorLogin = text(asObject(entry.user)?.login);
-    const headOwner = text(asObject(asObject(head?.repo)?.owner)?.login);
-    pulls.push({
-      number: entry.number,
-      headRefName,
-      isDraft: entry.draft === true,
-      ...(authorLogin ? { authorLogin } : {}),
-      ...(headOwner ? { headOwner } : {}),
-    });
+  for (const line of lines) {
+    const page = parseJson<unknown>(line, "cannot read open PRs");
+    if (!Array.isArray(page)) throw new Refusal("cannot read open PRs", 2);
+    for (const item of page) pulls.push(parseOpenPullRequestItem(item));
   }
   return pulls;
 }
@@ -340,7 +350,7 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
   const expectedOwner = head.includes(":") ? (head.split(":")[0] ?? "") : (config.forge.repo.split("/")[0] ?? "");
   const listed = parseOpenPullRequests(
     await gh(
-      ["api", "--paginate", "--slurp", "--jq", OPEN_PRS_JQ, `repos/${config.forge.repo}/pulls?state=open&per_page=100`],
+      ["api", "--paginate", "--jq", OPEN_PRS_JQ, `repos/${config.forge.repo}/pulls?state=open&per_page=100`],
       context,
       token,
       "cannot list open PRs",

@@ -227,7 +227,7 @@ async function probeDeno(
     const identity = hostRuntimeIdentity(options.host);
     observed.mainModule = identity.mainModule;
     observed.execPath = identity.execPath;
-    if (identity.standalone !== undefined) observed.standalone = identity.standalone;
+    observed.standalone = identity.standalone;
   } catch {
     throw new RuntimeProbeError("deno runtime identity probe failed");
   }
