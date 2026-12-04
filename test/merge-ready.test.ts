@@ -50,8 +50,9 @@ type Forge = {
   /** `gh api` resources (paths without the query) that exit 1, or answer text that is not JSON. */
   failing?: string[];
   garbled?: string[];
-  /** Resources GitHub hides or lacks: exit 1 with an HTTP 404 on stderr. */
+  /** Resources GitHub hides or lacks: exit 1 with an HTTP 404, or refuses: an HTTP 403, on stderr. */
   hidden?: string[];
+  refused?: string[];
   gh?: "missing";
   download?: "fails";
   git?: "fails" | "missing";
@@ -206,6 +207,7 @@ function answer(
   const resource = path.split("?")[0] as string;
   if (forge.failing?.includes(resource)) return { stdout: "", code: 1 };
   if (forge.hidden?.includes(resource)) return { stdout: "", code: 1, stderr: "gh: Not Found (HTTP 404)\n" };
+  if (forge.refused?.includes(resource)) return { stdout: "", code: 1, stderr: "gh: Forbidden (HTTP 403)\n" };
   if (forge.garbled?.includes(resource)) return { stdout: "<html>rate limited</html>", code: 0 };
   const body = route(forge, path);
   if (body === undefined) return { stdout: "", code: 1 };
@@ -710,6 +712,8 @@ test("the head's latest run decides, whatever order GitHub lists the runs in", a
   const forge = passingForge();
   const run = forge.runs[0] as Json;
   forge.runs = [{ ...run, id: 4100, run_number: 6 }, run, { ...run, id: 4000, run_number: 5 }];
+  const failed = forge.jobs.map((job) => ({ ...job, conclusion: "failure" }));
+  forge.jobsByRun = { "4100": failed, "4000": failed };
   const result = await mergeReady(forge);
   expect(result.stderr).toBe("");
   expect(result.code).toBe(0);
@@ -718,6 +722,7 @@ test("the head's latest run decides, whatever order GitHub lists the runs in", a
 test("another PR's run on the same head does not count, like PR #15's beside PR #16", async () => {
   const forge = passingForge();
   forge.runs = [...forge.runs, { ...forge.runs[0], id: 4300, run_number: 9, head_branch: "spec/another-pr" }];
+  forge.jobsByRun = { "4300": [] };
   const result = await mergeReady(forge);
   expect(result.stderr).toBe("");
   expect(result.code).toBe(0);
@@ -903,15 +908,18 @@ test("a refusal for requested changes records no approving review", async () => 
   expect(mergeReadyBlock).not.toHaveProperty("reviewCommitId");
 });
 
-test.each([`x${B}`, `${B}x`])("a CI receipt's base %s that is no commit id stays out of the receipt", async (base) => {
-  const forge = passingForge();
-  forge.receipts = { "gates-darwin-arm64": { ...ciReceipt(), baseSha: base } };
-  const result = await mergeReady(forge);
-  expect(result.code).toBe(1);
-  const receipt = JSON.parse(readFileSync(result.receipt ?? "", "utf8"));
-  expect(receipt).not.toHaveProperty("baseSha");
-  expect(receipt.testedMergeSha).toBe(M);
-});
+test.each([`x${B}`, `${B}x`, "a"])(
+  "a CI receipt's base %s that is no commit id stays out of the receipt",
+  async (base) => {
+    const forge = passingForge();
+    forge.receipts = { "gates-darwin-arm64": { ...ciReceipt(), baseSha: base } };
+    const result = await mergeReady(forge);
+    expect(result.code).toBe(1);
+    const receipt = JSON.parse(readFileSync(result.receipt ?? "", "utf8"));
+    expect(receipt).not.toHaveProperty("baseSha");
+    expect(receipt.testedMergeSha).toBe(M);
+  },
+);
 
 test("superman merge-ready takes any positive PR number and refuses trailing text", async () => {
   const root = configured();
@@ -959,6 +967,7 @@ test("a branch two templates both match names more than one PR kind", async () =
   expect(result.stderr).toBe(
     "merge-ready: condition 5: branch work/demo-7 names more than one PR kind (spec, ticket)\n",
   );
+  expect(JSON.parse(readFileSync(result.receipt ?? "", "utf8"))).not.toHaveProperty("prKind");
 });
 
 test("rulesets GitHub hides or lacks (HTTP 404) mean best effort", async () => {
@@ -976,4 +985,30 @@ test("an artifact's receipt that is not JSON is a tool error that names it", asy
     stdout: "",
     stderr: "merge-ready: cannot parse artifact file gates-darwin-arm64/bootstrap.json\n",
   });
+});
+
+test("an upload after its job finished is not that job's", async () => {
+  const forge = passingForge();
+  forge.artifacts = [{ ...forge.artifacts[0], created_at: "2026-12-04T10:25:01Z" }];
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(
+    `merge-ready: condition 4: required job ${JOBS[0]} uploaded no CI receipt while it ran\n` +
+      `merge-ready: condition 4: required job ${JOBS[1]} uploaded no CI receipt while it ran\n`,
+  );
+});
+
+test("a SHA-256 repository's tested base is recorded", async () => {
+  const forge = passingForge();
+  const base256 = "b".repeat(64);
+  forge.receipts = { "gates-darwin-arm64": { ...ciReceipt(), baseSha: base256 } };
+  const result = await mergeReady(forge);
+  expect(JSON.parse(readFileSync(result.receipt ?? "", "utf8")).baseSha).toBe(base256);
+});
+
+test("a ruleset read GitHub refuses (HTTP 403) means best effort", async () => {
+  const forge: Forge = { ...passingForge(), refused: [`repos/${REPO}/rules/branches/main`] };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(0);
+  expect(result.stdout).toContain("main does not require up-to-date checks");
 });

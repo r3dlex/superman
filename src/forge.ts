@@ -40,7 +40,8 @@ export async function gh<T>(context: ForgeContext, args: string[], what: string)
  */
 export async function ghOrAbsent<T>(context: ForgeContext, args: string[], what: string): Promise<T | undefined> {
   const result = await exec(["gh", ...args], { cwd: context.cwd, env: context.env }, context.host);
-  if (result.status !== 0 && !result.error && /HTTP 40[34]/u.test(result.stderr)) return undefined;
+  // gh prints the HTTP status of a refused request on stderr.
+  if (/HTTP 40[34]/u.test(result.stderr)) return undefined;
   return parsed<T>(result, what);
 }
 

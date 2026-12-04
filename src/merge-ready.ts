@@ -122,11 +122,11 @@ function prKinds(config: SupermanConfig, ref: string): PrKind[] {
 
 /** Condition 5's PR-kind check: the head branch names exactly one PR kind. */
 function kindReasons(config: SupermanConfig, pull: Pull): string[] {
-  const kinds = prKinds(config, pull.head.ref);
-  if (kinds.length === 1) return [];
-  if (kinds.length > 1) {
-    return [`condition 5: branch ${pull.head.ref} names more than one PR kind (${kinds.join(", ")})`];
+  const [kind, ...more] = prKinds(config, pull.head.ref);
+  if (kind !== undefined && more.length) {
+    return [`condition 5: branch ${pull.head.ref} names more than one PR kind (${[kind, ...more].join(", ")})`];
   }
+  if (kind !== undefined) return [];
   const { spec, ticket } = templates(config);
   return [`condition 5: branch ${pull.head.ref} names no PR kind (${spec}, ${ticket}, chore/skills-* or chore/wiki-*)`];
 }

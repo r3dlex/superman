@@ -28,13 +28,13 @@ type Forge = {
   reviews: Record<string, Json[]>;
   runs: Json[];
   /** The receipt each run's artifacts carry, by run id; a run without one has expired artifacts. */
-  receipts: Record<string, Json>;
+  receipts: Record<string, Json | Json[]>;
   activity: Json[];
   trees: Record<string, string>;
   /** `gh api` resources (paths without the query) that exit 1. */
   failing?: string[];
   /** The host itself fails to spawn, the way a permission error would. */
-  spawn?: "throws";
+  spawn?: "throws" | "throws on download";
 };
 
 type Seen = { env: Record<string, string>[] };
@@ -113,10 +113,14 @@ function route(forge: Forge, path: string): unknown {
 // receipt, or exits 1 as it does for expired artifacts.
 function answer(forge: Forge, args: string[], directory: string | undefined): { stdout: string; code: number } {
   if (args[0] === "run" && args[1] === "download") {
+    if (forge.spawn === "throws on download") throw new Error("spawn EACCES");
     const receipt = forge.receipts[args[2] as string];
     if (!receipt || directory === undefined) return { stdout: "", code: 1 };
     mkdirSync(join(directory, "gates"), { recursive: true });
-    writeFileSync(join(directory, "gates", "bootstrap.json"), JSON.stringify(receipt));
+    const receipts = Array.isArray(receipt) ? receipt : [receipt];
+    receipts.forEach((body, index) => {
+      writeFileSync(join(directory, "gates", `receipt-${index}.json`), JSON.stringify(body));
+    });
     return { stdout: "", code: 0 };
   }
   if (args[0] !== "api") throw new Error(`unexpected gh ${args.join(" ")}`);
@@ -373,4 +377,48 @@ test.each([
   const result = await cliRun(args, { cwd: configured(), host: fakeHost(cleanForge()) });
   expect(result.code).toBe(2);
   expect(result.stderr).toMatch(/^usage: superman /u);
+});
+
+// Which run maps a squash: the PR head's latest run of a required workflow, on its own branch.
+
+test.each([
+  ["an older run of the head", { id: 699, run_number: 0 }],
+  ["another PR's run on the same head", { id: 698, run_number: 5, head_branch: "spec/another-pr" }],
+  ["another workflow's run", { id: 697, run_number: 6, path: ".github/workflows/other.yml" }],
+])("%s does not map the squash", async (_, other) => {
+  const forge = cleanForge();
+  forge.runs = [...forge.runs, { ...forge.runs[0], ...other }];
+  forge.receipts[String(other.id)] = { schema: "superman.receipt/1", testedMergeSha: sha("9") };
+  forge.trees[sha("9")] = sha("6");
+  const result = await audit(forge);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+test("a receipt without a tested merge does not hide the one that has it", async () => {
+  const forge = cleanForge();
+  forge.receipts["700"] = [
+    { schema: "superman.receipt/1", kind: "summary" },
+    { schema: "superman.receipt/1", testedMergeSha: sha("c") },
+  ];
+  forge.trees[sha("a")] = sha("8");
+  const result = await audit(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(`not its tested merge ${sha("c")}'s tree ${sha("7")}`);
+});
+
+test("a host that cannot spawn the download is a tool failure, not an unverifiable merge", async () => {
+  const forge: Forge = { ...cleanForge(), spawn: "throws on download" };
+  expect(await audit(forge)).toEqual({ code: 2, stdout: "", stderr: "audit: tool failure\n" });
+});
+
+test("one direct push, at the window's first second, is judged and counted as one", async () => {
+  const forge = cleanForge();
+  forge.activity = [
+    ...forge.activity,
+    { activity_type: "push", after: sha("d"), timestamp: "2026-12-01T00:00:00Z", actor: { login: "mallory" } },
+  ];
+  const result = await audit(forge);
+  expect(result.code).toBe(1);
+  expect(result.stdout).toContain("1 merge and 1 direct push to main judged, 1 violation(s)");
 });
