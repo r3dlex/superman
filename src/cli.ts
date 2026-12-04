@@ -5,6 +5,7 @@ import type { ExecHost } from "./exec.ts";
 import { preCommit } from "./gates/preCommit.ts";
 import { hookPreCommit } from "./hooks/preCommit.ts";
 import type { Http } from "./identity.ts";
+import { runMergeReady } from "./merge-ready.ts";
 import { runPrOpen } from "./pr.ts";
 
 export type RunOptions = {
@@ -16,7 +17,8 @@ export type RunOptions = {
 };
 export type RunResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
 
-const USAGE = "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit\n";
+const USAGE =
+  "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr>\n";
 
 export async function run(args: readonly string[], options: RunOptions = { cwd: process.cwd() }): Promise<RunResult> {
   if (args.length === 1 && args[0] === "--version") {
@@ -77,5 +79,17 @@ export async function run(args: readonly string[], options: RunOptions = { cwd: 
       return { code: 2, stdout: "", stderr: "hook pre-commit: tool failure\n" };
     }
   }
+  if (args[0] === "merge-ready") return mergeReady(args.slice(1), options);
   return { code: 2, stdout: "", stderr: USAGE };
+}
+
+/** `superman merge-ready <pr>`: exactly one PR number, as GitHub numbers them. */
+async function mergeReady(rest: readonly string[], options: RunOptions): Promise<RunResult> {
+  const pr = rest[0];
+  if (rest.length !== 1 || pr === undefined || !/^[1-9]\d*$/u.test(pr)) return { code: 2, stdout: "", stderr: USAGE };
+  try {
+    return await runMergeReady({ cwd: options.cwd, host: options.host, env: options.env, now: options.now, pr });
+  } catch {
+    return { code: 2, stdout: "", stderr: "merge-ready: tool failure\n" };
+  }
 }

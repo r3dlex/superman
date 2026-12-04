@@ -24,13 +24,15 @@ test.each<[readonly string[]]>([[[]], [["--version", "extra"]], [["no-such-comma
     expect(await run(args)).toEqual({
       code: 2,
       stdout: "",
-      stderr: "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit\n",
+      stderr:
+        "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr>\n",
     });
   },
 );
 
 test("pr open without exactly one ticket prints the usage", async () => {
-  const usage = "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit\n";
+  const usage =
+    "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr>\n";
   expect(await run(["pr", "open"])).toEqual({ code: 2, stdout: "", stderr: usage });
   expect(await run(["pr", "open", "03", "extra"])).toEqual({ code: 2, stdout: "", stderr: usage });
 });
@@ -39,7 +41,8 @@ test("a pr subcommand other than open prints the usage", async () => {
   expect(await run(["pr", "close", "03"])).toEqual({
     code: 2,
     stdout: "",
-    stderr: "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit\n",
+    stderr:
+      "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr>\n",
   });
 });
 
@@ -47,11 +50,13 @@ test("a non-pr command with open as its second argument prints the usage", async
   expect(await run(["review", "open", "03"])).toEqual({
     code: 2,
     stdout: "",
-    stderr: "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit\n",
+    stderr:
+      "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr>\n",
   });
 });
 
-const USAGE = "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit\n";
+const USAGE =
+  "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr>\n";
 
 const notARepoHost: ExecHost = {
   Command: class {

@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
+import { run as cliRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { runMergeReady } from "../src/merge-ready.ts";
 
@@ -560,3 +561,29 @@ test("a refused PR's receipt fails the condition its reason names and keeps the 
   });
   expect(receipt.results).toContainEqual({ gate: "§9.2 condition 3", status: "pass" });
 });
+
+test("superman merge-ready <pr> runs merge-ready through the CLI", async () => {
+  const root = mkdtempSync(join(tmpdir(), "superman-merge-ready-"));
+  directories.push(root);
+  writeFileSync(join(root, "superman.config.json"), valid);
+  const result = await cliRun(["merge-ready", String(PR)], {
+    cwd: root,
+    host: fakeHost(passingForge()),
+    env: { PATH: "/bin" },
+    now: () => NOW,
+  });
+  expect(result.code).toBe(0);
+  expect(result.stdout).toContain(`gh pr merge ${PR} --repo ${REPO} --squash --match-head-commit ${H}\n`);
+});
+
+test.each([[["merge-ready"]], [["merge-ready", "42", "43"]], [["merge-ready", "#42"]]])(
+  "superman %j prints the usage and exits 2",
+  async (args) => {
+    expect(await cliRun(args, { cwd: "/nonexistent" })).toEqual({
+      code: 2,
+      stdout: "",
+      stderr:
+        "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr>\n",
+    });
+  },
+);
