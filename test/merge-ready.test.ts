@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { run as cliRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
-import { runMergeReady } from "../src/merge-ready.ts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -39,7 +38,7 @@ type Forge = {
   jobs: Json[];
   checkRuns: Record<string, Json>;
   artifacts: Json[];
-  receipts: Record<string, Json>;
+  receipts: Record<string, Json | string>;
   commits: Record<string, Json>;
   rules: Json[];
   /** Per-run jobs, artifacts and receipts; RUN's are the fields above. */
@@ -51,6 +50,8 @@ type Forge = {
   /** `gh api` resources (paths without the query) that exit 1, or answer text that is not JSON. */
   failing?: string[];
   garbled?: string[];
+  /** Resources GitHub hides or lacks: exit 1 with an HTTP 404 on stderr. */
+  hidden?: string[];
   gh?: "missing";
   download?: "fails";
   git?: "fails" | "missing";
@@ -116,6 +117,8 @@ function passingForge(): Forge {
       conclusion: "success",
       run_attempt: 1,
       head_sha: H,
+      started_at: "2026-12-04T10:01:00Z",
+      completed_at: "2026-12-04T10:25:00Z",
     })),
     checkRuns: Object.fromEntries(
       JOBS.map((name, index) => [
@@ -173,7 +176,12 @@ const notFound = (program: string) => Object.assign(new Error(`missing ${program
 // unknown resource exits 1 like a 404. `gh run download` writes each
 // artifact's receipt, and any other files it carries, into its own directory
 // under `--dir`.
-function answer(forge: Forge, seen: Seen, program: string, args: string[]): { stdout: string; code: number } {
+function answer(
+  forge: Forge,
+  seen: Seen,
+  program: string,
+  args: string[],
+): { stdout: string; code: number; stderr?: string } {
   if (forge.spawn === "throws") throw new Error("spawn EACCES");
   if (program === "git" && args.join(" ") === "rev-parse --git-path superman/receipts") {
     if (forge.git === "missing") throw notFound(program);
@@ -187,7 +195,7 @@ function answer(forge: Forge, seen: Seen, program: string, args: string[]): { st
     seen.downloads.push(directory);
     for (const [name, body] of Object.entries(forge.receiptsByRun?.[args[2] as string] ?? forge.receipts)) {
       mkdirSync(join(directory, name), { recursive: true });
-      writeFileSync(join(directory, name, "bootstrap.json"), JSON.stringify(body));
+      writeFileSync(join(directory, name, "bootstrap.json"), typeof body === "string" ? body : JSON.stringify(body));
       for (const [file, text] of Object.entries(forge.files?.[name] ?? {}))
         writeFileSync(join(directory, name, file), text);
     }
@@ -197,6 +205,7 @@ function answer(forge: Forge, seen: Seen, program: string, args: string[]): { st
   const path = args.find((argument) => argument.startsWith("repos/")) ?? "";
   const resource = path.split("?")[0] as string;
   if (forge.failing?.includes(resource)) return { stdout: "", code: 1 };
+  if (forge.hidden?.includes(resource)) return { stdout: "", code: 1, stderr: "gh: Not Found (HTTP 404)\n" };
   if (forge.garbled?.includes(resource)) return { stdout: "<html>rate limited</html>", code: 0 };
   const body = route(forge, path);
   if (body === undefined) return { stdout: "", code: 1 };
@@ -212,7 +221,7 @@ function fakeHost(forge: Forge, seen: Seen = { calls: [], downloads: [] }): Exec
       },
     });
   class FakeCommand {
-    private readonly result: { stdout: string; code: number };
+    private readonly result: { stdout: string; code: number; stderr?: string };
     constructor(program: string, options: { args: string[]; env?: Record<string, string> }) {
       seen.calls.push({ program, args: options.args, env: options.env ?? {} });
       this.result = answer(forge, seen, program, options.args);
@@ -221,7 +230,7 @@ function fakeHost(forge: Forge, seen: Seen = { calls: [], downloads: [] }): Exec
       return {
         pid: 1,
         stdout: stream(this.result.stdout),
-        stderr: stream(""),
+        stderr: stream(this.result.stderr ?? ""),
         status: Promise.resolve({ code: this.result.code, signal: null }),
         kill() {},
       };
@@ -247,11 +256,10 @@ function configured(configure: (config: Config) => void = () => {}): string {
 }
 
 async function mergeReady(forge: Forge, configure: (config: Config) => void = () => {}, extra: Extra = {}) {
-  return runMergeReady({
+  return cliRun(["merge-ready", String(PR)], {
     cwd: configured(configure),
     host: fakeHost(forge, extra.seen),
     env: extra.env ?? { PATH: "/bin" },
-    pr: String(PR),
     now: extra.now ?? (() => NOW),
   });
 }
@@ -385,27 +393,14 @@ test("a required job whose check run another App produced fails", async () => {
   );
 });
 
-test("an artifact uploaded before the run's latest attempt started fails: it is another attempt's evidence", async () => {
+test("an upload no required job was running for is another attempt's, so the jobs have no receipt", async () => {
   const forge = passingForge();
-  forge.runs = [{ ...forge.runs[0], run_attempt: 2 }];
-  forge.attempts[`${RUN}/2`] = { id: RUN, run_attempt: 2, run_started_at: "2026-12-04T10:30:00Z" };
-  forge.jobs = forge.jobs.map((job) => ({ ...job, run_attempt: 2 }));
+  forge.artifacts = [{ ...forge.artifacts[0], created_at: "2026-12-04T09:59:59Z" }];
   const result = await mergeReady(forge);
   expect(result.code).toBe(1);
   expect(result.stderr).toBe(
-    `merge-ready: condition 4: artifact gates-darwin-arm64 was uploaded at 2026-12-04T10:20:00Z, before run ${RUN}'s attempt 2 started at 2026-12-04T10:30:00Z\n`,
-  );
-});
-
-test("a required job from an earlier attempt than the run's latest fails", async () => {
-  const forge = passingForge();
-  forge.runs = [{ ...forge.runs[0], run_attempt: 2 }];
-  forge.attempts[`${RUN}/2`] = { id: RUN, run_attempt: 2, run_started_at: "2026-12-04T10:00:00Z" };
-  forge.jobs = forge.jobs.map((job) => (job.name === JOBS[0] ? job : { ...job, run_attempt: 2 }));
-  const result = await mergeReady(forge);
-  expect(result.code).toBe(1);
-  expect(result.stderr).toBe(
-    `merge-ready: condition 4: required job ${JOBS[0]} ran in attempt 1, but run ${RUN} is at attempt 2\n`,
+    `merge-ready: condition 4: required job ${JOBS[0]} uploaded no CI receipt while it ran\n` +
+      `merge-ready: condition 4: required job ${JOBS[1]} uploaded no CI receipt while it ran\n`,
   );
 });
 
@@ -414,7 +409,10 @@ test("a run whose artifacts hold no CI receipt fails: nothing binds its tested m
   forge.receipts = {};
   const result = await mergeReady(forge);
   expect(result.code).toBe(1);
-  expect(result.stderr).toBe(`merge-ready: condition 4: ${WORKFLOW} run ${RUN} uploaded no CI receipt\n`);
+  expect(result.stderr).toBe(
+    `merge-ready: condition 4: required job ${JOBS[0]} uploaded no CI receipt while it ran\n` +
+      `merge-ready: condition 4: required job ${JOBS[1]} uploaded no CI receipt while it ran\n`,
+  );
 });
 
 test("a CI receipt that names another head fails: it is another integration's evidence", async () => {
@@ -649,13 +647,13 @@ test("a run of another workflow than the required one does not count", async () 
 test("without a config merge-ready fails as misconfigured", async () => {
   const root = mkdtempSync(join(tmpdir(), "superman-merge-ready-"));
   directories.push(root);
-  const result = await runMergeReady({ cwd: root, host: fakeHost(passingForge()), pr: String(PR) });
+  const result = await cliRun(["merge-ready", String(PR)], { cwd: root, host: fakeHost(passingForge()) });
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("superman.config.json");
 });
 
 test("without an exec host merge-ready fails as a tool error", async () => {
-  expect(await runMergeReady({ cwd: configured(), pr: String(PR) })).toEqual({
+  expect(await cliRun(["merge-ready", String(PR)], { cwd: configured() })).toEqual({
     code: 2,
     stdout: "",
     stderr: "merge-ready: no exec host\n",
@@ -674,9 +672,8 @@ test.each([
   expect(result).toEqual({ code: 2, stdout: "", stderr: message });
 });
 
-test("a host that cannot spawn rejects, and the CLI reports a tool failure", async () => {
+test("a host that cannot spawn is a tool failure", async () => {
   const forge: Forge = { ...passingForge(), spawn: "throws" };
-  await expect(mergeReady(forge)).rejects.toThrow("spawn EACCES");
   const result = await cliRun(["merge-ready", String(PR)], { cwd: configured(), host: fakeHost(forge) });
   expect(result).toEqual({ code: 2, stdout: "", stderr: "merge-ready: tool failure\n" });
 });
@@ -730,9 +727,16 @@ test("each required workflow is judged by its own run and its own jobs", async (
   const forge = passingForge();
   const candidate = ".github/workflows/candidate.yml";
   forge.runs = [...forge.runs, { ...forge.runs[0], id: 5151, run_number: 3, path: candidate }];
-  forge.attempts["5151/1"] = { id: 5151, run_attempt: 1, run_started_at: "2026-12-04T10:00:00Z" };
   forge.jobsByRun = {
-    "5151": [{ id: 9500, name: "candidate (macos-15)", status: "completed", conclusion: "success", run_attempt: 1 }],
+    "5151": [
+      {
+        id: 9500,
+        name: "candidate (macos-15)",
+        conclusion: "success",
+        started_at: "2026-12-04T10:02:00Z",
+        completed_at: "2026-12-04T10:06:00Z",
+      },
+    ],
   };
   forge.checkRuns["9500"] = { id: 9500, app: { slug: "github-actions" } };
   forge.artifactsByRun = { "5151": [{ id: 6, name: "candidate", created_at: "2026-12-04T10:05:00Z" }] };
@@ -850,13 +854,16 @@ test.each([
   expect(result.stderr).toBe(`merge-ready: condition 4: tested merge ${M} merges ${named}, not ${B} and ${H}\n`);
 });
 
-test("an artifact uploaded the moment its attempt started belongs to that attempt", async () => {
-  const forge = passingForge();
-  forge.artifacts = [{ ...forge.artifacts[0], created_at: "2026-12-04T10:00:00Z" }];
-  const result = await mergeReady(forge);
-  expect(result.stderr).toBe("");
-  expect(result.code).toBe(0);
-});
+test.each(["2026-12-04T10:01:00Z", "2026-12-04T10:25:00Z"])(
+  "an upload at %s, a required job's first or last second, is that job's",
+  async (at) => {
+    const forge = passingForge();
+    forge.artifacts = [{ ...forge.artifacts[0], created_at: at }];
+    const result = await mergeReady(forge);
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+  },
+);
 
 test.each([
   [[{ type: "required_status_checks", parameters: { strict_required_status_checks_policy: false } }]],
@@ -875,11 +882,10 @@ test("the receipt lands in the clone's git-path superman/receipts and times the 
   const forge = passingForge();
   const clock = [NOW, NOW + 250];
   const root = configured();
-  const result = await runMergeReady({
+  const result = await cliRun(["merge-ready", String(PR)], {
     cwd: root,
     host: fakeHost(forge),
     env: { PATH: "/bin" },
-    pr: String(PR),
     now: () => clock.shift() ?? NOW + 250,
   });
   expect(result.receipt).toBe(join(root, ".git/superman/receipts", `merge-ready-${H}-${NOW}.json`));
@@ -916,4 +922,58 @@ test("superman merge-ready takes any positive PR number and refuses trailing tex
     stderr: "merge-ready: cannot read the PR\n",
   });
   expect((await cliRun(["merge-ready", "42x"], { cwd: root, host })).stderr).toMatch(/^usage: superman /u);
+});
+
+// Re-runs, namesakes, kinds, rules and artifact files.
+
+test("a re-run passes: carried-over jobs keep their uploads, a re-run job brings its own", async () => {
+  const forge = passingForge();
+  forge.runs = [{ ...forge.runs[0], run_attempt: 3 }];
+  forge.jobs = forge.jobs.map((job) =>
+    job.name === JOBS[1] ? { ...job, started_at: "2026-12-04T11:00:00Z", completed_at: "2026-12-04T11:20:00Z" } : job,
+  );
+  forge.artifacts = [
+    { id: 8, name: "gates-linux-x64", created_at: "2026-12-04T11:15:00Z" },
+    { id: 5, name: "gates-darwin-arm64", created_at: "2026-12-04T10:20:00Z" },
+    { id: 4, name: "gates-linux-x64", created_at: "2026-12-04T10:21:00Z" },
+  ];
+  forge.receipts = { "gates-darwin-arm64": ciReceipt(), "gates-linux-x64": ciReceipt() };
+  const result = await mergeReady(forge);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+test("a failing job cannot hide behind a namesake's success", async () => {
+  const forge = passingForge();
+  forge.jobs = [...forge.jobs, { ...forge.jobs[1], id: 9001 + 50, conclusion: "failure" }];
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(`merge-ready: condition 4: required job ${JOBS[1]} concluded failure, not success\n`);
+});
+
+test("a branch two templates both match names more than one PR kind", async () => {
+  const result = await mergeReady(onBranch("work/demo-7"), (config) => {
+    config.branches = { spec: "work/{slug}", ticket: "work/{slug}-{nn}" };
+  });
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(
+    "merge-ready: condition 5: branch work/demo-7 names more than one PR kind (spec, ticket)\n",
+  );
+});
+
+test("rulesets GitHub hides or lacks (HTTP 404) mean best effort", async () => {
+  const forge: Forge = { ...passingForge(), hidden: [`repos/${REPO}/rules/branches/main`] };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(0);
+  expect(result.stdout).toContain("main does not require up-to-date checks");
+});
+
+test("an artifact's receipt that is not JSON is a tool error that names it", async () => {
+  const forge = passingForge();
+  forge.receipts = { "gates-darwin-arm64": "{ truncated" };
+  expect(await mergeReady(forge)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "merge-ready: cannot parse artifact file gates-darwin-arm64/bootstrap.json\n",
+  });
 });
