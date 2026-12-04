@@ -136,6 +136,7 @@ async function main() {
     ".superman/deno-bootstrap/critical/bridge.ts",
     ".superman/deno-bootstrap/critical/vitest.config.mjs",
     "vitest.config.ts",
+    "vitest.config.stryker.ts",
   ];
   if (JSON.stringify([...policy.exclude].sort()) !== JSON.stringify([...reviewedExclusions].sort()))
     throw new Error("Coverage exclusions require reviewed test-only modeling");

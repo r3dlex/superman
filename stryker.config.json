@@ -2,7 +2,7 @@
   "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
   "testRunner": "vitest",
   "plugins": ["@stryker-mutator/vitest-runner"],
-  "vitest": { "configFile": "vitest.config.ts", "pool": "forks" },
+  "vitest": { "configFile": "vitest.config.stryker.ts", "pool": "forks" },
   "mutate": ["src/**/*.ts", "!src/**/*.test.ts"],
   "mutator": { "excludedMutations": ["StringLiteral", "ObjectLiteral", "ArrayDeclaration"] },
   "incremental": false,

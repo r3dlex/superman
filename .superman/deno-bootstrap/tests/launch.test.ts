@@ -14,7 +14,16 @@
 // measurement host uses, and it is harness code: the modules under test never
 // see it.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -387,6 +396,19 @@ test("the Deno pr-policy decides protected paths exactly as the Node original do
   assert.equal(node.status, 1, `${node.stdout}${node.stderr}`);
   assert.match(node.stdout, /::error file=biome\.json::G4: ticket PRs may not touch protected paths/u);
   assert.equal(deno.status, node.status, `${node.stdout}${node.stderr}`);
+  assert.equal(deno.stdout, node.stdout);
+});
+
+test("the Deno pr-policy resolves the Stryker-only config's vitest/node helper exactly as the Node original does", (t) => {
+  // Decision 58: vitest/node has the vitest/config profile, in the two reviewed Vitest configs.
+  const repo = fixture(t, "spec/demo");
+  const repository = fileURLToPath(new URL("../../../", import.meta.url));
+  for (const file of ["vitest.config.ts", "vitest.config.stryker.ts", "pnpm-lock.yaml"])
+    repo.write(file, readFileSync(join(repository, file), "utf8"));
+  const headSha = repo.commit();
+  const { node, deno } = policyDecisions(repo, "spec/demo", headSha);
+  assert.equal(node.status, 0, `${node.stdout}${node.stderr}`);
+  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
   assert.equal(deno.stdout, node.stdout);
 });
 
