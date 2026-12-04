@@ -88,8 +88,8 @@ export async function run(args: readonly string[], options: RunOptions = { cwd: 
 
 /** `superman audit [--since <date>]`: an ISO date, or by default the last seven days. */
 async function audit(rest: readonly string[], options: RunOptions): Promise<RunResult> {
-  const date = rest[1];
-  const given = rest.length === 2 && rest[0] === "--since" && date !== undefined;
+  const [flag, date = ""] = rest;
+  const given = rest.length === 2 && flag === "--since";
   if (rest.length !== 0 && !(given && /^\d{4}-\d{2}-\d{2}/u.test(date) && !Number.isNaN(Date.parse(date)))) {
     return { code: 2, stdout: "", stderr: USAGE };
   }
@@ -103,8 +103,8 @@ async function audit(rest: readonly string[], options: RunOptions): Promise<RunR
 
 /** `superman merge-ready <pr>`: exactly one PR number, as GitHub numbers them. */
 async function mergeReady(rest: readonly string[], options: RunOptions): Promise<RunResult> {
-  const pr = rest[0];
-  if (rest.length !== 1 || pr === undefined || !/^[1-9]\d*$/u.test(pr)) return { code: 2, stdout: "", stderr: USAGE };
+  const [pr = ""] = rest;
+  if (rest.length !== 1 || !/^[1-9]\d*$/u.test(pr)) return { code: 2, stdout: "", stderr: USAGE };
   try {
     return await runMergeReady({ cwd: options.cwd, host: options.host, env: options.env, now: options.now, pr });
   } catch {

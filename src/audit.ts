@@ -17,10 +17,15 @@ export type AuditResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
 type MergedPull = {
   number: number;
   merged_at: string | null;
-  merged_by?: { login: string };
+  merged_by: { login: string } | null;
   merge_commit_sha: string;
   head: { sha: string };
 };
+
+/** Who merged a PR; a deleted account leaves no merger. */
+function mergerOf(pull: MergedPull): string {
+  return pull.merged_by?.login ?? "an unknown account";
+}
 
 /** What one audit window judged: a record per merge, the base's commit count and every violation. */
 type Findings = { records: string[]; commits: number; violations: string[] };
@@ -28,8 +33,8 @@ type Findings = { records: string[]; commits: number; violations: string[] };
 /** §9.2 condition 7 for one merge: an approver merged it, and an approver approved its final head. */
 async function mergeFindings(config: SupermanConfig, context: ForgeContext, pull: MergedPull): Promise<string[]> {
   const found: string[] = [];
-  const merger = pull.merged_by?.login;
-  if (!merger || !config.identity.approvers.includes(merger)) {
+  const merger = mergerOf(pull);
+  if (!config.identity.approvers.includes(merger)) {
     found.push(`PR #${pull.number} was merged by ${merger}, not an approver`);
   }
   const approval = latestApproverReview(await reviewsOf(context, pull.number), config.identity.approvers);
@@ -89,7 +94,7 @@ async function findings(config: SupermanConfig, context: ForgeContext, since: st
   const { commits, pushes } = await directPushes(config, context, since, pulls);
   const records = pulls.map(
     (pull) =>
-      `PR #${pull.number} head ${pull.head.sha} squash ${pull.merge_commit_sha} merged by ${pull.merged_by?.login} at ${pull.merged_at}`,
+      `PR #${pull.number} head ${pull.head.sha} squash ${pull.merge_commit_sha} merged by ${mergerOf(pull)} at ${pull.merged_at}`,
   );
   return { records, commits, violations: [...violations, ...pushes] };
 }

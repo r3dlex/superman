@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -42,7 +42,24 @@ type Forge = {
   receipts: Record<string, Json>;
   commits: Record<string, Json>;
   rules: Json[];
+  /** Per-run jobs, artifacts and receipts; RUN's are the fields above. */
+  jobsByRun?: Record<string, Json[]>;
+  artifactsByRun?: Record<string, Json[]>;
+  receiptsByRun?: Record<string, Record<string, Json>>;
+  /** Other files an artifact carries beside its receipt. */
+  files?: Record<string, Record<string, string>>;
+  /** `gh api` resources (paths without the query) that exit 1, or answer text that is not JSON. */
+  failing?: string[];
+  garbled?: string[];
+  gh?: "missing";
+  download?: "fails";
+  git?: "fails" | "missing";
+  /** The host itself fails to spawn, the way a permission error would. */
+  spawn?: "throws";
 };
+
+/** What the fake host saw: every call with its environment, and every download directory. */
+type Seen = { calls: { program: string; args: string[]; env: Record<string, string> }[]; downloads: string[] };
 
 function ciReceipt(): Json {
   return {
@@ -140,9 +157,9 @@ function route(forge: Forge, path: string): unknown {
   let match = /^actions\/runs\/(\d+)\/attempts\/(\d+)$/u.exec(rest);
   if (match) return forge.attempts[`${match[1]}/${match[2]}`];
   match = /^actions\/runs\/(\d+)\/jobs$/u.exec(rest);
-  if (match) return { total_count: forge.jobs.length, jobs: forge.jobs };
+  if (match) return { jobs: forge.jobsByRun?.[match[1] as string] ?? forge.jobs };
   match = /^actions\/runs\/(\d+)\/artifacts$/u.exec(rest);
-  if (match) return { total_count: forge.artifacts.length, artifacts: forge.artifacts };
+  if (match) return { artifacts: forge.artifactsByRun?.[match[1] as string] ?? forge.artifacts };
   match = /^check-runs\/(\d+)$/u.exec(rest);
   if (match) return forge.checkRuns[match[1] as string];
   match = /^commits\/([0-9a-f]{40})$/u.exec(rest);
@@ -150,30 +167,43 @@ function route(forge: Forge, path: string): unknown {
   return undefined;
 }
 
+const notFound = (program: string) => Object.assign(new Error(`missing ${program}`), { name: "NotFound" });
+
 // `gh api` answers from the forge state, wrapping pages for `--slurp`; an
 // unknown resource exits 1 like a 404. `gh run download` writes each
-// artifact's receipt into its own directory under `--dir`.
-function answer(forge: Forge, program: string, args: string[]): { stdout: string; code: number } {
+// artifact's receipt, and any other files it carries, into its own directory
+// under `--dir`.
+function answer(forge: Forge, seen: Seen, program: string, args: string[]): { stdout: string; code: number } {
+  if (forge.spawn === "throws") throw new Error("spawn EACCES");
   if (program === "git" && args.join(" ") === "rev-parse --git-path superman/receipts") {
-    return { stdout: ".git/superman/receipts\n", code: 0 };
+    if (forge.git === "missing") throw notFound(program);
+    return forge.git === "fails" ? { stdout: "", code: 128 } : { stdout: ".git/superman/receipts\n", code: 0 };
   }
   if (program !== "gh") throw new Error(`unexpected ${program} ${args.join(" ")}`);
+  if (forge.gh === "missing") throw notFound(program);
   if (args[0] === "run" && args[1] === "download") {
+    if (forge.download === "fails") return { stdout: "", code: 1 };
     const directory = args[args.indexOf("--dir") + 1] as string;
-    for (const [name, body] of Object.entries(forge.receipts)) {
+    seen.downloads.push(directory);
+    for (const [name, body] of Object.entries(forge.receiptsByRun?.[args[2] as string] ?? forge.receipts)) {
       mkdirSync(join(directory, name), { recursive: true });
       writeFileSync(join(directory, name, "bootstrap.json"), JSON.stringify(body));
+      for (const [file, text] of Object.entries(forge.files?.[name] ?? {}))
+        writeFileSync(join(directory, name, file), text);
     }
     return { stdout: "", code: 0 };
   }
   if (args[0] !== "api") throw new Error(`unexpected gh ${args.join(" ")}`);
-  const path = args.find((argument) => argument.startsWith("repos/"));
-  const body = path === undefined ? undefined : route(forge, path);
+  const path = args.find((argument) => argument.startsWith("repos/")) ?? "";
+  const resource = path.split("?")[0] as string;
+  if (forge.failing?.includes(resource)) return { stdout: "", code: 1 };
+  if (forge.garbled?.includes(resource)) return { stdout: "<html>rate limited</html>", code: 0 };
+  const body = route(forge, path);
   if (body === undefined) return { stdout: "", code: 1 };
   return { stdout: JSON.stringify(args.includes("--slurp") ? [body] : body), code: 0 };
 }
 
-function fakeHost(forge: Forge): ExecHost {
+function fakeHost(forge: Forge, seen: Seen = { calls: [], downloads: [] }): ExecHost {
   const stream = (value: string) =>
     new ReadableStream<Uint8Array>({
       start(controller) {
@@ -183,8 +213,9 @@ function fakeHost(forge: Forge): ExecHost {
     });
   class FakeCommand {
     private readonly result: { stdout: string; code: number };
-    constructor(program: string, options: { args: string[] }) {
-      this.result = answer(forge, program, options.args);
+    constructor(program: string, options: { args: string[]; env?: Record<string, string> }) {
+      seen.calls.push({ program, args: options.args, env: options.env ?? {} });
+      this.result = answer(forge, seen, program, options.args);
     }
     spawn() {
       return {
@@ -199,13 +230,30 @@ function fakeHost(forge: Forge): ExecHost {
   return { Command: FakeCommand as unknown as ExecHost["Command"], kill() {}, cwd: () => "/fake" };
 }
 
-async function mergeReady(forge: Forge, configure: (config: { identity: { approvers: string[] } }) => void = () => {}) {
+type Config = {
+  identity: { approvers: string[] };
+  forge: { requiredChecks: Json[] };
+  branches?: Record<string, string>;
+};
+type Extra = { now?: () => number; env?: Record<string, string>; seen?: Seen };
+
+function configured(configure: (config: Config) => void = () => {}): string {
   const root = mkdtempSync(join(tmpdir(), "superman-merge-ready-"));
   directories.push(root);
-  const config = JSON.parse(valid) as { identity: { approvers: string[] } };
+  const config = JSON.parse(valid) as Config;
   configure(config);
   writeFileSync(join(root, "superman.config.json"), JSON.stringify(config));
-  return runMergeReady({ cwd: root, host: fakeHost(forge), env: { PATH: "/bin" }, pr: String(PR), now: () => NOW });
+  return root;
+}
+
+async function mergeReady(forge: Forge, configure: (config: Config) => void = () => {}, extra: Extra = {}) {
+  return runMergeReady({
+    cwd: configured(configure),
+    host: fakeHost(forge, extra.seen),
+    env: extra.env ?? { PATH: "/bin" },
+    pr: String(PR),
+    now: extra.now ?? (() => NOW),
+  });
 }
 
 test("a head approval paired with a stale tested merge is refused", async () => {
@@ -594,4 +642,278 @@ test("a run of another workflow than the required one does not count", async () 
   const result = await mergeReady(forge);
   expect(result.code).toBe(1);
   expect(result.stderr).toBe(`merge-ready: condition 4: no ${WORKFLOW} run tested the head ${H} on ${BRANCH}\n`);
+});
+
+// Failures of the forge, the host or the clone are tool errors (exit 2), never a verdict.
+
+test("without a config merge-ready fails as misconfigured", async () => {
+  const root = mkdtempSync(join(tmpdir(), "superman-merge-ready-"));
+  directories.push(root);
+  const result = await runMergeReady({ cwd: root, host: fakeHost(passingForge()), pr: String(PR) });
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("superman.config.json");
+});
+
+test("without an exec host merge-ready fails as a tool error", async () => {
+  expect(await runMergeReady({ cwd: configured(), pr: String(PR) })).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "merge-ready: no exec host\n",
+  });
+});
+
+test.each([
+  [{ gh: "missing" as const }, "merge-ready: cannot read the PR\n"],
+  [{ failing: [`repos/${REPO}/pulls/${PR}`] }, "merge-ready: cannot read the PR\n"],
+  [{ garbled: [`repos/${REPO}/pulls/${PR}`] }, "merge-ready: cannot parse the PR\n"],
+  [{ download: "fails" as const }, `merge-ready: cannot download run ${RUN}'s artifacts\n`],
+  [{ git: "fails" as const }, "merge-ready: cannot resolve the receipt location\n"],
+  [{ git: "missing" as const }, "merge-ready: cannot resolve the receipt location\n"],
+])("a failing forge, clone or tool (%j) is a tool error", async (failure, message) => {
+  const result = await mergeReady({ ...passingForge(), ...failure });
+  expect(result).toEqual({ code: 2, stdout: "", stderr: message });
+});
+
+test("a host that cannot spawn rejects, and the CLI reports a tool failure", async () => {
+  const forge: Forge = { ...passingForge(), spawn: "throws" };
+  await expect(mergeReady(forge)).rejects.toThrow("spawn EACCES");
+  const result = await cliRun(["merge-ready", String(PR)], { cwd: configured(), host: fakeHost(forge) });
+  expect(result).toEqual({ code: 2, stdout: "", stderr: "merge-ready: tool failure\n" });
+});
+
+test("gh runs with the caller's environment, such as the approver's GH_CONFIG_DIR", async () => {
+  const seen: Seen = { calls: [], downloads: [] };
+  const env = { PATH: "/bin", GH_CONFIG_DIR: "/approver/gh" };
+  expect((await mergeReady(passingForge(), () => {}, { env, seen })).code).toBe(0);
+  const gh = seen.calls.filter((call) => call.program === "gh");
+  expect(gh.length).toBeGreaterThan(0);
+  for (const call of gh) expect(call.env).toEqual(env);
+});
+
+test("the artifact download directory is removed afterwards", async () => {
+  const seen: Seen = { calls: [], downloads: [] };
+  expect((await mergeReady(passingForge(), () => {}, { seen })).code).toBe(0);
+  expect(seen.downloads).toHaveLength(1);
+  expect(existsSync(seen.downloads[0] as string)).toBe(false);
+});
+
+test("an artifact's other files, JSON or not, are not receipts", async () => {
+  const forge = passingForge();
+  forge.files = {
+    "gates-darwin-arm64": { "lcov.info": "TN:\nend_of_record\n", "summary.json": '{"schema":"other/1"}' },
+  };
+  const result = await mergeReady(forge);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+// The run, review and receipt that decide: chosen as GitHub records them, not by list order.
+
+test("the head's latest run decides, whatever order GitHub lists the runs in", async () => {
+  const forge = passingForge();
+  const run = forge.runs[0] as Json;
+  forge.runs = [{ ...run, id: 4100, run_number: 6 }, run, { ...run, id: 4000, run_number: 5 }];
+  const result = await mergeReady(forge);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+test("another PR's run on the same head does not count, like PR #15's beside PR #16", async () => {
+  const forge = passingForge();
+  forge.runs = [...forge.runs, { ...forge.runs[0], id: 4300, run_number: 9, head_branch: "spec/another-pr" }];
+  const result = await mergeReady(forge);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+test("each required workflow is judged by its own run and its own jobs", async () => {
+  const forge = passingForge();
+  const candidate = ".github/workflows/candidate.yml";
+  forge.runs = [...forge.runs, { ...forge.runs[0], id: 5151, run_number: 3, path: candidate }];
+  forge.attempts["5151/1"] = { id: 5151, run_attempt: 1, run_started_at: "2026-12-04T10:00:00Z" };
+  forge.jobsByRun = {
+    "5151": [{ id: 9500, name: "candidate (macos-15)", status: "completed", conclusion: "success", run_attempt: 1 }],
+  };
+  forge.checkRuns["9500"] = { id: 9500, app: { slug: "github-actions" } };
+  forge.artifactsByRun = { "5151": [{ id: 6, name: "candidate", created_at: "2026-12-04T10:05:00Z" }] };
+  forge.receiptsByRun = { "5151": { candidate: ciReceipt() } };
+  const result = await mergeReady(forge, (config) => {
+    config.forge.requiredChecks.push({ workflow: candidate, job: "candidate (macos-15)", app: "github-actions" });
+  });
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+test("the latest review decides by time, whatever order GitHub lists the reviews in", async () => {
+  const forge = passingForge();
+  forge.reviews = [
+    ...forge.reviews,
+    {
+      id: 6,
+      user: { login: APPROVER },
+      state: "CHANGES_REQUESTED",
+      commit_id: H,
+      submitted_at: "2026-12-04T10:00:00Z",
+    },
+  ];
+  const result = await mergeReady(forge);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+test("a review by a deleted account is no approver's review", async () => {
+  const forge = passingForge();
+  forge.reviews = [
+    { id: 5, user: null, state: "CHANGES_REQUESTED", commit_id: H, submitted_at: "2026-12-04T11:30:00Z" },
+    ...forge.reviews,
+  ];
+  const result = await mergeReady(forge);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+test("a PR from a deleted fork names no head repository", async () => {
+  const forge = passingForge();
+  forge.pull = { ...forge.pull, head: { ref: BRANCH, sha: H, repo: null } };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(`merge-ready: condition 1: the head repository is a deleted repository, not ${REPO}\n`);
+});
+
+function onBranch(branch: string): Forge {
+  const forge = passingForge();
+  forge.pull = { ...forge.pull, head: { ref: branch, sha: H, repo: { full_name: REPO } } };
+  forge.runs = [{ ...forge.runs[0], head_branch: branch }];
+  forge.receipts = { "gates-darwin-arm64": { ...ciReceipt(), branch } };
+  return forge;
+}
+
+test.each(["spec/superman-v0-slice-07", "chore/skills-pin", "chore/wiki-log"])(
+  "a %s branch names a PR kind",
+  async (branch) => {
+    const result = await mergeReady(onBranch(branch));
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+  },
+);
+
+test.each(["chore/skills-pin/extra", "x/chore/skills-pin", "chore/skills-", "chore/tools-pin"])(
+  "a %s branch names no PR kind",
+  async (branch) => {
+    const result = await mergeReady(onBranch(branch));
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(`merge-ready: condition 5: branch ${branch} names no PR kind`);
+  },
+);
+
+test("without configured branch templates the spec's defaults apply", async () => {
+  const result = await mergeReady(passingForge(), (config) => {
+    delete config.branches;
+  });
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+test("configured branch templates replace the defaults", async () => {
+  const custom = (config: Config) => {
+    config.branches = { spec: "plan/{slug}", ticket: "work/{slug}/{nn}" };
+  };
+  expect((await mergeReady(onBranch("work/superman-v0/07"), custom)).code).toBe(0);
+  const refused = await mergeReady(passingForge(), custom);
+  expect(refused.stderr).toBe(
+    `merge-ready: condition 5: branch ${BRANCH} names no PR kind (plan/{slug}, work/{slug}/{nn}, chore/skills-* or chore/wiki-*)\n`,
+  );
+});
+
+test("a malformed entry in a receipt's results is no outcome, and the gate still has its own", async () => {
+  const forge = passingForge();
+  forge.receipts = {
+    "gates-darwin-arm64": {
+      ...ciReceipt(),
+      scope: ["G1", "G2"],
+      results: [null, { gate: "G1", status: "pass" }, { gate: "G2", status: "n/a" }],
+    },
+  };
+  const result = await mergeReady(forge);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+test.each([
+  [[{ sha: B }, { sha: H }, { sha: M }], `${B} and ${H} and ${M}`],
+  [[{ sha: "e".repeat(40) }, { sha: H }], `${"e".repeat(40)} and ${H}`],
+])("a tested merge with parents %j is not the merge of the tested base and this head", async (parents, named) => {
+  const forge = passingForge();
+  forge.commits[M] = { sha: M, parents };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(`merge-ready: condition 4: tested merge ${M} merges ${named}, not ${B} and ${H}\n`);
+});
+
+test("an artifact uploaded the moment its attempt started belongs to that attempt", async () => {
+  const forge = passingForge();
+  forge.artifacts = [{ ...forge.artifacts[0], created_at: "2026-12-04T10:00:00Z" }];
+  const result = await mergeReady(forge);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+test.each([
+  [[{ type: "required_status_checks", parameters: { strict_required_status_checks_policy: false } }]],
+  [[{ type: "pull_request", parameters: { strict_required_status_checks_policy: true } }, { type: "deletion" }]],
+])("rules %j do not require up-to-date checks", async (rules) => {
+  const forge = passingForge();
+  forge.rules = rules;
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(0);
+  expect(result.stdout).toContain("main does not require up-to-date checks");
+});
+
+// The receipt: where it lands and what it records.
+
+test("the receipt lands in the clone's git-path superman/receipts and times the run", async () => {
+  const forge = passingForge();
+  const clock = [NOW, NOW + 250];
+  const root = configured();
+  const result = await runMergeReady({
+    cwd: root,
+    host: fakeHost(forge),
+    env: { PATH: "/bin" },
+    pr: String(PR),
+    now: () => clock.shift() ?? NOW + 250,
+  });
+  expect(result.receipt).toBe(join(root, ".git/superman/receipts", `merge-ready-${H}-${NOW}.json`));
+  expect(JSON.parse(readFileSync(result.receipt ?? "", "utf8")).durationMs).toBe(250);
+});
+
+test("a refusal for requested changes records no approving review", async () => {
+  const forge = passingForge();
+  forge.reviews = [{ ...forge.reviews[0], state: "CHANGES_REQUESTED" }];
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  const mergeReadyBlock = JSON.parse(readFileSync(result.receipt ?? "", "utf8")).mergeReady;
+  expect(mergeReadyBlock).not.toHaveProperty("approver");
+  expect(mergeReadyBlock).not.toHaveProperty("reviewId");
+  expect(mergeReadyBlock).not.toHaveProperty("reviewCommitId");
+});
+
+test.each([`x${B}`, `${B}x`])("a CI receipt's base %s that is no commit id stays out of the receipt", async (base) => {
+  const forge = passingForge();
+  forge.receipts = { "gates-darwin-arm64": { ...ciReceipt(), baseSha: base } };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  const receipt = JSON.parse(readFileSync(result.receipt ?? "", "utf8"));
+  expect(receipt).not.toHaveProperty("baseSha");
+  expect(receipt.testedMergeSha).toBe(M);
+});
+
+test("superman merge-ready takes any positive PR number and refuses trailing text", async () => {
+  const root = configured();
+  const host = fakeHost(passingForge());
+  expect(await cliRun(["merge-ready", "123"], { cwd: root, host })).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "merge-ready: cannot read the PR\n",
+  });
+  expect((await cliRun(["merge-ready", "42x"], { cwd: root, host })).stderr).toMatch(/^usage: superman /u);
 });

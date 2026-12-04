@@ -40,9 +40,9 @@ type Context = {
   clock: { started: number; now: () => number };
 };
 type Pull = {
-  user?: { login: string };
-  head: { sha: string; ref: string; repo?: { full_name?: string } };
-  base?: { ref?: string };
+  user: { login: string };
+  head: { sha: string; ref: string; repo: { full_name: string } | null };
+  base: { ref: string };
   mergeable?: boolean | null;
   mergeable_state?: string;
 };
@@ -109,7 +109,7 @@ async function receipts(context: Context, run: Run): Promise<Receipt[]> {
     }
     return found;
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, { recursive: true });
   }
 }
 
@@ -118,12 +118,14 @@ function authorReasons(config: SupermanConfig, context: Context, pull: Pull): st
   const identity = createIdentity(config, { cwd: context.cwd, env: context.env });
   const author = identity.expectedAuthor();
   const reasons: string[] = [];
-  if (pull.user?.login !== author) reasons.push(`condition 1: the PR author is ${pull.user?.login}, not ${author}`);
+  if (pull.user.login !== author) reasons.push(`condition 1: the PR author is ${pull.user.login}, not ${author}`);
   else if (config.identity.approvers.includes(author))
     reasons.push(`condition 1: the PR author ${author} is an approver`);
   const headRepo = identity.pushRemote().repo;
-  if (pull.head.repo?.full_name?.toLowerCase() !== headRepo.toLowerCase()) {
-    reasons.push(`condition 1: the head repository is ${pull.head.repo?.full_name}, not ${headRepo}`);
+  // A deleted fork leaves the PR with no head repository.
+  const headName = pull.head.repo?.full_name ?? "a deleted repository";
+  if (headName.toLowerCase() !== headRepo.toLowerCase()) {
+    reasons.push(`condition 1: the head repository is ${headName}, not ${headRepo}`);
   }
   return reasons;
 }
@@ -146,8 +148,8 @@ function kindReasons(config: SupermanConfig, pull: Pull): string[] {
 /** Condition 6: the PR targets the configured base branch and GitHub reports it mergeable. */
 function baseReasons(config: SupermanConfig, pull: Pull): string[] {
   const reasons: string[] = [];
-  if (pull.base?.ref !== config.forge.baseBranch) {
-    reasons.push(`condition 6: the PR targets ${pull.base?.ref}, not ${config.forge.baseBranch}`);
+  if (pull.base.ref !== config.forge.baseBranch) {
+    reasons.push(`condition 6: the PR targets ${pull.base.ref}, not ${config.forge.baseBranch}`);
   }
   if (pull.mergeable === false)
     reasons.push(`condition 6: GitHub reports the PR not mergeable (${pull.mergeable_state})`);
@@ -175,14 +177,14 @@ function approvalReasons(reviews: Review[], approvers: string[], head: string): 
 
 /** Condition 4: an Actions job's check run shares its id, and its App is the producer GitHub recorded. */
 async function producerReasons(context: Context, run: Run, job: Job, required: RequiredCheck): Promise<string[]> {
-  const checkRun = await gh<{ app?: { slug?: string } }>(
+  const checkRun = await gh<{ app: { slug: string } }>(
     context,
     ["api", `repos/${context.repo}/check-runs/${job.id}`],
     `job ${required.job}'s check run`,
   );
-  if (checkRun.app?.slug !== required.app) {
+  if (checkRun.app.slug !== required.app) {
     return [
-      `condition 4: required job ${required.job}'s check run comes from ${checkRun.app?.slug}, not ${required.app}`,
+      `condition 4: required job ${required.job}'s check run comes from ${checkRun.app.slug}, not ${required.app}`,
     ];
   }
   context.evidence.checks.push({
@@ -300,9 +302,8 @@ async function receiptReasons(context: Context, run: Run, pull: Pull, base: Base
 }
 
 /** The required workflow's latest run for this head and branch, judged whole. */
-async function workflowReasons(context: Context, checks: RequiredCheck[], integration: Integration) {
+async function workflowReasons(context: Context, workflow: string, checks: RequiredCheck[], integration: Integration) {
   const { pull, runs, base } = integration;
-  const workflow = checks[0]?.workflow ?? "";
   const run = runs
     .filter((entry) => entry.path === workflow && entry.head_branch === pull.head.ref)
     .sort((left, right) => right.run_number - left.run_number)[0];
@@ -317,14 +318,14 @@ async function workflowReasons(context: Context, checks: RequiredCheck[], integr
 /** Whether the base's rules make GitHub refuse a merge whose checks are not up to date with it. */
 async function strictBase(context: Context, branch: string): Promise<boolean> {
   const rules = (
-    await gh<{ type?: string; parameters?: { strict_required_status_checks_policy?: boolean } }[][]>(
+    await gh<{ type: string; parameters: { strict_required_status_checks_policy?: boolean } }[][]>(
       context,
       ["api", "--paginate", "--slurp", `repos/${context.repo}/rules/branches/${branch}`],
       `the ${branch} branch's rules`,
     )
   ).flat();
   return rules.some(
-    (rule) => rule.type === "required_status_checks" && rule.parameters?.strict_required_status_checks_policy === true,
+    (rule) => rule.type === "required_status_checks" && rule.parameters.strict_required_status_checks_policy === true,
   );
 }
 
@@ -361,7 +362,7 @@ async function check(config: SupermanConfig, context: Context, number: string): 
   const base = { branch: config.forge.baseBranch, sha: branch.commit.sha };
   for (const workflow of new Set(checks.map((entry) => entry.workflow))) {
     const required = checks.filter((entry) => entry.workflow === workflow);
-    reasons.push(...(await workflowReasons(context, required, { pull, runs, base })));
+    reasons.push(...(await workflowReasons(context, workflow, required, { pull, runs, base })));
   }
   const approval = latestApproverReview(reviews, config.identity.approvers);
   return { pull, approval, base, reasons, strict: await strictBase(context, config.forge.baseBranch) };
@@ -399,7 +400,7 @@ async function writeMergeReadyReceipt(config: SupermanConfig, context: Context, 
     }),
     mergeReady: {
       pr: Number(number),
-      author: pull.user?.login ?? "unknown",
+      author: pull.user.login,
       ...(approved ? { approver: approved.user.login, reviewId: approved.id, reviewCommitId: approved.commit_id } : {}),
       currentBaseSha: base.sha,
       baseFreshness: strict ? "strict" : "best-effort",
