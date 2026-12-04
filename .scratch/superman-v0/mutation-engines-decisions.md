@@ -101,3 +101,9 @@ The review's other findings were applied without a new decision:
 - An engine's own slow job is `n/a` while that engine's count is within its budget.
 
 These fixes were applied by hand as review findings, like the first review's. `to-spec` and `to-tickets` did not run again, because no section, ticket id or blocker changed.
+
+## After the V4 Pro re-review (2026-12-04)
+
+`code-review` (Standards and Spec, DeepSeek V4 Pro, against `cd07449`) found no new decision. It clarified two derived rules: a muex run whose N is 0 contributes no budget count (E20), while a muex run that starts measuring contributes N + M (E15), so a mixed selection sums only its N > 0 runs and blocks the N = 0 run's equivalents by disposition; and `normalLane`'s fields are named where the config declares them. It also put ticket 36's no-measured-run case before its report-completeness rule, carried E20 into the glossary, and called decision 58's per-mutant limit its timeout everywhere.
+
+These fixes were applied by hand as review findings; `to-spec` and `to-tickets` did not run because no section, ticket id or blocker changed.

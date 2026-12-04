@@ -99,7 +99,7 @@ A generated mutant that the compiler refuses to build, so no test can run agains
 _Avoid_: unviable, invalid mutant
 
 **Mutant budget**:
-The most mutants one mutation engine's pull-request selection may hold in the fast lane; a larger selection is measured in the slow lane instead.
+The most mutants one mutation engine's pull-request selection may hold in the fast lane; a larger selection that starts a measured run is routed to the slow lane when the stage has one and otherwise fails, while an only-equivalents selection blocks by disposition instead.
 _Avoid_: ratchet (a ratchet only tightens), threshold, a mutant's budget (one mutant's time limit is its timeout)
 
 **Receipt**:
