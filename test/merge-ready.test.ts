@@ -587,3 +587,11 @@ test.each([[["merge-ready"]], [["merge-ready", "42", "43"]], [["merge-ready", "#
     });
   },
 );
+
+test("a run of another workflow than the required one does not count", async () => {
+  const forge = passingForge();
+  forge.runs = [{ ...forge.runs[0], path: ".github/workflows/other.yml" }];
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(`merge-ready: condition 4: no ${WORKFLOW} run tested the head ${H} on ${BRANCH}\n`);
+});
