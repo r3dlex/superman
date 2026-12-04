@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfigOrFail, type SupermanConfig } from "./config.ts";
 import { type ExecHost, exec } from "./exec.ts";
+import { branchTemplate } from "./glob.ts";
 import { createIdentity } from "./identity.ts";
 
 export type MergeReadyOptions = {
@@ -25,13 +26,28 @@ class ToolFailure extends Error {
 }
 
 type Context = { cwd: string; host: ExecHost; env: Record<string, string | undefined>; repo: string };
-type Pull = { user?: { login: string }; head: { sha: string; ref: string; repo?: { full_name?: string } } };
+type Pull = {
+  user?: { login: string };
+  head: { sha: string; ref: string; repo?: { full_name?: string } };
+  base?: { ref?: string };
+  mergeable?: boolean | null;
+  mergeable_state?: string;
+};
 type Review = { user: { login: string }; state: string; commit_id: string; submitted_at: string };
 type RequiredCheck = { workflow: string; job: string; app: string };
 type Run = { id: number; path: string; head_branch: string; run_number: number; run_attempt: number };
 type Job = { id: number; name: string; conclusion: string | null; run_attempt: number };
 type Artifact = { name: string; created_at: string };
-type Receipt = { schema?: unknown; baseSha?: unknown; testedMergeSha?: unknown };
+type Receipt = {
+  schema?: unknown;
+  stage?: unknown;
+  branch?: unknown;
+  headSha?: unknown;
+  baseSha?: unknown;
+  testedMergeSha?: unknown;
+  scope?: unknown;
+  results?: unknown;
+};
 type Base = { branch: string; sha: string };
 /** What CI's evidence is judged against: the PR now, its head's runs and the current base. */
 type Integration = { pull: Pull; runs: Run[]; base: Base };
@@ -39,6 +55,10 @@ type Verdict = { head: string; reasons: string[] };
 
 // A comment neither grants nor withdraws an approval, so only these states decide.
 const DECIDING = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
+// A gate's outcome statuses (spec §5.5), with the ci stage's slow-lane deferral (decision 52).
+const OUTCOMES = new Set(["pass", "n/a", "unarmed", "fail", "deferred"]);
+// §5.4's chore kinds are patterns, not configured templates.
+const CHORE = /^chore\/(?:skills|wiki)-[A-Za-z0-9._-]+$/u;
 
 async function gh<T>(context: Context, args: string[], what: string): Promise<T> {
   const result = await exec(["gh", ...args], { cwd: context.cwd, env: context.env }, context.host);
@@ -101,6 +121,28 @@ function authorReasons(config: SupermanConfig, context: Context, pull: Pull): st
   return reasons;
 }
 
+/** Condition 5's PR-kind check: the head branch names a PR kind (§5.3's templates, §5.4's chore patterns). */
+function kindReasons(config: SupermanConfig, pull: Pull): string[] {
+  const spec = config.branches?.spec ?? "spec/{slug}";
+  const ticket = config.branches?.ticket ?? "ticket/{slug}-{nn}";
+  if ([branchTemplate(spec), branchTemplate(ticket), CHORE].some((kind) => kind.test(pull.head.ref))) return [];
+  return [`condition 5: branch ${pull.head.ref} names no PR kind (${spec}, ${ticket}, chore/skills-* or chore/wiki-*)`];
+}
+
+/** Condition 6: the PR targets the configured base branch and GitHub reports it mergeable. */
+function baseReasons(config: SupermanConfig, pull: Pull): string[] {
+  const reasons: string[] = [];
+  if (pull.base?.ref !== config.forge.baseBranch) {
+    reasons.push(`condition 6: the PR targets ${pull.base?.ref}, not ${config.forge.baseBranch}`);
+  }
+  if (pull.mergeable === false)
+    reasons.push(`condition 6: GitHub reports the PR not mergeable (${pull.mergeable_state})`);
+  else if (pull.mergeable !== true) {
+    reasons.push("condition 6: GitHub has not computed whether the PR is mergeable yet; rerun merge-ready");
+  }
+  return reasons;
+}
+
 /** Condition 3: the latest approver review approves the exact head, and none requests changes. */
 function approvalReasons(reviews: Review[], approvers: string[], head: string): string[] {
   const reasons = approvers
@@ -142,7 +184,11 @@ async function jobReasons(context: Context, run: Run, required: RequiredCheck[])
   for (const check of required) {
     const job = jobs.find((entry) => entry.name === check.job);
     if (!job) reasons.push(`condition 4: ${check.workflow} run ${run.id} has no required job ${check.job}`);
-    else if (job.conclusion !== "success") {
+    else if (job.run_attempt !== run.run_attempt) {
+      reasons.push(
+        `condition 4: required job ${check.job} ran in attempt ${job.run_attempt}, but run ${run.id} is at attempt ${run.run_attempt}`,
+      );
+    } else if (job.conclusion !== "success") {
       reasons.push(`condition 4: required job ${check.job} concluded ${job.conclusion}, not success`);
     } else reasons.push(...(await producerReasons(context, job, check)));
   }
@@ -173,10 +219,42 @@ async function artifactReasons(context: Context, run: Run): Promise<string[]> {
     );
 }
 
-/** Conditions 4 and 6: each receipt's tested merge joins its base and this head, and that base is current. */
-async function receiptReasons(context: Context, run: Run, head: string, base: Base): Promise<string[]> {
+/** Conditions 4 and 5: the receipt is CI's evidence for this head on this branch, not another integration's. */
+function bindingReasons(receipt: Receipt, run: Run, pull: Pull): string[] {
   const reasons: string[] = [];
-  for (const receipt of await receipts(context, run)) {
+  if (receipt.stage !== "ci") {
+    reasons.push(`condition 4: a receipt of run ${run.id} comes from stage ${String(receipt.stage)}, not ci`);
+  }
+  if (receipt.headSha !== pull.head.sha) {
+    reasons.push(
+      `condition 4: a CI receipt of run ${run.id} names head ${String(receipt.headSha)}, not ${pull.head.sha}`,
+    );
+  }
+  if (receipt.branch !== pull.head.ref) {
+    reasons.push(
+      `condition 5: a CI receipt of run ${run.id} names branch ${String(receipt.branch)}, not ${pull.head.ref}`,
+    );
+  }
+  return reasons;
+}
+
+/** Condition 4: every gate the receipt's scope names has an outcome (spec §5.5's status completeness). */
+function outcomeReasons(receipt: Receipt, run: Run): string[] {
+  const scope = Array.isArray(receipt.scope) ? (receipt.scope as unknown[]) : [];
+  const results = Array.isArray(receipt.results) ? (receipt.results as { gate?: unknown; status?: unknown }[]) : [];
+  return scope
+    .filter((gate) => !results.some((result) => result?.gate === gate && OUTCOMES.has(String(result?.status))))
+    .map((gate) => `condition 4: a CI receipt of run ${run.id} has no outcome for ${String(gate)}`);
+}
+
+/** Conditions 4 and 6: each receipt's tested merge joins its base and this head, and that base is current. */
+async function receiptReasons(context: Context, run: Run, pull: Pull, base: Base): Promise<string[]> {
+  const head = pull.head.sha;
+  const found = await receipts(context, run);
+  if (found.length === 0) return [`condition 4: ${run.path} run ${run.id} uploaded no CI receipt`];
+  const reasons: string[] = [];
+  for (const receipt of found) {
+    reasons.push(...bindingReasons(receipt, run, pull), ...outcomeReasons(receipt, run));
     const merge = await gh<{ parents: { sha: string }[] }>(
       context,
       ["api", `repos/${context.repo}/commits/${String(receipt.testedMergeSha)}`],
@@ -206,7 +284,7 @@ async function workflowReasons(context: Context, checks: RequiredCheck[], integr
   return [
     ...(await jobReasons(context, run, checks)),
     ...(await artifactReasons(context, run)),
-    ...(await receiptReasons(context, run, pull.head.sha, base)),
+    ...(await receiptReasons(context, run, pull, base)),
   ];
 }
 
@@ -233,6 +311,8 @@ async function check(config: SupermanConfig, context: Context, number: string): 
   );
   const reasons = [
     ...authorReasons(config, context, pull),
+    ...kindReasons(config, pull),
+    ...baseReasons(config, pull),
     ...approvalReasons(reviews, config.identity.approvers, pull.head.sha),
   ];
   const checks = config.forge.requiredChecks as RequiredCheck[];

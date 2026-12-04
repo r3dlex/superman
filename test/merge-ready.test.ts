@@ -51,6 +51,7 @@ function ciReceipt(): Json {
     headSha: H,
     testedMergeSha: M,
     evaluatedSha: M,
+    scope: ["G1"],
     results: [{ gate: "G1", status: "pass" }],
     verdict: "pass",
   };
@@ -338,4 +339,113 @@ test("an artifact uploaded before the run's latest attempt started fails: it is 
   expect(result.stderr).toBe(
     `merge-ready: condition 4: artifact gates-darwin-arm64 was uploaded at 2026-12-04T10:20:00Z, before run ${RUN}'s attempt 2 started at 2026-12-04T10:30:00Z\n`,
   );
+});
+
+test("a required job from an earlier attempt than the run's latest fails", async () => {
+  const forge = passingForge();
+  forge.runs = [{ ...forge.runs[0], run_attempt: 2 }];
+  forge.attempts[`${RUN}/2`] = { id: RUN, run_attempt: 2, run_started_at: "2026-12-04T10:00:00Z" };
+  forge.jobs = forge.jobs.map((job) => (job.name === JOBS[0] ? job : { ...job, run_attempt: 2 }));
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(
+    `merge-ready: condition 4: required job ${JOBS[0]} ran in attempt 1, but run ${RUN} is at attempt 2\n`,
+  );
+});
+
+test("a run whose artifacts hold no CI receipt fails: nothing binds its tested merge", async () => {
+  const forge = passingForge();
+  forge.receipts = {};
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(`merge-ready: condition 4: ${WORKFLOW} run ${RUN} uploaded no CI receipt\n`);
+});
+
+test("a CI receipt that names another head fails: it is another integration's evidence", async () => {
+  const forge = passingForge();
+  const other = "9".repeat(40);
+  forge.receipts = { "gates-darwin-arm64": { ...ciReceipt(), headSha: other } };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(`merge-ready: condition 4: a CI receipt of run ${RUN} names head ${other}, not ${H}\n`);
+});
+
+test("a CI receipt that names another branch fails: the PR kind is the head branch's", async () => {
+  const forge = passingForge();
+  forge.receipts = { "gates-darwin-arm64": { ...ciReceipt(), branch: "spec/superman-v0" } };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(
+    `merge-ready: condition 5: a CI receipt of run ${RUN} names branch spec/superman-v0, not ${BRANCH}\n`,
+  );
+});
+
+test("a local receipt never stands in for the CI artifact", async () => {
+  const forge = passingForge();
+  forge.receipts = { "gates-darwin-arm64": { ...ciReceipt(), stage: "pre-pr" } };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(`merge-ready: condition 4: a receipt of run ${RUN} comes from stage pre-pr, not ci\n`);
+});
+
+test("a CI receipt with a gate in its scope but no outcome for it fails", async () => {
+  const forge = passingForge();
+  forge.receipts = { "gates-darwin-arm64": { ...ciReceipt(), scope: ["G1", "G2"] } };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(`merge-ready: condition 4: a CI receipt of run ${RUN} has no outcome for G2\n`);
+});
+
+test("a failing job that is not required does not block", async () => {
+  const forge = passingForge();
+  forge.jobs = [
+    ...forge.jobs,
+    {
+      id: 9100,
+      name: "drift (reference tsc)",
+      status: "completed",
+      conclusion: "failure",
+      run_attempt: 1,
+      head_sha: H,
+    },
+  ];
+  const result = await mergeReady(forge);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+test("a head branch that names no PR kind fails", async () => {
+  const forge = passingForge();
+  const branch = "feature/merge-ready";
+  forge.pull = { ...forge.pull, head: { ref: branch, sha: H, repo: { full_name: REPO } } };
+  forge.runs = [{ ...forge.runs[0], head_branch: branch }];
+  forge.receipts = { "gates-darwin-arm64": { ...ciReceipt(), branch } };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(
+    `merge-ready: condition 5: branch ${branch} names no PR kind (spec/{slug}, ticket/{slug}-{nn}, chore/skills-* or chore/wiki-*)\n`,
+  );
+});
+
+test("a PR into another base branch fails", async () => {
+  const forge = passingForge();
+  forge.pull = { ...forge.pull, base: { ref: "release", sha: B, repo: { full_name: REPO } } };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe("merge-ready: condition 6: the PR targets release, not main\n");
+});
+
+test.each([
+  [false, "dirty", "merge-ready: condition 6: GitHub reports the PR not mergeable (dirty)\n"],
+  [
+    null,
+    "unknown",
+    "merge-ready: condition 6: GitHub has not computed whether the PR is mergeable yet; rerun merge-ready\n",
+  ],
+])("a PR whose mergeable is %s fails", async (mergeable, state, message) => {
+  const forge = passingForge();
+  forge.pull = { ...forge.pull, mergeable, mergeable_state: state };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(message);
 });
