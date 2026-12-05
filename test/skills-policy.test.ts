@@ -568,6 +568,7 @@ test("overlay root inspections fail closed on missing catalog skills/, symlink r
     "canonical overlay skills/ directory is missing",
   ]);
   expect(collectCanonicalOverlayIssues(missingDir, baseLock(), ["ship"], false)).toEqual([]);
+  expect(collectCanonicalOverlayIssues(missingDir, baseLock(), ["ship"])).toEqual([]);
   expect(
     collectCanonicalOverlayIssues(
       missingDir,
