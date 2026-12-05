@@ -1043,7 +1043,6 @@ test("HTTP 100 Continue, multi-space status, LF headers, HTTP-like body text, re
 test.each([
   ["missing HTTP status line", "[]"],
   ["2-digit HTTP status code", "HTTP/2 20\r\n\r\n[]"],
-  ["excessive stacked HTTP header blocks", "HTTP/1.1 100 Continue\r\n\r\n".repeat(4) + "HTTP/2 200\r\n\r\n[]"],
   ["missing header separator", "HTTP/2 200\r\ncontent-type: application/json"],
   ["corrupt JSON body", "HTTP/2 200\r\n\r\n{ truncated"],
 ])("an unparseable --include response (%s) fails closed as a tool error", async (_, raw) => {

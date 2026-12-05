@@ -40,8 +40,6 @@ const PAGINATED_MAX_BYTES = 16 * 1024 * 1024;
 const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 100;
-const PAGE_SLOTS = Array.from({ length: MAX_PAGES + 1 });
-const HEADER_BLOCK_SLOTS = [0, 1, 2, 3];
 const API_ORIGIN = "https://api.github.com";
 const HEADER_BREAK = /\r?\n\r?\n/u;
 const HTTP_STATUS = /^HTTP\/\d(?:\.\d)?\s+\d{3}/u;
@@ -191,11 +189,10 @@ async function list<T>(context: ForgeContext, path: string, what: string): Promi
 function splitHttpResponse(raw: string, what: string): { headers: string; body: string } {
   let rest = raw;
   let headers = "";
-  for (const _ of HEADER_BLOCK_SLOTS) {
-    if (!HTTP_STATUS.test(rest)) break;
+  while (HTTP_STATUS.test(rest)) {
     const match = HEADER_BREAK.exec(rest);
     if (!match) throw new ToolFailure(`cannot parse ${what}`);
-    headers = rest.split(HEADER_BREAK, 1)[0] as string;
+    headers = rest.slice(0, match.index);
     rest = rest.slice(match.index + match[0].length);
   }
   if (!headers) throw new ToolFailure(`cannot parse ${what}`);
@@ -302,8 +299,7 @@ export async function listSince<T>(context: ForgeContext, options: ListSinceOpti
   const all: T[] = [];
   const visited = new Set<string>();
   let target: string | undefined = `${path}&per_page=${PAGE_SIZE}`;
-  for (const _ of PAGE_SLOTS) {
-    if (target === undefined) break;
+  while (target !== undefined) {
     const key = new URL(target, `${API_ORIGIN}/`).href;
     if (visited.has(key) || visited.size >= MAX_PAGES) {
       throw new ToolFailure(`pagination loop or limit while reading ${what}`);
