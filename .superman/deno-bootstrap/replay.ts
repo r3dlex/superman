@@ -257,6 +257,7 @@ export async function replayBehavior(
   env: ProcessEnv,
   evidence: Record<string, unknown>,
   tools: Record<string, unknown>,
+  execute: typeof runOwned = runOwned,
 ): Promise<void> {
   const git = (cwd: string, ...args: string[]) =>
     execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "init.templateDir=", ...args], {
@@ -370,7 +371,7 @@ export async function replayBehavior(
     };
     const base = ownedSnapshot(root, temporary, "base", baseSha, env);
     const candidate = ownedSnapshot(root, temporary, "candidate", candidateSha, env);
-    const pnpmVersion = await runOwned("pnpm", ["--version"], {
+    const pnpmVersion = await execute("pnpm", ["--version"], {
       cwd: candidate,
       env: runnerEnv,
       encoding: "utf8",
@@ -394,7 +395,7 @@ export async function replayBehavior(
     const run = async (cwd: string, name: string): Promise<{ outcome: Outcome; identities: string[] }> => {
       const reportPath = join(temporary, `${name}.json`);
       const completionPath = join(temporary, `${name}-completion.json`);
-      const result = await runOwned(
+      const result = await execute(
         "pnpm",
         [
           "exec",
@@ -545,7 +546,7 @@ export async function replayBehavior(
         };
         if (actualTsrs !== config.tools?.tsrs) throw new Error("G9: tsrs pin mismatch");
         const compile = async (path: string) =>
-          await runOwned("pnpm", ["exec", "tsrs", "--noEmit", "--pretty", "false"], {
+          await execute("pnpm", ["exec", "tsrs", "--noEmit", "--pretty", "false"], {
             cwd: path,
             env: runnerEnv,
             encoding: "utf8",

@@ -21,12 +21,12 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { fixtureEnvironment } from "../../ci/fixture-env.ts";
 import { fixture, forgeRunEnv, interceptPnpm } from "../../ci/raw-fixture.ts";
 import { REPLAY_TIMEOUT_MS as nodeReplayTimeoutMs, runOwned } from "../../ci/replay.ts";
 import { DENO_LAUNCH_FLAGS, DENO_PERMISSIONS } from "../exec.ts";
-import { REPLAY_TIMEOUT_MS as denoReplayTimeoutMs, parseNodeVersion } from "../replay.ts";
+import { parseNodeVersion } from "../replay.ts";
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const denoRoot = join(repository, ".superman/deno-bootstrap");
@@ -232,9 +232,59 @@ test("the Deno replay reads the Node runtime's version the way the runtime repor
   assert.throws(() => parseNodeVersion(""), /did not report a version/u);
 });
 
-test("the Deno replay keeps parity with Node's 90-second Vitest replay timeout (decision 61)", () => {
-  assert.equal(denoReplayTimeoutMs, 90_000);
-  assert.equal(denoReplayTimeoutMs, nodeReplayTimeoutMs);
+test("the Deno replay executes Vitest with Node's 90-second timeout while keeping tsrs at 20 seconds (decision 61)", (t) => {
+  const repo = fixture(t, "ticket/demo-01");
+  missingSymbol(repo);
+  const head = repo.commit();
+  const probeDir = mkdtempSync(join(tmpdir(), "superman-deno-replay-timeout-"));
+  t.after(() => rmSync(probeDir, { recursive: true, force: true }));
+  const probePath = join(probeDir, "probe.ts");
+  const replayUrl = pathToFileURL(join(denoRoot, "replay.ts")).href;
+  writeFileSync(
+    probePath,
+    `import { replayBehavior, runOwned } from ${JSON.stringify(replayUrl)};
+const observed: { command: string; args: string[]; timeout: number }[] = [];
+const evidence: Record<string, unknown> = {};
+const tools: Record<string, unknown> = {};
+await replayBehavior(
+  ${JSON.stringify(repo.root)},
+  ${JSON.stringify(repo.baseSha)},
+  ${JSON.stringify(head)},
+  Deno.env.toObject(),
+  evidence,
+  tools,
+  async (command, args, options) => {
+    observed.push({ command, args, timeout: options.timeout });
+    return await runOwned(command, args, options);
+  },
+);
+console.log(JSON.stringify({ observed, evidence }));
+`,
+  );
+  const result = runOwned(explicitDeno(), ["run", ...denoProfile(), probePath], {
+    cwd: repo.root,
+    env: fixtureEnv(repo.root, "ticket/demo-01"),
+    encoding: "utf8",
+    shell: false,
+    timeout: 120_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+  const payload = JSON.parse(result.stdout) as {
+    observed: { command: string; args: string[]; timeout: number }[];
+    evidence: { baseOutcome?: { status?: string }; candidateOutcome?: { status?: string } };
+  };
+  const pnpmVersionTimeouts = payload.observed
+    .filter((call) => call.args.includes("--version"))
+    .map((call) => call.timeout);
+  const vitestTimeouts = payload.observed.filter((call) => call.args.includes("vitest")).map((call) => call.timeout);
+  const tsrsTimeouts = payload.observed.filter((call) => call.args.includes("tsrs")).map((call) => call.timeout);
+  assert.deepEqual(pnpmVersionTimeouts, [10_000]);
+  assert.deepEqual(vitestTimeouts, [nodeReplayTimeoutMs, nodeReplayTimeoutMs]);
+  assert.equal(nodeReplayTimeoutMs, 90_000);
+  assert.deepEqual(tsrsTimeouts, [20_000, 20_000]);
+  assert.equal(payload.evidence.baseOutcome?.status, "fail");
+  assert.equal(payload.evidence.candidateOutcome?.status, "pass");
 });
 
 test("the Deno raw gates keep the applicability decision the Node original makes", (t) => {

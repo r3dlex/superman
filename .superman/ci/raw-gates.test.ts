@@ -1466,9 +1466,12 @@ test("G9 process timeouts terminate the owned runner process group", async (t) =
     await new Promise(() => { setInterval(() => {}, 1000); });
   }`,
   );
+  const started = Date.now();
   const result = repo.run();
+  const elapsed = Date.now() - started;
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /timed? ?out|ETIMEDOUT/iu);
+  assert.ok(elapsed >= 85_000, `expected G9 Vitest replay timeout (~90s), timed out too early after ${elapsed}ms`);
   const pid = JSON.parse(readFileSync(pidPath, "utf8"));
   await delay(100);
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "owned runner child survived its timeout");

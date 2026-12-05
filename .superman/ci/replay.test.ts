@@ -7,14 +7,37 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fixtureEnvironment } from "./fixture-env.ts";
 import { fixture } from "./raw-fixture.ts";
-import { ownedSnapshot, REPLAY_TIMEOUT_MS } from "./replay.ts";
+import { ownedSnapshot, REPLAY_TIMEOUT_MS, replayBehavior, runOwned } from "./replay.ts";
 
-test("G9 Vitest replay timeout allows 90 seconds for multi-file ticket suites", () => {
+test("replayBehavior runs Vitest with a 90-second timeout while keeping tsrs at 20 seconds", (t) => {
+  const repo = fixture(t, "ticket/demo-01");
+  repo.write("src/value.ts", "export const value = 0; export function newValue() { return 1; }\n");
+  repo.write(
+    "test/value.test.ts",
+    'import { expect, test } from "vitest"; import { newValue } from "../src/value.ts"; test("new export", () => expect(newValue()).toBe(1));\n',
+  );
+  const head = repo.commit();
+  const env = { ...fixtureEnvironment(), PATH: `${join(repo.root, ".tools")}${delimiter}${fixtureEnvironment().PATH}` };
+  const observed: { command: string; args: string[]; timeout: number }[] = [];
+  const evidence: Record<string, unknown> = {};
+  const tools: Record<string, unknown> = {};
+
+  replayBehavior(repo.root, repo.baseSha, head, env, evidence, tools, (command, args, options) => {
+    observed.push({ command, args, timeout: options.timeout });
+    return runOwned(command, args, options);
+  });
+
+  const pnpmVersionTimeouts = observed.filter((call) => call.args.includes("--version")).map((call) => call.timeout);
+  const vitestTimeouts = observed.filter((call) => call.args.includes("vitest")).map((call) => call.timeout);
+  const tsrsTimeouts = observed.filter((call) => call.args.includes("tsrs")).map((call) => call.timeout);
+  assert.deepEqual(pnpmVersionTimeouts, [10_000]);
+  assert.deepEqual(vitestTimeouts, [REPLAY_TIMEOUT_MS, REPLAY_TIMEOUT_MS]);
   assert.equal(REPLAY_TIMEOUT_MS, 90_000);
+  assert.deepEqual(tsrsTimeouts, [20_000, 20_000]);
 });
 
 test("the snapshot carries the reviewed tree's whole tool surface", (t) => {

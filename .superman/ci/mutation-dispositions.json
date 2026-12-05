@@ -460,6 +460,14 @@
         {
           "path": "src/git.ts",
           "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
+        },
+        {
+          "path": ".superman/ci/bootstrap.json",
+          "sha256": "f027afedd08c8f32ed325b774ec43287c4ccdadfd76f181368176939edc0d381"
+        },
+        {
+          "path": ".superman/ci/tool-assets.json",
+          "sha256": "beeff5450320905abc79e509a9139e179be7e659e1ac9138011176488742272e"
         }
       ]
     },
@@ -477,6 +485,14 @@
         {
           "path": "src/git.ts",
           "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
+        },
+        {
+          "path": ".superman/ci/bootstrap.json",
+          "sha256": "f027afedd08c8f32ed325b774ec43287c4ccdadfd76f181368176939edc0d381"
+        },
+        {
+          "path": ".superman/ci/tool-assets.json",
+          "sha256": "beeff5450320905abc79e509a9139e179be7e659e1ac9138011176488742272e"
         }
       ]
     },
@@ -528,6 +544,14 @@
         {
           "path": "src/git.ts",
           "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
+        },
+        {
+          "path": ".superman/ci/bootstrap.json",
+          "sha256": "f027afedd08c8f32ed325b774ec43287c4ccdadfd76f181368176939edc0d381"
+        },
+        {
+          "path": ".superman/ci/tool-assets.json",
+          "sha256": "beeff5450320905abc79e509a9139e179be7e659e1ac9138011176488742272e"
         }
       ]
     },
@@ -545,6 +569,14 @@
         {
           "path": "src/git.ts",
           "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
+        },
+        {
+          "path": ".superman/ci/bootstrap.json",
+          "sha256": "f027afedd08c8f32ed325b774ec43287c4ccdadfd76f181368176939edc0d381"
+        },
+        {
+          "path": ".superman/ci/tool-assets.json",
+          "sha256": "beeff5450320905abc79e509a9139e179be7e659e1ac9138011176488742272e"
         }
       ]
     },

@@ -17,7 +17,6 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { fixtureEnvironment } from "./fixture-env.ts";
-import { REPLAY_TIMEOUT_MS } from "./replay.ts";
 
 // The fixture's own directory, read the way both runtimes read it: the
 // Deno twin loads this module too, and under Deno the dirname is optional.
@@ -32,6 +31,12 @@ const isolated = fixtureEnvironment();
  * out, and a timeout is an ambiguous mutation outcome that the gate refuses.
  */
 export const GATE_CHILD_TIMEOUT = 45_000;
+/**
+ * Child bound for G9 process-seam fixtures run under `node --test` (not Vitest):
+ * leaves headroom above G9's 90-second Vitest replay timeout so the hang-cleanup
+ * fixture observes G9's own timeout and process-group kill.
+ */
+const REPLAY_CHILD_TIMEOUT = 120_000;
 
 const pins = {
   archgate: "0.61.0",
@@ -243,7 +248,7 @@ export function fixture(t: TestContext, branch = "ticket/demo-01", kind = "behav
       return git("rev-parse", "HEAD").trim();
     },
     run(args: string[] = [], extraEnv: Record<string, string | undefined> = {}) {
-      return runGate("G9", args, extraEnv, REPLAY_TIMEOUT_MS + 30_000);
+      return runGate("G9", args, extraEnv, REPLAY_CHILD_TIMEOUT);
     },
   };
 }
