@@ -104,11 +104,12 @@ function reviewedMutationFixture(t: TestContext, budget?: number, setup?: (repo:
 }
 
 /** `reviewedMutationFixture` with a registered mutation-dispositions input. */
-function dispositionMutationFixture(t: TestContext, dispositions: Record<string, unknown>[] = []) {
+function dispositionMutationFixture(t: TestContext, dispositions: Record<string, unknown>[] | string = []) {
+  const raw = typeof dispositions === "string" ? dispositions : JSON.stringify({ version: 1, dispositions });
   return reviewedMutationFixture(t, undefined, (repo) => {
     const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
     config.policyInputs.push(".superman/ci/mutation-dispositions.json");
-    repo.write(".superman/ci/mutation-dispositions.json", JSON.stringify({ version: 1, dispositions }));
+    repo.write(".superman/ci/mutation-dispositions.json", raw);
     repo.write(".superman/ci/bootstrap.json", JSON.stringify(config));
   });
 }
@@ -3451,15 +3452,57 @@ test("a reviewed equivalence never resolves a surviving named fault", (t) => {
   assert.deepEqual(unresolvedOutcomes(disposed.output), [survivor]);
 });
 
-test("the reviewed dispositions record is a registered quality policy input, empty until Gate 1 approves one", () => {
+test("the reviewed dispositions record passes G6 read-back and binds runtime pins when engine-dependent", (t) => {
   const root = resolve(import.meta.dirname, "../..");
   const config = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
   // Registered, so its bytes are inside qualityInputsHash and G6 reads it.
   assert.ok(config.policyInputs.includes(".superman/ci/mutation-dispositions.json"));
-  assert.deepEqual(JSON.parse(readFileSync(join(root, ".superman/ci/mutation-dispositions.json"), "utf8")), {
-    version: 1,
-    dispositions: [],
-  });
+  const rawDispositions = readFileSync(join(root, ".superman/ci/mutation-dispositions.json"), "utf8");
+  const record = JSON.parse(rawDispositions) as {
+    dispositions: {
+      file: string;
+      identity: string;
+      kind: string;
+      behaviour: string;
+      domain: string;
+      argument: string;
+      evidence: string;
+      assumptions: { path: string; sha256: string }[];
+    }[];
+  };
+  assert.ok(Array.isArray(record.dispositions) && record.dispositions.length > 0);
+  // Exercise quality.ts's real reviewedDispositions() through the public G6
+  // process seam rather than duplicating its schema checks here.
+  dispositionMutationFixture(t, rawDispositions);
+  // Any equivalent disposition whose rationale depends on a JS engine or
+  // runtime implementation (e.g. V8 TimSort comparator calls) must bind both
+  // protected runtime pin files at HEAD so a runtime upgrade mechanically
+  // reopens it. Product src/** assumptions are intentionally left to
+  // quality.ts's G6 reopening logic so later ticket PRs never deadlock G4.
+  const runtimeSpecific = /\b(?:v8|timsort|ecmascript engine)\b/iu;
+  const runtimePinDigests = new Map(
+    [".superman/ci/bootstrap.json", ".superman/ci/tool-assets.json"].map((pin) => [
+      pin,
+      createHash("sha256")
+        .update(readFileSync(join(root, pin), "utf8"))
+        .digest("hex"),
+    ]),
+  );
+  for (const entry of record.dispositions) {
+    if (
+      entry.kind === "equivalent" &&
+      runtimeSpecific.test(`${entry.behaviour}\n${entry.domain}\n${entry.argument}\n${entry.evidence}`)
+    ) {
+      const bound = new Map(entry.assumptions.map((item) => [item.path, item.sha256]));
+      for (const [pin, digest] of runtimePinDigests) {
+        assert.ok(
+          bound.has(pin),
+          `runtime-dependent equivalent disposition ${entry.file} ${entry.identity} must bind ${pin}`,
+        );
+        assert.equal(bound.get(pin), digest, `runtime pin assumption hash mismatch for ${pin} in ${entry.identity}`);
+      }
+    }
+  }
 });
 
 test("where two groups' spans overlap, a named fault is judged against the case of the group that declares it", (t) => {

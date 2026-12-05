@@ -18,6 +18,9 @@ import { type ExecOptions, execFileSync, runOwned as spawnOwned } from "./exec.t
 /** The environment a child receives, as the Node originals' `ProcessEnv`. */
 export type ProcessEnv = Record<string, string | undefined>;
 
+/** Per-snapshot Vitest replay bound (G9); sized for multi-file ticket suites (decision 61). */
+export const REPLAY_TIMEOUT_MS = 90_000;
+
 /**
  * An owned child is always bounded: an unbounded child outlives the run that
  * started it, and the run cannot finish while it is alive. The bound is part
@@ -254,7 +257,9 @@ export async function replayBehavior(
   env: ProcessEnv,
   evidence: Record<string, unknown>,
   tools: Record<string, unknown>,
+  options: { execute?: typeof runOwned } = {},
 ): Promise<void> {
+  const execute = options.execute ?? runOwned;
   const git = (cwd: string, ...args: string[]) =>
     execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "init.templateDir=", ...args], {
       cwd,
@@ -367,7 +372,7 @@ export async function replayBehavior(
     };
     const base = ownedSnapshot(root, temporary, "base", baseSha, env);
     const candidate = ownedSnapshot(root, temporary, "candidate", candidateSha, env);
-    const pnpmVersion = await runOwned("pnpm", ["--version"], {
+    const pnpmVersion = await execute("pnpm", ["--version"], {
       cwd: candidate,
       env: runnerEnv,
       encoding: "utf8",
@@ -391,7 +396,7 @@ export async function replayBehavior(
     const run = async (cwd: string, name: string): Promise<{ outcome: Outcome; identities: string[] }> => {
       const reportPath = join(temporary, `${name}.json`);
       const completionPath = join(temporary, `${name}-completion.json`);
-      const result = await runOwned(
+      const result = await execute(
         "pnpm",
         [
           "exec",
@@ -412,7 +417,7 @@ export async function replayBehavior(
           env: { ...runnerEnv, SUPERMAN_REPLAY_COMPLETION: completionPath },
           encoding: "utf8",
           shell: false,
-          timeout: 20_000,
+          timeout: REPLAY_TIMEOUT_MS,
           killSignal: "SIGKILL",
           maxBuffer: 16 * 1024 * 1024,
         },
@@ -542,7 +547,7 @@ export async function replayBehavior(
         };
         if (actualTsrs !== config.tools?.tsrs) throw new Error("G9: tsrs pin mismatch");
         const compile = async (path: string) =>
-          await runOwned("pnpm", ["exec", "tsrs", "--noEmit", "--pretty", "false"], {
+          await execute("pnpm", ["exec", "tsrs", "--noEmit", "--pretty", "false"], {
             cwd: path,
             env: runnerEnv,
             encoding: "utf8",

@@ -21,10 +21,17 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { fixtureEnvironment } from "../../ci/fixture-env.ts";
-import { fixture, forgeRunEnv, interceptPnpm } from "../../ci/raw-fixture.ts";
-import { runOwned } from "../../ci/replay.ts";
+import {
+  assertReplayTimeouts,
+  fixture,
+  forgeRunEnv,
+  interceptPnpm,
+  missingSymbol,
+  REPLAY_CHILD_TIMEOUT,
+} from "../../ci/raw-fixture.ts";
+import { REPLAY_TIMEOUT_MS as nodeReplayTimeoutMs, runOwned } from "../../ci/replay.ts";
 import { DENO_LAUNCH_FLAGS, DENO_PERMISSIONS } from "../exec.ts";
 import { parseNodeVersion } from "../replay.ts";
 
@@ -214,15 +221,6 @@ function regression(repo: { write: (file: string, content: string) => void }) {
   );
 }
 
-/** A candidate change whose base is missing a product symbol the test calls. */
-function missingSymbol(repo: { write: (file: string, content: string) => void }) {
-  repo.write("src/value.ts", "export const value = 0; export function newValue() { return 1; }\n");
-  repo.write(
-    "test/value.test.ts",
-    'import { expect, test } from "vitest"; import { newValue } from "../src/value.ts"; test("new export", () => expect(newValue()).toBe(1));\n',
-  );
-}
-
 test("the Deno replay reads the Node runtime's version the way the runtime reports it", () => {
   assert.equal(parseNodeVersion("v26.5.0\n"), "26.5.0");
   // A version-manager shim can print its own log line on stdout before the
@@ -230,6 +228,56 @@ test("the Deno replay reads the Node runtime's version the way the runtime repor
   assert.equal(parseNodeVersion('{"level":"info","msg":"installing node"}\nv26.5.0\n'), "26.5.0");
   assert.equal(parseNodeVersion("v26.5.0\nv26.5.0\n"), "26.5.0");
   assert.throws(() => parseNodeVersion(""), /did not report a version/u);
+});
+
+test("the Deno replay executes Vitest with Node's 90-second timeout while keeping tsrs at 20 seconds (decision 61)", (t) => {
+  const repo = fixture(t, "ticket/demo-01");
+  missingSymbol(repo);
+  const head = repo.commit();
+  const probeDir = mkdtempSync(join(tmpdir(), "superman-deno-replay-timeout-"));
+  t.after(() => rmSync(probeDir, { recursive: true, force: true }));
+  const probePath = join(probeDir, "probe.ts");
+  const replayUrl = pathToFileURL(join(denoRoot, "replay.ts")).href;
+  writeFileSync(
+    probePath,
+    `import { REPLAY_TIMEOUT_MS, replayBehavior, runOwned } from ${JSON.stringify(replayUrl)};
+const observed: { command: string; args: string[]; timeout: number }[] = [];
+const evidence: Record<string, unknown> = {};
+const tools: Record<string, unknown> = {};
+await replayBehavior(
+  ${JSON.stringify(repo.root)},
+  ${JSON.stringify(repo.baseSha)},
+  ${JSON.stringify(head)},
+  Deno.env.toObject(),
+  evidence,
+  tools,
+  {
+    execute: async (command, args, options) => {
+      observed.push({ command, args, timeout: options.timeout });
+      return await runOwned(command, args, options);
+    },
+  },
+);
+console.log(JSON.stringify({ replayTimeoutMs: REPLAY_TIMEOUT_MS, observed, evidence }));
+`,
+  );
+  const result = runOwned(explicitDeno(), ["run", ...denoProfile(), probePath], {
+    cwd: repo.root,
+    env: fixtureEnv(repo.root, "ticket/demo-01"),
+    encoding: "utf8",
+    shell: false,
+    timeout: REPLAY_CHILD_TIMEOUT,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+  const payload = JSON.parse(result.stdout) as {
+    replayTimeoutMs: number;
+    observed: { command: string; args: string[]; timeout: number }[];
+    evidence: Record<string, unknown>;
+  };
+  assert.equal(payload.replayTimeoutMs, nodeReplayTimeoutMs);
+  assert.equal(nodeReplayTimeoutMs, 90_000);
+  assertReplayTimeouts(payload.observed, payload.evidence, payload.replayTimeoutMs);
 });
 
 test("the Deno raw gates keep the applicability decision the Node original makes", (t) => {

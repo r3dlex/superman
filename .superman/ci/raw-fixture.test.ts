@@ -9,7 +9,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { fixture, GATE_CHILD_TIMEOUT } from "./raw-fixture.ts";
+import { fixture, GATE_CHILD_TIMEOUT, REPLAY_CHILD_TIMEOUT } from "./raw-fixture.ts";
+import { REPLAY_TIMEOUT_MS } from "./replay.ts";
 
 /**
  * A host tree with one tool and no install state. pnpm decides a tree is out
@@ -56,5 +57,12 @@ test("the fixture's gate child is bounded below the suite's own timeout", () => 
   assert.ok(
     GATE_CHILD_TIMEOUT < Number(declared),
     `the fixture's child (${GATE_CHILD_TIMEOUT}ms) must be below the suite's timeout (${declared}ms)`,
+  );
+});
+
+test("the fixture's replay child leaves headroom above G9's replay timeout", () => {
+  assert.ok(
+    REPLAY_CHILD_TIMEOUT > REPLAY_TIMEOUT_MS,
+    `the fixture's replay child (${REPLAY_CHILD_TIMEOUT}ms) must exceed G9's replay timeout (${REPLAY_TIMEOUT_MS}ms)`,
   );
 });
