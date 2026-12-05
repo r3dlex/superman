@@ -105,6 +105,27 @@ describe("computeScope", () => {
     expect(computeScope([], config(), "ticket/demo-01").ticketBranch).toBe(true);
     expect(computeScope([], config(), "spec/demo").ticketBranch).toBe(false);
   });
+
+  test("extraProtected matches exact normalized repo-relative paths, not unanchored basenames or globs", () => {
+    const scope = computeScope(
+      [
+        entry("M", "base.json"),
+        entry("M", "BASE.JSON"),
+        entry("M", "src/nested/base.json"),
+        entry("M", "src/a.ts"),
+        entry("M", "abase.json"),
+      ],
+      config(),
+      "ticket/demo-01",
+      ["base.json", "src/*.ts", "a./base.json"],
+    );
+    expect(scope.protectedPaths).toEqual(["base.json", "BASE.JSON"]);
+    // Lowercase folding matches ß with ẞ (\u1E9E) without colliding ß with ss.
+    expect(computeScope([entry("M", "\u1E9E.json")], config(), "ticket/demo-01", ["ß.json"]).protectedPaths).toEqual([
+      "\u1E9E.json",
+    ]);
+    expect(computeScope([entry("M", "ß.json")], config(), "ticket/demo-01", ["ss.json"]).protectedPaths).toEqual([]);
+  });
 });
 
 describe("testCommands", () => {
@@ -138,6 +159,17 @@ describe("testCommands", () => {
       ["node", "vitest", "src/a.test.ts"],
       ["node", "vitest", "related", "src/a.ts"],
     ]);
+  });
+
+  test("when testRelated is absent, staged sources fall back to gates.test", () => {
+    const cfg = config({
+      tests: ["**/*.test.ts"],
+      test: ["mix", "test"],
+    });
+    const sourceOnly = computeScope([entry("M", "lib/a.ex")], cfg, "main");
+    expect(testCommands(sourceOnly, cfg)).toEqual([["mix", "test"]]);
+    const both = computeScope([entry("M", "lib/a.ex"), entry("M", "test/a.test.ts")], cfg, "main");
+    expect(testCommands(both, cfg)).toEqual([["mix", "test"]]);
   });
 });
 

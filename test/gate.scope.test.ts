@@ -4,18 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
-import type { ExecHost } from "../src/exec.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
-
-// The approved base's `run` is synchronous and has no `host` option. The
-// cast keeps the base replay's compiler evidence to the missing product
-// modules, not an arity/option error in the replayed test file (G9).
-type RunWithHost = (
-  args: string[],
-  options: { cwd: string; host?: ExecHost },
-) => Promise<{ code: 0 | 1 | 2; stdout: string; stderr: string }>;
-const runWithHost = run as unknown as RunWithHost;
 
 const directories: string[] = [];
 afterEach(() => {
@@ -28,7 +18,7 @@ afterEach(() => {
  * call is an argv array with an explicit cwd and child environment.
  */
 function gate(cwd: string) {
-  return runWithHost(["gate", "pre-commit"], { cwd, host: nodeHost() });
+  return run(["gate", "pre-commit"], { cwd, host: nodeHost() });
 }
 
 type ToolCall = { argv: string[]; cwd: string; env: Record<string, string>; staged: string[] };
@@ -88,7 +78,7 @@ process.exit(0);
             { workflow: ".github/workflows/superman.yml", job: "gates (macos-15)", app: "github-actions" },
           ],
         },
-        identity: { approvers: ["br4vesirrobin"], agent: { mode: "machine-user", login: "r3dlex-bot" } },
+        identity: { approvers: ["br4vesirrobin"], agent: { mode: "machine-user", login: "acme-bot" } },
         paths: {
           whyAdrs: "docs/adr",
           glossary: "GLOSSARY.md",

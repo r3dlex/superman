@@ -1,18 +1,25 @@
+import { escapeRegex } from "./remote.ts";
+
+export type MatchOptions = { caseInsensitive?: boolean };
+
 /**
  * The path-glob subset the config's `paths.protected` and `paths.tests`
  * declarations use. A pattern without `/` matches a basename at any depth;
  * a pattern with `/` matches the whole repository-relative path. `**` spans
- * segments, `*` stays inside one segment and `?` matches one character.
+ * segments (including newlines), `*` stays inside one segment and `?` matches
+ * one character. Both pattern and path are NFC-normalized.
  */
-function matchesGlob(pattern: string, path: string): boolean {
-  const normalized = path.replaceAll("\\", "/").replace(/^\.\//u, "");
-  const anchored = pattern.includes("/");
+function matchesGlob(pattern: string, path: string, options?: MatchOptions): boolean {
+  const normalizedPattern = pattern.normalize("NFC");
+  const normalized = path.normalize("NFC").replaceAll("\\", "/").replace(/^\.\//u, "");
+  const anchored = normalizedPattern.includes("/");
   const source = anchored ? normalized : (normalized.split("/").at(-1) ?? normalized);
-  return new RegExp(`^${toRegExp(pattern)}$`, "u").test(source);
+  const flags = options?.caseInsensitive ? "iu" : "u";
+  return new RegExp(`^${toRegExp(normalizedPattern)}$`, flags).test(source);
 }
 
-export function matchesAny(patterns: readonly string[], path: string): boolean {
-  return patterns.some((pattern) => matchesGlob(pattern, path));
+export function matchesAny(patterns: readonly string[], path: string, options?: MatchOptions): boolean {
+  return patterns.some((pattern) => matchesGlob(pattern, path, options));
 }
 
 function toRegExp(pattern: string): string {
@@ -23,9 +30,9 @@ function toRegExp(pattern: string): string {
       index += 1;
       if (pattern[index + 1] === "/") {
         index += 1;
-        result += "(?:.*/)?";
+        result += "(?:[\\s\\S]*/)?";
       } else {
-        result += ".*";
+        result += "[\\s\\S]*";
       }
       continue;
     }
@@ -37,7 +44,7 @@ function toRegExp(pattern: string): string {
       result += "[^/]";
       continue;
     }
-    result += character.replace(/[.+^${}()|[\]\\]/gu, "\\$&");
+    result += escapeRegex(character);
   }
   return result;
 }
@@ -46,8 +53,12 @@ function toRegExp(pattern: string): string {
  * A configured branch template such as `ticket/{slug}-{nn}` becomes the
  * pattern it describes. Only the documented placeholders are special.
  */
+export function branchTemplate(template: string): RegExp {
+  const escaped = escapeRegex(template);
+  const pattern = escaped.replaceAll("\\{slug\\}", "([A-Za-z0-9._-]+)").replaceAll("\\{nn\\}", "(\\d+)");
+  return new RegExp(`^${pattern}$`, "u");
+}
+
 export function branchMatches(template: string, branch: string): boolean {
-  const escaped = template.replace(/[.+^${}()|[\]\\]/gu, "\\$&");
-  const pattern = escaped.replaceAll("\\{slug\\}", "[^/]+").replaceAll("\\{nn\\}", "\\d+");
-  return new RegExp(`^${pattern}$`, "u").test(branch);
+  return branchTemplate(template).test(branch);
 }

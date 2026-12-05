@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join, resolve } from "node:path";
 import { canonicalJson } from "../canonicalJson.ts";
 import { type ExecHost, type ExecResult, hostRuntimeVersion } from "../exec.ts";
-import { headSha, receiptDirectory } from "../git.ts";
+import { type GitOptions, headSha, receiptDirectory } from "../git.ts";
 import { DISCOVERED_LEFTHOOK_PATHS } from "../lefthookPaths.ts";
 import { line } from "../line.ts";
 import { sorted } from "../receipt.ts";
@@ -24,7 +24,7 @@ import { loadRepoConfig } from "../repoConfig.ts";
 import { runTool } from "../runTool.ts";
 import { readSchema, validateSchema } from "../schema.ts";
 import { LEFTHOOK_VERSION, lefthookEffective, lefthookTemplate, lefthookVersion } from "../templates/lefthook.ts";
-import { DENO_CHANNEL, DENO_VERSION, denoConfigTemplate, hookTemplate } from "../templates/runtime.ts";
+import { DENO_VERSION, denoConfigTemplate, hookTemplate, runtimeTemplate } from "../templates/runtime.ts";
 
 export type HookOptions = {
   host?: ExecHost;
@@ -49,15 +49,6 @@ const FORBIDDEN_ENV = [
   "LEFTHOOK_ALL_FILES",
   "LEFTHOOK_STAGE_FIXED",
 ] as const;
-type RuntimeInventory = {
-  version: 1;
-  deno: { version: string; channel: string; executable: string };
-  launch: string[];
-  permissions: { read?: string[]; write?: string[]; env?: boolean; run?: string[] };
-  config: string;
-  inputs: string[];
-};
-
 function actualRuntime(options: HookOptions): { denoVersion?: string; channel?: string } {
   if (options.runtime) return options.runtime;
   return { denoVersion: hostRuntimeVersion() };
@@ -70,42 +61,20 @@ function runtimeErrors(cwd: string, actual: { denoVersion?: string; channel?: st
   } catch {
     return ["hook pre-commit: .superman/runtime.json is missing"];
   }
-  let inventory: RuntimeInventory;
+  let inventory: unknown;
   try {
-    inventory = JSON.parse(text) as RuntimeInventory;
+    inventory = JSON.parse(text);
   } catch {
     return ["hook pre-commit: .superman/runtime.json is not JSON"];
   }
   const errors: string[] = [];
-  if (inventory.version !== 1) errors.push("hook pre-commit: unsupported runtime inventory version");
-  if (inventory.deno?.version !== DENO_VERSION) {
-    errors.push(
-      `hook pre-commit: runtime inventory selects ${String(inventory.deno?.version)}, not the reviewed ${DENO_VERSION}`,
-    );
+  if (canonicalJson(inventory) !== canonicalJson(JSON.parse(runtimeTemplate()))) {
+    errors.push("hook pre-commit: .superman/runtime.json differs from the reviewed profile");
   }
-  if (inventory.deno?.channel !== DENO_CHANNEL)
-    errors.push("hook pre-commit: runtime inventory is not the stable channel");
   if (actual.denoVersion === undefined) errors.push("hook pre-commit: actual runtime is not available");
-  else if (actual.denoVersion !== inventory.deno?.version) {
-    errors.push(
-      `hook pre-commit: actual runtime ${actual.denoVersion} is not the reviewed ${String(inventory.deno?.version)}`,
-    );
+  else if (actual.denoVersion !== DENO_VERSION) {
+    errors.push(`hook pre-commit: actual runtime ${actual.denoVersion} is not the reviewed ${DENO_VERSION}`);
   }
-  const launch = inventory.launch ?? [];
-  const expected = ["--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote"];
-  if (JSON.stringify(launch) !== JSON.stringify(expected)) {
-    errors.push("hook pre-commit: launch flags differ from the reviewed profile");
-  }
-  const grants = [
-    ...(inventory.permissions?.read ?? []),
-    ...(inventory.permissions?.write ?? []),
-    ...(inventory.permissions?.run ?? []),
-  ];
-  if (grants.some((grant) => grant === "-A" || grant === "--allow-all")) {
-    errors.push("hook pre-commit: a blanket permission grant is not a reviewed profile");
-  }
-  if (inventory.config !== ".superman/deno.json")
-    errors.push("hook pre-commit: the owned runtime config is not the reviewed input");
   try {
     if (readFileSync(join(cwd, ".superman", "deno.json"), "utf8") !== denoConfigTemplate()) {
       errors.push("hook pre-commit: the owned runtime config differs from the reviewed input");
@@ -119,10 +88,6 @@ function runtimeErrors(cwd: string, actual: { denoVersion?: string; channel?: st
     }
   } catch {
     errors.push("hook pre-commit: the hook adapter is missing");
-  }
-  for (const input of [".superman/hooks/pre-commit", "lefthook.yml", "superman.config.json", "superman.lock.json"]) {
-    if (!(inventory.inputs ?? []).includes(input))
-      errors.push(`hook pre-commit: runtime inventory does not name ${input}`);
   }
   return errors;
 }
@@ -163,8 +128,8 @@ type GateReceipt = { state: "ok"; exitCode: number } | { state: "missing" | "inv
  * name cannot bind a receipt to a run: only a receipt whose `startedAt` is at
  * or after this run's start counts, and two such receipts are ambiguous.
  */
-async function runGateReceipt(cwd: string, runStartedAt: string, host?: ExecHost): Promise<GateReceipt> {
-  const directory = await receiptDirectory(cwd, host);
+async function runGateReceipt(cwd: string, runStartedAt: string, target?: GitOptions): Promise<GateReceipt> {
+  const directory = await receiptDirectory(cwd, target);
   if (directory === undefined) return { state: "missing" };
   const resolved = resolve(cwd, directory);
   if (!existsSync(resolved)) return { state: "missing" };
@@ -184,18 +149,21 @@ async function runGateReceipt(cwd: string, runStartedAt: string, host?: ExecHost
   return typeof exitCode === "number" ? { state: "ok", exitCode } : { state: "invalid" };
 }
 
-async function writeHookReceipt(
-  cwd: string,
-  supermanExit: number | undefined,
-  lefthookExit: number | null,
-  startedAt: string,
-  durationMs: number,
-  host?: ExecHost,
-): Promise<{ ok: true } | { ok: false; message: string }> {
-  const directory = await receiptDirectory(cwd, host);
+type HookReceiptRecord = {
+  cwd: string;
+  supermanExit: number | undefined;
+  lefthookExit: number | null;
+  startedAt: string;
+  durationMs: number;
+  target?: GitOptions;
+};
+
+async function writeHookReceipt(record: HookReceiptRecord): Promise<{ ok: true } | { ok: false; message: string }> {
+  const { cwd, supermanExit, lefthookExit, startedAt, durationMs, target } = record;
+  const directory = await receiptDirectory(cwd, target);
   if (directory === undefined) return { ok: false, message: "hook pre-commit: cannot resolve the receipt directory" };
   const resolved = resolve(cwd, directory);
-  const head = (await headSha(cwd, host)) ?? "unborn";
+  const head = (await headSha(cwd, target)) ?? "unborn";
   const unique = Math.random().toString(36).slice(2, 8);
   const name = `hook.pre-commit-${head}-${startedAt.replace(/[:.]/gu, "-")}-${process.pid}-${unique}.json`;
   const receipt = {
@@ -229,15 +197,26 @@ export async function hookPreCommit(
   args: readonly string[] = [],
   options: HookOptions = {},
 ): Promise<HookResult> {
-  const startedAt = (options.now ?? (() => new Date()))().toISOString();
-  const started = Date.now();
+  const now = options.now ?? (() => new Date());
+  const startDate = now();
+  const startedAt = startDate.toISOString();
+  const started = startDate.getTime();
+  const elapsed = () => Math.max(0, Math.round(now().getTime() - started));
+  const gitTarget: GitOptions = { host: options.host, env: options.env };
   if (args.length) return { code: 2, stdout: "", stderr: line("hook pre-commit: unexpected arguments") };
-  const repo = await loadRepoConfig(cwd, options.host, "hook pre-commit");
+  const repo = await loadRepoConfig(cwd, gitTarget, "hook pre-commit");
   if (!repo.ok) return { code: 2, stdout: "", stderr: repo.stderr };
   const { root } = repo;
   const refuse = async (stderr: string): Promise<HookResult> => {
     // A fail-closed pre-run refusal still leaves the diagnostic hook receipt.
-    await writeHookReceipt(root, 2, null, startedAt, Date.now() - started, options.host);
+    await writeHookReceipt({
+      cwd: root,
+      supermanExit: 2,
+      lefthookExit: null,
+      startedAt,
+      durationMs: elapsed(),
+      target: gitTarget,
+    });
     return { code: 2, stdout: "", stderr };
   };
 
@@ -275,17 +254,17 @@ export async function hookPreCommit(
   if (run.error) {
     return refuse(line(`hook pre-commit: Lefthook could not run: ${run.error.message}`));
   }
-  const receipt = await runGateReceipt(root, startedAt, options.host);
+  const receipt = await runGateReceipt(root, startedAt, gitTarget);
   const lefthookExit = run.status;
   const supermanExit = receipt.exitCode;
-  const written = await writeHookReceipt(
-    root,
+  const written = await writeHookReceipt({
+    cwd: root,
     supermanExit,
     lefthookExit,
     startedAt,
-    Date.now() - started,
-    options.host,
-  );
+    durationMs: elapsed(),
+    target: gitTarget,
+  });
   if (!written.ok) return { code: 2, stdout: "", stderr: line(written.message) };
 
   const output = `${run.stdout}${run.stderr}`;

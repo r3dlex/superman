@@ -16,7 +16,12 @@ export function provisionArgv(): string[] {
 }
 
 function suppressedByNpmrc(npmrc: string | undefined): boolean {
-  return /^ignore-scripts\s*=\s*true\s*$/mu.test(npmrc ?? "");
+  let suppressed = false;
+  for (const raw of (npmrc ?? "").split(/\r?\n/u)) {
+    const match = /^\s*ignore-scripts\s*=\s*(.*?)\s*$/u.exec(raw);
+    if (match) suppressed = match[1] === "true";
+  }
+  return suppressed;
 }
 
 /**

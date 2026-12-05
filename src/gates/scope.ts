@@ -39,7 +39,16 @@ function ticketBranch(branch: string, config: SupermanConfig): boolean {
   return branchMatches(template, branch);
 }
 
-export function computeScope(entries: StagedEntry[], config: SupermanConfig, branch: string): Scope {
+function normalizeExactPath(path: string): string {
+  return path.normalize("NFC").replaceAll("\\", "/").replace(/^\.\//u, "").toLowerCase();
+}
+
+export function computeScope(
+  entries: StagedEntry[],
+  config: SupermanConfig,
+  branch: string,
+  extraProtected: readonly string[] = [],
+): Scope {
   const changed = entries.filter((entry) => entry.status !== "D");
   const deleted = entries.filter((entry) => entry.status === "D");
   const testFiles = changed.map((entry) => entry.path).filter((path) => matchesAny(config.paths.tests, path));
@@ -48,7 +57,13 @@ export function computeScope(entries: StagedEntry[], config: SupermanConfig, bra
     .map((entry) => entry.path)
     .filter((path) => SOURCE.test(path) && !testSet.has(path) && !matchesAny(config.paths.testSupport, path));
   const protectedPatterns = [...BUILT_IN_PROTECTED, ...config.paths.protected];
-  const protectedPaths = entries.map((entry) => entry.path).filter((path) => matchesAny(protectedPatterns, path));
+  const exactProtected = new Set(extraProtected.map(normalizeExactPath));
+  const protectedPaths = entries
+    .map((entry) => entry.path)
+    .filter(
+      (path) =>
+        matchesAny(protectedPatterns, path, { caseInsensitive: true }) || exactProtected.has(normalizeExactPath(path)),
+    );
   return {
     entries,
     changed,
@@ -62,19 +77,19 @@ export function computeScope(entries: StagedEntry[], config: SupermanConfig, bra
 
 /**
  * The argv list the test gate runs. An explicit test file uses `gates.test`; a
- * source file uses `gates.testRelated`; both staged run both. A deletion
- * cannot be named as a present file, so it falls back to the complete test
- * command, which covers the rest. An empty list is recorded as `n/a`, never
- * as a pass.
+ * source file uses `gates.testRelated` when configured or falls back to
+ * `gates.test` when omitted (polyglot); both staged run both when
+ * `testRelated` is configured, or `gates.test` once otherwise. A deletion
+ * falls back to the complete test command. An empty list is recorded as `n/a`,
+ * never as a pass.
  */
 export function testCommands(scope: Scope, config: SupermanConfig): string[][] {
-  // A polyglot config may leave its gate argv empty until the user fills it;
-  // an empty command is not a command, and the gate reports it as n/a.
   if (!config.gates.test.length) return [];
   if (scope.deleted.length) return [[...config.gates.test]];
+  if (scope.sourceFiles.length && !config.gates.testRelated?.length) return [[...config.gates.test]];
   const commands: string[][] = [];
   if (scope.testFiles.length) commands.push([...config.gates.test, ...scope.testFiles]);
-  if (scope.sourceFiles.length && config.gates.testRelated) {
+  if (scope.sourceFiles.length && config.gates.testRelated?.length) {
     commands.push([...config.gates.testRelated, ...scope.sourceFiles]);
   }
   return commands;

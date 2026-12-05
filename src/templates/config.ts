@@ -26,6 +26,115 @@ const TS_GATES = {
   archgate: { strict: true },
 };
 
+const PROTECTED_PATHS = [
+  ".archgate/**",
+  "docs/adr/**",
+  ".claude/settings.json",
+  "superman.lock.json",
+  "superman.*.json",
+  ".github/workflows/**",
+  ".github/hooks/**",
+  "CODEOWNERS",
+  ".superman/**",
+  ".superman/vault/vault.json",
+  ".superman/vault/raw/**",
+  "biome.json",
+  "biome.jsonc",
+  "lefthook*",
+  ".lefthook*",
+  ".config/lefthook*",
+  ".config/lefthook/**",
+  ".npmrc",
+  "**/.pnpmfile.*",
+  "pnpm-workspace.yaml",
+  "pnpm-lock.yaml",
+  "**/.gitignore",
+  ".mcp.json",
+  ".codex/config.toml",
+  "opencode.json",
+  "opencode.jsonc",
+  "**/tsconfig*.json",
+  "**/vitest.config.*",
+  "**/stryker.config.*",
+  "**/knip.json",
+  "**/knip.jsonc",
+  "**/.jscpd.json",
+  "**/deno.json",
+  "**/deno.jsonc",
+  "**/deno.lock",
+  "**/import_map*.json",
+  ".deno-version",
+  ".claude-plugin/**",
+  ".codex-plugin/**",
+  ".agents/plugins/**",
+] as const;
+
+const LIFECYCLE_SCRIPTS = [
+  "preinstall",
+  "install",
+  "postinstall",
+  "preprepare",
+  "prepare",
+  "postprepare",
+  "prepublish",
+  "prepublishOnly",
+  "publish",
+  "postpublish",
+  "prepack",
+  "postpack",
+  "dependencies",
+] as const;
+
+const GATE_TOOL_PACKAGES = [
+  "archgate",
+  "tsrs",
+  "typescript",
+  "@biomejs~1biome",
+  "vitest",
+  "c8",
+  "@vitest~1coverage-v8",
+  "knip",
+  "jscpd",
+  "@stryker-mutator~1core",
+  "@stryker-mutator~1vitest-runner",
+  "lefthook",
+  "@types~1node",
+] as const;
+
+const DEPENDENCY_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
+
+const PROTECTED_PACKAGE_POINTERS = [
+  "/packageManager",
+  "/engines/node",
+  "/engines/deno",
+  "/bin",
+  "/main",
+  "/exports",
+  "/imports",
+  "/files",
+  "/pnpm",
+  "/overrides",
+  "/resolutions",
+  "/knip",
+  "/scripts/coverage",
+  ...LIFECYCLE_SCRIPTS.map((script) => `/scripts/${script}`),
+  ...DEPENDENCY_SECTIONS.flatMap((section) => GATE_TOOL_PACKAGES.map((pkg) => `/${section}/${pkg}`)),
+];
+
+export function isSafeRepoPath(value: string): boolean {
+  if (!value || value.trim() !== value || /[\r\n"\\]/u.test(value) || value.startsWith("/")) return false;
+  return !value.split("/").some((segment) => segment === "..");
+}
+
+export function normalizeAdrsDir(whyAdrs?: string): string {
+  return (whyAdrs ?? "docs/adr").replace(/\/+$/u, "") || "docs/adr";
+}
+
+function protectedList(whyAdrs: string): string[] {
+  const customAdrs = `${normalizeAdrsDir(whyAdrs)}/**`;
+  return [...new Set([...PROTECTED_PATHS, customAdrs])];
+}
+
 /**
  * The initial reviewed config. It is deliberately minimal: every section the
  * schema requires, no optional section the follow-up init slices have not
@@ -47,14 +156,13 @@ export function configTemplate(options: ConfigOptions): string {
       ? {
           typecheck: [],
           lint: [],
-          lintStaged: [],
           test: [],
-          testRelated: [],
           knip: { enabled: false },
           jscpd: { enabled: true, minTokens: 50 },
           archgate: { strict: true },
         }
       : TS_GATES;
+  const whyAdrs = normalizeAdrsDir(options.whyAdrs);
   const config = {
     $schema: schemaUrl("config").href,
     version: 1,
@@ -69,33 +177,16 @@ export function configTemplate(options: ConfigOptions): string {
       agent: appAgent(options.appId, options.appSlug, options.repo),
     },
     paths: {
-      whyAdrs: options.whyAdrs ?? "docs/adr",
+      whyAdrs,
       glossary: options.glossary ?? "GLOSSARY.md",
       rules: ".archgate/adrs",
       tests: ["test/**/*.test.ts", "src/**/*.test.ts"],
       testSupport: ["test/**"],
-      protected: [
-        ".archgate/**",
-        ".superman/**",
-        "superman.*.json",
-        ".github/workflows/**",
-        ".github/hooks/**",
-        "CODEOWNERS",
-        "lefthook*",
-        ".lefthook*",
-        ".config/lefthook*",
-        ".config/lefthook/**",
-        "biome.json",
-        ".npmrc",
-        "**/tsconfig*.json",
-        "**/vitest.config.*",
-        "**/stryker.config.*",
-        "pnpm-lock.yaml",
-      ],
+      protected: protectedList(whyAdrs),
       protectedFields: [
         {
           file: "package.json",
-          pointers: ["/packageManager", "/devDependencies/lefthook", "/devDependencies/tsrs"],
+          pointers: PROTECTED_PACKAGE_POINTERS,
         },
       ],
     },

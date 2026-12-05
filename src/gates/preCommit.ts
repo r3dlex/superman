@@ -11,12 +11,13 @@
 import { join } from "node:path";
 import type { SupermanConfig } from "../config.ts";
 import type { ExecHost, ExecResult } from "../exec.ts";
-import { currentBranch, headSha, receiptDirectory, stagedEntries } from "../git.ts";
+import { currentBranch, type GitOptions, headSha, receiptDirectory, stagedEntries } from "../git.ts";
 import { branchMatches } from "../glob.ts";
 import { line } from "../line.ts";
 import { type ReceiptInput, receiptDirectory as resolveReceiptDirectory, writeReceipt } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { runTool } from "../runTool.ts";
+import { effectiveProtectedPaths } from "./effectiveConfig.ts";
 import { type FieldChange, protectedFieldChanges } from "./protectedFields.ts";
 import { computeScope, duplicationPaths, lintPaths, testCommands } from "./scope.ts";
 
@@ -63,6 +64,7 @@ async function tool(
   argv: readonly string[],
   options: PreCommitOptions,
   started: number,
+  now: () => Date,
 ): Promise<ToolRun> {
   const result = await runTool(root, argv, options, DEFAULT_TIMEOUT_MS);
   return {
@@ -70,7 +72,7 @@ async function tool(
     status: result.status,
     stdout: result.stdout,
     stderr: result.stderr,
-    durationMs: Date.now() - started,
+    durationMs: Math.max(0, Math.round(now().getTime() - started)),
     error: result.error,
   };
 }
@@ -81,9 +83,10 @@ async function testRun(
   commands: string[][],
   options: PreCommitOptions,
   started: number,
+  now: () => Date,
 ): Promise<ToolRun | undefined> {
   const runs: ToolRun[] = [];
-  for (const argv of commands) runs.push(await tool(root, argv, options, started));
+  for (const argv of commands) runs.push(await tool(root, argv, options, started, now));
   return runs.find((run) => run.error || run.status !== 0) ?? runs.at(-1);
 }
 
@@ -146,17 +149,18 @@ type RunIdentity = {
   head: string | undefined;
   startedAt: string;
   started: number;
-  options: PreCommitOptions;
+  now: () => Date;
+  gitTarget: GitOptions;
 };
 
 async function write(
   run: RunIdentity,
-  durationMs: number,
   checks: Check[],
   code: 0 | 1 | 2,
 ): Promise<{ ok: true } | { ok: false; message: string }> {
-  const { root, config, branch, head, startedAt, options } = run;
-  const directory = await receiptDirectory(root, options.host);
+  const { root, config, branch, head, startedAt, started, now, gitTarget } = run;
+  const durationMs = Math.max(0, Math.round(now().getTime() - started));
+  const directory = await receiptDirectory(root, gitTarget);
   if (directory === undefined) return { ok: false, message: "gate pre-commit: cannot resolve the receipt directory" };
   const name = `gate.pre-commit-${head ?? "unborn"}-${startedAt.replace(/[:.]/gu, "-")}.json`;
   try {
@@ -179,7 +183,7 @@ async function write(
   }
 }
 
-type Refusal = RunIdentity & {
+type RefusalDetail = {
   reason: string;
   skipReason: string;
   stderr: string;
@@ -190,14 +194,20 @@ type Refusal = RunIdentity & {
  * gate keeps its own 1 for a policy refusal and 2 for a receipt/tool error;
  * the caller only supplies the reason and the one-line stderr.
  */
-async function refuseBeforeTools(refusal: Refusal): Promise<GateOutcome> {
+async function refuseBeforeTools(identity: RunIdentity, detail: RefusalDetail): Promise<GateOutcome> {
   const checks: Check[] = [
-    { gate: "G4", status: "fail", reason: refusal.reason, durationMs: 0 },
-    ...["G1", "G2", "G3", "G5", "G9", "G10"].map((gate) => skipped(gate, refusal.skipReason)),
+    { gate: "G4", status: "fail", reason: detail.reason, durationMs: 0 },
+    ...["G1", "G2", "G3", "G5", "G9", "G10"].map((gate) => skipped(gate, detail.skipReason)),
   ];
-  const written = await write(refusal, Date.now() - refusal.started, checks, 1);
+  const written = await write(identity, checks, 1);
   if (!written.ok) return { code: 2, stdout: "", stderr: line(written.message) };
-  return { code: 1, stdout: "", stderr: refusal.stderr };
+  return { code: 1, stdout: "", stderr: detail.stderr };
+}
+
+function fieldChangeLine(change: FieldChange): string {
+  return change.reason
+    ? line("gate pre-commit: protected field invalid: ", change.file, " (", change.reason, ")")
+    : line("gate pre-commit: protected field changed: ", change.file, " ", change.pointer);
 }
 
 /**
@@ -207,26 +217,26 @@ async function refuseBeforeTools(refusal: Refusal): Promise<GateOutcome> {
  * failed check is a gate failure (exit 1).
  */
 export async function preCommit(cwd: string, options: PreCommitOptions = {}): Promise<GateOutcome> {
-  const startedAt = (options.now ?? (() => new Date()))().toISOString();
-  const started = Date.now();
-  const repo = await loadRepoConfig(cwd, options.host, "gate pre-commit");
+  const now = options.now ?? (() => new Date());
+  const startDate = now();
+  const startedAt = startDate.toISOString();
+  const started = startDate.getTime();
+  const gitTarget: GitOptions = { host: options.host, env: options.env };
+  const repo = await loadRepoConfig(cwd, gitTarget, "gate pre-commit");
   if (!repo.ok) return { code: 2, stdout: "", stderr: repo.stderr };
   const { root, config } = repo;
-  const entries = await stagedEntries(root, options.host);
+  const entries = await stagedEntries(root, gitTarget);
   if (entries === undefined) return { code: 2, stdout: "", stderr: line("gate pre-commit: cannot read the index") };
-  const branch = await currentBranch(root, options.host);
-  const scope = computeScope(entries, config, branch);
-  const head = await headSha(root, options.host);
+  const branch = await currentBranch(root, gitTarget);
+  const isTicket = branchMatches(config.branches?.ticket ?? "ticket/{slug}-{nn}", branch);
+  const effective =
+    isTicket && entries.length ? await effectiveProtectedPaths(root, gitTarget) : { paths: [], errors: [] };
+  const scope = computeScope(entries, config, branch, effective.paths);
+  const head = await headSha(root, gitTarget);
+  const identity: RunIdentity = { root, config, branch, head, startedAt, started, now, gitTarget };
 
   if (scope.ticketBranch && scope.protectedPaths.length) {
-    return refuseBeforeTools({
-      root,
-      config,
-      branch,
-      head,
-      startedAt,
-      started,
-      options,
+    return refuseBeforeTools(identity, {
       reason: "protected path on ticket branch",
       skipReason: "not run after a protected-path failure",
       stderr: scope.protectedPaths
@@ -235,24 +245,25 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
     });
   }
 
+  if (scope.ticketBranch && effective.errors.length) {
+    return refuseBeforeTools(identity, {
+      reason: "invalid effective config",
+      skipReason: "not run after an effective-config failure",
+      stderr: effective.errors
+        .map((error) => line("gate pre-commit: invalid effective config: ", error.file, " (", error.message, ")"))
+        .join(""),
+    });
+  }
+
   const fieldChanges: FieldChange[] =
     scope.ticketBranch && config.paths.protectedFields.length
-      ? await protectedFieldChanges(root, entries, config.paths.protectedFields, options.host)
+      ? await protectedFieldChanges(root, entries, config.paths.protectedFields, gitTarget)
       : [];
   if (fieldChanges.length) {
-    return refuseBeforeTools({
-      root,
-      config,
-      branch,
-      head,
-      startedAt,
-      started,
-      options,
+    return refuseBeforeTools(identity, {
       reason: "protected field changed",
       skipReason: "not run after a protected-field failure",
-      stderr: fieldChanges
-        .map((change) => line("gate pre-commit: protected field changed: ", change.file, " ", change.pointer))
-        .join(""),
+      stderr: fieldChanges.map(fieldChangeLine).join(""),
     });
   }
 
@@ -264,45 +275,46 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
   const lintArgv = config.gates.lintStaged ?? config.gates.lint;
   const tests = testCommands(scope, config);
   const lint = [...lintArgv, ...(scope.changed.length ? ["--", ...lintPaths(scope)] : [])];
+  const minTokens = config.gates.jscpd?.minTokens;
   const duplication =
     config.gates.jscpd?.enabled && duplicationPaths(scope).length
-      ? ["jscpd", "--config", ".jscpd.json", "--", ...duplicationPaths(scope)]
+      ? [
+          "jscpd",
+          "--config",
+          ".jscpd.json",
+          "--exit-code",
+          "1",
+          ...(minTokens === undefined ? [] : ["--min-tokens", String(minTokens)]),
+          "--",
+          ...duplicationPaths(scope),
+        ]
       : undefined;
   const knip = config.gates.knip?.enabled ? ["knip"] : undefined;
 
   const [archgateRun, typecheckRun, lintRun, testsRun, knipRun, duplicationRun] = await Promise.all([
-    tool(root, archgate, options, started),
-    config.gates.typecheck.length ? tool(root, config.gates.typecheck, options, started) : Promise.resolve(undefined),
-    scope.changed.length && lintArgv.length ? tool(root, lint, options, started) : Promise.resolve(undefined),
-    testRun(root, tests, options, started),
-    knip ? tool(root, knip, options, started) : Promise.resolve(undefined),
-    duplication ? tool(root, duplication, options, started) : Promise.resolve(undefined),
+    tool(root, archgate, options, started, now),
+    tool(root, config.gates.typecheck, options, started, now),
+    scope.changed.length ? tool(root, lint, options, started, now) : Promise.resolve(undefined),
+    testRun(root, tests, options, started, now),
+    knip ? tool(root, knip, options, started, now) : Promise.resolve(undefined),
+    duplication ? tool(root, duplication, options, started, now) : Promise.resolve(undefined),
   ]);
 
   const checks: Check[] = [
     fromTool("G1", archgateRun),
-    typecheckRun
-      ? fromTool("G2 typecheck", typecheckRun)
-      : skipped("G2 typecheck", "not configured (polyglot gate left for the user)"),
+    fromTool("G2 typecheck", typecheckRun),
     testsRun ? fromTool("G2 tests", testsRun) : skipped("G2 tests", "no staged test targets"),
     knipRun ? fromTool("G3", knipRun) : skipped("G3", "disabled in config"),
     { gate: "G4", status: "pass", reason: "index scope", durationMs: 0 },
     duplicationRun ? fromTool("G5", duplicationRun) : skipped("G5", "no staged source files"),
     testsRun ? workingTreeG9(fromTool("G9", testsRun)) : skipped("G9", "no staged test targets"),
-    lintRun
-      ? fromTool("G10", lintRun)
-      : skipped("G10", scope.changed.length ? "not configured (polyglot gate left for the user)" : "no staged paths"),
+    lintRun ? fromTool("G10", lintRun) : skipped("G10", "no staged paths"),
   ];
 
   const failed = checks.filter((check) => check.status === "fail");
   const toolError = failed.some((check) => check.toolError);
   const code: 0 | 1 | 2 = toolError ? 2 : failed.length ? 1 : 0;
-  const written = await write(
-    { root, config, branch, head, startedAt, started, options },
-    Date.now() - started,
-    checks,
-    code,
-  );
+  const written = await write(identity, checks, code);
   if (!written.ok) return { code: 2, stdout: "", stderr: line(written.message) };
   if (code === 0) return { code: 0, stdout: line("gate pre-commit: ok (partial staged feedback)"), stderr: "" };
   const stderr = failed

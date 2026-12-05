@@ -8,12 +8,6 @@ import { lockTemplate } from "../src/templates/lock.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
-type RunWithHost = (
-  args: string[],
-  options: { cwd: string; host?: ExecHost },
-) => Promise<{ code: 0 | 1 | 2; stdout: string; stderr: string }>;
-const runWithHost = run as unknown as RunWithHost;
-
 const directories: string[] = [];
 afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
@@ -111,7 +105,7 @@ async function initRaw(
   const previous = process.env.SUPERMAN_APP_ID;
   process.env.SUPERMAN_APP_ID = "123456";
   try {
-    return await runWithHost(["init", ...args], { cwd, host });
+    return await run(["init", ...args], { cwd, host });
   } finally {
     if (previous === undefined) delete process.env.SUPERMAN_APP_ID;
     else process.env.SUPERMAN_APP_ID = previous;
@@ -135,11 +129,11 @@ test("a hand-edited gate in a ts config is a conflict", async () => {
   const config = JSON.parse(readFileSync(path, "utf8")) as { gates: { typecheck: string[] } };
   config.gates.typecheck = ["echo", "changed"];
   writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`);
-  expect(await init(cwd)).toEqual({
-    code: 1,
-    stdout: "",
-    stderr: "init: superman.config.json differs; rerun with --force\n",
-  });
+  const refused = await init(cwd);
+  expect(refused.code).toBe(1);
+  expect(refused.stdout).toBe("");
+  expect(refused.stderr).toContain("init: superman.config.json differs; rerun with --force\n");
+  expect(refused.stderr).toContain("--- a/superman.config.json\n+++ b/superman.config.json\n");
 });
 
 test("--force restores a hand-edited gate in a ts config", async () => {
@@ -179,17 +173,43 @@ test("--force replaces a broken polyglot config with the generated one", async (
   expect(after.gates.typecheck).toEqual([]);
 });
 
+test("polyglot --force keeps default gates when existing config is {}, [], or lacks an object gates field", async () => {
+  const cwd = fixture();
+  expect((await init(cwd, ["--repo-kind", "polyglot"])).code).toBe(0);
+  const path = join(cwd, "superman.config.json");
+  const full = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  delete full.gates;
+  writeFileSync(path, `${JSON.stringify(full, null, 2)}\n`);
+  // Missing gates or non-object config must be detected as a conflict without --force.
+  const refused = await init(cwd, ["--repo-kind", "polyglot"]);
+  expect(refused.code).toBe(1);
+  expect(refused.stderr).toContain("init: superman.config.json differs; rerun with --force");
+
+  writeFileSync(path, "[]");
+  const refusedArray = await init(cwd, ["--repo-kind", "polyglot"]);
+  expect(refusedArray.code).toBe(1);
+  expect(refusedArray.stderr).toContain("init: superman.config.json differs; rerun with --force");
+
+  for (const broken of ["{}", "[]", '{"gates":null}', '{"gates":42}']) {
+    writeFileSync(path, broken);
+    expect((await init(cwd, ["--repo-kind", "polyglot", "--force"])).code, broken).toBe(0);
+    const after = JSON.parse(readFileSync(path, "utf8")) as { gates?: { typecheck?: unknown[] } };
+    expect(after.gates, broken).toBeDefined();
+    expect(after.gates?.typecheck, broken).toEqual([]);
+  }
+});
+
 test("a hand-edited invalid config is refused as differing", async () => {
   const cwd = fixture();
   expect((await init(cwd)).code).toBe(0);
   git(cwd, "add", "-A");
   git(cwd, "commit", "-qm", "init");
   writeFileSync(join(cwd, "superman.config.json"), "{ not json");
-  expect(await init(cwd)).toEqual({
-    code: 1,
-    stdout: "",
-    stderr: "init: superman.config.json differs; rerun with --force\n",
-  });
+  const refused = await init(cwd);
+  expect(refused.code).toBe(1);
+  expect(refused.stdout).toBe("");
+  expect(refused.stderr).toContain("init: superman.config.json differs; rerun with --force\n");
+  expect(refused.stderr).toContain("--- a/superman.config.json\n+++ b/superman.config.json\n");
 });
 
 test("a missing ci-profile is reported as unreadable", async () => {

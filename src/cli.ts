@@ -35,7 +35,15 @@ export async function run(args: readonly string[], options: RunOptions = { cwd: 
       return { code: 2, stdout: "", stderr: "doctor: tool failure\n" };
     }
   }
-  if (args[0] === "init") return init(options.cwd, args.slice(1), { host: options.host });
+  const nowFn = options.now;
+  const dateNow = nowFn ? () => new Date(nowFn()) : undefined;
+  if (args[0] === "init") {
+    try {
+      return await init(options.cwd, args.slice(1), { host: options.host, env: options.env });
+    } catch {
+      return { code: 2, stdout: "", stderr: "init: tool failure\n" };
+    }
+  }
   if (args[0] === "pr" && args[1] === "open") {
     const rest = args.slice(2);
     const draft = rest.includes("--draft");
@@ -56,10 +64,18 @@ export async function run(args: readonly string[], options: RunOptions = { cwd: 
     }
   }
   if (args[0] === "gate" && args.length === 2 && args[1] === "pre-commit") {
-    return preCommit(options.cwd, { host: options.host });
+    try {
+      return await preCommit(options.cwd, { host: options.host, env: options.env, now: dateNow });
+    } catch {
+      return { code: 2, stdout: "", stderr: "gate pre-commit: tool failure\n" };
+    }
   }
   if (args[0] === "hook" && args[1] === "pre-commit") {
-    return hookPreCommit(options.cwd, args.slice(2), { host: options.host });
+    try {
+      return await hookPreCommit(options.cwd, args.slice(2), { host: options.host, env: options.env, now: dateNow });
+    } catch {
+      return { code: 2, stdout: "", stderr: "hook pre-commit: tool failure\n" };
+    }
   }
   return { code: 2, stdout: "", stderr: USAGE };
 }

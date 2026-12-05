@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://superman.invalid/schema/hook.v1.json",
-  "title": "superman hook receipt",
+  "$id": "https://superman.dev/schema/hook.v1.json",
+  "title": "superman.hook/1",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "kind", "supermanExit", "lefthookExit", "startedAt", "durationMs"],
@@ -11,6 +11,6 @@
     "supermanExit": { "type": ["integer", "null"], "enum": [0, 1, 2, null] },
     "lefthookExit": { "type": ["integer", "null"] },
     "startedAt": { "type": "string", "minLength": 1 },
-    "durationMs": { "type": "number", "minimum": 0 }
+    "durationMs": { "type": "integer", "minimum": 0 }
   }
 }

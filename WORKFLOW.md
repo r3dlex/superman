@@ -112,7 +112,7 @@ sequenceDiagram
 
 Optional: `grill-with-docs` when the scope is unclear; `writing-for-agents` when an agent-read document or skill changes; `wizard` for a human-only step such as a secret or a setting, with its script kept outside the repository.
 
-With superman (pre-commit implemented; the rest specified, not implemented):
+With superman (`doctor`, `pr open`, `init` and `gate pre-commit` implemented; the rest specified, not implemented):
 
 ```mermaid
 sequenceDiagram
@@ -189,7 +189,7 @@ sequenceDiagram
 
 Optional: `triage` when the report comes raw from someone else, with the local tracker only.
 
-With superman (pre-commit implemented; the rest specified, not implemented):
+With superman (`doctor`, `pr open`, `init` and `gate pre-commit` implemented; the rest specified, not implemented):
 
 ```mermaid
 sequenceDiagram
@@ -280,7 +280,7 @@ sequenceDiagram
 
 Optional: `improve-codebase-architecture` as the way into a refactor; `prototype` when a design question needs a throwaway answer, with its branch kept local; `codebase-design` when a module interface is being designed; `wayfinder` when the work is too foggy for one spec, its tracker writes under the authority rule; `to-questionnaire` when someone else holds the knowledge.
 
-With superman (pre-commit implemented; the rest specified, not implemented):
+With superman (`doctor`, `pr open`, `init` and `gate pre-commit` implemented; the rest specified, not implemented):
 
 ```mermaid
 sequenceDiagram
@@ -431,7 +431,7 @@ One row per command. The question is the operational trigger; the contract is th
 
 ## Today's bootstrap — what actually runs
 
-The CLI exists for `init` and `gate pre-commit`; the full pre-PR/CI stages still run the Node bootstrap. These are the real entry points in this repository, and they are what the preparation measures.
+The CLI exists for `doctor`, `pr open`, `init` and `gate pre-commit`; the full pre-PR/CI stages still run the Node bootstrap. These are the real entry points in this repository, and they are what the preparation measures.
 
 | Command | What it does |
 | --- | --- |

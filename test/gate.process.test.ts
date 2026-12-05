@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -52,7 +52,7 @@ function fixture(toolSource) {
     $schema: "file:///release/schema/config.v1.json",
     version: 1,
     forge: { kind: "github", repo: "r3dlex/superman", baseBranch: "main", requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates (macos-15)", app: "github-actions" }] },
-    identity: { approvers: ["br4vesirrobin"], agent: { mode: "machine-user", login: "r3dlex-bot" } },
+    identity: { approvers: ["br4vesirrobin"], agent: { mode: "machine-user", login: "acme-bot" } },
     paths: {
       whyAdrs: "docs/adr", glossary: "GLOSSARY.md", rules: ".archgate/adrs",
       tests: ["test/**/*.test.ts"], testSupport: ["test/**"],

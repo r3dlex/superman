@@ -57,6 +57,20 @@ describe("matchesAny", () => {
     expect(matchesAny(["c"], "a/b/c")).toBe(true);
     expect(matchesAny(["b"], "a/b/c")).toBe(false);
   });
+
+  test("double star and single star match filenames containing newlines", () => {
+    expect(matchesAny([".archgate/**"], ".archgate/a\nb.ts")).toBe(true);
+    expect(matchesAny([".superman/hooks/**"], ".superman/hooks/pre\ncommit")).toBe(true);
+    expect(matchesAny(["src/**/b.ts"], "src/x\ny/b.ts")).toBe(true);
+    expect(matchesAny(["lefthook*"], "lefthook\n.yml")).toBe(true);
+  });
+
+  test("Unicode NFC and case-insensitive matching catch protected-path aliases", () => {
+    expect(matchesAny(["caf\u00e9/**"], "cafe\u0301/rule.ts")).toBe(true);
+    expect(matchesAny([".archgate/**", "CODEOWNERS"], ".ARCHGATE/a.ts", { caseInsensitive: true })).toBe(true);
+    expect(matchesAny([".archgate/**", "CODEOWNERS"], "codeowners", { caseInsensitive: true })).toBe(true);
+    expect(matchesAny([".archgate/**"], ".ARCHGATE/a.ts")).toBe(false);
+  });
 });
 
 describe("branchMatches", () => {

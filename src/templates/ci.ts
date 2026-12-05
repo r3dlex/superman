@@ -34,14 +34,23 @@ export type RequiredCheck = { workflow: string; job: string; app: string };
 export const CI_WORKFLOW = ".github/workflows/superman.yml";
 
 const REQUIRED_PLATFORMS: CiPlatform["id"][] = ["macos-arm64", "linux-x64", "linux-arm64"];
+const PLATFORM_SPECS: Record<CiPlatform["id"], { os: CiPlatform["os"]; arch: CiPlatform["arch"] }> = {
+  "macos-arm64": { os: "macos", arch: "arm64" },
+  "linux-x64": { os: "linux", arch: "x64" },
+  "linux-arm64": { os: "linux", arch: "arm64" },
+};
 const REQUIRED_TOOLS = ["archgate", "biome", "deno", "lefthook", "node", "pnpm", "trivy", "tsrs"];
-const HOSTED = /^(?:ubuntu|macos|windows)-(?:latest|\d)/u;
+const HOSTED = /^(?:ubuntu|macos|windows)-(?:latest|\d)/iu;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
 const SHA = /^[a-f0-9]{40}$/u;
 const CRON = /^\d{1,2} \d{1,2} \* \* \*$/u;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function text(value: unknown): value is string {
-  return typeof value === "string" && value.trim() !== "";
+  return typeof value === "string" && value.trim() !== "" && !/[\r\n]/u.test(value);
 }
 
 function headerErrors(value: Partial<CiProfile>): string[] {
@@ -62,7 +71,7 @@ function toolErrors(
   tools: Record<string, string> | undefined,
   lockTools: Record<string, string>,
 ): string[] {
-  if (!tools || typeof tools !== "object") return [`ci profile: ${id}: exact tool pins are required`];
+  if (!isRecord(tools)) return [`ci profile: ${id}: exact tool pins are required`];
   const errors: string[] = [];
   for (const name of REQUIRED_TOOLS) {
     if (!text(tools[name])) errors.push(`ci profile: ${id}: missing exact pin for ${name}`);
@@ -73,22 +82,35 @@ function toolErrors(
   return errors;
 }
 
-function labelErrors(id: string, platform: CiPlatform): string[] {
+function labelErrors(id: CiPlatform["id"], platform: CiPlatform): string[] {
   const errors: string[] = [];
+  const expected = PLATFORM_SPECS[id];
   if (!text(platform.check)) errors.push(`ci profile: ${id}: check name is required`);
   if (platform.os !== "macos" && platform.os !== "linux") errors.push(`ci profile: ${id}: os is required`);
+  else if (platform.os !== expected.os)
+    errors.push(`ci profile: ${id}: os ${platform.os} does not match ${expected.os}`);
   if (platform.arch !== "arm64" && platform.arch !== "x64") errors.push(`ci profile: ${id}: arch is required`);
+  else if (platform.arch !== expected.arch) {
+    errors.push(`ci profile: ${id}: arch ${platform.arch} does not match ${expected.arch}`);
+  }
   if (!Array.isArray(platform.runsOn) || platform.runsOn.length === 0) {
     return [...errors, `ci profile: ${id}: runsOn is required`];
   }
-  if (!platform.runsOn.includes("self-hosted")) errors.push(`ci profile: ${id}: runsOn must be self-hosted`);
+  let selfHosted = false;
   for (const label of platform.runsOn) {
-    if (HOSTED.test(label)) errors.push(`ci profile: ${id}: hosted label ${label} is not a resolved profile`);
+    if (!text(label)) {
+      errors.push(`ci profile: ${id}: runsOn labels must be non-empty single-line strings`);
+      continue;
+    }
+    if (label === "self-hosted") selfHosted = true;
+    const trimmed = label.trim();
+    if (HOSTED.test(trimmed)) errors.push(`ci profile: ${id}: hosted label ${trimmed} is not a resolved profile`);
   }
+  if (!selfHosted) errors.push(`ci profile: ${id}: runsOn must be self-hosted`);
   return errors;
 }
 
-function runnerErrors(id: string, platform: CiPlatform): string[] {
+function runnerErrors(id: CiPlatform["id"], platform: CiPlatform): string[] {
   const errors = labelErrors(id, platform);
   if (!text(platform.runnerGroup)) errors.push(`ci profile: ${id}: runnerGroup is required`);
   if (!text(platform.access)) errors.push(`ci profile: ${id}: access is required`);
@@ -99,12 +121,17 @@ function inventoryErrors(id: string, platform: CiPlatform): string[] {
   const image = platform.image;
   const native = platform.nativeInventory;
   if (!image && !native) return [`ci profile: ${id}: an image digest or native-environment inventory is required`];
-  if (image && (!text(image.digest) || !text(image.provenance))) {
+  if (image && (!isRecord(image) || !text(image.digest) || !text(image.provenance))) {
     return [`ci profile: ${id}: image digest and provenance are required together`];
   }
   if (
     native &&
-    (!text(native.recordedAt) || !text(native.host) || !native.tools || !Object.keys(native.tools).length)
+    (!isRecord(native) ||
+      !text(native.recordedAt) ||
+      !text(native.host) ||
+      !isRecord(native.tools) ||
+      !Object.keys(native.tools).length ||
+      !Object.values(native.tools).every((entry) => text(entry)))
   ) {
     return [`ci profile: ${id}: native inventory needs recordedAt, host and tools`];
   }
@@ -116,13 +143,14 @@ function inventoryErrors(id: string, platform: CiPlatform): string[] {
  * only shape that may render a workflow.
  */
 export function ciProfileErrors(profile: unknown, lockTools: Record<string, string>): string[] {
-  if (typeof profile !== "object" || profile === null) return ["ci profile: expected an object"];
+  if (!isRecord(profile)) return ["ci profile: expected an object"];
   const value = profile as Partial<CiProfile>;
   const errors = headerErrors(value);
   if (!Array.isArray(value.profiles) || value.profiles.length !== REQUIRED_PLATFORMS.length) {
     return [...errors, "ci profile: exactly the three native platform profiles are required"];
   }
   const seen = new Set<string>();
+  const seenChecks = new Set<string>();
   for (const platform of value.profiles) {
     const id = platform?.id;
     if (!REQUIRED_PLATFORMS.includes(id)) {
@@ -131,6 +159,11 @@ export function ciProfileErrors(profile: unknown, lockTools: Record<string, stri
     }
     if (seen.has(id)) errors.push(`ci profile: duplicate platform ${id}`);
     seen.add(id);
+    if (text(platform.check)) {
+      const check = platform.check.trim();
+      if (seenChecks.has(check)) errors.push(`ci profile: duplicate check name ${check}`);
+      seenChecks.add(check);
+    }
     errors.push(
       ...runnerErrors(id, platform),
       ...inventoryErrors(id, platform),
@@ -145,10 +178,15 @@ function quote(value: string): string {
   return JSON.stringify(value);
 }
 
-function matrix(profile: CiProfile): string[] {
+function singleLine(value: unknown): string {
+  return String(value).replace(/[\r\n]+/gu, " ");
+}
+
+function matrix(profile: CiProfile, withRunnerGroup: boolean): string[] {
   const lines: string[] = ["        include:"];
   for (const platform of profile.profiles) {
     lines.push(`          - check: ${quote(platform.check)}`);
+    if (withRunnerGroup) lines.push(`            runnerGroup: ${quote(platform.runnerGroup)}`);
     lines.push(`            runsOn: ${JSON.stringify(platform.runsOn)}`);
     lines.push(`            platform: ${quote(platform.id)}`);
   }
@@ -157,9 +195,9 @@ function matrix(profile: CiProfile): string[] {
 
 function platformComment(platform: CiPlatform): string {
   const inventory = platform.image
-    ? `image ${platform.image.digest} (${platform.image.provenance})`
-    : `native ${platform.nativeInventory?.host} recorded ${platform.nativeInventory?.recordedAt}`;
-  return `    # ${platform.id}: runner group ${platform.runnerGroup}; access ${platform.access}; ${inventory}`;
+    ? `image ${singleLine(platform.image.digest)} (${singleLine(platform.image.provenance)})`
+    : `native ${singleLine(platform.nativeInventory?.host)} recorded ${singleLine(platform.nativeInventory?.recordedAt)}`;
+  return `    # ${singleLine(platform.id)}: runner group ${singleLine(platform.runnerGroup)}; access ${singleLine(platform.access)}; ${inventory}`;
 }
 
 /**
@@ -176,6 +214,11 @@ export function requiredChecks(profile: CiProfile): RequiredCheck[] {
  * only emits the accepted profile and the two Superman entrypoints.
  */
 export function ciTemplate(profile: CiProfile): string {
+  const withRunnerGroup = profile.profiles.every((platform) => text(platform.runnerGroup));
+  const runsOn = withRunnerGroup
+    ? ["    runs-on:", "      group: ${{ matrix.runnerGroup }}", "      labels: ${{ matrix.runsOn }}"]
+    : ["    runs-on: ${{ matrix.runsOn }}"];
+  const checkout = singleLine(profile.actions.checkout);
   const lines: string[] = [
     "# Generated by `superman init` from a resolved self-hosted profile.",
     "# No hosted fallback, no failover and no project secrets.",
@@ -191,14 +234,15 @@ export function ciTemplate(profile: CiProfile): string {
     "jobs:",
     "  gates:",
     "    name: ${{ matrix.check }}",
+    "    if: github.event_name != 'schedule'",
     "    timeout-minutes: 30",
     "    strategy:",
     "      fail-fast: false",
     "      matrix:",
-    ...matrix(profile),
-    "    runs-on: ${{ matrix.runsOn }}",
+    ...matrix(profile, withRunnerGroup),
+    ...runsOn,
     "    steps:",
-    `      - uses: actions/checkout@${profile.actions.checkout}`,
+    `      - uses: actions/checkout@${checkout}`,
     "        with:",
     "          fetch-depth: 0",
     "          persist-credentials: false",
@@ -211,10 +255,10 @@ export function ciTemplate(profile: CiProfile): string {
     "    strategy:",
     "      fail-fast: false",
     "      matrix:",
-    ...matrix(profile),
-    "    runs-on: ${{ matrix.runsOn }}",
+    ...matrix(profile, withRunnerGroup),
+    ...runsOn,
     "    steps:",
-    `      - uses: actions/checkout@${profile.actions.checkout}`,
+    `      - uses: actions/checkout@${checkout}`,
     "        with:",
     "          fetch-depth: 0",
     "          persist-credentials: false",

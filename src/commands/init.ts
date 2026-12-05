@@ -2,20 +2,27 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { dirname, join, resolve } from "node:path";
 import { canonicalJson } from "../canonicalJson.ts";
 import { unifiedDiff } from "../diff.ts";
-import { type ExecHost, exec } from "../exec.ts";
-import { configValue, isLinkedWorktree } from "../git.ts";
+import type { ExecHost } from "../exec.ts";
+import { configValue, type GitOptions, gitPath, isLinkedWorktree, repoRoot, setLocalConfig } from "../git.ts";
 import { HOOK_MANAGER_PATHS } from "../lefthookPaths.ts";
 import { npmrcTemplate, provisionArgv, provisioningErrors } from "../provision.ts";
 import { codeownersTemplate, mergeAgents } from "../templates/agents.ts";
 import { CI_WORKFLOW, type CiProfile, ciProfileErrors, ciTemplate, requiredChecks } from "../templates/ci.ts";
-import { type ConfigOptions, configTemplate, type RepoKind } from "../templates/config.ts";
+import {
+  type ConfigOptions,
+  configTemplate,
+  isSafeRepoPath,
+  normalizeAdrsDir,
+  type RepoKind,
+} from "../templates/config.ts";
+import { gen001AdrTemplate, gen001RulesTemplate } from "../templates/gen001.ts";
 import { isLogin, parseAppId } from "../templates/identity.ts";
 import { lefthookTemplate } from "../templates/lefthook.ts";
 import { lockTemplate } from "../templates/lock.ts";
 import { DENO_VERSION, denoConfigTemplate, hookTemplate, runtimeTemplate } from "../templates/runtime.ts";
 
 export type InitResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
-export type InitOptions = { host?: ExecHost };
+export type InitOptions = { host?: ExecHost; env?: Record<string, string | undefined> };
 
 const USAGE =
   "usage: superman init --ci-profile <path> --approver <login> --app-slug <slug> [--force] [--repo-kind ts|polyglot] [--why-adrs <path>] [--glossary <path>]\n";
@@ -36,7 +43,6 @@ type Generated = {
   mode?: number;
   /** A polyglot config's gate argv belongs to the user; init never owns it. */
   userOwnedGates?: boolean;
-  diffOnConflict?: boolean;
   /** The hook compares this file's bytes, so init does too, not its JSON meaning. */
   exact?: boolean;
 };
@@ -86,13 +92,22 @@ function read(path: string): string | undefined {
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasUserGates(value: unknown): value is Record<string, unknown> & { gates: unknown } {
+  return isRecord(value) && Object.hasOwn(value, "gates") && isRecord(value.gates);
+}
+
 function sameText(file: string, existing: string | undefined, generated: Generated): boolean {
   if (existing === undefined) return false;
   if (generated.exact || !file.endsWith(".json")) return existing === generated.text;
   try {
-    const left = JSON.parse(existing) as Record<string, unknown>;
+    const left: unknown = JSON.parse(existing);
     const right = JSON.parse(generated.text) as Record<string, unknown>;
-    if (generated.userOwnedGates) left.gates = right.gates;
+    if (!isRecord(left)) return false;
+    if (generated.userOwnedGates && hasUserGates(left)) left.gates = right.gates;
     return canonicalJson(left) === canonicalJson(right);
   } catch {
     return false;
@@ -102,7 +117,8 @@ function sameText(file: string, existing: string | undefined, generated: Generat
 function forceText(existing: string | undefined, generated: Generated): string {
   if (!generated.userOwnedGates || existing === undefined) return generated.text;
   try {
-    const current = JSON.parse(existing) as Record<string, unknown>;
+    const current: unknown = JSON.parse(existing);
+    if (!hasUserGates(current)) return generated.text;
     const next = JSON.parse(generated.text) as Record<string, unknown>;
     next.gates = current.gates;
     return `${JSON.stringify(next, null, 2)}\n`;
@@ -122,6 +138,7 @@ function generatedFiles(flags: Flags, agents: string, profile: CiProfile, identi
     whyAdrs: flags.whyAdrs,
     glossary: flags.glossary,
   };
+  const whyAdrs = normalizeAdrsDir(flags.whyAdrs);
   return [
     {
       file: "superman.config.json",
@@ -129,11 +146,13 @@ function generatedFiles(flags: Flags, agents: string, profile: CiProfile, identi
       userOwnedGates: flags.repoKind === "polyglot",
     },
     { file: "superman.lock.json", text: lockTemplate() },
+    { file: ".archgate/adrs/GEN-001-adr-source.md", text: gen001AdrTemplate(whyAdrs) },
+    { file: ".archgate/adrs/GEN-001-adr-source.rules.ts", text: gen001RulesTemplate(whyAdrs) },
     { file: "lefthook.yml", text: lefthookTemplate() },
     { file: ".superman/runtime.json", text: runtimeTemplate() },
     { file: ".superman/deno.json", text: denoConfigTemplate(), exact: true },
     { file: ".superman/hooks/pre-commit", text: hookTemplate(), mode: 0o755 },
-    { file: "AGENTS.md", text: agents, diffOnConflict: true },
+    { file: "AGENTS.md", text: agents },
     { file: "CODEOWNERS", text: codeownersTemplate(identity.approver) },
     { file: ".npmrc", text: npmrcTemplate() },
     { file: CI_WORKFLOW, text: ciTemplate(profile) },
@@ -147,12 +166,18 @@ type Inputs = { ciProfile: string; approver: string; appSlug: string };
  * repository comes from the CI profile, which also yields the required
  * checks; nothing falls back to a built-in identity.
  */
-function requiredInputs({ ciProfile, approver, appSlug }: Flags): Inputs | string {
+function requiredInputs({ ciProfile, approver, appSlug, whyAdrs, glossary }: Flags): Inputs | string {
   if (ciProfile === undefined) return "init: --ci-profile <path> is required";
   if (approver === undefined) return "init: --approver <login> is required";
   if (appSlug === undefined) return "init: --app-slug <slug> is required";
   if (!isLogin(approver)) return `init: --approver is not a GitHub login: ${approver}`;
   if (!isLogin(appSlug)) return `init: --app-slug is not a GitHub App slug: ${appSlug}`;
+  if (whyAdrs !== undefined && !isSafeRepoPath(whyAdrs)) {
+    return `init: --why-adrs must be a safe repo-relative path: ${whyAdrs}`;
+  }
+  if (glossary !== undefined && !isSafeRepoPath(glossary)) {
+    return `init: --glossary must be a safe repo-relative path: ${glossary}`;
+  }
   return { ciProfile, approver, appSlug };
 }
 
@@ -176,11 +201,11 @@ function profileErrors(path: string): { errors: string[]; profile?: CiProfile } 
  * dir in a linked worktree, or `core.hooksPath` when set. Superman's own
  * hooksPath is not a conflict; any other pre-commit there is.
  */
-async function conflictingHookManager(root: string, host?: ExecHost): Promise<string | undefined> {
+async function conflictingHookManager(root: string, target: GitOptions): Promise<string | undefined> {
   for (const manager of HOOK_MANAGER_PATHS) if (existsSync(join(root, manager))) return manager;
-  const hooks = await exec(["git", "rev-parse", "--git-path", "hooks"], { cwd: root, env: { ...process.env } }, host);
-  if (!hooks.error && hooks.status === 0) {
-    const directory = resolve(root, hooks.stdout.trim());
+  const hooks = await gitPath(root, "hooks", target);
+  if (hooks !== undefined) {
+    const directory = resolve(root, hooks);
     if (directory === resolve(root, HOOKS_PATH)) return undefined;
     const native = join(directory, "pre-commit");
     if (existsSync(native)) return native;
@@ -188,42 +213,39 @@ async function conflictingHookManager(root: string, host?: ExecHost): Promise<st
   return undefined;
 }
 
-async function hooksPathConflict(cwd: string, host?: ExecHost): Promise<string | undefined> {
-  const global = await configValue(cwd, "core.hooksPath", "--global", host);
+async function hooksPathConflict(cwd: string, target: GitOptions): Promise<string | undefined> {
+  const global = await configValue(cwd, "core.hooksPath", "--global", target);
   if (global !== undefined && global !== HOOKS_PATH)
     return `init: global core.hooksPath is ${global}; refusing to change it`;
-  const local = await configValue(cwd, "core.hooksPath", "--local", host);
+  const local = await configValue(cwd, "core.hooksPath", "--local", target);
   if (local !== undefined && local !== HOOKS_PATH) {
     return `init: core.hooksPath is ${local}; refusing to replace another hook manager`;
   }
-  const worktree = await configValue(cwd, "core.hooksPath", "--worktree", host);
+  const worktree = await configValue(cwd, "core.hooksPath", "--worktree", target);
   if (worktree !== undefined && worktree !== HOOKS_PATH) {
     return `init: worktree core.hooksPath is ${worktree}; refusing to replace another hook manager`;
   }
   return undefined;
 }
 
-async function enableHooks(cwd: string, host?: ExecHost): Promise<string | undefined> {
-  const local = await configValue(cwd, "core.hooksPath", "--local", host);
+async function enableHooks(cwd: string, target: GitOptions): Promise<string | undefined> {
+  const local = await configValue(cwd, "core.hooksPath", "--local", target);
   if (local === HOOKS_PATH) return undefined;
-  const worktree = await configValue(cwd, "core.hooksPath", "--worktree", host);
+  const worktree = await configValue(cwd, "core.hooksPath", "--worktree", target);
   if (worktree === HOOKS_PATH) return undefined;
   if (worktree !== undefined) {
     return "init: cannot set the repo-local core.hooksPath; a worktree-scoped value takes precedence\n";
   }
-  if (await isLinkedWorktree(cwd, host)) {
+  if (await isLinkedWorktree(cwd, target)) {
     return "init: linked worktree: the shared core.hooksPath is left unchanged, so the pre-commit hook is not enabled; run init in the main worktree\n";
   }
-  const result = await exec(
-    ["git", "config", "--local", "core.hooksPath", HOOKS_PATH],
-    { cwd, env: { ...process.env } },
-    host,
-  );
-  if (result.error || result.status !== 0) return "init: cannot set the repo-local core.hooksPath\n";
+  if (!(await setLocalConfig(cwd, "core.hooksPath", HOOKS_PATH, target))) {
+    return "init: cannot set the repo-local core.hooksPath\n";
+  }
   return undefined;
 }
 
-/** One line per existing generated file that differs, then the diffs init shows. */
+/** One line per existing generated file that differs, followed by unified diffs. */
 function conflictReport(root: string, files: Generated[]): string | undefined {
   const conflicts: string[] = [];
   const diffs: string[] = [];
@@ -231,7 +253,7 @@ function conflictReport(root: string, files: Generated[]): string | undefined {
     const existing = read(join(root, generated.file));
     if (existing === undefined || sameText(generated.file, existing, generated)) continue;
     conflicts.push(`init: ${generated.file} differs; rerun with --force\n`);
-    if (generated.diffOnConflict) diffs.push(unifiedDiff(generated.file, existing, generated.text));
+    diffs.push(unifiedDiff(generated.file, existing, forceText(existing, generated)));
   }
   return conflicts.length ? `${conflicts.join("")}${diffs.join("")}` : undefined;
 }
@@ -261,30 +283,36 @@ function writeFiles(root: string, files: Generated[], force: boolean): string | 
  * Lefthook install, reset, stage or stash.
  */
 export async function init(cwd: string, args: readonly string[], options: InitOptions = {}): Promise<InitResult> {
+  const env = options.env ?? process.env;
+  const gitTarget: GitOptions = { host: options.host, env };
   const flags = parse(args);
   if (!flags) return { code: 2, stdout: "", stderr: USAGE };
   const inputs = requiredInputs(flags);
   if (typeof inputs === "string") return { code: 1, stdout: "", stderr: `${inputs}\n` };
-  const appId = parseAppId(process.env.SUPERMAN_APP_ID);
+  const appId = parseAppId(env.SUPERMAN_APP_ID);
   if (appId === undefined) {
     return { code: 2, stdout: "", stderr: "init: SUPERMAN_APP_ID must be a positive integer\n" };
   }
-  const top = await exec(["git", "rev-parse", "--show-toplevel"], { cwd, env: { ...process.env } }, options.host);
-  if (top.error || top.status !== 0) return { code: 2, stdout: "", stderr: "init: not a Git repository\n" };
-  const root = top.stdout.trim();
+  const root = await repoRoot(cwd, gitTarget);
+  if (root === undefined) return { code: 2, stdout: "", stderr: "init: not a Git repository\n" };
   if (!root || /[\r\n]/u.test(root)) {
     return { code: 2, stdout: "", stderr: "init: the repository root is empty or contains a line break\n" };
   }
 
-  // The reviewed provisioning command is validated here, before any file is
-  // written: a lifecycle script, a native installer or `LEFTHOOK=0` alone is
-  // not a safe install.
-  const provisioning = provisioningErrors(provisionArgv(), npmrcTemplate(), process.env);
+  // Validate the repository's actual `.npmrc` against provisioning rules when
+  // present (unless `--force` will replace it with the reviewed template).
+  const existingNpmrc = read(join(root, ".npmrc"));
+  const checkExistingNpmrc = existingNpmrc !== undefined && !flags.force;
+  const provisioning = provisioningErrors(
+    checkExistingNpmrc ? ["pnpm", "install", "--frozen-lockfile"] : provisionArgv(),
+    checkExistingNpmrc ? existingNpmrc : npmrcTemplate(),
+    env,
+  );
   if (provisioning.length) return { code: 2, stdout: "", stderr: `${provisioning.join("\n")}\n` };
 
-  const manager = await conflictingHookManager(root, options.host);
+  const manager = await conflictingHookManager(root, gitTarget);
   if (manager) return { code: 1, stdout: "", stderr: `init: conflicting hook manager: ${manager}\n` };
-  const pathConflict = await hooksPathConflict(root, options.host);
+  const pathConflict = await hooksPathConflict(root, gitTarget);
   if (pathConflict) return { code: 1, stdout: "", stderr: `${pathConflict}\n` };
 
   const loaded = profileErrors(resolve(cwd, inputs.ciProfile));
@@ -311,7 +339,7 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
   if (unwritable) return { code: 2, stdout: "", stderr: unwritable };
 
   // Files written with the hook left off is not "ok": the commit path is not the reviewed one.
-  const hooksOff = await enableHooks(root, options.host);
+  const hooksOff = await enableHooks(root, gitTarget);
   if (hooksOff) return { code: 1, stdout: "", stderr: hooksOff };
   return { code: 0, stdout: "init: ok\n", stderr: "" };
 }

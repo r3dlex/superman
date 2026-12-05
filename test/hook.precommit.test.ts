@@ -486,32 +486,22 @@ test("parallel linked-worktree runs keep separate receipts and shared hook metad
 });
 
 test("a tampered runtime inventory or missing wrapper fails closed", async () => {
-  const variants: [string, (inventory: Record<string, unknown>) => void, string][] = [
-    ["version", (inventory) => (inventory.version = 2), "unsupported runtime inventory version"],
-    [
-      "pin",
-      (inventory) => ((inventory.deno as Record<string, unknown>).version = "2.9.7"),
-      "runtime inventory selects 2.9.7",
-    ],
-    [
-      "channel",
-      (inventory) => ((inventory.deno as Record<string, unknown>).channel = "canary"),
-      "not the stable channel",
-    ],
-    [
-      "launch",
-      (inventory) => (inventory.launch as string[]).push("--allow-all"),
-      "launch flags differ from the reviewed profile",
-    ],
-    [
-      "blanket",
-      (inventory) => ((inventory.permissions as Record<string, unknown>).run = ["-A"]),
-      "blanket permission grant",
-    ],
-    ["config", (inventory) => (inventory.config = "deno.json"), "owned runtime config"],
-    ["inputs", (inventory) => (inventory.inputs = []), "does not name"],
+  const variants: [string, (inventory: Record<string, unknown>) => void][] = [
+    ["version", (inventory) => (inventory.version = 2)],
+    ["pin", (inventory) => ((inventory.deno as Record<string, unknown>).version = "2.9.7")],
+    ["channel", (inventory) => ((inventory.deno as Record<string, unknown>).channel = "canary")],
+    ["executable", (inventory) => ((inventory.deno as Record<string, unknown>).executable = "/evil/deno")],
+    ["launch", (inventory) => (inventory.launch as string[]).push("--allow-all")],
+    ["blanket", (inventory) => ((inventory.permissions as Record<string, unknown>).run = ["-A"])],
+    ["tampered run", (inventory) => ((inventory.permissions as Record<string, unknown>).run = ["superman", "sh"])],
+    ["tampered read", (inventory) => ((inventory.permissions as Record<string, unknown>).read = ["/"])],
+    ["missing permissions", (inventory) => delete inventory.permissions],
+    ["missing deno", (inventory) => delete inventory.deno],
+    ["extra field", (inventory) => (inventory.extra = true)],
+    ["config", (inventory) => (inventory.config = "deno.json")],
+    ["inputs", (inventory) => (inventory.inputs = [])],
   ];
-  for (const [name, mutate, expected] of variants) {
+  for (const [name, mutate] of variants) {
     const fix = fastFixture();
     const path = join(fix.cwd, ".superman", "runtime.json");
     const inventory = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
@@ -519,8 +509,14 @@ test("a tampered runtime inventory or missing wrapper fails closed", async () =>
     writeFileSync(path, JSON.stringify(inventory));
     const result = await fix.run();
     expect(result.code, name).toBe(2);
-    expect(result.stderr, name).toContain(expected);
+    expect(result.stderr, name).toContain(".superman/runtime.json differs from the reviewed profile");
   }
+  const reordered = fastFixture();
+  const reorderedPath = join(reordered.cwd, ".superman", "runtime.json");
+  const parsed = JSON.parse(readFileSync(reorderedPath, "utf8")) as Record<string, unknown>;
+  writeFileSync(reorderedPath, JSON.stringify(Object.fromEntries(Object.entries(parsed).reverse())));
+  expect((await reordered.run()).code).toBe(0);
+
   const missingInventory = fastFixture();
   rmSync(join(missingInventory.cwd, ".superman", "runtime.json"));
   expect((await missingInventory.run()).stderr).toContain(".superman/runtime.json is missing");
@@ -649,9 +645,11 @@ function writeLefthook(cwd: string, body: string): void {
 
 test("the hook receipt records a plausible duration (a ceiling, not AC 21)", async () => {
   const fix = fastFixture();
-  const result = await fix.run();
+  let ticks = 0;
+  const base = Date.parse("2026-12-02T00:00:00.000Z");
+  const result = await fix.run({ now: () => new Date(base + (ticks++ === 0 ? 0 : 25)) });
   expect(result.code, result.stderr).toBe(0);
-  expect(fastHookReceipt(fix.receiptDir).durationMs as number).toBeGreaterThanOrEqual(0);
+  expect(fastHookReceipt(fix.receiptDir).durationMs).toBe(25);
   expect(fastHookReceipt(fix.receiptDir).durationMs as number).toBeLessThan(DURATION_CEILING_MS);
 });
 
@@ -677,27 +675,6 @@ test("a Lefthook dump that fails is refused", async () => {
   expect(result.stderr).toContain("cannot read the effective Lefthook config");
 });
 
-test("an inventory without a permissions map is still reviewed", async () => {
-  const fix = fastFixture();
-  const path = join(fix.cwd, ".superman", "runtime.json");
-  const inventory = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-  delete inventory.permissions;
-  writeFileSync(path, JSON.stringify(inventory));
-  const result = await fix.run();
-  expect(result.code, result.stderr).toBe(0);
-});
-
-test("an inventory without a deno pin is refused", async () => {
-  const fix = fastFixture();
-  const path = join(fix.cwd, ".superman", "runtime.json");
-  const inventory = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-  delete inventory.deno;
-  writeFileSync(path, JSON.stringify(inventory));
-  const result = await fix.run();
-  expect(result.code).toBe(2);
-  expect(result.stderr).toContain("selects undefined");
-});
-
 test("a blanket --allow-all grant is refused", async () => {
   const fix = fastFixture();
   const path = join(fix.cwd, ".superman", "runtime.json");
@@ -706,7 +683,7 @@ test("a blanket --allow-all grant is refused", async () => {
   writeFileSync(path, JSON.stringify(inventory));
   const result = await fix.run();
   expect(result.code).toBe(2);
-  expect(result.stderr).toContain("blanket permission grant");
+  expect(result.stderr).toContain(".superman/runtime.json differs from the reviewed profile");
 });
 
 test("an unavailable actual runtime is refused without a runtime option", async () => {

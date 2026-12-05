@@ -31,8 +31,8 @@ function profile(): Mutable {
     actions: { checkout: "a".repeat(40) },
     profiles: [
       { ...base, id: "macos-arm64", check: "gates (macos-15)", os: "macos", arch: "arm64", tools: { ...tools } },
-      { ...base, id: "linux-x64", tools: { ...tools } },
-      { ...base, id: "linux-arm64", arch: "arm64", tools: { ...tools } },
+      { ...base, id: "linux-x64", check: "gates (ubuntu-24.04)", tools: { ...tools } },
+      { ...base, id: "linux-arm64", check: "gates (ubuntu-24.04-arm)", arch: "arm64", tools: { ...tools } },
     ],
   };
 }
@@ -218,4 +218,154 @@ test("ciTemplate renders a native inventory comment when the inventory fields ar
   delete (value.profiles[0] as Record<string, unknown>).image;
   const rendered = ciTemplate(value);
   expect(rendered).toContain("native undefined recorded undefined");
+});
+
+test("ciTemplate emits real runs-on group/labels and schedule guard on jobs.gates", () => {
+  const rendered = ciTemplate(profile() as unknown as CiProfile);
+  const gatesSection = rendered.slice(rendered.indexOf("  gates:"), rendered.indexOf("  nightly:"));
+  const nightlySection = rendered.slice(rendered.indexOf("  nightly:"));
+  expect(gatesSection).toContain("    if: github.event_name != 'schedule'\n");
+  expect(gatesSection).toContain('            runnerGroup: "r3dlex-org/default"');
+  expect(gatesSection).toContain(
+    "    runs-on:\n      group: ${{ matrix.runnerGroup }}\n      labels: ${{ matrix.runsOn }}\n",
+  );
+  expect(nightlySection).toContain("    if: github.event_name == 'schedule'\n");
+  expect(nightlySection).toContain(
+    "    runs-on:\n      group: ${{ matrix.runnerGroup }}\n      labels: ${{ matrix.runsOn }}\n",
+  );
+});
+
+test.each(["Ubuntu-latest", "UBUNTU-24.04", "MacOS-15", "Windows-2022"])(
+  "hosted label %s is refused case-insensitively",
+  (label) => {
+    const value = profile();
+    value.profiles[0].runsOn = ["self-hosted", label];
+    expect(ciProfileErrors(value, tools).join("\n")).toContain(`hosted label ${label}`);
+  },
+);
+
+test.each<[string, (value: Mutable) => void, string]>([
+  [
+    "macos-arm64 with linux os",
+    (value) => (value.profiles[0].os = "linux"),
+    "macos-arm64: os linux does not match macos",
+  ],
+  [
+    "macos-arm64 with x64 arch",
+    (value) => (value.profiles[0].arch = "x64"),
+    "macos-arm64: arch x64 does not match arm64",
+  ],
+  ["linux-x64 with macos os", (value) => (value.profiles[1].os = "macos"), "linux-x64: os macos does not match linux"],
+  [
+    "linux-x64 with arm64 arch",
+    (value) => (value.profiles[1].arch = "arm64"),
+    "linux-x64: arch arm64 does not match x64",
+  ],
+  [
+    "linux-arm64 with x64 arch",
+    (value) => (value.profiles[2].arch = "x64"),
+    "linux-arm64: arch x64 does not match arm64",
+  ],
+  [
+    "duplicate check names",
+    (value) => (value.profiles[2].check = value.profiles[1].check),
+    "duplicate check name gates (ubuntu-24.04)",
+  ],
+  [
+    "duplicate check names differing only by whitespace",
+    (value) => (value.profiles[2].check = ` ${String(value.profiles[1].check)} `),
+    "duplicate check name gates (ubuntu-24.04)",
+  ],
+  ["non-string check name", (value) => (value.profiles[0].check = null), "macos-arm64: check name is required"],
+  [
+    "mixed valid and invalid nativeInventory.tools values",
+    (value) =>
+      (value.profiles[0].nativeInventory = {
+        recordedAt: "2026-11-30",
+        host: "runner",
+        tools: { biome: "2.6.4", bad: "" },
+      }),
+    "native inventory needs recordedAt, host and tools",
+  ],
+  [
+    "newline in runnerGroup",
+    (value) => (value.profiles[0].runnerGroup = "org/default\n  evil: true"),
+    "runnerGroup is required",
+  ],
+  ["newline in access", (value) => (value.profiles[0].access = "read\r\nevil"), "access is required"],
+  ["newline in check", (value) => (value.profiles[0].check = "gates\nevil"), "check name is required"],
+  [
+    "newline in image digest",
+    (value) => (value.profiles[0].image = { digest: "sha256:abc\nevil", provenance: "signed" }),
+    "image digest and provenance are required together",
+  ],
+  [
+    "newline in image provenance",
+    (value) => (value.profiles[0].image = { digest: "sha256:abc", provenance: "signed\nevil" }),
+    "image digest and provenance are required together",
+  ],
+  [
+    "newline in nativeInventory host",
+    (value) => (value.profiles[0].nativeInventory = { recordedAt: "2026-11-30", host: "runner\nevil", tools }),
+    "native inventory needs recordedAt, host and tools",
+  ],
+  [
+    "newline in nativeInventory recordedAt",
+    (value) => (value.profiles[0].nativeInventory = { recordedAt: "2026-11-30\nevil", host: "runner", tools }),
+    "native inventory needs recordedAt, host and tools",
+  ],
+  [
+    "string nativeInventory.tools",
+    (value) => (value.profiles[0].nativeInventory = { recordedAt: "2026-11-30", host: "runner", tools: "x" }),
+    "native inventory needs recordedAt, host and tools",
+  ],
+  [
+    "array nativeInventory.tools",
+    (value) => (value.profiles[0].nativeInventory = { recordedAt: "2026-11-30", host: "runner", tools: ["a"] }),
+    "native inventory needs recordedAt, host and tools",
+  ],
+  ["array platform tools", (value) => (value.profiles[0].tools = ["archgate"]), "exact tool pins are required"],
+  [
+    "null runsOn entry",
+    (value) => (value.profiles[0].runsOn = ["self-hosted", null]),
+    "runsOn labels must be non-empty single-line strings",
+  ],
+  [
+    "blank runsOn entry",
+    (value) => (value.profiles[0].runsOn = ["self-hosted", "   "]),
+    "runsOn labels must be non-empty single-line strings",
+  ],
+  [
+    "newline runsOn entry",
+    (value) => (value.profiles[0].runsOn = ["self-hosted", "Linux\nevil: true"]),
+    "runsOn labels must be non-empty single-line strings",
+  ],
+  [
+    "leading-whitespace hosted label",
+    (value) => (value.profiles[0].runsOn = ["self-hosted", " ubuntu-latest"]),
+    "hosted label ubuntu-latest is not a resolved profile",
+  ],
+])("ciProfileErrors refuses %s", (_name, mutate, expected) => {
+  const value = profile();
+  mutate(value);
+  expect(ciProfileErrors(value, tools).join("\n")).toContain(expected);
+});
+
+test("ciTemplate neutralizes newlines in comments and omits runnerGroup when absent", () => {
+  const value = profile();
+  value.profiles[0].access = "read-only\n  injected:\n    runs-on: ubuntu-latest";
+  value.profiles[0].nativeInventory = {
+    recordedAt: "2026-11-30\r\nnext",
+    host: "runner\nhost",
+    tools,
+  };
+  // Delete runnerGroup from only one platform so .every() vs .some() is distinguished.
+  delete value.profiles[0].runnerGroup;
+  const rendered = ciTemplate(value as unknown as CiProfile);
+  expect(rendered).not.toContain("runnerGroup: undefined");
+  expect(rendered).toContain("    runs-on: ${{ matrix.runsOn }}\n");
+  expect(rendered).toContain("recorded 2026-11-30 next");
+  expect(rendered).not.toContain("recorded 2026-11-30  next");
+  expect(rendered).not.toContain("\n  injected:");
+  expect(rendered).not.toContain("\nhost");
 });

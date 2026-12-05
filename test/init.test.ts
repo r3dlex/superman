@@ -3,20 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
-import type { ExecHost } from "../src/exec.ts";
 import { readSchema, validateSchema } from "../src/schema.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
-
-// The approved base's `run` is synchronous and has no `host` option. The
-// cast keeps the base replay's compiler evidence to the missing product
-// modules, not an arity/option error in the replayed test file (G9).
-type RunWithHost = (
-  args: string[],
-  options: { cwd: string; host?: ExecHost },
-) => Promise<{ code: 0 | 1 | 2; stdout: string; stderr: string }>;
-const runWithHost = run as unknown as RunWithHost;
 
 const directories: string[] = [];
 afterEach(() => {
@@ -71,7 +61,7 @@ async function init(cwd: string, args: string[] = []) {
   process.env.SUPERMAN_APP_ID = "123456";
   const inputs = ["--ci-profile", profilePath(), "--approver", "octo-approver", "--app-slug", "acme-agent"];
   try {
-    return await runWithHost(["init", ...args, ...inputs], { cwd, host: nodeHost() });
+    return await run(["init", ...args, ...inputs], { cwd, host: nodeHost() });
   } finally {
     if (previous === undefined) delete process.env.SUPERMAN_APP_ID;
     else process.env.SUPERMAN_APP_ID = previous;
@@ -84,7 +74,7 @@ test("init is byte-stable and doctor accepts the generated config", async () => 
   const bytes = readFileSync(join(cwd, "superman.config.json"), "utf8");
   const lock = readFileSync(join(cwd, "superman.lock.json"), "utf8");
   expect(validateSchema(JSON.parse(lock), readSchema("lock"))).toEqual([]);
-  expect(await runWithHost(["doctor"], { cwd })).toEqual({
+  expect(await run(["doctor"], { cwd })).toEqual({
     code: 0,
     stdout: "doctor: ok\n",
     stderr: "",
@@ -107,11 +97,13 @@ test("a hand-edited generated file is refused unless --force restores it", async
   const edited = JSON.parse(bytes) as { paths: { whyAdrs: string } };
   edited.paths.whyAdrs = "docs/decisions";
   writeFileSync(path, `${JSON.stringify(edited, null, 2)}\n`);
-  expect(await init(cwd)).toEqual({
-    code: 1,
-    stdout: "",
-    stderr: "init: superman.config.json differs; rerun with --force\n",
-  });
+  const refused = await init(cwd);
+  expect(refused.code).toBe(1);
+  expect(refused.stdout).toBe("");
+  expect(refused.stderr).toContain("init: superman.config.json differs; rerun with --force\n");
+  expect(refused.stderr).toContain("--- a/superman.config.json\n+++ b/superman.config.json\n");
+  expect(refused.stderr).toContain('-    "whyAdrs": "docs/decisions",');
+  expect(refused.stderr).toContain('+    "whyAdrs": "docs/adr",');
   expect(await init(cwd, ["--force"])).toEqual({
     code: 0,
     stdout: "init: ok\n",

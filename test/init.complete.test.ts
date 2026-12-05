@@ -4,20 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
-import type { ExecHost } from "../src/exec.ts";
 import { isLinkedWorktree } from "../src/git.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
-
-// The approved base's `run` is synchronous and has no `host` option. The
-// cast keeps the base replay's compiler evidence to the missing product
-// modules, not an arity/option error in the replayed test file (G9).
-type RunWithHost = (
-  args: string[],
-  options: { cwd: string; host?: ExecHost },
-) => Promise<{ code: 0 | 1 | 2; stdout: string; stderr: string }>;
-const runWithHost = run as unknown as RunWithHost;
 
 const directories: string[] = [];
 const previousGlobal = process.env.GIT_CONFIG_GLOBAL;
@@ -62,7 +52,7 @@ async function init(cwd: string, args: string[] = [], record?: string[]) {
   const previous = process.env.SUPERMAN_APP_ID;
   process.env.SUPERMAN_APP_ID = "123456";
   try {
-    return await runWithHost(["init", ...inputs(args)], { cwd, host: nodeHost(record) });
+    return await run(["init", ...inputs(args)], { cwd, host: nodeHost(record) });
   } finally {
     if (previous === undefined) delete process.env.SUPERMAN_APP_ID;
     else process.env.SUPERMAN_APP_ID = previous;
@@ -114,7 +104,7 @@ test("init refuses a missing or invalid SUPERMAN_APP_ID before writing", async (
     for (const value of [undefined, "", "abc", "0", "-1", "1.5", "1e3", " 12x "]) {
       if (value === undefined) delete process.env.SUPERMAN_APP_ID;
       else process.env.SUPERMAN_APP_ID = value;
-      const result = await runWithHost(["init", ...inputs([])], { cwd, host: nodeHost() });
+      const result = await run(["init", ...inputs([])], { cwd, host: nodeHost() });
       expect(result, String(value)).toEqual({
         code: 2,
         stdout: "",
@@ -201,7 +191,7 @@ test.each<[string, string[], string]>([
   const previous = process.env.SUPERMAN_APP_ID;
   process.env.SUPERMAN_APP_ID = "123456";
   try {
-    const result = await runWithHost(["init", ...argv], { cwd, host: nodeHost() });
+    const result = await run(["init", ...argv], { cwd, host: nodeHost() });
     expect(result).toEqual({ code: 1, stdout: "", stderr: `${message}\n` });
   } finally {
     if (previous === undefined) delete process.env.SUPERMAN_APP_ID;
@@ -220,7 +210,7 @@ test.each<[string, string[]]>([
   const previous = process.env.SUPERMAN_APP_ID;
   process.env.SUPERMAN_APP_ID = "123456";
   try {
-    const result = await runWithHost(["init", ...inputs([]), ...args], { cwd, host: nodeHost() });
+    const result = await run(["init", ...inputs([]), ...args], { cwd, host: nodeHost() });
     expect(result.code).toBe(2);
     expect(result.stderr).toMatch(/^usage: superman init --ci-profile <path> --approver <login> --app-slug <slug>/u);
   } finally {
@@ -236,6 +226,7 @@ test("the generated identity is not hard-coded in the init sources", () => {
     "templates/agents.ts",
     "templates/ci.ts",
     "templates/config.ts",
+    "templates/gen001.ts",
     "templates/identity.ts",
   ]) {
     const text = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
@@ -265,11 +256,11 @@ test("init compares the owned runtime config byte for byte, as the hook does", a
   const bytes = readFileSync(path, "utf8");
   const reordered = Object.fromEntries(Object.entries(JSON.parse(bytes) as Record<string, unknown>).reverse());
   writeFileSync(path, `${JSON.stringify(reordered, null, 2)}\n`);
-  expect(await init(cwd)).toEqual({
-    code: 1,
-    stdout: "",
-    stderr: "init: .superman/deno.json differs; rerun with --force\n",
-  });
+  const refused = await init(cwd);
+  expect(refused.code).toBe(1);
+  expect(refused.stdout).toBe("");
+  expect(refused.stderr).toContain("init: .superman/deno.json differs; rerun with --force\n");
+  expect(refused.stderr).toContain("--- a/.superman/deno.json\n+++ b/.superman/deno.json\n");
   expect((await init(cwd, ["--force"])).code).toBe(0);
   expect(readFileSync(path, "utf8")).toBe(bytes);
 });
@@ -280,6 +271,8 @@ test("init writes every reviewed surface byte-stably", async () => {
   for (const file of [
     "superman.config.json",
     "superman.lock.json",
+    ".archgate/adrs/GEN-001-adr-source.md",
+    ".archgate/adrs/GEN-001-adr-source.rules.ts",
     "lefthook.yml",
     ".superman/runtime.json",
     ".superman/deno.json",
@@ -551,7 +544,7 @@ test("polyglot writes the configured paths and leaves the gates to the user", as
   const config = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
   expect(config.paths).toMatchObject({ whyAdrs: "docs/architecture/adr", glossary: "CONTEXT.md" });
   expect((config.gates as Record<string, unknown>).typecheck).toEqual([]);
-  const doctor = await runWithHost(["doctor"], { cwd, host: nodeHost() });
+  const doctor = await run(["doctor"], { cwd, host: nodeHost() });
   expect(doctor.code).toBe(2);
   expect(doctor.stderr).toContain("/gates/typecheck");
   (config.gates as Record<string, unknown>).typecheck = ["mix", "compile", "--warnings-as-errors"];
@@ -590,7 +583,10 @@ test("a resolved profile renders the reviewed self-hosted workflow and preserves
   expect((await init(cwd, ["--ci-profile", "profile.json"])).code).toBe(0);
   const path = join(cwd, ".github", "workflows", "superman.yml");
   const workflow = readFileSync(path, "utf8");
-  expect(workflow).toContain("runs-on: ${{ matrix.runsOn }}");
+  expect(workflow).toContain("    if: github.event_name != 'schedule'\n");
+  expect(workflow).toContain(
+    "    runs-on:\n      group: ${{ matrix.runnerGroup }}\n      labels: ${{ matrix.runsOn }}\n",
+  );
   expect(workflow).toContain('"self-hosted"');
   expect(workflow).toContain("superman gate ci");
   expect(workflow).toContain("superman gate nightly");

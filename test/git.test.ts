@@ -7,13 +7,20 @@ import type { ExecHost } from "../src/exec.ts";
 import {
   configValue,
   currentBranch,
+  gitPath,
   headSha,
   isLinkedWorktree,
+  lsFiles,
+  lsStagedObjects,
+  lsTreeObjects,
   mergeParents,
   receiptDirectory,
   repoRoot,
+  setLocalConfig,
   showBlob,
   stagedEntries,
+  stagedMode,
+  treeMode,
 } from "../src/git.ts";
 import { type Call, nodeHost, type Reply, responderHost } from "./support/execHost.ts";
 
@@ -41,6 +48,16 @@ describe("git facts", () => {
 
     const fail = fakeHost({ status: 1 });
     expect(await repoRoot("x", fail.host)).toBeUndefined();
+
+    // Omitting `target` unpacks to `{}` and delegates to the default runtime host.
+    const previous = Reflect.get(globalThis, "Deno");
+    Reflect.set(globalThis, "Deno", ok.host);
+    try {
+      expect(await repoRoot("x")).toBe("/repo");
+    } finally {
+      if (previous === undefined) Reflect.deleteProperty(globalThis, "Deno");
+      else Reflect.set(globalThis, "Deno", previous);
+    }
   });
 
   test("repoRoot is undefined outside a repository", async () => {
@@ -169,10 +186,98 @@ describe("git facts", () => {
     expect(await isLinkedWorktree("x", fakeHost({ status: 1 }).host)).toBe(false);
   });
 
-  test("the child environment carries the caller's environment", async () => {
+  test("the child environment carries the caller's environment or injected env", async () => {
     const { host, calls } = fakeHost({ stdout: "/repo\n" });
     await repoRoot("x", host);
     expect(calls[0]?.env).toBeDefined();
     expect(Object.keys(calls[0]?.env ?? {})).not.toHaveLength(0);
+
+    const injected = fakeHost({ stdout: "/repo\n" });
+    await repoRoot("x", { host: injected.host, env: { CUSTOM_KEY: "custom-val" } });
+    expect(injected.calls[0]?.env).toEqual({ CUSTOM_KEY: "custom-val" });
+  });
+
+  test("lsFiles, gitPath and setLocalConfig return parsed results or failure values", async () => {
+    expect(await lsFiles("x", fakeHost({ stdout: "a.ts\0b.ts\0" }).host)).toEqual(["a.ts", "b.ts"]);
+    expect(await lsFiles("x", fakeHost({ status: 1 }).host)).toBeUndefined();
+    expect(await gitPath("x", "hooks", fakeHost({ stdout: ".git/hooks\n" }).host)).toBe(".git/hooks");
+    expect(await gitPath("x", "hooks", fakeHost({ status: 1 }).host)).toBeUndefined();
+    const ok = fakeHost({ status: 0 });
+    expect(await setLocalConfig("x", "core.hooksPath", ".superman/hooks", ok.host)).toBe(true);
+    expect(ok.calls[0]?.args).toEqual(["config", "--local", "core.hooksPath", ".superman/hooks"]);
+    expect(await setLocalConfig("x", "core.hooksPath", ".superman/hooks", fakeHost({ status: 1 }).host)).toBe(false);
+  });
+
+  test("lsStagedObjects, lsTreeObjects, stagedMode and treeMode parse git tree and mode facts", async () => {
+    const staged = fakeHost({
+      stdout: [
+        "",
+        "100644 deadbeef 0 no-tab.ts",
+        "\tfoo.ts",
+        "100644  aaa111 0\ta.ts",
+        "100644 deadbeef 0\t",
+        "100644\tdir name/skip.ts",
+        "100644 bbb222 0\tsub/b.ts",
+        "",
+      ].join("\0"),
+    });
+    expect(await lsStagedObjects("x", staged.host)).toEqual(
+      new Map([
+        ["a.ts", "aaa111"],
+        ["sub/b.ts", "bbb222"],
+      ]),
+    );
+    expect(staged.calls[0]?.args).toEqual(["ls-files", "-s", "-z"]);
+    expect(await lsStagedObjects("x", fakeHost({ status: 1 }).host)).toBeUndefined();
+
+    const tree = fakeHost({ stdout: "100644 blob aaa111\ta.ts\x00100644 blob bbb222\tsub/b.ts\0" });
+    expect(await lsTreeObjects("x", "HEAD", tree.host)).toEqual(
+      new Map([
+        ["a.ts", "aaa111"],
+        ["sub/b.ts", "bbb222"],
+      ]),
+    );
+    expect(tree.calls[0]?.args).toEqual(["ls-tree", "-r", "-z", "HEAD"]);
+    expect(await lsTreeObjects("x", "HEAD", fakeHost({ status: 128 }).host)).toBeUndefined();
+
+    expect(
+      await stagedMode(
+        "x",
+        "package.json",
+        fakeHost({ stdout: "100644 deadbeef 0\tpackage.json/nested\x00120000 deadbeef 0\tpackage.json\0" }).host,
+      ),
+    ).toBe("120000");
+    expect(
+      await stagedMode(
+        "x",
+        "package.json",
+        fakeHost({ stdout: "100644 deadbeef 1\tpackage.json\x00120000 deadbeef 2\tpackage.json\0" }).host,
+      ),
+    ).toBe("120000");
+    expect(await stagedMode("x", "package.json", fakeHost({ stdout: "100644 deadbeef 0\tpackage.json\0" }).host)).toBe(
+      "100644",
+    );
+    expect(await stagedMode("x", "package.json", fakeHost({ stdout: "" }).host)).toBeUndefined();
+    expect(await stagedMode("x", "package.json", fakeHost({ status: 1 }).host)).toBeUndefined();
+    expect(
+      await stagedMode(
+        "x",
+        "package.json",
+        fakeHost({ stdout: "120000 deadbeef 0\tpackage.json/nested\x00100644 deadbeef 0\tpackage.json\0" }).host,
+      ),
+    ).toBe("100644");
+    expect(
+      await stagedMode("x", "120000 deadbeef 0", fakeHost({ stdout: "120000 deadbeef 0\0" }).host),
+    ).toBeUndefined();
+    expect(
+      await stagedMode("x", "package.json", fakeHost({ stdout: "x 120000 0\tpackage.json\0" }).host),
+    ).toBeUndefined();
+    expect(await stagedMode("x", "package.json", fakeHost({ stdout: "120000\tpackage.json\0" }).host)).toBeUndefined();
+    expect(await stagedMode("x", "package.json", fakeHost({ stdout: "bad\tpackage.json\0" }).host)).toBeUndefined();
+
+    const mode = fakeHost({ stdout: "100755 blob deadbeef\tpackage.json\0" });
+    expect(await treeMode("x", "HEAD", "package.json", mode.host)).toBe("100755");
+    expect(mode.calls[0]?.args).toEqual(["ls-tree", "-z", "HEAD", "--", "package.json"]);
+    expect(await treeMode("x", "HEAD", "package.json", fakeHost({ status: 128 }).host)).toBeUndefined();
   });
 });

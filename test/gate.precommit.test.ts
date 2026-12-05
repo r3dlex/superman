@@ -61,7 +61,7 @@ function fixture(options: { branch?: string; gates?: GateSpec; branches?: boolea
       baseBranch: "main",
       requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates (macos-15)", app: "github-actions" }],
     },
-    identity: { approvers: ["br4vesirrobin"], agent: { mode: "machine-user", login: "r3dlex-bot" } },
+    identity: { approvers: ["br4vesirrobin"], agent: { mode: "machine-user", login: "acme-bot" } },
     paths: {
       whyAdrs: "docs/adr",
       glossary: "GLOSSARY.md",
@@ -145,11 +145,16 @@ test("a passing gate reports ok and records a plausible duration (a ceiling, not
   const { cwd } = fixture({ branch: "ticket/demo-01" });
   writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
   stage(cwd, "src/a.ts");
-  const result = await preCommit(cwd, { host: nodeHost() });
+  let ticks = 0;
+  const base = Date.parse("2026-12-03T00:00:00.000Z");
+  const result = await preCommit(cwd, {
+    host: nodeHost(),
+    now: () => new Date(base + (ticks++ === 0 ? 0 : 25)),
+  });
   expect(result.code, result.stderr).toBe(0);
   expect(result.stdout).toContain("gate pre-commit: ok");
   const entry = receipt(cwd);
-  expect(entry.durationMs as number).toBeGreaterThanOrEqual(0);
+  expect(entry.durationMs).toBe(25);
   expect(entry.durationMs as number).toBeLessThan(DURATION_CEILING_MS);
   expect(entry.headSha).toBe(git(cwd, "rev-parse", "HEAD"));
   const checks = entry.results as { gate: string; durationMs?: number }[];
@@ -217,11 +222,27 @@ test("a failing related-test command is still a gate failure", async () => {
 
 test("a protected field change is ignored on a spec branch", async () => {
   const { cwd } = fixture({ branch: "spec/demo" });
+  writeFileSync(join(cwd, "tsconfig.json"), "{ invalid");
+  git(cwd, "add", "tsconfig.json");
+  git(cwd, "commit", "-qm", "corrupt tsconfig on spec");
   const pkg = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as Record<string, unknown>;
   pkg.packageManager = "pnpm@9.0.0";
   writeFileSync(join(cwd, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`);
   stage(cwd, "package.json");
-  expect((await preCommit(cwd, { host: nodeHost() })).code).toBe(0);
+  const calls: string[] = [];
+  expect((await preCommit(cwd, { host: nodeHost(calls) })).code).toBe(0);
+  expect(calls.some((cmd) => cmd.startsWith("git ls-files") || cmd.startsWith("git ls-tree"))).toBe(false);
+});
+
+test("effective config discovery is skipped on a ticket branch with no staged entries", async () => {
+  const { cwd } = fixture({ branch: "ticket/demo-01" });
+  writeFileSync(join(cwd, "tsconfig.json"), "{ invalid");
+  git(cwd, "add", "tsconfig.json");
+  git(cwd, "commit", "-qm", "corrupt tsconfig");
+  const calls: string[] = [];
+  const result = await preCommit(cwd, { host: nodeHost(calls) });
+  expect(result.code, result.stderr).toBe(0);
+  expect(calls.some((cmd) => cmd.startsWith("git ls-files") || cmd.startsWith("git ls-tree"))).toBe(false);
 });
 
 test("an optional gate section omitted from the config does not crash the stage", async () => {
@@ -244,7 +265,7 @@ test("an optional gate section omitted from the config does not crash the stage"
   expect(result.code, result.stderr).toBe(0);
 });
 
-test("jscpd runs when enabled and source files are staged", async () => {
+test("jscpd runs when enabled and omits --min-tokens when unconfigured", async () => {
   const { cwd } = fixture({
     branch: "ticket/demo-01",
     gates: {
@@ -254,18 +275,24 @@ test("jscpd runs when enabled and source files are staged", async () => {
       test: ["node", "tools/fake.mjs", "test"],
       testRelated: ["node", "tools/fake.mjs", "testRelated"],
       knip: { enabled: false },
-      jscpd: { enabled: true, minTokens: 50 },
+      jscpd: { enabled: true },
       archgate: { strict: false },
     },
   });
-  writeFileSync(join(cwd, "node_modules", ".bin", "jscpd"), "#!/usr/bin/env node\nprocess.exit(0);\n", {
-    mode: 0o755,
-  });
+  const argvLog = join(cwd, "jscpd-argv.json");
+  writeFileSync(
+    join(cwd, "node_modules", ".bin", "jscpd"),
+    `#!/usr/bin/env node\nimport { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(argvLog)}, JSON.stringify(process.argv.slice(2)));\nprocess.exit(0);\n`,
+    { mode: 0o755 },
+  );
   writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
   stage(cwd, "src/a.ts");
   expect((await preCommit(cwd, { host: nodeHost() })).code).toBe(0);
   const results = receipt(cwd).results as { gate: string; status: string }[];
   expect(results.find((entry) => entry.gate === "G5")?.status).toBe("pass");
+  const jscpdArgv = JSON.parse(readFileSync(argvLog, "utf8")) as string[];
+  expect(jscpdArgv).toContain("--exit-code");
+  expect(jscpdArgv).not.toContain("--min-tokens");
 });
 
 test("a tool error that is not a missing tool keeps its own reason", async () => {
@@ -397,4 +424,76 @@ test("tool output keeps its leading whitespace and trims only the end", async ()
   const result = await preCommit(cwd, { host: nodeHost() });
   expect(result.code).toBe(1);
   expect(result.stderr).toContain("\n  out\n");
+});
+
+test("G5 real jscpd fails with exit 1 on duplicates, honors minTokens and passes when clean", async () => {
+  const realJscpd = join(process.cwd(), "node_modules", ".bin", "jscpd");
+  const duplicateBlock = [
+    "export function computeTotal(alpha: number, beta: number, gamma: number): number {",
+    "  const first = alpha + beta;",
+    "  const second = beta + gamma;",
+    "  const combined = first * second + alpha - gamma;",
+    "  return combined + first + second;",
+    "}",
+    "",
+  ].join("\n");
+
+  const makeRepo = (minTokens: number) => {
+    const { cwd } = fixture({
+      branch: "ticket/demo-01",
+      gates: {
+        typecheck: ["node", "tools/fake.mjs", "typecheck"],
+        lint: ["node", "tools/fake.mjs", "lint"],
+        lintStaged: ["node", "tools/fake.mjs", "lint", "--staged"],
+        test: ["node", "tools/fake.mjs", "test"],
+        testRelated: ["node", "tools/fake.mjs", "testRelated"],
+        knip: { enabled: false },
+        jscpd: { enabled: true, minTokens },
+        archgate: { strict: false },
+      },
+    });
+    writeFileSync(
+      join(cwd, "node_modules", ".bin", "jscpd"),
+      `#!/usr/bin/env node\nimport { execFileSync } from "node:child_process";\ntry {\n  execFileSync(${JSON.stringify(realJscpd)}, process.argv.slice(2), { stdio: "inherit" });\n} catch (e) {\n  process.exit(e.status ?? 1);\n}\n`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(cwd, ".jscpd.json"),
+      `${JSON.stringify({ minTokens: 50, minLines: 5, format: ["typescript"], reporters: ["console"] }, null, 2)}\n`,
+    );
+    git(cwd, "add", ".jscpd.json");
+    git(cwd, "commit", "-qm", "jscpd config");
+    return cwd;
+  };
+
+  // Duplicate files fail G5 with exit 1 under configured minTokens.
+  const dupCwd = makeRepo(20);
+  writeFileSync(join(dupCwd, "src", "dupA.ts"), duplicateBlock);
+  writeFileSync(join(dupCwd, "src", "dupB.ts"), duplicateBlock);
+  stage(dupCwd, "src/dupA.ts");
+  stage(dupCwd, "src/dupB.ts");
+  const dupResult = await preCommit(dupCwd, { host: nodeHost() });
+  expect(dupResult.code).toBe(1);
+  const dupResults = receipt(dupCwd).results as { gate: string; status: string }[];
+  expect(dupResults.find((entry) => entry.gate === "G5")?.status).toBe("fail");
+
+  // Raising minTokens above the block's token count makes G5 pass (proving minTokens is forwarded).
+  const highTokenCwd = makeRepo(200);
+  writeFileSync(join(highTokenCwd, "src", "dupA.ts"), duplicateBlock);
+  writeFileSync(join(highTokenCwd, "src", "dupB.ts"), duplicateBlock);
+  stage(highTokenCwd, "src/dupA.ts");
+  stage(highTokenCwd, "src/dupB.ts");
+  const highResult = await preCommit(highTokenCwd, { host: nodeHost() });
+  expect(highResult.code, highResult.stderr).toBe(0);
+  const highResults = receipt(highTokenCwd).results as { gate: string; status: string }[];
+  expect(highResults.find((entry) => entry.gate === "G5")?.status).toBe("pass");
+
+  // Clean non-duplicate staged file passes G5 with exit 0.
+  const cleanCwd = makeRepo(20);
+  writeFileSync(join(cleanCwd, "src", "unique.ts"), duplicateBlock);
+  stage(cleanCwd, "src/unique.ts");
+  const cleanResult = await preCommit(cleanCwd, { host: nodeHost() });
+  expect(cleanResult.code, cleanResult.stderr).toBe(0);
+  const cleanResults = receipt(cleanCwd).results as { gate: string; status: string }[];
+  expect(cleanResults.find((entry) => entry.gate === "G5")?.status).toBe("pass");
 });

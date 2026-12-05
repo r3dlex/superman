@@ -1,6 +1,18 @@
-import { expect, test } from "vitest";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
+import { configTemplate } from "../src/templates/config.ts";
+import { lefthookTemplate } from "../src/templates/lefthook.ts";
+import { denoConfigTemplate, hookTemplate, runtimeTemplate } from "../src/templates/runtime.ts";
+import { responderHost } from "./support/execHost.ts";
+
+const directories: string[] = [];
+afterEach(() => {
+  for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
 
 test("--version prints the reviewed version and exits 0", async () => {
   expect(await run(["--version"])).toEqual({ code: 0, stdout: "superman 0.0.0\n", stderr: "" });
@@ -95,4 +107,114 @@ test.each<[readonly string[]]>([
     stdout: "",
     stderr: USAGE,
   });
+});
+
+const throwingHost: ExecHost = {
+  Command: class {
+    constructor() {
+      throw new Error("boom");
+    }
+  } as unknown as ExecHost["Command"],
+  kill() {},
+  cwd: () => "/nonexistent",
+};
+
+test("unexpected throws in init, gate pre-commit and hook pre-commit return exit 2", async () => {
+  expect(
+    await run(["init", "--ci-profile", "p.json", "--approver", "octo", "--app-slug", "acme-agent"], {
+      cwd: "/nonexistent",
+      host: throwingHost,
+      env: { SUPERMAN_APP_ID: "42" },
+    }),
+  ).toEqual({ code: 2, stdout: "", stderr: "init: tool failure\n" });
+
+  expect(await run(["gate", "pre-commit"], { cwd: "/nonexistent", host: throwingHost })).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "gate pre-commit: tool failure\n",
+  });
+
+  expect(await run(["hook", "pre-commit"], { cwd: "/nonexistent", host: throwingHost })).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "hook pre-commit: tool failure\n",
+  });
+});
+
+test("cli forwards injected env and now to init, gate pre-commit and hook pre-commit", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "superman-cli-env-"));
+  directories.push(cwd);
+  const receiptDir = join(cwd, ".git", "superman", "receipts");
+  mkdirSync(join(cwd, ".superman", "hooks"), { recursive: true });
+  writeFileSync(
+    join(cwd, "superman.config.json"),
+    configTemplate({
+      appId: 42,
+      appSlug: "acme-agent",
+      approver: "octo",
+      repo: "acme/widgets",
+      requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates (linux)", app: "github-actions" }],
+    }),
+  );
+  writeFileSync(join(cwd, "lefthook.yml"), lefthookTemplate());
+  writeFileSync(join(cwd, ".superman", "runtime.json"), runtimeTemplate());
+  writeFileSync(join(cwd, ".superman", "deno.json"), denoConfigTemplate());
+  writeFileSync(join(cwd, ".superman", "hooks", "pre-commit"), hookTemplate());
+
+  const fixedMs = Date.parse("2026-12-03T12:34:56.000Z");
+  const { host, calls } = responderHost(
+    [
+      [({ program, args }) => program === "git" && args[1] === "--show-toplevel", { stdout: `${cwd}\n` }],
+      [({ program, args }) => program === "git" && args[0] === "diff", { stdout: "A\0docs/note.md\0" }],
+      [({ program, args }) => program === "git" && args[0] === "symbolic-ref", { stdout: "main\n" }],
+      [({ program, args }) => program === "git" && args[1] === "HEAD", { stdout: `${"a".repeat(40)}\n` }],
+      [
+        ({ program, args }) => program === "git" && args.includes("superman/receipts"),
+        { stdout: ".git/superman/receipts\n" },
+      ],
+      [({ program }) => program === "archgate" || program === "pnpm" || program === "knip", {}],
+    ],
+    cwd,
+  );
+
+  // init reads SUPERMAN_APP_ID from injected env, not process.env.
+  const initResult = await run(
+    ["init", "--ci-profile", "missing.json", "--approver", "octo", "--app-slug", "acme-agent"],
+    {
+      cwd,
+      host: notARepoHost,
+      env: { SUPERMAN_APP_ID: "42" },
+    },
+  );
+  expect(initResult.stderr).toBe("init: not a Git repository\n");
+
+  // gate pre-commit honors injected env and now.
+  const gateResult = await run(["gate", "pre-commit"], {
+    cwd,
+    host,
+    env: { PATH: "/custom/bin", INJECTED_MARKER: "yes" },
+    now: () => fixedMs,
+  });
+  expect(gateResult.code, gateResult.stderr).toBe(0);
+  expect(calls.some((call) => call.program === "git" && call.env?.INJECTED_MARKER === "yes")).toBe(true);
+  const gateReceiptName = readdirSync(receiptDir).find((name) => name.startsWith("gate.pre-commit-"));
+  const gateReceipt = JSON.parse(readFileSync(join(receiptDir, gateReceiptName ?? ""), "utf8")) as {
+    startedAt: string;
+  };
+  expect(gateReceipt.startedAt).toBe("2026-12-03T12:34:56.000Z");
+
+  // hook pre-commit honors injected env (LEFTHOOK bypass) and now.
+  const hookResult = await run(["hook", "pre-commit"], {
+    cwd,
+    host,
+    env: { LEFTHOOK: "0" },
+    now: () => fixedMs,
+  });
+  expect(hookResult.code).toBe(2);
+  expect(hookResult.stderr).toContain("LEFTHOOK is a bypass override");
+  const hookReceiptName = readdirSync(receiptDir).find((name) => name.startsWith("hook.pre-commit-"));
+  const hookReceipt = JSON.parse(readFileSync(join(receiptDir, hookReceiptName ?? ""), "utf8")) as {
+    startedAt: string;
+  };
+  expect(hookReceipt.startedAt).toBe("2026-12-03T12:34:56.000Z");
 });

@@ -6,7 +6,7 @@
  * hook time.
  */
 export const DENO_VERSION = "2.9.8";
-export const DENO_CHANNEL = "stable";
+const DENO_CHANNEL = "stable";
 
 export function runtimeTemplate(): string {
   const runtime = {

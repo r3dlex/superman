@@ -53,4 +53,7 @@ test("the reviewed .npmrc suppression is a whole-line, anchored match", () => {
   const message = "provision: lifecycle scripts must be suppressed by --ignore-scripts or .npmrc";
   expect(provisioningErrors(argv, "ignore-scripts=true false", {})).toEqual([message]);
   expect(provisioningErrors(argv, "x ignore-scripts=true", {})).toEqual([message]);
+  expect(provisioningErrors(argv, "ignore-scripts=true\nignore-scripts=false\n", {})).toEqual([message]);
+  expect(provisioningErrors(argv, "ignore-scripts=true\n  ignore-scripts=false\n", {})).toEqual([message]);
+  expect(provisioningErrors(argv, "  ignore-scripts=true\n", {})).toEqual([]);
 });
