@@ -101,43 +101,58 @@ test("an argv, cwd and child environment are explicit and no shell is used", asy
     detached: false,
   });
   expect(fake.calls[0].options).not.toHaveProperty("shell");
+  expect(fake.calls[0].options.env).toStrictEqual({ PATH: "/bin" });
+  expect(Object.hasOwn(fake.calls[0].options.env as Record<string, unknown>, "TSRS_FAST")).toBe(false);
 });
 
 test("without an explicit environment the child inherits and nothing is cleared", async () => {
   const fake = fakeHost(() => ({ stdout: "ok\n" }));
-  await exec(["pnpm", "--version"], { cwd: "/repo" }, fake.host);
+  await exec(["pnpm", "--version"], {}, fake.host);
   expect(fake.calls[0].options).toMatchObject({ clearEnv: false });
   expect(fake.calls[0].options.env).toBeUndefined();
+  expect(fake.calls[0].options.cwd).toBeUndefined();
 });
 
 test("a shell option and an empty argv are refused", async () => {
   const fake = fakeHost(() => ({}));
   await expect(exec(["pnpm"], { shell: true }, fake.host)).rejects.toThrow("a shell spawn is refused");
   await expect(exec([], {}, fake.host)).rejects.toThrow("non-empty argv");
+  await expect(exec(["pnpm", ""], {}, fake.host)).rejects.toThrow("non-empty argv");
   expect(fake.calls).toHaveLength(0);
 });
 
 test("a missing executable is ENOENT, not a thrown host error", async () => {
-  const host: ExecHost = {
-    Command: class {
-      constructor() {
-        throw Object.assign(new Error("not found"), { name: "NotFound" });
-      }
-    } as unknown as ExecHost["Command"],
-    kill() {},
-    cwd: () => "/fake",
-  };
-  await expect(exec(["absent"], {}, host)).resolves.toMatchObject({
-    status: null,
-    error: { code: "ENOENT" },
-  });
+  for (const thrown of [
+    Object.assign(new Error("not found"), { name: "NotFound" }),
+    Object.assign(new Error("enoent"), { code: "ENOENT" }),
+  ]) {
+    const host: ExecHost = {
+      Command: class {
+        constructor() {
+          throw thrown;
+        }
+      } as unknown as ExecHost["Command"],
+      kill() {},
+      cwd: () => "/fake",
+    };
+    await expect(exec(["absent"], {}, host)).resolves.toMatchObject({
+      status: null,
+      error: { code: "ENOENT" },
+    });
+  }
 });
 
 test("output is bounded per stream and the child is killed", async () => {
-  const fake = fakeHost(() => ({ stdout: "x".repeat(64), signal: "SIGTERM" }));
+  const exact = fakeHost(() => ({ stdout: "x".repeat(8) }));
+  await expect(exec(["tool"], { maxBytes: 8 }, exact.host)).resolves.toMatchObject({
+    status: 0,
+    stdout: "x".repeat(8),
+  });
+  expect(exact.childKills).toEqual([]);
+  const fake = fakeHost(() => ({ stdout: "x".repeat(64), stderr: "y".repeat(64), signal: "SIGTERM" }));
   const result = await exec(["tool"], { maxBytes: 8 }, fake.host);
   expect(result.error).toMatchObject({ code: "ENOBUFS" });
-  expect(fake.childKills).toContain("SIGTERM");
+  expect(fake.childKills).toEqual(["SIGTERM"]);
 });
 
 test("a timeout kills the child and reports ETIMEDOUT", async () => {
@@ -158,11 +173,19 @@ test("runOwned kills the whole process group and tolerates ESRCH", async () => {
   const owned = fakeHost(() => ({ afterMs: 20, pid: 456 }));
   await runOwned(["deno", "run"], { timeoutMs: 5 }, owned.host);
   expect(owned.calls[0].options.detached).toBe(true);
+  expect(owned.childKills).toEqual(["SIGKILL"]);
   expect(owned.kills).toContainEqual({ pid: -456, signal: "SIGKILL" });
+  const custom = fakeHost(() => ({ afterMs: 20, pid: 457 }));
+  await runOwned(["deno", "run"], { timeoutMs: 5, killSignal: "SIGTERM" }, custom.host);
+  expect(custom.childKills).toEqual(["SIGTERM"]);
   const gone = fakeHost(() => ({ pid: 789 }), {
     killError: Object.assign(new Error("already gone"), { code: "ESRCH" }),
   });
   await expect(runOwned(["deno", "run"], {}, gone.host)).resolves.toMatchObject({ status: 0 });
+  const missing = fakeHost(() => ({ pid: 791 }), {
+    killError: Object.assign(new Error("missing"), { name: "NotFound" }),
+  });
+  await expect(runOwned(["deno", "run"], {}, missing.host)).resolves.toMatchObject({ status: 0 });
 });
 
 test("concurrent calls keep their own streams and environments", async () => {
