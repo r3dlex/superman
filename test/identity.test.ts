@@ -592,3 +592,25 @@ test("app mode uses the wall clock when no clock is injected", async () => {
   });
   await expect(identity.token()).resolves.toBe("ghs_installation_token");
 });
+
+test("app mode refuses a botLogin that is listed in identity.approvers", async () => {
+  const fake = fakeHttp(appRoutes());
+  const identity = createIdentity(
+    {
+      forge: { repo: "r3dlex/superman", baseBranch: "main" },
+      identity: { approvers: ["br4vesirrobin", "r3dlex-superman-bot[bot]"], agent: { mode: "app", app } },
+    },
+    {
+      cwd: "/repo",
+      env: { SUPERMAN_APP_KEY_PATH: keyFile() },
+      http: fake.http,
+      now: () => now,
+    },
+  );
+  const outcome = await identity.token().then(
+    () => "resolved",
+    (error: unknown) => (error instanceof Error ? error.message : String(error)),
+  );
+  expect(outcome).toContain("agent identity is an approver: r3dlex-superman-bot[bot]");
+  expect(fake.calls).toEqual([]);
+});

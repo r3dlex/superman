@@ -50,7 +50,18 @@ export type ExecHost = {
   Command: new (program: string, options: CommandOptions) => Command;
   kill(pid: number, signal: string): void;
   cwd(): string;
+  mainModule?: string;
+  execPath?: () => string;
+  build?: { standalone?: boolean };
 };
+
+export type HostRuntimeIdentity = {
+  mainModule?: string;
+  execPath?: string;
+  standalone?: boolean;
+};
+
+export const NODE_DENO_GLOBAL_PROBE = "typeof Deno";
 
 function productHost(): ExecHost {
   return (globalThis as unknown as { Deno: ExecHost }).Deno;
@@ -64,6 +75,14 @@ function productHost(): ExecHost {
 export function hostRuntimeVersion(): string | undefined {
   const host = (globalThis as unknown as { Deno?: { version?: { deno?: string } } }).Deno;
   return host?.version?.deno;
+}
+
+export function hostRuntimeIdentity(host: ExecHost = productHost()): HostRuntimeIdentity {
+  const mainModule = typeof host?.mainModule === "string" ? host.mainModule : undefined;
+  const rawExecPath = typeof host?.execPath === "function" ? host.execPath() : undefined;
+  const execPath = typeof rawExecPath === "string" ? rawExecPath : undefined;
+  const standalone = typeof host?.build?.standalone === "boolean" ? host.build.standalone : undefined;
+  return { mainModule, execPath, standalone };
 }
 
 function childEnvironment(env: Record<string, string | undefined> | undefined): Record<string, string> | undefined {
@@ -167,6 +186,7 @@ async function run(
   };
   if (timedOut) {
     result.error = { code: "ETIMEDOUT", message: `spawn ${argv[0]} ETIMEDOUT` };
+    result.status = null;
     result.signal = killSignal;
   } else if (overflowed) {
     result.error = { code: "ENOBUFS", message: `spawn ${argv[0]} ENOBUFS` };

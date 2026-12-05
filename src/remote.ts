@@ -14,6 +14,19 @@ export function normalizeRemote(url: string): string {
     .toLowerCase();
 }
 
+export function parseHttpsRemoteUrl(raw: string): URL | undefined {
+  const trimmed = raw.trim();
+  if (/[\r\n]/u.test(trimmed)) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) return undefined;
+  return parsed;
+}
+
 export function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }

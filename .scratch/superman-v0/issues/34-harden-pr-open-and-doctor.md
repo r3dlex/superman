@@ -6,7 +6,7 @@
 
 **Blocked by:** spec/superman-v0--g6-pr-lane-narrow, spec/superman-v0-harden-policy
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Kind:** behavior
 

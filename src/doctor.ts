@@ -9,7 +9,7 @@ import { appKeyProblem, createIdentity, defaultHttp, type Http, IdentityError } 
 import { asObject } from "./json.ts";
 import { formatLockError, type Lock, loadLock } from "./lock.ts";
 import { type ReceiptInput, receiptDirectory, writeReceipt } from "./receipt.ts";
-import { escapeRegex, normalizeRemote } from "./remote.ts";
+import { escapeRegex, normalizeRemote, parseHttpsRemoteUrl } from "./remote.ts";
 import { probeRuntime, RuntimeProbeError } from "./runtime.ts";
 
 export type DoctorOptions = {
@@ -46,6 +46,120 @@ const PINNED_TOOLS = [
   { name: "biome", argv: ["biome", "--version"] },
 ] as const;
 
+const TOOL_TIMEOUT_MS = 30_000;
+const CREDENTIAL_HELPER_PATTERN = "^credential(\\..+)?\\.helper$";
+const ALLOWED_CREDENTIAL_HELPER = /^!(?:[A-Za-z0-9._/@:-]+\/)?gh[ \t]+auth[ \t]+git-credential$/u;
+
+function parseJsonObject(raw: string): Record<string, unknown> | undefined {
+  try {
+    return asObject(JSON.parse(raw));
+  } catch {
+    // Malformed JSON is reported as a tool error by the caller.
+  }
+  return undefined;
+}
+
+function hostMatches(patternHost: string, targetHost: string): boolean {
+  const patternLabels = patternHost.toLowerCase().split(".");
+  const targetLabels = targetHost.toLowerCase().split(".");
+  if (patternLabels.length !== targetLabels.length) return false;
+  return patternLabels.every((label, index) => label === "*" || label === targetLabels[index]);
+}
+
+function decodePathSegments(pathname: string): string[] {
+  return pathname
+    .replace(/\/+$/u, "")
+    .split("/")
+    .map((segment) => decodeURIComponent(segment));
+}
+
+function pathMatches(patternPath: string, targetPath: string): boolean {
+  const targetSegments = decodePathSegments(targetPath);
+  return decodePathSegments(patternPath).every((segment, index) => segment === targetSegments[index]);
+}
+
+function credentialPatternMatch(pattern: string, target: URL): "match" | "no-match" | "invalid" {
+  if (!pattern) return "invalid";
+  const schemeEnd = pattern.indexOf("://");
+  if (schemeEnd === -1) return pattern === target.hostname ? "match" : "no-match";
+  try {
+    const parsed = new URL(pattern);
+    const rawAuthority = pattern.slice(schemeEnd + 3).split("/")[0];
+    if (parsed.protocol !== target.protocol) return "no-match";
+    if (rawAuthority.includes("@") || pattern.includes("?") || pattern.includes("#")) return "no-match";
+    if (!hostMatches(parsed.hostname, target.hostname)) return "no-match";
+    if (parsed.port !== target.port) return "no-match";
+    return pathMatches(parsed.pathname, target.pathname) ? "match" : "no-match";
+  } catch {
+    return "invalid";
+  }
+}
+
+function matchHelperKey(key: string, target: URL): "match" | "no-match" | "invalid" {
+  if (key === "credential.helper") return "match";
+  const matched = /^credential\.(.*)\.helper$/u.exec(key);
+  if (!matched) return "no-match";
+  return credentialPatternMatch(matched[1], target);
+}
+
+function effectiveCredentialHelpers(output: string, target: URL): string[] {
+  const helpers: string[] = [];
+  for (const entry of output.split("\0")) {
+    if (!entry) continue;
+    const newline = entry.indexOf("\n");
+    if (newline === -1) {
+      helpers.push(entry);
+      continue;
+    }
+    const key = entry.slice(0, newline);
+    const value = entry.slice(newline + 1);
+    const match = matchHelperKey(key, target);
+    if (match === "no-match") continue;
+    if (match === "invalid") {
+      if (value) helpers.push(value);
+      continue;
+    }
+    if (!value) helpers.length = 0;
+    else helpers.push(value);
+  }
+  return helpers;
+}
+
+async function checkPushCredential(options: {
+  remoteName: string;
+  remoteUrl: string;
+  cwd: string;
+  env: Record<string, string | undefined>;
+  host: ExecHost;
+}): Promise<{ status: "pass" } | { status: "fail"; reason: string; tool: boolean }> {
+  const target = parseHttpsRemoteUrl(options.remoteUrl);
+  if (!target) {
+    return {
+      status: "fail",
+      reason: `push remote ${options.remoteName} must use HTTPS without embedded credentials so Git authenticates with the agent token`,
+      tool: false,
+    };
+  }
+  const config = await exec(
+    ["git", "config", "--null", "--get-regexp", CREDENTIAL_HELPER_PATTERN],
+    { cwd: options.cwd, env: options.env, timeoutMs: TOOL_TIMEOUT_MS },
+    options.host,
+  );
+  if (config.error || (config.status !== 0 && config.status !== 1)) {
+    return { status: "fail", reason: "cannot read git credential helpers", tool: true };
+  }
+  const effective = effectiveCredentialHelpers(config.stdout, target);
+  const disallowed = effective.filter((helper) => !ALLOWED_CREDENTIAL_HELPER.test(helper));
+  if (disallowed.length) {
+    return {
+      status: "fail",
+      reason: `push remote ${options.remoteName} uses credential helper ${disallowed.join(", ")}`,
+      tool: false,
+    };
+  }
+  return { status: "pass" };
+}
+
 type PinFailure = { line: string; tool: boolean };
 
 async function checkPins(
@@ -60,7 +174,7 @@ async function checkPins(
   for (const tool of PINNED_TOOLS) {
     const expected = lock.tools[tool.name];
     if (!expected) continue;
-    const result = await exec([...tool.argv], { cwd, env }, host);
+    const result = await exec([...tool.argv], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
     if (result.error?.code === "ENOENT") {
       failures.push({ line: `${tool.name} is not installed`, tool: true });
       continue;
@@ -123,9 +237,10 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
     fail("archgate", `ARCHGATE_TELEMETRY is ${value}; expected "0"`);
   } else pass("archgate");
 
-  const auth = await exec(["gh", "auth", "status"], { cwd, env }, host);
+  const auth = await exec(["gh", "auth", "status"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
   const authOutput = `${auth.stdout}\n${auth.stderr}`;
   if (auth.error?.code === "ENOENT") fail("auth-status", "gh is not installed", true);
+  else if (auth.error) fail("auth-status", "gh auth status failed", true);
   else {
     const approver = approverIn(authOutput, typed.identity.approvers);
     if (approver) fail("auth-status", `gh auth status names an approver: ${approver}`);
@@ -140,11 +255,27 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
   });
 
   const remote = identity.pushRemote();
-  const push = await exec(["git", "remote", "get-url", "--push", remote.name], { cwd, env }, host);
-  if (push.error || push.status !== 0) fail("push-remote", `push remote ${remote.name} is not configured`);
-  else if (normalizeRemote(push.stdout) !== remote.repo.toLowerCase()) {
+  const push = await exec(
+    ["git", "remote", "get-url", "--push", "--all", remote.name],
+    { cwd, env, timeoutMs: TOOL_TIMEOUT_MS },
+    host,
+  );
+  if (push.error || push.status !== 0) {
+    fail("push-remote", `push remote ${remote.name} is not configured`, Boolean(push.error));
+  } else if (normalizeRemote(push.stdout) !== remote.repo.toLowerCase()) {
     fail("push-remote", `push remote ${remote.name} is ${normalizeRemote(push.stdout)}, expected ${remote.repo}`);
-  } else pass("push-remote");
+  } else {
+    pass("push-remote");
+    const credential = await checkPushCredential({
+      remoteName: remote.name,
+      remoteUrl: push.stdout,
+      cwd,
+      env,
+      host,
+    });
+    if (credential.status === "pass") pass("push-credential");
+    else fail("push-credential", credential.reason, credential.tool);
+  }
 
   let machineLogin: string | undefined;
   if (typed.identity.agent.mode === "app") {
@@ -164,10 +295,10 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
       }
     }
   } else {
-    const user = await exec(["gh", "api", "/user"], { cwd, env }, host);
+    const user = await exec(["gh", "api", "/user"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
     if (user.error || user.status !== 0) fail("identity", "identity check failed", true);
     else {
-      const login = asObject(JSON.parse(user.stdout))?.login;
+      const login = parseJsonObject(user.stdout)?.login;
       if (typeof login !== "string") fail("identity", "identity check failed", true);
       else if (typed.identity.approvers.includes(login)) fail("identity", `agent identity is an approver: ${login}`);
       else if (login !== identity.expectedAuthor()) {
@@ -185,14 +316,18 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
     if (machineLogin) {
       const permission = await exec(
         ["gh", "api", `repos/${typed.forge.repo}/collaborators/${machineLogin}/permission`],
-        { cwd, env },
+        { cwd, env, timeoutMs: TOOL_TIMEOUT_MS },
         host,
       );
-      const value = permission.status === 0 ? asObject(JSON.parse(permission.stdout))?.permission : undefined;
-      if (permission.error || permission.status !== 0 || typeof value !== "string") {
+      if (permission.error || permission.status !== 0) {
         fail("permission", "cannot read the machine-user collaborator permission", true);
-      } else if (value !== "read") fail("permission", `machine-user permission is ${value}, expected read`);
-      else pass("permission");
+      } else {
+        const value = parseJsonObject(permission.stdout)?.permission;
+        if (typeof value !== "string") {
+          fail("permission", "cannot read the machine-user collaborator permission", true);
+        } else if (value !== "read") fail("permission", `machine-user permission is ${value}, expected read`);
+        else pass("permission");
+      }
     }
   }
 
@@ -205,7 +340,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
   if (lock && !pins.failures.length && Object.keys(pins.versions).length) pass("pins");
   for (const [name, version] of Object.entries(pins.versions)) tools[name] = version;
 
-  const trivy = await exec(["trivy", "--version"], { cwd, env }, host);
+  const trivy = await exec(["trivy", "--version"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
   if (trivy.error?.code === "ENOENT") {
     unarmed("trivy", "trivy not found; full local pre-PR/CI is blocked without the required scan");
   } else if (trivy.error || trivy.status !== 0) {
@@ -251,8 +386,12 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
   }
 
   let receiptPath: string | undefined;
-  const gitPath = await exec(["git", "rev-parse", "--git-path", "superman/receipts"], { cwd, env }, host);
-  const head = await exec(["git", "rev-parse", "HEAD"], { cwd, env }, host);
+  const gitPath = await exec(
+    ["git", "rev-parse", "--git-path", "superman/receipts"],
+    { cwd, env, timeoutMs: TOOL_TIMEOUT_MS },
+    host,
+  );
+  const head = await exec(["git", "rev-parse", "HEAD"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
   if (gitPath.error || gitPath.status !== 0 || head.error || head.status !== 0) {
     fail("receipt", "cannot resolve the receipt location", true);
   } else {
