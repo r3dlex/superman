@@ -793,9 +793,9 @@ test("skills commands validate config, host, and rethrow non-SkillsFailure error
   };
   await expect(runSkillsSync({ cwd: root, host: throwingHost, copy: false })).rejects.toThrow("boom-skills");
   await expect(runSkillsLock({ cwd: root, host: throwingHost, pocockSha: NEXT_SHA })).rejects.toThrow("boom-skills");
-  const badOverlayRoot = createRepoFixture({ withOverlayTree: false }).root;
-  writeFileSync(join(badOverlayRoot, "skills"), "not-a-directory\n");
-  await expect(runSkillsVerify({ cwd: badOverlayRoot, ci: true })).rejects.toThrow();
+  const badAgentsRoot = createRepoFixture({ withOverlayTree: false }).root;
+  writeFileSync(join(badAgentsRoot, ".agents"), "not-a-directory\n");
+  await expect(runSkillsVerify({ cwd: badAgentsRoot, ci: true })).rejects.toThrow();
 });
 
 test("skills sync detects catalog drift and skills verify enforces missing lock and CI=1", async () => {
@@ -967,4 +967,108 @@ test("skills commands reject forbidden lists without catalog and handle upstream
     cwd: () => "/fake",
   };
   expect((await runSkillsSync({ cwd: target, host: enoentHost, env: { PATH: "/bin" }, copy: false })).code).toBe(2);
+});
+
+test("skills verify, sync, and lock fail closed on deleted catalog skills/ and symlinked or non-directory skills/ roots", async () => {
+  const upstream = upstreamFiles();
+  const host = fakeGitHost({ [POCOCK_SHA]: upstream, [NEXT_SHA]: upstream }).host;
+
+  const deletedCatalog = createRepoFixture({ forgeRepo: "R3DLEX/SUPERMAN", withOverlayTree: false }).root;
+  const deletedCi = await run(["skills", "verify", "--ci"], { cwd: deletedCatalog, host, env: { PATH: "/bin" } });
+  expect(deletedCi.code).toBe(1);
+  expect(deletedCi.stderr).toContain("canonical overlay skills/ directory is missing");
+
+  const upperCatalogCfg = createRepoFixture({ withOverlayTree: false }).root;
+  const upperCfgPath = join(upperCatalogCfg, "superman.config.json");
+  const upperCfg = JSON.parse(readFileSync(upperCfgPath, "utf8")) as { skills: { catalog: { repo: string } } };
+  upperCfg.skills.catalog.repo = "R3DLEX/SUPERMAN";
+  writeJson(upperCfgPath, upperCfg);
+  const upperDeletedCi = await run(["skills", "verify", "--ci"], { cwd: upperCatalogCfg, host, env: { PATH: "/bin" } });
+  expect(upperDeletedCi.code).toBe(1);
+  expect(upperDeletedCi.stderr).toContain("canonical overlay skills/ directory is missing");
+
+  const symSkills = createRepoFixture({ withOverlayTree: false }).root;
+  const externalOverlay = createRepoFixture().root;
+  symlinkSync(join(externalOverlay, "skills"), join(symSkills, "skills"));
+  const symVerify = await run(["skills", "verify", "--ci"], { cwd: symSkills, host, env: { PATH: "/bin" } });
+  expect(symVerify.code).toBe(1);
+  expect(symVerify.stderr).toContain("symlink is not allowed at skills/");
+  const symSync = await run(["skills", "sync"], { cwd: symSkills, host, env: { PATH: "/bin" } });
+  expect(symSync.code).toBe(1);
+  expect(symSync.stderr).toContain("symlink is not allowed at skills/");
+  const symLock = await run(["skills", "lock", "--pocock", NEXT_SHA], { cwd: symSkills, host, env: { PATH: "/bin" } });
+  expect(symLock.code).toBe(1);
+  expect(symLock.stderr).toContain("symlink is not allowed at skills/");
+
+  const fileSkills = createRepoFixture({ withOverlayTree: false }).root;
+  writeFileSync(join(fileSkills, "skills"), "not-a-dir\n");
+  const fileVerify = await run(["skills", "verify", "--ci"], { cwd: fileSkills, host, env: { PATH: "/bin" } });
+  expect(fileVerify.code).toBe(1);
+  expect(fileVerify.stderr).toContain("skills/ is not a directory");
+});
+
+test("skills verify and sync fail closed on symlinked or non-directory .agents/skills without touching symlink targets", async () => {
+  const upstream = upstreamFiles();
+  const host = fakeGitHost({ [POCOCK_SHA]: upstream, [NEXT_SHA]: upstream }).host;
+
+  const symCopy = createRepoFixture({ onDrift: "warn" }).root;
+  const innocentTarget = mkdtempSync(join(tmpdir(), "superman-innocent-target-"));
+  directories.push(innocentTarget);
+  const sentinel = join(innocentTarget, "keep.txt");
+  writeFileSync(sentinel, "keep\n");
+  mkdirSync(join(symCopy, ".agents"), { recursive: true });
+  symlinkSync(innocentTarget, join(symCopy, ".agents", "skills"));
+
+  expect((await run(["skills", "verify", "--ci"], { cwd: symCopy, host, env: { PATH: "/bin" } })).code).toBe(1);
+  const symLocal = await run(["skills", "verify"], {
+    cwd: symCopy,
+    host,
+    env: { PATH: "/bin", CLAUDE_CONFIG_DIR: join(symCopy, "absent") },
+  });
+  expect(symLocal.code).toBe(1);
+  expect(symLocal.stderr).toContain("symlink is not allowed at .agents/skills");
+  expect((await run(["skills", "sync"], { cwd: symCopy, host, env: { PATH: "/bin" } })).code).toBe(1);
+  const symCopySync = await run(["skills", "sync", "--copy"], { cwd: symCopy, host, env: { PATH: "/bin" } });
+  expect(symCopySync.code).toBe(1);
+  expect(symCopySync.stderr).toContain("symlink is not allowed at .agents/skills");
+  expect(readFileSync(sentinel, "utf8")).toBe("keep\n");
+
+  const fileCopy = createRepoFixture().root;
+  mkdirSync(join(fileCopy, ".agents"), { recursive: true });
+  writeFileSync(join(fileCopy, ".agents", "skills"), "not-a-dir\n");
+  expect((await run(["skills", "verify", "--ci"], { cwd: fileCopy, host, env: { PATH: "/bin" } })).stderr).toContain(
+    ".agents/skills is not a directory",
+  );
+  expect((await run(["skills", "sync", "--copy"], { cwd: fileCopy, host, env: { PATH: "/bin" } })).code).toBe(1);
+});
+
+test("skills verify rejects tampered overlay.repo and all skills commands reject pocock/overlay name collisions", async () => {
+  const upstream = upstreamFiles();
+  const host = fakeGitHost({ [POCOCK_SHA]: upstream, [NEXT_SHA]: upstream }).host;
+
+  const tamperedRepo = createRepoFixture().root;
+  const lockPath = join(tamperedRepo, "superman.lock.json");
+  const lock = JSON.parse(readFileSync(lockPath, "utf8")) as { overlay: { repo: string } };
+  lock.overlay.repo = "attacker/evil";
+  writeJson(lockPath, lock);
+  const tamperedRes = await run(["skills", "verify", "--ci"], { cwd: tamperedRepo, host, env: { PATH: "/bin" } });
+  expect(tamperedRes.code).toBe(1);
+  expect(tamperedRes.stderr).toContain("overlay.repo");
+
+  const colliding = createRepoFixture({
+    pocock: ["tdd"],
+    overlay: ["tdd"],
+    forgeRepo: "acme/app",
+    withCatalog: false,
+    withOverlayTree: false,
+  }).root;
+  for (const args of [
+    ["skills", "sync"],
+    ["skills", "lock", "--pocock", NEXT_SHA],
+    ["skills", "verify", "--ci"],
+  ]) {
+    const res = await run(args, { cwd: colliding, host, env: { PATH: "/bin" } });
+    expect(res.code, args.join(" ")).toBe(1);
+    expect(res.stderr).toContain("both skills.pocock and skills.overlay: tdd");
+  }
 });

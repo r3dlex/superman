@@ -5,6 +5,7 @@ import { hostname } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { SupermanConfig } from "./config.ts";
 import { type ExecHost, exec } from "./exec.ts";
+import { createIdentity, type Http, IdentityError } from "./identity.ts";
 import { asObject, text } from "./json.ts";
 import { escapeRegex } from "./remote.ts";
 
@@ -26,6 +27,8 @@ export type ToolContext = {
   cwd: string;
   host: ExecHost;
   env: Record<string, string | undefined>;
+  http?: Http;
+  now?: () => number;
 };
 
 export type BaseTicket = {
@@ -93,6 +96,38 @@ async function runTool(argv: readonly string[], context: ToolContext, message: s
   return result.stdout;
 }
 
+export async function resolveForgeEnv(
+  context: ToolContext,
+  config: SupermanConfig,
+): Promise<Record<string, string | undefined>> {
+  const identity = createIdentity(config, {
+    cwd: context.cwd,
+    env: context.env,
+    http: context.http,
+    now: context.now,
+  });
+  let token: string | undefined;
+  try {
+    token = await identity.token();
+  } catch (error) {
+    if (!(error instanceof IdentityError)) throw error;
+    throw new TrackerError(error.message, error.tool ? 2 : 1);
+  }
+  return token ? { ...context.env, GH_TOKEN: token } : context.env;
+}
+
+type GhCall = {
+  args: readonly string[];
+  config: SupermanConfig;
+  message: string;
+  env?: Record<string, string | undefined>;
+};
+
+async function runGh(context: ToolContext, call: GhCall): Promise<string> {
+  const env = call.env ?? (await resolveForgeEnv(context, call.config));
+  return runTool(["gh", ...call.args], { ...context, env }, call.message);
+}
+
 function fieldValue(line: string, label: string): string | undefined {
   const bold = `**${label}:**`;
   if (line.startsWith(bold)) return line.slice(bold.length).trim();
@@ -111,12 +146,16 @@ function parseBaseTicket(path: string, slug: string, number: number, content: st
   const lines = content.split(/\r?\n/u);
   const heading = lines.find((line) => line.startsWith("# "));
   let status = "";
+  let seenStatus = false;
   let seenBlocked = false;
   let blockedBy: string[] | null = null;
   for (const line of lines) {
-    if (!status) {
+    if (!seenStatus) {
       const nextStatus = fieldValue(line, "Status");
-      if (nextStatus !== undefined) status = nextStatus;
+      if (nextStatus !== undefined) {
+        seenStatus = true;
+        status = nextStatus;
+      }
     }
     if (!seenBlocked) {
       const nextBlocked = fieldValue(line, "Blocked by");
@@ -185,12 +224,17 @@ function parsePaginatedArray(raw: string, message: string): unknown[] {
   return items;
 }
 
-export async function readOpenTicketPrs(context: ToolContext, config: SupermanConfig): Promise<OpenTicketPr[]> {
-  const raw = await runTool(
-    ["gh", "api", "--paginate", "--jq", OPEN_TICKET_PRS_JQ, `repos/${config.forge.repo}/pulls?state=open&per_page=100`],
-    context,
-    "cannot list open PRs",
-  );
+export async function readOpenTicketPrs(
+  context: ToolContext,
+  config: SupermanConfig,
+  env?: Record<string, string | undefined>,
+): Promise<OpenTicketPr[]> {
+  const raw = await runGh(context, {
+    args: ["api", "--paginate", "--jq", OPEN_TICKET_PRS_JQ, `repos/${config.forge.repo}/pulls?state=open&per_page=100`],
+    config,
+    message: "cannot list open PRs",
+    env,
+  });
   const items = parsePaginatedArray(raw, "cannot read open PRs");
   const pattern = ticketBranchPattern(config.branches?.ticket ?? "ticket/{slug}-{nn}");
   const pulls: OpenTicketPr[] = [];
@@ -207,19 +251,23 @@ export async function readOpenTicketPrs(context: ToolContext, config: SupermanCo
   return pulls;
 }
 
-export async function readMergedSpecBranches(context: ToolContext, config: SupermanConfig): Promise<Set<string>> {
-  const raw = await runTool(
-    [
-      "gh",
+export async function readMergedSpecBranches(
+  context: ToolContext,
+  config: SupermanConfig,
+  env?: Record<string, string | undefined>,
+): Promise<Set<string>> {
+  const raw = await runGh(context, {
+    args: [
       "api",
       "--paginate",
       "--jq",
       MERGED_SPEC_PRS_JQ,
       `repos/${config.forge.repo}/pulls?state=closed&base=${config.forge.baseBranch}&per_page=100`,
     ],
-    context,
-    "cannot list merged activation PRs",
-  );
+    config,
+    message: "cannot list merged activation PRs",
+    env,
+  });
   const items = parsePaginatedArray(raw, "cannot read merged activation PRs");
   const merged = new Set<string>();
   for (const item of items) {
@@ -269,9 +317,12 @@ export function parseClaimRecord(raw: string): ClaimRecord | undefined {
   return parsed as ClaimRecord;
 }
 
-export function readClaimFile(path: string): ClaimRecord | undefined {
+export function readClaimFile(
+  path: string,
+  readUtf8: (target: string) => string = (target) => readFileSync(target, "utf8"),
+): ClaimRecord | undefined {
   try {
-    return parseClaimRecord(readFileSync(path, "utf8"));
+    return parseClaimRecord(readUtf8(path));
   } catch {
     // Missing or unreadable claim files are reported as absent/unreadable by callers.
   }

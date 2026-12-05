@@ -1,12 +1,14 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
 import { loadConfigOrFail } from "../src/config.ts";
 import type { ExecHost } from "../src/exec.ts";
+import type { Http, HttpRequest } from "../src/identity.ts";
 import { runNext } from "../src/next.ts";
-import { readBaseTickets, readOpenTicketPrs } from "../src/tickets.ts";
+import { readBaseTickets, readOpenTicketPrs, resolveForgeEnv } from "../src/tickets.ts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -14,10 +16,33 @@ afterEach(() => {
 });
 
 const valid = readFileSync(new URL("./fixtures/config.valid.json", import.meta.url), "utf8");
+const machineUserValid = (() => {
+  const cfg = JSON.parse(valid) as { identity: { agent: unknown } };
+  cfg.identity.agent = { mode: "machine-user", login: "r3dlex-bot" };
+  return JSON.stringify(cfg);
+})();
+const APP_TOKEN = "ghs_installation_token";
+const APP_NOW = 1_700_000_000_000;
+const EXPECTED_PERMISSIONS = {
+  actions: "read",
+  checks: "read",
+  contents: "write",
+  metadata: "read",
+  pull_requests: "write",
+  statuses: "read",
+  workflows: "write",
+};
+const { privateKey: appPrivateKey } = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: "spki", format: "pem" },
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+});
 
 type Route = { program: string; args?: string[]; stdout?: string; stderr?: string; code?: number };
+type RecordedCall = { program: string; args: string[]; env: Record<string, string> };
 
-function fakeHost(routes: Route[]): ExecHost {
+function fakeHostWithCalls(routes: Route[]): { host: ExecHost; calls: RecordedCall[] } {
+  const calls: RecordedCall[] = [];
   const stream = (value: string) =>
     new ReadableStream<Uint8Array>({
       start(controller) {
@@ -27,7 +52,8 @@ function fakeHost(routes: Route[]): ExecHost {
     });
   class FakeCommand {
     private readonly route: Route;
-    constructor(program: string, options: { args: string[] }) {
+    constructor(program: string, options: { args: string[]; env?: Record<string, string> }) {
+      calls.push({ program, args: options.args, env: options.env ?? {} });
       const route = routes.findLast(
         (entry) =>
           (entry.program === program || program.endsWith(`/${entry.program}`)) &&
@@ -45,16 +71,59 @@ function fakeHost(routes: Route[]): ExecHost {
       };
     }
   }
-  return { Command: FakeCommand as unknown as ExecHost["Command"], kill() {}, cwd: () => "/fake" };
+  return { host: { Command: FakeCommand as unknown as ExecHost["Command"], kill() {}, cwd: () => "/fake" }, calls };
 }
 
-function nextFixture() {
+function fakeHost(routes: Route[]): ExecHost {
+  return fakeHostWithCalls(routes).host;
+}
+
+function fakeAppHttp(overrides: Record<string, { status?: number; body: unknown }> = {}): {
+  http: Http;
+  calls: { url: string; init: HttpRequest }[];
+} {
+  const calls: { url: string; init: HttpRequest }[] = [];
+  const all: Record<string, { status?: number; body: unknown }> = {
+    "https://api.github.com/app": { body: { id: 123456, slug: "r3dlex-superman-bot" } },
+    "https://api.github.com/app/installations?per_page=100": {
+      body: [{ id: 99, app_id: 123456, account: { login: "r3dlex" }, permissions: EXPECTED_PERMISSIONS }],
+    },
+    "https://api.github.com/app/installations/99": {
+      body: { id: 99, app_id: 123456, account: { login: "r3dlex" }, permissions: EXPECTED_PERMISSIONS },
+    },
+    "https://api.github.com/app/installations/99/access_tokens": {
+      body: {
+        token: APP_TOKEN,
+        expires_at: new Date(APP_NOW + 3_600_000).toISOString(),
+        permissions: EXPECTED_PERMISSIONS,
+      },
+    },
+    "https://api.github.com/installation/repositories?per_page=100&page=1": {
+      body: { total_count: 1, repositories: [{ full_name: "r3dlex/superman" }] },
+    },
+    ...overrides,
+  };
+  const http: Http = async (url, init) => {
+    calls.push({ url, init });
+    const route = all[url];
+    if (!route) return { status: 404, text: async () => JSON.stringify({ message: "not found" }) };
+    return { status: route.status ?? 200, text: async () => JSON.stringify(route.body) };
+  };
+  return { http, calls };
+}
+
+function nextFixture(mode: "machine-user" | "app" = "machine-user") {
   const root = mkdtempSync(join(tmpdir(), "superman-next-"));
   directories.push(root);
   const common = join(root, ".git");
   mkdirSync(common, { recursive: true });
-  writeFileSync(join(root, "superman.config.json"), valid);
-  return { root, common };
+  writeFileSync(join(root, "superman.config.json"), mode === "app" ? valid : machineUserValid);
+  const keyPath = join(root, "app.pem");
+  if (mode === "app") {
+    writeFileSync(keyPath, appPrivateKey);
+    chmodSync(keyPath, 0o600);
+  }
+  return { root, common, keyPath };
 }
 
 function routesFor(
@@ -366,7 +435,7 @@ test("next handles missing config/host, raw host errors, and default process.env
 
 test("next honors default and custom tracker roots, branch templates, and blank NDJSON lines", async () => {
   const { root, common } = nextFixture();
-  const cfg = JSON.parse(valid) as Record<string, unknown>;
+  const cfg = JSON.parse(machineUserValid) as Record<string, unknown>;
   delete cfg.tracker;
   delete cfg.branches;
   writeFileSync(join(root, "superman.config.json"), JSON.stringify(cfg));
@@ -392,7 +461,7 @@ test("next honors default and custom tracker roots, branch templates, and blank 
     "next: no eligible tickets\n",
   );
 
-  const customCfg = JSON.parse(valid) as Record<string, unknown>;
+  const customCfg = JSON.parse(machineUserValid) as Record<string, unknown>;
   customCfg.tracker = { kind: "local", root: "sub/tracker//" };
   customCfg.branches = { spec: "spec/{slug}", ticket: "work/{slug}-{nn}" };
   writeFileSync(join(root, "superman.config.json"), JSON.stringify(customCfg));
@@ -415,7 +484,7 @@ test("next honors default and custom tracker roots, branch templates, and blank 
 
 test("next ignores malformed branch templates without placeholders and rejects empty git common-dir", async () => {
   const { root, common } = nextFixture();
-  const customCfg = JSON.parse(valid) as Record<string, unknown>;
+  const customCfg = JSON.parse(machineUserValid) as Record<string, unknown>;
   for (const template of ["ticket/{nn}", "ticket/{slug}", "ticket/literal"]) {
     customCfg.branches = { spec: "spec/{slug}", ticket: template };
     writeFileSync(join(root, "superman.config.json"), JSON.stringify(customCfg));
@@ -436,7 +505,7 @@ test("next ignores malformed branch templates without placeholders and rejects e
     );
   }
 
-  writeFileSync(join(root, "superman.config.json"), valid);
+  writeFileSync(join(root, "superman.config.json"), machineUserValid);
   expect(
     await runNext({
       cwd: root,
@@ -524,4 +593,105 @@ test("ticket readers return null blockedBy for blank headers and ignore ticket-0
     const host = fakeHost(routesFor(common, { baseTickets: {}, openPrs: [{ number: 2, head: { ref } }] }));
     expect(await readOpenTicketPrs({ cwd: root, host, env: { PATH: "/bin" } }, customConfig)).toEqual([]);
   }
+});
+
+test("next mints one App installation token in app mode and forwards machine-user GITHUB_TOKEN", async () => {
+  const { root, common, keyPath } = nextFixture("app");
+  const baseTickets = {
+    ".scratch/superman-v0/issues/08-app.md":
+      "# 08: App auth\n\n**Blocked by:** spec/superman-v0-harden-policy\n\n**Status:** ready-for-agent\n",
+  };
+  const routes = routesFor(common, {
+    baseTickets,
+    closedPrs: [{ number: 19, merged_at: "2026-12-04T22:30:00Z", head: { ref: "spec/superman-v0-harden-policy" } }],
+  });
+
+  const { host, calls } = fakeHostWithCalls(routes);
+  const fakeHttp = fakeAppHttp();
+  const ok = await run(["next"], {
+    cwd: root,
+    host,
+    env: { PATH: "/bin", SUPERMAN_APP_KEY_PATH: keyPath },
+    http: fakeHttp.http,
+    now: () => APP_NOW,
+  });
+  expect(ok.code, ok.stderr).toBe(0);
+  expect(ok.stdout).toBe("08 .scratch/superman-v0/issues/08-app.md — 08: App auth\n");
+  const ghCalls = calls.filter((call) => call.program === "gh");
+  expect(ghCalls).toHaveLength(2);
+  for (const call of ghCalls) expect(call.env.GH_TOKEN).toBe(APP_TOKEN);
+  expect(fakeHttp.calls.filter((call) => call.url.endsWith("/access_tokens"))).toHaveLength(1);
+
+  const machine = nextFixture("machine-user");
+  const loaded = loadConfigOrFail(machine.root);
+  expect(loaded.ok).toBe(true);
+  if (loaded.ok) {
+    const bareEnv = { PATH: "/bin" };
+    const unchanged = await resolveForgeEnv({ cwd: machine.root, host, env: bareEnv }, loaded.config);
+    expect(unchanged).toBe(bareEnv);
+    expect("GH_TOKEN" in unchanged).toBe(false);
+  }
+  const machineHost = fakeHostWithCalls(routesFor(machine.common, { baseTickets: {} }));
+  const machineRes = await run(["next"], {
+    cwd: machine.root,
+    host: machineHost.host,
+    env: { PATH: "/bin", GITHUB_TOKEN: "bot-pat" },
+  });
+  expect(machineRes.code, machineRes.stderr).toBe(0);
+  expect(machineHost.calls.find((call) => call.program === "gh")?.env.GH_TOKEN).toBe("bot-pat");
+});
+
+test("next fails closed on App IdentityError without calling gh and rethrows non-IdentityError", async () => {
+  const { root, common, keyPath } = nextFixture("app");
+  const routes = routesFor(common, { baseTickets: {} });
+
+  const missingKeyHost = fakeHostWithCalls(routes);
+  const missingKey = await run(["next"], {
+    cwd: root,
+    host: missingKeyHost.host,
+    env: { PATH: "/bin" },
+    http: fakeAppHttp().http,
+    now: () => APP_NOW,
+  });
+  expect(missingKey.code).toBe(1);
+  expect(missingKey.stderr).toContain("SUPERMAN_APP_KEY_PATH");
+  expect(missingKeyHost.calls.filter((call) => call.program === "gh")).toHaveLength(0);
+
+  const apiFailHost = fakeHostWithCalls(routes);
+  const apiFail = await run(["next"], {
+    cwd: root,
+    host: apiFailHost.host,
+    env: { PATH: "/bin", SUPERMAN_APP_KEY_PATH: keyPath },
+    http: fakeAppHttp({ "https://api.github.com/app": { status: 500, body: { message: "boom" } } }).http,
+    now: () => APP_NOW,
+  });
+  expect(apiFail.code).toBe(2);
+  expect(apiFail.stderr).toContain("500");
+  expect(apiFailHost.calls.filter((call) => call.program === "gh")).toHaveLength(0);
+
+  await expect(
+    runNext({
+      cwd: root,
+      host: fakeHost(routes),
+      env: { PATH: "/bin", SUPERMAN_APP_KEY_PATH: keyPath },
+      http: fakeAppHttp().http,
+      now: () => {
+        throw new Error("clock-boom");
+      },
+    }),
+  ).rejects.toThrow("clock-boom");
+});
+
+test("next does not fall through to a later Status line when the first Status header is blank", async () => {
+  const { root, common } = nextFixture();
+  const host = fakeHost(
+    routesFor(common, {
+      baseTickets: {
+        ".scratch/spec-a/issues/10-blank-status.md":
+          "# 10: Blank status\n\n**Blocked by:** None\n\n**Status:**   \n\nStatus: ready-for-agent\n",
+      },
+    }),
+  );
+  const result = await run(["next"], { cwd: root, host, env: { PATH: "/bin" } });
+  expect(result).toEqual({ code: 0, stdout: "next: no eligible tickets\n", stderr: "" });
 });

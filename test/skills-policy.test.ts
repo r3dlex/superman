@@ -23,6 +23,7 @@ import {
   sha256Bytes,
   sortedRecord,
   validateSkillList,
+  validateSkillsConfig,
 } from "../src/skills-policy.ts";
 
 const directories: string[] = [];
@@ -534,4 +535,103 @@ test("collectCopyDirDrift passes with zero warnings on clean multi-skill copies"
   writeFileSync(join(cleanDir, ".agents", "skills", "pr", "SKILL.md"), "content-a\n");
   writeFileSync(join(cleanDir, ".agents", "skills", "tdd", "SKILL.md"), "content-a\n");
   expect(collectCopyDirDrift(cleanDir, cleanLock, cleanSkills, cleanLockedDirs)).toEqual([]);
+});
+
+test("collectLockIssues enforces overlay.repo case-insensitively and validateSkillsConfig rejects pocock/overlay collisions", () => {
+  const skills = baseSkills();
+  expect(
+    collectLockIssues(baseLock({ overlay: { repo: "R3DLEX/SUPERMAN", version: "0.1.0", files: {} } }), skills).issues,
+  ).toEqual([]);
+  expect(
+    collectLockIssues(baseLock(), baseSkills({ catalog: { repo: "R3DLEX/SUPERMAN", pocockSha: SHA_A } })).issues,
+  ).toEqual([]);
+  const tampered = collectLockIssues(
+    baseLock({ overlay: { repo: "attacker/evil", version: "0.1.0", files: {} } }),
+    skills,
+  ).issues;
+  expect(tampered).toContain("superman.lock.json overlay.repo is attacker/evil, expected r3dlex/superman");
+
+  expect(() => validateSkillsConfig(baseSkills({ pocock: ["tdd"], overlay: ["tdd"] }))).toThrow(
+    "skill appears in both skills.pocock and skills.overlay: tdd",
+  );
+  try {
+    validateSkillsConfig(baseSkills({ pocock: ["tdd"], overlay: ["tdd"] }));
+  } catch (error) {
+    expect(error).toBeInstanceOf(SkillsFailure);
+    expect((error as SkillsFailure).code).toBe(1);
+  }
+});
+
+test("overlay root inspections fail closed on missing catalog skills/, symlink roots, and non-directory roots", () => {
+  const missingDir = makeDir();
+  expect(collectCanonicalOverlayIssues(missingDir, baseLock(), ["ship"], true)).toEqual([
+    "canonical overlay skills/ directory is missing",
+  ]);
+  expect(collectCanonicalOverlayIssues(missingDir, baseLock(), ["ship"], false)).toEqual([]);
+  expect(
+    collectCanonicalOverlayIssues(
+      missingDir,
+      baseLock({ overlay: { repo: "r3dlex/superman", version: "0", files: {} } }),
+      ["ship"],
+      true,
+    ),
+  ).toEqual([]);
+
+  const symOverlayDir = makeDir();
+  const externalSkills = makeDir();
+  mkdirSync(join(externalSkills, "ship"), { recursive: true });
+  writeFileSync(join(externalSkills, "ship", "SKILL.md"), "content-a\n");
+  symlinkSync(externalSkills, join(symOverlayDir, "skills"));
+  expect(scanCanonicalOverlayTree(symOverlayDir, ["ship"], true)).toEqual({
+    present: false,
+    hashes: {},
+    issues: ["symlink is not allowed at skills/"],
+  });
+  expect(collectCanonicalOverlayIssues(symOverlayDir, baseLock(), ["ship"], false)).toEqual([
+    "symlink is not allowed at skills/",
+  ]);
+
+  const danglingOverlayDir = makeDir();
+  symlinkSync(join(danglingOverlayDir, "missing-target"), join(danglingOverlayDir, "skills"));
+  expect(scanCanonicalOverlayTree(danglingOverlayDir, ["ship"], false).issues).toEqual([
+    "symlink is not allowed at skills/",
+  ]);
+
+  const fileOverlayDir = makeDir();
+  writeFileSync(join(fileOverlayDir, "skills"), "not-a-directory\n");
+  expect(scanCanonicalOverlayTree(fileOverlayDir, ["ship"], false)).toEqual({
+    present: false,
+    hashes: {},
+    issues: ["skills/ is not a directory"],
+  });
+});
+
+test("copy root inspections fail closed on symlink and non-directory .agents/skills and propagate non-ENOENT errors", () => {
+  const lockedDirs = new Map([["tdd", "skills/engineering/tdd"]]);
+  const skills = baseSkills();
+  const lock = baseLock();
+  const externalSkills = makeDir();
+
+  const symCopyDir = makeDir();
+  mkdirSync(join(symCopyDir, ".agents"), { recursive: true });
+  symlinkSync(externalSkills, join(symCopyDir, ".agents", "skills"));
+  expect(collectCopyDirDrift(symCopyDir, lock, skills, lockedDirs)).toEqual([
+    "symlink is not allowed at .agents/skills",
+  ]);
+
+  const danglingCopyDir = makeDir();
+  mkdirSync(join(danglingCopyDir, ".agents"), { recursive: true });
+  symlinkSync(join(danglingCopyDir, "no-target"), join(danglingCopyDir, ".agents", "skills"));
+  expect(collectCopyDirDrift(danglingCopyDir, lock, skills, lockedDirs)).toEqual([
+    "symlink is not allowed at .agents/skills",
+  ]);
+
+  const fileCopyDir = makeDir();
+  mkdirSync(join(fileCopyDir, ".agents"), { recursive: true });
+  writeFileSync(join(fileCopyDir, ".agents", "skills"), "file\n");
+  expect(collectCopyDirDrift(fileCopyDir, lock, skills, lockedDirs)).toEqual([".agents/skills is not a directory"]);
+
+  const enotdirCopyDir = makeDir();
+  writeFileSync(join(enotdirCopyDir, ".agents"), "file\n");
+  expect(() => collectCopyDirDrift(enotdirCopyDir, lock, skills, lockedDirs)).toThrow();
 });

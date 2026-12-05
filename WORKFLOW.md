@@ -126,12 +126,15 @@ sequenceDiagram
     participant Ag as Agent
     participant S as superman
     participant GH as GitHub
-    alt skill lock or catalog
-        Ag->>S: skills lock --pocock SHA
+    alt skill lock or catalog only
+        Ag->>Ag: branch chore/skills-NAME
     else wiki content
         Note over Ag,S: the nightly wiki-lint opens chore/wiki-NAME as a draft
-    else protected file or root document
+    else protected file, skill pin config, or root document
         Ag->>Ag: branch spec/SLUG
+        opt skill pin bump
+            Ag->>S: skills lock --pocock SHA
+        end
     end
     Ag->>Ag: /tdd for each code, config, workflow or policy change
     loop each commit

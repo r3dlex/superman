@@ -16,6 +16,7 @@ import {
   collectLockIssues,
   collectPluginCacheDrift,
   defaultMarketplaceName,
+  inspectDirectoryRoot,
   loadMarketplace,
   type Marketplace,
   POCOCK_REPO,
@@ -25,7 +26,7 @@ import {
   scanCanonicalOverlayTree,
   sha256Bytes,
   sortedRecord,
-  validateSkillList,
+  validateSkillsConfig,
 } from "./skills-policy.ts";
 
 const POCOCK_GIT_URL = "https://github.com/mattpocock/skills.git";
@@ -227,8 +228,9 @@ export async function runSkillsSync(options: SkillsSyncOptions): Promise<SkillsR
     if (!options.host) return { code: 2, stdout: "", stderr: "skills sync: no exec host\n" };
     const env = options.env ?? process.env;
     const { skills } = requireSkillsConfig(options.cwd);
-    validateSkillList(skills.pocock, "skills.pocock");
-    validateSkillList(skills.overlay, "skills.overlay");
+    validateSkillsConfig(skills);
+    const copyRootState = inspectDirectoryRoot(resolve(options.cwd, ".agents", "skills"), ".agents/skills");
+    if (copyRootState.state === "invalid") throw new SkillsFailure(copyRootState.issue, 1);
     const marketplace = loadMarketplace(options.cwd);
     const existingLock = readExistingLock(options.cwd);
     const snapshot = await fetchUpstreamPocock(skills.catalog.pocockSha, skills.pocock, env, options.host);
@@ -276,8 +278,7 @@ export async function runSkillsLock(options: SkillsLockOptions): Promise<SkillsR
     if (!options.host) return { code: 2, stdout: "", stderr: "skills lock: no exec host\n" };
     const env = options.env ?? process.env;
     const { skills } = requireSkillsConfig(options.cwd);
-    validateSkillList(skills.pocock, "skills.pocock");
-    validateSkillList(skills.overlay, "skills.overlay");
+    validateSkillsConfig(skills);
     const existingLock = readExistingLock(options.cwd);
     const marketplace = loadMarketplace(options.cwd);
     const snapshot = await fetchUpstreamPocock(options.pocockSha, skills.pocock, env, options.host);
@@ -335,12 +336,15 @@ function collectRepoIntegrityIssues(
 ): { issues: string[]; marketplace: Marketplace | undefined; lockedPocockDirs: Map<string, string> } {
   const lockCheck = collectLockIssues(lock, skills);
   const marketplace = loadMarketplace(cwd);
-  const catalogMissing = !marketplace && skills.catalog.repo.toLowerCase() === config.forge.repo.toLowerCase();
+  const isCatalogRepo = skills.catalog.repo.toLowerCase() === config.forge.repo.toLowerCase();
+  const catalogMissing = !marketplace && isCatalogRepo;
+  const copyRootState = inspectDirectoryRoot(resolve(cwd, ".agents", "skills"), ".agents/skills");
   const issues = [
     ...lockCheck.issues,
     ...(catalogMissing ? [".claude-plugin/marketplace.json is missing"] : []),
     ...(marketplace ? collectCatalogIssues(marketplace, skills, lock.pocock.sha, lockCheck.lockedPocockDirs) : []),
-    ...collectCanonicalOverlayIssues(cwd, lock, skills.overlay),
+    ...collectCanonicalOverlayIssues(cwd, lock, skills.overlay, isCatalogRepo),
+    ...(copyRootState.state === "invalid" ? [copyRootState.issue] : []),
   ];
   return { issues, marketplace, lockedPocockDirs: lockCheck.lockedPocockDirs };
 }
@@ -350,8 +354,7 @@ export async function runSkillsVerify(options: SkillsVerifyOptions): Promise<Ski
     const env = options.env ?? process.env;
     const ciMode = options.ci || env.CI === "true" || env.CI === "1";
     const { config, skills } = requireSkillsConfig(options.cwd);
-    validateSkillList(skills.pocock, "skills.pocock");
-    validateSkillList(skills.overlay, "skills.overlay");
+    validateSkillsConfig(skills);
 
     const lock = readExistingLock(options.cwd);
     if (!lock) return { code: ciMode ? 1 : 2, stdout: "", stderr: "skills verify: superman.lock.json not found\n" };

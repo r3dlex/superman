@@ -6,6 +6,7 @@ import { linkSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync
 import { join } from "node:path";
 import { loadConfigOrFail, type SupermanConfig } from "./config.ts";
 import type { ExecHost } from "./exec.ts";
+import type { Http } from "./identity.ts";
 import {
   type BaseTicket,
   type ClaimRecord,
@@ -42,6 +43,7 @@ export type ClaimOptions = {
   cwd: string;
   host?: ExecHost;
   env?: Record<string, string | undefined>;
+  http?: Http;
   now?: () => number;
   fs?: ClaimFs;
   ticket: string;
@@ -74,10 +76,13 @@ function writeClaimAtomically(path: string, record: ClaimRecord, fs: ClaimFs): b
   }
 }
 
-function describeHolder(path: string): string {
-  const existing = readClaimFile(path);
+function formatHolder(existing: ClaimRecord | undefined): string {
   if (!existing) return "an unreadable claim record";
   return `pid ${existing.pid} on ${existing.hostname} (${existing.worktree}) since ${existing.claimedAt}`;
+}
+
+function describeHolder(path: string, fs: ClaimFs): string {
+  return formatHolder(readClaimFile(path, fs.readUtf8));
 }
 
 function withReclaimLock<T>(claimPath: string, number: number, fs: ClaimFs, action: () => T): T {
@@ -123,7 +128,7 @@ function inspectAndRemoveStale(input: StaleCheckInput): void {
   }
   if (state === "unknown") {
     throw new TrackerError(
-      `ticket ${paddedTicket(number)} claim cannot be proven stale (${describeHolder(claimPath)}); release it explicitly with --release`,
+      `ticket ${paddedTicket(number)} claim cannot be proven stale (${formatHolder(existing)}); release it explicitly with --release`,
     );
   }
   const tombstone = `${claimPath}.tombstone-${process.pid}-${nowMs}`;
@@ -141,7 +146,7 @@ function inspectAndRemoveStale(input: StaleCheckInput): void {
       // Another worker already placed a claim at claimPath.
     }
     unlinkQuiet(tombstone, fs);
-    throw new TrackerError(`ticket ${paddedTicket(number)} is already claimed by ${describeHolder(claimPath)}`);
+    throw new TrackerError(`ticket ${paddedTicket(number)} is already claimed by ${describeHolder(claimPath, fs)}`);
   }
   unlinkQuiet(tombstone, fs);
 }
@@ -174,13 +179,13 @@ function acquireClaim(input: AcquireInput): string {
   }
   if (!reclaim) {
     throw new TrackerError(
-      `ticket ${paddedTicket(number)} is already claimed by ${describeHolder(claimPath)} (use --reclaim if stale)`,
+      `ticket ${paddedTicket(number)} is already claimed by ${describeHolder(claimPath, fs)} (use --reclaim if stale)`,
     );
   }
   return withReclaimLock(claimPath, number, fs, () => {
     inspectAndRemoveStale({ claimPath, number, nowMs: Date.parse(record.claimedAt), env, fs });
     if (!writeClaimAtomically(claimPath, record, fs)) {
-      throw new TrackerError(`ticket ${paddedTicket(number)} is already claimed by ${describeHolder(claimPath)}`);
+      throw new TrackerError(`ticket ${paddedTicket(number)} is already claimed by ${describeHolder(claimPath, fs)}`);
     }
     return `claim: reclaimed ticket ${paddedTicket(number)} (${claimPath})\n`;
   });
@@ -231,7 +236,9 @@ async function executeClaim(config: SupermanConfig, options: ClaimOptions, conte
       throw new TrackerError(`ticket ${paddedTicket(number)} is post-v0 on origin/${config.forge.baseBranch}`);
     }
   }
-  const openPr = (await readOpenTicketPrs(context, config)).find((pr) => pr.ticketNumber === number);
+  const openPr = (await readOpenTicketPrs(context, config)).find(
+    (pr) => pr.ticketNumber === number && (!baseTicket || pr.slug === baseTicket.slug),
+  );
   if (openPr) {
     throw new TrackerError(
       `ticket ${paddedTicket(number)} is already claimed by open PR #${openPr.number} (${openPr.headRefName})`,
@@ -263,6 +270,8 @@ export async function runClaim(options: ClaimOptions): Promise<ClaimResult> {
     cwd: options.cwd,
     host: options.host,
     env: options.env ?? process.env,
+    http: options.http,
+    now: options.now,
   };
   try {
     return { code: 0, stdout: await executeClaim(loaded.config, options, context), stderr: "" };

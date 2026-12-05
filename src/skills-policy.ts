@@ -95,6 +95,33 @@ export function validateSkillList(names: string[], label: string): void {
   }
 }
 
+export function validateSkillsConfig(skills: SkillsConfig): void {
+  validateSkillList(skills.pocock, "skills.pocock");
+  validateSkillList(skills.overlay, "skills.overlay");
+  const pocockSet = new Set(skills.pocock);
+  for (const name of skills.overlay) {
+    if (pocockSet.has(name)) {
+      throw new SkillsFailure(`skill appears in both skills.pocock and skills.overlay: ${name}`, 1);
+    }
+  }
+}
+
+export function inspectDirectoryRoot(
+  root: string,
+  label: string,
+): { state: "missing" } | { state: "directory" } | { state: "invalid"; issue: string } {
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(root);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { state: "missing" };
+    throw error;
+  }
+  if (stat.isSymbolicLink()) return { state: "invalid", issue: `symlink is not allowed at ${label}` };
+  if (!stat.isDirectory()) return { state: "invalid", issue: `${label} is not a directory` };
+  return { state: "directory" };
+}
+
 export function readJsonObject(path: string, label: string): Record<string, unknown> {
   let rawText: string;
   try {
@@ -327,6 +354,9 @@ export function collectLockIssues(
       `superman.lock.json pocock.sha (${lock.pocock.sha}) disagrees with config (${skills.catalog.pocockSha})`,
     );
   }
+  if (lock.overlay.repo.toLowerCase() !== skills.catalog.repo.toLowerCase()) {
+    issues.push(`superman.lock.json overlay.repo is ${lock.overlay.repo}, expected ${skills.catalog.repo}`);
+  }
   const pocock = inspectLockedPocockFiles(lock.pocock.files, new Set(skills.pocock));
   const overlayIssues = inspectLockedOverlayFiles(lock.overlay.files, new Set(skills.overlay));
   return { issues: [...issues, ...pocock.issues, ...overlayIssues], lockedPocockDirs: pocock.skillDirs };
@@ -375,7 +405,9 @@ export function scanCanonicalOverlayTree(
   requireWhenDirPresent: boolean,
 ): { present: boolean; hashes: Record<string, string>; issues: string[] } {
   const root = resolve(cwd, "skills");
-  if (!existsSync(root)) return { present: false, hashes: {}, issues: [] };
+  const rootState = inspectDirectoryRoot(root, "skills/");
+  if (rootState.state === "missing") return { present: false, hashes: {}, issues: [] };
+  if (rootState.state === "invalid") return { present: false, hashes: {}, issues: [rootState.issue] };
   const entries = readdirSync(root, { withFileTypes: true });
   const allowed = new Set(overlayNames);
   if (!requireWhenDirPresent && !entries.length) return { present: false, hashes: {}, issues: [] };
@@ -390,10 +422,18 @@ export function scanCanonicalOverlayTree(
   return { present: true, hashes: sortedRecord(hashes), issues };
 }
 
-export function collectCanonicalOverlayIssues(cwd: string, lock: Lock, overlayNames: string[]): string[] {
+export function collectCanonicalOverlayIssues(
+  cwd: string,
+  lock: Lock,
+  overlayNames: string[],
+  isCatalogRepo = false,
+): string[] {
   const hasLockedOverlay = Object.keys(lock.overlay.files).length > 0;
   const scanned = scanCanonicalOverlayTree(cwd, overlayNames, hasLockedOverlay);
-  if (!scanned.present) return [];
+  if (!scanned.present) {
+    if (scanned.issues.length) return scanned.issues;
+    return isCatalogRepo && hasLockedOverlay ? ["canonical overlay skills/ directory is missing"] : [];
+  }
   const issues = [...scanned.issues];
   for (const [path, expected] of Object.entries(lock.overlay.files)) {
     const observed = scanned.hashes[path];
@@ -494,7 +534,9 @@ export function collectCopyDirDrift(
   lockedPocockDirs: Map<string, string>,
 ): string[] {
   const copyRoot = resolve(cwd, ".agents", "skills");
-  if (!existsSync(copyRoot)) return [];
+  const rootState = inspectDirectoryRoot(copyRoot, ".agents/skills");
+  if (rootState.state === "missing") return [];
+  if (rootState.state === "invalid") return [rootState.issue];
   const warnings: string[] = [];
   const expectedCopyFiles = new Set<string>();
   for (const [repoPath, expected] of Object.entries(lock.pocock.files)) {

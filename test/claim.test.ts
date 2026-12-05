@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -17,6 +18,7 @@ import { afterEach, expect, test } from "vitest";
 import { type ClaimFs, DEFAULT_CLAIM_FS, resolveHolderPid, runClaim } from "../src/claim.ts";
 import { run } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
+import type { Http, HttpRequest } from "../src/identity.ts";
 import { claimLiveness, currentHost, parseClaimRecord, parseTicketId, readClaimFile } from "../src/tickets.ts";
 
 const directories: string[] = [];
@@ -25,6 +27,27 @@ afterEach(() => {
 });
 
 const valid = readFileSync(new URL("./fixtures/config.valid.json", import.meta.url), "utf8");
+const machineUserValid = (() => {
+  const cfg = JSON.parse(valid) as { identity: { agent: unknown } };
+  cfg.identity.agent = { mode: "machine-user", login: "r3dlex-bot" };
+  return JSON.stringify(cfg);
+})();
+const APP_TOKEN = "ghs_installation_token";
+const APP_NOW = 1_700_000_000_000;
+const EXPECTED_PERMISSIONS = {
+  actions: "read",
+  checks: "read",
+  contents: "write",
+  metadata: "read",
+  pull_requests: "write",
+  statuses: "read",
+  workflows: "write",
+};
+const { privateKey: appPrivateKey } = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: "spki", format: "pem" },
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+});
 const assets = JSON.parse(readFileSync(new URL("../.superman/ci/tool-assets.json", import.meta.url), "utf8")) as {
   deno: { version: string };
 };
@@ -110,7 +133,7 @@ function createWorktreeRaceFixture() {
   git(repo, "config", "user.email", "fixture@example.test");
   git(repo, "config", "user.name", "fixture");
   git(repo, "config", "commit.gpgsign", "false");
-  writeFileSync(join(repo, "superman.config.json"), valid);
+  writeFileSync(join(repo, "superman.config.json"), machineUserValid);
   mkdirSync(join(repo, ".scratch", "superman-v0", "issues"), { recursive: true });
   writeFileSync(
     join(repo, TICKET_08),
@@ -190,8 +213,10 @@ test("two concurrent claim processes across main and linked worktree yield one w
 });
 
 type Route = { program: string; args?: string[]; stdout?: string; stderr?: string; code?: number };
+type RecordedCall = { program: string; args: string[]; env: Record<string, string> };
 
-function fakeHost(routes: Route[]): ExecHost {
+function fakeHostWithCalls(routes: Route[]): { host: ExecHost; calls: RecordedCall[] } {
+  const calls: RecordedCall[] = [];
   const stream = (value: string) =>
     new ReadableStream<Uint8Array>({
       start(controller) {
@@ -201,7 +226,8 @@ function fakeHost(routes: Route[]): ExecHost {
     });
   class FakeCommand {
     private readonly route: Route;
-    constructor(program: string, options: { args: string[] }) {
+    constructor(program: string, options: { args: string[]; env?: Record<string, string> }) {
+      calls.push({ program, args: options.args, env: options.env ?? {} });
       const route = routes.findLast(
         (entry) =>
           (entry.program === program || program.endsWith(`/${entry.program}`)) &&
@@ -219,16 +245,53 @@ function fakeHost(routes: Route[]): ExecHost {
       };
     }
   }
-  return { Command: FakeCommand as unknown as ExecHost["Command"], kill() {}, cwd: () => "/fake" };
+  return { host: { Command: FakeCommand as unknown as ExecHost["Command"], kill() {}, cwd: () => "/fake" }, calls };
 }
 
-function claimFixture() {
+function fakeHost(routes: Route[]): ExecHost {
+  return fakeHostWithCalls(routes).host;
+}
+
+function fakeAppHttp(overrides: Record<string, { status?: number; body: unknown }> = {}): Http {
+  const all: Record<string, { status?: number; body: unknown }> = {
+    "https://api.github.com/app": { body: { id: 123456, slug: "r3dlex-superman-bot" } },
+    "https://api.github.com/app/installations?per_page=100": {
+      body: [{ id: 99, app_id: 123456, account: { login: "r3dlex" }, permissions: EXPECTED_PERMISSIONS }],
+    },
+    "https://api.github.com/app/installations/99": {
+      body: { id: 99, app_id: 123456, account: { login: "r3dlex" }, permissions: EXPECTED_PERMISSIONS },
+    },
+    "https://api.github.com/app/installations/99/access_tokens": {
+      body: {
+        token: APP_TOKEN,
+        expires_at: new Date(APP_NOW + 3_600_000).toISOString(),
+        permissions: EXPECTED_PERMISSIONS,
+      },
+    },
+    "https://api.github.com/installation/repositories?per_page=100&page=1": {
+      body: { total_count: 1, repositories: [{ full_name: "r3dlex/superman" }] },
+    },
+    ...overrides,
+  };
+  return async (url: string, _init: HttpRequest) => {
+    const route = all[url];
+    if (!route) return { status: 404, text: async () => JSON.stringify({ message: "not found" }) };
+    return { status: route.status ?? 200, text: async () => JSON.stringify(route.body) };
+  };
+}
+
+function claimFixture(mode: "machine-user" | "app" = "machine-user") {
   const root = mkdtempSync(join(tmpdir(), "superman-claim-unit-"));
   directories.push(root);
   const common = join(root, ".git");
   mkdirSync(common, { recursive: true });
-  writeFileSync(join(root, "superman.config.json"), valid);
-  return { root, common };
+  writeFileSync(join(root, "superman.config.json"), mode === "app" ? valid : machineUserValid);
+  const keyPath = join(root, "app.pem");
+  if (mode === "app") {
+    writeFileSync(keyPath, appPrivateKey);
+    chmodSync(keyPath, 0o600);
+  }
+  return { root, common, keyPath };
 }
 
 function baseRoutes(
@@ -778,4 +841,124 @@ test("parseClaimRecord and readClaimFile validate every field and tolerate missi
   const validPath = join(tempDir, "01.json");
   writeFileSync(validPath, JSON.stringify(validRecord));
   expect(readClaimFile(validPath)).toEqual(validRecord);
+});
+
+test("claim mints App installation token in app mode, passes GH_TOKEN to gh api, and fails closed on IdentityError", async () => {
+  const { root, common, keyPath } = claimFixture("app");
+  const routes = baseRoutes(common);
+  const claimPath = join(common, "superman", "claims", "08.json");
+
+  // Missing SUPERMAN_APP_KEY_PATH fails closed with exit 1, no gh call, no claim file.
+  const missingHost = fakeHostWithCalls(routes);
+  const missing = await run(["claim", "08"], {
+    cwd: root,
+    host: missingHost.host,
+    env: { PATH: "/bin", HOSTNAME: "host-a" },
+    http: fakeAppHttp(),
+    now: () => APP_NOW,
+  });
+  expect(missing.code).toBe(1);
+  expect(missing.stderr).toContain("SUPERMAN_APP_KEY_PATH");
+  expect(missingHost.calls.filter((call) => call.program === "gh")).toHaveLength(0);
+  expect(existsSync(claimPath)).toBe(false);
+
+  // GitHub API 500 fails closed with exit 2, no gh call, no claim file.
+  const failHost = fakeHostWithCalls(routes);
+  const apiFail = await run(["claim", "08"], {
+    cwd: root,
+    host: failHost.host,
+    env: { PATH: "/bin", HOSTNAME: "host-a", SUPERMAN_APP_KEY_PATH: keyPath },
+    http: fakeAppHttp({ "https://api.github.com/app": { status: 500, body: { message: "boom" } } }),
+    now: () => APP_NOW,
+  });
+  expect(apiFail.code).toBe(2);
+  expect(apiFail.stderr).toContain("500");
+  expect(failHost.calls.filter((call) => call.program === "gh")).toHaveLength(0);
+  expect(existsSync(claimPath)).toBe(false);
+
+  // Valid App key + HTTP mock mints installation token and passes GH_TOKEN to gh api.
+  const okHost = fakeHostWithCalls(routes);
+  const ok = await run(["claim", "08"], {
+    cwd: root,
+    host: okHost.host,
+    env: { PATH: "/bin", HOSTNAME: "host-a", SUPERMAN_APP_KEY_PATH: keyPath },
+    http: fakeAppHttp(),
+    now: () => APP_NOW,
+  });
+  expect(ok.code, ok.stderr).toBe(0);
+  expect(okHost.calls.find((call) => call.program === "gh")?.env.GH_TOKEN).toBe(APP_TOKEN);
+  expect(existsSync(claimPath)).toBe(true);
+});
+
+test("claim describes holder via injected ClaimFs.readUtf8 without bypassing ClaimFs", async () => {
+  const { root, common } = claimFixture();
+  const host = fakeHost(baseRoutes(common));
+  const env = { PATH: "/bin", HOSTNAME: "host-a" };
+  const virtualRecord = {
+    schema: "superman.claim/1",
+    number: 8,
+    ticket: TICKET_08,
+    brought: false,
+    worktree: "/virtual/worktree",
+    pid: 43210,
+    hostname: "virtual-host",
+    claimedAt: "2026-12-05T12:00:00.000Z",
+  };
+  const virtualFs: ClaimFs = {
+    ...DEFAULT_CLAIM_FS,
+    link() {
+      throw errno("EEXIST", "already exists");
+    },
+    readUtf8() {
+      return JSON.stringify(virtualRecord);
+    },
+  };
+  const virtualConflict = await runClaim({ cwd: root, host, env, ticket: "08", fs: virtualFs });
+  expect(virtualConflict.code).toBe(1);
+  expect(virtualConflict.stderr).toContain("pid 43210 on virtual-host (/virtual/worktree)");
+
+  const unreadableFs: ClaimFs = {
+    ...DEFAULT_CLAIM_FS,
+    link() {
+      throw errno("EEXIST", "already exists");
+    },
+    readUtf8() {
+      throw errno("ENOENT", "disappeared");
+    },
+  };
+  const unreadableConflict = await runClaim({ cwd: root, host, env, ticket: "08", fs: unreadableFs });
+  expect(unreadableConflict.code).toBe(1);
+  expect(unreadableConflict.stderr).toContain("an unreadable claim record");
+});
+
+test("claim scopes open-PR conflict checks by spec slug when the base ticket slug is known", async () => {
+  const { root, common } = claimFixture();
+  const pathA = ".scratch/spec-a/issues/08-a.md";
+  const pathB = ".scratch/spec-b/issues/08-b.md";
+  const body = "# 08: Spec\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n";
+  const host = fakeHost([
+    { program: "git", args: ["rev-parse", "--git-common-dir"], stdout: `${common}\n` },
+    { program: "git", args: ["rev-parse", "--verify", "origin/main"], stdout: `${"a".repeat(40)}\n` },
+    { program: "git", args: ["ls-tree", "-r", "--name-only", "origin/main"], stdout: `${pathA}\n${pathB}\n` },
+    { program: "git", args: ["show", `origin/main:${pathA}`], stdout: body },
+    { program: "git", args: ["show", `origin/main:${pathB}`], stdout: body },
+    {
+      program: "gh",
+      args: [
+        "api",
+        "--paginate",
+        "--jq",
+        "[.[] | {number, head: {ref: .head.ref}}]",
+        "repos/r3dlex/superman/pulls?state=open&per_page=100",
+      ],
+      stdout: `${JSON.stringify([{ number: 88, head: { ref: "ticket/spec-b-08" } }])}\n`,
+    },
+  ]);
+
+  const blockedB = await runClaim({ cwd: root, host, env: { PATH: "/bin", HOSTNAME: "host-a" }, ticket: pathB });
+  expect(blockedB.code).toBe(1);
+  expect(blockedB.stderr).toContain("open PR #88 (ticket/spec-b-08)");
+
+  const allowedA = await runClaim({ cwd: root, host, env: { PATH: "/bin", HOSTNAME: "host-a" }, ticket: pathA });
+  expect(allowedA.code, allowedA.stderr).toBe(0);
 });

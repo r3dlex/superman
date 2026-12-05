@@ -4,6 +4,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { loadConfigOrFail, type SupermanConfig } from "./config.ts";
 import type { ExecHost } from "./exec.ts";
+import type { Http } from "./identity.ts";
 import {
   type BaseTicket,
   paddedTicket,
@@ -11,6 +12,7 @@ import {
   readMergedSpecBranches,
   readOpenTicketPrs,
   resolveClaimsDir,
+  resolveForgeEnv,
   type ToolContext,
   TrackerError,
 } from "./tickets.ts";
@@ -19,6 +21,8 @@ export type NextOptions = {
   cwd: string;
   host?: ExecHost;
   env?: Record<string, string | undefined>;
+  http?: Http;
+  now?: () => number;
 };
 
 export type NextResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
@@ -64,7 +68,8 @@ function blockerSatisfied(blocker: string, resolvedNumbers: Set<number>, mergedS
 async function eligibleTickets(config: SupermanConfig, context: ToolContext): Promise<BaseTicket[]> {
   const claimsDir = await resolveClaimsDir(context);
   const tickets = await readBaseTickets(context, config);
-  const openPrs = await readOpenTicketPrs(context, config);
+  const ghEnv = await resolveForgeEnv(context, config);
+  const openPrs = await readOpenTicketPrs(context, config, ghEnv);
   const openPrKeys = new Set(openPrs.map((pr) => `${pr.slug}:${pr.ticketNumber}`));
   const claimed = localClaimedNumbers(claimsDir);
   const resolvedBySlug = resolvedNumbersBySlug(tickets);
@@ -72,7 +77,7 @@ async function eligibleTickets(config: SupermanConfig, context: ToolContext): Pr
     if (!OPEN_STATUSES.has(ticket.status.toLowerCase()) || ticket.blockedBy === null) return false;
     return ticket.blockedBy.some((blocker) => SPEC_BLOCKER.test(blocker));
   });
-  const mergedSpecs = needsSpecCheck ? await readMergedSpecBranches(context, config) : new Set<string>();
+  const mergedSpecs = needsSpecCheck ? await readMergedSpecBranches(context, config, ghEnv) : new Set<string>();
   return tickets.filter((ticket) => {
     if (!OPEN_STATUSES.has(ticket.status.toLowerCase())) return false;
     if (ticket.blockedBy === null) return false;
@@ -90,6 +95,8 @@ export async function runNext(options: NextOptions): Promise<NextResult> {
     cwd: options.cwd,
     host: options.host,
     env: options.env ?? process.env,
+    http: options.http,
+    now: options.now,
   };
   try {
     const eligible = await eligibleTickets(loaded.config, context);

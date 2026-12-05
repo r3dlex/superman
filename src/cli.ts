@@ -61,6 +61,7 @@ async function dispatchClaim(rest: readonly string[], options: RunOptions): Prom
       cwd: options.cwd,
       host: options.host,
       env: options.env,
+      http: options.http,
       now: options.now,
       ticket,
       release,
@@ -94,27 +95,9 @@ async function dispatchSkills(args: readonly string[], options: RunOptions): Pro
   return { code: 2, stdout: "", stderr: USAGE };
 }
 
-export async function run(args: readonly string[], options: RunOptions = { cwd: process.cwd() }): Promise<RunResult> {
-  if (args.length === 1 && args[0] === "--version") {
-    return { code: 0, stdout: "superman 0.0.0\n", stderr: "" };
-  }
-  if (args.length === 1 && args[0] === "doctor") {
-    return guarded("doctor", () =>
-      runDoctor({
-        cwd: options.cwd,
-        host: options.host,
-        env: options.env,
-        http: options.http,
-        now: options.now,
-      }),
-    );
-  }
+function dispatchPreCommit(args: readonly string[], options: RunOptions): Promise<RunResult> | undefined {
   const nowFn = options.now;
   const dateNow = nowFn ? () => new Date(nowFn()) : undefined;
-  if (args[0] === "init") {
-    return guarded("init", () => init(options.cwd, args.slice(1), { host: options.host, env: options.env }));
-  }
-  if (args[0] === "pr" && args[1] === "open") return dispatchPrOpen(args.slice(2), options);
   if (args[0] === "gate" && args.length === 2 && args[1] === "pre-commit") {
     return guarded("gate pre-commit", () =>
       preCommit(options.cwd, { host: options.host, env: options.env, now: dateNow }),
@@ -125,13 +108,24 @@ export async function run(args: readonly string[], options: RunOptions = { cwd: 
       hookPreCommit(options.cwd, args.slice(2), { host: options.host, env: options.env, now: dateNow }),
     );
   }
-  if (args.length === 1 && args[0] === "next") {
-    return guarded("next", () => runNext({ cwd: options.cwd, host: options.host, env: options.env }));
+  return undefined;
+}
+
+export async function run(args: readonly string[], options: RunOptions = { cwd: process.cwd() }): Promise<RunResult> {
+  const command = args[0];
+  if (args.length === 1 && command === "--version") return { code: 0, stdout: "superman 0.0.0\n", stderr: "" };
+  if (args.length === 1 && command === "doctor") return guarded("doctor", () => runDoctor(options));
+  if (args.length === 1 && command === "next") return guarded("next", () => runNext(options));
+  if (command === "init") {
+    return guarded("init", () => init(options.cwd, args.slice(1), { host: options.host, env: options.env }));
   }
-  if (args[0] === "claim") return dispatchClaim(args.slice(1), options);
-  if (args[0] === "skills") return dispatchSkills(args, options);
-  if (args[0] === "merge-ready") return mergeReady(args.slice(1), options);
-  if (args[0] === "audit") return audit(args.slice(1), options);
+  if (command === "pr" && args[1] === "open") return dispatchPrOpen(args.slice(2), options);
+  if (command === "claim") return dispatchClaim(args.slice(1), options);
+  if (command === "skills") return dispatchSkills(args, options);
+  const preCommitResult = dispatchPreCommit(args, options);
+  if (preCommitResult) return preCommitResult;
+  if (command === "merge-ready") return mergeReady(args.slice(1), options);
+  if (command === "audit") return audit(args.slice(1), options);
   return { code: 2, stdout: "", stderr: USAGE };
 }
 
