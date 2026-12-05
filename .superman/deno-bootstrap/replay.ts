@@ -257,8 +257,9 @@ export async function replayBehavior(
   env: ProcessEnv,
   evidence: Record<string, unknown>,
   tools: Record<string, unknown>,
-  execute: typeof runOwned = runOwned,
+  options: { execute?: typeof runOwned } = {},
 ): Promise<void> {
+  const execute = options.execute ?? runOwned;
   const git = (cwd: string, ...args: string[]) =>
     execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "init.templateDir=", ...args], {
       cwd,

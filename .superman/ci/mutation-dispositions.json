@@ -2,19 +2,19 @@
   "version": 1,
   "dispositions": [
     {
-      "identity": "BlockStatement:function:9642550b7607a88792ea9dad2d14d0af4bf60de208f06f1a487581f02b4a0815+499:{\n    return false;\n  }->{}",
+      "identity": "BlockStatement:function:ccc29fb9577d7a4f48b1566330bc543c3012262b7154dc076ea0eb2e80c538ff+542:{\n    return false;\n  }->{}",
       "file": "src/commands/init.ts",
       "kind": "equivalent",
       "status": "Survived",
       "behaviour": "sameText returns falsy when existing JSON cannot be parsed",
       "domain": "sameText is file-private in src/commands/init.ts and called only in boolean conditions",
-      "argument": "Replacing return false with {} inside catch falls off the end of sameText, returning undefined; every caller tests sameText(...) in boolean context (if (existing === undefined || sameText(generated.file, existing, generated)) continue; and if (sameText(...) && !force)), where undefined and false evaluate identically.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "argument": "Replacing return false with {} inside catch falls off the end of sameText, returning undefined; every caller tests sameText(...) in boolean context (lines 254 and 266), where undefined and false evaluate identically.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
           "path": "src/commands/init.ts",
-          "sha256": "0a74bceb68469a6ba3fc9aeffadb17b3502f31c11c194a43a90da6b64f995705"
+          "sha256": "d1d03c54f4b89620cb2dc17636bac7a67e5b87ab4c4b4df5dd32b2bafc39a05b"
         }
       ]
     },
@@ -26,67 +26,117 @@
       "behaviour": "read returns undefined when readFileSync throws",
       "domain": "ECMAScript function return semantics",
       "argument": "An empty catch block at the end of read() falls off the end of the function and implicitly returns undefined, identical to return undefined.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
           "path": "src/commands/init.ts",
-          "sha256": "0a74bceb68469a6ba3fc9aeffadb17b3502f31c11c194a43a90da6b64f995705"
+          "sha256": "d1d03c54f4b89620cb2dc17636bac7a67e5b87ab4c4b4df5dd32b2bafc39a05b"
         }
       ]
     },
     {
-      "identity": "ConditionalExpression:function:25ae5574a2d941aae582b826ea8e14daf9005bd44844d546a95a426c2019a0f0+116:existing === undefined->false",
+      "identity": "ConditionalExpression:function:92d29f76e49ab46ba7bcc006caeba10a1a07b9d5ff8cd06d81e3d67bc09f6e3c+116:existing === undefined->false",
       "file": "src/commands/init.ts",
       "kind": "equivalent",
       "status": "Survived",
       "behaviour": "forceText returns generated.text when existing is undefined",
       "domain": "JSON.parse(undefined) throws SyntaxError in ECMAScript",
-      "argument": "When existing is undefined and the early guard is bypassed, JSON.parse(existing) converts undefined to \"undefined\" and throws SyntaxError, which catch handles by returning generated.text identically.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "argument": "When existing is undefined and the early guard is bypassed, JSON.parse(existing) converts undefined to \"undefined\" and throws SyntaxError, which catch on line 125 handles by returning generated.text identically.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
           "path": "src/commands/init.ts",
-          "sha256": "0a74bceb68469a6ba3fc9aeffadb17b3502f31c11c194a43a90da6b64f995705"
+          "sha256": "d1d03c54f4b89620cb2dc17636bac7a67e5b87ab4c4b4df5dd32b2bafc39a05b"
         }
       ]
     },
     {
-      "identity": "ConditionalExpression:function:5f1b86f272d71acc0562f84571b379b4d5e700e3da6bb9744e452482f15d609e+1209:provisioning.length->false",
+      "identity": "ConditionalExpression:function:caf52c764450c5e9d0fd77605d24c1bed37dbcdcd8643411ce82cd6fa3e403b2+104:isRecord(value) && Object.hasOwn(value, \"gates\")->true",
       "file": "src/commands/init.ts",
       "kind": "equivalent",
       "status": "Survived",
-      "behaviour": "init self-checks its built-in provisioning argv and .npmrc template before writing files",
-      "domain": "provisionArgv() and npmrcTemplate() in src/provision.ts are fixed constants satisfying provisioningErrors()",
-      "argument": "provisionArgv() always includes --frozen-lockfile and --ignore-scripts with no forbidden flags, and npmrcTemplate() always includes ignore-scripts=true, so provisioningErrors(provisionArgv(), npmrcTemplate(), process.env) always returns an empty array.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "behaviour": "hasUserGates requires value to be a record owning a gates object",
+      "domain": "hasUserGates is file-private and called only inside try/catch on JSON.parse outputs in sameText and forceText",
+      "argument": "In sameText, line 109 already verified isRecord(left). In forceText, JSON.parse returns null, a primitive, an array, or a plain object: null.gates throws TypeError caught on line 125 returning generated.text, while primitives, arrays, and plain JSON objects without an own gates property have value.gates === undefined so isRecord(value.gates) returns false identically.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
           "path": "src/commands/init.ts",
-          "sha256": "0a74bceb68469a6ba3fc9aeffadb17b3502f31c11c194a43a90da6b64f995705"
-        },
-        {
-          "path": "src/provision.ts",
-          "sha256": "91265f6fec1b68b70af1fc1e57e7d6d335533ee52874c71e678bbcf986f75016"
+          "sha256": "d1d03c54f4b89620cb2dc17636bac7a67e5b87ab4c4b4df5dd32b2bafc39a05b"
         }
       ]
     },
     {
-      "identity": "ConditionalExpression:function:9642550b7607a88792ea9dad2d14d0af4bf60de208f06f1a487581f02b4a0815+101:existing === undefined->false",
+      "identity": "ConditionalExpression:function:ccc29fb9577d7a4f48b1566330bc543c3012262b7154dc076ea0eb2e80c538ff+101:existing === undefined->false",
       "file": "src/commands/init.ts",
       "kind": "equivalent",
       "status": "Survived",
       "behaviour": "sameText returns false when existing is undefined",
       "domain": "generated.text is always a string and JSON.parse(undefined) throws SyntaxError",
-      "argument": "When existing is undefined and the early guard is bypassed, exact/non-JSON comparison undefined === generated.text is false, and JSON parsing calls JSON.parse(undefined) which throws SyntaxError and returns false.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "argument": "When existing is undefined and the early guard is bypassed, exact/non-JSON comparison undefined === generated.text is false, and JSON comparison calls JSON.parse(undefined) which throws SyntaxError and returns false in catch.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
           "path": "src/commands/init.ts",
-          "sha256": "0a74bceb68469a6ba3fc9aeffadb17b3502f31c11c194a43a90da6b64f995705"
+          "sha256": "d1d03c54f4b89620cb2dc17636bac7a67e5b87ab4c4b4df5dd32b2bafc39a05b"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:ccc29fb9577d7a4f48b1566330bc543c3012262b7154dc076ea0eb2e80c538ff+362:!isRecord(left)->false",
+      "file": "src/commands/init.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "sameText returns false when existing JSON is not a plain object",
+      "domain": "Every generated .json file in generatedFiles() parses to a JSON object whose canonicalJson starts with '{'",
+      "argument": "When left is null, a primitive, or an array, hasUserGates(left) is false (leaving left unmutated) and canonicalJson(left) produces a non-object JSON value that can never equal canonicalJson(right) (always a JSON object), returning false identically.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/canonicalJson.ts",
+          "sha256": "afd3ad1bc11b5bb3bc79a67f2afcdf4fc95b2ef8b8ed88d8f11316e7e501809e"
+        },
+        {
+          "path": "src/commands/init.ts",
+          "sha256": "d1d03c54f4b89620cb2dc17636bac7a67e5b87ab4c4b4df5dd32b2bafc39a05b"
+        },
+        {
+          "path": "src/receipt.ts",
+          "sha256": "b6d28ceeb0a95b421e6b78a33db23614fe11c5883f17cb1fe788a5bb46bcb885"
+        },
+        {
+          "path": "src/templates/config.ts",
+          "sha256": "684e5a3336648acb1d0890371a4dd0d88a9c00499e97f7cfcb453b292fe2c171"
+        },
+        {
+          "path": "src/templates/lock.ts",
+          "sha256": "197ca59b5422f46f77ac51226d914c355a3e42f32703389e82dd8530c9e7cd2c"
+        },
+        {
+          "path": "src/templates/runtime.ts",
+          "sha256": "e691e78ade89dbbb17c7e556fdd1b0acbb630e8b67ae9cf820d7d5db3a1a9482"
+        }
+      ]
+    },
+    {
+      "identity": "LogicalOperator:function:caf52c764450c5e9d0fd77605d24c1bed37dbcdcd8643411ce82cd6fa3e403b2+104:isRecord(value) && Object.hasOwn(value, \"gates\")->isRecord(value) || Object.hasOwn(value, \"gates\")",
+      "file": "src/commands/init.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "hasUserGates checks both isRecord(value) and own gates property before checking isRecord(value.gates)",
+      "domain": "hasUserGates is file-private and called only inside try/catch on JSON.parse outputs in sameText and forceText",
+      "argument": "Relaxing && to || still evaluates isRecord(value.gates): for null, Object.hasOwn(null, 'gates') throws TypeError caught by forceText returning generated.text; for primitives, arrays, and plain JSON objects without own gates, value.gates is undefined so isRecord(value.gates) is false identically.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/commands/init.ts",
+          "sha256": "d1d03c54f4b89620cb2dc17636bac7a67e5b87ab4c4b4df5dd32b2bafc39a05b"
         }
       ]
     },
@@ -97,10 +147,15 @@
       "status": "Timeout",
       "behaviour": "Argument-parsing loop advances index across args",
       "domain": "Indexed for-loop over args in parse()",
-      "argument": "Decrementing index in the loop update cancels the args[++index] advance on any two-token value flag (--ci-profile, --approver, --app-slug, --repo-kind, --why-adrs, --glossary), oscillating index between i and i + 1 forever until killed by timeout.",
-      "evidence": "Confirmed nontermination via isolated single-mutant replay in local G6 slow lane on PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
-      "assumptions": []
+      "argument": "Decrementing index in the loop update cancels the args[++index] advance on any two-token value flag (--repo-kind, --why-adrs, --glossary, --ci-profile, --approver, --app-slug), oscillating index between i and i + 1 forever until Stryker hits the loop limit.",
+      "evidence": "Confirmed deterministic nontermination (Hit limit reached (42102/42100)) in final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/commands/init.ts",
+          "sha256": "d1d03c54f4b89620cb2dc17636bac7a67e5b87ab4c4b4df5dd32b2bafc39a05b"
+        }
+      ]
     },
     {
       "identity": "BlockStatement:function:0fae60910ba052b120962fd5f74dde92296a8a71b2950e589bfdc16f955617ac+485:{\n    suffix++;\n  }->{}",
@@ -110,9 +165,14 @@
       "behaviour": "Common-suffix loop increments suffix on each matching trailing line",
       "domain": "While-loop computing common suffix length in unifiedDiff()",
       "argument": "Replacing { suffix++; } with {} never advances suffix when a trailing line matches, causing nontermination.",
-      "evidence": "Confirmed nontermination via isolated single-mutant replay in local G6 slow lane on PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
-      "assumptions": []
+      "evidence": "Confirmed deterministic nontermination (Hit limit reached (26001/26000)) in final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/diff.ts",
+          "sha256": "24e08b62c5b76dfe1cb918634a5576a0b9c85c16587821c840dfa6c52d6cd3cd"
+        }
+      ]
     },
     {
       "identity": "ConditionalExpression:function:0fae60910ba052b120962fd5f74dde92296a8a71b2950e589bfdc16f955617ac+215:prefix < left.length && prefix < right.length->true",
@@ -122,8 +182,8 @@
       "behaviour": "Common-prefix loop stops at the first differing line or shorter array end",
       "domain": "before !== after guarantees left and right differ at some index < max(left.length, right.length)",
       "argument": "Because before === after returns early on line 7, left and right cannot be identical. Once prefix reaches the shorter array's length, one element is undefined and the other is a string, so left[prefix] === right[prefix] is false and terminates at the exact same prefix.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
           "path": "src/diff.ts",
@@ -139,8 +199,8 @@
       "behaviour": "Common-prefix loop stops when left ends before right",
       "domain": "before !== after guarantees left[left.length] (undefined) !== right[left.length] (string)",
       "argument": "If left is shorter than right and all its lines match, at prefix === left.length left[prefix] is undefined while right[prefix] is a string, so left[prefix] === right[prefix] is false and terminates identically.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
           "path": "src/diff.ts",
@@ -156,8 +216,8 @@
       "behaviour": "Common-prefix loop stops when right ends before left",
       "domain": "before !== after guarantees left[right.length] (string) !== right[right.length] (undefined)",
       "argument": "If right is shorter than left and all its lines match, at prefix === right.length right[prefix] is undefined while left[prefix] is a string, so left[prefix] === right[prefix] is false and terminates identically.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
           "path": "src/diff.ts",
@@ -173,8 +233,8 @@
       "behaviour": "Common-prefix loop upper bound on left",
       "domain": "before !== after guarantees left and right cannot both be undefined at prefix === left.length",
       "argument": "At prefix === left.length, left[prefix] is undefined; since before !== after, either prefix < right.length (right[prefix] is a string, unequal) or both already differed earlier, so the loop exits identically.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
           "path": "src/diff.ts",
@@ -190,8 +250,8 @@
       "behaviour": "Common-prefix loop upper bound on right",
       "domain": "before !== after guarantees left and right cannot both be undefined at prefix === right.length",
       "argument": "At prefix === right.length, right[prefix] is undefined; since before !== after, either prefix < left.length (left[prefix] is a string, unequal) or both already differed earlier, so the loop exits identically.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
           "path": "src/diff.ts",
@@ -207,9 +267,14 @@
       "behaviour": "Common-prefix loop requires both bounds and line equality",
       "domain": "While-loop condition in unifiedDiff()",
       "argument": "Replacing && with || makes the loop stay true for all prefix >= max(left.length, right.length) because undefined === undefined is true, causing nontermination.",
-      "evidence": "Confirmed nontermination via isolated single-mutant replay in local G6 slow lane on PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
-      "assumptions": []
+      "evidence": "Confirmed deterministic nontermination (Hit limit reached (54501/54500)) in final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/diff.ts",
+          "sha256": "24e08b62c5b76dfe1cb918634a5576a0b9c85c16587821c840dfa6c52d6cd3cd"
+        }
+      ]
     },
     {
       "identity": "LogicalOperator:function:0fae60910ba052b120962fd5f74dde92296a8a71b2950e589bfdc16f955617ac+215:prefix < left.length && prefix < right.length->prefix < left.length || prefix < right.length",
@@ -219,8 +284,8 @@
       "behaviour": "Common-prefix loop bounds conjunction",
       "domain": "before !== after guarantees a string vs undefined mismatch at min(left.length, right.length)",
       "argument": "Relaxing && to || only allows prefix to reach min(left.length, right.length) when one array is a strict prefix of the other, where left[prefix] === right[prefix] compares string to undefined and returns false identically.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
           "path": "src/diff.ts",
@@ -236,9 +301,14 @@
       "behaviour": "Common-suffix loop requires both bounds and trailing-line equality",
       "domain": "While-loop condition in unifiedDiff()",
       "argument": "Replacing && with || makes the loop stay true for all suffix >= max(left.length, right.length) because out-of-range negative indices both evaluate to undefined === undefined, causing nontermination.",
-      "evidence": "Confirmed nontermination via isolated single-mutant replay in local G6 slow lane on PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
-      "assumptions": []
+      "evidence": "Confirmed deterministic nontermination (Hit limit reached (28801/28800)) in final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/diff.ts",
+          "sha256": "24e08b62c5b76dfe1cb918634a5576a0b9c85c16587821c840dfa6c52d6cd3cd"
+        }
+      ]
     },
     {
       "identity": "UpdateOperator:function:0fae60910ba052b120962fd5f74dde92296a8a71b2950e589bfdc16f955617ac+296:prefix++->prefix--",
@@ -248,9 +318,14 @@
       "behaviour": "Common-prefix loop increments prefix",
       "domain": "While-loop in unifiedDiff()",
       "argument": "Decrementing prefix instead of incrementing moves prefix negative on any shared prefix line, where left[prefix] === right[prefix] (undefined === undefined) holds forever, causing nontermination.",
-      "evidence": "Confirmed nontermination via isolated single-mutant replay in local G6 slow lane on PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
-      "assumptions": []
+      "evidence": "Confirmed deterministic nontermination (Hit limit reached (51701/51700)) in final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/diff.ts",
+          "sha256": "24e08b62c5b76dfe1cb918634a5576a0b9c85c16587821c840dfa6c52d6cd3cd"
+        }
+      ]
     },
     {
       "identity": "UpdateOperator:function:0fae60910ba052b120962fd5f74dde92296a8a71b2950e589bfdc16f955617ac+491:suffix++->suffix--",
@@ -260,207 +335,958 @@
       "behaviour": "Common-suffix loop increments suffix",
       "domain": "While-loop in unifiedDiff()",
       "argument": "Decrementing suffix instead of incrementing moves suffix negative on any shared trailing line, where out-of-range indices evaluate to undefined === undefined forever, causing nontermination.",
-      "evidence": "Confirmed nontermination via isolated single-mutant replay in local G6 slow lane on PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
-      "assumptions": []
+      "evidence": "Confirmed deterministic nontermination (Hit limit reached (26001/26000)) in final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/diff.ts",
+          "sha256": "24e08b62c5b76dfe1cb918634a5576a0b9c85c16587821c840dfa6c52d6cd3cd"
+        }
+      ]
     },
     {
-      "identity": "BlockStatement:function:ccc90ae7b49eae5bb499fcb8ab33729c61f69a3057e0be310dd77b962cd41d54+281:{\n    return undefined;\n  }->{}",
-      "file": "src/gates/protectedFields.ts",
+      "identity": "ArithmeticOperator:function:13d994b25961a5e36e7dd1e148496dc2350c56d8cce85d6fe9eb7c2e4497f7df+176:index + 1->index - 1",
+      "file": "src/gates/effectiveConfig.ts",
       "kind": "equivalent",
       "status": "Survived",
-      "behaviour": "parse returns undefined when JSON.parse throws",
+      "behaviour": "stripJsComments loop header advances by at least one index via Math.max(index + 1, resume)",
+      "domain": "Line 87 assigns resume = index + 1 before any branch and every jump assigns resume >= index + 1",
+      "argument": "Because every iteration sets resume >= index + 1 (line 87 sets index + 1; lines 92, 100, and 104 only advance further), resume > index - 1 always holds, so Math.max(index - 1, resume) equals resume === Math.max(index + 1, resume) on every step.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ArithmeticOperator:function:13d994b25961a5e36e7dd1e148496dc2350c56d8cce85d6fe9eb7c2e4497f7df+239:index + 1->index - 1",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "stripJsComments initializes default next resume position to index + 1",
+      "domain": "Loop header computes index = Math.max(index + 1, resume)",
+      "argument": "Whenever a branch does not overwrite resume with a larger jump (lines 92, 100, 104), the loop header evaluates Math.max(index + 1, index - 1) === index + 1 identically.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ArithmeticOperator:function:7c6356de32bea3aaa9379bff38351236f18d03275782f98502906d6f5567f2ca+329:index + 1->index - 1",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "arrayItems copies the escaped character after a backslash inside a double-quoted item",
+      "domain": "arrayItems feeds only hookRefs() -> resolveRef(), which rejects any ref containing a backslash",
+      "argument": "Line 185 already appended '\\' to current and line 188 skips the escaped character so quote-state tracking is unchanged; stripQuotes() preserves internal backslashes, so resolveRef() line 285 (/[*?\\\\]/u) rejects the item identically regardless of which character followed '\\'.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ArithmeticOperator:function:eae109f0ae80580dc5c5a5f2532bf5ffe3cdaf6771ea7b1c03ac2196f90ee01f+200:index + 1->index - 1",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parseJsonc loop header advances by at least one index via Math.max(index + 1, resume)",
+      "domain": "Line 49 assigns resume = index + 1 before any branch and every jump assigns resume >= index + 1",
+      "argument": "Because every iteration sets resume >= index + 1 (line 49 sets index + 1; lines 54, 62, and 67 only advance further), resume > index - 1 always holds, so Math.max(index - 1, resume) equals resume === Math.max(index + 1, resume) on every step.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ArithmeticOperator:function:eae109f0ae80580dc5c5a5f2532bf5ffe3cdaf6771ea7b1c03ac2196f90ee01f+270:index + 1->index - 1",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parseJsonc initializes default next resume position to index + 1",
+      "domain": "Loop header computes index = Math.max(index + 1, resume)",
+      "argument": "Whenever a branch does not overwrite resume with a larger jump (lines 54, 62, 67), the loop header evaluates Math.max(index + 1, index - 1) === index + 1 identically.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "AssignmentOperator:function:2947e154ef8f74b91f068fd0890103eeaed848c6a5262441a843076a391be3a2+141:index += 1->index -= 1",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "temporal",
+      "status": "Timeout",
+      "behaviour": "findOutsideQuotes advances index forward through raw",
+      "domain": "Indexed for-loop in findOutsideQuotes()",
+      "argument": "Decrementing index instead of incrementing moves index negative while index < raw.length remains true forever, causing nontermination.",
+      "evidence": "Confirmed deterministic nontermination (Hit limit reached (491601/491600)) in final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "AssignmentOperator:function:2947e154ef8f74b91f068fd0890103eeaed848c6a5262441a843076a391be3a2+239:index += 1->index -= 1",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "temporal",
+      "status": "Timeout",
+      "behaviour": "findOutsideQuotes skips the escaped character after a backslash in double quotes",
+      "domain": "Indexed for-loop in findOutsideQuotes()",
+      "argument": "Decrementing index by 1 before the for-loop's index += 1 pins index on the backslash character forever inside any double-quoted escape, causing nontermination.",
+      "evidence": "Confirmed deterministic nontermination (Hit limit reached (301/300)) in final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "AssignmentOperator:function:7c6356de32bea3aaa9379bff38351236f18d03275782f98502906d6f5567f2ca+177:index += 1->index -= 1",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "temporal",
+      "status": "Timeout",
+      "behaviour": "arrayItems advances index forward through bracketed array content",
+      "domain": "Indexed for-loop in arrayItems()",
+      "argument": "Decrementing index instead of incrementing moves index negative while index < content.length remains true forever, causing nontermination.",
+      "evidence": "Confirmed deterministic nontermination (Hit limit reached (23502/23500)) in final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "AssignmentOperator:function:7c6356de32bea3aaa9379bff38351236f18d03275782f98502906d6f5567f2ca+355:index += 1->index -= 1",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "temporal",
+      "status": "Timeout",
+      "behaviour": "arrayItems skips the escaped character after a backslash in double quotes",
+      "domain": "Indexed for-loop in arrayItems()",
+      "argument": "Decrementing index by 1 before the for-loop's index += 1 pins index on the backslash character forever inside any double-quoted escape, causing nontermination.",
+      "evidence": "Confirmed deterministic nontermination (Hit limit reached (101/100)) in final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "AssignmentOperator:function:ba0616315cb0ea36e23c9505a3ba3d4cc46ec6bde8bc340ad8cb93a730ce9cb1+1166:index += 1->index -= 1",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "temporal",
+      "status": "Timeout",
+      "behaviour": "effectiveProtectedPaths iterates through merge parent trees",
+      "domain": "Indexed for-loop over merged parents in effectiveProtectedPaths()",
+      "argument": "Decrementing index instead of incrementing moves index negative while index < merged.length remains true forever whenever merged is non-empty, causing nontermination.",
+      "evidence": "Confirmed deterministic nontermination (Hit limit reached (301/300)) in final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "BlockStatement:function:eae109f0ae80580dc5c5a5f2532bf5ffe3cdaf6771ea7b1c03ac2196f90ee01f+1249:{\n    return undefined;\n  }->{}",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parseJsonc returns undefined when JSON.parse throws",
       "domain": "ECMAScript function return semantics",
-      "argument": "An empty catch block at the end of parse() falls off the end of the function and implicitly returns undefined, identical to return undefined.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "argument": "An empty catch block at the end of parseJsonc() falls off the end of the function and implicitly returns undefined, identical to return undefined.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
-          "path": "src/gates/protectedFields.ts",
-          "sha256": "986b0c10b0ce6251a531ed905f651b3b037e754125010a4b5178455f627c24b8"
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
         }
       ]
     },
     {
-      "identity": "ConditionalExpression:function:ccc90ae7b49eae5bb499fcb8ab33729c61f69a3057e0be310dd77b962cd41d54+171:typeof value === \"object\" && value !== null && !Array.isArray(value)->true",
+      "identity": "CallExpression:function:b4dd1aa6a24d3f588d7b479870af255ff49072dd37ee47d170b022d641a8a750+667:visited.add(visitKey);->;",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "temporal",
+      "status": "Timeout",
+      "behaviour": "resolveEffectiveProtected records each visited (kind, file) pair to break config reference cycles",
+      "domain": "Recursive graph traversal in resolveEffectiveProtected()",
+      "argument": "Removing visited.add(visitKey) leaves visited permanently empty, causing unbounded mutual recursion on any cyclic config reference until Stryker hits the loop limit.",
+      "evidence": "Confirmed deterministic nontermination (Hit limit reached (33801/33800)) in final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:313bb9f63dfc5e4a143f7d829779fd3504f475cc87f1e1e180633ff2858f5fcb+171:item !== \"//\"->true",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "jsonRefs skips Biome's '//' root-inheritance sentinel in extends",
+      "domain": "resolveRef() line 285 rejects all POSIX-absolute refs via posix.isAbsolute(ref)",
+      "argument": "Allowing item === '//' into refs passes '//' to resolveRef(), where posix.isAbsolute('//') is true and returns undefined immediately, so visit() skips it identically.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:313bb9f63dfc5e4a143f7d829779fd3504f475cc87f1e1e180633ff2858f5fcb+320:typeof ref === \"object\"->true",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "jsonRefs checks that each tsconfig references entry is an object with a string path",
+      "domain": "data comes from JSON.parse so truthy non-objects are primitives (boolean/number/string) that lack a string .path property",
+      "argument": "In JSON data, any truthy non-object ref is a boolean, number, or string; reading (ref as { path?: unknown }).path yields undefined, so typeof ref.path === 'string' is false identically.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:313bb9f63dfc5e4a143f7d829779fd3504f475cc87f1e1e180633ff2858f5fcb+803:typeof vitest === \"object\"->true",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "jsonRefs checks that data.vitest is an object with a string configFile",
+      "domain": "data comes from JSON.parse so truthy non-objects are primitives (boolean/number/string) that lack a string .configFile property",
+      "argument": "In JSON data, any truthy non-object vitest value is a boolean, number, or string; reading vitest.configFile yields undefined, so typeof vitest.configFile === 'string' is false identically.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:7631b785aad6befd016dd93fc39add181b6c3b2ad1bbefdd76a45053becdf8d4+89:left > right->false",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "comparePath sorts paths lexicographically using a 3-way comparator",
+      "domain": "V8 Array.prototype.sort (TimSort) only tests comparator(b, a) < 0 for ordering",
+      "argument": "Because left < right returns -1 and V8's stable TimSort only branches on comparator(b, a) < 0, returning 0 vs 1 when left >= right yields the identical sorted array on every input.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": ".superman/ci/bootstrap.json",
+          "sha256": "f027afedd08c8f32ed325b774ec43287c4ccdadfd76f181368176939edc0d381"
+        },
+        {
+          "path": ".superman/ci/tool-assets.json",
+          "sha256": "beeff5450320905abc79e509a9139e179be7e659e1ac9138011176488742272e"
+        },
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:7631b785aad6befd016dd93fc39add181b6c3b2ad1bbefdd76a45053becdf8d4+89:left > right->true",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "comparePath sorts paths lexicographically using a 3-way comparator",
+      "domain": "V8 Array.prototype.sort (TimSort) only tests comparator(b, a) < 0 for ordering and all inputs come from Set/Map keys",
+      "argument": "Because left < right returns -1 and V8's stable TimSort only branches on comparator(b, a) < 0 (and Set/Map keys are distinct), returning 1 vs 0 when left >= right yields the identical sorted array on every input.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": ".superman/ci/bootstrap.json",
+          "sha256": "f027afedd08c8f32ed325b774ec43287c4ccdadfd76f181368176939edc0d381"
+        },
+        {
+          "path": ".superman/ci/tool-assets.json",
+          "sha256": "beeff5450320905abc79e509a9139e179be7e659e1ac9138011176488742272e"
+        },
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:7c6356de32bea3aaa9379bff38351236f18d03275782f98502906d6f5567f2ca+580:value->true",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "arrayItems omits empty comma-separated tokens",
+      "domain": "resolveRef() line 285 rejects empty refs via if (!ref || ...)",
+      "argument": "Pushing an empty string '' into refs passes ref = '' to resolveRef(), where !ref immediately returns undefined and visit() skips it identically.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:7c6356de32bea3aaa9379bff38351236f18d03275782f98502906d6f5567f2ca+713:value->true",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "arrayItems omits an empty trailing token",
+      "domain": "resolveRef() line 285 rejects empty refs via if (!ref || ...)",
+      "argument": "Pushing an empty string '' into refs passes ref = '' to resolveRef(), where !ref immediately returns undefined and visit() skips it identically.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:8bdd1fb53d2dc77a112a45fe99241dfea123ca1aa1f5ff47897574e1cdf68a80+399:/\\.cjs$/iu.test(relative)->true",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "esmExtensionCandidates maps a .cjs relative path to a .cts candidate",
+      "domain": "resolveRef() line 294 already tests relative itself before ...esmExtensionCandidates(relative)",
+      "argument": "When relative does not end in .cjs, relative.replace(/\\.cjs$/iu, '.cts') returns relative unchanged; because candidates already starts with relative on line 294, re-testing relative in byKey is a no-op.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:aed5a6aa861ed4769ebe3e4756ff81eeb9ef06fb824263efffa6bc21c2a877da+489:specifier->true",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "extractRefs pushes non-empty JS import/export/require specifiers",
+      "domain": "Both capture groups in JS_IMPORT use ([^\"']+) requiring at least one character",
+      "argument": "Every JS_IMPORT match captures at least one non-quote character in either match[1] or match[2], so specifier = match[1] ?? match[2] is always a non-empty truthy string.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:b4dd1aa6a24d3f588d7b479870af255ff49072dd37ee47d170b022d641a8a750+632:visited.has(visitKey)->false",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "temporal",
+      "status": "Timeout",
+      "behaviour": "resolveEffectiveProtected skips already-visited (kind, file) nodes",
+      "domain": "Cycle-breaking guard in resolveEffectiveProtected()",
+      "argument": "Bypassing if (visited.has(visitKey)) return prevents termination on any cyclic config reference, causing unbounded recursion until Stryker hits the loop limit.",
+      "evidence": "Confirmed deterministic nontermination (Hit limit reached (36601/36600)) in final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:ba0616315cb0ea36e23c9505a3ba3d4cc46ec6bde8bc340ad8cb93a730ce9cb1+1604:!errors.has(error.file)->true",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "effectiveProtectedPaths deduplicates config errors by file across snapshots",
+      "domain": "extractRefs() emits only one constant error string ('invalid config JSON')",
+      "argument": "Every error in result.errors has message === 'invalid config JSON' (line 253, the sole error producer), so overwriting errors.set(error.file, error.message) when the key already exists stores the exact same value.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:d082efac9ad0698967b967549f4c9b245ad3448f80766f0850449b47f1503793+1398:value->true",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "hookRefs omits empty scalar values after a header",
+      "domain": "resolveRef() line 285 rejects empty refs via if (!ref || ...)",
+      "argument": "Pushing '' into refs passes ref = '' to resolveRef(), where !ref immediately returns undefined and visit() skips it identically.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:d082efac9ad0698967b967549f4c9b245ad3448f80766f0850449b47f1503793+655:blockIndent !== undefined->true",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "hookRefs only matches YAML block-list items while inside an active blockIndent section",
+      "domain": "In ECMAScript, comparing any number indent >= undefined evaluates to indent >= NaN === false",
+      "argument": "When blockIndent is undefined, indent >= blockIndent is always false, so the list-item branch on line 226 is never entered and line 231 merely reassigns blockIndent = undefined, leaving behavior identical.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:d082efac9ad0698967b967549f4c9b245ad3448f80766f0850449b47f1503793+832:value->true",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "hookRefs omits empty YAML block-list item values",
+      "domain": "resolveRef() line 285 rejects empty refs via if (!ref || ...)",
+      "argument": "Pushing '' into refs passes ref = '' to resolveRef(), where !ref immediately returns undefined and visit() skips it identically.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:de06ec0305dd9f6af928b4b53c19e7227c3e4e915131ecbd8b4de45097878042+500:/^\\.superman\\/deno\\.json$/iu.test(normalized)->false",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "configRootKind classifies .superman/deno.json as kind 'deno'",
+      "domain": "Line 32's /(?:^|\\/)deno\\.jsonc?/iu pattern already matches .superman/deno.json and returns 'deno'",
+      "argument": "Because line 32 checks /(?:^|\\/)(?:deno\\.jsonc?|import_map[^/]*\\.json)$/iu first and matches '.superman/deno.json', line 34 is wholly subsumed by line 32 and never reached for that path.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:eae109f0ae80580dc5c5a5f2532bf5ffe3cdaf6771ea7b1c03ac2196f90ee01f+847:end < 0->false",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parseJsonc rejects an unterminated /* block comment by returning undefined",
+      "domain": "An unquoted '*' token is invalid in RFC 8259 JSON and always makes JSON.parse throw SyntaxError",
+      "argument": "When end === -1 and if (end < 0) is bypassed, resume becomes 1 so the loop advances to index + 1 ('*') and appends '*' outside quotes to cleaned; JSON.parse(cleaned) then always throws SyntaxError and catch returns undefined identically.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "EqualityOperator:function:13d994b25961a5e36e7dd1e148496dc2350c56d8cce85d6fe9eb7c2e4497f7df+138:index < text.length->index <= text.length",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "stripJsComments stops at the end of text",
+      "domain": "stripJsComments feeds only JS_IMPORT, whose alternatives all end with a quote or closing parenthesis",
+      "argument": "At index === text.length, text[index] is undefined and appends literal 'undefined' after the end of out; trailing word characters after the final delimiter cannot create, alter, or extend any quote- or paren-terminated JS_IMPORT match.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "EqualityOperator:function:13d994b25961a5e36e7dd1e148496dc2350c56d8cce85d6fe9eb7c2e4497f7df+647:newline < 0->newline <= 0",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "stripJsComments advances to text.length when a // comment has no trailing newline",
+      "domain": "text.startsWith('//', index) with index >= 0 implies text[index] === '/' so text.indexOf('\\n', index) is never 0",
+      "argument": "Because text[index] is '/' rather than '\\n', newline = text.indexOf('\\n', index) is either -1 or >= index + 2 >= 2; newline === 0 is impossible, making newline <= 0 identical to newline < 0.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "EqualityOperator:function:13d994b25961a5e36e7dd1e148496dc2350c56d8cce85d6fe9eb7c2e4497f7df+817:end < 0->end <= 0",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "stripJsComments advances to text.length when a /* comment has no closing */",
+      "domain": "text.indexOf('*/', index + 2) with index >= 0 starts searching at offset >= 2",
+      "argument": "Because index >= 0, text.indexOf('*/', index + 2) can only return -1 or an index >= 2; end === 0 is impossible, making end <= 0 identical to end < 0.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "EqualityOperator:function:2947e154ef8f74b91f068fd0890103eeaed848c6a5262441a843076a391be3a2+121:index < raw.length->index <= raw.length",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "findOutsideQuotes stops at raw.length",
+      "domain": "target is always '#' or ']', and quote is '\"', \"'\", or undefined — none equal undefined",
+      "argument": "At index === raw.length, ch is undefined, which matches none of '\\\\', quote, '\"', \"'\", or target; the extra iteration is a no-op and the function returns -1 identically.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "EqualityOperator:function:2947e154ef8f74b91f068fd0890103eeaed848c6a5262441a843076a391be3a2+121:index < raw.length->index >= raw.length",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "temporal",
+      "status": "Timeout",
+      "behaviour": "findOutsideQuotes iterates while index < raw.length",
+      "domain": "Indexed for-loop in findOutsideQuotes()",
+      "argument": "When raw is empty (raw.length === 0), index = 0 >= 0 is true and index += 1 keeps index >= 0 forever, causing nontermination.",
+      "evidence": "Confirmed deterministic nontermination (Hit limit reached (527801/527800)) in final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "EqualityOperator:function:7631b785aad6befd016dd93fc39add181b6c3b2ad1bbefdd76a45053becdf8d4+69:left < right->left <= right",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "comparePath orders distinct path strings lexicographically",
+      "domain": "V8 Array.prototype.sort (TimSort) never compares an element to itself and formatResult() sorts unique Set/Map keys",
+      "argument": "comparePath is called exclusively by formatResult() on keys from a ReadonlySet<string> (paths) and a ReadonlyMap<string, string> (errors). Because all keys are distinct and V8's TimSort never compares an element against itself, left === right never occurs, so left <= right behaves identically to left < right.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": ".superman/ci/bootstrap.json",
+          "sha256": "f027afedd08c8f32ed325b774ec43287c4ccdadfd76f181368176939edc0d381"
+        },
+        {
+          "path": ".superman/ci/tool-assets.json",
+          "sha256": "beeff5450320905abc79e509a9139e179be7e659e1ac9138011176488742272e"
+        },
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "EqualityOperator:function:7631b785aad6befd016dd93fc39add181b6c3b2ad1bbefdd76a45053becdf8d4+89:left > right->left <= right",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "comparePath sorts paths lexicographically using a 3-way comparator",
+      "domain": "V8 Array.prototype.sort (TimSort) only tests comparator(b, a) < 0 for ordering",
+      "argument": "In the else branch of left < right, both 0 and 1 are non-negative, and V8's TimSort only branches on comparator(b, a) < 0, yielding the identical sorted array on every input.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": ".superman/ci/bootstrap.json",
+          "sha256": "f027afedd08c8f32ed325b774ec43287c4ccdadfd76f181368176939edc0d381"
+        },
+        {
+          "path": ".superman/ci/tool-assets.json",
+          "sha256": "beeff5450320905abc79e509a9139e179be7e659e1ac9138011176488742272e"
+        },
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "EqualityOperator:function:7631b785aad6befd016dd93fc39add181b6c3b2ad1bbefdd76a45053becdf8d4+89:left > right->left >= right",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "comparePath sorts paths lexicographically using a 3-way comparator",
+      "domain": "V8 Array.prototype.sort (TimSort) only tests comparator(b, a) < 0 for ordering",
+      "argument": "In the else branch of left < right, left >= right is always true (returning 1 vs 0 on equality); V8's TimSort only branches on comparator(b, a) < 0, yielding the identical sorted array on every input.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": ".superman/ci/bootstrap.json",
+          "sha256": "f027afedd08c8f32ed325b774ec43287c4ccdadfd76f181368176939edc0d381"
+        },
+        {
+          "path": ".superman/ci/tool-assets.json",
+          "sha256": "beeff5450320905abc79e509a9139e179be7e659e1ac9138011176488742272e"
+        },
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "EqualityOperator:function:ba0616315cb0ea36e23c9505a3ba3d4cc46ec6bde8bc340ad8cb93a730ce9cb1+1143:index < merged.length->index <= merged.length",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "effectiveProtectedPaths loops over merged parent trees",
+      "domain": "mergedTrees.length === merged.length and line 404 guards if (objects)",
+      "argument": "At index === merged.length, mergedTrees[index] is undefined and if (objects) skips the iteration identically to terminating at index < merged.length.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "EqualityOperator:function:d082efac9ad0698967b967549f4c9b245ad3448f80766f0850449b47f1503793+1234:close >= 0->close > 0",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "hookRefs checks whether a bracketed list closes on the same line",
+      "domain": "Line 238 already verified rest.startsWith('['), so rest[0] is '[' and never ']'",
+      "argument": "Because rest[0] === '[', findOutsideQuotes(rest, ']') can only return -1 or an index >= 1; close === 0 is impossible, so close > 0 is identical to close >= 0.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "EqualityOperator:function:eae109f0ae80580dc5c5a5f2532bf5ffe3cdaf6771ea7b1c03ac2196f90ee01f+700:newline < 0->newline <= 0",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parseJsonc advances to text.length when a // comment has no trailing newline",
+      "domain": "text.startsWith('//', index) with index >= 0 implies text[index] === '/' so text.indexOf('\\n', index) is never 0",
+      "argument": "Because text[index] is '/' rather than '\\n', newline = text.indexOf('\\n', index) is either -1 or >= index + 2 >= 2; newline === 0 is impossible, making newline <= 0 identical to newline < 0.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "EqualityOperator:function:eae109f0ae80580dc5c5a5f2532bf5ffe3cdaf6771ea7b1c03ac2196f90ee01f+847:end < 0->end <= 0",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parseJsonc rejects an unterminated /* comment",
+      "domain": "text.indexOf('*/', index + 2) with index >= 0 starts searching at offset >= 2",
+      "argument": "Because index >= 0, text.indexOf('*/', index + 2) can only return -1 or an index >= 2; end === 0 is impossible, making end <= 0 identical to end < 0.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "LogicalOperator:function:7c6356de32bea3aaa9379bff38351236f18d03275782f98502906d6f5567f2ca+321:content[index + 1] ?? \"\"->content[index + 1] && \"\"",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "arrayItems appends the escaped character (or empty string at EOF) inside a double-quoted item",
+      "domain": "arrayItems feeds only hookRefs() -> resolveRef(), which rejects any ref containing '\\'",
+      "argument": "Line 185 already appended '\\' to current and line 188 advances past the escaped character; appending '' (or 'undefined' at EOF) still leaves '\\' inside current so resolveRef() line 285 rejects it identically.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "Regex:function:8bdd1fb53d2dc77a112a45fe99241dfea123ca1aa1f5ff47897574e1cdf68a80+399:/\\.cjs$/iu->/\\.cjs/iu",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "esmExtensionCandidates maps a trailing .cjs extension to .cts",
+      "domain": "The replacement on line 275 still uses anchored /\\.cjs$/iu and candidates already includes relative on line 294",
+      "argument": "When relative contains '.cjs' only in the middle (not at the end), relative.replace(/\\.cjs$/iu, '.cts') returns relative unchanged, which is already the first entry of candidates on line 294.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "Regex:function:de06ec0305dd9f6af928b4b53c19e7227c3e4e915131ecbd8b4de45097878042+500:/^\\.superman\\/deno\\.json$/iu->/\\.superman\\/deno\\.json$/iu",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "configRootKind classifies .superman/deno.json as kind 'deno'",
+      "domain": "Line 32 already matches every path ending in /deno.json via /(?:^|\\/)(?:deno\\.jsonc?|import_map[^/]*\\.json)$/iu",
+      "argument": "Any path matching /\\.superman\\/deno\\.json$/iu ends with '/deno.json', which line 32 already matches and classifies as 'deno' before line 34 executes.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "Regex:statement:9781a7f4c409d4dce7ae719b5d8bef4e997cd3b4c1a538da3f33cef4a1aaae35+20:/(?:^|[;\\r\\n\\u2028\\u2029}])\\s*(?:import\\s+(?:[^;]*?\\sfrom\\s*)?|export\\s+[^;]*?\\sfrom\\s*)[\"']([^\"']+)[\"']|\\b(?:require|import)\\s*\\(\\s*[\"']([^\"']+)[\"']\\s*\\)/gu->/(?:^|[;\\r\\n\\u2028\\u2029}])\\s*(?:import\\s+(?:[^;]*?\\sfrom\\s*)?|export\\s[^;]*?\\sfrom\\s*)[\"']([^\"']+)[\"']|\\b(?:require|import)\\s*\\(\\s*[\"']([^\"']+)[\"']\\s*\\)/gu",
+      "file": "src/gates/effectiveConfig.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "JS_IMPORT matches static export ... from '...' statements with one or more spaces after export",
+      "domain": "Regular-language identity: every whitespace character satisfies [^;]",
+      "argument": "Because [^;]*? matches whitespace characters as well as non-whitespace characters, export\\s[^;]*?\\sfrom\\s* accepts the exact same language and produces the exact same capture groups as export\\s+[^;]*?\\sfrom\\s* on every input.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/gates/effectiveConfig.ts",
+          "sha256": "22dfa24164d8f178a5b288e96a798bef8d840812d112f2c5ce860bac75c86656"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:954de12fa35af41543e27a10b64e4fe66e0aff8b36f0c56dee2656f35e7e3a0e+1456:after.state === \"object\"->true",
       "file": "src/gates/protectedFields.ts",
       "kind": "equivalent",
       "status": "Survived",
-      "behaviour": "parse restricts JSON roots to plain objects before lookup",
-      "domain": "parse() is file-private and its result is consumed exclusively by lookup() with non-empty JSON pointers",
-      "argument": "lookup() checks typeof current !== 'object' || current === null || Array.isArray(current) on the first pointer segment, returning { found: false } for any non-object root identically to receiving undefined from parse().",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "behaviour": "protectedFieldChanges extracts after.value only when after is a parsed JSON object",
+      "domain": "Line 89 already exited on after.state === 'invalid', so after is either { state: 'object', value } or { state: 'absent' }",
+      "argument": "When after.state === 'absent', the object has no 'value' property, so (after as { value?: Json }).value evaluates to undefined identically to the ternary's false branch.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
           "path": "src/gates/protectedFields.ts",
-          "sha256": "986b0c10b0ce6251a531ed905f651b3b037e754125010a4b5178455f627c24b8"
+          "sha256": "2b73eb21dd5dbe76c3f497ffbbce2c139e76c79587c4485dbb2f6237fb1371e3"
         }
       ]
     },
     {
-      "identity": "ConditionalExpression:function:ccc90ae7b49eae5bb499fcb8ab33729c61f69a3057e0be310dd77b962cd41d54+171:typeof value === \"object\" && value !== null->true",
+      "identity": "ConditionalExpression:function:954de12fa35af41543e27a10b64e4fe66e0aff8b36f0c56dee2656f35e7e3a0e+2169:before.state === \"object\"->true",
       "file": "src/gates/protectedFields.ts",
       "kind": "equivalent",
       "status": "Survived",
-      "behaviour": "parse restricts JSON roots to non-null objects before lookup",
-      "domain": "parse() is file-private and lookup() repeats the identical non-null object check on entry",
-      "argument": "Passing a primitive or null root from parse() into lookup() hits lookup()'s own typeof current !== 'object' || current === null guard and returns { found: false } identically.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "behaviour": "protectedFieldChanges extracts before.value only when before is a parsed JSON object",
+      "domain": "Line 104 already exited on before.state === 'invalid', so before is either { state: 'object', value } or { state: 'absent' }",
+      "argument": "When before.state === 'absent', the object has no 'value' property, so (before as { value?: Json }).value evaluates to undefined identically to the ternary's false branch.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
           "path": "src/gates/protectedFields.ts",
-          "sha256": "986b0c10b0ce6251a531ed905f651b3b037e754125010a4b5178455f627c24b8"
+          "sha256": "2b73eb21dd5dbe76c3f497ffbbce2c139e76c79587c4485dbb2f6237fb1371e3"
         }
       ]
     },
     {
-      "identity": "ConditionalExpression:function:ccc90ae7b49eae5bb499fcb8ab33729c61f69a3057e0be310dd77b962cd41d54+171:typeof value === \"object\"->true",
+      "identity": "Regex:statement:d2e0c97c365734186b6c2f783ab4e92c79b5bbefbe6ce6c23a0d46767a99f7ad+21:/^100(?:644|755)$/u->/100(?:644|755)$/u",
       "file": "src/gates/protectedFields.ts",
       "kind": "equivalent",
       "status": "Survived",
-      "behaviour": "parse checks typeof value === 'object' before lookup",
-      "domain": "parse() is file-private and lookup() repeats the identical typeof check on entry",
-      "argument": "Passing a primitive root from parse() into lookup() hits lookup()'s own typeof current !== 'object' guard and returns { found: false } identically.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "behaviour": "REGULAR_MODE accepts only Git regular-file modes 100644 and 100755",
+      "domain": "isNonRegularMode is called only on outputs of stagedMode()/treeMode() from src/git.ts, where parseMode() extracts exactly 6 octal digits via /^([0-7]{6})\\s/u",
+      "argument": "Every non-undefined mode string passed to REGULAR_MODE has length 6 (6 octal digits); any 6-character string ending in '100644' or '100755' equals '100644' or '100755', making the leading ^ anchor redundant.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
           "path": "src/gates/protectedFields.ts",
-          "sha256": "986b0c10b0ce6251a531ed905f651b3b037e754125010a4b5178455f627c24b8"
+          "sha256": "2b73eb21dd5dbe76c3f497ffbbce2c139e76c79587c4485dbb2f6237fb1371e3"
+        },
+        {
+          "path": "src/git.ts",
+          "sha256": "2f5d061c5f7f90140cc91c60f6cc71a9b75c2030b3611217417b9519f51165d6"
         }
       ]
     },
     {
-      "identity": "ConditionalExpression:function:ccc90ae7b49eae5bb499fcb8ab33729c61f69a3057e0be310dd77b962cd41d54+200:value !== null->true",
+      "identity": "Regex:statement:d2e0c97c365734186b6c2f783ab4e92c79b5bbefbe6ce6c23a0d46767a99f7ad+21:/^100(?:644|755)$/u->/^100(?:644|755)/u",
       "file": "src/gates/protectedFields.ts",
       "kind": "equivalent",
       "status": "Survived",
-      "behaviour": "parse checks value !== null before lookup",
-      "domain": "parse() is file-private and lookup() repeats the identical current === null check on entry",
-      "argument": "Passing null from parse() into lookup() hits lookup()'s own current === null guard and returns { found: false } identically.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "behaviour": "REGULAR_MODE accepts only Git regular-file modes 100644 and 100755",
+      "domain": "isNonRegularMode is called only on outputs of stagedMode()/treeMode() from src/git.ts, where parseMode() extracts exactly 6 octal digits via /^([0-7]{6})\\s/u",
+      "argument": "Every non-undefined mode string passed to REGULAR_MODE has length 6 (6 octal digits); any 6-character string starting with '100644' or '100755' equals '100644' or '100755', making the trailing $ anchor redundant.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
           "path": "src/gates/protectedFields.ts",
-          "sha256": "986b0c10b0ce6251a531ed905f651b3b037e754125010a4b5178455f627c24b8"
+          "sha256": "2b73eb21dd5dbe76c3f497ffbbce2c139e76c79587c4485dbb2f6237fb1371e3"
+        },
+        {
+          "path": "src/git.ts",
+          "sha256": "2f5d061c5f7f90140cc91c60f6cc71a9b75c2030b3611217417b9519f51165d6"
         }
       ]
     },
     {
-      "identity": "ConditionalExpression:function:ccc90ae7b49eae5bb499fcb8ab33729c61f69a3057e0be310dd77b962cd41d54+67:text === undefined->false",
-      "file": "src/gates/protectedFields.ts",
+      "identity": "OptionalChaining:function:2a608b3aa3c39bfe7e11da2eef754811e4e9f11aeff61f76d214b9a2b909659b+446:config.gates.testRelated?.length->config.gates.testRelated.length",
+      "file": "src/gates/scope.ts",
       "kind": "equivalent",
       "status": "Survived",
-      "behaviour": "parse returns undefined when blob text is undefined",
-      "domain": "JSON.parse(undefined) throws SyntaxError in ECMAScript",
-      "argument": "Bypassing the early undefined check calls JSON.parse(undefined), which throws SyntaxError and returns undefined in the catch block identically.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "behaviour": "testCommands appends the testRelated command when source files are staged and testRelated is configured",
+      "domain": "Line 89 already returns early whenever scope.sourceFiles.length is truthy and !config.gates.testRelated?.length",
+      "argument": "Whenever line 92 evaluates the right-hand side of scope.sourceFiles.length && ..., line 89 has guaranteed config.gates.testRelated is a defined non-empty array, so optional chaining ?. and direct property access . are identical.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
-          "path": "src/gates/protectedFields.ts",
-          "sha256": "986b0c10b0ce6251a531ed905f651b3b037e754125010a4b5178455f627c24b8"
+          "path": "src/gates/scope.ts",
+          "sha256": "3b065206795ac8d26aab91f097ec73c65277c6f622b9484ebdab13725f358175"
         }
       ]
     },
     {
-      "identity": "LogicalOperator:function:ccc90ae7b49eae5bb499fcb8ab33729c61f69a3057e0be310dd77b962cd41d54+171:typeof value === \"object\" && value !== null && !Array.isArray(value)->typeof value === \"object\" && value !== null || !Array.isArray(value)",
-      "file": "src/gates/protectedFields.ts",
-      "kind": "equivalent",
-      "status": "Survived",
-      "behaviour": "parse rejects arrays and non-objects before lookup",
-      "domain": "parse() is file-private and lookup() repeats all three root checks on entry",
-      "argument": "Relaxing && !Array.isArray(value) to || !Array.isArray(value) lets non-object roots pass through parse(), where lookup() rejects them identically and returns { found: false }.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
-      "assumptions": [
-        {
-          "path": "src/gates/protectedFields.ts",
-          "sha256": "986b0c10b0ce6251a531ed905f651b3b037e754125010a4b5178455f627c24b8"
-        }
-      ]
-    },
-    {
-      "identity": "LogicalOperator:function:ccc90ae7b49eae5bb499fcb8ab33729c61f69a3057e0be310dd77b962cd41d54+171:typeof value === \"object\" && value !== null->typeof value === \"object\" || value !== null",
-      "file": "src/gates/protectedFields.ts",
-      "kind": "equivalent",
-      "status": "Survived",
-      "behaviour": "parse rejects primitives and null before lookup",
-      "domain": "parse() is file-private and lookup() repeats all three root checks on entry",
-      "argument": "Relaxing typeof value === 'object' && value !== null to || lets non-object roots pass through parse(), where lookup() rejects them identically and returns { found: false }.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
-      "assumptions": [
-        {
-          "path": "src/gates/protectedFields.ts",
-          "sha256": "986b0c10b0ce6251a531ed905f651b3b037e754125010a4b5178455f627c24b8"
-        }
-      ]
-    },
-    {
-      "identity": "ArithmeticOperator:function:0dcebe2fce982ad7ac26df0f2d9e4bd9c47ae5b2fb471fade1fc8df4a69c3d43+338:index + 1->index - 1",
+      "identity": "ArithmeticOperator:function:0912a9f97ec4fda37f3e224b19ff4417781fb09fb690d84e15abe338d3d0da4e+343:index + 1->index - 1",
       "file": "src/git.ts",
       "kind": "equivalent",
       "status": "Survived",
       "behaviour": "stagedEntries loop stops when no status/path pair remains",
-      "domain": "Line 72 guards if (!status || path === undefined) continue on every iteration",
-      "argument": "With index - 1 < records.length, one extra iteration runs past the final pair (index === records.length - 1 when records.length is odd, or index === records.length when even), where status and/or path is undefined and line 72 skips it identically.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "domain": "Line 81 guards if (!status || path === undefined) continue on every iteration",
+      "argument": "With index - 1 < records.length, one extra iteration runs past the final pair (at records.length - 1 or records.length), where status and/or path is undefined and line 81 skips it identically.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
           "path": "src/git.ts",
-          "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
+          "sha256": "2f5d061c5f7f90140cc91c60f6cc71a9b75c2030b3611217417b9519f51165d6"
         }
       ]
     },
     {
-      "identity": "AssignmentOperator:function:0dcebe2fce982ad7ac26df0f2d9e4bd9c47ae5b2fb471fade1fc8df4a69c3d43+366:index += 2->index -= 2",
+      "identity": "AssignmentOperator:function:0912a9f97ec4fda37f3e224b19ff4417781fb09fb690d84e15abe338d3d0da4e+371:index += 2->index -= 2",
       "file": "src/git.ts",
       "kind": "temporal",
       "status": "Timeout",
       "behaviour": "stagedEntries advances index by 2 across status/path pairs",
       "domain": "Indexed for-loop in stagedEntries()",
       "argument": "Decrementing index by 2 instead of incrementing moves index negative while index + 1 < records.length remains true forever, causing nontermination.",
-      "evidence": "Confirmed nontermination via isolated single-mutant replay in local G6 slow lane on PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
-      "assumptions": []
+      "evidence": "Confirmed deterministic nontermination (Hit limit reached (9301/9300)) in final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/git.ts",
+          "sha256": "2f5d061c5f7f90140cc91c60f6cc71a9b75c2030b3611217417b9519f51165d6"
+        }
+      ]
     },
     {
-      "identity": "ConditionalExpression:function:0dcebe2fce982ad7ac26df0f2d9e4bd9c47ae5b2fb471fade1fc8df4a69c3d43+471:path === undefined->false",
+      "identity": "ConditionalExpression:function:0912a9f97ec4fda37f3e224b19ff4417781fb09fb690d84e15abe338d3d0da4e+476:path === undefined->false",
       "file": "src/git.ts",
       "kind": "equivalent",
       "status": "Survived",
       "behaviour": "stagedEntries skips a missing path in a pair",
       "domain": "Loop condition index + 1 < records.length guarantees records[index + 1] is a defined string element",
       "argument": "fact.stdout.split('\\0') produces a dense string[], and the loop bound index + 1 < records.length ensures index + 1 is always in bounds, so path is never undefined inside the loop body.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
           "path": "src/git.ts",
-          "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
+          "sha256": "2f5d061c5f7f90140cc91c60f6cc71a9b75c2030b3611217417b9519f51165d6"
         }
       ]
     },
     {
-      "identity": "ConditionalExpression:function:0dcebe2fce982ad7ac26df0f2d9e4bd9c47ae5b2fb471fade1fc8df4a69c3d43+647:left.path > right.path->false",
+      "identity": "ConditionalExpression:function:0912a9f97ec4fda37f3e224b19ff4417781fb09fb690d84e15abe338d3d0da4e+652:left.path > right.path->false",
       "file": "src/git.ts",
       "kind": "equivalent",
       "status": "Survived",
       "behaviour": "stagedEntries sorts entries lexicographically by path using a 3-way comparator",
       "domain": "V8 Array.prototype.sort (TimSort) only tests comparator(b, a) < 0 for ordering",
       "argument": "Because left.path < right.path returns -1 and V8's stable TimSort only branches on comparator(b, a) < 0, returning 0 vs 1 when left.path >= right.path yields the identical sorted array on every input.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
-        {
-          "path": "src/git.ts",
-          "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
-        },
         {
           "path": ".superman/ci/bootstrap.json",
           "sha256": "f027afedd08c8f32ed325b774ec43287c4ccdadfd76f181368176939edc0d381"
@@ -468,24 +1294,24 @@
         {
           "path": ".superman/ci/tool-assets.json",
           "sha256": "beeff5450320905abc79e509a9139e179be7e659e1ac9138011176488742272e"
+        },
+        {
+          "path": "src/git.ts",
+          "sha256": "2f5d061c5f7f90140cc91c60f6cc71a9b75c2030b3611217417b9519f51165d6"
         }
       ]
     },
     {
-      "identity": "ConditionalExpression:function:0dcebe2fce982ad7ac26df0f2d9e4bd9c47ae5b2fb471fade1fc8df4a69c3d43+647:left.path > right.path->true",
+      "identity": "ConditionalExpression:function:0912a9f97ec4fda37f3e224b19ff4417781fb09fb690d84e15abe338d3d0da4e+652:left.path > right.path->true",
       "file": "src/git.ts",
       "kind": "equivalent",
       "status": "Survived",
       "behaviour": "stagedEntries sorts entries lexicographically by path using a 3-way comparator",
       "domain": "V8 Array.prototype.sort (TimSort) only tests comparator(b, a) < 0 for ordering",
       "argument": "Because left.path < right.path returns -1 and V8's stable TimSort only branches on comparator(b, a) < 0, returning 1 vs 0 when left.path === right.path yields the identical sorted array on every input.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
-        {
-          "path": "src/git.ts",
-          "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
-        },
         {
           "path": ".superman/ci/bootstrap.json",
           "sha256": "f027afedd08c8f32ed325b774ec43287c4ccdadfd76f181368176939edc0d381"
@@ -493,58 +1319,92 @@
         {
           "path": ".superman/ci/tool-assets.json",
           "sha256": "beeff5450320905abc79e509a9139e179be7e659e1ac9138011176488742272e"
+        },
+        {
+          "path": "src/git.ts",
+          "sha256": "2f5d061c5f7f90140cc91c60f6cc71a9b75c2030b3611217417b9519f51165d6"
         }
       ]
     },
     {
-      "identity": "ConditionalExpression:function:7a60ee593904589a4feede0f5a8fd0237b99015d82f2b6ee90dce05d3bc13e3e+172:!fact.ok->false",
+      "identity": "ConditionalExpression:function:8d11e00073bcef201a907d9074bfbc5b0991b9ea043a8a054b15386007506989+154:!record->false",
+      "file": "src/git.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parseMode skips empty NUL-delimited records",
+      "domain": "Line 125 checks if (tab < 0 || record.slice(tab + 1) !== path) continue",
+      "argument": "For an empty record '', record.indexOf('\\t') returns -1, so line 125 immediately skips it identically to if (!record) continue.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/git.ts",
+          "sha256": "2f5d061c5f7f90140cc91c60f6cc71a9b75c2030b3611217417b9519f51165d6"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:8e5d0343f1411705676f2c82babb2e22ec762f33499d61762b00ab5f39ede8e2+176:!record->false",
+      "file": "src/git.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parseObjectMap skips empty NUL-delimited records",
+      "domain": "Line 98 checks if (tab < 0) continue",
+      "argument": "For an empty record '', record.indexOf('\\t') returns -1, so line 98 immediately skips it identically to if (!record) continue.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/git.ts",
+          "sha256": "2f5d061c5f7f90140cc91c60f6cc71a9b75c2030b3611217417b9519f51165d6"
+        }
+      ]
+    },
+    {
+      "identity": "ConditionalExpression:function:dcc3ab1fff84b3d1a821ff56ee41b88878ec0487b14113420b6a5dd3d75c01c7+177:!fact.ok->false",
       "file": "src/git.ts",
       "kind": "equivalent",
       "status": "Survived",
       "behaviour": "mergeParents returns [] when git rev-parse fails",
       "domain": "git() in src/git.ts returns { ok: false, code, stderr } with no stdout property on failure",
-      "argument": "When !fact.ok holds, fact.stdout is undefined; bypassing the early guard calls fact.stdout.trim() inside try, throwing TypeError which catch handles by returning [] identically.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "argument": "When !fact.ok holds, fact.stdout is undefined; bypassing the early guard calls fact.stdout.trim() inside try, throwing TypeError which catch on line 62 handles by returning [] identically.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
           "path": "src/git.ts",
-          "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
+          "sha256": "2f5d061c5f7f90140cc91c60f6cc71a9b75c2030b3611217417b9519f51165d6"
         }
       ]
     },
     {
-      "identity": "EqualityOperator:function:0dcebe2fce982ad7ac26df0f2d9e4bd9c47ae5b2fb471fade1fc8df4a69c3d43+338:index + 1 < records.length->index + 1 <= records.length",
+      "identity": "EqualityOperator:function:0912a9f97ec4fda37f3e224b19ff4417781fb09fb690d84e15abe338d3d0da4e+343:index + 1 < records.length->index + 1 <= records.length",
       "file": "src/git.ts",
       "kind": "equivalent",
       "status": "Survived",
       "behaviour": "stagedEntries loop stops at the final complete pair",
-      "domain": "Line 72 guards if (!status || path === undefined) continue on every iteration",
-      "argument": "When index + 1 === records.length, records[index + 1] is undefined and line 72 skips the iteration identically to exiting the loop.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "domain": "Line 81 guards if (!status || path === undefined) continue on every iteration",
+      "argument": "When index + 1 === records.length, records[index + 1] is undefined and line 81 skips the iteration identically to exiting the loop.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
         {
           "path": "src/git.ts",
-          "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
+          "sha256": "2f5d061c5f7f90140cc91c60f6cc71a9b75c2030b3611217417b9519f51165d6"
         }
       ]
     },
     {
-      "identity": "EqualityOperator:function:0dcebe2fce982ad7ac26df0f2d9e4bd9c47ae5b2fb471fade1fc8df4a69c3d43+647:left.path > right.path->left.path <= right.path",
+      "identity": "EqualityOperator:function:0912a9f97ec4fda37f3e224b19ff4417781fb09fb690d84e15abe338d3d0da4e+652:left.path > right.path->left.path <= right.path",
       "file": "src/git.ts",
       "kind": "equivalent",
       "status": "Survived",
       "behaviour": "stagedEntries sorts entries lexicographically by path using a 3-way comparator",
       "domain": "V8 Array.prototype.sort (TimSort) only tests comparator(b, a) < 0 for ordering",
       "argument": "In the else branch of left.path < right.path, both 0 and 1 are non-negative, and V8's TimSort only branches on comparator(b, a) < 0, yielding the identical sorted array on every input.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
-        {
-          "path": "src/git.ts",
-          "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
-        },
         {
           "path": ".superman/ci/bootstrap.json",
           "sha256": "f027afedd08c8f32ed325b774ec43287c4ccdadfd76f181368176939edc0d381"
@@ -552,24 +1412,24 @@
         {
           "path": ".superman/ci/tool-assets.json",
           "sha256": "beeff5450320905abc79e509a9139e179be7e659e1ac9138011176488742272e"
+        },
+        {
+          "path": "src/git.ts",
+          "sha256": "2f5d061c5f7f90140cc91c60f6cc71a9b75c2030b3611217417b9519f51165d6"
         }
       ]
     },
     {
-      "identity": "EqualityOperator:function:0dcebe2fce982ad7ac26df0f2d9e4bd9c47ae5b2fb471fade1fc8df4a69c3d43+647:left.path > right.path->left.path >= right.path",
+      "identity": "EqualityOperator:function:0912a9f97ec4fda37f3e224b19ff4417781fb09fb690d84e15abe338d3d0da4e+652:left.path > right.path->left.path >= right.path",
       "file": "src/git.ts",
       "kind": "equivalent",
       "status": "Survived",
       "behaviour": "stagedEntries sorts entries lexicographically by path using a 3-way comparator",
       "domain": "V8 Array.prototype.sort (TimSort) only tests comparator(b, a) < 0 for ordering",
       "argument": "In the else branch of left.path < right.path, left.path >= right.path is always true (returning 1 vs 0 on equality); V8's TimSort only branches on comparator(b, a) < 0, yielding the identical sorted array on every input.",
-      "evidence": "Local G6 slow-lane measurement of PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
       "assumptions": [
-        {
-          "path": "src/git.ts",
-          "sha256": "4322ffbc70fbc5453481854ab894dfb834c81bb58b6f338b962f24f064df3fd3"
-        },
         {
           "path": ".superman/ci/bootstrap.json",
           "sha256": "f027afedd08c8f32ed325b774ec43287c4ccdadfd76f181368176939edc0d381"
@@ -577,20 +1437,97 @@
         {
           "path": ".superman/ci/tool-assets.json",
           "sha256": "beeff5450320905abc79e509a9139e179be7e659e1ac9138011176488742272e"
+        },
+        {
+          "path": "src/git.ts",
+          "sha256": "2f5d061c5f7f90140cc91c60f6cc71a9b75c2030b3611217417b9519f51165d6"
         }
       ]
     },
     {
-      "identity": "AssignmentOperator:function:cb3fa639430025b892622b43eb37b1b548a8729646f596d7c36539991e673b5a+224:index += 1->index -= 1",
+      "identity": "EqualityOperator:function:8d11e00073bcef201a907d9074bfbc5b0991b9ea043a8a054b15386007506989+219:tab < 0->tab <= 0",
+      "file": "src/git.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parseMode skips records with no tab separator",
+      "domain": "Line 126 requires a 6-digit octal mode prefix before the tab via /^([0-7]{6})\\s/u",
+      "argument": "When tab === 0, record.slice(0, tab) is '', which fails /^([0-7]{6})\\s/u on line 126 (match is null), pushing nothing to modes identically to continue.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/git.ts",
+          "sha256": "2f5d061c5f7f90140cc91c60f6cc71a9b75c2030b3611217417b9519f51165d6"
+        }
+      ]
+    },
+    {
+      "identity": "EqualityOperator:function:8e5d0343f1411705676f2c82babb2e22ec762f33499d61762b00ab5f39ede8e2+241:tab < 0->tab <= 0",
+      "file": "src/git.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parseObjectMap skips records with no tab separator",
+      "domain": "Line 99 splits record.slice(0, tab) and indexes column 1 or 2, guarded by if (oid && path) on line 101",
+      "argument": "When tab === 0, record.slice(0, tab) is '', so ''.split(/\\s+/u)[column] is undefined for column 1 or 2, and line 101 skips setting the entry identically to continue.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/git.ts",
+          "sha256": "2f5d061c5f7f90140cc91c60f6cc71a9b75c2030b3611217417b9519f51165d6"
+        }
+      ]
+    },
+    {
+      "identity": "Regex:function:8d11e00073bcef201a907d9074bfbc5b0991b9ea043a8a054b15386007506989+412:/^100(?:644|755)$/u->/100(?:644|755)$/u",
+      "file": "src/git.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parseMode prioritizes non-regular file modes over 100644 and 100755",
+      "domain": "Line 126 populates modes strictly from /^([0-7]{6})\\s/u, so every mode has length 6",
+      "argument": "Every element of modes is an exact 6-digit octal string; any 6-character string ending in '100644' or '100755' equals '100644' or '100755', making the leading ^ anchor redundant.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/git.ts",
+          "sha256": "2f5d061c5f7f90140cc91c60f6cc71a9b75c2030b3611217417b9519f51165d6"
+        }
+      ]
+    },
+    {
+      "identity": "Regex:function:8d11e00073bcef201a907d9074bfbc5b0991b9ea043a8a054b15386007506989+412:/^100(?:644|755)$/u->/^100(?:644|755)/u",
+      "file": "src/git.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "parseMode prioritizes non-regular file modes over 100644 and 100755",
+      "domain": "Line 126 populates modes strictly from /^([0-7]{6})\\s/u, so every mode has length 6",
+      "argument": "Every element of modes is an exact 6-digit octal string; any 6-character string starting with '100644' or '100755' equals '100644' or '100755', making the trailing $ anchor redundant.",
+      "evidence": "Final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/git.ts",
+          "sha256": "2f5d061c5f7f90140cc91c60f6cc71a9b75c2030b3611217417b9519f51165d6"
+        }
+      ]
+    },
+    {
+      "identity": "AssignmentOperator:function:25361c550fa2e4c3ebbce508d2fcb7d7fb924a1e29a3572593cbe43f7d693deb+224:index += 1->index -= 1",
       "file": "src/glob.ts",
       "kind": "temporal",
       "status": "Timeout",
       "behaviour": "toRegExp advances past the second asterisk in a ** token",
       "domain": "Indexed for-loop in toRegExp()",
       "argument": "Decrementing index by 1 before the for-loop's index++ keeps index fixed on the first '*' of '**', causing nontermination.",
-      "evidence": "Confirmed nontermination via isolated single-mutant replay in local G6 slow lane on PR #9 (ticket/superman-v0-04 @ 6d6f984, 2026-12-04); ADR 0017.",
-      "approved": "2026-12-04",
-      "assumptions": []
+      "evidence": "Confirmed deterministic nontermination (Hit limit reached (96101/96100)) in final G6 Stryker pass of PR #9 (ticket/superman-v0-04 @ 6cf7bd7, 2026-12-05; decision-61; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/glob.ts",
+          "sha256": "8c0e27d332fea37643c189121fc789265e3691e60cef4421b6ea9522d22eb1e4"
+        }
+      ]
     }
   ]
 }

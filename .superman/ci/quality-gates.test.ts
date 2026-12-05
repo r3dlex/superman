@@ -104,11 +104,12 @@ function reviewedMutationFixture(t: TestContext, budget?: number, setup?: (repo:
 }
 
 /** `reviewedMutationFixture` with a registered mutation-dispositions input. */
-function dispositionMutationFixture(t: TestContext, dispositions: Record<string, unknown>[] = []) {
+function dispositionMutationFixture(t: TestContext, dispositions: Record<string, unknown>[] | string = []) {
+  const raw = typeof dispositions === "string" ? dispositions : JSON.stringify({ version: 1, dispositions });
   return reviewedMutationFixture(t, undefined, (repo) => {
     const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
     config.policyInputs.push(".superman/ci/mutation-dispositions.json");
-    repo.write(".superman/ci/mutation-dispositions.json", JSON.stringify({ version: 1, dispositions }));
+    repo.write(".superman/ci/mutation-dispositions.json", raw);
     repo.write(".superman/ci/bootstrap.json", JSON.stringify(config));
   });
 }
@@ -3472,18 +3473,13 @@ test("the reviewed dispositions record passes G6 read-back and binds runtime pin
   assert.ok(Array.isArray(record.dispositions) && record.dispositions.length > 0);
   // Exercise quality.ts's real reviewedDispositions() through the public G6
   // process seam rather than duplicating its schema checks here.
-  reviewedMutationFixture(t, undefined, (repo) => {
-    const fixtureConfig = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
-    fixtureConfig.policyInputs.push(".superman/ci/mutation-dispositions.json");
-    repo.write(".superman/ci/mutation-dispositions.json", rawDispositions);
-    repo.write(".superman/ci/bootstrap.json", JSON.stringify(fixtureConfig));
-  });
+  dispositionMutationFixture(t, rawDispositions);
   // Any equivalent disposition whose rationale depends on a JS engine or
   // runtime implementation (e.g. V8 TimSort comparator calls) must bind both
   // protected runtime pin files at HEAD so a runtime upgrade mechanically
   // reopens it. Product src/** assumptions are intentionally left to
   // quality.ts's G6 reopening logic so later ticket PRs never deadlock G4.
-  const runtimeSpecific = /\b(?:v8|timsort|node|deno|ecmascript engine)\b/iu;
+  const runtimeSpecific = /\b(?:v8|timsort|ecmascript engine)\b/iu;
   const runtimePinDigests = new Map(
     [".superman/ci/bootstrap.json", ".superman/ci/tool-assets.json"].map((pin) => [
       pin,

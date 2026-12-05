@@ -233,8 +233,9 @@ export function replayBehavior(
   env: NodeJS.ProcessEnv,
   evidence: Record<string, unknown>,
   tools: Record<string, unknown>,
-  execute: typeof runOwned = runOwned,
+  options: { execute?: typeof runOwned } = {},
 ): void {
+  const execute = options.execute ?? runOwned;
   const git = (cwd: string, ...args: string[]) =>
     execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "init.templateDir=", ...args], {
       cwd,

@@ -36,7 +36,7 @@ export const GATE_CHILD_TIMEOUT = 45_000;
  * leaves headroom above G9's 90-second Vitest replay timeout so the hang-cleanup
  * fixture observes G9's own timeout and process-group kill.
  */
-const REPLAY_CHILD_TIMEOUT = 120_000;
+export const REPLAY_CHILD_TIMEOUT = 120_000;
 
 const pins = {
   archgate: "0.61.0",
@@ -280,4 +280,34 @@ export function interceptPnpm(root: string, afterRun: string) {
     `#!${process.execPath}\nimport { spawnSync } from 'node:child_process';\nimport { readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';\nconst args = process.argv.slice(2);\nconst result = spawnSync(${JSON.stringify(actual.endsWith(".mjs") ? process.execPath : actual)}, ${actual.endsWith(".mjs") ? `[${JSON.stringify(actual)}, ...args]` : "args"}, { env: process.env, encoding: 'utf8', shell: false });\nif (result.error) throw result.error;\nconst reportPath = args[args.indexOf('--outputFile') + 1];\n${afterRun}\nprocess.stdout.write(result.stdout ?? ''); process.stderr.write(result.stderr ?? ''); process.exit(result.status ?? 1);\n`,
     { mode: 0o755 },
   );
+}
+
+/** A candidate change whose base is missing a product symbol the test calls. */
+export function missingSymbol(repo: { write: (file: string, content: string) => void }): void {
+  repo.write("src/value.ts", "export const value = 0; export function newValue() { return 1; }\n");
+  repo.write(
+    "test/value.test.ts",
+    'import { expect, test } from "vitest"; import { newValue } from "../src/value.ts"; test("new export", () => expect(newValue()).toBe(1));\n',
+  );
+}
+
+/**
+ * Verify the child timeouts and pass/fail outcomes recorded during a
+ * missing-symbol G9 replay (decision 61).
+ */
+export function assertReplayTimeouts(
+  observed: readonly { command: string; args: string[]; timeout: number }[],
+  evidence: Record<string, unknown>,
+  expectedVitestMs: number,
+): void {
+  const pnpmVersionTimeouts = observed.filter((call) => call.args.includes("--version")).map((call) => call.timeout);
+  const vitestTimeouts = observed.filter((call) => call.args.includes("vitest")).map((call) => call.timeout);
+  const tsrsTimeouts = observed.filter((call) => call.args.includes("tsrs")).map((call) => call.timeout);
+  assert.deepEqual(pnpmVersionTimeouts, [10_000]);
+  assert.deepEqual(vitestTimeouts, [expectedVitestMs, expectedVitestMs]);
+  assert.deepEqual(tsrsTimeouts, [20_000, 20_000]);
+  const baseOutcome = evidence.baseOutcome as { status?: string } | undefined;
+  const candidateOutcome = evidence.candidateOutcome as { status?: string } | undefined;
+  assert.equal(baseOutcome?.status, "fail");
+  assert.equal(candidateOutcome?.status, "pass");
 }

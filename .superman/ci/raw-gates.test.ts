@@ -19,6 +19,7 @@ import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fixtureEnvironment } from "./fixture-env.ts";
 import { fixture, GATE_CHILD_TIMEOUT, interceptPnpm } from "./raw-fixture.ts";
+import { REPLAY_TIMEOUT_MS } from "./replay.ts";
 
 /** The reviewed repository, whose rule sources a fixture copies. */
 const repository = resolve(import.meta.dirname, "../..");
@@ -1466,12 +1467,15 @@ test("G9 process timeouts terminate the owned runner process group", async (t) =
     await new Promise(() => { setInterval(() => {}, 1000); });
   }`,
   );
-  const started = Date.now();
+  const started = performance.now();
   const result = repo.run();
-  const elapsed = Date.now() - started;
+  const elapsed = performance.now() - started;
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /timed? ?out|ETIMEDOUT/iu);
-  assert.ok(elapsed >= 85_000, `expected G9 Vitest replay timeout (~90s), timed out too early after ${elapsed}ms`);
+  assert.ok(
+    elapsed >= REPLAY_TIMEOUT_MS - 5_000,
+    `expected G9 Vitest replay timeout (~${REPLAY_TIMEOUT_MS}ms), timed out too early after ${Math.round(elapsed)}ms`,
+  );
   const pid = JSON.parse(readFileSync(pidPath, "utf8"));
   await delay(100);
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "owned runner child survived its timeout");
