@@ -67,9 +67,10 @@ function hostMatches(patternHost: string, targetHost: string): boolean {
 }
 
 function decodePathSegments(pathname: string): string[] {
-  const trimmed = pathname.replace(/\/+$/u, "");
-  if (!trimmed) return [];
-  return trimmed.split("/").map((segment) => decodeURIComponent(segment));
+  return pathname
+    .replace(/\/+$/u, "")
+    .split("/")
+    .map((segment) => decodeURIComponent(segment));
 }
 
 function pathMatches(patternPath: string, targetPath: string): boolean {

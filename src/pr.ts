@@ -313,13 +313,11 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
     now: context.now,
   });
   const remote = identity.pushRemote();
-  const remoteUrl = (
-    await gitText(
-      ["remote", "get-url", "--push", "--all", remote.name],
-      context,
-      `push remote ${remote.name} is not configured`,
-    )
-  ).trim();
+  const remoteUrl = await gitText(
+    ["remote", "get-url", "--push", "--all", remote.name],
+    context,
+    `push remote ${remote.name} is not configured`,
+  );
   if (normalizeRemote(remoteUrl) !== remote.repo.toLowerCase()) {
     throw new Refusal(`push remote ${remote.name} is ${normalizeRemote(remoteUrl)}, expected ${remote.repo}`);
   }
