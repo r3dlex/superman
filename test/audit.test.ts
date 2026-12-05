@@ -40,6 +40,14 @@ type Forge = {
   failing?: string[];
   /** `gh api` resources that answer a JSON object instead of an array. */
   nonArray?: string[];
+  /** Custom HTTP Link header injected into `--include` responses, keyed by resource path. */
+  linkHeader?: Record<string, string | ((url: URL) => string | undefined)>;
+  /** Raw stdout returned verbatim for `--include` responses, keyed by resource path. */
+  rawInclude?: Record<string, string>;
+  /** Optional prefix (e.g. HTTP/1.1 100 Continue) prepended to `--include` headers. */
+  httpPrefix?: string;
+  /** Line ending used for `--include` HTTP headers (defaults to CRLF). */
+  httpEol?: "\r\n" | "\n";
   download?: "fails";
   /** Simulate a hung command so exec timeout handling is exercised through fake timers. */
   hanging?: {
@@ -114,56 +122,86 @@ function cleanForge(): Forge {
   };
 }
 
-function pageSlice<T>(items: T[], url: URL): T[] {
-  const pageParam = url.searchParams.get("page");
-  if (!pageParam) return items;
-  const page = Number(pageParam);
+type Routed = { body: unknown; link?: string };
+
+function paginatedPulls(forge: Forge, url: URL): Routed {
+  const summaries = forge.pulls.map(({ merged_by: _omitted, ...summary }) => summary);
+  const page = Number(url.searchParams.get("page") ?? "1");
   const perPage = Number(url.searchParams.get("per_page") ?? "100");
-  return items.slice((page - 1) * perPage, page * perPage);
+  const start = (page - 1) * perPage;
+  const items = summaries.slice(start, start + perPage);
+  const next =
+    start + perPage < summaries.length
+      ? `Link: <https://api.github.com/repos/${REPO}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=${perPage}&page=${page + 1}>; rel="next"`
+      : undefined;
+  return { body: items, link: next };
 }
 
-function route(forge: Forge, path: string): unknown {
+// Real GitHub `/activity` strictly uses cursor pagination (`after=cursorN`) and ignores `?page=`.
+function paginatedActivity(forge: Forge, url: URL): Routed {
+  const perPage = Number(url.searchParams.get("per_page") ?? "100");
+  const after = url.searchParams.get("after");
+  const cursorMatch = after ? /^cursor(\d+)$/u.exec(after) : null;
+  const pageIndex = cursorMatch ? Number(cursorMatch[1]) - 1 : 0;
+  const start = pageIndex * perPage;
+  const items = forge.activity.slice(start, start + perPage);
+  const next =
+    start + perPage < forge.activity.length
+      ? `link: <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=${perPage}&after=cursor${pageIndex + 2}>; rel="next"`
+      : undefined;
+  return { body: items, link: next };
+}
+
+function route(forge: Forge, path: string): Routed | undefined {
   const url = new URL(path, "https://api.github.com/");
   const resource = url.pathname.slice(1);
   const prefix = `repos/${REPO}/`;
   if (!resource.startsWith(prefix)) return undefined;
   const rest = resource.slice(prefix.length);
   // GitHub's closed-PR list endpoint omits `merged_by`; only GET /pulls/{number} includes it.
-  if (rest === "pulls" && url.searchParams.get("state") === "closed") {
-    const summaries = forge.pulls.map(({ merged_by: _omitted, ...summary }) => summary);
-    return pageSlice(summaries, url);
-  }
+  if (rest === "pulls" && url.searchParams.get("state") === "closed") return paginatedPulls(forge, url);
   let match = /^pulls\/(\d+)$/u.exec(rest);
-  if (match) return forge.pulls.find((pull) => String(pull.number) === match?.[1]);
-  if (rest === "activity" && url.searchParams.get("ref") === "refs/heads/main") {
-    return pageSlice(forge.activity, url);
+  if (match) {
+    const found = forge.pulls.find((pull) => String(pull.number) === match?.[1]);
+    return found === undefined ? undefined : { body: found };
   }
+  if (rest === "activity" && url.searchParams.get("ref") === "refs/heads/main") return paginatedActivity(forge, url);
   if (rest === "actions/runs") {
     const runs = forge.runs.filter(
       (run) => run.head_sha === url.searchParams.get("head_sha") && run.event === url.searchParams.get("event"),
     );
-    return { workflow_runs: runs };
+    return { body: { workflow_runs: runs } };
   }
   match = /^actions\/runs\/(\d+)\/artifacts$/u.exec(rest);
   if (match) {
     const runId = match[1] as string;
-    if (forge.artifacts && runId in forge.artifacts) return { artifacts: forge.artifacts[runId] };
+    if (forge.artifacts && runId in forge.artifacts) return { body: { artifacts: forge.artifacts[runId] } };
     const hasPayload = runId in forge.receipts || runId in (forge.rawReceipts ?? {});
     return {
-      artifacts: hasPayload ? [{ name: "gates", expired: false, created_at: "2026-12-03T08:05:00Z" }] : [],
+      body: {
+        artifacts: hasPayload ? [{ name: "gates", expired: false, created_at: "2026-12-03T08:05:00Z" }] : [],
+      },
     };
   }
   match = /^pulls\/(\d+)\/reviews$/u.exec(rest);
-  if (match) return forge.reviews[match[1] as string] ?? [];
+  if (match) return { body: forge.reviews[match[1] as string] ?? [] };
   match = /^commits\/([0-9a-f]{40})$/u.exec(rest);
   const tree = match ? forge.trees[match[1] as string] : undefined;
-  if (match && tree) return { sha: match[1], commit: { tree: { sha: tree } } };
+  if (match && tree) return { body: { sha: match[1], commit: { tree: { sha: tree } } } };
   return undefined;
 }
 
-// `gh api` answers from the forge state, wrapping pages for `--slurp`; an
-// unknown resource exits 1 like a 404. `gh run download` writes the run's
-// receipt, or exits 1 as it does for expired artifacts.
+function formatInclude(forge: Forge, routed: Routed, resource: string, url: URL): string {
+  const eol = forge.httpEol ?? "\r\n";
+  const override = forge.linkHeader?.[resource];
+  const link = typeof override === "function" ? override(url) : (override ?? routed.link);
+  const headers = ["HTTP/2 200", "content-type: application/json", ...(link ? [link] : [])].join(eol);
+  return `${forge.httpPrefix ?? ""}${headers}${eol}${eol}${JSON.stringify(routed.body)}`;
+}
+
+// `gh api` answers from the forge state, wrapping pages for `--slurp` or HTTP
+// headers for `--include`; an unknown resource exits 1 like a 404. `gh run download`
+// writes the run's receipt, or exits 1 as it does for expired artifacts.
 function answer(
   forge: Forge,
   args: string[],
@@ -190,17 +228,20 @@ function answer(
     return { stdout: "", code: 0 };
   }
   if (args[0] !== "api") throw new Error(`unexpected gh ${args.join(" ")}`);
-  const path = args.find((argument) => argument.startsWith("repos/"));
-  const resource = path?.split("?")[0] ?? "";
-  const failing = forge.failing?.includes(resource);
-  const body =
-    path === undefined || failing
-      ? undefined
-      : forge.nonArray?.includes(resource)
-        ? { message: "unexpected object" }
-        : route(forge, path);
-  if (body === undefined) return { stdout: "", code: 1 };
-  return { stdout: JSON.stringify(args.includes("--slurp") ? [body] : body), code: 0 };
+  const target = args.find(
+    (argument) => argument.startsWith("repos/") || argument.startsWith("/repos/") || argument.startsWith("https://"),
+  );
+  if (target === undefined) return { stdout: "", code: 1 };
+  const url = new URL(target, "https://api.github.com/");
+  const resource = url.pathname.slice(1);
+  if (forge.failing?.includes(resource)) return { stdout: "", code: 1 };
+  if (args.includes("--include") && forge.rawInclude && resource in forge.rawInclude) {
+    return { stdout: forge.rawInclude[resource] as string, code: 0 };
+  }
+  const routed = forge.nonArray?.includes(resource) ? { body: { message: "unexpected object" } } : route(forge, target);
+  if (routed === undefined) return { stdout: "", code: 1 };
+  if (args.includes("--include")) return { stdout: formatInclude(forge, routed, resource, url), code: 0 };
+  return { stdout: JSON.stringify(args.includes("--slurp") ? [routed.body] : routed.body), code: 0 };
 }
 
 function shouldHang(forge: Forge, args: string[]): boolean {
@@ -692,9 +733,9 @@ test("audit omits absent optional fields from incident inputs", async () => {
   expect("baseSha" in (badBaseResult.incidentInputs?.[0] ?? {})).toBe(false);
 });
 
-// HIGH-1: bounded page-by-page pagination and explicit timeouts.
+// HIGH-1: Link-header cursor pagination (including /activity after= cursors) and explicit timeouts.
 
-test("audit stops paginating closed PRs and activity once a page crosses since", async () => {
+test("audit stops paginating closed PRs and activity once a page crosses since even when Link rel=next is present", async () => {
   const forge = cleanForge();
   const olderPulls = Array.from({ length: 120 }, (_, index) => ({
     ...merged(1000 + index, sha("2"), sha("d")),
@@ -715,14 +756,16 @@ test("audit stops paginating closed PRs and activity once a page crosses since",
   const pullCalls = (seen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/pulls?")));
   const activityCalls = (seen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/activity?")));
   expect(pullCalls).toHaveLength(1);
-  expect(pullCalls[0]?.args.join(" ")).toContain("page=1");
+  expect(pullCalls[0]?.args).toContain("--include");
   expect(pullCalls[0]?.args.join(" ")).not.toContain("--paginate");
+  expect(pullCalls[0]?.args.join(" ")).not.toMatch(/[?&]page=/u);
   expect(activityCalls).toHaveLength(1);
-  expect(activityCalls[0]?.args.join(" ")).toContain("page=1");
+  expect(activityCalls[0]?.args).toContain("--include");
   expect(activityCalls[0]?.args.join(" ")).not.toContain("--paginate");
+  expect(activityCalls[0]?.args.join(" ")).not.toMatch(/[?&]page=/u);
 });
 
-test("audit fetches page 2 when page 1 ends at or after since", async () => {
+test("audit follows Link rel=next for closed PRs when page 1 ends at or after since", async () => {
   const forge = cleanForge();
   const inWindow = Array.from({ length: 99 }, (_, index) => ({
     ...merged(200 + index, sha("2"), sha("d")),
@@ -745,7 +788,143 @@ test("audit fetches page 2 when page 1 ends at or after since", async () => {
   expect(result.stderr).toContain(`PR #41 was merged by ${AGENT}, not an approver`);
   const pullCalls = (seen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/pulls?")));
   expect(pullCalls).toHaveLength(2);
+  expect(pullCalls[1]?.args).toContain("--include");
   expect(pullCalls[1]?.args.join(" ")).toContain("page=2");
+});
+
+test("audit follows cursor Link rel=next (after=cursor2) for /activity past item 100", async () => {
+  const forge = cleanForge();
+  const benignActivity = Array.from({ length: 100 }, (_, index) => ({
+    activity_type: "pr_merge",
+    after: sha(String(index % 10)),
+    timestamp: "2026-12-03T10:00:00Z",
+    actor: { login: APPROVER },
+  }));
+  const pageTwoPush = {
+    activity_type: "push",
+    after: sha("d"),
+    timestamp: "2026-12-02T12:00:00Z",
+    actor: { login: "mallory" },
+  };
+  forge.activity = [...benignActivity, pageTwoPush];
+  const seen: Seen = { env: [], calls: [] };
+  const result = await audit(forge, seen);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(`mallory pushed ${sha("d")} to main at 2026-12-02T12:00:00Z without a PR`);
+  const activityCalls = (seen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/activity?")));
+  expect(activityCalls).toHaveLength(2);
+  expect(activityCalls[0]?.args.join(" ")).not.toMatch(/[?&]page=/u);
+  expect(activityCalls[1]?.args.join(" ")).toContain("after=cursor2");
+});
+
+test("exact 100 items with no Link rel=next terminates cleanly after 1 request", async () => {
+  const forge = cleanForge();
+  const inWindowPulls = Array.from({ length: 99 }, (_, index) => ({
+    ...merged(300 + index, sha("2"), sha("d")),
+    updated_at: "2026-12-03T10:00:00Z",
+    merged_at: null,
+    merged_by: null,
+  }));
+  forge.pulls = [forge.pulls[0] as Json, ...inWindowPulls];
+  forge.activity = Array.from({ length: 100 }, () => ({
+    activity_type: "pr_merge",
+    after: sha("a"),
+    timestamp: "2026-12-03T10:00:00Z",
+    actor: { login: APPROVER },
+  }));
+  // Include a rel="prev" Link header on activity to verify non-next links terminate cleanly.
+  forge.linkHeader = {
+    [`repos/${REPO}/activity`]: `Link: <https://api.github.com/repos/${REPO}/activity?before=c0>; rel="prev"`,
+  };
+  const seen: Seen = { env: [], calls: [] };
+  const result = await audit(forge, seen);
+  expect(result.code).toBe(0);
+  const pullCalls = (seen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/pulls?")));
+  const activityCalls = (seen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/activity?")));
+  expect(pullCalls).toHaveLength(1);
+  expect(activityCalls).toHaveLength(1);
+});
+
+test("a duplicate or looping Link rel=next URL fails closed instead of looping forever", async () => {
+  const selfLoop = cleanForge();
+  selfLoop.linkHeader = {
+    [`repos/${REPO}/activity`]: `Link: <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100>; rel="next"`,
+  };
+  const seen: Seen = { env: [], calls: [] };
+  const result = await audit(selfLoop, seen);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("pagination");
+  const activityCalls = (seen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/activity?")));
+  expect(activityCalls).toHaveLength(1);
+
+  let pageNumber = 1;
+  const endless = cleanForge();
+  endless.linkHeader = {
+    [`repos/${REPO}/activity`]: () =>
+      `Link: <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=c${++pageNumber}>; rel="next"`,
+  };
+  const capResult = await audit(endless);
+  expect(capResult.code).toBe(2);
+  expect(capResult.stderr).toContain("pagination");
+});
+
+test.each([
+  ["insecure http URL", `Link: <http://evil.example/next>; rel="next"`],
+  ["protocol-relative URL", `Link: <//evil.example/next>; rel="next"`],
+  ["malformed URL", `Link: <not a valid url>; rel="next"`],
+])("an unsafe or malformed Link rel=next (%s) fails closed as a tool error", async (_, header) => {
+  const forge = cleanForge();
+  forge.linkHeader = { [`repos/${REPO}/activity`]: header };
+  const result = await audit(forge);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("invalid next link");
+});
+
+test("HTTP 100 Continue, LF header breaks, relative Link rel=next, and empty pages work cleanly", async () => {
+  const forge = cleanForge();
+  forge.httpPrefix = "HTTP/1.1 100 Continue\n\n";
+  forge.httpEol = "\n";
+  forge.activity = [
+    ...Array.from({ length: 100 }, () => ({
+      activity_type: "pr_merge",
+      after: sha("a"),
+      timestamp: "2026-12-03T10:00:00Z",
+      actor: { login: APPROVER },
+    })),
+    { activity_type: "pr_merge", after: sha("b"), timestamp: "2026-12-02T12:00:00Z", actor: { login: APPROVER } },
+  ];
+  forge.linkHeader = {
+    [`repos/${REPO}/activity`]: (url) =>
+      url.searchParams.has("after")
+        ? undefined
+        : `Link: </repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2>; rel="next"`,
+  };
+  expect((await audit(forge)).code).toBe(0);
+
+  // An empty array stops immediately even if a server sent a rel="next" header.
+  const emptyWithLink = cleanForge();
+  emptyWithLink.activity = [];
+  emptyWithLink.linkHeader = {
+    [`repos/${REPO}/activity`]: `Link: <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2>; rel="next"`,
+  };
+  const seen: Seen = { env: [], calls: [] };
+  expect((await audit(emptyWithLink, seen)).code).toBe(0);
+  const activityCalls = (seen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/activity?")));
+  expect(activityCalls).toHaveLength(1);
+});
+
+test.each([
+  ["missing HTTP status line", "[]"],
+  ["missing header separator", "HTTP/2 200\r\ncontent-type: application/json"],
+  ["corrupt JSON body", "HTTP/2 200\r\n\r\n{ truncated"],
+])("an unparseable --include response (%s) fails closed as a tool error", async (_, raw) => {
+  const forge = cleanForge();
+  forge.rawInclude = { [`repos/${REPO}/pulls`]: raw };
+  expect(await audit(forge)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "audit: cannot parse the closed PRs\n",
+  });
 });
 
 test.each<[string, "api" | "download", number, string]>([

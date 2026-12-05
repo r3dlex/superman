@@ -1,5 +1,5 @@
 // The forge reads merge-ready and audit share (spec §9.2): `gh api` through the
-// exec seam, bounded pagination, safe artifact reading, and approver review selection.
+// exec seam, bounded Link-header pagination, safe artifact reading, and review selection.
 import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +21,14 @@ export type Review = { id: number; user: { login: string }; state: string; commi
 /** Metadata for one artifact uploaded by a workflow run. */
 export type RunArtifact = { name: string; created_at: string; expired?: boolean };
 
+/** Options for bounded Link-header pagination with early cutoff at `sinceMs`. */
+export type ListSinceOptions<T> = {
+  path: string;
+  what: string;
+  sinceMs: number;
+  timestamp: (item: T) => string | undefined;
+};
+
 /** A commit SHA-1 or SHA-256 id, as the receipt schema accepts it. */
 export const SHA_PATTERN = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 
@@ -31,6 +39,8 @@ const DOWNLOAD_TIMEOUT_MS = 60_000;
 const PAGINATED_MAX_BYTES = 16 * 1024 * 1024;
 const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
 const PAGE_SIZE = 100;
+const MAX_PAGES = 100;
+const HEADER_BREAK = /\r?\n\r?\n/u;
 
 // A comment neither grants nor withdraws an approval, so only these states decide.
 const DECIDING = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
@@ -97,6 +107,16 @@ function readReceiptFile(path: string, label: string): Record<string, unknown> |
   return receipt?.schema === "superman.receipt/1" ? receipt : undefined;
 }
 
+function readArtifactDir(dirPath: string, artifact: string): Carried[] {
+  const found: Carried[] = [];
+  for (const file of readdirSync(dirPath)) {
+    if (!file.endsWith(".json")) continue;
+    const receipt = readReceiptFile(join(dirPath, file), `${artifact}/${file}`);
+    if (receipt) found.push({ artifact, receipt });
+  }
+  return found;
+}
+
 /** Non-expired artifacts uploaded by a workflow run. */
 export async function runArtifacts(context: ForgeContext, runId: number): Promise<RunArtifact[]> {
   const artifacts = await pages<RunArtifact>(
@@ -108,12 +128,32 @@ export async function runArtifacts(context: ForgeContext, runId: number): Promis
   return artifacts.filter((artifact) => !artifact.expired);
 }
 
+function collectDownloaded(directory: string, names: string[]): Carried[] {
+  const requested = new Set(names);
+  const found: Carried[] = [];
+  for (const entry of readdirSync(directory)) {
+    const entryPath = join(directory, entry);
+    const stat = lstatSync(entryPath);
+    if (stat.isSymbolicLink()) throw new ToolFailure(`artifact entry ${entry} is a symlink`);
+    if (stat.isDirectory()) {
+      if (requested.has(entry)) found.push(...readArtifactDir(entryPath, entry));
+      continue;
+    }
+    if (names.length !== 1 || !entry.endsWith(".json")) continue;
+    const artifact = names[0] as string;
+    const receipt = readReceiptFile(entryPath, `${artifact}/${entry}`);
+    if (receipt) found.push({ artifact, receipt });
+  }
+  return found;
+}
+
 /**
  * The CI receipts a run's artifacts carry, as `gh run download` writes them:
- * one directory per artifact name (or flat files in `--dir` when a single `--name`
- * is requested), holding the newest upload of each name.
+ * one directory per requested artifact name (or flat top-level files in `--dir`
+ * when a single `--name` is requested, ignoring internal subdirectories).
  */
 export async function carriedReceipts(context: ForgeContext, runId: number, names: string[]): Promise<Carried[]> {
+  if (names.length === 0) return [];
   const directory = mkdtempSync(join(tmpdir(), "superman-forge-"));
   const nameArgs = names.flatMap((name) => ["--name", name]);
   try {
@@ -123,24 +163,7 @@ export async function carriedReceipts(context: ForgeContext, runId: number, name
       context.host,
     );
     if (downloaded.error || downloaded.status !== 0) throw new ToolFailure(`cannot download run ${runId}'s artifacts`);
-    const found: Carried[] = [];
-    for (const entry of readdirSync(directory)) {
-      const entryPath = join(directory, entry);
-      const stat = lstatSync(entryPath);
-      if (stat.isSymbolicLink()) throw new ToolFailure(`artifact entry ${entry} is a symlink`);
-      if (stat.isDirectory()) {
-        for (const file of readdirSync(entryPath)) {
-          if (!file.endsWith(".json")) continue;
-          const receipt = readReceiptFile(join(entryPath, file), `${entry}/${file}`);
-          if (receipt) found.push({ artifact: entry, receipt });
-        }
-      } else if (names.length === 1 && entry.endsWith(".json")) {
-        const artifact = names[0] as string;
-        const receipt = readReceiptFile(entryPath, `${artifact}/${entry}`);
-        if (receipt) found.push({ artifact, receipt });
-      }
-    }
-    return found;
+    return collectDownloaded(directory, names);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -161,28 +184,83 @@ async function list<T>(context: ForgeContext, path: string, what: string): Promi
   ).flat();
 }
 
-/**
- * Bounded page-by-page read of a descending list endpoint whose path already
- * carries a query string; stops once a page has fewer than 100 items or its
- * final item is older than `sinceMs`.
- */
-export async function listSince<T>(
+function splitHttpResponse(raw: string, what: string): { headers: string; body: string } {
+  let rest = raw;
+  let headers = "";
+  while (/^HTTP\/\d(?:\.\d)?\s+\d{3}/u.test(rest)) {
+    const match = HEADER_BREAK.exec(rest);
+    if (!match) throw new ToolFailure(`cannot parse ${what}`);
+    headers = rest.slice(0, match.index);
+    rest = rest.slice(match.index + match[0].length);
+  }
+  if (!headers) throw new ToolFailure(`cannot parse ${what}`);
+  return { headers, body: rest };
+}
+
+function nextLink(headers: string, what: string): string | undefined {
+  for (const line of headers.split(/\r?\n/u)) {
+    if (!/^link:/iu.test(line)) continue;
+    const match = /<([^>]+)>\s*;\s*rel="next"/iu.exec(line);
+    if (!match) continue;
+    const candidate = match[1] as string;
+    if (candidate.startsWith("/") && !candidate.startsWith("//")) return candidate;
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(candidate);
+    } catch {
+      throw new ToolFailure(`invalid next link while reading ${what}`);
+    }
+    if (parsedUrl.protocol !== "https:") throw new ToolFailure(`invalid next link while reading ${what}`);
+    return candidate;
+  }
+  return undefined;
+}
+
+async function fetchLinkedPage<T>(
   context: ForgeContext,
-  path: string,
+  target: string,
   what: string,
-  sinceMs: number,
-  timestamp: (item: T) => string | undefined,
-): Promise<T[]> {
+): Promise<{ items: T[]; next: string | undefined }> {
+  const result = await exec(
+    ["gh", "api", "--include", target],
+    { cwd: context.cwd, env: context.env, timeoutMs: TOOL_TIMEOUT_MS, maxBytes: PAGINATED_MAX_BYTES },
+    context.host,
+  );
+  if (result.error || result.status !== 0) throw new ToolFailure(`cannot read ${what}`);
+  const { headers, body } = splitHttpResponse(result.stdout, what);
+  let items: unknown;
+  try {
+    items = JSON.parse(body);
+  } catch {
+    throw new ToolFailure(`cannot parse ${what}`);
+  }
+  if (!Array.isArray(items)) throw new ToolFailure(`cannot parse ${what}`);
+  return { items: items as T[], next: nextLink(headers, what) };
+}
+
+/**
+ * Bounded Link-header (`rel="next"`) pagination for descending list endpoints
+ * (works for both page-based `/pulls` and cursor-based `/activity`). Stops
+ * early on an empty page, when the last item is older than `sinceMs`, or when
+ * no `rel="next"` link is returned.
+ */
+export async function listSince<T>(context: ForgeContext, options: ListSinceOptions<T>): Promise<T[]> {
+  const { path, what, sinceMs, timestamp } = options;
   const all: T[] = [];
-  for (let page = 1; ; page++) {
-    const items = await gh<T[]>(context, ["api", `${path}&per_page=${PAGE_SIZE}&page=${page}`], what, {
-      maxBytes: PAGINATED_MAX_BYTES,
-    });
-    if (!Array.isArray(items)) throw new ToolFailure(`cannot parse ${what}`);
-    all.push(...items);
-    if (items.length < PAGE_SIZE) break;
-    const lastMs = Date.parse(timestamp(items[items.length - 1] as T) ?? "");
+  const visited = new Set<string>();
+  let target: string | undefined = `${path}&per_page=${PAGE_SIZE}`;
+  while (target !== undefined) {
+    const key = new URL(target, "https://api.github.com/").href;
+    if (visited.has(key) || visited.size >= MAX_PAGES) {
+      throw new ToolFailure(`pagination loop or limit while reading ${what}`);
+    }
+    visited.add(key);
+    const page: { items: T[]; next: string | undefined } = await fetchLinkedPage<T>(context, target, what);
+    all.push(...page.items);
+    if (page.items.length === 0) break;
+    const lastMs = Date.parse(timestamp(page.items[page.items.length - 1] as T) ?? "");
     if (Number.isFinite(lastMs) && lastMs < sinceMs) break;
+    target = page.next;
   }
   return all;
 }

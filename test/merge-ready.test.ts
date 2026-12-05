@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { run as cliRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
+import { carriedReceipts, type ForgeContext } from "../src/forge.ts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -1428,20 +1429,35 @@ test("gh run download requests only distinct candidate non-expired artifacts via
   expect(names.sort()).toEqual(["gates-darwin-arm64", "gates-linux-x64"]);
 });
 
-test("a single-artifact gh download extracted flat into --dir is attributed to that artifact", async () => {
+test("a single-artifact gh download extracted flat into --dir is attributed to that artifact and ignores internal subdirs", async () => {
   const forge = passingForge();
   forge.jobs = [forge.jobs[0] as Json];
-  forge.artifacts = [forge.artifacts[0] as Json];
+  forge.artifacts = [{ ...forge.artifacts[0], name: "bootstrap-linux-x64" }];
   forge.downloadSetup = (directory) => {
     writeFileSync(join(directory, "bootstrap.json"), JSON.stringify(ciReceipt()));
     writeFileSync(join(directory, "summary.json"), '{"schema":"other/1"}');
     writeFileSync(join(directory, "lcov.info"), "TN:\nend_of_record\n");
+    // Internal subdirectories from real bootstrap artifacts must not be descended into.
+    mkdirSync(join(directory, "coverage-incremental-123"), { recursive: true });
+    writeFileSync(join(directory, "coverage-incremental-123", "coverage-final.json"), " ".repeat(2 * 1024 * 1024 + 1));
+    mkdirSync(join(directory, "coverage-deno-456"), { recursive: true });
+    writeFileSync(
+      join(directory, "coverage-deno-456", "failing.json"),
+      JSON.stringify({ ...ciReceipt(), verdict: "fail" }),
+    );
   };
   const result = await mergeReady(forge, (config) => {
     config.forge.requiredChecks = [config.forge.requiredChecks[0] as Json];
   });
   expect(result.stderr).toBe("");
   expect(result.code).toBe(0);
+});
+
+test("carriedReceipts returns empty immediately without spawning when names is empty", async () => {
+  const seen: Seen = { calls: [], downloads: [] };
+  const context: ForgeContext = { cwd: "/fake", host: fakeHost(passingForge(), seen), env: {}, repo: REPO };
+  expect(await carriedReceipts(context, RUN, [])).toEqual([]);
+  expect(seen.calls).toHaveLength(0);
 });
 
 // HIGH-3: safe artifact reading (non-object JSON, symlinks, non-regular files, size cap, stray files).

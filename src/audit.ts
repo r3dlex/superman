@@ -255,13 +255,12 @@ async function squashFindings(context: ForgeContext, pull: MergedPull, testedMer
 /** Every push to the base branch since the date that no PR merge made, read from GitHub's activity feed. */
 async function directPushes(config: SupermanConfig, context: ForgeContext, sinceMs: number): Promise<string[]> {
   const branch = config.forge.baseBranch;
-  const activity = await listSince<Activity>(
-    context,
-    `repos/${context.repo}/activity?ref=refs/heads/${branch}`,
-    `${branch}'s activity`,
+  const activity = await listSince<Activity>(context, {
+    path: `repos/${context.repo}/activity?ref=refs/heads/${branch}`,
+    what: `${branch}'s activity`,
     sinceMs,
-    (entry) => entry.timestamp,
-  );
+    timestamp: (entry) => entry.timestamp,
+  });
   return activity
     .filter((entry) => DIRECT.has(entry.activity_type) && Date.parse(entry.timestamp) >= sinceMs)
     .map(
@@ -272,13 +271,12 @@ async function directPushes(config: SupermanConfig, context: ForgeContext, since
 
 async function findings(config: SupermanConfig, context: ForgeContext, sinceMs: number): Promise<Findings> {
   const summaries = (
-    await listSince<PullSummary>(
-      context,
-      `repos/${context.repo}/pulls?state=closed&base=${config.forge.baseBranch}&sort=updated&direction=desc`,
-      "the closed PRs",
+    await listSince<PullSummary>(context, {
+      path: `repos/${context.repo}/pulls?state=closed&base=${config.forge.baseBranch}&sort=updated&direction=desc`,
+      what: "the closed PRs",
       sinceMs,
-      (pull) => pull.updated_at,
-    )
+      timestamp: (pull) => pull.updated_at,
+    })
   ).filter((pull) => Date.parse(pull.merged_at ?? "") >= sinceMs);
   const violations: string[] = [];
   const records: string[] = [];
