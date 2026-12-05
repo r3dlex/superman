@@ -949,6 +949,901 @@ test("SUP-002 rejects a Deno spawn outside the exec seam, a shell spawn and blan
   assert.match(bypassed.output, /node:child_process is not a Deno spawn API/u);
 });
 
+interface Sup002Case {
+  label: string;
+  file?: string;
+  content: string;
+  expected?: RegExp;
+  status?: number;
+}
+
+function assertSup002Cases(t: TestContext, cases: readonly Sup002Case[], defaultFile = "src/templates/runtime.ts") {
+  for (const { label, file = defaultFile, content, expected, status = 1 } of cases) {
+    const repo = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
+    repo.write(file, content);
+    const result = repo.check();
+    assert.equal(result.status, status, `${label}: ${result.output}`);
+    if (expected) assert.match(result.output, expected, `${label}: ${result.output}`);
+  }
+}
+
+const SUP002_NON_TEMPLATE_SRC_CASES: readonly Sup002Case[] = [
+  {
+    label: "allowed exec seam src/exec.ts",
+    file: "src/exec.ts",
+    content: 'const child = new Deno.Command("git", { args: ["status"] });\n',
+    status: 0,
+  },
+  {
+    label: "shell spawn inside src/exec.ts",
+    file: "src/exec.ts",
+    content: 'const child = new Deno.Command("sh", { args: ["-c", "git status"] });\n',
+    expected: /shell-equivalent spawn/u,
+  },
+  {
+    label: "direct Deno.Command in src/tool.ts",
+    file: "src/tool.ts",
+    content: 'const child = new Deno.Command("git", { args: ["status"] });\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "mjs outside exec seam",
+    file: "src/tool.mjs",
+    content: 'const child = new Deno.Command("git", { args: ["status"] });\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "nested src/a/exec.ts is not the exec seam",
+    file: "src/a/exec.ts",
+    content: 'const child = new Deno.Command("git", { args: ["status"] });\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "string literal outside runtime.ts",
+    file: "src/other.ts",
+    content: "export const body = 'new Deno.Command(\"superman\")';\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "optional chaining Deno?.Command",
+    file: "src/tool.ts",
+    content: "export const C = Deno?.Command;\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "non-null Deno!.Command",
+    file: "src/tool.ts",
+    content: "export const C = Deno!.Command;\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: 'double-quoted Deno["Command"]',
+    file: "src/tool.ts",
+    content: 'export const C = Deno["Command"];\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "single-quoted Deno['run']",
+    file: "src/tool.ts",
+    content: "export const R = Deno['run'];\n",
+    expected: /Deno\.run outside the exec seam/u,
+  },
+  {
+    label: "template-quoted Deno[`spawn`]",
+    file: "src/tool.ts",
+    content: "export const S = Deno[`spawn`];\n",
+    expected: /Deno\.spawn outside the exec seam/u,
+  },
+  {
+    label: 'optional bracket Deno?.["Command"]',
+    file: "src/tool.ts",
+    content: 'export const C = Deno?.["Command"];\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: 'non-null bracket Deno!["Command"]',
+    file: "src/tool.ts",
+    content: 'export const C = Deno!["Command"];\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "spaced non-null Deno! .Command",
+    file: "src/tool.ts",
+    content: "export const C = Deno! .Command;\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: 'spaced non-null bracket Deno! ["Command"]',
+    file: "src/tool.ts",
+    content: 'export const C = Deno! ["Command"];\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: 'spaced optional bracket Deno?. ["Command"]',
+    file: "src/tool.ts",
+    content: 'export const C = Deno?. ["Command"];\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "double non-null Deno!!.Command",
+    file: "src/tool.ts",
+    content: "export const C = Deno!!.Command;\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "non-null optional chain Deno!?.Command",
+    file: "src/tool.ts",
+    content: "export const C = Deno!?.Command;\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+];
+
+test("SUP-002 enforces the Deno exec seam and widened line-grep forms across non-runtime.ts src/ sources", (t) => {
+  assertSup002Cases(t, SUP002_NON_TEMPLATE_SRC_CASES, "src/tool.ts");
+});
+
+const SUP002_RUNTIME_ALLOWED_CASES: readonly Sup002Case[] = [
+  {
+    label: "decision 56 literal hook template and interpolated template quasi",
+    content: [
+      "export const body = ['const status = await new Deno.Command(\"superman\", { args: [] }).spawn().status;', 'Deno.exit(status.code);'];",
+      `export const interpolated = (cmd: string) => \`new Deno.Command("\${cmd}")\`;`,
+    ].join("\n"),
+    status: 0,
+  },
+  {
+    label: "non-computed object property key named Deno",
+    content: 'export const meta = { Deno: "literal-only" };\n',
+    status: 0,
+  },
+  {
+    label: "shorter regex before longer regex with flags",
+    content: "export const a: RegExp = /foo/;\nexport const b: RegExp = /foo/g;\n",
+    status: 0,
+  },
+  {
+    label: "longer regex before shorter regex and nested regex spelling",
+    content: "export const a = /foo/g;\nexport const b = /foo/;\nexport const c = /bar\\/foo\\/baz/;\n",
+    status: 0,
+  },
+  {
+    label: "regex spelling inside comment and strings alongside real regexes",
+    content: [
+      "// /foo/",
+      'const s = "/foo/";',
+      "const tpl = `/foo/`;",
+      "export const a = /foo/;",
+      "export const ok = !/foo/.test(s + tpl);",
+      "export const fn = () => /foo/;",
+    ].join("\n"),
+    status: 0,
+  },
+  {
+    label:
+      "valid regexes after control-flow headers, blocks, declarations, await/yield/of, and comparison/shift/assertion >",
+    content: [
+      'const x = true; const b = false; const o = { a: 1 }; const xs = ["a"];',
+      "if (x) /foo/g.test('a');",
+      "if (x) !/foo/g.test('a');",
+      "if (b) {} else if (x) /foo/.test('a');",
+      "while (b) /foo/g.test('a');",
+      "do {} while (false)\n/foo/.test('a');",
+      "for (let i = 0; i < 1; i++) /foo/g.test('a');",
+      "for (const k in o) /foo/.test(k);",
+      "for (const item of xs) /foo/.test(item);",
+      "for (const item of /foo/ as unknown as string[]) { void item; }",
+      "if (x) { const n = 1; void n; }\n/foo/g.test('a');",
+      "function f() {}\n/foo/g.test('a');",
+      "class C {}\n/foo/g.test('a');",
+      "switch (1) { case 1: break; }\n/foo/.test('a');",
+      "try {} catch {}\n/foo/.test('a');",
+      "export async function af() { return await /foo/; }",
+      "export function* gf() { yield /foo/; }",
+      "export const cmp = 5 > /foo/.source.length && 8 >> /foo/.source.length && 8 >>> /foo/.source.length;",
+      "export const asserted = <RegExp>/foo/;",
+      "type Box<T> = number;",
+      "export const divided = (10 as Box<string>) / 2;",
+      "export const recordDiv = (10 as unknown as Record<string, number>) / 2 + 4 / 2;",
+      "try {} catch (e) { void e; }\n/foo/g.test('a');",
+      "try {} finally {}\n/foo/g.test('a');",
+      "export function ef() { return 1; }\n/foo/g.test('a');",
+      "if (b) {} else /foo/g.test('a');",
+    ].join("\n"),
+    status: 0,
+  },
+  {
+    label: "regex after function returning Promise<{ a: number }>",
+    content: 'export function f(): Promise<{ a: number }> { return Promise.resolve({ a: 1 }); }\n/foo/.test("a");\n',
+    status: 0,
+  },
+  {
+    label: "regex after function returning tuple [number]",
+    content: 'export function f(): [number] { return [1]; }\n/foo/.test("a");\n',
+    status: 0,
+  },
+  {
+    label: "regex after function returning union string | number",
+    content: 'export function f(): string | number { return 1; }\n/foo/.test("a");\n',
+    status: 0,
+  },
+  {
+    label: "regex after function returning intersection { a: number } & { b: number }",
+    content: 'export function f(): { a: number } & { b: number } { return { a: 1, b: 2 }; }\n/foo/.test("a");\n',
+    status: 0,
+  },
+  {
+    label: "regex after class implementing multiple interfaces",
+    content: 'interface A {}\ninterface B {}\nexport class C implements A, B {}\n/foo/.test("a");\n',
+    status: 0,
+  },
+  {
+    label: "regex after comparison > in ternary alternate following <",
+    content: "export function f(a: number, b: number, c: number) { return a < b ? 1 : c > /foo/.source.length; }\n",
+    status: 0,
+  },
+  {
+    label: "regex after comparison > inside parenthesized expression following <",
+    content: "export function f(a: number, b: number) { return a < (b > /foo/.source.length ? 1 : 0); }\n",
+    status: 0,
+  },
+  {
+    label: "regex after comparison > in object property following <",
+    content:
+      "export function f(a: number, b: number, c: number) { return { x: a < b, y: c > /foo/.source.length }; }\n",
+    status: 0,
+  },
+  {
+    label: "regex after comparison > in array element following <",
+    content:
+      "export function f(a: number, b: number, c: number) { const x = a < b; return [x, a < b ? 0 : c > /foo/.source.length]; }\n",
+    status: 0,
+  },
+  {
+    label: "tagged String.raw template with out-of-range unicode escape and Deno.Command",
+    content: "export const s = String.raw`Deno.Command \\u{99999999}`;\n",
+    status: 0,
+  },
+  {
+    label: "regex after function returning keyof object type union",
+    content: 'export function f(): keyof { a: number } | null { return null; }\n/foo/.test("a");\n',
+    status: 0,
+  },
+  {
+    label: "regex after function returning readonly object array type",
+    content: 'export function f(): readonly { a: number }[] { return []; }\n/foo/.test("a");\n',
+    status: 0,
+  },
+  {
+    label: "regex after function returning type predicate with object type union",
+    content: 'export function f(x: unknown): x is { a: number } | null { return x !== null; }\n/foo/.test("a");\n',
+    status: 0,
+  },
+  {
+    label: "regex after function returning asserts type predicate with object type",
+    content: 'export function f(x: unknown): asserts x is { a: number } { void x; }\n/foo/.test("a");\n',
+    status: 0,
+  },
+  {
+    label: "regex inside and after class method containing nested function declaration",
+    content: 'export class C { m() { function inner() {}\n/foo/.test("a"); } }\n/foo/.test("a");\n',
+    status: 0,
+  },
+  {
+    label: "regex inside and after object method containing nested function declaration",
+    content: 'export const o = { m() { function inner() {}\n/foo/.test("a"); } };\n/foo/.test("a");\n',
+    status: 0,
+  },
+  {
+    label: "regex after multiline type alias with object property semicolons",
+    content: 'type Foo = {\n  a: number;\n}\n/foo/.test("a");\n',
+    status: 0,
+  },
+  {
+    label: "regex inside for-of loop binding variable named of",
+    content: 'for (const of of /foo/.exec("foo") ?? []) { void of; }\n',
+    status: 0,
+  },
+];
+
+test("SUP-002 permits decision 56 hook literals and valid overlapping regexes in runtime.ts", (t) => {
+  assertSup002Cases(t, SUP002_RUNTIME_ALLOWED_CASES);
+});
+
+const SUP002_RUNTIME_LEXICAL_CASES: readonly Sup002Case[] = [
+  {
+    label: "direct executable code in runtime.ts",
+    content: 'const status = new Deno.Command("superman", { args: [] });\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "comment in runtime.ts",
+    content: '// new Deno.Command("superman")\nexport const ok = 1;\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "template interpolation code in runtime.ts",
+    content: `export const s = \`\${new Deno.Command("superman", { args: [] }).spawn()}\`;\n`,
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "comment inside template interpolation in runtime.ts",
+    content: `export const s = \`\${/* Deno.Command */ 1}\`;\n`,
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "comment after backtick regex in runtime.ts",
+    content: "const re = /`/;\n// Deno.Command\nexport { re };\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "comment after U+2028 line separator in runtime.ts",
+    content: "// ok\u2028const a = `\n`;\n// Deno.Command\nexport const b = ``;\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "comment inside interpolation after U+2028 brace in runtime.ts",
+    content: `export const s = \`\${// ok\u2028{\na: 1\n}.a /* Deno.Command */}\`;\n`,
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "code after comment quote and backtick regex in runtime.ts",
+    content:
+      'let a = 1;\nconst x = a++ / 2; // `\nfunction f() { return /`/; }\nconst status = new Deno.Command("superman", { args: [] });\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "double quote inside line-1 hashbang before line comment",
+    content: '#!/usr/bin/env deno "\n// Deno.Command\nexport const ok = 1;\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "backtick inside line-1 hashbang before block comment",
+    content: "#!/usr/bin/env deno `\n/* Deno.Command */\nexport const ok = 1;\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "hashbang terminated by U+2028 before line comment",
+    content: '#!/usr/bin/env deno "\u2028// Deno.Command\nexport const ok = 1;\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "shell spawn inside runtime.ts template",
+    content:
+      'export const body = [\'const status = await new Deno.Command("sh", { args: ["-c", "id"] }).spawn();\'];\n',
+    expected: /shell-equivalent spawn/u,
+  },
+  {
+    label: "child_process inside runtime.ts",
+    content: 'import { spawn } from "node:child_process";\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "variable named of divided before template cannot spoof regex and hide comment",
+    content: "const of = 10;\nexport const x = of / 2; const s = ` /`;\n// Deno.Command\n// `\nexport { s };\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "generic type assertion division cannot spoof regex and hide comment",
+    content:
+      "type Box<T> = number;\nconst a: unknown = 10;\nexport const x = a as Box<number> / 2; const s = ` /`;\n// Deno.Command\n// `\nexport { s };\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "function expression division cannot spoof regex and hide comment",
+    content:
+      "export const x = (function () {} as unknown as number) / 2;\nconst f = function () {} / 2; const s = ` /`;\n// Deno.Command\n// `\nexport { f, s };\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "if (...) return {} / ... cannot spoof block brace and hide comment",
+    content: "export function f() { if (true) return {} / 2; const s = ` /`;\n// Deno.Command\n// `\nreturn s; }\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "arrow () => void {} / ... cannot spoof block brace and hide comment",
+    content: "export const fn = () => void {} / 2; const s = ` /`;\n// Deno.Command\n// `\nexport { s };\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "else return {} / ... cannot spoof block brace and hide comment",
+    content:
+      "export function f(x: boolean) { if (x) return 1; else return {} / 2; const s = ` /`;\n// Deno.Command\n// `\nreturn s; }\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "for (let of = 6; of / ...; ) cannot trigger for-of regex mode",
+    content:
+      "for (let of = 6; of / 2; ) { const s = ` /`;\n// Deno.Command\n// `\nvoid s; break; }\nexport const ok = 1;\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "for (const x = of / ...; ; ) cannot trigger for-of regex mode",
+    content:
+      "const of = 6;\nfor (const x = of / 2; ; ) { const s = ` /`;\n// Deno.Command\n// `\nvoid x; void s; break; }\nexport const ok = 1;\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "import.meta followed by newline division cannot trigger inTypeDecl",
+    content: "export const x = import.meta\n/ 2; const s = ` /`;\n// Deno.Command\n// `\nexport { s };\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "dynamic import(...) followed by newline division cannot trigger inTypeDecl",
+    content: 'export const x = import("./a")\n/ 2; const s = ` /`;\n// Deno.Command\n// `\nexport { s };\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "contextual type identifier followed by newline division cannot trigger inTypeDecl",
+    content: "const type = 10;\ntype\n/ 2; const s = ` /`;\n// Deno.Command\n// `\nexport { s };\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "type T = () => void followed by const x = 1 and newline division cannot leak inTypeDecl",
+    content: "type T = () => void\nconst x = 1\n/ 2; const s = ` /`;\n// Deno.Command\n// `\nexport { x, s };\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "class expression division cannot spoof regex and hide comment",
+    content: "const C = class {} / 2; const s = ` /`;\n// Deno.Command\n// `\nexport { C, s };\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "as object type division inside function cannot spoof method block and hide comment",
+    content:
+      "export function f(x: unknown) { const y = (x as { a: number }) as unknown as number; const z = x as { a: number } / 2; const s = ` /`;\n// Deno.Command\n// `\nreturn [y, z, s]; }\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+];
+
+test("SUP-002 enforces comments, hashbangs, interpolations, and shell/child_process bans in runtime.ts", (t) => {
+  assertSup002Cases(t, SUP002_RUNTIME_LEXICAL_CASES);
+});
+
+const SUP002_RUNTIME_REGEX_FAIL_CLOSED_CASES: readonly Sup002Case[] = [
+  {
+    label: "division-after-regex ambiguity fails closed",
+    content:
+      "const f = (_: TemplateStringsArray) => 1;\nexport const re = /f`x/g;\nexport const n = 1 /f`x/g`;\n// Deno.Command\nexport const end = ``;\n",
+    expected: /Cannot reconcile AST regex literals/u,
+    status: 2,
+  },
+  {
+    label: "division-before-regex cancellation fails closed",
+    content:
+      "const f = (_: TemplateStringsArray) => 1;\nexport const n = 1 /f`x/g`;\n// Deno.Command\nexport const re = /f`x/g;\n",
+    expected: /Cannot reconcile AST regex literals/u,
+    status: 2,
+  },
+  {
+    label: "interpolation division-after-regex ambiguity fails closed",
+    content: `export const re = /[/*]/g;\nconst g = 1;\nexport const s = \`\${1 /[/*]/g }\n*/ /* Deno.Command */ 1][0] / g}\`;\n`,
+    expected: /Cannot reconcile AST regex literals/u,
+    status: 2,
+  },
+  {
+    label: "interpolation division-before-regex cancellation fails closed",
+    content: `const g = 1;\nexport const s = \`\${1 /[/*]/g }\n*/ /* Deno.Command */ (/[/*]/g, 1)][0] / g}\`;\n`,
+    expected: /Cannot reconcile AST regex literals/u,
+    status: 2,
+  },
+  {
+    label: "parenthesized division-before-regex cancellation fails closed",
+    content:
+      "const f = (_: TemplateStringsArray) => 1;\nexport const n = (1) /f`x/g`;\n// Deno.Command\nexport const re = /f`x/g;\n",
+    expected: /Cannot reconcile AST regex literals/u,
+    status: 2,
+  },
+  {
+    label: "keyword-property division-before-regex cancellation fails closed",
+    content:
+      "const f = (_: TemplateStringsArray) => 1;\nconst obj = { return: 1 };\nexport const n = obj.return /f`x/g`;\n// Deno.Command\nexport const re = /f`x/g;\n",
+    expected: /Cannot reconcile AST regex literals/u,
+    status: 2,
+  },
+  {
+    label: "dead-code eliminated regex alongside live matching regex fails closed under exact multiset check",
+    content: "if (false) { const r = /foo/; }\nexport const live = /foo/;\n",
+    expected: /Cannot reconcile AST regex literals/u,
+    status: 2,
+  },
+  {
+    label: "DCE if (false) backtick regex fails closed",
+    content: "if (false) { const r = /`/; void r; }\n// Deno.Command\nexport const ok = 1;\n",
+    expected: /Cannot reconcile AST regex literals/u,
+    status: 2,
+  },
+  {
+    label: "DCE false && backtick regex fails closed",
+    content: "export const x = false && /`/;\n// Deno.Command\n",
+    expected: /Cannot reconcile AST regex literals/u,
+    status: 2,
+  },
+  {
+    label: "DCE ternary backtick regex fails closed",
+    content: "export const x = false ? /`/ : 1;\n// Deno.Command\n",
+    expected: /Cannot reconcile AST regex literals/u,
+    status: 2,
+  },
+  {
+    label: "DCE if (false) single-quote regex fails closed",
+    content: "if (false) { const r = /'/; void r; }\n/* Deno.Command */\nexport const ok = 1;\n",
+    expected: /Cannot reconcile AST regex literals/u,
+    status: 2,
+  },
+  {
+    label: "DCE type alias without semicolon before backtick regex fails closed",
+    content: "if (false) {\n  type T = number\n  /`/\n}\n// Deno.Command\n// `\nexport const ok = 1;\n",
+    expected: /Cannot reconcile AST regex literals/u,
+    status: 2,
+  },
+  {
+    label: "DCE function returning union before backtick regex fails closed",
+    content:
+      "if (false) { function f(): string | number { return 1; } /`/; }\n// Deno.Command\n// `\nexport const ok = 1;\n",
+    expected: /Cannot reconcile AST regex literals/u,
+    status: 2,
+  },
+  {
+    label: "hex-escaped decoy string cannot forge AST literal for fake template comment blanking",
+    content: [
+      'export const decoy = "/;\\n}\\n// \\x44eno.Command\\n// ";',
+      "if (false) {",
+      "  function f(): keyof { a: number } | null { return null; }",
+      "  /`/;",
+      "}",
+      "// Deno.Command",
+      "// `",
+    ].join("\n"),
+    expected: /Cannot reconcile (?:AST regex literals|blanked literal with AST)/u,
+    status: 2,
+  },
+  {
+    label: "unicode-4 escaped decoy string cannot forge AST literal for fake template comment blanking",
+    content: [
+      'export const decoy = "/;\\n}\\n// \\u0044eno.Command\\n// ";',
+      "if (false) {",
+      "  function f(): readonly { a: number }[] { return []; }",
+      "  /`/;",
+      "}",
+      "// Deno.Command",
+      "// `",
+    ].join("\n"),
+    expected: /Cannot reconcile (?:AST regex literals|blanked literal with AST)/u,
+    status: 2,
+  },
+  {
+    label: "unicode code-point escaped decoy string cannot forge AST literal for fake template comment blanking",
+    content: [
+      'export const decoy = "/;\\n}\\n// \\u{44}eno.Command\\n// ";',
+      "if (false) {",
+      "  function f(x: unknown): x is { a: number } | null { return x !== null; }",
+      "  /`/;",
+      "}",
+      "// Deno.Command",
+      "// `",
+    ].join("\n"),
+    expected: /Cannot reconcile (?:AST regex literals|blanked literal with AST)/u,
+    status: 2,
+  },
+  {
+    label: "line-continuation decoy string cannot forge AST literal for fake template comment blanking",
+    content: [
+      'export const decoy = "/;\\n}\\n// Deno.\\\nCommand\\n// ";',
+      "if (false) {",
+      "  type Foo = {",
+      "    a: number;",
+      "  }",
+      "  /`/;",
+      "}",
+      "// Deno.Command",
+      "// `",
+    ].join("\n"),
+    expected: /Cannot reconcile (?:AST regex literals|blanked literal with AST)/u,
+    status: 2,
+  },
+];
+
+test("SUP-002 fails closed on division-ambiguous regexes in runtime.ts", (t) => {
+  assertSup002Cases(t, SUP002_RUNTIME_REGEX_FAIL_CLOSED_CASES);
+});
+
+const SUP002_RUNTIME_AST_MEMBER_CASES: readonly Sup002Case[] = [
+  {
+    label: "computed string property on Deno",
+    content: 'const C = Deno["Command"];\nexport { C };\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "computed concatenated property on Deno",
+    content: 'const C = Deno["Com" + "mand"];\nexport { C };\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "computed template property on Deno",
+    content: `const C = Deno[\`\${'Command'}\`];\nexport { C };\n`,
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "sequence-wrapped computed property on Deno",
+    content: 'export const C = Deno[(0, "Command")];\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "conditional-wrapped computed property on Deno",
+    content: 'export const C = Deno[true ? "Command" : ""];\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "logical-wrapped computed property on Deno",
+    content: 'export const C = Deno["" || "Command"];\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "globalThis.Deno.Command",
+    content: "const C = globalThis.Deno.Command;\nexport { C };\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "cast globalThis.Deno.Command",
+    content: "const C = (globalThis as unknown as { Deno: { Command: unknown } }).Deno.Command;\nexport { C };\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "computed globalThis['Deno']['Command']",
+    content: 'const C = (globalThis as Record<string, Record<string, unknown>>)["Deno"]["Command"];\nexport { C };\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "sequence-wrapped globalThis[(0, 'Deno')].Command",
+    content: 'export const C = (globalThis as Record<string, { Command: unknown }>)[(0, "Deno")].Command;\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "non-null Deno!.Command",
+    content: "const C = Deno!.Command;\nexport { C };\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "cast (Deno as ...).Command",
+    content: "const C = (Deno as unknown as { Command: unknown }).Command;\nexport { C };\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "satisfies-wrapped Deno target",
+    content: "export const C = (Deno satisfies unknown as { Command: unknown }).Command;\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "angle-bracket type assertion Deno target",
+    content: "export const C = (<{ Command: unknown }>Deno).Command;\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "sequence-wrapped (0, Deno).run",
+    content: "export const R = (0, Deno).run;\n",
+    expected: /Deno\.run outside the exec seam/u,
+  },
+  {
+    label: "conditional-wrapped (true ? Deno : ...).spawn",
+    content: "export const S = (true ? Deno : ({} as never)).spawn;\n",
+    expected: /Deno\.spawn outside the exec seam/u,
+  },
+  {
+    label: "assignment-expression wrapped (x = Deno).Command",
+    content: "let x: unknown;\nexport const C = (x = Deno).Command;\nexport { x };\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "await-expression wrapped (await Deno).Command",
+    content: "export async function f() { return (await Deno).Command; }\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "Reflect.get on Deno",
+    content: 'const C = Reflect.get(Deno, "Command");\nexport { C };\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "Reflect.get with sequence-wrapped key",
+    content: 'export const C = Reflect.get(Deno, (0, "Command"));\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "globalThis.Reflect.get chaining to Deno.Command",
+    content: 'const C = globalThis.Reflect.get(Reflect.get(globalThis, "Deno"), "Command");\nexport { C };\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+];
+
+test("SUP-002 catches computed, wrapped, cast, and Reflect.get Deno spawns in runtime.ts", (t) => {
+  assertSup002Cases(t, SUP002_RUNTIME_AST_MEMBER_CASES);
+});
+
+const SUP002_RUNTIME_DESTRUCTURE_AND_ALIAS_CASES: readonly Sup002Case[] = [
+  {
+    label: "nullish-coalescing Deno ?? {} destructure",
+    content:
+      "const { Command } = (globalThis as unknown as { Deno?: { Command?: unknown } }).Deno ?? {};\nexport { Command };\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "destructured const { Command } = Deno",
+    content: "const { Command } = Deno;\nexport { Command };\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "destructured sequence-wrapped computed key from Deno",
+    content: 'const { [(0, "Command")]: C } = Deno;\nexport { C };\n',
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "nested destructuring { Deno: { Command } }",
+    content:
+      "const { Deno: { Command } } = globalThis as unknown as { Deno: { Command: unknown } };\nexport { Command };\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "default parameter AssignmentPattern from Deno",
+    content: "export function f({ Command } = Deno) { return Command; }\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "destructured from cast globalThis.Deno",
+    content: "const { run } = (globalThis as unknown as { Deno: { run: unknown } }).Deno;\nexport { run };\n",
+    expected: /Deno\.run outside the exec seam/u,
+  },
+  {
+    label: "assignment destructuring from Deno",
+    content: "let spawn: unknown;\n({ spawn } = Deno);\nexport { spawn };\n",
+    expected: /Deno\.spawn outside the exec seam/u,
+  },
+  {
+    label: "local alias to Deno",
+    content: "const d = Deno;\nexport const C = d.Command;\n",
+    expected: /Deno reference outside the exec seam/u,
+  },
+  {
+    label: "dynamic bracket key on Deno",
+    content: 'const k = "Command";\nexport const C = Deno[k];\n',
+    expected: /Deno reference outside the exec seam/u,
+  },
+  {
+    label: "globalThis['Deno'] alias",
+    content: 'const d = (globalThis as Record<string, unknown>)["Deno"];\nexport { d };\n',
+    expected: /Deno reference outside the exec seam/u,
+  },
+  {
+    label: "Reflect.get(globalThis, 'Deno') alias",
+    content: 'const d = Reflect.get(globalThis, "Deno");\nexport { d };\n',
+    expected: /Deno reference outside the exec seam/u,
+  },
+  {
+    label: "destructured Deno alias from globalThis",
+    content: "const { Deno: d } = globalThis as unknown as { Deno: unknown };\nexport { d };\n",
+    expected: /Deno reference outside the exec seam/u,
+  },
+  {
+    label: "shorthand object property referencing Deno",
+    content: "export const wrapped = { Deno };\n",
+    expected: /Deno reference outside the exec seam/u,
+  },
+  {
+    label: "globalThis dynamic bracket access",
+    content: 'const k = "Deno";\nexport const d = (globalThis as Record<string, unknown>)[k];\n',
+    expected: /globalThis reference is not allowed/u,
+  },
+  {
+    label: "globalThis computed array join access",
+    content: 'export const d = (globalThis as Record<string, unknown>)[["De", "no"].join("")];\n',
+    expected: /globalThis reference is not allowed/u,
+  },
+  {
+    label: "globalThis destructuring with dynamic key",
+    content: 'const k = "Deno";\nconst { [k]: d } = globalThis as Record<string, unknown>;\nexport { d };\n',
+    expected: /globalThis reference is not allowed/u,
+  },
+  {
+    label: "Object.getOwnPropertyDescriptor on globalThis",
+    content: 'export const desc = Object.getOwnPropertyDescriptor(globalThis, "Deno");\n',
+    expected: /globalThis reference is not allowed/u,
+  },
+  {
+    label: "self global reference",
+    content: "export const s = self;\n",
+    expected: /self reference is not allowed/u,
+  },
+  {
+    label: "window global reference",
+    content: "export const w = window;\n",
+    expected: /window reference is not allowed/u,
+  },
+  {
+    label: "sequence-wrapped (0, Reflect).get escape",
+    content: 'export const d = (0, Reflect).get(globalThis, "Deno");\n',
+    expected: /Reflect reference is not allowed/u,
+  },
+  {
+    label: "sequence-wrapped (0, Reflect.get) escape",
+    content: 'export const d = (0, Reflect.get)(globalThis, "Deno");\n',
+    expected: /Reflect reference is not allowed/u,
+  },
+  {
+    label: "conditional-wrapped Reflect.get escape",
+    content: 'export const d = (true ? Reflect : Reflect).get(globalThis, "Deno");\n',
+    expected: /Reflect reference is not allowed/u,
+  },
+  {
+    label: "await-wrapped Reflect.get escape",
+    content: 'export async function f() { return (await Reflect).get(globalThis, "Deno"); }\n',
+    expected: /Reflect reference is not allowed/u,
+  },
+  {
+    label: "assignment-wrapped Reflect.get escape",
+    content: 'let r: unknown;\nexport const d = (r = Reflect).get(globalThis, "Deno");\nexport { r };\n',
+    expected: /Reflect reference is not allowed/u,
+  },
+  {
+    label: "spread-argument Reflect.get escape",
+    content: 'export const d = Reflect.get(globalThis, ...(["Deno"] as const));\n',
+    expected: /Reflect reference is not allowed/u,
+  },
+  {
+    label: "indirect Reflect.get alias",
+    content: "export const g = Reflect.get;\n",
+    expected: /Reflect reference is not allowed/u,
+  },
+  {
+    label: "Reflect.apply escape",
+    content: "export const r = Reflect.apply(Object.keys, null, [{}]);\n",
+    expected: /Reflect reference is not allowed/u,
+  },
+  {
+    label: "indirect eval escape",
+    content: 'export const d = (0, eval)("Deno");\n',
+    expected: /eval reference is not allowed/u,
+  },
+  {
+    label: "new Function escape",
+    content: 'export const d = new Function("return 1")();\n',
+    expected: /Function reference is not allowed/u,
+  },
+  {
+    label: "33-branch conditional candidate overflow on Deno fails closed",
+    content: `const n = 0;\nexport const C = Deno[${Array.from({ length: 33 }, (_, i) => `n === ${i} ? "k${i}" :`).join(" ")} "Command"];\n`,
+    expected: /String candidate expansion exceeded limit/u,
+    status: 2,
+  },
+  {
+    label: "33-branch conditional candidate overflow on globalThis fails closed",
+    content: `const n = 0;\nexport const d = (globalThis as Record<string, unknown>)[${Array.from({ length: 33 }, (_, i) => `n === ${i} ? "k${i}" :`).join(" ")} "Deno"];\n`,
+    expected: /String candidate expansion exceeded limit/u,
+    status: 2,
+  },
+  {
+    label: "33-branch Reflect.get candidate overflow fails closed",
+    content: `const n = 0;\nexport const d = Reflect.get(globalThis, ${Array.from({ length: 33 }, (_, i) => `n === ${i} ? "k${i}" :`).join(" ")} "Deno");\n`,
+    expected: /String candidate expansion exceeded limit/u,
+    status: 2,
+  },
+  {
+    label: "33-branch destructuring candidate overflow fails closed",
+    content: `const n = 0;\nconst { [${Array.from({ length: 33 }, (_, i) => `n === ${i} ? "k${i}" :`).join(" ")} "Deno"]: d } = globalThis as Record<string, unknown>;\nexport { d };\n`,
+    expected: /String candidate expansion exceeded limit/u,
+    status: 2,
+  },
+  {
+    label: "5-pair cartesian overflow plus fallback branch fails closed",
+    content:
+      'const b = false;\nexport const C = Deno[((b ? "a" : "b") + (b ? "c" : "d") + (b ? "e" : "f") + (b ? "g" : "h") + (b ? "i" : "j")) || "Command"];\n',
+    expected: /String candidate expansion exceeded limit/u,
+    status: 2,
+  },
+];
+
+test("SUP-002 catches destructured Deno spawns and bare Deno references in runtime.ts", (t) => {
+  assertSup002Cases(t, SUP002_RUNTIME_DESTRUCTURE_AND_ALIAS_CASES);
+});
+
 test("SUP-003 rejects a shell or Python file and a non-Node hook shebang in the Deno runtime graph", (t) => {
   const tracked = fixture(t, "SUP-003", "no-sh-py", "0003-zero-runtime-deps-typescript-only.md");
   tracked.write(".superman/deno-bootstrap/build.sh", "#!/bin/sh\nexit 0\n");
@@ -1036,7 +1931,7 @@ test("SUP-006 rejects fast mode, a floating tsrs pin and a remote type input on 
   assert.equal(allowed.status, 0, allowed.output);
 });
 
-test("the Deno rules leave the Node product tree to the Node rules", (t) => {
+test("SUP-006 leaves product sources to the Node rules while checking Deno config anywhere, and SUP-002 ignores plain flags in src/", (t) => {
   const exec = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
   exec.write("src/app.ts", 'const flags = ["-A"];\nexport const value = flags.length;\n');
   exec.write("src/editor.ts", "// A local editor may use --fast in a watch loop.\nexport const value = 1;\n");

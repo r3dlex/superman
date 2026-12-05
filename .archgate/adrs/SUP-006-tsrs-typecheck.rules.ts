@@ -11,7 +11,7 @@ const GATE_FILES = /^(superman\.config\.json|\.github\/workflows\/[^/]+\.ya?ml)$
 // inputs. The product `src/` tree stays Node until ticket 01 and row 11 port
 // it, so it is not part of the Deno graph yet. Archgate 0.61.0's rule-file
 // security scan blocks imports between rule files, so this vocabulary is
-// repeated verbatim in SUP-001, SUP-002 and SUP-006 and must stay identical.
+// repeated verbatim in SUP-001, SUP-003 and SUP-006 (SUP-002 also covers `src/`, decision 60).
 const SOURCE = /\.[cm]?[jt]sx?$/u;
 const DENO_SOURCE = /^(?:\.superman\/deno-bootstrap\/|\.scratch\/superman-v0\/)/u;
 const DENO_CONFIG = /(?:^|\/)(?:deno\.jsonc?|import_map\.json)$/u;

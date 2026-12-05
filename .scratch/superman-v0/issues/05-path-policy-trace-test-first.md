@@ -4,7 +4,7 @@
 
 **What to build:** Implement G4 effective protected paths/config includes/tool-pin fields, G8 merged-base traceability and G9 behavior replay under the authoritative spec §5.3–5.4/§17 contract. Read ticket Kind from base, or from the head for a brought ticket. Behavior tests fail for missing behavior on approved-base code and pass on candidate code; green-only commit history is valid. Refactors retain full-suite-at-every-commit verification. This CLI implementation replaces, rather than first introduces, the pre-wired raw checks after parity is proved.
 
-**Blocked by:** 04
+**Blocked by:** 04, spec/superman-v0-deno-cutover
 
 **Status:** blocked
 
