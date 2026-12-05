@@ -4,8 +4,9 @@
 // the branch adds exactly its one regular ticket file, numbered as the branch.
 import { loadConfigOrFail, type SupermanConfig } from "./config.ts";
 import { type ExecHost, type ExecResult, exec } from "./exec.ts";
+import { branchTemplate } from "./glob.ts";
 import { createIdentity, defaultHttp, type Http, IdentityError } from "./identity.ts";
-import { escapeRegex, normalizeRemote } from "./remote.ts";
+import { normalizeRemote } from "./remote.ts";
 
 export type PrOpenOptions = {
   cwd: string;
@@ -48,11 +49,6 @@ type PullRequest = {
   headRepositoryOwner?: { login: string };
 };
 type PullRequestView = PullRequest & { headRefOid: string };
-
-function branchTemplate(template: string): RegExp {
-  const escaped = escapeRegex(template);
-  return new RegExp(`^${escaped.replace("\\{slug\\}", "([A-Za-z0-9._-]+)").replace("\\{nn\\}", "(\\d+)")}$`, "u");
-}
 
 function ticketNumber(value: string): number | undefined {
   const base = value.split("/").at(-1) ?? value;

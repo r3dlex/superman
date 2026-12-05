@@ -31,6 +31,10 @@ export type Receipt = {
   tools?: Record<string, unknown>;
   results: ReceiptResult[];
   unarmed?: { rule: string; reason: string }[];
+  /** A pre-commit receipt is partial staged feedback, never the full bar. */
+  feedback?: "partial" | "full";
+  /** The gate's own exit code, which Lefthook collapses to 1. */
+  exitCode?: 0 | 1 | 2;
   verdict: "pass" | "fail";
   startedAt: string;
   durationMs: number;
@@ -53,6 +57,8 @@ export type ReceiptInput = {
   tools?: Record<string, unknown>;
   results: ReceiptResultInput[];
   unarmed?: { rule: string; reason: string }[];
+  feedback?: Receipt["feedback"];
+  exitCode?: Receipt["exitCode"];
   verdict?: Receipt["verdict"];
   startedAt: string;
   durationMs: number;
@@ -134,13 +140,15 @@ export function createReceipt(input: ReceiptInput): Receipt {
     ...(input.tools === undefined ? {} : { tools: input.tools }),
     results,
     ...(input.unarmed === undefined ? {} : { unarmed: input.unarmed }),
+    ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
+    ...(input.exitCode === undefined ? {} : { exitCode: input.exitCode }),
     verdict,
     startedAt: input.startedAt,
     durationMs: input.durationMs,
   };
 }
 
-function sorted(value: unknown): unknown {
+export function sorted(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sorted);
   if (typeof value !== "object" || value === null) return value;
   return Object.fromEntries(

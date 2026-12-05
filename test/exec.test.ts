@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { type ExecHost, exec, execText, runOwned } from "../src/exec.ts";
+import { type ExecHost, exec, execText, hostRuntimeVersion, runOwned } from "../src/exec.ts";
 
 type FakeCall = { program: string; options: Record<string, unknown> };
 type FakeChildSpec = {
@@ -103,6 +103,13 @@ test("an argv, cwd and child environment are explicit and no shell is used", asy
   expect(fake.calls[0].options).not.toHaveProperty("shell");
 });
 
+test("without an explicit environment the child inherits and nothing is cleared", async () => {
+  const fake = fakeHost(() => ({ stdout: "ok\n" }));
+  await exec(["pnpm", "--version"], { cwd: "/repo" }, fake.host);
+  expect(fake.calls[0].options).toMatchObject({ clearEnv: false });
+  expect(fake.calls[0].options.env).toBeUndefined();
+});
+
 test("a shell option and an empty argv are refused", async () => {
   const fake = fakeHost(() => ({}));
   await expect(exec(["pnpm"], { shell: true }, fake.host)).rejects.toThrow("a shell spawn is refused");
@@ -176,17 +183,55 @@ function sources(directory: string): string[] {
   });
 }
 
+/**
+ * The one allowance: src/templates/runtime.ts renders the hook body, whose
+ * text names the runtime's spawn API. Inside that file only, string literals
+ * are generated text, so they are blanked before the runtime-name checks; its
+ * code, comments and imports are still checked like every other file's.
+ */
+const GENERATED_TEXT = "templates/runtime.ts";
+const STRING_LITERAL = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/gu;
+
+function spawnHostFindings(name: string, source: string): string[] {
+  const findings: string[] = [];
+  if (/node:child_process|child_process/u.test(source)) findings.push(`${name} imports node:child_process`);
+  const text = name === GENERATED_TEXT ? source.replace(STRING_LITERAL, '""') : source;
+  if (name === "exec.ts") return findings;
+  if (/\bDeno\.(?:Command|run|spawn)\b/u.test(text)) findings.push(`${name} names a Deno spawn API`);
+  if (name === "main.ts") return findings;
+  if (/\bDeno\b/u.test(text)) findings.push(`${name} resolves the Deno host outside the entry/seam`);
+  return findings;
+}
+
 test("only the exec seam may resolve a product spawn host", () => {
   const root = new URL("../src", import.meta.url).pathname;
   for (const file of sources(root)) {
-    const text = readFileSync(file, "utf8");
     const name = file.slice(root.length + 1);
-    expect(text, `${name} imports node:child_process`).not.toMatch(/node:child_process|child_process/u);
-    if (name === "exec.ts") continue;
-    expect(text, `${name} names a Deno spawn API`).not.toMatch(/\bDeno\.(?:Command|run|spawn)\b/u);
-    if (name === "main.ts") continue;
-    expect(text, `${name} resolves the Deno host outside the entry/seam`).not.toMatch(/\bDeno\b/u);
+    expect(spawnHostFindings(name, readFileSync(file, "utf8")), name).toEqual([]);
   }
+});
+
+test("the generated-text allowance covers runtime.ts string literals and nothing else", () => {
+  const literal = 'const body = [\'const s = await new Deno.Command("x").spawn().status;\', "Deno.exit(0);"];\n';
+  expect(spawnHostFindings("templates/runtime.ts", literal)).toEqual([]);
+  expect(spawnHostFindings("templates/runtime.ts", "const s = new Deno.Command('x');\n")).toEqual([
+    "templates/runtime.ts names a Deno spawn API",
+    "templates/runtime.ts resolves the Deno host outside the entry/seam",
+  ]);
+  expect(spawnHostFindings("templates/runtime.ts", "// Deno\nconst x = 1;\n")).toEqual([
+    "templates/runtime.ts resolves the Deno host outside the entry/seam",
+  ]);
+  expect(spawnHostFindings("templates/runtime.ts", 'import "node:child_process";\n')).toEqual([
+    "templates/runtime.ts imports node:child_process",
+  ]);
+  for (const name of ["templates/config.ts", "commands/init.ts", "templates/runtime.tsx", "runtime.ts"]) {
+    expect(spawnHostFindings(name, literal), name).toEqual([
+      `${name} names a Deno spawn API`,
+      `${name} resolves the Deno host outside the entry/seam`,
+    ]);
+  }
+  expect(spawnHostFindings("main.ts", 'const host = "Deno";\n')).toEqual([]);
+  expect(spawnHostFindings("exec.ts", "new Deno.Command('x');\n")).toEqual([]);
 });
 
 test("a non-NotFound spawn error is rethrown", async () => {
@@ -229,4 +274,30 @@ test("runOwned tolerates EPERM and rethrows any other group-kill failure", async
   await expect(runOwned(["tool"], {}, eperm.host)).resolves.toMatchObject({ status: 0 });
   const generic = fakeHost(() => ({ pid: 790 }), { killError: new Error("boom") });
   await expect(runOwned(["tool"], {}, generic.host)).rejects.toThrow("boom");
+});
+
+test("hostRuntimeVersion reads the operational runtime version", () => {
+  const runtime = globalThis as { Deno?: unknown };
+  const before = runtime.Deno;
+  try {
+    runtime.Deno = { version: { deno: "1.44.0" } };
+    expect(hostRuntimeVersion()).toBe("1.44.0");
+  } finally {
+    runtime.Deno = before;
+  }
+});
+
+test("hostRuntimeVersion is undefined when the host, version or deno value is absent", () => {
+  const runtime = globalThis as { Deno?: unknown };
+  const before = runtime.Deno;
+  try {
+    runtime.Deno = { version: {} };
+    expect(hostRuntimeVersion()).toBeUndefined();
+    runtime.Deno = {};
+    expect(hostRuntimeVersion()).toBeUndefined();
+    runtime.Deno = undefined;
+    expect(hostRuntimeVersion()).toBeUndefined();
+  } finally {
+    runtime.Deno = before;
+  }
 });
