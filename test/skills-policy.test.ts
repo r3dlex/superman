@@ -396,6 +396,7 @@ test("collectPluginCacheDrift ignores cwd when home is empty and reports malform
   const lock = baseLock();
   const cwdWithTrap = makeDir();
   writeJson(join(cwdWithTrap, "plugins", "installed_plugins.json"), { version: 2, plugins: "trap" });
+  writeJson(join(cwdWithTrap, ".claude", "plugins", "installed_plugins.json"), { version: 2, plugins: "trap" });
   const origCwd = process.cwd();
   process.chdir(cwdWithTrap);
   try {
