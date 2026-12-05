@@ -870,7 +870,11 @@ test("a duplicate or looping Link rel=next URL fails closed instead of looping f
 
 test.each([
   ["insecure http URL", `Link: <http://evil.example/next>; rel="next"`],
+  ["cross-origin https URL", `Link: <https://evil.example/next>; rel="next"`],
   ["protocol-relative URL", `Link: <//evil.example/next>; rel="next"`],
+  ["backslash URL", `Link: </\\evil.example/next>; rel="next"`],
+  ["URL with username", `Link: <https://user@api.github.com/next>; rel="next"`],
+  ["URL with password", `Link: <https://:pass@api.github.com/next>; rel="next"`],
   ["malformed URL", `Link: <not a valid url>; rel="next"`],
 ])("an unsafe or malformed Link rel=next (%s) fails closed as a tool error", async (_, header) => {
   const forge = cleanForge();
@@ -878,6 +882,61 @@ test.each([
   const result = await audit(forge);
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("invalid next link");
+});
+
+test.each([
+  [
+    "extra parameter before rel",
+    `Link: <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2>; title="Next page"; rel="next"`,
+  ],
+  [
+    "unquoted rel=next",
+    `Link: <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2>; rel=next`,
+  ],
+  [
+    "space-separated rel token list",
+    `Link: <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2>; rel="prefetch next"`,
+  ],
+  [
+    "multiple links with quoted semicolon spoof and comma inside angle brackets",
+    `Link: <https://evil.example/bad,ignored>; title="foo; rel=next"; rel="prev", <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2>; flag; rel="next"`,
+  ],
+])("RFC 8288 Link header (%s) follows next page using origin-stripped path", async (_, header) => {
+  const forge = cleanForge();
+  const benign = Array.from({ length: 100 }, () => ({
+    activity_type: "pr_merge",
+    after: sha("a"),
+    timestamp: "2026-12-03T10:00:00Z",
+    actor: { login: APPROVER },
+  }));
+  const pageTwoPush = {
+    activity_type: "push",
+    after: sha("d"),
+    timestamp: "2026-12-02T12:00:00Z",
+    actor: { login: "mallory" },
+  };
+  forge.activity = [...benign, pageTwoPush];
+  forge.linkHeader = {
+    [`repos/${REPO}/activity`]: (url) => (url.searchParams.has("after") ? undefined : header),
+  };
+  const seen: Seen = { env: [], calls: [] };
+  const result = await audit(forge, seen);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(`mallory pushed ${sha("d")}`);
+  const activityCalls = (seen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/activity?")));
+  expect(activityCalls).toHaveLength(2);
+  expect(activityCalls[1]?.args[2]).toBe(`/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2`);
+});
+
+test("quoted rel=next inside a non-rel Link parameter does not trigger pagination", async () => {
+  const forge = cleanForge();
+  forge.linkHeader = {
+    [`repos/${REPO}/activity`]: `Link: <https://evil.example/spoof>; title="say \\"hi\\"; rel=next"; rel="prev"`,
+  };
+  const seen: Seen = { env: [], calls: [] };
+  expect((await audit(forge, seen)).code).toBe(0);
+  const activityCalls = (seen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/activity?")));
+  expect(activityCalls).toHaveLength(1);
 });
 
 test("HTTP 100 Continue, LF header breaks, relative Link rel=next, and empty pages work cleanly", async () => {

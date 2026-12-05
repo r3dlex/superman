@@ -40,6 +40,7 @@ const PAGINATED_MAX_BYTES = 16 * 1024 * 1024;
 const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 100;
+const API_ORIGIN = "https://api.github.com";
 const HEADER_BREAK = /\r?\n\r?\n/u;
 
 // A comment neither grants nor withdraws an approval, so only these states decide.
@@ -197,21 +198,65 @@ function splitHttpResponse(raw: string, what: string): { headers: string; body: 
   return { headers, body: rest };
 }
 
+type TokenState = "plain" | "quote" | "escape" | "angle";
+
+function nextTokenState(state: TokenState, ch: string): TokenState {
+  if (state === "escape") return "quote";
+  if (state === "quote") return ch === "\\" ? "escape" : ch === '"' ? "plain" : "quote";
+  if (state === "angle") return ch === ">" ? "plain" : "angle";
+  return ch === '"' ? "quote" : ch === "<" ? "angle" : "plain";
+}
+
+function splitHeaderTokens(text: string, delimiter: string): string[] {
+  const tokens: string[] = [];
+  let start = 0;
+  let state: TokenState = "plain";
+  for (let index = 0; index < text.length; index++) {
+    const ch = text[index] as string;
+    if (state === "plain" && ch === delimiter) {
+      tokens.push(text.slice(start, index));
+      start = index + 1;
+      continue;
+    }
+    state = nextTokenState(state, ch);
+  }
+  tokens.push(text.slice(start));
+  return tokens;
+}
+
+function hasNextRelation(rawParams: string): boolean {
+  for (const param of splitHeaderTokens(rawParams, ";").slice(1)) {
+    const match = /^\s*rel\s*=\s*(?:"([^"]*)"|([^\s;]+))\s*$/iu.exec(param);
+    if (!match) continue;
+    const value = (match[1] ?? match[2]) as string;
+    if (value.split(/\s+/u).some((token) => token.toLowerCase() === "next")) return true;
+  }
+  return false;
+}
+
+function safeNextUrl(candidate: string, what: string): string {
+  if (candidate.includes("\\") || candidate.startsWith("//")) {
+    throw new ToolFailure(`invalid next link while reading ${what}`);
+  }
+  let parsedUrl: URL;
+  try {
+    parsedUrl = candidate.startsWith("/") ? new URL(candidate, API_ORIGIN) : new URL(candidate);
+  } catch {
+    throw new ToolFailure(`invalid next link while reading ${what}`);
+  }
+  if (parsedUrl.origin !== API_ORIGIN || parsedUrl.username || parsedUrl.password) {
+    throw new ToolFailure(`invalid next link while reading ${what}`);
+  }
+  return `${parsedUrl.pathname}${parsedUrl.search}`;
+}
+
 function nextLink(headers: string, what: string): string | undefined {
   for (const line of headers.split(/\r?\n/u)) {
     if (!/^link:/iu.test(line)) continue;
-    const match = /<([^>]+)>\s*;\s*rel="next"/iu.exec(line);
-    if (!match) continue;
-    const candidate = match[1] as string;
-    if (candidate.startsWith("/") && !candidate.startsWith("//")) return candidate;
-    let parsedUrl: URL;
-    try {
-      parsedUrl = new URL(candidate);
-    } catch {
-      throw new ToolFailure(`invalid next link while reading ${what}`);
+    for (const entry of splitHeaderTokens(line.slice(5), ",")) {
+      const match = /^\s*<([^>]+)>([\s\S]*)$/u.exec(entry);
+      if (match && hasNextRelation(match[2] as string)) return safeNextUrl(match[1] as string, what);
     }
-    if (parsedUrl.protocol !== "https:") throw new ToolFailure(`invalid next link while reading ${what}`);
-    return candidate;
   }
   return undefined;
 }
@@ -250,7 +295,7 @@ export async function listSince<T>(context: ForgeContext, options: ListSinceOpti
   const visited = new Set<string>();
   let target: string | undefined = `${path}&per_page=${PAGE_SIZE}`;
   while (target !== undefined) {
-    const key = new URL(target, "https://api.github.com/").href;
+    const key = new URL(target, `${API_ORIGIN}/`).href;
     if (visited.has(key) || visited.size >= MAX_PAGES) {
       throw new ToolFailure(`pagination loop or limit while reading ${what}`);
     }
