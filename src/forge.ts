@@ -40,8 +40,11 @@ const PAGINATED_MAX_BYTES = 16 * 1024 * 1024;
 const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 100;
+const PAGE_SLOTS = Array.from({ length: MAX_PAGES + 1 });
+const HEADER_BLOCK_SLOTS = [0, 1, 2, 3];
 const API_ORIGIN = "https://api.github.com";
 const HEADER_BREAK = /\r?\n\r?\n/u;
+const HTTP_STATUS = /^HTTP\/\d(?:\.\d)?\s+\d{3}/u;
 
 // A comment neither grants nor withdraws an approval, so only these states decide.
 const DECIDING = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
@@ -63,7 +66,7 @@ export async function gh<T>(context: ForgeContext, args: string[], what: string,
     cwd: context.cwd,
     env: context.env,
     timeoutMs: TOOL_TIMEOUT_MS,
-    ...(options.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
+    maxBytes: options.maxBytes,
   };
   return parsed<T>(await exec(["gh", ...args], execOptions, context.host), what);
 }
@@ -166,7 +169,7 @@ export async function carriedReceipts(context: ForgeContext, runId: number, name
     if (downloaded.error || downloaded.status !== 0) throw new ToolFailure(`cannot download run ${runId}'s artifacts`);
     return collectDownloaded(directory, names);
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, { recursive: true });
   }
 }
 
@@ -188,10 +191,11 @@ async function list<T>(context: ForgeContext, path: string, what: string): Promi
 function splitHttpResponse(raw: string, what: string): { headers: string; body: string } {
   let rest = raw;
   let headers = "";
-  while (/^HTTP\/\d(?:\.\d)?\s+\d{3}/u.test(rest)) {
+  for (const _ of HEADER_BLOCK_SLOTS) {
+    if (!HTTP_STATUS.test(rest)) break;
     const match = HEADER_BREAK.exec(rest);
     if (!match) throw new ToolFailure(`cannot parse ${what}`);
-    headers = rest.slice(0, match.index);
+    headers = rest.split(HEADER_BREAK, 1)[0] as string;
     rest = rest.slice(match.index + match[0].length);
   }
   if (!headers) throw new ToolFailure(`cannot parse ${what}`);
@@ -209,27 +213,27 @@ function nextTokenState(state: TokenState, ch: string): TokenState {
 
 function splitHeaderTokens(text: string, delimiter: string): string[] {
   const tokens: string[] = [];
-  let start = 0;
+  let current = "";
   let state: TokenState = "plain";
-  for (let index = 0; index < text.length; index++) {
-    const ch = text[index] as string;
+  for (const ch of text) {
     if (state === "plain" && ch === delimiter) {
-      tokens.push(text.slice(start, index));
-      start = index + 1;
+      tokens.push(current);
+      current = "";
       continue;
     }
+    current += ch;
     state = nextTokenState(state, ch);
   }
-  tokens.push(text.slice(start));
+  tokens.push(current);
   return tokens;
 }
 
 function hasNextRelation(rawParams: string): boolean {
   for (const param of splitHeaderTokens(rawParams, ";").slice(1)) {
-    const match = /^\s*rel\s*=\s*(?:"([^"]*)"|([^\s;]+))\s*$/iu.exec(param);
+    const match = /^rel\s*=\s*(?:"([^"]*)"|([^\s;]+))$/iu.exec(param.trim());
     if (!match) continue;
     const value = (match[1] ?? match[2]) as string;
-    if (value.split(/\s+/u).some((token) => token.toLowerCase() === "next")) return true;
+    if (value.split(/\s/u).some((token) => token.toLowerCase() === "next")) return true;
   }
   return false;
 }
@@ -252,13 +256,24 @@ function safeNextUrl(candidate: string, what: string): string {
 
 function nextLink(headers: string, what: string): string | undefined {
   for (const line of headers.split(/\r?\n/u)) {
-    if (!/^link:/iu.test(line)) continue;
-    for (const entry of splitHeaderTokens(line.slice(5), ",")) {
-      const match = /^\s*<([^>]+)>([\s\S]*)$/u.exec(entry);
+    const header = /^link:(.*)/iu.exec(line);
+    if (!header) continue;
+    for (const entry of splitHeaderTokens(header[1] as string, ",")) {
+      const match = /^<([^>]+)>(.*)/u.exec(entry.trim());
       if (match && hasNextRelation(match[2] as string)) return safeNextUrl(match[1] as string, what);
     }
   }
   return undefined;
+}
+
+function parseArray<T>(body: string, what: string): T[] {
+  try {
+    const parsedBody: unknown = JSON.parse(body);
+    if (Array.isArray(parsedBody)) return parsedBody as T[];
+  } catch {
+    // Handled by the parse failure below.
+  }
+  throw new ToolFailure(`cannot parse ${what}`);
 }
 
 async function fetchLinkedPage<T>(
@@ -273,14 +288,7 @@ async function fetchLinkedPage<T>(
   );
   if (result.error || result.status !== 0) throw new ToolFailure(`cannot read ${what}`);
   const { headers, body } = splitHttpResponse(result.stdout, what);
-  let items: unknown;
-  try {
-    items = JSON.parse(body);
-  } catch {
-    throw new ToolFailure(`cannot parse ${what}`);
-  }
-  if (!Array.isArray(items)) throw new ToolFailure(`cannot parse ${what}`);
-  return { items: items as T[], next: nextLink(headers, what) };
+  return { items: parseArray<T>(body, what), next: nextLink(headers, what) };
 }
 
 /**
@@ -294,7 +302,8 @@ export async function listSince<T>(context: ForgeContext, options: ListSinceOpti
   const all: T[] = [];
   const visited = new Set<string>();
   let target: string | undefined = `${path}&per_page=${PAGE_SIZE}`;
-  while (target !== undefined) {
+  for (const _ of PAGE_SLOTS) {
+    if (target === undefined) break;
     const key = new URL(target, `${API_ORIGIN}/`).href;
     if (visited.has(key) || visited.size >= MAX_PAGES) {
       throw new ToolFailure(`pagination loop or limit while reading ${what}`);
@@ -304,7 +313,7 @@ export async function listSince<T>(context: ForgeContext, options: ListSinceOpti
     all.push(...page.items);
     if (page.items.length === 0) break;
     const lastMs = Date.parse(timestamp(page.items[page.items.length - 1] as T) ?? "");
-    if (Number.isFinite(lastMs) && lastMs < sinceMs) break;
+    if (lastMs < sinceMs) break;
     target = page.next;
   }
   return all;

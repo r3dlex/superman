@@ -54,6 +54,7 @@ type Forge = {
   hidden?: string[];
   refused?: string[];
   rateLimited?: string[];
+  warned?: Record<string, string>;
   gh?: "missing";
   download?: "fails";
   downloadSetup?: (directory: string, args: string[]) => void;
@@ -239,7 +240,12 @@ function answer(
   if (forge.garbled?.includes(resource)) return { stdout: "<html>rate limited</html>", code: 0 };
   const body = route(forge, path);
   if (body === undefined) return { stdout: "", code: 1 };
-  return { stdout: JSON.stringify(args.includes("--slurp") ? [body] : body), code: 0 };
+  const warning = forge.warned?.[resource];
+  return {
+    stdout: JSON.stringify(args.includes("--slurp") ? [body] : body),
+    code: 0,
+    ...(warning === undefined ? {} : { stderr: warning }),
+  };
 }
 
 function shouldHang(forge: Forge, program: string, args: string[]): boolean {
@@ -1096,7 +1102,7 @@ test("a CI receipt with a failing gate outcome fails admission", async () => {
   forge.receipts = bothReceipts({ ...ciReceipt(), results: [{ gate: "G1", status: "fail" }] });
   const result = await mergeReady(forge);
   expect(result.code).toBe(1);
-  expect(result.stderr).toContain("G1");
+  expect(result.stderr).toContain("reports fail for G1");
 });
 
 test.each([
@@ -1376,6 +1382,7 @@ test.each(["cancelled", "skipped", null] as const)(
     const result = await mergeReady(forge, undefined, { seen });
     expect(result.code).toBe(1);
     expect(seen.downloads).toHaveLength(0);
+    expect(seen.calls.some((call) => call.args.some((arg) => arg.includes("/artifacts")))).toBe(false);
     expect(seen.calls.some((call) => call.args[0] === "run" && call.args[1] === "download")).toBe(false);
     expect(result.stderr).toContain(`concluded ${String(conclusion)}, not success`);
     expect(result.receipt).toBeTruthy();
@@ -1515,21 +1522,30 @@ test("a subdirectory named foo.json inside an artifact fails closed as a tool er
   expect(result.stderr).toContain("not a regular file");
 });
 
-test("an oversized .json artifact file exceeding 2 MiB fails closed as a tool error", async () => {
-  const forge = passingForge();
-  forge.downloadSetup = (directory) => {
+test("an oversized .json artifact file exceeding 2 MiB fails closed while an exact 2 MiB receipt passes", async () => {
+  const oversized = passingForge();
+  oversized.downloadSetup = (directory) => {
     mkdirSync(join(directory, "gates-darwin-arm64"), { recursive: true });
     writeFileSync(join(directory, "gates-darwin-arm64", "huge.json"), " ".repeat(2 * 1024 * 1024 + 1));
   };
-  const result = await mergeReady(forge);
-  expect(result.code).toBe(2);
-  expect(result.stderr).toContain("exceeds");
+  const failed = await mergeReady(oversized);
+  expect(failed.code).toBe(2);
+  expect(failed.stderr).toContain("exceeds");
+
+  const exactLimit = passingForge();
+  const receiptText = JSON.stringify(ciReceipt());
+  const padded = receiptText + " ".repeat(2 * 1024 * 1024 - Buffer.byteLength(receiptText, "utf8"));
+  exactLimit.receipts = { "gates-darwin-arm64": padded, "gates-linux-x64": ciReceipt() };
+  const ok = await mergeReady(exactLimit);
+  expect(ok.stderr).toBe("");
+  expect(ok.code).toBe(0);
 });
 
-test("a stray non-directory file in a multi-artifact download directory does not throw ENOTDIR", async () => {
+test("a stray non-directory file or top-level .json in a multi-artifact download directory is ignored", async () => {
   const forge = passingForge();
   forge.downloadSetup = (directory) => {
     writeFileSync(join(directory, "notes.txt"), "stray file");
+    writeFileSync(join(directory, "stray.json"), "{ truncated");
     for (const name of ["gates-darwin-arm64", "gates-linux-x64"]) {
       mkdirSync(join(directory, name), { recursive: true });
       writeFileSync(join(directory, name, "bootstrap.json"), JSON.stringify(ciReceipt()));
@@ -1538,6 +1554,16 @@ test("a stray non-directory file in a multi-artifact download directory does not
   const result = await mergeReady(forge);
   expect(result.stderr).toBe("");
   expect(result.code).toBe(0);
+});
+
+test("a zero-exit ruleset response with HTTP 404 warning text on stderr is still parsed as strict", async () => {
+  const forge: Forge = {
+    ...passingForge(),
+    warned: { [`repos/${REPO}/rules/branches/main`]: "warning: cached HTTP 404 fallback ignored\n" },
+  };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(0);
+  expect(result.stdout).toContain("main requires up-to-date checks");
 });
 
 // MEDIUM-5: strict CI receipt gate-outcome validation.

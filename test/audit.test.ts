@@ -42,6 +42,8 @@ type Forge = {
   nonArray?: string[];
   /** Custom HTTP Link header injected into `--include` responses, keyed by resource path. */
   linkHeader?: Record<string, string | ((url: URL) => string | undefined)>;
+  /** Extra HTTP header line appended to `--include` responses, keyed by resource path. */
+  extraHeader?: Record<string, string>;
   /** Raw stdout returned verbatim for `--include` responses, keyed by resource path. */
   rawInclude?: Record<string, string>;
   /** Optional prefix (e.g. HTTP/1.1 100 Continue) prepended to `--include` headers. */
@@ -195,7 +197,13 @@ function formatInclude(forge: Forge, routed: Routed, resource: string, url: URL)
   const eol = forge.httpEol ?? "\r\n";
   const override = forge.linkHeader?.[resource];
   const link = typeof override === "function" ? override(url) : (override ?? routed.link);
-  const headers = ["HTTP/2 200", "content-type: application/json", ...(link ? [link] : [])].join(eol);
+  const extra = forge.extraHeader?.[resource];
+  const headers = [
+    "HTTP/2 200",
+    "content-type: application/json",
+    ...(extra ? [extra] : []),
+    ...(link ? [link] : []),
+  ].join(eol);
   return `${forge.httpPrefix ?? ""}${headers}${eol}${eol}${JSON.stringify(routed.body)}`;
 }
 
@@ -597,7 +605,7 @@ test("an approval submitted within N seconds of the head push is flagged as a he
   const flagged = await audit(rapid);
   expect(flagged.code).toBe(1);
   expect(flagged.stderr).toContain("heuristic");
-  expect(flagged.stderr).toContain("5s");
+  expect(flagged.stderr).toContain("5s after push");
 
   const normal = cleanForge();
   normal.runs = [{ ...normal.runs[0], created_at: "2026-12-03T08:59:29Z" }];
@@ -630,7 +638,7 @@ test("an approval submitted within N seconds of the head push is flagged as a he
   const preEnqueueResult = await audit(preEnqueue);
   expect(preEnqueueResult.code).toBe(1);
   expect(preEnqueueResult.stderr).toContain("heuristic");
-  expect(preEnqueueResult.stderr).toContain("4s");
+  expect(preEnqueueResult.stderr).toContain("4s before run creation");
 
   const preEnqueueBoundary = cleanForge();
   preEnqueueBoundary.runs = [{ ...preEnqueueBoundary.runs[0], created_at: "2026-12-03T09:01:00Z" }];
@@ -846,9 +854,13 @@ test("exact 100 items with no Link rel=next terminates cleanly after 1 request",
 });
 
 test("a duplicate or looping Link rel=next URL fails closed instead of looping forever", async () => {
+  let loopCalls = 0;
   const selfLoop = cleanForge();
   selfLoop.linkHeader = {
-    [`repos/${REPO}/activity`]: `Link: <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100>; rel="next"`,
+    [`repos/${REPO}/activity`]: () =>
+      ++loopCalls < 3
+        ? `Link: <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100>; rel="next"`
+        : undefined,
   };
   const seen: Seen = { env: [], calls: [] };
   const result = await audit(selfLoop, seen);
@@ -857,11 +869,28 @@ test("a duplicate or looping Link rel=next URL fails closed instead of looping f
   const activityCalls = (seen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/activity?")));
   expect(activityCalls).toHaveLength(1);
 
+  // Exact 100 unique pages succeed and read page 100; 101st page fails closed.
+  const hundredPages = cleanForge();
+  hundredPages.activity = [
+    ...Array.from({ length: 9900 }, () => ({
+      activity_type: "pr_merge",
+      after: sha("a"),
+      timestamp: "2026-12-03T10:00:00Z",
+      actor: { login: APPROVER },
+    })),
+    { activity_type: "push", after: sha("d"), timestamp: "2026-12-02T12:00:00Z", actor: { login: "mallory" } },
+  ];
+  const hundredResult = await audit(hundredPages);
+  expect(hundredResult.code).toBe(1);
+  expect(hundredResult.stderr).toContain(`mallory pushed ${sha("d")}`);
+
   let pageNumber = 1;
   const endless = cleanForge();
   endless.linkHeader = {
     [`repos/${REPO}/activity`]: () =>
-      `Link: <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=c${++pageNumber}>; rel="next"`,
+      pageNumber <= 101
+        ? `Link: <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=c${++pageNumber}>; rel="next"`
+        : undefined,
   };
   const capResult = await audit(endless);
   expect(capResult.code).toBe(2);
@@ -872,7 +901,9 @@ test.each([
   ["insecure http URL", `Link: <http://evil.example/next>; rel="next"`],
   ["cross-origin https URL", `Link: <https://evil.example/next>; rel="next"`],
   ["protocol-relative URL", `Link: <//evil.example/next>; rel="next"`],
+  ["same-origin protocol-relative URL", `Link: <//api.github.com/repos/${REPO}/activity>; rel="next"`],
   ["backslash URL", `Link: </\\evil.example/next>; rel="next"`],
+  ["same-origin backslash path", `Link: </repos/r3dlex\\superman/activity>; rel="next"`],
   ["URL with username", `Link: <https://user@api.github.com/next>; rel="next"`],
   ["URL with password", `Link: <https://:pass@api.github.com/next>; rel="next"`],
   ["malformed URL", `Link: <not a valid url>; rel="next"`],
@@ -888,20 +919,24 @@ test.each([
   [
     "extra parameter before rel",
     `Link: <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2>; title="Next page"; rel="next"`,
+    `/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2`,
   ],
   [
-    "unquoted rel=next",
-    `Link: <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2>; rel=next`,
+    "unquoted rel=next without leading space",
+    `Link:<https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2>;rel=next`,
+    `/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2`,
   ],
   [
-    "space-separated rel token list",
-    `Link: <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2>; rel="prefetch next"`,
+    "spaced rel = value with trailing spaces, uppercase NEXT, and multi-space token list",
+    `Link: <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2>; rel = "prefetch   NEXT"  `,
+    `/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2`,
   ],
   [
-    "multiple links with quoted semicolon spoof and comma inside angle brackets",
-    `Link: <https://evil.example/bad,ignored>; title="foo; rel=next"; rel="prev", <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2>; flag; rel="next"`,
+    "multiple links with quoted semicolon spoof and comma inside next angle brackets",
+    `Link: <https://evil.example/bad,ignored>; title="foo; rel=next; x=1"; rel="prev", <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2&tag=a,b>; flag; rel="next"`,
+    `/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2&tag=a,b`,
   ],
-])("RFC 8288 Link header (%s) follows next page using origin-stripped path", async (_, header) => {
+])("RFC 8288 Link header (%s) follows next page using origin-stripped path", async (_, header, expectedTarget) => {
   const forge = cleanForge();
   const benign = Array.from({ length: 100 }, () => ({
     activity_type: "pr_merge",
@@ -925,13 +960,34 @@ test.each([
   expect(result.stderr).toContain(`mallory pushed ${sha("d")}`);
   const activityCalls = (seen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/activity?")));
   expect(activityCalls).toHaveLength(2);
-  expect(activityCalls[1]?.args[2]).toBe(`/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2`);
+  expect(activityCalls[1]?.args[2]).toBe(expectedTarget);
 });
 
-test("quoted rel=next inside a non-rel Link parameter does not trigger pagination", async () => {
+test.each([
+  [
+    "odd escaped quote before rel=next",
+    `Link: <https://evil.example/spoof>; title="say \\"; rel=next; x=\\""; rel="prev"`,
+  ],
+  ["quoted semicolon spoof", `Link: <https://evil.example/spoof>; title="foo; rel=next; x=1"; rel="prev"`],
+  ["missing semicolon before rel", `Link: <https://evil.example/spoof> rel="next"`],
+  ["prefixed rel param name", `Link: <https://evil.example/spoof>; xrel="next"`],
+  ["suffixed rel param name", `Link: <https://evil.example/spoof>; relx="next"`],
+  ["trailing junk after rel value", `Link: <https://evil.example/spoof>; rel="next"junk`],
+  ["leading junk before angle bracket", `Link: junk <https://evil.example/spoof>; rel="next"`],
+  ["empty target angle brackets", `Link: <>; rel="next"`],
+])("non-matching or spoofed Link header (%s) does not trigger pagination", async (_, header) => {
   const forge = cleanForge();
-  forge.linkHeader = {
-    [`repos/${REPO}/activity`]: `Link: <https://evil.example/spoof>; title="say \\"hi\\"; rel=next"; rel="prev"`,
+  forge.linkHeader = { [`repos/${REPO}/activity`]: header };
+  const seen: Seen = { env: [], calls: [] };
+  expect((await audit(forge, seen)).code).toBe(0);
+  const activityCalls = (seen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/activity?")));
+  expect(activityCalls).toHaveLength(1);
+});
+
+test("non-Link headers containing link: and Link text do not trigger pagination", async () => {
+  const forge = cleanForge();
+  forge.extraHeader = {
+    [`repos/${REPO}/activity`]: `x-link: <https://evil.example/spoof>; rel="next"`,
   };
   const seen: Seen = { env: [], calls: [] };
   expect((await audit(forge, seen)).code).toBe(0);
@@ -939,7 +995,7 @@ test("quoted rel=next inside a non-rel Link parameter does not trigger paginatio
   expect(activityCalls).toHaveLength(1);
 });
 
-test("HTTP 100 Continue, LF header breaks, relative Link rel=next, and empty pages work cleanly", async () => {
+test("HTTP 100 Continue, multi-space status, LF headers, HTTP-like body text, relative Link, and empty pages work cleanly", async () => {
   const forge = cleanForge();
   forge.httpPrefix = "HTTP/1.1 100 Continue\n\n";
   forge.httpEol = "\n";
@@ -950,7 +1006,7 @@ test("HTTP 100 Continue, LF header breaks, relative Link rel=next, and empty pag
       timestamp: "2026-12-03T10:00:00Z",
       actor: { login: APPROVER },
     })),
-    { activity_type: "pr_merge", after: sha("b"), timestamp: "2026-12-02T12:00:00Z", actor: { login: APPROVER } },
+    { activity_type: "push", after: sha("d"), timestamp: "2026-12-02T12:00:00Z", actor: { login: "mallory" } },
   ];
   forge.linkHeader = {
     [`repos/${REPO}/activity`]: (url) =>
@@ -958,7 +1014,19 @@ test("HTTP 100 Continue, LF header breaks, relative Link rel=next, and empty pag
         ? undefined
         : `Link: </repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2>; rel="next"`,
   };
-  expect((await audit(forge)).code).toBe(0);
+  const lfSeen: Seen = { env: [], calls: [] };
+  const lfResult = await audit(forge, lfSeen);
+  expect(lfResult.code).toBe(1);
+  expect(lfResult.stderr).toContain(`mallory pushed ${sha("d")}`);
+  expect((lfSeen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/activity?")))).toHaveLength(2);
+
+  // Multi-space HTTP status line and body containing "HTTP/1.1 200" parse cleanly.
+  const bodyWithHttp = cleanForge();
+  bodyWithHttp.rawInclude = {
+    [`repos/${REPO}/activity`]:
+      'HTTP/2  200\r\ncontent-type: application/json\r\n\r\n[{"activity_type":"pr_merge","after":"HTTP/1.1 200","timestamp":"2026-12-03T10:00:00Z","actor":{"login":"br4vesirrobin"}}]',
+  };
+  expect((await audit(bodyWithHttp)).code).toBe(0);
 
   // An empty array stops immediately even if a server sent a rel="next" header.
   const emptyWithLink = cleanForge();
@@ -974,6 +1042,8 @@ test("HTTP 100 Continue, LF header breaks, relative Link rel=next, and empty pag
 
 test.each([
   ["missing HTTP status line", "[]"],
+  ["2-digit HTTP status code", "HTTP/2 20\r\n\r\n[]"],
+  ["excessive stacked HTTP header blocks", "HTTP/1.1 100 Continue\r\n\r\n".repeat(4) + "HTTP/2 200\r\n\r\n[]"],
   ["missing header separator", "HTTP/2 200\r\ncontent-type: application/json"],
   ["corrupt JSON body", "HTTP/2 200\r\n\r\n{ truncated"],
 ])("an unparseable --include response (%s) fails closed as a tool error", async (_, raw) => {
@@ -1059,6 +1129,7 @@ test("corrupt artifact JSON when non-expired artifacts exist exits 2 instead of 
 
 test.each<[string, Json]>([
   ["path-traversal testedMergeSha", { testedMergeSha: "../../evil" }],
+  ["non-string array testedMergeSha", { testedMergeSha: [sha("c")] }],
   ["wrong stage", { stage: "pre-pr" }],
   ["wrong headSha", { headSha: sha("9") }],
   ["wrong branch", { branch: "ticket/other-99" }],
@@ -1073,9 +1144,12 @@ test.each<[string, Json]>([
   expect(commitCalls).toHaveLength(0);
 });
 
-test("an invalid string baseSha in a CI receipt is omitted from incident inputs", async () => {
+test.each<[string, unknown]>([
+  ["invalid string", "../../evil"],
+  ["non-string array matching SHA regex", [sha("b")]],
+])("a CI receipt with %s baseSha omits baseSha from incident inputs", async (_, badBaseSha) => {
   const forge = cleanForge();
-  forge.receipts["700"] = ciReceipt({ baseSha: "../../evil" });
+  forge.receipts["700"] = ciReceipt({ baseSha: badBaseSha });
   const result = await runAudit({
     cwd: configured(),
     host: fakeHost(forge),
@@ -1088,9 +1162,9 @@ test("an invalid string baseSha in a CI receipt is omitted from incident inputs"
 
 // MEDIUM-6: pre-merge review filter, multi-approver CHANGES_REQUESTED, per-workflow run_number, earliest-run heuristic.
 
-test("a post-merge approval does not satisfy pre-merge approval", async () => {
-  const forge = cleanForge();
-  forge.reviews["40"] = [
+test("a post-merge approval does not satisfy pre-merge approval, while an approval at merged_at does", async () => {
+  const postMerge = cleanForge();
+  postMerge.reviews["40"] = [
     {
       id: 1,
       user: { login: APPROVER },
@@ -1099,9 +1173,21 @@ test("a post-merge approval does not satisfy pre-merge approval", async () => {
       submitted_at: "2026-12-03T10:00:01Z",
     },
   ];
-  const result = await audit(forge);
-  expect(result.code).toBe(1);
-  expect(result.stderr).toBe(`audit: PR #40 was merged without an approval of its head ${sha("1")}\n`);
+  const refused = await audit(postMerge);
+  expect(refused.code).toBe(1);
+  expect(refused.stderr).toBe(`audit: PR #40 was merged without an approval of its head ${sha("1")}\n`);
+
+  const atMerge = cleanForge();
+  atMerge.reviews["40"] = [
+    {
+      id: 1,
+      user: { login: APPROVER },
+      state: "APPROVED",
+      commit_id: sha("1"),
+      submitted_at: "2026-12-03T10:00:00Z",
+    },
+  ];
+  expect((await audit(atMerge)).code).toBe(0);
 });
 
 test("an approver whose latest pre-merge review requests changes flags the merge even beside another approver's later approval", async () => {
@@ -1109,6 +1195,9 @@ test("an approver whose latest pre-merge review requests changes flags the merge
   const addSecond = (config: Config) => {
     config.identity.approvers.push(second);
   };
+  // Second approver never reviewed: must not crash on missing review.
+  expect((await audit(cleanForge(), undefined, { PATH: "/bin" }, addSecond)).code).toBe(0);
+
   const blocked = cleanForge();
   blocked.reviews["40"] = [
     {
@@ -1152,13 +1241,15 @@ test("run_number is compared within each required workflow rather than across wo
   };
   forge.trees[sha("9")] = sha("6");
   const result = await audit(forge, undefined, { PATH: "/bin" }, (config) => {
-    config.forge.requiredChecks.push(
-      { workflow: secondWorkflow, job: "candidate", app: "github-actions" },
+    config.forge.requiredChecks = [
       { workflow: ".github/workflows/missing.yml", job: "none", app: "github-actions" },
-    );
+      ...config.forge.requiredChecks,
+      { workflow: secondWorkflow, job: "candidate", app: "github-actions" },
+    ];
   });
   expect(result.stderr).toBe("");
   expect(result.code).toBe(0);
+  expect(result.stdout).not.toContain("unverifiable");
 });
 
 test("a non-array response from a paginated list endpoint fails closed as a tool error", async () => {
@@ -1170,29 +1261,46 @@ test("a non-array response from a paginated list endpoint fails closed as a tool
   });
 });
 
-test("a later re-run on the same head does not false-trigger the §9.3 rapid-approval heuristic", async () => {
-  const forge = cleanForge();
-  forge.runs = [
-    { ...forge.runs[0], id: 700, run_number: 1, created_at: "2026-12-03T08:00:00Z" },
-    { ...forge.runs[0], id: 701, run_number: 2, created_at: "2026-12-03T08:59:55Z" },
+test("earliest valid run created_at decides the §9.3 rapid-approval heuristic regardless of run order or invalid timestamps", async () => {
+  // Later re-run listed first: ascending sort still picks 08:00:00Z so approval at 09:00:00Z is clean.
+  const rerunFirst = cleanForge();
+  rerunFirst.runs = [
+    { ...rerunFirst.runs[0], id: 701, run_number: 2, created_at: "2026-12-03T08:59:55Z" },
+    { ...rerunFirst.runs[0], id: 700, run_number: 1, created_at: "2026-12-03T08:00:00Z" },
   ];
-  forge.receipts["701"] = ciReceipt();
-  const result = await audit(forge);
-  expect(result.stderr).toBe("");
-  expect(result.code).toBe(0);
+  rerunFirst.receipts["701"] = ciReceipt();
+  const clean = await audit(rerunFirst);
+  expect(clean.stderr).toBe("");
+  expect(clean.code).toBe(0);
+
+  // Non-string and unparseable created_at entries are ignored so the valid rapid run still triggers.
+  const withBogusTimes = cleanForge();
+  withBogusTimes.runs = [
+    { ...withBogusTimes.runs[0], id: 698, run_number: 1, created_at: "not-a-date" },
+    { ...withBogusTimes.runs[0], id: 699, run_number: 2, created_at: ["2020-01-01T00:00:00Z"] },
+    { ...withBogusTimes.runs[0], id: 700, run_number: 3, created_at: "2026-12-03T08:59:55Z" },
+  ];
+  const flagged = await audit(withBogusTimes);
+  expect(flagged.code).toBe(1);
+  expect(flagged.stderr).toContain("5s after push");
 });
 
 // MEDIUM-7: strict ISO-8601 calendar and timezone validation in both CLI and runAudit.
 
 test.each([
+  "0050-01-01",
+  "26-12-01",
+  "2026-1-01",
   "2026-02-31",
   "2026-02-29",
   "2026-04-31",
   "2026-12-01T00:00:00",
-  "2026-12-01T25:00:00Z",
+  "2026-12-01T1:00:00Z",
+  "2026-12-01T00:00:00.1Z",
+  "2026-12-01T24:00:00Z",
   "2026-12-01T00:60:00Z",
   "2026-12-01T00:00:60Z",
-  "2026-12-01T00:00:00+25:00",
+  "2026-12-01T00:00:00+24:00",
   "2026-12-01T00:00:00+00:60",
   "2026-12-01 extra",
   "not-a-date",
@@ -1212,13 +1320,17 @@ test.each([
   expect(directResult.stderr).toContain("invalid --since");
 });
 
-test.each(["2024-02-29", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00.000Z", "2026-12-01T02:00:00+02:00"])(
-  "strict ISO-8601 validation accepts valid date/timestamp %s",
-  async (goodSince) => {
-    const result = await cliRun(["audit", "--since", goodSince], {
-      cwd: configured(),
-      host: fakeHost(cleanForge()),
-    });
-    expect(result.code).toBe(0);
-  },
-);
+test.each([
+  "2024-02-29",
+  "2026-12-01T00:00:00Z",
+  "2026-12-01T00:00:00.000Z",
+  "2026-12-01T02:00:00+02:00",
+  "2026-12-01T23:59:59+23:59",
+  "2026-12-01T12:00:00-05:00",
+])("strict ISO-8601 validation accepts valid date/timestamp %s", async (goodSince) => {
+  const result = await cliRun(["audit", "--since", goodSince], {
+    cwd: configured(),
+    host: fakeHost(cleanForge()),
+  });
+  expect(result.code).toBe(0);
+});

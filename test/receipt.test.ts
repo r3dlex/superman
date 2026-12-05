@@ -229,11 +229,11 @@ test("result mapping handles missing-report, explicit fail/n-a/unarmed statuses,
     mergeReady: { pr: 7 },
     startedAt: "2026-11-30T00:00:00.000Z",
     durationMs: 12,
-  });
+  } as ReceiptInput);
   expect(report.verdict).toBe("fail");
   expect(report.feedback).toBe("partial");
   expect(report.exitCode).toBe(1);
-  expect(report.mergeReady).toEqual({ pr: 7 });
+  expect((report as Record<string, unknown>).mergeReady).toEqual({ pr: 7 });
   expect(report.results).toEqual([
     { gate: "G11", status: "fail", reason: "missing report" },
     { gate: "G10", durationMs: 5, status: "fail", reason: "missing tool" },

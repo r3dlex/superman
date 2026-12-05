@@ -70,8 +70,8 @@ type Admission = { pull: Pull; approval?: Review; base: Base; reasons: string[];
 type PrKind = "spec" | "ticket" | "chore";
 
 // A gate's non-failing outcome statuses (spec §5.5), with the ci stage's slow-lane deferral (decision 52).
-const PASSING_OUTCOMES = new Set(["pass", "n/a", "unarmed", "deferred"]);
-const REASON_REQUIRED = new Set(["n/a", "unarmed", "deferred"]);
+const PASSING_OUTCOMES: ReadonlySet<unknown> = new Set(["pass", "n/a", "unarmed", "deferred"]);
+const REASON_REQUIRED: ReadonlySet<unknown> = new Set(["n/a", "unarmed", "deferred"]);
 // §5.4's chore kinds are patterns, not configured templates.
 const CHORE = /^chore\/(?:skills|wiki)-[A-Za-z0-9._-]+$/u;
 // Until ticket 38 lands, merge-ready lists its scope (spec §9.2's build order, decision 59).
@@ -259,26 +259,19 @@ function hasReason(entry: ResultEntry): boolean {
   return typeof entry.reason === "string" && entry.reason.trim().length > 0;
 }
 
-function validPassing(entry: ResultEntry): boolean {
-  if (typeof entry.status !== "string" || !PASSING_OUTCOMES.has(entry.status)) return false;
-  return !REASON_REQUIRED.has(entry.status) || hasReason(entry);
-}
-
 /** One gate's outcome check: every recorded outcome for `gate` must be a valid passing outcome. */
 function gateOutcomeReason(results: ResultEntry[], gate: string, runId: number): string | undefined {
   const entries = results.filter((result) => result.gate === gate);
   if (entries.some((entry) => entry.status === "fail")) {
     return `condition 4: a CI receipt of run ${runId} reports fail for ${gate}`;
   }
-  const reasonless = entries.find(
-    (entry) => typeof entry.status === "string" && REASON_REQUIRED.has(entry.status) && !hasReason(entry),
-  );
+  const reasonless = entries.find((entry) => REASON_REQUIRED.has(entry.status) && !hasReason(entry));
   if (reasonless) {
     return `condition 4: a CI receipt of run ${runId} reports ${String(reasonless.status)} for ${gate} without a reason`;
   }
-  if (entries.length > 0 && entries.every(validPassing)) return undefined;
-  const invalid = entries.find((entry) => !validPassing(entry));
-  if (invalid && entries.some(validPassing)) {
+  if (entries.length > 0 && entries.every((entry) => PASSING_OUTCOMES.has(entry.status))) return undefined;
+  const invalid = entries.find((entry) => !PASSING_OUTCOMES.has(entry.status));
+  if (invalid && entries.some((entry) => PASSING_OUTCOMES.has(entry.status))) {
     return `condition 4: a CI receipt of run ${runId} reports ${String(invalid.status)} for ${gate}`;
   }
   return `condition 4: a CI receipt of run ${runId} has no outcome for ${gate}`;
@@ -327,9 +320,9 @@ function outcomeReasons(receipt: CiReceipt, run: Run): string[] {
     reasons.push(`condition 4: a CI receipt of run ${run.id} declares an invalid gate in scope`);
     return reasons;
   }
-  const declared = new Set(receipt.scope);
+  const declared: ReadonlySet<unknown> = new Set(receipt.scope);
   for (const entry of results) {
-    if (typeof entry.gate === "string" && declared.has(entry.gate)) continue;
+    if (declared.has(entry.gate)) continue;
     if (entry.status === "pass" || (entry.status === "n/a" && hasReason(entry))) continue;
     reasons.push(
       entry.status === "n/a"
@@ -413,9 +406,6 @@ async function evidenceReasons(context: Context, run: Run, jobs: Job[], integrat
   const candidateByName = new Map<string, RunArtifact>();
   for (const artifact of newestByName.values()) {
     if (jobs.some((job) => ranDuring(job, artifact))) candidateByName.set(artifact.name, artifact);
-  }
-  if (candidateByName.size === 0) {
-    return jobs.map((job) => `condition 4: required job ${job.name} uploaded no CI receipt while it ran`);
   }
   const carried = (await carriedReceipts(context, run.id, [...candidateByName.keys()])).flatMap(
     ({ artifact, receipt }) => {

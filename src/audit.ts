@@ -93,25 +93,22 @@ const DIRECT = new Set(["push", "force_push"]);
 const RAPID_APPROVAL_SECONDS = 30;
 const RAPID_APPROVAL_MS = RAPID_APPROVAL_SECONDS * 1000;
 const RAPID_APPROVAL_PRE_ENQUEUE_MS = 60_000;
-const ISO_SINCE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.\d{3})?(?:Z|([+-])(\d{2}):(\d{2})))?$/u;
+const ISO_SINCE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.\d{3})?(?:Z|[+-](\d{2}):(\d{2})))?$/u;
 
 /** Parse a strict ISO-8601 UTC date (`YYYY-MM-DD`) or offset timestamp into epoch milliseconds. */
 export function parseSince(since: string): number | undefined {
   const match = ISO_SINCE.exec(since);
   if (!match) return undefined;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const calendar = new Date(Date.UTC(year, month - 1, day));
-  if (calendar.getUTCFullYear() !== year || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day) {
+  const calendar = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  if (calendar.toISOString().slice(0, 10) !== since.slice(0, 10)) return undefined;
+  if (
+    Number(match[4]) > 23 ||
+    Number(match[5]) > 59 ||
+    Number(match[6]) > 59 ||
+    Number(match[7]) > 23 ||
+    Number(match[8]) > 59
+  ) {
     return undefined;
-  }
-  if (match[4] !== undefined) {
-    const hour = Number(match[4]);
-    const minute = Number(match[5]);
-    const second = Number(match[6]);
-    if (hour > 23 || minute > 59 || second > 59) return undefined;
-    if (match[7] !== undefined && (Number(match[8]) > 23 || Number(match[9]) > 59)) return undefined;
   }
   return Date.parse(since);
 }
@@ -199,9 +196,7 @@ async function runEvidence(config: SupermanConfig, context: ForgeContext, pull: 
   }
   const fallback = latestPerWorkflow[0] as Run;
   for (const run of latestPerWorkflow) {
-    const artifacts = await runArtifacts(context, run.id);
-    if (artifacts.length === 0) continue;
-    const names = [...new Set(artifacts.map((artifact) => artifact.name))];
+    const names = [...new Set((await runArtifacts(context, run.id)).map((artifact) => artifact.name))];
     const merge = (await carriedReceipts(context, run.id, names)).find(({ receipt }) =>
       matchingCiReceipt(receipt, pull),
     );
@@ -214,7 +209,7 @@ async function runEvidence(config: SupermanConfig, context: ForgeContext, pull: 
       runId: run.id,
       runAttempt: run.run_attempt,
       runCreatedAt: earliestRunCreatedAt,
-      ...(baseSha === undefined ? {} : { baseSha }),
+      baseSha,
       testedMergeSha: merge.receipt.testedMergeSha as string,
     };
   }
