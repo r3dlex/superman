@@ -13,7 +13,11 @@ import {
   latestApproverReview,
   pages,
   type Review,
+  type RunArtifact,
   reviewsOf,
+  runArtifacts,
+  SHA_PATTERN,
+  TOOL_TIMEOUT_MS,
   ToolFailure,
 } from "./forge.ts";
 import { branchTemplate } from "./glob.ts";
@@ -43,7 +47,8 @@ type CheckIdentity = {
 type Evidence = { checks: CheckIdentity[]; testedBase?: string; testedMerge?: string };
 type Context = ForgeContext & { evidence: Evidence; clock: { started: number; now: () => number } };
 type Pull = {
-  user: { login: string };
+  state?: string;
+  user?: { login: string } | null;
   head: { sha: string; ref: string; repo: { full_name: string } | null };
   base: { ref: string };
   draft?: boolean;
@@ -54,9 +59,9 @@ type RequiredCheck = { workflow: string; job: string; app: string };
 type Run = { id: number; path: string; head_branch: string; run_number: number; run_attempt: number };
 /** A job as its run's latest attempt lists it; a job a re-run carried over keeps its own start and end. */
 type Job = { id: number; name: string; conclusion: string | null; started_at: string; completed_at: string | null };
-type Artifact = { name: string; created_at: string };
 /** A CI receipt as an artifact carried it: untrusted JSON. */
 type CiReceipt = Carried["receipt"];
+type ResultEntry = { gate?: unknown; status?: unknown; reason?: unknown };
 type Base = { branch: string; sha: string };
 /** What CI's evidence is judged against: the PR now, its head's runs and the current base. */
 type Integration = { pull: Pull; runs: Run[]; base: Base };
@@ -66,11 +71,9 @@ type PrKind = "spec" | "ticket" | "chore";
 
 // A gate's non-failing outcome statuses (spec §5.5), with the ci stage's slow-lane deferral (decision 52).
 const PASSING_OUTCOMES = new Set(["pass", "n/a", "unarmed", "deferred"]);
-const REASON_REQUIRED = new Set(["n/a", "unarmed"]);
+const REASON_REQUIRED = new Set(["n/a", "unarmed", "deferred"]);
 // §5.4's chore kinds are patterns, not configured templates.
 const CHORE = /^chore\/(?:skills|wiki)-[A-Za-z0-9._-]+$/u;
-// A commit id, as the receipt schema accepts it.
-const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 // Until ticket 38 lands, merge-ready lists its scope (spec §9.2's build order, decision 59).
 const NOT_CHECKED = [
   "condition 5's path policy recomputed from the forge",
@@ -90,12 +93,17 @@ const CONDITIONS: [string, string][] = [
   ["§9.2 condition 6", "condition 6:"],
 ];
 
+function pullAuthor(pull: Pull): string {
+  return pull.user?.login ?? "an unknown account";
+}
+
 /** Condition 1: the agent identity authored the PR from the repository it pushes to. */
 function authorReasons(config: SupermanConfig, context: Context, pull: Pull): string[] {
   const identity = createIdentity(config, { cwd: context.cwd, env: context.env });
   const author = identity.expectedAuthor();
+  const actual = pullAuthor(pull);
   const reasons: string[] = [];
-  if (pull.user.login !== author) reasons.push(`condition 1: the PR author is ${pull.user.login}, not ${author}`);
+  if (actual !== author) reasons.push(`condition 1: the PR author is ${actual}, not ${author}`);
   else if (config.identity.approvers.includes(author))
     reasons.push(`condition 1: the PR author ${author} is an approver`);
   const headRepo = identity.pushRemote().repo;
@@ -134,11 +142,15 @@ function kindReasons(config: SupermanConfig, pull: Pull): string[] {
   return [`condition 5: branch ${pull.head.ref} names no PR kind (${spec}, ${ticket}, chore/skills-* or chore/wiki-*)`];
 }
 
-/** Condition 6: the PR targets the configured base branch, is not a draft and GitHub reports it mergeable. */
-function baseReasons(config: SupermanConfig, pull: Pull): string[] {
+/** Condition 6: the PR is open, targets the configured base branch, is not a draft and GitHub reports it mergeable. */
+function baseReasons(config: SupermanConfig, pull: Pull, number: string): string[] {
   const reasons: string[] = [];
   if (pull.base.ref !== config.forge.baseBranch) {
     reasons.push(`condition 6: the PR targets ${pull.base.ref}, not ${config.forge.baseBranch}`);
+  }
+  if (pull.state !== "open") {
+    reasons.push(`condition 6: PR #${number} is ${String(pull.state)}, not open`);
+    return reasons;
   }
   if (pull.draft === true) reasons.push("condition 6: the PR is still a draft");
   if (pull.mergeable === false)
@@ -150,7 +162,7 @@ function baseReasons(config: SupermanConfig, pull: Pull): string[] {
 }
 
 /** Condition 3: the latest approver review approves the exact head, is not self-approval, and none requests changes. */
-function approvalReasons(reviews: Review[], approvers: string[], head: string, author: string): string[] {
+function approvalReasons(reviews: Review[], approvers: string[], head: string, author: string | undefined): string[] {
   const reasons = approvers
     .filter((approver) => latestApproverReview(reviews, [approver])?.state === "CHANGES_REQUESTED")
     .map((approver) => `condition 3: ${approver}'s latest review requests changes`);
@@ -169,15 +181,14 @@ function approvalReasons(reviews: Review[], approvers: string[], head: string, a
 
 /** Condition 4: an Actions job's check run shares its id, and its App is the producer GitHub recorded. */
 async function producerReasons(context: Context, run: Run, job: Job, required: RequiredCheck): Promise<string[]> {
-  const checkRun = await gh<{ app: { slug: string } }>(
+  const checkRun = await gh<{ app?: { slug?: string } | null }>(
     context,
     ["api", `repos/${context.repo}/check-runs/${job.id}`],
     `job ${required.job}'s check run`,
   );
-  if (checkRun.app.slug !== required.app) {
-    return [
-      `condition 4: required job ${required.job}'s check run comes from ${checkRun.app.slug}, not ${required.app}`,
-    ];
+  const slug = checkRun.app?.slug ?? "an unknown app";
+  if (slug !== required.app) {
+    return [`condition 4: required job ${required.job}'s check run comes from ${slug}, not ${required.app}`];
   }
   context.evidence.checks.push({
     workflow: required.workflow,
@@ -220,7 +231,7 @@ async function jobReasons(context: Context, run: Run, required: RequiredCheck[])
 }
 
 /** Whether the job was running when the artifact was uploaded: its own steps uploaded it. */
-function ranDuring(job: Job, upload: Artifact): boolean {
+function ranDuring(job: Job, upload: RunArtifact): boolean {
   const at = Date.parse(upload.created_at);
   return at >= Date.parse(job.started_at) && at <= Date.parse(job.completed_at ?? "");
 }
@@ -244,27 +255,33 @@ function bindingReasons(receipt: CiReceipt, run: Run, pull: Pull): string[] {
   return reasons;
 }
 
-/** One gate's outcome check: any fail blocks first, else requires a valid passing outcome. */
-function gateOutcomeReason(
-  results: { gate?: unknown; status?: unknown; reason?: unknown }[],
-  gate: unknown,
-  runId: number,
-): string | undefined {
+function hasReason(entry: ResultEntry): boolean {
+  return typeof entry.reason === "string" && entry.reason.trim().length > 0;
+}
+
+function validPassing(entry: ResultEntry): boolean {
+  if (typeof entry.status !== "string" || !PASSING_OUTCOMES.has(entry.status)) return false;
+  return !REASON_REQUIRED.has(entry.status) || hasReason(entry);
+}
+
+/** One gate's outcome check: every recorded outcome for `gate` must be a valid passing outcome. */
+function gateOutcomeReason(results: ResultEntry[], gate: string, runId: number): string | undefined {
   const entries = results.filter((result) => result.gate === gate);
   if (entries.some((entry) => entry.status === "fail")) {
-    return `condition 4: a CI receipt of run ${runId} reports fail for ${String(gate)}`;
+    return `condition 4: a CI receipt of run ${runId} reports fail for ${gate}`;
   }
-  const passing = entries.some((entry) => {
-    const status = String(entry.status);
-    if (!PASSING_OUTCOMES.has(status)) return false;
-    return !REASON_REQUIRED.has(status) || (typeof entry.reason === "string" && entry.reason.trim().length > 0);
-  });
-  if (passing) return undefined;
-  const reasonless = entries.find((entry) => REASON_REQUIRED.has(String(entry.status)));
+  const reasonless = entries.find(
+    (entry) => typeof entry.status === "string" && REASON_REQUIRED.has(entry.status) && !hasReason(entry),
+  );
   if (reasonless) {
-    return `condition 4: a CI receipt of run ${runId} reports ${String(reasonless.status)} for ${String(gate)} without a reason`;
+    return `condition 4: a CI receipt of run ${runId} reports ${String(reasonless.status)} for ${gate} without a reason`;
   }
-  return `condition 4: a CI receipt of run ${runId} has no outcome for ${String(gate)}`;
+  if (entries.length > 0 && entries.every(validPassing)) return undefined;
+  const invalid = entries.find((entry) => !validPassing(entry));
+  if (invalid && entries.some(validPassing)) {
+    return `condition 4: a CI receipt of run ${runId} reports ${String(invalid.status)} for ${gate}`;
+  }
+  return `condition 4: a CI receipt of run ${runId} has no outcome for ${gate}`;
 }
 
 function integrityFailed(integrity: unknown): boolean {
@@ -272,10 +289,10 @@ function integrityFailed(integrity: unknown): boolean {
   return asObject(integrity)?.status !== "pass";
 }
 
-function validVerdict(receipt: CiReceipt, results: { status?: unknown }[]): boolean {
-  if (receipt.verdict === "pass") return true;
-  if (receipt.verdict === "deferred") return results.some((entry) => entry.status === "deferred");
-  if (receipt.verdict === "partial-feedback") return receipt.feedback === "scoped";
+function validVerdict(receipt: CiReceipt, hasDeferred: boolean): boolean {
+  if (receipt.verdict === "pass") return !hasDeferred;
+  if (receipt.verdict === "deferred") return hasDeferred;
+  if (receipt.verdict === "partial-feedback") return receipt.feedback === "scoped" && !hasDeferred;
   return false;
 }
 
@@ -284,9 +301,14 @@ function outcomeReasons(receipt: CiReceipt, run: Run): string[] {
   const reasons: string[] = [];
   // A malformed entry is no outcome; dropping it leaves the gate without one unless another names it.
   const results = Array.isArray(receipt.results)
-    ? (receipt.results.filter(Boolean) as { gate?: unknown; status?: unknown; reason?: unknown }[])
+    ? receipt.results.map(asObject).filter((entry): entry is ResultEntry => entry !== undefined)
     : [];
-  if (!validVerdict(receipt, results)) {
+  if (
+    !validVerdict(
+      receipt,
+      results.some((entry) => entry.status === "deferred"),
+    )
+  ) {
     reasons.push(`condition 4: a CI receipt of run ${run.id} reports verdict ${String(receipt.verdict)}, not pass`);
   }
   if (integrityFailed(receipt.inputIntegrity)) {
@@ -301,10 +323,19 @@ function outcomeReasons(receipt: CiReceipt, run: Run): string[] {
     reasons.push(`condition 4: a CI receipt of run ${run.id} declares no gate scope`);
     return reasons;
   }
+  if (!receipt.scope.every((gate): gate is string => typeof gate === "string" && gate.length > 0)) {
+    reasons.push(`condition 4: a CI receipt of run ${run.id} declares an invalid gate in scope`);
+    return reasons;
+  }
+  const declared = new Set(receipt.scope);
   for (const entry of results) {
-    if (entry.status === "fail" && !receipt.scope.includes(entry.gate)) {
-      reasons.push(`condition 4: a CI receipt of run ${run.id} reports fail for ${String(entry.gate)}`);
-    }
+    if (typeof entry.gate === "string" && declared.has(entry.gate)) continue;
+    if (entry.status === "pass" || (entry.status === "n/a" && hasReason(entry))) continue;
+    reasons.push(
+      entry.status === "n/a"
+        ? `condition 4: a CI receipt of run ${run.id} reports n/a for ${String(entry.gate)} without a reason`
+        : `condition 4: a CI receipt of run ${run.id} reports ${String(entry.status)} for ${String(entry.gate)}`,
+    );
   }
   for (const gate of receipt.scope) {
     const issue = gateOutcomeReason(results, gate, run.id);
@@ -316,7 +347,7 @@ function outcomeReasons(receipt: CiReceipt, run: Run): string[] {
 /** Conditions 4 and 6: the receipt's tested merge joins its base and this head, and that base is current. */
 async function mergeReasons(context: Context, receipt: CiReceipt, pull: Pull, base: Base): Promise<string[]> {
   const head = pull.head.sha;
-  if (typeof receipt.testedMergeSha !== "string" || !SHA.test(receipt.testedMergeSha)) {
+  if (typeof receipt.testedMergeSha !== "string" || !SHA_PATTERN.test(receipt.testedMergeSha)) {
     return [`condition 4: a CI receipt names invalid tested merge ${String(receipt.testedMergeSha)}`];
   }
   const merge = await gh<{ parents: { sha: string }[] }>(
@@ -344,7 +375,7 @@ async function mergeReasons(context: Context, receipt: CiReceipt, pull: Pull, ba
  * active during each job: one artifact uploaded during overlapping matrix jobs
  * can satisfy at most one job.
  */
-function unmatchedJobs(jobs: Job[], artifacts: Artifact[]): Job[] {
+function unmatchedJobs(jobs: Job[], artifacts: RunArtifact[]): Job[] {
   const matched = new Map<number, number>();
   const assign = (jobIndex: number, visited: Set<number>): boolean => {
     const job = jobs[jobIndex];
@@ -373,18 +404,25 @@ function unmatchedJobs(jobs: Job[], artifacts: Artifact[]): Job[] {
  * attempt's and no evidence.
  */
 async function evidenceReasons(context: Context, run: Run, jobs: Job[], integration: Integration) {
-  const artifacts = await pages<Artifact>(
-    context,
-    `repos/${context.repo}/actions/runs/${run.id}/artifacts?per_page=100`,
-    "artifacts",
-    `run ${run.id}'s artifacts`,
-  );
+  const artifacts = await runArtifacts(context, run.id);
   // GitHub lists the newest upload of a name first, the one gh downloads.
-  const upload = (name: string) => artifacts.find((artifact) => artifact.name === name);
-  const carried = (await carriedReceipts(context, run.id)).flatMap(({ artifact, receipt }) => {
-    const uploaded = upload(artifact);
-    return uploaded && jobs.some((job) => ranDuring(job, uploaded)) ? [{ artifact, uploaded, receipt }] : [];
-  });
+  const newestByName = new Map<string, RunArtifact>();
+  for (const artifact of artifacts) {
+    if (!newestByName.has(artifact.name)) newestByName.set(artifact.name, artifact);
+  }
+  const candidateByName = new Map<string, RunArtifact>();
+  for (const artifact of newestByName.values()) {
+    if (jobs.some((job) => ranDuring(job, artifact))) candidateByName.set(artifact.name, artifact);
+  }
+  if (candidateByName.size === 0) {
+    return jobs.map((job) => `condition 4: required job ${job.name} uploaded no CI receipt while it ran`);
+  }
+  const carried = (await carriedReceipts(context, run.id, [...candidateByName.keys()])).flatMap(
+    ({ artifact, receipt }) => {
+      const uploaded = candidateByName.get(artifact);
+      return uploaded ? [{ artifact, uploaded, receipt }] : [];
+    },
+  );
   const distinctUploads = [...new Map(carried.map(({ artifact, uploaded }) => [artifact, uploaded])).values()];
   const reasons = unmatchedJobs(jobs, distinctUploads).map(
     (job) => `condition 4: required job ${job.name} uploaded no CI receipt while it ran`,
@@ -409,6 +447,7 @@ async function workflowReasons(context: Context, workflow: string, checks: Requi
     .sort((left, right) => right.run_number - left.run_number)[0];
   if (!run) return [`condition 4: no ${workflow} run tested the head ${pull.head.sha} on ${pull.head.ref}`];
   const { reasons, judged } = await jobReasons(context, run, checks);
+  if (judged.length === 0) return reasons;
   return [...reasons, ...(await evidenceReasons(context, run, judged, integration))];
 }
 
@@ -417,7 +456,9 @@ async function workflowReasons(context: Context, workflow: string, checks: Requi
  * date with it. Rulesets GitHub hides or lacks mean best effort.
  */
 async function strictBase(context: Context, branch: string): Promise<boolean> {
-  const rules = await ghOrAbsent<{ type: string; parameters: { strict_required_status_checks_policy?: boolean } }[][]>(
+  const rules = await ghOrAbsent<
+    { type: string; parameters?: { strict_required_status_checks_policy?: boolean } | null }[][]
+  >(
     context,
     ["api", "--paginate", "--slurp", `repos/${context.repo}/rules/branches/${branch}`],
     `the ${branch} branch's rules`,
@@ -425,7 +466,8 @@ async function strictBase(context: Context, branch: string): Promise<boolean> {
   return (rules ?? [])
     .flat()
     .some(
-      (rule) => rule.type === "required_status_checks" && rule.parameters.strict_required_status_checks_policy === true,
+      (rule) =>
+        rule.type === "required_status_checks" && rule.parameters?.strict_required_status_checks_policy === true,
     );
 }
 
@@ -455,8 +497,8 @@ async function check(config: SupermanConfig, context: Context, number: string): 
   const reasons = [
     ...authorReasons(config, context, pull),
     ...kindReasons(config, pull),
-    ...baseReasons(config, pull),
-    ...approvalReasons(reviews, config.identity.approvers, pull.head.sha, pull.user.login),
+    ...baseReasons(config, pull, number),
+    ...approvalReasons(reviews, config.identity.approvers, pull.head.sha, pull.user?.login),
   ];
   const checks = config.forge.requiredChecks as RequiredCheck[];
   const base = { branch: config.forge.baseBranch, sha: branch.commit.sha };
@@ -472,7 +514,7 @@ async function check(config: SupermanConfig, context: Context, number: string): 
 async function writeMergeReadyReceipt(config: SupermanConfig, context: Context, number: string, admission: Admission) {
   const gitPath = await exec(
     ["git", "rev-parse", "--git-path", "superman/receipts"],
-    { cwd: context.cwd, env: context.env },
+    { cwd: context.cwd, env: context.env, timeoutMs: TOOL_TIMEOUT_MS },
     context.host,
   );
   if (gitPath.error || gitPath.status !== 0) throw new ToolFailure("cannot resolve the receipt location");
@@ -491,8 +533,8 @@ async function writeMergeReadyReceipt(config: SupermanConfig, context: Context, 
     branch: pull.head.ref,
     ...(kinds.length === 1 ? { prKind: kinds[0] } : {}),
     headSha: pull.head.sha,
-    ...(SHA.test(evidence.testedBase ?? "") ? { baseSha: evidence.testedBase } : {}),
-    ...(SHA.test(evidence.testedMerge ?? "") ? { testedMergeSha: evidence.testedMerge } : {}),
+    ...(SHA_PATTERN.test(evidence.testedBase ?? "") ? { baseSha: evidence.testedBase } : {}),
+    ...(SHA_PATTERN.test(evidence.testedMerge ?? "") ? { testedMergeSha: evidence.testedMerge } : {}),
     results: CONDITIONS.map(([gate, prefix]) => {
       const failed = reasons.filter((reason) => reason.startsWith(prefix));
       return failed.length
@@ -501,7 +543,7 @@ async function writeMergeReadyReceipt(config: SupermanConfig, context: Context, 
     }),
     mergeReady: {
       pr: Number(number),
-      author: pull.user.login,
+      author: pullAuthor(pull),
       ...(approved ? { approver: approved.user.login, reviewId: approved.id, reviewCommitId: approved.commit_id } : {}),
       currentBaseSha: base.sha,
       baseFreshness: strict ? "strict" : "best-effort",

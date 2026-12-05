@@ -1,5 +1,5 @@
 /** Answers the CLI's arguments with an exit code from spec §5.2 and the text of both streams. */
-import { runAudit } from "./audit.ts";
+import { parseSince, runAudit } from "./audit.ts";
 import { init } from "./commands/init.ts";
 import { runDoctor } from "./doctor.ts";
 import type { ExecHost } from "./exec.ts";
@@ -90,7 +90,7 @@ export async function run(args: readonly string[], options: RunOptions = { cwd: 
 async function audit(rest: readonly string[], options: RunOptions): Promise<RunResult> {
   const [flag, date = ""] = rest;
   const given = rest.length === 2 && flag === "--since";
-  if (rest.length !== 0 && !(given && /^\d{4}-\d{2}-\d{2}/u.test(date) && !Number.isNaN(Date.parse(date)))) {
+  if (rest.length !== 0 && !(given && parseSince(date) !== undefined)) {
     return { code: 2, stdout: "", stderr: USAGE };
   }
   const since = given ? date : new Date((options.now ?? Date.now)() - 7 * DAY).toISOString().slice(0, 10);

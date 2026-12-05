@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { run as cliRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 
@@ -52,9 +52,17 @@ type Forge = {
   /** Resources GitHub hides or lacks: exit 1 with an HTTP 404, or refuses: an HTTP 403, on stderr. */
   hidden?: string[];
   refused?: string[];
+  rateLimited?: string[];
   gh?: "missing";
   download?: "fails";
+  downloadSetup?: (directory: string, args: string[]) => void;
   git?: "fails" | "missing";
+  /** Simulate a hung command so exec timeout handling is exercised through fake timers. */
+  hanging?: {
+    target: "api" | "download" | "git" | "rules";
+    stderr?: string;
+    onSpawn: (kill: () => void) => void;
+  };
   /** The host itself fails to spawn, the way a permission error would. */
   spawn?: "throws";
 };
@@ -201,7 +209,16 @@ function answer(
     if (forge.download === "fails") return { stdout: "", code: 1 };
     const directory = args[args.indexOf("--dir") + 1] as string;
     seen.downloads.push(directory);
+    if (forge.downloadSetup) {
+      forge.downloadSetup(directory, args);
+      return { stdout: "", code: 0 };
+    }
+    const requested: string[] = [];
+    for (let index = 0; index < args.length; index++) {
+      if (args[index] === "--name" && args[index + 1] !== undefined) requested.push(args[index + 1] as string);
+    }
     for (const [name, body] of Object.entries(forge.receiptsByRun?.[args[2] as string] ?? forge.receipts)) {
+      if (requested.length > 0 && !requested.includes(name)) continue;
       mkdirSync(join(directory, name), { recursive: true });
       writeFileSync(join(directory, name, "bootstrap.json"), typeof body === "string" ? body : JSON.stringify(body));
       for (const [file, text] of Object.entries(forge.files?.[name] ?? {}))
@@ -215,10 +232,22 @@ function answer(
   if (forge.failing?.includes(resource)) return { stdout: "", code: 1 };
   if (forge.hidden?.includes(resource)) return { stdout: "", code: 1, stderr: "gh: Not Found (HTTP 404)\n" };
   if (forge.refused?.includes(resource)) return { stdout: "", code: 1, stderr: "gh: Forbidden (HTTP 403)\n" };
+  if (forge.rateLimited?.includes(resource)) {
+    return { stdout: "", code: 1, stderr: "gh: API rate limit exceeded (HTTP 403)\n" };
+  }
   if (forge.garbled?.includes(resource)) return { stdout: "<html>rate limited</html>", code: 0 };
   const body = route(forge, path);
   if (body === undefined) return { stdout: "", code: 1 };
   return { stdout: JSON.stringify(args.includes("--slurp") ? [body] : body), code: 0 };
+}
+
+function shouldHang(forge: Forge, program: string, args: string[]): boolean {
+  const target = forge.hanging?.target;
+  if (!target) return false;
+  if (target === "git") return program === "git";
+  if (target === "download") return program === "gh" && args[0] === "run" && args[1] === "download";
+  if (target === "rules") return program === "gh" && args.some((arg) => arg.includes("/rules/branches/"));
+  return program === "gh" && args[0] === "api";
 }
 
 function fakeHost(forge: Forge, seen: Seen = { calls: [], downloads: [] }): ExecHost {
@@ -230,17 +259,50 @@ function fakeHost(forge: Forge, seen: Seen = { calls: [], downloads: [] }): Exec
       },
     });
   class FakeCommand {
-    private readonly result: { stdout: string; code: number; stderr?: string };
+    private readonly result?: { stdout: string; code: number; stderr?: string };
+    private readonly hangs: boolean;
     constructor(program: string, options: { args: string[]; env?: Record<string, string> }) {
       seen.calls.push({ program, args: options.args, env: options.env ?? {} });
-      this.result = answer(forge, seen, program, options.args);
+      this.hangs = shouldHang(forge, program, options.args);
+      if (!this.hangs) this.result = answer(forge, seen, program, options.args);
     }
     spawn() {
+      if (this.hangs) {
+        let resolveStatus!: (value: { code: number; signal: string | null }) => void;
+        let closeOut!: () => void;
+        let closeErr!: () => void;
+        let finished = false;
+        const hangStderr = forge.hanging?.stderr ?? "";
+        const stdout = new ReadableStream<Uint8Array>({
+          start(controller) {
+            closeOut = () => controller.close();
+          },
+        });
+        const stderr = new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (hangStderr) controller.enqueue(new TextEncoder().encode(hangStderr));
+            closeErr = () => controller.close();
+          },
+        });
+        const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
+          resolveStatus = resolve;
+        });
+        const kill = (signal = "SIGTERM") => {
+          if (finished) return;
+          finished = true;
+          closeOut();
+          closeErr();
+          resolveStatus({ code: 0, signal });
+        };
+        forge.hanging?.onSpawn(() => kill("SIGKILL"));
+        return { pid: 1, stdout, stderr, status, kill };
+      }
+      const resolved = this.result as { stdout: string; code: number; stderr?: string };
       return {
         pid: 1,
-        stdout: stream(this.result.stdout),
-        stderr: stream(this.result.stderr ?? ""),
-        status: Promise.resolve({ code: this.result.code, signal: null }),
+        stdout: stream(resolved.stdout),
+        stderr: stream(resolved.stderr ?? ""),
+        status: Promise.resolve({ code: resolved.code, signal: null }),
         kill() {},
       };
     }
@@ -249,7 +311,7 @@ function fakeHost(forge: Forge, seen: Seen = { calls: [], downloads: [] }): Exec
 }
 
 type Config = {
-  identity: { approvers: string[] };
+  identity: { approvers: string[]; agent?: Json };
   forge: { requiredChecks: Json[] };
   branches?: Record<string, string>;
 };
@@ -1233,4 +1295,417 @@ test.each([
   const result = await mergeReady(forge);
   expect(result.stderr).toBe("");
   expect(result.code).toBe(0);
+});
+
+// HIGH-1: explicit timeouts and paginated maxBytes headroom.
+
+test.each<[string, "api" | "download" | "git" | "rules", number, string, string | undefined]>([
+  ["gh api", "api", 30_000, "merge-ready: cannot read the PR\n", undefined],
+  ["gh run download", "download", 60_000, `merge-ready: cannot download run ${RUN}'s artifacts\n`, undefined],
+  ["git rev-parse", "git", 30_000, "merge-ready: cannot resolve the receipt location\n", undefined],
+  [
+    "ghOrAbsent ruleset with 404 stderr",
+    "rules",
+    30_000,
+    "merge-ready: cannot read the main branch's rules\n",
+    "gh: Not Found (HTTP 404)\n",
+  ],
+])("a hanging %s times out and returns exit 2", async (_, target, timeoutMs, expectedStderr, stderr) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let releaseHang: (() => void) | undefined;
+  let notifySpawned!: () => void;
+  const spawned = new Promise<void>((resolve) => {
+    notifySpawned = resolve;
+  });
+  try {
+    const forge: Forge = {
+      ...passingForge(),
+      hanging: {
+        target,
+        stderr,
+        onSpawn(kill) {
+          releaseHang = kill;
+          notifySpawned();
+        },
+      },
+    };
+    const pending = mergeReady(forge);
+    const outcome = await Promise.race([
+      spawned.then(() => "spawned" as const),
+      pending.then((result) => ({ done: result })),
+    ]);
+    if (outcome !== "spawned") {
+      expect.fail(`expected ${target} to spawn, got exit ${outcome.done.code}: ${outcome.done.stderr}`);
+    }
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(timeoutMs);
+    expect(await pending).toEqual({ code: 2, stdout: "", stderr: expectedStderr });
+  } finally {
+    releaseHang?.();
+    vi.useRealTimers();
+  }
+});
+
+test("paginated forge lists larger than 1 MiB do not overflow exec maxBytes", async () => {
+  const forge = passingForge();
+  const filler = "x".repeat(4000);
+  const comments = Array.from({ length: 300 }, (_, index) => ({
+    id: index + 100,
+    user: { login: "reviewer" },
+    state: "COMMENTED",
+    commit_id: H,
+    submitted_at: "2026-12-04T10:00:00Z",
+    body: filler,
+  }));
+  forge.reviews = [...comments, ...forge.reviews];
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(0);
+});
+
+// HIGH-2: conditional gh run download, --name scoping, and expired artifact filtering.
+
+test.each(["cancelled", "skipped", null] as const)(
+  "a run with zero succeeded required jobs (%s) and no artifacts skips download, exits 1, and writes a failing receipt",
+  async (conclusion) => {
+    const seen: Seen = { calls: [], downloads: [] };
+    const forge = passingForge();
+    forge.jobs = forge.jobs.map((job) => ({ ...job, conclusion }));
+    forge.artifacts = [];
+    forge.download = "fails";
+    const result = await mergeReady(forge, undefined, { seen });
+    expect(result.code).toBe(1);
+    expect(seen.downloads).toHaveLength(0);
+    expect(seen.calls.some((call) => call.args[0] === "run" && call.args[1] === "download")).toBe(false);
+    expect(result.stderr).toContain(`concluded ${String(conclusion)}, not success`);
+    expect(result.receipt).toBeTruthy();
+    expect(JSON.parse(readFileSync(result.receipt ?? "", "utf8")).verdict).toBe("fail");
+  },
+);
+
+test("an all-expired artifact list exits 1 with unmatched jobs without calling gh run download", async () => {
+  const seen: Seen = { calls: [], downloads: [] };
+  const forge = passingForge();
+  forge.artifacts = forge.artifacts.map((artifact) => ({ ...artifact, expired: true }));
+  forge.download = "fails";
+  const result = await mergeReady(forge, undefined, { seen });
+  expect(result.code).toBe(1);
+  expect(seen.calls.some((call) => call.args[0] === "run" && call.args[1] === "download")).toBe(false);
+  expect(result.stderr).toBe(
+    `merge-ready: condition 4: required job ${JOBS[0]} uploaded no CI receipt while it ran\n` +
+      `merge-ready: condition 4: required job ${JOBS[1]} uploaded no CI receipt while it ran\n`,
+  );
+  expect(JSON.parse(readFileSync(result.receipt ?? "", "utf8")).verdict).toBe("fail");
+});
+
+test("an expired artifact sharing a name with a valid artifact is ignored regardless of list order", async () => {
+  const forge = passingForge();
+  forge.artifacts = [
+    { id: 99, name: "gates-darwin-arm64", expired: true, created_at: "2026-12-04T09:00:00Z" },
+    ...forge.artifacts,
+    { id: 98, name: "gates-linux-x64", expired: true, created_at: "2026-12-04T09:00:00Z" },
+  ];
+  const result = await mergeReady(forge);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+test("gh run download requests only distinct candidate non-expired artifacts via --name", async () => {
+  const seen: Seen = { calls: [], downloads: [] };
+  const forge = passingForge();
+  forge.artifacts = [
+    ...forge.artifacts,
+    { id: 7, name: "unrelated-old", expired: false, created_at: "2026-12-04T09:00:00Z" },
+    { id: 8, name: "expired-in-window", expired: true, created_at: "2026-12-04T10:20:00Z" },
+  ];
+  const result = await mergeReady(forge, undefined, { seen });
+  expect(result.code).toBe(0);
+  const downloadCall = seen.calls.find((call) => call.args[0] === "run" && call.args[1] === "download");
+  expect(downloadCall?.args).toContain("--name");
+  const names: string[] = [];
+  for (let index = 0; index < (downloadCall?.args.length ?? 0); index++) {
+    if (downloadCall?.args[index] === "--name") names.push(downloadCall.args[index + 1] as string);
+  }
+  expect(names.sort()).toEqual(["gates-darwin-arm64", "gates-linux-x64"]);
+});
+
+test("a single-artifact gh download extracted flat into --dir is attributed to that artifact", async () => {
+  const forge = passingForge();
+  forge.jobs = [forge.jobs[0] as Json];
+  forge.artifacts = [forge.artifacts[0] as Json];
+  forge.downloadSetup = (directory) => {
+    writeFileSync(join(directory, "bootstrap.json"), JSON.stringify(ciReceipt()));
+    writeFileSync(join(directory, "summary.json"), '{"schema":"other/1"}');
+    writeFileSync(join(directory, "lcov.info"), "TN:\nend_of_record\n");
+  };
+  const result = await mergeReady(forge, (config) => {
+    config.forge.requiredChecks = [config.forge.requiredChecks[0] as Json];
+  });
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+// HIGH-3: safe artifact reading (non-object JSON, symlinks, non-regular files, size cap, stray files).
+
+test.each(["null", "[1, 2, 3]", "42", '"hello"'])(
+  "an artifact JSON file holding %s does not throw TypeError",
+  async (payload) => {
+    const extra = passingForge();
+    extra.files = { "gates-darwin-arm64": { "extra.json": payload } };
+    expect((await mergeReady(extra)).code).toBe(0);
+
+    const only = passingForge();
+    only.receipts = { ...only.receipts, "gates-darwin-arm64": payload };
+    const result = await mergeReady(only);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("uploaded no CI receipt while it ran");
+  },
+);
+
+test("a symlinked artifact directory fails closed as a tool error", async () => {
+  const outside = mkdtempSync(join(tmpdir(), "superman-outside-"));
+  directories.push(outside);
+  writeFileSync(join(outside, "bootstrap.json"), JSON.stringify(ciReceipt()));
+  const forge = passingForge();
+  forge.downloadSetup = (directory) => {
+    symlinkSync(outside, join(directory, "gates-darwin-arm64"));
+  };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("symlink");
+});
+
+test("a symlinked .json file inside an artifact fails closed as a tool error", async () => {
+  const outside = mkdtempSync(join(tmpdir(), "superman-outside-"));
+  directories.push(outside);
+  const target = join(outside, "secret.json");
+  writeFileSync(target, JSON.stringify(ciReceipt()));
+  const forge = passingForge();
+  forge.downloadSetup = (directory) => {
+    mkdirSync(join(directory, "gates-darwin-arm64"), { recursive: true });
+    symlinkSync(target, join(directory, "gates-darwin-arm64", "bootstrap.json"));
+  };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("not a regular file");
+});
+
+test("a subdirectory named foo.json inside an artifact fails closed as a tool error", async () => {
+  const forge = passingForge();
+  forge.downloadSetup = (directory) => {
+    mkdirSync(join(directory, "gates-darwin-arm64", "foo.json"), { recursive: true });
+  };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("not a regular file");
+});
+
+test("an oversized .json artifact file exceeding 2 MiB fails closed as a tool error", async () => {
+  const forge = passingForge();
+  forge.downloadSetup = (directory) => {
+    mkdirSync(join(directory, "gates-darwin-arm64"), { recursive: true });
+    writeFileSync(join(directory, "gates-darwin-arm64", "huge.json"), " ".repeat(2 * 1024 * 1024 + 1));
+  };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("exceeds");
+});
+
+test("a stray non-directory file in a multi-artifact download directory does not throw ENOTDIR", async () => {
+  const forge = passingForge();
+  forge.downloadSetup = (directory) => {
+    writeFileSync(join(directory, "notes.txt"), "stray file");
+    for (const name of ["gates-darwin-arm64", "gates-linux-x64"]) {
+      mkdirSync(join(directory, name), { recursive: true });
+      writeFileSync(join(directory, name, "bootstrap.json"), JSON.stringify(ciReceipt()));
+    }
+  };
+  const result = await mergeReady(forge);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+// MEDIUM-5: strict CI receipt gate-outcome validation.
+
+test.each<[string, Json, string]>([
+  ["duplicate skipped alongside pass", { gate: "G1", status: "skipped" }, "reports skipped for G1"],
+  ["duplicate unimplemented alongside pass", { gate: "G1", status: "unimplemented" }, "reports unimplemented for G1"],
+  ["duplicate reasonless n/a alongside pass", { gate: "G1", status: "n/a" }, "reports n/a for G1 without a reason"],
+])("a passing gate outcome cannot hide a %s", async (_, duplicate, expected) => {
+  const forge = passingForge();
+  forge.receipts = bothReceipts({
+    ...ciReceipt(),
+    scope: ["G1"],
+    results: [{ gate: "G1", status: "pass" }, duplicate],
+  });
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(expected);
+});
+
+test.each<[string, Json, string]>([
+  ["skipped", { gate: "G5", status: "skipped" }, "reports skipped for G5"],
+  ["unimplemented", { gate: "G5", status: "unimplemented" }, "reports unimplemented for G5"],
+  ["deferred", { gate: "G5", status: "deferred", reason: "slow" }, "reports deferred for G5"],
+  ["unarmed", { gate: "G5", status: "unarmed", reason: "not armed" }, "reports unarmed for G5"],
+  ["reasonless n/a", { gate: "G5", status: "n/a" }, "reports n/a for G5 without a reason"],
+])("an out-of-scope gate with %s fails admission", async (_, entry, expected) => {
+  const forge = passingForge();
+  forge.receipts = bothReceipts({
+    ...ciReceipt(),
+    scope: ["G1"],
+    results: [{ gate: "G1", status: "pass" }, entry],
+  });
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(expected);
+});
+
+test("an out-of-scope gate with reasoned n/a passes admission", async () => {
+  const forge = passingForge();
+  forge.receipts = bothReceipts({
+    ...ciReceipt(),
+    scope: ["G1"],
+    results: [
+      { gate: "G1", status: "pass" },
+      { gate: "G5", status: "n/a", reason: "no matching files" },
+    ],
+  });
+  expect((await mergeReady(forge)).code).toBe(0);
+});
+
+test.each<[string, unknown[]]>([
+  ["null entry", ["G1", null]],
+  ["empty string entry", ["G1", ""]],
+])("a CI receipt with a non-string or empty scope (%s) fails admission", async (_, scope) => {
+  const forge = passingForge();
+  forge.receipts = bothReceipts({ ...ciReceipt(), scope });
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("invalid gate in scope");
+});
+
+test.each<[string, Json, string]>([
+  [
+    "verdict pass with a deferred gate outcome",
+    {
+      verdict: "pass",
+      scope: ["G1", "G6"],
+      results: [
+        { gate: "G1", status: "pass" },
+        { gate: "G6", status: "deferred", reason: "slow lane" },
+      ],
+    },
+    "reports verdict pass",
+  ],
+  [
+    "verdict partial-feedback with a deferred gate outcome",
+    {
+      verdict: "partial-feedback",
+      feedback: "scoped",
+      scope: ["G6"],
+      results: [{ gate: "G6", status: "deferred", reason: "slow lane" }],
+    },
+    "reports verdict partial-feedback",
+  ],
+  [
+    "verdict deferred with a reasonless deferred gate outcome",
+    {
+      verdict: "deferred",
+      scope: ["G1", "G6"],
+      results: [
+        { gate: "G1", status: "pass" },
+        { gate: "G6", status: "deferred" },
+      ],
+    },
+    "reports deferred for G6 without a reason",
+  ],
+])("a CI receipt with %s fails admission", async (_, patch, expected) => {
+  const forge = passingForge();
+  forge.receipts = bothReceipts({ ...ciReceipt(), ...patch });
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(expected);
+});
+
+// LOW-9: defensive null-safety, PR state check, review tie-break, rate-limit 403, machine-user mode.
+
+test("a closed PR fails condition 6 with its state rather than mergeable-not-computed", async () => {
+  const forge = passingForge();
+  forge.pull = { ...forge.pull, state: "closed", mergeable: null, mergeable_state: "unknown" };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(`merge-ready: condition 6: PR #${PR} is closed, not open\n`);
+});
+
+test("null PR author, null check-run app, and rules without parameters do not crash", async () => {
+  const nullAuthor = passingForge();
+  nullAuthor.pull = { ...nullAuthor.pull, user: null };
+  const authorResult = await mergeReady(nullAuthor);
+  expect(authorResult.code).toBe(1);
+  expect(authorResult.stderr).toContain("an unknown account");
+  expect(authorResult.receipt).toBeTruthy();
+
+  const nullApp = passingForge();
+  const id = String(nullApp.jobs[0]?.id);
+  nullApp.checkRuns[id] = { ...nullApp.checkRuns[id], app: null };
+  const appResult = await mergeReady(nullApp);
+  expect(appResult.code).toBe(1);
+  expect(appResult.stderr).toContain("an unknown app");
+
+  const bareRule = passingForge();
+  bareRule.rules = [{ type: "required_status_checks" }];
+  const ruleResult = await mergeReady(bareRule);
+  expect(ruleResult.code).toBe(0);
+  expect(ruleResult.stdout).toContain("main does not require up-to-date checks");
+});
+
+test("reviews with equal submitted_at tie-break by monotonic review.id", async () => {
+  const sameTime = "2026-12-04T11:00:00Z";
+  const newerChangesRequested = passingForge();
+  newerChangesRequested.reviews = [
+    { id: 20, user: { login: APPROVER }, state: "CHANGES_REQUESTED", commit_id: H, submitted_at: sameTime },
+    { id: 10, user: { login: APPROVER }, state: "APPROVED", commit_id: H, submitted_at: sameTime },
+  ];
+  expect((await mergeReady(newerChangesRequested)).code).toBe(1);
+
+  const newerApproved = passingForge();
+  newerApproved.reviews = [
+    { id: 20, user: { login: APPROVER }, state: "APPROVED", commit_id: H, submitted_at: sameTime },
+    { id: 10, user: { login: APPROVER }, state: "CHANGES_REQUESTED", commit_id: H, submitted_at: sameTime },
+  ];
+  expect((await mergeReady(newerApproved)).code).toBe(0);
+});
+
+test("a rate-limit HTTP 403 on branch rulesets fails closed as a tool error", async () => {
+  const forge: Forge = { ...passingForge(), rateLimited: [`repos/${REPO}/rules/branches/main`] };
+  expect(await mergeReady(forge)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "merge-ready: cannot read the main branch's rules\n",
+  });
+});
+
+test("in machine-user mode a PR from the bot fork passes and a PR from upstream fails condition 1", async () => {
+  const machineUser = (config: Config) => {
+    config.identity.agent = { mode: "machine-user", login: "r3dlex-bot" };
+  };
+  const fromFork = passingForge();
+  fromFork.pull = {
+    ...fromFork.pull,
+    user: { login: "r3dlex-bot", type: "User" },
+    head: { ref: BRANCH, sha: H, repo: { full_name: "r3dlex-bot/superman" } },
+  };
+  const ok = await mergeReady(fromFork, machineUser);
+  expect(ok.stderr).toBe("");
+  expect(ok.code).toBe(0);
+
+  const fromUpstream = passingForge();
+  fromUpstream.pull = {
+    ...fromUpstream.pull,
+    user: { login: "r3dlex-bot", type: "User" },
+    head: { ref: BRANCH, sha: H, repo: { full_name: REPO } },
+  };
+  const refused = await mergeReady(fromUpstream, machineUser);
+  expect(refused.code).toBe(1);
+  expect(refused.stderr).toBe(`merge-ready: condition 1: the head repository is ${REPO}, not r3dlex-bot/superman\n`);
 });

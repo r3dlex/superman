@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { type AuditIncidentInput, runAudit } from "../src/audit.ts";
 import { run as cliRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
@@ -30,26 +30,51 @@ type Forge = {
   runs: Json[];
   /** The receipt each run's artifacts carry, by run id; a run without one has expired artifacts. */
   receipts: Record<string, Json | Json[]>;
+  /** Raw JSON text written into a run's artifact file (for corrupt JSON tests). */
+  rawReceipts?: Record<string, string>;
+  /** Explicit artifacts per run id; defaults to one non-expired artifact when receipts[runId] exists. */
+  artifacts?: Record<string, Json[]>;
   activity: Json[];
   trees: Record<string, string>;
   /** `gh api` resources (paths without the query) that exit 1. */
   failing?: string[];
+  /** `gh api` resources that answer a JSON object instead of an array. */
+  nonArray?: string[];
+  download?: "fails";
+  /** Simulate a hung command so exec timeout handling is exercised through fake timers. */
+  hanging?: {
+    target: "api" | "download";
+    onSpawn: (kill: () => void) => void;
+  };
   /** The host itself fails to spawn, the way a permission error would. */
   spawn?: "throws" | "throws on download";
 };
 
-type Seen = { env: Record<string, string>[] };
+type Seen = { env: Record<string, string>[]; calls?: { program: string; args: string[] }[]; downloads?: number };
 
 function merged(number: number, head: string, squash: string, mergedBy = APPROVER): Json {
   return {
     number,
     state: "closed",
+    updated_at: "2026-12-03T10:00:00Z",
     merged_at: "2026-12-03T10:00:00Z",
     merged_by: { login: mergedBy },
     merge_commit_sha: squash,
     user: { login: AGENT },
     head: { sha: head, ref: `ticket/superman-v0-${number}` },
     base: { ref: "main" },
+  };
+}
+
+function ciReceipt(overrides: Json = {}): Json {
+  return {
+    schema: "superman.receipt/1",
+    stage: "ci",
+    headSha: sha("1"),
+    branch: "ticket/superman-v0-40",
+    baseSha: sha("b"),
+    testedMergeSha: sha("c"),
+    ...overrides,
   };
 }
 
@@ -81,12 +106,20 @@ function cleanForge(): Forge {
         created_at: "2026-12-03T08:00:00Z",
       },
     ],
-    receipts: { "700": { schema: "superman.receipt/1", baseSha: sha("b"), testedMergeSha: sha("c") } },
+    receipts: { "700": ciReceipt() },
     activity: [
       { activity_type: "pr_merge", after: sha("a"), timestamp: "2026-12-03T10:00:00Z", actor: { login: APPROVER } },
     ],
     trees: { [sha("1")]: sha("7"), [sha("a")]: sha("7"), [sha("c")]: sha("7") },
   };
+}
+
+function pageSlice<T>(items: T[], url: URL): T[] {
+  const pageParam = url.searchParams.get("page");
+  if (!pageParam) return items;
+  const page = Number(pageParam);
+  const perPage = Number(url.searchParams.get("per_page") ?? "100");
+  return items.slice((page - 1) * perPage, page * perPage);
 }
 
 function route(forge: Forge, path: string): unknown {
@@ -97,16 +130,28 @@ function route(forge: Forge, path: string): unknown {
   const rest = resource.slice(prefix.length);
   // GitHub's closed-PR list endpoint omits `merged_by`; only GET /pulls/{number} includes it.
   if (rest === "pulls" && url.searchParams.get("state") === "closed") {
-    return forge.pulls.map(({ merged_by: _omitted, ...summary }) => summary);
+    const summaries = forge.pulls.map(({ merged_by: _omitted, ...summary }) => summary);
+    return pageSlice(summaries, url);
   }
   let match = /^pulls\/(\d+)$/u.exec(rest);
   if (match) return forge.pulls.find((pull) => String(pull.number) === match?.[1]);
-  if (rest === "activity" && url.searchParams.get("ref") === "refs/heads/main") return forge.activity;
+  if (rest === "activity" && url.searchParams.get("ref") === "refs/heads/main") {
+    return pageSlice(forge.activity, url);
+  }
   if (rest === "actions/runs") {
     const runs = forge.runs.filter(
       (run) => run.head_sha === url.searchParams.get("head_sha") && run.event === url.searchParams.get("event"),
     );
     return { workflow_runs: runs };
+  }
+  match = /^actions\/runs\/(\d+)\/artifacts$/u.exec(rest);
+  if (match) {
+    const runId = match[1] as string;
+    if (forge.artifacts && runId in forge.artifacts) return { artifacts: forge.artifacts[runId] };
+    const hasPayload = runId in forge.receipts || runId in (forge.rawReceipts ?? {});
+    return {
+      artifacts: hasPayload ? [{ name: "gates", expired: false, created_at: "2026-12-03T08:05:00Z" }] : [],
+    };
   }
   match = /^pulls\/(\d+)\/reviews$/u.exec(rest);
   if (match) return forge.reviews[match[1] as string] ?? [];
@@ -119,11 +164,24 @@ function route(forge: Forge, path: string): unknown {
 // `gh api` answers from the forge state, wrapping pages for `--slurp`; an
 // unknown resource exits 1 like a 404. `gh run download` writes the run's
 // receipt, or exits 1 as it does for expired artifacts.
-function answer(forge: Forge, args: string[], directory: string | undefined): { stdout: string; code: number } {
+function answer(
+  forge: Forge,
+  args: string[],
+  directory: string | undefined,
+  seen: Seen,
+): { stdout: string; code: number } {
   if (args[0] === "run" && args[1] === "download") {
     if (forge.spawn === "throws on download") throw new Error("spawn EACCES");
-    const receipt = forge.receipts[args[2] as string];
-    if (!receipt || directory === undefined) return { stdout: "", code: 1 };
+    seen.downloads = (seen.downloads ?? 0) + 1;
+    if (forge.download === "fails" || directory === undefined) return { stdout: "", code: 1 };
+    const runId = args[2] as string;
+    if (forge.rawReceipts && runId in forge.rawReceipts) {
+      mkdirSync(join(directory, "gates"), { recursive: true });
+      writeFileSync(join(directory, "gates", "receipt-0.json"), forge.rawReceipts[runId] as string);
+      return { stdout: "", code: 0 };
+    }
+    const receipt = forge.receipts[runId];
+    if (!receipt) return { stdout: "", code: 1 };
     mkdirSync(join(directory, "gates"), { recursive: true });
     const receipts = Array.isArray(receipt) ? receipt : [receipt];
     receipts.forEach((body, index) => {
@@ -133,10 +191,23 @@ function answer(forge: Forge, args: string[], directory: string | undefined): { 
   }
   if (args[0] !== "api") throw new Error(`unexpected gh ${args.join(" ")}`);
   const path = args.find((argument) => argument.startsWith("repos/"));
-  const failing = forge.failing?.includes(path?.split("?")[0] ?? "");
-  const body = path === undefined || failing ? undefined : route(forge, path);
+  const resource = path?.split("?")[0] ?? "";
+  const failing = forge.failing?.includes(resource);
+  const body =
+    path === undefined || failing
+      ? undefined
+      : forge.nonArray?.includes(resource)
+        ? { message: "unexpected object" }
+        : route(forge, path);
   if (body === undefined) return { stdout: "", code: 1 };
   return { stdout: JSON.stringify(args.includes("--slurp") ? [body] : body), code: 0 };
+}
+
+function shouldHang(forge: Forge, args: string[]): boolean {
+  const target = forge.hanging?.target;
+  if (!target) return false;
+  if (target === "download") return args[0] === "run" && args[1] === "download";
+  return args[0] === "api";
 }
 
 function fakeHost(forge: Forge, seen: Seen = { env: [] }): ExecHost {
@@ -148,20 +219,54 @@ function fakeHost(forge: Forge, seen: Seen = { env: [] }): ExecHost {
       },
     });
   class FakeCommand {
-    private readonly result: { stdout: string; code: number };
+    private readonly result?: { stdout: string; code: number };
+    private readonly hangs: boolean;
     constructor(program: string, options: { args: string[]; env?: Record<string, string> }) {
       if (forge.spawn === "throws") throw new Error("spawn EACCES");
       if (program !== "gh") throw new Error(`unexpected ${program} ${options.args.join(" ")}`);
       seen.env.push(options.env ?? {});
-      const dir = options.args.indexOf("--dir");
-      this.result = answer(forge, options.args, dir < 0 ? undefined : options.args[dir + 1]);
+      seen.calls?.push({ program, args: options.args });
+      this.hangs = shouldHang(forge, options.args);
+      if (!this.hangs) {
+        const dir = options.args.indexOf("--dir");
+        this.result = answer(forge, options.args, dir < 0 ? undefined : options.args[dir + 1], seen);
+      }
     }
     spawn() {
+      if (this.hangs) {
+        let resolveStatus!: (value: { code: number; signal: string | null }) => void;
+        let closeOut!: () => void;
+        let closeErr!: () => void;
+        let finished = false;
+        const stdout = new ReadableStream<Uint8Array>({
+          start(controller) {
+            closeOut = () => controller.close();
+          },
+        });
+        const stderr = new ReadableStream<Uint8Array>({
+          start(controller) {
+            closeErr = () => controller.close();
+          },
+        });
+        const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
+          resolveStatus = resolve;
+        });
+        const kill = (signal = "SIGTERM") => {
+          if (finished) return;
+          finished = true;
+          closeOut();
+          closeErr();
+          resolveStatus({ code: 0, signal });
+        };
+        forge.hanging?.onSpawn(() => kill("SIGKILL"));
+        return { pid: 1, stdout, stderr, status, kill };
+      }
+      const resolved = this.result as { stdout: string; code: number };
       return {
         pid: 1,
-        stdout: stream(this.result.stdout),
+        stdout: stream(resolved.stdout),
         stderr: stream(""),
-        status: Promise.resolve({ code: this.result.code, signal: null }),
+        status: Promise.resolve({ code: resolved.code, signal: null }),
         kill() {},
       };
     }
@@ -169,10 +274,19 @@ function fakeHost(forge: Forge, seen: Seen = { env: [] }): ExecHost {
   return { Command: FakeCommand as unknown as ExecHost["Command"], kill() {}, cwd: () => "/fake" };
 }
 
-async function audit(forge: Forge, seen?: Seen, env: Record<string, string> = { PATH: "/bin" }) {
+type Config = { identity: { approvers: string[] }; forge: { requiredChecks: Json[] } };
+
+async function audit(
+  forge: Forge,
+  seen?: Seen,
+  env: Record<string, string> = { PATH: "/bin" },
+  configure: (config: Config) => void = () => {},
+) {
   const root = mkdtempSync(join(tmpdir(), "superman-audit-"));
   directories.push(root);
-  writeFileSync(join(root, "superman.config.json"), valid);
+  const config = JSON.parse(valid) as Config;
+  configure(config);
+  writeFileSync(join(root, "superman.config.json"), JSON.stringify(config));
   return cliRun(["audit", "--since", SINCE], { cwd: root, host: fakeHost(forge, seen), env });
 }
 
@@ -396,7 +510,7 @@ test.each([
 ])("%s does not map the squash", async (_, other) => {
   const forge = cleanForge();
   forge.runs = [{ ...forge.runs[0], ...other }, ...forge.runs];
-  forge.receipts[String(other.id)] = { schema: "superman.receipt/1", testedMergeSha: sha("9") };
+  forge.receipts[String(other.id)] = ciReceipt({ testedMergeSha: sha("9") });
   forge.trees[sha("9")] = sha("6");
   const result = await audit(forge);
   expect(result.stderr).toBe("");
@@ -405,10 +519,7 @@ test.each([
 
 test("a receipt without a tested merge does not hide the one that has it", async () => {
   const forge = cleanForge();
-  forge.receipts["700"] = [
-    { schema: "superman.receipt/1", kind: "summary" },
-    { schema: "superman.receipt/1", testedMergeSha: sha("c") },
-  ];
+  forge.receipts["700"] = [{ schema: "superman.receipt/1", kind: "summary" }, ciReceipt({ testedMergeSha: sha("c") })];
   forge.trees[sha("a")] = sha("8");
   const result = await audit(forge);
   expect(result.code).toBe(1);
@@ -470,8 +581,19 @@ test("an approval submitted within N seconds of the head push is flagged as a he
   expect((await audit(missingTimestamp)).code).toBe(0);
 
   const skewed = cleanForge();
-  skewed.runs = [{ ...skewed.runs[0], created_at: "2026-12-03T09:00:05Z" }];
+  skewed.runs = [{ ...skewed.runs[0], created_at: "2026-12-03T09:01:01Z" }];
   expect((await audit(skewed)).code).toBe(0);
+
+  const preEnqueue = cleanForge();
+  preEnqueue.runs = [{ ...preEnqueue.runs[0], created_at: "2026-12-03T09:00:04Z" }];
+  const preEnqueueResult = await audit(preEnqueue);
+  expect(preEnqueueResult.code).toBe(1);
+  expect(preEnqueueResult.stderr).toContain("heuristic");
+  expect(preEnqueueResult.stderr).toContain("4s");
+
+  const preEnqueueBoundary = cleanForge();
+  preEnqueueBoundary.runs = [{ ...preEnqueueBoundary.runs[0], created_at: "2026-12-03T09:01:00Z" }];
+  expect((await audit(preEnqueueBoundary)).code).toBe(1);
 });
 
 test("a merged PR whose author account was deleted (user: null) does not crash", async () => {
@@ -559,7 +681,7 @@ test("audit omits absent optional fields from incident inputs", async () => {
   ]);
 
   const badBase = cleanForge();
-  badBase.receipts["700"] = [{ schema: "superman.receipt/1", testedMergeSha: sha("c"), baseSha: 123 }];
+  badBase.receipts["700"] = [ciReceipt({ baseSha: 123 })];
   const badBaseResult = await runAudit({
     cwd: configured(),
     host: fakeHost(badBase),
@@ -569,3 +691,296 @@ test("audit omits absent optional fields from incident inputs", async () => {
   expect(badBaseResult.code).toBe(0);
   expect("baseSha" in (badBaseResult.incidentInputs?.[0] ?? {})).toBe(false);
 });
+
+// HIGH-1: bounded page-by-page pagination and explicit timeouts.
+
+test("audit stops paginating closed PRs and activity once a page crosses since", async () => {
+  const forge = cleanForge();
+  const olderPulls = Array.from({ length: 120 }, (_, index) => ({
+    ...merged(1000 + index, sha("2"), sha("d")),
+    updated_at: "2026-11-20T00:00:00Z",
+    merged_at: "2026-11-20T00:00:00Z",
+  }));
+  forge.pulls = [forge.pulls[0] as Json, ...olderPulls];
+  const olderActivity = Array.from({ length: 120 }, (_, index) => ({
+    activity_type: "push",
+    after: sha("e"),
+    timestamp: `2026-11-${String(20 - (index % 15)).padStart(2, "0")}T00:00:00Z`,
+    actor: { login: "mallory" },
+  }));
+  forge.activity = [forge.activity[0] as Json, ...olderActivity];
+  const seen: Seen = { env: [], calls: [] };
+  const result = await audit(forge, seen);
+  expect(result.code).toBe(0);
+  const pullCalls = (seen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/pulls?")));
+  const activityCalls = (seen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/activity?")));
+  expect(pullCalls).toHaveLength(1);
+  expect(pullCalls[0]?.args.join(" ")).toContain("page=1");
+  expect(pullCalls[0]?.args.join(" ")).not.toContain("--paginate");
+  expect(activityCalls).toHaveLength(1);
+  expect(activityCalls[0]?.args.join(" ")).toContain("page=1");
+  expect(activityCalls[0]?.args.join(" ")).not.toContain("--paginate");
+});
+
+test("audit fetches page 2 when page 1 ends at or after since", async () => {
+  const forge = cleanForge();
+  const inWindow = Array.from({ length: 99 }, (_, index) => ({
+    ...merged(200 + index, sha("2"), sha("d")),
+    updated_at: "2026-12-01T00:00:00Z",
+    merged_at: null,
+    merged_by: null,
+  }));
+  const pageTwoPr = {
+    ...merged(41, sha("3"), sha("e"), AGENT),
+    updated_at: "2026-12-01T00:00:00Z",
+    merged_at: "2026-12-01T00:00:00Z",
+  };
+  forge.pulls = [forge.pulls[0] as Json, ...inWindow, pageTwoPr];
+  forge.reviews["41"] = [
+    { id: 2, user: { login: APPROVER }, state: "APPROVED", commit_id: sha("3"), submitted_at: "2026-12-01T00:00:00Z" },
+  ];
+  const seen: Seen = { env: [], calls: [] };
+  const result = await audit(forge, seen);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(`PR #41 was merged by ${AGENT}, not an approver`);
+  const pullCalls = (seen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/pulls?")));
+  expect(pullCalls).toHaveLength(2);
+  expect(pullCalls[1]?.args.join(" ")).toContain("page=2");
+});
+
+test.each<[string, "api" | "download", number, string]>([
+  ["gh api", "api", 30_000, "audit: cannot read the closed PRs\n"],
+  ["gh run download", "download", 60_000, "audit: cannot download run 700's artifacts\n"],
+])("a hanging %s in audit times out and exits 2", async (_, target, timeoutMs, expectedStderr) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let releaseHang: (() => void) | undefined;
+  let notifySpawned!: () => void;
+  const spawned = new Promise<void>((resolve) => {
+    notifySpawned = resolve;
+  });
+  try {
+    const forge: Forge = {
+      ...cleanForge(),
+      hanging: {
+        target,
+        onSpawn(kill) {
+          releaseHang = kill;
+          notifySpawned();
+        },
+      },
+    };
+    const pending = audit(forge);
+    const outcome = await Promise.race([
+      spawned.then(() => "spawned" as const),
+      pending.then((result) => ({ done: result })),
+    ]);
+    if (outcome !== "spawned") {
+      expect.fail(`expected ${target} to spawn, got exit ${outcome.done.code}: ${outcome.done.stderr}`);
+    }
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(timeoutMs);
+    expect(await pending).toEqual({ code: 2, stdout: "", stderr: expectedStderr });
+  } finally {
+    releaseHang?.();
+    vi.useRealTimers();
+  }
+});
+
+// HIGH-4: check artifacts before download, propagate ToolFailure, validate CI receipt identity.
+
+test("expired run artifacts return an unverifiable note (exit 0) without calling gh run download", async () => {
+  const seen: Seen = { env: [], calls: [], downloads: 0 };
+  const forge = cleanForge();
+  forge.artifacts = { "700": [{ name: "gates", expired: true, created_at: "2026-12-03T08:05:00Z" }] };
+  forge.download = "fails";
+  const result = await audit(forge, seen);
+  expect(result.code).toBe(0);
+  expect(seen.downloads).toBe(0);
+  expect(result.stdout).toContain("PR #40: no CI receipt is left to map its squash; unverifiable");
+});
+
+test("download failure when non-expired artifacts exist exits 2 instead of unverifiable", async () => {
+  const forge = cleanForge();
+  forge.artifacts = { "700": [{ name: "gates", expired: false, created_at: "2026-12-03T08:05:00Z" }] };
+  forge.download = "fails";
+  expect(await audit(forge)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "audit: cannot download run 700's artifacts\n",
+  });
+});
+
+test("corrupt artifact JSON when non-expired artifacts exist exits 2 instead of unverifiable", async () => {
+  const forge = cleanForge();
+  forge.artifacts = { "700": [{ name: "gates", expired: false, created_at: "2026-12-03T08:05:00Z" }] };
+  forge.rawReceipts = { "700": "{ truncated" };
+  const result = await audit(forge);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("cannot parse artifact file");
+});
+
+test.each<[string, Json]>([
+  ["path-traversal testedMergeSha", { testedMergeSha: "../../evil" }],
+  ["wrong stage", { stage: "pre-pr" }],
+  ["wrong headSha", { headSha: sha("9") }],
+  ["wrong branch", { branch: "ticket/other-99" }],
+])("a CI receipt with %s is ignored and never queried at commits/", async (_, override) => {
+  const seen: Seen = { env: [], calls: [] };
+  const forge = cleanForge();
+  forge.receipts["700"] = ciReceipt(override);
+  const result = await audit(forge, seen);
+  expect(result.code).toBe(0);
+  expect(result.stdout).toContain("PR #40: no CI receipt is left to map its squash; unverifiable");
+  const commitCalls = (seen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/commits/")));
+  expect(commitCalls).toHaveLength(0);
+});
+
+test("an invalid string baseSha in a CI receipt is omitted from incident inputs", async () => {
+  const forge = cleanForge();
+  forge.receipts["700"] = ciReceipt({ baseSha: "../../evil" });
+  const result = await runAudit({
+    cwd: configured(),
+    host: fakeHost(forge),
+    env: { PATH: "/bin" },
+    since: SINCE,
+  });
+  expect(result.code).toBe(0);
+  expect("baseSha" in (result.incidentInputs?.[0] ?? {})).toBe(false);
+});
+
+// MEDIUM-6: pre-merge review filter, multi-approver CHANGES_REQUESTED, per-workflow run_number, earliest-run heuristic.
+
+test("a post-merge approval does not satisfy pre-merge approval", async () => {
+  const forge = cleanForge();
+  forge.reviews["40"] = [
+    {
+      id: 1,
+      user: { login: APPROVER },
+      state: "APPROVED",
+      commit_id: sha("1"),
+      submitted_at: "2026-12-03T10:00:01Z",
+    },
+  ];
+  const result = await audit(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(`audit: PR #40 was merged without an approval of its head ${sha("1")}\n`);
+});
+
+test("an approver whose latest pre-merge review requests changes flags the merge even beside another approver's later approval", async () => {
+  const second = "second-approver";
+  const addSecond = (config: Config) => {
+    config.identity.approvers.push(second);
+  };
+  const blocked = cleanForge();
+  blocked.reviews["40"] = [
+    {
+      id: 1,
+      user: { login: second },
+      state: "CHANGES_REQUESTED",
+      commit_id: sha("1"),
+      submitted_at: "2026-12-03T08:30:00Z",
+    },
+    ...(blocked.reviews["40"] ?? []),
+  ];
+  const blockedResult = await audit(blocked, undefined, { PATH: "/bin" }, addSecond);
+  expect(blockedResult.code).toBe(1);
+  expect(blockedResult.stderr).toBe(`audit: PR #40 was merged with ${second}'s latest review requesting changes\n`);
+
+  const cleared = cleanForge();
+  cleared.reviews["40"] = [
+    ...(blocked.reviews["40"] ?? []),
+    {
+      id: 2,
+      user: { login: second },
+      state: "APPROVED",
+      commit_id: sha("1"),
+      submitted_at: "2026-12-03T09:30:00Z",
+    },
+  ];
+  expect((await audit(cleared, undefined, { PATH: "/bin" }, addSecond)).code).toBe(0);
+});
+
+test("run_number is compared within each required workflow rather than across workflows", async () => {
+  const secondWorkflow = ".github/workflows/candidate.yml";
+  const forge = cleanForge();
+  forge.runs = [
+    { ...forge.runs[0], id: 800, path: secondWorkflow, run_number: 500, created_at: "2026-12-03T08:05:00Z" },
+    { ...forge.runs[0], id: 699, path: WORKFLOW, run_number: 1, created_at: "2026-12-03T08:00:00Z" },
+    { ...forge.runs[0], id: 700, path: WORKFLOW, run_number: 2, created_at: "2026-12-03T08:02:00Z" },
+  ];
+  forge.receipts = {
+    "699": ciReceipt({ testedMergeSha: sha("9") }),
+    "700": ciReceipt({ testedMergeSha: sha("c") }),
+  };
+  forge.trees[sha("9")] = sha("6");
+  const result = await audit(forge, undefined, { PATH: "/bin" }, (config) => {
+    config.forge.requiredChecks.push(
+      { workflow: secondWorkflow, job: "candidate", app: "github-actions" },
+      { workflow: ".github/workflows/missing.yml", job: "none", app: "github-actions" },
+    );
+  });
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+test("a non-array response from a paginated list endpoint fails closed as a tool error", async () => {
+  const forge: Forge = { ...cleanForge(), nonArray: [`repos/${REPO}/pulls`] };
+  expect(await audit(forge)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "audit: cannot parse the closed PRs\n",
+  });
+});
+
+test("a later re-run on the same head does not false-trigger the §9.3 rapid-approval heuristic", async () => {
+  const forge = cleanForge();
+  forge.runs = [
+    { ...forge.runs[0], id: 700, run_number: 1, created_at: "2026-12-03T08:00:00Z" },
+    { ...forge.runs[0], id: 701, run_number: 2, created_at: "2026-12-03T08:59:55Z" },
+  ];
+  forge.receipts["701"] = ciReceipt();
+  const result = await audit(forge);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+// MEDIUM-7: strict ISO-8601 calendar and timezone validation in both CLI and runAudit.
+
+test.each([
+  "2026-02-31",
+  "2026-02-29",
+  "2026-04-31",
+  "2026-12-01T00:00:00",
+  "2026-12-01T25:00:00Z",
+  "2026-12-01T00:60:00Z",
+  "2026-12-01T00:00:60Z",
+  "2026-12-01T00:00:00+25:00",
+  "2026-12-01T00:00:00+00:60",
+  "2026-12-01 extra",
+  "not-a-date",
+])("strict ISO-8601 validation rejects %s via CLI and direct runAudit with exit 2", async (badSince) => {
+  const root = configured();
+  const cliResult = await cliRun(["audit", "--since", badSince], { cwd: root, host: fakeHost(cleanForge()) });
+  expect(cliResult.code).toBe(2);
+  expect(cliResult.stderr).toMatch(/^usage: superman /u);
+
+  const directResult = await runAudit({
+    cwd: root,
+    host: fakeHost(cleanForge()),
+    env: { PATH: "/bin" },
+    since: badSince,
+  });
+  expect(directResult.code).toBe(2);
+  expect(directResult.stderr).toContain("invalid --since");
+});
+
+test.each(["2024-02-29", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00.000Z", "2026-12-01T02:00:00+02:00"])(
+  "strict ISO-8601 validation accepts valid date/timestamp %s",
+  async (goodSince) => {
+    const result = await cliRun(["audit", "--since", goodSince], {
+      cwd: configured(),
+      host: fakeHost(cleanForge()),
+    });
+    expect(result.code).toBe(0);
+  },
+);
