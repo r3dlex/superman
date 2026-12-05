@@ -1,5 +1,6 @@
 /** Answers the CLI's arguments with an exit code from spec §5.2 and the text of both streams. */
 import { parseSince, runAudit } from "./audit.ts";
+import { runClaim } from "./claim.ts";
 import { init } from "./commands/init.ts";
 import { runDoctor } from "./doctor.ts";
 import type { ExecHost } from "./exec.ts";
@@ -7,7 +8,9 @@ import { preCommit } from "./gates/preCommit.ts";
 import { hookPreCommit } from "./hooks/preCommit.ts";
 import type { Http } from "./identity.ts";
 import { runMergeReady } from "./merge-ready.ts";
+import { runNext } from "./next.ts";
 import { runPrOpen } from "./pr.ts";
+import { runSkillsLock, runSkillsSync, runSkillsVerify } from "./skills.ts";
 
 export type RunOptions = {
   cwd: string;
@@ -19,68 +22,112 @@ export type RunOptions = {
 export type RunResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
 
 const USAGE =
-  "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr> | audit [--since <date>]\n";
+  "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | next | claim <ticket> [--release|--reclaim] | skills sync [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
 const DAY = 86_400_000;
+
+async function guarded(label: string, action: () => Promise<RunResult>): Promise<RunResult> {
+  try {
+    return await action();
+  } catch {
+    return { code: 2, stdout: "", stderr: `${label}: tool failure\n` };
+  }
+}
+
+async function dispatchPrOpen(rest: readonly string[], options: RunOptions): Promise<RunResult> {
+  const draft = rest.includes("--draft");
+  const positional = rest.filter((argument) => argument !== "--draft");
+  if (positional.length !== 1) return { code: 2, stdout: "", stderr: USAGE };
+  return guarded("pr open", () =>
+    runPrOpen({
+      cwd: options.cwd,
+      host: options.host,
+      env: options.env,
+      http: options.http,
+      now: options.now,
+      draft,
+      ticket: positional[0] as string,
+    }),
+  );
+}
+
+async function dispatchClaim(rest: readonly string[], options: RunOptions): Promise<RunResult> {
+  const release = rest.includes("--release");
+  const reclaim = rest.includes("--reclaim");
+  const positional = rest.filter((argument) => argument !== "--release" && argument !== "--reclaim");
+  if (positional.length !== 1) return { code: 2, stdout: "", stderr: USAGE };
+  return guarded("claim", () =>
+    runClaim({
+      cwd: options.cwd,
+      host: options.host,
+      env: options.env,
+      now: options.now,
+      ticket: positional[0] as string,
+      release,
+      reclaim,
+    }),
+  );
+}
+
+async function dispatchSkills(args: readonly string[], options: RunOptions): Promise<RunResult> {
+  const sub = args[1];
+  const rest = args.slice(2);
+  if (sub === "sync") {
+    if (rest.some((argument) => argument !== "--copy")) return { code: 2, stdout: "", stderr: USAGE };
+    return guarded("skills sync", () =>
+      runSkillsSync({ cwd: options.cwd, host: options.host, env: options.env, copy: rest.includes("--copy") }),
+    );
+  }
+  if (sub === "lock") {
+    if (rest.length !== 2 || rest[0] !== "--pocock" || !rest[1]) return { code: 2, stdout: "", stderr: USAGE };
+    return guarded("skills lock", () =>
+      runSkillsLock({ cwd: options.cwd, host: options.host, env: options.env, pocockSha: rest[1] as string }),
+    );
+  }
+  if (sub === "verify") {
+    if (rest.some((argument) => argument !== "--ci")) return { code: 2, stdout: "", stderr: USAGE };
+    return guarded("skills verify", () =>
+      runSkillsVerify({ cwd: options.cwd, host: options.host, env: options.env, ci: rest.includes("--ci") }),
+    );
+  }
+  return { code: 2, stdout: "", stderr: USAGE };
+}
 
 export async function run(args: readonly string[], options: RunOptions = { cwd: process.cwd() }): Promise<RunResult> {
   if (args.length === 1 && args[0] === "--version") {
     return { code: 0, stdout: "superman 0.0.0\n", stderr: "" };
   }
   if (args.length === 1 && args[0] === "doctor") {
-    try {
-      return await runDoctor({
+    return guarded("doctor", () =>
+      runDoctor({
         cwd: options.cwd,
         host: options.host,
         env: options.env,
         http: options.http,
         now: options.now,
-      });
-    } catch {
-      return { code: 2, stdout: "", stderr: "doctor: tool failure\n" };
-    }
+      }),
+    );
   }
   const nowFn = options.now;
   const dateNow = nowFn ? () => new Date(nowFn()) : undefined;
   if (args[0] === "init") {
-    try {
-      return await init(options.cwd, args.slice(1), { host: options.host, env: options.env });
-    } catch {
-      return { code: 2, stdout: "", stderr: "init: tool failure\n" };
-    }
+    return guarded("init", () => init(options.cwd, args.slice(1), { host: options.host, env: options.env }));
   }
-  if (args[0] === "pr" && args[1] === "open") {
-    const rest = args.slice(2);
-    const draft = rest.includes("--draft");
-    const positional = rest.filter((argument) => argument !== "--draft");
-    if (positional.length !== 1) return { code: 2, stdout: "", stderr: USAGE };
-    try {
-      return await runPrOpen({
-        cwd: options.cwd,
-        host: options.host,
-        env: options.env,
-        http: options.http,
-        now: options.now,
-        draft,
-        ticket: positional[0] as string,
-      });
-    } catch {
-      return { code: 2, stdout: "", stderr: "pr open: tool failure\n" };
-    }
-  }
+  if (args[0] === "pr" && args[1] === "open") return dispatchPrOpen(args.slice(2), options);
   if (args[0] === "gate" && args.length === 2 && args[1] === "pre-commit") {
-    try {
-      return await preCommit(options.cwd, { host: options.host, env: options.env, now: dateNow });
-    } catch {
-      return { code: 2, stdout: "", stderr: "gate pre-commit: tool failure\n" };
-    }
+    return guarded("gate pre-commit", () =>
+      preCommit(options.cwd, { host: options.host, env: options.env, now: dateNow }),
+    );
   }
   if (args[0] === "hook" && args[1] === "pre-commit") {
-    try {
-      return await hookPreCommit(options.cwd, args.slice(2), { host: options.host, env: options.env, now: dateNow });
-    } catch {
-      return { code: 2, stdout: "", stderr: "hook pre-commit: tool failure\n" };
-    }
+    return guarded("hook pre-commit", () =>
+      hookPreCommit(options.cwd, args.slice(2), { host: options.host, env: options.env, now: dateNow }),
+    );
   }
+  if (args.length === 1 && args[0] === "next") {
+    return guarded("next", () => runNext({ cwd: options.cwd, host: options.host, env: options.env }));
+  }
+  if (args[0] === "claim") return dispatchClaim(args.slice(1), options);
+  if (args[0] === "skills") return dispatchSkills(args, options);
   if (args[0] === "merge-ready") return mergeReady(args.slice(1), options);
   if (args[0] === "audit") return audit(args.slice(1), options);
   return { code: 2, stdout: "", stderr: USAGE };
@@ -94,21 +141,17 @@ async function audit(rest: readonly string[], options: RunOptions): Promise<RunR
     return { code: 2, stdout: "", stderr: USAGE };
   }
   const since = given ? date : new Date((options.now ?? Date.now)() - 7 * DAY).toISOString().slice(0, 10);
-  try {
+  return guarded("audit", async () => {
     const result = await runAudit({ cwd: options.cwd, host: options.host, env: options.env, since });
     return { code: result.code, stdout: result.stdout, stderr: result.stderr };
-  } catch {
-    return { code: 2, stdout: "", stderr: "audit: tool failure\n" };
-  }
+  });
 }
 
 /** `superman merge-ready <pr>`: exactly one PR number, as GitHub numbers them. */
 async function mergeReady(rest: readonly string[], options: RunOptions): Promise<RunResult> {
   const [pr = ""] = rest;
   if (rest.length !== 1 || !/^[1-9]\d*$/u.test(pr)) return { code: 2, stdout: "", stderr: USAGE };
-  try {
-    return await runMergeReady({ cwd: options.cwd, host: options.host, env: options.env, now: options.now, pr });
-  } catch {
-    return { code: 2, stdout: "", stderr: "merge-ready: tool failure\n" };
-  }
+  return guarded("merge-ready", () =>
+    runMergeReady({ cwd: options.cwd, host: options.host, env: options.env, now: options.now, pr }),
+  );
 }

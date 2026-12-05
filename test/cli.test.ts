@@ -14,6 +14,9 @@ afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
+const USAGE =
+  "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | next | claim <ticket> [--release|--reclaim] | skills sync [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
+
 test("--version prints the reviewed version and exits 0", async () => {
   expect(await run(["--version"])).toEqual({ code: 0, stdout: "superman 0.0.0\n", stderr: "" });
 });
@@ -24,25 +27,21 @@ test.each<[readonly string[]]>([[[]], [["--version", "extra"]], [["no-such-comma
     expect(await run(args)).toEqual({
       code: 2,
       stdout: "",
-      stderr:
-        "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr> | audit [--since <date>]\n",
+      stderr: USAGE,
     });
   },
 );
 
 test("pr open without exactly one ticket prints the usage", async () => {
-  const usage =
-    "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr> | audit [--since <date>]\n";
-  expect(await run(["pr", "open"])).toEqual({ code: 2, stdout: "", stderr: usage });
-  expect(await run(["pr", "open", "03", "extra"])).toEqual({ code: 2, stdout: "", stderr: usage });
+  expect(await run(["pr", "open"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
+  expect(await run(["pr", "open", "03", "extra"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
 });
 
 test("a pr subcommand other than open prints the usage", async () => {
   expect(await run(["pr", "close", "03"])).toEqual({
     code: 2,
     stdout: "",
-    stderr:
-      "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr> | audit [--since <date>]\n",
+    stderr: USAGE,
   });
 });
 
@@ -50,13 +49,9 @@ test("a non-pr command with open as its second argument prints the usage", async
   expect(await run(["review", "open", "03"])).toEqual({
     code: 2,
     stdout: "",
-    stderr:
-      "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr> | audit [--since <date>]\n",
+    stderr: USAGE,
   });
 });
-
-const USAGE =
-  "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr> | audit [--since <date>]\n";
 
 const notARepoHost: ExecHost = {
   Command: class {
@@ -222,4 +217,13 @@ test("cli forwards injected env and now to init, gate pre-commit and hook pre-co
     startedAt: string;
   };
   expect(hookReceipt.startedAt).toBe("2026-12-03T12:34:56.000Z");
+});
+
+test("invalid claim and skills argument shapes print the usage and exit 2", async () => {
+  expect(await run(["claim"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
+  expect(await run(["claim", "08", "09"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
+  expect(await run(["skills"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
+  expect(await run(["skills", "sync", "--unknown"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
+  expect(await run(["skills", "lock"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
+  expect(await run(["skills", "verify", "--unknown"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
 });

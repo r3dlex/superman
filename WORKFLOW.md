@@ -1,6 +1,6 @@
 # superman workflows
 
-**Status.** The `superman` CLI is **partly implemented**: `doctor`, `pr open`, `init`, `gate pre-commit`, `merge-ready` and `audit` run, and the rest is specified. This repository still runs the Node bootstrap for the full pre-PR/CI stages described in [Today's bootstrap](#todays-bootstrap-what-actually-runs); the Deno candidate beside it is parallel and non-admitting. It becomes the only evaluator through its own spec PR after Gate 1 merges (André, 2026-11-28).
+**Status.** The `superman` CLI is **partly implemented**: `doctor`, `pr open`, `init`, `gate pre-commit`, `next`, `claim`, `skills sync|lock|verify`, `merge-ready` and `audit` run, and the rest is specified. This repository still runs the Node bootstrap for the full pre-PR/CI stages described in [Today's bootstrap](#todays-bootstrap-what-actually-runs); the Deno candidate beside it is parallel and non-admitting. It becomes the only evaluator through its own spec PR after Gate 1 merges (André, 2026-11-28).
 
 **How to read this.** The command *contract* — exact flags, exit codes, what each command must refuse — lives in [spec §5.2](.scratch/superman-v0/spec.md#52-cli-commands) and is not repeated here. This document holds the operational map: **which command answers which question, in what order, and what its result does and does not prove.** Where a row here says "contract", the spec is the authority; where it says a number or a path, the repository is the authority and the environment wins.
 
@@ -77,6 +77,7 @@ sequenceDiagram
     end
     alt skill lock or catalog
         Ag->>Ag: branch chore/skills-NAME
+        Ag->>S: skills lock --pocock SHA
     else wiki content
         Ag->>Ag: branch chore/wiki-NAME
     else protected file or root document
@@ -107,7 +108,7 @@ sequenceDiagram
     A->>GH: merge
 ```
 
-1. **Route** the change by what it touches: the skill lock or catalog goes on `chore/skills-<name>`, wiki content on `chore/wiki-<name>`, a protected file or a root document on `spec/<slug>`. Anything else takes the [change request](#change-request) flow with a `Kind: refactor` ticket. *Done when* every changed path is one the branch kind allows.
+1. **Route** the change by what it touches: the skill lock or catalog goes on `chore/skills-<name>` via `superman skills lock --pocock <sha>` (with `superman skills sync` / `superman skills verify`), wiki content on `chore/wiki-<name>`, a protected file or a root document on `spec/<slug>`. Anything else takes the [change request](#change-request) flow with a `Kind: refactor` ticket. *Done when* every changed path is one the branch kind allows.
 2. **Implement** each code, config, workflow or policy change with `tdd`. *Done when* each red was seen at its seam and is green now.
 3. **Check** with `superman gate pre-commit` on each commit and `pre-pr` on the head. *Done when* both receipts are green.
 4. **Propose**: `pr` writes the body, and the agent pushes and opens the PR as the App. *Done when* `ci`'s required checks pass on the exact head.
@@ -115,7 +116,7 @@ sequenceDiagram
 
 Optional: `grill-with-docs` when the scope is unclear; `writing-for-agents` when an agent-read document or skill changes; `wizard` for a human-only step such as a secret or a setting, with its script kept outside the repository.
 
-With superman (`doctor`, `pr open`, `init`, `gate pre-commit`, `merge-ready` and `audit` implemented; the rest specified, not implemented):
+With superman (`doctor`, `pr open`, `init`, `gate pre-commit`, `next`, `claim`, `skills sync|lock|verify`, `merge-ready` and `audit` implemented; the rest specified, not implemented):
 
 ```mermaid
 sequenceDiagram
@@ -162,7 +163,7 @@ sequenceDiagram
         Ag->>Ag: move the test to the process seam, record why
     end
     Ag->>Ag: diagnose the cause from the red loop
-    Ag->>GH: pick NN, a number no ticket on main and no open PR holds
+    Ag->>S: claim TICKET, its new number
     Ag->>A: /to-tickets, a Kind behavior ticket NN naming the red test
     A-->>Ag: approved
     Ag->>Ag: branch ticket/SLUG-NN, the PR brings its ticket
@@ -186,7 +187,7 @@ sequenceDiagram
 1. **Reproduce** with `diagnosing-bugs`: a unit test at the exported function of the module where the bug lives. *Done when* it is red for the bug itself (an assertion or a missing behavior, not a syntax, fixture or tool failure), before any diagnosis or fix.
 2. **Climb** only when the bug cannot show at that seam: move the test to the process seam and record why. *Done when* that test is red.
 3. **Diagnose** from the red loop. *Done when* the cause is named with the loop's evidence.
-4. **Ticket**: `to-tickets` writes a `Kind: behavior` ticket whose acceptance criterion is the red test, numbered with a number that no ticket on main and no open PR holds. *Done when* André approves it.
+4. **Ticket**: `superman claim <ticket>` reserves a new number across the clone's worktrees (verifying no base ticket, live claim, or open PR holds it), and `to-tickets` writes a `Kind: behavior` ticket whose acceptance criterion is the red test. *Done when* André approves it.
 5. **Fix** with `implement`, which runs `tdd` and then `code-review`, on `ticket/<slug>-<nn>`, the PR bringing its ticket. *Done when* the red test is green, stays as the regression test, and code-review has no open finding.
 6. **Check** with `superman gate pre-commit` on each commit and `pre-pr` on the head. *Done when* both receipts are green.
 7. **Propose**: `pr` writes the body, and `superman pr open <ticket>` pushes and opens the PR as the App. *Done when* `ci` passes, with G9 replaying the regression test red on the base and green on the head.
@@ -194,7 +195,7 @@ sequenceDiagram
 
 Optional: `triage` when the report comes raw from someone else, with the local tracker only.
 
-With superman (`doctor`, `pr open`, `init`, `gate pre-commit`, `merge-ready` and `audit` implemented; the rest specified, not implemented):
+With superman (`doctor`, `pr open`, `init`, `gate pre-commit`, `next`, `claim`, `skills sync|lock|verify`, `merge-ready` and `audit` implemented; the rest specified, not implemented):
 
 ```mermaid
 sequenceDiagram
@@ -266,6 +267,11 @@ sequenceDiagram
         A->>GH: merge
     end
     loop each ticket
+        alt the ticket is already on main
+            Ag->>S: next, then claim TICKET
+        else the PR brings it
+            Ag->>S: claim TICKET, its new number
+        end
         Ag->>Ag: branch ticket/SLUG-NN, /implement, tdd, then code-review
         Ag->>G: superman gate pre-commit on each commit
         Ag->>G: pre-pr on the head
@@ -285,13 +291,14 @@ sequenceDiagram
 2. **Small**: `to-tickets` writes one ticket, `Kind: behavior`, or `Kind: refactor` when no behavior changes. *Done when* André approves it; the ticket PR brings it.
 3. **Larger**: `to-spec` amends `.scratch/<slug>/spec.md` in place, then `to-tickets` writes the tickets. *Done when* André has confirmed the test seams and approved the breakdown, and the `spec/<slug>` PR, with `pre-pr` green, pushed as the App and `ci` green, is approved on its exact head and merged with the command `superman merge-ready <pr>` prints (until ticket 38 lands, André also checks by hand the parts of [spec §9.2](.scratch/superman-v0/spec.md) that `merge-ready` names as ticket 38's).
 4. **Implement** each ticket with `implement`, which runs `tdd` and then `code-review`, on `ticket/<slug>-<nn>`. *Done when* every acceptance criterion has a test that went red first and is green now, and code-review has no open finding. A refactor adds no assertion and keeps the suite green at every commit.
+4. **Implement** each ticket: pick an eligible ticket with `superman next` and reserve it with `superman claim <ticket>` (a brought ticket skips `next` and starts at `claim`), then run `implement` (`tdd` and `code-review`) on `ticket/<slug>-<nn>`. *Done when* every acceptance criterion has a test that went red first and is green now, and code-review has no open finding. A refactor adds no assertion and keeps the suite green at every commit.
 5. **Check** with `superman gate pre-commit` on each commit and `pre-pr` on the head. *Done when* both receipts are green.
 6. **Propose**: `pr` writes the body, and `superman pr open <ticket>` pushes and opens the PR as the App. *Done when* `ci` passes: G9 replays a behavior ticket's tests red on the base and green on the head, and a refactor keeps the suite green and the mutation score from dropping.
 7. **André** approves the exact head, runs `superman merge-ready <pr>` and merges with the command it prints. Until ticket 38 lands, he also checks by hand the parts of [spec §9.2](.scratch/superman-v0/spec.md) that `merge-ready` names as ticket 38's.
 
 Optional: `improve-codebase-architecture` as the way into a refactor; `prototype` when a design question needs a throwaway answer, with its branch kept local; `codebase-design` when a module interface is being designed; `wayfinder` when the work is too foggy for one spec, its tracker writes under the authority rule; `to-questionnaire` when someone else holds the knowledge.
 
-With superman (`doctor`, `pr open`, `init`, `gate pre-commit`, `merge-ready` and `audit` implemented; the rest specified, not implemented):
+With superman (`doctor`, `pr open`, `init`, `gate pre-commit`, `next`, `claim`, `skills sync|lock|verify`, `merge-ready` and `audit` implemented; the rest specified, not implemented):
 
 ```mermaid
 sequenceDiagram
@@ -445,7 +452,7 @@ One row per command. The question is the operational trigger; the contract is th
 
 ## Today's bootstrap — what actually runs
 
-The CLI exists for `doctor`, `pr open`, `init`, `gate pre-commit`, `merge-ready` and `audit`; the full pre-PR/CI stages still run the Node bootstrap. These are the real entry points in this repository, and they are what the preparation measures.
+The CLI exists for `doctor`, `pr open`, `init`, `gate pre-commit`, `next`, `claim`, `skills sync|lock|verify`, `merge-ready` and `audit`; the full pre-PR/CI stages still run the Node bootstrap. These are the real entry points in this repository, and they are what the preparation measures.
 
 | Command | What it does |
 | --- | --- |
