@@ -638,7 +638,7 @@ test("an approval submitted within N seconds of the head push is flagged as a he
   const preEnqueueResult = await audit(preEnqueue);
   expect(preEnqueueResult.code).toBe(1);
   expect(preEnqueueResult.stderr).toContain("heuristic");
-  expect(preEnqueueResult.stderr).toContain("4s before run creation");
+  expect(preEnqueueResult.stderr).toContain(" 4s before run creation");
 
   const preEnqueueBoundary = cleanForge();
   preEnqueueBoundary.runs = [{ ...preEnqueueBoundary.runs[0], created_at: "2026-12-03T09:01:00Z" }];
@@ -888,7 +888,7 @@ test("a duplicate or looping Link rel=next URL fails closed instead of looping f
   const endless = cleanForge();
   endless.linkHeader = {
     [`repos/${REPO}/activity`]: () =>
-      pageNumber <= 101
+      pageNumber <= 100
         ? `Link: <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=c${++pageNumber}>; rel="next"`
         : undefined,
   };
@@ -935,6 +935,11 @@ test.each([
     "multiple links with quoted semicolon spoof and comma inside next angle brackets",
     `Link: <https://evil.example/bad,ignored>; title="foo; rel=next; x=1"; rel="prev", <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2&tag=a,b>; flag; rel="next"`,
     `/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2&tag=a,b`,
+  ],
+  [
+    "escaped backslash right before closing quote ahead of rel=next",
+    `Link: <https://api.github.com/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2>; title="foo\\\\"; rel="next"`,
+    `/repos/${REPO}/activity?ref=refs/heads/main&per_page=100&after=cursor2`,
   ],
 ])("RFC 8288 Link header (%s) follows next page using origin-stripped path", async (_, header, expectedTarget) => {
   const forge = cleanForge();
@@ -1302,6 +1307,7 @@ test.each([
   "2026-12-01T00:00:00+24:00",
   "2026-12-01T00:00:00+00:60",
   "2026-12-01 extra",
+  "2026-12-012026-12-01",
   "not-a-date",
 ])("strict ISO-8601 validation rejects %s via CLI and direct runAudit with exit 2", async (badSince) => {
   const root = configured();
