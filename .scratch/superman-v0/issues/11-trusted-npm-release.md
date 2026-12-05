@@ -4,7 +4,7 @@
 
 **What to build:** Release templates and verified-artifact upload behavior for the first usable MIT v0, after all M7b/M7c/M7d work and ticket 33's source/three-binary acceptance. André's `v*` tag authorizes GitHub release uploads, **not npm publication**. Unprivileged jobs run uncached applicable checks and exact-artifact scans; a separately restricted uploader verifies run/tag/SHA/provenance/digests without installs/rebuilds/tests/project hooks. Spec §12.2 owns applicability and reviewed-main provenance. The historical filename/ID is retained; no npm/npx channel or registry setup is included.
 
-**Blocked by:** 10, 24, 32, 33, 36, 37, spec/superman-v0-dogfood-init, spec/superman-v0-gate-ci, spec/superman-v0-skills-pin, spec/superman-v0-overlay-catalog, spec/superman-v0-harness-catalogs, spec/superman-v0-remote-cache, spec/superman-v0-affected, spec/superman-v0-vault, spec/superman-v0-wiki-gate, spec/superman-v0-wiki-skills, spec/superman-v0-wiki-maintenance, spec/superman-v0-codegraph, spec/superman-v0-engine-ci
+**Blocked by:** 10, 24, 32, 33, 36, 37, 38, spec/superman-v0-dogfood-init, spec/superman-v0-gate-ci, spec/superman-v0-merge-ready-config, spec/superman-v0-broad-audit, spec/superman-v0-skills-pin, spec/superman-v0-overlay-catalog, spec/superman-v0-harness-catalogs, spec/superman-v0-remote-cache, spec/superman-v0-affected, spec/superman-v0-vault, spec/superman-v0-wiki-gate, spec/superman-v0-wiki-skills, spec/superman-v0-wiki-maintenance, spec/superman-v0-codegraph, spec/superman-v0-engine-ci
 
 **Status:** blocked
 

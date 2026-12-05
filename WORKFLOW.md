@@ -387,7 +387,7 @@ André's side, against the live forge.
 superman merge-ready <pr>
 ```
 
-It verifies the seven conditions of [spec §9.2](.scratch/superman-v0/spec.md) against the forge rather than against a receipt: the approver's latest review is `APPROVED` with `commit_id == headSha`; the required workflow/job/App identities are present and successful for the integration evidence, with head H, tested base B and tested merge M checked against each other; the PR kind matches its branch and its changed files obey that kind's path policy recomputed from the forge; the base is `main`, the PR is mergeable and the evidence covers the current base.
+It verifies the seven conditions of [spec §9.2](.scratch/superman-v0/spec.md) against the forge rather than against a receipt: the approver's latest review is `APPROVED` with `commit_id == headSha`; the required workflow/job/App identities are present and successful for the integration evidence, with head H, tested base B and tested merge M checked against each other; the PR kind matches its branch and its changed files obey that kind's path policy recomputed from the forge; the base is `main`, the PR is mergeable and the evidence covers the current base. Until ticket 38 lands, it lists its scope — naming the checks it ran and naming ticket 38 for the remaining checks in [spec §9.2](.scratch/superman-v0/spec.md)'s build order — and André checks the rest by hand.
 
 It **prints** the merge command with `--match-head-commit` and stops. The human merges. The head flag guards the head only; strict base freshness is a separate, independently verified condition.
 
