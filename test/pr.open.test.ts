@@ -1227,6 +1227,64 @@ test("a non-ticket branch such as spec/demo-03 does not claim ticket 03", async 
   expect(fixed.result.stderr).toBe("pr open: branch ticket/fixed is not a ticket branch\n");
 });
 
+test("a reversed ticket branch template ({nn}-{slug}) opens the ticket and detects claims", async () => {
+  const reversedBranch = "ticket/03-superman-v0";
+  const configureReversed = (root: string) => {
+    const config = JSON.parse(readFileSync(join(root, "superman.config.json"), "utf8")) as Record<string, unknown>;
+    config.branches = { spec: "spec/{slug}", ticket: "ticket/{nn}-{slug}" };
+    writeFileSync(join(root, "superman.config.json"), JSON.stringify(config));
+  };
+
+  const okData = fixture("app");
+  configureReversed(okData.root);
+  const ok = await open(okData, prRoutes({ branch: reversedBranch }));
+  expect(ok.result.code).toBe(0);
+  expect(ok.result.stdout).toContain("pr: r3dlex/superman#42");
+
+  const claimedData = fixture("app");
+  configureReversed(claimedData.root);
+  const claimed = await open(
+    claimedData,
+    prRoutes({
+      branch: reversedBranch,
+      prs: [
+        {
+          number: 11,
+          headRefName: "ticket/03-other",
+          url: "https://github.com/r3dlex/superman/pull/11",
+          isDraft: false,
+          author: { login: "someone" },
+          headRepositoryOwner: { login: "r3dlex" },
+        },
+      ],
+    }),
+  );
+  expect(claimed.result.code).toBe(1);
+  expect(claimed.result.stderr).toBe("pr open: ticket 03 is already claimed by open PR #11 (ticket/03-other)\n");
+
+  const mismatchedData = fixture("app");
+  configureReversed(mismatchedData.root);
+  const mismatched = await open(mismatchedData, prRoutes({ branch: BRANCH }));
+  expect(mismatched.result.code).toBe(1);
+  expect(mismatched.result.stderr).toBe(`pr open: branch ${BRANCH} is not a ticket branch\n`);
+});
+
+test("a ticket branch template missing either {slug} or {nn} is refused", async () => {
+  for (const [ticketTemplate, branch] of [
+    ["ticket/{nn}", "ticket/03"],
+    ["ticket/{slug}", "ticket/superman-v0"],
+    ["{slug}", "03"],
+  ] as const) {
+    const data = fixture("app");
+    const config = JSON.parse(readFileSync(join(data.root, "superman.config.json"), "utf8")) as Record<string, unknown>;
+    config.branches = { spec: "spec/{slug}", ticket: ticketTemplate };
+    writeFileSync(join(data.root, "superman.config.json"), JSON.stringify(config));
+    const { result } = await open(data, prRoutes({ branch }));
+    expect(result.code, ticketTemplate).toBe(1);
+    expect(result.stderr, ticketTemplate).toBe(`pr open: branch ${branch} is not a ticket branch\n`);
+  }
+});
+
 test("open PR claim detection reads every page instead of stopping at 100", async () => {
   const data = fixture("app");
   const firstPage = Array.from({ length: 100 }, (_, index) => ({
