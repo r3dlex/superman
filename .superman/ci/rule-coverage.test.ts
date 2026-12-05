@@ -33,11 +33,16 @@ interface LiteralFixture {
   regex?: { pattern?: unknown; flags?: unknown };
 }
 
+interface AstNodeFixture {
+  type: string;
+  loc?: { start: { line: number; column: number } };
+  [key: string]: unknown;
+}
+
 interface AstFixture {
   language: Language;
   literals: LiteralFixture[];
-  members?: Record<string, unknown>[];
-  comments?: { type: string; value: string; loc: { start: { line: number; column: number } } }[];
+  nodes?: Record<string, AstNodeFixture[]>;
   error?: string;
 }
 
@@ -48,8 +53,8 @@ interface ExternalContext {
   readYAML(file: string): Promise<{ frontmatter: Record<string, unknown> | null; content?: unknown }>;
   glob(pattern: string): Promise<string[]>;
   grep(file: string, pattern: RegExp): Promise<{ file: string; line: number; column: number; content: string }[]>;
-  ast(file: string, language: Language): Promise<AstFixture>;
-  findAstNodes(tree: AstFixture, type: string): LiteralFixture[];
+  ast(file: string, language: Language, options?: { comments?: boolean }): Promise<AstFixture>;
+  findAstNodes(tree: AstFixture, type: string): (LiteralFixture | AstNodeFixture)[];
   report: { violation(finding: Finding): void };
 }
 
@@ -116,9 +121,8 @@ function fixture(t: TestContext, initial: Record<string, string> = {}) {
           return tree;
         },
         findAstNodes(tree, type) {
-          if (type === "MemberExpression") return (tree.members ?? []) as LiteralFixture[];
-          assert.equal(type, "Literal");
-          return tree.literals;
+          if (type === "Literal") return tree.literals;
+          return tree.nodes?.[type] ?? [];
         },
         report: { violation: (finding) => findings.push(finding) },
       };
@@ -467,40 +471,209 @@ test("SUP-002 keeps shell: true on no-shell-true in src/ and checks Deno spawns 
     "src/exec.ts": 'const child = new Deno.Command("git", { args: ["status"] });\n',
     "src/a/exec.ts": 'const child = new Deno.Command("git", { args: ["status"] });\n',
     "src/other.ts": "export const text = 'new Deno.Command(\"superman\")';\n",
-    "src/templates/runtime.ts":
-      'export const lines = [\'new Deno.Command("superman")\'];\nconst shell = \'new Deno.Command("sh", { args: ["-c", "id"] })\';\n',
+    "src/templates/runtime.ts": [
+      `export const lines = ['new Deno.Command("superman")', \`new Deno.Command("\\\${x}")\`];`,
+      'const shell = \'new Deno.Command("sh", { args: ["-c", "id"] })\';',
+      `const escaped = "a\\"b"; const ratio = 4 / 2; const tpl = \`\${{ a: 1 }.a /* Deno.Command */}\`;`,
+      "const re = /`/;",
+      "// Deno.Command after backtick regex",
+    ].join("\n"),
   });
   const found = diagnostics(
     await product.check("SUP-002", "deno-exec-boundary", {
       ast: {
         "src/templates/runtime.ts": {
           language: "typescript",
-          literals: [],
-          members: [
-            {
-              type: "MemberExpression",
-              computed: false,
-              object: { type: "Identifier", name: "console" },
-              property: { type: "Identifier", name: "log" },
-            },
-            {
-              type: "MemberExpression",
-              computed: false,
-              object: { type: "Identifier", name: "Deno" },
-              property: { type: "Identifier", name: "Command" },
-              loc: { start: { line: 4, column: 0 } },
-            },
-            {
-              type: "MemberExpression",
-              computed: true,
-              object: { type: "Identifier", name: "Deno" },
-              property: { type: "Literal", value: "run" },
-            },
-          ],
-          comments: [
-            { type: "line", value: " ordinary comment", loc: { start: { line: 1, column: 0 } } },
-            { type: "line", value: ' new Deno.Command("superman")', loc: { start: { line: 5, column: 0 } } },
-          ],
+          literals: [{ regex: { pattern: "`", flags: "" } }, {}],
+          nodes: {
+            MemberExpression: [
+              {
+                type: "MemberExpression",
+                computed: false,
+                object: { type: "Identifier", name: "console" },
+                property: { type: "Identifier", name: "log" },
+              },
+              {
+                type: "MemberExpression",
+                computed: false,
+                object: { type: "TSNonNullExpression", expression: { type: "Identifier", name: "Deno" } },
+                property: { type: "Identifier", name: "Command" },
+                loc: { start: { line: 3, column: 0 } },
+              },
+              {
+                type: "MemberExpression",
+                computed: true,
+                object: {
+                  type: "LogicalExpression",
+                  left: {
+                    type: "MemberExpression",
+                    computed: false,
+                    object: { type: "TSAsExpression", expression: { type: "Identifier", name: "globalThis" } },
+                    property: { type: "Identifier", name: "Deno" },
+                  },
+                  right: { type: "ObjectExpression" },
+                },
+                property: {
+                  type: "BinaryExpression",
+                  operator: "+",
+                  left: { type: "Literal", value: "r" },
+                  right: { type: "Literal", value: "un" },
+                },
+                loc: { start: { line: 6, column: 0 } },
+              },
+              {
+                type: "MemberExpression",
+                computed: true,
+                object: {
+                  type: "ConditionalExpression",
+                  consequent: { type: "Identifier", name: "other" },
+                  alternate: {
+                    type: "SequenceExpression",
+                    expressions: [
+                      { type: "Literal", value: 0 },
+                      { type: "Identifier", name: "Deno" },
+                    ],
+                  },
+                },
+                property: {
+                  type: "TemplateLiteral",
+                  expressions: [{ type: "Literal", value: "spawn" }],
+                  quasis: [{ value: { cooked: "", raw: "" } }, { value: { cooked: "", raw: "" } }],
+                },
+                loc: { start: { line: 7, column: 0 } },
+              },
+              {
+                type: "MemberExpression",
+                computed: true,
+                object: { type: "Identifier", name: "Deno" },
+                property: {
+                  type: "TemplateLiteral",
+                  expressions: [{ type: "Identifier", name: "dynamic" }],
+                  quasis: [{ value: { cooked: "", raw: "" } }, { value: { cooked: "", raw: "" } }],
+                },
+              },
+            ],
+            CallExpression: [
+              {
+                type: "CallExpression",
+                callee: {
+                  type: "MemberExpression",
+                  computed: false,
+                  object: {
+                    type: "MemberExpression",
+                    computed: false,
+                    object: { type: "Identifier", name: "globalThis" },
+                    property: { type: "Identifier", name: "Reflect" },
+                  },
+                  property: { type: "Identifier", name: "get" },
+                },
+                arguments: [
+                  {
+                    type: "CallExpression",
+                    callee: {
+                      type: "MemberExpression",
+                      computed: false,
+                      object: { type: "Identifier", name: "Reflect" },
+                      property: { type: "Identifier", name: "get" },
+                    },
+                    arguments: [
+                      { type: "Identifier", name: "globalThis" },
+                      { type: "Literal", value: "Deno" },
+                    ],
+                  },
+                  { type: "Literal", value: "Command" },
+                ],
+                loc: { start: { line: 10, column: 0 } },
+              },
+              {
+                type: "CallExpression",
+                callee: {
+                  type: "MemberExpression",
+                  computed: false,
+                  object: { type: "Identifier", name: "Reflect" },
+                  property: { type: "Identifier", name: "has" },
+                },
+                arguments: [
+                  { type: "Identifier", name: "Deno" },
+                  { type: "Literal", value: "Command" },
+                ],
+              },
+              {
+                type: "CallExpression",
+                callee: { type: "Identifier", name: "other" },
+                arguments: [],
+              },
+            ],
+            VariableDeclarator: [
+              {
+                type: "VariableDeclarator",
+                id: {
+                  type: "ObjectPattern",
+                  properties: [
+                    { type: "RestElement" },
+                    {
+                      type: "Property",
+                      computed: false,
+                      key: { type: "Literal", value: "Command" },
+                      loc: { start: { line: 8, column: 0 } },
+                    },
+                  ],
+                },
+                init: { type: "Identifier", name: "Deno" },
+                loc: { start: { line: 8, column: 0 } },
+              },
+              {
+                type: "VariableDeclarator",
+                id: { type: "Identifier", name: "other" },
+                init: { type: "Identifier", name: "Deno" },
+              },
+            ],
+            AssignmentExpression: [
+              {
+                type: "AssignmentExpression",
+                left: {
+                  type: "ObjectPattern",
+                  properties: [{ type: "Property", computed: false, key: { type: "Identifier", name: "spawn" } }],
+                },
+                right: { type: "Identifier", name: "Deno" },
+                loc: { start: { line: 9, column: 0 } },
+              },
+            ],
+            AssignmentPattern: [
+              {
+                type: "AssignmentPattern",
+                left: {
+                  type: "ObjectPattern",
+                  properties: [{ type: "Property", computed: false, key: { type: "Identifier", name: "run" } }],
+                },
+                right: { type: "Identifier", name: "Deno" },
+                loc: { start: { line: 11, column: 0 } },
+              },
+            ],
+            ObjectPattern: [
+              {
+                type: "ObjectPattern",
+                properties: [
+                  { type: "RestElement" },
+                  {
+                    type: "Property",
+                    computed: false,
+                    key: { type: "Identifier", name: "Deno" },
+                    value: {
+                      type: "AssignmentPattern",
+                      left: {
+                        type: "ObjectPattern",
+                        properties: [
+                          { type: "Property", computed: false, key: { type: "Identifier", name: "Command" } },
+                        ],
+                      },
+                    },
+                    loc: { start: { line: 12, column: 0 } },
+                  },
+                ],
+              },
+            ],
+          },
         },
       },
     }),
@@ -508,11 +681,46 @@ test("SUP-002 keeps shell: true on no-shell-true in src/ and checks Deno spawns 
   assert.deepEqual(found, [
     { message: "Deno.Command outside the exec seam", file: "src/a/exec.ts", line: 1 },
     { message: "Deno.Command outside the exec seam", file: "src/other.ts", line: 1 },
-    { message: "Deno.Command outside the exec seam", file: "src/templates/runtime.ts", line: 4 },
-    { message: "Deno.run outside the exec seam", file: "src/templates/runtime.ts", line: 1 },
+    { message: "Deno.Command outside the exec seam", file: "src/templates/runtime.ts", line: 3 },
     { message: "Deno.Command outside the exec seam", file: "src/templates/runtime.ts", line: 5 },
+    { message: "Deno.run outside the exec seam", file: "src/templates/runtime.ts", line: 6 },
+    { message: "Deno.spawn outside the exec seam", file: "src/templates/runtime.ts", line: 7 },
+    { message: "Deno.Command outside the exec seam", file: "src/templates/runtime.ts", line: 10 },
+    { message: "Deno.Command outside the exec seam", file: "src/templates/runtime.ts", line: 8 },
+    { message: "Deno.spawn outside the exec seam", file: "src/templates/runtime.ts", line: 9 },
+    { message: "Deno.run outside the exec seam", file: "src/templates/runtime.ts", line: 11 },
+    { message: "Deno.Command outside the exec seam", file: "src/templates/runtime.ts", line: 12 },
     { message: "Deno shell-equivalent spawn is not allowed", file: "src/templates/runtime.ts", line: 2 },
   ]);
+
+  // Fail closed when AST regex literals cannot be reconciled with source text
+  // (missing OR division-ambiguous extra spelling).
+  const mismatch = fixture(t, { "src/templates/runtime.ts": "export const ok = 1;\n" });
+  await assert.rejects(
+    mismatch.check("SUP-002", "deno-exec-boundary", {
+      ast: {
+        "src/templates/runtime.ts": {
+          language: "typescript",
+          literals: [{ regex: { pattern: "missing", flags: "u" } }],
+        },
+      },
+    }),
+    /Cannot reconcile AST regex literals/u,
+  );
+  const divisionBefore = fixture(t, {
+    "src/templates/runtime.ts": "export const n = 1 /f`x/g`;\n// Deno.Command\nexport const re = /f`x/g;\n",
+  });
+  await assert.rejects(
+    divisionBefore.check("SUP-002", "deno-exec-boundary", {
+      ast: {
+        "src/templates/runtime.ts": {
+          language: "typescript",
+          literals: [{ regex: { pattern: "f`x", flags: "g" } }],
+        },
+      },
+    }),
+    /Cannot reconcile AST regex literals/u,
+  );
 });
 
 test("SUP-003 forbids shell and Python paths but checks only hooks for the exact Node shebang", async (t) => {

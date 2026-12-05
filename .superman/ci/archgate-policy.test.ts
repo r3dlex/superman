@@ -968,83 +968,236 @@ test("SUP-002 enforces the Deno exec boundary across product src/ sources", (t) 
   assert.match(shelled.output, /shell-equivalent spawn/u);
 
   // Decision 56: src/templates/runtime.ts renders the hook body as string
-  // literals; real code in that file and literals in other files stay blocked.
-  const templateLiteral = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
-  templateLiteral.write(
+  // literals; real code, template interpolations, comments and bypass idioms
+  // in that file, and literals in every other file, stay blocked.
+  const templateAllowed = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
+  templateAllowed.write(
     "src/templates/runtime.ts",
-    "export const body = ['const status = await new Deno.Command(\"superman\", { args: [] }).spawn().status;'];\n",
+    [
+      "export const body = ['const status = await new Deno.Command(\"superman\", { args: [] }).spawn().status;'];",
+      `export const interpolated = (cmd: string) => \`new Deno.Command("\${cmd}")\`;`,
+    ].join("\n"),
   );
-  const literalAllowed = templateLiteral.check();
+  const literalAllowed = templateAllowed.check();
   assert.equal(literalAllowed.status, 0, literalAllowed.output);
 
-  const templateCode = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
-  templateCode.write("src/templates/runtime.ts", 'const status = new Deno.Command("superman", { args: [] });\n');
-  const codeBlocked = templateCode.check();
-  assert.equal(codeBlocked.status, 1, codeBlocked.output);
-  assert.match(codeBlocked.output, /Deno\.Command outside the exec seam/u);
-
-  const templateComment = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
-  templateComment.write("src/templates/runtime.ts", '// new Deno.Command("superman")\nexport const ok = 1;\n');
-  const commentBlocked = templateComment.check();
-  assert.equal(commentBlocked.status, 1, commentBlocked.output);
-  assert.match(commentBlocked.output, /Deno\.Command outside the exec seam/u);
-
-  const templateInterpolation = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
-  templateInterpolation.write(
-    "src/templates/runtime.ts",
-    'export const s = `${new Deno.Command("superman", { args: [] }).spawn()}`;\n',
-  );
-  const interpolationBlocked = templateInterpolation.check();
-  assert.equal(interpolationBlocked.status, 1, interpolationBlocked.output);
-  assert.match(interpolationBlocked.output, /Deno\.Command outside the exec seam/u);
-
-  const templateCommentQuote = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
-  templateCommentQuote.write(
-    "src/templates/runtime.ts",
-    'let a = 1;\nconst x = a++ / 2; // `\nfunction f() { return /`/; }\nconst status = new Deno.Command("superman", { args: [] });\n',
-  );
-  const commentQuoteBlocked = templateCommentQuote.check();
-  assert.equal(commentQuoteBlocked.status, 1, commentQuoteBlocked.output);
-  assert.match(commentQuoteBlocked.output, /Deno\.Command outside the exec seam/u);
-
-  const templateComputed = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
-  templateComputed.write("src/templates/runtime.ts", 'const C = Deno["Command"];\nexport { C };\n');
-  const computedBlocked = templateComputed.check();
-  assert.equal(computedBlocked.status, 1, computedBlocked.output);
-  assert.match(computedBlocked.output, /Deno\.Command outside the exec seam/u);
-
-  const mjsOutside = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
-  mjsOutside.write("src/tool.mjs", 'const child = new Deno.Command("git", { args: ["status"] });\n');
-  const mjsBlocked = mjsOutside.check();
-  assert.equal(mjsBlocked.status, 1, mjsBlocked.output);
-  assert.match(mjsBlocked.output, /Deno\.Command outside the exec seam/u);
-
-  const templateShell = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
-  templateShell.write(
-    "src/templates/runtime.ts",
-    'export const body = [\'const status = await new Deno.Command("sh", { args: ["-c", "id"] }).spawn();\'];\n',
-  );
-  const templateShellBlocked = templateShell.check();
-  assert.equal(templateShellBlocked.status, 1, templateShellBlocked.output);
-  assert.match(templateShellBlocked.output, /shell-equivalent spawn/u);
-
-  const templateChildProcess = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
-  templateChildProcess.write("src/templates/runtime.ts", 'import { spawn } from "node:child_process";\n');
-  const childProcessBlocked = templateChildProcess.check();
-  assert.equal(childProcessBlocked.status, 1, childProcessBlocked.output);
-  assert.match(childProcessBlocked.output, /child_process imported outside src\/exec\.ts/u);
-
-  const nestedSeam = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
-  nestedSeam.write("src/a/exec.ts", 'const child = new Deno.Command("git", { args: ["status"] });\n');
-  const nestedBlocked = nestedSeam.check();
-  assert.equal(nestedBlocked.status, 1, nestedBlocked.output);
-  assert.match(nestedBlocked.output, /Deno\.Command outside the exec seam/u);
-
-  const otherLiteral = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
-  otherLiteral.write("src/other.ts", "export const body = 'new Deno.Command(\"superman\")';\n");
-  const otherBlocked = otherLiteral.check();
-  assert.equal(otherBlocked.status, 1, otherBlocked.output);
-  assert.match(otherBlocked.output, /Deno\.Command outside the exec seam/u);
+  const blockedCases: [string, string, string, RegExp, number?][] = [
+    [
+      "direct executable code in runtime.ts",
+      "src/templates/runtime.ts",
+      'const status = new Deno.Command("superman", { args: [] });\n',
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "comment in runtime.ts",
+      "src/templates/runtime.ts",
+      '// new Deno.Command("superman")\nexport const ok = 1;\n',
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "template interpolation code in runtime.ts",
+      "src/templates/runtime.ts",
+      `export const s = \`\${new Deno.Command("superman", { args: [] }).spawn()}\`;\n`,
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "comment inside template interpolation in runtime.ts",
+      "src/templates/runtime.ts",
+      `export const s = \`\${/* Deno.Command */ 1}\`;\n`,
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "comment after backtick regex in runtime.ts",
+      "src/templates/runtime.ts",
+      "const re = /`/;\n// Deno.Command\nexport { re };\n",
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "comment after U+2028 line separator in runtime.ts",
+      "src/templates/runtime.ts",
+      "// ok\u2028const a = `\n`;\n// Deno.Command\nexport const b = ``;\n",
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "comment inside interpolation after U+2028 brace in runtime.ts",
+      "src/templates/runtime.ts",
+      `export const s = \`\${// ok\u2028{\na: 1\n}.a /* Deno.Command */}\`;\n`,
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "division ambiguity matching regex fails closed in runtime.ts",
+      "src/templates/runtime.ts",
+      "const f = (_: TemplateStringsArray) => 1;\nexport const re = /f`x/g;\nexport const n = 1 /f`x/g`;\n// Deno.Command\nexport const end = ``;\n",
+      /Cannot reconcile AST regex literals/u,
+      2,
+    ],
+    [
+      "division-before-regex cancellation fails closed in runtime.ts",
+      "src/templates/runtime.ts",
+      "const f = (_: TemplateStringsArray) => 1;\nexport const n = 1 /f`x/g`;\n// Deno.Command\nexport const re = /f`x/g;\n",
+      /Cannot reconcile AST regex literals/u,
+      2,
+    ],
+    [
+      "interpolation division ambiguity matching regex fails closed in runtime.ts",
+      "src/templates/runtime.ts",
+      `export const re = /[/*]/g;\nconst g = 1;\nexport const s = \`\${1 /[/*]/g }\n*/ /* Deno.Command */ 1][0] / g}\`;\n`,
+      /Cannot reconcile AST regex literals/u,
+      2,
+    ],
+    [
+      "interpolation division-before-regex cancellation fails closed in runtime.ts",
+      "src/templates/runtime.ts",
+      `const g = 1;\nexport const s = \`\${1 /[/*]/g }\n*/ /* Deno.Command */ (/[/*]/g, 1)][0] / g}\`;\n`,
+      /Cannot reconcile AST regex literals/u,
+      2,
+    ],
+    [
+      "code after comment quote and backtick regex in runtime.ts",
+      "src/templates/runtime.ts",
+      'let a = 1;\nconst x = a++ / 2; // `\nfunction f() { return /`/; }\nconst status = new Deno.Command("superman", { args: [] });\n',
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "computed string property in runtime.ts",
+      "src/templates/runtime.ts",
+      'const C = Deno["Command"];\nexport { C };\n',
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "computed concatenated property in runtime.ts",
+      "src/templates/runtime.ts",
+      'const C = Deno["Com" + "mand"];\nexport { C };\n',
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "computed template property in runtime.ts",
+      "src/templates/runtime.ts",
+      `const C = Deno[\`\${'Command'}\`];\nexport { C };\n`,
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "globalThis.Deno.Command in runtime.ts",
+      "src/templates/runtime.ts",
+      "const C = globalThis.Deno.Command;\nexport { C };\n",
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "cast globalThis.Deno.Command idiom in runtime.ts",
+      "src/templates/runtime.ts",
+      "const C = (globalThis as unknown as { Deno: { Command: unknown } }).Deno.Command;\nexport { C };\n",
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "computed globalThis['Deno']['Command'] in runtime.ts",
+      "src/templates/runtime.ts",
+      'const C = (globalThis as Record<string, Record<string, unknown>>)["Deno"]["Command"];\nexport { C };\n',
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "non-null Deno!.Command in runtime.ts",
+      "src/templates/runtime.ts",
+      "const C = Deno!.Command;\nexport { C };\n",
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "cast (Deno as ...).Command in runtime.ts",
+      "src/templates/runtime.ts",
+      "const C = (Deno as unknown as { Command: unknown }).Command;\nexport { C };\n",
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "nullish-coalescing Deno ?? {} in runtime.ts",
+      "src/templates/runtime.ts",
+      "const { Command } = (globalThis as unknown as { Deno?: { Command?: unknown } }).Deno ?? {};\nexport { Command };\n",
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "conditional and sequence wrapped Deno in runtime.ts",
+      "src/templates/runtime.ts",
+      "const R = (0, Deno).run;\nconst S = (true ? Deno : ({} as never)).spawn;\nexport { R, S };\n",
+      /Deno\.(run|spawn) outside the exec seam/u,
+    ],
+    [
+      "Reflect.get on Deno in runtime.ts",
+      "src/templates/runtime.ts",
+      'const C = Reflect.get(Deno, "Command");\nexport { C };\n',
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "globalThis.Reflect.get chaining to Deno.Command in runtime.ts",
+      "src/templates/runtime.ts",
+      'const C = globalThis.Reflect.get(Reflect.get(globalThis, "Deno"), "Command");\nexport { C };\n',
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "destructured const { Command } = Deno in runtime.ts",
+      "src/templates/runtime.ts",
+      "const { Command } = Deno;\nexport { Command };\n",
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "nested destructuring { Deno: { Command } } in runtime.ts",
+      "src/templates/runtime.ts",
+      "const { Deno: { Command } } = globalThis as unknown as { Deno: { Command: unknown } };\nexport { Command };\n",
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "default parameter AssignmentPattern from Deno in runtime.ts",
+      "src/templates/runtime.ts",
+      "export function f({ Command } = Deno) { return Command; }\n",
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "destructured from cast globalThis.Deno in runtime.ts",
+      "src/templates/runtime.ts",
+      "const { run } = (globalThis as unknown as { Deno: { run: unknown } }).Deno;\nexport { run };\n",
+      /Deno\.run outside the exec seam/u,
+    ],
+    [
+      "assignment destructuring from Deno in runtime.ts",
+      "src/templates/runtime.ts",
+      "let spawn: unknown;\n({ spawn } = Deno);\nexport { spawn };\n",
+      /Deno\.spawn outside the exec seam/u,
+    ],
+    [
+      "mjs outside exec seam",
+      "src/tool.mjs",
+      'const child = new Deno.Command("git", { args: ["status"] });\n',
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "shell spawn inside runtime.ts template",
+      "src/templates/runtime.ts",
+      'export const body = [\'const status = await new Deno.Command("sh", { args: ["-c", "id"] }).spawn();\'];\n',
+      /shell-equivalent spawn/u,
+    ],
+    [
+      "child_process inside runtime.ts",
+      "src/templates/runtime.ts",
+      'import { spawn } from "node:child_process";\n',
+      /child_process imported outside src\/exec\.ts/u,
+    ],
+    [
+      "nested src/a/exec.ts is not the exec seam",
+      "src/a/exec.ts",
+      'const child = new Deno.Command("git", { args: ["status"] });\n',
+      /Deno\.Command outside the exec seam/u,
+    ],
+    [
+      "string literal outside runtime.ts",
+      "src/other.ts",
+      "export const body = 'new Deno.Command(\"superman\")';\n",
+      /Deno\.Command outside the exec seam/u,
+    ],
+  ];
+  for (const [label, file, content, expected, status = 1] of blockedCases) {
+    const repo = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
+    repo.write(file, content);
+    const result = repo.check();
+    assert.equal(result.status, status, `${label}: ${result.output}`);
+    assert.match(result.output, expected, `${label}: ${result.output}`);
+  }
 });
 
 test("SUP-003 rejects a shell or Python file and a non-Node hook shebang in the Deno runtime graph", (t) => {
