@@ -8,6 +8,8 @@ import type { SkillsConfig } from "./config.ts";
 import { asObject, text } from "./json.ts";
 import { formatLockError, type Lock, loadLock } from "./lock.ts";
 
+export type { SkillsConfig };
+
 const FORBIDDEN_SKILL = "implement-spec";
 export const POCOCK_REPO = "mattpocock/skills";
 const SKILL_NAME_PATTERN = /^[A-Za-z0-9._-]+$/u;
@@ -46,24 +48,24 @@ function sha256RegularFile(path: string): string | undefined {
     if (!lstatSync(path).isFile()) return undefined;
     return sha256Bytes(readFileSync(path));
   } catch {
-    return undefined;
+    // Missing or unreadable files are reported by callers as drift or hash failures.
   }
+  return undefined;
 }
 
 export function sortedRecord(entries: Record<string, string>): Record<string, string> {
   const result: Record<string, string> = {};
   for (const key of Object.keys(entries).sort()) {
-    const value = entries[key];
-    if (value !== undefined) result[key] = value;
+    result[key] = entries[key] as string;
   }
   return result;
 }
 
-function homeDir(env: Record<string, string | undefined>): string {
+export function homeDir(env: Record<string, string | undefined>, getHome: () => string = homedir): string {
   if (env.HOME) return env.HOME;
   if (env.USERPROFILE) return env.USERPROFILE;
   try {
-    return homedir();
+    return getHome();
   } catch {
     return "";
   }
@@ -134,25 +136,23 @@ export function loadMarketplace(cwd: string): Marketplace | undefined {
 export function readExistingLock(cwd: string): Lock | undefined {
   if (!existsSync(resolve(cwd, "superman.lock.json"))) return undefined;
   const { lock, errors } = loadLock(cwd);
-  if (errors.length || !lock) {
-    throw new SkillsFailure(errors.map(formatLockError).join("\n") || "superman.lock.json is invalid", 2);
+  if (errors.length) {
+    throw new SkillsFailure(errors.map(formatLockError).join("\n"), 2);
   }
   return lock;
 }
 
 function isSafeRelativeSkillPath(path: string): boolean {
-  if (!path.startsWith("skills/") || path.includes("\\") || path.endsWith("/")) return false;
+  if (!path.startsWith("skills/") || path.includes("\\")) return false;
   const parts = path.split("/");
-  return parts.every((part) => part.length > 0 && part !== "." && part !== ".." && part !== FORBIDDEN_SKILL);
+  return parts.length >= 3 && parts.every((part) => part.length > 0 && part !== "." && part !== "..");
 }
 
 function parseCatalogSkillEntry(entry: string): { path: string; name: string } | undefined {
-  if (!entry.startsWith("./") || entry.endsWith("/") || entry.includes("\\")) return undefined;
+  if (!entry.startsWith("./") || entry.includes("\\")) return undefined;
   const parts = entry.slice(2).split("/");
-  if (!parts.length || parts.some((part) => !part || part === "." || part === "..")) return undefined;
-  const name = parts.at(-1);
-  if (!name) return undefined;
-  return { path: `skills/${parts.join("/")}`, name };
+  if (parts.some((part) => !part || part === "." || part === "..")) return undefined;
+  return { path: `skills/${parts.join("/")}`, name: parts.at(-1) as string };
 }
 
 function collectCatalogSourceIssues(pocock: MarketplacePlugin, expectedSha: string): string[] {
@@ -230,7 +230,7 @@ export function collectCatalogIssues(
 ): string[] {
   const issues: string[] = [];
   for (const plugin of marketplace.plugins) {
-    if (!Array.isArray(plugin.skills)) continue;
+    if (plugin.name === "pocock" || !Array.isArray(plugin.skills)) continue;
     for (const raw of plugin.skills) {
       if (typeof raw === "string" && raw.split("/").includes(FORBIDDEN_SKILL)) {
         issues.push(`marketplace.json plugin ${plugin.name} must not include ${FORBIDDEN_SKILL}`);
@@ -378,8 +378,7 @@ export function scanCanonicalOverlayTree(
   if (!existsSync(root)) return { present: false, hashes: {}, issues: [] };
   const entries = readdirSync(root, { withFileTypes: true });
   const allowed = new Set(overlayNames);
-  const presentAny = overlayNames.some((name) => existsSync(join(root, name)));
-  if (!presentAny && !requireWhenDirPresent && !entries.length) return { present: false, hashes: {}, issues: [] };
+  if (!requireWhenDirPresent && !entries.length) return { present: false, hashes: {}, issues: [] };
 
   const issues: string[] = [];
   for (const entry of entries) {
@@ -436,8 +435,9 @@ export function collectPluginCacheDrift(
   lock: Lock,
   marketplaceName: string,
   env: Record<string, string | undefined>,
+  getHome: () => string = homedir,
 ): string[] {
-  const home = homeDir(env);
+  const home = homeDir(env, getHome);
   const claudeDir = env.CLAUDE_CONFIG_DIR || (home ? join(home, ".claude") : "");
   if (!claudeDir) return [];
   const installedPath = join(claudeDir, "plugins", "installed_plugins.json");

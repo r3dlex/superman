@@ -219,12 +219,21 @@ test("cli forwards injected env and now to init, gate pre-commit and hook pre-co
   expect(hookReceipt.startedAt).toBe("2026-12-03T12:34:56.000Z");
 });
 
-test("invalid claim and skills argument shapes print the usage and exit 2", async () => {
+test("invalid claim, next, and skills argument shapes print the usage and exit 2", async () => {
+  expect(await run(["next", "extra"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
+  expect(await run(["not-skills", "sync"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
   expect(await run(["claim"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
   expect(await run(["claim", "--unknown"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
   expect(await run(["claim", "08", "09"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
   expect(await run(["skills"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
   expect(await run(["skills", "sync", "--unknown"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
   expect(await run(["skills", "lock"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
+  expect(await run(["skills", "lock", "--wrong", "a".repeat(40)])).toEqual({ code: 2, stdout: "", stderr: USAGE });
+  expect(await run(["skills", "lock", "--pocock", "a".repeat(40), "extra"])).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: USAGE,
+  });
+  expect(await run(["skills", "lock", "--pocock", ""])).toEqual({ code: 2, stdout: "", stderr: USAGE });
   expect(await run(["skills", "verify", "--unknown"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
 });

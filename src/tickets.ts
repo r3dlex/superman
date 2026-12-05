@@ -1,6 +1,6 @@
 // Shared merged-base ticket, open-PR and common-dir claim readers for
 // `superman claim` and `superman next` (spec §5.2, §5.3, §5.4).
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { SupermanConfig } from "./config.ts";
@@ -11,8 +11,6 @@ import { escapeRegex } from "./remote.ts";
 const COMMAND_TIMEOUT_MS = 30_000;
 const OPEN_TICKET_PRS_JQ = "[.[] | {number, head: {ref: .head.ref}}]";
 const MERGED_SPEC_PRS_JQ = "[.[] | select(.merged_at != null) | {merged_at, head: {ref: .head.ref}}]";
-const STATUS_LINE = /^(?:\*\*Status:\*\*|Status:)\s*(.*)$/u;
-const BLOCKED_LINE = /^(?:\*\*Blocked by:\*\*|Blocked by:)\s*(.*)$/u;
 
 export class TrackerError extends Error {
   constructor(
@@ -95,8 +93,15 @@ async function runTool(argv: readonly string[], context: ToolContext, message: s
   return result.stdout;
 }
 
-function parseBlockedBy(raw: string): string[] | null {
-  const trimmed = raw.trim();
+function fieldValue(line: string, label: string): string | undefined {
+  const bold = `**${label}:**`;
+  if (line.startsWith(bold)) return line.slice(bold.length).trim();
+  const plain = `${label}:`;
+  if (line.startsWith(plain)) return line.slice(plain.length).trim();
+  return undefined;
+}
+
+function parseBlockedBy(trimmed: string): string[] | null {
   if (!trimmed) return null;
   if (/^none$/iu.test(trimmed)) return [];
   return trimmed.split(",").map((entry) => entry.trim());
@@ -106,12 +111,20 @@ function parseBaseTicket(path: string, slug: string, number: number, content: st
   const lines = content.split(/\r?\n/u);
   const heading = lines.find((line) => line.startsWith("# "));
   let status = "";
+  let seenBlocked = false;
   let blockedBy: string[] | null = null;
   for (const line of lines) {
-    const statusMatch = STATUS_LINE.exec(line);
-    if (statusMatch && !status) status = statusMatch[1].trim();
-    const blockedMatch = BLOCKED_LINE.exec(line);
-    if (blockedMatch && blockedBy === null) blockedBy = parseBlockedBy(blockedMatch[1]);
+    if (!status) {
+      const nextStatus = fieldValue(line, "Status");
+      if (nextStatus !== undefined) status = nextStatus;
+    }
+    if (!seenBlocked) {
+      const nextBlocked = fieldValue(line, "Blocked by");
+      if (nextBlocked !== undefined) {
+        seenBlocked = true;
+        blockedBy = parseBlockedBy(nextBlocked);
+      }
+    }
   }
   return {
     number,
@@ -139,9 +152,9 @@ export async function readBaseTickets(context: ToolContext, config: SupermanConf
   const baseRef = `origin/${config.forge.baseBranch}`;
   await runTool(["git", "rev-parse", "--verify", baseRef], context, `base ${baseRef} is missing`);
   const trackerRoot = config.tracker?.root ?? ".scratch";
-  const listed = (await runTool(["git", "ls-tree", "-r", "--name-only", baseRef], context, `cannot read ${baseRef}`))
-    .split(/\r?\n/u)
-    .filter(Boolean);
+  const listed = (
+    await runTool(["git", "ls-tree", "-r", "--name-only", baseRef], context, `cannot read ${baseRef}`)
+  ).split(/\r?\n/u);
   const tickets: BaseTicket[] = [];
   for (const path of listed) {
     const location = baseTicketLocation(path, trackerRoot);
@@ -164,7 +177,7 @@ function parsePaginatedArray(raw: string, message: string): unknown[] {
     try {
       page = JSON.parse(line);
     } catch {
-      throw new TrackerError(message, 2);
+      // Non-JSON pages leave `page` undefined and fail the array check below.
     }
     if (!Array.isArray(page)) throw new TrackerError(message, 2);
     for (const item of page) items.push(item);
@@ -230,54 +243,58 @@ export async function resolveClaimsDir(context: ToolContext): Promise<string> {
 }
 
 export function parseClaimRecord(raw: string): ClaimRecord | undefined {
+  let rawJson: unknown;
   try {
-    const parsed = asObject(JSON.parse(raw));
-    if (
-      parsed?.schema !== "superman.claim/1" ||
-      typeof parsed.number !== "number" ||
-      !Number.isInteger(parsed.number) ||
-      parsed.number < 1 ||
-      typeof parsed.ticket !== "string" ||
-      typeof parsed.brought !== "boolean" ||
-      typeof parsed.worktree !== "string" ||
-      typeof parsed.pid !== "number" ||
-      !Number.isInteger(parsed.pid) ||
-      parsed.pid < 1 ||
-      typeof parsed.hostname !== "string" ||
-      !parsed.hostname ||
-      typeof parsed.claimedAt !== "string"
-    ) {
-      return undefined;
-    }
-    return parsed as ClaimRecord;
+    rawJson = JSON.parse(raw);
   } catch {
+    // Malformed JSON is rejected as an unreadable claim record.
+  }
+  const parsed = asObject(rawJson);
+  if (!parsed) return undefined;
+  if (
+    parsed.schema !== "superman.claim/1" ||
+    !Number.isInteger(parsed.number) ||
+    (parsed.number as number) < 1 ||
+    typeof parsed.ticket !== "string" ||
+    typeof parsed.brought !== "boolean" ||
+    typeof parsed.worktree !== "string" ||
+    !Number.isInteger(parsed.pid) ||
+    (parsed.pid as number) < 1 ||
+    typeof parsed.hostname !== "string" ||
+    !parsed.hostname ||
+    typeof parsed.claimedAt !== "string"
+  ) {
     return undefined;
   }
+  return parsed as ClaimRecord;
 }
 
 export function readClaimFile(path: string): ClaimRecord | undefined {
-  if (!existsSync(path)) return undefined;
   try {
     return parseClaimRecord(readFileSync(path, "utf8"));
   } catch {
-    return undefined;
+    // Missing or unreadable claim files are reported as absent/unreadable by callers.
   }
+  return undefined;
 }
 
-function isPidAlive(pid: number): boolean {
+function isPidAlive(pid: number, signal: (target: number) => void): boolean {
   try {
-    process.kill(pid, 0);
+    signal(pid);
     return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 
-export function currentHost(env: Record<string, string | undefined> = process.env): string {
+export function currentHost(
+  env: Record<string, string | undefined> = process.env,
+  getHost: () => string = hostname,
+): string {
   const fromEnv = env.HOSTNAME || env.COMPUTERNAME;
   if (fromEnv) return fromEnv;
   try {
-    return hostname();
+    return getHost();
   } catch {
     return "local";
   }
@@ -286,8 +303,9 @@ export function currentHost(env: Record<string, string | undefined> = process.en
 export function claimLiveness(
   claim: ClaimRecord | undefined,
   env: Record<string, string | undefined> = process.env,
+  signal: (target: number) => void = (pid) => process.kill(pid, 0),
 ): ClaimLiveness {
   if (!claim) return "unknown";
   if (claim.hostname !== currentHost(env)) return "unknown";
-  return isPidAlive(claim.pid) ? "live" : "stale";
+  return isPidAlive(claim.pid, signal) ? "live" : "stale";
 }

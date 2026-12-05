@@ -2,18 +2,7 @@
 // reserves one ticket in the clone's common Git metadata directory across
 // worktrees without editing tracked Status lines.
 import { randomBytes } from "node:crypto";
-import {
-  closeSync,
-  existsSync,
-  linkSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  unlinkSync,
-  writeSync,
-} from "node:fs";
+import { linkSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfigOrFail, type SupermanConfig } from "./config.ts";
 import type { ExecHost } from "./exec.ts";
@@ -33,11 +22,28 @@ import {
   TrackerError,
 } from "./tickets.ts";
 
+export type ClaimFs = {
+  writeExclusive(path: string, content: string): void;
+  link(existingPath: string, newPath: string): void;
+  readUtf8(path: string): string;
+  rename(oldPath: string, newPath: string): void;
+  unlink(path: string): void;
+};
+
+export const DEFAULT_CLAIM_FS: ClaimFs = {
+  writeExclusive: (path, content) => writeFileSync(path, content, { flag: "wx", mode: 0o600 }),
+  link: (existingPath, newPath) => linkSync(existingPath, newPath),
+  readUtf8: (path) => readFileSync(path, "utf8"),
+  rename: (oldPath, newPath) => renameSync(oldPath, newPath),
+  unlink: (path) => unlinkSync(path),
+};
+
 export type ClaimOptions = {
   cwd: string;
   host?: ExecHost;
   env?: Record<string, string | undefined>;
   now?: () => number;
+  fs?: ClaimFs;
   ticket: string;
   release?: boolean;
   reclaim?: boolean;
@@ -45,31 +51,26 @@ export type ClaimOptions = {
 
 export type ClaimResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
 
-function unlinkQuiet(path: string): void {
+function unlinkQuiet(path: string, fs: ClaimFs): void {
   try {
-    unlinkSync(path);
+    fs.unlink(path);
   } catch {
     // Cleanup of temporary lock or tombstone files is best-effort.
   }
 }
 
-function writeClaimAtomically(path: string, record: ClaimRecord): boolean {
+function writeClaimAtomically(path: string, record: ClaimRecord, fs: ClaimFs): boolean {
   const payload = `${JSON.stringify(record, null, 2)}\n`;
   const tempPath = `${path}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
   try {
-    const fd = openSync(tempPath, "wx", 0o600);
-    try {
-      writeSync(fd, payload, undefined, "utf8");
-    } finally {
-      closeSync(fd);
-    }
-    linkSync(tempPath, path);
+    fs.writeExclusive(tempPath, payload);
+    fs.link(tempPath, path);
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
     throw new TrackerError(`cannot write claim file: ${(error as Error).message}`, 2);
   } finally {
-    unlinkQuiet(tempPath);
+    unlinkQuiet(tempPath, fs);
   }
 }
 
@@ -79,34 +80,36 @@ function describeHolder(path: string): string {
   return `pid ${existing.pid} on ${existing.hostname} (${existing.worktree}) since ${existing.claimedAt}`;
 }
 
-function withReclaimLock<T>(claimPath: string, number: number, action: () => T): T {
+function withReclaimLock<T>(claimPath: string, number: number, fs: ClaimFs, action: () => T): T {
   const lockPath = `${claimPath}.reclaim.lock`;
-  let fd: number;
   try {
-    fd = openSync(lockPath, "wx", 0o600);
+    fs.writeExclusive(lockPath, "");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EEXIST") {
       throw new TrackerError(`ticket ${paddedTicket(number)} is already being reclaimed by another worker`);
     }
     throw new TrackerError(`cannot lock reclaim for ticket ${paddedTicket(number)}: ${(error as Error).message}`, 2);
   }
-  closeSync(fd);
   try {
     return action();
   } finally {
-    unlinkQuiet(lockPath);
+    unlinkQuiet(lockPath, fs);
   }
 }
 
-function inspectAndRemoveStale(
-  claimPath: string,
-  number: number,
-  nowMs: number,
-  env: Record<string, string | undefined>,
-): void {
+type StaleCheckInput = {
+  claimPath: string;
+  number: number;
+  nowMs: number;
+  env: Record<string, string | undefined>;
+  fs: ClaimFs;
+};
+
+function inspectAndRemoveStale(input: StaleCheckInput): void {
+  const { claimPath, number, nowMs, env, fs } = input;
   let rawBefore: string;
   try {
-    rawBefore = readFileSync(claimPath, "utf8");
+    rawBefore = fs.readUtf8(claimPath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw new TrackerError(`ticket ${paddedTicket(number)} claim is unreadable; release it explicitly with --release`);
@@ -125,28 +128,27 @@ function inspectAndRemoveStale(
   }
   const tombstone = `${claimPath}.tombstone-${process.pid}-${nowMs}`;
   try {
-    renameSync(claimPath, tombstone);
+    fs.rename(claimPath, tombstone);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw new TrackerError(`cannot reclaim ticket ${paddedTicket(number)}: ${(error as Error).message}`, 2);
   }
-  const rawAfter = readFileSync(tombstone, "utf8");
+  const rawAfter = fs.readUtf8(tombstone);
   if (rawAfter !== rawBefore) {
     try {
-      linkSync(tombstone, claimPath);
+      fs.link(tombstone, claimPath);
     } catch {
       // Another worker already placed a claim at claimPath.
     }
-    unlinkQuiet(tombstone);
+    unlinkQuiet(tombstone, fs);
     throw new TrackerError(`ticket ${paddedTicket(number)} is already claimed by ${describeHolder(claimPath)}`);
   }
-  unlinkQuiet(tombstone);
+  unlinkQuiet(tombstone, fs);
 }
 
-function releaseClaim(claimPath: string, number: number): string {
-  if (!existsSync(claimPath)) throw new TrackerError(`ticket ${paddedTicket(number)} is not claimed`);
+function releaseClaim(claimPath: string, number: number, fs: ClaimFs): string {
   try {
-    unlinkSync(claimPath);
+    fs.unlink(claimPath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       throw new TrackerError(`ticket ${paddedTicket(number)} is not claimed`);
@@ -156,9 +158,18 @@ function releaseClaim(claimPath: string, number: number): string {
   return `claim: released ticket ${paddedTicket(number)}\n`;
 }
 
-function acquireClaim(claimPath: string, record: ClaimRecord, reclaim: boolean, env: ToolContext["env"]): string {
+type AcquireInput = {
+  claimPath: string;
+  record: ClaimRecord;
+  reclaim: boolean;
+  env: ToolContext["env"];
+  fs: ClaimFs;
+};
+
+function acquireClaim(input: AcquireInput): string {
+  const { claimPath, record, reclaim, env, fs } = input;
   const number = record.number;
-  if (writeClaimAtomically(claimPath, record)) {
+  if (writeClaimAtomically(claimPath, record, fs)) {
     return `claim: reserved ticket ${paddedTicket(number)} (${claimPath})\n`;
   }
   if (!reclaim) {
@@ -166,9 +177,9 @@ function acquireClaim(claimPath: string, record: ClaimRecord, reclaim: boolean, 
       `ticket ${paddedTicket(number)} is already claimed by ${describeHolder(claimPath)} (use --reclaim if stale)`,
     );
   }
-  return withReclaimLock(claimPath, number, () => {
-    inspectAndRemoveStale(claimPath, number, Date.parse(record.claimedAt), env);
-    if (!writeClaimAtomically(claimPath, record)) {
+  return withReclaimLock(claimPath, number, fs, () => {
+    inspectAndRemoveStale({ claimPath, number, nowMs: Date.parse(record.claimedAt), env, fs });
+    if (!writeClaimAtomically(claimPath, record, fs)) {
       throw new TrackerError(`ticket ${paddedTicket(number)} is already claimed by ${describeHolder(claimPath)}`);
     }
     return `claim: reclaimed ticket ${paddedTicket(number)} (${claimPath})\n`;
@@ -197,16 +208,17 @@ function matchBaseTicket(baseTickets: BaseTicket[], requested: string, number: n
   return matches[0];
 }
 
-function holderPid(): number {
-  return process.ppid > 1 ? process.ppid : process.pid;
+export function resolveHolderPid(ppid: number, pid: number): number {
+  return ppid > 1 ? ppid : pid;
 }
 
 async function executeClaim(config: SupermanConfig, options: ClaimOptions, context: ToolContext): Promise<string> {
+  const fs = options.fs ?? DEFAULT_CLAIM_FS;
   const number = parseTicketId(options.ticket);
   if (number === undefined) throw new TrackerError(`ticket ${options.ticket} is not a ticket number`);
   const claimsDir = await resolveClaimsDir(context);
   const claimPath = join(claimsDir, `${paddedTicket(number)}.json`);
-  if (options.release) return releaseClaim(claimPath, number);
+  if (options.release) return releaseClaim(claimPath, number, fs);
 
   const baseTickets = await readBaseTickets(context, config);
   const baseTicket = matchBaseTicket(baseTickets, options.ticket, number);
@@ -233,11 +245,11 @@ async function executeClaim(config: SupermanConfig, options: ClaimOptions, conte
     ticket: baseTicket?.path ?? paddedTicket(number),
     brought: baseTicket === undefined,
     worktree: realpathSync(options.cwd),
-    pid: holderPid(),
+    pid: resolveHolderPid(process.ppid, process.pid),
     hostname: currentHost(context.env),
     claimedAt: new Date(nowMs).toISOString(),
   };
-  return acquireClaim(claimPath, record, Boolean(options.reclaim), context.env);
+  return acquireClaim({ claimPath, record, reclaim: Boolean(options.reclaim), env: context.env, fs });
 }
 
 export async function runClaim(options: ClaimOptions): Promise<ClaimResult> {

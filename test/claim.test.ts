@@ -1,11 +1,23 @@
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { hostname, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, test } from "vitest";
+import { type ClaimFs, DEFAULT_CLAIM_FS, resolveHolderPid, runClaim } from "../src/claim.ts";
 import { run } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
+import { claimLiveness, currentHost, parseClaimRecord, parseTicketId, readClaimFile } from "../src/tickets.ts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -246,19 +258,31 @@ function baseRoutes(
   ];
 }
 
-test("live, foreign-host, and corrupted claims fail closed on --reclaim, while dead same-host claims require explicit --reclaim", async () => {
+test("live, foreign-host, and corrupted claims fail closed on --reclaim", async () => {
   const { root, common } = claimFixture();
   const host = fakeHost(baseRoutes(common));
   const env = { PATH: "/bin", HOSTNAME: "host-a" };
 
   const first = await run(["claim", "08"], { cwd: root, host, env, now: () => NOW });
   expect(first.code, first.stderr).toBe(0);
+  const claimsDir = join(common, "superman", "claims");
+  expect(readdirSync(claimsDir)).toEqual(["08.json"]);
+
+  const claimPath = join(claimsDir, "08.json");
+  expect(JSON.parse(readFileSync(claimPath, "utf8"))).toMatchObject({
+    schema: "superman.claim/1",
+    number: 8,
+    ticket: TICKET_08,
+    brought: false,
+    pid: resolveHolderPid(process.ppid, process.pid),
+    hostname: "host-a",
+    claimedAt: new Date(NOW).toISOString(),
+  });
 
   const stealLive = await run(["claim", "08", "--reclaim"], { cwd: root, host, env, now: () => NOW + 1000 });
   expect(stealLive.code).toBe(1);
   expect(stealLive.stderr).toContain("live claim");
 
-  // Foreign host fails closed on --reclaim instead of stealing.
   const foreign = await run(["claim", "08", "--reclaim"], {
     cwd: root,
     host,
@@ -267,27 +291,43 @@ test("live, foreign-host, and corrupted claims fail closed on --reclaim, while d
   });
   expect(foreign.code).toBe(1);
   expect(foreign.stderr).toContain("cannot be proven stale");
+  expect(foreign.stderr).toContain("on host-a");
+  expect(foreign.stderr).toContain(new Date(NOW).toISOString());
 
-  // Corrupted claim file fails closed on --reclaim (requires explicit --release).
-  const claimPath = join(common, "superman", "claims", "08.json");
-  const saved = JSON.parse(readFileSync(claimPath, "utf8")) as Record<string, unknown>;
   writeFileSync(claimPath, "{corrupt");
   const corrupt = await run(["claim", "08", "--reclaim"], { cwd: root, host, env, now: () => NOW + 3000 });
   expect(corrupt.code).toBe(1);
   expect(corrupt.stderr).toContain("cannot be proven stale");
+  expect(corrupt.stderr).toContain("an unreadable claim record");
+});
 
-  // Dead PID on same host cannot be implicitly stolen, only explicitly reclaimed.
+test("dead same-host claims require explicit --reclaim, clean temporary files, and release cleanly", async () => {
+  const { root, common } = claimFixture();
+  const host = fakeHost(baseRoutes(common));
+  const env = { PATH: "/bin", HOSTNAME: "host-a" };
+  const claimsDir = join(common, "superman", "claims");
+  const claimPath = join(claimsDir, "08.json");
+
+  expect((await run(["claim", "08"], { cwd: root, host, env, now: () => NOW })).code).toBe(0);
+  const saved = JSON.parse(readFileSync(claimPath, "utf8")) as Record<string, unknown>;
   saved.pid = deadPid();
   writeFileSync(claimPath, JSON.stringify(saved));
+
   const implicit = await run(["claim", "08"], { cwd: root, host, env, now: () => NOW + 4000 });
   expect(implicit.code).toBe(1);
   expect(implicit.stderr).toContain("--reclaim");
+  expect(implicit.stderr).toContain(`pid ${String(saved.pid)} on host-a`);
 
   const recovered = await run(["claim", "08", "--reclaim"], { cwd: root, host, env, now: () => NOW + 5000 });
   expect(recovered.code, recovered.stderr).toBe(0);
+  expect(readdirSync(claimsDir)).toEqual(["08.json"]);
+
+  const released = await run(["claim", "08", "--release"], { cwd: root, host, env });
+  expect(released).toEqual({ code: 0, stdout: "claim: released ticket 08\n", stderr: "" });
+  expect(existsSync(claimPath)).toBe(false);
 });
 
-test("claim reserves a brought ticket number only when no base ticket, live claim, or open PR holds it", async () => {
+test("claim reserves a brought ticket number only when no base ticket or open PR holds it", async () => {
   const { root, common } = claimFixture();
   const host = fakeHost(
     baseRoutes(common, {
@@ -298,33 +338,51 @@ test("claim reserves a brought ticket number only when no base ticket, live clai
       ],
     }),
   );
+  const env = { PATH: "/bin", HOSTNAME: "host-a" };
 
-  const ok = await run(["claim", "77"], { cwd: root, host, env: { PATH: "/bin", HOSTNAME: "host-a" }, now: () => NOW });
+  const ok = await run(["claim", "77"], { cwd: root, host, env, now: () => NOW });
   expect(ok.code, ok.stderr).toBe(0);
-  const record = JSON.parse(readFileSync(join(common, "superman", "claims", "77.json"), "utf8")) as {
-    brought: boolean;
-    number: number;
-  };
-  expect(record).toMatchObject({ brought: true, number: 77 });
-
-  const conflict = await run(["claim", "78"], {
-    cwd: root,
-    host,
-    env: { PATH: "/bin", HOSTNAME: "host-a" },
-    now: () => NOW,
+  expect(JSON.parse(readFileSync(join(common, "superman", "claims", "77.json"), "utf8"))).toMatchObject({
+    brought: true,
+    number: 77,
+    ticket: "77",
   });
+
+  const conflict = await run(["claim", "78"], { cwd: root, host, env, now: () => NOW });
   expect(conflict.code).toBe(1);
   expect(conflict.stderr).toContain("open PR #10");
+});
 
-  // Passing a brought-ticket path whose number already exists on base is refused.
-  const wrongPath = await run(["claim", ".scratch/superman-v0/issues/08-other-bug.md"], {
+test("claim validates base and brought ticket paths including leading ./ normalization", async () => {
+  const { root, common } = claimFixture();
+  const host = fakeHost(baseRoutes(common, { baseFiles: [TICKET_08] }));
+  const env = { PATH: "/bin", HOSTNAME: "host-a" };
+
+  const wrongPath = await run(["claim", ".scratch/superman-v0/issues/08-other-bug.md"], { cwd: root, host, env });
+  expect(wrongPath.code).toBe(1);
+  expect(wrongPath.stderr).toContain(`already exists on base as ${TICKET_08}`);
+
+  const midDotSlash = await run(["claim", ".scratch/superman-v0/./issues/08-pinned-pocock-skills-and-next.md"], {
     cwd: root,
     host,
-    env: { PATH: "/bin", HOSTNAME: "host-a" },
-    now: () => NOW,
+    env,
   });
-  expect(wrongPath.code).toBe(1);
-  expect(wrongPath.stderr).toContain("already exists on base");
+  expect(midDotSlash.code).toBe(1);
+  expect(midDotSlash.stderr).toContain(`already exists on base as ${TICKET_08}`);
+
+  const broughtByPath = await run(["claim", ".scratch/superman-v0/issues/79-brought.md"], { cwd: root, host, env });
+  expect(broughtByPath.code, broughtByPath.stderr).toBe(0);
+  const broughtRecord = JSON.parse(readFileSync(join(common, "superman", "claims", "79.json"), "utf8")) as {
+    brought: boolean;
+    ticket: string;
+    claimedAt: string;
+  };
+  expect(broughtRecord.brought).toBe(true);
+  expect(broughtRecord.ticket).toBe("79");
+  expect(Number.isNaN(Date.parse(broughtRecord.claimedAt))).toBe(false);
+
+  const exactPath = await run(["claim", `./${TICKET_08}`], { cwd: root, host, env, now: () => NOW });
+  expect(exactPath.code, exactPath.stderr).toBe(0);
 });
 
 test("claim refuses resolved, post-v0, zero ticket numbers, invalid flags, and releasing unclaimed tickets", async () => {
@@ -362,4 +420,362 @@ test("claim refuses resolved, post-v0, zero ticket numbers, invalid flags, and r
   const missing = await run(["claim", "08", "--release"], { cwd: root, host: resolvedHost, env: { PATH: "/bin" } });
   expect(missing.code).toBe(1);
   expect(missing.stderr).toContain("not claimed");
+});
+
+test("claim rejects ambiguous multi-spec ticket numbers unless a path disambiguates them, and handles config/host/rethrow errors", async () => {
+  const emptyDir = mkdtempSync(join(tmpdir(), "superman-claim-noconfig-"));
+  directories.push(emptyDir);
+  const { root, common } = claimFixture();
+  const emptyHost = fakeHost([]);
+  const missingCfg = await runClaim({ cwd: emptyDir, host: emptyHost, ticket: "08" });
+  expect(missingCfg.code).toBe(2);
+  expect(missingCfg.stderr).toContain("superman.config.json");
+  expect(await runClaim({ cwd: root, ticket: "08" })).toEqual({ code: 2, stdout: "", stderr: "claim: no exec host\n" });
+
+  const throwingHost: ExecHost = {
+    Command: class {
+      constructor() {
+        throw new Error("boom-claim");
+      }
+    } as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/fake",
+  };
+  await expect(runClaim({ cwd: root, host: throwingHost, ticket: "08" })).rejects.toThrow("boom-claim");
+
+  const pathA = ".scratch/spec-a/issues/08-a.md";
+  const pathB = ".scratch/spec-b/issues/08-b.md";
+  const body = "# 08: Spec\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n";
+  const host = fakeHost([
+    { program: "git", args: ["rev-parse", "--git-common-dir"], stdout: `${common}\n` },
+    { program: "git", args: ["rev-parse", "--verify", "origin/main"], stdout: `${"a".repeat(40)}\n` },
+    { program: "git", args: ["ls-tree", "-r", "--name-only", "origin/main"], stdout: `${pathA}\n${pathB}\n` },
+    { program: "git", args: ["show", `origin/main:${pathA}`], stdout: body },
+    { program: "git", args: ["show", `origin/main:${pathB}`], stdout: body },
+    {
+      program: "gh",
+      args: [
+        "api",
+        "--paginate",
+        "--jq",
+        "[.[] | {number, head: {ref: .head.ref}}]",
+        "repos/r3dlex/superman/pulls?state=open&per_page=100",
+      ],
+      stdout: "[]\n",
+    },
+  ]);
+
+  const ambiguous = await runClaim({ cwd: root, host, env: { PATH: "/bin", HOSTNAME: "host-a" }, ticket: "08" });
+  expect(ambiguous.code).toBe(1);
+  expect(ambiguous.stderr).toContain(`ambiguous across specs: ${pathA}, ${pathB}`);
+
+  const disambiguated = await runClaim({ cwd: root, host, env: { PATH: "/bin", HOSTNAME: "host-a" }, ticket: pathA });
+  expect(disambiguated.code, disambiguated.stderr).toBe(0);
+});
+
+function errno(code: string, message: string): NodeJS.ErrnoException {
+  return Object.assign(new Error(message), { code });
+}
+
+function staleClaimFixture() {
+  const { root, common } = claimFixture();
+  const host = fakeHost(baseRoutes(common));
+  const env = { PATH: "/bin", HOSTNAME: "host-a" };
+  const claimsDir = join(common, "superman", "claims");
+  const claimPath = join(claimsDir, "08.json");
+  const staleRecord = {
+    schema: "superman.claim/1",
+    number: 8,
+    ticket: TICKET_08,
+    brought: false,
+    worktree: root,
+    pid: deadPid(),
+    hostname: "host-a",
+    claimedAt: new Date(NOW).toISOString(),
+  };
+  const freshText = `${JSON.stringify({ ...staleRecord, pid: process.pid, claimedAt: new Date(NOW + 9999).toISOString() }, null, 2)}\n`;
+  const resetStale = () => {
+    mkdirSync(claimsDir, { recursive: true });
+    writeFileSync(claimPath, `${JSON.stringify(staleRecord, null, 2)}\n`);
+  };
+  return { root, host, env, claimsDir, claimPath, freshText, resetStale };
+}
+
+test("claim surfaces non-EEXIST write/release/reclaim-lock errors with exit 2 and lock contention with exit 1", async () => {
+  const { root, host, env, claimPath, resetStale } = staleClaimFixture();
+
+  const writeFail = await runClaim({
+    cwd: root,
+    host,
+    env,
+    ticket: "08",
+    fs: {
+      ...DEFAULT_CLAIM_FS,
+      writeExclusive() {
+        throw errno("EACCES", "permission denied");
+      },
+    },
+  });
+  expect(writeFail.code).toBe(2);
+  expect(writeFail.stderr).toContain("cannot write claim file: permission denied");
+
+  const releaseFail = await runClaim({
+    cwd: root,
+    host,
+    env,
+    ticket: "08",
+    release: true,
+    fs: {
+      ...DEFAULT_CLAIM_FS,
+      unlink() {
+        throw errno("EPERM", "cannot unlink");
+      },
+    },
+  });
+  expect(releaseFail.code).toBe(2);
+  expect(releaseFail.stderr).toContain("cannot release ticket 08: cannot unlink");
+
+  resetStale();
+  const lockPath = `${claimPath}.reclaim.lock`;
+  writeFileSync(lockPath, "");
+  const lockBusy = await runClaim({ cwd: root, host, env, ticket: "08", reclaim: true, now: () => NOW });
+  expect(lockBusy.code).toBe(1);
+  expect(lockBusy.stderr).toContain("already being reclaimed by another worker");
+  rmSync(lockPath);
+
+  const lockFailFs: ClaimFs = {
+    ...DEFAULT_CLAIM_FS,
+    writeExclusive(path: string, content: string) {
+      if (path.endsWith(".reclaim.lock")) throw errno("ENOSPC", "disk full");
+      DEFAULT_CLAIM_FS.writeExclusive(path, content);
+    },
+  };
+  const lockFail = await runClaim({
+    cwd: root,
+    host,
+    env,
+    ticket: "08",
+    reclaim: true,
+    now: () => NOW,
+    fs: lockFailFs,
+  });
+  expect(lockFail.code).toBe(2);
+  expect(lockFail.stderr).toContain("cannot lock reclaim for ticket 08: disk full");
+});
+
+test("reclaim handles readUtf8 ENOENT races and EACCES unreadable claim errors", async () => {
+  const { root, host, env, resetStale } = staleClaimFixture();
+
+  resetStale();
+  const readEnoent = await runClaim({
+    cwd: root,
+    host,
+    env,
+    ticket: "08",
+    reclaim: true,
+    now: () => NOW + 1,
+    fs: {
+      ...DEFAULT_CLAIM_FS,
+      readUtf8(path: string) {
+        DEFAULT_CLAIM_FS.unlink(path);
+        throw errno("ENOENT", "gone");
+      },
+    },
+  });
+  expect(readEnoent.code, readEnoent.stderr).toBe(0);
+
+  resetStale();
+  const readFail = await runClaim({
+    cwd: root,
+    host,
+    env,
+    ticket: "08",
+    reclaim: true,
+    now: () => NOW + 2,
+    fs: {
+      ...DEFAULT_CLAIM_FS,
+      readUtf8() {
+        throw errno("EACCES", "unreadable");
+      },
+    },
+  });
+  expect(readFail.code).toBe(1);
+  expect(readFail.stderr).toContain("claim is unreadable; release it explicitly with --release");
+});
+
+test("reclaim handles rename ENOENT races and non-ENOENT rename errors", async () => {
+  const { root, host, env, resetStale } = staleClaimFixture();
+
+  resetStale();
+  const renameEnoent = await runClaim({
+    cwd: root,
+    host,
+    env,
+    ticket: "08",
+    reclaim: true,
+    now: () => NOW + 3,
+    fs: {
+      ...DEFAULT_CLAIM_FS,
+      rename(oldPath: string) {
+        DEFAULT_CLAIM_FS.unlink(oldPath);
+        throw errno("ENOENT", "gone");
+      },
+    },
+  });
+  expect(renameEnoent.code, renameEnoent.stderr).toBe(0);
+
+  resetStale();
+  const renameFail = await runClaim({
+    cwd: root,
+    host,
+    env,
+    ticket: "08",
+    reclaim: true,
+    now: () => NOW + 4,
+    fs: {
+      ...DEFAULT_CLAIM_FS,
+      rename() {
+        throw errno("EACCES", "rename denied");
+      },
+    },
+  });
+  expect(renameFail.code).toBe(2);
+  expect(renameFail.stderr).toContain("cannot reclaim ticket 08: rename denied");
+});
+
+test("reclaim restores a concurrent winner on rawAfter mismatch and fails if another worker wins final link", async () => {
+  const { root, host, env, claimsDir, claimPath, freshText, resetStale } = staleClaimFixture();
+
+  resetStale();
+  let writeCalls = 0;
+  const swapped = await runClaim({
+    cwd: root,
+    host,
+    env,
+    ticket: "08",
+    reclaim: true,
+    now: () => NOW + 5,
+    fs: {
+      ...DEFAULT_CLAIM_FS,
+      writeExclusive(path: string, content: string) {
+        writeCalls += 1;
+        DEFAULT_CLAIM_FS.writeExclusive(path, content);
+      },
+      rename(oldPath: string, newPath: string) {
+        writeFileSync(oldPath, freshText);
+        DEFAULT_CLAIM_FS.rename(oldPath, newPath);
+      },
+    },
+  });
+  expect(swapped.code).toBe(1);
+  expect(writeCalls).toBe(2);
+  expect(swapped.stderr).toContain(`already claimed by pid ${process.pid} on host-a`);
+  expect(readFileSync(claimPath, "utf8")).toBe(freshText);
+  expect(readdirSync(claimsDir)).toEqual(["08.json"]);
+
+  resetStale();
+  let linkCalls = 0;
+  const secondRace = await runClaim({
+    cwd: root,
+    host,
+    env,
+    ticket: "08",
+    reclaim: true,
+    now: () => NOW + 6,
+    fs: {
+      ...DEFAULT_CLAIM_FS,
+      link(existingPath: string, newPath: string) {
+        linkCalls += 1;
+        if (linkCalls === 2) writeFileSync(newPath, freshText);
+        DEFAULT_CLAIM_FS.link(existingPath, newPath);
+      },
+    },
+  });
+  expect(secondRace.code).toBe(1);
+  expect(secondRace.stderr).toContain(`already claimed by pid ${process.pid} on host-a`);
+});
+
+test("ticket and host helpers validate holder pid, ticket IDs, host fallbacks, and EPERM liveness", () => {
+  expect(resolveHolderPid(42, 99)).toBe(42);
+  expect(resolveHolderPid(1, 99)).toBe(99);
+  expect(resolveHolderPid(0, 99)).toBe(99);
+
+  expect(parseTicketId("01")).toBe(1);
+  expect(parseTicketId("00")).toBeUndefined();
+  expect(parseTicketId("abc")).toBeUndefined();
+  expect(parseTicketId("x08-foo")).toBeUndefined();
+
+  expect(currentHost({ HOSTNAME: "h1" })).toBe("h1");
+  expect(currentHost({ COMPUTERNAME: "c1" })).toBe("c1");
+  expect(currentHost({})).toBe(hostname());
+  expect(
+    currentHost({}, () => {
+      throw new Error("NotCapable");
+    }),
+  ).toBe("local");
+
+  const validRecord = {
+    schema: "superman.claim/1" as const,
+    number: 1,
+    ticket: TICKET_08,
+    brought: false,
+    worktree: "/tmp/wt",
+    pid: 1,
+    hostname: "h1",
+    claimedAt: new Date(NOW).toISOString(),
+  };
+  expect(claimLiveness(undefined, { HOSTNAME: "h1" })).toBe("unknown");
+  expect(
+    claimLiveness(validRecord, { HOSTNAME: "h1" }, () => {
+      throw errno("EPERM", "denied");
+    }),
+  ).toBe("live");
+  expect(
+    claimLiveness(validRecord, { HOSTNAME: "h1" }, () => {
+      throw errno("ESRCH", "missing");
+    }),
+  ).toBe("stale");
+});
+
+test("parseClaimRecord and readClaimFile validate every field and tolerate missing/unreadable files", () => {
+  const validRecord = {
+    schema: "superman.claim/1" as const,
+    number: 1,
+    ticket: TICKET_08,
+    brought: false,
+    worktree: "/tmp/wt",
+    pid: 1,
+    hostname: "h1",
+    claimedAt: new Date(NOW).toISOString(),
+  };
+  expect(parseClaimRecord(JSON.stringify(validRecord))).toEqual(validRecord);
+  expect(parseClaimRecord("{bad")).toBeUndefined();
+  expect(parseClaimRecord("null")).toBeUndefined();
+
+  const invalidCases: Record<string, unknown>[] = [
+    { ...validRecord, schema: "wrong" },
+    { ...validRecord, number: "1" },
+    { ...validRecord, number: 1.5 },
+    { ...validRecord, number: 0 },
+    { ...validRecord, ticket: 8 },
+    { ...validRecord, brought: "false" },
+    { ...validRecord, worktree: 8 },
+    { ...validRecord, pid: "1" },
+    { ...validRecord, pid: 1.5 },
+    { ...validRecord, pid: 0 },
+    { ...validRecord, hostname: 8 },
+    { ...validRecord, hostname: "" },
+    { ...validRecord, claimedAt: 8 },
+  ];
+  for (const invalid of invalidCases) {
+    expect(parseClaimRecord(JSON.stringify(invalid)), JSON.stringify(invalid)).toBeUndefined();
+  }
+
+  const tempDir = mkdtempSync(join(tmpdir(), "superman-read-claim-"));
+  directories.push(tempDir);
+  expect(readClaimFile(join(tempDir, "missing.json"))).toBeUndefined();
+  expect(readClaimFile(tempDir)).toBeUndefined();
+  const validPath = join(tempDir, "01.json");
+  writeFileSync(validPath, JSON.stringify(validRecord));
+  expect(readClaimFile(validPath)).toEqual(validRecord);
 });

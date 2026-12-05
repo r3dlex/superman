@@ -80,8 +80,7 @@ function discoverUpstreamSkillDirs(treePaths: string[], configured: string[]): M
   for (const path of treePaths) {
     if (!path.startsWith("skills/") || !path.endsWith("/SKILL.md")) continue;
     const dir = path.slice(0, -"/SKILL.md".length);
-    const name = dir.split("/").at(-1);
-    if (!name) continue;
+    const name = dir.split("/").at(-1) as string;
     const list = byName.get(name) ?? [];
     list.push(dir);
     byName.set(name, list);
@@ -91,8 +90,7 @@ function discoverUpstreamSkillDirs(treePaths: string[], configured: string[]): M
     const matches = byName.get(name) ?? [];
     if (matches.length === 0) throw new SkillsFailure(`missing Pocock skill ${name} at pinned commit`, 1);
     if (matches.length > 1) throw new SkillsFailure(`ambiguous Pocock skill ${name}: ${matches.join(", ")}`, 1);
-    const first = matches[0];
-    if (first) resolved.set(name, first);
+    resolved.set(name, matches[0] as string);
   }
   return resolved;
 }
@@ -110,9 +108,7 @@ async function fetchUpstreamPocock(
     await runGit(["fetch", "--depth", "1", POCOCK_GIT_URL, sha], git, `cannot fetch ${POCOCK_REPO} at ${sha}`);
     const listed = (
       await runGit(["ls-tree", "-r", "--name-only", sha, "--", "skills"], git, `cannot read tree for ${sha}`)
-    )
-      .split(/\r?\n/u)
-      .filter(Boolean);
+    ).split(/\r?\n/u);
     const skillDirs = discoverUpstreamSkillDirs(listed, configured);
     const selectedDirs = [...skillDirs.values()];
     const selectedPaths = listed.filter((path) => selectedDirs.some((dir) => path.startsWith(`${dir}/`))).sort();
@@ -125,7 +121,7 @@ async function fetchUpstreamPocock(
     }
     return { files, hashes: sortedRecord(hashes), skillDirs };
   } finally {
-    rmSync(temp, { recursive: true, force: true });
+    rmSync(temp, { recursive: true });
   }
 }
 
@@ -136,7 +132,7 @@ function buildClaudeSettings(cwd: string, skills: SkillsConfig, marketplaceName:
   marketplaces[marketplaceName] = { source: { source: "github", repo: skills.catalog.repo } };
   const enabledPlugins = { ...(asObject(existing.enabledPlugins) ?? {}) };
   enabledPlugins[`pocock@${marketplaceName}`] = true;
-  if (skills.overlay.length) enabledPlugins[`superman@${marketplaceName}`] = true;
+  enabledPlugins[`superman@${marketplaceName}`] = true;
 
   const updated: Record<string, unknown> = {
     ...existing,
@@ -157,7 +153,7 @@ function copySkillsTree(cwd: string, skills: SkillsConfig, snapshot: UpstreamSna
   const allowedNames = new Set([...skills.pocock, ...skills.overlay]);
   for (const entry of readdirSync(targetRoot, { withFileTypes: true })) {
     if (!allowedNames.has(entry.name)) {
-      rmSync(join(targetRoot, entry.name), { recursive: true, force: true });
+      rmSync(join(targetRoot, entry.name), { recursive: true });
     }
   }
   for (const [name, sourceDir] of snapshot.skillDirs.entries()) {
@@ -210,8 +206,7 @@ function buildUpdatedCatalog(
     throw new SkillsFailure(".claude-plugin/marketplace.json must have exactly one pocock plugin entry", 1);
   }
   const skillSubdirs = skills.pocock.map((name) => {
-    const dir = snapshot.skillDirs.get(name);
-    if (!dir) throw new SkillsFailure(`missing Pocock skill ${name} at pinned commit`, 1);
+    const dir = snapshot.skillDirs.get(name) as string;
     return `./${dir.slice("skills/".length)}`;
   });
   const updatedPlugins = marketplace.plugins.map((plugin) => {

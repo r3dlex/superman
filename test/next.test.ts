@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
+import { loadConfigOrFail } from "../src/config.ts";
 import type { ExecHost } from "../src/exec.ts";
+import { runNext } from "../src/next.ts";
+import { readBaseTickets, readOpenTicketPrs } from "../src/tickets.ts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -233,4 +236,292 @@ test("next fails with exit 2 when base or forge queries fail", async () => {
   const result = await run(["next"], { cwd: root, host, env: { PATH: "/bin" } });
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("base origin/main is missing");
+});
+
+test("next ignores non-claim files, non-ticket paths, and sorts eligible tickets deterministically", async () => {
+  const { root, common } = nextFixture();
+  const claimsDir = join(common, "superman", "claims");
+  mkdirSync(claimsDir, { recursive: true });
+  writeFileSync(join(claimsDir, "README.txt"), "note\n");
+  writeFileSync(join(claimsDir, "tmp03.json"), "{}\n");
+  writeFileSync(join(claimsDir, "03.json.bak"), "{}\n");
+
+  const decoy = "# 99: Decoy\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n";
+  const host = fakeHost(
+    routesFor(common, {
+      baseTickets: {
+        "README.md": decoy,
+        "outside/superman-v0/issues/99-outside.md": decoy,
+        ".scratch/superman-v0/issues/01-note.txt": decoy,
+        ".scratch/superman-v0/issues/99-nested/extra.md": decoy,
+        ".scratch/superman-v0/other/01-other.md": decoy,
+        ".scratch/superman-v0/issues/foo01-bar.md": decoy,
+        ".scratch//issues/01-empty-slug.md": decoy,
+        ".scratch/superman-v0/issues/00-zero.md": decoy,
+        ".scratch/spec-a/issues/12-no-status.md": "# 12: Missing status\n\n**Blocked by:** None\n",
+        ".scratch/spec-a/issues/09-last.md":
+          "# 09: Nine   \n\n**Blocked by:**   None   \n\n**Status:**   ready-for-agent   \n\n**Status:** resolved\n**Blocked by:** 99\n",
+        ".scratch/spec-b/issues/08-second.md": "# 08: Eight B\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n",
+        ".scratch/spec-a/issues/08-first.md": "No heading\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n",
+        ".scratch/spec-b/issues/03-third.md": "# 03: Three\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n",
+      },
+    }),
+  );
+
+  const result = await run(["next"], { cwd: root, host, env: { PATH: "/bin" } });
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stdout).toBe(
+    [
+      "03 .scratch/spec-b/issues/03-third.md — 03: Three",
+      "08 .scratch/spec-a/issues/08-first.md — ticket 08",
+      "08 .scratch/spec-b/issues/08-second.md — 08: Eight B",
+      "09 .scratch/spec-a/issues/09-last.md — 09: Nine",
+      "",
+    ].join("\n"),
+  );
+});
+
+test("next fails closed on duplicate open numbers, blank first blockers, and non-spec or boundary-mismatch blockers", async () => {
+  const { root, common } = nextFixture();
+  const host = fakeHost(
+    routesFor(common, {
+      baseTickets: {
+        ".scratch/spec-c/issues/01-done.md": "# 01: Done\n\n**Blocked by:** None\n\n**Status:** resolved\n",
+        ".scratch/spec-c/issues/01-reopened.md": "# 01: Reopened\n\n**Blocked by:** 99\n\n**Status:** blocked\n",
+        ".scratch/spec-c/issues/02-still-blocked.md":
+          "# 02: Blocked\n\n**Blocked by:** 01\n\n**Status:** ready-for-agent\n",
+        ".scratch/spec-d/issues/01-done.md": "# 01: Done\n\n**Blocked by:** None\n\n**Status:** resolved\n",
+        ".scratch/spec-d/issues/02-blank-then-none.md":
+          "# 02: Blank\n\n**Blocked by:**   \n\n**Status:** ready-for-agent\n\nBlocked by: None\n",
+        ".scratch/spec-d/issues/03-non-spec-pr.md":
+          "# 03: Chore\n\n**Blocked by:** chore/other\n\n**Status:** ready-for-agent\n",
+        ".scratch/spec-d/issues/04-prefix-spec.md":
+          "# 04: Prefix\n\n**Blocked by:** xspec/ok\n\n**Status:** ready-for-agent\n",
+        ".scratch/spec-d/issues/05-nested-spec.md":
+          "# 05: Nested\n\n**Blocked by:** spec/ok/extra\n\n**Status:** ready-for-agent\n",
+        ".scratch/spec-d/issues/06-plus-num.md": "# 06: Plus\n\n**Blocked by:** +01\n\n**Status:** ready-for-agent\n",
+        ".scratch/spec-d/issues/07-exp-num.md": "# 07: Exp\n\n**Blocked by:** 1e0\n\n**Status:** ready-for-agent\n",
+        ".scratch/spec-d/issues/10-none-extra.md":
+          "# 10: NoneExtra\n\n**Blocked by:** None-extra\n\n**Status:** ready-for-agent\n",
+        ".scratch/spec-d/issues/11-xnone.md": "# 11: XNone\n\n**Blocked by:** xnone\n\n**Status:** ready-for-agent\n",
+        ".scratch/spec-d/issues/12-unmerged-spec.md":
+          "# 12: Unmerged spec\n\n**Blocked by:** spec/not-merged\n\n**Status:** ready-for-agent\n",
+      },
+      closedPrs: [
+        { merged_at: "2026-12-04T22:30:00Z", head: { ref: "chore/other" } },
+        { merged_at: "2026-12-04T22:30:00Z", head: { ref: "xspec/ok" } },
+        { merged_at: "2026-12-04T22:30:00Z", head: { ref: "spec/ok/extra" } },
+      ],
+    }),
+  );
+
+  const result = await run(["next"], { cwd: root, host, env: { PATH: "/bin" } });
+  expect(result).toEqual({ code: 0, stdout: "next: no eligible tickets\n", stderr: "" });
+});
+
+test("next handles missing config/host, raw host errors, and default process.env forwarding", async () => {
+  const emptyDir = mkdtempSync(join(tmpdir(), "superman-next-noconfig-"));
+  directories.push(emptyDir);
+  const noCfg = await runNext({ cwd: emptyDir, host: fakeHost([]) });
+  expect(noCfg.code).toBe(2);
+  expect(noCfg.stderr).toContain("superman.config.json");
+
+  const { root, common } = nextFixture();
+  expect(await runNext({ cwd: root })).toEqual({ code: 2, stdout: "", stderr: "next: no exec host\n" });
+
+  const throwingHost: ExecHost = {
+    Command: class {
+      constructor() {
+        throw new Error("boom-next");
+      }
+    } as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/fake",
+  };
+  await expect(runNext({ cwd: root, host: throwingHost })).rejects.toThrow("boom-next");
+
+  let seenEnv: Record<string, string> | undefined;
+  let seenClearEnv: boolean | undefined;
+  const baseHost = fakeHost(routesFor(common, { baseTickets: {} }));
+  const spyHost: ExecHost = {
+    Command: class {
+      private readonly inner: { spawn: () => unknown };
+      constructor(program: string, options: { args: string[]; env?: Record<string, string>; clearEnv?: boolean }) {
+        seenEnv = options.env;
+        seenClearEnv = options.clearEnv;
+        this.inner = new baseHost.Command(program, options as never);
+      }
+      spawn() {
+        return this.inner.spawn();
+      }
+    } as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/fake",
+  };
+  const defaultEnvRes = await runNext({ cwd: root, host: spyHost });
+  expect(defaultEnvRes.code).toBe(0);
+  expect(seenClearEnv).toBe(true);
+  expect(seenEnv).toBeDefined();
+});
+
+test("next honors default and custom tracker roots, branch templates, and blank NDJSON lines", async () => {
+  const { root, common } = nextFixture();
+  const cfg = JSON.parse(valid) as Record<string, unknown>;
+  delete cfg.tracker;
+  delete cfg.branches;
+  writeFileSync(join(root, "superman.config.json"), JSON.stringify(cfg));
+  const fallbackHost = fakeHost([
+    ...routesFor(common, {
+      baseTickets: {
+        ".scratch/demo/issues/01-a.md": "# 01: A\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n",
+      },
+    }).slice(0, -2),
+    {
+      program: "gh",
+      args: [
+        "api",
+        "--paginate",
+        "--jq",
+        "[.[] | {number, head: {ref: .head.ref}}]",
+        "repos/r3dlex/superman/pulls?state=open&per_page=100",
+      ],
+      stdout: '[{"number":1,"head":{"ref":"ticket/demo-01"}}]\n   \n',
+    },
+  ]);
+  expect((await runNext({ cwd: root, host: fallbackHost, env: { PATH: "/bin" } })).stdout).toBe(
+    "next: no eligible tickets\n",
+  );
+
+  const customCfg = JSON.parse(valid) as Record<string, unknown>;
+  customCfg.tracker = { kind: "local", root: "sub/tracker//" };
+  customCfg.branches = { spec: "spec/{slug}", ticket: "work/{slug}-{nn}" };
+  writeFileSync(join(root, "superman.config.json"), JSON.stringify(customCfg));
+  const customHost = fakeHost(
+    routesFor(common, {
+      baseTickets: {
+        "sub/tracker/demo/issues/01-one.md": "# 01: One\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n",
+        "sub/tracker/demo/issues/02-two.md": "# 02: Two\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n",
+      },
+      openPrs: [
+        { number: 1, head: { ref: "work/demo-01" } },
+        { number: 2, head: { ref: "work/demo-00" } },
+      ],
+    }),
+  );
+  const customRes = await runNext({ cwd: root, host: customHost, env: { PATH: "/bin" } });
+  expect(customRes.code, customRes.stderr).toBe(0);
+  expect(customRes.stdout).toBe("02 sub/tracker/demo/issues/02-two.md — 02: Two\n");
+});
+
+test("next ignores malformed branch templates without placeholders and rejects empty git common-dir", async () => {
+  const { root, common } = nextFixture();
+  const customCfg = JSON.parse(valid) as Record<string, unknown>;
+  for (const template of ["ticket/{nn}", "ticket/{slug}", "ticket/literal"]) {
+    customCfg.branches = { spec: "spec/{slug}", ticket: template };
+    writeFileSync(join(root, "superman.config.json"), JSON.stringify(customCfg));
+    const tHost = fakeHost(
+      routesFor(common, {
+        baseTickets: {
+          ".scratch/demo/issues/01-one.md": "# 01: One\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n",
+        },
+        openPrs: [
+          { number: 1, head: { ref: "ticket/01" } },
+          { number: 2, head: { ref: "ticket/demo" } },
+          { number: 3, head: { ref: "ticket/literal" } },
+        ],
+      }),
+    );
+    expect((await runNext({ cwd: root, host: tHost, env: { PATH: "/bin" } })).stdout).toBe(
+      "01 .scratch/demo/issues/01-one.md — 01: One\n",
+    );
+  }
+
+  writeFileSync(join(root, "superman.config.json"), valid);
+  expect(
+    await runNext({
+      cwd: root,
+      host: fakeHost([{ program: "git", args: ["rev-parse", "--git-common-dir"], stdout: "   \n" }]),
+      env: { PATH: "/bin" },
+    }),
+  ).toEqual({ code: 2, stdout: "", stderr: "next: cannot resolve git common dir\n" });
+});
+
+test("next rejects malformed open and closed forge API responses with exit 2", async () => {
+  const { root, common } = nextFixture();
+  const openArgs = [
+    "api",
+    "--paginate",
+    "--jq",
+    "[.[] | {number, head: {ref: .head.ref}}]",
+    "repos/r3dlex/superman/pulls?state=open&per_page=100",
+  ];
+  for (const stdout of [
+    "",
+    "not-json\n",
+    "{}\n",
+    "[null]\n",
+    '[{"number":"bad","head":{"ref":"ticket/demo-01"}}]\n',
+    '[{"number":1,"head":null}]\n',
+    '[{"number":1,"head":{"ref":""}}]\n',
+  ]) {
+    const routes = [...routesFor(common, { baseTickets: {} }).slice(0, -2), { program: "gh", args: openArgs, stdout }];
+    expect(await runNext({ cwd: root, host: fakeHost(routes), env: { PATH: "/bin" } })).toEqual({
+      code: 2,
+      stdout: "",
+      stderr: "next: cannot read open PRs\n",
+    });
+  }
+
+  const closedArgs = [
+    "api",
+    "--paginate",
+    "--jq",
+    "[.[] | select(.merged_at != null) | {merged_at, head: {ref: .head.ref}}]",
+    "repos/r3dlex/superman/pulls?state=closed&base=main&per_page=100",
+  ];
+  for (const stdout of ["[null]\n", '[{"merged_at":"2026-01-01","head":null}]\n']) {
+    const base = {
+      ".scratch/demo/issues/01-spec.md": "# 01: Spec\n\n**Blocked by:** spec/a\n\n**Status:** ready-for-agent\n",
+    };
+    const routes = [
+      ...routesFor(common, { baseTickets: base }).slice(0, -1),
+      { program: "gh", args: closedArgs, stdout },
+    ];
+    expect(await runNext({ cwd: root, host: fakeHost(routes), env: { PATH: "/bin" } })).toEqual({
+      code: 2,
+      stdout: "",
+      stderr: "next: cannot read merged activation PRs\n",
+    });
+  }
+});
+
+test("ticket readers return null blockedBy for blank headers and ignore ticket-00 or placeholder-less branch refs", async () => {
+  const { root, common } = nextFixture();
+  const baseHost = fakeHost(
+    routesFor(common, {
+      baseTickets: {
+        ".scratch/demo/issues/01-blank.md": "# 01: Blank\n\n**Blocked by:**   \n\n**Status:** ready-for-agent\n",
+      },
+      openPrs: [{ number: 1, head: { ref: "ticket/demo-00" } }],
+    }),
+  );
+  const loaded = loadConfigOrFail(root);
+  expect(loaded.ok).toBe(true);
+  if (!loaded.ok) return;
+  const config = loaded.config;
+  const ctx = { cwd: root, host: baseHost, env: { PATH: "/bin" } };
+  const tickets = await readBaseTickets(ctx, config);
+  expect(tickets).toHaveLength(1);
+  expect(tickets[0]?.blockedBy).toBeNull();
+  expect(await readOpenTicketPrs(ctx, config)).toEqual([]);
+
+  for (const [template, ref] of [
+    ["ticket/{nn}", "ticket/01"],
+    ["ticket/{slug}", "ticket/demo"],
+    ["ticket/literal", "ticket/literal"],
+  ] as const) {
+    const customConfig = { ...config, branches: { spec: "spec/{slug}", ticket: template } };
+    const host = fakeHost(routesFor(common, { baseTickets: {}, openPrs: [{ number: 2, head: { ref } }] }));
+    expect(await readOpenTicketPrs({ cwd: root, host, env: { PATH: "/bin" } }, customConfig)).toEqual([]);
+  }
 });

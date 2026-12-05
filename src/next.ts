@@ -46,7 +46,6 @@ function resolvedNumbersBySlug(tickets: BaseTicket[]): Map<string, Set<number>> 
     }
   }
   for (const ticket of tickets) {
-    if (ticket.status.toLowerCase() !== "resolved") continue;
     if (openOrUnknown.has(`${ticket.slug}:${ticket.number}`)) continue;
     const set = resolved.get(ticket.slug) ?? new Set<number>();
     set.add(ticket.number);
