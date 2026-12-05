@@ -54,14 +54,15 @@ async function dispatchClaim(rest: readonly string[], options: RunOptions): Prom
   const release = rest.includes("--release");
   const reclaim = rest.includes("--reclaim");
   const positional = rest.filter((argument) => argument !== "--release" && argument !== "--reclaim");
-  if (positional.length !== 1) return { code: 2, stdout: "", stderr: USAGE };
+  const ticket = positional[0];
+  if (positional.length !== 1 || !ticket || ticket.startsWith("-")) return { code: 2, stdout: "", stderr: USAGE };
   return guarded("claim", () =>
     runClaim({
       cwd: options.cwd,
       host: options.host,
       env: options.env,
       now: options.now,
-      ticket: positional[0] as string,
+      ticket,
       release,
       reclaim,
     }),
@@ -78,9 +79,10 @@ async function dispatchSkills(args: readonly string[], options: RunOptions): Pro
     );
   }
   if (sub === "lock") {
-    if (rest.length !== 2 || rest[0] !== "--pocock" || !rest[1]) return { code: 2, stdout: "", stderr: USAGE };
+    const pocockSha = rest[1];
+    if (rest.length !== 2 || rest[0] !== "--pocock" || !pocockSha) return { code: 2, stdout: "", stderr: USAGE };
     return guarded("skills lock", () =>
-      runSkillsLock({ cwd: options.cwd, host: options.host, env: options.env, pocockSha: rest[1] as string }),
+      runSkillsLock({ cwd: options.cwd, host: options.host, env: options.env, pocockSha }),
     );
   }
   if (sub === "verify") {

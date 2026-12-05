@@ -221,6 +221,7 @@ test("cli forwards injected env and now to init, gate pre-commit and hook pre-co
 
 test("invalid claim and skills argument shapes print the usage and exit 2", async () => {
   expect(await run(["claim"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
+  expect(await run(["claim", "--unknown"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
   expect(await run(["claim", "08", "09"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
   expect(await run(["skills"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
   expect(await run(["skills", "sync", "--unknown"])).toEqual({ code: 2, stdout: "", stderr: USAGE });

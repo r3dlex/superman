@@ -11,6 +11,8 @@ import { escapeRegex } from "./remote.ts";
 const COMMAND_TIMEOUT_MS = 30_000;
 const OPEN_TICKET_PRS_JQ = "[.[] | {number, head: {ref: .head.ref}}]";
 const MERGED_SPEC_PRS_JQ = "[.[] | select(.merged_at != null) | {merged_at, head: {ref: .head.ref}}]";
+const STATUS_LINE = /^(?:\*\*Status:\*\*|Status:)\s*(.*)$/u;
+const BLOCKED_LINE = /^(?:\*\*Blocked by:\*\*|Blocked by:)\s*(.*)$/u;
 
 export class TrackerError extends Error {
   constructor(
@@ -34,11 +36,14 @@ export type BaseTicket = {
   path: string;
   title: string;
   status: string;
-  blockedBy: string[];
+  /** `null` when the `Blocked by:` field is missing or blank (fail closed). */
+  blockedBy: string[] | null;
 };
 
 export type OpenTicketPr = {
   number: number;
+  slug: string;
+  ticketNumber: number;
   headRefName: string;
 };
 
@@ -53,6 +58,8 @@ export type ClaimRecord = {
   claimedAt: string;
 };
 
+export type ClaimLiveness = "live" | "stale" | "unknown";
+
 export function paddedTicket(number: number): string {
   return String(number).padStart(2, "0");
 }
@@ -60,7 +67,9 @@ export function paddedTicket(number: number): string {
 export function parseTicketId(value: string): number | undefined {
   const segment = value.slice(value.lastIndexOf("/") + 1);
   const match = /^(\d+)(?:-|$)/u.exec(segment);
-  return match ? Number(match[1]) : undefined;
+  if (!match) return undefined;
+  const parsed = Number(match[1]);
+  return parsed >= 1 ? parsed : undefined;
 }
 
 function ticketBranchPattern(template: string): RegExp {
@@ -71,9 +80,13 @@ function ticketBranchPattern(template: string): RegExp {
   );
 }
 
-function ticketBranchNumber(pattern: RegExp, branch: string): number | undefined {
+function parseTicketBranchRef(pattern: RegExp, branch: string): { slug: string; ticketNumber: number } | undefined {
   const match = pattern.exec(branch);
-  return match?.groups?.nn ? Number(match.groups.nn) : undefined;
+  const slug = match?.groups?.slug;
+  const nn = match?.groups?.nn;
+  if (!slug || !nn) return undefined;
+  const ticketNumber = Number(nn);
+  return ticketNumber >= 1 ? { slug, ticketNumber } : undefined;
 }
 
 async function runTool(argv: readonly string[], context: ToolContext, message: string): Promise<string> {
@@ -82,39 +95,44 @@ async function runTool(argv: readonly string[], context: ToolContext, message: s
   return result.stdout;
 }
 
-function parseBlockedBy(raw: string): string[] {
+function parseBlockedBy(raw: string): string[] | null {
   const trimmed = raw.trim();
-  if (!trimmed || /^none$/iu.test(trimmed)) return [];
-  return trimmed
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter(Boolean);
+  if (!trimmed) return null;
+  if (/^none$/iu.test(trimmed)) return [];
+  return trimmed.split(",").map((entry) => entry.trim());
 }
 
 function parseBaseTicket(path: string, slug: string, number: number, content: string): BaseTicket {
   const lines = content.split(/\r?\n/u);
   const heading = lines.find((line) => line.startsWith("# "));
-  const statusLine = lines.find((line) => /^\*\*Status:\*\*/u.test(line));
-  const blockedLine = lines.find((line) => /^\*\*Blocked by:\*\*/u.test(line));
+  let status = "";
+  let blockedBy: string[] | null = null;
+  for (const line of lines) {
+    const statusMatch = STATUS_LINE.exec(line);
+    if (statusMatch && !status) status = statusMatch[1].trim();
+    const blockedMatch = BLOCKED_LINE.exec(line);
+    if (blockedMatch && blockedBy === null) blockedBy = parseBlockedBy(blockedMatch[1]);
+  }
   return {
     number,
     slug,
     path,
     title: heading ? heading.slice(2).trim() : `ticket ${paddedTicket(number)}`,
-    status: statusLine ? statusLine.replace(/^\*\*Status:\*\*/u, "").trim() : "",
-    blockedBy: blockedLine ? parseBlockedBy(blockedLine.replace(/^\*\*Blocked by:\*\*/u, "")) : [],
+    status,
+    blockedBy,
   };
 }
 
-function baseIssueLocation(path: string, trackerRoot: string): { slug: string; number: number } | undefined {
+function baseTicketLocation(path: string, trackerRoot: string): { slug: string; number: number } | undefined {
   const prefix = `${trackerRoot.replace(/\/+$/u, "")}/`;
   if (!path.startsWith(prefix) || !path.endsWith(".md")) return undefined;
   const rest = path.slice(prefix.length);
   const parts = rest.split("/");
   if (parts.length !== 3 || parts[1] !== "issues") return undefined;
   const match = /^(\d+)-/u.exec(parts[2] ?? "");
-  if (!match || !parts[0]) return undefined;
-  return { slug: parts[0], number: Number(match[1]) };
+  const number = match ? Number(match[1]) : 0;
+  if (!parts[0] || number < 1) return undefined;
+  return { slug: parts[0], number };
 }
 
 export async function readBaseTickets(context: ToolContext, config: SupermanConfig): Promise<BaseTicket[]> {
@@ -126,7 +144,7 @@ export async function readBaseTickets(context: ToolContext, config: SupermanConf
     .filter(Boolean);
   const tickets: BaseTicket[] = [];
   for (const path of listed) {
-    const location = baseIssueLocation(path, trackerRoot);
+    const location = baseTicketLocation(path, trackerRoot);
     if (!location) continue;
     const content = await runTool(["git", "show", `${baseRef}:${path}`], context, `cannot read ${baseRef}:${path}`);
     tickets.push(parseBaseTicket(path, location.slug, location.number, content));
@@ -154,10 +172,7 @@ function parsePaginatedArray(raw: string, message: string): unknown[] {
   return items;
 }
 
-export async function readOpenTicketPrs(
-  context: ToolContext,
-  config: SupermanConfig,
-): Promise<Map<number, OpenTicketPr>> {
+export async function readOpenTicketPrs(context: ToolContext, config: SupermanConfig): Promise<OpenTicketPr[]> {
   const raw = await runTool(
     ["gh", "api", "--paginate", "--jq", OPEN_TICKET_PRS_JQ, `repos/${config.forge.repo}/pulls?state=open&per_page=100`],
     context,
@@ -165,19 +180,18 @@ export async function readOpenTicketPrs(
   );
   const items = parsePaginatedArray(raw, "cannot read open PRs");
   const pattern = ticketBranchPattern(config.branches?.ticket ?? "ticket/{slug}-{nn}");
-  const claimed = new Map<number, OpenTicketPr>();
+  const pulls: OpenTicketPr[] = [];
   for (const item of items) {
     const entry = asObject(item);
     if (!entry || typeof entry.number !== "number") throw new TrackerError("cannot read open PRs", 2);
-    const head = asObject(entry.head);
-    const headRefName = text(head?.ref);
+    const headRefName = text(asObject(entry.head)?.ref);
     if (!headRefName) throw new TrackerError("cannot read open PRs", 2);
-    const ticketNo = ticketBranchNumber(pattern, headRefName);
-    if (ticketNo !== undefined && !claimed.has(ticketNo)) {
-      claimed.set(ticketNo, { number: entry.number, headRefName });
+    const parsed = parseTicketBranchRef(pattern, headRefName);
+    if (parsed) {
+      pulls.push({ number: entry.number, slug: parsed.slug, ticketNumber: parsed.ticketNumber, headRefName });
     }
   }
-  return claimed;
+  return pulls;
 }
 
 export async function readMergedSpecBranches(context: ToolContext, config: SupermanConfig): Promise<Set<string>> {
@@ -215,18 +229,22 @@ export async function resolveClaimsDir(context: ToolContext): Promise<string> {
   return join(common, "superman", "claims");
 }
 
-export function readClaimFile(path: string): ClaimRecord | undefined {
-  if (!existsSync(path)) return undefined;
+export function parseClaimRecord(raw: string): ClaimRecord | undefined {
   try {
-    const parsed = asObject(JSON.parse(readFileSync(path, "utf8")));
+    const parsed = asObject(JSON.parse(raw));
     if (
       parsed?.schema !== "superman.claim/1" ||
       typeof parsed.number !== "number" ||
+      !Number.isInteger(parsed.number) ||
+      parsed.number < 1 ||
       typeof parsed.ticket !== "string" ||
       typeof parsed.brought !== "boolean" ||
       typeof parsed.worktree !== "string" ||
       typeof parsed.pid !== "number" ||
+      !Number.isInteger(parsed.pid) ||
+      parsed.pid < 1 ||
       typeof parsed.hostname !== "string" ||
+      !parsed.hostname ||
       typeof parsed.claimedAt !== "string"
     ) {
       return undefined;
@@ -237,8 +255,16 @@ export function readClaimFile(path: string): ClaimRecord | undefined {
   }
 }
 
+export function readClaimFile(path: string): ClaimRecord | undefined {
+  if (!existsSync(path)) return undefined;
+  try {
+    return parseClaimRecord(readFileSync(path, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
 function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
@@ -248,13 +274,20 @@ function isPidAlive(pid: number): boolean {
 }
 
 export function currentHost(env: Record<string, string | undefined> = process.env): string {
+  const fromEnv = env.HOSTNAME || env.COMPUTERNAME;
+  if (fromEnv) return fromEnv;
   try {
     return hostname();
   } catch {
-    return env.HOSTNAME ?? env.COMPUTERNAME ?? "local";
+    return "local";
   }
 }
 
-export function isClaimLive(claim: ClaimRecord, env: Record<string, string | undefined> = process.env): boolean {
-  return claim.hostname === currentHost(env) && isPidAlive(claim.pid);
+export function claimLiveness(
+  claim: ClaimRecord | undefined,
+  env: Record<string, string | undefined> = process.env,
+): ClaimLiveness {
+  if (!claim) return "unknown";
+  if (claim.hostname !== currentHost(env)) return "unknown";
+  return isPidAlive(claim.pid) ? "live" : "stale";
 }

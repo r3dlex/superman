@@ -1,6 +1,6 @@
 // `superman next` (spec §5.2, §5.3, §5.4). Lists eligible tickets strictly
-// from merged-base state, verifying numeric and named activation blockers and
-// excluding clone-wide claims, open ticket PRs and brought tickets.
+// from merged-base state, verifying numeric and named activation blockers per
+// spec and excluding clone-wide claims, open ticket PRs, post-v0 and brought tickets.
 import { existsSync, readdirSync } from "node:fs";
 import { loadConfigOrFail, type SupermanConfig } from "./config.ts";
 import type { ExecHost } from "./exec.ts";
@@ -25,6 +25,7 @@ export type NextResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
 
 const NUMERIC_BLOCKER = /^\d+$/u;
 const SPEC_BLOCKER = /^spec\/[A-Za-z0-9._-]+$/u;
+const OPEN_STATUSES = new Set(["blocked", "ready-for-agent"]);
 
 function localClaimedNumbers(claimsDir: string): Set<number> {
   const claimed = new Set<number>();
@@ -36,10 +37,28 @@ function localClaimedNumbers(claimsDir: string): Set<number> {
   return claimed;
 }
 
+function resolvedNumbersBySlug(tickets: BaseTicket[]): Map<string, Set<number>> {
+  const openOrUnknown = new Set<string>();
+  const resolved = new Map<string, Set<number>>();
+  for (const ticket of tickets) {
+    if (ticket.status.toLowerCase() !== "resolved") {
+      openOrUnknown.add(`${ticket.slug}:${ticket.number}`);
+    }
+  }
+  for (const ticket of tickets) {
+    if (ticket.status.toLowerCase() !== "resolved") continue;
+    if (openOrUnknown.has(`${ticket.slug}:${ticket.number}`)) continue;
+    const set = resolved.get(ticket.slug) ?? new Set<number>();
+    set.add(ticket.number);
+    resolved.set(ticket.slug, set);
+  }
+  return resolved;
+}
+
 function blockerSatisfied(blocker: string, resolvedNumbers: Set<number>, mergedSpecs: Set<string>): boolean {
   if (NUMERIC_BLOCKER.test(blocker)) return resolvedNumbers.has(Number(blocker));
   if (SPEC_BLOCKER.test(blocker)) return mergedSpecs.has(blocker);
-  // Unknown or ambiguous prerequisites remain ineligible (spec §5.2, §5.3).
+  // Unknown, blank, or ambiguous prerequisites remain ineligible (spec §5.2, §5.3).
   return false;
 }
 
@@ -47,20 +66,20 @@ async function eligibleTickets(config: SupermanConfig, context: ToolContext): Pr
   const claimsDir = await resolveClaimsDir(context);
   const tickets = await readBaseTickets(context, config);
   const openPrs = await readOpenTicketPrs(context, config);
+  const openPrKeys = new Set(openPrs.map((pr) => `${pr.slug}:${pr.ticketNumber}`));
   const claimed = localClaimedNumbers(claimsDir);
-  const resolvedNumbers = new Set(
-    tickets.filter((ticket) => ticket.status.toLowerCase() === "resolved").map((ticket) => ticket.number),
-  );
+  const resolvedBySlug = resolvedNumbersBySlug(tickets);
   const needsSpecCheck = tickets.some((ticket) => {
-    const status = ticket.status.toLowerCase();
-    return status !== "resolved" && status !== "post-v0" && ticket.blockedBy.some((b) => SPEC_BLOCKER.test(b));
+    if (!OPEN_STATUSES.has(ticket.status.toLowerCase()) || ticket.blockedBy === null) return false;
+    return ticket.blockedBy.some((blocker) => SPEC_BLOCKER.test(blocker));
   });
   const mergedSpecs = needsSpecCheck ? await readMergedSpecBranches(context, config) : new Set<string>();
   return tickets.filter((ticket) => {
-    const status = ticket.status.toLowerCase();
-    if (status === "resolved" || status === "post-v0") return false;
-    if (claimed.has(ticket.number) || openPrs.has(ticket.number)) return false;
-    return ticket.blockedBy.every((blocker) => blockerSatisfied(blocker, resolvedNumbers, mergedSpecs));
+    if (!OPEN_STATUSES.has(ticket.status.toLowerCase())) return false;
+    if (ticket.blockedBy === null) return false;
+    if (claimed.has(ticket.number) || openPrKeys.has(`${ticket.slug}:${ticket.number}`)) return false;
+    const slugResolved = resolvedBySlug.get(ticket.slug) ?? new Set<number>();
+    return ticket.blockedBy.every((blocker) => blockerSatisfied(blocker, slugResolved, mergedSpecs));
   });
 }
 

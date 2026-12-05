@@ -75,13 +75,15 @@ sequenceDiagram
         Ag->>A: /grill-with-docs questions
         A-->>Ag: answers
     end
-    alt skill lock or catalog
+    alt skill lock or catalog only
         Ag->>Ag: branch chore/skills-NAME
-        Ag->>S: skills lock --pocock SHA
     else wiki content
         Ag->>Ag: branch chore/wiki-NAME
-    else protected file or root document
+    else protected file, skill pin config, or root document
         Ag->>Ag: branch spec/SLUG
+        opt skill pin bump
+            Ag->>S: skills lock --pocock SHA
+        end
     else anything else
         Ag->>Ag: leave for the change-request flow, Kind refactor
     end
@@ -108,7 +110,7 @@ sequenceDiagram
     A->>GH: merge
 ```
 
-1. **Route** the change by what it touches: the skill lock or catalog goes on `chore/skills-<name>` via `superman skills lock --pocock <sha>` (with `superman skills sync` / `superman skills verify`), wiki content on `chore/wiki-<name>`, a protected file or a root document on `spec/<slug>`. Anything else takes the [change request](#change-request) flow with a `Kind: refactor` ticket. *Done when* every changed path is one the branch kind allows.
+1. **Route** the change by what it touches: changes limited to the skill lock, overlay skill files, or catalog (`superman.lock.json`, `skills/**`, `.claude-plugin/marketplace.json`) go on `chore/skills-<name>`; wiki content goes on `chore/wiki-<name>`; a protected file, root document, or `superman skills lock --pocock <sha>` pin bump (which updates protected `superman.config.json` and `.claude/settings.json` alongside the lock and catalog) goes on `spec/<slug>`. Anything else takes the [change request](#change-request) flow with a `Kind: refactor` ticket. *Done when* every changed path is one the branch kind allows.
 2. **Implement** each code, config, workflow or policy change with `tdd`. *Done when* each red was seen at its seam and is green now.
 3. **Check** with `superman gate pre-commit` on each commit and `pre-pr` on the head. *Done when* both receipts are green.
 4. **Propose**: `pr` writes the body, and the agent pushes and opens the PR as the App. *Done when* `ci`'s required checks pass on the exact head.

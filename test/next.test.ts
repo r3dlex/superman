@@ -2,12 +2,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { run as cliRun } from "../src/cli.ts";
+import { run } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
-
-type RunResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
-type RunOptions = { cwd: string; host?: ExecHost; env?: Record<string, string | undefined>; now?: () => number };
-const run = cliRun as unknown as (args: string[], options: RunOptions) => Promise<RunResult>;
 
 const directories: string[] = [];
 afterEach(() => {
@@ -16,13 +12,7 @@ afterEach(() => {
 
 const valid = readFileSync(new URL("./fixtures/config.valid.json", import.meta.url), "utf8");
 
-type Route = {
-  program: string;
-  args?: string[];
-  stdout?: string;
-  stderr?: string;
-  code?: number;
-};
+type Route = { program: string; args?: string[]; stdout?: string; stderr?: string; code?: number };
 
 function fakeHost(routes: Route[]): ExecHost {
   const stream = (value: string) =>
@@ -66,11 +56,7 @@ function nextFixture() {
 
 function routesFor(
   common: string,
-  options: {
-    baseTickets: Record<string, string>;
-    openPrs?: unknown[];
-    closedPrs?: unknown[];
-  },
+  options: { baseTickets: Record<string, string>; openPrs?: unknown[]; closedPrs?: unknown[] },
 ): Route[] {
   const paths = Object.keys(options.baseTickets);
   return [
@@ -177,6 +163,33 @@ test("next lists only merged-base eligible tickets with verified blockers and ex
       "",
     ].join("\n"),
   );
+});
+
+test("next fails closed on missing/blank/malformed blockers, unknown/unbolded statuses, and isolates numeric blockers per spec", async () => {
+  const { root, common } = nextFixture();
+  const host = fakeHost(
+    routesFor(common, {
+      baseTickets: {
+        ".scratch/spec-a/issues/01-done.md": "# 01: Spec A done\n\nBlocked by: None\n\nStatus: resolved\n",
+        ".scratch/spec-b/issues/01-open.md": "# 01: Spec B open\n\nBlocked by: 99\n\nStatus: blocked\n",
+        ".scratch/spec-b/issues/02-cross-spec.md":
+          "# 02: Blocked by spec-b 01\n\n**Blocked by:** 01\n\n**Status:** ready-for-agent\n",
+        ".scratch/spec-a/issues/03-missing-blocked.md": "# 03: Missing blocked\n\n**Status:** ready-for-agent\n",
+        ".scratch/spec-a/issues/04-blank-blocked.md":
+          "# 04: Blank blocked\n\n**Blocked by:**   \n\n**Status:** ready-for-agent\n",
+        ".scratch/spec-a/issues/05-empty-comma.md":
+          "# 05: Empty comma\n\n**Blocked by:** 01, , 01\n\n**Status:** ready-for-agent\n",
+        ".scratch/spec-a/issues/06-unknown-status.md":
+          "# 06: Unknown status\n\n**Blocked by:** None\n\n**Status:** draft\n",
+        ".scratch/spec-a/issues/07-unbolded-open.md":
+          "# 07: Unbolded ready\n\nBlocked by: 01\n\nStatus: ready-for-agent\n",
+      },
+    }),
+  );
+
+  const result = await run(["next"], { cwd: root, host, env: { PATH: "/bin" } });
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stdout).toBe("07 .scratch/spec-a/issues/07-unbolded-open.md — 07: Unbolded ready\n");
 });
 
 test("next reports when no tickets are eligible and skips closed-PR lookup when no spec blockers exist", async () => {

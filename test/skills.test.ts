@@ -1,15 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { run as cliRun } from "../src/cli.ts";
+import { run } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
-
-type RunResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
-type RunOptions = { cwd: string; host?: ExecHost; env?: Record<string, string | undefined>; now?: () => number };
-const run = cliRun as unknown as (args: string[], options: RunOptions) => Promise<RunResult>;
 
 const directories: string[] = [];
 afterEach(() => {
@@ -568,7 +564,8 @@ function createLocalGitProxyHost(root: string, upstreamDir: string): ExecHost {
         stdout = execFileSync(this.program, this.args, {
           cwd: this.cwd,
           encoding: "utf8",
-          env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" },
+          stdio: ["ignore", "pipe", "pipe"],
+          env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
         });
       } catch (error) {
         const failed = error as { status?: number; stdout?: string; stderr?: string };
@@ -595,7 +592,8 @@ test("skills sync works end-to-end with real git commands against a local pinned
     execFileSync("git", args, {
       cwd: upstreamDir,
       encoding: "utf8",
-      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
     }).trim();
   git("init", "-q", "-b", "main");
   git("config", "user.email", "fixture@example.test");
@@ -625,4 +623,89 @@ test("skills sync works end-to-end with real git commands against a local pinned
   expect(readFileSync(join(root, ".agents", "skills", "implement", "SKILL.md"), "utf8")).toBe(
     files["skills/engineering/implement/SKILL.md"],
   );
+});
+
+test("skills verify rejects catalog path mismatches, lock traversal/bad digests, overlay symlinks, and missing catalog locally", async () => {
+  const host = fakeGitHost({}).host;
+  const { root } = createRepoFixture();
+
+  // Wrong category subdir in catalog disagrees with locked directory.
+  const wrongPaths = TWELVE_SKILLS.map((s) => (s.name === "tdd" ? "./wrong-bucket/tdd" : s.subdir));
+  writeJson(join(root, ".claude-plugin", "marketplace.json"), marketplaceJson(POCOCK_SHA, wrongPaths));
+  const wrongSubdir = await run(["skills", "verify", "--ci"], { cwd: root, host, env: { PATH: "/bin" } });
+  expect(wrongSubdir.code).toBe(1);
+  expect(wrongSubdir.stderr).toContain("disagrees with");
+
+  // Missing catalog in catalog repo fails locally too (no local exemption).
+  rmSync(join(root, ".claude-plugin", "marketplace.json"));
+  const missingLocal = await run(["skills", "verify"], {
+    cwd: root,
+    host,
+    env: { PATH: "/bin", CLAUDE_CONFIG_DIR: join(root, "absent") },
+  });
+  expect(missingLocal.code).toBe(1);
+  expect(missingLocal.stderr).toContain("marketplace.json is missing");
+
+  // Lock path traversal and bogus digest are refused.
+  writeJson(join(root, ".claude-plugin", "marketplace.json"), marketplaceJson(POCOCK_SHA));
+  const lockPath = join(root, "superman.lock.json");
+  const lock = JSON.parse(readFileSync(lockPath, "utf8")) as {
+    pocock: { files: Record<string, string> };
+    overlay: { files: Record<string, string> };
+  };
+  lock.pocock.files["skills/tdd/../../../etc/passwd"] = "bogus";
+  lock.overlay.files["skills/implement-spec/SKILL.md"] = sha256("bad");
+  writeJson(lockPath, lock);
+  const badLock = await run(["skills", "verify", "--ci"], { cwd: root, host, env: { PATH: "/bin" } });
+  expect(badLock.code).toBe(1);
+  expect(badLock.stderr).toContain("invalid pocock file path");
+  expect(badLock.stderr).toContain("implement-spec");
+});
+
+test("skills verify detects symlinks, extra copy files, malformed plugin cache, and never leaves partial lock writes", async () => {
+  const upstream = upstreamFiles();
+  const host = fakeGitHost({ [NEXT_SHA]: upstreamFiles("v2") }).host;
+  const { root } = createRepoFixture();
+
+  // Symlink inside canonical overlay tree is rejected by verify --ci.
+  symlinkSync(join(root, "superman.config.json"), join(root, "skills", "ship", "link.md"));
+  const symlinkRes = await run(["skills", "verify", "--ci"], { cwd: root, host, env: { PATH: "/bin" } });
+  expect(symlinkRes.code).toBe(1);
+  expect(symlinkRes.stderr).toContain("symlink");
+  rmSync(join(root, "skills", "ship", "link.md"));
+
+  // Extra injected file inside .agents/skills/tdd triggers local drift warning.
+  const synced = await run(["skills", "sync", "--copy"], {
+    cwd: root,
+    host: fakeGitHost({ [POCOCK_SHA]: upstream }).host,
+    env: { PATH: "/bin" },
+  });
+  expect(synced.code, synced.stderr).toBe(0);
+  writeFileSync(join(root, ".agents", "skills", "tdd", "extra.md"), "injected\n");
+  const extraCopy = await run(["skills", "verify"], {
+    cwd: root,
+    host,
+    env: { PATH: "/bin", CLAUDE_CONFIG_DIR: join(root, "absent") },
+  });
+  expect(extraCopy.code).toBe(0);
+  expect(extraCopy.stderr).toContain("unexpected file: tdd/extra.md");
+
+  // Malformed installed_plugins.json warns cleanly instead of silently passing.
+  const badClaude = mkdtempSync(join(tmpdir(), "superman-bad-claude-"));
+  directories.push(badClaude);
+  writeJson(join(badClaude, "plugins", "installed_plugins.json"), { version: 2, plugins: "broken" });
+  const badCache = await run(["skills", "verify"], {
+    cwd: root,
+    host,
+    env: { PATH: "/bin", CLAUDE_CONFIG_DIR: badClaude },
+  });
+  expect(badCache.code).toBe(0);
+  expect(badCache.stderr).toContain("invalid plugins structure");
+
+  // skills lock leaves superman.config.json untouched if marketplace.json lacks pocock entry.
+  const configBefore = readFileSync(join(root, "superman.config.json"), "utf8");
+  writeJson(join(root, ".claude-plugin", "marketplace.json"), { name: "superman", plugins: [] });
+  const failedLock = await run(["skills", "lock", "--pocock", NEXT_SHA], { cwd: root, host, env: { PATH: "/bin" } });
+  expect(failedLock.code).toBe(1);
+  expect(readFileSync(join(root, "superman.config.json"), "utf8")).toBe(configBefore);
 });
