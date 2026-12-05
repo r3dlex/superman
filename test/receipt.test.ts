@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { createReceipt, type ReceiptInput, serializeReceipt, writeReceipt } from "../src/receipt.ts";
+import { createReceipt, type ReceiptInput, receiptDirectory, serializeReceipt, writeReceipt } from "../src/receipt.ts";
 
 const BASE = "1".repeat(40);
 const HEAD = "2".repeat(40);
@@ -187,4 +187,88 @@ test("writeReceipt refuses a receipt that does not validate against its schema",
   directories.push(directory);
   const bad = { ...input(), kind: "doctor" as const, prKind: "bogus" as "ticket" };
   expect(() => writeReceipt(join(directory, "bad.json"), bad)).toThrow("invalid receipt");
+});
+
+test("SHA validation anchors both ends, accepts SHA-256, and enforces gate.ci commit ids", () => {
+  const sha256 = "abcdef01".repeat(8);
+  const ci = createReceipt({
+    ...input(),
+    kind: "gate.ci",
+    baseSha: sha256,
+    headSha: sha256,
+    testedMergeSha: sha256,
+    evaluatedSha: sha256,
+    verdict: undefined,
+    results: [{ gate: "G1", status: "pass" }],
+  });
+  expect(ci.verdict).toBe("pass");
+  expect(ci.baseSha).toBe(sha256);
+
+  for (const badSha of [`x${BASE}`, `${BASE}x`, "A".repeat(40), "a".repeat(39), "a".repeat(63)]) {
+    expect(() => createReceipt({ ...input(), baseSha: badSha })).toThrow("baseSha is not a commit id");
+  }
+  expect(() => createReceipt({ ...input(), kind: "gate.ci", baseSha: undefined })).toThrow(
+    "gate.ci: baseSha is required",
+  );
+  expect(() => createReceipt({ ...input(), kind: "gate.ci", headSha: undefined })).toThrow(
+    "gate.ci: headSha is required",
+  );
+});
+
+test("result mapping handles missing-report, explicit fail/n-a/unarmed statuses, derived verdicts, and optional fields", () => {
+  const report = createReceipt({
+    kind: "doctor",
+    results: [
+      { gate: "G11", evidence: "missing-report" },
+      { gate: "G10", evidence: "missing-tool", status: "fail", durationMs: 5 },
+      { gate: "G7", applicable: false, status: "n/a", reason: "not enabled" },
+      { gate: "G3", status: "unarmed", reason: "no rules" },
+    ],
+    feedback: "partial",
+    exitCode: 1,
+    mergeReady: { pr: 7 },
+    startedAt: "2026-11-30T00:00:00.000Z",
+    durationMs: 12,
+  });
+  expect(report.verdict).toBe("fail");
+  expect(report.feedback).toBe("partial");
+  expect(report.exitCode).toBe(1);
+  expect(report.mergeReady).toEqual({ pr: 7 });
+  expect(report.results).toEqual([
+    { gate: "G11", status: "fail", reason: "missing report" },
+    { gate: "G10", durationMs: 5, status: "fail", reason: "missing tool" },
+    { gate: "G7", status: "n/a", reason: "not enabled" },
+    { gate: "G3", status: "unarmed", reason: "no rules" },
+  ]);
+  for (const absent of [
+    "repo",
+    "baseSha",
+    "headSha",
+    "testedMergeSha",
+    "evaluatedSha",
+    "branch",
+    "prKind",
+    "tools",
+    "unarmed",
+  ]) {
+    expect(Object.hasOwn(report, absent)).toBe(false);
+  }
+  expect(() => createReceipt({ ...input(), results: [{ gate: "G3", status: "unarmed" }], verdict: "fail" })).toThrow(
+    "G3: unarmed needs a reason",
+  );
+});
+
+test("writeReceipt creates nested parent directories and receiptDirectory resolves gitPath against cwd", () => {
+  const directory = mkdtempSync(join(tmpdir(), "superman-receipt-nested-"));
+  directories.push(directory);
+  const nestedPath = join(directory, "deep", "dir", "receipt.json");
+  const written = writeReceipt(nestedPath, {
+    kind: "doctor",
+    results: [{ gate: "G1", status: "pass" }],
+    startedAt: "2026-11-30T00:00:00.000Z",
+    durationMs: 1,
+  });
+  expect(written.verdict).toBe("pass");
+  expect(JSON.parse(readFileSync(nestedPath, "utf8"))).toEqual(written);
+  expect(receiptDirectory("/repo/worktree", ".git/superman/receipts")).toBe("/repo/worktree/.git/superman/receipts");
 });
