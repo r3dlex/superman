@@ -16,7 +16,7 @@ export function normalizeRemote(url: string): string {
 
 export function parseHttpsRemoteUrl(raw: string): URL | undefined {
   const trimmed = raw.trim();
-  if (trimmed.includes("\n")) return undefined;
+  if (/[\r\n]/u.test(trimmed)) return undefined;
   let parsed: URL;
   try {
     parsed = new URL(trimmed);

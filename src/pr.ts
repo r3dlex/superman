@@ -69,20 +69,21 @@ type TicketBranchTemplate = {
   nnGroup: number;
 };
 
-function compileTicketBranch(rawTemplate: string): TicketBranchTemplate {
+function compileTicketBranch(rawTemplate: string): TicketBranchTemplate | undefined {
+  // branchTemplate() (src/glob.ts) turns each {slug} and {nn} into a capture
+  // group in left-to-right order and escapes all other parentheses; require
+  // each placeholder exactly once so group indices are unambiguous.
   const placeholders = [...rawTemplate.matchAll(/\{(slug|nn)\}/gu)].map((match) => match[1]);
-  return {
-    pattern: branchTemplate(rawTemplate),
-    slugGroup: placeholders.indexOf("slug") + 1,
-    nnGroup: placeholders.indexOf("nn") + 1,
-  };
+  const slugGroup = placeholders.indexOf("slug") + 1;
+  const nnGroup = placeholders.indexOf("nn") + 1;
+  if (placeholders.length !== 2 || !slugGroup || !nnGroup) return undefined;
+  return { pattern: branchTemplate(rawTemplate), slugGroup, nnGroup };
 }
 
 function parseTicketBranch(
   template: TicketBranchTemplate,
   branch: string,
 ): { slug: string; number: number } | undefined {
-  if (!template.slugGroup || !template.nnGroup) return undefined;
   const match = template.pattern.exec(branch);
   if (!match) return undefined;
   return { slug: match[template.slugGroup], number: Number(match[template.nnGroup]) };
@@ -285,6 +286,7 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
     await gitText(["rev-parse", "--abbrev-ref", "HEAD"], context, "cannot read the current branch")
   ).trim();
   const template = compileTicketBranch(config.branches?.ticket ?? "ticket/{slug}-{nn}");
+  if (!template) throw new Refusal(`branch ${branch} is not a ticket branch`);
   const parsed = parseTicketBranch(template, branch);
   if (!parsed) throw new Refusal(`branch ${branch} is not a ticket branch`);
   const slug = parsed.slug;
@@ -312,7 +314,11 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
   });
   const remote = identity.pushRemote();
   const remoteUrl = (
-    await gitText(["remote", "get-url", "--push", remote.name], context, `push remote ${remote.name} is not configured`)
+    await gitText(
+      ["remote", "get-url", "--push", "--all", remote.name],
+      context,
+      `push remote ${remote.name} is not configured`,
+    )
   ).trim();
   if (normalizeRemote(remoteUrl) !== remote.repo.toLowerCase()) {
     throw new Refusal(`push remote ${remote.name} is ${normalizeRemote(remoteUrl)}, expected ${remote.repo}`);
@@ -362,17 +368,25 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
   if (claim) {
     throw new Refusal(`ticket ${padded(number)} is already claimed by open PR #${claim.number} (${claim.headRefName})`);
   }
-  const existing = listed.find((pr) => pr.headRefName === branch);
-  if (existing && existing.authorLogin !== identity.expectedAuthor()) {
-    throw new Refusal(`ticket branch ${branch} has an open PR by ${existing.authorLogin}`);
+  const matching = listed.filter((pr) => pr.headRefName === branch);
+  for (const entry of matching) {
+    if (entry.authorLogin !== identity.expectedAuthor()) {
+      throw new Refusal(`ticket branch ${branch} has an open PR by ${entry.authorLogin ?? "unknown"}`);
+    }
+    if (entry.headOwner !== expectedOwner) {
+      throw new Refusal(`ticket branch ${branch} has an open PR from ${entry.headOwner ?? "missing owner"}`);
+    }
   }
-  if (existing && existing.headOwner !== expectedOwner) {
-    throw new Refusal(`ticket branch ${branch} has an open PR from ${existing.headOwner ?? "missing owner"}`);
+  if (matching.length > 1) {
+    throw new Refusal(`ticket branch ${branch} has multiple open PRs`);
   }
+  const existing = matching[0];
 
   const pushed = await exec(
     [
       "git",
+      "-c",
+      "core.askPass=",
       "-c",
       "credential.helper=",
       "-c",
@@ -381,7 +395,16 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
       remote.name,
       `HEAD:${branch}`,
     ],
-    { cwd: context.cwd, env: ghEnvironment(context, token), timeoutMs: PUSH_TIMEOUT_MS },
+    {
+      cwd: context.cwd,
+      env: {
+        ...ghEnvironment(context, token),
+        GIT_ASKPASS: "",
+        SSH_ASKPASS: "",
+        GIT_TERMINAL_PROMPT: "0",
+      },
+      timeoutMs: PUSH_TIMEOUT_MS,
+    },
     context.host,
   );
   if (pushed.error || pushed.status !== 0) throw new Refusal(`git push to ${remote.name} failed`, 2);

@@ -222,7 +222,9 @@ function prRoutes(options: RouteOptions = {}): Route[] {
   return [
     { program: "git", args: ["rev-parse", "--abbrev-ref", "HEAD"], stdout: `${branch}\n` },
     { program: "git", args: ["rev-parse", "--verify", "origin/main"], stdout: `${"a".repeat(40)}\n` },
+    // Retained for G9 base replay (d37ff73): base `pr open` calls --push without --all.
     { program: "git", args: ["remote", "get-url", "--push", "origin"], stdout: `${pushRemote}\n` },
+    { program: "git", args: ["remote", "get-url", "--push", "--all", "origin"], stdout: `${pushRemote}\n` },
     { program: "git", args: ["ls-tree", "-r", "--name-only", "origin/main"], stdout: `${baseFiles.join("\n")}\n` },
     { program: "git", args: ["diff", "--name-status", "origin/main...HEAD"], stdout: `${changes.join("\n")}\n` },
     {
@@ -237,9 +239,11 @@ function prRoutes(options: RouteOptions = {}): Route[] {
       args: ["ls-tree", "HEAD", "--", ticketPath],
       stdout: options.lsTree ?? `100644 blob ${"c".repeat(40)}\t${ticketPath}\n`,
     },
+    // Retained for G9 base replay (d37ff73): base `pr open` runs bare `git push`.
     { program: "git", startsWith: "push", stdout: "" },
-    { program: "git", startsWith: "-c credential.helper=", stdout: "" },
+    { program: "git", startsWith: "-c core.askPass=", stdout: "" },
     { program: "gh", args: ["api", "/user"], stdout: '{"login":"r3dlex-bot"}\n' },
+    // Retained for G9 base replay (d37ff73): base `pr open` lists PRs via `gh pr list`.
     { program: "gh", startsWith: "pr list", stdout: `${JSON.stringify(prs)}\n` },
     {
       program: "gh",
@@ -317,6 +321,8 @@ test("app mode pushes and opens a draft PR through the minted token without leak
   const push = calls.find((call) => call.program === "git" && call.args.includes("push"));
   expect(push?.args).toEqual([
     "-c",
+    "core.askPass=",
+    "-c",
     "credential.helper=",
     "-c",
     "credential.helper=!gh auth git-credential",
@@ -324,7 +330,12 @@ test("app mode pushes and opens a draft PR through the minted token without leak
     "origin",
     `HEAD:${BRANCH}`,
   ]);
-  expect(push?.env.GH_TOKEN).toBe(APP_TOKEN);
+  expect(push?.env).toMatchObject({
+    GH_TOKEN: APP_TOKEN,
+    GIT_ASKPASS: "",
+    SSH_ASKPASS: "",
+    GIT_TERMINAL_PROMPT: "0",
+  });
   const create = calls.find((call) => call.program === "gh" && call.args[0] === "pr" && call.args[1] === "create");
   expect(create?.args).toEqual(
     expect.arrayContaining(["--repo", "r3dlex/superman", "--head", BRANCH, "--base", "main", "--draft"]),
@@ -362,6 +373,8 @@ test("machine-user mode pushes to the bot fork and opens a PR as the fork head",
   const push = calls.find((call) => call.program === "git" && call.args.includes("push"));
   expect(push?.args).toEqual([
     "-c",
+    "core.askPass=",
+    "-c",
     "credential.helper=",
     "-c",
     "credential.helper=!gh auth git-credential",
@@ -369,7 +382,12 @@ test("machine-user mode pushes to the bot fork and opens a PR as the fork head",
     "origin",
     `HEAD:${BRANCH}`,
   ]);
-  expect(push?.env.GH_TOKEN).toBe(MACHINE_TOKEN);
+  expect(push?.env).toMatchObject({
+    GH_TOKEN: MACHINE_TOKEN,
+    GIT_ASKPASS: "",
+    SSH_ASKPASS: "",
+    GIT_TERMINAL_PROMPT: "0",
+  });
   const create = calls.find((call) => call.program === "gh" && call.args[0] === "pr" && call.args[1] === "create");
   expect(create?.args).toEqual(expect.arrayContaining(["--head", `r3dlex-bot:${BRANCH}`, "--base", "main"]));
   expect(create?.args).not.toContain("--draft");
@@ -822,7 +840,11 @@ test("a push remote read failure is a tool error", async () => {
   const data = fixture("app");
   const { result } = await open(
     data,
-    prRoutes().concat([{ program: "git", args: ["remote", "get-url", "--push", "origin"], code: 1 }]),
+    prRoutes().concat([
+      // Retained for G9 base replay (d37ff73): base `pr open` calls --push without --all.
+      { program: "git", args: ["remote", "get-url", "--push", "origin"], code: 1 },
+      { program: "git", args: ["remote", "get-url", "--push", "--all", "origin"], code: 1 },
+    ]),
   );
   expect(result.code).toBe(2);
   expect(result.stderr).toBe("pr open: push remote origin is not configured\n");
@@ -830,10 +852,7 @@ test("a push remote read failure is a tool error", async () => {
 
 test("a git push failure is a tool error", async () => {
   const data = fixture("app");
-  const { result } = await open(
-    data,
-    prRoutes().concat([{ program: "git", startsWith: "-c credential.helper=", code: 1 }]),
-  );
+  const { result } = await open(data, prRoutes().concat([{ program: "git", startsWith: "-c core.askPass=", code: 1 }]));
   expect(result.code).toBe(2);
   expect(result.stderr).toBe("pr open: git push to origin failed\n");
 });
@@ -1098,6 +1117,8 @@ test("machine-user mode works without a supplied token", async () => {
   const push = calls.find((call) => call.program === "git" && call.args.includes("push"));
   expect(push?.args).toEqual([
     "-c",
+    "core.askPass=",
+    "-c",
     "credential.helper=",
     "-c",
     "credential.helper=!gh auth git-credential",
@@ -1106,6 +1127,7 @@ test("machine-user mode works without a supplied token", async () => {
     `HEAD:${BRANCH}`,
   ]);
   expect(push?.env.GH_TOKEN).toBeUndefined();
+  expect(push?.env).toMatchObject({ GIT_ASKPASS: "", SSH_ASKPASS: "", GIT_TERMINAL_PROMPT: "0" });
 });
 
 test("a config without a ticket branch template uses the default", async () => {
@@ -1360,10 +1382,7 @@ test("pr open bounds a hanging git push with an explicit timeout", async () => {
   vi.useFakeTimers();
   try {
     const data = fixture("app");
-    const pending = open(
-      data,
-      prRoutes().concat([{ program: "git", startsWith: "-c credential.helper=", hang: true }]),
-    );
+    const pending = open(data, prRoutes().concat([{ program: "git", startsWith: "-c core.askPass=", hang: true }]));
     await vi.advanceTimersByTimeAsync(120_000);
     const settled = await Promise.race([pending, Promise.resolve("hung" as const)]);
     expect(settled).not.toBe("hung");
@@ -1444,4 +1463,177 @@ test("pr open app mode refuses a botLogin listed in identity.approvers", async (
   expect(result.code).toBe(1);
   expect(result.stderr).toBe("pr open: agent identity is an approver: r3dlex-superman-bot[bot]\n");
   expect(calls.some((call) => call.program === "git" && call.args.includes("push"))).toBe(false);
+});
+
+test("a ticket branch template with repeated {slug} or {nn} placeholders is refused", async () => {
+  for (const [ticketTemplate, branch] of [
+    ["ticket/{slug}/{slug}-{nn}", "ticket/superman-v0/superman-v0-03"],
+    ["ticket/{nn}/{slug}-{nn}", "ticket/03/superman-v0-03"],
+    ["ticket/{nn}-{nn}", "ticket/03-03"],
+    ["ticket/{slug}-{slug}", "ticket/superman-v0-superman-v0"],
+  ] as const) {
+    const data = fixture("app");
+    const config = JSON.parse(readFileSync(join(data.root, "superman.config.json"), "utf8")) as Record<string, unknown>;
+    config.branches = { spec: "spec/{slug}", ticket: ticketTemplate };
+    writeFileSync(join(data.root, "superman.config.json"), JSON.stringify(config));
+    const { result } = await open(data, prRoutes({ branch }));
+    expect(result.code, ticketTemplate).toBe(1);
+    expect(result.stderr, ticketTemplate).toBe(`pr open: branch ${branch} is not a ticket branch\n`);
+  }
+});
+
+test("duplicate same-branch open PRs and missing authors are refused even when the agent PR is listed first", async () => {
+  const agentPr: Pr = {
+    number: 42,
+    headRefName: BRANCH,
+    url: "https://github.com/r3dlex/superman/pull/42",
+    isDraft: true,
+    author: { login: "r3dlex-superman-bot[bot]" },
+    headRepositoryOwner: { login: "r3dlex" },
+  };
+
+  const otherAuthorData = fixture("app");
+  const otherAuthor = await open(
+    otherAuthorData,
+    prRoutes({
+      prs: [
+        agentPr,
+        {
+          number: 10,
+          headRefName: BRANCH,
+          url: "https://github.com/r3dlex/superman/pull/10",
+          isDraft: false,
+          author: { login: "someone" },
+          headRepositoryOwner: { login: "someone" },
+        },
+      ],
+    }),
+  );
+  expect(otherAuthor.result.code).toBe(1);
+  expect(otherAuthor.result.stderr).toBe(`pr open: ticket branch ${BRANCH} has an open PR by someone\n`);
+  expect(otherAuthor.calls.some((call) => call.program === "git" && call.args.includes("push"))).toBe(false);
+
+  const otherOwnerData = fixture("app");
+  const otherOwner = await open(
+    otherOwnerData,
+    prRoutes({
+      prs: [
+        agentPr,
+        {
+          number: 10,
+          headRefName: BRANCH,
+          url: "https://github.com/r3dlex/superman/pull/10",
+          isDraft: false,
+          author: { login: "r3dlex-superman-bot[bot]" },
+          headRepositoryOwner: { login: "someone" },
+        },
+      ],
+    }),
+  );
+  expect(otherOwner.result.code).toBe(1);
+  expect(otherOwner.result.stderr).toBe(`pr open: ticket branch ${BRANCH} has an open PR from someone\n`);
+  expect(otherOwner.calls.some((call) => call.program === "git" && call.args.includes("push"))).toBe(false);
+
+  const duplicateAgentData = fixture("app");
+  const duplicateAgent = await open(
+    duplicateAgentData,
+    prRoutes({
+      prs: [agentPr, { ...agentPr, number: 43, url: "https://github.com/r3dlex/superman/pull/43" }],
+    }),
+  );
+  expect(duplicateAgent.result.code).toBe(1);
+  expect(duplicateAgent.result.stderr).toBe(`pr open: ticket branch ${BRANCH} has multiple open PRs\n`);
+  expect(duplicateAgent.calls.some((call) => call.program === "git" && call.args.includes("push"))).toBe(false);
+
+  const missingAuthorData = fixture("app");
+  const missingAuthor = await open(
+    missingAuthorData,
+    prRoutes({
+      list: {
+        program: "gh",
+        args: OPEN_PRS_ARGS,
+        stdout: `${JSON.stringify([
+          { number: 10, draft: false, user: null, head: { ref: BRANCH, repo: { owner: { login: "r3dlex" } } } },
+        ])}\n`,
+      },
+    }),
+  );
+  expect(missingAuthor.result.code).toBe(1);
+  expect(missingAuthor.result.stderr).toBe(`pr open: ticket branch ${BRANCH} has an open PR by unknown\n`);
+  expect(missingAuthor.calls.some((call) => call.program === "git" && call.args.includes("push"))).toBe(false);
+});
+
+test("pr open reads all configured push URLs via --all and refuses a secondary pushurl", async () => {
+  const data = fixture("app");
+  const { result, calls } = await open(
+    data,
+    prRoutes().concat([
+      {
+        program: "git",
+        args: ["remote", "get-url", "--push", "--all", "origin"],
+        stdout: "https://github.com/r3dlex/superman.git\nssh://git@github.com/r3dlex/superman.git\n",
+      },
+    ]),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(
+    "pr open: push remote origin must use HTTPS without embedded credentials so Git authenticates with the agent token\n",
+  );
+  expect(calls.some((call) => call.program === "git" && call.args.includes("push"))).toBe(false);
+});
+
+test("git push suppresses ambient askpass and terminal prompts", async () => {
+  const data = fixture("app");
+  const { result, calls } = await open(data, prRoutes(), ["pr", "open", "03"], fakeHttp(), {
+    ...data.env,
+    GIT_ASKPASS: "/usr/bin/askpass",
+    SSH_ASKPASS: "/usr/bin/ssh-askpass",
+    GIT_TERMINAL_PROMPT: "1",
+  });
+  expect(result.code).toBe(0);
+  const push = calls.find((call) => call.program === "git" && call.args.includes("push"));
+  expect(push?.args).toEqual([
+    "-c",
+    "core.askPass=",
+    "-c",
+    "credential.helper=",
+    "-c",
+    "credential.helper=!gh auth git-credential",
+    "push",
+    "origin",
+    `HEAD:${BRANCH}`,
+  ]);
+  expect(push?.env).toMatchObject({
+    GH_TOKEN: APP_TOKEN,
+    GIT_ASKPASS: "",
+    SSH_ASKPASS: "",
+    GIT_TERMINAL_PROMPT: "0",
+  });
+});
+
+test("pr open bounds hanging gh and non-push git subprocesses with explicit timeouts", async () => {
+  vi.useFakeTimers();
+  try {
+    const data = fixture("app");
+    const pendingGit = open(
+      data,
+      prRoutes().concat([{ program: "git", args: ["rev-parse", "--abbrev-ref", "HEAD"], hang: true }]),
+    );
+    await vi.advanceTimersByTimeAsync(120_000);
+    const settledGit = await Promise.race([pendingGit, Promise.resolve("hung" as const)]);
+    expect(settledGit).not.toBe("hung");
+    if (settledGit === "hung") return;
+    expect(settledGit.result.code).toBe(2);
+    expect(settledGit.result.stderr).toBe("pr open: cannot read the current branch\n");
+
+    const pendingGh = open(data, prRoutes().concat([{ program: "gh", startsWith: "pr create", hang: true }]));
+    await vi.advanceTimersByTimeAsync(120_000);
+    const settledGh = await Promise.race([pendingGh, Promise.resolve("hung" as const)]);
+    expect(settledGh).not.toBe("hung");
+    if (settledGh === "hung") return;
+    expect(settledGh.result.code).toBe(2);
+    expect(settledGh.result.stderr).toBe("pr open: gh pr create failed\n");
+  } finally {
+    vi.useRealTimers();
+  }
 });

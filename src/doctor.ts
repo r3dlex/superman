@@ -66,18 +66,26 @@ function hostMatches(patternHost: string, targetHost: string): boolean {
   return patternLabels.every((label, index) => label === "*" || label === targetLabels[index]);
 }
 
+function decodePathSegments(pathname: string): string[] {
+  const trimmed = pathname.replace(/\/+$/u, "");
+  if (!trimmed) return [];
+  return trimmed.split("/").map((segment) => decodeURIComponent(segment));
+}
+
 function pathMatches(patternPath: string, targetPath: string): boolean {
-  const prefix = patternPath.replace(/\/+$/u, "");
-  return targetPath === prefix || targetPath.startsWith(`${prefix}/`);
+  const targetSegments = decodePathSegments(targetPath);
+  return decodePathSegments(patternPath).every((segment, index) => segment === targetSegments[index]);
 }
 
 function credentialPatternMatch(pattern: string, target: URL): "match" | "no-match" | "invalid" {
   if (!pattern) return "invalid";
-  if (!pattern.includes("://")) return pattern === target.hostname ? "match" : "no-match";
+  const schemeEnd = pattern.indexOf("://");
+  if (schemeEnd === -1) return pattern === target.hostname ? "match" : "no-match";
   try {
     const parsed = new URL(pattern);
+    const rawAuthority = pattern.slice(schemeEnd + 3).split("/")[0];
     if (parsed.protocol !== target.protocol) return "no-match";
-    if (parsed.username !== target.username || parsed.password !== target.password) return "no-match";
+    if (rawAuthority.includes("@") || pattern.includes("?") || pattern.includes("#")) return "no-match";
     if (!hostMatches(parsed.hostname, target.hostname)) return "no-match";
     if (parsed.port !== target.port) return "no-match";
     return pathMatches(parsed.pathname, target.pathname) ? "match" : "no-match";
@@ -247,7 +255,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
 
   const remote = identity.pushRemote();
   const push = await exec(
-    ["git", "remote", "get-url", "--push", remote.name],
+    ["git", "remote", "get-url", "--push", "--all", remote.name],
     { cwd, env, timeoutMs: TOOL_TIMEOUT_MS },
     host,
   );

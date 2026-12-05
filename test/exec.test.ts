@@ -157,6 +157,7 @@ test("execText returns stdout only on a zero exit", async () => {
 test("runOwned kills the whole process group and tolerates ESRCH", async () => {
   const owned = fakeHost(() => ({ afterMs: 20, pid: 456 }));
   await runOwned(["deno", "run"], { timeoutMs: 5 }, owned.host);
+  expect(owned.calls[0].options.detached).toBe(true);
   expect(owned.kills).toContainEqual({ pid: -456, signal: "SIGKILL" });
   const gone = fakeHost(() => ({ pid: 789 }), {
     killError: Object.assign(new Error("already gone"), { code: "ESRCH" }),
@@ -253,7 +254,11 @@ test("hostRuntimeIdentity reads mainModule, execPath, and build.standalone from 
       build: { standalone: true },
     } as unknown as ExecHost),
   ).toEqual({ mainModule: "file:///repo/src/main.ts", execPath: "/opt/deno", standalone: true });
-  expect(hostRuntimeIdentity(baseHost as ExecHost)).toEqual({ mainModule: undefined, execPath: undefined });
+  expect(hostRuntimeIdentity(baseHost as ExecHost)).toEqual({
+    mainModule: undefined,
+    execPath: undefined,
+    standalone: undefined,
+  });
   expect(
     hostRuntimeIdentity({
       ...baseHost,

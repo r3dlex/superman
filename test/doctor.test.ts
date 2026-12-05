@@ -1,11 +1,21 @@
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { run as cliRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import type { Http, HttpRequest } from "../src/identity.ts";
+import { parseHttpsRemoteUrl } from "../src/remote.ts";
 import { hangingChild } from "./helpers/hangingChild.ts";
 
 // The base's run() carries the ticket 02 options/result. The cast keeps G9's
@@ -99,7 +109,7 @@ type Route = {
 
 type Host = { host: ExecHost; calls: { program: string; args: string[] }[] };
 
-function fakeHost(routes: Route[]): Host {
+function fakeHost(routes: Route[], execPath = "/opt/deno"): Host {
   const calls: { program: string; args: string[] }[] = [];
   const stream = (value: string) =>
     new ReadableStream<Uint8Array>({
@@ -139,7 +149,7 @@ function fakeHost(routes: Route[]): Host {
       kill() {},
       cwd: () => "/fake",
       mainModule: "file:///repo/src/main.ts",
-      execPath: () => "/opt/deno",
+      execPath: () => execPath,
     } as unknown as ExecHost,
     calls,
   };
@@ -196,13 +206,17 @@ function appRoutes(overrides: Record<string, { status?: number; body: unknown }>
   };
 }
 
+function pushUrlRoutes(override: Partial<Route>): Route[] {
+  return [
+    // Retained for G9 base replay (d37ff73): base doctor calls --push without --all.
+    { program: "git", args: ["remote", "get-url", "--push", "origin"], ...override },
+    { program: "git", args: ["remote", "get-url", "--push", "--all", "origin"], ...override },
+  ];
+}
+
 function baseRoutes(overrides: Route[] = []): Route[] {
   return [
-    {
-      program: "git",
-      args: ["remote", "get-url", "--push", "origin"],
-      stdout: "https://github.com/r3dlex/superman.git\n",
-    },
+    ...pushUrlRoutes({ stdout: "https://github.com/r3dlex/superman.git\n" }),
     {
       program: "git",
       args: ["config", "--null", "--get-regexp", "^credential(\\..+)?\\.helper$"],
@@ -216,6 +230,7 @@ function baseRoutes(overrides: Route[] = []): Route[] {
     },
     { program: "trivy", args: ["--version"], stdout: "Version: 0.76.1\n" },
     { program: "deno", args: ["--version"], stdout: DENO_VERSION },
+    // Retained for G9 base replay (d37ff73): base doctor invokes `deno eval` and sees `$deno$eval.mts`.
     { program: "deno", startsWith: "eval", stdout: '{"main":"file:///tmp/$deno$eval.mts","exec":"/opt/deno"}\n' },
     { program: "node", args: ["--version"], stdout: "v26.0.0\n" },
     { program: "node", args: ["-p", "typeof Deno"], stdout: "undefined\n" },
@@ -244,8 +259,15 @@ async function doctor(
   routes: Route[] = baseRoutes(),
   env = environment(data),
   http = fakeHttp(appRoutes()),
+  execPath = data.denoBin,
 ) {
-  return run(["doctor"], { cwd: data.root, host: fakeHost(routes).host, env, http: http.http, now: () => now });
+  return run(["doctor"], {
+    cwd: data.root,
+    host: fakeHost(routes, execPath).host,
+    env,
+    http: http.http,
+    now: () => now,
+  });
 }
 
 function receiptText(path: string): string {
@@ -273,7 +295,7 @@ test("app mode passes with a verified installation, minted token and a doctor re
       runtime: {
         form: "source",
         entrypoint: "file:///repo/src/main.ts",
-        executable: "/opt/deno",
+        executable: data.denoBin,
         executableSha256: sha("deno"),
         v8: "14.2.231.9",
         typescript: "5.9.2",
@@ -308,12 +330,7 @@ test("an independently supplied token is unverifiable as the agent and fails alo
 
 test("a push remote that is not the App upstream fails alone", async () => {
   const data = fixture();
-  const result = await doctor(
-    data,
-    baseRoutes([
-      { program: "git", args: ["remote", "get-url", "--push", "origin"], stdout: "git@github.com:other/repo.git\n" },
-    ]),
-  );
+  const result = await doctor(data, baseRoutes(pushUrlRoutes({ stdout: "git@github.com:other/repo.git\n" })));
   expect(result.code).toBe(1);
   expect(result.stderr).toBe("doctor: push remote origin is other/repo, expected r3dlex/superman\n");
 });
@@ -474,7 +491,7 @@ test("every failing condition is one line and the whole output stays within abou
   const result = await doctor(
     data,
     baseRoutes([
-      { program: "git", args: ["remote", "get-url", "--push", "origin"], stdout: "git@github.com:other/repo.git\n" },
+      ...pushUrlRoutes({ stdout: "git@github.com:other/repo.git\n" }),
       {
         program: "gh",
         args: ["auth", "status"],
@@ -510,11 +527,7 @@ const machineAgent = { mode: "machine-user", login: "r3dlex-bot" };
 
 function machineRoutes(overrides: Route[] = []): Route[] {
   return baseRoutes([
-    {
-      program: "git",
-      args: ["remote", "get-url", "--push", "origin"],
-      stdout: "https://github.com/r3dlex-bot/superman.git\n",
-    },
+    ...pushUrlRoutes({ stdout: "https://github.com/r3dlex-bot/superman.git\n" }),
     {
       program: "gh",
       args: ["auth", "status"],
@@ -621,13 +634,7 @@ test("machine-user mode refuses an upstream push remote", async () => {
   expect(result.code).toBe(0);
   const wrong = await doctor(
     data,
-    machineRoutes([
-      {
-        program: "git",
-        args: ["remote", "get-url", "--push", "origin"],
-        stdout: "https://github.com/r3dlex/superman.git\n",
-      },
-    ]),
+    machineRoutes(pushUrlRoutes({ stdout: "https://github.com/r3dlex/superman.git\n" })),
     machineEnvironment(data),
     fakeHttp({}),
   );
@@ -1103,10 +1110,7 @@ test("doctor refuses an SSH, multi-line, or embedded-credential push remote", as
     "https://:ghp_secret@github.com/r3dlex/superman.git\n",
     "https://github.com/r3dlex/superman.git\nssh://git@github.com/r3dlex/superman.git\n",
   ]) {
-    const result = await doctor(
-      data,
-      baseRoutes([{ program: "git", args: ["remote", "get-url", "--push", "origin"], stdout: remoteUrl }]),
-    );
+    const result = await doctor(data, baseRoutes(pushUrlRoutes({ stdout: remoteUrl })));
     expect(result.code).toBe(1);
     expect(result.stderr).toBe(
       "doctor: push remote origin must use HTTPS without embedded credentials so Git authenticates with the agent token\n",
@@ -1172,10 +1176,7 @@ test("doctor bounds hanging gh and git subprocesses with explicit timeouts", asy
     expect(result.code).toBe(2);
     expect(result.stderr).toContain("doctor: gh auth status failed");
 
-    const remotePending = doctor(
-      data,
-      baseRoutes([{ program: "git", args: ["remote", "get-url", "--push", "origin"], hang: true }]),
-    );
+    const remotePending = doctor(data, baseRoutes(pushUrlRoutes({ hang: true })));
     await vi.advanceTimersByTimeAsync(120_000);
     const remoteResult = await Promise.race([remotePending, Promise.resolve("hung" as const)]);
     expect(remoteResult).not.toBe("hung");
@@ -1183,10 +1184,7 @@ test("doctor bounds hanging gh and git subprocesses with explicit timeouts", asy
     expect(remoteResult.code).toBe(2);
     expect(remoteResult.stderr).toContain("doctor: push remote origin is not configured");
 
-    const missingRemote = await doctor(
-      data,
-      baseRoutes([{ program: "git", args: ["remote", "get-url", "--push", "origin"], stdout: "", code: 1 }]),
-    );
+    const missingRemote = await doctor(data, baseRoutes(pushUrlRoutes({ stdout: "", code: 1 })));
     expect(missingRemote.code).toBe(1);
     expect(missingRemote.stderr).toBe("doctor: push remote origin is not configured\n");
 
@@ -1235,6 +1233,9 @@ test("doctor ignores unrelated URL-scoped, scheme-less case, username, port, and
           "credential.https://github.com:8443.helper\nosxkeychain",
           "credential.https://other@github.com.helper\nosxkeychain",
           "credential.https://:secret@github.com.helper\nosxkeychain",
+          "credential.https://@github.com.helper\nosxkeychain",
+          "credential.https://github.com?x.helper\nosxkeychain",
+          "credential.https://github.com#x.helper\nosxkeychain",
           "credential.https://github.com/other.helper\nosxkeychain",
           "credential.https://github.com/r3d.helper\nosxkeychain",
           "credential.https://*.github.com.helper\nosxkeychain",
@@ -1283,6 +1284,41 @@ test.each<[string, string, string]>([
   ["shell chaining on gh helper", "credential.helper\n!gh auth git-credential; id\0", "!gh auth git-credential; id"],
   ["newline injection in gh helper", "credential.helper\n!gh\nauth git-credential\0", "!gh\nauth git-credential"],
   ["unparseable pattern with non-empty helper fails closed", "credential.https://[bad.helper\nstore\0", "store"],
+  [
+    "empty-username authority reset cannot clear earlier helper",
+    "credential.helper\nosxkeychain\0credential.https://@github.com.helper\n\0",
+    "osxkeychain",
+  ],
+  [
+    "query-scoped empty value cannot reset earlier helper",
+    "credential.helper\nosxkeychain\0credential.https://github.com?x.helper\n\0",
+    "osxkeychain",
+  ],
+  [
+    "fragment-scoped empty value cannot reset earlier helper",
+    "credential.helper\nosxkeychain\0credential.https://github.com#x.helper\n\0",
+    "osxkeychain",
+  ],
+  [
+    "percent-encoded path prefix matches push remote",
+    "credential.https://github.com/%723dlex.helper\nosxkeychain\0",
+    "osxkeychain",
+  ],
+  [
+    "percent-encoded slash does not reset earlier helper",
+    "credential.helper\nosxkeychain\0credential.https://github.com/r3dlex%2Fsuperman.git.helper\n\0",
+    "osxkeychain",
+  ],
+  [
+    "malformed percent-encoding with non-empty helper fails closed",
+    "credential.https://github.com/%ZZ.helper\nosxkeychain\0",
+    "osxkeychain",
+  ],
+  [
+    "malformed percent-encoding empty value cannot reset earlier helper",
+    "credential.helper\nosxkeychain\0credential.https://github.com/%ZZ.helper\n\0",
+    "osxkeychain",
+  ],
 ])("doctor refuses credential helper case: %s", async (_name, stdout, expected) => {
   const data = fixture();
   const result = await doctor(data, baseRoutes([helperRoute(stdout)]));
@@ -1310,4 +1346,59 @@ test("doctor app mode refuses a botLogin listed in identity.approvers", async ()
   );
   expect(result.code).toBe(1);
   expect(result.stderr).toBe("doctor: agent identity is an approver: r3dlex-superman-bot[bot]\n");
+});
+
+test("doctor refuses when the running executable differs from SUPERMAN_DENO_BIN and accepts a symlink", async () => {
+  const data = fixture();
+  const otherBin = join(data.root, "other-deno");
+  writeFileSync(otherBin, "deno");
+
+  const mismatched = await doctor(data, baseRoutes(), environment(data), fakeHttp(appRoutes()), otherBin);
+  expect(mismatched.code).toBe(1);
+  expect(mismatched.stderr).toBe(
+    `doctor: deno executable ${otherBin} does not match SUPERMAN_DENO_BIN ${data.denoBin}\n`,
+  );
+  expect(JSON.parse(receiptText(mismatched.receipt ?? ""))).toMatchObject({ verdict: "fail" });
+
+  const missingBin = join(data.root, "missing-deno");
+  const missing = await doctor(data, baseRoutes(), environment(data), fakeHttp(appRoutes()), missingBin);
+  expect(missing.code).toBe(1);
+  expect(missing.stderr).toBe(
+    `doctor: deno executable ${missingBin} does not match SUPERMAN_DENO_BIN ${data.denoBin}\n`,
+  );
+
+  const linkBin = join(data.root, "deno-link");
+  symlinkSync(data.denoBin, linkBin);
+  const linked = await doctor(data, baseRoutes(), environment(data), fakeHttp(appRoutes()), linkBin);
+  expect(linked.code).toBe(0);
+});
+
+test("doctor reads all configured push URLs via --all and refuses a secondary pushurl", async () => {
+  const data = fixture();
+  const result = await doctor(
+    data,
+    baseRoutes([
+      {
+        program: "git",
+        args: ["remote", "get-url", "--push", "--all", "origin"],
+        stdout: "https://github.com/r3dlex/superman.git\nssh://git@github.com/r3dlex/superman.git\n",
+      },
+    ]),
+  );
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(
+    "doctor: push remote origin must use HTTPS without embedded credentials so Git authenticates with the agent token\n",
+  );
+});
+
+test("parseHttpsRemoteUrl rejects bare carriage returns as well as newlines", () => {
+  expect(
+    parseHttpsRemoteUrl("https://github.com/r3dlex/superman.git\rhttps://github.com/other/repo.git"),
+  ).toBeUndefined();
+  expect(
+    parseHttpsRemoteUrl("https://github.com/r3dlex/superman.git\nhttps://github.com/other/repo.git"),
+  ).toBeUndefined();
+  expect(parseHttpsRemoteUrl("https://github.com/r3dlex/superman.git")?.href).toBe(
+    "https://github.com/r3dlex/superman.git",
+  );
 });

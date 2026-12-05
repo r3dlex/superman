@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
@@ -130,14 +130,17 @@ type FakeIdentity = {
   standalone?: boolean;
 };
 
-const DEFAULT_IDENTITY: FakeIdentity = {
-  mainModule: "file:///repo/src/main.ts",
-  execPath: () => "/opt/deno",
-};
+function identityFor(root: string, overrides: FakeIdentity = {}): FakeIdentity {
+  return {
+    mainModule: "file:///repo/src/main.ts",
+    execPath: () => join(root, "deno"),
+    ...overrides,
+  };
+}
 
 function fakeHost(
   routes: Route[],
-  identity: FakeIdentity = DEFAULT_IDENTITY,
+  identity: FakeIdentity = {},
 ): { host: ExecHost; calls: { program: string; args: string[] }[] } {
   const calls: { program: string; args: string[] }[] = [];
   const stream = (value: string) =>
@@ -223,7 +226,7 @@ async function probe(root: string, host: ExecHost, denoBin = join(root, "deno"))
 
 test("the probe accepts actual Deno and real Node and records the evidence", async () => {
   const root = runtimeFixture();
-  const fake = fakeHost(routes());
+  const fake = fakeHost(routes(), identityFor(root));
   const result = await probe(root, fake.host);
   expect(result.check).toEqual({
     failures: [],
@@ -234,6 +237,7 @@ test("the probe accepts actual Deno and real Node and records the evidence", asy
     v8: "14.2.231.9",
     typescript: "5.9.2",
     form: "source",
+    execPath: join(root, "deno"),
     nodeVersion: "v26.0.0",
     nodeDenoGlobal: "undefined",
   });
@@ -242,16 +246,49 @@ test("the probe accepts actual Deno and real Node and records the evidence", asy
   expect(fake.calls.some((call) => call.program.endsWith("deno") && call.args[0] === "eval")).toBe(false);
 });
 
+test("a symlinked execPath or SUPERMAN_DENO_BIN resolving to the same binary is accepted", async () => {
+  const root = runtimeFixture();
+  const denoBin = join(root, "deno");
+  mkdirSync(join(root, "link"));
+  const denoLink = join(root, "link", "deno");
+  symlinkSync(denoBin, denoLink);
+
+  const linkExec = await probe(root, fakeHost(routes(), identityFor(root, { execPath: () => denoLink })).host, denoBin);
+  expect(linkExec.check.failures).toEqual([]);
+
+  const linkEnv = await probe(root, fakeHost(routes(), identityFor(root, { execPath: () => denoBin })).host, denoLink);
+  expect(linkEnv.check.failures).toEqual([]);
+});
+
+test("an execPath pointing at a different file or missing path is refused", async () => {
+  const root = runtimeFixture();
+  const denoBin = join(root, "deno");
+  const otherBin = join(root, "other-deno");
+  writeFileSync(otherBin, "the pinned deno\n");
+
+  const different = await probe(root, fakeHost(routes(), identityFor(root, { execPath: () => otherBin })).host);
+  expect(different.check.failures).toEqual([`deno executable ${otherBin} does not match SUPERMAN_DENO_BIN ${denoBin}`]);
+
+  const missingPath = join(root, "no-such-deno");
+  const missing = await probe(root, fakeHost(routes(), identityFor(root, { execPath: () => missingPath })).host);
+  expect(missing.check.failures).toEqual([
+    `deno executable ${missingPath} does not match SUPERMAN_DENO_BIN ${denoBin}`,
+  ]);
+});
+
 test("a Deno Node-compatibility shim named node is refused", async () => {
   const root = runtimeFixture();
-  const fake = fakeHost(routes([{ program: "node", args: ["-p", "typeof Deno"], stdout: "object\n" }]));
+  const fake = fakeHost(
+    routes([{ program: "node", args: ["-p", "typeof Deno"], stdout: "object\n" }]),
+    identityFor(root),
+  );
   const result = await probe(root, fake.host);
   expect(result.check.failures).toContain("Node tool host exposes deno; it is a deno shim, not real Node");
 });
 
 test("a Node binary named deno is refused", async () => {
   const root = runtimeFixture();
-  const fake = fakeHost(routes([{ program: "deno", args: ["--version"], stdout: "v26.0.0\n" }]));
+  const fake = fakeHost(routes([{ program: "deno", args: ["--version"], stdout: "v26.0.0\n" }]), identityFor(root));
   const result = await probe(root, fake.host);
   expect(result.check.failures).toContain("deno version evidence is missing");
 });
@@ -263,11 +300,7 @@ test("a compiled runtime form is refused at doctor scope", async () => {
   expect(first.check.failures).toContain("compiled runtime identity is not admitted (ticket 33)");
 
   // In Deno 2.x compiled binaries, Deno.mainModule stays a virtual source path while Deno.build.standalone is true.
-  const standalone = fakeHost(routes(), {
-    mainModule: "file:///repo/src/main.ts",
-    execPath: () => "/opt/superman",
-    standalone: true,
-  });
+  const standalone = fakeHost(routes(), identityFor(root, { standalone: true }));
   const second = await probe(root, standalone.host);
   expect(second.check.failures).toContain("compiled runtime identity is not admitted (ticket 33)");
 
@@ -278,10 +311,10 @@ test("a compiled runtime form is refused at doctor scope", async () => {
 
 test("a missing or mismatched runtime is a probe failure, not an install", async () => {
   const root = runtimeFixture();
-  await expect(probe(root, fakeHost(routes()).host, join(root, "absent-deno"))).rejects.toThrow(
+  await expect(probe(root, fakeHost(routes(), identityFor(root)).host, join(root, "absent-deno"))).rejects.toThrow(
     "deno runtime is missing",
   );
-  const missing = fakeHost(routes([{ program: "deno", args: ["--version"], missing: true }]));
+  const missing = fakeHost(routes([{ program: "deno", args: ["--version"], missing: true }]), identityFor(root));
   await expect(probe(root, missing.host)).rejects.toBeInstanceOf(RuntimeProbeError);
 });
 
@@ -297,12 +330,12 @@ test("declared config, environment and declaration digests are checked from the 
   writeFileSync(join(root, "deno.json"), '{"tasks":{}}');
   writeFileSync(join(root, "types.d.ts"), "declare const x: 1;\n");
   writeFileSync(join(root, ".superman", "runtime-capabilities.json"), '{"allow":["read"]}');
-  const fake = fakeHost(routes());
+  const fake = fakeHost(routes(), identityFor(root));
   const result = await probe(root, fake.host);
   expect(result.check.failures).toEqual(["runtime digest env is missing"]);
   mkdirSync(join(root, ".superman"), { recursive: true });
   writeFileSync(join(root, ".superman", "runtime-env.json"), '{"PATH":"/bin"}');
-  const complete = await probe(root, fakeHost(routes()).host);
+  const complete = await probe(root, fakeHost(routes(), identityFor(root)).host);
   expect(complete.check).toEqual({ failures: [], unarmed: [] });
 });
 
@@ -359,37 +392,37 @@ test("an execPath failure during in-process runtime identity probe is a probe fa
 
 test("a probe without an in-process main module reports an unknown form", async () => {
   const root = runtimeFixture();
-  const fake = fakeHost(routes(), { execPath: () => "/opt/deno" });
+  const fake = fakeHost(routes(), { execPath: () => join(root, "deno") });
   const result = await probe(root, fake.host);
-  expect(result.check.failures).toContain("runtime form is unknown");
+  expect(result.check.failures).toEqual(["runtime form is unknown"]);
 });
 
 test("a probe without an in-process execPath reports an unknown form", async () => {
   const root = runtimeFixture();
   const fake = fakeHost(routes(), { mainModule: "file:///repo/src/main.ts" });
   const result = await probe(root, fake.host);
-  expect(result.check.failures).toContain("runtime form is unknown");
+  expect(result.check.failures).toEqual(["runtime form is unknown"]);
 });
 
 test("a relative main module is an unknown form", async () => {
   const root = runtimeFixture();
-  const fake = fakeHost(routes(), { mainModule: "src/main.ts", execPath: () => "/opt/deno" });
+  const fake = fakeHost(routes(), identityFor(root, { mainModule: "src/main.ts" }));
   const result = await probe(root, fake.host);
-  expect(result.check.failures).toContain("runtime form is unknown");
+  expect(result.check.failures).toEqual(["runtime form is unknown"]);
 });
 
 test("a source entrypoint that is not a source file is refused", async () => {
   const root = runtimeFixture();
-  const fake = fakeHost(routes(), { mainModule: "file:///repo/src/main.txt", execPath: () => "/opt/deno" });
+  const fake = fakeHost(routes(), identityFor(root, { mainModule: "file:///repo/src/main.txt" }));
   const result = await probe(root, fake.host);
-  expect(result.check.failures).toContain("source runtime entrypoint is not a source file");
+  expect(result.check.failures).toEqual(["source runtime entrypoint is not a source file"]);
 });
 
 test("an invalid file URL main module is refused without a throw", async () => {
   const root = runtimeFixture();
-  const fake = fakeHost(routes(), { mainModule: "file://%", execPath: () => "/opt/deno" });
+  const fake = fakeHost(routes(), identityFor(root, { mainModule: "file://%" }));
   const result = await probe(root, fake.host);
-  expect(result.check.failures).toContain("source runtime entrypoint is not a source file");
+  expect(result.check.failures).toEqual(["source runtime entrypoint is not a source file"]);
 });
 
 test("an undeclared entrypoint skips the entrypoint comparison", () => {
@@ -400,14 +433,14 @@ test("a declared digest with a malformed entry is ignored and the valid one is c
   const root = runtimeFixture("the pinned deno\n", {
     digests: [{ name: "entry", path: "src/main.ts", sha256: sha("export {};\n") }, { name: "broken" }],
   });
-  const result = await probe(root, fakeHost(routes()).host);
+  const result = await probe(root, fakeHost(routes(), identityFor(root)).host);
   expect(result.check.failures).toEqual([]);
   expect(result.observed.digests).toEqual({ entry: sha("export {};\n") });
 });
 
 test("an empty digest declaration is unarmed", async () => {
   const root = runtimeFixture("the pinned deno\n", { digests: [] });
-  const result = await probe(root, fakeHost(routes()).host);
+  const result = await probe(root, fakeHost(routes(), identityFor(root)).host);
   expect(result.check.unarmed).toEqual([
     { check: "runtime-digests", reason: "config/capability/env/declaration digests are not declared" },
   ]);
@@ -415,25 +448,25 @@ test("an empty digest declaration is unarmed", async () => {
 
 test("a missing Node tool host is a probe failure", async () => {
   const root = runtimeFixture();
-  const fake = fakeHost(routes([{ program: "node", args: ["--version"], missing: true }]));
+  const fake = fakeHost(routes([{ program: "node", args: ["--version"], missing: true }]), identityFor(root));
   await expect(probe(root, fake.host)).rejects.toThrow("Node tool host is missing");
 });
 
 test("a Node --version that exits nonzero is a probe failure", async () => {
   const root = runtimeFixture();
-  const fake = fakeHost(routes([{ program: "node", args: ["--version"], code: 1 }]));
+  const fake = fakeHost(routes([{ program: "node", args: ["--version"], code: 1 }]), identityFor(root));
   await expect(probe(root, fake.host)).rejects.toThrow("Node --version failed");
 });
 
 test("a Node identity probe that exits nonzero is a probe failure", async () => {
   const root = runtimeFixture();
-  const fake = fakeHost(routes([{ program: "node", args: ["-p", "typeof Deno"], code: 1 }]));
+  const fake = fakeHost(routes([{ program: "node", args: ["-p", "typeof Deno"], code: 1 }]), identityFor(root));
   await expect(probe(root, fake.host)).rejects.toThrow("Node tool host identity probe failed");
 });
 
 test("the Node probe falls back to the node executable", async () => {
   const root = runtimeFixture();
-  const fake = fakeHost(routes());
+  const fake = fakeHost(routes(), identityFor(root));
   const result = await probeRuntime({
     cwd: root,
     env: { SUPERMAN_DENO_BIN: join(root, "deno") },
@@ -449,7 +482,7 @@ test("runtime probes bound hanging deno and node subprocesses with explicit time
   vi.useFakeTimers();
   try {
     const root = runtimeFixture();
-    const fakeDeno = fakeHost(routes([{ program: "deno", args: ["--version"], hang: true }]));
+    const fakeDeno = fakeHost(routes([{ program: "deno", args: ["--version"], hang: true }]), identityFor(root));
     const pendingDeno = probe(root, fakeDeno.host).then(
       () => "ok" as const,
       (error: unknown) => error,
@@ -458,7 +491,10 @@ test("runtime probes bound hanging deno and node subprocesses with explicit time
     const denoOutcome = await Promise.race([pendingDeno, Promise.resolve("hung" as const)]);
     expect(denoOutcome).toBeInstanceOf(RuntimeProbeError);
 
-    const fakeNode = fakeHost(routes([{ program: "node", args: ["-p", "typeof Deno"], hang: true }]));
+    const fakeNode = fakeHost(
+      routes([{ program: "node", args: ["-p", "typeof Deno"], hang: true }]),
+      identityFor(root),
+    );
     const pendingNode = probe(root, fakeNode.host).then(
       () => "ok" as const,
       (error: unknown) => error,
@@ -467,7 +503,7 @@ test("runtime probes bound hanging deno and node subprocesses with explicit time
     const nodeOutcome = await Promise.race([pendingNode, Promise.resolve("hung" as const)]);
     expect(nodeOutcome).toBeInstanceOf(RuntimeProbeError);
 
-    const fakeNodeVersion = fakeHost(routes([{ program: "node", args: ["--version"], hang: true }]));
+    const fakeNodeVersion = fakeHost(routes([{ program: "node", args: ["--version"], hang: true }]), identityFor(root));
     const pendingNodeVersion = probe(root, fakeNodeVersion.host).then(
       () => "ok" as const,
       (error: unknown) => error,

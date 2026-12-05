@@ -4,7 +4,7 @@
 // the source form and entrypoint, and proves the Node tool host is real Node.
 // Nothing here installs, repairs, widens a grant or falls back to Node.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { type ExecHost, exec, hostRuntimeIdentity, NODE_DENO_GLOBAL_PROBE } from "./exec.ts";
 import { asObject, text } from "./json.ts";
@@ -29,6 +29,7 @@ export type RuntimeObservation = {
   standalone?: boolean;
   mainModule?: string;
   execPath?: string;
+  denoBin?: string;
   nodeVersion?: string;
   nodeDenoGlobal?: string;
   digests?: Record<string, string>;
@@ -66,6 +67,18 @@ const PROBE_TIMEOUT_MS = 30_000;
 
 function sha256File(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+function sameRealPath(left: string, right: string): boolean {
+  let resolvedLeft: string | undefined;
+  let resolvedRight: string | undefined;
+  try {
+    resolvedLeft = realpathSync(left);
+    resolvedRight = realpathSync(right);
+  } catch {
+    return false;
+  }
+  return resolvedLeft === resolvedRight;
 }
 
 function major(version: string | undefined): string | undefined {
@@ -110,6 +123,9 @@ export function verifyRuntime(policy: RuntimePolicy, observed: RuntimeObservatio
   if (!observed.executableSha256) failures.push("deno executable digest is missing");
   else if (observed.executableSha256 !== policy.denoBinarySha256) {
     failures.push(`deno executable digest is ${observed.executableSha256}, expected ${policy.denoBinarySha256}`);
+  }
+  if (observed.execPath && observed.denoBin && !sameRealPath(observed.execPath, observed.denoBin)) {
+    failures.push(`deno executable ${observed.execPath} does not match SUPERMAN_DENO_BIN ${observed.denoBin}`);
   }
   if (!observed.v8) failures.push("deno V8 version evidence is missing");
   if (!observed.typescript) failures.push("deno bundled TypeScript version evidence is missing");
@@ -210,6 +226,7 @@ async function probeDeno(
   const denoBin = options.env.SUPERMAN_DENO_BIN;
   if (!denoBin) throw new RuntimeProbeError("SUPERMAN_DENO_BIN is not set");
   if (!existsSync(denoBin)) throw new RuntimeProbeError(`deno runtime is missing at ${denoBin}`);
+  observed.denoBin = denoBin;
   const version = await exec(
     [denoBin, "--version"],
     { cwd: options.cwd, env: options.env, timeoutMs: PROBE_TIMEOUT_MS },
