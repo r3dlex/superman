@@ -112,7 +112,18 @@ export function ownedSnapshot(
 // Deno twin loads this module too, and under Deno the dirname is optional.
 // The value is the same one the Node idiom names.
 const here = dirname(fileURLToPath(import.meta.url));
-const entrypoint = join(here, "raw-gates.ts");
+const entrypoint = resolve(here, "../deno-bootstrap/raw-gates.ts");
+const DENO_FLAGS = [
+  "--no-prompt",
+  "--no-config",
+  "--no-lock",
+  "--no-npm",
+  "--no-remote",
+  "--allow-read",
+  "--allow-write",
+  "--allow-env",
+  "--allow-run",
+];
 const modules = resolve(here, "../../node_modules");
 const isolated = fixtureEnvironment();
 /**
@@ -311,13 +322,29 @@ export function fixture(t: TestContext, branch = "ticket/demo-01", kind = "behav
     extraEnv: Record<string, string | undefined> = {},
     timeout = GATE_CHILD_TIMEOUT,
   ) => {
-    const result = spawnSync(process.execPath, [entrypoint, "--gate", gate, "--receipt", receiptPath, ...args], {
-      cwd: root,
-      env: { ...isolated, PATH: `${join(root, ".tools")}${delimiter}${isolated.PATH}`, HEAD_REF: branch, ...extraEnv },
-      encoding: "utf8",
-      shell: false,
-      timeout,
-    });
+    const denoBin = process.env.SUPERMAN_DENO_BIN;
+    if (!denoBin) throw new Error("SUPERMAN_DENO_BIN is required");
+    if (denoBin === process.execPath) throw new Error("Node is not a Deno launch fallback");
+    const result = runOwned(
+      denoBin,
+      ["run", ...DENO_FLAGS, entrypoint, "--gate", gate, "--receipt", receiptPath, ...args],
+      {
+        cwd: root,
+        env: {
+          ...isolated,
+          PATH: `${join(root, ".tools")}${delimiter}${isolated.PATH}`,
+          HEAD_REF: branch,
+          NODE_TEST_CONTEXT: undefined,
+          SUPERMAN_DENO_BIN: denoBin,
+          ...(process.env.DENO_COVERAGE_DIR ? { DENO_COVERAGE_DIR: process.env.DENO_COVERAGE_DIR } : {}),
+          ...(process.env.DENO_DIR ? { DENO_DIR: process.env.DENO_DIR } : {}),
+          ...extraEnv,
+        },
+        encoding: "utf8",
+        shell: false,
+        timeout,
+      },
+    );
     assert.ifError(result.error);
     return {
       status: result.status,

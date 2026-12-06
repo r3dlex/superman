@@ -169,19 +169,25 @@ test("Deno direct-gates enforces bootstrap config, tool pins, G7 skill locks, G2
   const driver = join(driverDir, "driver.ts");
   const directUrl = pathToFileURL(join(denoRoot, "direct-gates.ts")).href;
   const stageRepo = fixture(t, "spec/direct");
-  stageRepo.write(".superman/ci/quality.ts", "export {};\n");
+  assert.equal(existsSync(join(stageRepo.root, ".superman/ci/quality.ts")), false);
+  stageRepo.write(".superman/deno-bootstrap/quality.ts", "export {};\n");
   stageRepo.commit();
+  const fallbackRepo = fixture(t, "spec/direct");
+  fallbackRepo.write(".superman/ci/quality.ts", "export {};\n");
+  fallbackRepo.commit();
   writeFileSync(
     driver,
     `import { assertFullStage, directGate, mutationLane, stagePolicy } from ${JSON.stringify(directUrl)};
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const root = ${JSON.stringify(stageRepo.root)};
+const fallbackRoot = ${JSON.stringify(fallbackRepo.root)};
 const catchMsg = async (fn: () => unknown) => {
   try { await fn(); return "ok"; } catch (e) { return e instanceof Error ? e.message : String(e); }
 };
 const lanes = [mutationLane("nightly"), mutationLane("scoped"), mutationLane("ci")];
 const missingDecl = await catchMsg(() => stagePolicy(root, "pre-pr"));
+const fallbackDecl = stagePolicy(fallbackRoot, "pre-pr");
 const setStages = (stages: Record<string, unknown>) => {
   const p = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
   p.stages = stages;
@@ -199,7 +205,7 @@ const fullMissing = await catchMsg(() => assertFullStage("ci", { gates: ["G1"], 
 const fullDup = await catchMsg(() => assertFullStage("ci", { gates: ["G1","G2","G3","G4","G5","G6","G7","G8","G9","G10","G11","G1"], feedback: "full", declared: true, scope: "full" }));
 const g5Direct = await catchMsg(() => directGate("G5", { root, baseSha: "0".repeat(40), headSha: "0".repeat(40), branch: "spec/direct", env: Deno.env.toObject(), tools: {} }));
 const unknownDirect = await catchMsg(() => directGate("G99", { root, baseSha: "0".repeat(40), headSha: "0".repeat(40), branch: "spec/direct", env: Deno.env.toObject(), tools: {} }));
-console.log(JSON.stringify({ lanes, missingDecl, badGates, badFeedback, badScope, partialAll, fullMissing, fullDup, g5Direct, unknownDirect }));
+console.log(JSON.stringify({ lanes, missingDecl, fallbackDecl, badGates, badFeedback, badScope, partialAll, fullMissing, fullDup, g5Direct, unknownDirect }));
 `,
   );
   const dRes = runOwned(explicitDeno(), ["run", ...denoProfile(), driver], {
@@ -218,6 +224,14 @@ console.log(JSON.stringify({ lanes, missingDecl, badGates, badFeedback, badScope
   const parsed = JSON.parse(dRes.stdout.trim().split("\n").at(-1) ?? "") as Record<string, unknown>;
   assert.deepEqual(parsed.lanes, ["corpus", "full", "pull-request"]);
   assert.match(String(parsed.missingDecl), /has no declared inventory/u);
+  assert.deepEqual(
+    {
+      declared: (parsed.fallbackDecl as { declared: boolean }).declared,
+      feedback: (parsed.fallbackDecl as { feedback: string }).feedback,
+      scope: (parsed.fallbackDecl as { scope: string }).scope,
+    },
+    { declared: false, feedback: "partial", scope: "full" },
+  );
   assert.match(String(parsed.badGates), /invalid gate inventory/u);
   assert.match(String(parsed.badFeedback), /invalid feedback kind/u);
   assert.match(String(parsed.badScope), /invalid scope/u);

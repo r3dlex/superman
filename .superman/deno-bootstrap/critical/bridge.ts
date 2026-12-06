@@ -48,7 +48,7 @@ type StrykerNamespace = {
 };
 
 /** What the bridge program observed inside the Deno child, written after the subject loaded. */
-export type BridgeReport = {
+type BridgeReport = {
   deno: string;
   execPath: string;
   /** The Deno root's modules that carry Stryker's instrumentation. */

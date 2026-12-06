@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "evaluator": ".superman/deno-bootstrap/quality.ts",
+  "decision": "gate1-preparation.md#64",
+  "ratchet": "superman.ratchet.json"
+}

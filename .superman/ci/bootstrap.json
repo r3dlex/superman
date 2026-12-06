@@ -73,50 +73,50 @@
       "critical": [
         {
           "id": "policy-selection-and-result-completeness",
-          "module": ".superman/ci/raw-gates.ts",
-          "case": ".superman/ci/critical/policy-selection-and-result-completeness.critical.test.ts",
+          "module": ".superman/deno-bootstrap/raw-gates.ts",
+          "case": ".superman/deno-bootstrap/critical/policy-selection-and-result-completeness.critical.test.ts",
           "runner": "vitest"
         },
         {
           "id": "hbm-artifact-identity-and-receipt-safety",
-          "module": ".superman/ci/raw-gates.ts",
-          "case": ".superman/ci/critical/hbm-artifact-identity-and-receipt-safety.critical.test.ts",
+          "module": ".superman/deno-bootstrap/raw-gates.ts",
+          "case": ".superman/deno-bootstrap/critical/hbm-artifact-identity-and-receipt-safety.critical.test.ts",
           "runner": "vitest"
         },
         {
           "id": "policy-preflight-and-tool-routing",
-          "module": ".superman/ci/direct-gates.ts",
-          "case": ".superman/ci/critical/policy-preflight-and-tool-routing.critical.test.ts",
+          "module": ".superman/deno-bootstrap/direct-gates.ts",
+          "case": ".superman/deno-bootstrap/critical/policy-preflight-and-tool-routing.critical.test.ts",
           "runner": "vitest"
         },
         {
           "id": "coverage-inventory-and-floor-safety",
-          "module": ".superman/ci/coverage.ts",
-          "case": ".superman/ci/critical/coverage-inventory-and-floor-safety.critical.test.ts",
+          "module": ".superman/deno-bootstrap/coverage.ts",
+          "case": ".superman/deno-bootstrap/critical/coverage-inventory-and-floor-safety.critical.test.ts",
           "runner": "vitest"
         },
         {
           "id": "duplication-and-mutation-evidence",
-          "module": ".superman/ci/quality.ts",
-          "case": ".superman/ci/critical/duplication-and-mutation-evidence.critical.test.ts",
+          "module": ".superman/deno-bootstrap/quality.ts",
+          "case": ".superman/deno-bootstrap/critical/duplication-and-mutation-evidence.critical.test.ts",
           "runner": "vitest"
         },
         {
           "id": "protected-path-and-traceability-policy",
-          "module": ".superman/ci/pr-policy.ts",
-          "case": ".superman/ci/critical/protected-path-and-traceability-policy.critical.test.ts",
+          "module": ".superman/deno-bootstrap/pr-policy.ts",
+          "case": ".superman/deno-bootstrap/critical/protected-path-and-traceability-policy.critical.test.ts",
           "runner": "vitest"
         },
         {
           "id": "approval-and-credential-boundaries",
-          "module": ".superman/ci/raw-gates.ts",
-          "case": ".superman/ci/critical/approval-and-credential-boundaries.critical.test.ts",
+          "module": ".superman/deno-bootstrap/raw-gates.ts",
+          "case": ".superman/deno-bootstrap/critical/approval-and-credential-boundaries.critical.test.ts",
           "runner": "vitest"
         },
         {
           "id": "path-and-process-safety",
-          "module": ".superman/ci/replay.ts",
-          "case": ".superman/ci/critical/path-and-process-safety.critical.test.ts",
+          "module": ".superman/deno-bootstrap/exec.ts",
+          "case": ".superman/deno-bootstrap/critical/path-and-process-safety.critical.test.ts",
           "runner": "vitest"
         }
       ]

@@ -17,10 +17,10 @@
 import { resolve } from "node:path";
 
 /** The Node default: one mebibyte per stream. */
-export const DEFAULT_MAX_BUFFER = 1024 * 1024;
+const DEFAULT_MAX_BUFFER = 1024 * 1024;
 
 /** A child stdio mode. `pipe` captures, `inherit` passes through, `ignore` drops. */
-export type Stdio = "pipe" | "inherit" | "ignore";
+type Stdio = "pipe" | "inherit" | "ignore";
 
 export type ExecOptions = {
   /** The child's working directory. */
@@ -57,7 +57,7 @@ export type ExecOptions = {
   stdio?: Stdio | [Stdio, Stdio, Stdio];
 };
 
-export type ExecError = Error & {
+type ExecError = Error & {
   code?: string;
   status?: number | null;
   signal?: string | null;
@@ -187,7 +187,7 @@ function commandLine(file: string, args: string[]): string {
  * decides which tool runs: there is no ambient fallback that could
  * substitute a different executable for the missing one.
  */
-export function executableIdentity(file: string, cwd?: string): string {
+function executableIdentity(file: string, cwd?: string): string {
   // The base is the directory the child is spawned into, made absolute so
   // that a relative executable resolves inside the child's directory and
   // never against the parent's.

@@ -14,6 +14,7 @@
 // measurement host uses, and it is harness code: the modules under test never
 // see it.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -25,9 +26,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type { ExecHost } from "../../../src/exec.ts";
+import { probeRuntime } from "../../../src/runtime.ts";
 import { fixture, ownedSnapshot, runOwned } from "../../ci/raw-fixture.ts";
 import { DENO_LAUNCH_FLAGS, denoPermissions } from "../exec.ts";
 
@@ -356,8 +359,8 @@ test("a relative executable resolves inside the directory the child is spawned i
   assert.equal(observed.stdout, "child-tool");
 });
 
-/** The Node original's and the Deno twin's pr-policy decisions on one fixture revision. */
-function policyDecisions(repo: { root: string; baseSha: string }, branch: string, headSha: string) {
+/** The Deno pr-policy decision on one fixture revision. */
+function policyDecision(repo: { root: string; baseSha: string }, branch: string, headSha: string) {
   const environment = {
     PATH: process.env.PATH,
     HOME: repo.root,
@@ -365,15 +368,10 @@ function policyDecisions(repo: { root: string; baseSha: string }, branch: string
     HEAD_REF: branch,
     HEAD_SHA: headSha,
     BASE_SHA: repo.baseSha,
+    ...(process.env.DENO_COVERAGE_DIR ? { DENO_COVERAGE_DIR: process.env.DENO_COVERAGE_DIR } : {}),
+    ...(process.env.DENO_DIR ? { DENO_DIR: process.env.DENO_DIR } : {}),
   };
-  const node = runOwned(process.execPath, [join(repository, ".superman/ci/pr-policy.ts")], {
-    cwd: repo.root,
-    env: environment,
-    encoding: "utf8",
-    shell: false,
-    timeout: 60_000,
-  });
-  const deno = runOwned(
+  return runOwned(
     explicitDeno(),
     ["run", ...driverProfile(repo.root), join(repository, ".superman/deno-bootstrap/pr-policy.ts")],
     {
@@ -384,94 +382,79 @@ function policyDecisions(repo: { root: string; baseSha: string }, branch: string
       timeout: 60_000,
     },
   );
-  return { node, deno };
 }
 
-test("the Deno pr-policy decides protected paths exactly as the Node original does", (t) => {
+test("the Deno pr-policy refuses protected paths on ticket PRs", (t) => {
   const repo = fixture(t, "ticket/demo-01");
   repo.write("biome.json", '{ "changed": true }\n');
   const headSha = repo.commit();
-  const { node, deno } = policyDecisions(repo, "ticket/demo-01", headSha);
-  assert.equal(node.status, 1, `${node.stdout}${node.stderr}`);
-  assert.match(node.stdout, /::error file=biome\.json::G4: ticket PRs may not touch protected paths/u);
-  assert.equal(deno.status, node.status, `${node.stdout}${node.stderr}`);
-  assert.equal(deno.stdout, node.stdout);
+  const deno = policyDecision(repo, "ticket/demo-01", headSha);
+  assert.equal(deno.status, 1, `${deno.stdout}${deno.stderr}`);
+  assert.match(deno.stdout, /::error file=biome\.json::G4: ticket PRs may not touch protected paths/u);
 });
 
-test("the Deno pr-policy resolves the Stryker-only config's vitest/node helper exactly as the Node original does", (t) => {
+test("the Deno pr-policy resolves the Stryker-only config's vitest/node helper", (t) => {
   // Decision 58: vitest/node has the vitest/config profile, in the two reviewed Vitest configs.
   const repo = fixture(t, "spec/demo");
   const repository = fileURLToPath(new URL("../../../", import.meta.url));
   for (const file of ["vitest.config.ts", "vitest.config.stryker.ts", "pnpm-lock.yaml"])
     repo.write(file, readFileSync(join(repository, file), "utf8"));
   const headSha = repo.commit();
-  const { node, deno } = policyDecisions(repo, "spec/demo", headSha);
-  assert.equal(node.status, 0, `${node.stdout}${node.stderr}`);
-  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
-  assert.equal(deno.stdout, node.stdout);
+  const deno = policyDecision(repo, "spec/demo", headSha);
+  assert.equal(deno.status, 0, `${deno.stdout}${deno.stderr}`);
 });
 
-test("the Deno pr-policy judges a lane branch exactly as the Node original does", (t) => {
-  // spec/<slug>--<lane> is judged as spec/<slug> in both runtimes (GC04).
+test("the Deno pr-policy judges a double-hyphen lane branch as its landing spec", (t) => {
+  // spec/<slug>--<lane> is judged as spec/<slug> (GC04).
   const repo = fixture(t, "spec/demo--lane");
   repo.write(".scratch/demo/notes.md", "# Lane evidence\n");
   const headSha = repo.commit();
-  const { node, deno } = policyDecisions(repo, "spec/demo--lane", headSha);
-  assert.equal(node.status, 0, `${node.stdout}${node.stderr}`);
-  assert.match(node.stdout, /^changed files: 1$/mu);
-  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
-  assert.equal(deno.stdout, node.stdout);
+  const deno = policyDecision(repo, "spec/demo--lane", headSha);
+  assert.equal(deno.status, 0, `${deno.stdout}${deno.stderr}`);
+  assert.match(deno.stdout, /^changed files: 1$/mu);
 });
 
-test("the Deno pr-policy lands a single-hyphen lane on its base's spec exactly as the Node original does", (t) => {
+test("the Deno pr-policy lands a single-hyphen lane on its base's spec", (t) => {
   // spec/<slug>-<lane> lands on the longest hyphen-boundary prefix whose
-  // .scratch/<prefix>/spec.md the base carries, in both runtimes (GC04).
+  // .scratch/<prefix>/spec.md the base carries (GC04).
   const repo = fixture(t, "spec/demo-lane");
   repo.write(".scratch/demo/notes.md", "# Lane evidence\n");
   const headSha = repo.commit();
-  const { node, deno } = policyDecisions(repo, "spec/demo-lane", headSha);
-  assert.equal(node.status, 0, `${node.stdout}${node.stderr}`);
-  assert.match(node.stdout, /^kind: spec \(demo-lane\)$/mu);
-  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
-  assert.equal(deno.stdout, node.stdout);
+  const deno = policyDecision(repo, "spec/demo-lane", headSha);
+  assert.equal(deno.status, 0, `${deno.stdout}${deno.stderr}`);
+  assert.match(deno.stdout, /^kind: spec \(demo-lane\)$/mu);
 });
 
-test("the Deno pr-policy refuses a lane's change to another spec exactly as the Node original does", (t) => {
+test("the Deno pr-policy refuses a lane's change to another spec", (t) => {
   // The lane is judged as its landing spec, so a foreign spec's directory stays refused (GC04).
   const repo = fixture(t, "spec/demo--lane");
   repo.write(".scratch/demo/notes.md", "# Lane evidence\n");
   repo.write(".scratch/other/spec.md", "# Another spec's planning surface\n");
   const headSha = repo.commit();
-  const { node, deno } = policyDecisions(repo, "spec/demo--lane", headSha);
-  assert.equal(node.status, 1, `${node.stdout}${node.stderr}`);
-  assert.match(node.stdout, /::error file=\.scratch\/other\/spec\.md::spec-kind PRs may not change this path/u);
-  assert.doesNotMatch(node.stdout, /::error file=\.scratch\/demo\//u);
-  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
-  assert.equal(deno.stdout, node.stdout);
+  const deno = policyDecision(repo, "spec/demo--lane", headSha);
+  assert.equal(deno.status, 1, `${deno.stdout}${deno.stderr}`);
+  assert.match(deno.stdout, /::error file=\.scratch\/other\/spec\.md::spec-kind PRs may not change this path/u);
+  assert.doesNotMatch(deno.stdout, /::error file=\.scratch\/demo\//u);
 });
 
-test("the Deno pr-policy lets a spec PR carry the agent skills' configuration exactly as the Node original does", (t) => {
+test("the Deno pr-policy lets a spec PR carry the agent skills' configuration", (t) => {
   const repo = fixture(t, "spec/demo");
   repo.write("AGENTS.md", "# Agents\n");
   repo.write("docs/agents/domain.md", "# Domain Docs\n");
   const headSha = repo.commit();
-  const { node, deno } = policyDecisions(repo, "spec/demo", headSha);
-  assert.equal(node.status, 0, `${node.stdout}${node.stderr}`);
-  assert.match(node.stdout, /^changed files: 2$/mu);
-  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
-  assert.equal(deno.stdout, node.stdout);
+  const deno = policyDecision(repo, "spec/demo", headSha);
+  assert.equal(deno.status, 0, `${deno.stdout}${deno.stderr}`);
+  assert.match(deno.stdout, /^changed files: 2$/mu);
 });
 
-test("the Deno pr-policy accepts a brought ticket exactly as the Node original does", (t) => {
+test("the Deno pr-policy accepts a brought ticket", (t) => {
   const repo = fixture(t, "ticket/demo-02");
   repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
   repo.write("src/value.ts", "export const value = 1;\n");
   const headSha = repo.commit();
-  const { node, deno } = policyDecisions(repo, "ticket/demo-02", headSha);
-  assert.equal(node.status, 0, `${node.stdout}${node.stderr}`);
-  assert.match(node.stdout, /^kind: ticket \(demo #02, Kind: behavior, brought by this PR\)$/mu);
-  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
-  assert.equal(deno.stdout, node.stdout);
+  const deno = policyDecision(repo, "ticket/demo-02", headSha);
+  assert.equal(deno.status, 0, `${deno.stdout}${deno.stderr}`);
+  assert.match(deno.stdout, /^kind: ticket \(demo #02, Kind: behavior, brought by this PR\)$/mu);
 });
 
 // Each refusal of the brought-ticket route, and its reason, is the same in
@@ -555,60 +538,52 @@ const BROUGHT_REFUSALS: { name: string; branch: string; prepare: (repo: Repo) =>
   },
 ];
 
-test("the Deno pr-policy refuses docs beyond the agent configuration in a spec PR exactly as the Node original does", (t) => {
+test("the Deno pr-policy refuses docs beyond the agent configuration in a spec PR", (t) => {
   const repo = fixture(t, "spec/demo");
   repo.write("AGENTS.md", "# Agents\n");
   repo.write("docs/notes.md", "# Notes\n");
   const headSha = repo.commit();
-  const { node, deno } = policyDecisions(repo, "spec/demo", headSha);
-  assert.equal(node.status, 1, `${node.stdout}${node.stderr}`);
-  assert.match(node.stdout, /::error file=docs\/notes\.md::spec-kind PRs may not change this path/u);
-  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
-  assert.equal(deno.stdout, node.stdout);
+  const deno = policyDecision(repo, "spec/demo", headSha);
+  assert.equal(deno.status, 1, `${deno.stdout}${deno.stderr}`);
+  assert.match(deno.stdout, /::error file=docs\/notes\.md::spec-kind PRs may not change this path/u);
 });
 
-test("the Deno pr-policy refuses a base Kind line with more after the value exactly as the Node original does", (t) => {
+test("the Deno pr-policy refuses a base Kind line with more after the value", (t) => {
   const repo = fixture(t, "ticket/demo-01", "knowledge (content only)");
   repo.write("src/value.ts", "export const value = 1;\n");
   const headSha = repo.commit();
-  const { node, deno } = policyDecisions(repo, "ticket/demo-01", headSha);
-  assert.equal(node.status, 1, `${node.stdout}${node.stderr}`);
-  assert.match(node.stdout, /Kind must be behavior, refactor or knowledge, found "knowledge \(content only\)"/u);
-  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
-  assert.equal(deno.stdout, node.stdout);
+  const deno = policyDecision(repo, "ticket/demo-01", headSha);
+  assert.equal(deno.status, 1, `${deno.stdout}${deno.stderr}`);
+  assert.match(deno.stdout, /Kind must be behavior, refactor or knowledge, found "knowledge \(content only\)"/u);
 });
 
-test("the Deno pr-policy refuses what a brought ticket cannot carry exactly as the Node original does", async (t) => {
+test("the Deno pr-policy refuses what a brought ticket cannot carry", async (t) => {
   for (const { name, branch, prepare, refusal } of BROUGHT_REFUSALS) {
     await t.test(name, (t) => {
       const repo = fixture(t, branch);
       prepare(repo);
       const headSha = repo.commit();
-      const { node, deno } = policyDecisions(repo, branch, headSha);
-      assert.equal(node.status, 1, `${node.stdout}${node.stderr}`);
-      assert.match(node.stdout, refusal);
-      assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
-      assert.equal(deno.stdout, node.stdout);
+      const deno = policyDecision(repo, branch, headSha);
+      assert.equal(deno.status, 1, `${deno.stdout}${deno.stderr}`);
+      assert.match(deno.stdout, refusal);
     });
   }
 });
 
-test("the Deno pr-policy counts a base ticket whose name is not ASCII exactly as the Node original does", (t) => {
-  // Both runtimes list ticket names unquoted, so the base's ticket 02 holds
+test("the Deno pr-policy counts a base ticket whose name is not ASCII", (t) => {
+  // Ticket names are listed unquoted, so the base's ticket 02 holds
   // its number and the PR cannot bring another ticket 02 beside it.
   const repo = fixture(t, "ticket/demo-02");
   repo.write(".scratch/demo/issues/02-überblick.md", "# 02: Überblick\n\n**Kind:** behavior\n");
   const baseSha = repo.commit();
   repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
   const headSha = repo.commit();
-  const { node, deno } = policyDecisions({ root: repo.root, baseSha }, "ticket/demo-02", headSha);
-  assert.equal(node.status, 1, `${node.stdout}${node.stderr}`);
-  assert.match(node.stdout, /::error file=\.scratch\/demo\/issues\/02-fix\.md::G4: ticket PRs may only edit/u);
-  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
-  assert.equal(deno.stdout, node.stdout);
+  const deno = policyDecision({ root: repo.root, baseSha }, "ticket/demo-02", headSha);
+  assert.equal(deno.status, 1, `${deno.stdout}${deno.stderr}`);
+  assert.match(deno.stdout, /::error file=\.scratch\/demo\/issues\/02-fix\.md::G4: ticket PRs may only edit/u);
 });
 
-test("the Deno pr-policy refuses an approved ticket the base renumbered exactly as the Node original does", (t) => {
+test("the Deno pr-policy refuses an approved ticket the base renumbered", (t) => {
   // The PR edits its approved ticket 01; the base then renumbers 01 to 05, so
   // the head's 01 file is one the PR edits, not one it adds.
   const repo = fixture(t, "ticket/demo-01");
@@ -619,12 +594,83 @@ test("the Deno pr-policy refuses an approved ticket the base renumbered exactly 
   repo.git("commit", "--quiet", "-m", "base renumbers ticket 01 to 05");
   const baseSha = repo.git("rev-parse", "HEAD").trim();
   repo.git("switch", "--quiet", "ticket/demo-01");
-  const { node, deno } = policyDecisions({ root: repo.root, baseSha }, "ticket/demo-01", headSha);
-  assert.equal(node.status, 1, `${node.stdout}${node.stderr}`);
+  const deno = policyDecision({ root: repo.root, baseSha }, "ticket/demo-01", headSha);
+  assert.equal(deno.status, 1, `${deno.stdout}${deno.stderr}`);
   assert.match(
-    node.stdout,
+    deno.stdout,
     /::error::G8: expected exactly one \.scratch\/demo\/issues\/01-\*\.md on [0-9a-f]{40}, found 0/u,
   );
-  assert.equal(deno.status, node.status, `${deno.stdout}${deno.stderr}`);
-  assert.equal(deno.stdout, node.stdout);
+});
+
+test("tool-assets.json declares valid deno.digests manifests and arms probeRuntime with zero failures or unarmed checks", async () => {
+  const assets = JSON.parse(readFileSync(join(repository, ".superman/ci/tool-assets.json"), "utf8")) as {
+    deno?: { digests?: Array<{ name: string; path: string; sha256: string }> };
+  };
+  const digests = assets.deno?.digests ?? [];
+  assert.deepEqual(
+    digests.map((entry) => entry.name),
+    ["runtime-config", "runtime-capabilities", "runtime-env", "runtime-declaration"],
+  );
+  for (const entry of digests) {
+    const filePath = resolve(repository, entry.path);
+    assert.equal(existsSync(filePath), true, `missing runtime manifest: ${entry.path}`);
+    const actual = createHash("sha256").update(readFileSync(filePath)).digest("hex");
+    assert.equal(actual, entry.sha256, `digest mismatch for ${entry.name} (${entry.path})`);
+  }
+
+  const denoBin = explicitDeno();
+  const streamOf = (text: string) =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        if (text) controller.enqueue(new TextEncoder().encode(text));
+        controller.close();
+      },
+    });
+  class ProbeCommand {
+    private readonly program: string;
+    private readonly args: string[];
+    private readonly cwd: string | undefined;
+    private readonly env: Record<string, string> | undefined;
+    constructor(program: string, options: { args: string[]; cwd?: string; env?: Record<string, string> }) {
+      this.program = program;
+      this.args = options.args;
+      this.cwd = options.cwd;
+      this.env = options.env;
+    }
+    spawn() {
+      const result = runOwned(this.program, this.args, {
+        cwd: this.cwd,
+        env: this.env,
+        encoding: "utf8",
+        shell: false,
+        timeout: 30_000,
+      });
+      if ((result.error as { code?: string } | undefined)?.code === "ENOENT") {
+        throw Object.assign(new Error(`missing ${this.program}`), { name: "NotFound" });
+      }
+      return {
+        pid: result.pid ?? 1,
+        stdout: streamOf(result.stdout ?? ""),
+        stderr: streamOf(result.stderr ?? ""),
+        status: Promise.resolve({ code: result.status ?? 1, signal: result.signal ?? null }),
+        kill() {},
+      };
+    }
+  }
+  const host = {
+    Command: ProbeCommand as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => repository,
+    mainModule: pathToFileURL(join(repository, "src/main.ts")).href,
+    execPath: () => denoBin,
+    build: { standalone: false },
+  } as unknown as ExecHost;
+
+  const probed = await probeRuntime({
+    cwd: repository,
+    env: { PATH: process.env.PATH, SUPERMAN_DENO_BIN: denoBin, SUPERMAN_NODE_BIN: process.execPath },
+    host,
+    nodeMajor: "26",
+  });
+  assert.deepEqual(probed.check, { failures: [], unarmed: [] });
 });

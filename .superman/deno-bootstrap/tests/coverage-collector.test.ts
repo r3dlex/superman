@@ -47,6 +47,8 @@ function createCollectorRepo(
     testBody?: string;
     extraFiles?: Record<string, string>;
     minimum?: number;
+    policyPatch?: (policy: Record<string, unknown>) => void;
+    includeVitestConfig?: boolean;
   } = {},
 ) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "superman-deno-cov-collector-")));
@@ -90,6 +92,9 @@ ${options.testBody ?? defaultRunner}
   mkdirSync(join(root, ".superman/ci"), { recursive: true });
   copyFileSync(join(repository, ".superman/ci/bootstrap.json"), join(root, ".superman/ci/bootstrap.json"));
   copyFileSync(join(repository, "package.json"), join(root, "package.json"));
+  if (options.includeVitestConfig) {
+    copyFileSync(join(repository, "vitest.config.ts"), join(root, "vitest.config.ts"));
+  }
   symlinkSync(join(repository, "node_modules"), join(root, "node_modules"), "dir");
   write(".gitignore", ".superman-ci/\nnode_modules\n");
   const policy = JSON.parse(readFileSync(join(repository, ".superman/ci/coverage.json"), "utf8")) as Record<
@@ -111,6 +116,7 @@ ${options.testBody ?? defaultRunner}
     collector: relative(root, collectorPath),
     receipt: ".superman-ci/coverage-deno-*/coverage-receipt.json",
   };
+  options.policyPatch?.(policy);
   write(".superman/ci/coverage.json", JSON.stringify(policy));
   for (const [file, content] of Object.entries(options.extraFiles ?? {})) write(file, content);
 
@@ -238,6 +244,7 @@ test("unloaded type-heavy Deno module contributes exact uncovered denominators v
   const result = repo.run();
   assert.equal(result.status, 1, result.output);
   assert.equal(result.receipt?.verdict, "fail");
+  assert.deepEqual(result.receipt?.carriedObligations, []);
   assert.match(result.output, /Coverage below 90%/u);
   const unloadedKey = join(repo.root, "lib/unloaded.ts");
   const unloadedSummary = result.summary?.[unloadedKey];
@@ -579,8 +586,10 @@ test("Deno coverage collector validates CLI modes, policy schema, collector attr
 });
 
 test("Deno coverage collector validates inventory completeness, runtime reachability, suppressions, aliases, emit errors, and input integrity", async (t) => {
-  // 1. Tracked symlink (non-source) is fingerprinted via readlinkSync and type-only import is ignored.
+  // 1. Tracked symlink (non-source) is fingerprinted via readlinkSync, type-only import is ignored,
+  //    and runtime-reachable excluded product module is attributed to product and measured via Vitest.
   const okRepo = createCollectorRepo(t, {
+    includeVitestConfig: true,
     members: {
       "lib/measured.ts":
         'import type { T } from "./types.d.ts";\nimport { support } from "../src/support.test.ts";\nexport function measured(value: number): T {\n  return (value > 0 ? value : -value) + support();\n}\nconsole.log(measured(1), measured(-1));\n',
@@ -588,6 +597,8 @@ test("Deno coverage collector validates inventory completeness, runtime reachabi
     extraFiles: {
       "lib/types.d.ts": "export type T = number;\n",
       "src/support.test.ts": "export function support(): number { return 0; }\n",
+      "test/support-check.test.ts":
+        'import { expect, test } from "vitest";\nimport { support } from "../src/support.test.ts";\ntest("covers attributed product support", () => expect(support()).toBe(0));\n',
       "docs/target.txt": "note\n",
     },
   });
@@ -802,4 +813,698 @@ test("Deno coverage collector validates inventory completeness, runtime reachabi
   const recordedFailDir = readFileSync(failMarker, "utf8").trim();
   assert.ok(recordedFailDir.includes("superman-deno-emit-"), recordedFailDir);
   assert.equal(existsSync(recordedFailDir), false, `leaked temp DENO_DIR on failure: ${recordedFailDir}`);
+});
+
+function createUnifiedRepo(
+  t: TestContext,
+  options: {
+    denoSource?: string;
+    productSource?: string;
+    productExtra?: Record<string, string>;
+    productTest?: string;
+    rulesSource?: string;
+    rulesExtra?: Record<string, string>;
+    rulesTest?: string;
+    useNodeKey?: boolean;
+    rulesAsObject?: boolean;
+    policyPatch?: (policy: Record<string, unknown>) => void;
+    extraFiles?: Record<string, string>;
+    minimum?: number;
+  } = {},
+) {
+  const extraFiles: Record<string, string> = {
+    "src/calc.ts":
+      options.productSource ??
+      "export function clamp(n: number): number {\n  if (n < 0) return 0;\n  return n > 10 ? 10 : n;\n}\n",
+    "test/calc.test.ts":
+      options.productTest ??
+      'import { expect, test } from "vitest";\nimport { clamp } from "../src/calc.ts";\ntest("clamp covers all branches", () => {\n  expect(clamp(-1)).toBe(0);\n  expect(clamp(5)).toBe(5);\n  expect(clamp(20)).toBe(10);\n});\n',
+    ".archgate/adrs/DEMO-001.rules.ts":
+      options.rulesSource ??
+      'export function evaluateRule(flag: boolean): string {\n  return flag ? "allow" : "deny";\n}\n',
+    ".superman/ci/rules.test.ts":
+      options.rulesTest ??
+      'import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { evaluateRule } from "../../.archgate/adrs/DEMO-001.rules.ts";\ntest("covers demo rule", () => {\n  assert.equal(evaluateRule(true), "allow");\n  assert.equal(evaluateRule(false), "deny");\n});\n',
+    ...(options.productExtra ?? {}),
+    ...(options.rulesExtra ?? {}),
+    ...(options.extraFiles ?? {}),
+  };
+  return createCollectorRepo(t, {
+    includeVitestConfig: true,
+    minimum: options.minimum,
+    members: options.denoSource ? { "lib/measured.ts": options.denoSource } : undefined,
+    extraFiles,
+    policyPatch(policy) {
+      if (options.useNodeKey) {
+        delete policy.rules;
+        policy.node = [".archgate/adrs/*.rules.ts"];
+        policy.tests = [".superman/ci/rules.test.ts"];
+      } else if (options.rulesAsObject) {
+        delete policy.node;
+        policy.rules = {
+          patterns: [".archgate/adrs/*.rules.ts"],
+          tests: [".superman/ci/rules.test.ts"],
+        };
+        policy.tests = [];
+      } else {
+        delete policy.node;
+        policy.rules = [".archgate/adrs/*.rules.ts"];
+        policy.tests = [".superman/ci/rules.test.ts"];
+      }
+      options.policyPatch?.(policy);
+    },
+  });
+}
+
+test("unified collector measures deno, product, and rules inventories with exact aggregate totals and zero carried obligations", (t) => {
+  const repo = createUnifiedRepo(t);
+  const res = repo.run();
+  assert.equal(res.status, 0, res.output);
+  assert.ok(res.reportDir, "expected report directory");
+  assert.ok(res.receipt, "expected receipt");
+  assert.equal(res.receipt.verdict, "pass");
+  assert.equal(res.receipt.mergeAuthority, "none");
+  assert.deepEqual(res.receipt.carriedObligations, []);
+  assert.equal(res.receipt.candidateMeasurement, null);
+  assert.deepEqual(res.receipt.sources, [".archgate/adrs/DEMO-001.rules.ts", "lib/measured.ts", "src/calc.ts"]);
+
+  const inventories = res.receipt.inventories as Record<
+    string,
+    { files: number; total: Record<string, { covered: number; total: number; pct: number; skipped: number }> }
+  >;
+  assert.deepEqual(Object.keys(inventories).sort(), ["deno", "product", "rules"]);
+  const total = res.receipt.total as Record<string, { covered: number; total: number; pct: number; skipped: number }>;
+  for (const name of ["deno", "product", "rules"] as const) {
+    assert.equal(inventories[name].files, 1, `${name} file count`);
+    assert.ok(existsSync(join(res.reportDir, name, "coverage-final.json")), `${name} coverage-final.json`);
+    assert.ok(existsSync(join(res.reportDir, name, "coverage-summary.json")), `${name} coverage-summary.json`);
+    for (const metric of ["lines", "statements", "branches", "functions"] as const) {
+      assert.ok(inventories[name].total[metric].total > 0, `${name}.${metric} non-empty`);
+      assert.equal(inventories[name].total[metric].pct, 100, `${name}.${metric} 100%`);
+      assert.equal(inventories[name].total[metric].skipped, 0);
+    }
+  }
+  for (const metric of ["lines", "statements", "branches", "functions"] as const) {
+    const sumTotal =
+      inventories.deno.total[metric].total +
+      inventories.product.total[metric].total +
+      inventories.rules.total[metric].total;
+    const sumCovered =
+      inventories.deno.total[metric].covered +
+      inventories.product.total[metric].covered +
+      inventories.rules.total[metric].covered;
+    assert.equal(total[metric].total, sumTotal, `aggregate ${metric}.total`);
+    assert.equal(total[metric].covered, sumCovered, `aggregate ${metric}.covered`);
+    assert.equal(total[metric].pct, 100, `aggregate ${metric}.pct`);
+  }
+  assert.ok(existsSync(join(res.reportDir, "coverage-final.json")));
+  assert.ok(existsSync(join(res.reportDir, "coverage-summary.json")));
+  assert.ok(existsSync(join(res.reportDir, "lcov.info")));
+  assert.equal(existsSync(join(res.reportDir, "v8")), false, "temp v8 directory must be cleaned up");
+
+  // Incremental mode still executes overall coverage across all inventories (ADR 0014)
+  const inc = repo.run(["--mode", "incremental"]);
+  assert.equal(inc.status, 0, inc.output);
+  assert.equal(inc.receipt?.requestedMode, "incremental");
+  assert.equal(inc.receipt?.execution, "full");
+  assert.equal(inc.receipt?.cachedFiles, 0);
+  assert.deepEqual(inc.receipt?.sources, [".archgate/adrs/DEMO-001.rules.ts", "lib/measured.ts", "src/calc.ts"]);
+});
+
+test("unified collector fails overall verdict with zero carried obligations whenever any single inventory is below 90%", async (t) => {
+  await t.test("deno below 90% fails unified run", (t) => {
+    const repo = createUnifiedRepo(t, {
+      denoSource:
+        "export function measured(v: number): number { return v > 0 ? v : -v; }\nexport function unused(a: boolean, b: boolean): number { return a ? (b ? 1 : 2) : 3; }\nconsole.log(measured(1), measured(-1));\n",
+    });
+    const res = repo.run();
+    assert.equal(res.status, 1, res.output);
+    assert.equal(res.receipt?.verdict, "fail");
+    assert.deepEqual(res.receipt?.carriedObligations, []);
+    assert.match(res.output, /Coverage below 90%:.*\(deno\)/u);
+  });
+
+  await t.test("product below 90% (including unloaded src file) fails unified run", (t) => {
+    const repo = createUnifiedRepo(t, {
+      productExtra: {
+        "src/unloaded.ts": "export function neverRun(flag: boolean): number {\n  return flag ? 1 : 2;\n}\n",
+      },
+    });
+    const res = repo.run();
+    assert.equal(res.status, 1, res.output);
+    assert.equal(res.receipt?.verdict, "fail");
+    assert.deepEqual(res.receipt?.carriedObligations, []);
+    assert.match(res.output, /Coverage below 90%:.*\(product\)/u);
+  });
+
+  await t.test("rules below 90% (including unloaded rule file) fails unified run", (t) => {
+    const repo = createUnifiedRepo(t, {
+      rulesExtra: {
+        ".archgate/adrs/DEMO-002.rules.ts":
+          'export function neverChecked(flag: boolean): string {\n  return flag ? "a" : "b";\n}\n',
+      },
+    });
+    const res = repo.run();
+    assert.equal(res.status, 1, res.output);
+    assert.equal(res.receipt?.verdict, "fail");
+    assert.deepEqual(res.receipt?.carriedObligations, []);
+    assert.match(res.output, /Coverage below 90%:.*\(rules\)/u);
+  });
+});
+
+test("unified collector declares product n/a when no product sources exist and supports rules object, node key, and --only selector", async (t) => {
+  await t.test("product is declared n/a when src/ has no files", (t) => {
+    const repo = createCollectorRepo(t);
+    const res = repo.run();
+    assert.equal(res.status, 0, res.output);
+    const inv = res.receipt?.inventories as Record<string, { status?: string; files: number; total: unknown }>;
+    assert.equal(inv.product?.status, "n/a");
+    assert.equal(inv.product?.files, 0);
+    assert.equal(inv.product?.total, null);
+
+    const onlyProd = repo.run(["--only", "product"]);
+    assert.equal(onlyProd.status, 0, onlyProd.output);
+    assert.equal(onlyProd.receipt?.verdict, "pass");
+    const onlyInv = onlyProd.receipt?.inventories as Record<string, { status?: string; files: number; total: unknown }>;
+    assert.equal(onlyInv.product?.status, "n/a");
+  });
+
+  await t.test("rules object declaration and node inventory declaration both measure and enforce >=90%", (t) => {
+    const objRepo = createUnifiedRepo(t, { rulesAsObject: true });
+    const objRes = objRepo.run();
+    assert.equal(objRes.status, 0, objRes.output);
+    const objInv = objRes.receipt?.inventories as Record<string, { files: number }>;
+    assert.equal(objInv.rules?.files, 1);
+
+    const nodeRepo = createUnifiedRepo(t, { useNodeKey: true });
+    const nodeRes = nodeRepo.run();
+    assert.equal(nodeRes.status, 0, nodeRes.output);
+    const nodeInv = nodeRes.receipt?.inventories as Record<string, { files: number }>;
+    assert.equal(nodeInv.node?.files, 1);
+  });
+
+  await t.test("--only selects a single inventory while enforcing policy and scope guards", (t) => {
+    const repo = createUnifiedRepo(t, {
+      productExtra: {
+        "src/unloaded.ts": "export function neverRun(flag: boolean): number { return flag ? 1 : 2; }\n",
+      },
+    });
+    const denoOnly = repo.run(["--only", "deno"]);
+    assert.equal(denoOnly.status, 0, denoOnly.output);
+    assert.equal(denoOnly.receipt?.selectedInventory, "deno");
+    assert.deepEqual(Object.keys((denoOnly.receipt?.inventories as Record<string, unknown>) ?? {}), ["deno"]);
+
+    const prodOnly = repo.run(["--only", "product"]);
+    assert.equal(prodOnly.status, 1, prodOnly.output);
+    assert.equal(prodOnly.receipt?.verdict, "fail");
+    assert.match(prodOnly.output, /Coverage below 90%:.*\(product\)/u);
+
+    const rulesOnly = repo.run(["--only", "rules"]);
+    assert.equal(rulesOnly.status, 0, rulesOnly.output);
+    assert.deepEqual(Object.keys((rulesOnly.receipt?.inventories as Record<string, unknown>) ?? {}), ["rules"]);
+
+    const badOnly = repo.run(["--only", "bogus"]);
+    assert.equal(badOnly.status, 1, badOnly.output);
+    assert.match(badOnly.output, /Usage: coverage\.ts/u);
+
+    const undeclaredOnly = repo.run(["--only", "candidate"]);
+    assert.equal(undeclaredOnly.status, 1, undeclaredOnly.output);
+    assert.match(undeclaredOnly.output, /Coverage policy does not declare inventory: candidate/u);
+  });
+});
+
+test("unified collector handles candidate present vs omitted cleanly and enforces candidate completeness and floors", async (t) => {
+  await t.test(
+    "present candidate inventory with test and program suites passes when >=90% and fails when <90%",
+    (t) => {
+      const passing = createCollectorRepo(t, {
+        extraFiles: {
+          ".scratch/cand/helper.ts": "export function cand(flag: boolean): number { return flag ? 1 : 2; }\n",
+          ".scratch/cand/helper.test.ts":
+            'import assert from "node:assert/strict";\nimport { existsSync } from "node:fs";\nimport { test } from "node:test";\nimport { cand } from "./helper.ts";\ntest("candidate helper", () => { assert.ok(existsSync(process.env.CAND_ENV_DIR ?? "")); assert.equal(cand(true), 1); assert.equal(cand(false), 2); });\n',
+          ".scratch/cand/prog.mjs":
+            'import assert from "node:assert/strict";\nimport { existsSync } from "node:fs";\nassert.ok(existsSync(process.argv[2]));\nconsole.log("ok");\n',
+        },
+        policyPatch(policy) {
+          policy.candidate = {
+            root: ".scratch/cand",
+            patterns: [".scratch/cand/**/*.ts", ".scratch/cand/**/*.mjs"],
+            members: [".scratch/cand/helper.ts", ".scratch/cand/prog.mjs"],
+            suites: [
+              {
+                kind: "test",
+                file: ".scratch/cand/helper.test.ts",
+                pattern: "^candidate helper$",
+                environment: { CAND_ENV_DIR: "env-dir" },
+              },
+              {
+                kind: "program",
+                file: ".scratch/cand/prog.mjs",
+                fixtures: ["note.md"],
+                arguments: ["{owned}/note.md"],
+              },
+            ],
+          };
+        },
+      });
+      const ok = passing.run();
+      assert.equal(ok.status, 0, ok.output);
+      assert.equal(ok.receipt?.verdict, "pass");
+      assert.deepEqual(ok.receipt?.carriedObligations, []);
+      const inv = ok.receipt?.inventories as Record<string, { files: number }>;
+      assert.equal(inv.candidate?.files, 2);
+      assert.ok(ok.receipt?.candidateMeasurement, "expected candidateMeasurement");
+
+      const failing = createCollectorRepo(t, {
+        extraFiles: {
+          ".scratch/cand/helper.ts":
+            "export function cand(flag: boolean): number { return flag ? 1 : 2; }\nexport function missed(x: boolean): number { return x ? 3 : 4; }\n",
+          ".scratch/cand/helper.test.ts":
+            'import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { cand } from "./helper.ts";\ntest("candidate helper", () => { assert.equal(cand(true), 1); });\n',
+        },
+        policyPatch(policy) {
+          policy.candidate = {
+            root: ".scratch/cand",
+            patterns: [".scratch/cand/**/*.ts"],
+            members: [".scratch/cand/helper.ts"],
+            suites: [{ kind: "test", file: ".scratch/cand/helper.test.ts", pattern: "^candidate helper$" }],
+          };
+        },
+      });
+      const bad = failing.run();
+      assert.equal(bad.status, 1, bad.output);
+      assert.equal(bad.receipt?.verdict, "fail");
+      assert.deepEqual(bad.receipt?.carriedObligations, []);
+      assert.match(bad.output, /Coverage below 90%:.*\(candidate\)/u);
+    },
+  );
+
+  await t.test("incomplete, invalid, or failing candidate declarations fail closed", async (t) => {
+    const missingRoot = createCollectorRepo(t, {
+      policyPatch(p) {
+        p.candidate = {
+          root: ".scratch/absent",
+          patterns: [".scratch/absent/**/*.ts"],
+          members: [],
+          suites: [],
+        };
+      },
+    });
+    const r1 = missingRoot.run();
+    assert.equal(r1.status, 1, r1.output);
+    assert.match(r1.output, /Coverage candidate inventory is missing its declared root/u);
+    assert.equal(r1.receipt, undefined);
+
+    for (const [name, patch, extra, expected] of [
+      [
+        "invalid candidate schema",
+        (p: Record<string, unknown>) => {
+          p.candidate = "invalid";
+        },
+        {},
+        /Coverage policy has invalid candidate inventory/u,
+      ],
+      [
+        "missing candidate member",
+        (p: Record<string, unknown>) => {
+          p.candidate = {
+            root: ".scratch/cand",
+            patterns: [".scratch/cand/**/*.ts"],
+            members: [".scratch/cand/absent.ts"],
+            suites: [],
+          };
+        },
+        { ".scratch/cand/keep.txt": "ok\n" },
+        /Coverage candidate inventory is missing a declared member/u,
+      ],
+      [
+        "candidate member outside scope",
+        (p: Record<string, unknown>) => {
+          p.candidate = {
+            root: ".scratch/cand",
+            patterns: [".scratch/cand/**/*.ts"],
+            members: ["lib/measured.ts"],
+            suites: [],
+          };
+        },
+        { ".scratch/cand/keep.txt": "ok\n" },
+        /Coverage candidate inventory member matches no declared scope/u,
+      ],
+      [
+        "missing candidate suite file",
+        (p: Record<string, unknown>) => {
+          p.candidate = {
+            root: ".scratch/cand",
+            patterns: [".scratch/cand/**/*.ts"],
+            members: [".scratch/cand/a.ts"],
+            suites: [{ kind: "test", file: ".scratch/cand/missing.test.ts", pattern: "^x$" }],
+          };
+        },
+        { ".scratch/cand/a.ts": "export const a = 1;\n" },
+        /Coverage candidate measurement suite is missing/u,
+      ],
+      [
+        "undeclared candidate file matching patterns",
+        (p: Record<string, unknown>) => {
+          p.candidate = {
+            root: ".scratch/cand",
+            patterns: [".scratch/cand/**/*.ts"],
+            members: [],
+            suites: [],
+          };
+        },
+        { ".scratch/cand/extra.ts": "export const extra = 1;\n" },
+        /Coverage candidate inventory does not match its manifest/u,
+      ],
+      [
+        "runtime-reachable excluded file enlarges candidate manifest",
+        (p: Record<string, unknown>) => {
+          p.candidate = {
+            root: ".scratch/cand",
+            patterns: [".scratch/cand/**/*.ts"],
+            members: [".scratch/cand/a.ts"],
+            suites: [{ kind: "program", file: ".scratch/cand/a.ts" }],
+          };
+        },
+        {
+          ".scratch/cand/hidden.test.ts": "export const h = 1;\n",
+          ".scratch/cand/a.ts": 'import { h } from "./hidden.test.ts";\nconsole.log(h);\n',
+        },
+        /Coverage candidate inventory does not match its manifest/u,
+      ],
+      [
+        "candidate test suite missing pattern",
+        (p: Record<string, unknown>) => {
+          p.candidate = {
+            root: ".scratch/cand",
+            patterns: [".scratch/cand/**/*.ts"],
+            members: [".scratch/cand/a.ts"],
+            suites: [{ kind: "test", file: ".scratch/cand/a.test.ts" }],
+          };
+        },
+        {
+          ".scratch/cand/a.ts": "export const a = 1;\n",
+          ".scratch/cand/a.test.ts": 'import { test } from "node:test";\ntest("x", () => {});\n',
+        },
+        /Coverage candidate measurement suite has no name pattern/u,
+      ],
+      [
+        "candidate test suite fails",
+        (p: Record<string, unknown>) => {
+          p.candidate = {
+            root: ".scratch/cand",
+            patterns: [".scratch/cand/**/*.ts"],
+            members: [".scratch/cand/a.ts"],
+            suites: [{ kind: "test", file: ".scratch/cand/a.test.ts", pattern: "^nope$" }],
+          };
+        },
+        {
+          ".scratch/cand/a.ts": "export const a = 1;\n",
+          ".scratch/cand/a.test.ts": 'import { test } from "node:test";\ntest("other", () => {});\n',
+        },
+        /Coverage candidate measurement failed/u,
+      ],
+      [
+        "candidate program suite fails with exit 3",
+        (p: Record<string, unknown>) => {
+          p.candidate = {
+            root: ".scratch/cand",
+            patterns: [".scratch/cand/**/*.mjs"],
+            members: [".scratch/cand/fail.mjs"],
+            suites: [{ kind: "program", file: ".scratch/cand/fail.mjs" }],
+          };
+        },
+        { ".scratch/cand/fail.mjs": "process.exit(3);\n" },
+        /Coverage candidate measurement failed/u,
+      ],
+    ] as const) {
+      await t.test(name, (t) => {
+        const repo = createCollectorRepo(t, { extraFiles: extra, policyPatch: patch });
+        const res = repo.run();
+        assert.equal(res.status, 1, res.output);
+        assert.match(res.output, expected);
+        assert.equal(res.receipt, undefined);
+      });
+    }
+  });
+});
+
+test("unified collector validates optional inventory schemas, custom test globs, excluded reachability across scopes, and symlinked non-Deno sources", async (t) => {
+  await t.test("absent product, custom deno.tests, ruleTests, and nodeTests all work cleanly", (t) => {
+    const repo = createCollectorRepo(t, {
+      extraFiles: {
+        ".archgate/adrs/R1.rules.ts":
+          'import { helper } from "./helper.test.ts";\nexport function check(f: boolean): number { return f ? helper() : 0; }\n',
+        ".archgate/adrs/helper.test.ts": "export function helper(): number { return 1; }\n",
+        ".superman/ci/r1.test.ts":
+          'import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { check } from "../../.archgate/adrs/R1.rules.ts";\ntest("r1", () => { assert.equal(check(true), 1); assert.equal(check(false), 0); });\n',
+        ".superman/ci/mod.ts":
+          'import { sub } from "./sub.test.ts";\nexport function run(f: boolean): number { return f ? sub() : 2; }\n',
+        ".superman/ci/sub.test.ts": "export function sub(): number { return 3; }\n",
+        ".superman/ci/mod.test.ts":
+          'import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { run } from "./mod.ts";\ntest("mod", () => { assert.equal(run(true), 3); assert.equal(run(false), 2); });\n',
+      },
+      policyPatch(policy) {
+        delete policy.product;
+        delete policy.tests;
+        delete policy.testConcurrency;
+        (policy.deno as Record<string, unknown>).tests = ["lib/tests/*.test.ts"];
+        policy.rules = [".archgate/adrs/*.ts"];
+        policy.ruleTests = [".superman/ci/r1.test.ts"];
+        policy.node = [".superman/ci/*.ts"];
+        policy.nodeTests = [".superman/ci/mod.test.ts"];
+      },
+    });
+    const res = repo.run();
+    assert.equal(res.status, 0, res.output);
+    const inv = res.receipt?.inventories as Record<string, { files: number }>;
+    assert.equal(inv.deno?.files, 1);
+    assert.equal(inv.rules?.files, 2);
+    assert.equal(inv.node?.files, 2);
+    assert.equal(inv.product, undefined);
+  });
+
+  for (const [name, patch, extra, expected] of [
+    [
+      "invalid product inventory schema",
+      (p: Record<string, unknown>) => {
+        p.product = "src/**/*.ts";
+      },
+      {},
+      /Coverage policy has invalid product inventory/u,
+    ],
+    [
+      "invalid rules array entry",
+      (p: Record<string, unknown>) => {
+        p.rules = [123];
+      },
+      {},
+      /Coverage policy has invalid rules inventory/u,
+    ],
+    [
+      "invalid rules object schema",
+      (p: Record<string, unknown>) => {
+        p.rules = { patterns: [".archgate/adrs/*.rules.ts"], tests: "bad" };
+      },
+      {},
+      /Coverage policy has invalid rules inventory/u,
+    ],
+    [
+      "node sources without process tests",
+      (p: Record<string, unknown>) => {
+        p.node = [".archgate/adrs/*.rules.ts"];
+        p.tests = [];
+      },
+      { ".archgate/adrs/R1.rules.ts": "export const x = 1;\n" },
+      /Coverage requires process tests for node/u,
+    ],
+    [
+      "runtime-reachable excluded module inside deno scope",
+      () => {},
+      {
+        "lib/helper.test.ts": "export const h = 1;\n",
+        "lib/measured.ts": 'import { h } from "./helper.test.ts";\nconsole.log(h);\n',
+      },
+      /Coverage scope does not model runtime-reachable excluded module: lib\/helper\.test\.ts/u,
+    ],
+  ] as const) {
+    await t.test(name, (t) => {
+      const repo = createCollectorRepo(t, { extraFiles: extra, policyPatch: patch });
+      const res = repo.run();
+      assert.equal(res.status, 1, res.output);
+      assert.match(res.output, expected);
+      assert.equal(res.receipt, undefined);
+    });
+  }
+
+  await t.test("symlinked product source file fails closed", (t) => {
+    const repo = createCollectorRepo(t, {
+      includeVitestConfig: true,
+      extraFiles: {
+        "docs/real.txt": "export const x = 1;\n",
+        "test/x.test.ts": 'import { expect, test } from "vitest";\ntest("x", () => expect(1).toBe(1));\n',
+      },
+    });
+    mkdirSync(join(repo.root, "src"), { recursive: true });
+    symlinkSync("../docs/real.txt", join(repo.root, "src/alias.ts"));
+    repo.git("add", "--all");
+    repo.git("commit", "--quiet", "-m", "symlinked product source");
+    const res = repo.run();
+    assert.equal(res.status, 1, res.output);
+    assert.match(res.output, /Coverage source must be a regular file: src\/alias\.ts/u);
+    assert.equal(res.receipt, undefined);
+  });
+});
+
+test("unified collector refuses unmodeled .mjs/.ts, Vitest/Node host failures, malformed/truncated coverage JSON, and cleans temp V8 dirs", async (t) => {
+  await t.test("unmodeled tracked .mjs file fails closed", (t) => {
+    const repo = createUnifiedRepo(t, {
+      extraFiles: { "tools/stray.mjs": "export const stray = 1;\n" },
+    });
+    const res = repo.run();
+    assert.equal(res.status, 1, res.output);
+    assert.match(res.output, /Coverage scope does not model source file: tools\/stray\.mjs/u);
+    assert.equal(res.receipt, undefined);
+  });
+
+  await t.test("product sources without tests fails closed", (t) => {
+    const repo = createCollectorRepo(t, {
+      includeVitestConfig: true,
+      extraFiles: { "src/only.ts": "export const only = 1;\n" },
+    });
+    const res = repo.run();
+    assert.equal(res.status, 1, res.output);
+    assert.match(res.output, /Coverage product source exists without tests/u);
+    assert.equal(res.receipt, undefined);
+  });
+
+  await t.test("rules sources without process tests fails closed", (t) => {
+    const repo = createCollectorRepo(t, {
+      extraFiles: { ".archgate/adrs/DEMO-001.rules.ts": "export const rule = 1;\n" },
+      policyPatch(policy) {
+        delete policy.node;
+        policy.rules = [".archgate/adrs/*.rules.ts"];
+        policy.tests = [];
+      },
+    });
+    const res = repo.run();
+    assert.equal(res.status, 1, res.output);
+    assert.match(res.output, /Coverage requires process tests for rules/u);
+    assert.equal(res.receipt, undefined);
+  });
+
+  await t.test("Vitest host non-zero exit fails closed without receipt", (t) => {
+    const repo = createUnifiedRepo(t, {
+      productTest: 'import { expect, test } from "vitest";\ntest("boom", () => expect(1).toBe(2));\n',
+    });
+    const res = repo.run();
+    assert.equal(res.status, 1, res.output);
+    assert.match(res.output, /Coverage Vitest tests failed/u);
+    assert.equal(res.receipt, undefined);
+  });
+
+  await t.test("Node rules host non-zero exit fails closed without receipt and cleans temp Node V8 dir", (t) => {
+    const markerDir = realpathSync(mkdtempSync(join(tmpdir(), "superman-node-v8-cleanup-")));
+    t.after(() => rmSync(markerDir, { recursive: true, force: true }));
+    const nodeV8Marker = join(markerDir, "node-v8.txt");
+    const repo = createUnifiedRepo(t, {
+      rulesTest: `import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { test } from "node:test";
+test("records NODE_V8_COVERAGE and fails", () => {
+  assert.ok(process.env.NODE_V8_COVERAGE);
+  writeFileSync(${JSON.stringify(nodeV8Marker)}, process.env.NODE_V8_COVERAGE);
+  assert.fail("rules boom");
+});
+`,
+    });
+    const res = repo.run();
+    assert.equal(res.status, 1, res.output);
+    assert.match(res.output, /Coverage Node process tests failed/u);
+    assert.equal(res.receipt, undefined);
+    const recordedNodeV8 = readFileSync(nodeV8Marker, "utf8").trim();
+    assert.equal(existsSync(recordedNodeV8), false, `leaked temp NODE_V8_COVERAGE dir: ${recordedNodeV8}`);
+  });
+
+  await t.test("truncated/malformed Node V8 coverage JSON fails closed without receipt", (t) => {
+    const repo = createUnifiedRepo(t, {
+      rulesTest: `import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { evaluateRule } from "../../.archgate/adrs/DEMO-001.rules.ts";
+test("writes truncated V8 JSON", () => {
+  assert.equal(evaluateRule(true), "allow");
+  assert.equal(evaluateRule(false), "deny");
+  writeFileSync(join(process.env.NODE_V8_COVERAGE ?? "", "truncated.json"), '{"result": [');
+});
+`,
+    });
+    const res = repo.run();
+    assert.equal(res.status, 1, res.output);
+    assert.match(res.output, /Coverage conversion host failed/u);
+    assert.equal(res.receipt, undefined);
+  });
+
+  await t.test("truncated/malformed Deno V8 coverage JSON fails closed without receipt", (t) => {
+    const repo = createCollectorRepo(t, {
+      testBody: `
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  assert.ok(process.env.DENO_COVERAGE_DIR);
+  fs.writeFileSync(path.join(process.env.DENO_COVERAGE_DIR, "truncated.json"), '{"scriptId":');
+`,
+    });
+    const res = repo.run();
+    assert.equal(res.status, 1, res.output);
+    assert.match(res.output, /Coverage conversion host failed/u);
+    assert.equal(res.receipt, undefined);
+  });
+
+  await t.test("malformed/invalid Vitest config refusing coverage fails closed", (t) => {
+    const repo = createUnifiedRepo(t, {
+      extraFiles: {
+        "vitest.config.ts": 'throw new Error("corrupt vitest config");\n',
+      },
+    });
+    const res = repo.run();
+    assert.equal(res.status, 1, res.output);
+    assert.match(res.output, /Coverage Vitest tests failed/u);
+    assert.equal(res.receipt, undefined);
+  });
+});
+
+test("repository coverage policy retires candidate inventory and models historical Gate 1 probe scripts as reviewed exclusions", (t) => {
+  const policy = JSON.parse(readFileSync(join(repository, ".superman/ci/coverage.json"), "utf8")) as {
+    candidate?: unknown;
+    deno?: unknown;
+    product?: unknown;
+    node?: unknown;
+    exclude: string[];
+  };
+  assert.equal(policy.candidate, undefined, "candidate inventory must be retired from coverage.json");
+  assert.ok(policy.deno, "deno inventory must remain active");
+  assert.ok(policy.product, "product inventory must remain active");
+  assert.ok(policy.node, "node inventory must remain active");
+  const historicalProbes = [
+    ".scratch/superman-v0/deno-checker.manifest.ts",
+    ".scratch/superman-v0/deno-coverage-independent.ts",
+    ".scratch/superman-v0/deno-coverage-measurement.ts",
+    ".scratch/superman-v0/gate1-loop-check.mjs",
+  ];
+  for (const probe of historicalProbes) {
+    assert.equal(policy.exclude.includes(probe), true, `missing reviewed exclusion: ${probe}`);
+  }
+  assert.equal(
+    existsSync(join(repository, ".superman/ci/node-hosted-candidate-measurement-host.ts")),
+    false,
+    "node-hosted-candidate-measurement-host.ts must be deleted",
+  );
+  const repo = createCollectorRepo(t, {
+    extraFiles: Object.fromEntries(historicalProbes.map((file) => [file, "export const historical = true;\n"])),
+  });
+  const res = repo.run();
+  assert.equal(res.status, 0, res.output);
+  assert.equal(res.receipt?.verdict, "pass");
+  assert.deepEqual(res.receipt?.carriedObligations, []);
 });

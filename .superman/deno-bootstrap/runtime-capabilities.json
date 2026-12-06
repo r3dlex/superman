@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "blanketGrantForbidden": true,
+  "profiles": {
+    "bootstrap": {
+      "allowRead": true,
+      "allowWrite": true,
+      "allowEnv": true,
+      "allowRun": true,
+      "allowNet": []
+    },
+    "forgeCli": {
+      "allowRead": true,
+      "allowWrite": true,
+      "allowEnv": true,
+      "allowRun": true,
+      "allowNet": ["api.github.com"]
+    }
+  }
+}

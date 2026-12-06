@@ -422,7 +422,7 @@ export function stagePolicy(root: string, stage: string): StageDeclaration {
     // No reviewed declaration: the stage may run the built-in inventory, but
     // it can never claim the full bar. The condition is on the stage
     // declaration itself, not on the presence of an unrelated file.
-    if (existsSync(join(root, ".superman/ci/quality.ts")))
+    if (existsSync(join(root, ".superman/deno-bootstrap/quality.ts")))
       throw new GateFailure(
         "skipped-required-work",
         `Raw stage ${stage} has no declared inventory; the reviewed stage declaration is required`,

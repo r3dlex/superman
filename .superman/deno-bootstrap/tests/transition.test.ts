@@ -1,28 +1,29 @@
 /// <reference path="../../../.archgate/rules.d.ts" />
-// The Gate 1 row 12 transition fixture.
+// Post-cutover CI workflow and transition invariants for `.github/workflows/ci.yml`.
 //
-// The suite is Node-hosted on purpose, like the two sibling suites in this
-// root: it drives the pinned Deno runtime as a child and compares what the
-// candidate route observes against what the approved-base route observes for
-// the same fixture. Every fixture writes to an `mkdtempSync` root; nothing is
-// written into the repository tree.
+// The suite is Node-hosted on purpose, like the sibling suites in this root: it
+// inspects `.github/workflows/ci.yml` through a line-oriented workflow reader
+// and drives the pinned Deno runtime as an owned child against disposable
+// `mkdtempSync` repositories. Nothing is written into the repository tree.
 //
-// What it proves, one clause at a time:
-//   - The approved-base policy (`.github/workflows/ci.yml`) and the merged
-//     policy (that base plus the candidate template) run through one reader,
-//     and the difference between them is exactly the declared transition.
-//   - The Node required evaluation stays the required result, and the
-//     candidate proof is additional.
-//   - The candidate route selects nothing by environment, file presence or
-//     availability, never falls back to the Node evaluation, and runs under
-//     the reviewed permission profile with no blanket grant.
-//   - The three native candidate legs bind the same exact source, tools and
-//     profiles, and a missing platform blocks.
+// What it proves:
+//   - `.github/workflows/ci.yml` produces exactly the recorded required checks
+//     (`bootstrap (macos-15)`, `bootstrap (ubuntu-24.04)`,
+//     `bootstrap (ubuntu-24.04-arm)`, `g6-slow`) with exact runners and timeouts.
+//   - `.github/workflows/deno-candidate.yml` and `.superman/deno-bootstrap/ci.template.yml`
+//     are retired and deleted.
+//   - Both `bootstrap` and `g6-slow` provision pinned Deno before `pr-policy.ts`
+//     and before `pnpm install`, with zero references to retired Node CI scripts.
+//   - Every operational Deno invocation runs under `env -i` matching
+//     `.superman/deno-bootstrap/runtime-env.json`, carries the exact reviewed
+//     permission profile with no blanket grant and no banned Deno subcommand,
+//     and executes a single hard-failing coverage step (no `set +e` tolerance).
+//   - `.superman/ci/tool-assets.json`'s `deno.digests` match the 4 reviewed
+//     `runtime-*.json` manifests byte-for-byte.
 //   - The expected forge evidence names the tested merge by its parent pair,
-//     so the head alone is never assumed to be the merge.
+//     and profile/tool/source identity guards catch drift.
 //
-// Every guard is shown reachable: each one is run against a mutated copy of
-// the template, and the mutation must change the outcome.
+// Every workflow guard is shown reachable via a mutated copy of `ci.yml`.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -37,84 +38,40 @@ import { DENO_LAUNCH_FLAGS, denoPermissions } from "../exec.ts";
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const denoRoot = join(repository, ".superman/deno-bootstrap");
-const templatePath = join(denoRoot, "ci.template.yml");
-const baseWorkflowPath = join(repository, ".github/workflows/ci.yml");
+const retiredTemplatePath = join(denoRoot, "ci.template.yml");
+const retiredCandidateWorkflowPath = join(repository, ".github/workflows/deno-candidate.yml");
+const ciWorkflowPath = join(repository, ".github/workflows/ci.yml");
 const policyPath = join(repository, ".superman/ci/bootstrap.json");
+const runtimeEnvPath = join(denoRoot, "runtime-env.json");
+const toolAssetsPath = join(repository, ".superman/ci/tool-assets.json");
 const isolated = fixtureEnvironment();
 
-/**
- * The reviewed permission profile of the operational Deno runtime.
- *
- * The grants are explicit classes, never a blanket grant, and the ambient
- * configuration and dependency discovery are neutralized. The profile is the
- * operational one the exec seam declares, so the candidate route is granted
- * exactly what the Deno surface itself is granted.
- */
 const OPERATIONAL_PROFILE = { read: [] as string[], write: [] as string[], env: true, run: [] as string[] };
 const REVIEWED_FLAGS = [...DENO_LAUNCH_FLAGS, ...denoPermissions(OPERATIONAL_PROFILE)];
 
-/**
- * The blanket grant flags, assembled from parts.
- *
- * A literal that holds only the flag names it is a declaration; a literal
- * that carries it is a grant. This file must not carry the grant itself, so
- * the token is assembled here instead of written out.
- */
 const BLANKET_GRANT = ["--allow", "all"].join("-");
 const BLANKET_SHORT = ["-", "A"].join("");
 
-/** The recorded native candidate identities, per the row 12 operator request. */
 const PLATFORMS = [
   {
     os: "macos-15",
     platform: "darwin-arm64",
     runner: ["self-hosted", "macOS", "ARM64", "r3dlex-org"],
-    deno_archive: "deno-aarch64-apple-darwin.zip",
-    deno_archive_sha256: "9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e",
-    deno_sha256: "d1e99265e5e6ee096c5780d88ff7d3e6cfdf33b1953a118b4889cab8ca6980ba",
-    denort_archive: "denort-aarch64-apple-darwin.zip",
-    denort_archive_sha256: "0d44d476ffcb0406771ed62eca9da8a9bc12b2f0b4a2c7b477b5303809c5b483",
-    denort_sha256: "f0003b0441a483f4a88ef18342549ee38ff76d829b48c9f51b43df911e780cfb",
-    deno_version: "2.9.8",
   },
   {
     os: "ubuntu-24.04",
     platform: "linux-x64",
     runner: ["self-hosted", "Linux", "X64", "r3dlex-org"],
-    deno_archive: "deno-x86_64-unknown-linux-gnu.zip",
-    deno_archive_sha256: "e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609",
-    deno_sha256: "368bca08999e02c6911b8f248167b582276b1f547db5712b6e736d7eda1dbda7",
-    denort_archive: "denort-x86_64-unknown-linux-gnu.zip",
-    denort_archive_sha256: "1577df68c9fe13ec7b974d10d483e9f8974575a3d17f7c127489cf5032e14bd4",
-    denort_sha256: "7b91d3d117804c0ebe05ac017a3430e0f09d9ab05b588ff0bda6f514dd0a4f2d",
-    deno_version: "2.9.8",
   },
   {
     os: "ubuntu-24.04-arm",
     platform: "linux-arm64",
     runner: ["self-hosted", "Linux", "ARM64", "r3dlex-linux-arm64"],
-    deno_archive: "deno-aarch64-unknown-linux-gnu.zip",
-    deno_archive_sha256: "d49596c20b9788cf8f5d8ddf644103d4bde56ed239753f0bdb92ba9361d51905",
-    deno_sha256: "b484f780e5149ca05c673f1f79f7fb466f12a2295933bdad917af4a8a5c020e8",
-    denort_archive: "denort-aarch64-unknown-linux-gnu.zip",
-    denort_archive_sha256: "1cf6a3b3e8c1f364c2b89fd08605e5c2d16ed1c670fed330fb5e370c2dbf6b3d",
-    denort_sha256: "bab7bc2f98ff656f335712f064b97bdedfa243d4a59ada40bd30b48e268db01b",
-    deno_version: "2.9.8",
   },
 ];
 
-/**
- * The reviewed Archgate digest the darwin-arm64 preparation recorded.
- *
- * The Deno runtime's digest is read from the policy for the platform the
- * test runs on — the three platforms carry different executables — while the
- * Archgate *executable's* digest is registered per platform only as an
- * archive digest, so the local assertion is the pinned version the gates
- * bind, not a digest of one platform's binary.
- */
 const REVIEWED_ARCHGATE_VERSION = "0.61.0";
 
-/** The explicit runtime identity. An implicit PATH lookup is not a launch. */
 function explicitDeno(): string {
   const binary = process.env.SUPERMAN_DENO_BIN;
   if (!binary) throw new Error("explicit Deno path is required");
@@ -126,22 +83,12 @@ function sha256(bytes: Buffer | string): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-/**
- * A GitHub Actions expression.
- *
- * The expression is a workflow value, not a template placeholder, so it is
- * assembled from its parts rather than written as one.
- */
 function expression(body: string): string {
   return `\${{ ${body} }}`;
 }
 
 // ---------------------------------------------------------------------------
-// The workflow reader.
-//
-// The reader is line-oriented on purpose: it reads the same way the row 9
-// workflow rule reads, so the fixture sees a workflow the way the rule that
-// will judge it does.
+// Line-oriented workflow reader.
 // ---------------------------------------------------------------------------
 
 type SourceLine = { indent: number; text: string; blank: boolean };
@@ -159,6 +106,7 @@ type WorkflowJob = {
   id: string;
   name?: string;
   runsOn?: string;
+  timeoutMinutes?: string;
   if?: string;
   env: Record<string, string>;
   legs: Record<string, string>[];
@@ -257,6 +205,11 @@ function parseStep(lines: SourceLine[]): WorkflowStep {
       index = scan;
       continue;
     }
+    if (split.key === "run") {
+      step.run = split.value;
+      index++;
+      continue;
+    }
     if (split.key === "with" || split.key === "env") {
       const target = split.key === "with" ? step.with : step.env;
       let scan = index + 1;
@@ -302,15 +255,7 @@ function readSteps(lines: SourceLine[]): WorkflowStep[] {
   let index = 0;
   while (index < lines.length) {
     const line = lines[index];
-    if (line.blank) {
-      index++;
-      continue;
-    }
-    if (line.indent !== 6) {
-      index++;
-      continue;
-    }
-    if (!line.text.startsWith("- ")) {
+    if (line.blank || line.indent !== 6 || !line.text.startsWith("- ")) {
       index++;
       continue;
     }
@@ -326,11 +271,7 @@ function parseJob(id: string, block: SourceLine[]): WorkflowJob {
   let index = 0;
   while (index < block.length) {
     const line = block[index];
-    if (line.blank) {
-      index++;
-      continue;
-    }
-    if (line.indent !== 4) {
+    if (line.blank || line.indent !== 4) {
       index++;
       continue;
     }
@@ -346,6 +287,11 @@ function parseJob(id: string, block: SourceLine[]): WorkflowJob {
     }
     if (split.key === "runs-on") {
       job.runsOn = split.value;
+      index++;
+      continue;
+    }
+    if (split.key === "timeout-minutes") {
+      job.timeoutMinutes = split.value;
       index++;
       continue;
     }
@@ -383,11 +329,7 @@ function parseWorkflow(source: string): WorkflowPolicy {
   let index = 0;
   while (index < lines.length) {
     const line = lines[index];
-    if (line.blank) {
-      index++;
-      continue;
-    }
-    if (line.indent !== 0) {
+    if (line.blank || line.indent !== 0) {
       index++;
       continue;
     }
@@ -443,7 +385,7 @@ function parseWorkflow(source: string): WorkflowPolicy {
 }
 
 // ---------------------------------------------------------------------------
-// The policy surface: what a workflow makes the forge produce.
+// Policy surface and post-cutover CI guards.
 // ---------------------------------------------------------------------------
 
 type Producer = {
@@ -457,12 +399,18 @@ type Producer = {
 
 type RequiredCheck = { workflow: string; job: string; app: string; appId: number };
 
+type RuntimeEnvManifest = {
+  version: number;
+  mode: string;
+  allowlist: string[];
+  fixed: Record<string, string>;
+};
+
 function renderName(template: string | undefined, leg: Record<string, string>): string {
   if (!template) return "";
   return template.replace(/\$\{\{\s*matrix\.([A-Za-z0-9_]+)\s*\}\}/gu, (_all, key: string) => leg[key] ?? "");
 }
 
-/** The runner label set. A single-quoted JSON array is read as the array it is. */
 function parseRunner(value: string | undefined): string[] {
   if (!value) return [];
   let text = value.trim();
@@ -489,75 +437,46 @@ function producersOf(workflowPath: string, workflow: WorkflowPolicy): Producer[]
         jobId: job.id,
         os: leg.os ?? "",
         platform: leg.platform ?? "",
-        runner: parseRunner(leg.runner),
+        runner: parseRunner(leg.runner ?? job.runsOn),
       });
     }
   }
   return producers;
 }
 
-function producerKey(producer: Producer): string {
-  return `${producer.workflow}::${producer.job}`;
-}
-
-function sameProducer(before: Producer, after: Producer): boolean {
-  return (
-    before.workflow === after.workflow &&
-    before.job === after.job &&
-    before.jobId === after.jobId &&
-    before.os === after.os &&
-    before.platform === after.platform &&
-    JSON.stringify(before.runner) === JSON.stringify(after.runner)
-  );
-}
-
-/** The declared transition: what the merged policy adds, removes and changes. */
-function transition(
-  before: Producer[],
-  after: Producer[],
-): {
-  added: Producer[];
-  removed: Producer[];
-  changed: { before: Producer; after: Producer }[];
-} {
-  const beforeByKey = new Map(before.map((producer) => [producerKey(producer), producer]));
-  const afterByKey = new Map(after.map((producer) => [producerKey(producer), producer]));
-  const added = after.filter((producer) => !beforeByKey.has(producerKey(producer)));
-  const removed = before.filter((producer) => !afterByKey.has(producerKey(producer)));
-  const changed: { before: Producer; after: Producer }[] = [];
-  for (const [key, producer] of beforeByKey) {
-    const counterpart = afterByKey.get(key);
-    if (counterpart && !sameProducer(producer, counterpart)) changed.push({ before: producer, after: counterpart });
-  }
-  return { added, removed, changed };
-}
-
-// ---------------------------------------------------------------------------
-// The guards. Each one answers one question about the candidate route.
-// ---------------------------------------------------------------------------
-
-/** The shell command lines of a job. A heredoc body is data, not shell. */
-function commandLines(job: WorkflowJob): string[] {
-  const lines: string[] = [];
-  for (const step of job.steps) {
-    if (!step.run) continue;
-    let inHeredoc = false;
-    for (const line of step.run.split("\n")) {
-      if (inHeredoc) {
-        if (/^[A-Z_]+$/u.test(line)) inHeredoc = false;
-        continue;
-      }
-      if (/<<-?\s*['"]?[A-Z_]+['"]?/u.test(line)) {
-        inHeredoc = true;
-        continue;
-      }
-      lines.push(line);
+/** Join shell line continuations (`\`) into logical command lines, skipping heredoc data and comments. */
+function logicalCommands(step: WorkflowStep): string[] {
+  if (!step.run) return [];
+  const commands: string[] = [];
+  let inHeredoc = false;
+  let buffer = "";
+  for (const rawLine of step.run.split("\n")) {
+    const line = rawLine.trim();
+    if (inHeredoc) {
+      if (/^[A-Z_]+$/u.test(line)) inHeredoc = false;
+      continue;
     }
+    if (line.startsWith("#")) continue;
+    if (/<<-?\s*['"]?[A-Z_]+['"]?/u.test(line)) {
+      inHeredoc = true;
+      continue;
+    }
+    if (line.endsWith("\\")) {
+      buffer += `${line.slice(0, -1).trim()} `;
+      continue;
+    }
+    const full = `${buffer}${line}`.trim();
+    buffer = "";
+    if (full) commands.push(full);
   }
-  return lines;
+  if (buffer.trim()) commands.push(buffer.trim());
+  return commands;
 }
 
-/** Every text of a job: the names, the conditions, the environment and the commands. */
+function commandLines(job: WorkflowJob): string[] {
+  return job.steps.flatMap(logicalCommands);
+}
+
 function jobText(job: WorkflowJob): string {
   const parts: string[] = [job.id, job.name ?? "", job.runsOn ?? "", job.if ?? ""];
   for (const [key, value] of Object.entries(job.env)) parts.push(`${key}=${value}`);
@@ -569,7 +488,6 @@ function jobText(job: WorkflowJob): string {
   return parts.join("\n");
 }
 
-/** The conditions that decide whether something runs. */
 function conditionsOf(job: WorkflowJob): string[] {
   const conditions: string[] = [];
   if (job.if) conditions.push(job.if);
@@ -584,26 +502,22 @@ const AVAILABILITY_PROBE = /\b(?:command -v|type -p)\s|\bwhich\s+[A-Za-z_]/u;
 const FILE_PRESENCE_PROBE = /\btest\s+-[ef]\s|\[\s+-[ef]\s/u;
 const ENVIRONMENT_BRANCH = /\btest\s+-[nz]\s+"?\$\{|\[\s+-[nz]\s+"?\$\{/u;
 
-/** The candidate route selects nothing by environment, file presence or availability. */
 function switchFindings(job: WorkflowJob): string[] {
   const findings: string[] = [];
   for (const condition of conditionsOf(job)) {
     if (ENVIRONMENT_CONDITION.test(condition))
-      findings.push(`the candidate route selects on an environment variable: ${condition}`);
-    if (FILE_PRESENCE_CONDITION.test(condition))
-      findings.push(`the candidate route selects on file presence: ${condition}`);
-    if (OUTCOME_CONDITION.test(condition))
-      findings.push(`the candidate route selects on a previous outcome: ${condition}`);
+      findings.push(`the workflow selects on an environment variable: ${condition}`);
+    if (FILE_PRESENCE_CONDITION.test(condition)) findings.push(`the workflow selects on file presence: ${condition}`);
+    if (OUTCOME_CONDITION.test(condition)) findings.push(`the workflow selects on a previous outcome: ${condition}`);
   }
   for (const line of commandLines(job)) {
-    if (AVAILABILITY_PROBE.test(line)) findings.push(`the candidate route probes tool availability: ${line}`);
-    if (FILE_PRESENCE_PROBE.test(line)) findings.push(`the candidate route probes file presence: ${line}`);
-    if (ENVIRONMENT_BRANCH.test(line)) findings.push(`the candidate route branches on an environment value: ${line}`);
+    if (AVAILABILITY_PROBE.test(line)) findings.push(`the workflow probes tool availability: ${line}`);
+    if (FILE_PRESENCE_PROBE.test(line)) findings.push(`the workflow probes file presence: ${line}`);
+    if (ENVIRONMENT_BRANCH.test(line)) findings.push(`the workflow branches on an environment value: ${line}`);
   }
   return findings;
 }
 
-/** The Node evaluation surface. A candidate route that reaches it is a fallback. */
 const NODE_EVALUATION_SURFACE = [
   ".superman/ci/raw-gates.ts",
   ".superman/ci/coverage.ts",
@@ -612,123 +526,130 @@ const NODE_EVALUATION_SURFACE = [
   ".superman/ci/direct-gates.ts",
 ];
 
-/** The candidate route never falls back to the Node evaluation. */
+function stripGhaExpressions(line: string): string {
+  return line.replace(/\$\{\{[^}]*\}\}/gu, "");
+}
+
 function fallbackFindings(job: WorkflowJob): string[] {
   const findings: string[] = [];
   for (const line of commandLines(job)) {
     for (const surface of NODE_EVALUATION_SURFACE)
-      if (line.includes(surface)) findings.push(`the candidate route evaluates the Node surface: ${line}`);
-    if (line.includes("||")) findings.push(`the candidate route carries a fallback operator: ${line}`);
+      if (line.includes(surface)) findings.push(`the workflow evaluates the retired Node surface: ${line}`);
+    if (stripGhaExpressions(line).includes("||")) findings.push(`the workflow carries a fallback operator: ${line}`);
   }
   return findings;
 }
 
-/** No blanket grant. */
 function blanketFindings(job: WorkflowJob): string[] {
   const findings: string[] = [];
   const text = jobText(job);
-  if (text.includes(BLANKET_GRANT)) findings.push(`the candidate route grants every capability with ${BLANKET_GRANT}`);
+  if (text.includes(BLANKET_GRANT)) findings.push(`the workflow grants every capability with ${BLANKET_GRANT}`);
   const short = new RegExp(`(?<![\\w-])${BLANKET_SHORT}(?![\\w-])`, "u");
-  if (short.test(text)) findings.push(`the candidate route grants every capability with ${BLANKET_SHORT}`);
+  if (short.test(text)) findings.push(`the workflow grants every capability with ${BLANKET_SHORT}`);
   return findings;
 }
 
-/** The Deno invocations of the candidate route, with the flags they carry. */
-function denoInvocations(job: WorkflowJob): { line: string; flags: string[] }[] {
-  const invocations: { line: string; flags: string[] }[] = [];
+type DenoInvocation = {
+  line: string;
+  flags: string[];
+  script: string;
+  hasEnvI: boolean;
+  envAssignments: Record<string, string>;
+};
+
+/** Parse every Deno `run` invocation in a job, including its `env -i` allowlist assignments. */
+function denoInvocations(job: WorkflowJob): DenoInvocation[] {
+  const invocations: DenoInvocation[] = [];
   for (const line of commandLines(job)) {
-    const match = /(?:^|\s)(?:"?\$\{?DENO_BIN\}?"?|deno)\s+run\s+(.+)$/u.exec(line);
+    const match = /(?:^|\s)(?:"?\$\{?(?:SUPERMAN_)?DENO_BIN\}?"?|deno)\s+run\s+(.+)$/u.exec(line);
     if (!match) continue;
-    // The flags are the leading run of options; the subject and its own
-    // arguments follow them and are not permission grants.
+    const prefix = line.slice(0, match.index).trim();
+    const tokens = match[1].split(/\s+/u);
     const flags: string[] = [];
-    for (const token of match[1].split(/\s+/u)) {
-      if (!token.startsWith("--")) break;
-      flags.push(token);
+    let script = "";
+    for (const token of tokens) {
+      if (!script && token.startsWith("--")) {
+        flags.push(token);
+      } else if (!script) {
+        script = token;
+        break;
+      }
     }
-    invocations.push({ line, flags });
+    const envMatch = /^env\s+-i\s+(.+)$/u.exec(prefix);
+    const envAssignments: Record<string, string> = {};
+    if (envMatch) {
+      for (const pair of envMatch[1].matchAll(/([A-Za-z_][A-Za-z0-9_]*)=("(?:[^"\\]|\\.)*"|\S+)/gu)) {
+        envAssignments[pair[1]] = pair[2];
+      }
+    }
+    invocations.push({ line, flags, script, hasEnvI: Boolean(envMatch), envAssignments });
   }
   return invocations;
 }
 
-/** The candidate route runs under the reviewed permission profile. */
 function permissionProfileFindings(job: WorkflowJob): string[] {
   const findings: string[] = [];
   const invocations = denoInvocations(job);
-  if (!invocations.length) findings.push("the candidate route runs no Deno subject");
+  if (!invocations.length) findings.push(`job ${job.id} runs no Deno subject`);
   for (const invocation of invocations) {
     if (JSON.stringify(invocation.flags) === JSON.stringify(REVIEWED_FLAGS)) continue;
-    findings.push(`the candidate route does not carry the reviewed permission profile: ${invocation.flags.join(" ")}`);
+    findings.push(`job ${job.id} does not carry the reviewed permission profile: ${invocation.flags.join(" ")}`);
   }
   return findings;
 }
 
-/**
- * The row 9 rule's banned command family.
- *
- * The runtime may be named explicitly, so the family is matched under every
- * spelling the candidate route can use: the rule's own pattern would not see
- * a banned subcommand behind an explicit runtime path.
- */
-const DIRECT_DENO = /(?:\bdeno|"?\$\{?DENO_BIN\}?"?)\s+(?:run\s+)?(?:test|lint|fmt|coverage|task)\b/u;
-
-/** The candidate route calls no banned Deno subcommand. */
-function directDenoFindings(job: WorkflowJob): string[] {
+function envAllowlistFindings(job: WorkflowJob, manifest: RuntimeEnvManifest): string[] {
   const findings: string[] = [];
-  for (const line of commandLines(job))
-    if (DIRECT_DENO.test(line)) findings.push(`the candidate route calls a banned Deno subcommand: ${line}`);
+  const allowed = new Set([...manifest.allowlist, ...Object.keys(manifest.fixed)]);
+  const invocations = denoInvocations(job);
+  if (!invocations.length) findings.push(`job ${job.id} runs no Deno subject`);
+  for (const invocation of invocations) {
+    if (!invocation.hasEnvI) {
+      findings.push(`job ${job.id} invokes Deno without env -i allowlist: ${invocation.line}`);
+      continue;
+    }
+    for (const key of Object.keys(invocation.envAssignments)) {
+      if (!allowed.has(key)) findings.push(`job ${job.id} passes unreviewed env var ${key} under env -i`);
+    }
+    for (const [fixedKey, fixedValue] of Object.entries(manifest.fixed)) {
+      const actual = invocation.envAssignments[fixedKey]?.replace(/^["']|["']$/gu, "");
+      if (actual !== fixedValue) {
+        findings.push(`job ${job.id} does not pin fixed env var ${fixedKey}=${fixedValue} (got ${String(actual)})`);
+      }
+    }
+  }
   return findings;
 }
 
-/** The candidate route covers exactly the three recorded native platforms. */
+const DIRECT_DENO = /(?:\bdeno|"?\$\{?(?:SUPERMAN_)?DENO_BIN\}?"?)\s+(?:run\s+)?(?:test|lint|fmt|coverage|task)\b/u;
+
+function directDenoFindings(job: WorkflowJob): string[] {
+  const findings: string[] = [];
+  for (const line of commandLines(job))
+    if (DIRECT_DENO.test(line)) findings.push(`the workflow calls a banned Deno subcommand: ${line}`);
+  return findings;
+}
+
 function platformFindings(job: WorkflowJob): string[] {
   const findings: string[] = [];
   const recorded = new Map(PLATFORMS.map((entry) => [entry.os, entry]));
   if (job.legs.length !== recorded.size)
-    findings.push(`the candidate route covers ${job.legs.length} platforms, not ${recorded.size}`);
+    findings.push(`the bootstrap matrix covers ${job.legs.length} platforms, not ${recorded.size}`);
   for (const leg of job.legs) {
     const expected = recorded.get(leg.os ?? "");
     if (!expected) {
-      findings.push(`the candidate route covers an unrecorded platform: ${leg.os ?? "(unnamed)"}`);
+      findings.push(`the bootstrap matrix covers an unrecorded platform: ${leg.os ?? "(unnamed)"}`);
       continue;
     }
     if ((leg.platform ?? "") !== expected.platform)
-      findings.push(`the candidate route binds ${leg.os} to ${leg.platform}, not ${expected.platform}`);
+      findings.push(`the bootstrap matrix binds ${leg.os} to ${leg.platform}, not ${expected.platform}`);
     const runner = parseRunner(leg.runner);
     if (JSON.stringify(runner) !== JSON.stringify(expected.runner))
-      findings.push(`the candidate route runs ${leg.os} on ${runner.join(", ")}, not ${expected.runner.join(", ")}`);
+      findings.push(`the bootstrap matrix runs ${leg.os} on ${runner.join(", ")}, not ${expected.runner.join(", ")}`);
   }
   return findings;
 }
 
-/** The candidate route binds the recorded tool identities. */
-function toolIdentityFindings(job: WorkflowJob): string[] {
-  const findings: string[] = [];
-  const recorded = new Map(PLATFORMS.map((entry) => [entry.os, entry]));
-  for (const leg of job.legs) {
-    const expected = recorded.get(leg.os ?? "");
-    if (!expected) continue;
-    const bindings: [string, string | undefined, string][] = [
-      ["deno_archive", leg.deno_archive, expected.deno_archive],
-      ["deno_archive_sha256", leg.deno_archive_sha256, expected.deno_archive_sha256],
-      ["deno_sha256", leg.deno_sha256, expected.deno_sha256],
-      ["denort_archive", leg.denort_archive, expected.denort_archive],
-      ["denort_archive_sha256", leg.denort_archive_sha256, expected.denort_archive_sha256],
-      ["denort_sha256", leg.denort_sha256, expected.denort_sha256],
-      ["deno_version", leg.deno_version, expected.deno_version],
-    ];
-    for (const [name, actual, wanted] of bindings)
-      if (actual !== wanted) findings.push(`the candidate route binds ${leg.os} ${name} to ${actual}, not ${wanted}`);
-  }
-  return findings;
-}
-
-/**
- * The contexts a level may name. GitHub rejects a workflow that names a
- * context its level does not have, and it rejects the whole file: the run
- * never starts, no job is created, and the only report is that the
- * workflow file has an issue.
- */
 const LEVEL_CONTEXTS: Record<string, string[]> = {
   workflow: ["github", "inputs", "vars", "secrets"],
   job: ["github", "inputs", "vars", "secrets", "needs", "strategy", "matrix"],
@@ -745,98 +666,122 @@ function contextFindings(entries: Record<string, string>, level: string): string
   return findings;
 }
 
-/**
- * The raw per-process coverage dumps are not evidence: the receipt, the
- * merged report and the summary are. An artifact that carries the dumps
- * carries hundreds of megabytes that no receipt names and no reviewer
- * reads.
- */
 function rawDumpFindings(job: WorkflowJob): string[] {
   const findings: string[] = [];
   for (const step of job.steps) {
     if (!(step.uses ?? "").startsWith("actions/upload-artifact@")) continue;
     const path = step.with?.path ?? "";
-    if (!/!.*v8/u.test(path))
+    const entries = path
+      .split("\n")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry && !entry.startsWith("!"));
+    const uploadsDirectory = entries.some((entry) => entry.endsWith("/") || !entry.endsWith(".json"));
+    if (uploadsDirectory && !/!.*v8/u.test(path))
       findings.push(`the artifact ${step.with?.name ?? "(unnamed)"} uploads the raw coverage dumps`);
   }
   return findings;
 }
 
-/** The candidate route records its artifacts in the candidate namespace. */
-function artifactFindings(job: WorkflowJob): string[] {
-  const findings: string[] = [];
-  const uploads = job.steps.filter((step) => (step.uses ?? "").startsWith("actions/upload-artifact@"));
-  if (uploads.length !== 1) {
-    findings.push(`the candidate route uploads ${uploads.length} artifacts, not one per platform`);
-    return findings;
-  }
-  const upload = uploads[0];
-  if ((upload.with.name ?? "") !== `deno-candidate-${expression("matrix.platform")}`)
-    findings.push(`the candidate artifact is named ${upload.with.name}, not the recorded candidate name`);
-  const path = upload.with.path ?? "";
-  if (!path.includes(".superman-ci/deno-bootstrap/"))
-    findings.push(`the candidate artifact is collected from ${path}, not the candidate namespace`);
-  const receiptDir = job.env.CANDIDATE_RECEIPT_DIR ?? "";
-  if (receiptDir !== `.superman-ci/deno-bootstrap/${expression("matrix.platform")}`)
-    findings.push(`the candidate receipt is written to ${receiptDir}, not the candidate namespace`);
-  return findings;
-}
-
-/** The candidate route binds the exact source under test. */
 function sourceBindingFindings(workflow: WorkflowPolicy, job: WorkflowJob): string[] {
   const findings: string[] = [];
   const checkout = job.steps.find((step) => (step.uses ?? "").startsWith("actions/checkout@"));
-  if (!checkout) findings.push("the candidate route does not check the source out");
+  if (!checkout) findings.push(`job ${job.id} does not check the source out`);
   else if ((checkout.with["fetch-depth"] ?? "") !== "0")
-    findings.push(`the candidate route checks out a shallow history: fetch-depth ${checkout.with["fetch-depth"]}`);
+    findings.push(`job ${job.id} checks out a shallow history: fetch-depth ${checkout.with["fetch-depth"]}`);
   if ((workflow.env.HEAD_SHA ?? "") !== expression("github.event.pull_request.head.sha"))
-    findings.push(`the candidate route binds HEAD_SHA to ${workflow.env.HEAD_SHA}, not the pull-request head commit`);
+    findings.push(`HEAD_SHA is bound to ${workflow.env.HEAD_SHA}, not the pull-request head commit`);
   if ((workflow.env.BASE_SHA ?? "") !== expression("github.event.pull_request.base.sha"))
-    findings.push(`the candidate route binds BASE_SHA to ${workflow.env.BASE_SHA}, not the pull-request base commit`);
-  if ("GITHUB_SHA" in workflow.env) findings.push("the candidate route overrides GITHUB_SHA");
-  if ("GITHUB_REF" in workflow.env) findings.push("the candidate route overrides GITHUB_REF");
+    findings.push(`BASE_SHA is bound to ${workflow.env.BASE_SHA}, not the pull-request base commit`);
+  if ("GITHUB_SHA" in workflow.env) findings.push("the workflow overrides GITHUB_SHA");
+  if ("GITHUB_REF" in workflow.env) findings.push("the workflow overrides GITHUB_REF");
   for (const [key, value] of Object.entries(workflow.env))
     if (key.endsWith("_REF") && key !== "HEAD_REF" && key !== "BASE_REF")
-      findings.push(`the candidate route binds ${key} to a ref: ${value}`);
+      findings.push(`the workflow binds ${key} to a ref: ${value}`);
   return findings;
 }
 
-/**
- * The run profile a host's receipt binds: the driver it executed, the
- * reviewed tool pins and the reviewed quality policy with the stage's
- * declared inventory.
- */
+function stepOrderFindings(job: WorkflowJob): string[] {
+  const findings: string[] = [];
+  const denoInstallIdx = job.steps.findIndex(
+    (step) => (step.run ?? "").includes("SUPERMAN_DENO_BIN") && (step.run ?? "").includes("extract-zip.ts"),
+  );
+  const prPolicyIdx = job.steps.findIndex((step) => (step.run ?? "").includes(".superman/deno-bootstrap/pr-policy.ts"));
+  const pnpmSetupIdx = job.steps.findIndex((step) => (step.uses ?? "").startsWith("pnpm/action-setup@"));
+  const pnpmInstallIdx = job.steps.findIndex((step) => (step.run ?? "").includes("pnpm install"));
+  if (denoInstallIdx < 0) findings.push(`job ${job.id} does not provision checksum-locked Deno`);
+  if (prPolicyIdx < 0) findings.push(`job ${job.id} does not run .superman/deno-bootstrap/pr-policy.ts`);
+  if (pnpmSetupIdx < 0) findings.push(`job ${job.id} does not run pnpm/action-setup`);
+  if (pnpmInstallIdx < 0) findings.push(`job ${job.id} does not run pnpm install`);
+  if (denoInstallIdx >= 0 && prPolicyIdx >= 0 && denoInstallIdx >= prPolicyIdx)
+    findings.push(`job ${job.id} must provision Deno before pr-policy.ts`);
+  if (prPolicyIdx >= 0 && pnpmSetupIdx >= 0 && prPolicyIdx >= pnpmSetupIdx)
+    findings.push(`job ${job.id} must run pr-policy.ts before pnpm/action-setup`);
+  if (prPolicyIdx >= 0 && pnpmInstallIdx >= 0 && prPolicyIdx >= pnpmInstallIdx)
+    findings.push(`job ${job.id} must run pr-policy.ts before pnpm install`);
+  return findings;
+}
+
+function hardFailingCoverageFindings(bootstrapJob: WorkflowJob): string[] {
+  const findings: string[] = [];
+  const coverageSteps = bootstrapJob.steps.filter((step) =>
+    (step.run ?? "").includes(".superman/deno-bootstrap/coverage.ts"),
+  );
+  if (coverageSteps.length !== 1)
+    findings.push(`bootstrap must run exactly one Deno coverage step, found ${coverageSteps.length}`);
+  for (const step of coverageSteps) {
+    const run = step.run ?? "";
+    if (/set\s+\+e/u.test(run)) findings.push("coverage step must be hard-failing without set +e");
+    if (/status.*-ne\s+1/u.test(run)) findings.push("coverage step must not tolerate exit code 1");
+    if (!run.includes('--mode "$COVERAGE_MODE"')) findings.push('coverage step must pass --mode "$COVERAGE_MODE"');
+  }
+  return findings;
+}
+
 type RunProfile = { driver?: string; tools?: string; policy?: string };
 
-/**
- * The two hosts must bind the same profile shape, the same reviewed policy
- * and tool identity, and each host's own driver identity.
- *
- * The comparison is against the Node original's own receipt. A fixture that
- * compared the candidate with a formula it computed itself could not see a
- * change in the Node original: it agreed with a port that had drifted the
- * same way, and the drift passed. This one compares two hosts' observations.
- */
-function profileFindings(node: RunProfile | undefined, candidate: RunProfile | undefined): string[] {
+function profileFindings(expected: RunProfile | undefined, observed: RunProfile | undefined): string[] {
   const findings: string[] = [];
-  if (!node || !candidate) return ["a host's receipt binds no run profile"];
-  const nodeKeys = Object.keys(node).sort();
-  const candidateKeys = Object.keys(candidate).sort();
-  if (JSON.stringify(nodeKeys) !== JSON.stringify(candidateKeys))
-    findings.push(`the profile shapes differ: ${candidateKeys.join(", ")} against ${nodeKeys.join(", ")}`);
-  if (candidate.tools !== node.tools)
-    findings.push(`the reviewed tool identity differs: ${candidate.tools} against ${node.tools}`);
-  if (candidate.policy !== node.policy)
-    findings.push(`the reviewed policy identity differs: ${candidate.policy} against ${node.policy}`);
-  if (candidate.driver === node.driver) findings.push("the two hosts bind the same driver identity");
+  if (!expected || !observed) return ["a receipt binds no run profile"];
+  const expectedKeys = Object.keys(expected).sort();
+  const observedKeys = Object.keys(observed).sort();
+  if (JSON.stringify(expectedKeys) !== JSON.stringify(observedKeys))
+    findings.push(`the profile shapes differ: ${observedKeys.join(", ")} against ${expectedKeys.join(", ")}`);
+  if (observed.driver !== expected.driver)
+    findings.push(`the driver identity differs: ${observed.driver} against ${expected.driver}`);
+  if (observed.tools !== expected.tools)
+    findings.push(`the reviewed tool identity differs: ${observed.tools} against ${expected.tools}`);
+  if (observed.policy !== expected.policy)
+    findings.push(`the reviewed policy identity differs: ${observed.policy} against ${expected.policy}`);
   return findings;
 }
 
+function expectedDenoProfile(root: string, stage: string): RunProfile {
+  const bootstrap = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8")) as {
+    tools?: unknown;
+    quality?: unknown;
+    stages?: Record<string, { gates?: unknown; feedback?: unknown }>;
+  };
+  const declaration = bootstrap.stages?.[stage] ?? null;
+  const driver = ["direct-gates.ts", "raw-gates.ts", "quality.ts", "replay.ts"]
+    .map((file) => `${file}:${sha256(readFileSync(join(denoRoot, file)))}`)
+    .join("\n");
+  return {
+    driver: sha256(driver),
+    tools: sha256(JSON.stringify(bootstrap.tools ?? null)),
+    policy: sha256(
+      JSON.stringify({
+        quality: bootstrap.quality ?? null,
+        gates: declaration?.gates ?? null,
+        feedback: declaration?.feedback ?? null,
+      }),
+    ),
+  };
+}
+
 // ---------------------------------------------------------------------------
-// The fixtures.
+// Fixtures.
 // ---------------------------------------------------------------------------
 
-/** A disposable repository with a base, a head and a real merge of the two. */
 function repositoryFixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "superman-transition-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -866,9 +811,6 @@ function repositoryFixture(t: TestContext) {
       version: 1,
       tools: { node: "26" },
       stages: {
-        // A partial stage declares the staged scope: partial feedback is
-        // staged feedback, and a declaration that claims a partial result
-        // over the whole repository is refused.
         "pre-pr": { feedback: "partial", scope: "staged", gates: ["G4"] },
         ci: { feedback: "partial", scope: "staged", gates: ["G4"] },
       },
@@ -893,16 +835,6 @@ function repositoryFixture(t: TestContext) {
   return { root, git, write, base, head, merge };
 }
 
-/**
- * The environment both routes are driven with.
- *
- * The Node test runner marks its own children with `NODE_TEST_CONTEXT`, and a
- * child that inherits the marker reports as a test child instead of running
- * its case, so the marker is removed before any route is spawned — the Node
- * collector removes it for the same reason. The coverage marker is removed
- * too: the transition fixture is a policy fixture, not a measurement, and it
- * does not contribute to the Deno scope's coverage numbers.
- */
 function childEnvironment(repo: ReturnType<typeof repositoryFixture>, githubSha: string) {
   const eventPath = join(repo.root, ".git", "event.json");
   writeFileSync(
@@ -927,13 +859,6 @@ function childEnvironment(repo: ReturnType<typeof repositoryFixture>, githubSha:
   return environment;
 }
 
-/**
- * Run one route's raw gates over the fixture and read its receipt.
- *
- * The event names the head, the base and the merge. The measured commit is
- * the one the checkout is at, which is what decides whether the tested tree
- * is the integration of the head with the base or only the head.
- */
 function runRoute(
   repo: ReturnType<typeof repositoryFixture>,
   route: { command: string; args: string[]; receipt: string },
@@ -954,25 +879,8 @@ function runRoute(
   };
 }
 
-/**
- * Run both routes over the same tree, with the same environment.
- *
- * The approved-base Node route and the candidate Deno route are driven over
- * one fixture, so the two receipts are comparable: the candidate is measured
- * against the Node original's own observation, never against a formula this
- * fixture computes.
- */
-function runBothRoutes(repo: ReturnType<typeof repositoryFixture>, githubSha: string) {
+function runDenoRoute(repo: ReturnType<typeof repositoryFixture>, githubSha: string) {
   const environment = childEnvironment(repo, githubSha);
-  const node = runRoute(
-    repo,
-    {
-      command: process.execPath,
-      args: [join(repository, ".superman/ci/raw-gates.ts"), "--gate", "G4"],
-      receipt: "receipt-node.json",
-    },
-    environment,
-  );
   const candidate = runRoute(
     repo,
     {
@@ -982,10 +890,9 @@ function runBothRoutes(repo: ReturnType<typeof repositoryFixture>, githubSha: st
     },
     environment,
   );
-  return { environment, node, candidate };
+  return { environment, candidate };
 }
 
-/** The published workflows, read the way the row 9 rule reads them. */
 async function publishedViolations(source: string, path: string): Promise<string[]> {
   const violations: string[] = [];
   const context = {
@@ -1005,289 +912,6 @@ async function publishedViolations(source: string, path: string): Promise<string
   return violations;
 }
 
-/** A copy of the template with one line replaced. */
-function mutate(source: string, from: string, to: string): string {
-  assert.ok(source.includes(from), `the mutation target is absent from the template: ${from}`);
-  return source.replace(from, to);
-}
-
-/** The recorded required-check policy. */
-function readRequiredChecks(): RequiredCheck[] {
-  const policy = JSON.parse(readFileSync(policyPath, "utf8")) as { requiredChecks: RequiredCheck[] };
-  return policy.requiredChecks;
-}
-
-/** The template, parsed. */
-function readTemplate(): { source: string; workflow: WorkflowPolicy; job: WorkflowJob } {
-  const source = readFileSync(templatePath, "utf8");
-  const workflow = parseWorkflow(source);
-  const job = workflow.jobs.find((entry) => entry.id === "deno-candidate");
-  assert.ok(job, "the candidate template declares no deno-candidate job");
-  return { source, workflow, job };
-}
-
-/** The approved-base policy, parsed. */
-function readBase(): { source: string; workflow: WorkflowPolicy; producers: Producer[] } {
-  const source = readFileSync(baseWorkflowPath, "utf8");
-  const workflow = parseWorkflow(source);
-  return { source, workflow, producers: producersOf(".github/workflows/ci.yml", workflow) };
-}
-
-// ---------------------------------------------------------------------------
-// The tests.
-// ---------------------------------------------------------------------------
-
-test("the approved-base policy produces exactly the recorded required check producers", () => {
-  const base = readBase();
-  const required = readRequiredChecks();
-  assert.deepEqual(base.producers.map((producer) => producer.job).sort(), required.map((check) => check.job).sort());
-  for (const check of required) {
-    assert.equal(check.workflow, ".github/workflows/ci.yml");
-    assert.equal(check.app, "github-actions");
-    assert.equal(check.appId, 15368);
-    assert.ok(base.producers.some((producer) => producer.job === check.job));
-  }
-  const arm = base.producers.find((producer) => producer.job === "bootstrap (ubuntu-24.04-arm)");
-  assert.deepEqual(arm?.runner, ["self-hosted", "Linux", "ARM64", "r3dlex-linux-arm64"]);
-});
-
-test("the approved-base workflow and the recorded required checks are the approved base", () => {
-  // The transition is measured against the approved base, so the base workflow
-  // and the required-check policy must be untouched by this slice.
-  const workflow = runOwned("git", ["diff", "--quiet", "HEAD", "--", ".github/workflows/ci.yml"], {
-    cwd: repository,
-    env: isolated,
-    encoding: "utf8",
-    shell: false,
-    timeout: 60_000,
-  });
-  assert.equal(workflow.status, 0, "the approved-base workflow is not the approved base");
-  const recorded = runOwned("git", ["show", "HEAD:.superman/ci/bootstrap.json"], {
-    cwd: repository,
-    env: isolated,
-    encoding: "utf8",
-    shell: false,
-    timeout: 60_000,
-  });
-  assert.equal(recorded.status, 0);
-  const approved = JSON.parse(recorded.stdout) as { requiredChecks: RequiredCheck[] };
-  assert.deepEqual(readRequiredChecks(), approved.requiredChecks);
-});
-
-test("the merged policy differs from the approved base by exactly the declared transition", () => {
-  const base = readBase();
-  const candidate = readTemplate();
-  const merged = [...base.producers, ...producersOf(".superman/deno-bootstrap/ci.template.yml", candidate.workflow)];
-  const delta = transition(base.producers, merged);
-  assert.deepEqual(delta.added.map((producer) => producer.job).sort(), [
-    "deno-candidate (macos-15)",
-    "deno-candidate (ubuntu-24.04)",
-    "deno-candidate (ubuntu-24.04-arm)",
-  ]);
-  assert.deepEqual(delta.removed, []);
-  assert.deepEqual(delta.changed, []);
-});
-
-test("the Node-side result stays the required result across the transition", () => {
-  const base = readBase();
-  const candidate = readTemplate();
-  const required = readRequiredChecks();
-  const merged = [...base.producers, ...producersOf(".superman/deno-bootstrap/ci.template.yml", candidate.workflow)];
-  const requiredJobs = required.map((check) => check.job).sort();
-  const requiredProducers = merged.filter((producer) => requiredJobs.includes(producer.job));
-  assert.deepEqual(requiredProducers.map((producer) => producer.job).sort(), requiredJobs);
-  assert.equal(requiredProducers.length, requiredJobs.length);
-  const additional = merged.filter((producer) => !requiredJobs.includes(producer.job));
-  assert.equal(additional.length, 3);
-  for (const producer of additional)
-    assert.ok(
-      !requiredJobs.includes(producer.job),
-      `the candidate proof ${producer.job} is promoted to a required check`,
-    );
-});
-
-test("promoting a candidate result to a required check is refused", () => {
-  const base = readBase();
-  const candidate = readTemplate();
-  const merged = [...base.producers, ...producersOf(".superman/deno-bootstrap/ci.template.yml", candidate.workflow)];
-  const required = readRequiredChecks();
-  const requiredJobs = required.map((check) => check.job);
-  const requiredCount = merged.filter((producer) => requiredJobs.includes(producer.job)).length;
-  const promoted = merged.map((producer) =>
-    producer.job.startsWith("deno-candidate") ? { ...producer, job: "bootstrap (macos-15)" } : producer,
-  );
-  const promotedCount = promoted.filter((producer) => requiredJobs.includes(producer.job)).length;
-  // The promoted name collides with a required producer, so the required set
-  // no longer identifies one producer per required check.
-  assert.equal(requiredCount, requiredJobs.length);
-  assert.equal(promotedCount, requiredJobs.length + 3);
-});
-
-test("the candidate route selects nothing by environment, file presence or availability", () => {
-  const { job } = readTemplate();
-  assert.deepEqual(switchFindings(job), []);
-  const byEnvironment = mutate(
-    readTemplate().source,
-    `    runs-on: ${expression("fromJSON(matrix.runner)")}`,
-    `    runs-on: ${expression("fromJSON(matrix.runner)")}\n    if: env.DENO_CANDIDATE == 'true'`,
-  );
-  const environmentFindings = switchFindings(parseWorkflow(byEnvironment).jobs[0]);
-  assert.equal(environmentFindings.length, 1);
-  assert.match(environmentFindings[0], /environment variable/u);
-  const byAvailability = mutate(
-    readTemplate().source,
-    "          set -euo pipefail\n          node --input-type=module <<'NODE'",
-    "          set -euo pipefail\n          command -v deno\n          node --input-type=module <<'NODE'",
-  );
-  const availabilityFindings = switchFindings(parseWorkflow(byAvailability).jobs[0]);
-  assert.equal(availabilityFindings.length, 1);
-  assert.match(availabilityFindings[0], /availability/u);
-});
-
-test("the candidate route never falls back to the Node evaluation", () => {
-  const { job } = readTemplate();
-  assert.deepEqual(fallbackFindings(job), []);
-  const fallback = mutate(
-    readTemplate().source,
-    '          mkdir -p "$CANDIDATE_RECEIPT_DIR"',
-    '          node .superman/ci/raw-gates.ts --receipt .superman-ci/bootstrap.json\n          mkdir -p "$CANDIDATE_RECEIPT_DIR"',
-  );
-  const findings = fallbackFindings(parseWorkflow(fallback).jobs[0]);
-  assert.equal(findings.length, 1);
-  assert.match(findings[0], /Node surface/u);
-});
-
-test("the candidate route carries the reviewed permission profile and no blanket grant", () => {
-  const { job } = readTemplate();
-  assert.deepEqual(permissionProfileFindings(job), []);
-  assert.deepEqual(blanketFindings(job), []);
-  const narrowed = mutate(
-    readTemplate().source,
-    "--allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/pr-policy.ts",
-    "--allow-read --allow-write --allow-env .superman/deno-bootstrap/pr-policy.ts",
-  );
-  const narrowedFindings = permissionProfileFindings(parseWorkflow(narrowed).jobs[0]);
-  assert.equal(narrowedFindings.length, 1);
-  assert.match(narrowedFindings[0], /reviewed permission profile/u);
-  const widened = mutate(
-    readTemplate().source,
-    "--allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/pr-policy.ts",
-    `--allow-read --allow-write --allow-env --allow-run ${BLANKET_GRANT} .superman/deno-bootstrap/pr-policy.ts`,
-  );
-  const widenedFindings = blanketFindings(parseWorkflow(widened).jobs[0]);
-  assert.equal(widenedFindings.length, 1);
-  assert.equal(widenedFindings[0], `the candidate route grants every capability with ${BLANKET_GRANT}`);
-});
-
-test("the candidate route calls no banned Deno subcommand", () => {
-  const { job } = readTemplate();
-  assert.deepEqual(directDenoFindings(job), []);
-  const banned = mutate(
-    readTemplate().source,
-    '          mkdir -p "$CANDIDATE_RECEIPT_DIR"',
-    '          "$DENO_BIN" test .superman/deno-bootstrap/tests\n          mkdir -p "$CANDIDATE_RECEIPT_DIR"',
-  );
-  const findings = directDenoFindings(parseWorkflow(banned).jobs[0]);
-  assert.equal(findings.length, 1);
-  assert.match(findings[0], /banned Deno subcommand/u);
-});
-
-test("the candidate route covers exactly the three recorded native platforms", () => {
-  const { job } = readTemplate();
-  assert.deepEqual(platformFindings(job), []);
-  const narrowed = mutate(
-    readTemplate().source,
-    "          - os: ubuntu-24.04-arm\n            platform: linux-arm64",
-    "          - os: ubuntu-24.04-arm-narrowed\n            platform: linux-arm64",
-  );
-  const findings = platformFindings(parseWorkflow(narrowed).jobs[0]);
-  assert.equal(findings.length, 1);
-  assert.match(findings[0], /unrecorded platform/u);
-  const regrouped = mutate(
-    readTemplate().source,
-    'runner: \'["self-hosted","Linux","ARM64","r3dlex-linux-arm64"]\'',
-    'runner: \'["self-hosted","Linux","ARM64","r3dlex-org"]\'',
-  );
-  const regroupedFindings = platformFindings(parseWorkflow(regrouped).jobs[0]);
-  assert.equal(regroupedFindings.length, 1);
-  assert.match(regroupedFindings[0], /r3dlex-linux-arm64/u);
-});
-
-test("the candidate route binds the recorded tool identities", () => {
-  const { job } = readTemplate();
-  assert.deepEqual(toolIdentityFindings(job), []);
-  const swapped = mutate(
-    readTemplate().source,
-    "deno_sha256: d1e99265e5e6ee096c5780d88ff7d3e6cfdf33b1953a118b4889cab8ca6980ba",
-    "deno_sha256: 0000000000000000000000000000000000000000000000000000000000000000",
-  );
-  const findings = toolIdentityFindings(parseWorkflow(swapped).jobs[0]);
-  assert.equal(findings.length, 1);
-  assert.match(findings[0], /deno_sha256/u);
-});
-
-test("both hosts' policy scan decide the same paths", () => {
-  // The two allowed sets are two lists in two files. A divergence between
-  // them is invisible until the candidate's own proof runs, and then it fails
-  // the whole leg with a path the Node original allowed. Both scans run over
-  // this tree here, so a divergence is a local failure.
-  const head = runOwned("git", ["rev-parse", "HEAD"], {
-    cwd: repository,
-    env: isolated,
-    encoding: "utf8",
-    shell: false,
-    timeout: 60_000,
-  });
-  const base = runOwned("git", ["rev-parse", "origin/main"], {
-    cwd: repository,
-    env: isolated,
-    encoding: "utf8",
-    shell: false,
-    timeout: 60_000,
-  });
-  const env = {
-    ...isolated,
-    HEAD_REF: "spec/superman-v0",
-    HEAD_SHA: head.stdout.trim(),
-    BASE_SHA: base.stdout.trim(),
-  };
-  const node = runOwned(process.execPath, [".superman/ci/pr-policy.ts"], {
-    cwd: repository,
-    env,
-    encoding: "utf8",
-    shell: false,
-    timeout: 600_000,
-  });
-  const deno = runOwned(
-    explicitDeno(),
-    [
-      "run",
-      "--no-prompt",
-      "--no-config",
-      "--no-lock",
-      "--no-npm",
-      "--no-remote",
-      "--allow-read",
-      "--allow-write",
-      "--allow-env",
-      "--allow-run",
-      ".superman/deno-bootstrap/pr-policy.ts",
-    ],
-    { cwd: repository, env, encoding: "utf8", shell: false, timeout: 600_000 },
-  );
-  const findings = (output: string) =>
-    output
-      .split("\n")
-      .filter((line) => line.startsWith("::error"))
-      .sort();
-  assert.deepEqual(findings(deno.stdout ?? ""), findings(node.stdout ?? ""));
-});
-
-/**
- * What SUP-010 reports for a workflow published at a path. The engine hands
- * the rule the workflow's YAML; this suite's reader stands in for it, as it
- * does for SUP-008: each job's steps, with what they use and what they pass.
- */
 async function pnpmInstallFindings(source: string, path: string): Promise<string[]> {
   const jobs = Object.fromEntries(
     parseWorkflow(source).jobs.map((job) => [
@@ -1309,140 +933,267 @@ async function pnpmInstallFindings(source: string, path: string): Promise<string
   return findings;
 }
 
-test("every route installs pnpm into its own runner's directory", async () => {
-  // The runners of one host user share its home, so an install directory
-  // there is shared: one job reinstalled ~/setup-pnpm while another runner's
-  // job spawned the pnpm inside it (ADR 0019). SUP-010 judges the hosted
-  // route, the published candidate and its template; a mutated template shows
-  // the judgement reachable.
-  const published = ".github/workflows/deno-candidate.yml";
-  assert.deepEqual(await pnpmInstallFindings(readFileSync(join(repository, published), "utf8"), published), []);
-  assert.deepEqual(await pnpmInstallFindings(readTemplate().source, published), []);
-  assert.deepEqual(await pnpmInstallFindings(readFileSync(baseWorkflowPath, "utf8"), ".github/workflows/ci.yml"), []);
-  const shared = mutate(
-    readTemplate().source,
-    `dest: ${expression("runner.temp")}/setup-pnpm-candidate`,
-    "dest: ~/setup-pnpm-candidate",
-  );
-  const findings = await pnpmInstallFindings(shared, published);
-  assert.equal(findings.length, 1);
-  assert.match(findings[0], /installs into `~\/setup-pnpm-candidate`, outside the runner's own/u);
-});
+function mutate(source: string, from: string, to: string): string {
+  assert.ok(source.includes(from), `the mutation target is absent from ci.yml: ${from}`);
+  return source.replace(from, to);
+}
 
-test("the published candidate workflow tolerates the Deno collector's carried shortfall", () => {
-  // The Deno surface's own coverage floor is unmet, so its collector exits 1
-  // truthfully and the receipt carries the obligation. The hosted workflow
-  // binds that receipt rather than the exit status; the candidate's proof
-  // must do the same, or it never reaches its own gates.
-  const source = readFileSync(join(repository, ".github/workflows/deno-candidate.yml"), "utf8");
-  assert.match(source, /set \+e/u, "the candidate's proof aborts on the Deno collector's exit status");
-  assert.match(source, /"\$status" -ne 1/u, "the candidate's proof does not accept the collector's carried shortfall");
-});
+function readRequiredChecks(): RequiredCheck[] {
+  const policy = JSON.parse(readFileSync(policyPath, "utf8")) as { requiredChecks: RequiredCheck[] };
+  return policy.requiredChecks;
+}
 
-test("the published candidate workflow exports the tool paths the gates read", () => {
-  // The gates read ARCHGATE_BIN and TRIVY_BIN. A workflow that exports
-  // ARCHGATE leaves the gate on the npm shim, which resolves a binary from
-  // a shared cache instead of the verified one — or, on the Deno host, no
-  // binary at all.
-  const source = readFileSync(join(repository, ".github/workflows/deno-candidate.yml"), "utf8");
-  assert.match(
-    source,
-    /\$\{tool\.toUpperCase\(\)\}_BIN/u,
-    "the tool paths are exported without the suffix the gates read",
-  );
-});
+function readCi(): {
+  source: string;
+  workflow: WorkflowPolicy;
+  producers: Producer[];
+  bootstrap: WorkflowJob;
+  g6Slow: WorkflowJob;
+} {
+  const source = readFileSync(ciWorkflowPath, "utf8");
+  const workflow = parseWorkflow(source);
+  const bootstrap = workflow.jobs.find((job) => job.id === "bootstrap");
+  const g6Slow = workflow.jobs.find((job) => job.id === "g6-slow");
+  assert.ok(bootstrap, "ci.yml declares no bootstrap job");
+  assert.ok(g6Slow, "ci.yml declares no g6-slow job");
+  return { source, workflow, producers: producersOf(".github/workflows/ci.yml", workflow), bootstrap, g6Slow };
+}
 
-test("a published workflow names only the contexts its level has", () => {
-  // The published candidate workflow is GitHub's own parser's input, and the
-  // runner context is a step context: a job-level environment that names it
-  // is rejected whole, and the run never starts.
-  for (const source of [
-    readFileSync(join(repository, ".github/workflows/deno-candidate.yml"), "utf8"),
-    readTemplate().source,
-  ]) {
-    const policy = parseWorkflow(source);
-    assert.deepEqual(contextFindings(policy.env, "workflow"), []);
-    for (const job of policy.jobs) {
-      assert.deepEqual(contextFindings(job.env, "job"), []);
-      for (const step of job.steps) assert.deepEqual(contextFindings(step.env, "step"), []);
-    }
+function readRuntimeEnv(): RuntimeEnvManifest {
+  return JSON.parse(readFileSync(runtimeEnvPath, "utf8")) as RuntimeEnvManifest;
+}
+
+// ---------------------------------------------------------------------------
+// Tests.
+// ---------------------------------------------------------------------------
+
+test("ci.yml produces exactly the recorded required check producers with exact runners and timeouts", () => {
+  const ci = readCi();
+  const required = readRequiredChecks();
+  assert.deepEqual(ci.producers.map((producer) => producer.job).sort(), required.map((check) => check.job).sort());
+  for (const check of required) {
+    assert.equal(check.workflow, ".github/workflows/ci.yml");
+    assert.equal(check.app, "github-actions");
+    assert.equal(check.appId, 15368);
+    assert.ok(ci.producers.some((producer) => producer.job === check.job));
   }
-});
-
-test("neither route uploads the raw coverage dumps", () => {
-  // The hosted route and the candidate route both publish evidence; neither
-  // publishes the per-process dumps the collectors merge and leave behind.
-  const hosted = parseWorkflow(readFileSync(join(repository, ".github/workflows/ci.yml"), "utf8"));
-  const candidate = parseWorkflow(readFileSync(templatePath, "utf8"));
-  assert.deepEqual(rawDumpFindings(hosted.jobs[0]), []);
-  assert.deepEqual(rawDumpFindings(candidate.jobs[0]), []);
-});
-
-test("the candidate route binds the artifacts to the candidate namespace", () => {
-  const { job } = readTemplate();
-  assert.deepEqual(artifactFindings(job), []);
-  const renamed = mutate(
-    readTemplate().source,
-    `          name: deno-candidate-${expression("matrix.platform")}`,
-    `          name: bootstrap-${expression("matrix.platform")}`,
+  assert.deepEqual(platformFindings(ci.bootstrap), []);
+  const slow = ci.producers.find((producer) => producer.job === "g6-slow");
+  assert.deepEqual(slow?.runner, ["self-hosted", "Linux", "X64", "r3dlex-org"]);
+  assert.equal(
+    ci.bootstrap.timeoutMinutes,
+    `${expression("(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 120 || 75")}`,
   );
-  const findings = artifactFindings(parseWorkflow(renamed).jobs[0]);
-  assert.equal(findings.length, 1);
-  assert.match(findings[0], /recorded candidate name/u);
-  const moved = mutate(
-    readTemplate().source,
-    `      CANDIDATE_RECEIPT_DIR: .superman-ci/deno-bootstrap/${expression("matrix.platform")}`,
-    "      CANDIDATE_RECEIPT_DIR: .superman-ci/bootstrap",
+  assert.equal(ci.g6Slow.timeoutMinutes, "90");
+
+  const regrouped = mutate(
+    ci.source,
+    'runner: \'["self-hosted","Linux","ARM64","r3dlex-linux-arm64"]\'',
+    'runner: \'["self-hosted","Linux","ARM64","r3dlex-org"]\'',
   );
-  const movedFindings = artifactFindings(parseWorkflow(moved).jobs[0]);
-  assert.equal(movedFindings.length, 1);
-  assert.match(movedFindings[0], /candidate namespace/u);
+  const regroupedFindings = platformFindings(parseWorkflow(regrouped).jobs[0]);
+  assert.equal(regroupedFindings.length, 1);
+  assert.match(regroupedFindings[0], /r3dlex-linux-arm64/u);
 });
 
-test("the candidate route binds the exact source under test", () => {
-  const { workflow, job } = readTemplate();
-  assert.deepEqual(sourceBindingFindings(workflow, job), []);
-  const shallow = mutate(readTemplate().source, "          fetch-depth: 0", "          fetch-depth: 1");
-  const shallowWorkflow = parseWorkflow(shallow);
-  const shallowFindings = sourceBindingFindings(shallowWorkflow, shallowWorkflow.jobs[0]);
-  assert.equal(shallowFindings.length, 1);
-  assert.match(shallowFindings[0], /shallow history/u);
-  const byRef = mutate(
-    readTemplate().source,
-    `  HEAD_SHA: ${expression("github.event.pull_request.head.sha")}`,
-    `  HEAD_SHA: ${expression("github.head_ref")}`,
-  );
-  const refWorkflow = parseWorkflow(byRef);
-  const refFindings = sourceBindingFindings(refWorkflow, refWorkflow.jobs[0]);
-  assert.equal(refFindings.length, 1);
-  assert.match(refFindings[0], /pull-request head commit/u);
-});
-
-test("the template stays outside workflow discovery", () => {
-  assert.ok(!templatePath.startsWith(join(repository, ".github/workflows")));
-  assert.ok(templatePath.startsWith(denoRoot));
-  for (const file of readdirSync(join(repository, ".github/workflows"))) {
+test("retired candidate workflow and inert template are deleted", () => {
+  assert.equal(existsSync(retiredCandidateWorkflowPath), false, "deno-candidate.yml must be deleted");
+  assert.equal(existsSync(retiredTemplatePath), false, "ci.template.yml must be deleted");
+  const workflows = readdirSync(join(repository, ".github/workflows"));
+  assert.equal(workflows.includes("deno-candidate.yml"), false);
+  for (const file of workflows) {
     const text = readFileSync(join(repository, ".github/workflows", file), "utf8");
-    assert.ok(!text.includes("ci.template.yml"), `${file} references the candidate template`);
+    assert.ok(!text.includes("ci.template.yml"), `${file} references retired ci.template.yml`);
   }
 });
 
-test("the template satisfies the row 9 rules when it is published as a workflow", async () => {
-  const { source } = readTemplate();
-  const published = ".github/workflows/deno-candidate.yml";
-  assert.deepEqual(await publishedViolations(source, published), []);
-  // The rule is live only when the workflow calls the gate; the template is
-  // checked in that form too, so a later gate call cannot make it non-compliant.
-  const activated = mutate(
-    source,
-    "      - run: pnpm install",
-    "      - run: superman gate ci\n      - run: pnpm install",
+test("ci.yml provisions Deno before pr-policy.ts and before pnpm install in both jobs", () => {
+  const ci = readCi();
+  assert.deepEqual(stepOrderFindings(ci.bootstrap), []);
+  assert.deepEqual(stepOrderFindings(ci.g6Slow), []);
+  assert.match(ci.source, /binarySha256/u, "ci.yml must verify binarySha256 checksums");
+
+  const reordered = mutate(
+    ci.source,
+    "run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile",
+    "run: echo noop",
   );
-  assert.deepEqual(await publishedViolations(activated, published), []);
-  const offending = mutate(activated, "      - run: pnpm install", "      - run: deno test\n      - run: pnpm install");
-  const violations = await publishedViolations(offending, published);
-  assert.equal(violations.length, 1);
-  assert.match(violations[0], /SUP-008/u);
+  const orderErrors = stepOrderFindings(parseWorkflow(reordered).jobs[0]);
+  assert.equal(orderErrors.length, 1);
+  assert.match(orderErrors[0], /pnpm install/u);
+});
+
+test("ci.yml never evaluates retired Node CI scripts or carries shell fallback operators", () => {
+  const ci = readCi();
+  assert.deepEqual(fallbackFindings(ci.bootstrap), []);
+  assert.deepEqual(fallbackFindings(ci.g6Slow), []);
+  const fallback = mutate(ci.source, ".superman/deno-bootstrap/pr-policy.ts", ".superman/ci/pr-policy.ts");
+  const findings = fallbackFindings(parseWorkflow(fallback).jobs[0]);
+  assert.equal(findings.length, 1);
+  assert.match(findings[0], /retired Node surface/u);
+});
+
+test("ci.yml selects nothing by environment, file presence or tool availability", () => {
+  const ci = readCi();
+  assert.deepEqual(switchFindings(ci.bootstrap), []);
+  assert.deepEqual(switchFindings(ci.g6Slow), []);
+  const byAvailability = mutate(
+    ci.source,
+    "run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile",
+    "run: command -v deno",
+  );
+  const findings = switchFindings(parseWorkflow(byAvailability).jobs[0]);
+  assert.equal(findings.length, 1);
+  assert.match(findings[0], /availability/u);
+});
+
+test("ci.yml carries the reviewed permission profile, no blanket grant, no banned Deno subcommand, and env -i allowlist matching runtime-env.json", () => {
+  const ci = readCi();
+  const runtimeEnv = readRuntimeEnv();
+  assert.equal(runtimeEnv.mode, "env-i-allowlist");
+  assert.equal(runtimeEnv.fixed.DENO_NO_UPDATE_CHECK, "1");
+  assert.equal(runtimeEnv.fixed.DENO_NO_PACKAGE_JSON, "1");
+  for (const job of [ci.bootstrap, ci.g6Slow]) {
+    assert.deepEqual(permissionProfileFindings(job), []);
+    assert.deepEqual(blanketFindings(job), []);
+    assert.deepEqual(directDenoFindings(job), []);
+    assert.deepEqual(envAllowlistFindings(job, runtimeEnv), []);
+  }
+  // Every variable declared in runtime-env.json allowlist is referenced in ci.yml.
+  const allEnvKeys = new Set(
+    [ci.bootstrap, ci.g6Slow].flatMap((job) => denoInvocations(job).flatMap((inv) => Object.keys(inv.envAssignments))),
+  );
+  for (const key of runtimeEnv.allowlist) {
+    assert.equal(allEnvKeys.has(key), true, `runtime-env.json allowlist var ${key} not passed in ci.yml`);
+  }
+
+  // Mutation reachability for permission profile, blanket grant, env -i, and banned Deno subcommand.
+  const narrowed = mutate(
+    ci.source,
+    "--allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/pr-policy.ts",
+    "--allow-read --allow-write --allow-env .superman/deno-bootstrap/pr-policy.ts",
+  );
+  assert.equal(permissionProfileFindings(parseWorkflow(narrowed).jobs[0]).length, 1);
+
+  const widened = mutate(
+    ci.source,
+    "--allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/pr-policy.ts",
+    `--allow-read --allow-write --allow-env --allow-run ${BLANKET_GRANT} .superman/deno-bootstrap/pr-policy.ts`,
+  );
+  assert.equal(blanketFindings(parseWorkflow(widened).jobs[0]).length, 1);
+
+  const unallowlisted = mutate(
+    ci.source,
+    "DENO_NO_PACKAGE_JSON=1 \\",
+    "DENO_NO_PACKAGE_JSON=1 \\\n            SECRET_LEAK=1 \\",
+  );
+  const envFindings = envAllowlistFindings(parseWorkflow(unallowlisted).jobs[0], runtimeEnv);
+  assert.equal(envFindings.length, 1);
+  assert.match(envFindings[0], /SECRET_LEAK/u);
+
+  const banned = mutate(
+    ci.source,
+    "run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile",
+    'run: "$SUPERMAN_DENO_BIN" test .superman/deno-bootstrap/tests',
+  );
+  assert.equal(directDenoFindings(parseWorkflow(banned).jobs[0]).length, 1);
+});
+
+test("ci.yml runs a single hard-failing Deno coverage step with no shortfall tolerance", () => {
+  const ci = readCi();
+  assert.deepEqual(hardFailingCoverageFindings(ci.bootstrap), []);
+
+  const tolerated = mutate(
+    ci.source,
+    '.superman/deno-bootstrap/coverage.ts --mode "$COVERAGE_MODE"',
+    '.superman/deno-bootstrap/coverage.ts --mode "$COVERAGE_MODE"\n          set +e',
+  );
+  const findings = hardFailingCoverageFindings(parseWorkflow(tolerated).jobs[0]);
+  assert.equal(findings.length, 1);
+  assert.match(findings[0], /set \+e/u);
+});
+
+test("ci.yml installs pnpm per-runner (SUP-010), uses valid contexts, omits raw v8 dumps, binds source, and satisfies SUP-008", async () => {
+  const ci = readCi();
+  assert.deepEqual(await pnpmInstallFindings(ci.source, ".github/workflows/ci.yml"), []);
+  const shared = mutate(ci.source, `dest: ${expression("runner.temp")}/setup-pnpm`, "dest: ~/setup-pnpm");
+  const sup010Findings = await pnpmInstallFindings(shared, ".github/workflows/ci.yml");
+  assert.equal(sup010Findings.length, 1);
+  assert.match(sup010Findings[0], /outside the runner's own/u);
+
+  assert.deepEqual(contextFindings(ci.workflow.env, "workflow"), []);
+  for (const job of ci.workflow.jobs) {
+    assert.deepEqual(contextFindings(job.env, "job"), []);
+    for (const step of job.steps) assert.deepEqual(contextFindings(step.env, "step"), []);
+    assert.deepEqual(rawDumpFindings(job), []);
+    assert.deepEqual(sourceBindingFindings(ci.workflow, job), []);
+  }
+
+  assert.deepEqual(await publishedViolations(ci.source, ".github/workflows/ci.yml"), []);
+  const activated = mutate(ci.source, "run: pnpm install", "run: superman gate ci\n      - run: pnpm install");
+  assert.deepEqual(await publishedViolations(activated, ".github/workflows/ci.yml"), []);
+  const offending = mutate(activated, "run: pnpm install", "run: deno test\n      - run: pnpm install");
+  const sup008Findings = await publishedViolations(offending, ".github/workflows/ci.yml");
+  assert.equal(sup008Findings.length, 1);
+  assert.match(sup008Findings[0], /SUP-008/u);
+});
+
+test("tool-assets.json deno.digests entries all exist and match their runtime-*.json SHA-256s", () => {
+  const assets = JSON.parse(readFileSync(toolAssetsPath, "utf8")) as {
+    deno?: { digests?: Array<{ name: string; path: string; sha256: string }> };
+  };
+  const digests = assets.deno?.digests ?? [];
+  assert.equal(digests.length, 4);
+  for (const entry of digests) {
+    const target = resolve(repository, entry.path);
+    assert.equal(existsSync(target), true, `missing digest target: ${entry.path}`);
+    assert.equal(sha256(readFileSync(target)), entry.sha256, `digest mismatch for ${entry.name}`);
+  }
+});
+
+test("the Deno policy scan accepts this repository's tree under the reviewed spec policy without errors", () => {
+  const head = runOwned("git", ["rev-parse", "HEAD"], {
+    cwd: repository,
+    env: isolated,
+    encoding: "utf8",
+    shell: false,
+    timeout: 60_000,
+  });
+  const sha = head.stdout.trim();
+  // Compare HEAD against itself so this repository-wide policy scan stays
+  // branch-independent: on future ticket/* or chore/* PRs, scanning origin/main..HEAD
+  // under HEAD_REF=spec/superman-v0 would falsely flag legitimate src/ and test/
+  // changes while still validating the full effective policy closure, collisions,
+  // aliases and knowledge roots on HEAD.
+  const env = {
+    ...isolated,
+    HEAD_REF: "spec/superman-v0",
+    HEAD_SHA: sha,
+    BASE_SHA: sha,
+  };
+  const deno = runOwned(
+    explicitDeno(),
+    [
+      "run",
+      "--no-prompt",
+      "--no-config",
+      "--no-lock",
+      "--no-npm",
+      "--no-remote",
+      "--allow-read",
+      "--allow-write",
+      "--allow-env",
+      "--allow-run",
+      ".superman/deno-bootstrap/pr-policy.ts",
+    ],
+    { cwd: repository, env, encoding: "utf8", shell: false, timeout: 600_000 },
+  );
+  const findings = (deno.stdout ?? "")
+    .split("\n")
+    .filter((line) => line.startsWith("::error"))
+    .sort();
+  assert.equal(deno.status, 0, `${deno.stdout}${deno.stderr}`);
+  assert.deepEqual(findings, []);
 });
 
 test("the local result binds the exact source, the tool identities and the permission profile identity", (t) => {
@@ -1456,16 +1207,13 @@ test("the local result binds the exact source, the tool identities and the permi
   assert.equal(head.status, 0);
   const source = head.stdout.trim();
   assert.match(source, /^[a-f0-9]{40}$/u);
-  const assets = JSON.parse(readFileSync(join(repository, ".superman/ci/tool-assets.json"), "utf8"));
+  const assets = JSON.parse(readFileSync(toolAssetsPath, "utf8"));
   const platform = `${process.platform}-${process.arch}`;
   const expectedDeno = assets.deno?.[platform]?.binarySha256;
   assert.ok(expectedDeno, `the pinned deno digest for ${platform} is not registered`);
   assert.equal(sha256(readFileSync(explicitDeno())), expectedDeno);
   const archgate = process.env.ARCHGATE_BIN;
   assert.ok(archgate, "an explicit archgate path is required");
-  // The Archgate executable's digest is registered per platform only as an
-  // archive digest, so the local assertion is the identity the gates bind —
-  // the pinned version the binary reports.
   const archgateVersion = runOwned(archgate, ["--version"], {
     cwd: repository,
     env: isolated,
@@ -1475,15 +1223,10 @@ test("the local result binds the exact source, the tool identities and the permi
   });
   assert.equal(archgateVersion.status, 0, archgateVersion.stderr);
   assert.match(archgateVersion.stdout, new RegExp(`\\b${REVIEWED_ARCHGATE_VERSION}\\b`, "u"));
-  // The permission profile identity is the template's own flags against the
-  // seam's reviewed profile: the two digests are equal only when the template
-  // carries exactly the reviewed grants.
-  const { job } = readTemplate();
-  const invocations = denoInvocations(job);
+  const ci = readCi();
+  const invocations = denoInvocations(ci.bootstrap);
   assert.ok(invocations.length > 0);
   assert.equal(sha256(invocations[0].flags.join("\n")), sha256(REVIEWED_FLAGS.join("\n")));
-  // The installed cache may hold the reviewed version. A controlled executable
-  // proves that G1 rejects a different version before running any rule checks.
   const repo = fixture(t, "spec/transition");
   const wrongArchgate = join(repo.root, ".tools/archgate-wrong-version");
   writeFileSync(
@@ -1509,46 +1252,29 @@ test("the expected forge evidence names the tested merge, never the head alone",
     repo.base,
     repo.head,
   ]);
-  const tested = runBothRoutes(repo, repo.merge);
+  const tested = runDenoRoute(repo, repo.merge);
   assert.equal(tested.candidate.receipt.baseSha, repo.base);
   assert.equal(tested.candidate.receipt.headSha, repo.head);
   assert.equal(tested.candidate.receipt.evaluatedSha, repo.merge);
   assert.equal(tested.candidate.receipt.testedMergeSha, repo.merge);
   assert.equal(tested.candidate.receipt.eventMergeSha, repo.merge);
   assert.equal(tested.candidate.receipt.error, undefined);
-  // The Node original reaches the same conclusion over the same tree.
-  assert.equal(tested.node.receipt.baseSha, repo.base);
-  assert.equal(tested.node.receipt.headSha, repo.head);
-  assert.equal(tested.node.receipt.evaluatedSha, repo.merge);
-  assert.equal(tested.node.receipt.testedMergeSha, repo.merge);
-  assert.equal(tested.node.receipt.error, undefined);
-  // The run profile is compared against the Node original's own receipt: the
-  // same shape, the same reviewed policy and tool identity, and each host's
-  // own driver identity.
-  const nodeProfile = tested.node.receipt.profile as RunProfile | undefined;
+  const expectedProfile = expectedDenoProfile(repo.root, "pre-pr");
   const candidateProfile = tested.candidate.receipt.profile as RunProfile | undefined;
-  assert.deepEqual(profileFindings(nodeProfile, candidateProfile), []);
+  assert.deepEqual(profileFindings(expectedProfile, candidateProfile), []);
 
-  // The head alone is not the merge: the candidate route refuses it.
   repo.git("switch", "--quiet", "--detach", repo.head);
-  const headOnly = runBothRoutes(repo, repo.head);
+  const headOnly = runDenoRoute(repo, repo.head);
   assert.match(String(headOnly.candidate.receipt.error), /tested merge is not the recorded base\/head integration/u);
   assert.equal(headOnly.candidate.receipt.testedMergeSha, undefined);
-  assert.match(String(headOnly.node.receipt.error), /tested merge is not the recorded base\/head integration/u);
-  assert.equal(headOnly.node.receipt.testedMergeSha, undefined);
 });
 
-test("the profile comparison sees a candidate that drifted from the Node original", (t) => {
+test("the profile check detects drifted shape, tools, policy, and driver identities", (t) => {
   const repo = repositoryFixture(t);
-  const tested = runBothRoutes(repo, repo.merge);
-  const nodeProfile = tested.node.receipt.profile as RunProfile | undefined;
+  const tested = runDenoRoute(repo, repo.merge);
+  const expectedProfile = expectedDenoProfile(repo.root, "pre-pr");
   const candidateProfile = tested.candidate.receipt.profile as RunProfile | undefined;
-  assert.deepEqual(profileFindings(nodeProfile, candidateProfile), []);
-  // The profile the candidate port bound before row 11's re-sync: the shape
-  // the Node original no longer has, without the driver identity, and the
-  // pre-correction policy formula. A comparison against the Node original's
-  // own receipt sees it; a comparison against a formula this fixture
-  // computed agreed with it, which is how the drift passed.
+  assert.deepEqual(profileFindings(expectedProfile, candidateProfile), []);
   const policy = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8")) as {
     tools: unknown;
     stages: unknown;
@@ -1558,18 +1284,18 @@ test("the profile comparison sees a candidate that drifted from the Node origina
     tools: sha256(JSON.stringify(policy.tools ?? null)),
     policy: sha256(JSON.stringify({ stages: policy.stages ?? null, quality: policy.quality ?? null })),
   };
-  const findings = profileFindings(nodeProfile, preCorrection);
-  assert.equal(findings.length, 2);
+  const findings = profileFindings(expectedProfile, preCorrection);
+  assert.equal(findings.length, 3);
   assert.match(findings[0], /profile shapes differ/u);
-  assert.match(findings[1], /reviewed policy identity differs/u);
-  // A drifted tool identity is seen too.
-  const drifted = { ...candidateProfile, tools: sha256("drifted") };
-  assert.deepEqual(profileFindings(nodeProfile, drifted), [
-    `the reviewed tool identity differs: ${drifted.tools} against ${nodeProfile?.tools}`,
+  assert.match(findings[1], /driver identity differs/u);
+  assert.match(findings[2], /reviewed policy identity differs/u);
+  const driftedTools = { ...candidateProfile, tools: sha256("drifted") };
+  assert.deepEqual(profileFindings(expectedProfile, driftedTools), [
+    `the reviewed tool identity differs: ${driftedTools.tools} against ${expectedProfile.tools}`,
   ]);
-  // Two hosts that bind one driver identity are not two hosts.
-  assert.deepEqual(profileFindings(nodeProfile, { ...candidateProfile, driver: nodeProfile?.driver }), [
-    "the two hosts bind the same driver identity",
+  const driftedDriver = { ...candidateProfile, driver: sha256("drifted-driver") };
+  assert.deepEqual(profileFindings(expectedProfile, driftedDriver), [
+    `the driver identity differs: ${driftedDriver.driver} against ${expectedProfile.driver}`,
   ]);
 });
 
@@ -1577,9 +1303,6 @@ test("the child environment carries no test-runner context", (t) => {
   const repo = repositoryFixture(t);
   const environment = childEnvironment(repo, repo.merge);
   assert.equal(environment.NODE_TEST_CONTEXT, undefined);
-  // The marker the test runner sets in this process is what a child would
-  // inherit, and a child that inherits it reports as a test child instead of
-  // running its case.
   assert.ok(process.env.NODE_TEST_CONTEXT, "the test runner marks its children");
   const root = mkdtempSync(join(tmpdir(), "superman-transition-context-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -1603,4 +1326,45 @@ test("the child environment carries no test-runner context", (t) => {
   });
   assert.ok(!inherited.stdout.includes("CASE-RAN"), "a child that inherits the marker reports as a test child");
   assert.ok(cleaned.stdout.includes("CASE-RAN"), "a child without the marker runs its case");
+});
+
+test("critical-campaign.host.test.ts parameterizes Deno identity from tool-assets.json and every declared span resolves uniquely", () => {
+  const hostSource = readFileSync(join(repository, ".scratch/superman-v0/critical-campaign.host.test.ts"), "utf8");
+  const assets = JSON.parse(readFileSync(join(repository, ".superman/ci/tool-assets.json"), "utf8")) as {
+    deno: {
+      version: string;
+      "darwin-arm64": { binarySha256: string };
+      "linux-x64": { binarySha256: string };
+      "linux-arm64": { binarySha256: string };
+    };
+  };
+  assert.equal(
+    hostSource.includes(assets.deno["darwin-arm64"].binarySha256),
+    false,
+    "critical-campaign.host.test.ts must read Deno binarySha256 from tool-assets.json rather than hardcoding darwin-arm64",
+  );
+  assert.match(hostSource, /tool-assets\.json/u);
+  assert.match(hostSource, /\$\{process\.platform\}-\$\{process\.arch\}/u);
+
+  const campaign = JSON.parse(readFileSync(join(repository, ".superman/ci/critical-campaign.json"), "utf8")) as {
+    root: string;
+    groups: Array<{
+      id: string;
+      spans: Array<{ module: string; anchor: string; occurrence?: number }>;
+    }>;
+  };
+  assert.equal(campaign.groups.length, 8);
+  for (const group of campaign.groups) {
+    for (const span of group.spans) {
+      const text = readFileSync(join(repository, campaign.root, span.module), "utf8");
+      const starts: number[] = [];
+      for (let at = text.indexOf(span.anchor); at >= 0; at = text.indexOf(span.anchor, at + 1)) starts.push(at);
+      assert.ok(starts.length > 0, `${group.id} ${span.module}: anchor missing`);
+      if (span.occurrence === undefined) {
+        assert.equal(starts.length, 1, `${group.id} ${span.module}: anchor repeats ${starts.length} times`);
+      } else {
+        assert.ok(starts[span.occurrence] !== undefined, `${group.id} ${span.module}: occurrence out of range`);
+      }
+    }
+  }
 });
