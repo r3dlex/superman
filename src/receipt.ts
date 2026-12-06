@@ -7,8 +7,42 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { readSchema, validateSchema } from "./schema.ts";
 
+export type ReplayOutcome = {
+  status: "pass" | "feature-red" | "blocked";
+  classification?: "assertion" | "missing-symbol" | "missing-module";
+  reason?: string;
+  total?: number;
+  passed?: number;
+  failed?: number;
+  skipped?: number;
+  pending?: number;
+  todo?: number;
+  suites?: number;
+  failedSuites?: number;
+};
+export type BehaviorReplay = {
+  baseSha: string;
+  candidateSha: string;
+  tests: string[];
+  testInputs?: string[];
+  testInputsHash: string;
+  baseOutcome: ReplayOutcome;
+  candidateOutcome: ReplayOutcome;
+};
+export type RefactorReplayCommit = {
+  sha: string;
+  status: "pass" | "fail";
+  reason?: string;
+};
+export type RefactorReplay = {
+  baseSha: string;
+  candidateSha: string;
+  commits: RefactorReplayCommit[];
+};
 type ReceiptStatus = "pass" | "n/a" | "unarmed" | "fail";
+type ResultKind = "unimplemented";
 type ResultFields = {
+  kind?: ResultKind;
   reason?: string;
   target?: string;
   durationMs?: number;
@@ -17,7 +51,7 @@ type ResultFields = {
   survivors?: Record<string, unknown>[];
   cached?: { key: string; tier: "local" | "actions" | "remote"; producerSha?: string };
 };
-type ReceiptResult = { gate: string; status: ReceiptStatus } & ResultFields;
+export type ReceiptResult = { gate: string; status: ReceiptStatus } & ResultFields;
 export type Receipt = {
   schema: "superman.receipt/1";
   kind: "gate.pre-commit" | "gate.pre-pr" | "gate.ci" | "doctor" | "merge-ready";
@@ -37,11 +71,15 @@ export type Receipt = {
   exitCode?: 0 | 1 | 2;
   /** A merge-ready receipt's admission evidence (spec §5.5); the shipped schema owns its shape. */
   mergeReady?: Record<string, unknown>;
+  /** G9 behavior replay evidence (spec §5.4). */
+  behaviorReplay?: BehaviorReplay;
+  /** G9 refactor commit-history replay evidence (spec §5.4). */
+  refactorReplay?: RefactorReplay;
   verdict: "pass" | "fail";
   startedAt: string;
   durationMs: number;
 };
-type ReceiptResultInput = {
+export type ReceiptResultInput = {
   gate: string;
   status?: ReceiptStatus;
   applicable?: boolean;
@@ -62,6 +100,8 @@ export type ReceiptInput = {
   feedback?: Receipt["feedback"];
   exitCode?: Receipt["exitCode"];
   mergeReady?: Record<string, unknown>;
+  behaviorReplay?: BehaviorReplay;
+  refactorReplay?: RefactorReplay;
   verdict?: Receipt["verdict"];
   startedAt: string;
   durationMs: number;
@@ -72,6 +112,13 @@ const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 function result(input: ReceiptResultInput): ReceiptResult {
   const base = { gate: input.gate } as ReceiptResult;
   const duration = input.durationMs === undefined ? {} : { durationMs: input.durationMs };
+  if (input.kind === "unimplemented") {
+    if (input.status !== undefined && input.status !== "fail") {
+      throw new Error(`${input.gate}: unimplemented cannot be reported as ${input.status}`);
+    }
+    if (!input.reason) throw new Error(`${input.gate}: unimplemented needs a reason`);
+    return { ...base, ...duration, status: "fail", kind: "unimplemented", reason: input.reason };
+  }
   if (input.evidence) {
     if (input.status !== undefined && input.status !== "fail") {
       throw new Error(`${input.gate}: ${input.evidence} cannot be reported as ${input.status}`);
@@ -146,6 +193,8 @@ export function createReceipt(input: ReceiptInput): Receipt {
     ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
     ...(input.exitCode === undefined ? {} : { exitCode: input.exitCode }),
     ...(input.mergeReady === undefined ? {} : { mergeReady: input.mergeReady }),
+    ...(input.behaviorReplay === undefined ? {} : { behaviorReplay: input.behaviorReplay }),
+    ...(input.refactorReplay === undefined ? {} : { refactorReplay: input.refactorReplay }),
     verdict,
     startedAt: input.startedAt,
     durationMs: input.durationMs,
