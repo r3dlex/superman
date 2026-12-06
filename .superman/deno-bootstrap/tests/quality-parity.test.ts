@@ -535,3 +535,220 @@ test("Deno G5 jscpd and G6 policy/baseline preflight enforce pins, profiles, clo
   assert.equal(slowOver.status, 0, slowOver.output);
   assert.equal(slowOver.receipt?.results?.[0]?.status, "pass");
 });
+
+function runDenoDriver(t: TestContext, source: string): Record<string, unknown> {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "superman-deno-quality-driver-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const driver = join(dir, "driver.ts");
+  writeFileSync(driver, source);
+  const res = runOwned(explicitDeno(), ["run", ...DENO_LAUNCH_FLAGS, ...DENO_PERMISSIONS, driver], {
+    cwd: dir,
+    env: {
+      ...isolated,
+      HOME: dir,
+      TMPDIR: dir,
+      ...(process.env.DENO_COVERAGE_DIR ? { DENO_COVERAGE_DIR: process.env.DENO_COVERAGE_DIR } : {}),
+      ...(process.env.DENO_DIR ? { DENO_DIR: process.env.DENO_DIR } : {}),
+    },
+    encoding: "utf8",
+    shell: false,
+    timeout: 60_000,
+  });
+  assert.ifError(res.error);
+  assert.equal(res.status, 0, `${res.stdout}${res.stderr}`);
+  const last = res.stdout.trim().split("\n").at(-1) ?? "";
+  return JSON.parse(last) as Record<string, unknown>;
+}
+
+test("Deno strykerTimeoutPolicy deducts isolated replays from pull-request refresh deadlines and fails closed when spent", (t) => {
+  const qualityUrl = pathToFileURL(join(denoRoot, "quality.ts")).href;
+  const directUrl = pathToFileURL(join(denoRoot, "direct-gates.ts")).href;
+  const result = runDenoDriver(
+    t,
+    `import { strykerTimeoutPolicy } from ${JSON.stringify(qualityUrl)};
+import { GateFailure } from ${JSON.stringify(directUrl)};
+const TOOL_CALL_MS = 120_000;
+const strykerRun = ["stryker", "run", "stryker.config.json"];
+const strykerCount = [...strykerRun, "--dryRunOnly"];
+const checks = [];
+for (const [slowLane, expectedCap] of [[false, 1_500_000], [true, 4_500_000]] as const) {
+  const policy = strykerTimeoutPolicy({
+    gate: "G6",
+    lane: "pull-request",
+    changedLines: true,
+    slowLane,
+    hasBaseline: true,
+    hasProposed: true,
+  });
+  let spentError: { isGateFailure: boolean; kind?: string; message?: string } | undefined;
+  const defaultTimeout = policy.defaultTimeout;
+  const laneCap = policy.laneCap;
+  const spentBefore = policy.deadlineSpent;
+  const versionTimeout = policy.timeoutFor(["stryker", "--version"], false, () => 0);
+  const vitestTimeout = policy.timeoutFor(["vitest", "--version"], false, () => 9_999_999);
+  const countTimeout = policy.timeoutFor(strykerCount, false, () => 1_000);
+  const runTimeout = policy.timeoutFor(strykerRun, false, () => 101_000);
+  const replayCapped = policy.timeoutFor(strykerRun, true, () => 201_000);
+  const replayRemaining = policy.timeoutFor(strykerRun, true, () => 1_000 + expectedCap - 45_000);
+  const spentMid = policy.deadlineSpent;
+  try {
+    policy.timeoutFor(strykerRun, true, () => 1_000 + expectedCap);
+  } catch (error) {
+    spentError = {
+      isGateFailure: error instanceof GateFailure,
+      kind: error instanceof GateFailure ? error.kind : undefined,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+  checks.push({
+    expectedCap,
+    defaultTimeout,
+    laneCap,
+    spentBefore,
+    versionTimeout,
+    vitestTimeout,
+    countTimeout,
+    runTimeout,
+    replayCapped,
+    replayRemaining,
+    spentMid,
+    spentAfter: policy.deadlineSpent,
+    spentError,
+    TOOL_CALL_MS,
+  });
+}
+console.log(JSON.stringify({ checks }));
+`,
+  );
+  const checks = result.checks as Array<Record<string, unknown>>;
+  assert.equal(checks.length, 2);
+  for (const row of checks) {
+    const expectedCap = row.expectedCap as number;
+    assert.equal(row.defaultTimeout, expectedCap);
+    assert.equal(row.laneCap, expectedCap);
+    assert.equal(row.spentBefore, false);
+    assert.equal(row.versionTimeout, expectedCap);
+    assert.equal(row.vitestTimeout, expectedCap);
+    assert.equal(row.countTimeout, expectedCap);
+    assert.equal(row.runTimeout, expectedCap - 100_000);
+    assert.equal(row.replayCapped, 120_000);
+    assert.equal(row.replayRemaining, 45_000);
+    assert.equal(row.spentMid, false);
+    assert.equal(row.spentAfter, true);
+    const err = row.spentError as { isGateFailure: boolean; kind?: string; message?: string };
+    assert.equal(err.isGateFailure, true);
+    assert.equal(err.kind, "failed-command");
+    assert.match(
+      err.message ?? "",
+      new RegExp(`the pull-request lane's ${expectedCap} ms Stryker deadline is spent`, "u"),
+    );
+  }
+});
+
+test("Deno strykerTimeoutPolicy enforces changed-line replay deadlines and caps non-deadline replays at TOOL_CALL_MS", (t) => {
+  const qualityUrl = pathToFileURL(join(denoRoot, "quality.ts")).href;
+  const result = runDenoDriver(
+    t,
+    `import { strykerTimeoutPolicy } from ${JSON.stringify(qualityUrl)};
+const TOOL_CALL_MS = 120_000;
+const WHOLE_SCOPE_MS = 6_000_000;
+const strykerRun = ["stryker", "run", "stryker.config.json"];
+const strykerCount = [...strykerRun, "--dryRunOnly"];
+
+const catchMessage = (fn: () => unknown): string => {
+  try { fn(); return "no-error"; } catch (error) { return error instanceof Error ? error.message : String(error); }
+};
+
+const fastChanged = strykerTimeoutPolicy({
+  gate: "G6",
+  lane: "pull-request",
+  changedLines: true,
+  slowLane: false,
+  hasBaseline: true,
+  hasProposed: false,
+});
+const fastRes = {
+  defaultTimeout: fastChanged.defaultTimeout,
+  laneCap: fastChanged.laneCap,
+  count: fastChanged.timeoutFor(strykerCount, false, () => 1_000),
+  replay: fastChanged.timeoutFor(strykerRun, true, () => 36_000),
+  spent: catchMessage(() => fastChanged.timeoutFor(strykerRun, true, () => 61_001)),
+  deadlineSpent: fastChanged.deadlineSpent,
+};
+
+const slowChanged = strykerTimeoutPolicy({
+  gate: "G6",
+  lane: "pull-request",
+  changedLines: true,
+  slowLane: true,
+  hasBaseline: true,
+  hasProposed: false,
+});
+const slowRes = {
+  laneCap: slowChanged.laneCap,
+  count: slowChanged.timeoutFor(strykerCount, false, () => 1_000),
+  replayCapped: slowChanged.timeoutFor(strykerRun, true, () => 1_001_000),
+  replayRemaining: slowChanged.timeoutFor(strykerRun, true, () => 2_971_000),
+  spent: catchMessage(() => slowChanged.timeoutFor(strykerRun, true, () => 3_001_000)),
+  deadlineSpent: slowChanged.deadlineSpent,
+};
+
+const nonDeadline = [
+  [{ gate: "G6", lane: "corpus", changedLines: false, slowLane: false, hasBaseline: true, hasProposed: false }, WHOLE_SCOPE_MS],
+  [{ gate: "G6", lane: "full", changedLines: false, slowLane: false, hasBaseline: true, hasProposed: true }, WHOLE_SCOPE_MS],
+  [{ gate: "G6", lane: "pull-request", changedLines: true, slowLane: false, hasBaseline: false, hasProposed: false }, WHOLE_SCOPE_MS],
+  [{ gate: "G6", lane: "pull-request", changedLines: false, slowLane: false, hasBaseline: true, hasProposed: true }, 1_500_000],
+  [{ gate: "G5", lane: "pull-request", changedLines: true, slowLane: false, hasBaseline: true, hasProposed: false }, TOOL_CALL_MS],
+  [{ gate: "G5", lane: "pull-request", changedLines: true, slowLane: false, hasBaseline: true, hasProposed: true }, 1_500_000],
+] as const;
+
+const matrix = nonDeadline.map(([options, expectedDefault]) => {
+  const policy = strykerTimeoutPolicy(options);
+  return {
+    expectedDefault,
+    defaultTimeout: policy.defaultTimeout,
+    laneCap: policy.laneCap ?? null,
+    runTimeout: policy.timeoutFor(strykerRun, false, () => 0),
+    replayTimeout: policy.timeoutFor(strykerRun, true, () => 0),
+    deadlineSpent: policy.deadlineSpent,
+  };
+});
+
+const defaultClock = strykerTimeoutPolicy({
+  gate: "G6",
+  lane: "pull-request",
+  changedLines: true,
+  slowLane: false,
+  hasBaseline: true,
+  hasProposed: false,
+});
+const defaultInitial = defaultClock.timeoutFor(strykerCount);
+console.log(JSON.stringify({ fastRes, slowRes, matrix, defaultInitial }));
+`,
+  );
+  const fastRes = result.fastRes as Record<string, unknown>;
+  assert.equal(fastRes.defaultTimeout, 120_000);
+  assert.equal(fastRes.laneCap, 60_000);
+  assert.equal(fastRes.count, 60_000);
+  assert.equal(fastRes.replay, 25_000);
+  assert.match(String(fastRes.spent), /the pull-request lane's 60000 ms Stryker deadline is spent/u);
+  assert.equal(fastRes.deadlineSpent, true);
+
+  const slowRes = result.slowRes as Record<string, unknown>;
+  assert.equal(slowRes.laneCap, 3_000_000);
+  assert.equal(slowRes.count, 3_000_000);
+  assert.equal(slowRes.replayCapped, 120_000);
+  assert.equal(slowRes.replayRemaining, 30_000);
+  assert.match(String(slowRes.spent), /the pull-request lane's 3000000 ms Stryker deadline is spent/u);
+  assert.equal(slowRes.deadlineSpent, true);
+
+  for (const row of result.matrix as Array<Record<string, unknown>>) {
+    assert.equal(row.defaultTimeout, row.expectedDefault);
+    assert.equal(row.laneCap, null);
+    assert.equal(row.runTimeout, row.expectedDefault);
+    assert.equal(row.replayTimeout, 120_000);
+    assert.equal(row.deadlineSpent, false);
+  }
+  const defaultInitial = result.defaultInitial as number;
+  assert.ok(defaultInitial > 0 && defaultInitial <= 60_000);
+});
