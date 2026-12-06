@@ -1151,7 +1151,7 @@ test("tool-assets.json deno.digests entries all exist and match their runtime-*.
   }
 });
 
-test("the Deno policy scan accepts this repository's spec branch without errors", () => {
+test("the Deno policy scan accepts this repository's tree under the reviewed spec policy without errors", () => {
   const head = runOwned("git", ["rev-parse", "HEAD"], {
     cwd: repository,
     env: isolated,
@@ -1159,18 +1159,17 @@ test("the Deno policy scan accepts this repository's spec branch without errors"
     shell: false,
     timeout: 60_000,
   });
-  const base = runOwned("git", ["rev-parse", "origin/main"], {
-    cwd: repository,
-    env: isolated,
-    encoding: "utf8",
-    shell: false,
-    timeout: 60_000,
-  });
+  const sha = head.stdout.trim();
+  // Compare HEAD against itself so this repository-wide policy scan stays
+  // branch-independent: on future ticket/* or chore/* PRs, scanning origin/main..HEAD
+  // under HEAD_REF=spec/superman-v0 would falsely flag legitimate src/ and test/
+  // changes while still validating the full effective policy closure, collisions,
+  // aliases and knowledge roots on HEAD.
   const env = {
     ...isolated,
     HEAD_REF: "spec/superman-v0",
-    HEAD_SHA: head.stdout.trim(),
-    BASE_SHA: base.stdout.trim(),
+    HEAD_SHA: sha,
+    BASE_SHA: sha,
   };
   const deno = runOwned(
     explicitDeno(),
