@@ -831,37 +831,56 @@ test("the ci stage hands a slow-lane-required G6 to g6-slow as deferred, never p
   assert.equal(local.receipt.verdict, "fail");
 });
 
-test("a recorded mutation refresh is measured whole, cites its decision and shows the floor it moves", (t) => {
+/** A spec-kind baseline refresh over `reviewedMutationFixture`, with its candidate `qualityInputsHash`. */
+function mutationRefreshFixture(t: TestContext, budget?: number) {
   const previousRef = process.env.HEAD_REF;
   process.env.HEAD_REF = "spec/demo";
   t.after(() => {
     if (previousRef === undefined) delete process.env.HEAD_REF;
     else process.env.HEAD_REF = previousRef;
   });
-  const repo = reviewedMutationFixture(t);
+  const repo = reviewedMutationFixture(t, budget);
   const base = repo.git("rev-parse", "HEAD").trim();
   const floor = repo.initial.metrics.mutationScore as number;
-  // The refresh moves a measurement input: the declared per-mutant floor.
+  repo.git("switch", "--quiet", "-c", "spec/demo");
   const config = JSON.parse(readFileSync(join(repo.root, "stryker.config.json"), "utf8"));
   repo.write("stryker.config.json", JSON.stringify({ ...config, timeoutMS: config.timeoutMS + 1 }));
   const record = (fields: Record<string, unknown>) => {
     repo.write("superman.ratchet.json", JSON.stringify({ jscpdPct: 0, mutationScore: floor, ...fields }));
     return repo.commit();
   };
+  let identity: string | undefined;
+  assert.throws(
+    () =>
+      qualityGate(
+        "G6",
+        repo.root,
+        base,
+        record({ qualityInputsHash: repo.initial.evidence.qualityInputsHash }),
+        fixtureEnvironment(),
+        {
+          scope: "full",
+          changedFiles: [],
+          mutation: "pull-request",
+        },
+      ),
+    (error: unknown) => {
+      identity = /actual ([a-f0-9]{64})/u.exec(String(error))?.[1];
+      return identity !== undefined;
+    },
+  );
+  assert.ok(identity);
+  return { repo, base, floor, identity, record };
+}
+
+test("a recorded mutation refresh is measured whole, cites its decision and shows the floor it moves", (t) => {
+  const { repo, base, floor, identity, record } = mutationRefreshFixture(t);
   const run = (head: string) =>
     qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
       scope: "full",
       changedFiles: [],
       mutation: "pull-request",
     });
-  let identity: string | undefined;
-  assert.throws(
-    () => run(record({ qualityInputsHash: repo.initial.evidence.qualityInputsHash })),
-    (error: unknown) => {
-      identity = /actual ([a-f0-9]{64})/u.exec(String(error))?.[1];
-      return identity !== undefined;
-    },
-  );
   // Without a cited decision the refresh is refused before it is measured.
   assert.throws(
     () => run(record({ qualityInputsHash: identity })),
@@ -885,6 +904,313 @@ test("a recorded mutation refresh is measured whole, cites its decision and show
     () => run(record({ qualityInputsHash: identity, decision: "gate1-preparation.md#49" })),
     /only a spec-kind PR can refresh a recorded baseline/u,
   );
+});
+
+test("an over-budget mutation refresh fails the fast lane as slow-lane-required before measuring and defers in ci", (t) => {
+  const { repo, base, identity, record } = mutationRefreshFixture(t, 2);
+  const head = record({ qualityInputsHash: identity, decision: "gate1-preparation.md#62" });
+  interceptPnpm(
+    repo.root,
+    "if (args.includes('stryker') && args.includes('run') && !args.includes('--dryRunOnly')) throw new Error('fast lane must not execute full Stryker measurement for an over-budget refresh');",
+  );
+  const env = { ...fixtureEnvironment(), PATH: `${join(repo.root, ".tools")}${delimiter}${fixtureEnvironment().PATH}` };
+  assert.throws(
+    () => qualityGate("G6", repo.root, base, head, env, { scope: "full", changedFiles: [], mutation: "pull-request" }),
+    (error: unknown) => {
+      assert.ok(error instanceof GateFailure, String(error));
+      assert.equal(error.kind, "slow-lane-required");
+      assert.match(
+        error.message,
+        /slow lane required: the baseline refresh instruments 14 mutant\(s\), over the declared fast-lane budget of 2/u,
+      );
+      assert.deepEqual(error.evidence, { slowLane: { required: true, mutants: 14, budget: 2 } });
+      return true;
+    },
+  );
+  const ci = repo.runGate("G6", ["--stage", "ci", "--mutation-lane", "fast"], { HEAD_REF: "spec/demo" }, 120_000);
+  assert.equal(ci.status, 0, ci.output);
+  const result = ci.receipt.results[0];
+  assert.equal(result.status, "deferred");
+  assert.equal(result.reason, "slow lane: g6-slow carries the verdict");
+  assert.equal(result.kind, "slow-lane-required");
+  assert.deepEqual(result.slowLane, { required: true, mutants: 14, budget: 2 });
+  assert.equal(ci.receipt.verdict, "deferred");
+  const local = repo.runGate("G6", ["--mutation-lane", "fast"], { HEAD_REF: "spec/demo" }, 120_000);
+  assert.equal(local.status, 1, local.output);
+  assert.equal(local.receipt.results[0].status, "fail");
+  assert.equal(local.receipt.verdict, "fail");
+});
+
+test("the slow lane measures an over-budget mutation refresh whole, records slowLane and floor, and refuses a forged score", (t) => {
+  const { repo, base, floor, identity, record } = mutationRefreshFixture(t, 2);
+  const head = record({ qualityInputsHash: identity, decision: "gate1-preparation.md#62" });
+  const outcome = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+    slowLane: true,
+  });
+  assert.equal(outcome.status, "pass", JSON.stringify(outcome));
+  assert.deepEqual((outcome.evidence as { slowLane?: unknown }).slowLane, {
+    required: true,
+    mutants: 14,
+    budget: 2,
+  });
+  assert.deepEqual((outcome.evidence as { floor?: unknown }).floor, {
+    from: floor,
+    to: floor,
+    decision: "gate1-preparation.md#62",
+  });
+  assert.match(
+    outcome.reason ?? "",
+    /verified baseline refresh: mutation floor .* -> .* \(decision gate1-preparation\.md#62\)/u,
+  );
+  const forged = record({ qualityInputsHash: identity, mutationScore: 0, decision: "gate1-preparation.md#62" });
+  assert.throws(
+    () =>
+      qualityGate("G6", repo.root, base, forged, fixtureEnvironment(), {
+        scope: "full",
+        changedFiles: [],
+        mutation: "pull-request",
+        slowLane: true,
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof GateFailure, String(error));
+      assert.equal(error.kind, "policy-refusal");
+      assert.match(error.message, /forged baseline metric/u);
+      return true;
+    },
+  );
+});
+
+test("the slow lane is n/a for an in-budget mutation refresh at the exact budget boundary while the fast lane measures it", (t) => {
+  const { repo, base, floor, identity, record } = mutationRefreshFixture(t, 14);
+  const head = record({ qualityInputsHash: identity, decision: "gate1-preparation.md#62" });
+  const slow = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+    slowLane: true,
+  });
+  assert.equal(slow.status, "n/a", JSON.stringify(slow));
+  assert.match(slow.reason ?? "", /within the fast lane's budget/u);
+  assert.deepEqual((slow.evidence as { slowLane?: unknown }).slowLane, { required: false });
+  const fast = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+    slowLane: false,
+  });
+  assert.equal(fast.status, "pass", JSON.stringify(fast));
+  assert.deepEqual((fast.evidence as { slowLane?: unknown }).slowLane, {
+    required: false,
+    mutants: 14,
+    budget: 14,
+  });
+  assert.deepEqual((fast.evidence as { floor?: unknown }).floor, {
+    from: floor,
+    to: floor,
+    decision: "gate1-preparation.md#62",
+  });
+});
+
+test("a baseline refresh fails closed as incomplete-report when measured mutants differ from the routing count", (t) => {
+  const { repo, base, identity, record } = mutationRefreshFixture(t);
+  const head = record({ qualityInputsHash: identity, decision: "gate1-preparation.md#62" });
+  interceptPnpm(
+    repo.root,
+    "if (args.includes('stryker') && args.includes('run') && args.includes('--dryRunOnly')) { result.stdout = (result.stdout ?? '').replace(/with \\d+ mutant\\(s\\)/u, 'with 13 mutant(s)'); }",
+  );
+  const env = { ...fixtureEnvironment(), PATH: `${join(repo.root, ".tools")}${delimiter}${fixtureEnvironment().PATH}` };
+  assert.throws(
+    () => qualityGate("G6", repo.root, base, head, env, { scope: "full", changedFiles: [], mutation: "pull-request" }),
+    (error: unknown) => {
+      assert.ok(error instanceof GateFailure, String(error));
+      assert.equal(error.kind, "incomplete-report");
+      assert.match(error.message, /the measurement instrumented 14 mutant\(s\), not the 13 the routing counted/u);
+      return true;
+    },
+  );
+});
+
+test("a first-baseline initialization routes over-budget work to g6-slow and skips it when within budget", (t) => {
+  const previousRef = process.env.HEAD_REF;
+  process.env.HEAD_REF = "spec/init-baseline";
+  t.after(() => {
+    if (previousRef === undefined) delete process.env.HEAD_REF;
+    else process.env.HEAD_REF = previousRef;
+  });
+  const initRepo = (budget: number) => {
+    const repo = qualityFixture(t, "ticket/demo-01", (r) => {
+      const config = JSON.parse(readFileSync(join(r.root, ".superman/ci/bootstrap.json"), "utf8"));
+      config.quality.mutation.budget = budget;
+      r.write(".superman/ci/bootstrap.json", JSON.stringify(config));
+    });
+    repo.write(
+      "src/classify.ts",
+      "export function classify(value: number) { return value > 0 ? 'positive' : 'other'; }\n",
+    );
+    repo.write(
+      "test/classify.test.ts",
+      "import { test, expect } from 'vitest'; import { classify } from '../src/classify.ts'; test('boundary', () => { expect(classify(1)).toBe('positive'); expect(classify(0)).toBe('other'); expect(classify(-1)).toBe('other'); });\n",
+    );
+    const base = repo.commit();
+    const measured = repo.runGate("G6", [], {}, 120_000);
+    assert.equal(measured.status, 0, measured.output);
+    const initial = measured.receipt.results[0];
+    repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+    repo.git("switch", "--quiet", "-c", "spec/init-baseline");
+    repo.write(
+      "superman.ratchet.json",
+      JSON.stringify({
+        jscpdPct: 0,
+        mutationScore: initial.metrics.mutationScore,
+        qualityInputsHash: initial.evidence.qualityInputsHash,
+      }),
+    );
+    const head = repo.commit();
+    return { repo, base, head };
+  };
+  const over = initRepo(2);
+  assert.throws(
+    () =>
+      qualityGate("G6", over.repo.root, over.base, over.head, fixtureEnvironment(), {
+        scope: "full",
+        changedFiles: [],
+        mutation: "pull-request",
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof GateFailure, String(error));
+      assert.equal(error.kind, "slow-lane-required");
+      assert.match(
+        error.message,
+        /slow lane required: the first-baseline initialization instruments 7 mutant\(s\), over the declared fast-lane budget of 2/u,
+      );
+      assert.deepEqual(error.evidence, { slowLane: { required: true, mutants: 7, budget: 2 } });
+      return true;
+    },
+  );
+  const slowPass = qualityGate("G6", over.repo.root, over.base, over.head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+    slowLane: true,
+  });
+  assert.equal(slowPass.status, "pass", JSON.stringify(slowPass));
+  assert.equal(slowPass.reason, "verified first-baseline initialization");
+  assert.deepEqual((slowPass.evidence as { slowLane?: unknown }).slowLane, { required: true, mutants: 7, budget: 2 });
+  assert.equal((slowPass.evidence as { floor?: unknown }).floor, undefined);
+  const under = initRepo(40);
+  const slowSkip = qualityGate("G6", under.repo.root, under.base, under.head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+    slowLane: true,
+  });
+  assert.equal(slowSkip.status, "n/a", JSON.stringify(slowSkip));
+  assert.match(slowSkip.reason ?? "", /within the fast lane's budget/u);
+});
+
+test("the slow lane is n/a for an unproposed first-source initialization", (t) => {
+  const repo = qualityFixture(t);
+  const base = repo.git("rev-parse", "HEAD").trim();
+  repo.write(
+    "src/classify.ts",
+    "export function classify(value: number) { return value > 0 ? 'positive' : 'other'; }\n",
+  );
+  const head = repo.commit();
+  const outcome = qualityGate("G6", repo.root, base, head, fixtureEnvironment(), {
+    scope: "full",
+    changedFiles: [],
+    mutation: "pull-request",
+    slowLane: true,
+  });
+  assert.equal(outcome.status, "n/a", JSON.stringify(outcome));
+  assert.equal(outcome.reason, "slow lane: no changed-line selection; the whole-scope measurement is the fast job's");
+  assert.deepEqual((outcome.evidence as { slowLane?: unknown }).slowLane, { required: false });
+});
+
+test("a manual scoped baseline refresh runs directly in the full lane without pull-request slow-lane routing", (t) => {
+  const { repo, base, floor, identity, record } = mutationRefreshFixture(t, 2);
+  const head = record({ qualityInputsHash: identity, decision: "gate1-preparation.md#62" });
+  interceptPnpm(
+    repo.root,
+    "if (args.includes('stryker') && args.includes('--dryRunOnly')) throw new Error('full lane must not run pull-request routing count');",
+  );
+  const env = { ...fixtureEnvironment(), PATH: `${join(repo.root, ".tools")}${delimiter}${fixtureEnvironment().PATH}` };
+  const outcome = qualityGate("G6", repo.root, base, head, env, {
+    scope: "full",
+    changedFiles: [],
+    mutation: "full",
+  });
+  assert.equal(outcome.status, "pass", JSON.stringify(outcome));
+  assert.equal((outcome.evidence as { slowLane?: unknown }).slowLane, undefined);
+  assert.deepEqual((outcome.evidence as { floor?: unknown }).floor, {
+    from: floor,
+    to: floor,
+    decision: "gate1-preparation.md#62",
+  });
+});
+
+test("a pull-request baseline refresh shares one Stryker deadline across its count and measurement in both fast and slow lanes", (t) => {
+  for (const [budget, slowLane, expectedCap] of [
+    [40, false, 1_500_000],
+    [2, true, 4_500_000],
+  ] as const) {
+    const { repo, base, identity, record } = mutationRefreshFixture(t, budget);
+    const head = record({ qualityInputsHash: identity, decision: "gate1-preparation.md#62" });
+    interceptPnpm(
+      repo.root,
+      "if (args.includes('stryker') && args.includes('run') && !args.includes('--dryRunOnly')) throw new Error('spent deadline must prevent mutate() from spawning');",
+    );
+    const env = {
+      ...fixtureEnvironment(),
+      PATH: `${join(repo.root, ".tools")}${delimiter}${fixtureEnvironment().PATH}`,
+    };
+    const originalNow = performance.now.bind(performance);
+    let calls = 0;
+    performance.now = () => {
+      calls += 1;
+      return calls <= 2 ? 1_000 : 1_000 + expectedCap + 1;
+    };
+    try {
+      assert.throws(
+        () =>
+          qualityGate("G6", repo.root, base, head, env, {
+            scope: "full",
+            changedFiles: [],
+            mutation: "pull-request",
+            slowLane,
+          }),
+        (error: unknown) => {
+          assert.ok(error instanceof GateFailure, String(error));
+          assert.equal(error.kind, "failed-command");
+          assert.match(
+            error.message,
+            new RegExp(`the pull-request lane's ${expectedCap} ms Stryker deadline is spent`, "u"),
+          );
+          return true;
+        },
+      );
+    } finally {
+      performance.now = originalNow;
+    }
+  }
+});
+
+test("the CI workflow keeps a 75-minute PR bootstrap ceiling, 120-minute nightly ceiling, and 90-minute g6-slow ceiling", () => {
+  const root = resolve(import.meta.dirname, "../..");
+  const workflow = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
+  const bootstrapStart = workflow.indexOf("\n  bootstrap:\n");
+  const g6SlowStart = workflow.indexOf("\n  g6-slow:\n");
+  assert.ok(bootstrapStart > 0 && g6SlowStart > bootstrapStart);
+  const bootstrapJob = workflow.slice(bootstrapStart, g6SlowStart);
+  const g6SlowJob = workflow.slice(g6SlowStart);
+  assert.match(
+    bootstrapJob,
+    /^\s*timeout-minutes:\s*\$\{\{\s*\(github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'\)\s*&&\s*120\s*\|\|\s*75\s*\}\}\s*$/mu,
+  );
+  assert.match(g6SlowJob, /^\s*timeout-minutes:\s*90\s*$/mu);
 });
 
 test("a selection over the declared budget fails the fast lane as slow-lane-required before measuring", (t) => {

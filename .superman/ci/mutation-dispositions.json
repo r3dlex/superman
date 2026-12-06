@@ -345,6 +345,74 @@
       ]
     },
     {
+      "identity": "BlockStatement:function:a1ab2cf6e95a69e9f260e9b0484b12f492af3ff410d3bfa1600f84c893edbe07+162:{\n    const match = HEADER_BREAK.exec(rest);\n    if (!match) throw new ToolFailure(`cannot parse ${what}`);\n    headers = rest.slice(0, match.index);\n    rest = rest.slice(match.index + match[0].length);\n  }->{}",
+      "file": "src/forge.ts",
+      "kind": "temporal",
+      "status": "Timeout",
+      "behaviour": "HTTP header-block stripping loop advances rest past each leading HTTP status header block",
+      "domain": "while (HTTP_STATUS.test(rest)) loop in splitHttpResponse()",
+      "argument": "Emptying the while (HTTP_STATUS.test(rest)) loop body in splitHttpResponse() leaves rest unchanged on every valid HTTP/... response, causing deterministic nontermination.",
+      "evidence": "Confirmed deterministic nontermination (Timeout) in G6 Stryker pass of ticket 07 (ticket/superman-v0-07 @ 60fcfe1, 2026-12-05; decision-62; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/forge.ts",
+          "sha256": "f3877e9057e402659144abbf01c8b02b4ed52c71958b2a561640bf63f02670aa"
+        }
+      ]
+    },
+    {
+      "identity": "BlockStatement:statement:037155d8f8ef75566f332e2e8ce99c7b24f4f4c76b323f7e8ea0d7066078fed7+317:{\n    const key = new URL(target, `${API_ORIGIN}/`).href;\n    if (visited.has(key) || visited.size >= MAX_PAGES) {\n      throw new ToolFailure(`pagination loop or limit while reading ${what}`);\n    }\n    visited.add(key);\n    const page: { items: T[]; next: string | undefined } = await fetchLinkedPage<T>(context, target, what);\n    all.push(...page.items);\n    if (page.items.length === 0) break;\n    const lastMs = Date.parse(timestamp(page.items[page.items.length - 1] as T) ?? \"\");\n    if (lastMs < sinceMs) break;\n    target = page.next;\n  }->{}",
+      "file": "src/forge.ts",
+      "kind": "temporal",
+      "status": "Timeout",
+      "behaviour": "Link-header pagination loop fetches each page and updates target or breaks",
+      "domain": "while (target !== undefined) loop in listSince()",
+      "argument": "Emptying the while (target !== undefined) loop body in listSince() never reassigns target or breaks, causing deterministic nontermination on the initial non-undefined target.",
+      "evidence": "Confirmed deterministic nontermination (Timeout) in G6 Stryker pass of ticket 07 (ticket/superman-v0-07 @ 60fcfe1, 2026-12-05; decision-62; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/forge.ts",
+          "sha256": "f3877e9057e402659144abbf01c8b02b4ed52c71958b2a561640bf63f02670aa"
+        }
+      ]
+    },
+    {
+      "identity": "MethodExpression:function:a1ab2cf6e95a69e9f260e9b0484b12f492af3ff410d3bfa1600f84c893edbe07+284:rest.slice(0, match.index)->rest",
+      "file": "src/forge.ts",
+      "kind": "equivalent",
+      "status": "Survived",
+      "behaviour": "splitHttpResponse returns only the HTTP header block before HEADER_BREAK in headers",
+      "domain": "splitHttpResponse is file-private to src/forge.ts and called solely by fetchLinkedPage(), which parses body via parseArray() (RFC 8259 JSON.parse requiring an array) before passing headers to nextLink()",
+      "argument": "fetchLinkedPage() validates body with RFC 8259 JSON.parse via parseArray() before calling nextLink(headers, what), which inspects only lines matching /^link:(.*)/iu. Because valid RFC 8259 JSON forbids unescaped newlines inside strings and every JSON value or token begins with whitespace, punctuation, quote, digit, '-', 't', 'f', or 'n' — never 'link:' — appending HEADER_BREAK + body to headers can never match /^link:(.*)/iu or alter nextLink()'s output.",
+      "evidence": "G6 Stryker pass of ticket 07 (ticket/superman-v0-07 @ 60fcfe1, 2026-12-05; decision-62; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/forge.ts",
+          "sha256": "f3877e9057e402659144abbf01c8b02b4ed52c71958b2a561640bf63f02670aa"
+        }
+      ]
+    },
+    {
+      "identity": "MethodExpression:function:a1ab2cf6e95a69e9f260e9b0484b12f492af3ff410d3bfa1600f84c893edbe07+323:rest.slice(match.index + match[0].length)->rest",
+      "file": "src/forge.ts",
+      "kind": "temporal",
+      "status": "Timeout",
+      "behaviour": "splitHttpResponse advances rest past the matched HTTP header block and separator",
+      "domain": "while (HTTP_STATUS.test(rest)) loop in splitHttpResponse()",
+      "argument": "Replacing rest.slice(match.index + match[0].length) with rest inside while (HTTP_STATUS.test(rest)) in splitHttpResponse() never advances past the header block, causing deterministic nontermination.",
+      "evidence": "Confirmed deterministic nontermination (Timeout) in G6 Stryker pass of ticket 07 (ticket/superman-v0-07 @ 60fcfe1, 2026-12-05; decision-62; ADR 0017).",
+      "approved": "2026-12-05",
+      "assumptions": [
+        {
+          "path": "src/forge.ts",
+          "sha256": "f3877e9057e402659144abbf01c8b02b4ed52c71958b2a561640bf63f02670aa"
+        }
+      ]
+    },
+    {
       "identity": "ArithmeticOperator:function:13d994b25961a5e36e7dd1e148496dc2350c56d8cce85d6fe9eb7c2e4497f7df+176:index + 1->index - 1",
       "file": "src/gates/effectiveConfig.ts",
       "kind": "equivalent",

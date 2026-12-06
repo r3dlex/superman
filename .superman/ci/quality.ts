@@ -211,16 +211,18 @@ function hermeticEnvironment(temporary: string, env: NodeJS.ProcessEnv): NodeJS.
 
 /** One quality tool call that no lane narrower than the whole scope narrows. */
 const TOOL_CALL_MS = 120_000;
-/** A whole-scope measurement: the corpus lane, a first baseline or a refresh. */
+/** A whole-scope measurement: the corpus lane, a manual scoped run or an unproposed initialization. */
 const WHOLE_SCOPE_MS = 6_000_000; // 100 min, inside the nightly's 120-minute job cap
-/** A spec-kind refresh runs in the normal PR job, whose cap is 30 minutes. */
+/** An in-budget spec-kind baseline refresh in the fast pull-request lane; over-budget refreshes route to g6-slow. */
 const REFRESH_MS = 1_500_000; // 25 min, leaving the job's setup and other gates
 /** A mutation path or range selector must not carry glob or delimiter syntax. */
 const UNSUPPORTED_SELECTOR = /[,?*[\]{}!:\\\r\n]/u;
 /** The fast pull-request lane's whole Stryker part: the count and the measurement. */
 const FAST_LANE_STRYKER_MS = 60_000;
-/** The g6-slow lane's whole Stryker part, inside its job's hour. */
+/** The g6-slow lane's changed-line Stryker part, inside its job cap. */
 const SLOW_LANE_STRYKER_MS = 3_000_000;
+/** The g6-slow lane's whole-scope baseline refresh Stryker part, inside its 90-minute job cap. */
+const SLOW_REFRESH_STRYKER_MS = 4_500_000; // 75 min, inside g6-slow's 90-minute job cap
 
 /** The owned pnpm seam a quality tool runs through. */
 function qualityRunner(gate: string, runnerEnv: NodeJS.ProcessEnv, toolTimeout = TOOL_CALL_MS) {
@@ -1832,21 +1834,43 @@ export function qualityGate(
         : { stryker: "@stryker-mutator/core/bin/stryker.js", vitest: "vitest/vitest.mjs", tsc: "typescript/bin/tsc" };
     const snapshot = ownedSnapshot(root, temporary, "candidate", headSha, gitEnv, binaries);
     // The whole scope is measured when there is no baseline to compare
-    // against and when the corpus lane measures it whole; both are the
-    // uncached full run, and both are given the hours they need.
+    // against, when the corpus lane measures it whole, or on a spec-kind
+    // baseline refresh / initialization.
     const wholeScope = lane === "corpus" || !baseline || proposed !== undefined;
-    // A spec-kind refresh runs inside the normal PR job (30-minute cap), not
-    // the nightly's 120-minute job; the two whole-scope bounds stay separate.
-    const wholeScopeBound = lane === "corpus" ? WHOLE_SCOPE_MS : proposed !== undefined ? REFRESH_MS : WHOLE_SCOPE_MS;
+    // In the pull-request lane, an over-budget spec-kind refresh routes to
+    // g6-slow (75-minute Stryker cap inside its 90-minute job) and an
+    // in-budget refresh stays in the fast lane (25-minute cap). The nightly
+    // corpus, manual scoped runs (`lane === "full"`), and unproposed
+    // initializations get the 100-minute cap.
+    const wholeScopeBound =
+      lane !== "pull-request" || proposed === undefined
+        ? WHOLE_SCOPE_MS
+        : scope.slowLane
+          ? SLOW_REFRESH_STRYKER_MS
+          : REFRESH_MS;
     const runner = qualityRunner(gate, runnerEnv, wholeScope ? wholeScopeBound : TOOL_CALL_MS);
-    // The pull-request lane's Stryker part — the routing count and the
-    // measurement it routes — shares one deadline: 60 s in the fast lane,
-    // 50 minutes in g6-slow. An isolated timeout replay keeps its own call
-    // bound; the full/scoped comparison keeps the per-call bound.
-    const laneCap = scope.slowLane ? SLOW_LANE_STRYKER_MS : FAST_LANE_STRYKER_MS;
-    const laneDeadline = gate === "G6" && lane === "pull-request" && !wholeScope ? { at: 0 } : undefined;
+    // The changed-hunks pull-request lane's Stryker part — the routing count
+    // and the measurement it routes — shares one deadline: 60 s in the fast
+    // lane (25 min for an in-budget baseline refresh), and 50 min in g6-slow
+    // (75 min for an over-budget baseline refresh). An isolated timeout replay
+    // keeps its own TOOL_CALL_MS bound; corpus/scoped runs keep the per-call bound.
+    const laneCap = scope.slowLane
+      ? proposed !== undefined
+        ? SLOW_REFRESH_STRYKER_MS
+        : SLOW_LANE_STRYKER_MS
+      : proposed !== undefined
+        ? REFRESH_MS
+        : FAST_LANE_STRYKER_MS;
+    const laneDeadline =
+      gate === "G6" &&
+      lane === "pull-request" &&
+      pullRequestSelection === "changed-hunks" &&
+      (!wholeScope || proposed !== undefined)
+        ? { at: 0 }
+        : undefined;
     const execute = (args: string[], cwd = snapshot, replay = false) => {
-      if (!laneDeadline || replay || args[0] !== "stryker" || args.includes("--version")) return runner(args, cwd);
+      if (replay) return runner(args, cwd, TOOL_CALL_MS);
+      if (!laneDeadline || args[0] !== "stryker" || args.includes("--version")) return runner(args, cwd);
       laneDeadline.at ||= performance.now() + laneCap;
       const remaining = Math.floor(laneDeadline.at - performance.now());
       if (remaining <= 0)
@@ -2337,18 +2361,56 @@ export function qualityGate(
           throw new GateFailure("incomplete-report", `${gate}: Stryker reported no instrumented mutant count`);
         return Number(counted[2]);
       };
-      // The slow lane measures only a changed-line selection the fast lane
-      // routed to it; a whole-scope measurement stays the fast job's.
+      const changedLines = lane === "pull-request" && pullRequestSelection === "changed-hunks";
+      // The slow lane measures an over-budget selection or baseline refresh the
+      // fast lane routed to it; an unproposed whole-scope initialization stays
+      // the fast job's.
       const slowNotApplicable = (why: string): QualityResult => ({
         gate,
         status: "n/a",
         reason: `slow lane: ${why}`,
         evidence: { baseSha, headSha, qualityInputsHash, criticalCases, slowLane: { required: false } },
       });
-      if (scope.slowLane && (proposed || !baseline))
-        return slowNotApplicable("no changed-line selection; the whole-scope measurement is the fast job's");
+      const routeSlowLane = (
+        routed: number,
+        subject: string,
+      ): { slowLane: { required: boolean; mutants: number; budget: number }; skip?: QualityResult } => {
+        const routing = { required: routed > budget, mutants: routed, budget };
+        if (routing.required && !scope.slowLane)
+          throw new GateFailure(
+            "slow-lane-required",
+            `${gate}: slow lane required: ${subject} instruments ${routed} mutant(s), over the declared fast-lane budget of ${budget}; the g6-slow job measures it`,
+            { slowLane: routing },
+          );
+        if (!routing.required && scope.slowLane)
+          return {
+            slowLane: routing,
+            skip: slowNotApplicable(
+              `${routed} instrumented mutant(s) are within the fast lane's budget of ${budget}; the fast lane measures them`,
+            ),
+          };
+        return { slowLane: routing };
+      };
+      const assertInstrumentedCount = (measured: Measurement, expected: number): void => {
+        if (measured.totalMutants + measured.excluded !== expected)
+          throw new GateFailure(
+            "incomplete-report",
+            `${gate}: the measurement instrumented ${measured.totalMutants + measured.excluded} mutant(s), not the ${expected} the routing counted`,
+          );
+      };
       if (proposed) {
-        const { files, mutants, restored, ...metrics } = mutate(snapshot, after);
+        let refreshSlowLane: { required: boolean; mutants: number; budget: number } | undefined;
+        let routed: number | undefined;
+        if (changedLines) {
+          routed = countMutants(snapshot, after, after);
+          const subject = baseline ? "the baseline refresh" : "the first-baseline initialization";
+          const decision = routeSlowLane(routed, subject);
+          if (decision.skip) return decision.skip;
+          refreshSlowLane = decision.slowLane;
+        }
+        const measured = mutate(snapshot, after);
+        if (routed !== undefined) assertInstrumentedCount(measured, routed);
+        const { files, mutants, restored, ...metrics } = measured;
         if (metrics.mutationScore !== proposed.mutationScore)
           throw new GateFailure(
             "policy-refusal",
@@ -2368,6 +2430,7 @@ export function qualityGate(
           metrics,
           evidence: {
             ...(floor ? { floor } : {}),
+            ...(refreshSlowLane ? { slowLane: refreshSlowLane } : {}),
             baseSha,
             headSha,
             qualityInputsHash,
@@ -2381,6 +2444,8 @@ export function qualityGate(
         };
       }
       if (!baseline) {
+        if (scope.slowLane)
+          return slowNotApplicable("no changed-line selection; the whole-scope measurement is the fast job's");
         const { files, mutants, restored, ...metrics } = mutate(snapshot, after);
         return {
           gate,
@@ -2504,7 +2569,6 @@ export function qualityGate(
             recorded?: Record<string, unknown>[];
           }
         | undefined;
-      const changedLines = lane === "pull-request" && pullRequestSelection === "changed-hunks";
       // The pull-request lane measures each changed existing file whole and
       // each new file whole (André, 2026-12-01, decision 55). In a new file
       // every mutant is judged; in a changed file a mutant blocks only when
@@ -2543,30 +2607,18 @@ export function qualityGate(
           instrumented +
           (measuredCritical.length ? countMutants(snapshot, measuredCritical, measuredCritical) : 0) +
           (criticalBase.length ? countMutants(ownedBase(), criticalBase, criticalBase) : 0);
-        slowLane = { required: routed > budget, mutants: routed, budget };
-        if (slowLane.required && !scope.slowLane)
-          throw new GateFailure(
-            "slow-lane-required",
-            `${gate}: slow lane required: the lane instruments ${routed} mutant(s), over the declared fast-lane budget of ${budget}; the g6-slow job measures it`,
-            { slowLane },
-          );
         // g6-slow measures only what the fast lane routed to it; a change
         // the budget covers, a critical-case-only change included, is n/a.
-        if (!slowLane.required && scope.slowLane)
-          return slowNotApplicable(
-            `${routed} instrumented mutant(s) are within the fast lane's budget of ${budget}; the fast lane measures them`,
-          );
+        const decision = routeSlowLane(routed, "the lane");
+        slowLane = decision.slowLane;
+        if (decision.skip) return decision.skip;
       }
       if (existing.length || (changedLines && added.length)) {
         if (changedLines) {
           if (selection.length) {
             const files = selected;
             const candidate = mutate(snapshot, files, { selection });
-            if (candidate.totalMutants + candidate.excluded !== instrumented)
-              throw new GateFailure(
-                "incomplete-report",
-                `${gate}: the measurement instrumented ${candidate.totalMutants + candidate.excluded} mutant(s), not the ${instrumented} the routing counted`,
-              );
+            assertInstrumentedCount(candidate, instrumented);
             const blocking = candidate.mutants.filter(blocks);
             const unresolved = blocking.filter(
               (mutant) => mutant.status !== "Killed" && !resolvedByDisposition(mutant),
