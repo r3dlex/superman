@@ -495,13 +495,21 @@ export function collectCanonicalOverlayIssues(
   return issues;
 }
 
+const FORBIDDEN_POCOCK_CACHE_ROOTS = [
+  ".claude-plugin",
+  "hooks",
+  "agents",
+  "commands",
+  ".mcp.json",
+  ".lsp.json",
+] as const;
+
 function stripSkillsPrefix(repoPath: string): string | undefined {
   return repoPath.startsWith("skills/") ? repoPath.slice("skills/".length) : undefined;
 }
 
-function resolveCacheCandidateRel(installPath: string, repoPath: string): string {
-  const stripped = stripSkillsPrefix(repoPath);
-  return stripped && existsSync(join(installPath, stripped)) ? stripped : repoPath;
+function resolveCacheRelPath(repoPath: string, fullSkillsLayout: boolean): string {
+  return fullSkillsLayout ? repoPath : (stripSkillsPrefix(repoPath) ?? repoPath);
 }
 
 function collectUnexpectedCacheFiles(walkedFiles: string[], expectedRelPaths: Set<string>): string[] {
@@ -516,12 +524,20 @@ function collectUnexpectedCacheFiles(walkedFiles: string[], expectedRelPaths: Se
   return warnings;
 }
 
-function derivePocockSkillDirs(lockedFiles: Record<string, string>): string[] {
+function deriveLockedSkillDirs(lockedFiles: Record<string, string>): string[] {
   const dirs = new Set<string>();
   for (const repoPath of Object.keys(lockedFiles)) {
     if (repoPath.endsWith("/SKILL.md")) dirs.add(repoPath.slice(0, -"/SKILL.md".length));
   }
   return [...dirs].sort();
+}
+
+function useFullSkillsLayout(installPath: string, skillDirs: readonly string[]): boolean {
+  const hasStrippedDir = skillDirs.some((repoDir) => {
+    const stripped = stripSkillsPrefix(repoDir);
+    return stripped !== undefined && inspectNestedDirectory(installPath, stripped.split("/")).state !== "missing";
+  });
+  return !hasStrippedDir && inspectDirectoryRoot(join(installPath, "skills"), "skills").state === "directory";
 }
 
 function walkCacheCandidateDir(installPath: string, candidateDir: string, files: string[], issues: string[]): void {
@@ -538,17 +554,19 @@ function walkCacheCandidateDir(installPath: string, candidateDir: string, files:
 
 function walkScopedPocockCache(
   installPath: string,
-  lockedFiles: Record<string, string>,
+  skillDirs: readonly string[],
+  fullSkillsLayout: boolean,
 ): { files: string[]; issues: string[] } {
   const files: string[] = [];
   const issues: string[] = [];
-  if (inspectDirectoryRoot(join(installPath, ".claude-plugin"), ".claude-plugin").state !== "missing") {
-    issues.push("plugin cache must not include .claude-plugin");
+  const forbiddenRoots = fullSkillsLayout ? FORBIDDEN_POCOCK_CACHE_ROOTS : [...FORBIDDEN_POCOCK_CACHE_ROOTS, "skills"];
+  for (const entry of forbiddenRoots) {
+    if (inspectDirectoryRoot(join(installPath, entry), entry).state !== "missing") {
+      issues.push(`plugin cache must not include ${entry}`);
+    }
   }
-  for (const repoDir of derivePocockSkillDirs(lockedFiles)) {
-    const stripped = stripSkillsPrefix(repoDir);
-    if (stripped) walkCacheCandidateDir(installPath, stripped, files, issues);
-    walkCacheCandidateDir(installPath, repoDir, files, issues);
+  for (const repoDir of skillDirs) {
+    walkCacheCandidateDir(installPath, resolveCacheRelPath(repoDir, fullSkillsLayout), files, issues);
   }
   return { files, issues };
 }
@@ -563,11 +581,16 @@ function collectPluginCacheFilesDrift(
   if (rootState.state === "missing") return [`installed plugin cache path is missing: ${installPath}`];
   if (rootState.state === "invalid") return [rootState.issue];
 
-  const walked = scope === "full" ? walkRegularFiles(installPath, "") : walkScopedPocockCache(installPath, lockedFiles);
+  const skillDirs = deriveLockedSkillDirs(lockedFiles);
+  const fullSkillsLayout = useFullSkillsLayout(installPath, skillDirs);
+  const walked =
+    scope === "full"
+      ? walkRegularFiles(installPath, "")
+      : walkScopedPocockCache(installPath, skillDirs, fullSkillsLayout);
   const expectedRelPaths = new Set<string>();
   const warnings: string[] = [];
   for (const [repoPath, expected] of Object.entries(lockedFiles)) {
-    const matchedRel = resolveCacheCandidateRel(installPath, repoPath);
+    const matchedRel = resolveCacheRelPath(repoPath, fullSkillsLayout);
     const candidate = join(installPath, matchedRel);
     if (!existsSync(candidate)) {
       warnings.push(`plugin cache is missing locked skill file: ${repoPath}`);

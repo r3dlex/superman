@@ -715,6 +715,111 @@ test("collectPluginCacheDrift validates real Claude Code git-subdir pocock layou
   expect(fileSkillWarnings).toContain("plugin cache is missing locked skill file: skills/engineering/tdd/SKILL.md");
 });
 
+test("collectPluginCacheDrift rejects all auto-discovered root components and determines stripped vs skills/ layout once per installPath", () => {
+  const fakeHome = makeDir();
+  const installed = join(fakeHome, ".claude", "plugins", "installed_plugins.json");
+  const digestTests = sha256Bytes("tests-guide\n");
+  const multiLock = baseLock({
+    pocock: {
+      repo: POCOCK_REPO,
+      sha: SHA_A,
+      files: {
+        "skills/engineering/tdd/SKILL.md": DIGEST_A,
+        "skills/engineering/tdd/a.md": digestTests,
+        "skills/engineering/pr/SKILL.md": DIGEST_A,
+      },
+    },
+  });
+
+  const strippedCache = makeDir();
+  mkdirSync(join(strippedCache, "engineering", "tdd"), { recursive: true });
+  mkdirSync(join(strippedCache, "engineering", "pr"), { recursive: true });
+  writeFileSync(join(strippedCache, "engineering", "tdd", "SKILL.md"), "content-a\n");
+  writeFileSync(join(strippedCache, "engineering", "tdd", "a.md"), "tests-guide\n");
+  writeFileSync(join(strippedCache, "engineering", "pr", "SKILL.md"), "content-a\n");
+  writeJson(installed, {
+    version: 2,
+    plugins: { "pocock@superman": [{ gitCommitSha: SHA_A, installPath: strippedCache }] },
+  });
+  expect(collectPluginCacheDrift(multiLock, "superman", { HOME: fakeHome })).toEqual([]);
+
+  // Every Claude Code auto-discovered root component (dirs, files, symlinks) is rejected in stripped layout.
+  for (const dirEntry of ["hooks", "agents", "commands"]) {
+    mkdirSync(join(strippedCache, dirEntry), { recursive: true });
+    writeFileSync(join(strippedCache, dirEntry, "injected.md"), "injected\n");
+    expect(collectPluginCacheDrift(multiLock, "superman", { HOME: fakeHome })).toEqual([
+      `plugin cache must not include ${dirEntry}`,
+    ]);
+    rmSync(join(strippedCache, dirEntry), { recursive: true });
+  }
+
+  writeJson(join(strippedCache, ".mcp.json"), { mcpServers: {} });
+  expect(collectPluginCacheDrift(multiLock, "superman", { HOME: fakeHome })).toEqual([
+    "plugin cache must not include .mcp.json",
+  ]);
+  rmSync(join(strippedCache, ".mcp.json"));
+
+  symlinkSync(join(makeDir(), "dangling-lsp.json"), join(strippedCache, ".lsp.json"));
+  expect(collectPluginCacheDrift(multiLock, "superman", { HOME: fakeHome })).toEqual([
+    "plugin cache must not include .lsp.json",
+  ]);
+  rmSync(join(strippedCache, ".lsp.json"));
+
+  // Dropping skills/ (e.g. skills/implement-spec/SKILL.md) into a stripped git-subdir cache is rejected.
+  mkdirSync(join(strippedCache, "skills", "implement-spec"), { recursive: true });
+  writeFileSync(join(strippedCache, "skills", "implement-spec", "SKILL.md"), "forbidden\n");
+  expect(collectPluginCacheDrift(multiLock, "superman", { HOME: fakeHome })).toEqual([
+    "plugin cache must not include skills",
+  ]);
+  rmSync(join(strippedCache, "skills"), { recursive: true });
+
+  // Split-layout deletion: deleting engineering/tdd/a.md while copying it to skills/engineering/tdd/a.md fails closed.
+  rmSync(join(strippedCache, "engineering", "tdd", "a.md"));
+  mkdirSync(join(strippedCache, "skills", "engineering", "tdd"), { recursive: true });
+  writeFileSync(join(strippedCache, "skills", "engineering", "tdd", "a.md"), "tests-guide\n");
+  const splitWarnings = collectPluginCacheDrift(multiLock, "superman", { HOME: fakeHome });
+  expect(splitWarnings).toContain("plugin cache is missing locked skill file: skills/engineering/tdd/a.md");
+  expect(splitWarnings).toContain("plugin cache must not include skills");
+
+  // Partial stripped cache + skills/ dir still uses stripped layout once (never splits across layouts per skill).
+  writeFileSync(join(strippedCache, "engineering", "tdd", "a.md"), "tests-guide\n");
+  rmSync(join(strippedCache, "engineering", "pr"), { recursive: true });
+  mkdirSync(join(strippedCache, "skills", "engineering", "pr"), { recursive: true });
+  writeFileSync(join(strippedCache, "skills", "engineering", "pr", "SKILL.md"), "content-a\n");
+  const partialSplitWarnings = collectPluginCacheDrift(multiLock, "superman", { HOME: fakeHome });
+  expect(partialSplitWarnings).toContain("plugin cache is missing locked skill file: skills/engineering/pr/SKILL.md");
+  expect(partialSplitWarnings).toContain("plugin cache must not include skills");
+
+  // Full skills/ layout still rejects auto-discovered root components like hooks and .mcp.json.
+  const fullCache = makeDir();
+  mkdirSync(join(fullCache, "skills", "engineering", "tdd"), { recursive: true });
+  mkdirSync(join(fullCache, "skills", "engineering", "pr"), { recursive: true });
+  writeFileSync(join(fullCache, "skills", "engineering", "tdd", "SKILL.md"), "content-a\n");
+  writeFileSync(join(fullCache, "skills", "engineering", "tdd", "a.md"), "tests-guide\n");
+  writeFileSync(join(fullCache, "skills", "engineering", "pr", "SKILL.md"), "content-a\n");
+  mkdirSync(join(fullCache, "hooks"), { recursive: true });
+  writeJson(join(fullCache, ".mcp.json"), { mcpServers: {} });
+  writeJson(installed, {
+    version: 2,
+    plugins: { "pocock@superman": [{ gitCommitSha: SHA_A, installPath: fullCache }] },
+  });
+  expect(collectPluginCacheDrift(multiLock, "superman", { HOME: fakeHome })).toEqual([
+    "plugin cache must not include hooks",
+    "plugin cache must not include .mcp.json",
+  ]);
+
+  // Symlinked installPath/skills with no stripped dirs does not activate full layout; rejected as forbidden skills entry.
+  const symSkillsRootCache = makeDir();
+  symlinkSync(join(fullCache, "skills"), join(symSkillsRootCache, "skills"));
+  writeJson(installed, {
+    version: 2,
+    plugins: { "pocock@superman": [{ gitCommitSha: SHA_A, installPath: symSkillsRootCache }] },
+  });
+  const symSkillsWarnings = collectPluginCacheDrift(multiLock, "superman", { HOME: fakeHome });
+  expect(symSkillsWarnings).toContain("plugin cache must not include skills");
+  expect(symSkillsWarnings).toContain("plugin cache is missing locked skill file: skills/engineering/tdd/SKILL.md");
+});
+
 test("collectCopyDirDrift detects missing locked files, unmapped paths, symlinks, unconfigured dirs, non-dirs, and sorted extra files", () => {
   const dir = makeDir();
   const skills = baseSkills({ pocock: ["tdd"], overlay: ["ship"] });
