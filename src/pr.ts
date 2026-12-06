@@ -4,10 +4,18 @@
 // the branch adds exactly its one regular ticket file, numbered as the branch.
 import { loadConfigOrFail, type SupermanConfig } from "./config.ts";
 import { type ExecHost, type ExecResult, exec } from "./exec.ts";
-import { branchTemplate } from "./glob.ts";
-import { createIdentity, defaultHttp, type Http, IdentityError } from "./identity.ts";
+import { compileTicketBranch, parseTicketBranch } from "./glob.ts";
+import { createIdentity, defaultHttp, type Http } from "./identity.ts";
 import { asObject, text } from "./json.ts";
 import { normalizeRemote, parseHttpsRemoteUrl } from "./remote.ts";
+import {
+  paddedTicket as padded,
+  parsePaginatedJsonArray,
+  parseTicketId,
+  resolveIdentityToken,
+  TrackerError,
+  withGhToken,
+} from "./tickets.ts";
 
 const TOOL_TIMEOUT_MS = 30_000;
 const PUSH_TIMEOUT_MS = 60_000;
@@ -63,38 +71,6 @@ type PullRequestView = {
   headRefOid: string;
 };
 
-type TicketBranchTemplate = {
-  pattern: RegExp;
-  slugGroup: number;
-  nnGroup: number;
-};
-
-function compileTicketBranch(rawTemplate: string): TicketBranchTemplate | undefined {
-  // branchTemplate() (src/glob.ts) turns each {slug} and {nn} into a capture
-  // group in left-to-right order and escapes all other parentheses; require
-  // each placeholder exactly once so group indices are unambiguous.
-  const placeholders = [...rawTemplate.matchAll(/\{(slug|nn)\}/gu)].map((match) => match[1]);
-  const slugGroup = placeholders.indexOf("slug") + 1;
-  const nnGroup = placeholders.indexOf("nn") + 1;
-  if (placeholders.length !== 2 || !slugGroup || !nnGroup) return undefined;
-  return { pattern: branchTemplate(rawTemplate), slugGroup, nnGroup };
-}
-
-function parseTicketBranch(
-  template: TicketBranchTemplate,
-  branch: string,
-): { slug: string; number: number } | undefined {
-  const match = template.pattern.exec(branch);
-  if (!match) return undefined;
-  return { slug: match[template.slugGroup], number: Number(match[template.nnGroup]) };
-}
-
-function ticketNumber(value: string): number | undefined {
-  const base = value.split("/").at(-1) ?? value;
-  const match = /^(\d+)(?:-|$)/u.exec(base);
-  return match ? Number(match[1]) : undefined;
-}
-
 function parseOpenPullRequestItem(item: unknown): OpenPullRequest {
   const entry = asObject(item);
   if (!entry || typeof entry.number !== "number") throw new Refusal("cannot read open PRs", 2);
@@ -114,22 +90,9 @@ function parseOpenPullRequestItem(item: unknown): OpenPullRequest {
 }
 
 function parseOpenPullRequests(raw: string): OpenPullRequest[] {
-  const lines = raw
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
-  if (!lines.length) throw new Refusal("cannot read open PRs", 2);
-  const pulls: OpenPullRequest[] = [];
-  for (const line of lines) {
-    const page = parseJson<unknown>(line, "cannot read open PRs");
-    if (!Array.isArray(page)) throw new Refusal("cannot read open PRs", 2);
-    for (const item of page) pulls.push(parseOpenPullRequestItem(item));
-  }
-  return pulls;
-}
-
-function padded(number: number): string {
-  return String(number).padStart(2, "0");
+  const items = parsePaginatedJsonArray(raw);
+  if (!items) throw new Refusal("cannot read open PRs", 2);
+  return items.map(parseOpenPullRequestItem);
 }
 
 function issueNumber(path: string): number | undefined {
@@ -188,14 +151,10 @@ async function gitText(args: string[], context: Context, message: string): Promi
   return result.stdout;
 }
 
-function ghEnvironment(context: Context, token: string | undefined): Record<string, string | undefined> {
-  return token ? { ...context.env, GH_TOKEN: token } : context.env;
-}
-
 async function gh(args: string[], context: Context, token: string | undefined, message: string): Promise<string> {
   const result = await exec(
     ["gh", ...args],
-    { cwd: context.cwd, env: ghEnvironment(context, token), timeoutMs: TOOL_TIMEOUT_MS },
+    { cwd: context.cwd, env: withGhToken(context.env, token), timeoutMs: TOOL_TIMEOUT_MS },
     context.host,
   );
   if (result.error || result.status !== 0) throw new Refusal(message, 2);
@@ -280,7 +239,7 @@ function verifyView(
 }
 
 async function openTicketPr(config: SupermanConfig, context: Context, options: PrOpenOptions): Promise<string> {
-  const number = ticketNumber(options.ticket);
+  const number = parseTicketId(options.ticket);
   if (number === undefined) throw new Refusal(`ticket ${options.ticket} is not a ticket number`);
   const branch = (
     await gitText(["rev-parse", "--abbrev-ref", "HEAD"], context, "cannot read the current branch")
@@ -327,13 +286,7 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
     );
   }
 
-  let token: string | undefined;
-  try {
-    token = await identity.token();
-  } catch (error) {
-    if (!(error instanceof IdentityError)) throw error;
-    throw new Refusal(error.message, error.tool ? 2 : 1);
-  }
+  const token = await resolveIdentityToken(identity);
   if (config.identity.agent.mode === "machine-user") {
     const user = asObject(
       parseJson<unknown>(
@@ -396,7 +349,7 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
     {
       cwd: context.cwd,
       env: {
-        ...ghEnvironment(context, token),
+        ...withGhToken(context.env, token),
         GIT_ASKPASS: "",
         SSH_ASKPASS: "",
         GIT_TERMINAL_PROMPT: "0",
@@ -478,7 +431,9 @@ export async function runPrOpen(options: PrOpenOptions): Promise<PrOpenResult> {
   try {
     return { code: 0, stdout: await openTicketPr(loaded.config, context, options), stderr: "" };
   } catch (error) {
-    if (error instanceof Refusal) return { code: error.code, stdout: "", stderr: `pr open: ${error.message}\n` };
+    if (error instanceof Refusal || error instanceof TrackerError) {
+      return { code: error.code, stdout: "", stderr: `pr open: ${error.message}\n` };
+    }
     throw error;
   }
 }

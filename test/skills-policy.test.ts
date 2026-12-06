@@ -12,11 +12,14 @@ import {
   collectPluginCacheDrift,
   defaultMarketplaceName,
   homeDir,
+  inspectDirectoryRoot,
+  inspectOptionalRegularFile,
   loadMarketplace,
   type Marketplace,
   POCOCK_REPO,
   readExistingLock,
   readJsonObject,
+  resolveClaudeConfigDir,
   type SkillsConfig,
   SkillsFailure,
   scanCanonicalOverlayTree,
@@ -39,6 +42,18 @@ function makeDir(prefix = "superman-policy-"): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   directories.push(dir);
   return dir;
+}
+
+function makeSocketSafeDir(): string {
+  const candidate = mkdtempSync(join(tmpdir(), "sp-"));
+  if (Buffer.byteLength(join(candidate, "skills", "ship", "s")) < 104) {
+    directories.push(candidate);
+    return candidate;
+  }
+  rmSync(candidate, { recursive: true, force: true });
+  const fallback = mkdtempSync(join("/tmp", "sp-"));
+  directories.push(fallback);
+  return fallback;
 }
 
 function writeJson(path: string, value: unknown): void {
@@ -136,7 +151,21 @@ test("collectCatalogIssues validates sibling plugins, pocock cardinality, and UR
   };
   expect(collectCatalogIssues(validMarketplace, skills, SHA_A)).toEqual([]);
 
-  const httpThreeSeg: Marketplace = {
+  const httpsThreeSeg: Marketplace = {
+    name: "superman",
+    raw: {},
+    plugins: [
+      {
+        name: "pocock",
+        source: { source: "git-subdir", url: "https://github.com/mattpocock/skills", path: "skills", sha: SHA_A },
+        strict: false,
+        skills: ["./tdd", "./cat/sub/pr"],
+      },
+    ],
+  };
+  expect(collectCatalogIssues(httpsThreeSeg, baseSkills({ pocock: ["tdd", "pr"] }), SHA_A)).toEqual([]);
+
+  const insecureHttp: Marketplace = {
     name: "superman",
     raw: {},
     plugins: [
@@ -144,11 +173,13 @@ test("collectCatalogIssues validates sibling plugins, pocock cardinality, and UR
         name: "pocock",
         source: { source: "git-subdir", url: "http://github.com/mattpocock/skills", path: "skills", sha: SHA_A },
         strict: false,
-        skills: ["./tdd", "./cat/sub/pr"],
+        skills: ["./engineering/tdd"],
       },
     ],
   };
-  expect(collectCatalogIssues(httpThreeSeg, baseSkills({ pocock: ["tdd", "pr"] }), SHA_A)).toEqual([]);
+  expect(collectCatalogIssues(insecureHttp, skills, SHA_A)).toContain(
+    `marketplace.json pocock url must point to ${POCOCK_REPO}`,
+  );
 
   const siblingForbidden: Marketplace = {
     name: "superman",
@@ -334,8 +365,7 @@ test("collectLockIssues enforces overlay paths, digests, forbidden skills, and c
 });
 
 test("scanCanonicalOverlayTree and collectCanonicalOverlayIssues detect empty trees, unexpected entries, symlinks, non-regular files, and file diffs", async () => {
-  const dir = mkdtempSync("/tmp/sp-");
-  directories.push(dir);
+  const dir = makeSocketSafeDir();
   expect(scanCanonicalOverlayTree(dir, ["ship"], false)).toEqual({ present: false, hashes: {}, issues: [] });
 
   mkdirSync(join(dir, "skills"));
@@ -393,22 +423,20 @@ test("scanCanonicalOverlayTree rejects a symlinked SKILL.md", () => {
   );
 });
 
-test("collectPluginCacheDrift ignores cwd when home is empty and reports malformed installed_plugins.json structures", () => {
+test("resolveClaudeConfigDir and collectPluginCacheDrift ignore missing home without relative fallback and report malformed structures", () => {
   const lock = baseLock();
-  const cwdWithTrap = makeDir();
-  writeJson(join(cwdWithTrap, "plugins", "installed_plugins.json"), { version: 2, plugins: "trap" });
-  writeJson(join(cwdWithTrap, ".claude", "plugins", "installed_plugins.json"), { version: 2, plugins: "trap" });
-  const origCwd = process.cwd();
-  process.chdir(cwdWithTrap);
-  try {
-    expect(
-      collectPluginCacheDrift(lock, "superman", {}, () => {
-        throw new Error("NotCapable");
-      }),
-    ).toEqual([]);
-  } finally {
-    process.chdir(origCwd);
-  }
+  expect(
+    resolveClaudeConfigDir({}, () => {
+      throw new Error("NotCapable");
+    }),
+  ).toBeUndefined();
+  expect(resolveClaudeConfigDir({ HOME: "/h" })).toBe(join("/h", ".claude"));
+  expect(resolveClaudeConfigDir({ HOME: "/h", CLAUDE_CONFIG_DIR: "/custom" })).toBe("/custom");
+  expect(
+    collectPluginCacheDrift(lock, "superman", {}, () => {
+      throw new Error("NotCapable");
+    }),
+  ).toEqual([]);
 
   const fakeHome = makeDir();
   const installed = join(fakeHome, ".claude", "plugins", "installed_plugins.json");
@@ -430,9 +458,14 @@ test("collectPluginCacheDrift ignores cwd when home is empty and reports malform
   expect(collectPluginCacheDrift(lock, "superman", { HOME: fakeHome })).toEqual([
     `${installed} has invalid entry for pocock@superman`,
   ]);
+
+  writeJson(installed, { version: 2, plugins: { "superman@superman": {} } });
+  expect(collectPluginCacheDrift(lock, "superman", { HOME: fakeHome })).toEqual([
+    `${installed} has invalid entry for superman@superman`,
+  ]);
 });
 
-test("collectPluginCacheDrift reports missing metadata/paths/files and validates fallback full-path layout and regular files", () => {
+test("collectPluginCacheDrift detects symlinks, extra files, implement-spec, invalid installPath roots, and superman overlay drift", () => {
   const lock = baseLock();
   const fakeHome = makeDir();
   const installed = join(fakeHome, ".claude", "plugins", "installed_plugins.json");
@@ -458,12 +491,96 @@ test("collectPluginCacheDrift reports missing metadata/paths/files and validates
   writeFileSync(join(cacheDir, "skills", "engineering", "tdd", "SKILL.md"), "content-a\n");
   expect(collectPluginCacheDrift(lock, "superman", { HOME: fakeHome })).toEqual([]);
 
+  // Extra file and forbidden implement-spec inside plugin cache are flagged.
+  writeFileSync(join(cacheDir, "skills", "engineering", "tdd", "extra.md"), "rogue\n");
+  mkdirSync(join(cacheDir, "skills", "engineering", "implement-spec"), { recursive: true });
+  writeFileSync(join(cacheDir, "skills", "engineering", "implement-spec", "SKILL.md"), "forbidden\n");
+  const extraWarnings = collectPluginCacheDrift(lock, "superman", { HOME: fakeHome });
+  expect(extraWarnings).toContain("plugin cache contains unexpected file: skills/engineering/tdd/extra.md");
+  expect(extraWarnings).toContain(
+    "plugin cache must not include implement-spec: skills/engineering/implement-spec/SKILL.md",
+  );
+  rmSync(join(cacheDir, "skills", "engineering", "tdd", "extra.md"));
+  rmSync(join(cacheDir, "skills", "engineering", "implement-spec"), { recursive: true });
+
+  // Symlinked file inside cache is flagged (both full and stripped layouts), plus non-skills/ lock keys.
   rmSync(join(cacheDir, "skills", "engineering", "tdd", "SKILL.md"));
-  writeFileSync(join(cacheDir, "real.md"), "content-a\n");
-  symlinkSync(join(cacheDir, "real.md"), join(cacheDir, "skills", "engineering", "tdd", "SKILL.md"));
-  expect(collectPluginCacheDrift(lock, "superman", { HOME: fakeHome })).toEqual([
-    "plugin cache differs from lock: skills/engineering/tdd/SKILL.md",
-  ]);
+  const outsideTarget = join(makeDir(), "real.md");
+  writeFileSync(outsideTarget, "content-a\n");
+  symlinkSync(outsideTarget, join(cacheDir, "skills", "engineering", "tdd", "SKILL.md"));
+  const symFileWarnings = collectPluginCacheDrift(lock, "superman", { HOME: fakeHome });
+  expect(symFileWarnings).toContain("plugin cache differs from lock: skills/engineering/tdd/SKILL.md");
+  expect(symFileWarnings).toContain("symlink is not allowed in skill tree: skills/engineering/tdd/SKILL.md");
+
+  const strippedSymCache = makeDir();
+  mkdirSync(join(strippedSymCache, "engineering", "tdd"), { recursive: true });
+  symlinkSync(outsideTarget, join(strippedSymCache, "engineering", "tdd", "SKILL.md"));
+  writeJson(installed, {
+    version: 2,
+    plugins: { "pocock@superman": [{ gitCommitSha: SHA_A, installPath: strippedSymCache }] },
+  });
+  const strippedSymWarnings = collectPluginCacheDrift(lock, "superman", { HOME: fakeHome });
+  expect(strippedSymWarnings).toContain("plugin cache differs from lock: skills/engineering/tdd/SKILL.md");
+  expect(strippedSymWarnings).toContain("symlink is not allowed in skill tree: engineering/tdd/SKILL.md");
+
+  const nonPrefixedCache = makeDir();
+  writeFileSync(join(nonPrefixedCache, "custom.md"), "content-a\n");
+  writeJson(installed, {
+    version: 2,
+    plugins: { "pocock@superman": [{ gitCommitSha: SHA_A, installPath: nonPrefixedCache }] },
+  });
+  const nonPrefixedLock = baseLock({
+    pocock: { repo: POCOCK_REPO, sha: SHA_A, files: { "custom.md": DIGEST_A } },
+  });
+  expect(collectPluginCacheDrift(nonPrefixedLock, "superman", { HOME: fakeHome })).toEqual([]);
+
+  // Symlinked and non-directory installPath roots are flagged by inspectDirectoryRoot.
+  const symInstallPath = join(makeDir(), "sym-install");
+  symlinkSync(cacheDir, symInstallPath);
+  const fileInstallPath = join(makeDir(), "file-install");
+  writeFileSync(fileInstallPath, "not-a-dir\n");
+  writeJson(installed, {
+    version: 2,
+    plugins: {
+      "pocock@superman": [
+        { gitCommitSha: SHA_A, installPath: symInstallPath },
+        { gitCommitSha: SHA_A, installPath: fileInstallPath },
+      ],
+    },
+  });
+  const rootWarnings = collectPluginCacheDrift(lock, "superman", { HOME: fakeHome });
+  expect(rootWarnings).toContain(`symlink is not allowed at ${symInstallPath}`);
+  expect(rootWarnings).toContain(`${fileInstallPath} is not a directory`);
+
+  // Overlay plugin superman@superman is verified against lock.overlay.files when non-empty.
+  const overlayCache = makeDir();
+  mkdirSync(join(overlayCache, "skills", "ship"), { recursive: true });
+  writeFileSync(join(overlayCache, "skills", "ship", "SKILL.md"), "content-a\n");
+  writeJson(installed, {
+    version: 2,
+    plugins: {
+      "superman@superman": [{ version: "0.1.0", installPath: overlayCache }],
+    },
+  });
+  expect(collectPluginCacheDrift(lock, "superman", { HOME: fakeHome })).toEqual([]);
+
+  writeFileSync(join(overlayCache, "skills", "ship", "SKILL.md"), "tampered\n");
+  writeFileSync(join(overlayCache, "skills", "ship", "extra.md"), "extra\n");
+  writeJson(installed, {
+    version: 2,
+    plugins: {
+      "superman@superman": [null, { version: "0.2.0", installPath: overlayCache }],
+    },
+  });
+  const overlayWarnings = collectPluginCacheDrift(lock, "superman", { HOME: fakeHome });
+  expect(overlayWarnings).toContain("installed plugin cache path is missing: (empty)");
+  expect(overlayWarnings).toContain("installed plugin superman@superman is at 0.2.0, lock pins 0.1.0");
+  expect(overlayWarnings).toContain("plugin cache differs from lock: skills/ship/SKILL.md");
+  expect(overlayWarnings).toContain("plugin cache contains unexpected file: skills/ship/extra.md");
+
+  // Empty lock.overlay.files skips superman@superman overlay cache check.
+  const emptyOverlayLock = baseLock({ overlay: { repo: "r3dlex/superman", version: "0.0.0", files: {} } });
+  expect(collectPluginCacheDrift(emptyOverlayLock, "superman", { HOME: fakeHome })).toEqual([]);
 });
 
 test("collectCopyDirDrift detects missing locked files, unmapped paths, symlinks, unconfigured dirs, non-dirs, and sorted extra files", () => {
@@ -632,7 +749,18 @@ test("copy root inspections fail closed on symlink and non-directory .agents/ski
   writeFileSync(join(fileCopyDir, ".agents", "skills"), "file\n");
   expect(collectCopyDirDrift(fileCopyDir, lock, skills, lockedDirs)).toEqual([".agents/skills is not a directory"]);
 
-  const enotdirCopyDir = makeDir();
-  writeFileSync(join(enotdirCopyDir, ".agents"), "file\n");
-  expect(() => collectCopyDirDrift(enotdirCopyDir, lock, skills, lockedDirs)).toThrow();
+  const symAgentsDir = makeDir();
+  symlinkSync(externalSkills, join(symAgentsDir, ".agents"));
+  expect(collectCopyDirDrift(symAgentsDir, lock, skills, lockedDirs)).toEqual(["symlink is not allowed at .agents"]);
+
+  const fileAgentsDir = makeDir();
+  writeFileSync(join(fileAgentsDir, ".agents"), "file\n");
+  expect(collectCopyDirDrift(fileAgentsDir, lock, skills, lockedDirs)).toEqual([".agents is not a directory"]);
+
+  // Direct inspectDirectoryRoot still propagates non-ENOENT filesystem errors (e.g. ENOTDIR).
+  expect(() => inspectDirectoryRoot(join(fileAgentsDir, ".agents", "child"), ".agents/child")).toThrow();
+  expect(inspectOptionalRegularFile(fileAgentsDir, "dir-not-file")).toEqual({
+    state: "invalid",
+    issue: "dir-not-file is not a regular file",
+  });
 });

@@ -1,126 +1,39 @@
-import { generateKeyPairSync } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
 import { loadConfigOrFail } from "../src/config.ts";
 import type { ExecHost } from "../src/exec.ts";
-import type { Http, HttpRequest } from "../src/identity.ts";
 import { runNext } from "../src/next.ts";
-import { readBaseTickets, readOpenTicketPrs, resolveForgeEnv } from "../src/tickets.ts";
+import { parseClaimFilename, readBaseTickets, readOpenTicketPrs, resolveForgeEnv } from "../src/tickets.ts";
+import {
+  APP_NOW,
+  APP_PRIVATE_KEY,
+  APP_TOKEN,
+  fakeAppHttp,
+  fakeHost,
+  fakeHostWithCalls,
+  lsTreeZ,
+  MACHINE_USER_CONFIG,
+  type Route,
+  VALID_CONFIG,
+} from "./support/forgeFixture.ts";
 
 const directories: string[] = [];
 afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-const valid = readFileSync(new URL("./fixtures/config.valid.json", import.meta.url), "utf8");
-const machineUserValid = (() => {
-  const cfg = JSON.parse(valid) as { identity: { agent: unknown } };
-  cfg.identity.agent = { mode: "machine-user", login: "r3dlex-bot" };
-  return JSON.stringify(cfg);
-})();
-const APP_TOKEN = "ghs_installation_token";
-const APP_NOW = 1_700_000_000_000;
-const EXPECTED_PERMISSIONS = {
-  actions: "read",
-  checks: "read",
-  contents: "write",
-  metadata: "read",
-  pull_requests: "write",
-  statuses: "read",
-  workflows: "write",
-};
-const { privateKey: appPrivateKey } = generateKeyPairSync("rsa", {
-  modulusLength: 2048,
-  publicKeyEncoding: { type: "spki", format: "pem" },
-  privateKeyEncoding: { type: "pkcs8", format: "pem" },
-});
-
-type Route = { program: string; args?: string[]; stdout?: string; stderr?: string; code?: number };
-type RecordedCall = { program: string; args: string[]; env: Record<string, string> };
-
-function fakeHostWithCalls(routes: Route[]): { host: ExecHost; calls: RecordedCall[] } {
-  const calls: RecordedCall[] = [];
-  const stream = (value: string) =>
-    new ReadableStream<Uint8Array>({
-      start(controller) {
-        if (value) controller.enqueue(new TextEncoder().encode(value));
-        controller.close();
-      },
-    });
-  class FakeCommand {
-    private readonly route: Route;
-    constructor(program: string, options: { args: string[]; env?: Record<string, string> }) {
-      calls.push({ program, args: options.args, env: options.env ?? {} });
-      const route = routes.findLast(
-        (entry) =>
-          (entry.program === program || program.endsWith(`/${entry.program}`)) &&
-          (entry.args === undefined || entry.args.join("\u0000") === options.args.join("\u0000")),
-      );
-      this.route = route ?? { program, code: 1, stderr: `unexpected ${program} ${options.args.join(" ")}` };
-    }
-    spawn() {
-      return {
-        pid: 1,
-        stdout: stream(this.route.stdout ?? ""),
-        stderr: stream(this.route.stderr ?? ""),
-        status: Promise.resolve({ code: this.route.code ?? 0, signal: null }),
-        kill() {},
-      };
-    }
-  }
-  return { host: { Command: FakeCommand as unknown as ExecHost["Command"], kill() {}, cwd: () => "/fake" }, calls };
-}
-
-function fakeHost(routes: Route[]): ExecHost {
-  return fakeHostWithCalls(routes).host;
-}
-
-function fakeAppHttp(overrides: Record<string, { status?: number; body: unknown }> = {}): {
-  http: Http;
-  calls: { url: string; init: HttpRequest }[];
-} {
-  const calls: { url: string; init: HttpRequest }[] = [];
-  const all: Record<string, { status?: number; body: unknown }> = {
-    "https://api.github.com/app": { body: { id: 123456, slug: "r3dlex-superman-bot" } },
-    "https://api.github.com/app/installations?per_page=100": {
-      body: [{ id: 99, app_id: 123456, account: { login: "r3dlex" }, permissions: EXPECTED_PERMISSIONS }],
-    },
-    "https://api.github.com/app/installations/99": {
-      body: { id: 99, app_id: 123456, account: { login: "r3dlex" }, permissions: EXPECTED_PERMISSIONS },
-    },
-    "https://api.github.com/app/installations/99/access_tokens": {
-      body: {
-        token: APP_TOKEN,
-        expires_at: new Date(APP_NOW + 3_600_000).toISOString(),
-        permissions: EXPECTED_PERMISSIONS,
-      },
-    },
-    "https://api.github.com/installation/repositories?per_page=100&page=1": {
-      body: { total_count: 1, repositories: [{ full_name: "r3dlex/superman" }] },
-    },
-    ...overrides,
-  };
-  const http: Http = async (url, init) => {
-    calls.push({ url, init });
-    const route = all[url];
-    if (!route) return { status: 404, text: async () => JSON.stringify({ message: "not found" }) };
-    return { status: route.status ?? 200, text: async () => JSON.stringify(route.body) };
-  };
-  return { http, calls };
-}
-
 function nextFixture(mode: "machine-user" | "app" = "machine-user") {
   const root = mkdtempSync(join(tmpdir(), "superman-next-"));
   directories.push(root);
   const common = join(root, ".git");
   mkdirSync(common, { recursive: true });
-  writeFileSync(join(root, "superman.config.json"), mode === "app" ? valid : machineUserValid);
+  writeFileSync(join(root, "superman.config.json"), mode === "app" ? VALID_CONFIG : MACHINE_USER_CONFIG);
   const keyPath = join(root, "app.pem");
   if (mode === "app") {
-    writeFileSync(keyPath, appPrivateKey);
+    writeFileSync(keyPath, APP_PRIVATE_KEY);
     chmodSync(keyPath, 0o600);
   }
   return { root, common, keyPath };
@@ -128,16 +41,18 @@ function nextFixture(mode: "machine-user" | "app" = "machine-user") {
 
 function routesFor(
   common: string,
-  options: { baseTickets: Record<string, string>; openPrs?: unknown[]; closedPrs?: unknown[] },
+  options: { baseTickets: Record<string, string>; openPrs?: unknown[]; closedPrs?: unknown[]; baseBranch?: string },
 ): Route[] {
   const paths = Object.keys(options.baseTickets);
+  const baseBranch = options.baseBranch ?? "main";
+  const baseRef = `origin/${baseBranch}`;
   return [
     { program: "git", args: ["rev-parse", "--git-common-dir"], stdout: `${common}\n` },
-    { program: "git", args: ["rev-parse", "--verify", "origin/main"], stdout: `${"a".repeat(40)}\n` },
-    { program: "git", args: ["ls-tree", "-r", "--name-only", "origin/main"], stdout: `${paths.join("\n")}\n` },
+    { program: "git", args: ["rev-parse", "--verify", baseRef], stdout: `${"a".repeat(40)}\n` },
+    { program: "git", args: ["ls-tree", "-r", "-z", baseRef], stdout: lsTreeZ(paths) },
     ...paths.map((path) => ({
       program: "git",
-      args: ["show", `origin/main:${path}`],
+      args: ["show", `${baseRef}:${path}`],
       stdout: options.baseTickets[path] ?? "",
     })),
     {
@@ -158,7 +73,7 @@ function routesFor(
         "--paginate",
         "--jq",
         "[.[] | select(.merged_at != null) | {merged_at, head: {ref: .head.ref}}]",
-        "repos/r3dlex/superman/pulls?state=closed&base=main&per_page=100",
+        `repos/r3dlex/superman/pulls?state=closed&base=${encodeURIComponent(baseBranch)}&per_page=100`,
       ],
       stdout: `${JSON.stringify(options.closedPrs ?? [])}\n`,
     },
@@ -271,8 +186,8 @@ test("next reports when no tickets are eligible and skips closed-PR lookup when 
     { program: "git", args: ["rev-parse", "--verify", "origin/main"], stdout: `${"a".repeat(40)}\n` },
     {
       program: "git",
-      args: ["ls-tree", "-r", "--name-only", "origin/main"],
-      stdout: ".scratch/superman-v0/issues/01-done.md\n",
+      args: ["ls-tree", "-r", "-z", "origin/main"],
+      stdout: lsTreeZ([".scratch/superman-v0/issues/01-done.md"]),
     },
     {
       program: "git",
@@ -435,7 +350,7 @@ test("next handles missing config/host, raw host errors, and default process.env
 
 test("next honors default and custom tracker roots, branch templates, and blank NDJSON lines", async () => {
   const { root, common } = nextFixture();
-  const cfg = JSON.parse(machineUserValid) as Record<string, unknown>;
+  const cfg = JSON.parse(MACHINE_USER_CONFIG) as Record<string, unknown>;
   delete cfg.tracker;
   delete cfg.branches;
   writeFileSync(join(root, "superman.config.json"), JSON.stringify(cfg));
@@ -461,7 +376,7 @@ test("next honors default and custom tracker roots, branch templates, and blank 
     "next: no eligible tickets\n",
   );
 
-  const customCfg = JSON.parse(machineUserValid) as Record<string, unknown>;
+  const customCfg = JSON.parse(MACHINE_USER_CONFIG) as Record<string, unknown>;
   customCfg.tracker = { kind: "local", root: "sub/tracker//" };
   customCfg.branches = { spec: "spec/{slug}", ticket: "work/{slug}-{nn}" };
   writeFileSync(join(root, "superman.config.json"), JSON.stringify(customCfg));
@@ -482,10 +397,16 @@ test("next honors default and custom tracker roots, branch templates, and blank 
   expect(customRes.stdout).toBe("02 sub/tracker/demo/issues/02-two.md — 02: Two\n");
 });
 
-test("next ignores malformed branch templates without placeholders and rejects empty git common-dir", async () => {
+test("next fails closed with exit 2 on invalid branches.ticket templates and rejects empty git common-dir", async () => {
   const { root, common } = nextFixture();
-  const customCfg = JSON.parse(machineUserValid) as Record<string, unknown>;
-  for (const template of ["ticket/{nn}", "ticket/{slug}", "ticket/literal"]) {
+  const customCfg = JSON.parse(MACHINE_USER_CONFIG) as Record<string, unknown>;
+  for (const template of [
+    "ticket/{nn}",
+    "ticket/{slug}",
+    "ticket/literal",
+    "ticket/{slug}/{slug}-{nn}",
+    "ticket/{nn}-{nn}",
+  ]) {
     customCfg.branches = { spec: "spec/{slug}", ticket: template };
     writeFileSync(join(root, "superman.config.json"), JSON.stringify(customCfg));
     const tHost = fakeHost(
@@ -493,19 +414,17 @@ test("next ignores malformed branch templates without placeholders and rejects e
         baseTickets: {
           ".scratch/demo/issues/01-one.md": "# 01: One\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n",
         },
-        openPrs: [
-          { number: 1, head: { ref: "ticket/01" } },
-          { number: 2, head: { ref: "ticket/demo" } },
-          { number: 3, head: { ref: "ticket/literal" } },
-        ],
+        openPrs: [],
       }),
     );
-    expect((await runNext({ cwd: root, host: tHost, env: { PATH: "/bin" } })).stdout).toBe(
-      "01 .scratch/demo/issues/01-one.md — 01: One\n",
-    );
+    expect(await runNext({ cwd: root, host: tHost, env: { PATH: "/bin" } }), template).toEqual({
+      code: 2,
+      stdout: "",
+      stderr: "next: invalid branches.ticket template\n",
+    });
   }
 
-  writeFileSync(join(root, "superman.config.json"), machineUserValid);
+  writeFileSync(join(root, "superman.config.json"), MACHINE_USER_CONFIG);
   expect(
     await runNext({
       cwd: root,
@@ -548,7 +467,7 @@ test("next rejects malformed open and closed forge API responses with exit 2", a
     "[.[] | select(.merged_at != null) | {merged_at, head: {ref: .head.ref}}]",
     "repos/r3dlex/superman/pulls?state=closed&base=main&per_page=100",
   ];
-  for (const stdout of ["[null]\n", '[{"merged_at":"2026-01-01","head":null}]\n']) {
+  for (const stdout of ["not-json\n", "[null]\n", '[{"merged_at":"2026-01-01","head":null}]\n']) {
     const base = {
       ".scratch/demo/issues/01-spec.md": "# 01: Spec\n\n**Blocked by:** spec/a\n\n**Status:** ready-for-agent\n",
     };
@@ -588,10 +507,13 @@ test("ticket readers return null blockedBy for blank headers and ignore ticket-0
     ["ticket/{nn}", "ticket/01"],
     ["ticket/{slug}", "ticket/demo"],
     ["ticket/literal", "ticket/literal"],
+    ["ticket/{slug}/{slug}-{nn}", "ticket/a/b-01"],
   ] as const) {
     const customConfig = { ...config, branches: { spec: "spec/{slug}", ticket: template } };
     const host = fakeHost(routesFor(common, { baseTickets: {}, openPrs: [{ number: 2, head: { ref } }] }));
-    expect(await readOpenTicketPrs({ cwd: root, host, env: { PATH: "/bin" } }, customConfig)).toEqual([]);
+    await expect(readOpenTicketPrs({ cwd: root, host, env: { PATH: "/bin" } }, customConfig)).rejects.toThrow(
+      "invalid branches.ticket template",
+    );
   }
 });
 
@@ -694,4 +616,72 @@ test("next does not fall through to a later Status line when the first Status he
   );
   const result = await run(["next"], { cwd: root, host, env: { PATH: "/bin" } });
   expect(result).toEqual({ code: 0, stdout: "next: no eligible tickets\n", stderr: "" });
+});
+
+test("next isolates spec-scoped claims across specs, encodes baseBranch in forge URLs, and handles ls-tree -z modes", async () => {
+  const { root, common } = nextFixture();
+  const claimsDir = join(common, "superman", "claims");
+  mkdirSync(claimsDir, { recursive: true });
+  writeFileSync(join(claimsDir, "spec-a--08.json"), "{}");
+  writeFileSync(join(claimsDir, "spec-a--00.json"), "{}");
+  writeFileSync(join(claimsDir, "00.json"), "{}");
+
+  const cfg = JSON.parse(MACHINE_USER_CONFIG) as { forge: { baseBranch: string } };
+  cfg.forge.baseBranch = "release/v1";
+  writeFileSync(join(root, "superman.config.json"), JSON.stringify(cfg));
+
+  const routes = routesFor(common, {
+    baseBranch: "release/v1",
+    baseTickets: {
+      ".scratch/spec-a/issues/08-a.md": "# 08: A\n\n**Blocked by:** spec/release-act\n\n**Status:** ready-for-agent\n",
+      ".scratch/spec-b/issues/08-b.md": "# 08: B\n\n**Blocked by:** spec/release-act\n\n**Status:** ready-for-agent\n",
+    },
+    closedPrs: [{ merged_at: "2026-12-04T22:30:00Z", head: { ref: "spec/release-act" } }],
+  });
+  // Include a symlink ticket (mode 120000) in ls-tree -r -z output; it must be ignored.
+  const lsRoute = routes.find((r) => r.args?.[0] === "ls-tree");
+  if (lsRoute) {
+    lsRoute.stdout = `${lsRoute.stdout ?? ""}${lsTreeZ([".scratch/spec-b/issues/09-link.md"], "120000")}`;
+  }
+
+  const result = await runNext({ cwd: root, host: fakeHost(routes), env: { PATH: "/bin" } });
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stdout).toBe("08 .scratch/spec-b/issues/08-b.md — 08: B\n");
+
+  const badTreeHost = fakeHost([
+    { program: "git", args: ["rev-parse", "--git-common-dir"], stdout: `${common}\n` },
+    { program: "git", args: ["rev-parse", "--verify", "origin/release/v1"], stdout: `${"a".repeat(40)}\n` },
+    { program: "git", args: ["ls-tree", "-r", "-z", "origin/release/v1"], stdout: "malformed-without-tab\0" },
+  ]);
+  expect(await runNext({ cwd: root, host: badTreeHost, env: { PATH: "/bin" } })).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "next: cannot read origin/release/v1\n",
+  });
+
+  // Relative --git-common-dir resolves against cwd, and invalid base ticket slugs/filenames are ignored.
+  const relRoutes = routesFor(common, {
+    baseBranch: "release/v1",
+    baseTickets: {
+      ".scratch/./issues/01-dot.md": "# 01: Dot\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n",
+      ".scratch/../issues/02-dotdot.md": "# 02: DotDot\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n",
+      ".scratch/bad slug/issues/03-space.md": "# 03: Space\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n",
+      ".scratch/spec-a/issues/04.md": "# 04: NoDash\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n",
+      ".scratch/spec-a/issues/9007199254740992-huge.md":
+        "# Big\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n",
+      ".scratch/spec-b/issues/08-b.md": "# 08: B\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n",
+    },
+  });
+  relRoutes[0] = { program: "git", args: ["rev-parse", "--git-common-dir"], stdout: ".git\n" };
+  const relResult = await runNext({ cwd: root, host: fakeHost(relRoutes), env: { PATH: "/bin" } });
+  expect(relResult.code, relResult.stderr).toBe(0);
+  expect(relResult.stdout).toBe("08 .scratch/spec-b/issues/08-b.md — 08: B\n");
+
+  expect(parseClaimFilename("spec-a--01.json")).toEqual({ slug: "spec-a", number: 1 });
+  expect(parseClaimFilename("spec-a--00.json")).toBeUndefined();
+  expect(parseClaimFilename("spec-a--9007199254740992.json")).toBeUndefined();
+  expect(parseClaimFilename("bad/spec-a--01.json")).toBeUndefined();
+  expect(parseClaimFilename("01.json")).toEqual({ number: 1 });
+  expect(parseClaimFilename("00.json")).toBeUndefined();
+  expect(parseClaimFilename("9007199254740992.json")).toBeUndefined();
 });

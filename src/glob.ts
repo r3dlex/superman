@@ -53,7 +53,7 @@ function toRegExp(pattern: string): string {
  * A configured branch template such as `ticket/{slug}-{nn}` becomes the
  * pattern it describes. Only the documented placeholders are special.
  */
-export function branchTemplate(template: string): RegExp {
+function branchTemplate(template: string): RegExp {
   const escaped = escapeRegex(template);
   const pattern = escaped.replaceAll("\\{slug\\}", "([A-Za-z0-9._-]+)").replaceAll("\\{nn\\}", "(\\d+)");
   return new RegExp(`^${pattern}$`, "u");
@@ -61,4 +61,32 @@ export function branchTemplate(template: string): RegExp {
 
 export function branchMatches(template: string, branch: string): boolean {
   return branchTemplate(template).test(branch);
+}
+
+export type TicketBranchTemplate = {
+  pattern: RegExp;
+  slugGroup: number;
+  nnGroup: number;
+};
+
+export function compileTicketBranch(rawTemplate: string): TicketBranchTemplate | undefined {
+  // branchTemplate() turns each {slug} and {nn} into a capture group in
+  // left-to-right order and escapes all other parentheses; require each
+  // placeholder exactly once so group indices are unambiguous.
+  const placeholders = [...rawTemplate.matchAll(/\{(slug|nn)\}/gu)].map((match) => match[1]);
+  const slugGroup = placeholders.indexOf("slug") + 1;
+  const nnGroup = placeholders.indexOf("nn") + 1;
+  if (placeholders.length !== 2 || !slugGroup || !nnGroup) return undefined;
+  return { pattern: branchTemplate(rawTemplate), slugGroup, nnGroup };
+}
+
+export function parseTicketBranch(
+  template: TicketBranchTemplate,
+  branch: string,
+): { slug: string; number: number } | undefined {
+  const match = template.pattern.exec(branch);
+  if (!match) return undefined;
+  const number = Number(match[template.nnGroup]);
+  if (!Number.isSafeInteger(number) || number < 1) return undefined;
+  return { slug: match[template.slugGroup] as string, number };
 }

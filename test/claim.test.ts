@@ -1,5 +1,4 @@
 import { execFileSync, spawn } from "node:child_process";
-import { generateKeyPairSync } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -16,43 +15,34 @@ import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, test } from "vitest";
 import { type ClaimFs, DEFAULT_CLAIM_FS, resolveHolderPid, runClaim } from "../src/claim.ts";
+import { claimLiveness, currentHost, parseClaimRecord, parseReclaimLock, readClaimFile } from "../src/claimRecord.ts";
 import { run } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
-import type { Http, HttpRequest } from "../src/identity.ts";
-import { claimLiveness, currentHost, parseClaimRecord, parseTicketId, readClaimFile } from "../src/tickets.ts";
+import { parseTicketId } from "../src/tickets.ts";
+import {
+  APP_NOW,
+  APP_PRIVATE_KEY,
+  APP_TOKEN,
+  fakeAppHttp,
+  fakeHost,
+  fakeHostWithCalls,
+  lsTreeZ,
+  MACHINE_USER_CONFIG,
+  type Route,
+  VALID_CONFIG,
+} from "./support/forgeFixture.ts";
 
 const directories: string[] = [];
 afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-const valid = readFileSync(new URL("./fixtures/config.valid.json", import.meta.url), "utf8");
-const machineUserValid = (() => {
-  const cfg = JSON.parse(valid) as { identity: { agent: unknown } };
-  cfg.identity.agent = { mode: "machine-user", login: "r3dlex-bot" };
-  return JSON.stringify(cfg);
-})();
-const APP_TOKEN = "ghs_installation_token";
-const APP_NOW = 1_700_000_000_000;
-const EXPECTED_PERMISSIONS = {
-  actions: "read",
-  checks: "read",
-  contents: "write",
-  metadata: "read",
-  pull_requests: "write",
-  statuses: "read",
-  workflows: "write",
-};
-const { privateKey: appPrivateKey } = generateKeyPairSync("rsa", {
-  modulusLength: 2048,
-  publicKeyEncoding: { type: "spki", format: "pem" },
-  privateKeyEncoding: { type: "pkcs8", format: "pem" },
-});
 const assets = JSON.parse(readFileSync(new URL("../.superman/ci/tool-assets.json", import.meta.url), "utf8")) as {
   deno: { version: string };
 };
 const NOW = 1_764_846_000_000;
 const TICKET_08 = ".scratch/superman-v0/issues/08-pinned-pocock-skills-and-next.md";
+const CLAIM_08_FILE = "superman-v0--08.json";
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, {
@@ -133,7 +123,7 @@ function createWorktreeRaceFixture() {
   git(repo, "config", "user.email", "fixture@example.test");
   git(repo, "config", "user.name", "fixture");
   git(repo, "config", "commit.gpgsign", "false");
-  writeFileSync(join(repo, "superman.config.json"), machineUserValid);
+  writeFileSync(join(repo, "superman.config.json"), MACHINE_USER_CONFIG);
   mkdirSync(join(repo, ".scratch", "superman-v0", "issues"), { recursive: true });
   writeFileSync(
     join(repo, TICKET_08),
@@ -200,7 +190,7 @@ test("two concurrent claim processes across main and linked worktree yield one w
 
   const commonDir = git(worktree, "rev-parse", "--git-common-dir");
   const resolvedCommon = commonDir.startsWith("/") ? commonDir : join(worktree, commonDir);
-  const claimFile = join(resolvedCommon, "superman", "claims", "08.json");
+  const claimFile = join(resolvedCommon, "superman", "claims", CLAIM_08_FILE);
   expect(existsSync(claimFile)).toBe(true);
 
   const stealLive = await spawnAsync(deno, denoClaimArgs("08", ["--reclaim"]), { cwd: worktree, env });
@@ -212,83 +202,15 @@ test("two concurrent claim processes across main and linked worktree yield one w
   expect(existsSync(claimFile)).toBe(false);
 });
 
-type Route = { program: string; args?: string[]; stdout?: string; stderr?: string; code?: number };
-type RecordedCall = { program: string; args: string[]; env: Record<string, string> };
-
-function fakeHostWithCalls(routes: Route[]): { host: ExecHost; calls: RecordedCall[] } {
-  const calls: RecordedCall[] = [];
-  const stream = (value: string) =>
-    new ReadableStream<Uint8Array>({
-      start(controller) {
-        if (value) controller.enqueue(new TextEncoder().encode(value));
-        controller.close();
-      },
-    });
-  class FakeCommand {
-    private readonly route: Route;
-    constructor(program: string, options: { args: string[]; env?: Record<string, string> }) {
-      calls.push({ program, args: options.args, env: options.env ?? {} });
-      const route = routes.findLast(
-        (entry) =>
-          (entry.program === program || program.endsWith(`/${entry.program}`)) &&
-          (entry.args === undefined || entry.args.join("\u0000") === options.args.join("\u0000")),
-      );
-      this.route = route ?? { program, code: 1, stderr: `unexpected ${program} ${options.args.join(" ")}` };
-    }
-    spawn() {
-      return {
-        pid: 1,
-        stdout: stream(this.route.stdout ?? ""),
-        stderr: stream(this.route.stderr ?? ""),
-        status: Promise.resolve({ code: this.route.code ?? 0, signal: null }),
-        kill() {},
-      };
-    }
-  }
-  return { host: { Command: FakeCommand as unknown as ExecHost["Command"], kill() {}, cwd: () => "/fake" }, calls };
-}
-
-function fakeHost(routes: Route[]): ExecHost {
-  return fakeHostWithCalls(routes).host;
-}
-
-function fakeAppHttp(overrides: Record<string, { status?: number; body: unknown }> = {}): Http {
-  const all: Record<string, { status?: number; body: unknown }> = {
-    "https://api.github.com/app": { body: { id: 123456, slug: "r3dlex-superman-bot" } },
-    "https://api.github.com/app/installations?per_page=100": {
-      body: [{ id: 99, app_id: 123456, account: { login: "r3dlex" }, permissions: EXPECTED_PERMISSIONS }],
-    },
-    "https://api.github.com/app/installations/99": {
-      body: { id: 99, app_id: 123456, account: { login: "r3dlex" }, permissions: EXPECTED_PERMISSIONS },
-    },
-    "https://api.github.com/app/installations/99/access_tokens": {
-      body: {
-        token: APP_TOKEN,
-        expires_at: new Date(APP_NOW + 3_600_000).toISOString(),
-        permissions: EXPECTED_PERMISSIONS,
-      },
-    },
-    "https://api.github.com/installation/repositories?per_page=100&page=1": {
-      body: { total_count: 1, repositories: [{ full_name: "r3dlex/superman" }] },
-    },
-    ...overrides,
-  };
-  return async (url: string, _init: HttpRequest) => {
-    const route = all[url];
-    if (!route) return { status: 404, text: async () => JSON.stringify({ message: "not found" }) };
-    return { status: route.status ?? 200, text: async () => JSON.stringify(route.body) };
-  };
-}
-
 function claimFixture(mode: "machine-user" | "app" = "machine-user") {
   const root = mkdtempSync(join(tmpdir(), "superman-claim-unit-"));
   directories.push(root);
   const common = join(root, ".git");
   mkdirSync(common, { recursive: true });
-  writeFileSync(join(root, "superman.config.json"), mode === "app" ? valid : machineUserValid);
+  writeFileSync(join(root, "superman.config.json"), mode === "app" ? VALID_CONFIG : MACHINE_USER_CONFIG);
   const keyPath = join(root, "app.pem");
   if (mode === "app") {
-    writeFileSync(keyPath, appPrivateKey);
+    writeFileSync(keyPath, APP_PRIVATE_KEY);
     chmodSync(keyPath, 0o600);
   }
   return { root, common, keyPath };
@@ -305,7 +227,7 @@ function baseRoutes(
   return [
     { program: "git", args: ["rev-parse", "--git-common-dir"], stdout: `${common}\n` },
     { program: "git", args: ["rev-parse", "--verify", "origin/main"], stdout: `${"a".repeat(40)}\n` },
-    { program: "git", args: ["ls-tree", "-r", "--name-only", "origin/main"], stdout: `${baseFiles.join("\n")}\n` },
+    { program: "git", args: ["ls-tree", "-r", "-z", "origin/main"], stdout: lsTreeZ(baseFiles) },
     { program: "git", args: ["show", `origin/main:${baseFiles[0] ?? TICKET_08}`], stdout: ticketBody },
     {
       program: "gh",
@@ -329,9 +251,9 @@ test("live, foreign-host, and corrupted claims fail closed on --reclaim", async 
   const first = await run(["claim", "08"], { cwd: root, host, env, now: () => NOW });
   expect(first.code, first.stderr).toBe(0);
   const claimsDir = join(common, "superman", "claims");
-  expect(readdirSync(claimsDir)).toEqual(["08.json"]);
+  expect(readdirSync(claimsDir)).toEqual([CLAIM_08_FILE]);
 
-  const claimPath = join(claimsDir, "08.json");
+  const claimPath = join(claimsDir, CLAIM_08_FILE);
   expect(JSON.parse(readFileSync(claimPath, "utf8"))).toMatchObject({
     schema: "superman.claim/1",
     number: 8,
@@ -369,7 +291,7 @@ test("dead same-host claims require explicit --reclaim, clean temporary files, a
   const host = fakeHost(baseRoutes(common));
   const env = { PATH: "/bin", HOSTNAME: "host-a" };
   const claimsDir = join(common, "superman", "claims");
-  const claimPath = join(claimsDir, "08.json");
+  const claimPath = join(claimsDir, CLAIM_08_FILE);
 
   expect((await run(["claim", "08"], { cwd: root, host, env, now: () => NOW })).code).toBe(0);
   const saved = JSON.parse(readFileSync(claimPath, "utf8")) as Record<string, unknown>;
@@ -383,7 +305,7 @@ test("dead same-host claims require explicit --reclaim, clean temporary files, a
 
   const recovered = await run(["claim", "08", "--reclaim"], { cwd: root, host, env, now: () => NOW + 5000 });
   expect(recovered.code, recovered.stderr).toBe(0);
-  expect(readdirSync(claimsDir)).toEqual(["08.json"]);
+  expect(readdirSync(claimsDir)).toEqual([CLAIM_08_FILE]);
 
   const released = await run(["claim", "08", "--release"], { cwd: root, host, env });
   expect(released).toEqual({ code: 0, stdout: "claim: released ticket 08\n", stderr: "" });
@@ -433,6 +355,18 @@ test("claim validates base and brought ticket paths including leading ./ normali
   expect(midDotSlash.code).toBe(1);
   expect(midDotSlash.stderr).toContain(`already exists on base as ${TICKET_08}`);
 
+  const wrongBasename = await run(["claim", "08-new-bugfix.md"], { cwd: root, host, env });
+  expect(wrongBasename.code).toBe(1);
+  expect(wrongBasename.stderr).toContain(`already exists on base as ${TICKET_08}`);
+
+  const dotWrongBasename = await run(["claim", "./08-new-bugfix.md"], { cwd: root, host, env });
+  expect(dotWrongBasename.code).toBe(1);
+  expect(dotWrongBasename.stderr).toContain(`already exists on base as ${TICKET_08}`);
+
+  const trailingDigitsName = await run(["claim", "08-01"], { cwd: root, host, env });
+  expect(trailingDigitsName.code).toBe(1);
+  expect(trailingDigitsName.stderr).toContain(`already exists on base as ${TICKET_08}`);
+
   const broughtByPath = await run(["claim", ".scratch/superman-v0/issues/79-brought.md"], { cwd: root, host, env });
   expect(broughtByPath.code, broughtByPath.stderr).toBe(0);
   const broughtRecord = JSON.parse(readFileSync(join(common, "superman", "claims", "79.json"), "utf8")) as {
@@ -443,6 +377,21 @@ test("claim validates base and brought ticket paths including leading ./ normali
   expect(broughtRecord.brought).toBe(true);
   expect(broughtRecord.ticket).toBe("79");
   expect(Number.isNaN(Date.parse(broughtRecord.claimedAt))).toBe(false);
+  expect(
+    (await run(["claim", ".scratch/superman-v0/issues/79-brought.md", "--release"], { cwd: root, host, env })).code,
+  ).toBe(0);
+  expect(existsSync(join(common, "superman", "claims", "79.json"))).toBe(false);
+
+  const exactBasename = await run(["claim", "08-pinned-pocock-skills-and-next.md"], {
+    cwd: root,
+    host,
+    env,
+    now: () => NOW,
+  });
+  expect(exactBasename.code, exactBasename.stderr).toBe(0);
+  expect(
+    (await run(["claim", "08-pinned-pocock-skills-and-next.md", "--release"], { cwd: root, host, env })).code,
+  ).toBe(0);
 
   const exactPath = await run(["claim", `./${TICKET_08}`], { cwd: root, host, env, now: () => NOW });
   expect(exactPath.code, exactPath.stderr).toBe(0);
@@ -512,7 +461,7 @@ test("claim rejects ambiguous multi-spec ticket numbers unless a path disambigua
   const host = fakeHost([
     { program: "git", args: ["rev-parse", "--git-common-dir"], stdout: `${common}\n` },
     { program: "git", args: ["rev-parse", "--verify", "origin/main"], stdout: `${"a".repeat(40)}\n` },
-    { program: "git", args: ["ls-tree", "-r", "--name-only", "origin/main"], stdout: `${pathA}\n${pathB}\n` },
+    { program: "git", args: ["ls-tree", "-r", "-z", "origin/main"], stdout: lsTreeZ([pathA, pathB]) },
     { program: "git", args: ["show", `origin/main:${pathA}`], stdout: body },
     { program: "git", args: ["show", `origin/main:${pathB}`], stdout: body },
     {
@@ -545,7 +494,7 @@ function staleClaimFixture() {
   const host = fakeHost(baseRoutes(common));
   const env = { PATH: "/bin", HOSTNAME: "host-a" };
   const claimsDir = join(common, "superman", "claims");
-  const claimPath = join(claimsDir, "08.json");
+  const claimPath = join(claimsDir, CLAIM_08_FILE);
   const staleRecord = {
     schema: "superman.claim/1",
     number: 8,
@@ -600,16 +549,22 @@ test("claim surfaces non-EEXIST write/release/reclaim-lock errors with exit 2 an
 
   resetStale();
   const lockPath = `${claimPath}.reclaim.lock`;
-  writeFileSync(lockPath, "");
+  writeFileSync(
+    lockPath,
+    JSON.stringify({ pid: process.pid, hostname: "host-a", createdAt: new Date(NOW).toISOString() }),
+  );
   const lockBusy = await runClaim({ cwd: root, host, env, ticket: "08", reclaim: true, now: () => NOW });
   expect(lockBusy.code).toBe(1);
-  expect(lockBusy.stderr).toContain("already being reclaimed by another worker");
+  expect(lockBusy.stderr).toContain("already being reclaimed or released");
+  const releaseBusy = await runClaim({ cwd: root, host, env, ticket: "08", release: true, now: () => NOW });
+  expect(releaseBusy.code).toBe(1);
+  expect(releaseBusy.stderr).toContain("already being reclaimed or released");
   rmSync(lockPath);
 
   const lockFailFs: ClaimFs = {
     ...DEFAULT_CLAIM_FS,
     writeExclusive(path: string, content: string) {
-      if (path.endsWith(".reclaim.lock")) throw errno("ENOSPC", "disk full");
+      if (path.includes(".reclaim.lock")) throw errno("ENOSPC", "disk full");
       DEFAULT_CLAIM_FS.writeExclusive(path, content);
     },
   };
@@ -734,10 +689,10 @@ test("reclaim restores a concurrent winner on rawAfter mismatch and fails if ano
   expect(writeCalls).toBe(2);
   expect(swapped.stderr).toContain(`already claimed by pid ${process.pid} on host-a`);
   expect(readFileSync(claimPath, "utf8")).toBe(freshText);
-  expect(readdirSync(claimsDir)).toEqual(["08.json"]);
+  expect(readdirSync(claimsDir)).toEqual([CLAIM_08_FILE]);
 
   resetStale();
-  let linkCalls = 0;
+  let claimLinkCalls = 0;
   const secondRace = await runClaim({
     cwd: root,
     host,
@@ -748,8 +703,10 @@ test("reclaim restores a concurrent winner on rawAfter mismatch and fails if ano
     fs: {
       ...DEFAULT_CLAIM_FS,
       link(existingPath: string, newPath: string) {
-        linkCalls += 1;
-        if (linkCalls === 2) writeFileSync(newPath, freshText);
+        if (newPath === claimPath) {
+          claimLinkCalls += 1;
+          if (claimLinkCalls === 2) writeFileSync(newPath, freshText);
+        }
         DEFAULT_CLAIM_FS.link(existingPath, newPath);
       },
     },
@@ -764,6 +721,8 @@ test("ticket and host helpers validate holder pid, ticket IDs, host fallbacks, a
   expect(resolveHolderPid(0, 99)).toBe(99);
 
   expect(parseTicketId("01")).toBe(1);
+  expect(parseTicketId("9007199254740991")).toBe(Number.MAX_SAFE_INTEGER);
+  expect(parseTicketId("9007199254740992")).toBeUndefined();
   expect(parseTicketId("00")).toBeUndefined();
   expect(parseTicketId("abc")).toBeUndefined();
   expect(parseTicketId("x08-foo")).toBeUndefined();
@@ -820,12 +779,14 @@ test("parseClaimRecord and readClaimFile validate every field and tolerate missi
     { ...validRecord, number: "1" },
     { ...validRecord, number: 1.5 },
     { ...validRecord, number: 0 },
+    { ...validRecord, number: 9007199254740992 },
     { ...validRecord, ticket: 8 },
     { ...validRecord, brought: "false" },
     { ...validRecord, worktree: 8 },
     { ...validRecord, pid: "1" },
     { ...validRecord, pid: 1.5 },
     { ...validRecord, pid: 0 },
+    { ...validRecord, pid: 9007199254740992 },
     { ...validRecord, hostname: 8 },
     { ...validRecord, hostname: "" },
     { ...validRecord, claimedAt: 8 },
@@ -841,12 +802,28 @@ test("parseClaimRecord and readClaimFile validate every field and tolerate missi
   const validPath = join(tempDir, "01.json");
   writeFileSync(validPath, JSON.stringify(validRecord));
   expect(readClaimFile(validPath)).toEqual(validRecord);
+
+  const validLock = { pid: 42, hostname: "h1", createdAt: new Date(NOW).toISOString() };
+  expect(parseReclaimLock(JSON.stringify(validLock))).toEqual(validLock);
+  for (const badLock of [
+    "{bad",
+    "null",
+    JSON.stringify({ ...validLock, pid: 0 }),
+    JSON.stringify({ ...validLock, pid: 1.5 }),
+    JSON.stringify({ ...validLock, pid: 9007199254740992 }),
+    JSON.stringify({ ...validLock, hostname: "" }),
+    JSON.stringify({ ...validLock, hostname: 12 }),
+    JSON.stringify({ ...validLock, createdAt: "" }),
+    JSON.stringify({ ...validLock, createdAt: 12 }),
+  ]) {
+    expect(parseReclaimLock(badLock), badLock).toBeUndefined();
+  }
 });
 
 test("claim mints App installation token in app mode, passes GH_TOKEN to gh api, and fails closed on IdentityError", async () => {
   const { root, common, keyPath } = claimFixture("app");
   const routes = baseRoutes(common);
-  const claimPath = join(common, "superman", "claims", "08.json");
+  const claimPath = join(common, "superman", "claims", CLAIM_08_FILE);
 
   // Missing SUPERMAN_APP_KEY_PATH fails closed with exit 1, no gh call, no claim file.
   const missingHost = fakeHostWithCalls(routes);
@@ -854,7 +831,7 @@ test("claim mints App installation token in app mode, passes GH_TOKEN to gh api,
     cwd: root,
     host: missingHost.host,
     env: { PATH: "/bin", HOSTNAME: "host-a" },
-    http: fakeAppHttp(),
+    http: fakeAppHttp().http,
     now: () => APP_NOW,
   });
   expect(missing.code).toBe(1);
@@ -868,7 +845,7 @@ test("claim mints App installation token in app mode, passes GH_TOKEN to gh api,
     cwd: root,
     host: failHost.host,
     env: { PATH: "/bin", HOSTNAME: "host-a", SUPERMAN_APP_KEY_PATH: keyPath },
-    http: fakeAppHttp({ "https://api.github.com/app": { status: 500, body: { message: "boom" } } }),
+    http: fakeAppHttp({ "https://api.github.com/app": { status: 500, body: { message: "boom" } } }).http,
     now: () => APP_NOW,
   });
   expect(apiFail.code).toBe(2);
@@ -882,7 +859,7 @@ test("claim mints App installation token in app mode, passes GH_TOKEN to gh api,
     cwd: root,
     host: okHost.host,
     env: { PATH: "/bin", HOSTNAME: "host-a", SUPERMAN_APP_KEY_PATH: keyPath },
-    http: fakeAppHttp(),
+    http: fakeAppHttp().http,
     now: () => APP_NOW,
   });
   expect(ok.code, ok.stderr).toBe(0);
@@ -939,7 +916,7 @@ test("claim scopes open-PR conflict checks by spec slug when the base ticket slu
   const host = fakeHost([
     { program: "git", args: ["rev-parse", "--git-common-dir"], stdout: `${common}\n` },
     { program: "git", args: ["rev-parse", "--verify", "origin/main"], stdout: `${"a".repeat(40)}\n` },
-    { program: "git", args: ["ls-tree", "-r", "--name-only", "origin/main"], stdout: `${pathA}\n${pathB}\n` },
+    { program: "git", args: ["ls-tree", "-r", "-z", "origin/main"], stdout: lsTreeZ([pathA, pathB]) },
     { program: "git", args: ["show", `origin/main:${pathA}`], stdout: body },
     { program: "git", args: ["show", `origin/main:${pathB}`], stdout: body },
     {
@@ -961,4 +938,287 @@ test("claim scopes open-PR conflict checks by spec slug when the base ticket slu
 
   const allowedA = await runClaim({ cwd: root, host, env: { PATH: "/bin", HOSTNAME: "host-a" }, ticket: pathA });
   expect(allowedA.code, allowedA.stderr).toBe(0);
+});
+
+test("reclaim and release recover stale same-host .reclaim.lock, fail closed on foreign/corrupt locks, and serialize --release", async () => {
+  const { root, host, env, claimsDir, claimPath, resetStale } = staleClaimFixture();
+  const lockPath = `${claimPath}.reclaim.lock`;
+
+  // Stale same-host .reclaim.lock is recovered by --reclaim.
+  resetStale();
+  const deadLock = JSON.stringify({ pid: deadPid(), hostname: "host-a", createdAt: new Date(NOW).toISOString() });
+  writeFileSync(lockPath, deadLock);
+  const recoveredReclaim = await runClaim({ cwd: root, host, env, ticket: "08", reclaim: true, now: () => NOW + 10 });
+  expect(recoveredReclaim.code, recoveredReclaim.stderr).toBe(0);
+  expect(readdirSync(claimsDir)).toEqual([CLAIM_08_FILE]);
+
+  // Stale same-host .reclaim.lock is also recovered by --release, which serializes under .reclaim.lock.
+  writeFileSync(lockPath, deadLock);
+  const ops: string[] = [];
+  const trackingFs: ClaimFs = {
+    ...DEFAULT_CLAIM_FS,
+    link(existingPath: string, newPath: string) {
+      ops.push(`link:${newPath}`);
+      DEFAULT_CLAIM_FS.link(existingPath, newPath);
+    },
+    unlink(path: string) {
+      ops.push(`unlink:${path}`);
+      DEFAULT_CLAIM_FS.unlink(path);
+    },
+  };
+  const recoveredRelease = await runClaim({
+    cwd: root,
+    host,
+    env,
+    ticket: "08",
+    release: true,
+    now: () => NOW + 11,
+    fs: trackingFs,
+  });
+  expect(recoveredRelease.code, recoveredRelease.stderr).toBe(0);
+  expect(existsSync(claimPath)).toBe(false);
+  expect(existsSync(lockPath)).toBe(false);
+  const lockAcquireIdx = ops.lastIndexOf(`link:${lockPath}`);
+  const claimUnlinkIdx = ops.indexOf(`unlink:${claimPath}`);
+  const lockReleaseIdx = ops.lastIndexOf(`unlink:${lockPath}`);
+  expect(lockAcquireIdx).toBeGreaterThan(-1);
+  expect(claimUnlinkIdx).toBeGreaterThan(lockAcquireIdx);
+  expect(lockReleaseIdx).toBeGreaterThan(claimUnlinkIdx);
+
+  // Foreign-host and corrupt .reclaim.lock fail closed on both --reclaim and --release.
+  resetStale();
+  writeFileSync(
+    lockPath,
+    JSON.stringify({ pid: deadPid(), hostname: "host-other", createdAt: new Date(NOW).toISOString() }),
+  );
+  const foreignReclaim = await runClaim({ cwd: root, host, env, ticket: "08", reclaim: true, now: () => NOW + 12 });
+  expect(foreignReclaim.code).toBe(1);
+  expect(foreignReclaim.stderr).toContain("reclaim lock cannot be proven stale");
+  expect(foreignReclaim.stderr).toContain("on host-other");
+  const foreignRelease = await runClaim({ cwd: root, host, env, ticket: "08", release: true, now: () => NOW + 12 });
+  expect(foreignRelease.code).toBe(1);
+  expect(foreignRelease.stderr).toContain("reclaim lock cannot be proven stale");
+  expect(foreignRelease.stderr).toContain("on host-other");
+
+  writeFileSync(lockPath, "{corrupt");
+  const corruptReclaim = await runClaim({ cwd: root, host, env, ticket: "08", reclaim: true, now: () => NOW + 13 });
+  expect(corruptReclaim.code).toBe(1);
+  expect(corruptReclaim.stderr).toContain("reclaim lock cannot be proven stale");
+  expect(corruptReclaim.stderr).toContain("an unreadable reclaim lock");
+  const corruptRelease = await runClaim({ cwd: root, host, env, ticket: "08", release: true, now: () => NOW + 13 });
+  expect(corruptRelease.code).toBe(1);
+  expect(corruptRelease.stderr).toContain("reclaim lock cannot be proven stale");
+  expect(corruptRelease.stderr).toContain("an unreadable reclaim lock");
+  rmSync(lockPath);
+});
+
+test("multi-spec claims stay isolated per spec in claim, reclaim, and release", async () => {
+  const { root, common } = claimFixture();
+  const pathA = ".scratch/spec-a/issues/08-a.md";
+  const pathB = ".scratch/spec-b/issues/08-b.md";
+  const body = "# 08: Spec\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n";
+  const env = { PATH: "/bin", HOSTNAME: "host-a" };
+  const host = fakeHost([
+    { program: "git", args: ["rev-parse", "--git-common-dir"], stdout: `${common}\n` },
+    { program: "git", args: ["rev-parse", "--verify", "origin/main"], stdout: `${"a".repeat(40)}\n` },
+    { program: "git", args: ["ls-tree", "-r", "-z", "origin/main"], stdout: lsTreeZ([pathA, pathB]) },
+    { program: "git", args: ["show", `origin/main:${pathA}`], stdout: body },
+    { program: "git", args: ["show", `origin/main:${pathB}`], stdout: body },
+    {
+      program: "gh",
+      args: [
+        "api",
+        "--paginate",
+        "--jq",
+        "[.[] | {number, head: {ref: .head.ref}}]",
+        "repos/r3dlex/superman/pulls?state=open&per_page=100",
+      ],
+      stdout: "[]\n",
+    },
+  ]);
+
+  expect((await runClaim({ cwd: root, host, env, ticket: pathA, now: () => NOW })).code).toBe(0);
+  expect((await runClaim({ cwd: root, host, env, ticket: pathB, now: () => NOW })).code).toBe(0);
+  const claimsDir = join(common, "superman", "claims");
+  expect(readdirSync(claimsDir).sort()).toEqual(["spec-a--08.json", "spec-b--08.json"]);
+
+  // Bare number release refuses when multiple specs hold ticket 08.
+  const ambiguousRelease = await runClaim({ cwd: root, host, env, ticket: "08", release: true });
+  expect(ambiguousRelease.code).toBe(1);
+  expect(ambiguousRelease.stderr).toContain("multiple specs");
+
+  // Full path with mid ./ does not match; leading ./ releases only spec-a, leaving spec-b intact.
+  const midDotRelease = await runClaim({
+    cwd: root,
+    host,
+    env,
+    ticket: ".scratch/spec-a/./issues/08-a.md",
+    release: true,
+  });
+  expect(midDotRelease.code).toBe(1);
+  expect(midDotRelease.stderr).toContain("not claimed");
+
+  const releaseA = await runClaim({ cwd: root, host, env, ticket: `./${pathA}`, release: true });
+  expect(releaseA.code, releaseA.stderr).toBe(0);
+  expect(readdirSync(claimsDir)).toEqual(["spec-b--08.json"]);
+
+  // Wrong basename or trailing-digits name does not release spec-b; exact basename does.
+  const wrongRelease = await runClaim({ cwd: root, host, env, ticket: "08-a.md", release: true });
+  expect(wrongRelease.code).toBe(1);
+  expect(wrongRelease.stderr).toContain("not claimed");
+  const trailingRelease = await runClaim({ cwd: root, host, env, ticket: "08-01", release: true });
+  expect(trailingRelease.code).toBe(1);
+  expect(trailingRelease.stderr).toContain("not claimed");
+  expect(readdirSync(claimsDir)).toEqual(["spec-b--08.json"]);
+
+  const rightRelease = await runClaim({ cwd: root, host, env, ticket: "08-b.md", release: true });
+  expect(rightRelease.code, rightRelease.stderr).toBe(0);
+  expect(readdirSync(claimsDir)).toEqual([]);
+
+  // Same basename across two specs is refused as ambiguous.
+  const dupA = ".scratch/spec-a/issues/09-same.md";
+  const dupB = ".scratch/spec-b/issues/09-same.md";
+  const dupHost = fakeHost([
+    { program: "git", args: ["rev-parse", "--git-common-dir"], stdout: `${common}\n` },
+    { program: "git", args: ["rev-parse", "--verify", "origin/main"], stdout: `${"a".repeat(40)}\n` },
+    { program: "git", args: ["ls-tree", "-r", "-z", "origin/main"], stdout: lsTreeZ([dupA, dupB]) },
+    { program: "git", args: ["show", `origin/main:${dupA}`], stdout: body },
+    { program: "git", args: ["show", `origin/main:${dupB}`], stdout: body },
+    {
+      program: "gh",
+      args: [
+        "api",
+        "--paginate",
+        "--jq",
+        "[.[] | {number, head: {ref: .head.ref}}]",
+        "repos/r3dlex/superman/pulls?state=open&per_page=100",
+      ],
+      stdout: "[]\n",
+    },
+  ]);
+  const dupBasename = await runClaim({ cwd: root, host: dupHost, env, ticket: "09-same.md" });
+  expect(dupBasename.code).toBe(1);
+  expect(dupBasename.stderr).toContain(`ambiguous across specs: ${dupA}, ${dupB}`);
+
+  // Releasing an unclaimed tracker path reports not claimed.
+  const unclaimedPath = await runClaim({ cwd: root, host, env, ticket: pathA, release: true });
+  expect(unclaimedPath.code).toBe(1);
+  expect(unclaimedPath.stderr).toContain("ticket 08 is not claimed");
+
+  // Releasing with non-tracker paths and duplicate basenames across specs.
+  expect((await runClaim({ cwd: root, host: dupHost, env, ticket: dupA, now: () => NOW })).code).toBe(0);
+  expect((await runClaim({ cwd: root, host: dupHost, env, ticket: dupB, now: () => NOW })).code).toBe(0);
+  const dupBaseRelease = await runClaim({ cwd: root, host: dupHost, env, ticket: "09-same.md", release: true });
+  expect(dupBaseRelease.code).toBe(1);
+  expect(dupBaseRelease.stderr).toContain("multiple specs");
+
+  // Corrupt claim file is ignored by basename release; non-tracker path matches exact ticket or refuses.
+  writeFileSync(join(claimsDir, "spec-c--09.json"), "{corrupt");
+  const badOutsidePath = await runClaim({ cwd: root, host: dupHost, env, ticket: "other/09-same.md", release: true });
+  expect(badOutsidePath.code).toBe(1);
+  expect(badOutsidePath.stderr).toContain("not claimed");
+
+  writeFileSync(
+    join(claimsDir, "11.json"),
+    JSON.stringify({
+      schema: "superman.claim/1",
+      number: 11,
+      ticket: "custom/11-ext.md",
+      brought: true,
+      worktree: root,
+      pid: process.pid,
+      hostname: "host-a",
+      claimedAt: new Date(NOW).toISOString(),
+    }),
+  );
+  const customPathRelease = await runClaim({
+    cwd: root,
+    host: dupHost,
+    env,
+    ticket: "custom/11-ext.md",
+    release: true,
+  });
+  expect(customPathRelease.code, customPathRelease.stderr).toBe(0);
+  expect(existsSync(join(claimsDir, "11.json"))).toBe(false);
+
+  // Releasing with config.tracker omitted defaults tracker root to .scratch.
+  const noTrackerCfg = JSON.parse(MACHINE_USER_CONFIG) as Record<string, unknown>;
+  delete noTrackerCfg.tracker;
+  writeFileSync(join(root, "superman.config.json"), JSON.stringify(noTrackerCfg));
+  const releaseDupA = await runClaim({ cwd: root, host: dupHost, env, ticket: dupA, release: true });
+  expect(releaseDupA.code, releaseDupA.stderr).toBe(0);
+});
+
+test("reclaim lock recovery handles unreadable locks, ENOENT/rename races, and final-link contention", async () => {
+  const { root, host, env, claimPath, resetStale } = staleClaimFixture();
+  const lockPath = `${claimPath}.reclaim.lock`;
+  const deadLock = JSON.stringify({ pid: deadPid(), hostname: "host-a", createdAt: new Date(NOW).toISOString() });
+  const liveLock = JSON.stringify({ pid: process.pid, hostname: "host-a", createdAt: new Date(NOW).toISOString() });
+
+  // Unreadable .reclaim.lock (EACCES) fails closed.
+  resetStale();
+  writeFileSync(lockPath, deadLock);
+  const unreadableLock = await runClaim({
+    cwd: root,
+    host,
+    env,
+    ticket: "08",
+    reclaim: true,
+    now: () => NOW + 20,
+    fs: {
+      ...DEFAULT_CLAIM_FS,
+      readUtf8(path: string) {
+        if (path === lockPath) throw errno("EACCES", "lock unreadable");
+        return DEFAULT_CLAIM_FS.readUtf8(path);
+      },
+    },
+  });
+  expect(unreadableLock.code).toBe(1);
+  expect(unreadableLock.stderr).toContain("reclaim lock is unreadable");
+
+  // Concurrent swap of .reclaim.lock between readUtf8 and rename restores live lock and fails closed.
+  writeFileSync(lockPath, deadLock);
+  const swappedLock = await runClaim({
+    cwd: root,
+    host,
+    env,
+    ticket: "08",
+    reclaim: true,
+    now: () => NOW + 21,
+    fs: {
+      ...DEFAULT_CLAIM_FS,
+      rename(oldPath: string, newPath: string) {
+        if (oldPath === lockPath) writeFileSync(oldPath, liveLock);
+        DEFAULT_CLAIM_FS.rename(oldPath, newPath);
+      },
+    },
+  });
+  expect(swappedLock.code).toBe(1);
+  expect(swappedLock.stderr).toContain("already being reclaimed or released");
+  expect(readFileSync(lockPath, "utf8")).toBe(liveLock);
+
+  // Another worker acquiring .reclaim.lock right after stale lock removal fails closed on final lock link.
+  writeFileSync(lockPath, deadLock);
+  let lockLinkCalls = 0;
+  const secondLockRace = await runClaim({
+    cwd: root,
+    host,
+    env,
+    ticket: "08",
+    reclaim: true,
+    now: () => NOW + 22,
+    fs: {
+      ...DEFAULT_CLAIM_FS,
+      link(existingPath: string, newPath: string) {
+        if (newPath === lockPath) {
+          lockLinkCalls += 1;
+          if (lockLinkCalls === 2) writeFileSync(newPath, liveLock);
+        }
+        DEFAULT_CLAIM_FS.link(existingPath, newPath);
+      },
+    },
+  });
+  expect(secondLockRace.code).toBe(1);
+  expect(secondLockRace.stderr).toContain("already being reclaimed or released");
+  rmSync(lockPath, { force: true });
 });

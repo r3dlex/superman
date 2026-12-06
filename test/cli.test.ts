@@ -21,16 +21,19 @@ test("--version prints the reviewed version and exits 0", async () => {
   expect(await run(["--version"])).toEqual({ code: 0, stdout: "superman 0.0.0\n", stderr: "" });
 });
 
-test.each<[readonly string[]]>([[[]], [["--version", "extra"]], [["no-such-command"]], [["--no-such-flag"]]])(
-  "arguments %j print the usage and exit 2",
-  async (args) => {
-    expect(await run(args)).toEqual({
-      code: 2,
-      stdout: "",
-      stderr: USAGE,
-    });
-  },
-);
+test.each<[readonly string[]]>([
+  [[]],
+  [["--version", "extra"]],
+  [["doctor", "extra"]],
+  [["no-such-command"]],
+  [["--no-such-flag"]],
+])("arguments %j print the usage and exit 2", async (args) => {
+  expect(await run(args)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: USAGE,
+  });
+});
 
 test("pr open without exactly one ticket prints the usage", async () => {
   expect(await run(["pr", "open"])).toEqual({ code: 2, stdout: "", stderr: USAGE });

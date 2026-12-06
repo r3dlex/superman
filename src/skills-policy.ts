@@ -10,7 +10,7 @@ import { formatLockError, type Lock, loadLock } from "./lock.ts";
 
 export type { SkillsConfig };
 
-const FORBIDDEN_SKILL = "implement-spec";
+export const FORBIDDEN_SKILL = "implement-spec";
 export const POCOCK_REPO = "mattpocock/skills";
 const SKILL_NAME_PATTERN = /^[A-Za-z0-9._-]+$/u;
 const SHA256_DIGEST = /^sha256-[a-f0-9]{64}$/u;
@@ -38,6 +38,9 @@ export type Marketplace = {
   plugins: MarketplacePlugin[];
   raw: Record<string, unknown>;
 };
+
+export type DirectoryRootState = { state: "missing" } | { state: "directory" } | { state: "invalid"; issue: string };
+export type RegularFileState = { state: "missing" } | { state: "file" } | { state: "invalid"; issue: string };
 
 export function sha256Bytes(bytes: Buffer | string): string {
   return `sha256-${createHash("sha256").update(bytes).digest("hex")}`;
@@ -71,10 +74,19 @@ export function homeDir(env: Record<string, string | undefined>, getHome: () => 
   }
 }
 
+export function resolveClaudeConfigDir(
+  env: Record<string, string | undefined>,
+  getHome: () => string = homedir,
+): string | undefined {
+  if (env.CLAUDE_CONFIG_DIR) return env.CLAUDE_CONFIG_DIR;
+  const home = homeDir(env, getHome);
+  return home ? join(home, ".claude") : undefined;
+}
+
 function normalizePocockUrl(url: string): string {
   return url
     .trim()
-    .replace(/^https?:\/\/github\.com\//u, "")
+    .replace(/^https:\/\/github\.com\//u, "")
     .replace(/\.git$/u, "")
     .toLowerCase();
 }
@@ -106,20 +118,45 @@ export function validateSkillsConfig(skills: SkillsConfig): void {
   }
 }
 
-export function inspectDirectoryRoot(
-  root: string,
+function inspectPathState(
+  path: string,
   label: string,
-): { state: "missing" } | { state: "directory" } | { state: "invalid"; issue: string } {
+  expected: "directory" | "file",
+): { state: "missing" } | { state: "ok" } | { state: "invalid"; issue: string } {
   let stat: ReturnType<typeof lstatSync>;
   try {
-    stat = lstatSync(root);
+    stat = lstatSync(path);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { state: "missing" };
     throw error;
   }
   if (stat.isSymbolicLink()) return { state: "invalid", issue: `symlink is not allowed at ${label}` };
-  if (!stat.isDirectory()) return { state: "invalid", issue: `${label} is not a directory` };
+  if (expected === "directory" && !stat.isDirectory())
+    return { state: "invalid", issue: `${label} is not a directory` };
+  if (expected === "file" && !stat.isFile()) return { state: "invalid", issue: `${label} is not a regular file` };
+  return { state: "ok" };
+}
+
+export function inspectDirectoryRoot(root: string, label: string): DirectoryRootState {
+  const checked = inspectPathState(root, label, "directory");
+  return checked.state === "ok" ? { state: "directory" } : checked;
+}
+
+export function inspectNestedDirectory(cwd: string, segments: readonly string[]): DirectoryRootState {
+  let current = resolve(cwd);
+  let label = "";
+  for (const segment of segments) {
+    current = join(current, segment);
+    label = label ? `${label}/${segment}` : segment;
+    const state = inspectDirectoryRoot(current, label);
+    if (state.state !== "directory") return state;
+  }
   return { state: "directory" };
+}
+
+export function inspectOptionalRegularFile(path: string, label: string): RegularFileState {
+  const checked = inspectPathState(path, label, "file");
+  return checked.state === "ok" ? { state: "file" } : checked;
 }
 
 export function readJsonObject(path: string, label: string): Record<string, unknown> {
@@ -141,8 +178,12 @@ export function readJsonObject(path: string, label: string): Record<string, unkn
 }
 
 export function loadMarketplace(cwd: string): Marketplace | undefined {
+  const dirState = inspectDirectoryRoot(resolve(cwd, ".claude-plugin"), ".claude-plugin");
+  if (dirState.state === "invalid") throw new SkillsFailure(dirState.issue, 1);
   const path = resolve(cwd, ".claude-plugin", "marketplace.json");
-  if (!existsSync(path)) return undefined;
+  const fileState = inspectOptionalRegularFile(path, ".claude-plugin/marketplace.json");
+  if (fileState.state === "missing") return undefined;
+  if (fileState.state === "invalid") throw new SkillsFailure(fileState.issue, 1);
   const raw = readJsonObject(path, ".claude-plugin/marketplace.json");
   const name = text(raw.name);
   if (!name || !Array.isArray(raw.plugins)) {
@@ -169,7 +210,7 @@ export function readExistingLock(cwd: string): Lock | undefined {
   return lock;
 }
 
-function isSafeRelativeSkillPath(path: string): boolean {
+export function isSafeRelativeSkillPath(path: string): boolean {
   if (!path.startsWith("skills/") || path.includes("\\")) return false;
   const parts = path.split("/");
   return parts.length >= 3 && parts.every((part) => part.length > 0 && part !== "." && part !== "..");
@@ -275,6 +316,28 @@ export function collectCatalogIssues(
   ];
 }
 
+function validateLockedEntries(
+  files: Record<string, string>,
+  kind: "pocock" | "overlay",
+  forbiddenMessage: string,
+): { validPaths: string[]; issues: string[] } {
+  const validPaths: string[] = [];
+  const issues: string[] = [];
+  for (const [path, digest] of Object.entries(files)) {
+    if (path.split("/").includes(FORBIDDEN_SKILL)) {
+      issues.push(forbiddenMessage);
+      continue;
+    }
+    if (!isSafeRelativeSkillPath(path)) {
+      issues.push(`superman.lock.json has invalid ${kind} file path: ${path}`);
+      continue;
+    }
+    if (!SHA256_DIGEST.test(digest)) issues.push(`superman.lock.json has invalid digest for ${path}`);
+    validPaths.push(path);
+  }
+  return { validPaths, issues };
+}
+
 function recordLockedSkillDoc(
   path: string,
   configured: Set<string>,
@@ -283,7 +346,7 @@ function recordLockedSkillDoc(
 ): void {
   if (!path.endsWith("/SKILL.md")) return;
   const dir = path.slice(0, -"/SKILL.md".length);
-  const name = dir.split("/").at(-1) ?? "";
+  const name = dir.split("/").at(-1) as string;
   if (!configured.has(name)) issues.push(`superman.lock.json includes unconfigured Pocock skill: ${name}`);
   else if (skillDirs.has(name)) issues.push(`superman.lock.json has duplicate directories for skill: ${name}`);
   else skillDirs.set(name, dir);
@@ -293,22 +356,13 @@ function inspectLockedPocockFiles(
   files: Record<string, string>,
   configured: Set<string>,
 ): { issues: string[]; skillDirs: Map<string, string> } {
-  const issues: string[] = [];
+  const { validPaths, issues } = validateLockedEntries(
+    files,
+    "pocock",
+    `superman.lock.json must not include ${FORBIDDEN_SKILL}`,
+  );
   const skillDirs = new Map<string, string>();
-  const validPaths: string[] = [];
-  for (const [path, digest] of Object.entries(files)) {
-    if (path.split("/").includes(FORBIDDEN_SKILL)) {
-      issues.push(`superman.lock.json must not include ${FORBIDDEN_SKILL}`);
-      continue;
-    }
-    if (!isSafeRelativeSkillPath(path)) {
-      issues.push(`superman.lock.json has invalid pocock file path: ${path}`);
-      continue;
-    }
-    if (!SHA256_DIGEST.test(digest)) issues.push(`superman.lock.json has invalid digest for ${path}`);
-    validPaths.push(path);
-    recordLockedSkillDoc(path, configured, skillDirs, issues);
-  }
+  for (const path of validPaths) recordLockedSkillDoc(path, configured, skillDirs, issues);
   const allowedDirs = [...skillDirs.values()];
   for (const path of validPaths) {
     if (!allowedDirs.some((dir) => path.startsWith(`${dir}/`))) {
@@ -322,18 +376,13 @@ function inspectLockedPocockFiles(
 }
 
 function inspectLockedOverlayFiles(files: Record<string, string>, overlaySet: Set<string>): string[] {
-  const issues: string[] = [];
-  for (const [path, digest] of Object.entries(files)) {
-    if (path.split("/").includes(FORBIDDEN_SKILL)) {
-      issues.push(`superman.lock.json overlay must not include ${FORBIDDEN_SKILL}`);
-      continue;
-    }
-    if (!isSafeRelativeSkillPath(path)) {
-      issues.push(`superman.lock.json has invalid overlay file path: ${path}`);
-      continue;
-    }
-    if (!SHA256_DIGEST.test(digest)) issues.push(`superman.lock.json has invalid digest for ${path}`);
-    const overlayName = path.split("/")[1] ?? "";
+  const { validPaths, issues } = validateLockedEntries(
+    files,
+    "overlay",
+    `superman.lock.json overlay must not include ${FORBIDDEN_SKILL}`,
+  );
+  for (const path of validPaths) {
+    const overlayName = path.split("/")[1] as string;
     if (!overlaySet.has(overlayName)) {
       issues.push(`superman.lock.json overlay includes unconfigured skill file: ${path}`);
     }
@@ -367,7 +416,7 @@ function walkRegularFiles(directory: string, baseRelative: string): { files: str
   const issues: string[] = [];
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const full = join(directory, entry.name);
-    const relative = `${baseRelative}/${entry.name}`;
+    const relative = baseRelative ? `${baseRelative}/${entry.name}` : entry.name;
     if (entry.isSymbolicLink()) {
       issues.push(`symlink is not allowed in skill tree: ${relative}`);
       continue;
@@ -446,29 +495,79 @@ export function collectCanonicalOverlayIssues(
   return issues;
 }
 
-function collectPluginEntryDrift(rawEntry: unknown, lock: Lock, marketplaceName: string): string[] {
+function resolveCacheCandidateRel(installPath: string, repoPath: string): string {
+  const stripped = repoPath.startsWith("skills/") ? repoPath.slice("skills/".length) : repoPath;
+  return existsSync(join(installPath, stripped)) ? stripped : repoPath;
+}
+
+function collectUnexpectedCacheFiles(walkedFiles: string[], expectedRelPaths: Set<string>): string[] {
+  const warnings: string[] = [];
+  for (const rel of walkedFiles) {
+    if (rel.split("/").includes(FORBIDDEN_SKILL)) {
+      warnings.push(`plugin cache must not include ${FORBIDDEN_SKILL}: ${rel}`);
+    } else if (!expectedRelPaths.has(rel)) {
+      warnings.push(`plugin cache contains unexpected file: ${rel}`);
+    }
+  }
+  return warnings;
+}
+
+function collectPluginCacheFilesDrift(installPath: string | undefined, lockedFiles: Record<string, string>): string[] {
+  if (!installPath) return ["installed plugin cache path is missing: (empty)"];
+  const rootState = inspectDirectoryRoot(installPath, installPath);
+  if (rootState.state === "missing") return [`installed plugin cache path is missing: ${installPath}`];
+  if (rootState.state === "invalid") return [rootState.issue];
+
+  const walked = walkRegularFiles(installPath, "");
+  const expectedRelPaths = new Set<string>();
+  const warnings: string[] = [];
+  for (const [repoPath, expected] of Object.entries(lockedFiles)) {
+    const matchedRel = resolveCacheCandidateRel(installPath, repoPath);
+    const candidate = join(installPath, matchedRel);
+    if (!existsSync(candidate)) {
+      warnings.push(`plugin cache is missing locked skill file: ${repoPath}`);
+      continue;
+    }
+    expectedRelPaths.add(matchedRel);
+    if (sha256RegularFile(candidate) !== expected) warnings.push(`plugin cache differs from lock: ${repoPath}`);
+  }
+  return [...warnings, ...walked.issues, ...collectUnexpectedCacheFiles(walked.files, expectedRelPaths)];
+}
+
+function collectPocockEntryDrift(rawEntry: unknown, lock: Lock, marketplaceName: string): string[] {
   const entry = asObject(rawEntry);
   const warnings: string[] = [];
-  const installPath = text(entry?.installPath);
   const commitSha = text(entry?.gitCommitSha);
   if (!commitSha) {
     warnings.push(`installed plugin pocock@${marketplaceName} is missing gitCommitSha`);
   } else if (commitSha !== lock.pocock.sha) {
     warnings.push(`installed plugin pocock@${marketplaceName} is at ${commitSha}, lock pins ${lock.pocock.sha}`);
   }
-  if (!installPath || !existsSync(installPath)) {
-    warnings.push(`installed plugin cache path is missing: ${installPath ?? "(empty)"}`);
-    return warnings;
-  }
-  for (const [repoPath, expected] of Object.entries(lock.pocock.files)) {
-    const stripped = repoPath.startsWith("skills/") ? repoPath.slice("skills/".length) : repoPath;
-    const candidate = existsSync(join(installPath, stripped))
-      ? join(installPath, stripped)
-      : join(installPath, repoPath);
-    if (!existsSync(candidate)) warnings.push(`plugin cache is missing locked skill file: ${repoPath}`);
-    else if (sha256RegularFile(candidate) !== expected) warnings.push(`plugin cache differs from lock: ${repoPath}`);
-  }
+  warnings.push(...collectPluginCacheFilesDrift(text(entry?.installPath), lock.pocock.files));
   return warnings;
+}
+
+function collectOverlayEntryDrift(rawEntry: unknown, lock: Lock, marketplaceName: string): string[] {
+  const entry = asObject(rawEntry);
+  const warnings: string[] = [];
+  const version = text(entry?.version);
+  if (version && version !== lock.overlay.version) {
+    warnings.push(`installed plugin superman@${marketplaceName} is at ${version}, lock pins ${lock.overlay.version}`);
+  }
+  warnings.push(...collectPluginCacheFilesDrift(text(entry?.installPath), lock.overlay.files));
+  return warnings;
+}
+
+function collectInstalledPluginList(
+  plugins: Record<string, unknown>,
+  installedPath: string,
+  pluginId: string,
+  inspectEntry: (entry: unknown) => string[],
+): string[] {
+  const rawEntries = plugins[pluginId];
+  if (rawEntries === undefined) return [];
+  if (!Array.isArray(rawEntries)) return [`${installedPath} has invalid entry for ${pluginId}`];
+  return rawEntries.flatMap(inspectEntry);
 }
 
 export function collectPluginCacheDrift(
@@ -477,8 +576,7 @@ export function collectPluginCacheDrift(
   env: Record<string, string | undefined>,
   getHome: () => string = homedir,
 ): string[] {
-  const home = homeDir(env, getHome);
-  const claudeDir = env.CLAUDE_CONFIG_DIR || (home ? join(home, ".claude") : "");
+  const claudeDir = resolveClaudeConfigDir(env, getHome);
   if (!claudeDir) return [];
   const installedPath = join(claudeDir, "plugins", "installed_plugins.json");
   if (!existsSync(installedPath)) return [];
@@ -491,10 +589,17 @@ export function collectPluginCacheDrift(
   const rootObj = asObject(parsed);
   const plugins = asObject(rootObj?.plugins);
   if (!rootObj || !plugins) return [`${installedPath} has invalid plugins structure`];
-  const rawEntries = plugins[`pocock@${marketplaceName}`];
-  if (rawEntries === undefined) return [];
-  if (!Array.isArray(rawEntries)) return [`${installedPath} has invalid entry for pocock@${marketplaceName}`];
-  return rawEntries.flatMap((entry) => collectPluginEntryDrift(entry, lock, marketplaceName));
+  const warnings = collectInstalledPluginList(plugins, installedPath, `pocock@${marketplaceName}`, (entry) =>
+    collectPocockEntryDrift(entry, lock, marketplaceName),
+  );
+  if (Object.keys(lock.overlay.files).length > 0) {
+    warnings.push(
+      ...collectInstalledPluginList(plugins, installedPath, `superman@${marketplaceName}`, (entry) =>
+        collectOverlayEntryDrift(entry, lock, marketplaceName),
+      ),
+    );
+  }
+  return warnings;
 }
 
 function mapLockedPathToCopy(path: string, lockedPocockDirs: Map<string, string>): string | undefined {
@@ -533,10 +638,10 @@ export function collectCopyDirDrift(
   skills: SkillsConfig,
   lockedPocockDirs: Map<string, string>,
 ): string[] {
-  const copyRoot = resolve(cwd, ".agents", "skills");
-  const rootState = inspectDirectoryRoot(copyRoot, ".agents/skills");
+  const rootState = inspectNestedDirectory(cwd, [".agents", "skills"]);
   if (rootState.state === "missing") return [];
   if (rootState.state === "invalid") return [rootState.issue];
+  const copyRoot = resolve(cwd, ".agents", "skills");
   const warnings: string[] = [];
   const expectedCopyFiles = new Set<string>();
   for (const [repoPath, expected] of Object.entries(lock.pocock.files)) {

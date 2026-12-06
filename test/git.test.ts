@@ -14,6 +14,7 @@ import {
   lsStagedObjects,
   lsTreeObjects,
   mergeParents,
+  parseLsTreeZ,
   receiptDirectory,
   repoRoot,
   setLocalConfig,
@@ -279,5 +280,27 @@ describe("git facts", () => {
     expect(await treeMode("x", "HEAD", "package.json", mode.host)).toBe("100755");
     expect(mode.calls[0]?.args).toEqual(["ls-tree", "-z", "HEAD", "--", "package.json"]);
     expect(await treeMode("x", "HEAD", "package.json", fakeHost({ status: 128 }).host)).toBeUndefined();
+  });
+
+  test("parseLsTreeZ parses NUL-delimited ls-tree entries and rejects malformed records", () => {
+    expect(parseLsTreeZ("")).toEqual([]);
+    expect(
+      parseLsTreeZ("100644 blob aaa111\ta b/file.md\x00100755 blob bbb222\tbin/tool\x00120000 blob ccc333\tlink\x00"),
+    ).toEqual([
+      { mode: "100644", path: "a b/file.md" },
+      { mode: "100755", path: "bin/tool" },
+      { mode: "120000", path: "link" },
+    ]);
+    for (const malformed of [
+      "no-tab-entry\0",
+      "100644 blob aaa\0",
+      "\tmissing-meta\0",
+      " blob aaa\tempty-mode\0",
+      "100644 blob\ttoo-few-meta\0",
+      "100644 blob aaa extra\ttoo-many-meta\0",
+      "100644 blob aaa\t\0",
+    ]) {
+      expect(parseLsTreeZ(malformed), malformed).toBeUndefined();
+    }
   });
 });

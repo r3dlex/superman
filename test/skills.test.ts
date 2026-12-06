@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -70,13 +71,21 @@ function upstreamFiles(tag = "v1"): Record<string, string> {
   return files;
 }
 
-function expectedPocockLockFiles(files: Record<string, string>): Record<string, string> {
-  const expected: Record<string, string> = {};
+function expectedPocockFiles(files: Record<string, string | Buffer>): Record<string, string | Buffer> {
+  const expected: Record<string, string | Buffer> = {};
   const allowedPrefixes = TWELVE_SKILLS.map((skill) => `skills/${skill.subdir.slice(2)}/`);
   for (const path of Object.keys(files).sort()) {
     if (allowedPrefixes.some((prefix) => path.startsWith(prefix))) {
-      expected[path] = sha256(files[path] ?? "");
+      expected[path] = files[path] ?? "";
     }
+  }
+  return expected;
+}
+
+function expectedPocockLockFiles(files: Record<string, string | Buffer>): Record<string, string> {
+  const expected: Record<string, string> = {};
+  for (const [path, content] of Object.entries(expectedPocockFiles(files))) {
+    expected[path] = sha256(content);
   }
   return expected;
 }
@@ -186,19 +195,23 @@ function createRepoFixture(
   return { root, overlayFiles };
 }
 
-function showCommitFile(commits: Record<string, Record<string, string>>, spec: string) {
-  const [sha = "", ...rest] = spec.split(":");
-  const content = commits[sha]?.[rest.join(":")];
-  return content === undefined
-    ? { stdout: "", stderr: "missing\n", code: 1 }
-    : { stdout: content, stderr: "", code: 0 };
+type FakeTreeEntry = string | Buffer | { content: string | Buffer; mode?: string };
+type FakeCommitTree = Record<string, FakeTreeEntry>;
+
+function entryContent(entry: FakeTreeEntry): string | Buffer {
+  return typeof entry === "string" || Buffer.isBuffer(entry) ? entry : entry.content;
+}
+
+function entryMode(entry: FakeTreeEntry): string {
+  return typeof entry === "string" || Buffer.isBuffer(entry) ? "100644" : (entry.mode ?? "100644");
 }
 
 function handleFakeGit(
   program: string,
   args: string[],
-  commits: Record<string, Record<string, string>>,
-  unsortedTree = false,
+  cwd: string | undefined,
+  commits: Record<string, FakeCommitTree>,
+  options: { unsortedTree?: boolean; rawLsTree?: string } = {},
 ): { stdout: string; stderr: string; code: number } {
   if (program !== "git") return { stdout: "", stderr: `unexpected ${program}`, code: 1 };
   const sub = args[0];
@@ -208,18 +221,37 @@ function handleFakeGit(
     return commits[sha] ? { stdout: "", stderr: "", code: 0 } : { stdout: "", stderr: `missing ${sha}\n`, code: 1 };
   }
   if (sub === "ls-tree") {
-    const tree = commits[args[3] ?? ""];
+    if (options.rawLsTree !== undefined) return { stdout: options.rawLsTree, stderr: "", code: 0 };
+    const sha = args[3] ?? "";
+    const tree = commits[sha];
     if (!tree) return { stdout: "", stderr: "bad tree\n", code: 1 };
-    const ordered = unsortedTree ? Object.keys(tree) : Object.keys(tree).sort();
-    return { stdout: `${ordered.join("\n")}\n`, stderr: "", code: 0 };
+    const ordered = options.unsortedTree ? Object.keys(tree) : Object.keys(tree).sort();
+    const oid = "b".repeat(40);
+    const out = ordered.map((path) => `${entryMode(tree[path] as FakeTreeEntry)} blob ${oid}\t${path}\0`).join("");
+    return { stdout: out, stderr: "", code: 0 };
   }
-  if (sub === "show") return showCommitFile(commits, args[1] ?? "");
+  const checkoutIdx = args.indexOf("checkout");
+  if (checkoutIdx !== -1) {
+    const sha = args[checkoutIdx + 1] ?? "";
+    const sepIdx = args.indexOf("--", checkoutIdx);
+    const paths = sepIdx === -1 ? [] : args.slice(sepIdx + 1);
+    const tree = commits[sha];
+    if (!tree || !cwd) return { stdout: "", stderr: "bad checkout\n", code: 1 };
+    for (const rel of paths) {
+      const entry = tree[rel];
+      if (entry === undefined) return { stdout: "", stderr: `missing ${rel}\n`, code: 1 };
+      const dest = join(cwd, rel);
+      mkdirSync(dirname(dest), { recursive: true });
+      writeFileSync(dest, entryContent(entry));
+    }
+    return { stdout: "", stderr: "", code: 0 };
+  }
   return { stdout: "", stderr: `unexpected git ${args.join(" ")}`, code: 1 };
 }
 
 function fakeGitHost(
-  commits: Record<string, Record<string, string>>,
-  options: { unsortedTree?: boolean } = {},
+  commits: Record<string, FakeCommitTree>,
+  options: { unsortedTree?: boolean; rawLsTree?: string } = {},
 ): {
   host: ExecHost;
   calls: { program: string; args: string[]; cwd?: string; env?: Record<string, string>; clearEnv?: boolean }[];
@@ -246,7 +278,7 @@ function fakeGitHost(
         env: cmdOptions.env,
         clearEnv: cmdOptions.clearEnv,
       });
-      this.outcome = handleFakeGit(program, cmdOptions.args, commits, options.unsortedTree);
+      this.outcome = handleFakeGit(program, cmdOptions.args, cmdOptions.cwd, commits, options);
     }
     spawn() {
       return {
@@ -262,7 +294,7 @@ function fakeGitHost(
 }
 
 function createPluginCache(
-  files: Record<string, string>,
+  files: Record<string, string | Buffer>,
   options: { sha?: string; marketplace?: string } = {},
 ): { claudeConfigDir: string; installPath: string } {
   const claudeConfigDir = mkdtempSync(join(tmpdir(), "superman-claude-cache-"));
@@ -292,7 +324,7 @@ function createPluginCache(
   return { claudeConfigDir, installPath };
 }
 
-test("skills sync writes deterministic Claude settings with code-review override, locks exact 12 Pocock skills, preserves lock.tools, and cleans temp dir", async () => {
+test("skills sync writes deterministic Claude settings without undocumented skillOverrides, locks exact 12 Pocock skills, preserves lock.tools, and cleans temp dir", async () => {
   const upstream = upstreamFiles();
   const { root } = createRepoFixture({
     existingSettings: {
@@ -306,9 +338,11 @@ test("skills sync writes deterministic Claude settings with code-review override
   const shipBefore = readFileSync(shipPath);
 
   const fake = fakeGitHost({ [POCOCK_SHA]: upstream });
-  const first = await run(["skills", "sync"], { cwd: root, host: fake.host, env: { PATH: "/bin" } });
+  const first = await run(["skills", "sync"], { cwd: root, host: fake.host, env: { PATH: "/custom-skills-bin" } });
   expect(first.code, first.stderr).toBe(0);
   expect(first.stdout).toContain("skills sync:");
+  expect(fake.calls.every((call) => call.env?.GIT_TERMINAL_PROMPT === "0")).toBe(true);
+  expect(fake.calls[0]?.env?.PATH).toBe("/custom-skills-bin");
   const initCwd = fake.calls.find((call) => call.args[0] === "init")?.cwd;
   expect(initCwd).toBeDefined();
   expect(existsSync(initCwd as string)).toBe(false);
@@ -323,7 +357,7 @@ test("skills sync writes deterministic Claude settings with code-review override
       superman: { source: { source: "github", repo: "r3dlex/superman" } },
     },
     enabledPlugins: { "other@external": true, "pocock@superman": true, "superman@superman": true },
-    skillOverrides: { legacy: "off", "code-review": "off" },
+    skillOverrides: { legacy: "off" },
   });
 
   const lock = JSON.parse(readFileSync(join(root, "superman.lock.json"), "utf8")) as {
@@ -395,8 +429,9 @@ test("skills sync --copy writes byte-identical configured skills to .agents/skil
 
 test("skills verify warns on a 1-byte edit or SHA drift in the Claude plugin cache locally (exit 0) and fails when onDrift is fail", async () => {
   const upstream = upstreamFiles();
+  const lockedUpstream = expectedPocockFiles(upstream);
   const { root } = createRepoFixture();
-  const { claudeConfigDir, installPath } = createPluginCache(upstream);
+  const { claudeConfigDir, installPath } = createPluginCache(lockedUpstream);
   const host = fakeGitHost({}).host;
 
   // Unmodified plugin cache passes cleanly.
@@ -436,7 +471,7 @@ test("skills verify warns on a 1-byte edit or SHA drift in the Claude plugin cac
   // SHA drift in installed_plugins.json warns locally under onDrift: "warn".
   config.skills.onDrift = "warn";
   writeJson(configPath, config);
-  const wrongShaCache = createPluginCache(upstream, { sha: NEXT_SHA });
+  const wrongShaCache = createPluginCache(lockedUpstream, { sha: NEXT_SHA });
   const shaDrift = await run(["skills", "verify"], {
     cwd: root,
     host,
@@ -546,6 +581,14 @@ test("skills lock --pocock <sha> rejects non-40-hex SHAs and bumps config, catal
   expect(lock.overlay).toMatchObject({ version: "0.1.0", files: { "skills/ship/SKILL.md": sha256(shipBefore) } });
   expect((lock.tools as Record<string, string>).deno).toBe("2.9.8");
   expect((await run(["skills", "verify", "--ci"], { cwd: root, host: fake.host, env: { PATH: "/bin" } })).code).toBe(0);
+
+  // Locking also replaces a non-object pocock.source cleanly.
+  const nullSourceMp = marketplaceJson(POCOCK_SHA);
+  (nullSourceMp.plugins[0] as { source: unknown }).source = null;
+  writeJson(join(root, ".claude-plugin", "marketplace.json"), nullSourceMp);
+  expect(
+    (await run(["skills", "lock", "--pocock", NEXT_SHA], { cwd: root, host: fake.host, env: { PATH: "/bin" } })).code,
+  ).toBe(0);
 });
 
 test("skills refuses implement-spec in config and preserves adopter overlay hashes when no local skills/ tree exists", async () => {
@@ -627,7 +670,7 @@ function createLocalGitProxyHost(root: string, upstreamDir: string): ExecHost {
   return { Command: RealGitProxyCommand as unknown as ExecHost["Command"], kill() {}, cwd: () => root };
 }
 
-test("skills sync works end-to-end with real git commands against a local pinned upstream fixture commit", async () => {
+test("skills sync works end-to-end with real git commands including binary non-UTF-8 assets", async () => {
   const upstreamDir = mkdtempSync(join(tmpdir(), "superman-pocock-git-"));
   directories.push(upstreamDir);
   const git = (...args: string[]) =>
@@ -641,7 +684,11 @@ test("skills sync works end-to-end with real git commands against a local pinned
   git("config", "user.email", "fixture@example.test");
   git("config", "user.name", "fixture");
   git("config", "commit.gpgsign", "false");
-  const files = upstreamFiles("real-git");
+  const binaryAsset = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00, 0x80]);
+  const files: Record<string, string | Buffer> = {
+    ...upstreamFiles("real-git"),
+    "skills/engineering/tdd/diagram.png": binaryAsset,
+  };
   for (const [rel, content] of Object.entries(files)) {
     mkdirSync(dirname(join(upstreamDir, rel)), { recursive: true });
     writeFileSync(join(upstreamDir, rel), content);
@@ -662,9 +709,14 @@ test("skills sync works end-to-end with real git commands against a local pinned
   };
   expect(lock.pocock.sha).toBe(realSha);
   expect(lock.pocock.files).toEqual(expectedPocockLockFiles(files));
+  expect(lock.pocock.files["skills/engineering/tdd/diagram.png"]).toBe(sha256(binaryAsset));
+  expect(readFileSync(join(root, ".agents", "skills", "tdd", "diagram.png")).equals(binaryAsset)).toBe(true);
   expect(readFileSync(join(root, ".agents", "skills", "implement", "SKILL.md"), "utf8")).toBe(
     files["skills/engineering/implement/SKILL.md"],
   );
+  // No skillOverrides written even though code-review is configured.
+  const settings = JSON.parse(readFileSync(join(root, ".claude", "settings.json"), "utf8")) as Record<string, unknown>;
+  expect(settings.skillOverrides).toBeUndefined();
 });
 
 test("skills verify rejects catalog path mismatches, lock traversal/bad digests, overlay symlinks, and missing catalog locally", async () => {
@@ -793,9 +845,14 @@ test("skills commands validate config, host, and rethrow non-SkillsFailure error
   };
   await expect(runSkillsSync({ cwd: root, host: throwingHost, copy: false })).rejects.toThrow("boom-skills");
   await expect(runSkillsLock({ cwd: root, host: throwingHost, pocockSha: NEXT_SHA })).rejects.toThrow("boom-skills");
-  const badAgentsRoot = createRepoFixture({ withOverlayTree: false }).root;
-  writeFileSync(join(badAgentsRoot, ".agents"), "not-a-directory\n");
-  await expect(runSkillsVerify({ cwd: badAgentsRoot, ci: true })).rejects.toThrow();
+  const unreadableOverlay = createRepoFixture({ withOverlayTree: true }).root;
+  const skillsDir = join(unreadableOverlay, "skills");
+  chmodSync(skillsDir, 0o000);
+  try {
+    await expect(runSkillsVerify({ cwd: unreadableOverlay, ci: true })).rejects.toThrow();
+  } finally {
+    chmodSync(skillsDir, 0o755);
+  }
 });
 
 test("skills sync detects catalog drift and skills verify enforces missing lock and CI=1", async () => {
@@ -842,11 +899,12 @@ test("skills sync/lock/verify handle adopter defaults, sorted show order, omitte
   const minSync = await runSkillsSync({ cwd: minimal, host: fakeUnsorted.host, copy: false });
   expect(minSync.code, minSync.stderr).toBe(0);
   expect(fakeUnsorted.calls[0]?.clearEnv).toBe(true);
-  expect(fakeUnsorted.calls[0]?.env).toBeDefined();
-  expect(fakeUnsorted.calls.filter((call) => call.args[0] === "show").map((call) => call.args[1])).toEqual([
-    `${POCOCK_SHA}:skills/engineering/tdd/SKILL.md`,
-    `${POCOCK_SHA}:skills/engineering/tdd/a.md`,
-    `${POCOCK_SHA}:skills/engineering/tdd/z.md`,
+  expect(fakeUnsorted.calls[0]?.env?.PATH).toBe(process.env.PATH);
+  const checkoutCall = fakeUnsorted.calls.find((call) => call.args.includes("checkout"));
+  expect(checkoutCall?.args.slice(checkoutCall.args.indexOf("--") + 1)).toEqual([
+    "skills/engineering/tdd/SKILL.md",
+    "skills/engineering/tdd/a.md",
+    "skills/engineering/tdd/z.md",
   ]);
 
   const minSettings = JSON.parse(readFileSync(join(minimal, ".claude", "settings.json"), "utf8")) as {
@@ -903,6 +961,7 @@ test("skills sync handles empty, broken, and fresh canonical overlay trees", asy
   const freshOverlay = createRepoFixture({
     pocock: ["tdd"],
     overlay: ["ship"],
+    forgeRepo: "acme/app",
     withCatalog: false,
     withOverlayTree: true,
     withLock: false,
@@ -939,6 +998,7 @@ test("skills commands reject forbidden lists without catalog and handle upstream
   const target = createRepoFixture({
     pocock: ["tdd"],
     overlay: ["ship"],
+    forgeRepo: "acme/app",
     withCatalog: false,
     withOverlayTree: false,
   }).root;
@@ -1071,4 +1131,195 @@ test("skills verify rejects tampered overlay.repo and all skills commands reject
     expect(res.code, args.join(" ")).toBe(1);
     expect(res.stderr).toContain("both skills.pocock and skills.overlay: tdd");
   }
+});
+
+test("skills sync and skills lock fail closed when marketplace.json is missing in the catalog repo", async () => {
+  const upstream = upstreamFiles();
+  const host = fakeGitHost({ [POCOCK_SHA]: upstream, [NEXT_SHA]: upstream }).host;
+  for (const forgeRepo of ["r3dlex/superman", "R3DLEX/SUPERMAN"]) {
+    const missingCatalog = createRepoFixture({ forgeRepo, withCatalog: false }).root;
+    const syncRes = await run(["skills", "sync"], { cwd: missingCatalog, host, env: { PATH: "/bin" } });
+    expect(syncRes.code, forgeRepo).toBe(1);
+    expect(syncRes.stderr).toContain(".claude-plugin/marketplace.json is missing");
+
+    const lockRes = await run(["skills", "lock", "--pocock", NEXT_SHA], {
+      cwd: missingCatalog,
+      host,
+      env: { PATH: "/bin" },
+    });
+    expect(lockRes.code, forgeRepo).toBe(1);
+    expect(lockRes.stderr).toContain(".claude-plugin/marketplace.json is missing");
+  }
+});
+
+test("skills sync, lock, and verify fail closed on symlinks or non-directories at .agents, .claude, .claude-plugin, and manifest files", async () => {
+  const upstream = upstreamFiles();
+  const host = fakeGitHost({ [POCOCK_SHA]: upstream, [NEXT_SHA]: upstream }).host;
+  const innocent = mkdtempSync(join(tmpdir(), "superman-escape-target-"));
+  directories.push(innocent);
+  mkdirSync(join(innocent, "skills"), { recursive: true });
+  const sentinel = join(innocent, "skills", "keep.txt");
+  writeFileSync(sentinel, "keep\n");
+
+  // Symlinked .agents escapes .agents/skills check unless .agents itself is inspected.
+  const symAgents = createRepoFixture().root;
+  symlinkSync(innocent, join(symAgents, ".agents"));
+  expect((await run(["skills", "sync", "--copy"], { cwd: symAgents, host, env: { PATH: "/bin" } })).code).toBe(1);
+  expect((await run(["skills", "verify", "--ci"], { cwd: symAgents, host, env: { PATH: "/bin" } })).stderr).toContain(
+    "symlink is not allowed at .agents",
+  );
+  expect(readFileSync(sentinel, "utf8")).toBe("keep\n");
+
+  // Symlinked .claude and .claude/settings.json fail closed without touching target.
+  const symClaude = createRepoFixture().root;
+  symlinkSync(innocent, join(symClaude, ".claude"));
+  const syncSymClaude = await run(["skills", "sync"], { cwd: symClaude, host, env: { PATH: "/bin" } });
+  expect(syncSymClaude.code).toBe(1);
+  expect(syncSymClaude.stderr).toContain("symlink is not allowed at .claude");
+  expect((await run(["skills", "verify", "--ci"], { cwd: symClaude, host, env: { PATH: "/bin" } })).code).toBe(1);
+  expect(existsSync(join(innocent, "settings.json"))).toBe(false);
+
+  const fileClaude = createRepoFixture().root;
+  writeFileSync(join(fileClaude, ".claude"), "not-a-dir\n");
+  const verifyFileClaude = await run(["skills", "verify", "--ci"], { cwd: fileClaude, host, env: { PATH: "/bin" } });
+  expect(verifyFileClaude.code).toBe(1);
+  expect(verifyFileClaude.stderr).toContain(".claude is not a directory");
+
+  const symSettings = createRepoFixture().root;
+  const targetSettings = join(innocent, "settings-target.json");
+  writeFileSync(targetSettings, "{}\n");
+  mkdirSync(join(symSettings, ".claude"), { recursive: true });
+  symlinkSync(targetSettings, join(symSettings, ".claude", "settings.json"));
+  const syncSymSettings = await run(["skills", "sync"], { cwd: symSettings, host, env: { PATH: "/bin" } });
+  expect(syncSymSettings.code).toBe(1);
+  expect(syncSymSettings.stderr).toContain("symlink is not allowed at .claude/settings.json");
+  expect((await run(["skills", "verify", "--ci"], { cwd: symSettings, host, env: { PATH: "/bin" } })).stderr).toContain(
+    "symlink is not allowed at .claude/settings.json",
+  );
+  expect(readFileSync(targetSettings, "utf8")).toBe("{}\n");
+
+  // Symlinked .claude-plugin and .claude-plugin/marketplace.json fail closed.
+  const symPluginDir = createRepoFixture({ withCatalog: false }).root;
+  symlinkSync(innocent, join(symPluginDir, ".claude-plugin"));
+  expect((await run(["skills", "sync"], { cwd: symPluginDir, host, env: { PATH: "/bin" } })).stderr).toContain(
+    "symlink is not allowed at .claude-plugin",
+  );
+  expect(
+    (await run(["skills", "lock", "--pocock", NEXT_SHA], { cwd: symPluginDir, host, env: { PATH: "/bin" } })).code,
+  ).toBe(1);
+
+  const symMarketplace = createRepoFixture({ withCatalog: false }).root;
+  const targetMp = join(innocent, "mp.json");
+  writeJson(targetMp, marketplaceJson());
+  mkdirSync(join(symMarketplace, ".claude-plugin"), { recursive: true });
+  symlinkSync(targetMp, join(symMarketplace, ".claude-plugin", "marketplace.json"));
+  expect(
+    (await run(["skills", "verify", "--ci"], { cwd: symMarketplace, host, env: { PATH: "/bin" } })).stderr,
+  ).toContain("symlink is not allowed at .claude-plugin/marketplace.json");
+});
+
+test("fetchUpstreamPocock enforces ls-tree -z modes, rejects skills/SKILL.md and nested implement-spec, and preserves binary/100755 files", async () => {
+  const adopter = (pocock: string[] = ["tdd"]) =>
+    createRepoFixture({
+      pocock,
+      overlay: ["ship"],
+      forgeRepo: "acme/app",
+      withCatalog: false,
+      withOverlayTree: false,
+      withLock: false,
+    }).root;
+
+  // skills/SKILL.md cannot match a skill named "skills" (requires parts.length >= 3).
+  const rootSkillHost = fakeGitHost({
+    [POCOCK_SHA]: {
+      "skills/SKILL.md": "# root\n",
+      "skills/engineering/implement-spec/SKILL.md": "# forbidden\n",
+    },
+  }).host;
+  const rootSkillRes = await runSkillsSync({
+    cwd: adopter(["skills"]),
+    host: rootSkillHost,
+    env: { PATH: "/bin" },
+    copy: false,
+  });
+  expect(rootSkillRes.code).toBe(1);
+  expect(rootSkillRes.stderr).toContain("missing Pocock skill skills");
+
+  // Nested implement-spec inside a configured skill or as parent dir is rejected.
+  const forbiddenTrees: FakeCommitTree[] = [
+    { "skills/implement-spec/tdd/SKILL.md": "# nested\n" },
+    { "skills/engineering/tdd/SKILL.md": "# tdd\n", "skills/engineering/tdd/implement-spec/extra.md": "# bad\n" },
+  ];
+  for (const tree of forbiddenTrees) {
+    const res = await runSkillsSync({
+      cwd: adopter(),
+      host: fakeGitHost({ [POCOCK_SHA]: tree }).host,
+      env: { PATH: "/bin" },
+      copy: false,
+    });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("implement-spec");
+  }
+
+  // Symlink (120000) and submodule (160000) modes inside selected skill dirs are rejected.
+  for (const badMode of ["120000", "160000"]) {
+    const res = await runSkillsSync({
+      cwd: adopter(),
+      host: fakeGitHost({
+        [POCOCK_SHA]: {
+          "skills/engineering/tdd/SKILL.md": "# tdd\n",
+          "skills/engineering/tdd/bad": { content: "x", mode: badMode },
+        },
+      }).host,
+      env: { PATH: "/bin" },
+      copy: false,
+    });
+    expect(res.code, badMode).toBe(1);
+    expect(res.stderr).toContain(`non-regular mode ${badMode}`);
+  }
+
+  // Malformed ls-tree -z output fails with exit 2; traversal companion path fails with exit 1.
+  const badTreeRes = await runSkillsSync({
+    cwd: adopter(),
+    host: fakeGitHost({ [POCOCK_SHA]: {} }, { rawLsTree: "bad-entry-without-tab\0" }).host,
+    env: { PATH: "/bin" },
+    copy: false,
+  });
+  expect(badTreeRes.code).toBe(2);
+  expect(badTreeRes.stderr).toContain("malformed git ls-tree output");
+
+  const traversalRes = await runSkillsSync({
+    cwd: adopter(),
+    host: fakeGitHost({
+      [POCOCK_SHA]: {
+        "skills/engineering/tdd/SKILL.md": "# tdd\n",
+        "skills/engineering/tdd/../evil.md": "# escape\n",
+      },
+    }).host,
+    env: { PATH: "/bin" },
+    copy: false,
+  });
+  expect(traversalRes.code).toBe(1);
+  expect(traversalRes.stderr).toContain("invalid upstream Pocock file path");
+
+  // Mode 100755 + binary Buffer bytes are accepted and hashed byte-identically.
+  const binary = Buffer.from([0x00, 0xff, 0xfe, 0x80, 0x41]);
+  const okDir = adopter();
+  const okRes = await runSkillsSync({
+    cwd: okDir,
+    host: fakeGitHost({
+      [POCOCK_SHA]: {
+        "skills/engineering/tdd/SKILL.md": "# tdd\n",
+        "skills/engineering/tdd/run": { content: binary, mode: "100755" },
+      },
+    }).host,
+    env: { PATH: "/bin" },
+    copy: true,
+  });
+  expect(okRes.code, okRes.stderr).toBe(0);
+  const lock = JSON.parse(readFileSync(join(okDir, "superman.lock.json"), "utf8")) as {
+    pocock: { files: Record<string, string> };
+  };
+  expect(lock.pocock.files["skills/engineering/tdd/run"]).toBe(sha256(binary));
+  expect(readFileSync(join(okDir, ".agents", "skills", "tdd", "run")).equals(binary)).toBe(true);
 });

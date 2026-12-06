@@ -8,6 +8,7 @@ import type { Http } from "./identity.ts";
 import {
   type BaseTicket,
   paddedTicket,
+  parseClaimFilename,
   readBaseTickets,
   readMergedSpecBranches,
   readOpenTicketPrs,
@@ -31,14 +32,17 @@ const NUMERIC_BLOCKER = /^\d+$/u;
 const SPEC_BLOCKER = /^spec\/[A-Za-z0-9._-]+$/u;
 const OPEN_STATUSES = new Set(["blocked", "ready-for-agent"]);
 
-function localClaimedNumbers(claimsDir: string): Set<number> {
-  const claimed = new Set<number>();
-  if (!existsSync(claimsDir)) return claimed;
+function localClaims(claimsDir: string): { scoped: Set<string>; unscoped: Set<number> } {
+  const scoped = new Set<string>();
+  const unscoped = new Set<number>();
+  if (!existsSync(claimsDir)) return { scoped, unscoped };
   for (const entry of readdirSync(claimsDir)) {
-    const match = /^(\d+)\.json$/u.exec(entry);
-    if (match) claimed.add(Number(match[1]));
+    const parsed = parseClaimFilename(entry);
+    if (!parsed) continue;
+    if (parsed.slug) scoped.add(`${parsed.slug}:${parsed.number}`);
+    else unscoped.add(parsed.number);
   }
-  return claimed;
+  return { scoped, unscoped };
 }
 
 function resolvedNumbersBySlug(tickets: BaseTicket[]): Map<string, Set<number>> {
@@ -71,7 +75,7 @@ async function eligibleTickets(config: SupermanConfig, context: ToolContext): Pr
   const ghEnv = await resolveForgeEnv(context, config);
   const openPrs = await readOpenTicketPrs(context, config, ghEnv);
   const openPrKeys = new Set(openPrs.map((pr) => `${pr.slug}:${pr.ticketNumber}`));
-  const claimed = localClaimedNumbers(claimsDir);
+  const claimed = localClaims(claimsDir);
   const resolvedBySlug = resolvedNumbersBySlug(tickets);
   const needsSpecCheck = tickets.some((ticket) => {
     if (!OPEN_STATUSES.has(ticket.status.toLowerCase()) || ticket.blockedBy === null) return false;
@@ -81,7 +85,8 @@ async function eligibleTickets(config: SupermanConfig, context: ToolContext): Pr
   return tickets.filter((ticket) => {
     if (!OPEN_STATUSES.has(ticket.status.toLowerCase())) return false;
     if (ticket.blockedBy === null) return false;
-    if (claimed.has(ticket.number) || openPrKeys.has(`${ticket.slug}:${ticket.number}`)) return false;
+    const key = `${ticket.slug}:${ticket.number}`;
+    if (claimed.scoped.has(key) || claimed.unscoped.has(ticket.number) || openPrKeys.has(key)) return false;
     const slugResolved = resolvedBySlug.get(ticket.slug) ?? new Set<number>();
     return ticket.blockedBy.every((blocker) => blockerSatisfied(blocker, slugResolved, mergedSpecs));
   });

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { loadConfigOrFail, type SkillsConfig, type SupermanConfig } from "./config.ts";
 import { type ExecHost, exec } from "./exec.ts";
+import { parseLsTreeZ, type TreeEntry } from "./git.ts";
 import { asObject } from "./json.ts";
 import type { Lock } from "./lock.ts";
 import {
@@ -15,11 +16,17 @@ import {
   collectCopyDirDrift,
   collectLockIssues,
   collectPluginCacheDrift,
+  type DirectoryRootState,
   defaultMarketplaceName,
+  FORBIDDEN_SKILL,
   inspectDirectoryRoot,
+  inspectNestedDirectory,
+  inspectOptionalRegularFile,
+  isSafeRelativeSkillPath,
   loadMarketplace,
   type Marketplace,
   POCOCK_REPO,
+  type RegularFileState,
   readExistingLock,
   readJsonObject,
   SkillsFailure,
@@ -32,6 +39,7 @@ import {
 const POCOCK_GIT_URL = "https://github.com/mattpocock/skills.git";
 const SHA_PATTERN = /^[a-f0-9]{40}$/u;
 const GIT_TIMEOUT_MS = 30_000;
+const ALLOWED_TREE_MODES = new Set(["100644", "100755"]);
 const LOCAL_DRIFT_NOTE = "skills verify: note: local drift warning does not waive full pre-PR/CI gate G7";
 
 type SkillsOptions = {
@@ -47,10 +55,29 @@ export type SkillsResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
 
 type GitContext = { cwd: string; env: Record<string, string | undefined>; host: ExecHost };
 type UpstreamSnapshot = {
-  files: Record<string, string>;
+  files: Record<string, Buffer>;
   hashes: Record<string, string>;
   skillDirs: Map<string, string>;
 };
+
+function isCatalogRepository(config: SupermanConfig, skills: SkillsConfig): boolean {
+  return skills.catalog.repo.toLowerCase() === config.forge.repo.toLowerCase();
+}
+
+function assertValidRoot(state: DirectoryRootState | RegularFileState): void {
+  if (state.state === "invalid") throw new SkillsFailure(state.issue, 1);
+}
+
+async function runSkillsCommand(label: string, action: () => Promise<SkillsResult>): Promise<SkillsResult> {
+  try {
+    return await action();
+  } catch (error) {
+    if (error instanceof SkillsFailure) {
+      return { code: error.code, stdout: "", stderr: `${label}: ${error.message}\n` };
+    }
+    throw error;
+  }
+}
 
 function writeJsonFileIfChanged(path: string, value: unknown): void {
   const next = `${JSON.stringify(value, null, 2)}\n`;
@@ -76,11 +103,11 @@ async function runGit(args: readonly string[], context: GitContext, message: str
   return result.stdout;
 }
 
-function discoverUpstreamSkillDirs(treePaths: string[], configured: string[]): Map<string, string> {
+function discoverUpstreamSkillDirs(entries: TreeEntry[], configured: string[]): Map<string, string> {
   const byName = new Map<string, string[]>();
-  for (const path of treePaths) {
-    if (!path.startsWith("skills/") || !path.endsWith("/SKILL.md")) continue;
-    const dir = path.slice(0, -"/SKILL.md".length);
+  for (const entry of entries) {
+    if (!isSafeRelativeSkillPath(entry.path) || !entry.path.endsWith("/SKILL.md")) continue;
+    const dir = entry.path.slice(0, -"/SKILL.md".length);
     const name = dir.split("/").at(-1) as string;
     const list = byName.get(name) ?? [];
     list.push(dir);
@@ -96,6 +123,25 @@ function discoverUpstreamSkillDirs(treePaths: string[], configured: string[]): M
   return resolved;
 }
 
+function selectUpstreamPaths(entries: TreeEntry[], skillDirs: Map<string, string>): string[] {
+  const selectedDirs = [...skillDirs.values()];
+  const selectedPaths: string[] = [];
+  for (const entry of entries) {
+    if (!selectedDirs.some((dir) => entry.path.startsWith(`${dir}/`))) continue;
+    if (entry.path.split("/").includes(FORBIDDEN_SKILL)) {
+      throw new SkillsFailure(`upstream Pocock skill tree must not include ${FORBIDDEN_SKILL}: ${entry.path}`, 1);
+    }
+    if (!isSafeRelativeSkillPath(entry.path)) {
+      throw new SkillsFailure(`invalid upstream Pocock file path: ${entry.path}`, 1);
+    }
+    if (!ALLOWED_TREE_MODES.has(entry.mode)) {
+      throw new SkillsFailure(`upstream Pocock file has non-regular mode ${entry.mode}: ${entry.path}`, 1);
+    }
+    selectedPaths.push(entry.path);
+  }
+  return selectedPaths.sort();
+}
+
 async function fetchUpstreamPocock(
   sha: string,
   configured: string[],
@@ -103,20 +149,24 @@ async function fetchUpstreamPocock(
   host: ExecHost,
 ): Promise<UpstreamSnapshot> {
   const temp = mkdtempSync(join(tmpdir(), "superman-pocock-"));
-  const git: GitContext = { cwd: temp, env, host };
+  const git: GitContext = { cwd: temp, env: { ...env, GIT_TERMINAL_PROMPT: "0" }, host };
   try {
     await runGit(["init", "-q"], git, "cannot initialize temporary git directory");
     await runGit(["fetch", "--depth", "1", POCOCK_GIT_URL, sha], git, `cannot fetch ${POCOCK_REPO} at ${sha}`);
-    const listed = (
-      await runGit(["ls-tree", "-r", "--name-only", sha, "--", "skills"], git, `cannot read tree for ${sha}`)
-    ).split(/\r?\n/u);
-    const skillDirs = discoverUpstreamSkillDirs(listed, configured);
-    const selectedDirs = [...skillDirs.values()];
-    const selectedPaths = listed.filter((path) => selectedDirs.some((dir) => path.startsWith(`${dir}/`))).sort();
-    const files: Record<string, string> = {};
+    const rawTree = await runGit(["ls-tree", "-r", "-z", sha, "--", "skills"], git, `cannot read tree for ${sha}`);
+    const entries = parseLsTreeZ(rawTree);
+    if (!entries) throw new SkillsFailure("malformed git ls-tree output", 2);
+    const skillDirs = discoverUpstreamSkillDirs(entries, configured);
+    const selectedPaths = selectUpstreamPaths(entries, skillDirs);
+    await runGit(
+      ["-c", "core.symlinks=false", "-c", "core.autocrlf=false", "checkout", sha, "--", ...selectedPaths],
+      git,
+      `cannot checkout skills at ${sha}`,
+    );
+    const files: Record<string, Buffer> = {};
     const hashes: Record<string, string> = {};
     for (const path of selectedPaths) {
-      const content = await runGit(["show", `${sha}:${path}`], git, `cannot read ${path} at ${sha}`);
+      const content = readFileSync(join(temp, path));
       files[path] = content;
       hashes[path] = sha256Bytes(content);
     }
@@ -128,24 +178,20 @@ async function fetchUpstreamPocock(
 
 function buildClaudeSettings(cwd: string, skills: SkillsConfig, marketplaceName: string): Record<string, unknown> {
   const settingsPath = resolve(cwd, ".claude", "settings.json");
-  const existing = existsSync(settingsPath) ? readJsonObject(settingsPath, ".claude/settings.json") : {};
+  const settingsState = inspectOptionalRegularFile(settingsPath, ".claude/settings.json");
+  assertValidRoot(settingsState);
+  const existing = settingsState.state === "file" ? readJsonObject(settingsPath, ".claude/settings.json") : {};
   const marketplaces = { ...(asObject(existing.extraKnownMarketplaces) ?? {}) };
   marketplaces[marketplaceName] = { source: { source: "github", repo: skills.catalog.repo } };
   const enabledPlugins = { ...(asObject(existing.enabledPlugins) ?? {}) };
   enabledPlugins[`pocock@${marketplaceName}`] = true;
   enabledPlugins[`superman@${marketplaceName}`] = true;
 
-  const updated: Record<string, unknown> = {
+  return {
     ...existing,
     extraKnownMarketplaces: marketplaces,
     enabledPlugins,
   };
-  if (skills.pocock.includes("code-review")) {
-    const overrides = { ...(asObject(existing.skillOverrides) ?? {}) };
-    overrides["code-review"] = "off";
-    updated.skillOverrides = overrides;
-  }
-  return updated;
 }
 
 function copySkillsTree(cwd: string, skills: SkillsConfig, snapshot: UpstreamSnapshot): void {
@@ -223,99 +269,103 @@ function buildUpdatedCatalog(
   return { ...marketplace.raw, plugins: updatedPlugins };
 }
 
+type PreparedSkills = {
+  skills: SkillsConfig;
+  marketplace: Marketplace | undefined;
+  existingLock: Lock | undefined;
+  snapshot: UpstreamSnapshot;
+  nextLock: Lock;
+  nextSettings: Record<string, unknown>;
+};
+
+async function prepareSkillsOutputs(
+  options: SkillsOptions,
+  targetSha: string | undefined,
+  extraPrecheck?: () => void,
+): Promise<PreparedSkills> {
+  if (!options.host) throw new SkillsFailure("no exec host", 2);
+  const env = options.env ?? process.env;
+  const { config, skills } = requireSkillsConfig(options.cwd);
+  validateSkillsConfig(skills);
+  extraPrecheck?.();
+  assertValidRoot(inspectDirectoryRoot(resolve(options.cwd, ".claude"), ".claude"));
+  const marketplace = loadMarketplace(options.cwd);
+  if (isCatalogRepository(config, skills) && !marketplace) {
+    throw new SkillsFailure(".claude-plugin/marketplace.json is missing", 1);
+  }
+  const existingLock = readExistingLock(options.cwd);
+  const sha = targetSha ?? skills.catalog.pocockSha;
+  const snapshot = await fetchUpstreamPocock(sha, skills.pocock, env, options.host);
+  const effectiveSkills: SkillsConfig = targetSha
+    ? { ...skills, catalog: { ...skills.catalog, pocockSha: sha } }
+    : skills;
+  const marketplaceName = marketplace?.name ?? defaultMarketplaceName(effectiveSkills.catalog.repo);
+  const nextLock = buildUpdatedLock({
+    cwd: options.cwd,
+    skills: effectiveSkills,
+    sha,
+    pocockHashes: snapshot.hashes,
+    existing: existingLock,
+  });
+  const nextSettings = buildClaudeSettings(options.cwd, effectiveSkills, marketplaceName);
+  return { skills: effectiveSkills, marketplace, existingLock, snapshot, nextLock, nextSettings };
+}
+
 export async function runSkillsSync(options: SkillsSyncOptions): Promise<SkillsResult> {
-  try {
-    if (!options.host) return { code: 2, stdout: "", stderr: "skills sync: no exec host\n" };
-    const env = options.env ?? process.env;
-    const { skills } = requireSkillsConfig(options.cwd);
-    validateSkillsConfig(skills);
-    const copyRootState = inspectDirectoryRoot(resolve(options.cwd, ".agents", "skills"), ".agents/skills");
-    if (copyRootState.state === "invalid") throw new SkillsFailure(copyRootState.issue, 1);
-    const marketplace = loadMarketplace(options.cwd);
-    const existingLock = readExistingLock(options.cwd);
-    const snapshot = await fetchUpstreamPocock(skills.catalog.pocockSha, skills.pocock, env, options.host);
-    if (marketplace) {
-      const catalogIssues = collectCatalogIssues(marketplace, skills, skills.catalog.pocockSha, snapshot.skillDirs);
+  return runSkillsCommand("skills sync", async () => {
+    const prepared = await prepareSkillsOutputs(options, undefined, () => {
+      assertValidRoot(inspectNestedDirectory(options.cwd, [".agents", "skills"]));
+    });
+    if (prepared.marketplace) {
+      const catalogIssues = collectCatalogIssues(
+        prepared.marketplace,
+        prepared.skills,
+        prepared.skills.catalog.pocockSha,
+        prepared.snapshot.skillDirs,
+      );
       if (catalogIssues.length) {
         return { code: 1, stdout: "", stderr: `${catalogIssues.map((line) => `skills sync: ${line}`).join("\n")}\n` };
       }
     }
-    const marketplaceName = marketplace?.name ?? defaultMarketplaceName(skills.catalog.repo);
-    const nextLock = buildUpdatedLock({
-      cwd: options.cwd,
-      skills,
-      sha: skills.catalog.pocockSha,
-      pocockHashes: snapshot.hashes,
-      existing: existingLock,
-    });
-    const nextSettings = buildClaudeSettings(options.cwd, skills, marketplaceName);
-    writeJsonFileIfChanged(resolve(options.cwd, ".claude", "settings.json"), nextSettings);
-    writeJsonFileIfChanged(resolve(options.cwd, "superman.lock.json"), nextLock);
-    if (options.copy) copySkillsTree(options.cwd, skills, snapshot);
-    const count = Object.keys(snapshot.hashes).length;
+    writeJsonFileIfChanged(resolve(options.cwd, ".claude", "settings.json"), prepared.nextSettings);
+    writeJsonFileIfChanged(resolve(options.cwd, "superman.lock.json"), prepared.nextLock);
+    if (options.copy) copySkillsTree(options.cwd, prepared.skills, prepared.snapshot);
+    const count = Object.keys(prepared.snapshot.hashes).length;
     return {
       code: 0,
-      stdout: `skills sync: locked ${skills.pocock.length} pocock skills (${count} files) at ${skills.catalog.pocockSha}\n`,
+      stdout: `skills sync: locked ${prepared.skills.pocock.length} pocock skills (${count} files) at ${prepared.skills.catalog.pocockSha}\n`,
       stderr: "",
     };
-  } catch (error) {
-    if (error instanceof SkillsFailure) {
-      return { code: error.code, stdout: "", stderr: `skills sync: ${error.message}\n` };
-    }
-    throw error;
-  }
+  });
 }
 
 export async function runSkillsLock(options: SkillsLockOptions): Promise<SkillsResult> {
-  try {
+  return runSkillsCommand("skills lock", async () => {
     if (!SHA_PATTERN.test(options.pocockSha)) {
-      return {
-        code: 2,
-        stdout: "",
-        stderr: "skills lock: --pocock must be a 40-character lowercase hex commit SHA\n",
-      };
+      throw new SkillsFailure("--pocock must be a 40-character lowercase hex commit SHA", 2);
     }
-    if (!options.host) return { code: 2, stdout: "", stderr: "skills lock: no exec host\n" };
-    const env = options.env ?? process.env;
-    const { skills } = requireSkillsConfig(options.cwd);
-    validateSkillsConfig(skills);
-    const existingLock = readExistingLock(options.cwd);
-    const marketplace = loadMarketplace(options.cwd);
-    const snapshot = await fetchUpstreamPocock(options.pocockSha, skills.pocock, env, options.host);
+    const prepared = await prepareSkillsOutputs(options, options.pocockSha);
 
     // Prepare every output in memory before writing so failures never leave partial state.
     const configPath = resolve(options.cwd, "superman.config.json");
     const rawConfig = readJsonObject(configPath, "superman.config.json");
-    const rawSkills = { ...(asObject(rawConfig.skills) ?? {}) };
-    const rawCatalog = { ...(asObject(rawSkills.catalog) ?? {}) };
+    const rawSkills = { ...(rawConfig.skills as Record<string, unknown>) };
+    const rawCatalog = { ...(rawSkills.catalog as Record<string, unknown>) };
     rawCatalog.pocockSha = options.pocockSha;
     rawSkills.catalog = rawCatalog;
     rawConfig.skills = rawSkills;
 
-    const nextCatalog = marketplace ? buildUpdatedCatalog(marketplace, skills, options.pocockSha, snapshot) : undefined;
-    const updatedSkills: SkillsConfig = { ...skills, catalog: { ...skills.catalog, pocockSha: options.pocockSha } };
-    const marketplaceName = marketplace?.name ?? defaultMarketplaceName(skills.catalog.repo);
-    const nextLock = buildUpdatedLock({
-      cwd: options.cwd,
-      skills: updatedSkills,
-      sha: options.pocockSha,
-      pocockHashes: snapshot.hashes,
-      existing: existingLock,
-    });
-    const nextSettings = buildClaudeSettings(options.cwd, updatedSkills, marketplaceName);
+    const nextCatalog = prepared.marketplace
+      ? buildUpdatedCatalog(prepared.marketplace, prepared.skills, options.pocockSha, prepared.snapshot)
+      : undefined;
 
     writeJsonFileIfChanged(configPath, rawConfig);
     if (nextCatalog) writeJsonFileIfChanged(resolve(options.cwd, ".claude-plugin", "marketplace.json"), nextCatalog);
-    writeJsonFileIfChanged(resolve(options.cwd, ".claude", "settings.json"), nextSettings);
-    writeJsonFileIfChanged(resolve(options.cwd, "superman.lock.json"), nextLock);
-    const count = Object.keys(snapshot.hashes).length;
+    writeJsonFileIfChanged(resolve(options.cwd, ".claude", "settings.json"), prepared.nextSettings);
+    writeJsonFileIfChanged(resolve(options.cwd, "superman.lock.json"), prepared.nextLock);
+    const count = Object.keys(prepared.snapshot.hashes).length;
     return { code: 0, stdout: `skills lock: pinned pocock ${options.pocockSha} (${count} files)\n`, stderr: "" };
-  } catch (error) {
-    if (error instanceof SkillsFailure) {
-      return { code: error.code, stdout: "", stderr: `skills lock: ${error.message}\n` };
-    }
-    throw error;
-  }
+  });
 }
 
 function reportLocalDrift(driftWarnings: string[], onDrift: SkillsConfig["onDrift"]): SkillsResult {
@@ -336,21 +386,28 @@ function collectRepoIntegrityIssues(
 ): { issues: string[]; marketplace: Marketplace | undefined; lockedPocockDirs: Map<string, string> } {
   const lockCheck = collectLockIssues(lock, skills);
   const marketplace = loadMarketplace(cwd);
-  const isCatalogRepo = skills.catalog.repo.toLowerCase() === config.forge.repo.toLowerCase();
+  const isCatalogRepo = isCatalogRepository(config, skills);
   const catalogMissing = !marketplace && isCatalogRepo;
-  const copyRootState = inspectDirectoryRoot(resolve(cwd, ".agents", "skills"), ".agents/skills");
+  const copyRootState = inspectNestedDirectory(cwd, [".agents", "skills"]);
+  const claudeRootState = inspectDirectoryRoot(resolve(cwd, ".claude"), ".claude");
+  const settingsState =
+    claudeRootState.state === "directory"
+      ? inspectOptionalRegularFile(resolve(cwd, ".claude", "settings.json"), ".claude/settings.json")
+      : { state: "missing" as const };
   const issues = [
     ...lockCheck.issues,
     ...(catalogMissing ? [".claude-plugin/marketplace.json is missing"] : []),
     ...(marketplace ? collectCatalogIssues(marketplace, skills, lock.pocock.sha, lockCheck.lockedPocockDirs) : []),
     ...collectCanonicalOverlayIssues(cwd, lock, skills.overlay, isCatalogRepo),
     ...(copyRootState.state === "invalid" ? [copyRootState.issue] : []),
+    ...(claudeRootState.state === "invalid" ? [claudeRootState.issue] : []),
+    ...(settingsState.state === "invalid" ? [settingsState.issue] : []),
   ];
   return { issues, marketplace, lockedPocockDirs: lockCheck.lockedPocockDirs };
 }
 
 export async function runSkillsVerify(options: SkillsVerifyOptions): Promise<SkillsResult> {
-  try {
+  return runSkillsCommand("skills verify", async () => {
     const env = options.env ?? process.env;
     const ciMode = options.ci || env.CI === "true" || env.CI === "1";
     const { config, skills } = requireSkillsConfig(options.cwd);
@@ -372,10 +429,5 @@ export async function runSkillsVerify(options: SkillsVerifyOptions): Promise<Ski
       ...collectCopyDirDrift(options.cwd, lock, skills, lockedPocockDirs),
     ];
     return reportLocalDrift(driftWarnings, skills.onDrift);
-  } catch (error) {
-    if (error instanceof SkillsFailure) {
-      return { code: error.code, stdout: "", stderr: `skills verify: ${error.message}\n` };
-    }
-    throw error;
-  }
+  });
 }
