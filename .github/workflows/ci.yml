@@ -44,11 +44,12 @@ jobs:
     # The nightly runs the full-corpus mutation measurement, which the
     # measured rate puts at about fifty minutes on a ten-core machine and
     # hours on a hosted runner. The pull-request leg works incrementally and
-    # is capped at thirty minutes, because a pull-request baseline refresh
-    # measures the whole declared scope; the cap is a ceiling, not a gate
+    # routes over-budget selections and baseline refreshes to `g6-slow`, while
+    # keeping a seventy-five-minute PR ceiling (decision 62) for whole-scope
+    # pull-request work or contended runners; the cap is a ceiling, not a gate
     # budget, and an ordinary PR finishes in about ten. The nightly, scheduled
     # or dispatched, is the uncached full run and gets two hours.
-    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 120 || 30 }}
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 120 || 75 }}
     strategy:
       fail-fast: false
       matrix:
@@ -185,18 +186,24 @@ jobs:
           if-no-files-found: warn
 
   g6-slow:
-    # The slow lane of the pull-request G6 (André, 2026-12-01). The fast lane
-    # inside `bootstrap` counts its changed-line selection before measuring;
-    # over the declared budget (bootstrap.json quality.mutation.budget) it
-    # fails as slow-lane-required. This job runs the same selection on the
-    # same head under the slow cap: it measures it when the budget routed it
-    # here and reports n/a with its reason otherwise. A slow timeout stays
+    # The slow lane of the pull-request G6 (André, 2026-12-01; extended to
+    # over-budget baseline refreshes in decision 62). The fast lane inside
+    # `bootstrap` counts its changed-line selection or baseline refresh before
+    # measuring; over the declared budget (bootstrap.json
+    # quality.mutation.budget) it fails as slow-lane-required. This job runs
+    # the same scope on the same head under the slow cap: it measures it when
+    # the budget routed it here and reports n/a with its reason otherwise.
+    # Whole-scope baseline refreshes measured ~35.5 min locally (~48+ min
+    # projected on Linux X64), so the 90-minute job cap leaves clean headroom
+    # above the 75-minute SLOW_REFRESH_STRYKER_MS deadline for setup, the 8
+    # critical cases, and isolated replays, while changed-line slow runs keep
+    # their 50-minute SLOW_LANE_STRYKER_MS deadline. A slow timeout stays
     # blocked, and a slow pass never rewrites the fast receipt. The job is a
     # required check (bootstrap.json requiredChecks).
     name: g6-slow
     if: github.event_name == 'pull_request'
     runs-on: ["self-hosted", "Linux", "X64", "r3dlex-org"]
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
