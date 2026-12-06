@@ -11,12 +11,11 @@ const CHILD_PROCESS =
   /(from\s+["'](node:)?child_process["'])|(require\(\s*["'](node:)?child_process["']\s*\))|(import\(\s*["'](node:)?child_process["']\s*\))/u;
 const SHELL_TRUE = /\bshell\s*:\s*true\b/u;
 
-// The Deno runtime graph plus the product `src/` tree (ticket 34, bullet 2):
-// product code already executes under Deno behind `src/exec.ts`, so SUP-002
-// enforces the Deno spawn boundary across `src/` too. SUP-001, SUP-003 and
-// SUP-006 keep their bootstrap-only `DENO_SOURCE` scope until Row A1 (Deno
-// cutover). Archgate 0.61.0's rule-file security scan blocks imports between
-// rule files, so the shared vocabulary is repeated here.
+// The Deno runtime graph plus the product `src/` tree (decision 60): the
+// product `src/` tree, the operational Deno root, and the Deno candidate
+// surface, plus the Deno configuration and import-map inputs. Archgate
+// 0.61.0's rule-file security scan blocks imports between rule files, so this
+// vocabulary is repeated verbatim across SUP-001, SUP-002, SUP-003 and SUP-006.
 const SOURCE = /\.[cm]?[jt]sx?$/u;
 const DENO_SOURCE = /^(?:src\/|\.superman\/deno-bootstrap\/|\.scratch\/superman-v0\/)/u;
 const DENO_CONFIG = /(?:^|\/)(?:deno\.jsonc?|import_map\.json)$/u;
@@ -1293,9 +1292,9 @@ async function checkDenoSourceFile(ctx: RuleContext, file: string): Promise<void
 async function checkBlanketPermissions(ctx: RuleContext, file: string, source: boolean): Promise<void> {
   // The permission and launch profile is an effective runtime input: a
   // blanket grant would widen every reviewed boundary at once.
-  if (!DENO_ROOT.test(file) && !DENO_CONFIG.test(file)) return;
+  if (!DENO_ROOT.test(file) && !PRODUCT_SOURCE.test(file) && !DENO_CONFIG.test(file)) return;
   // The Deno configuration inputs are JSON by definition; in the
-  // operational root only source and JSON files carry a permission.
+  // operational root and product tree only source and JSON files carry a permission.
   if (!DENO_CONFIG.test(file) && !source && !/\.jsonc?$/u.test(file)) return;
   for (const m of await ctx.grep(file, BLANKET_PERMISSION)) {
     if (FLAG_DECLARATION.test(m.content)) continue;
@@ -1353,7 +1352,7 @@ export default {
         for (const file of ctx.scopedFiles) {
           const source = SOURCE.test(file) && DENO_SOURCE.test(file);
           if (source) await checkDenoSourceFile(ctx, file);
-          if (DENO_ROOT.test(file)) {
+          if (DENO_ROOT.test(file) || PRODUCT_SOURCE.test(file)) {
             for (const m of await ctx.grep(file, CHILD_PROCESS)) {
               ctx.report.violation({
                 message: "node:child_process is not a Deno spawn API",

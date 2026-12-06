@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
-import { fixtureEnvironment } from "./fixture-env.ts";
+import { fixtureEnvironment } from "./raw-fixture.ts";
 
 const source = resolve(import.meta.dirname, "../..");
 const binary = process.env.ARCHGATE_BIN;
@@ -872,9 +872,23 @@ test("SUP-001 rejects a Deno runtime dependency reached directly or through the 
 
   const clean = fixture(t, "SUP-001", "zero-runtime-deps", "0003-zero-runtime-deps-typescript-only.md");
   clean.write(".superman/deno-bootstrap/cli.ts", 'import { readFile } from "node:fs/promises";\n');
+  clean.write("src/cli.ts", 'import { readFile } from "node:fs/promises";\nexport const fn = readFile;\n');
   clean.write("deno.json", JSON.stringify({ imports: { "./local.ts": "./local.ts" } }));
   const allowed = clean.check();
   assert.equal(allowed.status, 0, allowed.output);
+
+  for (const [file, content] of [
+    ["src/cli.ts", 'import chalk from "npm:chalk@5.3.0";\nexport const label = chalk;\n'],
+    ["src/mod.mts", 'import { join } from "jsr:@std/path@1.0.0";\nexport const fn = join;\n'],
+    ["src/remote.ts", 'const mod = await import("https://example.invalid/mod.ts");\nexport { mod };\n'],
+    ["src/types.d.ts", 'declare module "npm:chalk";\n'],
+  ] as const) {
+    const product = fixture(t, "SUP-001", "zero-runtime-deps", "0003-zero-runtime-deps-typescript-only.md");
+    product.write(file, content);
+    const productFound = product.check();
+    assert.equal(productFound.status, 1, `${file}: ${productFound.output}`);
+    assert.match(productFound.output, /Third-party runtime import/u);
+  }
 });
 
 test("SUP-002 rejects a Deno spawn outside the exec seam, a shell spawn and blanket permissions", (t) => {
@@ -973,6 +987,24 @@ const SUP002_NON_TEMPLATE_SRC_CASES: readonly Sup002Case[] = [
     file: "src/exec.ts",
     content: 'const child = new Deno.Command("git", { args: ["status"] });\n',
     status: 0,
+  },
+  {
+    label: "node:child_process banned even inside src/exec.ts",
+    file: "src/exec.ts",
+    content: 'import { spawnSync } from "node:child_process";\nexport const fn = spawnSync;\n',
+    expected: /node:child_process is not a Deno spawn API/u,
+  },
+  {
+    label: "blanket -A permission banned in src/foo.ts",
+    file: "src/foo.ts",
+    content: 'export const argv = ["deno", "run", "-A", "src/cli.ts"];\n',
+    expected: /Deno blanket permission grant is not allowed/u,
+  },
+  {
+    label: "blanket --allow-all permission banned in src/foo.ts",
+    file: "src/foo.ts",
+    content: 'export const cmd = "deno run --allow-all src/cli.ts";\n',
+    expected: /Deno blanket permission grant is not allowed/u,
   },
   {
     label: "shell spawn inside src/exec.ts",
@@ -1872,8 +1904,22 @@ test("SUP-003 rejects a shell or Python file and a non-Node hook shebang in the 
 
   const runtime = fixture(t, "SUP-003", "no-sh-py", "0003-zero-runtime-deps-typescript-only.md");
   runtime.write(".superman/deno-bootstrap/hook", "#!/usr/bin/env deno\nexport const value = 1;\n");
+  runtime.write("src/entry.ts", "#!/usr/bin/env deno\nexport const value = 1;\n");
+  runtime.write("src/plain.ts", "export const value = 1;\n");
   const allowed = runtime.check();
   assert.equal(allowed.status, 0, allowed.output);
+
+  for (const [file, content] of [
+    ["src/shell.ts", "#!/bin/sh\nexit 0\n"],
+    ["src/py.mts", "#!/usr/bin/env python3\nexit 0\n"],
+    ["src/disguised.ts", "#!/bin/sh -c deno run x\nexit 0\n"],
+  ] as const) {
+    const productShebang = fixture(t, "SUP-003", "no-sh-py", "0003-zero-runtime-deps-typescript-only.md");
+    productShebang.write(file, content);
+    const rejected = productShebang.check();
+    assert.equal(rejected.status, 1, `${file}: ${rejected.output}`);
+    assert.match(rejected.output, /Deno runtime shebang/u);
+  }
 });
 
 test("SUP-006 rejects fast mode, a floating tsrs pin and a remote type input on the Deno path", (t) => {
@@ -1927,11 +1973,18 @@ test("SUP-006 rejects fast mode, a floating tsrs pin and a remote type input on 
 
   const clean = fixture(t, "SUP-006", "tsrs-typecheck", "0008-tsrs-primary-typechecker.md");
   clean.write("deno.json", JSON.stringify({ tasks: { typecheck: "deno run npm:tsrs@0.20.1-ts7.1.0-beta --noEmit" } }));
+  clean.write("src/pinned.ts", 'export const tool = "npm:tsrs@0.20.1-ts7.1.0-beta";\n');
   const allowed = clean.check();
   assert.equal(allowed.status, 0, allowed.output);
+
+  const productFloating = fixture(t, "SUP-006", "tsrs-typecheck", "0008-tsrs-primary-typechecker.md");
+  productFloating.write("src/tool.ts", 'export const tool = "npm:tsrs@^0.20.1";\n');
+  const productFound = productFloating.check();
+  assert.equal(productFound.status, 1, productFound.output);
+  assert.match(productFound.output, /tsrs pin/u);
 });
 
-test("SUP-006 leaves product sources to the Node rules while checking Deno config anywhere, and SUP-002 ignores plain flags in src/", (t) => {
+test("SUP-006 checks product sources and Deno config while allowing editor --fast notes, and SUP-002 ignores plain flags in src/", (t) => {
   const exec = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
   exec.write("src/app.ts", 'const flags = ["-A"];\nexport const value = flags.length;\n');
   exec.write("src/editor.ts", "// A local editor may use --fast in a watch loop.\nexport const value = 1;\n");

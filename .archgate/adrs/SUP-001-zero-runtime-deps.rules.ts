@@ -8,14 +8,13 @@ const RUNTIME_FIELDS = ["dependencies", "optionalDependencies", "peerDependencie
 const THIRD_PARTY = /^(?:npm|jsr|https?):/u;
 const THIRD_PARTY_SPECIFIER = /(?:\bfrom|\bimport|\bdeclare\s+module|\brequire)\s*\(?\s*["'](?:npm:|jsr:|https?:\/\/)/u;
 
-// The Deno runtime graph as it exists today: the operational Deno root and the
-// Deno candidate surface, plus the Deno configuration and import-map inputs.
-// The product `src/` tree stays Node until ticket 01 and row 11 port it, so it
-// is not part of the Deno graph yet. Archgate 0.61.0's rule-file security scan
-// blocks imports between rule files, so this vocabulary is repeated verbatim
-// in SUP-001, SUP-003 and SUP-006 (SUP-002 also covers `src/`, decision 60).
+// The Deno runtime graph plus the product `src/` tree (decision 60): the
+// product `src/` tree, the operational Deno root, and the Deno candidate
+// surface, plus the Deno configuration and import-map inputs. Archgate
+// 0.61.0's rule-file security scan blocks imports between rule files, so this
+// vocabulary is repeated verbatim across SUP-001, SUP-002, SUP-003 and SUP-006.
 const SOURCE = /\.[cm]?[jt]sx?$/u;
-const DENO_SOURCE = /^(?:\.superman\/deno-bootstrap\/|\.scratch\/superman-v0\/)/u;
+const DENO_SOURCE = /^(?:src\/|\.superman\/deno-bootstrap\/|\.scratch\/superman-v0\/)/u;
 const DENO_CONFIG = /(?:^|\/)(?:deno\.jsonc?|import_map\.json)$/u;
 
 // Deno's `deno.jsonc` is JSON with comments and optional trailing commas; a

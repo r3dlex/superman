@@ -6,14 +6,13 @@ const FAST_FLAG = /--fast\b(?![\s"',=]*false)/u;
 const FAST_ENV = /\bTSRS_FAST\b/u;
 const GATE_FILES = /^(superman\.config\.json|\.github\/workflows\/[^/]+\.ya?ml)$/u;
 
-// The Deno runtime graph as it exists today: the operational Deno root and the
-// Deno candidate surface, plus the Deno configuration, import-map and lock
-// inputs. The product `src/` tree stays Node until ticket 01 and row 11 port
-// it, so it is not part of the Deno graph yet. Archgate 0.61.0's rule-file
-// security scan blocks imports between rule files, so this vocabulary is
-// repeated verbatim in SUP-001, SUP-003 and SUP-006 (SUP-002 also covers `src/`, decision 60).
+// The Deno runtime graph plus the product `src/` tree (decision 60): the
+// product `src/` tree, the operational Deno root, and the Deno candidate
+// surface, plus the Deno configuration, import-map and lock inputs. Archgate
+// 0.61.0's rule-file security scan blocks imports between rule files, so this
+// vocabulary is repeated verbatim across SUP-001, SUP-002, SUP-003 and SUP-006.
 const SOURCE = /\.[cm]?[jt]sx?$/u;
-const DENO_SOURCE = /^(?:\.superman\/deno-bootstrap\/|\.scratch\/superman-v0\/)/u;
+const DENO_SOURCE = /^(?:src\/|\.superman\/deno-bootstrap\/|\.scratch\/superman-v0\/)/u;
 const DENO_CONFIG = /(?:^|\/)(?:deno\.jsonc?|import_map\.json)$/u;
 const DENO_LOCK = /(?:^|\/)deno\.lock$/u;
 

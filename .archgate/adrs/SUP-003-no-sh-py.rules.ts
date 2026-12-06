@@ -6,10 +6,10 @@ const NODE_SHEBANG = "#!/usr/bin/env node";
 // is read as an interpreter line, so `#!/bin/sh -c deno run x` is a shell
 // helper and not a Deno entry point.
 const RUNTIME_INTERPRETERS = new Set(["node", "deno"]);
-// The Deno runtime graph as it exists today: the operational Deno root and the
-// Deno candidate surface. The product `src/` tree stays Node until ticket 01
-// and row 11 port it.
-const DENO_SOURCE = /^(?:\.superman\/deno-bootstrap\/|\.scratch\/superman-v0\/)/u;
+// The Deno runtime graph plus the product `src/` tree (decision 60): the
+// product `src/` tree, the operational Deno root, and the Deno candidate
+// surface.
+const DENO_SOURCE = /^(?:src\/|\.superman\/deno-bootstrap\/|\.scratch\/superman-v0\/)/u;
 
 // The interpreter is the first token after `#!`, or the first token after
 // `/usr/bin/env` and its options.

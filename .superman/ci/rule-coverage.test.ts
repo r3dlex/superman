@@ -240,18 +240,25 @@ test("SUP-001 reports every runtime dependency and invalid field value", async (
   }
 });
 
-test("SUP-001 reports a third-party import in the Deno graph and leaves the Node tree alone", async (t) => {
+test("SUP-001 reports a third-party import in the Deno graph and src/ while leaving out-of-scope trees alone", async (t) => {
   const repo = fixture(t, {
     ".superman/deno-bootstrap/cli.ts": 'import chalk from "npm:chalk@5.3.0";\nexport const label = chalk;\n',
     ".superman/deno-bootstrap/local.ts":
       'import { readFile } from "node:fs/promises";\nexport const label = readFile;\n',
     "src/cli.ts": 'import chalk from "npm:chalk@5.3.0";\nexport const label = chalk;\n',
+    "src/local.ts": 'import { readFile } from "node:fs/promises";\nexport const label = readFile;\n',
+    "docs/example.ts": 'import chalk from "npm:chalk@5.3.0";\nexport const label = chalk;\n',
   });
   const findings = await repo.check("SUP-001", "no-deno-runtime-deps");
   assert.deepEqual(diagnostics(findings), [
     {
       message: "Third-party runtime import in the Deno runtime graph",
       file: ".superman/deno-bootstrap/cli.ts",
+      line: 1,
+    },
+    {
+      message: "Third-party runtime import in the Deno runtime graph",
+      file: "src/cli.ts",
       line: 1,
     },
   ]);
@@ -645,10 +652,17 @@ const SUP002_MEMBER_AND_REFLECT_NODES: Record<string, AstNodeFixture[]> = {
   ],
 };
 
-test("SUP-002 splits shell: true ownership between src/ and deno-bootstrap and checks widened src/ grep", async (t) => {
+test("SUP-002 splits shell: true ownership between src/ and deno-bootstrap and enforces full src/ Row A1 checks", async (t) => {
   const ownership = fixture(t, {
     "src/app.ts": 'import { spawn } from "node:child_process";\nconst options = { shell: true };\n',
-    "docs/app.ts": 'import { spawn } from "node:child_process";\nconst options = { shell: true };\n',
+    "src/exec.ts": 'import { spawnSync } from "node:child_process";\nexport const fn = spawnSync;\n',
+    "src/blanket.ts":
+      'export const args = ["run", "-A", "cli.ts"];\nexport const all = "deno run --allow-all cli.ts";\n',
+    "src/flags.ts": 'export const DENO_FLAGS = ["-A"];\n',
+    "docs/app.ts":
+      'import { spawn } from "node:child_process";\nconst options = { shell: true };\nconst cmd = "deno run -A";\n',
+    ".scratch/superman-v0/deno-probe.ts":
+      'import { spawnSync } from "node:child_process";\nexport const cmd = "deno run -A";\nexport { spawnSync };\n',
     ".superman/deno-bootstrap/tool.ts": "const options = { shell: true };\n",
   });
   assert.deepEqual(diagnostics(await ownership.check("SUP-002", "child-process-only-in-exec")), [
@@ -658,6 +672,10 @@ test("SUP-002 splits shell: true ownership between src/ and deno-bootstrap and c
     { message: "shell: true is not allowed", file: "src/app.ts", line: 2 },
   ]);
   assert.deepEqual(diagnostics(await ownership.check("SUP-002", "deno-exec-boundary")), [
+    { message: "node:child_process is not a Deno spawn API", file: "src/app.ts", line: 1 },
+    { message: "node:child_process is not a Deno spawn API", file: "src/exec.ts", line: 1 },
+    { message: "Deno blanket permission grant is not allowed", file: "src/blanket.ts", line: 1 },
+    { message: "Deno blanket permission grant is not allowed", file: "src/blanket.ts", line: 2 },
     { message: "shell: true is not allowed", file: ".superman/deno-bootstrap/tool.ts", line: 1 },
   ]);
 
@@ -1071,7 +1089,7 @@ test("SUP-003 forbids shell and Python paths but checks only hooks for the exact
   assert.ok(hooks.every((finding) => finding.message === "Hook must start with #!/usr/bin/env node"));
 });
 
-test("SUP-003 accepts a Node or Deno shebang in the Deno graph and rejects a shell or Python one", async (t) => {
+test("SUP-003 accepts a Node or Deno shebang in the Deno graph and src/ and rejects a shell or Python one", async (t) => {
   const repo = fixture(t, {
     ".superman/deno-bootstrap/node-hook": "#!/usr/bin/env node\nexport const value = 1;\n",
     ".superman/deno-bootstrap/deno-hook": "#!/usr/bin/env deno\nexport const value = 1;\n",
@@ -1082,6 +1100,9 @@ test("SUP-003 accepts a Node or Deno shebang in the Deno graph and rejects a she
     ".superman/deno-bootstrap/disguised-hook": "#!/bin/sh -c deno run x\nexit 0\n",
     ".superman/deno-bootstrap/plain.ts": "export const value = 1;\n",
     "src/app.ts": "export const value = 1;\n",
+    "src/entry.ts": "#!/usr/bin/env deno\nexport const value = 1;\n",
+    "src/shell.ts": "#!/bin/sh\nexit 0\n",
+    "docs/example.ts": "#!/bin/sh\nexit 0\n",
   });
   const findings = await repo.check("SUP-003", "deno-runtime-shebang");
   assert.deepEqual(diagnostics(findings), [
@@ -1098,6 +1119,11 @@ test("SUP-003 accepts a Node or Deno shebang in the Deno graph and rejects a she
     {
       message: "Deno runtime shebang must run on node or deno",
       file: ".superman/deno-bootstrap/disguised-hook",
+      line: 1,
+    },
+    {
+      message: "Deno runtime shebang must run on node or deno",
+      file: "src/shell.ts",
       line: 1,
     },
   ]);
@@ -1729,7 +1755,9 @@ test("SUP-006 rejects fast mode, a floating tsrs pin, a third-party lock entry a
       'import { run } from "npm:tsrs@0.20.1-ts7.1.0-beta";\nexport const value = run;\n',
     ".superman/deno-bootstrap/editor.ts":
       "// A local editor may use --fast in a watch loop.\nexport const value = 1;\n",
-    "src/app.ts": "export const value = 1;\n",
+    "src/app.ts": 'export const pinned = "npm:tsrs@0.20.1-ts7.1.0-beta";\n// --fast in a watch loop\n',
+    "src/floating.ts": 'export const floating = "npm:tsrs@^0.20.1";\n',
+    "docs/notes.ts": 'export const ignored = "npm:tsrs@^0.20.1";\n',
   });
   const findings = await repo.check("SUP-006", "deno-check-policy");
   assert.deepEqual(diagnostics(findings), [
@@ -1751,6 +1779,11 @@ test("SUP-006 rejects fast mode, a floating tsrs pin, a third-party lock entry a
     {
       message: 'The Deno lock records the third-party package "npm:chalk@5.3.0"',
       file: "deno.lock",
+      line: 1,
+    },
+    {
+      message: 'The tsrs pin "^0.20.1" on the Deno path is not an exact version',
+      file: "src/floating.ts",
       line: 1,
     },
   ]);
