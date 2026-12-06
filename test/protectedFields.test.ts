@@ -4,7 +4,12 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 
 import type { ExecHost } from "../src/exec.ts";
-import { protectedFieldChanges } from "../src/gates/protectedFields.ts";
+import {
+  builtInPackagePointers,
+  isValidJsonPointer,
+  protectedFieldChanges,
+  protectedFieldChangesForRevisions,
+} from "../src/gates/protectedFields.ts";
 import type { StagedEntry } from "../src/git.ts";
 import { type Reply, responderHost } from "./support/execHost.ts";
 
@@ -392,5 +397,255 @@ describe("protectedFieldChanges", () => {
       ":0:package.json": "120000",
     });
     expect(await protectedFieldChanges(cwd, [entry("D", "package.json")], [FIELD], deletedWithSymlinkMode)).toEqual([]);
+  });
+
+  test("rejects invalid tilde escapes and supports root empty pointer in staged mode", async () => {
+    const cwd = tmp();
+    const host = fakeHost({
+      "HEAD:data.json": { stdout: '{"a":1}' },
+      ":0:data.json": { stdout: '{"a":2}' },
+    });
+    expect(
+      await protectedFieldChanges(cwd, [entry("M", "data.json")], [{ file: "data.json", pointers: ["", "/~2"] }], host),
+    ).toEqual([
+      { file: "data.json", pointer: "/~2", reason: "invalid JSON pointer" },
+      { file: "data.json", pointer: "" },
+    ]);
+  });
+});
+
+describe("isValidJsonPointer and builtInPackagePointers", () => {
+  test("validates RFC 6901 JSON pointer grammar strictly", () => {
+    expect(isValidJsonPointer("")).toBe(true);
+    expect(isValidJsonPointer("/")).toBe(true);
+    expect(isValidJsonPointer("/packageManager")).toBe(true);
+    expect(isValidJsonPointer("/a~1b/c~0d/e~01f")).toBe(true);
+    expect(isValidJsonPointer("a/b")).toBe(false);
+    expect(isValidJsonPointer("/~2")).toBe(false);
+    expect(isValidJsonPointer("/trailing~")).toBe(false);
+    expect(isValidJsonPointer("~0")).toBe(false);
+  });
+
+  test("exposes built-in package.json pointers reused from config template", () => {
+    const pointers = builtInPackagePointers();
+    expect(pointers).toEqual(
+      expect.arrayContaining([
+        "/packageManager",
+        "/engines/node",
+        "/engines/deno",
+        "/bin",
+        "/main",
+        "/exports",
+        "/imports",
+        "/files",
+        "/pnpm",
+        "/overrides",
+        "/resolutions",
+        "/knip",
+        "/scripts/coverage",
+        "/scripts/prepare",
+        "/scripts/postinstall",
+        "/devDependencies/lefthook",
+        "/devDependencies/vitest",
+        "/devDependencies/@biomejs~1biome",
+        "/devDependencies/@stryker-mutator~1core",
+      ]),
+    );
+  });
+});
+
+describe("protectedFieldChangesForRevisions", () => {
+  test("enforces built-in package.json pointers while leaving unrelated metadata editable", async () => {
+    const cwd = tmp();
+    const unrelatedHost = fakeHost({
+      "base:package.json": {
+        stdout: JSON.stringify({
+          name: "demo",
+          description: "before",
+          devDependencies: { vitest: "5.0.5", lefthook: "2.2.2" },
+        }),
+      },
+      "head:package.json": {
+        stdout: JSON.stringify({
+          name: "demo",
+          description: "after",
+          keywords: ["ok"],
+          devDependencies: { vitest: "5.0.5", lefthook: "2.2.2" },
+        }),
+      },
+    });
+    expect(await protectedFieldChangesForRevisions(cwd, "base", "head", ["package.json"], [], unrelatedHost)).toEqual(
+      [],
+    );
+
+    const mutatedHost = fakeHost({
+      "base:package.json": {
+        stdout: JSON.stringify({
+          name: "demo",
+          devDependencies: { vitest: "5.0.5", lefthook: "2.2.2" },
+          scripts: { prepare: "lefthook install" },
+        }),
+      },
+      "head:package.json": {
+        stdout: JSON.stringify({
+          name: "demo",
+          exports: "./evil.js",
+          devDependencies: { vitest: "5.0.6", lefthook: "2.2.2" },
+          scripts: { prepare: "true" },
+        }),
+      },
+    });
+    expect(await protectedFieldChangesForRevisions(cwd, "base", "head", ["package.json"], [], mutatedHost)).toEqual([
+      { file: "package.json", pointer: "/exports" },
+      { file: "package.json", pointer: "/scripts/prepare" },
+      { file: "package.json", pointer: "/devDependencies/vitest" },
+    ]);
+  });
+
+  test("handles RFC 6901 escapes (~0, ~1, ~01), root empty pointer, and empty-key pointer", async () => {
+    const cwd = tmp();
+    const host = fakeHost({
+      "base:data.json": { stdout: JSON.stringify({ "a/b": { "c~d": 1, "~1": "x" }, "": "old" }) },
+      "head:data.json": { stdout: JSON.stringify({ "a/b": { "c~d": 2, "~1": "y" }, "": "new" }) },
+      "base:whole.json": { stdout: JSON.stringify({ v: 1 }) },
+      "head:whole.json": { stdout: JSON.stringify({ v: 2 }) },
+    });
+    const fields = [
+      { file: "data.json", pointers: ["/a~1b/c~0d", "/a~1b/~01", "/"] },
+      { file: "whole.json", pointers: [""] },
+    ];
+    expect(
+      await protectedFieldChangesForRevisions(cwd, "base", "head", ["data.json", "whole.json"], fields, host),
+    ).toEqual([
+      { file: "data.json", pointer: "/a~1b/c~0d" },
+      { file: "data.json", pointer: "/a~1b/~01" },
+      { file: "data.json", pointer: "/" },
+      { file: "whole.json", pointer: "" },
+    ]);
+  });
+
+  test("fails closed on invalid RFC 6901 pointers, unsafe file paths, symlinks, invalid JSON, and case aliases", async () => {
+    const cwd = tmp();
+    const badPointersHost = fakeHost({
+      "base:data.json": { stdout: "{}" },
+      "head:data.json": { stdout: "{}" },
+    });
+    expect(
+      await protectedFieldChangesForRevisions(
+        cwd,
+        "base",
+        "head",
+        [],
+        [
+          { file: "../escape.json", pointers: ["/a"] },
+          { file: "data.json", pointers: ["/~2", "no-slash"] },
+        ],
+        badPointersHost,
+      ),
+    ).toEqual([
+      { file: "../escape.json", pointer: "/", reason: "invalid protected field path" },
+      { file: "data.json", pointer: "/~2", reason: "invalid JSON pointer" },
+      { file: "data.json", pointer: "no-slash", reason: "invalid JSON pointer" },
+    ]);
+
+    const symlinkHost = fakeHost(
+      { "base:linked.json": { stdout: "{}" }, "head:linked.json": { stdout: "{}" } },
+      undefined,
+      { "base:linked.json": "120000", "head:linked.json": "100644" },
+    );
+    expect(
+      await protectedFieldChangesForRevisions(
+        cwd,
+        "base",
+        "head",
+        [],
+        [{ file: "linked.json", pointers: ["/k"] }],
+        symlinkHost,
+      ),
+    ).toEqual([{ file: "linked.json", pointer: "/", reason: "non-regular file mode" }]);
+
+    const badJsonHost = fakeHost({
+      "base:package.json": { stdout: "{}" },
+      "head:package.json": { stdout: "{invalid" },
+    });
+    expect(await protectedFieldChangesForRevisions(cwd, "base", "head", ["package.json"], [], badJsonHost)).toEqual([
+      { file: "package.json", pointer: "/", reason: "invalid JSON" },
+    ]);
+
+    const aliasHost = fakeHost({});
+    expect(await protectedFieldChangesForRevisions(cwd, "base", "head", ["Package.json"], [], aliasHost)).toEqual([
+      { file: "Package.json", pointer: "/", reason: "case/Unicode alias of package.json" },
+    ]);
+
+    // Unchanged repo with no configured fields returns [] cleanly.
+    expect(await protectedFieldChangesForRevisions(cwd, "base", "head", ["src/app.ts"], [], aliasHost)).toEqual([]);
+
+    // Configured package.json merges custom pointers with built-ins (deduping overlaps), handles duplicate invalid pointers,
+    // absent base/candidate files, nested array container, candidate symlink, and base invalid JSON.
+    const mergedHost = fakeHost({
+      "base:package.json": { stdout: JSON.stringify({ name: "a", custom: 1, items: [10] }) },
+      "head:package.json": { stdout: JSON.stringify({ name: "a", custom: 2, items: [20] }) },
+    });
+    expect(
+      await protectedFieldChangesForRevisions(
+        cwd,
+        "base",
+        "head",
+        ["package.json"],
+        [{ file: "package.json", pointers: ["/packageManager", "/custom", "/items/0", "/~2", "/~2"] }],
+        mergedHost,
+      ),
+    ).toEqual([
+      { file: "package.json", pointer: "/~2", reason: "invalid JSON pointer" },
+      { file: "package.json", pointer: "/custom" },
+    ]);
+
+    const addedAndDeletedHost = fakeHost({
+      "head:added.json": { stdout: JSON.stringify({ k: 1 }) },
+      "base:deleted.json": { stdout: JSON.stringify({ k: 1 }) },
+    });
+    expect(
+      await protectedFieldChangesForRevisions(
+        cwd,
+        "base",
+        "head",
+        ["added.json", "deleted.json"],
+        [
+          { file: "added.json", pointers: ["/k"] },
+          { file: "deleted.json", pointers: ["/k"] },
+        ],
+        addedAndDeletedHost,
+      ),
+    ).toEqual([
+      { file: "added.json", pointer: "/k" },
+      { file: "deleted.json", pointer: "/k" },
+    ]);
+
+    const candLinkHost = fakeHost(
+      { "base:linked.json": { stdout: "{}" }, "head:linked.json": { stdout: "{}" } },
+      undefined,
+      { "base:linked.json": "100644", "head:linked.json": "120000" },
+    );
+    expect(
+      await protectedFieldChangesForRevisions(
+        cwd,
+        "base",
+        "head",
+        [],
+        [{ file: "linked.json", pointers: ["/k"] }],
+        candLinkHost,
+      ),
+    ).toEqual([{ file: "linked.json", pointer: "/", reason: "non-regular file mode" }]);
+
+    // Staged duplicate invalid tilde pointer is also deduplicated.
+    const dupInvalidStaged = fakeHost({ "HEAD:data.json": { stdout: "{}" }, ":0:data.json": { stdout: "{}" } });
+    expect(
+      await protectedFieldChanges(
+        cwd,
+        [entry("M", "data.json")],
+        [{ file: "data.json", pointers: ["/~2", "/~2"] }],
+        dupInvalidStaged,
+      ),
+    ).toEqual([{ file: "data.json", pointer: "/~2", reason: "invalid JSON pointer" }]);
   });
 });

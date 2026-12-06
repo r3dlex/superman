@@ -51,7 +51,7 @@ type ResultFields = {
   survivors?: Record<string, unknown>[];
   cached?: { key: string; tier: "local" | "actions" | "remote"; producerSha?: string };
 };
-export type ReceiptResult = { gate: string; status: ReceiptStatus } & ResultFields;
+type ReceiptResult = { gate: string; status: ReceiptStatus } & ResultFields;
 export type Receipt = {
   schema: "superman.receipt/1";
   kind: "gate.pre-commit" | "gate.pre-pr" | "gate.ci" | "doctor" | "merge-ready";

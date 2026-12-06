@@ -2,8 +2,17 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { effectiveProtectedPaths, parseJsonc, resolveEffectiveProtected } from "../src/gates/effectiveConfig.ts";
-import { responderHost } from "./support/execHost.ts";
+import {
+  builtInProtectedPaths,
+  effectiveProtectedPaths,
+  executablePolicyRefs,
+  lsTreeEntries,
+  matchesAnchored,
+  parseJsonc,
+  resolveEffectiveProtected,
+  resolveEffectiveProtectedForRevisions,
+} from "../src/gates/effectiveConfig.ts";
+import { nodeHost, responderHost } from "./support/execHost.ts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -549,5 +558,497 @@ describe("effectiveProtectedPaths", () => {
       errors: [],
     });
     expect(cached.calls.filter((call) => call.program === "git" && call.args[0] === "show")).toHaveLength(2);
+  });
+});
+
+describe("executablePolicyRefs", () => {
+  test("extracts static import, export-from, dynamic string import, and require literals", () => {
+    const code = [
+      'import { defineConfig } from "vitest/config";',
+      'import base from "./vitest.config.ts";',
+      'export { helper } from "./helper.ts";',
+      'const c = require("./cjs.cjs");',
+      'const d = import("./dyn.ts");',
+      'const slashInString = "a/b`c";',
+      "const singleSlash = 'x/y`z';",
+      "module.exports = defineConfig({ base, c, d, slashInString, singleSlash });",
+    ].join("\n");
+    expect(executablePolicyRefs(code)).toEqual([
+      "vitest/config",
+      "./vitest.config.ts",
+      "./helper.ts",
+      "./cjs.cjs",
+      "./dyn.ts",
+    ]);
+  });
+
+  test("fails closed on comments, slash expressions, and template literals", () => {
+    expect(() => executablePolicyRefs("// line comment\nexport default {};\n")).toThrow(/comments, slash expressions/u);
+    expect(() => executablePolicyRefs("/* block */\nexport default {};\n")).toThrow(/comments, slash expressions/u);
+    expect(() => executablePolicyRefs("const r = /abc/;\nexport default r;\n")).toThrow(/comments, slash expressions/u);
+    expect(() => executablePolicyRefs("const s = `tpl`;\nexport default s;\n")).toThrow(/comments, slash expressions/u);
+  });
+
+  test("fails closed on dynamic imports, require expressions, and filesystem reads", () => {
+    expect(() => executablePolicyRefs("export default import(name);\n")).toThrow(/Dynamic policy input loading/u);
+    expect(() => executablePolicyRefs("export default require(name);\n")).toThrow(/Dynamic policy input loading/u);
+    expect(() => executablePolicyRefs("export default readFileSync('x');\n")).toThrow(/Dynamic policy input loading/u);
+    expect(() => executablePolicyRefs("export default readFile('x');\n")).toThrow(/Dynamic policy input loading/u);
+    expect(() => executablePolicyRefs("export default readdirSync('.');\n")).toThrow(/Dynamic policy input loading/u);
+    expect(() => executablePolicyRefs("export default readdir('.');\n")).toThrow(/Dynamic policy input loading/u);
+    expect(() => executablePolicyRefs("export default globSync('*.ts');\n")).toThrow(/Dynamic policy input loading/u);
+  });
+
+  test("fails closed on loader capabilities, reflection, computed access, and escaped identifiers", () => {
+    for (const sample of [
+      "export default process.env;\n",
+      "export default globalThis;\n",
+      "export default global;\n",
+      "export default module.children;\n",
+      "export default eval('1');\n",
+      "export default Function('return 1');\n",
+      "export default Reflect.get({}, 'a');\n",
+      "export default Object.keys({});\n",
+      "export default fetch('https://example.test');\n",
+      "export default ({}).constructor;\n",
+      "export default getBuiltinModule('fs');\n",
+      "const req = require; export default req('./a.ts');\n",
+      'export default import("./a" + "./b");\n',
+      'const obj = { a: 1 }; export default obj["a"];\n',
+      'const k = "a"; export default { [k]: 1 };\n',
+      "const \\u0061 = 1; export default a;\n",
+    ]) {
+      expect(() => executablePolicyRefs(sample), sample).toThrow(/Module-loader capabilities/u);
+    }
+  });
+});
+
+describe("matchesAnchored and builtInProtectedPaths", () => {
+  test("anchors slashless patterns to repo root while matching slash patterns full-path", () => {
+    expect(matchesAnchored(["biome.json"], "biome.json")).toBe(true);
+    expect(matchesAnchored(["biome.json"], "sub/biome.json")).toBe(false);
+    expect(matchesAnchored(["**/tsconfig*.json"], "tsconfig.json")).toBe(true);
+    expect(matchesAnchored(["**/tsconfig*.json"], "packages/a/tsconfig.base.json")).toBe(true);
+    expect(matchesAnchored(["wiki/**.md"], "wiki/sub/note.md")).toBe(true);
+    expect(matchesAnchored(["wiki/**.md"], "wiki/note.txt")).toBe(false);
+    expect(builtInProtectedPaths()).toContain("**/deno.json");
+    expect(builtInProtectedPaths()).toContain(".deno-version");
+  });
+});
+
+describe("resolveEffectiveProtectedForRevisions", () => {
+  type FileSpec = { text: string; mode?: string };
+
+  function revHost(revisions: Record<string, Record<string, FileSpec> | undefined>) {
+    const oids = new Map<string, string>();
+    let seq = 1;
+    const oidOf = (text: string) => {
+      const existing = oids.get(text);
+      if (existing) return existing;
+      const next = String(seq++).padStart(40, "0");
+      oids.set(text, next);
+      return next;
+    };
+    return responderHost([
+      [
+        ({ args }) => args[0] === "ls-tree" && args[1] === "-r" && args[2] === "-z",
+        ({ args }) => {
+          const rev = args[3];
+          const tree = revisions[rev];
+          if (!tree) return { status: 128 };
+          const records = Object.entries(tree).map(
+            ([file, spec]) => `${spec.mode ?? "100644"} blob ${oidOf(spec.text)}\t${file}`,
+          );
+          return { stdout: records.length ? `${records.join("\0")}\0` : "" };
+        },
+      ],
+      [
+        ({ args }) => args[0] === "show" && args[1] !== undefined,
+        ({ args }) => {
+          const colon = args[1].indexOf(":");
+          const rev = args[1].slice(0, colon);
+          const file = args[1].slice(colon + 1);
+          const spec = revisions[rev]?.[file];
+          return spec ? { stdout: spec.text } : { status: 128 };
+        },
+      ],
+    ]);
+  }
+
+  test("discovers transitive configs, Deno runtime/config/lock/import-map inputs, bootstrap policyInputs, and reviewed vitest helpers", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-eff-rev-"));
+    directories.push(cwd);
+    const { host } = revHost({
+      base: {
+        "package.json": { text: JSON.stringify({ name: "demo", devDependencies: { vitest: "5.0.5" } }) },
+        "pnpm-lock.yaml": { text: "lockfileVersion: '9.0'\n" },
+        "tsconfig.json": { text: '{ /* ok */ "extends": "./cfg/ts-base.json", "references": [{ "path": "sub" }], }' },
+        "cfg/ts-base.json": { text: "{}" },
+        "sub/tsconfig.json": { text: "{}" },
+        "biome.jsonc": { text: '{"extends": ["//", "./cfg/biome-ext.jsonc"]}' },
+        "cfg/biome-ext.jsonc": { text: "{}" },
+        "vitest.config.ts": {
+          text: 'import { defineConfig } from "vitest/config";\nexport default defineConfig({});\n',
+        },
+        "vitest.config.stryker.ts": {
+          text: 'import { defineConfig } from "vitest/config";\nimport { BaseSequencer } from "vitest/node";\nimport base from "./vitest.config.ts";\nexport default { base, defineConfig, BaseSequencer };\n',
+        },
+        "deno.json": { text: JSON.stringify({ importMap: "./cfg/import_map.json", lock: "./cfg/custom.lock" }) },
+        "cfg/import_map.json": { text: "{}" },
+        "cfg/custom.lock": { text: "{}" },
+        "deno.lock": { text: "{}" },
+        ".deno-version": { text: "2.9.8\n" },
+        ".superman/runtime.json": { text: JSON.stringify({ config: ".superman/deno.json", inputs: ["cfg/rt.json"] }) },
+        ".superman/deno.json": { text: "{}" },
+        "cfg/rt.json": { text: "{}" },
+        ".superman/deno-bootstrap/runtime-declaration.json": {
+          text: JSON.stringify({ manifests: { config: ".superman/deno-bootstrap/runtime-config.json" } }),
+        },
+        ".superman/deno-bootstrap/runtime-config.json": { text: JSON.stringify({ version: 1 }) },
+        ".superman/ci/bootstrap.json": {
+          text: JSON.stringify({ tools: { vitest: "5.0.5" }, policyInputs: ["cfg/declared.json"] }),
+        },
+        "cfg/declared.json": { text: "{}" },
+        "superman.config.json": { text: JSON.stringify({ paths: { protected: ["extra-protected/**"] } }) },
+      },
+      head: {
+        "package.json": { text: JSON.stringify({ name: "demo", devDependencies: { vitest: "5.0.5" } }) },
+        "pnpm-lock.yaml": { text: "lockfileVersion: '9.0'\n" },
+        "tsconfig.json": { text: "{}" },
+      },
+    });
+
+    const result = await resolveEffectiveProtectedForRevisions(cwd, ["base", "head"], undefined, host);
+    expect(result.errors).toEqual([]);
+    expect(result.globs).toContain("extra-protected/**");
+    expect(result.paths).toEqual(
+      expect.arrayContaining([
+        ".deno-version",
+        ".superman/deno-bootstrap/runtime-config.json",
+        ".superman/deno-bootstrap/runtime-declaration.json",
+        ".superman/deno.json",
+        ".superman/runtime.json",
+        "cfg/biome-ext.jsonc",
+        "cfg/custom.lock",
+        "cfg/declared.json",
+        "cfg/import_map.json",
+        "cfg/rt.json",
+        "cfg/ts-base.json",
+        "deno.json",
+        "deno.lock",
+        "sub/tsconfig.json",
+        "vitest.config.stryker.ts",
+        "vitest.config.ts",
+      ]),
+    );
+  });
+
+  test("fails closed on symlinks, knowledge-root policy files, bad refs, hook includes, and unreviewed packages", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-eff-fail-"));
+    directories.push(cwd);
+
+    const cases: Array<[string, Record<string, FileSpec>, RegExp]> = [
+      [
+        "symlinked config",
+        { "tsconfig.json": { text: "real.json", mode: "120000" } },
+        /regular files, not aliases or symlinks/u,
+      ],
+      [
+        "submodule config",
+        { "tsconfig.json": { text: "", mode: "160000" } },
+        /regular files, not aliases or symlinks/u,
+      ],
+      [
+        "policy under wiki knowledge root",
+        { "tsconfig.json": { text: '{"extends":"./wiki/base.md"}' }, "wiki/base.md": { text: "{}" } },
+        /Governing policy cannot live under writable knowledge roots/u,
+      ],
+      [
+        "policy under candidate knowledge root",
+        {
+          "tsconfig.json": { text: '{"extends":"./.superman/vault/candidates/p.md"}' },
+          ".superman/vault/candidates/p.md": { text: "{}" },
+        },
+        /Governing policy cannot live under writable knowledge roots/u,
+      ],
+      ["unterminated JSONC comment", { "tsconfig.json": { text: '{ "a": 1 /* open' } }, /Unterminated policy comment/u],
+      ["non-object JSONC", { "tsconfig.json": { text: "[1, 2]" } }, /Expected a policy object/u],
+      ["invalid extends type", { "tsconfig.json": { text: '{"extends": 42}' } }, /Invalid policy extends/u],
+      [
+        "invalid compiler reference",
+        { "tsconfig.json": { text: '{"references":[{}]}' } },
+        /Invalid compiler reference/u,
+      ],
+      [
+        "repo escape",
+        { "tsconfig.json": { text: '{"extends":"../outside.json"}' } },
+        /Policy input escapes the repository/u,
+      ],
+      [
+        "unresolved local input",
+        { "tsconfig.json": { text: '{"extends":"./missing.json"}' } },
+        /Unresolved local policy input/u,
+      ],
+      [
+        "escaped ref",
+        { "vitest.config.ts": { text: 'import "./a\\\\b.ts";\nexport default {};\n' } },
+        /Escaped policy identities/u,
+      ],
+      [
+        "node:fs import",
+        { "vitest.config.ts": { text: 'import "node:fs";\nexport default {};\n' } },
+        /Filesystem policy loading/u,
+      ],
+      [
+        "node:module import",
+        { "vitest.config.ts": { text: 'import "node:module";\nexport default {};\n' } },
+        /Module-loader policy inputs/u,
+      ],
+      [
+        "URL import",
+        { "vitest.config.ts": { text: 'import "file:///etc/passwd";\nexport default {};\n' } },
+        /Absolute\/URL policy inputs/u,
+      ],
+      [
+        "absolute path ref",
+        { "tsconfig.json": { text: '{"extends":"/etc/tsconfig.json"}' } },
+        /Absolute\/URL policy inputs/u,
+      ],
+      [
+        "# subpath alias",
+        { "vitest.config.ts": { text: 'import "#local";\nexport default {};\n' } },
+        /Local package policy aliases/u,
+      ],
+      [
+        "self-package alias",
+        {
+          "package.json": { text: JSON.stringify({ name: "my-app" }) },
+          "vitest.config.ts": { text: 'import "my-app/cfg";\nexport default {};\n' },
+        },
+        /Local package policy aliases/u,
+      ],
+      [
+        "unreviewed external package",
+        { "vitest.config.ts": { text: 'import "evil-pkg";\nexport default {};\n' } },
+        /Package policy resolution requires reviewed input modeling/u,
+      ],
+      [
+        "vitest/config with workspace file refused",
+        {
+          "package.json": { text: JSON.stringify({ name: "demo", devDependencies: { vitest: "5.0.5" } }) },
+          "pnpm-lock.yaml": { text: "lockfileVersion: '9.0'\n" },
+          "pnpm-workspace.yaml": { text: "packages:\n  - packages/*\n" },
+          "vitest.config.ts": { text: 'import "vitest/config";\nexport default {};\n' },
+        },
+        /Package policy resolution requires reviewed input modeling/u,
+      ],
+      [
+        "vitest/config with unpinned range refused",
+        {
+          "package.json": { text: JSON.stringify({ name: "demo", devDependencies: { vitest: "^5.0.5" } }) },
+          "pnpm-lock.yaml": { text: "lockfileVersion: '9.0'\n" },
+          "vitest.config.ts": { text: 'import "vitest/config";\nexport default {};\n' },
+        },
+        /Package policy resolution requires reviewed input modeling/u,
+      ],
+      [
+        "vitest/config with mismatched bootstrap.json refused",
+        {
+          "package.json": { text: JSON.stringify({ name: "demo", devDependencies: { vitest: "5.0.5" } }) },
+          "pnpm-lock.yaml": { text: "lockfileVersion: '9.0'\n" },
+          ".superman/ci/bootstrap.json": { text: JSON.stringify({ tools: { vitest: "4.0.0" }, policyInputs: [] }) },
+          "vitest.config.ts": { text: 'import "vitest/config";\nexport default {};\n' },
+        },
+        /Package policy resolution requires reviewed input modeling/u,
+      ],
+      [
+        "hook extends refused",
+        { "lefthook.yml": { text: "extends:\n  - other.yml\n" } },
+        /Hook include\/remote closure requires reviewed activation/u,
+      ],
+      [
+        "hook remotes refused",
+        { "lefthook.yml": { text: "remotes:\n  - git_url: https://example.test/r.git\n" } },
+        /Hook include\/remote closure requires reviewed activation/u,
+      ],
+      [
+        "JSON hook remotes refused",
+        { "lefthook.json": { text: '{"remotes":[{"git_url":"https://example.test/r.git"}]}' } },
+        /Hook include\/remote closure requires reviewed activation/u,
+      ],
+      [
+        "invalid bootstrap policyInputs",
+        { ".superman/ci/bootstrap.json": { text: JSON.stringify({ policyInputs: ["../bad"] }) } },
+        /Cannot establish reviewed policy input inventory/u,
+      ],
+      [
+        "invalid superman.config.json protected paths",
+        { "superman.config.json": { text: JSON.stringify({ paths: { protected: [123] } }) } },
+        /Cannot establish configured protected paths/u,
+      ],
+      [
+        "unknown-extension file imported from executable config scanned strictly",
+        {
+          "vitest.config.cjs": { text: 'require("./cfg/helper.data");\n' },
+          "cfg/helper.data": { text: "export default process.env;\n" },
+        },
+        /Module-loader capabilities/u,
+      ],
+    ];
+
+    for (const [label, files, pattern] of cases) {
+      const { host } = revHost({ base: files });
+      const result = await resolveEffectiveProtectedForRevisions(cwd, ["base"], undefined, host);
+      expect(result.errors.length, label).toBeGreaterThan(0);
+      expect(result.errors.map((e) => e.message).join("\n"), label).toMatch(pattern);
+    }
+
+    // Unreadable revision fails closed.
+    const { host: missingHost } = revHost({});
+    const missing = await resolveEffectiveProtectedForRevisions(cwd, ["missing"], undefined, missingHost);
+    expect(missing.errors).toEqual([{ file: "missing", message: "G4: Cannot read revision tree" }]);
+  });
+
+  test("covers stryker/deno/archgate/runtime/hook/vitest-helper edge cases, malformed ls-tree, config merge, and live repo", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-eff-edge-"));
+    directories.push(cwd);
+
+    // Malformed ls-tree records return undefined.
+    const badTab = responderHost([[({ args }) => args[0] === "ls-tree", { stdout: "100644 blob abc no-tab\0" }]]).host;
+    expect(await lsTreeEntries(cwd, "HEAD", badTab)).toBeUndefined();
+    const badMeta = responderHost([[({ args }) => args[0] === "ls-tree", { stdout: "100644\tfile.ts\0" }]]).host;
+    expect(await lsTreeEntries(cwd, "HEAD", badMeta)).toBeUndefined();
+
+    // Valid stryker, deno lock object/boolean, archgate config, runtime declarations, plain lefthook.json, non-JS import, and config.paths.protected merge.
+    const { host: richHost } = revHost({
+      base: {
+        "package.json": { text: JSON.stringify({ name: "demo", devDependencies: { vitest: "5.0.5" } }) },
+        "pnpm-lock.yaml": { text: "lockfileVersion: '9.0'\n" },
+        "vitest.config.ts": { text: 'import "vitest/config";\nexport default {};\n' },
+        "stryker.config.json": {
+          text: JSON.stringify({ tsconfigFile: "cfg/stryker-ts.json", vitest: { configFile: "./cfg/v.ts" } }),
+        },
+        "cfg/stryker-ts.json": { text: "{}" },
+        "cfg/v.ts": { text: "export default {};\n" },
+        "deno.jsonc": { text: JSON.stringify({ lock: { path: "cfg/obj.lock" } }) },
+        "sub/deno.json": { text: JSON.stringify({ lock: false }) },
+        "cfg/obj.lock": { text: "{}" },
+        ".archgate/config.json": { text: JSON.stringify({ include: ["extra.json"] }) },
+        ".archgate/extra.json": { text: "{}" },
+        ".superman/runtime.json": { text: JSON.stringify({ declarations: "cfg/decl.json" }) },
+        "cfg/decl.json": { text: "{}" },
+        "lefthook.json": { text: JSON.stringify({ min_version: "2.2.2" }) },
+        "lefthook.yml": { text: 'import "./cfg/hook-ref.ts";\n' },
+        "cfg/hook-ref.ts": { text: "export const ok = 1;\n" },
+      },
+    });
+    const fakeConfig = { paths: { protected: ["from-config/**"] } } as Parameters<
+      typeof resolveEffectiveProtectedForRevisions
+    >[2];
+    const rich = await resolveEffectiveProtectedForRevisions(cwd, ["base"], fakeConfig, { host: richHost });
+    expect(rich.errors).toEqual([]);
+    expect(rich.globs).toContain("from-config/**");
+    expect(rich.paths).toEqual(
+      expect.arrayContaining([
+        "cfg/stryker-ts.json",
+        "cfg/v.ts",
+        "cfg/obj.lock",
+        ".archgate/extra.json",
+        "cfg/decl.json",
+        "cfg/hook-ref.ts",
+      ]),
+    );
+
+    // Additional strict error branches (invalid stryker/deno/runtime/archgate/vitest/bootstrap/config + error sorting).
+    const errorCases: Array<[string, Record<string, FileSpec>, RegExp]> = [
+      ["non-array references", { "tsconfig.json": { text: '{"references":"bad"}' } }, /Invalid compiler reference/u],
+      ["invalid importMap", { "deno.json": { text: '{"importMap":123}' } }, /Invalid policy importMap/u],
+      ["invalid tsconfigFile", { "stryker.config.json": { text: '{"tsconfigFile":123}' } }, /Invalid tsconfigFile/u],
+      [
+        "invalid vitest.configFile",
+        { "stryker.config.json": { text: '{"vitest":{"configFile":123}}' } },
+        /Invalid vitest configFile/u,
+      ],
+      [
+        "invalid runtime manifests non-object",
+        { ".superman/runtime.json": { text: '{"manifests":[]}' } },
+        /Invalid runtime manifests/u,
+      ],
+      [
+        "invalid runtime manifests non-string value",
+        { ".superman/runtime.json": { text: '{"manifests":{"a":1}}' } },
+        /Invalid runtime manifests/u,
+      ],
+      [
+        "vitest/config in unreviewed config filename",
+        {
+          "package.json": { text: JSON.stringify({ name: "demo", devDependencies: { vitest: "5.0.5" } }) },
+          "pnpm-lock.yaml": { text: "lockfileVersion: '9.0'\n" },
+          "vitest.config.custom.ts": { text: 'import "vitest/config";\nexport default {};\n' },
+        },
+        /Package policy resolution/u,
+      ],
+      [
+        "vitest/config without package.json",
+        {
+          "pnpm-lock.yaml": { text: "lockfileVersion: '9.0'\n" },
+          "vitest.config.ts": { text: 'import "vitest/config";\nexport default {};\n' },
+        },
+        /Package policy resolution/u,
+      ],
+      [
+        "vitest/config without pnpm-lock.yaml",
+        {
+          "package.json": { text: JSON.stringify({ name: "demo", devDependencies: { vitest: "5.0.5" } }) },
+          "vitest.config.ts": { text: 'import "vitest/config";\nexport default {};\n' },
+        },
+        /Package policy resolution/u,
+      ],
+      [
+        "vitest/config with blank pnpm-lock.yaml",
+        {
+          "package.json": { text: JSON.stringify({ name: "demo", devDependencies: { vitest: "5.0.5" } }) },
+          "pnpm-lock.yaml": { text: "   \n" },
+          "vitest.config.ts": { text: 'import "vitest/config";\nexport default {};\n' },
+        },
+        /Package policy resolution/u,
+      ],
+      [
+        "vitest/config with symlink bootstrap.json",
+        {
+          "package.json": { text: JSON.stringify({ name: "demo", devDependencies: { vitest: "5.0.5" } }) },
+          "pnpm-lock.yaml": { text: "lockfileVersion: '9.0'\n" },
+          ".superman/ci/bootstrap.json": { text: "other.json", mode: "120000" },
+          "vitest.config.ts": { text: 'import "vitest/config";\nexport default {};\n' },
+        },
+        /Package policy resolution/u,
+      ],
+      [
+        "non-object superman.config.json and symlinked superman.config.json",
+        {
+          "superman.config.json": { text: "[]" },
+          "tsconfig.json": { text: "{ bad" },
+        },
+        /Cannot establish configured protected paths/u,
+      ],
+      [
+        "symlinked superman.config.json",
+        { "superman.config.json": { text: "x.json", mode: "120000" } },
+        /Cannot establish configured protected paths/u,
+      ],
+    ];
+    for (const [label, files, pattern] of errorCases) {
+      const { host } = revHost({ base: files });
+      const res = await resolveEffectiveProtectedForRevisions(cwd, ["base"], undefined, host);
+      expect(res.errors.length, label).toBeGreaterThan(0);
+      expect(res.errors.map((e) => e.message).join("\n"), label).toMatch(pattern);
+    }
+
+    // Live repository self-check: HEAD's real configs & Deno runtime manifests pass cleanly!
+    const live = await resolveEffectiveProtectedForRevisions(process.cwd(), ["HEAD"], undefined, nodeHost());
+    expect(live.errors).toEqual([]);
+    expect(live.paths).toContain("vitest.config.ts");
+    expect(live.paths).toContain("vitest.config.stryker.ts");
+    expect(live.paths).toContain(".superman/deno-bootstrap/runtime-declaration.json");
   });
 });

@@ -6,7 +6,7 @@
 
 **Blocked by:** 04, spec/superman-v0-deno-cutover
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Kind:** behavior
 

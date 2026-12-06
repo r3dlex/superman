@@ -15,7 +15,7 @@ afterEach(() => {
 });
 
 const USAGE =
-  "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | next | claim <ticket> [--release|--reclaim] | skills sync [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
+  "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | gate pre-pr|ci [--base <ref>] [--gate <gate>] [--receipt <path>] | next | claim <ticket> [--release|--reclaim] | skills sync [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
 
 test("--version prints the reviewed version and exits 0", async () => {
   expect(await run(["--version"])).toEqual({ code: 0, stdout: "superman 0.0.0\n", stderr: "" });
@@ -239,4 +239,37 @@ test("invalid claim, next, and skills argument shapes print the usage and exit 2
   });
   expect(await run(["skills", "lock", "--pocock", ""])).toEqual({ code: 2, stdout: "", stderr: USAGE });
   expect(await run(["skills", "verify", "--unknown"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
+});
+
+test("gate pre-pr and gate ci parse flags and dispatch through runStageGate", async () => {
+  expect(await run(["gate", "pre-pr", "--gate", "G4"], { cwd: "/nonexistent", host: notARepoHost })).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "gate pre-pr: not a Git repository\n",
+  });
+  expect(
+    await run(["gate", "ci", "--base", "origin/main", "--gate", "G8", "--receipt", ".superman-ci/g8.json"], {
+      cwd: "/nonexistent",
+      host: notARepoHost,
+    }),
+  ).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "gate ci: not a Git repository\n",
+  });
+  for (const bad of [
+    ["gate", "pre-pr", "--unknown"],
+    ["gate", "pre-pr", "--gate"],
+    ["gate", "pre-pr", "--base"],
+    ["gate", "pre-pr", "--receipt"],
+    ["gate", "ci", "--gate", ""],
+    ["gate", "ci", "extra"],
+    ["gate", "pre-pr", "--gate", "G4", "--gate", "G8"],
+  ]) {
+    expect(await run(bad, { cwd: "/nonexistent", host: notARepoHost })).toEqual({
+      code: 2,
+      stdout: "",
+      stderr: USAGE,
+    });
+  }
 });
