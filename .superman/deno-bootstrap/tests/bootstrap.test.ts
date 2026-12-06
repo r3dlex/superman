@@ -22,18 +22,18 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { fixtureEnvironment } from "../../ci/fixture-env.ts";
 import {
   assertReplayTimeouts,
   fixture,
+  fixtureEnvironment,
   forgeRunEnv,
   interceptPnpm,
   missingSymbol,
   REPLAY_CHILD_TIMEOUT,
+  runOwned,
 } from "../../ci/raw-fixture.ts";
-import { REPLAY_TIMEOUT_MS as nodeReplayTimeoutMs, runOwned } from "../../ci/replay.ts";
 import { DENO_LAUNCH_FLAGS, DENO_PERMISSIONS } from "../exec.ts";
-import { parseNodeVersion } from "../replay.ts";
+import { parseNodeVersion, REPLAY_TIMEOUT_MS } from "../replay.ts";
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const denoRoot = join(repository, ".superman/deno-bootstrap");
@@ -275,8 +275,8 @@ console.log(JSON.stringify({ replayTimeoutMs: REPLAY_TIMEOUT_MS, observed, evide
     observed: { command: string; args: string[]; timeout: number }[];
     evidence: Record<string, unknown>;
   };
-  assert.equal(payload.replayTimeoutMs, nodeReplayTimeoutMs);
-  assert.equal(nodeReplayTimeoutMs, 90_000);
+  assert.equal(payload.replayTimeoutMs, REPLAY_TIMEOUT_MS);
+  assert.equal(REPLAY_TIMEOUT_MS, 90_000);
   assertReplayTimeouts(payload.observed, payload.evidence, payload.replayTimeoutMs);
 });
 
@@ -523,15 +523,18 @@ const GREEN_TEST =
  * copy's own operational graph. The copy lives outside the fixture's
  * repository, so the fixture stays the committed tree the gate reads.
  */
-function denoRootFixture(t: TestContext, prepare?: (copy: string) => void) {
+function denoRootFixture(t: TestContext, prepare?: (copy: string, ci: string) => void) {
   const repo = fixture(t, "ticket/demo-01");
   repo.write("test/value.test.ts", GREEN_TEST);
   repo.commit();
   const directory = mkdtempSync(join(tmpdir(), "superman-deno-root-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const copy = join(directory, "deno-bootstrap");
+  const ci = join(directory, "ci");
   cpSync(denoRoot, copy, { recursive: true });
-  prepare?.(copy);
+  mkdirSync(ci, { recursive: true });
+  cpSync(join(repository, ".superman/ci/tool-assets.json"), join(ci, "tool-assets.json"));
+  prepare?.(copy, ci);
   return { repo, copy };
 }
 
@@ -599,15 +602,14 @@ test("a failing Deno check fails the Deno sibling's G2 with the tool's own outpu
 });
 
 test("the Deno sibling refuses a Deno runtime whose version disagrees with the reviewed pin", (t) => {
-  // The input that reaches the guard: a Deno root whose CI template declares
-  // another pinned version. The outcome it produces: the gate refuses the
-  // runtime instead of checking the graph under an unreviewed one.
-  const { repo, copy } = denoRootFixture(t, (root) => {
-    const template = join(root, "ci.template.yml");
-    writeFileSync(
-      template,
-      readFileSync(template, "utf8").replace(/deno_version: \d+\.\d+\.\d+/gu, "deno_version: 9.9.9"),
-    );
+  // The input that reaches the guard: tool-assets.json declaring another
+  // pinned version. The outcome it produces: the gate refuses the runtime
+  // instead of checking the graph under an unreviewed one.
+  const { repo, copy } = denoRootFixture(t, (_root, ci) => {
+    const assetsPath = join(ci, "tool-assets.json");
+    const assets = JSON.parse(readFileSync(assetsPath, "utf8")) as { deno: { version: string } };
+    assets.deno.version = "9.9.9";
+    writeFileSync(assetsPath, JSON.stringify(assets));
   });
   const observed = runDenoGate(repo, { entry: join(copy, "raw-gates.ts"), gate: "G2", branch: "ticket/demo-01" });
   assert.equal(observed.status, 1, observed.output);
@@ -618,35 +620,35 @@ test("the Deno sibling refuses a Deno runtime whose version disagrees with the r
 });
 
 test("the Deno sibling refuses a Deno root that declares no pinned version", (t) => {
-  // The input that reaches the guard: a Deno root whose CI template is
-  // gone, so no reviewed pin is declared. The outcome it produces: the gate
-  // refuses to guess the pinned version.
-  const { repo, copy } = denoRootFixture(t, (root) => {
-    rmSync(join(root, "ci.template.yml"), { force: true });
+  // The input that reaches the guard: tool-assets.json is gone, so no
+  // reviewed pin is declared. The outcome it produces: the gate refuses to
+  // guess the pinned version.
+  const { repo, copy } = denoRootFixture(t, (_root, ci) => {
+    rmSync(join(ci, "tool-assets.json"), { force: true });
   });
   const observed = runDenoGate(repo, { entry: join(copy, "raw-gates.ts"), gate: "G2", branch: "ticket/demo-01" });
   assert.equal(observed.status, 1, observed.output);
   const result = gateResult(observed.receipt);
   assert.equal(result.status, "fail");
   assert.equal(result.kind, "policy-refusal", observed.output);
-  assert.match(result.reason ?? "", /the Deno root declares no CI template/u);
+  assert.match(result.reason ?? "", /tool-assets\.json is missing/u);
 });
 
-test("the Deno sibling refuses a Deno root that declares two pinned versions", (t) => {
-  // The input that reaches the guard: a Deno root whose CI template declares
-  // two different pinned versions. The outcome it produces: the gate refuses
-  // the declaration instead of picking one of them.
-  const { repo, copy } = denoRootFixture(t, (root) => {
-    const template = join(root, "ci.template.yml");
-    const declared = readFileSync(template, "utf8").replace(/deno_version: \d+\.\d+\.\d+/u, "deno_version: 9.9.9");
-    writeFileSync(template, declared);
+test("the Deno sibling refuses an invalid pinned Deno version in tool-assets.json", (t) => {
+  // The input that reaches the guard: tool-assets.json declaring a malformed
+  // Deno version. The outcome it produces: the gate refuses the declaration.
+  const { repo, copy } = denoRootFixture(t, (_root, ci) => {
+    const assetsPath = join(ci, "tool-assets.json");
+    const assets = JSON.parse(readFileSync(assetsPath, "utf8")) as { deno: { version: string } };
+    assets.deno.version = "latest";
+    writeFileSync(assetsPath, JSON.stringify(assets));
   });
   const observed = runDenoGate(repo, { entry: join(copy, "raw-gates.ts"), gate: "G2", branch: "ticket/demo-01" });
   assert.equal(observed.status, 1, observed.output);
   const result = gateResult(observed.receipt);
   assert.equal(result.status, "fail");
   assert.equal(result.kind, "policy-refusal", observed.output);
-  assert.match(result.reason ?? "", /declares 2 pinned Deno versions/u);
+  assert.match(result.reason ?? "", /declares no valid pinned Deno version/u);
 });
 
 test("the Deno sibling refuses a runtime that is not a Deno", (t) => {
@@ -910,7 +912,7 @@ test("the Deno quality gate keeps the corrected critical-case decisions the Node
 });
 
 test("the Deno coverage collector refuses a missing and an extra inventory member", (t) => {
-  const root = join(tmpdir(), `superman-deno-inventory-${Date.now()}`);
+  const root = mkdtempSync(join(tmpdir(), "superman-deno-inventory-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   // A tree with the collector's own inputs and a copy of the Deno root.
   mkdirSync(join(root, ".superman/ci"), { recursive: true });
@@ -1108,7 +1110,7 @@ try {
  * nothing is published.
  */
 function driveHelpers(): Record<string, unknown>[] {
-  const root = join(tmpdir(), `superman-deno-helpers-${Date.now()}`);
+  const root = mkdtempSync(join(tmpdir(), "superman-deno-helpers-"));
   try {
     const toolDirectory = join(root, "tool");
     mkdirSync(toolDirectory, { recursive: true });
@@ -1144,6 +1146,7 @@ function driveHelpers(): Record<string, unknown>[] {
         SUPERMAN_DRIVER_ROOT: root,
         SUPERMAN_DRIVER_ARCHIVE: archive,
         ...(process.env.DENO_COVERAGE_DIR ? { DENO_COVERAGE_DIR: process.env.DENO_COVERAGE_DIR } : {}),
+        ...(process.env.DENO_DIR ? { DENO_DIR: process.env.DENO_DIR } : {}),
         SUPERMAN_DRIVER_DIGEST: digest,
         SUPERMAN_DRIVER_VERSION: "0.61.0",
       },
@@ -1248,7 +1251,7 @@ function passingTree(t: { after: (fn: () => void) => void }): string {
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { runOwned } from "../../../ci/replay.ts";
+import { runOwned } from "../../../ci/raw-fixture.ts";
 
 test("the scope module is exercised completely", () => {
   const deno = process.env.SUPERMAN_DENO_BIN;
@@ -1278,15 +1281,17 @@ test("the scope module is exercised completely", () => {
   for (const file of [
     ".superman/ci/coverage.json",
     ".superman/ci/bootstrap.json",
-    ".superman/ci/replay.ts",
+    ".superman/ci/raw-fixture.ts",
     "package.json",
   ])
     cpSync(join(repository, file), join(root, file));
   // The policy declares the scope, so the collector measures the declared
   // surface: one module its own suite exercises completely.
   const policy = JSON.parse(readFileSync(join(repository, ".superman/ci/coverage.json"), "utf8")) as {
+    node: string[];
     deno: Record<string, unknown>;
   };
+  policy.node = [...policy.node, ".superman/deno-bootstrap/*.ts"];
   policy.deno = {
     root: ".superman/deno-bootstrap/scope",
     patterns: [".superman/deno-bootstrap/scope/**/*.ts"],
@@ -1341,11 +1346,13 @@ function collectDeno(root: string): { status: number | null; output: string; rec
   const directories = existsSync(join(root, ".superman-ci"))
     ? readdirSync(join(root, ".superman-ci")).filter((entry) => entry.startsWith("coverage-deno-"))
     : [];
-  const receipt = directories.length
-    ? (JSON.parse(
-        readFileSync(join(root, ".superman-ci", directories[directories.length - 1], "coverage-receipt.json"), "utf8"),
-      ) as Record<string, unknown>)
+  const receiptPath = directories.length
+    ? join(root, ".superman-ci", directories[directories.length - 1], "coverage-receipt.json")
     : undefined;
+  const receipt =
+    receiptPath && existsSync(receiptPath)
+      ? (JSON.parse(readFileSync(receiptPath, "utf8")) as Record<string, unknown>)
+      : undefined;
   return { status: result.status, output, receipt };
 }
 
@@ -1554,7 +1561,7 @@ test("the Deno coverage collector refuses a member that reaches an excluded modu
 
 test("the Deno coverage collector accepts a member that reaches an excluded node or product module, which the Node original measures", (t) => {
   for (const [path, specifier] of [
-    [".superman/ci/raw-fixture.ts", "../../ci/raw-fixture.ts"],
+    [".superman/ci/critical/fixture-context.ts", "../../ci/critical/fixture-context.ts"],
     ["src/support.test.ts", "../../../src/support.test.ts"],
   ]) {
     const root = passingTree(t);
@@ -1674,10 +1681,9 @@ test("the Deno helpers provision, refuse and plan with fake authority and tool f
 });
 
 test("the Deno wizard keeps the manual helper's stage order and saved values", (t) => {
-  const root = join(tmpdir(), `superman-deno-wizard-${Date.now()}`);
+  const root = mkdtempSync(join(tmpdir(), "superman-deno-wizard-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const envFile = join(root, ".env");
-  mkdirSync(root, { recursive: true });
   // The operator answers "no" at the first confirmation, so the helper stops
   // before anything is published.
   const result = runOwned(explicitDeno(), ["run", ...denoProfile(), join(denoRoot, "archgate-linux-arm64-wizard.ts")], {
@@ -1687,6 +1693,8 @@ test("the Deno wizard keeps the manual helper's stage order and saved values", (
       HOME: root,
       TMPDIR: root,
       ENV_FILE: envFile,
+      ...(process.env.DENO_COVERAGE_DIR ? { DENO_COVERAGE_DIR: process.env.DENO_COVERAGE_DIR } : {}),
+      ...(process.env.DENO_DIR ? { DENO_DIR: process.env.DENO_DIR } : {}),
     },
     input: "n\n",
     encoding: "utf8",

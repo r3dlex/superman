@@ -9,7 +9,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { fixture, GATE_CHILD_TIMEOUT, REPLAY_CHILD_TIMEOUT } from "./raw-fixture.ts";
+import {
+  fixture,
+  fixtureEnvironment,
+  GATE_CHILD_TIMEOUT,
+  ownedSnapshot,
+  REPLAY_CHILD_TIMEOUT,
+  runOwned,
+} from "./raw-fixture.ts";
 import { REPLAY_TIMEOUT_MS } from "./replay.ts";
 
 /**
@@ -65,4 +72,29 @@ test("the fixture's replay child leaves headroom above G9's replay timeout", () 
     REPLAY_CHILD_TIMEOUT > REPLAY_TIMEOUT_MS,
     `the fixture's replay child (${REPLAY_CHILD_TIMEOUT}ms) must exceed G9's replay timeout (${REPLAY_TIMEOUT_MS}ms)`,
   );
+});
+
+test("raw-fixture exports self-contained fixtureEnvironment, runOwned, and ownedSnapshot helpers", (t) => {
+  const env = fixtureEnvironment();
+  assert.equal(env.GIT_CONFIG_GLOBAL, "/dev/null");
+  assert.equal(env.GIT_CONFIG_NOSYSTEM, "1");
+  for (const key of Object.keys(env)) {
+    assert.ok(!/^(?:GIT_DIR|GIT_WORK_TREE|GITHUB_|GH_|SUPERMAN_APP_)/u.test(key), `leaked ${key}`);
+  }
+  const probe = runOwned(process.execPath, ["-e", "console.log('owned-ok')"], {
+    env,
+    encoding: "utf8",
+    shell: false,
+    timeout: 10_000,
+  });
+  assert.ifError(probe.error);
+  assert.equal(probe.status, 0);
+  assert.equal(probe.stdout.trim(), "owned-ok");
+  const repo = fixture(t);
+  const sha = repo.commit();
+  const temp = mkdtempSync(join(tmpdir(), "superman-raw-snap-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const snap = ownedSnapshot(repo.root, temp, "candidate", sha, env, {});
+  assert.ok(existsSync(join(snap, "src/value.ts")));
+  assert.ok(existsSync(join(snap, "node_modules")));
 });

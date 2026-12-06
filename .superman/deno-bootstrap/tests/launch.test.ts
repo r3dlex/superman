@@ -28,8 +28,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { fixture } from "../../ci/raw-fixture.ts";
-import { ownedSnapshot, runOwned } from "../../ci/replay.ts";
+import { fixture, ownedSnapshot, runOwned } from "../../ci/raw-fixture.ts";
 import { DENO_LAUNCH_FLAGS, denoPermissions } from "../exec.ts";
 
 const repository = join(dirname(fileURLToPath(import.meta.url)), "../../..");

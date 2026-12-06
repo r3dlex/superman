@@ -4,20 +4,11 @@
 // The Deno sibling of the Node original. The seven stages, the prompts, the
 // saved values, the guards and the exit codes are unchanged; the spawns go
 // through the exec seam and the terminal is the Deno one.
-import {
-  accessSync,
-  constants,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { Readable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { spawn } from "./exec.ts";
 
@@ -41,18 +32,18 @@ const note = (text: string) => say(`${dim}${text}${reset}`);
 const warn = (text: string) => say(`${yellow}⚠ ${text}${reset}`);
 let stageIndex = 0;
 const written: string[] = [];
-const stage = (name: string) => {
-  clear();
+const stage = async (name: string) => {
+  await clear();
   write(`\n${bold}${blue}▸ Stage ${++stageIndex}/7 · ${name}${reset}\n`);
 };
 
 /** Read one line from the terminal, bytewise. */
-async function readLine(): Promise<{ value: string; eof: boolean }> {
+function readLine(): { value: string; eof: boolean } {
   const bytes: number[] = [];
   const byte = new Uint8Array(1);
   let eof = false;
   for (;;) {
-    const count = await Deno.stdin.read(byte);
+    const count = Deno.stdin.readSync(byte);
     if (!count) {
       eof = true;
       break;
@@ -69,22 +60,22 @@ async function readLine(): Promise<{ value: string; eof: boolean }> {
   };
 }
 
-async function pause(message: string) {
+function pause(message: string) {
   write(`  ${dim}${message}${reset} `);
-  await readLine();
+  readLine();
 }
 
-async function confirm(message: string) {
+function confirm(message: string) {
   write(`  ${yellow}? ${message} [y/N] `);
-  return /^[Yy]/u.test((await readLine()).value);
+  return /^[Yy]/u.test(readLine().value);
 }
 
 function available(command: string) {
   return (Deno.env.get("PATH") ?? "").split(":").some((directory) => {
     try {
       const path = resolve(directory, command);
-      accessSync(path, constants.X_OK);
-      return statSync(path).isFile();
+      const stat = statSync(path);
+      return stat.isFile() && (stat.mode & 0o111) !== 0;
     } catch {
       return false;
     }
@@ -157,12 +148,16 @@ async function ask(key: string, prompt: string) {
     const source = new Readable({
       read() {
         if (ended) return;
-        void (async () => {
-          const byte = new Uint8Array(1);
-          const count = await Deno.stdin.read(byte);
-          ended = !count || byte[0] === 10 || byte[0] === 13;
-          source.push(count ? Buffer.from(byte) : null);
-        })();
+        const byte = new Uint8Array(1);
+        const count = Deno.stdin.readSync(byte);
+        ended = !count || byte[0] === 10 || byte[0] === 13;
+        this.push(count ? Buffer.from(byte) : null);
+      },
+    });
+    const output = new Writable({
+      write(chunk: Uint8Array | string, _encoding, callback) {
+        Deno.stdout.writeSync(typeof chunk === "string" ? encoder.encode(chunk) : chunk);
+        callback();
       },
     });
     Deno.stdin.setRaw(true);
@@ -171,7 +166,7 @@ async function ask(key: string, prompt: string) {
       const term = Deno.env.get("TERM");
       try {
         if (term === "dumb") Deno.env.delete("TERM");
-        return createInterface({ input: source, output: process.stdout, terminal: true });
+        return createInterface({ input: source, output, terminal: true });
       } finally {
         if (term !== undefined) Deno.env.set("TERM", term);
       }
@@ -195,7 +190,7 @@ async function ask(key: string, prompt: string) {
       source.destroy();
       Deno.stdin.setRaw(false);
     }
-  } else input = await readLine();
+  } else input = readLine();
   if (input.eof && !input.value) Deno.exit(1);
   return input.value || current;
 }
@@ -205,7 +200,11 @@ function save(key: string, value: string) {
   if (lines.at(-1) === "") lines.pop();
   const kept = lines.filter((line) => !line.startsWith(`${key}=`));
   const before = kept.length ? `${kept.join("\n")}\n` : "";
-  writeFileSync(envFile, `${before}${key}='${value.replaceAll("'", "'\\''")}'\n`, { mode: 0o600 });
+  writeFileSync(
+    envFile,
+    `${before}${key}='${value.replaceAll("'", "'\\''")}'\n`,
+    existsSync(envFile) ? undefined : { mode: 0o600 },
+  );
   written.push(key);
   say(`${green}✓ wrote${reset} ${key} → ${envFile}`);
 }
@@ -231,26 +230,26 @@ write(`\n${bold}${blue}  Archgate linux-arm64 candidate${reset}\n${dim}  7 stage
 say(`${dim}You drive the browser; this wizard tells you exactly what to do and`);
 say("captures the values you copy back. Stop any time with Ctrl-C and re-run");
 say(`later, since it remembers values already saved.${reset}`);
-await pause("Ready to start?");
-stage("Commit the candidate workflow");
+pause("Ready to start?");
+await stage("Commit the candidate workflow");
 say("This workflow only builds a review artifact. It does not create a tag or edit tool-assets.json.");
 step(`Copy ${workflow} to .github/workflows/archgate-linux-arm64-candidate.yml.`);
 step(`Commit and push that file on ${ref}. Leave the arm64 asset null.`);
-if (!(await confirm(`Is that workflow on origin/${ref}?`))) {
+if (!confirm(`Is that workflow on origin/${ref}?`)) {
   warn("Stop here. Dispatch needs the workflow on the branch.");
   Deno.exit(1);
 }
 
-stage("Dispatch the self-hosted build");
+await stage("Dispatch the self-hosted build");
 say("The run must land on a linux-arm64 self-hosted runner, not a GitHub-hosted image.");
 await openUrl(`https://github.com/${repo}/actions/workflows/archgate-linux-arm64-candidate.yml`);
-if (await confirm(`Dispatch archgate-linux-arm64-candidate.yml on ${ref} now?`))
+if (confirm(`Dispatch archgate-linux-arm64-candidate.yml on ${ref} now?`))
   await run("gh", ["workflow", "run", "archgate-linux-arm64-candidate.yml", "--repo", repo, "--ref", ref]);
 step("Wait until the run finishes. A red test or checksum check means do not publish.");
 const runId = await ask("RUN_ID", "Paste the completed run id:");
 save("ARCHGATE_ARM64_RUN_ID", runId);
 
-stage("Download the candidate");
+await stage("Download the candidate");
 const downloadDirectory = mkdtempSync(`${Deno.env.get("TMPDIR") || "/tmp"}/archgate-arm64-candidate.`);
 say(`Downloading run ${runId} into ${downloadDirectory}.`);
 await run("gh", [
@@ -269,7 +268,7 @@ if (!existsSync(archive) || !statSync(archive).isFile()) Deno.exit(1);
 save("ARCHGATE_ARM64_ARCHIVE", archive);
 note(`Archive: ${archive}`);
 
-stage("Inspect the archive");
+await stage("Inspect the archive");
 const archiveHash = (await run("shasum", ["-a", "256", archive], true))
   .split("\n")
   .map((line) => line.trim().split(/\s+/u)[0])
@@ -290,25 +289,25 @@ step("Confirm the member named archgate is present and --version in the run log 
 step("Open the run log and check the sha256sum lines match this archive.");
 await openUrl(`https://github.com/${repo}/actions/runs/${runId}`);
 save("ARCHGATE_ARM64_ARCHIVE_SHA256", archiveHash);
-await pause("Press Enter after you have compared the log with this hash.");
+pause("Press Enter after you have compared the log with this hash.");
 
-stage("Accept the notice set");
+await stage("Accept the notice set");
 warn(
   "LICENSE.md alone does not finish redistribution review. The earlier 73-member package was still not publish-ready.",
 );
 step("If notices are missing, rebuild the tar with archgate at the archive root, then re-run from download.");
-if (!(await confirm("Do you accept these exact bytes, including license and notices?"))) {
+if (!confirm("Do you accept these exact bytes, including license and notices?")) {
   warn("Stopped before publication. The arm64 job stays red.");
   Deno.exit(1);
 }
 
-stage("Publish the prerelease");
+await stage("Publish the prerelease");
 const tag = "archgate-v0.61.0-linux-arm64";
 const releaseUrl = `https://github.com/${repo}/releases/download/${tag}/archgate-linux-arm64.tar.gz`;
 warn("This creates a protected tag. It is irreversible without an admin tag delete.");
 say(`Tag: ${tag}`);
 say(`Asset URL will be ${releaseUrl}`);
-if (!(await confirm("Create the prerelease from the inspected archive?"))) {
+if (!confirm("Create the prerelease from the inspected archive?")) {
   warn("Stopped. Nothing was published.");
   Deno.exit(1);
 }
@@ -328,7 +327,7 @@ await run("gh", [
 save("ARCHGATE_ARM64_RELEASE_URL", releaseUrl);
 note(`Published ${releaseUrl}`);
 
-stage("Record the pin for a later commit");
+await stage("Record the pin for a later commit");
 say("Do not edit tool-assets.json in this wizard. That registration is a separate reviewed commit.");
 say("When you make it, set archgate.linux-arm64.url to the release URL and sha256 to the archive hash.");
 note(`url: ${releaseUrl}`);

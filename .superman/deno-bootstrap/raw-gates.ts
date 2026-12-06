@@ -50,6 +50,9 @@ const { values } = parseArgs({
     base: { type: "string", default: "origin/main" },
     receipt: { type: "string" },
     stage: { type: "string" },
+    // The G6 pull-request lane of a scoped run, under the fast or the slow
+    // cap: `g6-slow` runs `--gate G6 --mutation-lane slow`.
+    "mutation-lane": { type: "string" },
   },
 });
 const env = { ...fixtureEnvironment(), GIT_OPTIONAL_LOCKS: "0" };
@@ -453,6 +456,10 @@ try {
   // the inputs they read, or the whole tree while one of them reads it. None
   // does: G1 and G11 read an owned snapshot of the commit (evidence.ts).
   const selected = values.gate ? [values.gate] : declared.gates;
+  const requestedLane = values["mutation-lane"];
+  if (requestedLane !== undefined && (!["fast", "slow"].includes(requestedLane) || values.gate !== "G6"))
+    throw new Error("--mutation-lane is fast or slow, with --gate G6");
+  if (requestedLane) receipt.mutationLane = requestedLane;
   if (selected.some((gate) => !gates.includes(gate))) throw new Error("Unknown raw gate selector");
   // The CI leg keeps the whole-tree rule: there the checkout is the commit, so
   // a difference is a setup error rather than the caller's work in progress. A
@@ -552,7 +559,7 @@ try {
     branch: String(receipt.branch),
     env,
     tools,
-    stage: (values.gate ? "scoped" : stage) as "scoped" | "pre-commit" | "pre-pr" | "ci",
+    stage: (values.gate ? "scoped" : stage) as "scoped" | "pre-commit" | "pre-pr" | "ci" | "nightly",
     scope: (values.gate ? "full" : declared.scope) as StageScope,
     // The owned snapshot the snapshot gates read, or why it could not be
     // built; absent where they read the checkout.
@@ -606,7 +613,8 @@ try {
                       // measures the declared pull-request scope, the nightly
                       // measures the whole declared scope, and the owner's
                       // scoped run compares the change at base and candidate.
-                      mutation: mutationLane(context.stage),
+                      mutation: requestedLane ? "pull-request" : mutationLane(context.stage),
+                      ...(requestedLane === "slow" ? { slowLane: true } : {}),
                     })
                   : await directGate(gate, context);
       results.push(result);
@@ -614,7 +622,23 @@ try {
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       const kind = failureKind(error);
-      results.push({ gate, status: "fail", reason, ...(kind ? { kind } : {}) });
+      // In CI the required g6-slow job measures a selection the fast lane's
+      // budget routed to it, so the ci stage records that one failure kind as
+      // deferred: never pass, and not this job's failure. A local stage has no
+      // g6-slow job, so there it stays a failure.
+      if (kind === "slow-lane-required" && stage === "ci") {
+        const deferred = "slow lane: g6-slow carries the verdict";
+        results.push({ gate, status: "deferred", reason: deferred, kind, ...(error as GateFailure).evidence });
+        console.log(`${gate}: deferred (${deferred})`);
+        continue;
+      }
+      results.push({
+        gate,
+        status: "fail",
+        reason,
+        ...(kind ? { kind } : {}),
+        ...(error instanceof GateFailure ? error.evidence : {}),
+      });
       console.error(`${gate}: ${reason}`);
     }
   }
@@ -638,7 +662,9 @@ try {
   const failed = results.some((result) => result.status === "fail");
   // A partial or scoped run never satisfies the full bar; only a complete
   // full-stage evaluation may be reported as a pass.
-  receipt.verdict = failed ? "fail" : receipt.satisfiesFullBar ? "pass" : "partial-feedback";
+  // A deferred G6 is not a pass: its verdict is g6-slow's.
+  const deferred = results.some((result) => result.status === "deferred");
+  receipt.verdict = failed ? "fail" : deferred ? "deferred" : receipt.satisfiesFullBar ? "pass" : "partial-feedback";
   if (failed) Deno.exitCode = 1;
   // The scope the receipt records says which rule produced the verdict: the
   // whole tree, the inputs the gates read, or the index of a staged run.

@@ -12,9 +12,9 @@
 // written, because the gate binds the receipt and never the exit status.
 //
 // Node is used only as the bounded measured conversion and tool host: it runs
-// the process suites and performs the type strip and the AST conversion. No
-// Deno-side module imports or spawns the Node implementation for operational
-// behavior.
+// the process suites and performs the AST conversion over Deno's byte-for-byte
+// verified SWC emit and inline V3 source map. No Deno-side module imports or
+// spawns the Node implementation for operational behavior.
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -24,9 +24,11 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, matchesGlob, normalize, relative } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, extname, isAbsolute, join, matchesGlob, normalize, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "./exec.ts";
 import { fixtureEnvironment } from "./fixture-env.ts";
@@ -55,17 +57,18 @@ type DenoScope = {
 /**
  * The bounded measured conversion host.
  *
- * The type strip and the AST conversion have no reviewed Deno-side
- * implementation, so they stay on the Node side as a measured conversion host:
- * one process, one fixed argument vector, the locked converter packages, and
- * no repository logic. It reads the raw V8 evidence and the declared
- * inventory, and writes the coverage map and its summary.
+ * The AST conversion has no reviewed Deno-side implementation, so it stays on
+ * the Node side as a measured conversion host: one process, one fixed argument
+ * vector, the locked converter packages, and no repository logic. It reads the
+ * raw V8 evidence, verifies Deno's cached SWC emit and inline V3 source map
+ * byte-for-byte against each inventoried original file, and writes the
+ * coverage map and its summary.
  */
 const CONVERSION_HOST = `
-import { createRequire, stripTypeScriptTypes } from "node:module";
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { createRequire } from "node:module";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { isAbsolute, join, matchesGlob, relative, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const require = createRequire(import.meta.resolve("c8"));
 const coverage = require("istanbul-lib-coverage");
@@ -76,30 +79,214 @@ const v8Require = createRequire(import.meta.resolve("@vitest/coverage-v8"));
 const { convert } = await import(pathToFileURL(v8Require.resolve("ast-v8-to-istanbul")).href);
 const { parseAstAsync } = await import(pathToFileURL(v8Require.resolve("vite")).href);
 
-const [raw, inventory, output] = JSON.parse(process.argv[1]);
+const [raw, inventory, output, root, tracked, modeled, excludePatterns, denoDir] = JSON.parse(process.argv[1]);
+const trackedSet = new Set(tracked);
+const modeledSet = new Set(modeled);
+const excluded = (file) =>
+  file.endsWith(".test.ts") ||
+  file.endsWith(".d.ts") ||
+  excludePatterns.some((entry) => matchesGlob(file, entry));
 const urls = new Set(inventory.map((file) => pathToFileURL(file).href));
 const merged = v8.mergeProcessCovs(
-  readdirSync(raw).map((file) => ({ result: [JSON.parse(readFileSync(join(raw, file), "utf8"))] })),
+  readdirSync(raw).map((file) => {
+    const script = JSON.parse(readFileSync(join(raw, file), "utf8"));
+    if (!script || typeof script !== "object" || !Array.isArray(script.functions))
+      throw new Error("Coverage has invalid native V8 evidence");
+    if (typeof script.url !== "string") throw new Error("Coverage has invalid native V8 script identity");
+    if (script.url.startsWith("file:")) {
+      const path = fileURLToPath(script.url);
+      const owned = relative(root, path);
+      if (
+        owned !== ".." &&
+        !owned.startsWith(".." + sep) &&
+        !isAbsolute(owned) &&
+        !(owned.split(sep).includes("node_modules") && !trackedSet.has(owned)) &&
+        !modeledSet.has(owned) &&
+        !excluded(owned)
+      )
+        throw new Error("Coverage scope does not model repository runtime code: " + owned);
+    }
+    return { result: urls.has(script.url) ? [script] : [] };
+  }),
 );
+const B64_VLQ = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const decodeVlqSegment = (segment, file) => {
+  if (!segment) throw new Error("Coverage executed source map has invalid mappings: " + file);
+  const values = [];
+  let index = 0;
+  while (index < segment.length) {
+    let result = 0;
+    let shift = 0;
+    let cont = true;
+    while (cont) {
+      if (index >= segment.length || shift > 30)
+        throw new Error("Coverage executed source map has invalid mappings: " + file);
+      const digit = B64_VLQ.indexOf(segment[index++]);
+      if (digit < 0) throw new Error("Coverage executed source map has invalid mappings: " + file);
+      cont = (digit & 32) !== 0;
+      result += (digit & 31) << shift;
+      shift += 5;
+    }
+    values.push((result & 1) === 1 ? -(result >> 1) : result >> 1);
+  }
+  return values;
+};
+const validateMappings = (sourceMap, runtimeCode, originalSource, file) => {
+  const genLines = sourceMap.mappings.split(";");
+  if (genLines.length > runtimeCode.split("\\n").length)
+    throw new Error("Coverage executed source map maps outside executed transformation: " + file);
+  const origLines = originalSource.split("\\n");
+  let srcIdx = 0;
+  let origLine = 0;
+  let origCol = 0;
+  let nameIdx = 0;
+  for (const lineStr of genLines) {
+    if (!lineStr) continue;
+    let genCol = 0;
+    for (const seg of lineStr.split(",")) {
+      const values = decodeVlqSegment(seg, file);
+      if (values.length !== 1 && values.length !== 4 && values.length !== 5)
+        throw new Error("Coverage executed source map has invalid mappings: " + file);
+      genCol += values[0];
+      if (genCol < 0) throw new Error("Coverage executed source map maps outside executed transformation: " + file);
+      if (values.length >= 4) {
+        srcIdx += values[1];
+        origLine += values[2];
+        origCol += values[3];
+        if (srcIdx !== 0)
+          throw new Error("Coverage executed source map does not point at the original file: " + file);
+        if (origLine < 0 || origLine >= origLines.length || origCol < 0 || origCol > origLines[origLine].length + 1)
+          throw new Error("Coverage executed source map maps outside original source: " + file);
+        if (values.length === 5) {
+          nameIdx += values[4];
+          if (nameIdx < 0 || nameIdx >= sourceMap.names.length)
+            throw new Error("Coverage executed source map has invalid mappings: " + file);
+        }
+      }
+    }
+  }
+};
+const extractInlineMap = (code, file) => {
+  const trimmed = code.trimEnd();
+  const lineStart = trimmed.lastIndexOf("\\n") + 1;
+  const lastLine = trimmed.slice(lineStart);
+  const match = /^\\/\\/#\\s*sourceMappingURL=(.+)$/u.exec(lastLine);
+  if (!match?.[1]) throw new Error("Coverage executed transformation has no inline source map: " + file);
+  const dataUri = /^data:application\\/json(?:;charset=utf-8)?;base64,([A-Za-z0-9+/]+={0,2})$/iu.exec(match[1].trim());
+  if (!dataUri?.[1]) throw new Error("Coverage executed source map is not base64 encoded: " + file);
+  const payload = dataUri[1];
+  const decoded = Buffer.from(payload, "base64");
+  if (payload.length % 4 !== 0 || decoded.toString("base64") !== payload)
+    throw new Error("Coverage executed source map is not base64 encoded: " + file);
+  let parsed;
+  try {
+    parsed = JSON.parse(decoded.toString("utf8"));
+  } catch {
+    throw new Error("Coverage executed source map is malformed: " + file);
+  }
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    parsed.version !== 3 ||
+    !Array.isArray(parsed.sources) ||
+    !Array.isArray(parsed.names) ||
+    !parsed.names.every((entry) => typeof entry === "string") ||
+    typeof parsed.mappings !== "string"
+  )
+    throw new Error("Coverage executed source map is not a version 3 map: " + file);
+  if (parsed.sourceRoot !== undefined && parsed.sourceRoot !== "")
+    throw new Error("Coverage executed source map has unsupported sourceRoot: " + file);
+  const unmappedCode =
+    code.slice(0, lineStart) + "//" + " ".repeat(lastLine.length - 2) + code.slice(trimmed.length);
+  return { sourceMap: parsed, unmappedCode };
+};
 const map = coverage.createCoverageMap({});
 for (const file of inventory) {
   const url = pathToFileURL(file).href;
-  // The strip preserves offsets; no source map can replace bytes.
-  const code = stripTypeScriptTypes(readFileSync(file, "utf8"));
+  const emit = join(denoDir, "gen", "file", file.replace(/^\\//u, "") + ".js");
+  const stat = lstatSync(emit, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.isSymbolicLink())
+    throw new Error("Coverage executed transformation is missing: " + file);
+  const serialized = readFileSync(emit, "utf8");
+  const marker = "\\n// denoCacheMetadata=";
+  const markerIndex = serialized.lastIndexOf(marker);
+  if (markerIndex <= 0 || !/^\\/\\/ denoCacheMetadata=\\d+,\\d+$/u.test(serialized.slice(markerIndex + 1).trim()))
+    throw new Error("Coverage executed transformation has no cache metadata: " + file);
+  const runtimeCode = serialized.slice(0, markerIndex);
+  if (!runtimeCode.trim()) throw new Error("Coverage executed transformation is empty: " + file);
+  const { sourceMap, unmappedCode } = extractInlineMap(runtimeCode, file);
+  if (
+    sourceMap.sources.length !== 1 ||
+    !Array.isArray(sourceMap.sourcesContent) ||
+    sourceMap.sourcesContent.length !== 1 ||
+    typeof sourceMap.sources[0] !== "string" ||
+    typeof sourceMap.sourcesContent[0] !== "string"
+  )
+    throw new Error("Coverage executed transformation does not bind exactly one original source: " + file);
+  const mapSource = new URL(sourceMap.sources[0], pathToFileURL(file));
+  if (mapSource.protocol !== "file:" || realpathSync(fileURLToPath(mapSource)) !== realpathSync(file))
+    throw new Error("Coverage executed source map does not point at the original file: " + file);
+  // Fail closed: no source map can replace or shorten the inventoried original bytes.
+  const originalBytes = readFileSync(file);
+  if (!Buffer.from(sourceMap.sourcesContent[0], "utf8").equals(originalBytes))
+    throw new Error("Coverage executed transformation does not match original bytes: " + file);
+  validateMappings(sourceMap, unmappedCode, sourceMap.sourcesContent[0], file);
   const measured = merged.result.find((script) => script.url === url) ?? { url, functions: [] };
-  map.merge(await convert({ code, ast: parseAstAsync(code), coverage: measured }));
+  for (const fn of measured.functions) {
+    if (!fn || !Array.isArray(fn.ranges))
+      throw new Error("Coverage has invalid native V8 function evidence: " + file);
+    for (const range of fn.ranges) {
+      if (
+        !range ||
+        !Number.isSafeInteger(range.startOffset) ||
+        !Number.isSafeInteger(range.endOffset) ||
+        !Number.isSafeInteger(range.count) ||
+        range.startOffset < 0 ||
+        range.endOffset < range.startOffset ||
+        range.count < 0 ||
+        range.endOffset > runtimeCode.length
+      )
+        throw new Error("Coverage range exceeds executed transformation: " + file);
+    }
+  }
+  const unmapped = await convert({
+    code: unmappedCode,
+    ast: await parseAstAsync(unmappedCode),
+    coverage: measured,
+  });
+  const data = await convert({
+    code: unmappedCode,
+    ast: await parseAstAsync(unmappedCode),
+    coverage: measured,
+    sourceMap: { ...sourceMap, sources: [file], sourceRoot: "" },
+  });
+  const keys = Object.keys(data);
+  if (keys.length !== 1 || keys[0] !== file)
+    throw new Error("Coverage conversion did not bind exact original source: " + keys.join(","));
+  const unmappedEntry = Object.values(unmapped)[0];
+  const mappedEntry = data[file];
+  const branchArms = (entry) => Object.values(entry.b).reduce((total, arms) => total + arms.length, 0);
+  if (
+    !unmappedEntry ||
+    !mappedEntry ||
+    Object.keys(mappedEntry.statementMap).length !== Object.keys(unmappedEntry.statementMap).length ||
+    Object.keys(mappedEntry.fnMap).length !== Object.keys(unmappedEntry.fnMap).length ||
+    Object.keys(mappedEntry.branchMap).length !== Object.keys(unmappedEntry.branchMap).length ||
+    branchArms(mappedEntry) !== branchArms(unmappedEntry)
+  )
+    throw new Error("Coverage executed source map dropped statements/functions/branches: " + file);
+  map.merge(data);
 }
 mkdirSync(output, { recursive: true });
-writeFileSync(join(output, "coverage-final.json"), JSON.stringify(map.toJSON()));
 const context = reporting.createContext({ dir: output, coverageMap: map });
-reporters.create("json-summary").execute(context);
+for (const name of ["json", "json-summary", "lcovonly", "text"]) reporters.create(name).execute(context);
 `;
 
 /** The four independent metrics the mechanism reports. */
 const METRICS = ["lines", "statements", "branches", "functions"] as const;
 
 async function main() {
-  const args = Deno.args.slice(2);
+  const args = Deno.args;
   if (
     args.length &&
     (args.length !== 2 || args[0] !== "--mode" || !["full", "incremental", "nightly"].includes(args[1]))
@@ -242,12 +429,10 @@ async function main() {
     if (!denoScope.members.includes(file)) throw new Error(`Coverage scope does not model source file: ${file}`);
   }
   // Runtime reached through an excluded module is still runtime, as the Node
-  // original walks it: follow static imports, and dynamic imports or requires
-  // of a fixed path, from the members and through excluded modules. Node
-  // measures such a module in the node or product scope its path matches and
-  // refuses any other: a candidate or Deno path is undeclared in its
-  // manifest. Node's child-script seed is not ported; gate1-checklist.md
-  // records it against A1.
+  // original walks it: follow static imports, dynamic imports or requires of a
+  // fixed path, and spawned child scripts naming a test file. Node measures
+  // such a module in the node or product scope its path matches and refuses any
+  // other: a candidate or Deno path is undeclared in its manifest.
   const runtimeSpecifiers = (text: string) => {
     const specs: string[] = [];
     const stripped = text.replace(/\/\*[\s\S]*?\*\//gu, "").replace(/(^|[^:])\/\/.*$/gmu, "$1");
@@ -263,8 +448,29 @@ async function main() {
   const measuredByNode = (file: string) => inScope(file, [...(policy.node ?? []), ...(policy.product ?? [])]);
   const reached = new Set<string>(denoScope.members);
   const walk = [...denoScope.members];
+  // A child script is runtime even when its name looks like a test. Node resolves
+  // that argument from the repository root, not from the spawning file.
+  for (const file of files) {
+    const fullPath = join(root, file);
+    if (!/\.[cm]?[jt]sx?$/u.test(file) || !lstatSync(fullPath).isFile() || lstatSync(fullPath).isSymbolicLink())
+      continue;
+    const stripped = readFileSync(fullPath, "utf8")
+      .replace(/\/\*[\s\S]*?\*\//gu, "")
+      .replace(/(^|[^:])\/\/.*$/gmu, "$1");
+    for (const match of stripped.matchAll(
+      /\b(?:execFileSync|spawnSync|execFile|spawn)\s*\([^;\n]*["']([^"'\\]*\.test\.ts)/gu,
+    )) {
+      const resolved = normalize(match[1]);
+      if (resolved.startsWith("../") || isAbsolute(resolved) || !files.includes(resolved) || reached.has(resolved))
+        continue;
+      reached.add(resolved);
+      walk.push(resolved);
+      if (excluded(resolved) && !measuredByNode(resolved))
+        throw new Error(`Coverage scope does not model runtime-reachable excluded module: ${resolved}`);
+    }
+  }
   for (let file = walk.shift(); file !== undefined; file = walk.shift()) {
-    if (!lstatSync(join(root, file)).isFile()) continue;
+    if (!lstatSync(join(root, file)).isFile() || lstatSync(join(root, file)).isSymbolicLink()) continue;
     for (const spec of runtimeSpecifiers(readFileSync(join(root, file), "utf8"))) {
       const base = normalize(join(dirname(file), spec));
       const resolved = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.mjs`, `${base}.cjs`].find((path) =>
@@ -277,6 +483,27 @@ async function main() {
         throw new Error(`Coverage scope does not model runtime-reachable excluded module: ${resolved}`);
     }
   }
+  const otherScopes = [...(policy.node ?? []), ...(policy.product ?? []), ...(policy.candidate?.patterns ?? [])];
+  const declaredScopes = [...otherScopes, ...denoScope.patterns];
+  for (const file of files) {
+    if (excluded(file)) continue;
+    if (inScope(file, declaredScopes)) continue;
+    // Every source file is modeled by a declared scope or by the declared
+    // exclusion list. An unmodeled source file is a scope failure, not a guess
+    // about runtime code.
+    if (/\.[cm]?[jt]sx?$/u.test(file)) throw new Error(`Coverage scope does not model source file: ${file}`);
+    const fullPath = join(root, file);
+    if (
+      lstatSync(fullPath).isFile() &&
+      ((lstatSync(fullPath).mode & 0o111) !== 0 ||
+        readFileSync(fullPath, "utf8").startsWith("#!") ||
+        (!extname(file) && ![".gitignore", ".npmrc", "CODEOWNERS", "LICENSE", "NOTICE"].includes(file)))
+    )
+      throw new Error(`Coverage scope does not model repository runtime code: ${file}`);
+  }
+  const modeled = files.filter(
+    (file) => !excluded(file) && (denoScope.members.includes(file) || inScope(file, otherScopes)),
+  );
   const sources = [...denoScope.members];
   // The process suites of this root are the measured surface.
   const tests = files.filter((file) => file.startsWith(`${denoScope.root}/tests/`) && file.endsWith(".test.ts"));
@@ -301,53 +528,118 @@ async function main() {
   const directory = mkdtempSync(join(parent, "coverage-deno-"));
   const raw = join(directory, "v8");
   mkdirSync(raw);
-  const childEnv: Record<string, string | undefined> = { ...env, DENO_COVERAGE_DIR: raw };
-  delete childEnv.NODE_OPTIONS;
-  delete childEnv.NODE_TEST_CONTEXT;
-  delete childEnv.NODE_V8_COVERAGE;
+  const safeOutput = () => {
+    for (const path of [parent, directory, raw, join(directory, "deno")]) {
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (stat && (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(path) !== path))
+        throw new Error("Coverage output cannot be an alias");
+    }
+    for (const scope of [directory, join(directory, "deno")]) {
+      for (const name of ["coverage-final.json", "coverage-summary.json", "lcov.info", "coverage-receipt.json"]) {
+        const stat = lstatSync(join(scope, name), { throwIfNoEntry: false });
+        if (stat && (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1))
+          throw new Error("Coverage output cannot be an alias");
+      }
+    }
+  };
+  const sourcePaths = sources.map((file) => join(root, file));
+  const denoDir = realpathSync(mkdtempSync(join(tmpdir(), "superman-deno-emit-")));
   // The Node runtime is the bounded tool host for the process suites.
   // The test files run in parallel at the declared concurrency, the same
   // reviewed value the Node collector applies. The value is policy, never an
   // environment switch, and the receipt names it.
   const testConcurrency = policy.testConcurrency ?? 1;
-  const result = await runOwned(
-    "node",
-    ["--test", `--test-concurrency=${testConcurrency}`, "--test-reporter=tap", ...tests],
-    {
-      cwd: root,
-      env: childEnv,
-      encoding: "utf8",
-      shell: false,
-      timeout: 20 * 60_000,
-      maxBuffer: 32 * 1024 * 1024,
-    },
-  );
-  Deno.stdout.writeSync(new TextEncoder().encode(result.stdout));
-  Deno.stderr.writeSync(new TextEncoder().encode(result.stderr));
-  if (result.error || result.signal || result.status !== 0) throw new Error("Coverage process tests failed");
-  if (fingerprint() !== before) throw new Error("Coverage inputs changed; caller changes were preserved");
-  // The conversion host is the bounded measured conversion step.
-  const converted = await runOwned(
-    "node",
-    [
-      "--input-type=module",
-      "--eval",
-      CONVERSION_HOST,
-      JSON.stringify([raw, sources.map((file) => join(root, file)), join(directory, "deno")]),
-    ],
-    {
-      cwd: root,
-      env: { ...childEnv, DENO_COVERAGE_DIR: undefined },
-      encoding: "utf8",
-      shell: false,
-      timeout: 10 * 60_000,
-      maxBuffer: 32 * 1024 * 1024,
-    },
-  );
-  Deno.stdout.writeSync(new TextEncoder().encode(converted.stdout));
-  Deno.stderr.writeSync(new TextEncoder().encode(converted.stderr));
-  if (converted.error || converted.signal || converted.status !== 0) throw new Error("Coverage conversion host failed");
-  if (fingerprint() !== before) throw new Error("Coverage inputs changed; caller changes were preserved");
+  try {
+    const emitEnv: Record<string, string | undefined> = {
+      ...env,
+      DENO_DIR: denoDir,
+      DENO_NO_UPDATE_CHECK: "1",
+      DENO_NO_PACKAGE_JSON: "1",
+    };
+    delete emitEnv.DENO_COVERAGE_DIR;
+    delete emitEnv.NODE_OPTIONS;
+    delete emitEnv.NODE_TEST_CONTEXT;
+    delete emitEnv.NODE_V8_COVERAGE;
+    // Populate the isolated SWC emit cache for every inventoried source (loaded
+    // and unloaded) using the exact pinned Deno runtime before tests run.
+    const emitted = await runOwned(
+      Deno.execPath(),
+      ["cache", "--no-config", "--no-lock", "--no-npm", "--no-remote", ...sourcePaths],
+      {
+        cwd: root,
+        env: emitEnv,
+        encoding: "utf8",
+        shell: false,
+        timeout: 10 * 60_000,
+        maxBuffer: 32 * 1024 * 1024,
+      },
+    );
+    Deno.stdout.writeSync(new TextEncoder().encode(emitted.stdout));
+    Deno.stderr.writeSync(new TextEncoder().encode(emitted.stderr));
+    if (emitted.error || emitted.signal || emitted.status !== 0) throw new Error("Coverage Deno emit failed");
+    const childEnv: Record<string, string | undefined> = {
+      ...env,
+      DENO_COVERAGE_DIR: raw,
+      DENO_DIR: denoDir,
+      DENO_NO_UPDATE_CHECK: "1",
+      DENO_NO_PACKAGE_JSON: "1",
+    };
+    delete childEnv.NODE_OPTIONS;
+    delete childEnv.NODE_TEST_CONTEXT;
+    delete childEnv.NODE_V8_COVERAGE;
+    const result = await runOwned(
+      "node",
+      ["--test", `--test-concurrency=${testConcurrency}`, "--test-reporter=tap", ...tests],
+      {
+        cwd: root,
+        env: childEnv,
+        encoding: "utf8",
+        shell: false,
+        timeout: 20 * 60_000,
+        maxBuffer: 32 * 1024 * 1024,
+      },
+    );
+    Deno.stdout.writeSync(new TextEncoder().encode(result.stdout));
+    Deno.stderr.writeSync(new TextEncoder().encode(result.stderr));
+    if (result.error || result.signal || result.status !== 0) throw new Error("Coverage process tests failed");
+    if (fingerprint() !== before) throw new Error("Coverage inputs changed; caller changes were preserved");
+    safeOutput();
+    // The conversion host is the bounded measured conversion step.
+    const converted = await runOwned(
+      "node",
+      [
+        "--input-type=module",
+        "--eval",
+        CONVERSION_HOST,
+        JSON.stringify([
+          raw,
+          sourcePaths,
+          join(directory, "deno"),
+          root,
+          files,
+          modeled,
+          policy.exclude ?? [],
+          denoDir,
+        ]),
+      ],
+      {
+        cwd: root,
+        env: { ...childEnv, DENO_COVERAGE_DIR: undefined },
+        encoding: "utf8",
+        shell: false,
+        timeout: 10 * 60_000,
+        maxBuffer: 32 * 1024 * 1024,
+      },
+    );
+    Deno.stdout.writeSync(new TextEncoder().encode(converted.stdout));
+    Deno.stderr.writeSync(new TextEncoder().encode(converted.stderr));
+    if (converted.error || converted.signal || converted.status !== 0)
+      throw new Error("Coverage conversion host failed");
+    if (fingerprint() !== before) throw new Error("Coverage inputs changed; caller changes were preserved");
+    safeOutput();
+  } finally {
+    rmSync(denoDir, { recursive: true, force: true });
+  }
   const scope = join(directory, "deno");
   const summary = JSON.parse(readFileSync(join(scope, "coverage-summary.json"), "utf8"));
   const total = summary.total;

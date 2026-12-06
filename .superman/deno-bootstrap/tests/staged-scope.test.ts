@@ -36,8 +36,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve, sep } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { fixtureEnvironment } from "../../ci/fixture-env.ts";
-import { runOwned } from "../../ci/replay.ts";
+import { fixtureEnvironment, runOwned } from "../../ci/raw-fixture.ts";
 import { DENO_LAUNCH_FLAGS, DENO_PERMISSIONS } from "../exec.ts";
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
