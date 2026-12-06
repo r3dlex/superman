@@ -16,6 +16,14 @@ export type AgentIdentity = { mode: "app"; app: AppIdentity } | { mode: "machine
 
 export type ProtectedField = { file: string; pointers: string[] };
 
+export type SkillsConfig = {
+  pocock: string[];
+  overlay: string[];
+  delivery: "plugin";
+  catalog: { repo: string; pocockSha: string };
+  onDrift: "warn" | "fail";
+};
+
 /**
  * The validated shape the gate reads. The shipped schema owns the accepted
  * JSON; this type names only the fields this slice consumes, so the schema
@@ -47,6 +55,7 @@ export type SupermanConfig = {
     mutation?: { enabled: boolean; tool?: string };
     archgate?: { strict: boolean };
   };
+  skills?: SkillsConfig;
 };
 
 export function asConfig(value: unknown): SupermanConfig {

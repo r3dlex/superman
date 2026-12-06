@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { branchMatches, matchesAny } from "../src/glob.ts";
+import { branchMatches, compileTicketBranch, matchesAny, parseTicketBranch } from "../src/glob.ts";
 
 describe("matchesAny", () => {
   test("a basename pattern matches a file at any depth", () => {
@@ -93,5 +93,51 @@ describe("branchMatches", () => {
   test("template regex characters are escaped", () => {
     expect(branchMatches("chore.a", "chorea")).toBe(false);
     expect(branchMatches("chore.a", "chore.a")).toBe(true);
+  });
+});
+
+describe("compileTicketBranch and parseTicketBranch", () => {
+  test("compileTicketBranch compiles forward and reversed templates and rejects missing or duplicate placeholders", () => {
+    const forward = compileTicketBranch("ticket/{slug}-{nn}");
+    expect(forward).toEqual({
+      pattern: /^ticket\/([A-Za-z0-9._-]+)-(\d+)$/u,
+      slugGroup: 1,
+      nnGroup: 2,
+    });
+
+    const reversed = compileTicketBranch("work/{nn}-{slug}");
+    expect(reversed).toEqual({
+      pattern: /^work\/(\d+)-([A-Za-z0-9._-]+)$/u,
+      slugGroup: 2,
+      nnGroup: 1,
+    });
+
+    for (const invalid of [
+      "ticket/{nn}",
+      "ticket/{slug}",
+      "ticket/literal",
+      "ticket/{slug}/{slug}-{nn}",
+      "ticket/{nn}/{slug}-{nn}",
+      "ticket/{nn}-{nn}",
+      "ticket/{slug}-{slug}",
+    ]) {
+      expect(compileTicketBranch(invalid), invalid).toBeUndefined();
+    }
+  });
+
+  test("parseTicketBranch extracts valid positive safe-integer tickets and rejects invalid refs", () => {
+    const forward = { pattern: /^ticket\/([A-Za-z0-9._-]+)-(\d+)$/u, slugGroup: 1, nnGroup: 2 };
+    expect(parseTicketBranch(forward, "ticket/superman-v0-01")).toEqual({ slug: "superman-v0", number: 1 });
+    expect(parseTicketBranch(forward, "ticket/superman-v0-08")).toEqual({ slug: "superman-v0", number: 8 });
+    expect(parseTicketBranch(forward, "ticket/superman-v0-00")).toBeUndefined();
+    expect(parseTicketBranch(forward, "ticket/superman-v0-9007199254740991")).toEqual({
+      slug: "superman-v0",
+      number: Number.MAX_SAFE_INTEGER,
+    });
+    expect(parseTicketBranch(forward, "ticket/superman-v0-9007199254740992")).toBeUndefined();
+    expect(parseTicketBranch(forward, "spec/superman-v0")).toBeUndefined();
+
+    const reversed = { pattern: /^work\/(\d+)-([A-Za-z0-9._-]+)$/u, slugGroup: 2, nnGroup: 1 };
+    expect(parseTicketBranch(reversed, "work/03-demo")).toEqual({ slug: "demo", number: 3 });
   });
 });

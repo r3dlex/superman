@@ -108,6 +108,22 @@ export async function lsStagedObjects(cwd: string, target?: GitTarget): Promise<
   return fact.ok ? parseObjectMap(fact.stdout, 1) : undefined;
 }
 
+export type TreeEntry = { mode: string; path: string };
+
+export function parseLsTreeZ(stdout: string): TreeEntry[] | undefined {
+  const entries: TreeEntry[] = [];
+  for (const record of stdout.split("\0")) {
+    if (!record) continue;
+    const tab = record.indexOf("\t");
+    if (tab === -1) return undefined;
+    const meta = record.slice(0, tab).split(" ");
+    const path = record.slice(tab + 1);
+    if (meta.length !== 3 || !meta[0] || !path) return undefined;
+    entries.push({ mode: meta[0], path });
+  }
+  return entries;
+}
+
 export async function lsTreeObjects(
   cwd: string,
   revision: string,
