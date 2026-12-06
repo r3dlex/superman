@@ -858,6 +858,71 @@ test("the Deno quality gate enforces declared critical-case policy and fresh exe
   assert.equal(decisions(failingObserved.receipt)[0]?.kind, "failed-command");
 });
 
+test("executeCriticalCases routes deno-bootstrap critical cases through their dedicated Vitest config and bootstrap.json points to them", (t) => {
+  const repo = qualityFixture(
+    t,
+    {
+      mutation: {
+        critical: [
+          {
+            id: "deno-critical-routing",
+            module: ".superman/deno-bootstrap/exec.ts",
+            case: ".superman/deno-bootstrap/critical/demo.critical.test.ts",
+            runner: "vitest",
+          },
+        ],
+      },
+    },
+    {
+      ...twinQualityInputs,
+      "vitest.config.ts":
+        'export default { test: { environment: "node", include: ["test/**/*.test.ts", "src/**/*.test.ts"], passWithNoTests: false } };\n',
+      ".superman/deno-bootstrap/exec.ts": "export const ok = true;\n",
+      ".superman/deno-bootstrap/critical/vitest.config.mjs":
+        'export default { test: { environment: "node", include: [".superman/deno-bootstrap/critical/*.critical.test.ts"], passWithNoTests: false } };\n',
+      ".superman/deno-bootstrap/critical/demo.critical.test.ts":
+        'import { expect, test } from "vitest";\ntest("deno critical config routes this case", () => { expect(1).toBe(1); });\n',
+    },
+  );
+  repo.git("switch", "--quiet", "-c", "spec/demo");
+  repo.git("rm", "--quiet", "--", twinQualityBaseline);
+  repo.commit();
+  const observed = runDenoGate(repo, { gate: "G6", branch: "spec/demo" });
+  assert.equal(observed.status, 0, observed.output);
+  const result = gateResult(observed.receipt);
+  const evidence = (result as { evidence?: { criticalCases?: Array<{ id: string; status: string }> } }).evidence;
+  assert.deepEqual(evidence?.criticalCases, [
+    {
+      id: "deno-critical-routing",
+      case: ".superman/deno-bootstrap/critical/demo.critical.test.ts",
+      runner: "vitest",
+      status: "pass",
+    },
+  ]);
+
+  const rootVitestConfig = readFileSync(join(repository, "vitest.config.ts"), "utf8");
+  assert.equal(
+    rootVitestConfig.includes(".superman/ci/critical"),
+    false,
+    "vitest.config.ts must exclude retired .superman/ci/critical tests",
+  );
+  const liveBootstrap = JSON.parse(readFileSync(join(repository, ".superman/ci/bootstrap.json"), "utf8")) as {
+    quality: { mutation: { critical: Array<{ id: string; module: string; case: string; runner: string }> } };
+  };
+  assert.equal(liveBootstrap.quality.mutation.critical.length, 8);
+  for (const entry of liveBootstrap.quality.mutation.critical) {
+    assert.ok(entry.module.startsWith(".superman/deno-bootstrap/"), `critical module not repointed: ${entry.module}`);
+    assert.ok(
+      entry.case.startsWith(".superman/deno-bootstrap/critical/"),
+      `critical case not repointed: ${entry.case}`,
+    );
+    assert.equal(existsSync(join(repository, entry.module)), true, `missing critical module: ${entry.module}`);
+    assert.equal(existsSync(join(repository, entry.case)), true, `missing critical case: ${entry.case}`);
+  }
+  const pathSafety = liveBootstrap.quality.mutation.critical.find((entry) => entry.id === "path-and-process-safety");
+  assert.equal(pathSafety?.module, ".superman/deno-bootstrap/exec.ts");
+});
+
 test("the Deno coverage collector refuses a missing and an extra inventory member", (t) => {
   const root = mkdtempSync(join(tmpdir(), "superman-deno-inventory-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "surface": "deno-bootstrap",
+  "root": ".superman/deno-bootstrap",
+  "manifests": {
+    "config": ".superman/deno-bootstrap/runtime-config.json",
+    "capabilities": ".superman/deno-bootstrap/runtime-capabilities.json",
+    "env": ".superman/deno-bootstrap/runtime-env.json"
+  }
+}

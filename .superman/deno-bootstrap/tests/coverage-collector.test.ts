@@ -49,7 +49,6 @@ function createCollectorRepo(
     minimum?: number;
     policyPatch?: (policy: Record<string, unknown>) => void;
     includeVitestConfig?: boolean;
-    keepCandidate?: boolean;
   } = {},
 ) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "superman-deno-cov-collector-")));
@@ -102,7 +101,6 @@ ${options.testBody ?? defaultRunner}
     string,
     unknown
   >;
-  if (!options.keepCandidate) delete policy.candidate;
   if (options.minimum !== undefined) {
     policy.minimum = {
       lines: options.minimum,
@@ -831,7 +829,6 @@ function createUnifiedRepo(
     rulesAsObject?: boolean;
     policyPatch?: (policy: Record<string, unknown>) => void;
     extraFiles?: Record<string, string>;
-    keepCandidate?: boolean;
     minimum?: number;
   } = {},
 ) {
@@ -854,7 +851,6 @@ function createUnifiedRepo(
   };
   return createCollectorRepo(t, {
     includeVitestConfig: true,
-    keepCandidate: options.keepCandidate,
     minimum: options.minimum,
     members: options.denoSource ? { "lib/measured.ts": options.denoSource } : undefined,
     extraFiles,
@@ -1104,7 +1100,16 @@ test("unified collector handles candidate present vs omitted cleanly and enforce
   );
 
   await t.test("incomplete, invalid, or failing candidate declarations fail closed", async (t) => {
-    const missingRoot = createCollectorRepo(t, { keepCandidate: true });
+    const missingRoot = createCollectorRepo(t, {
+      policyPatch(p) {
+        p.candidate = {
+          root: ".scratch/absent",
+          patterns: [".scratch/absent/**/*.ts"],
+          members: [],
+          suites: [],
+        };
+      },
+    });
     const r1 = missingRoot.run();
     assert.equal(r1.status, 1, r1.output);
     assert.match(r1.output, /Coverage candidate inventory is missing its declared root/u);
@@ -1467,4 +1472,39 @@ test("writes truncated V8 JSON", () => {
     assert.match(res.output, /Coverage Vitest tests failed/u);
     assert.equal(res.receipt, undefined);
   });
+});
+
+test("repository coverage policy retires candidate inventory and models historical Gate 1 probe scripts as reviewed exclusions", (t) => {
+  const policy = JSON.parse(readFileSync(join(repository, ".superman/ci/coverage.json"), "utf8")) as {
+    candidate?: unknown;
+    deno?: unknown;
+    product?: unknown;
+    node?: unknown;
+    exclude: string[];
+  };
+  assert.equal(policy.candidate, undefined, "candidate inventory must be retired from coverage.json");
+  assert.ok(policy.deno, "deno inventory must remain active");
+  assert.ok(policy.product, "product inventory must remain active");
+  assert.ok(policy.node, "node inventory must remain active");
+  const historicalProbes = [
+    ".scratch/superman-v0/deno-checker.manifest.ts",
+    ".scratch/superman-v0/deno-coverage-independent.ts",
+    ".scratch/superman-v0/deno-coverage-measurement.ts",
+    ".scratch/superman-v0/gate1-loop-check.mjs",
+  ];
+  for (const probe of historicalProbes) {
+    assert.equal(policy.exclude.includes(probe), true, `missing reviewed exclusion: ${probe}`);
+  }
+  assert.equal(
+    existsSync(join(repository, ".superman/ci/node-hosted-candidate-measurement-host.ts")),
+    false,
+    "node-hosted-candidate-measurement-host.ts must be deleted",
+  );
+  const repo = createCollectorRepo(t, {
+    extraFiles: Object.fromEntries(historicalProbes.map((file) => [file, "export const historical = true;\n"])),
+  });
+  const res = repo.run();
+  assert.equal(res.status, 0, res.output);
+  assert.equal(res.receipt?.verdict, "pass");
+  assert.deepEqual(res.receipt?.carriedObligations, []);
 });

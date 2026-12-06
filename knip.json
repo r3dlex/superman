@@ -8,7 +8,6 @@
     ".superman/deno-bootstrap/archgate-arm64-build.ts",
     ".superman/deno-bootstrap/provision-tools.ts",
     ".superman/deno-bootstrap/**/*.test.ts",
-    ".superman/ci/node-hosted-candidate-measurement-host.ts",
     ".superman/ci/**/*.test.ts"
   ],
   "project": ["src/**/*.ts", "test/**/*.ts", ".superman/ci/**/*.ts", ".superman/deno-bootstrap/**/*.ts"],

@@ -1061,15 +1061,18 @@ test("SUP-002 detects destructured Deno spawns and bare Deno references while pe
   ]);
 });
 
-test("SUP-003 forbids shell and Python paths but checks only hooks for the exact Node shebang", async (t) => {
+test("SUP-003 forbids shell and Python paths and checks hooks for the exact Deno shebang", async (t) => {
+  const denoHookShebang =
+    "#!/usr/bin/env -S deno run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-env --allow-run=superman";
   const repo = fixture(t, {
     "tool.sh": "#!/bin/sh\n",
     "tool.py": "print('fixture')\n",
     "src/tool.ts": "export {};\n",
-    ".superman/hooks/pre-commit": "#!/usr/bin/env node\r\nconsole.log('fixture');\r\n",
+    ".superman/hooks/pre-commit": `${denoHookShebang}\r\nDeno.exit(0);\r\n`,
+    ".superman/hooks/node-hook": "#!/usr/bin/env node\nconsole.log('fixture');\n",
     ".superman/hooks/pre-push": "#!/bin/sh\n",
     ".superman/hooks/empty": "",
-    ".superman/hooks/flags": "#!/usr/bin/env node --flag\n",
+    ".superman/hooks/flags": `${denoHookShebang} --allow-read\n`,
   });
   const extensions = await repo.check("SUP-003", "no-sh-py-files");
   assert.deepEqual(
@@ -1077,16 +1080,17 @@ test("SUP-003 forbids shell and Python paths but checks only hooks for the exact
     ["tool.sh", "tool.py"],
   );
   assert.ok(extensions.every((finding) => finding.message === "Shell and Python files are not allowed"));
-  const hooks = await repo.check("SUP-003", "node-hooks");
+  const hooks = await repo.check("SUP-003", "deno-hooks");
   assert.deepEqual(
     hooks.map(({ file, line }) => [file, line]),
     [
+      [".superman/hooks/node-hook", 1],
       [".superman/hooks/pre-push", 1],
       [".superman/hooks/empty", 1],
       [".superman/hooks/flags", 1],
     ],
   );
-  assert.ok(hooks.every((finding) => finding.message === "Hook must start with #!/usr/bin/env node"));
+  assert.ok(hooks.every((finding) => finding.message === `Hook must start with ${denoHookShebang}`));
 });
 
 test("SUP-003 accepts a Node or Deno shebang in the Deno graph and src/ and rejects a shell or Python one", async (t) => {

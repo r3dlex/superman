@@ -14,6 +14,7 @@
 // measurement host uses, and it is harness code: the modules under test never
 // see it.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -25,9 +26,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type { ExecHost } from "../../../src/exec.ts";
+import { probeRuntime } from "../../../src/runtime.ts";
 import { fixture, ownedSnapshot, runOwned } from "../../ci/raw-fixture.ts";
 import { DENO_LAUNCH_FLAGS, denoPermissions } from "../exec.ts";
 
@@ -597,4 +600,77 @@ test("the Deno pr-policy refuses an approved ticket the base renumbered", (t) =>
     deno.stdout,
     /::error::G8: expected exactly one \.scratch\/demo\/issues\/01-\*\.md on [0-9a-f]{40}, found 0/u,
   );
+});
+
+test("tool-assets.json declares valid deno.digests manifests and arms probeRuntime with zero failures or unarmed checks", async () => {
+  const assets = JSON.parse(readFileSync(join(repository, ".superman/ci/tool-assets.json"), "utf8")) as {
+    deno?: { digests?: Array<{ name: string; path: string; sha256: string }> };
+  };
+  const digests = assets.deno?.digests ?? [];
+  assert.deepEqual(
+    digests.map((entry) => entry.name),
+    ["runtime-config", "runtime-capabilities", "runtime-env", "runtime-declaration"],
+  );
+  for (const entry of digests) {
+    const filePath = resolve(repository, entry.path);
+    assert.equal(existsSync(filePath), true, `missing runtime manifest: ${entry.path}`);
+    const actual = createHash("sha256").update(readFileSync(filePath)).digest("hex");
+    assert.equal(actual, entry.sha256, `digest mismatch for ${entry.name} (${entry.path})`);
+  }
+
+  const denoBin = explicitDeno();
+  const streamOf = (text: string) =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        if (text) controller.enqueue(new TextEncoder().encode(text));
+        controller.close();
+      },
+    });
+  class ProbeCommand {
+    private readonly program: string;
+    private readonly args: string[];
+    private readonly cwd: string | undefined;
+    private readonly env: Record<string, string> | undefined;
+    constructor(program: string, options: { args: string[]; cwd?: string; env?: Record<string, string> }) {
+      this.program = program;
+      this.args = options.args;
+      this.cwd = options.cwd;
+      this.env = options.env;
+    }
+    spawn() {
+      const result = runOwned(this.program, this.args, {
+        cwd: this.cwd,
+        env: this.env,
+        encoding: "utf8",
+        shell: false,
+        timeout: 30_000,
+      });
+      if ((result.error as { code?: string } | undefined)?.code === "ENOENT") {
+        throw Object.assign(new Error(`missing ${this.program}`), { name: "NotFound" });
+      }
+      return {
+        pid: result.pid ?? 1,
+        stdout: streamOf(result.stdout ?? ""),
+        stderr: streamOf(result.stderr ?? ""),
+        status: Promise.resolve({ code: result.status ?? 1, signal: result.signal ?? null }),
+        kill() {},
+      };
+    }
+  }
+  const host = {
+    Command: ProbeCommand as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => repository,
+    mainModule: pathToFileURL(join(repository, "src/main.ts")).href,
+    execPath: () => denoBin,
+    build: { standalone: false },
+  } as unknown as ExecHost;
+
+  const probed = await probeRuntime({
+    cwd: repository,
+    env: { PATH: process.env.PATH, SUPERMAN_DENO_BIN: denoBin, SUPERMAN_NODE_BIN: process.execPath },
+    host,
+    nodeMajor: "26",
+  });
+  assert.deepEqual(probed.check, { failures: [], unarmed: [] });
 });

@@ -41,9 +41,31 @@ const CRITICAL = ".superman/deno-bootstrap/critical";
 const STRYKER_CONFIG = `${CRITICAL}/stryker.config.json`;
 const VITEST_CONFIG = `${CRITICAL}/vitest.config.mjs`;
 const REPORT = ".superman-ci/critical-mutation.json";
-/** The official Deno 2.9.8 binary's digest: a candidate artifact identity, not an accepted pin. */
-const DENO_SHA256 = "d1e99265e5e6ee096c5780d88ff7d3e6cfdf33b1953a118b4889cab8ca6980ba";
-const DENO_VERSION = "2.9.8";
+type ToolAssets = {
+  deno?: {
+    version?: unknown;
+    [platform: string]: unknown;
+  };
+};
+
+/** Resolve the pinned Deno version and host binary SHA-256 from `.superman/ci/tool-assets.json`. */
+function resolveDenoAsset(
+  root: string,
+  platformKey: string = `${process.platform}-${process.arch}`,
+): { version: string; binarySha256: string } {
+  const assets = JSON.parse(readFileSync(join(root, ".superman/ci/tool-assets.json"), "utf8")) as ToolAssets;
+  const version = assets.deno?.version;
+  if (typeof version !== "string" || !version) throw new Error("tool-assets.json is missing deno.version");
+  const entry = assets.deno?.[platformKey];
+  if (!entry || typeof entry !== "object" || !("binarySha256" in entry))
+    throw new Error(`tool-assets.json has no pinned deno entry for ${platformKey}`);
+  const binarySha256 = (entry as { binarySha256?: unknown }).binarySha256;
+  if (typeof binarySha256 !== "string" || !/^[0-9a-f]{64}$/u.test(binarySha256))
+    throw new Error(`tool-assets.json has an invalid deno binarySha256 for ${platformKey}`);
+  return { version, binarySha256 };
+}
+
+const { version: DENO_VERSION, binarySha256: DENO_SHA256 } = resolveDenoAsset(REPOSITORY);
 /** Outcomes that are measurement failures, never detection or a valid undetected outcome. */
 const INVALID_STATUSES = ["RuntimeError", "CompileError", "Timeout", "Ignored", "Pending"];
 const TOOL_IDENTITIES = [
@@ -170,7 +192,8 @@ function requireDeno(): string {
   if (realpathSync(path) === realpathSync(process.execPath))
     throw new Error("SUPERMAN_DENO_BIN must not be the runner's binary");
   const digest = sha256(readFileSync(path));
-  if (digest !== DENO_SHA256) throw new Error(`SUPERMAN_DENO_BIN is not the verified candidate: ${digest}`);
+  if (digest !== DENO_SHA256)
+    throw new Error(`SUPERMAN_DENO_BIN does not match pinned ${process.platform}-${process.arch} digest: ${digest}`);
   return path;
 }
 
@@ -631,6 +654,24 @@ test("the span resolver refuses a missing, a repeated and an out-of-range anchor
   assert.deepEqual([second.start, second.end, second.range], [10, 14, "root/m.ts:3:0-3:4"]);
 });
 
+test("the Deno asset resolver reads pinned version and binarySha256 from tool-assets.json for every supported platform", () => {
+  const assets = JSON.parse(readFileSync(join(REPOSITORY, ".superman/ci/tool-assets.json"), "utf8")) as {
+    deno: {
+      version: string;
+      "darwin-arm64": { binarySha256: string };
+      "linux-x64": { binarySha256: string };
+      "linux-arm64": { binarySha256: string };
+    };
+  };
+  for (const platformKey of ["darwin-arm64", "linux-x64", "linux-arm64"] as const) {
+    assert.deepEqual(resolveDenoAsset(REPOSITORY, platformKey), {
+      version: assets.deno.version,
+      binarySha256: assets.deno[platformKey].binarySha256,
+    });
+  }
+  assert.throws(() => resolveDenoAsset(REPOSITORY, "win32-x64"), /no pinned deno entry for win32-x64/u);
+});
+
 for (const declared of declaredGroups.groups) {
   test(`critical group ${declared.id}: healthy control, named kills, every mandatory mutant, survivor control`, {
     timeout: 6_000_000,
@@ -639,6 +680,7 @@ for (const declared of declaredGroups.groups) {
     requireToolIdentities();
     const snapshot = sharedSnapshot();
     assertSnapshotIntact(snapshot);
+    assert.deepEqual(resolveDenoAsset(snapshot.path), { version: DENO_VERSION, binarySha256: DENO_SHA256 });
     const campaign = loadCampaign(snapshot.path);
     const group = campaign.groups.find((item) => item.id === declared.id) as Group;
     assert.ok(group, `${declared.id} is not declared in the snapshot`);

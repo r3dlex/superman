@@ -1,4 +1,5 @@
-# M1 raw enforcement. Ticket 06 replaces it only after failure-fixture parity.
+# Deno-hosted raw G1–G11 enforcement (cutover). Ticket 06 replaces raw-gates
+# with `superman gate ci` only after failure-fixture parity.
 # No pull_request_target anywhere; no secrets; read-only token.
 name: ci
 
@@ -80,16 +81,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
-      - name: Protected policy and traceability before dependency installation
-        if: github.event_name == 'pull_request'
-        run: node .superman/ci/pr-policy.ts
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-        with:
-          # The runner's own directory. The runners of one host user share its
-          # home, so the action's default ~/setup-pnpm is shared (ADR 0019).
-          dest: ${{ runner.temp }}/setup-pnpm
-      - run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
-      - name: Verify platform and install checksum-locked external tools
+      - name: Verify platform and install checksum-locked Deno
         env:
           EXPECTED_PLATFORM: ${{ matrix.platform }}
         run: |
@@ -101,13 +93,101 @@ jobs:
           const platform = `${process.platform}-${process.arch}`;
           if (platform !== process.env.EXPECTED_PLATFORM) throw new Error(`Wrong runner platform: ${platform}`);
           const assets = JSON.parse(readFileSync('.superman/ci/tool-assets.json', 'utf8'));
-          for (const tool of ['archgate', 'deno', ...(platform === 'linux-x64' ? ['trivy'] : [])]) {
+          const denoPolicy = assets.deno;
+          const asset = denoPolicy?.[platform];
+          if (!asset) throw new Error(`Gate 1 blocked: reviewed, published deno ${platform} asset/checksum is missing`);
+          if (
+            !/^[a-f0-9]{64}$/.test(asset.sha256) ||
+            !/^[a-f0-9]{64}$/.test(asset.binarySha256) ||
+            !asset.url.startsWith('https://github.com/') ||
+            !asset.url.endsWith('.zip')
+          ) {
+            throw new Error('Invalid deno asset identity');
+          }
+          const response = await fetch(asset.url);
+          if (!response.ok) throw new Error(`Deno download failed: ${response.status}`);
+          const bytes = Buffer.from(await response.arrayBuffer());
+          if (createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw new Error('deno archive checksum mismatch');
+          const directory = join(process.env.RUNNER_TEMP, 'superman-deno');
+          mkdirSync(directory, { recursive: true });
+          writeFileSync(join(directory, 'asset.zip'), bytes);
+          // Read the zip with the repository's own zero-dependency reader before
+          // Deno exists: the self-hosted arm64 runner ships no unzip binary.
+          const { zipContent, zipEntry } = await import(
+            new URL('.superman/ci/extract-zip.ts', `file://${process.cwd()}/`).href
+          );
+          const entry = zipEntry(bytes, 'deno');
+          if (!entry) throw new Error('deno is not in the downloaded archive');
+          const binary = join(directory, 'deno');
+          writeFileSync(binary, zipContent(bytes, entry), { mode: 0o755 });
+          const binaryDigest = createHash('sha256').update(readFileSync(binary)).digest('hex');
+          if (binaryDigest !== asset.binarySha256) throw new Error(`deno executable checksum mismatch: ${binaryDigest}`);
+          const versionOutput = execFileSync(binary, ['--version'], { encoding: 'utf8', shell: false });
+          console.log(versionOutput);
+          const actualVersion = /^deno (\d+\.\d+\.\d+)/mu.exec(versionOutput)?.[1];
+          if (actualVersion !== denoPolicy.version) {
+            throw new Error(`deno version mismatch: expected ${denoPolicy.version}, actual ${actualVersion}`);
+          }
+          appendFileSync(process.env.GITHUB_ENV, `DENO_BIN=${binary}\nSUPERMAN_DENO_BIN=${binary}\n`);
+          appendFileSync(process.env.GITHUB_PATH, `${directory}\n`);
+          NODE
+      - name: Protected policy and traceability before dependency installation
+        if: github.event_name == 'pull_request'
+        run: |
+          env -i \
+            PATH="$PATH" \
+            HOME="$HOME" \
+            TMPDIR="${TMPDIR:-${RUNNER_TEMP:-/tmp}}" \
+            USER="${USER:-}" \
+            LANG="${LANG:-}" \
+            LC_ALL="${LC_ALL:-}" \
+            CI="${CI:-true}" \
+            RUNNER_TEMP="${RUNNER_TEMP:-}" \
+            RUNNER_OS="${RUNNER_OS:-}" \
+            RUNNER_ARCH="${RUNNER_ARCH:-}" \
+            GITHUB_ACTIONS="${GITHUB_ACTIONS:-}" \
+            GITHUB_EVENT_NAME="${GITHUB_EVENT_NAME:-}" \
+            GITHUB_EVENT_PATH="${GITHUB_EVENT_PATH:-}" \
+            GITHUB_REF="${GITHUB_REF:-}" \
+            GITHUB_REF_NAME="${GITHUB_REF_NAME:-}" \
+            GITHUB_REF_TYPE="${GITHUB_REF_TYPE:-}" \
+            GITHUB_HEAD_REF="${GITHUB_HEAD_REF:-}" \
+            GITHUB_BASE_REF="${GITHUB_BASE_REF:-}" \
+            GITHUB_SHA="${GITHUB_SHA:-}" \
+            GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-}" \
+            GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}" \
+            HEAD_REF="${HEAD_REF:-}" \
+            BASE_REF="${BASE_REF:-}" \
+            HEAD_SHA="${HEAD_SHA:-}" \
+            BASE_SHA="${BASE_SHA:-}" \
+            ARCHGATE_BIN="${ARCHGATE_BIN:-}" \
+            ARCHGATE_TELEMETRY="${ARCHGATE_TELEMETRY:-0}" \
+            TRIVY_BIN="${TRIVY_BIN:-}" \
+            SUPERMAN_DENO_BIN="$SUPERMAN_DENO_BIN" \
+            DENO_NO_UPDATE_CHECK=1 \
+            DENO_NO_PACKAGE_JSON=1 \
+            "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/pr-policy.ts
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          # The runner's own directory. The runners of one host user share its
+          # home, so the action's default ~/setup-pnpm is shared (ADR 0019).
+          dest: ${{ runner.temp }}/setup-pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
+      - name: Verify platform and install remaining checksum-locked external tools
+        env:
+          EXPECTED_PLATFORM: ${{ matrix.platform }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+          import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const platform = `${process.platform}-${process.arch}`;
+          if (platform !== process.env.EXPECTED_PLATFORM) throw new Error(`Wrong runner platform: ${platform}`);
+          const assets = JSON.parse(readFileSync('.superman/ci/tool-assets.json', 'utf8'));
+          for (const tool of ['archgate', ...(platform === 'linux-x64' ? ['trivy'] : [])]) {
             const asset = assets[tool][platform];
             if (!asset) {
-              // Upstream archgate publishes no linux-arm64 asset. A registered Superman
-              // prerelease is used when tool-assets.json has its url and sha256.
-              // Checksum registration is not redistribution acceptance. A missing pin
-              // still fails closed; it is not a waiver.
               if (tool === 'archgate' && platform === 'linux-arm64') throw new Error(
                 'Gate 1 blocked: archgate has no reviewed, published linux-arm64 asset/checksum; '
                 + 'this leg fails closed until a human-authorized superman release asset is registered');
@@ -120,24 +200,9 @@ jobs:
             if (createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw new Error(`${tool} checksum mismatch`);
             const directory = join(process.env.RUNNER_TEMP, `superman-${tool}`);
             mkdirSync(directory, { recursive: true });
-            // The Deno release archives are zips; the archgate and trivy
-            // assets are tarballs. Both are checksum-locked before extraction.
-            const zipped = asset.url.endsWith('.zip');
-            const archive = join(directory, zipped ? 'asset.zip' : 'asset.tar.gz');
+            const archive = join(directory, 'asset.tar.gz');
             writeFileSync(archive, bytes);
-            if (zipped) {
-              // The zip is read with the repository's own reader. An external
-              // unzip would make the install depend on the runner's image:
-              // the self-hosted arm64 runner has none.
-              const { zipContent, zipEntry } = await import(
-                new URL('.superman/ci/extract-zip.ts', `file://${process.cwd()}/`).href
-              );
-              const entry = zipEntry(bytes, tool);
-              if (!entry) throw new Error(`${tool} is not in the downloaded archive`);
-              // These are executables, and the archive's own mode is not
-              // guaranteed to record that, so the executable bit is set here.
-              writeFileSync(join(directory, tool), zipContent(bytes, entry), { mode: 0o755 });
-            } else execFileSync('tar', ['-xzf', archive, '-C', directory], { shell: false });
+            execFileSync('tar', ['-xzf', archive, '-C', directory], { shell: false });
             const binary = join(directory, tool);
             if (asset.binarySha256) {
               const digest = createHash('sha256').update(readFileSync(binary)).digest('hex');
@@ -145,33 +210,83 @@ jobs:
             }
             console.log(execFileSync(binary, ['--version'], { encoding: 'utf8', shell: false }));
             appendFileSync(process.env.GITHUB_ENV, `${tool.toUpperCase()}_BIN=${binary}\n`);
-            if (tool === 'deno') appendFileSync(process.env.GITHUB_ENV, `SUPERMAN_DENO_BIN=${binary}\n`);
             appendFileSync(process.env.GITHUB_PATH, `${directory}\n`);
           }
           NODE
-      - name: Deno candidate surface measurement (the Node collector binds this receipt)
-        run: |
-          # The runner's shell aborts on a non-zero exit, and the Deno
-          # collector's own floor is unmet, so it exits 1 truthfully. The
-          # binding is by receipt, not by exit status.
-          set +e
-          deno run --no-prompt --no-config --no-lock --no-npm --no-remote \
-            --allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/coverage.ts
-          status=$?
-          set -e
-          # The Deno surface's own floor is unmet, so the collector exits 1
-          # truthfully; the binding is by receipt, not by exit status. Any other
-          # exit is a real failure. A missing receipt is refused below, and the
-          # Node collector refuses a receipt it cannot bind.
-          if [ "$status" -ne 0 ] && [ "$status" -ne 1 ]; then exit "$status"; fi
-          ls .superman-ci/coverage-deno-*/coverage-receipt.json
-      - name: Overall coverage floor (90% each; 100% target), including bootstrap and rules
+      - name: Overall coverage floor (90% each; 100% target), unified Deno collector
         env:
           COVERAGE_MODE: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'nightly' || 'incremental' }}
-        run: node .superman/ci/coverage.ts --mode "$COVERAGE_MODE"
+        run: |
+          env -i \
+            PATH="$PATH" \
+            HOME="$HOME" \
+            TMPDIR="${TMPDIR:-${RUNNER_TEMP:-/tmp}}" \
+            USER="${USER:-}" \
+            LANG="${LANG:-}" \
+            LC_ALL="${LC_ALL:-}" \
+            CI="${CI:-true}" \
+            RUNNER_TEMP="${RUNNER_TEMP:-}" \
+            RUNNER_OS="${RUNNER_OS:-}" \
+            RUNNER_ARCH="${RUNNER_ARCH:-}" \
+            GITHUB_ACTIONS="${GITHUB_ACTIONS:-}" \
+            GITHUB_EVENT_NAME="${GITHUB_EVENT_NAME:-}" \
+            GITHUB_EVENT_PATH="${GITHUB_EVENT_PATH:-}" \
+            GITHUB_REF="${GITHUB_REF:-}" \
+            GITHUB_REF_NAME="${GITHUB_REF_NAME:-}" \
+            GITHUB_REF_TYPE="${GITHUB_REF_TYPE:-}" \
+            GITHUB_HEAD_REF="${GITHUB_HEAD_REF:-}" \
+            GITHUB_BASE_REF="${GITHUB_BASE_REF:-}" \
+            GITHUB_SHA="${GITHUB_SHA:-}" \
+            GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-}" \
+            GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}" \
+            HEAD_REF="${HEAD_REF:-}" \
+            BASE_REF="${BASE_REF:-}" \
+            HEAD_SHA="${HEAD_SHA:-}" \
+            BASE_SHA="${BASE_SHA:-}" \
+            ARCHGATE_BIN="${ARCHGATE_BIN:-}" \
+            ARCHGATE_TELEMETRY="${ARCHGATE_TELEMETRY:-0}" \
+            TRIVY_BIN="${TRIVY_BIN:-}" \
+            SUPERMAN_DENO_BIN="$SUPERMAN_DENO_BIN" \
+            COVERAGE_MODE="$COVERAGE_MODE" \
+            DENO_NO_UPDATE_CHECK=1 \
+            DENO_NO_PACKAGE_JSON=1 \
+            "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/coverage.ts --mode "$COVERAGE_MODE"
       - name: Applicable raw G1–G11 (direct tools, no package scripts)
         if: github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: node .superman/ci/raw-gates.ts --stage ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'nightly' || 'ci' }} --receipt .superman-ci/bootstrap.json
+        run: |
+          env -i \
+            PATH="$PATH" \
+            HOME="$HOME" \
+            TMPDIR="${TMPDIR:-${RUNNER_TEMP:-/tmp}}" \
+            USER="${USER:-}" \
+            LANG="${LANG:-}" \
+            LC_ALL="${LC_ALL:-}" \
+            CI="${CI:-true}" \
+            RUNNER_TEMP="${RUNNER_TEMP:-}" \
+            RUNNER_OS="${RUNNER_OS:-}" \
+            RUNNER_ARCH="${RUNNER_ARCH:-}" \
+            GITHUB_ACTIONS="${GITHUB_ACTIONS:-}" \
+            GITHUB_EVENT_NAME="${GITHUB_EVENT_NAME:-}" \
+            GITHUB_EVENT_PATH="${GITHUB_EVENT_PATH:-}" \
+            GITHUB_REF="${GITHUB_REF:-}" \
+            GITHUB_REF_NAME="${GITHUB_REF_NAME:-}" \
+            GITHUB_REF_TYPE="${GITHUB_REF_TYPE:-}" \
+            GITHUB_HEAD_REF="${GITHUB_HEAD_REF:-}" \
+            GITHUB_BASE_REF="${GITHUB_BASE_REF:-}" \
+            GITHUB_SHA="${GITHUB_SHA:-}" \
+            GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-}" \
+            GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}" \
+            HEAD_REF="${HEAD_REF:-}" \
+            BASE_REF="${BASE_REF:-}" \
+            HEAD_SHA="${HEAD_SHA:-}" \
+            BASE_SHA="${BASE_SHA:-}" \
+            ARCHGATE_BIN="${ARCHGATE_BIN:-}" \
+            ARCHGATE_TELEMETRY="${ARCHGATE_TELEMETRY:-0}" \
+            TRIVY_BIN="${TRIVY_BIN:-}" \
+            SUPERMAN_DENO_BIN="$SUPERMAN_DENO_BIN" \
+            DENO_NO_UPDATE_CHECK=1 \
+            DENO_NO_PACKAGE_JSON=1 \
+            "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/raw-gates.ts --stage ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'nightly' || 'ci' }} --receipt .superman-ci/bootstrap.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -212,16 +327,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
-      - name: Protected policy and traceability before dependency installation
-        run: node .superman/ci/pr-policy.ts
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-        with:
-          dest: ${{ runner.temp }}/setup-pnpm
-      - run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
-      - name: Install the pinned Deno the critical cases execute
-        # G6's declared critical cases include the approval/credential case,
-        # which runs G2 and needs the pinned Deno. G6 itself uses Stryker and
-        # Vitest, so the slow job does not install archgate or trivy.
+      - name: Verify platform and install checksum-locked Deno
+        env:
+          EXPECTED_PLATFORM: linux-x64
         run: |
           node --input-type=module <<'NODE'
           import { execFileSync } from 'node:child_process';
@@ -229,10 +337,19 @@ jobs:
           import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
           import { join } from 'node:path';
           const platform = `${process.platform}-${process.arch}`;
-          if (platform !== 'linux-x64') throw new Error(`Wrong runner platform: ${platform}`);
-          const asset = JSON.parse(readFileSync('.superman/ci/tool-assets.json', 'utf8')).deno[platform];
+          if (platform !== process.env.EXPECTED_PLATFORM) throw new Error(`Wrong runner platform: ${platform}`);
+          const assets = JSON.parse(readFileSync('.superman/ci/tool-assets.json', 'utf8'));
+          const denoPolicy = assets.deno;
+          const asset = denoPolicy?.[platform];
           if (!asset) throw new Error('Gate 1 blocked: reviewed Deno asset is missing');
-          if (!/^[a-f0-9]{64}$/.test(asset.sha256) || !asset.url.startsWith('https://github.com/')) throw new Error('Invalid Deno asset identity');
+          if (
+            !/^[a-f0-9]{64}$/.test(asset.sha256) ||
+            !/^[a-f0-9]{64}$/.test(asset.binarySha256) ||
+            !asset.url.startsWith('https://github.com/') ||
+            !asset.url.endsWith('.zip')
+          ) {
+            throw new Error('Invalid Deno asset identity');
+          }
           const response = await fetch(asset.url);
           if (!response.ok) throw new Error(`Asset download failed: ${response.status}`);
           const bytes = Buffer.from(await response.arrayBuffer());
@@ -247,16 +364,91 @@ jobs:
           if (!entry) throw new Error('deno is not in the downloaded archive');
           const binary = join(directory, 'deno');
           writeFileSync(binary, zipContent(bytes, entry), { mode: 0o755 });
-          if (asset.binarySha256) {
-            const digest = createHash('sha256').update(readFileSync(binary)).digest('hex');
-            if (digest !== asset.binarySha256) throw new Error(`Deno executable checksum mismatch: ${digest}`);
+          const digest = createHash('sha256').update(readFileSync(binary)).digest('hex');
+          if (digest !== asset.binarySha256) throw new Error(`Deno executable checksum mismatch: ${digest}`);
+          const versionOutput = execFileSync(binary, ['--version'], { encoding: 'utf8', shell: false });
+          console.log(versionOutput);
+          const actualVersion = /^deno (\d+\.\d+\.\d+)/mu.exec(versionOutput)?.[1];
+          if (actualVersion !== denoPolicy.version) {
+            throw new Error(`Deno version mismatch: expected ${denoPolicy.version}, actual ${actualVersion}`);
           }
-          console.log(execFileSync(binary, ['--version'], { encoding: 'utf8', shell: false }));
-          appendFileSync(process.env.GITHUB_ENV, `SUPERMAN_DENO_BIN=${binary}\n`);
+          appendFileSync(process.env.GITHUB_ENV, `DENO_BIN=${binary}\nSUPERMAN_DENO_BIN=${binary}\n`);
           appendFileSync(process.env.GITHUB_PATH, `${directory}\n`);
           NODE
+      - name: Protected policy and traceability before dependency installation
+        run: |
+          env -i \
+            PATH="$PATH" \
+            HOME="$HOME" \
+            TMPDIR="${TMPDIR:-${RUNNER_TEMP:-/tmp}}" \
+            USER="${USER:-}" \
+            LANG="${LANG:-}" \
+            LC_ALL="${LC_ALL:-}" \
+            CI="${CI:-true}" \
+            RUNNER_TEMP="${RUNNER_TEMP:-}" \
+            RUNNER_OS="${RUNNER_OS:-}" \
+            RUNNER_ARCH="${RUNNER_ARCH:-}" \
+            GITHUB_ACTIONS="${GITHUB_ACTIONS:-}" \
+            GITHUB_EVENT_NAME="${GITHUB_EVENT_NAME:-}" \
+            GITHUB_EVENT_PATH="${GITHUB_EVENT_PATH:-}" \
+            GITHUB_REF="${GITHUB_REF:-}" \
+            GITHUB_REF_NAME="${GITHUB_REF_NAME:-}" \
+            GITHUB_REF_TYPE="${GITHUB_REF_TYPE:-}" \
+            GITHUB_HEAD_REF="${GITHUB_HEAD_REF:-}" \
+            GITHUB_BASE_REF="${GITHUB_BASE_REF:-}" \
+            GITHUB_SHA="${GITHUB_SHA:-}" \
+            GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-}" \
+            GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}" \
+            HEAD_REF="${HEAD_REF:-}" \
+            BASE_REF="${BASE_REF:-}" \
+            HEAD_SHA="${HEAD_SHA:-}" \
+            BASE_SHA="${BASE_SHA:-}" \
+            ARCHGATE_BIN="${ARCHGATE_BIN:-}" \
+            ARCHGATE_TELEMETRY="${ARCHGATE_TELEMETRY:-0}" \
+            TRIVY_BIN="${TRIVY_BIN:-}" \
+            SUPERMAN_DENO_BIN="$SUPERMAN_DENO_BIN" \
+            DENO_NO_UPDATE_CHECK=1 \
+            DENO_NO_PACKAGE_JSON=1 \
+            "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/pr-policy.ts
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          dest: ${{ runner.temp }}/setup-pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
       - name: G6 slow lane (direct tools, no package scripts)
-        run: node .superman/ci/raw-gates.ts --stage ci --gate G6 --mutation-lane slow --receipt .superman-ci/g6-slow.json
+        run: |
+          env -i \
+            PATH="$PATH" \
+            HOME="$HOME" \
+            TMPDIR="${TMPDIR:-${RUNNER_TEMP:-/tmp}}" \
+            USER="${USER:-}" \
+            LANG="${LANG:-}" \
+            LC_ALL="${LC_ALL:-}" \
+            CI="${CI:-true}" \
+            RUNNER_TEMP="${RUNNER_TEMP:-}" \
+            RUNNER_OS="${RUNNER_OS:-}" \
+            RUNNER_ARCH="${RUNNER_ARCH:-}" \
+            GITHUB_ACTIONS="${GITHUB_ACTIONS:-}" \
+            GITHUB_EVENT_NAME="${GITHUB_EVENT_NAME:-}" \
+            GITHUB_EVENT_PATH="${GITHUB_EVENT_PATH:-}" \
+            GITHUB_REF="${GITHUB_REF:-}" \
+            GITHUB_REF_NAME="${GITHUB_REF_NAME:-}" \
+            GITHUB_REF_TYPE="${GITHUB_REF_TYPE:-}" \
+            GITHUB_HEAD_REF="${GITHUB_HEAD_REF:-}" \
+            GITHUB_BASE_REF="${GITHUB_BASE_REF:-}" \
+            GITHUB_SHA="${GITHUB_SHA:-}" \
+            GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-}" \
+            GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}" \
+            HEAD_REF="${HEAD_REF:-}" \
+            BASE_REF="${BASE_REF:-}" \
+            HEAD_SHA="${HEAD_SHA:-}" \
+            BASE_SHA="${BASE_SHA:-}" \
+            ARCHGATE_BIN="${ARCHGATE_BIN:-}" \
+            ARCHGATE_TELEMETRY="${ARCHGATE_TELEMETRY:-0}" \
+            TRIVY_BIN="${TRIVY_BIN:-}" \
+            SUPERMAN_DENO_BIN="$SUPERMAN_DENO_BIN" \
+            DENO_NO_UPDATE_CHECK=1 \
+            DENO_NO_PACKAGE_JSON=1 \
+            "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/raw-gates.ts --stage ci --gate G6 --mutation-lane slow --receipt .superman-ci/g6-slow.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

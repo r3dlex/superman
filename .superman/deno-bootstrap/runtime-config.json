@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "runtime": "deno",
+  "denoVersion": "2.9.8",
+  "entrypoint": "src/main.ts",
+  "sourceExtensions": [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"],
+  "launchFlags": ["--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote"]
+}

@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "mode": "env-i-allowlist",
+  "allowlist": [
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "USER",
+    "LANG",
+    "LC_ALL",
+    "CI",
+    "RUNNER_TEMP",
+    "RUNNER_OS",
+    "RUNNER_ARCH",
+    "GITHUB_ACTIONS",
+    "GITHUB_EVENT_NAME",
+    "GITHUB_EVENT_PATH",
+    "GITHUB_REF",
+    "GITHUB_REF_NAME",
+    "GITHUB_REF_TYPE",
+    "GITHUB_HEAD_REF",
+    "GITHUB_BASE_REF",
+    "GITHUB_SHA",
+    "GITHUB_WORKSPACE",
+    "GITHUB_REPOSITORY",
+    "HEAD_REF",
+    "BASE_REF",
+    "HEAD_SHA",
+    "BASE_SHA",
+    "ARCHGATE_BIN",
+    "ARCHGATE_TELEMETRY",
+    "TRIVY_BIN",
+    "SUPERMAN_DENO_BIN",
+    "COVERAGE_MODE"
+  ],
+  "fixed": {
+    "DENO_NO_UPDATE_CHECK": "1",
+    "DENO_NO_PACKAGE_JSON": "1"
+  }
+}

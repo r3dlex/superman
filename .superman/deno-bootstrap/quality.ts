@@ -849,10 +849,15 @@ async function executeCriticalCases(
     // runner. The Deno runtime has no `process.execPath` for Node, so the
     // Node runtime is named by the same PATH the Node original's environment
     // provides; the runner, the arguments and the outcome are unchanged.
+    const vitestConfig =
+      entry.case.startsWith(".superman/deno-bootstrap/critical/") &&
+      existsSync(join(root, ".superman/deno-bootstrap/critical/vitest.config.mjs"))
+        ? ".superman/deno-bootstrap/critical/vitest.config.mjs"
+        : "vitest.config.ts";
     const argv =
       entry.runner === "node-test"
         ? ["node", "--test", "--test-concurrency=1", entry.case]
-        : ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts", "--no-cache", entry.case];
+        : ["pnpm", "exec", "vitest", "run", "--config", vitestConfig, "--no-cache", entry.case];
     const result = await runOwned(argv[0], argv.slice(1), {
       cwd: root,
       env: {

@@ -43,6 +43,28 @@
       "url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-unknown-linux-gnu.zip",
       "sha256": "d49596c20b9788cf8f5d8ddf644103d4bde56ed239753f0bdb92ba9361d51905",
       "binarySha256": "b484f780e5149ca05c673f1f79f7fb466f12a2295933bdad917af4a8a5c020e8"
-    }
+    },
+    "digests": [
+      {
+        "name": "runtime-config",
+        "path": ".superman/deno-bootstrap/runtime-config.json",
+        "sha256": "c68e290b98d0a80606123d7c9601249b4e21052653e6aced8d05f6967cf3f7b9"
+      },
+      {
+        "name": "runtime-capabilities",
+        "path": ".superman/deno-bootstrap/runtime-capabilities.json",
+        "sha256": "ba0fd991be0498ef1da8a7607557776fa346c54893191f2a587c006e363b558d"
+      },
+      {
+        "name": "runtime-env",
+        "path": ".superman/deno-bootstrap/runtime-env.json",
+        "sha256": "315cd50b3c72d619b1ea46f450594515dbc18984a695524ee389907412e51f69"
+      },
+      {
+        "name": "runtime-declaration",
+        "path": ".superman/deno-bootstrap/runtime-declaration.json",
+        "sha256": "a0da5a607d2900e8f1ceb78e614d8a9d765d42774e9d480ec40ee97a5b6387be"
+      }
+    ]
   }
 }

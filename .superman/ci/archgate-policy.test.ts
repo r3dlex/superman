@@ -1876,7 +1876,9 @@ test("SUP-002 catches destructured Deno spawns and bare Deno references in runti
   assertSup002Cases(t, SUP002_RUNTIME_DESTRUCTURE_AND_ALIAS_CASES);
 });
 
-test("SUP-003 rejects a shell or Python file and a non-Node hook shebang in the Deno runtime graph", (t) => {
+test("SUP-003 rejects a shell or Python file and enforces the Deno hook shebang in the Deno runtime graph", (t) => {
+  const denoHookShebang =
+    "#!/usr/bin/env -S deno run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-env --allow-run=superman";
   const tracked = fixture(t, "SUP-003", "no-sh-py", "0003-zero-runtime-deps-typescript-only.md");
   tracked.write(".superman/deno-bootstrap/build.sh", "#!/bin/sh\nexit 0\n");
   tracked.write("tool.py", "print('fixture')\n");
@@ -1884,11 +1886,22 @@ test("SUP-003 rejects a shell or Python file and a non-Node hook shebang in the 
   assert.equal(scripts.status, 1, scripts.output);
   assert.match(scripts.output, /Shell and Python files are not allowed/u);
 
-  const hook = fixture(t, "SUP-003", "no-sh-py", "0003-zero-runtime-deps-typescript-only.md");
-  hook.write(".superman/hooks/pre-commit", "#!/bin/sh\nexit 0\n");
-  const hooked = hook.check();
-  assert.equal(hooked.status, 1, hooked.output);
-  assert.match(hooked.output, /Hook must start with #!\/usr\/bin\/env node/u);
+  const shellHook = fixture(t, "SUP-003", "no-sh-py", "0003-zero-runtime-deps-typescript-only.md");
+  shellHook.write(".superman/hooks/pre-commit", "#!/bin/sh\nexit 0\n");
+  const shellHooked = shellHook.check();
+  assert.equal(shellHooked.status, 1, shellHooked.output);
+  assert.match(shellHooked.output, /Hook must start with #!\/usr\/bin\/env -S deno run/u);
+
+  const nodeHook = fixture(t, "SUP-003", "no-sh-py", "0003-zero-runtime-deps-typescript-only.md");
+  nodeHook.write(".superman/hooks/pre-commit", "#!/usr/bin/env node\nconsole.log('fixture');\n");
+  const nodeHooked = nodeHook.check();
+  assert.equal(nodeHooked.status, 1, nodeHooked.output);
+  assert.match(nodeHooked.output, /Hook must start with #!\/usr\/bin\/env -S deno run/u);
+
+  const validHook = fixture(t, "SUP-003", "no-sh-py", "0003-zero-runtime-deps-typescript-only.md");
+  validHook.write(".superman/hooks/pre-commit", `${denoHookShebang}\nDeno.exit(0);\n`);
+  const validHooked = validHook.check();
+  assert.equal(validHooked.status, 0, validHooked.output);
 
   const glue = fixture(t, "SUP-003", "no-sh-py", "0003-zero-runtime-deps-typescript-only.md");
   glue.write(".superman/deno-bootstrap/hook", "#!/bin/sh\nexit 0\n");

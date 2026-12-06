@@ -1,6 +1,7 @@
 /// <reference path="../rules.d.ts" />
 
-const NODE_SHEBANG = "#!/usr/bin/env node";
+const DENO_HOOK_SHEBANG =
+  "#!/usr/bin/env -S deno run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-env --allow-run=superman";
 // ADR 0003 and ADR 0016: the tracked runtime glue is TypeScript on Node or
 // Deno. A shell or Python entry point is not a supported runtime. The shebang
 // is read as an interpreter line, so `#!/bin/sh -c deno run x` is a shell
@@ -34,20 +35,20 @@ export default {
           ctx.report.violation({
             message: "Shell and Python files are not allowed",
             file,
-            fix: "Rewrite it in TypeScript run by Node, or as a superman subcommand",
+            fix: "Rewrite it in TypeScript run by Deno, or as a superman subcommand",
           });
         }
       },
     },
-    "node-hooks": {
-      description: "Every .superman/hooks file starts with the Node shebang",
+    "deno-hooks": {
+      description: "Every .superman/hooks file starts with the reviewed Deno hook shebang",
       async check(ctx) {
         for (const file of ctx.scopedFiles) {
           if (!file.startsWith(".superman/hooks/")) continue;
           const first = (await ctx.readFile(file)).split(/\r?\n/u)[0];
-          if (first !== NODE_SHEBANG) {
+          if (first !== DENO_HOOK_SHEBANG) {
             ctx.report.violation({
-              message: `Hook must start with ${NODE_SHEBANG}`,
+              message: `Hook must start with ${DENO_HOOK_SHEBANG}`,
               file,
               line: 1,
               fix: "Regenerate the hook with `superman init`",
