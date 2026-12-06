@@ -1,20 +1,19 @@
 #!/usr/bin/env deno
-// The operational Deno root's coverage collector.
+// Unified post-cutover coverage collector.
 //
-// The mechanism is the Node original's proven one: a declared, complete
-// inventory of the root's own source files; the root's own process suites as
-// the measured surface; the locked AST converter for complete, source-bound
-// denominators; four independent metric floors; and a receipt that names every
-// input, tool and total. The inventory is the reviewed policy's own
-// declaration, the receipt names the collector that wrote it, and the verdict
-// is the truth about the measurement this run made. The exit status tells the
-// same truth: a floor shortfall ends the run non-zero, after the receipt is
-// written, because the gate binds the receipt and never the exit status.
+// Measures every declared coverage inventory under one fail-closed roof:
+// - `deno`: operational Deno root via isolated `deno cache` SWC emit, native
+//   Deno V8 profiles, byte-for-byte verified inline V3 source maps, and the
+//   locked AST converter.
+// - `product`: product `src/**/*.ts` inventory via the pinned Node/Vitest host.
+// - `rules` / `node` (and optional `candidate` when present): Node-hosted
+//   inventories via `NODE_V8_COVERAGE`, `stripTypeScriptTypes`, and the locked
+//   AST converter.
 //
-// Node is used only as the bounded measured conversion and tool host: it runs
-// the process suites and performs the AST conversion over Deno's byte-for-byte
-// verified SWC emit and inline V3 source map. No Deno-side module imports or
-// spawns the Node implementation for operational behavior.
+// Every active inventory is hard-enforced >=90% across all four independent
+// metrics (`lines`, `statements`, `branches`, `functions`) with zero carried
+// obligations. All child processes go through the approved exec seam
+// (`exec.ts` / `replay.ts`); no `node:child_process` is imported here.
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -34,39 +33,114 @@ import { execFileSync } from "./exec.ts";
 import { fixtureEnvironment } from "./fixture-env.ts";
 import { nodeRuntimeVersion, runOwned } from "./replay.ts";
 
-/**
- * The declared inventory of the operational Deno root.
- *
- * The root, its scope patterns and its member list are read from the
- * reviewed coverage policy: that policy is the one declaration of the Deno
- * inventory, and the Node gate resolves the same declaration, so the two
- * hosts cannot drift apart.
- *
- * The manifest is complete in both directions: a declared member that is
- * absent from the tree is refused, and a source file in the root that the
- * manifest does not declare is refused by name. The inventory can therefore
- * never grow or shrink past what it declares.
- */
+const METRICS = ["lines", "statements", "branches", "functions"] as const;
+const VALID_MODES = ["full", "incremental", "nightly"] as const;
+const VALID_ONLY = ["deno", "product", "rules", "node", "candidate"] as const;
+
+type Mode = (typeof VALID_MODES)[number];
+type InventoryName = (typeof VALID_ONLY)[number];
+type MetricCount = { total: number; covered: number; skipped: number; pct: number };
+type MetricTotals = Record<(typeof METRICS)[number], MetricCount>;
+type InventoryReport = { files: number; total: MetricTotals } | { status: "n/a"; files: 0; total: null };
+
 type DenoScope = {
   root: string;
   patterns: string[];
   members: string[];
   collector: string;
+  tests?: string[];
 };
 
+type NodeHostedScope = {
+  name: "rules" | "node";
+  patterns: string[];
+  tests: string[];
+};
+
+type CandidateSuite = {
+  kind: "test" | "program";
+  file: string;
+  pattern?: string;
+  environment?: Record<string, string>;
+  arguments?: string[];
+  fixtures?: string[];
+};
+
+type CandidateScope = {
+  root: string;
+  patterns: string[];
+  members: string[];
+  suites: CandidateSuite[];
+};
+
+type CandidateMeasurement = {
+  suites: Array<{ file: string; kind: string; outcome: string; pattern?: string; selected?: number }>;
+};
+
+const REVIEWED_EXCLUSIONS = [
+  "**/*.d.ts",
+  "**/*.test.ts",
+  "test/**",
+  ".superman/ci/raw-fixture.ts",
+  ".superman/ci/critical/fixture-context.ts",
+  ".superman/deno-bootstrap/critical/bridge.ts",
+  ".superman/deno-bootstrap/critical/vitest.config.mjs",
+  "vitest.config.ts",
+  "vitest.config.stryker.ts",
+];
+
 /**
- * The bounded measured conversion host.
+ * Bounded pinned Vitest host for the `product` inventory under `src/`.
  *
- * The AST conversion has no reviewed Deno-side implementation, so it stays on
- * the Node side as a measured conversion host: one process, one fixed argument
- * vector, the locked converter packages, and no repository logic. It reads the
- * raw V8 evidence, verifies Deno's cached SWC emit and inline V3 source map
- * byte-for-byte against each inventoried original file, and writes the
- * coverage map and its summary.
+ * Runs with explicit `exclude: []` and `ignoreClassMethods: []`, writes the
+ * raw Istanbul coverage map to a parent-owned temp file outside the checkout,
+ * and never publishes reports directly into `.superman-ci/`.
+ */
+const VITEST_HOST = `
+import { writeFileSync } from "node:fs";
+import { createVitest } from "vitest/node";
+
+const [tests, include, reportsDirectory, outputPath] = JSON.parse(process.argv[1]);
+let coverage;
+const context = await createVitest({
+  config: "vitest.config.ts",
+  include: tests,
+  run: true,
+  watch: false,
+  cache: false,
+  reporters: ["default", { onCoverage(result) { coverage = result.toJSON(); } }],
+  passWithNoTests: false,
+  coverage: {
+    enabled: true,
+    provider: "v8",
+    include,
+    exclude: [],
+    ignoreClassMethods: [],
+    reporter: [],
+    reportsDirectory,
+  },
+});
+try {
+  await context.start(tests);
+  if (!coverage) throw new Error("Missing Vitest coverage");
+  writeFileSync(outputPath, JSON.stringify(coverage));
+} finally {
+  await context.close();
+}
+`;
+
+/**
+ * Bounded Node conversion and disjoint aggregation host.
+ *
+ * Converts Deno V8 profiles (against byte-for-byte verified SWC emits and
+ * inline V3 source maps), converts Node V8 profiles (`rules`, `node`,
+ * `candidate` via `stripTypeScriptTypes` + `ast-v8-to-istanbul`), verifies
+ * exact `product` report membership, enforces disjointness across inventories,
+ * and writes per-inventory plus unified aggregate Istanbul reports.
  */
 const CONVERSION_HOST = `
-import { createRequire } from "node:module";
 import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { createRequire, stripTypeScriptTypes } from "node:module";
 import { isAbsolute, join, matchesGlob, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -79,36 +153,31 @@ const v8Require = createRequire(import.meta.resolve("@vitest/coverage-v8"));
 const { convert } = await import(pathToFileURL(v8Require.resolve("ast-v8-to-istanbul")).href);
 const { parseAstAsync } = await import(pathToFileURL(v8Require.resolve("vite")).href);
 
-const [raw, inventory, output, root, tracked, modeled, excludePatterns, denoDir] = JSON.parse(process.argv[1]);
+const payload = JSON.parse(process.argv[1]);
+const { root, output, tracked, modeled, excludePatterns } = payload;
 const trackedSet = new Set(tracked);
 const modeledSet = new Set(modeled);
 const excluded = (file) =>
   file.endsWith(".test.ts") ||
   file.endsWith(".d.ts") ||
   excludePatterns.some((entry) => matchesGlob(file, entry));
-const urls = new Set(inventory.map((file) => pathToFileURL(file).href));
-const merged = v8.mergeProcessCovs(
-  readdirSync(raw).map((file) => {
-    const script = JSON.parse(readFileSync(join(raw, file), "utf8"));
-    if (!script || typeof script !== "object" || !Array.isArray(script.functions))
-      throw new Error("Coverage has invalid native V8 evidence");
-    if (typeof script.url !== "string") throw new Error("Coverage has invalid native V8 script identity");
-    if (script.url.startsWith("file:")) {
-      const path = fileURLToPath(script.url);
-      const owned = relative(root, path);
-      if (
-        owned !== ".." &&
-        !owned.startsWith(".." + sep) &&
-        !isAbsolute(owned) &&
-        !(owned.split(sep).includes("node_modules") && !trackedSet.has(owned)) &&
-        !modeledSet.has(owned) &&
-        !excluded(owned)
-      )
-        throw new Error("Coverage scope does not model repository runtime code: " + owned);
-    }
-    return { result: urls.has(script.url) ? [script] : [] };
-  }),
-);
+
+const checkObservedUrl = (url) => {
+  if (typeof url !== "string") throw new Error("Coverage has invalid native V8 script identity");
+  if (!url.startsWith("file:")) return;
+  const path = fileURLToPath(url);
+  const owned = relative(root, path);
+  if (
+    owned !== ".." &&
+    !owned.startsWith(".." + sep) &&
+    !isAbsolute(owned) &&
+    !(owned.split(sep).includes("node_modules") && !trackedSet.has(owned)) &&
+    !modeledSet.has(owned) &&
+    !excluded(owned)
+  )
+    throw new Error("Coverage scope does not model repository runtime code: " + owned);
+};
+
 const B64_VLQ = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const decodeVlqSegment = (segment, file) => {
   if (!segment) throw new Error("Coverage executed source map has invalid mappings: " + file);
@@ -131,6 +200,7 @@ const decodeVlqSegment = (segment, file) => {
   }
   return values;
 };
+
 const validateMappings = (sourceMap, runtimeCode, originalSource, file) => {
   const genLines = sourceMap.mappings.split(";");
   if (genLines.length > runtimeCode.split("\\n").length)
@@ -166,6 +236,7 @@ const validateMappings = (sourceMap, runtimeCode, originalSource, file) => {
     }
   }
 };
+
 const extractInlineMap = (code, file) => {
   const trimmed = code.trimEnd();
   const lineStart = trimmed.lastIndexOf("\\n") + 1;
@@ -174,9 +245,9 @@ const extractInlineMap = (code, file) => {
   if (!match?.[1]) throw new Error("Coverage executed transformation has no inline source map: " + file);
   const dataUri = /^data:application\\/json(?:;charset=utf-8)?;base64,([A-Za-z0-9+/]+={0,2})$/iu.exec(match[1].trim());
   if (!dataUri?.[1]) throw new Error("Coverage executed source map is not base64 encoded: " + file);
-  const payload = dataUri[1];
-  const decoded = Buffer.from(payload, "base64");
-  if (payload.length % 4 !== 0 || decoded.toString("base64") !== payload)
+  const payloadStr = dataUri[1];
+  const decoded = Buffer.from(payloadStr, "base64");
+  if (payloadStr.length % 4 !== 0 || decoded.toString("base64") !== payloadStr)
     throw new Error("Coverage executed source map is not base64 encoded: " + file);
   let parsed;
   try {
@@ -200,113 +271,385 @@ const extractInlineMap = (code, file) => {
     code.slice(0, lineStart) + "//" + " ".repeat(lastLine.length - 2) + code.slice(trimmed.length);
   return { sourceMap: parsed, unmappedCode };
 };
-const map = coverage.createCoverageMap({});
-for (const file of inventory) {
-  const url = pathToFileURL(file).href;
-  const emit = join(denoDir, "gen", "file", file.replace(/^\\//u, "") + ".js");
-  const stat = lstatSync(emit, { throwIfNoEntry: false });
-  if (!stat?.isFile() || stat.isSymbolicLink())
-    throw new Error("Coverage executed transformation is missing: " + file);
-  const serialized = readFileSync(emit, "utf8");
-  const marker = "\\n// denoCacheMetadata=";
-  const markerIndex = serialized.lastIndexOf(marker);
-  if (markerIndex <= 0 || !/^\\/\\/ denoCacheMetadata=\\d+,\\d+$/u.test(serialized.slice(markerIndex + 1).trim()))
-    throw new Error("Coverage executed transformation has no cache metadata: " + file);
-  const runtimeCode = serialized.slice(0, markerIndex);
-  if (!runtimeCode.trim()) throw new Error("Coverage executed transformation is empty: " + file);
-  const { sourceMap, unmappedCode } = extractInlineMap(runtimeCode, file);
-  if (
-    sourceMap.sources.length !== 1 ||
-    !Array.isArray(sourceMap.sourcesContent) ||
-    sourceMap.sourcesContent.length !== 1 ||
-    typeof sourceMap.sources[0] !== "string" ||
-    typeof sourceMap.sourcesContent[0] !== "string"
-  )
-    throw new Error("Coverage executed transformation does not bind exactly one original source: " + file);
-  const mapSource = new URL(sourceMap.sources[0], pathToFileURL(file));
-  if (mapSource.protocol !== "file:" || realpathSync(fileURLToPath(mapSource)) !== realpathSync(file))
-    throw new Error("Coverage executed source map does not point at the original file: " + file);
-  // Fail closed: no source map can replace or shorten the inventoried original bytes.
-  const originalBytes = readFileSync(file);
-  if (!Buffer.from(sourceMap.sourcesContent[0], "utf8").equals(originalBytes))
-    throw new Error("Coverage executed transformation does not match original bytes: " + file);
-  validateMappings(sourceMap, unmappedCode, sourceMap.sourcesContent[0], file);
-  const measured = merged.result.find((script) => script.url === url) ?? { url, functions: [] };
-  for (const fn of measured.functions) {
-    if (!fn || !Array.isArray(fn.ranges))
-      throw new Error("Coverage has invalid native V8 function evidence: " + file);
-    for (const range of fn.ranges) {
-      if (
-        !range ||
-        !Number.isSafeInteger(range.startOffset) ||
-        !Number.isSafeInteger(range.endOffset) ||
-        !Number.isSafeInteger(range.count) ||
-        range.startOffset < 0 ||
-        range.endOffset < range.startOffset ||
-        range.count < 0 ||
-        range.endOffset > runtimeCode.length
-      )
-        throw new Error("Coverage range exceeds executed transformation: " + file);
-    }
+
+const writeReports = (dir, map, names) => {
+  mkdirSync(dir, { recursive: true });
+  const ctx = reporting.createContext({ dir, coverageMap: map });
+  for (const name of names) reporters.create(name).execute(ctx);
+};
+
+const aggregateMap = coverage.createCoverageMap({});
+const expectedAll = [];
+const reportedAll = new Set();
+
+const mergeIntoAggregate = (inventoryMap, expectedFiles) => {
+  const json = inventoryMap.toJSON();
+  const keys = Object.keys(json).sort();
+  const want = [...expectedFiles].sort();
+  if (JSON.stringify(keys) !== JSON.stringify(want))
+    throw new Error("Coverage report does not match expected inventory files");
+  for (const file of keys) {
+    if (reportedAll.has(file)) throw new Error("Coverage report has duplicate source across inventories: " + file);
+    reportedAll.add(file);
+    expectedAll.push(file);
+    aggregateMap.addFileCoverage(json[file]);
   }
-  const unmapped = await convert({
-    code: unmappedCode,
-    ast: await parseAstAsync(unmappedCode),
-    coverage: measured,
-  });
-  const data = await convert({
-    code: unmappedCode,
-    ast: await parseAstAsync(unmappedCode),
-    coverage: measured,
-    sourceMap: { ...sourceMap, sources: [file], sourceRoot: "" },
-  });
-  const keys = Object.keys(data);
-  if (keys.length !== 1 || keys[0] !== file)
-    throw new Error("Coverage conversion did not bind exact original source: " + keys.join(","));
-  const unmappedEntry = Object.values(unmapped)[0];
-  const mappedEntry = data[file];
-  const branchArms = (entry) => Object.values(entry.b).reduce((total, arms) => total + arms.length, 0);
-  if (
-    !unmappedEntry ||
-    !mappedEntry ||
-    Object.keys(mappedEntry.statementMap).length !== Object.keys(unmappedEntry.statementMap).length ||
-    Object.keys(mappedEntry.fnMap).length !== Object.keys(unmappedEntry.fnMap).length ||
-    Object.keys(mappedEntry.branchMap).length !== Object.keys(unmappedEntry.branchMap).length ||
-    branchArms(mappedEntry) !== branchArms(unmappedEntry)
-  )
-    throw new Error("Coverage executed source map dropped statements/functions/branches: " + file);
-  map.merge(data);
+};
+
+if (payload.deno) {
+  const { raw, denoDir, files: denoFiles } = payload.deno;
+  const urls = new Set(denoFiles.map((file) => pathToFileURL(file).href));
+  const merged = v8.mergeProcessCovs(
+    readdirSync(raw).map((file) => {
+      const script = JSON.parse(readFileSync(join(raw, file), "utf8"));
+      if (!script || typeof script !== "object" || !Array.isArray(script.functions))
+        throw new Error("Coverage has invalid native V8 evidence");
+      checkObservedUrl(script.url);
+      return { result: urls.has(script.url) ? [script] : [] };
+    }),
+  );
+  const denoMap = coverage.createCoverageMap({});
+  for (const file of denoFiles) {
+    const url = pathToFileURL(file).href;
+    const emit = join(denoDir, "gen", "file", file.replace(/^\\//u, "") + ".js");
+    const stat = lstatSync(emit, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.isSymbolicLink())
+      throw new Error("Coverage executed transformation is missing: " + file);
+    const serialized = readFileSync(emit, "utf8");
+    const marker = "\\n// denoCacheMetadata=";
+    const markerIndex = serialized.lastIndexOf(marker);
+    if (markerIndex <= 0 || !/^\\/\\/ denoCacheMetadata=\\d+,\\d+$/u.test(serialized.slice(markerIndex + 1).trim()))
+      throw new Error("Coverage executed transformation has no cache metadata: " + file);
+    const runtimeCode = serialized.slice(0, markerIndex);
+    if (!runtimeCode.trim()) throw new Error("Coverage executed transformation is empty: " + file);
+    const { sourceMap, unmappedCode } = extractInlineMap(runtimeCode, file);
+    if (
+      sourceMap.sources.length !== 1 ||
+      !Array.isArray(sourceMap.sourcesContent) ||
+      sourceMap.sourcesContent.length !== 1 ||
+      typeof sourceMap.sources[0] !== "string" ||
+      typeof sourceMap.sourcesContent[0] !== "string"
+    )
+      throw new Error("Coverage executed transformation does not bind exactly one original source: " + file);
+    const mapSource = new URL(sourceMap.sources[0], pathToFileURL(file));
+    if (mapSource.protocol !== "file:" || realpathSync(fileURLToPath(mapSource)) !== realpathSync(file))
+      throw new Error("Coverage executed source map does not point at the original file: " + file);
+    const originalBytes = readFileSync(file);
+    if (!Buffer.from(sourceMap.sourcesContent[0], "utf8").equals(originalBytes))
+      throw new Error("Coverage executed transformation does not match original bytes: " + file);
+    validateMappings(sourceMap, unmappedCode, sourceMap.sourcesContent[0], file);
+    const measured = merged.result.find((script) => script.url === url) ?? { url, functions: [] };
+    for (const fn of measured.functions) {
+      if (!fn || !Array.isArray(fn.ranges))
+        throw new Error("Coverage has invalid native V8 function evidence: " + file);
+      for (const range of fn.ranges) {
+        if (
+          !range ||
+          !Number.isSafeInteger(range.startOffset) ||
+          !Number.isSafeInteger(range.endOffset) ||
+          !Number.isSafeInteger(range.count) ||
+          range.startOffset < 0 ||
+          range.endOffset < range.startOffset ||
+          range.count < 0 ||
+          range.endOffset > runtimeCode.length
+        )
+          throw new Error("Coverage range exceeds executed transformation: " + file);
+      }
+    }
+    const unmapped = await convert({
+      code: unmappedCode,
+      ast: await parseAstAsync(unmappedCode),
+      coverage: measured,
+    });
+    const data = await convert({
+      code: unmappedCode,
+      ast: await parseAstAsync(unmappedCode),
+      coverage: measured,
+      sourceMap: { ...sourceMap, sources: [file], sourceRoot: "" },
+    });
+    const keys = Object.keys(data);
+    if (keys.length !== 1 || keys[0] !== file)
+      throw new Error("Coverage conversion did not bind exact original source: " + keys.join(","));
+    const unmappedEntry = Object.values(unmapped)[0];
+    const mappedEntry = data[file];
+    const branchArms = (entry) => Object.values(entry.b).reduce((total, arms) => total + arms.length, 0);
+    if (
+      !unmappedEntry ||
+      !mappedEntry ||
+      Object.keys(mappedEntry.statementMap).length !== Object.keys(unmappedEntry.statementMap).length ||
+      Object.keys(mappedEntry.fnMap).length !== Object.keys(unmappedEntry.fnMap).length ||
+      Object.keys(mappedEntry.branchMap).length !== Object.keys(unmappedEntry.branchMap).length ||
+      branchArms(mappedEntry) !== branchArms(unmappedEntry)
+    )
+      throw new Error("Coverage executed source map dropped statements/functions/branches: " + file);
+    denoMap.merge(data);
+  }
+  writeReports(join(output, "deno"), denoMap, ["json", "json-summary", "lcovonly"]);
+  mergeIntoAggregate(denoMap, denoFiles);
 }
-mkdirSync(output, { recursive: true });
-const context = reporting.createContext({ dir: output, coverageMap: map });
-for (const name of ["json", "json-summary", "lcovonly", "text"]) reporters.create(name).execute(context);
+
+if (payload.node) {
+  const { raw, inventories: nodeInventories } = payload.node;
+  const rawFiles = readdirSync(raw);
+  if (!rawFiles.length) throw new Error("Coverage has missing native V8 evidence");
+  const allNodeUrls = new Set(
+    nodeInventories.flatMap((inv) => inv.files.map((file) => pathToFileURL(file).href)),
+  );
+  const mergedNode = v8.mergeProcessCovs(
+    rawFiles.map((file) => {
+      const report = JSON.parse(readFileSync(join(raw, file), "utf8"));
+      if (!report || !Array.isArray(report.result))
+        throw new Error("Coverage has invalid native V8 evidence");
+      for (const script of report.result) {
+        if (!script || typeof script !== "object")
+          throw new Error("Coverage has invalid native V8 evidence");
+        checkObservedUrl(script.url);
+      }
+      return { result: report.result.filter((script) => allNodeUrls.has(script.url)) };
+    }),
+  );
+  for (const inv of nodeInventories) {
+    const invMap = coverage.createCoverageMap({});
+    for (const file of inv.files) {
+      const url = pathToFileURL(file).href;
+      const code = stripTypeScriptTypes(readFileSync(file, "utf8"));
+      const measured = mergedNode.result.find((script) => script.url === url) ?? { url, functions: [] };
+      for (const fn of measured.functions) {
+        if (!fn || !Array.isArray(fn.ranges))
+          throw new Error("Coverage has invalid native V8 function evidence: " + file);
+        for (const range of fn.ranges) {
+          if (
+            !range ||
+            !Number.isSafeInteger(range.startOffset) ||
+            !Number.isSafeInteger(range.endOffset) ||
+            !Number.isSafeInteger(range.count) ||
+            range.startOffset < 0 ||
+            range.endOffset < range.startOffset ||
+            range.count < 0
+          )
+            throw new Error("Coverage has invalid native V8 range evidence: " + file);
+        }
+      }
+      const data = await convert({ code, ast: await parseAstAsync(code), coverage: measured });
+      const keys = Object.keys(data);
+      if (keys.length !== 1 || keys[0] !== file)
+        throw new Error("Coverage conversion did not bind exact original source: " + keys.join(","));
+      invMap.merge(data);
+    }
+    writeReports(join(output, inv.name), invMap, ["json", "json-summary", "lcovonly"]);
+    mergeIntoAggregate(invMap, inv.files);
+  }
+}
+
+if (payload.product) {
+  const { report, files: productFiles } = payload.product;
+  const productData = JSON.parse(readFileSync(report, "utf8"));
+  if (!productData || typeof productData !== "object" || Array.isArray(productData))
+    throw new Error("Coverage Vitest report is malformed");
+  const expectedSet = new Set(productFiles);
+  const reported = [];
+  for (const file of Object.keys(productData)) {
+    if (!expectedSet.has(file) || reported.includes(file))
+      throw new Error("Coverage report has an unexpected source: " + file);
+    reported.push(file);
+  }
+  if (reported.length !== productFiles.length)
+    throw new Error("Coverage report omitted inventoried source");
+  const productMap = coverage.createCoverageMap(productData);
+  writeReports(join(output, "product"), productMap, ["json-summary", "lcovonly"]);
+  mergeIntoAggregate(productMap, productFiles);
+}
+
+writeReports(output, aggregateMap, ["json", "json-summary", "lcovonly", "text"]);
 `;
 
-/** The four independent metrics the mechanism reports. */
-const METRICS = ["lines", "statements", "branches", "functions"] as const;
+function parseArgs(args: string[]): { requestedMode: Mode; onlyInventory: InventoryName | null } {
+  let requestedMode: Mode | undefined;
+  let onlyInventory: InventoryName | undefined;
+  for (let i = 0; i < args.length; i += 2) {
+    const flag = args[i];
+    const value = args[i + 1];
+    if (flag === "--mode" && requestedMode === undefined && VALID_MODES.includes(value as Mode)) {
+      requestedMode = value as Mode;
+    } else if (flag === "--only" && onlyInventory === undefined && VALID_ONLY.includes(value as InventoryName)) {
+      onlyInventory = value as InventoryName;
+    } else {
+      throw new Error(
+        "Usage: coverage.ts [--mode full|incremental|nightly] [--only deno|product|rules|node|candidate]",
+      );
+    }
+  }
+  return { requestedMode: requestedMode ?? "full", onlyInventory: onlyInventory ?? null };
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string" && entry.length > 0);
+}
+
+function parseNodeHostedScope(name: "rules" | "node", raw: unknown, fallbackTests: string[]): NodeHostedScope | null {
+  if (raw === undefined || raw === null) return null;
+  if (Array.isArray(raw)) {
+    if (!isStringArray(raw)) throw new Error(`Coverage policy has invalid ${name} inventory`);
+    return { name, patterns: raw, tests: fallbackTests };
+  }
+  if (typeof raw === "object") {
+    const record = raw as Record<string, unknown>;
+    const tests = record.tests === undefined ? fallbackTests : record.tests;
+    if (
+      isStringArray(record.patterns) &&
+      Array.isArray(tests) &&
+      tests.every((e) => typeof e === "string" && e.length > 0)
+    )
+      return { name, patterns: record.patterns, tests };
+  }
+  throw new Error(`Coverage policy has invalid ${name} inventory`);
+}
+
+function parseCandidateScope(raw: unknown): CandidateScope | null {
+  if (raw === undefined || raw === null) return null;
+  const candidate = (typeof raw === "object" ? raw : {}) as Partial<CandidateScope>;
+  if (
+    typeof candidate.root !== "string" ||
+    !candidate.root ||
+    !isStringArray(candidate.patterns) ||
+    !candidate.patterns.length ||
+    !Array.isArray(candidate.members) ||
+    !Array.isArray(candidate.suites)
+  )
+    throw new Error("Coverage policy has invalid candidate inventory");
+  return candidate as CandidateScope;
+}
+
+function validateSummaryTotals(summaryPath: string): MetricTotals {
+  const parsed = JSON.parse(readFileSync(summaryPath, "utf8")) as { total?: Record<string, MetricCount> };
+  const total = parsed.total;
+  for (const name of METRICS) {
+    const counts = total?.[name];
+    if (
+      !counts ||
+      ![counts.covered, counts.total, counts.skipped].every(Number.isSafeInteger) ||
+      counts.total < 0 ||
+      counts.covered < 0 ||
+      counts.covered > counts.total ||
+      counts.skipped !== 0
+    )
+      throw new Error(`Coverage has invalid or skipped ${name} counts`);
+  }
+  return total as MetricTotals;
+}
+
+function writeStreams(result: { stdout: string; stderr: string }): void {
+  const encoder = new TextEncoder();
+  Deno.stdout.writeSync(encoder.encode(result.stdout));
+  Deno.stderr.writeSync(encoder.encode(result.stderr));
+}
+
+function runtimeSpecifiers(text: string): string[] {
+  const specs: string[] = [];
+  const stripped = text.replace(/\/\*[\s\S]*?\*\//gu, "").replace(/(^|[^:])\/\/.*$/gmu, "$1");
+  for (const match of stripped.matchAll(
+    /\b(?:import|export)\s+type\b[^;]*?\bfrom\s*["']([^"']+)["']|\bfrom\s*["']([^"']+)["']|\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)|(?:^|[;\r\n\u2028\u2029}])\s*import\s*["']([^"']+)["']|\b(?:import|require)\s*\(\s*`([^`$]+)`\s*\)/gu,
+  )) {
+    if (match[1]) continue;
+    const spec = match[2] ?? match[3] ?? match[4] ?? match[5];
+    if (spec?.startsWith(".")) specs.push(spec);
+  }
+  return specs;
+}
+
+async function runCandidateSuites(
+  root: string,
+  suites: CandidateSuite[],
+  workDir: string,
+  nodeChildEnv: Record<string, string | undefined>,
+): Promise<CandidateMeasurement> {
+  const suiteWork = join(workDir, "candidate-suites");
+  mkdirSync(suiteWork, { recursive: true });
+  const recorded: CandidateMeasurement["suites"] = [];
+  for (const suite of suites) {
+    const suiteEnv: Record<string, string | undefined> = { ...nodeChildEnv };
+    for (const [key, dir] of Object.entries(suite.environment ?? {})) {
+      const target = join(suiteWork, dir);
+      mkdirSync(target, { recursive: true });
+      suiteEnv[key] = target;
+    }
+    if (suite.kind === "program") {
+      for (const fixture of suite.fixtures ?? []) {
+        const target = join(suiteWork, fixture);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, `# ${fixture}\n\nNo obligation is named.\n`);
+      }
+      const res = await runOwned(
+        "node",
+        [join(root, suite.file), ...(suite.arguments ?? []).map((arg) => arg.replace("{owned}", suiteWork))],
+        {
+          cwd: suiteWork,
+          env: suiteEnv,
+          encoding: "utf8",
+          shell: false,
+          timeout: 120_000,
+          maxBuffer: 8 * 1024 * 1024,
+        },
+      );
+      writeStreams(res);
+      const output = `${res.stdout}${res.stderr}`;
+      if (
+        res.error ||
+        res.signal ||
+        ![0, 1, 2].includes(res.status ?? -1) ||
+        (res.status !== 2 && /unknown argument/u.test(output))
+      )
+        throw new Error(`Coverage candidate measurement failed: ${suite.file}`);
+      recorded.push({ file: suite.file, kind: suite.kind, outcome: "reported" });
+      continue;
+    }
+    if (!suite.pattern) throw new Error(`Coverage candidate measurement suite has no name pattern: ${suite.file}`);
+    const suitePath = join(root, suite.file);
+    const res = await runOwned(
+      "node",
+      ["--test", "--test-concurrency=1", "--test-reporter=tap", `--test-name-pattern=${suite.pattern}`, suitePath],
+      {
+        cwd: root,
+        env: suiteEnv,
+        encoding: "utf8",
+        shell: false,
+        timeout: 600_000,
+        maxBuffer: 32 * 1024 * 1024,
+      },
+    );
+    writeStreams(res);
+    const output = `${res.stdout}${res.stderr}`;
+    const selected = [...output.matchAll(/^ok \d+ - (.+)$/gmu)]
+      .map((match) => match[1])
+      .filter((name) => name !== suite.file && name !== suitePath);
+    if (res.error || res.signal || res.status !== 0 || /^not ok \d+ - /mu.test(output) || !selected.length)
+      throw new Error(`Coverage candidate measurement failed: ${suite.file}`);
+    recorded.push({
+      file: suite.file,
+      kind: suite.kind,
+      pattern: suite.pattern,
+      outcome: "pass",
+      selected: selected.length,
+    });
+  }
+  return { suites: recorded };
+}
 
 async function main() {
-  const args = Deno.args;
-  if (
-    args.length &&
-    (args.length !== 2 || args[0] !== "--mode" || !["full", "incremental", "nightly"].includes(args[1]))
-  )
-    throw new Error("Usage: coverage.ts [--mode full|incremental|nightly]");
-  const requestedMode = args[1] ?? "full";
+  const { requestedMode, onlyInventory } = parseArgs(Deno.args);
   const fallbackReason =
     requestedMode === "incremental"
       ? "incremental coverage reuse is not activated; no trusted complete coverage ledger"
       : null;
   console.log(
-    `Coverage execution: ${requestedMode} request; uncached full${fallbackReason ? ` (${fallbackReason})` : ""}`,
+    `Coverage execution: ${requestedMode} request; uncached full${onlyInventory ? ` (${onlyInventory} only)` : ""}${fallbackReason ? ` (${fallbackReason})` : ""}`,
   );
   const root = realpathSync(Deno.cwd());
   const policy = JSON.parse(readFileSync(join(root, ".superman/ci/coverage.json"), "utf8"));
   const bootstrap = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  // The Deno inventory's scope is the policy's declaration: the collector
-  // resolves it the way the Node gate resolves it, so the two hosts measure
-  // the same scope and refuse the same drift.
+
+  // Validate required Deno inventory declaration and collector attribution.
   const deno = policy.deno as Partial<DenoScope> | undefined;
   if (
     !deno ||
@@ -320,22 +663,18 @@ async function main() {
   )
     throw new Error("Coverage policy requires a declared Deno inventory");
   const denoScope = deno as DenoScope;
-  // The collector attributes its own measurement: the receipt names the
-  // collector file and its digest, so the gate can bind a receipt to the
-  // collector revision that produced it instead of to a receipt it cannot
-  // attribute.
   const collectorPath = realpathSync(fileURLToPath(import.meta.url));
   const collectorFile = relative(root, collectorPath);
   if (collectorFile !== denoScope.collector)
     throw new Error(`Coverage Deno collector is not the declared collector: ${collectorFile}`);
   const collectorSha256 = createHash("sha256").update(readFileSync(collectorPath)).digest("hex");
-  // The Node runtime that executes the tool host and the conversion is
-  // identified explicitly, so the recorded identity is the one that runs them.
+
+  // Validate exact pinned development tools and policy thresholds.
   const nodeVersion = nodeRuntimeVersion({ ...Deno.env.toObject() });
   if (![nodeVersion, nodeVersion.split(".")[0]].includes(bootstrap.tools.node))
     throw new Error("Coverage Node pin mismatch");
-  const actual = JSON.parse(readFileSync(join(root, "node_modules", "c8", "package.json"), "utf8")).version;
-  if (actual !== "12.0.0" || bootstrap.tools.c8 !== actual || pkg.devDependencies.c8 !== actual)
+  const actualC8 = JSON.parse(readFileSync(join(root, "node_modules", "c8", "package.json"), "utf8")).version;
+  if (actualC8 !== "12.0.0" || bootstrap.tools.c8 !== actualC8 || pkg.devDependencies.c8 !== actualC8)
     throw new Error("Coverage c8 pin mismatch");
   for (const [name, pin] of [
     ["vitest", "vitest"],
@@ -353,25 +692,36 @@ async function main() {
     )
   )
     throw new Error("Coverage policy requires at least 90% in every metric and a 100% target");
-  // Exclusions are reviewed test-only modeling, exactly as the Node original
-  // reviews them: the declared list must equal the reviewed list, so adding
-  // or removing a path is a reviewed policy change. `test/**` is the test
-  // support bootstrap.json declares. The twin keeps its own copy on purpose:
-  // it stands alone once the Node evaluator retires at A1, so until then a
-  // change to the list edits both collectors.
-  const reviewedExclusions = [
-    "**/*.d.ts",
-    "**/*.test.ts",
-    "test/**",
-    ".superman/ci/raw-fixture.ts",
-    ".superman/ci/critical/fixture-context.ts",
-    ".superman/deno-bootstrap/critical/bridge.ts",
-    ".superman/deno-bootstrap/critical/vitest.config.mjs",
-    "vitest.config.ts",
-    "vitest.config.stryker.ts",
-  ];
-  if (JSON.stringify([...policy.exclude].sort()) !== JSON.stringify([...reviewedExclusions].sort()))
+  if (
+    !Array.isArray(policy.exclude) ||
+    JSON.stringify([...policy.exclude].sort()) !== JSON.stringify([...REVIEWED_EXCLUSIONS].sort())
+  )
     throw new Error("Coverage exclusions require reviewed test-only modeling");
+
+  // Parse optional inventories cleanly from coverage.json.
+  const productPatterns: string[] = policy.product === undefined ? [] : policy.product;
+  if (!Array.isArray(productPatterns)) throw new Error("Coverage policy has invalid product inventory");
+  const defaultTests: string[] = Array.isArray(policy.tests) ? policy.tests : [];
+  const rulesScope = parseNodeHostedScope(
+    "rules",
+    policy.rules,
+    Array.isArray(policy.ruleTests) ? policy.ruleTests : defaultTests,
+  );
+  const nodeScope = parseNodeHostedScope(
+    "node",
+    policy.node,
+    Array.isArray(policy.nodeTests) ? policy.nodeTests : defaultTests,
+  );
+  const candidateScope = parseCandidateScope(policy.candidate);
+
+  if (
+    onlyInventory &&
+    ((onlyInventory === "rules" && !rulesScope) ||
+      (onlyInventory === "node" && !nodeScope) ||
+      (onlyInventory === "candidate" && !candidateScope))
+  )
+    throw new Error(`Coverage policy does not declare inventory: ${onlyInventory}`);
+
   const env = fixtureEnvironment();
   const revision = () =>
     execFileSync("git", ["rev-parse", "--verify", "HEAD^{commit}"], {
@@ -395,61 +745,113 @@ async function main() {
       .update(
         JSON.stringify(
           inventory().map((file) => {
-            const stat = lstatSync(file);
-            const bytes = stat.isSymbolicLink() ? Buffer.from(readlinkSync(file)) : readFileSync(file);
+            const stat = lstatSync(join(root, file));
+            const bytes = stat.isSymbolicLink()
+              ? Buffer.from(readlinkSync(join(root, file)))
+              : readFileSync(join(root, file));
             return [file, stat.mode, createHash("sha256").update(bytes).digest("hex")];
           }),
         ),
       )
       .digest("hex");
+
   const before = fingerprint();
   const files = inventory();
-  // The scope is resolved exactly as the Node gate resolves it: the
-  // declared patterns, minus the reviewed exclusions.
   const inScope = (file: string, patterns: string[]) => patterns.some((glob: string) => matchesGlob(file, glob));
   const excluded = (file: string) =>
     file.endsWith(".test.ts") ||
     file.endsWith(".d.ts") ||
-    (policy.exclude ?? []).some((entry: string) => matchesGlob(file, entry));
-  // The declared inventory is complete in both directions.
+    (policy.exclude as string[]).some((entry: string) => matchesGlob(file, entry));
+
+  // Validate Deno inventory completeness in both directions.
   for (const member of denoScope.members) {
     if (!files.includes(member)) throw new Error(`Coverage Deno inventory is missing a declared member: ${member}`);
     if (!lstatSync(join(root, member)).isFile()) throw new Error(`Coverage source must be a regular file: ${member}`);
     if (!inScope(member, denoScope.patterns))
       throw new Error(`Coverage Deno inventory member matches no declared scope: ${member}`);
   }
-  // Every source file in the declared root that the manifest does not
-  // declare is refused by name: the scope can never grow past what the
-  // policy declares. The reviewed exclusions are honoured, so an excluded
-  // file is not a source file here either.
-  const denoFiles = files.filter(
+  const denoDiscovered = files.filter(
     (file) => file.startsWith(`${denoScope.root}/`) && /\.[cm]?[jt]sx?$/u.test(file) && !excluded(file),
   );
-  for (const file of denoFiles) {
+  for (const file of denoDiscovered) {
     if (!denoScope.members.includes(file)) throw new Error(`Coverage scope does not model source file: ${file}`);
   }
-  // Runtime reached through an excluded module is still runtime, as the Node
-  // original walks it: follow static imports, dynamic imports or requires of a
-  // fixed path, and spawned child scripts naming a test file. Node measures
-  // such a module in the node or product scope its path matches and refuses any
-  // other: a candidate or Deno path is undeclared in its manifest.
-  const runtimeSpecifiers = (text: string) => {
-    const specs: string[] = [];
-    const stripped = text.replace(/\/\*[\s\S]*?\*\//gu, "").replace(/(^|[^:])\/\/.*$/gmu, "$1");
-    for (const match of stripped.matchAll(
-      /\b(?:import|export)\s+type\b[^;]*?\bfrom\s*["']([^"']+)["']|\bfrom\s*["']([^"']+)["']|\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)|(?:^|[;\r\n\u2028\u2029}])\s*import\s*["']([^"']+)["']|\b(?:import|require)\s*\(\s*`([^`$]+)`\s*\)/gu,
-    )) {
-      if (match[1]) continue;
-      const spec = match[2] ?? match[3] ?? match[4] ?? match[5];
-      if (spec?.startsWith(".")) specs.push(spec);
-    }
-    return specs;
+  const denoFiles = [...denoScope.members];
+
+  // Validate optional candidate inventory when present in coverage.json.
+  const candidateFiles: string[] = [];
+  const validateCandidateManifest = () => {
+    if (!candidateScope) return;
+    if (
+      candidateFiles.length !== candidateScope.members.length ||
+      !candidateFiles.every((file) => candidateScope.members.includes(file))
+    )
+      throw new Error(
+        `Coverage candidate inventory does not match its manifest: resolved ${candidateFiles.length} of ${candidateScope.members.length} declared members`,
+      );
   };
-  const measuredByNode = (file: string) => inScope(file, [...(policy.node ?? []), ...(policy.product ?? [])]);
-  const reached = new Set<string>(denoScope.members);
-  const walk = [...denoScope.members];
-  // A child script is runtime even when its name looks like a test. Node resolves
-  // that argument from the repository root, not from the spawning file.
+  if (candidateScope) {
+    if (!existsSync(join(root, candidateScope.root)))
+      throw new Error(`Coverage candidate inventory is missing its declared root: ${candidateScope.root}`);
+    for (const member of candidateScope.members) {
+      if (!files.includes(member))
+        throw new Error(`Coverage candidate inventory is missing a declared member: ${member}`);
+      if (!inScope(member, candidateScope.patterns))
+        throw new Error(`Coverage candidate inventory member matches no declared scope: ${member}`);
+    }
+    for (const suite of candidateScope.suites) {
+      if (!suite || typeof suite.file !== "string" || !files.includes(suite.file))
+        throw new Error(`Coverage candidate measurement suite is missing: ${suite?.file}`);
+    }
+    candidateFiles.push(
+      ...files.filter((file) => inScope(file, candidateScope.patterns) && !excluded(file) && !denoFiles.includes(file)),
+    );
+    validateCandidateManifest();
+  }
+
+  // Resolve Node-hosted (`rules`, `node`) and `product` inventories disjointly.
+  const rulesFiles = rulesScope
+    ? files.filter(
+        (file) =>
+          inScope(file, rulesScope.patterns) &&
+          !excluded(file) &&
+          !denoFiles.includes(file) &&
+          !candidateFiles.includes(file),
+      )
+    : [];
+  const nodeFiles = nodeScope
+    ? files.filter(
+        (file) =>
+          inScope(file, nodeScope.patterns) &&
+          !excluded(file) &&
+          !denoFiles.includes(file) &&
+          !candidateFiles.includes(file) &&
+          !rulesFiles.includes(file),
+      )
+    : [];
+  const productFiles = files.filter(
+    (file) =>
+      inScope(file, productPatterns) &&
+      !excluded(file) &&
+      !denoFiles.includes(file) &&
+      !candidateFiles.includes(file) &&
+      !rulesFiles.includes(file) &&
+      !nodeFiles.includes(file),
+  );
+
+  // Runtime reached through an excluded module is still runtime: walk static/dynamic
+  // relative imports and child-script test spawns across all declared inventories.
+  const attributeExcluded = (resolved: string) => {
+    if (candidateScope && inScope(resolved, candidateScope.patterns)) candidateFiles.push(resolved);
+    else if (inScope(resolved, denoScope.patterns))
+      throw new Error(`Coverage scope does not model runtime-reachable excluded module: ${resolved}`);
+    else if (rulesScope && inScope(resolved, rulesScope.patterns)) rulesFiles.push(resolved);
+    else if (nodeScope && inScope(resolved, nodeScope.patterns)) nodeFiles.push(resolved);
+    else if (inScope(resolved, productPatterns)) productFiles.push(resolved);
+    else throw new Error(`Coverage scope does not model runtime-reachable excluded module: ${resolved}`);
+  };
+  const reached = new Set<string>([...denoFiles, ...candidateFiles, ...rulesFiles, ...nodeFiles, ...productFiles]);
+  const walk = [...reached];
   for (const file of files) {
     const fullPath = join(root, file);
     if (!/\.[cm]?[jt]sx?$/u.test(file) || !lstatSync(fullPath).isFile() || lstatSync(fullPath).isSymbolicLink())
@@ -465,13 +867,13 @@ async function main() {
         continue;
       reached.add(resolved);
       walk.push(resolved);
-      if (excluded(resolved) && !measuredByNode(resolved))
-        throw new Error(`Coverage scope does not model runtime-reachable excluded module: ${resolved}`);
+      if (excluded(resolved)) attributeExcluded(resolved);
     }
   }
   for (let file = walk.shift(); file !== undefined; file = walk.shift()) {
-    if (!lstatSync(join(root, file)).isFile() || lstatSync(join(root, file)).isSymbolicLink()) continue;
-    for (const spec of runtimeSpecifiers(readFileSync(join(root, file), "utf8"))) {
+    const fullPath = join(root, file);
+    if (!lstatSync(fullPath).isFile() || lstatSync(fullPath).isSymbolicLink()) continue;
+    for (const spec of runtimeSpecifiers(readFileSync(fullPath, "utf8"))) {
       const base = normalize(join(dirname(file), spec));
       const resolved = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.mjs`, `${base}.cjs`].find((path) =>
         files.includes(path),
@@ -479,62 +881,101 @@ async function main() {
       if (!resolved || reached.has(resolved)) continue;
       reached.add(resolved);
       walk.push(resolved);
-      if (excluded(resolved) && !measuredByNode(resolved))
-        throw new Error(`Coverage scope does not model runtime-reachable excluded module: ${resolved}`);
+      if (excluded(resolved)) attributeExcluded(resolved);
     }
   }
-  const otherScopes = [...(policy.node ?? []), ...(policy.product ?? []), ...(policy.candidate?.patterns ?? [])];
-  const declaredScopes = [...otherScopes, ...denoScope.patterns];
+  validateCandidateManifest();
+
+  // Fail closed on any tracked file unmodeled by declared scopes or exclusions.
+  const allInventoried = [...denoFiles, ...candidateFiles, ...rulesFiles, ...nodeFiles, ...productFiles];
+  const declaredScopes = [
+    ...denoScope.patterns,
+    ...productPatterns,
+    ...(rulesScope?.patterns ?? []),
+    ...(nodeScope?.patterns ?? []),
+    ...(candidateScope?.patterns ?? []),
+  ];
   for (const file of files) {
     if (excluded(file)) continue;
-    if (inScope(file, declaredScopes)) continue;
-    // Every source file is modeled by a declared scope or by the declared
-    // exclusion list. An unmodeled source file is a scope failure, not a guess
-    // about runtime code.
+    if (allInventoried.includes(file) || inScope(file, declaredScopes)) continue;
     if (/\.[cm]?[jt]sx?$/u.test(file)) throw new Error(`Coverage scope does not model source file: ${file}`);
     const fullPath = join(root, file);
+    const stat = lstatSync(fullPath);
     if (
-      lstatSync(fullPath).isFile() &&
-      ((lstatSync(fullPath).mode & 0o111) !== 0 ||
+      stat.isFile() &&
+      ((stat.mode & 0o111) !== 0 ||
         readFileSync(fullPath, "utf8").startsWith("#!") ||
         (!extname(file) && ![".gitignore", ".npmrc", "CODEOWNERS", "LICENSE", "NOTICE"].includes(file)))
     )
       throw new Error(`Coverage scope does not model repository runtime code: ${file}`);
   }
-  const modeled = files.filter(
-    (file) => !excluded(file) && (denoScope.members.includes(file) || inScope(file, otherScopes)),
-  );
-  const sources = [...denoScope.members];
-  // The process suites of this root are the measured surface.
-  const tests = files.filter((file) => file.startsWith(`${denoScope.root}/tests/`) && file.endsWith(".test.ts"));
-  if (!sources.length || !tests.length) throw new Error("Coverage requires source inventory and process tests");
-  for (const file of sources) {
-    // A source map reference replaces the inventoried bytes with a smaller
-    // program. Only a real directive is refused: the comment form, not a bare
-    // mention of the token inside a string or a regular expression.
-    if (/(?:\/\/[#@]?|\/\*[#@]?)\s*sourceMappingURL\s*=/u.test(readFileSync(join(root, file), "utf8")))
+
+  // Validate every inventoried source file: regular file, no source map directive, no suppression.
+  for (const file of allInventoried) {
+    const fullPath = join(root, file);
+    const stat = lstatSync(fullPath);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`Coverage source must be a regular file: ${file}`);
+    const text = readFileSync(fullPath, "utf8");
+    if (/(?:\/\/[#@]?|\/\*[#@]?)\s*sourceMappingURL\s*=/u.test(text))
       throw new Error(`Coverage source maps require reviewed input modeling: ${file}`);
-    // The pinned converters also honor raw start/stop text and c8's `|8` spelling.
     if (
       /\/[/*]\*?\s*(?:(?:[c|v]8|istanbul)\s+ignore\b|node:coverage\s+(?:ignore|disable|enable)\b)|(?:[cv]8|istanbul|node:coverage)\s+ignore\s+(?:start|stop)\b/u.test(
-        readFileSync(join(root, file), "utf8"),
+        text,
       )
     )
       throw new Error(`Coverage suppression is forbidden: ${file}`);
   }
+
+  const modeled = [
+    ...new Set([...allInventoried, ...files.filter((file) => !excluded(file) && inScope(file, declaredScopes))]),
+  ];
+
+  // Determine active inventories and validate their test surfaces.
+  const want = (name: InventoryName) => onlyInventory === null || onlyInventory === name;
+  const runDeno = want("deno");
+  const runRules = want("rules") && rulesFiles.length > 0;
+  const runNode = want("node") && nodeFiles.length > 0;
+  const runCandidate = want("candidate") && candidateFiles.length > 0;
+  const runProduct = want("product") && productFiles.length > 0;
+  const productNa = want("product") && policy.product !== undefined && productFiles.length === 0;
+
+  const denoTests = denoScope.tests
+    ? files.filter((file) => inScope(file, denoScope.tests as string[]))
+    : files.filter((file) => file.startsWith(`${denoScope.root}/tests/`) && file.endsWith(".test.ts"));
+  if (runDeno && (!denoFiles.length || !denoTests.length))
+    throw new Error("Coverage requires source inventory and process tests");
+
+  const rulesTests =
+    runRules && rulesScope ? files.filter((file) => inScope(file, rulesScope.tests) && !rulesFiles.includes(file)) : [];
+  if (runRules && !rulesTests.length) throw new Error("Coverage requires process tests for rules");
+
+  const nodeTests =
+    runNode && nodeScope ? files.filter((file) => inScope(file, nodeScope.tests) && !nodeFiles.includes(file)) : [];
+  if (runNode && !nodeTests.length) throw new Error("Coverage requires process tests for node");
+
+  const productTests = runProduct
+    ? files.filter((file) => inScope(file, bootstrap.test.files) && !productFiles.includes(file))
+    : [];
+  if (runProduct && !productTests.length) throw new Error("Coverage product source exists without tests");
+
   const parent = join(root, ".superman-ci");
   if (existsSync(parent) && lstatSync(parent).isSymbolicLink()) throw new Error("Coverage output cannot be an alias");
   mkdirSync(parent, { recursive: true });
   const directory = mkdtempSync(join(parent, "coverage-deno-"));
-  const raw = join(directory, "v8");
-  mkdirSync(raw);
+  const denoRaw = join(directory, "v8");
+  const denoDir = realpathSync(mkdtempSync(join(tmpdir(), "superman-deno-emit-")));
+  const workDir = realpathSync(mkdtempSync(join(tmpdir(), "superman-cov-work-")));
+  const nodeRaw = join(workDir, "node-v8");
+  const vitestOut = join(workDir, "vitest-coverage.json");
+  const vitestReportsDir = join(workDir, "vitest-reports");
+  const subdirs = ["deno", "product", "rules", "node", "candidate"].map((name) => join(directory, name));
   const safeOutput = () => {
-    for (const path of [parent, directory, raw, join(directory, "deno")]) {
+    for (const path of [parent, directory, denoRaw, ...subdirs]) {
       const stat = lstatSync(path, { throwIfNoEntry: false });
       if (stat && (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(path) !== path))
         throw new Error("Coverage output cannot be an alias");
     }
-    for (const scope of [directory, join(directory, "deno")]) {
+    for (const scope of [directory, ...subdirs]) {
       for (const name of ["coverage-final.json", "coverage-summary.json", "lcov.info", "coverage-receipt.json"]) {
         const stat = lstatSync(join(scope, name), { throwIfNoEntry: false });
         if (stat && (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1))
@@ -542,141 +983,210 @@ async function main() {
       }
     }
   };
-  const sourcePaths = sources.map((file) => join(root, file));
-  const denoDir = realpathSync(mkdtempSync(join(tmpdir(), "superman-deno-emit-")));
-  // The Node runtime is the bounded tool host for the process suites.
-  // The test files run in parallel at the declared concurrency, the same
-  // reviewed value the Node collector applies. The value is policy, never an
-  // environment switch, and the receipt names it.
+
+  const assertClean = () => {
+    if (fingerprint() !== before) throw new Error("Coverage inputs changed; caller changes were preserved");
+    safeOutput();
+  };
+
   const testConcurrency = policy.testConcurrency ?? 1;
+  const activeSources = [
+    ...(runDeno ? denoFiles : []),
+    ...(runRules ? rulesFiles : []),
+    ...(runNode ? nodeFiles : []),
+    ...(runCandidate ? candidateFiles : []),
+    ...(runProduct ? productFiles : []),
+  ];
+  let candidateMeasurement: CandidateMeasurement | null = null;
+  const baseChildEnv: Record<string, string | undefined> = { ...env };
+  delete baseChildEnv.DENO_COVERAGE_DIR;
+  delete baseChildEnv.DENO_DIR;
+  delete baseChildEnv.NODE_OPTIONS;
+  delete baseChildEnv.NODE_TEST_CONTEXT;
+  delete baseChildEnv.NODE_V8_COVERAGE;
+
   try {
-    const emitEnv: Record<string, string | undefined> = {
-      ...env,
-      DENO_DIR: denoDir,
-      DENO_NO_UPDATE_CHECK: "1",
-      DENO_NO_PACKAGE_JSON: "1",
-    };
-    delete emitEnv.DENO_COVERAGE_DIR;
-    delete emitEnv.NODE_OPTIONS;
-    delete emitEnv.NODE_TEST_CONTEXT;
-    delete emitEnv.NODE_V8_COVERAGE;
-    // Populate the isolated SWC emit cache for every inventoried source (loaded
-    // and unloaded) using the exact pinned Deno runtime before tests run.
-    const emitted = await runOwned(
-      Deno.execPath(),
-      ["cache", "--no-config", "--no-lock", "--no-npm", "--no-remote", ...sourcePaths],
-      {
-        cwd: root,
-        env: emitEnv,
-        encoding: "utf8",
-        shell: false,
-        timeout: 10 * 60_000,
-        maxBuffer: 32 * 1024 * 1024,
-      },
-    );
-    Deno.stdout.writeSync(new TextEncoder().encode(emitted.stdout));
-    Deno.stderr.writeSync(new TextEncoder().encode(emitted.stderr));
-    if (emitted.error || emitted.signal || emitted.status !== 0) throw new Error("Coverage Deno emit failed");
-    const childEnv: Record<string, string | undefined> = {
-      ...env,
-      DENO_COVERAGE_DIR: raw,
-      DENO_DIR: denoDir,
-      DENO_NO_UPDATE_CHECK: "1",
-      DENO_NO_PACKAGE_JSON: "1",
-    };
-    delete childEnv.NODE_OPTIONS;
-    delete childEnv.NODE_TEST_CONTEXT;
-    delete childEnv.NODE_V8_COVERAGE;
-    const result = await runOwned(
-      "node",
-      ["--test", `--test-concurrency=${testConcurrency}`, "--test-reporter=tap", ...tests],
-      {
-        cwd: root,
-        env: childEnv,
-        encoding: "utf8",
-        shell: false,
-        timeout: 20 * 60_000,
-        maxBuffer: 32 * 1024 * 1024,
-      },
-    );
-    Deno.stdout.writeSync(new TextEncoder().encode(result.stdout));
-    Deno.stderr.writeSync(new TextEncoder().encode(result.stderr));
-    if (result.error || result.signal || result.status !== 0) throw new Error("Coverage process tests failed");
-    if (fingerprint() !== before) throw new Error("Coverage inputs changed; caller changes were preserved");
-    safeOutput();
-    // The conversion host is the bounded measured conversion step.
-    const converted = await runOwned(
-      "node",
-      [
-        "--input-type=module",
-        "--eval",
-        CONVERSION_HOST,
-        JSON.stringify([
-          raw,
-          sourcePaths,
-          join(directory, "deno"),
-          root,
-          files,
-          modeled,
-          policy.exclude ?? [],
-          denoDir,
-        ]),
-      ],
-      {
-        cwd: root,
-        env: { ...childEnv, DENO_COVERAGE_DIR: undefined },
-        encoding: "utf8",
-        shell: false,
-        timeout: 10 * 60_000,
-        maxBuffer: 32 * 1024 * 1024,
-      },
-    );
-    Deno.stdout.writeSync(new TextEncoder().encode(converted.stdout));
-    Deno.stderr.writeSync(new TextEncoder().encode(converted.stderr));
-    if (converted.error || converted.signal || converted.status !== 0)
-      throw new Error("Coverage conversion host failed");
-    if (fingerprint() !== before) throw new Error("Coverage inputs changed; caller changes were preserved");
-    safeOutput();
+    if (runDeno) {
+      mkdirSync(denoRaw);
+      const denoSourcePaths = denoFiles.map((file) => join(root, file));
+      const emitEnv: Record<string, string | undefined> = {
+        ...baseChildEnv,
+        DENO_DIR: denoDir,
+        DENO_NO_UPDATE_CHECK: "1",
+        DENO_NO_PACKAGE_JSON: "1",
+      };
+      const emitted = await runOwned(
+        Deno.execPath(),
+        ["cache", "--no-config", "--no-lock", "--no-npm", "--no-remote", ...denoSourcePaths],
+        {
+          cwd: root,
+          env: emitEnv,
+          encoding: "utf8",
+          shell: false,
+          timeout: 10 * 60_000,
+          maxBuffer: 32 * 1024 * 1024,
+        },
+      );
+      writeStreams(emitted);
+      if (emitted.error || emitted.signal || emitted.status !== 0) throw new Error("Coverage Deno emit failed");
+      const denoTestResult = await runOwned(
+        "node",
+        ["--test", `--test-concurrency=${testConcurrency}`, "--test-reporter=tap", ...denoTests],
+        {
+          cwd: root,
+          env: { ...emitEnv, DENO_COVERAGE_DIR: denoRaw },
+          encoding: "utf8",
+          shell: false,
+          timeout: 20 * 60_000,
+          maxBuffer: 32 * 1024 * 1024,
+        },
+      );
+      writeStreams(denoTestResult);
+      if (denoTestResult.error || denoTestResult.signal || denoTestResult.status !== 0)
+        throw new Error("Coverage process tests failed");
+      assertClean();
+    }
+
+    if (runRules || runNode || runCandidate) {
+      mkdirSync(nodeRaw, { recursive: true });
+      const nodeChildEnv: Record<string, string | undefined> = { ...baseChildEnv, NODE_V8_COVERAGE: nodeRaw };
+      const uniqueNodeTests = [...new Set([...rulesTests, ...nodeTests])];
+      if (uniqueNodeTests.length) {
+        const nodeTestResult = await runOwned(
+          "node",
+          ["--test", `--test-concurrency=${testConcurrency}`, "--test-reporter=tap", ...uniqueNodeTests],
+          {
+            cwd: root,
+            env: nodeChildEnv,
+            encoding: "utf8",
+            shell: false,
+            timeout: 20 * 60_000,
+            maxBuffer: 32 * 1024 * 1024,
+          },
+        );
+        writeStreams(nodeTestResult);
+        if (nodeTestResult.error || nodeTestResult.signal || nodeTestResult.status !== 0)
+          throw new Error("Coverage Node process tests failed");
+      }
+      if (runCandidate && candidateScope) {
+        candidateMeasurement = await runCandidateSuites(root, candidateScope.suites, workDir, nodeChildEnv);
+      }
+      assertClean();
+    }
+
+    if (runProduct) {
+      mkdirSync(vitestReportsDir, { recursive: true });
+      const vitestResult = await runOwned(
+        "node",
+        [
+          "--input-type=module",
+          "--eval",
+          VITEST_HOST,
+          JSON.stringify([productTests, productFiles, vitestReportsDir, vitestOut]),
+        ],
+        {
+          cwd: root,
+          env: baseChildEnv,
+          encoding: "utf8",
+          shell: false,
+          timeout: 10 * 60_000,
+          maxBuffer: 32 * 1024 * 1024,
+        },
+      );
+      writeStreams(vitestResult);
+      if (vitestResult.error || vitestResult.signal || vitestResult.status !== 0)
+        throw new Error("Coverage Vitest tests failed");
+      assertClean();
+      const vitestStat = lstatSync(vitestOut, { throwIfNoEntry: false });
+      if (!vitestStat?.isFile() || vitestStat.isSymbolicLink() || vitestStat.nlink !== 1)
+        throw new Error("Coverage Vitest report is missing");
+      const rawProduct = readFileSync(vitestOut, "utf8");
+      mkdirSync(join(directory, "product"), { recursive: true });
+      writeFileSync(join(directory, "product/coverage-final.json"), rawProduct);
+    }
+
+    if (activeSources.length) {
+      const nodeInventories: Array<{ name: string; files: string[] }> = [];
+      if (runRules) nodeInventories.push({ name: "rules", files: rulesFiles.map((file) => join(root, file)) });
+      if (runNode) nodeInventories.push({ name: "node", files: nodeFiles.map((file) => join(root, file)) });
+      if (runCandidate)
+        nodeInventories.push({ name: "candidate", files: candidateFiles.map((file) => join(root, file)) });
+
+      const conversionPayload = {
+        root,
+        output: directory,
+        tracked: files,
+        modeled,
+        excludePatterns: policy.exclude,
+        deno: runDeno ? { raw: denoRaw, denoDir, files: denoFiles.map((file) => join(root, file)) } : null,
+        node: nodeInventories.length ? { raw: nodeRaw, inventories: nodeInventories } : null,
+        product: runProduct
+          ? {
+              report: join(directory, "product/coverage-final.json"),
+              files: productFiles.map((file) => join(root, file)),
+            }
+          : null,
+      };
+      const converted = await runOwned(
+        "node",
+        ["--input-type=module", "--eval", CONVERSION_HOST, JSON.stringify(conversionPayload)],
+        {
+          cwd: root,
+          env: baseChildEnv,
+          encoding: "utf8",
+          shell: false,
+          timeout: 10 * 60_000,
+          maxBuffer: 32 * 1024 * 1024,
+        },
+      );
+      writeStreams(converted);
+      if (converted.error || converted.signal || converted.status !== 0)
+        throw new Error("Coverage conversion host failed");
+      assertClean();
+    }
   } finally {
     rmSync(denoDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true });
+    rmSync(denoRaw, { recursive: true, force: true });
   }
-  const scope = join(directory, "deno");
-  const summary = JSON.parse(readFileSync(join(scope, "coverage-summary.json"), "utf8"));
-  const total = summary.total;
-  for (const name of METRICS) {
-    const counts = total[name];
-    if (
-      !counts ||
-      ![counts.covered, counts.total, counts.skipped].every(Number.isSafeInteger) ||
-      counts.total < 0 ||
-      counts.covered < 0 ||
-      counts.covered > counts.total ||
-      counts.skipped !== 0
-    )
-      throw new Error(`Coverage has invalid or skipped ${name} counts`);
+
+  const inventories: Record<string, InventoryReport> = {};
+  const measured: Array<{ name: InventoryName; total: MetricTotals }> = [];
+  const measuredNames: InventoryName[] = [];
+  if (runDeno) measuredNames.push("deno");
+  if (runProduct) measuredNames.push("product");
+  if (runRules) measuredNames.push("rules");
+  if (runNode) measuredNames.push("node");
+  if (runCandidate) measuredNames.push("candidate");
+
+  for (const name of measuredNames) {
+    const scope = join(directory, name);
+    const invTotal = validateSummaryTotals(join(scope, "coverage-summary.json"));
+    const invFiles = Object.keys(JSON.parse(readFileSync(join(scope, "coverage-final.json"), "utf8"))).length;
+    inventories[name] = { files: invFiles, total: invTotal };
+    measured.push({ name, total: invTotal });
   }
-  const inventories: Record<string, { files: number; total: Record<string, unknown> }> = {
-    deno: { files: Object.keys(JSON.parse(readFileSync(join(scope, "coverage-final.json"), "utf8"))).length, total },
-  };
-  // The Deno root is a parallel, non-admitting successor: the Node runtime
-  // stays the required evaluator until the merge-bound transition. Its floor
-  // is therefore carried as an obligation, and it binds at that transition.
-  const carried: Array<{ inventory: string; metrics: Record<string, string>; binds: string }> = [];
-  const shortfalls = METRICS.filter((metric) => {
-    const counts = inventories.deno.total[metric] as { covered: number; total: number };
-    return counts.covered * 100 < policy.minimum[metric] * counts.total;
-  });
-  if (shortfalls.length)
-    carried.push({
-      inventory: "deno",
-      metrics: Object.fromEntries(
-        shortfalls.map((metric) => {
-          const counts = inventories.deno.total[metric] as { covered: number; total: number };
-          return [metric, `${counts.covered}/${counts.total}`];
-        }),
-      ),
-      binds: "the merge-bound cutover, when the Deno root becomes the required evaluator",
-    });
+  if (productNa) {
+    inventories.product = { status: "n/a", files: 0, total: null };
+    console.log("Coverage product inventory: n/a (no product sources)");
+  }
+
+  const total: MetricTotals = activeSources.length
+    ? validateSummaryTotals(join(directory, "coverage-summary.json"))
+    : (Object.fromEntries(
+        METRICS.map((name) => [name, { total: 0, covered: 0, skipped: 0, pct: 100 }]),
+      ) as MetricTotals);
+
+  // Every active measured inventory is hard-enforced >=90% across all four metrics.
+  const failures: string[] = [];
+  for (const { name, total: invTotal } of measured) {
+    for (const metric of METRICS) {
+      const counts = invTotal[metric];
+      if (counts.covered * 100 < policy.minimum[metric] * counts.total)
+        failures.push(`${metric} ${counts.pct}% (${name})`);
+    }
+  }
+
   writeFileSync(
     join(directory, "coverage-receipt.json"),
     `${JSON.stringify(
@@ -687,9 +1197,8 @@ async function main() {
         execution: "full",
         cachedFiles: 0,
         fallbackReason,
+        ...(onlyInventory ? { selectedInventory: onlyInventory } : {}),
         evaluatedSha: revision(),
-        // The runtime names its architecture the way Deno does; the Node original
-        // spells the same architectures the way Node does.
         platform: `${Deno.build.os}-${
           Deno.build.arch === "aarch64" ? "arm64" : Deno.build.arch === "x86_64" ? "x64" : Deno.build.arch
         }`,
@@ -697,64 +1206,34 @@ async function main() {
         target: policy.target,
         testConcurrency,
         inputsHash: before,
-        sources: [...sources].sort(),
-        // The collector that produced this receipt, by file and digest: the
-        // gate binds a receipt to the collector revision that wrote it, and
-        // refuses a receipt it cannot attribute.
+        sources: [...activeSources].sort(),
         collector: { file: collectorFile, sha256: collectorSha256 },
         tools: {
           node: `v${nodeVersion}`,
-          c8: actual,
+          deno: Deno.version.deno,
+          c8: actualC8,
           vitest: "5.0.5",
           coverageV8: "5.0.5",
           conversion: "ast-v8-to-istanbul (locked, Node conversion host)",
         },
         inventories,
-        // The Node receipt carries the attribution of a separately hosted
-        // candidate measurement. This collector measures the Deno inventory in
-        // its own run, so there is no separately hosted inventory to attribute.
-        candidateMeasurement: null,
-        // The same holds for the Deno measurement the Node receipt carries:
-        // this receipt is that measurement, so there is nothing separately
-        // hosted to attribute.
+        candidateMeasurement,
         denoMeasurement: null,
         total,
-        carriedObligations: carried,
-        // The verdict is the truth about this measurement, in the Node
-        // original's shape: the floor is missed, the verdict is a failure.
-        // The Deno surface's floor is a carried obligation — row 8's Node
-        // gate carries it, and it binds at the merge-bound cutover — so the
-        // gate does not fail on it. The receipt, the message and this run's
-        // exit status all report it, and none of them claims a pass the
-        // measurement did not achieve.
-        verdict: shortfalls.length ? "fail" : "pass",
+        carriedObligations: [],
+        verdict: failures.length ? "fail" : "pass",
       },
       null,
       2,
     )}\n`,
   );
   console.log(`Coverage reports: ${directory}`);
-  for (const obligation of carried)
-    console.log(
-      `Coverage carried obligation (${obligation.inventory}): ${Object.entries(obligation.metrics)
-        .map(([metric, counts]) => `${metric} ${counts}`)
-        .join(", ")}; binds at ${obligation.binds}`,
-    );
-  if (shortfalls.length) {
-    console.log(
-      `Coverage below 90%: ${shortfalls
-        .map((metric) => {
-          const counts = inventories.deno.total[metric] as { covered: number; total: number; pct?: string };
-          return `${metric} ${counts.pct ?? "0"}% (deno)`;
-        })
-        .join(", ")}`,
-    );
-    // The exit status is the same truth the receipt and the message tell: a
-    // floor shortfall ends the run non-zero. The receipt is already written
-    // and complete, so the red run still leaves a receipt the gate can bind:
-    // the gate binds the receipt and never this exit status.
+  if (failures.length) {
+    console.log(`Coverage below 90%: ${failures.join(", ")}`);
     Deno.exitCode = 1;
-  } else console.log("Coverage: pass (minimum 90% in every metric; target 100%)");
+  } else {
+    console.log("Coverage: pass (minimum 90% in every metric; target 100%)");
+  }
 }
 
 try {
