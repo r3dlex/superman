@@ -8,7 +8,7 @@ import { canonicalJson } from "../canonicalJson.ts";
 import type { ProtectedField } from "../config.ts";
 import { type GitTarget, mergeParents, type StagedEntry, showBlob, stagedMode, treeMode } from "../git.ts";
 import { asObject } from "../json.ts";
-import { configTemplate } from "../templates/config.ts";
+import { PROTECTED_PACKAGE_POINTERS } from "../templates/config.ts";
 
 type Json = Record<string, unknown>;
 type ParsedJson = { state: "absent" } | { state: "object"; value: Json } | { state: "invalid" };
@@ -18,17 +18,11 @@ export type FieldChange = { file: string; pointer: string; reason?: string };
 const REGULAR_MODE = /^100(?:644|755)$/u;
 const INVALID_TILDE = /~(?![01])/u;
 
-let cachedPackagePointers: readonly string[] | undefined;
+const ARRAY_INDEX = /^(?:0|[1-9]\d*)$/u;
 
 /** Built-in `package.json` protected pointers reused from `src/templates/config.ts`. */
 export function builtInPackagePointers(): readonly string[] {
-  if (!cachedPackagePointers) {
-    const rendered = JSON.parse(
-      configTemplate({ appId: 1, appSlug: "superman", approver: "approver", repo: "owner/repo", requiredChecks: [] }),
-    ) as { paths: { protectedFields: ProtectedField[] } };
-    cachedPackagePointers = rendered.paths.protectedFields[0].pointers;
-  }
-  return cachedPackagePointers;
+  return PROTECTED_PACKAGE_POINTERS;
 }
 
 /** Strict RFC 6901 JSON Pointer syntax validation (`""` or `/...` with only `~0`/`~1` escapes). */
@@ -60,7 +54,14 @@ function lookup(value: unknown, pointer: string): { found: boolean; value?: unkn
   if (value === undefined) return { found: false };
   let current: unknown = value;
   for (const segment of pointerSegments(pointer)) {
-    if (typeof current !== "object" || current === null || Array.isArray(current)) return { found: false };
+    if (Array.isArray(current)) {
+      if (!ARRAY_INDEX.test(segment)) return { found: false };
+      const index = Number(segment);
+      if (index >= current.length) return { found: false };
+      current = current[index];
+      continue;
+    }
+    if (typeof current !== "object" || current === null) return { found: false };
     if (!Object.hasOwn(current, segment)) return { found: false };
     current = (current as Json)[segment];
   }

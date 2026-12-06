@@ -14,7 +14,7 @@ import { exec } from "../exec.ts";
 import { type GitOptions, type GitTarget, lsStagedObjects, lsTreeObjects, mergeParents, showBlob } from "../git.ts";
 import { type MatchOptions, matchesAny } from "../glob.ts";
 import { asObject } from "../json.ts";
-import { configTemplate } from "../templates/config.ts";
+import { protectedList } from "../templates/config.ts";
 
 type EffectiveConfigError = { file: string; message: string };
 export type EffectiveConfigResult = { paths: string[]; errors: EffectiveConfigError[] };
@@ -42,17 +42,11 @@ const MAX_GIT_BYTES = 16 * 1024 * 1024;
 export const REGULAR_FILE_MODE = /^100(?:644|755)$/u;
 export const KNOWLEDGE_PATTERNS = ["wiki/**.md", ".superman/vault/candidates/**.md"] as const;
 
-let cachedProtectedPaths: readonly string[] | undefined;
+const BUILT_IN_PROTECTED_PATHS: readonly string[] = protectedList("docs/adr");
 
-/** Built-in protected path globs, read once from `src/templates/config.ts`. */
+/** Built-in protected path globs reused from `src/templates/config.ts`. */
 export function builtInProtectedPaths(): readonly string[] {
-  if (!cachedProtectedPaths) {
-    const rendered = JSON.parse(
-      configTemplate({ appId: 1, appSlug: "superman", approver: "approver", repo: "owner/repo", requiredChecks: [] }),
-    ) as { paths: { protected: string[] } };
-    cachedProtectedPaths = rendered.paths.protected;
-  }
-  return cachedProtectedPaths;
+  return BUILT_IN_PROTECTED_PATHS;
 }
 
 /**
@@ -822,7 +816,7 @@ async function scanRevisionPolicy(
 /**
  * Revision-pair effective policy closure matching `pr-policy.ts:198-383`.
  * Scans every revision (typically `[baseSha, candidateSha]`) for config roots,
- * Deno runtime/config/lock/import-map/profile inputs, `.superman/ci/bootstrap.json`
+ * runtime/config/lock/import-map/profile inputs, `.superman/ci/bootstrap.json`
  * `policyInputs`, and `superman.config.json` `paths.protected`, failing closed on
  * symlinks, knowledge-root policy files, unmodeled JS/hook indirection, repo escapes,
  * unresolved local refs, and unreviewed external packages.

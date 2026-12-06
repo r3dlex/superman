@@ -220,10 +220,18 @@ describe("evaluatePathPolicy (unknown, main, spec, chore/skills, chore/wiki)", (
     repo.write("src/code.ts", "export const c = 1;\n");
     repo.write("wiki/other.md", "# Not log\n");
     repo.write(".claude/settings.json", "{}\n");
+    repo.write(".codex-plugin/extra.txt", "disallowed\n");
+    repo.write(".agents/plugins/extra.txt", "disallowed\n");
     const bad = await repo.evaluate("chore/skills-sync", repo.commit());
     expect(bad.status).toBe("fail");
     expect(bad.findings.map((f) => f.file)).toEqual(
-      expect.arrayContaining(["src/code.ts", "wiki/other.md", ".claude/settings.json"]),
+      expect.arrayContaining([
+        "src/code.ts",
+        "wiki/other.md",
+        ".claude/settings.json",
+        ".codex-plugin/extra.txt",
+        ".agents/plugins/extra.txt",
+      ]),
     );
   });
 

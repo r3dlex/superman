@@ -490,6 +490,40 @@ describe("validatePolicyInventories — disk reader and bootstrap.json", () => {
         m.critical[0].runner = "node-test";
       }),
     ).toEqual({ ok: true, errors: [] });
+    expect(
+      mutateBootstrap((d) => {
+        d.tools = {};
+      }).ok,
+    ).toBe(false);
+    expect(
+      mutateBootstrap((d) => {
+        d.tools = { node: "" };
+      }).ok,
+    ).toBe(false);
+    expect(
+      mutateBootstrap((d) => {
+        const stages = d.stages as Record<string, Record<string, unknown>>;
+        stages.ci.gates = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11", "G12"];
+      }).ok,
+    ).toBe(false);
+    expect(
+      mutateBootstrap((d) => {
+        const m = (d.quality as Record<string, unknown>).mutation as Record<string, unknown>;
+        m.pullRequestScope = [];
+      }).ok,
+    ).toBe(false);
+    expect(
+      mutateBootstrap((d) => {
+        const m = (d.quality as Record<string, unknown>).mutation as Record<string, unknown>;
+        m.budget = 0;
+      }).ok,
+    ).toBe(false);
+    expect(
+      mutateBootstrap((d) => {
+        const m = (d.quality as Record<string, unknown>).mutation as Record<string, unknown>;
+        m.concurrency = 0;
+      }).ok,
+    ).toBe(false);
   });
 });
 
@@ -640,8 +674,8 @@ describe("validatePolicyInventories — critical-campaign.json", () => {
       mutateCampaign((d) => {
         const spans = (d.groups as { spans: Record<string, unknown>[] }[])[0].spans;
         delete spans[0].faults;
-      }),
-    ).toEqual({ ok: true, errors: [] });
+      }).ok,
+    ).toBe(false);
 
     expect(
       mutateCampaign((d) => {

@@ -7,8 +7,7 @@ import {
   checkMarkdownCitations,
   checkRequirementOwnership,
   type DerivedReadinessInput,
-  type IssueTreeEntry,
-  listIssueFiles,
+  listTicketFiles,
   onlyStatusLineChanged,
   parseTicketKind,
   type ReadinessTicket,
@@ -17,6 +16,7 @@ import {
   type TicketKindResult,
   type TicketResolution,
   type TicketStatus,
+  type TicketTreeEntry,
   type TraceabilityCheckResult,
   type TraceabilityFinding,
   type TraceabilityInput,
@@ -57,7 +57,7 @@ function fakeGitHost(config: FakeGitConfig): { host: ExecHost; calls: Call[] } {
     [({ args }) => args[0] === "diff" && args[1] === "--name-only", () => config.changedTracker ?? { stdout: "" }],
     [
       ({ args }) => args[0] === "diff" && args[1] === "-U0" && args[2] === "--no-ext-diff",
-      ({ args }) => config.diffs?.[args[6] ?? ""] ?? { status: 1, stderr: "missing diff" },
+      ({ args }) => config.diffs?.[args.at(-1) ?? ""] ?? { status: 1, stderr: "missing diff" },
     ],
   ]);
 }
@@ -73,7 +73,7 @@ const BASE = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const CAND = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const MBASE = "cccccccccccccccccccccccccccccccccccccccc";
 
-describe("listIssueFiles", () => {
+describe("listTicketFiles", () => {
   test("counts only direct numbered Markdown files under trackerRoot/slug/issues", () => {
     const entries: TreeEntry[] = [
       { mode: "100644", path: ".scratch/demo/spec.md" },
@@ -95,20 +95,20 @@ describe("listIssueFiles", () => {
       { mode: "100644", path: ".scratch/demo/questions/13-question.md" },
     ];
 
-    const expected: IssueTreeEntry[] = [
-      { number: 1, path: ".scratch/demo/issues/01-alpha.md", mode: "100644" },
-      { number: 2, path: ".scratch/demo/issues/002-exec.md", mode: "100755" },
-      { number: 3, path: ".scratch/demo/issues/3-link.md", mode: "120000" },
-      { number: 4, path: ".scratch/demo/issues/04-.md", mode: "100644" },
-      { number: 10, path: ".scratch/demo/issues/10-ten.md", mode: "100644" },
+    const expected: TicketTreeEntry[] = [
+      { number: 1, rawNumber: "01", path: ".scratch/demo/issues/01-alpha.md", mode: "100644" },
+      { number: 2, rawNumber: "002", path: ".scratch/demo/issues/002-exec.md", mode: "100755" },
+      { number: 3, rawNumber: "3", path: ".scratch/demo/issues/3-link.md", mode: "120000" },
+      { number: 4, rawNumber: "04", path: ".scratch/demo/issues/04-.md", mode: "100644" },
+      { number: 10, rawNumber: "10", path: ".scratch/demo/issues/10-ten.md", mode: "100644" },
     ];
 
-    expect(listIssueFiles(entries, ".scratch", "demo")).toEqual(expected);
-    expect(listIssueFiles(entries, ".scratch///", "demo")).toEqual(expected);
+    expect(listTicketFiles(entries, ".scratch", "demo")).toEqual(expected);
+    expect(listTicketFiles(entries, ".scratch///", "demo")).toEqual(expected);
 
     const nestedRootEntries: TreeEntry[] = [{ mode: "100644", path: "a/b/demo/issues/01-ok.md" }];
-    expect(listIssueFiles(nestedRootEntries, "a/b//", "demo")).toEqual([
-      { number: 1, path: "a/b/demo/issues/01-ok.md", mode: "100644" },
+    expect(listTicketFiles(nestedRootEntries, "a/b//", "demo")).toEqual([
+      { number: 1, rawNumber: "01", path: "a/b/demo/issues/01-ok.md", mode: "100644" },
     ]);
   });
 });
@@ -254,7 +254,7 @@ describe("resolveTicketTraceability (responderHost)", () => {
     );
   });
 
-  test("resolves normal approved-base ticket across zero-padding, reading Kind from baseSha and honoring GitOptions/default host", async () => {
+  test("resolves normal approved-base ticket with exact spelling, rejects spelling mismatch, reads Kind from baseSha, and uses three-dot diff", async () => {
     const baseTree: TreeEntry[] = [
       { mode: "100644", path: ".scratch/demo/spec.md" },
       { mode: "100644", path: ".scratch/demo/issues/01-alpha.md" },
@@ -274,9 +274,20 @@ describe("resolveTicketTraceability (responderHost)", () => {
       },
     });
 
+    expectFailure(
+      await resolveTicketTraceability({
+        cwd: "/repo",
+        branch: "ticket/demo-001",
+        baseSha: BASE,
+        candidateSha: CAND,
+        target: { host: fake.host, env: { SUPERMAN_TEST_ENV: "yes" } },
+      }),
+      /does not match branch spelling 001/u,
+    );
+
     const result: TraceabilityResult = await resolveTicketTraceability({
       cwd: "/repo",
-      branch: "ticket/demo-001",
+      branch: "ticket/demo-01",
       baseSha: BASE,
       candidateSha: CAND,
       target: { host: fake.host, env: { SUPERMAN_TEST_ENV: "yes" } },
@@ -293,7 +304,8 @@ describe("resolveTicketTraceability (responderHost)", () => {
     expect(fake.calls[0]?.env?.SUPERMAN_TEST_ENV).toBe("yes");
     expect(
       fake.calls.some(
-        (call) => call.args.join(" ") === `diff -U0 --no-ext-diff ${BASE} ${CAND} -- .scratch/demo/issues/01-alpha.md`,
+        (call) =>
+          call.args.join(" ") === `diff -U0 --no-ext-diff ${BASE}...${CAND} -- .scratch/demo/issues/01-alpha.md`,
       ),
     ).toBe(true);
 
@@ -674,6 +686,28 @@ describe("resolveTicketTraceability (responderHost)", () => {
         }).host,
       }),
       /merge-base already holds ticket 2/u,
+    );
+
+    // Candidate adds a brought ticket whose zero-padding disagrees with the branch
+    expectFailure(
+      await resolveTicketTraceability({
+        cwd: "/repo",
+        branch: "ticket/demo-02",
+        baseSha: BASE,
+        candidateSha: CAND,
+        target: fakeGitHost({
+          trees: {
+            [BASE]: { stdout: lsTreeStdout(baseTree) },
+            [CAND]: {
+              stdout: lsTreeStdout([...baseTree, { mode: "100644", path: ".scratch/demo/issues/002-fix.md" }]),
+            },
+          },
+          mergeBase: { stdout: `${BASE}\n` },
+          blobs: { [`${CAND}:.scratch/demo/issues/002-fix.md`]: { stdout: "**Kind:** behavior\n" } },
+          changedTracker: { stdout: ".scratch/demo/issues/002-fix.md\0" },
+        }).host,
+      }),
+      /does not match branch spelling 02/u,
     );
 
     // Candidate adds 0 or 2 issue files
@@ -1201,6 +1235,7 @@ describe("checkRequirementOwnership (GC09)", () => {
       "| Requirement | Owner |",
       "| --- | --- |",
       "| R1 | unowned |",
+      "| R1b | deferred without an owner |",
       "| R2 | TBD |",
       "| R3 | None |",
       "| R4 |   |",
@@ -1258,17 +1293,18 @@ describe("checkRequirementOwnership (GC09)", () => {
     const result = checkRequirementOwnership(spec, valid);
     expect(result.ok).toBe(false);
     expect(result.findings.map((f) => f.line)).toEqual([
-      3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 24, 28, 40, 46, 50, 54,
+      3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 29, 41, 47, 51, 55,
     ]);
     expect(result.findings[0]?.message).toContain("unowned");
-    expect(result.findings[5]?.message).toContain("unknown ticket ID 12");
-    expect(result.findings[6]?.message).toContain("unknown ticket ID 99");
-    expect(result.findings[7]?.message).toContain("unknown ticket ID 7");
-    expect(result.findings[8]?.message).toContain("invalid ticket range 8-6");
-    expect(result.findings[12]?.message).toContain("(empty)");
-    expect(result.findings[14]?.message).toContain("unknown ticket ID 12");
-    expect(result.findings[16]?.message).toContain("unknown ticket ID 99");
-    expect(result.findings[18]?.message).toContain("unknown ticket ID 88");
+    expect(result.findings[1]?.message).toContain("deferred without an owner");
+    expect(result.findings[6]?.message).toContain("unknown ticket ID 12");
+    expect(result.findings[7]?.message).toContain("unknown ticket ID 99");
+    expect(result.findings[8]?.message).toContain("unknown ticket ID 7");
+    expect(result.findings[9]?.message).toContain("invalid ticket range 8-6");
+    expect(result.findings[13]?.message).toContain("(empty)");
+    expect(result.findings[15]?.message).toContain("unknown ticket ID 12");
+    expect(result.findings[17]?.message).toContain("unknown ticket ID 99");
+    expect(result.findings[19]?.message).toContain("unknown ticket ID 88");
   });
 });
 

@@ -26,6 +26,7 @@ import {
 } from "./effectiveConfig.ts";
 import { type FieldChange, protectedFieldChangesForRevisions } from "./protectedFields.ts";
 import { validateRatchetChange } from "./ratchetPolicy.ts";
+import { onlyStatusLineChanged } from "./traceability.ts";
 
 export type ClassifyBranchOptions = {
   baseSpecSlugs: readonly string[];
@@ -77,7 +78,6 @@ const CHORE_SKILLS_BRANCH = /^chore\/skills-[a-z0-9-]+$/u;
 const CHORE_WIKI_BRANCH = /^chore\/wiki-[a-z0-9-]+$/u;
 const BASE_SPEC_PATH = /^\.scratch\/([^/]+)\/spec\.md$/u;
 const KNOWLEDGE_ROOT = /^(?:wiki(?:\/|$)|\.superman\/vault\/candidates(?:\/|$))/u;
-const STATUS_DIFF_LINE = /^[+-](?:\*\*)?Status:(?:\*\*)?[ \t]/u;
 const RATCHET_FILE = "superman.ratchet.json";
 
 const SPEC_EXTRA = [
@@ -97,8 +97,8 @@ const CHORE_SKILLS_PATHS = [
   "skills/**",
   ".claude-plugin/plugin.json",
   ".claude-plugin/marketplace.json",
-  ".codex-plugin/**",
-  ".agents/plugins/**",
+  ".codex-plugin/plugin.json",
+  ".agents/plugins/marketplace.json",
   "wiki/log.md",
 ] as const;
 
@@ -286,13 +286,7 @@ async function isOnlyStatusLineChanged(
   target?: GitTarget,
 ): Promise<boolean> {
   const diff = await gitText(cwd, ["diff", "-U0", "--no-renames", `${baseSha}...${candidateSha}`, "--", file], target);
-  if (diff === undefined) return false;
-  const changed = diff
-    .split("\n")
-    .filter(
-      (line) => (line.startsWith("+") || line.startsWith("-")) && !line.startsWith("+++") && !line.startsWith("---"),
-    );
-  return changed.length > 0 && changed.every((line) => STATUS_DIFF_LINE.test(line));
+  return diff !== undefined && onlyStatusLineChanged(diff);
 }
 
 function buildSpecAllowedGlobs(slug: string, protectedGlobs: readonly string[], config?: SupermanConfig): string[] {

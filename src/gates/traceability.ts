@@ -8,7 +8,7 @@ import { exec } from "../exec.ts";
 import { type GitTarget, parseLsTreeZ, showBlob, type TreeEntry } from "../git.ts";
 import { compileTicketBranch, parseTicketBranch } from "../glob.ts";
 
-export type IssueTreeEntry = { number: number; path: string; mode: string };
+export type TicketTreeEntry = { number: number; rawNumber: string; path: string; mode: string };
 export type TicketKind = "behavior" | "refactor" | "knowledge";
 export type TicketKindResult = { ok: true; kind: TicketKind } | { ok: false; reason: string };
 
@@ -72,6 +72,7 @@ const SPEC_SELECTOR_BLOCKER = /^spec\/[A-Za-z0-9._-]+$/u;
 const GATE1_BOOTSTRAP = "Gate 1 bootstrap";
 const EXPLICIT_UNOWNED = /^(?:none|n\/a|tbd|unowned|-|—)$/iu;
 const UNOWNED_WORD = /\b(?:unowned|tbd)\b/iu;
+const REVIEWED_OWNER_REF = /\bspec\/[A-Za-z0-9._-]+|\b(?:Done|Gate 1|cutover)\b/u;
 const TICKET_REF_LIST = /\btickets?\s+(\d+(?:(?:\s*[,/–-]\s*|\s+and\s+)\d+)*)/giu;
 const TICKET_REF_TOKEN = /(\d+)\s*[–-]\s*(\d+)|(\d+)/gu;
 const MARKDOWN_LINK = /(?<!!)\[[^\]]*\]\(([^)]+)\)/gu;
@@ -86,6 +87,7 @@ type ResolvedContext = {
   trackerRoot: string;
   slug: string;
   number: number;
+  rawNumber: string;
   baseEntries: TreeEntry[];
   candidateEntries: TreeEntry[];
 };
@@ -163,8 +165,7 @@ async function changedTrackerFiles(input: TraceabilityInput, trackerRoot: string
       "-z",
       "--no-renames",
       "--no-ext-diff",
-      input.baseSha,
-      input.candidateSha,
+      `${input.baseSha}...${input.candidateSha}`,
       "--",
       trackerRoot,
     ],
@@ -174,20 +175,20 @@ async function changedTrackerFiles(input: TraceabilityInput, trackerRoot: string
 }
 
 /**
- * Direct Markdown issue files under `<trackerRoot>/<slug>/issues/`.
+ * Direct Markdown ticket files under `<trackerRoot>/<slug>/issues/`.
  * G8 and G9 share this exact counter so nested files and non-Markdown files
  * never count as tickets.
  */
-export function listIssueFiles(entries: readonly TreeEntry[], trackerRoot: string, slug: string): IssueTreeEntry[] {
+export function listTicketFiles(entries: readonly TreeEntry[], trackerRoot: string, slug: string): TicketTreeEntry[] {
   const prefix = `${normalizeRoot(trackerRoot)}/${slug}/issues/`;
-  const issues: IssueTreeEntry[] = [];
+  const tickets: TicketTreeEntry[] = [];
   for (const entry of entries) {
     if (!entry.path.startsWith(prefix)) continue;
     const match = ISSUE_FILENAME.exec(entry.path.slice(prefix.length));
     if (!match) continue;
-    issues.push({ number: Number(match[1]), path: entry.path, mode: entry.mode });
+    tickets.push({ number: Number(match[1]), rawNumber: match[1], path: entry.path, mode: entry.mode });
   }
-  return issues;
+  return tickets;
 }
 
 /**
@@ -236,7 +237,7 @@ async function checkNormalTrackerChanges(
     }
     const diff = await runGitStdout(
       input.cwd,
-      ["diff", "-U0", "--no-ext-diff", input.baseSha, input.candidateSha, "--", ticketPath],
+      ["diff", "-U0", "--no-ext-diff", `${input.baseSha}...${input.candidateSha}`, "--", ticketPath],
       input.target,
     );
     if (diff === undefined) {
@@ -249,9 +250,12 @@ async function checkNormalTrackerChanges(
 
 async function resolveNormalTicket(
   ctx: ResolvedContext,
-  baseTicket: IssueTreeEntry,
+  baseTicket: TicketTreeEntry,
   errors: string[],
 ): Promise<TraceabilityResult> {
+  if (baseTicket.rawNumber !== ctx.rawNumber) {
+    errors.push(`G8: ticket ${baseTicket.path} does not match branch spelling ${ctx.rawNumber}`);
+  }
   if (baseTicket.mode !== REGULAR_FILE) {
     errors.push(`G8: base ticket ${baseTicket.path} must have mode ${REGULAR_FILE}, got ${baseTicket.mode}`);
   }
@@ -286,7 +290,7 @@ async function resolveNormalTicket(
 
 async function readBroughtKind(
   input: TraceabilityInput,
-  brought: IssueTreeEntry,
+  brought: TicketTreeEntry,
   errors: string[],
 ): Promise<TicketKind | undefined> {
   if (brought.mode !== REGULAR_FILE) {
@@ -329,7 +333,7 @@ async function checkMergeBaseForBrought(ctx: ResolvedContext, errors: string[]):
     errors.push(`G8: cannot read tree for merge-base ${mergeBaseSha}`);
     return false;
   }
-  const mergeBaseMatches = listIssueFiles(mergeBaseEntries, ctx.trackerRoot, ctx.slug).filter(
+  const mergeBaseMatches = listTicketFiles(mergeBaseEntries, ctx.trackerRoot, ctx.slug).filter(
     (entry) => entry.number === ctx.number,
   );
   if (mergeBaseMatches.length > 0) {
@@ -340,7 +344,7 @@ async function checkMergeBaseForBrought(ctx: ResolvedContext, errors: string[]):
 
 async function resolveBroughtTicket(ctx: ResolvedContext, errors: string[]): Promise<TraceabilityResult> {
   if (!(await checkMergeBaseForBrought(ctx, errors))) return { ok: false, errors };
-  const candidateMatches = listIssueFiles(ctx.candidateEntries, ctx.trackerRoot, ctx.slug).filter(
+  const candidateMatches = listTicketFiles(ctx.candidateEntries, ctx.trackerRoot, ctx.slug).filter(
     (entry) => entry.number === ctx.number,
   );
   const brought = candidateMatches.length === 1 ? candidateMatches[0] : undefined;
@@ -350,6 +354,9 @@ async function resolveBroughtTicket(ctx: ResolvedContext, errors: string[]): Pro
       `G8: expected exactly one brought ticket file for ticket ${ctx.number}, found ${candidateMatches.length}`,
     );
   } else {
+    if (brought.rawNumber !== ctx.rawNumber) {
+      errors.push(`G8: brought ticket ${brought.path} does not match branch spelling ${ctx.rawNumber}`);
+    }
     kind = await readBroughtKind(ctx.input, brought, errors);
   }
   const changed = await changedTrackerFiles(ctx.input, ctx.trackerRoot);
@@ -364,7 +371,7 @@ async function resolveBroughtTicket(ctx: ResolvedContext, errors: string[]): Pro
   return {
     ok: true,
     resolution: {
-      ticket: (brought as IssueTreeEntry).path,
+      ticket: (brought as TicketTreeEntry).path,
       kind: kind as TicketKind,
       brought: true,
       slug: ctx.slug,
@@ -381,6 +388,7 @@ export async function resolveTicketTraceability(input: TraceabilityInput): Promi
   if (!compiled) return { ok: false, errors: ["G8: invalid ticket branch template"] };
   const parsed = parseTicketBranch(compiled, input.branch);
   if (!parsed) return { ok: false, errors: [`G8: branch "${input.branch}" does not match ticket branch template`] };
+  const rawNumber = compiled.pattern.exec(input.branch)?.[compiled.nnGroup] as string;
 
   const [baseEntries, candidateEntries] = await Promise.all([
     readTree(input.cwd, input.baseSha, input.target),
@@ -396,7 +404,7 @@ export async function resolveTicketTraceability(input: TraceabilityInput): Promi
     errors.push(`G8: ${specPath} does not exist on ${input.baseSha}`);
   }
 
-  const baseMatches = listIssueFiles(baseEntries, trackerRoot, parsed.slug).filter(
+  const baseMatches = listTicketFiles(baseEntries, trackerRoot, parsed.slug).filter(
     (entry) => entry.number === parsed.number,
   );
   if (baseMatches.length > 1) {
@@ -411,6 +419,7 @@ export async function resolveTicketTraceability(input: TraceabilityInput): Promi
     trackerRoot,
     slug: parsed.slug,
     number: parsed.number,
+    rawNumber,
     baseEntries,
     candidateEntries,
   };
@@ -577,10 +586,15 @@ function checkOwnerCell(
     if (!validTicketIds.has(id)) findings.push({ line: lineNumber, message: `unknown ticket ID ${id}` });
     return;
   }
+  let matchedTicket = false;
   for (const listMatch of cell.matchAll(TICKET_REF_LIST)) {
+    matchedTicket = true;
     for (const token of listMatch[1].matchAll(TICKET_REF_TOKEN)) {
       checkTicketRefToken(token, lineNumber, validTicketIds, findings);
     }
+  }
+  if (!matchedTicket && !REVIEWED_OWNER_REF.test(cell)) {
+    findings.push({ line: lineNumber, message: `unowned requirement cell "${cell}"` });
   }
 }
 

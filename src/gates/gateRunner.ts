@@ -1,14 +1,13 @@
 /**
  * Scoped `superman gate pre-pr|ci` runner for Ticket 05 (G4 path policy,
  * G8 traceability, G9 red–green behavior & refactor history replay, plus GC03
- * fail-closed `unimplemented` receipts for Ticket-06 gates/full stages).
+ * fail-closed `unimplemented` receipts for unsupported approved-base replay).
  */
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import type { SupermanConfig } from "../config.ts";
 import { type ExecHost, exec } from "../exec.ts";
-import { currentBranch, type GitOptions, receiptDirectory } from "../git.ts";
-import { compileTicketBranch, parseTicketBranch } from "../glob.ts";
+import { currentBranch, type GitOptions, receiptDirectory, showBlob } from "../git.ts";
 import { asObject, text } from "../json.ts";
 import { line } from "../line.ts";
 import {
@@ -20,10 +19,11 @@ import {
   writeReceipt,
 } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
+import { lsTreeEntries, REGULAR_FILE_MODE, type TreeObjectEntry } from "./effectiveConfig.ts";
 import { validatePolicyInventories } from "./inventories.ts";
-import { type BranchClassification, evaluatePathPolicy, type PathPolicyResult } from "./pathPolicy.ts";
+import { type BranchClassification, classifyBranch, evaluatePathPolicy, type PathPolicyResult } from "./pathPolicy.ts";
 import { runBehaviorReplay, runRefactorReplay } from "./replay.ts";
-import { resolveTicketTraceability, type TicketResolution } from "./traceability.ts";
+import { checkMarkdownCitations, resolveTicketTraceability, type TicketResolution } from "./traceability.ts";
 
 export type GateStage = "pre-pr" | "ci";
 export type GateRunnerOptions = {
@@ -61,6 +61,15 @@ const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const GIT_RECEIPT = /^(?:receipt[^/]*\.json|superman\/(?:receipts\/)?[^/]+\.json)$/u;
 const PROJECT_RECEIPT = /^\.superman-ci\/(?:[^/]+\/)*[^/]+\.json$/u;
 const IMPLEMENTED_GATES = new Set<string>(["G4", "G8", "G9"]);
+const BASE_SPEC_PATH = /^\.scratch\/([^/]+)\/spec\.md$/u;
+const BOOTSTRAP_PATH = ".superman/ci/bootstrap.json";
+const INVENTORY_ROOT_FILES = [
+  BOOTSTRAP_PATH,
+  ".superman/ci/critical-campaign.json",
+  ".superman/ci/mutation-dispositions.json",
+  ".superman/ci/coverage.json",
+  "biome.json",
+] as const;
 
 async function gitOut(
   cwd: string,
@@ -191,33 +200,17 @@ async function validateCiHbm(
   return { ok: true, identity: { baseSha, headSha, testedMergeSha: evaluatedSha, evaluatedSha, branch } };
 }
 
-async function resolveIdentity(
-  root: string,
-  stage: GateStage,
-  baseRef: string,
-  env: Record<string, string | undefined>,
-  target: GitOptions,
-): Promise<{ ok: true; identity: HbmIdentity } | { ok: false; code: 1 | 2; error: string }> {
-  const baseOut = await gitOut(root, ["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`], target);
-  if (!baseOut.ok) return { ok: false, code: 2, error: `cannot resolve base ${baseRef}: ${baseOut.stderr}` };
-  const headOut = await gitOut(root, ["rev-parse", "--verify", "HEAD^{commit}"], target);
-  if (!headOut.ok) return { ok: false, code: 2, error: `cannot resolve HEAD: ${headOut.stderr}` };
-  const baseSha = baseOut.stdout.trim();
-  const evaluatedSha = headOut.stdout.trim();
-  const branch = env.HEAD_REF || (await currentBranch(root, target));
-  const needsCi = stage === "ci" || env.GITHUB_ACTIONS === "true" || Boolean(env.GITHUB_EVENT_PATH);
-  if (needsCi) {
-    const ci = await validateCiHbm(root, baseSha, evaluatedSha, branch, env, target);
-    return ci.ok ? ci : { ok: false, code: 1, error: ci.error };
-  }
-  return { ok: true, identity: { baseSha, headSha: evaluatedSha, testedMergeSha: evaluatedSha, evaluatedSha, branch } };
-}
-
 function receiptPrKind(classification: BranchClassification): "spec" | "ticket" | "chore" | undefined {
   if (classification.kind === "spec" || classification.kind === "ticket" || classification.kind === "chore") {
     return classification.kind;
   }
   return undefined;
+}
+
+function g4PassOrNa(policy: PathPolicyResult): ReceiptResultInput {
+  return policy.status === "n/a"
+    ? { gate: "G4", status: "n/a", reason: "post-merge run on main" }
+    : { gate: "G4", status: "pass" };
 }
 
 function formatFindings(policy: PathPolicyResult): string {
@@ -226,15 +219,147 @@ function formatFindings(policy: PathPolicyResult): string {
     .join("\n");
 }
 
-function buildUnimplemented(gate: string | undefined, stage: GateStage): Evaluation {
+function buildPendingTicket06(gate: string | undefined, stage: GateStage): Evaluation {
   const target = gate ?? stage;
-  const reason = `gate ${target} is not implemented in this slice (owned by ticket 06)`;
+  const reason = `gate ${target} is not yet implemented (owned by ticket 06)`;
   return {
-    results: [{ gate: target, kind: "unimplemented", reason }],
+    results: [{ gate: target, status: "fail", reason }],
     stdout: "",
-    stderr: line(`gate ${stage}: unimplemented: `, reason),
+    stderr: line(`gate ${stage}: `, reason),
     code: 1,
   };
+}
+
+function collectInventoryReferencedPaths(blobs: ReadonlyMap<string, Buffer>): string[] {
+  const paths = new Set<string>();
+  const addString = (value: unknown) => {
+    if (typeof value === "string" && value.length > 0) paths.add(value);
+  };
+  const parse = (path: string) => {
+    const raw = blobs.get(path);
+    if (!raw) return undefined;
+    try {
+      return asObject(JSON.parse(raw.toString("utf8")));
+    } catch {
+      return undefined;
+    }
+  };
+  const bootstrap = parse(BOOTSTRAP_PATH);
+  if (Array.isArray(bootstrap?.policyInputs)) {
+    for (const entry of bootstrap.policyInputs) addString(entry);
+  }
+  const critical = asObject(asObject(bootstrap?.quality)?.mutation)?.critical;
+  if (Array.isArray(critical)) {
+    for (const item of critical) {
+      const obj = asObject(item);
+      addString(obj?.module);
+      addString(obj?.case);
+    }
+  }
+  const campaign = parse(".superman/ci/critical-campaign.json");
+  const campaignRoot = typeof campaign?.root === "string" ? campaign.root : "";
+  if (Array.isArray(campaign?.groups)) {
+    for (const group of campaign.groups) {
+      const g = asObject(group);
+      addString(g?.case);
+      if (Array.isArray(g?.spans)) {
+        for (const span of g.spans) {
+          const mod = asObject(span)?.module;
+          if (typeof mod === "string" && mod.length > 0) {
+            paths.add(campaignRoot ? posix.join(campaignRoot, mod) : mod);
+          }
+        }
+      }
+    }
+  }
+  const dispositions = parse(".superman/ci/mutation-dispositions.json");
+  if (Array.isArray(dispositions?.dispositions)) {
+    for (const entry of dispositions.dispositions) {
+      const d = asObject(entry);
+      addString(d?.file);
+      if (Array.isArray(d?.assumptions)) {
+        for (const assumption of d.assumptions) addString(asObject(assumption)?.path);
+      }
+    }
+  }
+  const coverage = parse(".superman/ci/coverage.json");
+  const deno = asObject(coverage?.deno);
+  addString(deno?.collector);
+  if (Array.isArray(deno?.members)) {
+    for (const member of deno.members) addString(member);
+  }
+  return [...paths];
+}
+
+async function loadSnapshotBlobs(
+  root: string,
+  revision: string,
+  paths: readonly string[],
+  regularPaths: ReadonlySet<string>,
+  target: GitOptions,
+): Promise<Map<string, Buffer>> {
+  const blobs = new Map<string, Buffer>();
+  for (const path of paths) {
+    if (!regularPaths.has(path) || blobs.has(path)) continue;
+    const content = await showBlob(root, revision, path, target);
+    if (content !== undefined) blobs.set(path, Buffer.from(content, "utf8"));
+  }
+  return blobs;
+}
+
+async function validateSnapshotInventories(
+  root: string,
+  evaluatedSha: string,
+  candidateEntries: readonly TreeObjectEntry[],
+  target: GitOptions,
+): Promise<{ ok: boolean; errors: string[] }> {
+  const regularPaths = new Set(candidateEntries.filter((e) => REGULAR_FILE_MODE.test(e.mode)).map((e) => e.path));
+  const rootBlobs = await loadSnapshotBlobs(root, evaluatedSha, INVENTORY_ROOT_FILES, regularPaths, target);
+  const extraPaths = collectInventoryReferencedPaths(rootBlobs);
+  const extraBlobs = await loadSnapshotBlobs(root, evaluatedSha, extraPaths, regularPaths, target);
+  for (const [path, bytes] of extraBlobs) rootBlobs.set(path, bytes);
+  return validatePolicyInventories({ root, readFile: (rel) => rootBlobs.get(rel) });
+}
+
+async function readBootstrapPolicyInputs(
+  root: string,
+  revision: string,
+  target: GitOptions,
+): Promise<string[] | undefined> {
+  const raw = await showBlob(root, revision, BOOTSTRAP_PATH, target);
+  if (!raw) return undefined;
+  try {
+    const parsed = asObject(JSON.parse(raw));
+    const list = parsed?.policyInputs;
+    return Array.isArray(list) && list.every((entry): entry is string => typeof entry === "string") ? list : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function checkChangedTicketCitations(
+  root: string,
+  evaluatedSha: string,
+  ticketPath: string,
+  candidateEntries: readonly TreeObjectEntry[],
+  target: GitOptions,
+): Promise<string[]> {
+  const ticketBlob = await showBlob(root, evaluatedSha, ticketPath, target);
+  if (ticketBlob === undefined) return [];
+  const files = new Map<string, string>([[ticketPath, ticketBlob]]);
+  for (const entry of candidateEntries) {
+    if (!REGULAR_FILE_MODE.test(entry.mode) || entry.path === ticketPath) continue;
+    if (entry.path.endsWith(".md")) {
+      const content = await showBlob(root, evaluatedSha, entry.path, target);
+      if (content !== undefined) files.set(entry.path, content);
+    } else {
+      files.set(entry.path, "");
+    }
+  }
+  const result = checkMarkdownCitations(new Map([[ticketPath, ticketBlob]]));
+  if (result.ok) return [];
+  const full = checkMarkdownCitations(files);
+  return full.findings.filter((f) => f.file === ticketPath).map((f) => `G8: ${ticketPath}: ${f.message}`);
 }
 
 async function runG9(
@@ -244,19 +369,20 @@ async function runG9(
   policy: PathPolicyResult,
   resolution: TicketResolution | undefined,
   options: GateRunnerOptions,
+  target: GitOptions,
 ): Promise<Evaluation> {
   const prKind = receiptPrKind(policy.classification);
+  const g4 = g4PassOrNa(policy);
   if (policy.classification.kind !== "ticket") {
     const reason = `${policy.classification.kind}-kind`;
+    const results: ReceiptResultInput[] = [g4, { gate: "G9", status: "n/a", reason }];
+    const hasPass = results.some((r) => r.status === "pass");
     return {
-      results: [
-        { gate: "G4", status: "pass" },
-        { gate: "G9", status: "n/a", reason },
-      ],
+      results,
       prKind,
-      stdout: line("G9: n/a (", reason, ")"),
-      stderr: "",
-      code: 0,
+      stdout: hasPass ? line("G9: n/a (", reason, ")") : "",
+      stderr: hasPass ? "" : line("G9: n/a (", reason, "); no passing gate result"),
+      code: hasPass ? 0 : 1,
     };
   }
   if (!resolution) {
@@ -270,11 +396,7 @@ async function runG9(
   }
   if (resolution.kind === "knowledge") {
     return {
-      results: [
-        { gate: "G4", status: "pass" },
-        { gate: "G8", status: "pass" },
-        { gate: "G9", status: "n/a", reason: "knowledge-only ticket" },
-      ],
+      results: [g4, { gate: "G8", status: "pass" }, { gate: "G9", status: "n/a", reason: "knowledge-only ticket" }],
       prKind,
       stdout: line("G9: n/a (knowledge-only ticket)"),
       stderr: "",
@@ -298,7 +420,7 @@ async function runG9(
           ? { gate: "G9", status: "pass" }
           : { gate: "G9", status: "fail", reason: replay.reason ?? "refactor replay failed" };
     return {
-      results: [{ gate: "G4", status: "pass" }, { gate: "G8", status: "pass" }, g9],
+      results: [g4, { gate: "G8", status: "pass" }, g9],
       prKind,
       refactorReplay: replay.refactorReplay,
       stdout: replay.ok ? line("G9: pass (refactor history)") : "",
@@ -306,12 +428,14 @@ async function runG9(
       code: replay.ok ? 0 : 1,
     };
   }
+  const policyInputs = await readBootstrapPolicyInputs(root, identity.baseSha, target);
   const replay = await runBehaviorReplay({
     cwd: root,
     baseSha: identity.baseSha,
     candidateSha: identity.evaluatedSha,
     config,
     changedFiles: policy.changedFiles,
+    policyInputs,
     host: options.host,
     env: options.env,
     timeoutMs: options.timeoutMs,
@@ -323,7 +447,7 @@ async function runG9(
         ? { gate: "G9", status: "pass" }
         : { gate: "G9", status: "fail", reason: replay.reason ?? "behavior replay failed" };
   return {
-    results: [{ gate: "G4", status: "pass" }, { gate: "G8", status: "pass" }, g9],
+    results: [g4, { gate: "G8", status: "pass" }, g9],
     prKind,
     behaviorReplay: replay.behaviorReplay,
     stdout: replay.ok ? line("G9: pass (regression sensitivity)") : "",
@@ -340,22 +464,36 @@ async function evaluateRequestedGate(
   target: GitOptions,
 ): Promise<Evaluation> {
   if (!options.gate || !IMPLEMENTED_GATES.has(options.gate)) {
-    return buildUnimplemented(options.gate, options.stage);
+    return buildPendingTicket06(options.gate, options.stage);
   }
+  const [baseEntries, candidateEntries] = await Promise.all([
+    lsTreeEntries(root, identity.baseSha, target),
+    lsTreeEntries(root, identity.evaluatedSha, target),
+  ]);
+  const baseSpecSlugs: string[] = [];
+  for (const entry of baseEntries ?? []) {
+    const match = BASE_SPEC_PATH.exec(entry.path);
+    if (match && REGULAR_FILE_MODE.test(entry.mode)) baseSpecSlugs.push(match[1]);
+  }
+  const preClassification = classifyBranch(identity.branch, {
+    baseSpecSlugs,
+    baseBranch: config.forge.baseBranch,
+    specTemplate: config.branches?.spec,
+    ticketTemplate: config.branches?.ticket,
+  });
   const ticketTemplate = config.branches?.ticket ?? "ticket/{slug}-{nn}";
-  const compiled = compileTicketBranch(ticketTemplate);
-  const isTicketBranch = compiled !== undefined && parseTicketBranch(compiled, identity.branch) !== undefined;
-  const traceability = isTicketBranch
-    ? await resolveTicketTraceability({
-        cwd: root,
-        branch: identity.branch,
-        baseSha: identity.baseSha,
-        candidateSha: identity.evaluatedSha,
-        trackerRoot: config.tracker?.root,
-        ticketTemplate,
-        target,
-      })
-    : undefined;
+  const traceability =
+    preClassification.kind === "ticket"
+      ? await resolveTicketTraceability({
+          cwd: root,
+          branch: identity.branch,
+          baseSha: identity.baseSha,
+          candidateSha: identity.evaluatedSha,
+          trackerRoot: config.tracker?.root,
+          ticketTemplate,
+          target,
+        })
+      : undefined;
   const resolution = traceability?.ok ? traceability.resolution : undefined;
   const policy = await evaluatePathPolicy({
     cwd: root,
@@ -370,8 +508,11 @@ async function evaluateRequestedGate(
     target,
   });
   const prKind = receiptPrKind(policy.classification);
-  if (policy.classification.kind === "spec" && existsSync(join(root, ".superman/ci/bootstrap.json"))) {
-    const inv = validatePolicyInventories({ root });
+  const hadBootstrap =
+    (baseEntries?.some((e) => e.path === BOOTSTRAP_PATH) ?? false) ||
+    (candidateEntries?.some((e) => e.path === BOOTSTRAP_PATH) ?? false);
+  if (policy.classification.kind === "spec" && hadBootstrap && candidateEntries) {
+    const inv = await validateSnapshotInventories(root, identity.evaluatedSha, candidateEntries, target);
     if (!inv.ok) {
       for (const message of inv.errors) policy.findings.push({ message });
       policy.status = "fail";
@@ -397,41 +538,58 @@ async function evaluateRequestedGate(
       code: 1,
     };
   }
+  if (resolution && candidateEntries && policy.changedFiles.includes(resolution.ticket)) {
+    const citationErrors = await checkChangedTicketCitations(
+      root,
+      identity.evaluatedSha,
+      resolution.ticket,
+      candidateEntries,
+      target,
+    );
+    if (citationErrors.length > 0) {
+      const detail = citationErrors.join("\n");
+      return {
+        results: [g4PassOrNa(policy), { gate: "G8", status: "fail", reason: detail }],
+        prKind,
+        stdout: "",
+        stderr: line(detail),
+        code: 1,
+      };
+    }
+  }
+  const g4 = g4PassOrNa(policy);
   if (options.gate === "G4") {
+    const isNa = g4.status === "n/a";
     return {
-      results: [{ gate: "G4", status: "pass" }],
+      results: [g4],
       prKind,
-      stdout: line("G4: pass"),
-      stderr: "",
-      code: 0,
+      stdout: isNa ? "" : line("G4: pass"),
+      stderr: isNa ? line("G4: n/a (", g4.reason ?? "not applicable", "); no passing gate result") : "",
+      code: isNa ? 1 : 0,
     };
   }
   if (options.gate === "G8") {
     if (policy.classification.kind !== "ticket") {
       const reason = `${policy.classification.kind}-kind`;
+      const results: ReceiptResultInput[] = [g4, { gate: "G8", status: "n/a", reason }];
+      const hasPass = results.some((r) => r.status === "pass");
       return {
-        results: [
-          { gate: "G4", status: "pass" },
-          { gate: "G8", status: "n/a", reason },
-        ],
+        results,
         prKind,
-        stdout: line("G8: n/a (", reason, ")"),
-        stderr: "",
-        code: 0,
+        stdout: hasPass ? line("G8: n/a (", reason, ")") : "",
+        stderr: hasPass ? "" : line("G8: n/a (", reason, "); no passing gate result"),
+        code: hasPass ? 0 : 1,
       };
     }
     return {
-      results: [
-        { gate: "G4", status: "pass" },
-        { gate: "G8", status: "pass" },
-      ],
+      results: [g4, { gate: "G8", status: "pass" }],
       prKind,
       stdout: line("G8: pass"),
       stderr: "",
       code: 0,
     };
   }
-  return runG9(root, config, identity, policy, resolution, options);
+  return runG9(root, config, identity, policy, resolution, options, target);
 }
 
 /** Runs scoped `superman gate pre-pr|ci` and writes a schema-valid `superman.receipt/1`. */
@@ -447,33 +605,54 @@ export async function runStageGate(options: GateRunnerOptions): Promise<GateRunn
   if (!repo.ok) return { code: 2, stdout: "", stderr: repo.stderr };
   const { root, config } = repo;
   const baseRef = options.base ?? `origin/${config.forge.baseBranch}`;
-  const resolved = await resolveIdentity(root, options.stage, baseRef, env, target);
-  if (!resolved.ok) return { code: resolved.code, stdout: "", stderr: line(label, ": ", resolved.error) };
-  const receiptFile = await resolveReceiptFile(
-    root,
-    options.stage,
-    resolved.identity.evaluatedSha,
-    startedAt,
-    options.receipt,
-    target,
-  );
+  const baseOut = await gitOut(root, ["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`], target);
+  if (!baseOut.ok)
+    return { code: 2, stdout: "", stderr: line(label, ": cannot resolve base ", baseRef, ": ", baseOut.stderr) };
+  const headOut = await gitOut(root, ["rev-parse", "--verify", "HEAD^{commit}"], target);
+  if (!headOut.ok) return { code: 2, stdout: "", stderr: line(label, ": cannot resolve HEAD: ", headOut.stderr) };
+  const baseSha = baseOut.stdout.trim();
+  const evaluatedSha = headOut.stdout.trim();
+  const branch = env.HEAD_REF || (await currentBranch(root, target));
+  const receiptFile = await resolveReceiptFile(root, options.stage, evaluatedSha, startedAt, options.receipt, target);
   if (!receiptFile.ok) return { code: 2, stdout: "", stderr: line(label, ": ", receiptFile.error) };
-  const evaluation = await evaluateRequestedGate(root, config, resolved.identity, options, target);
+
+  const tools = { superman: "0.0.0", node: process.versions.node };
+  const needsCi = options.stage === "ci" || env.GITHUB_ACTIONS === "true" || Boolean(env.GITHUB_EVENT_PATH);
+  let identity: HbmIdentity = { baseSha, headSha: evaluatedSha, testedMergeSha: evaluatedSha, evaluatedSha, branch };
+  let evaluation: Evaluation;
+  if (needsCi) {
+    const ci = await validateCiHbm(root, baseSha, evaluatedSha, branch, env, target);
+    if (!ci.ok) {
+      evaluation = {
+        results: [{ gate: "G9", status: "fail", reason: ci.error }],
+        stdout: "",
+        stderr: line(label, ": ", ci.error),
+        code: 1,
+      };
+    } else {
+      identity = ci.identity;
+      evaluation = await evaluateRequestedGate(root, config, identity, options, target);
+    }
+  } else {
+    evaluation = await evaluateRequestedGate(root, config, identity, options, target);
+  }
+
   const receiptInput: ReceiptInput = {
     kind: options.stage === "ci" ? "gate.ci" : "gate.pre-pr",
     repo: config.forge.repo,
-    baseSha: resolved.identity.baseSha,
-    headSha: resolved.identity.headSha,
-    testedMergeSha: resolved.identity.testedMergeSha,
-    evaluatedSha: resolved.identity.evaluatedSha,
-    branch: resolved.identity.branch || undefined,
+    baseSha: identity.baseSha,
+    headSha: identity.headSha,
+    testedMergeSha: identity.testedMergeSha,
+    evaluatedSha: identity.evaluatedSha,
+    branch: identity.branch || undefined,
     prKind: evaluation.prKind,
-    tools: { superman: "0.0.0" },
+    tools,
     results: evaluation.results,
     feedback: "partial",
     exitCode: evaluation.code,
     behaviorReplay: evaluation.behaviorReplay,
     refactorReplay: evaluation.refactorReplay,
+    verdict: evaluation.code === 0 ? "pass" : "fail",
     startedAt,
     durationMs: Math.max(0, Math.round(now().getTime() - started)),
   };

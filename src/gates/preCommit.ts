@@ -14,13 +14,13 @@ import { join, resolve } from "node:path";
 import type { SupermanConfig } from "../config.ts";
 import { type ExecHost, type ExecResult, exec } from "../exec.ts";
 import { currentBranch, type GitOptions, headSha, mergeParents, receiptDirectory, stagedEntries } from "../git.ts";
-import { branchMatches, compileTicketBranch, parseTicketBranch } from "../glob.ts";
+import { branchMatches } from "../glob.ts";
 import { line } from "../line.ts";
 import { type ReceiptInput, receiptDirectory as resolveReceiptDirectory, writeReceipt } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { runTool } from "../runTool.ts";
-import { effectiveProtectedPaths } from "./effectiveConfig.ts";
-import { evaluatePathPolicy } from "./pathPolicy.ts";
+import { effectiveProtectedPaths, lsTreeEntries, REGULAR_FILE_MODE } from "./effectiveConfig.ts";
+import { classifyBranch, evaluatePathPolicy } from "./pathPolicy.ts";
 import { type FieldChange, protectedFieldChanges } from "./protectedFields.ts";
 import { computeScope, duplicationPaths, lintPaths, testCommands } from "./scope.ts";
 import { resolveTicketTraceability } from "./traceability.ts";
@@ -227,7 +227,7 @@ async function gitValue(
 
 type StagedPolicyPreflight =
   | { mode: "fallback" }
-  | { mode: "pass"; g8: Check }
+  | { mode: "pass"; g4: Check; g8: Check }
   | { mode: "fail"; detail: RefusalDetail }
   | { mode: "error"; stderr: string };
 
@@ -291,9 +291,20 @@ async function stagedSnapshotPreflight(
     );
     if (!snapshotSha) return { mode: "error", stderr: line("gate pre-commit: cannot commit staged snapshot") };
     const snapTarget: GitOptions = { host: gitTarget.host, env: storeEnv };
+    const baseEntries = await lsTreeEntries(root, baseSha, snapTarget);
+    const baseSpecSlugs: string[] = [];
+    for (const entry of baseEntries ?? []) {
+      const match = /^\.scratch\/([^/]+)\/spec\.md$/u.exec(entry.path);
+      if (match && REGULAR_FILE_MODE.test(entry.mode)) baseSpecSlugs.push(match[1]);
+    }
     const ticketTemplate = config.branches?.ticket ?? "ticket/{slug}-{nn}";
-    const compiled = compileTicketBranch(ticketTemplate);
-    const isTicket = compiled !== undefined && parseTicketBranch(compiled, branch) !== undefined;
+    const preClass = classifyBranch(branch, {
+      baseSpecSlugs,
+      baseBranch: config.forge.baseBranch,
+      specTemplate: config.branches?.spec,
+      ticketTemplate,
+    });
+    const isTicket = preClass.kind === "ticket";
     const trace = isTicket
       ? await resolveTicketTraceability({
           cwd: root,
@@ -332,10 +343,14 @@ async function stagedSnapshotPreflight(
         detail: { reason: text, skipReason: "not run after a G4 policy failure", stderr: line(text) },
       };
     }
+    const g4: Check =
+      policy.status === "n/a"
+        ? skipped("G4", "post-merge run on main")
+        : { gate: "G4", status: "pass", reason: "staged snapshot", durationMs: 0 };
     const g8: Check = isTicket
       ? { gate: "G8", status: "pass", durationMs: 0 }
       : skipped("G8", `${policy.classification.kind}-kind`);
-    return { mode: "pass", g8 };
+    return { mode: "pass", g4, g8 };
   } finally {
     rmSync(storeDir, { recursive: true, force: true });
   }
@@ -442,12 +457,14 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
     fromTool("G2 typecheck", typecheckRun),
     testsRun ? fromTool("G2 tests", testsRun) : skipped("G2 tests", "no staged test targets"),
     knipRun ? fromTool("G3", knipRun) : skipped("G3", "disabled in config"),
-    {
-      gate: "G4",
-      status: "pass",
-      reason: preflight.mode === "pass" ? "staged snapshot" : "index scope",
-      durationMs: 0,
-    },
+    preflight.mode === "pass"
+      ? preflight.g4
+      : {
+          gate: "G4",
+          status: "pass",
+          reason: "index scope",
+          durationMs: 0,
+        },
     duplicationRun ? fromTool("G5", duplicationRun) : skipped("G5", "no staged source files"),
     ...(preflight.mode === "pass" ? [preflight.g8] : []),
     testsRun ? workingTreeG9(fromTool("G9", testsRun)) : skipped("G9", "no staged test targets"),

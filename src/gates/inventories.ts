@@ -157,12 +157,26 @@ function validateStageGates(stageName: string, rawGates: unknown, feedback: unkn
   }
 }
 
+function validateBootstrapTools(raw: unknown, errors: string[]): void {
+  const tools = asObject(raw);
+  if (tools === undefined || Object.keys(tools).length === 0) {
+    errors.push(`${BOOTSTRAP_PATH}: tools must be a non-empty JSON object`);
+    return;
+  }
+  for (const [name, version] of Object.entries(tools)) {
+    if (nonEmptyString(version) === undefined) {
+      errors.push(`${BOOTSTRAP_PATH}: tools.${name} must be a non-empty pinned version string`);
+    }
+  }
+}
+
 function validateStages(raw: unknown, errors: string[]): void {
   const stages = asObject(raw);
   if (stages === undefined) {
     errors.push(`${BOOTSTRAP_PATH}: stages must be a JSON object`);
     return;
   }
+  const stageGates = new Map<string, string>();
   for (const name of REQUIRED_STAGES) {
     const stage = asObject(stages[name]);
     if (stage === undefined) {
@@ -176,6 +190,12 @@ function validateStages(raw: unknown, errors: string[]): void {
       errors.push(`${BOOTSTRAP_PATH}: stage ${name} scope ${String(scope)} mismatches feedback ${feedback}`);
     }
     validateStageGates(name, gates, feedback, errors);
+    if (Array.isArray(gates)) stageGates.set(name, JSON.stringify(gates));
+  }
+  const prePr = stageGates.get("pre-pr");
+  const ci = stageGates.get("ci");
+  if (prePr !== undefined && ci !== undefined && prePr !== ci) {
+    errors.push(`${BOOTSTRAP_PATH}: pre-pr and ci stages must declare identical gate inventories`);
   }
 }
 
@@ -250,6 +270,15 @@ function validateBootstrapMutation(raw: unknown, readFile: Reader, errors: strin
   if (nonEmptyStringArray(mutation.scope) === undefined) {
     errors.push(`${BOOTSTRAP_PATH}: quality.mutation.scope must be a non-empty string array`);
   }
+  if (mutation.pullRequestScope !== undefined && nonEmptyStringArray(mutation.pullRequestScope) === undefined) {
+    errors.push(`${BOOTSTRAP_PATH}: quality.mutation.pullRequestScope must be a non-empty string array`);
+  }
+  if (mutation.budget !== undefined && positiveInteger(mutation.budget) === undefined) {
+    errors.push(`${BOOTSTRAP_PATH}: quality.mutation.budget must be a positive integer`);
+  }
+  if (mutation.concurrency !== undefined && positiveInteger(mutation.concurrency) === undefined) {
+    errors.push(`${BOOTSTRAP_PATH}: quality.mutation.concurrency must be a positive integer`);
+  }
   if (!Array.isArray(mutation.critical) || mutation.critical.length === 0) {
     errors.push(`${BOOTSTRAP_PATH}: quality.mutation.critical must be a non-empty array`);
     return;
@@ -264,6 +293,7 @@ function validateBootstrap(readFile: Reader, errors: string[]): void {
   const doc = readJsonObject(readFile, BOOTSTRAP_PATH, errors);
   if (doc === undefined) return;
   if (doc.version !== 1) errors.push(`${BOOTSTRAP_PATH}: version must be 1`);
+  if (doc.tools !== undefined) validateBootstrapTools(doc.tools, errors);
   validateUniqueExistingPaths(doc.policyInputs, `${BOOTSTRAP_PATH}: policyInputs`, readFile, errors);
   validateStages(doc.stages, errors);
   const quality = asObject(doc.quality);
@@ -277,7 +307,6 @@ function validateBootstrap(readFile: Reader, errors: string[]): void {
 }
 
 function validateCampaignFaults(rawFaults: unknown, anchor: string, label: string, errors: string[]): void {
-  if (rawFaults === undefined) return;
   if (!Array.isArray(rawFaults) || rawFaults.length === 0) {
     errors.push(`${CAMPAIGN_PATH}: ${label} faults must be a non-empty array`);
     return;

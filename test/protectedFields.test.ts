@@ -399,17 +399,23 @@ describe("protectedFieldChanges", () => {
     expect(await protectedFieldChanges(cwd, [entry("D", "package.json")], [FIELD], deletedWithSymlinkMode)).toEqual([]);
   });
 
-  test("rejects invalid tilde escapes and supports root empty pointer in staged mode", async () => {
+  test("rejects invalid tilde escapes and supports root empty pointer and RFC 6901 array indices in staged mode", async () => {
     const cwd = tmp();
     const host = fakeHost({
-      "HEAD:data.json": { stdout: '{"a":1}' },
-      ":0:data.json": { stdout: '{"a":2}' },
+      "HEAD:data.json": { stdout: '{"a":1,"items":["x","y"]}' },
+      ":0:data.json": { stdout: '{"a":2,"items":["z","y"]}' },
     });
     expect(
-      await protectedFieldChanges(cwd, [entry("M", "data.json")], [{ file: "data.json", pointers: ["", "/~2"] }], host),
+      await protectedFieldChanges(
+        cwd,
+        [entry("M", "data.json")],
+        [{ file: "data.json", pointers: ["", "/~2", "/items/0", "/items/1", "/items/9", "/items/bad"] }],
+        host,
+      ),
     ).toEqual([
       { file: "data.json", pointer: "/~2", reason: "invalid JSON pointer" },
       { file: "data.json", pointer: "" },
+      { file: "data.json", pointer: "/items/0" },
     ]);
   });
 });
@@ -598,6 +604,7 @@ describe("protectedFieldChangesForRevisions", () => {
     ).toEqual([
       { file: "package.json", pointer: "/~2", reason: "invalid JSON pointer" },
       { file: "package.json", pointer: "/custom" },
+      { file: "package.json", pointer: "/items/0" },
     ]);
 
     const addedAndDeletedHost = fakeHost({

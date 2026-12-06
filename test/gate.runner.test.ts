@@ -165,23 +165,23 @@ process.exit(pass ? 0 : 1);
 }
 
 describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
-  test("fails closed with GC03 unimplemented when --gate is omitted or targets a Ticket-06 gate", async () => {
+  test("fails closed when --gate is omitted or targets a Ticket-06 gate", async () => {
     const { cwd } = createRepo();
     git(cwd, "checkout", "-b", "ticket/demo-01");
     const omitted = await runStageGate({ cwd, stage: "pre-pr", host: nodeHost(), now: FIXED_NOW });
     expect(omitted.code).toBe(1);
-    expect(omitted.stderr).toContain("unimplemented");
+    expect(omitted.stderr).toContain("ticket 06");
     expect(omitted.receipt).toBeDefined();
     const omittedReceipt = JSON.parse(readFileSync(omitted.receipt as string, "utf8"));
     expect(omittedReceipt.verdict).toBe("fail");
     expect(omittedReceipt.results).toEqual([
-      { gate: "pre-pr", status: "fail", kind: "unimplemented", reason: expect.stringContaining("ticket 06") },
+      { gate: "pre-pr", status: "fail", reason: expect.stringContaining("ticket 06") },
     ]);
 
     const g6 = await runStageGate({ cwd, stage: "pre-pr", gate: "G6", host: nodeHost(), now: FIXED_NOW });
     expect(g6.code).toBe(1);
     const g6Receipt = JSON.parse(readFileSync(g6.receipt as string, "utf8"));
-    expect(g6Receipt.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "unimplemented" });
+    expect(g6Receipt.results[0]).toMatchObject({ gate: "G6", status: "fail" });
   });
 
   test("G4 passes on valid ticket, spec, chore/skills, chore/wiki, and main branches and fails 1-line on unknown branch", async () => {
@@ -203,6 +203,20 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
     expect(unknown.code).toBe(1);
     expect(unknown.stderr.trim().split("\n")).toHaveLength(1);
     expect(unknown.stderr).toContain("weird/branch");
+
+    // Single-digit ticket branch fails G4 (unknown branch), never G8
+    git(cwd, "checkout", "-b", "ticket/demo-1");
+    const singleDigit = await runStageGate({ cwd, stage: "pre-pr", gate: "G4", host: nodeHost(), now: FIXED_NOW });
+    expect(singleDigit.code).toBe(1);
+    const singleReceipt = JSON.parse(readFileSync(singleDigit.receipt as string, "utf8"));
+    expect(singleReceipt.results[0].gate).toBe("G4");
+
+    // On main, G4 reports n/a (never pass)
+    git(cwd, "checkout", "main");
+    const onMain = await runStageGate({ cwd, stage: "pre-pr", gate: "G4", host: nodeHost(), now: FIXED_NOW });
+    expect(onMain.code).toBe(1);
+    const mainReceipt = JSON.parse(readFileSync(onMain.receipt as string, "utf8"));
+    expect(mainReceipt.results).toEqual([{ gate: "G4", status: "n/a", reason: "post-merge run on main" }]);
   });
 
   test("G8 verifies approved-base ticket Status-only edits, brought tickets, and spec/chore n/a", async () => {
@@ -399,6 +413,10 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
       });
       expect(ciMismatch.code).toBe(1);
       expect(ciMismatch.stderr).toContain("H/B/M");
+      expect(ciMismatch.receipt).toBeDefined();
+      const mismatchReceipt = JSON.parse(readFileSync(ciMismatch.receipt as string, "utf8"));
+      expect(mismatchReceipt.verdict).toBe("fail");
+      expect(mismatchReceipt.kind).toBe("gate.ci");
     } finally {
       rmSync(eventPath, { force: true });
     }
@@ -469,5 +487,42 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
     });
     expect(missing.code).toBe(2);
     expect(missing.stderr).toContain("cannot resolve base");
+  });
+
+  test("spec PR validates inventories from evaluatedSha snapshot (failing closed if bootstrap.json deleted) and G8 checks changed ticket citations", async () => {
+    const { cwd } = createRepo({ includeTicket: false });
+    writeFile(cwd, ".superman/ci/bootstrap.json", JSON.stringify({ version: 1 }));
+    git(cwd, "add", ".superman/ci/bootstrap.json");
+    git(cwd, "commit", "-m", "add invalid bootstrap");
+    const baseSha = git(cwd, "rev-parse", "HEAD");
+    git(cwd, "update-ref", "refs/remotes/origin/main", baseSha);
+
+    git(cwd, "checkout", "-b", "spec/demo-inv");
+    rmSync(join(cwd, ".superman/ci/bootstrap.json"));
+    git(cwd, "add", "-u");
+    git(cwd, "commit", "-m", "delete bootstrap");
+    // Even if disk has a valid file untracked, evaluatedSha snapshot lacks it -> fails closed!
+    const deletedRes = await runStageGate({ cwd, stage: "pre-pr", gate: "G4", host: nodeHost(), now: FIXED_NOW });
+    expect(deletedRes.code).toBe(1);
+    expect(deletedRes.stderr).toContain("bootstrap.json");
+
+    const citeRepo = createRepo({ includeTicket: false });
+    git(citeRepo.cwd, "checkout", "-b", "ticket/demo-03");
+    writeFile(
+      citeRepo.cwd,
+      ".scratch/demo/issues/03-bad-cite.md",
+      "# 03: Bad Cite\n\n**Blocked by:** None\n\n**Status:** resolved\n\n**Kind:** behavior\n\nSee [missing](../does-not-exist.md).\n",
+    );
+    git(citeRepo.cwd, "add", ".scratch/demo/issues/03-bad-cite.md");
+    git(citeRepo.cwd, "commit", "-m", "bring ticket 03 with broken link");
+    const badCite = await runStageGate({
+      cwd: citeRepo.cwd,
+      stage: "pre-pr",
+      gate: "G8",
+      host: nodeHost(),
+      now: FIXED_NOW,
+    });
+    expect(badCite.code).toBe(1);
+    expect(badCite.stderr).toContain("does-not-exist.md");
   });
 });
