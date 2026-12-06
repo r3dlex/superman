@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, parse, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { runOwned } from "../../ci/replay.ts";
+import { runOwned } from "../../ci/raw-fixture.ts";
 import { denoPermissions } from "../exec.ts";
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");

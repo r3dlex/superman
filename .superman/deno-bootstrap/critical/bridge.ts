@@ -2,7 +2,7 @@
 //
 // A critical case runs under Vitest, so under Node, and its subject is an
 // operational Deno module. The bridge launches actual Deno through the owned
-// child seam (`.superman/ci/replay.ts` `runOwned`; SUP-002 keeps
+// child seam (`.superman/ci/raw-fixture.ts` `runOwned`; SUP-002 keeps
 // `node:child_process` out of this root), with the operational launch flags.
 // Inside the child a generated bridge program, written outside the Deno root,
 // activates the mutant the runner asked for and arms Stryker's hit counter
@@ -15,12 +15,12 @@
 // Not a gate and not an operational module: excluded from the coverage
 // inventory, outside every mutation span.
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { onTestFinished } from "vitest";
-import { runOwned } from "../../ci/replay.ts";
+import { runOwned } from "../../ci/raw-fixture.ts";
 
 /** The Deno root the case's subject belongs to: the snapshot's, when the runner measures one. */
 export const DENO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -133,7 +133,7 @@ function required(name: string): string {
 
 /** An owned temporary directory, removed when the case finishes whatever it found. */
 export function ownedDirectory(prefix: string): string {
-  const path = mkdtempSync(join(tmpdir(), `superman-critical-${prefix}-`));
+  const path = realpathSync(mkdtempSync(join(tmpdir(), `superman-critical-${prefix}-`)));
   onTestFinished(() => rmSync(path, { recursive: true, force: true }));
   return path;
 }

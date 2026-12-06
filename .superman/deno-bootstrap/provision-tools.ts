@@ -12,13 +12,15 @@
 // workflow environment on its own. The external runtime identities — the
 // platform, the asset URLs, the digests and the tool versions — are the
 // declared ones, unchanged.
+import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { zipContent, zipEntry } from "../ci/extract-zip.ts";
 import { execFileSync } from "./exec.ts";
 
 /** A declared, checksum-locked external asset. */
-export type Asset = { url: string; sha256: string };
+export type Asset = { url: string; sha256: string; binarySha256?: string };
 
 /** The reviewed asset policy: a tool's identity and its per-platform assets. */
 export type AssetPolicy = Record<string, { version?: string } & Record<string, Asset | undefined>>;
@@ -94,10 +96,24 @@ export async function provisionTools(options: ProvisionOptions): Promise<Provisi
     if (digest !== asset.sha256) throw new Error(`${tool} checksum mismatch`);
     const toolDirectory = join(directory, `superman-${tool}`);
     mkdirSync(toolDirectory, { recursive: true });
-    const archive = join(toolDirectory, "asset.tar.gz");
+    // The Deno release archives are zips; the archgate and trivy assets are
+    // tarballs. Both are checksum-locked before extraction.
+    const zipped = asset.url.endsWith(".zip");
+    const archive = join(toolDirectory, zipped ? "asset.zip" : "asset.tar.gz");
     writeFileSync(archive, bytes);
-    execFileSync("tar", ["-xzf", archive, "-C", toolDirectory], { env, encoding: "utf8", shell: false });
     const binary = join(toolDirectory, tool);
+    if (zipped) {
+      const buffer = Buffer.from(bytes);
+      const entry = zipEntry(buffer, tool);
+      if (!entry) throw new Error(`${tool} is not in the downloaded archive`);
+      // These are executables, and the archive's own mode is not guaranteed to
+      // record that, so the executable bit is set here.
+      writeFileSync(binary, zipContent(buffer, entry), { mode: 0o755 });
+    } else execFileSync("tar", ["-xzf", archive, "-C", toolDirectory], { env, encoding: "utf8", shell: false });
+    if (asset.binarySha256) {
+      const binaryDigest = createHash("sha256").update(readFileSync(binary)).digest("hex");
+      if (binaryDigest !== asset.binarySha256) throw new Error(`${tool} executable checksum mismatch: ${binaryDigest}`);
+    }
     // The CI step reads the binary's version and prints it. The provisioned
     // bytes are already bound by the asset digest, so the version is reported
     // rather than refused: a check here would be a stronger policy than the
@@ -105,6 +121,7 @@ export async function provisionTools(options: ProvisionOptions): Promise<Provisi
     const version = execFileSync(binary, ["--version"], { env, encoding: "utf8", shell: false }).trim();
     if (authority) {
       appendFileSync(authority.environment, `${tool.toUpperCase()}_BIN=${binary}\n`);
+      if (tool === "deno") appendFileSync(authority.environment, `SUPERMAN_DENO_BIN=${binary}\n`);
       appendFileSync(authority.path, `${toolDirectory}\n`);
     }
     provisioned.push({ tool, version, expected: declared?.version ?? null, directory: toolDirectory, binary, digest });

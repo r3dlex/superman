@@ -32,9 +32,7 @@ import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import sup008 from "../../../.archgate/adrs/SUP-008-tests-through-superman.rules.ts";
 import sup010 from "../../../.archgate/adrs/SUP-010-per-runner-pnpm-install.rules.ts";
-import { fixtureEnvironment } from "../../ci/fixture-env.ts";
-import { fixture } from "../../ci/raw-fixture.ts";
-import { runOwned } from "../../ci/replay.ts";
+import { fixture, fixtureEnvironment, runOwned } from "../../ci/raw-fixture.ts";
 import { DENO_LAUNCH_FLAGS, denoPermissions } from "../exec.ts";
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");

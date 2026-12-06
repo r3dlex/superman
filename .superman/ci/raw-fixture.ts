@@ -1,11 +1,12 @@
 // Shared fixtures exercise only the protected raw-gates process seam.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, type SpawnSyncOptionsWithStringEncoding, spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -16,7 +17,96 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { fixtureEnvironment } from "./fixture-env.ts";
+
+/** Fixtures must never inherit a caller's repository, index, config or templates. */
+export function fixtureEnvironment(): Record<string, string | undefined> {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (
+      /^(?:GIT_|GITHUB_|GH_|SUPERMAN_APP_)/u.test(key) ||
+      ["HEAD_SHA", "BASE_SHA", "HEAD_REF", "BASE_REF"].includes(key)
+    )
+      delete env[key];
+  }
+  return { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+}
+
+/**
+ * An owned child is always bounded: an unbounded child outlives the run that
+ * started it, and the run cannot finish while it is alive. The bound is part
+ * of the caller's contract, so every owned child is given one.
+ */
+export function runOwned(
+  command: string,
+  args: string[],
+  options: SpawnSyncOptionsWithStringEncoding & { timeout: number },
+) {
+  const ownedOptions: SpawnSyncOptionsWithStringEncoding & { detached: boolean } = {
+    ...options,
+    detached: true,
+    killSignal: "SIGKILL",
+  };
+  ownedOptions.timeout = options.timeout;
+  const result = spawnSync(command, args, ownedOptions);
+  if (result.pid) {
+    try {
+      process.kill(-result.pid, "SIGKILL");
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ESRCH" && code !== "EPERM") throw error;
+    }
+  }
+  return result;
+}
+
+/** Link the repository's installed modules and named binaries into an owned snapshot. */
+function linkTools(root: string, path: string, binaries: Record<string, string>): void {
+  const modulesDir = join(path, "node_modules");
+  mkdirSync(modulesDir);
+  for (const item of readdirSync(join(root, "node_modules"))) {
+    if (!item.startsWith("."))
+      symlinkSync(realpathSync(join(root, "node_modules", item)), join(modulesDir, item), "dir");
+  }
+  mkdirSync(join(modulesDir, ".bin"));
+  const bin = join(root, "node_modules", ".bin");
+  if (existsSync(bin)) {
+    for (const command of readdirSync(bin)) {
+      const link = join(modulesDir, ".bin", command);
+      if (!existsSync(link)) symlinkSync(realpathSync(join(bin, command)), link);
+    }
+  }
+  for (const [command, file] of Object.entries(binaries)) {
+    const link = join(modulesDir, ".bin", command);
+    rmSync(link, { force: true });
+    symlinkSync(realpathSync(join(root, "node_modules", file)), link);
+  }
+}
+
+/** Materialise an owned snapshot of one committed revision outside the caller's checkout. */
+export function ownedSnapshot(
+  root: string,
+  temporary: string,
+  name: string,
+  sha: string,
+  env: NodeJS.ProcessEnv,
+  binaries: Record<string, string> = { vitest: "vitest/vitest.mjs", tsrs: "tsrs/bin/tsrs" },
+): string {
+  const path = join(temporary, name);
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "init.templateDir=", ...args], {
+      cwd: temporary,
+      env,
+      encoding: "utf8",
+      shell: false,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  git("clone", "--quiet", "--no-checkout", "--no-hardlinks", "--", root, path);
+  git("-C", path, "read-tree", sha);
+  git("-C", path, "checkout-index", "--all");
+  git("-C", path, "update-ref", "--no-deref", "HEAD", sha);
+  linkTools(root, path, binaries);
+  return path;
+}
 
 // The fixture's own directory, read the way both runtimes read it: the
 // Deno twin loads this module too, and under Deno the dirname is optional.

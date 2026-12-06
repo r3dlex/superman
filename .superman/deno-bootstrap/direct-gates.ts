@@ -29,14 +29,19 @@ export type FailureKind =
   | "stale-report"
   | "skipped-required-work"
   | "policy-refusal"
-  | "critical-survivor";
+  | "critical-survivor"
+  | "mutation-survivor"
+  | "slow-lane-required";
 
 export class GateFailure extends Error {
   readonly kind: FailureKind;
-  constructor(kind: FailureKind, message: string) {
+  /** Fields the failed result records in the receipt beside its reason. */
+  readonly evidence?: Record<string, unknown>;
+  constructor(kind: FailureKind, message: string, evidence?: Record<string, unknown>) {
     super(message);
     this.name = "GateFailure";
     this.kind = kind;
+    if (evidence) this.evidence = evidence;
   }
 }
 
@@ -44,7 +49,7 @@ export function failureKind(error: unknown): FailureKind | undefined {
   return error instanceof GateFailure ? error.kind : undefined;
 }
 
-type GateStage = "pre-commit" | "pre-pr" | "ci" | "scoped";
+type GateStage = "pre-commit" | "pre-pr" | "ci" | "nightly" | "scoped";
 export type GateResult = { gate: string; status: "pass" | "n/a"; reason?: string; [key: string]: unknown };
 export type GateContext = {
   root: string;
@@ -161,11 +166,14 @@ const DENO_CHECK_PROFILE: PermissionProfile = {};
  * the graph was entered at and every module the check covered, so a reader
  * can see that the check was over the whole graph and not one module.
  */
+type DenoProductCheck = { status: "pass"; modules: string[] } | { status: "n/a"; reason: string };
+
 type DenoCheckEvidence = {
   runtime: { executable: string; version: string };
   entryPoints: string[];
   modules: string[];
   scope: "the whole Deno operational graph";
+  product?: DenoProductCheck;
 };
 
 /**
@@ -258,32 +266,26 @@ function parseDenoVersion(output: string): string {
 }
 
 /**
- * The Deno version the Deno root's own CI template declares.
+ * The Deno version the reviewed tool-asset policy declares.
  *
- * The template is the Deno root's reviewed declaration of the pinned
- * runtime: every native leg names the same version. A template that
- * declares no version, or more than one, is refused rather than guessed at.
+ * `.superman/ci/tool-assets.json` is the evaluator's own reviewed declaration
+ * of the pinned Deno binary, the same declaration CI installs from. A missing
+ * or invalid declaration is refused rather than guessed at.
  */
 function reviewedDenoVersion(root: string): string {
-  const template = join(root, "ci.template.yml");
-  if (!existsSync(template))
+  const assetsPath = join(root, "..", "ci", "tool-assets.json");
+  if (!existsSync(assetsPath))
     throw new GateFailure(
       "policy-refusal",
-      "G2: the Deno root declares no CI template; the pinned Deno version is unreviewed",
+      "G2: .superman/ci/tool-assets.json is missing; the pinned Deno version is unreviewed",
     );
-  const declared = [
-    ...new Set(
-      [...readFileSync(template, "utf8").matchAll(/^\s*deno_version:\s*"?(\d+\.\d+\.\d+)"?\s*$/gmu)].map(
-        (match) => match[1],
-      ),
-    ),
-  ];
-  if (declared.length !== 1)
+  const declared = (JSON.parse(readFileSync(assetsPath, "utf8")) as { deno?: { version?: unknown } }).deno?.version;
+  if (typeof declared !== "string" || !/^\d+\.\d+\.\d+$/u.test(declared))
     throw new GateFailure(
       "policy-refusal",
-      `G2: the Deno root's CI template declares ${declared.length} pinned Deno versions: ${declared.join(", ") || "none"}`,
+      `G2: .superman/ci/tool-assets.json declares no valid pinned Deno version: ${JSON.stringify(declared)}`,
     );
-  return declared[0];
+  return declared;
 }
 
 /**
@@ -309,7 +311,7 @@ async function denoGraphCheck(ctx: GateContext): Promise<DenoCheckEvidence> {
     ...denoPermissions(DENO_CHECK_PROFILE),
     ...graph.entryPoints.map((file) => join(here, file)),
   ];
-  const result = await runTool(ctx, argv);
+  const result = await runTool({ ...ctx, env: { ...ctx.env, NO_COLOR: "1" } }, argv);
   if (result.error) throw toolFailure(argv, result);
   if (result.status !== 0 || result.signal)
     throw new GateFailure(
@@ -322,6 +324,28 @@ async function denoGraphCheck(ctx: GateContext): Promise<DenoCheckEvidence> {
     modules: graph.modules,
     scope: "the whole Deno operational graph",
   };
+}
+
+/**
+ * G2's supplemental `deno check` over product source (§5.4, ADR 0008).
+ *
+ * tsrs checks the Node graph; product source also runs under Deno, whose
+ * types differ, so the pinned Deno type-checks every tracked non-test
+ * `src/**\/*.ts` module. Without product source there is nothing to check,
+ * never a pass.
+ */
+async function denoProductCheck(ctx: GateContext, runtime: string, sources: string[]): Promise<DenoProductCheck> {
+  if (!sources.length) return { status: "n/a", reason: "no product source (no tracked non-test src/**/*.ts)" };
+  const argv = [runtime, "check", ...DENO_CHECK_FLAGS, ...denoPermissions(DENO_CHECK_PROFILE), ...sources];
+  // Deno colours its diagnostics even into a pipe; the receipt keeps the text.
+  const result = await runTool({ ...ctx, env: { ...ctx.env, NO_COLOR: "1" } }, argv);
+  if (result.error) throw toolFailure(argv, result);
+  if (result.status !== 0 || result.signal)
+    throw new GateFailure(
+      "failed-command",
+      `G2: deno check failed (${result.status ?? result.signal}):\n${result.stdout ?? ""}${result.stderr ?? ""}`,
+    );
+  return { status: "pass", modules: sources };
 }
 
 /** Strip the reporter's terminal escapes and read the first JSON document. */
@@ -563,11 +587,12 @@ export async function directGate(gate: string, ctx: GateContext): Promise<GateRe
       )
     )
       throw new GateFailure("policy-refusal", "G11: Trivy ignore/config files are forbidden");
-    // CI delegates the scan to the required linux-x64 leg. A full local
-    // pre-PR run has no other leg to delegate to: it runs the scan itself.
+    // CI and the nightly delegate the scan to the required linux-x64 leg, the
+    // one leg the workflow installs Trivy on. A full local pre-PR run has no
+    // other leg to delegate to: it runs the scan itself.
     // The runtime names its architecture the way Deno does; the Node original
     // spells the same architecture "x64".
-    if (ctx.stage === "ci" && !(Deno.build.os === "linux" && Deno.build.arch === "x86_64"))
+    if ((ctx.stage === "ci" || ctx.stage === "nightly") && !(Deno.build.os === "linux" && Deno.build.arch === "x86_64"))
       return {
         gate,
         status: "n/a",
@@ -906,6 +931,13 @@ export async function directGate(gate: string, ctx: GateContext): Promise<GateRe
     .split("\0")
     .filter(Boolean);
   const tests = files.filter((file) => policy.test.files.some((glob: string) => matchesGlob(file, glob)));
+  if (ctx.scope !== "staged") {
+    denoCheck.product = await denoProductCheck(
+      ctx,
+      denoCheck.runtime.executable,
+      files.filter((file) => matchesGlob(file, "src/**/*.ts") && !tests.includes(file)),
+    );
+  }
   if (!tests.length) {
     if (files.some((file) => file.startsWith("src/")))
       throw new Error("G2: product source exists without a test suite");

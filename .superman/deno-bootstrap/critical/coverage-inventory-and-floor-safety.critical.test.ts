@@ -21,7 +21,7 @@ const SNAPSHOT = join(DENO_ROOT, "../..");
  */
 const SUITE = `import assert from "node:assert/strict";
 import { test } from "node:test";
-import { runOwned } from ${JSON.stringify(pathToFileURL(join(SNAPSHOT, ".superman/ci/replay.ts")).href)};
+import { runOwned } from ${JSON.stringify(pathToFileURL(join(SNAPSHOT, ".superman/ci/raw-fixture.ts")).href)};
 test("the member runs under Deno", () => {
   const member = new URL("../value.ts", import.meta.url).pathname;
   const run = runOwned(process.env.FIXTURE_DENO ?? "", ["run", ...${JSON.stringify(LAUNCH_FLAGS)}, member], {
