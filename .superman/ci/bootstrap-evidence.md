@@ -3121,7 +3121,9 @@ Full report SHA-256s (measurement / control):
 ### Whole-scope Deno G5/G6 baseline refresh (Step 2)
 
 - **G5 (Deno `raw-gates.ts --stage pre-pr --base origin/main --gate G5` under `ci.yml` `env -i` allowlist at `bc66e3e`):** `pass` (`verified first-baseline initialization`), `sources: 47`, `lines: 8767`, `tokens: 65643`, `clones: 0`, `jscpdPct: 0`, `qualityInputsHash: de297df02750df4aedb7a6ea528c52daad9ee5ad0f88dd4c18f78258b47e1f45`.
-- **G6 whole-scope measurement (all 47 `src/**/*.ts` files, `stryker.config.json --inPlace --force --concurrency 4`, `darwin-arm64`, 32m 31s):** `10,198` instrumented (`6,925` measured + `3,273` excluded), **`6,607` Killed**, `285` Survived, `14` NoCoverage, **`19` Timeout** (100% confirmed `Hit limit reached`, matching all 16 PR #9 + 3 PR #23 `src/forge.ts` approved temporal dispositions), `0` CompileError/RuntimeError/Ignored/Pending; exact `mutationScore` = **`95.40794223826715`** (`6607 / 6925`, tightening from `92.16106742911603` [`3868 / 4197`]). Live Linux-x64 `g6-slow` CI executes the full Deno `raw-gates.ts --stage ci --gate G6 --mutation-lane slow` verification against this exact recorded score.
+- **G6 whole-scope measurement (all 47 `src/**/*.ts` files, `stryker.config.json --inPlace --force --concurrency 4`):**
+  - Local `darwin-arm64` run (32m 31s): `10,198` instrumented (`6,925` measured + `3,273` excluded), `6,607` Killed, `285` Survived, `14` NoCoverage, `19` Timeout (100% confirmed `Hit limit reached`, matching all 16 PR #9 + 3 PR #23 `src/forge.ts` approved temporal dispositions), `0` CompileError/RuntimeError/Ignored/Pending (`95.40794223826715`).
+  - Canonical Linux-x64 Deno `g6-slow` CI run `47698229055` (job `146236025073`, 18m 48s under `env -i`): **`6,606 / 6,925` Killed = `95.39350180505416`** (1-mutant platform delta vs `darwin-arm64`, strictly ≤ `darwin-arm64` so both platforms satisfy the floor; tightening from `92.16106742911603` [`3868 / 4197`]). `superman.ratchet.json` records the canonical Linux-x64 `g6-slow` measurement (`95.39350180505416`).
 
 ### Multi-inventory coverage and `env -i` verification (Q1, Q2, Q4, Q5)
 
