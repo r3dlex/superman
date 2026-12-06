@@ -3079,3 +3079,54 @@ This append changes no threshold, floor, pin, workflow, protected field or admis
 **The first product baseline.** `spec/superman-v0--baselines` writes `superman.ratchet.json` through the spec-kind first-baseline path (decision 12): jscpdPct 0 and mutationScore 100 from the table, and qualityInputsHash `4f063bd1bae6fcfbcb1b3950246c488f1c37428fc121df950f96440fe3be4c96`, that head's own measured identity. It differs from ticket 01's `58cafa09…` because `coverage.json`, a declared policy input, gained `test/**` (`f54391c`). Without the file, G5 and G6 at `f54391c` refused: "reviewed superman.ratchet.json is missing; first-source baseline follow-up required". With it (`509a5a0`, tree `3a246779…`), both report "verified first-baseline initialization" (receipts sha256 `84bf1e0e…` G5 and `770bec5a…` G6, darwin-arm64), and the gates check all three values against their own measurement.
 
 **Scope.** Ticket 01's numbers come from its local darwin-arm64 pre-PR receipt and the three required legs of one CI run; the first-baseline receipts are local darwin-arm64 only. This entry records a baseline and a changed policy input (`coverage.json`). The non-admitting Deno candidate hashes its own checker, so it reports a different identity until the Deno cutover.
+
+## 2026-12-06 — Deno cutover Gate 1 decisions (Q1–Q5) and parameterized M02/M03/M08 critical mutation campaign
+
+**Measured commit:** `b0292906923c9e9057ee6963f3d9382fcbbc1b28` on `spec/superman-v0-deno-cutover` (snapshot digest `a76e04e33b637b550082b81c9472f9853e661b83806da92c923f4eb00188d3ba`, 61 archived files from `.superman`, `package.json`, `pnpm-lock.yaml`). Host: `darwin-arm64`, Deno `2.9.8` (resolved dynamically from `.superman/ci/tool-assets.json` for `${process.platform}-${process.arch}`), Node `v26.14.0`, Vitest `5.0.5`, Stryker `10.1.1`, Archgate `0.61.0`, Trivy `0.76.1`.
+
+### Parameterized 8-group critical mutation campaign (Q3 / M02 / M03 / M08)
+
+`.scratch/superman-v0/critical-campaign.host.test.ts` no longer hardcodes `darwin-arm64`'s Deno SHA-256; it resolves `deno.version` and `deno["${process.platform}-${process.arch}"].binarySha256` from `.superman/ci/tool-assets.json` (fail-closed on unsupported platforms) and verifies the snapshot's `tool-assets.json` matches. Every span in `.superman/ci/critical-campaign.json` resolves uniquely against `.superman/deno-bootstrap/*.ts`.
+
+Full native `darwin-arm64` run (`node --test .scratch/superman-v0/critical-campaign.host.test.ts`): **11 passed / 0 failed / 0 skipped** (`749.5s`), **63/63** mandatory critical mutants `Killed`, **0** `Survived`, **0** `NoCoverage`, **0** invalid statuses (`RuntimeError`, `CompileError`, `Timeout`, `Ignored`, `Pending`), overlapping Stryker workers observed (`88673:1~88674:0`), and every owned temporary root removed.
+
+| Group | Span(s) in `.superman/deno-bootstrap/` | Healthy | Killed | Report SHA-256 | Control report SHA-256 | Survivor control (named fault without intended assertion) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `policy-selection-and-result-completeness` | `raw-gates.ts:529:29-529:73` | 2/2 | 7/7 | `c8a42641d06eb591…` | `b906ff42dbc30502…` | `raw-gates.ts#4`: `Survived` (no killer) |
+| `hbm-artifact-identity-and-receipt-safety` | `raw-gates.ts:386:10-386:94` | 6/6 | 11/11 | `870ed25c4bb85e53…` | `43d57ab41654ac37…` | `raw-gates.ts#1`: no longer killed by named case (killed by sibling third-parent case) |
+| `policy-preflight-and-tool-routing` | `direct-gates.ts:446:6-446:50` | 3/3 | 9/9 | `e467d2af23f8f2a0…` | `dfab720f5288a03a…` | `direct-gates.ts#1`: `Survived` (no killer) |
+| `coverage-inventory-and-floor-safety` | `coverage.ts:781:4-781:113`, `coverage.ts:1189:10-1189:70` | 3/3 | 10/10 | `3456be3de3f7cf30…` | `ec3b9836bda2930e…` | `coverage.ts#2`: `Survived` (no killer) |
+| `duplication-and-mutation-evidence` | `quality.ts:1591:6-1591:40` | 3/3 | 7/7 | `5f36d5786e425043…` | `abbf8d496eee2bfa…` | `quality.ts#1`: no longer killed by named case (killed by sibling line-floor case) |
+| `protected-path-and-traceability-policy` | `pr-policy.ts:718:17-718:98` | 4/4 | 6/6 | `e2a1783df45c7f0e…` | `e2e721e3b1373ee7…` | `pr-policy.ts#1`: no longer killed by named case (killed by sibling extends-input case) |
+| `approval-and-credential-boundaries` | `fixture-env.ts:6:6-7:68`, `raw-gates.ts:328:2-328:24` | 3/3 | 10/10 | `c94b590ab8235ebb…` | `08ffd7809390210e…` | `fixture-env.ts#1`: `Survived` (no killer) |
+| `path-and-process-safety` | `exec.ts:376:8-378:5` | 1/1 | 3/3 | `1065c7be8f0eede4…` | `21a09be6d4176897…` | `exec.ts#0`: `Survived` (no killer) |
+
+Full report SHA-256s (measurement / control):
+
+- `policy-selection-and-result-completeness`: `c8a42641d06eb591723744864bbb778efaa105126a0eb53e217935ea67543640` / `b906ff42dbc30502787247711c6ef2fa03c43cb3221e6c084cb0edc85337f10f`
+- `hbm-artifact-identity-and-receipt-safety`: `870ed25c4bb85e53e3a9d8b6411cb62a3a1a15fb46503fe0a92354287cd2381b` / `43d57ab41654ac3727a9a5242c7c7a6aa1d3014412d42b04930a3e4c15da6fcc`
+- `policy-preflight-and-tool-routing`: `e467d2af23f8f2a0f0885d3c955726f12aa3ecd14253526a1d08aca212de0438` / `dfab720f5288a03a7208054d27b39e6a750215bbec72171b69d5d7644cd34396`
+- `coverage-inventory-and-floor-safety`: `3456be3de3f7cf30d2e136e9adde12a58793186d7e2d3022ac548430f03f5810` / `ec3b9836bda2930e0422b37b24b53f0e5eeb2824ab94012f18bfa77511e7c17d`
+- `duplication-and-mutation-evidence`: `5f36d5786e4250432b3edd7736f9d4809ac8527059777e360374b5cad38200ec` / `abbf8d496eee2bfa81fb40eb6e4b8d7b1bb570b5577e0dddb026c2105c46c9fe`
+- `protected-path-and-traceability-policy`: `e2a1783df45c7f0e83fa925450a3f1f69c9fd8dab83528d30ea9d24e5dddbb69` / `e2e721e3b1373ee715f31404b8c5dfbbfff1f67db66183adb1d66d6300cf3b2f`
+- `approval-and-credential-boundaries`: `c94b590ab8235ebb709489b52771cafbb3991590ae0e885077f551053fe18460` / `08ffd7809390210ea6b393f0c68a23074f7761b44b371bc9752e27b8a7b4d04c`
+- `path-and-process-safety`: `1065c7be8f0eede4f6ace9554a79b7a88a0da2454c242019700350b3fd5e12fe` / `21a09be6d4176897b89b0778b0d5799320e5d955436654e9d4833a764456777c`
+
+### M02 / M03 / M08 review summary and remaining cutover scope
+
+- **M02 (runtime bridge and boundary controls):** Verified freshly on `darwin-arm64` at `b029290` across all 8 groups including the native process-group termination control (`path-and-process-safety` over `exec.ts:376:8-378:5`). The host script now resolves platform binary digests dynamically from `.superman/ci/tool-assets.json`, unblocking native `ubuntu-24.04` and `ubuntu-24.04-arm` execution without hardcoded host hashes.
+- **M03 (bounded critical mutation campaign):** **63/63** mandatory critical mutants killed on `darwin-arm64` at `b029290`, zero survivors, zero unexecuted (`NoCoverage`) or invalid outcomes, every intended kill pattern matched, and every survivor control proved the named case stops killing its named fault when the intended assertion is removed. Hosted Linux-x64 canonical campaign and native Linux-arm64 group-8 execution remain hosted-CI leg evidence.
+- **M08 (raw-outcome review and Step 2 handoff):** All 63 raw mutant outcomes and 8 control outcomes are recorded above for human review. Remaining Step 2 work on this branch (explicitly deferred from Q1–Q5): record `.superman/deno-bootstrap/quality-baseline.json`, refresh `superman.ratchet.json` (`qualityInputsHash` and whole-scope Deno G6 baseline), and refresh the four stale assumption file digests in `.superman/ci/mutation-dispositions.json` (`src/receipt.ts`, `.superman/ci/tool-assets.json`, `src/git.ts`, `src/glob.ts`).
+
+### Multi-inventory coverage and `env -i` verification (Q1, Q2, Q4, Q5)
+
+Executed `.superman/deno-bootstrap/coverage.ts --mode incremental`, `.superman/deno-bootstrap/pr-policy.ts`, and `.superman/deno-bootstrap/raw-gates.ts --stage pre-pr` under the exact `.github/workflows/ci.yml` `env -i` allowlist (matching `.superman/deno-bootstrap/runtime-env.json` plus `DENO_NO_UPDATE_CHECK=1` and `DENO_NO_PACKAGE_JSON=1`):
+
+| Inventory | Files | Lines | Statements | Functions | Branches |
+| --- | --- | --- | --- | --- | --- |
+| `deno` | 12 | 2843/2933 (96.93%) | 3144/3268 (96.20%) | 452/469 (96.37%) | 3078/3328 (92.48%) |
+| `product` | 47 | 3342/3346 (99.88%) | 4001/4013 (99.70%) | 659/661 (99.69%) | 2905/2949 (98.50%) |
+| `node` (`.superman/ci/extract-zip.ts` + 11 ADR rules) | 12 | 1200/1206 (99.50%) | 1409/1434 (98.25%) | 145/145 (100.00%) | 1018/1078 (94.43%) |
+| **Total** | **71** | **7385/7485 (98.66%)** | **8554/8715 (98.15%)** | **1256/1275 (98.50%)** | **7001/7355 (95.18%)** |
+
+Receipt verdict: `pass`, `candidateMeasurement: null`, `carriedObligations: []`. `pr-policy.ts` (`pr-policy: pass`) and `raw-gates.ts --stage pre-pr` (G1/G2/G3/G4/G10/G11 `pass`, G5/G6/G7/G8/G9 `n/a`, including all 8 repointed `.superman/deno-bootstrap/critical/*.critical.test.ts` cases routed via `.superman/deno-bootstrap/critical/vitest.config.mjs`) both exited 0 under `env -i`. `src/runtime.ts` `probeRuntime` verified all 4 `deno.digests` manifests with `failures: []` and `unarmed: []`. `archgate check --strict` passed 17/17 rules (including `SUP-003/deno-hooks`).
