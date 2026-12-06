@@ -1,6 +1,6 @@
 # superman workflows
 
-**Status.** The `superman` CLI is **partly implemented**: `doctor`, `pr open`, `init` and `gate pre-commit` run, and the rest is specified. This repository still runs the Node bootstrap for the full pre-PR/CI stages described in [Today's bootstrap](#todays-bootstrap-what-actually-runs); the Deno candidate beside it is parallel and non-admitting. It becomes the only evaluator through its own spec PR after Gate 1 merges (André, 2026-11-28).
+**Status.** The `superman` CLI is **partly implemented**: `doctor`, `pr open`, `init`, `gate pre-commit`, `merge-ready` and `audit` run, and the rest is specified. This repository still runs the Node bootstrap for the full pre-PR/CI stages described in [Today's bootstrap](#todays-bootstrap-what-actually-runs); the Deno candidate beside it is parallel and non-admitting. It becomes the only evaluator through its own spec PR after Gate 1 merges (André, 2026-11-28).
 
 **How to read this.** The command *contract* — exact flags, exit codes, what each command must refuse — lives in [spec §5.2](.scratch/superman-v0/spec.md#52-cli-commands) and is not repeated here. This document holds the operational map: **which command answers which question, in what order, and what its result does and does not prove.** Where a row here says "contract", the spec is the authority; where it says a number or a path, the repository is the authority and the environment wins.
 
@@ -69,6 +69,7 @@ sequenceDiagram
     actor A as André
     participant Ag as Agent
     participant G as Gates
+    participant S as superman
     participant GH as GitHub
     opt the scope is unclear
         Ag->>A: /grill-with-docs questions
@@ -101,6 +102,8 @@ sequenceDiagram
     GH->>G: ci
     G-->>GH: required checks green
     A->>GH: approve the exact head
+    A->>S: merge-ready PR
+    S-->>A: the merge command, pinned to the head
     A->>GH: merge
 ```
 
@@ -108,11 +111,11 @@ sequenceDiagram
 2. **Implement** each code, config, workflow or policy change with `tdd`. *Done when* each red was seen at its seam and is green now.
 3. **Check** with `superman gate pre-commit` on each commit and `pre-pr` on the head. *Done when* both receipts are green.
 4. **Propose**: `pr` writes the body, and the agent pushes and opens the PR as the App. *Done when* `ci`'s required checks pass on the exact head.
-5. **André** approves the exact head and merges.
+5. **André** approves the exact head, runs `superman merge-ready <pr>` and merges with the command it prints. Until ticket 38 lands, he also checks by hand the parts of [spec §9.2](.scratch/superman-v0/spec.md) that `merge-ready` names as ticket 38's.
 
 Optional: `grill-with-docs` when the scope is unclear; `writing-for-agents` when an agent-read document or skill changes; `wizard` for a human-only step such as a secret or a setting, with its script kept outside the repository.
 
-With superman (`doctor`, `pr open`, `init` and `gate pre-commit` implemented; the rest specified, not implemented):
+With superman (`doctor`, `pr open`, `init`, `gate pre-commit`, `merge-ready` and `audit` implemented; the rest specified, not implemented):
 
 ```mermaid
 sequenceDiagram
@@ -175,6 +178,8 @@ sequenceDiagram
     GH->>G: ci, G9 replays the test red on the base and green on the head
     G-->>GH: required checks green
     A->>GH: approve the exact head
+    A->>S: merge-ready PR
+    S-->>A: the merge command, pinned to the head
     A->>GH: merge
 ```
 
@@ -185,11 +190,11 @@ sequenceDiagram
 5. **Fix** with `implement`, which runs `tdd` and then `code-review`, on `ticket/<slug>-<nn>`, the PR bringing its ticket. *Done when* the red test is green, stays as the regression test, and code-review has no open finding.
 6. **Check** with `superman gate pre-commit` on each commit and `pre-pr` on the head. *Done when* both receipts are green.
 7. **Propose**: `pr` writes the body, and `superman pr open <ticket>` pushes and opens the PR as the App. *Done when* `ci` passes, with G9 replaying the regression test red on the base and green on the head.
-8. **André** approves the exact head and merges.
+8. **André** approves the exact head, runs `superman merge-ready <pr>` and merges with the command it prints. Until ticket 38 lands, he also checks by hand the parts of [spec §9.2](.scratch/superman-v0/spec.md) that `merge-ready` names as ticket 38's.
 
 Optional: `triage` when the report comes raw from someone else, with the local tracker only.
 
-With superman (`doctor`, `pr open`, `init` and `gate pre-commit` implemented; the rest specified, not implemented):
+With superman (`doctor`, `pr open`, `init`, `gate pre-commit`, `merge-ready` and `audit` implemented; the rest specified, not implemented):
 
 ```mermaid
 sequenceDiagram
@@ -255,7 +260,10 @@ sequenceDiagram
         Ag->>G: pre-pr
         Ag->>GH: spec/SLUG PR as the App
         GH->>G: ci
-        A->>GH: approve the exact head, merge
+        A->>GH: approve the exact head
+        A->>S: merge-ready PR
+        S-->>A: the merge command, pinned to the head
+        A->>GH: merge
     end
     loop each ticket
         Ag->>Ag: branch ticket/SLUG-NN, /implement, tdd, then code-review
@@ -266,21 +274,24 @@ sequenceDiagram
         Ag->>S: pr open TICKET
         S->>GH: push and open the PR as the App
         GH->>G: ci, G9 by Kind
-        A->>GH: approve the exact head, merge
+        A->>GH: approve the exact head
+        A->>S: merge-ready PR
+        S-->>A: the merge command, pinned to the head
+        A->>GH: merge
     end
 ```
 
 1. **Grill** with `grill-with-docs`. *Done when* André confirms the shared understanding, including the size: **small** is one ticket's worth that changes no spec section, ADR, Archgate rule or protected path; anything else, and anything unsure, is **larger**.
 2. **Small**: `to-tickets` writes one ticket, `Kind: behavior`, or `Kind: refactor` when no behavior changes. *Done when* André approves it; the ticket PR brings it.
-3. **Larger**: `to-spec` amends `.scratch/<slug>/spec.md` in place, then `to-tickets` writes the tickets. *Done when* André has confirmed the test seams and approved the breakdown, and the `spec/<slug>` PR, with `pre-pr` green, pushed as the App and `ci` green, is approved on its exact head and merged.
+3. **Larger**: `to-spec` amends `.scratch/<slug>/spec.md` in place, then `to-tickets` writes the tickets. *Done when* André has confirmed the test seams and approved the breakdown, and the `spec/<slug>` PR, with `pre-pr` green, pushed as the App and `ci` green, is approved on its exact head and merged with the command `superman merge-ready <pr>` prints (until ticket 38 lands, André also checks by hand the parts of [spec §9.2](.scratch/superman-v0/spec.md) that `merge-ready` names as ticket 38's).
 4. **Implement** each ticket with `implement`, which runs `tdd` and then `code-review`, on `ticket/<slug>-<nn>`. *Done when* every acceptance criterion has a test that went red first and is green now, and code-review has no open finding. A refactor adds no assertion and keeps the suite green at every commit.
 5. **Check** with `superman gate pre-commit` on each commit and `pre-pr` on the head. *Done when* both receipts are green.
 6. **Propose**: `pr` writes the body, and `superman pr open <ticket>` pushes and opens the PR as the App. *Done when* `ci` passes: G9 replays a behavior ticket's tests red on the base and green on the head, and a refactor keeps the suite green and the mutation score from dropping.
-7. **André** approves the exact head and merges.
+7. **André** approves the exact head, runs `superman merge-ready <pr>` and merges with the command it prints. Until ticket 38 lands, he also checks by hand the parts of [spec §9.2](.scratch/superman-v0/spec.md) that `merge-ready` names as ticket 38's.
 
 Optional: `improve-codebase-architecture` as the way into a refactor; `prototype` when a design question needs a throwaway answer, with its branch kept local; `codebase-design` when a module interface is being designed; `wayfinder` when the work is too foggy for one spec, its tracker writes under the authority rule; `to-questionnaire` when someone else holds the knowledge.
 
-With superman (`doctor`, `pr open`, `init` and `gate pre-commit` implemented; the rest specified, not implemented):
+With superman (`doctor`, `pr open`, `init`, `gate pre-commit`, `merge-ready` and `audit` implemented; the rest specified, not implemented):
 
 ```mermaid
 sequenceDiagram
@@ -303,7 +314,10 @@ sequenceDiagram
             Ag->>Ag: adr-rule, an Archgate rule and its fixture
         end
         Ag->>GH: spec/SLUG PR as the App
-        A->>GH: approve the exact head, merge
+        A->>GH: approve the exact head
+        A->>S: merge-ready PR
+        S-->>A: the merge command, pinned to the head
+        A->>GH: merge
     end
     loop each ticket
         alt the ticket is already on main
@@ -431,7 +445,7 @@ One row per command. The question is the operational trigger; the contract is th
 
 ## Today's bootstrap — what actually runs
 
-The CLI exists for `doctor`, `pr open`, `init` and `gate pre-commit`; the full pre-PR/CI stages still run the Node bootstrap. These are the real entry points in this repository, and they are what the preparation measures.
+The CLI exists for `doctor`, `pr open`, `init`, `gate pre-commit`, `merge-ready` and `audit`; the full pre-PR/CI stages still run the Node bootstrap. These are the real entry points in this repository, and they are what the preparation measures.
 
 | Command | What it does |
 | --- | --- |

@@ -1,10 +1,12 @@
 /** Answers the CLI's arguments with an exit code from spec §5.2 and the text of both streams. */
+import { parseSince, runAudit } from "./audit.ts";
 import { init } from "./commands/init.ts";
 import { runDoctor } from "./doctor.ts";
 import type { ExecHost } from "./exec.ts";
 import { preCommit } from "./gates/preCommit.ts";
 import { hookPreCommit } from "./hooks/preCommit.ts";
 import type { Http } from "./identity.ts";
+import { runMergeReady } from "./merge-ready.ts";
 import { runPrOpen } from "./pr.ts";
 
 export type RunOptions = {
@@ -16,7 +18,9 @@ export type RunOptions = {
 };
 export type RunResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
 
-const USAGE = "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit\n";
+const USAGE =
+  "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr> | audit [--since <date>]\n";
+const DAY = 86_400_000;
 
 export async function run(args: readonly string[], options: RunOptions = { cwd: process.cwd() }): Promise<RunResult> {
   if (args.length === 1 && args[0] === "--version") {
@@ -77,5 +81,34 @@ export async function run(args: readonly string[], options: RunOptions = { cwd: 
       return { code: 2, stdout: "", stderr: "hook pre-commit: tool failure\n" };
     }
   }
+  if (args[0] === "merge-ready") return mergeReady(args.slice(1), options);
+  if (args[0] === "audit") return audit(args.slice(1), options);
   return { code: 2, stdout: "", stderr: USAGE };
+}
+
+/** `superman audit [--since <date>]`: an ISO date, or by default the last seven days. */
+async function audit(rest: readonly string[], options: RunOptions): Promise<RunResult> {
+  const [flag, date = ""] = rest;
+  const given = rest.length === 2 && flag === "--since";
+  if (rest.length !== 0 && !(given && parseSince(date) !== undefined)) {
+    return { code: 2, stdout: "", stderr: USAGE };
+  }
+  const since = given ? date : new Date((options.now ?? Date.now)() - 7 * DAY).toISOString().slice(0, 10);
+  try {
+    const result = await runAudit({ cwd: options.cwd, host: options.host, env: options.env, since });
+    return { code: result.code, stdout: result.stdout, stderr: result.stderr };
+  } catch {
+    return { code: 2, stdout: "", stderr: "audit: tool failure\n" };
+  }
+}
+
+/** `superman merge-ready <pr>`: exactly one PR number, as GitHub numbers them. */
+async function mergeReady(rest: readonly string[], options: RunOptions): Promise<RunResult> {
+  const [pr = ""] = rest;
+  if (rest.length !== 1 || !/^[1-9]\d*$/u.test(pr)) return { code: 2, stdout: "", stderr: USAGE };
+  try {
+    return await runMergeReady({ cwd: options.cwd, host: options.host, env: options.env, now: options.now, pr });
+  } catch {
+    return { code: 2, stdout: "", stderr: "merge-ready: tool failure\n" };
+  }
 }

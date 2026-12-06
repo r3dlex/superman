@@ -20,7 +20,7 @@ type ResultFields = {
 type ReceiptResult = { gate: string; status: ReceiptStatus } & ResultFields;
 export type Receipt = {
   schema: "superman.receipt/1";
-  kind: "gate.pre-commit" | "gate.pre-pr" | "gate.ci" | "doctor";
+  kind: "gate.pre-commit" | "gate.pre-pr" | "gate.ci" | "doctor" | "merge-ready";
   repo?: string;
   baseSha?: string;
   headSha?: string;
@@ -35,6 +35,8 @@ export type Receipt = {
   feedback?: "partial" | "full";
   /** The gate's own exit code, which Lefthook collapses to 1. */
   exitCode?: 0 | 1 | 2;
+  /** A merge-ready receipt's admission evidence (spec §5.5); the shipped schema owns its shape. */
+  mergeReady?: Record<string, unknown>;
   verdict: "pass" | "fail";
   startedAt: string;
   durationMs: number;
@@ -59,6 +61,7 @@ export type ReceiptInput = {
   unarmed?: { rule: string; reason: string }[];
   feedback?: Receipt["feedback"];
   exitCode?: Receipt["exitCode"];
+  mergeReady?: Record<string, unknown>;
   verdict?: Receipt["verdict"];
   startedAt: string;
   durationMs: number;
@@ -142,6 +145,7 @@ export function createReceipt(input: ReceiptInput): Receipt {
     ...(input.unarmed === undefined ? {} : { unarmed: input.unarmed }),
     ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
     ...(input.exitCode === undefined ? {} : { exitCode: input.exitCode }),
+    ...(input.mergeReady === undefined ? {} : { mergeReady: input.mergeReady }),
     verdict,
     startedAt: input.startedAt,
     durationMs: input.durationMs,
