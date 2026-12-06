@@ -57,7 +57,7 @@ PR #10's lane counts a pull-request selection's mutants before measuring. Over t
 | # | Question | André's answer | Effect |
 |---|---|---|---|
 | E15 | How does G6 count muex's mutants before measuring, given that muex 0.13.1 has no listing mode? | "Counting start (Recommended)" | superman starts muex with the measured run's arguments plus `--verbose`, kills the counting start only upon seeing `Testing N mutation(s)` (before any sandbox, baseline or mutant starts), and lets `N = 0` exit naturally so `report_unscored/2` flushes `--output` for `N = 0, M > 0`. [Spec §5.4 *Mutation engines* row 7](spec.md) holds the normative counting, empty-selection guarding (accounting for `mix muex` printing the same empty-selection message on zero-mutation and `N = 0, M > 0` paths), and completeness rules (on [research](mutation-engines-research.md) §3.4–§3.5): for `N > 0`, `N + M` is compared with the budget and the measured run must report exact `N + M` results; `N = 0` contributes no budget count (E20), and `N = 0, M > 0` requires a non-stale, non-partial report of exact `M` `equivalent` entries. Recorded fixtures pin the lines for each muex version |
-| E16 | How do muex and cargo-mutants get their mutant budget and normal-lane timing? | "Per engine (Recommended)" | Each muex or cargo-mutants entry declares its own mutant budget, p95 target and hard deadline (§5.3 `normalLane`), within the normal leg's 30-minute job cap. Only an over-budget engine's sub-result fails normal-lane G6. E17 and E19 decided again two parts of the option text: who calibrates, and where the Linux-arm64 `g6-slow` job lives |
+| E16 | How do muex and cargo-mutants get their mutant budget and normal-lane timing? | "Per engine (Recommended)" | Each muex or cargo-mutants entry declares its own mutant budget, p95 target and hard deadline (§5.3 `normalLane`), within the normal leg's 75-minute job cap. Only an over-budget engine's sub-result fails normal-lane G6. E17 and E19 decided again two parts of the option text: who calibrates, and where the Linux-arm64 `g6-slow` job lives |
 
 ## After the reconciliation review
 
@@ -73,7 +73,7 @@ The review's other findings, and those of its re-check, were applied without a n
 - Every engine except Stryker declares `normalLane`. Stryker keeps PR #10's budget and timing (`quality.mutation.budget` in superman's bootstrap).
 - Each count uses the measured run's own arguments. A count of zero (`N = 0, M = 0`) is an empty selection with no measured run (muex writes no report then; [research](mutation-engines-research.md) §3.4).
 - A local stage has no `g6-slow`, so `slow-lane-required` stays a failure there (decision 52).
-- On each leg, the declared `hardSeconds`, plus 60 seconds where Stryker runs there, must fit inside the normal leg's 30-minute job cap.
+- On each leg, the declared `hardSeconds`, plus 60 seconds where Stryker runs there, must fit inside the normal leg's 75-minute job cap.
 - E17's run is the engine's first full measurement in the repository, which is the run that initializes its profile (row 3).
 - Each engine's `g6-slow` job has its own required-check identity in `forge.requiredChecks`, as PR #10's `g6-slow` has (its decision 47).
 - Decision 48's excluded mutators are Stryker's. muex's and cargo-mutants' operators stay their declared profiles (row 6).
