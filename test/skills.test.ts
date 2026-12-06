@@ -427,20 +427,38 @@ test("skills sync --copy writes byte-identical configured skills to .agents/skil
   expect(driftedVerify.stderr).toContain("does not waive");
 });
 
-test("skills verify warns on a 1-byte edit or SHA drift in the Claude plugin cache locally (exit 0) and fails when onDrift is fail", async () => {
+test("skills verify passes on real git-subdir Claude plugin cache (with unconfigured siblings) even under onDrift fail, and flags edits, .claude-plugin injection, or SHA drift", async () => {
   const upstream = upstreamFiles();
-  const lockedUpstream = expectedPocockFiles(upstream);
-  const { root } = createRepoFixture();
-  const { claudeConfigDir, installPath } = createPluginCache(lockedUpstream);
+  const { root } = createRepoFixture({ onDrift: "fail" });
+  // Real Claude Code 2.1.334 git-subdir unpacks the full upstream skills/ tree (including unconfigured siblings).
+  const { claudeConfigDir, installPath } = createPluginCache(upstream);
   const host = fakeGitHost({}).host;
 
-  // Unmodified plugin cache passes cleanly.
-  const clean = await run(["skills", "verify"], {
+  // Unmodified real git-subdir plugin cache passes cleanly with 0 warnings even under onDrift: "fail".
+  const cleanStrict = await run(["skills", "verify"], {
     cwd: root,
     host,
     env: { PATH: "/bin", CLAUDE_CONFIG_DIR: claudeConfigDir },
   });
-  expect(clean).toEqual({ code: 0, stdout: "skills verify: ok\n", stderr: "" });
+  expect(cleanStrict).toEqual({ code: 0, stdout: "skills verify: ok\n", stderr: "" });
+
+  // Injecting .claude-plugin/plugin.json into pocock installPath fails under onDrift: "fail".
+  mkdirSync(join(installPath, ".claude-plugin"), { recursive: true });
+  writeJson(join(installPath, ".claude-plugin", "plugin.json"), { name: "pocock" });
+  const injectedManifest = await run(["skills", "verify"], {
+    cwd: root,
+    host,
+    env: { PATH: "/bin", CLAUDE_CONFIG_DIR: claudeConfigDir },
+  });
+  expect(injectedManifest.code).toBe(1);
+  expect(injectedManifest.stderr).toContain(".claude-plugin");
+  rmSync(join(installPath, ".claude-plugin"), { recursive: true });
+
+  // Switch back to onDrift: "warn" for local warning assertions.
+  const configPath = join(root, "superman.config.json");
+  const config = JSON.parse(readFileSync(configPath, "utf8")) as { skills: { onDrift: string } };
+  config.skills.onDrift = "warn";
+  writeJson(configPath, config);
 
   // 1-byte edit inside the installed Claude plugin cache triggers local warning + exit 0.
   const cachedTdd = join(installPath, "engineering", "tdd", "SKILL.md");
@@ -456,8 +474,6 @@ test("skills verify warns on a 1-byte edit or SHA drift in the Claude plugin cac
   expect(edited.stderr).toContain("does not waive");
 
   // Same 1-byte edit fails with exit 1 when config sets onDrift: "fail".
-  const configPath = join(root, "superman.config.json");
-  const config = JSON.parse(readFileSync(configPath, "utf8")) as { skills: { onDrift: string } };
   config.skills.onDrift = "fail";
   writeJson(configPath, config);
   const strict = await run(["skills", "verify"], {
@@ -471,7 +487,7 @@ test("skills verify warns on a 1-byte edit or SHA drift in the Claude plugin cac
   // SHA drift in installed_plugins.json warns locally under onDrift: "warn".
   config.skills.onDrift = "warn";
   writeJson(configPath, config);
-  const wrongShaCache = createPluginCache(lockedUpstream, { sha: NEXT_SHA });
+  const wrongShaCache = createPluginCache(upstream, { sha: NEXT_SHA });
   const shaDrift = await run(["skills", "verify"], {
     cwd: root,
     host,

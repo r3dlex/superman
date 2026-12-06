@@ -495,9 +495,13 @@ export function collectCanonicalOverlayIssues(
   return issues;
 }
 
+function stripSkillsPrefix(repoPath: string): string | undefined {
+  return repoPath.startsWith("skills/") ? repoPath.slice("skills/".length) : undefined;
+}
+
 function resolveCacheCandidateRel(installPath: string, repoPath: string): string {
-  const stripped = repoPath.startsWith("skills/") ? repoPath.slice("skills/".length) : repoPath;
-  return existsSync(join(installPath, stripped)) ? stripped : repoPath;
+  const stripped = stripSkillsPrefix(repoPath);
+  return stripped && existsSync(join(installPath, stripped)) ? stripped : repoPath;
 }
 
 function collectUnexpectedCacheFiles(walkedFiles: string[], expectedRelPaths: Set<string>): string[] {
@@ -512,13 +516,54 @@ function collectUnexpectedCacheFiles(walkedFiles: string[], expectedRelPaths: Se
   return warnings;
 }
 
-function collectPluginCacheFilesDrift(installPath: string | undefined, lockedFiles: Record<string, string>): string[] {
+function derivePocockSkillDirs(lockedFiles: Record<string, string>): string[] {
+  const dirs = new Set<string>();
+  for (const repoPath of Object.keys(lockedFiles)) {
+    if (repoPath.endsWith("/SKILL.md")) dirs.add(repoPath.slice(0, -"/SKILL.md".length));
+  }
+  return [...dirs].sort();
+}
+
+function walkCacheCandidateDir(installPath: string, candidateDir: string, files: string[], issues: string[]): void {
+  const state = inspectNestedDirectory(installPath, candidateDir.split("/"));
+  if (state.state === "missing") return;
+  if (state.state === "invalid") {
+    if (!issues.includes(state.issue)) issues.push(state.issue);
+    return;
+  }
+  const walked = walkRegularFiles(join(installPath, candidateDir), candidateDir);
+  files.push(...walked.files);
+  issues.push(...walked.issues);
+}
+
+function walkScopedPocockCache(
+  installPath: string,
+  lockedFiles: Record<string, string>,
+): { files: string[]; issues: string[] } {
+  const files: string[] = [];
+  const issues: string[] = [];
+  if (inspectDirectoryRoot(join(installPath, ".claude-plugin"), ".claude-plugin").state !== "missing") {
+    issues.push("plugin cache must not include .claude-plugin");
+  }
+  for (const repoDir of derivePocockSkillDirs(lockedFiles)) {
+    const stripped = stripSkillsPrefix(repoDir);
+    if (stripped) walkCacheCandidateDir(installPath, stripped, files, issues);
+    walkCacheCandidateDir(installPath, repoDir, files, issues);
+  }
+  return { files, issues };
+}
+
+function collectPluginCacheFilesDrift(
+  installPath: string | undefined,
+  lockedFiles: Record<string, string>,
+  scope: "full" | "pocock-subdirs",
+): string[] {
   if (!installPath) return ["installed plugin cache path is missing: (empty)"];
   const rootState = inspectDirectoryRoot(installPath, installPath);
   if (rootState.state === "missing") return [`installed plugin cache path is missing: ${installPath}`];
   if (rootState.state === "invalid") return [rootState.issue];
 
-  const walked = walkRegularFiles(installPath, "");
+  const walked = scope === "full" ? walkRegularFiles(installPath, "") : walkScopedPocockCache(installPath, lockedFiles);
   const expectedRelPaths = new Set<string>();
   const warnings: string[] = [];
   for (const [repoPath, expected] of Object.entries(lockedFiles)) {
@@ -543,7 +588,7 @@ function collectPocockEntryDrift(rawEntry: unknown, lock: Lock, marketplaceName:
   } else if (commitSha !== lock.pocock.sha) {
     warnings.push(`installed plugin pocock@${marketplaceName} is at ${commitSha}, lock pins ${lock.pocock.sha}`);
   }
-  warnings.push(...collectPluginCacheFilesDrift(text(entry?.installPath), lock.pocock.files));
+  warnings.push(...collectPluginCacheFilesDrift(text(entry?.installPath), lock.pocock.files, "pocock-subdirs"));
   return warnings;
 }
 
@@ -554,7 +599,7 @@ function collectOverlayEntryDrift(rawEntry: unknown, lock: Lock, marketplaceName
   if (version && version !== lock.overlay.version) {
     warnings.push(`installed plugin superman@${marketplaceName} is at ${version}, lock pins ${lock.overlay.version}`);
   }
-  warnings.push(...collectPluginCacheFilesDrift(text(entry?.installPath), lock.overlay.files));
+  warnings.push(...collectPluginCacheFilesDrift(text(entry?.installPath), lock.overlay.files, "full"));
   return warnings;
 }
 

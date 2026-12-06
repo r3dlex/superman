@@ -465,7 +465,7 @@ test("resolveClaudeConfigDir and collectPluginCacheDrift ignore missing home wit
   ]);
 });
 
-test("collectPluginCacheDrift detects symlinks, extra files, implement-spec, invalid installPath roots, and superman overlay drift", () => {
+test("collectPluginCacheDrift handles real git-subdir pocock siblings cleanly while flagging tamper, .claude-plugin injection, symlinks, and overlay drift", () => {
   const lock = baseLock();
   const fakeHome = makeDir();
   const installed = join(fakeHome, ".claude", "plugins", "installed_plugins.json");
@@ -479,6 +479,7 @@ test("collectPluginCacheDrift detects symlinks, extra files, implement-spec, inv
   expect(missingCacheWarnings).toContain("installed plugin cache path is missing: (empty)");
   expect(missingCacheWarnings).toContain(`installed plugin cache path is missing: ${join(fakeHome, "no-such-dir")}`);
 
+  // Full skills/ layout: clean with unconfigured upstream siblings, flags extra/nested implement-spec inside configured skill dir.
   const cacheDir = makeDir();
   writeJson(installed, {
     version: 2,
@@ -489,19 +490,22 @@ test("collectPluginCacheDrift detects symlinks, extra files, implement-spec, inv
   ]);
   mkdirSync(join(cacheDir, "skills", "engineering", "tdd"), { recursive: true });
   writeFileSync(join(cacheDir, "skills", "engineering", "tdd", "SKILL.md"), "content-a\n");
+  mkdirSync(join(cacheDir, "skills", "engineering", "ask-matt"), { recursive: true });
+  writeFileSync(join(cacheDir, "skills", "engineering", "ask-matt", "SKILL.md"), "unconfigured\n");
+  mkdirSync(join(cacheDir, "skills", "engineering", "implement-spec"), { recursive: true });
+  writeFileSync(join(cacheDir, "skills", "engineering", "implement-spec", "SKILL.md"), "unconfigured-forbidden\n");
   expect(collectPluginCacheDrift(lock, "superman", { HOME: fakeHome })).toEqual([]);
 
-  // Extra file and forbidden implement-spec inside plugin cache are flagged.
   writeFileSync(join(cacheDir, "skills", "engineering", "tdd", "extra.md"), "rogue\n");
-  mkdirSync(join(cacheDir, "skills", "engineering", "implement-spec"), { recursive: true });
-  writeFileSync(join(cacheDir, "skills", "engineering", "implement-spec", "SKILL.md"), "forbidden\n");
+  mkdirSync(join(cacheDir, "skills", "engineering", "tdd", "implement-spec"), { recursive: true });
+  writeFileSync(join(cacheDir, "skills", "engineering", "tdd", "implement-spec", "SKILL.md"), "nested-forbidden\n");
   const extraWarnings = collectPluginCacheDrift(lock, "superman", { HOME: fakeHome });
   expect(extraWarnings).toContain("plugin cache contains unexpected file: skills/engineering/tdd/extra.md");
   expect(extraWarnings).toContain(
-    "plugin cache must not include implement-spec: skills/engineering/implement-spec/SKILL.md",
+    "plugin cache must not include implement-spec: skills/engineering/tdd/implement-spec/SKILL.md",
   );
   rmSync(join(cacheDir, "skills", "engineering", "tdd", "extra.md"));
-  rmSync(join(cacheDir, "skills", "engineering", "implement-spec"), { recursive: true });
+  rmSync(join(cacheDir, "skills", "engineering", "tdd", "implement-spec"), { recursive: true });
 
   // Symlinked file inside cache is flagged (both full and stripped layouts), plus non-skills/ lock keys.
   rmSync(join(cacheDir, "skills", "engineering", "tdd", "SKILL.md"));
@@ -524,15 +528,20 @@ test("collectPluginCacheDrift detects symlinks, extra files, implement-spec, inv
   expect(strippedSymWarnings).toContain("symlink is not allowed in skill tree: engineering/tdd/SKILL.md");
 
   const nonPrefixedCache = makeDir();
-  writeFileSync(join(nonPrefixedCache, "custom.md"), "content-a\n");
+  mkdirSync(join(nonPrefixedCache, "custom"), { recursive: true });
+  writeFileSync(join(nonPrefixedCache, "custom", "SKILL.md"), "content-a\n");
   writeJson(installed, {
     version: 2,
     plugins: { "pocock@superman": [{ gitCommitSha: SHA_A, installPath: nonPrefixedCache }] },
   });
   const nonPrefixedLock = baseLock({
-    pocock: { repo: POCOCK_REPO, sha: SHA_A, files: { "custom.md": DIGEST_A } },
+    pocock: { repo: POCOCK_REPO, sha: SHA_A, files: { "custom/SKILL.md": DIGEST_A } },
   });
   expect(collectPluginCacheDrift(nonPrefixedLock, "superman", { HOME: fakeHome })).toEqual([]);
+  writeFileSync(join(nonPrefixedCache, "custom", "extra.md"), "rogue\n");
+  expect(collectPluginCacheDrift(nonPrefixedLock, "superman", { HOME: fakeHome })).toEqual([
+    "plugin cache contains unexpected file: custom/extra.md",
+  ]);
 
   // Symlinked and non-directory installPath roots are flagged by inspectDirectoryRoot.
   const symInstallPath = join(makeDir(), "sym-install");
@@ -552,7 +561,7 @@ test("collectPluginCacheDrift detects symlinks, extra files, implement-spec, inv
   expect(rootWarnings).toContain(`symlink is not allowed at ${symInstallPath}`);
   expect(rootWarnings).toContain(`${fileInstallPath} is not a directory`);
 
-  // Overlay plugin superman@superman is verified against lock.overlay.files when non-empty.
+  // Overlay plugin superman@superman keeps full-root walk of installPath when lock.overlay.files is non-empty.
   const overlayCache = makeDir();
   mkdirSync(join(overlayCache, "skills", "ship"), { recursive: true });
   writeFileSync(join(overlayCache, "skills", "ship", "SKILL.md"), "content-a\n");
@@ -566,6 +575,10 @@ test("collectPluginCacheDrift detects symlinks, extra files, implement-spec, inv
 
   writeFileSync(join(overlayCache, "skills", "ship", "SKILL.md"), "tampered\n");
   writeFileSync(join(overlayCache, "skills", "ship", "extra.md"), "extra\n");
+  writeFileSync(join(overlayCache, "rogue.md"), "root-extra\n");
+  mkdirSync(join(overlayCache, "skills", "implement-spec"), { recursive: true });
+  writeFileSync(join(overlayCache, "skills", "implement-spec", "SKILL.md"), "forbidden\n");
+  symlinkSync(outsideTarget, join(overlayCache, "skills", "link.md"));
   writeJson(installed, {
     version: 2,
     plugins: {
@@ -577,10 +590,129 @@ test("collectPluginCacheDrift detects symlinks, extra files, implement-spec, inv
   expect(overlayWarnings).toContain("installed plugin superman@superman is at 0.2.0, lock pins 0.1.0");
   expect(overlayWarnings).toContain("plugin cache differs from lock: skills/ship/SKILL.md");
   expect(overlayWarnings).toContain("plugin cache contains unexpected file: skills/ship/extra.md");
+  expect(overlayWarnings).toContain("plugin cache contains unexpected file: rogue.md");
+  expect(overlayWarnings).toContain("plugin cache must not include implement-spec: skills/implement-spec/SKILL.md");
+  expect(overlayWarnings).toContain("symlink is not allowed in skill tree: skills/link.md");
 
   // Empty lock.overlay.files skips superman@superman overlay cache check.
   const emptyOverlayLock = baseLock({ overlay: { repo: "r3dlex/superman", version: "0.0.0", files: {} } });
   expect(collectPluginCacheDrift(emptyOverlayLock, "superman", { HOME: fakeHome })).toEqual([]);
+});
+
+test("collectPluginCacheDrift validates real Claude Code git-subdir pocock layout, .claude-plugin injection, sorted skill dirs, and intermediate symlink/non-dir segments", () => {
+  const fakeHome = makeDir();
+  const installed = join(fakeHome, ".claude", "plugins", "installed_plugins.json");
+  const digestTests = sha256Bytes("tests-guide\n");
+  // Insert tdd before pr to prove skill root inspection sorts deterministically.
+  const multiLock = baseLock({
+    pocock: {
+      repo: POCOCK_REPO,
+      sha: SHA_A,
+      files: {
+        "skills/engineering/tdd/SKILL.md": DIGEST_A,
+        "skills/engineering/tdd/a.md": digestTests,
+        "skills/engineering/pr/SKILL.md": DIGEST_A,
+      },
+    },
+  });
+
+  // Real Claude Code 2.1.334 git-subdir layout: configured skills + unconfigured siblings -> 0 warnings.
+  const gitSubdirCache = makeDir();
+  mkdirSync(join(gitSubdirCache, "engineering", "tdd"), { recursive: true });
+  mkdirSync(join(gitSubdirCache, "engineering", "pr"), { recursive: true });
+  mkdirSync(join(gitSubdirCache, "engineering", "ask-matt"), { recursive: true });
+  mkdirSync(join(gitSubdirCache, "engineering", "implement-spec"), { recursive: true });
+  writeFileSync(join(gitSubdirCache, "engineering", "tdd", "SKILL.md"), "content-a\n");
+  writeFileSync(join(gitSubdirCache, "engineering", "tdd", "a.md"), "tests-guide\n");
+  writeFileSync(join(gitSubdirCache, "engineering", "pr", "SKILL.md"), "content-a\n");
+  writeFileSync(join(gitSubdirCache, "engineering", "ask-matt", "SKILL.md"), "unconfigured-sibling\n");
+  writeFileSync(join(gitSubdirCache, "engineering", "implement-spec", "SKILL.md"), "unconfigured-implement-spec\n");
+  writeJson(installed, {
+    version: 2,
+    plugins: { "pocock@superman": [{ gitCommitSha: SHA_A, installPath: gitSubdirCache }] },
+  });
+  expect(collectPluginCacheDrift(multiLock, "superman", { HOME: fakeHome })).toEqual([]);
+
+  // Extra files in configured skill dirs are flagged in deterministic sorted skill-dir order, plus nested implement-spec.
+  writeFileSync(join(gitSubdirCache, "engineering", "tdd", "extra.md"), "rogue-tdd\n");
+  writeFileSync(join(gitSubdirCache, "engineering", "pr", "extra.md"), "rogue-pr\n");
+  mkdirSync(join(gitSubdirCache, "engineering", "tdd", "implement-spec"), { recursive: true });
+  writeFileSync(join(gitSubdirCache, "engineering", "tdd", "implement-spec", "SKILL.md"), "nested-forbidden\n");
+  const tamperWarnings = collectPluginCacheDrift(multiLock, "superman", { HOME: fakeHome });
+  expect(tamperWarnings).toContain("plugin cache contains unexpected file: engineering/pr/extra.md");
+  expect(tamperWarnings).toContain("plugin cache contains unexpected file: engineering/tdd/extra.md");
+  expect(tamperWarnings.indexOf("plugin cache contains unexpected file: engineering/pr/extra.md")).toBeLessThan(
+    tamperWarnings.indexOf("plugin cache contains unexpected file: engineering/tdd/extra.md"),
+  );
+  expect(tamperWarnings).toContain(
+    "plugin cache must not include implement-spec: engineering/tdd/implement-spec/SKILL.md",
+  );
+  rmSync(join(gitSubdirCache, "engineering", "tdd", "extra.md"));
+  rmSync(join(gitSubdirCache, "engineering", "pr", "extra.md"));
+  rmSync(join(gitSubdirCache, "engineering", "tdd", "implement-spec"), { recursive: true });
+
+  // Injected .claude-plugin (directory, symlink, or regular file) inside installPath is always rejected.
+  mkdirSync(join(gitSubdirCache, ".claude-plugin"), { recursive: true });
+  writeJson(join(gitSubdirCache, ".claude-plugin", "plugin.json"), { name: "pocock" });
+  expect(collectPluginCacheDrift(multiLock, "superman", { HOME: fakeHome })).toEqual([
+    "plugin cache must not include .claude-plugin",
+  ]);
+  rmSync(join(gitSubdirCache, ".claude-plugin"), { recursive: true });
+
+  symlinkSync(join(makeDir(), "dangling-plugin"), join(gitSubdirCache, ".claude-plugin"));
+  expect(collectPluginCacheDrift(multiLock, "superman", { HOME: fakeHome })).toEqual([
+    "plugin cache must not include .claude-plugin",
+  ]);
+  rmSync(join(gitSubdirCache, ".claude-plugin"));
+
+  writeFileSync(join(gitSubdirCache, ".claude-plugin"), "not-a-dir\n");
+  expect(collectPluginCacheDrift(multiLock, "superman", { HOME: fakeHome })).toEqual([
+    "plugin cache must not include .claude-plugin",
+  ]);
+  rmSync(join(gitSubdirCache, ".claude-plugin"));
+
+  // Symlinked intermediate group directory is flagged once (not duplicated per skill in that group).
+  const externalGroup = makeDir();
+  mkdirSync(join(externalGroup, "tdd"), { recursive: true });
+  mkdirSync(join(externalGroup, "pr"), { recursive: true });
+  writeFileSync(join(externalGroup, "tdd", "SKILL.md"), "content-a\n");
+  writeFileSync(join(externalGroup, "tdd", "a.md"), "tests-guide\n");
+  writeFileSync(join(externalGroup, "pr", "SKILL.md"), "content-a\n");
+  const symGroupCache = makeDir();
+  symlinkSync(externalGroup, join(symGroupCache, "engineering"));
+  writeJson(installed, {
+    version: 2,
+    plugins: { "pocock@superman": [{ gitCommitSha: SHA_A, installPath: symGroupCache }] },
+  });
+  expect(collectPluginCacheDrift(multiLock, "superman", { HOME: fakeHome })).toEqual([
+    "symlink is not allowed at engineering",
+  ]);
+
+  // Symlinked configured skill directory is flagged even when target has valid locked files.
+  const symSkillCache = makeDir();
+  mkdirSync(join(symSkillCache, "engineering", "pr"), { recursive: true });
+  writeFileSync(join(symSkillCache, "engineering", "pr", "SKILL.md"), "content-a\n");
+  symlinkSync(join(externalGroup, "tdd"), join(symSkillCache, "engineering", "tdd"));
+  writeJson(installed, {
+    version: 2,
+    plugins: { "pocock@superman": [{ gitCommitSha: SHA_A, installPath: symSkillCache }] },
+  });
+  expect(collectPluginCacheDrift(multiLock, "superman", { HOME: fakeHome })).toEqual([
+    "symlink is not allowed at engineering/tdd",
+  ]);
+
+  // Non-directory configured skill path is flagged without throwing ENOTDIR.
+  const fileSkillCache = makeDir();
+  mkdirSync(join(fileSkillCache, "engineering", "pr"), { recursive: true });
+  writeFileSync(join(fileSkillCache, "engineering", "pr", "SKILL.md"), "content-a\n");
+  writeFileSync(join(fileSkillCache, "engineering", "tdd"), "regular-file\n");
+  writeJson(installed, {
+    version: 2,
+    plugins: { "pocock@superman": [{ gitCommitSha: SHA_A, installPath: fileSkillCache }] },
+  });
+  const fileSkillWarnings = collectPluginCacheDrift(multiLock, "superman", { HOME: fakeHome });
+  expect(fileSkillWarnings).toContain("engineering/tdd is not a directory");
+  expect(fileSkillWarnings).toContain("plugin cache is missing locked skill file: skills/engineering/tdd/SKILL.md");
 });
 
 test("collectCopyDirDrift detects missing locked files, unmapped paths, symlinks, unconfigured dirs, non-dirs, and sorted extra files", () => {
