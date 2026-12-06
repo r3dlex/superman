@@ -352,7 +352,7 @@
       "behaviour": "HTTP header-block stripping loop advances rest past each leading HTTP status header block",
       "domain": "while (HTTP_STATUS.test(rest)) loop in splitHttpResponse()",
       "argument": "Emptying the while (HTTP_STATUS.test(rest)) loop body in splitHttpResponse() leaves rest unchanged on every valid HTTP/... response, causing deterministic nontermination.",
-      "evidence": "Confirmed deterministic nontermination (Timeout) in G6 Stryker pass of ticket 07 (ticket/superman-v0-07 @ 60fcfe1, 2026-12-05; decision-62; ADR 0017).",
+      "evidence": "Confirmed deterministic nontermination (Hit limit reached (39601/39600)) in G6 Stryker pass of PR #24 (ticket/superman-v0-07 @ d561fd7, 2026-12-06; decision-62; ADR 0017).",
       "approved": "2026-12-05",
       "assumptions": [
         {
@@ -369,7 +369,7 @@
       "behaviour": "Link-header pagination loop fetches each page and updates target or breaks",
       "domain": "while (target !== undefined) loop in listSince()",
       "argument": "Emptying the while (target !== undefined) loop body in listSince() never reassigns target or breaks, causing deterministic nontermination on the initial non-undefined target.",
-      "evidence": "Confirmed deterministic nontermination (Timeout) in G6 Stryker pass of ticket 07 (ticket/superman-v0-07 @ 60fcfe1, 2026-12-05; decision-62; ADR 0017).",
+      "evidence": "Confirmed deterministic nontermination (Hit limit reached (40001/40000)) in G6 Stryker pass of PR #24 (ticket/superman-v0-07 @ d561fd7, 2026-12-06; decision-62; ADR 0017).",
       "approved": "2026-12-05",
       "assumptions": [
         {
@@ -384,9 +384,9 @@
       "kind": "equivalent",
       "status": "Survived",
       "behaviour": "splitHttpResponse returns only the HTTP header block before HEADER_BREAK in headers",
-      "domain": "splitHttpResponse is file-private to src/forge.ts and called solely by fetchLinkedPage(), which parses body via parseArray() (RFC 8259 JSON.parse requiring an array) before passing headers to nextLink()",
-      "argument": "fetchLinkedPage() validates body with RFC 8259 JSON.parse via parseArray() before calling nextLink(headers, what), which inspects only lines matching /^link:(.*)/iu. Because valid RFC 8259 JSON forbids unescaped newlines inside strings and every JSON value or token begins with whitespace, punctuation, quote, digit, '-', 't', 'f', or 'n' — never 'link:' — appending HEADER_BREAK + body to headers can never match /^link:(.*)/iu or alter nextLink()'s output.",
-      "evidence": "G6 Stryker pass of ticket 07 (ticket/superman-v0-07 @ 60fcfe1, 2026-12-05; decision-62; ADR 0017).",
+      "domain": "splitHttpResponse() (src/forge.ts:189) is file-private with sole caller fetchLinkedPage() (src/forge.ts:287); HEADER_BREAK (src/forge.ts:44) is /\\r?\\n\\r?\\n/u (ending in '\\n'); fetchLinkedPage() (src/forge.ts:288) evaluates parseArray<T>(body, what) (src/forge.ts:266-274, RFC 8259 JSON.parse requiring an array) before nextLink(headers, what) (src/forge.ts:254-264) via left-to-right object literal evaluation",
+      "argument": "In splitHttpResponse() (src/forge.ts:189-200), mutating headers = rest.slice(0, match.index) (src/forge.ts:195) to headers = rest retains HEADER_BREAK + body after the final header block while leaving rest = rest.slice(match.index + match[0].length) (src/forge.ts:196) and the returned body unchanged. Because fetchLinkedPage() (src/forge.ts:288) evaluates { items: parseArray<T>(body, what), next: nextLink(headers, what) } left-to-right, parseArray<T>() validates that body is a valid RFC 8259 JSON array before nextLink() runs (throwing ToolFailure on invalid JSON before nextLink() is called). Because HEADER_BREAK (src/forge.ts:44, /\\r?\\n\\r?\\n/u) ends in '\\n', splitting headers on /\\r?\\n/u in nextLink() (src/forge.ts:255) preserves every original header line, followed by an empty line and the /\\r?\\n/u-split lines of body. nextLink() splits strictly on /\\r?\\n/u (no /m flag and no Unicode line terminators \\u2028/\\u2029), matches only /^link:(.*)/iu (src/forge.ts:256, no /m flag), and skips non-matching lines (src/forge.ts:257) with no obs-fold continuation and no non-header rejection. Valid RFC 8259 JSON forbids unescaped CR/LF inside strings, unescaped U+2028/U+2029 inside JSON strings cannot start a new line or match ^link: under /\\r?\\n/u + /^link:(.*)/iu, and every CR/LF-delimited line of a valid JSON array begins with optional JSON whitespace or a JSON token ('[', ']', '{', '}', ',', ':', '\"', '-', '0'-'9', 'true', 'false', 'null') — never 'link:' at column 0. Appending HEADER_BREAK + body therefore never alters nextLink()'s return value or throws.",
+      "evidence": "G6 Stryker pass of PR #24 (ticket/superman-v0-07 @ d561fd7, 2026-12-06; decision-62; ADR 0017).",
       "approved": "2026-12-05",
       "assumptions": [
         {
@@ -403,7 +403,7 @@
       "behaviour": "splitHttpResponse advances rest past the matched HTTP header block and separator",
       "domain": "while (HTTP_STATUS.test(rest)) loop in splitHttpResponse()",
       "argument": "Replacing rest.slice(match.index + match[0].length) with rest inside while (HTTP_STATUS.test(rest)) in splitHttpResponse() never advances past the header block, causing deterministic nontermination.",
-      "evidence": "Confirmed deterministic nontermination (Timeout) in G6 Stryker pass of ticket 07 (ticket/superman-v0-07 @ 60fcfe1, 2026-12-05; decision-62; ADR 0017).",
+      "evidence": "Confirmed deterministic nontermination (Hit limit reached (39501/39500)) in G6 Stryker pass of PR #24 (ticket/superman-v0-07 @ d561fd7, 2026-12-06; decision-62; ADR 0017).",
       "approved": "2026-12-05",
       "assumptions": [
         {

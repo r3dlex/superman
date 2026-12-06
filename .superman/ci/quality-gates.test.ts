@@ -6,7 +6,7 @@ import { delimiter, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
 import { GateFailure } from "./direct-gates.ts";
 import { fixtureEnvironment } from "./fixture-env.ts";
-import { introducedSurvivors, qualityGate } from "./quality.ts";
+import { introducedSurvivors, qualityGate, strykerTimeoutPolicy } from "./quality.ts";
 import { fixture, interceptPnpm } from "./raw-fixture.ts";
 
 test("the critical survivor rule compares identities, not counts", () => {
@@ -831,14 +831,38 @@ test("the ci stage hands a slow-lane-required G6 to g6-slow as deferred, never p
   assert.equal(local.receipt.verdict, "fail");
 });
 
+const headRefRestored = new WeakSet<TestContext>();
+
+/**
+ * Set `process.env.HEAD_REF` for the current test context and restore its
+ * original value once when that context finishes. Guarding registration with a
+ * WeakSet prevents Node's FIFO `t.after()` hooks from restoring an intermediate
+ * value when a helper runs more than once in the same context.
+ */
+function withHeadRef(t: TestContext, ref: string): void {
+  if (!headRefRestored.has(t)) {
+    headRefRestored.add(t);
+    const previousRef = process.env.HEAD_REF;
+    t.after(() => {
+      if (previousRef === undefined) delete process.env.HEAD_REF;
+      else process.env.HEAD_REF = previousRef;
+    });
+  }
+  process.env.HEAD_REF = ref;
+}
+
+/**
+ * The environment the driver hands the quality module: the fixture's pinned
+ * pnpm on PATH and no inherited Git state.
+ */
+function stagedEnvironment(root: string): NodeJS.ProcessEnv {
+  const isolated = fixtureEnvironment();
+  return { ...isolated, PATH: `${join(root, ".tools")}${delimiter}${isolated.PATH ?? ""}` };
+}
+
 /** A spec-kind baseline refresh over `reviewedMutationFixture`, with its candidate `qualityInputsHash`. */
 function mutationRefreshFixture(t: TestContext, budget?: number) {
-  const previousRef = process.env.HEAD_REF;
-  process.env.HEAD_REF = "spec/demo";
-  t.after(() => {
-    if (previousRef === undefined) delete process.env.HEAD_REF;
-    else process.env.HEAD_REF = previousRef;
-  });
+  withHeadRef(t, "spec/demo");
   const repo = reviewedMutationFixture(t, budget);
   const base = repo.git("rev-parse", "HEAD").trim();
   const floor = repo.initial.metrics.mutationScore as number;
@@ -899,7 +923,7 @@ test("a recorded mutation refresh is measured whole, cites its decision and show
   );
   // The same record on an ordinary branch is refused: the candidate's own
   // identity is not proof that a spec-kind PR reviewed the change.
-  process.env.HEAD_REF = "ticket/demo-01";
+  withHeadRef(t, "ticket/demo-01");
   assert.throws(
     () => run(record({ qualityInputsHash: identity, decision: "gate1-preparation.md#49" })),
     /only a spec-kind PR can refresh a recorded baseline/u,
@@ -913,7 +937,7 @@ test("an over-budget mutation refresh fails the fast lane as slow-lane-required 
     repo.root,
     "if (args.includes('stryker') && args.includes('run') && !args.includes('--dryRunOnly')) throw new Error('fast lane must not execute full Stryker measurement for an over-budget refresh');",
   );
-  const env = { ...fixtureEnvironment(), PATH: `${join(repo.root, ".tools")}${delimiter}${fixtureEnvironment().PATH}` };
+  const env = stagedEnvironment(repo.root);
   assert.throws(
     () => qualityGate("G6", repo.root, base, head, env, { scope: "full", changedFiles: [], mutation: "pull-request" }),
     (error: unknown) => {
@@ -1021,7 +1045,7 @@ test("a baseline refresh fails closed as incomplete-report when measured mutants
     repo.root,
     "if (args.includes('stryker') && args.includes('run') && args.includes('--dryRunOnly')) { result.stdout = (result.stdout ?? '').replace(/with \\d+ mutant\\(s\\)/u, 'with 13 mutant(s)'); }",
   );
-  const env = { ...fixtureEnvironment(), PATH: `${join(repo.root, ".tools")}${delimiter}${fixtureEnvironment().PATH}` };
+  const env = stagedEnvironment(repo.root);
   assert.throws(
     () => qualityGate("G6", repo.root, base, head, env, { scope: "full", changedFiles: [], mutation: "pull-request" }),
     (error: unknown) => {
@@ -1034,12 +1058,7 @@ test("a baseline refresh fails closed as incomplete-report when measured mutants
 });
 
 test("a first-baseline initialization routes over-budget work to g6-slow and skips it when within budget", (t) => {
-  const previousRef = process.env.HEAD_REF;
-  process.env.HEAD_REF = "spec/init-baseline";
-  t.after(() => {
-    if (previousRef === undefined) delete process.env.HEAD_REF;
-    else process.env.HEAD_REF = previousRef;
-  });
+  withHeadRef(t, "spec/init-baseline");
   const initRepo = (budget: number) => {
     const repo = qualityFixture(t, "ticket/demo-01", (r) => {
       const config = JSON.parse(readFileSync(join(r.root, ".superman/ci/bootstrap.json"), "utf8"));
@@ -1137,7 +1156,7 @@ test("a manual scoped baseline refresh runs directly in the full lane without pu
     repo.root,
     "if (args.includes('stryker') && args.includes('--dryRunOnly')) throw new Error('full lane must not run pull-request routing count');",
   );
-  const env = { ...fixtureEnvironment(), PATH: `${join(repo.root, ".tools")}${delimiter}${fixtureEnvironment().PATH}` };
+  const env = stagedEnvironment(repo.root);
   const outcome = qualityGate("G6", repo.root, base, head, env, {
     scope: "full",
     changedFiles: [],
@@ -1152,50 +1171,294 @@ test("a manual scoped baseline refresh runs directly in the full lane without pu
   });
 });
 
-test("a pull-request baseline refresh shares one Stryker deadline across its count and measurement in both fast and slow lanes", (t) => {
+test("withHeadRef restores process.env.HEAD_REF cleanly across repeated calls and subtests", async (t) => {
+  const original = process.env.HEAD_REF;
+  await t.test("repeated calls on one context restore original", (st) => {
+    withHeadRef(st, "spec/demo");
+    withHeadRef(st, "spec/demo-2");
+    withHeadRef(st, "ticket/demo-01");
+    assert.equal(process.env.HEAD_REF, "ticket/demo-01");
+  });
+  assert.equal(process.env.HEAD_REF, original);
+  await t.test("nested restoration preserves a non-undefined outer value", async (st) => {
+    withHeadRef(st, "spec/outer");
+    await st.test("inner subtest restores outer", (inner) => {
+      withHeadRef(inner, "spec/inner-1");
+      withHeadRef(inner, "spec/inner-2");
+      assert.equal(process.env.HEAD_REF, "spec/inner-2");
+    });
+    assert.equal(process.env.HEAD_REF, "spec/outer");
+  });
+  assert.equal(process.env.HEAD_REF, original);
+});
+
+test("a pull-request baseline refresh shares one Stryker deadline across its count and measurement in both fast and slow lanes", async (t) => {
+  const beforeRef = process.env.HEAD_REF;
   for (const [budget, slowLane, expectedCap] of [
     [40, false, 1_500_000],
     [2, true, 4_500_000],
   ] as const) {
-    const { repo, base, identity, record } = mutationRefreshFixture(t, budget);
-    const head = record({ qualityInputsHash: identity, decision: "gate1-preparation.md#62" });
-    interceptPnpm(
-      repo.root,
-      "if (args.includes('stryker') && args.includes('run') && !args.includes('--dryRunOnly')) throw new Error('spent deadline must prevent mutate() from spawning');",
-    );
-    const env = {
-      ...fixtureEnvironment(),
-      PATH: `${join(repo.root, ".tools")}${delimiter}${fixtureEnvironment().PATH}`,
-    };
-    const originalNow = performance.now.bind(performance);
-    let calls = 0;
-    performance.now = () => {
-      calls += 1;
-      return calls <= 2 ? 1_000 : 1_000 + expectedCap + 1;
-    };
-    try {
-      assert.throws(
-        () =>
-          qualityGate("G6", repo.root, base, head, env, {
-            scope: "full",
-            changedFiles: [],
-            mutation: "pull-request",
-            slowLane,
-          }),
-        (error: unknown) => {
-          assert.ok(error instanceof GateFailure, String(error));
-          assert.equal(error.kind, "failed-command");
-          assert.match(
-            error.message,
-            new RegExp(`the pull-request lane's ${expectedCap} ms Stryker deadline is spent`, "u"),
-          );
-          return true;
-        },
+    await t.test(slowLane ? "slow lane" : "fast lane", (st) => {
+      const { repo, base, identity, record } = mutationRefreshFixture(st, budget);
+      const head = record({ qualityInputsHash: identity, decision: "gate1-preparation.md#62" });
+      interceptPnpm(
+        repo.root,
+        "if (args.includes('stryker') && args.includes('run') && !args.includes('--dryRunOnly')) throw new Error('spent deadline must prevent mutate() from spawning');",
       );
-    } finally {
-      performance.now = originalNow;
-    }
+      const env = stagedEnvironment(repo.root);
+      const originalNow = performance.now.bind(performance);
+      let calls = 0;
+      performance.now = () => {
+        calls += 1;
+        return calls === 1 ? 1_000 : 1_000 + expectedCap + 1;
+      };
+      try {
+        assert.throws(
+          () =>
+            qualityGate("G6", repo.root, base, head, env, {
+              scope: "full",
+              changedFiles: [],
+              mutation: "pull-request",
+              slowLane,
+            }),
+          (error: unknown) => {
+            assert.ok(error instanceof GateFailure, String(error));
+            assert.equal(error.kind, "failed-command");
+            assert.match(
+              error.message,
+              new RegExp(`the pull-request lane's ${expectedCap} ms Stryker deadline is spent`, "u"),
+            );
+            return true;
+          },
+        );
+      } finally {
+        performance.now = originalNow;
+      }
+    });
+    assert.equal(process.env.HEAD_REF, beforeRef);
   }
+});
+
+test("isolated timeout replays during a pull-request refresh fail closed before spawning when the lane deadline is spent", async (t) => {
+  const beforeRef = process.env.HEAD_REF;
+  for (const [budget, slowLane, expectedCap] of [
+    [40, false, 1_500_000],
+    [2, true, 4_500_000],
+  ] as const) {
+    await t.test(slowLane ? "slow lane" : "fast lane", (st) => {
+      const { repo, base, identity, record } = mutationRefreshFixture(st, budget);
+      const head = record({ qualityInputsHash: identity, decision: "gate1-preparation.md#62" });
+      interceptPnpm(
+        repo.root,
+        "if (args.includes('stryker') && args.includes('run') && !args.includes('--dryRunOnly')) { const mutateArg = args[args.indexOf('--mutate') + 1] ?? ''; if (mutateArg.includes(':')) throw new Error('spent deadline must prevent isolated replay from spawning'); const path = process.cwd() + '/.superman-ci/mutation.json'; const report = JSON.parse(readFileSync(path, 'utf8')); const firstFile = Object.keys(report.files).sort()[0]; const mutant = report.files[firstFile].mutants.find((m) => m.status !== 'Ignored'); mutant.status = 'Timeout'; mutant.statusReason = 'Hit limit reached (501/500)'; delete mutant.killedBy; writeFileSync(path, JSON.stringify(report)); }",
+      );
+      const env = stagedEnvironment(repo.root);
+      const originalNow = performance.now.bind(performance);
+      let calls = 0;
+      // Call 1 is countMutants and call 2 is mutate(); advance past the lane
+      // deadline before the isolated replay loop runs.
+      performance.now = () => {
+        calls += 1;
+        return calls <= 2 ? 1_000 : 1_000 + expectedCap + 1;
+      };
+      try {
+        assert.throws(
+          () =>
+            qualityGate("G6", repo.root, base, head, env, {
+              scope: "full",
+              changedFiles: [],
+              mutation: "pull-request",
+              slowLane,
+            }),
+          (error: unknown) => {
+            assert.ok(error instanceof GateFailure, String(error));
+            assert.equal(error.kind, "incomplete-report");
+            assert.match(error.message, /invalid measurement after 1 isolated replay\(s\)/u);
+            assert.match(
+              error.message,
+              new RegExp(`the pull-request lane's ${expectedCap} ms Stryker deadline is spent`, "u"),
+            );
+            assert.doesNotMatch(error.message, /spent deadline must prevent isolated replay from spawning/u);
+            return true;
+          },
+        );
+      } finally {
+        performance.now = originalNow;
+      }
+    });
+    assert.equal(process.env.HEAD_REF, beforeRef);
+  }
+});
+
+test("strykerTimeoutPolicy deducts isolated replays from pull-request refresh deadlines and fails closed when spent", () => {
+  const TOOL_CALL_MS = 120_000;
+  const strykerRun = ["stryker", "run", "stryker.config.json"];
+  const strykerCount = [...strykerRun, "--dryRunOnly"];
+
+  for (const [slowLane, expectedCap] of [
+    [false, 1_500_000],
+    [true, 4_500_000],
+  ] as const) {
+    const policy = strykerTimeoutPolicy({
+      gate: "G6",
+      lane: "pull-request",
+      changedLines: true,
+      slowLane,
+      hasBaseline: true,
+      hasProposed: true,
+    });
+    assert.equal(policy.defaultTimeout, expectedCap);
+    assert.equal(policy.laneCap, expectedCap);
+    assert.equal(policy.deadlineSpent, false);
+    assert.equal(
+      policy.timeoutFor(["stryker", "--version"], false, () => 0),
+      expectedCap,
+    );
+    assert.equal(
+      policy.timeoutFor(["vitest", "--version"], false, () => 9_999_999),
+      expectedCap,
+    );
+    assert.equal(
+      policy.timeoutFor(strykerCount, false, () => 1_000),
+      expectedCap,
+    );
+    assert.equal(
+      policy.timeoutFor(strykerRun, false, () => 101_000),
+      expectedCap - 100_000,
+    );
+    // Remaining >= TOOL_CALL_MS caps replay at TOOL_CALL_MS, never SLOW_REFRESH / WHOLE_SCOPE.
+    assert.equal(
+      policy.timeoutFor(strykerRun, true, () => 201_000),
+      TOOL_CALL_MS,
+    );
+    // 0 < remaining < TOOL_CALL_MS caps replay at remaining.
+    assert.equal(
+      policy.timeoutFor(strykerRun, true, () => 1_000 + expectedCap - 45_000),
+      45_000,
+    );
+    assert.equal(policy.deadlineSpent, false);
+    // remaining <= 0 fails closed before spawnSync.
+    assert.throws(
+      () => policy.timeoutFor(strykerRun, true, () => 1_000 + expectedCap),
+      (error: unknown) => {
+        assert.ok(error instanceof GateFailure, String(error));
+        assert.equal(error.kind, "failed-command");
+        assert.match(
+          error.message,
+          new RegExp(`the pull-request lane's ${expectedCap} ms Stryker deadline is spent`, "u"),
+        );
+        return true;
+      },
+    );
+    assert.equal(policy.deadlineSpent, true);
+  }
+});
+
+test("strykerTimeoutPolicy enforces changed-line replay deadlines and caps non-deadline replays at TOOL_CALL_MS", () => {
+  const TOOL_CALL_MS = 120_000;
+  const WHOLE_SCOPE_MS = 6_000_000;
+  const strykerRun = ["stryker", "run", "stryker.config.json"];
+  const strykerCount = [...strykerRun, "--dryRunOnly"];
+
+  const fastChanged = strykerTimeoutPolicy({
+    gate: "G6",
+    lane: "pull-request",
+    changedLines: true,
+    slowLane: false,
+    hasBaseline: true,
+    hasProposed: false,
+  });
+  assert.equal(fastChanged.defaultTimeout, TOOL_CALL_MS);
+  assert.equal(fastChanged.laneCap, 60_000);
+  assert.equal(
+    fastChanged.timeoutFor(strykerCount, false, () => 1_000),
+    60_000,
+  );
+  assert.equal(
+    fastChanged.timeoutFor(strykerRun, true, () => 36_000),
+    25_000,
+  );
+  assert.throws(
+    () => fastChanged.timeoutFor(strykerRun, true, () => 61_001),
+    /the pull-request lane's 60000 ms Stryker deadline is spent/u,
+  );
+
+  const slowChanged = strykerTimeoutPolicy({
+    gate: "G6",
+    lane: "pull-request",
+    changedLines: true,
+    slowLane: true,
+    hasBaseline: true,
+    hasProposed: false,
+  });
+  assert.equal(slowChanged.laneCap, 3_000_000);
+  assert.equal(
+    slowChanged.timeoutFor(strykerCount, false, () => 1_000),
+    3_000_000,
+  );
+  assert.equal(
+    slowChanged.timeoutFor(strykerRun, true, () => 1_001_000),
+    TOOL_CALL_MS,
+  );
+  assert.equal(
+    slowChanged.timeoutFor(strykerRun, true, () => 2_971_000),
+    30_000,
+  );
+  assert.throws(
+    () => slowChanged.timeoutFor(strykerRun, true, () => 3_001_000),
+    /the pull-request lane's 3000000 ms Stryker deadline is spent/u,
+  );
+
+  for (const [options, expectedDefault] of [
+    [
+      { gate: "G6", lane: "corpus", changedLines: false, slowLane: false, hasBaseline: true, hasProposed: false },
+      WHOLE_SCOPE_MS,
+    ],
+    [
+      { gate: "G6", lane: "full", changedLines: false, slowLane: false, hasBaseline: true, hasProposed: true },
+      WHOLE_SCOPE_MS,
+    ],
+    [
+      { gate: "G6", lane: "pull-request", changedLines: true, slowLane: false, hasBaseline: false, hasProposed: false },
+      WHOLE_SCOPE_MS,
+    ],
+    [
+      { gate: "G6", lane: "pull-request", changedLines: false, slowLane: false, hasBaseline: true, hasProposed: true },
+      1_500_000,
+    ],
+    [
+      { gate: "G5", lane: "pull-request", changedLines: true, slowLane: false, hasBaseline: true, hasProposed: false },
+      TOOL_CALL_MS,
+    ],
+    [
+      { gate: "G5", lane: "pull-request", changedLines: true, slowLane: false, hasBaseline: true, hasProposed: true },
+      1_500_000,
+    ],
+  ] as const) {
+    const policy = strykerTimeoutPolicy(options);
+    assert.equal(policy.defaultTimeout, expectedDefault);
+    assert.equal(policy.laneCap, undefined);
+    assert.equal(
+      policy.timeoutFor(strykerRun, false, () => 0),
+      expectedDefault,
+    );
+    assert.equal(
+      policy.timeoutFor(strykerRun, true, () => 0),
+      TOOL_CALL_MS,
+    );
+    assert.equal(policy.deadlineSpent, false);
+  }
+
+  const defaultClock = strykerTimeoutPolicy({
+    gate: "G6",
+    lane: "pull-request",
+    changedLines: true,
+    slowLane: false,
+    hasBaseline: true,
+    hasProposed: false,
+  });
+  const initial = defaultClock.timeoutFor(strykerCount);
+  assert.ok(initial > 0 && initial <= 60_000);
 });
 
 test("the CI workflow keeps a 75-minute PR bootstrap ceiling, 120-minute nightly ceiling, and 90-minute g6-slow ceiling", () => {
@@ -1244,7 +1507,7 @@ test("the fast lane's 60 s bounds its whole Stryker part, the count and the meas
     repo.root,
     "if (args.includes('stryker') && args.includes('run')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, args.includes('--dryRunOnly') ? 40_000 : 30_000);",
   );
-  const env = { ...fixtureEnvironment(), PATH: `${join(repo.root, ".tools")}${delimiter}${fixtureEnvironment().PATH}` };
+  const env = stagedEnvironment(repo.root);
   assert.throws(
     () => qualityGate("G6", repo.root, base, head, env, { scope: "full", changedFiles: [], mutation: "pull-request" }),
     (error: unknown) => {
@@ -1365,10 +1628,7 @@ test("a NoCoverage changed-line mutant fails the pull-request lane", (t) => {
     repo.root,
     "if (args.includes('stryker') && args.includes('run') && !args.includes('--dryRunOnly')) { const path = process.cwd() + '/.superman-ci/mutation.json'; const report = JSON.parse(readFileSync(path, 'utf8')); for (const entry of Object.values(report.files)) for (const m of entry.mutants) if (m.status === 'Survived') { m.status = 'NoCoverage'; delete m.coveredBy; delete m.killedBy; } writeFileSync(path, JSON.stringify(report)); }",
   );
-  const env = {
-    ...fixtureEnvironment(),
-    PATH: `${join(repo.root, ".tools")}${delimiter}${fixtureEnvironment().PATH}`,
-  };
+  const env = stagedEnvironment(repo.root);
   assert.throws(
     () =>
       qualityGate("G6", repo.root, base, head, env, {
@@ -2609,15 +2869,6 @@ test("G6 measures a declared critical module outside src/ and blocks its introdu
 });
 
 // --- The staged (pre-commit) form of G5 -------------------------------------
-
-/**
- * The environment the driver hands the quality module: the fixture's pinned
- * pnpm on PATH and no inherited Git state.
- */
-function stagedEnvironment(root: string): NodeJS.ProcessEnv {
-  const isolated = fixtureEnvironment();
-  return { ...isolated, PATH: `${join(root, ".tools")}${delimiter}${isolated.PATH ?? ""}` };
-}
 
 /** The approved base a staged run compares against. */
 function approvedBase(repo: ReturnType<typeof fixture>): string {
