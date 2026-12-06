@@ -53,7 +53,7 @@ function toRegExp(pattern: string): string {
  * A configured branch template such as `ticket/{slug}-{nn}` becomes the
  * pattern it describes. Only the documented placeholders are special.
  */
-function branchTemplate(template: string): RegExp {
+export function branchTemplate(template: string): RegExp {
   const escaped = escapeRegex(template);
   const pattern = escaped.replaceAll("\\{slug\\}", "([A-Za-z0-9._-]+)").replaceAll("\\{nn\\}", "(\\d+)");
   return new RegExp(`^${pattern}$`, "u");

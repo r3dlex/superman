@@ -437,7 +437,7 @@ test.each([[["audit", "--since"]], [["audit", "--since", "yesterday"]], [["audit
       code: 2,
       stdout: "",
       stderr:
-        "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | merge-ready <pr> | audit [--since <date>]\n",
+        "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | next | claim <ticket> [--release|--reclaim] | skills sync [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n",
     });
   },
 );
