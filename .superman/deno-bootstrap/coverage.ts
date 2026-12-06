@@ -12,7 +12,7 @@
 // written, because the gate binds the receipt and never the exit status.
 //
 // Node is used only as the bounded measured conversion and tool host: it runs
-// the process suites and performs the AST conversion over Deno's cryptographically
+// the process suites and performs the AST conversion over Deno's byte-for-byte
 // verified SWC emit and inline V3 source map. No Deno-side module imports or
 // spawns the Node implementation for operational behavior.
 import { createHash } from "node:crypto";
@@ -109,17 +109,78 @@ const merged = v8.mergeProcessCovs(
     return { result: urls.has(script.url) ? [script] : [] };
   }),
 );
+const B64_VLQ = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const decodeVlqSegment = (segment, file) => {
+  if (!segment) throw new Error("Coverage executed source map has invalid mappings: " + file);
+  const values = [];
+  let index = 0;
+  while (index < segment.length) {
+    let result = 0;
+    let shift = 0;
+    let cont = true;
+    while (cont) {
+      if (index >= segment.length || shift > 30)
+        throw new Error("Coverage executed source map has invalid mappings: " + file);
+      const digit = B64_VLQ.indexOf(segment[index++]);
+      if (digit < 0) throw new Error("Coverage executed source map has invalid mappings: " + file);
+      cont = (digit & 32) !== 0;
+      result += (digit & 31) << shift;
+      shift += 5;
+    }
+    values.push((result & 1) === 1 ? -(result >> 1) : result >> 1);
+  }
+  return values;
+};
+const validateMappings = (sourceMap, runtimeCode, originalSource, file) => {
+  const genLines = sourceMap.mappings.split(";");
+  if (genLines.length > runtimeCode.split("\\n").length)
+    throw new Error("Coverage executed source map maps outside executed transformation: " + file);
+  const origLines = originalSource.split("\\n");
+  let srcIdx = 0;
+  let origLine = 0;
+  let origCol = 0;
+  let nameIdx = 0;
+  for (const lineStr of genLines) {
+    if (!lineStr) continue;
+    let genCol = 0;
+    for (const seg of lineStr.split(",")) {
+      const values = decodeVlqSegment(seg, file);
+      if (values.length !== 1 && values.length !== 4 && values.length !== 5)
+        throw new Error("Coverage executed source map has invalid mappings: " + file);
+      genCol += values[0];
+      if (genCol < 0) throw new Error("Coverage executed source map maps outside executed transformation: " + file);
+      if (values.length >= 4) {
+        srcIdx += values[1];
+        origLine += values[2];
+        origCol += values[3];
+        if (srcIdx !== 0)
+          throw new Error("Coverage executed source map does not point at the original file: " + file);
+        if (origLine < 0 || origLine >= origLines.length || origCol < 0 || origCol > origLines[origLine].length + 1)
+          throw new Error("Coverage executed source map maps outside original source: " + file);
+        if (values.length === 5) {
+          nameIdx += values[4];
+          if (nameIdx < 0 || nameIdx >= sourceMap.names.length)
+            throw new Error("Coverage executed source map has invalid mappings: " + file);
+        }
+      }
+    }
+  }
+};
 const extractInlineMap = (code, file) => {
-  const match = [...code.matchAll(/#\\s*sourceMappingURL=(.*)\\s*$/gm)].at(-1);
+  const trimmed = code.trimEnd();
+  const lineStart = trimmed.lastIndexOf("\\n") + 1;
+  const lastLine = trimmed.slice(lineStart);
+  const match = /^\\/\\/#\\s*sourceMappingURL=(.+)$/u.exec(lastLine);
   if (!match?.[1]) throw new Error("Coverage executed transformation has no inline source map: " + file);
-  const separator = ";base64,";
-  const separatorIndex = match[1].indexOf(separator);
-  if (separatorIndex < 0) throw new Error("Coverage executed source map is not base64 encoded: " + file);
-  const payload = match[1].slice(separatorIndex + separator.length);
-  if (!payload) throw new Error("Coverage executed source map is not base64 encoded: " + file);
+  const dataUri = /^data:application\\/json(?:;charset=utf-8)?;base64,([A-Za-z0-9+/]+={0,2})$/iu.exec(match[1].trim());
+  if (!dataUri?.[1]) throw new Error("Coverage executed source map is not base64 encoded: " + file);
+  const payload = dataUri[1];
+  const decoded = Buffer.from(payload, "base64");
+  if (payload.length % 4 !== 0 || decoded.toString("base64") !== payload)
+    throw new Error("Coverage executed source map is not base64 encoded: " + file);
   let parsed;
   try {
-    parsed = JSON.parse(Buffer.from(payload, "base64").toString("utf8"));
+    parsed = JSON.parse(decoded.toString("utf8"));
   } catch {
     throw new Error("Coverage executed source map is malformed: " + file);
   }
@@ -129,10 +190,15 @@ const extractInlineMap = (code, file) => {
     parsed.version !== 3 ||
     !Array.isArray(parsed.sources) ||
     !Array.isArray(parsed.names) ||
+    !parsed.names.every((entry) => typeof entry === "string") ||
     typeof parsed.mappings !== "string"
   )
     throw new Error("Coverage executed source map is not a version 3 map: " + file);
-  return parsed;
+  if (parsed.sourceRoot !== undefined && parsed.sourceRoot !== "")
+    throw new Error("Coverage executed source map has unsupported sourceRoot: " + file);
+  const unmappedCode =
+    code.slice(0, lineStart) + "//" + " ".repeat(lastLine.length - 2) + code.slice(trimmed.length);
+  return { sourceMap: parsed, unmappedCode };
 };
 const map = coverage.createCoverageMap({});
 for (const file of inventory) {
@@ -144,10 +210,11 @@ for (const file of inventory) {
   const serialized = readFileSync(emit, "utf8");
   const marker = "\\n// denoCacheMetadata=";
   const markerIndex = serialized.lastIndexOf(marker);
-  if (markerIndex <= 0) throw new Error("Coverage executed transformation has no cache metadata: " + file);
+  if (markerIndex <= 0 || !/^\\/\\/ denoCacheMetadata=\\d+,\\d+$/u.test(serialized.slice(markerIndex + 1).trim()))
+    throw new Error("Coverage executed transformation has no cache metadata: " + file);
   const runtimeCode = serialized.slice(0, markerIndex);
   if (!runtimeCode.trim()) throw new Error("Coverage executed transformation is empty: " + file);
-  const sourceMap = extractInlineMap(runtimeCode, file);
+  const { sourceMap, unmappedCode } = extractInlineMap(runtimeCode, file);
   if (
     sourceMap.sources.length !== 1 ||
     !Array.isArray(sourceMap.sourcesContent) ||
@@ -157,11 +224,13 @@ for (const file of inventory) {
   )
     throw new Error("Coverage executed transformation does not bind exactly one original source: " + file);
   const mapSource = new URL(sourceMap.sources[0], pathToFileURL(file));
-  if (mapSource.protocol !== "file:" || realpathSync(fileURLToPath(mapSource)) !== file)
+  if (mapSource.protocol !== "file:" || realpathSync(fileURLToPath(mapSource)) !== realpathSync(file))
     throw new Error("Coverage executed source map does not point at the original file: " + file);
   // Fail closed: no source map can replace or shorten the inventoried original bytes.
-  if (!Buffer.from(sourceMap.sourcesContent[0], "utf8").equals(readFileSync(file)))
+  const originalBytes = readFileSync(file);
+  if (!Buffer.from(sourceMap.sourcesContent[0], "utf8").equals(originalBytes))
     throw new Error("Coverage executed transformation does not match original bytes: " + file);
+  validateMappings(sourceMap, unmappedCode, sourceMap.sourcesContent[0], file);
   const measured = merged.result.find((script) => script.url === url) ?? { url, functions: [] };
   for (const fn of measured.functions) {
     if (!fn || !Array.isArray(fn.ranges))
@@ -180,15 +249,32 @@ for (const file of inventory) {
         throw new Error("Coverage range exceeds executed transformation: " + file);
     }
   }
+  const unmapped = await convert({
+    code: unmappedCode,
+    ast: await parseAstAsync(unmappedCode),
+    coverage: measured,
+  });
   const data = await convert({
-    code: runtimeCode,
-    ast: await parseAstAsync(runtimeCode),
+    code: unmappedCode,
+    ast: await parseAstAsync(unmappedCode),
     coverage: measured,
     sourceMap: { ...sourceMap, sources: [file], sourceRoot: "" },
   });
   const keys = Object.keys(data);
   if (keys.length !== 1 || keys[0] !== file)
     throw new Error("Coverage conversion did not bind exact original source: " + keys.join(","));
+  const unmappedEntry = Object.values(unmapped)[0];
+  const mappedEntry = data[file];
+  const branchArms = (entry) => Object.values(entry.b).reduce((total, arms) => total + arms.length, 0);
+  if (
+    !unmappedEntry ||
+    !mappedEntry ||
+    Object.keys(mappedEntry.statementMap).length !== Object.keys(unmappedEntry.statementMap).length ||
+    Object.keys(mappedEntry.fnMap).length !== Object.keys(unmappedEntry.fnMap).length ||
+    Object.keys(mappedEntry.branchMap).length !== Object.keys(unmappedEntry.branchMap).length ||
+    branchArms(mappedEntry) !== branchArms(unmappedEntry)
+  )
+    throw new Error("Coverage executed source map dropped statements/functions/branches: " + file);
   map.merge(data);
 }
 mkdirSync(output, { recursive: true });

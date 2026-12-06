@@ -98,13 +98,15 @@ import { archgateArm64BuildPlan, runArchgateArm64Build } from ${JSON.stringify(b
 const catchMsg = async (fn: () => Promise<unknown>) => {
   try { await fn(); return "ok"; } catch (e) { return e instanceof Error ? e.message : String(e); }
 };
+const provDir = Deno.cwd() + "/prov";
+const buildDir = Deno.cwd() + "/build";
 const wrongPlatform = await catchMsg(() => provisionTools({
   expected: "linux-x64",
   platform: "darwin-arm64",
   tools: ["trivy"],
   policy: {},
   acquire: async () => new Uint8Array(),
-  directory: "/tmp",
+  directory: provDir,
   env: {},
 }));
 const missingTrivy = await catchMsg(() => provisionTools({
@@ -113,7 +115,7 @@ const missingTrivy = await catchMsg(() => provisionTools({
   tools: ["trivy"],
   policy: { trivy: {} },
   acquire: async () => new Uint8Array(),
-  directory: "/tmp",
+  directory: provDir,
   env: {},
 }));
 const badIdentity = await catchMsg(() => provisionTools({
@@ -122,24 +124,24 @@ const badIdentity = await catchMsg(() => provisionTools({
   tools: ["trivy"],
   policy: { trivy: { "darwin-arm64": { url: "https://example.invalid/trivy.tar.gz", sha256: "short" } } },
   acquire: async () => new Uint8Array(),
-  directory: "/tmp",
+  directory: provDir,
   env: {},
 }));
-const plan = archgateArm64BuildPlan("/tmp/build");
+const plan = archgateArm64BuildPlan(buildDir);
 const failedStep = await catchMsg(() => runArchgateArm64Build({
   plan: [{ command: "uname", args: ["-m"], stdout: "aarch64" }],
   runner: async (command, args) => ({ command, args, status: 1, stdout: "", stderr: "boom" }),
-  directory: "/tmp/build",
+  directory: buildDir,
 }));
 const failedStepStdout = await catchMsg(() => runArchgateArm64Build({
   plan: [{ command: "uname", args: ["-m"] }],
   runner: async (command, args) => ({ command, args, status: 2, stdout: "stdout boom", stderr: "" }),
-  directory: "/tmp/build",
+  directory: buildDir,
 }));
 const missingContains = await catchMsg(() => runArchgateArm64Build({
   plan: [{ command: "sha256sum", args: ["-c", "x"], contains: "expected.zip" }],
   runner: async (command, args) => ({ command, args, status: 0, stdout: "other.zip: OK", stderr: "" }),
-  directory: "/tmp/build",
+  directory: buildDir,
 }));
 console.log(JSON.stringify({ wrongPlatform, missingTrivy, badIdentity, planLen: plan.length, failedStep, failedStepStdout, missingContains }));
 `,

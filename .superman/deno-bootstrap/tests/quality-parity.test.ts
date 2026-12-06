@@ -249,6 +249,7 @@ test("Deno G6 changed-hunks lane handles existing-file overlap, non-blocking rec
   });
   // Running on branch ticket/demo-01-del requires branch to match HEAD_REF, so switch back to ticket/demo-01
   assert.equal(delOnly.status, 1);
+  assert.match(delOnly.output, /HEAD_REF does not match the local branch/u);
   repo.git("switch", "--quiet", "ticket/demo-01");
   repo.git("reset", "--hard", "origin/main");
   repo.write("src/calc.ts", ["export function keep(x: number) {", "  return x > 0 ? 1 : 0;", "}", ""].join("\n"));
@@ -337,12 +338,7 @@ test("Deno G6 compares comparable scope, detects introduced critical survivors, 
   assert.equal(regressed.status, 1, regressed.output);
   assert.match(regressed.output, /comparable-scope mutation regression/u);
 
-  // Tightening above actual score fails; tightening to actual score (100) passes
-  repo.git("reset", "--hard", "origin/main");
-  repo.write("src/other.ts", "export function add(a: number) { return a > 0 ? a + 1 : a - 1; }\n");
-  repo.write("superman.ratchet.json", JSON.stringify({ jscpdPct: 0, mutationScore: 100, qualityInputsHash: hash }));
-  repo.commit();
-  // Remove regression on other.ts by keeping base code and testing invalid tightening
+  // Tightening to actual score (100) passes
   repo.git("reset", "--hard", "origin/main");
   repo.write("superman.ratchet.json", JSON.stringify({ jscpdPct: 0, mutationScore: 100, qualityInputsHash: hash }));
   repo.commit();

@@ -534,7 +534,6 @@ function denoRootFixture(t: TestContext, prepare?: (copy: string, ci: string) =>
   cpSync(denoRoot, copy, { recursive: true });
   mkdirSync(ci, { recursive: true });
   cpSync(join(repository, ".superman/ci/tool-assets.json"), join(ci, "tool-assets.json"));
-  cpSync(join(repository, ".superman/ci/extract-zip.ts"), join(ci, "extract-zip.ts"));
   prepare?.(copy, ci);
   return { repo, copy };
 }
@@ -913,7 +912,7 @@ test("the Deno quality gate keeps the corrected critical-case decisions the Node
 });
 
 test("the Deno coverage collector refuses a missing and an extra inventory member", (t) => {
-  const root = join(tmpdir(), `superman-deno-inventory-${Date.now()}`);
+  const root = mkdtempSync(join(tmpdir(), "superman-deno-inventory-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   // A tree with the collector's own inputs and a copy of the Deno root.
   mkdirSync(join(root, ".superman/ci"), { recursive: true });
@@ -1186,14 +1185,10 @@ function collectorTree(t: { after: (fn: () => void) => void }): string {
     join(root, ".superman/deno-bootstrap/tests/fixture.test.ts"),
     'import assert from "node:assert/strict";\nimport { test } from "node:test";\ntest("the collector fixture measures a process test", () => {\n  assert.equal(1, 1);\n});\n',
   );
-  writeFileSync(
-    join(root, ".superman/ci/extract-zip.ts"),
-    "export function zipEntry() {\n  return undefined;\n}\nexport function zipContent() {\n  return Buffer.alloc(0);\n}\n",
-  );
   writeFileSync(join(root, ".superman/ci/module.ts"), "export const measured = 1;\n");
   writeFileSync(
     join(root, ".superman/ci/fixture.test.ts"),
-    'import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { zipContent, zipEntry } from "./extract-zip.ts";\nimport { measured } from "./module.ts";\ntest("the collector fixture measures a process test", () => {\n  assert.equal(measured, 1);\n  assert.equal(zipEntry(), undefined);\n  assert.equal(zipContent().length, 0);\n});\n',
+    'import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { measured } from "./module.ts";\ntest("the collector fixture measures a process test", () => {\n  assert.equal(measured, 1);\n});\n',
   );
   // The reviewed policy, with the candidate scope emptied: the candidate
   // surface is measured by its own suites and is not part of this comparison.

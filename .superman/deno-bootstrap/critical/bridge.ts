@@ -23,7 +23,7 @@ import { onTestFinished } from "vitest";
 import { runOwned } from "../../ci/raw-fixture.ts";
 
 /** The Deno root the case's subject belongs to: the snapshot's, when the runner measures one. */
-export const DENO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+export const DENO_ROOT = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), ".."));
 
 /** The operational launch, as direct-gates' `denoLaunch` passes it: neutralized discovery, explicit grants. */
 export const LAUNCH_FLAGS = [

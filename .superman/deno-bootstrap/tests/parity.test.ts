@@ -90,19 +90,19 @@ function crc32(bytes: Buffer): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-/** Build a valid minimal zip archive (deflate method 8) with the given entries. */
-function buildZip(entries: { name: string; content: Buffer }[]): Buffer {
+/** Build a valid minimal zip archive (deflate method 8 or stored method 0) with the given entries. */
+function buildZip(entries: { name: string; content: Buffer; method?: 0 | 8 }[]): Buffer {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;
-  for (const { name, content } of entries) {
+  for (const { name, content, method = 8 } of entries) {
     const nameBytes = Buffer.from(name, "utf8");
-    const compressed = deflateRawSync(content);
+    const compressed = method === 0 ? content : deflateRawSync(content);
     const crc = crc32(content);
     const local = Buffer.alloc(30 + nameBytes.length);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(8, 8);
+    local.writeUInt16LE(method, 8);
     local.writeUInt32LE(crc, 14);
     local.writeUInt32LE(compressed.length, 18);
     local.writeUInt32LE(content.length, 22);
@@ -114,7 +114,7 @@ function buildZip(entries: { name: string; content: Buffer }[]): Buffer {
     central.writeUInt32LE(0x02014b50, 0);
     central.writeUInt16LE(20, 4);
     central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(8, 10);
+    central.writeUInt16LE(method, 10);
     central.writeUInt32LE(crc, 16);
     central.writeUInt32LE(compressed.length, 20);
     central.writeUInt32LE(content.length, 24);
@@ -133,6 +133,27 @@ function buildZip(entries: { name: string; content: Buffer }[]): Buffer {
   end.writeUInt32LE(offset, 16);
   return Buffer.concat([...locals, ...centrals, end]);
 }
+
+test("operational Deno modules never import from the retired Node graph (../ci/)", () => {
+  const members = readdirSync(denoRoot, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".ts"))
+    .map((entry) => entry.name)
+    .sort();
+  assert.ok(members.length >= 12, "expected operational Deno modules");
+  for (const member of members) {
+    const source = readFileSync(join(denoRoot, member), "utf8");
+    const stripped = source.replace(/\/\*[\s\S]*?\*\//gu, "").replace(/(^|[^:])\/\/.*$/gmu, "$1");
+    for (const match of stripped.matchAll(
+      /\bfrom\s*["']([^"']+)["']|\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)/gu,
+    )) {
+      const spec = match[1] ?? match[2] ?? "";
+      assert.ok(
+        !spec.includes("../ci/"),
+        `operational Deno module ${member} must not import from the Node graph: ${spec}`,
+      );
+    }
+  }
+});
 
 test("the Deno replay confirms a newly added src/ module via TS2307 with parity against Node (decisions 14-15)", (t) => {
   const repo = fixture(t, "ticket/demo-01");
@@ -160,13 +181,31 @@ test("the Deno provisionTools extracts .zip archives, checks binarySha256, sets 
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const script = Buffer.from(`#!${process.execPath}\nconsole.log("deno 2.9.8 (stable, release)");\n`, "utf8");
   const validZip = buildZip([{ name: "deno", content: script }]);
+  const storedZip = buildZip([{ name: "deno", content: script, method: 0 }]);
   const missingEntryZip = buildZip([{ name: "other", content: script }]);
-  const validZipPath = join(root, "deno.zip");
-  const missingZipPath = join(root, "missing.zip");
-  writeFileSync(validZipPath, validZip);
-  writeFileSync(missingZipPath, missingEntryZip);
-  const zipSha = createHash("sha256").update(validZip).digest("hex");
-  const missingSha = createHash("sha256").update(missingEntryZip).digest("hex");
+  const notZip = Buffer.from("not a zip archive", "utf8");
+  const badCentralZip = Buffer.from(validZip);
+  const centralOffset = badCentralZip.readUInt32LE(badCentralZip.length - 6);
+  badCentralZip.writeUInt32LE(0xdeadbeef, centralOffset);
+  const badLocalZip = Buffer.from(validZip);
+  badLocalZip.writeUInt32LE(0xdeadbeef, 0);
+  const badMethodZip = Buffer.from(storedZip);
+  badMethodZip.writeUInt16LE(9, badMethodZip.readUInt32LE(badMethodZip.length - 6) + 10);
+  const badSizeZip = Buffer.from(storedZip);
+  badSizeZip.writeUInt32LE(script.length + 1, badSizeZip.readUInt32LE(badSizeZip.length - 6) + 24);
+  const writeZipCase = (name: string, bytes: Buffer) => {
+    const file = join(root, name);
+    writeFileSync(file, bytes);
+    return { file, sha: createHash("sha256").update(bytes).digest("hex") };
+  };
+  const validZipCase = writeZipCase("deno.zip", validZip);
+  const storedZipCase = writeZipCase("stored.zip", storedZip);
+  const missingZipCase = writeZipCase("missing.zip", missingEntryZip);
+  const notZipCase = writeZipCase("not.zip", notZip);
+  const badCentralCase = writeZipCase("bad-central.zip", badCentralZip);
+  const badLocalCase = writeZipCase("bad-local.zip", badLocalZip);
+  const badMethodCase = writeZipCase("bad-method.zip", badMethodZip);
+  const badSizeCase = writeZipCase("bad-size.zip", badSizeZip);
   const binarySha = createHash("sha256").update(script).digest("hex");
   const driver = join(root, "driver.ts");
   writeFileSync(
@@ -175,28 +214,8 @@ test("the Deno provisionTools extracts .zip archives, checks binarySha256, sets 
 import { readFileSync } from "node:fs";
 const root = ${JSON.stringify(root)};
 const authority = { environment: root + "/env", path: root + "/path" };
-const ok = await provisionTools({
-  expected: "darwin-arm64",
-  platform: "darwin-arm64",
-  tools: ["deno"],
-  policy: {
-    deno: {
-      version: "2.9.8",
-      "darwin-arm64": {
-        url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-apple-darwin.zip",
-        sha256: ${JSON.stringify(zipSha)},
-        binarySha256: ${JSON.stringify(binarySha)},
-      },
-    },
-  },
-  acquire: async () => readFileSync(${JSON.stringify(validZipPath)}),
-  directory: root + "/ok",
-  authority,
-  env: { PATH: Deno.env.get("PATH") },
-});
-let mismatch = "accepted";
-try {
-  await provisionTools({
+const runOne = (label: string, file: string, sha: string, extra: Record<string, string> = {}) =>
+  provisionTools({
     expected: "darwin-arm64",
     platform: "darwin-arm64",
     tools: ["deno"],
@@ -205,46 +224,45 @@ try {
         version: "2.9.8",
         "darwin-arm64": {
           url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-apple-darwin.zip",
-          sha256: ${JSON.stringify(zipSha)},
-          binarySha256: "0".repeat(64),
+          sha256: sha,
+          ...extra,
         },
       },
     },
-    acquire: async () => readFileSync(${JSON.stringify(validZipPath)}),
-    directory: root + "/mismatch",
+    acquire: async () => readFileSync(file),
+    directory: root + "/" + label,
+    authority: label === "ok" ? authority : undefined,
     env: { PATH: Deno.env.get("PATH") },
   });
-} catch (error) {
-  mismatch = error instanceof Error ? error.message : String(error);
-}
-let absent = "accepted";
-try {
-  await provisionTools({
-    expected: "darwin-arm64",
-    platform: "darwin-arm64",
-    tools: ["deno"],
-    policy: {
-      deno: {
-        version: "2.9.8",
-        "darwin-arm64": {
-          url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-apple-darwin.zip",
-          sha256: ${JSON.stringify(missingSha)},
-        },
-      },
-    },
-    acquire: async () => readFileSync(${JSON.stringify(missingZipPath)}),
-    directory: root + "/absent",
-    env: { PATH: Deno.env.get("PATH") },
-  });
-} catch (error) {
-  absent = error instanceof Error ? error.message : String(error);
-}
+const catchOne = async (label: string, file: string, sha: string, extra: Record<string, string> = {}) => {
+  try {
+    await runOne(label, file, sha, extra);
+    return "accepted";
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+};
+const ok = await runOne("ok", ${JSON.stringify(validZipCase.file)}, ${JSON.stringify(validZipCase.sha)}, { binarySha256: ${JSON.stringify(binarySha)} });
+const stored = await runOne("stored", ${JSON.stringify(storedZipCase.file)}, ${JSON.stringify(storedZipCase.sha)}, { binarySha256: ${JSON.stringify(binarySha)} });
+const mismatch = await catchOne("mismatch", ${JSON.stringify(validZipCase.file)}, ${JSON.stringify(validZipCase.sha)}, { binarySha256: "0".repeat(64) });
+const absent = await catchOne("absent", ${JSON.stringify(missingZipCase.file)}, ${JSON.stringify(missingZipCase.sha)});
+const notAZip = await catchOne("not-zip", ${JSON.stringify(notZipCase.file)}, ${JSON.stringify(notZipCase.sha)});
+const badCentral = await catchOne("bad-central", ${JSON.stringify(badCentralCase.file)}, ${JSON.stringify(badCentralCase.sha)});
+const badLocal = await catchOne("bad-local", ${JSON.stringify(badLocalCase.file)}, ${JSON.stringify(badLocalCase.sha)});
+const badMethod = await catchOne("bad-method", ${JSON.stringify(badMethodCase.file)}, ${JSON.stringify(badMethodCase.sha)});
+const badSize = await catchOne("bad-size", ${JSON.stringify(badSizeCase.file)}, ${JSON.stringify(badSizeCase.sha)});
 console.log(JSON.stringify({
   ok,
+  stored,
   env: readFileSync(authority.environment, "utf8"),
   path: readFileSync(authority.path, "utf8"),
   mismatch,
   absent,
+  notAZip,
+  badCentral,
+  badLocal,
+  badMethod,
+  badSize,
 }));
 `,
   );
@@ -265,18 +283,30 @@ console.log(JSON.stringify({
   assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
   const payload = JSON.parse(result.stdout) as {
     ok: { binary: string; version: string; digest: string }[];
+    stored: { binary: string; version: string; digest: string }[];
     env: string;
     path: string;
     mismatch: string;
     absent: string;
+    notAZip: string;
+    badCentral: string;
+    badLocal: string;
+    badMethod: string;
+    badSize: string;
   };
   assert.equal(payload.ok[0]?.version, "deno 2.9.8 (stable, release)");
+  assert.equal(payload.stored[0]?.version, "deno 2.9.8 (stable, release)");
   assert.equal(statSync(payload.ok[0].binary).mode & 0o777, 0o755);
   assert.match(payload.env, /^DENO_BIN=/mu);
   assert.match(payload.env, /^SUPERMAN_DENO_BIN=/mu);
   assert.match(payload.path, /superman-deno/u);
   assert.match(payload.mismatch, /^deno executable checksum mismatch:/u);
   assert.equal(payload.absent, "deno is not in the downloaded archive");
+  assert.match(payload.notAZip, /no end-of-central-directory record/u);
+  assert.match(payload.badCentral, /central directory is malformed/u);
+  assert.match(payload.badLocal, /local header for deno is malformed/u);
+  assert.match(payload.badMethod, /unsupported compression method 9 for deno/u);
+  assert.match(payload.badSize, /does not hold its recorded size/u);
 });
 
 const GREEN_VALUE_TEST =
@@ -337,7 +367,6 @@ test("the Deno G2 reads its Deno pin from tool-assets.json and checks both deno-
   cpSync(denoRoot, copyDeno, { recursive: true });
   mkdirSync(copyCi, { recursive: true });
   cpSync(join(repository, ".superman/ci/tool-assets.json"), join(copyCi, "tool-assets.json"));
-  cpSync(join(repository, ".superman/ci/extract-zip.ts"), join(copyCi, "extract-zip.ts"));
   rmSync(join(copyDeno, "ci.template.yml"), { force: true });
   const receiptPath = join(repo.root, ".git", "receipt-deno-assets.json");
   const noTemplate = runOwned(

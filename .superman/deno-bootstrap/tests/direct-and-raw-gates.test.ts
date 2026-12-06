@@ -283,15 +283,16 @@ test("Deno direct-gates G11 Trivy enforces pin, JSON validity, CreatedAt freshne
   );
   assert.match(runDeno(repo, ["--gate", "G11"], "spec/trivy", { TRIVY_BIN: nonzero }).output, /trivy fs failed/u);
 
-  // Passing via PATH fallback (TRIVY_BIN unset) with TRIVY_ env stripped
+  // Passing via PATH fallback (TRIVY_BIN unset) with TRIVY_ env stripped (TRIVY_CACHE_DIR preserved)
+  const trivyCache = join(repo.root, "trivy-cache");
   writeTrivyFake(
     repo,
-    'if (process.argv.includes("--version")) console.log("Version: 0.76.1"); else { if (process.env.TRIVY_SKIP_DIRS) process.exit(9); console.log(JSON.stringify({ CreatedAt: new Date().toISOString(), Results: [] })); }',
+    `if (process.argv.includes("--version")) console.log("Version: 0.76.1"); else { if (process.env.TRIVY_SKIP_DIRS || process.env.TRIVY_CACHE_DIR !== ${JSON.stringify(trivyCache)}) process.exit(9); console.log(JSON.stringify({ CreatedAt: new Date().toISOString(), Results: [] })); }`,
   );
   const pass = runDeno(repo, ["--gate", "G11"], "spec/trivy", {
     TRIVY_BIN: undefined,
     TRIVY_SKIP_DIRS: ".",
-    TRIVY_CACHE_DIR: "/tmp/cache",
+    TRIVY_CACHE_DIR: trivyCache,
   });
   assert.equal(pass.status, 0, pass.output);
 });

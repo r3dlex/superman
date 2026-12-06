@@ -303,6 +303,135 @@ test("verified SWC emit binding refuses tampered sourcesContent, missing metadat
       expected: /Coverage executed source map does not point at the original file/u,
     },
     {
+      name: "missing inline source map with decoy comment-like string",
+      tamper: `
+        const serialized = fs.readFileSync(emit, "utf8");
+        const idx = serialized.lastIndexOf("\\n// denoCacheMetadata=");
+        const runtimeCode = serialized.slice(0, idx);
+        const tail = serialized.slice(idx);
+        const stripped = runtimeCode.replace(/\\n\\/\\/#\\s*sourceMappingURL=.*$/u, "");
+        fs.writeFileSync(emit, stripped + '\\nconst decoy = "# sourceMappingURL=data:application/json;base64,e30=";' + tail);
+      `,
+      expected: /Coverage executed transformation has no inline source map/u,
+    },
+    {
+      name: "corrupt base64 source map payload",
+      tamper: `
+        const serialized = fs.readFileSync(emit, "utf8");
+        const idx = serialized.lastIndexOf("\\n// denoCacheMetadata=");
+        const runtimeCode = serialized.slice(0, idx);
+        const tail = serialized.slice(idx);
+        const replaced = runtimeCode.replace(/(\\/\\/#\\s*sourceMappingURL=.*base64,[A-Za-z0-9+/]+=*)$/u, "$1!!!");
+        fs.writeFileSync(emit, replaced + tail);
+      `,
+      expected: /Coverage executed source map is not base64 encoded/u,
+    },
+    {
+      name: "non-data-URI sourceMappingURL",
+      tamper: `
+        const serialized = fs.readFileSync(emit, "utf8");
+        const idx = serialized.lastIndexOf("\\n// denoCacheMetadata=");
+        const runtimeCode = serialized.slice(0, idx);
+        const tail = serialized.slice(idx);
+        const replaced = runtimeCode.replace(/(\\/\\/#\\s*sourceMappingURL=).*$/u, "$1https://evil.invalid/map;base64,e30=");
+        fs.writeFileSync(emit, replaced + tail);
+      `,
+      expected: /Coverage executed source map is not base64 encoded/u,
+    },
+    {
+      name: "malformed JSON in inline source map",
+      tamper: `
+        const serialized = fs.readFileSync(emit, "utf8");
+        const idx = serialized.lastIndexOf("\\n// denoCacheMetadata=");
+        const runtimeCode = serialized.slice(0, idx);
+        const tail = serialized.slice(idx);
+        const badB64 = Buffer.from("{broken", "utf8").toString("base64");
+        const replaced = runtimeCode.replace(/(\\/\\/#\\s*sourceMappingURL=).*$/u, "$1data:application/json;base64," + badB64);
+        fs.writeFileSync(emit, replaced + tail);
+      `,
+      expected: /Coverage executed source map is malformed/u,
+    },
+    {
+      name: "missing sourcesContent[0]",
+      tamper: `
+        const serialized = fs.readFileSync(emit, "utf8");
+        const idx = serialized.lastIndexOf("\\n// denoCacheMetadata=");
+        const runtimeCode = serialized.slice(0, idx);
+        const tail = serialized.slice(idx);
+        const match = [...runtimeCode.matchAll(/#\\s*sourceMappingURL=(.*)\\s*$/gm)].at(-1);
+        const sep = ";base64,";
+        const sm = JSON.parse(Buffer.from(match[1].slice(match[1].indexOf(sep) + sep.length), "base64").toString("utf8"));
+        delete sm.sourcesContent;
+        const replaced = runtimeCode.slice(0, match.index) + "# sourceMappingURL=data:application/json;base64," + Buffer.from(JSON.stringify(sm)).toString("base64");
+        fs.writeFileSync(emit, replaced + tail);
+      `,
+      expected: /Coverage executed transformation does not bind exactly one original source/u,
+    },
+    {
+      name: "non-empty sourceRoot",
+      tamper: `
+        const serialized = fs.readFileSync(emit, "utf8");
+        const idx = serialized.lastIndexOf("\\n// denoCacheMetadata=");
+        const runtimeCode = serialized.slice(0, idx);
+        const tail = serialized.slice(idx);
+        const match = [...runtimeCode.matchAll(/#\\s*sourceMappingURL=(.*)\\s*$/gm)].at(-1);
+        const sep = ";base64,";
+        const sm = JSON.parse(Buffer.from(match[1].slice(match[1].indexOf(sep) + sep.length), "base64").toString("utf8"));
+        sm.sourceRoot = "/other/";
+        const replaced = runtimeCode.slice(0, match.index) + "# sourceMappingURL=data:application/json;base64," + Buffer.from(JSON.stringify(sm)).toString("base64");
+        fs.writeFileSync(emit, replaced + tail);
+      `,
+      expected: /Coverage executed source map has unsupported sourceRoot/u,
+    },
+    {
+      name: "empty mappings silently dropping executable statements",
+      tamper: `
+        const serialized = fs.readFileSync(emit, "utf8");
+        const idx = serialized.lastIndexOf("\\n// denoCacheMetadata=");
+        const runtimeCode = serialized.slice(0, idx);
+        const tail = serialized.slice(idx);
+        const match = [...runtimeCode.matchAll(/#\\s*sourceMappingURL=(.*)\\s*$/gm)].at(-1);
+        const sep = ";base64,";
+        const sm = JSON.parse(Buffer.from(match[1].slice(match[1].indexOf(sep) + sep.length), "base64").toString("utf8"));
+        sm.mappings = "";
+        const replaced = runtimeCode.slice(0, match.index) + "# sourceMappingURL=data:application/json;base64," + Buffer.from(JSON.stringify(sm)).toString("base64");
+        fs.writeFileSync(emit, replaced + tail);
+      `,
+      expected: /Coverage executed source map dropped/u,
+    },
+    {
+      name: "corrupt VLQ mappings",
+      tamper: `
+        const serialized = fs.readFileSync(emit, "utf8");
+        const idx = serialized.lastIndexOf("\\n// denoCacheMetadata=");
+        const runtimeCode = serialized.slice(0, idx);
+        const tail = serialized.slice(idx);
+        const match = [...runtimeCode.matchAll(/#\\s*sourceMappingURL=(.*)\\s*$/gm)].at(-1);
+        const sep = ";base64,";
+        const sm = JSON.parse(Buffer.from(match[1].slice(match[1].indexOf(sep) + sep.length), "base64").toString("utf8"));
+        sm.mappings = "AAAA;!@#$";
+        const replaced = runtimeCode.slice(0, match.index) + "# sourceMappingURL=data:application/json;base64," + Buffer.from(JSON.stringify(sm)).toString("base64");
+        fs.writeFileSync(emit, replaced + tail);
+      `,
+      expected: /Coverage executed source map has invalid mappings/u,
+    },
+    {
+      name: "out-of-range VLQ mapping line outside original source",
+      tamper: `
+        const serialized = fs.readFileSync(emit, "utf8");
+        const idx = serialized.lastIndexOf("\\n// denoCacheMetadata=");
+        const runtimeCode = serialized.slice(0, idx);
+        const tail = serialized.slice(idx);
+        const match = [...runtimeCode.matchAll(/#\\s*sourceMappingURL=(.*)\\s*$/gm)].at(-1);
+        const sep = ";base64,";
+        const sm = JSON.parse(Buffer.from(match[1].slice(match[1].indexOf(sep) + sep.length), "base64").toString("utf8"));
+        sm.mappings = "AAgHAA";
+        const replaced = runtimeCode.slice(0, match.index) + "# sourceMappingURL=data:application/json;base64," + Buffer.from(JSON.stringify(sm)).toString("base64");
+        fs.writeFileSync(emit, replaced + tail);
+      `,
+      expected: /Coverage executed source map maps outside original source/u,
+    },
+    {
       name: "V8 range exceeding runtimeCode length",
       tamper: `
         const covDir = process.env.DENO_COVERAGE_DIR;
@@ -632,4 +761,45 @@ test("Deno coverage collector validates inventory completeness, runtime reachabi
   const rAliasFile = aliasFileTest.run();
   assert.equal(rAliasFile.status, 1, rAliasFile.output);
   assert.match(rAliasFile.output, /Coverage output cannot be an alias/u);
+
+  // Temporary DENO_DIR is always removed in finally on both passing and failing runs
+  const markerDir = realpathSync(mkdtempSync(join(tmpdir(), "superman-deno-dir-cleanup-")));
+  t.after(() => rmSync(markerDir, { recursive: true, force: true }));
+  const passMarker = join(markerDir, "pass.txt");
+  const failMarker = join(markerDir, "fail.txt");
+  const passCleanup = createCollectorRepo(t, {
+    testBody: `
+      const fs = await import("node:fs");
+      const deno = process.env.SUPERMAN_DENO_BIN;
+      assert.ok(deno);
+      assert.ok(process.env.DENO_DIR);
+      fs.writeFileSync(${JSON.stringify(passMarker)}, process.env.DENO_DIR);
+      const libDir = dirname(dirname(fileURLToPath(import.meta.url)));
+      const res = runOwned(deno, ["run", ...${JSON.stringify(denoProfile())}, join(libDir, "measured.ts")], {
+        cwd: libDir,
+        env: { ...process.env },
+        encoding: "utf8",
+        shell: false,
+        timeout: 60_000,
+      });
+      assert.equal(res.status, 0, res.stderr);
+    `,
+  });
+  assert.equal(passCleanup.run().status, 0);
+  const recordedPassDir = readFileSync(passMarker, "utf8").trim();
+  assert.ok(recordedPassDir.includes("superman-deno-emit-"), recordedPassDir);
+  assert.equal(existsSync(recordedPassDir), false, `leaked temp DENO_DIR on pass: ${recordedPassDir}`);
+
+  const failCleanup = createCollectorRepo(t, {
+    testBody: `
+      const fs = await import("node:fs");
+      assert.ok(process.env.DENO_DIR);
+      fs.writeFileSync(${JSON.stringify(failMarker)}, process.env.DENO_DIR);
+      assert.fail("boom");
+    `,
+  });
+  assert.equal(failCleanup.run().status, 1);
+  const recordedFailDir = readFileSync(failMarker, "utf8").trim();
+  assert.ok(recordedFailDir.includes("superman-deno-emit-"), recordedFailDir);
+  assert.equal(existsSync(recordedFailDir), false, `leaked temp DENO_DIR on failure: ${recordedFailDir}`);
 });
