@@ -12,9 +12,9 @@
 // written, because the gate binds the receipt and never the exit status.
 //
 // Node is used only as the bounded measured conversion and tool host: it runs
-// the process suites and performs the type strip and the AST conversion. No
-// Deno-side module imports or spawns the Node implementation for operational
-// behavior.
+// the process suites and performs the AST conversion over Deno's cryptographically
+// verified SWC emit and inline V3 source map. No Deno-side module imports or
+// spawns the Node implementation for operational behavior.
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -24,8 +24,10 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, extname, isAbsolute, join, matchesGlob, normalize, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "./exec.ts";
@@ -55,15 +57,16 @@ type DenoScope = {
 /**
  * The bounded measured conversion host.
  *
- * The type strip and the AST conversion have no reviewed Deno-side
- * implementation, so they stay on the Node side as a measured conversion host:
- * one process, one fixed argument vector, the locked converter packages, and
- * no repository logic. It reads the raw V8 evidence and the declared
- * inventory, and writes the coverage map and its summary.
+ * The AST conversion has no reviewed Deno-side implementation, so it stays on
+ * the Node side as a measured conversion host: one process, one fixed argument
+ * vector, the locked converter packages, and no repository logic. It reads the
+ * raw V8 evidence, verifies Deno's cached SWC emit and inline V3 source map
+ * byte-for-byte against each inventoried original file, and writes the
+ * coverage map and its summary.
  */
 const CONVERSION_HOST = `
-import { createRequire, stripTypeScriptTypes } from "node:module";
-import { mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join, matchesGlob, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -76,7 +79,7 @@ const v8Require = createRequire(import.meta.resolve("@vitest/coverage-v8"));
 const { convert } = await import(pathToFileURL(v8Require.resolve("ast-v8-to-istanbul")).href);
 const { parseAstAsync } = await import(pathToFileURL(v8Require.resolve("vite")).href);
 
-const [raw, inventory, output, root, tracked, modeled, excludePatterns] = JSON.parse(process.argv[1]);
+const [raw, inventory, output, root, tracked, modeled, excludePatterns, denoDir] = JSON.parse(process.argv[1]);
 const trackedSet = new Set(tracked);
 const modeledSet = new Set(modeled);
 const excluded = (file) =>
@@ -106,13 +109,87 @@ const merged = v8.mergeProcessCovs(
     return { result: urls.has(script.url) ? [script] : [] };
   }),
 );
+const extractInlineMap = (code, file) => {
+  const match = [...code.matchAll(/#\\s*sourceMappingURL=(.*)\\s*$/gm)].at(-1);
+  if (!match?.[1]) throw new Error("Coverage executed transformation has no inline source map: " + file);
+  const separator = ";base64,";
+  const separatorIndex = match[1].indexOf(separator);
+  if (separatorIndex < 0) throw new Error("Coverage executed source map is not base64 encoded: " + file);
+  const payload = match[1].slice(separatorIndex + separator.length);
+  if (!payload) throw new Error("Coverage executed source map is not base64 encoded: " + file);
+  let parsed;
+  try {
+    parsed = JSON.parse(Buffer.from(payload, "base64").toString("utf8"));
+  } catch {
+    throw new Error("Coverage executed source map is malformed: " + file);
+  }
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    parsed.version !== 3 ||
+    !Array.isArray(parsed.sources) ||
+    !Array.isArray(parsed.names) ||
+    typeof parsed.mappings !== "string"
+  )
+    throw new Error("Coverage executed source map is not a version 3 map: " + file);
+  return parsed;
+};
 const map = coverage.createCoverageMap({});
 for (const file of inventory) {
   const url = pathToFileURL(file).href;
-  // The strip preserves offsets; no source map can replace bytes.
-  const code = stripTypeScriptTypes(readFileSync(file, "utf8"));
+  const emit = join(denoDir, "gen", "file", file.replace(/^\\//u, "") + ".js");
+  const stat = lstatSync(emit, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.isSymbolicLink())
+    throw new Error("Coverage executed transformation is missing: " + file);
+  const serialized = readFileSync(emit, "utf8");
+  const marker = "\\n// denoCacheMetadata=";
+  const markerIndex = serialized.lastIndexOf(marker);
+  if (markerIndex <= 0) throw new Error("Coverage executed transformation has no cache metadata: " + file);
+  const runtimeCode = serialized.slice(0, markerIndex);
+  if (!runtimeCode.trim()) throw new Error("Coverage executed transformation is empty: " + file);
+  const sourceMap = extractInlineMap(runtimeCode, file);
+  if (
+    sourceMap.sources.length !== 1 ||
+    !Array.isArray(sourceMap.sourcesContent) ||
+    sourceMap.sourcesContent.length !== 1 ||
+    typeof sourceMap.sources[0] !== "string" ||
+    typeof sourceMap.sourcesContent[0] !== "string"
+  )
+    throw new Error("Coverage executed transformation does not bind exactly one original source: " + file);
+  const mapSource = new URL(sourceMap.sources[0], pathToFileURL(file));
+  if (mapSource.protocol !== "file:" || realpathSync(fileURLToPath(mapSource)) !== file)
+    throw new Error("Coverage executed source map does not point at the original file: " + file);
+  // Fail closed: no source map can replace or shorten the inventoried original bytes.
+  if (!Buffer.from(sourceMap.sourcesContent[0], "utf8").equals(readFileSync(file)))
+    throw new Error("Coverage executed transformation does not match original bytes: " + file);
   const measured = merged.result.find((script) => script.url === url) ?? { url, functions: [] };
-  map.merge(await convert({ code, ast: parseAstAsync(code), coverage: measured }));
+  for (const fn of measured.functions) {
+    if (!fn || !Array.isArray(fn.ranges))
+      throw new Error("Coverage has invalid native V8 function evidence: " + file);
+    for (const range of fn.ranges) {
+      if (
+        !range ||
+        !Number.isSafeInteger(range.startOffset) ||
+        !Number.isSafeInteger(range.endOffset) ||
+        !Number.isSafeInteger(range.count) ||
+        range.startOffset < 0 ||
+        range.endOffset < range.startOffset ||
+        range.count < 0 ||
+        range.endOffset > runtimeCode.length
+      )
+        throw new Error("Coverage range exceeds executed transformation: " + file);
+    }
+  }
+  const data = await convert({
+    code: runtimeCode,
+    ast: await parseAstAsync(runtimeCode),
+    coverage: measured,
+    sourceMap: { ...sourceMap, sources: [file], sourceRoot: "" },
+  });
+  const keys = Object.keys(data);
+  if (keys.length !== 1 || keys[0] !== file)
+    throw new Error("Coverage conversion did not bind exact original source: " + keys.join(","));
+  map.merge(data);
 }
 mkdirSync(output, { recursive: true });
 const context = reporting.createContext({ dir: output, coverageMap: map });
@@ -379,63 +456,104 @@ async function main() {
       }
     }
   };
-  const childEnv: Record<string, string | undefined> = { ...env, DENO_COVERAGE_DIR: raw };
-  delete childEnv.NODE_OPTIONS;
-  delete childEnv.NODE_TEST_CONTEXT;
-  delete childEnv.NODE_V8_COVERAGE;
+  const sourcePaths = sources.map((file) => join(root, file));
+  const denoDir = realpathSync(mkdtempSync(join(tmpdir(), "superman-deno-emit-")));
   // The Node runtime is the bounded tool host for the process suites.
   // The test files run in parallel at the declared concurrency, the same
   // reviewed value the Node collector applies. The value is policy, never an
   // environment switch, and the receipt names it.
   const testConcurrency = policy.testConcurrency ?? 1;
-  const result = await runOwned(
-    "node",
-    ["--test", `--test-concurrency=${testConcurrency}`, "--test-reporter=tap", ...tests],
-    {
-      cwd: root,
-      env: childEnv,
-      encoding: "utf8",
-      shell: false,
-      timeout: 20 * 60_000,
-      maxBuffer: 32 * 1024 * 1024,
-    },
-  );
-  Deno.stdout.writeSync(new TextEncoder().encode(result.stdout));
-  Deno.stderr.writeSync(new TextEncoder().encode(result.stderr));
-  if (result.error || result.signal || result.status !== 0) throw new Error("Coverage process tests failed");
-  if (fingerprint() !== before) throw new Error("Coverage inputs changed; caller changes were preserved");
-  safeOutput();
-  // The conversion host is the bounded measured conversion step.
-  const converted = await runOwned(
-    "node",
-    [
-      "--input-type=module",
-      "--eval",
-      CONVERSION_HOST,
-      JSON.stringify([
-        raw,
-        sources.map((file) => join(root, file)),
-        join(directory, "deno"),
-        root,
-        files,
-        modeled,
-        policy.exclude ?? [],
-      ]),
-    ],
-    {
-      cwd: root,
-      env: { ...childEnv, DENO_COVERAGE_DIR: undefined },
-      encoding: "utf8",
-      shell: false,
-      timeout: 10 * 60_000,
-      maxBuffer: 32 * 1024 * 1024,
-    },
-  );
-  Deno.stdout.writeSync(new TextEncoder().encode(converted.stdout));
-  Deno.stderr.writeSync(new TextEncoder().encode(converted.stderr));
-  if (converted.error || converted.signal || converted.status !== 0) throw new Error("Coverage conversion host failed");
-  if (fingerprint() !== before) throw new Error("Coverage inputs changed; caller changes were preserved");
-  safeOutput();
+  try {
+    const emitEnv: Record<string, string | undefined> = {
+      ...env,
+      DENO_DIR: denoDir,
+      DENO_NO_UPDATE_CHECK: "1",
+      DENO_NO_PACKAGE_JSON: "1",
+    };
+    delete emitEnv.DENO_COVERAGE_DIR;
+    delete emitEnv.NODE_OPTIONS;
+    delete emitEnv.NODE_TEST_CONTEXT;
+    delete emitEnv.NODE_V8_COVERAGE;
+    // Populate the isolated SWC emit cache for every inventoried source (loaded
+    // and unloaded) using the exact pinned Deno runtime before tests run.
+    const emitted = await runOwned(
+      Deno.execPath(),
+      ["cache", "--no-config", "--no-lock", "--no-npm", "--no-remote", ...sourcePaths],
+      {
+        cwd: root,
+        env: emitEnv,
+        encoding: "utf8",
+        shell: false,
+        timeout: 10 * 60_000,
+        maxBuffer: 32 * 1024 * 1024,
+      },
+    );
+    Deno.stdout.writeSync(new TextEncoder().encode(emitted.stdout));
+    Deno.stderr.writeSync(new TextEncoder().encode(emitted.stderr));
+    if (emitted.error || emitted.signal || emitted.status !== 0) throw new Error("Coverage Deno emit failed");
+    const childEnv: Record<string, string | undefined> = {
+      ...env,
+      DENO_COVERAGE_DIR: raw,
+      DENO_DIR: denoDir,
+      DENO_NO_UPDATE_CHECK: "1",
+      DENO_NO_PACKAGE_JSON: "1",
+    };
+    delete childEnv.NODE_OPTIONS;
+    delete childEnv.NODE_TEST_CONTEXT;
+    delete childEnv.NODE_V8_COVERAGE;
+    const result = await runOwned(
+      "node",
+      ["--test", `--test-concurrency=${testConcurrency}`, "--test-reporter=tap", ...tests],
+      {
+        cwd: root,
+        env: childEnv,
+        encoding: "utf8",
+        shell: false,
+        timeout: 20 * 60_000,
+        maxBuffer: 32 * 1024 * 1024,
+      },
+    );
+    Deno.stdout.writeSync(new TextEncoder().encode(result.stdout));
+    Deno.stderr.writeSync(new TextEncoder().encode(result.stderr));
+    if (result.error || result.signal || result.status !== 0) throw new Error("Coverage process tests failed");
+    if (fingerprint() !== before) throw new Error("Coverage inputs changed; caller changes were preserved");
+    safeOutput();
+    // The conversion host is the bounded measured conversion step.
+    const converted = await runOwned(
+      "node",
+      [
+        "--input-type=module",
+        "--eval",
+        CONVERSION_HOST,
+        JSON.stringify([
+          raw,
+          sourcePaths,
+          join(directory, "deno"),
+          root,
+          files,
+          modeled,
+          policy.exclude ?? [],
+          denoDir,
+        ]),
+      ],
+      {
+        cwd: root,
+        env: { ...childEnv, DENO_COVERAGE_DIR: undefined },
+        encoding: "utf8",
+        shell: false,
+        timeout: 10 * 60_000,
+        maxBuffer: 32 * 1024 * 1024,
+      },
+    );
+    Deno.stdout.writeSync(new TextEncoder().encode(converted.stdout));
+    Deno.stderr.writeSync(new TextEncoder().encode(converted.stderr));
+    if (converted.error || converted.signal || converted.status !== 0)
+      throw new Error("Coverage conversion host failed");
+    if (fingerprint() !== before) throw new Error("Coverage inputs changed; caller changes were preserved");
+    safeOutput();
+  } finally {
+    rmSync(denoDir, { recursive: true, force: true });
+  }
   const scope = join(directory, "deno");
   const summary = JSON.parse(readFileSync(join(scope, "coverage-summary.json"), "utf8"));
   const total = summary.total;

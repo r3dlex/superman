@@ -1111,7 +1111,7 @@ try {
  * nothing is published.
  */
 function driveHelpers(): Record<string, unknown>[] {
-  const root = join(tmpdir(), `superman-deno-helpers-${Date.now()}`);
+  const root = mkdtempSync(join(tmpdir(), "superman-deno-helpers-"));
   try {
     const toolDirectory = join(root, "tool");
     mkdirSync(toolDirectory, { recursive: true });
@@ -1147,6 +1147,7 @@ function driveHelpers(): Record<string, unknown>[] {
         SUPERMAN_DRIVER_ROOT: root,
         SUPERMAN_DRIVER_ARCHIVE: archive,
         ...(process.env.DENO_COVERAGE_DIR ? { DENO_COVERAGE_DIR: process.env.DENO_COVERAGE_DIR } : {}),
+        ...(process.env.DENO_DIR ? { DENO_DIR: process.env.DENO_DIR } : {}),
         SUPERMAN_DRIVER_DIGEST: digest,
         SUPERMAN_DRIVER_VERSION: "0.61.0",
       },
@@ -1185,10 +1186,14 @@ function collectorTree(t: { after: (fn: () => void) => void }): string {
     join(root, ".superman/deno-bootstrap/tests/fixture.test.ts"),
     'import assert from "node:assert/strict";\nimport { test } from "node:test";\ntest("the collector fixture measures a process test", () => {\n  assert.equal(1, 1);\n});\n',
   );
+  writeFileSync(
+    join(root, ".superman/ci/extract-zip.ts"),
+    "export function zipEntry() {\n  return undefined;\n}\nexport function zipContent() {\n  return Buffer.alloc(0);\n}\n",
+  );
   writeFileSync(join(root, ".superman/ci/module.ts"), "export const measured = 1;\n");
   writeFileSync(
     join(root, ".superman/ci/fixture.test.ts"),
-    'import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { measured } from "./module.ts";\ntest("the collector fixture measures a process test", () => {\n  assert.equal(measured, 1);\n});\n',
+    'import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { zipContent, zipEntry } from "./extract-zip.ts";\nimport { measured } from "./module.ts";\ntest("the collector fixture measures a process test", () => {\n  assert.equal(measured, 1);\n  assert.equal(zipEntry(), undefined);\n  assert.equal(zipContent().length, 0);\n});\n',
   );
   // The reviewed policy, with the candidate scope emptied: the candidate
   // surface is measured by its own suites and is not part of this comparison.
@@ -1346,11 +1351,13 @@ function collectDeno(root: string): { status: number | null; output: string; rec
   const directories = existsSync(join(root, ".superman-ci"))
     ? readdirSync(join(root, ".superman-ci")).filter((entry) => entry.startsWith("coverage-deno-"))
     : [];
-  const receipt = directories.length
-    ? (JSON.parse(
-        readFileSync(join(root, ".superman-ci", directories[directories.length - 1], "coverage-receipt.json"), "utf8"),
-      ) as Record<string, unknown>)
+  const receiptPath = directories.length
+    ? join(root, ".superman-ci", directories[directories.length - 1], "coverage-receipt.json")
     : undefined;
+  const receipt =
+    receiptPath && existsSync(receiptPath)
+      ? (JSON.parse(readFileSync(receiptPath, "utf8")) as Record<string, unknown>)
+      : undefined;
   return { status: result.status, output, receipt };
 }
 
@@ -1679,10 +1686,9 @@ test("the Deno helpers provision, refuse and plan with fake authority and tool f
 });
 
 test("the Deno wizard keeps the manual helper's stage order and saved values", (t) => {
-  const root = join(tmpdir(), `superman-deno-wizard-${Date.now()}`);
+  const root = mkdtempSync(join(tmpdir(), "superman-deno-wizard-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const envFile = join(root, ".env");
-  mkdirSync(root, { recursive: true });
   // The operator answers "no" at the first confirmation, so the helper stops
   // before anything is published.
   const result = runOwned(explicitDeno(), ["run", ...denoProfile(), join(denoRoot, "archgate-linux-arm64-wizard.ts")], {
@@ -1692,6 +1698,8 @@ test("the Deno wizard keeps the manual helper's stage order and saved values", (
       HOME: root,
       TMPDIR: root,
       ENV_FILE: envFile,
+      ...(process.env.DENO_COVERAGE_DIR ? { DENO_COVERAGE_DIR: process.env.DENO_COVERAGE_DIR } : {}),
+      ...(process.env.DENO_DIR ? { DENO_DIR: process.env.DENO_DIR } : {}),
     },
     input: "n\n",
     encoding: "utf8",
