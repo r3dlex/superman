@@ -155,7 +155,7 @@ test("operational Deno modules never import from the retired Node graph (../ci/)
   }
 });
 
-test("the Deno replay confirms a newly added src/ module via TS2307 with parity against Node (decisions 14-15)", (t) => {
+test("the Deno replay confirms a newly added src/ module via TS2307 (decisions 14-15)", (t) => {
   const repo = fixture(t, "ticket/demo-01");
   repo.write("src/added.ts", "export function addedValue() { return 42; }\n");
   repo.write(
@@ -163,11 +163,8 @@ test("the Deno replay confirms a newly added src/ module via TS2307 with parity 
     'import { expect, test } from "vitest"; import { addedValue } from "../src/added.ts"; test("added module", () => expect(addedValue()).toBe(42));\n',
   );
   repo.commit();
-  const node = repo.runGate("G9", [], { NODE_TEST_CONTEXT: undefined }, 120_000);
   const deno = runDenoGate(repo, "G9", "ticket/demo-01");
-  assert.equal(node.status, 0, node.output);
   assert.equal(deno.status, 0, deno.output);
-  assert.deepEqual(deno.receipt?.behaviorReplay, node.receipt?.behaviorReplay);
   const replay = deno.receipt?.behaviorReplay as {
     baseOutcome?: { status?: string; category?: string; testsCompleted?: number };
     candidateOutcome?: { status?: string; testsCompleted?: number };
@@ -474,24 +471,26 @@ function qualityParityFixture(
   return repo;
 }
 
-test("the Deno G5 handles below-clone-floor files with empty and mixed corpora identically to Node", (t) => {
+test("the Deno G5 handles below-clone-floor files with empty and mixed corpora", (t) => {
   // Single file below clone floor -> total.sources === 0 (empty formats), belowCloneFloor recorded.
   const tinyOnly = qualityParityFixture(t, {
     "src/tiny.ts": "export const tiny = 1;\n",
   });
-  const nodeTiny = tinyOnly.runGate("G5", [], { NODE_TEST_CONTEXT: undefined }, 120_000);
   const denoTiny = runDenoGate(tinyOnly, "G5", "ticket/demo-01");
-  assert.equal(nodeTiny.status, 0, nodeTiny.output);
   assert.equal(denoTiny.status, 0, denoTiny.output);
   const denoG5 = denoTiny.receipt?.results?.[0] as {
-    metrics?: { sources?: number; jscpdPct?: number };
+    status?: string;
+    metrics?: { sources?: number; jscpdPct?: number; clones?: number };
     evidence?: { belowCloneFloor?: { file: string; tokens: number; lines: number }[] };
   };
-  const nodeG5 = nodeTiny.receipt?.results?.[0] as typeof denoG5;
-  assert.deepEqual(denoG5?.metrics, nodeG5?.metrics);
+  assert.equal(denoG5?.status, "pass");
   assert.equal(denoG5?.metrics?.sources, 1);
-  assert.deepEqual(denoG5?.evidence?.belowCloneFloor, nodeG5?.evidence?.belowCloneFloor);
+  assert.equal(denoG5?.metrics?.jscpdPct, 0);
+  assert.equal(denoG5?.metrics?.clones, 0);
+  assert.equal(denoG5?.evidence?.belowCloneFloor?.length, 1);
   assert.equal(denoG5?.evidence?.belowCloneFloor?.[0]?.file, "src/tiny.ts");
+  assert.ok((denoG5?.evidence?.belowCloneFloor?.[0]?.lines ?? 0) < 5);
+  assert.ok((denoG5?.evidence?.belowCloneFloor?.[0]?.tokens ?? 0) < 50);
 });
 
 test("the Deno G6 implements changed-hunks PR lane, budget routing, ci deferral, mutation-survivor, and baseline refresh decision", (t) => {
@@ -661,6 +660,7 @@ test("measures lib/measured.ts", async () => {
     string,
     unknown
   >;
+  delete policy.candidate;
   cpSync(join(repository, ".superman/ci/bootstrap.json"), join(root, ".superman/ci/bootstrap.json"));
   cpSync(join(repository, "package.json"), join(root, "package.json"));
   symlinkSync(join(repository, "node_modules"), join(root, "node_modules"), "dir");
@@ -696,7 +696,7 @@ test("measures lib/measured.ts", async () => {
   const runCollector = (args: string[] = []) => {
     const res = runOwned(
       explicitDeno(),
-      ["run", ...denoProfile(), join(root, ".superman/deno-bootstrap/coverage.ts"), ...args],
+      ["run", ...denoProfile(), join(root, ".superman/deno-bootstrap/coverage.ts"), "--only", "deno", ...args],
       {
         cwd: root,
         env: {

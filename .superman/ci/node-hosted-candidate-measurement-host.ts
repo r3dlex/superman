@@ -26,7 +26,7 @@ import {
   requireToolIdentities,
   validateLoadedProfile,
 } from "../../.scratch/superman-v0/deno-coverage-measurement.ts";
-import { runOwned } from "./replay.ts";
+import { runOwned } from "./raw-fixture.ts";
 
 type Suite = {
   kind: "test" | "program";

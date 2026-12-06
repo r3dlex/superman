@@ -12,6 +12,7 @@ import { type TestContext, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { fixture, fixtureEnvironment, forgeRunEnv, runOwned } from "../../ci/raw-fixture.ts";
 import { DENO_LAUNCH_FLAGS, DENO_PERMISSIONS } from "../exec.ts";
+import type { strykerTimeoutPolicy } from "../quality.ts";
 
 const repository = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../.."));
 const denoRoot = realpathSync(join(repository, ".superman/deno-bootstrap"));
@@ -620,7 +621,9 @@ for (const [slowLane, expectedCap] of [[false, 1_500_000], [true, 4_500_000]] as
 console.log(JSON.stringify({ checks }));
 `,
   );
-  const checks = result.checks as Array<Record<string, unknown>>;
+  const checks = result.checks as Array<
+    { defaultTimeout: ReturnType<typeof strykerTimeoutPolicy>["defaultTimeout"] } & Record<string, unknown>
+  >;
   assert.equal(checks.length, 2);
   for (const row of checks) {
     const expectedCap = row.expectedCap as number;

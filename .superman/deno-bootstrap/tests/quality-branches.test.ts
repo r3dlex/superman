@@ -10,6 +10,7 @@ import { type TestContext, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { fixture, fixtureEnvironment, runOwned } from "../../ci/raw-fixture.ts";
 import { DENO_LAUNCH_FLAGS, DENO_PERMISSIONS } from "../exec.ts";
+import type { introducedSurvivors } from "../quality.ts";
 
 const repository = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../.."));
 const denoRoot = realpathSync(join(repository, ".superman/deno-bootstrap"));
@@ -584,7 +585,7 @@ for (const name of Object.keys(heads)) {
     { HEAD_REF: "ticket/demo-01" },
   );
 
-  assert.equal((out.introduced as unknown[]).length, 1);
+  assert.equal((out.introduced as ReturnType<typeof introducedSurvivors>).length, 1);
   assert.equal((out.emptyCrit as { value?: { status?: string } }).value?.status, "n/a");
   assert.match(
     String((out.emptyCrit as { value?: { reason?: string } }).value?.reason),

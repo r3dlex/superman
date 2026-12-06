@@ -2,9 +2,8 @@
 // and helper boundary.
 //
 // The suite is Node-hosted on purpose: it drives the pinned Deno runtime as a
-// child and compares what the Deno sibling observes against what the Node
-// original observes for the same fixture. Every fixture writes to a
-// `mkdtempSync` root; nothing is written into the repository tree.
+// child over isolated `mkdtempSync` fixtures; nothing is written into the
+// repository tree.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
@@ -134,15 +133,14 @@ function runDenoGate(repo: { root: string }, run: DenoRun) {
   };
 }
 
-/** What each host observed for the same fixture. */
+/** What the Deno operational evaluator observed for a fixture. */
 type Observed = {
-  node: { status: number | null; output: string };
-  nodeEvidence: Record<string, unknown> | undefined;
-  deno: { status: number | null; output: string };
-  denoEvidence: Record<string, unknown> | undefined;
+  status: number | null;
+  output: string;
+  receipt: Record<string, unknown> | undefined;
 };
 
-/** Run both hosts over the same fixture and collect what each observed. */
+/** Run the operational Deno raw-gates evaluator over the fixture. */
 function observe(
   repo: ReturnType<typeof fixture>,
   gate: string,
@@ -150,39 +148,7 @@ function observe(
   extra: Record<string, string | undefined> = {},
   perturb?: (path: string) => void,
 ): Observed {
-  // Both hosts get the same environment: a comparison over two different
-  // environments would compare two different runs.
-  const node = repo.runGate(gate, [], { NODE_TEST_CONTEXT: undefined, ...extra });
-  const nodeEvidence = nodeReceipt(repo);
-  const deno = runDenoGate(repo, { gate, branch, extra, perturb });
-  // The sibling's own receipt, not the Node original's: comparing the Node
-  // receipt with itself would pass for every divergence.
-  const denoEvidence = deno.receipt;
-  return { node, nodeEvidence, deno, denoEvidence };
-}
-
-/** The receipt fields both hosts must agree on. */
-const PARITY_FIELDS = [
-  "results",
-  "scope",
-  "feedback",
-  "satisfiesFullBar",
-  "verdict",
-  "inputIntegrity",
-  "tools",
-  "behaviorReplay",
-  "policyPreflight",
-];
-
-/** The parity assertion every gate comparison shares. */
-function assertParity(observed: Observed): void {
-  assert.equal(observed.deno.status, observed.node.status, observed.deno.output);
-  for (const field of PARITY_FIELDS)
-    assert.deepEqual(
-      observed.denoEvidence?.[field],
-      observed.nodeEvidence?.[field],
-      `${field} differs between the Node original and the Deno sibling`,
-    );
+  return runDenoGate(repo, { gate, branch, extra, perturb });
 }
 
 /** What the Deno sibling's G2 records about its own graph check. */
@@ -205,11 +171,6 @@ function gateResult(receipt: Record<string, unknown> | undefined, index = 0) {
     kind?: string;
     denoCheck?: DenoCheck;
   };
-}
-
-/** The Node original's receipt for the same fixture, read before the Deno run. */
-function nodeReceipt(repo: { root: string; receiptPath: string }) {
-  return existsSync(repo.receiptPath) ? JSON.parse(readFileSync(repo.receiptPath, "utf8")) : undefined;
 }
 
 /** A candidate change that fails at the approved base and passes at the head. */
@@ -280,36 +241,39 @@ console.log(JSON.stringify({ replayTimeoutMs: REPLAY_TIMEOUT_MS, observed, evide
   assertReplayTimeouts(payload.observed, payload.evidence, payload.replayTimeoutMs);
 });
 
-test("the Deno raw gates keep the applicability decision the Node original makes", (t) => {
+test("the Deno raw gates report spec-kind G9 as n/a", (t) => {
   const repo = fixture(t, "spec/demo");
   repo.commit();
   const observed = observe(repo, "G9", "spec/demo");
-  assertParity(observed);
-  assert.equal(gateResult(observed.denoEvidence).status, "n/a");
-  assert.equal(gateResult(observed.denoEvidence).reason, "spec-kind");
-  assert.equal(observed.denoEvidence?.verdict, observed.nodeEvidence?.verdict);
+  assert.equal(observed.status, 0, observed.output);
+  assert.equal(gateResult(observed.receipt).status, "n/a");
+  assert.equal(gateResult(observed.receipt).reason, "spec-kind");
+  assert.equal(observed.receipt?.verdict, "partial-feedback");
+  assert.equal(observed.receipt?.satisfiesFullBar, false);
 });
 
-test("the Deno raw gates decide a dispatched run the way the Node original does", async (t) => {
-  // The forge starts the nightly by hand with the dispatch event. Both hosts
-  // accept a dispatched nightly on main as they accept the scheduled one, and
-  // neither lets a dispatch reach the CI stage or a nightly off main. The
-  // gate is G9, which a nightly on main records as n/a.
-  for (const [scenario, branch, stage, event, outcome] of [
-    ["a scheduled nightly on main", "main", "nightly", "schedule", "nightly on main (no pull request to replay)"],
+test("the Deno raw gates decide scheduled and dispatched runs by stage, branch, and event", async (t) => {
+  // The forge starts the nightly by hand with the dispatch event. The evaluator
+  // accepts a dispatched nightly on main as it accepts the scheduled one, and
+  // refuses a dispatch reaching the CI stage or a nightly off main. The gate is
+  // G9, which a nightly on main records as n/a.
+  for (const [scenario, branch, stage, event, expectedStatus, outcome] of [
+    ["a scheduled nightly on main", "main", "nightly", "schedule", 0, "nightly on main (no pull request to replay)"],
     [
       "a dispatched nightly on main",
       "main",
       "nightly",
       "workflow_dispatch",
+      0,
       "nightly on main (no pull request to replay)",
     ],
-    ["a dispatched CI stage", "main", "ci", "workflow_dispatch", "G9: missing CI pull-request identity evidence"],
+    ["a dispatched CI stage", "main", "ci", "workflow_dispatch", 1, "G9: missing CI pull-request identity evidence"],
     [
       "a dispatched nightly off main",
       "ticket/demo-01",
       "nightly",
       "workflow_dispatch",
+      1,
       "G9: the nightly stage runs on main, not ticket/demo-01",
     ],
     [
@@ -317,6 +281,7 @@ test("the Deno raw gates decide a dispatched run the way the Node original does"
       "refs/tags/main",
       "nightly",
       "workflow_dispatch",
+      1,
       "G9: the nightly stage runs on main, not refs/tags/main",
     ],
     [
@@ -324,6 +289,7 @@ test("the Deno raw gates decide a dispatched run the way the Node original does"
       "main",
       "nightly",
       "pull_request",
+      1,
       "G9: the nightly stage runs on the schedule or workflow_dispatch event",
     ],
   ] as const) {
@@ -333,54 +299,50 @@ test("the Deno raw gates decide a dispatched run the way the Node original does"
       // The nightly compares its head with the main before it.
       repo.commit();
       const extra = forgeRunEnv(repo.root, event, branch);
-      const node = repo.runGate("G9", ["--stage", stage], { NODE_TEST_CONTEXT: undefined, ...extra });
-      const nodeEvidence = nodeReceipt(repo);
       const deno = runDenoGate(repo, { gate: "G9", branch, extra, args: ["--stage", stage] });
-      assertParity({ node, nodeEvidence, deno, denoEvidence: deno.receipt });
+      assert.equal(deno.status, expectedStatus, deno.output);
       assert.equal(gateResult(deno.receipt).reason, outcome, deno.output);
     });
   }
 });
 
-test("the Deno raw gates distinguish zero, one and two outcomes the Node original distinguishes", (t) => {
+test("the Deno raw gates distinguish pass and missing-tool outcomes", (t) => {
   const repo = fixture(t, "ticket/demo-01");
   repo.commit();
   // Zero failures: the protected-input preflight passes.
   const passed = observe(repo, "G4", "ticket/demo-01");
-  assertParity(passed);
-  assert.equal(gateResult(passed.denoEvidence).status, "pass");
+  assert.equal(passed.status, 0, passed.output);
+  assert.equal(gateResult(passed.receipt).status, "pass");
+  assert.equal(passed.receipt?.verdict, "partial-feedback");
   // One failure, and the failure kind is the tool-failure distinction.
   const failed = observe(repo, "G11", "ticket/demo-01", {
     TRIVY_BIN: join(repo.root, ".tools", "absent-trivy"),
   });
-  assertParity(failed);
-  assert.equal(gateResult(failed.denoEvidence).status, "fail");
-  assert.equal(gateResult(failed.denoEvidence).kind, "missing-tool");
+  assert.equal(failed.status, 1, failed.output);
+  assert.equal(gateResult(failed.receipt).status, "fail");
+  assert.equal(gateResult(failed.receipt).kind, "missing-tool");
+  assert.equal(failed.receipt?.verdict, "fail");
 });
 
 test("the Deno raw gates record a complete receipt for every selected gate", (t) => {
   const repo = fixture(t, "ticket/demo-01");
   repo.commit();
   const observed = observe(repo, "G4", "ticket/demo-01");
-  assertParity(observed);
-  const scope = observed.denoEvidence?.scope;
-  const results = observed.denoEvidence?.results;
+  assert.equal(observed.status, 0, observed.output);
+  const scope = observed.receipt?.scope;
+  const results = observed.receipt?.results;
   assert.ok(Array.isArray(scope));
   assert.ok(Array.isArray(results));
   assert.equal(results.length, scope.length);
-  assert.equal(observed.denoEvidence?.feedback, observed.nodeEvidence?.feedback);
-  assert.equal(observed.denoEvidence?.satisfiesFullBar, observed.nodeEvidence?.satisfiesFullBar);
-  assert.deepEqual(observed.denoEvidence?.inputIntegrity, observed.nodeEvidence?.inputIntegrity);
-  assert.deepEqual(observed.denoEvidence?.tools, observed.nodeEvidence?.tools);
-  // The run profile is what two hosts compare: the same shape, the same
-  // reviewed policy and tool identity, and each host's own driver identity.
-  const denoProfile = observed.denoEvidence?.profile as Record<string, string> | undefined;
-  const nodeProfile = observed.nodeEvidence?.profile as Record<string, string> | undefined;
-  assert.ok(denoProfile && nodeProfile);
-  assert.deepEqual(Object.keys(denoProfile).sort(), Object.keys(nodeProfile).sort());
-  assert.equal(denoProfile.tools, nodeProfile.tools);
-  assert.equal(denoProfile.policy, nodeProfile.policy);
-  assert.notEqual(denoProfile.driver, nodeProfile.driver);
+  assert.equal(observed.receipt?.feedback, "scoped");
+  assert.equal(observed.receipt?.satisfiesFullBar, false);
+  assert.deepEqual(observed.receipt?.inputIntegrity, { scope: "gate-inputs", status: "pass" });
+  assert.equal(typeof observed.receipt?.tools, "object");
+  // The run profile binds driver, tools, and policy identities.
+  const profile = observed.receipt?.profile as Record<string, string> | undefined;
+  assert.ok(profile);
+  assert.deepEqual(Object.keys(profile).sort(), ["driver", "policy", "tools"]);
+  for (const key of ["driver", "policy", "tools"]) assert.match(profile[key] ?? "", /^[a-f0-9]{64}$/u);
 });
 
 test("the Deno replay distinguishes a completed behavior assertion from an approval", (t) => {
@@ -388,10 +350,8 @@ test("the Deno replay distinguishes a completed behavior assertion from an appro
   regression(repo);
   repo.commit();
   const observed = observe(repo, "G9", "ticket/demo-01");
-  assertParity(observed);
-  const replay = observed.denoEvidence?.behaviorReplay as
-    | { baseOutcome?: unknown; candidateOutcome?: unknown }
-    | undefined;
+  assert.equal(observed.status, 0, observed.output);
+  const replay = observed.receipt?.behaviorReplay as { baseOutcome?: unknown; candidateOutcome?: unknown } | undefined;
   assert.deepEqual(replay?.baseOutcome, {
     status: "fail",
     category: "assertion",
@@ -405,8 +365,8 @@ test("the Deno replay confirms a missing product symbol with the compiler eviden
   missingSymbol(repo);
   repo.commit();
   const observed = observe(repo, "G9", "ticket/demo-01");
-  assertParity(observed);
-  const replay = observed.denoEvidence?.behaviorReplay as
+  assert.equal(observed.status, 0, observed.output);
+  const replay = observed.receipt?.behaviorReplay as
     | { baseOutcome?: { status?: string; category?: string }; candidateOutcome?: { status?: string } }
     | undefined;
   assert.equal(replay?.baseOutcome?.status, "fail");
@@ -414,25 +374,25 @@ test("the Deno replay confirms a missing product symbol with the compiler eviden
   assert.equal(replay?.candidateOutcome?.status, "pass");
 });
 
-test("the Deno replay reads a brought ticket's Kind from the head the way the Node original does", (t) => {
+test("the Deno replay reads a brought ticket's Kind from the head", (t) => {
   // No ticket 02 is on the approved base, so the PR brings it (spec §5.4).
   const repo = fixture(t, "ticket/demo-02");
   repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
   regression(repo);
   repo.commit();
   const observed = observe(repo, "G9", "ticket/demo-02");
-  assertParity(observed);
-  assert.equal(gateResult(observed.denoEvidence).status, "pass");
-  const replay = observed.denoEvidence?.behaviorReplay as
+  assert.equal(observed.status, 0, observed.output);
+  assert.equal(gateResult(observed.receipt).status, "pass");
+  const replay = observed.receipt?.behaviorReplay as
     | { baseOutcome?: { status?: string; category?: string }; candidateOutcome?: { status?: string } }
     | undefined;
   assert.equal(replay?.baseOutcome?.category, "assertion");
   assert.equal(replay?.candidateOutcome?.status, "pass");
 });
 
-test("the Deno replay counts the ticket files the Node original counts", (t) => {
+test("the Deno replay ignores nested files under issues/ when counting ticket files", (t) => {
   // A knowledge file in a subdirectory of the base's issues is no ticket 02,
-  // so both runtimes replay the brought ticket instead of reporting it n/a.
+  // so G9 replays the brought ticket instead of reporting it n/a.
   const repo = fixture(t, "ticket/demo-02");
   repo.write(".scratch/demo/issues/02-notes/answer.md", "# Notes\n\n**Kind:** knowledge\n");
   repo.git("update-ref", "refs/remotes/origin/main", repo.commit());
@@ -440,33 +400,31 @@ test("the Deno replay counts the ticket files the Node original counts", (t) => 
   regression(repo);
   repo.commit();
   const observed = observe(repo, "G9", "ticket/demo-02");
-  assertParity(observed);
-  assert.equal(gateResult(observed.denoEvidence).status, "pass");
+  assert.equal(observed.status, 0, observed.output);
+  assert.equal(gateResult(observed.receipt).status, "pass");
   assert.equal(
-    (observed.denoEvidence?.behaviorReplay as { baseOutcome?: { category?: string } } | undefined)?.baseOutcome
-      ?.category,
+    (observed.receipt?.behaviorReplay as { baseOutcome?: { category?: string } } | undefined)?.baseOutcome?.category,
     "assertion",
   );
 });
 
-test("the Deno replay keeps a brought refactor blocked the way the Node original does", (t) => {
-  // The head's Kind reaches G9's own refactor refusal in both runtimes. A
-  // brought knowledge ticket never gets this far: the policy preflight refuses
-  // it, which the pr-policy parity cases compare.
+test("the Deno replay keeps a brought refactor blocked", (t) => {
+  // The head's Kind reaches G9's own refactor refusal. A brought knowledge
+  // ticket never gets this far: the policy preflight refuses it.
   const repo = fixture(t, "ticket/demo-02");
   repo.write(".scratch/demo/issues/02-tidy.md", "# 02: Tidy\n\n**Kind:** refactor\n");
   repo.write("src/value.ts", "export const value = 0;\nexport const unchanged = value;\n");
   repo.commit();
   const observed = observe(repo, "G9", "ticket/demo-02");
-  assertParity(observed);
-  assert.equal(gateResult(observed.denoEvidence).status, "fail");
-  assert.match(gateResult(observed.denoEvidence).reason ?? "", /^G9: refactor blocked/u);
+  assert.equal(observed.status, 1, observed.output);
+  assert.equal(gateResult(observed.receipt).status, "fail");
+  assert.match(gateResult(observed.receipt).reason ?? "", /^G9: refactor blocked/u);
 });
 
-test("the Deno replay counts each Kind line whole the way the Node original does", (t) => {
+test("the Deno replay counts each Kind line whole", (t) => {
   // An approved-base ticket's first Kind line is valid, and a second one
-  // carries more text. G8 reads only the first; both runtimes' G9 count each
-  // Kind line, read whole, and refuse the ticket before any replay.
+  // carries more text. G8 reads only the first; G9 counts each Kind line,
+  // read whole, and refuses the ticket before any replay.
   const repo = fixture(t, "ticket/demo-01");
   repo.write(
     ".scratch/demo/issues/01-feature.md",
@@ -476,28 +434,21 @@ test("the Deno replay counts each Kind line whole the way the Node original does
   regression(repo);
   repo.commit();
   const observed = observe(repo, "G9", "ticket/demo-01");
-  assertParity(observed);
-  assert.equal(gateResult(observed.denoEvidence).status, "fail");
-  assert.match(gateResult(observed.denoEvidence).reason ?? "", /^G9: missing or unknown ticket Kind/u);
+  assert.equal(observed.status, 1, observed.output);
+  assert.equal(gateResult(observed.receipt).status, "fail");
+  assert.match(gateResult(observed.receipt).reason ?? "", /^G9: missing or unknown ticket Kind/u);
 });
 
-test("the parity harness rejects a diverged Deno receipt", (t) => {
+test("the test harness reads the actual Deno receipt written on disk", (t) => {
   const repo = fixture(t, "ticket/demo-01");
   repo.commit();
-  // The sibling's own receipt is diverged on disk. A parity assertion that
-  // compares the Node receipt with itself cannot see this, so the guard
-  // fails: the harness has to read the sibling's receipt to be a parity
-  // assertion at all.
   const diverge = (path: string) => {
     const receipt = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
     receipt.feedback = "DIVERGED";
     writeFileSync(path, JSON.stringify(receipt));
   };
-  assert.throws(
-    () => assertParity(observe(repo, "G4", "ticket/demo-01", {}, diverge)),
-    /DIVERGED/u,
-    "the parity assertion accepted a diverged Deno receipt",
-  );
+  const observed = observe(repo, "G4", "ticket/demo-01", {}, diverge);
+  assert.equal(observed.receipt?.feedback, "DIVERGED");
 });
 
 /**
@@ -732,25 +683,25 @@ function decisions(receipt: Record<string, unknown> | undefined): { gate?: strin
   return results as { gate?: string; status?: string; kind?: string }[];
 }
 
-test("the Deno quality gate keeps the corrected clone-floor decision the Node original makes", (t) => {
+test("the Deno quality gate enforces the reviewed clone floors", (t) => {
   // A lowered clone floor is refused: the reviewed floors never move.
   const lowered = qualityFixture(t, { duplication: { corpus: "src/**/*.ts", minTokens: 20, minLines: 5 } });
   const loweredObserved = observe(lowered, "G5", "ticket/demo-01");
-  assertParity(loweredObserved);
-  assert.match(loweredObserved.deno.output, /G5: the declared clone floors changed/u);
-  assert.equal(decisions(loweredObserved.denoEvidence)[0]?.kind, "policy-refusal");
-  assert.equal(decisions(loweredObserved.denoEvidence)[0]?.status, "fail");
+  assert.equal(loweredObserved.status, 1, loweredObserved.output);
+  assert.match(loweredObserved.output, /G5: the declared clone floors changed/u);
+  assert.equal(decisions(loweredObserved.receipt)[0]?.kind, "policy-refusal");
+  assert.equal(decisions(loweredObserved.receipt)[0]?.status, "fail");
   // The reviewed floors are accepted, and the gate moves on to the next
   // decision instead: the same input with the reviewed floors refuses the
   // missing reviewed baseline.
   const reviewed = qualityFixture(t, { duplication: { corpus: "src/**/*.ts", minTokens: 50, minLines: 5 } });
   const reviewedObserved = observe(reviewed, "G5", "ticket/demo-01");
-  assertParity(reviewedObserved);
-  assert.match(reviewedObserved.deno.output, /G5: reviewed superman\.ratchet\.json is missing/u);
-  assert.equal(decisions(reviewedObserved.denoEvidence)[0]?.kind, "policy-refusal");
+  assert.equal(reviewedObserved.status, 1, reviewedObserved.output);
+  assert.match(reviewedObserved.output, /G5: reviewed superman\.ratchet\.json is missing/u);
+  assert.equal(decisions(reviewedObserved.receipt)[0]?.kind, "policy-refusal");
 });
 
-test("both quality hosts reject an invalid proposed baseline over an empty source base", (t) => {
+test("the Deno quality gate rejects an invalid proposed baseline over an empty source base", (t) => {
   const repo = qualityFixture(
     t,
     {
@@ -777,10 +728,9 @@ test("both quality hosts reject an invalid proposed baseline over an empty sourc
   repo.commit();
   for (const gate of ["G5", "G6"]) {
     const observed = observe(repo, gate, "spec/demo", { HEAD_REF: "spec/demo" });
-    assertParity(observed);
-    assert.equal(observed.deno.status, 1, observed.deno.output);
-    assert.match(observed.deno.output, /invalid reviewed superman\.ratchet\.json/u);
-    assert.equal(decisions(observed.denoEvidence)[0]?.kind, "policy-refusal");
+    assert.equal(observed.status, 1, observed.output);
+    assert.match(observed.output, /invalid reviewed superman\.ratchet\.json/u);
+    assert.equal(decisions(observed.receipt)[0]?.kind, "policy-refusal");
   }
 });
 
@@ -865,27 +815,26 @@ test("the recorded Deno quality baseline restores the sibling's identity refusal
   assert.match(observed.output, /forged qualityInputsHash/u);
 });
 
-test("the Deno quality gate keeps the corrected critical-case decisions the Node original makes", (t) => {
+test("the Deno quality gate enforces declared critical-case policy and fresh execution", (t) => {
   // A declared critical case must declare its runner.
   const runnerless = qualityFixture(t, {
     mutation: { critical: [{ id: "absent", module: "src/value.ts", case: "test/value.test.ts" }] },
   });
   const runnerlessObserved = observe(runnerless, "G6", "ticket/demo-01");
-  assertParity(runnerlessObserved);
-  assert.match(runnerlessObserved.deno.output, /G6: declared critical case absent must declare its runner/u);
-  assert.equal(decisions(runnerlessObserved.denoEvidence)[0]?.kind, "policy-refusal");
+  assert.equal(runnerlessObserved.status, 1, runnerlessObserved.output);
+  assert.match(runnerlessObserved.output, /G6: declared critical case absent must declare its runner/u);
+  assert.equal(decisions(runnerlessObserved.receipt)[0]?.kind, "policy-refusal");
   // A critical module the candidate deleted fails: it is a missing module,
   // not a surviving one.
   const deleted = qualityFixture(t, {
     mutation: { critical: [{ id: "gone", module: "src/gone.ts", case: "test/gone.test.ts", runner: "node-test" }] },
   });
   const deletedObserved = observe(deleted, "G6", "ticket/demo-01");
-  assertParity(deletedObserved);
-  assert.match(deletedObserved.deno.output, /G6: missing critical module src\/gone\.ts/u);
-  assert.equal(decisions(deletedObserved.denoEvidence)[0]?.kind, "skipped-required-work");
+  assert.equal(deletedObserved.status, 1, deletedObserved.output);
+  assert.match(deletedObserved.output, /G6: missing critical module src\/gone\.ts/u);
+  assert.equal(decisions(deletedObserved.receipt)[0]?.kind, "skipped-required-work");
   // A declared critical case executes fresh with its declared runner, and a
-  // failing case blocks. The two hosts reach the same decision; the reason
-  // carries the runner's own output, which is not byte-stable.
+  // failing case blocks.
   const failing = qualityFixture(
     t,
     {
@@ -899,16 +848,14 @@ test("the Deno quality gate keeps the corrected critical-case decisions the Node
     },
   );
   const failingObserved = observe(failing, "G6", "ticket/demo-01");
-  assert.equal(failingObserved.deno.status, failingObserved.node.status);
-  assert.deepEqual(
-    decisions(failingObserved.denoEvidence).map((result) => [result.gate, result.status, result.kind]),
-    decisions(failingObserved.nodeEvidence).map((result) => [result.gate, result.status, result.kind]),
-  );
+  assert.equal(failingObserved.status, 1, failingObserved.output);
   assert.match(
-    failingObserved.deno.output,
+    failingObserved.output,
     /G6: declared critical case live failed \(test\/critical\.test\.ts, node-test\)/u,
   );
-  assert.equal(decisions(failingObserved.denoEvidence)[0]?.kind, "failed-command");
+  assert.equal(decisions(failingObserved.receipt)[0]?.gate, "G6");
+  assert.equal(decisions(failingObserved.receipt)[0]?.status, "fail");
+  assert.equal(decisions(failingObserved.receipt)[0]?.kind, "failed-command");
 });
 
 test("the Deno coverage collector refuses a missing and an extra inventory member", (t) => {
@@ -1287,11 +1234,12 @@ test("the scope module is exercised completely", () => {
     cpSync(join(repository, file), join(root, file));
   // The policy declares the scope, so the collector measures the declared
   // surface: one module its own suite exercises completely.
-  const policy = JSON.parse(readFileSync(join(repository, ".superman/ci/coverage.json"), "utf8")) as {
-    node: string[];
-    deno: Record<string, unknown>;
-  };
-  policy.node = [...policy.node, ".superman/deno-bootstrap/*.ts"];
+  const policy = JSON.parse(readFileSync(join(repository, ".superman/ci/coverage.json"), "utf8")) as Record<
+    string,
+    unknown
+  >;
+  delete policy.candidate;
+  policy.node = [...(policy.node as string[]), ".superman/deno-bootstrap/*.ts"];
   policy.deno = {
     root: ".superman/deno-bootstrap/scope",
     patterns: [".superman/deno-bootstrap/scope/**/*.ts"],
@@ -1330,10 +1278,13 @@ test("the scope module is exercised completely", () => {
  * The receipt is the collector's own measurement: the run's status, the
  * output it printed and the receipt it wrote.
  */
-function collectDeno(root: string): { status: number | null; output: string; receipt?: Record<string, unknown> } {
+function collectDeno(
+  root: string,
+  args: string[] = [],
+): { status: number | null; output: string; receipt?: Record<string, unknown> } {
   const result = runOwned(
     explicitDeno(),
-    ["run", ...denoProfile(), join(root, ".superman/deno-bootstrap/coverage.ts")],
+    ["run", ...denoProfile(), join(root, ".superman/deno-bootstrap/coverage.ts"), ...args],
     {
       cwd: root,
       env: fixtureEnv(root, "ticket/demo-01"),
@@ -1373,10 +1324,8 @@ function commitTree(root: string, message: string): void {
   }
 }
 
-test("the coverage receipts have the same shape in both hosts", (t) => {
+test("the Deno coverage collector publishes a complete superman.coverage/1 receipt", (t) => {
   const root = collectorTree(t);
-  // The Deno collector runs first: the Node collector carries the Deno
-  // inventory's measurement from the Deno collector's own receipt.
   const deno = runOwned(explicitDeno(), ["run", ...denoProfile(), join(root, ".superman/deno-bootstrap/coverage.ts")], {
     cwd: root,
     env: fixtureEnv(root, "ticket/demo-01"),
@@ -1385,82 +1334,34 @@ test("the coverage receipts have the same shape in both hosts", (t) => {
     timeout: 600_000,
   });
   assert.equal(deno.status, 1, `${deno.stdout}${deno.stderr}`);
-  const node = runOwned(process.execPath, [join(repository, ".superman/ci/coverage.ts")], {
-    cwd: root,
-    env: isolated,
-    encoding: "utf8",
-    shell: false,
-    timeout: 600_000,
-  });
-  const nodeOutput = `${node.stdout}${node.stderr}`;
-  // The Node gate reads the receipt the Deno collector wrote, never the
-  // collector's exit status: a red Deno run still leaves a receipt, and the
-  // gate still binds it and still carries the obligation.
-  assert.equal(node.status, 0, nodeOutput);
   const reports = readdirSync(join(root, ".superman-ci")).filter((entry) => entry.startsWith("coverage-"));
   const receipts = reports.flatMap((entry) => {
     const path = join(root, ".superman-ci", entry, "coverage-receipt.json");
     return existsSync(path) ? [JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>] : [];
   });
-  assert.equal(
-    receipts.length,
-    2,
-    `the two collectors did not both write a receipt: ${nodeOutput}${deno.stdout}${deno.stderr}`,
-  );
+  assert.equal(receipts.length, 1, `expected one coverage receipt: ${deno.stdout}${deno.stderr}`);
   type CoverageReceipt = {
     schema?: string;
-    inventories?: { node?: unknown };
-    collector?: { file?: string };
+    verdict?: string;
+    inventories?: { deno?: Record<string, unknown> };
+    collector?: { file?: string; sha256?: string };
     total?: Record<string, Record<string, unknown>>;
-    tools?: object;
-    denoMeasurement?: unknown;
-    carriedObligations?: unknown;
+    tools?: Record<string, unknown>;
+    carriedObligations?: Array<{ inventory: string; binds: string }>;
   };
-  const nodeReceipt = receipts.find(
-    (receipt) => receipt.schema === "superman.coverage/1" && (receipt as CoverageReceipt).inventories?.node,
-  ) as CoverageReceipt | undefined;
-  const denoReceipt = receipts.find(
-    (receipt) =>
-      receipt.schema === "superman.coverage/1" &&
-      (receipt as CoverageReceipt).collector?.file?.endsWith("deno-bootstrap/coverage.ts"),
-  ) as CoverageReceipt | undefined;
-  assert.ok(nodeReceipt, "the Node collector wrote no Node receipt");
-  assert.ok(denoReceipt, "the Deno collector wrote no Deno receipt");
-  // The two receipts are distinct: a comparison of one receipt with itself
-  // would pass for every divergence.
-  assert.notEqual(nodeReceipt, denoReceipt, "the comparison would compare one receipt with itself");
-  assert.deepEqual(Object.keys(denoReceipt).sort(), Object.keys(nodeReceipt).sort());
-  assert.deepEqual(Object.keys(denoReceipt.tools as object).sort(), Object.keys(nodeReceipt.tools as object).sort());
+  const denoReceipt = receipts[0] as CoverageReceipt;
+  assert.equal(denoReceipt.schema, "superman.coverage/1");
+  assert.equal(denoReceipt.verdict, "fail");
+  assert.equal(denoReceipt.collector?.file, ".superman/deno-bootstrap/coverage.ts");
+  assert.match(denoReceipt.collector?.sha256 ?? "", /^[a-f0-9]{64}$/u);
+  assert.ok(denoReceipt.tools && typeof denoReceipt.tools === "object");
+  assert.ok(denoReceipt.inventories?.deno && typeof denoReceipt.inventories.deno === "object");
   for (const metric of ["lines", "statements", "branches", "functions"]) {
-    const denoCounts: Record<string, unknown> | undefined = denoReceipt.total?.[metric];
-    const nodeCounts: Record<string, unknown> | undefined = nodeReceipt.total?.[metric];
-    assert.deepEqual(Object.keys(denoCounts ?? {}).sort(), Object.keys(nodeCounts ?? {}).sort());
+    const counts = denoReceipt.total?.[metric];
+    assert.deepEqual(Object.keys(counts ?? {}).sort(), ["covered", "pct", "skipped", "total"]);
   }
-  assert.deepEqual(
-    Object.keys(Object.values(denoReceipt.inventories as object)[0] as object).sort(),
-    Object.keys(Object.values(nodeReceipt.inventories as object)[0] as object).sort(),
-  );
-  // The gate bound the Deno receipt the red run left behind: the collector
-  // that wrote it, its verdict, and the four metrics it measured.
-  const measurement = nodeReceipt.denoMeasurement as {
-    collector: { file: string; sha256: string };
-    metrics: Record<string, { covered: number; total: number }>;
-    verdict: string;
-  };
-  assert.ok(measurement, "the Node gate did not bind the Deno measurement");
-  assert.equal(measurement.collector.file, ".superman/deno-bootstrap/coverage.ts");
-  assert.equal(measurement.verdict, "fail");
-  const denoTotal = denoReceipt.total as Record<string, { covered: number; total: number }>;
-  for (const metric of ["lines", "statements", "branches", "functions"]) {
-    assert.equal(measurement.metrics[metric]?.covered, denoTotal[metric]?.covered);
-    assert.equal(measurement.metrics[metric]?.total, denoTotal[metric]?.total);
-  }
-  // The gate still carries the Deno floor as an obligation that binds at the
-  // merge-bound cutover.
-  const obligations = nodeReceipt.carriedObligations as Array<{ inventory: string; binds: string }>;
-  const obligation = obligations.find((entry) => entry.inventory === "deno");
-  assert.ok(obligation, "the Node gate did not carry the Deno floor obligation");
-  assert.match(obligation.binds, /merge-bound cutover/u);
+  // Post-cutover, every active inventory is hard-enforced with zero carried obligations.
+  assert.deepEqual(denoReceipt.carriedObligations, []);
 });
 
 test("the Deno coverage collector reports the shortfall it measured", (t) => {
@@ -1469,36 +1370,27 @@ test("the Deno coverage collector reports the shortfall it measured", (t) => {
   // The fixture's Deno root is barely covered, so the receipt's verdict is
   // the truth about the measurement: the floor is missed, the verdict is a
   // failure, and the output never claims a pass it did not achieve.
-  //
-  // The exit status says the same thing about the run. The receipt is
-  // written first and stays complete, because the gate binds the receipt and
-  // never the exit status: a red run that left no receipt behind would be a
-  // red run with nothing left to bind.
   assert.equal(collected.status, 1, collected.output);
   assert.ok(collected.receipt, "the collector exited non-zero without writing a receipt");
   assert.equal(collected.receipt?.verdict, "fail");
   assert.doesNotMatch(collected.output, /Coverage: pass/u);
   assert.match(collected.output, /Coverage below 90%/u);
   // The receipt is still complete and attributable: the collector that wrote
-  // it, the source it evaluated, the inputs it hashed, the inventory it
+  // it, the source it evaluated, the inputs it hashed, the inventories it
   // measured and the four metrics with their covered/total tuples.
   const receipt = collected.receipt;
   assert.equal((receipt.collector as { file?: string }).file, ".superman/deno-bootstrap/coverage.ts");
   assert.match(String(receipt.evaluatedSha), /^[0-9a-f]{40}$/u);
   assert.match(String(receipt.inputsHash), /^[0-9a-f]{64}$/u);
   const sources = receipt.sources as string[];
-  assert.equal((receipt.inventories as { deno: { files: number } }).deno.files, sources.length);
+  const inventories = receipt.inventories as { deno: { files: number }; node: { files: number } };
+  assert.equal(inventories.deno.files + inventories.node.files, sources.length);
   const total = receipt.total as Record<string, { covered: number; total: number }>;
   for (const metric of ["lines", "statements", "branches", "functions"]) {
     assert.equal(typeof total[metric]?.covered, "number");
     assert.equal(typeof total[metric]?.total, "number");
   }
-  // The floor is a carried obligation and binds at the merge-bound cutover,
-  // not here: the run reports the shortfall and the obligation names where
-  // it binds.
-  const obligations = collected.receipt?.carriedObligations as Array<{ inventory: string; binds: string }>;
-  assert.equal(obligations[0]?.inventory, "deno");
-  assert.match(obligations[0]?.binds ?? "", /merge-bound cutover/u);
+  assert.deepEqual(collected.receipt?.carriedObligations, []);
 });
 
 test("the Deno coverage collector refuses an unreviewed exclusion, as the Node original does", (t) => {
@@ -1528,7 +1420,7 @@ test("the Deno coverage collector refuses a member that reaches runtime under te
     const member = join(root, ".superman/deno-bootstrap/scope/measured.ts");
     writeFileSync(member, `${reach}\n${readFileSync(member, "utf8")}`);
     commitTree(root, "a member reaches test support");
-    const collected = collectDeno(root);
+    const collected = collectDeno(root, ["--only", "deno"]);
     assert.equal(collected.status, 1, collected.output);
     assert.match(
       collected.output,
@@ -1550,7 +1442,7 @@ test("the Deno coverage collector refuses a member that reaches an excluded modu
     `import { support } from './support.test.ts';\nconsole.log(support());\n${readFileSync(member, "utf8")}`,
   );
   commitTree(root, "a member reaches an excluded module of its own scope");
-  const collected = collectDeno(root);
+  const collected = collectDeno(root, ["--only", "deno"]);
   assert.equal(collected.status, 1, collected.output);
   assert.match(
     collected.output,
@@ -1573,14 +1465,14 @@ test("the Deno coverage collector accepts a member that reaches an excluded node
       `import { support } from '${specifier}';\nconsole.log(support());\n${readFileSync(member, "utf8")}`,
     );
     commitTree(root, "a member reaches an excluded module the Node original measures");
-    const collected = collectDeno(root);
+    const collected = collectDeno(root, ["--only", "deno"]);
     assert.equal(collected.status, 0, collected.output);
   }
 });
 
 test("the Deno coverage collector exits zero when every floor is met", (t) => {
   const root = passingTree(t);
-  const collected = collectDeno(root);
+  const collected = collectDeno(root, ["--only", "deno"]);
   // The measured scope meets every floor, so the exit status is the truth
   // about that measurement: zero. The receipt says the same thing, and the
   // run claims no shortfall it did not measure. The reviewed policy it reads
@@ -1707,15 +1599,12 @@ test("the Deno wizard keeps the manual helper's stage order and saved values", (
   assert.equal(existsSync(envFile), false);
 });
 
-test("the Deno wizard clears the terminal with the Node original's escape sequence", () => {
-  // The sequence is written as the escape sequence, the way the Node
-  // original writes it: a raw byte in the source is invisible in the source
-  // and in every diff.
+test("the Deno wizard clears the terminal with an escaped ANSI sequence", () => {
+  // The sequence is written as an escape literal: a raw control byte in source
+  // is invisible in editors and diffs.
   const sequence = '"\\u001b[2J\\u001b[3J\\u001b[H"';
   const denoSource = readFileSync(join(denoRoot, "archgate-linux-arm64-wizard.ts"), "utf8");
-  const nodeSource = readFileSync(join(repository, ".superman/ci/archgate-linux-arm64-wizard.ts"), "utf8");
-  assert.ok(nodeSource.includes(sequence), "the Node original does not write the escape sequence");
-  assert.ok(denoSource.includes(sequence), "the Deno wizard does not write the Node original's escape sequence");
+  assert.ok(denoSource.includes(sequence), "the Deno wizard does not write the escaped clear-terminal sequence");
   assert.equal(denoSource.includes("\u001b"), false, "the Deno wizard writes a raw escape byte");
 });
 
@@ -1786,31 +1675,28 @@ function measuredMutants(receipt: Record<string, unknown> | undefined) {
     .sort((a, b) => String(a.identity).localeCompare(String(b.identity)));
 }
 
-test("both quality hosts refuse the same unresolved mandatory critical outcome under the same identity", (t) => {
+test("the Deno quality gate refuses an unresolved mandatory critical outcome with function-bound identity", (t) => {
   const repo = mutationFixture(
     t,
     { "src/critical.ts": CRITICAL_SOURCE, "test/critical.test.ts": CRITICAL_CASE },
     { ".superman/ci/critical-campaign.json": CAMPAIGN },
   );
   const observed = observe(repo, "G6", "ticket/demo-01");
-  // The reason names each unresolved identity, so byte-equal results mean
-  // both hosts' scanners bound the survivor to the same function bytes.
-  assertParity(observed);
-  assert.equal(observed.deno.status, 1, observed.deno.output);
-  assert.equal(decisions(observed.denoEvidence)[0]?.kind, "critical-survivor");
+  assert.equal(observed.status, 1, observed.output);
+  assert.equal(decisions(observed.receipt)[0]?.kind, "critical-survivor");
   assert.match(
-    observed.deno.output,
+    observed.output,
     /"identity":"EqualityOperator:function:[a-f0-9]{64}\+49:value > 0->value >= 0","status":"Survived"/u,
   );
 });
 
-test("both quality hosts resolve a reviewed equivalence the same way and keep its raw outcome", (t) => {
+test("the Deno quality gate resolves a reviewed equivalence and keeps its raw outcome", (t) => {
   const probe = mutationFixture(
     t,
     { "src/critical.ts": CRITICAL_SOURCE, "test/critical.test.ts": CRITICAL_CASE },
     { ".superman/ci/critical-campaign.json": CAMPAIGN },
   );
-  const refused = probe.runGate("G6");
+  const refused = runDenoGate(probe, { gate: "G6", branch: "ticket/demo-01" });
   const identity = /"identity":"([^"]*->value >= 0)"/u.exec(refused.output)?.[1];
   assert.ok(identity, refused.output);
   const dispositions = JSON.stringify({
@@ -1838,26 +1724,23 @@ test("both quality hosts resolve a reviewed equivalence the same way and keep it
     { ".superman/ci/critical-campaign.json": CAMPAIGN, ".superman/ci/mutation-dispositions.json": dispositions },
   );
   const observed = observe(repo, "G6", "ticket/demo-01");
-  assert.equal(observed.node.status, 0, observed.node.output);
-  assert.equal(observed.deno.status, 0, observed.deno.output);
-  // The measured identity hash names each host's own checker bytes, so the
-  // comparison is over what was measured: the score, the counts and every
-  // mutant (the survivors are a subset of the mutants).
-  const metrics = (receipt: Record<string, unknown> | undefined) => {
-    const { mutationScore, totalMutants, counts } = ((gateResult(receipt) as { metrics?: Record<string, unknown> })
-      .metrics ?? {}) as Record<string, unknown>;
-    return { mutationScore, totalMutants, counts };
+  assert.equal(observed.status, 0, observed.output);
+  const metrics = ((gateResult(observed.receipt) as { metrics?: Record<string, unknown> }).metrics ?? {}) as {
+    mutationScore?: number;
+    totalMutants?: number;
+    counts?: Record<string, number>;
   };
-  assert.deepEqual(metrics(observed.denoEvidence), metrics(observed.nodeEvidence));
-  assert.deepEqual(measuredMutants(observed.denoEvidence), measuredMutants(observed.nodeEvidence));
-  const disposed = measuredMutants(observed.denoEvidence).filter((mutant) => mutant.disposition);
+  assert.equal(typeof metrics.mutationScore, "number");
+  assert.ok((metrics.totalMutants ?? 0) > 0);
+  assert.equal(metrics.counts?.Survived, 1);
+  const disposed = measuredMutants(observed.receipt).filter((mutant) => mutant.disposition);
   assert.deepEqual(
     disposed.map((mutant) => [mutant.identity, mutant.status, mutant.critical]),
     [[identity, "Survived", "classification-decision"]],
   );
 });
 
-test("both quality hosts confirm an induced loop only on Stryker's hit limit", (t) => {
+test("the Deno quality gate confirms an induced loop only on Stryker's hit limit", (t) => {
   const repo = mutationFixture(t, {
     "src/countdown.ts":
       "export function countdown(start: number) { let left = start; while (left > 0) { left = left - 1; } return left; }\n",
@@ -1865,10 +1748,8 @@ test("both quality hosts confirm an induced loop only on Stryker's hit limit", (
       "import { expect, test } from 'vitest'; import { countdown } from '../src/countdown.ts'; test('counts down', () => { expect(countdown(3)).toBe(0); });\n",
   });
   const observed = observe(repo, "G6", "ticket/demo-01");
-  assert.equal(observed.node.status, 0, observed.node.output);
-  assert.equal(observed.deno.status, 0, observed.deno.output);
-  const mutants = measuredMutants(observed.denoEvidence);
-  assert.deepEqual(mutants, measuredMutants(observed.nodeEvidence));
+  assert.equal(observed.status, 0, observed.output);
+  const mutants = measuredMutants(observed.receipt);
   const hangs = mutants.filter((mutant) => mutant.status === "Timeout");
   assert.equal(hangs.length, 2);
   for (const hang of hangs) {
@@ -1877,7 +1758,7 @@ test("both quality hosts confirm an induced loop only on Stryker's hit limit", (
   }
 });
 
-test("both quality hosts refuse a named fault that its declared case did not kill", (t) => {
+test("the Deno quality gate refuses a named fault that its declared case did not kill", (t) => {
   const source =
     "export function floors(a: number, b: number) { if (a !== 50 || b !== 5) return 'changed'; return 'reviewed'; }\n";
   const campaign = JSON.stringify({
@@ -1916,14 +1797,13 @@ test("both quality hosts refuse a named fault that its declared case did not kil
     { ".superman/ci/critical-campaign.json": campaign },
   );
   const observed = observe(repo, "G6", "ticket/demo-01");
-  assertParity(observed);
-  assert.equal(observed.deno.status, 1, observed.deno.output);
-  assert.equal(decisions(observed.denoEvidence)[0]?.kind, "critical-survivor");
-  assert.match(observed.deno.output, /a !== 50->false","status":"Killed"/u);
+  assert.equal(observed.status, 1, observed.output);
+  assert.equal(decisions(observed.receipt)[0]?.kind, "critical-survivor");
+  assert.match(observed.output, /a !== 50->false","status":"Killed"/u);
 });
 
-/** Both hosts' G6 over one measured source whose Stryker report the interceptor rewrites. */
-function rewrittenReportParity(t: TestContext, rewrite: string): Observed {
+/** Deno G6 over one measured source whose Stryker report the interceptor rewrites. */
+function rewrittenReportRun(t: TestContext, rewrite: string): Observed {
   const repo = mutationFixture(t, {
     "src/classify.ts": "export function classify(value: number) { return value > 0 ? 'positive' : 'other'; }\n",
     "test/classify.test.ts":
@@ -1936,27 +1816,22 @@ function rewrittenReportParity(t: TestContext, rewrite: string): Observed {
   return observe(repo, "G6", "ticket/demo-01");
 }
 
-test("both quality hosts refuse an Ignored mutant no declared exclusion caused", (t) => {
-  const observed = rewrittenReportParity(
+test("the Deno quality gate refuses an Ignored mutant no declared exclusion caused", (t) => {
+  const observed = rewrittenReportRun(
     t,
     "const m = Object.values(report.files)[0].mutants.find((m) => m.replacement === 'value >= 0'); m.status = 'Ignored'; m.statusReason = 'Ignored because of excluded mutation \"EqualityOperator\"'; delete m.killedBy; delete m.coveredBy; delete m.testsCompleted;",
   );
-  // The refusal lists the outcomes, and only the Node evaluator sorts them
-  // yet (the deterministic outcome order is in the Deno cutover row), so the
-  // two hosts are compared on the decision, not on the listing's bytes.
-  assert.equal(observed.node.status, 1, observed.node.output);
-  assert.equal(observed.deno.status, 1, observed.deno.output);
-  assert.deepEqual(decisions(observed.denoEvidence)[0]?.kind, decisions(observed.nodeEvidence)[0]?.kind);
-  assert.match(observed.node.output, /incomplete or ambiguous mutation outcomes/u);
-  assert.match(observed.deno.output, /incomplete or ambiguous mutation outcomes/u);
+  assert.equal(observed.status, 1, observed.output);
+  assert.equal(decisions(observed.receipt)[0]?.kind, "policy-refusal");
+  assert.match(observed.output, /incomplete or ambiguous mutation outcomes/u);
 });
 
-test("both quality hosts refuse a declared exclusion the report's configuration did not apply", (t) => {
-  const observed = rewrittenReportParity(
+test("the Deno quality gate refuses a declared exclusion the report's configuration did not apply", (t) => {
+  const observed = rewrittenReportRun(
     t,
     "report.config.mutator = { ...report.config.mutator, excludedMutations: [] };",
   );
-  assertParity(observed);
-  assert.equal(observed.deno.status, 1, observed.deno.output);
-  assert.match(observed.deno.output, /Stryker ran a different excluded-mutator set/u);
+  assert.equal(observed.status, 1, observed.output);
+  assert.equal(decisions(observed.receipt)[0]?.kind, "incomplete-report");
+  assert.match(observed.output, /Stryker ran a different excluded-mutator set/u);
 });

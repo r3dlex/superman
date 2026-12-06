@@ -809,27 +809,47 @@ function sourceBindingFindings(workflow: WorkflowPolicy, job: WorkflowJob): stri
 type RunProfile = { driver?: string; tools?: string; policy?: string };
 
 /**
- * The two hosts must bind the same profile shape, the same reviewed policy
- * and tool identity, and each host's own driver identity.
- *
- * The comparison is against the Node original's own receipt. A fixture that
- * compared the candidate with a formula it computed itself could not see a
- * change in the Node original: it agreed with a port that had drifted the
- * same way, and the drift passed. This one compares two hosts' observations.
+ * Compare an observed Deno run profile against an expected run profile: same
+ * shape, driver identity, reviewed tool identity, and reviewed policy identity.
  */
-function profileFindings(node: RunProfile | undefined, candidate: RunProfile | undefined): string[] {
+function profileFindings(expected: RunProfile | undefined, observed: RunProfile | undefined): string[] {
   const findings: string[] = [];
-  if (!node || !candidate) return ["a host's receipt binds no run profile"];
-  const nodeKeys = Object.keys(node).sort();
-  const candidateKeys = Object.keys(candidate).sort();
-  if (JSON.stringify(nodeKeys) !== JSON.stringify(candidateKeys))
-    findings.push(`the profile shapes differ: ${candidateKeys.join(", ")} against ${nodeKeys.join(", ")}`);
-  if (candidate.tools !== node.tools)
-    findings.push(`the reviewed tool identity differs: ${candidate.tools} against ${node.tools}`);
-  if (candidate.policy !== node.policy)
-    findings.push(`the reviewed policy identity differs: ${candidate.policy} against ${node.policy}`);
-  if (candidate.driver === node.driver) findings.push("the two hosts bind the same driver identity");
+  if (!expected || !observed) return ["a receipt binds no run profile"];
+  const expectedKeys = Object.keys(expected).sort();
+  const observedKeys = Object.keys(observed).sort();
+  if (JSON.stringify(expectedKeys) !== JSON.stringify(observedKeys))
+    findings.push(`the profile shapes differ: ${observedKeys.join(", ")} against ${expectedKeys.join(", ")}`);
+  if (observed.driver !== expected.driver)
+    findings.push(`the driver identity differs: ${observed.driver} against ${expected.driver}`);
+  if (observed.tools !== expected.tools)
+    findings.push(`the reviewed tool identity differs: ${observed.tools} against ${expected.tools}`);
+  if (observed.policy !== expected.policy)
+    findings.push(`the reviewed policy identity differs: ${observed.policy} against ${expected.policy}`);
   return findings;
+}
+
+/** The expected Deno run profile for a fixture root and stage. */
+function expectedDenoProfile(root: string, stage: string): RunProfile {
+  const bootstrap = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8")) as {
+    tools?: unknown;
+    quality?: unknown;
+    stages?: Record<string, { gates?: unknown; feedback?: unknown }>;
+  };
+  const declaration = bootstrap.stages?.[stage] ?? null;
+  const driver = ["direct-gates.ts", "raw-gates.ts", "quality.ts", "replay.ts"]
+    .map((file) => `${file}:${sha256(readFileSync(join(denoRoot, file)))}`)
+    .join("\n");
+  return {
+    driver: sha256(driver),
+    tools: sha256(JSON.stringify(bootstrap.tools ?? null)),
+    policy: sha256(
+      JSON.stringify({
+        quality: bootstrap.quality ?? null,
+        gates: declaration?.gates ?? null,
+        feedback: declaration?.feedback ?? null,
+      }),
+    ),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -955,24 +975,10 @@ function runRoute(
 }
 
 /**
- * Run both routes over the same tree, with the same environment.
- *
- * The approved-base Node route and the candidate Deno route are driven over
- * one fixture, so the two receipts are comparable: the candidate is measured
- * against the Node original's own observation, never against a formula this
- * fixture computes.
+ * Run the operational Deno route's raw gates over the fixture.
  */
-function runBothRoutes(repo: ReturnType<typeof repositoryFixture>, githubSha: string) {
+function runDenoRoute(repo: ReturnType<typeof repositoryFixture>, githubSha: string) {
   const environment = childEnvironment(repo, githubSha);
-  const node = runRoute(
-    repo,
-    {
-      command: process.execPath,
-      args: [join(repository, ".superman/ci/raw-gates.ts"), "--gate", "G4"],
-      receipt: "receipt-node.json",
-    },
-    environment,
-  );
   const candidate = runRoute(
     repo,
     {
@@ -982,7 +988,7 @@ function runBothRoutes(repo: ReturnType<typeof repositoryFixture>, githubSha: st
     },
     environment,
   );
-  return { environment, node, candidate };
+  return { environment, candidate };
 }
 
 /** The published workflows, read the way the row 9 rule reads them. */
@@ -1226,11 +1232,7 @@ test("the candidate route binds the recorded tool identities", () => {
   assert.match(findings[0], /deno_sha256/u);
 });
 
-test("both hosts' policy scan decide the same paths", () => {
-  // The two allowed sets are two lists in two files. A divergence between
-  // them is invisible until the candidate's own proof runs, and then it fails
-  // the whole leg with a path the Node original allowed. Both scans run over
-  // this tree here, so a divergence is a local failure.
+test("the Deno policy scan accepts this repository's spec branch without errors", () => {
   const head = runOwned("git", ["rev-parse", "HEAD"], {
     cwd: repository,
     env: isolated,
@@ -1251,13 +1253,6 @@ test("both hosts' policy scan decide the same paths", () => {
     HEAD_SHA: head.stdout.trim(),
     BASE_SHA: base.stdout.trim(),
   };
-  const node = runOwned(process.execPath, [".superman/ci/pr-policy.ts"], {
-    cwd: repository,
-    env,
-    encoding: "utf8",
-    shell: false,
-    timeout: 600_000,
-  });
   const deno = runOwned(
     explicitDeno(),
     [
@@ -1275,12 +1270,12 @@ test("both hosts' policy scan decide the same paths", () => {
     ],
     { cwd: repository, env, encoding: "utf8", shell: false, timeout: 600_000 },
   );
-  const findings = (output: string) =>
-    output
-      .split("\n")
-      .filter((line) => line.startsWith("::error"))
-      .sort();
-  assert.deepEqual(findings(deno.stdout ?? ""), findings(node.stdout ?? ""));
+  const findings = (deno.stdout ?? "")
+    .split("\n")
+    .filter((line) => line.startsWith("::error"))
+    .sort();
+  assert.equal(deno.status, 0, `${deno.stdout}${deno.stderr}`);
+  assert.deepEqual(findings, []);
 });
 
 /**
@@ -1509,46 +1504,30 @@ test("the expected forge evidence names the tested merge, never the head alone",
     repo.base,
     repo.head,
   ]);
-  const tested = runBothRoutes(repo, repo.merge);
+  const tested = runDenoRoute(repo, repo.merge);
   assert.equal(tested.candidate.receipt.baseSha, repo.base);
   assert.equal(tested.candidate.receipt.headSha, repo.head);
   assert.equal(tested.candidate.receipt.evaluatedSha, repo.merge);
   assert.equal(tested.candidate.receipt.testedMergeSha, repo.merge);
   assert.equal(tested.candidate.receipt.eventMergeSha, repo.merge);
   assert.equal(tested.candidate.receipt.error, undefined);
-  // The Node original reaches the same conclusion over the same tree.
-  assert.equal(tested.node.receipt.baseSha, repo.base);
-  assert.equal(tested.node.receipt.headSha, repo.head);
-  assert.equal(tested.node.receipt.evaluatedSha, repo.merge);
-  assert.equal(tested.node.receipt.testedMergeSha, repo.merge);
-  assert.equal(tested.node.receipt.error, undefined);
-  // The run profile is compared against the Node original's own receipt: the
-  // same shape, the same reviewed policy and tool identity, and each host's
-  // own driver identity.
-  const nodeProfile = tested.node.receipt.profile as RunProfile | undefined;
+  const expectedProfile = expectedDenoProfile(repo.root, "pre-pr");
   const candidateProfile = tested.candidate.receipt.profile as RunProfile | undefined;
-  assert.deepEqual(profileFindings(nodeProfile, candidateProfile), []);
+  assert.deepEqual(profileFindings(expectedProfile, candidateProfile), []);
 
-  // The head alone is not the merge: the candidate route refuses it.
+  // The head alone is not the merge: the Deno evaluator refuses it.
   repo.git("switch", "--quiet", "--detach", repo.head);
-  const headOnly = runBothRoutes(repo, repo.head);
+  const headOnly = runDenoRoute(repo, repo.head);
   assert.match(String(headOnly.candidate.receipt.error), /tested merge is not the recorded base\/head integration/u);
   assert.equal(headOnly.candidate.receipt.testedMergeSha, undefined);
-  assert.match(String(headOnly.node.receipt.error), /tested merge is not the recorded base\/head integration/u);
-  assert.equal(headOnly.node.receipt.testedMergeSha, undefined);
 });
 
-test("the profile comparison sees a candidate that drifted from the Node original", (t) => {
+test("the profile check detects drifted shape, tools, policy, and driver identities", (t) => {
   const repo = repositoryFixture(t);
-  const tested = runBothRoutes(repo, repo.merge);
-  const nodeProfile = tested.node.receipt.profile as RunProfile | undefined;
+  const tested = runDenoRoute(repo, repo.merge);
+  const expectedProfile = expectedDenoProfile(repo.root, "pre-pr");
   const candidateProfile = tested.candidate.receipt.profile as RunProfile | undefined;
-  assert.deepEqual(profileFindings(nodeProfile, candidateProfile), []);
-  // The profile the candidate port bound before row 11's re-sync: the shape
-  // the Node original no longer has, without the driver identity, and the
-  // pre-correction policy formula. A comparison against the Node original's
-  // own receipt sees it; a comparison against a formula this fixture
-  // computed agreed with it, which is how the drift passed.
+  assert.deepEqual(profileFindings(expectedProfile, candidateProfile), []);
   const policy = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8")) as {
     tools: unknown;
     stages: unknown;
@@ -1558,18 +1537,18 @@ test("the profile comparison sees a candidate that drifted from the Node origina
     tools: sha256(JSON.stringify(policy.tools ?? null)),
     policy: sha256(JSON.stringify({ stages: policy.stages ?? null, quality: policy.quality ?? null })),
   };
-  const findings = profileFindings(nodeProfile, preCorrection);
-  assert.equal(findings.length, 2);
+  const findings = profileFindings(expectedProfile, preCorrection);
+  assert.equal(findings.length, 3);
   assert.match(findings[0], /profile shapes differ/u);
-  assert.match(findings[1], /reviewed policy identity differs/u);
-  // A drifted tool identity is seen too.
-  const drifted = { ...candidateProfile, tools: sha256("drifted") };
-  assert.deepEqual(profileFindings(nodeProfile, drifted), [
-    `the reviewed tool identity differs: ${drifted.tools} against ${nodeProfile?.tools}`,
+  assert.match(findings[1], /driver identity differs/u);
+  assert.match(findings[2], /reviewed policy identity differs/u);
+  const driftedTools = { ...candidateProfile, tools: sha256("drifted") };
+  assert.deepEqual(profileFindings(expectedProfile, driftedTools), [
+    `the reviewed tool identity differs: ${driftedTools.tools} against ${expectedProfile.tools}`,
   ]);
-  // Two hosts that bind one driver identity are not two hosts.
-  assert.deepEqual(profileFindings(nodeProfile, { ...candidateProfile, driver: nodeProfile?.driver }), [
-    "the two hosts bind the same driver identity",
+  const driftedDriver = { ...candidateProfile, driver: sha256("drifted-driver") };
+  assert.deepEqual(profileFindings(expectedProfile, driftedDriver), [
+    `the driver identity differs: ${driftedDriver.driver} against ${expectedProfile.driver}`,
   ]);
 });
 

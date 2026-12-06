@@ -1,22 +1,10 @@
-// Parity case: the twin's policy reads.
+// Policy-reader suite for `.superman/deno-bootstrap/pr-policy.ts`.
 //
-// The twin is the Deno runtime of the same policy the Node original
-// enforces, and no mutation lane covers the twin, so the proof that the
-// twin's own copies of the policy's readers carry the same behaviour is a
-// comparison: the same corpus, run through the Node original's declaration
-// and through the twin's, with the two results compared item by item.
-//
-// Both declarations are read out of their own module's source and run in a
-// module of their own, so the comparison is between what the two ship and
-// not between two copies of one of them. The twin never imports the Node
-// original; this case is the one place the two are held side by side, and
-// it holds them as text.
-//
-// The corpus is the policy's own: every glob the policy declares, every
-// shape of policy file the policy reads, and the shapes that a reader can
-// get wrong — an empty block comment, a trailing line comment with no
-// newline after it, a trailing escape, an unterminated comment, and a
-// comment marker inside a string.
+// Reads `globToRegExp` and `readJSONC` directly out of the shipped operational
+// Deno module and verifies every declared glob and policy-file edge case:
+// empty block comments, trailing line comments without a trailing newline,
+// trailing escapes, unterminated comments, comment markers inside strings,
+// multi-line block comments, and non-object JSON values.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,7 +13,6 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const nodePolicy = join(repository, ".superman/ci/pr-policy.ts");
 const twinPolicy = join(repository, ".superman/deno-bootstrap/pr-policy.ts");
 
 /**
@@ -125,7 +112,7 @@ const GLOBS = [
 const FILES = [
   ".agents/plugins/one/two.md",
   ".github/workflows/ci.yml",
-  ".superman/ci/raw-gates.ts",
+  ".superman/deno-bootstrap/raw-gates.ts",
   ".superman/vault/candidates/one.md",
   ".superman/vault/raw/one.json",
   "docs/adr/0005-github-app-agent-identity.md",
@@ -162,37 +149,59 @@ const TEXTS = [
   "[1, 2]",
 ];
 
-test("the twin's glob reader matches the Node original's on every glob the policy declares", async () => {
+test("the Deno pr-policy glob reader matches every declared glob accurately", async () => {
   const corpus = { globs: GLOBS, files: FILES };
-  const node = await overCorpus(nodePolicy, "globToRegExp", "node", corpus, GLOB_DRIVER);
-  const twin = await overCorpus(twinPolicy, "globToRegExp", "twin", corpus, GLOB_DRIVER);
+  const results = (await overCorpus(twinPolicy, "globToRegExp", "deno", corpus, GLOB_DRIVER)) as {
+    glob: string;
+    flags: string;
+    matches: string[];
+  }[];
 
-  assert.deepEqual(twin, node);
-  // The corpus is not vacuous: the policy's own globs do match, and the
-  // shapes that differ do not.
-  const results = twin as { glob: string; matches: string[] }[];
-  const matched = (glob: string): string[] => results.find((entry) => entry.glob === glob)?.matches ?? [];
-  assert.deepEqual(matched(".github/workflows/**"), [".github/workflows/ci.yml"]);
-  assert.deepEqual(matched("**/vitest.config.*"), ["vitest.config.ts"]);
-  assert.deepEqual(matched(".superman/**"), [
-    ".superman/ci/raw-gates.ts",
-    ".superman/vault/candidates/one.md",
-    ".superman/vault/raw/one.json",
-  ]);
-  assert.deepEqual(matched("**/.gitignore"), []);
-  assert.deepEqual(matched("docs/agents/**"), ["docs/agents/domain.md"]);
-  assert.deepEqual(matched("docs/adr/**"), ["docs/adr/0005-github-app-agent-identity.md"]);
+  assert.equal(results.length, GLOBS.length);
+  for (const entry of results) assert.equal(entry.flags, "");
+  const matched = Object.fromEntries(results.map((entry) => [entry.glob, entry.matches]));
+  assert.deepEqual(matched, {
+    ".agents/plugins/**": [".agents/plugins/one/two.md"],
+    ".archgate/**": [],
+    ".claude-plugin/**": [],
+    ".codex-plugin/**": [],
+    ".config/lefthook/**": [],
+    ".github/hooks/**": [],
+    ".github/workflows/**": [".github/workflows/ci.yml"],
+    ".superman/**": [
+      ".superman/deno-bootstrap/raw-gates.ts",
+      ".superman/vault/candidates/one.md",
+      ".superman/vault/raw/one.json",
+    ],
+    ".superman/vault/candidates/**.md": [".superman/vault/candidates/one.md"],
+    ".superman/vault/raw/**": [".superman/vault/raw/one.json"],
+    "**/.gitignore": [],
+    "**/.jscpd.json": [],
+    "**/.pnpmfile.*": [],
+    "**/deno.json": [],
+    "**/deno.jsonc": [],
+    "**/deno.lock": [],
+    "**/import_map.json": [],
+    "**/knip.json": [],
+    "**/stryker.config.*": [],
+    "**/tsconfig*.json": ["tsconfig.base.json"],
+    "**/vitest.config.*": ["vitest.config.ts"],
+    "docs/adr/**": ["docs/adr/0005-github-app-agent-identity.md"],
+    "docs/agents/**": ["docs/agents/domain.md"],
+    "skills/**": ["skills/one/SKILL.md"],
+    "wiki/**.md": ["wiki/notes.md"],
+  });
 });
 
-test("the twin's policy reader matches the Node original's on every policy file shape", async () => {
+test("the Deno pr-policy JSONC reader parses every supported policy shape and refuses malformed input", async () => {
   const corpus = { texts: TEXTS };
-  const node = await overCorpus(nodePolicy, "readJSONC", "node", corpus, JSONC_DRIVER);
-  const twin = await overCorpus(twinPolicy, "readJSONC", "twin", corpus, JSONC_DRIVER);
+  const results = (await overCorpus(twinPolicy, "readJSONC", "deno", corpus, JSONC_DRIVER)) as {
+    ok: boolean;
+    value?: unknown;
+    message?: string;
+  }[];
 
-  assert.deepEqual(twin, node);
-  // The corpus is not vacuous: the shapes it must survive are survived, and
-  // the shape it must refuse is refused.
-  const results = twin as { ok: boolean; value?: unknown; message?: string }[];
+  assert.equal(results.length, TEXTS.length);
   assert.deepEqual(results[0], {
     ok: true,
     value: { extends: "./base.json", references: [{ path: "./tsconfig.base.json" }] },
@@ -204,6 +213,8 @@ test("the twin's policy reader matches the Node original's on every policy file 
   assert.equal(results[5].ok, false);
   assert.equal(results[5].message, "Unterminated policy comment");
   assert.deepEqual(results[6], { ok: true, value: { a: "// not a comment", b: "/* also not */" } });
+  assert.deepEqual(results[7], { ok: true, value: { a: 1 } });
+  assert.deepEqual(results[8], { ok: true, value: {} });
   assert.equal(results[9].ok, false);
   assert.equal(results[9].message, "Expected a policy object");
 });
