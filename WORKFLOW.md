@@ -168,17 +168,18 @@ sequenceDiagram
         Ag->>Ag: move the test to the process seam, record why
     end
     Ag->>Ag: diagnose the cause from the red loop
-    Ag->>A: /to-tickets, a Kind behavior ticket NN naming the red test
+    Ag->>S: claim TICKET, its new number
+    Ag->>A: /to-tickets, a Kind behavior brought ticket NN naming the red test
     A-->>Ag: approved
-    Note over Ag,S: /ship drives the steps below, the PR bringing its ticket
-    Ag->>S: doctor, then claim TICKET (its new number)
+    Note over Ag,S: /ship drives the steps below with its brought ticket
+    Ag->>S: doctor (and verify claim on TICKET)
     Ag->>Ag: worktree ticket/SLUG-NN, /implement, tdd, then code-review
     loop each commit
         Ag->>G: superman gate pre-commit
     end
     Ag->>G: pre-pr
     G-->>Ag: green receipt
-    Ag->>Ag: /pr writes the body (wiki-ingest: not installed)
+    Ag->>Ag: /pr composes the handoff/PR summary (wiki-ingest: not installed)
     Ag->>S: pr open TICKET
     S->>GH: push and open the PR as the App
     GH->>G: ci, G9 replays the test red on the base and green on the head
@@ -193,8 +194,8 @@ sequenceDiagram
 1. **Reproduce** with `diagnosing-bugs`: a unit test at the exported function of the module where the bug lives. *Done when* it is red for the bug itself (an assertion or a missing behavior, not a syntax, fixture or tool failure), before any diagnosis or fix.
 2. **Climb** only when the bug cannot show at that seam: move the test to the process seam and record why. *Done when* that test is red.
 3. **Diagnose** from the red loop. *Done when* the cause is named with the loop's evidence.
-4. **Ticket**: `to-tickets` writes a `Kind: behavior` brought ticket whose acceptance criterion is the red test. *Done when* André approves it.
-5. **Ship** with `ship` (bringing the ticket from the PR's head): `superman doctor`, `superman claim <ticket>` (reserving the new number across the clone's worktrees after verifying no base ticket, live claim, or open PR holds it), isolated worktree `ticket/<slug>-<nn>`, `implement` (`tdd` and `code-review`), `superman gate pre-commit` on each green commit, `pre-pr` on the head, `pr` for the PR body (reporting `wiki-ingest: not installed` until ticket 29), and `superman pr open <ticket>` to push and open the PR as the App. *Done when* the red test is green, stays as the regression test, code-review has no open finding, `pre-pr` is green, and `ci` passes with G9 replaying the regression test red on the base and green on the head.
+4. **Ticket**: `superman claim <ticket>` reserves a new number across the clone's worktrees (verifying no base ticket, live claim, or open PR holds it), and `to-tickets` writes a `Kind: behavior` brought ticket whose acceptance criterion is the red test. *Done when* André approves it.
+5. **Ship** with `ship` (taking its brought ticket from the PR's head): `superman doctor`, verify the reserved claim on `<ticket>`, work in an isolated worktree on `ticket/<slug>-<nn>`, run `implement` (`tdd` and `code-review`), check each green commit with `superman gate pre-commit` and the head with `pre-pr`, compose the handoff/PR summary with `pr` (reporting `wiki-ingest: not installed` until ticket 29), and run `superman pr open <ticket>` to push and open the PR as the App. *Done when* the red test is green, stays as the regression test, code-review has no open finding, `pre-pr` is green, and `ci` passes with G9 replaying the regression test red on the base and green on the head.
 6. **André** approves the exact head, runs `superman merge-ready <pr>` and merges with the command it prints (until ticket 38 lands, he also checks by hand the parts of [spec §9.2](.scratch/superman-v0/spec.md) that `merge-ready` names as ticket 38's); then `ship` releases the shared claim with `superman claim <ticket> --release` after verifying merge.
 
 Optional: `triage` when the report comes raw from someone else, with the local tracker only.
@@ -208,15 +209,16 @@ sequenceDiagram
     participant S as superman
     participant GH as GitHub
     Ag->>Ag: /diagnosing-bugs, a unit test red first
-    Ag->>A: /to-tickets, the ticket
+    Ag->>S: claim TICKET, its new number
+    Ag->>A: /to-tickets, the brought ticket
     A-->>Ag: approved
-    Note over Ag,S: ship drives the steps below, the PR bringing its ticket
+    Note over Ag,S: ship drives the steps below with its brought ticket
     Ag->>Ag: /implement, tdd, then code-review
     loop each commit
         Ag->>S: gate pre-commit, through the hook
     end
     Ag->>S: gate pre-pr
-    Ag->>Ag: /pr writes the body
+    Ag->>Ag: /pr composes the handoff/PR summary
     Ag->>S: pr open TICKET
     S->>GH: push and open the PR as the App
     GH->>S: gate ci, G9 replays the test
@@ -224,6 +226,7 @@ sequenceDiagram
     A->>S: merge-ready PR
     S-->>A: the merge command, pinned to the head
     A->>GH: merge
+    Ag->>S: claim TICKET --release after verified merge
 ```
 
 ### Change request
@@ -255,8 +258,8 @@ sequenceDiagram
         A-->>Ag: their answers
     end
     alt small
-        Ag->>A: /to-tickets, one ticket, Kind behavior or refactor
-        A-->>Ag: approved, the ticket PR brings it
+        Ag->>A: /to-tickets, one brought ticket, Kind behavior or refactor
+        A-->>Ag: approved, as a brought ticket
     else larger
         Ag->>A: /to-spec, the test seams
         A-->>Ag: confirmed
@@ -278,14 +281,14 @@ sequenceDiagram
         Ag->>S: doctor
         alt the ticket is already on main
             Ag->>S: next, then claim TICKET
-        else the PR brings it
+        else a brought ticket
             Ag->>S: claim TICKET, its new number
         end
         Ag->>Ag: worktree ticket/SLUG-NN, /implement, tdd, then code-review
         Ag->>G: superman gate pre-commit on each commit
         Ag->>G: pre-pr on the head
         G-->>Ag: green receipts
-        Ag->>Ag: /pr writes the body (wiki-ingest: not installed)
+        Ag->>Ag: /pr composes the handoff/PR summary (wiki-ingest: not installed)
         Ag->>S: pr open TICKET
         S->>GH: push and open the PR as the App
         GH->>G: ci, G9 by Kind
@@ -298,9 +301,9 @@ sequenceDiagram
 ```
 
 1. **Grill** with `grill-with-docs`. *Done when* André confirms the shared understanding, including the size: **small** is one ticket's worth that changes no spec section, ADR, Archgate rule or protected path; anything else, and anything unsure, is **larger**.
-2. **Small**: `to-tickets` writes one ticket, `Kind: behavior`, or `Kind: refactor` when no behavior changes. *Done when* André approves it; the ticket PR brings it.
+2. **Small**: `to-tickets` writes one brought ticket, `Kind: behavior`, or `Kind: refactor` when no behavior changes. *Done when* André approves it.
 3. **Larger**: `to-spec` amends `.scratch/<slug>/spec.md` in place, then `to-tickets` writes the tickets, and `adr-rule` turns any mechanically checkable why-ADR decision into an Archgate rule proved with red-before / green-after fixtures. *Done when* André has confirmed the test seams and approved the breakdown, and the `spec/<slug>` PR, with `pre-pr` green, pushed as the App and `ci` green, is approved on its exact head and merged with the command `superman merge-ready <pr>` prints (until ticket 38 lands, André also checks by hand the parts of [spec §9.2](.scratch/superman-v0/spec.md) that `merge-ready` names as ticket 38's).
-4. **Ship** each ticket with `ship`: `superman doctor`, pick an eligible ticket with `superman next` and reserve it with `superman claim <ticket>` (a brought ticket skips `next`, starts at `claim`, and is taken from the PR's head), work in an isolated worktree on `ticket/<slug>-<nn>`, run `implement` (`tdd` and `code-review`), check each green commit with `superman gate pre-commit` and the head with `pre-pr`, write the PR body with `pr` (reporting `wiki-ingest: not installed` until ticket 29), and push and open the PR as the App with `superman pr open <ticket>`. *Done when* every acceptance criterion has a test that went red first and is green now (a refactor adds no assertion and keeps the suite green at every commit), code-review has no open finding, `pre-pr` is green, and `ci` passes (G9 replays a behavior ticket's tests red on the base and green on the head, and a refactor keeps the suite green and the mutation score from dropping).
+4. **Ship** each ticket with `ship`: `superman doctor`, pick an eligible ticket with `superman next` and reserve it with `superman claim <ticket>` (a brought ticket skips `next`, starts at `claim`, and is taken from the PR's head), work in an isolated worktree on `ticket/<slug>-<nn>`, run `implement` (`tdd` and `code-review`), check each green commit with `superman gate pre-commit` and the head with `pre-pr`, compose the handoff/PR summary with `pr` (reporting `wiki-ingest: not installed` until ticket 29), and run `superman pr open <ticket>` to push and open the PR as the App. *Done when* every acceptance criterion has a test that went red first and is green now (a refactor adds no assertion and keeps the suite green at every commit), code-review has no open finding, `pre-pr` is green, and `ci` passes (G9 replays a behavior ticket's tests red on the base and green on the head, and a refactor keeps the suite green and the mutation score from dropping).
 5. **André** approves the exact head, runs `superman merge-ready <pr>` and merges with the command it prints (until ticket 38 lands, he also checks by hand the parts of [spec §9.2](.scratch/superman-v0/spec.md) that `merge-ready` names as ticket 38's); then `ship` releases the shared claim with `superman claim <ticket> --release` after verifying merge.
 
 Optional: `improve-codebase-architecture` as the way into a refactor; `prototype` when a design question needs a throwaway answer, with its branch kept local; `codebase-design` when a module interface is being designed; `wayfinder` when the work is too foggy for one spec, its tracker writes under the authority rule; `to-questionnaire` when someone else holds the knowledge.
@@ -319,8 +322,8 @@ sequenceDiagram
         Ag->>Ag: plan-critic, at most two rounds, then André
     end
     alt small
-        Ag->>A: /to-tickets, one ticket
-        A-->>Ag: approved, the ticket PR brings it
+        Ag->>A: /to-tickets, one brought ticket
+        A-->>Ag: approved, as a brought ticket
     else larger
         Ag->>A: /to-spec, then /to-tickets
         A-->>Ag: seams confirmed, breakdown approved
@@ -336,7 +339,7 @@ sequenceDiagram
     loop each ticket
         alt the ticket is already on main
             Ag->>S: next, then claim TICKET
-        else the PR brings it
+        else a brought ticket
             Ag->>S: claim TICKET, its new number
         end
         Note over Ag,S: ship drives the steps below
@@ -347,13 +350,15 @@ sequenceDiagram
             Ag->>Ag: wiki-ingest
         end
         Ag->>S: gate pre-pr
-        Ag->>Ag: /pr writes the body
-        S->>GH: push the final head as the App, ready for review
+        Ag->>Ag: /pr composes the handoff/PR summary
+        Ag->>S: pr open TICKET
+        S->>GH: push the final head as the App, mark ready
         GH->>S: gate ci
         A->>GH: approve the exact head
         A->>S: merge-ready PR
         S-->>A: the merge command, pinned to the head
         A->>GH: merge
+        Ag->>S: claim TICKET --release after verified merge
     end
 ```
 

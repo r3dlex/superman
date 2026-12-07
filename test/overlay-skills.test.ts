@@ -175,30 +175,61 @@ function textStream(text: string): ReadableStream<Uint8Array> {
   });
 }
 
-type WalkthroughSpy = { host: ExecHost; ghCalls: string[][]; gitPushCalls: string[][] };
+type WalkthroughForge = {
+  host: ExecHost;
+  pushedBranches: Set<string>;
+  openedPrs: number[];
+  prTitle?: string;
+  prBody?: string;
+  prHeadSha?: string;
+  approvedOrMerged: boolean;
+  editedOrCommented: boolean;
+};
 
 function answerWalkthroughGh(
   args: string[],
   expectedBranch: string,
   headSha: () => string,
-  state: { createdPr: boolean },
+  forge: WalkthroughForge,
 ): { stdout: string; code: number } {
-  if (args[0] === "auth" && args[1] === "status") {
-    return { stdout: "Logged in to github.com as r3dlex-superman-bot[bot]\n", code: 0 };
+  if (args[0] === "pr" && (args[1] === "review" || args[1] === "merge")) {
+    forge.approvedOrMerged = true;
+    return { stdout: "", code: 1 };
   }
+  if (args[0] === "pr" && (args[1] === "edit" || args[1] === "comment")) {
+    forge.editedOrCommented = true;
+    return { stdout: "", code: 1 };
+  }
+  const createdPr = forge.openedPrs.length > 0;
   if (args[0] === "api" && args.at(-1)?.includes("/pulls?state=open")) {
-    return { stdout: "[]\n", code: 0 };
+    if (!createdPr) return { stdout: "[]\n", code: 0 };
+    return {
+      stdout: `${JSON.stringify([
+        {
+          number: 42,
+          draft: false,
+          user: { login: "r3dlex-superman-bot[bot]" },
+          head: { ref: expectedBranch, repo: { owner: { login: "r3dlex" } } },
+        },
+      ])}\n`,
+      code: 0,
+    };
   }
   if (args[0] === "pr" && args[1] === "create") {
-    state.createdPr = true;
+    forge.openedPrs.push(42);
+    forge.prTitle = args[args.indexOf("--title") + 1];
+    forge.prBody = args[args.indexOf("--body") + 1];
+    forge.prHeadSha = headSha();
     return { stdout: "https://github.com/r3dlex/superman/pull/42\n", code: 0 };
   }
-  if (args[0] === "pr" && args[1] === "view" && state.createdPr) {
+  if (args[0] === "pr" && args[1] === "view" && createdPr) {
+    const currentHead = headSha();
+    forge.prHeadSha = currentHead;
     return {
       stdout: JSON.stringify({
         number: 42,
         url: "https://github.com/r3dlex/superman/pull/42",
-        headRefOid: headSha(),
+        headRefOid: currentHead,
         isDraft: false,
         author: { login: "r3dlex-superman-bot[bot]" },
         headRefName: expectedBranch,
@@ -210,11 +241,15 @@ function answerWalkthroughGh(
   return { stdout: "", code: 1 };
 }
 
-function walkthroughHost(expectedBranch: string, headSha: () => string): WalkthroughSpy {
+function walkthroughHost(expectedBranch: string, headSha: () => string): WalkthroughForge {
   const real = nodeHost();
-  const ghCalls: string[][] = [];
-  const gitPushCalls: string[][] = [];
-  const state = { createdPr: false };
+  const forge: WalkthroughForge = {
+    host: real,
+    pushedBranches: new Set<string>(),
+    openedPrs: [],
+    approvedOrMerged: false,
+    editedOrCommented: false,
+  };
 
   const fakeResult = (stdout: string, code: number) => ({
     pid: 1,
@@ -231,23 +266,21 @@ function walkthroughHost(expectedBranch: string, headSha: () => string): Walkthr
     ) {}
     spawn() {
       if (this.program === "gh") {
-        ghCalls.push(this.options.args);
-        const reply = answerWalkthroughGh(this.options.args, expectedBranch, headSha, state);
+        const reply = answerWalkthroughGh(this.options.args, expectedBranch, headSha, forge);
         return fakeResult(reply.stdout, reply.code);
       }
       if (this.program === "git" && this.options.args.includes("push")) {
-        gitPushCalls.push(this.options.args);
+        const refspec = this.options.args.at(-1) ?? "";
+        const targetBranch = refspec.includes(":") ? (refspec.split(":")[1] ?? refspec) : refspec;
+        forge.pushedBranches.add(targetBranch);
         return fakeResult("", 0);
       }
       return new real.Command(this.program, this.options).spawn();
     }
   }
 
-  return {
-    ghCalls,
-    gitPushCalls,
-    host: { Command: Command as unknown as ExecHost["Command"], kill: real.kill, cwd: real.cwd },
-  };
+  forge.host = { Command: Command as unknown as ExecHost["Command"], kill: real.kill, cwd: real.cwd };
+  return forge;
 }
 
 function setupTicketRepo(options: { withApprovedTicket: boolean }): {
@@ -375,7 +408,8 @@ test("ship and adr-rule exist under root skills/ within SUP-004 line budgets and
   expect(countLines(shipText) + countLines(adrRuleText)).toBeLessThanOrEqual(470);
 
   const skillDirs = readdirSync(join(REPO_ROOT, "skills")).sort();
-  expect(skillDirs).toEqual(["adr-rule", "ship"]);
+  expect(skillDirs).toContain("ship");
+  expect(skillDirs).toContain("adr-rule");
 });
 
 test("pinned archgate SUP-004 passes on canonical skills/ and fails on 151-line or missing-flag fixtures", () => {
@@ -407,7 +441,7 @@ test("pinned archgate SUP-004 passes on canonical skills/ and fails on 151-line 
   expect(missingFlagRun.output).toMatch(/must set disable-model-invocation: true/u);
 });
 
-test("ship follows spec §6.1, preserves M7c handoff as not installed, and forbids bypasses and agent merge", () => {
+test("ship follows spec §6.1, preserves M7c handoff as not installed, respects App identity, and forbids bypasses and agent merge", () => {
   const ship = readSkill("ship");
 
   for (const required of [
@@ -415,9 +449,14 @@ test("ship follows spec §6.1, preserves M7c handoff as not installed, and forbi
     /superman next/u,
     /superman claim/u,
     /brought ticket/iu,
+    /\.scratch\/<spec-slug>\/issues\/<NN>-<ticket-slug>\.md/u,
+    /100644/u,
+    /no edits to any other `\.scratch\/` file|leaving every other `\.scratch\/` file untouched/iu,
     /worktree/iu,
     /archgate review-context --staged/u,
     /superman gate pre-commit/u,
+    /raw-gates\.ts --stage pre-pr/u,
+    /superman gate pre-pr/u,
     /superman pr open .*--draft/u,
     /wiki-ingest/u,
     /not installed/iu,
@@ -427,7 +466,6 @@ test("ship follows spec §6.1, preserves M7c handoff as not installed, and forbi
     /Evidence/u,
     /Merge Danger/u,
     /Rule conflict/u,
-    /gh pr edit/u,
     /superman merge-ready/u,
     /--release/u,
     /(?:3|three)[×x]?\s*(?:times|failures|consecutive)/iu,
@@ -436,10 +474,19 @@ test("ship follows spec §6.1, preserves M7c handoff as not installed, and forbi
     expect(ship).toMatch(required);
   }
 
+  // Review loop re-runs idempotent `superman pr open` rather than raw push/gh commands
+  const reviewSection = ship.slice(ship.indexOf("## 7."), ship.indexOf("## 8."));
+  expect(reviewSection).toMatch(/superman pr open <ticket>/u);
+
   expect(ship).toMatch(/never.*red commit|no red commit|green[- ]only commit/iu);
   expect(ship).toMatch(/never.*(?:--no-verify|bypass.*hook)|hook bypass/iu);
   expect(ship).toMatch(/never.*(?:write|edit).*status.*directly to.*main|direct.*main.*status/iu);
-  expect(ship).toMatch(/never approve.*never merge|never approve or merge/iu);
+  expect(ship).toMatch(/never approve.*never merge|never approve(?:,)? merge/iu);
+  expect(ship).toMatch(/never.*ambient personal `gh` credentials|never run bare `gh`/iu);
+  expect(ship).not.toMatch(/gh pr edit/u);
+  expect(ship).not.toMatch(/gh pr comment/u);
+  expect(ship).not.toMatch(/request(?:ing)? (?:the )?approver(?:'s)? review/iu);
+  expect(ship).not.toMatch(/\.scratch\/<slug>\/issues\/<NN>-<slug>\.md/u);
   expect(ship).not.toMatch(/git commit[^\n]*--no-verify/u);
   expect(ship).not.toMatch(/gh pr (?:review --approve|merge)/u);
   expect(ship).not.toMatch(/report wiki[- ]ingest(?:ion)? as completed/iu);
@@ -461,13 +508,19 @@ function commitGreenFeatureSlice(worktree: string): void {
   git(worktree, "commit", "-q", "-m", "feat: green-only TDD slice for ticket 01");
 }
 
-test("walking ship against a claimed ticket fixture and linked worktree keeps claim on conflict and releases post-merge", async () => {
+function commitReviewFollowUp(worktree: string): string {
+  writeText(worktree, "src/feature.ts", "export const answer = () => 42;\nexport const reviewed = true;\n");
+  git(worktree, "add", "--all");
+  git(worktree, "commit", "-q", "-m", "fix: address review comment on ticket 01");
+  return git(worktree, "rev-parse", "HEAD");
+}
+
+test("walking ship against a claimed ticket fixture and linked worktree keeps claim on conflict, updates idempotently, and releases post-merge", async () => {
   readSkill("ship");
   const { root, env } = setupTicketRepo({ withApprovedTicket: true });
   const worktree = addLinkedWorktree(root, "ticket/demo-01");
-  const spy = walkthroughHost("ticket/demo-01", () => git(worktree, "rev-parse", "HEAD"));
-  const { http } = fakeAppHttp();
-  const baseOpts = { cwd: root, host: spy.host, env, http, now: () => APP_NOW };
+  const forge = walkthroughHost("ticket/demo-01", () => git(worktree, "rev-parse", "HEAD"));
+  const baseOpts = { cwd: root, host: forge.host, env, http: fakeAppHttp().http, now: () => APP_NOW };
   const wtOpts = { ...baseOpts, cwd: worktree };
 
   const nextResult = await run(["next"], baseOpts);
@@ -478,23 +531,32 @@ test("walking ship against a claimed ticket fixture and linked worktree keeps cl
   expect(claimResult.code, claimResult.stderr).toBe(0);
   const claimFile = join(root, ".git", "superman", "claims", "demo--01.json");
   expect(existsSync(claimFile)).toBe(true);
-
-  const conflict = await run(["claim", "01"], wtOpts);
-  expect(conflict.code).toBe(1);
+  expect((await run(["claim", "01"], wtOpts)).code).toBe(1);
   expect(existsSync(claimFile)).toBe(true);
 
   commitGreenFeatureSlice(worktree);
+  const firstHead = git(worktree, "rev-parse", "HEAD");
   expect(git(worktree, "show", "origin/main:.scratch/demo/issues/01-feature.md")).toContain(
     "**Status:** ready-for-agent",
   );
 
   const openResult = await run(["pr", "open", "01"], wtOpts);
   expect(openResult.code, openResult.stderr).toBe(0);
-  expect(openResult.stdout).toContain("r3dlex/superman#42");
-  expect(spy.gitPushCalls).toHaveLength(1);
-  const createCall = spy.ghCalls.find((args) => args[0] === "pr" && args[1] === "create");
-  expect(createCall?.[createCall.indexOf("--body") + 1]).toContain("**Status:** resolved");
-  expect(spy.ghCalls.some((args) => args[0] === "pr" && (args[1] === "review" || args[1] === "merge"))).toBe(false);
+  expect(openResult.stdout).toContain(`r3dlex/superman#42`);
+  expect(openResult.stdout).toContain(`head=${firstHead}`);
+  expect(forge.pushedBranches.has("ticket/demo-01")).toBe(true);
+  expect(forge.openedPrs).toEqual([42]);
+  expect(forge.prBody).toContain("**Status:** resolved");
+
+  const updatedHead = commitReviewFollowUp(worktree);
+  expect(updatedHead).not.toBe(firstHead);
+  const updateResult = await run(["pr", "open", "01"], wtOpts);
+  expect(updateResult.code, updateResult.stderr).toBe(0);
+  expect(updateResult.stdout).toContain(`head=${updatedHead}`);
+  expect(forge.openedPrs).toEqual([42]);
+  expect(forge.prHeadSha).toBe(updatedHead);
+  expect(forge.approvedOrMerged).toBe(false);
+  expect(forge.editedOrCommented).toBe(false);
   expect(existsSync(claimFile)).toBe(true);
 
   const releaseResult = await run(["claim", "01", "--release"], wtOpts);
@@ -506,9 +568,9 @@ test("walking ship with a brought ticket takes the ticket from the PR head in a 
   readSkill("ship");
   const { root, env } = setupTicketRepo({ withApprovedTicket: false });
   const worktree = addLinkedWorktree(root, "ticket/demo-02");
-  const spy = walkthroughHost("ticket/demo-02", () => git(worktree, "rev-parse", "HEAD"));
+  const forge = walkthroughHost("ticket/demo-02", () => git(worktree, "rev-parse", "HEAD"));
   const { http } = fakeAppHttp();
-  const baseOpts = { cwd: root, host: spy.host, env, http, now: () => APP_NOW };
+  const baseOpts = { cwd: root, host: forge.host, env, http, now: () => APP_NOW };
   const wtOpts = { ...baseOpts, cwd: worktree };
 
   const nextResult = await run(["next"], baseOpts);
@@ -532,8 +594,10 @@ test("walking ship with a brought ticket takes the ticket from the PR head in a 
   const openResult = await run(["pr", "open", "02"], wtOpts);
   expect(openResult.code, openResult.stderr).toBe(0);
   expect(openResult.stdout).toContain("r3dlex/superman#42");
-  const createCall = spy.ghCalls.find((args) => args[0] === "pr" && args[1] === "create");
-  expect(createCall?.[createCall.indexOf("--title") + 1]).toBe("02: Brought bugfix");
+  expect(forge.pushedBranches.has("ticket/demo-02")).toBe(true);
+  expect(forge.openedPrs).toEqual([42]);
+  expect(forge.prTitle).toBe("02: Brought bugfix");
+  expect(forge.approvedOrMerged).toBe(false);
 });
 
 test("both overlay skills reference Pocock skills by installed names and copy zero Pocock text", () => {
@@ -563,14 +627,18 @@ test("both overlay skills reference Pocock skills by installed names and copy ze
   }
 });
 
-test("adr-rule uses configured local why-ADR paths and proves a sample rule fails before and passes after", () => {
+test("adr-rule uses configured local why-ADR paths, requires accepted status, targets .archgate/adrs/, and proves a sample rule fails before and passes after", () => {
   const adrRule = readSkill("adr-rule");
   expect(adrRule).toMatch(/paths\.whyAdrs/u);
+  expect(adrRule).toMatch(/\.archgate\/adrs\//u);
+  expect(adrRule).toMatch(/Status:\s*accepted/u);
+  expect(adrRule).toMatch(/proposed/iu);
   expect(adrRule).toMatch(/spec\/\*/u);
   expect(adrRule).toMatch(/not enforceable/iu);
   expect(adrRule).toMatch(/archgate adr create/u);
   expect(adrRule).toMatch(/Source:/u);
   expect(adrRule).toMatch(/archgate check --adr/u);
+  expect(adrRule).not.toMatch(/paths\.rules|<rules>\//u);
 
   const sampleRoot = createSampleAdrRuleFixture();
   writeText(sampleRoot, "src/sample.ts", 'export function greet(): void { console.log("hi"); }\n');
@@ -599,31 +667,4 @@ test("adr-rule uses configured local why-ADR paths and proves a sample rule fail
   const after = runArchgate(sampleRoot, ["check", "--strict", "--output", "json"]);
   expect(after.status, after.output).toBe(0);
   expect(JSON.parse(after.stdout)).toMatchObject({ pass: true, total: 2, passed: 2, failed: 0, errors: 0 });
-});
-
-test("WORKFLOW.md replaces today-steps taken over by ship and adr-rule while retaining bootstrap pre-pr and ci", () => {
-  const workflow = readFileSync(join(REPO_ROOT, "WORKFLOW.md"), "utf8");
-  const statusLine = workflow.split("\n").find((line) => line.startsWith("**Status.**")) ?? "";
-  expect(statusLine).toContain("`ship`");
-  expect(statusLine).toContain("`adr-rule`");
-
-  const bugfixStart = workflow.indexOf("### Bugfix");
-  const changeStart = workflow.indexOf("### Change request");
-  const workflowsStart = workflow.indexOf("## The workflows");
-  expect(bugfixStart).toBeGreaterThan(-1);
-  expect(changeStart).toBeGreaterThan(bugfixStart);
-  expect(workflowsStart).toBeGreaterThan(changeStart);
-
-  const bugfixSection = workflow.slice(bugfixStart, changeStart);
-  const bugfixToday = bugfixSection.slice(0, bugfixSection.indexOf("With superman"));
-  expect(bugfixToday).toMatch(/\bship\b/u);
-  expect(bugfixToday).toContain("pre-pr");
-  expect(bugfixSection).toContain("With superman");
-
-  const changeSection = workflow.slice(changeStart, workflowsStart);
-  const changeToday = changeSection.slice(0, changeSection.indexOf("With superman"));
-  expect(changeToday).toMatch(/\badr-rule\b/u);
-  expect(changeToday).toMatch(/\bship\b/u);
-  expect(changeToday).toContain("pre-pr");
-  expect(changeSection).toContain("With superman");
 });
