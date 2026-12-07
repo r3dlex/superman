@@ -414,6 +414,50 @@ jobs:
         with:
           dest: ${{ runner.temp }}/setup-pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
+      - name: Verify platform and install checksum-locked Archgate
+        env:
+          EXPECTED_PLATFORM: linux-x64
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+          import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const platform = `${process.platform}-${process.arch}`;
+          if (platform !== process.env.EXPECTED_PLATFORM) throw new Error(`Wrong runner platform: ${platform}`);
+          const assets = JSON.parse(readFileSync('.superman/ci/tool-assets.json', 'utf8'));
+          const archgatePolicy = assets.archgate;
+          const asset = archgatePolicy?.[platform];
+          if (!asset) throw new Error(`Gate 1 blocked: reviewed, published archgate ${platform} asset/checksum is missing`);
+          if (
+            !/^[a-f0-9]{64}$/.test(asset.sha256) ||
+            !asset.url.startsWith('https://github.com/') ||
+            !asset.url.endsWith('.tar.gz')
+          ) {
+            throw new Error('Invalid archgate asset identity');
+          }
+          const response = await fetch(asset.url);
+          if (!response.ok) throw new Error(`Asset download failed: ${response.status}`);
+          const bytes = Buffer.from(await response.arrayBuffer());
+          if (createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw new Error('archgate checksum mismatch');
+          const directory = join(process.env.RUNNER_TEMP, 'superman-archgate');
+          mkdirSync(directory, { recursive: true });
+          const archive = join(directory, 'asset.tar.gz');
+          writeFileSync(archive, bytes);
+          execFileSync('tar', ['-xzf', archive, '-C', directory], { shell: false });
+          const binary = join(directory, 'archgate');
+          if (asset.binarySha256) {
+            const digest = createHash('sha256').update(readFileSync(binary)).digest('hex');
+            if (digest !== asset.binarySha256) throw new Error(`archgate executable checksum mismatch: ${digest}`);
+          }
+          const versionOutput = execFileSync(binary, ['--version'], { encoding: 'utf8', shell: false });
+          console.log(versionOutput);
+          if (versionOutput.trim() !== archgatePolicy.version) {
+            throw new Error(`archgate version mismatch: expected ${archgatePolicy.version}, actual ${versionOutput.trim()}`);
+          }
+          appendFileSync(process.env.GITHUB_ENV, `ARCHGATE_BIN=${binary}\n`);
+          appendFileSync(process.env.GITHUB_PATH, `${directory}\n`);
+          NODE
       - name: G6 slow lane (direct tools, no package scripts)
         run: |
           env -i \

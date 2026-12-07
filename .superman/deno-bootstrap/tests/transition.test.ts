@@ -14,6 +14,10 @@
 //     are retired and deleted.
 //   - Both `bootstrap` and `g6-slow` provision pinned Deno before `pr-policy.ts`
 //     and before `pnpm install`, with zero references to retired Node CI scripts.
+//   - Both `bootstrap` and `g6-slow` provision checksum-locked Archgate onto
+//     `GITHUB_ENV` (`ARCHGATE_BIN`) and `GITHUB_PATH` after `pr-policy.ts` and
+//     before running `coverage.ts` / `raw-gates.ts`, with syntactically valid
+//     embedded provisioning scripts.
 //   - Every operational Deno invocation runs under `env -i` matching
 //     `.superman/deno-bootstrap/runtime-env.json`, carries the exact reviewed
 //     permission profile with no blanket grant and no banned Deno subcommand,
@@ -721,6 +725,101 @@ function stepOrderFindings(job: WorkflowJob): string[] {
   return findings;
 }
 
+function isArchgateInstallStep(step: WorkflowStep): boolean {
+  const run = step.run ?? "";
+  return run.includes(".superman/ci/tool-assets.json") && /\barchgate\b/u.test(run);
+}
+
+function extractNodeHeredoc(run: string): string | undefined {
+  const match = /node\s+--input-type=module\s+<<'NODE'\n([\s\S]*?)\nNODE(?:\n|$)/u.exec(run);
+  return match?.[1];
+}
+
+function stripJsLineComments(script: string): string {
+  return script
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("//"))
+    .join("\n");
+}
+
+function allExecFileSyncCallsDisableShell(code: string): boolean {
+  for (const match of code.matchAll(/\bshell\s*:\s*([^\s,}\]]+)/gu)) {
+    if (match[1] !== "false") return false;
+  }
+  const calls = code.split("\n").filter((line) => /\bexecFileSync\s*\(/u.test(line));
+  return calls.length > 0 && calls.every((line) => /\bshell\s*:\s*false\b/u.test(line));
+}
+
+function archgateStepContentFindings(jobId: string, step: WorkflowStep): string[] {
+  const script = extractNodeHeredoc(step.run ?? "");
+  if (!script) return [`job ${jobId} archgate provisioning must embed a node --input-type=module heredoc`];
+  const code = stripJsLineComments(script);
+  const checks: Array<[boolean, string]> = [
+    [Boolean(step.env.EXPECTED_PLATFORM), `job ${jobId} archgate provisioning omits EXPECTED_PLATFORM`],
+    [code.includes("EXPECTED_PLATFORM"), `job ${jobId} archgate provisioning skips platform check`],
+    [
+      /createHash\('sha256'\)\.update\(bytes\)\.digest\('hex'\)\s*!==\s*asset\.sha256/u.test(code),
+      `job ${jobId} archgate provisioning skips SHA-256 verification`,
+    ],
+    [
+      /if\s*\(\s*asset\.binarySha256\s*\)/u.test(code) && /!==\s*asset\.binarySha256/u.test(code),
+      `job ${jobId} archgate provisioning omits optional binarySha256 verification`,
+    ],
+    [code.includes("https://github.com/"), `job ${jobId} archgate provisioning omits GitHub release URL guard`],
+    [code.includes("process.env.RUNNER_TEMP"), `job ${jobId} archgate provisioning omits RUNNER_TEMP isolation`],
+    [
+      allExecFileSyncCallsDisableShell(code),
+      `job ${jobId} archgate provisioning must invoke every execFileSync with shell: false`,
+    ],
+    [code.includes("--version"), `job ${jobId} archgate provisioning does not verify --version`],
+    [
+      jobId !== "g6-slow" || /versionOutput\.trim\(\)\s*!==\s*archgatePolicy\.version/u.test(code),
+      `job ${jobId} archgate provisioning does not enforce pinned archgate version`,
+    ],
+    [
+      /appendFileSync\(\s*process\.env\.GITHUB_ENV\s*,\s*`(?:ARCHGATE_BIN=|\$\{tool\.toUpperCase\(\)\}_BIN=)\$\{binary\}\\n`\s*\)/u.test(
+        code,
+      ),
+      `job ${jobId} archgate provisioning does not export ARCHGATE_BIN to GITHUB_ENV`,
+    ],
+    [
+      /appendFileSync\(\s*process\.env\.GITHUB_PATH\s*,\s*`\$\{directory\}\\n`\s*\)/u.test(code),
+      `job ${jobId} archgate provisioning does not add archgate directory to GITHUB_PATH`,
+    ],
+  ];
+  return checks.filter(([ok]) => !ok).map(([, message]) => message);
+}
+
+function archgateEnvForwardingFindings(job: WorkflowJob): string[] {
+  const rawGates = denoInvocations(job).filter((item) => item.script === ".superman/deno-bootstrap/raw-gates.ts");
+  if (!rawGates.length) return [`job ${job.id} does not invoke .superman/deno-bootstrap/raw-gates.ts`];
+  const findings: string[] = [];
+  const expectedArchgateEnv = `"\${ARCHGATE_BIN:-}"`;
+  for (const inv of rawGates) {
+    if (inv.envAssignments.ARCHGATE_BIN !== expectedArchgateEnv)
+      findings.push(`job ${job.id} raw-gates.ts env -i does not forward ARCHGATE_BIN`);
+    if (inv.envAssignments.PATH !== '"$PATH"') findings.push(`job ${job.id} raw-gates.ts env -i does not forward PATH`);
+  }
+  return findings;
+}
+
+function archgateProvisioningFindings(job: WorkflowJob): string[] {
+  const installIdx = job.steps.findIndex(isArchgateInstallStep);
+  if (installIdx < 0) return [`job ${job.id} does not provision checksum-locked archgate`];
+  const findings = archgateStepContentFindings(job.id, job.steps[installIdx]);
+  const prPolicyIdx = job.steps.findIndex((step) => (step.run ?? "").includes(".superman/deno-bootstrap/pr-policy.ts"));
+  const gateIdx = job.steps.findIndex(
+    (step) =>
+      (step.run ?? "").includes(".superman/deno-bootstrap/coverage.ts") ||
+      (step.run ?? "").includes(".superman/deno-bootstrap/raw-gates.ts"),
+  );
+  if (prPolicyIdx < 0 || installIdx <= prPolicyIdx)
+    findings.push(`job ${job.id} must provision archgate after pr-policy.ts`);
+  if (gateIdx < 0 || installIdx >= gateIdx)
+    findings.push(`job ${job.id} must provision archgate before coverage/raw-gates execution`);
+  return [...findings, ...archgateEnvForwardingFindings(job)];
+}
+
 function hardFailingCoverageFindings(bootstrapJob: WorkflowJob): string[] {
   const findings: string[] = [];
   const coverageSteps = bootstrapJob.steps.filter((step) =>
@@ -1021,6 +1120,139 @@ test("ci.yml provisions Deno before pr-policy.ts and before pnpm install in both
   const orderErrors = stepOrderFindings(parseWorkflow(reordered).jobs[0]);
   assert.equal(orderErrors.length, 1);
   assert.match(orderErrors[0], /pnpm install/u);
+});
+
+function assertArchgateScriptsParse(t: TestContext, jobs: WorkflowJob[]): void {
+  const checkDir = mkdtempSync(join(tmpdir(), "superman-ci-script-check-"));
+  t.after(() => rmSync(checkDir, { recursive: true, force: true }));
+  for (const job of jobs) {
+    const script = extractNodeHeredoc(job.steps.find(isArchgateInstallStep)?.run ?? "");
+    assert.ok(script, `job ${job.id} archgate step must embed a node --input-type=module heredoc`);
+    const file = join(checkDir, `${job.id}-archgate.mjs`);
+    writeFileSync(file, script);
+    const checked = runOwned(process.execPath, ["--check", file], {
+      cwd: repository,
+      env: isolated,
+      encoding: "utf8",
+      shell: false,
+      timeout: 30_000,
+    });
+    assert.equal(checked.status, 0, `${job.id} archgate script syntax check failed: ${checked.stderr}`);
+  }
+}
+
+function assertG6SlowArchgateMutation(source: string, pattern: RegExp, replacement: string, expected: RegExp): void {
+  const mutated = source.replace(pattern, replacement);
+  assert.notEqual(mutated, source, `mutation did not match ci.yml: ${pattern}`);
+  const job = parseWorkflow(mutated).jobs.find((entry) => entry.id === "g6-slow");
+  assert.ok(job, "mutated ci.yml must retain g6-slow");
+  const findings = archgateProvisioningFindings(job);
+  assert.equal(findings.length, 1, `expected 1 finding, got: ${findings.join("; ")}`);
+  assert.match(findings[0], expected);
+}
+
+const G6_ARCHGATE_HEADER = "(\\n {6}- name: Verify platform and install checksum-locked Archgate[\\s\\S]*?)";
+const G6_SLOW_ARCHGATE_MUTATIONS: Array<[RegExp, string, RegExp]> = [
+  [
+    new RegExp(
+      `${G6_ARCHGATE_HEADER}appendFileSync\\(process\\.env\\.GITHUB_PATH, \`\\$\\{directory\\}\\\\n\`\\);`,
+      "u",
+    ),
+    "$1// GITHUB_PATH omitted",
+    /GITHUB_PATH/u,
+  ],
+  [
+    new RegExp(
+      `${G6_ARCHGATE_HEADER}appendFileSync\\(process\\.env\\.GITHUB_PATH, \`\\$\\{directory\\}\\\\n\`\\);`,
+      "u",
+    ),
+    `$1appendFileSync(process.env.GITHUB_PATH, \`\${binary}\\n\`);`,
+    /GITHUB_PATH/u,
+  ],
+  [
+    new RegExp(
+      `${G6_ARCHGATE_HEADER}appendFileSync\\(process\\.env\\.GITHUB_ENV, \`ARCHGATE_BIN=\\$\\{binary\\}\\\\n\`\\);`,
+      "u",
+    ),
+    "$1// ARCHGATE_BIN omitted",
+    /ARCHGATE_BIN/u,
+  ],
+  [
+    new RegExp(
+      `${G6_ARCHGATE_HEADER}if \\(createHash\\('sha256'\\)\\.update\\(bytes\\)\\.digest\\('hex'\\) !== asset\\.sha256\\) throw new Error\\('archgate checksum mismatch'\\);`,
+      "u",
+    ),
+    "$1// checksum omitted",
+    /SHA-256/u,
+  ],
+  [new RegExp(`${G6_ARCHGATE_HEADER}if \\(asset\\.binarySha256\\)`, "u"), "$1if (false)", /binarySha256/u],
+  [
+    new RegExp(`${G6_ARCHGATE_HEADER}!asset\\.url\\.startsWith\\('https://github\\.com/'\\)`, "u"),
+    "$1false",
+    /GitHub/u,
+  ],
+  [new RegExp(`${G6_ARCHGATE_HEADER}process\\.env\\.RUNNER_TEMP`, "u"), "$1'/tmp'", /RUNNER_TEMP/u],
+  [
+    new RegExp(
+      `${G6_ARCHGATE_HEADER}execFileSync\\('tar', \\['-xzf', archive, '-C', directory\\], \\{ shell: false \\}\\);`,
+      "u",
+    ),
+    "$1execFileSync('tar', ['-xzf', archive, '-C', directory]);",
+    /shell: false/u,
+  ],
+  [
+    new RegExp(`${G6_ARCHGATE_HEADER}if \\(versionOutput\\.trim\\(\\) !== archgatePolicy\\.version\\)`, "u"),
+    "$1if (false)",
+    /pinned archgate version/u,
+  ],
+  [
+    /(\n {6}- name: Verify platform and install checksum-locked Archgate\n {8}env:\n) {10}EXPECTED_PLATFORM: linux-x64/u,
+    "$1          OTHER_VAR: linux-x64",
+    /omits EXPECTED_PLATFORM/u,
+  ],
+  [
+    /(\n {6}- name: G6 slow lane \(direct tools, no package scripts\)[\s\S]*?)ARCHGATE_BIN="\$\{ARCHGATE_BIN:-\}"/u,
+    '$1ARCHGATE_BIN=""',
+    /raw-gates\.ts env -i does not forward ARCHGATE_BIN/u,
+  ],
+  [
+    /\n {6}- name: Verify platform and install checksum-locked Archgate[\s\S]*?\n {10}NODE/u,
+    "",
+    /does not provision checksum-locked archgate/u,
+  ],
+];
+
+function assertG6SlowArchgateMutations(source: string): void {
+  for (const [pattern, replacement, expected] of G6_SLOW_ARCHGATE_MUTATIONS)
+    assertG6SlowArchgateMutation(source, pattern, replacement, expected);
+  const swapped = source.replace(
+    /(\n {6}- name: Verify platform and install checksum-locked Archgate[\s\S]*?\n {10}NODE)(\n {6}- name: G6 slow lane \(direct tools, no package scripts\)[\s\S]*?--receipt \.superman-ci\/g6-slow\.json)/u,
+    "$2$1",
+  );
+  assert.notEqual(swapped, source, "ordering mutation did not match g6-slow steps");
+  const swappedJob = parseWorkflow(swapped).jobs.find((entry) => entry.id === "g6-slow");
+  assert.ok(swappedJob, "swapped ci.yml must retain g6-slow");
+  const orderFindings = archgateProvisioningFindings(swappedJob);
+  assert.equal(orderFindings.length, 1, `expected 1 ordering finding, got: ${orderFindings.join("; ")}`);
+  assert.match(orderFindings[0], /before coverage\/raw-gates execution/u);
+}
+
+test("ci.yml provisions checksum-locked archgate onto ARCHGATE_BIN and GITHUB_PATH before raw-gates.ts in both jobs", (t) => {
+  const ci = readCi();
+  const assets = JSON.parse(readFileSync(toolAssetsPath, "utf8")) as {
+    archgate?: { version?: string; "linux-x64"?: { url?: string; sha256?: string } };
+  };
+  assert.equal(assets.archgate?.version, REVIEWED_ARCHGATE_VERSION);
+  assert.match(assets.archgate?.["linux-x64"]?.sha256 ?? "", /^[a-f0-9]{64}$/u);
+  assert.ok((assets.archgate?.["linux-x64"]?.url ?? "").startsWith("https://github.com/"));
+
+  assert.deepEqual(archgateProvisioningFindings(ci.bootstrap), []);
+  assert.deepEqual(archgateProvisioningFindings(ci.g6Slow), []);
+  const slowInstall = ci.g6Slow.steps.find(isArchgateInstallStep);
+  assert.ok(slowInstall, "g6-slow must include an archgate provisioning step");
+  assert.equal(slowInstall.env.EXPECTED_PLATFORM, "linux-x64");
+  assertArchgateScriptsParse(t, [ci.bootstrap, ci.g6Slow]);
+  assertG6SlowArchgateMutations(ci.source);
 });
 
 test("ci.yml never evaluates retired Node CI scripts or carries shell fallback operators", () => {
