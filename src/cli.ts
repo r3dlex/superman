@@ -4,6 +4,7 @@ import { runClaim } from "./claim.ts";
 import { init } from "./commands/init.ts";
 import { runDoctor } from "./doctor.ts";
 import type { ExecHost } from "./exec.ts";
+import { type GateStage, runStageGate } from "./gates/gateRunner.ts";
 import { preCommit } from "./gates/preCommit.ts";
 import { hookPreCommit } from "./hooks/preCommit.ts";
 import type { Http } from "./identity.ts";
@@ -22,7 +23,7 @@ export type RunOptions = {
 export type RunResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
 
 const USAGE =
-  "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | next | claim <ticket> [--release|--reclaim] | skills sync [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
+  "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | gate pre-pr|ci [--base <ref>] [--gate <gate>] [--receipt <path>] | next | claim <ticket> [--release|--reclaim] | skills sync [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
 const DAY = 86_400_000;
 
 async function guarded(label: string, action: () => Promise<RunResult>): Promise<RunResult> {
@@ -95,12 +96,43 @@ async function dispatchSkills(args: readonly string[], options: RunOptions): Pro
   return { code: 2, stdout: "", stderr: USAGE };
 }
 
-function dispatchPreCommit(args: readonly string[], options: RunOptions): Promise<RunResult> | undefined {
+function parseStageFlags(rest: readonly string[]): { base?: string; gate?: string; receipt?: string } | undefined {
+  const parsed: { base?: string; gate?: string; receipt?: string } = {};
+  for (let index = 0; index < rest.length; index += 2) {
+    const flag = rest[index];
+    const value = rest[index + 1];
+    if (!value) return undefined;
+    if (flag === "--base" && parsed.base === undefined) parsed.base = value;
+    else if (flag === "--gate" && parsed.gate === undefined) parsed.gate = value;
+    else if (flag === "--receipt" && parsed.receipt === undefined) parsed.receipt = value;
+    else return undefined;
+  }
+  return parsed;
+}
+
+function dispatchGate(args: readonly string[], options: RunOptions): Promise<RunResult> | undefined {
   const nowFn = options.now;
   const dateNow = nowFn ? () => new Date(nowFn()) : undefined;
   if (args[0] === "gate" && args.length === 2 && args[1] === "pre-commit") {
     return guarded("gate pre-commit", () =>
       preCommit(options.cwd, { host: options.host, env: options.env, now: dateNow }),
+    );
+  }
+  if (args[0] === "gate" && (args[1] === "pre-pr" || args[1] === "ci")) {
+    const stage: GateStage = args[1];
+    const parsed = parseStageFlags(args.slice(2));
+    if (!parsed) return Promise.resolve({ code: 2, stdout: "", stderr: USAGE });
+    return guarded(`gate ${stage}`, () =>
+      runStageGate({
+        cwd: options.cwd,
+        stage,
+        base: parsed.base,
+        gate: parsed.gate,
+        receipt: parsed.receipt,
+        host: options.host,
+        env: options.env,
+        now: dateNow,
+      }),
     );
   }
   if (args[0] === "hook" && args[1] === "pre-commit") {
@@ -122,8 +154,8 @@ export async function run(args: readonly string[], options: RunOptions = { cwd: 
   if (command === "pr" && args[1] === "open") return dispatchPrOpen(args.slice(2), options);
   if (command === "claim") return dispatchClaim(args.slice(1), options);
   if (command === "skills") return dispatchSkills(args, options);
-  const preCommitResult = dispatchPreCommit(args, options);
-  if (preCommitResult) return preCommitResult;
+  const gateResult = dispatchGate(args, options);
+  if (gateResult) return gateResult;
   if (command === "merge-ready") return mergeReady(args.slice(1), options);
   if (command === "audit") return audit(args.slice(1), options);
   return { code: 2, stdout: "", stderr: USAGE };

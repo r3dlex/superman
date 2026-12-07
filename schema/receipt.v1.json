@@ -41,6 +41,8 @@
     "feedback": { "type": "string", "enum": ["partial", "full"] },
     "exitCode": { "type": "integer", "enum": [0, 1, 2] },
     "mergeReady": { "$ref": "#/$defs/mergeReady" },
+    "behaviorReplay": { "$ref": "#/$defs/behaviorReplay" },
+    "refactorReplay": { "$ref": "#/$defs/refactorReplay" },
     "verdict": { "type": "string", "enum": ["pass", "fail"] },
     "startedAt": { "type": "string", "minLength": 1 },
     "durationMs": { "type": "integer", "minimum": 0 }
@@ -89,6 +91,60 @@
         }
       }
     },
+    "replayOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "status": { "type": "string", "enum": ["pass", "feature-red", "blocked"] },
+        "classification": { "type": "string", "enum": ["assertion", "missing-symbol", "missing-module"] },
+        "reason": { "type": "string", "minLength": 1 },
+        "total": { "type": "integer", "minimum": 0 },
+        "passed": { "type": "integer", "minimum": 0 },
+        "failed": { "type": "integer", "minimum": 0 },
+        "skipped": { "type": "integer", "minimum": 0 },
+        "pending": { "type": "integer", "minimum": 0 },
+        "todo": { "type": "integer", "minimum": 0 },
+        "suites": { "type": "integer", "minimum": 0 },
+        "failedSuites": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "behaviorReplay": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["baseSha", "candidateSha", "tests", "testInputsHash", "baseOutcome", "candidateOutcome"],
+      "properties": {
+        "baseSha": { "$ref": "#/$defs/sha" },
+        "candidateSha": { "$ref": "#/$defs/sha" },
+        "tests": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "testInputs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "testInputsHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "baseOutcome": { "$ref": "#/$defs/replayOutcome" },
+        "candidateOutcome": { "$ref": "#/$defs/replayOutcome" }
+      }
+    },
+    "refactorReplay": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["baseSha", "candidateSha", "commits"],
+      "properties": {
+        "baseSha": { "$ref": "#/$defs/sha" },
+        "candidateSha": { "$ref": "#/$defs/sha" },
+        "commits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["sha", "status"],
+            "properties": {
+              "sha": { "$ref": "#/$defs/sha" },
+              "status": { "type": "string", "enum": ["pass", "fail"] },
+              "reason": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
     "result": {
       "type": "object",
       "additionalProperties": false,
@@ -96,6 +152,7 @@
       "properties": {
         "gate": { "type": "string", "minLength": 1 },
         "status": { "type": "string", "enum": ["pass", "n/a", "unarmed", "fail"] },
+        "kind": { "type": "string", "enum": ["unimplemented"] },
         "reason": { "type": "string", "minLength": 1 },
         "target": { "type": "string", "minLength": 1 },
         "durationMs": { "type": "integer", "minimum": 0 },

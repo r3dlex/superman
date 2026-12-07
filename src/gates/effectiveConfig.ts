@@ -9,38 +9,121 @@
  * no root glob.
  */
 import { posix } from "node:path";
-import { type GitTarget, lsStagedObjects, lsTreeObjects, mergeParents, showBlob } from "../git.ts";
+import type { SupermanConfig } from "../config.ts";
+import { exec } from "../exec.ts";
+import { type GitOptions, type GitTarget, lsStagedObjects, lsTreeObjects, mergeParents, showBlob } from "../git.ts";
+import { type MatchOptions, matchesAny } from "../glob.ts";
+import { asObject } from "../json.ts";
+import { protectedList } from "../templates/config.ts";
 
 type EffectiveConfigError = { file: string; message: string };
 export type EffectiveConfigResult = { paths: string[]; errors: EffectiveConfigError[] };
+export type EffectivePolicyResult = { paths: string[]; globs: string[]; errors: EffectiveConfigError[] };
+export type TreeObjectEntry = { mode: string; oid: string; path: string };
 
-type ConfigKind = "tsconfig" | "biome" | "stryker" | "deno" | "runtime" | "archgate" | "hook" | "js" | "other";
+type ConfigKind =
+  | "tsconfig"
+  | "biome"
+  | "stryker"
+  | "deno"
+  | "deno-lock"
+  | "deno-version"
+  | "runtime"
+  | "archgate"
+  | "hook"
+  | "js"
+  | "other";
 type ConfigRef = { ref: string; kind: ConfigKind; fromRoot?: boolean };
 
 const JS_IMPORT =
   /(?:^|[;\r\n\u2028\u2029}])\s*(?:import\s+(?:[^;]*?\sfrom\s*)?|export\s+[^;]*?\sfrom\s*)["']([^"']+)["']|\b(?:require|import)\s*\(\s*["']([^"']+)["']\s*\)/gu;
+const MAX_GIT_BYTES = 16 * 1024 * 1024;
+const REGULAR_FILE_MODE = /^100(?:644|755)$/u;
+export const KNOWLEDGE_PATTERNS = ["wiki/**.md", ".superman/vault/candidates/**.md"] as const;
+
+/** Whether a git ls-tree mode represents a regular file (100644 or 100755). */
+export function isRegularFileMode(mode: string): boolean {
+  return REGULAR_FILE_MODE.test(mode);
+}
+
+const BUILT_IN_PROTECTED_PATHS: readonly string[] = protectedList("docs/adr");
+
+/** Built-in protected path globs reused from `src/templates/config.ts`. */
+export function builtInProtectedPaths(): readonly string[] {
+  return BUILT_IN_PROTECTED_PATHS;
+}
+
+/**
+ * Full-path anchored glob matching matching `pr-policy.ts`: patterns without `/`
+ * match only at the repository root (not at arbitrary subdirectories).
+ */
+export function matchesAnchored(patterns: readonly string[], path: string, options?: MatchOptions): boolean {
+  const normalized = path.normalize("NFC").replaceAll("\\", "/").replace(/^\.\//u, "");
+  const hasSlash = normalized.includes("/");
+  return patterns.some((pattern) => {
+    if (!pattern.includes("/") && hasSlash) return false;
+    return matchesAny([pattern], normalized, options);
+  });
+}
+
+/** Normalizes an optional `GitTarget` (raw host or `{ host, env }`) into `GitOptions`. */
+export function unpackTarget(target?: GitTarget): GitOptions {
+  if (!target) return {};
+  return "Command" in target ? { host: target } : target;
+}
+
+/** Lists every tree entry (mode, oid, path) in a Git revision via `ls-tree -r -z`. */
+export async function lsTreeEntries(
+  cwd: string,
+  revision: string,
+  target?: GitTarget,
+): Promise<TreeObjectEntry[] | undefined> {
+  const { host, env } = unpackTarget(target);
+  const result = await exec(
+    ["git", "ls-tree", "-r", "-z", revision],
+    { cwd, env: { ...(env ?? process.env) }, maxBytes: MAX_GIT_BYTES },
+    host,
+  );
+  if (result.error || result.status !== 0) return undefined;
+  const entries: TreeObjectEntry[] = [];
+  for (const record of result.stdout.split("\0")) {
+    if (!record) continue;
+    const [header, ...rest] = record.split("\t");
+    const path = rest.join("\t");
+    const [mode, type, oid, extra] = header.split(" ");
+    if (!mode || !type || !oid || extra !== undefined || !path) return undefined;
+    entries.push({ mode, oid, path });
+  }
+  return entries;
+}
 
 function comparePath(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function configRootKind(file: string): ConfigKind | undefined {
+function configRootKind(file: string, strict = false): ConfigKind | undefined {
   const normalized = file.normalize("NFC");
   if (/(?:^|\/)tsconfig[^/]*\.json$/iu.test(normalized)) return "tsconfig";
   if (/(?:^|\/)biome\.jsonc?$/iu.test(normalized)) return "biome";
   if (/(?:^|\/)stryker\.config\.[^/]+$/iu.test(normalized)) return "stryker";
   if (/(?:^|\/)(?:deno\.jsonc?|import_map[^/]*\.json)$/iu.test(normalized)) return "deno";
-  if (/^\.superman\/runtime\.json$/iu.test(normalized)) return "runtime";
-  if (/^\.superman\/deno\.json$/iu.test(normalized)) return "deno";
-  if (/^\.archgate\/.*\.(?:jsonc?|[cm]?[jt]sx?)$/iu.test(normalized)) return "archgate";
+  if (strict) {
+    if (/(?:^|\/)deno\.lock$/iu.test(normalized)) return "deno-lock";
+    if (/(?:^|\/)\.deno-version$/iu.test(normalized)) return "deno-version";
+    if (/^\.superman\/(?:runtime[^/]*|deno-bootstrap\/runtime-[^/]+)\.json$/iu.test(normalized)) return "runtime";
+    if (/^\.archgate\/config\.jsonc?$/iu.test(normalized)) return "archgate";
+  } else {
+    if (/^\.superman\/runtime\.json$/iu.test(normalized)) return "runtime";
+    if (/^\.archgate\/.*\.(?:jsonc?|[cm]?[jt]sx?)$/iu.test(normalized)) return "archgate";
+  }
   if (/(?:^|\/)\.?lefthook[^/]*\.(?:ya?ml|toml|jsonc?)$/iu.test(normalized)) return "hook";
   if (/(?:^|\/)(?:vitest\.config\.[^/]+|\.pnpmfile\.[cm]?js)$/iu.test(normalized)) return "js";
   if (/(?:^|\/)(?:knip\.jsonc?|\.jscpd\.json)$/iu.test(normalized)) return "other";
   return undefined;
 }
 
-/** Comment- and trailing-comma-safe JSONC parser without dependencies. */
-export function parseJsonc(text: string): Record<string, unknown> | undefined {
+/** Comment- and trailing-comma-safe JSONC parser that throws descriptive errors. */
+function parseJsoncStrict(text: string): Record<string, unknown> {
   let cleaned = "";
   let quoted = false;
   let resume = 0;
@@ -62,7 +145,7 @@ export function parseJsonc(text: string): Record<string, unknown> | undefined {
       resume = newline < 0 ? text.length : newline + 1;
     } else if (text.startsWith("/*", index)) {
       const end = text.indexOf("*/", index + 2);
-      if (end < 0) return undefined;
+      if (end === -1) throw new Error("Unterminated policy comment");
       cleaned += " ";
       resume = end + 2;
     } else {
@@ -70,9 +153,16 @@ export function parseJsonc(text: string): Record<string, unknown> | undefined {
       cleaned += character;
     }
   }
+  const value: unknown = JSON.parse(cleaned);
+  const object = asObject(value);
+  if (!object) throw new Error("Expected a policy object");
+  return object;
+}
+
+/** Comment- and trailing-comma-safe JSONC parser without dependencies. */
+export function parseJsonc(text: string): Record<string, unknown> | undefined {
   try {
-    const value: unknown = JSON.parse(cleaned);
-    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+    return parseJsoncStrict(text);
   } catch {
     return undefined;
   }
@@ -276,21 +366,8 @@ function esmExtensionCandidates(relative: string): string[] {
   return [];
 }
 
-function resolveRef(
-  fromFile: string,
-  ref: string,
-  byKey: ReadonlyMap<string, string>,
-  fromRoot = false,
-): string | undefined {
-  if (!ref || /[*?\\]/u.test(ref) || posix.isAbsolute(ref) || /^[A-Za-z][A-Za-z0-9+.-]*:/u.test(ref)) {
-    return undefined;
-  }
-  const base = fromRoot ? "." : posix.dirname(fromFile);
-  const relative = posix.normalize(posix.join(base, ref));
-  if (!relative || relative === "." || relative === ".." || relative.startsWith("../") || posix.isAbsolute(relative)) {
-    return undefined;
-  }
-  const candidates = [
+function resolutionCandidates(relative: string): string[] {
+  return [
     relative,
     ...esmExtensionCandidates(relative),
     `${relative}.json`,
@@ -308,7 +385,23 @@ function resolveRef(
     `${relative}/index.tsx`,
     `${relative}/index.js`,
   ];
-  for (const candidate of candidates) {
+}
+
+function resolveRef(
+  fromFile: string,
+  ref: string,
+  byKey: ReadonlyMap<string, string>,
+  fromRoot = false,
+): string | undefined {
+  if (!ref || /[*?\\]/u.test(ref) || posix.isAbsolute(ref) || /^[A-Za-z][A-Za-z0-9+.-]*:/u.test(ref)) {
+    return undefined;
+  }
+  const base = fromRoot ? "." : posix.dirname(fromFile);
+  const relative = posix.normalize(posix.join(base, ref));
+  if (!relative || relative === "." || relative === ".." || relative.startsWith("../") || posix.isAbsolute(relative)) {
+    return undefined;
+  }
+  for (const candidate of resolutionCandidates(relative)) {
     const match = byKey.get(candidate.normalize("NFC").toLowerCase());
     if (match !== undefined) return match;
   }
@@ -415,4 +508,368 @@ export async function effectiveProtectedPaths(root: string, target?: GitTarget):
   }
 
   return formatResult(paths, errors);
+}
+
+/**
+ * Hardened JS/TS executable policy config scanner matching `pr-policy.ts`.
+ * Static string-literal includes stay supported; comments, slash expressions,
+ * templates, dynamic loaders, filesystem calls, reflection/globals, computed
+ * access and escaped identifiers fail closed.
+ */
+export function executablePolicyRefs(text: string): string[] {
+  if (
+    [...text.matchAll(/"(?:\\[\s\S]|[^"\\\r\n])*"|'(?:\\[\s\S]|[^'\\\r\n])*'|[/`]/gu)].some(
+      ([token]) => token === "/" || token === "`",
+    )
+  ) {
+    throw new Error("Executable policy comments, slash expressions and templates require reviewed lexical modeling");
+  }
+  const refs: string[] = [];
+  for (const match of text.matchAll(JS_IMPORT)) {
+    refs.push((match[1] ?? match[2]) as string);
+  }
+  if (/\b(?:import|require)\s*\(\s*[^\s"']|\b(?:readFile(?:Sync)?|readdir(?:Sync)?|globSync)\s*\(/u.test(text)) {
+    throw new Error("Dynamic policy input loading is not modeled by the bootstrap");
+  }
+  const stripped = text
+    .replace(/"(?:\\[\s\S]|[^"\\\r\n])*"|'(?:\\[\s\S]|[^'\\\r\n])*'/gu, '""')
+    .replace(/\bmodule\s*\.\s*exports\b/gu, "");
+  if (
+    /\\|\b(?:process|globalThis|global|module|eval|Function|Reflect|Object|fetch|constructor|getBuiltinModule)\b|\b(?:require|import)\s*\((?!\s*""\s*\))|\brequire\b(?!\s*\(\s*""\s*\))|(?:[\w$)\]}]|[{,])\s*\[/u.test(
+      stripped,
+    )
+  ) {
+    throw new Error(
+      "Module-loader capabilities, computed access and escaped identifiers require reviewed input modeling",
+    );
+  }
+  return refs;
+}
+
+function requireStringArray(value: unknown, errorMessage: string): string[] {
+  const values = Array.isArray(value) ? value : [value];
+  if (!values.every((item): item is string => typeof item === "string")) throw new Error(errorMessage);
+  return values;
+}
+
+function isDotRelative(ref: string): boolean {
+  return /^\.\.?(?:\/|$)/u.test(ref);
+}
+
+function asLocalRef(ref: string): string {
+  if (ref.startsWith(".") || ref.startsWith("/")) return ref;
+  return `./${ref}`;
+}
+
+function appendRuntimeJsonRefs(data: Record<string, unknown>, refs: ConfigRef[]): void {
+  for (const key of ["config", "inputs", "declarations"] as const) {
+    if (data[key] !== undefined) {
+      for (const item of requireStringArray(data[key], "Invalid runtime policy input")) {
+        refs.push({ ref: item, kind: "other", fromRoot: true });
+      }
+    }
+  }
+  if (data.manifests !== undefined) {
+    const manifests = asObject(data.manifests);
+    if (!manifests) throw new Error("Invalid runtime manifests");
+    for (const value of Object.values(manifests)) {
+      if (typeof value !== "string") throw new Error("Invalid runtime manifests");
+      refs.push({ ref: value, kind: "runtime", fromRoot: true });
+    }
+  }
+}
+
+function appendDenoJsonRefs(data: Record<string, unknown>, kind: ConfigKind, refs: ConfigRef[]): void {
+  if (data.importMap !== undefined) {
+    if (typeof data.importMap !== "string") throw new Error("Invalid policy importMap");
+    refs.push({ ref: asLocalRef(data.importMap), kind: "deno", fromRoot: kind === "runtime" });
+  }
+  if (kind === "deno" || kind === "runtime") {
+    const lockPath =
+      typeof data.lock === "string"
+        ? data.lock
+        : typeof asObject(data.lock)?.path === "string"
+          ? (asObject(data.lock)?.path as string)
+          : undefined;
+    if (lockPath !== undefined) {
+      refs.push({ ref: asLocalRef(lockPath), kind: "deno-lock", fromRoot: kind === "runtime" });
+    }
+  }
+}
+
+function strictJsonRefs(data: Record<string, unknown>, kind: ConfigKind): ConfigRef[] {
+  if (kind === "hook") {
+    for (const key of ["extends", "remotes", "remote", "include", "includes", "config", "configs"] as const) {
+      if (data[key] !== undefined) throw new Error("Hook include/remote closure requires reviewed activation");
+    }
+    return [];
+  }
+  const refs: ConfigRef[] = [];
+  if (data.extends !== undefined) {
+    for (const ref of requireStringArray(data.extends, "Invalid policy extends")) {
+      if (!(kind === "biome" && ref === "//")) refs.push({ ref, kind });
+    }
+  }
+  if (data.references !== undefined) {
+    if (!Array.isArray(data.references)) throw new Error("Invalid compiler reference");
+    for (const entry of data.references) {
+      const obj = asObject(entry);
+      if (!obj || typeof obj.path !== "string") throw new Error("Invalid compiler reference");
+      refs.push({ ref: asLocalRef(obj.path), kind: "tsconfig" });
+    }
+  }
+  appendDenoJsonRefs(data, kind, refs);
+  if (data.tsconfigFile !== undefined) {
+    if (typeof data.tsconfigFile !== "string") throw new Error("Invalid tsconfigFile");
+    refs.push({
+      ref: asLocalRef(data.tsconfigFile),
+      kind: "tsconfig",
+      fromRoot: !isDotRelative(data.tsconfigFile),
+    });
+  }
+  const vitestObj = asObject(data.vitest);
+  if (vitestObj && vitestObj.configFile !== undefined) {
+    if (typeof vitestObj.configFile !== "string") throw new Error("Invalid vitest configFile");
+    refs.push({
+      ref: asLocalRef(vitestObj.configFile),
+      kind: "js",
+      fromRoot: !isDotRelative(vitestObj.configFile),
+    });
+  }
+  if (kind === "runtime") appendRuntimeJsonRefs(data, refs);
+  else if (kind === "archgate") {
+    for (const key of ["include", "includes", "inputs", "config", "configs"] as const) {
+      if (data[key] !== undefined) {
+        for (const item of requireStringArray(data[key], "Invalid archgate policy input")) {
+          refs.push({ ref: asLocalRef(item), kind: "archgate" });
+        }
+      }
+    }
+  }
+  return refs;
+}
+
+function strictExtractRefs(file: string, text: string, kind: ConfigKind, fromExecutable: boolean): ConfigRef[] {
+  if (kind === "deno-version") return [];
+  if (kind === "deno-lock") {
+    parseJsoncStrict(text);
+    return [];
+  }
+  if (/\.jsonc?$/iu.test(file)) return strictJsonRefs(parseJsoncStrict(text), kind);
+  if (/\.[cm]?[jt]sx?$/iu.test(file) || fromExecutable) {
+    return executablePolicyRefs(text).map((ref) => ({ ref, kind: "js" }));
+  }
+  if (/\b(?:extends|include|configs?|remotes?)\s*[:=]/u.test(text)) {
+    throw new Error("Hook include/remote closure requires reviewed activation");
+  }
+  const refs: ConfigRef[] = [];
+  for (const match of text.matchAll(JS_IMPORT)) {
+    refs.push({ ref: (match[1] ?? match[2]) as string, kind: "other" });
+  }
+  return refs;
+}
+
+async function isReviewedVitestHelper(
+  file: string,
+  ref: string,
+  tree: ReadonlyMap<string, TreeObjectEntry>,
+  read: (path: string) => Promise<string | undefined>,
+): Promise<boolean> {
+  if (ref !== "vitest/config" && ref !== "vitest/node") return false;
+  if (file !== "vitest.config.ts" && file !== "vitest.config.stryker.ts") return false;
+  if (tree.has("pnpm-workspace.yaml")) return false;
+  const pkgEntry = tree.get("package.json");
+  const lockEntry = tree.get("pnpm-lock.yaml");
+  if (!pkgEntry || !REGULAR_FILE_MODE.test(pkgEntry.mode)) return false;
+  if (!lockEntry || !REGULAR_FILE_MODE.test(lockEntry.mode)) return false;
+  const lockText = await read("pnpm-lock.yaml");
+  if (!lockText?.trim()) return false;
+  const pkgText = await read("package.json");
+  const pkgObj = asObject(JSON.parse(pkgText ?? ""));
+  const vitestPin = asObject(pkgObj?.devDependencies)?.vitest;
+  if (typeof vitestPin !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(vitestPin)) return false;
+  const bootstrapEntry = tree.get(".superman/ci/bootstrap.json");
+  if (bootstrapEntry) {
+    if (!REGULAR_FILE_MODE.test(bootstrapEntry.mode)) return false;
+    const bootstrapText = await read(".superman/ci/bootstrap.json");
+    const bootstrapObj = asObject(JSON.parse(bootstrapText ?? ""));
+    if (asObject(bootstrapObj?.tools)?.vitest !== vitestPin) return false;
+  }
+  return true;
+}
+
+function resolveStrictLocalRef(
+  fromFile: string,
+  ref: string,
+  tree: ReadonlyMap<string, TreeObjectEntry>,
+  fromRoot: boolean,
+): string {
+  const baseDir = fromRoot ? "." : posix.dirname(fromFile);
+  const relative = posix.normalize(posix.join(baseDir, ref));
+  if (relative === "." || relative === ".." || relative.startsWith("../") || posix.isAbsolute(relative)) {
+    throw new Error("Policy input escapes the repository");
+  }
+  const resolved = resolutionCandidates(relative).find((candidate) => tree.has(candidate));
+  if (!resolved) throw new Error(`Unresolved local policy input ${ref}`);
+  return resolved;
+}
+
+function isSafeRelativeInventoryPath(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && !value.startsWith("/") && !value.split("/").includes("..");
+}
+
+function assertSafePolicyRef(ref: string, packageName: unknown): void {
+  if (ref.includes("\\")) throw new Error("Escaped policy identities require reviewed input modeling");
+  if (/^(?:node:)?fs(?:\/promises)?$/u.test(ref)) {
+    throw new Error("Filesystem policy loading requires reviewed input modeling, including aliased reads");
+  }
+  if (/^(?:node:)?module$/u.test(ref)) {
+    throw new Error("Module-loader policy inputs require reviewed modeling, including aliased loaders");
+  }
+  if (posix.isAbsolute(ref) || (ref.includes(":") && !ref.startsWith("node:"))) {
+    throw new Error("Absolute/URL policy inputs require reviewed input modeling");
+  }
+  if (
+    ref.startsWith("#") ||
+    (typeof packageName === "string" &&
+      packageName.length > 0 &&
+      (ref === packageName || ref.startsWith(`${packageName}/`)))
+  ) {
+    throw new Error("Local package policy aliases require reviewed input modeling");
+  }
+}
+
+/** Parses a strict JSON object, returning `null` on invalid JSON or non-object roots. */
+export function parseStrictJsonObject(text: string | undefined): Record<string, unknown> | null {
+  try {
+    return asObject(JSON.parse(text as string)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function scanRevisionPolicy(
+  tree: ReadonlyMap<string, TreeObjectEntry>,
+  read: (file: string) => Promise<string | undefined>,
+  paths: Set<string>,
+  globs: Set<string>,
+  recordError: (file: string, message: string) => void,
+): Promise<void> {
+  const queue = new Map<string, { kind: ConfigKind; fromExecutable: boolean }>();
+  for (const file of tree.keys()) {
+    const kind = configRootKind(file, true);
+    if (kind) queue.set(file, { kind, fromExecutable: false });
+  }
+
+  const bootstrapEntry = tree.get(".superman/ci/bootstrap.json");
+  if (bootstrapEntry) {
+    const bootstrapObj = REGULAR_FILE_MODE.test(bootstrapEntry.mode)
+      ? parseStrictJsonObject(await read(".superman/ci/bootstrap.json"))
+      : null;
+    const declared = bootstrapObj !== null ? bootstrapObj.policyInputs : undefined;
+    if (!Array.isArray(declared) || !declared.every(isSafeRelativeInventoryPath)) {
+      recordError(".superman/ci/bootstrap.json", "G4: Cannot establish reviewed policy input inventory");
+    } else {
+      for (const declaredFile of declared) queue.set(declaredFile, { kind: "other", fromExecutable: false });
+    }
+  }
+
+  for (const [file, { kind, fromExecutable }] of queue) {
+    paths.add(file);
+    if (matchesAnchored(KNOWLEDGE_PATTERNS, file, { caseInsensitive: true })) {
+      recordError(file, "G4: Governing policy cannot live under writable knowledge roots");
+    }
+    const entry = tree.get(file);
+    if (!entry || !REGULAR_FILE_MODE.test(entry.mode)) {
+      recordError(file, "G4: Effective policy inputs must exist as regular files, not aliases or symlinks");
+      continue;
+    }
+    const text = (await read(file)) ?? "";
+    try {
+      const effectiveKind = configRootKind(file, true) ?? kind;
+      const refs = strictExtractRefs(file, text, effectiveKind, fromExecutable);
+      const pkgText = await read("package.json");
+      const packageName = pkgText !== undefined ? asObject(JSON.parse(pkgText))?.name : undefined;
+      for (const item of refs) {
+        assertSafePolicyRef(item.ref, packageName);
+        if (!item.fromRoot && !item.ref.startsWith(".")) {
+          if (await isReviewedVitestHelper(file, item.ref, tree, read)) continue;
+          throw new Error("Package policy resolution requires reviewed input modeling");
+        }
+        const resolved = resolveStrictLocalRef(file, item.ref, tree, Boolean(item.fromRoot));
+        const childFromExecutable = /\.[cm]?[jt]sx?$/iu.test(file) || (fromExecutable && !/\.jsonc?$/iu.test(file));
+        queue.set(resolved, { kind: item.kind, fromExecutable: childFromExecutable });
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "invalid config";
+      recordError(file, `G4: Cannot establish effective policy: ${detail}`);
+    }
+  }
+
+  const configEntry = tree.get("superman.config.json");
+  if (configEntry) {
+    const parsed = REGULAR_FILE_MODE.test(configEntry.mode)
+      ? parseStrictJsonObject(await read("superman.config.json"))
+      : null;
+    const extra = parsed !== null ? (asObject(parsed.paths)?.protected ?? []) : undefined;
+    if (!Array.isArray(extra) || !extra.every((item): item is string => typeof item === "string")) {
+      recordError("superman.config.json", "G4: Cannot establish configured protected paths");
+    } else {
+      for (const pattern of extra) globs.add(pattern);
+    }
+  }
+}
+
+/**
+ * Revision-pair effective policy closure matching `pr-policy.ts:198-383`.
+ * Scans every revision (typically `[baseSha, candidateSha]`) for config roots,
+ * runtime/config/lock/import-map/profile inputs, `.superman/ci/bootstrap.json`
+ * `policyInputs`, and `superman.config.json` `paths.protected`, failing closed on
+ * symlinks, knowledge-root policy files, unmodeled JS/hook indirection, repo escapes,
+ * unresolved local refs, and unreviewed external packages.
+ */
+export async function collectProtectedRevisions(
+  cwd: string,
+  revisions: readonly string[],
+  config?: SupermanConfig,
+  target?: GitTarget,
+): Promise<EffectivePolicyResult> {
+  const paths = new Set<string>();
+  const globs = new Set<string>(builtInProtectedPaths());
+  if (config) {
+    for (const pattern of config.paths.protected) globs.add(pattern);
+  }
+  const errors = new Map<string, string>();
+  const recordError = (file: string, message: string) => {
+    errors.set(`${file}\0${message}`, message);
+  };
+  const blobCache = new Map<string, Promise<string | undefined>>();
+
+  for (const revision of revisions) {
+    const entries = await lsTreeEntries(cwd, revision, target);
+    if (!entries) {
+      recordError(revision, "G4: Cannot read revision tree");
+      continue;
+    }
+    const tree = new Map<string, TreeObjectEntry>(entries.map((entry) => [entry.path, entry]));
+    const read = (file: string): Promise<string | undefined> => {
+      const entry = tree.get(file);
+      if (!entry) return Promise.resolve(undefined);
+      let pending = blobCache.get(entry.oid);
+      if (!pending) {
+        pending = showBlob(cwd, revision, file, target);
+        blobCache.set(entry.oid, pending);
+      }
+      return pending;
+    };
+    await scanRevisionPolicy(tree, read, paths, globs, recordError);
+  }
+
+  return {
+    paths: [...paths].sort(comparePath),
+    globs: [...globs],
+    errors: [...errors.entries()]
+      .map(([key, message]) => ({ file: key.slice(0, key.indexOf("\0")), message }))
+      .sort((left, right) => comparePath(left.file, right.file) || comparePath(left.message, right.message)),
+  };
 }

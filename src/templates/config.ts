@@ -103,7 +103,7 @@ const GATE_TOOL_PACKAGES = [
 
 const DEPENDENCY_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
 
-const PROTECTED_PACKAGE_POINTERS = [
+export const PROTECTED_PACKAGE_POINTERS = [
   "/packageManager",
   "/engines/node",
   "/engines/deno",
@@ -130,7 +130,7 @@ export function normalizeAdrsDir(whyAdrs?: string): string {
   return (whyAdrs ?? "docs/adr").replace(/\/+$/u, "") || "docs/adr";
 }
 
-function protectedList(whyAdrs: string): string[] {
+export function protectedList(whyAdrs: string): string[] {
   const customAdrs = `${normalizeAdrsDir(whyAdrs)}/**`;
   return [...new Set([...PROTECTED_PATHS, customAdrs])];
 }

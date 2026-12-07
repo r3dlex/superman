@@ -272,3 +272,138 @@ test("writeReceipt creates nested parent directories and receiptDirectory resolv
   expect(JSON.parse(readFileSync(nestedPath, "utf8"))).toEqual(written);
   expect(receiptDirectory("/repo/worktree", ".git/superman/receipts")).toBe("/repo/worktree/.git/superman/receipts");
 });
+
+test("receipt supports behaviorReplay, refactorReplay, and fail-closed unimplemented result kind (GC03)", () => {
+  const directory = mkdtempSync(join(tmpdir(), "superman-receipt-replay-"));
+  directories.push(directory);
+  const hash = "a".repeat(64);
+  const behaviorPath = join(directory, "behavior.json");
+  const behavior = writeReceipt(
+    behaviorPath,
+    Object.assign(input(), {
+      results: [{ gate: "G9", status: "pass" as const }],
+      behaviorReplay: {
+        baseSha: BASE,
+        candidateSha: HEAD,
+        tests: ["test/feature.test.ts"],
+        testInputs: ["test/feature.test.ts"],
+        testInputsHash: hash,
+        baseOutcome: {
+          status: "feature-red" as const,
+          classification: "assertion" as const,
+          total: 1,
+          passed: 0,
+          failed: 1,
+          skipped: 0,
+          pending: 0,
+          todo: 0,
+          suites: 1,
+          failedSuites: 1,
+        },
+        candidateOutcome: {
+          status: "pass" as const,
+          total: 1,
+          passed: 1,
+          failed: 0,
+          skipped: 0,
+          pending: 0,
+          todo: 0,
+          suites: 1,
+          failedSuites: 0,
+        },
+      },
+      verdict: "pass" as const,
+    }),
+  );
+  expect((behavior as Record<string, unknown>).behaviorReplay).toMatchObject({
+    testInputsHash: hash,
+    baseOutcome: { classification: "assertion" },
+  });
+
+  const unimplPath = join(directory, "unimpl.json");
+  const unimpl = writeReceipt(
+    unimplPath,
+    Object.assign(input(), {
+      results: [
+        Object.assign(
+          { gate: "G9" },
+          { kind: "unimplemented" as const, reason: "approved-base replay unsupported for custom runner" },
+        ),
+      ],
+      verdict: "fail" as const,
+    }),
+  );
+  expect(unimpl.results).toEqual([
+    {
+      gate: "G9",
+      status: "fail",
+      kind: "unimplemented",
+      reason: "approved-base replay unsupported for custom runner",
+    },
+  ]);
+
+  const unimplExplicit = createReceipt(
+    Object.assign(input(), {
+      results: [
+        Object.assign(
+          { gate: "G9", status: "fail" as const, durationMs: 3 },
+          { kind: "unimplemented" as const, reason: "missing replay path" },
+        ),
+      ],
+      verdict: "fail" as const,
+    }),
+  );
+  expect(unimplExplicit.results).toEqual([
+    { gate: "G9", durationMs: 3, status: "fail", kind: "unimplemented", reason: "missing replay path" },
+  ]);
+
+  const refactorPath = join(directory, "refactor.json");
+  const refactor = writeReceipt(
+    refactorPath,
+    Object.assign(input(), {
+      results: [{ gate: "G9", status: "pass" as const }],
+      refactorReplay: {
+        baseSha: BASE,
+        candidateSha: HEAD,
+        commits: [{ sha: HEAD, status: "pass" as const }],
+      },
+      verdict: "pass" as const,
+    }),
+  );
+  expect((refactor as Record<string, unknown>).refactorReplay).toMatchObject({
+    commits: [{ sha: HEAD, status: "pass" }],
+  });
+
+  expect(() =>
+    createReceipt(
+      Object.assign(input(), {
+        results: [
+          Object.assign({ gate: "G9", status: "pass" as const }, { kind: "unimplemented" as const, reason: "missing" }),
+        ],
+        verdict: "fail" as const,
+      }),
+    ),
+  ).toThrow("G9: unimplemented cannot be reported as pass");
+  expect(() =>
+    createReceipt(
+      Object.assign(input(), {
+        results: [
+          Object.assign({ gate: "G9", status: "n/a" as const }, { kind: "unimplemented" as const, reason: "missing" }),
+        ],
+        verdict: "fail" as const,
+      }),
+    ),
+  ).toThrow("G9: unimplemented cannot be reported as n/a");
+  expect(() =>
+    createReceipt(
+      Object.assign(input(), {
+        results: [Object.assign({ gate: "G9" }, { kind: "unimplemented" as const })],
+        verdict: "fail" as const,
+      }),
+    ),
+  ).toThrow("G9: unimplemented needs a reason");
+
+  for (const absent of ["behaviorReplay", "refactorReplay"]) {
+    expect(Object.hasOwn(unimpl, absent)).toBe(false);
+  }
+});

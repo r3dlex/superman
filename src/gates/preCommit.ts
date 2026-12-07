@@ -8,18 +8,22 @@
  * unstages, stashes, restores or rewrites the index; the process tests assert
  * that the index, worktree and stash are unchanged afterwards.
  */
-import { join } from "node:path";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import type { SupermanConfig } from "../config.ts";
-import type { ExecHost, ExecResult } from "../exec.ts";
-import { currentBranch, type GitOptions, headSha, receiptDirectory, stagedEntries } from "../git.ts";
+import { type ExecHost, type ExecResult, exec } from "../exec.ts";
+import { currentBranch, type GitOptions, headSha, mergeParents, receiptDirectory, stagedEntries } from "../git.ts";
 import { branchMatches } from "../glob.ts";
 import { line } from "../line.ts";
 import { type ReceiptInput, receiptDirectory as resolveReceiptDirectory, writeReceipt } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { runTool } from "../runTool.ts";
 import { effectiveProtectedPaths } from "./effectiveConfig.ts";
+import { classifyBranch, evaluatePathPolicy } from "./pathPolicy.ts";
 import { type FieldChange, protectedFieldChanges } from "./protectedFields.ts";
 import { computeScope, duplicationPaths, lintPaths, testCommands } from "./scope.ts";
+import { resolveTicketTraceability } from "./traceability.ts";
 
 export type PreCommitOptions = {
   host?: ExecHost;
@@ -210,6 +214,142 @@ function fieldChangeLine(change: FieldChange): string {
     : line("gate pre-commit: protected field changed: ", change.file, " ", change.pointer);
 }
 
+async function gitValue(
+  cwd: string,
+  args: readonly string[],
+  env: Record<string, string | undefined>,
+  host?: ExecHost,
+): Promise<string | undefined> {
+  const result = await exec(["git", ...args], { cwd, env }, host);
+  if (result.error || result.status !== 0) return undefined;
+  return result.stdout.trim();
+}
+
+type StagedPolicyPreflight =
+  | { mode: "fallback" }
+  | { mode: "pass"; g4: Check; g8: Check }
+  | { mode: "fail"; detail: RefusalDetail }
+  | { mode: "error"; stderr: string };
+
+/**
+ * Builds a temporary commit of the staged index outside the repository (with
+ * HEAD + any MERGE_HEAD parents) and runs G8 + G4 against `origin/<baseBranch>`.
+ */
+async function stagedSnapshotPreflight(
+  root: string,
+  config: SupermanConfig,
+  branch: string,
+  head: string | undefined,
+  gitTarget: GitOptions,
+): Promise<StagedPolicyPreflight> {
+  const baseEnv = { ...(gitTarget.env ?? process.env) };
+  if (!head) return { mode: "fallback" };
+  const baseRef = `origin/${config.forge.baseBranch}`;
+  const baseSha = await gitValue(
+    root,
+    ["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`],
+    baseEnv,
+    gitTarget.host,
+  );
+  if (!baseSha) return { mode: "fallback" };
+  const pathsOut = await gitValue(
+    root,
+    ["rev-parse", "--git-path", "objects", "--git-path", "index"],
+    baseEnv,
+    gitTarget.host,
+  );
+  const [objectsRel, indexRel] = pathsOut ? pathsOut.split(/\r?\n/u) : [];
+  if (!objectsRel || !indexRel) return { mode: "error", stderr: line("gate pre-commit: cannot resolve Git metadata") };
+  const storeDir = mkdtempSync(join(tmpdir(), "superman-staged-"));
+  try {
+    const objectDir = join(storeDir, "objects");
+    mkdirSync(objectDir);
+    const tempIndex = join(storeDir, "index");
+    copyFileSync(resolve(root, indexRel), tempIndex);
+    const storeEnv: Record<string, string | undefined> = {
+      ...baseEnv,
+      GIT_OBJECT_DIRECTORY: objectDir,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: resolve(root, objectsRel),
+    };
+    const commitEnv: Record<string, string | undefined> = {
+      ...storeEnv,
+      GIT_INDEX_FILE: tempIndex,
+      GIT_AUTHOR_NAME: "superman staged snapshot",
+      GIT_AUTHOR_EMAIL: "staged@superman.invalid",
+      GIT_COMMITTER_NAME: "superman staged snapshot",
+      GIT_COMMITTER_EMAIL: "staged@superman.invalid",
+    };
+    const tree = await gitValue(root, ["write-tree"], commitEnv, gitTarget.host);
+    if (!tree) return { mode: "error", stderr: line("gate pre-commit: cannot snapshot staged index") };
+    const merged = await mergeParents(root, gitTarget);
+    const parents = ["HEAD", ...merged].flatMap((parent) => ["-p", parent]);
+    const snapshotSha = await gitValue(
+      root,
+      ["-c", "commit.gpgSign=false", "commit-tree", tree, ...parents, "-m", "superman staged snapshot"],
+      commitEnv,
+      gitTarget.host,
+    );
+    if (!snapshotSha) return { mode: "error", stderr: line("gate pre-commit: cannot commit staged snapshot") };
+    const snapTarget: GitOptions = { host: gitTarget.host, env: storeEnv };
+    const ticketTemplate = config.branches?.ticket ?? "ticket/{slug}-{nn}";
+    const preClass = classifyBranch(branch, {
+      baseSpecSlugs: [],
+      baseBranch: config.forge.baseBranch,
+      specTemplate: config.branches?.spec,
+      ticketTemplate,
+    });
+    const isTicket = preClass.kind === "ticket";
+    const trace = isTicket
+      ? await resolveTicketTraceability({
+          cwd: root,
+          branch,
+          baseSha,
+          candidateSha: snapshotSha,
+          trackerRoot: config.tracker?.root,
+          ticketTemplate,
+          target: snapTarget,
+        })
+      : undefined;
+    if (trace && !trace.ok) {
+      const text = trace.errors.join("\n");
+      return {
+        mode: "fail",
+        detail: { reason: text, skipReason: "not run after a G8 traceability failure", stderr: line(text) },
+      };
+    }
+    const resolution = trace?.resolution;
+    const policy = await evaluatePathPolicy({
+      cwd: root,
+      baseSha,
+      candidateSha: snapshotSha,
+      branch,
+      config,
+      ticketKind: resolution?.kind,
+      ticketPath: resolution?.ticket,
+      broughtTicket: resolution?.brought,
+      onlyStatusChanged: true,
+      target: snapTarget,
+    });
+    if (policy.status === "fail") {
+      const text = policy.findings.map((f) => (f.file ? `${f.file}: ${f.message}` : f.message)).join("\n");
+      return {
+        mode: "fail",
+        detail: { reason: text, skipReason: "not run after a G4 policy failure", stderr: line(text) },
+      };
+    }
+    const g4: Check =
+      policy.status === "n/a"
+        ? skipped("G4", "post-merge run on main")
+        : { gate: "G4", status: "pass", reason: "staged snapshot", durationMs: 0 };
+    const g8: Check = isTicket
+      ? { gate: "G8", status: "pass", durationMs: 0 }
+      : skipped("G8", `${policy.classification.kind}-kind`);
+    return { mode: "pass", g4, g8 };
+  } finally {
+    rmSync(storeDir, { recursive: true });
+  }
+}
+
 /**
  * The stage. A protected path or field fails before any tool runs; every
  * other failure still runs the remaining independent checks so one commit
@@ -228,43 +368,52 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
   const entries = await stagedEntries(root, gitTarget);
   if (entries === undefined) return { code: 2, stdout: "", stderr: line("gate pre-commit: cannot read the index") };
   const branch = await currentBranch(root, gitTarget);
-  const isTicket = branchMatches(config.branches?.ticket ?? "ticket/{slug}-{nn}", branch);
-  const effective =
-    isTicket && entries.length ? await effectiveProtectedPaths(root, gitTarget) : { paths: [], errors: [] };
-  const scope = computeScope(entries, config, branch, effective.paths);
   const head = await headSha(root, gitTarget);
   const identity: RunIdentity = { root, config, branch, head, startedAt, started, now, gitTarget };
+  const preflight = await stagedSnapshotPreflight(root, config, branch, head, gitTarget);
+  if (preflight.mode === "error") return { code: 2, stdout: "", stderr: preflight.stderr };
+  if (preflight.mode === "fail") return refuseBeforeTools(identity, preflight.detail);
 
-  if (scope.ticketBranch && scope.protectedPaths.length) {
-    return refuseBeforeTools(identity, {
-      reason: "protected path on ticket branch",
-      skipReason: "not run after a protected-path failure",
-      stderr: scope.protectedPaths
-        .map((path) => line("gate pre-commit: protected path on ticket branch: ", path))
-        .join(""),
-    });
-  }
+  let scope: ReturnType<typeof computeScope>;
+  if (preflight.mode === "fallback") {
+    const isTicket = branchMatches(config.branches?.ticket ?? "ticket/{slug}-{nn}", branch);
+    const effective =
+      isTicket && entries.length ? await effectiveProtectedPaths(root, gitTarget) : { paths: [], errors: [] };
+    scope = computeScope(entries, config, branch, effective.paths);
 
-  if (scope.ticketBranch && effective.errors.length) {
-    return refuseBeforeTools(identity, {
-      reason: "invalid effective config",
-      skipReason: "not run after an effective-config failure",
-      stderr: effective.errors
-        .map((error) => line("gate pre-commit: invalid effective config: ", error.file, " (", error.message, ")"))
-        .join(""),
-    });
-  }
+    if (scope.ticketBranch && scope.protectedPaths.length) {
+      return refuseBeforeTools(identity, {
+        reason: "protected path on ticket branch",
+        skipReason: "not run after a protected-path failure",
+        stderr: scope.protectedPaths
+          .map((path) => line("gate pre-commit: protected path on ticket branch: ", path))
+          .join(""),
+      });
+    }
 
-  const fieldChanges: FieldChange[] =
-    scope.ticketBranch && config.paths.protectedFields.length
-      ? await protectedFieldChanges(root, entries, config.paths.protectedFields, gitTarget)
-      : [];
-  if (fieldChanges.length) {
-    return refuseBeforeTools(identity, {
-      reason: "protected field changed",
-      skipReason: "not run after a protected-field failure",
-      stderr: fieldChanges.map(fieldChangeLine).join(""),
-    });
+    if (effective.errors.length) {
+      return refuseBeforeTools(identity, {
+        reason: "invalid effective config",
+        skipReason: "not run after an effective-config failure",
+        stderr: effective.errors
+          .map((error) => line("gate pre-commit: invalid effective config: ", error.file, " (", error.message, ")"))
+          .join(""),
+      });
+    }
+
+    const fieldChanges: FieldChange[] =
+      scope.ticketBranch && config.paths.protectedFields.length
+        ? await protectedFieldChanges(root, entries, config.paths.protectedFields, gitTarget)
+        : [];
+    if (fieldChanges.length) {
+      return refuseBeforeTools(identity, {
+        reason: "protected field changed",
+        skipReason: "not run after a protected-field failure",
+        stderr: fieldChanges.map(fieldChangeLine).join(""),
+      });
+    }
+  } else {
+    scope = computeScope(entries, config, branch);
   }
 
   const archgate = [
@@ -305,8 +454,16 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
     fromTool("G2 typecheck", typecheckRun),
     testsRun ? fromTool("G2 tests", testsRun) : skipped("G2 tests", "no staged test targets"),
     knipRun ? fromTool("G3", knipRun) : skipped("G3", "disabled in config"),
-    { gate: "G4", status: "pass", reason: "index scope", durationMs: 0 },
+    preflight.mode === "pass"
+      ? preflight.g4
+      : {
+          gate: "G4",
+          status: "pass",
+          reason: "index scope",
+          durationMs: 0,
+        },
     duplicationRun ? fromTool("G5", duplicationRun) : skipped("G5", "no staged source files"),
+    ...(preflight.mode === "pass" ? [preflight.g8] : []),
     testsRun ? workingTreeG9(fromTool("G9", testsRun)) : skipped("G9", "no staged test targets"),
     lintRun ? fromTool("G10", lintRun) : skipped("G10", "no staged paths"),
   ];
