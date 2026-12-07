@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "deno": {
+    "version": "2.9.8",
+    "channel": "stable",
+    "executable": "deno"
+  },
+  "launch": ["--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote"],
+  "permissions": {
+    "read": ["."],
+    "write": [".git/superman"],
+    "env": true,
+    "run": ["superman", "lefthook"]
+  },
+  "config": ".superman/deno.json",
+  "inputs": [
+    ".superman/deno.json",
+    ".superman/hooks/pre-commit",
+    ".superman/runtime.json",
+    "lefthook.yml",
+    "superman.config.json",
+    "superman.lock.json"
+  ]
+}

@@ -93,6 +93,12 @@ const REVIEWED_EXCLUSIONS = [
   "vitest.config.stryker.ts",
 ];
 
+// The portable Deno hook asset written by `superman init` is owned and
+// coverage-measured as text in `src/templates/runtime.ts` (`hookTemplate()`).
+// Only the exact reviewed bytes at this path are exempted; any edit fails closed.
+const REVIEWED_HOOK_ASSET = ".superman/hooks/pre-commit";
+const REVIEWED_HOOK_SHA256 = "63a83ecbcc208805badce3ca5840f03337da59f7bd9f364df050f7ec8dfbdea3";
+
 /**
  * Bounded pinned Vitest host for the `product` inventory under `src/`.
  *
@@ -905,6 +911,12 @@ async function main() {
     if (/\.[cm]?[jt]sx?$/u.test(file)) throw new Error(`Coverage scope does not model source file: ${file}`);
     const fullPath = join(root, file);
     const stat = lstatSync(fullPath);
+    if (
+      stat.isFile() &&
+      file === REVIEWED_HOOK_ASSET &&
+      createHash("sha256").update(readFileSync(fullPath)).digest("hex") === REVIEWED_HOOK_SHA256
+    )
+      continue;
     if (
       stat.isFile() &&
       ((stat.mode & 0o111) !== 0 ||
