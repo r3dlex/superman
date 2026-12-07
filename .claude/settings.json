@@ -1,0 +1,14 @@
+{
+  "extraKnownMarketplaces": {
+    "superman": {
+      "source": {
+        "source": "github",
+        "repo": "r3dlex/superman"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "pocock@superman": true,
+    "superman@superman": true
+  }
+}

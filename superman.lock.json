@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "pocock": {
+    "repo": "mattpocock/skills",
+    "sha": "59db609eb1e18aaf59b63284d0e52255aff0c63c",
+    "files": {
+      "skills/engineering/code-review/SKILL.md": "sha256-09eb147f793e4647949edd32dbad278f0554dfb56e0d46b699cd4c2c55bf0357",
+      "skills/engineering/code-review/agents/openai.yaml": "sha256-8229ca854e11dc8e6aef2131ee03f31fb1561cf905fab9ccc325180cf3331352",
+      "skills/engineering/diagnosing-bugs/SKILL.md": "sha256-849198df88cdb65fd0d97236604c1fca7ff2f22d2f705f9724a800d0266b118d",
+      "skills/engineering/diagnosing-bugs/agents/openai.yaml": "sha256-3e430dbe4334a87597488c060cb3dc3786bb00c9182877d6f5ec41f62490e90b",
+      "skills/engineering/diagnosing-bugs/scripts/hitl-loop.template.sh": "sha256-35103539fc36873eea36074769ad454f9379d6fc8b2dc0e26ce987fd3bfe5503",
+      "skills/engineering/domain-modeling/ADR-FORMAT.md": "sha256-944c92aa790e8fbdc9199640b170979abb8a34ba8d0fe18c2a01a63bce140ca0",
+      "skills/engineering/domain-modeling/GLOSSARY-FORMAT.md": "sha256-21dcc40cdec8e151a829b98ab1517c1867bc444e3665134a98c6983411996801",
+      "skills/engineering/domain-modeling/SKILL.md": "sha256-7b925d7b1e341a2eeae33ad68a8a8c0ab889a38ddd22a7598e4c240e5a7556a3",
+      "skills/engineering/domain-modeling/agents/openai.yaml": "sha256-f6bf2aa996c6e6f53fdd0708e18a0d16a56aed8322cca59fedbe3c0d2c75f06b",
+      "skills/engineering/grill-with-docs/SKILL.md": "sha256-7de372c13488f1ee96cc11cd8907b56b6809cc93eef776eeddd37de6b6cbe3fe",
+      "skills/engineering/grill-with-docs/agents/openai.yaml": "sha256-94cd0ab161fb468a836349f5ed482ba58ce8e709a05c57ce533d739dbd35cca9",
+      "skills/engineering/implement/SKILL.md": "sha256-483bdc4ccf4ac31d86ac7beeaa0d0db80313e71e120bb8c59b3196ae5decd53d",
+      "skills/engineering/implement/agents/openai.yaml": "sha256-8970a8596ade0c28ab427f41a4ea242d6bdf6186c59ebf55e1238dbecaab79dc",
+      "skills/engineering/pr/CREDITS.md": "sha256-a7a087127665d7298a72280ef6e19c41ad8404523712a788c8dc3ab414bc2497",
+      "skills/engineering/pr/SKILL.md": "sha256-ab63f1cf78647389edcd386c9427c5dfca27ed2836930c24773ffee834c19bcd",
+      "skills/engineering/pr/agents/openai.yaml": "sha256-2295b586624db4ef546f3fd4695492f039d941a46d8a1593a702ce3ca511b8ad",
+      "skills/engineering/setup-matt-pocock-skills/SKILL.md": "sha256-b01e05bfe8c323171275c6ceec78b12f1bd4c62dfd26c2cfe8be806d3883f1ed",
+      "skills/engineering/setup-matt-pocock-skills/agents/openai.yaml": "sha256-9527de0110541c45712319025155aeab8dc7d77c6ed6e5e83271bab1851ab939",
+      "skills/engineering/setup-matt-pocock-skills/domain.md": "sha256-593a7042218689f1d24df89df14eaf0a20e19e0d0a7d479a01947ac78f0784b9",
+      "skills/engineering/setup-matt-pocock-skills/issue-tracker-github.md": "sha256-6fdb3e9b00b7b0b115ecac3b1c00e3790f637f190abf598815368722c0a94692",
+      "skills/engineering/setup-matt-pocock-skills/issue-tracker-gitlab.md": "sha256-947602d33a80f98f939fb990995b8f95a3459b114b919c4221d08bd75d7cffe0",
+      "skills/engineering/setup-matt-pocock-skills/issue-tracker-local.md": "sha256-7dcda20a2eb4bdc89b95d1143423c0691309921cadae3132e6424f371030506e",
+      "skills/engineering/setup-matt-pocock-skills/triage-labels.md": "sha256-ae512af838c78b8750471c42cd2b20fa32319553e61d84c9a23d171b40ce14aa",
+      "skills/engineering/tdd/SKILL.md": "sha256-5505d25bbaa8fc14a79e4d20163936958992a2995b7f1dd1d6197edc9ed722e0",
+      "skills/engineering/tdd/agents/openai.yaml": "sha256-ea6f01cf1b8c06a4b0f5b649d74b1b8ce8685e72af1b38d70d877693e092af0b",
+      "skills/engineering/tdd/mocking.md": "sha256-3ceb807fdf4a47d6a93d4d9a891e5ba6d362a6247bd08adc451feebfc17361ef",
+      "skills/engineering/tdd/tests.md": "sha256-859f9e592c188fda4fc7277dd180e4ce9c7a2e13f6efe1f6f29eccc9d28c106a",
+      "skills/engineering/to-spec/SKILL.md": "sha256-43ad9cf318e5e7d3d1fa360253a37021796dc87a0c2e595ad262661a10f85088",
+      "skills/engineering/to-spec/agents/openai.yaml": "sha256-1c5b4d1e3d8e52287ef19cc2742fdbbfae1914ac75d33af3e4c8174f08cc55bb",
+      "skills/engineering/to-tickets/SKILL.md": "sha256-56ec23c5b2782785d4e65bff9e315b6d3aeb4ef977c174a219e99489fada1995",
+      "skills/engineering/to-tickets/agents/openai.yaml": "sha256-21bc6215fffcd7614e9f772bb1760e87cc5fc7dcc707e7d282bc9414267a6090",
+      "skills/productivity/grilling/SKILL.md": "sha256-befdff1e27a1dfe2a294d5871169ac1afe16d983911daa4f32627514a48c1e15",
+      "skills/productivity/grilling/agents/openai.yaml": "sha256-1411d7df7d99b7e621a1ff8283c8133cc2464be63d064e52d8ce169c6800ee9b",
+      "skills/productivity/handoff/SKILL.md": "sha256-4cbb043950dad2ffd3662ff1a5a0b51ae676004b5cae10e3787e8ee7a4ee69d3",
+      "skills/productivity/handoff/agents/openai.yaml": "sha256-5c479fd562c691851690e8b18c8501045bef0943c10743d636b2fae26add1d28"
+    }
+  },
+  "overlay": {
+    "repo": "r3dlex/superman",
+    "version": "0.1.0",
+    "files": {
+      "skills/adr-rule/SKILL.md": "sha256-ecc6ad436ebeeb4809143a02fd0a44bed6ea253657e6a127f3a74561f783b4a2",
+      "skills/ship/SKILL.md": "sha256-accf8b6ba0898f012dd690a67ec460262cd18eefa3c3336320b0a51f85173855"
+    }
+  },
+  "tools": {
+    "deno": "2.9.8",
+    "archgate": "0.61.0",
+    "tsrs": "0.20.1-ts7.1.0-beta",
+    "biome": "2.6.4",
+    "trivy": "0.76.1",
+    "lefthook": "2.2.2",
+    "node": "26",
+    "pnpm": "12.16.1"
+  }
+}

@@ -258,7 +258,7 @@
       "handoff",
       "setup-matt-pocock-skills"
     ],
-    "overlay": ["ship", "adr-rule", "wiki-ingest", "wiki-lint"],
+    "overlay": ["ship", "adr-rule"],
     "delivery": "plugin",
     "catalog": {
       "repo": "r3dlex/superman",

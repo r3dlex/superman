@@ -1,0 +1,34 @@
+{
+  "name": "superman",
+  "owner": {
+    "name": "r3dlex"
+  },
+  "description": "Pinned Matt Pocock flow skills and superman overlays",
+  "plugins": [
+    {
+      "name": "pocock",
+      "description": "Pinned subset of Matt Pocock's flow skills",
+      "source": {
+        "source": "git-subdir",
+        "url": "mattpocock/skills",
+        "path": "skills",
+        "sha": "59db609eb1e18aaf59b63284d0e52255aff0c63c"
+      },
+      "strict": false,
+      "skills": [
+        "./engineering/grill-with-docs",
+        "./productivity/grilling",
+        "./engineering/domain-modeling",
+        "./engineering/to-spec",
+        "./engineering/to-tickets",
+        "./engineering/implement",
+        "./engineering/tdd",
+        "./engineering/code-review",
+        "./engineering/pr",
+        "./engineering/diagnosing-bugs",
+        "./productivity/handoff",
+        "./engineering/setup-matt-pocock-skills"
+      ]
+    }
+  ]
+}

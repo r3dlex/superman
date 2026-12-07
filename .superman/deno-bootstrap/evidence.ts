@@ -32,6 +32,35 @@ const policyFiles = [".superman/ci/bootstrap.json", "pnpm-lock.yaml", ".npmrc", 
 /** The Archgate rule sources: the rules that judge the tree, and the ADRs they come from. */
 const ruleDirectory = ".archgate/";
 
+/** The skill registration manifests whose presence activates G7. */
+export const SKILL_REGISTRATION_FILES: readonly string[] = [
+  "superman.lock.json",
+  ".claude-plugin/marketplace.json",
+  ".agents/plugins/marketplace.json",
+  "opencode.json",
+  "opencode.jsonc",
+];
+
+/** The Claude project settings file that may activate pocock/superman plugins. */
+export const SKILL_SETTINGS_FILE = ".claude/settings.json";
+
+/** Exact paths (including directory/symlink roots) and trees G7 reads. */
+const skillGateExactPaths = new Set<string>([
+  ...SKILL_REGISTRATION_FILES,
+  SKILL_SETTINGS_FILE,
+  "superman.config.json",
+  ".superman/ci/tool-assets.json",
+  "skills",
+  ".claude",
+  ".claude-plugin",
+  ".agents",
+  ".agents/plugins",
+  ".agents/skills",
+  "schema",
+]);
+
+const skillGateGlobs = [".claude-plugin/**", ".agents/plugins/**", ".agents/skills/**", "skills/**", "schema/**"];
+
 /**
  * The gates that read the whole tree.
  *
@@ -128,6 +157,8 @@ function isEvidenceInput(file: string, policy: EvidencePolicy, gates: string[]):
   return (
     isSourceFile(file) ||
     (gates.includes("G10") && (file.endsWith(".json") || file.endsWith(".jsonc"))) ||
+    (gates.includes("G7") &&
+      (skillGateExactPaths.has(file) || skillGateGlobs.some((glob) => matchesGlob(file, glob)))) ||
     policy.globs.some((glob) => matchesGlob(file, glob)) ||
     policy.declared.has(file) ||
     file.startsWith(ruleDirectory) ||
