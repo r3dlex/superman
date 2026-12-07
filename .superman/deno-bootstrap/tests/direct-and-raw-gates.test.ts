@@ -3,6 +3,7 @@
 // Drives the pinned Deno runtime over isolated temporary fixtures with fake
 // tools and `mkdtempSync` roots, forwarding `DENO_COVERAGE_DIR` and `DENO_DIR`.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -1022,4 +1023,166 @@ console.log(JSON.stringify({ g1Staged, g1BadVer, g10Staged, g10Empty, g2BadProd,
   assert.match(out.g11UnkSev.error ?? "", /UNKNOWN/u);
   assert.match(out.g1SnapErr.error ?? "", /snap fail/u);
   assert.match(out.g1WrongVer.error ?? "", /archgate executable version mismatch: 0\.0\.0/u);
+});
+
+test("Deno direct-gates delegates active G7 skill verification to reviewed ticket-08 verifier and binds inputs", async (t) => {
+  const g7Repo = fixture(t, "spec/skills-pin");
+  const pocockSha = "59db609eb1e18aaf59b63284d0e52255aff0c63c";
+  const tddDigest = `sha256-${createHash("sha256").update("# tdd\n").digest("hex")}`;
+  const shipBody = "---\nname: ship\ndisable-model-invocation: true\n---\n# ship\n";
+  const shipDigest = `sha256-${createHash("sha256").update(shipBody).digest("hex")}`;
+  const validConfig = {
+    $schema: "file:./schema/config.v1.json",
+    version: 1,
+    forge: {
+      kind: "github",
+      repo: "r3dlex/superman",
+      baseBranch: "main",
+      requiredChecks: [{ workflow: ".github/workflows/ci.yml", job: "bootstrap (macos-15)", app: "github-actions" }],
+    },
+    identity: {
+      approvers: ["br4vesirrobin"],
+      agent: {
+        mode: "app",
+        app: {
+          appId: 5526100,
+          slug: "r3dlex-superman-bot",
+          botLogin: "r3dlex-superman-bot[bot]",
+          installationOwner: "r3dlex",
+          repos: ["r3dlex/superman"],
+        },
+      },
+    },
+    paths: {
+      whyAdrs: "docs/adr",
+      glossary: "GLOSSARY.md",
+      rules: ".archgate/adrs",
+      tests: ["test/**/*.test.ts"],
+      testSupport: ["test/**"],
+      protected: ["superman.lock.json", "superman.*.json", ".claude/settings.json", ".claude-plugin/**"],
+      protectedFields: [],
+    },
+    gates: {
+      typecheck: ["pnpm", "exec", "tsrs", "--noEmit"],
+      lint: ["pnpm", "exec", "biome", "ci"],
+      test: ["pnpm", "exec", "vitest", "run"],
+    },
+    skills: {
+      pocock: ["tdd"],
+      overlay: ["ship"],
+      delivery: "plugin",
+      catalog: { repo: "r3dlex/superman", pocockSha },
+      onDrift: "warn",
+    },
+  };
+  const validLock = {
+    version: 1,
+    pocock: { repo: "mattpocock/skills", sha: pocockSha, files: { "skills/engineering/tdd/SKILL.md": tddDigest } },
+    overlay: { repo: "r3dlex/superman", version: "0.1.0", files: { "skills/ship/SKILL.md": shipDigest } },
+    tools: { deno: "2.9.8", node: "26", pnpm: "12.16.1" },
+  };
+  const validMarketplace = {
+    name: "superman",
+    owner: { name: "r3dlex" },
+    description: "Pinned flow skills",
+    plugins: [
+      {
+        name: "pocock",
+        source: { source: "git-subdir", url: "mattpocock/skills", path: "skills", sha: pocockSha },
+        strict: false,
+        skills: ["./engineering/tdd"],
+      },
+    ],
+  };
+  const validSettings = {
+    extraKnownMarketplaces: { superman: { source: { source: "github", repo: "r3dlex/superman" } } },
+    enabledPlugins: { "pocock@superman": true, "superman@superman": true },
+  };
+  const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+  const firstResult = (run: ReturnType<typeof runDeno>) =>
+    (run.receipt?.results as { status?: string; kind?: string; verifier?: string }[] | undefined)?.[0];
+
+  const realMainUrl = pathToFileURL(join(repository, "src/main.ts")).href;
+  // Base main already carries the ticket-08 verifier and canonical overlay skills.
+  g7Repo.write("skills/ship/SKILL.md", shipBody);
+  g7Repo.write("src/main.ts", `import ${JSON.stringify(realMainUrl)};\n`);
+  g7Repo.commit();
+  g7Repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+
+  g7Repo.write("superman.config.json", json(validConfig));
+  g7Repo.write("superman.lock.json", json(validLock));
+  g7Repo.write(".claude-plugin/marketplace.json", json(validMarketplace));
+  g7Repo.write(".claude/settings.json", json(validSettings));
+  g7Repo.commit();
+
+  // Active lock/catalog with matching ticket-08 verifier passes and records Deno pin.
+  const passRun = runDeno(g7Repo, ["--gate", "G7"], "spec/skills-pin");
+  assert.equal(passRun.status, 0, passRun.output);
+  assert.equal(firstResult(passRun)?.status, "pass");
+  assert.equal(firstResult(passRun)?.verifier, "src/main.ts skills verify --ci");
+  assert.equal((passRun.receipt?.tools as { deno?: { status?: string } } | undefined)?.deno?.status, "pass");
+
+  // Tampering a canonical overlay hash in superman.lock.json fails closed via the ticket-08 verifier.
+  const badLock = {
+    ...validLock,
+    overlay: { ...validLock.overlay, files: { "skills/ship/SKILL.md": `sha256-${"0".repeat(64)}` } },
+  };
+  g7Repo.write("superman.lock.json", json(badLock));
+  g7Repo.commit();
+  const tamperRun = runDeno(g7Repo, ["--gate", "G7"], "spec/skills-pin");
+  assert.equal(tamperRun.status, 1, tamperRun.output);
+  assert.equal(firstResult(tamperRun)?.status, "fail");
+  assert.equal(firstResult(tamperRun)?.kind, "failed-command");
+  assert.match(tamperRun.output, /canonical overlay file differs from lock: skills\/ship\/SKILL\.md/u);
+
+  // Restore committed bytes, then leave an uncommitted edit in superman.lock.json or skills/: local G7 refuses dirty input.
+  g7Repo.write("superman.lock.json", json(validLock));
+  g7Repo.commit();
+  g7Repo.write("superman.lock.json", json({ ...validLock, tools: {} }));
+  const dirtyRun = runDeno(g7Repo, ["--gate", "G7"], "spec/skills-pin");
+  assert.equal(dirtyRun.status, 1, dirtyRun.output);
+  assert.match(dirtyRun.output, /dirty inputs.*superman\.lock\.json/u);
+
+  g7Repo.write("superman.lock.json", json(validLock));
+  g7Repo.write("skills/ship/SKILL.md", `${shipBody}dirty\n`);
+  const dirtySkillRun = runDeno(g7Repo, ["--gate", "G7"], "spec/skills-pin");
+  assert.equal(dirtySkillRun.status, 1, dirtySkillRun.output);
+  assert.match(dirtySkillRun.output, /dirty inputs.*skills\/ship\/SKILL\.md/u);
+
+  // Restore clean bytes and stub verifier on base that exits 0 without the confirmation line: rejected as incomplete-report.
+  g7Repo.write("skills/ship/SKILL.md", shipBody);
+  g7Repo.write("src/main.ts", 'console.log("unexpected ok");\n');
+  g7Repo.commit();
+  g7Repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  const badOutRun = runDeno(g7Repo, ["--gate", "G7"], "spec/skills-pin");
+  assert.equal(badOutRun.status, 1, badOutRun.output);
+  assert.equal(firstResult(badOutRun)?.status, "fail");
+  assert.equal(firstResult(badOutRun)?.kind, "incomplete-report");
+  assert.match(badOutRun.output, /G7: ticket-08 verifier produced unexpected output: unexpected ok/u);
+
+  // Stub verifier with empty output hits the "(empty)" diagnostic branch.
+  g7Repo.write("src/main.ts", "export {};\n");
+  g7Repo.commit();
+  g7Repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  const emptyOutRun = runDeno(g7Repo, ["--gate", "G7"], "spec/skills-pin");
+  assert.equal(emptyOutRun.status, 1, emptyOutRun.output);
+  assert.match(emptyOutRun.output, /G7: ticket-08 verifier produced unexpected output: \(empty\)/u);
+
+  // Wrong Deno version during G7 attributes the error to G7 (not G2).
+  const badDeno = join(g7Repo.root, ".tools/deno-bogus-g7");
+  writeFileSync(badDeno, `#!${process.execPath}\nconsole.log("bogus");\n`, { mode: 0o755 });
+  const badDenoRun = runDeno(g7Repo, ["--gate", "G7"], "spec/skills-pin", { SUPERMAN_DENO_BIN: badDeno });
+  assert.equal(badDenoRun.status, 1, badDenoRun.output);
+  assert.match(badDenoRun.output, /G7: the Deno runtime did not report a version/u);
+
+  // Active lock with src/main.ts present but superman.config.json absent still fails closed with policy-refusal.
+  const noCfgRepo = fixture(t, "spec/no-cfg");
+  noCfgRepo.write("src/main.ts", "export {};\n");
+  noCfgRepo.commit();
+  noCfgRepo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  noCfgRepo.write("superman.lock.json", "{}\n");
+  noCfgRepo.commit();
+  const noCfgRun = runDeno(noCfgRepo, ["--gate", "G7"], "spec/no-cfg");
+  assert.equal(noCfgRun.status, 1, noCfgRun.output);
+  assert.match(noCfgRun.output, /active skill lock\/catalog needs the reviewed ticket-08 verifier/u);
 });

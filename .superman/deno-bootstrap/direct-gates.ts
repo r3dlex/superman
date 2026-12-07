@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, matchesGlob } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isSourceFile } from "./evidence.ts";
+import { isSourceFile, SKILL_REGISTRATION_FILES, SKILL_SETTINGS_FILE } from "./evidence.ts";
 import { DENO_LAUNCH_FLAGS, DENO_PERMISSIONS, denoPermissions, execFileSync, type PermissionProfile } from "./exec.ts";
 import { nodeRuntimeVersion, type ProcessEnv, runOwned } from "./replay.ts";
 
@@ -160,6 +160,17 @@ const DENO_CHECK_FLAGS = ["--no-config", "--no-lock", "--no-npm", "--no-remote"]
 const DENO_CHECK_PROFILE: PermissionProfile = {};
 
 /**
+ * The reviewed capability profile of the ticket-08 G7 skill verifier.
+ *
+ * A strict subset of the reviewed `bootstrap` profile in
+ * `runtime-capabilities.json`: `skills verify --ci` reads the repository's
+ * config, lock, catalog, schema, and canonical overlay tree plus CI
+ * environment flags; it writes no files and spawns no subprocesses, so write
+ * and run capabilities stay ungranted.
+ */
+const DENO_SKILL_VERIFY_PROFILE: PermissionProfile = { read: [], env: true };
+
+/**
  * What the Deno graph check bound and observed.
  *
  * The receipt names the runtime that produced the check, the entry points
@@ -259,9 +270,9 @@ function pinnedDeno(ctx: GateContext): string {
  * The runtime prints its own version on the first line, followed by the V8
  * and the TypeScript versions it bundles.
  */
-function parseDenoVersion(output: string): string {
+function parseDenoVersion(output: string, gate: string): string {
   const version = /^deno (\d+\.\d+\.\d+)/mu.exec(output)?.[1];
-  if (!version) throw new GateFailure("failed-command", "G2: the Deno runtime did not report a version");
+  if (!version) throw new GateFailure("failed-command", `${gate}: the Deno runtime did not report a version`);
   return version;
 }
 
@@ -272,20 +283,34 @@ function parseDenoVersion(output: string): string {
  * of the pinned Deno binary, the same declaration CI installs from. A missing
  * or invalid declaration is refused rather than guessed at.
  */
-function reviewedDenoVersion(root: string): string {
+function reviewedDenoVersion(root: string, gate: string): string {
   const assetsPath = join(root, "..", "ci", "tool-assets.json");
   if (!existsSync(assetsPath))
     throw new GateFailure(
       "policy-refusal",
-      "G2: .superman/ci/tool-assets.json is missing; the pinned Deno version is unreviewed",
+      `${gate}: .superman/ci/tool-assets.json is missing; the pinned Deno version is unreviewed`,
     );
   const declared = (JSON.parse(readFileSync(assetsPath, "utf8")) as { deno?: { version?: unknown } }).deno?.version;
   if (typeof declared !== "string" || !/^\d+\.\d+\.\d+$/u.test(declared))
     throw new GateFailure(
       "policy-refusal",
-      `G2: .superman/ci/tool-assets.json declares no valid pinned Deno version: ${JSON.stringify(declared)}`,
+      `${gate}: .superman/ci/tool-assets.json declares no valid pinned Deno version: ${JSON.stringify(declared)}`,
     );
   return declared;
+}
+
+/**
+ * Verify the pinned Deno executable against the reviewed tool-asset policy and
+ * record it on `ctx.tools.deno` for the gate receipt.
+ */
+async function verifyPinnedDeno(ctx: GateContext, gate: string): Promise<{ runtime: string; version: string }> {
+  const runtime = pinnedDeno(ctx);
+  const actual = parseDenoVersion(await execute(ctx, [runtime, "--version"], 60_000), gate);
+  const expected = reviewedDenoVersion(here, gate);
+  if (actual !== expected)
+    throw new GateFailure("policy-refusal", `${gate}: Deno pin expected ${expected}, actual ${actual}`);
+  ctx.tools.deno = { expected, actual, executable: runtime, status: "pass" };
+  return { runtime, version: actual };
 }
 
 /**
@@ -297,12 +322,7 @@ function reviewedDenoVersion(root: string): string {
  * operational graph.
  */
 async function denoGraphCheck(ctx: GateContext): Promise<DenoCheckEvidence> {
-  const runtime = pinnedDeno(ctx);
-  const actual = parseDenoVersion(await execute(ctx, [runtime, "--version"], 60_000));
-  const expected = reviewedDenoVersion(here);
-  if (actual !== expected)
-    throw new GateFailure("policy-refusal", `G2: Deno pin expected ${expected}, actual ${actual}`);
-  ctx.tools.deno = { expected, actual, executable: runtime, status: "pass" };
+  const { runtime, version: actual } = await verifyPinnedDeno(ctx, "G2");
   const graph = denoGraph(here);
   const argv = [
     runtime,
@@ -676,24 +696,48 @@ export async function directGate(gate: string, ctx: GateContext): Promise<GateRe
   }
   if (gate === "G7") {
     // Skill activation is a later reviewed follow-up, not an implicit bootstrap install.
-    const registration = [
-      "superman.lock.json",
-      ".claude-plugin/marketplace.json",
-      ".agents/plugins/marketplace.json",
-      "opencode.json",
-      "opencode.jsonc",
-    ].some((file) => existsSync(join(ctx.root, file)));
-    const settings = join(ctx.root, ".claude/settings.json");
+    const registration = SKILL_REGISTRATION_FILES.some((file) => existsSync(join(ctx.root, file)));
+    const settings = join(ctx.root, SKILL_SETTINGS_FILE);
     const selected =
       existsSync(settings) &&
       Object.keys(JSON.parse(readFileSync(settings, "utf8")).enabledPlugins ?? {}).some((name) =>
         /pocock|superman/u.test(name),
       );
-    if (registration || selected)
-      throw new GateFailure(
-        "policy-refusal",
-        "G7: active skill lock/catalog needs the reviewed ticket-08 verifier; unknown evidence is blocked",
-      );
+    if (registration || selected) {
+      const verifier = join(ctx.root, "src/main.ts");
+      if (!existsSync(verifier) || !existsSync(join(ctx.root, "superman.config.json")))
+        throw new GateFailure(
+          "policy-refusal",
+          "G7: active skill lock/catalog needs the reviewed ticket-08 verifier; unknown evidence is blocked",
+        );
+      const { runtime } = await verifyPinnedDeno(ctx, "G7");
+      const argv = [
+        runtime,
+        "run",
+        ...DENO_LAUNCH_FLAGS,
+        ...denoPermissions(DENO_SKILL_VERIFY_PROFILE),
+        verifier,
+        "skills",
+        "verify",
+        "--ci",
+      ];
+      const output = (
+        await execute(
+          {
+            ...ctx,
+            env: { ...ctx.env, CI: "true", DENO_NO_UPDATE_CHECK: "1", DENO_NO_PACKAGE_JSON: "1" },
+          },
+          argv,
+          60_000,
+        )
+      ).trim();
+      if (output !== "skills verify: ok (ci)")
+        throw new GateFailure(
+          "incomplete-report",
+          `G7: ticket-08 verifier produced unexpected output: ${output || "(empty)"}`,
+        );
+      return { gate, status: "pass", verifier: "src/main.ts skills verify --ci" };
+    }
     return { gate, status: "n/a", reason: "Project skill catalog/lock not activated (tickets 08–10)" };
   }
   if (gate === "G5" || gate === "G6")
