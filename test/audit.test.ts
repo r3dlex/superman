@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
@@ -51,6 +51,8 @@ type Forge = {
   /** Line ending used for `--include` HTTP headers (defaults to CRLF). */
   httpEol?: "\r\n" | "\n";
   download?: "fails";
+  /** Custom handler populating the `gh run download --dir` directory directly. */
+  downloadSetup?: (directory: string) => void;
   /** Simulate a hung command so exec timeout handling is exercised through fake timers. */
   hanging?: {
     target: "api" | "download";
@@ -220,6 +222,10 @@ function answer(
     if (forge.spawn === "throws on download") throw new Error("spawn EACCES");
     seen.downloads = (seen.downloads ?? 0) + 1;
     if (forge.download === "fails" || directory === undefined) return { stdout: "", code: 1 };
+    if (forge.downloadSetup) {
+      forge.downloadSetup(directory);
+      return { stdout: "", code: 0 };
+    }
     const runId = args[2] as string;
     if (forge.rawReceipts && runId in forge.rawReceipts) {
       mkdirSync(join(directory, "gates"), { recursive: true });
@@ -1338,4 +1344,36 @@ test.each([
     host: fakeHost(cleanForge()),
   });
   expect(result.code).toBe(0);
+});
+
+const RECEIPT_LIMIT_BYTES = 32 * 1024 * 1024;
+
+test("audit accepts and verifies valid CI receipts up to exact 32 MiB", async () => {
+  const exactForge = cleanForge();
+  const receiptText = JSON.stringify(exactForge.receipts["700"]);
+  exactForge.downloadSetup = (directory) => {
+    mkdirSync(join(directory, "gates"), { recursive: true });
+    writeFileSync(
+      join(directory, "gates", "receipt-0.json"),
+      receiptText + " ".repeat(RECEIPT_LIMIT_BYTES - Buffer.byteLength(receiptText, "utf8")),
+    );
+  };
+  const exactOk = await audit(exactForge);
+  expect(exactOk.stderr).toBe("");
+  expect(exactOk.code).toBe(0);
+  expect(exactOk.stdout).toContain("1 merge and 0 direct pushes to main judged, no violation");
+  expect(exactOk.stdout).not.toContain("unverifiable");
+});
+
+test("audit refuses artifact JSON files exceeding 32 MiB", async () => {
+  const oversizedForge = cleanForge();
+  oversizedForge.downloadSetup = (directory) => {
+    mkdirSync(join(directory, "gates"), { recursive: true });
+    const hugePath = join(directory, "gates", "receipt-0.json");
+    writeFileSync(hugePath, "");
+    truncateSync(hugePath, RECEIPT_LIMIT_BYTES + 1);
+  };
+  const oversizedFail = await audit(oversizedForge);
+  expect(oversizedFail.code).toBe(2);
+  expect(oversizedFail.stderr).toContain("exceeds 33554432 bytes");
 });
