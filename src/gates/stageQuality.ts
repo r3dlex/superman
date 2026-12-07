@@ -1,0 +1,1276 @@
+/**
+ * Full-stage quality gate orchestration for `superman gate pre-pr|ci|nightly`
+ * (G1-G12, strict GC01 declarations & stage parity, GC02 G11 delegation, GC05
+ * tool-assets admission, fail-closed input integrity, owned commit snapshots,
+ * G2 coverage policy/inventory/floor/freshness checks, G5 full-corpus jscpd
+ * with base read-back and proposed-ratchet check, G6 real mutation pipeline,
+ * authentic runtime identity, and CI annotations/artifact names).
+ */
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve, sep } from "node:path";
+import { type ExecHost, exec, hostRuntimeVersion } from "../exec.ts";
+import { matchesAny } from "../glob.ts";
+import { asObject, nonEmptyText } from "../json.ts";
+import { line } from "../line.ts";
+import {
+  formatCiAnnotations,
+  formatCiArtifactName,
+  type InputIntegrityRecord,
+  type ReceiptResult,
+  type ReceiptResultInput,
+} from "../receipt.ts";
+import {
+  type CoverageInventoryPolicy,
+  type CoverageReportInput,
+  evaluateCoverageReport,
+  parseCoverageInventoryPolicy,
+  validateCoverageInventory,
+} from "./coverage.ts";
+import {
+  type DirectGateContext,
+  runG1Archgate,
+  runG2TypecheckAndTests,
+  runG3Knip,
+  runG7Skills,
+  runG10Biome,
+  runG11Trivy,
+  runG12Wiki,
+} from "./directGates.ts";
+import { evaluateFullCorpusDuplication } from "./jscpd.ts";
+import type { CriticalCaseSpec } from "./mutation.ts";
+import {
+  assertCompleteAccounting,
+  evaluateGateStatus,
+  type G11DelegationDeclaration,
+  type GateStatusDeclaration,
+  type PolicyStage,
+  type RuleUnarmedDeclaration,
+  type StageInventoryMap,
+  validateStagePolicy,
+} from "./qualityPolicy.ts";
+import { type QualityProfileRecord, readQualityRecord, validateProfileReadBack } from "./qualityRecord.ts";
+import { executeStageG6 } from "./stageMutation.ts";
+import { assertToolAssetAllowed, type ToolAssetsDocument, validateToolAssets } from "./toolAssets.ts";
+
+type QualityStage = "pre-pr" | "ci" | "nightly";
+
+type ParsedBootstrapPolicy = {
+  tools: Record<string, string>;
+  policyInputs: string[];
+  stageGates: Record<QualityStage, string[]>;
+  stageMap: StageInventoryMap;
+  gateDeclarations: GateStatusDeclaration[];
+  ruleDeclarations: RuleUnarmedDeclaration[];
+  g11Delegations: G11DelegationDeclaration[];
+  duplication: { corpus: string; minTokens: number; minLines: number };
+  mutation: { scope: string[]; budget?: number; critical: CriticalCaseSpec[] };
+};
+
+export type StageQualityOptions = {
+  root: string;
+  stage: QualityStage;
+  baseSha: string;
+  headSha?: string;
+  testedMergeSha?: string;
+  evaluatedSha: string;
+  branch: string;
+  leg?: string;
+  gate?: string;
+  mutationLane?: "fast" | "slow";
+  broadAudit?: boolean;
+  releaseRevision?: string;
+  approvers?: readonly string[];
+  baseBranch?: string;
+  typecheckArgv?: readonly string[];
+  testArgv?: readonly string[];
+  host?: ExecHost;
+  env?: Record<string, string | undefined>;
+  now?: () => Date;
+  timeoutMs?: number;
+  evaluatePolicyGate?: (gate: "G4" | "G8" | "G9") => Promise<ReceiptResultInput>;
+};
+
+export type StageQualityOutcome = {
+  results: ReceiptResultInput[];
+  selected: string[];
+  declarations: Record<string, unknown>[];
+  unarmed: { rule: string; reason: string }[];
+  inputIntegrity: InputIntegrityRecord;
+  executionIdentity: Record<string, unknown>;
+  runtimeIdentity: Record<string, unknown>;
+  tools: Record<string, string>;
+  coverage?: Record<string, unknown>;
+  quality?: Record<string, unknown>;
+  broadAudit?: Record<string, unknown>;
+  annotations: string[];
+  satisfiesFullBar: boolean;
+  verdict: "pass" | "fail" | "deferred";
+  code: 0 | 1;
+  stdout: string;
+  stderr: string;
+};
+
+type GitTarget = { host?: ExecHost; env?: Record<string, string | undefined> };
+
+const DEFAULT_GATES = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11", "G12"];
+const DEFAULT_POLICY_INPUTS = [
+  "superman.config.json",
+  "superman.ratchet.json",
+  ".jscpd.json",
+  "biome.json",
+  "knip.json",
+  "stryker.config.json",
+];
+const COVERAGE_FRESHNESS_WINDOW_MS = 60_000;
+
+function resolveCurrentLeg(env: Record<string, string | undefined>): string {
+  const fromEnv = nonEmptyText(env.SUPERMAN_LEG);
+  if (fromEnv) return fromEnv;
+  return `${process.platform}-${process.arch}`;
+}
+
+function assetPlatformKeys(leg: string): string[] {
+  if (leg === "macos-arm64" || leg === "darwin-arm64") return ["darwin-arm64", "macos-arm64"];
+  return [leg];
+}
+
+function readJsonStrict(path: string): { ok: true; value?: Record<string, unknown> } | { ok: false; reason: string } {
+  if (!existsSync(path)) return { ok: true, value: undefined };
+  try {
+    const parsed = asObject(JSON.parse(readFileSync(path, "utf8")));
+    return parsed ? { ok: true, value: parsed } : { ok: false, reason: `${path} must be a JSON object` };
+  } catch {
+    return { ok: false, reason: `malformed JSON in ${path}` };
+  }
+}
+
+function parseDeclarationEntry(
+  gate: string,
+  stage: string,
+  entryRaw: unknown,
+  defaultLeg: string,
+): { ok: true; decl: GateStatusDeclaration } | { ok: false; reason: string } {
+  const entry = asObject(entryRaw);
+  if (!entry) return { ok: false, reason: `GC01: invalid declaration for ${gate}/${stage}` };
+  const reason = nonEmptyText(entry.reason);
+  if (!reason) return { ok: false, reason: `GC01: invalid declaration for ${gate}/${stage}` };
+  if (entry.status !== "n/a" && entry.status !== "unarmed") {
+    return { ok: false, reason: `GC01: invalid status ${String(entry.status)} for ${gate}/${stage}` };
+  }
+  return {
+    ok: true,
+    decl: {
+      gate,
+      stage: stage as PolicyStage,
+      leg: nonEmptyText(entry.leg) ?? defaultLeg,
+      status: entry.status,
+      reason,
+    },
+  };
+}
+
+function parseDeclarationsArray(
+  raw: readonly unknown[],
+  leg: string,
+): { ok: true; list: GateStatusDeclaration[] } | { ok: false; reason: string } {
+  const list: GateStatusDeclaration[] = [];
+  for (const item of raw) {
+    const obj = asObject(item);
+    if (!obj) return { ok: false, reason: "GC01: declaration missing gate or stage" };
+    const gate = nonEmptyText(obj.gate);
+    const stage = nonEmptyText(obj.stage);
+    if (!gate || !stage) return { ok: false, reason: "GC01: declaration missing gate or stage" };
+    const parsed = parseDeclarationEntry(gate, stage, obj, leg);
+    if (!parsed.ok) return parsed;
+    list.push(parsed.decl);
+  }
+  return { ok: true, list };
+}
+
+function parseDeclarationsMap(
+  raw: unknown,
+  leg: string,
+): { ok: true; list: GateStatusDeclaration[] } | { ok: false; reason: string } {
+  if (raw === undefined) return { ok: true, list: [] };
+  if (Array.isArray(raw)) return parseDeclarationsArray(raw, leg);
+  const map = asObject(raw);
+  if (!map) return { ok: false, reason: "GC01: declarations must be an object or array" };
+  const list: GateStatusDeclaration[] = [];
+  for (const [gate, stagesRaw] of Object.entries(map)) {
+    const stagesObj = asObject(stagesRaw);
+    if (!stagesObj) return { ok: false, reason: `GC01: invalid stage map for ${gate}` };
+    for (const [stage, entryRaw] of Object.entries(stagesObj)) {
+      const parsed = parseDeclarationEntry(gate, stage, entryRaw, leg);
+      if (!parsed.ok) return parsed;
+      list.push(parsed.decl);
+    }
+  }
+  return { ok: true, list };
+}
+
+function parseRuleDeclarations(
+  raw: unknown,
+  defaultLeg: string,
+): { ok: true; list: RuleUnarmedDeclaration[] } | { ok: false; reason: string } {
+  if (raw === undefined) return { ok: true, list: [] };
+  if (!Array.isArray(raw)) return { ok: false, reason: "GC01: ruleDeclarations must be an array" };
+  const list: RuleUnarmedDeclaration[] = [];
+  for (const item of raw) {
+    const obj = asObject(item);
+    if (!obj) return { ok: false, reason: "GC01: invalid rule declaration" };
+    const rule = nonEmptyText(obj.rule);
+    const stage = nonEmptyText(obj.stage);
+    const reason = nonEmptyText(obj.reason);
+    if (!rule || !stage || !reason) return { ok: false, reason: "GC01: invalid rule declaration" };
+    list.push({ rule, stage: stage as PolicyStage, leg: nonEmptyText(obj.leg) ?? defaultLeg, reason });
+  }
+  return { ok: true, list };
+}
+
+function parseDelegationEntry(
+  stage: "ci" | "nightly",
+  leg: string,
+  entryRaw: unknown,
+): G11DelegationDeclaration | undefined {
+  const entry = asObject(entryRaw);
+  if (!entry) return undefined;
+  const delegatedTo = nonEmptyText(entry.delegatedTo);
+  const reason = nonEmptyText(entry.reason);
+  if (!delegatedTo || !reason) return undefined;
+  return { stage, leg, delegatedTo, reason };
+}
+
+function parseDelegationsArray(raw: readonly unknown[]): G11DelegationDeclaration[] {
+  const list: G11DelegationDeclaration[] = [];
+  for (const item of raw) {
+    const obj = asObject(item);
+    if (!obj) continue;
+    const entry = parseDelegationEntry(
+      nonEmptyText(obj.stage) as "ci" | "nightly",
+      nonEmptyText(obj.leg) as string,
+      obj,
+    );
+    if (entry) list.push(entry);
+  }
+  return list;
+}
+
+function parseDelegationsMap(raw: unknown): G11DelegationDeclaration[] {
+  if (Array.isArray(raw)) return parseDelegationsArray(raw);
+  const g11 = asObject(asObject(raw)?.G11);
+  if (!g11) return [];
+  const list: G11DelegationDeclaration[] = [];
+  for (const stage of ["ci", "nightly"] as const) {
+    const legs = asObject(g11[stage]);
+    if (!legs) continue;
+    for (const [leg, entryRaw] of Object.entries(legs)) {
+      const entry = parseDelegationEntry(stage, leg, entryRaw);
+      if (entry) list.push(entry);
+    }
+  }
+  return list;
+}
+
+function parseCriticalCases(raw: unknown): { ok: true; cases: CriticalCaseSpec[] } | { ok: false; reason: string } {
+  if (raw === undefined) return { ok: true, cases: [] };
+  if (!Array.isArray(raw)) return { ok: false, reason: "policy-refusal: quality.mutation.critical must be an array" };
+  const out: CriticalCaseSpec[] = [];
+  for (const item of raw) {
+    const obj = asObject(item);
+    const id = nonEmptyText(obj?.id);
+    const mod = nonEmptyText(obj?.module);
+    const testCase = nonEmptyText(obj?.case);
+    const runner = obj?.runner;
+    if (!id || !mod || !testCase || (runner !== "vitest" && runner !== "node-test")) {
+      return { ok: false, reason: "policy-refusal: malformed quality.mutation.critical entry" };
+    }
+    out.push({ id, module: mod, case: testCase, runner });
+  }
+  return { ok: true, cases: out };
+}
+
+function buildStageMap(rawStages: Record<string, unknown> | undefined): {
+  stageGates: Record<QualityStage, string[]>;
+  stageMap: StageInventoryMap;
+} {
+  const stageMap: StageInventoryMap = {};
+  const readStage = (s: PolicyStage): string[] => {
+    const entry = asObject(rawStages?.[s]);
+    const g = entry?.gates;
+    const gates = Array.isArray(g) && g.length ? (g as string[]) : [...DEFAULT_GATES];
+    if (entry) {
+      stageMap[s] = {
+        feedback: entry.feedback === "partial" ? "partial" : "full",
+        scope: entry.scope === "staged" ? "staged" : "full",
+        gates,
+      };
+    }
+    return gates;
+  };
+  readStage("pre-commit");
+  return {
+    stageGates: { "pre-pr": readStage("pre-pr"), ci: readStage("ci"), nightly: readStage("nightly") },
+    stageMap,
+  };
+}
+
+function extractStringMap(raw: unknown): Record<string, string> {
+  const obj = asObject(raw);
+  const out: Record<string, string> = {};
+  if (!obj) return out;
+  for (const [k, v] of Object.entries(obj)) {
+    if (typeof v === "string") out[k] = v;
+  }
+  return out;
+}
+
+function loadBootstrapPolicy(
+  root: string,
+  leg: string,
+): { ok: true; policy: ParsedBootstrapPolicy } | { ok: false; reason: string } {
+  const rawRes = readJsonStrict(join(root, ".superman/ci/bootstrap.json"));
+  if (!rawRes.ok) return { ok: false, reason: `policy-refusal: ${rawRes.reason}` };
+  const raw = rawRes.value;
+  const declRes = parseDeclarationsMap(raw?.declarations, leg);
+  if (!declRes.ok) return declRes;
+  const ruleRes = parseRuleDeclarations(raw?.ruleDeclarations, leg);
+  if (!ruleRes.ok) return ruleRes;
+  const { stageGates, stageMap } = buildStageMap(asObject(raw?.stages));
+  if (Object.keys(stageMap).length > 0) {
+    const parity = validateStagePolicy(stageMap);
+    if (!parity.ok) return { ok: false, reason: `policy-refusal: ${parity.errors.join("; ")}` };
+  }
+  const policyInputs = Array.isArray(raw?.policyInputs)
+    ? (raw.policyInputs as unknown[]).filter((v): v is string => typeof v === "string")
+    : [...DEFAULT_POLICY_INPUTS];
+  const quality = asObject(raw?.quality);
+  const dup = asObject(quality?.duplication);
+  const mut = asObject(quality?.mutation);
+  const critRes = parseCriticalCases(mut?.critical);
+  if (!critRes.ok) return critRes;
+  return {
+    ok: true,
+    policy: {
+      tools: extractStringMap(raw?.tools),
+      policyInputs,
+      stageGates,
+      stageMap,
+      gateDeclarations: declRes.list,
+      ruleDeclarations: ruleRes.list,
+      g11Delegations: parseDelegationsMap(raw?.delegations),
+      duplication: {
+        corpus: typeof dup?.corpus === "string" ? dup.corpus : "src/**/*.ts",
+        minTokens: typeof dup?.minTokens === "number" ? dup.minTokens : 50,
+        minLines: typeof dup?.minLines === "number" ? dup.minLines : 5,
+      },
+      mutation: {
+        scope: Array.isArray(mut?.scope) ? (mut.scope as string[]) : ["src/**/*.ts", "!**/*.test.ts"],
+        budget: typeof mut?.budget === "number" ? mut.budget : undefined,
+        critical: critRes.cases,
+      },
+    },
+  };
+}
+
+function verifyToolAssetsAdmission(
+  root: string,
+  stage: QualityStage,
+  leg: string,
+  env: Record<string, string | undefined>,
+): { ok: true } | { ok: false; reason: string } {
+  const docRes = readJsonStrict(join(root, ".superman/ci/tool-assets.json"));
+  if (!docRes.ok) return { ok: false, reason: "GC05: malformed .superman/ci/tool-assets.json" };
+  if (!docRes.value) {
+    return stage === "pre-pr"
+      ? { ok: true }
+      : { ok: false, reason: "GC05: missing .superman/ci/tool-assets.json on required CI/nightly stage" };
+  }
+  const validation = validateToolAssets(docRes.value);
+  if (!validation.ok) return { ok: false, reason: `GC05: ${validation.errors.join("; ")}` };
+  const legKind = env.SUPERMAN_ALLOW_CANDIDATE_ASSETS === "1" ? "candidate" : "required";
+  const typed = docRes.value as ToolAssetsDocument;
+  const candidateKeys = assetPlatformKeys(leg);
+  for (const [tool, entry] of Object.entries(typed)) {
+    const matchedKey = candidateKeys.find((k) => Object.hasOwn(entry, k));
+    if (matchedKey) {
+      const admission = assertToolAssetAllowed(typed, tool, matchedKey, { legKind });
+      if (!admission.ok) return { ok: false, reason: `GC05: ${admission.reason}` };
+    }
+  }
+  return { ok: true };
+}
+
+async function gitOut(
+  root: string,
+  args: readonly string[],
+  target: GitTarget,
+): Promise<{ ok: true; stdout: string } | { ok: false; reason: string }> {
+  const res = await exec(["git", ...args], { cwd: root, env: { ...target.env } }, target.host);
+  if (res.error) return { ok: false, reason: res.error.message };
+  if (res.status !== 0) return { ok: false, reason: res.stderr.trim() || `git exit ${String(res.status)}` };
+  return { ok: true, stdout: res.stdout };
+}
+
+async function listTreeFiles(
+  root: string,
+  sha: string,
+  target: GitTarget,
+): Promise<{ ok: true; files: string[] } | { ok: false; reason: string }> {
+  const res = await gitOut(root, ["ls-tree", "-r", "--name-only", "-z", sha], target);
+  return res.ok ? { ok: true, files: res.stdout.split("\0").filter(Boolean).sort() } : res;
+}
+
+async function listChangedFiles(
+  root: string,
+  baseSha: string,
+  headSha: string,
+  target: GitTarget,
+): Promise<{ ok: true; files: string[] } | { ok: false; reason: string }> {
+  if (baseSha === headSha) return { ok: true, files: [] };
+  const res = await gitOut(root, ["diff", "--name-only", "-z", "--no-renames", baseSha, headSha], target);
+  return res.ok ? { ok: true, files: res.stdout.split("\0").filter(Boolean) } : res;
+}
+
+async function captureStatusSnapshot(
+  root: string,
+  scope: "gate-inputs" | "whole-tree",
+  policyInputs: readonly string[],
+  target: GitTarget,
+): Promise<{ ok: true; stdout: string } | { ok: false; reason: string }> {
+  const gateInputPaths = [
+    ...new Set([
+      "src",
+      "test",
+      ".archgate",
+      "superman.config.json",
+      "superman.ratchet.json",
+      ".superman/ci/bootstrap.json",
+      ".superman/ci/tool-assets.json",
+      "package.json",
+      "pnpm-lock.yaml",
+      ...policyInputs,
+    ]),
+  ];
+  const args =
+    scope === "whole-tree"
+      ? ["status", "--porcelain=v1", "-z"]
+      : ["status", "--porcelain=v1", "-z", "--", ...gateInputPaths];
+  return gitOut(root, args, target);
+}
+
+async function materializeSnapshot(
+  root: string,
+  sha: string,
+  files: readonly string[],
+  target: GitTarget,
+): Promise<string | undefined> {
+  const snap = mkdtempSync(join(tmpdir(), "superman-snap-"));
+  try {
+    for (const file of files) {
+      const blob = await gitOut(root, ["show", `${sha}:${file}`], target);
+      if (!blob.ok) {
+        rmSync(snap, { recursive: true });
+        return undefined;
+      }
+      const dest = join(snap, file);
+      mkdirSync(dirname(dest), { recursive: true });
+      writeFileSync(dest, blob.stdout, "utf8");
+    }
+    const nodeModules = join(root, "node_modules");
+    if (existsSync(nodeModules)) {
+      symlinkSync(nodeModules, join(snap, "node_modules"));
+    }
+    return snap;
+  } catch (err) {
+    rmSync(snap, { recursive: true });
+    throw err;
+  }
+}
+
+async function validateBaseProductProfile(
+  product: QualityProfileRecord,
+  readBaseBlob: (path: string) => Promise<string | undefined>,
+): Promise<string | undefined> {
+  const paths = new Set<string>([
+    ...Object.keys(product.files),
+    ...product.dispositions.flatMap((disp) => disp.assumptions.map((a) => a.path)),
+  ]);
+  const blobs = new Map<string, Buffer>();
+  for (const rel of paths) {
+    const content = await readBaseBlob(rel);
+    if (content !== undefined) blobs.set(rel, Buffer.from(content, "utf8"));
+  }
+  const readBack = validateProfileReadBack({
+    record: product,
+    role: "approved-base",
+    expectedProfile: "product",
+    readFile: (rel) => blobs.get(rel),
+  });
+  return readBack.ok
+    ? undefined
+    : `policy-refusal: invalid base superman.ratchet.json product profile: ${readBack.errors.join("; ")}`;
+}
+
+async function readBaseRatchet(
+  baseFiles: readonly string[],
+  readBaseBlob: (path: string) => Promise<string | undefined>,
+): Promise<{ ok: true; baselinePct?: number; broadProfile?: QualityProfileRecord } | { ok: false; reason: string }> {
+  const raw = await readBaseBlob("superman.ratchet.json");
+  if (raw === undefined) {
+    if (baseFiles.includes("superman.ratchet.json")) {
+      return { ok: false, reason: "policy-refusal: could not read base superman.ratchet.json" };
+    }
+    return { ok: true };
+  }
+  const parsed = readQualityRecord(raw);
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      reason: `policy-refusal: malformed superman.ratchet.json at base: ${parsed.errors.join("; ")}`,
+    };
+  }
+  if ("profiles" in parsed.record) {
+    const product = parsed.record.profiles.product;
+    if (product) {
+      const productErr = await validateBaseProductProfile(product, readBaseBlob);
+      if (productErr) return { ok: false, reason: productErr };
+    }
+    return {
+      ok: true,
+      baselinePct: product?.jscpdPct,
+      broadProfile: parsed.record.profiles.broad,
+    };
+  }
+  return { ok: true, baselinePct: parsed.record.jscpdPct };
+}
+
+type GateDispatchContext = {
+  options: StageQualityOptions;
+  policy: ParsedBootstrapPolicy;
+  scanRoot: string;
+  leg: string;
+  hbmCtx: StageMeta["hbmCtx"];
+  now: () => Date;
+  env: Record<string, string | undefined>;
+  gitTarget: GitTarget;
+  baseFiles: string[];
+  candidateFiles: string[];
+  changedFiles: string[];
+  baselinePct?: number;
+  baseBroadProfile?: QualityProfileRecord;
+  unarmed: { rule: string; reason: string }[];
+  coverage?: Record<string, unknown>;
+  quality?: Record<string, unknown>;
+  broadAudit?: Record<string, unknown>;
+  tempDirs: string[];
+};
+
+function enforceDeclaredOutcome(result: ReceiptResultInput, d: GateDispatchContext): ReceiptResultInput {
+  if (result.status !== "n/a" && result.status !== "unarmed") return result;
+  if (result.gate === "G11" && result.delegatedTo) return result;
+  const verdict = evaluateGateStatus(
+    { gate: result.gate, status: result.status, reason: result.reason },
+    d.policy.gateDeclarations,
+    { stage: d.options.stage, leg: d.leg },
+  );
+  if (!verdict.ok) {
+    return { gate: result.gate, status: "fail", kind: "policy-refusal", reason: verdict.reason };
+  }
+  return { ...result, status: verdict.status, reason: verdict.reason };
+}
+
+function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): DirectGateContext {
+  const sources = fullTreeForKnip
+    ? d.candidateFiles
+    : d.candidateFiles.filter((f) => matchesAny(d.policy.mutation.scope, f));
+  const tests = d.candidateFiles.filter((f) => f.startsWith("test/") && /\.test\.[cm]?[jt]sx?$/u.test(f));
+  const baseTestArgv = d.options.testArgv ?? ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"];
+  const testArgv =
+    d.options.stage === "nightly" && !baseTestArgv.includes("--no-cache")
+      ? [...baseTestArgv, "--no-cache"]
+      : baseTestArgv;
+  return {
+    root: d.options.root,
+    scanRoot: d.scanRoot,
+    baseSha: d.options.baseSha,
+    stage: d.options.stage,
+    leg: d.leg,
+    host: d.options.host,
+    env: d.env,
+    now: d.now,
+    tools: d.policy.tools,
+    g11Delegations: d.policy.g11Delegations,
+    gateDeclarations: d.policy.gateDeclarations,
+    ruleDeclarations: d.policy.ruleDeclarations,
+    sourceFiles: sources,
+    testFiles: tests,
+    typecheckArgv: d.options.typecheckArgv,
+    testArgv,
+    timeoutMs: d.options.timeoutMs,
+  };
+}
+
+function resolveSafeCoverageReportPath(
+  root: string,
+  requested: string | undefined,
+): { ok: true; path: string } | { ok: false; kind: "policy-refusal" | "incomplete-report"; reason: string } {
+  const canonicalRoot = realpathSync(root);
+  const allowedPrefix = `${join(canonicalRoot, ".superman-ci")}${sep}`;
+  const candidate =
+    requested !== undefined ? resolve(root, requested) : join(root, ".superman-ci", "coverage-summary.json");
+  const stat = lstatSync(candidate, { throwIfNoEntry: false });
+  if (!stat) {
+    return { ok: false, kind: "incomplete-report", reason: "G2: missing coverage summary report" };
+  }
+  if (!stat.isFile()) {
+    return {
+      ok: false,
+      kind: "policy-refusal",
+      reason: "G2: coverage summary report must be a regular file (not symlink)",
+    };
+  }
+  const canonicalFile = realpathSync(candidate);
+  if (!canonicalFile.startsWith(allowedPrefix)) {
+    return {
+      ok: false,
+      kind: "policy-refusal",
+      reason: "G2: coverage summary report must stay inside .superman-ci",
+    };
+  }
+  return { ok: true, path: canonicalFile };
+}
+
+function validateCoverageSummaryShape(
+  report: Record<string, unknown>,
+  startedMs: number,
+): ReceiptResultInput | undefined {
+  if (report.generatedAt !== undefined) {
+    const genMs = typeof report.generatedAt === "string" ? Date.parse(report.generatedAt) : Number.NaN;
+    if (!Number.isFinite(genMs) || genMs < startedMs - COVERAGE_FRESHNESS_WINDOW_MS) {
+      return {
+        gate: "G2",
+        status: "fail",
+        kind: "stale-report",
+        reason: `G2: stale or invalid coverage summary generatedAt (${String(report.generatedAt)})`,
+      };
+    }
+  }
+  if (!Array.isArray(report.inventories)) {
+    return {
+      gate: "G2",
+      status: "fail",
+      kind: "incomplete-report",
+      reason: "G2: coverage summary missing inventories array",
+    };
+  }
+  const validEntries = report.inventories.every((item) => {
+    const obj = asObject(item);
+    return (
+      obj !== undefined &&
+      nonEmptyText(obj.name) !== undefined &&
+      Array.isArray(obj.expectedFiles) &&
+      Array.isArray(obj.reportedFiles) &&
+      asObject(obj.totals) !== undefined
+    );
+  });
+  if (!validEntries) {
+    return {
+      gate: "G2",
+      status: "fail",
+      kind: "incomplete-report",
+      reason: "G2: coverage summary contains malformed inventory entry",
+    };
+  }
+  return undefined;
+}
+
+function checkCoverageSummary(
+  d: GateDispatchContext,
+  covPolicy: CoverageInventoryPolicy,
+  inventories: Record<string, string[]>,
+  startedMs: number,
+): ReceiptResultInput | undefined {
+  const safePath = resolveSafeCoverageReportPath(d.options.root, d.env.SUPERMAN_COVERAGE_REPORT);
+  if (!safePath.ok) {
+    return { gate: "G2", status: "fail", kind: safePath.kind, reason: safePath.reason };
+  }
+  const repRes = readJsonStrict(safePath.path);
+  if (!repRes.ok) {
+    return { gate: "G2", status: "fail", kind: "incomplete-report", reason: "G2: malformed coverage summary JSON" };
+  }
+  const report = repRes.value as Record<string, unknown>;
+  const shapeErr = validateCoverageSummaryShape(report, startedMs);
+  if (shapeErr) return shapeErr;
+  const evaluated = evaluateCoverageReport({
+    policy: covPolicy,
+    mode: d.options.stage === "nightly" ? "nightly" : "full",
+    outputDir: typeof report.outputDir === "string" ? report.outputDir : dirname(safePath.path),
+    reusedFiles: report.reusedFiles === undefined ? 0 : Number(report.reusedFiles),
+    inventories: report.inventories as CoverageReportInput["inventories"],
+  });
+  if (!evaluated.ok) {
+    return { gate: "G2", status: "fail", kind: "policy-refusal", reason: `G2: ${evaluated.errors.join("; ")}` };
+  }
+  d.coverage = { actualMode: evaluated.actualMode, inventories };
+  return undefined;
+}
+
+async function runStageG2(d: GateDispatchContext): Promise<ReceiptResultInput> {
+  const startedMs = d.now().getTime();
+  const baseRes = await runG2TypecheckAndTests(buildDirectCtx(d));
+  if (baseRes.status !== "pass") return enforceDeclaredOutcome(baseRes, d);
+  const covPolicyRes = readJsonStrict(join(d.scanRoot, ".superman/ci/coverage.json"));
+  if (!covPolicyRes.ok) {
+    return { gate: "G2", status: "fail", kind: "policy-refusal", reason: `G2: ${covPolicyRes.reason}` };
+  }
+  if (!covPolicyRes.value) return baseRes;
+  const parsedPolicy = parseCoverageInventoryPolicy(covPolicyRes.value);
+  if (!parsedPolicy.ok) {
+    return { gate: "G2", status: "fail", kind: "policy-refusal", reason: `G2: ${parsedPolicy.errors.join("; ")}` };
+  }
+  const invCheck = validateCoverageInventory({
+    policy: parsedPolicy.policy,
+    trackedFiles: d.candidateFiles,
+    readFile: (rel) => (existsSync(join(d.scanRoot, rel)) ? readFileSync(join(d.scanRoot, rel), "utf8") : undefined),
+  });
+  if (!invCheck.ok) {
+    return { gate: "G2", status: "fail", kind: "incomplete-report", reason: `G2: ${invCheck.errors.join("; ")}` };
+  }
+  const summaryErr = checkCoverageSummary(d, parsedPolicy.policy, invCheck.inventories, startedMs);
+  return summaryErr ?? baseRes;
+}
+
+function readCandidateProposedJscpdPct(
+  scanRoot: string,
+): { ok: true; proposedPct?: number } | { ok: false; reason: string } {
+  const ratchetPath = join(scanRoot, "superman.ratchet.json");
+  if (!existsSync(ratchetPath)) return { ok: true };
+  const parsed = readQualityRecord(readFileSync(ratchetPath, "utf8"));
+  if (!parsed.ok) {
+    return { ok: false, reason: `G5: malformed candidate superman.ratchet.json: ${parsed.errors.join("; ")}` };
+  }
+  const proposedPct = "profiles" in parsed.record ? parsed.record.profiles.product?.jscpdPct : parsed.record.jscpdPct;
+  return { ok: true, proposedPct };
+}
+
+async function runStageG5(d: GateDispatchContext): Promise<ReceiptResultInput> {
+  const corpusFiles = d.candidateFiles.filter((f) => matchesAny([d.policy.duplication.corpus], f));
+  if (corpusFiles.length === 0) {
+    return enforceDeclaredOutcome(
+      { gate: "G5", status: "n/a", reason: "no source files in declared duplication corpus" },
+      d,
+    );
+  }
+  const candRatchet = readCandidateProposedJscpdPct(d.scanRoot);
+  if (!candRatchet.ok) {
+    return { gate: "G5", status: "fail", kind: "policy-refusal", reason: candRatchet.reason };
+  }
+  const proposedPct =
+    d.changedFiles.includes("superman.ratchet.json") || candRatchet.proposedPct !== d.baselinePct
+      ? candRatchet.proposedPct
+      : undefined;
+  const outcome = await evaluateFullCorpusDuplication({
+    snapshot: d.scanRoot,
+    corpusFiles,
+    expectedVersion: d.policy.tools.jscpd ?? "5.4.2",
+    minTokens: d.policy.duplication.minTokens,
+    minLines: d.policy.duplication.minLines,
+    baselinePct: d.baselinePct,
+    proposedPct,
+    host: d.options.host,
+    env: d.env,
+    now: d.now,
+    timeoutMs: d.options.timeoutMs,
+  });
+  if (!outcome.ok) {
+    return { gate: "G5", status: "fail", kind: outcome.kind, reason: outcome.reason, toolVersion: outcome.toolVersion };
+  }
+  return {
+    gate: "G5",
+    status: "pass",
+    toolVersion: outcome.toolVersion,
+    metrics: { jscpdPct: outcome.percentage, clones: outcome.clones.length, sources: outcome.sources },
+  };
+}
+
+async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultInput> {
+  const outcome = await executeStageG6({
+    root: d.options.root,
+    scanRoot: d.scanRoot,
+    stage: d.options.stage,
+    leg: d.leg,
+    baseSha: d.options.baseSha,
+    headSha: d.hbmCtx.headSha,
+    testedMergeSha: d.hbmCtx.testedMergeSha,
+    evaluatedSha: d.options.evaluatedSha,
+    mutationLane: d.options.mutationLane,
+    broadAudit: d.options.broadAudit,
+    releaseRevision: d.options.releaseRevision,
+    approvers: d.options.approvers,
+    baseFiles: d.baseFiles,
+    candidateFiles: d.candidateFiles,
+    changedFiles: d.changedFiles,
+    policyInputs: d.policy.policyInputs,
+    tools: d.policy.tools,
+    mutationPolicy: d.policy.mutation,
+    gateDeclarations: d.policy.gateDeclarations,
+    baseBroadProfile: d.baseBroadProfile,
+    host: d.options.host,
+    env: d.env,
+    now: d.now,
+    timeoutMs: d.options.timeoutMs,
+    readGitBlob: async (sha, path) => {
+      const res = await gitOut(d.options.root, ["show", `${sha}:${path}`], d.gitTarget);
+      return res.ok ? res.stdout : undefined;
+    },
+    readUnifiedDiff: async (file) => {
+      const res = await gitOut(
+        d.options.root,
+        ["diff", "--unified=0", "--no-renames", d.options.baseSha, d.options.evaluatedSha, "--", file],
+        d.gitTarget,
+      );
+      return res.ok ? res.stdout : undefined;
+    },
+    materializeBaseSnapshot: async (_files, targetSha) => {
+      let snapshotFiles = d.baseFiles;
+      if (targetSha !== d.options.baseSha) {
+        const tree = await listTreeFiles(d.options.root, targetSha, d.gitTarget);
+        if (!tree.ok) return undefined;
+        snapshotFiles = tree.files;
+      }
+      const snap = await materializeSnapshot(d.options.root, targetSha, snapshotFiles, d.gitTarget);
+      if (snap) d.tempDirs.push(snap);
+      return snap;
+    },
+  });
+  d.quality = outcome.quality;
+  d.broadAudit = outcome.broadAudit;
+  return outcome.result;
+}
+
+async function dispatchPolicyGate(gate: "G4" | "G8" | "G9", d: GateDispatchContext): Promise<ReceiptResultInput> {
+  if (d.options.stage === "nightly") {
+    return enforceDeclaredOutcome({ gate, status: "n/a", reason: "post-merge run on main" }, d);
+  }
+  if (!d.options.evaluatePolicyGate) {
+    return { gate, status: "fail", kind: "skipped-required-work", reason: `${gate}: policy gate evaluator not wired` };
+  }
+  return enforceDeclaredOutcome(await d.options.evaluatePolicyGate(gate), d);
+}
+
+async function runStageG1(d: GateDispatchContext): Promise<ReceiptResultInput> {
+  const res = await runG1Archgate(buildDirectCtx(d));
+  const unarmed = (res.evidence as { unarmed?: { rule: string; reason: string }[] } | undefined)?.unarmed;
+  if (unarmed) d.unarmed.push(...unarmed);
+  return enforceDeclaredOutcome(res, d);
+}
+
+const STAGE_HANDLERS: Record<string, (d: GateDispatchContext) => Promise<ReceiptResultInput> | ReceiptResultInput> = {
+  G1: runStageG1,
+  G2: runStageG2,
+  G3: async (d) => enforceDeclaredOutcome(await runG3Knip(buildDirectCtx(d, true)), d),
+  G4: (d) => dispatchPolicyGate("G4", d),
+  G5: runStageG5,
+  G6: runStageG6Wrapper,
+  G7: async (d) => enforceDeclaredOutcome(await runG7Skills(buildDirectCtx(d)), d),
+  G8: (d) => dispatchPolicyGate("G8", d),
+  G9: (d) => dispatchPolicyGate("G9", d),
+  G10: async (d) => enforceDeclaredOutcome(await runG10Biome(buildDirectCtx(d)), d),
+  G11: async (d) => enforceDeclaredOutcome(await runG11Trivy(buildDirectCtx(d)), d),
+  G12: (d) => enforceDeclaredOutcome(runG12Wiki(buildDirectCtx(d)), d),
+};
+
+async function dispatchSingleGate(gate: string, d: GateDispatchContext): Promise<ReceiptResultInput> {
+  if (Object.hasOwn(STAGE_HANDLERS, gate)) return STAGE_HANDLERS[gate](d);
+  return { gate, status: "fail", kind: "policy-refusal", reason: `unsupported gate ${gate}` };
+}
+
+function buildExecutionIdentity(
+  stage: QualityStage,
+  evaluatedSha: string,
+  leg: string,
+  env: Record<string, string | undefined>,
+): Record<string, unknown> {
+  const rawRunId = Number(env.GITHUB_RUN_ID ?? "1");
+  const runId = Number.isSafeInteger(rawRunId) && rawRunId > 0 ? rawRunId : 1;
+  const rawAttempt = Number(env.GITHUB_RUN_ATTEMPT ?? "1");
+  const attempt = Number.isSafeInteger(rawAttempt) && rawAttempt > 0 ? rawAttempt : 1;
+  const artifactName = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(evaluatedSha)
+    ? formatCiArtifactName({ runId, attempt, evaluatedSha, leg })
+    : `superman-receipt-${runId}-${attempt}-${evaluatedSha}-${leg}`;
+  return {
+    stage: `gate.${stage}`,
+    runId: env.GITHUB_RUN_ID ?? "local",
+    attempt,
+    leg,
+    platform: `${process.platform}-${process.arch}`,
+    artifactName,
+  };
+}
+
+function buildRuntimeIdentity(): Record<string, unknown> {
+  const denoVersion = hostRuntimeVersion();
+  if (denoVersion) return { host: "deno", version: denoVersion, nodeCompat: process.versions.node };
+  return { host: "node", version: process.versions.node };
+}
+
+function checkNightlyPreconditions(
+  options: StageQualityOptions,
+  env: Record<string, string | undefined>,
+): string | undefined {
+  if (options.stage !== "nightly") return undefined;
+  const expectedBranch = options.baseBranch ?? "main";
+  if (options.branch !== expectedBranch) {
+    return `gate nightly: must run on ${expectedBranch}, not ${options.branch || "detached HEAD"}`;
+  }
+  if (env.GITHUB_ACTIONS === "true") {
+    if (env.GITHUB_EVENT_NAME !== "schedule" && env.GITHUB_EVENT_NAME !== "workflow_dispatch") {
+      return `gate nightly: CI event must be schedule or workflow_dispatch, not ${String(env.GITHUB_EVENT_NAME)}`;
+    }
+    if (env.GITHUB_SHA !== options.evaluatedSha) {
+      return `gate nightly: CI GITHUB_SHA=${String(env.GITHUB_SHA)} does not match evaluatedSha ${options.evaluatedSha}`;
+    }
+  }
+  return undefined;
+}
+
+function collectReceiptDeclarations(
+  results: readonly ReceiptResultInput[],
+  stage: QualityStage,
+  leg: string,
+): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const r of results) {
+    if (r.status === "n/a" || r.status === "unarmed") {
+      out.push({
+        gate: r.gate,
+        stage,
+        leg,
+        status: r.status,
+        reason: r.reason,
+        ...(r.delegatedTo ? { delegatedTo: r.delegatedTo } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+function toReceiptResults(results: readonly ReceiptResultInput[]): ReceiptResult[] {
+  return results.map((r) => ({ gate: r.gate, status: r.status ?? "fail", reason: r.reason, target: r.target }));
+}
+
+function computeVerdict(
+  results: readonly ReceiptResultInput[],
+  inputIntegrity: InputIntegrityRecord,
+): { verdict: "pass" | "fail" | "deferred"; code: 0 | 1 } {
+  if (results.some((r) => r.status === "fail") || inputIntegrity.status === "fail") {
+    return { verdict: "fail", code: 1 };
+  }
+  if (results.some((r) => r.status === "deferred")) return { verdict: "deferred", code: 0 };
+  if (!results.some((r) => r.status === "pass")) return { verdict: "fail", code: 1 };
+  return { verdict: "pass", code: 0 };
+}
+
+function collectToolVersions(results: readonly ReceiptResultInput[]): Record<string, string> {
+  const tools: Record<string, string> = {};
+  for (const r of results) {
+    if (r.toolVersion) tools[r.gate] = r.toolVersion;
+  }
+  return tools;
+}
+
+type StageMeta = {
+  stage: QualityStage;
+  leg: string;
+  scoped: boolean;
+  executionIdentity: Record<string, unknown>;
+  runtimeIdentity: Record<string, unknown>;
+  hbmCtx: { baseSha: string; headSha: string; testedMergeSha: string; leg: string };
+};
+
+type EvaluatedIntegrity =
+  | { status: "pass"; scope: "gate-inputs" | "whole-tree" }
+  | { status: "fail"; scope: "gate-inputs" | "whole-tree"; reason: string };
+
+function failStageOutcome(
+  r: { gate: string; status: "fail"; kind: "policy-refusal" | "incomplete-report"; reason: string },
+  selected: string[],
+  inputIntegrity: InputIntegrityRecord,
+  meta: StageMeta,
+): StageQualityOutcome {
+  return {
+    results: [r],
+    selected,
+    declarations: [],
+    unarmed: [],
+    inputIntegrity,
+    executionIdentity: meta.executionIdentity,
+    runtimeIdentity: meta.runtimeIdentity,
+    tools: {},
+    annotations: formatCiAnnotations([r], meta.hbmCtx),
+    satisfiesFullBar: false,
+    verdict: "fail",
+    code: 1,
+    stdout: "",
+    stderr: line(r.reason),
+  };
+}
+
+function evaluateIntegrityRecord(
+  scope: "gate-inputs" | "whole-tree",
+  before: { ok: true; stdout: string } | { ok: false; reason: string },
+  after: { ok: true; stdout: string } | { ok: false; reason: string },
+): EvaluatedIntegrity {
+  if (!before.ok) return { status: "fail", scope, reason: `cannot inspect ${scope} before gate run: ${before.reason}` };
+  if (!after.ok) return { status: "fail", scope, reason: `cannot inspect ${scope} after gate run: ${after.reason}` };
+  if (before.stdout.length > 0) return { status: "fail", scope, reason: `${scope} dirty before gate run` };
+  if (before.stdout !== after.stdout) return { status: "fail", scope, reason: `${scope} mutated during gate run` };
+  return { status: "pass", scope };
+}
+
+function finalizeStageOutcome(
+  params: { selected: string[]; results: ReceiptResultInput[]; inputIntegrity: EvaluatedIntegrity },
+  d: GateDispatchContext,
+  meta: StageMeta,
+): StageQualityOutcome {
+  const { selected, results, inputIntegrity } = params;
+  const accounting = assertCompleteAccounting(
+    selected,
+    results.map((r) => r.gate),
+  );
+  if (!accounting.ok) {
+    results.push({ gate: meta.stage, status: "fail", kind: "incomplete-report", reason: accounting.errors.join("; ") });
+  }
+  const { verdict, code } = computeVerdict(results, inputIntegrity);
+  const stdoutLines = results.filter((r) => r.status !== "fail").map((r) => `${r.gate}: ${r.status}`);
+  const stderrLines = results.filter((r) => r.status === "fail").map((r) => r.reason ?? `${r.gate}: fail`);
+  if (inputIntegrity.status === "fail") stderrLines.push(inputIntegrity.reason);
+  return {
+    results,
+    selected,
+    declarations: collectReceiptDeclarations(results, meta.stage, meta.leg),
+    unarmed: d.unarmed,
+    inputIntegrity,
+    executionIdentity: meta.executionIdentity,
+    runtimeIdentity: meta.runtimeIdentity,
+    tools: collectToolVersions(results),
+    coverage: d.coverage,
+    quality: d.quality,
+    broadAudit: d.broadAudit,
+    annotations: formatCiAnnotations(toReceiptResults(results), meta.hbmCtx),
+    satisfiesFullBar: !meta.scoped && verdict === "pass",
+    verdict,
+    code,
+    stdout: stdoutLines.length ? `${stdoutLines.join("\n")}\n` : "",
+    stderr: stderrLines.length ? `${stderrLines.join("\n")}\n` : "",
+  };
+}
+
+async function runSelectedGates(selected: readonly string[], d: GateDispatchContext): Promise<ReceiptResultInput[]> {
+  const results = new Map<string, ReceiptResultInput>();
+  for (const pre of ["G4", "G8"] as const) {
+    if (selected.includes(pre)) results.set(pre, await dispatchSingleGate(pre, d));
+  }
+  for (const gate of selected) {
+    if (!results.has(gate)) results.set(gate, await dispatchSingleGate(gate, d));
+  }
+  return selected.map((g) => results.get(g) as ReceiptResultInput);
+}
+
+async function loadGitTreesAndDiff(
+  options: StageQualityOptions,
+  gitTarget: GitTarget,
+): Promise<
+  { ok: true; baseFiles: string[]; candidateFiles: string[]; changedFiles: string[] } | { ok: false; reason: string }
+> {
+  const [baseTree, candTree, diffRes] = await Promise.all([
+    listTreeFiles(options.root, options.baseSha, gitTarget),
+    listTreeFiles(options.root, options.evaluatedSha, gitTarget),
+    listChangedFiles(options.root, options.baseSha, options.evaluatedSha, gitTarget),
+  ]);
+  if (!baseTree.ok) return baseTree;
+  if (!candTree.ok) return candTree;
+  if (!diffRes.ok) return diffRes;
+  return { ok: true, baseFiles: baseTree.files, candidateFiles: candTree.files, changedFiles: diffRes.files };
+}
+
+function preflightSnapshotPolicy(
+  scanRoot: string,
+  options: StageQualityOptions,
+  env: Record<string, string | undefined>,
+  meta: StageMeta,
+): { ok: true; policy: ParsedBootstrapPolicy } | { ok: false; outcome: StageQualityOutcome } {
+  const integrityScope: "gate-inputs" | "whole-tree" = options.stage === "pre-pr" ? "gate-inputs" : "whole-tree";
+  const stageGate = options.gate ?? options.stage;
+  const toolAssetsCheck = verifyToolAssetsAdmission(scanRoot, options.stage, meta.leg, env);
+  if (!toolAssetsCheck.ok) {
+    const assetGate = options.gate ?? "G1";
+    return {
+      ok: false,
+      outcome: failStageOutcome(
+        { gate: assetGate, status: "fail", kind: "policy-refusal", reason: toolAssetsCheck.reason },
+        [assetGate],
+        { status: "pass", scope: integrityScope },
+        meta,
+      ),
+    };
+  }
+  const loadedPolicy = loadBootstrapPolicy(scanRoot, meta.leg);
+  if (!loadedPolicy.ok) {
+    return {
+      ok: false,
+      outcome: failStageOutcome(
+        { gate: stageGate, status: "fail", kind: "policy-refusal", reason: loadedPolicy.reason },
+        [stageGate],
+        { status: "pass", scope: integrityScope },
+        meta,
+      ),
+    };
+  }
+  return { ok: true, policy: loadedPolicy.policy };
+}
+
+function buildStageMeta(options: StageQualityOptions, env: Record<string, string | undefined>, leg: string): StageMeta {
+  return {
+    stage: options.stage,
+    leg,
+    scoped: Boolean(options.gate),
+    executionIdentity: buildExecutionIdentity(options.stage, options.evaluatedSha, leg, env),
+    runtimeIdentity: buildRuntimeIdentity(),
+    hbmCtx: {
+      baseSha: options.baseSha,
+      headSha: options.headSha ?? options.evaluatedSha,
+      testedMergeSha: options.testedMergeSha ?? options.evaluatedSha,
+      leg,
+    },
+  };
+}
+
+async function executePreparedStage(params: {
+  options: StageQualityOptions;
+  scanRoot: string;
+  env: Record<string, string | undefined>;
+  now: () => Date;
+  meta: StageMeta;
+  gitTarget: GitTarget;
+  trees: { baseFiles: string[]; candidateFiles: string[]; changedFiles: string[] };
+  tempDirs: string[];
+}): Promise<StageQualityOutcome> {
+  const { options, scanRoot, env, now, meta, gitTarget, trees, tempDirs } = params;
+  const integrityScope: "gate-inputs" | "whole-tree" = options.stage === "pre-pr" ? "gate-inputs" : "whole-tree";
+  const preflight = preflightSnapshotPolicy(scanRoot, options, env, meta);
+  if (!preflight.ok) return preflight.outcome;
+  const readBaseBlob = async (path: string) => {
+    const res = await gitOut(options.root, ["show", `${options.baseSha}:${path}`], gitTarget);
+    return res.ok ? res.stdout : undefined;
+  };
+  const [beforeStatus, baseRatchet] = await Promise.all([
+    captureStatusSnapshot(options.root, integrityScope, preflight.policy.policyInputs, gitTarget),
+    readBaseRatchet(trees.baseFiles, readBaseBlob),
+  ]);
+  if (!baseRatchet.ok) {
+    const gate = options.gate ?? options.stage;
+    return failStageOutcome(
+      { gate, status: "fail", kind: "policy-refusal", reason: baseRatchet.reason },
+      [gate],
+      { status: "fail", scope: integrityScope, reason: baseRatchet.reason },
+      meta,
+    );
+  }
+  const selected = options.gate ? [options.gate] : preflight.policy.stageGates[options.stage];
+  const d: GateDispatchContext = {
+    options,
+    policy: preflight.policy,
+    scanRoot,
+    leg: meta.leg,
+    hbmCtx: meta.hbmCtx,
+    now,
+    env,
+    gitTarget,
+    baseFiles: trees.baseFiles,
+    candidateFiles: trees.candidateFiles,
+    changedFiles: trees.changedFiles,
+    baselinePct: baseRatchet.baselinePct,
+    baseBroadProfile: baseRatchet.broadProfile,
+    unarmed: [],
+    tempDirs,
+  };
+  const results = await runSelectedGates(selected, d);
+  const afterStatus = await captureStatusSnapshot(
+    options.root,
+    integrityScope,
+    preflight.policy.policyInputs,
+    gitTarget,
+  );
+  const inputIntegrity = evaluateIntegrityRecord(integrityScope, beforeStatus, afterStatus);
+  return finalizeStageOutcome({ selected, results, inputIntegrity }, d, meta);
+}
+
+/** Executes full-stage or single quality gate evaluation for `pre-pr`, `ci`, and `nightly`. */
+export async function evaluateFullStageQuality(options: StageQualityOptions): Promise<StageQualityOutcome> {
+  const env = options.env ?? process.env;
+  const now = options.now ?? (() => new Date());
+  const leg = options.leg ?? resolveCurrentLeg(env);
+  const integrityScope: "gate-inputs" | "whole-tree" = options.stage === "pre-pr" ? "gate-inputs" : "whole-tree";
+  const meta = buildStageMeta(options, env, leg);
+  const stageGate = options.gate ?? options.stage;
+  const nightlyErr = checkNightlyPreconditions(options, env);
+  if (nightlyErr) {
+    return failStageOutcome(
+      { gate: stageGate, status: "fail", kind: "policy-refusal", reason: nightlyErr },
+      [stageGate],
+      { status: "fail", scope: integrityScope, reason: nightlyErr },
+      meta,
+    );
+  }
+  const gitTarget: GitTarget = { host: options.host, env };
+  const trees = await loadGitTreesAndDiff(options, gitTarget);
+  if (!trees.ok) {
+    return failStageOutcome(
+      { gate: stageGate, status: "fail", kind: "policy-refusal", reason: trees.reason },
+      [stageGate],
+      { status: "fail", scope: integrityScope, reason: trees.reason },
+      meta,
+    );
+  }
+  const tempDirs: string[] = [];
+  const ownedSnap =
+    options.stage === "pre-pr"
+      ? await materializeSnapshot(options.root, options.evaluatedSha, trees.candidateFiles, gitTarget)
+      : undefined;
+  if (options.stage === "pre-pr" && !ownedSnap) {
+    const reason = "pre-pr: failed to materialize evaluated commit snapshot";
+    return failStageOutcome(
+      { gate: stageGate, status: "fail", kind: "incomplete-report", reason },
+      [stageGate],
+      { status: "fail", scope: integrityScope, reason },
+      meta,
+    );
+  }
+  if (ownedSnap) tempDirs.push(ownedSnap);
+  try {
+    return await executePreparedStage({
+      options,
+      scanRoot: ownedSnap ?? options.root,
+      env,
+      now,
+      meta,
+      gitTarget,
+      trees,
+      tempDirs,
+    });
+  } finally {
+    for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+  }
+}

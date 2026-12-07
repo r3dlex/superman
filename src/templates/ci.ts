@@ -20,12 +20,38 @@ type CiPlatform = {
   tools: Record<string, string>;
 };
 
+type CiCoveragePolicy = {
+  minimum: {
+    lines: number;
+    statements: number;
+    branches: number;
+    functions: number;
+  };
+  target: 100;
+};
+
+type CiBroadMutationPolicy = {
+  canonicalPlatform: "linux-x64";
+  weeklyCron: string;
+  nativeBoundaryChecks: boolean;
+};
+
+type CiJobLocalTool = {
+  name: string;
+  version: string;
+  sha256: string;
+  destDir: string;
+};
+
 export type CiProfile = {
   version: 1;
   repository: string;
   scheduleCron: string;
-  actions: { checkout: string };
+  actions: { checkout: string; uploadArtifact?: string };
   profiles: CiPlatform[];
+  coverage?: CiCoveragePolicy;
+  broadMutation?: CiBroadMutationPolicy;
+  jobLocalTools?: CiJobLocalTool[];
 };
 
 export type RequiredCheck = { workflow: string; job: string; app: string };
@@ -40,10 +66,21 @@ const PLATFORM_SPECS: Record<CiPlatform["id"], { os: CiPlatform["os"]; arch: CiP
   "linux-arm64": { os: "linux", arch: "arm64" },
 };
 const REQUIRED_TOOLS = ["archgate", "biome", "deno", "lefthook", "node", "pnpm", "trivy", "tsrs"];
+const COVERAGE_METRICS = ["lines", "statements", "branches", "functions"] as const;
 const HOSTED = /^(?:ubuntu|macos|windows)-(?:latest|\d)/iu;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
 const SHA = /^[a-f0-9]{40}$/u;
-const CRON = /^\d{1,2} \d{1,2} \* \* \*$/u;
+const SHA256 = /^[a-f0-9]{64}$/u;
+const DEFAULT_UPLOAD_ARTIFACT_SHA = "cf430e030ddbb5b0abf93d22962f4752f3646cd9";
+const SAFE_TOOL_NAME = /^[a-z0-9][a-z0-9._-]*$/u;
+const SAFE_TOOL_VERSION = /^[0-9A-Za-z._+-]+$/u;
+const SAFE_DEST_SUBPATH = /^[A-Za-z0-9._/-]+$/u;
+const EXPR_PREFIX = `${"$"}{{`;
+const RUNNER_TEMP_PREFIX = `${EXPR_PREFIX} runner.temp }}/`;
+
+function ghaExpr(expression: string): string {
+  return `${EXPR_PREFIX} ${expression} }}`;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -53,15 +90,31 @@ function text(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "" && !/[\r\n]/u.test(value);
 }
 
+function isValidCron(value: unknown, weekly: boolean): boolean {
+  if (!text(value)) return false;
+  const parts = value.split(" ");
+  if (parts.length !== 5) return false;
+  const [minute, hour, dom, month, dow] = parts;
+  if (!/^\d{1,2}$/u.test(minute) || !/^\d{1,2}$/u.test(hour)) return false;
+  if (Number(minute) > 59 || Number(hour) > 23 || dom !== "*" || month !== "*") return false;
+  return weekly ? /^[0-6]$/u.test(dow) : dow === "*";
+}
+
 function headerErrors(value: Partial<CiProfile>): string[] {
   const errors: string[] = [];
   if (value.version !== 1) errors.push("ci profile: version must be 1");
   if (!REPO.test(String(value.repository))) errors.push("ci profile: repository is required as owner/name");
-  if (!text(value.scheduleCron) || !CRON.test(value.scheduleCron)) {
+  if (!isValidCron(value.scheduleCron, false)) {
     errors.push("ci profile: scheduleCron must be a five-field cron expression");
   }
   if (!text(value.actions?.checkout) || !SHA.test(value.actions.checkout)) {
     errors.push("ci profile: actions.checkout must be a full 40-character SHA");
+  }
+  if (
+    value.actions?.uploadArtifact !== undefined &&
+    (!text(value.actions.uploadArtifact) || !SHA.test(value.actions.uploadArtifact))
+  ) {
+    errors.push("ci profile: actions.uploadArtifact must be a full 40-character SHA");
   }
   return errors;
 }
@@ -82,22 +135,26 @@ function toolErrors(
   return errors;
 }
 
-function labelErrors(id: CiPlatform["id"], platform: CiPlatform): string[] {
+function platformSpecErrors(id: CiPlatform["id"], platform: CiPlatform): string[] {
   const errors: string[] = [];
   const expected = PLATFORM_SPECS[id];
   if (!text(platform.check)) errors.push(`ci profile: ${id}: check name is required`);
   if (platform.os !== "macos" && platform.os !== "linux") errors.push(`ci profile: ${id}: os is required`);
-  else if (platform.os !== expected.os)
+  else if (platform.os !== expected.os) {
     errors.push(`ci profile: ${id}: os ${platform.os} does not match ${expected.os}`);
+  }
   if (platform.arch !== "arm64" && platform.arch !== "x64") errors.push(`ci profile: ${id}: arch is required`);
   else if (platform.arch !== expected.arch) {
     errors.push(`ci profile: ${id}: arch ${platform.arch} does not match ${expected.arch}`);
   }
-  if (!Array.isArray(platform.runsOn) || platform.runsOn.length === 0) {
-    return [...errors, `ci profile: ${id}: runsOn is required`];
-  }
+  return errors;
+}
+
+function runsOnErrors(id: CiPlatform["id"], runsOn: unknown): string[] {
+  if (!Array.isArray(runsOn) || runsOn.length === 0) return [`ci profile: ${id}: runsOn is required`];
+  const errors: string[] = [];
   let selfHosted = false;
-  for (const label of platform.runsOn) {
+  for (const label of runsOn) {
     if (!text(label)) {
       errors.push(`ci profile: ${id}: runsOn labels must be non-empty single-line strings`);
       continue;
@@ -111,7 +168,7 @@ function labelErrors(id: CiPlatform["id"], platform: CiPlatform): string[] {
 }
 
 function runnerErrors(id: CiPlatform["id"], platform: CiPlatform): string[] {
-  const errors = labelErrors(id, platform);
+  const errors = [...platformSpecErrors(id, platform), ...runsOnErrors(id, platform.runsOn)];
   if (!text(platform.runnerGroup)) errors.push(`ci profile: ${id}: runnerGroup is required`);
   if (!text(platform.access)) errors.push(`ci profile: ${id}: access is required`);
   return errors;
@@ -138,20 +195,98 @@ function inventoryErrors(id: string, platform: CiPlatform): string[] {
   return [];
 }
 
-/**
- * Every missing or unapproved fact, one line each. An empty array is the
- * only shape that may render a workflow.
- */
-export function ciProfileErrors(profile: unknown, lockTools: Record<string, string>): string[] {
-  if (!isRecord(profile)) return ["ci profile: expected an object"];
-  const value = profile as Partial<CiProfile>;
-  const errors = headerErrors(value);
-  if (!Array.isArray(value.profiles) || value.profiles.length !== REQUIRED_PLATFORMS.length) {
-    return [...errors, "ci profile: exactly the three native platform profiles are required"];
+function coverageErrors(raw: unknown): string[] {
+  if (!isRecord(raw)) return ["ci profile: coverage must be an object"];
+  const errors: string[] = [];
+  if (raw.target !== 100) errors.push("ci profile: coverage.target must be 100");
+  if (!isRecord(raw.minimum)) return [...errors, "ci profile: coverage.minimum must be an object"];
+  for (const metric of COVERAGE_METRICS) {
+    const value = raw.minimum[metric];
+    if (!Number.isFinite(value) || (value as number) < 90 || (value as number) > 100) {
+      errors.push(`ci profile: coverage.minimum.${metric} must be a number between 90 and 100`);
+    }
   }
+  return errors;
+}
+
+function broadMutationErrors(raw: unknown): string[] {
+  if (!isRecord(raw)) return ["ci profile: broadMutation must be an object"];
+  const errors: string[] = [];
+  if (raw.canonicalPlatform !== "linux-x64") {
+    errors.push("ci profile: broadMutation.canonicalPlatform must be linux-x64");
+  }
+  if (!isValidCron(raw.weeklyCron, true)) {
+    errors.push("ci profile: broadMutation.weeklyCron must be a valid weekly cron expression");
+  }
+  if (raw.nativeBoundaryChecks !== true) {
+    errors.push("ci profile: broadMutation.nativeBoundaryChecks must be true");
+  }
+  return errors;
+}
+
+function isSafeJobLocalDest(value: unknown): boolean {
+  if (!text(value) || !value.startsWith(RUNNER_TEMP_PREFIX)) return false;
+  const sub = value.slice(RUNNER_TEMP_PREFIX.length);
+  if (!SAFE_DEST_SUBPATH.test(sub) || sub.startsWith("/")) return false;
+  return !sub.split("/").includes("..");
+}
+
+function jobLocalToolVersionError(
+  name: string,
+  version: unknown,
+  lockTools: Record<string, string>,
+): string | undefined {
+  if (!text(version)) return `ci profile: jobLocalTools: ${name}: version is required`;
+  if (!SAFE_TOOL_VERSION.test(version)) {
+    return `ci profile: jobLocalTools: ${name}: version contains disallowed characters`;
+  }
+  if (!text(lockTools[name])) return `ci profile: jobLocalTools: ${name} has no reviewed pin in lock`;
+  if (lockTools[name] !== version) {
+    return `ci profile: jobLocalTools: ${name} ${version} is not the reviewed ${lockTools[name]}`;
+  }
+  return undefined;
+}
+
+function jobLocalToolEntryErrors(entry: unknown, seen: Set<string>, lockTools: Record<string, string>): string[] {
+  if (!isRecord(entry)) return ["ci profile: jobLocalTools entry must be an object"];
+  if (!text(entry.name)) return ["ci profile: jobLocalTools: tool name is required"];
+  const name = entry.name;
+  if (!SAFE_TOOL_NAME.test(name)) return [`ci profile: jobLocalTools: invalid tool name ${singleLine(name)}`];
+  const errors: string[] = [];
+  if (seen.has(name)) errors.push(`ci profile: duplicate jobLocalTools entry ${name}`);
+  seen.add(name);
+  const versionErr = jobLocalToolVersionError(name, entry.version, lockTools);
+  if (versionErr) errors.push(versionErr);
+  if (!text(entry.sha256) || !SHA256.test(entry.sha256)) {
+    errors.push(`ci profile: jobLocalTools: ${name}: sha256 must be a 64-character lowercase hex digest`);
+  }
+  if (!isSafeJobLocalDest(entry.destDir)) {
+    errors.push(`ci profile: jobLocalTools: ${name}: destDir must be a safe job-local path under runner.temp`);
+  }
+  return errors;
+}
+
+function jobLocalToolsErrors(raw: unknown, lockTools: Record<string, string>): string[] {
+  if (!Array.isArray(raw)) return ["ci profile: jobLocalTools must be an array"];
+  const errors: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) errors.push(...jobLocalToolEntryErrors(entry, seen, lockTools));
+  return errors;
+}
+
+function optionalPolicyErrors(value: Partial<CiProfile>, lockTools: Record<string, string>): string[] {
+  const errors: string[] = [];
+  if (value.coverage !== undefined) errors.push(...coverageErrors(value.coverage));
+  if (value.broadMutation !== undefined) errors.push(...broadMutationErrors(value.broadMutation));
+  if (value.jobLocalTools !== undefined) errors.push(...jobLocalToolsErrors(value.jobLocalTools, lockTools));
+  return errors;
+}
+
+function platformEntriesErrors(profiles: CiPlatform[], lockTools: Record<string, string>): string[] {
+  const errors: string[] = [];
   const seen = new Set<string>();
   const seenChecks = new Set<string>();
-  for (const platform of value.profiles) {
+  for (const platform of profiles) {
     const id = platform?.id;
     if (!REQUIRED_PLATFORMS.includes(id)) {
       errors.push(`ci profile: unknown platform ${String(id)}`);
@@ -174,6 +309,20 @@ export function ciProfileErrors(profile: unknown, lockTools: Record<string, stri
   return errors;
 }
 
+/**
+ * Every missing or unapproved fact, one line each. An empty array is the
+ * only shape that may render a workflow.
+ */
+export function ciProfileErrors(profile: unknown, lockTools: Record<string, string>): string[] {
+  if (!isRecord(profile)) return ["ci profile: expected an object"];
+  const value = profile as Partial<CiProfile>;
+  const errors = [...headerErrors(value), ...optionalPolicyErrors(value, lockTools)];
+  if (!Array.isArray(value.profiles) || value.profiles.length !== REQUIRED_PLATFORMS.length) {
+    return [...errors, "ci profile: exactly the three native platform profiles are required"];
+  }
+  return [...errors, ...platformEntriesErrors(value.profiles, lockTools)];
+}
+
 function quote(value: string): string {
   return JSON.stringify(value);
 }
@@ -182,9 +331,9 @@ function singleLine(value: unknown): string {
   return String(value).replace(/[\r\n]+/gu, " ");
 }
 
-function matrix(profile: CiProfile, withRunnerGroup: boolean): string[] {
+function matrixRows(platforms: readonly CiPlatform[], withRunnerGroup: boolean): string[] {
   const lines: string[] = ["        include:"];
-  for (const platform of profile.profiles) {
+  for (const platform of platforms) {
     lines.push(`          - check: ${quote(platform.check)}`);
     if (withRunnerGroup) lines.push(`            runnerGroup: ${quote(platform.runnerGroup)}`);
     lines.push(`            runsOn: ${JSON.stringify(platform.runsOn)}`);
@@ -200,6 +349,185 @@ function platformComment(platform: CiPlatform): string {
   return `    # ${singleLine(platform.id)}: runner group ${singleLine(platform.runnerGroup)}; access ${singleLine(platform.access)}; ${inventory}`;
 }
 
+function receiptArtifactName(leg: string): string {
+  return `superman-receipt-${ghaExpr("github.run_id")}-${ghaExpr("github.run_attempt")}-${ghaExpr("github.sha")}-${leg}`;
+}
+
+function jobEnvLines(coverage: CiCoveragePolicy | undefined, nightlyUncached: boolean): string[] {
+  const entries: string[] = [
+    `      HEAD_REF: ${ghaExpr("github.head_ref || github.ref_name")}`,
+    `      SUPERMAN_LEG: ${ghaExpr("matrix.platform")}`,
+  ];
+  if (coverage) {
+    entries.push(
+      `      SUPERMAN_COVERAGE_FLOOR_LINES: ${quote(String(coverage.minimum.lines))}`,
+      `      SUPERMAN_COVERAGE_FLOOR_STATEMENTS: ${quote(String(coverage.minimum.statements))}`,
+      `      SUPERMAN_COVERAGE_FLOOR_BRANCHES: ${quote(String(coverage.minimum.branches))}`,
+      `      SUPERMAN_COVERAGE_FLOOR_FUNCTIONS: ${quote(String(coverage.minimum.functions))}`,
+      `      SUPERMAN_COVERAGE_TARGET: ${quote(String(coverage.target))}`,
+    );
+  }
+  if (nightlyUncached) entries.push('      SUPERMAN_NIGHTLY_UNCACHED: "true"');
+  return ["    env:", ...entries];
+}
+
+function jobLocalToolSteps(tools: readonly CiJobLocalTool[] | undefined): string[] {
+  if (!tools) return [];
+  return tools.flatMap((tool) => [
+    `      - name: ${quote(`Verify job-local tool ${singleLine(tool.name)}`)}`,
+    "        env:",
+    `          TOOL_NAME: ${quote(singleLine(tool.name))}`,
+    `          TOOL_VERSION: ${quote(singleLine(tool.version))}`,
+    `          TOOL_SHA256: ${quote(singleLine(tool.sha256))}`,
+    `          TOOL_DEST: ${quote(singleLine(tool.destDir))}`,
+    "        run: |",
+    '          mkdir -p "$TOOL_DEST"',
+    "          pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile",
+    '          printf \'%s  %s/%s\\n\' "$TOOL_SHA256" "$TOOL_DEST" "$TOOL_NAME" | (command -v sha256sum >/dev/null 2>&1 && sha256sum -c - || shasum -a 256 -c -)',
+  ]);
+}
+
+function uploadReceiptSteps(uploadArtifactSha: string, artifactName: string, receiptPath: string): string[] {
+  return [
+    `      - uses: actions/upload-artifact@${uploadArtifactSha}`,
+    "        if: always()",
+    "        with:",
+    `          name: ${artifactName}`,
+    `          path: ${receiptPath}`,
+    "          include-hidden-files: true",
+    "          if-no-files-found: warn",
+  ];
+}
+
+function checkoutSteps(checkout: string, tools: readonly CiJobLocalTool[] | undefined): string[] {
+  return [
+    "    steps:",
+    `      - uses: actions/checkout@${checkout}`,
+    "        with:",
+    "          fetch-depth: 0",
+    "          persist-credentials: false",
+    ...jobLocalToolSteps(tools),
+    "      - run: superman doctor",
+  ];
+}
+
+function matrixRunsOnLines(withRunnerGroup: boolean): string[] {
+  return withRunnerGroup
+    ? ["    runs-on:", `      group: ${ghaExpr("matrix.runnerGroup")}`, `      labels: ${ghaExpr("matrix.runsOn")}`]
+    : [`    runs-on: ${ghaExpr("matrix.runsOn")}`];
+}
+
+function broadMutationCanonicalJob(
+  canonical: CiPlatform,
+  scheduleIf: string,
+  actions: { checkout: string; uploadArtifact: string },
+  tools: readonly CiJobLocalTool[] | undefined,
+): string[] {
+  const canonicalRunsOn = text(canonical.runnerGroup)
+    ? [
+        "    runs-on:",
+        `      group: ${quote(singleLine(canonical.runnerGroup))}`,
+        `      labels: ${JSON.stringify(canonical.runsOn)}`,
+      ]
+    : [`    runs-on: ${JSON.stringify(canonical.runsOn)}`];
+  return [
+    "  broad-mutation:",
+    "    name: broad-mutation (linux-x64)",
+    scheduleIf,
+    "    timeout-minutes: 120",
+    "    env:",
+    `      HEAD_REF: ${ghaExpr("github.ref_name")}`,
+    "      SUPERMAN_LEG: linux-x64",
+    ...canonicalRunsOn,
+    ...checkoutSteps(actions.checkout, tools),
+    "      - run: superman gate nightly --broad-audit --receipt .superman-ci/broad-mutation.json",
+    "        env:",
+    '          SUPERMAN_CANONICAL_PLATFORM: "linux-x64"',
+    '          SUPERMAN_NATIVE_BOUNDARY_CHECKS: "true"',
+    ...uploadReceiptSteps(
+      actions.uploadArtifact,
+      receiptArtifactName("broad-mutation-linux-x64"),
+      ".superman-ci/broad-mutation.json",
+    ),
+  ];
+}
+
+function broadMutationBoundaryJob(
+  delegated: readonly CiPlatform[],
+  scheduleIf: string,
+  withRunnerGroup: boolean,
+  actions: { checkout: string; uploadArtifact: string; tools: readonly CiJobLocalTool[] | undefined },
+): string[] {
+  return [
+    "  broad-mutation-boundary:",
+    `    name: broad-mutation-boundary (${ghaExpr("matrix.check")})`,
+    "    needs: [broad-mutation]",
+    scheduleIf,
+    "    timeout-minutes: 60",
+    "    env:",
+    `      HEAD_REF: ${ghaExpr("github.head_ref || github.ref_name")}`,
+    `      SUPERMAN_LEG: ${ghaExpr("matrix.platform")}`,
+    "    strategy:",
+    "      fail-fast: false",
+    "      matrix:",
+    ...matrixRows(delegated, withRunnerGroup),
+    ...matrixRunsOnLines(withRunnerGroup),
+    ...checkoutSteps(actions.checkout, actions.tools),
+    "      - run: superman gate nightly --receipt .superman-ci/broad-mutation-boundary.json",
+    "        env:",
+    '          SUPERMAN_CANONICAL_PLATFORM: "linux-x64"',
+    `          SUPERMAN_CANONICAL_RUN_ID: ${ghaExpr("github.run_id")}`,
+    `          SUPERMAN_CANONICAL_ATTEMPT: ${ghaExpr("github.run_attempt")}`,
+    '          SUPERMAN_NATIVE_BOUNDARY_CHECKS: "true"',
+    ...uploadReceiptSteps(
+      actions.uploadArtifact,
+      receiptArtifactName(`broad-mutation-boundary-${ghaExpr("matrix.platform")}`),
+      ".superman-ci/broad-mutation-boundary.json",
+    ),
+  ];
+}
+
+function broadMutationJobs(
+  profile: CiProfile,
+  withRunnerGroup: boolean,
+  actions: { checkout: string; uploadArtifact: string },
+): string[] {
+  const broad = profile.broadMutation;
+  if (!broad) return [];
+  const canonical = profile.profiles.find((platform) => platform.id === "linux-x64");
+  if (!canonical) return [];
+  const delegated = profile.profiles.filter((platform) => platform.id !== "linux-x64");
+  const scheduleIf = `    if: github.event_name == 'schedule' && github.event.schedule == '${singleLine(broad.weeklyCron)}'`;
+  return [
+    ...broadMutationCanonicalJob(canonical, scheduleIf, actions, profile.jobLocalTools),
+    ...broadMutationBoundaryJob(delegated, scheduleIf, withRunnerGroup, {
+      ...actions,
+      tools: profile.jobLocalTools,
+    }),
+  ];
+}
+
+function workflowHeader(profile: CiProfile): string[] {
+  const schedule = [`    - cron: ${quote(profile.scheduleCron)}`];
+  if (profile.broadMutation) schedule.push(`    - cron: ${quote(singleLine(profile.broadMutation.weeklyCron))}`);
+  return [
+    "# Generated by `superman init` from a resolved self-hosted profile.",
+    "# No hosted fallback, no failover and no project secrets.",
+    "name: superman",
+    "on:",
+    "  pull_request:",
+    "  push:",
+    "    branches: [main]",
+    "  schedule:",
+    ...schedule,
+    "permissions:",
+    "  contents: read",
+    "env:",
+    '  ARCHGATE_TELEMETRY: "0"',
+    "jobs:",
+  ];
+}
+
 /**
  * The checks the rendered workflow produces: the gates job is named by each
  * matrix entry's `check`, so the required checks are derived from the same
@@ -211,59 +539,52 @@ export function requiredChecks(profile: CiProfile): RequiredCheck[] {
 
 /**
  * Render the reviewed workflow. The caller validates first; this function
- * only emits the accepted profile and the two Superman entrypoints.
+ * only emits the accepted profile and the Superman entrypoints.
  */
 export function ciTemplate(profile: CiProfile): string {
   const withRunnerGroup = profile.profiles.every((platform) => text(platform.runnerGroup));
-  const runsOn = withRunnerGroup
-    ? ["    runs-on:", "      group: ${{ matrix.runnerGroup }}", "      labels: ${{ matrix.runsOn }}"]
-    : ["    runs-on: ${{ matrix.runsOn }}"];
-  const checkout = singleLine(profile.actions.checkout);
+  const runsOn = matrixRunsOnLines(withRunnerGroup);
+  const actions = {
+    checkout: singleLine(profile.actions.checkout),
+    uploadArtifact: singleLine(profile.actions.uploadArtifact ?? DEFAULT_UPLOAD_ARTIFACT_SHA),
+  };
   const lines: string[] = [
-    "# Generated by `superman init` from a resolved self-hosted profile.",
-    "# No hosted fallback, no failover and no project secrets.",
-    "name: superman",
-    "on:",
-    "  pull_request:",
-    "  push:",
-    "    branches: [main]",
-    "  schedule:",
-    `    - cron: ${quote(profile.scheduleCron)}`,
-    "permissions:",
-    "  contents: read",
-    "jobs:",
+    ...workflowHeader(profile),
     "  gates:",
-    "    name: ${{ matrix.check }}",
+    `    name: ${ghaExpr("matrix.check")}`,
     "    if: github.event_name != 'schedule'",
     "    timeout-minutes: 30",
+    ...jobEnvLines(profile.coverage, false),
     "    strategy:",
     "      fail-fast: false",
     "      matrix:",
-    ...matrix(profile, withRunnerGroup),
+    ...matrixRows(profile.profiles, withRunnerGroup),
     ...runsOn,
-    "    steps:",
-    `      - uses: actions/checkout@${checkout}`,
-    "        with:",
-    "          fetch-depth: 0",
-    "          persist-credentials: false",
-    "      - run: superman doctor",
-    "      - run: superman gate ci",
+    ...checkoutSteps(actions.checkout, profile.jobLocalTools),
+    "      - run: superman gate ci --receipt .superman-ci/gates.json",
+    ...uploadReceiptSteps(
+      actions.uploadArtifact,
+      receiptArtifactName(ghaExpr("matrix.platform")),
+      ".superman-ci/gates.json",
+    ),
     "  nightly:",
-    "    name: nightly (${{ matrix.check }})",
+    `    name: nightly (${ghaExpr("matrix.check")})`,
     "    if: github.event_name == 'schedule'",
     "    timeout-minutes: 120",
+    ...jobEnvLines(profile.coverage, true),
     "    strategy:",
     "      fail-fast: false",
     "      matrix:",
-    ...matrix(profile, withRunnerGroup),
+    ...matrixRows(profile.profiles, withRunnerGroup),
     ...runsOn,
-    "    steps:",
-    `      - uses: actions/checkout@${checkout}`,
-    "        with:",
-    "          fetch-depth: 0",
-    "          persist-credentials: false",
-    "      - run: superman doctor",
-    "      - run: superman gate nightly",
+    ...checkoutSteps(actions.checkout, profile.jobLocalTools),
+    "      - run: superman gate nightly --receipt .superman-ci/nightly.json",
+    ...uploadReceiptSteps(
+      actions.uploadArtifact,
+      receiptArtifactName(`nightly-${ghaExpr("matrix.platform")}`),
+      ".superman-ci/nightly.json",
+    ),
+    ...broadMutationJobs(profile, withRunnerGroup, actions),
     "",
   ];
   for (const platform of profile.profiles) lines.push(platformComment(platform));

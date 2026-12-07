@@ -9,8 +9,17 @@
     "schema": { "const": "superman.receipt/1" },
     "kind": {
       "type": "string",
-      "enum": ["gate.pre-commit", "gate.pre-pr", "gate.ci", "doctor", "merge-ready"]
+      "enum": ["gate.pre-commit", "gate.pre-pr", "gate.ci", "gate.nightly", "doctor", "merge-ready"]
     },
+    "stage": {
+      "type": "string",
+      "enum": ["pre-commit", "pre-pr", "ci", "nightly", "scoped"]
+    },
+    "scope": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "satisfiesFullBar": { "type": "boolean" },
     "repo": { "type": "string", "minLength": 1 },
     "baseSha": { "$ref": "#/$defs/sha" },
     "headSha": { "$ref": "#/$defs/sha" },
@@ -43,7 +52,22 @@
     "mergeReady": { "$ref": "#/$defs/mergeReady" },
     "behaviorReplay": { "$ref": "#/$defs/behaviorReplay" },
     "refactorReplay": { "$ref": "#/$defs/refactorReplay" },
-    "verdict": { "type": "string", "enum": ["pass", "fail"] },
+    "inputIntegrity": { "$ref": "#/$defs/inputIntegrity" },
+    "profile": { "type": "object", "additionalProperties": true },
+    "executionIdentity": { "type": "object", "additionalProperties": true },
+    "runtimeIdentity": { "type": "object", "additionalProperties": true },
+    "declarations": {
+      "type": "array",
+      "items": { "type": "object", "additionalProperties": true }
+    },
+    "coverage": { "type": "object", "additionalProperties": true },
+    "quality": { "type": "object", "additionalProperties": true },
+    "broadAudit": { "type": "object", "additionalProperties": true },
+    "annotations": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "verdict": { "type": "string", "enum": ["pass", "fail", "deferred"] },
     "startedAt": { "type": "string", "minLength": 1 },
     "durationMs": { "type": "integer", "minimum": 0 }
   },
@@ -145,15 +169,42 @@
         }
       }
     },
+    "inputIntegrity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "scope"],
+      "properties": {
+        "status": { "type": "string", "enum": ["pass", "fail"] },
+        "scope": { "type": "string", "enum": ["index", "gate-inputs", "whole-tree"] },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    },
     "result": {
       "type": "object",
       "additionalProperties": false,
       "required": ["gate", "status"],
       "properties": {
         "gate": { "type": "string", "minLength": 1 },
-        "status": { "type": "string", "enum": ["pass", "n/a", "unarmed", "fail"] },
-        "kind": { "type": "string", "enum": ["unimplemented"] },
+        "status": { "type": "string", "enum": ["pass", "n/a", "unarmed", "fail", "deferred"] },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "unimplemented",
+            "missing-tool",
+            "failed-command",
+            "incomplete-report",
+            "stale-report",
+            "skipped-required-work",
+            "policy-refusal",
+            "critical-survivor",
+            "mutation-survivor",
+            "slow-lane-required",
+            "deadline-exceeded"
+          ]
+        },
         "reason": { "type": "string", "minLength": 1 },
+        "delegatedTo": { "type": "string", "minLength": 1 },
+        "toolVersion": { "type": "string", "minLength": 1 },
         "target": { "type": "string", "minLength": 1 },
         "durationMs": { "type": "integer", "minimum": 0 },
         "score": { "type": "number" },
@@ -165,6 +216,9 @@
             "additionalProperties": true
           }
         },
+        "advisories": { "type": "object", "additionalProperties": true },
+        "metrics": { "type": "object", "additionalProperties": true },
+        "evidence": { "type": "object", "additionalProperties": true },
         "cached": {
           "type": "object",
           "additionalProperties": false,

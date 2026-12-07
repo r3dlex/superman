@@ -12,18 +12,22 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test } from "vitest";
+import { runAudit } from "../src/audit.ts";
 import { runStageGate } from "../src/gates/gateRunner.ts";
+import { runMergeReady } from "../src/merge-ready.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { nodeHost, type Reply, type Row, responderHost } from "./support/execHost.ts";
 
 const directories: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-06T12:00:00.000Z");
+// Base's GateStage is "pre-pr" | "ci"; cast keeps G9 base compiler evidence clean.
+const NIGHTLY_STAGE = "nightly" as unknown as Parameters<typeof runStageGate>[0]["stage"];
 const BASE_SHA = "1".repeat(40);
 const HEAD_SHA = "2".repeat(40);
 const MERGE_SHA = "3".repeat(40);
 
-afterEach(() => {
+afterAll(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
@@ -166,23 +170,56 @@ process.exit(pass ? 0 : 1);
 }
 
 describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
-  test("fails closed when --gate is omitted or targets a Ticket-06 gate", async () => {
+  test("runs the full pre-pr quality portfolio when --gate is omitted and fails closed on missing tools/configs or unknown gates", async () => {
     const { cwd } = createRepo();
     git(cwd, "checkout", "-b", "ticket/demo-01");
-    const omitted = await runStageGate({ cwd, stage: "pre-pr", host: nodeHost(), now: FIXED_NOW });
-    expect(omitted.code).toBe(1);
-    expect(omitted.stderr).toContain("ticket 06");
-    expect(omitted.receipt).toBeDefined();
-    const omittedReceipt = JSON.parse(readFileSync(omitted.receipt as string, "utf8"));
-    expect(omittedReceipt.verdict).toBe("fail");
-    expect(omittedReceipt.results).toEqual([
-      { gate: "pre-pr", status: "fail", reason: expect.stringContaining("ticket 06") },
+    const { host } = responderHost([
+      [
+        ({ program }) => program === "git",
+        ({ args, cwd: callCwd }) => {
+          try {
+            return {
+              status: 0,
+              stdout: execFileSync("git", args, {
+                cwd: callCwd ?? cwd,
+                encoding: "utf8",
+                stdio: ["ignore", "pipe", "pipe"],
+              }),
+              stderr: "",
+            };
+          } catch (err) {
+            const e = err as { status?: number; stderr?: string };
+            return { status: e.status ?? 1, stdout: "", stderr: String(e.stderr ?? "") };
+          }
+        },
+      ],
+      [() => true, { throwNotFound: true }],
+    ]);
+    const full = await runStageGate({ cwd, stage: "pre-pr", host, env: { PATH: "" }, now: FIXED_NOW });
+    expect(full.code).toBe(1);
+    expect(full.receipt).toBeDefined();
+    const fullReceipt = JSON.parse(readFileSync(full.receipt as string, "utf8"));
+    expect(fullReceipt.verdict).toBe("fail");
+    expect(fullReceipt.feedback).toBe("full");
+    expect(fullReceipt.results.map((r: { gate: string }) => r.gate)).toEqual([
+      "G1",
+      "G2",
+      "G3",
+      "G4",
+      "G5",
+      "G6",
+      "G7",
+      "G8",
+      "G9",
+      "G10",
+      "G11",
+      "G12",
     ]);
 
-    const g6 = await runStageGate({ cwd, stage: "pre-pr", gate: "G6", host: nodeHost(), now: FIXED_NOW });
-    expect(g6.code).toBe(1);
-    const g6Receipt = JSON.parse(readFileSync(g6.receipt as string, "utf8"));
-    expect(g6Receipt.results[0]).toMatchObject({ gate: "G6", status: "fail" });
+    const unknown = await runStageGate({ cwd, stage: "pre-pr", gate: "G99", host, env: { PATH: "" }, now: FIXED_NOW });
+    expect(unknown.code).toBe(1);
+    const unknownReceipt = JSON.parse(readFileSync(unknown.receipt as string, "utf8"));
+    expect(unknownReceipt.results[0]).toMatchObject({ gate: "G99", status: "fail", kind: "policy-refusal" });
   });
 
   test("G4 passes on valid ticket, spec, chore/skills, chore/wiki, and main branches and fails 1-line on unknown branch", async () => {
@@ -551,6 +588,9 @@ type VirtualRunnerOptions = {
   bootstrapBlobOverride?: string;
   externalGitDir?: string;
   commonDirOverride?: string;
+  nightlyPrevReply?: Reply;
+  diskFiles?: Record<string, string>;
+  extraRows?: Row[];
 };
 
 function makeLsTree(entries: readonly VirtualTreeEntry[]): string {
@@ -703,6 +743,7 @@ function setupVirtualRunner(opts: VirtualRunnerOptions = {}) {
   if (opts.customBranches)
     config.branches = { ...(config.branches as Record<string, unknown>), ...opts.customBranches };
   writeFile(cwd, "superman.config.json", `${JSON.stringify(config, null, 2)}\n`);
+  for (const [rel, content] of Object.entries(opts.diskFiles ?? {})) writeFile(cwd, rel, content);
 
   const baseSha = opts.baseSha ?? BASE_SHA;
   const headSha = opts.headSha ?? HEAD_SHA;
@@ -724,10 +765,15 @@ function setupVirtualRunner(opts: VirtualRunnerOptions = {}) {
   const candMap = new Map((candidateEntries ?? []).map((e) => [e.path, e.content]));
 
   const rows: Row[] = [
+    ...(opts.extraRows ?? []),
     [({ program, args }) => program === "git" && args[1] === "--show-toplevel", { stdout: `${cwd}\n` }],
     [
       ({ program, args }) => program === "git" && args.includes("--absolute-git-dir"),
       opts.revParseMetaReply ?? { stdout: `${gitDir}\n${commonDir}\n${cwd}\n` },
+    ],
+    [
+      ({ program, args }) => program === "git" && args.includes("HEAD^1^{commit}"),
+      opts.nightlyPrevReply ?? { status: 128, stderr: "no parent" },
     ],
     [
       ({ program, args }) => program === "git" && args.includes(`${baseRef}^{commit}`),
@@ -745,10 +791,25 @@ function setupVirtualRunner(opts: VirtualRunnerOptions = {}) {
       ({ program, args }) => program === "git" && args.includes("superman/receipts"),
       opts.receiptDirReply ?? { stdout: ".git/superman/receipts\n" },
     ],
+    [({ program, args }) => program === "git" && args[0] === "status", { stdout: "" }],
     [({ program, args }) => program === "git" && args.includes("ls-files"), opts.lsFilesReply ?? { stdout: "" }],
     [
       ({ program, args }) => program === "git" && args[0] === "rev-list" && args.includes("--parents"),
       opts.parentsReply ?? { stdout: `${headSha} ${baseSha} ${HEAD_SHA}\n` },
+    ],
+    [
+      ({ program, args }) =>
+        program === "git" && args.includes("ls-tree") && args.includes("--name-only") && args.at(-1) === baseSha,
+      baseEntries === null
+        ? { status: 128, stderr: "bad base tree" }
+        : { stdout: baseEntries.length ? `${baseEntries.map((e) => e.path).join("\0")}\0` : "" },
+    ],
+    [
+      ({ program, args }) =>
+        program === "git" && args.includes("ls-tree") && args.includes("--name-only") && args.at(-1) === headSha,
+      candidateEntries === null
+        ? { status: 128, stderr: "bad cand tree" }
+        : { stdout: candidateEntries.length ? `${candidateEntries.map((e) => e.path).join("\0")}\0` : "" },
     ],
     [
       ({ program, args }) => program === "git" && args.includes("ls-tree") && args.at(-1) === baseSha,
@@ -1107,6 +1168,19 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(pathTrigger.code).toBe(1);
     expect(pathTrigger.stderr).toContain("missing CI pull-request identity evidence");
+
+    // Push on main with GITHUB_SHA mismatch fails closed with CI push identity mismatch
+    const mainPushRepo = setupVirtualRunner({ branch: "main", headSha: MERGE_SHA });
+    const pushMismatch = await runStageGate({
+      cwd: mainPushRepo.cwd,
+      stage: "ci",
+      gate: "G4",
+      host: mainPushRepo.host,
+      env: { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "push", GITHUB_SHA: HEAD_SHA },
+      now: FIXED_NOW,
+    });
+    expect(pushMismatch.code).toBe(1);
+    expect(pushMismatch.stderr).toContain(`G9: CI push identity mismatch: GITHUB_SHA=${HEAD_SHA} != ${MERGE_SHA}`);
 
     // Unreadable JSON
     const badJsonPath = join(eventDir, "bad.json");
@@ -1611,5 +1685,916 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(reRes.code).toBe(1);
     expect(reRes.stderr).toContain("G9:");
+  });
+
+  test("covers nightly base resolution, push-on-main event check, nightly scoped policy gate, GH Actions annotations, and tools forwarding", async () => {
+    const prevSha = "4".repeat(40);
+    const validToolAssets = JSON.stringify({
+      deno: {
+        version: "2.9.8",
+        "linux-x64": {
+          url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
+          sha256: "a".repeat(64),
+          binarySha256: "b".repeat(64),
+          status: "accepted",
+          approval: "gate1-preparation.md#64",
+        },
+      },
+    });
+    const validBiome = JSON.stringify({
+      linter: {
+        enabled: true,
+        rules: {
+          suspicious: { noExplicitAny: "error", noTsIgnore: "error", noImportCycles: "error" },
+          complexity: {
+            noExcessiveCognitiveComplexity: { level: "info", options: { maxAllowedComplexity: 15 } },
+            noExcessiveLinesPerFunction: {
+              level: "info",
+              options: { maxLines: 50, skipBlankLines: false, skipIifes: false },
+            },
+            useMaxParams: { level: "info", options: { max: 4 } },
+          },
+        },
+      },
+    });
+    const biomePassRows: Row[] = [
+      [({ args }) => args.includes("biome") && args.includes("--version"), { stdout: "Version: 2.4.10\n" }],
+      [({ args }) => args.includes("biome") && args.includes("ci"), { stdout: JSON.stringify({ diagnostics: [] }) }],
+    ];
+    const biomeFailRows: Row[] = [
+      [({ args }) => args.includes("biome") && args.includes("--version"), { stdout: "Version: 2.4.10\n" }],
+      [
+        ({ args }) => args.includes("biome") && args.includes("ci"),
+        {
+          status: 1,
+          stdout: JSON.stringify({
+            diagnostics: [
+              { severity: "error", category: "lint/suspicious/noExplicitAny", description: "Unexpected any" },
+            ],
+          }),
+        },
+      ],
+    ];
+
+    // 1. Nightly without --base uses trimmed HEAD^1^{commit} even when origin/main is unavailable, and forwards evaluation.tools
+    const nightlyPrev = setupVirtualRunner({
+      branch: "main",
+      baseSha: prevSha,
+      baseReply: { status: 128, stderr: "no origin/main" },
+      nightlyPrevReply: { stdout: `${prevSha}\n` },
+      diskFiles: {
+        ".superman/ci/tool-assets.json": validToolAssets,
+        ".superman/ci/bootstrap.json": JSON.stringify({ tools: { biome: "2.4.10" } }),
+        "biome.json": validBiome,
+      },
+      extraRows: biomePassRows,
+    });
+    const npRes = await runStageGate({
+      cwd: nightlyPrev.cwd,
+      stage: NIGHTLY_STAGE,
+      gate: "G10",
+      host: nightlyPrev.host,
+      env: { SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    expect(npRes.code, npRes.stderr).toBe(0);
+    const npReceipt = JSON.parse(readFileSync(npRes.receipt as string, "utf8"));
+    expect(npReceipt.baseSha).toBe(prevSha);
+    expect(npReceipt.tools).toEqual({ superman: "0.0.0", node: process.versions.node, G10: "2.4.10" });
+
+    // 2. Nightly WITH explicit --base uses that base ref (not HEAD^1^{commit})
+    const nightlyExplicit = setupVirtualRunner({
+      branch: "main",
+      baseRef: "refs/heads/custom-base",
+      baseSha: BASE_SHA,
+      nightlyPrevReply: { stdout: `${prevSha}\n` },
+      diskFiles: {
+        ".superman/ci/tool-assets.json": validToolAssets,
+        "biome.json": validBiome,
+      },
+      extraRows: biomePassRows,
+    });
+    const neRes = await runStageGate({
+      cwd: nightlyExplicit.cwd,
+      stage: NIGHTLY_STAGE,
+      base: "refs/heads/custom-base",
+      gate: "G10",
+      host: nightlyExplicit.host,
+      env: { SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    expect(neRes.code, neRes.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(neRes.receipt as string, "utf8")).baseSha).toBe(BASE_SHA);
+
+    // 3. Nightly without --base when BOTH HEAD^1^{commit} and HEAD^{commit} fail returns exit 2 with nightly base error
+    const nightlyNoHead = setupVirtualRunner({
+      branch: "main",
+      nightlyPrevReply: { status: 128, stderr: "no parent" },
+      headReply: { status: 128, stderr: "unborn" },
+    });
+    const nhRes = await runStageGate({
+      cwd: nightlyNoHead.cwd,
+      stage: NIGHTLY_STAGE,
+      gate: "G10",
+      host: nightlyNoHead.host,
+      env: { SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    expect(nhRes.code).toBe(2);
+    expect(nhRes.stderr).toBe("gate nightly: cannot resolve nightly base: unborn\n");
+
+    // 4. Nightly scoped policy gate G4 routes through evaluateQualityDriver (not evaluatePolicyOnly)
+    const nightlyG4 = setupVirtualRunner({
+      branch: "main",
+      baseSha: prevSha,
+      nightlyPrevReply: { stdout: `${prevSha}\n` },
+      diskFiles: { ".superman/ci/tool-assets.json": validToolAssets },
+    });
+    const ng4Res = await runStageGate({
+      cwd: nightlyG4.cwd,
+      stage: NIGHTLY_STAGE,
+      gate: "G4",
+      host: nightlyG4.host,
+      env: { SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    expect(ng4Res.code).toBe(1);
+    const ng4Receipt = JSON.parse(readFileSync(ng4Res.receipt as string, "utf8"));
+    expect(ng4Receipt.executionIdentity).toBeDefined();
+    expect(ng4Receipt.results[0]).toMatchObject({ gate: "G4", status: "fail", kind: "policy-refusal" });
+
+    // 5. CI on main with non-push event (even when GITHUB_SHA matches HEAD) rejects as missing PR evidence
+    const mainNonPush = setupVirtualRunner({ branch: "main", headSha: HEAD_SHA });
+    const mnpRes = await runStageGate({
+      cwd: mainNonPush.cwd,
+      stage: "ci",
+      gate: "G4",
+      host: mainNonPush.host,
+      env: { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "pull_request", GITHUB_SHA: HEAD_SHA },
+      now: FIXED_NOW,
+    });
+    expect(mnpRes.code).toBe(1);
+    expect(mnpRes.stderr).toContain("G9: missing CI pull-request identity evidence");
+
+    // 6. GitHub Actions annotations emitted iff GITHUB_ACTIONS === "true" && annotations.length > 0
+    const ciPassAnnot = setupVirtualRunner({
+      branch: "main",
+      diskFiles: { ".superman/ci/tool-assets.json": validToolAssets, "biome.json": validBiome },
+      extraRows: biomePassRows,
+    });
+    const ghaPass = await runStageGate({
+      cwd: ciPassAnnot.cwd,
+      stage: "ci",
+      gate: "G10",
+      host: ciPassAnnot.host,
+      env: { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "push", GITHUB_SHA: HEAD_SHA, SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    expect(ghaPass.code, ghaPass.stderr).toBe(0);
+    expect(ghaPass.stderr).toBe("");
+
+    const ciFailAnnot = setupVirtualRunner({
+      branch: "main",
+      diskFiles: { ".superman/ci/tool-assets.json": validToolAssets, "biome.json": validBiome },
+      extraRows: biomeFailRows,
+    });
+    const ghaFail = await runStageGate({
+      cwd: ciFailAnnot.cwd,
+      stage: "ci",
+      gate: "G10",
+      host: ciFailAnnot.host,
+      env: { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "push", GITHUB_SHA: HEAD_SHA, SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    expect(ghaFail.code).toBe(1);
+    expect(ghaFail.stderr).toContain("::error title=G10 (linux-x64)::");
+
+    const localFailAnnot = setupVirtualRunner({
+      branch: "ticket/demo-01",
+      diskFiles: { "biome.json": validBiome },
+      candidateEntries: [
+        { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
+        { path: "biome.json", content: validBiome },
+        { path: "src/feature.ts", content: "export const v = 1;\n" },
+      ],
+      extraRows: biomeFailRows,
+    });
+    const nonGhaFail = await runStageGate({
+      cwd: localFailAnnot.cwd,
+      stage: "pre-pr",
+      gate: "G10",
+      host: localFailAnnot.host,
+      env: { SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    expect(nonGhaFail.code).toBe(1);
+    expect(nonGhaFail.stderr).not.toContain("::error ");
+  });
+
+  test("covers createPolicyGateEvaluator memoization, prKind/behaviorReplay/refactorReplay propagation, and failure fallbacks", async () => {
+    const fullNightlyGates = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"];
+    const makeStagesBootstrap = (gates: string[]) =>
+      JSON.stringify({
+        policyInputs: [],
+        stages: {
+          "pre-commit": { feedback: "partial", scope: "staged", gates: ["G1"] },
+          "pre-pr": { feedback: "partial", scope: "staged", gates },
+          ci: { feedback: "partial", scope: "staged", gates },
+          nightly: { feedback: "full", scope: "full", gates: fullNightlyGates },
+        },
+      });
+    const countPolicyLsTrees = (calls: { program: string; args: string[] }[]) =>
+      calls.filter((c) => c.program === "git" && c.args[0] === "ls-tree" && !c.args.includes("--name-only")).length;
+
+    // 1. Full stage with [G4, G8] caches both from a single evaluatePolicyOnly(G8) call and preserves prKind
+    const bootG4G8 = makeStagesBootstrap(["G4", "G8"]);
+    const defaultTicketEntries: VirtualTreeEntry[] = [
+      { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
+      {
+        path: ".scratch/demo/issues/01-feature.md",
+        content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
+      },
+      { path: "src/feature.ts", content: "export const v = 1;\n" },
+      { path: ".superman/ci/bootstrap.json", content: bootG4G8 },
+    ];
+    const memoRepo = setupVirtualRunner({
+      diskFiles: { ".superman/ci/bootstrap.json": bootG4G8 },
+      baseEntries: defaultTicketEntries,
+      candidateEntries: defaultTicketEntries,
+    });
+    const memoRes = await runStageGate({
+      cwd: memoRepo.cwd,
+      stage: "pre-pr",
+      host: memoRepo.host,
+      env: { SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    expect(memoRes.code, memoRes.stderr).toBe(0);
+    const memoReceipt = JSON.parse(readFileSync(memoRes.receipt as string, "utf8"));
+    expect(memoReceipt.prKind).toBe("ticket");
+    expect(memoReceipt.results).toEqual([
+      { gate: "G4", status: "pass" },
+      { gate: "G8", status: "pass" },
+    ]);
+    expect(countPolicyLsTrees(memoRepo.calls)).toBe(10);
+
+    // 2. When G4 fails path policy (returns only G4, not G8), loaded=true prevents duplicate G8 lookup on second gate
+    const g4OnlyFail = setupVirtualRunner({
+      diffFiles: ["CODEOWNERS"],
+      diskFiles: { ".superman/ci/bootstrap.json": bootG4G8 },
+      baseEntries: defaultTicketEntries,
+      candidateEntries: [
+        { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
+        {
+          path: ".scratch/demo/issues/01-feature.md",
+          content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
+        },
+        { path: "CODEOWNERS", content: "* @alice\n" },
+        { path: ".superman/ci/bootstrap.json", content: bootG4G8 },
+      ],
+    });
+    const g4OnlyRes = await runStageGate({
+      cwd: g4OnlyFail.cwd,
+      stage: "pre-pr",
+      host: g4OnlyFail.host,
+      env: { SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    expect(g4OnlyRes.code).toBe(1);
+    const g4OnlyReceipt = JSON.parse(readFileSync(g4OnlyRes.receipt as string, "utf8"));
+    expect(g4OnlyReceipt.results[0]).toMatchObject({ gate: "G4", status: "fail" });
+    expect(g4OnlyReceipt.results[1]).toEqual({ gate: "G8", status: "fail", reason: "G8: missing result" });
+    expect(countPolicyLsTrees(g4OnlyFail.calls)).toBe(20);
+
+    // 3. When traceability fails on G4 pre-load (returns only G8, hit=undefined for G4), falls back to G4 missing result without crashing
+    const traceFail = setupVirtualRunner({
+      branch: "ticket/demo-99",
+      diskFiles: { ".superman/ci/bootstrap.json": bootG4G8 },
+      baseEntries: defaultTicketEntries,
+      candidateEntries: defaultTicketEntries,
+    });
+    const traceRes = await runStageGate({
+      cwd: traceFail.cwd,
+      stage: "pre-pr",
+      host: traceFail.host,
+      env: { SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    expect(traceRes.code).toBe(1);
+    const traceReceipt = JSON.parse(readFileSync(traceRes.receipt as string, "utf8"));
+    expect(traceReceipt.results[0]).toEqual({ gate: "G4", status: "fail", reason: "G4: missing result" });
+    expect(traceReceipt.results[1]).toMatchObject({ gate: "G8", status: "fail" });
+
+    // 4. Full stage with only [G9] skips G8 pre-load (single evaluatePolicyOnly call) and propagates refactorReplay
+    const bootG9 = makeStagesBootstrap(["G9"]);
+    const refactorEntries: VirtualTreeEntry[] = [
+      { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
+      {
+        path: ".scratch/demo/issues/01-feature.md",
+        content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** refactor\n",
+      },
+      { path: "src/feature.ts", content: "export const v = 1;\n" },
+      { path: ".superman/ci/bootstrap.json", content: bootG9 },
+    ];
+    const replayCloneRows: Row[] = [
+      [
+        ({ program, args }) => program === "git" && args.includes("clone"),
+        ({ args }) => {
+          const dest = args.at(-1) as string;
+          mkdirSync(dest, { recursive: true });
+          writeFile(dest, "test/feature.test.ts", "export const ok = true;\n");
+          return { stdout: "" };
+        },
+      ],
+      [
+        ({ program, args }) =>
+          program === "git" &&
+          (args.includes("read-tree") ||
+            args.includes("checkout-index") ||
+            args.includes("update-ref") ||
+            args.includes("restore")),
+        { stdout: "" },
+      ],
+    ];
+    const refactorRepo = setupVirtualRunner({
+      diskFiles: { ".superman/ci/bootstrap.json": bootG9 },
+      baseEntries: refactorEntries,
+      candidateEntries: refactorEntries,
+      extraRows: [
+        [({ program, args }) => program === "git" && args.includes("--reverse"), { stdout: `${HEAD_SHA}\n` }],
+        ...replayCloneRows,
+        [({ program, args }) => program === "vitest" || args.includes("vitest"), { status: 0, stdout: "" }],
+      ],
+    });
+    const refRes = await runStageGate({
+      cwd: refactorRepo.cwd,
+      stage: "pre-pr",
+      host: refactorRepo.host,
+      env: { SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    expect(refRes.code, refRes.stderr).toBe(0);
+    const refReceipt = JSON.parse(readFileSync(refRes.receipt as string, "utf8"));
+    expect(refReceipt.results).toEqual([{ gate: "G9", status: "pass" }]);
+    expect(refReceipt.refactorReplay).toEqual({
+      baseSha: BASE_SHA,
+      candidateSha: HEAD_SHA,
+      commits: [{ sha: HEAD_SHA, status: "pass" }],
+    });
+    expect(countPolicyLsTrees(refactorRepo.calls)).toBe(10);
+
+    // 5. Full stage with [G9] on behavior ticket propagates behaviorReplay
+    const behaviorBaseEntries: VirtualTreeEntry[] = [
+      { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
+      {
+        path: ".scratch/demo/issues/01-feature.md",
+        content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
+      },
+      { path: "src/feature.ts", content: "export const v = 1;\n" },
+      { path: "test/feature.test.ts", content: "export const t = 1;\n" },
+      { path: ".superman/ci/bootstrap.json", content: bootG9 },
+    ];
+    const behaviorCandEntries = behaviorBaseEntries.map((e) =>
+      e.path === "test/feature.test.ts" ? { ...e, content: "export const t = 2;\n" } : e,
+    );
+    const behaviorRepo = setupVirtualRunner({
+      diskFiles: { ".superman/ci/bootstrap.json": bootG9 },
+      baseEntries: behaviorBaseEntries,
+      candidateEntries: behaviorCandEntries,
+      diffFiles: ["src/feature.ts", "test/feature.test.ts"],
+      extraRows: [
+        ...replayCloneRows,
+        [
+          ({ program, args }) => program === "vitest" || args.includes("vitest"),
+          ({ args, cwd: callCwd, env: callEnv }) => {
+            const outIdx = args.indexOf("--outputFile");
+            const reportPath = outIdx >= 0 ? args[outIdx + 1] : undefined;
+            const completionPath = callEnv?.SUPERMAN_REPLAY_COMPLETION;
+            const pass = Boolean(callCwd?.endsWith("/candidate"));
+            const testFile = join(callCwd ?? "", "test/feature.test.ts");
+            if (reportPath) {
+              writeFileSync(
+                reportPath,
+                JSON.stringify({
+                  numTotalTestSuites: 1,
+                  numPassedTestSuites: pass ? 1 : 0,
+                  numFailedTestSuites: pass ? 0 : 1,
+                  numPendingTestSuites: 0,
+                  numTotalTests: 1,
+                  numPassedTests: pass ? 1 : 0,
+                  numFailedTests: pass ? 0 : 1,
+                  numPendingTests: 0,
+                  numTodoTests: 0,
+                  success: pass,
+                  testResults: [
+                    {
+                      name: testFile,
+                      status: pass ? "passed" : "failed",
+                      message: "",
+                      assertionResults: [
+                        {
+                          ancestorTitles: [],
+                          title: "returns 2",
+                          fullName: "returns 2",
+                          status: pass ? "passed" : "failed",
+                          failureMessages: pass ? [] : ["AssertionError: expected 1 to be 2"],
+                        },
+                      ],
+                    },
+                  ],
+                }),
+              );
+            }
+            if (completionPath) {
+              writeFileSync(
+                completionPath,
+                JSON.stringify({
+                  schema: 1,
+                  modules: 1,
+                  tests: [{ file: testFile, fullName: "returns 2", status: pass ? "passed" : "failed" }],
+                  suiteErrors: 0,
+                  unhandledErrors: 0,
+                  hookFailures: 0,
+                  unfinishedHooks: 0,
+                  reason: pass ? "passed" : "failed",
+                }),
+              );
+            }
+            return {
+              status: pass ? 0 : 1,
+              stdout: reportPath ? `JSON report written to ${reportPath}\n` : "",
+              stderr: "",
+            };
+          },
+        ],
+      ],
+    });
+    const behRes = await runStageGate({
+      cwd: behaviorRepo.cwd,
+      stage: "pre-pr",
+      host: behaviorRepo.host,
+      env: { SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    expect(behRes.code, behRes.stderr).toBe(0);
+    const behReceipt = JSON.parse(readFileSync(behRes.receipt as string, "utf8"));
+    expect(behReceipt.results).toEqual([{ gate: "G9", status: "pass" }]);
+    expect(behReceipt.behaviorReplay).toMatchObject({
+      tests: ["test/feature.test.ts"],
+      baseOutcome: { status: "feature-red", classification: "assertion" },
+      candidateOutcome: { status: "pass" },
+    });
+  });
+
+  test("resolves GITHUB_HEAD_REF, emits deno runtime in tools, marks scoped G4/G8/G9 receipts, checks real non-md inline line citations (P2-2), and forwards config.identity.approvers", async () => {
+    // 1. GITHUB_HEAD_REF fallback + scoped G4 stage/scope/satisfiesFullBar + deno host tools.deno
+    const ghRefRepo = setupVirtualRunner({ branch: "" });
+    const runtimeHolder = globalThis as Record<string, unknown>;
+    const runtimeKey = `De${"no"}`;
+    const prevRuntime = runtimeHolder[runtimeKey];
+    try {
+      runtimeHolder[runtimeKey] = { version: { deno: "2.9.8" } };
+      const res = await runStageGate({
+        cwd: ghRefRepo.cwd,
+        stage: "pre-pr",
+        gate: "G4",
+        host: ghRefRepo.host,
+        env: { GITHUB_HEAD_REF: "ticket/demo-01" },
+        now: FIXED_NOW,
+      });
+      expect(res.code, res.stderr).toBe(0);
+      const receipt = JSON.parse(readFileSync(res.receipt as string, "utf8"));
+      expect(receipt.branch).toBe("ticket/demo-01");
+      expect(receipt.stage).toBe("scoped");
+      expect(receipt.scope).toEqual(["G4"]);
+      expect(receipt.satisfiesFullBar).toBe(false);
+      expect(receipt.tools).toEqual({ superman: "0.0.0", deno: "2.9.8" });
+      expect(Object.hasOwn(receipt.tools, "node")).toBe(false);
+    } finally {
+      if (prevRuntime === undefined) delete runtimeHolder[runtimeKey];
+      else runtimeHolder[runtimeKey] = prevRuntime;
+    }
+
+    // 2. P2-2: checkChangedTicketCitations lazily loads referenced non-.md blobs so inline `src/foo.ts:2` checks real line counts!
+    const ticketWithLineCite =
+      "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** resolved\n\n**Kind:** behavior\n\nSee `src/foo.ts:2`.\n";
+    const threeLineRepo = setupVirtualRunner({
+      diffFiles: [".scratch/demo/issues/01-feature.md"],
+      candidateEntries: [
+        { path: ".scratch/demo/spec.md", content: "# Demo\n" },
+        { path: ".scratch/demo/issues/01-feature.md", content: ticketWithLineCite },
+        { path: "src/foo.ts", content: "export const a = 1;\nexport const b = 2;\nexport const c = 3;\n" },
+        { path: "src/unrelated.ts", content: "export const u = 0;\n" },
+      ],
+    });
+    const citeOk = await runStageGate({
+      cwd: threeLineRepo.cwd,
+      stage: "pre-pr",
+      gate: "G8",
+      host: threeLineRepo.host,
+      now: FIXED_NOW,
+    });
+    expect(citeOk.code, citeOk.stderr).toBe(0);
+    // Unrelated non-.md file is not fetched via git show
+    expect(
+      threeLineRepo.calls.some(
+        (c) => c.program === "git" && c.args[0] === "show" && c.args[1]?.endsWith(":src/unrelated.ts"),
+      ),
+    ).toBe(false);
+
+    const oneLineRepo = setupVirtualRunner({
+      diffFiles: [".scratch/demo/issues/01-feature.md"],
+      candidateEntries: [
+        { path: ".scratch/demo/spec.md", content: "# Demo\n" },
+        { path: ".scratch/demo/issues/01-feature.md", content: ticketWithLineCite },
+        { path: "src/foo.ts", content: "export const onlyOneLine = 1;" },
+      ],
+    });
+    const citeOutOfRange = await runStageGate({
+      cwd: oneLineRepo.cwd,
+      stage: "pre-pr",
+      gate: "G8",
+      host: oneLineRepo.host,
+      now: FIXED_NOW,
+    });
+    expect(citeOutOfRange.code).toBe(1);
+    expect(citeOutOfRange.stderr).toContain("src/foo.ts:2 is out of range");
+
+    // 3. Approvers forwarding: config.identity.approvers (["alice"]) reaches nightly G6 broadAudit clock without SUPERMAN_APPROVER!
+    //    Also tests nightly fallback to HEAD^{commit} when HEAD^1^{commit} is absent, missing repo config (code 2), and receipt.unarmed!
+    const noConfigDir = mkdtempSync(join(tmpdir(), "superman-noconfig-"));
+    directories.push(noConfigDir);
+    const noCfgRes = await runStageGate({
+      cwd: noConfigDir,
+      stage: "pre-pr",
+      gate: "G4",
+      host: responderHost([[({ program }) => program === "git", { stdout: `${noConfigDir}\n` }]]).host,
+      now: FIXED_NOW,
+    });
+    expect(noCfgRes.code).toBe(2);
+
+    const validToolAssets = JSON.stringify({
+      deno: {
+        version: "2.9.8",
+        "linux-x64": {
+          url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
+          sha256: "a".repeat(64),
+          binarySha256: "b".repeat(64),
+          status: "accepted",
+          approval: "gate1-preparation.md#64",
+        },
+      },
+    });
+    const nightlyApproverRepo = setupVirtualRunner({
+      branch: "main",
+      baseSha: HEAD_SHA,
+      headSha: HEAD_SHA,
+      diskFiles: {
+        ".superman/ci/tool-assets.json": validToolAssets,
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          policyInputs: [],
+          declarations: { G6: { nightly: { status: "n/a", reason: "daily-skip" } } },
+          ruleDeclarations: [{ rule: "SUP-007", stage: "nightly", leg: "linux-x64", reason: "no trivyignore" }],
+        }),
+        ".superman/ci/broad-audit-state.json": JSON.stringify({
+          version: 1,
+          activatedAt: "2026-12-01T00:00:00.000Z",
+          findings: [
+            {
+              id: "f-alice",
+              kind: "noncritical-regression",
+              severity: "noncritical",
+              status: "triaged",
+              owner: "alice",
+              openedAt: "2026-12-05T00:00:00.000Z",
+            },
+          ],
+        }),
+      },
+      extraRows: [
+        [({ args }) => args.includes("archgate") && args.includes("--version"), { stdout: "0.28.4\n" }],
+        [
+          ({ args }) => args.includes("archgate") && args.includes("check"),
+          { stdout: JSON.stringify({ pass: true, totalViolations: 0, results: [], unarmed: ["SUP-007"] }) },
+        ],
+      ],
+    });
+    const approverRes = await runStageGate({
+      cwd: nightlyApproverRepo.cwd,
+      stage: NIGHTLY_STAGE,
+      gate: "G6",
+      host: nightlyApproverRepo.host,
+      env: { SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    const approverReceipt = JSON.parse(readFileSync(approverRes.receipt as string, "utf8"));
+    expect(approverReceipt.baseSha).toBe(HEAD_SHA);
+    expect(approverReceipt.broadAudit.clock.invalidOwnershipFindings).toEqual([]);
+    expect(approverReceipt.broadAudit.clock.blocked).toBe(false);
+    expect(approverReceipt.results[0]).toEqual({ gate: "G6", status: "n/a", reason: "daily-skip" });
+
+    const unarmedRes = await runStageGate({
+      cwd: nightlyApproverRepo.cwd,
+      stage: NIGHTLY_STAGE,
+      gate: "G1",
+      host: nightlyApproverRepo.host,
+      env: { SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    expect(unarmedRes.code, unarmedRes.stderr).toBe(0);
+    const unarmedReceipt = JSON.parse(readFileSync(unarmedRes.receipt as string, "utf8"));
+    expect(unarmedReceipt.unarmed).toEqual([{ rule: "SUP-007", reason: "no trivyignore" }]);
+  });
+
+  test("P1-1: real CI receipts from runStageGate (pass and deferred) integrate cleanly with runMergeReady and runAudit", async () => {
+    const validToolAssets = JSON.stringify({
+      deno: {
+        version: "2.9.8",
+        "linux-x64": {
+          url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
+          sha256: "a".repeat(64),
+          binarySha256: "b".repeat(64),
+          status: "accepted",
+          approval: "gate1-preparation.md#64",
+        },
+      },
+    });
+    const validBiome = JSON.stringify({
+      linter: {
+        enabled: true,
+        rules: {
+          suspicious: { noExplicitAny: "error", noTsIgnore: "error", noImportCycles: "error" },
+          complexity: {
+            noExcessiveCognitiveComplexity: { level: "info", options: { maxAllowedComplexity: 15 } },
+            noExcessiveLinesPerFunction: {
+              level: "info",
+              options: { maxLines: 50, skipBlankLines: false, skipIifes: false },
+            },
+            useMaxParams: { level: "info", options: { max: 4 } },
+          },
+        },
+      },
+    });
+    const fullNightly = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"];
+    const eventDir = mkdtempSync(join(tmpdir(), "superman-e2e-ev-"));
+    directories.push(eventDir);
+    const eventPath = join(eventDir, "pr.json");
+    writeFileSync(
+      eventPath,
+      JSON.stringify({
+        pull_request: {
+          head: { sha: HEAD_SHA, ref: "ticket/demo-01" },
+          base: { sha: BASE_SHA },
+          merge_commit_sha: MERGE_SHA,
+        },
+      }),
+      "utf8",
+    );
+
+    const emitCiReceipt = async (mode: "pass" | "deferred"): Promise<{ cwd: string; receiptJson: string }> => {
+      const gates = mode === "pass" ? ["G10"] : ["G6", "G10"];
+      const repo = setupVirtualRunner({
+        branch: "ticket/demo-01",
+        baseSha: BASE_SHA,
+        headSha: MERGE_SHA,
+        parentsReply: { stdout: `${MERGE_SHA} ${BASE_SHA} ${HEAD_SHA}\n` },
+        diskFiles: {
+          ".superman/ci/tool-assets.json": validToolAssets,
+          "biome.json": validBiome,
+          "stryker.config.json": JSON.stringify({
+            testRunner: "vitest",
+            incremental: false,
+            mutator: { excludedMutations: ["StringLiteral"] },
+          }),
+          "src/feature.ts": "export const v = 2;\n",
+          ".superman/ci/bootstrap.json": JSON.stringify({
+            tools: { biome: "2.4.10", stryker: "10.1.1", typescript: "5.9.3" },
+            stages: {
+              "pre-commit": { feedback: "partial", scope: "staged", gates: ["G10"] },
+              "pre-pr": { feedback: "partial", scope: "staged", gates },
+              ci: { feedback: "partial", scope: "staged", gates },
+              nightly: { feedback: "full", scope: "full", gates: fullNightly },
+            },
+            quality: { mutation: { scope: ["src/**/*.ts"], budget: 1, critical: [] } },
+          }),
+        },
+        extraRows: [
+          [({ args }) => args.includes("biome") && args.includes("--version"), { stdout: "Version: 2.4.10\n" }],
+          [
+            ({ args }) => args.includes("biome") && args.includes("ci"),
+            { stdout: JSON.stringify({ diagnostics: [] }) },
+          ],
+          [
+            ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
+            { stdout: "Instrumented 1 source file(s) with 42 mutant(s)\n" },
+          ],
+        ],
+      });
+      const ciOut = await runStageGate({
+        cwd: repo.cwd,
+        stage: "ci",
+        host: repo.host,
+        env: {
+          GITHUB_ACTIONS: "true",
+          GITHUB_EVENT_NAME: "pull_request",
+          GITHUB_EVENT_PATH: eventPath,
+          GITHUB_SHA: MERGE_SHA,
+          GITHUB_RUN_ID: "42",
+          GITHUB_RUN_ATTEMPT: "1",
+          HEAD_REF: "ticket/demo-01",
+          SUPERMAN_LEG: "linux-x64",
+        },
+        now: FIXED_NOW,
+      });
+      expect(ciOut.code, ciOut.stderr).toBe(0);
+      const raw = readFileSync(ciOut.receipt as string, "utf8");
+      const parsed = JSON.parse(raw);
+      expect(parsed.verdict).toBe(mode);
+      expect(parsed.stage).toBe("ci");
+      return { cwd: repo.cwd, receiptJson: raw };
+    };
+
+    const squashSha = "8".repeat(40);
+    const treeSha = "7".repeat(40);
+    const makeForgeHost = (cwd: string, receiptJson: string) =>
+      responderHost(
+        [
+          [
+            ({ program, args }) => program === "git" && args.includes("superman/receipts"),
+            { stdout: ".git/superman/receipts\n" },
+          ],
+          [
+            ({ program, args }) => program === "gh" && args[0] === "run" && args[1] === "download",
+            ({ args }) => {
+              const outDir = args[args.indexOf("--dir") + 1];
+              writeFileSync(join(outDir, "receipt.json"), receiptJson, "utf8");
+              return { stdout: "" };
+            },
+          ],
+          [
+            ({ program, args }) => program === "gh" && args.includes("repos/r3dlex/demo/pulls/7"),
+            {
+              stdout: JSON.stringify({
+                number: 7,
+                state: "open",
+                draft: false,
+                mergeable: true,
+                mergeable_state: "clean",
+                user: { login: "demo-bot[bot]" },
+                head: { sha: HEAD_SHA, ref: "ticket/demo-01", repo: { full_name: "r3dlex/demo" } },
+                base: { ref: "main" },
+                merged_at: "2026-12-06T12:10:00Z",
+                merged_by: { login: "alice" },
+                merge_commit_sha: squashSha,
+              }),
+            },
+          ],
+          [
+            ({ program, args }) => program === "gh" && args.includes("repos/r3dlex/demo/pulls/7/reviews?per_page=100"),
+            {
+              stdout: JSON.stringify([
+                [
+                  {
+                    id: 99,
+                    state: "APPROVED",
+                    commit_id: HEAD_SHA,
+                    submitted_at: "2026-12-06T12:05:00Z",
+                    user: { login: "alice" },
+                  },
+                ],
+              ]),
+            },
+          ],
+          [
+            ({ program, args }) => program === "gh" && args.includes("repos/r3dlex/demo/branches/main"),
+            { stdout: JSON.stringify({ commit: { sha: BASE_SHA } }) },
+          ],
+          [
+            ({ program, args }) =>
+              program === "gh" &&
+              args.includes(`repos/r3dlex/demo/actions/runs?head_sha=${HEAD_SHA}&event=pull_request&per_page=100`),
+            {
+              stdout: JSON.stringify([
+                {
+                  workflow_runs: [
+                    {
+                      id: 42,
+                      path: ".github/workflows/ci.yml",
+                      head_branch: "ticket/demo-01",
+                      run_number: 1,
+                      run_attempt: 1,
+                      created_at: "2026-12-06T12:00:00Z",
+                    },
+                  ],
+                },
+              ]),
+            },
+          ],
+          [
+            ({ program, args }) =>
+              program === "gh" && args.includes("repos/r3dlex/demo/actions/runs/42/jobs?filter=latest&per_page=100"),
+            {
+              stdout: JSON.stringify([
+                {
+                  jobs: [
+                    {
+                      id: 501,
+                      name: "ci",
+                      conclusion: "success",
+                      started_at: "2026-12-06T12:00:00Z",
+                      completed_at: "2026-12-06T12:02:00Z",
+                    },
+                  ],
+                },
+              ]),
+            },
+          ],
+          [
+            ({ program, args }) => program === "gh" && args.includes("repos/r3dlex/demo/check-runs/501"),
+            { stdout: JSON.stringify({ app: { slug: "github-actions" } }) },
+          ],
+          [
+            ({ program, args }) =>
+              program === "gh" && args.includes("repos/r3dlex/demo/actions/runs/42/artifacts?per_page=100"),
+            {
+              stdout: JSON.stringify([
+                {
+                  artifacts: [
+                    {
+                      name: `superman-receipt-42-1-${MERGE_SHA}-linux-x64`,
+                      created_at: "2026-12-06T12:01:00Z",
+                      expired: false,
+                    },
+                  ],
+                },
+              ]),
+            },
+          ],
+          [
+            ({ program, args }) => program === "gh" && args.includes(`repos/r3dlex/demo/git/commits/${MERGE_SHA}`),
+            {
+              stdout: JSON.stringify({
+                parents: [{ sha: BASE_SHA }, { sha: HEAD_SHA }],
+                tree: { sha: treeSha },
+              }),
+            },
+          ],
+          [
+            ({ program, args }) => program === "gh" && args.includes(`repos/r3dlex/demo/git/commits/${squashSha}`),
+            { stdout: JSON.stringify({ tree: { sha: treeSha } }) },
+          ],
+          [
+            ({ program, args }) => program === "gh" && args.includes("repos/r3dlex/demo/rules/branches/main"),
+            { stdout: JSON.stringify([[]]) },
+          ],
+          [
+            ({ program, args }) =>
+              program === "gh" && args.some((a) => a.startsWith("repos/r3dlex/demo/pulls?state=closed")),
+            {
+              stdout: `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify([
+                { number: 7, updated_at: "2026-12-06T12:10:00Z", merged_at: "2026-12-06T12:10:00Z" },
+              ])}`,
+            },
+          ],
+          [
+            ({ program, args }) =>
+              program === "gh" && args.some((a) => a.startsWith("repos/r3dlex/demo/activity?ref=refs/heads/main")),
+            { stdout: "HTTP/1.1 200 OK\r\n\r\n[]" },
+          ],
+        ],
+        cwd,
+      ).host;
+
+    for (const mode of ["pass", "deferred"] as const) {
+      const { cwd, receiptJson } = await emitCiReceipt(mode);
+      const forgeHost = makeForgeHost(cwd, receiptJson);
+      const mr = await runMergeReady({
+        cwd,
+        pr: "7",
+        host: forgeHost,
+        env: {},
+        now: () => FIXED_NOW().getTime(),
+      });
+      expect(mr.code, `${mode} merge-ready: ${mr.stderr}`).toBe(0);
+      const mrReceipt = JSON.parse(readFileSync(mr.receipt as string, "utf8"));
+      expect(mrReceipt.verdict).toBe("pass");
+      expect(mrReceipt.baseSha).toBe(BASE_SHA);
+      expect(mrReceipt.testedMergeSha).toBe(MERGE_SHA);
+
+      const aud = await runAudit({
+        cwd,
+        since: "2026-12-06",
+        host: forgeHost,
+        env: {},
+      });
+      expect(aud.code, `${mode} audit: ${aud.stderr}`).toBe(0);
+      expect(aud.incidentInputs?.[0]).toMatchObject({
+        pr: 7,
+        headSha: HEAD_SHA,
+        baseSha: BASE_SHA,
+        testedMergeSha: MERGE_SHA,
+        violations: [],
+      });
+    }
   });
 });
