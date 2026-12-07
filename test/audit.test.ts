@@ -36,6 +36,10 @@ type Forge = {
   artifacts?: Record<string, Json[]>;
   activity: Json[];
   trees: Record<string, string>;
+  /** Raw JSON bodies returned for `git/commits/<sha>` (overrides `trees`, for malformed payload tests). */
+  gitCommits?: Record<string, unknown>;
+  /** Raw JSON bodies returned for diff-bearing `commits/<sha>` (for >1 MiB patch payload tests). */
+  restCommits?: Record<string, unknown>;
   /** `gh api` resources (paths without the query) that exit 1. */
   failing?: string[];
   /** `gh api` resources that answer a JSON object instead of an array. */
@@ -189,9 +193,17 @@ function route(forge: Forge, path: string): Routed | undefined {
   }
   match = /^pulls\/(\d+)\/reviews$/u.exec(rest);
   if (match) return { body: forge.reviews[match[1] as string] ?? [] };
-  match = /^commits\/([0-9a-f]{40})$/u.exec(rest);
-  const tree = match ? forge.trees[match[1] as string] : undefined;
-  if (match && tree) return { body: { sha: match[1], commit: { tree: { sha: tree } } } };
+  match = /^git\/commits\/([0-9a-f]{40}|[0-9a-f]{64})$/u.exec(rest);
+  if (match) {
+    const commitSha = match[1] as string;
+    if (forge.gitCommits && commitSha in forge.gitCommits) return { body: forge.gitCommits[commitSha] };
+    const tree = forge.trees[commitSha];
+    return tree ? { body: { sha: commitSha, tree: { sha: tree }, parents: [] } } : undefined;
+  }
+  match = /^commits\/([0-9a-f]{40}|[0-9a-f]{64})$/u.exec(rest);
+  if (match && forge.restCommits && (match[1] as string) in forge.restCommits) {
+    return { body: forge.restCommits[match[1] as string] };
+  }
   return undefined;
 }
 
@@ -1376,4 +1388,66 @@ test("audit refuses artifact JSON files exceeding 32 MiB", async () => {
   const oversizedFail = await audit(oversizedForge);
   expect(oversizedFail.code).toBe(2);
   expect(oversizedFail.stderr).toContain("exceeds 33554432 bytes");
+});
+
+test("audit queries git/commits rather than diff-bearing commits/ so >1 MiB commit diffs succeed", async () => {
+  const seen: Seen = { env: [], calls: [] };
+  const forge = cleanForge();
+  const oversizedPatch = "x".repeat(1_100_000);
+  forge.restCommits = {
+    [sha("a")]: { sha: sha("a"), commit: { tree: { sha: sha("7") } }, files: [{ patch: oversizedPatch }] },
+    [sha("c")]: { sha: sha("c"), commit: { tree: { sha: sha("7") } }, files: [{ patch: oversizedPatch }] },
+  };
+  const result = await audit(forge, seen);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+  const apiTargets = (seen.calls ?? []).filter((call) => call.args[0] === "api").map((call) => call.args.at(-1));
+  expect(apiTargets).toContain(`repos/${REPO}/git/commits/${sha("a")}`);
+  expect(apiTargets).toContain(`repos/${REPO}/git/commits/${sha("c")}`);
+  expect(apiTargets).not.toContain(`repos/${REPO}/commits/${sha("a")}`);
+  expect(apiTargets).not.toContain(`repos/${REPO}/commits/${sha("c")}`);
+});
+
+test("audit fails closed as a tool error when git/commits cannot be read", async () => {
+  const forge: Forge = { ...cleanForge(), failing: [`repos/${REPO}/git/commits/${sha("a")}`] };
+  expect(await audit(forge)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: `audit: cannot read commit ${sha("a")}\n`,
+  });
+});
+
+test.each<[string, unknown]>([
+  ["null body", null],
+  ["array body", []],
+  ["missing tree object", { sha: sha("a") }],
+  ["null tree object", { sha: sha("a"), tree: null }],
+  ["missing tree.sha", { sha: sha("a"), tree: {} }],
+  ["invalid tree.sha string", { sha: sha("a"), tree: { sha: "not-a-sha" } }],
+  ["non-string array tree.sha", { sha: sha("a"), tree: { sha: [sha("7")] } }],
+])("audit fails closed as a tool error when git/commits returns %s", async (_, payload) => {
+  const forge = cleanForge();
+  forge.gitCommits = { [sha("a")]: payload };
+  expect(await audit(forge)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: `audit: cannot parse commit ${sha("a")}\n`,
+  });
+});
+
+test.each<[string, unknown]>([
+  ["null", null],
+  ["path-traversal string", "../../evil"],
+  ["non-string array matching SHA regex", [sha("a")]],
+])("audit fails closed without querying git/commits when merge_commit_sha is %s", async (_, badSha) => {
+  const seen: Seen = { env: [], calls: [] };
+  const forge = cleanForge();
+  forge.pulls = [{ ...forge.pulls[0], merge_commit_sha: badSha }];
+  expect(await audit(forge, seen)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: `audit: invalid commit ${String(badSha)}\n`,
+  });
+  const commitCalls = (seen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/commits/")));
+  expect(commitCalls).toHaveLength(0);
 });

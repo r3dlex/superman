@@ -15,6 +15,7 @@ import {
   SHA_PATTERN,
   ToolFailure,
 } from "./forge.ts";
+import { asObject } from "./json.ts";
 
 export type AuditOptions = {
   cwd: string;
@@ -220,6 +221,21 @@ async function runEvidence(config: SupermanConfig, context: ForgeContext, pull: 
   };
 }
 
+/** The tree SHA of a commit object, read from GitHub's lightweight Git Data API. */
+async function commitTree(context: ForgeContext, sha: string): Promise<string> {
+  if (typeof sha !== "string" || !SHA_PATTERN.test(sha)) {
+    throw new ToolFailure(`invalid commit ${String(sha)}`);
+  }
+  const commit = asObject(
+    await gh<unknown>(context, ["api", `repos/${context.repo}/git/commits/${sha}`], `commit ${sha}`),
+  );
+  const treeSha = asObject(commit?.tree)?.sha;
+  if (typeof treeSha !== "string" || !SHA_PATTERN.test(treeSha)) {
+    throw new ToolFailure(`cannot parse commit ${sha}`);
+  }
+  return treeSha;
+}
+
 /**
  * The squash relates to the tested integration by content, not by SHA: it must
  * carry the tree of the merge CI tested, on a strict base and a best-effort one.
@@ -228,16 +244,8 @@ async function squashFindings(context: ForgeContext, pull: MergedPull, testedMer
   if (!testedMergeSha) {
     return { violations: [], notes: [`PR #${pull.number}: no CI receipt is left to map its squash; unverifiable`] };
   }
-  const tree = async (sha: string) =>
-    (
-      await gh<{ commit: { tree: { sha: string } } }>(
-        context,
-        ["api", `repos/${context.repo}/commits/${sha}`],
-        `commit ${sha}`,
-      )
-    ).commit.tree.sha;
-  const squashTree = await tree(pull.merge_commit_sha);
-  const mergeTree = await tree(testedMergeSha);
+  const squashTree = await commitTree(context, pull.merge_commit_sha);
+  const mergeTree = await commitTree(context, testedMergeSha);
   if (squashTree === mergeTree) return { violations: [], notes: [] };
   return {
     violations: [
