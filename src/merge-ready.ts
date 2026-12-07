@@ -337,18 +337,30 @@ function outcomeReasons(receipt: CiReceipt, run: Run): string[] {
   return reasons;
 }
 
+/** Parent commit SHAs of the tested merge, read from GitHub's lightweight Git Data API. */
+async function testedMergeParents(context: ForgeContext, sha: string): Promise<string[]> {
+  const commit = asObject(
+    await gh<unknown>(context, ["api", `repos/${context.repo}/git/commits/${sha}`], "the tested merge"),
+  );
+  if (!Array.isArray(commit?.parents)) throw new ToolFailure("cannot parse the tested merge");
+  const parents: string[] = [];
+  for (const entry of commit.parents) {
+    const parentSha = asObject(entry)?.sha;
+    if (typeof parentSha !== "string" || !SHA_PATTERN.test(parentSha)) {
+      throw new ToolFailure("cannot parse the tested merge");
+    }
+    parents.push(parentSha);
+  }
+  return parents;
+}
+
 /** Conditions 4 and 6: the receipt's tested merge joins its base and this head, and that base is current. */
 async function mergeReasons(context: Context, receipt: CiReceipt, pull: Pull, base: Base): Promise<string[]> {
   const head = pull.head.sha;
   if (typeof receipt.testedMergeSha !== "string" || !SHA_PATTERN.test(receipt.testedMergeSha)) {
     return [`condition 4: a CI receipt names invalid tested merge ${String(receipt.testedMergeSha)}`];
   }
-  const merge = await gh<{ parents: { sha: string }[] }>(
-    context,
-    ["api", `repos/${context.repo}/commits/${receipt.testedMergeSha}`],
-    "the tested merge",
-  );
-  const parents = merge.parents.map((parent) => parent.sha);
+  const parents = await testedMergeParents(context, receipt.testedMergeSha);
   const reasons: string[] = [];
   if (parents.length !== 2 || parents[0] !== receipt.baseSha || parents[1] !== head) {
     reasons.push(

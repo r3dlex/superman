@@ -48,7 +48,9 @@ type Forge = {
   checkRuns: Record<string, Json>;
   artifacts: Json[];
   receipts: Record<string, Json | string>;
-  commits: Record<string, Json>;
+  commits: Record<string, unknown>;
+  /** Raw JSON bodies returned for diff-bearing `commits/<sha>` (for >1 MiB patch payload tests). */
+  restCommits?: Record<string, unknown>;
   rules: Json[];
   /** Per-run jobs, artifacts and receipts; RUN's are the fields above. */
   jobsByRun?: Record<string, Json[]>;
@@ -192,8 +194,12 @@ function route(forge: Forge, path: string): unknown {
   if (match) return { artifacts: forge.artifactsByRun?.[match[1] as string] ?? forge.artifacts };
   match = /^check-runs\/(\d+)$/u.exec(rest);
   if (match) return forge.checkRuns[match[1] as string];
-  match = /^commits\/([0-9a-f]{40})$/u.exec(rest);
-  if (match) return forge.commits[match[1] as string];
+  match = /^git\/commits\/([0-9a-f]{40}|[0-9a-f]{64})$/u.exec(rest);
+  if (match && (match[1] as string) in forge.commits) return forge.commits[match[1] as string];
+  match = /^commits\/([0-9a-f]{40}|[0-9a-f]{64})$/u.exec(rest);
+  if (match && forge.restCommits && (match[1] as string) in forge.restCommits) {
+    return forge.restCommits[match[1] as string];
+  }
   return undefined;
 }
 
@@ -1763,4 +1769,49 @@ test("in machine-user mode a PR from the bot fork passes and a PR from upstream 
   const refused = await mergeReady(fromUpstream, machineUser);
   expect(refused.code).toBe(1);
   expect(refused.stderr).toBe(`merge-ready: condition 1: the head repository is ${REPO}, not r3dlex-bot/superman\n`);
+});
+
+test("merge-ready queries git/commits rather than diff-bearing commits/ so >1 MiB tested merge diffs succeed", async () => {
+  const seen: Seen = { calls: [], downloads: [] };
+  const forge = passingForge();
+  forge.restCommits = {
+    [M]: { sha: M, parents: [{ sha: B }, { sha: H }], files: [{ patch: "x".repeat(1_100_000) }] },
+  };
+  const result = await mergeReady(forge, undefined, { seen });
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+  const apiTargets = seen.calls
+    .filter((call) => call.program === "gh" && call.args[0] === "api")
+    .map((call) => call.args.at(-1));
+  expect(apiTargets).toContain(`repos/${REPO}/git/commits/${M}`);
+  expect(apiTargets).not.toContain(`repos/${REPO}/commits/${M}`);
+});
+
+test("merge-ready fails closed as a tool error when git/commits cannot be read", async () => {
+  const forge: Forge = { ...passingForge(), failing: [`repos/${REPO}/git/commits/${M}`] };
+  expect(await mergeReady(forge)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "merge-ready: cannot read the tested merge\n",
+  });
+});
+
+test.each<[string, unknown]>([
+  ["null body", null],
+  ["array body", []],
+  ["missing parents", { sha: M }],
+  ["empty string parents", { sha: M, parents: "" }],
+  ["non-array string parents", { sha: M, parents: "not-array" }],
+  ["null parent entry", { sha: M, parents: [null] }],
+  ["missing parent sha", { sha: M, parents: [{}] }],
+  ["invalid parent sha string", { sha: M, parents: [{ sha: "not-a-sha" }, { sha: H }] }],
+  ["non-string array parent sha", { sha: M, parents: [{ sha: [B] }, { sha: H }] }],
+])("merge-ready fails closed as a tool error when git/commits returns %s", async (_, payload) => {
+  const forge = passingForge();
+  forge.commits[M] = payload;
+  expect(await mergeReady(forge)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "merge-ready: cannot parse the tested merge\n",
+  });
 });
