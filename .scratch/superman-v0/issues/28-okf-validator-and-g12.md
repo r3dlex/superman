@@ -10,7 +10,7 @@
 
 **Kind:** behavior
 
-**Protected-path follow-up:** `spec/superman-v0-wiki-gate` activates fresh blocking G12/required checks on all PR kinds with its own verified PR log entry. Before activation provide conformance/adversarial evidence for the whole general-parser contract; no partial parser is promoted to ready.
+**Protected-path follow-up:** `spec/superman-v0-wiki-gate` (adopted): the reviewed G12 activation contract is recorded in spec §5.4 and §5.8. Activation happens inside ticket 28's PR (carrying its own forge-verified PR-number-keyed log entry) only after whole-contract general YAML/Markdown/timestamp conformance and adversarial fixtures pass through the actual Deno CLI (no partial parser promoted); once activated, G12 blocks fresh on all PR kinds with required checks. Until ticket 28 activates G12, the gate reports `n/a (not installed)` in local runs and is declared `unarmed` per stage and leg in CI — never a claimed passing gate and never an undeclared absence. Protected-path CI/policy/required-check arming remains an explicit activation blocker to sequence with André without relaxing G4.
 
 - [ ] General YAML fixtures cover quoted/flow/block/nested syntax, multiline scalars, comments, tags as safe data and aliases/anchors. Unknown keys/types pass; duplicate/ambiguous keys, cyclic/explosive aliases and executable tags cannot silently parse/execute. No dependency, parser vendoring, regex-only or subset compliance claim.
 - [ ] Markdown fixtures cover inline/reference/image links, escapes, nested labels, heading/duplicate/Unicode fragments and code spans/fences/indented examples; wikilinks use exact root IDs, optional extension/alias/fragment and no basename search.
