@@ -1,0 +1,8 @@
+min_version: 2.2.2
+no_auto_install: true
+assert_lefthook_installed: true
+pre-commit:
+  commands:
+    superman:
+      run: superman gate pre-commit
+      stage_fixed: false
