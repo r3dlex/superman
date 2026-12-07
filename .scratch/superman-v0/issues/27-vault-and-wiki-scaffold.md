@@ -10,7 +10,7 @@
 
 **Kind:** behavior
 
-**Protected-path follow-up:** `spec/superman-v0-vault` adopts reviewed vault.json/scaffold/AGENTS and effective protection. G12 is explicitly `n/a (not installed)` until 28, not a claimed passing gate.
+**Protected-path follow-up:** `spec/superman-v0-vault` (adopted): the reviewed vault.json/scaffold/AGENTS and effective protection are recorded in spec §5.8. G12 is explicitly `n/a (not installed)` until 28, not a claimed passing gate.
 
 - [ ] Init creates the exact governed roots/index/log templates and reruns with no diff; changed policy/raw/AGENTS files are diffed/refused, never silently overwritten.
 - [ ] Vault pins two full OKF commits/profile identity, no fictional v0.3. Byte defaults are 16/32/128 KiB concept-or-candidate/index/log, 4 MiB per raw and 64 MiB total; schema rejects invalid/unknown policy controls rather than guessing.

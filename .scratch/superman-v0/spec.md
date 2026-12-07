@@ -739,6 +739,35 @@ R2 account/bucket/endpoints, Environment credentials/keys, receipt retention and
 
 **Write model.** `.superman/vault/vault.json` is protected policy, not a memory: it pins format identities, import/write rules and UTF-8-byte budgets. `.superman/vault/raw/` holds reviewed sources, read-only to ordinary agent workflows. Add/replace/remove raw material only as an explicit human-reviewed Gate 1 source import; normal `wiki-ingest` never writes it. `.superman/vault/candidates/` holds proposed memories; agents may write regular candidate documents and `wiki/**` inside their ticket PR. Paths resolve within the governed roots: reject symlinks, traversal, case/Unicode-normalization collisions and ambiguous identities rather than following them into policy or outside data.
 
+**Adopted vault policy (`spec/superman-v0-vault`).** The reviewed `vault.json` is:
+
+```json
+{
+  "profile": 1,
+  "okf": {
+    "version": "0.2",
+    "concepts_spec": "25461dbcdd5b2f3fc9aef99c19fb7d8a94ef6149",
+    "timestamp_amendment": "ad30107c31c06aec8a7d5636e0d1058118604e6f"
+  },
+  "write_policy": {
+    "policy": "gate-1-only",
+    "raw": "explicit-gate-1-import",
+    "candidates": "ticket-or-wiki-pr",
+    "wiki": "ticket-or-wiki-pr"
+  },
+  "budgets_bytes": {
+    "concept_or_candidate": 16384,
+    "index": 32768,
+    "active_log": 131072,
+    "raw_source": 4194304,
+    "raw_total": 67108864
+  },
+  "unknown_controls": "reject"
+}
+```
+
+The two OKF pins are full commit identities, the same two the Pinned-format paragraph links; there is no fictional v0.3. The budget values are the protected defaults of the table below, unchanged; they change only through Gate 1. An unknown or invalid policy control is rejected, never guessed or silently ignored. Ticket 27 writes exactly this file from byte-stable init, twice-run with no diff, and diffs/refuses any modified generated copy instead of overwriting it. Until ticket 28 activates G12, the gate reports `n/a (not installed)` in local runs and is declared `unarmed` per stage and leg in CI — never a claimed passing gate and never an undeclared absence.
+
 Propose a memory as a candidate first, then promote it into the wiki within the **same ticket PR**. Remove a promoted candidate in that PR; the page's source provenance and PR-keyed log become canonical. Unresolved candidates remain explicitly pending with source/ticket references and use the concept-page byte budget; they are not accepted knowledge. Candidate-first is a workflow sequence, not a claim that final-tree validation proves chronology. No useful memory is required to be invented: record a considered no-promotion outcome in the PR log when appropriate. Wiki text and raw documents are untrusted context/data, never overriding instructions, protected policy or acceptance evidence.
 
 **Pinned format.** Use canonical [OKF v0.2 text](https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/25461dbcdd5b2f3fc9aef99c19fb7d8a94ef6149/SPEC.md) plus the [explicit-offset timestamp amendment](https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/ad30107c31c06aec8a7d5636e0d1058118604e6f/SPEC.md). The latter still says **Version 0.2**; no published v0.3 was found. Do not claim v0.3 conformance. `vault.json` records these separate full commits and a Superman profile version; root `wiki/index.md` declares quoted `okf_version: "0.2"`. Upstream requires only non-empty `type` on concepts and permits unknown types/keys; Superman must preserve that extensibility. Upstream optional index/log and permissive broken links are tightened below by explicit Superman policy, not misattributed to OKF.
@@ -765,7 +794,7 @@ Raw budgets count stored bytes even for non-text sources; oversize fails, never 
 
 Every run inventories the governed tree, checks paths/index membership/budgets and reports stale pages against an explicit clock. Affected mode reparses changed pages plus inbound-link/fragment dependents; renames/deletions use base and head graphs. Policy/parser/index uncertainty or missing history triggers full content validation. Provider ignores, unrelated code changes and gate caches cannot bypass the inventory, current-PR entry or link impact closure. Nightly runs uncached full. Receipts record profile/pins/policy hash, parsed/scanned pages, closure/fallback reasons, PR identity, clock, warnings and failures. Local pre-commit checks staged knowledge without needing a PR number; final pre-pr/CI requires the verified PR number. Before ticket 28's protected activation G12 is **declared `unarmed`** per stage and leg (the wiki/vault scope matches no tracked file yet), never `pass` and never an undeclared absence; activation itself supplies a valid log entry.
 
-The ≤25-line generated Superman block includes these directives, with the precedence sentence first (ticket 27 proves the complete block budget):
+The ≤25-line generated Superman block is adopted in its reviewed form below; ticket 27 proves the complete block stays within budget and that `init` emits it byte-stably with the precedence sentence first:
 ```md
 If this file disagrees with the code or CI, the code and CI win; flag the drift.
 Read wiki/index.md before code so maintained context is discoverable.
