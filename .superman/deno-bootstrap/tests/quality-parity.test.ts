@@ -62,6 +62,18 @@ function runDenoRaw(
   };
 }
 
+function assertTrimmedMutants(mutants: unknown, label: string): asserts mutants is Record<string, unknown>[] {
+  assert.ok(Array.isArray(mutants), `expected ${label} array`);
+  assert.equal(
+    mutants.some((mutant) => {
+      const entry = mutant as Record<string, unknown>;
+      return entry.status === "Killed" && !entry.disposition && !entry.namedFault;
+    }),
+    false,
+    `ordinary Killed mutants must be omitted from ${label}`,
+  );
+}
+
 function assertTrimmedSummary(
   summary: Record<string, unknown> | undefined,
   label: string,
@@ -69,9 +81,10 @@ function assertTrimmedSummary(
   counts: Record<string, number>;
   totalMutants: number;
   mutationScore: number;
+  mutants: Record<string, unknown>[];
 } {
   assert.ok(summary, `expected ${label} summary`);
-  assert.equal(Object.hasOwn(summary, "mutants"), false, `${label} must omit raw mutants array from G6 receipts`);
+  assertTrimmedMutants(summary.mutants, `${label}.mutants`);
   assert.ok(Array.isArray(summary.files), `${label} must preserve files`);
   assert.equal(typeof summary.mutationScore, "number", `${label} must preserve mutationScore`);
   assert.equal(typeof summary.totalMutants, "number", `${label} must preserve totalMutants`);
@@ -210,14 +223,9 @@ test("Deno G6 changed-hunks lane handles existing-file overlap, non-blocking rec
   const denoHash = init.receipt?.results?.[0]?.evidence?.qualityInputsHash as string;
   const initScore = init.receipt?.results?.[0]?.metrics?.mutationScore as number;
   const initCounts = init.receipt?.results?.[0]?.metrics?.counts as Record<string, number> | undefined;
-  const initMutants = init.receipt?.results?.[0]?.evidence?.mutants as Record<string, unknown>[] | undefined;
+  const initMutants = init.receipt?.results?.[0]?.evidence?.mutants;
   assert.ok((initCounts?.Killed ?? 0) > 0, "expected killed mutants counted in initialization metrics");
-  assert.ok(Array.isArray(initMutants), "expected initialization evidence.mutants array");
-  assert.equal(
-    initMutants.some((mutant) => mutant.status === "Killed" && !mutant.disposition && !mutant.namedFault),
-    false,
-    "ordinary Killed mutants must be omitted from initialization evidence.mutants",
-  );
+  assertTrimmedMutants(initMutants, "initialization evidence.mutants");
   assert.ok(initMutants.length > 0, "expected non-Killed survivor retained in initialization evidence.mutants");
   repo.write(
     "superman.ratchet.json",
@@ -268,6 +276,7 @@ test("Deno G6 changed-hunks lane handles existing-file overlap, non-blocking rec
   assertTrimmedSummary(comp?.candidate, "comparison.candidate");
   assert.ok((comp.candidate.counts.Killed ?? 0) > 0, "expected Killed count preserved in comparison.candidate");
   assert.ok(comp.candidate.totalMutants > 0, "expected totalMutants preserved in comparison.candidate");
+  assert.ok(comp.candidate.mutants.length > 0, "expected non-Killed survivor retained in comparison.candidate.mutants");
 
   // 3. In-budget changed-hunks under --mutation-lane slow -> n/a
   const slowWithin = runDenoGate(repo, "G6", "ticket/demo-01", ["--mutation-lane", "slow"]);
@@ -586,14 +595,8 @@ test("Deno G5 jscpd and G6 policy/baseline preflight enforce pins, profiles, clo
   assert.equal(slowOver.status, 0, slowOver.output);
   assert.equal(slowOver.receipt?.results?.[0]?.status, "pass");
   const slowOverCounts = slowOver.receipt?.results?.[0]?.metrics?.counts as Record<string, number> | undefined;
-  const slowOverMutants = slowOver.receipt?.results?.[0]?.evidence?.mutants as Record<string, unknown>[] | undefined;
   assert.ok((slowOverCounts?.Killed ?? 0) > 0, "expected Killed count preserved in g6-slow baseline refresh metrics");
-  assert.ok(Array.isArray(slowOverMutants), "expected g6-slow baseline refresh evidence.mutants array");
-  assert.equal(
-    slowOverMutants.some((mutant) => mutant.status === "Killed" && !mutant.disposition && !mutant.namedFault),
-    false,
-    "ordinary Killed mutants must be omitted from g6-slow baseline refresh evidence.mutants",
-  );
+  assertTrimmedMutants(slowOver.receipt?.results?.[0]?.evidence?.mutants, "g6-slow baseline refresh evidence.mutants");
 });
 
 function runDenoDriver(t: TestContext, source: string): Record<string, unknown> {

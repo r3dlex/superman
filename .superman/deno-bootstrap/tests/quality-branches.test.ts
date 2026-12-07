@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { fixture, fixtureEnvironment, runOwned } from "../../ci/raw-fixture.ts";
+import { fixture, fixtureEnvironment, forgeRunEnv, runOwned } from "../../ci/raw-fixture.ts";
 import { DENO_LAUNCH_FLAGS, DENO_PERMISSIONS } from "../exec.ts";
 import type { introducedSurvivors } from "../quality.ts";
 
@@ -1542,4 +1542,339 @@ out.staleBaseHash = await run(() => qualityGate("G6", ${JSON.stringify(rCrit.roo
     String((out2.staleBaseHash as { error?: string }).error),
     /changed measurement inputs; qualityInputsHash/u,
   );
+});
+
+test("Deno qualityGate retains confirmed Timeout replays, dispositions, and namedFault proofs while omitting ordinary Killed mutants across non-refresh summaries", (t) => {
+  const boot = JSON.parse(readFileSync(join(repository, ".superman/ci/bootstrap.json"), "utf8"));
+  const strykerVer = boot.tools.stryker;
+  const tsVer = boot.tools.typescript;
+  const vitestVer = boot.tools.vitest;
+  const excludedMutations =
+    JSON.parse(readFileSync(join(repository, "stryker.config.json"), "utf8")).mutator?.excludedMutations ?? [];
+
+  const srcText = [
+    "export function f(x: number) {",
+    "  const a = x > 0;",
+    "  const b = x > 0;",
+    "  const c = x > 0;",
+    "  const d = x > 0;",
+    "  return a && b && c && d;",
+    "}",
+    "",
+  ].join("\n");
+  const srcHash = createHash("sha256").update(srcText).digest("hex");
+  const unitDigest = createHash("sha256").update(srcText.trimEnd()).digest("hex");
+  const offsets = [...srcText.matchAll(/x > 0/gu)].map((match) => match.index);
+  assert.equal(offsets.length, 4);
+  const idDisposedKilled = `ConditionalExpression:function:${unitDigest}+${offsets[1]}:x > 0->false`;
+  const idTimeout = `ConditionalExpression:function:${unitDigest}+${offsets[2]}:x > 0->false`;
+
+  const campaign = {
+    version: 1,
+    root: "src",
+    groups: [
+      {
+        id: "g1",
+        case: "test/a.test.ts",
+        name: "n",
+        platform: "all",
+        spans: ["a.ts", "new.ts"].map((module) => ({
+          module,
+          anchor: "x > 0",
+          occurrence: 0,
+          faults: [
+            { replaced: "x > 0", mutatorName: "ConditionalExpression", replacement: "true", case: "kills fault" },
+          ],
+        })),
+      },
+    ],
+  };
+  const dispositions = {
+    version: 1,
+    dispositions: ["src/a.ts", "src/new.ts"].flatMap((file) => [
+      {
+        identity: idDisposedKilled,
+        file,
+        kind: "equivalent",
+        status: "Survived",
+        behaviour: "b",
+        domain: "d",
+        argument: "a",
+        evidence: "e",
+        approved: "2026-12-06",
+        assumptions: [{ path: file, sha256: srcHash }],
+      },
+      {
+        identity: idTimeout,
+        file,
+        kind: "temporal",
+        status: "Timeout",
+        behaviour: "b",
+        domain: "d",
+        argument: "a",
+        evidence: "e",
+        approved: "2026-12-06",
+        assumptions: [{ path: file, sha256: srcHash }],
+      },
+    ]),
+  };
+
+  const repo = qualityFixture(
+    t,
+    { "src/a.ts": "export const placeholder = 0;\n", "test/a.test.ts": "export {};\n" },
+    {
+      branch: "spec/trim-setup",
+      mutationPolicy: { pullRequestSelection: "changed-hunks", budget: 20 },
+      extraPolicies: {
+        ".superman/ci/critical-campaign.json": JSON.stringify(campaign),
+        ".superman/ci/mutation-dispositions.json": JSON.stringify(dispositions),
+      },
+    },
+  );
+
+  const mNamedFault = {
+    id: "1",
+    mutatorName: "ConditionalExpression",
+    replacement: "true",
+    status: "Killed",
+    location: { start: { line: 2, column: 13 }, end: { line: 2, column: 18 } },
+    killedBy: ["t1"],
+    coveredBy: ["t1"],
+    testsCompleted: 1,
+    duration: 5,
+  };
+  const mDisposedKilled = {
+    id: "2",
+    mutatorName: "ConditionalExpression",
+    replacement: "false",
+    status: "Killed",
+    location: { start: { line: 3, column: 13 }, end: { line: 3, column: 18 } },
+    killedBy: ["t2"],
+    coveredBy: ["t2"],
+    testsCompleted: 1,
+    duration: 5,
+  };
+  const mTimeout = {
+    id: "3",
+    mutatorName: "ConditionalExpression",
+    replacement: "false",
+    status: "Timeout",
+    statusReason: "Hit limit reached (500/500)",
+    location: { start: { line: 4, column: 13 }, end: { line: 4, column: 18 } },
+    coveredBy: ["t1"],
+    testsCompleted: 1,
+    duration: 5,
+  };
+  const mOrdinaryKilled = {
+    id: "4",
+    mutatorName: "ConditionalExpression",
+    replacement: "true",
+    status: "Killed",
+    location: { start: { line: 5, column: 13 }, end: { line: 5, column: 18 } },
+    killedBy: ["t2"],
+    coveredBy: ["t2"],
+    testsCompleted: 1,
+    duration: 5,
+  };
+  const allMutants = [mNamedFault, mDisposedKilled, mTimeout, mOrdinaryKilled];
+
+  writeFakePnpm(
+    repo,
+    `if (args[1] === "vitest" && args.includes("--version")) { console.log("vitest/" + ${JSON.stringify(vitestVer)} + " darwin-arm64"); process.exit(0); }
+if (args[1] === "tsc" && args.includes("--version")) { console.log("Version " + ${JSON.stringify(tsVer)}); process.exit(0); }
+if (args[1] === "vitest") { process.exit(0); }
+if (args[1] === "stryker" && args.includes("--version")) { console.log(${JSON.stringify(strykerVer)}); process.exit(0); }
+if (args[1] === "stryker" && args.includes("--dryRunOnly")) {
+  const mutateIdx = args.indexOf("--mutate");
+  const mutateArg = mutateIdx >= 0 ? args[mutateIdx + 1].split(",") : ["src/a.ts"];
+  console.log("Instrumented " + String(mutateArg.length) + " source file(s) with " + String(mutateArg.length * 4) + " mutant(s)");
+  process.exit(0);
+}
+if (args[1] === "stryker") {
+  const mutateIdx = args.indexOf("--mutate");
+  const mutateArg = mutateIdx >= 0 ? args[mutateIdx + 1].split(",") : ["src/a.ts"];
+  const isReplay = args.includes("--concurrency") && args[args.indexOf("--concurrency") + 1] === "1";
+  const files = {};
+  for (const selector of mutateArg) {
+    const file = selector.split(":")[0];
+    files[file] = {
+      language: "typescript",
+      source: ${JSON.stringify(srcText)},
+      mutants: isReplay ? [${JSON.stringify(mTimeout)}] : ${JSON.stringify(allMutants)},
+    };
+  }
+  const rep = {
+    schemaVersion: "1.0",
+    projectRoot: fs.realpathSync(process.cwd()),
+    framework: { name: "StrykerJS", version: ${JSON.stringify(strykerVer)}, dependencies: { typescript: ${JSON.stringify(tsVer)} } },
+    config: { inPlace: true, force: true, incremental: false, dryRunOnly: false, testRunner: "vitest", mutate: mutateArg, mutator: { excludedMutations: ${JSON.stringify(excludedMutations)} } },
+    thresholds: { high: 80, low: 60, break: null },
+    testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "kills fault" }, { id: "t2", name: "other test" }] } },
+    files,
+  };
+  fs.mkdirSync(".superman-ci", { recursive: true });
+  fs.writeFileSync(".superman-ci/mutation.json", JSON.stringify(rep));
+  const count = isReplay ? 1 : mutateArg.length * 4;
+  console.log("Instrumented " + String(Object.keys(files).length) + " source file(s) with " + String(count) + " mutant(s)");
+  process.exit(0);
+}
+process.exit(1);`,
+  );
+
+  // Probe exact qualityInputsHash on spec/trim-setup
+  repo.write(
+    "superman.ratchet.json",
+    JSON.stringify({ jscpdPct: 0, mutationScore: 50, qualityInputsHash: "0".repeat(64) }),
+  );
+  const probeHead = repo.commit();
+  const probeOut = runQualityDriver(
+    t,
+    repo.root,
+    `const env = Deno.env.toObject();
+Deno.env.set("HEAD_REF", "spec/trim-setup");
+out.probe = await run(() => qualityGate("G6", ${JSON.stringify(repo.root)}, ${JSON.stringify(repo.git("rev-parse", "origin/main").trim())}, ${JSON.stringify(probeHead)}, { ...env, HEAD_REF: "spec/trim-setup" }));
+`,
+    { HEAD_REF: "spec/trim-setup" },
+  );
+  const exactHash = /actual ([a-f0-9]{64})/u.exec(String((probeOut.probe as { error?: string }).error))?.[1];
+  assert.ok(exactHash, String((probeOut.probe as { error?: string }).error));
+
+  // Commit approved base with placeholder src/a.ts + baseline score 50
+  repo.write("superman.ratchet.json", JSON.stringify({ jscpdPct: 0, mutationScore: 50, qualityInputsHash: exactHash }));
+  repo.commit();
+  repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  const placeholderBase = repo.git("rev-parse", "HEAD").trim();
+
+  // Path 1: pull-request changed-hunks comparison.candidate modifying src/a.ts
+  repo.git("switch", "--quiet", "-c", "ticket/demo-01");
+  repo.write("src/a.ts", srcText);
+  const prHead = repo.commit();
+
+  // Promote src/a.ts = srcText to origin/main (still with baseline score 50)
+  repo.git("update-ref", "refs/remotes/origin/main", prHead);
+  const fullBase = prHead;
+
+  // Path 2: ticket ratchetTightening (50 -> 75) on full lane
+  repo.write("superman.ratchet.json", JSON.stringify({ jscpdPct: 0, mutationScore: 75, qualityInputsHash: exactHash }));
+  const tightenHead = repo.commit();
+
+  // Path 3: non-changed-hunks initialization adding src/new.ts
+  repo.git("reset", "--hard", fullBase);
+  repo.write("src/new.ts", srcText);
+  const initNewHead = repo.commit();
+
+  // Path 4: corpus (nightly) lane comparing base & candidate on main
+  repo.git("switch", "--quiet", "-C", "main", fullBase);
+  repo.write("README.md", "nightly\n");
+  const corpusHead = repo.commit();
+  const corpusEnv = forgeRunEnv(repo.root, "schedule", "main");
+
+  const results = runQualityDriver(
+    t,
+    repo.root,
+    `const env = Deno.env.toObject();
+const runCase = (base: string, head: string, branch: string, scope: Record<string, unknown>, extra: Record<string, string> = {}) => {
+  Deno.env.set("HEAD_REF", branch);
+  return run(() => qualityGate("G6", ${JSON.stringify(repo.root)}, base, head, { ...env, HEAD_REF: branch, ...extra }, scope as never));
+};
+out.prChanged = await runCase(${JSON.stringify(placeholderBase)}, ${JSON.stringify(prHead)}, "ticket/demo-01", { scope: "full", changedFiles: [], mutation: "pull-request" });
+out.tighten = await runCase(${JSON.stringify(fullBase)}, ${JSON.stringify(tightenHead)}, "ticket/demo-01", { scope: "full", changedFiles: [], mutation: "full" });
+out.initNew = await runCase(${JSON.stringify(fullBase)}, ${JSON.stringify(initNewHead)}, "ticket/demo-01", { scope: "full", changedFiles: [], mutation: "full" });
+out.corpus = await runCase(${JSON.stringify(fullBase)}, ${JSON.stringify(corpusHead)}, "main", { scope: "full", changedFiles: [], mutation: "corpus" }, ${JSON.stringify(corpusEnv)});
+`,
+    { HEAD_REF: "ticket/demo-01" },
+  );
+
+  type TrimmedSummary = {
+    counts?: Record<string, number>;
+    totalMutants?: number;
+    survivors?: unknown[];
+    mutants?: Record<string, unknown>[];
+  };
+  const assertPreservedEvidence = (summary: TrimmedSummary | undefined, label: string, judged = true) => {
+    assert.ok(summary, `expected ${label} summary`);
+    assert.equal(summary.counts?.Killed, 3, `${label} must keep raw Killed count (including ordinary Killed)`);
+    assert.equal(summary.counts?.Timeout, 1, `${label} must keep raw Timeout count`);
+    assert.equal(summary.totalMutants, 4, `${label} must keep raw totalMutants`);
+    assert.deepEqual(
+      summary.survivors,
+      [],
+      `${label} has no Survived/NoCoverage entries (Timeout is not in survivors)`,
+    );
+    assert.ok(Array.isArray(summary.mutants), `${label} must retain filtered mutants array`);
+    assert.equal(
+      summary.mutants.length,
+      judged ? 3 : 1,
+      judged
+        ? `${label} must retain Timeout + namedFault + disposed-Killed and omit ordinary Killed`
+        : `${label} (base) must retain confirmed Timeout and omit unjudged Killed mutants`,
+    );
+    assert.equal(
+      summary.mutants.some((m) => m.id === "4"),
+      false,
+      `${label} must omit ordinary Killed mutant`,
+    );
+    const timeoutEntry = summary.mutants.find((m) => m.status === "Timeout") as
+      | {
+          nontermination?: string;
+          replays?: Array<{ durationMs?: number; statusReason?: string }>;
+          disposition?: { kind?: string };
+        }
+      | undefined;
+    assert.ok(timeoutEntry, `${label} must retain confirmed Timeout mutant`);
+    assert.equal(timeoutEntry.nontermination, "confirmed", `${label} Timeout must keep nontermination proof`);
+    assert.ok(
+      Array.isArray(timeoutEntry.replays) && timeoutEntry.replays.length === 1,
+      `${label} Timeout must keep replays`,
+    );
+    assert.equal(timeoutEntry.replays[0]?.statusReason, "Hit limit reached (500/500)");
+    assert.equal(typeof timeoutEntry.replays[0]?.durationMs, "number");
+    if (judged) {
+      assert.equal(timeoutEntry.disposition?.kind, "temporal", `${label} Timeout must keep temporal disposition`);
+
+      const namedFaultEntry = summary.mutants.find((m) => m.namedFault !== undefined) as
+        | { status?: string; namedFault?: { intendedKill?: boolean } }
+        | undefined;
+      assert.ok(namedFaultEntry, `${label} must retain Killed mutant carrying namedFault`);
+      assert.equal(namedFaultEntry.status, "Killed");
+      assert.equal(namedFaultEntry.namedFault?.intendedKill, true);
+
+      const disposedKilledEntry = summary.mutants.find((m) => m.status === "Killed" && m.disposition !== undefined) as
+        | { disposition?: { kind?: string } }
+        | undefined;
+      assert.ok(disposedKilledEntry, `${label} must retain Killed mutant carrying disposition`);
+      assert.equal(disposedKilledEntry.disposition?.kind, "equivalent");
+    }
+  };
+
+  const prVal = (
+    results.prChanged as {
+      ok: boolean;
+      value?: { status?: string; metrics?: { comparison?: { candidate?: TrimmedSummary } } };
+    }
+  ).value;
+  assert.equal(prVal?.status, "pass", JSON.stringify(results.prChanged));
+  assertPreservedEvidence(prVal?.metrics?.comparison?.candidate, "comparison.candidate (changed-hunks)");
+
+  const tightenVal = (
+    results.tighten as { ok: boolean; value?: { status?: string; metrics?: { ratchetTightening?: TrimmedSummary } } }
+  ).value;
+  assert.equal(tightenVal?.status, "pass", JSON.stringify(results.tighten));
+  assertPreservedEvidence(tightenVal?.metrics?.ratchetTightening, "metrics.ratchetTightening");
+
+  const initNewVal = (
+    results.initNew as { ok: boolean; value?: { status?: string; metrics?: { initialization?: TrimmedSummary } } }
+  ).value;
+  assert.equal(initNewVal?.status, "pass", JSON.stringify(results.initNew));
+  assertPreservedEvidence(initNewVal?.metrics?.initialization, "metrics.initialization");
+
+  const corpusVal = (
+    results.corpus as {
+      ok: boolean;
+      value?: { status?: string; metrics?: { comparison?: { base?: TrimmedSummary; candidate?: TrimmedSummary } } };
+    }
+  ).value;
+  assert.equal(corpusVal?.status, "pass", JSON.stringify(results.corpus));
+  assertPreservedEvidence(corpusVal?.metrics?.comparison?.base, "corpus comparison.base", false);
+  assertPreservedEvidence(corpusVal?.metrics?.comparison?.candidate, "corpus comparison.candidate", true);
 });
