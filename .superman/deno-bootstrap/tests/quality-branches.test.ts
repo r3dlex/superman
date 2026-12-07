@@ -1083,6 +1083,9 @@ const eqHead = ${JSON.stringify(rEquiv.git("rev-parse", "HEAD").trim())};
 // Equiv disposition resolves Survived critical mutant + named fault killed by intended test -> PASS
 writeFileSync(${JSON.stringify(join(rEquiv.root, ".git/stryker-case.json"))}, JSON.stringify({ report: ${JSON.stringify(validReport([mKilled1, { ...mKilled2, status: "Survived", killedBy: undefined }]))}, instCount: 2 }));
 out.equivPass = await runOne(${JSON.stringify(rEquiv.root)}, eqBase, eqHead);
+// Previously disposed mutant now Killed + named fault Killed -> PASS, both retained in evidence.mutants (disposition + namedFault)
+writeFileSync(${JSON.stringify(join(rEquiv.root, ".git/stryker-case.json"))}, JSON.stringify({ report: ${JSON.stringify(validReport([mKilled1, mKilled2]))}, instCount: 2 }));
+out.equivKilledDisposed = await runOne(${JSON.stringify(rEquiv.root)}, eqBase, eqHead);
 // Raw outcome differs from reviewed (NoCoverage vs Survived) -> reopened -> FAIL
 writeFileSync(${JSON.stringify(join(rEquiv.root, ".git/stryker-case.json"))}, JSON.stringify({ report: ${JSON.stringify(validReport([mKilled1, { ...mKilled2, status: "NoCoverage", killedBy: undefined, coveredBy: [] }]))}, instCount: 2 }));
 out.equivStatusDiff = await runOne(${JSON.stringify(rEquiv.root)}, eqBase, eqHead);
@@ -1122,6 +1125,18 @@ out.forgedHash = await runOne(${JSON.stringify(rSpec.root)}, spBase, ${JSON.stri
     (r2.equivPass as { ok: boolean; value?: { status?: string } }).value?.status,
     "pass",
     JSON.stringify(r2.equivPass),
+  );
+  const equivKilledValue = (
+    r2.equivKilledDisposed as {
+      ok: boolean;
+      value?: { status?: string; evidence?: { mutants?: Record<string, unknown>[] } };
+    }
+  ).value;
+  assert.equal(equivKilledValue?.status, "pass", JSON.stringify(r2.equivKilledDisposed));
+  assert.equal(
+    equivKilledValue?.evidence?.mutants?.length,
+    2,
+    "Killed mutants carrying namedFault or disposition must be retained in evidence.mutants",
   );
   assert.match(String((r2.equivStatusDiff as { error?: string }).error), /unresolved mandatory critical outcome/u);
   assert.match(String((r2.wrongFaultKiller as { error?: string }).error), /unresolved mandatory critical outcome/u);
@@ -1190,7 +1205,22 @@ out.tProbe = await run(() => qualityGate("G6", ${JSON.stringify(rTight.root)}, $
     { HEAD_REF: "spec/init-first" },
   );
 
-  assert.equal((r3.firstInitPass as { value?: { status?: string } }).value?.status, "pass");
+  const firstInitVal = (
+    r3.firstInitPass as {
+      value?: {
+        status?: string;
+        metrics?: { counts?: Record<string, number> };
+        evidence?: { mutants?: Record<string, unknown>[] };
+      };
+    }
+  ).value;
+  assert.equal(firstInitVal?.status, "pass");
+  assert.equal(firstInitVal?.metrics?.counts?.Killed, 2);
+  assert.deepEqual(
+    firstInitVal?.evidence?.mutants,
+    [],
+    "ordinary Killed mutants must be omitted from proposed baseline refresh evidence.mutants",
+  );
   assert.equal((r3.firstInitSlowNa as { value?: { status?: string } }).value?.status, "n/a");
   assert.match(String((r3.countMismatch as { error?: string }).error), /not the 3 the routing counted/u);
   assert.match(

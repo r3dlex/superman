@@ -1497,6 +1497,25 @@ type Measurement = {
   restored: boolean;
 };
 
+/** Receipt-bound measurement summary: drops raw `mutants` while keeping every verdict metric. */
+type MeasurementSummary = Omit<Measurement, "mutants">;
+
+function receiptMeasurement(measurement: Measurement): MeasurementSummary {
+  const { mutants: _mutants, ...summary } = measurement;
+  return summary;
+}
+
+/**
+ * Retain only non-Killed, dispositioned, or named-fault mutants in receipt
+ * evidence and refusal diagnostics so receipts stay bounded while keeping
+ * every reviewed disposition, timeout replay, and named-fault proof intact.
+ */
+function receiptMutants(list: Record<string, unknown>[]): Record<string, unknown>[] {
+  return list.filter(
+    (mutant) => mutant.status !== "Killed" || Boolean(mutant.disposition) || Boolean(mutant.namedFault),
+  );
+}
+
 /**
  * The candidate survivors the approved base does not already have.
  *
@@ -2331,7 +2350,7 @@ export async function qualityGate(
         if (["CompileError", "RuntimeError", "Ignored", "Pending"].some((status) => counts[status]))
           throw new GateFailure(
             "policy-refusal",
-            `${gate}: incomplete or ambiguous mutation outcomes: ${JSON.stringify({ counts, mutants })}`,
+            `${gate}: incomplete or ambiguous mutation outcomes: ${JSON.stringify({ counts, mutants: receiptMutants(mutants) })}`,
           );
         // A timeout is confirmed nontermination only when an isolated replay
         // of the exact mutant — its own range, one worker, at most two
@@ -2518,7 +2537,7 @@ export async function qualityGate(
             headSha,
             qualityInputsHash,
             files,
-            mutants,
+            mutants: receiptMutants(mutants),
             restored,
             baseline: proposed,
             tools,
@@ -2535,7 +2554,16 @@ export async function qualityGate(
           status: "pass",
           reason: "measured initialization; no approved-base source comparison",
           metrics,
-          evidence: { baseSha, headSha, qualityInputsHash, files, mutants, restored, tools, criticalCases },
+          evidence: {
+            baseSha,
+            headSha,
+            qualityInputsHash,
+            files,
+            mutants: receiptMutants(mutants),
+            restored,
+            tools,
+            criticalCases,
+          },
         };
       }
       // The change model is the declared scope's, not a hard-coded path: a
@@ -2642,8 +2670,8 @@ export async function qualityGate(
       let comparison:
         | {
             files: string[];
-            base?: Awaited<ReturnType<typeof mutate>>;
-            candidate: Awaited<ReturnType<typeof mutate>>;
+            base?: MeasurementSummary;
+            candidate: MeasurementSummary;
             /** The pull-request lane: how many mutants it judged, and the outcomes it only recorded. */
             blocking?: number;
             recorded?: Record<string, unknown>[];
@@ -2714,12 +2742,12 @@ export async function qualityGate(
             const recorded = candidate.mutants
               .filter((mutant) => !blocks(mutant) && mutant.status !== "Killed")
               .map(({ file, identity, status }) => ({ file, identity, status }));
-            comparison = { files, candidate, blocking: blocking.length, recorded };
+            comparison = { files, candidate: receiptMeasurement(candidate), blocking: blocking.length, recorded };
           }
         } else {
           const base = await mutate(ownedBase(), existing);
           const candidate = await mutate(snapshot, existing);
-          comparison = { files: existing, base, candidate };
+          comparison = { files: existing, base: receiptMeasurement(base), candidate: receiptMeasurement(candidate) };
           if (candidate.counts.Killed * base.totalMutants < base.counts.Killed * candidate.totalMutants)
             throw new GateFailure(
               "policy-refusal",
@@ -2784,8 +2812,9 @@ export async function qualityGate(
         }
         criticalOutcome = { modules: measuredCritical, base: baseSurvivors, candidate: candidateSurvivors, introduced };
       }
-      const initialization = !changedLines && added.length ? await mutate(snapshot, added) : undefined;
-      const ratchetTightening = tightening ? await mutate(snapshot, after) : undefined;
+      const initialization =
+        !changedLines && added.length ? receiptMeasurement(await mutate(snapshot, added)) : undefined;
+      const ratchetTightening = tightening ? receiptMeasurement(await mutate(snapshot, after)) : undefined;
       if (ratchetTightening && candidateBaseline && ratchetTightening.mutationScore < candidateBaseline.mutationScore)
         throw new GateFailure(
           "policy-refusal",
