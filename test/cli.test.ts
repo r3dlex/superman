@@ -241,7 +241,7 @@ test("invalid claim, next, and skills argument shapes print the usage and exit 2
   expect(await run(["skills", "verify", "--unknown"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
 });
 
-test("gate pre-pr and gate ci parse flags and dispatch through runStageGate", async () => {
+test("gate pre-pr and gate ci parse flags, guard throws, and forward options through runStageGate", async () => {
   expect(await run(["gate", "pre-pr", "--gate", "G4"], { cwd: "/nonexistent", host: notARepoHost })).toEqual({
     code: 2,
     stdout: "",
@@ -257,7 +257,19 @@ test("gate pre-pr and gate ci parse flags and dispatch through runStageGate", as
     stdout: "",
     stderr: "gate ci: not a Git repository\n",
   });
+  expect(await run(["gate", "pre-pr"], { cwd: "/nonexistent", host: throwingHost })).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "gate pre-pr: tool failure\n",
+  });
+  expect(await run(["gate", "ci"], { cwd: "/nonexistent", host: throwingHost })).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "gate ci: tool failure\n",
+  });
   for (const bad of [
+    ["other", "pre-pr"],
+    ["other", "ci"],
     ["gate", "pre-pr", "--unknown"],
     ["gate", "pre-pr", "--gate"],
     ["gate", "pre-pr", "--base"],
@@ -265,6 +277,8 @@ test("gate pre-pr and gate ci parse flags and dispatch through runStageGate", as
     ["gate", "ci", "--gate", ""],
     ["gate", "ci", "extra"],
     ["gate", "pre-pr", "--gate", "G4", "--gate", "G8"],
+    ["gate", "pre-pr", "--base", "a", "--base", "b"],
+    ["gate", "pre-pr", "--receipt", "a", "--receipt", "b"],
   ]) {
     expect(await run(bad, { cwd: "/nonexistent", host: notARepoHost })).toEqual({
       code: 2,
@@ -272,4 +286,65 @@ test("gate pre-pr and gate ci parse flags and dispatch through runStageGate", as
       stderr: USAGE,
     });
   }
+
+  const cwd = mkdtempSync(join(tmpdir(), "superman-cli-stage-"));
+  directories.push(cwd);
+  mkdirSync(join(cwd, ".git"), { recursive: true });
+  writeFileSync(
+    join(cwd, "superman.config.json"),
+    configTemplate({
+      appId: 42,
+      appSlug: "acme-agent",
+      approver: "octo",
+      repo: "acme/widgets",
+      requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates", app: "github-actions" }],
+    }),
+  );
+  const sha = "a".repeat(40);
+  const fixedMs = Date.parse("2026-12-06T12:34:56.000Z");
+  const { host, calls } = responderHost(
+    [
+      [({ program, args }) => program === "git" && args[1] === "--show-toplevel", { stdout: `${cwd}\n` }],
+      [
+        ({ program, args }) => program === "git" && args.includes("--absolute-git-dir"),
+        { stdout: `${join(cwd, ".git")}\n.git\n${cwd}\n` },
+      ],
+      [({ program, args }) => program === "git" && args.includes("custom/base^{commit}"), { stdout: `${sha}\n` }],
+      [({ program, args }) => program === "git" && args.includes("HEAD^{commit}"), { stdout: `${sha}\n` }],
+      [({ program, args }) => program === "git" && args[0] === "symbolic-ref", { stdout: "ticket/demo-01\n" }],
+      [({ program, args }) => program === "git" && args.includes("ls-files"), { stdout: "" }],
+      [
+        ({ program, args }) => program === "git" && args.includes("superman/receipts"),
+        { stdout: ".git/superman/receipts\n" },
+      ],
+    ],
+    cwd,
+  );
+
+  const prePr = await run(
+    ["gate", "pre-pr", "--base", "custom/base", "--gate", "G6", "--receipt", ".superman-ci/cli-out.json"],
+    {
+      cwd,
+      host,
+      env: { CLI_MARKER: "stage-test" },
+      now: () => fixedMs,
+    },
+  );
+  expect(prePr.code).toBe(1);
+  expect(prePr.stderr).toContain("G6");
+  expect(
+    calls.some((call) => call.args.includes("custom/base^{commit}") && call.env?.CLI_MARKER === "stage-test"),
+  ).toBe(true);
+  const receipt = JSON.parse(readFileSync(join(cwd, ".superman-ci", "cli-out.json"), "utf8")) as {
+    kind: string;
+    startedAt: string;
+    results: Array<{ gate: string }>;
+  };
+  expect(receipt.kind).toBe("gate.pre-pr");
+  expect(receipt.startedAt).toBe("2026-12-06T12:34:56.000Z");
+  expect(receipt.results[0]?.gate).toBe("G6");
+
+  const ciNoFlags = await run(["gate", "ci"], { cwd, host, env: { CLI_MARKER: "ci-test" }, now: () => fixedMs });
+  expect(ciNoFlags.code).toBe(2);
+  expect(ciNoFlags.stderr).toContain("gate ci: cannot resolve base origin/main");
 });

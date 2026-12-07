@@ -19,7 +19,7 @@ import { line } from "../line.ts";
 import { type ReceiptInput, receiptDirectory as resolveReceiptDirectory, writeReceipt } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { runTool } from "../runTool.ts";
-import { effectiveProtectedPaths, lsTreeEntries, REGULAR_FILE_MODE } from "./effectiveConfig.ts";
+import { effectiveProtectedPaths } from "./effectiveConfig.ts";
 import { classifyBranch, evaluatePathPolicy } from "./pathPolicy.ts";
 import { type FieldChange, protectedFieldChanges } from "./protectedFields.ts";
 import { computeScope, duplicationPaths, lintPaths, testCommands } from "./scope.ts";
@@ -291,15 +291,9 @@ async function stagedSnapshotPreflight(
     );
     if (!snapshotSha) return { mode: "error", stderr: line("gate pre-commit: cannot commit staged snapshot") };
     const snapTarget: GitOptions = { host: gitTarget.host, env: storeEnv };
-    const baseEntries = await lsTreeEntries(root, baseSha, snapTarget);
-    const baseSpecSlugs: string[] = [];
-    for (const entry of baseEntries ?? []) {
-      const match = /^\.scratch\/([^/]+)\/spec\.md$/u.exec(entry.path);
-      if (match && REGULAR_FILE_MODE.test(entry.mode)) baseSpecSlugs.push(match[1]);
-    }
     const ticketTemplate = config.branches?.ticket ?? "ticket/{slug}-{nn}";
     const preClass = classifyBranch(branch, {
-      baseSpecSlugs,
+      baseSpecSlugs: [],
       baseBranch: config.forge.baseBranch,
       specTemplate: config.branches?.spec,
       ticketTemplate,
@@ -316,7 +310,14 @@ async function stagedSnapshotPreflight(
           target: snapTarget,
         })
       : undefined;
-    const resolution = trace?.ok ? trace.resolution : undefined;
+    if (trace && !trace.ok) {
+      const text = trace.errors.join("\n");
+      return {
+        mode: "fail",
+        detail: { reason: text, skipReason: "not run after a G8 traceability failure", stderr: line(text) },
+      };
+    }
+    const resolution = trace?.resolution;
     const policy = await evaluatePathPolicy({
       cwd: root,
       baseSha,
@@ -326,16 +327,9 @@ async function stagedSnapshotPreflight(
       ticketKind: resolution?.kind,
       ticketPath: resolution?.ticket,
       broughtTicket: resolution?.brought,
-      onlyStatusChanged: resolution ? true : undefined,
+      onlyStatusChanged: true,
       target: snapTarget,
     });
-    if (trace && !trace.ok) {
-      const text = trace.errors.join("\n");
-      return {
-        mode: "fail",
-        detail: { reason: text, skipReason: "not run after a G8 traceability failure", stderr: line(text) },
-      };
-    }
     if (policy.status === "fail") {
       const text = policy.findings.map((f) => (f.file ? `${f.file}: ${f.message}` : f.message)).join("\n");
       return {
@@ -352,7 +346,7 @@ async function stagedSnapshotPreflight(
       : skipped("G8", `${policy.classification.kind}-kind`);
     return { mode: "pass", g4, g8 };
   } finally {
-    rmSync(storeDir, { recursive: true, force: true });
+    rmSync(storeDir, { recursive: true });
   }
 }
 
@@ -380,43 +374,46 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
   if (preflight.mode === "error") return { code: 2, stdout: "", stderr: preflight.stderr };
   if (preflight.mode === "fail") return refuseBeforeTools(identity, preflight.detail);
 
-  const isTicket = branchMatches(config.branches?.ticket ?? "ticket/{slug}-{nn}", branch);
-  const effective =
-    preflight.mode === "fallback" && isTicket && entries.length
-      ? await effectiveProtectedPaths(root, gitTarget)
-      : { paths: [], errors: [] };
-  const scope = computeScope(entries, config, branch, effective.paths);
+  let scope: ReturnType<typeof computeScope>;
+  if (preflight.mode === "fallback") {
+    const isTicket = branchMatches(config.branches?.ticket ?? "ticket/{slug}-{nn}", branch);
+    const effective =
+      isTicket && entries.length ? await effectiveProtectedPaths(root, gitTarget) : { paths: [], errors: [] };
+    scope = computeScope(entries, config, branch, effective.paths);
 
-  if (preflight.mode === "fallback" && scope.ticketBranch && scope.protectedPaths.length) {
-    return refuseBeforeTools(identity, {
-      reason: "protected path on ticket branch",
-      skipReason: "not run after a protected-path failure",
-      stderr: scope.protectedPaths
-        .map((path) => line("gate pre-commit: protected path on ticket branch: ", path))
-        .join(""),
-    });
-  }
+    if (scope.ticketBranch && scope.protectedPaths.length) {
+      return refuseBeforeTools(identity, {
+        reason: "protected path on ticket branch",
+        skipReason: "not run after a protected-path failure",
+        stderr: scope.protectedPaths
+          .map((path) => line("gate pre-commit: protected path on ticket branch: ", path))
+          .join(""),
+      });
+    }
 
-  if (preflight.mode === "fallback" && scope.ticketBranch && effective.errors.length) {
-    return refuseBeforeTools(identity, {
-      reason: "invalid effective config",
-      skipReason: "not run after an effective-config failure",
-      stderr: effective.errors
-        .map((error) => line("gate pre-commit: invalid effective config: ", error.file, " (", error.message, ")"))
-        .join(""),
-    });
-  }
+    if (effective.errors.length) {
+      return refuseBeforeTools(identity, {
+        reason: "invalid effective config",
+        skipReason: "not run after an effective-config failure",
+        stderr: effective.errors
+          .map((error) => line("gate pre-commit: invalid effective config: ", error.file, " (", error.message, ")"))
+          .join(""),
+      });
+    }
 
-  const fieldChanges: FieldChange[] =
-    preflight.mode === "fallback" && scope.ticketBranch && config.paths.protectedFields.length
-      ? await protectedFieldChanges(root, entries, config.paths.protectedFields, gitTarget)
-      : [];
-  if (fieldChanges.length) {
-    return refuseBeforeTools(identity, {
-      reason: "protected field changed",
-      skipReason: "not run after a protected-field failure",
-      stderr: fieldChanges.map(fieldChangeLine).join(""),
-    });
+    const fieldChanges: FieldChange[] =
+      scope.ticketBranch && config.paths.protectedFields.length
+        ? await protectedFieldChanges(root, entries, config.paths.protectedFields, gitTarget)
+        : [];
+    if (fieldChanges.length) {
+      return refuseBeforeTools(identity, {
+        reason: "protected field changed",
+        skipReason: "not run after a protected-field failure",
+        stderr: fieldChanges.map(fieldChangeLine).join(""),
+      });
+    }
+  } else {
+    scope = computeScope(entries, config, branch);
   }
 
   const archgate = [

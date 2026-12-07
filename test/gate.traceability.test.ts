@@ -1208,7 +1208,7 @@ describe("checkRequirementOwnership (GC09)", () => {
       "",
       "| Owner | Requirement |",
       "| --- | --- |",
-      "| ticket 05 | Column zero owner |",
+      "  | ticket 05 | Column zero owner |  ",
       "",
       "Requirement | Owner",
       "--- | ---",
@@ -1236,6 +1236,7 @@ describe("checkRequirementOwnership (GC09)", () => {
       "| --- | --- |",
       "| R1 | unowned |",
       "| R1b | deferred without an owner |",
+      "| R1c | spec/bad! |",
       "| R2 | TBD |",
       "| R3 | None |",
       "| R4 |   |",
@@ -1293,18 +1294,19 @@ describe("checkRequirementOwnership (GC09)", () => {
     const result = checkRequirementOwnership(spec, valid);
     expect(result.ok).toBe(false);
     expect(result.findings.map((f) => f.line)).toEqual([
-      3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 29, 41, 47, 51, 55,
+      3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 26, 30, 42, 48, 52, 56,
     ]);
     expect(result.findings[0]?.message).toContain("unowned");
     expect(result.findings[1]?.message).toContain("deferred without an owner");
-    expect(result.findings[6]?.message).toContain("unknown ticket ID 12");
-    expect(result.findings[7]?.message).toContain("unknown ticket ID 99");
-    expect(result.findings[8]?.message).toContain("unknown ticket ID 7");
-    expect(result.findings[9]?.message).toContain("invalid ticket range 8-6");
-    expect(result.findings[13]?.message).toContain("(empty)");
-    expect(result.findings[15]?.message).toContain("unknown ticket ID 12");
-    expect(result.findings[17]?.message).toContain("unknown ticket ID 99");
-    expect(result.findings[19]?.message).toContain("unknown ticket ID 88");
+    expect(result.findings[2]?.message).toContain("spec/bad!");
+    expect(result.findings[7]?.message).toContain("unknown ticket ID 12");
+    expect(result.findings[8]?.message).toContain("unknown ticket ID 99");
+    expect(result.findings[9]?.message).toContain("unknown ticket ID 7");
+    expect(result.findings[10]?.message).toContain("invalid ticket range 8-6");
+    expect(result.findings[14]?.message).toContain("(empty)");
+    expect(result.findings[16]?.message).toContain("unknown ticket ID 12");
+    expect(result.findings[18]?.message).toContain("unknown ticket ID 99");
+    expect(result.findings[20]?.message).toContain("unknown ticket ID 88");
   });
 });
 

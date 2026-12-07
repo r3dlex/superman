@@ -11,7 +11,7 @@
  */
 import type { ProtectedField, SupermanConfig } from "../config.ts";
 import { exec } from "../exec.ts";
-import { type GitOptions, type GitTarget, showBlob } from "../git.ts";
+import { type GitTarget, showBlob } from "../git.ts";
 import { compileTicketBranch } from "../glob.ts";
 import { asObject } from "../json.ts";
 import { escapeRegex } from "../remote.ts";
@@ -20,9 +20,11 @@ import {
   KNOWLEDGE_PATTERNS,
   lsTreeEntries,
   matchesAnchored,
+  parseStrictJsonObject,
   REGULAR_FILE_MODE,
   resolveEffectiveProtectedForRevisions,
   type TreeObjectEntry,
+  unpackTarget,
 } from "./effectiveConfig.ts";
 import { type FieldChange, protectedFieldChangesForRevisions } from "./protectedFields.ts";
 import { validateRatchetChange } from "./ratchetPolicy.ts";
@@ -73,11 +75,6 @@ export type PathPolicyResult = {
 const MAX_GIT_BYTES = 16 * 1024 * 1024;
 const DEFAULT_SPEC_TEMPLATE = "spec/{slug}";
 const DEFAULT_TICKET_TEMPLATE = "ticket/{slug}-{nn}";
-const DEFAULT_TICKET_PATTERN = /^ticket\/([a-z0-9][a-z0-9-]*)-(\d{2,})$/u;
-const CHORE_SKILLS_BRANCH = /^chore\/skills-[a-z0-9-]+$/u;
-const CHORE_WIKI_BRANCH = /^chore\/wiki-[a-z0-9-]+$/u;
-const BASE_SPEC_PATH = /^\.scratch\/([^/]+)\/spec\.md$/u;
-const KNOWLEDGE_ROOT = /^(?:wiki(?:\/|$)|\.superman\/vault\/candidates(?:\/|$))/u;
 const RATCHET_FILE = "superman.ratchet.json";
 
 const SPEC_EXTRA = [
@@ -102,9 +99,8 @@ const CHORE_SKILLS_PATHS = [
   "wiki/log.md",
 ] as const;
 
-function unpackTarget(target?: GitTarget): GitOptions {
-  if (!target) return {};
-  return "Command" in target ? { host: target } : target;
+function isKnowledgeRoot(identity: string): boolean {
+  return /^(?:wiki(?:\/|$)|\.superman\/vault\/candidates(?:\/|$))/u.test(identity);
 }
 
 async function gitText(cwd: string, args: readonly string[], target?: GitTarget): Promise<string | undefined> {
@@ -123,15 +119,13 @@ function matchSpecName(branch: string, template: string): string | undefined {
 function resolveSpecSlug(rawName: string, baseSpecSlugs: readonly string[]): string {
   if (rawName.includes("--")) return rawName.split("--")[0];
   const baseSet = new Set(baseSpecSlugs);
-  const prefixes: string[] = [];
-  for (let index = 0; index < rawName.length; index += 1) {
-    if (rawName[index] === "-") prefixes.push(rawName.slice(0, index));
+  let prefix = "";
+  let best = rawName;
+  for (const part of rawName.split("-")) {
+    prefix = prefix ? `${prefix}-${part}` : part;
+    if (baseSet.has(prefix)) best = prefix;
   }
-  prefixes.push(rawName);
-  for (let index = prefixes.length - 1; index >= 0; index -= 1) {
-    if (baseSet.has(prefixes[index])) return prefixes[index];
-  }
-  return rawName;
+  return best;
 }
 
 function matchTicketBranch(
@@ -139,7 +133,7 @@ function matchTicketBranch(
   template: string,
 ): { slug: string; number: number; rawNumber: string } | undefined {
   if (template === DEFAULT_TICKET_TEMPLATE) {
-    const match = DEFAULT_TICKET_PATTERN.exec(branch);
+    const match = /^ticket\/([a-z0-9][a-z0-9-]*)-(\d{2,})$/u.exec(branch);
     if (!match) return undefined;
     const rawNumber = match[2];
     const number = Number(rawNumber);
@@ -168,8 +162,8 @@ export function classifyBranch(branch: string, options: ClassifyBranchOptions): 
   const ticket = matchTicketBranch(branch, options.ticketTemplate ?? DEFAULT_TICKET_TEMPLATE);
   if (ticket) return { kind: "ticket", ...ticket };
 
-  if (CHORE_SKILLS_BRANCH.test(branch)) return { kind: "chore", subtype: "skills" };
-  if (CHORE_WIKI_BRANCH.test(branch)) return { kind: "chore", subtype: "wiki" };
+  if (/^chore\/skills-[a-z0-9-]+$/u.test(branch)) return { kind: "chore", subtype: "skills" };
+  if (/^chore\/wiki-[a-z0-9-]+$/u.test(branch)) return { kind: "chore", subtype: "wiki" };
 
   return {
     kind: "unknown",
@@ -202,7 +196,7 @@ function inspectCandidateTree(
       findings.push({ file: entry.path, message: "G4: Case/Unicode alias of a protected policy path" });
     }
 
-    if (KNOWLEDGE_ROOT.test(identity) && !REGULAR_FILE_MODE.test(entry.mode)) {
+    if (isKnowledgeRoot(identity) && !REGULAR_FILE_MODE.test(entry.mode)) {
       findings.push({
         file: entry.path,
         message: "G4: Knowledge paths must be regular files, never symlinks or submodules",
@@ -214,11 +208,10 @@ function inspectCandidateTree(
     const entry = byPath.get(file);
     if (!entry || REGULAR_FILE_MODE.test(entry.mode)) continue;
     const identity = file.normalize("NFC").toLowerCase();
-    if (KNOWLEDGE_ROOT.test(identity)) continue;
+    if (isKnowledgeRoot(identity)) continue;
     const isProtected =
       policyPaths.has(file) ||
       matchesAnchored(protectedGlobs, file, { caseInsensitive: true }) ||
-      file === RATCHET_FILE ||
       file === "package.json";
     if (isProtected) {
       findings.push({
@@ -227,6 +220,16 @@ function inspectCandidateTree(
       });
     }
   }
+}
+
+function isProtectedFieldEntry(entry: unknown): entry is ProtectedField {
+  const obj = asObject(entry);
+  return (
+    obj !== undefined &&
+    typeof obj.file === "string" &&
+    Array.isArray(obj.pointers) &&
+    obj.pointers.every((p): p is string => typeof p === "string")
+  );
 }
 
 async function readRevisionProtectedFields(
@@ -240,30 +243,24 @@ async function readRevisionProtectedFields(
   for (const revision of revisions) {
     const raw = await showBlob(cwd, revision, "superman.config.json", target);
     if (raw === undefined) continue;
-    try {
-      const parsed = asObject(JSON.parse(raw));
-      if (!parsed) throw new Error("invalid config");
-      const entries = asObject(parsed.paths)?.protectedFields;
-      if (entries === undefined) continue;
-      if (!Array.isArray(entries)) throw new Error("expected array");
-      for (const entry of entries) {
-        const obj = asObject(entry);
-        if (
-          !obj ||
-          typeof obj.file !== "string" ||
-          !Array.isArray(obj.pointers) ||
-          !obj.pointers.every((p): p is string => typeof p === "string")
-        ) {
-          throw new Error("invalid entry");
-        }
-        collected.push({ file: obj.file, pointers: obj.pointers });
-      }
-    } catch {
+    const parsed = parseStrictJsonObject(raw);
+    if (parsed === null) {
       findings.push({
         file: "superman.config.json",
         message: "G4: Cannot verify protected fields; invalid declaration or referenced JSON",
       });
+      continue;
     }
+    const entries = asObject(parsed.paths)?.protectedFields;
+    if (entries === undefined) continue;
+    if (!Array.isArray(entries) || !entries.every(isProtectedFieldEntry)) {
+      findings.push({
+        file: "superman.config.json",
+        message: "G4: Cannot verify protected fields; invalid declaration or referenced JSON",
+      });
+      continue;
+    }
+    for (const entry of entries) collected.push({ file: entry.file, pointers: entry.pointers });
   }
   return collected;
 }
@@ -343,21 +340,10 @@ async function evaluateTicketFiles(
     findings.push({ file: options.ticketPath, message: "G4: a brought ticket cannot declare Kind: knowledge" });
   }
   const knowledgeTicket = !options.broughtTicket && options.ticketKind === "knowledge";
-  const statusCache = new Map<string, boolean>();
-  const checkOnlyStatus = async (file: string): Promise<boolean> => {
-    if (options.onlyStatusChanged !== undefined) return options.onlyStatusChanged;
-    const cached = statusCache.get(file);
-    if (cached !== undefined) return cached;
-    const computed = await isOnlyStatusLineChanged(
-      options.cwd,
-      options.baseSha,
-      options.candidateSha,
-      file,
-      options.target,
-    );
-    statusCache.set(file, computed);
-    return computed;
-  };
+  const checkOnlyStatus = (file: string): Promise<boolean> =>
+    options.onlyStatusChanged !== undefined
+      ? Promise.resolve(options.onlyStatusChanged)
+      : isOnlyStatusLineChanged(options.cwd, options.baseSha, options.candidateSha, file, options.target);
 
   for (const file of changedFiles) {
     if (knowledgeTicket) {
@@ -437,7 +423,7 @@ export async function evaluatePathPolicy(options: PathPolicyOptions): Promise<Pa
   const changedFiles = diffText.split("\0").filter(Boolean);
   const baseSpecSlugs: string[] = [];
   for (const entry of baseEntries) {
-    const match = BASE_SPEC_PATH.exec(entry.path);
+    const match = /^\.scratch\/([^/]+)\/spec\.md$/u.exec(entry.path);
     if (match && REGULAR_FILE_MODE.test(entry.mode)) baseSpecSlugs.push(match[1]);
   }
 
@@ -504,27 +490,29 @@ export async function evaluatePathPolicy(options: PathPolicyOptions): Promise<Pa
     );
     for (const change of fieldChanges) findings.push(formatFieldChange(change));
 
-    if (classification.kind === "chore" && classification.subtype === "skills") {
-      for (const file of changedFiles) {
-        if (!matchesAnchored(CHORE_SKILLS_PATHS, file)) {
-          findings.push({
-            file,
-            message:
-              "G4: chore/skills-* PRs may only change canonical skills, manifests/catalogs, lock and wiki/log.md",
-          });
+    if (classification.kind === "chore") {
+      if (classification.subtype === "skills") {
+        for (const file of changedFiles) {
+          if (!matchesAnchored(CHORE_SKILLS_PATHS, file)) {
+            findings.push({
+              file,
+              message:
+                "G4: chore/skills-* PRs may only change canonical skills, manifests/catalogs, lock and wiki/log.md",
+            });
+          }
         }
-      }
-      notes.push("kind: chore/skills");
-    } else if (classification.kind === "chore") {
-      for (const file of changedFiles) {
-        if (!matchesAnchored(KNOWLEDGE_PATTERNS, file)) {
-          findings.push({
-            file,
-            message: "G4: chore/wiki-* PRs may only change regular Markdown wiki and candidate content",
-          });
+        notes.push("kind: chore/skills");
+      } else {
+        for (const file of changedFiles) {
+          if (!matchesAnchored(KNOWLEDGE_PATTERNS, file)) {
+            findings.push({
+              file,
+              message: "G4: chore/wiki-* PRs may only change regular Markdown wiki and candidate content",
+            });
+          }
         }
+        notes.push("kind: chore/wiki");
       }
-      notes.push("kind: chore/wiki");
     } else {
       await evaluateTicketFiles(options, changedFiles, policy.globs, policyPathSet, findings);
       notes.push(`kind: ticket (${classification.slug} #${classification.rawNumber})`);

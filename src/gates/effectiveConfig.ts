@@ -37,7 +37,6 @@ type ConfigRef = { ref: string; kind: ConfigKind; fromRoot?: boolean };
 
 const JS_IMPORT =
   /(?:^|[;\r\n\u2028\u2029}])\s*(?:import\s+(?:[^;]*?\sfrom\s*)?|export\s+[^;]*?\sfrom\s*)["']([^"']+)["']|\b(?:require|import)\s*\(\s*["']([^"']+)["']\s*\)/gu;
-const EXACT_SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
 const MAX_GIT_BYTES = 16 * 1024 * 1024;
 export const REGULAR_FILE_MODE = /^100(?:644|755)$/u;
 export const KNOWLEDGE_PATTERNS = ["wiki/**.md", ".superman/vault/candidates/**.md"] as const;
@@ -62,7 +61,8 @@ export function matchesAnchored(patterns: readonly string[], path: string, optio
   });
 }
 
-function unpackTarget(target?: GitTarget): GitOptions {
+/** Normalizes an optional `GitTarget` (raw host or `{ host, env }`) into `GitOptions`. */
+export function unpackTarget(target?: GitTarget): GitOptions {
   if (!target) return {};
   return "Command" in target ? { host: target } : target;
 }
@@ -83,12 +83,11 @@ export async function lsTreeEntries(
   const entries: TreeObjectEntry[] = [];
   for (const record of result.stdout.split("\0")) {
     if (!record) continue;
-    const tab = record.indexOf("\t");
-    if (tab < 0) return undefined;
-    const meta = record.slice(0, tab).split(" ");
-    const path = record.slice(tab + 1);
-    if (meta.length !== 3 || !meta[0] || !meta[2] || !path) return undefined;
-    entries.push({ mode: meta[0], oid: meta[2], path });
+    const [header, ...rest] = record.split("\t");
+    const path = rest.join("\t");
+    const [mode, type, oid, extra] = header.split(" ");
+    if (!mode || !type || !oid || extra !== undefined || !path) return undefined;
+    entries.push({ mode, oid, path });
   }
   return entries;
 }
@@ -110,7 +109,6 @@ function configRootKind(file: string, strict = false): ConfigKind | undefined {
     if (/^\.archgate\/config\.jsonc?$/iu.test(normalized)) return "archgate";
   } else {
     if (/^\.superman\/runtime\.json$/iu.test(normalized)) return "runtime";
-    if (/^\.superman\/deno\.json$/iu.test(normalized)) return "deno";
     if (/^\.archgate\/.*\.(?:jsonc?|[cm]?[jt]sx?)$/iu.test(normalized)) return "archgate";
   }
   if (/(?:^|\/)\.?lefthook[^/]*\.(?:ya?ml|toml|jsonc?)$/iu.test(normalized)) return "hook";
@@ -142,7 +140,7 @@ function parseJsoncStrict(text: string): Record<string, unknown> {
       resume = newline < 0 ? text.length : newline + 1;
     } else if (text.startsWith("/*", index)) {
       const end = text.indexOf("*/", index + 2);
-      if (end < 0) throw new Error("Unterminated policy comment");
+      if (end === -1) throw new Error("Unterminated policy comment");
       cleaned += " ";
       resume = end + 2;
     } else {
@@ -554,7 +552,7 @@ function isDotRelative(ref: string): boolean {
 }
 
 function asLocalRef(ref: string): string {
-  if (isDotRelative(ref) || ref.startsWith("/") || ref.includes(":") || ref.includes("\\")) return ref;
+  if (ref.startsWith(".") || ref.startsWith("/")) return ref;
   return `./${ref}`;
 }
 
@@ -581,7 +579,7 @@ function appendDenoJsonRefs(data: Record<string, unknown>, kind: ConfigKind, ref
     if (typeof data.importMap !== "string") throw new Error("Invalid policy importMap");
     refs.push({ ref: asLocalRef(data.importMap), kind: "deno", fromRoot: kind === "runtime" });
   }
-  if ((kind === "deno" || kind === "runtime") && data.lock !== undefined) {
+  if (kind === "deno" || kind === "runtime") {
     const lockPath =
       typeof data.lock === "string"
         ? data.lock
@@ -684,7 +682,7 @@ async function isReviewedVitestHelper(
   const pkgText = await read("package.json");
   const pkgObj = asObject(JSON.parse(pkgText ?? ""));
   const vitestPin = asObject(pkgObj?.devDependencies)?.vitest;
-  if (typeof vitestPin !== "string" || !EXACT_SEMVER.test(vitestPin)) return false;
+  if (typeof vitestPin !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(vitestPin)) return false;
   const bootstrapEntry = tree.get(".superman/ci/bootstrap.json");
   if (bootstrapEntry) {
     if (!REGULAR_FILE_MODE.test(bootstrapEntry.mode)) return false;
@@ -703,7 +701,7 @@ function resolveStrictLocalRef(
 ): string {
   const baseDir = fromRoot ? "." : posix.dirname(fromFile);
   const relative = posix.normalize(posix.join(baseDir, ref));
-  if (!relative || relative === "." || relative === ".." || relative.startsWith("../") || posix.isAbsolute(relative)) {
+  if (relative === "." || relative === ".." || relative.startsWith("../") || posix.isAbsolute(relative)) {
     throw new Error("Policy input escapes the repository");
   }
   const resolved = resolutionCandidates(relative).find((candidate) => tree.has(candidate));
@@ -736,6 +734,15 @@ function assertSafePolicyRef(ref: string, packageName: unknown): void {
   }
 }
 
+/** Parses a strict JSON object, returning `null` on invalid JSON or non-object roots. */
+export function parseStrictJsonObject(text: string | undefined): Record<string, unknown> | null {
+  try {
+    return asObject(JSON.parse(text as string)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 async function scanRevisionPolicy(
   tree: ReadonlyMap<string, TreeObjectEntry>,
   read: (file: string) => Promise<string | undefined>,
@@ -743,10 +750,26 @@ async function scanRevisionPolicy(
   globs: Set<string>,
   recordError: (file: string, message: string) => void,
 ): Promise<void> {
-  const visited = new Set<string>();
-  const visit = async (file: string, kind: ConfigKind, fromExecutable = false): Promise<void> => {
-    if (visited.has(file)) return;
-    visited.add(file);
+  const queue = new Map<string, { kind: ConfigKind; fromExecutable: boolean }>();
+  for (const file of tree.keys()) {
+    const kind = configRootKind(file, true);
+    if (kind) queue.set(file, { kind, fromExecutable: false });
+  }
+
+  const bootstrapEntry = tree.get(".superman/ci/bootstrap.json");
+  if (bootstrapEntry) {
+    const bootstrapObj = REGULAR_FILE_MODE.test(bootstrapEntry.mode)
+      ? parseStrictJsonObject(await read(".superman/ci/bootstrap.json"))
+      : null;
+    const declared = bootstrapObj !== null ? bootstrapObj.policyInputs : undefined;
+    if (!Array.isArray(declared) || !declared.every(isSafeRelativeInventoryPath)) {
+      recordError(".superman/ci/bootstrap.json", "G4: Cannot establish reviewed policy input inventory");
+    } else {
+      for (const declaredFile of declared) queue.set(declaredFile, { kind: "other", fromExecutable: false });
+    }
+  }
+
+  for (const [file, { kind, fromExecutable }] of queue) {
     paths.add(file);
     if (matchesAnchored(KNOWLEDGE_PATTERNS, file, { caseInsensitive: true })) {
       recordError(file, "G4: Governing policy cannot live under writable knowledge roots");
@@ -754,7 +777,7 @@ async function scanRevisionPolicy(
     const entry = tree.get(file);
     if (!entry || !REGULAR_FILE_MODE.test(entry.mode)) {
       recordError(file, "G4: Effective policy inputs must exist as regular files, not aliases or symlinks");
-      return;
+      continue;
     }
     const text = (await read(file)) ?? "";
     try {
@@ -770,45 +793,24 @@ async function scanRevisionPolicy(
         }
         const resolved = resolveStrictLocalRef(file, item.ref, tree, Boolean(item.fromRoot));
         const childFromExecutable = /\.[cm]?[jt]sx?$/iu.test(file) || (fromExecutable && !/\.jsonc?$/iu.test(file));
-        await visit(resolved, item.kind, childFromExecutable);
+        queue.set(resolved, { kind: item.kind, fromExecutable: childFromExecutable });
       }
     } catch (error) {
       const detail = error instanceof Error ? error.message : "invalid config";
       recordError(file, `G4: Cannot establish effective policy: ${detail}`);
     }
-  };
-
-  for (const file of tree.keys()) {
-    const kind = configRootKind(file, true);
-    if (kind) await visit(file, kind);
-  }
-
-  const bootstrapEntry = tree.get(".superman/ci/bootstrap.json");
-  if (bootstrapEntry) {
-    try {
-      if (!REGULAR_FILE_MODE.test(bootstrapEntry.mode)) throw new Error("non-regular");
-      const bootstrapObj = asObject(JSON.parse((await read(".superman/ci/bootstrap.json")) ?? ""));
-      const declared = bootstrapObj?.policyInputs;
-      if (!Array.isArray(declared) || !declared.every(isSafeRelativeInventoryPath)) throw new Error("invalid");
-      for (const declaredFile of declared) await visit(declaredFile, configRootKind(declaredFile, true) ?? "other");
-    } catch {
-      recordError(".superman/ci/bootstrap.json", "G4: Cannot establish reviewed policy input inventory");
-    }
   }
 
   const configEntry = tree.get("superman.config.json");
   if (configEntry) {
-    try {
-      if (!REGULAR_FILE_MODE.test(configEntry.mode)) throw new Error("non-regular");
-      const parsed = asObject(JSON.parse((await read("superman.config.json")) ?? ""));
-      if (!parsed) throw new Error("invalid");
-      const extra = asObject(parsed.paths)?.protected ?? [];
-      if (!Array.isArray(extra) || !extra.every((item): item is string => typeof item === "string")) {
-        throw new Error("invalid");
-      }
-      for (const pattern of extra) globs.add(pattern);
-    } catch {
+    const parsed = REGULAR_FILE_MODE.test(configEntry.mode)
+      ? parseStrictJsonObject(await read("superman.config.json"))
+      : null;
+    const extra = parsed !== null ? (asObject(parsed.paths)?.protected ?? []) : undefined;
+    if (!Array.isArray(extra) || !extra.every((item): item is string => typeof item === "string")) {
       recordError("superman.config.json", "G4: Cannot establish configured protected paths");
+    } else {
+      for (const pattern of extra) globs.add(pattern);
     }
   }
 }
@@ -834,8 +836,7 @@ export async function resolveEffectiveProtectedForRevisions(
   }
   const errors = new Map<string, string>();
   const recordError = (file: string, message: string) => {
-    const key = `${file}\0${message}`;
-    if (!errors.has(key)) errors.set(key, message);
+    errors.set(`${file}\0${message}`, message);
   };
   const blobCache = new Map<string, Promise<string | undefined>>();
 

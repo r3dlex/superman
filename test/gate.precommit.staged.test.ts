@@ -1,11 +1,20 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { preCommit } from "../src/gates/preCommit.ts";
 import { configTemplate } from "../src/templates/config.ts";
-import { nodeHost } from "./support/execHost.ts";
+import { nodeHost, type Reply, type Row, responderHost } from "./support/execHost.ts";
 
 const directories: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-06T12:00:00.000Z");
@@ -177,5 +186,367 @@ describe("preCommit — staged index-commit G4/G8 preflight when origin/<baseBra
 
     const merged = await preCommit(cwd, { host: nodeHost(), env, now: FIXED_NOW });
     expect(merged.code, merged.stderr).toBe(0);
+  });
+});
+
+type VirtualStagedOptions = {
+  branch?: string;
+  head?: string | null;
+  baseSha?: string | null;
+  baseError?: boolean;
+  pathsReply?: Reply;
+  writeTreeReply?: Reply;
+  commitTreeReply?: Reply;
+  staged?: string;
+  baseFiles?: Record<string, string>;
+  snapFiles?: Record<string, string>;
+  diffFiles?: string[];
+  ticketDiff?: string;
+  mergeHead?: string;
+  omitBranches?: boolean;
+  customBranches?: { spec: string; ticket: string };
+  protectedFields?: Array<{ file: string; pointers: string[] }>;
+};
+
+const V_BASE = "1".repeat(40);
+const V_HEAD = "2".repeat(40);
+const V_SNAP = "3".repeat(40);
+const V_TREE = "4".repeat(40);
+const V_MERGE = "5".repeat(40);
+
+function lsTreePayload(files: Record<string, string>): string {
+  return Object.keys(files)
+    .sort()
+    .map((path) => `100644 blob ${"a".repeat(40)}\t${path}\0`)
+    .join("");
+}
+
+function setupVirtualPreCommit(opts: VirtualStagedOptions = {}) {
+  const cwd = mkdtempSync(join(tmpdir(), "superman-vprecommit-"));
+  directories.push(cwd);
+  mkdirSync(join(cwd, ".git", "objects"), { recursive: true });
+  writeFileSync(join(cwd, ".git", "index"), "FAKE-INDEX", "utf8");
+  if (opts.mergeHead) writeFileSync(join(cwd, ".git", "MERGE_HEAD"), `${opts.mergeHead}\n`, "utf8");
+  const config = JSON.parse(
+    configTemplate({
+      repoKind: "ts",
+      repo: "r3dlex/demo",
+      approver: "alice",
+      appId: 12345,
+      appSlug: "demo-bot",
+      requiredChecks: [{ workflow: ".github/workflows/ci.yml", job: "ci", app: "github-actions" }],
+    }),
+  ) as Record<string, unknown>;
+  const gates = config.gates as Record<string, unknown>;
+  gates.typecheck = ["tsrs", "--noEmit"];
+  gates.lint = ["biome", "ci"];
+  gates.lintStaged = ["biome", "check"];
+  gates.test = ["vitest", "run"];
+  gates.testRelated = ["vitest", "related", "--run"];
+  gates.knip = { enabled: false };
+  gates.jscpd = { enabled: false };
+  if (opts.omitBranches) delete config.branches;
+  if (opts.customBranches) config.branches = opts.customBranches;
+  if (opts.protectedFields) (config.paths as Record<string, unknown>).protectedFields = opts.protectedFields;
+  writeFile(cwd, "superman.config.json", `${JSON.stringify(config, null, 2)}\n`);
+
+  const branch = opts.branch ?? "ticket/demo-01";
+  const baseFiles = opts.baseFiles ?? {
+    ".scratch/demo/spec.md": "# Demo\n",
+    ".scratch/demo/issues/01-feature.md":
+      "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
+    "src/a.ts": "export const a = 1;\n",
+  };
+  const snapFiles = opts.snapFiles ?? { ...baseFiles, "src/a.ts": "export const a = 2;\n" };
+  const diffFiles = opts.diffFiles ?? ["src/a.ts"];
+  const baseSha = opts.baseSha === undefined ? V_BASE : opts.baseSha;
+  const head = opts.head === undefined ? V_HEAD : opts.head;
+
+  const rows: Row[] = [
+    [({ program, args }) => program === "git" && args[1] === "--show-toplevel", { stdout: `${cwd}\n` }],
+    [
+      ({ program, args }) => program === "git" && args[0] === "diff" && args.includes("--cached"),
+      { stdout: opts.staged ?? "M\0src/a.ts\0" },
+    ],
+    [({ program, args }) => program === "git" && args[0] === "symbolic-ref", { stdout: `${branch}\n` }],
+    [
+      ({ program, args }) => program === "git" && args[0] === "rev-parse" && args.includes("HEAD"),
+      head ? { stdout: `${head}\n` } : { status: 128, stderr: "unborn\n" },
+    ],
+    [
+      ({ program, args }) => program === "git" && args.includes("origin/main^{commit}"),
+      opts.baseError
+        ? { throwNotFound: true }
+        : baseSha
+          ? { stdout: `${baseSha}\n` }
+          : { status: 128, stderr: "unknown rev\n" },
+    ],
+    [
+      ({ program, args }) => program === "git" && args[0] === "rev-parse" && args.includes("objects"),
+      opts.pathsReply ?? { stdout: ".git/objects\n.git/index\n" },
+    ],
+    [
+      ({ program, args }) => program === "git" && args[0] === "write-tree",
+      opts.writeTreeReply ?? { stdout: `${V_TREE}\n` },
+    ],
+    [
+      ({ program, args }) => program === "git" && args[0] === "rev-parse" && args.includes("MERGE_HEAD"),
+      { stdout: ".git/MERGE_HEAD\n" },
+    ],
+    [
+      ({ program, args }) => program === "git" && args.includes("commit-tree"),
+      opts.commitTreeReply ?? { stdout: `${V_SNAP}\n` },
+    ],
+    [
+      ({ program, args }) => program === "git" && args[0] === "ls-tree" && args.at(-1) === V_BASE,
+      { stdout: lsTreePayload(baseFiles) },
+    ],
+    [
+      ({ program, args }) => program === "git" && args[0] === "ls-tree" && args.at(-1) === V_SNAP,
+      { stdout: lsTreePayload(snapFiles) },
+    ],
+    [
+      ({ program, args }) => program === "git" && args[0] === "diff" && args.includes("--name-only"),
+      ({ args }) => {
+        const dash = args.indexOf("--");
+        const prefix = dash >= 0 ? args[dash + 1] : undefined;
+        const filtered = prefix ? diffFiles.filter((f) => f === prefix || f.startsWith(`${prefix}/`)) : diffFiles;
+        return { stdout: filtered.length ? `${filtered.join("\0")}\0` : "" };
+      },
+    ],
+    [
+      ({ program, args }) => program === "git" && args[0] === "diff" && args.includes("-U0"),
+      { stdout: opts.ticketDiff ?? "@@ -5 +5 @@\n-**Status:** ready-for-agent\n+**Status:** resolved\n" },
+    ],
+    [
+      ({ program, args }) => program === "git" && args[0] === "show",
+      ({ args }) => {
+        const spec = args[1] ?? "";
+        const colon = spec.indexOf(":");
+        const rev = spec.slice(0, colon);
+        const path = spec.slice(colon + 1);
+        const map = rev === V_BASE ? baseFiles : snapFiles;
+        const hit = map[path];
+        return hit !== undefined ? { stdout: hit } : { status: 128, stderr: "missing" };
+      },
+    ],
+    [
+      ({ program, args }) => program === "git" && args.includes("superman/receipts"),
+      { stdout: ".git/superman/receipts\n" },
+    ],
+    [({ program }) => program === "archgate" || program === "tsrs" || program === "biome" || program === "vitest", {}],
+  ];
+  const { host, calls } = responderHost(rows, cwd);
+  const readLatestReceipt = () => {
+    const dir = join(cwd, ".git", "superman", "receipts");
+    const files = readdirSync(dir);
+    return JSON.parse(readFileSync(join(dir, files[0] as string), "utf8")) as {
+      verdict: string;
+      results: Array<{ gate: string; status: string; reason?: string }>;
+    };
+  };
+  return { cwd, host, calls, readLatestReceipt };
+}
+
+describe("preCommit — stagedSnapshotPreflight unit branches via responderHost", () => {
+  test("handles error branches (git metadata, write-tree, commit-tree) and cleans up temp store", async () => {
+    for (const pathsReply of [
+      { status: 128, stderr: "fail" },
+      { stdout: ".git/objects\n" },
+      { stdout: "\n.git/index\n" },
+    ]) {
+      const { cwd, host } = setupVirtualPreCommit({ pathsReply });
+      const res = await preCommit(cwd, { host, env: { PATH: "/bin" }, now: FIXED_NOW });
+      expect(res.code).toBe(2);
+      expect(res.stderr).toBe("gate pre-commit: cannot resolve Git metadata\n");
+    }
+
+    const wtFail = setupVirtualPreCommit({
+      writeTreeReply: { status: 128, stdout: "fake-tree\n", stderr: "bad index" },
+    });
+    const wtRes = await preCommit(wtFail.cwd, {
+      host: wtFail.host,
+      env: { PATH: "/bin", CUSTOM_PREFLIGHT: "yes" },
+      now: FIXED_NOW,
+    });
+    expect(wtRes.code).toBe(2);
+    expect(wtRes.stderr).toBe("gate pre-commit: cannot snapshot staged index\n");
+    const wtCall = wtFail.calls.find((c) => c.args[0] === "write-tree");
+    expect(wtCall?.env?.CUSTOM_PREFLIGHT).toBe("yes");
+    expect(wtCall?.env?.GIT_OBJECT_DIRECTORY).toBeTruthy();
+    expect(wtCall?.env?.GIT_ALTERNATE_OBJECT_DIRECTORIES).toBe(resolve(wtFail.cwd, ".git/objects"));
+    expect(wtCall?.env?.GIT_INDEX_FILE).toBeTruthy();
+    expect(wtCall?.env?.GIT_INDEX_FILE).not.toBe(resolve(wtFail.cwd, ".git/index"));
+    expect(existsSync(dirname(wtCall?.env?.GIT_OBJECT_DIRECTORY as string))).toBe(false);
+
+    // ENOBUFS with exit 0 still fails closed via result.error check in gitValue
+    const wtOverflow = setupVirtualPreCommit({ writeTreeReply: { status: 0, stdout: "a".repeat(1024 * 1024 + 16) } });
+    const wtOvRes = await preCommit(wtOverflow.cwd, { host: wtOverflow.host, env: { PATH: "/bin" }, now: FIXED_NOW });
+    expect(wtOvRes.code).toBe(2);
+    expect(wtOvRes.stderr).toBe("gate pre-commit: cannot snapshot staged index\n");
+
+    const ctFail = setupVirtualPreCommit({ commitTreeReply: { status: 128, stderr: "bad tree" } });
+    const ctRes = await preCommit(ctFail.cwd, { host: ctFail.host, env: { PATH: "/bin" }, now: FIXED_NOW });
+    expect(ctRes.code).toBe(2);
+    expect(ctRes.stderr).toBe("gate pre-commit: cannot commit staged snapshot\n");
+    const ctCall = ctFail.calls.find((c) => c.args.includes("commit-tree"));
+    expect(existsSync(dirname(ctCall?.env?.GIT_OBJECT_DIRECTORY as string))).toBe(false);
+  });
+
+  test("falls back cleanly when unborn, origin/main missing, or git errors, and passes CRLF paths + merge parents + default env/branches", async () => {
+    const unborn = setupVirtualPreCommit({ head: null });
+    const unbornRes = await preCommit(unborn.cwd, { host: unborn.host, env: { PATH: "/bin" }, now: FIXED_NOW });
+    expect(unbornRes.code, unbornRes.stderr).toBe(0);
+    const unbornReceipt = unborn.readLatestReceipt();
+    expect(unbornReceipt.results.find((r) => r.gate === "G4")).toEqual({
+      gate: "G4",
+      status: "pass",
+      reason: "index scope",
+    });
+    expect(unbornReceipt.results.find((r) => r.gate === "G8")).toBeUndefined();
+
+    const noBase = setupVirtualPreCommit({ baseSha: null });
+    const noBaseRes = await preCommit(noBase.cwd, { host: noBase.host, env: { PATH: "/bin" }, now: FIXED_NOW });
+    expect(noBaseRes.code, noBaseRes.stderr).toBe(0);
+    expect(noBase.readLatestReceipt().results.find((r) => r.gate === "G4")?.reason).toBe("index scope");
+
+    const baseErr = setupVirtualPreCommit({ baseError: true });
+    const baseErrRes = await preCommit(baseErr.cwd, { host: baseErr.host, env: { PATH: "/bin" }, now: FIXED_NOW });
+    expect(baseErrRes.code, baseErrRes.stderr).toBe(0);
+
+    // Fallback mode STILL enforces protected paths when origin/main is absent
+    const fallbackProtected = setupVirtualPreCommit({ baseSha: null, staged: "M\0CODEOWNERS\0" });
+    const fpRes = await preCommit(fallbackProtected.cwd, {
+      host: fallbackProtected.host,
+      env: { PATH: "/bin" },
+      now: FIXED_NOW,
+    });
+    expect(fpRes.code).toBe(1);
+    expect(fpRes.stderr).toContain("protected path on ticket branch: CODEOWNERS");
+
+    // Pass mode with CRLF paths, MERGE_HEAD parent, omitted config.branches, omitted env, and Status-only ticket edit
+    const statusEdit = setupVirtualPreCommit({
+      pathsReply: { stdout: ".git/objects\r\n.git/index\r\n" },
+      mergeHead: V_MERGE,
+      omitBranches: true,
+      diffFiles: [".scratch/demo/issues/01-feature.md", "src/a.ts"],
+      snapFiles: {
+        ".scratch/demo/spec.md": "# Demo\n",
+        ".scratch/demo/issues/01-feature.md":
+          "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** resolved\n\n**Kind:** behavior\n",
+        "src/a.ts": "export const a = 2;\n",
+      },
+    });
+    const okRes = await preCommit(statusEdit.cwd, { host: statusEdit.host, now: FIXED_NOW });
+    expect(okRes.code, okRes.stderr).toBe(0);
+    const ctCall = statusEdit.calls.find((c) => c.args.includes("commit-tree"));
+    expect(ctCall?.args).toEqual([
+      "-c",
+      "commit.gpgSign=false",
+      "commit-tree",
+      V_TREE,
+      "-p",
+      "HEAD",
+      "-p",
+      V_MERGE,
+      "-m",
+      "superman staged snapshot",
+    ]);
+    expect(ctCall?.env?.GIT_AUTHOR_NAME).toBe("superman staged snapshot");
+    expect(ctCall?.env?.GIT_COMMITTER_NAME).toBe("superman staged snapshot");
+    expect(ctCall?.env?.PATH).toBe(process.env.PATH);
+    const okReceipt = statusEdit.readLatestReceipt();
+    expect(okReceipt.results.find((r) => r.gate === "G4")).toEqual({
+      gate: "G4",
+      status: "pass",
+      reason: "staged snapshot",
+    });
+    expect(okReceipt.results.find((r) => r.gate === "G8")).toEqual({ gate: "G8", status: "pass" });
+
+    // Custom ticket template in config.branches is honored (kills `??` -> `&&`)
+    const customBr = setupVirtualPreCommit({
+      branch: "work/demo-01",
+      customBranches: { spec: "plan/{slug}", ticket: "work/{slug}-{nn}" },
+    });
+    const customRes = await preCommit(customBr.cwd, { host: customBr.host, env: { PATH: "/bin" }, now: FIXED_NOW });
+    expect(customRes.code, customRes.stderr).toBe(0);
+    expect(customBr.readLatestReceipt().results.find((r) => r.gate === "G8")).toEqual({ gate: "G8", status: "pass" });
+  });
+
+  test("records G4/G8 n/a on main and spec branches, and reports G8 traceability and G4 file/non-file refusals before tools", async () => {
+    const onMain = setupVirtualPreCommit({ branch: "main", diffFiles: ["src/a.ts"] });
+    const mainRes = await preCommit(onMain.cwd, { host: onMain.host, env: { PATH: "/bin" }, now: FIXED_NOW });
+    expect(mainRes.code, mainRes.stderr).toBe(0);
+    const mainReceipt = onMain.readLatestReceipt();
+    expect(mainReceipt.results.find((r) => r.gate === "G4")).toEqual({
+      gate: "G4",
+      status: "n/a",
+      reason: "post-merge run on main",
+    });
+    expect(mainReceipt.results.find((r) => r.gate === "G8")).toEqual({
+      gate: "G8",
+      status: "n/a",
+      reason: "main-kind",
+    });
+
+    const onSpec = setupVirtualPreCommit({
+      branch: "spec/demo-followup",
+      staged: "A\0.scratch/demo/notes.md\0",
+      diffFiles: [".scratch/demo/notes.md"],
+      snapFiles: {
+        ".scratch/demo/spec.md": "# Demo\n",
+        ".scratch/demo/notes.md": "notes\n",
+        "src/a.ts": "export const a = 1;\n",
+      },
+    });
+    const specRes = await preCommit(onSpec.cwd, { host: onSpec.host, env: { PATH: "/bin" }, now: FIXED_NOW });
+    expect(specRes.code, specRes.stderr).toBe(0);
+    const specReceipt = onSpec.readLatestReceipt();
+    expect(specReceipt.results.find((r) => r.gate === "G4")).toEqual({
+      gate: "G4",
+      status: "pass",
+      reason: "staged snapshot",
+    });
+    expect(specReceipt.results.find((r) => r.gate === "G8")).toEqual({
+      gate: "G8",
+      status: "n/a",
+      reason: "spec-kind",
+    });
+
+    // G8 traceability failure (missing ticket 99) -> refuses before tools with G8 skipReason
+    const badTrace = setupVirtualPreCommit({ branch: "ticket/demo-99" });
+    const traceRes = await preCommit(badTrace.cwd, { host: badTrace.host, env: { PATH: "/bin" }, now: FIXED_NOW });
+    expect(traceRes.code).toBe(1);
+    expect(badTrace.calls.some((c) => c.program === "archgate")).toBe(false);
+    const traceReceipt = badTrace.readLatestReceipt();
+    expect(traceReceipt.results.find((r) => r.gate === "G1")?.reason).toBe("not run after a G8 traceability failure");
+
+    // G4 failure WITH file (ticket edits protected CODEOWNERS)
+    const badFile = setupVirtualPreCommit({
+      staged: "A\0CODEOWNERS\0",
+      diffFiles: ["CODEOWNERS"],
+      snapFiles: {
+        ".scratch/demo/spec.md": "# Demo\n",
+        ".scratch/demo/issues/01-feature.md":
+          "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
+        "src/a.ts": "export const a = 1;\n",
+        CODEOWNERS: "* @alice\n",
+      },
+    });
+    const fileRes = await preCommit(badFile.cwd, { host: badFile.host, env: { PATH: "/bin" }, now: FIXED_NOW });
+    expect(fileRes.code).toBe(1);
+    expect(fileRes.stderr).toContain("CODEOWNERS: G4:");
+    expect(badFile.readLatestReceipt().results.find((r) => r.gate === "G1")?.reason).toBe(
+      "not run after a G4 policy failure",
+    );
+
+    // G4 failure WITHOUT file (unknown branch)
+    const badBranch = setupVirtualPreCommit({ branch: "weird/branch" });
+    const brRes = await preCommit(badBranch.cwd, { host: badBranch.host, env: { PATH: "/bin" }, now: FIXED_NOW });
+    expect(brRes.code).toBe(1);
+    expect(brRes.stderr.startsWith("Unknown PR kind")).toBe(true);
+    expect(badBranch.readLatestReceipt().results.find((r) => r.gate === "G1")?.reason).toBe(
+      "not run after a G4 policy failure",
+    );
   });
 });

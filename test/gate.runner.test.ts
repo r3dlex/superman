@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -10,11 +11,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { runStageGate } from "../src/gates/gateRunner.ts";
 import { configTemplate } from "../src/templates/config.ts";
-import { nodeHost, responderHost } from "./support/execHost.ts";
+import { nodeHost, type Reply, type Row, responderHost } from "./support/execHost.ts";
 
 const directories: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-06T12:00:00.000Z");
@@ -524,5 +525,1091 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
     });
     expect(badCite.code).toBe(1);
     expect(badCite.stderr).toContain("does-not-exist.md");
+  });
+});
+
+type VirtualTreeEntry = { path: string; content: string; mode?: string };
+type VirtualRunnerOptions = {
+  branch?: string;
+  baseRef?: string;
+  baseSha?: string;
+  headSha?: string;
+  baseReply?: Reply;
+  headReply?: Reply;
+  receiptDirReply?: Reply;
+  revParseMetaReply?: Reply;
+  lsFilesReply?: Reply;
+  parentsReply?: Reply;
+  baseEntries?: VirtualTreeEntry[] | null;
+  candidateEntries?: VirtualTreeEntry[] | null;
+  diffFiles?: string[];
+  ticketDiff?: string;
+  omitBranches?: boolean;
+  customBranches?: { spec?: string; ticket?: string };
+  testCmd?: string[];
+  failShowBlobPaths?: ReadonlySet<string>;
+  bootstrapBlobOverride?: string;
+  externalGitDir?: string;
+  commonDirOverride?: string;
+};
+
+function makeLsTree(entries: readonly VirtualTreeEntry[]): string {
+  return entries
+    .map(
+      (e) =>
+        `${e.mode ?? "100644"} blob ${createHash("sha1").update(`${e.path}\0${e.content}`).digest("hex")}\t${e.path}\0`,
+    )
+    .join("");
+}
+
+function makeVirtualInventoryFiles(): VirtualTreeEntry[] {
+  const sample = "export function guard(x: number): boolean {\n  return x > 0;\n}\n";
+  const hash = createHash("sha256").update(Buffer.from(sample, "utf8")).digest("hex");
+  const fullGates = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"];
+  const bootstrap = {
+    version: 1,
+    policyInputs: [
+      "tsconfig.json",
+      "biome.json",
+      ".superman/ci/coverage.json",
+      ".superman/ci/critical-campaign.json",
+      ".superman/ci/mutation-dispositions.json",
+    ],
+    stages: {
+      "pre-commit": { feedback: "partial", scope: "staged", gates: ["G1", "G2", "G4", "G10"] },
+      "pre-pr": { feedback: "full", scope: "full", gates: fullGates },
+      ci: { feedback: "full", scope: "full", gates: fullGates },
+      nightly: { feedback: "full", scope: "full", gates: fullGates },
+    },
+    quality: {
+      advisories: { cognitiveComplexity: 15, functionLines: 50, parameters: 4 },
+      duplication: { corpus: "src/**/*.ts", minTokens: 50, minLines: 5 },
+      mutation: {
+        scope: ["src/**/*.ts", "!**/*.test.ts"],
+        critical: [
+          {
+            id: "guard-check",
+            module: ".superman/deno-bootstrap/guard.ts",
+            case: ".superman/deno-bootstrap/critical/guard.critical.test.ts",
+            runner: "vitest",
+          },
+        ],
+      },
+    },
+  };
+  const campaign = {
+    version: 1,
+    root: ".superman/deno-bootstrap",
+    groups: [
+      {
+        id: "guard-check",
+        case: ".superman/deno-bootstrap/critical/guard.critical.test.ts",
+        name: "guard checks positive",
+        platform: "canonical-linux-x64",
+        spans: [
+          {
+            module: "guard.ts",
+            anchor: "return x > 0;",
+            faults: [{ replaced: "x > 0", mutatorName: "ConditionalExpression", replacement: "true", case: "guard" }],
+          },
+        ],
+      },
+    ],
+  };
+  const dispositions = {
+    version: 1,
+    dispositions: [
+      {
+        identity: "ConditionalExpression:fn:abc+1:x > 0->true",
+        file: "src/sample.ts",
+        kind: "equivalent",
+        status: "Survived",
+        behaviour: "guard returns true",
+        domain: "sample invariant",
+        argument: "equivalent under caller precondition",
+        evidence: "reviewed fixture",
+        approved: "2026-12-06",
+        assumptions: [{ path: "src/sample.ts", sha256: hash }],
+      },
+    ],
+  };
+  const coverage = {
+    version: 1,
+    minimum: { lines: 90, statements: 90, branches: 90, functions: 90 },
+    target: 100,
+    node: [".superman/ci/**/*.ts"],
+    product: ["src/**/*.ts"],
+    deno: {
+      root: ".superman/deno-bootstrap",
+      patterns: [".superman/deno-bootstrap/**/*.ts"],
+      members: [".superman/deno-bootstrap/guard.ts", ".superman/deno-bootstrap/coverage.ts"],
+      collector: ".superman/deno-bootstrap/coverage.ts",
+    },
+    exclude: ["**/*.test.ts"],
+    tests: [".superman/ci/*.test.ts"],
+  };
+  const biome = {
+    linter: {
+      enabled: true,
+      rules: {
+        suspicious: { noExplicitAny: "error", noTsIgnore: "error", noImportCycles: "error" },
+        complexity: {
+          noExcessiveCognitiveComplexity: { level: "info", options: { maxAllowedComplexity: 15 } },
+          noExcessiveLinesPerFunction: {
+            level: "info",
+            options: { maxLines: 50, skipBlankLines: false, skipIifes: false },
+          },
+          useMaxParams: { level: "info", options: { max: 4 } },
+        },
+      },
+    },
+  };
+  return [
+    { path: "tsconfig.json", content: "{}\n" },
+    { path: "src/sample.ts", content: sample },
+    { path: ".superman/deno-bootstrap/guard.ts", content: sample },
+    { path: ".superman/deno-bootstrap/coverage.ts", content: "export const ok = true;\n" },
+    { path: ".superman/deno-bootstrap/critical/guard.critical.test.ts", content: "export const t = true;\n" },
+    { path: ".superman/ci/bootstrap.json", content: JSON.stringify(bootstrap) },
+    { path: ".superman/ci/critical-campaign.json", content: JSON.stringify(campaign) },
+    { path: ".superman/ci/mutation-dispositions.json", content: JSON.stringify(dispositions) },
+    { path: ".superman/ci/coverage.json", content: JSON.stringify(coverage) },
+    { path: "biome.json", content: JSON.stringify(biome) },
+  ];
+}
+
+function setupVirtualRunner(opts: VirtualRunnerOptions = {}) {
+  const cwd = mkdtempSync(join(tmpdir(), "superman-vrunner-"));
+  directories.push(cwd);
+  const gitDir = opts.externalGitDir ?? join(cwd, ".git");
+  mkdirSync(gitDir, { recursive: true });
+  const commonDir = opts.commonDirOverride ?? gitDir;
+  mkdirSync(commonDir, { recursive: true });
+
+  const config = JSON.parse(
+    configTemplate({
+      repoKind: "ts",
+      repo: "r3dlex/demo",
+      approver: "alice",
+      appId: 12345,
+      appSlug: "demo-bot",
+      requiredChecks: [{ workflow: ".github/workflows/ci.yml", job: "ci", app: "github-actions" }],
+    }),
+  ) as Record<string, unknown>;
+  const gates = config.gates as Record<string, unknown>;
+  gates.test = opts.testCmd ?? ["vitest", "run"];
+  gates.typecheck = ["tsrs", "--noEmit"];
+  if (opts.omitBranches) delete config.branches;
+  if (opts.customBranches)
+    config.branches = { ...(config.branches as Record<string, unknown>), ...opts.customBranches };
+  writeFile(cwd, "superman.config.json", `${JSON.stringify(config, null, 2)}\n`);
+
+  const baseSha = opts.baseSha ?? BASE_SHA;
+  const headSha = opts.headSha ?? HEAD_SHA;
+  const baseRef = opts.baseRef ?? "origin/main";
+  const branch = opts.branch ?? "ticket/demo-01";
+  const defaultEntries: VirtualTreeEntry[] = [
+    { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
+    {
+      path: ".scratch/demo/issues/01-feature.md",
+      content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
+    },
+    { path: "src/feature.ts", content: "export const v = 1;\n" },
+  ];
+  const baseEntries = opts.baseEntries === undefined ? defaultEntries : opts.baseEntries;
+  const candidateEntries = opts.candidateEntries === undefined ? defaultEntries : opts.candidateEntries;
+  const diffFiles = opts.diffFiles ?? ["src/feature.ts"];
+
+  const baseMap = new Map((baseEntries ?? []).map((e) => [e.path, e.content]));
+  const candMap = new Map((candidateEntries ?? []).map((e) => [e.path, e.content]));
+
+  const rows: Row[] = [
+    [({ program, args }) => program === "git" && args[1] === "--show-toplevel", { stdout: `${cwd}\n` }],
+    [
+      ({ program, args }) => program === "git" && args.includes("--absolute-git-dir"),
+      opts.revParseMetaReply ?? { stdout: `${gitDir}\n${commonDir}\n${cwd}\n` },
+    ],
+    [
+      ({ program, args }) => program === "git" && args.includes(`${baseRef}^{commit}`),
+      opts.baseReply ?? { stdout: `${baseSha}\n` },
+    ],
+    [
+      ({ program, args }) => program === "git" && args.includes("HEAD^{commit}"),
+      opts.headReply ?? { stdout: `${headSha}\n` },
+    ],
+    [
+      ({ program, args }) => program === "git" && args[0] === "symbolic-ref",
+      branch ? { stdout: `${branch}\n` } : { status: 1, stderr: "" },
+    ],
+    [
+      ({ program, args }) => program === "git" && args.includes("superman/receipts"),
+      opts.receiptDirReply ?? { stdout: ".git/superman/receipts\n" },
+    ],
+    [({ program, args }) => program === "git" && args.includes("ls-files"), opts.lsFilesReply ?? { stdout: "" }],
+    [
+      ({ program, args }) => program === "git" && args[0] === "rev-list" && args.includes("--parents"),
+      opts.parentsReply ?? { stdout: `${headSha} ${baseSha} ${HEAD_SHA}\n` },
+    ],
+    [
+      ({ program, args }) => program === "git" && args.includes("ls-tree") && args.at(-1) === baseSha,
+      baseEntries === null ? { status: 128, stderr: "bad base tree" } : { stdout: makeLsTree(baseEntries) },
+    ],
+    [
+      ({ program, args }) => program === "git" && args.includes("ls-tree") && args.at(-1) === headSha,
+      candidateEntries === null ? { status: 128, stderr: "bad cand tree" } : { stdout: makeLsTree(candidateEntries) },
+    ],
+    [
+      ({ program, args }) => program === "git" && args[0] === "diff" && args.includes("--name-only"),
+      ({ args }) => {
+        const dash = args.indexOf("--");
+        const prefix = dash >= 0 ? args[dash + 1] : undefined;
+        const filtered = prefix ? diffFiles.filter((f) => f === prefix || f.startsWith(`${prefix}/`)) : diffFiles;
+        return { stdout: filtered.length ? `${filtered.join("\0")}\0` : "" };
+      },
+    ],
+    [
+      ({ program, args }) => program === "git" && args[0] === "diff" && args.includes("-U0"),
+      { stdout: opts.ticketDiff ?? "@@ -5 +5 @@\n-**Status:** ready-for-agent\n+**Status:** resolved\n" },
+    ],
+    [
+      ({ program, args }) => program === "git" && args[0] === "show",
+      ({ args }) => {
+        const spec = args[1] ?? "";
+        const colon = spec.indexOf(":");
+        const rev = spec.slice(0, colon);
+        const path = spec.slice(colon + 1);
+        if (opts.failShowBlobPaths?.has(path)) return { status: 128, stderr: "blob error" };
+        if (path === ".superman/ci/bootstrap.json" && opts.bootstrapBlobOverride !== undefined) {
+          return { stdout: opts.bootstrapBlobOverride };
+        }
+        const hit = (rev === baseSha ? baseMap : candMap).get(path);
+        return hit !== undefined ? { stdout: hit } : { status: 128, stderr: "missing" };
+      },
+    ],
+  ];
+  const { host, calls } = responderHost(rows, cwd);
+  return { cwd, gitDir, host, calls };
+}
+
+describe("runStageGate — fast unit branch & mutant coverage via responderHost", () => {
+  test("gitOut, base/HEAD resolution, custom base, env/now defaults, detached HEAD, and writeReceipt error", async () => {
+    const errGit = setupVirtualRunner({ baseReply: { throwNotFound: true } });
+    const errRes = await runStageGate({
+      cwd: errGit.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      host: errGit.host,
+      now: FIXED_NOW,
+    });
+    expect(errRes.code).toBe(2);
+    expect(errRes.stderr).toContain("ENOENT");
+
+    const emptyStderr = setupVirtualRunner({ baseReply: { status: 128, stderr: "" } });
+    const emptyRes = await runStageGate({
+      cwd: emptyStderr.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      host: emptyStderr.host,
+      now: FIXED_NOW,
+    });
+    expect(emptyRes.code).toBe(2);
+    expect(emptyRes.stderr).toContain("git exit 128");
+
+    const headFail = setupVirtualRunner({ headReply: { status: 128, stderr: "  unborn head  \n" } });
+    const headRes = await runStageGate({
+      cwd: headFail.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      host: headFail.host,
+      now: FIXED_NOW,
+    });
+    expect(headRes.code).toBe(2);
+    expect(headRes.stderr).toBe("gate pre-pr: cannot resolve HEAD: unborn head\n");
+
+    const dirFail = setupVirtualRunner({ receiptDirReply: { status: 128, stderr: "no dir" } });
+    const dirRes = await runStageGate({
+      cwd: dirFail.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      host: dirFail.host,
+      now: FIXED_NOW,
+    });
+    expect(dirRes.code).toBe(2);
+    expect(dirRes.stderr).toBe("gate pre-pr: cannot resolve the receipt directory\n");
+
+    // Custom base, default env & default now, default receipt naming format
+    const custom = setupVirtualRunner({ baseRef: "refs/heads/release" });
+    const customRes = await runStageGate({
+      cwd: custom.cwd,
+      stage: "pre-pr",
+      base: "refs/heads/release",
+      gate: "G4",
+      host: custom.host,
+    });
+    expect(customRes.code, customRes.stderr).toBe(0);
+    expect(basename(customRes.receipt as string)).toMatch(
+      new RegExp(`^gate\\.pre-pr-${HEAD_SHA}-\\d{4}-\\d{2}-\\d{2}T`),
+    );
+    expect(custom.calls.some((c) => c.env?.PATH === process.env.PATH)).toBe(true);
+
+    // Custom clock: negative delta clamps to 0; fractional delta rounds accurately; empty HEAD_REF falls back to currentBranch
+    let tick = 0;
+    const negClock = () => new Date(tick++ === 0 ? 1000 : 500);
+    const negRes = await runStageGate({
+      cwd: custom.cwd,
+      stage: "pre-pr",
+      base: "refs/heads/release",
+      gate: "G4",
+      host: custom.host,
+      env: { HEAD_REF: "" },
+      now: negClock,
+    });
+    expect(negRes.code).toBe(0);
+    expect(JSON.parse(readFileSync(negRes.receipt as string, "utf8")).durationMs).toBe(0);
+
+    let tick2 = 0;
+    const posClock = () => new Date(tick2++ === 0 ? 1000 : 1124);
+    const posRes = await runStageGate({
+      cwd: custom.cwd,
+      stage: "pre-pr",
+      base: "refs/heads/release",
+      gate: "G4",
+      host: custom.host,
+      now: posClock,
+    });
+    expect(JSON.parse(readFileSync(posRes.receipt as string, "utf8")).durationMs).toBe(124);
+    expect(basename(posRes.receipt as string)).toBe(`gate.pre-pr-${HEAD_SHA}-1970-01-01T00-00-01-000Z.json`);
+
+    // Detached HEAD (empty branch) omits `branch` from receipt
+    const detached = setupVirtualRunner({ branch: "" });
+    const detRes = await runStageGate({
+      cwd: detached.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      host: detached.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(detRes.code).toBe(1);
+    const detReceipt = JSON.parse(readFileSync(detRes.receipt as string, "utf8"));
+    expect(Object.hasOwn(detReceipt, "branch")).toBe(false);
+
+    // writeReceipt failure: `.superman-ci` is a file, so mkdirSync throws ENOTDIR
+    const writeErr = setupVirtualRunner();
+    writeFileSync(join(writeErr.cwd, ".superman-ci"), "not-a-dir", "utf8");
+    const weRes = await runStageGate({
+      cwd: writeErr.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      receipt: ".superman-ci/out.json",
+      host: writeErr.host,
+      now: FIXED_NOW,
+    });
+    expect(weRes.code).toBe(2);
+    expect(weRes.stderr).toContain("gate pre-pr: cannot write receipt:");
+  });
+
+  test("safeReceiptPath covers gitDir receipts, external worktree gitDir, commonDir guard, nested dirs, symlinks, directories, ls-files errors, and regex boundaries", async () => {
+    // 1. Metadata errors (git error & incomplete lines)
+    const metaErr = setupVirtualRunner({ revParseMetaReply: { status: 128, stderr: "meta fail" } });
+    const metaErrRes = await runStageGate({
+      cwd: metaErr.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      receipt: ".superman-ci/a.json",
+      host: metaErr.host,
+      now: FIXED_NOW,
+    });
+    expect(metaErrRes.code).toBe(2);
+    expect(metaErrRes.stderr).toContain("cannot resolve repository paths for receipt: meta fail");
+
+    for (const badMeta of ["", "/a\n/b", "\n/b\n/c", "/a\n\n/c"]) {
+      const inc = setupVirtualRunner({ revParseMetaReply: { stdout: `${badMeta}\n` } });
+      const incRes = await runStageGate({
+        cwd: inc.cwd,
+        stage: "pre-pr",
+        gate: "G4",
+        receipt: ".superman-ci/a.json",
+        host: inc.host,
+        now: FIXED_NOW,
+      });
+      expect(incRes.code).toBe(2);
+      expect(incRes.stderr).toBe("gate pre-pr: cannot resolve repository paths for receipt\n");
+    }
+
+    // 2. Allowed receipt paths: nested .superman-ci, existing regular file overwrite, .git/receipt*.json, .git/superman/*.json, .git/superman/receipts/*.json
+    const okRepo = setupVirtualRunner();
+    for (const rel of [
+      ".superman-ci/deep/nested/out.json",
+      ".git/receipt.json",
+      ".git/receipt-extra.json",
+      ".git/superman/out.json",
+      ".git/superman/receipts/out.json",
+    ]) {
+      const res = await runStageGate({
+        cwd: okRepo.cwd,
+        stage: "pre-pr",
+        gate: "G4",
+        receipt: rel,
+        host: okRepo.host,
+        now: FIXED_NOW,
+      });
+      expect(res.code, `${rel}: ${res.stderr}`).toBe(0);
+      expect(existsSync(join(okRepo.cwd, rel))).toBe(true);
+    }
+    // Overwriting an existing untracked regular file succeeds
+    const overwrite = await runStageGate({
+      cwd: okRepo.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      receipt: ".superman-ci/deep/nested/out.json",
+      host: okRepo.host,
+      now: FIXED_NOW,
+    });
+    expect(overwrite.code).toBe(0);
+
+    // 3. External linked worktree gitDir outside project (skips ls-files!)
+    const extGitDir = mkdtempSync(join(tmpdir(), "superman-ext-git-"));
+    directories.push(extGitDir);
+    const extRepo = setupVirtualRunner({
+      externalGitDir: extGitDir,
+      lsFilesReply: { status: 128, stderr: "must not be called" },
+    });
+    const extRes = await runStageGate({
+      cwd: extRepo.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      receipt: join(extGitDir, "receipt.json"),
+      host: extRepo.host,
+      now: FIXED_NOW,
+    });
+    expect(extRes.code, extRes.stderr).toBe(0);
+    expect(extRepo.calls.some((c) => c.args.includes("ls-files"))).toBe(false);
+
+    // 4. Rejections: existing directory, dangling symlink, parent symlink escape, bad gitDir/project paths, sibling prefix collision, commonDir containment, ls-files failure, tracked file
+    const dirTarget = join(okRepo.cwd, ".superman-ci", "subdir");
+    mkdirSync(dirTarget, { recursive: true });
+    const dangling = join(okRepo.cwd, ".superman-ci", "dangling.json");
+    symlinkSync(join(okRepo.cwd, "does-not-exist"), dangling);
+    const escapeLink = join(okRepo.cwd, ".superman-ci", "escape");
+    mkdirSync(join(okRepo.cwd, "src"), { recursive: true });
+    symlinkSync(join(okRepo.cwd, "src"), escapeLink);
+    const siblingDir = `${okRepo.cwd}-sibling`;
+    mkdirSync(join(siblingDir, ".superman-ci"), { recursive: true });
+    directories.push(siblingDir);
+
+    for (const bad of [
+      dirTarget,
+      dangling,
+      join(escapeLink, "out.json"),
+      join(siblingDir, ".superman-ci", "out.json"),
+      ".git/HEAD",
+      ".git/other.json",
+      ".git/nested/receipt.json",
+      ".git/nested/superman/out.json",
+      ".git/receipt/out.json",
+      ".git/receipt.json.bak",
+      ".git/superman/receipts/deep/out.json",
+      ".superman-ci/out.txt",
+      ".superman-ci/out.json.bak",
+      "sub/.superman-ci/out.json",
+    ]) {
+      const res = await runStageGate({
+        cwd: okRepo.cwd,
+        stage: "pre-pr",
+        gate: "G4",
+        receipt: bad,
+        host: okRepo.host,
+        now: FIXED_NOW,
+      });
+      expect(res.code, `expected rejection for ${bad}`).toBe(2);
+      expect(res.stderr).toContain("receipt cannot overwrite");
+    }
+
+    // commonDir contains project (e.g. worktree inside commonDir): projectReceipt is rejected because it is inside commonDir && !gitReceipt
+    const nestedParent = mkdtempSync(join(tmpdir(), "superman-commondir-"));
+    directories.push(nestedParent);
+    const commonRepo = setupVirtualRunner({ externalGitDir: extGitDir, commonDirOverride: dirname(okRepo.cwd) });
+    const commonReject = await runStageGate({
+      cwd: commonRepo.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      receipt: ".superman-ci/out.json",
+      host: commonRepo.host,
+      now: FIXED_NOW,
+    });
+    expect(commonReject.code).toBe(2);
+    expect(commonReject.stderr).toContain("receipt cannot overwrite");
+
+    // ls-files returning only whitespace is untracked (kills removing .trim() on tracked.stdout)
+    const wsTracked = setupVirtualRunner({ lsFilesReply: { stdout: "\n" } });
+    const wsRes = await runStageGate({
+      cwd: wsTracked.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      receipt: ".superman-ci/untracked.json",
+      host: wsTracked.host,
+      now: FIXED_NOW,
+    });
+    expect(wsRes.code, wsRes.stderr).toBe(0);
+
+    // ls-files failure fails closed; tracked file in .superman-ci rejected
+    for (const lsFilesReply of [{ status: 128, stderr: "ls-files err" }, { stdout: ".superman-ci/tracked.json\n" }]) {
+      const tr = setupVirtualRunner({ lsFilesReply });
+      const trRes = await runStageGate({
+        cwd: tr.cwd,
+        stage: "pre-pr",
+        gate: "G4",
+        receipt: ".superman-ci/tracked.json",
+        host: tr.host,
+        now: FIXED_NOW,
+      });
+      expect(trRes.code).toBe(2);
+      expect(trRes.stderr).toContain("receipt cannot overwrite");
+    }
+  });
+
+  test("CI H/B/M validation covers every trigger, event parse error, field mismatch, SHA-256, and merge-parent failure", async () => {
+    const repo = setupVirtualRunner({ headSha: MERGE_SHA });
+    const eventDir = mkdtempSync(join(tmpdir(), "superman-ci-events-"));
+    directories.push(eventDir);
+
+    // Trigger via stage="ci", GITHUB_ACTIONS="true", and GITHUB_EVENT_PATH on pre-pr
+    const noEventCi = await runStageGate({
+      cwd: repo.cwd,
+      stage: "ci",
+      gate: "G4",
+      host: repo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(noEventCi.code).toBe(1);
+    expect(noEventCi.stderr).toContain("missing CI pull-request identity evidence");
+
+    const gaTrigger = await runStageGate({
+      cwd: repo.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      host: repo.host,
+      env: { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "pull_request" },
+      now: FIXED_NOW,
+    });
+    expect(gaTrigger.code).toBe(1);
+    expect(gaTrigger.stderr).toContain("missing CI pull-request identity evidence");
+
+    const pathTrigger = await runStageGate({
+      cwd: repo.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      host: repo.host,
+      env: { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: join(eventDir, "missing.json") },
+      now: FIXED_NOW,
+    });
+    expect(pathTrigger.code).toBe(1);
+    expect(pathTrigger.stderr).toContain("missing CI pull-request identity evidence");
+
+    // Unreadable JSON
+    const badJsonPath = join(eventDir, "bad.json");
+    writeFileSync(badJsonPath, "{not-json", "utf8");
+    const badJson = await runStageGate({
+      cwd: repo.cwd,
+      stage: "ci",
+      gate: "G4",
+      host: repo.host,
+      env: { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: badJsonPath },
+      now: FIXED_NOW,
+    });
+    expect(badJson.code).toBe(1);
+    expect(badJson.stderr).toContain("unreadable pull_request event JSON");
+
+    // Non-object JSON array and object without pull_request
+    for (const payload of ["[]", "{}"]) {
+      const p = join(eventDir, `no-pr-${payload.length}.json`);
+      writeFileSync(p, payload, "utf8");
+      const r = await runStageGate({
+        cwd: repo.cwd,
+        stage: "ci",
+        gate: "G4",
+        host: repo.host,
+        env: { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: p },
+        now: FIXED_NOW,
+      });
+      expect(r.code).toBe(1);
+      expect(r.stderr).toContain("pull_request evidence missing");
+    }
+
+    // Empty pull_request object reports all missing fields joined by "; "
+    const emptyPr = join(eventDir, "empty-pr.json");
+    writeFileSync(emptyPr, JSON.stringify({ pull_request: {} }), "utf8");
+    const emptyPrRes = await runStageGate({
+      cwd: repo.cwd,
+      stage: "ci",
+      gate: "G4",
+      host: repo.host,
+      env: { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: emptyPr },
+      now: FIXED_NOW,
+    });
+    expect(emptyPrRes.code).toBe(1);
+    expect(emptyPrRes.stderr).toContain("head.sha=missing is not a commit id; base.sha=");
+    expect(emptyPrRes.stderr).toContain("head.ref= != ticket/demo-01");
+    expect(emptyPrRes.stderr).toContain(`GITHUB_SHA=undefined != ${MERGE_SHA}`);
+
+    // Invalid non-empty head.sha (prefix/suffix/bad hex) and invalid merge_commit_sha string
+    const badShaPath = join(eventDir, "bad-sha.json");
+    writeFileSync(
+      badShaPath,
+      JSON.stringify({
+        pull_request: {
+          head: { sha: `x${HEAD_SHA}`, ref: "ticket/demo-01" },
+          base: { sha: BASE_SHA },
+          merge_commit_sha: `${MERGE_SHA}z`,
+        },
+      }),
+      "utf8",
+    );
+    const badShaRes = await runStageGate({
+      cwd: repo.cwd,
+      stage: "ci",
+      gate: "G4",
+      host: repo.host,
+      env: { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: badShaPath, GITHUB_SHA: MERGE_SHA },
+      now: FIXED_NOW,
+    });
+    expect(badShaRes.code).toBe(1);
+    expect(badShaRes.stderr).toContain(`head.sha=x${HEAD_SHA} is not a commit id`);
+    expect(badShaRes.stderr).toContain(`merge_commit_sha=${MERGE_SHA}z is not a commit id`);
+
+    // SHA-256 head/base/merge + non-string merge_commit_sha: null -> passes!
+    const sha256Base = "a".repeat(64);
+    const sha256Head = "b".repeat(64);
+    const sha256Merge = "c".repeat(64);
+    const sha256Repo = setupVirtualRunner({
+      baseSha: sha256Base,
+      headSha: sha256Merge,
+      parentsReply: { stdout: `${sha256Merge} ${sha256Base} ${sha256Head}\n` },
+    });
+    const sha256Event = join(eventDir, "sha256.json");
+    writeFileSync(
+      sha256Event,
+      JSON.stringify({
+        pull_request: {
+          head: { sha: sha256Head, ref: "ticket/demo-01" },
+          base: { sha: sha256Base },
+          merge_commit_sha: null,
+        },
+      }),
+      "utf8",
+    );
+    const sha256Res = await runStageGate({
+      cwd: sha256Repo.cwd,
+      stage: "ci",
+      gate: "G4",
+      host: sha256Repo.host,
+      env: { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: sha256Event, GITHUB_SHA: sha256Merge },
+      now: FIXED_NOW,
+    });
+    expect(sha256Res.code, sha256Res.stderr).toBe(0);
+
+    // rev-list failure and invalid parent shapes (1 parent, 3 parents, wrong p0, wrong p1)
+    const validEvent = join(eventDir, "valid.json");
+    writeFileSync(
+      validEvent,
+      JSON.stringify({
+        pull_request: {
+          head: { sha: HEAD_SHA, ref: "ticket/demo-01" },
+          base: { sha: BASE_SHA },
+        },
+      }),
+      "utf8",
+    );
+    const revListFail = setupVirtualRunner({
+      headSha: MERGE_SHA,
+      parentsReply: { status: 128, stderr: "rev-list err" },
+    });
+    const rlRes = await runStageGate({
+      cwd: revListFail.cwd,
+      stage: "ci",
+      gate: "G4",
+      host: revListFail.host,
+      env: { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: validEvent, GITHUB_SHA: MERGE_SHA },
+      now: FIXED_NOW,
+    });
+    expect(rlRes.code).toBe(1);
+    expect(rlRes.stderr).toContain("identity mismatch: rev-list err");
+
+    for (const badParents of [
+      `${MERGE_SHA} ${BASE_SHA}\n`,
+      `${MERGE_SHA} ${BASE_SHA} ${HEAD_SHA} ${"9".repeat(40)}\n`,
+      `${MERGE_SHA} ${"9".repeat(40)} ${HEAD_SHA}\n`,
+      `${MERGE_SHA} ${BASE_SHA} ${"9".repeat(40)}\n`,
+    ]) {
+      const badP = setupVirtualRunner({ headSha: MERGE_SHA, parentsReply: { stdout: badParents } });
+      const bpRes = await runStageGate({
+        cwd: badP.cwd,
+        stage: "ci",
+        gate: "G4",
+        host: badP.host,
+        env: { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: validEvent, GITHUB_SHA: MERGE_SHA },
+        now: FIXED_NOW,
+      });
+      expect(bpRes.code).toBe(1);
+      expect(bpRes.stderr).toContain("tested merge is not the recorded base/head integration");
+    }
+  });
+
+  test("covers tree read failures, traceability/policy/citation branches, inventory snapshot loading, branch kinds, and G9 policyInputs + unimplemented refactor", async () => {
+    // 1. lsTreeEntries failure on base and candidate
+    for (const opts of [{ baseEntries: null }, { candidateEntries: null }]) {
+      const r = setupVirtualRunner(opts);
+      const res = await runStageGate({ cwd: r.cwd, stage: "pre-pr", gate: "G4", host: r.host, now: FIXED_NOW });
+      expect(res.code).toBe(1);
+      expect(res.stderr).toContain("cannot read Git trees for base or candidate");
+    }
+
+    // 2. Traceability failure (missing ticket) sets prKind="ticket" and gate="G8"
+    const missingTicket = setupVirtualRunner({ branch: "ticket/demo-99" });
+    const mtRes = await runStageGate({
+      cwd: missingTicket.cwd,
+      stage: "pre-pr",
+      gate: "G8",
+      host: missingTicket.host,
+      now: FIXED_NOW,
+    });
+    expect(mtRes.code).toBe(1);
+    const mtReceipt = JSON.parse(readFileSync(mtRes.receipt as string, "utf8"));
+    expect(mtReceipt.prKind).toBe("ticket");
+    expect(mtReceipt.results[0].gate).toBe("G8");
+
+    // 3. Policy failure with file paths (multiple findings joined by "\n")
+    const protFail = setupVirtualRunner({
+      diffFiles: ["CODEOWNERS", "tsconfig.json"],
+      candidateEntries: [
+        { path: ".scratch/demo/spec.md", content: "# Demo\n" },
+        {
+          path: ".scratch/demo/issues/01-feature.md",
+          content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
+        },
+        { path: "CODEOWNERS", content: "* @alice\n" },
+        { path: "tsconfig.json", content: "{}\n" },
+      ],
+    });
+    const pfRes = await runStageGate({
+      cwd: protFail.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      host: protFail.host,
+      now: FIXED_NOW,
+    });
+    expect(pfRes.code).toBe(1);
+    expect(pfRes.stderr).toContain("CODEOWNERS: G4:");
+    expect(pfRes.stderr).toContain("\ntsconfig.json: G4:");
+
+    // 4. Spec PR introducing valid full inventory set from candidateEntries passes; symlink or unreadable blob fails closed
+    const invFiles = makeVirtualInventoryFiles();
+    const specBase = [
+      { path: ".scratch/demo/spec.md", content: "# Demo\n" },
+      ...invFiles.filter((f) => f.path !== ".superman/ci/bootstrap.json"),
+    ];
+    const specCand = [{ path: ".scratch/demo/spec.md", content: "# Demo\n" }, ...invFiles];
+    const specValid = setupVirtualRunner({
+      branch: "spec/demo-inv",
+      diffFiles: [".superman/ci/bootstrap.json"],
+      baseEntries: specBase,
+      candidateEntries: specCand,
+    });
+    const svRes = await runStageGate({
+      cwd: specValid.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      host: specValid.host,
+      now: FIXED_NOW,
+    });
+    expect(svRes.code, svRes.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(svRes.receipt as string, "utf8")).prKind).toBe("spec");
+
+    // Spec PR deleting a valid base bootstrap.json still triggers validateSnapshotInventories via baseEntries.some
+    const specDeletedBootstrap = setupVirtualRunner({
+      branch: "spec/demo-inv",
+      diffFiles: [".superman/ci/bootstrap.json"],
+      baseEntries: specCand,
+      candidateEntries: specBase,
+    });
+    const sdRes = await runStageGate({
+      cwd: specDeletedBootstrap.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      host: specDeletedBootstrap.host,
+      now: FIXED_NOW,
+    });
+    expect(sdRes.code).toBe(1);
+    expect(sdRes.stderr).toContain(".superman/ci/bootstrap.json: missing required policy declaration");
+
+    // Ticket PR with bootstrap.json present in base/candidate does NOT trigger spec-only validateSnapshotInventories
+    const ticketWithBootstrap = setupVirtualRunner({
+      branch: "ticket/demo-01",
+      diffFiles: ["src/feature.ts"],
+      baseEntries: [
+        { path: ".scratch/demo/spec.md", content: "# Demo\n" },
+        {
+          path: ".scratch/demo/issues/01-feature.md",
+          content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
+        },
+        { path: "tsconfig.json", content: "{}\n" },
+        { path: ".superman/ci/bootstrap.json", content: JSON.stringify({ policyInputs: ["tsconfig.json"] }) },
+        { path: "src/feature.ts", content: "export const v = 1;\n" },
+      ],
+      candidateEntries: [
+        { path: ".scratch/demo/spec.md", content: "# Demo\n" },
+        {
+          path: ".scratch/demo/issues/01-feature.md",
+          content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
+        },
+        { path: "tsconfig.json", content: "{}\n" },
+        { path: ".superman/ci/bootstrap.json", content: JSON.stringify({ policyInputs: ["tsconfig.json"] }) },
+        { path: "src/feature.ts", content: "export const v = 2;\n" },
+      ],
+    });
+    const twbRes = await runStageGate({
+      cwd: ticketWithBootstrap.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      host: ticketWithBootstrap.host,
+      now: FIXED_NOW,
+    });
+    expect(twbRes.code, twbRes.stderr).toBe(0);
+
+    const invWithSymlink = invFiles.map((f) => (f.path === "src/sample.ts" ? { ...f, mode: "120000" } : f));
+    const specSym = setupVirtualRunner({
+      branch: "spec/demo-inv",
+      diffFiles: [".superman/ci/bootstrap.json"],
+      baseEntries: specBase,
+      candidateEntries: [{ path: ".scratch/demo/spec.md", content: "# Demo\n" }, ...invWithSymlink],
+    });
+    const ssRes = await runStageGate({
+      cwd: specSym.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      host: specSym.host,
+      now: FIXED_NOW,
+    });
+    expect(ssRes.code).toBe(1);
+    expect(ssRes.stderr).toContain("src/sample.ts");
+    expect(specSym.calls.some((c) => c.args[0] === "show" && c.args[1]?.endsWith(":src/sample.ts"))).toBe(false);
+
+    const specBlobErr = setupVirtualRunner({
+      branch: "spec/demo-inv",
+      diffFiles: [".superman/ci/bootstrap.json"],
+      baseEntries: specBase,
+      candidateEntries: specCand,
+      failShowBlobPaths: new Set(["biome.json"]),
+    });
+    const sbRes = await runStageGate({
+      cwd: specBlobErr.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      host: specBlobErr.host,
+      now: FIXED_NOW,
+    });
+    expect(sbRes.code).toBe(1);
+    expect(sbRes.stderr).toContain("biome.json");
+
+    // 5. Changed ticket citations: valid link to .md anchor + non-.md file while another .md has broken link + unreadable .md; symlink target fails!
+    const ticketGood =
+      "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** resolved\n\n**Kind:** behavior\n\nSee [spec](../spec.md#demo-spec) and [code](../../../src/feature.ts).\n";
+    const citePass = setupVirtualRunner({
+      diffFiles: [".scratch/demo/issues/01-feature.md"],
+      candidateEntries: [
+        { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
+        { path: ".scratch/demo/other.md", content: "Broken [x](./missing-other.md)\n" },
+        { path: ".scratch/demo/unreadable.md", content: "x\n" },
+        { path: ".scratch/demo/issues/01-feature.md", content: ticketGood },
+        { path: "src/feature.ts", content: "export const v = 1;\n" },
+      ],
+      failShowBlobPaths: new Set([".scratch/demo/unreadable.md", "src/feature.ts"]),
+    });
+    const cpRes = await runStageGate({
+      cwd: citePass.cwd,
+      stage: "pre-pr",
+      gate: "G8",
+      host: citePass.host,
+      now: FIXED_NOW,
+    });
+    expect(cpRes.code, cpRes.stderr).toBe(0);
+
+    const citeSym = setupVirtualRunner({
+      diffFiles: [".scratch/demo/issues/01-feature.md"],
+      candidateEntries: [
+        { path: ".scratch/demo/spec.md", content: "# Demo spec\n", mode: "120000" },
+        { path: ".scratch/demo/issues/01-feature.md", content: ticketGood },
+        { path: "src/feature.ts", content: "export const v = 1;\n" },
+      ],
+    });
+    const csRes = await runStageGate({
+      cwd: citeSym.cwd,
+      stage: "pre-pr",
+      gate: "G8",
+      host: citeSym.host,
+      now: FIXED_NOW,
+    });
+    expect(csRes.code).toBe(1);
+    expect(csRes.stderr).toContain("G8: .scratch/demo/issues/01-feature.md:");
+
+    // 6. Branch kinds & non-ticket G8/G9 n/a: chore (code 0), spec (code 0), main (code 1), omitted/custom config.branches
+    const choreRepo = setupVirtualRunner({
+      branch: "chore/wiki-update",
+      diffFiles: ["wiki/guide.md"],
+      candidateEntries: [
+        { path: ".scratch/demo/spec.md", content: "# Demo\n" },
+        { path: "wiki/guide.md", content: "# Guide\n" },
+      ],
+    });
+    const choreG4 = await runStageGate({
+      cwd: choreRepo.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      host: choreRepo.host,
+      now: FIXED_NOW,
+    });
+    expect(choreG4.code, choreG4.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(choreG4.receipt as string, "utf8")).prKind).toBe("chore");
+    const choreG8 = await runStageGate({
+      cwd: choreRepo.cwd,
+      stage: "pre-pr",
+      gate: "G8",
+      host: choreRepo.host,
+      now: FIXED_NOW,
+    });
+    expect(choreG8.code).toBe(0);
+    expect(choreG8.stdout).toBe("G8: n/a (chore-kind)\n");
+    const choreG9 = await runStageGate({
+      cwd: choreRepo.cwd,
+      stage: "pre-pr",
+      gate: "G9",
+      host: choreRepo.host,
+      now: FIXED_NOW,
+    });
+    expect(choreG9.code).toBe(0);
+    expect(choreG9.stdout).toBe("G9: n/a (chore-kind)\n");
+
+    const mainRepo = setupVirtualRunner({ branch: "main", diffFiles: ["src/feature.ts"] });
+    const mainG4 = await runStageGate({
+      cwd: mainRepo.cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      host: mainRepo.host,
+      now: FIXED_NOW,
+    });
+    expect(mainG4.code).toBe(1);
+    expect(mainG4.stderr).toBe("G4: n/a (post-merge run on main); no passing gate result\n");
+    const mainG8 = await runStageGate({
+      cwd: mainRepo.cwd,
+      stage: "pre-pr",
+      gate: "G8",
+      host: mainRepo.host,
+      now: FIXED_NOW,
+    });
+    expect(mainG8.code).toBe(1);
+    expect(mainG8.stderr).toBe("G8: n/a (main-kind); no passing gate result\n");
+    const mainG9 = await runStageGate({
+      cwd: mainRepo.cwd,
+      stage: "pre-pr",
+      gate: "G9",
+      host: mainRepo.host,
+      now: FIXED_NOW,
+    });
+    expect(mainG9.code).toBe(1);
+    expect(mainG9.stderr).toBe("G9: n/a (main-kind); no passing gate result\n");
+
+    const omittedBr = setupVirtualRunner({ omitBranches: true });
+    expect(
+      (await runStageGate({ cwd: omittedBr.cwd, stage: "pre-pr", gate: "G4", host: omittedBr.host, now: FIXED_NOW }))
+        .code,
+    ).toBe(0);
+    const customBr = setupVirtualRunner({
+      branch: "work/demo-01",
+      customBranches: { spec: "plan/{slug}", ticket: "work/{slug}-{nn}" },
+    });
+    const customBrRes = await runStageGate({
+      cwd: customBr.cwd,
+      stage: "pre-pr",
+      gate: "G8",
+      host: customBr.host,
+      now: FIXED_NOW,
+    });
+    expect(customBrRes.code, customBrRes.stderr).toBe(0);
+    expect(customBrRes.stdout).toBe("G8: pass\n");
+
+    // 7. G9 readBootstrapPolicyInputs (valid policyInputs fails on missing/changed policy file; non-string entry / non-object / malformed JSON ignored)
+    const withPolicyInput = setupVirtualRunner({
+      diffFiles: ["test/feature.test.ts"],
+      bootstrapBlobOverride: JSON.stringify({ policyInputs: ["src/policy.ts"] }),
+      candidateEntries: [
+        { path: ".scratch/demo/spec.md", content: "# Demo\n" },
+        {
+          path: ".scratch/demo/issues/01-feature.md",
+          content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
+        },
+        { path: "test/feature.test.ts", content: "export const t = 1;\n" },
+      ],
+    });
+    const piRes = await runStageGate({
+      cwd: withPolicyInput.cwd,
+      stage: "pre-pr",
+      gate: "G9",
+      host: withPolicyInput.host,
+      now: FIXED_NOW,
+    });
+    expect(piRes.code).toBe(1);
+    expect(piRes.stderr).toContain("reviewed policy input missing, aliased or changed: src/policy.ts");
+
+    for (const bootstrapContent of [
+      "{invalid",
+      "[]",
+      JSON.stringify({ policyInputs: ["src/policy.ts", 123] }),
+      JSON.stringify({}),
+    ]) {
+      const ignoredPi = setupVirtualRunner({
+        diffFiles: ["src/feature.ts"],
+        bootstrapBlobOverride: bootstrapContent,
+      });
+      const res = await runStageGate({
+        cwd: ignoredPi.cwd,
+        stage: "pre-pr",
+        gate: "G9",
+        host: ignoredPi.host,
+        now: FIXED_NOW,
+      });
+      expect(res.code).toBe(1);
+      expect(res.stderr).toContain("G9: no added or changed test files");
+    }
+
+    // 8. G9 refactor failure via responderHost (no refactor commits between base and candidate)
+    const refEmpty = setupVirtualRunner({
+      baseEntries: [
+        { path: ".scratch/demo/spec.md", content: "# Demo\n" },
+        {
+          path: ".scratch/demo/issues/01-feature.md",
+          content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** refactor\n",
+        },
+        { path: "src/feature.ts", content: "export const v = 1;\n" },
+      ],
+      candidateEntries: [
+        { path: ".scratch/demo/spec.md", content: "# Demo\n" },
+        {
+          path: ".scratch/demo/issues/01-feature.md",
+          content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** refactor\n",
+        },
+        { path: "src/feature.ts", content: "export const v = 2;\n" },
+      ],
+    });
+    const reRes = await runStageGate({
+      cwd: refEmpty.cwd,
+      stage: "pre-pr",
+      gate: "G9",
+      host: refEmpty.host,
+      now: FIXED_NOW,
+    });
+    expect(reRes.code).toBe(1);
+    expect(reRes.stderr).toContain("G9:");
   });
 });

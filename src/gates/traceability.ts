@@ -72,7 +72,7 @@ const SPEC_SELECTOR_BLOCKER = /^spec\/[A-Za-z0-9._-]+$/u;
 const GATE1_BOOTSTRAP = "Gate 1 bootstrap";
 const EXPLICIT_UNOWNED = /^(?:none|n\/a|tbd|unowned|-|—)$/iu;
 const UNOWNED_WORD = /\b(?:unowned|tbd)\b/iu;
-const REVIEWED_OWNER_REF = /\bspec\/[A-Za-z0-9._-]+|\b(?:Done|Gate 1|cutover)\b/u;
+const REVIEWED_OWNER_REF = /\bspec\/[A-Za-z0-9._-]+(?=$|[\s`),;.])|\b(?:Done|Gate 1|cutover)\b/u;
 const TICKET_REF_LIST = /\btickets?\s+(\d+(?:(?:\s*[,/–-]\s*|\s+and\s+)\d+)*)/giu;
 const TICKET_REF_TOKEN = /(\d+)\s*[–-]\s*(\d+)|(\d+)/gu;
 const MARKDOWN_LINK = /(?<!!)\[[^\]]*\]\(([^)]+)\)/gu;

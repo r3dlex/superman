@@ -62,8 +62,12 @@ describe("validateRatchetChange (spec and chore PR kinds)", () => {
 
 describe("validateRatchetChange (ticket PRs — creation, deletion, JSON, schema switch)", () => {
   test("refuses creating, deleting, invalid/non-object JSON, and schema switching", () => {
-    expect(validateRatchetChange({ beforeText: undefined, afterText: "{}", prKind: "ticket" }).ok).toBe(false);
-    expect(validateRatchetChange({ beforeText: "{}", afterText: undefined, prKind: "ticket" }).ok).toBe(false);
+    const created = validateRatchetChange({ beforeText: undefined, afterText: "{}", prKind: "ticket" });
+    expect(created.ok).toBe(false);
+    expect(created.errors[0]).toMatch(/Creating or deleting/u);
+    const deleted = validateRatchetChange({ beforeText: "{}", afterText: undefined, prKind: "ticket" });
+    expect(deleted.ok).toBe(false);
+    expect(deleted.errors[0]).toMatch(/Creating or deleting/u);
     expect(validateRatchetChange({ beforeText: "{bad", afterText: "{}", prKind: "ticket" }).ok).toBe(false);
     expect(validateRatchetChange({ beforeText: "{}", afterText: "{bad", prKind: "ticket" }).ok).toBe(false);
     expect(validateRatchetChange({ beforeText: "[]", afterText: "{}", prKind: "ticket" }).ok).toBe(false);
@@ -71,12 +75,19 @@ describe("validateRatchetChange (ticket PRs — creation, deletion, JSON, schema
 
     const legacy = JSON.stringify({ mutationScore: 90, jscpdPct: 0 });
     const versioned = JSON.stringify(versionedBase());
-    expect(validateRatchetChange({ beforeText: legacy, afterText: versioned, prKind: "ticket" }).errors[0]).toMatch(
-      /schema/u,
-    );
-    expect(validateRatchetChange({ beforeText: versioned, afterText: legacy, prKind: "ticket" }).errors[0]).toMatch(
-      /schema/u,
-    );
+    const toVersioned = validateRatchetChange({ beforeText: legacy, afterText: versioned, prKind: "ticket" });
+    expect(toVersioned.ok).toBe(false);
+    expect(toVersioned.errors[0]).toMatch(/schema/u);
+    const toLegacy = validateRatchetChange({ beforeText: versioned, afterText: legacy, prKind: "ticket" });
+    expect(toLegacy.ok).toBe(false);
+    expect(toLegacy.errors[0]).toMatch(/schema/u);
+    // Partial versioned shapes (only version or only profiles) still count as versioned.
+    const onlyVersion = validateRatchetChange({ beforeText: legacy, afterText: '{"version":1}', prKind: "ticket" });
+    expect(onlyVersion.ok).toBe(false);
+    expect(onlyVersion.errors[0]).toMatch(/schema/u);
+    const onlyProfiles = validateRatchetChange({ beforeText: legacy, afterText: '{"profiles":{}}', prKind: "ticket" });
+    expect(onlyProfiles.ok).toBe(false);
+    expect(onlyProfiles.errors[0]).toMatch(/schema/u);
   });
 });
 
@@ -105,6 +116,22 @@ describe("validateRatchetChange (ticket PRs — legacy scalar shape)", () => {
       ok: true,
       errors: [],
     });
+    // Prefix-matched mutationScore* keys allow tightening and refuse lowering.
+    const prefixedBefore = JSON.stringify({ mutationScoreBroad: 80, jscpdPct: 1 });
+    expect(
+      validateRatchetChange({
+        beforeText: prefixedBefore,
+        afterText: JSON.stringify({ mutationScoreBroad: 85, jscpdPct: 1 }),
+        prKind: "ticket",
+      }),
+    ).toEqual({ ok: true, errors: [] });
+    expect(
+      validateRatchetChange({
+        beforeText: prefixedBefore,
+        afterText: JSON.stringify({ mutationScoreBroad: 75, jscpdPct: 1 }),
+        prKind: "ticket",
+      }).ok,
+    ).toBe(false);
   });
 
   test("refuses regressions, added/removed keys, metadata changes, and invalid metric values", () => {
@@ -120,9 +147,9 @@ describe("validateRatchetChange (ticket PRs — legacy scalar shape)", () => {
     expect(res.ok).toBe(false);
     expect(res.errors.join("\n")).toMatch(/mutationScore lowered/u);
     expect(res.errors.join("\n")).toMatch(/jscpdPct raised/u);
-    expect(res.errors.join("\n")).toMatch(/qualityInputsHash/u);
-    expect(res.errors.join("\n")).toMatch(/decision/u);
-    expect(res.errors.join("\n")).toMatch(/Unknown ratchet key "extra"/u);
+    expect(res.errors.join("\n")).toMatch(/^Ratchet key "qualityInputsHash" changed/mu);
+    expect(res.errors.join("\n")).toMatch(/^Ratchet key "decision" changed/mu);
+    expect(res.errors.join("\n")).toMatch(/^Unknown ratchet key "extra" changed/mu);
     expect(res.errors.join("\n")).toMatch(/added or removed/u);
 
     // Removed key
@@ -260,7 +287,7 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
       ["scope changed", versionedBase({ scope: ["src/a.ts"] }), /changing "scope"/u],
       ["engine changed", versionedBase({ engine: "muex" }), /changing "engine"/u],
       ["semantics changed", versionedBase({ semantics: {} }), /changing "semantics"/u],
-      ["disposition added", versionedBase({ dispositions: [{ id: "m1" }] }), /disposition/u],
+      ["disposition added", versionedBase({ dispositions: [{ id: "m1" }] }), /disposition additions or changes/u],
       ["qualityInputsHash changed", versionedBase({ qualityInputsHash: "qhash-2" }), /qualityInputsHash/u],
       [
         "metric removed",
@@ -289,6 +316,35 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
       expect(res.ok, label).toBe(false);
       expect(res.errors.join("\n"), label).toMatch(pattern);
     }
+
+    // Version change emits only the version error (not a duplicate top-level key error); invalid versions on both sides fail.
+    const verChanged = validateRatchetChange({
+      beforeText: JSON.stringify(before),
+      afterText: JSON.stringify({ ...versionedBase(), version: 2 }),
+      prKind: "ticket",
+    });
+    expect(verChanged.errors).toEqual(["Ratchet version missing, invalid, or changed: needs a spec-kind PR"]);
+    for (const badVer of [0, 1.5, "1"]) {
+      const badVerRes = validateRatchetChange({
+        beforeText: JSON.stringify({ ...versionedBase(), version: badVer }),
+        afterText: JSON.stringify({ ...versionedBase(), version: badVer }),
+        prKind: "ticket",
+      });
+      expect(badVerRes.ok, String(badVer)).toBe(false);
+      expect(badVerRes.errors[0]).toMatch(/Ratchet version/u);
+    }
+
+    // Own-property presence check catches adding "__proto__": {} at top-level or inside a profile.
+    const beforeText = JSON.stringify(before);
+    const protoTop = `{"__proto__":{},${beforeText.slice(1)}`;
+    const protoTopRes = validateRatchetChange({ beforeText, afterText: protoTop, prKind: "ticket" });
+    expect(protoTopRes.ok).toBe(false);
+    expect(protoTopRes.errors[0]).toMatch(/top-level key "__proto__"/u);
+
+    const protoProfile = beforeText.replace('"lane":"corpus"', '"__proto__":{},"lane":"corpus"');
+    const protoProfileRes = validateRatchetChange({ beforeText, afterText: protoProfile, prKind: "ticket" });
+    expect(protoProfileRes.ok).toBe(false);
+    expect(protoProfileRes.errors[0]).toMatch(/changing "__proto__"/u);
   });
 
   test("refuses broad/corpus tightening from narrowed PR provenance or incomplete atomic refresh", () => {
@@ -382,7 +438,7 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
           inputsHash: "hash-after",
           run: { sha: SHA_B, lane: "corpus", scope: "whole-scope" },
         },
-        /counts/u,
+        /valid integer killed\/total/u,
       ],
       [
         "invalid counts (total <= 0)",
@@ -392,7 +448,7 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
           inputsHash: "hash-after",
           run: { sha: SHA_B, lane: "corpus", scope: "whole-scope" },
         },
-        /counts/u,
+        /valid integer killed\/total/u,
       ],
       [
         "micro-bump without refreshing counts",
@@ -468,14 +524,20 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
       }).ok,
     ).toBe(false);
 
-    // Non-percentage metrics inside versioned profile fail.
-    expect(
-      validateRatchetChange({
-        beforeText: JSON.stringify(versionedBase({ mutationScore: "90" })),
-        afterText: JSON.stringify(versionedBase({ mutationScore: "90" })),
+    // Non-percentage metrics inside versioned profile fail on either side alone or both sides with the metric-range message.
+    for (const [label, bScore, aScore] of [
+      ["both non-numeric", "90", "90"],
+      ["before non-numeric", "90", 95],
+      ["after non-numeric", 90, "95"],
+    ] as const) {
+      const badMetric = validateRatchetChange({
+        beforeText: JSON.stringify(versionedBase({ mutationScore: bScore })),
+        afterText: JSON.stringify(versionedBase({ mutationScore: aScore })),
         prKind: "ticket",
-      }).ok,
-    ).toBe(false);
+      });
+      expect(badMetric.ok, label).toBe(false);
+      expect(badMetric.errors.join("\n"), label).toMatch(/must be a finite number between 0 and 100/u);
+    }
 
     // Missing counts when mutationScore tightens fails; jscpd-only profile without mutationScore passes with or without counts.
     const noCountsBase = versionedBase();
@@ -552,9 +614,89 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
           mutationScore: 95,
           counts: { killed: 95, total: 100 },
           inputsHash: "h2",
-          run: { sha: SHA_B, lane: "corpus", scope: "" },
+          run: { sha: SHA_B, lane: "corpus", scope: "   " },
         },
         /run\.scope/u,
+      ],
+      [
+        "non-string run.sha",
+        {
+          mutationScore: 95,
+          counts: { killed: 95, total: 100 },
+          inputsHash: "h2",
+          run: { sha: [SHA_B], lane: "corpus", scope: "whole-scope" },
+        },
+        /run\.sha/u,
+      ],
+      [
+        "sha too short (single hex char)",
+        {
+          mutationScore: 95,
+          counts: { killed: 95, total: 100 },
+          inputsHash: "h2",
+          run: { sha: "a", lane: "corpus", scope: "whole-scope" },
+        },
+        /run\.sha/u,
+      ],
+      [
+        "sha with leading prefix garbage",
+        {
+          mutationScore: 95,
+          counts: { killed: 95, total: 100 },
+          inputsHash: "h2",
+          run: { sha: `x${SHA_B}`, lane: "corpus", scope: "whole-scope" },
+        },
+        /run\.sha/u,
+      ],
+      [
+        "sha with trailing suffix garbage",
+        {
+          mutationScore: 95,
+          counts: { killed: 95, total: 100 },
+          inputsHash: "h2",
+          run: { sha: `${SHA_B}x`, lane: "corpus", scope: "whole-scope" },
+        },
+        /run\.sha/u,
+      ],
+      [
+        "non-string run.lane",
+        {
+          mutationScore: 95,
+          counts: { killed: 95, total: 100 },
+          inputsHash: "h2",
+          run: { sha: SHA_B, lane: 123, scope: "whole-scope" },
+        },
+        /run\.lane/u,
+      ],
+      [
+        "non-string run.scope",
+        {
+          mutationScore: 95,
+          counts: { killed: 95, total: 100 },
+          inputsHash: "h2",
+          run: { sha: SHA_B, lane: "corpus", scope: 123 },
+        },
+        /run\.scope/u,
+      ],
+      [
+        "non-string inputsHash",
+        {
+          mutationScore: 95,
+          counts: { killed: 95, total: 100 },
+          inputsHash: 123,
+          run: { sha: SHA_B, lane: "corpus", scope: "whole-scope" },
+        },
+        /inputsHash/u,
+      ],
+      [
+        "whitespace inputsHash",
+        {
+          mutationScore: 95,
+          counts: { killed: 95, total: 100 },
+          inputsHash: "   ",
+          run: { sha: SHA_B, lane: "corpus", scope: "whole-scope" },
+        },
+        /inputsHash/u,
       ],
       [
         "scope mismatch on corpus lane",
@@ -567,14 +709,24 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
         /provenance/u,
       ],
       [
-        "non-integer counts",
+        "non-integer killed counts",
         {
           mutationScore: 95,
           counts: { killed: 95.5, total: 100 },
           inputsHash: "h2",
           run: { sha: SHA_B, lane: "corpus", scope: "whole-scope" },
         },
-        /counts/u,
+        /valid integer killed\/total/u,
+      ],
+      [
+        "non-integer total counts",
+        {
+          mutationScore: 95,
+          counts: { killed: 95, total: 100.5 },
+          inputsHash: "h2",
+          run: { sha: SHA_B, lane: "corpus", scope: "whole-scope" },
+        },
+        /valid integer killed\/total/u,
       ],
       [
         "negative killed counts",
@@ -584,7 +736,7 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
           inputsHash: "h2",
           run: { sha: SHA_B, lane: "corpus", scope: "whole-scope" },
         },
-        /counts/u,
+        /valid integer killed\/total/u,
       ],
       [
         "tolerance exceeded (95.02 vs 95/100)",
@@ -606,7 +758,7 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
       expect(res.errors.join("\n"), label).toMatch(pattern);
     }
 
-    // Score within 0.01 tolerance (95.01 for 95/100) passes; exact 100% passes.
+    // Score within 0.01 tolerance (95.01 for 95/100) and exact tolerance boundary (0 + 0.01 + 1e-9 for 0/100) pass.
     expect(
       validateRatchetChange({
         beforeText: JSON.stringify(before),
@@ -618,6 +770,148 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
             run: { sha: SHA_B, lane: "corpus", scope: "whole-scope" },
           }),
         ),
+        prKind: "ticket",
+      }),
+    ).toEqual({ ok: true, errors: [] });
+
+    expect(
+      validateRatchetChange({
+        beforeText: JSON.stringify(versionedBase({ mutationScore: 0, counts: { killed: 0, total: 50 } })),
+        afterText: JSON.stringify(
+          versionedBase({
+            mutationScore: 0.01 + 1e-9,
+            counts: { killed: 0, total: 100 },
+            inputsHash: "h2",
+            run: { sha: SHA_B, lane: "corpus", scope: "whole-scope" },
+          }),
+        ),
+        prKind: "ticket",
+      }),
+    ).toEqual({ ok: true, errors: [] });
+
+    // Isolates isBroadOrCorpus (lane vs name, case-insensitive), isNarrowed (lane vs scope), laneMismatch, and absent before.run.
+    const provenanceRejects: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+      [
+        "explicit BROAD lane on non-broad profile name rejects narrowed scope without before.run",
+        { nightly: { lane: "BROAD", mutationScore: 80, inputsHash: "h1" } },
+        {
+          nightly: {
+            lane: "BROAD",
+            mutationScore: 85,
+            counts: { killed: 85, total: 100 },
+            inputsHash: "h2",
+            run: { sha: SHA_B, lane: "BROAD", scope: "CHANGED-HUNKS" },
+          },
+        },
+      ],
+      [
+        "explicit CORPUS lane on non-corpus profile name rejects narrowed scope without before.run",
+        { nightly: { lane: "CORPUS", mutationScore: 80, inputsHash: "h1" } },
+        {
+          nightly: {
+            lane: "CORPUS",
+            mutationScore: 85,
+            counts: { killed: 85, total: 100 },
+            inputsHash: "h2",
+            run: { sha: SHA_B, lane: "CORPUS", scope: "changed-hunks" },
+          },
+        },
+      ],
+      [
+        "mixed-case Broad profile name without lane field rejects narrowed pr lane",
+        { "My-Broad-Suite": { mutationScore: 80, inputsHash: "h1" } },
+        {
+          "My-Broad-Suite": {
+            mutationScore: 85,
+            counts: { killed: 85, total: 100 },
+            inputsHash: "h2",
+            run: { sha: SHA_B, lane: "pr", scope: "whole-scope" },
+          },
+        },
+      ],
+      [
+        "mixed-case Corpus profile name without lane field rejects narrowed pr lane",
+        { "My-Corpus-Suite": { mutationScore: 80, inputsHash: "h1" } },
+        {
+          "My-Corpus-Suite": {
+            mutationScore: 85,
+            counts: { killed: 85, total: 100 },
+            inputsHash: "h2",
+            run: { sha: SHA_B, lane: "pr", scope: "whole-scope" },
+          },
+        },
+      ],
+      [
+        "laneMismatch alone rejects different non-narrowed run lane on custom profile",
+        {
+          custom: {
+            lane: "nightly",
+            mutationScore: 80,
+            inputsHash: "h1",
+            run: { sha: SHA_A, lane: "nightly", scope: "whole-scope" },
+          },
+        },
+        {
+          custom: {
+            lane: "nightly",
+            mutationScore: 85,
+            counts: { killed: 85, total: 100 },
+            inputsHash: "h2",
+            run: { sha: SHA_B, lane: "other", scope: "whole-scope" },
+          },
+        },
+      ],
+    ];
+    for (const [label, bProfiles, aProfiles] of provenanceRejects) {
+      const res = validateRatchetChange({
+        beforeText: JSON.stringify({ version: 1, profiles: bProfiles }),
+        afterText: JSON.stringify({ version: 1, profiles: aProfiles }),
+        prKind: "ticket",
+      });
+      expect(res.ok, label).toBe(false);
+      expect(res.errors.join("\n"), label).toMatch(/provenance/u);
+    }
+
+    // Valid tightening when before.run is absent or omits scope, and case-insensitive lane match passes.
+    expect(
+      validateRatchetChange({
+        beforeText: JSON.stringify({
+          version: 1,
+          profiles: { custom: { lane: "nightly", mutationScore: 80, inputsHash: "h1" } },
+        }),
+        afterText: JSON.stringify({
+          version: 1,
+          profiles: {
+            custom: {
+              lane: "nightly",
+              mutationScore: 85,
+              counts: { killed: 85, total: 100 },
+              inputsHash: "h2",
+              run: { sha: SHA_B, lane: "NIGHTLY", scope: "whole-scope" },
+            },
+          },
+        }),
+        prKind: "ticket",
+      }),
+    ).toEqual({ ok: true, errors: [] });
+
+    expect(
+      validateRatchetChange({
+        beforeText: JSON.stringify({
+          version: 1,
+          profiles: { custom: { mutationScore: 80, inputsHash: "h1", run: { sha: SHA_A } } },
+        }),
+        afterText: JSON.stringify({
+          version: 1,
+          profiles: {
+            custom: {
+              mutationScore: 85,
+              counts: { killed: 85, total: 100 },
+              inputsHash: "h2",
+              run: { sha: SHA_B, lane: "nightly", scope: "whole-scope" },
+            },
+          },
+        }),
         prKind: "ticket",
       }),
     ).toEqual({ ok: true, errors: [] });

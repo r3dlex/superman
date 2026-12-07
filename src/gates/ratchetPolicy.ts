@@ -27,23 +27,22 @@ export type RatchetValidationResult = {
 
 type JsonObject = Record<string, unknown>;
 
-const COMMIT_SHA = /^[0-9a-f]{40}$/iu;
 const SCORE_TOLERANCE = 0.01 + 1e-9;
 const MUTABLE_PROFILE_KEYS = new Set(["mutationScore", "jscpdPct", "counts", "inputsHash", "run"]);
 const METRIC_KEYS = ["mutationScore", "jscpdPct"] as const;
 const NARROWED_LANES = new Set(["pr", "pull-request"]);
 const NARROWED_SCOPES = new Set(["changed-hunks", "changed-lines", "pr"]);
 
-function parseJsonObject(text: string): JsonObject | undefined {
+function parseJsonObject(text: string): JsonObject | null {
   try {
-    return asObject(JSON.parse(text));
+    return asObject(JSON.parse(text)) ?? null;
   } catch {
-    return undefined;
+    return null;
   }
 }
 
 function isPercentage(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
+  return Number.isFinite(value) && (value as number) >= 0 && (value as number) <= 100;
 }
 
 function isVersionedShape(doc: JsonObject): boolean {
@@ -150,20 +149,18 @@ function validateCounts(
   const killed = counts.killed;
   const total = counts.total;
   if (
-    typeof killed !== "number" ||
-    typeof total !== "number" ||
     !Number.isInteger(killed) ||
     !Number.isInteger(total) ||
-    total <= 0 ||
-    killed < 0 ||
-    killed > total
+    (total as number) <= 0 ||
+    (killed as number) < 0 ||
+    (killed as number) > (total as number)
   ) {
     errors.push(`Profile "${name}": counts must contain valid integer killed/total values`);
     return;
   }
   if (afterMutation !== undefined) {
-    const expected = (killed / total) * 100;
-    if (Math.abs(expected - afterMutation) > SCORE_TOLERANCE) {
+    const expected = ((killed as number) / (total as number)) * 100;
+    if (!(Math.abs(expected - afterMutation) <= SCORE_TOLERANCE)) {
       errors.push(`Profile "${name}": counts (${killed}/${total}) do not match mutationScore ${afterMutation}`);
     }
   }
@@ -179,7 +176,7 @@ function validateRunProvenance(name: string, before: JsonObject, after: JsonObje
     return;
   }
   const beforeRun = asObject(before.run);
-  if (typeof afterRun.sha !== "string" || !COMMIT_SHA.test(afterRun.sha)) {
+  if (typeof afterRun.sha !== "string" || !/^[0-9a-f]{40}$/iu.test(afterRun.sha)) {
     errors.push(`Profile "${name}": run.sha must be a 40-character commit SHA`);
   } else if (beforeRun?.sha === afterRun.sha) {
     errors.push(`Profile "${name}": run.sha must refresh atomically with a tightening`);
@@ -239,14 +236,7 @@ function validateVersionedRatchet(before: JsonObject, after: JsonObject): string
   const errors: string[] = [];
   const beforeVersion = before.version;
   const afterVersion = after.version;
-  if (
-    typeof beforeVersion !== "number" ||
-    typeof afterVersion !== "number" ||
-    !Number.isInteger(beforeVersion) ||
-    !Number.isInteger(afterVersion) ||
-    beforeVersion < 1 ||
-    beforeVersion !== afterVersion
-  ) {
+  if (!Number.isInteger(beforeVersion) || (beforeVersion as number) < 1 || beforeVersion !== afterVersion) {
     errors.push("Ratchet version missing, invalid, or changed: needs a spec-kind PR");
   }
   for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
@@ -283,7 +273,7 @@ function validateVersionedRatchet(before: JsonObject, after: JsonObject): string
 export function validateRatchetChange(options: RatchetValidationOptions): RatchetValidationResult {
   if (options.prKind === "spec") {
     if (options.afterText === undefined) return { ok: true, errors: [] };
-    if (!parseJsonObject(options.afterText)) {
+    if (parseJsonObject(options.afterText) === null) {
       return { ok: false, errors: ["Ratchet file is not a valid JSON object"] };
     }
     return { ok: true, errors: [] };
@@ -296,7 +286,7 @@ export function validateRatchetChange(options: RatchetValidationOptions): Ratche
   }
   const before = parseJsonObject(options.beforeText);
   const after = parseJsonObject(options.afterText);
-  if (!before || !after) {
+  if (before === null || after === null) {
     return { ok: false, errors: ["Ratchet file is not a valid JSON object"] };
   }
   const beforeVersioned = isVersionedShape(before);

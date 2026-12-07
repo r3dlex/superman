@@ -497,9 +497,38 @@ describe("validatePolicyInventories — disk reader and bootstrap.json", () => {
     ).toBe(false);
     expect(
       mutateBootstrap((d) => {
+        d.tools = "invalid";
+      }).ok,
+    ).toBe(false);
+    expect(
+      mutateBootstrap((d) => {
         d.tools = { node: "" };
       }).ok,
     ).toBe(false);
+    const missingNightlyGate = mutateBootstrap((d) => {
+      const stages = d.stages as Record<string, Record<string, unknown>>;
+      stages.nightly.gates = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10"];
+    });
+    expect(missingNightlyGate.ok).toBe(false);
+    expect(missingNightlyGate.errors.some((e) => e.includes("omits required gate G11"))).toBe(true);
+    const missingPrePr = mutateBootstrap((d) => {
+      const stages = d.stages as Record<string, Record<string, unknown>>;
+      delete stages["pre-pr"];
+    });
+    expect(missingPrePr.ok).toBe(false);
+    expect(missingPrePr.errors.every((e) => !e.includes("identical gate inventories"))).toBe(true);
+    const missingCi = mutateBootstrap((d) => {
+      const stages = d.stages as Record<string, Record<string, unknown>>;
+      delete stages.ci;
+    });
+    expect(missingCi.ok).toBe(false);
+    expect(missingCi.errors.every((e) => !e.includes("identical gate inventories"))).toBe(true);
+    const nonArrayCiGates = mutateBootstrap((d) => {
+      const stages = d.stages as Record<string, Record<string, unknown>>;
+      stages.ci.gates = "G1";
+    });
+    expect(nonArrayCiGates.ok).toBe(false);
+    expect(nonArrayCiGates.errors.every((e) => !e.includes("identical gate inventories"))).toBe(true);
     expect(
       mutateBootstrap((d) => {
         const stages = d.stages as Record<string, Record<string, unknown>>;

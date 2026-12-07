@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
@@ -8,7 +8,7 @@ import {
   type PathPolicyOptions,
   type TicketKind,
 } from "../src/gates/pathPolicy.ts";
-import { nodeHost, responderHost } from "./support/execHost.ts";
+import { nodeHost, type Reply, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
 const directories: string[] = [];
@@ -16,59 +16,158 @@ afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-function createPolicyRepo(baseFiles: Record<string, string> = {}) {
-  const cwd = initRepo("superman-path-policy-");
-  directories.push(cwd);
-  const write = (file: string, content: string) => {
-    const full = join(cwd, file);
-    mkdirSync(dirname(full), { recursive: true });
-    writeFileSync(full, content);
-  };
-  const defaults: Record<string, string> = {
-    ".scratch/demo/spec.md": "# Demo Spec\n",
-    ".scratch/demo/issues/01-task.md": "# 01: Task\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
-    ".superman/vault/vault.json": "{}\n",
-    ".superman/vault/raw/source.md": "Reviewed source\n",
-    "wiki/index.md": "# Index\n",
-    "wiki/log.md": "# Log\n",
-    "package.json": JSON.stringify({ name: "fixture", devDependencies: { vitest: "5.0.5", lefthook: "2.2.2" } }),
-    "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
-    "biome.json": "{}\n",
-    "src/app.ts": "export const app = 1;\n",
-    ...baseFiles,
-  };
-  for (const [file, content] of Object.entries(defaults)) write(file, content);
-  git(cwd, "add", "--all");
-  git(cwd, "commit", "-qm", "approved base");
-  const baseSha = git(cwd, "rev-parse", "HEAD");
-  return {
-    cwd,
-    baseSha,
-    write,
-    checkout(branch: string) {
-      git(cwd, "switch", "-q", "-C", branch, baseSha);
-    },
-    commit(message = "candidate"): string {
-      git(cwd, "add", "--all");
-      git(cwd, "commit", "-q", "--allow-empty", "-m", message);
-      return git(cwd, "rev-parse", "HEAD");
-    },
-    evaluate(
-      branch: string,
-      candidateSha: string,
-      extra: Partial<Omit<PathPolicyOptions, "cwd" | "baseSha" | "candidateSha" | "branch">> = {},
-    ) {
-      return evaluatePathPolicy({
-        cwd,
-        baseSha,
-        candidateSha,
-        branch,
-        target: nodeHost(),
-        ...extra,
-      });
-    },
-  };
+type FileSpec = { text: string; mode?: string };
+type FileInput = string | FileSpec;
+
+const DEFAULT_BASE_FILES: Record<string, string> = {
+  ".scratch/demo/spec.md": "# Demo Spec\n",
+  ".scratch/demo/issues/01-task.md": "# 01: Task\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
+  ".superman/vault/vault.json": "{}\n",
+  ".superman/vault/raw/source.md": "Reviewed source\n",
+  "wiki/index.md": "# Index\n",
+  "wiki/log.md": "# Log\n",
+  "package.json": JSON.stringify({ name: "fixture", devDependencies: { vitest: "5.0.5", lefthook: "2.2.2" } }),
+  "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+  "biome.json": "{}\n",
+  "src/app.ts": "export const app = 1;\n",
+};
+
+function toFileSpec(value: FileInput): FileSpec {
+  return typeof value === "string" ? { text: value } : value;
 }
+
+function buildUnifiedZeroDiff(before: string | undefined, after: string | undefined): string {
+  const oldLines = before === undefined ? [] : before.replace(/\n$/u, "").split("\n");
+  const newLines = after === undefined ? [] : after.replace(/\n$/u, "").split("\n");
+  const max = Math.max(oldLines.length, newLines.length);
+  const hunks: string[] = [];
+  for (let i = 0; i < max; i += 1) {
+    if (oldLines[i] === newLines[i]) continue;
+    const removed = oldLines[i] !== undefined ? `-${oldLines[i]}\n` : "";
+    const added = newLines[i] !== undefined ? `+${newLines[i]}\n` : "";
+    hunks.push(`@@ -${i + 1},1 +${i + 1},1 @@\n${removed}${added}`);
+  }
+  return hunks.join("");
+}
+
+function createVirtualPolicyRepo(baseOverrides: Record<string, FileInput> = {}) {
+  const baseTree: Record<string, FileSpec> = {};
+  for (const [file, text] of Object.entries(DEFAULT_BASE_FILES)) baseTree[file] = { text };
+  for (const [file, spec] of Object.entries(baseOverrides)) baseTree[file] = toFileSpec(spec);
+
+  function evaluate(
+    branch: string,
+    candidateChanges: Record<string, FileInput | undefined> = {},
+    extra: Partial<Omit<PathPolicyOptions, "cwd" | "baseSha" | "candidateSha" | "branch">> = {},
+    overrides: {
+      baseTreeReply?: Reply;
+      candTreeReply?: Reply;
+      diffNameReply?: Reply;
+      diffFileReply?: Reply;
+    } = {},
+  ) {
+    const candTree: Record<string, FileSpec> = { ...baseTree };
+    for (const [file, value] of Object.entries(candidateChanges)) {
+      if (value === undefined) delete candTree[file];
+      else candTree[file] = toFileSpec(value);
+    }
+
+    const oids = new Map<string, string>();
+    let seq = 1;
+    const oidOf = (text: string) => {
+      const existing = oids.get(text);
+      if (existing) return existing;
+      const next = String(seq++).padStart(40, "0");
+      oids.set(text, next);
+      return next;
+    };
+
+    const trees: Record<string, Record<string, FileSpec>> = { base: baseTree, cand: candTree };
+    const allFiles = new Set([...Object.keys(baseTree), ...Object.keys(candTree)]);
+    const changed: string[] = [];
+    for (const file of allFiles) {
+      const b = baseTree[file];
+      const c = candTree[file];
+      if (b?.text !== c?.text || (b?.mode ?? "100644") !== (c?.mode ?? "100644") || Boolean(b) !== Boolean(c)) {
+        changed.push(file);
+      }
+    }
+
+    const { host } = responderHost([
+      [
+        ({ args }) => args[0] === "ls-tree" && args[1] === "-r" && args[2] === "-z",
+        ({ args }) => {
+          const rev = args[3];
+          if (rev === "base" && overrides.baseTreeReply) return overrides.baseTreeReply;
+          if (rev === "cand" && overrides.candTreeReply) return overrides.candTreeReply;
+          const tree = trees[rev];
+          if (!tree) return { status: 128 };
+          const records = Object.entries(tree).map(
+            ([file, spec]) => `${spec.mode ?? "100644"} blob ${oidOf(spec.text)}\t${file}`,
+          );
+          return { stdout: records.length ? `${records.join("\0")}\0` : "" };
+        },
+      ],
+      [
+        ({ args }) => args[0] === "ls-tree" && args[1] === "-z" && args[3] === "--",
+        ({ args }) => {
+          const rev = args[2];
+          const file = args[4];
+          const spec = trees[rev]?.[file];
+          return spec ? { stdout: `${spec.mode ?? "100644"} blob ${oidOf(spec.text)}\t${file}\0` } : { stdout: "" };
+        },
+      ],
+      [
+        ({ args }) => args[0] === "show" && args[1] !== undefined,
+        ({ args }) => {
+          const colon = args[1].indexOf(":");
+          const rev = args[1].slice(0, colon);
+          const file = args[1].slice(colon + 1);
+          const spec = trees[rev]?.[file];
+          return spec ? { stdout: spec.text } : { status: 128 };
+        },
+      ],
+      [
+        ({ args }) => args[0] === "diff" && args[1] === "--name-only",
+        () => overrides.diffNameReply ?? { stdout: changed.length ? `${changed.join("\0")}\0` : "" },
+      ],
+      [
+        ({ args }) => args[0] === "diff" && args[1] === "-U0",
+        ({ args }) => {
+          if (overrides.diffFileReply) return overrides.diffFileReply;
+          const file = args[5];
+          return { stdout: buildUnifiedZeroDiff(baseTree[file]?.text, candTree[file]?.text) };
+        },
+      ],
+    ]);
+
+    return evaluatePathPolicy({
+      cwd: "/virtual-repo",
+      baseSha: "base",
+      candidateSha: "cand",
+      branch,
+      target: host,
+      ...extra,
+    });
+  }
+
+  return { evaluate };
+}
+
+const CUSTOM_CONFIG = {
+  forge: { kind: "github", repo: "o/r", baseBranch: "main", requiredChecks: [] },
+  identity: { approvers: ["a"], agent: { mode: "machine-user", login: "b" } },
+  paths: {
+    whyAdrs: "architecture/adrs",
+    glossary: "docs/VOCAB.md",
+    rules: ".arch/rules//",
+    tests: ["test/**/*.test.ts"],
+    testSupport: ["test/**"],
+    protected: [],
+    protectedFields: [],
+  },
+  gates: { typecheck: [], lint: [], test: [] },
+} as NonNullable<PathPolicyOptions["config"]>;
 
 describe("classifyBranch", () => {
   test("classifies main, spec, spec lanes, legacy double-hyphen lanes, ticket, chore/skills, and chore/wiki", () => {
@@ -89,6 +188,12 @@ describe("classifyBranch", () => {
       kind: "spec",
       slug: "superman-v0",
       rawName: "superman-v0--legacy",
+    });
+    // Double-hyphen splits even when the base spec slug is not yet on base.
+    expect(classifyBranch("spec/newspec--lane", { baseSpecSlugs: [] })).toEqual({
+      kind: "spec",
+      slug: "newspec",
+      rawName: "newspec--lane",
     });
     expect(classifyBranch("spec/demo2", { baseSpecSlugs: ["demo"] })).toEqual({
       kind: "spec",
@@ -119,23 +224,37 @@ describe("classifyBranch", () => {
       number: 9,
       rawNumber: "09",
     });
+    expect(classifyBranch("work/demo/01", { baseSpecSlugs: [], ticketTemplate: "work/{slug}/{nn}" })).toEqual({
+      kind: "ticket",
+      slug: "demo",
+      number: 1,
+      rawNumber: "01",
+    });
 
     expect(classifyBranch("chore/skills-sync", { baseSpecSlugs: [] })).toEqual({ kind: "chore", subtype: "skills" });
     expect(classifyBranch("chore/wiki-lint", { baseSpecSlugs: [] })).toEqual({ kind: "chore", subtype: "wiki" });
   });
 
-  test("returns a single deterministic 1-line refusal for unrecognized branch forms", () => {
+  test("returns a single deterministic 1-line refusal for unrecognized branch forms and malformed templates", () => {
     for (const bad of [
       "",
       "feature/foo",
       "chore/other-1",
       "chore/skills-",
       "chore/wiki-",
+      "x/chore/skills-a",
+      "chore/skills-a/b",
+      "x/chore/wiki-a",
+      "chore/wiki-a/b",
       "spec/",
       "spec/-bad",
       "ticket/demo-0",
       "ticket/demo-1",
       "ticket/demo-00",
+      "ticket/Demo-01",
+      "ticket/-bad-01",
+      "x/ticket/demo-01",
+      "ticket/demo-01x",
     ]) {
       const result = classifyBranch(bad, { baseSpecSlugs: ["demo"] });
       expect(result.kind, bad).toBe("unknown");
@@ -147,82 +266,139 @@ describe("classifyBranch", () => {
         expect(result.error).toContain("chore/wiki-<name>");
       }
     }
+
+    expect(classifyBranch("spec/demo", { baseSpecSlugs: [], specTemplate: "spec/no-placeholder" }).kind).toBe(
+      "unknown",
+    );
+    expect(classifyBranch("ticket/demo-01", { baseSpecSlugs: [], ticketTemplate: "ticket/bad" }).kind).toBe("unknown");
+    expect(classifyBranch("feature/foo", { baseSpecSlugs: [], ticketTemplate: "work/{slug}/{nn}" }).kind).toBe(
+      "unknown",
+    );
+    expect(classifyBranch("work/demo/1", { baseSpecSlugs: [], ticketTemplate: "work/{slug}/{nn}" }).kind).toBe(
+      "unknown",
+    );
+    expect(classifyBranch("work/demo/00", { baseSpecSlugs: [], ticketTemplate: "work/{slug}/{nn}" }).kind).toBe(
+      "unknown",
+    );
   });
 });
 
 describe("evaluatePathPolicy (unknown, main, spec, chore/skills, chore/wiki)", () => {
-  test("unknown branch fails with one deterministic line and main reports n/a", async () => {
-    const repo = createPolicyRepo();
-    repo.checkout("feature/unrecognized");
-    const head = repo.commit();
-    const unknown = await repo.evaluate("feature/unrecognized", head);
+  test("unknown branch fails with one deterministic line, main reports n/a, and base spec anchors are strict", async () => {
+    const repo = createVirtualPolicyRepo({
+      "x/.scratch/fake/spec.md": "# Nested not base spec\n",
+      ".scratch/fake2/spec.md.bak": "# Backup not base spec\n",
+    });
+    const unknown = await repo.evaluate("feature/unrecognized");
     expect(unknown.status).toBe("fail");
     expect(unknown.classification.kind).toBe("unknown");
     expect(unknown.findings).toHaveLength(1);
     expect(unknown.findings[0].message).toMatch(/Unknown PR kind/u);
 
-    const nightly = await repo.evaluate("main", repo.baseSha);
+    const nightly = await repo.evaluate("main");
     expect(nightly.status).toBe("n/a");
     expect(nightly.findings).toEqual([]);
     expect(nightly.notes.join("\n")).toMatch(/n\/a/u);
+
+    const fake1 = await repo.evaluate("spec/fake-lane");
+    expect(fake1.classification).toEqual({ kind: "spec", slug: "fake-lane", rawName: "fake-lane" });
+    const fake2 = await repo.evaluate("spec/fake2-lane");
+    expect(fake2.classification).toEqual({ kind: "spec", slug: "fake2-lane", rawName: "fake2-lane" });
   });
 
-  test("spec branches and lanes allow planning, protected, SPEC_EXTRA, and regular knowledge; forbid src, test, and foreign specs", async () => {
-    const repo = createPolicyRepo({
+  test("spec branches and lanes allow planning, protected, SPEC_EXTRA, custom paths, and regular knowledge; forbid src, test, and foreign specs", async () => {
+    const repo = createVirtualPolicyRepo({
       "tsconfig.json": '{"extends":"./cfg/ts-base.json"}',
       "cfg/ts-base.json": "{}",
     });
-    repo.checkout("spec/demo-lane");
-    repo.write(".scratch/demo/notes.md", "ok\n");
-    repo.write("GLOSSARY.md", "# Glossary\n");
-    repo.write("CONTEXT.md", "# Context\n");
-    repo.write("README.md", "# Readme\n");
-    repo.write("WORKFLOW.md", "# Workflow\n");
-    repo.write("AGENTS.md", "# Agents\n");
-    repo.write("docs/agents/domain.md", "# Domain\n");
-    repo.write("package.json", JSON.stringify({ name: "fixture", devDependencies: { vitest: "5.0.6" } }));
-    repo.write("biome.json", '{"formatter":{"indentWidth":2}}\n');
-    repo.write("cfg/ts-base.json", '{"compilerOptions":{}}\n');
-    repo.write("wiki/note.md", "# Note\n");
-    repo.write(".superman/vault/candidates/c.md", "# Candidate\n");
-    repo.write("superman.ratchet.json", JSON.stringify({ mutationScore: 90, jscpdPct: 0 }));
-    const okHead = repo.commit();
-    const ok = await repo.evaluate("spec/demo-lane", okHead);
+    const ok = await repo.evaluate(
+      "spec/demo-lane",
+      {
+        ".scratch/demo/notes.md": "ok\n",
+        "GLOSSARY.md": "# Glossary\n",
+        "CONTEXT.md": "# Context\n",
+        "README.md": "# Readme\n",
+        "WORKFLOW.md": "# Workflow\n",
+        "AGENTS.md": "# Agents\n",
+        "docs/agents/domain.md": "# Domain\n",
+        "docs/VOCAB.md": "# Vocab\n",
+        "architecture/adrs/0001.md": "# ADR\n",
+        ".arch/rules/r1.ts": "export const r = 1;\n",
+        "package.json": JSON.stringify({ name: "fixture", devDependencies: { vitest: "5.0.6" } }),
+        "biome.json": '{"formatter":{"indentWidth":2}}\n',
+        "cfg/ts-base.json": '{"compilerOptions":{}}\n',
+        "wiki/note.md": "# Note\n",
+        ".superman/vault/candidates/c.md": "# Candidate\n",
+        "superman.ratchet.json": JSON.stringify({ mutationScore: 90, jscpdPct: 0 }),
+      },
+      { config: CUSTOM_CONFIG },
+    );
     expect(ok.status, JSON.stringify(ok.findings)).toBe("pass");
     expect(ok.classification).toEqual({ kind: "spec", slug: "demo", rawName: "demo-lane" });
+    expect(ok.notes).toEqual(["kind: spec (demo-lane)"]);
 
     // Legacy double-hyphen lane forbids src, test, and foreign spec dir.
-    repo.checkout("spec/demo--legacy");
-    repo.write("src/forbidden.ts", "export const x = 1;\n");
-    repo.write("test/forbidden.test.ts", "export const t = 1;\n");
-    repo.write(".scratch/other/spec.md", "# Foreign\n");
-    repo.write("sub/README.md", "# Nested readme not in root SPEC_EXTRA\n");
-    const badHead = repo.commit();
-    const bad = await repo.evaluate("spec/demo--legacy", badHead);
+    const bad = await repo.evaluate("spec/demo--legacy", {
+      "src/forbidden.ts": "export const x = 1;\n",
+      "test/forbidden.test.ts": "export const t = 1;\n",
+      ".scratch/other/spec.md": "# Foreign\n",
+      "sub/README.md": "# Nested readme not in root SPEC_EXTRA\n",
+    });
     expect(bad.status).toBe("fail");
     expect(bad.findings.map((f) => f.file)).toEqual(
       expect.arrayContaining(["src/forbidden.ts", "test/forbidden.test.ts", ".scratch/other/spec.md", "sub/README.md"]),
     );
+
+    // Even when protected globs include src/test paths, spec PRs STILL forbid src, src/*, test, and test/*.
+    const codeProtectedConfig = {
+      ...CUSTOM_CONFIG,
+      paths: { ...CUSTOM_CONFIG.paths, protected: ["src", "src/**", "test", "test/**"] },
+    };
+    const badCode = await repo.evaluate(
+      "spec/demo",
+      {
+        src: "root src\n",
+        "src/code.ts": "export const a = 1;\n",
+        test: "root test\n",
+        "test/code.test.ts": "export const t = 1;\n",
+      },
+      { config: codeProtectedConfig },
+    );
+    expect(badCode.status).toBe("fail");
+    expect(badCode.findings.map((f) => f.file)).toEqual(
+      expect.arrayContaining(["src", "src/code.ts", "test", "test/code.test.ts"]),
+    );
+
+    // Spec PR validates superman.ratchet.json ONLY when superman.ratchet.json is in changedFiles.
+    const badRatchetRepo = createVirtualPolicyRepo({ "superman.ratchet.json": "{broken" });
+    const untouchedRatchet = await badRatchetRepo.evaluate("spec/demo", { "README.md": "# Updated\n" });
+    expect(untouchedRatchet.status, JSON.stringify(untouchedRatchet.findings)).toBe("pass");
+
+    const touchedBadRatchet = await repo.evaluate("spec/demo", { "superman.ratchet.json": "{broken" });
+    expect(touchedBadRatchet.status).toBe("fail");
+    expect(touchedBadRatchet.findings.map((f: PathPolicyFinding) => f.file)).toEqual(["superman.ratchet.json"]);
   });
 
   test("chore/skills-* allows only lock, skills, plugin manifests/catalogs, and regular wiki/log.md", async () => {
-    const repo = createPolicyRepo();
-    repo.checkout("chore/skills-sync");
-    repo.write("superman.lock.json", "{}\n");
-    repo.write("skills/ship/SKILL.md", "# Ship\n");
-    repo.write(".claude-plugin/marketplace.json", "{}\n");
-    repo.write(".codex-plugin/plugin.json", "{}\n");
-    repo.write(".agents/plugins/marketplace.json", "{}\n");
-    repo.write("wiki/log.md", "# Log\nEntry\n");
-    const ok = await repo.evaluate("chore/skills-sync", repo.commit());
+    const repo = createVirtualPolicyRepo();
+    const ok = await repo.evaluate("chore/skills-sync", {
+      "superman.lock.json": "{}\n",
+      "skills/ship/SKILL.md": "# Ship\n",
+      ".claude-plugin/marketplace.json": "{}\n",
+      ".codex-plugin/plugin.json": "{}\n",
+      ".agents/plugins/marketplace.json": "{}\n",
+      "wiki/log.md": "# Log\nEntry\n",
+    });
     expect(ok.status, JSON.stringify(ok.findings)).toBe("pass");
+    expect(ok.notes).toEqual(["kind: chore/skills"]);
 
-    repo.write("src/code.ts", "export const c = 1;\n");
-    repo.write("wiki/other.md", "# Not log\n");
-    repo.write(".claude/settings.json", "{}\n");
-    repo.write(".codex-plugin/extra.txt", "disallowed\n");
-    repo.write(".agents/plugins/extra.txt", "disallowed\n");
-    const bad = await repo.evaluate("chore/skills-sync", repo.commit());
+    const bad = await repo.evaluate("chore/skills-sync", {
+      "src/code.ts": "export const c = 1;\n",
+      "wiki/other.md": "# Not log\n",
+      ".claude/settings.json": "{}\n",
+      ".codex-plugin/extra.txt": "disallowed\n",
+      ".agents/plugins/extra.txt": "disallowed\n",
+    });
     expect(bad.status).toBe("fail");
     expect(bad.findings.map((f) => f.file)).toEqual(
       expect.arrayContaining([
@@ -236,22 +412,23 @@ describe("evaluatePathPolicy (unknown, main, spec, chore/skills, chore/wiki)", (
   });
 
   test("chore/wiki-* allows only regular Markdown under wiki and candidates, refusing vault.json, raw, non-md, symlinks, and code", async () => {
-    const repo = createPolicyRepo();
-    repo.checkout("chore/wiki-refresh");
-    repo.write("wiki/topic.md", "# Topic\n");
-    repo.write(".superman/vault/candidates/new.md", "# Candidate\n");
-    const ok = await repo.evaluate("chore/wiki-refresh", repo.commit());
+    const repo = createVirtualPolicyRepo();
+    const ok = await repo.evaluate("chore/wiki-refresh", {
+      "wiki/topic.md": "# Topic\n",
+      ".superman/vault/candidates/new.md": "# Candidate\n",
+    });
     expect(ok.status, JSON.stringify(ok.findings)).toBe("pass");
+    expect(ok.notes).toEqual(["kind: chore/wiki"]);
 
-    repo.write(".superman/vault/vault.json", '{"changed":true}\n');
-    repo.write(".superman/vault/raw/source.md", "Modified raw\n");
-    repo.write("wiki/data.json", "{}\n");
-    repo.write("src/code.ts", "export const x = 1;\n");
-    symlinkSync("../.superman/vault/vault.json", join(repo.cwd, "wiki/link.md"));
-    const bad = await repo.evaluate("chore/wiki-refresh", repo.commit());
+    const bad = await repo.evaluate("chore/wiki-refresh", {
+      ".superman/vault/vault.json": '{"changed":true}\n',
+      ".superman/vault/raw/source.md": "Modified raw\n",
+      "wiki/data.json": "{}\n",
+      "src/code.ts": "export const x = 1;\n",
+      "wiki/link.md": { text: "../.superman/vault/vault.json", mode: "120000" },
+    });
     expect(bad.status).toBe("fail");
-    const files = bad.findings.map((f) => f.file);
-    expect(files).toEqual(
+    expect(bad.findings.map((f) => f.file)).toEqual(
       expect.arrayContaining([
         ".superman/vault/vault.json",
         ".superman/vault/raw/source.md",
@@ -264,45 +441,93 @@ describe("evaluatePathPolicy (unknown, main, spec, chore/skills, chore/wiki)", (
 });
 
 describe("evaluatePathPolicy (ticket/* branches)", () => {
-  test("allows code, tests, regular knowledge, neutral package.json metadata, Status-only own ticket, brought ticket, and ratchet tightening", async () => {
-    const repo = createPolicyRepo({
+  test("allows code, tests, regular knowledge, neutral package.json, Status-only own ticket, brought ticket, unprotected symlinks, and ratchet tightening", async () => {
+    const repo = createVirtualPolicyRepo({
       "superman.ratchet.json": JSON.stringify({ mutationScore: 90, jscpdPct: 2, qualityInputsHash: "abc" }),
     });
-    repo.checkout("ticket/demo-01");
-    repo.write("src/app.ts", "export const app = 2;\n");
-    repo.write("test/app.test.ts", "export const ok = true;\n");
-    repo.write("wiki/note.md", "# Note\n");
-    repo.write(".superman/vault/candidates/c.md", "# Candidate\n");
-    repo.write(
-      "package.json",
-      JSON.stringify({
-        name: "fixture",
-        description: "updated",
-        devDependencies: { vitest: "5.0.5", lefthook: "2.2.2" },
-      }),
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "src/app.ts": "export const app = 2;\n",
+        "src/link.ts": { text: "app.ts", mode: "120000" },
+        "sub/wiki/link.md": { text: "app.ts", mode: "120000" },
+        "test/app.test.ts": "export const ok = true;\n",
+        "wiki/note.md": "# Note\n",
+        ".superman/vault/candidates/c.md": "# Candidate\n",
+        "package.json": JSON.stringify({
+          name: "fixture",
+          description: "updated",
+          devDependencies: { vitest: "5.0.5", lefthook: "2.2.2" },
+        }),
+        ".scratch/demo/issues/01-task.md": "# 01: Task\n\n**Status:** resolved\n\n**Kind:** behavior\n",
+        "superman.ratchet.json": JSON.stringify({ mutationScore: 92, jscpdPct: 1, qualityInputsHash: "abc" }),
+      },
+      {
+        ticketKind: "behavior",
+        ticketPath: ".scratch/demo/issues/01-task.md",
+      },
     );
-    repo.write(".scratch/demo/issues/01-task.md", "# 01: Task\n\n**Status:** resolved\n\n**Kind:** behavior\n");
-    repo.write("superman.ratchet.json", JSON.stringify({ mutationScore: 92, jscpdPct: 1, qualityInputsHash: "abc" }));
-    const res = await repo.evaluate("ticket/demo-01", repo.commit(), {
-      ticketKind: "behavior",
-      ticketPath: ".scratch/demo/issues/01-task.md",
-    });
     expect(res.status, JSON.stringify(res.findings)).toBe("pass");
+    expect(res.notes).toEqual(["kind: ticket (demo #01)"]);
 
-    // Brought ticket file is allowed on its own ticket branch.
-    repo.checkout("ticket/demo-02");
-    repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
-    repo.write("src/app.ts", "export const app = 3;\n");
-    const broughtRes = await repo.evaluate("ticket/demo-02", repo.commit(), {
-      ticketKind: "behavior",
-      ticketPath: ".scratch/demo/issues/02-fix.md",
-      broughtTicket: true,
-    });
+    // Brought ticket file is allowed on its own ticket branch, but foreign .scratch files are still blocked.
+    const broughtRes = await repo.evaluate(
+      "ticket/demo-02",
+      {
+        ".scratch/demo/issues/02-fix.md": "# 02: Fix\n\n**Kind:** behavior\n",
+        "src/app.ts": "export const app = 3;\n",
+      },
+      {
+        ticketKind: "behavior",
+        ticketPath: ".scratch/demo/issues/02-fix.md",
+        broughtTicket: true,
+      },
+    );
     expect(broughtRes.status, JSON.stringify(broughtRes.findings)).toBe("pass");
+
+    const broughtForeign = await repo.evaluate(
+      "ticket/demo-02",
+      { ".scratch/demo/spec.md": "# Tampered\n" },
+      {
+        ticketKind: "behavior",
+        ticketPath: ".scratch/demo/issues/02-fix.md",
+        broughtTicket: true,
+      },
+    );
+    expect(broughtForeign.status).toBe("fail");
+    expect(broughtForeign.findings.map((f) => f.file)).toContain(".scratch/demo/spec.md");
+
+    // Status-only edit on a FOREIGN ticket is still rejected.
+    const foreignRepo = createVirtualPolicyRepo({
+      ".scratch/demo/issues/02-other.md": "# 02: Other\n\n**Status:** ready-for-agent\n",
+    });
+    const foreignStatus = await foreignRepo.evaluate(
+      "ticket/demo-01",
+      { ".scratch/demo/issues/02-other.md": "# 02: Other\n\n**Status:** resolved\n" },
+      { ticketKind: "behavior", ticketPath: ".scratch/demo/issues/01-task.md" },
+    );
+    expect(foreignStatus.status).toBe("fail");
+    expect(foreignStatus.findings.map((f) => f.file)).toContain(".scratch/demo/issues/02-other.md");
+
+    // Explicit onlyStatusChanged override takes precedence over diff inspection.
+    const overrideTrue = await repo.evaluate(
+      "ticket/demo-01",
+      { ".scratch/demo/issues/01-task.md": "# Completely rewritten\n" },
+      { ticketKind: "behavior", ticketPath: ".scratch/demo/issues/01-task.md", onlyStatusChanged: true },
+    );
+    expect(overrideTrue.status, JSON.stringify(overrideTrue.findings)).toBe("pass");
+
+    const overrideFalse = await repo.evaluate(
+      "ticket/demo-01",
+      { ".scratch/demo/issues/01-task.md": "# 01: Task\n\n**Status:** resolved\n\n**Kind:** behavior\n" },
+      { ticketKind: "behavior", ticketPath: ".scratch/demo/issues/01-task.md", onlyStatusChanged: false },
+    );
+    expect(overrideFalse.status).toBe("fail");
+    expect(overrideFalse.findings.map((f) => f.file)).toContain(".scratch/demo/issues/01-task.md");
   });
 
-  test("refuses protected paths, effective config closure, protected package/config fields, ratchet regression, and non-Status ticket edits", async () => {
-    const repo = createPolicyRepo({
+  test("refuses protected paths, effective config closure, policy-owned package.json, protected fields, ratchet regression, and non-Status ticket edits", async () => {
+    const repo = createVirtualPolicyRepo({
       "tsconfig.json": '{"extends":"./cfg/base.json"}',
       "cfg/base.json": "{}",
       "data.json": JSON.stringify({ "a/b": { "c~d": 1 }, free: "ok" }),
@@ -311,29 +536,28 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
       }),
       "superman.ratchet.json": JSON.stringify({ mutationScore: 90, jscpdPct: 2 }),
     });
-    repo.checkout("ticket/demo-01");
-    repo.write("biome.json", '{"changed":true}\n');
-    repo.write("cfg/base.json", '{"compilerOptions":{}}\n');
-    repo.write("custom/file.txt", "blocked\n");
-    repo.write(".superman/vault/vault.json", '{"hack":true}\n');
-    repo.write(".superman/vault/raw/source.md", "tampered\n");
-    repo.write("lefthook.yml", "min_version: 2.2.2\n");
-    repo.write("data.json", JSON.stringify({ "a/b": { "c~d": 2 }, free: "ok" }));
-    repo.write(
-      "package.json",
-      JSON.stringify({ name: "fixture", devDependencies: { vitest: "5.0.6", lefthook: "2.2.2" } }),
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "biome.json": '{"changed":true}\n',
+        "cfg/base.json": '{"compilerOptions":{}}\n',
+        "custom/file.txt": "blocked\n",
+        ".superman/vault/vault.json": '{"hack":true}\n',
+        ".superman/vault/raw/source.md": "tampered\n",
+        "lefthook.yml": "min_version: 2.2.2\n",
+        "data.json": JSON.stringify({ "a/b": { "c~d": 2 }, free: "ok" }),
+        "package.json": JSON.stringify({ name: "fixture", devDependencies: { vitest: "5.0.6", lefthook: "2.2.2" } }),
+        "superman.ratchet.json": JSON.stringify({ mutationScore: 85, jscpdPct: 3 }),
+        ".scratch/demo/issues/01-task.md": "# 01: Edited title\n\n**Status:** resolved\n\n**Kind:** behavior\n",
+        ".scratch/demo/spec.md": "# Tampered spec\n",
+      },
+      {
+        ticketKind: "behavior",
+        ticketPath: ".scratch/demo/issues/01-task.md",
+      },
     );
-    repo.write("superman.ratchet.json", JSON.stringify({ mutationScore: 85, jscpdPct: 3 }));
-    repo.write(".scratch/demo/issues/01-task.md", "# 01: Edited title\n\n**Status:** resolved\n\n**Kind:** behavior\n");
-    repo.write(".scratch/demo/spec.md", "# Tampered spec\n");
-
-    const res = await repo.evaluate("ticket/demo-01", repo.commit(), {
-      ticketKind: "behavior",
-      ticketPath: ".scratch/demo/issues/01-task.md",
-    });
     expect(res.status).toBe("fail");
-    const files = res.findings.map((f) => f.file);
-    expect(files).toEqual(
+    expect(res.findings.map((f) => f.file)).toEqual(
       expect.arrayContaining([
         "biome.json",
         "cfg/base.json",
@@ -348,40 +572,79 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
         ".scratch/demo/spec.md",
       ]),
     );
+    expect(res.findings.map((f) => f.message).join("\n")).toMatch(
+      /Protected field \/a~1b\/c~0d added, removed or changed/u,
+    );
+
+    // When package.json is in paths.protected (globs) but NOT in effective policyPaths, neutral edits still pass on ticket PRs.
+    const pkgGlobRepo = createVirtualPolicyRepo({
+      "superman.config.json": JSON.stringify({ paths: { protected: ["package.json"] } }),
+    });
+    const pkgNeutralAllowed = await pkgGlobRepo.evaluate("ticket/demo-01", {
+      "package.json": JSON.stringify({
+        name: "fixture",
+        description: "neutral-still-ok",
+        devDependencies: { vitest: "5.0.5", lefthook: "2.2.2" },
+      }),
+    });
+    expect(pkgNeutralAllowed.status, JSON.stringify(pkgNeutralAllowed.findings)).toBe("pass");
+
+    // When package.json is explicitly in effective policyPaths, even neutral metadata edits fail on ticket PRs.
+    const pkgPolicyRepo = createVirtualPolicyRepo({
+      ".superman/ci/bootstrap.json": JSON.stringify({ policyInputs: ["package.json"] }),
+    });
+    const pkgBlocked = await pkgPolicyRepo.evaluate("ticket/demo-01", {
+      "package.json": JSON.stringify({
+        name: "fixture",
+        description: "neutral",
+        devDependencies: { vitest: "5.0.5", lefthook: "2.2.2" },
+      }),
+    });
+    expect(pkgBlocked.status).toBe("fail");
+    expect(pkgBlocked.findings.some((f) => f.file === "package.json" && /protected paths/u.test(f.message))).toBe(true);
+
+    // Effective policy errors (e.g., broken tsconfig.json) surface in findings.
+    const badPolicyRepo = createVirtualPolicyRepo({ "tsconfig.json": "{ broken" });
+    const badPolicyRes = await badPolicyRepo.evaluate("ticket/demo-01");
+    expect(badPolicyRes.status).toBe("fail");
+    expect(
+      badPolicyRes.findings.some(
+        (f) => f.file === "tsconfig.json" && /Cannot establish effective policy/u.test(f.message),
+      ),
+    ).toBe(true);
   });
 
   test("enforces base-declared Kind: knowledge strictly (wiki/candidates/Status-only; refuses code, tests, ratchet, package.json, self-reclassification)", async () => {
-    const repo = createPolicyRepo({
+    const repo = createVirtualPolicyRepo({
       ".scratch/demo/issues/01-task.md": "# 01: Docs\n\n**Status:** ready-for-agent\n\n**Kind:** knowledge\n",
       "superman.ratchet.json": JSON.stringify({ mutationScore: 90, jscpdPct: 2 }),
     });
-    repo.checkout("ticket/demo-01");
-    repo.write("wiki/note.md", "# Updated knowledge\n");
-    repo.write(".superman/vault/candidates/c.md", "# Candidate\n");
-    repo.write(".scratch/demo/issues/01-task.md", "# 01: Docs\n\n**Status:** resolved\n\n**Kind:** knowledge\n");
-    const ok = await repo.evaluate("ticket/demo-01", repo.commit(), {
-      ticketKind: "knowledge",
-      ticketPath: ".scratch/demo/issues/01-task.md",
-    });
+    const ok = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "wiki/note.md": "# Updated knowledge\n",
+        ".superman/vault/candidates/c.md": "# Candidate\n",
+        ".scratch/demo/issues/01-task.md": "# 01: Docs\n\n**Status:** resolved\n\n**Kind:** knowledge\n",
+      },
+      { ticketKind: "knowledge", ticketPath: ".scratch/demo/issues/01-task.md" },
+    );
     expect(ok.status, JSON.stringify(ok.findings)).toBe("pass");
 
-    // Attempted code, test, ratchet tightening, package.json metadata, raw, lock, and self-reclassification fail!
-    repo.write("src/app.ts", "export const app = 2;\n");
-    repo.write("test/app.test.ts", "export const t = 1;\n");
-    repo.write("superman.ratchet.json", JSON.stringify({ mutationScore: 95, jscpdPct: 1 }));
-    repo.write(
-      "package.json",
-      JSON.stringify({
-        name: "fixture",
-        description: "sneaky",
-        devDependencies: { vitest: "5.0.5", lefthook: "2.2.2" },
-      }),
+    const bad = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "src/app.ts": "export const app = 2;\n",
+        "test/app.test.ts": "export const t = 1;\n",
+        "superman.ratchet.json": JSON.stringify({ mutationScore: 95, jscpdPct: 1 }),
+        "package.json": JSON.stringify({
+          name: "fixture",
+          description: "sneaky",
+          devDependencies: { vitest: "5.0.5", lefthook: "2.2.2" },
+        }),
+        ".scratch/demo/issues/01-task.md": "# 01: Docs\n\n**Status:** resolved\n\n**Kind:** behavior\n",
+      },
+      { ticketKind: "knowledge", ticketPath: ".scratch/demo/issues/01-task.md" },
     );
-    repo.write(".scratch/demo/issues/01-task.md", "# 01: Docs\n\n**Status:** resolved\n\n**Kind:** behavior\n");
-    const bad = await repo.evaluate("ticket/demo-01", repo.commit(), {
-      ticketKind: "knowledge",
-      ticketPath: ".scratch/demo/issues/01-task.md",
-    });
     expect(bad.status).toBe("fail");
     expect(bad.findings.map((f) => f.file)).toEqual(
       expect.arrayContaining([
@@ -393,154 +656,177 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
       ]),
     );
 
-    // Brought ticket cannot declare Kind: knowledge.
-    const badBrought = await repo.evaluate("ticket/demo-01", repo.baseSha, {
-      ticketKind: "knowledge",
-      broughtTicket: true,
-    });
+    const badBrought = await repo.evaluate("ticket/demo-01", {}, { ticketKind: "knowledge", broughtTicket: true });
     expect(badBrought.status).toBe("fail");
     expect(badBrought.findings[0].message).toMatch(/brought ticket cannot declare Kind: knowledge/u);
   });
 
-  test("rejects NFC lowercase path collisions, case/Unicode aliases of protected paths, and non-regular modes", async () => {
-    // Case alias of protected path (use names absent from base so case-insensitive APFS keeps exact spelling)
-    const aliasRepo = createPolicyRepo();
-    aliasRepo.checkout("ticket/demo-01");
-    aliasRepo.write("BIOME.jsonc", "{}\n");
-    aliasRepo.write("codeowners", "* @approver\n");
-    const aliasRes = await aliasRepo.evaluate("ticket/demo-01", aliasRepo.commit());
-    expect(aliasRes.status).toBe("fail");
-    expect(aliasRes.findings.map((f) => f.message).join("\n")).toMatch(
-      /Case\/Unicode alias of a protected policy path/u,
-    );
-    expect(aliasRes.findings.map((f) => f.file)).toEqual(expect.arrayContaining(["BIOME.jsonc", "codeowners"]));
+  test("rejects NFC collisions, case/NFD protected aliases, knowledge & protected symlinks, malformed configs, and git failures", async () => {
+    const repo = createVirtualPolicyRepo();
 
-    // NFC lowercase tree collision (README.md + readme.md in git index)
-    const colRepo = createPolicyRepo();
-    colRepo.checkout("ticket/demo-01");
-    const blob = git(colRepo.cwd, "rev-parse", "HEAD:wiki/index.md");
-    git(
-      colRepo.cwd,
-      "update-index",
-      "--add",
-      "--cacheinfo",
-      `100644,${blob},README.md`,
-      "--cacheinfo",
-      `100644,${blob},readme.md`,
+    // Case alias & NFD-decomposed protected path + case-insensitive protected-path refusal on ticket branch.
+    const aliasRes = await repo.evaluate("ticket/demo-01", {
+      "BIOME.jsonc": "{}\n",
+      codeowners: "* @approver\n",
+      "cafe\u0301/tsconfig.json": "{}\n",
+    });
+    expect(aliasRes.status).toBe("fail");
+    expect(aliasRes.findings.some((f) => f.file === "BIOME.jsonc" && /Case\/Unicode alias/u.test(f.message))).toBe(
+      true,
     );
-    git(colRepo.cwd, "commit", "-qm", "collision");
-    const colSha = git(colRepo.cwd, "rev-parse", "HEAD");
-    const colRes = await colRepo.evaluate("ticket/demo-01", colSha);
+    expect(
+      aliasRes.findings.some((f) => f.file === "BIOME.jsonc" && /may not touch protected paths/u.test(f.message)),
+    ).toBe(true);
+    expect(aliasRes.findings.some((f) => f.file === "codeowners" && /Case\/Unicode alias/u.test(f.message))).toBe(true);
+    expect(
+      aliasRes.findings.some((f) => f.file === "codeowners" && /may not touch protected paths/u.test(f.message)),
+    ).toBe(true);
+    expect(
+      aliasRes.findings.some((f) => f.file === "cafe\u0301/tsconfig.json" && /Case\/Unicode alias/u.test(f.message)),
+    ).toBe(true);
+
+    // NFC lowercase tree collision (README.md + readme.md).
+    const colRes = await repo.evaluate("ticket/demo-01", { "README.md": "a\n", "readme.md": "b\n" });
     expect(colRes.status).toBe("fail");
     expect(colRes.findings.map((f) => f.message).join("\n")).toMatch(/Case\/Unicode path collision/u);
 
-    // Non-regular mode (symlink) on protected path
-    const linkRepo = createPolicyRepo();
-    linkRepo.checkout("spec/demo");
-    mkdirSync(join(linkRepo.cwd, ".github/workflows"), { recursive: true });
-    symlinkSync("../../src/app.ts", join(linkRepo.cwd, ".github/workflows/ci.yml"));
-    const linkRes = await linkRepo.evaluate("spec/demo", linkRepo.commit());
-    expect(linkRes.status).toBe("fail");
-    expect(linkRes.findings.map((f) => f.message).join("\n")).toMatch(/regular files/u);
-
-    // Unreadable git revisions fail closed.
-    const { host } = responderHost([]);
-    const failRes = await evaluatePathPolicy({
-      cwd: aliasRepo.cwd,
-      baseSha: "base",
-      candidateSha: "head",
-      branch: "ticket/demo-01",
-      target: host,
+    // Knowledge symlinks: bare wiki, bare candidates, and uppercase candidates (no duplicate protected-path finding).
+    const knowledgeLinks = await repo.evaluate("main", {
+      wiki: { text: "src", mode: "120000" },
+      ".superman/vault/candidates": { text: "src", mode: "120000" },
+      ".SUPERMAN/vault/candidates/link.md": { text: "src", mode: "120000" },
     });
-    expect(failRes.status).toBe("fail");
-  });
+    expect(knowledgeLinks.status).toBe("fail");
+    expect(
+      knowledgeLinks.findings.some(
+        (f) => f.file === "wiki" && /Knowledge paths must be regular files/u.test(f.message),
+      ),
+    ).toBe(true);
+    expect(
+      knowledgeLinks.findings.some(
+        (f) => f.file === ".superman/vault/candidates" && /Knowledge paths must be regular files/u.test(f.message),
+      ),
+    ).toBe(true);
+    const upperCandFindings = knowledgeLinks.findings.filter((f) => f.file === ".SUPERMAN/vault/candidates/link.md");
+    expect(upperCandFindings.some((f) => /Knowledge paths must be regular files/u.test(f.message))).toBe(true);
+    expect(upperCandFindings.some((f) => /Protected paths must be regular files/u.test(f.message))).toBe(false);
 
-  test("covers template edge cases, custom config paths, malformed protectedFields, onlyStatusChanged, spec ratchet, main errors, and live repo", async () => {
-    // Malformed spec/ticket templates and custom ticket template digit guards.
-    expect(classifyBranch("spec/demo", { baseSpecSlugs: [], specTemplate: "spec/no-placeholder" }).kind).toBe(
-      "unknown",
-    );
-    expect(classifyBranch("ticket/demo-01", { baseSpecSlugs: [], ticketTemplate: "ticket/bad" }).kind).toBe("unknown");
-    expect(classifyBranch("work/demo/1", { baseSpecSlugs: [], ticketTemplate: "work/{slug}/{nn}" }).kind).toBe(
-      "unknown",
-    );
-    expect(classifyBranch("work/demo/00", { baseSpecSlugs: [], ticketTemplate: "work/{slug}/{nn}" }).kind).toBe(
-      "unknown",
-    );
+    // Protected symlinks on spec branch: .github/workflows/ci.yml, package.json, and case-alias codeowners (glob-only).
+    const specLinks = await repo.evaluate("spec/demo", {
+      ".github/workflows/ci.yml": { text: "../../src/app.ts", mode: "120000" },
+      "package.json": { text: "real.json", mode: "120000" },
+      codeowners: { text: "src/app.ts", mode: "120000" },
+    });
+    expect(specLinks.status).toBe("fail");
+    for (const f of [".github/workflows/ci.yml", "package.json", "codeowners"]) {
+      expect(
+        specLinks.findings.some((x) => x.file === f && /Protected paths must be regular files/u.test(x.message)),
+        f,
+      ).toBe(true);
+    }
 
-    // Custom config paths (glossary, whyAdrs, rules) on a spec branch + invalid ratchet JSON on spec branch.
-    const specRepo = createPolicyRepo();
-    specRepo.checkout("spec/demo");
-    specRepo.write("docs/VOCAB.md", "# Vocab\n");
-    specRepo.write("architecture/adrs/0001.md", "# ADR\n");
-    specRepo.write(".rules/r1.ts", "export const r = 1;\n");
-    specRepo.write("superman.ratchet.json", "{broken");
-    const customConfig = {
-      forge: { kind: "github", repo: "o/r", baseBranch: "main", requiredChecks: [] },
-      identity: { approvers: ["a"], agent: { mode: "machine-user", login: "b" } },
-      paths: {
-        whyAdrs: "architecture/adrs",
-        glossary: "docs/VOCAB.md",
-        rules: ".rules",
-        tests: ["test/**/*.test.ts"],
-        testSupport: ["test/**"],
-        protected: [],
-        protectedFields: [],
-      },
-      gates: { typecheck: [], lint: [], test: [] },
-    } as NonNullable<PathPolicyOptions["config"]>;
-    const specBadRatchet = await specRepo.evaluate("spec/demo", specRepo.commit(), { config: customConfig });
-    expect(specBadRatchet.status).toBe("fail");
-    expect(specBadRatchet.findings.map((f: PathPolicyFinding) => f.file)).toEqual(["superman.ratchet.json"]);
-
-    // Malformed superman.config.json protectedFields + invalid pointer reason formatting + explicit onlyStatusChanged.
-    const badCfgRepo = createPolicyRepo({
+    // Invalid pointer reason formatting + valid/malformed superman.config.json protectedFields (deduplicated across base+cand).
+    const badPtrRepo = createVirtualPolicyRepo({
       "superman.config.json": JSON.stringify({
         paths: { protectedFields: [{ file: "data.json", pointers: ["/~2"] }] },
       }),
       "data.json": "{}",
     });
-    badCfgRepo.checkout("ticket/demo-01");
-    badCfgRepo.write(".scratch/demo/issues/01-task.md", "# Changed\n");
     const kind: TicketKind = "behavior";
-    const badPtr = await badCfgRepo.evaluate("ticket/demo-01", badCfgRepo.commit(), {
-      ticketKind: kind,
-      ticketPath: ".scratch/demo/issues/01-task.md",
-      onlyStatusChanged: true,
-    });
+    const badPtr = await badPtrRepo.evaluate("ticket/demo-01", {}, { ticketKind: kind });
     expect(badPtr.status).toBe("fail");
     expect(badPtr.findings.map((f) => f.message).join("\n")).toMatch(/invalid \(invalid JSON pointer\)/u);
 
-    for (const badConfigText of [
+    for (const validCfg of ["{}", '{"paths":{}}']) {
+      const r = createVirtualPolicyRepo({ "superman.config.json": validCfg });
+      expect((await r.evaluate("ticket/demo-01")).status, validCfg).toBe("pass");
+    }
+    for (const badCfg of [
       "[]",
-      '{"paths":{"protectedFields":"nope"}}',
-      '{"paths":{"protectedFields":[{}]}}',
-      '{"paths":{}}',
+      '{"paths":{"protectedFields":""}}',
+      '{"paths":{"protectedFields":[null]}}',
+      '{"paths":{"protectedFields":[{"file":123,"pointers":["/a"]}]}}',
+      '{"paths":{"protectedFields":[{"file":"a.json","pointers":"bad"}]}}',
+      '{"paths":{"protectedFields":[{"file":"a.json","pointers":["/a",123]}]}}',
+      '{"paths":{"protectedFields":[{"file":"a.json","pointers":["/a"]},null]}}',
     ]) {
-      const r = createPolicyRepo({ "superman.config.json": badConfigText });
-      r.checkout("ticket/demo-01");
-      const out = await r.evaluate("ticket/demo-01", r.commit());
-      if (badConfigText === '{"paths":{}}') expect(out.status).toBe("pass");
-      else expect(out.status, badConfigText).toBe("fail");
+      const r = createVirtualPolicyRepo({ "superman.config.json": badCfg });
+      const out = await r.evaluate("ticket/demo-01");
+      expect(out.status, badCfg).toBe("fail");
+      const verifyFindings = out.findings.filter((f) => /Cannot verify protected fields/u.test(f.message));
+      expect(verifyFindings, badCfg).toHaveLength(1);
     }
 
-    // Main branch with symlink under wiki still fails closed; symlinked package.json on ticket fails closed.
-    const mainLink = createPolicyRepo();
-    symlinkSync("../package.json", join(mainLink.cwd, "wiki/bad.md"));
-    const mainHead = mainLink.commit();
-    const mainRes = await mainLink.evaluate("main", mainHead);
-    expect(mainRes.status).toBe("fail");
+    // Git plumbing failures fail closed individually (base ls-tree, cand ls-tree, diff status, diff error, diff -U0).
+    const failBase = await repo.evaluate(
+      "ticket/demo-01",
+      {},
+      { config: CUSTOM_CONFIG },
+      { baseTreeReply: { status: 128 } },
+    );
+    expect(failBase.status).toBe("fail");
+    expect(failBase.findings[0].message).toMatch(/Cannot read Git revisions or diff/u);
 
-    const pkgLink = createPolicyRepo();
-    pkgLink.checkout("ticket/demo-01");
-    pkgLink.write("real-pkg.json", "{}");
-    rmSync(join(pkgLink.cwd, "package.json"));
-    symlinkSync("real-pkg.json", join(pkgLink.cwd, "package.json"));
-    const pkgLinkRes = await pkgLink.evaluate("ticket/demo-01", pkgLink.commit());
-    expect(pkgLinkRes.status).toBe("fail");
-    expect(pkgLinkRes.findings.map((f) => f.message).join("\n")).toMatch(/regular files|non-regular/u);
+    const failCand = await repo.evaluate("ticket/demo-01", {}, {}, { candTreeReply: { status: 128 } });
+    expect(failCand.status).toBe("fail");
 
-    // Live repository self-check on main -> n/a with zero findings!
+    const failDiffStatus = await repo.evaluate("ticket/demo-01", {}, {}, { diffNameReply: { status: 128 } });
+    expect(failDiffStatus.status).toBe("fail");
+
+    const failDiffErr = await repo.evaluate("ticket/demo-01", {}, {}, { diffNameReply: { throwNotFound: true } });
+    expect(failDiffErr.status).toBe("fail");
+
+    const failDiffOverflow = await repo.evaluate(
+      "ticket/demo-01",
+      {},
+      {},
+      { diffNameReply: { status: 0, stdout: "x".repeat(16 * 1024 * 1024 + 1) } },
+    );
+    expect(failDiffOverflow.status).toBe("fail");
+
+    const failTicketDiff = await repo.evaluate(
+      "ticket/demo-01",
+      { ".scratch/demo/issues/01-task.md": "# 01: Task\n\n**Status:** resolved\n\n**Kind:** behavior\n" },
+      { ticketKind: "behavior", ticketPath: ".scratch/demo/issues/01-task.md" },
+      { diffFileReply: { status: 128 } },
+    );
+    expect(failTicketDiff.status).toBe("fail");
+    expect(failTicketDiff.findings.map((f) => f.file)).toContain(".scratch/demo/issues/01-task.md");
+  });
+
+  test("real git integration smoke test with nodeHost passes on a clean ticket commit", async () => {
+    const cwd = initRepo("superman-path-policy-");
+    directories.push(cwd);
+    const write = (file: string, content: string) => {
+      const full = join(cwd, file);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, content);
+    };
+    write(".scratch/demo/spec.md", "# Demo Spec\n");
+    write(".scratch/demo/issues/01-task.md", "# 01: Task\n\n**Status:** ready-for-agent\n");
+    write("src/app.ts", "export const app = 1;\n");
+    git(cwd, "add", "--all");
+    git(cwd, "commit", "-qm", "base");
+    const baseSha = git(cwd, "rev-parse", "HEAD");
+    git(cwd, "switch", "-q", "-C", "ticket/demo-01", baseSha);
+    write("src/app.ts", "export const app = 2;\n");
+    write(".scratch/demo/issues/01-task.md", "# 01: Task\n\n**Status:** resolved\n");
+    git(cwd, "add", "--all");
+    git(cwd, "commit", "-qm", "ticket");
+    const candidateSha = git(cwd, "rev-parse", "HEAD");
+    const res = await evaluatePathPolicy({
+      cwd,
+      baseSha,
+      candidateSha,
+      branch: "ticket/demo-01",
+      ticketKind: "behavior",
+      ticketPath: ".scratch/demo/issues/01-task.md",
+      target: nodeHost(),
+    });
+    expect(res.status, JSON.stringify(res.findings)).toBe("pass");
+  });
+
+  test("live repository self-check on main reports n/a with zero findings", async () => {
     const head = git(process.cwd(), "rev-parse", "HEAD");
     const live = await evaluatePathPolicy({
       cwd: process.cwd(),

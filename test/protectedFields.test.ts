@@ -543,13 +543,19 @@ describe("protectedFieldChangesForRevisions", () => {
         "head",
         [],
         [
+          { file: "", pointers: ["/a"] },
+          { file: "/abs.json", pointers: ["/a"] },
           { file: "../escape.json", pointers: ["/a"] },
-          { file: "data.json", pointers: ["/~2", "no-slash"] },
+          { file: "dir/../escape.json", pointers: ["/a"] },
+          { file: "data.json", pointers: ["/~2", "/~2", "no-slash"] },
         ],
         badPointersHost,
       ),
     ).toEqual([
+      { file: "", pointer: "/", reason: "invalid protected field path" },
+      { file: "/abs.json", pointer: "/", reason: "invalid protected field path" },
       { file: "../escape.json", pointer: "/", reason: "invalid protected field path" },
+      { file: "dir/../escape.json", pointer: "/", reason: "invalid protected field path" },
       { file: "data.json", pointer: "/~2", reason: "invalid JSON pointer" },
       { file: "data.json", pointer: "no-slash", reason: "invalid JSON pointer" },
     ]);
@@ -578,33 +584,90 @@ describe("protectedFieldChangesForRevisions", () => {
       { file: "package.json", pointer: "/", reason: "invalid JSON" },
     ]);
 
+    // Unchanged unconfigured package.json is skipped even if its blob is invalid JSON.
+    expect(await protectedFieldChangesForRevisions(cwd, "base", "head", ["src/app.ts"], [], badJsonHost)).toEqual([]);
+
+    // Base invalid JSON fails closed too.
+    const badBaseJsonHost = fakeHost({
+      "base:package.json": { stdout: "{invalid" },
+      "head:package.json": { stdout: "{}" },
+    });
+    expect(await protectedFieldChangesForRevisions(cwd, "base", "head", ["package.json"], [], badBaseJsonHost)).toEqual(
+      [{ file: "package.json", pointer: "/", reason: "invalid JSON" }],
+    );
+
     const aliasHost = fakeHost({});
     expect(await protectedFieldChangesForRevisions(cwd, "base", "head", ["Package.json"], [], aliasHost)).toEqual([
       { file: "Package.json", pointer: "/", reason: "case/Unicode alias of package.json" },
     ]);
 
-    // Unchanged repo with no configured fields returns [] cleanly.
-    expect(await protectedFieldChangesForRevisions(cwd, "base", "head", ["src/app.ts"], [], aliasHost)).toEqual([]);
-
-    // Configured package.json merges custom pointers with built-ins (deduping overlaps), handles duplicate invalid pointers,
-    // absent base/candidate files, nested array container, candidate symlink, and base invalid JSON.
+    // Configured package.json merges custom pointers with built-ins, stays evaluated even when absent from changedFiles,
+    // and deduplicates overlapping/invalid pointers.
     const mergedHost = fakeHost({
-      "base:package.json": { stdout: JSON.stringify({ name: "a", custom: 1, items: [10] }) },
-      "head:package.json": { stdout: JSON.stringify({ name: "a", custom: 2, items: [20] }) },
+      "base:package.json": { stdout: JSON.stringify({ name: "a", exports: "./a.js", custom: 1, items: [10] }) },
+      "head:package.json": { stdout: JSON.stringify({ name: "a", exports: "./b.js", custom: 2, items: [20] }) },
     });
     expect(
       await protectedFieldChangesForRevisions(
         cwd,
         "base",
         "head",
-        ["package.json"],
+        ["src/app.ts"],
         [{ file: "package.json", pointers: ["/packageManager", "/custom", "/items/0", "/~2", "/~2"] }],
         mergedHost,
       ),
     ).toEqual([
       { file: "package.json", pointer: "/~2", reason: "invalid JSON pointer" },
+      { file: "package.json", pointer: "/exports" },
       { file: "package.json", pointer: "/custom" },
       { file: "package.json", pointer: "/items/0" },
+    ]);
+
+    // RFC 6901 array index boundaries (rejecting length, leading zero, out-of-range, non-digits; accepting 1 and 10)
+    // and primitive non-object containers (strings have own property "0").
+    const arrayEdgeHost = fakeHost({
+      "base:arr.json": {
+        stdout: JSON.stringify({
+          a: "hi",
+          short: ["x", "y"],
+          many: ["0", "old1", "2", "3", "4", "5", "6", "7", "8", "9", "old10"],
+        }),
+      },
+      "head:arr.json": {
+        stdout: JSON.stringify({
+          a: "bye",
+          short: {},
+          many: ["0", "new1", "2", "3", "4", "5", "6", "7", "8", "9", "new10", "extra"],
+        }),
+      },
+    });
+    expect(
+      await protectedFieldChangesForRevisions(
+        cwd,
+        "base",
+        "head",
+        ["arr.json"],
+        [
+          {
+            file: "arr.json",
+            pointers: [
+              "/a/0",
+              "/short/bad",
+              "/short/2",
+              "/short/a0",
+              "/short/0a",
+              "/many/length",
+              "/many/01",
+              "/many/1",
+              "/many/10",
+            ],
+          },
+        ],
+        arrayEdgeHost,
+      ),
+    ).toEqual([
+      { file: "arr.json", pointer: "/many/1" },
+      { file: "arr.json", pointer: "/many/10" },
     ]);
 
     const addedAndDeletedHost = fakeHost({
