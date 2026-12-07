@@ -62,6 +62,38 @@ function runDenoRaw(
   };
 }
 
+function assertTrimmedMutants(mutants: unknown, label: string): asserts mutants is Record<string, unknown>[] {
+  assert.ok(Array.isArray(mutants), `expected ${label} array`);
+  assert.equal(
+    mutants.some((mutant) => {
+      const entry = mutant as Record<string, unknown>;
+      return entry.status === "Killed" && !entry.disposition && !entry.namedFault;
+    }),
+    false,
+    `ordinary Killed mutants must be omitted from ${label}`,
+  );
+}
+
+function assertTrimmedSummary(
+  summary: Record<string, unknown> | undefined,
+  label: string,
+): asserts summary is Record<string, unknown> & {
+  counts: Record<string, number>;
+  totalMutants: number;
+  mutationScore: number;
+  mutants: Record<string, unknown>[];
+} {
+  assert.ok(summary, `expected ${label} summary`);
+  assertTrimmedMutants(summary.mutants, `${label}.mutants`);
+  assert.ok(Array.isArray(summary.files), `${label} must preserve files`);
+  assert.equal(typeof summary.mutationScore, "number", `${label} must preserve mutationScore`);
+  assert.equal(typeof summary.totalMutants, "number", `${label} must preserve totalMutants`);
+  assert.equal(typeof summary.excluded, "number", `${label} must preserve excluded`);
+  assert.ok(summary.counts && typeof summary.counts === "object", `${label} must preserve counts`);
+  assert.ok(Array.isArray(summary.survivors), `${label} must preserve survivors`);
+  assert.equal(summary.restored, true, `${label} must preserve restored`);
+}
+
 function runDenoGate(
   repo: { root: string },
   gate: string,
@@ -190,6 +222,11 @@ test("Deno G6 changed-hunks lane handles existing-file overlap, non-blocking rec
   assert.equal(init.status, 0, init.output);
   const denoHash = init.receipt?.results?.[0]?.evidence?.qualityInputsHash as string;
   const initScore = init.receipt?.results?.[0]?.metrics?.mutationScore as number;
+  const initCounts = init.receipt?.results?.[0]?.metrics?.counts as Record<string, number> | undefined;
+  const initMutants = init.receipt?.results?.[0]?.evidence?.mutants;
+  assert.ok((initCounts?.Killed ?? 0) > 0, "expected killed mutants counted in initialization metrics");
+  assertTrimmedMutants(initMutants, "initialization evidence.mutants");
+  assert.ok(initMutants.length > 0, "expected non-Killed survivor retained in initialization evidence.mutants");
   repo.write(
     "superman.ratchet.json",
     JSON.stringify({ jscpdPct: 0, mutationScore: initScore, qualityInputsHash: denoHash }),
@@ -230,11 +267,16 @@ test("Deno G6 changed-hunks lane handles existing-file overlap, non-blocking rec
   const changedOk = runDenoGate(repo, "G6", "ticket/demo-01", ["--mutation-lane", "fast"]);
   assert.equal(changedOk.status, 0, changedOk.output);
   const comp = changedOk.receipt?.results?.[0]?.metrics?.comparison as {
+    candidate?: Record<string, unknown>;
     blocking?: number;
     recorded?: unknown[];
   };
   assert.ok((comp?.blocking ?? 0) > 0, "expected blocking mutants on added line");
   assert.ok((comp?.recorded?.length ?? 0) > 0, "expected untouched survivors recorded outside added line");
+  assertTrimmedSummary(comp?.candidate, "comparison.candidate");
+  assert.ok((comp.candidate.counts.Killed ?? 0) > 0, "expected Killed count preserved in comparison.candidate");
+  assert.ok(comp.candidate.totalMutants > 0, "expected totalMutants preserved in comparison.candidate");
+  assert.ok(comp.candidate.mutants.length > 0, "expected non-Killed survivor retained in comparison.candidate.mutants");
 
   // 3. In-budget changed-hunks under --mutation-lane slow -> n/a
   const slowWithin = runDenoGate(repo, "G6", "ticket/demo-01", ["--mutation-lane", "slow"]);
@@ -326,6 +368,11 @@ test("Deno G6 compares comparable scope, detects introduced critical survivors, 
   const addedInit = runDenoGate(repo, "G6", "ticket/demo-01");
   assert.equal(addedInit.status, 0, addedInit.output);
   assert.match(String(addedInit.receipt?.results?.[0]?.reason ?? ""), /new files have measured initialization/u);
+  const addedInitMetrics = addedInit.receipt?.results?.[0]?.metrics?.initialization as
+    | Record<string, unknown>
+    | undefined;
+  assertTrimmedSummary(addedInitMetrics, "metrics.initialization");
+  assert.ok((addedInitMetrics.counts.Killed ?? 0) > 0);
 
   // Make origin/main include other.ts too, then regress other.ts and run nightly corpus
   repo.write("superman.ratchet.json", JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: hash }));
@@ -346,6 +393,11 @@ test("Deno G6 compares comparable scope, detects introduced critical survivors, 
   const tightenOk = runDenoGate(repo, "G6", "ticket/demo-01");
   assert.equal(tightenOk.status, 0, tightenOk.output);
   assert.match(String(tightenOk.receipt?.results?.[0]?.reason ?? ""), /ratchet tightening measured/u);
+  const tightenMetrics = tightenOk.receipt?.results?.[0]?.metrics?.ratchetTightening as
+    | Record<string, unknown>
+    | undefined;
+  assertTrimmedSummary(tightenMetrics, "metrics.ratchetTightening");
+  assert.equal(tightenMetrics.mutationScore, 100);
 
   // Corpus (nightly) lane over whole scope on main
   repo.git("switch", "--quiet", "-C", "main", "HEAD");
@@ -379,8 +431,15 @@ console.log(JSON.stringify(res));
     timeout: 300_000,
   });
   assert.equal(corpusRes.status, 0, `${corpusRes.stdout}${corpusRes.stderr}`);
-  const corpusOut = JSON.parse(corpusRes.stdout.trim().split("\n").at(-1) ?? "") as { status?: string };
+  const corpusOut = JSON.parse(corpusRes.stdout.trim().split("\n").at(-1) ?? "") as {
+    status?: string;
+    metrics?: {
+      comparison?: { base?: Record<string, unknown>; candidate?: Record<string, unknown> };
+    };
+  };
   assert.equal(corpusOut.status, "pass");
+  assertTrimmedSummary(corpusOut.metrics?.comparison?.base, "corpus comparison.base");
+  assertTrimmedSummary(corpusOut.metrics?.comparison?.candidate, "corpus comparison.candidate");
 });
 
 test("Deno G5 jscpd and G6 policy/baseline preflight enforce pins, profiles, clones, forged metrics, and over-budget refreshes", (t) => {
@@ -535,6 +594,9 @@ test("Deno G5 jscpd and G6 policy/baseline preflight enforce pins, profiles, clo
   const slowOver = runDenoGate(overRepo, "G6", "spec/refresh-over", ["--stage", "ci", "--mutation-lane", "slow"]);
   assert.equal(slowOver.status, 0, slowOver.output);
   assert.equal(slowOver.receipt?.results?.[0]?.status, "pass");
+  const slowOverCounts = slowOver.receipt?.results?.[0]?.metrics?.counts as Record<string, number> | undefined;
+  assert.ok((slowOverCounts?.Killed ?? 0) > 0, "expected Killed count preserved in g6-slow baseline refresh metrics");
+  assertTrimmedMutants(slowOver.receipt?.results?.[0]?.evidence?.mutants, "g6-slow baseline refresh evidence.mutants");
 });
 
 function runDenoDriver(t: TestContext, source: string): Record<string, unknown> {
