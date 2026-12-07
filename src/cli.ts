@@ -23,7 +23,7 @@ export type RunOptions = {
 export type RunResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
 
 const USAGE =
-  "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | gate pre-pr|ci [--base <ref>] [--gate <gate>] [--receipt <path>] | next | claim <ticket> [--release|--reclaim] | skills sync [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
+  "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--broad-audit] [--release-revision <sha>] | next | claim <ticket> [--release|--reclaim] | skills sync [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
 const DAY = 86_400_000;
 
 async function guarded(label: string, action: () => Promise<RunResult>): Promise<RunResult> {
@@ -96,18 +96,74 @@ async function dispatchSkills(args: readonly string[], options: RunOptions): Pro
   return { code: 2, stdout: "", stderr: USAGE };
 }
 
-function parseStageFlags(rest: readonly string[]): { base?: string; gate?: string; receipt?: string } | undefined {
-  const parsed: { base?: string; gate?: string; receipt?: string } = {};
-  for (let index = 0; index < rest.length; index += 2) {
-    const flag = rest[index];
-    const value = rest[index + 1];
-    if (!value) return undefined;
-    if (flag === "--base" && parsed.base === undefined) parsed.base = value;
-    else if (flag === "--gate" && parsed.gate === undefined) parsed.gate = value;
-    else if (flag === "--receipt" && parsed.receipt === undefined) parsed.receipt = value;
-    else return undefined;
+type StageFlags = {
+  base?: string;
+  gate?: string;
+  receipt?: string;
+  mutationLane?: "fast" | "slow";
+  broadAudit?: boolean;
+  releaseRevision?: string;
+  error?: string;
+};
+
+const SHA_PATTERN = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+
+function applyValueFlag(stage: GateStage, parsed: StageFlags, flag: string, value: string): boolean {
+  if (!value || value.startsWith("-")) return false;
+  if (flag === "--base" && parsed.base === undefined) {
+    parsed.base = value;
+    return true;
   }
-  return parsed;
+  if (flag === "--gate" && parsed.gate === undefined) {
+    parsed.gate = value;
+    return true;
+  }
+  if (flag === "--receipt" && parsed.receipt === undefined) {
+    parsed.receipt = value;
+    return true;
+  }
+  if (
+    flag === "--mutation-lane" &&
+    stage !== "nightly" &&
+    parsed.mutationLane === undefined &&
+    (value === "fast" || value === "slow")
+  ) {
+    parsed.mutationLane = value;
+    return true;
+  }
+  if (
+    flag === "--release-revision" &&
+    stage === "nightly" &&
+    parsed.releaseRevision === undefined &&
+    SHA_PATTERN.test(value)
+  ) {
+    parsed.releaseRevision = value;
+    return true;
+  }
+  return false;
+}
+
+function parseStageFlags(stage: GateStage, rest: readonly string[]): StageFlags | undefined {
+  const parsed: StageFlags = {};
+  let pendingFlag: string | undefined;
+  for (const token of rest) {
+    if (pendingFlag !== undefined) {
+      if (!applyValueFlag(stage, parsed, pendingFlag, token)) return undefined;
+      pendingFlag = undefined;
+      continue;
+    }
+    if (token === "--affected") {
+      return stage === "nightly"
+        ? { error: "gate nightly: --affected is forbidden on nightly; nightly always runs uncached full checks\n" }
+        : undefined;
+    }
+    if (token === "--broad-audit" && stage === "nightly" && parsed.broadAudit === undefined) {
+      parsed.broadAudit = true;
+      continue;
+    }
+    pendingFlag = token;
+  }
+  return pendingFlag === undefined ? parsed : undefined;
 }
 
 function dispatchGate(args: readonly string[], options: RunOptions): Promise<RunResult> | undefined {
@@ -118,10 +174,11 @@ function dispatchGate(args: readonly string[], options: RunOptions): Promise<Run
       preCommit(options.cwd, { host: options.host, env: options.env, now: dateNow }),
     );
   }
-  if (args[0] === "gate" && (args[1] === "pre-pr" || args[1] === "ci")) {
+  if (args[0] === "gate" && (args[1] === "pre-pr" || args[1] === "ci" || args[1] === "nightly")) {
     const stage: GateStage = args[1];
-    const parsed = parseStageFlags(args.slice(2));
+    const parsed = parseStageFlags(stage, args.slice(2));
     if (!parsed) return Promise.resolve({ code: 2, stdout: "", stderr: USAGE });
+    if (parsed.error) return Promise.resolve({ code: 2, stdout: "", stderr: parsed.error });
     return guarded(`gate ${stage}`, () =>
       runStageGate({
         cwd: options.cwd,
@@ -129,6 +186,9 @@ function dispatchGate(args: readonly string[], options: RunOptions): Promise<Run
         base: parsed.base,
         gate: parsed.gate,
         receipt: parsed.receipt,
+        mutationLane: parsed.mutationLane,
+        broadAudit: parsed.broadAudit,
+        releaseRevision: parsed.releaseRevision,
         host: options.host,
         env: options.env,
         now: dateNow,

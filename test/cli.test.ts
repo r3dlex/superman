@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterAll, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { configTemplate } from "../src/templates/config.ts";
@@ -10,12 +10,12 @@ import { denoConfigTemplate, hookTemplate, runtimeTemplate } from "../src/templa
 import { responderHost } from "./support/execHost.ts";
 
 const directories: string[] = [];
-afterEach(() => {
+afterAll(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
 const USAGE =
-  "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | gate pre-pr|ci [--base <ref>] [--gate <gate>] [--receipt <path>] | next | claim <ticket> [--release|--reclaim] | skills sync [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
+  "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--broad-audit] [--release-revision <sha>] | next | claim <ticket> [--release|--reclaim] | skills sync [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
 
 test("--version prints the reviewed version and exits 0", async () => {
   expect(await run(["--version"])).toEqual({ code: 0, stdout: "superman 0.0.0\n", stderr: "" });
@@ -142,6 +142,22 @@ test("unexpected throws in init, gate pre-commit and hook pre-commit return exit
     stdout: "",
     stderr: "hook pre-commit: tool failure\n",
   });
+
+  // Other guarded commands also dispatch cleanly and report tool failure on host throw
+  for (const [args, label] of [
+    [["pr", "open", "03"], "pr open"],
+    [["pr", "open", "03", "--draft"], "pr open"],
+    [["claim", "03"], "claim"],
+    [["next"], "next"],
+    [["skills", "sync"], "skills sync"],
+    [["skills", "lock", "--pocock", "a".repeat(40)], "skills lock"],
+    [["skills", "verify"], "skills verify"],
+    [["audit"], "audit"],
+  ] as const) {
+    const res = await run(args, { cwd: "/nonexistent", host: throwingHost });
+    expect(res.code, label).toBe(2);
+    expect(res.stderr, label).not.toBe(USAGE);
+  }
 });
 
 test("cli forwards injected env and now to init, gate pre-commit and hook pre-commit", async () => {
@@ -313,6 +329,8 @@ test("gate pre-pr and gate ci parse flags, guard throws, and forward options thr
       [({ program, args }) => program === "git" && args.includes("HEAD^{commit}"), { stdout: `${sha}\n` }],
       [({ program, args }) => program === "git" && args[0] === "symbolic-ref", { stdout: "ticket/demo-01\n" }],
       [({ program, args }) => program === "git" && args.includes("ls-files"), { stdout: "" }],
+      [({ program, args }) => program === "git" && args[0] === "ls-tree", { stdout: "" }],
+      [({ program, args }) => program === "git" && args[0] === "status", { stdout: "" }],
       [
         ({ program, args }) => program === "git" && args.includes("superman/receipts"),
         { stdout: ".git/superman/receipts\n" },
@@ -347,4 +365,185 @@ test("gate pre-pr and gate ci parse flags, guard throws, and forward options thr
   const ciNoFlags = await run(["gate", "ci"], { cwd, host, env: { CLI_MARKER: "ci-test" }, now: () => fixedMs });
   expect(ciNoFlags.code).toBe(2);
   expect(ciNoFlags.stderr).toContain("gate ci: cannot resolve base origin/main");
+});
+
+test("gate stage flags are strictly scoped per stage and reject flag-like values", async () => {
+  const sha40 = "a".repeat(40);
+  const sha64 = "b".repeat(64);
+  // Valid stage-scoped invocations dispatch to runStageGate (never USAGE)
+  for (const args of [
+    ["gate", "pre-pr", "--mutation-lane", "fast"],
+    ["gate", "ci", "--mutation-lane", "slow"],
+    ["gate", "nightly"],
+    ["gate", "nightly", "--broad-audit"],
+    ["gate", "nightly", "--broad-audit", "--release-revision", sha40],
+    ["gate", "nightly", "--release-revision", sha64, "--receipt", ".superman-ci/nightly.json"],
+  ]) {
+    const res = await run(args, { cwd: "/nonexistent", host: notARepoHost });
+    expect(res.code, args.join(" ")).toBe(2);
+    expect(res.stderr, args.join(" ")).toBe(`gate ${args[1]}: not a Git repository\n`);
+  }
+
+  // --affected is explicitly forbidden on nightly with a dedicated message, and rejected as USAGE on pre-pr/ci
+  expect(await run(["gate", "nightly", "--affected"], { cwd: "/nonexistent", host: notARepoHost })).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "gate nightly: --affected is forbidden on nightly; nightly always runs uncached full checks\n",
+  });
+  for (const bad of [
+    ["gate", "pre-pr", "--affected"],
+    ["gate", "ci", "--affected"],
+    ["gate", "pre-pr", "--broad-audit"],
+    ["gate", "ci", "--broad-audit"],
+    ["gate", "pre-pr", "--release-revision", sha40],
+    ["gate", "ci", "--release-revision", sha40],
+    ["gate", "nightly", "--mutation-lane", "fast"],
+    ["gate", "nightly", "--mutation-lane", "slow"],
+    ["gate", "nightly", "--broad-audit", "--broad-audit"],
+    ["gate", "nightly", "--release-revision", "not-a-sha"],
+    ["gate", "nightly", "--release-revision", `x${sha40}`],
+    ["gate", "nightly", "--release-revision", `${sha40}x`],
+    ["gate", "nightly", "--release-revision", `x${sha64}`],
+    ["gate", "nightly", "--release-revision", `${sha64}x`],
+    ["gate", "nightly", "--bogus", sha40],
+    ["gate", "nightly", "--release-revision", sha40, "--release-revision", sha64],
+    ["gate", "pre-pr", "--bogus", "fast"],
+    ["gate", "ci", "--bogus", "slow"],
+    ["gate", "pre-pr", "--mutation-lane", "medium"],
+    ["gate", "pre-pr", "--mutation-lane", "fast", "--mutation-lane", "slow"],
+    ["gate", "pre-pr", "--base", "--gate"],
+    ["gate", "ci", "--gate", "--receipt"],
+    ["gate", "ci", "--receipt", "-out.json"],
+    ["gate", "pre-pr", "--mutation-lane", "-fast"],
+    ["gate", "nightly", "--release-revision", `-${sha40}`],
+  ]) {
+    expect(await run(bad, { cwd: "/nonexistent", host: notARepoHost }), bad.join(" ")).toEqual({
+      code: 2,
+      stdout: "",
+      stderr: USAGE,
+    });
+  }
+});
+
+test("gate nightly forwards --broad-audit=true into runStageGate so first-audit initializes without activatedAt", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "superman-cli-nightly-"));
+  directories.push(cwd);
+  mkdirSync(join(cwd, ".git"), { recursive: true });
+  mkdirSync(join(cwd, ".superman", "ci"), { recursive: true });
+  writeFileSync(
+    join(cwd, ".superman", "ci", "tool-assets.json"),
+    JSON.stringify({
+      deno: {
+        version: "2.9.8",
+        status: "accepted",
+        approval: "gate1#1",
+        "linux-x64": {
+          url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno.zip",
+          sha256: "a".repeat(64),
+        },
+      },
+    }),
+  );
+  writeFileSync(
+    join(cwd, "superman.config.json"),
+    configTemplate({
+      appId: 42,
+      appSlug: "acme-agent",
+      approver: "octo",
+      repo: "acme/widgets",
+      requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates", app: "github-actions" }],
+    }),
+  );
+  const sha = "a".repeat(40);
+  const fixedMs = Date.parse("2026-12-06T12:34:56.000Z");
+  const { host } = responderHost(
+    [
+      [({ program, args }) => program === "git" && args[1] === "--show-toplevel", { stdout: `${cwd}\n` }],
+      [
+        ({ program, args }) => program === "git" && args.includes("--absolute-git-dir"),
+        { stdout: `${join(cwd, ".git")}\n.git\n${cwd}\n` },
+      ],
+      [({ program, args }) => program === "git" && args.includes("HEAD^1^{commit}"), { stdout: `${sha}\n` }],
+      [({ program, args }) => program === "git" && args.includes("HEAD^{commit}"), { stdout: `${sha}\n` }],
+      [({ program, args }) => program === "git" && args[0] === "symbolic-ref", { stdout: "main\n" }],
+      [({ program, args }) => program === "git" && args.includes("ls-files"), { stdout: "" }],
+      [({ program, args }) => program === "git" && args[0] === "ls-tree", { stdout: "" }],
+      [({ program, args }) => program === "git" && args[0] === "diff", { stdout: "" }],
+      [({ program, args }) => program === "git" && args[0] === "show", { status: 128, stderr: "not found" }],
+      [({ program, args }) => program === "git" && args[0] === "status", { stdout: "" }],
+    ],
+    cwd,
+  );
+
+  const res = await run(
+    ["gate", "nightly", "--broad-audit", "--gate", "G6", "--receipt", ".superman-ci/nightly.json"],
+    {
+      cwd,
+      host,
+      env: {},
+      now: () => fixedMs,
+    },
+  );
+  expect(res.code).toBe(1);
+  expect(res.stderr).not.toContain("missing activatedAt");
+  const receipt = JSON.parse(readFileSync(join(cwd, ".superman-ci", "nightly.json"), "utf8")) as {
+    kind: string;
+    broadAudit?: { applicability?: { mode?: string; required?: boolean; initialization?: boolean } };
+  };
+  expect(receipt.kind).toBe("gate.nightly");
+  expect(receipt.broadAudit?.applicability).toMatchObject({
+    mode: "first-audit",
+    required: true,
+    initialization: true,
+  });
+});
+
+test("gateRunner CI H/B/M trigger checks and omitted env guard fail fast via responderHost", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "superman-cli-hbm-"));
+  directories.push(cwd);
+  mkdirSync(join(cwd, ".git"), { recursive: true });
+  writeFileSync(
+    join(cwd, "superman.config.json"),
+    configTemplate({
+      appId: 42,
+      appSlug: "acme-agent",
+      approver: "octo",
+      repo: "acme/widgets",
+      requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates", app: "github-actions" }],
+    }),
+  );
+  const sha = "a".repeat(40);
+  const { host } = responderHost(
+    [
+      [({ program, args }) => program === "git" && args[1] === "--show-toplevel", { stdout: `${cwd}\n` }],
+      [
+        ({ program, args }) => program === "git" && args.includes("--absolute-git-dir"),
+        { stdout: `${join(cwd, ".git")}\n.git\n${cwd}\n` },
+      ],
+      [({ program, args }) => program === "git" && args[0] === "rev-parse", { stdout: `${sha}\n` }],
+      [({ program, args }) => program === "git" && args[0] === "symbolic-ref", { stdout: "ticket/demo-01\n" }],
+      [({ program, args }) => program === "git" && args.includes("ls-files"), { stdout: "" }],
+      [({ program, args }) => program === "git" && args[0] === "ls-tree", { stdout: "" }],
+      [({ program, args }) => program === "git" && args[0] === "diff", { stdout: "" }],
+      [({ program, args }) => program === "git" && args[0] === "show", { status: 128, stderr: "missing" }],
+      [({ program, args }) => program === "git" && args[0] === "status", { stdout: "" }],
+    ],
+    cwd,
+  );
+  const fixedMs = Date.parse("2026-12-07T12:00:00.000Z");
+
+  // ci without event, pre-pr with GITHUB_ACTIONS=true, and pre-pr with GITHUB_EVENT_PATH all require CI H/B/M evidence!
+  for (const [args, env] of [
+    [["gate", "ci", "--gate", "G4"], {}],
+    [["gate", "pre-pr", "--gate", "G4"], { GITHUB_ACTIONS: "true" }],
+    [["gate", "pre-pr", "--gate", "G4"], { GITHUB_EVENT_PATH: "/nonexistent/event.json" }],
+  ] as const) {
+    const res = await run([...args], { cwd, host, env, now: () => fixedMs });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("missing CI pull-request identity evidence");
+  }
+
+  // Omitted env (undefined) on pre-pr quality stage does not throw (kills options.env?.GITHUB_ACTIONS)
+  const omittedEnvRes = await run(["gate", "pre-pr", "--gate", "G10"], { cwd, host, now: () => fixedMs });
+  expect(omittedEnvRes.code).toBe(1);
 });

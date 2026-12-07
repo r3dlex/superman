@@ -1,0 +1,1468 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, test } from "vitest";
+import {
+  detectSourceIgnoreRange,
+  evaluateFullCorpusDuplication,
+  validateJscpdConfig,
+  validateJscpdReport,
+} from "../src/gates/jscpd.ts";
+import { responderHost } from "./support/execHost.ts";
+
+const dirs: string[] = [];
+
+afterAll(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function makeWorkspace(files: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), "superman-jscpd-"));
+  dirs.push(dir);
+  for (const [rel, content] of Object.entries(files)) {
+    const full = join(dir, rel);
+    mkdirSync(join(full, ".."), { recursive: true });
+    writeFileSync(full, content, "utf8");
+  }
+  return dir;
+}
+
+function validReport(
+  snapshot: string,
+  overrides?: Partial<{
+    sources: number;
+    lines: number;
+    tokens: number;
+    duplicatedLines: number;
+    duplicatedTokens: number;
+    percentage: number;
+    percentageTokens: number;
+    clones: Record<string, unknown>[];
+    detectionDate: string;
+  }>,
+) {
+  const sources = overrides?.sources ?? 2;
+  const lines = overrides?.lines ?? 40;
+  const tokens = overrides?.tokens ?? 200;
+  const duplicatedLines = overrides?.duplicatedLines ?? 0;
+  const duplicatedTokens = overrides?.duplicatedTokens ?? 0;
+  const percentage = overrides?.percentage ?? (lines ? Number(((100 * duplicatedLines) / lines).toFixed(2)) : 0);
+  const percentageTokens =
+    overrides?.percentageTokens ?? (tokens ? Number(((100 * duplicatedTokens) / tokens).toFixed(2)) : 0);
+  const clones = overrides?.clones ?? [];
+  const total = {
+    clones: clones.length,
+    duplicatedLines,
+    duplicatedTokens,
+    lines,
+    newClones: 0,
+    newDuplicatedLines: 0,
+    percentage,
+    percentageTokens,
+    sources,
+    tokens,
+  };
+  return {
+    duplicates: clones,
+    statistics: {
+      detectionDate: overrides?.detectionDate ?? new Date().toISOString(),
+      formats: sources === 0 ? {} : { typescript: { ...total } },
+      total,
+    },
+    _snapshot: snapshot,
+  };
+}
+
+describe("G5 jscpd config, ignore-range detection, and full-corpus report validation", () => {
+  test("validates .jscpd.json clone floors and refuses threshold or ignore fields", () => {
+    expect(validateJscpdConfig({ minTokens: 50, minLines: 5 }, { minTokens: 50, minLines: 5 })).toEqual({
+      ok: true,
+      errors: [],
+    });
+    expect(validateJscpdConfig({ minTokens: 40, minLines: 5 }, { minTokens: 50, minLines: 5 }).ok).toBe(false);
+    expect(validateJscpdConfig({ minTokens: 50, minLines: 3 }, { minTokens: 50, minLines: 5 }).ok).toBe(false);
+    expect(validateJscpdConfig({ minTokens: 50, minLines: 5, threshold: 10 }, { minTokens: 50, minLines: 5 }).ok).toBe(
+      false,
+    );
+    expect(
+      validateJscpdConfig({ minTokens: 50, minLines: 5, ignore: ["src/**"] }, { minTokens: 50, minLines: 5 }).ok,
+    ).toBe(false);
+    expect(
+      validateJscpdConfig({ minTokens: 50, minLines: 5, ignorePattern: ["foo"] }, { minTokens: 50, minLines: 5 }).ok,
+    ).toBe(false);
+  });
+
+  test("detects source-level jscpd ignore ranges in line and block comments", () => {
+    expect(detectSourceIgnoreRange("const a = 1;\n")).toBe(false);
+    expect(detectSourceIgnoreRange('const s = "jscpd:ignore-start";\n')).toBe(false);
+    expect(detectSourceIgnoreRange("// jscpd:ignore-start\nconst a = 1;\n// jscpd:ignore-end\n")).toBe(true);
+    expect(detectSourceIgnoreRange("/* jscpd:ignore-start */\nconst a = 1;\n/* jscpd:ignore-end */\n")).toBe(true);
+    expect(detectSourceIgnoreRange("// jscpd:ignore-start\nconst a = 1;\n")).toBe(true);
+    expect(detectSourceIgnoreRange("// jscpd:ignore-end\nconst a = 1;\n")).toBe(true);
+    expect(detectSourceIgnoreRange("/* jscpd:ignore-start jscpd:ignore-end */\nconst a = 1;\n")).toBe(true);
+    expect(detectSourceIgnoreRange("/* jscpd:ignore-start\nconst a = 1;\n")).toBe(true);
+    expect(detectSourceIgnoreRange(readFileSync(new URL("../src/gates/jscpd.ts", import.meta.url), "utf8"))).toBe(
+      false,
+    );
+  });
+
+  test("rejects partial/undersized corpus, clipped percentage, and clone escaping corpus", () => {
+    const body = "export const a = 1;\n".repeat(10);
+    const snap = makeWorkspace({ "src/a.ts": body, "src/b.ts": body });
+    const partial = validReport(snap, { sources: 1 });
+    delete (partial as Record<string, unknown>)._snapshot;
+    const partialRes = validateJscpdReport({
+      report: partial,
+      snapshot: snap,
+      corpusFiles: ["src/a.ts", "src/b.ts"],
+    });
+    expect(partialRes.ok).toBe(false);
+    if (!partialRes.ok) expect(partialRes.reason).toContain("corpus");
+
+    const clipped = validReport(snap, {
+      sources: 2,
+      lines: 20,
+      tokens: 120,
+      duplicatedLines: 10,
+      duplicatedTokens: 60,
+      percentage: 10,
+      percentageTokens: 50,
+    });
+    delete (clipped as Record<string, unknown>)._snapshot;
+    const clippedRes = validateJscpdReport({
+      report: clipped,
+      snapshot: snap,
+      corpusFiles: ["src/a.ts", "src/b.ts"],
+    });
+    expect(clippedRes.ok).toBe(false);
+    if (!clippedRes.ok) expect(clippedRes.reason).toContain("clipped");
+
+    const escaped = validReport(snap, {
+      sources: 2,
+      lines: 20,
+      tokens: 120,
+      duplicatedLines: 5,
+      duplicatedTokens: 50,
+      clones: [
+        {
+          firstFile: {
+            name: join(snap, "src/a.ts"),
+            start: 1,
+            end: 5,
+            startLoc: { line: 1, column: 1, position: 0 },
+            endLoc: { line: 5, column: 1, position: 80 },
+          },
+          secondFile: {
+            name: join(snap, "src/outside.ts"),
+            start: 1,
+            end: 5,
+            startLoc: { line: 1, column: 1, position: 0 },
+            endLoc: { line: 5, column: 1, position: 80 },
+          },
+          format: "typescript",
+          fragment: "export const a = 1;",
+          isNew: false,
+          kind: "exact",
+          lines: 5,
+          tokens: 50,
+        },
+      ],
+    });
+    writeFileSync(join(snap, "src/outside.ts"), body, "utf8");
+    delete (escaped as Record<string, unknown>)._snapshot;
+    const escapedRes = validateJscpdReport({
+      report: escaped,
+      snapshot: snap,
+      corpusFiles: ["src/a.ts", "src/b.ts"],
+    });
+    expect(escapedRes.ok).toBe(false);
+    if (!escapedRes.ok) expect(escapedRes.reason).toContain("escaped");
+  });
+
+  test("rejects changed-file clone against unchanged file and total-percentage regression, while honoring non-zero baseline", async () => {
+    const body = "export function duplicated(x: number): number {\n  return x + 1;\n}\n".repeat(4);
+    const snap = makeWorkspace({
+      ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
+      "src/changed.ts": body,
+      "src/unchanged.ts": body,
+    });
+    const clone = {
+      firstFile: {
+        name: join(snap, "src/changed.ts"),
+        start: 1,
+        end: 6,
+        startLoc: { line: 1, column: 1, position: 0 },
+        endLoc: { line: 6, column: 1, position: 80 },
+      },
+      secondFile: {
+        name: join(snap, "src/unchanged.ts"),
+        start: 1,
+        end: 6,
+        startLoc: { line: 1, column: 1, position: 0 },
+        endLoc: { line: 6, column: 1, position: 80 },
+      },
+      format: "typescript",
+      fragment: body.slice(0, 60),
+      isNew: false,
+      kind: "exact",
+      lines: 6,
+      tokens: 60,
+    };
+    const reportObj = validReport(snap, {
+      sources: 2,
+      lines: 24,
+      tokens: 160,
+      duplicatedLines: 6,
+      duplicatedTokens: 60,
+      percentage: 25,
+      percentageTokens: 37.5,
+      clones: [clone],
+    });
+    delete (reportObj as Record<string, unknown>)._snapshot;
+
+    const makeHost = () =>
+      responderHost(
+        [
+          [({ args }) => args.includes("--version"), { stdout: "jscpd 5.4.2\n" }],
+          [
+            ({ args }) => args.includes("jscpd"),
+            (call) => {
+              const outIdx = call.args.indexOf("--output");
+              const outDir = call.args[outIdx + 1];
+              mkdirSync(outDir, { recursive: true });
+              writeFileSync(join(outDir, "jscpd-report.json"), JSON.stringify(reportObj), "utf8");
+              return { status: 0, stdout: "" };
+            },
+          ],
+        ],
+        snap,
+      );
+
+    // Fails when total percentage 25% exceeds approved baseline 20%
+    const regressed = await evaluateFullCorpusDuplication({
+      snapshot: snap,
+      corpusFiles: ["src/changed.ts", "src/unchanged.ts"],
+      expectedVersion: "5.4.2",
+      baselinePct: 20,
+      host: makeHost().host,
+    });
+    expect(regressed.ok).toBe(false);
+    if (!regressed.ok) {
+      expect(regressed.reason).toContain("regression");
+      expect(regressed.toolVersion).toBe("5.4.2");
+    }
+
+    // Fails when total percentage 25% exceeds approved baseline 0% (guards nullish coalescing against ||)
+    const zeroBaselineRegressed = await evaluateFullCorpusDuplication({
+      snapshot: snap,
+      corpusFiles: ["src/changed.ts", "src/unchanged.ts"],
+      expectedVersion: "5.4.2",
+      baselinePct: 0,
+      host: makeHost().host,
+    });
+    expect(zeroBaselineRegressed).toEqual({
+      ok: false,
+      kind: "policy-refusal",
+      reason: "G5: full-corpus duplication regression 25% > approved 0%",
+      toolVersion: "5.4.2",
+    });
+
+    // Passes when measured baseline is 25% (does NOT replace measured baseline with universal 0%!)
+    const nonZeroBaseline = await evaluateFullCorpusDuplication({
+      snapshot: snap,
+      corpusFiles: ["src/changed.ts", "src/unchanged.ts"],
+      expectedVersion: "5.4.2",
+      baselinePct: 25,
+      host: makeHost().host,
+    });
+    expect(nonZeroBaseline.ok).toBe(true);
+    if (nonZeroBaseline.ok) {
+      expect(nonZeroBaseline.percentage).toBe(25);
+      expect(nonZeroBaseline.clones).toHaveLength(1);
+      expect(nonZeroBaseline.clones[0]).toMatchObject({
+        firstFile: { name: "src/changed.ts", start: 1, end: 6 },
+        secondFile: { name: "src/unchanged.ts", start: 1, end: 6 },
+        lines: 6,
+        tokens: 60,
+      });
+      expect(nonZeroBaseline.toolVersion).toBe("5.4.2");
+    }
+  });
+
+  test("handles below-clone-floor small files via complexity control count and rejects missing report or wrong pin", async () => {
+    const snap = makeWorkspace({
+      ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
+      "src/small.ts": "export const x = 1;\n",
+      "src/big.ts": "export function big(a: number): number {\n  return a * 2;\n}\n".repeat(5),
+    });
+    const scanReport = validReport(snap, { sources: 1, lines: 15, tokens: 100 });
+    delete (scanReport as Record<string, unknown>)._snapshot;
+    const controlReport = {
+      summary: {
+        by: "complexity",
+        totalFiles: 2,
+        totalFolders: 1,
+        folders: [],
+        files: [
+          {
+            path: join(snap, "src/small.ts"),
+            format: "typescript",
+            bytes: 20,
+            complexity: 1,
+            duplicatedLines: 0,
+            duplicatedTokens: 0,
+            lines: 1,
+            tokens: 5,
+          },
+          {
+            path: join(snap, "src/big.ts"),
+            format: "typescript",
+            bytes: 250,
+            complexity: 5,
+            duplicatedLines: 0,
+            duplicatedTokens: 0,
+            lines: 15,
+            tokens: 100,
+          },
+        ],
+      },
+    };
+    const { host, calls } = responderHost(
+      [
+        [({ args }) => args.includes("--version"), { stdout: "jscpd 5.4.2\n" }],
+        [
+          ({ args }) => args.includes("--complexity"),
+          (call) => {
+            const outDir = call.args[call.args.indexOf("--output") + 1];
+            mkdirSync(outDir, { recursive: true });
+            writeFileSync(join(outDir, "jscpd-complexity.json"), JSON.stringify(controlReport), "utf8");
+            return { status: 0 };
+          },
+        ],
+        [
+          ({ args }) => args.includes("jscpd"),
+          (call) => {
+            const outDir = call.args[call.args.indexOf("--output") + 1];
+            mkdirSync(outDir, { recursive: true });
+            writeFileSync(join(outDir, "jscpd-report.json"), JSON.stringify(scanReport), "utf8");
+            return { status: 0 };
+          },
+        ],
+      ],
+      snap,
+    );
+    const okRes = await evaluateFullCorpusDuplication({
+      snapshot: snap,
+      corpusFiles: ["src/big.ts", "src/small.ts"],
+      expectedVersion: "5.4.2",
+      baselinePct: 0,
+      host,
+    });
+    expect(okRes.ok).toBe(true);
+    if (okRes.ok) {
+      expect(okRes.belowFloor).toEqual([{ file: "src/small.ts", tokens: 5, lines: 1 }]);
+      expect(okRes.sources).toBe(2);
+    }
+    const expectedMaxBytes = String(
+      Math.max(readFileSync(join(snap, "src/big.ts")).length, readFileSync(join(snap, "src/small.ts")).length),
+    );
+    const scanCall = calls.find(
+      (c) => c.args.includes("jscpd") && !c.args.includes("--version") && !c.args.includes("--complexity"),
+    );
+    const ctrlCall = calls.find((c) => c.args.includes("--complexity"));
+    expect(scanCall?.args[scanCall.args.indexOf("--max-size") + 1]).toBe(expectedMaxBytes);
+    expect(ctrlCall?.args[ctrlCall.args.indexOf("--max-size") + 1]).toBe(expectedMaxBytes);
+
+    const wrongPin = responderHost([[({ args }) => args.includes("--version"), { stdout: "jscpd 9.9.9\n" }]], snap);
+    const pinRes = await evaluateFullCorpusDuplication({
+      snapshot: snap,
+      corpusFiles: ["src/big.ts", "src/small.ts"],
+      expectedVersion: "5.4.2",
+      baselinePct: 0,
+      host: wrongPin.host,
+    });
+    expect(pinRes.ok).toBe(false);
+    if (!pinRes.ok) expect(pinRes.reason).toContain("pin");
+  });
+
+  test("refuses empty corpus, stale report reuse via outDir cleanup, stale detectionDate, and broken realpath in clone/control", async () => {
+    const body = "export const a = 1;\n".repeat(10);
+    const snap = makeWorkspace({
+      ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
+      "src/a.ts": body,
+    });
+
+    // Empty corpus must be policy-refusal
+    const emptyRes = await evaluateFullCorpusDuplication({
+      snapshot: snap,
+      corpusFiles: [],
+      expectedVersion: "5.4.2",
+      host: responderHost([], snap).host,
+    });
+    expect(emptyRes).toEqual({
+      ok: false,
+      kind: "policy-refusal",
+      reason: "G5: empty duplication corpus is forbidden",
+    });
+
+    // Pre-existing stale jscpd-report.json in outDir is removed before jscpd runs
+    const staleOutDir = join(snap, ".superman-ci", "duplication");
+    mkdirSync(staleOutDir, { recursive: true });
+    const oldReport = validReport(snap, { sources: 1, lines: 10, tokens: 60 });
+    delete (oldReport as Record<string, unknown>)._snapshot;
+    writeFileSync(join(staleOutDir, "jscpd-report.json"), JSON.stringify(oldReport), "utf8");
+    const noWriteHost = responderHost(
+      [
+        [({ args }) => args.includes("--version"), { stdout: "jscpd 5.4.2\n" }],
+        [({ args }) => args.includes("jscpd"), { status: 0, stdout: "" }],
+      ],
+      snap,
+    );
+    const missingAfterClean = await evaluateFullCorpusDuplication({
+      snapshot: snap,
+      corpusFiles: ["src/a.ts"],
+      expectedVersion: "5.4.2",
+      host: noWriteHost.host,
+    });
+    expect(missingAfterClean.ok).toBe(false);
+    if (!missingAfterClean.ok) {
+      expect(missingAfterClean.kind).toBe("incomplete-report");
+      expect(missingAfterClean.reason).toContain("missing jscpd-report.json");
+    }
+
+    // Stale detectionDate (< startedMs - 1000) is refused
+    const fixedNow = () => new Date("2026-12-07T12:00:00.000Z");
+    const staleDateReport = validReport(snap, {
+      sources: 1,
+      lines: 10,
+      tokens: 60,
+      detectionDate: "2026-12-07T11:59:58.000Z",
+    });
+    delete (staleDateReport as Record<string, unknown>)._snapshot;
+    const staleHost = responderHost(
+      [
+        [({ args }) => args.includes("--version"), { stdout: "jscpd 5.4.2\n" }],
+        [
+          ({ args }) => args.includes("jscpd"),
+          (call) => {
+            const outDir = call.args[call.args.indexOf("--output") + 1];
+            writeFileSync(join(outDir, "jscpd-report.json"), JSON.stringify(staleDateReport), "utf8");
+            return { status: 0 };
+          },
+        ],
+      ],
+      snap,
+    );
+    const staleRes = await evaluateFullCorpusDuplication({
+      snapshot: snap,
+      corpusFiles: ["src/a.ts"],
+      expectedVersion: "5.4.2",
+      host: staleHost.host,
+      now: fixedNow,
+    });
+    expect(staleRes.ok).toBe(false);
+    if (!staleRes.ok) {
+      expect(staleRes.kind).toBe("stale-report");
+      expect(staleRes.reason).toContain("stale");
+    }
+
+    // Exact freshness boundary (detectedMs === startedMs - 1000) passes
+    const exactBoundaryDateReport = validReport(snap, {
+      sources: 1,
+      lines: 10,
+      tokens: 60,
+      detectionDate: "2026-12-07T11:59:59.000Z",
+    });
+    delete (exactBoundaryDateReport as Record<string, unknown>)._snapshot;
+    const boundaryDateHost = responderHost(
+      [
+        [({ args }) => args.includes("--version"), { stdout: "jscpd 5.4.2\n" }],
+        [
+          ({ args }) => args.includes("jscpd"),
+          (call) => {
+            const outDir = call.args[call.args.indexOf("--output") + 1];
+            writeFileSync(join(outDir, "jscpd-report.json"), JSON.stringify(exactBoundaryDateReport), "utf8");
+            return { status: 0 };
+          },
+        ],
+      ],
+      snap,
+    );
+    const boundaryDateRes = await evaluateFullCorpusDuplication({
+      snapshot: snap,
+      corpusFiles: ["src/a.ts"],
+      expectedVersion: "5.4.2",
+      host: boundaryDateHost.host,
+      now: fixedNow,
+    });
+    expect(boundaryDateRes.ok).toBe(true);
+
+    // Nonexistent clone file path triggers catch -> incomplete-report (no uncaught throw)
+    const missingClonePath = validReport(snap, {
+      sources: 1,
+      lines: 10,
+      tokens: 60,
+      duplicatedLines: 5,
+      duplicatedTokens: 30,
+      clones: [
+        {
+          firstFile: {
+            name: join(snap, "src/nonexistent.ts"),
+            start: 1,
+            end: 5,
+            startLoc: { line: 1, column: 1, position: 0 },
+            endLoc: { line: 5, column: 1, position: 20 },
+          },
+          secondFile: {
+            name: join(snap, "src/a.ts"),
+            start: 1,
+            end: 5,
+            startLoc: { line: 1, column: 1, position: 0 },
+            endLoc: { line: 5, column: 1, position: 20 },
+          },
+          format: "typescript",
+          fragment: "export const a = 1;",
+          isNew: false,
+          kind: "exact",
+          lines: 5,
+          tokens: 30,
+        },
+      ],
+    });
+    delete (missingClonePath as Record<string, unknown>)._snapshot;
+    const missingCloneRes = validateJscpdReport({
+      report: missingClonePath,
+      snapshot: snap,
+      corpusFiles: ["src/a.ts"],
+    });
+    expect(missingCloneRes).toEqual({
+      ok: false,
+      kind: "incomplete-report",
+      reason: `G5: unreadable jscpd clone file path: ${join(snap, "src/nonexistent.ts")}`,
+    });
+
+    // Nonexistent file path in complexity control report triggers catch -> incomplete-report
+    const zeroSources = validReport(snap, { sources: 0, lines: 0, tokens: 0 });
+    delete (zeroSources as Record<string, unknown>)._snapshot;
+    const badCtrlHost = responderHost(
+      [
+        [({ args }) => args.includes("--version"), { stdout: "jscpd 5.4.2\n" }],
+        [
+          ({ args }) => args.includes("--complexity"),
+          (call) => {
+            const outDir = call.args[call.args.indexOf("--output") + 1];
+            mkdirSync(outDir, { recursive: true });
+            writeFileSync(
+              join(outDir, "jscpd-complexity.json"),
+              JSON.stringify({
+                summary: {
+                  by: "complexity",
+                  totalFiles: 1,
+                  totalFolders: 1,
+                  folders: [],
+                  files: [
+                    {
+                      path: join(snap, "src/does-not-exist.ts"),
+                      format: "typescript",
+                      bytes: 10,
+                      complexity: 1,
+                      duplicatedLines: 0,
+                      duplicatedTokens: 0,
+                      lines: 1,
+                      tokens: 5,
+                    },
+                  ],
+                },
+              }),
+              "utf8",
+            );
+            return { status: 0 };
+          },
+        ],
+        [
+          ({ args }) => args.includes("jscpd"),
+          (call) => {
+            const outDir = call.args[call.args.indexOf("--output") + 1];
+            writeFileSync(join(outDir, "jscpd-report.json"), JSON.stringify(zeroSources), "utf8");
+            return { status: 0 };
+          },
+        ],
+      ],
+      snap,
+    );
+    const badCtrlRes = await evaluateFullCorpusDuplication({
+      snapshot: snap,
+      corpusFiles: ["src/a.ts"],
+      expectedVersion: "5.4.2",
+      host: badCtrlHost.host,
+    });
+    expect(badCtrlRes).toEqual({
+      ok: false,
+      kind: "incomplete-report",
+      reason: `G5: unreadable jscpd control path: ${join(snap, "src/does-not-exist.ts")}`,
+      toolVersion: "5.4.2",
+    });
+  });
+
+  test("rejects malformed schemas, counter mismatches, bad clone bounds, and below-floor accounting discrepancies", () => {
+    expect(validateJscpdConfig(null, { minTokens: 50, minLines: 5 }).ok).toBe(false);
+
+    const body = "export const a = 1;\n".repeat(10);
+    const snap = makeWorkspace({
+      "src/a.ts": body,
+      "src/empty.ts": "",
+      "src/blank.ts": "   \n\t\n",
+      "src/notrail.ts": "const y = 2;",
+    });
+    expect(validateJscpdReport({ report: null, snapshot: snap, corpusFiles: ["src/a.ts"] })).toEqual({
+      ok: false,
+      kind: "incomplete-report",
+      reason: "G5: jscpd report is not a JSON object",
+    });
+    expect(validateJscpdReport({ report: {}, snapshot: snap, corpusFiles: ["src/a.ts"] })).toEqual({
+      ok: false,
+      kind: "incomplete-report",
+      reason: "G5: unknown jscpd reporter schema",
+    });
+    expect(
+      validateJscpdReport({ report: { duplicates: [], statistics: null }, snapshot: snap, corpusFiles: ["src/a.ts"] }),
+    ).toEqual({
+      ok: false,
+      kind: "incomplete-report",
+      reason: "G5: unknown jscpd reporter schema",
+    });
+
+    // Single-fault schema rejections (all other fields valid)
+    const baseValid = () => {
+      const r = validReport(snap, { sources: 1, lines: 10, tokens: 60 });
+      delete (r as Record<string, unknown>)._snapshot;
+      return r as Record<string, unknown>;
+    };
+    const schemaFaults: Record<string, unknown>[] = [
+      { ...baseValid(), extra: 1 },
+      { ...baseValid(), duplicates: "not-array" },
+      (() => {
+        const r = baseValid();
+        (r.statistics as Record<string, unknown>).detectionDate = "not-a-date";
+        return r;
+      })(),
+      (() => {
+        const r = baseValid();
+        (r.statistics as Record<string, unknown>).detectionDate = 2026;
+        return r;
+      })(),
+      (() => {
+        const r = baseValid();
+        const stats = r.statistics as { total: Record<string, unknown> };
+        stats.total = { ...stats.total, extra: 1 };
+        return r;
+      })(),
+      (() => {
+        const r = baseValid();
+        const stats = r.statistics as { formats: Record<string, unknown> };
+        stats.formats = { ...stats.formats, extra: {} };
+        return r;
+      })(),
+      (() => {
+        const r = baseValid();
+        const stats = r.statistics as { formats: { typescript: Record<string, unknown> } };
+        stats.formats.typescript = { ...stats.formats.typescript, extra: 1 };
+        return r;
+      })(),
+    ];
+    for (const badSchema of schemaFaults) {
+      expect(validateJscpdReport({ report: badSchema, snapshot: snap, corpusFiles: ["src/a.ts"] })).toEqual({
+        ok: false,
+        kind: "incomplete-report",
+        reason: "G5: unknown jscpd reporter schema",
+      });
+    }
+
+    const badFormatZero = validReport(snap, { sources: 0, lines: 0, tokens: 0 });
+    delete (badFormatZero as Record<string, unknown>)._snapshot;
+    (badFormatZero.statistics as Record<string, unknown>).formats = { extra: {} };
+    expect(validateJscpdReport({ report: badFormatZero, snapshot: snap, corpusFiles: [] })).toEqual({
+      ok: false,
+      kind: "incomplete-report",
+      reason: "G5: unknown jscpd reporter schema",
+    });
+
+    // Single-fault counter rejections (matching formats.typescript so ONLY the tested guard triggers)
+    const makeConsistent = (patch: Record<string, unknown>, sources = 1) => {
+      const r = validReport(snap, { sources, lines: sources ? 10 : 0, tokens: sources ? 60 : 0 });
+      delete (r as Record<string, unknown>)._snapshot;
+      Object.assign(r.statistics.total, patch);
+      if (sources > 0) {
+        Object.assign((r.statistics.formats as { typescript: Record<string, unknown> }).typescript, patch);
+      }
+      return r;
+    };
+    const basicCounterFaults: Record<string, unknown>[] = [
+      { tokens: 60.5 },
+      { duplicatedTokens: -1, percentageTokens: (100 * -1) / 60 },
+      { tokens: "60" },
+      { lines: 0, percentage: 0 },
+      { tokens: 0, percentageTokens: 0 },
+      { duplicatedLines: 11, percentage: 110 },
+      { duplicatedTokens: 61, percentageTokens: (100 * 61) / 60 },
+      { clones: 1 },
+      { newClones: 1 },
+      { newDuplicatedLines: 1 },
+    ];
+    for (const patch of basicCounterFaults) {
+      expect(validateJscpdReport({ report: makeConsistent(patch), snapshot: snap, corpusFiles: ["src/a.ts"] })).toEqual(
+        {
+          ok: false,
+          kind: "incomplete-report",
+          reason: "G5: invalid or ambiguous jscpd report counters",
+        },
+      );
+    }
+
+    const badFormatMismatch = validReport(snap, { sources: 1, lines: 10, tokens: 60 });
+    delete (badFormatMismatch as Record<string, unknown>)._snapshot;
+    (badFormatMismatch.statistics.formats as { typescript: { lines: number } }).typescript.lines = 999;
+    expect(validateJscpdReport({ report: badFormatMismatch, snapshot: snap, corpusFiles: ["src/a.ts"] })).toEqual({
+      ok: false,
+      kind: "incomplete-report",
+      reason: "G5: inconsistent jscpd format or percentage counters",
+    });
+
+    // Non-finite, non-number, zero-denominator, and high percentage / percentageTokens rejections
+    const zeroSourcesPctFaults: Record<string, unknown>[] = [
+      { percentage: Number.NaN, percentageTokens: 0 },
+      { percentage: 0, percentageTokens: Number.NaN },
+      { percentage: "0", percentageTokens: 0 },
+      { percentage: 0, percentageTokens: "0" },
+      { percentage: 50, percentageTokens: 0 },
+      { percentage: 0, percentageTokens: 50 },
+    ];
+    for (const patch of zeroSourcesPctFaults) {
+      expect(validateJscpdReport({ report: makeConsistent(patch, 0), snapshot: snap, corpusFiles: [] })).toEqual({
+        ok: false,
+        kind: "incomplete-report",
+        reason: "G5: inconsistent jscpd format or percentage counters",
+      });
+    }
+
+    for (const patch of [
+      { percentage: 50, percentageTokens: 0 },
+      { percentage: 0, percentageTokens: 50 },
+    ]) {
+      expect(validateJscpdReport({ report: makeConsistent(patch), snapshot: snap, corpusFiles: ["src/a.ts"] })).toEqual(
+        {
+          ok: false,
+          kind: "incomplete-report",
+          reason: "G5: inconsistent jscpd format or percentage counters",
+        },
+      );
+    }
+
+    // Exact PERCENT_TOLERANCE (0.0051) passing boundaries for clipped, percentage, and percentageTokens
+    const exactClipBoundary = makeConsistent({
+      lines: 100,
+      tokens: 200,
+      duplicatedLines: 10,
+      duplicatedTokens: 0,
+      percentage: 10 - 0.0051,
+      percentageTokens: 0,
+    });
+    expect(validateJscpdReport({ report: exactClipBoundary, snapshot: snap, corpusFiles: ["src/a.ts"] }).ok).toBe(true);
+
+    const exactHighBoundary = makeConsistent({
+      lines: 100,
+      tokens: 200,
+      duplicatedLines: 0,
+      duplicatedTokens: 0,
+      percentage: 0.0051,
+      percentageTokens: 0.0051,
+    });
+    expect(validateJscpdReport({ report: exactHighBoundary, snapshot: snap, corpusFiles: ["src/a.ts"] }).ok).toBe(true);
+
+    // Zero sources/lines/tokens valid with empty, whitespace-only, and below-floor files
+    const allZero = validReport(snap, { sources: 0, lines: 0, tokens: 0 });
+    delete (allZero as Record<string, unknown>)._snapshot;
+    const zeroOk = validateJscpdReport({
+      report: allZero,
+      snapshot: snap,
+      corpusFiles: ["src/empty.ts", "src/blank.ts", "src/notrail.ts"],
+      controlCounts: new Map([["src/notrail.ts", { tokens: 4, lines: 1 }]]),
+    });
+    expect(zeroOk.ok).toBe(true);
+    if (zeroOk.ok) {
+      expect(zeroOk.belowFloor).toEqual([
+        { file: "src/empty.ts", tokens: 0, lines: 0 },
+        { file: "src/blank.ts", tokens: 0, lines: 2 },
+        { file: "src/notrail.ts", tokens: 4, lines: 1 },
+      ]);
+    }
+
+    // Exact below-floor vs at-floor boundaries (minTokens=50, minLines=5)
+    const floorSnap = makeWorkspace({
+      "src/exact.ts": "export const a = 1;\n".repeat(5),
+      "src/lowtok.ts": "export const b = 2;\n".repeat(5),
+      "src/lowline.ts": "export const c = 3;\n".repeat(4),
+    });
+    const floorReport = validReport(floorSnap, { sources: 1, lines: 5, tokens: 50 });
+    delete (floorReport as Record<string, unknown>)._snapshot;
+    const floorRes = validateJscpdReport({
+      report: floorReport,
+      snapshot: floorSnap,
+      corpusFiles: ["src/exact.ts", "src/lowtok.ts", "src/lowline.ts"],
+      controlCounts: new Map([
+        ["src/exact.ts", { tokens: 50, lines: 5 }],
+        ["src/lowtok.ts", { tokens: 49, lines: 5 }],
+        ["src/lowline.ts", { tokens: 50, lines: 4 }],
+      ]),
+      floors: { minTokens: 50, minLines: 5 },
+    });
+    expect(floorRes.ok).toBe(true);
+    if (floorRes.ok) {
+      expect(floorRes.belowFloor).toEqual([
+        { file: "src/lowtok.ts", tokens: 49, lines: 5 },
+        { file: "src/lowline.ts", tokens: 50, lines: 4 },
+      ]);
+    }
+
+    // Missing non-empty file in controlCounts
+    expect(
+      validateJscpdReport({
+        report: allZero,
+        snapshot: snap,
+        corpusFiles: ["src/a.ts"],
+        controlCounts: new Map(),
+      }),
+    ).toEqual({
+      ok: false,
+      kind: "incomplete-report",
+      reason: "G5: jscpd control count omitted non-empty file src/a.ts",
+    });
+
+    // Source count mismatch after below-floor classification
+    expect(
+      validateJscpdReport({
+        report: allZero,
+        snapshot: snap,
+        corpusFiles: ["src/a.ts"],
+        controlCounts: new Map([["src/a.ts", { tokens: 100, lines: 10 }]]),
+      }),
+    ).toEqual({
+      ok: false,
+      kind: "incomplete-report",
+      reason: "G5: incomplete jscpd corpus counters: expected 1 sources, actual 0",
+    });
+
+    // Token and line totals disagree individually with above-floor files
+    for (const wrongTotals of [
+      validReport(snap, { sources: 1, lines: 99, tokens: 100 }),
+      validReport(snap, { sources: 1, lines: 10, tokens: 99 }),
+    ]) {
+      delete (wrongTotals as Record<string, unknown>)._snapshot;
+      expect(
+        validateJscpdReport({
+          report: wrongTotals,
+          snapshot: snap,
+          corpusFiles: ["src/a.ts", "src/notrail.ts"],
+          controlCounts: new Map([
+            ["src/a.ts", { tokens: 100, lines: 10 }],
+            ["src/notrail.ts", { tokens: 4, lines: 1 }],
+          ]),
+        }),
+      ).toEqual({
+        ok: false,
+        kind: "incomplete-report",
+        reason: "G5: scanned corpus token/line totals disagree with above-floor files",
+      });
+    }
+
+    // Bad clone entry schema, location schema, file identity, and location bounds (one fault at a time)
+    const makeCloneReport = (clone: Record<string, unknown>, totalOverrides?: { lines: number; tokens: number }) => {
+      const r = validReport(snap, {
+        sources: 1,
+        lines: totalOverrides?.lines ?? 10,
+        tokens: totalOverrides?.tokens ?? 60,
+        duplicatedLines: totalOverrides ? totalOverrides.lines : 5,
+        duplicatedTokens: totalOverrides ? totalOverrides.tokens : 30,
+        clones: [clone],
+      });
+      delete (r as Record<string, unknown>)._snapshot;
+      return r;
+    };
+    const validLoc = {
+      name: join(snap, "src/a.ts"),
+      start: 1,
+      end: 5,
+      startLoc: { line: 1, column: 1, position: 0 },
+      endLoc: { line: 5, column: 1, position: 20 },
+    };
+    const baseClone = {
+      firstFile: validLoc,
+      secondFile: validLoc,
+      format: "typescript",
+      fragment: "export const a = 1;",
+      isNew: false,
+      kind: "exact",
+      lines: 5,
+      tokens: 30,
+    };
+    for (const badClone of [
+      { ...baseClone, format: "javascript" },
+      { ...baseClone, kind: "fuzzy" },
+      { ...baseClone, isNew: true },
+      { ...baseClone, fragment: 123 },
+      { ...baseClone, lines: 0 },
+      { ...baseClone, tokens: 0 },
+      { ...baseClone, tokens: 61 },
+    ]) {
+      expect(
+        validateJscpdReport({
+          report: makeCloneReport(badClone),
+          snapshot: snap,
+          corpusFiles: ["src/a.ts"],
+        }),
+      ).toEqual({
+        ok: false,
+        kind: "incomplete-report",
+        reason: "G5: unknown jscpd clone schema",
+      });
+    }
+
+    for (const badLocSchema of [{}, { ...validLoc, extra: 1 }]) {
+      expect(
+        validateJscpdReport({
+          report: makeCloneReport({ ...baseClone, firstFile: badLocSchema }),
+          snapshot: snap,
+          corpusFiles: ["src/a.ts"],
+        }),
+      ).toEqual({
+        ok: false,
+        kind: "incomplete-report",
+        reason: "G5: invalid jscpd clone location schema",
+      });
+    }
+
+    for (const badIdentity of [
+      { ...validLoc, name: 123 },
+      { ...validLoc, name: "src/a.ts" },
+      { ...validLoc, start: 1.5 },
+      { ...validLoc, start: 0 },
+      { ...validLoc, end: 5.5 },
+      { ...validLoc, start: 5, end: 4 },
+    ]) {
+      expect(
+        validateJscpdReport({
+          report: makeCloneReport({ ...baseClone, firstFile: badIdentity }),
+          snapshot: snap,
+          corpusFiles: ["src/a.ts"],
+        }),
+      ).toEqual({
+        ok: false,
+        kind: "incomplete-report",
+        reason: "G5: invalid jscpd clone file identity",
+      });
+    }
+
+    const bodyByteLen = Buffer.byteLength(body, "utf8");
+    const bodyMaxLine = body.split("\n").length;
+    for (const badBounds of [
+      { ...validLoc, startLoc: { line: 1, column: 1, position: 0, extra: 1 } },
+      { ...validLoc, startLoc: { line: 1, column: -1, position: 0 } },
+      { ...validLoc, startLoc: { line: 1.5, column: 1, position: 0 } },
+      { ...validLoc, startLoc: { line: 0, column: 1, position: 0 } },
+      { ...validLoc, endLoc: { line: bodyMaxLine + 1, column: 1, position: 0 } },
+      { ...validLoc, endLoc: { line: 1, column: 1, position: bodyByteLen + 1 } },
+    ]) {
+      expect(
+        validateJscpdReport({
+          report: makeCloneReport({ ...baseClone, firstFile: badBounds }),
+          snapshot: snap,
+          corpusFiles: ["src/a.ts"],
+        }),
+      ).toEqual({
+        ok: false,
+        kind: "incomplete-report",
+        reason: "G5: invalid jscpd clone location bounds",
+      });
+    }
+
+    // Valid exact clone boundaries: lines=1, tokens=1=totalTokens, end=start, pt.line=maxLine, pt.position=source.length
+    const boundaryLoc = {
+      name: join(snap, "src/a.ts"),
+      start: 5,
+      end: 5,
+      startLoc: { line: 1, column: 0, position: 0 },
+      endLoc: { line: bodyMaxLine, column: 0, position: bodyByteLen },
+    };
+    const boundaryCloneRes = validateJscpdReport({
+      report: makeCloneReport(
+        { ...baseClone, firstFile: boundaryLoc, secondFile: boundaryLoc, lines: 1, tokens: 1 },
+        { lines: 1, tokens: 1 },
+      ),
+      snapshot: snap,
+      corpusFiles: ["src/a.ts"],
+    });
+    expect(boundaryCloneRes.ok).toBe(true);
+    if (boundaryCloneRes.ok) {
+      expect(boundaryCloneRes.clones).toHaveLength(1);
+      expect(boundaryCloneRes.clones[0]).toMatchObject({
+        firstFile: { name: "src/a.ts", start: 5, end: 5 },
+        secondFile: { name: "src/a.ts", start: 5, end: 5 },
+        lines: 1,
+        tokens: 1,
+      });
+    }
+  });
+
+  test("handles preflight, pin, scan, report-read, ratchet proposedPct, and complexity control error modes", async () => {
+    const noCfgSnap = makeWorkspace({ "src/a.ts": "export const a = 1;\n" });
+    expect(
+      await evaluateFullCorpusDuplication({
+        snapshot: noCfgSnap,
+        corpusFiles: ["src/a.ts"],
+        expectedVersion: "5.4.2",
+        host: responderHost([], noCfgSnap).host,
+      }),
+    ).toEqual({ ok: false, kind: "policy-refusal", reason: "G5: missing .jscpd.json" });
+
+    const badJsonSnap = makeWorkspace({ ".jscpd.json": "{bad", "src/a.ts": "export const a = 1;\n" });
+    expect(
+      await evaluateFullCorpusDuplication({
+        snapshot: badJsonSnap,
+        corpusFiles: ["src/a.ts"],
+        expectedVersion: "5.4.2",
+        host: responderHost([], badJsonSnap).host,
+      }),
+    ).toEqual({ ok: false, kind: "policy-refusal", reason: "G5: malformed .jscpd.json" });
+
+    const badCfgSnap = makeWorkspace({
+      ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5, threshold: 5 }),
+      "src/a.ts": "export const a = 1;\n",
+    });
+    expect(
+      await evaluateFullCorpusDuplication({
+        snapshot: badCfgSnap,
+        corpusFiles: ["src/a.ts"],
+        expectedVersion: "5.4.2",
+        host: responderHost([], badCfgSnap).host,
+      }),
+    ).toEqual({ ok: false, kind: "policy-refusal", reason: "G5: .jscpd.json must not own a duplication threshold" });
+
+    const ignoreSnap = makeWorkspace({
+      ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
+      "src/a.ts": "// jscpd:ignore-start\nexport const a = 1;\n",
+    });
+    expect(
+      await evaluateFullCorpusDuplication({
+        snapshot: ignoreSnap,
+        corpusFiles: ["src/a.ts"],
+        expectedVersion: "5.4.2",
+        host: responderHost([], ignoreSnap).host,
+      }),
+    ).toEqual({
+      ok: false,
+      kind: "policy-refusal",
+      reason: "G5: source-level jscpd ignore range is forbidden: src/a.ts",
+    });
+
+    const snap = makeWorkspace({
+      ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
+      "src/a.ts": "export const a = 1;\n".repeat(10),
+    });
+
+    const missingBin = responderHost([[() => true, { throwNotFound: true }]], snap);
+    const enoentRes = await evaluateFullCorpusDuplication({
+      snapshot: snap,
+      corpusFiles: ["src/a.ts"],
+      expectedVersion: "5.4.2",
+      host: missingBin.host,
+    });
+    expect(enoentRes).toEqual({ ok: false, kind: "missing-tool", reason: "G5: jscpd is missing" });
+
+    const badVerCmd = responderHost([[() => true, { status: 1 }]], snap);
+    const badVerRes = await evaluateFullCorpusDuplication({
+      snapshot: snap,
+      corpusFiles: ["src/a.ts"],
+      expectedVersion: "5.4.2",
+      host: badVerCmd.host,
+    });
+    expect(badVerRes).toEqual({ ok: false, kind: "failed-command", reason: "G5: jscpd --version failed" });
+
+    const scanFailHost = responderHost(
+      [
+        [({ args }) => args.includes("--version"), { stdout: "jscpd 5.4.2\n" }],
+        [({ args }) => args.includes("jscpd"), { status: 1 }],
+      ],
+      snap,
+    );
+    const scanFail = await evaluateFullCorpusDuplication({
+      snapshot: snap,
+      corpusFiles: ["src/a.ts"],
+      expectedVersion: "5.4.2",
+      host: scanFailHost.host,
+    });
+    expect(scanFail).toEqual({
+      ok: false,
+      kind: "failed-command",
+      reason: "G5: jscpd scan command failed",
+      toolVersion: "5.4.2",
+    });
+
+    const malformedReportHost = responderHost(
+      [
+        [({ args }) => args.includes("--version"), { stdout: "jscpd 5.4.2\n" }],
+        [
+          ({ args }) => args.includes("jscpd"),
+          (call) => {
+            writeFileSync(join(call.args[call.args.indexOf("--output") + 1], "jscpd-report.json"), "{bad", "utf8");
+            return { status: 0 };
+          },
+        ],
+      ],
+      snap,
+    );
+    expect(
+      await evaluateFullCorpusDuplication({
+        snapshot: snap,
+        corpusFiles: ["src/a.ts"],
+        expectedVersion: "5.4.2",
+        host: malformedReportHost.host,
+      }),
+    ).toEqual({
+      ok: false,
+      kind: "incomplete-report",
+      reason: "G5: malformed jscpd-report.json",
+      toolVersion: "5.4.2",
+    });
+
+    // Non-object report, missing statistics, non-string detectionDate, and non-number rawSources
+    const rawReportCases: Array<[string, string]> = [
+      ["null", "G5: jscpd report is not a JSON object"],
+      [JSON.stringify({ duplicates: [] }), "G5: unknown jscpd reporter schema"],
+      [JSON.stringify({ duplicates: [], statistics: {} }), "G5: unknown jscpd reporter schema"],
+      [
+        JSON.stringify({
+          duplicates: [],
+          statistics: { detectionDate: 2000, formats: {}, total: { sources: 1 } },
+        }),
+        "G5: unknown jscpd reporter schema",
+      ],
+    ];
+    for (const [bodyText, expectedReason] of rawReportCases) {
+      const h = responderHost(
+        [
+          [({ args }) => args.includes("--version"), { stdout: "jscpd 5.4.2\n" }],
+          [
+            ({ args }) => args.includes("jscpd"),
+            (call) => {
+              writeFileSync(join(call.args[call.args.indexOf("--output") + 1], "jscpd-report.json"), bodyText, "utf8");
+              return { status: 0 };
+            },
+          ],
+        ],
+        snap,
+      );
+      expect(
+        await evaluateFullCorpusDuplication({
+          snapshot: snap,
+          corpusFiles: ["src/a.ts"],
+          expectedVersion: "5.4.2",
+          host: h.host,
+          now: () => new Date("2026-12-07T12:00:00.000Z"),
+        }),
+      ).toEqual({
+        ok: false,
+        kind: "incomplete-report",
+        reason: expectedReason,
+        toolVersion: "5.4.2",
+      });
+    }
+
+    // String sources ("0") must NOT trigger complexity control command
+    const stringSourcesReport = validReport(snap, { sources: 1, lines: 10, tokens: 60 });
+    delete (stringSourcesReport as Record<string, unknown>)._snapshot;
+    (stringSourcesReport.statistics.total as Record<string, unknown>).sources = "0";
+    const stringSourcesHost = responderHost(
+      [
+        [({ args }) => args.includes("--version"), { stdout: "jscpd 5.4.2\n" }],
+        [
+          ({ args }) => args.includes("jscpd"),
+          (call) => {
+            writeFileSync(
+              join(call.args[call.args.indexOf("--output") + 1], "jscpd-report.json"),
+              JSON.stringify(stringSourcesReport),
+              "utf8",
+            );
+            return { status: 0 };
+          },
+        ],
+      ],
+      snap,
+    );
+    const stringSourcesRes = await evaluateFullCorpusDuplication({
+      snapshot: snap,
+      corpusFiles: ["src/a.ts"],
+      expectedVersion: "5.4.2",
+      host: stringSourcesHost.host,
+    });
+    expect(stringSourcesHost.calls.filter((c) => c.args.includes("--complexity"))).toHaveLength(0);
+    expect(stringSourcesRes).toEqual({
+      ok: false,
+      kind: "incomplete-report",
+      reason: "G5: partial/undersized jscpd corpus: expected 1 sources, got 0",
+      toolVersion: "5.4.2",
+    });
+
+    // Forged proposedPct vs matching proposedPct
+    const okReport = validReport(snap, { sources: 1, lines: 10, tokens: 60 });
+    delete (okReport as Record<string, unknown>)._snapshot;
+    const makeOkHost = () =>
+      responderHost(
+        [
+          [({ args }) => args.includes("--version"), { stdout: "jscpd 5.4.2\n" }],
+          [
+            ({ args }) => args.includes("jscpd"),
+            (call) => {
+              writeFileSync(
+                join(call.args[call.args.indexOf("--output") + 1], "jscpd-report.json"),
+                JSON.stringify(okReport),
+                "utf8",
+              );
+              return { status: 0 };
+            },
+          ],
+        ],
+        snap,
+      ).host;
+    const forgedProposed = await evaluateFullCorpusDuplication({
+      snapshot: snap,
+      corpusFiles: ["src/a.ts"],
+      expectedVersion: "5.4.2",
+      proposedPct: 1,
+      host: makeOkHost(),
+    });
+    expect(forgedProposed).toEqual({
+      ok: false,
+      kind: "policy-refusal",
+      reason: "G5: forged proposed jscpdPct 1 != measured 0",
+      toolVersion: "5.4.2",
+    });
+    expect(
+      (
+        await evaluateFullCorpusDuplication({
+          snapshot: snap,
+          corpusFiles: ["src/a.ts"],
+          expectedVersion: "5.4.2",
+          proposedPct: 0,
+          host: makeOkHost(),
+        })
+      ).ok,
+    ).toBe(true);
+
+    // Complexity control failures using a below-floor file so skipped guards would otherwise pass
+    const smallSnap = makeWorkspace({
+      ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
+      "src/small.ts": "export const s = 1;\n",
+      "src/outside.ts": "export const z = 1;\n",
+    });
+    const zeroReport = validReport(smallSnap, { sources: 0, lines: 0, tokens: 0 });
+    delete (zeroReport as Record<string, unknown>)._snapshot;
+    const validSmallEntry = {
+      path: join(smallSnap, "src/small.ts"),
+      format: "typescript",
+      bytes: 20,
+      complexity: 1,
+      duplicatedLines: 0,
+      duplicatedTokens: 0,
+      lines: 1,
+      tokens: 5,
+    };
+    const outsideEntry = { ...validSmallEntry, path: join(smallSnap, "src/outside.ts") };
+    const writeControlJson = (d: string, content: string) => {
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, "jscpd-complexity.json"), content, "utf8");
+    };
+    const ctrlModes: Array<[(outDir: string) => { status: number; stdout?: string }, string]> = [
+      [
+        (d) => {
+          writeControlJson(
+            d,
+            JSON.stringify({
+              summary: { by: "complexity", totalFiles: 1, totalFolders: 1, folders: [], files: [validSmallEntry] },
+            }),
+          );
+          return { status: 1 };
+        },
+        "G5: jscpd complexity control command failed",
+      ],
+      [
+        (d) => {
+          writeControlJson(
+            d,
+            JSON.stringify({
+              summary: { by: "complexity", totalFiles: 1, totalFolders: 1, folders: [], files: [validSmallEntry] },
+            }),
+          );
+          return { status: 0, stdout: "x".repeat(1024 * 1024 + 1) };
+        },
+        "G5: jscpd complexity control command failed",
+      ],
+      [() => ({ status: 0 }), "G5: missing jscpd complexity control report"],
+      [
+        (d) => {
+          writeControlJson(d, "{bad");
+          return { status: 0 };
+        },
+        "G5: malformed jscpd complexity control report JSON",
+      ],
+      [
+        (d) => {
+          writeControlJson(d, "null");
+          return { status: 0 };
+        },
+        "G5: unknown jscpd control count schema",
+      ],
+      [
+        (d) => {
+          writeControlJson(
+            d,
+            JSON.stringify({
+              summary: {
+                by: "complexity",
+                totalFiles: 1,
+                totalFolders: 1,
+                folders: [],
+                files: [validSmallEntry],
+                extra: 1,
+              },
+            }),
+          );
+          return { status: 0 };
+        },
+        "G5: unknown jscpd control count schema",
+      ],
+      [
+        (d) => {
+          writeControlJson(
+            d,
+            JSON.stringify({
+              summary: { by: "other", totalFiles: 1, totalFolders: 1, folders: [], files: [validSmallEntry] },
+            }),
+          );
+          return { status: 0 };
+        },
+        "G5: unknown jscpd control count schema",
+      ],
+      [
+        (d) => {
+          writeControlJson(
+            d,
+            JSON.stringify({
+              summary: { by: "complexity", totalFiles: 1, totalFolders: 1, folders: [], files: "x" },
+            }),
+          );
+          return { status: 0 };
+        },
+        "G5: unknown jscpd control count schema",
+      ],
+      [
+        (d) => {
+          writeControlJson(
+            d,
+            JSON.stringify({
+              summary: { by: "complexity", totalFiles: 2, totalFolders: 1, folders: [], files: [validSmallEntry] },
+            }),
+          );
+          return { status: 0 };
+        },
+        "G5: unknown jscpd control count schema",
+      ],
+      ...[
+        { ...validSmallEntry, extra: 1 },
+        { ...validSmallEntry, format: "javascript" },
+        { ...validSmallEntry, path: 123 },
+        { ...validSmallEntry, path: "src/small.ts" },
+        { ...validSmallEntry, tokens: 5.5 },
+        { ...validSmallEntry, lines: 1.5 },
+      ].map((badEntry): [(outDir: string) => { status: number }, string] => [
+        (d) => {
+          writeControlJson(
+            d,
+            JSON.stringify({
+              summary: { by: "complexity", totalFiles: 1, totalFolders: 1, folders: [], files: [badEntry] },
+            }),
+          );
+          return { status: 0 };
+        },
+        "G5: invalid jscpd control entry schema",
+      ]),
+      [
+        (d) => {
+          writeControlJson(
+            d,
+            JSON.stringify({
+              summary: {
+                by: "complexity",
+                totalFiles: 2,
+                totalFolders: 1,
+                folders: [],
+                files: [validSmallEntry, outsideEntry],
+              },
+            }),
+          );
+          return { status: 0 };
+        },
+        "G5: jscpd control count named src/outside.ts outside corpus or twice",
+      ],
+      [
+        (d) => {
+          writeControlJson(
+            d,
+            JSON.stringify({
+              summary: {
+                by: "complexity",
+                totalFiles: 2,
+                totalFolders: 1,
+                folders: [],
+                files: [validSmallEntry, validSmallEntry],
+              },
+            }),
+          );
+          return { status: 0 };
+        },
+        "G5: jscpd control count named src/small.ts outside corpus or twice",
+      ],
+    ];
+    for (const [ctrlFn, expectedReason] of ctrlModes) {
+      const h = responderHost(
+        [
+          [({ args }) => args.includes("--version"), { stdout: "jscpd 5.4.2\n" }],
+          [({ args }) => args.includes("--complexity"), (call) => ctrlFn(call.args[call.args.indexOf("--output") + 1])],
+          [
+            ({ args }) => args.includes("jscpd"),
+            (call) => {
+              writeFileSync(
+                join(call.args[call.args.indexOf("--output") + 1], "jscpd-report.json"),
+                JSON.stringify(zeroReport),
+                "utf8",
+              );
+              return { status: 0 };
+            },
+          ],
+        ],
+        smallSnap,
+      );
+      const res = await evaluateFullCorpusDuplication({
+        snapshot: smallSnap,
+        corpusFiles: ["src/small.ts"],
+        expectedVersion: "5.4.2",
+        host: h.host,
+      });
+      expect(res).toEqual({
+        ok: false,
+        kind: "incomplete-report",
+        reason: expectedReason,
+        toolVersion: "5.4.2",
+      });
+    }
+  });
+});

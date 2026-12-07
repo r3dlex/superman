@@ -1,16 +1,24 @@
 import { expect, test } from "vitest";
-import { type CiProfile, ciProfileErrors, ciTemplate } from "../src/templates/ci.ts";
+import { run as runCli } from "../src/cli.ts";
+import type { ExecHost } from "../src/exec.ts";
+import { type CiProfile, ciProfileErrors, ciTemplate, requiredChecks } from "../src/templates/ci.ts";
 import { isLogin } from "../src/templates/identity.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
 
-const tools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: "2.9.8" };
+const tools: Record<string, string> = {
+  ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools,
+  deno: "2.9.8",
+};
 
 type Mutable = {
   version: number;
   repository: string;
   scheduleCron: string;
-  actions: { checkout: string };
+  actions: { checkout: string; uploadArtifact?: string };
   profiles: Record<string, unknown>[];
+  coverage?: unknown;
+  broadMutation?: unknown;
+  jobLocalTools?: unknown;
 };
 
 function profile(): Mutable {
@@ -168,6 +176,11 @@ test("a null platform entry is reported as an unknown platform", () => {
 test.each<[string, (value: Mutable) => void, string]>([
   ["a cron with a leading space", (value) => (value.scheduleCron = " 17 3 * * *"), "five-field cron"],
   ["a cron with trailing text", (value) => (value.scheduleCron = "17 3 * * * extra"), "five-field cron"],
+  ["a cron with minute 60", (value) => (value.scheduleCron = "60 3 * * *"), "five-field cron"],
+  ["a cron with hour 24", (value) => (value.scheduleCron = "17 24 * * *"), "five-field cron"],
+  ["a cron with out-of-range 99 99", (value) => (value.scheduleCron = "99 99 * * *"), "five-field cron"],
+  ["a cron with non-star day-of-week", (value) => (value.scheduleCron = "17 3 * * 0"), "five-field cron"],
+  ["an unpinned uploadArtifact SHA", (value) => (value.actions.uploadArtifact = "v7"), "actions.uploadArtifact"],
   [
     "a numeric hosted label",
     (value) => (value.profiles[0].runsOn = ["self-hosted", "ubuntu-24"]),
@@ -197,10 +210,11 @@ test("a hosted label buried in a longer label is not flagged", () => {
   expect(ciProfileErrors(value, tools)).toEqual([]);
 });
 
-test("a cron with a two-digit hour field is accepted", () => {
+test("a cron with a valid two-digit hour field and pinned uploadArtifact SHA is accepted", () => {
   const value = profile();
-  value.scheduleCron = "17 30 * * *";
-  expect(ciProfileErrors(value, tools).join("\n")).not.toContain("scheduleCron");
+  value.scheduleCron = "59 23 * * *";
+  value.actions.uploadArtifact = "b".repeat(40);
+  expect(ciProfileErrors(value, tools)).toEqual([]);
 });
 
 test("ciTemplate renders the platform comments and matrix platform lines", () => {
@@ -225,13 +239,26 @@ test("ciTemplate emits real runs-on group/labels and schedule guard on jobs.gate
   const gatesSection = rendered.slice(rendered.indexOf("  gates:"), rendered.indexOf("  nightly:"));
   const nightlySection = rendered.slice(rendered.indexOf("  nightly:"));
   expect(gatesSection).toContain("    if: github.event_name != 'schedule'\n");
+  expect(gatesSection).toContain(
+    `    env:\n      HEAD_REF: ${"$"}{{ github.head_ref || github.ref_name }}\n      SUPERMAN_LEG: ${"$"}{{ matrix.platform }}\n`,
+  );
+  expect(gatesSection).not.toContain("SUPERMAN_NIGHTLY_UNCACHED");
+  expect(gatesSection).toContain(
+    `          name: superman-receipt-${"$"}{{ github.run_id }}-${"$"}{{ github.run_attempt }}-${"$"}{{ github.sha }}-${"$"}{{ matrix.platform }}\n`,
+  );
   expect(gatesSection).toContain('            runnerGroup: "r3dlex-org/default"');
   expect(gatesSection).toContain(
-    "    runs-on:\n      group: ${{ matrix.runnerGroup }}\n      labels: ${{ matrix.runsOn }}\n",
+    `    runs-on:\n      group: ${"$"}{{ matrix.runnerGroup }}\n      labels: ${"$"}{{ matrix.runsOn }}\n`,
   );
   expect(nightlySection).toContain("    if: github.event_name == 'schedule'\n");
   expect(nightlySection).toContain(
-    "    runs-on:\n      group: ${{ matrix.runnerGroup }}\n      labels: ${{ matrix.runsOn }}\n",
+    `    env:\n      HEAD_REF: ${"$"}{{ github.head_ref || github.ref_name }}\n      SUPERMAN_LEG: ${"$"}{{ matrix.platform }}\n      SUPERMAN_NIGHTLY_UNCACHED: "true"\n`,
+  );
+  expect(nightlySection).toContain(
+    `          name: superman-receipt-${"$"}{{ github.run_id }}-${"$"}{{ github.run_attempt }}-${"$"}{{ github.sha }}-nightly-${"$"}{{ matrix.platform }}\n`,
+  );
+  expect(nightlySection).toContain(
+    `    runs-on:\n      group: ${"$"}{{ matrix.runnerGroup }}\n      labels: ${"$"}{{ matrix.runsOn }}\n`,
   );
 });
 
@@ -363,9 +390,533 @@ test("ciTemplate neutralizes newlines in comments and omits runnerGroup when abs
   delete value.profiles[0].runnerGroup;
   const rendered = ciTemplate(value as unknown as CiProfile);
   expect(rendered).not.toContain("runnerGroup: undefined");
-  expect(rendered).toContain("    runs-on: ${{ matrix.runsOn }}\n");
+  expect(rendered).toContain(`    runs-on: ${"$"}{{ matrix.runsOn }}\n`);
   expect(rendered).toContain("recorded 2026-11-30 next");
   expect(rendered).not.toContain("recorded 2026-11-30  next");
   expect(rendered).not.toContain("\n  injected:");
   expect(rendered).not.toContain("\nhost");
+});
+
+const SHA256_VALID = "a".repeat(64);
+const RUNNER_TEMP = `${"$"}{{ runner.temp }}`;
+
+function fullProfile(): Mutable {
+  return {
+    ...profile(),
+    coverage: {
+      minimum: { lines: 90, statements: 92, branches: 90, functions: 95 },
+      target: 100,
+    },
+    broadMutation: {
+      canonicalPlatform: "linux-x64",
+      weeklyCron: "15 4 * * 0",
+      nativeBoundaryChecks: true,
+    },
+    jobLocalTools: [
+      {
+        name: "trivy",
+        version: tools.trivy,
+        sha256: SHA256_VALID,
+        destDir: `${RUNNER_TEMP}/tools/trivy`,
+      },
+    ],
+  };
+}
+
+test("ciProfileErrors accepts valid optional coverage, broadMutation, and jobLocalTools fields", () => {
+  expect(ciProfileErrors(fullProfile(), tools)).toEqual([]);
+
+  const boundaries = fullProfile();
+  boundaries.coverage = {
+    minimum: { lines: 100, statements: 90, branches: 100, functions: 90 },
+    target: 100,
+  };
+  boundaries.broadMutation = {
+    canonicalPlatform: "linux-x64",
+    weeklyCron: "0 0 * * 6",
+    nativeBoundaryChecks: true,
+  };
+  boundaries.jobLocalTools = [];
+  expect(ciProfileErrors(boundaries, tools)).toEqual([]);
+
+  const maxCron = fullProfile();
+  maxCron.broadMutation = {
+    canonicalPlatform: "linux-x64",
+    weeklyCron: "59 23 * * 0",
+    nativeBoundaryChecks: true,
+  };
+  expect(ciProfileErrors(maxCron, tools)).toEqual([]);
+});
+
+test.each<[string, (value: Mutable) => void, string]>([
+  ["non-object coverage", (value) => (value.coverage = "90%"), "coverage must be an object"],
+  [
+    "non-100 coverage target",
+    (value) => (value.coverage = { minimum: { lines: 90, statements: 90, branches: 90, functions: 90 }, target: 95 }),
+    "coverage.target must be 100",
+  ],
+  ["missing coverage minimum", (value) => (value.coverage = { target: 100 }), "coverage.minimum must be an object"],
+  [
+    "lines floor below 90",
+    (value) =>
+      (value.coverage = { minimum: { lines: 89.9, statements: 90, branches: 90, functions: 90 }, target: 100 }),
+    "coverage.minimum.lines",
+  ],
+  [
+    "statements floor above 100",
+    (value) => (value.coverage = { minimum: { lines: 90, statements: 101, branches: 90, functions: 90 }, target: 100 }),
+    "coverage.minimum.statements",
+  ],
+  [
+    "branches NaN floor",
+    (value) =>
+      (value.coverage = { minimum: { lines: 90, statements: 90, branches: Number.NaN, functions: 90 }, target: 100 }),
+    "coverage.minimum.branches",
+  ],
+  [
+    "functions non-number floor",
+    (value) =>
+      (value.coverage = { minimum: { lines: 90, statements: 90, branches: 90, functions: "90" }, target: 100 }),
+    "coverage.minimum.functions",
+  ],
+  ["non-object broadMutation", (value) => (value.broadMutation = true), "broadMutation must be an object"],
+  [
+    "non-linux-x64 broadMutation platform",
+    (value) =>
+      (value.broadMutation = {
+        canonicalPlatform: "macos-arm64",
+        weeklyCron: "15 4 * * 0",
+        nativeBoundaryChecks: true,
+      }),
+    "broadMutation.canonicalPlatform must be linux-x64",
+  ],
+  [
+    "daily cron in broadMutation",
+    (value) =>
+      (value.broadMutation = { canonicalPlatform: "linux-x64", weeklyCron: "15 4 * * *", nativeBoundaryChecks: true }),
+    "broadMutation.weeklyCron must be a valid weekly cron",
+  ],
+  [
+    "minute 60 in broadMutation cron",
+    (value) =>
+      (value.broadMutation = { canonicalPlatform: "linux-x64", weeklyCron: "60 4 * * 0", nativeBoundaryChecks: true }),
+    "broadMutation.weeklyCron must be a valid weekly cron",
+  ],
+  [
+    "hour 24 in broadMutation cron",
+    (value) =>
+      (value.broadMutation = { canonicalPlatform: "linux-x64", weeklyCron: "15 24 * * 0", nativeBoundaryChecks: true }),
+    "broadMutation.weeklyCron must be a valid weekly cron",
+  ],
+  [
+    "dom non-star in broadMutation cron",
+    (value) =>
+      (value.broadMutation = { canonicalPlatform: "linux-x64", weeklyCron: "15 4 1 * 0", nativeBoundaryChecks: true }),
+    "broadMutation.weeklyCron must be a valid weekly cron",
+  ],
+  [
+    "month non-star in broadMutation cron",
+    (value) =>
+      (value.broadMutation = { canonicalPlatform: "linux-x64", weeklyCron: "15 4 * 1 0", nativeBoundaryChecks: true }),
+    "broadMutation.weeklyCron must be a valid weekly cron",
+  ],
+  [
+    "dow 7 in broadMutation cron",
+    (value) =>
+      (value.broadMutation = { canonicalPlatform: "linux-x64", weeklyCron: "15 4 * * 7", nativeBoundaryChecks: true }),
+    "broadMutation.weeklyCron must be a valid weekly cron",
+  ],
+  [
+    "non-string broadMutation cron",
+    (value) => (value.broadMutation = { canonicalPlatform: "linux-x64", weeklyCron: 123, nativeBoundaryChecks: true }),
+    "broadMutation.weeklyCron must be a valid weekly cron",
+  ],
+  [
+    "four-field broadMutation cron",
+    (value) =>
+      (value.broadMutation = { canonicalPlatform: "linux-x64", weeklyCron: "15 4 * 0", nativeBoundaryChecks: true }),
+    "broadMutation.weeklyCron must be a valid weekly cron",
+  ],
+  [
+    "non-digit minute in broadMutation cron",
+    (value) =>
+      (value.broadMutation = { canonicalPlatform: "linux-x64", weeklyCron: "ab 4 * * 0", nativeBoundaryChecks: true }),
+    "broadMutation.weeklyCron must be a valid weekly cron",
+  ],
+  [
+    "minute with trailing non-digit in broadMutation cron",
+    (value) =>
+      (value.broadMutation = { canonicalPlatform: "linux-x64", weeklyCron: "1a 4 * * 0", nativeBoundaryChecks: true }),
+    "broadMutation.weeklyCron must be a valid weekly cron",
+  ],
+  [
+    "minute with leading non-digit in broadMutation cron",
+    (value) =>
+      (value.broadMutation = { canonicalPlatform: "linux-x64", weeklyCron: "a1 4 * * 0", nativeBoundaryChecks: true }),
+    "broadMutation.weeklyCron must be a valid weekly cron",
+  ],
+  [
+    "non-digit hour in broadMutation cron",
+    (value) =>
+      (value.broadMutation = { canonicalPlatform: "linux-x64", weeklyCron: "15 cd * * 0", nativeBoundaryChecks: true }),
+    "broadMutation.weeklyCron must be a valid weekly cron",
+  ],
+  [
+    "hour with trailing non-digit in broadMutation cron",
+    (value) =>
+      (value.broadMutation = { canonicalPlatform: "linux-x64", weeklyCron: "15 1a * * 0", nativeBoundaryChecks: true }),
+    "broadMutation.weeklyCron must be a valid weekly cron",
+  ],
+  [
+    "hour with leading non-digit in broadMutation cron",
+    (value) =>
+      (value.broadMutation = { canonicalPlatform: "linux-x64", weeklyCron: "15 a1 * * 0", nativeBoundaryChecks: true }),
+    "broadMutation.weeklyCron must be a valid weekly cron",
+  ],
+  [
+    "dow with leading non-digit in broadMutation cron",
+    (value) =>
+      (value.broadMutation = { canonicalPlatform: "linux-x64", weeklyCron: "15 4 * * a0", nativeBoundaryChecks: true }),
+    "broadMutation.weeklyCron must be a valid weekly cron",
+  ],
+  [
+    "dow with trailing non-digit in broadMutation cron",
+    (value) =>
+      (value.broadMutation = { canonicalPlatform: "linux-x64", weeklyCron: "15 4 * * 0a", nativeBoundaryChecks: true }),
+    "broadMutation.weeklyCron must be a valid weekly cron",
+  ],
+  [
+    "broadMutation nativeBoundaryChecks false",
+    (value) =>
+      (value.broadMutation = { canonicalPlatform: "linux-x64", weeklyCron: "15 4 * * 0", nativeBoundaryChecks: false }),
+    "broadMutation.nativeBoundaryChecks must be true",
+  ],
+  ["non-array jobLocalTools", (value) => (value.jobLocalTools = "trivy"), "jobLocalTools must be an array"],
+  [
+    "non-object jobLocalTools entry",
+    (value) => (value.jobLocalTools = [null]),
+    "jobLocalTools entry must be an object",
+  ],
+  [
+    "blank jobLocalTools name",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: " ", version: tools.trivy, sha256: SHA256_VALID, destDir: `${RUNNER_TEMP}/trivy` },
+      ]),
+    "jobLocalTools: tool name is required",
+  ],
+  [
+    "duplicate jobLocalTools name",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "trivy", version: tools.trivy, sha256: SHA256_VALID, destDir: `${RUNNER_TEMP}/trivy` },
+        { name: "trivy", version: tools.trivy, sha256: SHA256_VALID, destDir: `${RUNNER_TEMP}/trivy-2` },
+      ]),
+    "duplicate jobLocalTools entry trivy",
+  ],
+  [
+    "unpinned jobLocalTools tool",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "unknown", version: "1.0.0", sha256: SHA256_VALID, destDir: `${RUNNER_TEMP}/unknown` },
+      ]),
+    "jobLocalTools: unknown has no reviewed pin in lock",
+  ],
+  [
+    "mismatched jobLocalTools version",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "trivy", version: "9.9.9", sha256: SHA256_VALID, destDir: `${RUNNER_TEMP}/trivy` },
+      ]),
+    "jobLocalTools: trivy 9.9.9 is not the reviewed",
+  ],
+  [
+    "blank jobLocalTools version",
+    (value) =>
+      (value.jobLocalTools = [{ name: "trivy", version: " ", sha256: SHA256_VALID, destDir: `${RUNNER_TEMP}/trivy` }]),
+    "jobLocalTools: trivy: version is required",
+  ],
+  [
+    "invalid jobLocalTools sha256",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "trivy", version: tools.trivy, sha256: "short", destDir: `${RUNNER_TEMP}/trivy` },
+      ]),
+    "jobLocalTools: trivy: sha256 must be a 64-character lowercase hex digest",
+  ],
+  [
+    "jobLocalTools sha256 with leading non-hex prefix",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "trivy", version: tools.trivy, sha256: `x${SHA256_VALID}`, destDir: `${RUNNER_TEMP}/trivy` },
+      ]),
+    "jobLocalTools: trivy: sha256 must be a 64-character lowercase hex digest",
+  ],
+  [
+    "jobLocalTools sha256 with trailing non-hex suffix",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "trivy", version: tools.trivy, sha256: `${SHA256_VALID}x`, destDir: `${RUNNER_TEMP}/trivy` },
+      ]),
+    "jobLocalTools: trivy: sha256 must be a 64-character lowercase hex digest",
+  ],
+  [
+    "global /usr/local jobLocalTools destDir",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "trivy", version: tools.trivy, sha256: SHA256_VALID, destDir: "/usr/local/bin/trivy" },
+      ]),
+    "jobLocalTools: trivy: destDir must be a safe job-local path under runner.temp",
+  ],
+  [
+    "home ~/ jobLocalTools destDir",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "trivy", version: tools.trivy, sha256: SHA256_VALID, destDir: "~/.local/trivy" },
+      ]),
+    "jobLocalTools: trivy: destDir must be a safe job-local path under runner.temp",
+  ],
+  [
+    "traversal in jobLocalTools destDir",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "trivy", version: tools.trivy, sha256: SHA256_VALID, destDir: `${RUNNER_TEMP}/../usr/local` },
+      ]),
+    "jobLocalTools: trivy: destDir must be a safe job-local path under runner.temp",
+  ],
+  [
+    "empty subpath in jobLocalTools destDir",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "trivy", version: tools.trivy, sha256: SHA256_VALID, destDir: `${RUNNER_TEMP}/` },
+      ]),
+    "jobLocalTools: trivy: destDir must be a safe job-local path under runner.temp",
+  ],
+  [
+    "nested expression in jobLocalTools destDir",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "trivy", version: tools.trivy, sha256: SHA256_VALID, destDir: `${RUNNER_TEMP}/${"$"}{{ env.X }}` },
+      ]),
+    "jobLocalTools: trivy: destDir must be a safe job-local path under runner.temp",
+  ],
+  [
+    "shell injection in jobLocalTools name",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "trivy;id", version: tools.trivy, sha256: SHA256_VALID, destDir: `${RUNNER_TEMP}/trivy` },
+      ]),
+    "jobLocalTools: invalid tool name",
+  ],
+  [
+    "uppercase jobLocalTools name",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "Trivy", version: tools.trivy, sha256: SHA256_VALID, destDir: `${RUNNER_TEMP}/trivy` },
+      ]),
+    "jobLocalTools: invalid tool name",
+  ],
+  [
+    "shell injection in jobLocalTools version",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "trivy", version: "0.69.3;id", sha256: SHA256_VALID, destDir: `${RUNNER_TEMP}/trivy` },
+      ]),
+    "jobLocalTools: trivy: version contains disallowed characters",
+  ],
+  [
+    "YAML comment injection in jobLocalTools version",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "trivy", version: "0.69.3 #evil", sha256: SHA256_VALID, destDir: `${RUNNER_TEMP}/trivy` },
+      ]),
+    "jobLocalTools: trivy: version contains disallowed characters",
+  ],
+  [
+    "leading double slash in jobLocalTools destDir",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "trivy", version: tools.trivy, sha256: SHA256_VALID, destDir: `${RUNNER_TEMP}//etc/trivy` },
+      ]),
+    "jobLocalTools: trivy: destDir must be a safe job-local path under runner.temp",
+  ],
+  [
+    "shell metacharacters in jobLocalTools destDir",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "trivy", version: tools.trivy, sha256: SHA256_VALID, destDir: `${RUNNER_TEMP}/tools$(id)` },
+      ]),
+    "jobLocalTools: trivy: destDir must be a safe job-local path under runner.temp",
+  ],
+  [
+    "closing expression brace in jobLocalTools destDir",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "trivy", version: tools.trivy, sha256: SHA256_VALID, destDir: `${RUNNER_TEMP}/tools}}` },
+      ]),
+    "jobLocalTools: trivy: destDir must be a safe job-local path under runner.temp",
+  ],
+  [
+    "YAML mapping/comment injection in jobLocalTools destDir",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "trivy", version: tools.trivy, sha256: SHA256_VALID, destDir: `${RUNNER_TEMP}/tools: #evil` },
+      ]),
+    "jobLocalTools: trivy: destDir must be a safe job-local path under runner.temp",
+  ],
+  [
+    "backslash in jobLocalTools destDir",
+    (value) =>
+      (value.jobLocalTools = [
+        { name: "trivy", version: tools.trivy, sha256: SHA256_VALID, destDir: `${RUNNER_TEMP}/tools\\trivy` },
+      ]),
+    "jobLocalTools: trivy: destDir must be a safe job-local path under runner.temp",
+  ],
+])("ciProfileErrors refuses %s", (_name, mutate, expected) => {
+  const value = fullProfile();
+  mutate(value);
+  expect(ciProfileErrors(value, tools).join("\n")).toContain(expected);
+});
+
+test("ciTemplate renders coverage floors/target, uncached three-platform nightly, broad-mutation canonical linux-x64 delegation, locked job-local tools, telemetry opt-out, and receipt uploads", () => {
+  const rendered = ciTemplate(fullProfile() as unknown as CiProfile);
+  expect(rendered).toContain('    - cron: "17 3 * * *"');
+  expect(rendered).toContain('    - cron: "15 4 * * 0"');
+  expect(rendered).toContain('env:\n  ARCHGATE_TELEMETRY: "0"\n');
+  expect(rendered).toContain('      SUPERMAN_COVERAGE_FLOOR_LINES: "90"');
+  expect(rendered).toContain('      SUPERMAN_COVERAGE_FLOOR_STATEMENTS: "92"');
+  expect(rendered).toContain('      SUPERMAN_COVERAGE_FLOOR_BRANCHES: "90"');
+  expect(rendered).toContain('      SUPERMAN_COVERAGE_FLOOR_FUNCTIONS: "95"');
+  expect(rendered).toContain('      SUPERMAN_COVERAGE_TARGET: "100"');
+  const gatesSection = rendered.slice(rendered.indexOf("  gates:"), rendered.indexOf("  nightly:"));
+  const nightlySection = rendered.slice(rendered.indexOf("  nightly:"), rendered.indexOf("  broad-mutation:"));
+  expect(gatesSection).toContain('      SUPERMAN_COVERAGE_FLOOR_LINES: "90"');
+  expect(gatesSection).not.toContain("SUPERMAN_NIGHTLY_UNCACHED");
+  expect(nightlySection).toContain('      SUPERMAN_NIGHTLY_UNCACHED: "true"');
+  expect(rendered).not.toContain("--uncached");
+  expect(rendered).not.toContain("--broad-mutation");
+  expect(rendered).not.toContain("superman tool verify");
+  expect(rendered).toContain("      - run: superman gate nightly --receipt .superman-ci/nightly.json");
+  expect(rendered).toContain("  broad-mutation:");
+  expect(rendered).toContain("    name: broad-mutation (linux-x64)");
+  expect(rendered).toContain("    if: github.event_name == 'schedule' && github.event.schedule == '15 4 * * 0'");
+  expect(rendered).toContain("    timeout-minutes: 120");
+  const broadJob = rendered.slice(
+    rendered.indexOf("  broad-mutation:"),
+    rendered.indexOf("  broad-mutation-boundary:"),
+  );
+  expect(broadJob).toContain(`    env:\n      HEAD_REF: ${"$"}{{ github.ref_name }}\n      SUPERMAN_LEG: linux-x64\n`);
+  expect(broadJob).toContain('      group: "r3dlex-org/default"');
+  expect(broadJob).toContain('      labels: ["self-hosted","Linux","X64","r3dlex-org"]');
+  expect(broadJob).toContain(
+    "      - run: superman gate nightly --broad-audit --receipt .superman-ci/broad-mutation.json",
+  );
+  expect(broadJob).toContain('          SUPERMAN_CANONICAL_PLATFORM: "linux-x64"');
+  expect(broadJob).toContain('          SUPERMAN_NATIVE_BOUNDARY_CHECKS: "true"');
+  expect(broadJob).toContain(
+    `          name: superman-receipt-${"$"}{{ github.run_id }}-${"$"}{{ github.run_attempt }}-${"$"}{{ github.sha }}-broad-mutation-linux-x64\n`,
+  );
+  const boundaryJob = rendered.slice(
+    rendered.indexOf("  broad-mutation-boundary:"),
+    rendered.indexOf("    # macos-arm64:"),
+  );
+  expect(boundaryJob).toContain("    needs: [broad-mutation]");
+  expect(boundaryJob).toContain(
+    `    env:\n      HEAD_REF: ${"$"}{{ github.head_ref || github.ref_name }}\n      SUPERMAN_LEG: ${"$"}{{ matrix.platform }}\n`,
+  );
+  expect(boundaryJob).toContain('            platform: "macos-arm64"');
+  expect(boundaryJob).toContain('            platform: "linux-arm64"');
+  expect(boundaryJob).not.toContain('            platform: "linux-x64"');
+  expect(boundaryJob).toContain(
+    "      - run: superman gate nightly --receipt .superman-ci/broad-mutation-boundary.json",
+  );
+  expect(boundaryJob).toContain('          SUPERMAN_CANONICAL_PLATFORM: "linux-x64"');
+  expect(boundaryJob).toContain(`          SUPERMAN_CANONICAL_RUN_ID: ${"$"}{{ github.run_id }}`);
+  expect(boundaryJob).toContain(`          SUPERMAN_CANONICAL_ATTEMPT: ${"$"}{{ github.run_attempt }}`);
+  expect(boundaryJob).toContain('          SUPERMAN_NATIVE_BOUNDARY_CHECKS: "true"');
+  expect(boundaryJob).toContain(
+    `          name: superman-receipt-${"$"}{{ github.run_id }}-${"$"}{{ github.run_attempt }}-${"$"}{{ github.sha }}-broad-mutation-boundary-${"$"}{{ matrix.platform }}\n`,
+  );
+  // Job-local tool step passes fields via env: and runs frozen/no-scripts pnpm install + checksum check
+  expect(rendered).toContain('          TOOL_NAME: "trivy"');
+  expect(rendered).toContain(`          TOOL_VERSION: "${tools.trivy}"`);
+  expect(rendered).toContain(`          TOOL_SHA256: "${SHA256_VALID}"`);
+  expect(rendered).toContain(`          TOOL_DEST: "${RUNNER_TEMP}/tools/trivy"`);
+  expect(rendered).toContain("          pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile");
+  expect(rendered).toContain("sha256sum -c -");
+  // Receipt artifact upload steps use SHA-pinned actions/upload-artifact with if: always()
+  expect(rendered).toMatch(/uses: actions\/upload-artifact@[a-f0-9]{40}\n {8}if: always\(\)/u);
+
+  // Security & policy invariants on rendered YAML
+  expect(rendered).not.toContain("continue-on-error: true");
+  expect(rendered).not.toContain("continue-on-error");
+  expect(rendered).not.toContain("pull_request_target");
+  expect(rendered).not.toMatch(/runs-on:\s*(?:ubuntu|macos|windows)-/iu);
+});
+
+test("every superman gate command emitted by ciTemplate parses cleanly in src/cli.ts", async () => {
+  const notARepoHost: ExecHost = {
+    Command: class {
+      spawn() {
+        return {
+          pid: 1,
+          stdout: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.close();
+            },
+          }),
+          stderr: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("fatal: not a git repository\n"));
+              controller.close();
+            },
+          }),
+          status: Promise.resolve({ code: 128, signal: null }),
+          kill() {},
+        };
+      }
+    } as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/nonexistent",
+  };
+  for (const candidate of [profile(), fullProfile()]) {
+    const rendered = ciTemplate(candidate as unknown as CiProfile);
+    const gateCommands = [...rendered.matchAll(/^\s*- run:\s*(superman gate [^\r\n]+)$/gmu)].map((m) => m[1] as string);
+    expect(gateCommands.length).toBeGreaterThanOrEqual(2);
+    for (const cmd of gateCommands) {
+      const argv = cmd.trim().split(/\s+/u).slice(1);
+      const res = await runCli(argv, { cwd: "/nonexistent", host: notARepoHost });
+      expect(res.stderr, cmd).not.toMatch(/^usage: superman/u);
+      expect(res.stderr, cmd).toBe(`gate ${argv[1]}: not a Git repository\n`);
+    }
+  }
+});
+
+test("ciTemplate omits runnerGroup on broad-mutation jobs when a platform lacks runnerGroup and skips broad jobs when linux-x64 is absent", () => {
+  const value = fullProfile();
+  delete value.profiles[1].runnerGroup;
+  const rendered = ciTemplate(value as unknown as CiProfile);
+  const broadSection = rendered.slice(rendered.indexOf("  broad-mutation:"));
+  expect(broadSection).toContain('    runs-on: ["self-hosted","Linux","X64","r3dlex-org"]');
+  expect(broadSection).not.toContain("runnerGroup: undefined");
+
+  const withoutX64 = fullProfile();
+  withoutX64.profiles = withoutX64.profiles.filter((entry) => entry.id !== "linux-x64");
+  const renderedWithoutX64 = ciTemplate(withoutX64 as unknown as CiProfile);
+  expect(renderedWithoutX64).not.toContain("  broad-mutation:");
+});
+
+test("requiredChecks derives the three native checks from the reviewed profile", () => {
+  expect(requiredChecks(profile() as unknown as CiProfile)).toEqual([
+    { workflow: ".github/workflows/superman.yml", job: "gates (macos-15)", app: "github-actions" },
+    { workflow: ".github/workflows/superman.yml", job: "gates (ubuntu-24.04)", app: "github-actions" },
+    { workflow: ".github/workflows/superman.yml", job: "gates (ubuntu-24.04-arm)", app: "github-actions" },
+  ]);
+});
+
+test("ciTemplate renders image digest and provenance comment when a platform declares an image", () => {
+  const value = profile();
+  value.profiles[1].image = { digest: "sha256:abc123", provenance: "signed-attestation" };
+  const rendered = ciTemplate(value as unknown as CiProfile);
+  expect(rendered).toContain("image sha256:abc123 (signed-attestation)");
 });

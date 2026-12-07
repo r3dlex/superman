@@ -5,6 +5,7 @@
 // schema and only after sorting every object key.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { nonEmptyText } from "./json.ts";
 import { readSchema, validateSchema } from "./schema.ts";
 
 export type ReplayOutcome = {
@@ -39,22 +40,44 @@ export type RefactorReplay = {
   candidateSha: string;
   commits: RefactorReplayCommit[];
 };
-type ReceiptStatus = "pass" | "n/a" | "unarmed" | "fail";
-type ResultKind = "unimplemented";
+export type InputIntegrityRecord = {
+  status: "pass" | "fail";
+  scope: "index" | "gate-inputs" | "whole-tree";
+  reason?: string;
+};
+type ReceiptStatus = "pass" | "n/a" | "unarmed" | "fail" | "deferred";
+export type ResultKind =
+  | "unimplemented"
+  | "missing-tool"
+  | "failed-command"
+  | "incomplete-report"
+  | "stale-report"
+  | "skipped-required-work"
+  | "policy-refusal"
+  | "critical-survivor"
+  | "mutation-survivor"
+  | "slow-lane-required"
+  | "deadline-exceeded";
 type ResultFields = {
   kind?: ResultKind;
   reason?: string;
+  delegatedTo?: string;
+  toolVersion?: string;
   target?: string;
   durationMs?: number;
   score?: number;
   baseScore?: number;
   survivors?: Record<string, unknown>[];
+  advisories?: Record<string, unknown>;
+  metrics?: Record<string, unknown>;
+  evidence?: Record<string, unknown>;
   cached?: { key: string; tier: "local" | "actions" | "remote"; producerSha?: string };
 };
-type ReceiptResult = { gate: string; status: ReceiptStatus } & ResultFields;
-export type Receipt = {
-  schema: "superman.receipt/1";
-  kind: "gate.pre-commit" | "gate.pre-pr" | "gate.ci" | "doctor" | "merge-ready";
+export type ReceiptResult = { gate: string; status: ReceiptStatus } & ResultFields;
+type ReceiptOptionalFields = {
+  stage?: "pre-commit" | "pre-pr" | "ci" | "nightly" | "scoped";
+  scope?: string[];
+  satisfiesFullBar?: boolean;
   repo?: string;
   baseSha?: string;
   headSha?: string;
@@ -63,7 +86,6 @@ export type Receipt = {
   branch?: string;
   prKind?: "spec" | "ticket" | "chore";
   tools?: Record<string, unknown>;
-  results: ReceiptResult[];
   unarmed?: { rule: string; reason: string }[];
   /** A pre-commit receipt is partial staged feedback, never the full bar. */
   feedback?: "partial" | "full";
@@ -75,7 +97,22 @@ export type Receipt = {
   behaviorReplay?: BehaviorReplay;
   /** G9 refactor commit-history replay evidence (spec §5.4). */
   refactorReplay?: RefactorReplay;
-  verdict: "pass" | "fail";
+  inputIntegrity?: InputIntegrityRecord;
+  profile?: Record<string, unknown>;
+  executionIdentity?: Record<string, unknown>;
+  runtimeIdentity?: Record<string, unknown>;
+  declarations?: Record<string, unknown>[];
+  coverage?: Record<string, unknown>;
+  quality?: Record<string, unknown>;
+  broadAudit?: Record<string, unknown>;
+  annotations?: string[];
+};
+
+export type Receipt = ReceiptOptionalFields & {
+  schema: "superman.receipt/1";
+  kind: "gate.pre-commit" | "gate.pre-pr" | "gate.ci" | "gate.nightly" | "doctor" | "merge-ready";
+  results: ReceiptResult[];
+  verdict: "pass" | "fail" | "deferred";
   startedAt: string;
   durationMs: number;
 };
@@ -83,75 +120,87 @@ export type ReceiptResultInput = {
   gate: string;
   status?: ReceiptStatus;
   applicable?: boolean;
-  evidence?: "missing-tool" | "missing-report";
-} & ResultFields;
-export type ReceiptInput = {
+  evidence?: "missing-tool" | "missing-report" | Record<string, unknown>;
+} & Omit<ResultFields, "evidence">;
+export type ReceiptInput = ReceiptOptionalFields & {
   kind: Receipt["kind"];
-  repo?: string;
-  baseSha?: string;
-  headSha?: string;
-  testedMergeSha?: string;
-  evaluatedSha?: string;
-  branch?: string;
-  prKind?: Receipt["prKind"];
-  tools?: Record<string, unknown>;
   results: ReceiptResultInput[];
-  unarmed?: { rule: string; reason: string }[];
-  feedback?: Receipt["feedback"];
-  exitCode?: Receipt["exitCode"];
-  mergeReady?: Record<string, unknown>;
-  behaviorReplay?: BehaviorReplay;
-  refactorReplay?: RefactorReplay;
   verdict?: Receipt["verdict"];
   startedAt: string;
   durationMs: number;
 };
 
 const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+const LEG_NAME = /^[a-z0-9][a-z0-9._-]*$/iu;
 
-function result(input: ReceiptResultInput): ReceiptResult {
-  const base = { gate: input.gate } as ReceiptResult;
-  const duration = input.durationMs === undefined ? {} : { durationMs: input.durationMs };
-  if (input.kind === "unimplemented") {
-    if (input.status !== undefined && input.status !== "fail") {
-      throw new Error(`${input.gate}: unimplemented cannot be reported as ${input.status}`);
-    }
-    if (!input.reason) throw new Error(`${input.gate}: unimplemented needs a reason`);
-    return { ...base, ...duration, status: "fail", kind: "unimplemented", reason: input.reason };
+function optionalResultFields(input: ReceiptResultInput): Record<string, unknown> {
+  const fields: Record<string, unknown> = {};
+  const keys = [
+    "kind",
+    "reason",
+    "delegatedTo",
+    "toolVersion",
+    "target",
+    "score",
+    "baseScore",
+    "survivors",
+    "advisories",
+    "metrics",
+    "cached",
+  ] as const;
+  for (const key of keys) {
+    if (input[key] !== undefined) fields[key] = input[key];
   }
-  if (input.evidence) {
-    if (input.status !== undefined && input.status !== "fail") {
-      throw new Error(`${input.gate}: ${input.evidence} cannot be reported as ${input.status}`);
-    }
-    return {
-      ...base,
-      ...duration,
-      status: "fail",
-      reason: input.evidence === "missing-tool" ? "missing tool" : "missing report",
-    };
+  if (typeof input.evidence === "object" && input.evidence !== null) fields.evidence = input.evidence;
+  return fields;
+}
+
+function assertSpecialStatus(
+  gate: string,
+  label: string,
+  actual: ReceiptStatus | undefined,
+  expected: ReceiptStatus,
+): void {
+  if (actual !== undefined && actual !== expected) {
+    throw new Error(`${gate}: ${label} cannot be reported as ${actual}`);
+  }
+}
+
+function specialResult(
+  input: ReceiptResultInput,
+  prefix: Pick<ReceiptResult, "gate" | "durationMs">,
+): ReceiptResult | undefined {
+  if (input.kind === "unimplemented") {
+    assertSpecialStatus(input.gate, "unimplemented", input.status, "fail");
+    const reason = nonEmptyText(input.reason);
+    if (!reason) throw new Error(`${input.gate}: unimplemented needs a reason`);
+    return { ...prefix, status: "fail", kind: "unimplemented", reason };
+  }
+  if (input.evidence === "missing-tool" || input.evidence === "missing-report") {
+    assertSpecialStatus(input.gate, input.evidence, input.status, "fail");
+    return { ...prefix, status: "fail", reason: input.evidence === "missing-tool" ? "missing tool" : "missing report" };
   }
   if (input.applicable === false) {
-    if (input.status !== undefined && input.status !== "n/a") {
-      throw new Error(`${input.gate}: a disabled gate cannot be reported as ${input.status}`);
-    }
-    if (!input.reason) throw new Error(`${input.gate}: a disabled gate needs a reason`);
-    return { ...base, ...duration, status: "n/a", reason: input.reason };
+    assertSpecialStatus(input.gate, "a disabled gate", input.status, "n/a");
+    const reason = nonEmptyText(input.reason);
+    if (!reason) throw new Error(`${input.gate}: a disabled gate needs a reason`);
+    return { ...prefix, status: "n/a", reason };
   }
+  return undefined;
+}
+
+const REASON_REQUIRED_STATUSES = new Set<ReceiptStatus>(["n/a", "unarmed", "deferred"]);
+
+function result(input: ReceiptResultInput): ReceiptResult {
+  const prefix: Pick<ReceiptResult, "gate" | "durationMs"> =
+    input.durationMs === undefined ? { gate: input.gate } : { gate: input.gate, durationMs: input.durationMs };
+  const special = specialResult(input, prefix);
+  if (special) return special;
   if (input.status === undefined) throw new Error(`${input.gate}: an applicable gate needs a status`);
-  if ((input.status === "n/a" || input.status === "unarmed") && !input.reason) {
+  if (REASON_REQUIRED_STATUSES.has(input.status) && !nonEmptyText(input.reason)) {
     throw new Error(`${input.gate}: ${input.status} needs a reason`);
   }
-  return {
-    ...base,
-    ...duration,
-    status: input.status,
-    ...(input.reason === undefined ? {} : { reason: input.reason }),
-    ...(input.target === undefined ? {} : { target: input.target }),
-    ...(input.score === undefined ? {} : { score: input.score }),
-    ...(input.baseScore === undefined ? {} : { baseScore: input.baseScore }),
-    ...(input.survivors === undefined ? {} : { survivors: input.survivors }),
-    ...(input.cached === undefined ? {} : { cached: input.cached }),
-  };
+  return { ...prefix, status: input.status, ...optionalResultFields(input) };
 }
 
 function identity(kind: Receipt["kind"], input: ReceiptInput): void {
@@ -159,7 +208,7 @@ function identity(kind: Receipt["kind"], input: ReceiptInput): void {
     const value = input[key];
     if (value !== undefined && !SHA.test(value)) throw new Error(`${key} is not a commit id`);
   }
-  if (kind !== "gate.pre-pr" && kind !== "gate.ci") return;
+  if (kind !== "gate.pre-pr" && kind !== "gate.ci" && kind !== "gate.nightly") return;
   for (const key of ["baseSha", "headSha", "testedMergeSha", "evaluatedSha"] as const) {
     if (input[key] === undefined) throw new Error(`${kind}: ${key} is required`);
   }
@@ -168,37 +217,120 @@ function identity(kind: Receipt["kind"], input: ReceiptInput): void {
   }
 }
 
+const OPTIONAL_RECEIPT_KEYS = [
+  "stage",
+  "scope",
+  "satisfiesFullBar",
+  "repo",
+  "baseSha",
+  "headSha",
+  "testedMergeSha",
+  "evaluatedSha",
+  "branch",
+  "prKind",
+  "tools",
+  "unarmed",
+  "feedback",
+  "exitCode",
+  "mergeReady",
+  "behaviorReplay",
+  "refactorReplay",
+  "inputIntegrity",
+  "profile",
+  "executionIdentity",
+  "runtimeIdentity",
+  "declarations",
+  "coverage",
+  "quality",
+  "broadAudit",
+  "annotations",
+] as const;
+
+function resolveVerdict(results: readonly ReceiptResult[], input: ReceiptInput): Receipt["verdict"] {
+  const hasFail = results.some((entry) => entry.status === "fail") || input.inputIntegrity?.status === "fail";
+  const hasDeferred = results.some((entry) => entry.status === "deferred");
+  const derived: Receipt["verdict"] = hasFail ? "fail" : hasDeferred ? "deferred" : "pass";
+  const verdict = input.verdict ?? derived;
+  if (verdict === "pass" && derived === "fail") throw new Error("a passing verdict cannot contain a failing result");
+  if (verdict === "pass" && derived === "deferred") {
+    throw new Error("a passing verdict cannot contain a deferred result");
+  }
+  if (verdict === "deferred" && (derived === "fail" || !hasDeferred)) {
+    throw new Error("a deferred verdict requires a deferred result and no failure");
+  }
+  if (verdict === "pass" && !results.some((entry) => entry.status === "pass")) {
+    throw new Error("a receipt with no passing result cannot pass");
+  }
+  return verdict;
+}
+
 export function createReceipt(input: ReceiptInput): Receipt {
   identity(input.kind, input);
   const results = input.results.map(result);
-  const derived: Receipt["verdict"] = results.some((entry) => entry.status === "fail") ? "fail" : "pass";
-  const verdict = input.verdict ?? derived;
-  if (verdict === "pass" && derived === "fail") throw new Error("a passing verdict cannot contain a failing result");
-  if (verdict === "pass" && (results.length === 0 || results.every((entry) => entry.status !== "pass"))) {
-    throw new Error("a receipt with no passing result cannot pass");
-  }
-  return {
+  const verdict = resolveVerdict(results, input);
+  const receipt: Record<string, unknown> = {
     schema: "superman.receipt/1",
     kind: input.kind,
-    ...(input.repo === undefined ? {} : { repo: input.repo }),
-    ...(input.baseSha === undefined ? {} : { baseSha: input.baseSha }),
-    ...(input.headSha === undefined ? {} : { headSha: input.headSha }),
-    ...(input.testedMergeSha === undefined ? {} : { testedMergeSha: input.testedMergeSha }),
-    ...(input.evaluatedSha === undefined ? {} : { evaluatedSha: input.evaluatedSha }),
-    ...(input.branch === undefined ? {} : { branch: input.branch }),
-    ...(input.prKind === undefined ? {} : { prKind: input.prKind }),
-    ...(input.tools === undefined ? {} : { tools: input.tools }),
     results,
-    ...(input.unarmed === undefined ? {} : { unarmed: input.unarmed }),
-    ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
-    ...(input.exitCode === undefined ? {} : { exitCode: input.exitCode }),
-    ...(input.mergeReady === undefined ? {} : { mergeReady: input.mergeReady }),
-    ...(input.behaviorReplay === undefined ? {} : { behaviorReplay: input.behaviorReplay }),
-    ...(input.refactorReplay === undefined ? {} : { refactorReplay: input.refactorReplay }),
     verdict,
     startedAt: input.startedAt,
     durationMs: input.durationMs,
   };
+  for (const key of OPTIONAL_RECEIPT_KEYS) {
+    if (input[key] !== undefined) receipt[key] = input[key];
+  }
+  return receipt as Receipt;
+}
+
+/** Formats the CI receipt artifact name bound to run, attempt, evaluated SHA, and leg (spec §5.5). */
+export function formatCiArtifactName(identity: {
+  runId: number;
+  attempt: number;
+  evaluatedSha: string;
+  leg: string;
+}): string {
+  if (!Number.isSafeInteger(identity.runId) || identity.runId < 1) {
+    throw new Error("CI artifact runId must be a positive integer");
+  }
+  if (!Number.isSafeInteger(identity.attempt) || identity.attempt < 1) {
+    throw new Error("CI artifact attempt must be a positive integer");
+  }
+  if (!SHA.test(identity.evaluatedSha)) {
+    throw new Error("CI artifact evaluatedSha must be a valid commit SHA");
+  }
+  if (!LEG_NAME.test(identity.leg)) {
+    throw new Error("CI artifact leg must be a safe platform/leg identifier");
+  }
+  return `superman-receipt-${identity.runId}-${identity.attempt}-${identity.evaluatedSha}-${identity.leg}`;
+}
+
+function escapeAnnotation(value: string): string {
+  return value.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+}
+
+function escapeAnnotationProperty(value: string): string {
+  return escapeAnnotation(value).replaceAll(":", "%3A").replaceAll(",", "%2C");
+}
+
+/** Formats GitHub Actions annotations for failing and deferred gates, preserving H/B/M identities. */
+export function formatCiAnnotations(
+  results: readonly ReceiptResult[],
+  context: { baseSha: string; headSha: string; testedMergeSha: string; leg: string },
+): string[] {
+  const hbm = escapeAnnotation(
+    `H=${context.headSha.slice(0, 12)} B=${context.baseSha.slice(0, 12)} M=${context.testedMergeSha.slice(0, 12)}`,
+  );
+  const leg = escapeAnnotationProperty(context.leg);
+  const lines: string[] = [];
+  for (const entry of results) {
+    if (entry.status !== "fail" && entry.status !== "deferred") continue;
+    const level = entry.status === "fail" ? "error" : "warning";
+    const title = `${escapeAnnotationProperty(entry.gate)} (${leg})`;
+    const meta = entry.target ? `file=${escapeAnnotationProperty(entry.target)},title=${title}` : `title=${title}`;
+    const body = escapeAnnotation(entry.reason ?? entry.status);
+    lines.push(`::${level} ${meta}::[${hbm}] ${body}`);
+  }
+  return lines;
 }
 
 export function sorted(value: unknown): unknown {
@@ -206,7 +338,7 @@ export function sorted(value: unknown): unknown {
   if (typeof value !== "object" || value === null) return value;
   return Object.fromEntries(
     Object.keys(value as Record<string, unknown>)
-      .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+      .sort()
       .map((key) => [key, sorted((value as Record<string, unknown>)[key])]),
   );
 }

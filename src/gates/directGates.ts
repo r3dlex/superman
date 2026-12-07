@@ -1,0 +1,857 @@
+/**
+ * Direct quality gates for `superman gate pre-pr|ci|nightly` (spec §5.4, §5.10):
+ * G1 Archgate (plus SUP-007 `.trivyignore` refusal), G2 Typecheck + supplemental
+ * `deno check` + Tests, G3 Knip, G7 Skills verify, G10 Biome (explicit errors +
+ * cohort-separated 15/50/4 advisories), G11 Trivy (local required + GC02 per-leg
+ * delegation), and G12 Wiki (GC01 declared unarmed/n/a until ticket 28).
+ */
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ExecHost, ExecResult } from "../exec.ts";
+import { matchesAny } from "../glob.ts";
+import { asObject, nonEmptyText } from "../json.ts";
+import type { ReceiptResultInput } from "../receipt.ts";
+import { runTool } from "../runTool.ts";
+import { runSkillsVerify } from "../skills.ts";
+import {
+  evaluateGateStatus,
+  type G11DelegationDeclaration,
+  type GateStatusDeclaration,
+  type RuleUnarmedDeclaration,
+  resolveG11Delegation,
+  validateRuleUnarmed,
+} from "./qualityPolicy.ts";
+
+export type DirectGateContext = {
+  root: string;
+  scanRoot: string;
+  baseSha: string;
+  stage: "pre-pr" | "ci" | "nightly";
+  leg: string;
+  host?: ExecHost;
+  env: Record<string, string | undefined>;
+  now: () => Date;
+  tools: Record<string, string>;
+  g11Delegations: readonly G11DelegationDeclaration[];
+  gateDeclarations: readonly GateStatusDeclaration[];
+  ruleDeclarations?: readonly RuleUnarmedDeclaration[];
+  sourceFiles?: readonly string[];
+  testFiles?: readonly string[];
+  typecheckArgv?: readonly string[];
+  testArgv?: readonly string[];
+  timeoutMs?: number;
+};
+
+type AdvisoryCohort = "product-runtime" | "bootstrap-rules" | "tests-fixtures" | "other";
+type AdvisoryFinding = {
+  file: string;
+  line: number | null;
+  rule: string;
+  cohort: AdvisoryCohort;
+  message: string;
+};
+
+const DEFAULT_TIMEOUT_MS = 120_000;
+const TRIVY_TIMEOUT_MS = 1_200_000;
+const TRIVY_FUTURE_SKEW_MS = 60_000;
+const DENO_CHECK_FLAGS = ["--no-config", "--no-lock", "--no-npm", "--no-remote"] as const;
+const HOMEBREW_DENO_BIN = "/opt/homebrew/bin/deno";
+const TRIVY_FORBIDDEN = /^(?:\.trivyignore|trivy\.(?:ya?ml|json|toml))/iu;
+const TSRS_FAST_FLAG = /--fast\b(?![\s"',=]*false)/u;
+const ADVISORY_RULES = new Set([
+  "lint/complexity/noExcessiveCognitiveComplexity",
+  "lint/complexity/noExcessiveLinesPerFunction",
+  "lint/complexity/useMaxParams",
+]);
+const KNIP_CATEGORIES = [
+  "binaries",
+  "catalog",
+  "catalogReferences",
+  "dependencies",
+  "devDependencies",
+  "duplicates",
+  "enumMembers",
+  "exports",
+  "namespaceMembers",
+  "optionalPeerDependencies",
+  "types",
+  "unlisted",
+  "unresolved",
+] as const;
+
+function stripAnsi(text: string): string {
+  const esc = String.fromCharCode(27);
+  return text.replace(new RegExp(`${esc}\\[[0-9;]*m`, "gu"), "");
+}
+
+function parseJsonObject(text: string): { ok: true; value: Record<string, unknown> } | { ok: false } {
+  const clean = stripAnsi(text);
+  try {
+    const value = JSON.parse(clean.slice(clean.indexOf("{"), clean.lastIndexOf("}") + 1)) as Record<string, unknown>;
+    return { ok: true, value };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function matchesVersionPin(output: string, expected: string): boolean {
+  const escaped = expected.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return new RegExp(`(?:^|[\\s:/])v?${escaped}(?=$|[\\s,);])`, "mu").test(stripAnsi(output));
+}
+
+function walkTrivyForbidden(dir: string, prefix: string, found: string[]): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory() && (entry.name === ".git" || entry.name === "node_modules")) continue;
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (TRIVY_FORBIDDEN.test(entry.name)) found.push(rel);
+    if (entry.isDirectory()) walkTrivyForbidden(join(dir, entry.name), rel, found);
+  }
+}
+
+function findTrivyIgnoreFiles(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  const found: string[] = [];
+  walkTrivyForbidden(dir, "", found);
+  return found.sort();
+}
+
+function failResult(
+  gate: string,
+  kind: ReceiptResultInput["kind"],
+  reason: string,
+  toolVersion?: string,
+): ReceiptResultInput {
+  return { gate, status: "fail", kind, reason, ...(toolVersion ? { toolVersion } : {}) };
+}
+
+function cleanTrivyEnv(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  const clean: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (!key.startsWith("TRIVY_") || key === "TRIVY_CACHE_DIR") clean[key] = value;
+  }
+  return clean;
+}
+
+function extractUnarmedRules(raw: unknown): string[] | undefined {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) return undefined;
+  const rules: string[] = [];
+  for (const item of raw) {
+    const direct = nonEmptyText(item);
+    if (direct) {
+      rules.push(direct);
+      continue;
+    }
+    const obj = asObject(item);
+    const named = nonEmptyText(obj?.rule) ?? nonEmptyText(obj?.ruleId);
+    if (!named) return undefined;
+    rules.push(named);
+  }
+  return rules;
+}
+
+function evaluateArchgateReport(check: ExecResult, ctx: DirectGateContext, toolVersion: string): ReceiptResultInput {
+  if (check.error) {
+    return failResult("G1", "failed-command", `G1: archgate failed: ${check.error.message}`, toolVersion);
+  }
+  const parsed = parseJsonObject(check.stdout);
+  if (!parsed.ok) {
+    return failResult("G1", "incomplete-report", "G1: archgate produced no valid JSON report", toolVersion);
+  }
+  const report = parsed.value;
+  const violations = report.totalViolations;
+  if (typeof report.pass !== "boolean" || typeof violations !== "number" || violations < 0) {
+    return failResult("G1", "incomplete-report", "G1: archgate produced no valid JSON report", toolVersion);
+  }
+  if (report.pass !== true || violations > 0) {
+    return failResult(
+      "G1",
+      "failed-command",
+      `G1: archgate check --strict reported pass=${String(report.pass)}, totalViolations=${violations}`,
+      toolVersion,
+    );
+  }
+  if (check.status !== 0) {
+    return failResult(
+      "G1",
+      "failed-command",
+      `G1: archgate check --strict exited ${String(check.status)}`,
+      toolVersion,
+    );
+  }
+  const unarmedRules = extractUnarmedRules(report.unarmed);
+  if (!unarmedRules) {
+    return failResult("G1", "incomplete-report", "G1: archgate report contains invalid unarmed entry", toolVersion);
+  }
+  if (unarmedRules.length === 0) return { gate: "G1", status: "pass", toolVersion };
+  const verdict = validateRuleUnarmed(unarmedRules, ctx.ruleDeclarations ?? [], { stage: ctx.stage, leg: ctx.leg });
+  if (!verdict.ok) {
+    return failResult("G1", "policy-refusal", `G1: ${verdict.errors.join("; ")}`, toolVersion);
+  }
+  return { gate: "G1", status: "pass", toolVersion, evidence: { unarmed: verdict.declared } };
+}
+
+/** G1: Strict Archgate check + SUP-007 `.trivyignore` refusal over `scanRoot`. */
+export async function runG1Archgate(ctx: DirectGateContext): Promise<ReceiptResultInput> {
+  const forbidden = findTrivyIgnoreFiles(ctx.scanRoot);
+  if (forbidden.length) {
+    return failResult(
+      "G1",
+      "policy-refusal",
+      `G1 (SUP-007): Trivy ignore/config files are forbidden: ${forbidden.join(", ")}`,
+    );
+  }
+  const cmd = ctx.env.ARCHGATE_BIN ? [ctx.env.ARCHGATE_BIN] : ["pnpm", "exec", "archgate"];
+  const env = { ...ctx.env, ARCHGATE_TELEMETRY: "0" };
+  const ver = await runTool(ctx.scanRoot, [...cmd, "--version"], { host: ctx.host, env }, DEFAULT_TIMEOUT_MS);
+  if (ver.error?.code === "ENOENT") return failResult("G1", "missing-tool", "G1: archgate is missing");
+  if (ver.error || ver.status !== 0) return failResult("G1", "failed-command", "G1: archgate --version failed");
+  const expected = ctx.tools.archgate;
+  if (expected && !matchesVersionPin(ver.stdout, expected)) {
+    return failResult(
+      "G1",
+      "policy-refusal",
+      `G1: archgate pin mismatch: expected ${expected}, actual ${ver.stdout.trim()}`,
+    );
+  }
+  const toolVersion = expected ?? stripAnsi(ver.stdout).trim();
+  const check = await runTool(
+    ctx.scanRoot,
+    [...cmd, "check", "--strict", "--output", "json"],
+    { host: ctx.host, env, timeoutMs: ctx.timeoutMs },
+    DEFAULT_TIMEOUT_MS,
+  );
+  return evaluateArchgateReport(check, ctx, toolVersion);
+}
+
+function validateBiomeComplexityRules(complexity: Record<string, unknown>): string | undefined {
+  const checks = [
+    ["noExcessiveCognitiveComplexity", "maxAllowedComplexity", 15],
+    ["noExcessiveLinesPerFunction", "maxLines", 50],
+    ["useMaxParams", "max", 4],
+  ] as const;
+  for (const [rule, opt, max] of checks) {
+    const decl = asObject(complexity[rule]);
+    if (!decl) return `G10: missing advisory rule ${rule}`;
+    if (decl.level !== "info") return `G10: advisory ${rule} must have level "info" (got ${String(decl.level)})`;
+    const opts = asObject(decl.options);
+    if (opts?.[opt] !== max) return `G10: advisory ${rule}.${opt} must stay ${max}`;
+    if (rule === "noExcessiveLinesPerFunction" && (opts.skipBlankLines !== false || opts.skipIifes !== false)) {
+      return `G10: advisory ${rule} must keep skipBlankLines=false and skipIifes=false`;
+    }
+  }
+  return undefined;
+}
+
+function validateBiomePolicy(biomeRaw: unknown): string | undefined {
+  const doc = asObject(biomeRaw);
+  const rules = asObject(asObject(doc?.linter)?.rules);
+  if (!rules) return "G10: biome.json missing linter.rules";
+  const suspicious = asObject(rules.suspicious);
+  if (!suspicious) return "G10: biome.json missing linter.rules.suspicious";
+  for (const rule of ["noExplicitAny", "noTsIgnore", "noImportCycles"]) {
+    if (suspicious[rule] !== "error") return `G10: Biome correctness rule suspicious.${rule} must be "error"`;
+  }
+  const complexity = asObject(rules.complexity);
+  if (!complexity) return "G10: biome.json missing linter.rules.complexity";
+  return validateBiomeComplexityRules(complexity);
+}
+
+function classifyAdvisoryCohort(file: string): AdvisoryCohort {
+  if (file.startsWith("src/")) return "product-runtime";
+  if (file.startsWith(".superman/") || file.startsWith(".archgate/")) return "bootstrap-rules";
+  if (file.startsWith("test/") || /\.test\.[cm]?[jt]sx?$/u.test(file) || file.includes("/test/"))
+    return "tests-fixtures";
+  return "other";
+}
+
+function extractDiagnosticPath(loc: Record<string, unknown> | undefined): string {
+  if (typeof loc?.path === "string") return loc.path;
+  return nonEmptyText(asObject(loc?.path)?.file) ?? "";
+}
+
+function positiveInt(value: unknown): number | undefined {
+  return Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : undefined;
+}
+
+function extractDiagnosticLine(loc: Record<string, unknown> | undefined): number | null {
+  const direct = positiveInt(loc?.line) ?? positiveInt(asObject(loc?.start)?.line);
+  if (direct !== undefined) return direct;
+  if (
+    Array.isArray(loc?.span) &&
+    typeof loc.span[0] === "number" &&
+    loc.span[0] >= 0 &&
+    typeof loc.sourceCode === "string"
+  ) {
+    return loc.sourceCode.slice(0, loc.span[0]).split("\n").length;
+  }
+  return null;
+}
+
+function extractDiagnosticMessage(diag: Record<string, unknown>): string {
+  if (typeof diag.message === "string") return diag.message;
+  if (typeof diag.description === "string") return diag.description;
+  if (Array.isArray(diag.message)) {
+    return diag.message
+      .map((part) => {
+        const content = asObject(part)?.content;
+        return typeof content === "string" ? content : "";
+      })
+      .join("");
+  }
+  return "";
+}
+
+function collectBiomeAdvisories(diagnostics: readonly Record<string, unknown>[]): Record<string, unknown> {
+  const byCohort: Record<AdvisoryCohort, Record<string, number>> = {
+    "product-runtime": {},
+    "bootstrap-rules": {},
+    "tests-fixtures": {},
+    other: {},
+  };
+  const findings: AdvisoryFinding[] = [];
+  for (const diag of diagnostics) {
+    const category = String(diag.category ?? "");
+    if (!ADVISORY_RULES.has(category)) continue;
+    const loc = asObject(diag.location);
+    const file = extractDiagnosticPath(loc);
+    const cohort = classifyAdvisoryCohort(file);
+    const rule = category.split("/").pop() ?? category;
+    byCohort[cohort][rule] = (byCohort[cohort][rule] ?? 0) + 1;
+    findings.push({
+      file,
+      line: extractDiagnosticLine(loc),
+      rule,
+      cohort,
+      message: extractDiagnosticMessage(diag),
+    });
+  }
+  return { byCohort, findings, total: findings.length, blocking: false };
+}
+
+function readBiomeConfig(dir: string): ReceiptResultInput | undefined {
+  const cfgPath = join(dir, "biome.json");
+  if (!existsSync(cfgPath)) return failResult("G10", "policy-refusal", "G10: missing biome.json");
+  let cfgRaw: unknown;
+  try {
+    cfgRaw = JSON.parse(readFileSync(cfgPath, "utf8"));
+  } catch {
+    return failResult("G10", "policy-refusal", "G10: malformed biome.json");
+  }
+  const policyErr = validateBiomePolicy(cfgRaw);
+  return policyErr ? failResult("G10", "policy-refusal", policyErr) : undefined;
+}
+
+async function verifyBiomePin(
+  ctx: DirectGateContext,
+): Promise<{ ok: true; toolVersion: string } | { ok: false; result: ReceiptResultInput }> {
+  const ver = await runTool(
+    ctx.scanRoot,
+    ["pnpm", "exec", "biome", "--version"],
+    { host: ctx.host, env: ctx.env },
+    DEFAULT_TIMEOUT_MS,
+  );
+  if (ver.error?.code === "ENOENT") {
+    return { ok: false, result: failResult("G10", "missing-tool", "G10: biome is missing") };
+  }
+  if (ver.error || ver.status !== 0) {
+    return { ok: false, result: failResult("G10", "failed-command", "G10: biome --version failed") };
+  }
+  const expected = ctx.tools.biome;
+  if (expected && !matchesVersionPin(ver.stdout, expected)) {
+    return {
+      ok: false,
+      result: failResult(
+        "G10",
+        "policy-refusal",
+        `G10: biome pin mismatch: expected ${expected}, actual ${ver.stdout.trim()}`,
+      ),
+    };
+  }
+  return { ok: true, toolVersion: expected ?? stripAnsi(ver.stdout).trim() };
+}
+
+function parseBiomeDiagnostics(rawDiagnostics: unknown[]): Record<string, unknown>[] | undefined {
+  const diags: Record<string, unknown>[] = [];
+  for (const item of rawDiagnostics) {
+    const obj = asObject(item);
+    if (!obj) return undefined;
+    diags.push(obj);
+  }
+  return diags;
+}
+
+/** G10: Biome correctness check with explicit error policy and cohort-separated 15/50/4 advisories. */
+export async function runG10Biome(ctx: DirectGateContext): Promise<ReceiptResultInput> {
+  const cfgErr = readBiomeConfig(ctx.scanRoot);
+  if (cfgErr) return cfgErr;
+  const pin = await verifyBiomePin(ctx);
+  if (!pin.ok) return pin.result;
+  const { toolVersion } = pin;
+  const run = await runTool(
+    ctx.scanRoot,
+    ["pnpm", "exec", "biome", "ci", "--reporter=json"],
+    { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
+    DEFAULT_TIMEOUT_MS,
+  );
+  if (run.error) return failResult("G10", "failed-command", `G10: biome ci failed: ${run.error.message}`, toolVersion);
+  const parsed = parseJsonObject(run.stdout);
+  if (!parsed.ok || !Array.isArray(parsed.value.diagnostics)) {
+    return failResult("G10", "incomplete-report", "G10: Biome produced no readable JSON report", toolVersion);
+  }
+  const diags = parseBiomeDiagnostics(parsed.value.diagnostics);
+  if (!diags) {
+    return failResult(
+      "G10",
+      "incomplete-report",
+      "G10: Biome report contains non-object diagnostic entry",
+      toolVersion,
+    );
+  }
+  const errors = diags.filter((item) => item.severity === "error" || item.severity === "fatal");
+  const advisories = collectBiomeAdvisories(diags);
+  if (errors.length) {
+    const summary = errors
+      .slice(0, 10)
+      .map(
+        (item) =>
+          `${String(item.category)} ${extractDiagnosticPath(asObject(item.location))}: ${extractDiagnosticMessage(item)}`,
+      )
+      .join("; ");
+    return {
+      gate: "G10",
+      status: "fail",
+      kind: "failed-command",
+      reason: `G10: ${errors.length} Biome error(s): ${summary}`,
+      toolVersion,
+      advisories,
+    };
+  }
+  if (run.status !== 0) {
+    return failResult("G10", "failed-command", `G10: biome ci exited ${String(run.status)}`, toolVersion);
+  }
+  return { gate: "G10", status: "pass", toolVersion, advisories };
+}
+
+function countTrivyFindings(results: readonly Record<string, unknown>[]): {
+  total: number;
+  bySeverity: Record<string, number>;
+} {
+  const bySeverity: Record<string, number> = {};
+  let total = 0;
+  for (const obj of results) {
+    for (const key of ["Vulnerabilities", "Secrets", "Misconfigurations"]) {
+      const items = obj[key];
+      if (!Array.isArray(items)) continue;
+      for (const item of items) {
+        const sev = nonEmptyText(asObject(item)?.Severity) ?? "UNKNOWN";
+        bySeverity[sev] = (bySeverity[sev] ?? 0) + 1;
+        total += 1;
+      }
+    }
+  }
+  return { total, bySeverity };
+}
+
+async function verifyTrivyPin(
+  ctx: DirectGateContext,
+  cmd: string,
+  env: Record<string, string | undefined>,
+): Promise<{ ok: true; version: string } | { ok: false; result: ReceiptResultInput }> {
+  const ver = await runTool(ctx.scanRoot, [cmd, "--version"], { host: ctx.host, env }, DEFAULT_TIMEOUT_MS);
+  if (ver.error?.code === "ENOENT") {
+    return { ok: false, result: failResult("G11", "missing-tool", `G11: local Trivy is missing (${cmd})`) };
+  }
+  if (ver.error || ver.status !== 0) {
+    return { ok: false, result: failResult("G11", "failed-command", "G11: trivy --version failed") };
+  }
+  const actual = /^Version:\s*(\S+)/mu.exec(stripAnsi(ver.stdout))?.[1];
+  const expected = ctx.tools.trivy;
+  if (!actual || (expected && actual !== expected)) {
+    return {
+      ok: false,
+      result: failResult(
+        "G11",
+        "policy-refusal",
+        `G11: Trivy pin mismatch: expected ${expected}, actual ${String(actual)}`,
+      ),
+    };
+  }
+  return { ok: true, version: actual };
+}
+
+function evaluateTrivyReport(
+  stdout: string,
+  exitStatus: number | null,
+  startedMs: number,
+  toolVersion: string,
+): ReceiptResultInput {
+  const parsed = parseJsonObject(stdout);
+  if (!parsed.ok) {
+    return failResult("G11", "incomplete-report", "G11: Trivy produced no readable JSON report", toolVersion);
+  }
+  const report = parsed.value;
+  const createdMs = Date.parse(String(report.CreatedAt ?? ""));
+  if (!Number.isFinite(createdMs)) {
+    return failResult("G11", "incomplete-report", "G11: Trivy report missing CreatedAt", toolVersion);
+  }
+  if (createdMs < startedMs - 1000 || createdMs > startedMs + TRIVY_FUTURE_SKEW_MS) {
+    return failResult(
+      "G11",
+      "stale-report",
+      `G11: stale or future-dated Trivy report (${new Date(createdMs).toISOString()})`,
+      toolVersion,
+    );
+  }
+  if (!Array.isArray(report.Results)) {
+    return failResult("G11", "incomplete-report", "G11: Trivy report missing Results array", toolVersion);
+  }
+  const entries = report.Results.map(asObject);
+  if (entries.some((entry) => entry === undefined)) {
+    return failResult("G11", "incomplete-report", "G11: Trivy report contains non-object Results entry", toolVersion);
+  }
+  const { total, bySeverity } = countTrivyFindings(entries as Record<string, unknown>[]);
+  if (total > 0) {
+    return failResult(
+      "G11",
+      "failed-command",
+      `G11: Trivy reported ${total} HIGH/CRITICAL finding(s): ${JSON.stringify(bySeverity)}`,
+      toolVersion,
+    );
+  }
+  if (exitStatus !== 0) {
+    return failResult("G11", "failed-command", `G11: trivy fs exited ${String(exitStatus)}`, toolVersion);
+  }
+  return { gate: "G11", status: "pass", toolVersion, metrics: { findings: 0, bySeverity } };
+}
+
+/** G11: Trivy vulnerability/secret/misconfig scan over `scanRoot` with GC02 per-leg delegation. */
+export async function runG11Trivy(ctx: DirectGateContext): Promise<ReceiptResultInput> {
+  if (!existsSync(join(ctx.scanRoot, "pnpm-lock.yaml"))) {
+    return failResult("G11", "policy-refusal", "G11: dependency scan requires pnpm-lock.yaml");
+  }
+  const forbidden = findTrivyIgnoreFiles(ctx.scanRoot);
+  if (forbidden.length) {
+    return failResult(
+      "G11",
+      "policy-refusal",
+      `G11 (SUP-007): Trivy ignore/config files are forbidden: ${forbidden.join(", ")}`,
+    );
+  }
+  const delegation = resolveG11Delegation(ctx.g11Delegations, { stage: ctx.stage, leg: ctx.leg });
+  if (!delegation.ok) return failResult("G11", "policy-refusal", delegation.reason);
+  if (delegation.mode === "delegated") {
+    return { gate: "G11", status: "n/a", delegatedTo: delegation.delegatedTo, reason: delegation.reason };
+  }
+  const cmd = ctx.env.TRIVY_BIN || "trivy";
+  const env = cleanTrivyEnv(ctx.env);
+  const pin = await verifyTrivyPin(ctx, cmd, env);
+  if (!pin.ok) return pin.result;
+  const startedMs = ctx.now().getTime();
+  const scanArgv = [
+    cmd,
+    "fs",
+    "--scanners",
+    "vuln,secret,misconfig",
+    "--severity",
+    "HIGH,CRITICAL",
+    "--include-dev-deps",
+    "--exit-code",
+    "1",
+    "--format",
+    "json",
+    "--timeout",
+    "15m",
+    ".",
+  ];
+  const run = await runTool(
+    ctx.scanRoot,
+    scanArgv,
+    { host: ctx.host, env, timeoutMs: ctx.timeoutMs },
+    TRIVY_TIMEOUT_MS,
+  );
+  if (run.error) return failResult("G11", "failed-command", `G11: trivy fs failed: ${run.error.message}`, pin.version);
+  return evaluateTrivyReport(run.stdout, run.status, startedMs, pin.version);
+}
+
+function resolveDenoPin(ctx: DirectGateContext): string | undefined {
+  const direct = nonEmptyText(ctx.tools.deno);
+  if (direct) return direct;
+  const assetsPath = join(ctx.scanRoot, ".superman/ci/tool-assets.json");
+  if (!existsSync(assetsPath)) return undefined;
+  const raw = readFileSync(assetsPath, "utf8");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    // Malformed tool-assets.json leaves parsed undefined.
+  }
+  const deno = asObject(asObject(parsed)?.deno);
+  return nonEmptyText(deno?.version);
+}
+
+function resolveDenoBin(ctx: DirectGateContext, denoPin: string | undefined): string | undefined {
+  const configured = nonEmptyText(ctx.env.SUPERMAN_DENO_BIN);
+  if (configured) return configured;
+  if (!denoPin) return undefined;
+  return existsSync(HOMEBREW_DENO_BIN) ? HOMEBREW_DENO_BIN : "deno";
+}
+
+async function runDenoTypecheck(ctx: DirectGateContext): Promise<ReceiptResultInput | undefined> {
+  const denoPin = resolveDenoPin(ctx);
+  const denoBin = resolveDenoBin(ctx, denoPin);
+  const sources = ctx.sourceFiles ?? [];
+  if (!denoBin || !sources.length) return undefined;
+  const ver = await runTool(ctx.scanRoot, [denoBin, "--version"], { host: ctx.host, env: ctx.env }, DEFAULT_TIMEOUT_MS);
+  if (ver.error?.code === "ENOENT") return failResult("G2", "missing-tool", `G2: deno runtime missing at ${denoBin}`);
+  if (ver.error || ver.status !== 0) return failResult("G2", "failed-command", "G2: deno --version failed");
+  const actual = /^deno\s+(\S+)/mu.exec(stripAnsi(ver.stdout))?.[1];
+  if (!actual || (denoPin && actual !== denoPin)) {
+    return failResult(
+      "G2",
+      "policy-refusal",
+      `G2: deno pin mismatch: expected ${String(denoPin)}, actual ${String(actual)}`,
+    );
+  }
+  const check = await runTool(
+    ctx.scanRoot,
+    [denoBin, "check", ...DENO_CHECK_FLAGS, ...sources],
+    { host: ctx.host, env: { ...ctx.env, NO_COLOR: "1" }, timeoutMs: ctx.timeoutMs },
+    DEFAULT_TIMEOUT_MS,
+  );
+  if (check.error || check.status !== 0) {
+    return failResult("G2", "failed-command", `G2: deno check failed\n${check.stdout}${check.stderr}`.trim(), actual);
+  }
+  return undefined;
+}
+
+async function runPrimaryTypecheck(ctx: DirectGateContext): Promise<ReceiptResultInput | undefined> {
+  if (ctx.env.TSRS_FAST !== undefined) {
+    return failResult("G2", "policy-refusal", "G2: TSRS_FAST must be unset; fast mode is forbidden");
+  }
+  const typecheckArgv = ctx.typecheckArgv ?? ["pnpm", "exec", "tsrs", "--noEmit"];
+  if (TSRS_FAST_FLAG.test(typecheckArgv.join(" "))) {
+    return failResult("G2", "policy-refusal", "G2: tsrs --fast is forbidden (SUP-006)");
+  }
+  const tcRun = await runTool(
+    ctx.scanRoot,
+    typecheckArgv,
+    { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
+    DEFAULT_TIMEOUT_MS,
+  );
+  if (tcRun.error?.code === "ENOENT") {
+    return failResult("G2", "missing-tool", `G2: missing typecheck tool ${typecheckArgv[0]}`);
+  }
+  if (tcRun.error || tcRun.status !== 0) {
+    return failResult("G2", "failed-command", `G2: typecheck failed\n${tcRun.stdout}${tcRun.stderr}`.trim());
+  }
+  return runDenoTypecheck(ctx);
+}
+
+function withVitestJsonReporter(argv: readonly string[]): readonly string[] {
+  const isVitest = argv.includes("vitest");
+  const hasReporter = argv.some((arg) => arg === "--reporter" || arg.startsWith("--reporter="));
+  return isVitest && !hasReporter ? [...argv, "--reporter=json"] : argv;
+}
+
+function numericCount(value: unknown): number {
+  return typeof value === "number" ? value : 0;
+}
+
+function validateVitestJsonReport(stdout: string, requireJson: boolean): ReceiptResultInput | undefined {
+  const parsed = parseJsonObject(stdout);
+  if (!parsed.ok) {
+    return requireJson
+      ? failResult("G2", "incomplete-report", "G2: Vitest produced no readable JSON report")
+      : undefined;
+  }
+  const report = parsed.value;
+  const total = numericCount(report.numTotalTests);
+  const passed = numericCount(report.numPassedTests);
+  const failed = numericCount(report.numFailedTests);
+  const pending = numericCount(report.numPendingTests);
+  const todo = numericCount(report.numTodoTests);
+  if (total <= 0 || failed > 0 || pending > 0 || todo > 0 || passed !== total || report.success !== true) {
+    return failResult(
+      "G2",
+      "policy-refusal",
+      `G2: test report failed acceptance (total=${total}, passed=${passed}, failed=${failed}, pending=${pending}, todo=${todo}, success=${String(report.success)})`,
+    );
+  }
+  return undefined;
+}
+
+/** G2: Exact-pinned `tsrs --noEmit`, supplemental `deno check`, and Vitest suite (never pass on zero tests). */
+export async function runG2TypecheckAndTests(ctx: DirectGateContext): Promise<ReceiptResultInput> {
+  const tcFail = await runPrimaryTypecheck(ctx);
+  if (tcFail) return tcFail;
+  const tests = ctx.testFiles ?? [];
+  const sources = ctx.sourceFiles ?? [];
+  if (!tests.length) {
+    if (sources.length) return failResult("G2", "policy-refusal", "G2: product source exists without tests");
+    const verdict = evaluateGateStatus(
+      { gate: "G2", status: "n/a", reason: "no product tests declared", evaluatedUnits: 0 },
+      ctx.gateDeclarations,
+      { stage: ctx.stage, leg: ctx.leg },
+    );
+    return verdict.ok
+      ? { gate: "G2", status: "n/a", reason: verdict.reason }
+      : failResult("G2", "policy-refusal", verdict.reason ?? "G2: zero tests evaluated");
+  }
+  const baseArgv = ctx.testArgv ?? ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts", "--no-cache"];
+  const testArgv = withVitestJsonReporter(baseArgv);
+  const testRun = await runTool(
+    ctx.scanRoot,
+    testArgv,
+    { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
+    DEFAULT_TIMEOUT_MS,
+  );
+  if (testRun.error?.code === "ENOENT") {
+    return failResult("G2", "missing-tool", `G2: missing test runner ${testArgv[0]}`);
+  }
+  if (testRun.error || testRun.status !== 0) {
+    return failResult("G2", "failed-command", `G2: tests failed\n${testRun.stdout}${testRun.stderr}`.trim());
+  }
+  const reportErr = validateVitestJsonReport(testRun.stdout, testArgv.includes("vitest"));
+  if (reportErr) return reportErr;
+  return { gate: "G2", status: "pass", toolVersion: ctx.tools.tsrs, metrics: { tests: tests.length } };
+}
+
+function collectTopLevelKnipFiles(files: unknown, found: string[]): string | undefined {
+  if (files === undefined) return undefined;
+  if (!Array.isArray(files) || !files.every((file) => nonEmptyText(file) !== undefined)) {
+    return "G3: knip report contains invalid top-level files list";
+  }
+  if (files.length > 0) {
+    const sample = (files as string[]).slice(0, 5).join(", ");
+    found.push(`unused files (${files.length}): ${sample}`);
+  }
+  return undefined;
+}
+
+function collectKnipIssueEntry(raw: unknown, found: string[]): string | undefined {
+  const issue = asObject(raw);
+  if (!issue) return "G3: knip report contains non-object issue entry";
+  if (Array.isArray(issue.files) && issue.files.length) found.push(`unused files (${issue.files.length})`);
+  for (const cat of KNIP_CATEGORIES) {
+    const items = issue[cat];
+    if (Array.isArray(items) && items.length) found.push(`${cat} in ${String(issue.file ?? "project")}`);
+  }
+  return undefined;
+}
+
+function collectKnipReportIssues(
+  report: Record<string, unknown>,
+): { ok: true; issues: string[] } | { ok: false; reason: string } {
+  const found: string[] = [];
+  const topErr = collectTopLevelKnipFiles(report.files, found);
+  if (topErr) return { ok: false, reason: topErr };
+  if (!Array.isArray(report.issues)) {
+    return { ok: false, reason: "G3: knip produced no readable JSON report" };
+  }
+  for (const raw of report.issues) {
+    const entryErr = collectKnipIssueEntry(raw, found);
+    if (entryErr) return { ok: false, reason: entryErr };
+  }
+  return { ok: true, issues: found };
+}
+
+function validateKnipConfig(ctx: DirectGateContext): ReceiptResultInput | undefined {
+  const cfgPath = join(ctx.scanRoot, "knip.json");
+  if (!existsSync(cfgPath)) return failResult("G3", "policy-refusal", "G3: missing knip.json");
+  let model: Record<string, unknown> | undefined;
+  try {
+    model = asObject(JSON.parse(readFileSync(cfgPath, "utf8")));
+  } catch {
+    return failResult("G3", "policy-refusal", "G3: malformed knip.json");
+  }
+  if (!Array.isArray(model?.entry) || !model.entry.length) {
+    return failResult("G3", "incomplete-report", "G3: knip.json declares no entry patterns");
+  }
+  if (!model.entry.every((pattern) => nonEmptyText(pattern) !== undefined)) {
+    return failResult("G3", "incomplete-report", "G3: knip.json entry patterns must be non-empty strings");
+  }
+  const entry = model.entry as string[];
+  const sources = ctx.sourceFiles ?? [];
+  if (sources.length && entry.some((pattern) => !sources.some((f) => matchesAny([pattern], f)))) {
+    return failResult("G3", "incomplete-report", "G3: declared Knip entry pattern matches no source file");
+  }
+  return undefined;
+}
+
+/** G3: Knip dependency/export model verification with fail-closed JSON report parsing. */
+export async function runG3Knip(ctx: DirectGateContext): Promise<ReceiptResultInput> {
+  const cfgFailure = validateKnipConfig(ctx);
+  if (cfgFailure) return cfgFailure;
+  const ver = await runTool(
+    ctx.scanRoot,
+    ["pnpm", "exec", "knip", "--version"],
+    { host: ctx.host, env: ctx.env },
+    DEFAULT_TIMEOUT_MS,
+  );
+  if (ver.error?.code === "ENOENT") return failResult("G3", "missing-tool", "G3: knip is missing");
+  if (ver.error || ver.status !== 0) return failResult("G3", "failed-command", "G3: knip --version failed");
+  const expected = ctx.tools.knip;
+  if (expected && !matchesVersionPin(ver.stdout, expected)) {
+    return failResult(
+      "G3",
+      "policy-refusal",
+      `G3: knip pin mismatch: expected ${expected}, actual ${ver.stdout.trim()}`,
+    );
+  }
+  const toolVersion = expected ?? stripAnsi(ver.stdout).trim();
+  const run = await runTool(
+    ctx.scanRoot,
+    ["pnpm", "exec", "knip", "--no-progress", "--reporter", "json"],
+    { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
+    DEFAULT_TIMEOUT_MS,
+  );
+  if (run.error) return failResult("G3", "failed-command", `G3: knip failed: ${run.error.message}`, toolVersion);
+  const parsed = parseJsonObject(run.stdout);
+  if (!parsed.ok) {
+    return failResult("G3", "incomplete-report", "G3: knip produced no readable JSON report", toolVersion);
+  }
+  const collected = collectKnipReportIssues(parsed.value);
+  if (!collected.ok) return failResult("G3", "incomplete-report", collected.reason, toolVersion);
+  if (collected.issues.length) {
+    return failResult(
+      "G3",
+      "failed-command",
+      `G3: knip reported ${collected.issues.length} issue(s): ${collected.issues.slice(0, 10).join("; ")}`,
+      toolVersion,
+    );
+  }
+  if (run.status !== 0) return failResult("G3", "failed-command", `G3: knip exited ${String(run.status)}`, toolVersion);
+  return { gate: "G3", status: "pass", toolVersion };
+}
+
+/** G7: Pinned skills verification (active lock/catalog) or GC01-declared `n/a`. */
+export async function runG7Skills(ctx: DirectGateContext): Promise<ReceiptResultInput> {
+  const active = existsSync(join(ctx.scanRoot, "superman.lock.json"));
+  if (!active) {
+    const verdict = evaluateGateStatus(
+      { gate: "G7", status: "n/a", reason: "skills catalog not activated" },
+      ctx.gateDeclarations,
+      { stage: ctx.stage, leg: ctx.leg },
+    );
+    return verdict.ok
+      ? { gate: "G7", status: "n/a", reason: verdict.reason }
+      : failResult("G7", "policy-refusal", verdict.reason ?? "G7: undeclared n/a");
+  }
+  const res = await runSkillsVerify({ cwd: ctx.scanRoot, host: ctx.host, env: ctx.env, ci: true });
+  return res.code === 0
+    ? { gate: "G7", status: "pass" }
+    : failResult("G7", "policy-refusal", res.stderr.trim() || "G7: skills verify --ci failed");
+}
+
+/** G12: Governed wiki/vault status (declared `unarmed` until ticket 28 activates it; undeclared fails). */
+export function runG12Wiki(ctx: DirectGateContext): ReceiptResultInput {
+  const verdict = evaluateGateStatus(
+    { gate: "G12", status: "unarmed", reason: "wiki not activated until ticket 28" },
+    ctx.gateDeclarations,
+    { stage: ctx.stage, leg: ctx.leg },
+  );
+  return verdict.ok
+    ? { gate: "G12", status: verdict.status, reason: verdict.reason }
+    : failResult("G12", "policy-refusal", verdict.reason ?? "G12: undeclared unarmed");
+}

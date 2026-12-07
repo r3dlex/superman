@@ -1,0 +1,1665 @@
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterAll, expect, test, vi } from "vitest";
+import { mutantIdentity, sourceShape } from "../src/gates/mutationScope.ts";
+import type { GateStatusDeclaration } from "../src/gates/qualityPolicy.ts";
+import { computeSourceDigest, type QualityProfileRecord, sha256Hex } from "../src/gates/qualityRecord.ts";
+import { executeStageG6, type StageMutationContext } from "../src/gates/stageMutation.ts";
+import { type Call, type Row, responderHost } from "./support/execHost.ts";
+
+const SRC_A = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
+const SRC_B = "export function mul(a: number, b: number): number {\n  return a * b;\n}\n";
+const BASE_SHA = "a".repeat(40);
+const HEAD_SHA = "b".repeat(40);
+const MERGE_SHA = "c".repeat(40);
+const FIXED_TIME = "2026-12-07T12:00:00.000Z";
+const DEFAULT_DECLS: GateStatusDeclaration[] = [
+  { gate: "G6", stage: "pre-pr", leg: "linux-x64", status: "n/a", reason: "declared pre-pr n/a" },
+  { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "declared ci n/a" },
+  { gate: "G6", stage: "nightly", leg: "linux-x64", status: "n/a", reason: "declared nightly daily-skip" },
+];
+
+const dirs: string[] = [];
+
+afterAll(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function makeDir(prefix = "superman-g6-"): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+}
+
+function writeFile(root: string, rel: string, content: string): void {
+  const full = join(root, rel);
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, content, "utf8");
+}
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+type MutantOverride = {
+  id?: string;
+  mutatorName?: string;
+  replacement?: string;
+  status?: "Killed" | "Survived" | "NoCoverage" | "Timeout";
+  statusReason?: string;
+  killedBy?: string[];
+  testsCompleted?: number;
+};
+
+function makeMutant(index: number, ov?: MutantOverride): Record<string, unknown> {
+  const status = ov?.status ?? "Killed";
+  const base: Record<string, unknown> = {
+    id: ov?.id ?? `m${index}`,
+    mutatorName: ov?.mutatorName ?? "ArithmeticOperator",
+    replacement: ov?.replacement ?? "a - b",
+    location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
+    status,
+  };
+  if (ov?.statusReason !== undefined) base.statusReason = ov.statusReason;
+  if (status === "Killed") {
+    base.killedBy = ov?.killedBy ?? ["t1"];
+    base.testsCompleted = ov?.testsCompleted ?? 1;
+  } else if (status === "Survived") {
+    base.testsCompleted = ov?.testsCompleted ?? 1;
+  }
+  return base;
+}
+
+type ReportOptions = {
+  selectors: string[];
+  files: string[];
+  mutantsByFile?: Record<string, Record<string, unknown>[]>;
+  strykerVersion?: string;
+  tsVersion?: string;
+  excludedMutations?: string[];
+};
+
+function writeStrykerReport(cwd: string, opts: ReportOptions): void {
+  const filesMap: Record<string, unknown> = {};
+  let idx = 1;
+  for (const file of opts.files) {
+    const source = readFileSync(join(cwd, file), "utf8");
+    filesMap[file] = {
+      language: "typescript",
+      source,
+      mutants: opts.mutantsByFile?.[file] ?? [makeMutant(idx++)],
+    };
+  }
+  writeFile(
+    cwd,
+    ".superman-ci/mutation.json",
+    JSON.stringify({
+      schemaVersion: "1.0",
+      framework: {
+        name: "StrykerJS",
+        version: opts.strykerVersion ?? "10.1.1",
+        dependencies: { typescript: opts.tsVersion ?? "5.9.3" },
+      },
+      projectRoot: realpathSync(cwd),
+      thresholds: { high: 80, low: 60, break: null },
+      config: {
+        inPlace: true,
+        force: true,
+        incremental: false,
+        dryRunOnly: false,
+        testRunner: "vitest",
+        mutate: opts.selectors,
+        mutator: { excludedMutations: opts.excludedMutations ?? ["StringLiteral"] },
+      },
+      testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "adds numbers" }] } },
+      files: filesMap,
+    }),
+  );
+}
+
+function parseSelectors(args: string[]): { selectors: string[]; files: string[] } {
+  const idx = args.indexOf("--mutate");
+  const selectors = idx >= 0 ? args[idx + 1].split(",") : ["src/a.ts"];
+  const files = [...new Set(selectors.map((s) => s.split(":")[0]))];
+  return { selectors, files };
+}
+
+type RunHookResult = {
+  status?: number;
+  stdout?: string;
+  stderr?: string;
+  throwNotFound?: boolean;
+  skipReport?: boolean;
+  mutantsByFile?: Record<string, Record<string, unknown>[]>;
+  strykerVersion?: string;
+  tsVersion?: string;
+};
+
+type HostOptions = {
+  criticalStatus?: number;
+  dryRun?: { status?: number; stdout?: string; stderr?: string; throwNotFound?: boolean };
+  onRun?: (call: Call, parsed: { selectors: string[]; files: string[] }) => RunHookResult;
+};
+
+function makeHost(root: string, opts: HostOptions = {}): { host: StageMutationContext["host"]; calls: Call[] } {
+  const rows: Row[] = [
+    [
+      ({ program, args }) => program === "node" && args.includes("--test"),
+      { status: opts.criticalStatus ?? 0, stdout: "ok\n" },
+    ],
+    [
+      ({ args }) => args.includes("vitest"),
+      () => ({
+        status: opts.criticalStatus ?? 0,
+        stdout:
+          (opts.criticalStatus ?? 0) === 0
+            ? JSON.stringify({
+                success: true,
+                numTotalTests: 1,
+                numPassedTests: 1,
+                numFailedTests: 0,
+                numPendingTests: 0,
+              })
+            : "failed\n",
+      }),
+    ],
+    [
+      ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
+      () => ({
+        status: opts.dryRun?.status ?? 0,
+        stdout: opts.dryRun?.stdout ?? "Instrumented 1 source file(s) with 1 mutant(s)\n",
+        stderr: opts.dryRun?.stderr ?? "",
+        throwNotFound: opts.dryRun?.throwNotFound,
+      }),
+    ],
+    [
+      ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
+      (call) => {
+        const parsed = parseSelectors(call.args);
+        const cfg = opts.onRun?.(call, parsed) ?? {};
+        if (cfg.throwNotFound) return { throwNotFound: true };
+        const status = cfg.status ?? 0;
+        if (status === 0 && !cfg.skipReport) {
+          writeStrykerReport(call.cwd ?? root, {
+            selectors: parsed.selectors,
+            files: parsed.files,
+            mutantsByFile: cfg.mutantsByFile,
+            strykerVersion: cfg.strykerVersion,
+            tsVersion: cfg.tsVersion,
+          });
+        }
+        return { status, stdout: cfg.stdout ?? "", stderr: cfg.stderr ?? "" };
+      },
+    ],
+  ];
+  return responderHost(rows, root);
+}
+
+function setupRepo(opts?: { omitStrykerConfig?: boolean }): string {
+  const dir = makeDir();
+  writeFile(dir, "src/a.ts", SRC_A);
+  writeFile(dir, "README.md", "# Demo\n");
+  if (!opts?.omitStrykerConfig) {
+    writeFile(
+      dir,
+      "stryker.config.json",
+      JSON.stringify({ testRunner: "vitest", incremental: false, mutator: { excludedMutations: ["StringLiteral"] } }),
+    );
+  }
+  return dir;
+}
+
+function makeCtx(
+  dir: string,
+  host: StageMutationContext["host"],
+  overrides?: Partial<StageMutationContext>,
+): StageMutationContext {
+  return {
+    root: dir,
+    scanRoot: dir,
+    stage: "pre-pr",
+    leg: "linux-x64",
+    baseSha: BASE_SHA,
+    headSha: HEAD_SHA,
+    testedMergeSha: MERGE_SHA,
+    evaluatedSha: MERGE_SHA,
+    baseFiles: ["src/a.ts", "README.md"],
+    candidateFiles: ["src/a.ts", "README.md"],
+    changedFiles: ["src/a.ts"],
+    policyInputs: ["stryker.config.json"],
+    tools: { stryker: "10.1.1", typescript: "5.9.3" },
+    mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], budget: 300, critical: [] },
+    gateDeclarations: DEFAULT_DECLS,
+    host,
+    env: {},
+    now: () => new Date(FIXED_TIME),
+    readGitBlob: async (_sha: string, path: string) =>
+      path === "stryker.config.json" ? '{"testRunner":"vitest"}' : undefined,
+    readUnifiedDiff: async () => undefined,
+    ...overrides,
+  };
+}
+
+function makeBroadProfile(dir: string, files: string[], killed: number, survived = 0): QualityProfileRecord {
+  const map: Record<string, string> = {};
+  for (const rel of files) {
+    map[rel] = sha256Hex(readFileSync(join(dir, rel)));
+  }
+  const total = killed + survived;
+  return {
+    profile: "broad",
+    engine: "stryker@10.1.1",
+    scope: "src/**/*.ts",
+    lane: "broad",
+    qualityInputsHash: "1".repeat(64),
+    sourceDigest: computeSourceDigest(map),
+    files: map,
+    mutationScore: total > 0 ? (killed / total) * 100 : 100,
+    counts: {
+      Killed: killed,
+      Survived: survived,
+      NoCoverage: 0,
+      Timeout: 0,
+      CompileError: 0,
+      RuntimeError: 0,
+      Ignored: 0,
+      Pending: 0,
+      totalMutants: total,
+    },
+    receiptRef: {
+      receiptDigest: "2".repeat(64),
+      verdict: "pass",
+      inputIntegrityStatus: "pass",
+      gateStatus: "pass",
+      reportPresent: true,
+    },
+    dispositions: [],
+    evaluatedSha: BASE_SHA,
+  };
+}
+
+function makeClock(stepMs: number): () => Date {
+  let cursor = Date.parse(FIXED_TIME);
+  return () => {
+    const current = new Date(cursor);
+    cursor += stepMs;
+    return current;
+  };
+}
+
+function writeCampaign(dir: string, id: string, moduleFile: string): void {
+  writeFile(
+    dir,
+    ".superman/ci/critical-campaign.json",
+    JSON.stringify({
+      version: 1,
+      root: "src",
+      groups: [
+        {
+          id,
+          case: "test/a.test.ts",
+          name: "add",
+          platform: "all",
+          spans: [{ module: moduleFile, anchor: "return a + b;" }],
+        },
+      ],
+    }),
+  );
+}
+
+test("G6 fresh critical cases fail closed without invoking Stryker", async () => {
+  const dir = setupRepo();
+  const { host, calls } = makeHost(dir, { criticalStatus: 1 });
+  const out = await executeStageG6(
+    makeCtx(dir, host, {
+      mutationPolicy: {
+        scope: ["src/**/*.ts"],
+        budget: 300,
+        critical: [{ id: "crit-1", module: "src/a.ts", case: "test/a.test.ts", runner: "vitest" }],
+      },
+    }),
+  );
+  expect(out.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expect(out.result.reason).toContain("fresh critical case crit-1 failed");
+  expect(calls.some((c) => c.args.includes("stryker"))).toBe(false);
+});
+
+test("G6 fresh critical cases pass, map criticalModules, and track faultControlsTriggered", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "src/b.ts", SRC_B);
+  const { host, calls } = makeHost(dir);
+  const critRes = await executeStageG6(
+    makeCtx(dir, host, {
+      baseFiles: ["src/a.ts", "src/b.ts"],
+      candidateFiles: ["src/a.ts", "src/b.ts"],
+      changedFiles: ["test/a.test.ts"],
+      mutationPolicy: {
+        scope: ["src/**/*.ts"],
+        budget: 300,
+        critical: [{ id: "crit-node", module: "src/a.ts", case: "test/a.test.ts", runner: "node-test" }],
+      },
+    }),
+  );
+  expect(critRes.result.status).toBe("pass");
+  expect(critRes.quality).toMatchObject({
+    existingFiles: ["src/a.ts"],
+    broadened: false,
+    faultControlsTriggered: true,
+  });
+  expect(calls.some((c) => c.program === "node" && c.args.includes("test/a.test.ts"))).toBe(true);
+
+  const quiet = await executeStageG6(
+    makeCtx(dir, makeHost(dir).host, {
+      stage: "ci",
+      broadAudit: true,
+      changedFiles: ["README.md"],
+      mutationPolicy: { scope: ["src/**/*.ts"], budget: 300, critical: [] },
+    }),
+  );
+  expect(quiet.result.status).toBe("pass");
+  expect(quiet.quality).toMatchObject({ lane: "broad", faultControlsTriggered: false });
+  expect("performanceDebt" in (quiet.quality ?? {})).toBe(false);
+});
+
+test("G6 nightly refuses malformed, non-object, incomplete broad-audit-state.json, or missing activatedAt", async () => {
+  const dir = setupRepo();
+  const { host } = makeHost(dir);
+
+  writeFile(dir, ".superman/ci/broad-audit-state.json", "{bad json");
+  const badJson = await executeStageG6(makeCtx(dir, host, { stage: "nightly" }));
+  expect(badJson.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(badJson.result.reason).toContain("malformed JSON");
+
+  writeFile(dir, ".superman/ci/broad-audit-state.json", "[]");
+  const nonObj = await executeStageG6(makeCtx(dir, host, { stage: "nightly" }));
+  expect(nonObj.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(nonObj.result.reason).toContain("must be a JSON object");
+
+  const partialLastCases = [
+    { completedAt: "2026-12-05T00:00:00.000Z", qualityInputsHash: "h" },
+    { sha: BASE_SHA, qualityInputsHash: "h" },
+    { sha: BASE_SHA, completedAt: "2026-12-05T00:00:00.000Z" },
+  ];
+  for (const lastAccepted of partialLastCases) {
+    writeFile(dir, ".superman/ci/broad-audit-state.json", JSON.stringify({ lastAccepted }));
+    const res = await executeStageG6(makeCtx(dir, host, { stage: "nightly" }));
+    expect(res.result).toMatchObject({
+      gate: "G6",
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G6: broad-audit-state.json missing activatedAt",
+    });
+  }
+
+  rmSync(join(dir, ".superman/ci/broad-audit-state.json"));
+  const noState = await executeStageG6(makeCtx(dir, host, { stage: "nightly" }));
+  expect(noState.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "policy-refusal",
+    reason: "G6: nightly broad audit state missing activatedAt",
+  });
+});
+
+test("G6 nightly falls back to lastAccepted.completedAt, hashes sorted+missing policyInputs, checks declared n/a, and blocks on clock.blocked or releaseRevision mismatch", async () => {
+  const dir = setupRepo();
+  const { host } = makeHost(dir);
+
+  const badRel = await executeStageG6(
+    makeCtx(dir, host, { stage: "nightly", releaseRevision: BASE_SHA, evaluatedSha: MERGE_SHA }),
+  );
+  expect(badRel.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(badRel.result.reason).toContain("releaseRevision");
+
+  const entries: [string, string][] = [
+    ["a.json", sha256('{"ok":true}')],
+    ["z.json", "missing"],
+  ];
+  const expectedHash = sha256(JSON.stringify({ tools: { stryker: "10.1.1", typescript: "5.9.3" }, entries }));
+  writeFile(
+    dir,
+    ".superman/ci/broad-audit-state.json",
+    JSON.stringify({
+      lastAccepted: { sha: BASE_SHA, completedAt: "2026-12-05T00:00:00.000Z", qualityInputsHash: expectedHash },
+      attempts: "not-an-array",
+      findings: [
+        {
+          id: "f-ok",
+          kind: "noncritical-regression",
+          severity: "noncritical",
+          status: "triaged",
+          owner: "alice",
+          openedAt: "2026-12-06T00:00:00.000Z",
+        },
+      ],
+    }),
+  );
+
+  const seenShas: string[] = [];
+  const declared = await executeStageG6(
+    makeCtx(dir, host, {
+      stage: "nightly",
+      policyInputs: ["z.json", "a.json"],
+      approvers: ["alice"],
+      readGitBlob: async (sha: string, p: string) => {
+        seenShas.push(sha);
+        return p === "a.json" ? '{"ok":true}' : undefined;
+      },
+    }),
+  );
+  expect(declared.result).toEqual({ gate: "G6", status: "n/a", reason: "declared nightly daily-skip" });
+  expect(seenShas).toEqual([MERGE_SHA, MERGE_SHA]);
+  const ba = declared.broadAudit as {
+    applicability: { required: boolean; requiredQualityInputsHash: string };
+    clock: { invalidOwnershipFindings: { id: string }[]; attemptHistory: unknown[]; blocked: boolean };
+  };
+  expect(ba.applicability.required).toBe(false);
+  expect(ba.applicability.requiredQualityInputsHash).toBe(expectedHash);
+  expect(ba.clock.invalidOwnershipFindings).toEqual([]);
+  expect(ba.clock.attemptHistory).toEqual([]);
+  expect(ba.clock.blocked).toBe(false);
+
+  // Even when !app.required, clock.blocked === true must FAIL CLOSED with policy-refusal!
+  writeFile(
+    dir,
+    ".superman/ci/broad-audit-state.json",
+    JSON.stringify({
+      lastAccepted: { sha: BASE_SHA, completedAt: "2026-12-05T00:00:00.000Z", qualityInputsHash: expectedHash },
+      findings: [
+        {
+          id: "f-bad",
+          kind: "noncritical-regression",
+          severity: "noncritical",
+          status: "triaged",
+          owner: "mallory",
+          openedAt: "2026-12-06T00:00:00.000Z",
+        },
+      ],
+    }),
+  );
+  const blockedDaily = await executeStageG6(
+    makeCtx(dir, host, {
+      stage: "nightly",
+      policyInputs: ["z.json", "a.json"],
+      env: { SUPERMAN_APPROVER: "alice" },
+      readGitBlob: async (_sha: string, p: string) => (p === "a.json" ? '{"ok":true}' : undefined),
+    }),
+  );
+  expect(blockedDaily.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(blockedDaily.result.reason).toContain("broad audit clock blocked");
+  expect(
+    (blockedDaily.broadAudit as { clock: { invalidOwnershipFindings: { id: string }[] } }).clock
+      .invalidOwnershipFindings,
+  ).toHaveLength(1);
+});
+
+test("G6 nightly refuses undeclared n/a and preserves broadAudit on downstream policy error", async () => {
+  const dir = setupRepo({ omitStrykerConfig: true });
+  const { host } = makeHost(dir);
+  writeFile(dir, ".superman/ci/broad-audit-state.json", JSON.stringify({ activatedAt: "2026-12-05T00:00:00.000Z" }));
+
+  const undeclared = await executeStageG6(makeCtx(dir, host, { stage: "nightly", gateDeclarations: [] }));
+  expect(undeclared.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(undeclared.result.reason).toContain("undeclared n/a");
+  expect(undeclared.broadAudit).toBeDefined();
+
+  const missingCfg = await executeStageG6(makeCtx(dir, host, { stage: "nightly", broadAudit: true }));
+  expect(missingCfg.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(missingCfg.broadAudit).toBeDefined();
+});
+
+test("G6 nightly handles broadAudit firstAudit, releaseRevision, compareBaseSha override, default approver, and attempts/activatedAt priority", async () => {
+  const dir = setupRepo();
+  const baseDir = setupRepo();
+  const { host } = makeHost(dir);
+
+  const first = await executeStageG6(makeCtx(dir, host, { stage: "nightly", broadAudit: true }));
+  expect(first.result.status).toBe("pass");
+  expect(first.quality).toMatchObject({ lane: "broad" });
+  expect((first.broadAudit as { applicability: { mode: string } }).applicability.mode).toBe("first-audit");
+
+  const rel = await executeStageG6(makeCtx(dir, host, { stage: "nightly", releaseRevision: MERGE_SHA }));
+  expect(rel.result.status).toBe("pass");
+  expect(rel.quality).toMatchObject({ lane: "broad" });
+  expect((rel.broadAudit as { applicability: { mode: string } }).applicability.mode).toBe("release");
+
+  // Weekly audit (8.5 days old, <14d stop window): runs and compares against app.compareBaseSha!
+  const prevAuditSha = "d".repeat(40);
+  writeFile(
+    dir,
+    ".superman/ci/broad-audit-state.json",
+    JSON.stringify({
+      activatedAt: "2026-11-29T00:00:00.000Z",
+      lastAccepted: { sha: prevAuditSha, completedAt: "2026-11-29T00:00:00.000Z", qualityInputsHash: "0".repeat(64) },
+      attempts: [
+        {
+          id: "a1",
+          sha: prevAuditSha,
+          completedAt: "2026-12-06T00:00:00.000Z",
+          status: "accepted",
+          profile: "broad",
+          qualityInputsHash: "0".repeat(64),
+        },
+      ],
+      findings: [
+        {
+          id: "f-def",
+          kind: "noncritical-regression",
+          severity: "noncritical",
+          status: "triaged",
+          owner: "approver",
+          openedAt: "2026-12-06T00:00:00.000Z",
+        },
+      ],
+    }),
+  );
+  const materializedOverrides: (string | undefined)[] = [];
+  const weekly = await executeStageG6(
+    makeCtx(dir, host, {
+      stage: "nightly",
+      materializeBaseSnapshot: async (_files: readonly string[], override?: string) => {
+        materializedOverrides.push(override);
+        return baseDir;
+      },
+    }),
+  );
+  expect(weekly.result.status).toBe("pass");
+  expect(weekly.quality).toMatchObject({ lane: "broad" });
+  expect(materializedOverrides).toEqual([prevAuditSha]);
+  const clock = (
+    weekly.broadAudit as {
+      clock: {
+        activatedAt: string;
+        attemptHistory: unknown[];
+        nonResettingAttemptIds: string[];
+        invalidOwnershipFindings: unknown[];
+      };
+    }
+  ).clock;
+  expect(clock.activatedAt).toBe("2026-11-29T00:00:00.000Z");
+  expect(clock.attemptHistory).toHaveLength(1);
+  expect(clock.nonResettingAttemptIds).toEqual(["a1"]);
+  expect(clock.invalidOwnershipFindings).toEqual([]);
+
+  // Overdue (>14 days) broad audit clock is blocked and fails closed even when lastAccepted is non-object
+  writeFile(
+    dir,
+    ".superman/ci/broad-audit-state.json",
+    JSON.stringify({ activatedAt: "2026-11-01T00:00:00.000Z", lastAccepted: "not-an-object" }),
+  );
+  const overdueBlocked = await executeStageG6(makeCtx(dir, host, { stage: "nightly" }));
+  expect(overdueBlocked.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(overdueBlocked.result.reason).toContain("14-calendar-day freshness window");
+});
+
+test("G6 refuses missing, malformed, or invalid stryker.config.json", async () => {
+  const dir = setupRepo({ omitStrykerConfig: true });
+  const { host } = makeHost(dir);
+
+  const missing = await executeStageG6(makeCtx(dir, host));
+  expect(missing.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(missing.result.reason).toContain("stryker.config.json must be a JSON object");
+
+  writeFile(dir, "stryker.config.json", "{invalid");
+  const malformed = await executeStageG6(makeCtx(dir, host));
+  expect(malformed.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(malformed.result.reason).toContain("malformed JSON");
+
+  writeFile(dir, "stryker.config.json", JSON.stringify({ testRunner: "vitest", incremental: true }));
+  const invalid = await executeStageG6(makeCtx(dir, host));
+  expect(invalid.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(invalid.result.reason).toContain("incremental");
+});
+
+test("G6 refuses malformed or schema-invalid campaign and disposition files", async () => {
+  const dir = setupRepo();
+  const { host } = makeHost(dir);
+
+  writeFile(dir, ".superman/ci/critical-campaign.json", "{bad");
+  const badCamp = await executeStageG6(makeCtx(dir, host));
+  expect(badCamp.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(badCamp.result.reason).toContain("malformed JSON");
+
+  writeFile(dir, ".superman/ci/critical-campaign.json", JSON.stringify({ version: 2 }));
+  const badCampSchema = await executeStageG6(makeCtx(dir, host));
+  expect(badCampSchema.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(badCampSchema.result.reason).toContain("invalid critical-campaign.json header");
+  rmSync(join(dir, ".superman/ci/critical-campaign.json"));
+
+  writeFile(dir, ".superman/ci/mutation-dispositions.json", "{bad");
+  const badDisp = await executeStageG6(makeCtx(dir, host));
+  expect(badDisp.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(badDisp.result.reason).toContain("malformed JSON");
+
+  writeFile(dir, ".superman/ci/mutation-dispositions.json", JSON.stringify({ version: 99 }));
+  const badDispSchema = await executeStageG6(makeCtx(dir, host));
+  expect(badDispSchema.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(badDispSchema.result.reason).toContain("invalid mutation-dispositions.json");
+});
+
+test("G6 resolves fresh disposition assumptions from disk and reopens missing assumption files", async () => {
+  const dir = setupRepo();
+  const identity = mutantIdentity(
+    {
+      mutatorName: "ArithmeticOperator",
+      replacement: "a - b",
+      location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
+    },
+    sourceShape(SRC_A),
+  ).identity;
+  writeCampaign(dir, "grp-a", "a.ts");
+  const survHost = makeHost(dir, {
+    onRun: () => ({ mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Survived" })] } }),
+  });
+  const baseDisp = {
+    identity,
+    file: "src/a.ts",
+    kind: "equivalent",
+    status: "Survived",
+    approved: "2026-12-01",
+    behaviour: "b",
+    domain: "d",
+    argument: "a",
+    evidence: "e",
+  };
+
+  writeFile(
+    dir,
+    ".superman/ci/mutation-dispositions.json",
+    JSON.stringify({
+      version: 1,
+      dispositions: [{ ...baseDisp, assumptions: [{ path: "src/a.ts", sha256: sha256(SRC_A) }] }],
+    }),
+  );
+  const freshOk = await executeStageG6(makeCtx(dir, survHost.host));
+  expect(freshOk.result.status).toBe("pass");
+
+  writeFile(
+    dir,
+    ".superman/ci/mutation-dispositions.json",
+    JSON.stringify({
+      version: 1,
+      dispositions: [{ ...baseDisp, assumptions: [{ path: "src/missing.ts", sha256: "0".repeat(64) }] }],
+    }),
+  );
+  const reopenedFail = await executeStageG6(makeCtx(dir, survHost.host));
+  expect(reopenedFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "critical-survivor" });
+});
+
+test("G6 handles empty scope, unified diff narrowing, dependency broadening, and missing source", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "src/b.ts", SRC_B);
+  const { host, calls } = makeHost(dir);
+
+  const naOk = await executeStageG6(makeCtx(dir, host, { changedFiles: ["README.md"] }));
+  expect(naOk.result).toEqual({ gate: "G6", status: "n/a", reason: "declared pre-pr n/a" });
+
+  const naFail = await executeStageG6(makeCtx(dir, host, { changedFiles: ["README.md"], gateDeclarations: [] }));
+  expect(naFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+
+  const diffedFiles: string[] = [];
+  const narrowed = await executeStageG6(
+    makeCtx(dir, host, {
+      baseFiles: ["src/a.ts", "src/b.ts"],
+      candidateFiles: ["src/a.ts", "src/b.ts"],
+      changedFiles: ["src/a.ts"],
+      readUnifiedDiff: async (file: string) => {
+        diffedFiles.push(file);
+        return "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n";
+      },
+    }),
+  );
+  expect(narrowed.result.status).toBe("pass");
+  expect(diffedFiles).toEqual(["src/a.ts"]);
+  const dryCall = calls.find((c) => c.args.includes("--dryRunOnly"));
+  expect(dryCall?.args).toContain("src/a.ts:1:1-3:2");
+  const candCall = calls.find((c) => c.args.includes("stryker") && !c.args.includes("--dryRunOnly"));
+  expect(candCall?.args).toContain("3");
+
+  const outOfScope = await executeStageG6(
+    makeCtx(dir, host, {
+      baseFiles: ["src/a.ts", "scripts/helper.sh"],
+      candidateFiles: ["src/a.ts", "scripts/helper.sh"],
+      changedFiles: ["scripts/helper.sh"],
+    }),
+  );
+  expect(outOfScope.result.status).toBe("pass");
+  expect(outOfScope.quality).toMatchObject({
+    broadened: true,
+    broadenedReasons: ["unknown-impact"],
+    existingFiles: ["src/a.ts"],
+  });
+
+  const broadened = await executeStageG6(
+    makeCtx(dir, host, {
+      baseFiles: ["src/a.ts", "src/b.ts"],
+      candidateFiles: ["src/a.ts", "src/b.ts"],
+      changedFiles: ["package.json"],
+    }),
+  );
+  expect(broadened.result.status).toBe("pass");
+  expect(broadened.quality).toMatchObject({
+    broadened: true,
+    broadenedReasons: ["dependency-change"],
+    existingFiles: ["src/a.ts", "src/b.ts"],
+  });
+
+  const missingSrc = await executeStageG6(
+    makeCtx(dir, host, {
+      baseFiles: ["src/ghost.ts"],
+      candidateFiles: ["src/ghost.ts"],
+      changedFiles: ["src/ghost.ts"],
+    }),
+  );
+  expect(missingSrc.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "incomplete-report",
+    reason: "G6: missing source src/ghost.ts",
+  });
+});
+
+test("G6 dry-run failures fail closed (ENOENT, exit stderr, missing count)", async () => {
+  const dir = setupRepo();
+
+  const enoent = await executeStageG6(makeCtx(dir, makeHost(dir, { dryRun: { throwNotFound: true } }).host));
+  expect(enoent.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command", toolVersion: "10.1.1" });
+  expect(enoent.result.reason).toContain("ENOENT");
+
+  const stderrFail = await executeStageG6(
+    makeCtx(dir, makeHost(dir, { dryRun: { status: 1, stderr: "  boom  " } }).host),
+  );
+  expect(stderrFail.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "failed-command",
+    reason: "G6: Stryker dry run failed: boom",
+  });
+
+  const noCount = await executeStageG6(makeCtx(dir, makeHost(dir, { dryRun: { stdout: "Done\n" } }).host));
+  expect(noCount.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+});
+
+test("G6 budget boundaries pass at exact limit or unbounded and route CI defer vs pre-pr fail", async () => {
+  const dir = setupRepo();
+
+  const exactHost = makeHost(dir, { dryRun: { stdout: "Instrumented 12 source file(s) with 12 mutant(s)\n" } });
+  const exact = await executeStageG6(
+    makeCtx(dir, exactHost.host, { mutationPolicy: { scope: ["src/**/*.ts"], budget: 12, critical: [] } }),
+  );
+  expect(exact.result).toMatchObject({ status: "pass", metrics: { mutants: 1, dryRunMutants: 12 } });
+
+  const unbounded = await executeStageG6(
+    makeCtx(dir, exactHost.host, { mutationPolicy: { scope: ["src/**/*.ts"], critical: [] } }),
+  );
+  expect(unbounded.result.status).toBe("pass");
+
+  const overHost = makeHost(dir, { dryRun: { stdout: "Instrumented 1 source file(s) with 42 mutant(s)\n" } });
+  const ciDefer = await executeStageG6(
+    makeCtx(dir, overHost.host, { stage: "ci", mutationPolicy: { scope: ["src/**/*.ts"], budget: 10, critical: [] } }),
+  );
+  expect(ciDefer.result).toMatchObject({
+    gate: "G6",
+    status: "deferred",
+    kind: "slow-lane-required",
+    reason: "slow lane: g6-slow carries the verdict (42 > 10)",
+    toolVersion: "10.1.1",
+  });
+  expect(ciDefer.quality).toMatchObject({ lane: "normal", mutantCount: 42 });
+
+  const prePrFail = await executeStageG6(
+    makeCtx(dir, overHost.host, {
+      stage: "pre-pr",
+      mutationPolicy: { scope: ["src/**/*.ts"], budget: 10, critical: [] },
+    }),
+  );
+  expect(prePrFail.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "slow-lane-required",
+    reason: "G6: slow lane required (42 mutants exceed budget 10)",
+  });
+});
+
+test("G6 slow lane handles in-budget n/a, dry-run exceedance auto-justification, H/B/M env validation, and prior failures", async () => {
+  const dir = setupRepo();
+  const { host } = makeHost(dir, { dryRun: { stdout: "Instrumented 1 source file(s) with 42 mutant(s)\n" } });
+
+  // In-budget slow-lane selection without SUPERMAN_SLOW_REASON returns declared n/a (42 <= 300, and exact 42 <= 42)
+  const inBudget = await executeStageG6(makeCtx(dir, host, { stage: "ci", mutationLane: "slow", env: {} }));
+  expect(inBudget.result).toEqual({ gate: "G6", status: "n/a", reason: "declared ci n/a" });
+
+  const exactInBudget = await executeStageG6(
+    makeCtx(dir, host, {
+      stage: "ci",
+      mutationLane: "slow",
+      mutationPolicy: { scope: ["src/**/*.ts"], budget: 42, critical: [] },
+      env: {},
+    }),
+  );
+  expect(exactInBudget.result).toEqual({ gate: "G6", status: "n/a", reason: "declared ci n/a" });
+
+  // Exact in-budget WITH explicit SUPERMAN_SLOW_REASON enters slow lane via normal-budget-exhausted
+  const exactWithReason = await executeStageG6(
+    makeCtx(dir, host, {
+      stage: "ci",
+      mutationLane: "slow",
+      mutationPolicy: { scope: ["src/**/*.ts"], budget: 42, critical: [] },
+      env: { SUPERMAN_SLOW_REASON: "normal wall-clock exhausted" },
+    }),
+  );
+  expect(exactWithReason.result.status).toBe("pass");
+
+  // Unbounded without SUPERMAN_SLOW_REASON fails closed (missing justification)
+  const noReason = await executeStageG6(
+    makeCtx(dir, host, {
+      stage: "ci",
+      mutationLane: "slow",
+      mutationPolicy: { scope: ["src/**/*.ts"], critical: [] },
+      env: {},
+    }),
+  );
+  expect(noReason.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(noReason.result.reason).toContain("slow lane entry requires");
+
+  // Dry-run budget exceedance (42 > 10) auto-justifies slow lane WITHOUT SUPERMAN_SLOW_REASON!
+  const autoJustified = await executeStageG6(
+    makeCtx(dir, host, {
+      stage: "ci",
+      mutationLane: "slow",
+      mutationPolicy: { scope: ["src/**/*.ts"], budget: 10, critical: [] },
+      env: {},
+    }),
+  );
+  expect(autoJustified.result.status).toBe("pass");
+  expect(autoJustified.quality).toMatchObject({ lane: "slow" });
+
+  // Originating H/B/M env mismatch fails closed for HEAD, BASE, and MERGE
+  for (const env of [
+    { SUPERMAN_ORIGINATING_HEAD_SHA: "f".repeat(40) },
+    { SUPERMAN_ORIGINATING_BASE_SHA: "f".repeat(40) },
+    { SUPERMAN_ORIGINATING_MERGE_SHA: "f".repeat(40) },
+  ]) {
+    const mismatch = await executeStageG6(
+      makeCtx(dir, host, {
+        stage: "ci",
+        mutationLane: "slow",
+        mutationPolicy: { scope: ["src/**/*.ts"], budget: 10, critical: [] },
+        env,
+      }),
+    );
+    expect(mismatch.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(mismatch.result.reason).toContain("exact same H/B/M identity");
+  }
+
+  // Originating H/B/M matching env passes
+  const matchingHbm = await executeStageG6(
+    makeCtx(dir, host, {
+      stage: "ci",
+      mutationLane: "slow",
+      mutationPolicy: { scope: ["src/**/*.ts"], budget: 10, critical: [] },
+      env: {
+        SUPERMAN_ORIGINATING_HEAD_SHA: HEAD_SHA,
+        SUPERMAN_ORIGINATING_BASE_SHA: BASE_SHA,
+        SUPERMAN_ORIGINATING_MERGE_SHA: MERGE_SHA,
+      },
+    }),
+  );
+  expect(matchingHbm.result.status).toBe("pass");
+
+  for (const raw of ["{bad", "{}"]) {
+    const res = await executeStageG6(
+      makeCtx(dir, host, {
+        stage: "ci",
+        mutationLane: "slow",
+        env: { SUPERMAN_SLOW_REASON: "budget exceeded", SUPERMAN_PRIOR_FAILURES: raw },
+      }),
+    );
+    expect(res.result).toMatchObject({
+      gate: "G6",
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G6: malformed SUPERMAN_PRIOR_FAILURES",
+    });
+  }
+
+  const validWithPrior = await executeStageG6(
+    makeCtx(dir, host, {
+      stage: "ci",
+      mutationLane: "slow",
+      mutationPolicy: { scope: ["src/**/*.ts"], budget: 10, critical: [] },
+      env: {
+        SUPERMAN_SLOW_REASON: "normal budget exceeded",
+        SUPERMAN_PRIOR_FAILURES: JSON.stringify([
+          { attempt: 1, gate: "G6", kind: "slow-lane-required", reason: "42 > 10" },
+        ]),
+      },
+    }),
+  );
+  expect(validWithPrior.result.status).toBe("pass");
+});
+
+test("G6 fails on Stryker command errors, unrestored files, and missing/stale/malformed reports", async () => {
+  const dir = setupRepo();
+
+  const enoent = await executeStageG6(makeCtx(dir, makeHost(dir, { onRun: () => ({ throwNotFound: true }) }).host));
+  expect(enoent.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expect(enoent.result.reason).toContain("ENOENT");
+
+  const stderrFail = await executeStageG6(
+    makeCtx(dir, makeHost(dir, { onRun: () => ({ status: 1, stderr: "crash\n" }) }).host),
+  );
+  expect(stderrFail.result.reason).toBe("G6: Stryker run failed: crash");
+
+  const emptyStderr = await executeStageG6(
+    makeCtx(dir, makeHost(dir, { onRun: () => ({ status: 2, stderr: "   " }) }).host),
+  );
+  expect(emptyStderr.result.reason).toBe("G6: Stryker run failed: exit 2");
+
+  const dirtyHost = makeHost(dir, {
+    onRun: () => {
+      writeFile(dir, "src/a.ts", "// mutated and left dirty\n");
+      return {};
+    },
+  });
+  const unrestored = await executeStageG6(makeCtx(dir, dirtyHost.host));
+  expect(unrestored.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "incomplete-report",
+    reason: "G6: Stryker did not restore src/a.ts",
+  });
+  writeFile(dir, "src/a.ts", SRC_A);
+
+  writeStrykerReport(dir, { selectors: ["src/a.ts"], files: ["src/a.ts"] });
+  const missingRep = await executeStageG6(makeCtx(dir, makeHost(dir, { onRun: () => ({ skipReport: true }) }).host));
+  expect(missingRep.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "incomplete-report",
+    reason: "G6: missing or malformed Stryker report",
+  });
+
+  const malformedRep = await executeStageG6(
+    makeCtx(
+      dir,
+      makeHost(dir, {
+        onRun: () => {
+          writeFile(dir, ".superman-ci/mutation.json", "{bad");
+          return { skipReport: true };
+        },
+      }).host,
+    ),
+  );
+  expect(malformedRep.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+});
+
+test("G6 enforces framework pins, supports default/custom pins, and passes NoCoverage with healthy controls", async () => {
+  const dir = setupRepo();
+
+  const badVer = await executeStageG6(makeCtx(dir, makeHost(dir, { onRun: () => ({ strykerVersion: "9.0.0" }) }).host));
+  expect(badVer.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report", toolVersion: "10.1.1" });
+  expect(badVer.result.reason).toContain("framework pin");
+
+  const customVerHost = makeHost(dir, {
+    onRun: () => ({ strykerVersion: "10.2.0", tsVersion: "5.9.4" }),
+  });
+  const customOk = await executeStageG6(
+    makeCtx(dir, customVerHost.host, { tools: { stryker: "10.2.0", typescript: "5.9.4" } }),
+  );
+  expect(customOk.result).toMatchObject({ status: "pass", toolVersion: "10.2.0" });
+
+  const noCovHost = makeHost(dir, {
+    onRun: () => ({ mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "NoCoverage" })] } }),
+  });
+  const noCovOk = await executeStageG6(makeCtx(dir, noCovHost.host, { tools: {} }));
+  expect(noCovOk.result.status).toBe("pass");
+});
+
+test("G6 compares base snapshot: skips on same SHA, fails closed on missing snapshot/base error/base timeout/regression, and matches file populations", async () => {
+  const dir = setupRepo();
+  const baseDir = setupRepo();
+
+  // Same SHA skips base comparison and uses narrowed existingSelectors on candidate
+  let matCalls = 0;
+  const sameShaHost = makeHost(dir);
+  const sameSha = await executeStageG6(
+    makeCtx(dir, sameShaHost.host, {
+      baseSha: MERGE_SHA,
+      evaluatedSha: MERGE_SHA,
+      readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
+      materializeBaseSnapshot: async () => {
+        matCalls += 1;
+        return baseDir;
+      },
+    }),
+  );
+  expect(sameSha.result.status).toBe("pass");
+  expect(matCalls).toBe(0);
+  const sameShaCand = sameShaHost.calls.find((c) => c.args.includes("stryker") && !c.args.includes("--dryRunOnly"));
+  expect(sameShaCand?.args).toContain("src/a.ts:1:1-3:2");
+
+  // Missing base snapshot when baseSha !== evaluatedSha FAILS CLOSED (never skips!)
+  const undefSnap = await executeStageG6(
+    makeCtx(dir, makeHost(dir).host, { materializeBaseSnapshot: async () => undefined }),
+  );
+  expect(undefSnap.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "incomplete-report",
+    toolVersion: "10.1.1",
+  });
+  expect(undefSnap.result.reason).toContain("failed to materialize base snapshot");
+
+  const baseFailHost = makeHost(dir, {
+    onRun: (call) => (call.cwd === baseDir ? { status: 1, stderr: "base failed" } : {}),
+  });
+  const baseFail = await executeStageG6(
+    makeCtx(dir, baseFailHost.host, { materializeBaseSnapshot: async () => baseDir }),
+  );
+  expect(baseFail.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "failed-command",
+    reason: "G6: Stryker run failed: base failed",
+  });
+
+  // Base measurement runs confirmMeasurementTimeouts too (unconfirmed base timeout fails closed!)
+  const baseTimeoutFailHost = makeHost(dir, {
+    onRun: (call) =>
+      call.cwd === baseDir
+        ? { mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out" })] } }
+        : {},
+  });
+  const baseTimeoutFail = await executeStageG6(
+    makeCtx(dir, baseTimeoutFailHost.host, { materializeBaseSnapshot: async () => baseDir }),
+  );
+  expect(baseTimeoutFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(baseTimeoutFail.result.reason).toContain("unexplained mutant timeout");
+
+  // Base confirmed timeout succeeds
+  let baseRuns = 0;
+  const baseTimeoutOkHost = makeHost(dir, {
+    onRun: (call) => {
+      if (call.cwd !== baseDir) return {};
+      baseRuns += 1;
+      return {
+        mutantsByFile: {
+          "src/a.ts": [
+            makeMutant(1, {
+              status: "Timeout",
+              statusReason: baseRuns > 1 ? "Hit limit reached (500/500)" : "Timed out",
+            }),
+          ],
+        },
+      };
+    },
+  });
+  const baseTimeoutOk = await executeStageG6(
+    makeCtx(dir, baseTimeoutOkHost.host, { materializeBaseSnapshot: async () => baseDir }),
+  );
+  expect(baseTimeoutOk.result.status).toBe("pass");
+
+  const regHost = makeHost(dir, {
+    onRun: (call) =>
+      call.cwd === dir
+        ? { mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Survived" })] } }
+        : { mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Killed" })] } },
+  });
+  const reg = await executeStageG6(makeCtx(dir, regHost.host, { materializeBaseSnapshot: async () => baseDir }));
+  expect(reg.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal", toolVersion: "10.1.1" });
+  expect(reg.result.reason).toContain("same-scope mutation regression");
+
+  // Candidate & base run on strictly equivalent file population (existingFiles) when baseSha !== evaluatedSha,
+  // while preserving narrowed existingSelectors in receipt.quality!
+  const okHost = makeHost(dir);
+  const okBase = await executeStageG6(
+    makeCtx(dir, okHost.host, {
+      readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
+      materializeBaseSnapshot: async () => baseDir,
+    }),
+  );
+  expect(okBase.result.status).toBe("pass");
+  const candCall = okHost.calls.find(
+    (c) => c.cwd === dir && c.args.includes("stryker") && !c.args.includes("--dryRunOnly"),
+  );
+  const baseCall = okHost.calls.find((c) => c.cwd === baseDir && c.args.includes("stryker"));
+  expect(candCall?.args).toContain("src/a.ts");
+  expect(baseCall?.args).toContain("src/a.ts");
+  expect(okBase.quality?.existingSelectors).toEqual(["src/a.ts:1:1-3:2"]);
+});
+
+test("G6 measures new-only and mixed files, enforces requireAllKilled on new files, and combines counts/scores", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "src/newOnly.ts", SRC_A);
+
+  const passNew = await executeStageG6(
+    makeCtx(dir, makeHost(dir).host, {
+      baseFiles: [],
+      candidateFiles: ["src/newOnly.ts"],
+      changedFiles: ["src/newOnly.ts"],
+    }),
+  );
+  expect(passNew.result).toMatchObject({ status: "pass", score: 100, metrics: { mutants: 1, dryRunMutants: 1 } });
+  expect(passNew.quality).toMatchObject({ existingFiles: [], newFiles: ["src/newOnly.ts"] });
+
+  // Non-critical survivor in a new file FAILS CLOSED (requireAllKilled: true)
+  const newSurvHost = makeHost(dir, {
+    onRun: () => ({ mutantsByFile: { "src/newOnly.ts": [makeMutant(1, { status: "Survived" })] } }),
+  });
+  const newSurvFail = await executeStageG6(
+    makeCtx(dir, newSurvHost.host, {
+      baseFiles: [],
+      candidateFiles: ["src/newOnly.ts"],
+      changedFiles: ["src/newOnly.ts"],
+    }),
+  );
+  expect(newSurvFail.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "mutation-survivor",
+    toolVersion: "10.1.1",
+  });
+
+  // Mixed existing + new combines counts and scores (existing 1/2 Killed + new 1/1 Killed -> 2/3 = 66.67%, totalMutants = 3)
+  const mixedHost = makeHost(dir, {
+    onRun: (_call, parsed): RunHookResult =>
+      parsed.files.includes("src/a.ts")
+        ? {
+            mutantsByFile: {
+              "src/a.ts": [makeMutant(1, { status: "Killed" }), makeMutant(2, { status: "Survived" })],
+            },
+          }
+        : { mutantsByFile: { "src/newOnly.ts": [makeMutant(3, { status: "Killed" })] } },
+  });
+  const mixedPass = await executeStageG6(
+    makeCtx(dir, mixedHost.host, {
+      baseFiles: ["src/a.ts"],
+      candidateFiles: ["src/a.ts", "src/newOnly.ts"],
+      changedFiles: ["src/a.ts", "src/newOnly.ts"],
+    }),
+  );
+  expect(mixedPass.result.status).toBe("pass");
+  expect(mixedPass.result.metrics).toEqual({ mutants: 3, dryRunMutants: 1 });
+  expect(mixedPass.result.score).toBeCloseTo(200 / 3, 5);
+  expect(mixedPass.quality).toMatchObject({ totalMutants: 3 });
+
+  // Mixed existing + new with 0 mutants in both still computes 100% cleanly
+  const zeroMixedHost = makeHost(dir, {
+    onRun: (_call, parsed) => ({ mutantsByFile: Object.fromEntries(parsed.files.map((f) => [f, []])) }),
+  });
+  const zeroMixed = await executeStageG6(
+    makeCtx(dir, zeroMixedHost.host, {
+      baseFiles: ["src/a.ts"],
+      candidateFiles: ["src/a.ts", "src/newOnly.ts"],
+      changedFiles: ["src/a.ts", "src/newOnly.ts"],
+    }),
+  );
+  expect(zeroMixed.result).toMatchObject({ status: "pass", score: 100, metrics: { mutants: 0, dryRunMutants: 1 } });
+
+  const failCmd = await executeStageG6(
+    makeCtx(
+      dir,
+      makeHost(dir, {
+        onRun: (_call, parsed) => (parsed.files.includes("src/newOnly.ts") ? { status: 1, stderr: "new failed" } : {}),
+      }).host,
+      {
+        baseFiles: ["src/a.ts"],
+        candidateFiles: ["src/a.ts", "src/newOnly.ts"],
+        changedFiles: ["src/a.ts", "src/newOnly.ts"],
+      },
+    ),
+  );
+  expect(failCmd.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "failed-command",
+    reason: "G6: Stryker run failed: new failed",
+  });
+
+  writeCampaign(dir, "grp-1", "newOnly.ts");
+  const critHost = makeHost(dir, {
+    onRun: () => ({ mutantsByFile: { "src/newOnly.ts": [makeMutant(1, { status: "Survived" })] } }),
+  });
+  const critFail = await executeStageG6(
+    makeCtx(dir, critHost.host, {
+      baseFiles: [],
+      candidateFiles: ["src/newOnly.ts"],
+      changedFiles: ["src/newOnly.ts"],
+    }),
+  );
+  expect(critFail.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "critical-survivor",
+    toolVersion: "10.1.1",
+  });
+});
+
+test("G6 evaluates bounded fault controls and derives real control flags and healthyControls", async () => {
+  const dir = setupRepo();
+  writeCampaign(dir, "grp-a", "a.ts");
+
+  // Triggered fault controls with 0 dry-run mutants fails closed
+  const zeroDryHost = makeHost(dir, { dryRun: { stdout: "Instrumented 1 source file(s) with 0 mutant(s)\n" } });
+  const zeroDryFail = await executeStageG6(makeCtx(dir, zeroDryHost.host));
+  expect(zeroDryFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(zeroDryFail.result.reason).toContain("dry run instrumented 0 mutants");
+
+  // Triggered fault controls with campaign file absent from candidateFiles fails closed
+  const missingFromScope = await executeStageG6(
+    makeCtx(dir, makeHost(dir).host, {
+      baseFiles: ["src/b.ts"],
+      candidateFiles: ["src/b.ts"],
+      changedFiles: ["src/b.ts"],
+    }),
+  );
+  expect(missingFromScope.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(missingFromScope.result.reason).toContain("missing campaign file(s): src/a.ts");
+
+  // Triggered fault controls with campaign file in candidateFiles but missing on disk fails closed
+  const missingOnDisk = await executeStageG6(
+    makeCtx(dir, makeHost(dir).host, {
+      baseFiles: ["src/a.ts", "src/ghost.ts"],
+      candidateFiles: ["src/a.ts", "src/ghost.ts"],
+      changedFiles: ["src/a.ts"],
+    }),
+  );
+  // First write campaign pointing to src/ghost.ts (in candidateFiles, not on disk)
+  writeCampaign(dir, "grp-ghost", "ghost.ts");
+  const ghostDiskFail = await executeStageG6(
+    makeCtx(dir, makeHost(dir).host, {
+      baseFiles: ["src/a.ts", "src/ghost.ts"],
+      candidateFiles: ["src/a.ts", "src/ghost.ts"],
+      changedFiles: ["src/a.ts"],
+    }),
+  );
+  expect(missingOnDisk.result.status).toBe("pass");
+  expect(ghostDiskFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(ghostDiskFail.result.reason).toContain("missing campaign file(s): src/ghost.ts");
+
+  // Unsorted multiple missing campaign files are reported in sorted deterministic order (kills L538 .sort())
+  writeFile(
+    dir,
+    ".superman/ci/critical-campaign.json",
+    JSON.stringify({
+      version: 1,
+      root: "src",
+      groups: [
+        {
+          id: "grp-multi",
+          case: "test/a.test.ts",
+          name: "multi",
+          platform: "all",
+          spans: [
+            { module: "z.ts", anchor: "return z;" },
+            { module: "b.ts", anchor: "return b;" },
+          ],
+        },
+      ],
+    }),
+  );
+  const multiMissingFail = await executeStageG6(makeCtx(dir, makeHost(dir).host, { changedFiles: ["src/a.ts"] }));
+  expect(multiMissingFail.result.reason).toBe(
+    "G6: bounded fault controls failed: missing campaign file(s): src/b.ts, src/z.ts",
+  );
+
+  // Restore single-file ghost campaign for broadMissingCamp check
+  writeCampaign(dir, "grp-ghost", "ghost.ts");
+
+  // When faultControlsTriggered is false (broad audit on docs change):
+  // missing campaign file sets activationPassed=false, attributionPassed=false (does not hard-fail Killed)
+  const broadMissingCamp = await executeStageG6(
+    makeCtx(dir, makeHost(dir).host, {
+      stage: "ci",
+      broadAudit: true,
+      changedFiles: ["README.md"],
+    }),
+  );
+  expect(broadMissingCamp.result.status).toBe("pass");
+  expect(broadMissingCamp.quality?.controls).toEqual({
+    discoveryPassed: true,
+    activationPassed: false,
+    attributionPassed: false,
+  });
+
+  // Remove campaign; 0 dry-run mutants with faultControlsTriggered=true and empty campaign still passes Killed (kills L524)
+  rmSync(join(dir, ".superman/ci/critical-campaign.json"));
+  const zeroTriggeredEmptyCamp = await executeStageG6(makeCtx(dir, zeroDryHost.host, { changedFiles: ["src/a.ts"] }));
+  expect(zeroTriggeredEmptyCamp.result.status).toBe("pass");
+  expect(zeroTriggeredEmptyCamp.quality?.controls).toEqual({
+    discoveryPassed: false,
+    activationPassed: true,
+    attributionPassed: false,
+  });
+
+  const zeroKilled = await executeStageG6(
+    makeCtx(dir, zeroDryHost.host, { stage: "ci", broadAudit: true, changedFiles: ["README.md"] }),
+  );
+  expect(zeroKilled.result.status).toBe("pass");
+  expect(zeroKilled.quality?.controls).toEqual({
+    discoveryPassed: false,
+    activationPassed: true,
+    attributionPassed: false,
+  });
+
+  const zeroNoCovHost = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 1 source file(s) with 0 mutant(s)\n" },
+    onRun: () => ({ mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "NoCoverage" })] } }),
+  });
+  const zeroNoCov = await executeStageG6(
+    makeCtx(dir, zeroNoCovHost.host, { stage: "ci", broadAudit: true, changedFiles: ["README.md"] }),
+  );
+  expect(zeroNoCov.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(zeroNoCov.result.reason).toContain("controls must pass before NoCoverage");
+
+  const zeroTimeoutHost = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 1 source file(s) with 0 mutant(s)\n" },
+    onRun: () => ({
+      mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out" })] },
+    }),
+  });
+  const zeroTimeout = await executeStageG6(
+    makeCtx(dir, zeroTimeoutHost.host, { stage: "ci", broadAudit: true, changedFiles: ["README.md"] }),
+  );
+  expect(zeroTimeout.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(zeroTimeout.result.reason).toContain("without healthy control checks");
+});
+
+test("G6 confirms timeout replays, rejects unconfirmed timeouts, and fails closed on unexpected replay exceptions", async () => {
+  const dir = setupRepo();
+
+  let runCount = 0;
+  const confirmedHost = makeHost(dir, {
+    onRun: () => {
+      runCount += 1;
+      return {
+        mutantsByFile: {
+          "src/a.ts": [
+            makeMutant(1, {
+              status: "Timeout",
+              statusReason: runCount > 1 ? "Hit limit reached (500/500)" : "Timed out",
+            }),
+          ],
+        },
+      };
+    },
+  });
+  const confirmed = await executeStageG6(makeCtx(dir, confirmedHost.host));
+  expect(confirmed.result.status).toBe("pass");
+  const replayCall = confirmedHost.calls.find(
+    (c) => c.args.includes("stryker") && c.args.includes("--concurrency") && c.args.includes("1"),
+  );
+  expect(replayCall?.args).toContain("src/a.ts:2:9-2:14");
+
+  const unconfirmedHost = makeHost(dir, {
+    onRun: () => ({
+      mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out" })] },
+    }),
+  });
+  const unconfirmed = await executeStageG6(makeCtx(dir, unconfirmedHost.host));
+  expect(unconfirmed.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "incomplete-report",
+    toolVersion: "10.1.1",
+  });
+  expect(unconfirmed.result.reason).toContain("unexplained mutant timeout");
+
+  let failCount = 0;
+  const crashHost = makeHost(dir, {
+    onRun: () => {
+      failCount += 1;
+      return failCount === 1
+        ? { mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out" })] } }
+        : { status: 1, stderr: "replay crashed" };
+    },
+  });
+  const crashed = await executeStageG6(makeCtx(dir, crashHost.host));
+  expect(crashed.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "failed-command",
+    reason: "G6: Stryker run failed: replay crashed",
+  });
+
+  // Unexpected non-replayFailure throws inside replayMutant (both Error and non-Error) MUST fail closed (never undefined!)
+  for (const thrown of [new Error("unexpected replay error"), "raw-replay-throw"] as const) {
+    let seenRuns = 0;
+    const baseHost = makeHost(dir, {
+      onRun: () => {
+        seenRuns += 1;
+        return { mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out" })] } };
+      },
+    }).host as NonNullable<StageMutationContext["host"]>;
+    const throwingHost: NonNullable<StageMutationContext["host"]> = {
+      ...baseHost,
+      Command: class {
+        constructor(
+          private readonly program: string,
+          private readonly opts: ConstructorParameters<NonNullable<StageMutationContext["host"]>["Command"]>[1],
+        ) {}
+        spawn() {
+          if (seenRuns >= 1 && this.opts.args.includes("--concurrency") && this.opts.args.includes("1")) {
+            throw thrown;
+          }
+          return new baseHost.Command(this.program, this.opts).spawn();
+        }
+      } as unknown as NonNullable<StageMutationContext["host"]>["Command"],
+    };
+    const res = await executeStageG6(makeCtx(dir, throwingHost));
+    expect(res.result).toMatchObject({
+      gate: "G6",
+      status: "fail",
+      kind: "failed-command",
+      toolVersion: "10.1.1",
+    });
+    expect(res.result.reason).toContain(thrown instanceof Error ? thrown.message : thrown);
+  }
+});
+
+test("G6 fails timeout confirmation when replay exceeds the lane deadline", async () => {
+  const dir = setupRepo();
+  let runCount = 0;
+  const slowReplayHost = makeHost(dir, {
+    onRun: () => {
+      runCount += 1;
+      return {
+        mutantsByFile: {
+          "src/a.ts": [
+            makeMutant(1, {
+              status: "Timeout",
+              statusReason: runCount > 1 ? "Hit limit reached (500/500)" : "Timed out",
+            }),
+          ],
+        },
+      };
+    },
+  });
+  // Advance clock so candidate finishes inside budget, replay spawns inside budget, and replay pushes elapsed > 300s
+  let step = 0;
+  const times = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100_000, 100_000, 100_000, 100_000, 100_000, 100_000, 100_000, 350_000,
+  ];
+  const clock = () => new Date(times[Math.min(step++, times.length - 1)]);
+  const res = await executeStageG6(makeCtx(dir, slowReplayHost.host, { now: clock }));
+  expect(runCount).toBe(2);
+  expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(res.result.reason).toContain("exceeded aggregate mutation deadline");
+});
+
+test("G6 passes remaining lane budget, fails closed BEFORE spawn when exhausted, and emits wallMs and §13 phases", async () => {
+  const dir = setupRepo();
+  const origSetTimeout = globalThis.setTimeout;
+  const delays: number[] = [];
+  const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+    fn: Parameters<typeof setTimeout>[0],
+    ms?: number,
+    ...rest: unknown[]
+  ) => {
+    if (typeof ms === "number") delays.push(ms);
+    return origSetTimeout(fn, ms, ...rest);
+  }) as typeof globalThis.setTimeout);
+  try {
+    let step = 0;
+    // Budget starts at 0; dry-run runs at t=0 -> 10_000 (remaining 300_000); candidate runs at t=10_000 -> 15_000 (remaining 290_000)
+    const times = [0, 0, 0, 0, 0, 0, 0, 10_000, 10_000, 10_000, 10_000, 10_000, 10_000, 10_000, 15_000, 15_000, 15_000];
+    const clock = () => new Date(times[Math.min(step++, times.length - 1)]);
+    const res = await executeStageG6(makeCtx(dir, makeHost(dir).host, { now: clock }));
+    expect(res.result.status).toBe("pass");
+    expect(delays).toContain(300_000);
+    expect(delays).toContain(290_000);
+    expect(res.quality?.wallMs).toBe(15_000);
+    expect(res.quality?.phases).toMatchObject({
+      startup: 0,
+      controls: 0,
+      dryRun: 10_000,
+      candidateRun: 5_000,
+      baseRun: 0,
+      replays: 0,
+      reporting: 0,
+      cleanup: 0,
+    });
+  } finally {
+    spy.mockRestore();
+  }
+
+  // Budget exhausted BEFORE dry-run: fails closed WITHOUT spawning Stryker!
+  let preDryStep = 0;
+  const preDryTimes = [0, 0, 300_000, 300_000, 300_000, 300_000];
+  const preDryHost = makeHost(dir);
+  const preDryFail = await executeStageG6(
+    makeCtx(dir, preDryHost.host, {
+      now: () => new Date(preDryTimes[Math.min(preDryStep++, preDryTimes.length - 1)]),
+    }),
+  );
+  expect(preDryFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(preDryFail.result.reason).toContain("before spawn");
+  expect(preDryHost.calls.some((c) => c.args.includes("stryker"))).toBe(false);
+
+  // Budget exhausted BEFORE candidate run (exact 300_000 ms spent in dry-run): fails closed WITHOUT spawning candidate Stryker!
+  let preCandStep = 0;
+  const preCandTimes = [0, 0, 0, 0, 0, 0, 0, 300_000, 300_000, 300_000, 300_000];
+  const preCandHost = makeHost(dir);
+  const preCandFail = await executeStageG6(
+    makeCtx(dir, preCandHost.host, {
+      now: () => new Date(preCandTimes[Math.min(preCandStep++, preCandTimes.length - 1)]),
+    }),
+  );
+  expect(preCandFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(preCandFail.result.reason).toContain("before spawn");
+  expect(preCandHost.calls.filter((c) => c.args.includes("stryker"))).toHaveLength(1);
+});
+
+test("G6 enforces broad floor with real base readGitBlob and fresh candidate source digests", async () => {
+  const dir = setupRepo();
+  const profile100 = makeBroadProfile(dir, ["src/a.ts"], 1, 0);
+  const DEP_SRC = "export const dep = 1;\n";
+  const readBaseA = async (sha: string, path: string) => {
+    if (sha === BASE_SHA && path === "src/a.ts") return SRC_A;
+    if (sha === BASE_SHA && path === "src/dep.ts") return DEP_SRC;
+    return path === "stryker.config.json" ? '{"testRunner":"vitest"}' : undefined;
+  };
+
+  const survHost = makeHost(dir, {
+    onRun: () => ({ mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Survived" })] } }),
+  });
+  const normalSkipFloor = await executeStageG6(
+    makeCtx(dir, survHost.host, { baseBroadProfile: profile100, readGitBlob: readBaseA }),
+  );
+  expect(normalSkipFloor.result.status).toBe("pass");
+
+  // Candidate modifies src/a.ts vs base: base read-back uses readGitBlob(BASE_SHA), candidate read-back hashes scanRoot!
+  const modifiedA = "export function add(a: number, b: number): number {\n  return a + b + 0;\n}\n";
+  writeFile(dir, "src/a.ts", modifiedA);
+  const profileWithDisp: QualityProfileRecord = {
+    ...profile100,
+    counts: { ...profile100.counts, Killed: 1, Survived: 1, totalMutants: 2 },
+    mutationScore: 50,
+    dispositions: [
+      {
+        identity: "id-1",
+        file: "src/a.ts",
+        kind: "equivalent",
+        status: "Survived",
+        approved: "2026-12-01",
+        behaviour: "b",
+        domain: "d",
+        argument: "a",
+        evidence: "e",
+        assumptions: [
+          { path: "src/a.ts", sha256: sha256(SRC_A) },
+          { path: "src/dep.ts", sha256: sha256(DEP_SRC) },
+        ],
+      },
+    ],
+  };
+  const broadPass = await executeStageG6(
+    makeCtx(dir, makeHost(dir).host, {
+      stage: "ci",
+      broadAudit: true,
+      baseBroadProfile: profileWithDisp,
+      readGitBlob: readBaseA,
+    }),
+  );
+  expect(broadPass.result.status).toBe("pass");
+
+  // Tampered base bytes fail [approved-base] source bytes mismatch
+  const tamperedBase = await executeStageG6(
+    makeCtx(dir, makeHost(dir).host, {
+      stage: "ci",
+      broadAudit: true,
+      baseBroadProfile: profile100,
+      readGitBlob: async (_sha: string, path: string) => (path === "src/a.ts" ? "// tampered base\n" : undefined),
+    }),
+  );
+  expect(tamperedBase.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(tamperedBase.result.reason).toContain("source bytes mismatch");
+
+  const broadReg = await executeStageG6(
+    makeCtx(dir, survHost.host, {
+      stage: "ci",
+      broadAudit: true,
+      baseBroadProfile: profile100,
+      readGitBlob: readBaseA,
+    }),
+  );
+  expect(broadReg.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(broadReg.result.reason).toContain("broad floor regression");
+
+  const missingFiles = { "src/deleted.ts": "3".repeat(64) };
+  const missingProfile: QualityProfileRecord = {
+    ...profile100,
+    files: missingFiles,
+    sourceDigest: computeSourceDigest(missingFiles),
+  };
+  const broadMissing = await executeStageG6(
+    makeCtx(dir, makeHost(dir).host, {
+      stage: "ci",
+      broadAudit: true,
+      baseBroadProfile: missingProfile,
+      readGitBlob: readBaseA,
+    }),
+  );
+  expect(broadMissing.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(broadMissing.result.reason).toContain("missing bound source file");
+});
+
+test("G6 records performanceDebt above target and fails closed when aggregate deadline is exceeded after run", async () => {
+  const dir = setupRepo();
+
+  const debtRes = await executeStageG6(makeCtx(dir, makeHost(dir).host, { now: makeClock(15_000) }));
+  expect(debtRes.result.status).toBe("pass");
+  expect(debtRes.quality?.performanceDebt).toMatchObject({ targetMs: 120_000 });
+
+  // Candidate starts inside budget (200_000 < 300_000), finishes past aggregate deadline (350_000 > 300_000)
+  let overStep = 0;
+  const overTimes = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 350_000, 350_000, 350_000, 350_000];
+  const overRes = await executeStageG6(
+    makeCtx(dir, makeHost(dir).host, { now: () => new Date(overTimes[Math.min(overStep++, overTimes.length - 1)]) }),
+  );
+  expect(overRes.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(overRes.result.reason).toContain("exceeded aggregate mutation deadline");
+});

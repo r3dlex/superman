@@ -1,17 +1,18 @@
 /**
- * Scoped `superman gate pre-pr|ci` runner for Ticket 05 (G4 path policy,
- * G8 traceability, G9 red–green behavior & refactor history replay, plus GC03
- * fail-closed `unimplemented` receipts for unsupported approved-base replay).
+ * Quality gate stage runner for `superman gate pre-pr|ci|nightly` (Ticket 05 &
+ * Ticket 06): G1-G12 full-stage & scoped evaluation, H/B/M CI identity binding,
+ * GC01/GC02/GC05 enforcement, input-integrity checks, and schema-valid receipts.
  */
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { SupermanConfig } from "../config.ts";
-import { type ExecHost, exec } from "../exec.ts";
+import { type ExecHost, exec, hostRuntimeVersion } from "../exec.ts";
 import { currentBranch, type GitOptions, receiptDirectory, showBlob } from "../git.ts";
 import { asObject, text } from "../json.ts";
 import { line } from "../line.ts";
 import {
   type BehaviorReplay,
+  type InputIntegrityRecord,
   type ReceiptInput,
   type ReceiptResultInput,
   type RefactorReplay,
@@ -23,15 +24,19 @@ import { isRegularFileMode, lsTreeEntries, type TreeObjectEntry } from "./effect
 import { validatePolicyInventories } from "./inventories.ts";
 import { type BranchClassification, classifyBranch, evaluatePathPolicy, type PathPolicyResult } from "./pathPolicy.ts";
 import { runBehaviorReplay, runRefactorReplay } from "./replay.ts";
+import { evaluateFullStageQuality } from "./stageQuality.ts";
 import { checkMarkdownCitations, resolveTicketTraceability, type TicketResolution } from "./traceability.ts";
 
-export type GateStage = "pre-pr" | "ci";
+export type GateStage = "pre-pr" | "ci" | "nightly";
 export type GateRunnerOptions = {
   cwd: string;
   stage: GateStage;
   base?: string;
   gate?: string;
   receipt?: string;
+  mutationLane?: "fast" | "slow";
+  broadAudit?: boolean;
+  releaseRevision?: string;
   host?: ExecHost;
   env?: Record<string, string | undefined>;
   now?: () => Date;
@@ -52,6 +57,21 @@ type Evaluation = {
   prKind?: "spec" | "ticket" | "chore";
   behaviorReplay?: BehaviorReplay;
   refactorReplay?: RefactorReplay;
+  declarations?: Record<string, unknown>[];
+  unarmed?: { rule: string; reason: string }[];
+  inputIntegrity?: InputIntegrityRecord;
+  executionIdentity?: Record<string, unknown>;
+  runtimeIdentity?: Record<string, unknown>;
+  stage?: "pre-pr" | "ci" | "nightly" | "scoped";
+  scope?: string[];
+  satisfiesFullBar?: boolean;
+  tools?: Record<string, string>;
+  coverage?: Record<string, unknown>;
+  quality?: Record<string, unknown>;
+  broadAudit?: Record<string, unknown>;
+  annotations?: string[];
+  feedback?: "full" | "partial";
+  verdict?: "pass" | "fail" | "deferred";
   stdout: string;
   stderr: string;
   code: 0 | 1;
@@ -60,7 +80,7 @@ type Evaluation = {
 const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const GIT_RECEIPT = /^(?:receipt[^/]*\.json|superman\/(?:receipts\/)?[^/]+\.json)$/u;
 const PROJECT_RECEIPT = /^\.superman-ci\/(?:[^/]+\/)*[^/]+\.json$/u;
-const IMPLEMENTED_GATES = new Set<string>(["G4", "G8", "G9"]);
+const POLICY_GATES = new Set<string>(["G4", "G8", "G9"]);
 const BOOTSTRAP_PATH = ".superman/ci/bootstrap.json";
 const UNSAFE_RECEIPT_ERROR = "receipt cannot overwrite tracked inputs, Git metadata, or paths outside allowed roots";
 
@@ -166,7 +186,20 @@ async function validateCiHbm(
   branch: string,
   env: Record<string, string | undefined>,
   target: GitOptions,
+  baseBranch = "main",
 ): Promise<{ ok: true; identity: HbmIdentity } | { ok: false; error: string }> {
+  if (env.GITHUB_EVENT_NAME === "push" && branch === baseBranch) {
+    if (env.GITHUB_SHA !== evaluatedSha) {
+      return {
+        ok: false,
+        error: `G9: CI push identity mismatch: GITHUB_SHA=${String(env.GITHUB_SHA)} != ${evaluatedSha}`,
+      };
+    }
+    return {
+      ok: true,
+      identity: { baseSha, headSha: evaluatedSha, testedMergeSha: evaluatedSha, evaluatedSha, branch },
+    };
+  }
   if (env.GITHUB_EVENT_NAME !== "pull_request" || !env.GITHUB_EVENT_PATH) {
     return { ok: false, error: "G9: missing CI pull-request identity evidence" };
   }
@@ -216,14 +249,102 @@ function formatFindings(policy: PathPolicyResult): string {
     .join("\n");
 }
 
-function buildPendingTicket06(gate: string | undefined, stage: GateStage): Evaluation {
-  const target = gate ?? stage;
-  const reason = `gate ${target} is not yet implemented (owned by ticket 06)`;
+type PolicyGateState = {
+  prKind?: "spec" | "ticket" | "chore";
+  behaviorReplay?: BehaviorReplay;
+  refactorReplay?: RefactorReplay;
+  evaluate: (gate: "G4" | "G8" | "G9") => Promise<ReceiptResultInput>;
+};
+
+function createPolicyGateEvaluator(ctx: {
+  root: string;
+  config: SupermanConfig;
+  identity: HbmIdentity;
+  options: GateRunnerOptions;
+  target: GitOptions;
+}): PolicyGateState {
+  const { root, config, identity, options, target } = ctx;
+  const cached = new Map<string, ReceiptResultInput>();
+  let loaded = false;
+  const record = (sub: Evaluation): void => {
+    state.prKind ??= sub.prKind;
+    state.behaviorReplay ??= sub.behaviorReplay;
+    state.refactorReplay ??= sub.refactorReplay;
+    for (const r of sub.results) cached.set(r.gate, r);
+  };
+  const state: PolicyGateState = {
+    evaluate: async (gate) => {
+      const existing = cached.get(gate);
+      if (existing) return existing;
+      if (!loaded && gate !== "G9") {
+        record(await evaluatePolicyOnly(root, config, identity, { ...options, gate: "G8" }, target));
+        loaded = true;
+        const hit = cached.get(gate);
+        if (hit) return hit;
+      }
+      record(await evaluatePolicyOnly(root, config, identity, { ...options, gate }, target));
+      return cached.get(gate) ?? { gate, status: "fail", reason: `${gate}: missing result` };
+    },
+  };
+  return state;
+}
+
+async function evaluateQualityDriver(ctx: {
+  root: string;
+  config: SupermanConfig;
+  identity: HbmIdentity;
+  options: GateRunnerOptions;
+  target: GitOptions;
+}): Promise<Evaluation> {
+  const { root, config, identity, options } = ctx;
+  const policyState = createPolicyGateEvaluator(ctx);
+  const outcome = await evaluateFullStageQuality({
+    root,
+    stage: options.stage,
+    baseSha: identity.baseSha,
+    headSha: identity.headSha,
+    testedMergeSha: identity.testedMergeSha,
+    evaluatedSha: identity.evaluatedSha,
+    branch: identity.branch,
+    gate: options.gate,
+    mutationLane: options.mutationLane,
+    broadAudit: options.broadAudit,
+    releaseRevision: options.releaseRevision,
+    approvers: config.identity.approvers,
+    baseBranch: config.forge.baseBranch,
+    typecheckArgv: config.gates.typecheck,
+    testArgv: config.gates.test,
+    host: options.host,
+    env: options.env,
+    now: options.now,
+    timeoutMs: options.timeoutMs,
+    evaluatePolicyGate: policyState.evaluate,
+  });
+  const ghAnnotations =
+    options.env?.GITHUB_ACTIONS === "true" && outcome.annotations.length ? `${outcome.annotations.join("\n")}\n` : "";
   return {
-    results: [{ gate: target, status: "fail", reason }],
-    stdout: "",
-    stderr: line(`gate ${stage}: `, reason),
-    code: 1,
+    results: outcome.results,
+    prKind: policyState.prKind,
+    behaviorReplay: policyState.behaviorReplay,
+    refactorReplay: policyState.refactorReplay,
+    declarations: outcome.declarations,
+    unarmed: outcome.unarmed,
+    inputIntegrity: outcome.inputIntegrity,
+    executionIdentity: outcome.executionIdentity,
+    runtimeIdentity: outcome.runtimeIdentity,
+    stage: options.gate ? "scoped" : options.stage,
+    scope: outcome.selected,
+    satisfiesFullBar: outcome.satisfiesFullBar,
+    tools: outcome.tools,
+    coverage: outcome.coverage,
+    quality: outcome.quality,
+    broadAudit: outcome.broadAudit,
+    annotations: outcome.annotations,
+    feedback: options.gate ? "partial" : "full",
+    verdict: outcome.verdict,
+    stdout: outcome.stdout,
+    stderr: `${outcome.stderr}${ghAnnotations}`,
+    code: outcome.code,
   };
 }
 
@@ -280,14 +401,20 @@ async function checkChangedTicketCitations(
   target: GitOptions,
 ): Promise<string[]> {
   const files = new Map<string, string>();
+  const nonMdPaths: string[] = [];
   for (const entry of candidateEntries) {
     if (!isRegularFileMode(entry.mode)) continue;
     if (entry.path.endsWith(".md")) {
       const content = await showBlob(root, evaluatedSha, entry.path, target);
       if (content !== undefined) files.set(entry.path, content);
     } else {
-      files.set(entry.path, "");
+      nonMdPaths.push(entry.path);
     }
+  }
+  const ticketContent = String(files.get(ticketPath));
+  for (const relPath of nonMdPaths) {
+    const content = ticketContent.includes(relPath) ? await showBlob(root, evaluatedSha, relPath, target) : "";
+    files.set(relPath, content ?? "");
   }
   const full = checkMarkdownCitations(files);
   return full.findings.filter((f) => f.file === ticketPath).map((f) => `G8: ${ticketPath}: ${f.message}`);
@@ -383,16 +510,13 @@ async function runG9(
   });
 }
 
-async function evaluateRequestedGate(
+async function evaluatePolicyOnly(
   root: string,
   config: SupermanConfig,
   identity: HbmIdentity,
   options: GateRunnerOptions,
   target: GitOptions,
 ): Promise<Evaluation> {
-  if (!options.gate || !IMPLEMENTED_GATES.has(options.gate)) {
-    return buildPendingTicket06(options.gate, options.stage);
-  }
   const [baseEntries, candidateEntries] = await Promise.all([
     lsTreeEntries(root, identity.baseSha, target),
     lsTreeEntries(root, identity.evaluatedSha, target),
@@ -506,7 +630,47 @@ async function evaluateRequestedGate(
   return runG9(root, config, identity, policy, resolution, options, target);
 }
 
-/** Runs scoped `superman gate pre-pr|ci` and writes a schema-valid `superman.receipt/1`. */
+async function evaluateRequestedGate(
+  root: string,
+  config: SupermanConfig,
+  identity: HbmIdentity,
+  options: GateRunnerOptions,
+  target: GitOptions,
+): Promise<Evaluation> {
+  if (options.gate && POLICY_GATES.has(options.gate) && options.stage !== "nightly") {
+    const res = await evaluatePolicyOnly(root, config, identity, options, target);
+    return { ...res, stage: "scoped", scope: [options.gate], satisfiesFullBar: false };
+  }
+  return evaluateQualityDriver({ root, config, identity, options, target });
+}
+
+async function resolveBaseSha(
+  root: string,
+  options: GateRunnerOptions,
+  baseBranch: string,
+  target: GitOptions,
+): Promise<{ ok: true; baseSha: string } | { ok: false; error: string }> {
+  if (options.stage === "nightly" && !options.base) {
+    const prev = await gitOut(root, ["rev-parse", "--verify", "--end-of-options", "HEAD^1^{commit}"], target);
+    if (prev.ok) return { ok: true, baseSha: prev.stdout.trim() };
+    const head = await gitOut(root, ["rev-parse", "--verify", "HEAD^{commit}"], target);
+    return head.ok
+      ? { ok: true, baseSha: head.stdout.trim() }
+      : { ok: false, error: `cannot resolve nightly base: ${head.stderr}` };
+  }
+  const baseRef = options.base ?? `origin/${baseBranch}`;
+  const baseOut = await gitOut(root, ["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`], target);
+  return baseOut.ok
+    ? { ok: true, baseSha: baseOut.stdout.trim() }
+    : { ok: false, error: `cannot resolve base ${baseRef}: ${baseOut.stderr}` };
+}
+
+function runtimeToolsEntry(): Record<string, string> {
+  const denoVersion = hostRuntimeVersion();
+  return denoVersion ? { deno: denoVersion } : { node: process.versions.node };
+}
+
+/** Runs `superman gate pre-pr|ci|nightly` and writes a schema-valid `superman.receipt/1`. */
 export async function runStageGate(options: GateRunnerOptions): Promise<GateRunnerOutcome> {
   const now = options.now ?? (() => new Date());
   const startDate = now();
@@ -518,24 +682,23 @@ export async function runStageGate(options: GateRunnerOptions): Promise<GateRunn
   const repo = await loadRepoConfig(options.cwd, target, label);
   if (!repo.ok) return { code: 2, stdout: "", stderr: repo.stderr };
   const { root, config } = repo;
-  const baseRef = options.base ?? `origin/${config.forge.baseBranch}`;
-  const baseOut = await gitOut(root, ["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`], target);
-  if (!baseOut.ok)
-    return { code: 2, stdout: "", stderr: line(label, ": cannot resolve base ", baseRef, ": ", baseOut.stderr) };
+  const baseRes = await resolveBaseSha(root, options, config.forge.baseBranch, target);
+  if (!baseRes.ok) return { code: 2, stdout: "", stderr: line(label, ": ", baseRes.error) };
   const headOut = await gitOut(root, ["rev-parse", "--verify", "HEAD^{commit}"], target);
   if (!headOut.ok) return { code: 2, stdout: "", stderr: line(label, ": cannot resolve HEAD: ", headOut.stderr) };
-  const baseSha = baseOut.stdout.trim();
+  const baseSha = baseRes.baseSha;
   const evaluatedSha = headOut.stdout.trim();
-  const branch = env.HEAD_REF || (await currentBranch(root, target));
+  const branch = env.HEAD_REF || env.GITHUB_HEAD_REF || (await currentBranch(root, target));
   const receiptFile = await resolveReceiptFile(root, options.stage, evaluatedSha, startedAt, options.receipt, target);
   if (!receiptFile.ok) return { code: 2, stdout: "", stderr: line(label, ": ", receiptFile.error) };
 
-  const tools = { superman: "0.0.0", node: process.versions.node };
-  const needsCi = options.stage === "ci" || env.GITHUB_ACTIONS === "true" || Boolean(env.GITHUB_EVENT_PATH);
+  const needsCi =
+    options.stage === "ci" ||
+    (options.stage !== "nightly" && (env.GITHUB_ACTIONS === "true" || Boolean(env.GITHUB_EVENT_PATH)));
   let identity: HbmIdentity = { baseSha, headSha: evaluatedSha, testedMergeSha: evaluatedSha, evaluatedSha, branch };
   let evaluation: Evaluation;
   if (needsCi) {
-    const ci = await validateCiHbm(root, baseSha, evaluatedSha, branch, env, target);
+    const ci = await validateCiHbm(root, baseSha, evaluatedSha, branch, env, target, config.forge.baseBranch);
     if (!ci.ok) {
       evaluation = {
         results: [{ gate: "G9", status: "fail", reason: ci.error }],
@@ -551,8 +714,13 @@ export async function runStageGate(options: GateRunnerOptions): Promise<GateRunn
     evaluation = await evaluateRequestedGate(root, config, identity, options, target);
   }
 
+  const receiptKind = options.stage === "ci" ? "gate.ci" : options.stage === "nightly" ? "gate.nightly" : "gate.pre-pr";
+  const tools = { superman: "0.0.0", ...runtimeToolsEntry(), ...(evaluation.tools ?? {}) };
   const receiptInput: ReceiptInput = {
-    kind: options.stage === "ci" ? "gate.ci" : "gate.pre-pr",
+    kind: receiptKind,
+    stage: evaluation.stage,
+    scope: evaluation.scope,
+    satisfiesFullBar: evaluation.satisfiesFullBar,
     repo: config.forge.repo,
     baseSha: identity.baseSha,
     headSha: identity.headSha,
@@ -562,11 +730,20 @@ export async function runStageGate(options: GateRunnerOptions): Promise<GateRunn
     prKind: evaluation.prKind,
     tools,
     results: evaluation.results,
-    feedback: "partial",
+    unarmed: evaluation.unarmed?.length ? evaluation.unarmed : undefined,
+    feedback: evaluation.feedback ?? "partial",
     exitCode: evaluation.code,
     behaviorReplay: evaluation.behaviorReplay,
     refactorReplay: evaluation.refactorReplay,
-    verdict: evaluation.code === 0 ? "pass" : "fail",
+    executionIdentity: evaluation.executionIdentity,
+    runtimeIdentity: evaluation.runtimeIdentity,
+    declarations: evaluation.declarations?.length ? evaluation.declarations : undefined,
+    inputIntegrity: evaluation.inputIntegrity,
+    coverage: evaluation.coverage,
+    quality: evaluation.quality,
+    broadAudit: evaluation.broadAudit,
+    annotations: evaluation.annotations?.length ? evaluation.annotations : undefined,
+    verdict: evaluation.verdict ?? (evaluation.code === 0 ? "pass" : "fail"),
     startedAt,
     durationMs: Math.max(0, Math.round(now().getTime() - started)),
   };

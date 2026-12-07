@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { computeSourceDigest } from "../src/gates/qualityRecord.ts";
 import { validateRatchetChange } from "../src/gates/ratchetPolicy.ts";
 
 const SHA_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -915,5 +916,724 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
         prKind: "ticket",
       }),
     ).toEqual({ ok: true, errors: [] });
+  });
+});
+
+const DIGEST_A = "1".repeat(64);
+const DIGEST_B = "2".repeat(64);
+
+function m05Profile(profile: "bounded" | "product" | "broad", overrides: Record<string, unknown> = {}) {
+  const files = (overrides.files as Record<string, string> | undefined) ?? { "src/a.ts": DIGEST_A };
+  return {
+    profile,
+    engine: "stryker-js",
+    scope: profile === "broad" ? "full-inventory" : "src/**",
+    lane: profile === "broad" ? "broad" : "product",
+    qualityInputsHash: DIGEST_A,
+    sourceDigest: computeSourceDigest(files),
+    files,
+    mutationScore: 90,
+    jscpdPct: 1,
+    counts: {
+      Killed: 9,
+      Survived: 1,
+      NoCoverage: 0,
+      Timeout: 0,
+      CompileError: 0,
+      RuntimeError: 0,
+      Ignored: 0,
+      Pending: 0,
+      totalMutants: 10,
+    },
+    receiptRef: {
+      receiptDigest: DIGEST_A,
+      verdict: "pass",
+      inputIntegrityStatus: "pass",
+      gateStatus: "pass",
+      reportPresent: true,
+    },
+    dispositions: [],
+    evaluatedSha: SHA_A,
+    ...overrides,
+  };
+}
+
+describe("validateRatchetChange (ticket PRs — M05 versioned quality-record profiles)", () => {
+  test("allows unchanged or validly tightened bounded/product profiles and unchanged broad profile", () => {
+    const baseDoc = {
+      version: 1,
+      decision: "gate1#64",
+      profiles: {
+        product: m05Profile("product"),
+        broad: m05Profile("broad"),
+      },
+    };
+    expect(
+      validateRatchetChange({
+        beforeText: JSON.stringify(baseDoc),
+        afterText: JSON.stringify(baseDoc),
+        prKind: "ticket",
+      }),
+    ).toEqual({ ok: true, errors: [] });
+
+    // Valid mutation tightening on product with refreshed evaluatedSha, matching sourceDigest, counts, and passing receiptRef.
+    const tightened = {
+      ...baseDoc,
+      profiles: {
+        ...baseDoc.profiles,
+        product: m05Profile("product", {
+          mutationScore: 100,
+          files: { "src/a.ts": DIGEST_B, "src/b.ts": DIGEST_B },
+          counts: { ...m05Profile("product").counts, Killed: 10, Survived: 0, totalMutants: 10 },
+          evaluatedSha: SHA_B,
+        }),
+      },
+    };
+    expect(
+      validateRatchetChange({
+        beforeText: JSON.stringify(baseDoc),
+        afterText: JSON.stringify(tightened),
+        prKind: "ticket",
+      }),
+    ).toEqual({ ok: true, errors: [] });
+
+    // Valid tightening with Survived, NoCoverage, and Timeout included in rawSum (19/20 = 95% > 9/10 = 90%)
+    for (const countsOverride of [
+      { Killed: 19, Survived: 1, NoCoverage: 0, Timeout: 0, totalMutants: 20 },
+      { Killed: 19, Survived: 0, NoCoverage: 1, Timeout: 0, totalMutants: 20 },
+      { Killed: 19, Survived: 0, NoCoverage: 0, Timeout: 1, totalMutants: 20 },
+    ]) {
+      expect(
+        validateRatchetChange({
+          beforeText: JSON.stringify(baseDoc),
+          afterText: JSON.stringify({
+            ...baseDoc,
+            profiles: {
+              ...baseDoc.profiles,
+              product: m05Profile("product", {
+                mutationScore: 95,
+                counts: { ...m05Profile("product").counts, ...countsOverride },
+                evaluatedSha: SHA_B,
+              }),
+            },
+          }),
+          prKind: "ticket",
+        }),
+      ).toEqual({ ok: true, errors: [] });
+    }
+
+    // Valid jscpd-only tightening without changing mutationScore.
+    const jscpdOnly = {
+      ...baseDoc,
+      profiles: {
+        ...baseDoc.profiles,
+        product: m05Profile("product", { jscpdPct: 0, evaluatedSha: SHA_B }),
+      },
+    };
+    expect(
+      validateRatchetChange({
+        beforeText: JSON.stringify(baseDoc),
+        afterText: JSON.stringify(jscpdOnly),
+        prKind: "ticket",
+      }),
+    ).toEqual({ ok: true, errors: [] });
+
+    // Profiles without jscpdPct on either side remain valid when unchanged or when mutationScore tightens.
+    const noJscpdBefore = m05Profile("product");
+    delete (noJscpdBefore as Record<string, unknown>).jscpdPct;
+    const noJscpdBaseDoc = { ...baseDoc, profiles: { ...baseDoc.profiles, product: noJscpdBefore } };
+    expect(
+      validateRatchetChange({
+        beforeText: JSON.stringify(noJscpdBaseDoc),
+        afterText: JSON.stringify(noJscpdBaseDoc),
+        prKind: "ticket",
+      }),
+    ).toEqual({ ok: true, errors: [] });
+    const noJscpdAfter = m05Profile("product", {
+      mutationScore: 100,
+      counts: { ...m05Profile("product").counts, Killed: 10, Survived: 0, totalMutants: 10 },
+      evaluatedSha: SHA_B,
+    });
+    delete (noJscpdAfter as Record<string, unknown>).jscpdPct;
+    expect(
+      validateRatchetChange({
+        beforeText: JSON.stringify(noJscpdBaseDoc),
+        afterText: JSON.stringify({
+          ...noJscpdBaseDoc,
+          profiles: { ...noJscpdBaseDoc.profiles, product: noJscpdAfter },
+        }),
+        prKind: "ticket",
+      }),
+    ).toEqual({ ok: true, errors: [] });
+
+    // Exact SCORE_TOLERANCE boundary (0.01 + 1e-9 for 0/10) is accepted when tightened via jscpdPct.
+    const zeroBase = {
+      ...baseDoc,
+      profiles: {
+        ...baseDoc.profiles,
+        product: m05Profile("product", {
+          mutationScore: 0,
+          jscpdPct: 1,
+          counts: { ...m05Profile("product").counts, Killed: 0, Survived: 10, totalMutants: 10 },
+        }),
+      },
+    };
+    const atTolerance = {
+      ...zeroBase,
+      profiles: {
+        ...zeroBase.profiles,
+        product: m05Profile("product", {
+          mutationScore: 0.01 + 1e-9,
+          jscpdPct: 0,
+          counts: { ...m05Profile("product").counts, Killed: 0, Survived: 10, totalMutants: 10 },
+          evaluatedSha: SHA_B,
+        }),
+      },
+    };
+    expect(
+      validateRatchetChange({
+        beforeText: JSON.stringify(zeroBase),
+        afterText: JSON.stringify(atTolerance),
+        prKind: "ticket",
+      }),
+    ).toEqual({ ok: true, errors: [] });
+  });
+
+  test("refuses broad modification, profile add/delete, dropped bound files, immutable changes, regressions, and bad provenance", () => {
+    const baseDoc = {
+      version: 1,
+      decision: "gate1#64",
+      profiles: {
+        product: m05Profile("product"),
+        broad: m05Profile("broad"),
+      },
+    };
+    const baseText = JSON.stringify(baseDoc);
+
+    const cases: Array<[string, unknown, RegExp]> = [
+      [
+        "broad profile modified in ticket PR",
+        {
+          ...baseDoc,
+          profiles: {
+            ...baseDoc.profiles,
+            broad: m05Profile("broad", {
+              mutationScore: 100,
+              counts: { ...m05Profile("broad").counts, Killed: 10, Survived: 0 },
+              evaluatedSha: SHA_B,
+            }),
+          },
+        },
+        /may not modify broad profile/u,
+      ],
+      ["top-level decision changed", { ...baseDoc, decision: "gate1#65" }, /top-level key "decision"/u],
+      [
+        "profile added",
+        { ...baseDoc, profiles: { ...baseDoc.profiles, bounded: m05Profile("bounded") } },
+        /profile "bounded" added/u,
+      ],
+      ["profile deleted", { ...baseDoc, profiles: { product: baseDoc.profiles.product } }, /profile "broad" deleted/u],
+      [
+        "dropped bound file",
+        {
+          ...baseDoc,
+          profiles: {
+            ...baseDoc.profiles,
+            product: m05Profile("product", {
+              mutationScore: 100,
+              counts: { ...m05Profile("product").counts, Killed: 10, Survived: 0 },
+              files: { "src/other.ts": DIGEST_B },
+              evaluatedSha: SHA_B,
+            }),
+          },
+        },
+        /may not drop bound file "src\/a\.ts"/u,
+      ],
+      [
+        "scope changed",
+        {
+          ...baseDoc,
+          profiles: {
+            ...baseDoc.profiles,
+            product: m05Profile("product", {
+              scope: "src/only.ts",
+              mutationScore: 100,
+              counts: { ...m05Profile("product").counts, Killed: 10, Survived: 0 },
+              evaluatedSha: SHA_B,
+            }),
+          },
+        },
+        /changing "scope"/u,
+      ],
+      [
+        "jscpdPct removed",
+        (() => {
+          const p = m05Profile("product", {
+            mutationScore: 100,
+            counts: { ...m05Profile("product").counts, Killed: 10, Survived: 0 },
+            evaluatedSha: SHA_B,
+          });
+          delete (p as Record<string, unknown>).jscpdPct;
+          return { ...baseDoc, profiles: { ...baseDoc.profiles, product: p } };
+        })(),
+        /metric "jscpdPct" added or removed/u,
+      ],
+      [
+        "mutationScore lowered",
+        {
+          ...baseDoc,
+          profiles: {
+            ...baseDoc.profiles,
+            product: m05Profile("product", {
+              mutationScore: 80,
+              counts: { ...m05Profile("product").counts, Killed: 8, Survived: 2, totalMutants: 10 },
+            }),
+          },
+        },
+        /mutationScore lowered/u,
+      ],
+      [
+        "float-only bump without ratio tightening",
+        {
+          ...baseDoc,
+          profiles: {
+            ...baseDoc.profiles,
+            product: m05Profile("product", {
+              mutationScore: 90.01,
+              counts: { ...m05Profile("product").counts, Killed: 9, Survived: 1, totalMutants: 10 },
+              evaluatedSha: SHA_B,
+            }),
+          },
+        },
+        /only refresh atomically with a valid tightening/u,
+      ],
+      [
+        "mismatched sourceDigest on tightening",
+        {
+          ...baseDoc,
+          profiles: {
+            ...baseDoc.profiles,
+            product: m05Profile("product", {
+              mutationScore: 100,
+              sourceDigest: DIGEST_B,
+              counts: { ...m05Profile("product").counts, Killed: 10, Survived: 0, totalMutants: 10 },
+              evaluatedSha: SHA_B,
+            }),
+          },
+        },
+        /sourceDigest does not match/u,
+      ],
+      [
+        "CompileError > 0 on tightening",
+        {
+          ...baseDoc,
+          profiles: {
+            ...baseDoc.profiles,
+            product: m05Profile("product", {
+              mutationScore: 100,
+              counts: { ...m05Profile("product").counts, Killed: 10, Survived: 0, CompileError: 1, totalMutants: 10 },
+              evaluatedSha: SHA_B,
+            }),
+          },
+        },
+        /invalidating mutation counts/u,
+      ],
+      [
+        "RuntimeError > 0 on tightening",
+        {
+          ...baseDoc,
+          profiles: {
+            ...baseDoc.profiles,
+            product: m05Profile("product", {
+              mutationScore: 100,
+              counts: { ...m05Profile("product").counts, Killed: 10, Survived: 0, RuntimeError: 1, totalMutants: 10 },
+              evaluatedSha: SHA_B,
+            }),
+          },
+        },
+        /invalidating mutation counts/u,
+      ],
+      [
+        "Ignored > 0 on tightening",
+        {
+          ...baseDoc,
+          profiles: {
+            ...baseDoc.profiles,
+            product: m05Profile("product", {
+              mutationScore: 100,
+              counts: { ...m05Profile("product").counts, Killed: 10, Survived: 0, Ignored: 1, totalMutants: 10 },
+              evaluatedSha: SHA_B,
+            }),
+          },
+        },
+        /invalidating mutation counts/u,
+      ],
+      [
+        "Pending > 0 on tightening",
+        {
+          ...baseDoc,
+          profiles: {
+            ...baseDoc.profiles,
+            product: m05Profile("product", {
+              mutationScore: 100,
+              counts: { ...m05Profile("product").counts, Killed: 10, Survived: 0, Pending: 1, totalMutants: 10 },
+              evaluatedSha: SHA_B,
+            }),
+          },
+        },
+        /invalidating mutation counts/u,
+      ],
+      [
+        "totalMutants disagrees with raw sum",
+        {
+          ...baseDoc,
+          profiles: {
+            ...baseDoc.profiles,
+            product: m05Profile("product", {
+              mutationScore: 90.91,
+              counts: { ...m05Profile("product").counts, Killed: 10, Survived: 0, totalMutants: 11 },
+              evaluatedSha: SHA_B,
+            }),
+          },
+        },
+        /disagrees with raw sum/u,
+      ],
+      [
+        "jscpdPct raised",
+        {
+          ...baseDoc,
+          profiles: { ...baseDoc.profiles, product: m05Profile("product", { jscpdPct: 2 }) },
+        },
+        /jscpdPct raised/u,
+      ],
+      [
+        "evidence refreshed without tightening",
+        {
+          ...baseDoc,
+          profiles: { ...baseDoc.profiles, product: m05Profile("product", { evaluatedSha: SHA_B }) },
+        },
+        /only refresh atomically with a valid tightening/u,
+      ],
+      [
+        "evaluatedSha unchanged on tightening",
+        {
+          ...baseDoc,
+          profiles: {
+            ...baseDoc.profiles,
+            product: m05Profile("product", {
+              mutationScore: 100,
+              counts: { ...m05Profile("product").counts, Killed: 10, Survived: 0 },
+            }),
+          },
+        },
+        /evaluatedSha must refresh/u,
+      ],
+      [
+        "evaluatedSha missing on tightening",
+        (() => {
+          const p = m05Profile("product", {
+            mutationScore: 100,
+            counts: { ...m05Profile("product").counts, Killed: 10, Survived: 0 },
+          });
+          delete (p as Record<string, unknown>).evaluatedSha;
+          return { ...baseDoc, profiles: { ...baseDoc.profiles, product: p } };
+        })(),
+        /evaluatedSha must refresh/u,
+      ],
+      [
+        "failed receiptRef verdict",
+        {
+          ...baseDoc,
+          profiles: {
+            ...baseDoc.profiles,
+            product: m05Profile("product", {
+              mutationScore: 100,
+              counts: { ...m05Profile("product").counts, Killed: 10, Survived: 0 },
+              evaluatedSha: SHA_B,
+              receiptRef: { ...m05Profile("product").receiptRef, verdict: "fail" },
+            }),
+          },
+        },
+        /passing receiptRef provenance/u,
+      ],
+      [
+        "reportPresent false",
+        {
+          ...baseDoc,
+          profiles: {
+            ...baseDoc.profiles,
+            product: m05Profile("product", {
+              mutationScore: 100,
+              counts: { ...m05Profile("product").counts, Killed: 10, Survived: 0 },
+              evaluatedSha: SHA_B,
+              receiptRef: { ...m05Profile("product").receiptRef, reportPresent: false },
+            }),
+          },
+        },
+        /passing receiptRef provenance/u,
+      ],
+      [
+        "inputIntegrityStatus fail",
+        {
+          ...baseDoc,
+          profiles: {
+            ...baseDoc.profiles,
+            product: m05Profile("product", {
+              mutationScore: 100,
+              counts: { ...m05Profile("product").counts, Killed: 10, Survived: 0 },
+              evaluatedSha: SHA_B,
+              receiptRef: { ...m05Profile("product").receiptRef, inputIntegrityStatus: "fail" },
+            }),
+          },
+        },
+        /passing receiptRef provenance/u,
+      ],
+      [
+        "gateStatus fail",
+        {
+          ...baseDoc,
+          profiles: {
+            ...baseDoc.profiles,
+            product: m05Profile("product", {
+              mutationScore: 100,
+              counts: { ...m05Profile("product").counts, Killed: 10, Survived: 0 },
+              evaluatedSha: SHA_B,
+              receiptRef: { ...m05Profile("product").receiptRef, gateStatus: "fail" },
+            }),
+          },
+        },
+        /passing receiptRef provenance/u,
+      ],
+      [
+        "zero totalMutants",
+        {
+          ...baseDoc,
+          profiles: {
+            ...baseDoc.profiles,
+            product: m05Profile("product", {
+              mutationScore: 100,
+              counts: { ...m05Profile("product").counts, Killed: 0, Survived: 0, totalMutants: 0 },
+              evaluatedSha: SHA_B,
+            }),
+          },
+        },
+        /totalMutants must be positive/u,
+      ],
+      [
+        "mismatched counts vs mutationScore",
+        {
+          ...baseDoc,
+          profiles: {
+            ...baseDoc.profiles,
+            product: m05Profile("product", {
+              mutationScore: 100,
+              jscpdPct: 0,
+              counts: { ...m05Profile("product").counts, Killed: 9, Survived: 1, totalMutants: 10 },
+              evaluatedSha: SHA_B,
+            }),
+          },
+        },
+        /do not match mutationScore/u,
+      ],
+    ];
+
+    for (const [label, after, pattern] of cases) {
+      const res = validateRatchetChange({ beforeText: baseText, afterText: JSON.stringify(after), prKind: "ticket" });
+      expect(res.ok, label).toBe(false);
+      expect(res.errors.join("\n"), label).toMatch(pattern);
+    }
+
+    // Malformed base or proposed M05 record fails closed with Base/Proposed ratchet invalid.
+    const badBase = validateRatchetChange({
+      beforeText: JSON.stringify({ version: 1, profiles: { product: { sourceDigest: "bad" } } }),
+      afterText: baseText,
+      prKind: "ticket",
+    });
+    expect(badBase.ok).toBe(false);
+    expect(badBase.errors[0]).toMatch(/Base ratchet invalid/u);
+
+    const badProposed = validateRatchetChange({
+      beforeText: baseText,
+      afterText: JSON.stringify({ version: 1, profiles: { product: { receiptRef: {} } } }),
+      prKind: "ticket",
+    });
+    expect(badProposed.ok).toBe(false);
+    expect(badProposed.errors[0]).toMatch(/Proposed ratchet invalid/u);
+
+    // Adding jscpdPct to a profile that omitted it is refused as a spec-kind change without triggering provenance checks.
+    const noJscpdProd = m05Profile("product");
+    delete (noJscpdProd as Record<string, unknown>).jscpdPct;
+    const noJscpdDoc = { ...baseDoc, profiles: { ...baseDoc.profiles, product: noJscpdProd } };
+    const addedJscpd = validateRatchetChange({
+      beforeText: JSON.stringify(noJscpdDoc),
+      afterText: JSON.stringify({
+        ...noJscpdDoc,
+        profiles: { ...noJscpdDoc.profiles, product: m05Profile("product", { jscpdPct: 0 }) },
+      }),
+      prKind: "ticket",
+    });
+    expect(addedJscpd.ok).toBe(false);
+    expect(addedJscpd.errors.join("\n")).toMatch(/metric "jscpdPct" added or removed/u);
+    expect(addedJscpd.errors.join("\n")).not.toMatch(/evaluatedSha/u);
+
+    // M05 detection triggers on either sourceDigest-only or receiptRef-only profiles even when neither side has both.
+    const sourceDigestOnly = JSON.stringify({ version: 1, profiles: { product: { sourceDigest: "bad" } } });
+    const sourceOnlyRes = validateRatchetChange({
+      beforeText: sourceDigestOnly,
+      afterText: sourceDigestOnly,
+      prKind: "ticket",
+    });
+    expect(sourceOnlyRes.ok).toBe(false);
+    expect(sourceOnlyRes.errors[0]).toMatch(/Base ratchet invalid/u);
+
+    const receiptRefOnly = JSON.stringify({ version: 1, profiles: { product: { receiptRef: {} } } });
+    const receiptOnlyRes = validateRatchetChange({
+      beforeText: receiptRefOnly,
+      afterText: receiptRefOnly,
+      prKind: "ticket",
+    });
+    expect(receiptOnlyRes.ok).toBe(false);
+    expect(receiptOnlyRes.errors[0]).toMatch(/Base ratchet invalid/u);
+
+    // Mixing a legacy-versioned doc with an M05 doc in either direction routes through M05 validation and fails closed.
+    const legacyVersionedText = JSON.stringify(versionedBase());
+    const legacyToM05 = validateRatchetChange({
+      beforeText: legacyVersionedText,
+      afterText: baseText,
+      prKind: "ticket",
+    });
+    expect(legacyToM05.ok).toBe(false);
+    expect(legacyToM05.errors[0]).toMatch(/Base ratchet invalid/u);
+
+    const m05ToLegacy = validateRatchetChange({
+      beforeText: baseText,
+      afterText: legacyVersionedText,
+      prKind: "ticket",
+    });
+    expect(m05ToLegacy.ok).toBe(false);
+    expect(m05ToLegacy.errors[0]).toMatch(/Proposed ratchet invalid/u);
+
+    // Zero base totalMutants fails closed
+    const zeroBaseTotal = {
+      ...baseDoc,
+      profiles: {
+        ...baseDoc.profiles,
+        product: m05Profile("product", {
+          mutationScore: 0,
+          counts: { ...m05Profile("product").counts, Killed: 0, Survived: 0, totalMutants: 0 },
+        }),
+      },
+    };
+    const zeroBaseRes = validateRatchetChange({
+      beforeText: JSON.stringify(zeroBaseTotal),
+      afterText: baseText,
+      prKind: "ticket",
+    });
+    expect(zeroBaseRes.ok).toBe(false);
+    expect(zeroBaseRes.errors.join("\n")).toMatch(/base counts\.totalMutants must be positive/u);
+
+    // Exact integer cross-multiplication catches rounded-float regression (999/1000 vs 9989/10000 both ~99.9%)
+    const highBase = {
+      ...baseDoc,
+      profiles: {
+        ...baseDoc.profiles,
+        product: m05Profile("product", {
+          mutationScore: 99.9,
+          counts: { ...m05Profile("product").counts, Killed: 999, Survived: 1, totalMutants: 1000 },
+        }),
+      },
+    };
+    const roundedDrop = {
+      ...baseDoc,
+      profiles: {
+        ...baseDoc.profiles,
+        product: m05Profile("product", {
+          mutationScore: 99.9,
+          jscpdPct: 0,
+          counts: { ...m05Profile("product").counts, Killed: 9989, Survived: 11, totalMutants: 10000 },
+          evaluatedSha: SHA_B,
+        }),
+      },
+    };
+    const dropRes = validateRatchetChange({
+      beforeText: JSON.stringify(highBase),
+      afterText: JSON.stringify(roundedDrop),
+      prKind: "ticket",
+    });
+    expect(dropRes.ok).toBe(false);
+    expect(dropRes.errors.join("\n")).toMatch(/mutationScore lowered 999\/1000 -> 9989\/10000/u);
+  });
+
+  test("spec PRs with M05 versioned docs require valid schema, matching sourceDigest, and top-level or per-profile decision citation", () => {
+    const withTopDecision = {
+      version: 1,
+      decision: "gate1#64",
+      profiles: { product: m05Profile("product"), broad: m05Profile("broad") },
+    };
+    expect(
+      validateRatchetChange({
+        beforeText: undefined,
+        afterText: JSON.stringify(withTopDecision),
+        prKind: "spec",
+      }),
+    ).toEqual({ ok: true, errors: [] });
+
+    const withPerProfileDecisions = {
+      version: 1,
+      profiles: {
+        product: m05Profile("product", { decision: "gate1#64" }),
+        broad: m05Profile("broad", { decision: "gate1#65" }),
+      },
+    };
+    expect(
+      validateRatchetChange({
+        beforeText: undefined,
+        afterText: JSON.stringify(withPerProfileDecisions),
+        prKind: "spec",
+      }),
+    ).toEqual({ ok: true, errors: [] });
+
+    const missingDecision = {
+      version: 1,
+      profiles: {
+        product: m05Profile("product", { decision: "gate1#64" }),
+        broad: m05Profile("broad"),
+      },
+    };
+    const missingRes = validateRatchetChange({
+      beforeText: undefined,
+      afterText: JSON.stringify(missingDecision),
+      prKind: "spec",
+    });
+    expect(missingRes.ok).toBe(false);
+    expect(missingRes.errors).toEqual(['Profile "broad": spec-kind ratchet update requires a decision citation']);
+
+    const badSourceDigest = {
+      version: 1,
+      decision: "gate1#64",
+      profiles: { product: m05Profile("product", { sourceDigest: DIGEST_B }) },
+    };
+    const badDigestRes = validateRatchetChange({
+      beforeText: undefined,
+      afterText: JSON.stringify(badSourceDigest),
+      prKind: "spec",
+    });
+    expect(badDigestRes.ok).toBe(false);
+    expect(badDigestRes.errors).toEqual([
+      'Profile "product": sourceDigest does not match canonical sorted file hashes',
+    ]);
+
+    const badSchema = {
+      version: 1,
+      decision: "not-a-valid-decision",
+      profiles: { product: m05Profile("product") },
+    };
+    const badSchemaRes = validateRatchetChange({
+      beforeText: undefined,
+      afterText: JSON.stringify(badSchema),
+      prKind: "spec",
+    });
+    expect(badSchemaRes.ok).toBe(false);
+    expect(badSchemaRes.errors[0]).toMatch(/Proposed ratchet invalid/u);
   });
 });

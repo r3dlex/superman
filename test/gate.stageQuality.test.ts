@@ -1,0 +1,4073 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterAll, describe, expect, test } from "vitest";
+import { run as cliRun } from "../src/cli.ts";
+import { runStageGate } from "../src/gates/gateRunner.ts";
+import { computeSourceDigest } from "../src/gates/qualityRecord.ts";
+import { evaluateFullStageQuality } from "../src/gates/stageQuality.ts";
+import { configTemplate } from "../src/templates/config.ts";
+import { type Reply, type Row, responderHost } from "./support/execHost.ts";
+
+const directories: string[] = [];
+const FIXED_NOW = () => new Date("2026-12-07T12:00:00.000Z");
+// Base's GateStage is "pre-pr" | "ci"; cast keeps G9 base compiler evidence clean.
+const NIGHTLY_STAGE = "nightly" as unknown as Parameters<typeof runStageGate>[0]["stage"];
+
+afterAll(() => {
+  for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function writeFile(root: string, rel: string, content: string): void {
+  const full = join(root, rel);
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, content, "utf8");
+}
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+function isBinary(program: string, name: string, envVar?: string): boolean {
+  const override = envVar ? process.env[envVar] : undefined;
+  return (
+    program === name ||
+    program.endsWith(`/${name}`) ||
+    (override !== undefined && override !== "" && program === override)
+  );
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      PATH: process.env.PATH,
+      GIT_AUTHOR_NAME: "tester",
+      GIT_AUTHOR_EMAIL: "tester@example.com",
+      GIT_COMMITTER_NAME: "tester",
+      GIT_COMMITTER_EMAIL: "tester@example.com",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_SYSTEM: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+    },
+  }).trim();
+}
+
+function writeStrykerReport(cwd: string, selectors: string[], files: string[], opts?: { survived?: boolean }): void {
+  const filesMap: Record<string, unknown> = {};
+  let id = 1;
+  for (const file of files) {
+    const source = readFileSync(join(cwd, file), "utf8");
+    filesMap[file] = {
+      language: "typescript",
+      source,
+      mutants: [
+        {
+          id: `m${id++}`,
+          mutatorName: "ArithmeticOperator",
+          replacement: "a - b",
+          location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
+          status: opts?.survived ? "Survived" : "Killed",
+          ...(opts?.survived ? {} : { killedBy: ["t1"] }),
+          testsCompleted: 1,
+        },
+      ],
+    };
+  }
+  const out = join(cwd, ".superman-ci", "mutation.json");
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(
+    out,
+    JSON.stringify({
+      schemaVersion: "1.0",
+      framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+      projectRoot: realpathSync(cwd),
+      thresholds: { high: 80, low: 60, break: null },
+      config: {
+        inPlace: true,
+        force: true,
+        incremental: false,
+        dryRunOnly: false,
+        testRunner: "vitest",
+        mutate: selectors,
+        mutator: { excludedMutations: ["StringLiteral"] },
+      },
+      testFiles: { "test/feature.test.ts": { tests: [{ id: "t1", name: "adds numbers" }] } },
+      files: filesMap,
+    }),
+  );
+}
+
+function makeFixtureRepo(options?: {
+  biomeErrors?: number;
+  trivyHighVuln?: boolean;
+  missingTrivy?: boolean;
+  hasTrivyignore?: boolean;
+  candidateToolAsset?: boolean;
+  candidateDarwinAsset?: boolean;
+  zeroTests?: boolean;
+  undeclaredDelegation?: boolean;
+  omitDeclarations?: boolean;
+  divergentStages?: boolean;
+  dirtyTreeAfter?: boolean;
+  slowLaneRequired?: boolean;
+  dailyNightlySkip?: boolean;
+  includeCoveragePolicy?: boolean;
+  coverageFloorFail?: boolean;
+  strykerDryRunOmitCount?: boolean;
+  strykerSurvived?: boolean;
+}) {
+  const cwd = mkdtempSync(join(tmpdir(), "superman-stage-q-"));
+  directories.push(cwd);
+  git(cwd, "init", "-b", "main");
+
+  const config = JSON.parse(
+    configTemplate({
+      repoKind: "ts",
+      repo: "r3dlex/demo",
+      approver: "alice",
+      appId: 12345,
+      appSlug: "demo-bot",
+      requiredChecks: [{ workflow: ".github/workflows/ci.yml", job: "ci", app: "github-actions" }],
+    }),
+  ) as Record<string, unknown>;
+  const gates = config.gates as Record<string, unknown>;
+  gates.test = ["vitest", "run"];
+  gates.typecheck = ["tsrs", "--noEmit"];
+  writeFile(cwd, "superman.config.json", `${JSON.stringify(config, null, 2)}\n`);
+  writeFile(
+    cwd,
+    "package.json",
+    JSON.stringify({
+      name: "demo",
+      private: true,
+      devDependencies: {
+        "@biomejs/biome": "2.4.10",
+        jscpd: "5.4.2",
+        knip: "6.4.0",
+        vitest: "5.0.5",
+        "@stryker-mutator/core": "10.1.1",
+        typescript: "5.9.3",
+      },
+    }),
+  );
+  writeFile(
+    cwd,
+    "biome.json",
+    JSON.stringify({
+      linter: {
+        enabled: true,
+        rules: {
+          suspicious: { noExplicitAny: "error", noTsIgnore: "error", noImportCycles: "error" },
+          complexity: {
+            noExcessiveCognitiveComplexity: { level: "info", options: { maxAllowedComplexity: 15 } },
+            noExcessiveLinesPerFunction: {
+              level: "info",
+              options: { maxLines: 50, skipBlankLines: false, skipIifes: false },
+            },
+            useMaxParams: { level: "info", options: { max: 4 } },
+          },
+        },
+      },
+    }),
+  );
+  writeFile(cwd, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+  writeFile(cwd, ".jscpd.json", JSON.stringify({ minTokens: 50, minLines: 5 }));
+  writeFile(cwd, "knip.json", JSON.stringify({ entry: ["src/feature.ts"] }));
+  writeFile(
+    cwd,
+    "stryker.config.json",
+    JSON.stringify({
+      testRunner: "vitest",
+      incremental: false,
+      mutator: { excludedMutations: ["StringLiteral"] },
+    }),
+  );
+  writeFile(
+    cwd,
+    ".superman/ci/tool-assets.json",
+    JSON.stringify({
+      deno: {
+        version: "2.9.8",
+        "linux-x64": {
+          url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
+          sha256: "a".repeat(64),
+          binarySha256: "b".repeat(64),
+          status: options?.candidateToolAsset ? "candidate" : "accepted",
+          approval: "gate1-preparation.md#64",
+        },
+        "darwin-arm64": {
+          url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-apple-darwin.zip",
+          sha256: "c".repeat(64),
+          binarySha256: "d".repeat(64),
+          status: options?.candidateDarwinAsset ? "candidate" : "accepted",
+          approval: "gate1-preparation.md#64",
+        },
+      },
+    }),
+  );
+  if (options?.includeCoveragePolicy) {
+    writeFile(
+      cwd,
+      ".superman/ci/coverage.json",
+      JSON.stringify({
+        version: 1,
+        target: 100,
+        minimum: { lines: 90, statements: 90, branches: 90, functions: 90 },
+        inventories: { product: ["src/**/*.ts"] },
+        exclude: ["**/*.test.ts", "test/**", ".superman/**", "superman.config.json"],
+      }),
+    );
+  }
+  const fullGates = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11", "G12"];
+  const bootstrapObj = {
+    version: 1,
+    tools: {
+      archgate: "0.28.4",
+      biome: "2.4.10",
+      trivy: "0.69.3",
+      jscpd: "5.4.2",
+      knip: "6.4.0",
+      vitest: "5.0.5",
+      stryker: "10.1.1",
+      typescript: "5.9.3",
+    },
+    policyInputs: [".jscpd.json", "biome.json", "knip.json", "stryker.config.json"],
+    stages: {
+      "pre-commit": { feedback: "partial", scope: "staged", gates: ["G1", "G10"] },
+      "pre-pr": { feedback: "full", scope: "full", gates: fullGates },
+      ci: {
+        feedback: "full",
+        scope: "full",
+        gates: options?.divergentStages ? fullGates.slice(0, 5) : fullGates,
+      },
+      nightly: { feedback: "full", scope: "full", gates: fullGates },
+    },
+    declarations: options?.omitDeclarations
+      ? {}
+      : {
+          G4: { nightly: { status: "n/a", reason: "post-merge run on main" } },
+          G6: {
+            "pre-pr": {
+              status: "n/a",
+              reason: "no risk-affected product mutation scope; critical cases executed fresh",
+            },
+            ci: { status: "n/a", reason: "no risk-affected product mutation scope; critical cases executed fresh" },
+            nightly: { status: "n/a", reason: "daily-skip: weekly broad audit not yet due" },
+          },
+          G7: {
+            "pre-pr": { status: "n/a", reason: "skills catalog not activated" },
+            ci: { status: "n/a", reason: "skills catalog not activated" },
+            nightly: { status: "n/a", reason: "skills catalog not activated" },
+          },
+          G8: { nightly: { status: "n/a", reason: "post-merge run on main" } },
+          G9: { nightly: { status: "n/a", reason: "post-merge run on main" } },
+          G12: {
+            "pre-pr": { status: "unarmed", reason: "G12 wiki-check activates in ticket 28" },
+            ci: { status: "unarmed", reason: "G12 wiki-check activates in ticket 28" },
+            nightly: { status: "unarmed", reason: "G12 wiki-check activates in ticket 28" },
+          },
+        },
+    delegations: options?.undeclaredDelegation
+      ? {}
+      : {
+          G11: {
+            ci: {
+              "darwin-arm64": { delegatedTo: "linux-x64", reason: "G11 Trivy runs on canonical linux-x64 leg" },
+              "macos-arm64": { delegatedTo: "linux-x64", reason: "G11 Trivy runs on canonical linux-x64 leg" },
+            },
+            nightly: {
+              "darwin-arm64": { delegatedTo: "linux-x64", reason: "G11 Trivy runs on canonical linux-x64 nightly leg" },
+              "macos-arm64": { delegatedTo: "linux-x64", reason: "G11 Trivy runs on canonical linux-x64 nightly leg" },
+            },
+          },
+        },
+    quality: {
+      duplication: { corpus: "src/**/*.ts", minTokens: 50, minLines: 5 },
+      mutation: { scope: ["src/**/*.ts", "!**/*.test.ts"], budget: options?.slowLaneRequired ? 1 : 300, critical: [] },
+    },
+  };
+  writeFile(cwd, ".superman/ci/bootstrap.json", JSON.stringify(bootstrapObj));
+
+  // Compute real policyInputs hash for dailyNightlySkip matching stageMutation.computeQualityInputsHash
+  const policyEntries = [...bootstrapObj.policyInputs].sort().map((p) => {
+    const content = readFileSync(join(cwd, p), "utf8");
+    return [p, sha256(content)];
+  });
+  const realInputsHash = sha256(JSON.stringify({ tools: bootstrapObj.tools, entries: policyEntries }));
+  if (options?.dailyNightlySkip) {
+    writeFile(
+      cwd,
+      ".superman/ci/broad-audit-state.json",
+      JSON.stringify({
+        version: 1,
+        activatedAt: "2026-12-01T00:00:00.000Z",
+        lastAccepted: {
+          sha: "1".repeat(40),
+          completedAt: "2026-12-05T00:00:00.000Z",
+          qualityInputsHash: realInputsHash,
+        },
+      }),
+    );
+  }
+  if (options?.hasTrivyignore) {
+    writeFile(cwd, "nested/.trivyignore", "CVE-2026-0001\n");
+  }
+  writeFile(cwd, "src/feature.ts", "export function add(a: number, b: number): number {\n  return a + b;\n}\n");
+  writeFile(cwd, "test/feature.test.ts", "export const ok = true;\n");
+  writeFile(cwd, ".scratch/demo/spec.md", "# Spec\n");
+  writeFile(
+    cwd,
+    ".scratch/demo/issues/01-feature.md",
+    "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
+  );
+  git(cwd, "add", ".");
+  git(cwd, "commit", "-m", "base");
+  const baseSha = git(cwd, "rev-parse", "HEAD");
+  git(cwd, "update-ref", "refs/remotes/origin/main", baseSha);
+
+  const trivyReport = {
+    CreatedAt: "2026-12-07T12:00:00.000Z",
+    Results: options?.trivyHighVuln
+      ? [
+          {
+            Target: "pnpm-lock.yaml",
+            Vulnerabilities: [{ VulnerabilityID: "CVE-2026-9999", Severity: "HIGH", PkgName: "bad-pkg" }],
+          },
+        ]
+      : [],
+  };
+
+  let statusCalls = 0;
+  const rows: Row[] = [
+    [
+      ({ program, args }) => program === "git" && args[0] === "status",
+      () => {
+        statusCalls += 1;
+        if (options?.dirtyTreeAfter && statusCalls > 1) return { stdout: " M src/feature.ts\0" };
+        return { stdout: "" };
+      },
+    ],
+    [
+      ({ program }) => program === "git",
+      ({ args }) => {
+        try {
+          const out = execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+          return { status: 0, stdout: out, stderr: "" };
+        } catch (err) {
+          const e = err as { status?: number; stderr?: string };
+          return { status: e.status ?? 1, stdout: "", stderr: String(e.stderr ?? "") };
+        }
+      },
+    ],
+    [
+      ({ program, args }) =>
+        (isBinary(program, "archgate", "ARCHGATE_BIN") || args.includes("archgate")) && args.includes("--version"),
+      { stdout: "0.28.4\n" },
+    ],
+    [
+      ({ program, args }) =>
+        (isBinary(program, "archgate", "ARCHGATE_BIN") || args.includes("archgate")) && args.includes("check"),
+      () =>
+        options?.hasTrivyignore
+          ? {
+              status: 1,
+              stdout: JSON.stringify({
+                pass: false,
+                totalViolations: 1,
+                results: [
+                  { adrId: "SUP-007", ruleId: "no-trivyignore", violations: [{ file: "nested/.trivyignore" }] },
+                ],
+              }),
+            }
+          : { status: 0, stdout: JSON.stringify({ pass: true, totalViolations: 0, results: [] }) },
+    ],
+    [
+      ({ program, args }) => isBinary(program, "trivy", "TRIVY_BIN") && args[0] === "--version",
+      options?.missingTrivy ? { throwNotFound: true } : { stdout: "Version: 0.69.3\n" },
+    ],
+    [
+      ({ program, args }) => isBinary(program, "trivy", "TRIVY_BIN") && args[0] === "fs",
+      { status: options?.trivyHighVuln ? 1 : 0, stdout: JSON.stringify(trivyReport) },
+    ],
+    [({ args }) => args.includes("biome") && args.includes("--version"), { stdout: "Version: 2.4.10\n" }],
+    [
+      ({ args }) => args.includes("biome") && args.includes("ci"),
+      {
+        status: (options?.biomeErrors ?? 0) > 0 ? 1 : 0,
+        stdout: JSON.stringify({
+          summary: { errors: options?.biomeErrors ?? 0, warnings: 0, infos: 1 },
+          diagnostics:
+            (options?.biomeErrors ?? 0) > 0
+              ? [{ severity: "error", category: "lint/suspicious/noExplicitAny", description: "Unexpected any" }]
+              : [
+                  {
+                    severity: "information",
+                    category: "lint/complexity/noExcessiveCognitiveComplexity",
+                    description: "Advisory",
+                  },
+                ],
+        }),
+      },
+    ],
+    [
+      ({ program, args }) => (program === "tsrs" || args.includes("tsrs")) && args.includes("--noEmit"),
+      { status: 0, stdout: "" },
+    ],
+    [
+      ({ program, args }) => (program === "deno" || program.endsWith("/deno")) && args[0] === "--version",
+      { stdout: "deno 2.9.8\n" },
+    ],
+    [
+      ({ program, args }) => (program === "deno" || program.endsWith("/deno")) && args[0] === "check",
+      { status: 0, stdout: "" },
+    ],
+    [({ args }) => args.includes("knip") && args.includes("--version"), { stdout: "6.4.0\n" }],
+    [({ args }) => args.includes("knip"), { status: 0, stdout: JSON.stringify({ issues: [] }) }],
+    [({ args }) => args.includes("jscpd") && args.includes("--version"), { stdout: "jscpd 5.4.2\n" }],
+    [
+      ({ args }) => args.includes("jscpd") && args.includes("--output"),
+      ({ args }) => {
+        const outDir = args[args.indexOf("--output") + 1];
+        mkdirSync(outDir, { recursive: true });
+        writeFileSync(
+          join(outDir, "jscpd-report.json"),
+          JSON.stringify({
+            duplicates: [],
+            statistics: {
+              detectionDate: "2026-12-07T12:00:00.000Z",
+              total: {
+                lines: 10,
+                tokens: 60,
+                sources: 1,
+                clones: 0,
+                duplicatedLines: 0,
+                duplicatedTokens: 0,
+                percentage: 0,
+                percentageTokens: 0,
+                newClones: 0,
+                newDuplicatedLines: 0,
+              },
+              formats: {
+                typescript: {
+                  lines: 10,
+                  tokens: 60,
+                  sources: 1,
+                  clones: 0,
+                  duplicatedLines: 0,
+                  duplicatedTokens: 0,
+                  percentage: 0,
+                  percentageTokens: 0,
+                  newClones: 0,
+                  newDuplicatedLines: 0,
+                },
+              },
+            },
+          }),
+        );
+        return { status: 0, stdout: "" };
+      },
+    ],
+    [
+      ({ program, args }) => program === "vitest" || args.includes("vitest"),
+      {
+        status: 0,
+        stdout: JSON.stringify({
+          numTotalTestSuites: options?.zeroTests ? 0 : 1,
+          numPassedTestSuites: options?.zeroTests ? 0 : 1,
+          numFailedTestSuites: 0,
+          numTotalTests: options?.zeroTests ? 0 : 3,
+          numPassedTests: options?.zeroTests ? 0 : 3,
+          numFailedTests: 0,
+          numPendingTests: 0,
+          success: true,
+        }),
+      },
+    ],
+    [
+      ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
+      {
+        status: 0,
+        stdout: options?.strykerDryRunOmitCount
+          ? "Done\n"
+          : options?.slowLaneRequired
+            ? "Instrumented 1 source file(s) with 42 mutant(s)\n"
+            : "Instrumented 1 source file(s) with 1 mutant(s)\n",
+      },
+    ],
+    [
+      ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
+      ({ args, cwd: callCwd }) => {
+        const mutIdx = args.indexOf("--mutate");
+        const selectors = mutIdx >= 0 ? args[mutIdx + 1].split(",") : ["src/feature.ts"];
+        const files = [...new Set(selectors.map((s) => s.split(":")[0]))];
+        writeStrykerReport(callCwd ?? cwd, selectors, files, { survived: options?.strykerSurvived });
+        return { status: 0, stdout: `Instrumented ${files.length} source file(s) with ${files.length} mutant(s)\n` };
+      },
+    ],
+  ];
+  const { host, calls } = responderHost(rows, cwd);
+  if (options?.includeCoveragePolicy) {
+    const covOutDir = join(cwd, ".superman-ci", "cov-out");
+    mkdirSync(covOutDir, { recursive: true });
+    writeFile(
+      cwd,
+      ".superman-ci/coverage-summary.json",
+      JSON.stringify({
+        outputDir: realpathSync.native(covOutDir),
+        reusedFiles: 0,
+        inventories: [
+          {
+            name: "product",
+            expectedFiles: ["src/feature.ts"],
+            reportedFiles: ["src/feature.ts"],
+            totals: options.coverageFloorFail
+              ? {
+                  lines: { total: 10, covered: 8, skipped: 0, pct: 80 },
+                  statements: { total: 10, covered: 8, skipped: 0, pct: 80 },
+                  branches: { total: 10, covered: 8, skipped: 0, pct: 80 },
+                  functions: { total: 10, covered: 8, skipped: 0, pct: 80 },
+                }
+              : {
+                  lines: { total: 10, covered: 10, skipped: 0, pct: 100 },
+                  statements: { total: 10, covered: 10, skipped: 0, pct: 100 },
+                  branches: { total: 10, covered: 10, skipped: 0, pct: 100 },
+                  functions: { total: 10, covered: 10, skipped: 0, pct: 100 },
+                },
+          },
+        ],
+      }),
+    );
+  }
+  return { cwd, baseSha, host, calls };
+}
+
+describe("full pre-pr, ci, and nightly quality driver (M1 amendment, GC01, GC02, GC05, G6, H/B/M)", () => {
+  test("fails G11 on HIGH lockfile vuln with tool version, fails G10 on Biome error with tool version, and fails G1 on nested .trivyignore (SUP-007)", async () => {
+    const vulnRepo = makeFixtureRepo({ trivyHighVuln: true });
+    const g11Res = await runStageGate({
+      cwd: vulnRepo.cwd,
+      stage: "pre-pr",
+      gate: "G11",
+      host: vulnRepo.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(g11Res.code).toBe(1);
+    const g11Receipt = JSON.parse(readFileSync(g11Res.receipt as string, "utf8"));
+    expect(g11Receipt.results[0]).toMatchObject({ gate: "G11", status: "fail", toolVersion: "0.69.3" });
+
+    const biomeRepo = makeFixtureRepo({ biomeErrors: 1 });
+    const g10Res = await runStageGate({
+      cwd: biomeRepo.cwd,
+      stage: "pre-pr",
+      gate: "G10",
+      host: biomeRepo.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(g10Res.code).toBe(1);
+    const g10Receipt = JSON.parse(readFileSync(g10Res.receipt as string, "utf8"));
+    expect(g10Receipt.results[0]).toMatchObject({ gate: "G10", status: "fail", toolVersion: "2.4.10" });
+
+    const trivyIgnoreRepo = makeFixtureRepo({ hasTrivyignore: true });
+    const g1Res = await runStageGate({
+      cwd: trivyIgnoreRepo.cwd,
+      stage: "pre-pr",
+      gate: "G1",
+      host: trivyIgnoreRepo.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(g1Res.code).toBe(1);
+    expect(g1Res.stderr).toContain("SUP-007");
+  });
+
+  test("refuses missing local Trivy, zero tests in G2, candidate tool-assets on linux-x64 AND darwin-arm64/macos-arm64 (GC05), undeclared n/a (GC01), stage divergence, and dirty input integrity", async () => {
+    const noTrivy = makeFixtureRepo({ missingTrivy: true });
+    const res1 = await runStageGate({
+      cwd: noTrivy.cwd,
+      stage: "pre-pr",
+      gate: "G11",
+      host: noTrivy.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(res1.code).toBe(1);
+    expect(JSON.parse(readFileSync(res1.receipt as string, "utf8")).results[0].kind).toBe("missing-tool");
+
+    const zeroTests = makeFixtureRepo({ zeroTests: true });
+    const res2 = await runStageGate({
+      cwd: zeroTests.cwd,
+      stage: "pre-pr",
+      gate: "G2",
+      host: zeroTests.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(res2.code).toBe(1);
+
+    const candDarwin = makeFixtureRepo({ candidateDarwinAsset: true });
+    const resMac = await runStageGate({
+      cwd: candDarwin.cwd,
+      stage: "pre-pr",
+      gate: "G10",
+      host: candDarwin.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "macos-arm64" },
+    });
+    expect(resMac.code).toBe(1);
+    expect(resMac.stderr).toContain("GC05");
+
+    const undeclaredNa = makeFixtureRepo({ omitDeclarations: true });
+    const resDecl = await runStageGate({
+      cwd: undeclaredNa.cwd,
+      stage: "pre-pr",
+      gate: "G12",
+      host: undeclaredNa.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(resDecl.code).toBe(1);
+
+    const divRepo = makeFixtureRepo({ divergentStages: true });
+    const resDiv = await runStageGate({
+      cwd: divRepo.cwd,
+      stage: "pre-pr",
+      gate: "G10",
+      host: divRepo.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(resDiv.code).toBe(1);
+
+    const dirtyRepo = makeFixtureRepo({ dirtyTreeAfter: true, dailyNightlySkip: true });
+    const res4 = await evaluateFullStageQuality({
+      root: dirtyRepo.cwd,
+      stage: "nightly",
+      baseSha: dirtyRepo.baseSha,
+      evaluatedSha: dirtyRepo.baseSha,
+      branch: "main",
+      leg: "linux-x64",
+      host: dirtyRepo.host,
+      env: { PATH: process.env.PATH },
+      now: FIXED_NOW,
+    });
+    expect(res4.inputIntegrity.status).toBe("fail");
+    expect(res4.code).toBe(1);
+  });
+
+  test("enforces G2 coverage floor policy, real G6 execution on existing+new files, dry-run omission refusal, and CI slow-lane deferral vs local pre-pr refusal", async () => {
+    const covFail = makeFixtureRepo({ includeCoveragePolicy: true, coverageFloorFail: true });
+    const g2Fail = await runStageGate({
+      cwd: covFail.cwd,
+      stage: "pre-pr",
+      gate: "G2",
+      host: covFail.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(g2Fail.code).toBe(1);
+    expect(g2Fail.stderr).toContain("below 90%");
+
+    // Real G6 execution with BOTH changed existing file AND new file (neither dropped!)
+    const g6Repo = makeFixtureRepo();
+    git(g6Repo.cwd, "checkout", "-b", "ticket/demo-01");
+    writeFile(
+      g6Repo.cwd,
+      "src/feature.ts",
+      "export function add(a: number, b: number): number {\n  return a + b + 0;\n}\n",
+    );
+    writeFile(
+      g6Repo.cwd,
+      "src/brandNew.ts",
+      "export function sub(a: number, b: number): number {\n  return a - b;\n}\n",
+    );
+    git(g6Repo.cwd, "add", ".");
+    git(g6Repo.cwd, "commit", "-m", "edit existing and add new");
+
+    const g6Pass = await runStageGate({
+      cwd: g6Repo.cwd,
+      stage: "pre-pr",
+      gate: "G6",
+      host: g6Repo.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(g6Pass.code, g6Pass.stderr).toBe(0);
+    const g6Receipt = JSON.parse(readFileSync(g6Pass.receipt as string, "utf8"));
+    expect(g6Receipt.quality.existingFiles).toEqual(["src/feature.ts"]);
+    expect(g6Receipt.quality.newFiles).toEqual(["src/brandNew.ts"]);
+    expect(g6Receipt.stage).toBe("scoped");
+    expect(g6Receipt.satisfiesFullBar).toBe(false);
+
+    // Dry-run omitting instrumented count fails closed as incomplete-report
+    const badDry = makeFixtureRepo({ strykerDryRunOmitCount: true });
+    git(badDry.cwd, "checkout", "-b", "ticket/demo-01");
+    writeFile(
+      badDry.cwd,
+      "src/feature.ts",
+      "export function add(a: number, b: number): number {\n  return a + b + 1;\n}\n",
+    );
+    git(badDry.cwd, "add", ".");
+    git(badDry.cwd, "commit", "-m", "edit");
+    const dryFail = await runStageGate({
+      cwd: badDry.cwd,
+      stage: "pre-pr",
+      gate: "G6",
+      host: badDry.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(dryFail.code).toBe(1);
+    expect(JSON.parse(readFileSync(dryFail.receipt as string, "utf8")).results[0].kind).toBe("incomplete-report");
+
+    // Slow-lane routing: local pre-pr fails closed; CI marks G6 deferred & verdict deferred (never pass!)
+    const slowRepo = makeFixtureRepo({ slowLaneRequired: true });
+    git(slowRepo.cwd, "checkout", "-b", "ticket/demo-01");
+    writeFile(
+      slowRepo.cwd,
+      "src/feature.ts",
+      "export function add(a: number, b: number): number {\n  return a + b + 2;\n}\n",
+    );
+    git(slowRepo.cwd, "add", ".");
+    git(slowRepo.cwd, "commit", "-m", "big change");
+    const headSha = git(slowRepo.cwd, "rev-parse", "HEAD");
+
+    const localSlow = await runStageGate({
+      cwd: slowRepo.cwd,
+      stage: "pre-pr",
+      gate: "G6",
+      host: slowRepo.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(localSlow.code).toBe(1);
+    expect(JSON.parse(readFileSync(localSlow.receipt as string, "utf8")).results[0].kind).toBe("slow-lane-required");
+
+    // Synthetic merge commit M = [base, head] for CI deferred check
+    git(slowRepo.cwd, "checkout", "--detach", slowRepo.baseSha);
+    git(slowRepo.cwd, "merge", "--no-ff", "--no-edit", headSha);
+    const mergeSha = git(slowRepo.cwd, "rev-parse", "HEAD");
+    const eventPath = join(slowRepo.cwd, "..", `event-slow-${Date.now()}.json`);
+    writeFileSync(
+      eventPath,
+      JSON.stringify({
+        pull_request: {
+          head: { sha: headSha, ref: "ticket/demo-01" },
+          base: { sha: slowRepo.baseSha },
+          merge_commit_sha: mergeSha,
+        },
+      }),
+    );
+    try {
+      const ciSlow = await runStageGate({
+        cwd: slowRepo.cwd,
+        stage: "ci",
+        gate: "G6",
+        host: slowRepo.host,
+        now: FIXED_NOW,
+        env: {
+          PATH: process.env.PATH,
+          SUPERMAN_LEG: "linux-x64",
+          GITHUB_ACTIONS: "true",
+          GITHUB_EVENT_NAME: "pull_request",
+          GITHUB_EVENT_PATH: eventPath,
+          GITHUB_SHA: mergeSha,
+          HEAD_REF: "ticket/demo-01",
+        },
+      });
+      expect(ciSlow.code).toBe(0);
+      const ciSlowReceipt = JSON.parse(readFileSync(ciSlow.receipt as string, "utf8"));
+      expect(ciSlowReceipt.verdict).toBe("deferred");
+      expect(ciSlowReceipt.results[0]).toMatchObject({ gate: "G6", status: "deferred", kind: "slow-lane-required" });
+    } finally {
+      rmSync(eventPath, { force: true });
+    }
+  });
+
+  test("GC02: declares G11 delegation per leg on ci and nightly alike, naming delegating leg and failing undeclared delegation", async () => {
+    const declaredRepo = makeFixtureRepo({ dailyNightlySkip: true });
+    const nightlyOk = await runStageGate({
+      cwd: declaredRepo.cwd,
+      stage: NIGHTLY_STAGE,
+      host: declaredRepo.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "darwin-arm64" },
+    });
+    expect(nightlyOk.code, nightlyOk.stderr).toBe(0);
+    const rOk = JSON.parse(readFileSync(nightlyOk.receipt as string, "utf8"));
+    expect(rOk.results.find((r: { gate: string }) => r.gate === "G11")).toMatchObject({
+      gate: "G11",
+      status: "n/a",
+      delegatedTo: "linux-x64",
+    });
+
+    const undeclaredRepo = makeFixtureRepo({ undeclaredDelegation: true });
+    const nightlyFail = await runStageGate({
+      cwd: undeclaredRepo.cwd,
+      stage: NIGHTLY_STAGE,
+      gate: "G11",
+      host: undeclaredRepo.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "darwin-arm64" },
+    });
+    expect(nightlyFail.code).toBe(1);
+    const rFail = JSON.parse(readFileSync(nightlyFail.receipt as string, "utf8"));
+    expect(rFail.results[0]).toMatchObject({ gate: "G11", status: "fail", kind: "policy-refusal" });
+  });
+
+  test("nightly runs uncached tests, full jscpd, skips daily broad Stryker with declared n/a, refuses --affected with exit 2, and accepts push-on-main CI", async () => {
+    const repo = makeFixtureRepo({ dailyNightlySkip: true, includeCoveragePolicy: true });
+    const refusedAffected = await cliRun(["gate", "nightly", "--affected"], { cwd: repo.cwd, host: repo.host });
+    expect(refusedAffected.code).toBe(2);
+    expect(refusedAffected.stderr).toContain("--affected");
+
+    const nightly = await runStageGate({
+      cwd: repo.cwd,
+      stage: NIGHTLY_STAGE,
+      host: repo.host,
+      now: FIXED_NOW,
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "schedule",
+        GITHUB_SHA: repo.baseSha,
+        GITHUB_RUN_ID: "777",
+        GITHUB_RUN_ATTEMPT: "1",
+        SUPERMAN_LEG: "linux-x64",
+      },
+    });
+    expect(nightly.code, nightly.stderr).toBe(0);
+    const receipt = JSON.parse(readFileSync(nightly.receipt as string, "utf8"));
+    expect(receipt.kind).toBe("gate.nightly");
+    expect(receipt.stage).toBe("nightly");
+    expect(receipt.satisfiesFullBar).toBe(true);
+    expect(receipt.feedback).toBe("full");
+    expect(receipt.verdict).toBe("pass");
+    expect(receipt.executionIdentity.runId).toBe("777");
+    expect(receipt.executionIdentity.artifactName).toContain("superman-receipt-777-1-");
+    expect(receipt.coverage).toBeDefined();
+    expect(receipt.broadAudit).toBeDefined();
+    expect(receipt.results.find((r: { gate: string }) => r.gate === "G6")).toMatchObject({
+      gate: "G6",
+      status: "n/a",
+    });
+    expect(receipt.results.find((r: { gate: string }) => r.gate === "G12")).toMatchObject({
+      gate: "G12",
+      status: "unarmed",
+    });
+    expect(
+      repo.calls.some((c) => (c.program === "vitest" || c.args.includes("vitest")) && c.args.includes("--no-cache")),
+    ).toBe(true);
+
+    // CI push on main works (not refused as pull_request-only!)
+    const pushCi = await runStageGate({
+      cwd: repo.cwd,
+      stage: "ci",
+      gate: "G10",
+      host: repo.host,
+      now: FIXED_NOW,
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_SHA: repo.baseSha,
+        HEAD_REF: "main",
+        SUPERMAN_LEG: "linux-x64",
+      },
+    });
+    expect(pushCi.code, pushCi.stderr).toBe(0);
+  });
+});
+
+const SHA_BASE = "1".repeat(40);
+const SHA_HEAD = "2".repeat(40);
+const VALID_ASSET_ENTRY = {
+  url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
+  sha256: "a".repeat(64),
+  binarySha256: "b".repeat(64),
+  status: "accepted",
+  approval: "gate1-preparation.md#64",
+};
+const VALID_BIOME_CONFIG = JSON.stringify({
+  linter: {
+    enabled: true,
+    rules: {
+      suspicious: { noExplicitAny: "error", noTsIgnore: "error", noImportCycles: "error" },
+      complexity: {
+        noExcessiveCognitiveComplexity: { level: "info", options: { maxAllowedComplexity: 15 } },
+        noExcessiveLinesPerFunction: {
+          level: "info",
+          options: { maxLines: 50, skipBlankLines: false, skipIifes: false },
+        },
+        useMaxParams: { level: "info", options: { max: 4 } },
+      },
+    },
+  },
+});
+
+function makeM05Profile(profile: "product" | "broad", filesMap: Record<string, string>, jscpdPct?: number) {
+  const files = Object.fromEntries(Object.entries(filesMap).map(([k, v]) => [k, sha256(v)]));
+  return {
+    profile,
+    engine: "stryker",
+    scope: profile === "broad" ? "whole-operational" : "src/**/*.ts",
+    lane: profile === "broad" ? "broad" : "corpus",
+    qualityInputsHash: "a".repeat(64),
+    sourceDigest: computeSourceDigest(files),
+    files,
+    mutationScore: 100,
+    ...(jscpdPct !== undefined ? { jscpdPct } : {}),
+    counts: {
+      Killed: 1,
+      Survived: 0,
+      NoCoverage: 0,
+      Timeout: 0,
+      CompileError: 0,
+      RuntimeError: 0,
+      Ignored: 0,
+      Pending: 0,
+      totalMutants: 1,
+    },
+    receiptRef: {
+      receiptDigest: "c".repeat(64),
+      verdict: "pass",
+      inputIntegrityStatus: "pass",
+      gateStatus: "pass",
+      reportPresent: true,
+    },
+    dispositions: [],
+  };
+}
+
+type VirtualStageOpts = {
+  files?: Record<string, string>;
+  baseFiles?: string[];
+  candidateFiles?: string[];
+  changedFiles?: string[];
+  baseBlobs?: Record<string, string>;
+  candBlobs?: Record<string, string>;
+  statusReplies?: Reply[];
+  lsTreeBaseReply?: Reply;
+  lsTreeCandReply?: Reply;
+  diffNameReply?: Reply;
+  diffUnifiedReply?: Reply;
+  failShowSpecs?: ReadonlySet<string>;
+  archgateReply?: Reply;
+  knipReply?: Reply;
+  jscpdPct?: number;
+  jscpdExitStatus?: number;
+  vitestReply?: Reply;
+  extraRows?: Row[];
+};
+
+function setupVirtualStage(opts: VirtualStageOpts = {}) {
+  const root = mkdtempSync(join(tmpdir(), "superman-vstage-"));
+  directories.push(root);
+  const defaultFiles: Record<string, string> = {
+    "src/feature.ts": "export function add(a: number, b: number): number {\n  return a + b;\n}\n",
+    "test/feature.test.ts": "export const ok = true;\n",
+    "biome.json": VALID_BIOME_CONFIG,
+    "knip.json": JSON.stringify({ entry: ["src/feature.ts"] }),
+    "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+    "stryker.config.json": JSON.stringify({
+      testRunner: "vitest",
+      incremental: false,
+      mutator: { excludedMutations: ["StringLiteral"] },
+    }),
+    ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
+    ".superman/ci/tool-assets.json": JSON.stringify({
+      deno: {
+        version: "2.9.8",
+        "linux-x64": VALID_ASSET_ENTRY,
+        "linux-arm64": VALID_ASSET_ENTRY,
+        "darwin-arm64": VALID_ASSET_ENTRY,
+      },
+    }),
+    ...opts.files,
+  };
+  for (const [rel, content] of Object.entries(defaultFiles)) writeFile(root, rel, content);
+  const allTracked = Object.keys(defaultFiles).sort();
+  const baseFiles = opts.baseFiles ?? allTracked;
+  const candidateFiles = opts.candidateFiles ?? allTracked;
+  const changedFiles = opts.changedFiles ?? [];
+  let statusIdx = 0;
+  let lsTreeCalls = 0;
+  const rows: Row[] = [
+    ...(opts.extraRows ?? []),
+    [
+      ({ program, args }) => program === "git" && args[0] === "status",
+      () => {
+        const replies = opts.statusReplies ?? [{ stdout: "" }];
+        const reply = replies[Math.min(statusIdx, replies.length - 1)];
+        statusIdx += 1;
+        return reply;
+      },
+    ],
+    [
+      ({ program, args }) => program === "git" && args[0] === "ls-tree",
+      ({ args }) => {
+        const sha = args.at(-1);
+        lsTreeCalls += 1;
+        if (sha === SHA_BASE && (opts.lsTreeBaseReply !== undefined || lsTreeCalls === 1)) {
+          return opts.lsTreeBaseReply ?? { stdout: `${baseFiles.join("\0")}\0` };
+        }
+        return opts.lsTreeCandReply ?? { stdout: `${candidateFiles.join("\0")}\0` };
+      },
+    ],
+    [
+      ({ program, args }) => program === "git" && args[0] === "diff" && args.includes("--name-only"),
+      opts.diffNameReply ?? { stdout: changedFiles.length ? `${changedFiles.join("\0")}\0` : "" },
+    ],
+    [
+      ({ program, args }) => program === "git" && args[0] === "diff" && args.includes("--unified=0"),
+      opts.diffUnifiedReply ?? { stdout: "@@ -1,3 +1,3 @@\n-  return a + b;\n+  return a + b + 0;\n" },
+    ],
+    [
+      ({ program, args }) => program === "git" && args[0] === "show",
+      ({ args }) => {
+        const spec = args[1] ?? "";
+        if (opts.failShowSpecs?.has(spec)) return { status: 128, stderr: `missing ${spec}` };
+        const colon = spec.indexOf(":");
+        const rev = spec.slice(0, colon);
+        const file = spec.slice(colon + 1);
+        const map = rev === SHA_BASE ? { ...defaultFiles, ...opts.baseBlobs } : { ...defaultFiles, ...opts.candBlobs };
+        return Object.hasOwn(map, file) ? { stdout: map[file] } : { status: 128, stderr: "" };
+      },
+    ],
+    [
+      ({ program, args }) =>
+        (isBinary(program, "archgate", "ARCHGATE_BIN") || args.includes("archgate")) && args.includes("--version"),
+      { stdout: "0.28.4\n" },
+    ],
+    [
+      ({ program, args }) =>
+        (isBinary(program, "archgate", "ARCHGATE_BIN") || args.includes("archgate")) && args.includes("check"),
+      opts.archgateReply ?? { status: 0, stdout: JSON.stringify({ pass: true, totalViolations: 0, results: [] }) },
+    ],
+    [({ program, args }) => (program === "tsrs" || args.includes("tsrs")) && args.includes("--noEmit"), { stdout: "" }],
+    [
+      ({ program, args }) => (program === "deno" || program.endsWith("/deno")) && args[0] === "--version",
+      { stdout: "deno 2.9.8\n" },
+    ],
+    [({ program, args }) => (program === "deno" || program.endsWith("/deno")) && args[0] === "check", { stdout: "" }],
+    [
+      ({ program, args }) => program === "vitest" || args.includes("vitest"),
+      opts.vitestReply ?? {
+        stdout: JSON.stringify({
+          numTotalTestSuites: 1,
+          numPassedTestSuites: 1,
+          numFailedTestSuites: 0,
+          numTotalTests: 2,
+          numPassedTests: 2,
+          numFailedTests: 0,
+          numPendingTests: 0,
+          success: true,
+        }),
+      },
+    ],
+    [({ args }) => args.includes("knip") && args.includes("--version"), { stdout: "6.4.0\n" }],
+    [({ args }) => args.includes("knip"), opts.knipReply ?? { stdout: JSON.stringify({ issues: [] }) }],
+    [({ args }) => args.includes("biome") && args.includes("--version"), { stdout: "Version: 2.4.10\n" }],
+    [({ args }) => args.includes("biome") && args.includes("ci"), { stdout: JSON.stringify({ diagnostics: [] }) }],
+    [
+      ({ program, args }) => isBinary(program, "trivy", "TRIVY_BIN") && args[0] === "--version",
+      { stdout: "Version: 0.69.3\n" },
+    ],
+    [
+      ({ program, args }) => isBinary(program, "trivy", "TRIVY_BIN") && args[0] === "fs",
+      () => ({ stdout: JSON.stringify({ CreatedAt: new Date().toISOString(), Results: [] }) }),
+    ],
+    [({ args }) => args.includes("jscpd") && args.includes("--version"), { stdout: "jscpd 5.4.2\n" }],
+    [
+      ({ args }) => args.includes("jscpd") && args.includes("--output"),
+      ({ args }) => {
+        const outDir = args[args.indexOf("--output") + 1];
+        mkdirSync(outDir, { recursive: true });
+        const pct = opts.jscpdPct ?? 0;
+        const stats = {
+          lines: 10,
+          tokens: 60,
+          sources: 1,
+          clones: 0,
+          duplicatedLines: 0,
+          duplicatedTokens: 0,
+          percentage: pct,
+          percentageTokens: pct,
+          newClones: 0,
+          newDuplicatedLines: 0,
+        };
+        writeFileSync(
+          join(outDir, "jscpd-report.json"),
+          JSON.stringify({
+            duplicates: [],
+            statistics: {
+              detectionDate: "2026-12-07T12:00:00.000Z",
+              total: stats,
+              formats: { typescript: stats },
+            },
+          }),
+        );
+        return { status: opts.jscpdExitStatus ?? 0, stdout: "", stderr: opts.jscpdExitStatus ? "jscpd err" : "" };
+      },
+    ],
+    [
+      ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
+      { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" },
+    ],
+    [
+      ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
+      ({ args, cwd: callCwd }) => {
+        const mutIdx = args.indexOf("--mutate");
+        const selectors = mutIdx >= 0 ? args[mutIdx + 1].split(",") : ["src/feature.ts"];
+        const files = [...new Set(selectors.map((s) => s.split(":")[0]))];
+        writeStrykerReport(callCwd ?? root, selectors, files);
+        return { stdout: `Instrumented ${files.length} source file(s) with ${files.length} mutant(s)\n` };
+      },
+    ],
+  ];
+  const { host, calls } = responderHost(rows, root);
+  return { root, host, calls };
+}
+
+describe("stageQuality exhaustive branch and policy coverage", () => {
+  test("parses bootstrap declarations (array & object), ruleDeclarations, delegations (array & object), critical cases, stages, and refuses malformed configs", async () => {
+    // 1. Missing bootstrap.json uses all defaults (including fallback jscpd version 5.4.2)
+    const noBoot = setupVirtualStage();
+    const g5Default = await evaluateFullStageQuality({
+      root: noBoot.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G5",
+      host: noBoot.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g5Default.code).toBe(0);
+    expect(g5Default.results[0]).toMatchObject({ gate: "G5", status: "pass", toolVersion: "5.4.2" });
+
+    // 2. Malformed & non-object bootstrap.json (both with gate omitted and gate set)
+    for (const [content, expectedReason, gate] of [
+      ["{bad", "malformed JSON", undefined],
+      ["[]", "must be a JSON object", "G10"],
+    ] as const) {
+      const badBoot = setupVirtualStage({ files: { ".superman/ci/bootstrap.json": content } });
+      const res = await evaluateFullStageQuality({
+        root: badBoot.root,
+        stage: "pre-pr",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "ticket/demo-01",
+        leg: "linux-x64",
+        gate,
+        host: badBoot.host,
+        env: {},
+        now: FIXED_NOW,
+      });
+      expect(res.code).toBe(1);
+      expect(res.satisfiesFullBar).toBe(false);
+      expect(res.stderr).toContain(expectedReason);
+      expect(res.selected).toEqual([gate ?? "pre-pr"]);
+    }
+
+    // 3. Invalid declarations shapes (non-object, bad stage map, bad entry, empty reason, bad status, array missing gate/stage/status)
+    const invalidDecls: [unknown, string][] = [
+      [42, "GC01: declarations must be an object or array"],
+      [{ G12: "not-object" }, "GC01: invalid stage map for G12"],
+      [{ G12: { "pre-pr": "not-object" } }, "GC01: invalid declaration for G12/pre-pr"],
+      [{ G12: { "pre-pr": { status: "unarmed", reason: "  " } } }, "GC01: invalid declaration for G12/pre-pr"],
+      [{ G12: { "pre-pr": { status: "pass", reason: "nope" } } }, "GC01: invalid status pass for G12/pre-pr"],
+      [[null], "GC01: declaration missing gate or stage"],
+      [[{ stage: "pre-pr", status: "n/a", reason: "x" }], "GC01: declaration missing gate or stage"],
+      [[{ gate: "G12", status: "unarmed", reason: "x" }], "GC01: declaration missing gate or stage"],
+      [[{ gate: "G12", stage: "pre-pr", status: "fail", reason: "x" }], "GC01: invalid status fail for G12/pre-pr"],
+    ];
+    for (const [declarations, err] of invalidDecls) {
+      const repo = setupVirtualStage({ files: { ".superman/ci/bootstrap.json": JSON.stringify({ declarations }) } });
+      const res = await evaluateFullStageQuality({
+        root: repo.root,
+        stage: "pre-pr",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "ticket/demo-01",
+        leg: "linux-x64",
+        gate: "G12",
+        host: repo.host,
+        env: {},
+        now: FIXED_NOW,
+      });
+      expect(res.code).toBe(1);
+      expect(res.stderr).toContain(err);
+    }
+
+    // 4. Invalid ruleDeclarations shapes
+    for (const [ruleDeclarations, err] of [
+      ["bad", "GC01: ruleDeclarations must be an array"],
+      [[null], "GC01: invalid rule declaration"],
+      [[{ rule: "", stage: "pre-pr", reason: "ok" }], "GC01: invalid rule declaration"],
+      [[{ rule: "SUP-007", stage: "", reason: "ok" }], "GC01: invalid rule declaration"],
+      [[{ rule: "SUP-007", stage: "pre-pr", reason: "   " }], "GC01: invalid rule declaration"],
+    ] as const) {
+      const repo = setupVirtualStage({
+        files: { ".superman/ci/bootstrap.json": JSON.stringify({ ruleDeclarations }) },
+      });
+      const res = await evaluateFullStageQuality({
+        root: repo.root,
+        stage: "pre-pr",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "ticket/demo-01",
+        leg: "linux-x64",
+        gate: "G1",
+        host: repo.host,
+        env: {},
+        now: FIXED_NOW,
+      });
+      expect(res.code).toBe(1);
+      expect(res.stderr).toContain(err);
+    }
+
+    // 5. Valid array declarations (explicit & omitted leg), valid ruleDeclarations populating outcome.unarmed,
+    //    array delegations (with valid + ignored invalid entries), mixed tools & policyInputs, critical cases (vitest + node-test + invalid)
+    const richBoot = setupVirtualStage({
+      archgateReply: {
+        status: 0,
+        stdout: JSON.stringify({ pass: true, totalViolations: 0, results: [], unarmed: ["SUP-007"] }),
+      },
+      extraRows: [
+        [
+          ({ program, args }) => program === "node" && args.includes("--test"),
+          { stdout: "ok 1 - crit\n# tests 1\n# pass 1\n# fail 0\n" },
+        ],
+      ],
+      files: {
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          tools: { archgate: "0.28.4", biome: "2.4.10", trivy: "0.69.3", ignoredNum: 99 },
+          policyInputs: [".jscpd.json", 123],
+          declarations: [
+            { gate: "G12", stage: "ci", leg: "darwin-arm64", status: "unarmed", reason: "wiki ticket 28" },
+            { gate: "G7", stage: "ci", status: "n/a", reason: "skills inactive" },
+          ],
+          ruleDeclarations: [
+            { rule: "SUP-007", stage: "ci", leg: "darwin-arm64", reason: "no trivyignore tracked" },
+            { rule: "SUP-009", stage: "pre-pr", reason: "fallback leg rule" },
+          ],
+          delegations: [
+            null,
+            { leg: "darwin-arm64", delegatedTo: "linux-x64", reason: "missing stage" },
+            { stage: "ci", delegatedTo: "linux-x64", reason: "missing leg" },
+            { stage: "pre-pr", leg: "darwin-arm64", delegatedTo: "linux-x64", reason: "bad stage" },
+            { stage: "ci", leg: "darwin-arm64", reason: "missing delegatedTo" },
+            { stage: "ci", leg: "darwin-arm64", delegatedTo: "linux-x64", reason: "  " },
+            { stage: "ci", leg: "darwin-arm64", delegatedTo: "linux-x64", reason: "delegated via array" },
+          ],
+          quality: {
+            mutation: {
+              scope: ["src/**/*.ts"],
+              critical: [
+                { id: "c1", module: "src/feature.ts", case: "test/crit-vitest.test.ts", runner: "vitest" },
+                { id: "c2", module: "src/feature.ts", case: "test/crit-node.test.ts", runner: "node-test" },
+              ],
+            },
+          },
+        }),
+      },
+    });
+    const g1Unarmed = await evaluateFullStageQuality({
+      root: richBoot.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "darwin-arm64",
+      gate: "G1",
+      host: richBoot.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g1Unarmed.code).toBe(0);
+    expect(g1Unarmed.unarmed).toEqual([{ rule: "SUP-007", reason: "no trivyignore tracked" }]);
+
+    const g11ArrayDel = await evaluateFullStageQuality({
+      root: richBoot.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "darwin-arm64",
+      gate: "G11",
+      host: richBoot.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g11ArrayDel.results[0]).toMatchObject({
+      gate: "G11",
+      status: "n/a",
+      delegatedTo: "linux-x64",
+      reason: "delegated via array",
+    });
+    expect(g11ArrayDel.declarations).toEqual([
+      {
+        gate: "G11",
+        stage: "ci",
+        leg: "darwin-arm64",
+        status: "n/a",
+        reason: "delegated via array",
+        delegatedTo: "linux-x64",
+      },
+    ]);
+    // Scoped n/a-only run fails computeVerdict (no passing gate!)
+    expect(g11ArrayDel.verdict).toBe("fail");
+    expect(g11ArrayDel.code).toBe(1);
+
+    // G6 runs both parsed critical cases (vitest + node-test) while skipping invalid ones
+    const callsBeforeCrit = richBoot.calls.length;
+    const g6Crit = await evaluateFullStageQuality({
+      root: richBoot.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "darwin-arm64",
+      gate: "G6",
+      host: richBoot.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g6Crit.results[0].gate).toBe("G6");
+    const critCasesRun = richBoot.calls
+      .slice(callsBeforeCrit)
+      .filter((c) => c.args.includes("vitest") || (c.program === "node" && c.args.includes("--test")))
+      .map((c) => c.args.at(-1));
+    expect(critCasesRun).toEqual(["test/crit-vitest.test.ts", "test/crit-node.test.ts"]);
+
+    // Verify array declarations (both explicit leg G12 and omitted-leg G7) are actually pushed & applied
+    const g12ArrayDecl = await evaluateFullStageQuality({
+      root: richBoot.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "darwin-arm64",
+      gate: "G12",
+      host: richBoot.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g12ArrayDecl.results[0]).toEqual({ gate: "G12", status: "unarmed", reason: "wiki ticket 28" });
+    const g7ArrayDecl = await evaluateFullStageQuality({
+      root: richBoot.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "darwin-arm64",
+      gate: "G7",
+      host: richBoot.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g7ArrayDecl.results[0]).toEqual({ gate: "G7", status: "n/a", reason: "skills inactive" });
+
+    // Verify object delegations skip undefined entries cleanly when G11 executes (kills if (entry) => true)
+    const objDelRepo = setupVirtualStage({
+      files: {
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          stages: {
+            "pre-commit": { feedback: "partial", scope: "staged", gates: [] },
+            "pre-pr": { feedback: "partial", scope: "staged", gates: ["G10"] },
+            ci: { feedback: "partial", scope: "staged", gates: ["G10"] },
+            nightly: {
+              feedback: "full",
+              scope: "full",
+              gates: ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"],
+            },
+          },
+          delegations: {
+            G11: {
+              ci: {
+                "bad-non-obj": "invalid",
+                "bad-empty": { delegatedTo: "linux-x64", reason: "" },
+                "darwin-arm64": { delegatedTo: "linux-x64", reason: "canon ci" },
+              },
+            },
+          },
+        }),
+      },
+    });
+    const policySpyCalls: string[] = [];
+    const partialFull = await evaluateFullStageQuality({
+      root: objDelRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "darwin-arm64",
+      host: objDelRepo.host,
+      env: {},
+      now: FIXED_NOW,
+      evaluatePolicyGate: async (gate: string) => {
+        policySpyCalls.push(gate);
+        return { gate, status: "pass" };
+      },
+    });
+    expect(partialFull.code).toBe(0);
+    expect(partialFull.selected).toEqual(["G10"]);
+    expect(policySpyCalls).toEqual([]);
+    const objDelG11 = await evaluateFullStageQuality({
+      root: objDelRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "darwin-arm64",
+      gate: "G11",
+      host: objDelRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(objDelG11.results[0]).toMatchObject({
+      gate: "G11",
+      status: "n/a",
+      delegatedTo: "linux-x64",
+      reason: "canon ci",
+    });
+
+    // 5b. Malformed quality.mutation.critical fails closed (never silently dropped!)
+    for (const badCritical of [
+      "not-an-array",
+      [null],
+      [{ id: "", module: "src/a.ts", case: "test/no-id.test.ts", runner: "vitest" }],
+      [{ id: "c-nomod", module: "", case: "test/no-mod.test.ts", runner: "vitest" }],
+      [{ id: "c-nocase", module: "src/a.ts", case: "", runner: "vitest" }],
+      [{ id: "c0", module: "src/a.ts", case: "test/jest.test.ts", runner: "jest" }],
+    ]) {
+      const badCritRepo = setupVirtualStage({
+        files: {
+          ".superman/ci/bootstrap.json": JSON.stringify({ quality: { mutation: { critical: badCritical } } }),
+        },
+      });
+      const badCritRes = await evaluateFullStageQuality({
+        root: badCritRepo.root,
+        stage: "ci",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "main",
+        leg: "linux-x64",
+        gate: "G6",
+        host: badCritRepo.host,
+        env: {},
+        now: FIXED_NOW,
+      });
+      expect(badCritRes.code).toBe(1);
+      expect(badCritRes.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+      expect(badCritRes.stderr).toContain("quality.mutation.critical");
+    }
+
+    // 7. Invalid stage policy with gate omitted fails with stage name as gate
+    const badStage = setupVirtualStage({
+      files: {
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          stages: { "pre-pr": { feedback: "full", scope: "staged", gates: ["G10"] } },
+        }),
+      },
+    });
+    const badStageRes = await evaluateFullStageQuality({
+      root: badStage.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      host: badStage.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(badStageRes.code).toBe(1);
+    expect(badStageRes.selected).toEqual(["pre-pr"]);
+    expect(badStageRes.stderr).toContain("policy-refusal");
+  });
+
+  test("enforces GC05 tool-assets admission, leg/identity/runtime resolution, and nightly preconditions", async () => {
+    // 1. Missing tool-assets.json: allowed on pre-pr (absent from committed snapshot too!), refused on ci and nightly
+    const noAssets = setupVirtualStage({
+      candidateFiles: ["src/feature.ts", "test/feature.test.ts", "biome.json"],
+    });
+    rmSync(join(noAssets.root, ".superman/ci/tool-assets.json"));
+    const prePrOk = await evaluateFullStageQuality({
+      root: noAssets.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G10",
+      host: noAssets.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(prePrOk.code).toBe(0);
+
+    const ciMissing = await evaluateFullStageQuality({
+      root: noAssets.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      host: noAssets.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(ciMissing.code).toBe(1);
+    expect(ciMissing.selected).toEqual(["G1"]);
+    expect(ciMissing.stderr).toContain("GC05: missing .superman/ci/tool-assets.json");
+
+    // 2. Malformed & schema-invalid tool-assets.json
+    const malformedAssets = setupVirtualStage({ files: { ".superman/ci/tool-assets.json": "{bad" } });
+    const malRes = await evaluateFullStageQuality({
+      root: malformedAssets.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G10",
+      host: malformedAssets.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(malRes.code).toBe(1);
+    expect(malRes.stderr).toContain("GC05: malformed .superman/ci/tool-assets.json");
+
+    const emptyAssets = setupVirtualStage({ files: { ".superman/ci/tool-assets.json": "{}" } });
+    const emptyRes = await evaluateFullStageQuality({
+      root: emptyAssets.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G10",
+      host: emptyAssets.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(emptyRes.code).toBe(1);
+    expect(emptyRes.stderr).toContain("GC05:");
+
+    // 3. Candidate asset allowed with SUPERMAN_ALLOW_CANDIDATE_ASSETS="1", and unmatched leg key ignored cleanly
+    const candAssets = setupVirtualStage({
+      files: {
+        ".superman/ci/tool-assets.json": JSON.stringify({
+          deno: { version: "2.9.8", "linux-x64": { ...VALID_ASSET_ENTRY, status: "candidate" } },
+        }),
+      },
+    });
+    const candAllowed = await evaluateFullStageQuality({
+      root: candAssets.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G10",
+      host: candAssets.host,
+      env: { SUPERMAN_ALLOW_CANDIDATE_ASSETS: "1" },
+      now: FIXED_NOW,
+    });
+    expect(candAllowed.code).toBe(0);
+
+    const unmatchedLeg = await evaluateFullStageQuality({
+      root: candAssets.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-arm64",
+      gate: "G10",
+      host: candAssets.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(unmatchedLeg.code).toBe(0);
+
+    // darwin-arm64 leg matches macos-arm64 asset key and refuses candidate status
+    const macKeyAssets = setupVirtualStage({
+      files: {
+        ".superman/ci/tool-assets.json": JSON.stringify({
+          deno: { version: "2.9.8", "macos-arm64": { ...VALID_ASSET_ENTRY, status: "candidate" } },
+        }),
+      },
+    });
+    const darwinRefused = await evaluateFullStageQuality({
+      root: macKeyAssets.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "darwin-arm64",
+      gate: "G10",
+      host: macKeyAssets.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(darwinRefused.code).toBe(1);
+    expect(darwinRefused.stderr).toContain("GC05:");
+
+    // 4. resolveCurrentLeg (unset SUPERMAN_LEG fallback + default env/now), invalid runId/attempt, non-SHA artifact name, deno runtime identity
+    const runtimeHolder = globalThis as Record<string, unknown>;
+    const runtimeKey = `De${"no"}`;
+    const prevRuntime = runtimeHolder[runtimeKey];
+    const prevLegEnv = process.env.SUPERMAN_LEG;
+    const prevTrivyBin = process.env.TRIVY_BIN;
+    try {
+      delete process.env.SUPERMAN_LEG;
+      runtimeHolder[runtimeKey] = { version: { deno: "2.9.8" } };
+      // Exercise default env/now fallback both without TRIVY_BIN and with a locked CI TRIVY_BIN path (ubuntu-24.04)
+      for (const trivyBin of [undefined, "/opt/locked/trivy-bin"]) {
+        if (trivyBin === undefined) delete process.env.TRIVY_BIN;
+        else process.env.TRIVY_BIN = trivyBin;
+        const defaultsRepo = setupVirtualStage();
+        const defaultEnvRes = await evaluateFullStageQuality({
+          root: defaultsRepo.root,
+          stage: "pre-pr",
+          baseSha: SHA_BASE,
+          evaluatedSha: SHA_BASE,
+          branch: "ticket/demo-01",
+          gate: "G11",
+          host: defaultsRepo.host,
+        });
+        expect(defaultEnvRes.code, defaultEnvRes.stderr).toBe(0);
+        expect(defaultEnvRes.runtimeIdentity).toEqual({
+          host: "deno",
+          version: "2.9.8",
+          nodeCompat: process.versions.node,
+        });
+        expect(defaultEnvRes.executionIdentity.leg).toBe(`${process.platform}-${process.arch}`);
+        expect(defaultsRepo.calls.some((c) => c.program === (trivyBin ?? "trivy") && c.args[0] === "--version")).toBe(
+          true,
+        );
+      }
+
+      // Simulated linux-x64 CI runs G11 locally honoring TRIVY_BIN without delegating
+      const linuxCiRepo = setupVirtualStage({
+        extraRows: [
+          [
+            ({ program, args }) => program === "/opt/ci/trivy" && args[0] === "fs",
+            () => ({ stdout: JSON.stringify({ CreatedAt: FIXED_NOW().toISOString(), Results: [] }) }),
+          ],
+        ],
+      });
+      const linuxCiRes = await evaluateFullStageQuality({
+        root: linuxCiRepo.root,
+        stage: "ci",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "main",
+        gate: "G11",
+        host: linuxCiRepo.host,
+        env: { SUPERMAN_LEG: "linux-x64", TRIVY_BIN: "/opt/ci/trivy" },
+        now: FIXED_NOW,
+      });
+      expect(linuxCiRes.code, linuxCiRes.stderr).toBe(0);
+      expect(linuxCiRes.results[0]).toMatchObject({ gate: "G11", status: "pass", toolVersion: "0.69.3" });
+      expect(linuxCiRepo.calls.some((c) => c.program === "/opt/ci/trivy" && c.args[0] === "fs")).toBe(true);
+    } finally {
+      if (prevLegEnv !== undefined) process.env.SUPERMAN_LEG = prevLegEnv;
+      else delete process.env.SUPERMAN_LEG;
+      if (prevTrivyBin !== undefined) process.env.TRIVY_BIN = prevTrivyBin;
+      else delete process.env.TRIVY_BIN;
+      if (prevRuntime === undefined) delete runtimeHolder[runtimeKey];
+      else runtimeHolder[runtimeKey] = prevRuntime;
+    }
+
+    const weirdMetaRepo = setupVirtualStage();
+    const weirdMeta = await evaluateFullStageQuality({
+      root: weirdMetaRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: "not-a-sha",
+      branch: "main",
+      gate: "G10",
+      host: weirdMetaRepo.host,
+      env: { SUPERMAN_LEG: "linux-x64", GITHUB_RUN_ID: "0", GITHUB_RUN_ATTEMPT: "bad" },
+      now: FIXED_NOW,
+    });
+    expect(weirdMeta.executionIdentity).toMatchObject({
+      leg: "linux-x64",
+      runId: "0",
+      attempt: 1,
+      artifactName: "superman-receipt-1-1-not-a-sha-linux-x64",
+    });
+    expect(weirdMeta.runtimeIdentity).toEqual({ host: "node", version: process.versions.node });
+
+    const sha256Meta = await evaluateFullStageQuality({
+      root: weirdMetaRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: "f".repeat(64),
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G10",
+      host: weirdMetaRepo.host,
+      env: { GITHUB_RUN_ID: "1.5", GITHUB_RUN_ATTEMPT: "2" },
+      now: FIXED_NOW,
+    });
+    expect(sha256Meta.executionIdentity).toMatchObject({
+      attempt: 2,
+      artifactName: `superman-receipt-1-2-${"f".repeat(64)}-linux-x64`,
+    });
+
+    // 5. Nightly preconditions: wrong branch (gate set & omitted), detached HEAD, custom baseBranch, bad CI event, workflow_dispatch, testArgv with --no-cache
+    const nightlyRepo = setupVirtualStage();
+    const wrongBranch = await evaluateFullStageQuality({
+      root: nightlyRepo.root,
+      stage: "nightly",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G10",
+      host: nightlyRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(wrongBranch.code).toBe(1);
+    expect(wrongBranch.selected).toEqual(["G10"]);
+    expect(wrongBranch.stderr).toContain("must run on main, not ticket/demo-01");
+
+    const detached = await evaluateFullStageQuality({
+      root: nightlyRepo.root,
+      stage: "nightly",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "",
+      baseBranch: "trunk",
+      leg: "linux-x64",
+      host: nightlyRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(detached.code).toBe(1);
+    expect(detached.selected).toEqual(["nightly"]);
+    expect(detached.stderr).toContain("must run on trunk, not detached HEAD");
+
+    const badEvent = await evaluateFullStageQuality({
+      root: nightlyRepo.root,
+      stage: "nightly",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G10",
+      host: nightlyRepo.host,
+      env: { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "push" },
+      now: FIXED_NOW,
+    });
+    expect(badEvent.code).toBe(1);
+    expect(badEvent.stderr).toContain("CI event must be schedule or workflow_dispatch, not push");
+
+    const badShaNightly = await evaluateFullStageQuality({
+      root: nightlyRepo.root,
+      stage: "nightly",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G10",
+      host: nightlyRepo.host,
+      env: { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "schedule", GITHUB_SHA: SHA_HEAD },
+      now: FIXED_NOW,
+    });
+    expect(badShaNightly.code).toBe(1);
+    expect(badShaNightly.stderr).toContain("GITHUB_SHA");
+
+    const dispatchOk = await evaluateFullStageQuality({
+      root: nightlyRepo.root,
+      stage: "nightly",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G2",
+      testArgv: ["vitest", "run", "--no-cache"],
+      host: nightlyRepo.host,
+      env: { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_SHA: SHA_BASE },
+      now: FIXED_NOW,
+    });
+    expect(dispatchOk.code).toBe(0);
+    const vitestCall = nightlyRepo.calls.find((c) => c.program === "vitest");
+    expect(vitestCall?.args.filter((a) => a === "--no-cache")).toHaveLength(1);
+  });
+
+  test("handles ratchet formats, git command failures, snapshot cleanup/fallbacks, and input integrity failure modes", async () => {
+    // 1. Legacy scalar ratchet: passes when <= baseline, fails when > baseline
+    const legacyRatchet = JSON.stringify({ jscpdPct: 1.5, mutationScore: 95, qualityInputsHash: "a".repeat(64) });
+    const legacyFail = setupVirtualStage({
+      baseBlobs: { "superman.ratchet.json": legacyRatchet },
+      jscpdPct: 2.5,
+    });
+    const legacyRes = await evaluateFullStageQuality({
+      root: legacyFail.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G5",
+      host: legacyFail.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(legacyRes.code).toBe(1);
+    expect(legacyRes.results[0].gate).toBe("G5");
+
+    // 2. Versioned M05 ratchet with product + broad profiles (and empty profiles {})
+    const featureSrc = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
+    const m05Ratchet = JSON.stringify({
+      version: 1,
+      profiles: {
+        product: makeM05Profile("product", { "src/feature.ts": featureSrc }, 0.5),
+        broad: makeM05Profile("broad", { "src/feature.ts": featureSrc }),
+      },
+    });
+    const m05Repo = setupVirtualStage({
+      baseBlobs: { "superman.ratchet.json": m05Ratchet },
+      jscpdPct: 1.0,
+    });
+    const m05Res = await evaluateFullStageQuality({
+      root: m05Repo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G5",
+      host: m05Repo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(m05Res.code).toBe(1);
+
+    const m05Empty = setupVirtualStage({
+      baseBlobs: { "superman.ratchet.json": JSON.stringify({ version: 1, profiles: {} }) },
+    });
+    const m05EmptyRes = await evaluateFullStageQuality({
+      root: m05Empty.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G5",
+      host: m05Empty.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(m05EmptyRes.code).toBe(0);
+
+    // 3. Malformed ratchet JSON at base fails closed (both with gate set and gate omitted)
+    const badRatchet = setupVirtualStage({ baseBlobs: { "superman.ratchet.json": "{bad" } });
+    const badRatchetRes = await evaluateFullStageQuality({
+      root: badRatchet.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G10",
+      host: badRatchet.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(badRatchetRes.code).toBe(1);
+    expect(badRatchetRes.stderr).toContain("malformed superman.ratchet.json at base");
+
+    const badRatchetFull = await evaluateFullStageQuality({
+      root: badRatchet.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      host: badRatchet.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(badRatchetFull.code).toBe(1);
+    expect(badRatchetFull.selected).toEqual(["ci"]);
+
+    // 4. prepareStageInputs git failures: baseTree ENOENT, candTree non-zero empty stderr, diffRes failure (both gate set & omitted)
+    const baseErr = setupVirtualStage({ lsTreeBaseReply: { throwNotFound: true } });
+    const baseErrRes = await evaluateFullStageQuality({
+      root: baseErr.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      host: baseErr.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(baseErrRes.code).toBe(1);
+    expect(baseErrRes.selected).toEqual(["ci"]);
+    expect(baseErrRes.stderr).toContain("ENOENT");
+
+    const candErr = setupVirtualStage({ lsTreeCandReply: { status: 128, stderr: "" } });
+    const candErrRes = await evaluateFullStageQuality({
+      root: candErr.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_HEAD,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G10",
+      host: candErr.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(candErrRes.code).toBe(1);
+    expect(candErrRes.stderr).toContain("git exit 128");
+
+    const diffErr = setupVirtualStage({ diffNameReply: { status: 128, stderr: "diff boom\n" } });
+    const diffErrRes = await evaluateFullStageQuality({
+      root: diffErr.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_HEAD,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G10",
+      host: diffErr.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(diffErrRes.code).toBe(1);
+    expect(diffErrRes.stderr).toContain("diff boom");
+
+    // 5. Input integrity: beforeStatus error, afterStatus error, dirty before gate run
+    const beforeFail = setupVirtualStage({ statusReplies: [{ status: 128, stderr: "status before err" }] });
+    const beforeFailRes = await evaluateFullStageQuality({
+      root: beforeFail.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G10",
+      host: beforeFail.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(beforeFailRes.code).toBe(1);
+    expect(beforeFailRes.inputIntegrity.reason).toContain("cannot inspect whole-tree before gate run");
+
+    const afterFail = setupVirtualStage({
+      statusReplies: [{ stdout: "" }, { status: 128, stderr: "status after err" }],
+    });
+    const afterFailRes = await evaluateFullStageQuality({
+      root: afterFail.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G10",
+      host: afterFail.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(afterFailRes.code).toBe(1);
+    expect(afterFailRes.inputIntegrity.reason).toContain("cannot inspect whole-tree after gate run");
+
+    const dirtyBefore = setupVirtualStage({ statusReplies: [{ stdout: "?? untracked.ts\0" }] });
+    const dirtyBeforeRes = await evaluateFullStageQuality({
+      root: dirtyBefore.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G10",
+      host: dirtyBefore.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(dirtyBeforeRes.code).toBe(1);
+    expect(dirtyBeforeRes.inputIntegrity.reason).toBe("gate-inputs dirty before gate run");
+    expect(dirtyBeforeRes.stderr).toBe("gate-inputs dirty before gate run\n");
+
+    // 6. materializeSnapshot: pre-pr with node_modules symlink created & cleaned, pre-pr blob failure FAILS CLOSED,
+    //    and snapshot write exception cleans up snap dir without leaking!
+    let capturedSnapDir = "";
+    let snapHadNodeModules = false;
+    const nmRepo = setupVirtualStage({
+      extraRows: [
+        [
+          ({ args }) => args.includes("biome") && args.includes("ci"),
+          ({ cwd: callCwd }) => {
+            capturedSnapDir = callCwd ?? "";
+            snapHadNodeModules = Boolean(callCwd && existsSync(join(callCwd, "node_modules")));
+            return { stdout: JSON.stringify({ diagnostics: [] }) };
+          },
+        ],
+      ],
+    });
+    mkdirSync(join(nmRepo.root, "node_modules"), { recursive: true });
+    const nmRes = await evaluateFullStageQuality({
+      root: nmRepo.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G10",
+      host: nmRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(nmRes.code).toBe(0);
+    expect(capturedSnapDir).not.toBe("");
+    expect(capturedSnapDir).not.toBe(nmRepo.root);
+    expect(snapHadNodeModules).toBe(true);
+    expect(existsSync(capturedSnapDir)).toBe(false);
+    const statusCall = nmRepo.calls.find((c) => c.program === "git" && c.args[0] === "status");
+    expect(statusCall?.args).toContain("--");
+    expect(statusCall?.args).toContain("src");
+
+    // Pre-pr reads bootstrap.json & tool-assets.json from ownedSnap (uncommitted tampering in root cannot override!)
+    const tamperRepo = setupVirtualStage();
+    writeFile(tamperRepo.root, ".superman/ci/bootstrap.json", "{corrupted-uncommitted");
+    const tamperRes = await evaluateFullStageQuality({
+      root: tamperRepo.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G10",
+      host: tamperRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(tamperRes.code, tamperRes.stderr).toBe(0);
+
+    const badBlobPrePr = setupVirtualStage({ failShowSpecs: new Set([`${SHA_BASE}:src/feature.ts`]) });
+    const badBlobRes = await evaluateFullStageQuality({
+      root: badBlobPrePr.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G10",
+      host: badBlobPrePr.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(badBlobRes.code).toBe(1);
+    expect(badBlobRes.results[0]).toMatchObject({ gate: "G10", status: "fail", kind: "incomplete-report" });
+    expect(badBlobRes.stderr).toContain("failed to materialize evaluated commit snapshot");
+
+    // materializeSnapshot catch block cleans up snap directory if filesystem write throws
+    const beforeSnaps = new Set(readdirSync(tmpdir()).filter((n) => n.startsWith("superman-snap-")));
+    const collidePrePr = setupVirtualStage({
+      candidateFiles: ["collide", "collide/child.ts"],
+      candBlobs: { collide: "file-content", "collide/child.ts": "nested" },
+    });
+    await expect(
+      evaluateFullStageQuality({
+        root: collidePrePr.root,
+        stage: "pre-pr",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_HEAD,
+        branch: "ticket/demo-01",
+        leg: "linux-x64",
+        gate: "G10",
+        host: collidePrePr.host,
+        env: {},
+        now: FIXED_NOW,
+      }),
+    ).rejects.toThrow();
+    const afterSnaps = readdirSync(tmpdir()).filter((n) => n.startsWith("superman-snap-") && !beforeSnaps.has(n));
+    expect(afterSnaps).toEqual([]);
+
+    // 7. G6 callbacks: materializeBaseSnapshot failure fails closed, readUnifiedDiff failure falls back to file selector
+    const g6FailSnap = setupVirtualStage({
+      changedFiles: ["src/feature.ts"],
+      diffUnifiedReply: { status: 128, stderr: "diff err" },
+      failShowSpecs: new Set([`${SHA_BASE}:src/feature.ts`, `${SHA_HEAD}:.jscpd.json`]),
+      files: {
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          tools: { stryker: "10.1.1", typescript: "5.9.3" },
+          policyInputs: [".jscpd.json"],
+          quality: { mutation: { scope: ["src/**/*.ts"], budget: 300, critical: [] } },
+        }),
+      },
+    });
+    const g6FailSnapRes = await evaluateFullStageQuality({
+      root: g6FailSnap.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_HEAD,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G6",
+      host: g6FailSnap.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g6FailSnapRes.code).toBe(1);
+    expect(g6FailSnapRes.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+
+    const g6DiffFail = setupVirtualStage({
+      changedFiles: ["src/feature.ts"],
+      diffUnifiedReply: { status: 128, stderr: "diff err" },
+      files: {
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          tools: { stryker: "10.1.1", typescript: "5.9.3" },
+          policyInputs: [".jscpd.json"],
+          quality: { mutation: { scope: ["src/**/*.ts"], budget: 300, critical: [] } },
+        }),
+      },
+    });
+    const g6DiffFailRes = await evaluateFullStageQuality({
+      root: g6DiffFail.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_HEAD,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G6",
+      host: g6DiffFail.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g6DiffFailRes.code, g6DiffFailRes.stderr).toBe(0);
+
+    // Trigger readGitBlob returning undefined in nightly computeQualityInputsHash
+    const nightlyMissingBlob = setupVirtualStage({
+      failShowSpecs: new Set([`${SHA_BASE}:.jscpd.json`]),
+      files: {
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          policyInputs: [".jscpd.json"],
+        }),
+      },
+    });
+    const nMissingRes = await evaluateFullStageQuality({
+      root: nightlyMissingBlob.root,
+      stage: "nightly",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G6",
+      host: nightlyMissingBlob.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(nMissingRes.code).toBe(1);
+    expect(nMissingRes.stderr).toContain("activatedAt");
+  });
+
+  test("covers G2 coverage paths, G3 knip, G5 empty/failing jscpd, G7 skills, G4/G8/G9 policy callbacks, G12 unarmed, accounting, and unknown gates", async () => {
+    const validCovPolicy = JSON.stringify({
+      version: 1,
+      target: 100,
+      minimum: { lines: 90, statements: 90, branches: 90, functions: 90 },
+      inventories: { product: ["src/**/*.ts"] },
+      exclude: ["**/*.test.ts", "test/**", ".superman/**", "superman.config.json"],
+    });
+
+    // 1. G2: malformed coverage.json -> policy-refusal
+    const badCovPolicy = setupVirtualStage({ files: { ".superman/ci/coverage.json": "{bad" } });
+    const g2BadPol = await evaluateFullStageQuality({
+      root: badCovPolicy.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G2",
+      host: badCovPolicy.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g2BadPol.code).toBe(1);
+    expect(g2BadPol.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "policy-refusal" });
+
+    // 1b. G2: schema-invalid coverage.json rejected via parseCoverageInventoryPolicy
+    const invalidCovSchema = setupVirtualStage({
+      files: { ".superman/ci/coverage.json": JSON.stringify({ version: 1 }) },
+    });
+    const g2InvalidPol = await evaluateFullStageQuality({
+      root: invalidCovSchema.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G2",
+      host: invalidCovSchema.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g2InvalidPol.code).toBe(1);
+    expect(g2InvalidPol.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "policy-refusal" });
+    expect(g2InvalidPol.stderr).toContain("coverage policy:");
+
+    // 2. G2: validateCoverageInventory failure when tracked file is missing from scanRoot (hits readFile undefined branch)
+    const ghostCov = setupVirtualStage({
+      files: { ".superman/ci/coverage.json": validCovPolicy },
+      candidateFiles: ["src/feature.ts", "src/ghost.ts", "test/feature.test.ts"],
+    });
+    const g2Ghost = await evaluateFullStageQuality({
+      root: ghostCov.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G2",
+      host: ghostCov.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g2Ghost.code).toBe(1);
+    expect(g2Ghost.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "incomplete-report" });
+    expect(g2Ghost.stderr).toContain("unreadable inventoried file src/ghost.ts");
+
+    // 3. G2: coverage.json present without coverage-summary.json -> FAILS CLOSED (incomplete-report!)
+    const noSummary = setupVirtualStage({ files: { ".superman/ci/coverage.json": validCovPolicy } });
+    const g2NoSum = await evaluateFullStageQuality({
+      root: noSummary.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G2",
+      host: noSummary.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g2NoSum.code).toBe(1);
+    expect(g2NoSum.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "incomplete-report" });
+    expect(g2NoSum.stderr).toContain("missing coverage summary report");
+
+    // 4. G2: coverage report path safety (symlink + traversal outside .superman-ci), malformed JSON, bad shape, freshness
+    const customSummaryPath = join(noSummary.root, ".superman-ci", "custom-summary.json");
+    writeFile(noSummary.root, ".superman-ci/custom-summary.json", "{bad");
+    const g2BadSum = await evaluateFullStageQuality({
+      root: noSummary.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G2",
+      host: noSummary.host,
+      env: { SUPERMAN_COVERAGE_REPORT: customSummaryPath },
+      now: FIXED_NOW,
+    });
+    expect(g2BadSum.code).toBe(1);
+    expect(g2BadSum.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "incomplete-report" });
+
+    // Symlink report refused with policy-refusal
+    const symSummary = join(noSummary.root, ".superman-ci", "sym-summary.json");
+    symlinkSync(customSummaryPath, symSummary);
+    const g2Sym = await evaluateFullStageQuality({
+      root: noSummary.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G2",
+      host: noSummary.host,
+      env: { SUPERMAN_COVERAGE_REPORT: symSummary },
+      now: FIXED_NOW,
+    });
+    expect(g2Sym.code).toBe(1);
+    expect(g2Sym.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "policy-refusal" });
+    expect(g2Sym.stderr).toContain("regular file");
+
+    // Path traversal outside .superman-ci refused with policy-refusal
+    const outsideSummary = join(noSummary.root, "outside-summary.json");
+    writeFile(noSummary.root, "outside-summary.json", JSON.stringify({ inventories: [] }));
+    const g2Traversal = await evaluateFullStageQuality({
+      root: noSummary.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G2",
+      host: noSummary.host,
+      env: { SUPERMAN_COVERAGE_REPORT: outsideSummary },
+      now: FIXED_NOW,
+    });
+    expect(g2Traversal.code).toBe(1);
+    expect(g2Traversal.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "policy-refusal" });
+    expect(g2Traversal.stderr).toContain("must stay inside .superman-ci");
+
+    // Empty {} missing inventories array fails with incomplete-report
+    writeFile(noSummary.root, ".superman-ci/custom-summary.json", "{}");
+    const g2NoInvArr = await evaluateFullStageQuality({
+      root: noSummary.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G2",
+      host: noSummary.host,
+      env: { SUPERMAN_COVERAGE_REPORT: customSummaryPath },
+      now: FIXED_NOW,
+    });
+    expect(g2NoInvArr.code).toBe(1);
+    expect(g2NoInvArr.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "incomplete-report" });
+    expect(g2NoInvArr.stderr).toContain("missing inventories array");
+
+    // Malformed inventory entries fail with incomplete-report
+    for (const badInv of [
+      [null],
+      [{ name: "", expectedFiles: [], reportedFiles: [], totals: {} }],
+      [{ name: "product", expectedFiles: "bad", reportedFiles: [], totals: {} }],
+      [{ name: "product", expectedFiles: [], reportedFiles: "bad", totals: {} }],
+      [{ name: "product", expectedFiles: [], reportedFiles: [], totals: null }],
+    ]) {
+      writeFile(noSummary.root, ".superman-ci/custom-summary.json", JSON.stringify({ inventories: badInv }));
+      const res = await evaluateFullStageQuality({
+        root: noSummary.root,
+        stage: "ci",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "main",
+        leg: "linux-x64",
+        gate: "G2",
+        host: noSummary.host,
+        env: { SUPERMAN_COVERAGE_REPORT: customSummaryPath },
+        now: FIXED_NOW,
+      });
+      expect(res.code).toBe(1);
+      expect(res.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "incomplete-report" });
+      expect(res.stderr).toContain("malformed inventory entry");
+    }
+
+    // Valid empty inventories: [] triggers policy-refusal from evaluateCoverageReport
+    writeFile(noSummary.root, ".superman-ci/custom-summary.json", JSON.stringify({ inventories: [] }));
+    const g2EmptySum = await evaluateFullStageQuality({
+      root: noSummary.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G2",
+      host: noSummary.host,
+      env: { SUPERMAN_COVERAGE_REPORT: customSummaryPath },
+      now: FIXED_NOW,
+    });
+    expect(g2EmptySum.code).toBe(1);
+    expect(g2EmptySum.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "policy-refusal" });
+    expect(g2EmptySum.stderr).toContain("missing declared inventory product");
+
+    // Stale / invalid generatedAt fails with stale-report
+    for (const badGen of [123, "not-a-date", new Date(FIXED_NOW().getTime() - 60_001).toISOString()]) {
+      writeFile(
+        noSummary.root,
+        ".superman-ci/custom-summary.json",
+        JSON.stringify({ generatedAt: badGen, inventories: [] }),
+      );
+      const staleRes = await evaluateFullStageQuality({
+        root: noSummary.root,
+        stage: "ci",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "main",
+        leg: "linux-x64",
+        gate: "G2",
+        host: noSummary.host,
+        env: { SUPERMAN_COVERAGE_REPORT: customSummaryPath },
+        now: FIXED_NOW,
+      });
+      expect(staleRes.code).toBe(1);
+      expect(staleRes.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "stale-report" });
+    }
+
+    // 5. G3 Knip pass and fail
+    const knipPassRepo = setupVirtualStage();
+    const g3Pass = await evaluateFullStageQuality({
+      root: knipPassRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G3",
+      host: knipPassRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g3Pass.code).toBe(0);
+    expect(g3Pass.results[0]).toMatchObject({ gate: "G3", status: "pass", toolVersion: "6.4.0" });
+
+    const knipFailRepo = setupVirtualStage({
+      knipReply: { stdout: JSON.stringify({ issues: [{ file: "src/feature.ts", exports: [{ name: "unused" }] }] }) },
+    });
+    const g3Fail = await evaluateFullStageQuality({
+      root: knipFailRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G3",
+      host: knipFailRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g3Fail.code).toBe(1);
+    expect(g3Fail.results[0].status).toBe("fail");
+
+    // 6. G5 empty duplication corpus: declared n/a vs undeclared n/a refusal; jscpd command failure
+    const emptyCorpusDecl = setupVirtualStage({
+      candidateFiles: ["test/feature.test.ts"],
+      files: {
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          declarations: { G5: { ci: { status: "n/a", reason: "empty src corpus" } } },
+        }),
+      },
+    });
+    const g5DeclaredNa = await evaluateFullStageQuality({
+      root: emptyCorpusDecl.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G5",
+      host: emptyCorpusDecl.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g5DeclaredNa.results[0]).toEqual({ gate: "G5", status: "n/a", reason: "empty src corpus" });
+    expect(g5DeclaredNa.code).toBe(1);
+
+    const emptyCorpusUndecl = setupVirtualStage({ candidateFiles: ["test/feature.test.ts"] });
+    const g5Undecl = await evaluateFullStageQuality({
+      root: emptyCorpusUndecl.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G5",
+      host: emptyCorpusUndecl.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g5Undecl.code).toBe(1);
+    expect(g5Undecl.results[0]).toMatchObject({ gate: "G5", status: "fail", kind: "policy-refusal" });
+
+    const jscpdFail = setupVirtualStage({ jscpdExitStatus: 1 });
+    const g5Fail = await evaluateFullStageQuality({
+      root: jscpdFail.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G5",
+      host: jscpdFail.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g5Fail.code).toBe(1);
+    expect(g5Fail.results[0].status).toBe("fail");
+
+    // 7. G7 skills gate: pass with valid consumer lock, declared n/a, undeclared n/a
+    const validConfig = JSON.parse(
+      readFileSync(new URL("./fixtures/config.valid.json", import.meta.url), "utf8"),
+    ) as Record<string, unknown>;
+    (validConfig.forge as Record<string, unknown>).repo = "acme/consumer";
+    const skillsCfg = validConfig.skills as Record<string, unknown>;
+    skillsCfg.pocock = ["tdd"];
+    skillsCfg.overlay = ["ship"];
+    (skillsCfg.catalog as Record<string, unknown>).pocockSha = "a".repeat(40);
+    const g7PassRepo = setupVirtualStage({
+      files: {
+        "superman.config.json": JSON.stringify(validConfig),
+        "superman.lock.json": JSON.stringify({
+          version: 1,
+          pocock: {
+            repo: "mattpocock/skills",
+            sha: "a".repeat(40),
+            files: { "skills/engineering/tdd/SKILL.md": `sha256-${"b".repeat(64)}` },
+          },
+          overlay: {
+            repo: "r3dlex/superman",
+            version: "0.1.0",
+            files: { "skills/ship/SKILL.md": `sha256-${"c".repeat(64)}` },
+          },
+          tools: {},
+        }),
+      },
+    });
+    const g7Pass = await evaluateFullStageQuality({
+      root: g7PassRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G7",
+      host: g7PassRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g7Pass.code).toBe(0);
+    expect(g7Pass.results[0]).toEqual({ gate: "G7", status: "pass" });
+
+    const g7UndeclRepo = setupVirtualStage();
+    const g7Undecl = await evaluateFullStageQuality({
+      root: g7UndeclRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G7",
+      host: g7UndeclRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g7Undecl.code).toBe(1);
+    expect(g7Undecl.results[0]).toMatchObject({ gate: "G7", status: "fail", kind: "policy-refusal" });
+
+    // 8. Policy gates G4/G8/G9: unwired callback, nightly undeclared n/a, fail without reason, undefined status, mismatched gate triggering accounting failure
+    const polRepo = setupVirtualStage();
+    const unwired = await evaluateFullStageQuality({
+      root: polRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G4",
+      host: polRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(unwired.code).toBe(1);
+    expect(unwired.results[0]).toMatchObject({ gate: "G4", status: "fail", kind: "skipped-required-work" });
+
+    const nightlyUndeclG4 = await evaluateFullStageQuality({
+      root: polRepo.root,
+      stage: "nightly",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G4",
+      host: polRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(nightlyUndeclG4.code).toBe(1);
+    expect(nightlyUndeclG4.results[0]).toMatchObject({ gate: "G4", status: "fail", kind: "policy-refusal" });
+
+    const failNoReason = await evaluateFullStageQuality({
+      root: polRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G8",
+      host: polRepo.host,
+      env: {},
+      now: FIXED_NOW,
+      evaluatePolicyGate: async () => ({ gate: "G8", status: "fail" }),
+    });
+    expect(failNoReason.code).toBe(1);
+    expect(failNoReason.stderr).toBe("G8: fail\n");
+
+    const undefinedStatus = await evaluateFullStageQuality({
+      root: polRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G9",
+      host: polRepo.host,
+      env: {},
+      now: FIXED_NOW,
+      evaluatePolicyGate: async () => ({ gate: "G9" }),
+    });
+    expect(undefinedStatus.code).toBe(1);
+    expect(undefinedStatus.verdict).toBe("fail");
+    expect(undefinedStatus.annotations).toHaveLength(1);
+    expect(undefinedStatus.annotations[0]).toContain("::error title=G9 (linux-x64)::");
+
+    const badAccounting = await evaluateFullStageQuality({
+      root: polRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G4",
+      host: polRepo.host,
+      env: {},
+      now: FIXED_NOW,
+      evaluatePolicyGate: async () => ({ gate: "G99", status: "pass" }),
+    });
+    expect(badAccounting.code).toBe(1);
+    expect(badAccounting.results.at(-1)).toMatchObject({
+      gate: "ci",
+      status: "fail",
+      kind: "incomplete-report",
+    });
+
+    // 9. Full CI run executes G4 & G8 before G1 without duplicating policy gate calls
+    const callOrder: string[] = [];
+    const orderRepo = setupVirtualStage({
+      files: {
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          stages: {
+            "pre-commit": { feedback: "partial", scope: "staged", gates: ["G1"] },
+            "pre-pr": { feedback: "partial", scope: "staged", gates: ["G1", "G4", "G8"] },
+            ci: { feedback: "partial", scope: "staged", gates: ["G1", "G4", "G8"] },
+            nightly: {
+              feedback: "full",
+              scope: "full",
+              gates: ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"],
+            },
+          },
+        }),
+      },
+      extraRows: [
+        [
+          ({ args }) => args.includes("archgate") && args.includes("check"),
+          () => {
+            callOrder.push("G1");
+            return { stdout: JSON.stringify({ pass: true, totalViolations: 0, results: [] }) };
+          },
+        ],
+      ],
+    });
+    const orderRes = await evaluateFullStageQuality({
+      root: orderRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      host: orderRepo.host,
+      env: {},
+      now: FIXED_NOW,
+      evaluatePolicyGate: async (gate: string) => {
+        callOrder.push(gate);
+        return { gate, status: "pass" };
+      },
+    });
+    expect(orderRes.code).toBe(0);
+    expect(callOrder).toEqual(["G4", "G8", "G1"]);
+    expect(orderRes.results.map((r: { gate: string }) => r.gate)).toEqual(["G1", "G4", "G8"]);
+
+    // 10. Unknown gate & prototype-property refusal directly via evaluateFullStageQuality (Object.hasOwn guard!)
+    for (const badGate of ["G99", "toString", "constructor"]) {
+      const unknownGate = await evaluateFullStageQuality({
+        root: polRepo.root,
+        stage: "ci",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "main",
+        leg: "linux-x64",
+        gate: badGate,
+        host: polRepo.host,
+        env: {},
+        now: FIXED_NOW,
+      });
+      expect(unknownGate.code).toBe(1);
+      expect(unknownGate.satisfiesFullBar).toBe(false);
+      expect(unknownGate.results[0]).toMatchObject({
+        gate: badGate,
+        status: "fail",
+        kind: "policy-refusal",
+        reason: `unsupported gate ${badGate}`,
+      });
+    }
+  });
+
+  test("enforces linux-x64 tool-assets isolation, fallback rule leg, string-only tools/policyInputs, and custom duplication config", async () => {
+    // 1. linux-x64 candidate asset is refused without override, while darwin-arm64 candidate does not block linux-x64
+    const linuxCand = setupVirtualStage({
+      files: {
+        ".superman/ci/tool-assets.json": JSON.stringify({
+          deno: { version: "2.9.8", "linux-x64": { ...VALID_ASSET_ENTRY, status: "candidate" } },
+        }),
+      },
+    });
+    const linuxRefused = await evaluateFullStageQuality({
+      root: linuxCand.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G10",
+      host: linuxCand.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(linuxRefused.code).toBe(1);
+    expect(linuxRefused.satisfiesFullBar).toBe(false);
+    expect(linuxRefused.stderr).toContain("GC05:");
+
+    const darwinOnlyCand = setupVirtualStage({
+      files: {
+        ".superman/ci/tool-assets.json": JSON.stringify({
+          deno: {
+            version: "2.9.8",
+            "linux-x64": VALID_ASSET_ENTRY,
+            "darwin-arm64": { ...VALID_ASSET_ENTRY, status: "candidate" },
+          },
+        }),
+      },
+    });
+    const linuxAllowed = await evaluateFullStageQuality({
+      root: darwinOnlyCand.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G10",
+      host: darwinOnlyCand.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(linuxAllowed.code, linuxAllowed.stderr).toBe(0);
+
+    // 2. ruleDeclarations omitting leg falls back to defaultLeg; non-string tools & policyInputs are filtered out
+    const policyRepo = setupVirtualStage({
+      archgateReply: {
+        status: 0,
+        stdout: JSON.stringify({ pass: true, totalViolations: 0, results: [], unarmed: ["SUP-009"] }),
+      },
+      files: {
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          tools: { jscpd: 123, archgate: 99 },
+          policyInputs: ["custom-policy.json", 123],
+          ruleDeclarations: [{ rule: "SUP-009", stage: "pre-pr", reason: "fallback leg rule" }],
+        }),
+      },
+    });
+    const g1FallbackLeg = await evaluateFullStageQuality({
+      root: policyRepo.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G1",
+      host: policyRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g1FallbackLeg.code, g1FallbackLeg.stderr).toBe(0);
+    expect(g1FallbackLeg.unarmed).toEqual([{ rule: "SUP-009", reason: "fallback leg rule" }]);
+    const prePrStatus = policyRepo.calls.find((c) => c.program === "git" && c.args[0] === "status");
+    expect(prePrStatus?.args).toEqual([
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--",
+      "src",
+      "test",
+      ".archgate",
+      "superman.config.json",
+      "superman.ratchet.json",
+      ".superman/ci/bootstrap.json",
+      ".superman/ci/tool-assets.json",
+      "package.json",
+      "pnpm-lock.yaml",
+      "custom-policy.json",
+    ]);
+
+    const g5NonStringPin = await evaluateFullStageQuality({
+      root: policyRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G5",
+      host: policyRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g5NonStringPin.code, g5NonStringPin.stderr).toBe(0);
+    expect(g5NonStringPin.results[0]).toMatchObject({ gate: "G5", status: "pass", toolVersion: "5.4.2" });
+
+    // 3. Custom quality.duplication corpus, minTokens, and minLines override defaults
+    const customDup = setupVirtualStage({
+      candidateFiles: ["lib/mod.ts"],
+      files: {
+        "lib/mod.ts": "export const x = 1;\n",
+        ".jscpd.json": JSON.stringify({ minTokens: 75, minLines: 8 }),
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          quality: { duplication: { corpus: "lib/**/*.ts", minTokens: 75, minLines: 8 } },
+        }),
+      },
+    });
+    const customDupRes = await evaluateFullStageQuality({
+      root: customDup.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G5",
+      host: customDup.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(customDupRes.code, customDupRes.stderr).toBe(0);
+  });
+
+  test("verifies git trimming/sorting, baseTree failure, whole-tree status, snapshot boundaries, cleanup force, and passing ratchets", async () => {
+    // 1. Whitespace-only stderr falls back to git exit code; non-empty stderr is trimmed
+    const wsStderr = setupVirtualStage({ diffNameReply: { status: 128, stderr: "   \n" } });
+    const wsRes = await evaluateFullStageQuality({
+      root: wsStderr.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_HEAD,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G10",
+      host: wsStderr.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(wsRes.code).toBe(1);
+    expect(wsRes.results[0].reason).toBe("git exit 128");
+
+    const trimmedStderr = setupVirtualStage({ diffNameReply: { status: 128, stderr: "  diff boom \n" } });
+    const trimRes = await evaluateFullStageQuality({
+      root: trimmedStderr.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_HEAD,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G10",
+      host: trimmedStderr.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(trimRes.code).toBe(1);
+    expect(trimRes.results[0].reason).toBe("diff boom");
+
+    // 2. baseTree failure distinct from candTree (different SHAs) fails closed
+    const baseOnlyErr = setupVirtualStage({ lsTreeBaseReply: { status: 128, stderr: "base tree missing" } });
+    const baseOnlyRes = await evaluateFullStageQuality({
+      root: baseOnlyErr.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_HEAD,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G10",
+      host: baseOnlyErr.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(baseOnlyRes.code).toBe(1);
+    expect(baseOnlyRes.satisfiesFullBar).toBe(false);
+    expect(baseOnlyRes.results[0].reason).toBe("base tree missing");
+
+    // 3. listTreeFiles sorts output; pre-pr without node_modules creates no dangling symlink; finally uses force: true
+    let prePrSnapDir = "";
+    let prePrHasNodeModulesEntry = true;
+    const sortedPrePr = setupVirtualStage({
+      files: {
+        "src/z.ts": "export const z = 1;\n",
+        "src/a.ts": "export const a = 1;\n",
+      },
+      lsTreeCandReply: { stdout: "src/z.ts\0src/a.ts\0biome.json\0.superman/ci/tool-assets.json\0" },
+      extraRows: [
+        [
+          ({ args }) => args.includes("biome") && args.includes("ci"),
+          ({ cwd: callCwd }) => {
+            prePrSnapDir = callCwd ?? "";
+            prePrHasNodeModulesEntry = Boolean(callCwd && readdirSync(callCwd).includes("node_modules"));
+            if (callCwd && callCwd !== sortedPrePr.root) rmSync(callCwd, { recursive: true, force: true });
+            return { stdout: JSON.stringify({ diagnostics: [] }) };
+          },
+        ],
+      ],
+    });
+    const sortedRes = await evaluateFullStageQuality({
+      root: sortedPrePr.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G10",
+      host: sortedPrePr.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(sortedRes.code, sortedRes.stderr).toBe(0);
+    expect(prePrSnapDir).not.toBe(sortedPrePr.root);
+    expect(prePrHasNodeModulesEntry).toBe(false);
+    const srcShowOrder = sortedPrePr.calls
+      .filter((c) => c.program === "git" && c.args[0] === "show" && c.args[1]?.includes(":src/"))
+      .map((c) => c.args[1]?.split(":")[1]);
+    expect(srcShowOrder).toEqual(["src/a.ts", "src/z.ts"]);
+
+    // 4. ci stage runs directly in root (no owned snapshot) and uses whole-tree git status args
+    let ciBiomeCwd = "";
+    const ciRootRepo = setupVirtualStage({
+      extraRows: [
+        [
+          ({ args }) => args.includes("biome") && args.includes("ci"),
+          ({ cwd: callCwd }) => {
+            ciBiomeCwd = callCwd ?? "";
+            return { stdout: JSON.stringify({ diagnostics: [] }) };
+          },
+        ],
+      ],
+    });
+    const ciRootRes = await evaluateFullStageQuality({
+      root: ciRootRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G10",
+      host: ciRootRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(ciRootRes.code, ciRootRes.stderr).toBe(0);
+    expect(ciBiomeCwd).toBe(ciRootRepo.root);
+    const ciStatusCall = ciRootRepo.calls.find((c) => c.program === "git" && c.args[0] === "status");
+    expect(ciStatusCall?.args).toEqual(["status", "--porcelain=v1", "-z"]);
+
+    // 5. Passing legacy and M05 ratchets preserve non-zero approved duplication baselines
+    const featureSrc = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
+    const makeTenPctJscpdRow = (getRoot: () => string): Row => [
+      ({ args }) => args.includes("jscpd") && args.includes("--output"),
+      ({ args }) => {
+        const outDir = args[args.indexOf("--output") + 1];
+        mkdirSync(outDir, { recursive: true });
+        const absFile = realpathSync(join(getRoot(), "src/feature.ts"));
+        const stats = {
+          lines: 100,
+          tokens: 100,
+          sources: 1,
+          clones: 1,
+          duplicatedLines: 10,
+          duplicatedTokens: 10,
+          percentage: 10,
+          percentageTokens: 10,
+          newClones: 0,
+          newDuplicatedLines: 0,
+        };
+        const loc = {
+          name: absFile,
+          start: 1,
+          end: 2,
+          startLoc: { line: 1, column: 0, position: 0 },
+          endLoc: { line: 2, column: 1, position: 10 },
+        };
+        writeFileSync(
+          join(outDir, "jscpd-report.json"),
+          JSON.stringify({
+            duplicates: [
+              {
+                firstFile: loc,
+                secondFile: loc,
+                format: "typescript",
+                fragment: "return a + b;",
+                isNew: false,
+                kind: "exact",
+                lines: 10,
+                tokens: 10,
+              },
+            ],
+            statistics: {
+              detectionDate: "2026-12-07T12:00:00.000Z",
+              total: stats,
+              formats: { typescript: stats },
+            },
+          }),
+        );
+        return { status: 0, stdout: "" };
+      },
+    ];
+    let legacyPassRoot = "";
+    const legacyPassRepo = setupVirtualStage({
+      baseBlobs: {
+        "superman.ratchet.json": JSON.stringify({ jscpdPct: 15, mutationScore: 95, qualityInputsHash: "a".repeat(64) }),
+      },
+      extraRows: [makeTenPctJscpdRow(() => legacyPassRoot)],
+    });
+    legacyPassRoot = legacyPassRepo.root;
+    const legacyPass = await evaluateFullStageQuality({
+      root: legacyPassRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G5",
+      host: legacyPassRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(legacyPass.code, legacyPass.stderr).toBe(0);
+
+    let m05PassRoot = "";
+    const m05PassRepo = setupVirtualStage({
+      baseBlobs: {
+        "superman.ratchet.json": JSON.stringify({
+          version: 1,
+          profiles: { product: makeM05Profile("product", { "src/feature.ts": featureSrc }, 15) },
+        }),
+      },
+      extraRows: [makeTenPctJscpdRow(() => m05PassRoot)],
+    });
+    m05PassRoot = m05PassRepo.root;
+    const m05Pass = await evaluateFullStageQuality({
+      root: m05PassRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G5",
+      host: m05PassRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(m05Pass.code, m05Pass.stderr).toBe(0);
+
+    // M05 product profile jscpdPct baseline must reject higher duplication (kills readBaseRatchet "profiles" in record mutants)
+    let m05FailRoot = "";
+    const m05FailRepo = setupVirtualStage({
+      baseBlobs: {
+        "superman.ratchet.json": JSON.stringify({
+          version: 1,
+          profiles: { product: makeM05Profile("product", { "src/feature.ts": featureSrc }, 5) },
+        }),
+      },
+      extraRows: [makeTenPctJscpdRow(() => m05FailRoot)],
+    });
+    m05FailRoot = m05FailRepo.root;
+    const m05Fail = await evaluateFullStageQuality({
+      root: m05FailRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G5",
+      host: m05FailRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(m05Fail.code).toBe(1);
+    expect(m05Fail.results[0].reason).toMatch(/10.*5|baseline|regression/iu);
+
+    // 6. Fail-closed readBaseRatchet when superman.ratchet.json is in baseFiles but git show fails
+    const unreadableRatchet = setupVirtualStage({
+      baseFiles: ["src/feature.ts", "superman.ratchet.json"],
+      failShowSpecs: new Set([`${SHA_BASE}:superman.ratchet.json`]),
+    });
+    const unreadableRes = await evaluateFullStageQuality({
+      root: unreadableRatchet.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G5",
+      host: unreadableRatchet.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(unreadableRes.code).toBe(1);
+    expect(unreadableRes.results[0]).toMatchObject({ gate: "G5", status: "fail", kind: "policy-refusal" });
+    expect(unreadableRes.stderr).toContain("could not read base superman.ratchet.json");
+
+    // 7. Base M05 product profile read-back via validateProfileReadBack (fails on tampered bytes, passes with valid disposition assumption)
+    const tamperedBaseM05 = setupVirtualStage({
+      baseBlobs: {
+        "superman.ratchet.json": JSON.stringify({
+          version: 1,
+          profiles: { product: makeM05Profile("product", { "src/feature.ts": "// wrong base bytes\n" }, 5) },
+        }),
+      },
+    });
+    const tamperedM05Res = await evaluateFullStageQuality({
+      root: tamperedBaseM05.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G5",
+      host: tamperedBaseM05.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(tamperedM05Res.code).toBe(1);
+    expect(tamperedM05Res.stderr).toContain("invalid base superman.ratchet.json product profile");
+
+    // Missing bound file in base M05 product profile also fails closed
+    const missingBaseFileM05 = setupVirtualStage({
+      baseBlobs: {
+        "superman.ratchet.json": JSON.stringify({
+          version: 1,
+          profiles: { product: makeM05Profile("product", { "src/deleted-base.ts": "export const x = 1;\n" }, 5) },
+        }),
+      },
+    });
+    const missingBaseFileRes = await evaluateFullStageQuality({
+      root: missingBaseFileM05.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G5",
+      host: missingBaseFileM05.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(missingBaseFileRes.code).toBe(1);
+    expect(missingBaseFileRes.stderr).toContain("missing bound source file");
+
+    const baseProductWithDisp = makeM05Profile("product", { "src/feature.ts": featureSrc }, 15);
+    baseProductWithDisp.counts.Survived = 1;
+    baseProductWithDisp.counts.totalMutants = 2;
+    baseProductWithDisp.mutationScore = 50;
+    baseProductWithDisp.dispositions = [
+      {
+        identity: "id-1",
+        file: "src/feature.ts",
+        kind: "equivalent",
+        status: "Survived",
+        approved: "2026-12-01",
+        behaviour: "b",
+        domain: "d",
+        argument: "a",
+        evidence: "e",
+        assumptions: [{ path: "src/feature.ts", sha256: sha256(featureSrc) }],
+      },
+    ] as unknown as never[];
+    const validDispBaseRepo = setupVirtualStage({
+      baseBlobs: {
+        "superman.ratchet.json": JSON.stringify({ version: 1, profiles: { product: baseProductWithDisp } }),
+      },
+    });
+    const validDispBaseRes = await evaluateFullStageQuality({
+      root: validDispBaseRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G5",
+      host: validDispBaseRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(validDispBaseRes.code, validDispBaseRes.stderr).toBe(0);
+
+    // 8. G5 candidate superman.ratchet.json: malformed fails closed, forged proposedPct rejected, unchanged baseline allows improvement
+    const badCandRatchet = setupVirtualStage();
+    writeFile(badCandRatchet.root, "superman.ratchet.json", "{bad");
+    const badCandRes = await evaluateFullStageQuality({
+      root: badCandRatchet.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_HEAD,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G5",
+      host: badCandRatchet.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(badCandRes.code).toBe(1);
+    expect(badCandRes.stderr).toContain("malformed candidate superman.ratchet.json");
+
+    // Forged proposedPct in candidate legacy ratchet (differs from undefined baseline)
+    const forgedLegacy = setupVirtualStage();
+    writeFile(
+      forgedLegacy.root,
+      "superman.ratchet.json",
+      JSON.stringify({ jscpdPct: 5, mutationScore: 95, qualityInputsHash: "a".repeat(64) }),
+    );
+    const forgedLegacyRes = await evaluateFullStageQuality({
+      root: forgedLegacy.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_HEAD,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G5",
+      host: forgedLegacy.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(forgedLegacyRes.code).toBe(1);
+    expect(forgedLegacyRes.stderr).toContain("forged proposed jscpdPct");
+
+    // Changed superman.ratchet.json with forged M05 proposedPct (even matching baselinePct) fails closed
+    let changedForgedRoot = "";
+    const changedForged = setupVirtualStage({
+      changedFiles: ["superman.ratchet.json"],
+      files: {
+        "superman.ratchet.json": JSON.stringify({
+          version: 1,
+          profiles: { product: makeM05Profile("product", { "src/feature.ts": featureSrc }, 15) },
+        }),
+      },
+      extraRows: [makeTenPctJscpdRow(() => changedForgedRoot)],
+    });
+    changedForgedRoot = changedForged.root;
+    const changedForgedRes = await evaluateFullStageQuality({
+      root: changedForged.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_HEAD,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G5",
+      host: changedForged.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(changedForgedRes.code).toBe(1);
+    expect(changedForgedRes.stderr).toContain("forged proposed jscpdPct");
+
+    // Unchanged superman.ratchet.json (not in changedFiles, same as base 15%) allows improved measured 10%
+    let unchangedImproveRoot = "";
+    const unchangedImprove = setupVirtualStage({
+      files: {
+        "superman.ratchet.json": JSON.stringify({
+          version: 1,
+          profiles: { product: makeM05Profile("product", { "src/feature.ts": featureSrc }, 15) },
+        }),
+      },
+      extraRows: [makeTenPctJscpdRow(() => unchangedImproveRoot)],
+    });
+    unchangedImproveRoot = unchangedImprove.root;
+    const unchangedImproveRes = await evaluateFullStageQuality({
+      root: unchangedImprove.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G5",
+      host: unchangedImprove.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(unchangedImproveRes.code, unchangedImproveRes.stderr).toBe(0);
+  });
+
+  test("enforces declared unarmed/delegated outcomes, buildDirectCtx filters, G3 full tree, and G2 coverage summary modes", async () => {
+    // 1. enforceDeclaredOutcome rejects undeclared unarmed and non-G11 spoofed delegatedTo
+    const declRepo = setupVirtualStage();
+    const undeclUnarmed = await evaluateFullStageQuality({
+      root: declRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G4",
+      host: declRepo.host,
+      env: {},
+      now: FIXED_NOW,
+      evaluatePolicyGate: async () => ({ gate: "G4", status: "unarmed", reason: "undeclared unarmed" }),
+    });
+    expect(undeclUnarmed.code).toBe(1);
+    expect(undeclUnarmed.results[0]).toMatchObject({ gate: "G4", status: "fail", kind: "policy-refusal" });
+
+    const spoofedDelegation = await evaluateFullStageQuality({
+      root: declRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G4",
+      host: declRepo.host,
+      env: {},
+      now: FIXED_NOW,
+      evaluatePolicyGate: async () => ({
+        gate: "G4",
+        status: "n/a",
+        reason: "spoofed delegation",
+        delegatedTo: "linux-x64",
+      }),
+    });
+    expect(spoofedDelegation.code).toBe(1);
+    expect(spoofedDelegation.results[0]).toMatchObject({ gate: "G4", status: "fail", kind: "policy-refusal" });
+
+    // 2. buildDirectCtx filters sourceFiles by mutation.scope, testFiles by test/*.test.[cm]?[jt]sx?$, keeps ci testArgv cached, and G3 uses fullTreeForKnip
+    const filterRepo = setupVirtualStage({
+      candidateFiles: [
+        "README.md",
+        "scripts/build.ts",
+        "src/feature.ts",
+        "other/foo.test.ts",
+        "test/helper.ts",
+        "test/foo.test.ts.bak",
+        "test/bad.test.xts",
+        "test/a.test.mts",
+        "test/b.test.cts",
+        "test/c.test.ts",
+      ],
+      files: {
+        "knip.json": JSON.stringify({ entry: ["src/feature.ts", "scripts/build.ts"] }),
+        "scripts/build.ts": "export const built = true;\n",
+      },
+      extraRows: [
+        [({ program, args }) => program === "deno" && args[0] === "--version", { stdout: "deno 2.9.8\n" }],
+        [({ program, args }) => program === "deno" && args[0] === "check", { stdout: "" }],
+      ],
+    });
+    const g2Filtered = await evaluateFullStageQuality({
+      root: filterRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G2",
+      testArgv: ["vitest", "run"],
+      host: filterRepo.host,
+      env: { SUPERMAN_DENO_BIN: "deno" },
+      now: FIXED_NOW,
+    });
+    expect(g2Filtered.code, g2Filtered.stderr).toBe(0);
+    expect(g2Filtered.results[0].metrics).toEqual({ tests: 3 });
+    const denoCheck = filterRepo.calls.find((c) => c.program === "deno" && c.args[0] === "check");
+    expect(denoCheck?.args).toEqual(["check", "--no-config", "--no-lock", "--no-npm", "--no-remote", "src/feature.ts"]);
+    const ciVitest = filterRepo.calls.find((c) => c.program === "vitest");
+    expect(ciVitest?.args).not.toContain("--no-cache");
+
+    const g3FullTree = await evaluateFullStageQuality({
+      root: filterRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G3",
+      host: filterRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g3FullTree.code, g3FullTree.stderr).toBe(0);
+
+    // 3. G2 coverage summary: repo-shape coverage.json, exact generatedAt freshness boundary, nightly vs full mode, outputDir fallback vs explicit missing, reusedFiles > 0, and early abort on failing tests
+    const covPolicy = JSON.stringify({
+      version: 1,
+      target: 100,
+      minimum: { lines: 90, statements: 90, branches: 90, functions: 90 },
+      product: ["src/**/*.ts"],
+      exclude: ["**/*.test.ts", "test/**", ".superman/**", "superman.config.json"],
+    });
+    const fullTotals = {
+      lines: { total: 10, covered: 10, skipped: 0, pct: 100 },
+      statements: { total: 10, covered: 10, skipped: 0, pct: 100 },
+      branches: { total: 10, covered: 10, skipped: 0, pct: 100 },
+      functions: { total: 10, covered: 10, skipped: 0, pct: 100 },
+    };
+    const covRepo = setupVirtualStage({ files: { ".superman/ci/coverage.json": covPolicy } });
+    const summaryPath = join(covRepo.root, ".superman-ci", "summary.json");
+    writeFile(
+      covRepo.root,
+      ".superman-ci/summary.json",
+      JSON.stringify({
+        generatedAt: new Date(FIXED_NOW().getTime() - 60_000).toISOString(),
+        inventories: [
+          {
+            name: "product",
+            expectedFiles: ["src/feature.ts"],
+            reportedFiles: ["src/feature.ts"],
+            totals: fullTotals,
+          },
+        ],
+      }),
+    );
+    const covDefaultFallback = await evaluateFullStageQuality({
+      root: covRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G2",
+      host: covRepo.host,
+      env: { SUPERMAN_COVERAGE_REPORT: summaryPath },
+      now: FIXED_NOW,
+    });
+    expect(covDefaultFallback.code, covDefaultFallback.stderr).toBe(0);
+    expect(covDefaultFallback.coverage).toEqual({
+      actualMode: "uncached-full",
+      inventories: { product: ["src/feature.ts"] },
+    });
+
+    writeFile(
+      covRepo.root,
+      ".superman-ci/summary.json",
+      JSON.stringify({
+        outputDir: join(covRepo.root, ".superman-ci", "does-not-exist"),
+        reusedFiles: 1,
+        inventories: [
+          {
+            name: "product",
+            expectedFiles: ["src/feature.ts"],
+            reportedFiles: ["src/feature.ts"],
+            totals: fullTotals,
+          },
+        ],
+      }),
+    );
+    const covCiErr = await evaluateFullStageQuality({
+      root: covRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G2",
+      host: covRepo.host,
+      env: { SUPERMAN_COVERAGE_REPORT: summaryPath },
+      now: FIXED_NOW,
+    });
+    expect(covCiErr.code).toBe(1);
+    expect(covCiErr.stderr).toContain("output directory cannot be missing or an alias:");
+    expect(covCiErr.stderr).toContain("coverage: full coverage must run uncached full");
+
+    const covNightlyErr = await evaluateFullStageQuality({
+      root: covRepo.root,
+      stage: "nightly",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G2",
+      host: covRepo.host,
+      env: { SUPERMAN_COVERAGE_REPORT: summaryPath },
+      now: FIXED_NOW,
+    });
+    expect(covNightlyErr.code).toBe(1);
+    expect(covNightlyErr.stderr).toContain("coverage: nightly coverage must run uncached full");
+
+    const g2FailBeforeCov = setupVirtualStage({
+      vitestReply: { status: 1, stderr: "suite crashed" },
+      files: { ".superman/ci/coverage.json": "{bad" },
+    });
+    const g2EarlyAbort = await evaluateFullStageQuality({
+      root: g2FailBeforeCov.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G2",
+      host: g2FailBeforeCov.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g2EarlyAbort.code).toBe(1);
+    expect(g2EarlyAbort.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "failed-command" });
+    expect(g2EarlyAbort.results[0].reason).toContain("G2: tests failed");
+    expect(g2EarlyAbort.coverage).toBeUndefined();
+  });
+
+  test("verifies G6 callbacks, executionIdentity boundaries, and finalizeStageOutcome fields", async () => {
+    // 1. G6 readUnifiedDiff range selector, non-broadened changedFiles filter, and base snapshot materialization + cleanup
+    const twoFnSrc = [
+      "export function add(a: number, b: number): number {",
+      "  return a + b + 1;",
+      "}",
+      "",
+      "export function mul(a: number, b: number): number {",
+      "  return a * b;",
+      "}",
+      "",
+    ].join("\n");
+    const strykerCwds: string[] = [];
+    const strykerMutates: string[] = [];
+    let baseSnapHadConfigAndTests = false;
+    const g6Repo = setupVirtualStage({
+      files: { "src/feature.ts": twoFnSrc },
+      baseBlobs: { "src/feature.ts": twoFnSrc.replace("a + b + 1", "a + b") },
+      changedFiles: ["src/feature.ts"],
+      diffUnifiedReply: { stdout: "@@ -2,1 +2,1 @@\n-  return a + b;\n+  return a + b + 1;\n" },
+      extraRows: [
+        [
+          ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
+          ({ args, cwd: callCwd }) => {
+            const targetCwd = callCwd ?? g6Repo.root;
+            strykerCwds.push(targetCwd);
+            if (targetCwd !== g6Repo.root) {
+              baseSnapHadConfigAndTests =
+                existsSync(join(targetCwd, "stryker.config.json")) &&
+                existsSync(join(targetCwd, "test/feature.test.ts")) &&
+                existsSync(join(targetCwd, "biome.json"));
+            }
+            const mutIdx = args.indexOf("--mutate");
+            const mutateVal = mutIdx >= 0 ? args[mutIdx + 1] : "src/feature.ts";
+            strykerMutates.push(mutateVal);
+            const selectors = mutateVal.split(",");
+            const files = [...new Set(selectors.map((s) => s.split(":")[0]))];
+            writeStrykerReport(targetCwd, selectors, files);
+            return { stdout: `Instrumented ${files.length} source file(s) with ${files.length} mutant(s)\n` };
+          },
+        ],
+      ],
+    });
+    const g6Res = await evaluateFullStageQuality({
+      root: g6Repo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_HEAD,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G6",
+      host: g6Repo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(g6Res.code, g6Res.stderr).toBe(0);
+    expect(g6Res.quality).toMatchObject({
+      broadened: false,
+      broadenedReasons: [],
+      existingSelectors: ["src/feature.ts:1:1-3:2"],
+    });
+    expect(strykerMutates).toEqual(["src/feature.ts", "src/feature.ts"]);
+    expect(strykerCwds).toHaveLength(2);
+    expect(strykerCwds[0]).toBe(g6Repo.root);
+    expect(strykerCwds[1]).not.toBe(g6Repo.root);
+    expect(baseSnapHadConfigAndTests).toBe(true);
+    const leakedBaseSnap = existsSync(strykerCwds[1]);
+    if (leakedBaseSnap) directories.push(strykerCwds[1]);
+    expect(leakedBaseSnap).toBe(false);
+
+    // 1b. Nightly weekly broad audit uses baseShaOverride (app.compareBaseSha) and forwards approvers!
+    const overrideSha = "9".repeat(40);
+    const weeklyOverrideRepo = setupVirtualStage({
+      files: {
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          tools: { stryker: "10.1.1", typescript: "5.9.3" },
+          policyInputs: [".jscpd.json"],
+          quality: { mutation: { scope: ["src/**/*.ts"], budget: 300, critical: [] } },
+        }),
+        ".superman/ci/broad-audit-state.json": JSON.stringify({
+          version: 1,
+          activatedAt: "2026-11-29T00:00:00.000Z",
+          lastAccepted: {
+            sha: overrideSha,
+            completedAt: "2026-11-29T00:00:00.000Z",
+            qualityInputsHash: "0".repeat(64),
+          },
+          findings: [
+            {
+              id: "f-apr",
+              kind: "noncritical-regression",
+              severity: "noncritical",
+              status: "triaged",
+              owner: "carol",
+              openedAt: "2026-12-06T00:00:00.000Z",
+            },
+          ],
+        }),
+      },
+      extraRows: [
+        [
+          ({ program, args }) => program === "git" && args[0] === "ls-tree" && args.at(-1) === overrideSha,
+          { stdout: "src/feature.ts\0stryker.config.json\0" },
+        ],
+      ],
+    });
+    const weeklyOverrideOk = await evaluateFullStageQuality({
+      root: weeklyOverrideRepo.root,
+      stage: "nightly",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_HEAD,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G6",
+      approvers: ["carol"],
+      host: weeklyOverrideRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(weeklyOverrideOk.code, weeklyOverrideOk.stderr).toBe(0);
+    expect(
+      weeklyOverrideRepo.calls.some(
+        (c) => c.program === "git" && c.args[0] === "ls-tree" && c.args.at(-1) === overrideSha,
+      ),
+    ).toBe(true);
+
+    // Nightly weekly broad audit fails closed if ls-tree for baseShaOverride fails
+    const weeklyOverrideBadTree = setupVirtualStage({
+      files: {
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          tools: { stryker: "10.1.1", typescript: "5.9.3" },
+          policyInputs: [".jscpd.json"],
+          quality: { mutation: { scope: ["src/**/*.ts"], budget: 300, critical: [] } },
+        }),
+        ".superman/ci/broad-audit-state.json": JSON.stringify({
+          version: 1,
+          activatedAt: "2026-11-29T00:00:00.000Z",
+          lastAccepted: {
+            sha: overrideSha,
+            completedAt: "2026-11-29T00:00:00.000Z",
+            qualityInputsHash: "0".repeat(64),
+          },
+        }),
+      },
+      extraRows: [
+        [
+          ({ program, args }) => program === "git" && args[0] === "ls-tree" && args.at(-1) === overrideSha,
+          { status: 128, stderr: "missing override tree" },
+        ],
+      ],
+    });
+    const weeklyOverrideFail = await evaluateFullStageQuality({
+      root: weeklyOverrideBadTree.root,
+      stage: "nightly",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_HEAD,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G6",
+      host: weeklyOverrideBadTree.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(weeklyOverrideFail.code).toBe(1);
+    expect(weeklyOverrideFail.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+
+    // 2. G6 readGitBlob feeds actual policy input bytes into nightly broadAudit.applicability.requiredQualityInputsHash
+    const jscpdText = JSON.stringify({ minTokens: 50, minLines: 5 });
+    const expectedInputsHash = sha256(JSON.stringify({ tools: {}, entries: [[".jscpd.json", sha256(jscpdText)]] }));
+    const nightlyHashRepo = setupVirtualStage({
+      files: {
+        ".jscpd.json": jscpdText,
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          policyInputs: [".jscpd.json"],
+          declarations: { G6: { nightly: { status: "n/a", reason: "daily-skip" } } },
+        }),
+        ".superman/ci/broad-audit-state.json": JSON.stringify({
+          version: 1,
+          activatedAt: "2026-12-01T00:00:00.000Z",
+          lastAccepted: {
+            sha: SHA_BASE,
+            completedAt: "2026-12-05T00:00:00.000Z",
+            qualityInputsHash: expectedInputsHash,
+          },
+        }),
+      },
+    });
+    const nightlyHashRes = await evaluateFullStageQuality({
+      root: nightlyHashRepo.root,
+      stage: "nightly",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G6",
+      host: nightlyHashRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(nightlyHashRes.results[0]).toMatchObject({ gate: "G6", status: "n/a" });
+    expect(nightlyHashRes.broadAudit).toMatchObject({
+      applicability: { requiredQualityInputsHash: expectedInputsHash },
+    });
+
+    // 3. executionIdentity: GITHUB_RUN_ATTEMPT 0 & 1.5 default to 1; non-SHA boundaries fall back without throwing
+    const idRepo = setupVirtualStage();
+    for (const rawAttempt of ["0", "1.5"]) {
+      const res = await evaluateFullStageQuality({
+        root: idRepo.root,
+        stage: "ci",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "main",
+        leg: "linux-x64",
+        gate: "G10",
+        host: idRepo.host,
+        env: { GITHUB_RUN_ATTEMPT: rawAttempt },
+        now: FIXED_NOW,
+      });
+      expect(res.executionIdentity.attempt).toBe(1);
+    }
+    for (const nonSha of [`x${"a".repeat(40)}`, `${"a".repeat(40)}x`, "a", "z".repeat(40), "z".repeat(64)]) {
+      const res = await evaluateFullStageQuality({
+        root: idRepo.root,
+        stage: "ci",
+        baseSha: SHA_BASE,
+        evaluatedSha: nonSha,
+        branch: "main",
+        leg: "linux-x64",
+        gate: "G10",
+        host: idRepo.host,
+        env: {},
+        now: FIXED_NOW,
+      });
+      expect(res.executionIdentity.artifactName).toBe(`superman-receipt-1-1-${nonSha}-linux-x64`);
+    }
+
+    // 4. finalizeStageOutcome: exact tools, declarations (unarmed only, excluding pass), annotations, stdout/stderr, deferred verdict, satisfiesFullBar
+    const multiRepo = setupVirtualStage({
+      files: {
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          tools: { biome: "2.4.10" },
+          stages: {
+            "pre-commit": { feedback: "partial", scope: "staged", gates: ["G10"] },
+            "pre-pr": { feedback: "partial", scope: "staged", gates: ["G10", "G12", "G4"] },
+            ci: { feedback: "partial", scope: "staged", gates: ["G10", "G12", "G4"] },
+            nightly: {
+              feedback: "full",
+              scope: "full",
+              gates: ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"],
+            },
+          },
+          declarations: {
+            G12: { ci: { status: "unarmed", reason: "wiki ticket 28" } },
+          },
+        }),
+      },
+    });
+    const multiPass = await evaluateFullStageQuality({
+      root: multiRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      host: multiRepo.host,
+      env: {},
+      now: FIXED_NOW,
+      evaluatePolicyGate: async () => ({ gate: "G4", status: "pass" }),
+    });
+    expect(multiPass.code).toBe(0);
+    expect(multiPass.satisfiesFullBar).toBe(true);
+    expect(multiPass.annotations).toEqual([]);
+    expect(multiPass.declarations).toEqual([
+      { gate: "G12", stage: "ci", leg: "linux-x64", status: "unarmed", reason: "wiki ticket 28" },
+    ]);
+    expect(multiPass.tools).toEqual({ G10: "2.4.10" });
+    expect(Object.hasOwn(multiPass.tools, "G4")).toBe(false);
+    expect(multiPass.stdout).toBe("G10: pass\nG12: unarmed\nG4: pass\n");
+    expect(multiPass.stderr).toBe("");
+
+    const multiDeferred = await evaluateFullStageQuality({
+      root: multiRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      host: multiRepo.host,
+      env: {},
+      now: FIXED_NOW,
+      evaluatePolicyGate: async () => ({ gate: "G4", status: "deferred", reason: "slow lane" }),
+    });
+    expect(multiDeferred.code).toBe(0);
+    expect(multiDeferred.verdict).toBe("deferred");
+    expect(multiDeferred.satisfiesFullBar).toBe(false);
+
+    const multiFail = await evaluateFullStageQuality({
+      root: multiRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      host: multiRepo.host,
+      env: {},
+      now: FIXED_NOW,
+      evaluatePolicyGate: async () => ({ gate: "G4", status: "fail", reason: "G4 failed msg" }),
+    });
+    expect(multiFail.code).toBe(1);
+    expect(multiFail.verdict).toBe("fail");
+    expect(multiFail.satisfiesFullBar).toBe(false);
+    expect(multiFail.stdout).toBe("G10: pass\nG12: unarmed\n");
+    expect(multiFail.stderr).toBe("G4 failed msg\n");
+    expect(multiFail.inputIntegrity.scope).toBe("whole-tree");
+
+    // 5. Final mutant killers: non-array critical (L287), base M05 assumption path (L507), numeric generatedAt (L659),
+    // broad-only candidate ratchet (L763), cached baseShaOverride (L848), and pre-pr vs ci inputIntegrity.scope (L1115/L1226)
+    const badCritArrayRepo = setupVirtualStage({
+      files: {
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          quality: { mutation: { critical: "not-an-array" } },
+        }),
+      },
+    });
+    const badCritPrePr = await evaluateFullStageQuality({
+      root: badCritArrayRepo.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G10",
+      host: badCritArrayRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(badCritPrePr.code).toBe(1);
+    expect(badCritPrePr.results[0].reason).toContain("quality.mutation.critical must be an array");
+    expect(badCritPrePr.inputIntegrity.scope).toBe("gate-inputs");
+
+    const badCritCi = await evaluateFullStageQuality({
+      root: badCritArrayRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G10",
+      host: badCritArrayRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(badCritCi.code).toBe(1);
+    expect(badCritCi.inputIntegrity.scope).toBe("whole-tree");
+
+    // pre-pr passing run records inputIntegrity.scope === "gate-inputs" (kills L1226)
+    const prePrPassRepo = setupVirtualStage();
+    const prePrPass = await evaluateFullStageQuality({
+      root: prePrPassRepo.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G10",
+      host: prePrPassRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(prePrPass.code, prePrPass.stderr).toBe(0);
+    expect(prePrPass.inputIntegrity.scope).toBe("gate-inputs");
+
+    // Base M05 product profile with a disposition assumption on an external file "src/dep.ts" (kills L507)
+    const depSrc = "export const dep = 1;\n";
+    const featSrc = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
+    const prodWithAssump = {
+      ...makeM05Profile("product", { "src/feature.ts": featSrc }, 15),
+      counts: {
+        Killed: 1,
+        Survived: 1,
+        NoCoverage: 0,
+        Timeout: 0,
+        CompileError: 0,
+        RuntimeError: 0,
+        Ignored: 0,
+        Pending: 0,
+        totalMutants: 2,
+      },
+      mutationScore: 50,
+      dispositions: [
+        {
+          identity: "m-1",
+          file: "src/feature.ts",
+          kind: "equivalent",
+          status: "Survived",
+          approved: "2026-12-01",
+          behaviour: "b",
+          domain: "d",
+          argument: "a",
+          evidence: "e",
+          assumptions: [{ path: "src/dep.ts", sha256: sha256(depSrc) }],
+        },
+      ],
+    };
+    const baseAssumpRepo = setupVirtualStage({
+      baseBlobs: {
+        "superman.ratchet.json": JSON.stringify({ version: 1, profiles: { product: prodWithAssump } }),
+        "src/feature.ts": featSrc,
+        "src/dep.ts": depSrc,
+      },
+    });
+    const baseAssumpRes = await evaluateFullStageQuality({
+      root: baseAssumpRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G10",
+      host: baseAssumpRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(baseAssumpRes.code, baseAssumpRes.stderr).toBe(0);
+
+    // Numeric generatedAt (2027) in coverage summary must fail as non-string (Date.parse(2027) >= FIXED_NOW would pass! kills L659)
+    const numGenRepo = setupVirtualStage({
+      files: {
+        ".superman/ci/coverage.json": JSON.stringify({
+          inventories: { product: ["src/**/*.ts"] },
+          exclude: ["test/**"],
+        }),
+        ".superman-ci/coverage-summary.json": JSON.stringify({
+          generatedAt: 2027,
+          inventories: [],
+        }),
+      },
+    });
+    const numGenRes = await evaluateFullStageQuality({
+      root: numGenRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G2",
+      host: numGenRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(numGenRes.code).toBe(1);
+    expect(numGenRes.results[0].reason).toContain("stale or invalid coverage summary generatedAt");
+
+    // Candidate versioned ratchet with ONLY broad profile (no product profile) runs G5 cleanly (kills L763 ?.)
+    const broadOnlyCandRepo = setupVirtualStage({
+      files: {
+        "superman.ratchet.json": JSON.stringify({
+          version: 1,
+          profiles: { broad: makeM05Profile("broad", { "src/feature.ts": featSrc }, 0) },
+        }),
+      },
+    });
+    const broadOnlyG5 = await evaluateFullStageQuality({
+      root: broadOnlyCandRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G5",
+      host: broadOnlyCandRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(broadOnlyG5.code, broadOnlyG5.stderr).toBe(0);
+
+    // Nightly weekly broad audit where lastAccepted.sha === baseSha reuses cached baseFiles without extra ls-tree (kills L848)
+    const sameBaseWeeklyRepo = setupVirtualStage({
+      files: {
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          tools: { stryker: "10.1.1", typescript: "5.9.3" },
+          policyInputs: [".jscpd.json"],
+          quality: { mutation: { scope: ["src/**/*.ts"], budget: 300, critical: [] } },
+        }),
+        ".superman/ci/broad-audit-state.json": JSON.stringify({
+          version: 1,
+          activatedAt: "2026-11-29T00:00:00.000Z",
+          lastAccepted: {
+            sha: SHA_BASE,
+            completedAt: "2026-11-29T00:00:00.000Z",
+            qualityInputsHash: "0".repeat(64),
+          },
+        }),
+      },
+    });
+    const sameBaseWeekly = await evaluateFullStageQuality({
+      root: sameBaseWeeklyRepo.root,
+      stage: "nightly",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_HEAD,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G6",
+      host: sameBaseWeeklyRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(sameBaseWeekly.code, sameBaseWeekly.stderr).toBe(0);
+    const baseLsTreeCalls = sameBaseWeeklyRepo.calls.filter(
+      (c) => c.program === "git" && c.args[0] === "ls-tree" && c.args.at(-1) === SHA_BASE,
+    );
+    expect(baseLsTreeCalls).toHaveLength(1);
+
+    // Early git tree load failure preserves stage-specific inputIntegrity.scope (kills L1226)
+    const earlyTreeFail = setupVirtualStage({ lsTreeCandReply: { status: 128, stderr: "tree err" } });
+    const earlyPrePr = await evaluateFullStageQuality({
+      root: earlyTreeFail.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G10",
+      host: earlyTreeFail.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(earlyPrePr.code).toBe(1);
+    expect(earlyPrePr.inputIntegrity.scope).toBe("gate-inputs");
+    const earlyCi = await evaluateFullStageQuality({
+      root: earlyTreeFail.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G10",
+      host: earlyTreeFail.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(earlyCi.code).toBe(1);
+    expect(earlyCi.inputIntegrity.scope).toBe("whole-tree");
+  });
+});
