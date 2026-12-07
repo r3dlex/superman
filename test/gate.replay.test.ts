@@ -253,17 +253,21 @@ test("green behavior commit whose test fails with AssertionError on base and pas
     expect(call.env?.SUPERMAN_REPLAY_COMPLETION).toBeTruthy();
   }
 
-  const receipt = createReceipt({
-    kind: "gate.ci",
-    baseSha: BASE,
-    headSha: CANDIDATE,
-    testedMergeSha: CANDIDATE,
-    evaluatedSha: CANDIDATE,
-    results: [{ gate: "G9", status: "pass" }],
-    behaviorReplay: result.behaviorReplay,
-    startedAt: "2026-12-06T00:00:00.000Z",
-    durationMs: 10,
-  });
+  const receipt = createReceipt(
+    Object.assign(
+      {
+        kind: "gate.ci" as const,
+        baseSha: BASE,
+        headSha: CANDIDATE,
+        testedMergeSha: CANDIDATE,
+        evaluatedSha: CANDIDATE,
+        results: [{ gate: "G9", status: "pass" as const }],
+        startedAt: "2026-12-06T00:00:00.000Z",
+        durationMs: 10,
+      },
+      { behaviorReplay: result.behaviorReplay },
+    ),
+  );
   expect(receipt.verdict).toBe("pass");
 });
 
@@ -407,7 +411,7 @@ test("GC03: non-Vitest or unconfigured test runners return distinct unimplemente
       headSha: CANDIDATE,
       testedMergeSha: CANDIDATE,
       evaluatedSha: CANDIDATE,
-      results: [{ gate: "G9", kind: result.kind, reason: result.reason }],
+      results: [Object.assign({ gate: "G9", reason: result.reason }, { kind: result.kind })],
       startedAt: "2026-12-06T00:00:00.000Z",
       durationMs: 1,
     });
@@ -1458,17 +1462,21 @@ test("refactor replay verifies every commit uncached and fails closed on the fir
     expect(run.env?.NO_COLOR).toBe("1");
     expect(run.env?.TSRS_FAST).toBeUndefined();
   }
-  const receipt = createReceipt({
-    kind: "gate.ci",
-    baseSha: BASE,
-    headSha: c3,
-    testedMergeSha: c3,
-    evaluatedSha: c3,
-    results: [{ gate: "G9", status: "pass" }],
-    refactorReplay: green.refactorReplay,
-    startedAt: "2026-12-06T00:00:00.000Z",
-    durationMs: 5,
-  });
+  const receipt = createReceipt(
+    Object.assign(
+      {
+        kind: "gate.ci" as const,
+        baseSha: BASE,
+        headSha: c3,
+        testedMergeSha: c3,
+        evaluatedSha: c3,
+        results: [{ gate: "G9", status: "pass" as const }],
+        startedAt: "2026-12-06T00:00:00.000Z",
+        durationMs: 5,
+      },
+      { refactorReplay: green.refactorReplay },
+    ),
+  );
   expect(receipt.verdict).toBe("pass");
 
   // Custom non-Vitest runner runs exact argv without appending --no-cache
@@ -3526,16 +3534,21 @@ test("real Vitest 5.0.5 E2E behavior replay validates JSON report, completion re
   });
 
   const receiptPath = join(repo, "e2e-receipt.json");
-  const receipt = writeReceipt(receiptPath, {
-    kind: "gate.ci",
-    baseSha,
-    headSha: candidateSha,
-    testedMergeSha: candidateSha,
-    evaluatedSha: candidateSha,
-    results: [{ gate: "G9", status: "pass" }],
-    behaviorReplay: result.behaviorReplay,
-    startedAt: "2026-12-06T00:00:00.000Z",
-    durationMs: 50,
-  });
+  const receipt = writeReceipt(
+    receiptPath,
+    Object.assign(
+      {
+        kind: "gate.ci" as const,
+        baseSha,
+        headSha: candidateSha,
+        testedMergeSha: candidateSha,
+        evaluatedSha: candidateSha,
+        results: [{ gate: "G9", status: "pass" as const }],
+        startedAt: "2026-12-06T00:00:00.000Z",
+        durationMs: 50,
+      },
+      { behaviorReplay: result.behaviorReplay },
+    ),
+  );
   expect(receipt.verdict).toBe("pass");
 });

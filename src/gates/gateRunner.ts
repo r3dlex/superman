@@ -19,7 +19,7 @@ import {
   writeReceipt,
 } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
-import { lsTreeEntries, REGULAR_FILE_MODE, type TreeObjectEntry } from "./effectiveConfig.ts";
+import { isRegularFileMode, lsTreeEntries, type TreeObjectEntry } from "./effectiveConfig.ts";
 import { validatePolicyInventories } from "./inventories.ts";
 import { type BranchClassification, classifyBranch, evaluatePathPolicy, type PathPolicyResult } from "./pathPolicy.ts";
 import { runBehaviorReplay, runRefactorReplay } from "./replay.ts";
@@ -233,7 +233,7 @@ async function validateSnapshotInventories(
   candidateEntries: readonly TreeObjectEntry[],
   target: GitOptions,
 ): Promise<{ ok: boolean; errors: string[] }> {
-  const regularPaths = new Set(candidateEntries.filter((e) => REGULAR_FILE_MODE.test(e.mode)).map((e) => e.path));
+  const regularPaths = new Set(candidateEntries.filter((e) => isRegularFileMode(e.mode)).map((e) => e.path));
   const blobs = new Map<string, Buffer>();
   const loadNeeded = async () => {
     const missing = new Set<string>();
@@ -281,7 +281,7 @@ async function checkChangedTicketCitations(
 ): Promise<string[]> {
   const files = new Map<string, string>();
   for (const entry of candidateEntries) {
-    if (!REGULAR_FILE_MODE.test(entry.mode)) continue;
+    if (!isRegularFileMode(entry.mode)) continue;
     if (entry.path.endsWith(".md")) {
       const content = await showBlob(root, evaluatedSha, entry.path, target);
       if (content !== undefined) files.set(entry.path, content);

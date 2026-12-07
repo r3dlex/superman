@@ -164,7 +164,7 @@ function validFixtureFiles(): Map<string, Buffer> {
 function runMemory(files: Map<string, Buffer>): InventoryValidationResult {
   const options: InventoryValidationOptions = {
     root: "/virtual",
-    readFile: (relativePath) => {
+    readFile: (relativePath: string) => {
       if (typeof relativePath !== "string") throw new Error("readFile called with non-string path");
       return files.get(relativePath);
     },
@@ -221,7 +221,7 @@ describe("validatePolicyInventories — disk reader and bootstrap.json", () => {
     symlinkSync(join(root, "biome.json"), join(root, "tsconfig.json"));
     const leafResult = validatePolicyInventories({ root });
     expect(leafResult.ok).toBe(false);
-    expect(leafResult.errors.some((error) => error.includes("tsconfig.json"))).toBe(true);
+    expect(leafResult.errors.some((error: string) => error.includes("tsconfig.json"))).toBe(true);
 
     const files = validFixtureFiles();
     const bootstrap = readFixtureJson(files, ".superman/ci/bootstrap.json");
@@ -231,7 +231,7 @@ describe("validatePolicyInventories — disk reader and bootstrap.json", () => {
     symlinkSync(outside, join(root2, "escape-dir"));
     const escapeResult = validatePolicyInventories({ root: root2 });
     expect(escapeResult.ok).toBe(false);
-    expect(escapeResult.errors.some((error) => error.includes("escape-dir/escaped.json"))).toBe(true);
+    expect(escapeResult.errors.some((error: string) => error.includes("escape-dir/escaped.json"))).toBe(true);
   });
 
   it("fails when bootstrap.json is missing, malformed, non-object, or wrong version", () => {
@@ -260,7 +260,7 @@ describe("validatePolicyInventories — disk reader and bootstrap.json", () => {
       parsed.version = 2;
     });
     expect(versionResult.ok).toBe(false);
-    expect(versionResult.errors.some((error) => error.includes("version"))).toBe(true);
+    expect(versionResult.errors.some((error: string) => error.includes("version"))).toBe(true);
   });
 
   it("validates policyInputs existence, uniqueness, and safe relative paths", () => {
@@ -287,7 +287,7 @@ describe("validatePolicyInventories — disk reader and bootstrap.json", () => {
       });
       expect(result.ok, item.label).toBe(false);
       expect(
-        result.errors.some((error) => error.includes(item.expected)),
+        result.errors.some((error: string) => error.includes(item.expected)),
         item.label,
       ).toBe(true);
     }
@@ -464,7 +464,7 @@ describe("validatePolicyInventories — disk reader and bootstrap.json", () => {
       m.critical[0].module = "missing.ts";
     });
     expect(missingBootstrapModule.ok).toBe(false);
-    expect(missingBootstrapModule.errors.some((error) => error.includes("guard-decision"))).toBe(true);
+    expect(missingBootstrapModule.errors.some((error: string) => error.includes("guard-decision"))).toBe(true);
     expect(
       mutateJson(".superman/ci/bootstrap.json", (d, files) => {
         files.set("../escaped.ts", Buffer.from("export {};\n", "utf8"));
@@ -510,25 +510,25 @@ describe("validatePolicyInventories — disk reader and bootstrap.json", () => {
       stages.nightly.gates = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10"];
     });
     expect(missingNightlyGate.ok).toBe(false);
-    expect(missingNightlyGate.errors.some((e) => e.includes("omits required gate G11"))).toBe(true);
+    expect(missingNightlyGate.errors.some((e: string) => e.includes("omits required gate G11"))).toBe(true);
     const missingPrePr = mutateBootstrap((d) => {
       const stages = d.stages as Record<string, Record<string, unknown>>;
       delete stages["pre-pr"];
     });
     expect(missingPrePr.ok).toBe(false);
-    expect(missingPrePr.errors.every((e) => !e.includes("identical gate inventories"))).toBe(true);
+    expect(missingPrePr.errors.every((e: string) => !e.includes("identical gate inventories"))).toBe(true);
     const missingCi = mutateBootstrap((d) => {
       const stages = d.stages as Record<string, Record<string, unknown>>;
       delete stages.ci;
     });
     expect(missingCi.ok).toBe(false);
-    expect(missingCi.errors.every((e) => !e.includes("identical gate inventories"))).toBe(true);
+    expect(missingCi.errors.every((e: string) => !e.includes("identical gate inventories"))).toBe(true);
     const nonArrayCiGates = mutateBootstrap((d) => {
       const stages = d.stages as Record<string, Record<string, unknown>>;
       stages.ci.gates = "G1";
     });
     expect(nonArrayCiGates.ok).toBe(false);
-    expect(nonArrayCiGates.errors.every((e) => !e.includes("identical gate inventories"))).toBe(true);
+    expect(nonArrayCiGates.errors.every((e: string) => !e.includes("identical gate inventories"))).toBe(true);
     expect(
       mutateBootstrap((d) => {
         const stages = d.stages as Record<string, Record<string, unknown>>;
@@ -623,7 +623,7 @@ describe("validatePolicyInventories — critical-campaign.json", () => {
       (d.groups as Record<string, unknown>[])[0].case = "missing.test.ts";
     });
     expect(missingCase.ok).toBe(false);
-    expect(missingCase.errors.some((error) => error.includes("guard-decision"))).toBe(true);
+    expect(missingCase.errors.some((error: string) => error.includes("guard-decision"))).toBe(true);
     expect(
       mutateCampaign((d) => {
         (d.groups as Record<string, unknown>[])[0].spans = [];
@@ -800,14 +800,14 @@ describe("validatePolicyInventories — mutation-dispositions.json", () => {
       items.push({ ...items[0] });
     });
     expect(twoMissingIds.ok).toBe(false);
-    expect(twoMissingIds.errors.some((error) => error.includes("duplicate disposition"))).toBe(false);
+    expect(twoMissingIds.errors.some((error: string) => error.includes("duplicate disposition"))).toBe(false);
     const twoBadFiles = mutateDispositions((d) => {
       const items = d.dispositions as Record<string, unknown>[];
       items[0].file = "../escape.ts";
       items.push({ ...items[0] });
     });
     expect(twoBadFiles.ok).toBe(false);
-    expect(twoBadFiles.errors.some((error) => error.includes("duplicate disposition"))).toBe(false);
+    expect(twoBadFiles.errors.some((error: string) => error.includes("duplicate disposition"))).toBe(false);
   });
 
   it("validates kind/status pairing, rationale fields, approved date, and file existence", () => {
@@ -887,7 +887,7 @@ describe("validatePolicyInventories — mutation-dispositions.json", () => {
       (d.dispositions as { assumptions: Record<string, unknown>[] }[])[0].assumptions[0].path = "../escape.ts";
     });
     expect(badAssumptionPath.ok).toBe(false);
-    expect(badAssumptionPath.errors.some((error) => error.includes("safe relative path"))).toBe(true);
+    expect(badAssumptionPath.errors.some((error: string) => error.includes("safe relative path"))).toBe(true);
 
     const missingAssumption = mutateDispositions((d) => {
       (d.dispositions as { assumptions: Record<string, unknown>[] }[])[0].assumptions[0].path =
@@ -896,7 +896,7 @@ describe("validatePolicyInventories — mutation-dispositions.json", () => {
     expect(missingAssumption.ok).toBe(false);
     expect(
       missingAssumption.errors.some(
-        (error) => error.includes("src/sample.ts") && error.includes("src/missing-assumption.ts"),
+        (error: string) => error.includes("src/sample.ts") && error.includes("src/missing-assumption.ts"),
       ),
     ).toBe(true);
 
@@ -927,7 +927,7 @@ describe("validatePolicyInventories — mutation-dispositions.json", () => {
     expect(stale.ok).toBe(false);
     expect(
       stale.errors.some(
-        (error) =>
+        (error: string) =>
           error.includes("ConditionalExpression:function:abc+10:x > 0->true") &&
           error.includes("src/sample.ts") &&
           error.includes("stale"),
@@ -1205,7 +1205,7 @@ describe("validatePolicyInventories — biome.json and live repository", () => {
     const alignedBuffer = Buffer.from(JSON.stringify(alignedDispositions), "utf8");
     const liveConforming = validatePolicyInventories({
       root: repoRoot,
-      readFile: (relativePath) => {
+      readFile: (relativePath: string) => {
         if (relativePath === ".superman/ci/mutation-dispositions.json") return alignedBuffer;
         try {
           return readFileSync(join(repoRoot, relativePath));

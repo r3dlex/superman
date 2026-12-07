@@ -38,8 +38,13 @@ type ConfigRef = { ref: string; kind: ConfigKind; fromRoot?: boolean };
 const JS_IMPORT =
   /(?:^|[;\r\n\u2028\u2029}])\s*(?:import\s+(?:[^;]*?\sfrom\s*)?|export\s+[^;]*?\sfrom\s*)["']([^"']+)["']|\b(?:require|import)\s*\(\s*["']([^"']+)["']\s*\)/gu;
 const MAX_GIT_BYTES = 16 * 1024 * 1024;
-export const REGULAR_FILE_MODE = /^100(?:644|755)$/u;
+const REGULAR_FILE_MODE = /^100(?:644|755)$/u;
 export const KNOWLEDGE_PATTERNS = ["wiki/**.md", ".superman/vault/candidates/**.md"] as const;
+
+/** Whether a git ls-tree mode represents a regular file (100644 or 100755). */
+export function isRegularFileMode(mode: string): boolean {
+  return REGULAR_FILE_MODE.test(mode);
+}
 
 const BUILT_IN_PROTECTED_PATHS: readonly string[] = protectedList("docs/adr");
 
@@ -823,7 +828,7 @@ async function scanRevisionPolicy(
  * symlinks, knowledge-root policy files, unmodeled JS/hook indirection, repo escapes,
  * unresolved local refs, and unreviewed external packages.
  */
-export async function resolveEffectiveProtectedForRevisions(
+export async function collectProtectedRevisions(
   cwd: string,
   revisions: readonly string[],
   config?: SupermanConfig,

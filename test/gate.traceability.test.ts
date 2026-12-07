@@ -65,7 +65,7 @@ function fakeGitHost(config: FakeGitConfig): { host: ExecHost; calls: Call[] } {
 function expectFailure(result: TraceabilityResult, pattern: RegExp): void {
   expect(result.ok).toBe(false);
   if (!result.ok) {
-    expect(result.errors.some((error) => pattern.test(error))).toBe(true);
+    expect(result.errors.some((error: string) => pattern.test(error))).toBe(true);
   }
 }
 
@@ -1060,7 +1060,11 @@ describe("checkDerivedReadiness (GC09)", () => {
       gate1Satisfied: true,
     });
     expect(gate1True.ok).toBe(false);
-    expect(gate1True.findings.map((f) => f.file)).toEqual(["t-id.md", "t-spec.md", "t-blocked-sat.md"]);
+    expect(gate1True.findings.map((f: { file?: string }) => f.file)).toEqual([
+      "t-id.md",
+      "t-spec.md",
+      "t-blocked-sat.md",
+    ]);
   });
 
   test("fails closed on missing, duplicated, or malformed Status and Blocked by fields", () => {
@@ -1093,7 +1097,7 @@ describe("checkDerivedReadiness (GC09)", () => {
       gate1Satisfied: false,
     });
     expect(result.ok).toBe(false);
-    expect(result.findings.map((f) => f.file)).toEqual(tickets.map((t) => t.path));
+    expect(result.findings.map((f: { file?: string }) => f.file)).toEqual(tickets.map((t) => t.path));
     expect(result.findings[0]?.message).toContain("(none)");
     expect(result.findings[1]?.message).toContain("blocked, resolved");
     expect(result.findings[2]?.message).toContain("claimed");
@@ -1128,7 +1132,7 @@ describe("checkDerivedReadiness (GC09)", () => {
       ]),
     });
     expect(result.ok).toBe(false);
-    expect(result.findings.map((f) => f.message)).toEqual([
+    expect(result.findings.map((f: { message: string }) => f.message)).toEqual([
       expect.stringContaining("disagree"),
       expect.stringContaining("missing from ticketMap"),
       expect.stringContaining("disagree"),
@@ -1293,7 +1297,7 @@ describe("checkRequirementOwnership (GC09)", () => {
     const valid = new Set([1, 2, 3, 4, 5, 6, 8, 9, 10, 11]);
     const result = checkRequirementOwnership(spec, valid);
     expect(result.ok).toBe(false);
-    expect(result.findings.map((f) => f.line)).toEqual([
+    expect(result.findings.map((f: { line?: number }) => f.line)).toEqual([
       3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 26, 30, 42, 48, 52, 56,
     ]);
     expect(result.findings[0]?.message).toContain("unowned");
@@ -1431,11 +1435,11 @@ describe("checkMarkdownCitations (GC09 / C4)", () => {
 
     const result = checkMarkdownCitations(files);
     expect(result.ok).toBe(false);
-    expect(result.findings.filter((f) => f.file === "README.md")).toEqual([
+    expect(result.findings.filter((f: { file?: string }) => f.file === "README.md")).toEqual([
       { file: "README.md", line: 1, message: "link escapes repository root: .." },
     ]);
-    const grillingFindings = result.findings.filter((f) => f.file === ".scratch/demo/grilling.md");
-    expect(grillingFindings.map((f) => f.line)).toEqual([
+    const grillingFindings = result.findings.filter((f: { file?: string }) => f.file === ".scratch/demo/grilling.md");
+    expect(grillingFindings.map((f: { line?: number }) => f.line)).toEqual([
       2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 30, 34,
     ]);
     expect(grillingFindings[0]?.message).toContain("unresolved link target");

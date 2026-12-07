@@ -4,14 +4,14 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   builtInProtectedPaths,
+  collectProtectedRevisions,
   effectiveProtectedPaths,
   executablePolicyRefs,
+  isRegularFileMode,
   lsTreeEntries,
   matchesAnchored,
   parseJsonc,
-  REGULAR_FILE_MODE,
   resolveEffectiveProtected,
-  resolveEffectiveProtectedForRevisions,
   unpackTarget,
 } from "../src/gates/effectiveConfig.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
@@ -635,7 +635,7 @@ describe("executablePolicyRefs", () => {
   });
 });
 
-describe("matchesAnchored and builtInProtectedPaths", () => {
+describe("matchesAnchored, builtInProtectedPaths, and isRegularFileMode", () => {
   test("anchors slashless patterns to repo root while matching slash patterns full-path", () => {
     expect(matchesAnchored(["biome.json"], "biome.json")).toBe(true);
     expect(matchesAnchored(["biome.json"], "./biome.json")).toBe(true);
@@ -646,16 +646,22 @@ describe("matchesAnchored and builtInProtectedPaths", () => {
     expect(matchesAnchored(["**/tsconfig*.json"], "packages/a/tsconfig.base.json")).toBe(true);
     expect(matchesAnchored(["wiki/**.md"], "wiki/sub/note.md")).toBe(true);
     expect(matchesAnchored(["wiki/**.md"], "wiki/note.txt")).toBe(false);
+  });
+
+  test("builtInProtectedPaths includes Deno config and version files", () => {
     expect(builtInProtectedPaths()).toContain("**/deno.json");
     expect(builtInProtectedPaths()).toContain(".deno-version");
-    expect(REGULAR_FILE_MODE.test("100644")).toBe(true);
-    expect(REGULAR_FILE_MODE.test("100755")).toBe(true);
-    expect(REGULAR_FILE_MODE.test("9100644")).toBe(false);
-    expect(REGULAR_FILE_MODE.test("1006449")).toBe(false);
+  });
+
+  test("isRegularFileMode accepts 100644 and 100755 only", () => {
+    expect(isRegularFileMode("100644")).toBe(true);
+    expect(isRegularFileMode("100755")).toBe(true);
+    expect(isRegularFileMode("9100644")).toBe(false);
+    expect(isRegularFileMode("1006449")).toBe(false);
   });
 });
 
-describe("resolveEffectiveProtectedForRevisions", () => {
+describe("collectProtectedRevisions", () => {
   type FileSpec = { text: string; mode?: string };
 
   function revHost(revisions: Record<string, Record<string, FileSpec> | undefined>) {
@@ -737,7 +743,7 @@ describe("resolveEffectiveProtectedForRevisions", () => {
       },
     });
 
-    const result = await resolveEffectiveProtectedForRevisions(cwd, ["base", "head"], undefined, host);
+    const result = await collectProtectedRevisions(cwd, ["base", "head"], undefined, host);
     expect(result.errors).toEqual([]);
     expect(result.globs).toContain("extra-protected/**");
     expect(result.paths).toEqual(
@@ -917,28 +923,27 @@ describe("resolveEffectiveProtectedForRevisions", () => {
 
     for (const [label, files, pattern] of cases) {
       const { host } = revHost({ base: files });
-      const result = await resolveEffectiveProtectedForRevisions(cwd, ["base"], undefined, host);
+      const result = await collectProtectedRevisions(cwd, ["base"], undefined, host);
       expect(result.errors.length, label).toBeGreaterThan(0);
-      expect(result.errors.map((e) => e.message).join("\n"), label).toMatch(pattern);
+      expect(result.errors.map((e: { message: string }) => e.message).join("\n"), label).toMatch(pattern);
     }
 
     // Unreadable revision fails closed.
     const { host: missingHost } = revHost({});
-    const missing = await resolveEffectiveProtectedForRevisions(cwd, ["missing"], undefined, missingHost);
+    const missing = await collectProtectedRevisions(cwd, ["missing"], undefined, missingHost);
     expect(missing.errors).toEqual([{ file: "missing", message: "G4: Cannot read revision tree" }]);
   });
 
-  test("covers stryker/deno/archgate/runtime/hook/vitest-helper edge cases, malformed ls-tree, config merge, sorting, and cache", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "superman-eff-edge-"));
-    directories.push(cwd);
-
-    // unpackTarget normalizes undefined, bare ExecHost, and GitOptions cleanly.
+  test("unpackTarget normalizes undefined, bare ExecHost, and GitOptions", () => {
     expect(unpackTarget(undefined)).toEqual({});
     const dummyHost = responderHost([]).host;
     expect(unpackTarget(dummyHost)).toEqual({ host: dummyHost });
     expect(unpackTarget({ host: dummyHost })).toEqual({ host: dummyHost });
+  });
 
-    // Malformed ls-tree records return undefined; paths containing spaces are preserved.
+  test("lsTreeEntries rejects malformed records and preserves paths with spaces", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-eff-lstree-"));
+    directories.push(cwd);
     for (const badStdout of [
       "100644 blob abc\0",
       "100644 blob abc extra\tfile.ts\0",
@@ -955,6 +960,11 @@ describe("resolveEffectiveProtectedForRevisions", () => {
       [({ args }) => args[0] === "ls-tree", { stdout: "100644 blob abc\tdir/a b.ts\0" }],
     ]).host;
     expect(await lsTreeEntries(cwd, "HEAD", spacedHost)).toEqual([{ mode: "100644", oid: "abc", path: "dir/a b.ts" }]);
+  });
+
+  test("covers stryker/deno/archgate/runtime/hook/vitest-helper edge cases, config merge, sorting, and cache", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-eff-edge-"));
+    directories.push(cwd);
 
     // Valid stryker (subdir relative vs root vs dot vs empty vitest), deno/runtime fromRoot, lock object/boolean/non-string,
     // archgate transitive include, deno.lock with "remote", .deno-version comment, non-root exclusions, cycles, and executable->JSON->non-exec chain.
@@ -1038,10 +1048,8 @@ describe("resolveEffectiveProtectedForRevisions", () => {
         "superman.config.json": { text: "{}" },
       },
     });
-    const fakeConfig = { paths: { protected: ["from-config/**"] } } as Parameters<
-      typeof resolveEffectiveProtectedForRevisions
-    >[2];
-    const rich = await resolveEffectiveProtectedForRevisions(cwd, ["base"], fakeConfig, { host: richHost });
+    const fakeConfig = { paths: { protected: ["from-config/**"] } } as Parameters<typeof collectProtectedRevisions>[2];
+    const rich = await collectProtectedRevisions(cwd, ["base"], fakeConfig, { host: richHost });
     expect(rich.errors).toEqual([]);
     expect(rich.globs).toContain("from-config/**");
     expect(rich.paths).toEqual(
@@ -1086,7 +1094,7 @@ describe("resolveEffectiveProtectedForRevisions", () => {
         "vitest.config.ts": { text: 'import "vitest/config";\nexport default {};\n' },
       },
     });
-    expect((await resolveEffectiveProtectedForRevisions(cwd, ["base"], undefined, noBootstrapHost)).errors).toEqual([]);
+    expect((await collectProtectedRevisions(cwd, ["base"], undefined, noBootstrapHost)).errors).toEqual([]);
 
     // Non-object package.json does not crash packageName lookup for valid configs.
     const { host: arrPkgHost } = revHost({
@@ -1096,14 +1104,14 @@ describe("resolveEffectiveProtectedForRevisions", () => {
         "cfg/a.json": { text: "{}" },
       },
     });
-    expect((await resolveEffectiveProtectedForRevisions(cwd, ["base"], undefined, arrPkgHost)).errors).toEqual([]);
+    expect((await collectProtectedRevisions(cwd, ["base"], undefined, arrPkgHost)).errors).toEqual([]);
 
     // Shared OID caching across revisions avoids redundant git show invocations, and paths are lexicographically sorted.
     const cachedRev = revHost({
       base: { "z/tsconfig.json": { text: "{}" }, "a/tsconfig.json": { text: "{}" } },
       head: { "z/tsconfig.json": { text: "{}" }, "a/tsconfig.json": { text: "{}" } },
     });
-    const cachedOut = await resolveEffectiveProtectedForRevisions(cwd, ["base", "head"], undefined, cachedRev.host);
+    const cachedOut = await collectProtectedRevisions(cwd, ["base", "head"], undefined, cachedRev.host);
     expect(cachedOut.errors).toEqual([]);
     expect(cachedOut.paths).toEqual(["a/tsconfig.json", "z/tsconfig.json"]);
     expect(cachedRev.calls.filter((c) => c.args[0] === "show")).toHaveLength(1);
@@ -1117,7 +1125,7 @@ describe("resolveEffectiveProtectedForRevisions", () => {
         "a/tsconfig.json": { text: "{ bad" },
       },
     });
-    const sortErrOut = await resolveEffectiveProtectedForRevisions(cwd, ["base"], undefined, sortErrHost);
+    const sortErrOut = await collectProtectedRevisions(cwd, ["base"], undefined, sortErrHost);
     expect(sortErrOut.errors).toEqual([
       { file: "a/tsconfig.json", message: sortErrOut.errors[0].message },
       {
@@ -1150,8 +1158,10 @@ describe("resolveEffectiveProtectedForRevisions", () => {
         { stdout: 'import "vitest/config";\nexport default {};\n' },
       ],
     ]).host;
-    const unreadableLockOut = await resolveEffectiveProtectedForRevisions(cwd, ["base"], undefined, unreadableLockHost);
-    expect(unreadableLockOut.errors.map((e) => e.message).join("\n")).toMatch(/Package policy resolution/u);
+    const unreadableLockOut = await collectProtectedRevisions(cwd, ["base"], undefined, unreadableLockHost);
+    expect(unreadableLockOut.errors.map((e: { message: string }) => e.message).join("\n")).toMatch(
+      /Package policy resolution/u,
+    );
 
     // Additional strict error branches (all ref guards, stryker/deno/runtime/archgate/vitest/bootstrap/config, executable chains).
     const errorCases: Array<[string, Record<string, FileSpec>, RegExp]> = [
@@ -1480,14 +1490,14 @@ describe("resolveEffectiveProtectedForRevisions", () => {
     ];
     for (const [label, files, pattern] of errorCases) {
       const { host } = revHost({ base: files });
-      const res = await resolveEffectiveProtectedForRevisions(cwd, ["base"], undefined, host);
+      const res = await collectProtectedRevisions(cwd, ["base"], undefined, host);
       expect(res.errors.length, label).toBeGreaterThan(0);
-      expect(res.errors.map((e) => e.message).join("\n"), label).toMatch(pattern);
+      expect(res.errors.map((e: { message: string }) => e.message).join("\n"), label).toMatch(pattern);
     }
   });
 
   test("live repository HEAD configs and Deno runtime manifests pass cleanly", async () => {
-    const live = await resolveEffectiveProtectedForRevisions(process.cwd(), ["HEAD"], undefined, nodeHost());
+    const live = await collectProtectedRevisions(process.cwd(), ["HEAD"], undefined, nodeHost());
     expect(live.errors).toEqual([]);
     expect(live.paths).toContain("vitest.config.ts");
     expect(live.paths).toContain("vitest.config.stryker.ts");

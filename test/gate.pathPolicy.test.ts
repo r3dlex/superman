@@ -345,7 +345,7 @@ describe("evaluatePathPolicy (unknown, main, spec, chore/skills, chore/wiki)", (
       "sub/README.md": "# Nested readme not in root SPEC_EXTRA\n",
     });
     expect(bad.status).toBe("fail");
-    expect(bad.findings.map((f) => f.file)).toEqual(
+    expect(bad.findings.map((f: { file?: string }) => f.file)).toEqual(
       expect.arrayContaining(["src/forbidden.ts", "test/forbidden.test.ts", ".scratch/other/spec.md", "sub/README.md"]),
     );
 
@@ -365,7 +365,7 @@ describe("evaluatePathPolicy (unknown, main, spec, chore/skills, chore/wiki)", (
       { config: codeProtectedConfig },
     );
     expect(badCode.status).toBe("fail");
-    expect(badCode.findings.map((f) => f.file)).toEqual(
+    expect(badCode.findings.map((f: { file?: string }) => f.file)).toEqual(
       expect.arrayContaining(["src", "src/code.ts", "test", "test/code.test.ts"]),
     );
 
@@ -400,7 +400,7 @@ describe("evaluatePathPolicy (unknown, main, spec, chore/skills, chore/wiki)", (
       ".agents/plugins/extra.txt": "disallowed\n",
     });
     expect(bad.status).toBe("fail");
-    expect(bad.findings.map((f) => f.file)).toEqual(
+    expect(bad.findings.map((f: { file?: string }) => f.file)).toEqual(
       expect.arrayContaining([
         "src/code.ts",
         "wiki/other.md",
@@ -428,7 +428,7 @@ describe("evaluatePathPolicy (unknown, main, spec, chore/skills, chore/wiki)", (
       "wiki/link.md": { text: "../.superman/vault/vault.json", mode: "120000" },
     });
     expect(bad.status).toBe("fail");
-    expect(bad.findings.map((f) => f.file)).toEqual(
+    expect(bad.findings.map((f: { file?: string }) => f.file)).toEqual(
       expect.arrayContaining([
         ".superman/vault/vault.json",
         ".superman/vault/raw/source.md",
@@ -495,7 +495,7 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
       },
     );
     expect(broughtForeign.status).toBe("fail");
-    expect(broughtForeign.findings.map((f) => f.file)).toContain(".scratch/demo/spec.md");
+    expect(broughtForeign.findings.map((f: { file?: string }) => f.file)).toContain(".scratch/demo/spec.md");
 
     // Status-only edit on a FOREIGN ticket is still rejected.
     const foreignRepo = createVirtualPolicyRepo({
@@ -507,7 +507,7 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
       { ticketKind: "behavior", ticketPath: ".scratch/demo/issues/01-task.md" },
     );
     expect(foreignStatus.status).toBe("fail");
-    expect(foreignStatus.findings.map((f) => f.file)).toContain(".scratch/demo/issues/02-other.md");
+    expect(foreignStatus.findings.map((f: { file?: string }) => f.file)).toContain(".scratch/demo/issues/02-other.md");
 
     // Explicit onlyStatusChanged override takes precedence over diff inspection.
     const overrideTrue = await repo.evaluate(
@@ -523,7 +523,7 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
       { ticketKind: "behavior", ticketPath: ".scratch/demo/issues/01-task.md", onlyStatusChanged: false },
     );
     expect(overrideFalse.status).toBe("fail");
-    expect(overrideFalse.findings.map((f) => f.file)).toContain(".scratch/demo/issues/01-task.md");
+    expect(overrideFalse.findings.map((f: { file?: string }) => f.file)).toContain(".scratch/demo/issues/01-task.md");
   });
 
   test("refuses protected paths, effective config closure, policy-owned package.json, protected fields, ratchet regression, and non-Status ticket edits", async () => {
@@ -557,7 +557,7 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
       },
     );
     expect(res.status).toBe("fail");
-    expect(res.findings.map((f) => f.file)).toEqual(
+    expect(res.findings.map((f: { file?: string }) => f.file)).toEqual(
       expect.arrayContaining([
         "biome.json",
         "cfg/base.json",
@@ -572,7 +572,7 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
         ".scratch/demo/spec.md",
       ]),
     );
-    expect(res.findings.map((f) => f.message).join("\n")).toMatch(
+    expect(res.findings.map((f: { message: string }) => f.message).join("\n")).toMatch(
       /Protected field \/a~1b\/c~0d added, removed or changed/u,
     );
 
@@ -601,7 +601,11 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
       }),
     });
     expect(pkgBlocked.status).toBe("fail");
-    expect(pkgBlocked.findings.some((f) => f.file === "package.json" && /protected paths/u.test(f.message))).toBe(true);
+    expect(
+      pkgBlocked.findings.some(
+        (f: { file?: string; message: string }) => f.file === "package.json" && /protected paths/u.test(f.message),
+      ),
+    ).toBe(true);
 
     // Effective policy errors (e.g., broken tsconfig.json) surface in findings.
     const badPolicyRepo = createVirtualPolicyRepo({ "tsconfig.json": "{ broken" });
@@ -609,7 +613,8 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     expect(badPolicyRes.status).toBe("fail");
     expect(
       badPolicyRes.findings.some(
-        (f) => f.file === "tsconfig.json" && /Cannot establish effective policy/u.test(f.message),
+        (f: { file?: string; message: string }) =>
+          f.file === "tsconfig.json" && /Cannot establish effective policy/u.test(f.message),
       ),
     ).toBe(true);
   });
@@ -646,7 +651,7 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
       { ticketKind: "knowledge", ticketPath: ".scratch/demo/issues/01-task.md" },
     );
     expect(bad.status).toBe("fail");
-    expect(bad.findings.map((f) => f.file)).toEqual(
+    expect(bad.findings.map((f: { file?: string }) => f.file)).toEqual(
       expect.arrayContaining([
         "src/app.ts",
         "test/app.test.ts",
@@ -671,24 +676,41 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
       "cafe\u0301/tsconfig.json": "{}\n",
     });
     expect(aliasRes.status).toBe("fail");
-    expect(aliasRes.findings.some((f) => f.file === "BIOME.jsonc" && /Case\/Unicode alias/u.test(f.message))).toBe(
-      true,
-    );
     expect(
-      aliasRes.findings.some((f) => f.file === "BIOME.jsonc" && /may not touch protected paths/u.test(f.message)),
-    ).toBe(true);
-    expect(aliasRes.findings.some((f) => f.file === "codeowners" && /Case\/Unicode alias/u.test(f.message))).toBe(true);
-    expect(
-      aliasRes.findings.some((f) => f.file === "codeowners" && /may not touch protected paths/u.test(f.message)),
+      aliasRes.findings.some(
+        (f: { file?: string; message: string }) => f.file === "BIOME.jsonc" && /Case\/Unicode alias/u.test(f.message),
+      ),
     ).toBe(true);
     expect(
-      aliasRes.findings.some((f) => f.file === "cafe\u0301/tsconfig.json" && /Case\/Unicode alias/u.test(f.message)),
+      aliasRes.findings.some(
+        (f: { file?: string; message: string }) =>
+          f.file === "BIOME.jsonc" && /may not touch protected paths/u.test(f.message),
+      ),
+    ).toBe(true);
+    expect(
+      aliasRes.findings.some(
+        (f: { file?: string; message: string }) => f.file === "codeowners" && /Case\/Unicode alias/u.test(f.message),
+      ),
+    ).toBe(true);
+    expect(
+      aliasRes.findings.some(
+        (f: { file?: string; message: string }) =>
+          f.file === "codeowners" && /may not touch protected paths/u.test(f.message),
+      ),
+    ).toBe(true);
+    expect(
+      aliasRes.findings.some(
+        (f: { file?: string; message: string }) =>
+          f.file === "cafe\u0301/tsconfig.json" && /Case\/Unicode alias/u.test(f.message),
+      ),
     ).toBe(true);
 
     // NFC lowercase tree collision (README.md + readme.md).
     const colRes = await repo.evaluate("ticket/demo-01", { "README.md": "a\n", "readme.md": "b\n" });
     expect(colRes.status).toBe("fail");
-    expect(colRes.findings.map((f) => f.message).join("\n")).toMatch(/Case\/Unicode path collision/u);
+    expect(colRes.findings.map((f: { message: string }) => f.message).join("\n")).toMatch(
+      /Case\/Unicode path collision/u,
+    );
 
     // Knowledge symlinks: bare wiki, bare candidates, and uppercase candidates (no duplicate protected-path finding).
     const knowledgeLinks = await repo.evaluate("main", {
@@ -699,17 +721,25 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     expect(knowledgeLinks.status).toBe("fail");
     expect(
       knowledgeLinks.findings.some(
-        (f) => f.file === "wiki" && /Knowledge paths must be regular files/u.test(f.message),
+        (f: { file?: string; message: string }) =>
+          f.file === "wiki" && /Knowledge paths must be regular files/u.test(f.message),
       ),
     ).toBe(true);
     expect(
       knowledgeLinks.findings.some(
-        (f) => f.file === ".superman/vault/candidates" && /Knowledge paths must be regular files/u.test(f.message),
+        (f: { file?: string; message: string }) =>
+          f.file === ".superman/vault/candidates" && /Knowledge paths must be regular files/u.test(f.message),
       ),
     ).toBe(true);
-    const upperCandFindings = knowledgeLinks.findings.filter((f) => f.file === ".SUPERMAN/vault/candidates/link.md");
-    expect(upperCandFindings.some((f) => /Knowledge paths must be regular files/u.test(f.message))).toBe(true);
-    expect(upperCandFindings.some((f) => /Protected paths must be regular files/u.test(f.message))).toBe(false);
+    const upperCandFindings = knowledgeLinks.findings.filter(
+      (f: { file?: string }) => f.file === ".SUPERMAN/vault/candidates/link.md",
+    );
+    expect(
+      upperCandFindings.some((f: { message: string }) => /Knowledge paths must be regular files/u.test(f.message)),
+    ).toBe(true);
+    expect(
+      upperCandFindings.some((f: { message: string }) => /Protected paths must be regular files/u.test(f.message)),
+    ).toBe(false);
 
     // Protected symlinks on spec branch: .github/workflows/ci.yml, package.json, and case-alias codeowners (glob-only).
     const specLinks = await repo.evaluate("spec/demo", {
@@ -720,7 +750,10 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     expect(specLinks.status).toBe("fail");
     for (const f of [".github/workflows/ci.yml", "package.json", "codeowners"]) {
       expect(
-        specLinks.findings.some((x) => x.file === f && /Protected paths must be regular files/u.test(x.message)),
+        specLinks.findings.some(
+          (x: { file?: string; message: string }) =>
+            x.file === f && /Protected paths must be regular files/u.test(x.message),
+        ),
         f,
       ).toBe(true);
     }
@@ -735,7 +768,9 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     const kind: TicketKind = "behavior";
     const badPtr = await badPtrRepo.evaluate("ticket/demo-01", {}, { ticketKind: kind });
     expect(badPtr.status).toBe("fail");
-    expect(badPtr.findings.map((f) => f.message).join("\n")).toMatch(/invalid \(invalid JSON pointer\)/u);
+    expect(badPtr.findings.map((f: { message: string }) => f.message).join("\n")).toMatch(
+      /invalid \(invalid JSON pointer\)/u,
+    );
 
     for (const validCfg of ["{}", '{"paths":{}}']) {
       const r = createVirtualPolicyRepo({ "superman.config.json": validCfg });
@@ -753,7 +788,9 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
       const r = createVirtualPolicyRepo({ "superman.config.json": badCfg });
       const out = await r.evaluate("ticket/demo-01");
       expect(out.status, badCfg).toBe("fail");
-      const verifyFindings = out.findings.filter((f) => /Cannot verify protected fields/u.test(f.message));
+      const verifyFindings = out.findings.filter((f: { message: string }) =>
+        /Cannot verify protected fields/u.test(f.message),
+      );
       expect(verifyFindings, badCfg).toHaveLength(1);
     }
 
@@ -791,7 +828,7 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
       { diffFileReply: { status: 128 } },
     );
     expect(failTicketDiff.status).toBe("fail");
-    expect(failTicketDiff.findings.map((f) => f.file)).toContain(".scratch/demo/issues/01-task.md");
+    expect(failTicketDiff.findings.map((f: { file?: string }) => f.file)).toContain(".scratch/demo/issues/01-task.md");
   });
 
   test("real git integration smoke test with nodeHost passes on a clean ticket commit", async () => {

@@ -17,12 +17,12 @@ import { asObject } from "../json.ts";
 import { escapeRegex } from "../remote.ts";
 import { normalizeAdrsDir } from "../templates/config.ts";
 import {
+  collectProtectedRevisions,
+  isRegularFileMode,
   KNOWLEDGE_PATTERNS,
   lsTreeEntries,
   matchesAnchored,
   parseStrictJsonObject,
-  REGULAR_FILE_MODE,
-  resolveEffectiveProtectedForRevisions,
   type TreeObjectEntry,
   unpackTarget,
 } from "./effectiveConfig.ts";
@@ -196,7 +196,7 @@ function inspectCandidateTree(
       findings.push({ file: entry.path, message: "G4: Case/Unicode alias of a protected policy path" });
     }
 
-    if (isKnowledgeRoot(identity) && !REGULAR_FILE_MODE.test(entry.mode)) {
+    if (isKnowledgeRoot(identity) && !isRegularFileMode(entry.mode)) {
       findings.push({
         file: entry.path,
         message: "G4: Knowledge paths must be regular files, never symlinks or submodules",
@@ -206,7 +206,7 @@ function inspectCandidateTree(
 
   for (const file of changedFiles) {
     const entry = byPath.get(file);
-    if (!entry || REGULAR_FILE_MODE.test(entry.mode)) continue;
+    if (!entry || isRegularFileMode(entry.mode)) continue;
     const identity = file.normalize("NFC").toLowerCase();
     if (isKnowledgeRoot(identity)) continue;
     const isProtected =
@@ -424,7 +424,7 @@ export async function evaluatePathPolicy(options: PathPolicyOptions): Promise<Pa
   const baseSpecSlugs: string[] = [];
   for (const entry of baseEntries) {
     const match = /^\.scratch\/([^/]+)\/spec\.md$/u.exec(entry.path);
-    if (match && REGULAR_FILE_MODE.test(entry.mode)) baseSpecSlugs.push(match[1]);
+    if (match && isRegularFileMode(entry.mode)) baseSpecSlugs.push(match[1]);
   }
 
   const classification = classifyBranch(options.branch, {
@@ -446,7 +446,7 @@ export async function evaluatePathPolicy(options: PathPolicyOptions): Promise<Pa
 
   const findings: PathPolicyFinding[] = [];
   const notes: string[] = [];
-  const policy = await resolveEffectiveProtectedForRevisions(
+  const policy = await collectProtectedRevisions(
     options.cwd,
     [options.baseSha, options.candidateSha],
     options.config,
