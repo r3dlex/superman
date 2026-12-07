@@ -37,7 +37,7 @@ export const TOOL_TIMEOUT_MS = 30_000;
 
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 const PAGINATED_MAX_BYTES = 16 * 1024 * 1024;
-const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
+const MAX_RECEIPT_BYTES = 32 * 1024 * 1024;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 100;
 const API_ORIGIN = "https://api.github.com";

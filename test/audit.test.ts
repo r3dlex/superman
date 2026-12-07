@@ -1339,3 +1339,21 @@ test.each([
   });
   expect(result.code).toBe(0);
 });
+
+test("audit accepts valid CI receipts up to exact 32 MiB and refuses artifacts exceeding 32 MiB", async () => {
+  const exactForge = cleanForge();
+  const receiptText = JSON.stringify(exactForge.receipts["700"]);
+  exactForge.rawReceipts = {
+    "700": receiptText + " ".repeat(32 * 1024 * 1024 - Buffer.byteLength(receiptText, "utf8")),
+  };
+  const exactOk = await audit(exactForge);
+  expect(exactOk.stderr).toBe("");
+  expect(exactOk.code).toBe(0);
+  expect(exactOk.stdout).toContain("1 merge and 0 direct pushes to main judged, no violation");
+
+  const oversizedForge = cleanForge();
+  oversizedForge.rawReceipts = { "700": " ".repeat(32 * 1024 * 1024 + 1) };
+  const oversizedFail = await audit(oversizedForge);
+  expect(oversizedFail.code).toBe(2);
+  expect(oversizedFail.stderr).toContain("exceeds 33554432 bytes");
+});

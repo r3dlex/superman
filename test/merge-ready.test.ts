@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
@@ -1446,7 +1455,9 @@ test("a single-artifact gh download extracted flat into --dir is attributed to t
     writeFileSync(join(directory, "lcov.info"), "TN:\nend_of_record\n");
     // Internal subdirectories from real bootstrap artifacts must not be descended into.
     mkdirSync(join(directory, "coverage-incremental-123"), { recursive: true });
-    writeFileSync(join(directory, "coverage-incremental-123", "coverage-final.json"), " ".repeat(2 * 1024 * 1024 + 1));
+    const coveragePath = join(directory, "coverage-incremental-123", "coverage-final.json");
+    writeFileSync(coveragePath, "");
+    truncateSync(coveragePath, 32 * 1024 * 1024 + 1);
     mkdirSync(join(directory, "coverage-deno-456"), { recursive: true });
     writeFileSync(
       join(directory, "coverage-deno-456", "failing.json"),
@@ -1522,19 +1533,21 @@ test("a subdirectory named foo.json inside an artifact fails closed as a tool er
   expect(result.stderr).toContain("not a regular file");
 });
 
-test("an oversized .json artifact file exceeding 2 MiB fails closed while an exact 2 MiB receipt passes", async () => {
+test("an oversized .json artifact file exceeding 32 MiB fails closed while an exact 32 MiB receipt passes", async () => {
   const oversized = passingForge();
   oversized.downloadSetup = (directory) => {
     mkdirSync(join(directory, "gates-darwin-arm64"), { recursive: true });
-    writeFileSync(join(directory, "gates-darwin-arm64", "huge.json"), " ".repeat(2 * 1024 * 1024 + 1));
+    const hugePath = join(directory, "gates-darwin-arm64", "huge.json");
+    writeFileSync(hugePath, "");
+    truncateSync(hugePath, 32 * 1024 * 1024 + 1);
   };
   const failed = await mergeReady(oversized);
   expect(failed.code).toBe(2);
-  expect(failed.stderr).toContain("exceeds");
+  expect(failed.stderr).toContain("exceeds 33554432 bytes");
 
-  const exactLimit = passingForge();
   const receiptText = JSON.stringify(ciReceipt());
-  const padded = receiptText + " ".repeat(2 * 1024 * 1024 - Buffer.byteLength(receiptText, "utf8"));
+  const exactLimit = passingForge();
+  const padded = receiptText + " ".repeat(32 * 1024 * 1024 - Buffer.byteLength(receiptText, "utf8"));
   exactLimit.receipts = { "gates-darwin-arm64": padded, "gates-linux-x64": ciReceipt() };
   const ok = await mergeReady(exactLimit);
   expect(ok.stderr).toBe("");
