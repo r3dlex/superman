@@ -63,6 +63,15 @@ export type AffectedGlobRule = {
   sourceDependencies?: string[];
 };
 
+export type AffectedTargetConfig = {
+  test?: string[];
+  typecheck?: string[];
+  kind?: AffectedTargetKind;
+  runtimeAssets?: string[];
+  nonImportInputs?: string[];
+  sourceDependencies?: string[];
+};
+
 type AffectedLink = {
   from: string;
   to: string[];
@@ -87,6 +96,7 @@ type AffectedConfig = {
   global?: string[];
   links?: AffectedLink[];
   globs?: AffectedGlobRule[];
+  targets?: Record<string, AffectedTargetConfig>;
   ignore?: string[];
   forceFull?: string[];
   missWindowPrs?: number;

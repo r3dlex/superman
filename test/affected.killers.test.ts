@@ -701,7 +701,9 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
     ]);
 
     const emptyCfg = makeConfig();
-    const [globP] = resolveProviders(emptyCfg);
+    const resolvedEmpty = resolveProviders(emptyCfg);
+    expect(resolvedEmpty.map((p: { id: string }) => p.id)).toEqual(["moon", "nx", "turbo", "ts", "glob"]);
+    const globP = resolvedEmpty.find((p: { id: string }) => p.id === "glob");
     expect(globP?.id).toBe("glob");
     expect(await globP?.detect(makeRepoCtx(emptyCfg, [], []))).toBe(false);
     // Calling glob.affected when config.affected is undefined returns empty targets/claimed safely
@@ -1000,7 +1002,13 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
       providers: "auto",
       typecheck: { mode: "verified-projects", projects: [] },
     });
-    expect(resolveProviders(noProjectsAuto).map((p: { id: string }) => p.id)).toEqual(["glob", "ts"]);
+    expect(resolveProviders(noProjectsAuto).map((p: { id: string }) => p.id)).toEqual([
+      "moon",
+      "nx",
+      "turbo",
+      "ts",
+      "glob",
+    ]);
     const noProjectsExplicit = makeConfig({
       enabled: true,
       providers: ["glob"],
@@ -1018,11 +1026,14 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
       },
     });
     expect(resolveProviders(autoCfg, [extraZ, extraA]).map((p: { id: string }) => p.id)).toEqual([
+      "moon",
+      "nx",
+      "turbo",
       "alpha",
-      "glob",
       "projects",
       "ts",
       "zeta",
+      "glob",
     ]);
 
     // Projects detect false when affected/projects missing or empty, true when populated; affected safe when config.affected undefined

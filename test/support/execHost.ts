@@ -66,6 +66,7 @@ export function nodeHost(record?: string[]): ExecHost {
       const child = pipedStdin
         ? spawn(this.program, this.options.args, { ...spawnBase, stdio: ["pipe", "pipe", "pipe"] })
         : spawn(this.program, this.options.args, { ...spawnBase, stdio: ["ignore", "pipe", "pipe"] });
+      if (child.stdin) child.stdin.on("error", () => {});
       const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
         child.on("close", (code, signal) => resolve({ code: code ?? 0, signal }));
       });
@@ -91,7 +92,7 @@ export function nodeHost(record?: string[]): ExecHost {
 }
 
 /** One command as the host saw it. */
-export type Call = { program: string; args: string[]; cwd?: string; env?: Record<string, string> };
+export type Call = { program: string; args: string[]; cwd?: string; env?: Record<string, string>; stdin?: string };
 
 /** What a command answers: its output and exit status, or a missing executable. */
 export type Reply = { stdout?: string; stderr?: string; status?: number | null; throwNotFound?: boolean };
@@ -116,8 +117,13 @@ export function responderHost(table: readonly Row[], cwd = process.cwd()): { hos
   const calls: Call[] = [];
   class Command {
     private readonly call: Call;
-    constructor(program: string, options: { args: string[]; cwd?: string; env?: Record<string, string> }) {
+    private readonly piped: boolean;
+    constructor(
+      program: string,
+      options: { args: string[]; cwd?: string; env?: Record<string, string>; stdin?: "null" | "piped" },
+    ) {
       this.call = { program, args: options.args, cwd: options.cwd, env: options.env };
+      this.piped = options.stdin === "piped";
       calls.push(this.call);
     }
     spawn() {
@@ -127,8 +133,23 @@ export function responderHost(table: readonly Row[], cwd = process.cwd()): { hos
       if (reply.throwNotFound) {
         throw Object.assign(new Error(`spawn ${this.call.program} ENOENT`), { name: "NotFound" });
       }
+      const chunks: string[] = [];
+      const decoder = new TextDecoder();
+      const call = this.call;
+      const stdin = this.piped
+        ? new WritableStream<Uint8Array>({
+            write(chunk: Uint8Array) {
+              chunks.push(decoder.decode(chunk, { stream: true }));
+            },
+            close() {
+              chunks.push(decoder.decode());
+              call.stdin = chunks.join("");
+            },
+          })
+        : undefined;
       return {
         pid: 1,
+        ...(stdin ? { stdin } : {}),
         stdout: textStream(reply.stdout ?? ""),
         stderr: textStream(reply.stderr ?? ""),
         status: Promise.resolve({ code: reply.status ?? 0, signal: null }),
