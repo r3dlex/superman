@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
@@ -1636,4 +1636,138 @@ test("pr open bounds hanging gh and non-push git subprocesses with explicit time
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("pr open passes ticket content as --body when --body-file is omitted", async () => {
+  const ticketBody = "# 03: Agent identity\n\n**Status:** ready-for-agent\n**Kind:** behavior\n";
+  const data = fixture("app", TICKET, ticketBody);
+  const { result, calls } = await open(data, prRoutes());
+  expect(result.code).toBe(0);
+  const create = calls.find((call) => call.program === "gh" && call.args[0] === "pr" && call.args[1] === "create");
+  expect(create?.args).toEqual([
+    "pr",
+    "create",
+    "--repo",
+    "r3dlex/superman",
+    "--head",
+    BRANCH,
+    "--base",
+    "main",
+    "--title",
+    "03: Agent identity",
+    "--body",
+    ticketBody,
+  ]);
+});
+
+test("pr open --body-file resolves relative and absolute paths and passes UTF-8 content to gh pr create", async () => {
+  const data = fixture("app");
+  const relativeBody = "## Summary\n\nCustom body with Unicode — ✓\n";
+  mkdirSync(join(data.root, "notes"), { recursive: true });
+  writeFileSync(join(data.root, "notes", "pr-body.md"), relativeBody, "utf8");
+
+  const rel = await open(data, prRoutes(), ["pr", "open", "03", "--body-file", "notes/pr-body.md"]);
+  expect(rel.result.code).toBe(0);
+  const relCreate = rel.calls.find((call) => call.program === "gh" && call.args[1] === "create");
+  expect(relCreate?.args).toEqual([
+    "pr",
+    "create",
+    "--repo",
+    "r3dlex/superman",
+    "--head",
+    BRANCH,
+    "--base",
+    "main",
+    "--title",
+    "03: Agent identity",
+    "--body",
+    relativeBody,
+  ]);
+
+  const externalDir = mkdtempSync(join(tmpdir(), "superman-pr-body-"));
+  directories.push(externalDir);
+  const absPath = join(externalDir, "body.md");
+  writeFileSync(absPath, "CompactSummaryWithoutWhitespace", "utf8");
+  const draftView = {
+    number: 42,
+    url: "https://github.com/r3dlex/superman/pull/42",
+    headRefOid: HEAD_SHA,
+    isDraft: true,
+    author: { login: "r3dlex-superman-bot[bot]" },
+    headRefName: BRANCH,
+    headRepositoryOwner: { login: "r3dlex" },
+  };
+  const abs = await open(data, prRoutes({ view: draftView }), ["pr", "open", "--body-file", absPath, "--draft", "03"]);
+  expect(abs.result.code).toBe(0);
+  const absCreate = abs.calls.find((call) => call.program === "gh" && call.args[1] === "create");
+  expect(absCreate?.args).toEqual([
+    "pr",
+    "create",
+    "--repo",
+    "r3dlex/superman",
+    "--head",
+    BRANCH,
+    "--base",
+    "main",
+    "--title",
+    "03: Agent identity",
+    "--body",
+    "CompactSummaryWithoutWhitespace",
+    "--draft",
+  ]);
+});
+
+test("pr open refuses missing, symlink, non-regular, unreadable, empty, and whitespace-only --body-file before any push or gh call", async () => {
+  const data = fixture("app");
+  const target = join(data.root, "real-body.md");
+  writeFileSync(target, "Real body\n", "utf8");
+  symlinkSync(target, join(data.root, "link-body.md"));
+  mkdirSync(join(data.root, "body-dir"));
+  writeFileSync(join(data.root, "empty.md"), "", "utf8");
+  writeFileSync(join(data.root, "blank.md"), "  \t\r\n  ", "utf8");
+  const unreadable = join(data.root, "unreadable.md");
+  writeFileSync(unreadable, "Secret body\n", "utf8");
+  chmodSync(unreadable, 0o000);
+
+  try {
+    const cases: readonly [string, string][] = [
+      ["missing.md", "pr open: body file cannot be read: missing.md\n"],
+      ["link-body.md", "pr open: body file is a symlink: link-body.md\n"],
+      ["body-dir", "pr open: body file is not a regular file: body-dir\n"],
+      ["unreadable.md", "pr open: body file cannot be read: unreadable.md\n"],
+      ["empty.md", "pr open: body file is empty: empty.md\n"],
+      ["blank.md", "pr open: body file is empty: blank.md\n"],
+    ];
+    for (const [bodyPath, expectedStderr] of cases) {
+      const { result, calls, http } = await open(data, prRoutes(), ["pr", "open", "03", "--body-file", bodyPath]);
+      expect(result, bodyPath).toEqual({ code: 1, stdout: "", stderr: expectedStderr });
+      expect(calls, bodyPath).toEqual([]);
+      expect(http, bodyPath).toEqual([]);
+    }
+  } finally {
+    chmodSync(unreadable, 0o644);
+  }
+});
+
+test("pr open validates --body-file before pushing when reusing an existing PR and preserves reuse behavior", async () => {
+  const data = fixture("app");
+  writeFileSync(join(data.root, "body.md"), "## Updated summary\n", "utf8");
+  const existingPr: Pr = {
+    number: 42,
+    headRefName: BRANCH,
+    url: "https://github.com/r3dlex/superman/pull/42",
+    isDraft: true,
+    author: { login: "r3dlex-superman-bot[bot]" },
+    headRepositoryOwner: { login: "r3dlex" },
+  };
+
+  const reused = await open(data, prRoutes({ prs: [existingPr] }), ["pr", "open", "03", "--body-file", "body.md"]);
+  expect(reused.result.code).toBe(0);
+  expect(reused.calls.some((call) => call.program === "git" && call.args.includes("push"))).toBe(true);
+  expect(reused.calls.some((call) => call.program === "gh" && call.args[1] === "ready")).toBe(true);
+  expect(reused.calls.some((call) => call.program === "gh" && call.args[1] === "create")).toBe(false);
+
+  const refused = await open(data, prRoutes({ prs: [existingPr] }), ["pr", "open", "03", "--body-file", "missing.md"]);
+  expect(refused.result).toEqual({ code: 1, stdout: "", stderr: "pr open: body file cannot be read: missing.md\n" });
+  expect(refused.calls).toEqual([]);
 });

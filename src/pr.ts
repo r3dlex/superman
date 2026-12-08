@@ -1,7 +1,10 @@
-// `superman pr open <ticket> [--draft]` (spec §5.2, §5.4). It pushes through
-// the selected agent identity, opens or reuses that ticket's one PR, and never
-// approves, merges or requests a review. A brought ticket is accepted only when
-// the branch adds exactly its one regular ticket file, numbered as the branch.
+// `superman pr open <ticket> [--draft] [--body-file <path>]` (spec §5.2, §5.4).
+// It pushes through the selected agent identity, opens or reuses that ticket's
+// one PR, and never approves, merges or requests a review. A brought ticket is
+// accepted only when the branch adds exactly its one regular ticket file,
+// numbered as the branch.
+import { lstatSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { loadConfigOrFail, type SupermanConfig } from "./config.ts";
 import { type ExecHost, type ExecResult, exec } from "./exec.ts";
 import { compileTicketBranch, parseTicketBranch } from "./glob.ts";
@@ -30,6 +33,7 @@ export type PrOpenOptions = {
   now?: () => number;
   draft: boolean;
   ticket: string;
+  bodyFile?: string;
 };
 
 export type PrOpenResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
@@ -238,9 +242,30 @@ function verifyView(
   if (draft && view.isDraft !== true) throw new Refusal("PR is not a draft");
 }
 
+function readBodyFile(bodyFile: string, cwd: string): string {
+  const resolved = resolve(cwd, bodyFile);
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(resolved);
+  } catch {
+    throw new Refusal(`body file cannot be read: ${bodyFile}`);
+  }
+  if (stat.isSymbolicLink()) throw new Refusal(`body file is a symlink: ${bodyFile}`);
+  if (!stat.isFile()) throw new Refusal(`body file is not a regular file: ${bodyFile}`);
+  let content: string;
+  try {
+    content = readFileSync(resolved, "utf8");
+  } catch {
+    throw new Refusal(`body file cannot be read: ${bodyFile}`);
+  }
+  if (!/\S/u.test(content)) throw new Refusal(`body file is empty: ${bodyFile}`);
+  return content;
+}
+
 async function openTicketPr(config: SupermanConfig, context: Context, options: PrOpenOptions): Promise<string> {
   const number = parseTicketId(options.ticket);
   if (number === undefined) throw new Refusal(`ticket ${options.ticket} is not a ticket number`);
+  const customBody = options.bodyFile !== undefined ? readBodyFile(options.bodyFile, context.cwd) : undefined;
   const branch = (
     await gitText(["rev-parse", "--abbrev-ref", "HEAD"], context, "cannot read the current branch")
   ).trim();
@@ -383,7 +408,7 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
       "--title",
       ticketTitle(content, number),
       "--body",
-      content,
+      customBody ?? content,
     ];
     if (options.draft) args.push("--draft");
     const url = (await gh(args, context, token, "gh pr create failed")).trim();

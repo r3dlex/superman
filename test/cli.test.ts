@@ -15,7 +15,7 @@ afterAll(() => {
 });
 
 const USAGE =
-  "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--broad-audit] [--release-revision <sha>] | next | claim <ticket> [--release|--reclaim] | skills sync [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
+  "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--broad-audit] [--release-revision <sha>] | next | claim <ticket> [--release|--reclaim] | skills sync [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
 
 test("--version prints the reviewed version and exits 0", async () => {
   expect(await run(["--version"])).toEqual({ code: 0, stdout: "superman 0.0.0\n", stderr: "" });
@@ -35,9 +35,23 @@ test.each<[readonly string[]]>([
   });
 });
 
-test("pr open without exactly one ticket prints the usage", async () => {
-  expect(await run(["pr", "open"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
-  expect(await run(["pr", "open", "03", "extra"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
+test("pr open rejects invalid argument shapes and --body-file errors with the usage", async () => {
+  for (const bad of [
+    ["pr", "open"],
+    ["pr", "open", ""],
+    ["pr", "open", "03", "extra"],
+    ["pr", "open", "--unknown"],
+    ["pr", "open", "03", "--unknown"],
+    ["pr", "open", "03", "--body-file"],
+    ["pr", "open", "--body-file"],
+    ["pr", "open", "--body-file", "body.md"],
+    ["pr", "open", "03", "--body-file", ""],
+    ["pr", "open", "03", "--body-file", "--draft"],
+    ["pr", "open", "03", "--body-file", "-body.md"],
+    ["pr", "open", "03", "--body-file", "a.md", "--body-file", "b.md"],
+  ]) {
+    expect(await run(bad), bad.join(" ")).toEqual({ code: 2, stdout: "", stderr: USAGE });
+  }
 });
 
 test("a pr subcommand other than open prints the usage", async () => {
@@ -147,6 +161,8 @@ test("unexpected throws in init, gate pre-commit and hook pre-commit return exit
   for (const [args, label] of [
     [["pr", "open", "03"], "pr open"],
     [["pr", "open", "03", "--draft"], "pr open"],
+    [["pr", "open", "03", "--body-file", "body.md"], "pr open"],
+    [["pr", "open", "--draft", "--body-file", "body.md", "03"], "pr open"],
     [["claim", "03"], "claim"],
     [["next"], "next"],
     [["skills", "sync"], "skills sync"],
