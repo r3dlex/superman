@@ -663,7 +663,11 @@ test("a Lefthook version that fails without an error message is refused", async 
 test("a missing Lefthook keeps the spawn error message", async () => {
   const { cwd } = fixture();
   rmSync(join(cwd, "node_modules", ".bin", "lefthook"));
-  const result = await hook(cwd);
+  const pathWithoutLefthook = (process.env.PATH ?? "")
+    .split(":")
+    .filter((directory) => directory && !existsSync(join(directory, "lefthook")))
+    .join(":");
+  const result = await hook(cwd, { PATH: pathWithoutLefthook });
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("spawn lefthook");
 });
@@ -852,4 +856,159 @@ test("a gate receipt with an out-of-range exit code fails hook receipt schema va
   const result = await fix.run({ now: () => new Date(startedAt) });
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("the receipt is not schema-valid: /supermanExit");
+});
+
+test("the adapter accepts real Lefthook 2.2.2 dump output that omits stage_fixed: false", async () => {
+  const realDump = {
+    assert_lefthook_installed: true,
+    min_version: "2.2.2",
+    no_auto_install: true,
+    "pre-commit": {
+      commands: {
+        superman: {
+          run: "superman gate pre-commit",
+        },
+      },
+    },
+  };
+  const fix = fastFixture({ dump: realDump });
+  const result = await fix.run();
+  expect(result.code, result.stdout + result.stderr).toBe(0);
+  expect(fix.recorded).toContainEqual({
+    argv: ["run", "pre-commit", "--no-auto-install", "--no-stage-fixed"],
+  });
+});
+
+test("the adapter accepts an explicit stage_fixed: false effective dump", async () => {
+  const explicitDump = {
+    assert_lefthook_installed: true,
+    min_version: "2.2.2",
+    no_auto_install: true,
+    "pre-commit": {
+      commands: {
+        superman: {
+          run: "superman gate pre-commit",
+          stage_fixed: false,
+        },
+      },
+    },
+  };
+  const fix = fastFixture({ dump: explicitDump });
+  const result = await fix.run();
+  expect(result.code, result.stdout + result.stderr).toBe(0);
+  expect(fix.recorded).toContainEqual({
+    argv: ["run", "pre-commit", "--no-auto-install", "--no-stage-fixed"],
+  });
+});
+
+test.each<[string, Record<string, unknown>]>([
+  [
+    "stage_fixed: true",
+    {
+      assert_lefthook_installed: true,
+      min_version: "2.2.2",
+      no_auto_install: true,
+      "pre-commit": { commands: { superman: { run: "superman gate pre-commit", stage_fixed: true } } },
+    },
+  ],
+  [
+    "non-boolean stage_fixed",
+    {
+      assert_lefthook_installed: true,
+      min_version: "2.2.2",
+      no_auto_install: true,
+      "pre-commit": { commands: { superman: { run: "superman gate pre-commit", stage_fixed: "false" } } },
+    },
+  ],
+  [
+    "extra field on superman command",
+    {
+      assert_lefthook_installed: true,
+      min_version: "2.2.2",
+      no_auto_install: true,
+      "pre-commit": { commands: { superman: { run: "superman gate pre-commit", glob: "*.ts" } } },
+    },
+  ],
+  [
+    "extra command alongside omitted stage_fixed",
+    {
+      assert_lefthook_installed: true,
+      min_version: "2.2.2",
+      no_auto_install: true,
+      "pre-commit": {
+        commands: {
+          superman: { run: "superman gate pre-commit" },
+          extra: { run: "echo extra" },
+        },
+      },
+    },
+  ],
+  [
+    "wrong run command",
+    {
+      assert_lefthook_installed: true,
+      min_version: "2.2.2",
+      no_auto_install: true,
+      "pre-commit": { commands: { superman: { run: "superman gate pre-commit --all" } } },
+    },
+  ],
+  [
+    "no_auto_install: false",
+    {
+      assert_lefthook_installed: true,
+      min_version: "2.2.2",
+      no_auto_install: false,
+      "pre-commit": { commands: { superman: { run: "superman gate pre-commit" } } },
+    },
+  ],
+  [
+    "assert_lefthook_installed: false",
+    {
+      assert_lefthook_installed: false,
+      min_version: "2.2.2",
+      no_auto_install: true,
+      "pre-commit": { commands: { superman: { run: "superman gate pre-commit" } } },
+    },
+  ],
+  [
+    "missing no_auto_install",
+    {
+      assert_lefthook_installed: true,
+      min_version: "2.2.2",
+      "pre-commit": { commands: { superman: { run: "superman gate pre-commit" } } },
+    },
+  ],
+  [
+    "missing assert_lefthook_installed",
+    {
+      min_version: "2.2.2",
+      no_auto_install: true,
+      "pre-commit": { commands: { superman: { run: "superman gate pre-commit" } } },
+    },
+  ],
+  [
+    "extra top-level field",
+    {
+      assert_lefthook_installed: true,
+      min_version: "2.2.2",
+      no_auto_install: true,
+      extends: ["other.yml"],
+      "pre-commit": { commands: { superman: { run: "superman gate pre-commit" } } },
+    },
+  ],
+  [
+    "wrong min_version",
+    {
+      assert_lefthook_installed: true,
+      min_version: "2.2.1",
+      no_auto_install: true,
+      "pre-commit": { commands: { superman: { run: "superman gate pre-commit" } } },
+    },
+  ],
+])("the effective Lefthook config rejects %s", async (_label, dump) => {
+  const fix = fastFixture({ dump });
+  const result = await fix.run();
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("effective Lefthook config is not the reviewed wrapper");
+  expect(fix.recorded.some((call) => call.argv[0] === "run")).toBe(false);
 });

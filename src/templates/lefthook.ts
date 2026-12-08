@@ -27,16 +27,29 @@ export function lefthookTemplate(): string {
   ].join("\n");
 }
 
-/** The effective config Lefthook must dump for the reviewed wrapper. */
-export function lefthookEffective(): Record<string, unknown> {
+function effectiveWrapper(superman: Record<string, unknown>): Record<string, unknown> {
   return {
     assert_lefthook_installed: true,
     min_version: LEFTHOOK_VERSION,
     no_auto_install: true,
     "pre-commit": {
-      commands: {
-        superman: { run: LEFTHOOK_JOB, stage_fixed: false },
-      },
+      commands: { superman },
     },
   };
+}
+
+/** The effective config Lefthook must dump for the reviewed wrapper. */
+export function lefthookEffective(): Record<string, unknown> {
+  return effectiveWrapper({ run: LEFTHOOK_JOB, stage_fixed: false });
+}
+
+/**
+ * The effective JSON dumps accepted for the reviewed wrapper.
+ * Lefthook 2.2.2 serializes `stage_fixed` with Go `omitempty`, omitting
+ * `stage_fixed: false` from `lefthook dump --format json`, while explicit
+ * `stage_fixed: false` is semantically identical. Any other value (including
+ * `stage_fixed: true`) or any other deviation is rejected.
+ */
+export function lefthookEffectiveVariants(): readonly Record<string, unknown>[] {
+  return [effectiveWrapper({ run: LEFTHOOK_JOB }), lefthookEffective()];
 }
