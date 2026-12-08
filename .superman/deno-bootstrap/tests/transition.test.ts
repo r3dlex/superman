@@ -1015,7 +1015,7 @@ async function pnpmInstallFindings(source: string, path: string): Promise<string
   const jobs = Object.fromEntries(
     parseWorkflow(source).jobs.map((job) => [
       job.id,
-      { steps: job.steps.map((step) => ({ uses: step.uses, with: step.with })) },
+      { steps: job.steps.map((step) => ({ uses: step.uses, with: step.with, env: step.env })) },
     ]),
   );
   const findings: string[] = [];
@@ -1345,13 +1345,53 @@ test("ci.yml runs a single hard-failing Deno coverage step with no shortfall tol
   assert.match(findings[0], /set \+e/u);
 });
 
+async function assertCiPnpmInstallPolicy(ci: ReturnType<typeof readCi>): Promise<void> {
+  assert.deepEqual(await pnpmInstallFindings(ci.source, ".github/workflows/ci.yml"), []);
+  const runSuffix = `${expression("github.run_id")}-${expression("github.run_attempt")}`;
+  const bootstrapDest = `${expression("runner.temp")}/setup-pnpm-bootstrap-${runSuffix}`;
+  const bootstrapCache = `${expression("runner.temp")}/npm-cache-bootstrap-${runSuffix}`;
+  const slowDest = `${expression("runner.temp")}/setup-pnpm-g6-slow-${runSuffix}`;
+  const slowCache = `${expression("runner.temp")}/npm-cache-g6-slow-${runSuffix}`;
+
+  for (const [from, to, expected] of [
+    [`dest: ${bootstrapDest}`, "dest: ~/setup-pnpm", /sets `with\.dest` to `~\/setup-pnpm`/u],
+    [
+      `dest: ${bootstrapDest}`,
+      `dest: ${expression("runner.temp")}/setup-pnpm-bootstrap`,
+      /not a run-unique subdirectory/u,
+    ],
+    [
+      `dest: ${bootstrapDest}`,
+      `dest: ${expression("runner.temp")}/setup-pnpm-${expression("env.UP")}`,
+      /not a run-unique subdirectory/u,
+    ],
+    [`npm_config_cache: ${bootstrapCache}`, "OTHER_ENV: value", /has no `env\.npm_config_cache`/u],
+    [`npm_config_cache: ${slowCache}`, "npm_config_cache: ~/.npm", /sets `env\.npm_config_cache` to `~\/\.npm`/u],
+    [
+      `npm_config_cache: ${slowCache}`,
+      `npm_config_cache: ${expression("runner.temp")}/npm-cache-g6-slow`,
+      /not a run-unique subdirectory/u,
+    ],
+  ] as const) {
+    const findings = await pnpmInstallFindings(mutate(ci.source, from, to), ".github/workflows/ci.yml");
+    assert.equal(findings.length, 1, `expected 1 finding for ${from} -> ${to}, got: ${findings.join("; ")}`);
+    assert.match(findings[0], expected);
+  }
+
+  for (const [job, expectedDest, expectedCache] of [
+    [ci.bootstrap, bootstrapDest, bootstrapCache],
+    [ci.g6Slow, slowDest, slowCache],
+  ] as const) {
+    const pnpmSteps = job.steps.filter((step) => (step.uses ?? "").startsWith("pnpm/action-setup@"));
+    assert.equal(pnpmSteps.length, 1, `expected 1 pnpm/action-setup step in ${job.id}`);
+    assert.equal(pnpmSteps[0].with.dest, expectedDest, `pnpm/action-setup dest in ${job.id}`);
+    assert.equal(pnpmSteps[0].env.npm_config_cache, expectedCache, `pnpm/action-setup npm_config_cache in ${job.id}`);
+  }
+}
+
 test("ci.yml installs pnpm per-runner (SUP-010), uses valid contexts, omits raw v8 dumps, binds source, and satisfies SUP-008", async () => {
   const ci = readCi();
-  assert.deepEqual(await pnpmInstallFindings(ci.source, ".github/workflows/ci.yml"), []);
-  const shared = mutate(ci.source, `dest: ${expression("runner.temp")}/setup-pnpm`, "dest: ~/setup-pnpm");
-  const sup010Findings = await pnpmInstallFindings(shared, ".github/workflows/ci.yml");
-  assert.equal(sup010Findings.length, 1);
-  assert.match(sup010Findings[0], /outside the runner's own/u);
+  await assertCiPnpmInstallPolicy(ci);
 
   assert.deepEqual(contextFindings(ci.workflow.env, "workflow"), []);
   for (const job of ci.workflow.jobs) {

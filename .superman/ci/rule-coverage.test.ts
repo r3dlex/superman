@@ -479,6 +479,32 @@ function buildCandidateExplosion(depth: number): AstNodeFixture {
   return node;
 }
 
+function reflectGetGlobalDeno(loc?: { start: { line: number; column: number } }): AstNodeFixture {
+  return {
+    type: "CallExpression",
+    callee: {
+      type: "MemberExpression",
+      computed: false,
+      object: { type: "Identifier", name: "Reflect" },
+      property: { type: "Identifier", name: "get" },
+    },
+    arguments: [
+      { type: "Identifier", name: "globalThis" },
+      { type: "Literal", value: "Deno" },
+    ],
+    ...(loc ? { loc } : {}),
+  };
+}
+
+async function checkRuntimeAst(t: TestContext, nodes: Record<string, AstNodeFixture[]>) {
+  const repo = fixture(t, { "src/templates/runtime.ts": "export const ok = 1;\n" });
+  return diagnostics(
+    await repo.check("SUP-002", "deno-exec-boundary", {
+      ast: { "src/templates/runtime.ts": { language: "typescript", literals: [], nodes } },
+    }),
+  );
+}
+
 const SUP002_MEMBER_AND_REFLECT_NODES: Record<string, AstNodeFixture[]> = {
   MemberExpression: [
     {
@@ -617,22 +643,7 @@ const SUP002_MEMBER_AND_REFLECT_NODES: Record<string, AstNodeFixture[]> = {
         },
         property: { type: "Identifier", name: "get" },
       },
-      arguments: [
-        {
-          type: "CallExpression",
-          callee: {
-            type: "MemberExpression",
-            computed: false,
-            object: { type: "Identifier", name: "Reflect" },
-            property: { type: "Identifier", name: "get" },
-          },
-          arguments: [
-            { type: "Identifier", name: "globalThis" },
-            { type: "Literal", value: "Deno" },
-          ],
-        },
-        { type: "Literal", value: "Command" },
-      ],
+      arguments: [reflectGetGlobalDeno(), { type: "Literal", value: "Command" }],
       loc: { start: { line: 7, column: 0 } },
     },
     {
@@ -869,18 +880,7 @@ test("SUP-002 fails closed on missing/extra/ambiguous regexes, unmatched literal
 });
 
 test("SUP-002 detects wrapped MemberExpression and Reflect.get Deno spawns in runtime.ts AST", async (t) => {
-  const repo = fixture(t, { "src/templates/runtime.ts": "export const ok = 1;\n" });
-  const findings = diagnostics(
-    await repo.check("SUP-002", "deno-exec-boundary", {
-      ast: {
-        "src/templates/runtime.ts": {
-          language: "typescript",
-          literals: [],
-          nodes: SUP002_MEMBER_AND_REFLECT_NODES,
-        },
-      },
-    }),
-  );
+  const findings = await checkRuntimeAst(t, SUP002_MEMBER_AND_REFLECT_NODES);
   assert.deepEqual(findings, [
     { message: "Deno.Command outside the exec seam", file: "src/templates/runtime.ts", line: 1 },
     { message: "Deno.run outside the exec seam", file: "src/templates/runtime.ts", line: 2 },
@@ -992,22 +992,7 @@ const SUP002_DESTRUCTURE_AND_REF_NODES: Record<string, AstNodeFixture[]> = {
       loc: { start: { line: 6, column: 0 } },
     },
   ],
-  CallExpression: [
-    {
-      type: "CallExpression",
-      callee: {
-        type: "MemberExpression",
-        computed: false,
-        object: { type: "Identifier", name: "Reflect" },
-        property: { type: "Identifier", name: "get" },
-      },
-      arguments: [
-        { type: "Identifier", name: "globalThis" },
-        { type: "Literal", value: "Deno" },
-      ],
-      loc: { start: { line: 7, column: 0 } },
-    },
-  ],
+  CallExpression: [reflectGetGlobalDeno({ start: { line: 7, column: 0 } })],
   ObjectExpression: [
     {
       type: "ObjectExpression",
@@ -1027,18 +1012,7 @@ const SUP002_DESTRUCTURE_AND_REF_NODES: Record<string, AstNodeFixture[]> = {
 };
 
 test("SUP-002 detects destructured Deno spawns and bare Deno references while permitting non-reference keys", async (t) => {
-  const repo = fixture(t, { "src/templates/runtime.ts": "export const ok = 1;\n" });
-  const findings = diagnostics(
-    await repo.check("SUP-002", "deno-exec-boundary", {
-      ast: {
-        "src/templates/runtime.ts": {
-          language: "typescript",
-          literals: [],
-          nodes: SUP002_DESTRUCTURE_AND_REF_NODES,
-        },
-      },
-    }),
-  );
+  const findings = await checkRuntimeAst(t, SUP002_DESTRUCTURE_AND_REF_NODES);
   assert.deepEqual(findings, [
     { message: "Deno.Command outside the exec seam", file: "src/templates/runtime.ts", line: 1 },
     { message: "Deno.spawn outside the exec seam", file: "src/templates/runtime.ts", line: 2 },
@@ -1262,18 +1236,20 @@ test("SUP-005 recognizes Biome line, file, range, category and block-comment for
   }
 });
 
+const SUP005_JS_TS_EXTENSIONS = [
+  ["ts", "typescript"],
+  ["mts", "typescript"],
+  ["cts", "typescript"],
+  ["tsx", "typescript"],
+  ["js", "javascript"],
+  ["mjs", "javascript"],
+  ["cjs", "javascript"],
+  ["jsx", "javascript"],
+] as const;
+
 test("SUP-005 rejects the Deno annotation namespace across supported JS and TS comments", async (t) => {
   const check = inlineFixture(t);
-  for (const [extension, language] of [
-    ["ts", "typescript"],
-    ["mts", "typescript"],
-    ["cts", "typescript"],
-    ["tsx", "typescript"],
-    ["js", "javascript"],
-    ["mjs", "javascript"],
-    ["cjs", "javascript"],
-    ["jsx", "javascript"],
-  ] as const) {
+  for (const [extension, language] of SUP005_JS_TS_EXTENSIONS) {
     const file = `policy.${extension}`;
     assertSuppressions(
       await check(file, "// deno-coverage-ignore-file\nconst value = 1;\n", { language, literals: [] }),
@@ -1341,16 +1317,7 @@ test("SUP-005 permits non-directive mentions and malformed Biome or Trivy lookal
 
 test("SUP-005 checks every supported JS and TS extension with the correct external parser language", async (t) => {
   const check = inlineFixture(t);
-  for (const [extension, language] of [
-    ["ts", "typescript"],
-    ["mts", "typescript"],
-    ["cts", "typescript"],
-    ["tsx", "typescript"],
-    ["js", "javascript"],
-    ["mjs", "javascript"],
-    ["cjs", "javascript"],
-    ["jsx", "javascript"],
-  ] as const) {
+  for (const [extension, language] of SUP005_JS_TS_EXTENSIONS) {
     const file = `policy.${extension}`;
     assertSuppressions(
       await check(file, "// biome-ignore lint: reason\nexport {};\n", { language, literals: [] }),
@@ -2008,79 +1975,132 @@ test("SUP-009 permits ordinary public concepts, budget policy, empty fields and 
   assert.deepEqual(await repo.check("SUP-009", "no-sensitive-knowledge"), []);
 });
 
-test("SUP-010 reports every pnpm/action-setup step that installs where the host's runners share it", async (t) => {
+const SUP010_VALID_DEST = `\${{ runner.temp }}/setup-pnpm-bootstrap-\${{ github.run_id }}-\${{ github.run_attempt }}`;
+const SUP010_VALID_CACHE = `\${{ runner.temp }}/npm-cache-bootstrap-\${{ github.run_id }}-\${{ github.run_attempt }}`;
+const SUP010_FIX = `Set \`with.dest\` (e.g. \`\${{ runner.temp }}/setup-pnpm-<job>-\${{ github.run_id }}-\${{ github.run_attempt }}\`) and \`env.npm_config_cache\` (e.g. \`\${{ runner.temp }}/npm-cache-<job>-\${{ github.run_id }}-\${{ github.run_attempt }}\`) under the step (ADR 0019)`;
+const SUP010_NOT_RUN_UNIQUE = `which is not a run-unique subdirectory under \${{ runner.temp }} ending in -\${{ github.run_id }}-\${{ github.run_attempt }}`;
+const SUP010_MISSING_DEST =
+  "has no `with.dest`, so it installs into ~/setup-pnpm, which every runner of the host user shares";
+const SUP010_MISSING_CACHE =
+  "has no `env.npm_config_cache`, so npm uses ~/.npm, which runners of the host user share and can fail with EACCES";
+
+async function assertSup010Messages(t: TestContext, steps: unknown[], expected: string[]) {
   const workflow = ".github/workflows/ci.yml";
-  const steps = [
-    { uses: "actions/checkout@v7" },
-    { run: "pnpm install" },
-    "not a step",
-    { uses: "pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413" },
-    { uses: "pnpm/action-setup@v6", with: null },
-    { uses: "pnpm/action-setup@v6", with: { version: 10 } },
-    { uses: "pnpm/action-setup@v6", with: { dest: "~/setup-pnpm-candidate" } },
-    { uses: "pnpm/action-setup@v6", with: { dest: "/opt/setup-pnpm" } },
-    { uses: "pnpm/action-setup@v6", with: { dest: `\${{ runner.temp }}/../setup-pnpm` } },
-    { uses: "pnpm/action-setup@v6", with: { dest: 1 } },
-    { uses: "pnpm/action-setup", with: { dest: `\${{ runner.temp }}-shared` } },
-    { uses: "pnpm/action-setup@v6", with: { dest: `\${{ runner.temp }}/\${{ env.UP }}/setup-pnpm` } },
-    { uses: "pnpm/action-setup@v6", with: { dest: `\${{ runner.temp }}/\${{ '..' }}/setup-pnpm` } },
-    { uses: "PNPM/Action-Setup@v6" },
-  ];
   const findings = await fixture(t).check("SUP-010", "per-runner-pnpm-install", {
     scopedFiles: [workflow],
     yaml: { [workflow]: { name: "ci", jobs: { bootstrap: { steps } } } },
   });
-  const shared = "has no `dest`, so it installs into ~/setup-pnpm, which every runner of the host user shares";
-  const outside = `outside the runner's own \${{ runner.temp }}`;
-  assert.deepEqual(diagnostics(findings), [
-    { file: workflow, line: undefined, message: `Job \`bootstrap\`, step 4: pnpm/action-setup ${shared}` },
-    { file: workflow, line: undefined, message: `Job \`bootstrap\`, step 5: pnpm/action-setup ${shared}` },
-    { file: workflow, line: undefined, message: `Job \`bootstrap\`, step 6: pnpm/action-setup ${shared}` },
-    {
-      file: workflow,
-      line: undefined,
-      message: `Job \`bootstrap\`, step 7: pnpm/action-setup installs into \`~/setup-pnpm-candidate\`, ${outside}`,
-    },
-    {
-      file: workflow,
-      line: undefined,
-      message: `Job \`bootstrap\`, step 8: pnpm/action-setup installs into \`/opt/setup-pnpm\`, ${outside}`,
-    },
-    {
-      file: workflow,
-      line: undefined,
-      message: `Job \`bootstrap\`, step 9: pnpm/action-setup installs into \`\${{ runner.temp }}/../setup-pnpm\`, ${outside}`,
-    },
-    {
-      file: workflow,
-      line: undefined,
-      message: `Job \`bootstrap\`, step 10: pnpm/action-setup installs into \`1\`, ${outside}`,
-    },
-    {
-      file: workflow,
-      line: undefined,
-      message: `Job \`bootstrap\`, step 11: pnpm/action-setup installs into \`\${{ runner.temp }}-shared\`, ${outside}`,
-    },
-    {
-      file: workflow,
-      line: undefined,
-      message: `Job \`bootstrap\`, step 12: pnpm/action-setup installs into \`\${{ runner.temp }}/\${{ env.UP }}/setup-pnpm\`, ${outside}`,
-    },
-    {
-      file: workflow,
-      line: undefined,
-      message: `Job \`bootstrap\`, step 13: pnpm/action-setup installs into \`\${{ runner.temp }}/\${{ '..' }}/setup-pnpm\`, ${outside}`,
-    },
-    { file: workflow, line: undefined, message: `Job \`bootstrap\`, step 14: pnpm/action-setup ${shared}` },
-  ]);
-  assert.ok(
-    findings.every(
-      (finding) => finding.fix === `Set \`dest: \${{ runner.temp }}/setup-pnpm\` under the step's \`with:\` (ADR 0019)`,
-    ),
+  assert.deepEqual(
+    diagnostics(findings),
+    expected.map((message) => ({ file: workflow, line: undefined, message })),
   );
+  assert.ok(findings.every((finding) => finding.fix === SUP010_FIX));
+}
+
+test("SUP-010 reports missing or non-run-unique with.dest on pnpm/action-setup steps", async (t) => {
+  const validEnv = { npm_config_cache: SUP010_VALID_CACHE };
+  const badDests: unknown[] = [
+    "~/setup-pnpm-candidate",
+    "/opt/setup-pnpm",
+    `\${{ runner.temp }}`,
+    `\${{ runner.temp }}/.`,
+    `\${{ runner.temp }}/setup-pnpm`,
+    `\${{ runner.temp }}-shared`,
+    `\${{ runner.temp }}/setup-pnpm-\${{ github.run_id }}`,
+    `\${{ runner.temp }}/setup-pnpm-\${{ github.run_attempt }}`,
+    `\${{ runner.temp }}/setup-pnpm-\${{ github.run_attempt }}-\${{ github.run_id }}`,
+    `\${{ runner.temp }}/setup-pnpm-\${{ github.run_id }}-\${{ github.run_id }}`,
+    `\${{ runner.temp }}/setup-pnpm-\${{ github.run_id }}-\${{ github.run_attempt }}-\${{ github.run_id }}`,
+    `\${{ runner.temp }}/setup-pnpm-\${{ env.UP }}`,
+    `\${{ runner.temp }}/\${{ env.UP }}/setup-pnpm-\${{ github.run_id }}-\${{ github.run_attempt }}`,
+    `\${{ runner.temp }}/\${{ '..' }}/setup-pnpm-\${{ github.run_id }}-\${{ github.run_attempt }}`,
+    `\${{ runner.temp }}/../setup-pnpm-\${{ github.run_id }}-\${{ github.run_attempt }}`,
+    `\${{ runner.temp }}/a/../b-\${{ github.run_id }}-\${{ github.run_attempt }}`,
+    `\${{ runner.temp }}/./setup-pnpm-\${{ github.run_id }}-\${{ github.run_attempt }}`,
+    `\${{ runner.temp }}/.-` + `\${{ github.run_id }}-\${{ github.run_attempt }}`,
+    `\${{ runner.temp }}\\setup-pnpm-\${{ github.run_id }}-\${{ github.run_attempt }}`,
+    `\${{ runner.temp }}/a\\b-\${{ github.run_id }}-\${{ github.run_attempt }}`,
+    `\${{ runner.temp }}/setup-pnpm-\${{ github.run_id }}-\${{ github.run_attempt }}/`,
+    `\${{\nrunner.temp }}/setup-pnpm-\${{ github.run_id }}-\${{ github.run_attempt }}`,
+    `\${{ runner.temp }}/setup-pnpm-\${{\ngithub.run_id }}-\${{ github.run_attempt }}`,
+    `\${{ runner.temp }}/setup-pnpm-\${{ github.run_id }}-\${{ github.run_attempt\n}}`,
+    1,
+  ];
+  const steps = [
+    { uses: "actions/checkout@v7" },
+    { run: "pnpm install" },
+    "not a step",
+    { uses: "pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413", env: validEnv },
+    { uses: "pnpm/action-setup@v6", with: null, env: validEnv },
+    { uses: "pnpm/action-setup@v6", with: { version: 10 }, env: validEnv },
+    { uses: "PNPM/Action-Setup@v6", env: validEnv },
+    ...badDests.map((dest) => ({ uses: "pnpm/action-setup@v6", with: { dest }, env: validEnv })),
+  ];
+  await assertSup010Messages(t, steps, [
+    `Job \`bootstrap\`, step 4: pnpm/action-setup ${SUP010_MISSING_DEST}`,
+    `Job \`bootstrap\`, step 5: pnpm/action-setup ${SUP010_MISSING_DEST}`,
+    `Job \`bootstrap\`, step 6: pnpm/action-setup ${SUP010_MISSING_DEST}`,
+    `Job \`bootstrap\`, step 7: pnpm/action-setup ${SUP010_MISSING_DEST}`,
+    ...badDests.map(
+      (dest, offset) =>
+        `Job \`bootstrap\`, step ${offset + 8}: pnpm/action-setup sets \`with.dest\` to \`${String(dest)}\`, ${SUP010_NOT_RUN_UNIQUE}`,
+    ),
+  ]);
 });
 
-test("SUP-010 accepts installs under the runner's own temporary directory and reads nothing else as one", async (t) => {
+test("SUP-010 enforces env.npm_config_cache on pnpm/action-setup steps", async (t) => {
+  const validWith = { dest: SUP010_VALID_DEST };
+  const steps = [
+    { uses: "pnpm/action-setup@v6", with: validWith },
+    { uses: "pnpm/action-setup@v6", with: validWith, env: null },
+    { uses: "pnpm/action-setup@v6", with: validWith, env: { CI: "true" } },
+    { uses: "pnpm/action-setup@v6", with: validWith, env: { npm_config_cache: "~/.npm" } },
+    { uses: "pnpm/action-setup@v6", with: validWith, env: { npm_config_cache: `\${{ runner.temp }}/npm-cache` } },
+    { uses: "pnpm/action-setup@v6", with: validWith, env: { npm_config_cache: 1 } },
+    { uses: "pnpm/action-setup@v6" },
+  ];
+  await assertSup010Messages(t, steps, [
+    `Job \`bootstrap\`, step 1: pnpm/action-setup ${SUP010_MISSING_CACHE}`,
+    `Job \`bootstrap\`, step 2: pnpm/action-setup ${SUP010_MISSING_CACHE}`,
+    `Job \`bootstrap\`, step 3: pnpm/action-setup ${SUP010_MISSING_CACHE}`,
+    `Job \`bootstrap\`, step 4: pnpm/action-setup sets \`env.npm_config_cache\` to \`~/.npm\`, ${SUP010_NOT_RUN_UNIQUE}`,
+    `Job \`bootstrap\`, step 5: pnpm/action-setup sets \`env.npm_config_cache\` to \`\${{ runner.temp }}/npm-cache\`, ${SUP010_NOT_RUN_UNIQUE}`,
+    `Job \`bootstrap\`, step 6: pnpm/action-setup sets \`env.npm_config_cache\` to \`1\`, ${SUP010_NOT_RUN_UNIQUE}`,
+    `Job \`bootstrap\`, step 7: pnpm/action-setup ${SUP010_MISSING_DEST}`,
+    `Job \`bootstrap\`, step 7: pnpm/action-setup ${SUP010_MISSING_CACHE}`,
+  ]);
+});
+
+test("SUP-010 rejects case-insensitive invalid and duplicate dest or npm_config_cache keys", async (t) => {
+  const validWith = { dest: SUP010_VALID_DEST };
+  const validEnv = { npm_config_cache: SUP010_VALID_CACHE };
+  const steps = [
+    { uses: "pnpm/action-setup@v6", with: { DEST: "~/setup-pnpm" }, env: validEnv },
+    { uses: "pnpm/action-setup@v6", with: { dest: SUP010_VALID_DEST, DEST: "~/setup-pnpm" }, env: validEnv },
+    { uses: "pnpm/action-setup@v6", with: { dest: SUP010_VALID_DEST, DEST: SUP010_VALID_DEST }, env: validEnv },
+    { uses: "pnpm/action-setup@v6", with: validWith, env: { NPM_CONFIG_CACHE: "~/.npm" } },
+    {
+      uses: "pnpm/action-setup@v6",
+      with: validWith,
+      env: { npm_config_cache: SUP010_VALID_CACHE, NPM_CONFIG_CACHE: "~/.npm" },
+    },
+    {
+      uses: "pnpm/action-setup@v6",
+      with: validWith,
+      env: { npm_config_cache: SUP010_VALID_CACHE, NPM_CONFIG_CACHE: SUP010_VALID_CACHE },
+    },
+  ];
+  await assertSup010Messages(t, steps, [
+    `Job \`bootstrap\`, step 1: pnpm/action-setup sets \`with.DEST\` to \`~/setup-pnpm\`, ${SUP010_NOT_RUN_UNIQUE}`,
+    `Job \`bootstrap\`, step 2: pnpm/action-setup sets \`with.DEST\` to \`~/setup-pnpm\`, ${SUP010_NOT_RUN_UNIQUE}`,
+    "Job `bootstrap`, step 3: pnpm/action-setup sets duplicate case-insensitive keys (`with.dest`, `with.DEST`)",
+    `Job \`bootstrap\`, step 4: pnpm/action-setup sets \`env.NPM_CONFIG_CACHE\` to \`~/.npm\`, ${SUP010_NOT_RUN_UNIQUE}`,
+    `Job \`bootstrap\`, step 5: pnpm/action-setup sets \`env.NPM_CONFIG_CACHE\` to \`~/.npm\`, ${SUP010_NOT_RUN_UNIQUE}`,
+    "Job `bootstrap`, step 6: pnpm/action-setup sets duplicate case-insensitive keys (`env.npm_config_cache`, `env.NPM_CONFIG_CACHE`)",
+  ]);
+});
+
+test("SUP-010 accepts run-unique dest and npm_config_cache under runner.temp and ignores non-matching steps", async (t) => {
   const documents: Record<string, unknown> = {
     ".github/workflows/empty.yml": null,
     ".github/workflows/scalar.yml": "not a workflow",
@@ -2095,9 +2115,23 @@ test("SUP-010 accepts installs under the runner's own temporary directory and re
           steps: [
             { uses: "pnpm/action-setup-lookalike@v1" },
             { uses: 7 },
-            { uses: "pnpm/action-setup@v6", with: { dest: `\${{ runner.temp }}/setup-pnpm` } },
-            { uses: "pnpm/action-setup@v6", with: { dest: `\${{runner.temp}}` } },
-            { uses: "pnpm/action-setup@v6", with: { dest: `\${{ runner.temp }}/candidate/pnpm` } },
+            {
+              uses: "pnpm/action-setup@v6",
+              with: { dest: SUP010_VALID_DEST },
+              env: { npm_config_cache: SUP010_VALID_CACHE },
+            },
+            {
+              uses: "pnpm/action-setup@v6",
+              with: { dest: `\${{runner.temp}}/candidate/pnpm-\${{github.run_id}}-\${{github.run_attempt}}` },
+              env: {
+                npm_config_cache: `\${{\trunner.temp\t}}/candidate/npm-\${{\tgithub.run_id\t}}-\${{\tgithub.run_attempt\t}}`,
+              },
+            },
+            {
+              uses: "pnpm/action-setup@v6",
+              with: { DEST: SUP010_VALID_DEST },
+              env: { NPM_CONFIG_CACHE: SUP010_VALID_CACHE },
+            },
           ],
         },
       },
