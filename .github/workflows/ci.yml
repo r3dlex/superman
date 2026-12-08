@@ -168,10 +168,15 @@ jobs:
             DENO_NO_PACKAGE_JSON=1 \
             "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/pr-policy.ts
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        # Isolate both `dest` and `npm_config_cache` per job, run and attempt
+        # under `runner.temp` (ADR 0019, 2026-12-08 amendment): avoids ENOTEMPTY
+        # on hosts sharing one `_work` root, EACCES on root-owned `~/.npm`
+        # (`r3dlex-linux-arm64-1`, exit 243), shared-user `~/.npm` contention,
+        # and intra-run `bootstrap` vs `g6-slow` collisions.
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache-bootstrap-${{ github.run_id }}-${{ github.run_attempt }}
         with:
-          # The runner's own directory. The runners of one host user share its
-          # home, so the action's default ~/setup-pnpm is shared (ADR 0019).
-          dest: ${{ runner.temp }}/setup-pnpm
+          dest: ${{ runner.temp }}/setup-pnpm-bootstrap-${{ github.run_id }}-${{ github.run_attempt }}
       - run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
       - name: Verify platform and install remaining checksum-locked external tools
         env:
@@ -411,8 +416,13 @@ jobs:
             DENO_NO_PACKAGE_JSON=1 \
             "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/pr-policy.ts
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        # Job-, run- and attempt-unique `dest` and `npm_config_cache` under
+        # `runner.temp` (ADR 0019): avoids shared-`_work` ENOTEMPTY, root-owned
+        # or contended `~/.npm` EACCES (exit 243), and `bootstrap` collisions.
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache-g6-slow-${{ github.run_id }}-${{ github.run_attempt }}
         with:
-          dest: ${{ runner.temp }}/setup-pnpm
+          dest: ${{ runner.temp }}/setup-pnpm-g6-slow-${{ github.run_id }}-${{ github.run_attempt }}
       - run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
       - name: Verify platform and install checksum-locked Archgate
         env:

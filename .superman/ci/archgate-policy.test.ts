@@ -244,11 +244,22 @@ test("SUP-005 rejects an Archgate next-line suppression comment", (t) => {
   assert.match(result.output, /Inline suppression is forbidden.*policy\.ts:1/u);
 });
 
-test("SUP-005 rejects a Deno file coverage suppression", (t) => {
+function checkSup005Violation(t: TestContext, file: string, text: string) {
   const repo = fixture(t, "SUP-005", "no-inline-suppression", "0004-no-waivers.md");
-  repo.write("policy.ts", "// deno-coverage-ignore-file\nexport const value = 1;\n");
+  repo.write(file, text);
   const result = repo.check();
-  assert.equal(result.status, 1, result.output);
+  assert.equal(result.status, 1, `${file}: ${result.output}`);
+  return result;
+}
+
+function assertSup005Unsuppressed(t: TestContext, file: string, text: string) {
+  const result = checkSup005Violation(t, file, text);
+  assert.match(result.output, /Inline suppression is forbidden/u);
+  assert.equal(JSON.parse(result.output).suppressed, 0, result.output);
+}
+
+test("SUP-005 rejects a Deno file coverage suppression", (t) => {
+  const result = checkSup005Violation(t, "policy.ts", "// deno-coverage-ignore-file\nexport const value = 1;\n");
   assert.match(result.output, /Inline suppression is forbidden.*policy\.ts:1/u);
   assert.equal(JSON.parse(result.stdout).suppressed, 0, result.output);
 });
@@ -259,10 +270,7 @@ test("SUP-005 rejects Deno next-line, inline and balanced range coverage annotat
     ["policy.cts", "module.exports = 1; // deno-coverage-ignore\n", [1]],
     ["policy.mts", "// deno-coverage-ignore-start\nexport const value = 1;\n// deno-coverage-ignore-stop\n", [1, 3]],
   ] as const) {
-    const repo = fixture(t, "SUP-005", "no-inline-suppression", "0004-no-waivers.md");
-    repo.write(file, text);
-    const result = repo.check();
-    assert.equal(result.status, 1, result.output);
+    const result = checkSup005Violation(t, file, text);
     for (const line of lines) assert.ok(result.output.includes(`${file}:${line}`), result.output);
     assert.equal(JSON.parse(result.stdout).suppressed, 0, result.output);
   }
@@ -270,10 +278,11 @@ test("SUP-005 rejects Deno next-line, inline and balanced range coverage annotat
 
 test("SUP-005 rejects Deno annotations after native comment whitespace", (t) => {
   for (const whitespace of ["\t", "\u0085", "\u00a0"]) {
-    const repo = fixture(t, "SUP-005", "no-inline-suppression", "0004-no-waivers.md");
-    repo.write("policy.ts", `//${whitespace}deno-coverage-ignore-file\nexport const value = 1;\n`);
-    const result = repo.check();
-    assert.equal(result.status, 1, result.output);
+    const result = checkSup005Violation(
+      t,
+      "policy.ts",
+      `//${whitespace}deno-coverage-ignore-file\nexport const value = 1;\n`,
+    );
     assert.match(result.output, /Inline suppression is forbidden.*policy\.ts:1/u);
     assert.equal(JSON.parse(result.stdout).suppressed, 0, result.output);
   }
@@ -323,10 +332,7 @@ test("SUP-005 inspects Deno comments inside expressions without treating raw tem
     ],
     ["policy.jsx", "const view = <div>{(() => {\n  // deno-coverage-ignore\n  return 1;\n})()}</div>;\n"],
   ]) {
-    const repo = fixture(t, "SUP-005", "no-inline-suppression", "0004-no-waivers.md");
-    repo.write(file, text);
-    const result = repo.check();
-    assert.equal(result.status, 1, result.output);
+    const result = checkSup005Violation(t, file, text);
     assert.ok(result.output.includes(`${file}:2`), result.output);
     assert.equal(JSON.parse(result.stdout).results.length, 1, result.output);
   }
@@ -380,10 +386,7 @@ test("SUP-005 rejects Biome file, range and block-comment variants across JS and
     ["policy.mjs", "// BIOME_IGNORE-ALL lint: fixture reason\ndebugger;\n"],
     ["policy.cjs", "/* biome-ignore format: fixture reason */\nmodule.exports = 1;\n"],
   ]) {
-    const repo = fixture(t, "SUP-005", "no-inline-suppression", "0004-no-waivers.md");
-    repo.write(file, text);
-    const result = repo.check();
-    assert.equal(result.status, 1, `${file}: ${result.output}`);
+    const result = checkSup005Violation(t, file, text);
     assert.match(result.output, /Inline suppression is forbidden/u);
   }
 });
@@ -449,12 +452,7 @@ test("SUP-005 cannot suppress itself with file or stacked next-line directives",
     ["infra.yml", "# archgate-ignore-file SUP-005/no-inline-suppression fixture reason\nkind: Pod\n"],
     ["README.md", "<!-- archgate-ignore-file SUP-005/no-inline-suppression fixture reason -->\n# Example\n"],
   ]) {
-    const repo = fixture(t, "SUP-005", "no-inline-suppression", "0004-no-waivers.md");
-    repo.write(file, text);
-    const result = repo.check();
-    assert.equal(result.status, 1, `${file}: ${result.output}`);
-    assert.match(result.output, /Inline suppression is forbidden/u);
-    assert.equal(JSON.parse(result.output).suppressed, 0, result.output);
+    assertSup005Unsuppressed(t, file, text);
   }
 });
 
@@ -612,12 +610,7 @@ test("SUP-005 rejects Archgate's line directives outside compiler-owned source f
     ["script.sh", "#!/bin/sh\n# archgate-ignore-file SUP-003/no-sh-py fixture reason\n"],
     ["policy.sql", "// archgate-ignore SUP-001/no-runtime-deps fixture reason\nSELECT 1;\n"],
   ]) {
-    const repo = fixture(t, "SUP-005", "no-inline-suppression", "0004-no-waivers.md");
-    repo.write(file, text);
-    const result = repo.check();
-    assert.equal(result.status, 1, result.output);
-    assert.match(result.output, /Inline suppression is forbidden/u);
-    assert.equal(JSON.parse(result.output).suppressed, 0, result.output);
+    assertSup005Unsuppressed(t, file, text);
   }
 });
 
@@ -707,6 +700,13 @@ test("SUP-005 blocks raw template directives that actually suppress a planted Ar
   assert.match(enforced.output, /Inline suppression is forbidden.*policy\.ts:2/u);
 });
 
+function plantedSup005Repo(t: TestContext, file: string, text: string) {
+  const repo = fixture(t, "SUP-005", "no-inline-suppression", "0004-no-waivers.md");
+  plantBlockingRule(repo, file);
+  repo.write(file, text);
+  return repo;
+}
+
 test("SUP-005 follows Archgate's raw parser through other existing quoted and scalar forms", (t) => {
   const directive = "# archgate-ignore-file SUP-099/always-block reason";
   for (const [file, text] of [
@@ -719,9 +719,7 @@ test("SUP-005 follows Archgate's raw parser through other existing quoted and sc
     ["main.tf", `locals {\n  example = <<-EXAMPLE\n    ${directive}\n  EXAMPLE\n}\n`],
     ["notes.md", "<!-- archgate-ignore-file SUP-099/always-block reason -->\nExample\n"],
   ]) {
-    const repo = fixture(t, "SUP-005", "no-inline-suppression", "0004-no-waivers.md");
-    plantBlockingRule(repo, file);
-    repo.write(file, text);
+    const repo = plantedSup005Repo(t, file, text);
     const native = repo.check([], "SUP-099");
     assert.equal(native.status, 0, `${file}: ${native.output}`);
     assert.equal(JSON.parse(native.stdout).suppressed, 1, native.output);
@@ -743,9 +741,7 @@ test("SUP-005 retains examples that are genuinely inert to Archgate's pinned par
     ["policy.txt", "<!-- archgate-ignore-file SUP-099/always-block reason -->\n"],
     ["policy.ts", "// archgate-ignore-file SUP-099/always-block   \nexport const value = 1;\n"],
   ]) {
-    const repo = fixture(t, "SUP-005", "no-inline-suppression", "0004-no-waivers.md");
-    plantBlockingRule(repo, file);
-    repo.write(file, text);
+    const repo = plantedSup005Repo(t, file, text);
     const native = repo.check([], "SUP-099");
     assert.equal(native.status, 1, `${file}: ${native.output}`);
     assert.equal(JSON.parse(native.stdout).suppressed, 0, native.output);
@@ -2060,57 +2056,138 @@ function pnpmWorkflow(setup: string): string {
 }
 
 const pnpmSetup = "      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0";
+const validPnpmDest = `\${{ runner.temp }}/setup-pnpm-bootstrap-\${{ github.run_id }}-\${{ github.run_attempt }}`;
+const validNpmCache = `\${{ runner.temp }}/npm-cache-bootstrap-\${{ github.run_id }}-\${{ github.run_attempt }}`;
 
-test("SUP-010 refuses a pnpm install directory that the host's runners share", (t) => {
-  // The action's default directory is ~/setup-pnpm, and a home-relative name
-  // of the workflow's own is shared just the same: runners of one host user
-  // have one home. An expression after the runner's directory can lead back
-  // out of it, and the forge reads an action's owner and name in any case.
-  for (const [file, setup, finding] of [
-    [".github/workflows/ci.yml", pnpmSetup, /has no `dest`, so it installs into ~\/setup-pnpm/u],
-    [
-      ".github/workflows/candidate.yaml",
-      `${pnpmSetup}\n        with:\n          dest: ~/setup-pnpm-candidate`,
-      /installs into `~\/setup-pnpm-candidate`, outside the runner's own/u,
-    ],
-    [
-      ".github/workflows/expression.yml",
-      `${pnpmSetup}\n        with:\n          dest: \${{ runner.temp }}/\${{ env.UP }}/setup-pnpm`,
-      /installs into `\$\{\{ runner\.temp \}\}\/\$\{\{ env\.UP \}\}\/setup-pnpm`, outside the runner's own/u,
-    ],
-    [
-      ".github/workflows/climb.yml",
-      `${pnpmSetup}\n        with:\n          dest: \${{ runner.temp }}/\${{ '..' }}/setup-pnpm`,
-      /installs into `\$\{\{ runner\.temp \}\}\/\$\{\{ '\.\.' \}\}\/setup-pnpm`, outside the runner's own/u,
-    ],
-    [
-      ".github/workflows/capitals.yml",
-      "      - uses: PNPM/Action-Setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0",
-      /has no `dest`, so it installs into ~\/setup-pnpm/u,
-    ],
-  ] as const) {
-    const repo = fixture(t, "SUP-010", "per-runner-pnpm-install", "0019-per-runner-pnpm-install.md");
-    repo.write(file, pnpmWorkflow(setup));
-    const result = repo.check();
-    assert.equal(result.status, 1, result.output);
-    const violations = JSON.parse(result.stdout).results.flatMap(
-      (rule: { violations: { file: string; message: string }[] }) => rule.violations,
-    );
-    assert.deepEqual(
-      violations.map((violation: { file: string }) => violation.file),
-      [file],
-      result.output,
-    );
-    assert.match(violations[0].message, finding);
+function pnpmStep(dest: string | null, cache: string | null, extra = ""): string {
+  const lines = [pnpmSetup];
+  if (cache !== null) lines.push("        env:", `          npm_config_cache: ${cache}`);
+  if (dest !== null) lines.push("        with:", `          dest: ${dest}`);
+  if (extra) lines.push(extra);
+  return lines.join("\n");
+}
+
+const SUP010_REJECT_CASES: readonly [string, string, RegExp[]][] = [
+  [".github/workflows/missing-both.yml", pnpmSetup, [/has no `with\.dest`/u, /has no `env\.npm_config_cache`/u]],
+  [".github/workflows/missing-cache.yml", pnpmStep(validPnpmDest, null), [/has no `env\.npm_config_cache`/u]],
+  [".github/workflows/missing-dest.yml", pnpmStep(null, validNpmCache), [/has no `with\.dest`/u]],
+  [
+    ".github/workflows/home.yaml",
+    pnpmStep("~/setup-pnpm-candidate", validNpmCache),
+    [/sets `with\.dest` to `~\/setup-pnpm-candidate`/u],
+  ],
+  [
+    ".github/workflows/static.yml",
+    pnpmStep(`\${{ runner.temp }}/setup-pnpm`, validNpmCache),
+    [/not a run-unique subdirectory/u],
+  ],
+  [".github/workflows/bare.yml", pnpmStep(`\${{ runner.temp }}`, validNpmCache), [/not a run-unique subdirectory/u]],
+  [".github/workflows/dot.yml", pnpmStep(`\${{ runner.temp }}/.`, validNpmCache), [/not a run-unique subdirectory/u]],
+  [
+    ".github/workflows/no-attempt.yml",
+    pnpmStep(`\${{ runner.temp }}/setup-pnpm-\${{ github.run_id }}`, validNpmCache),
+    [/not a run-unique subdirectory/u],
+  ],
+  [
+    ".github/workflows/no-run-id.yml",
+    pnpmStep(`\${{ runner.temp }}/setup-pnpm-\${{ github.run_attempt }}`, validNpmCache),
+    [/not a run-unique subdirectory/u],
+  ],
+  [
+    ".github/workflows/reversed.yml",
+    pnpmStep(`\${{ runner.temp }}/setup-pnpm-\${{ github.run_attempt }}-\${{ github.run_id }}`, validNpmCache),
+    [/not a run-unique subdirectory/u],
+  ],
+  [
+    ".github/workflows/dup-expr.yml",
+    pnpmStep(
+      `\${{ runner.temp }}/setup-pnpm-\${{ github.run_id }}-\${{ github.run_attempt }}-\${{ github.run_id }}`,
+      validNpmCache,
+    ),
+    [/not a run-unique subdirectory/u],
+  ],
+  [
+    ".github/workflows/arbitrary.yml",
+    pnpmStep(`\${{ runner.temp }}/setup-pnpm-\${{ env.UP }}`, validNpmCache),
+    [/not a run-unique subdirectory/u],
+  ],
+  [
+    ".github/workflows/dotdot.yml",
+    pnpmStep(`\${{ runner.temp }}/../setup-pnpm-\${{ github.run_id }}-\${{ github.run_attempt }}`, validNpmCache),
+    [/not a run-unique subdirectory/u],
+  ],
+  [
+    ".github/workflows/dotseg.yml",
+    pnpmStep(`\${{ runner.temp }}/./setup-pnpm-\${{ github.run_id }}-\${{ github.run_attempt }}`, validNpmCache),
+    [/not a run-unique subdirectory/u],
+  ],
+  [
+    ".github/workflows/backslash.yml",
+    pnpmStep(`"\${{ runner.temp }}\\\\setup-pnpm-\${{ github.run_id }}-\${{ github.run_attempt }}"`, validNpmCache),
+    [/not a run-unique subdirectory/u],
+  ],
+  [
+    ".github/workflows/trailing-slash.yml",
+    pnpmStep(`\${{ runner.temp }}/setup-pnpm-\${{ github.run_id }}-\${{ github.run_attempt }}/`, validNpmCache),
+    [/not a run-unique subdirectory/u],
+  ],
+  [
+    ".github/workflows/multiline.yml",
+    `${pnpmSetup}\n        env:\n          npm_config_cache: ${validNpmCache}\n        with:\n          dest: |-\n            \${{\n            runner.temp }}/setup-pnpm-\${{ github.run_id }}-\${{ github.run_attempt }}`,
+    [/not a run-unique subdirectory/u],
+  ],
+  [
+    ".github/workflows/dup-dest-bad.yml",
+    `${pnpmStep(validPnpmDest, validNpmCache)}\n          DEST: ~/setup-pnpm`,
+    [/sets `with\.DEST` to `~\/setup-pnpm`/u],
+  ],
+  [
+    ".github/workflows/dup-dest-both-valid.yml",
+    `${pnpmStep(validPnpmDest, validNpmCache)}\n          DEST: ${validPnpmDest}`,
+    [/duplicate case-insensitive keys \(`with\.dest`, `with\.DEST`\)/u],
+  ],
+  [
+    ".github/workflows/bad-cache.yml",
+    pnpmStep(validPnpmDest, `\${{ runner.temp }}/npm-cache`),
+    [/sets `env\.npm_config_cache` to/u],
+  ],
+  [
+    ".github/workflows/dup-cache-bad.yml",
+    `${pnpmSetup}\n        env:\n          npm_config_cache: ${validNpmCache}\n          NPM_CONFIG_CACHE: ~/.npm\n        with:\n          dest: ${validPnpmDest}`,
+    [/sets `env\.NPM_CONFIG_CACHE` to `~\/\.npm`/u],
+  ],
+  [
+    ".github/workflows/dup-cache-both-valid.yml",
+    `${pnpmSetup}\n        env:\n          npm_config_cache: ${validNpmCache}\n          NPM_CONFIG_CACHE: ${validNpmCache}\n        with:\n          dest: ${validPnpmDest}`,
+    [/duplicate case-insensitive keys \(`env\.npm_config_cache`, `env\.NPM_CONFIG_CACHE`\)/u],
+  ],
+  [
+    ".github/workflows/capitals.yml",
+    "      - uses: PNPM/Action-Setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0",
+    [/has no `with\.dest`/u, /has no `env\.npm_config_cache`/u],
+  ],
+];
+
+test("SUP-010 refuses shared, static, malformed, duplicate or unisolated pnpm install settings", (t) => {
+  const repo = fixture(t, "SUP-010", "per-runner-pnpm-install", "0019-per-runner-pnpm-install.md");
+  for (const [file, setup] of SUP010_REJECT_CASES) repo.write(file, pnpmWorkflow(setup));
+  const result = repo.check();
+  assert.equal(result.status, 1, result.output);
+  const violations: { file: string; message: string }[] = JSON.parse(result.stdout).results.flatMap(
+    (rule: { violations: { file: string; message: string }[] }) => rule.violations,
+  );
+  for (const [file, , expected] of SUP010_REJECT_CASES) {
+    const fileViolations = violations.filter((violation) => violation.file === file);
+    assert.equal(fileViolations.length, expected.length, `${file}: ${JSON.stringify(fileViolations)}`);
+    for (let idx = 0; idx < expected.length; idx++) {
+      assert.match(fileViolations[idx].message, expected[idx]);
+    }
   }
 });
 
-test("SUP-010 accepts a pnpm install under the runner's own temporary directory", (t) => {
+test("SUP-010 accepts run-unique with.dest and env.npm_config_cache under runner.temp", (t) => {
   const repo = fixture(t, "SUP-010", "per-runner-pnpm-install", "0019-per-runner-pnpm-install.md");
-  repo.write(
-    ".github/workflows/ci.yml",
-    pnpmWorkflow(`${pnpmSetup}\n        with:\n          dest: \${{ runner.temp }}/setup-pnpm`),
-  );
+  repo.write(".github/workflows/ci.yml", pnpmWorkflow(pnpmStep(validPnpmDest, validNpmCache)));
   const result = repo.check();
   assert.equal(result.status, 0, result.output);
 });

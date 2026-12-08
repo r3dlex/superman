@@ -10,27 +10,27 @@ Source: docs/adr/0019-per-runner-pnpm-install.md
 
 ## Context
 
-`pnpm/action-setup` installs pnpm into its `dest` input, which defaults to `~/setup-pnpm`. Self-hosted runners that run as one host user share that home. On 2026-11-29 one runner's job reinstalled `~/setup-pnpm` while another runner's job was spawning the pnpm inside it, and the nightly failed with `ENOENT`. A home-relative directory of the workflow's own is shared the same way.
+`pnpm/action-setup` installs pnpm into its `dest` input, which defaults to `~/setup-pnpm`, and spawns `npm`, whose cache defaults to `~/.npm`. Self-hosted runners that run as one host user share that home: on 2026-11-29 one runner's job reinstalled `~/setup-pnpm` while another runner's job was spawning the pnpm inside it, failing the nightly with `ENOENT`, and on 2026-12-08 both shared `_work/_temp` collisions (`ENOTEMPTY`) and root-owned or contended `~/.npm/_cacache` (`EACCES` on `r3dlex-linux-arm64-1`) failed `pnpm/action-setup` with self-installer exit 243. A home-relative or static temporary directory collides the same way across concurrent jobs and intra-run jobs (`bootstrap` vs `g6-slow`).
 
 ## Decision
 
-Every `pnpm/action-setup` step in `.github/workflows/` sets `dest:` to `${{ runner.temp }}` or a directory under it. The runner owns that directory and empties it at the start and end of every job.
+Every `pnpm/action-setup` step in `.github/workflows/` sets BOTH `with.dest` and `env.npm_config_cache` to a non-empty, non-`.` / non-`..` subdirectory under `${{ runner.temp }}` ending in `-${{ github.run_id }}-${{ github.run_attempt }}` (including the job slug in `ci.yml`, e.g. `setup-pnpm-bootstrap-${{ github.run_id }}-${{ github.run_attempt }}` and `npm-cache-bootstrap-${{ github.run_id }}-${{ github.run_attempt }}`). That keeps concurrent jobs on hosts sharing one `_work` root, intra-run jobs, and runners sharing a host home off each other's install and npm cache.
 
 ## Do's and Don'ts
 
-- Do set `dest: ${{ runner.temp }}/setup-pnpm` under the step's `with:`, or another directory under `${{ runner.temp }}`.
-- Don't leave `dest` out: the default `~/setup-pnpm` is shared.
-- Don't install under `~` or under a fixed host path, and don't follow `${{ runner.temp }}` with a `..` segment or another expression that can lead out of it.
+- Do set `with.dest` to `${{ runner.temp }}/setup-pnpm-<job>-${{ github.run_id }}-${{ github.run_attempt }}` and `env.npm_config_cache` to `${{ runner.temp }}/npm-cache-<job>-${{ github.run_id }}-${{ github.run_attempt }}` on every `pnpm/action-setup` step.
+- Don't leave `with.dest` or `env.npm_config_cache` out: defaults (`~/setup-pnpm` and `~/.npm`) are shared across runners of the host user and exposed to root-owned `~/.npm` `EACCES`.
+- Don't use bare `${{ runner.temp }}`, a static directory like `${{ runner.temp }}/setup-pnpm`, a partial/reversed/duplicate run suffix, backslashes, trailing slashes, `.` or `..` segments, multiline expressions, duplicate case-insensitive keys (`dest`/`DEST`, `npm_config_cache`/`NPM_CONFIG_CACHE`), or any expression other than `runner.temp`, `github.run_id`, and `github.run_attempt`.
 
 ## Consequences
 
 ### Positive
 
-- A job's pnpm cannot be replaced by another job that runs on the same host at the same time.
+- A job's pnpm install and npm self-installer cache cannot collide with another job on the same host (including shared `_work` roots and intra-run `bootstrap` vs `g6-slow`) or fail on root-owned `~/.npm`.
 
 ### Negative
 
-- Every job downloads pnpm again.
+- Every job downloads pnpm into a fresh install directory and fresh npm cache.
 
 ### Risks
 
@@ -38,7 +38,7 @@ Every `pnpm/action-setup` step in `.github/workflows/` sets `dest:` to `${{ runn
 
 ## Compliance and Enforcement
 
-Rule `per-runner-pnpm-install` reads each scoped workflow as YAML and reports every `pnpm/action-setup` step, its owner and name matched in any case, whose `with.dest` is missing, is not a string, does not start at `${{ runner.temp }}`, or follows it with a `..` segment or a further expression. It is active from its introduction: `ci.yml` and `deno-candidate.yml` both install pnpm.
+Rule `per-runner-pnpm-install` reads each scoped workflow as YAML and reports every `pnpm/action-setup` step (its owner and name matched in any case) whose `with.dest` or `env.npm_config_cache` (each matched case-insensitively, refusing duplicate case-insensitive keys) is missing, is not a string, or is not a non-empty, non-`.` / non-`..` subdirectory under `${{ runner.temp }}` ending in `-${{ github.run_id }}-${{ github.run_attempt }}` with only horizontal whitespace inside expressions (refusing static paths, bare `${{ runner.temp }}`, partial/reversed/duplicate or arbitrary expressions, traversal segments, backslashes, trailing slashes, and multiline expressions). It is active on `.github/workflows/ci.yml`, which is the active workflow installing pnpm (`deno-candidate.yml` was retired).
 
 ## References
 
