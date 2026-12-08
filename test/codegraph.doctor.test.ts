@@ -1204,6 +1204,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     const enoentProbe = await probeCodegraphMcpSession({ repoPath: fxVer.root, env: {}, host: enoentProbeHost });
     expect(enoentProbe.ok).toBe(false);
     expect(enoentProbe.instructionsIgnored).toBe(false);
+    expect(enoentProbe.reason).toBe('executable "codegraph" not found');
 
     const { host: throwProbeHost } = makeFakeHost(
       [
