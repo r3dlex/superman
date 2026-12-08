@@ -15,7 +15,7 @@ afterAll(() => {
 });
 
 const USAGE =
-  "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--broad-audit] [--release-revision <sha>] | next | claim <ticket> [--release|--reclaim] | skills sync [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
+  "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--broad-audit] [--release-revision <sha>] | next | claim <ticket> [--release|--reclaim] | skills sync [--harness claude|codex|opencode] [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
 
 test("--version prints the reviewed version and exits 0", async () => {
   expect(await run(["--version"])).toEqual({ code: 0, stdout: "superman 0.0.0\n", stderr: "" });
@@ -262,6 +262,15 @@ test("invalid claim, next, and skills argument shapes print the usage and exit 2
   expect(await run(["claim", "08", "09"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
   expect(await run(["skills"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
   expect(await run(["skills", "sync", "--unknown"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
+  expect(await run(["skills", "sync", "--unknown", "claude"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
+  expect(await run(["skills", "sync", "--copy", "--copy"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
+  expect(await run(["skills", "sync", "--harness"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
+  expect(await run(["skills", "sync", "--harness", "unknown"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
+  expect(await run(["skills", "sync", "--harness", "claude", "--harness", "codex"])).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: USAGE,
+  });
   expect(await run(["skills", "lock"])).toEqual({ code: 2, stdout: "", stderr: USAGE });
   expect(await run(["skills", "lock", "--wrong", "a".repeat(40)])).toEqual({ code: 2, stdout: "", stderr: USAGE });
   expect(await run(["skills", "lock", "--pocock", "a".repeat(40), "extra"])).toEqual({

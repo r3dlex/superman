@@ -385,10 +385,14 @@ test("skills sync --copy writes byte-identical configured skills to .agents/skil
   const preservedOverlay = join(root, ".agents", "skills", "ship", "SKILL.md");
   const staleInTdd = join(root, ".agents", "skills", "tdd", "stale.md");
   mkdirSync(dirname(staleForbidden), { recursive: true });
-  mkdirSync(dirname(preservedOverlay), { recursive: true });
   mkdirSync(dirname(staleInTdd), { recursive: true });
+  const canonicalShip = readFileSync(join(root, "skills", "ship", "SKILL.md"), "utf8");
+  for (const name of OVERLAY_SKILLS) {
+    const dest = join(root, ".agents", "skills", name, "SKILL.md");
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, readFileSync(join(root, "skills", name, "SKILL.md"), "utf8"));
+  }
   writeFileSync(staleForbidden, "stale forbidden skill\n");
-  writeFileSync(preservedOverlay, "overlay copy\n");
   writeFileSync(staleInTdd, "old file\n");
 
   const fake = fakeGitHost({ [POCOCK_SHA]: upstream });
@@ -396,7 +400,7 @@ test("skills sync --copy writes byte-identical configured skills to .agents/skil
   expect(result.code, result.stderr).toBe(0);
   expect(existsSync(staleForbidden)).toBe(false);
   expect(existsSync(staleInTdd)).toBe(false);
-  expect(readFileSync(preservedOverlay, "utf8")).toBe("overlay copy\n");
+  expect(readFileSync(preservedOverlay, "utf8")).toBe(canonicalShip);
   expect(readFileSync(join(root, ".agents", "skills", "tdd", "SKILL.md"), "utf8")).toBe(
     upstream["skills/engineering/tdd/SKILL.md"],
   );

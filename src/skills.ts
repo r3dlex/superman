@@ -1,4 +1,4 @@
-// `superman skills sync [--copy] | lock --pocock <sha> | verify [--ci]`
+// `superman skills sync [--harness claude|codex|opencode] [--copy] | lock --pocock <sha> | verify [--ci]`
 // (spec §5.2, §5.3, §5.6, §12.1). Orchestrates upstream fetch, settings/lock
 // writes, copy fallback, and local/CI verification while delegating policy and
 // drift checks to `src/skills-policy.ts`.
@@ -6,8 +6,15 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { loadConfigOrFail, type SkillsConfig, type SupermanConfig } from "./config.ts";
-import { type ExecHost, exec } from "./exec.ts";
+import { type ExecHost, exec, hostRuntimeIdentity } from "./exec.ts";
 import { parseLsTreeZ, type TreeEntry } from "./git.ts";
+import {
+  buildClaudeSettings,
+  buildCodexConfigToml,
+  buildOpenCodeConfig,
+  type Harness,
+  resolveOnDiskSkillsDir,
+} from "./harness.ts";
 import { asObject } from "./json.ts";
 import type { Lock } from "./lock.ts";
 import {
@@ -22,6 +29,7 @@ import {
   inspectDirectoryRoot,
   inspectNestedDirectory,
   inspectOptionalRegularFile,
+  isCommitSha,
   isSafeRelativeSkillPath,
   loadMarketplace,
   type Marketplace,
@@ -34,10 +42,10 @@ import {
   sha256Bytes,
   sortedRecord,
   validateSkillsConfig,
+  walkRegularFiles,
 } from "./skills-policy.ts";
 
 const POCOCK_GIT_URL = "https://github.com/mattpocock/skills.git";
-const SHA_PATTERN = /^[a-f0-9]{40}$/u;
 const GIT_TIMEOUT_MS = 30_000;
 const ALLOWED_TREE_MODES = new Set(["100644", "100755"]);
 const LOCAL_DRIFT_NOTE = "skills verify: note: local drift warning does not waive full pre-PR/CI gate G7";
@@ -48,7 +56,12 @@ type SkillsOptions = {
   env?: Record<string, string | undefined>;
 };
 
-export type SkillsSyncOptions = SkillsOptions & { copy: boolean };
+export type SkillsSyncOptions = SkillsOptions & {
+  copy: boolean;
+  harness?: Harness;
+  releaseRoot?: string;
+  moduleUrl?: string;
+};
 export type SkillsLockOptions = SkillsOptions & { pocockSha: string };
 export type SkillsVerifyOptions = SkillsOptions & { ci: boolean };
 export type SkillsResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
@@ -79,11 +92,14 @@ async function runSkillsCommand(label: string, action: () => Promise<SkillsResul
   }
 }
 
-function writeJsonFileIfChanged(path: string, value: unknown): void {
-  const next = `${JSON.stringify(value, null, 2)}\n`;
+function writeTextFileIfChanged(path: string, next: string): void {
   if (existsSync(path) && readFileSync(path, "utf8") === next) return;
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, next);
+}
+
+function writeJsonFileIfChanged(path: string, value: unknown): void {
+  writeTextFileIfChanged(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
 function requireSkillsConfig(cwd: string): { config: SupermanConfig; skills: SkillsConfig } {
@@ -176,22 +192,97 @@ async function fetchUpstreamPocock(
   }
 }
 
-function buildClaudeSettings(cwd: string, skills: SkillsConfig, marketplaceName: string): Record<string, unknown> {
-  const settingsPath = resolve(cwd, ".claude", "settings.json");
-  const settingsState = inspectOptionalRegularFile(settingsPath, ".claude/settings.json");
-  assertValidRoot(settingsState);
-  const existing = settingsState.state === "file" ? readJsonObject(settingsPath, ".claude/settings.json") : {};
-  const marketplaces = { ...(asObject(existing.extraKnownMarketplaces) ?? {}) };
-  marketplaces[marketplaceName] = { source: { source: "github", repo: skills.catalog.repo } };
-  const enabledPlugins = { ...(asObject(existing.enabledPlugins) ?? {}) };
-  enabledPlugins[`pocock@${marketplaceName}`] = true;
-  enabledPlugins[`superman@${marketplaceName}`] = true;
+type BufferedOverlayCopy = {
+  names: string[];
+  files: Record<string, Buffer>;
+  lockHashes: Record<string, string>;
+};
 
-  return {
-    ...existing,
-    extraKnownMarketplaces: marketplaces,
-    enabledPlugins,
-  };
+type HarnessSyncPlan = {
+  write?: { path: string; content: string };
+  overlayCopy?: BufferedOverlayCopy;
+};
+
+function bufferOverlayCopy(skillsDir: string, names: readonly string[]): BufferedOverlayCopy {
+  const files: Record<string, Buffer> = {};
+  const lockHashes: Record<string, string> = {};
+  for (const name of names) {
+    const walked = walkRegularFiles(join(skillsDir, name), name);
+    if (walked.issues.length) throw new SkillsFailure(walked.issues.join("\n"), 1);
+    for (const rel of walked.files) {
+      const bytes = readFileSync(join(skillsDir, rel));
+      files[rel] = bytes;
+      lockHashes[`skills/${rel}`] = sha256Bytes(bytes);
+    }
+  }
+  return { names: [...names], files, lockHashes: sortedRecord(lockHashes) };
+}
+
+function prepareOpenCodeSyncPlan(options: SkillsSyncOptions, skills: SkillsConfig): HarnessSyncPlan {
+  const required = [...skills.overlay];
+  const skillsDir = resolveOnDiskSkillsDir({
+    releaseRoot: options.releaseRoot,
+    baseCwd: options.cwd,
+    moduleUrl: options.moduleUrl,
+    runtime: hostRuntimeIdentity(options.host),
+    requiredSkills: required,
+  });
+  if (options.copy) {
+    return { overlayCopy: bufferOverlayCopy(skillsDir, required) };
+  }
+  const jsoncState = inspectOptionalRegularFile(resolve(options.cwd, "opencode.jsonc"), "opencode.jsonc");
+  if (jsoncState.state !== "missing") {
+    throw new SkillsFailure(
+      jsoncState.state === "invalid"
+        ? jsoncState.issue
+        : "opencode.jsonc exists; migrate to JSON opencode.json before running skills sync",
+      1,
+    );
+  }
+  const configPath = resolve(options.cwd, "opencode.json");
+  const fileState = inspectOptionalRegularFile(configPath, "opencode.json");
+  assertValidRoot(fileState);
+  const existing = fileState.state === "file" ? readJsonObject(configPath, "opencode.json") : {};
+  const nextConfig = buildOpenCodeConfig(existing, skillsDir);
+  return { write: { path: configPath, content: `${JSON.stringify(nextConfig, null, 2)}\n` } };
+}
+
+function prepareHarnessSyncPlan(
+  options: SkillsSyncOptions,
+  skills: SkillsConfig,
+  marketplaceName: string,
+): HarnessSyncPlan {
+  const harness = options.harness ?? "claude";
+  if (harness === "claude") {
+    const settings = buildClaudeSettings(options.cwd, skills, marketplaceName);
+    return {
+      write: {
+        path: resolve(options.cwd, ".claude", "settings.json"),
+        content: `${JSON.stringify(settings, null, 2)}\n`,
+      },
+    };
+  }
+  if (harness === "codex") {
+    assertValidRoot(inspectDirectoryRoot(resolve(options.cwd, ".codex"), ".codex"));
+    const configPath = resolve(options.cwd, ".codex", "config.toml");
+    const fileState = inspectOptionalRegularFile(configPath, ".codex/config.toml");
+    assertValidRoot(fileState);
+    const existingText = fileState.state === "file" ? readFileSync(configPath, "utf8") : undefined;
+    const content = buildCodexConfigToml(existingText, { marketplaceName, catalogRepo: skills.catalog.repo });
+    return { write: { path: configPath, content } };
+  }
+  return prepareOpenCodeSyncPlan(options, skills);
+}
+
+function writeBufferedOverlaySkills(targetRoot: string, overlayCopy: BufferedOverlayCopy): void {
+  for (const name of overlayCopy.names) {
+    rmSync(join(targetRoot, name), { recursive: true, force: true });
+  }
+  for (const [rel, content] of Object.entries(overlayCopy.files)) {
+    const destFile = join(targetRoot, rel);
+    mkdirSync(dirname(destFile), { recursive: true });
+    writeFileSync(destFile, content);
+  }
 }
 
 function copySkillsTree(cwd: string, skills: SkillsConfig, snapshot: UpstreamSnapshot): void {
@@ -222,16 +313,18 @@ type LockBuildInput = {
   sha: string;
   pocockHashes: Record<string, string>;
   existing: Lock | undefined;
+  overlayCopyHashes?: Record<string, string>;
 };
 
 function buildUpdatedLock(input: LockBuildInput): Lock {
   const scanned = scanCanonicalOverlayTree(input.cwd, input.skills.overlay, false);
   if (scanned.issues.length) throw new SkillsFailure(scanned.issues.join("\n"), 1);
-  const overlay = scanned.present
+  const overlayFiles = scanned.present ? scanned.hashes : input.overlayCopyHashes;
+  const overlay = overlayFiles
     ? {
         repo: input.existing?.overlay.repo ?? input.skills.catalog.repo,
         version: input.existing?.overlay.version ?? "0.0.0",
-        files: scanned.hashes,
+        files: overlayFiles,
       }
     : (input.existing?.overlay ?? { repo: input.skills.catalog.repo, version: "0.0.0", files: {} });
   return {
@@ -272,10 +365,9 @@ function buildUpdatedCatalog(
 type PreparedSkills = {
   skills: SkillsConfig;
   marketplace: Marketplace | undefined;
+  marketplaceName: string;
   existingLock: Lock | undefined;
   snapshot: UpstreamSnapshot;
-  nextLock: Lock;
-  nextSettings: Record<string, unknown>;
 };
 
 async function prepareSkillsOutputs(
@@ -288,7 +380,6 @@ async function prepareSkillsOutputs(
   const { config, skills } = requireSkillsConfig(options.cwd);
   validateSkillsConfig(skills);
   extraPrecheck?.();
-  assertValidRoot(inspectDirectoryRoot(resolve(options.cwd, ".claude"), ".claude"));
   const marketplace = loadMarketplace(options.cwd);
   if (isCatalogRepository(config, skills) && !marketplace) {
     throw new SkillsFailure(".claude-plugin/marketplace.json is missing", 1);
@@ -300,15 +391,7 @@ async function prepareSkillsOutputs(
     ? { ...skills, catalog: { ...skills.catalog, pocockSha: sha } }
     : skills;
   const marketplaceName = marketplace?.name ?? defaultMarketplaceName(effectiveSkills.catalog.repo);
-  const nextLock = buildUpdatedLock({
-    cwd: options.cwd,
-    skills: effectiveSkills,
-    sha,
-    pocockHashes: snapshot.hashes,
-    existing: existingLock,
-  });
-  const nextSettings = buildClaudeSettings(options.cwd, effectiveSkills, marketplaceName);
-  return { skills: effectiveSkills, marketplace, existingLock, snapshot, nextLock, nextSettings };
+  return { skills: effectiveSkills, marketplace, marketplaceName, existingLock, snapshot };
 }
 
 export async function runSkillsSync(options: SkillsSyncOptions): Promise<SkillsResult> {
@@ -327,9 +410,23 @@ export async function runSkillsSync(options: SkillsSyncOptions): Promise<SkillsR
         return { code: 1, stdout: "", stderr: `${catalogIssues.map((line) => `skills sync: ${line}`).join("\n")}\n` };
       }
     }
-    writeJsonFileIfChanged(resolve(options.cwd, ".claude", "settings.json"), prepared.nextSettings);
-    writeJsonFileIfChanged(resolve(options.cwd, "superman.lock.json"), prepared.nextLock);
-    if (options.copy) copySkillsTree(options.cwd, prepared.skills, prepared.snapshot);
+    const plan = prepareHarnessSyncPlan(options, prepared.skills, prepared.marketplaceName);
+    const nextLock = buildUpdatedLock({
+      cwd: options.cwd,
+      skills: prepared.skills,
+      sha: prepared.skills.catalog.pocockSha,
+      pocockHashes: prepared.snapshot.hashes,
+      existing: prepared.existingLock,
+      overlayCopyHashes: plan.overlayCopy?.lockHashes,
+    });
+    if (plan.write) writeTextFileIfChanged(plan.write.path, plan.write.content);
+    writeJsonFileIfChanged(resolve(options.cwd, "superman.lock.json"), nextLock);
+    if (options.copy) {
+      copySkillsTree(options.cwd, prepared.skills, prepared.snapshot);
+      if (plan.overlayCopy) {
+        writeBufferedOverlaySkills(resolve(options.cwd, ".agents", "skills"), plan.overlayCopy);
+      }
+    }
     const count = Object.keys(prepared.snapshot.hashes).length;
     return {
       code: 0,
@@ -341,12 +438,20 @@ export async function runSkillsSync(options: SkillsSyncOptions): Promise<SkillsR
 
 export async function runSkillsLock(options: SkillsLockOptions): Promise<SkillsResult> {
   return runSkillsCommand("skills lock", async () => {
-    if (!SHA_PATTERN.test(options.pocockSha)) {
+    if (!isCommitSha(options.pocockSha)) {
       throw new SkillsFailure("--pocock must be a 40-character lowercase hex commit SHA", 2);
     }
     const prepared = await prepareSkillsOutputs(options, options.pocockSha);
 
     // Prepare every output in memory before writing so failures never leave partial state.
+    const nextLock = buildUpdatedLock({
+      cwd: options.cwd,
+      skills: prepared.skills,
+      sha: options.pocockSha,
+      pocockHashes: prepared.snapshot.hashes,
+      existing: prepared.existingLock,
+    });
+    const nextSettings = buildClaudeSettings(options.cwd, prepared.skills, prepared.marketplaceName);
     const configPath = resolve(options.cwd, "superman.config.json");
     const rawConfig = readJsonObject(configPath, "superman.config.json");
     const rawSkills = { ...(rawConfig.skills as Record<string, unknown>) };
@@ -361,8 +466,8 @@ export async function runSkillsLock(options: SkillsLockOptions): Promise<SkillsR
 
     writeJsonFileIfChanged(configPath, rawConfig);
     if (nextCatalog) writeJsonFileIfChanged(resolve(options.cwd, ".claude-plugin", "marketplace.json"), nextCatalog);
-    writeJsonFileIfChanged(resolve(options.cwd, ".claude", "settings.json"), prepared.nextSettings);
-    writeJsonFileIfChanged(resolve(options.cwd, "superman.lock.json"), prepared.nextLock);
+    writeJsonFileIfChanged(resolve(options.cwd, ".claude", "settings.json"), nextSettings);
+    writeJsonFileIfChanged(resolve(options.cwd, "superman.lock.json"), nextLock);
     const count = Object.keys(prepared.snapshot.hashes).length;
     return { code: 0, stdout: `skills lock: pinned pocock ${options.pocockSha} (${count} files)\n`, stderr: "" };
   });
