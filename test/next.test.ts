@@ -685,3 +685,37 @@ test("next isolates spec-scoped claims across specs, encodes baseBranch in forge
   expect(parseClaimFilename("00.json")).toBeUndefined();
   expect(parseClaimFilename("9007199254740992.json")).toBeUndefined();
 });
+
+test("next accepts Status: open with derived readiness across numeric, spec, and unsatisfied blockers", async () => {
+  const { root, common } = nextFixture();
+  const host = fakeHost(
+    routesFor(common, {
+      baseTickets: {
+        ".scratch/superman-v0/issues/01-done.md": "# 01: Done\n\n**Blocked by:** none\n\n**Status:** resolved\n",
+        ".scratch/superman-v0/issues/02-done.md": "# 02: Done 2\n\n**Blocked by:** 01\n\n**Status:** resolved\n",
+        ".scratch/superman-v0/issues/03-open-none.md": "# 03: Open none\n\n**Blocked by:** none\n\n**Status:** open\n",
+        ".scratch/superman-v0/issues/04-open-multi-num.md":
+          "# 04: Open multi\n\n**Blocked by:** 01, 02\n\n**Status:** Open\n",
+        ".scratch/superman-v0/issues/05-open-spec-ok.md":
+          "# 05: Open spec ok\n\n**Blocked by:** 01, spec/superman-v0-act\n\n**Status:** open\n",
+        ".scratch/superman-v0/issues/06-open-blocked-num.md":
+          "# 06: Open blocked num\n\n**Blocked by:** 03\n\n**Status:** open\n",
+        ".scratch/superman-v0/issues/07-open-blocked-spec.md":
+          "# 07: Open blocked spec\n\n**Blocked by:** spec/superman-v0-unmerged\n\n**Status:** open\n",
+        ".scratch/superman-v0/issues/08-open-missing-blocked.md": "# 08: Open missing blocked\n\n**Status:** open\n",
+      },
+      closedPrs: [{ merged_at: "2026-12-06T00:00:00Z", head: { ref: "spec/superman-v0-act" } }],
+    }),
+  );
+
+  const result = await run(["next"], { cwd: root, host, env: { PATH: "/bin" } });
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stdout).toBe(
+    [
+      "03 .scratch/superman-v0/issues/03-open-none.md — 03: Open none",
+      "04 .scratch/superman-v0/issues/04-open-multi-num.md — 04: Open multi",
+      "05 .scratch/superman-v0/issues/05-open-spec-ok.md — 05: Open spec ok",
+      "",
+    ].join("\n"),
+  );
+});
