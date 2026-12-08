@@ -145,6 +145,8 @@ const GROUP_PRECEDENCE: Record<ForceFullGroup, number> = {
   unclaimed: 12,
 };
 
+export type PathTouch = { path: string; tag: "changed" | "deleted" | "renamed-from" | "renamed-to" };
+
 /** Code-unit string comparator for locale-independent byte-stable sorting. */
 export function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;

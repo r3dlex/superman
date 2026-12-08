@@ -8,7 +8,7 @@ Q16/Q35 supersede the earlier accepted heuristic omission. Finer required-test s
 
 **Blocked by:** 12
 
-**Status:** blocked
+**Status:** resolved
 
 **Kind:** behavior
 

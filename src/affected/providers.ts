@@ -12,6 +12,7 @@ import {
 } from "../config.ts";
 import { matchesAny } from "../glob.ts";
 import { projectEdgeRefusal, verifyCompilerProjects } from "./compilerProjects.ts";
+import { createElixirProvider } from "./elixir.ts";
 import { compareText, expandChangedPaths, type PathTouch } from "./forceFull.ts";
 import { createMoonProvider } from "./moonProvider.ts";
 import { createNxProvider } from "./nxProvider.ts";
@@ -404,6 +405,7 @@ export function resolveProviders(
     ["moon", createMoonProvider()],
     ["nx", createNxProvider()],
     ["turbo", createTurboProvider()],
+    ["elixir", createElixirProvider()],
     ["glob", createGlobProvider()],
     ["ts", createTsProvider()],
   ]);
