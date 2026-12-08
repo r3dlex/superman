@@ -859,9 +859,9 @@ test("collectCopyDirDrift detects missing locked files, unmapped paths, symlinks
   writeFileSync(join(dir2, "target"), "x\n");
   symlinkSync(join(dir2, "target"), join(copy2, "tdd"));
   writeFileSync(join(copy2, "ship"), "regular file\n");
-  expect(collectCopyDirDrift(dir2, lock, skills, lockedDirs)).toContain(
-    ".agents/skills contains unconfigured skill: tdd",
-  );
+  const copy2Warnings = collectCopyDirDrift(dir2, lock, skills, lockedDirs);
+  expect(copy2Warnings).toContain(".agents/skills contains unconfigured skill: tdd");
+  expect(copy2Warnings).toContain(".agents/skills/ship is not a directory");
 
   rmSync(join(copy2, "tdd"));
   writeFileSync(join(copy2, "tdd"), "regular file\n");
@@ -889,6 +889,68 @@ test("collectCopyDirDrift passes with zero warnings on clean multi-skill copies"
   writeFileSync(join(cleanDir, ".agents", "skills", "pr", "SKILL.md"), "content-a\n");
   writeFileSync(join(cleanDir, ".agents", "skills", "tdd", "SKILL.md"), "content-a\n");
   expect(collectCopyDirDrift(cleanDir, cleanLock, cleanSkills, cleanLockedDirs)).toEqual([]);
+
+  // Copied overlay directories are verified against lock.overlay.files (missing, tampered, extra, symlink, non-dir).
+  mkdirSync(join(cleanDir, ".agents", "skills", "ship"), { recursive: true });
+  writeFileSync(join(cleanDir, ".agents", "skills", "ship", "SKILL.md"), "content-a\n");
+  expect(collectCopyDirDrift(cleanDir, cleanLock, cleanSkills, cleanLockedDirs)).toEqual([]);
+
+  // Deleting an entire copied overlay directory while another copied overlay remains is flagged as missing.
+  const multiOverlaySkills = baseSkills({ pocock: ["pr", "tdd"], overlay: ["ship", "adr-rule"] });
+  const multiOverlayLock = baseLock({
+    pocock: cleanLock.pocock,
+    overlay: {
+      repo: "r3dlex/superman",
+      version: "0.1.0",
+      files: { "skills/ship/SKILL.md": DIGEST_A, "skills/adr-rule/SKILL.md": DIGEST_A },
+    },
+  });
+  expect(collectCopyDirDrift(cleanDir, multiOverlayLock, multiOverlaySkills, cleanLockedDirs)).toEqual([
+    ".agents/skills is missing locked file: adr-rule/SKILL.md",
+  ]);
+
+  const badOverlayLock = baseLock({
+    pocock: cleanLock.pocock,
+    overlay: {
+      repo: "r3dlex/superman",
+      version: "0.1.0",
+      files: {
+        "skills/ship/SKILL.md": DIGEST_A,
+        "other/ignored.md": DIGEST_A,
+        "skills/unconfigured/SKILL.md": DIGEST_A,
+      },
+    },
+  });
+  expect(collectCopyDirDrift(cleanDir, badOverlayLock, cleanSkills, cleanLockedDirs)).toEqual([]);
+
+  writeFileSync(join(cleanDir, ".agents", "skills", "ship", "SKILL.md"), "tampered\n");
+  writeFileSync(join(cleanDir, ".agents", "skills", "ship", "extra.md"), "extra\n");
+  const overlayDrift = collectCopyDirDrift(cleanDir, cleanLock, cleanSkills, cleanLockedDirs);
+  expect(overlayDrift).toContain(".agents/skills differs from lock: ship/SKILL.md");
+  expect(overlayDrift).toContain(".agents/skills contains unexpected file: ship/extra.md");
+
+  // Symlinked overlay dir and unconfigured dir whose name appears in lock.overlay.files must NOT be verified as copied overlays.
+  const symOverlayCopy = makeDir();
+  mkdirSync(join(symOverlayCopy, ".agents", "skills", "tdd"), { recursive: true });
+  writeFileSync(join(symOverlayCopy, ".agents", "skills", "tdd", "SKILL.md"), "content-a\n");
+  const externalOverlay = makeDir();
+  symlinkSync(externalOverlay, join(symOverlayCopy, ".agents", "skills", "ship"));
+  mkdirSync(join(symOverlayCopy, ".agents", "skills", "rogue"), { recursive: true });
+  const rogueLock = baseLock({
+    overlay: {
+      repo: "r3dlex/superman",
+      version: "0.1.0",
+      files: { "skills/ship/SKILL.md": DIGEST_A, "skills/rogue/SKILL.md": DIGEST_A },
+    },
+  });
+  expect(
+    collectCopyDirDrift(
+      symOverlayCopy,
+      rogueLock,
+      baseSkills({ pocock: ["tdd"], overlay: ["ship"] }),
+      new Map([["tdd", "skills/engineering/tdd"]]),
+    ).sort(),
+  ).toEqual([".agents/skills contains unconfigured skill: rogue", ".agents/skills contains unconfigured skill: ship"]);
 });
 
 test("collectLockIssues enforces overlay.repo case-insensitively and validateSkillsConfig rejects pocock/overlay collisions", () => {

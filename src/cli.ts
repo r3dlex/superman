@@ -6,6 +6,7 @@ import { runDoctor } from "./doctor.ts";
 import type { ExecHost } from "./exec.ts";
 import { type GateStage, runStageGate } from "./gates/gateRunner.ts";
 import { preCommit } from "./gates/preCommit.ts";
+import { type Harness, parseHarness } from "./harness.ts";
 import { hookPreCommit } from "./hooks/preCommit.ts";
 import type { Http } from "./identity.ts";
 import { runMergeReady } from "./merge-ready.ts";
@@ -23,7 +24,7 @@ export type RunOptions = {
 export type RunResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
 
 const USAGE =
-  "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--broad-audit] [--release-revision <sha>] | next | claim <ticket> [--release|--reclaim] | skills sync [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
+  "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--broad-audit] [--release-revision <sha>] | next | claim <ticket> [--release|--reclaim] | skills sync [--harness claude|codex|opencode] [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
 const DAY = 86_400_000;
 
 async function guarded(label: string, action: () => Promise<RunResult>): Promise<RunResult> {
@@ -96,13 +97,42 @@ async function dispatchClaim(rest: readonly string[], options: RunOptions): Prom
   );
 }
 
+type SyncFlags = { copy: boolean; harness?: Harness };
+
+function parseSkillsSyncFlags(rest: readonly string[]): SyncFlags | undefined {
+  const flags: SyncFlags = { copy: false };
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index];
+    if (arg === "--copy" && !flags.copy) {
+      flags.copy = true;
+      continue;
+    }
+    if (arg === "--harness" && flags.harness === undefined) {
+      const parsed = parseHarness(rest[index + 1] ?? "");
+      if (!parsed) return undefined;
+      flags.harness = parsed;
+      index += 1;
+      continue;
+    }
+    return undefined;
+  }
+  return flags;
+}
+
 async function dispatchSkills(args: readonly string[], options: RunOptions): Promise<RunResult> {
   const sub = args[1];
   const rest = args.slice(2);
   if (sub === "sync") {
-    if (rest.some((argument) => argument !== "--copy")) return { code: 2, stdout: "", stderr: USAGE };
+    const parsed = parseSkillsSyncFlags(rest);
+    if (!parsed) return { code: 2, stdout: "", stderr: USAGE };
     return guarded("skills sync", () =>
-      runSkillsSync({ cwd: options.cwd, host: options.host, env: options.env, copy: rest.includes("--copy") }),
+      runSkillsSync({
+        cwd: options.cwd,
+        host: options.host,
+        env: options.env,
+        copy: parsed.copy,
+        harness: parsed.harness,
+      }),
     );
   }
   if (sub === "lock") {

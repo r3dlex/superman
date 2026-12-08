@@ -1,7 +1,7 @@
 // Policy, catalog, lock, canonical overlay-tree, and local drift checks for
 // `superman skills` (spec §5.2, §5.3, §5.6, §12.1).
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { type Dirent, existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SkillsConfig } from "./config.ts";
@@ -14,6 +14,10 @@ export const FORBIDDEN_SKILL = "implement-spec";
 export const POCOCK_REPO = "mattpocock/skills";
 const SKILL_NAME_PATTERN = /^[A-Za-z0-9._-]+$/u;
 const SHA256_DIGEST = /^sha256-[a-f0-9]{64}$/u;
+
+export function isCommitSha(value: string): boolean {
+  return /^[a-f0-9]{40}$/u.test(value);
+}
 
 export class SkillsFailure extends Error {
   constructor(
@@ -83,12 +87,12 @@ export function resolveClaudeConfigDir(
   return home ? join(home, ".claude") : undefined;
 }
 
-function normalizePocockUrl(url: string): string {
+export function normalizePocockUrl(url: string): string {
   return url
     .trim()
+    .toLowerCase()
     .replace(/^https:\/\/github\.com\//u, "")
-    .replace(/\.git$/u, "")
-    .toLowerCase();
+    .replace(/\.git$/u, "");
 }
 
 export function defaultMarketplaceName(repo: string): string {
@@ -411,22 +415,28 @@ export function collectLockIssues(
   return { issues: [...issues, ...pocock.issues, ...overlayIssues], lockedPocockDirs: pocock.skillDirs };
 }
 
-function walkRegularFiles(directory: string, baseRelative: string): { files: string[]; issues: string[] } {
+export function walkRegularFiles(
+  directory: string,
+  baseRelative: string,
+  treeLabel = "skill tree",
+): { files: string[]; issues: string[] } {
   const files: string[] = [];
   const issues: string[] = [];
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const full = join(directory, entry.name);
     const relative = baseRelative ? `${baseRelative}/${entry.name}` : entry.name;
     if (entry.isSymbolicLink()) {
-      issues.push(`symlink is not allowed in skill tree: ${relative}`);
+      issues.push(`symlink is not allowed in ${treeLabel}: ${relative}`);
       continue;
     }
     if (entry.isDirectory()) {
-      const nested = walkRegularFiles(full, relative);
+      const nested = walkRegularFiles(full, relative, treeLabel);
       files.push(...nested.files);
       issues.push(...nested.issues);
     } else if (entry.isFile()) {
       files.push(relative);
+    } else {
+      issues.push(`non-regular file is not allowed in ${treeLabel}: ${relative}`);
     }
   }
   return { files: files.sort(), issues };
@@ -678,19 +688,47 @@ function mapLockedPathToCopy(path: string, lockedPocockDirs: Map<string, string>
   return undefined;
 }
 
-function collectUnexpectedCopyEntries(
+function mapLockedOverlayToCopy(path: string, overlaySet: Set<string>): string | undefined {
+  const stripped = stripSkillsPrefix(path);
+  if (!stripped) return undefined;
+  const name = stripped.split("/")[0] as string;
+  return overlaySet.has(name) ? stripped : undefined;
+}
+
+function verifyCopyFileMap(
   copyRoot: string,
-  allowed: Set<string>,
-  lockedPocockDirs: Map<string, string>,
+  lockedFiles: Record<string, string>,
+  mapRel: (repoPath: string) => string | undefined,
   expectedCopyFiles: Set<string>,
 ): string[] {
   const warnings: string[] = [];
-  for (const entry of readdirSync(copyRoot, { withFileTypes: true })) {
+  for (const [repoPath, expected] of Object.entries(lockedFiles)) {
+    const rel = mapRel(repoPath);
+    if (!rel) continue;
+    expectedCopyFiles.add(rel);
+    const full = join(copyRoot, rel);
+    if (!existsSync(full)) warnings.push(`.agents/skills is missing locked file: ${rel}`);
+    else if (sha256RegularFile(full) !== expected) warnings.push(`.agents/skills differs from lock: ${rel}`);
+  }
+  return warnings;
+}
+
+function collectUnexpectedCopyEntries(
+  copyRoot: string,
+  entries: readonly Dirent[],
+  allowed: Set<string>,
+  expectedCopyFiles: Set<string>,
+): string[] {
+  const warnings: string[] = [];
+  for (const entry of entries) {
     if (entry.isSymbolicLink() || !allowed.has(entry.name)) {
       warnings.push(`.agents/skills contains unconfigured skill: ${entry.name}`);
       continue;
     }
-    if (!entry.isDirectory() || !lockedPocockDirs.has(entry.name)) continue;
+    if (!entry.isDirectory()) {
+      warnings.push(`.agents/skills/${entry.name} is not a directory`);
+      continue;
+    }
     const walked = walkRegularFiles(join(copyRoot, entry.name), entry.name);
     warnings.push(...walked.issues);
     for (const rel of walked.files) {
@@ -710,16 +748,25 @@ export function collectCopyDirDrift(
   if (rootState.state === "missing") return [];
   if (rootState.state === "invalid") return [rootState.issue];
   const copyRoot = resolve(cwd, ".agents", "skills");
-  const warnings: string[] = [];
+  const entries = readdirSync(copyRoot, { withFileTypes: true });
   const expectedCopyFiles = new Set<string>();
-  for (const [repoPath, expected] of Object.entries(lock.pocock.files)) {
-    const rel = mapLockedPathToCopy(repoPath, lockedPocockDirs);
-    if (!rel) continue;
-    expectedCopyFiles.add(rel);
-    const full = join(copyRoot, rel);
-    if (!existsSync(full)) warnings.push(`.agents/skills is missing locked file: ${rel}`);
-    else if (sha256RegularFile(full) !== expected) warnings.push(`.agents/skills differs from lock: ${rel}`);
+  const warnings = verifyCopyFileMap(
+    copyRoot,
+    lock.pocock.files,
+    (repoPath) => mapLockedPathToCopy(repoPath, lockedPocockDirs),
+    expectedCopyFiles,
+  );
+  const overlaySet = new Set(skills.overlay);
+  if (entries.some((entry) => !entry.isSymbolicLink() && overlaySet.has(entry.name))) {
+    warnings.push(
+      ...verifyCopyFileMap(
+        copyRoot,
+        lock.overlay.files,
+        (repoPath) => mapLockedOverlayToCopy(repoPath, overlaySet),
+        expectedCopyFiles,
+      ),
+    );
   }
   const allowed = new Set([...skills.pocock, ...skills.overlay]);
-  return [...warnings, ...collectUnexpectedCopyEntries(copyRoot, allowed, lockedPocockDirs, expectedCopyFiles)];
+  return [...warnings, ...collectUnexpectedCopyEntries(copyRoot, entries, allowed, expectedCopyFiles)];
 }
