@@ -1,9 +1,17 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { canonicalJson } from "../canonicalJson.ts";
+import {
+  buildCodegraphLaunchSpec,
+  CODEGRAPH_HOST_CONFIG_PATHS,
+  mergeCodegraphGitignore,
+  mergeHostMcpConfig,
+  validateCodegraphExecutable,
+} from "../codegraph.ts";
 import { unifiedDiff } from "../diff.ts";
 import type { ExecHost } from "../exec.ts";
 import { configValue, type GitOptions, gitPath, isLinkedWorktree, repoRoot, setLocalConfig } from "../git.ts";
+import { type Harness, parseHarness } from "../harness.ts";
 import { HOOK_MANAGER_PATHS } from "../lefthookPaths.ts";
 import { npmrcTemplate, provisionArgv, provisioningErrors } from "../provision.ts";
 import { codeownersTemplate, mergeAgents } from "../templates/agents.ts";
@@ -34,7 +42,7 @@ export type InitResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
 export type InitOptions = { host?: ExecHost; env?: Record<string, string | undefined> };
 
 const USAGE =
-  "usage: superman init --ci-profile <path> --approver <login> --app-slug <slug> [--force] [--repo-kind ts|polyglot] [--why-adrs <path>] [--glossary <path>]\n";
+  "usage: superman init --ci-profile <path> --approver <login> --app-slug <slug> [--force] [--repo-kind ts|polyglot] [--why-adrs <path>] [--glossary <path>] [--codegraph-harness claude|codex|opencode] [--codegraph-bin <path>]\n";
 
 type Flags = {
   force: boolean;
@@ -44,6 +52,8 @@ type Flags = {
   ciProfile?: string;
   approver?: string;
   appSlug?: string;
+  codegraphHarness?: Harness;
+  codegraphBin?: string;
 };
 
 type Generated = {
@@ -78,6 +88,14 @@ function parse(args: readonly string[]): Flags | undefined {
       const value = args[++index];
       if (value !== "ts" && value !== "polyglot") return undefined;
       flags.repoKind = value;
+    } else if (arg === "--codegraph-harness") {
+      const value = parseHarness(args[++index] ?? "");
+      if (!value || flags.codegraphHarness !== undefined) return undefined;
+      flags.codegraphHarness = value;
+    } else if (arg === "--codegraph-bin") {
+      const value = args[++index];
+      if (!value || flags.codegraphBin !== undefined) return undefined;
+      flags.codegraphBin = value;
     } else if (key === undefined) return undefined;
     else {
       const value = args[++index];
@@ -154,7 +172,7 @@ function generatedFiles(flags: Flags, agents: string, profile: CiProfile, identi
       text: configTemplate(configOptions),
       userOwnedGates: flags.repoKind === "polyglot",
     },
-    { file: "superman.lock.json", text: lockTemplate() },
+    { file: "superman.lock.json", text: lockTemplate({ codegraph: flags.codegraphHarness !== undefined }) },
     { file: ".archgate/adrs/GEN-001-adr-source.md", text: gen001AdrTemplate(whyAdrs) },
     { file: ".archgate/adrs/GEN-001-adr-source.rules.ts", text: gen001RulesTemplate(whyAdrs) },
     { file: "lefthook.yml", text: lefthookTemplate() },
@@ -180,7 +198,15 @@ type Inputs = { ciProfile: string; approver: string; appSlug: string };
  * repository comes from the CI profile, which also yields the required
  * checks; nothing falls back to a built-in identity.
  */
-function requiredInputs({ ciProfile, approver, appSlug, whyAdrs, glossary }: Flags): Inputs | string {
+function requiredInputs({
+  ciProfile,
+  approver,
+  appSlug,
+  whyAdrs,
+  glossary,
+  codegraphHarness,
+  codegraphBin,
+}: Flags): Inputs | string {
   if (ciProfile === undefined) return "init: --ci-profile <path> is required";
   if (approver === undefined) return "init: --approver <login> is required";
   if (appSlug === undefined) return "init: --app-slug <slug> is required";
@@ -192,7 +218,43 @@ function requiredInputs({ ciProfile, approver, appSlug, whyAdrs, glossary }: Fla
   if (glossary !== undefined && !isSafeRepoPath(glossary)) {
     return `init: --glossary must be a safe repo-relative path: ${glossary}`;
   }
+  if (codegraphBin !== undefined && codegraphHarness === undefined) {
+    return "init: --codegraph-bin requires --codegraph-harness";
+  }
+  if (codegraphBin !== undefined) {
+    const execError = validateCodegraphExecutable(codegraphBin);
+    if (execError) return `init: ${execError}`;
+  }
   return { ciProfile, approver, appSlug };
+}
+
+function codegraphGeneratedFiles(
+  root: string,
+  harness: Harness,
+  executable?: string,
+): { ok: true; files: Generated[] } | { ok: false; error: string } {
+  const mcpFile = CODEGRAPH_HOST_CONFIG_PATHS[harness];
+  const pathsToCheck = harness === "opencode" ? [mcpFile, "opencode.jsonc", ".gitignore"] : [mcpFile, ".gitignore"];
+  const linkError = symlinkConflict(root, pathsToCheck);
+  if (linkError) return { ok: false, error: linkError };
+  if (harness === "opencode" && existsSync(join(root, "opencode.jsonc"))) {
+    return {
+      ok: false,
+      error: "init: opencode.jsonc exists; migrate to opencode.json before enabling CodeGraph MCP\n",
+    };
+  }
+  const existingMcp = read(join(root, mcpFile));
+  const spec = buildCodegraphLaunchSpec(root, executable);
+  const merged = mergeHostMcpConfig(harness, existingMcp, spec);
+  if (!merged.ok) return { ok: false, error: `init: ${merged.error}\n` };
+  const gitignore = mergeCodegraphGitignore(read(join(root, ".gitignore")));
+  return {
+    ok: true,
+    files: [
+      { file: mcpFile, text: merged.text },
+      { file: ".gitignore", text: gitignore.text },
+    ],
+  };
 }
 
 function profileErrors(path: string): { errors: string[]; profile?: CiProfile } {
@@ -361,6 +423,11 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
     approver: inputs.approver,
     appSlug: inputs.appSlug,
   });
+  if (flags.codegraphHarness !== undefined) {
+    const codegraph = codegraphGeneratedFiles(root, flags.codegraphHarness, flags.codegraphBin);
+    if (!codegraph.ok) return { code: 1, stdout: "", stderr: codegraph.error };
+    files.push(...codegraph.files);
+  }
   const linked = symlinkConflict(
     root,
     files.map((generated) => generated.file),

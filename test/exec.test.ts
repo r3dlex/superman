@@ -1,7 +1,15 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { type ExecHost, exec, execText, hostRuntimeIdentity, hostRuntimeVersion, runOwned } from "../src/exec.ts";
+import {
+  type ExecHost,
+  type ExecOptions,
+  exec,
+  execText,
+  hostRuntimeIdentity,
+  hostRuntimeVersion,
+  runOwned,
+} from "../src/exec.ts";
 
 type FakeCall = { program: string; options: Record<string, unknown> };
 type FakeChildSpec = {
@@ -359,4 +367,208 @@ test("hostRuntimeVersion is undefined when the host, version or deno value is ab
   } finally {
     runtime.Deno = before;
   }
+});
+
+test("options.input switches stdin to piped, writes UTF-8 bytes, and closes stdin", async () => {
+  const written: string[] = [];
+  let closed = false;
+  const calls: FakeCall[] = [];
+  const stdinStream = new WritableStream<Uint8Array>({
+    write(chunk) {
+      written.push(new TextDecoder().decode(chunk));
+    },
+    close() {
+      closed = true;
+    },
+  });
+  const host: ExecHost = {
+    Command: class {
+      constructor(program: string, options: Record<string, unknown>) {
+        calls.push({ program, options });
+      }
+      spawn() {
+        return {
+          pid: 321,
+          stdin: stdinStream,
+          stdout: stream('{"jsonrpc":"2.0","id":1,"result":{}}\n'),
+          stderr: stream(""),
+          status: Promise.resolve({ code: 0, signal: null }),
+          kill() {},
+        };
+      }
+    } as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/fake/cwd",
+  };
+  const payload = '{"jsonrpc":"2.0","id":1,"method":"initialize"}\n';
+  const result = await exec(["codegraph", "serve"], { input: payload } as ExecOptions, host);
+  expect(calls[0].options.stdin).toBe("piped");
+  expect(written.join("")).toBe(payload);
+  expect(closed).toBe(true);
+  expect(stdinStream.locked).toBe(false);
+  expect(result).toMatchObject({ status: 0, stdout: '{"jsonrpc":"2.0","id":1,"result":{}}\n' });
+});
+
+test("options.input tolerates broken stdin writes and mock hosts without stdin", async () => {
+  const brokenHost: ExecHost = {
+    Command: class {
+      spawn() {
+        return {
+          pid: 322,
+          stdin: new WritableStream<Uint8Array>({
+            write() {
+              throw new Error("EPIPE");
+            },
+          }),
+          stdout: stream(""),
+          stderr: stream("early exit\n"),
+          status: Promise.resolve({ code: 1, signal: null }),
+          kill() {},
+        };
+      }
+    } as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/fake/cwd",
+  };
+  await expect(exec(["codegraph"], { input: "hello\n" } as ExecOptions, brokenHost)).resolves.toMatchObject({
+    status: 1,
+    stderr: "early exit\n",
+  });
+
+  const noStdin = fakeHost(() => ({ stdout: "ok\n" }));
+  await expect(exec(["codegraph"], { input: "hello\n" } as ExecOptions, noStdin.host)).resolves.toMatchObject({
+    status: 0,
+    stdout: "ok\n",
+  });
+  expect(noStdin.calls[0].options.stdin).toBe("piped");
+
+  let emptyClosed = false;
+  let emptyWrites = 0;
+  const emptyHost: ExecHost = {
+    Command: class {
+      spawn() {
+        return {
+          pid: 323,
+          stdin: new WritableStream<Uint8Array>({
+            write() {
+              emptyWrites += 1;
+            },
+            close() {
+              emptyClosed = true;
+            },
+          }),
+          stdout: stream(""),
+          stderr: stream(""),
+          status: Promise.resolve({ code: 0, signal: null }),
+          kill() {},
+        };
+      }
+    } as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/fake/cwd",
+  };
+  await expect(exec(["codegraph"], { input: "" } as ExecOptions, emptyHost)).resolves.toMatchObject({ status: 0 });
+  expect(emptyWrites).toBe(0);
+  expect(emptyClosed).toBe(true);
+
+  const throwingGetterHost: ExecHost = {
+    Command: class {
+      spawn() {
+        return {
+          pid: 324,
+          get stdin(): WritableStream<Uint8Array> {
+            throw new TypeError("Cannot get 'stdin': 'stdin' is not piped");
+          },
+          stdout: stream("ok\n"),
+          stderr: stream(""),
+          status: Promise.resolve({ code: 0, signal: null }),
+          kill() {},
+        };
+      }
+    } as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/fake/cwd",
+  };
+  await expect(exec(["git", "status"], {}, throwingGetterHost)).resolves.toMatchObject({ status: 0, stdout: "ok\n" });
+
+  // B3: detached timeout/overflow signals the process group immediately inside kill() (ignoring ESRCH and pid <= 0).
+  const groupKills: Array<{ pid: number; signal: string }> = [];
+  const childKills: string[] = [];
+  let finishHang!: (signal: string | null) => void;
+  const detachedHangHost: ExecHost = {
+    Command: class {
+      spawn() {
+        let done = false;
+        let closeStdout = () => {};
+        let resolveHang = (_v: { code: number; signal: string | null }) => {};
+        finishHang = (signal) => {
+          if (done) return;
+          done = true;
+          closeStdout();
+          resolveHang({ code: 0, signal });
+        };
+        const fallback = setTimeout(() => finishHang(null), 60);
+        return {
+          pid: 654,
+          stdout: new ReadableStream<Uint8Array>({
+            start(controller) {
+              closeStdout = () => {
+                clearTimeout(fallback);
+                controller.close();
+              };
+            },
+          }),
+          stderr: stream(""),
+          status: new Promise<{ code: number; signal: string | null }>((r) => {
+            resolveHang = r;
+          }),
+          kill(signal: string) {
+            childKills.push(signal);
+          },
+        };
+      }
+    } as unknown as ExecHost["Command"],
+    kill(pid: number, signal: string) {
+      groupKills.push({ pid, signal });
+      if (groupKills.length === 1) finishHang(signal);
+    },
+    cwd: () => "/fake/cwd",
+  };
+  const groupTimeout = await runOwned(["hang"], { timeoutMs: 10, killSignal: "SIGTERM" }, detachedHangHost);
+  expect(groupTimeout.error?.code).toBe("ETIMEDOUT");
+  expect(groupKills).toEqual([
+    { pid: -654, signal: "SIGTERM" },
+    { pid: -654, signal: "SIGKILL" },
+  ]);
+  expect(childKills).toEqual(["SIGTERM"]);
+
+  // Group kill inside kill() tolerates errors and skips pid <= 0, while non-detached exec never calls host.kill.
+  const esrchTimeout = fakeHost(() => ({ afterMs: 40, pid: 655 }), {
+    killError: Object.assign(new Error("gone"), { code: "ESRCH" }),
+  });
+  expect((await runOwned(["hang"], { timeoutMs: 5, killSignal: "SIGTERM" }, esrchTimeout.host)).error?.code).toBe(
+    "ETIMEDOUT",
+  );
+  expect(esrchTimeout.childKills).toEqual(["SIGTERM"]);
+  const nonPositivePid = fakeHost(() => ({ afterMs: 40, pid: 0 }));
+  expect((await runOwned(["hang"], { timeoutMs: 5 }, nonPositivePid.host)).error?.code).toBe("ETIMEDOUT");
+  expect(nonPositivePid.kills).toEqual([]);
+  const nonDetached = fakeHost(() => ({ afterMs: 40, pid: 656 }));
+  expect((await exec(["hang"], { timeoutMs: 5 }, nonDetached.host)).error?.code).toBe("ETIMEDOUT");
+  expect(nonDetached.kills).toEqual([]);
+  const denoPermissionDenied = fakeHost(() => ({ pid: 657 }), {
+    killError: Object.assign(new Error("EPERM: Operation not permitted"), { name: "PermissionDenied" }),
+  });
+  await expect(runOwned(["tool"], {}, denoPermissionDenied.host)).resolves.toMatchObject({ status: 0 });
+
+  // NB2: options.input enforces maxBytes on UTF-8 byte length before spawning.
+  const exactInput = fakeHost(() => ({ stdout: "ok\n" }));
+  await expect(exec(["tool"], { input: "éa", maxBytes: 3 } as ExecOptions, exactInput.host)).resolves.toMatchObject({
+    status: 0,
+  });
+  const oversized = fakeHost(() => ({ stdout: "ok\n" }));
+  await expect(exec(["tool"], { input: "éab", maxBytes: 3 } as ExecOptions, oversized.host)).rejects.toThrow(
+    "exec input exceeds maxBytes (3)",
+  );
+  expect(oversized.calls).toEqual([]);
 });
