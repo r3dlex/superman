@@ -416,7 +416,7 @@ test("claim refuses resolved, post-v0, zero ticket numbers, invalid flags, and r
   );
   const postV0 = await run(["claim", "25"], { cwd: root, host: postV0Host, env: { PATH: "/bin" } });
   expect(postV0.code).toBe(1);
-  expect(postV0.stderr).toContain("post-v0");
+  expect(postV0.stderr).toBe("claim: ticket 25 is post-v0 on origin/main\n");
 
   const zero = await run(["claim", "00"], { cwd: root, host: resolvedHost, env: { PATH: "/bin" } });
   expect(zero.code).toBe(1);
@@ -1221,4 +1221,280 @@ test("reclaim lock recovery handles unreadable locks, ENOENT/rename races, and f
   expect(secondLockRace.code).toBe(1);
   expect(secondLockRace.stderr).toContain("already being reclaimed or released");
   rmSync(lockPath, { force: true });
+});
+
+function multiTicketRoutes(
+  common: string,
+  options: {
+    baseTickets: Record<string, string>;
+    openPrs?: unknown[];
+    closedPrs?: unknown[];
+    closedPrStatus?: number;
+  },
+): Route[] {
+  const paths = Object.keys(options.baseTickets);
+  const routes: Route[] = [
+    { program: "git", args: ["rev-parse", "--git-common-dir"], stdout: `${common}\n` },
+    { program: "git", args: ["rev-parse", "--verify", "origin/main"], stdout: `${"a".repeat(40)}\n` },
+    { program: "git", args: ["ls-tree", "-r", "-z", "origin/main"], stdout: lsTreeZ(paths) },
+    ...paths.map((path) => ({
+      program: "git",
+      args: ["show", `origin/main:${path}`],
+      stdout: options.baseTickets[path] ?? "",
+    })),
+  ];
+  if (options.openPrs !== undefined) {
+    routes.push({
+      program: "gh",
+      args: [
+        "api",
+        "--paginate",
+        "--jq",
+        "[.[] | {number, head: {ref: .head.ref}}]",
+        "repos/r3dlex/superman/pulls?state=open&per_page=100",
+      ],
+      stdout: `${JSON.stringify(options.openPrs)}\n`,
+    });
+  }
+  if (options.closedPrs !== undefined || options.closedPrStatus !== undefined) {
+    routes.push({
+      program: "gh",
+      args: [
+        "api",
+        "--paginate",
+        "--jq",
+        "[.[] | select(.merged_at != null) | {merged_at, head: {ref: .head.ref}}]",
+        "repos/r3dlex/superman/pulls?state=closed&base=main&per_page=100",
+      ],
+      code: options.closedPrStatus ?? 0,
+      stdout: options.closedPrs !== undefined ? `${JSON.stringify(options.closedPrs)}\n` : "",
+    });
+  }
+  return routes;
+}
+
+test("claim refuses blocked, unknown-status, and missing-blocker tickets without calling gh or writing claim files", async () => {
+  const { root, common } = claimFixture();
+  const env = { PATH: "/bin", HOSTNAME: "host-a" };
+  const claimsDir = join(common, "superman", "claims");
+
+  const blockedTickets: Record<string, string> = {
+    ".scratch/superman-v0/issues/01-resolved.md": "# 01: Done\n\n**Blocked by:** none\n\n**Status:** resolved\n",
+    ".scratch/superman-v0/issues/02-open.md": "# 02: Still open\n\n**Blocked by:** none\n\n**Status:** open\n",
+    ".scratch/superman-v0/issues/03-unresolved-num.md":
+      "# 03: Blocked by 02\n\n**Blocked by:** 01, 02\n\n**Status:** open\n",
+    ".scratch/superman-v0/issues/04-multi-num.md":
+      "# 04: Blocked by two\n\n**Blocked by:** 02, 99\n\n**Status:** ready-for-agent\n",
+    ".scratch/superman-v0/issues/05-unknown-blocker.md":
+      "# 05: Unknown blocker\n\n**Blocked by:** Gate 1 bootstrap\n\n**Status:** blocked\n",
+    ".scratch/superman-v0/issues/06-empty-comma.md":
+      "# 06: Empty comma\n\n**Blocked by:** 01, , 01\n\n**Status:** open\n",
+    ".scratch/superman-v0/issues/07-missing-blocked.md": "# 07: Missing blocked\n\n**Status:** open\n",
+    ".scratch/superman-v0/issues/08-blank-blocked.md":
+      "# 08: Blank blocked\n\n**Blocked by:**   \n\n**Status:** open\n",
+    ".scratch/superman-v0/issues/09-unknown-status.md":
+      "# 09: Unknown status\n\n**Blocked by:** none\n\n**Status:** draft\n",
+    ".scratch/superman-v0/issues/10-missing-status.md": "# 10: Missing status\n\n**Blocked by:** none\n",
+    ".scratch/spec-b/issues/11-cross-spec.md": "# 11: Cross spec\n\n**Blocked by:** 01\n\n**Status:** open\n",
+    ".scratch/spec-c/issues/01-done.md": "# 01: Done\n\n**Blocked by:** none\n\n**Status:** resolved\n",
+    ".scratch/spec-c/issues/01-reopened.md": "# 01: Reopened\n\n**Blocked by:** 99\n\n**Status:** open\n",
+    ".scratch/spec-c/issues/12-dup-blocker.md": "# 12: Dup blocker\n\n**Blocked by:** 01\n\n**Status:** open\n",
+  };
+
+  const cases: readonly [string, string][] = [
+    ["03", "claim: ticket 03 is blocked by: 02\n"],
+    ["04", "claim: ticket 04 is blocked by: 02, 99\n"],
+    ["05", "claim: ticket 05 is blocked by: Gate 1 bootstrap\n"],
+    ["06", "claim: ticket 06 is blocked by: (empty)\n"],
+    ["07", "claim: ticket 07 is missing a valid Blocked by field on origin/main\n"],
+    ["08", "claim: ticket 08 is missing a valid Blocked by field on origin/main\n"],
+    ["09", 'claim: ticket 09 has unknown status "draft" on origin/main\n'],
+    ["10", 'claim: ticket 10 has unknown status "(missing)" on origin/main\n'],
+    [".scratch/spec-b/issues/11-cross-spec.md", "claim: ticket 11 is blocked by: 01\n"],
+    [".scratch/spec-c/issues/12-dup-blocker.md", "claim: ticket 12 is blocked by: 01\n"],
+  ];
+
+  for (const [ticket, expectedStderr] of cases) {
+    const tracker = fakeHostWithCalls(multiTicketRoutes(common, { baseTickets: blockedTickets }));
+    const res = await run(["claim", ticket], { cwd: root, host: tracker.host, env, now: () => NOW });
+    expect(res, ticket).toEqual({ code: 1, stdout: "", stderr: expectedStderr });
+    expect(
+      tracker.calls.filter((call) => call.program === "gh"),
+      ticket,
+    ).toHaveLength(0);
+  }
+  expect(existsSync(claimsDir)).toBe(false);
+});
+
+test("claim verifies spec blockers from merged PRs, shares one App token, and allows open/blocked/ready-for-agent when satisfied", async () => {
+  const { root, common, keyPath } = claimFixture("app");
+  const env = { PATH: "/bin", HOSTNAME: "host-a", SUPERMAN_APP_KEY_PATH: keyPath };
+  const baseTickets: Record<string, string> = {
+    ".scratch/superman-v0/issues/01-done.md": "# 01: Done\n\n**Blocked by:** none\n\n**Status:** resolved\n",
+    ".scratch/superman-v0/issues/02-done.md": "# 02: Done 2\n\n**Blocked by:** 01\n\n**Status:** resolved\n",
+    ".scratch/superman-v0/issues/03-open.md": "# 03: Open\n\n**Blocked by:** 01, 02\n\n**Status:** open\n",
+    ".scratch/superman-v0/issues/04-legacy-blocked.md":
+      "# 04: Legacy blocked\n\n**Blocked by:** 01\n\n**Status:** blocked\n",
+    ".scratch/superman-v0/issues/05-spec-ok.md":
+      "# 05: Spec satisfied\n\n**Blocked by:** 01, spec/superman-v0-act\n\n**Status:** open\n",
+    ".scratch/superman-v0/issues/06-spec-missing.md":
+      "# 06: Spec missing\n\n**Blocked by:** 01, spec/superman-v0-missing\n\n**Status:** open\n",
+    ".scratch/superman-v0/issues/07-mixed-partial.md":
+      "# 07: Mixed partial\n\n**Blocked by:** 03, spec/superman-v0-act\n\n**Status:** open\n",
+  };
+  const closedPrs = [
+    { merged_at: "2026-12-06T00:00:00Z", head: { ref: "spec/superman-v0-act" } },
+    { merged_at: null, head: { ref: "spec/superman-v0-missing" } },
+  ];
+
+  // Unmerged spec blocker fails closed with exit 1 and does not query open PRs or write a claim.
+  const missingSpec = fakeHostWithCalls(multiTicketRoutes(common, { baseTickets, closedPrs }));
+  const missingRes = await run(["claim", "06"], {
+    cwd: root,
+    host: missingSpec.host,
+    env,
+    http: fakeAppHttp().http,
+    now: () => APP_NOW,
+  });
+  expect(missingRes).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "claim: ticket 06 is blocked by: spec/superman-v0-missing\n",
+  });
+  expect(missingSpec.calls.filter((call) => call.program === "gh")).toHaveLength(1);
+  expect(existsSync(join(common, "superman", "claims", "superman-v0--06.json"))).toBe(false);
+
+  // Mixed blockers where spec IS merged and numeric 03 is NOT resolved reports only 03.
+  const partialSpec = fakeHostWithCalls(multiTicketRoutes(common, { baseTickets, closedPrs }));
+  const partialRes = await run(["claim", "07"], {
+    cwd: root,
+    host: partialSpec.host,
+    env,
+    http: fakeAppHttp().http,
+    now: () => APP_NOW,
+  });
+  expect(partialRes).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "claim: ticket 07 is blocked by: 03\n",
+  });
+
+  // Forge error while checking spec blockers fails closed with exit 2.
+  const forgeFail = fakeHostWithCalls(multiTicketRoutes(common, { baseTickets, closedPrStatus: 1 }));
+  const forgeRes = await run(["claim", "05"], {
+    cwd: root,
+    host: forgeFail.host,
+    env,
+    http: fakeAppHttp().http,
+    now: () => APP_NOW,
+  });
+  expect(forgeRes.code).toBe(2);
+  expect(forgeRes.stderr).toContain("cannot list merged activation PRs");
+
+  // Satisfied numeric + spec blocker succeeds and mints only ONE App token across both gh calls.
+  const okSpec = fakeHostWithCalls(multiTicketRoutes(common, { baseTickets, openPrs: [], closedPrs }));
+  const fakeHttp = fakeAppHttp();
+  const okSpecRes = await run(["claim", "05"], {
+    cwd: root,
+    host: okSpec.host,
+    env,
+    http: fakeHttp.http,
+    now: () => APP_NOW,
+  });
+  expect(okSpecRes.code, okSpecRes.stderr).toBe(0);
+  const ghCalls = okSpec.calls.filter((call) => call.program === "gh");
+  expect(ghCalls).toHaveLength(2);
+  for (const call of ghCalls) expect(call.env.GH_TOKEN).toBe(APP_TOKEN);
+  expect(fakeHttp.calls.filter((call) => call.url.endsWith("/access_tokens"))).toHaveLength(1);
+
+  // Status: open with satisfied numeric blockers (01, 02) and legacy Status: blocked with satisfied blocker both claim cleanly without closed-PR lookup.
+  const noSpecHost = fakeHostWithCalls(multiTicketRoutes(common, { baseTickets, openPrs: [] }));
+  const okOpen = await run(["claim", "03"], {
+    cwd: root,
+    host: noSpecHost.host,
+    env,
+    http: fakeAppHttp().http,
+    now: () => APP_NOW,
+  });
+  expect(okOpen.code, okOpen.stderr).toBe(0);
+  const okLegacyBlocked = await run(["claim", "04"], {
+    cwd: root,
+    host: noSpecHost.host,
+    env,
+    http: fakeAppHttp().http,
+    now: () => APP_NOW,
+  });
+  expect(okLegacyBlocked.code, okLegacyBlocked.stderr).toBe(0);
+  expect(existsSync(join(common, "superman", "claims", "superman-v0--03.json"))).toBe(true);
+  expect(existsSync(join(common, "superman", "claims", "superman-v0--04.json"))).toBe(true);
+});
+
+test("claim --reclaim refuses blocked or resolved tickets without touching existing claims, while --release always releases cleanly", async () => {
+  const { root, common } = claimFixture();
+  const env = { PATH: "/bin", HOSTNAME: "host-a" };
+  const claimsDir = join(common, "superman", "claims");
+  mkdirSync(claimsDir, { recursive: true });
+  const claimPath = join(claimsDir, CLAIM_08_FILE);
+  const stalePayload = `${JSON.stringify(
+    {
+      schema: "superman.claim/1",
+      number: 8,
+      ticket: TICKET_08,
+      brought: false,
+      worktree: root,
+      pid: deadPid(),
+      hostname: "host-a",
+      claimedAt: new Date(NOW).toISOString(),
+    },
+    null,
+    2,
+  )}\n`;
+  writeFileSync(claimPath, stalePayload);
+
+  const blockedHost = fakeHost(
+    multiTicketRoutes(common, {
+      baseTickets: {
+        [TICKET_08]: "# 08: Blocked\n\n**Blocked by:** 01\n\n**Status:** open\n",
+      },
+    }),
+  );
+  const reclaimBlocked = await run(["claim", "08", "--reclaim"], {
+    cwd: root,
+    host: blockedHost,
+    env,
+    now: () => NOW + 1000,
+  });
+  expect(reclaimBlocked).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "claim: ticket 08 is blocked by: 01\n",
+  });
+  expect(readFileSync(claimPath, "utf8")).toBe(stalePayload);
+
+  const resolvedHost = fakeHost(
+    multiTicketRoutes(common, {
+      baseTickets: {
+        [TICKET_08]: "# 08: Done\n\n**Blocked by:** none\n\n**Status:** resolved\n",
+      },
+    }),
+  );
+  const reclaimResolved = await run(["claim", "08", "--reclaim"], {
+    cwd: root,
+    host: resolvedHost,
+    env,
+    now: () => NOW + 2000,
+  });
+  expect(reclaimResolved.code).toBe(1);
+  expect(reclaimResolved.stderr).toContain("already resolved");
+  expect(readFileSync(claimPath, "utf8")).toBe(stalePayload);
+
+  // --release must always succeed even when the base ticket is blocked or resolved.
+  const releaseBlocked = await run(["claim", "08", "--release"], { cwd: root, host: blockedHost, env });
+  expect(releaseBlocked).toEqual({ code: 0, stdout: "claim: released ticket 08\n", stderr: "" });
+  expect(existsSync(claimPath)).toBe(false);
+
+  writeFileSync(claimPath, stalePayload);
+  const releaseResolved = await run(["claim", "08", "--release"], { cwd: root, host: resolvedHost, env });
+  expect(releaseResolved).toEqual({ code: 0, stdout: "claim: released ticket 08\n", stderr: "" });
+  expect(existsSync(claimPath)).toBe(false);
 });

@@ -30,14 +30,20 @@ import {
   type BaseTicket,
   baseTicketLocation,
   claimFilename,
+  OPEN_STATUSES,
   paddedTicket,
   parseClaimFilename,
   parseTicketId,
   readBaseTickets,
+  readMergedSpecBranches,
   readOpenTicketPrs,
   resolveClaimsDir,
+  resolvedNumbersBySlug,
+  resolveForgeEnv,
+  SPEC_BLOCKER,
   type ToolContext,
   TrackerError,
+  unsatisfiedBlockers,
 } from "./tickets.ts";
 
 export type ClaimFs = {
@@ -349,6 +355,39 @@ export function resolveHolderPid(ppid: number, pid: number): number {
   return ppid > 1 ? ppid : pid;
 }
 
+async function assertBaseTicketClaimable(
+  baseTicket: BaseTicket,
+  baseTickets: readonly BaseTicket[],
+  config: SupermanConfig,
+  context: ToolContext,
+): Promise<Record<string, string | undefined> | undefined> {
+  const nn = paddedTicket(baseTicket.number);
+  const baseRef = `origin/${config.forge.baseBranch}`;
+  const status = baseTicket.status.toLowerCase();
+  if (status === "resolved") throw new TrackerError(`ticket ${nn} is already resolved on ${baseRef}`);
+  if (status === "post-v0") throw new TrackerError(`ticket ${nn} is post-v0 on ${baseRef}`);
+  if (!OPEN_STATUSES.has(status)) {
+    const display = baseTicket.status || "(missing)";
+    throw new TrackerError(`ticket ${nn} has unknown status "${display}" on ${baseRef}`);
+  }
+  if (baseTicket.blockedBy === null) {
+    throw new TrackerError(`ticket ${nn} is missing a valid Blocked by field on ${baseRef}`);
+  }
+  const slugResolved = resolvedNumbersBySlug(baseTickets).get(baseTicket.slug) ?? new Set<number>();
+  let ghEnv: Record<string, string | undefined> | undefined;
+  let mergedSpecs: ReadonlySet<string> = new Set<string>();
+  if (baseTicket.blockedBy.some((blocker) => SPEC_BLOCKER.test(blocker))) {
+    ghEnv = await resolveForgeEnv(context, config);
+    mergedSpecs = await readMergedSpecBranches(context, config, ghEnv);
+  }
+  const unsatisfied = unsatisfiedBlockers(baseTicket.blockedBy, slugResolved, mergedSpecs);
+  if (unsatisfied.length) {
+    const list = unsatisfied.map((blocker) => blocker || "(empty)").join(", ");
+    throw new TrackerError(`ticket ${nn} is blocked by: ${list}`);
+  }
+  return ghEnv;
+}
+
 async function executeClaim(config: SupermanConfig, options: ClaimOptions, context: ToolContext): Promise<string> {
   const fs = options.fs ?? DEFAULT_CLAIM_FS;
   const number = parseTicketId(options.ticket);
@@ -364,16 +403,8 @@ async function executeClaim(config: SupermanConfig, options: ClaimOptions, conte
 
   const baseTickets = await readBaseTickets(context, config);
   const baseTicket = matchBaseTicket(baseTickets, options.ticket, number);
-  if (baseTicket) {
-    const status = baseTicket.status.toLowerCase();
-    if (status === "resolved") {
-      throw new TrackerError(`ticket ${paddedTicket(number)} is already resolved on origin/${config.forge.baseBranch}`);
-    }
-    if (status === "post-v0") {
-      throw new TrackerError(`ticket ${paddedTicket(number)} is post-v0 on origin/${config.forge.baseBranch}`);
-    }
-  }
-  const openPr = (await readOpenTicketPrs(context, config)).find(
+  const ghEnv = baseTicket ? await assertBaseTicketClaimable(baseTicket, baseTickets, config, context) : undefined;
+  const openPr = (await readOpenTicketPrs(context, config, ghEnv)).find(
     (pr) => pr.ticketNumber === number && (!baseTicket || pr.slug === baseTicket.slug),
   );
   if (openPr) {

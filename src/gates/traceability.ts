@@ -32,7 +32,7 @@ export type TicketResolution = {
 
 export type TraceabilityResult = { ok: true; resolution: TicketResolution } | { ok: false; errors: string[] };
 
-export type TicketStatus = "blocked" | "ready-for-agent" | "resolved" | "post-v0";
+export type TicketStatus = "open" | "blocked" | "ready-for-agent" | "resolved" | "post-v0";
 
 export type ReadinessTicket = {
   number: number;
@@ -66,7 +66,7 @@ const MAX_GIT_BYTES = 16_777_216;
 const ISSUE_FILENAME = /^(\d+)-[^/]*\.md$/u;
 const STATUS_DIFF_LINE = /^[+-](?:\*\*)?Status:(?:\*\*)?\s/u;
 const TICKET_KINDS = new Set<string>(["behavior", "refactor", "knowledge"]);
-const TICKET_STATUSES = new Set<string>(["blocked", "ready-for-agent", "resolved", "post-v0"]);
+const TICKET_STATUSES = new Set<string>(["open", "blocked", "ready-for-agent", "resolved", "post-v0"]);
 const TICKET_ID_BLOCKER = /^\d{2,}$/u;
 const SPEC_SELECTOR_BLOCKER = /^spec\/[A-Za-z0-9._-]+$/u;
 const GATE1_BOOTSTRAP = "Gate 1 bootstrap";

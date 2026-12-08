@@ -7,15 +7,19 @@ import type { ExecHost } from "./exec.ts";
 import type { Http } from "./identity.ts";
 import {
   type BaseTicket,
+  OPEN_STATUSES,
   paddedTicket,
   parseClaimFilename,
   readBaseTickets,
   readMergedSpecBranches,
   readOpenTicketPrs,
   resolveClaimsDir,
+  resolvedNumbersBySlug,
   resolveForgeEnv,
+  SPEC_BLOCKER,
   type ToolContext,
   TrackerError,
+  unsatisfiedBlockers,
 } from "./tickets.ts";
 
 export type NextOptions = {
@@ -28,10 +32,6 @@ export type NextOptions = {
 
 export type NextResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
 
-const NUMERIC_BLOCKER = /^\d+$/u;
-const SPEC_BLOCKER = /^spec\/[A-Za-z0-9._-]+$/u;
-const OPEN_STATUSES = new Set(["blocked", "ready-for-agent"]);
-
 function localClaims(claimsDir: string): { scoped: Set<string>; unscoped: Set<number> } {
   const scoped = new Set<string>();
   const unscoped = new Set<number>();
@@ -43,30 +43,6 @@ function localClaims(claimsDir: string): { scoped: Set<string>; unscoped: Set<nu
     else unscoped.add(parsed.number);
   }
   return { scoped, unscoped };
-}
-
-function resolvedNumbersBySlug(tickets: BaseTicket[]): Map<string, Set<number>> {
-  const openOrUnknown = new Set<string>();
-  const resolved = new Map<string, Set<number>>();
-  for (const ticket of tickets) {
-    if (ticket.status.toLowerCase() !== "resolved") {
-      openOrUnknown.add(`${ticket.slug}:${ticket.number}`);
-    }
-  }
-  for (const ticket of tickets) {
-    if (openOrUnknown.has(`${ticket.slug}:${ticket.number}`)) continue;
-    const set = resolved.get(ticket.slug) ?? new Set<number>();
-    set.add(ticket.number);
-    resolved.set(ticket.slug, set);
-  }
-  return resolved;
-}
-
-function blockerSatisfied(blocker: string, resolvedNumbers: Set<number>, mergedSpecs: Set<string>): boolean {
-  if (NUMERIC_BLOCKER.test(blocker)) return resolvedNumbers.has(Number(blocker));
-  if (SPEC_BLOCKER.test(blocker)) return mergedSpecs.has(blocker);
-  // Unknown, blank, or ambiguous prerequisites remain ineligible (spec §5.2, §5.3).
-  return false;
 }
 
 async function eligibleTickets(config: SupermanConfig, context: ToolContext): Promise<BaseTicket[]> {
@@ -88,7 +64,7 @@ async function eligibleTickets(config: SupermanConfig, context: ToolContext): Pr
     const key = `${ticket.slug}:${ticket.number}`;
     if (claimed.scoped.has(key) || claimed.unscoped.has(ticket.number) || openPrKeys.has(key)) return false;
     const slugResolved = resolvedBySlug.get(ticket.slug) ?? new Set<number>();
-    return ticket.blockedBy.every((blocker) => blockerSatisfied(blocker, slugResolved, mergedSpecs));
+    return !unsatisfiedBlockers(ticket.blockedBy, slugResolved, mergedSpecs).length;
   });
 }
 

@@ -13,6 +13,10 @@ const COMMAND_TIMEOUT_MS = 30_000;
 const OPEN_TICKET_PRS_JQ = "[.[] | {number, head: {ref: .head.ref}}]";
 const MERGED_SPEC_PRS_JQ = "[.[] | select(.merged_at != null) | {merged_at, head: {ref: .head.ref}}]";
 const SLUG_PATTERN = /^[A-Za-z0-9._-]+$/u;
+const NUMERIC_BLOCKER = /^\d+$/u;
+
+export const SPEC_BLOCKER = /^spec\/[A-Za-z0-9._-]+$/u;
+export const OPEN_STATUSES: ReadonlySet<string> = new Set(["open", "blocked", "ready-for-agent"]);
 
 export class TrackerError extends Error {
   constructor(
@@ -299,4 +303,40 @@ export async function resolveClaimsDir(context: ToolContext): Promise<string> {
   if (!raw) throw new TrackerError("cannot resolve git common dir", 2);
   const common = isAbsolute(raw) ? raw : resolve(context.cwd, raw);
   return join(common, "superman", "claims");
+}
+
+export function resolvedNumbersBySlug(tickets: readonly BaseTicket[]): Map<string, Set<number>> {
+  const openOrUnknown = new Set<string>();
+  const resolved = new Map<string, Set<number>>();
+  for (const ticket of tickets) {
+    if (ticket.status.toLowerCase() !== "resolved") {
+      openOrUnknown.add(`${ticket.slug}:${ticket.number}`);
+    }
+  }
+  for (const ticket of tickets) {
+    if (openOrUnknown.has(`${ticket.slug}:${ticket.number}`)) continue;
+    const set = resolved.get(ticket.slug) ?? new Set<number>();
+    set.add(ticket.number);
+    resolved.set(ticket.slug, set);
+  }
+  return resolved;
+}
+
+function blockerSatisfied(
+  blocker: string,
+  resolvedNumbers: ReadonlySet<number>,
+  mergedSpecs: ReadonlySet<string>,
+): boolean {
+  if (NUMERIC_BLOCKER.test(blocker)) return resolvedNumbers.has(Number(blocker));
+  if (SPEC_BLOCKER.test(blocker)) return mergedSpecs.has(blocker);
+  // Unknown, blank, or ambiguous prerequisites remain ineligible (spec §5.2, §5.3).
+  return false;
+}
+
+export function unsatisfiedBlockers(
+  blockers: readonly string[],
+  resolvedNumbers: ReadonlySet<number>,
+  mergedSpecs: ReadonlySet<string>,
+): string[] {
+  return blockers.filter((blocker) => !blockerSatisfied(blocker, resolvedNumbers, mergedSpecs));
 }
