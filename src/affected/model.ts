@@ -156,15 +156,15 @@ function resolveProviderTypecheck(
         output.typecheckGraph.reason.trim() || `provider ${providerId} did not supply a verified typecheck graph`,
     };
   }
-  const missingTc = output.targets.some((target) => !target.commands.typecheck?.length);
-  if (missingTc) {
+  const tcTargets = output.targets.filter((target) => Boolean(target.commands.typecheck?.length));
+  if (output.targets.length > 0 && tcTargets.length === 0) {
     return {
       verifiedTypecheckClaimed: [],
       typecheckUnavailableReason: `provider ${providerId} emitted a compiler target without explicit typecheck argv`,
     };
   }
   const coveredFiles = new Set<string>();
-  for (const target of output.targets) {
+  for (const target of tcTargets) {
     for (const file of target.files) coveredFiles.add(file);
   }
   if (coveredFiles.size === 0) {
@@ -187,16 +187,18 @@ async function runSingleProvider(
   try {
     if (!(await provider.detect(repo))) return undefined;
     const output = await provider.affected({ changed: diff.changedFiles, base: diff.base, head: diff.head, repo });
-    const triggers: ForceFullTrigger[] =
-      output.confidence === "heuristic" && output.conservativeCoverage !== true
-        ? [
-            {
-              group: "unknown-ownership",
-              provider: provider.id,
-              reason: `provider ${provider.id} reports heuristic confidence without proved conservative coverage`,
-            },
-          ]
-        : [];
+    const triggers: ForceFullTrigger[] = [];
+    for (const reason of output.forceFullReasons ?? []) {
+      const trimmed = reason.trim();
+      if (trimmed) triggers.push({ group: "unknown-ownership", provider: provider.id, reason: trimmed });
+    }
+    if (output.confidence === "heuristic" && output.conservativeCoverage !== true && triggers.length === 0) {
+      triggers.push({
+        group: "unknown-ownership",
+        provider: provider.id,
+        reason: `provider ${provider.id} reports heuristic confidence without proved conservative coverage`,
+      });
+    }
     const verified = output.typecheckGraph.status === "verified";
     const targets = output.targets.map((target) => ({ target, providerId: provider.id, typecheckVerified: verified }));
     const tc = resolveProviderTypecheck(provider.id, output);

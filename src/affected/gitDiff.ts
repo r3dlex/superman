@@ -3,7 +3,9 @@
  * rename/delete-aware `--name-status -z -M` diff parsing, shallow-clone
  * merge-base detection, and snapshot object hashing through `src/exec.ts`.
  */
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { canonicalJson } from "../canonicalJson.ts";
 import { exec } from "../exec.ts";
 import { currentBranch, type GitOptions, lsStagedObjects, lsTreeObjects, showBlob } from "../git.ts";
@@ -87,6 +89,56 @@ function sortedNormalizedPaths(objects: ReadonlyMap<string, string>): string[] {
   return [...objects.keys()].map(normalizeRepoPath).sort(compareText);
 }
 
+function normalizeObjectMap(objects: ReadonlyMap<string, string>): Map<string, string> {
+  const normalized = new Map<string, string>();
+  for (const [path, oid] of objects.entries()) normalized.set(normalizeRepoPath(path), oid);
+  return normalized;
+}
+
+function readVerifiedWorktreeBlob(root: string, path: string, expectedOid: string): string | undefined {
+  let buf: Buffer;
+  try {
+    const fullPath = join(root, path);
+    const stat = lstatSync(fullPath);
+    if (!stat.isFile() || stat.size > MAX_GIT_BYTES) return undefined;
+    buf = readFileSync(fullPath);
+  } catch {
+    return undefined;
+  }
+  const algo = expectedOid.length === 64 ? "sha256" : "sha1";
+  const digest = createHash(algo)
+    .update(`blob ${String(buf.byteLength)}\0`)
+    .update(buf)
+    .digest("hex");
+  return digest === expectedOid ? buf.toString("utf8") : undefined;
+}
+
+function createBlobReader(
+  root: string,
+  revObjects: ReadonlyMap<string, ReadonlyMap<string, string>>,
+  target: GitOptions,
+): (revision: string, path: string) => Promise<string | undefined> {
+  const byOid = new Map<string, Promise<string | undefined>>();
+  return (revision, path) => {
+    const normalized = normalizeRepoPath(path);
+    const oid = revObjects.get(revision)?.get(normalized);
+    if (oid) {
+      const cached = byOid.get(oid);
+      if (cached) return cached;
+      const disk = readVerifiedWorktreeBlob(root, normalized, oid);
+      if (disk !== undefined) {
+        const hit = Promise.resolve(disk);
+        byOid.set(oid, hit);
+        return hit;
+      }
+      const fetched = showBlob(root, revision === "STAGED" ? "" : revision, normalized, target);
+      byOid.set(oid, fetched);
+      return fetched;
+    }
+    return showBlob(root, revision === "STAGED" ? "" : revision, path, target);
+  };
+}
+
 function hashObjectMap(objects: ReadonlyMap<string, string>): string {
   const entries = [...objects.entries()]
     .map(([path, oid]) => [normalizeRepoPath(path), oid] as const)
@@ -135,14 +187,17 @@ export async function collectStagedDiff(root: string, target: GitOptions): Promi
   if (!stagedObjects) return { ok: false, error: "cannot list staged index objects" };
   let baseSha = "UNBORN";
   let baseFiles: string[] = [];
+  const revObjects = new Map<string, Map<string, string>>([["STAGED", normalizeObjectMap(stagedObjects)]]);
   if ("stdout" in headOut) {
     baseSha = headOut.stdout.trim();
     const baseObjects = await lsTreeObjects(root, baseSha, target);
     if (!baseObjects) return { ok: false, error: `cannot list tree objects for HEAD ${baseSha}` };
     baseFiles = sortedNormalizedPaths(baseObjects);
+    revObjects.set(baseSha, normalizeObjectMap(baseObjects));
   }
   const changedFiles = parseNameStatusZ(diffOut.stdout);
   const candidateFiles = sortedNormalizedPaths(stagedObjects);
+  const readBlob = createBlobReader(root, revObjects, target);
   return {
     ok: true,
     diff: {
@@ -157,11 +212,8 @@ export async function collectStagedDiff(root: string, target: GitOptions): Promi
       candidateFiles,
       evaluatedFiles: candidateFiles,
       snapshotHash: hashObjectMap(stagedObjects),
-      readContent: async (path) => {
-        const out = await runGit(root, ["show", `:${path}`], target);
-        return "stdout" in out ? out.stdout : undefined;
-      },
-      readBlob: (revision, path) => showBlob(root, revision, path, target),
+      readContent: (path) => readBlob("STAGED", path),
+      readBlob,
     },
   };
 }
@@ -288,7 +340,12 @@ export async function collectBranchDiff(request: BranchDiffRequest): Promise<Dif
     return { ok: false, error: `cannot list tree objects for evaluated snapshot ${evaluatedSha}` };
   }
   const snapshotObjects = evaluatedSha === headSha ? candidateObjects : (evaluatedObjects as Map<string, string>);
-  const readBlob = (revision: string, path: string) => showBlob(request.root, revision, path, request.target);
+  const revObjects = new Map<string, Map<string, string>>([
+    [baseSha, normalizeObjectMap(baseObjects)],
+    [headSha, normalizeObjectMap(candidateObjects)],
+    [evaluatedSha, normalizeObjectMap(snapshotObjects)],
+  ]);
+  const readBlob = createBlobReader(request.root, revObjects, request.target);
   return {
     ok: true,
     diff: {

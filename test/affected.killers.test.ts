@@ -1000,7 +1000,7 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
       providers: "auto",
       typecheck: { mode: "verified-projects", projects: [] },
     });
-    expect(resolveProviders(noProjectsAuto).map((p: { id: string }) => p.id)).toEqual(["glob"]);
+    expect(resolveProviders(noProjectsAuto).map((p: { id: string }) => p.id)).toEqual(["glob", "ts"]);
     const noProjectsExplicit = makeConfig({
       enabled: true,
       providers: ["glob"],
@@ -1021,6 +1021,7 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
       "alpha",
       "glob",
       "projects",
+      "ts",
       "zeta",
     ]);
 

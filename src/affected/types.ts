@@ -49,6 +49,8 @@ export type ProviderOutput = {
   typecheckGraph: TypecheckGraphStatus;
   /** Set true only when a heuristic provider has proved conservative coverage per spec §5.7. */
   conservativeCoverage?: boolean;
+  /** Explicit reasons forcing full required-target selection when impact closure is unproved. */
+  forceFullReasons?: string[];
 };
 
 export type RepoContext = {
