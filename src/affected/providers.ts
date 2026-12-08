@@ -14,6 +14,7 @@ import { matchesAny } from "../glob.ts";
 import { projectEdgeRefusal, verifyCompilerProjects } from "./compilerProjects.ts";
 import { createElixirProvider } from "./elixir.ts";
 import { compareText, expandChangedPaths, type PathTouch } from "./forceFull.ts";
+import { createHaskellProvider } from "./haskell.ts";
 import { createMoonProvider } from "./moonProvider.ts";
 import { createNxProvider } from "./nxProvider.ts";
 import { createPythonProvider } from "./python.ts";
@@ -408,6 +409,7 @@ export function resolveProviders(
     ["turbo", createTurboProvider()],
     ["elixir", createElixirProvider()],
     ["glob", createGlobProvider()],
+    ["haskell", createHaskellProvider()],
     ["python", createPythonProvider()],
     ["ts", createTsProvider()],
   ]);
