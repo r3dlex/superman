@@ -515,3 +515,28 @@ test("runtime probes bound hanging deno and node subprocesses with explicit time
     vi.useRealTimers();
   }
 });
+
+test("probeRuntime reports tool-assets versions and refuses non-object tool-assets.json", async () => {
+  const root = runtimeFixture();
+  writeFileSync(
+    join(root, ".superman", "ci", "tool-assets.json"),
+    JSON.stringify({
+      archgate: { version: "0.61.0" },
+      trivy: { version: "0.76.1" },
+      note: "ignored",
+      empty: {},
+      deno: { version: "2.9.8", "test-platform": { binarySha256: sha("the pinned deno\n") } },
+    }),
+  );
+  const result = await probe(root, fakeHost(routes(), identityFor(root)).host);
+  expect((result as unknown as { assetVersions?: Record<string, string> }).assetVersions).toStrictEqual({
+    archgate: "0.61.0",
+    trivy: "0.76.1",
+    deno: "2.9.8",
+  });
+
+  writeFileSync(join(root, ".superman", "ci", "tool-assets.json"), "[]");
+  await expect(probe(root, fakeHost(routes(), identityFor(root)).host)).rejects.toThrow(
+    "tool-assets.json is missing or invalid",
+  );
+});

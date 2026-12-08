@@ -52,6 +52,7 @@ export type RuntimeProbe = {
   policy: RuntimePolicy;
   observed: RuntimeObservation;
   check: RuntimeCheck;
+  assetVersions: Record<string, string>;
 };
 
 /** A missing runtime or failed probe, printed as one doctor line. */
@@ -195,14 +196,28 @@ function declaredDigests(value: unknown): RuntimeDigest[] | undefined {
   return digests.length ? digests : undefined;
 }
 
-function readPolicy(cwd: string, options: RuntimeProbeOptions): RuntimePolicy {
+function toolAssetVersions(assets: Record<string, unknown>): Record<string, string> {
+  const versions: Record<string, string> = {};
+  for (const [name, entry] of Object.entries(assets)) {
+    const version = text(asObject(entry)?.version);
+    if (version) versions[name] = version;
+  }
+  return versions;
+}
+
+function readPolicy(
+  cwd: string,
+  options: RuntimeProbeOptions,
+): { policy: RuntimePolicy; assetVersions: Record<string, string> } {
   let assets: unknown;
   try {
     assets = JSON.parse(readFileSync(resolve(cwd, ".superman/ci/tool-assets.json"), "utf8"));
   } catch {
-    throw new RuntimeProbeError("tool-assets.json is missing or invalid");
+    // Missing or malformed JSON leaves assets undefined; the root check below refuses it.
   }
-  const deno = asObject(asObject(assets)?.deno);
+  const root = asObject(assets);
+  if (!root) throw new RuntimeProbeError("tool-assets.json is missing or invalid");
+  const deno = asObject(root.deno);
   const platform = asObject(deno?.[options.platform ?? platformKey()]);
   const denoVersion = text(deno?.version);
   const denoBinarySha256 = text(platform?.binarySha256);
@@ -210,11 +225,14 @@ function readPolicy(cwd: string, options: RuntimeProbeOptions): RuntimePolicy {
   const digests = declaredDigests(deno?.digests);
   const entrypoint = text(deno?.entrypoint) ?? "src/main.ts";
   return {
-    denoVersion,
-    denoBinarySha256,
-    nodeMajor: options.nodeMajor,
-    entrypoint,
-    ...(digests ? { digests } : {}),
+    policy: {
+      denoVersion,
+      denoBinarySha256,
+      nodeMajor: options.nodeMajor,
+      entrypoint,
+      ...(digests ? { digests } : {}),
+    },
+    assetVersions: toolAssetVersions(root),
   };
 }
 
@@ -281,9 +299,9 @@ async function probeNode(options: RuntimeProbeOptions, observed: RuntimeObservat
 }
 
 export async function probeRuntime(options: RuntimeProbeOptions): Promise<RuntimeProbe> {
-  const policy = readPolicy(options.cwd, options);
+  const { policy, assetVersions } = readPolicy(options.cwd, options);
   const observed: RuntimeObservation = {};
   await probeDeno(policy, options, observed);
   await probeNode(options, observed);
-  return { policy, observed, check: verifyRuntime(policy, observed) };
+  return { policy, observed, check: verifyRuntime(policy, observed), assetVersions };
 }

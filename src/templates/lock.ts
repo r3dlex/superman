@@ -1,3 +1,5 @@
+import { DENO_VERSION } from "./runtime.ts";
+
 /**
  * The initial reviewed lock. It records the exact pins the bootstrap already
  * uses; it contains no per-file skill hashes until `skills sync` runs.
@@ -16,6 +18,7 @@ export function lockTemplate(): string {
       files: {},
     },
     tools: {
+      deno: DENO_VERSION,
       archgate: "0.61.0",
       tsrs: "0.20.1-ts7.1.0-beta",
       biome: "2.6.4",

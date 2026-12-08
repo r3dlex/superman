@@ -7,6 +7,7 @@ import { type ConfigOptions, configTemplate, isSafeRepoPath, normalizeAdrsDir } 
 import { gen001AdrTemplate, gen001RulesTemplate } from "../src/templates/gen001.ts";
 import { parseAppId } from "../src/templates/identity.ts";
 import { lefthookEffective, lefthookTemplate, lefthookVersion } from "../src/templates/lefthook.ts";
+import { lockTemplate } from "../src/templates/lock.ts";
 import { denoConfigTemplate, runtimeTemplate } from "../src/templates/runtime.ts";
 
 function options(repoKind?: ConfigOptions["repoKind"]): ConfigOptions {
@@ -225,4 +226,34 @@ test("configTemplate and GEN-001 normalize whyAdrs consistently and escape TS li
   expect(isSafeRepoPath("docs/adr")).toBe(true);
   expect(normalizeAdrsDir("docs/adr//")).toBe("docs/adr");
   expect(normalizeAdrsDir("docs/adr///")).toBe("docs/adr");
+});
+
+test("lockTemplate includes deno and aligns with the repository lock pins", () => {
+  const raw = lockTemplate();
+  expect(raw.endsWith("\n")).toBe(true);
+  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  expect(validateSchema(parsed, readSchema("lock"))).toEqual([]);
+  expect(parsed).toEqual({
+    version: 1,
+    pocock: {
+      repo: "mattpocock/skills",
+      sha: "59db609eb1e18aaf59b63284d0e52255aff0c63c",
+      files: {},
+    },
+    overlay: {
+      repo: "r3dlex/superman",
+      version: "0.1.0",
+      files: {},
+    },
+    tools: {
+      deno: "2.9.8",
+      archgate: "0.61.0",
+      tsrs: "0.20.1-ts7.1.0-beta",
+      biome: "2.6.4",
+      trivy: "0.76.1",
+      lefthook: "2.2.2",
+      node: "26",
+      pnpm: "12.16.1",
+    },
+  });
 });
