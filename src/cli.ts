@@ -23,7 +23,7 @@ export type RunOptions = {
 export type RunResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
 
 const USAGE =
-  "usage: superman --version | doctor | pr open <ticket> [--draft] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--broad-audit] [--release-revision <sha>] | next | claim <ticket> [--release|--reclaim] | skills sync [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
+  "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--broad-audit] [--release-revision <sha>] | next | claim <ticket> [--release|--reclaim] | skills sync [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
 const DAY = 86_400_000;
 
 async function guarded(label: string, action: () => Promise<RunResult>): Promise<RunResult> {
@@ -34,10 +34,34 @@ async function guarded(label: string, action: () => Promise<RunResult>): Promise
   }
 }
 
+type PrOpenArgs = { ticket: string; draft: boolean; bodyFile?: string };
+
+function parsePrOpenArgs(rest: readonly string[]): PrOpenArgs | undefined {
+  let draft = false;
+  let bodyFile: string | undefined;
+  let ticket: string | undefined;
+  for (let i = 0; i < rest.length; i += 1) {
+    const token = rest[i] as string;
+    if (token === "--draft") {
+      draft = true;
+      continue;
+    }
+    if (token === "--body-file") {
+      const value = rest[i + 1];
+      if (bodyFile !== undefined || !value || value.startsWith("-")) return undefined;
+      bodyFile = value;
+      i += 1;
+      continue;
+    }
+    if (!token || token.startsWith("-") || ticket !== undefined) return undefined;
+    ticket = token;
+  }
+  return ticket === undefined ? undefined : { ticket, draft, bodyFile };
+}
+
 async function dispatchPrOpen(rest: readonly string[], options: RunOptions): Promise<RunResult> {
-  const draft = rest.includes("--draft");
-  const positional = rest.filter((argument) => argument !== "--draft");
-  if (positional.length !== 1) return { code: 2, stdout: "", stderr: USAGE };
+  const parsed = parsePrOpenArgs(rest);
+  if (!parsed) return { code: 2, stdout: "", stderr: USAGE };
   return guarded("pr open", () =>
     runPrOpen({
       cwd: options.cwd,
@@ -45,8 +69,9 @@ async function dispatchPrOpen(rest: readonly string[], options: RunOptions): Pro
       env: options.env,
       http: options.http,
       now: options.now,
-      draft,
-      ticket: positional[0] as string,
+      draft: parsed.draft,
+      ticket: parsed.ticket,
+      bodyFile: parsed.bodyFile,
     }),
   );
 }
