@@ -17,9 +17,11 @@ const PROTECTED = [
   ".github/workflows/**",
   ".github/hooks/**",
   "CODEOWNERS",
+  "LICENSE",
   ".superman/**",
   ".superman/vault/vault.json",
   ".superman/vault/raw/**",
+  ".superman/release/**",
   "biome.json",
   "biome.jsonc",
   "lefthook*",
@@ -51,6 +53,7 @@ const PROTECTED = [
   ".codex-plugin/**",
   ".agents/plugins/**",
 ];
+const PROTECTED_LOWER = PROTECTED.map((pattern) => pattern.toLowerCase());
 // Spec-kind (Gate 1) PRs: specs, decisions, rules, glossary, config, CI and the
 // rest of the protected list, plus the npm setup files. Never source code.
 // WORKFLOW.md is the root's operational map: which command answers which
@@ -578,7 +581,7 @@ function main(): number {
     if (identities.has(identity))
       findings.push({ file, message: `G4: Case/Unicode path collision with ${identities.get(identity)}` });
     identities.set(identity, file);
-    if (matchesAny(identity, PROTECTED) && !matchesAny(file, PROTECTED)) {
+    if (matchesAny(identity, PROTECTED_LOWER) && !matchesAny(file, PROTECTED)) {
       findings.push({ file, message: "G4: Case/Unicode alias of a protected policy path" });
     }
     if (/^(?:wiki(?:\/|$)|\.superman\/vault\/candidates(?:\/|$))/u.test(identity) && !/^100(644|755) /u.test(entry)) {
