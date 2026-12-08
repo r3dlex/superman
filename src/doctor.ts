@@ -39,12 +39,22 @@ function firstVersion(output: string): string | undefined {
   return /(?:^|\s)(?:Version:\s*)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/mu.exec(output)?.[1];
 }
 
-const PINNED_TOOLS = [
-  { name: "pnpm", argv: ["pnpm", "--version"] },
-  { name: "archgate", argv: ["archgate", "--version"] },
-  { name: "tsrs", argv: ["tsrs", "--version"] },
-  { name: "biome", argv: ["biome", "--version"] },
-] as const;
+function tsrsVersion(output: string): string | undefined {
+  const tagged = /\btsrs\s+(\S+)/u.exec(output);
+  return tagged ? firstVersion(tagged[1]) : firstVersion(output);
+}
+
+const PINNED_TOOLS: readonly {
+  name: string;
+  bin: string;
+  envVar?: "ARCHGATE_BIN";
+  parse: (output: string) => string | undefined;
+}[] = [
+  { name: "pnpm", bin: "pnpm", parse: firstVersion },
+  { name: "archgate", bin: "archgate", envVar: "ARCHGATE_BIN", parse: firstVersion },
+  { name: "tsrs", bin: "tsrs", parse: tsrsVersion },
+  { name: "biome", bin: "biome", parse: firstVersion },
+];
 
 const TOOL_TIMEOUT_MS = 30_000;
 const CREDENTIAL_HELPER_PATTERN = "^credential(\\..+)?\\.helper$";
@@ -174,7 +184,8 @@ async function checkPins(
   for (const tool of PINNED_TOOLS) {
     const expected = lock.tools[tool.name];
     if (!expected) continue;
-    const result = await exec([...tool.argv], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
+    const program = (tool.envVar && env[tool.envVar]) || tool.bin;
+    const result = await exec([program, "--version"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
     if (result.error?.code === "ENOENT") {
       failures.push({ line: `${tool.name} is not installed`, tool: true });
       continue;
@@ -183,7 +194,7 @@ async function checkPins(
       failures.push({ line: `${tool.name} --version failed`, tool: true });
       continue;
     }
-    const actual = firstVersion(result.stdout);
+    const actual = tool.parse(result.stdout);
     if (!actual) {
       failures.push({ line: `${tool.name} version is missing`, tool: false });
       continue;
@@ -195,6 +206,20 @@ async function checkPins(
     versions[tool.name] = actual;
   }
   return { failures, versions };
+}
+
+function checkAssetPins(lock: Lock, assetVersions: Record<string, string>): { checked: number; failures: string[] } {
+  const failures: string[] = [];
+  let checked = 0;
+  for (const [name, assetVersion] of Object.entries(assetVersions)) {
+    const lockVersion = Object.hasOwn(lock.tools, name) ? lock.tools[name] : undefined;
+    if (!lockVersion) continue;
+    checked++;
+    if (lockVersion !== assetVersion) {
+      failures.push(`${name} lock pin ${lockVersion} does not match tool-assets.json ${assetVersion}`);
+    }
+  }
+  return { checked, failures };
 }
 
 export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
@@ -340,7 +365,8 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
   if (lock && !pins.failures.length && Object.keys(pins.versions).length) pass("pins");
   for (const [name, version] of Object.entries(pins.versions)) tools[name] = version;
 
-  const trivy = await exec(["trivy", "--version"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
+  const trivyBin = env.TRIVY_BIN || "trivy";
+  const trivy = await exec([trivyBin, "--version"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
   if (trivy.error?.code === "ENOENT") {
     unarmed("trivy", "trivy not found; full local pre-PR/CI is blocked without the required scan");
   } else if (trivy.error || trivy.status !== 0) {
@@ -367,6 +393,9 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
       for (const failure of probe.check.failures) fail("runtime", failure);
       if (!probe.check.failures.length) pass("runtime");
       for (const item of probe.check.unarmed) unarmed(item.check, item.reason);
+      const assetPins = checkAssetPins(lock, probe.assetVersions);
+      for (const failure of assetPins.failures) fail("tool-assets", failure);
+      if (assetPins.checked > 0 && !assetPins.failures.length) pass("tool-assets");
       if (probe.observed.denoVersion) tools.deno = probe.observed.denoVersion;
       if (probe.observed.nodeVersion) tools.node = probe.observed.nodeVersion;
       tools.runtime = {

@@ -1402,3 +1402,214 @@ test("parseHttpsRemoteUrl rejects bare carriage returns as well as newlines", ()
     "https://github.com/r3dlex/superman.git",
   );
 });
+
+test("doctor parses tsrs --version output and matches all lock and tool-asset pins", async () => {
+  const data = fixture();
+  writeFileSync(
+    join(data.root, "superman.lock.json"),
+    JSON.stringify({
+      version: 1,
+      pocock: { repo: "mattpocock/skills", sha: "0".repeat(40), files: {} },
+      overlay: { repo: "r3dlex/superman", version: "0.1.0", files: {} },
+      tools: {
+        deno: "2.9.8",
+        archgate: "0.61.0",
+        tsrs: "0.20.1-ts7.1.0-beta",
+        biome: "2.6.4",
+        trivy: "0.76.1",
+        pnpm: "12.16.1",
+        node: "26",
+      },
+    }),
+  );
+  writeFileSync(
+    join(data.root, ".superman", "ci", "tool-assets.json"),
+    JSON.stringify({
+      archgate: { version: "0.61.0" },
+      trivy: { version: "0.76.1" },
+      deno: {
+        version: "2.9.8",
+        [PLATFORM]: { binarySha256: sha("deno") },
+        digests: [{ name: "entry", path: "src/main.ts", sha256: sha("export {};\n") }],
+      },
+    }),
+  );
+  const result = await doctor(
+    data,
+    baseRoutes([
+      { program: "pnpm", args: ["--version"], stdout: "12.16.1\n" },
+      { program: "archgate", args: ["--version"], stdout: "0.61.0\n" },
+      {
+        program: "tsrs",
+        args: ["--version"],
+        stdout: "Version 7.1.0-beta (tsrs 0.20.1-ts7.1.0-beta, microsoft/TypeScript@3e9236361fa9)\n",
+      },
+      { program: "biome", args: ["--version"], stdout: "Version: 2.6.4\n" },
+    ]),
+  );
+  expect(result).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "", receipt: expect.any(String) });
+  const receipt = JSON.parse(receiptText(result.receipt ?? "")) as {
+    tools: Record<string, unknown>;
+    results: { gate: string; status: string }[];
+  };
+  expect(receipt.tools).toMatchObject({
+    pnpm: "12.16.1",
+    archgate: "0.61.0",
+    tsrs: "0.20.1-ts7.1.0-beta",
+    biome: "2.6.4",
+    trivy: "0.76.1",
+    deno: "2.9.8",
+  });
+  expect(receipt.results).toContainEqual({ gate: "pins", status: "pass" });
+  expect(receipt.results).toContainEqual({ gate: "tool-assets", status: "pass" });
+});
+
+test("doctor handles tsrs --version edge cases and rejects mismatches or spoofed labels", async () => {
+  const data = fixture();
+  const lock = JSON.parse(readFileSync(join(data.root, "superman.lock.json"), "utf8")) as {
+    tools: Record<string, string>;
+  };
+  lock.tools.tsrs = "0.20.1-ts7.1.0-beta";
+  writeFileSync(join(data.root, "superman.lock.json"), JSON.stringify(lock));
+
+  for (const stdout of ["Version 7.1.0-beta (tsrs   0.20.1-ts7.1.0-beta)\n", "0.20.1-ts7.1.0-beta\n"]) {
+    const ok = await doctor(data, baseRoutes([{ program: "tsrs", args: ["--version"], stdout }]));
+    expect(ok.code, stdout).toBe(0);
+    expect(JSON.parse(receiptText(ok.receipt ?? "")).tools).toMatchObject({ tsrs: "0.20.1-ts7.1.0-beta" });
+  }
+
+  for (const [stdout, expectedStderr] of [
+    [
+      "Version 7.1.0-beta (tsrs 0.20.0-ts7.1.0-beta, microsoft/TypeScript@3e9236361fa9)\n",
+      "doctor: tsrs 0.20.0-ts7.1.0-beta does not match the lock pin 0.20.1-ts7.1.0-beta\n",
+    ],
+    [
+      "Version 7.1.0-beta (nottsrs 0.20.1-ts7.1.0-beta)\n",
+      "doctor: tsrs 7.1.0-beta does not match the lock pin 0.20.1-ts7.1.0-beta\n",
+    ],
+    ["Version 7.1.0-beta\n", "doctor: tsrs 7.1.0-beta does not match the lock pin 0.20.1-ts7.1.0-beta\n"],
+    ["Version 7.1.0-beta (tsrs unknown, 0.20.1-ts7.1.0-beta)\n", "doctor: tsrs version is missing\n"],
+  ] as const) {
+    const bad = await doctor(data, baseRoutes([{ program: "tsrs", args: ["--version"], stdout }]));
+    expect(bad.code, stdout).toBe(1);
+    expect(bad.stderr, stdout).toBe(expectedStderr);
+  }
+});
+
+test("doctor honors ARCHGATE_BIN and TRIVY_BIN overrides and falls back when empty", async () => {
+  const data = fixture();
+  const lock = JSON.parse(readFileSync(join(data.root, "superman.lock.json"), "utf8")) as {
+    tools: Record<string, string>;
+  };
+  lock.tools.archgate = "0.61.0";
+  writeFileSync(join(data.root, "superman.lock.json"), JSON.stringify(lock));
+
+  const override = await doctor(
+    data,
+    baseRoutes([
+      { program: "archgate", args: ["--version"], stdout: "0.43.0\n" },
+      { program: "trivy", args: ["--version"], stdout: "Version: 0.1.0\n" },
+      { program: "/custom/pinned-archgate-bin", args: ["--version"], stdout: "0.61.0\n" },
+      { program: "/custom/pinned-trivy-bin", args: ["--version"], stdout: "Version: 0.76.1\n" },
+    ]),
+    environment(data, {
+      ARCHGATE_BIN: "/custom/pinned-archgate-bin",
+      TRIVY_BIN: "/custom/pinned-trivy-bin",
+    }),
+  );
+  expect(override.code, override.stderr).toBe(0);
+  expect(JSON.parse(receiptText(override.receipt ?? "")).tools).toMatchObject({
+    archgate: "0.61.0",
+    trivy: "0.76.1",
+  });
+
+  const emptyOverride = await doctor(
+    data,
+    baseRoutes([{ program: "archgate", args: ["--version"], stdout: "0.61.0\n" }]),
+    environment(data, { ARCHGATE_BIN: "", TRIVY_BIN: "" }),
+  );
+  expect(emptyOverride.code, emptyOverride.stderr).toBe(0);
+});
+
+test("doctor refuses superman.lock.json vs tool-assets.json drift and omits vacuous tool-assets pass", async () => {
+  const noOverlap = fixture();
+  const baseResult = await doctor(noOverlap);
+  expect(baseResult.code).toBe(0);
+  const baseReceipt = JSON.parse(receiptText(baseResult.receipt ?? "")) as {
+    results: { gate: string; status: string }[];
+  };
+  expect(baseReceipt.results.some((entry) => entry.gate === "tool-assets")).toBe(false);
+
+  const denoDrift = fixture();
+  const denoLock = JSON.parse(readFileSync(join(denoDrift.root, "superman.lock.json"), "utf8")) as {
+    tools: Record<string, string>;
+  };
+  denoLock.tools.deno = "2.9.7";
+  writeFileSync(join(denoDrift.root, "superman.lock.json"), JSON.stringify(denoLock));
+  const denoResult = await doctor(denoDrift);
+  expect(denoResult.code).toBe(1);
+  expect(denoResult.stderr).toBe("doctor: deno lock pin 2.9.7 does not match tool-assets.json 2.9.8\n");
+  const denoReceipt = JSON.parse(receiptText(denoResult.receipt ?? "")) as {
+    results: { gate: string; status: string; reason?: string }[];
+  };
+  expect(denoReceipt.results).toContainEqual({
+    gate: "tool-assets",
+    status: "fail",
+    reason: "deno lock pin 2.9.7 does not match tool-assets.json 2.9.8",
+  });
+  expect(denoReceipt.results).not.toContainEqual({ gate: "tool-assets", status: "pass" });
+
+  const mixedDrift = fixture();
+  writeFileSync(
+    join(mixedDrift.root, "superman.lock.json"),
+    JSON.stringify({
+      version: 1,
+      pocock: { repo: "mattpocock/skills", sha: "0".repeat(40), files: {} },
+      overlay: { repo: "r3dlex/superman", version: "0.1.0", files: {} },
+      tools: { deno: "2.9.8", archgate: "0.61.0", trivy: "0.76.1", node: "26" },
+    }),
+  );
+  writeFileSync(
+    join(mixedDrift.root, ".superman", "ci", "tool-assets.json"),
+    JSON.stringify({
+      archgate: { version: "0.60.0" },
+      trivy: { version: "0.76.0" },
+      toString: { version: "1.0.0" },
+      deno: {
+        version: "2.9.8",
+        [PLATFORM]: { binarySha256: sha("deno") },
+        digests: [{ name: "entry", path: "src/main.ts", sha256: sha("export {};\n") }],
+      },
+    }),
+  );
+  const mixedResult = await doctor(
+    mixedDrift,
+    baseRoutes([{ program: "archgate", args: ["--version"], stdout: "0.61.0\n" }]),
+  );
+  expect(mixedResult.code).toBe(1);
+  expect(mixedResult.stderr).toBe(
+    [
+      "doctor: archgate lock pin 0.61.0 does not match tool-assets.json 0.60.0",
+      "doctor: trivy lock pin 0.76.1 does not match tool-assets.json 0.76.0",
+      "",
+    ].join("\n"),
+  );
+  const mixedReceipt = JSON.parse(receiptText(mixedResult.receipt ?? "")) as {
+    results: { gate: string; status: string }[];
+  };
+  expect(mixedReceipt.results).not.toContainEqual({ gate: "tool-assets", status: "pass" });
+
+  const protoOnly = fixture();
+  writeFileSync(
+    join(protoOnly.root, ".superman", "ci", "tool-assets.json"),
+    JSON.stringify({
+      toString: { version: "1.0.0" },
+      deno: {
+        version: "2.9.8",
+        [PLATFORM]: { binarySha256: sha("deno") },
+        digests: [{ name: "entry", path: "src/main.ts", sha256: sha("export {};\n") }],
+      },
+    }),
+  );
+  expect((await doctor(protoOnly)).code).toBe(0);
+});
