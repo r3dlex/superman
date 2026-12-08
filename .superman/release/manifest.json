@@ -1,0 +1,451 @@
+{
+  "schema": "superman.release-assets/1",
+  "version": 1,
+  "product": {
+    "name": "superman",
+    "command": "superman",
+    "repository": "r3dlex/superman",
+    "license": "MIT",
+    "licenseFile": "LICENSE",
+    "copyright": "Copyright (c) 2026 André Burgstahler (r3dlex)",
+    "tagPrefix": "v"
+  },
+  "distribution": {
+    "channels": ["github-release-source", "github-release-binary"],
+    "npmDistribution": false,
+    "jsrDistribution": false,
+    "nodeFallback": false,
+    "controlledHookRequiresDeno": true,
+    "externalGateToolsRequired": true,
+    "signing": {
+      "claimed": false,
+      "status": "unverified-optional",
+      "note": "No cosign/sigstore signing or macOS notarization guarantee is claimed until producer and binding are separately proved."
+    },
+    "byteReproducibility": {
+      "claimed": false,
+      "note": "Step-6 compile probes over identical inputs produced equal sizes with differing SHA-256 digests; record exact produced artifact digests without claiming byte reproducibility."
+    },
+    "uploadWorkflowInstalled": false
+  },
+  "toolchain": {
+    "toolAssetsPath": ".superman/ci/tool-assets.json",
+    "deno": {
+      "version": "2.9.8",
+      "channel": "stable",
+      "status": "accepted",
+      "releaseTag": "v2.9.8",
+      "sourceCommit": "fe7ed012d92c642fd8e5607ac5a45d517538b5c5",
+      "reviewedRecord": ".scratch/superman-v0/deno-artifact-candidate.md"
+    },
+    "runtimeManifests": {
+      "config": ".superman/deno-bootstrap/runtime-config.json",
+      "capabilities": ".superman/deno-bootstrap/runtime-capabilities.json",
+      "env": ".superman/deno-bootstrap/runtime-env.json",
+      "declaration": ".superman/deno-bootstrap/runtime-declaration.json"
+    }
+  },
+  "targets": [
+    {
+      "platform": "darwin-arm64",
+      "denoTarget": "aarch64-apple-darwin",
+      "binaryName": "superman",
+      "archiveNameTemplate": "superman-{version}-darwin-arm64.tar.gz",
+      "deno": {
+        "archiveName": "deno-aarch64-apple-darwin.zip",
+        "url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-apple-darwin.zip",
+        "sha256": "9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e",
+        "binarySha256": "d1e99265e5e6ee096c5780d88ff7d3e6cfdf33b1953a118b4889cab8ca6980ba"
+      },
+      "denort": {
+        "archiveName": "denort-aarch64-apple-darwin.zip",
+        "url": "https://github.com/denoland/deno/releases/download/v2.9.8/denort-aarch64-apple-darwin.zip",
+        "sha256": "0d44d476ffcb0406771ed62eca9da8a9bc12b2f0b4a2c7b477b5303809c5b483",
+        "binarySha256": "f0003b0441a483f4a88ef18342549ee38ff76d829b48c9f51b43df911e780cfb"
+      },
+      "minimumOs": {
+        "format": "Mach-O 64-bit arm64",
+        "os": "macOS",
+        "minos": "12.0",
+        "sdk": "14.5",
+        "abiSource": "LC_BUILD_VERSION header inspection (not runtime floor acceptance)"
+      },
+      "nativeRunnerLabels": ["self-hosted", "macOS", "ARM64", "r3dlex-org"],
+      "signingAndQuarantineNote": "Verify native macOS launch, ad-hoc/unsigned execution, and quarantine behavior in ticket 33 before claiming platform support; no notarization is claimed."
+    },
+    {
+      "platform": "linux-x64",
+      "denoTarget": "x86_64-unknown-linux-gnu",
+      "binaryName": "superman",
+      "archiveNameTemplate": "superman-{version}-linux-x64.tar.gz",
+      "deno": {
+        "archiveName": "deno-x86_64-unknown-linux-gnu.zip",
+        "url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
+        "sha256": "e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609",
+        "binarySha256": "368bca08999e02c6911b8f248167b582276b1f547db5712b6e736d7eda1dbda7"
+      },
+      "denort": {
+        "archiveName": "denort-x86_64-unknown-linux-gnu.zip",
+        "url": "https://github.com/denoland/deno/releases/download/v2.9.8/denort-x86_64-unknown-linux-gnu.zip",
+        "sha256": "1577df68c9fe13ec7b974d10d483e9f8974575a3d17f7c127489cf5032e14bd4",
+        "binarySha256": "7b91d3d117804c0ebe05ac017a3430e0f09d9ab05b588ff0bda6f514dd0a4f2d"
+      },
+      "minimumOs": {
+        "format": "ELF64 LSB PIE x86-64",
+        "os": "GNU/Linux",
+        "kernelAbiNote": "3.2.0",
+        "highestGlibcSymbol": "GLIBC_2.27",
+        "interpreter": "/lib64/ld-linux-x86-64.so.2",
+        "muslSupported": false,
+        "abiSource": "ELF header/.gnu.version_r inspection (not runtime floor acceptance)"
+      },
+      "nativeRunnerLabels": ["self-hosted", "Linux", "X64", "r3dlex-org"]
+    },
+    {
+      "platform": "linux-arm64",
+      "denoTarget": "aarch64-unknown-linux-gnu",
+      "binaryName": "superman",
+      "archiveNameTemplate": "superman-{version}-linux-arm64.tar.gz",
+      "deno": {
+        "archiveName": "deno-aarch64-unknown-linux-gnu.zip",
+        "url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-unknown-linux-gnu.zip",
+        "sha256": "d49596c20b9788cf8f5d8ddf644103d4bde56ed239753f0bdb92ba9361d51905",
+        "binarySha256": "b484f780e5149ca05c673f1f79f7fb466f12a2295933bdad917af4a8a5c020e8"
+      },
+      "denort": {
+        "archiveName": "denort-aarch64-unknown-linux-gnu.zip",
+        "url": "https://github.com/denoland/deno/releases/download/v2.9.8/denort-aarch64-unknown-linux-gnu.zip",
+        "sha256": "1cf6a3b3e8c1f364c2b89fd08605e5c2d16ed1c670fed330fb5e370c2dbf6b3d",
+        "binarySha256": "bab7bc2f98ff656f335712f064b97bdedfa243d4a59ada40bd30b48e268db01b"
+      },
+      "minimumOs": {
+        "format": "ELF64 LSB PIE aarch64",
+        "os": "GNU/Linux",
+        "kernelAbiNote": "3.7.0",
+        "highestGlibcSymbol": "GLIBC_2.27",
+        "interpreter": "/lib/ld-linux-aarch64.so.1",
+        "muslSupported": false,
+        "abiSource": "ELF header/.gnu.version_r inspection (not runtime floor acceptance)"
+      },
+      "nativeRunnerLabels": ["self-hosted", "Linux", "ARM64", "r3dlex-linux-arm64"]
+    }
+  ],
+  "allowlist": {
+    "sourceArchive": {
+      "archiveNameTemplate": "superman-{version}-source.tar.gz",
+      "exact": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".superman/runtime.json",
+        ".superman/deno.json",
+        "README.md",
+        "LICENSE"
+      ],
+      "patterns": ["src/**/*.ts", "schema/*.v1.json", "skills/<overlay>/**"],
+      "excludePatterns": ["src/**/*.test.ts"],
+      "required": [
+        "src/main.ts",
+        "schema/config.v1.json",
+        "schema/lock.v1.json",
+        "schema/receipt.v1.json",
+        "schema/hook.v1.json",
+        ".superman/runtime.json",
+        ".superman/deno.json",
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        "README.md",
+        "LICENSE"
+      ]
+    },
+    "platformArchive": {
+      "archiveNameTemplate": "superman-{version}-{platform}.tar.gz",
+      "binaryPath": "superman",
+      "exact": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".superman/runtime.json",
+        ".superman/deno.json",
+        "README.md",
+        "LICENSE"
+      ],
+      "patterns": ["schema/*.v1.json", "skills/<overlay>/**"],
+      "required": [
+        "superman",
+        "schema/config.v1.json",
+        "schema/lock.v1.json",
+        "schema/receipt.v1.json",
+        "schema/hook.v1.json",
+        ".superman/runtime.json",
+        ".superman/deno.json",
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        "README.md",
+        "LICENSE"
+      ],
+      "embeddedVfsReplacesOnDiskHarnessFiles": false
+    },
+    "overlaySkills": {
+      "allowedNames": ["ship", "adr-rule", "wiki-ingest", "wiki-lint", "plan-critic"],
+      "currentNames": ["ship", "adr-rule"],
+      "canonicalSkillPathTemplate": "skills/<name>/SKILL.md",
+      "forbiddenSkills": ["implement-spec"],
+      "upstreamPocockPin": "59db609eb1e18aaf59b63284d0e52255aff0c63c",
+      "upstreamPocockVendored": false
+    },
+    "forbiddenExclusions": [
+      "test/**",
+      "src/**/*.test.ts",
+      ".scratch/**",
+      ".archgate/**",
+      ".github/**",
+      "node_modules/**",
+      ".git/**",
+      ".superman/ci/**",
+      ".superman/deno-bootstrap/**",
+      ".superman/vault/**",
+      ".superman/release/**",
+      ".claude/**",
+      ".claude-plugin/marketplace.json",
+      ".agents/plugins/marketplace.json",
+      "package.json",
+      "pnpm-lock.yaml",
+      ".npmrc",
+      "biome.json",
+      "tsconfig.json",
+      "vitest.config.*",
+      "stryker.config.*",
+      "knip.json",
+      ".jscpd.json",
+      "superman.config.json",
+      "superman.ratchet.json",
+      "superman.lock.json",
+      "**/*.pem",
+      "**/*.key",
+      "**/.env*"
+    ],
+    "pathSafety": {
+      "forbidSymlinks": true,
+      "forbidTraversal": true,
+      "forbidBackslashes": true,
+      "forbiddenSegments": ["__proto__", "constructor", "prototype", "node_modules", "implement-spec"]
+    }
+  },
+  "sourceLaunch": {
+    "requiresProvisionedDeno": true,
+    "denoVersion": "2.9.8",
+    "entrypoint": "src/main.ts",
+    "startupNeutralization": {
+      "mechanism": "env-i-allowlist",
+      "launcher": "/usr/bin/env",
+      "launcherArgs": ["-i"],
+      "neutralizedBeforeDenoEntry": true,
+      "runtimeEnvManifestRef": ".superman/deno-bootstrap/runtime-env.json",
+      "callerEnvAllowlist": [
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "USER",
+        "LANG",
+        "LC_ALL",
+        "CI",
+        "NO_COLOR",
+        "RUNNER_TEMP",
+        "RUNNER_OS",
+        "RUNNER_ARCH",
+        "GITHUB_ACTIONS",
+        "GITHUB_EVENT_NAME",
+        "GITHUB_EVENT_PATH",
+        "GITHUB_REF",
+        "GITHUB_REF_NAME",
+        "GITHUB_REF_TYPE",
+        "GITHUB_HEAD_REF",
+        "GITHUB_BASE_REF",
+        "GITHUB_SHA",
+        "GITHUB_WORKSPACE",
+        "GITHUB_REPOSITORY",
+        "GITHUB_RUN_ID",
+        "GITHUB_RUN_ATTEMPT",
+        "HEAD_REF",
+        "BASE_REF",
+        "HEAD_SHA",
+        "BASE_SHA",
+        "GH_TOKEN",
+        "GH_CONFIG_DIR",
+        "CLAUDE_CONFIG_DIR",
+        "ARCHGATE_BIN",
+        "ARCHGATE_TELEMETRY",
+        "TRIVY_BIN",
+        "TRIVY_CACHE_DIR",
+        "SUPERMAN_DENO_BIN",
+        "SUPERMAN_NODE_BIN",
+        "SUPERMAN_APP_ID",
+        "SUPERMAN_APP_KEY_PATH",
+        "SUPERMAN_LEG",
+        "SUPERMAN_COVERAGE_REPORT"
+      ],
+      "fixedEnv": {
+        "DENO_NO_UPDATE_CHECK": "1",
+        "DENO_NO_PACKAGE_JSON": "1",
+        "DENO_NO_PROMPT": "1"
+      },
+      "forbiddenInheritedEnv": [
+        "DENORT_BIN",
+        "DENO_V8_FLAGS",
+        "DENO_PERMISSION_BROKER_PATH",
+        "DENO_CERT",
+        "DENO_TLS_CA_STORE",
+        "DENO_FUTURE",
+        "DENO_JOBS",
+        "DENO_AUTH_TOKENS",
+        "DENO_NPM_REGISTRY",
+        "DENO_REGISTRY_URL",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "DENO_INTERNAL_CHILD_ENTRYPOINT",
+        "NODE_CHANNEL_FD"
+      ],
+      "distinctionFromCompileEnv": "Runtime source launches preserve caller and CI CLI variables (SUPERMAN_*, GH_*, GITHUB_*, ARCHGATE_*, TRIVY_BIN) while scrubbing Deno/Node/linker startup controls and DENORT_BIN; compileRecipe.startupNeutralization.compileEnvAllowlist is compile-only and permits only minimal build variables plus verified DENORT_BIN."
+    },
+    "launchFlags": ["--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote"],
+    "capabilityProfileRef": "forgeCli",
+    "permissionFlags": ["--allow-read", "--allow-write", "--allow-env", "--allow-run", "--allow-net=api.github.com"],
+    "missingRuntimeBehavior": "tool-failure"
+  },
+  "compileRecipe": {
+    "entrypoint": "src/main.ts",
+    "targetFlag": "--target",
+    "include": ["schema"],
+    "isolationFlags": ["--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote"],
+    "denortEnvVar": "DENORT_BIN",
+    "requireVerifiedDenortDigest": true,
+    "forbidCompileTimeDownload": true,
+    "noDevModulesEmbedded": true,
+    "capabilities": {
+      "profileRef": "forgeCli",
+      "blanketGrantForbidden": true,
+      "allowRead": true,
+      "allowWrite": true,
+      "allowEnv": true,
+      "allowRun": true,
+      "allowNet": ["api.github.com"],
+      "allowFfi": false,
+      "allowSys": false,
+      "allowImport": false,
+      "permissionFlags": ["--allow-read", "--allow-write", "--allow-env", "--allow-run", "--allow-net=api.github.com"],
+      "forbiddenFlags": [
+        "-A",
+        "--allow-all",
+        "--allow-ffi",
+        "--allow-sys",
+        "--allow-import",
+        "--env-file",
+        "-S",
+        "--config",
+        "-c",
+        "--import-map",
+        "--lock",
+        "--unstable",
+        "--unstable-worker-options"
+      ],
+      "broaderGrantReasons": {
+        "read": "Q23 portable binary: callers run superman from arbitrary repositories, subdirectories, linked-worktree common .git dirs, temp dirs, and external harness/config locations; compile-time CLI path grants bind once to startup cwd without runtime expansion.",
+        "write": "Q23 portable binary: writes gate receipts, ticket claims, owned snapshots, and initialized harness/config files under caller repository, linked-worktree .git/superman, and OS TMPDIR paths unknown at compile time.",
+        "env": "Q23 portable binary: reads caller and CI environment variables (PATH, HOME, TMPDIR, SUPERMAN_*, GH_*, GITHUB_*, ARCHGATE_*, TRIVY_BIN) and constructs sanitized child environments via src/exec.ts.",
+        "run": "Q23 portable binary: spawns user-configured gate commands, git, gh, pnpm, archgate, trivy, and process-group cleanup across caller hosts and linked worktrees; Deno run grants do not sandbox subprocesses.",
+        "net": "Q23 scoped network grant: restricted to api.github.com for GitHub App installation token minting and forge verification in src/forge.ts and src/identity.ts; no blanket --allow-net."
+      },
+      "claimsRepositoryLeastPrivilege": false,
+      "claimsFilesystemSandbox": false,
+      "claimsSubprocessSandbox": false,
+      "fixedCompileTimeCeiling": true
+    },
+    "startupNeutralization": {
+      "mechanism": "env-i-allowlist",
+      "launcher": "/usr/bin/env",
+      "launcherArgs": ["-i"],
+      "compileEnvAllowlist": ["PATH", "HOME", "TMPDIR", "DENO_DIR", "DENORT_BIN"],
+      "fixedEnv": {
+        "DENO_NO_UPDATE_CHECK": "1",
+        "DENO_NO_PACKAGE_JSON": "1",
+        "DENO_NO_PROMPT": "1"
+      },
+      "forbiddenInheritedEnv": [
+        "DENO_V8_FLAGS",
+        "DENO_PERMISSION_BROKER_PATH",
+        "DENO_CERT",
+        "DENO_TLS_CA_STORE",
+        "DENO_FUTURE",
+        "DENO_JOBS",
+        "DENO_AUTH_TOKENS",
+        "DENO_NPM_REGISTRY",
+        "DENO_REGISTRY_URL",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "DENO_INTERNAL_CHILD_ENTRYPOINT",
+        "NODE_CHANNEL_FD"
+      ],
+      "neutralizedBeforeDenoEntry": true,
+      "denortRuntimeNote": "Standard Deno 2.9.8 denort does not initialize full-Deno DENO_PERMISSION_BROKER_PATH or DENO_V8_FLAGS, but is not ambient-free (runtime cwd/PATH lookup and DENO_INTERNAL_CHILD_ENTRYPOINT/NODE_CHANNEL_FD remain); source launches and compile invocations must neutralize startup controls via env -i before full Deno entry."
+    },
+    "outputNaming": {
+      "sourceArchive": "superman-{version}-source.tar.gz",
+      "platformArchive": "superman-{version}-{platform}.tar.gz",
+      "binaryPathInArchive": "superman",
+      "checksumFile": "SHA256SUMS",
+      "provenanceManifest": "superman-{version}-release-provenance.json"
+    }
+  },
+  "provenanceSchema": {
+    "schema": "superman.release-provenance/1",
+    "uploadAuthorityInBuildJobs": false,
+    "requiredFields": [
+      "schema",
+      "version",
+      "releaseTag",
+      "repository",
+      "commitSha",
+      "workflow",
+      "runId",
+      "runAttempt",
+      "license",
+      "sourceTreeSha256",
+      "releaseManifestSha256",
+      "toolAssetsSha256",
+      "runtimeManifestDigests",
+      "sourceArchive",
+      "platformArtifacts",
+      "sourceMeasurement",
+      "trivyScans",
+      "signing",
+      "byteReproducibility",
+      "failures",
+      "unknowns"
+    ],
+    "platformArtifactFields": [
+      "platform",
+      "denoTarget",
+      "archiveFile",
+      "archiveSha256",
+      "archiveBytes",
+      "binaryPath",
+      "binarySha256",
+      "binaryBytes",
+      "compilerDenoSha256",
+      "denortZipSha256",
+      "denortBinarySha256",
+      "compileArgv",
+      "capabilityProfile",
+      "embeddedSchemaDigests",
+      "onDiskOverlayHashes",
+      "nativeConformance"
+    ]
+  }
+}
