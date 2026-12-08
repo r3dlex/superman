@@ -13,12 +13,33 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SupermanConfig } from "../config.ts";
 import { type ExecHost, type ExecResult, exec } from "../exec.ts";
-import { currentBranch, type GitOptions, headSha, mergeParents, receiptDirectory, stagedEntries } from "../git.ts";
+import {
+  currentBranch,
+  type GitOptions,
+  headSha,
+  lsFiles,
+  mergeParents,
+  receiptDirectory,
+  type StagedEntry,
+  stagedEntries,
+  stagedMode,
+} from "../git.ts";
 import { branchMatches } from "../glob.ts";
 import { line } from "../line.ts";
 import { type ReceiptInput, receiptDirectory as resolveReceiptDirectory, writeReceipt } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { runTool } from "../runTool.ts";
+import {
+  foldedGovernedIdentity,
+  GOVERNED_FILE_MODE,
+  hasUnsafePathSyntax,
+  isGovernedCaseOrUnicodeAlias,
+  isSupermanRootIdentity,
+  isWikiChoreBranch,
+  isWritableKnowledgePath,
+  normalizeGovernedPath,
+  targetsGovernedRoot,
+} from "../vault.ts";
 import { effectiveProtectedPaths } from "./effectiveConfig.ts";
 import { classifyBranch, evaluatePathPolicy } from "./pathPolicy.ts";
 import { type FieldChange, protectedFieldChanges } from "./protectedFields.ts";
@@ -219,6 +240,7 @@ async function refuseBeforeTools(identity: RunIdentity, detail: RefusalDetail): 
   const checks: Check[] = [
     { gate: "G4", status: "fail", reason: detail.reason, durationMs: 0 },
     ...["G1", "G2", "G3", "G5", "G9", "G10"].map((gate) => skipped(gate, detail.skipReason)),
+    skipped("G12", "not installed"),
   ];
   const written = await write(identity, checks, 1);
   if (!written.ok) return { code: 2, stdout: "", stderr: line(written.message) };
@@ -229,6 +251,95 @@ function fieldChangeLine(change: FieldChange): string {
   return change.reason
     ? line("gate pre-commit: protected field invalid: ", change.file, " (", change.reason, ")")
     : line("gate pre-commit: protected field changed: ", change.file, " ", change.pointer);
+}
+
+function governedCollision(tracked: readonly string[]): string | undefined {
+  const byIdentity = new Map<string, string>();
+  for (const file of tracked) {
+    if (!targetsGovernedRoot(file)) continue;
+    const id = normalizeGovernedPath(file);
+    const existing = byIdentity.get(id);
+    if (existing !== undefined && existing !== file) return `${file} collides with ${existing}`;
+    byIdentity.set(id, file);
+  }
+  return undefined;
+}
+
+function governedRefusal(reason: string, stderr: string): RefusalDetail {
+  return { reason, skipReason: "not run after a governed-path failure", stderr };
+}
+
+async function checkGovernedIndexEntries(
+  root: string,
+  governed: readonly StagedEntry[],
+  gitTarget: GitOptions,
+): Promise<RefusalDetail | undefined> {
+  const supermanRoot = governed.filter((entry) => isSupermanRootIdentity(foldedGovernedIdentity(entry.path).resolved));
+  if (supermanRoot.length) {
+    return governedRefusal(
+      "non-directory replacement at protected .superman root",
+      supermanRoot
+        .map((entry) => line("gate pre-commit: .superman must be a directory, not a file or symlink: ", entry.path))
+        .join(""),
+    );
+  }
+  const badSyntax = governed.filter(
+    (entry) =>
+      hasUnsafePathSyntax(entry.path) || isGovernedCaseOrUnicodeAlias(entry.path, normalizeGovernedPath(entry.path)),
+  );
+  if (badSyntax.length) {
+    return governedRefusal(
+      "invalid governed vault or wiki path",
+      badSyntax
+        .map((entry) => line("gate pre-commit: governed vault/wiki path escape or alias: ", entry.path))
+        .join(""),
+    );
+  }
+  const nonRegular: string[] = [];
+  for (const entry of governed) {
+    if ((await stagedMode(root, entry.path, gitTarget)) !== GOVERNED_FILE_MODE) nonRegular.push(entry.path);
+  }
+  if (nonRegular.length) {
+    return governedRefusal(
+      "non-regular or executable file in governed vault or wiki path",
+      nonRegular
+        .map((path) => line("gate pre-commit: governed vault/wiki path must be a regular file (100644): ", path))
+        .join(""),
+    );
+  }
+  const tracked = await lsFiles(root, gitTarget);
+  if (!tracked) {
+    return governedRefusal("cannot inspect governed index", line("gate pre-commit: cannot inspect governed index"));
+  }
+  const collision = governedCollision(tracked);
+  return collision
+    ? governedRefusal(
+        "case/Unicode path collision in governed vault or wiki path",
+        line("gate pre-commit: governed vault/wiki case/Unicode collision: ", collision),
+      )
+    : undefined;
+}
+
+async function fallbackGovernedRefusal(
+  root: string,
+  branch: string,
+  entries: readonly StagedEntry[],
+  gitTarget: GitOptions,
+): Promise<RefusalDetail | undefined> {
+  if (isWikiChoreBranch(branch)) {
+    const disallowed = entries.map((entry) => entry.path).filter((path) => !isWritableKnowledgePath(path));
+    if (disallowed.length) {
+      return governedRefusal(
+        "disallowed path on chore/wiki branch",
+        disallowed
+          .map((path) => line("gate pre-commit: chore/wiki-* may only change regular Markdown wiki/candidates: ", path))
+          .join(""),
+      );
+    }
+  }
+  const governed = entries.filter((entry) => entry.status !== "D" && targetsGovernedRoot(entry.path));
+  if (!governed.length) return undefined;
+  return checkGovernedIndexEntries(root, governed, gitTarget);
 }
 
 async function gitValue(
@@ -408,6 +519,9 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
       });
     }
 
+    const governed = await fallbackGovernedRefusal(root, branch, entries, gitTarget);
+    if (governed) return refuseBeforeTools(identity, governed);
+
     if (effective.errors.length) {
       return refuseBeforeTools(identity, {
         reason: "invalid effective config",
@@ -483,6 +597,7 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
     ...(preflight.mode === "pass" ? [preflight.g8] : []),
     testsRun ? workingTreeG9(fromTool("G9", testsRun)) : skipped("G9", "no staged test targets"),
     lintRun ? fromTool("G10", lintRun) : skipped("G10", "no staged paths"),
+    skipped("G12", "not installed"),
   ];
 
   const failed = checks.filter((check) => check.status === "fail");

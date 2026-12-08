@@ -8,6 +8,7 @@ import type { SupermanConfig } from "../config.ts";
 import type { StagedEntry } from "../git.ts";
 import { branchMatches, matchesAny } from "../glob.ts";
 import { LEFTHOOK_PATHS } from "../lefthookPaths.ts";
+import { isDisallowedGovernedWrite, isWritableKnowledgePath, VAULT_POLICY_PATH, VAULT_RAW_DIR } from "../vault.ts";
 
 export type Scope = {
   entries: StagedEntry[];
@@ -31,6 +32,8 @@ const BUILT_IN_PROTECTED = [
   "superman.lock.json",
   ...LEFTHOOK_PATHS,
   ".superman/hooks/**",
+  VAULT_POLICY_PATH,
+  `${VAULT_RAW_DIR}/**`,
   ".github/hooks/**",
 ] as const;
 
@@ -41,6 +44,16 @@ function ticketBranch(branch: string, config: SupermanConfig): boolean {
 
 function normalizeExactPath(path: string): string {
   return path.normalize("NFC").replaceAll("\\", "/").replace(/^\.\//u, "").toLowerCase();
+}
+
+function isProtectedEntry(
+  path: string,
+  protectedPatterns: readonly string[],
+  exactProtected: ReadonlySet<string>,
+): boolean {
+  if (exactProtected.has(normalizeExactPath(path))) return true;
+  if (isWritableKnowledgePath(path)) return false;
+  return matchesAny(protectedPatterns, path, { caseInsensitive: true }) || isDisallowedGovernedWrite(path);
 }
 
 export function computeScope(
@@ -60,10 +73,7 @@ export function computeScope(
   const exactProtected = new Set(extraProtected.map(normalizeExactPath));
   const protectedPaths = entries
     .map((entry) => entry.path)
-    .filter(
-      (path) =>
-        matchesAny(protectedPatterns, path, { caseInsensitive: true }) || exactProtected.has(normalizeExactPath(path)),
-    );
+    .filter((path) => isProtectedEntry(path, protectedPatterns, exactProtected));
   return {
     entries,
     changed,
