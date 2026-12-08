@@ -8,7 +8,7 @@ import { readSchema, type SchemaError, validateSchema } from "./schema.ts";
 export function loadJsonFile<T>(
   cwd: string,
   name: string,
-  schema: "config" | "lock",
+  schema: "config" | "lock" | "vault",
 ): { value?: T; errors: SchemaError[] } {
   let text: string;
   try {
