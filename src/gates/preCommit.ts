@@ -81,6 +81,22 @@ async function tool(
   };
 }
 
+const GIT_HOOK_REPO_ENV = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_COMMON_DIR",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_PREFIX",
+] as const;
+
+function testToolOptions(options: PreCommitOptions): PreCommitOptions {
+  const env: Record<string, string | undefined> = { ...(options.env ?? process.env) };
+  for (const key of GIT_HOOK_REPO_ENV) delete env[key];
+  return { ...options, env };
+}
+
 /** Run every test argv in turn; the first failure, or else the last pass, is the outcome. */
 async function testRun(
   root: string,
@@ -89,8 +105,9 @@ async function testRun(
   started: number,
   now: () => Date,
 ): Promise<ToolRun | undefined> {
+  const testOptions = testToolOptions(options);
   const runs: ToolRun[] = [];
-  for (const argv of commands) runs.push(await tool(root, argv, options, started, now));
+  for (const argv of commands) runs.push(await tool(root, argv, testOptions, started, now));
   return runs.find((run) => run.error || run.status !== 0) ?? runs.at(-1);
 }
 

@@ -23,7 +23,12 @@ import { sorted } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { runTool } from "../runTool.ts";
 import { readSchema, validateSchema } from "../schema.ts";
-import { LEFTHOOK_VERSION, lefthookEffective, lefthookTemplate, lefthookVersion } from "../templates/lefthook.ts";
+import {
+  LEFTHOOK_VERSION,
+  lefthookEffectiveVariants,
+  lefthookTemplate,
+  lefthookVersion,
+} from "../templates/lefthook.ts";
 import { DENO_VERSION, denoConfigTemplate, hookTemplate, runtimeTemplate } from "../templates/runtime.ts";
 
 export type HookOptions = {
@@ -246,7 +251,8 @@ export async function hookPreCommit(
   } catch {
     return refuse(line("hook pre-commit: the effective Lefthook config is not JSON"));
   }
-  if (canonicalJson(effective) !== canonicalJson(lefthookEffective())) {
+  const actualEffective = canonicalJson(effective);
+  if (!lefthookEffectiveVariants().some((expected) => actualEffective === canonicalJson(expected))) {
     return refuse(line("hook pre-commit: the effective Lefthook config is not the reviewed wrapper"));
   }
 
