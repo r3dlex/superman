@@ -4,7 +4,7 @@
 
 **What to build:** Dogfood the governed memory workflow on Superman's own design/implementation knowledge after activation. Read the index before code, propose candidates from non-sensitive retained sources, promote useful concepts in this ticket PR and keep wiki provenance/index/log canonical (spec §5.8). Do not duplicate the spec as a second policy authority or import raw sources inside this ticket.
 
-**Blocked by:** 29, 30, 31, spec/superman-v0-wiki-skills, spec/superman-v0-wiki-maintenance, spec/superman-v0-codegraph
+**Blocked by:** 29, 30, 31, spec/superman-v0-wiki-skills, spec/superman-v0-wiki-maintenance, spec/superman-v0-wiki-maintenance-activate, spec/superman-v0-codegraph
 
 **Status:** blocked
 
