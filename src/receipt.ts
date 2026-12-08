@@ -87,8 +87,8 @@ type ReceiptOptionalFields = {
   prKind?: "spec" | "ticket" | "chore";
   tools?: Record<string, unknown>;
   unarmed?: { rule: string; reason: string }[];
-  /** A pre-commit receipt is partial staged feedback, never the full bar. */
-  feedback?: "partial" | "full";
+  /** A pre-commit or scoped CI receipt is partial/scoped feedback, never the full bar. */
+  feedback?: "partial" | "full" | "scoped";
   /** The gate's own exit code, which Lefthook collapses to 1. */
   exitCode?: 0 | 1 | 2;
   /** A merge-ready receipt's admission evidence (spec §5.5); the shipped schema owns its shape. */
@@ -112,7 +112,7 @@ export type Receipt = ReceiptOptionalFields & {
   schema: "superman.receipt/1";
   kind: "gate.pre-commit" | "gate.pre-pr" | "gate.ci" | "gate.nightly" | "doctor" | "merge-ready";
   results: ReceiptResult[];
-  verdict: "pass" | "fail" | "deferred";
+  verdict: "pass" | "fail" | "deferred" | "partial-feedback";
   startedAt: string;
   durationMs: number;
 };
@@ -246,21 +246,46 @@ const OPTIONAL_RECEIPT_KEYS = [
   "annotations",
 ] as const;
 
+function assertVerdictAllowed(
+  verdict: Receipt["verdict"],
+  state: {
+    hasFail: boolean;
+    hasDeferred: boolean;
+    results: readonly ReceiptResult[];
+    feedback: ReceiptInput["feedback"];
+  },
+): void {
+  if (verdict === "pass") {
+    if (state.hasFail) throw new Error("a passing verdict cannot contain a failing result");
+    if (state.hasDeferred) throw new Error("a passing verdict cannot contain a deferred result");
+    if (!state.results.some((entry) => entry.status === "pass")) {
+      throw new Error("a receipt with no passing result cannot pass");
+    }
+    return;
+  }
+  if (verdict === "deferred" && (state.hasFail || !state.hasDeferred)) {
+    throw new Error("a deferred verdict requires a deferred result and no failure");
+  }
+  if (
+    verdict === "partial-feedback" &&
+    (state.hasFail || state.hasDeferred || state.feedback !== "scoped" || state.results.length === 0)
+  ) {
+    throw new Error("a partial-feedback verdict requires scoped feedback with non-failing, non-deferred results");
+  }
+}
+
 function resolveVerdict(results: readonly ReceiptResult[], input: ReceiptInput): Receipt["verdict"] {
   const hasFail = results.some((entry) => entry.status === "fail") || input.inputIntegrity?.status === "fail";
   const hasDeferred = results.some((entry) => entry.status === "deferred");
-  const derived: Receipt["verdict"] = hasFail ? "fail" : hasDeferred ? "deferred" : "pass";
+  const derived: Receipt["verdict"] = hasFail
+    ? "fail"
+    : hasDeferred
+      ? "deferred"
+      : input.feedback === "scoped"
+        ? "partial-feedback"
+        : "pass";
   const verdict = input.verdict ?? derived;
-  if (verdict === "pass" && derived === "fail") throw new Error("a passing verdict cannot contain a failing result");
-  if (verdict === "pass" && derived === "deferred") {
-    throw new Error("a passing verdict cannot contain a deferred result");
-  }
-  if (verdict === "deferred" && (derived === "fail" || !hasDeferred)) {
-    throw new Error("a deferred verdict requires a deferred result and no failure");
-  }
-  if (verdict === "pass" && !results.some((entry) => entry.status === "pass")) {
-    throw new Error("a receipt with no passing result cannot pass");
-  }
+  assertVerdictAllowed(verdict, { hasFail, hasDeferred, results, feedback: input.feedback });
   return verdict;
 }
 

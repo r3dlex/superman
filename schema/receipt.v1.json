@@ -47,7 +47,7 @@
         }
       }
     },
-    "feedback": { "type": "string", "enum": ["partial", "full"] },
+    "feedback": { "type": "string", "enum": ["partial", "full", "scoped"] },
     "exitCode": { "type": "integer", "enum": [0, 1, 2] },
     "mergeReady": { "$ref": "#/$defs/mergeReady" },
     "behaviorReplay": { "$ref": "#/$defs/behaviorReplay" },
@@ -67,7 +67,7 @@
       "type": "array",
       "items": { "type": "string", "minLength": 1 }
     },
-    "verdict": { "type": "string", "enum": ["pass", "fail", "deferred"] },
+    "verdict": { "type": "string", "enum": ["pass", "fail", "deferred", "partial-feedback"] },
     "startedAt": { "type": "string", "minLength": 1 },
     "durationMs": { "type": "integer", "minimum": 0 }
   },

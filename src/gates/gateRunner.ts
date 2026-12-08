@@ -8,7 +8,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import type { SupermanConfig } from "../config.ts";
 import { type ExecHost, exec, hostRuntimeVersion } from "../exec.ts";
 import { currentBranch, type GitOptions, receiptDirectory, showBlob } from "../git.ts";
-import { asObject, text } from "../json.ts";
+import { asObject, nonEmptyText, text } from "../json.ts";
 import { line } from "../line.ts";
 import {
   type BehaviorReplay,
@@ -24,7 +24,7 @@ import { isRegularFileMode, lsTreeEntries, type TreeObjectEntry } from "./effect
 import { validatePolicyInventories } from "./inventories.ts";
 import { type BranchClassification, classifyBranch, evaluatePathPolicy, type PathPolicyResult } from "./pathPolicy.ts";
 import { runBehaviorReplay, runRefactorReplay } from "./replay.ts";
-import { evaluateFullStageQuality } from "./stageQuality.ts";
+import { buildExecutionIdentity, buildRuntimeIdentity, evaluateFullStageQuality } from "./stageQuality.ts";
 import { checkMarkdownCitations, resolveTicketTraceability, type TicketResolution } from "./traceability.ts";
 
 export type GateStage = "pre-pr" | "ci" | "nightly";
@@ -70,8 +70,8 @@ type Evaluation = {
   quality?: Record<string, unknown>;
   broadAudit?: Record<string, unknown>;
   annotations?: string[];
-  feedback?: "full" | "partial";
-  verdict?: "pass" | "fail" | "deferred";
+  feedback?: "full" | "partial" | "scoped";
+  verdict?: "pass" | "fail" | "deferred" | "partial-feedback";
   stdout: string;
   stderr: string;
   code: 0 | 1;
@@ -322,6 +322,7 @@ async function evaluateQualityDriver(ctx: {
   });
   const ghAnnotations =
     options.env?.GITHUB_ACTIONS === "true" && outcome.annotations.length ? `${outcome.annotations.join("\n")}\n` : "";
+  const scopedCi = options.stage === "ci" && Boolean(options.gate);
   return {
     results: outcome.results,
     prKind: policyState.prKind,
@@ -332,7 +333,7 @@ async function evaluateQualityDriver(ctx: {
     inputIntegrity: outcome.inputIntegrity,
     executionIdentity: outcome.executionIdentity,
     runtimeIdentity: outcome.runtimeIdentity,
-    stage: options.gate ? "scoped" : options.stage,
+    stage: scopedCi ? "ci" : options.gate ? "scoped" : options.stage,
     scope: outcome.selected,
     satisfiesFullBar: outcome.satisfiesFullBar,
     tools: outcome.tools,
@@ -340,7 +341,7 @@ async function evaluateQualityDriver(ctx: {
     quality: outcome.quality,
     broadAudit: outcome.broadAudit,
     annotations: outcome.annotations,
-    feedback: options.gate ? "partial" : "full",
+    feedback: scopedCi ? "scoped" : options.gate ? "partial" : "full",
     verdict: outcome.verdict,
     stdout: outcome.stdout,
     stderr: `${outcome.stderr}${ghAnnotations}`,
@@ -348,18 +349,21 @@ async function evaluateQualityDriver(ctx: {
   };
 }
 
-async function validateSnapshotInventories(
-  root: string,
-  evaluatedSha: string,
-  candidateEntries: readonly TreeObjectEntry[],
-  target: GitOptions,
-): Promise<{ ok: boolean; errors: string[] }> {
+async function validateSnapshotInventories(params: {
+  root: string;
+  evaluatedSha: string;
+  candidateEntries: readonly TreeObjectEntry[];
+  allowReopenedDispositions: boolean;
+  target: GitOptions;
+}): Promise<{ ok: boolean; errors: string[] }> {
+  const { root, evaluatedSha, candidateEntries, allowReopenedDispositions, target } = params;
   const regularPaths = new Set(candidateEntries.filter((e) => isRegularFileMode(e.mode)).map((e) => e.path));
   const blobs = new Map<string, Buffer>();
   const loadNeeded = async () => {
     const missing = new Set<string>();
     validatePolicyInventories({
       root,
+      allowReopenedDispositions,
       readFile: (rel) => {
         const hit = blobs.get(rel);
         if (hit !== undefined) return hit;
@@ -374,7 +378,7 @@ async function validateSnapshotInventories(
   };
   await loadNeeded();
   await loadNeeded();
-  return validatePolicyInventories({ root, readFile: (rel) => blobs.get(rel) });
+  return validatePolicyInventories({ root, allowReopenedDispositions, readFile: (rel) => blobs.get(rel) });
 }
 
 async function readBootstrapPolicyInputs(
@@ -441,7 +445,7 @@ function replayEvaluation(
 ): Evaluation {
   const g9: ReceiptResultInput =
     replay.kind === "unimplemented"
-      ? { gate: "G9", kind: "unimplemented", reason: replay.reason }
+      ? { gate: "G9", status: "fail", kind: "unimplemented", reason: replay.reason }
       : replay.ok
         ? { gate: "G9", status: "pass" }
         : { gate: "G9", status: "fail", reason: replay.reason };
@@ -571,7 +575,14 @@ async function evaluatePolicyOnly(
   const hadBootstrap =
     baseEntries.some((e) => e.path === BOOTSTRAP_PATH) || candidateEntries.some((e) => e.path === BOOTSTRAP_PATH);
   if (policy.classification.kind === "spec" && hadBootstrap) {
-    const inv = await validateSnapshotInventories(root, identity.evaluatedSha, candidateEntries, target);
+    const allowReopenedDispositions = !policy.changedFiles.includes(".superman/ci/mutation-dispositions.json");
+    const inv = await validateSnapshotInventories({
+      root,
+      evaluatedSha: identity.evaluatedSha,
+      candidateEntries,
+      allowReopenedDispositions,
+      target,
+    });
     if (!inv.ok) {
       for (const message of inv.errors) policy.findings.push({ message });
       policy.status = "fail";
@@ -639,6 +650,21 @@ async function evaluateRequestedGate(
 ): Promise<Evaluation> {
   if (options.gate && POLICY_GATES.has(options.gate) && options.stage !== "nightly") {
     const res = await evaluatePolicyOnly(root, config, identity, options, target);
+    if (options.stage === "ci") {
+      const env = options.env ?? process.env;
+      const leg = nonEmptyText(env.SUPERMAN_LEG) ?? `${process.platform}-${process.arch}`;
+      const hasFail = res.code !== 0;
+      return {
+        ...res,
+        stage: "ci",
+        scope: [options.gate],
+        satisfiesFullBar: false,
+        feedback: "scoped",
+        verdict: hasFail ? "fail" : "partial-feedback",
+        executionIdentity: buildExecutionIdentity("ci", identity.evaluatedSha, leg, env),
+        runtimeIdentity: buildRuntimeIdentity(),
+      };
+    }
     return { ...res, stage: "scoped", scope: [options.gate], satisfiesFullBar: false };
   }
   return evaluateQualityDriver({ root, config, identity, options, target });
@@ -648,7 +674,7 @@ async function resolveBaseSha(
   root: string,
   options: GateRunnerOptions,
   baseBranch: string,
-  target: GitOptions,
+  target: GitOptions & { env: Record<string, string | undefined> },
 ): Promise<{ ok: true; baseSha: string } | { ok: false; error: string }> {
   if (options.stage === "nightly" && !options.base) {
     const prev = await gitOut(root, ["rev-parse", "--verify", "--end-of-options", "HEAD^1^{commit}"], target);
@@ -658,7 +684,8 @@ async function resolveBaseSha(
       ? { ok: true, baseSha: head.stdout.trim() }
       : { ok: false, error: `cannot resolve nightly base: ${head.stderr}` };
   }
-  const baseRef = options.base ?? `origin/${baseBranch}`;
+  const ciEnvBase = options.stage === "ci" ? nonEmptyText(target.env.BASE_SHA) : undefined;
+  const baseRef = options.base ?? ciEnvBase ?? `origin/${baseBranch}`;
   const baseOut = await gitOut(root, ["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`], target);
   return baseOut.ok
     ? { ok: true, baseSha: baseOut.stdout.trim() }
@@ -677,7 +704,7 @@ export async function runStageGate(options: GateRunnerOptions): Promise<GateRunn
   const startedAt = startDate.toISOString();
   const started = startDate.getTime();
   const env = options.env ?? process.env;
-  const target: GitOptions = { host: options.host, env };
+  const target = { host: options.host, env };
   const label = `gate ${options.stage}`;
   const repo = await loadRepoConfig(options.cwd, target, label);
   if (!repo.ok) return { code: 2, stdout: "", stderr: repo.stderr };

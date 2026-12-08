@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
-import type { ExecHost } from "../exec.ts";
+import { type ExecHost, sanitizeChildToolEnv } from "../exec.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import type { ReceiptResultInput, ResultKind } from "../receipt.ts";
 import { runTool } from "../runTool.ts";
@@ -16,12 +17,13 @@ export const LANE_LIMITS: Record<
   { targetMs?: number; aggregateDeadlineMs: number; jobCapMs: number }
 > = {
   normal: { targetMs: 120_000, aggregateDeadlineMs: 300_000, jobCapMs: 900_000 },
-  slow: { aggregateDeadlineMs: 3_600_000, jobCapMs: 7_200_000 },
+  slow: { aggregateDeadlineMs: 3_600_000, jobCapMs: 5_400_000 },
   broad: { targetMs: 1_800_000, aggregateDeadlineMs: 3_600_000, jobCapMs: 7_200_000 },
 };
 
 const SINGLE_REPLAY_CAP_MS = 120_000;
 const CRITICAL_CASE_TIMEOUT_MS = 600_000;
+const TOOL_MAX_BYTES = 16 * 1024 * 1024;
 const CRITICAL_CASE_DIR_PREFIX = ".superman/deno-bootstrap/critical/";
 const CRITICAL_VITEST_CONFIG = ".superman/deno-bootstrap/critical/vitest.config.mjs";
 
@@ -67,8 +69,14 @@ export type MutationBudgetTracker = {
 export function createMutationBudgetTracker(
   lane: MutationLaneKind,
   now: () => number = () => Date.now(),
+  overrides?: { aggregateDeadlineMs?: number; jobCapMs?: number },
 ): MutationBudgetTracker {
-  const limits = LANE_LIMITS[lane];
+  const base = LANE_LIMITS[lane];
+  const limits = {
+    targetMs: base.targetMs,
+    aggregateDeadlineMs: overrides?.aggregateDeadlineMs ?? base.aggregateDeadlineMs,
+    jobCapMs: overrides?.jobCapMs ?? base.jobCapMs,
+  };
   const startedAt = now();
   const phases: Record<MutationPhase, number> = {
     startup: 0,
@@ -593,6 +601,7 @@ export type ValidateReportOptions = {
   campaign?: CampaignSpan[];
   dispositions?: ReviewedDisposition[];
   controls?: MutationControlChecks;
+  allowOmittedZeroMutantFiles?: boolean;
 };
 
 type FileValidationContext = {
@@ -807,7 +816,9 @@ function validateReportFiles(
   const allMutants: StrykerMutantRecord[] = [];
   let excluded = 0;
   for (const file of options.expectedFiles) {
-    const entry = asObject(filesObj[file]);
+    const rawEntry = filesObj[file];
+    if (rawEntry === undefined && options.allowOmittedZeroMutantFiles) continue;
+    const entry = asObject(rawEntry);
     const original = options.originals.get(file);
     if (
       original === undefined ||
@@ -1060,15 +1071,24 @@ function numericCount(value: unknown): number {
   return typeof value === "number" ? value : 0;
 }
 
-function criticalCaseArgv(root: string, entry: CriticalCaseSpec): string[] {
-  if (entry.runner === "node-test") {
-    return ["node", "--test", "--test-concurrency=1", entry.case];
-  }
+function vitestCriticalArgv(root: string, entry: CriticalCaseSpec, outputFile: string): string[] {
   const config =
     entry.case.startsWith(CRITICAL_CASE_DIR_PREFIX) && existsSync(join(root, CRITICAL_VITEST_CONFIG))
       ? CRITICAL_VITEST_CONFIG
       : "vitest.config.ts";
-  return ["pnpm", "exec", "vitest", "run", "--config", config, "--no-cache", "--reporter=json", entry.case];
+  return [
+    "pnpm",
+    "exec",
+    "vitest",
+    "run",
+    "--config",
+    config,
+    "--no-cache",
+    "--reporter=json",
+    "--outputFile",
+    outputFile,
+    entry.case,
+  ];
 }
 
 function validateCriticalVitestReport(
@@ -1111,28 +1131,38 @@ export async function executeFreshCriticalCases(options: {
 > {
   const outcomes: { id: string; case: string; runner: string; status: "pass" }[] = [];
   for (const entry of options.cases) {
-    const argv = criticalCaseArgv(options.root, entry);
-    const run = await runTool(
-      options.root,
-      argv,
-      {
-        host: options.host,
-        env: { ...options.env, SUPERMAN_CRITICAL_CASE_CHILD: "1" },
-      },
-      CRITICAL_CASE_TIMEOUT_MS,
-    );
-    if (run.error || run.status !== 0) {
-      return {
-        ok: false,
-        kind: "failed-command",
-        reason: `G6: fresh critical case ${entry.id} failed (${entry.case}): ${run.error?.message ?? `exit ${run.status}`}`,
-      };
+    const reportDir = entry.runner === "vitest" ? mkdtempSync(join(tmpdir(), "superman-crit-")) : undefined;
+    const outputFile = reportDir ? join(reportDir, "report.json") : undefined;
+    const argv = outputFile
+      ? vitestCriticalArgv(options.root, entry, outputFile)
+      : ["node", "--test", "--test-concurrency=1", entry.case];
+    try {
+      const run = await runTool(
+        options.root,
+        argv,
+        {
+          host: options.host,
+          env: { ...sanitizeChildToolEnv(options.env), SUPERMAN_CRITICAL_CASE_CHILD: "1" },
+        },
+        CRITICAL_CASE_TIMEOUT_MS,
+        TOOL_MAX_BYTES,
+      );
+      if (run.error || run.status !== 0) {
+        return {
+          ok: false,
+          kind: "failed-command",
+          reason: `G6: fresh critical case ${entry.id} failed (${entry.case}): ${run.error?.message ?? `exit ${run.status}`}`,
+        };
+      }
+      if (outputFile) {
+        const reportText = existsSync(outputFile) ? readFileSync(outputFile, "utf8") : run.stdout;
+        const reportErr = validateCriticalVitestReport(entry, reportText);
+        if (reportErr) return reportErr;
+      }
+      outcomes.push({ id: entry.id, case: entry.case, runner: entry.runner, status: "pass" });
+    } finally {
+      if (reportDir) rmSync(reportDir, { recursive: true });
     }
-    if (entry.runner === "vitest") {
-      const reportErr = validateCriticalVitestReport(entry, run.stdout);
-      if (reportErr) return reportErr;
-    }
-    outcomes.push({ id: entry.id, case: entry.case, runner: entry.runner, status: "pass" });
   }
   return { ok: true, outcomes };
 }

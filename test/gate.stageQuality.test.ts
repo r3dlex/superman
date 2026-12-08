@@ -303,12 +303,19 @@ function makeFixtureRepo(options?: {
   };
   writeFile(cwd, ".superman/ci/bootstrap.json", JSON.stringify(bootstrapObj));
 
-  // Compute real policyInputs hash for dailyNightlySkip matching stageMutation.computeQualityInputsHash
-  const policyEntries = [...bootstrapObj.policyInputs].sort().map((p) => {
-    const content = readFileSync(join(cwd, p), "utf8");
-    return [p, sha256(content)];
-  });
-  const realInputsHash = sha256(JSON.stringify({ tools: bootstrapObj.tools, entries: policyEntries }));
+  // Compute real canonical qualityInputsHash for dailyNightlySkip matching stageMutation.computeCanonicalQualityInputsHash
+  const bootstrapFixed = [
+    ".superman/ci/bootstrap.json",
+    "pnpm-lock.yaml",
+    ".jscpd.json",
+    "stryker.config.json",
+    "biome.json",
+    "knip.json",
+  ].filter((p) => existsSync(join(cwd, p)));
+  const realInputsHash = computeCanonicalTestHash(
+    Object.fromEntries(bootstrapFixed.map((p) => [p, readFileSync(join(cwd, p), "utf8")])),
+    bootstrapObj.tools,
+  );
   if (options?.dailyNightlySkip) {
     writeFile(
       cwd,
@@ -859,7 +866,7 @@ describe("full pre-pr, ci, and nightly quality driver (M1 amendment, GC01, GC02,
     expect(receipt.satisfiesFullBar).toBe(true);
     expect(receipt.feedback).toBe("full");
     expect(receipt.verdict).toBe("pass");
-    expect(receipt.executionIdentity.runId).toBe("777");
+    expect(receipt.executionIdentity.runId).toBe(777);
     expect(receipt.executionIdentity.artifactName).toContain("superman-receipt-777-1-");
     expect(receipt.coverage).toBeDefined();
     expect(receipt.broadAudit).toBeDefined();
@@ -921,6 +928,45 @@ const VALID_BIOME_CONFIG = JSON.stringify({
   },
 });
 
+function computeCanonicalTestHash(files: Record<string, string>, tools: Record<string, string> = {}): string {
+  const policies = Object.keys(files)
+    .sort()
+    .map((p): [string, string] => {
+      const bytes = Buffer.from(files[p], "utf8");
+      const oid = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+      return [p, `100644 blob ${oid}\t${p}\0`];
+    });
+  return sha256(
+    JSON.stringify({
+      schema: "superman.bootstrap-quality/3",
+      tools,
+      policies,
+      scopes: {
+        duplication: ["src/**/*.ts"],
+        mutation: ["src/**/*.ts", "!**/*.test.ts"],
+        pullRequest: ["src/**/*.ts", "!**/*.test.ts"],
+        pullRequestSelection: "changed-files",
+      },
+      execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
+      critical: [],
+      checker: "superman-cli",
+      snapshotRunner: "superman-cli",
+    }),
+  );
+}
+
+const VIRTUAL_STAGE_HASH = computeCanonicalTestHash({
+  ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
+  "biome.json": VALID_BIOME_CONFIG,
+  "knip.json": JSON.stringify({ entry: ["src/feature.ts"] }),
+  "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+  "stryker.config.json": JSON.stringify({
+    testRunner: "vitest",
+    incremental: false,
+    mutator: { excludedMutations: ["StringLiteral"] },
+  }),
+});
+
 function makeM05Profile(profile: "product" | "broad", filesMap: Record<string, string>, jscpdPct?: number) {
   const files = Object.fromEntries(Object.entries(filesMap).map(([k, v]) => [k, sha256(v)]));
   return {
@@ -928,7 +974,7 @@ function makeM05Profile(profile: "product" | "broad", filesMap: Record<string, s
     engine: "stryker",
     scope: profile === "broad" ? "whole-operational" : "src/**/*.ts",
     lane: profile === "broad" ? "broad" : "corpus",
-    qualityInputsHash: "a".repeat(64),
+    qualityInputsHash: VIRTUAL_STAGE_HASH,
     sourceDigest: computeSourceDigest(files),
     files,
     mutationScore: 100,
@@ -1334,9 +1380,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
         delegatedTo: "linux-x64",
       },
     ]);
-    // Scoped n/a-only run fails computeVerdict (no passing gate!)
-    expect(g11ArrayDel.verdict).toBe("fail");
-    expect(g11ArrayDel.code).toBe(1);
+    // Scoped CI n/a-only run emits partial-feedback (matching merge-ready and g6-slow)
+    expect(g11ArrayDel.verdict).toBe("partial-feedback");
+    expect(g11ArrayDel.code).toBe(0);
 
     // G6 runs both parsed critical cases (vitest + node-test) while skipping invalid ones
     const callsBeforeCrit = richBoot.calls.length;
@@ -1821,9 +1867,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
 
   test("handles ratchet formats, git command failures, snapshot cleanup/fallbacks, and input integrity failure modes", async () => {
     // 1. Legacy scalar ratchet: passes when <= baseline, fails when > baseline
-    const legacyRatchet = JSON.stringify({ jscpdPct: 1.5, mutationScore: 95, qualityInputsHash: "a".repeat(64) });
+    const legacyRatchet = JSON.stringify({ jscpdPct: 1.5, mutationScore: 95, qualityInputsHash: VIRTUAL_STAGE_HASH });
     const legacyFail = setupVirtualStage({
-      baseBlobs: { "superman.ratchet.json": legacyRatchet },
+      files: { "superman.ratchet.json": legacyRatchet },
       jscpdPct: 2.5,
     });
     const legacyRes = await evaluateFullStageQuality({
@@ -1851,7 +1897,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       },
     });
     const m05Repo = setupVirtualStage({
-      baseBlobs: { "superman.ratchet.json": m05Ratchet },
+      files: { "superman.ratchet.json": m05Ratchet },
       jscpdPct: 1.0,
     });
     const m05Res = await evaluateFullStageQuality({
@@ -1869,7 +1915,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(m05Res.code).toBe(1);
 
     const m05Empty = setupVirtualStage({
-      baseBlobs: { "superman.ratchet.json": JSON.stringify({ version: 1, profiles: {} }) },
+      files: { "superman.ratchet.json": JSON.stringify({ version: 1, profiles: {} }) },
     });
     const m05EmptyRes = await evaluateFullStageQuality({
       root: m05Empty.root,
@@ -2473,7 +2519,8 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       now: FIXED_NOW,
     });
     expect(g5DeclaredNa.results[0]).toEqual({ gate: "G5", status: "n/a", reason: "empty src corpus" });
-    expect(g5DeclaredNa.code).toBe(1);
+    expect(g5DeclaredNa.verdict).toBe("partial-feedback");
+    expect(g5DeclaredNa.code).toBe(0);
 
     const emptyCorpusUndecl = setupVirtualStage({ candidateFiles: ["test/feature.test.ts"] });
     const g5Undecl = await evaluateFullStageQuality({
@@ -3037,8 +3084,12 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     ];
     let legacyPassRoot = "";
     const legacyPassRepo = setupVirtualStage({
-      baseBlobs: {
-        "superman.ratchet.json": JSON.stringify({ jscpdPct: 15, mutationScore: 95, qualityInputsHash: "a".repeat(64) }),
+      files: {
+        "superman.ratchet.json": JSON.stringify({
+          jscpdPct: 15,
+          mutationScore: 95,
+          qualityInputsHash: VIRTUAL_STAGE_HASH,
+        }),
       },
       extraRows: [makeTenPctJscpdRow(() => legacyPassRoot)],
     });
@@ -3059,7 +3110,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
 
     let m05PassRoot = "";
     const m05PassRepo = setupVirtualStage({
-      baseBlobs: {
+      files: {
         "superman.ratchet.json": JSON.stringify({
           version: 1,
           profiles: { product: makeM05Profile("product", { "src/feature.ts": featureSrc }, 15) },
@@ -3085,7 +3136,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     // M05 product profile jscpdPct baseline must reject higher duplication (kills readBaseRatchet "profiles" in record mutants)
     let m05FailRoot = "";
     const m05FailRepo = setupVirtualStage({
-      baseBlobs: {
+      files: {
         "superman.ratchet.json": JSON.stringify({
           version: 1,
           profiles: { product: makeM05Profile("product", { "src/feature.ts": featureSrc }, 5) },
@@ -3216,7 +3267,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(validDispBaseRes.code, validDispBaseRes.stderr).toBe(0);
 
     // 8. G5 candidate superman.ratchet.json: malformed fails closed, forged proposedPct rejected, unchanged baseline allows improvement
-    const badCandRatchet = setupVirtualStage();
+    const badCandRatchet = setupVirtualStage({ candBlobs: { "superman.ratchet.json": "{bad" } });
     writeFile(badCandRatchet.root, "superman.ratchet.json", "{bad");
     const badCandRes = await evaluateFullStageQuality({
       root: badCandRatchet.root,
@@ -3234,18 +3285,15 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(badCandRes.stderr).toContain("malformed candidate superman.ratchet.json");
 
     // Forged proposedPct in candidate legacy ratchet (differs from undefined baseline)
-    const forgedLegacy = setupVirtualStage();
-    writeFile(
-      forgedLegacy.root,
-      "superman.ratchet.json",
-      JSON.stringify({ jscpdPct: 5, mutationScore: 95, qualityInputsHash: "a".repeat(64) }),
-    );
+    const forgedLegacyJson = JSON.stringify({ jscpdPct: 5, mutationScore: 95, qualityInputsHash: VIRTUAL_STAGE_HASH });
+    const forgedLegacy = setupVirtualStage({ candBlobs: { "superman.ratchet.json": forgedLegacyJson } });
+    writeFile(forgedLegacy.root, "superman.ratchet.json", forgedLegacyJson);
     const forgedLegacyRes = await evaluateFullStageQuality({
       root: forgedLegacy.root,
       stage: "ci",
       baseSha: SHA_BASE,
       evaluatedSha: SHA_HEAD,
-      branch: "ticket/demo-01",
+      branch: "spec/demo-init",
       leg: "linux-x64",
       gate: "G5",
       host: forgedLegacy.host,
@@ -3693,14 +3741,24 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
 
     // 2. G6 readGitBlob feeds actual policy input bytes into nightly broadAudit.applicability.requiredQualityInputsHash
     const jscpdText = JSON.stringify({ minTokens: 50, minLines: 5 });
-    const expectedInputsHash = sha256(JSON.stringify({ tools: {}, entries: [[".jscpd.json", sha256(jscpdText)]] }));
+    const nightlyBootstrap = JSON.stringify({
+      policyInputs: [".jscpd.json"],
+      declarations: { G6: { nightly: { status: "n/a", reason: "daily-skip" } } },
+    });
+    const expectedInputsHash = computeCanonicalTestHash({
+      ".jscpd.json": jscpdText,
+      ".superman/ci/bootstrap.json": nightlyBootstrap,
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      "stryker.config.json": JSON.stringify({
+        testRunner: "vitest",
+        incremental: false,
+        mutator: { excludedMutations: ["StringLiteral"] },
+      }),
+    });
     const nightlyHashRepo = setupVirtualStage({
       files: {
         ".jscpd.json": jscpdText,
-        ".superman/ci/bootstrap.json": JSON.stringify({
-          policyInputs: [".jscpd.json"],
-          declarations: { G6: { nightly: { status: "n/a", reason: "daily-skip" } } },
-        }),
+        ".superman/ci/bootstrap.json": nightlyBootstrap,
         ".superman/ci/broad-audit-state.json": JSON.stringify({
           version: 1,
           activatedAt: "2026-12-01T00:00:00.000Z",
