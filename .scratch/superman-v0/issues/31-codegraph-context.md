@@ -10,7 +10,7 @@
 
 **Kind:** behavior
 
-**Protected-path follow-up:** `spec/superman-v0-codegraph` adopts only reviewed chosen-host MCP config and `.codegraph/`/supported alternate ignores; preserve existing user instructions/config. No installer/upgrade command, AGENTS rewrite, bundled redistribution or runtime dependency.
+**Protected-path follow-up:** `spec/superman-v0-codegraph` (adopted): the reviewed adoption contract — merging only the chosen harness's reviewed project MCP config and `.codegraph/`/supported alternate ignores while preserving existing user instructions/config (diffed/refused, never overwritten) — is recorded in spec §5.9, with the hosting harness explicitly left as an open activation blocker for André (§5.3/§12.1) alongside ticket 31's dialect/session smokes, activating via `spec/superman-v0-codegraph-activate`. No installer/upgrade command, AGENTS rewrite, bundled redistribution or runtime dependency.
 
 - [ ] Exact pinned launcher uses `serve --mcp --no-watch --path <repo>` and all four spec opt-outs; tests assert no bare/install/init/upgrade/npx-install path is invoked.
 - [ ] Init is byte-stable, edits only the selected host's reviewed configuration/ignore entries and diffs/refuses modified configs. Real host dialect is verified with fixtures/smokes before enablement, not copied blindly from upstream installer output.
