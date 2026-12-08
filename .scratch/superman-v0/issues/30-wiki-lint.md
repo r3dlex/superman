@@ -4,7 +4,7 @@
 
 **What to build:** ≤80-line explicit `wiki-lint` skill and a separately restricted existing-self-hosted nightly agent template consuming uncached G12/freshness reports (spec §6.5/§8). It may propose `chore/wiki-*` PRs limited to wiki/candidate/log content, never merge. Deterministic validation remains unprivileged and never calls a model; no new VM/App/controller platform is part of this ticket.
 
-**Blocked by:** 29, 24, spec/superman-v0-wiki-skills
+**Blocked by:** 29, 24, spec/superman-v0-wiki-skills, spec/superman-v0-wiki-skills-activate
 
 **Status:** blocked
 
