@@ -11,6 +11,8 @@
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { computeAffectedForRepo } from "../affected/model.ts";
+import type { AffectedReceiptBlock } from "../affected/types.ts";
 import type { SupermanConfig } from "../config.ts";
 import { type ExecHost, type ExecResult, exec } from "../exec.ts";
 import { currentBranch, type GitOptions, headSha, mergeParents, receiptDirectory, stagedEntries } from "../git.ts";
@@ -172,6 +174,7 @@ type RunIdentity = {
   started: number;
   now: () => Date;
   gitTarget: GitOptions;
+  affected?: AffectedReceiptBlock;
 };
 
 async function write(
@@ -193,6 +196,7 @@ async function write(
       prKind: prKind(branch, config),
       tools: { superman: "0.0.0" },
       results: checks.map(record),
+      affected: run.affected,
       feedback: "partial",
       exitCode: code,
       startedAt,
@@ -431,6 +435,20 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
     }
   } else {
     scope = computeScope(entries, config, branch);
+  }
+
+  if (config.affected?.enabled === true) {
+    const affectedRes = await computeAffectedForRepo({
+      root,
+      config,
+      stage: "pre-commit",
+      affectedRequested: true,
+      staged: true,
+      host: options.host,
+      env: options.env,
+    });
+    if (!affectedRes.ok) return { code: 2, stdout: "", stderr: line("gate pre-commit: ", affectedRes.error) };
+    identity.affected = affectedRes.model;
   }
 
   const archgate = [

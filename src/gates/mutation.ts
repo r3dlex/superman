@@ -1060,7 +1060,8 @@ function numericCount(value: unknown): number {
   return typeof value === "number" ? value : 0;
 }
 
-function criticalCaseArgv(root: string, entry: CriticalCaseSpec): string[] {
+/** Builds the fresh execution argv for a declared critical acceptance case. */
+export function criticalCaseArgv(root: string, entry: CriticalCaseSpec): string[] {
   if (entry.runner === "node-test") {
     return ["node", "--test", "--test-concurrency=1", entry.case];
   }

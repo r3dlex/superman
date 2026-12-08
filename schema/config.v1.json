@@ -373,6 +373,49 @@
           "properties": {
             "mode": {
               "const": "verified-projects"
+            },
+            "projects": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "root", "match", "command"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "root": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "match": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "references": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "inputs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "command": {
+                    "$ref": "#/$defs/argv"
+                  }
+                }
+              }
             }
           }
         },
@@ -422,12 +465,41 @@
               },
               "test": {
                 "$ref": "#/$defs/argv"
+              },
+              "typecheck": {
+                "$ref": "#/$defs/argv"
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["ordinary", "cli-process", "bootstrap-process"]
+              },
+              "runtimeAssets": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "nonImportInputs": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "sourceDependencies": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
               }
             }
           }
         },
         "ignore": {
           "type": "array",
+          "description": "Explicit documentation directory ignores; blanket Markdown ignores (such as **/*.md, *.md, or /**.md) are rejected.",
           "items": {
             "type": "string",
             "minLength": 1
