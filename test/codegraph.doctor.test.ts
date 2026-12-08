@@ -192,12 +192,20 @@ function makeFakeHttp(): Http {
   };
 }
 
-function createDoctorFixture(options: { lockPin?: string | null; freshIndex?: boolean; mcpText?: string } = {}): {
+function createDoctorFixture(
+  options: { lockPin?: string | null; freshIndex?: boolean; mcpText?: string; shortUnixPath?: boolean } = {},
+): {
   root: string;
   env: Record<string, string>;
   denoBin: string;
 } {
-  const root = mkdtempSync(join(tmpdir(), "superman-cg-doctor-"));
+  const defaultPrefix = join(tmpdir(), "superman-cg-doctor-");
+  const root =
+    options.shortUnixPath &&
+    process.platform !== "win32" &&
+    Buffer.byteLength(join(`${defaultPrefix}XXXXXX`, ".codegraph", "daemon.sock")) >= 90
+      ? mkdtempSync("/tmp/cg-")
+      : mkdtempSync(defaultPrefix);
   directories.push(root);
   writeFileSync(join(root, "superman.config.json"), VALID_CONFIG);
   const tools: Record<string, string> = { trivy: "0.76.1", node: "26" };
@@ -785,7 +793,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
   });
 
   test("Finding 3 & nit: detects real Unix daemon.sock socket, ignores .codegraph/.gitignore for index count, scrubs CODEGRAPH_DAEMON_INTERNAL/FORCE_WATCH, and rejects dirty version suffixes", async () => {
-    const fx = createDoctorFixture({ freshIndex: false });
+    const fx = createDoctorFixture({ freshIndex: false, shortUnixPath: true });
     mkdirSync(join(fx.root, ".codegraph"), { recursive: true });
     writeFileSync(join(fx.root, ".codegraph", ".gitignore"), "*\n");
     writeFileSync(join(fx.root, ".codegraph", "writer.pid"), "1234\n");
