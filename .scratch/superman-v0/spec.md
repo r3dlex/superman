@@ -1,38 +1,18 @@
 # superman v0
 
-**Status:** blocked
+**Status:** active v0 implementation (Gate 1 merged; Deno 2.9.8 CI cutover merged). See [INDEX.md](INDEX.md) for `.scratch/superman-v0/` document status and [gate1-checklist.md](gate1-checklist.md) for post-Gate-1 status.
 
-Design agreed with André on 2026-10-30. Product implementation is blocked on the Gate 1 bootstrap checklist in §17; ticket 01 must pass the initial raw checks before merging. **(M1 amendment 4)** This amendment includes the approved document reconciliation plus SUP-004/SUP-009 and interim path-policy enforcement/fixtures. It does not implement M7c, install hooks or change credentials/hosted settings.
+**Next action:** the next eligible ticket from `superman next` and remaining follow-up spec-kind PRs in §17 (all Gate 1 and A1–A3 rows in [gate1-checklist.md](gate1-checklist.md) are closed). The first usable release includes all v0 work, including M7b, verified-project typechecking, **M7c**, **M7d**, and both Deno distribution forms; Go and deploy execution (25–26) remain post-v0.
 
-**Quality-first CI amendment (2026-11-01, documentation synthesis only):** André confirmed [the quality interview's current contract and Q35](code-quality-amendment.md); U2/Q32 supersede earlier controller/VM/hosted-pilot selections and the 2026-10-31 hosted-exception proposal. Archgate, Biome and the retained tools define one full local/remote quality bar (§5.4). Use only existing self-hosted environments/currently available images, with approved exact-pinned job-local tools (§8). Required check names stay unchanged. No new VM/image platform, external admission App/controller, credential broker or policy-generation rollout is required. The PR-owned-checker/human-review boundary remains explicit; this design is neither implemented nor activated.
+*Spec for superman v0, originally shaped from André's 2026-10-29 draft into Matt Pocock's `to-spec` template at `59db609eb1e18aaf59b63284d0e52255aff0c63c` and reordered into strict §1–§17 reading order without renumbering ([decision 66](gate1-preparation.md)). Numbered sections are retained for stable cross-references. Dated amendment records are collected under [Amendment history](#amendment-history); the reconciled operational text and the decision index there are current.*
+*Historical draft sources: `decisions.md` ("hitl" there meant `superman`), `zoom-out-northstar-autobahn-archgate.md`, `survey.md`, `magus-notes.md`, both Gemini chats and the cited upstream repos. Confirmed amendments supersede conflicting earlier recommendations; current operational rules live in this spec, meanings in `GLOSSARY.md`, rationale in `docs/adr/`, and document status in [INDEX.md](INDEX.md). Overall coverage is in §5.4/ADR 0014; the narrowed CI execution contract is in §8/ADR 0015 and the quality-policy rationale in ADR 0017. Historical records retain their original scope.*
+*Conventions: **VERIFY** requests facts before activation, not implementer discretion or default permission to assume success. Public pin/checksum metadata was checked on 2026-10-30; platform execution and live setup remain unproved until evidenced. §15 records deferred stage-bound manual and post-v0 items. `.archgate/adrs/` contains the current executable companions; §17 identifies the protected-path follow-ups and bootstrap readiness.*
 
-**Deno planning amendment (2026-11-01):** André confirmed decisions/seams through Q19 and follow-up corrections Q20–Q24 in [the interview record](deno-amendment.md). Deno is the planned operational runtime, including protected bootstrap; Node/pnpm and existing quality tools remain development/test hosts. V0 requires source/assets releases and three Deno-compiled binaries, **not npm/npx distribution**. §5.10, §12 and ADR 0016 define the amendment, including explicitly reviewed broader compiled grants without least-privilege claims. This synthesis changes documents only and reconciles the confirmed quality/Deno design, not its execution. No Deno runtime/profile, checker integration, mutation bridge, coverage collector or platform pass has been verified. §17 retains protected preparation and André's exact-head Gate 1 approval/merge as outstanding; the combined record below carries the approved backlog alignment, and concurrent executable work keeps its original scope.
+## Summary
 
-**Combined reconciliation:** [the current planning record](code-quality-planning.md) carries André's subsequent authorization to reconcile the Deno plan, completed SUP-005 preparation and Q35 draft through `to-spec` → approved `to-tickets` alignment → independent Standards/Spec review. The earlier quality synthesis below records its own narrower scope. SUP-005's comment-namespace extension is locally complete; actual-Deno collection, mutation, runtime/profile and native-platform evidence is not.
+superman is a TypeScript CLI, `superman`, plus at most five overlay skills on unmodified, SHA-pinned Matt Pocock skills. A separate agent identity writes code and opens PRs; André approves the exact head and merges. CI proves the integration of that head with a recorded base, not that the head and test-merge SHA are identical. Deterministic gates print failures and have no inline waiver; Gate 1 reviews policy separately from ticket implementation, and Gate 2 reviews each ticket PR. G9 checks red–green behavior replay, not chronological TDD. Affected selection, verified-project typechecking, all M7b cache/provider work and **M7c's governed wiki/vault with blocking G12** are in the first usable release. Lefthook delivers the local hook, not a second gate scheduler; CodeGraph is optional context, never gate authority **(M1 amendment 4)**. Full-corpus duplication enforcement and conservative required-check selection replace the earlier accepted post-merge G5/Elixir omissions (§5.7). The planned runtime is Deno (§5.10); MIT source/assets and compiled releases share canonical skills: Claude Code/Codex use manifests; OpenCode uses skills only (§12.1). No npm/npx distribution is required or promised in v0.
 
-**Next action:** the first open row of [gate1-checklist.md](gate1-checklist.md), the only place Gate 1 status lives. The first usable release includes all v0 work, including M7b, verified-project typechecking, **M7c** and both Deno distribution forms; Go and deploy execution (25–26) remain post-v0.
-
-**Gate 1 freeze (André, 2026-11-28):** André froze Gate 1 to the minimum; §17 lists the seven rows left before ticket 01 and where every other former row went, and its disposition table governs any other section's "before ticket 01" timing. Ticket 01 starts under today's Node gates; the Deno evaluator becomes the only evaluator through its own spec PR after Gate 1 merges. G6's declared scope narrows to product `src/` (§5.4), and product code is tested in-process with one Deno process test (§16). [The preparation record](gate1-preparation.md#gate-1-freeze--2026-11-28) quotes his decisions.
-
-**Gap-analysis amendment (2026-11-10; documentation only, unactivated):** André confirmed [the gap-analysis decisions](gap-decisions.md) after the zero-trust review of `c5a2074`. The accepted contract adds the three-value gate status vocabulary (`pass`, `n/a`, `unarmed`) with declaration-gated satisfaction, derives ticket readiness from the §5.3 blocker grammar, gives every normative requirement one owning ticket, declares the bootstrap tree a scope, marks every `tool-assets.json` entry `candidate` or `accepted`, requires an accepted why-ADR source, and lets a `spec/<slug>--<lane>` branch satisfy G4 under its landing slug. The 29 mislabelled ticket statuses are now `blocked`, and the ticket map carries each ticket's machine-readable blocker value. This amendment changes no executable policy, baseline or admission, and grants no readiness; the status change corrects an unsupported claim rather than certifying a ticket. §17 records the Gate 1 closure work and the findings deferred to named tickets.
-
-**Mutation-policy amendment (2026-11-08; confirmed planning, unactivated):** André confirmed the one-decision-at-a-time interview and existing public test seams in [the preparation record](gate1-preparation.md#mutation-policy-decisions-and-preparation-delta--2026-11-08). §5.4 replaces whole-bootstrap mutation admission with bounded critical-contract evidence, extends PR mutation to risk-affected operational code, defines normal/slow budgets and weekly/release audits, and distinguishes valid outcomes from measurement failures. §5.3 owns scope-bound baselines, §13 useful ROI and §17 the closed pre-ticket-01 evidence list. The final decision restores weekly audits and the fourteen-day source-merge stop; the intervening release-only choice was withdrawn. The failed G6 evidence remains failed. Next: prepare the §17 mutation delta under a separately approved execution slice; this document change supplies no accepted new baseline or ticket admission.
-
-**Post-G6 confirmation (2026-11-09):** André [reconfirmed §16's existing test seams and §17's M01–M08 acceptance criteria](gate1-preparation.md#mutation-policy-spec-finalization--2026-11-09). The [concurrent full-Node run](gate1-preparation.md#terminal-result-and-integration--2026-11-09) recorded G6 pass but overall fail/exit 1 because shared-checkout edits failed input integrity. Its scoped measurement changes none of D1–D14 or the admission prerequisites; the preparation record preserves the exact evidence and earlier verdicts.
-
-**Earlier confirmations carried forward:** the [parallel-session decisions](gate1-preparation.md#prior-g6-confirmations-recovered--2026-11-09) already approved the per-mutant timeout declaration, its Node-hosted test seam and retention of the measured scalar/hash. That implemented slice and the earlier D1–D14 seam confirmation remain settled; documenting them again creates no additional confirmation requirement.
-
-**Local scan-root amendment (2026-11-09; seams confirmed, unimplemented):** André [settled eight decisions](gate1-preparation.md#proposed-17-gatebaseline-read-back-slice--2026-11-09) for the gate/baseline read-back slice and confirmed its test seams. In the full local pre-PR run and its scoped `--gate` runs, G1 and G11 read an owned snapshot of the evaluated commit, so the full local pre-PR run binds the inputs its gates read instead of the whole tree (§5.4). §16 records the seams and §17 the completion evidence SB01–SB06; [the synthesis record](gate1-preparation.md#17-gatebaseline-read-back-slice--specified-2026-11-09) carries the stories and decisions. Nothing is implemented or activated.
-
-**Mutation-engine amendment (2026-12-01; confirmed planning, unactivated):** André enabled muex for Elixir and cargo-mutants for Rust as v0 G6 engines in [the mutation-engine decisions](mutation-engines-decisions.md), on [primary-source research](mutation-engines-research.md) at muex 0.13.1 and cargo-mutants 27.1.0. §5.4's *Mutation engines* subsection holds the engines' contract and §5.3 their declaration, pins and profiles; ADR 0020 records why, and tickets 35–37 with the follow-up `spec/superman-v0-engine-ci` own the work (milestone M7d). Stories 74–77 are appended and no existing ID changes. Decisions E15–E20 fit muex and cargo-mutants to the changed-line pull-request lane's pre-run mutant budget (§5.4 *Mutation engines* rows 7 and 11). Nothing is implemented or activated.
-
-*Spec for Gate 1 (M1), originally reshaped from André's 2026-10-29 draft into Matt Pocock's `to-spec` template at `59db609eb1e18aaf59b63284d0e52255aff0c63c`. Numbered sections are retained for stable cross-references. Older M1 amendment markers identify provenance; the reconciled operational text and the 2026-10-30 decision index below are current.*
-*Historical draft sources: `decisions.md` ("hitl" there meant `superman`), `zoom-out-northstar-autobahn-archgate.md`, `survey.md`, `magus-notes.md`, both Gemini chats and the cited upstream repos. Confirmed amendments supersede conflicting earlier recommendations; current operational rules live in this spec, meanings in `GLOSSARY.md`, and rationale in `docs/adr/`. Overall coverage is in §5.4/ADR 0014; the narrowed CI execution contract is in §8/ADR 0015 and the quality-policy rationale in ADR 0017. Historical records retain their original scope.*
-*Conventions: **VERIFY** means evidence is still required, not permission to assume success. Public pin/checksum metadata was checked on 2026-10-30; platform execution and live setup remain unproved. §15 records resolved choices and stage-bound manual work. `.archgate/adrs/` contains the current executable companions; §17 identifies the code still needed to implement the amended design.*
-
-## Problem Statement
-
-### 1. Problem
+## 1. Problem
 
 - **The human gate exists only on paper.**
   - Across 269 merged PRs in four of André's repos there were **0 approvals**.
@@ -49,11 +29,7 @@ Design agreed with André on 2026-10-30. Product implementation is blocked on th
   - lx `upstream.lock` says `"unresolved-at-scaffold-time"`.
 - **Nothing blocks slop on merge.** There are no knip, duplication or mutation gates, and none of the CI runs on macOS arm64.
 
-## Solution
-
-superman is a TypeScript CLI, `superman`, plus at most five overlay skills on unmodified, SHA-pinned Matt Pocock skills. A separate agent identity writes code and opens PRs; André approves the exact head and merges. CI proves the integration of that head with a recorded base, not that the head and test-merge SHA are identical. Deterministic gates print failures and have no inline waiver; Gate 1 reviews policy separately from ticket implementation, and Gate 2 reviews each ticket PR. G9 checks red–green behavior replay, not chronological TDD. Affected selection, verified-project typechecking, all M7b cache/provider work and **M7c's governed wiki/vault with blocking G12** are in the first usable release. Lefthook delivers the local hook, not a second gate scheduler; CodeGraph is optional context, never gate authority **(M1 amendment 4)**. Full-corpus duplication enforcement and conservative required-check selection replace the earlier accepted post-merge G5/Elixir omissions (§5.7). The planned runtime is Deno (§5.10); MIT source/assets and compiled releases share canonical skills: Claude Code/Codex use manifests; OpenCode uses skills only (§12.1). No npm/npx distribution is required or promised in v0.
-
-### 2. Goals (v0)
+## 2. Goals (v0)
 
 1. **A separate human approval.** André approves the exact PR head; passing CI binds that head to its tested base and integration result. The author is the agent identity and André merges. Public Superman enforces host protection; private lx retains audit-only limitations. Same-user credential access, the App's post-approval merge capability and the PR-owned checker remain accepted risks (§9).
 2. **Executable architecture.** ADR-derived rules run in `archgate check --strict`. Agents see only failing rules.
@@ -64,7 +40,32 @@ superman is a TypeScript CLI, `superman`, plus at most five overlay skills on un
 7. **Governed knowledge in v0 (M7c).** Reviewed source imports, candidate-first memories promoted with their ticket, agent-owned OKF wiki, blocking G12 and nightly maintenance; optional CodeGraph aids navigation without deciding checks **(M1 amendment 4)**.
 8. **One quality standard locally and remotely.** Full pre-PR and CI enforce the same applicable blocking portfolio; pre-commit is explicitly partial feedback. Missing execution/evidence cannot manufacture green. Existing self-hosted environments supply the execution scope, not a new infrastructure project.
 
-### 4. Principles
+## 3. Non-goals (v0)
+
+- **OMX/OMC engines and unmanaged persistent processes**, including tmux teams, ralph loops and the observer. Explicit session-scoped tools/transient workers are allowed under §5.9; no blanket child-process ban. No Python in Superman's own code/tooling/hooks or tracked shell helpers. Lefthook's static external shell executor remains the bounded exception; the planned Git adapter is Deno (§5.6).
+- **npm/npx/JSR product distribution or registry setup in v0; replacing tsrs/Vitest/Stryker/Biome; treating runtime permissions as subprocess isolation.** Node/pnpm remain development tools, not an alternative operational runtime. No new install-time scripts, automatic runtime provisioning, skill/pin changes or permission waivers follow from choosing Deno.
+- **New hosted routes/fallback, VM/image platform, external admission App/control repository, credential broker or admission-generation rollout.** Use only existing self-hosted environments and approved job-local locked tools (§8). Full adversarial containment or tamper-proof dynamic measurement is not claimed; no delivery date or later project is promised for the deferred infrastructure.
+- **Spec Kit, BMAD, Kiro, OpenSpec, Tessl.** Pocock `to-spec`/`to-tickets` covers this.
+- **herdr** fleet and multiplexer, and the voice/mobile gateway.
+- **Epic Lore** CAS for binaries.
+- **Cross-forge umbrella sync**: `umbrella-registry.json`, `sync_umbrella.ts`, federated `.ai/`, dual-mode topology.
+- **The compliance/LkSG background agent** and Mastra product agents.
+- **Out for other reasons:**
+  - Productization and onboarding for other users.
+  - A Windows host.
+  - GitLab and ADO CI templates (designed for in §8, built after v0; Azure DevOps first, then GitLab).
+  - promptfoo skill evals (next after v0, run nightly or on lock bumps).
+   - graphify/graphwiki daemons or autonomous policy-changing graph refresh. **Superseded in part by M1 amendment 4:** governed wiki/maintenance and optional CodeGraph context are **in v0**, M7c.
+  - Readiness generations, `.ai/handoff` bundles, `ct-` tokens and ssh-tag approvals.
+- **(M1 amendment 3) Not in v0's change-aware CI:**
+  - The Go provider (`go list -deps -json`; ticket 25, post-v0).
+  - Module-level Haskell precision; v0 selects whole packages.
+  - Running affected deploys; v0 only has the `affected.deploy` design (ticket 26).
+  - A cache that PR runs can write, or caching failed gate results.
+  - Being a build system: superman selects targets and runs their configured commands; it does not schedule, build or distribute tasks.
+- **Carried over from ai-catapult only as ideas, not code:** deterministic output and hash pins.
+
+## 4. Principles
 
 1. **Humans approve, agents prepare.** Agents produce evidence and never satisfy a gate. A gate change goes through Gate 1, never through a waiver.
 2. **Identity is the control.** Gate security comes from the bot lacking write access and from the approval being tied to André's account, not from prose in a SKILL.md.
@@ -158,11 +159,9 @@ Actors: **André** (the approver, `br4vesirrobin`), **the agent** (an AI coding 
 76. As André, I want each mutation engine pinned exactly, its outcomes mapped onto G6's classes and its inline skips refused, so that an engine upgrade, a skip attribute or a tool's own judgment cannot change what a score means.
 77. As André, I want superman's own CI to run the pinned real engines, so that the recorded fixtures the engine adapters are tested against cannot drift from the tools unnoticed.
 
-## Implementation Decisions
+## 5. Architecture
 
-### 5. Architecture
-
-#### 5.1 Components
+### 5.1 Components
 
 | Component | What | Where |
 |---|---|---|
@@ -179,7 +178,7 @@ Actors: **André** (the approver, `br4vesirrobin`), **the agent** (an AI coding 
 | CodeGraph **(M1 amendment 4)** | Optional agent-only stdio MCP context, never acceptance evidence | External `@colbymchenry/codegraph@1.6.2` (MIT verified from LICENSE); no product dependency or redistributed bundles (§5.9, ADR 0013) |
 | Forge | PRs, reviews, check runs | GitHub in v0 (via `gh`); GitLab/ADO later |
 
-#### 5.2 CLI commands
+### 5.2 CLI commands
 
 Every command exits 0 (ok), 1 (gate failed), or 2 (misconfigured or tool error). Every gate command writes a receipt (§5.5).
 
@@ -206,7 +205,7 @@ This is Superman's contract once the program starts. A missing runtime/failed OS
 **Out of v0:**
 - `superman merge`: an auto-merge after the same re-check. It needs a token with write access, which v0 deliberately keeps away from agents.
 
-#### 5.3 Config: `superman.config.json`
+### 5.3 Config: `superman.config.json`
 
 Stored config is strict JSON, validated by a hand-written TS validator (no zod), with a shipped `$schema`. The annotated TS example below is JSONC for explanation, not a file to pass unchanged to `JSON.parse`. Project and policy input declarations are validated before optimized checks run.
 
@@ -229,7 +228,7 @@ Stored config is strict JSON, validated by a hand-written TS validator (no zod),
   "tracker": { "kind": "local", "root": ".scratch" },
   "paths": {
     "whyAdrs": "docs/adr",
-    "glossary": "GLOSSARY.md",   // M1 amendment; lx keeps CONTEXT.md (question 6)
+    "glossary": "GLOSSARY.md",   // M1 amendment; lx keeps CONTEXT.md (§11.1)
     "rules": ".archgate/adrs",
     "tests": ["test/**/*.test.ts", "src/**/*.test.ts"],
     "testSupport": ["test/**"],
@@ -278,7 +277,7 @@ Stored config is strict JSON, validated by a hand-written TS validator (no zod),
     "global": [],                                  // any change here forces a full run
     "links": [],                                   // cross-language edges, e.g. { "from": "proto/**", "to": ["rust:api", "ts:web"] }
     "globs": [],                                   // last-resort mapping: { "match": "apps/x/**", "target": "x", "test": ["…argv"] }
-    "ignore": ["docs/**", ".scratch/**"],            // only unclaimed non-runtime docs; declared inputs/protected triggers win
+    "ignore": ["docs/**", ".scratch/**"],            // only unclaimed non-runtime docs; blanket Markdown ignores rejected; declared inputs/protected triggers win
     "forceFull": [],                               // added to the built-in force-full triggers (§5.7)
     "missWindowPrs": 50,                           // diagnostic incidence window, not a miss allowance
     "missResetAt": null,                           // reviewed fix + fresh full proof; first confirmed miss quarantines
@@ -310,12 +309,12 @@ Stored config is strict JSON, validated by a hand-written TS validator (no zod),
 - A gate can only be enabled or disabled through a PR that is allowed to touch protected paths (§5.4).
 - **Mutation engines (2026-12-01).** `gates.mutation.engines` lists one entry per language scope: an engine (`language`, `tool`, `scope`, `options` as argv, and for engines other than Stryker `normalLane` — forbidden on Stryker and validated strictly whenever present per §5.4's *Mutation engines* row 11) or a declared `{ "status": "n/a", "reason": <non-empty text> }`. superman derives every selection and test-population flag itself and accepts only the options that §5.4's *Mutation engines* (row 6) allows.
 - Per-target `commands.typecheck` and `commands.test` are explicit argv arrays. A typecheck target must represent a complete verified compiler project and its required inputs; absent evidence invokes the full configured fallback, not guessed file arguments.
-- `paths.protectedFields` uses JSON pointers; additions/removals/changes to protected fields fail G4. Effective config includes referenced policy configs, so renaming a config or moving its policy to an unprotected include does not evade Gate 1.
+- `paths.protectedFields` uses JSON pointers; additions/removals/changes to protected fields fail G4. Effective config includes referenced policy configs, so renaming a config or moving its policy to an unprotected include does not evade Gate 1. G4 reads and protects the configured `paths.whyAdrs` and `paths.glossary` paths (for example lx's `docs/architecture/adr` and `CONTEXT.md`) rather than hardcoding `docs/adr/` or `GLOSSARY.md`.
 - **Deno amendment:** the example protection lists are not an implemented inventory. Before the Deno cutover, protect actual runtime version/artifact sources, permission/launch/build manifests, compiler declarations, Deno config/lock/import maps, source/binary entrypoint metadata and their effective reference closure. Unsupported config/task/loader indirection blocks; adding a filename glob alone is not closure discovery. These bootstrap changes belong to the Deno cutover (§17).
 - **Quality-scope declarations:** the example is incomplete, not an executable scope approval. Before reliance, review/protect the full duplication corpus, critical cases/module mappings, effective rule severities, advisory cohorts/counting semantics and stage applicability. Product-only `src` globs cannot stand in for the enforcement-core obligations in §5.4. Missing declarations block rather than authorize empty analysis; exact schema/enforcement fixtures remain separately approved preparation.
 - **One owner per normative requirement (2026-11-10; gap-analysis §5.3).** Every normative requirement in this spec names exactly one owning ticket; the traceability check owned by ticket 05 enumerates them and fails on an unowned one. The gap-analysis orphans are owned as follows: ratchet schema/reader migration and the dead tracked `stryker.config.json` `mutate` key → ticket 06; npm manifest reconciliation → ticket 11; `plan-critic` → ticket 09; lx-run acceptance → the lx-A/B/C spec PR in legiox-workspace, while the in-repo fixtures remain acceptance here; G12 arming → ticket 28; `deno.json`/`deno.lock` and the scheduled `tsc`/`deno check` drift job → ticket 33 (the twin's suites already run in the required jobs, §5.4); C1 scripts → the Deno cutover (§17), which rewrites `package.json` for GC08; the gate-status declarations (GC01) → ticket 06 since the 2026-11-28 freeze (§17); readiness, requirement-ownership and citation-integrity checks → ticket 05. A requirement with no owner blocks the check, and a citation that no longer resolves fails it.
 - **(M1 amendment 4)** The only ordinary write exception inside protected `.superman/**` is regular Markdown candidate content under `.superman/vault/candidates/`; Markdown under `wiki/**` is writable knowledge, never governing policy. Raw sources hold non-Markdown source assets when explicitly imported. Vault policy/raw sources, Lefthook discovery/local/include/remote inputs, lifecycle settings, the hook-tool lockfile and MCP configuration are protected. No symlink or path alias may turn the exception into policy writes; full arbitrary-include/field discovery remains bootstrap work for the Deno cutover (§17), not a claim that the current interim guard already implements it.
-- Tracker `Blocked by:` values are comma-separated two-digit ticket IDs, explicit `spec/<branch>` activation selectors, or the literal `Gate 1 bootstrap`; `None` means no ticket blocker. Verify named selectors from the forge, not branch-name existence. Tracker files are read-only in ticket PRs except that ticket's own Status line, and the file of the brought ticket a PR adds when the base has no ticket of its number (§5.4, 2026-11-28); an unmerged Status never completes work.
+- Tickets are local `.scratch/` Markdown files reviewed in Gate 1 and checkable by Archgate and superman; no GitHub Issues ticket tracker in v0. Tracker `Blocked by:` values are comma-separated two-digit ticket IDs, explicit `spec/<branch>` activation selectors, or the literal `Gate 1 bootstrap`; `None` means no ticket blocker. Verify named selectors from the forge, not branch-name existence. Tracker files are read-only in ticket PRs except that ticket's own Status line, and the file of the brought ticket a PR adds when the base has no ticket of its number (§5.4, 2026-11-28); an unmerged Status never completes work.
 - **Readiness is derived, not declared (2026-11-10; gap-analysis §5.2, finding A2).** Apply the same grammar to every ticket's `**Status:**`: a ticket-ID blocker is satisfied only by a merged ticket; a `spec/<branch>` selector only when the forge reports that activation; `Gate 1 bootstrap` only when the §17 slice has landed. A declared status that disagrees with the computed value fails the traceability check owned by ticket 05. The ticket map records the same machine-readable value as each ticket's `**Blocked by:**` line, so the map and the ticket cannot drift. No status promotion is inferred from a label, a local branch or a planning document.
 
 **`superman.lock.json`:**
@@ -350,7 +349,7 @@ The gate must demonstrate rejection of a measurement whose filenames match but w
 
 **Gate 1 freeze (2026-11-28):** `superman.ratchet.json` is deleted (`372ac79`), and `spec/superman-v0--baselines` records the first product baseline after ticket 01 (§5.4). M05's schema/reader migration belongs to ticket 06 (§17).
 
-#### 5.4 Gates (one full local/remote quality contract)
+### 5.4 Gates (one full local/remote quality contract)
 
 **2026-11-05 amendment — the pre-commit stage's gate set.** §5.2's `superman gate pre-commit` cell and §5.4's gate table disagreed: the cell named six checks and neither duplication nor the behaviour replay, while the table gave G5 the local behaviour "changed files, partial feedback" and G9 the local behaviour "commits stay green", and marked G6 and G11 "off". André resolved it on 2026-11-05 in favour of the table: the pre-commit stage declares G5 and G9 as well as G1, G2, G3, G4 and G10, and §5.2's cell now names both. G6 and G11 remain off locally, and the pre-commit result stays partial staged feedback that never satisfies the full bar.
 
@@ -444,7 +443,7 @@ G11's non-linux-x64 delegation is declared per leg in `bootstrap.json`, and the 
 
 **Bootstrap tree scope (2026-11-10; gap-analysis §5.4, finding B1).** The bootstrap tree (`.superman/ci/**`, `.superman/deno-bootstrap/**`) is a declared scope with its own inventory, not a side effect of which globs happen to point where. SUP-002's `files:` scope gains `.superman/ci/**`, with the existing exec seam or the rule's allowance rewritten; `knip.json` stops ignoring the Deno twin; the coverage inventory states which suites the collector runs and which G6 runs fresh. The twin's six suites already run in every required job: the Deno coverage collector runs them under `node --test` (`ci.yml:126–141`; `deno-bootstrap/coverage.ts:239, 270–285`). This scope moved to the Deno cutover (GC06, §17).
 
-**Tool-asset status (2026-11-10; gap-analysis §5.5, finding A5).** Every `tool-assets.json` entry carries a `candidate` or `accepted` status and the reviewed record that approved it. A required leg refuses a candidate; only a declared non-required candidate leg may execute one. Ticket 06 owns this status (GC05, moved from Gate 1 on 2026-11-28, §17); today's entries carry none. The required legs already install and run the Deno 2.9.8 entry (`ci.yml:78`), and André accepted that pin on 2026-11-28. He accepted the registered `archgate-v0.61.0-linux-arm64` archive the same day; pinning its binary's sha256 in `tool-assets.json` belongs to the Deno cutover (§17).
+**Tool-asset status (2026-11-10; gap-analysis §5.5, finding A5).** Every `tool-assets.json` entry carries a `candidate` or `accepted` status and the reviewed record that approved it. A required leg refuses a candidate; only a declared non-required candidate leg may execute one. Ticket 06 owns this status (GC05, moved from Gate 1 on 2026-11-28, §17); today's entries carry none. The required legs already install and run the Deno 2.9.8 entry (`ci.yml:78`), and André accepted that pin on 2026-11-28. He accepted the registered `archgate-v0.61.0-linux-arm64` archive the same day, and its binary's sha256 (`181ef65d…`) is pinned in `tool-assets.json` (landed with the Deno cutover, §17).
 
 **Accepted why-ADR sources (2026-11-10; gap-analysis §5.6, finding B2).** GEN-001 requires an `accepted` source ADR; a proposed ADR cannot satisfy an enforced rule. ADRs 0015, 0016 and 0017 split into an accepted part for the clauses Gate 1 treats as binding and a proposed part for what remains genuinely unapproved; the eight accepted→proposed citations resolve to one part or the other. Which clauses become accepted is André's Gate 1 content review, not an implementer choice.
 
@@ -547,12 +546,12 @@ The conservative score stays Killed / totalMutants × 100, where totalMutants co
 These rules refine the earlier measurement/equivalence option: first-measurement policy belongs in the protected Gate 1 decision and scope-bound disposition record, with exact arguments and raw outcomes. Meaningful test improvements, specific equivalence or the proven temporal-fault disposition resolve required findings; author-added ignores and denominator edits do not. A new policy-bound accepted result is separate evidence. In particular, the historical G6 receipt with **1,438 Killed / 1,288 Survived / 6,253 NoCoverage / 25 Timeout** remains failed even though its diagnostic ratio equals a committed legacy scalar.
 
 **Platform note:**
-- Archgate 0.61.0 has no upstream linux-arm64 asset. The resolved route is a human-authorized Superman prerelease, not an upstream release. `tool-assets.json` registers `archgate-v0.61.0-linux-arm64` at archive sha256 `a8b860aeb06df957e2128a4cb4ca4b1ce389c4390429bbffb4f7e6fe62674df1`. Publication authorization and that checksum are documented, and André accepted that exact archive on 2026-11-28 (§17). Its binary's sha256 (`181ef65d…`) is recorded only in the release notes; the Deno cutover pins it in `tool-assets.json`.
+- Archgate 0.61.0 has no upstream linux-arm64 asset. The resolved route is a human-authorized Superman prerelease, not an upstream release. `tool-assets.json` registers `archgate-v0.61.0-linux-arm64` at archive sha256 `a8b860aeb06df957e2128a4cb4ca4b1ce389c4390429bbffb4f7e6fe62674df1`. Publication authorization and that checksum are documented, and André accepted that exact archive on 2026-11-28 (§17). Its binary's sha256 (`181ef65d…`) is pinned in `tool-assets.json` (landed with the Deno cutover). It is self-built from Archgate's `v0.61.0` tag with `bun build --compile --target=bun-linux-arm64` and verified by `doctor` and CI before use; the bot opens an André-reviewed upstream PR adding the target, and the self-build is dropped once upstream ships it (VERIFY that the compiled binary passes Archgate's own test suite on arm64).
 - **(M1 amendment)** tsrs publishes native packages for `darwin-arm64`, `linux-x64-gnu` and `linux-arm64-gnu` (npm metadata, 2026-10-29), so G2 runs on all three legs. Only linux x64 has been checked hands-on (VERIFY the other two in ticket 01's matrix; a missing platform is a revert trigger in ADR 0008).
 - **(M1 amendment)** G11 runs once, on the linux-x64 leg, because the scan result does not depend on the OS; the other legs report the `n/a` delegation **declared per leg in `bootstrap.json`**, and the receipt names the leg that actually ran G11. An undeclared delegation fails. Trivy also ships Linux-ARM64 and macOS-ARM64 tarballs for local use.
 - **Change-aware scope.** §5.7 is authoritative: conservative selection may narrow tests and verified complete typechecks, but never the fresh critical suite. G5 enforces the complete approved corpus before merge. Full main selection may reuse allowlisted passes; nightly and an untrustworthy safety ledger force uncached full execution.
 
-#### 5.5 Receipts (JSON)
+### 5.5 Receipts (JSON)
 
 - **Locations:**
   - Local receipts use `git rev-parse --git-path superman/receipts`, with `<kind>-<headSha>-<ts>.json` names; never assume `.git` is a directory in a worktree. They are never committed.
@@ -590,7 +589,7 @@ These rules refine the earlier measurement/equivalence option: first-measurement
 - **Operational runtime identity (Deno amendment):** every applicable receipt additionally binds §5.10's actual engine/launch/executable/config/permission/declaration/asset identities; gate records distinguish real Node quality-tool hosts. Compiled runs bind the executable and verified build/denort/source identities. The existing `tools.node` example describes a tool host, not proof of Superman's engine. Historical schemas/receipts remain historical; missing new evidence cannot pass new admission. Schema/validator evolution is separately reviewed implementation, not a relabeling of old JSON.
 - **Purpose:** receipts are evidence for `audit` and the metrics. They do not replace the forge as the record of approval.
 
-#### 5.6 Skills installation and context budget
+### 5.6 Skills installation and context budget
 
 - **Delivery: a pinned plugin, not vendored (decided 2026-10-29).**
   - `r3dlex/superman` carries `.claude-plugin/marketplace.json` with two entries:
@@ -636,7 +635,9 @@ pre-commit:
 
 `--no-stage-fixed` is essential: in this pin it disables Lefthook's default partial-staging stash/restore, whereas `stage_fixed: false` alone does not. Lefthook internally executes even a static `run` through `sh -c`; this bounded external-wrapper exception does not permit shell gate commands or tracked shell helpers. CI/nightly call Superman directly, never `lefthook --all-files` as a substitute for CI scope. Sources and installer side-effect rationale: ADR 0003.
 
-#### 5.7 Change model, affected targets and the gate cache (ADRs 0010, 0011; agreed 2026-10-30)
+### 5.7 Change model, affected targets and the gate cache
+
+*Rationale: ADRs 0010, 0011 (agreed 2026-10-30).*
 
 **Run sequence.**
 1. Resolve the actual inputs once. PR runs distinguish head H, tested base B and tested merge M; compute the branch change set against H, not an accidentally substituted `GITHUB_SHA=M`. Pre-commit uses staged paths. Hash the actual checked input snapshot. Missing history forces full selection; CI fetches complete history.
@@ -668,7 +669,7 @@ Verified typecheck scope means complete compiler projects/packages/apps, explici
 
 **Conservative required-check selection (Q16).** Every narrowing provider must demonstrate conservative impact coverage for its declared supported profile with conformance/negative fixtures and complete inputs. Over-selection is acceptable; knowingly incomplete selection is not. Unknown graphs, ownership or dynamic/configuration edges select all required targets. A heuristic may suggest additional targets, but cannot prune required tests until that conservative contract is demonstrated. This is bounded profile evidence, not a claim of universal static reachability proof. Critical acceptance remains fresh outside the selector (§5.4).
 
-CLI process tests explicitly depend on all `src/**` unless a narrower dependency map is declared and tested. Import-only selection cannot infer a spawned CLI's behavior. Declared runtime assets, including `skills/**/*.md`, participate in target ownership; `affected.ignore` applies only to unclaimed non-runtime documentation. Cross-language/non-import edges use `affected.links`; shared inputs use `affected.global`.
+CLI process tests explicitly depend on all `src/**` unless a narrower dependency map is declared and tested. Import-only selection cannot infer a spawned CLI's behavior. Declared runtime assets, including `skills/**/*.md`, participate in target ownership; `affected.ignore` applies only to unclaimed non-runtime documentation; blanket Markdown ignores (such as `**/*.md`) are rejected. Cross-language/non-import edges use `affected.links`; shared inputs use `affected.global`.
 
 **Providers in v0.** Existing monorepo tools take precedence for languages they cover; language providers handle the remainder, then configured globs with a doctor warning. Each adapter records its real tool version and proves its output format with fixtures before activation.
 
@@ -741,7 +742,9 @@ R2 account/bucket/endpoints, Environment credentials/keys, receipt retention and
 
 **Affected deploys:** `affected.deploy` remains design-only for ticket 26 after v0; choose its first deployable target in that later spec. Nothing in v0 executes deploys.
 
-#### 5.8 Governed vault, OKF wiki and G12 (M1 amendment 4; ADR 0012)
+### 5.8 Governed vault, OKF wiki and G12
+
+*Rationale: ADR 0012 (M1 amendment 4).*
 
 **Write model.** `.superman/vault/vault.json` is protected policy, not a memory: it pins format identities, import/write rules and UTF-8-byte budgets. `.superman/vault/raw/` holds reviewed sources, read-only to ordinary agent workflows. Add/replace/remove raw material only as an explicit human-reviewed Gate 1 source import; normal `wiki-ingest` never writes it. `.superman/vault/candidates/` holds proposed memories; agents may write regular candidate documents and `wiki/**` inside their ticket PR. Paths resolve within the governed roots: reject symlinks, traversal, case/Unicode-normalization collisions and ambiguous identities rather than following them into policy or outside data.
 
@@ -813,7 +816,9 @@ Recheck sources before relying on a page flagged stale; never auto-renew it.
 Keep secrets and personal data out of wiki and vault; stop and report suspected exposure.
 ```
 
-#### 5.9 CodeGraph context only (M1 amendment 4; ADR 0013)
+### 5.9 CodeGraph context only
+
+*Rationale: ADR 0013 (M1 amendment 4).*
 
 Pin external `@colbymchenry/codegraph@1.6.2`, commit `6560052a6f856855d3f71eee838fd66ccfa4285d`. MIT was verified from the actual pinned LICENSE, not just npm metadata. The tarball lacks LICENSE/NOTICE; do not redistribute its bundled code. No runtime dependency, mandatory gate tool, graph-based test selection or correctness verdict is introduced.
 
@@ -823,7 +828,9 @@ This is session-scoped stdio with ignored index/database writes and transient wo
 
 **Adopted CodeGraph contract (`spec/superman-v0-codegraph`, activation via `spec/superman-v0-codegraph-activate`).** This PR records the reviewed adoption contract for the pinned launcher, opt-outs, root ignores, diff/refuse preservation and warning-only `doctor` rules above — prohibiting any `AGENTS.md` rewrite, installer/upgrade route, bundled redistribution, runtime dependency, or participation of the context graph in G12, change providers, cache or admission — while activating no project MCP config file ahead of implementation. **Activation blockers:** §12.1's harness plugin delivery (skills and plugin manifests, with no OpenCode JS plugin in v0) is distinct from project MCP configuration, where §5.3 protects `.mcp.json`, `.codex/config.toml` and `opencode.json`/`opencode.jsonc`; which harness hosts the project CodeGraph MCP configuration is explicitly left unselected as André's decision, with no default harness assumed. Concrete MCP config wiring and root ignores activate via `spec/superman-v0-codegraph-activate` only after André selects the hosting harness, the remaining prerequisites land (`spec/superman-v0-vault` has landed at `0758f1b`, leaving tickets 27 and 10), and ticket 31 proves the chosen harness's actual MCP config dialect, byte-stable `init`/diff-refuse preservation, and platform session/opt-out smokes (keeping Deno migration scoped to Superman's own wiring and diagnostics, never bundling or porting CodeGraph).
 
-#### 5.10 Deno operational runtime (2026-11-01 design amendment; ADR 0016)
+### 5.10 Deno operational runtime
+
+*Rationale: ADR 0016 (2026-11-01 design amendment).*
 
 **Confirmed design, proposed activation.** The interview and test-seam confirmation are recorded in [deno-amendment.md](deno-amendment.md); [primary-source research](deno-runtime-research.md) separates documented features from unanswered compatibility checks. No Deno execution, migration implementation or runtime pin change occurred in this task. The existing Node bootstrap remains current until §17's separately authorized replacement is proved and approved.
 
@@ -856,9 +863,9 @@ Vitest remains the test host and Stryker the mutation tool. **Product code (Andr
 
 **Distribution proof.** §12 requires source/assets plus all three binaries. Source execution is the canonical measured Deno path; compiled artifacts execute the same public conformance suite natively and bind the measured source/build/asset/capability identities. This is not collected binary coverage or mutation evidence. Before admission prove the measurement/compile substrate using protected temporary fixtures without product implementation; actual product artifact acceptance remains a release prerequisite. Cross-compilation or upstream target metadata alone is not native platform verification.
 
-### 6. Overlay plugin skills (outlines)
+## 6. Overlay plugin skills (outlines)
 
-#### 6.1 `ship`: ticket → PR, ≤150 lines, `disable-model-invocation: true` (confirmed)
+### 6.1 `ship`: ticket → PR, ≤150 lines, `disable-model-invocation: true`
 
 ```
 ---
@@ -885,7 +892,7 @@ Precedence: superman/CI output beats this file. Never approve, never merge, neve
 
 **Draft-first handoff (`spec/superman-v0-wiki-skills`, adopted):** when a PR number is needed for the forge-verified PR-keyed wiki log, `ship` opens the ticket PR as a draft via `superman pr open <ticket> --draft` under verified agent identity and explicitly invokes `wiki-ingest` against that same draft PR number so candidate-first promotion, provenance, exact links/index and the PR log entry stay in the same ticket PR (never a second publication PR). `ship` runs G12 and final `superman gate pre-pr` before review and pushes the final head under verified agent identity — never inventing future merge identities, approving, merging or writing directly to `main`. The handoff remains inside `ship`'s unchanged ≤150-line SUP-004 budget (`disable-model-invocation: true`), uses the one shared `skills/` tree with no Pocock edits, and activates only after the remaining prerequisites (ticket 09 has merged at `e50205f` and `spec/superman-v0-overlay-catalog` has merged at `bf40bed`, leaving ticket 10 / `spec/superman-v0-harness-catalogs`, ticket 28, and G12 activation via `spec/superman-v0-wiki-gate-activate`), Gate 1 resolution of the post-`44cf14b` live G4↔G7 atomic-landing blocker (§5.6; live G7 `skills verify --ci` enforces exact agreement across canonical `skills/**`, `superman.config.json` `skills.overlay`, and `superman.lock.json` while G4 separates `ticket/*` and `spec/*`, never waiving G4 or G7), ticket 29's implementation/verification, the G4-permitted protected follow-up `spec/superman-v0-wiki-skills-activate` updating `superman.config.json` (`skills.overlay`), `superman.lock.json`, and the catalogs, and the extracted source/assets tree and harness handoff smoke fixtures land (§5.6).
 
-#### 6.2 `adr-rule`: a docs/adr decision → an Archgate rule, ≤80 lines (confirmed)
+### 6.2 `adr-rule`: a docs/adr decision → an Archgate rule, ≤80 lines
 
 ```
 ---
@@ -905,7 +912,7 @@ disable-model-invocation: true
 6 Hand to Gate 1 (10): list ADR id, rule ids, files globs in the spec PR body.
 ```
 
-#### 6.3 `plan-critic`: optional Planner→Architect→Critic, ≤60 lines (confirmed)
+### 6.3 `plan-critic`: optional Planner→Architect→Critic, ≤60 lines
 
 - This is the daemon-free version of chat 2's `/ralplan`, with chat 2's patches to Pocock removed.
 - **When it runs:** after `grill-with-docs` and before `to-spec`.
@@ -919,7 +926,7 @@ disable-model-invocation: true
   - Auto-writing ADRs (`domain-modeling` and `adr-rule` own that).
    - The "to-spec fast-track" that skips Pocock's seam check. That check is one of the HITL points, and Pocock stays unmodified.
 
-#### 6.4 `wiki-ingest`: ticket learning → reviewed wiki, ≤100 lines (M1 amendment 4)
+### 6.4 `wiki-ingest`: ticket learning → reviewed wiki, ≤100 lines
 
 Use Pocock's existing SKILL.md frontmatter form, `name: wiki-ingest`, judgment/sequencing only and `disable-model-invocation: true`. `ship` explicitly invokes it after each ticket; no automatic model-triggering or second publication PR.
 
@@ -931,7 +938,7 @@ Use Pocock's existing SKILL.md frontmatter form, `name: wiki-ingest`, judgment/s
 
 **Draft-first handoff and catalog adoption (`spec/superman-v0-wiki-skills`, adopted):** `ship` opens the ticket PR as a draft when a PR number is needed and explicitly invokes `wiki-ingest` against that same ticket PR (no assumption that user-only skills auto-trigger, no second publication PR). `wiki-ingest` promotes candidates within the same ticket PR — candidate-first with source/ticket provenance, exact wiki-root links and complete index updates, promoted candidates removed, unresolved candidates left explicitly pending, and a forge-verified PR-number-keyed log entry where a considered no-promotion outcome is legitimate rather than fabricating memory. Stale or conflicting sources are rechecked and reported; raw sources, vault policy, secrets and personal data remain off-limits; judgment stays in skill text while deterministic validation stays in `superman wiki check` / G12. `wiki-ingest` lives in the one shared `skills/` tree with no Pocock edits, keeps its unchanged ≤100-line SUP-004 budget (`disable-model-invocation: true`), and `wiki-ingest` overlay registration plus concrete `wiki-ingest` and updated `ship` hashes enter `superman.config.json` (`skills.overlay`), `superman.lock.json`, and the catalogs (`.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json` after ticket 10 and `spec/superman-v0-harness-catalogs`) via the G4-permitted protected follow-up `spec/superman-v0-wiki-skills-activate` **after** ticket 29 (ticket 09 has merged at `e50205f` and `spec/superman-v0-overlay-catalog` has merged at `bf40bed`; remaining prerequisites are ticket 10 / `spec/superman-v0-harness-catalogs`, ticket 28, and G12 activation via `spec/superman-v0-wiki-gate-activate`), never on a ticket PR, subject to §5.6's activation blockers — including Gate 1 resolution of the post-`44cf14b` live G4↔G7 atomic-landing blocker for canonical `skills/wiki-ingest/SKILL.md` and updated `skills/ship/SKILL.md` (either authorizing atomic `spec/*` landing of canonical `skills/**` alongside `superman.config.json`/`superman.lock.json`/catalogs without relaxing G4 on `ticket/*`, or scoping ticket 29's `ticket/*` PR to tests, fixtures and verifier proof while canonical `skills/**` and `superman.config.json`/`superman.lock.json`/catalogs activate atomically in the reviewed follow-up, never waiving G4 or G7) and the open `VERIFY` manifest/discovery/`disable-model-invocation: true`/handoff smokes for Codex and OpenCode (all three harnesses — Claude Code, Codex and OpenCode — are already required by §12.1) through extracted source/assets tree and harness smoke fixtures.
 
-#### 6.5 `wiki-lint`: nightly knowledge maintenance, ≤80 lines (M1 amendment 4)
+### 6.5 `wiki-lint`: nightly knowledge maintenance, ≤80 lines
 
 Same Pocock format, `name: wiki-lint`, `disable-model-invocation: true`; explicitly invoked by the nightly agent task, not a deterministic gate disguised as a model. G12 itself never calls an LLM or grants write authority.
 
@@ -958,7 +965,7 @@ Same Pocock format, `name: wiki-lint`, `disable-model-invocation: true`; explici
 - autobahn is **rewritten** as `ship` plus the `superman` CLI. (confirmed)
 - Neither skill ships in v0.
 
-### 7. End-to-end flow
+## 7. End-to-end flow
 
 ```mermaid
 flowchart TD
@@ -988,11 +995,11 @@ flowchart TD
 
 This is the target ticket flow. [WORKFLOW.md](../../WORKFLOW.md#the-three-flows) holds the three flows an agent follows (chore, bugfix and change request), each in today's form with Matt skills and in the form this section specifies.
 
-### 8. CI templates
+## 8. CI templates
 
 **Current position — narrowed by the confirmed quality amendment, 2026-11-01 (U2/Q32/Q35).** Required check names stay `bootstrap (macos-15)`, `bootstrap (ubuntu-24.04)` and `bootstrap (ubuntu-24.04-arm)`; titles do not select hosted images. Both active workflows already request the self-hosted label sets in §8.4. Those selectors prove neither current capacity nor image/tool/access identities. This contract uses only currently available self-hosted environments/images and approved job-local tools. It supersedes hosted exceptions and disposable-worker delivery requirements, without claiming full hostile-code containment. §8.5 is an uninstalled template contract; ADR 0015 records the changed trade-off. André (`br4vesirrobin`) is accountable for quality policy, profiles, calibration and recovery until explicit delegation.
 
-#### 8.1 Existing self-hosted environments only
+### 8.1 Existing self-hosted environments only
 
 **Repository-local scope.** Use existing self-hosted routes and currently available images/environments for bootstrap, product CI/nightly, drift and later privileged jobs. No GitHub-hosted pilot/fallback, new VM/image platform or image build/provisioning is part of this amendment. It changes no organization setting or other repository. An adopting repository needs its own reviewed profile/inventory; `init` must not infer adoption from the owner name.
 
@@ -1006,7 +1013,7 @@ Every execution profile remains protected Gate 1 policy: identify repository/wor
 
 Native **macOS arm64, Linux x64 and Linux arm64**, exact tool/action identities, applicable quality gates, H/B/M and human approval remain required. G11 is delegated to Linux x64 remotely; full local pre-PR still requires it. Main selects all applicable targets with eligible verified reuse; nightly executes its applicable checks uncached on all three platforms. §5.4 explicitly assigns broad mutation to weekly/release audits on approved Linux-x64 with native boundary checks and verified delegation, rather than full mutation on every platform every night. Missing required execution evidence blocks its assigned profile.
 
-#### 8.2 Unavailable work is not a green result
+### 8.2 Unavailable work is not a green result
 
 1. **Resolve routing before dispatch.** Select only reviewed existing self-hosted profiles. Labels/groups are cumulative matching constraints, not ordered fallback choices. Unknown routes stay unresolved; candidate inputs cannot select a different trust profile. An ordinary rerun retains routing.
 2. **Preserve unavailable attempts.** An unmatched/offline route queues and ultimately fails under forge queue policy; job timeouts do not create failover. An authorized operator may select another reviewed, currently available self-hosted route through a protected change, but cannot substitute a hosted runner or reclassify a gate failure as capacity trouble.
@@ -1014,7 +1021,7 @@ Native **macOS arm64, Linux x64 and Linux arm64**, exact tool/action identities,
 
 No `pull_request_target`, privileged PR-head `workflow_run` or new release trigger is introduced. §12.2's André-tag-only release authorization is unchanged.
 
-#### 8.3 Bounded execution hygiene, not a VM platform
+### 8.3 Bounded execution hygiene, not a VM platform
 
 | Boundary | In-scope safeguard and assurance limit |
 |---|---|
@@ -1025,7 +1032,7 @@ No `pull_request_target`, privileged PR-head `workflow_run` or new release trigg
 
 The accepted PR-owned-checker and same-user local-agent limits (§9, ADR 0001) remain. No disposable authoring/CI VMs, external controller/App, credential issuer, independent admission generations or new hostile-code attestation is required. Known credential exposure or invalid evidence is not accepted as a pass; use the documented block/review path instead.
 
-#### 8.4 Actual inventory and blocked activation
+### 8.4 Actual inventory and blocked activation
 
 **Current workflow plus public runner-source/job evidence (2026-10-31):**
 
@@ -1075,7 +1082,7 @@ Historical Bun build-image and local Node Linux-arm64 toolchain digests in [boot
 
 **Blocked now:** the source requests self-hosted labels, not verified current native capacity, environment/tool identities or public-PR/access suitability. Required missing facts and privileged-role activation remain unresolved. §17 and André's exact-head approval still govern admission. Do not solve this inventory gap by resurrecting hosted exceptions or deferred VM/controller projects.
 
-#### 8.5 Self-hosted template contract (not installed)
+### 8.5 Self-hosted template contract (not installed)
 
 **GitHub Actions first.** `superman init` renders `.github/workflows/superman.yml` only from reviewed, resolved existing self-hosted profiles; unresolved selectors block generation rather than becoming bare hosted labels. Ticket 06 proves full-mode parity, and ticket 24 proves provider/cache/writer wiring before activation. Default PR checkout evaluates the synthetic merge; the CLI separately binds H/B/M from event/forge evidence. The removed hosted YAML sketch is not an implementation template for this contract.
 
@@ -1101,7 +1108,7 @@ Generation/activation fixtures must prove these ordered steps:
 - **Biome and Trivy in CI (M1 amendment).** Biome comes from its exact-pinned devDependency. Trivy is downloaded from its GitHub release at a pinned version, and the sha256 is checked against `trivy_<v>_checksums.txt`, copied into the workflow when the pin changes. Pin bumps are spec-kind PRs. In March 2026 `aquasecurity/trivy-action` and `setup-trivy` had their tags hijacked and Trivy v0.69.4 was malicious (GHSA-69fq-xp46-6x23, CVE-2026-33634). That is why the pin is to a reviewed release, never `latest`, and why no Trivy action is used. Trivy's misconfig scanner does not cover GitHub workflow files (VERIFY); workflow linting (actionlint or zizmor) is a later candidate, not a v0 gate.
 - **tsrs in CI (M1 amendment).** The three-OS matrix is also tsrs's platform check. CI never sets `TSRS_FAST` and never passes `--fast` (SUP-006). `superman` also strips `TSRS_FAST` from the environment it gives gate processes. The `tsc-drift` job is scheduled and non-blocking. Its pinned TypeScript is the version in tsrs's version suffix (`7.1.0-beta` today).
 - **Linters for lx (M1 amendment).** Biome covers TS/JS/JSON only, so it runs in `apps/web/assets`. G10 for Elixir is `mix format --check-formatted`, plus `mix credo --strict` if credo is a dependency (VERIFY). Rust uses `cargo fmt --check` and `cargo clippy -- -D warnings`. There is no Ruff and no Python tooling for superman itself; the Python affected provider (§5.7) parses a target repo's Python from TS and runs that repo's own `pytest` **(M1 amendment 3)**.
-- **Affected mode and cache.** PRs request selection; main selects all and may reuse allowlisted passes; nightly is uncached. Only separate main writer jobs enter `superman-cache-write`; project execution never receives its credentials. Private reads need authentication or skip the remote tier. Missing/stale safety evidence forces uncached full execution. GEN-002 enforces the same portable routing/nightly policy in target repos; SUP-008 is local to Superman.
+- **Affected mode and cache.** PRs request selection; main selects all and may reuse allowlisted passes; nightly is uncached. Only separate main writer jobs enter `superman-cache-write`; project execution never receives its credentials. Private reads need authentication or skip the remote tier. Missing/stale safety evidence forces uncached full execution. Target repos receive GEN-002 with a locally reviewed why-ADR link and configured paths to enforce the same portable routing/nightly policy; SUP-008 remains local to Superman.
 - **M7c nightly (M1 amendment 4; adopted contract and blockers in `spec/superman-v0-wiki-maintenance`, §6.5).** Ticket 30 wires an explicit agent invocation of `wiki-lint` after the full G12 report on an operator-approved restricted existing self-hosted environment. It is separate from unprivileged deterministic validation and cache writers/uploaders; no bot/model credentials enter PR jobs or cache writers. Only the reviewed maintenance runner may open a `chore/wiki-*` draft PR after current bot preflight; no approval, auto-merge, direct main push or repair of protected inputs. Approved bot/model credential references, harness/model choice, scheduling setup and actual §8 environment/tool/access identities are André's explicit activation blockers before scheduling, never secrets in the wiki or workflow text, and missing evidence blocks rather than simulating success.
 - **GitLab CI and ADO** come after v0.
   - The same `superman gate ci` entrypoint.
@@ -1109,9 +1116,9 @@ Generation/activation fixtures must prove these ordered steps:
   - **Order (decided 2026-10-29): Azure DevOps first, then GitLab.** ADO maps cleanly: required reviewer policy + build validation policy on the PR, `merge-ready` reads PR reviewer votes (approve = 10) and the policy evaluations API for the iteration's source commit, and the bot is a separate ADO identity with Contribute on its own branches only (ADO has no forks for private projects in most setups; VERIFY fork support vs. a branch-permission model).
   - GitLab after that. Approval semantics differ, especially on GitLab Free (VERIFY).
 
-### 9. Security of the approval gate
+## 9. Security of the approval gate
 
-#### 9.1 Threat model
+### 9.1 Threat model
 
 **What we defend against:**
 - An agent approving its own work. The past failure: 0/269 real approvals, plus the 27% pattern in arXiv 2610.28683.
@@ -1124,7 +1131,7 @@ Generation/activation fixtures must prove these ordered steps:
 
 **What is out of scope:** a compromised André account, or a malicious maintainer of Archgate or Pocock. Pinning reduces that risk but doesn't remove it.
 
-#### 9.2 What `merge-ready <pr>` verifies (all must hold)
+### 9.2 What `merge-ready <pr>` verifies (all must hold)
 
 1. The PR author is the configured agent identity (`<slug>[bot]` in App mode, the bot login in machine-user mode) and is **not** in `identity.approvers`. The head repo is the upstream repo with a `spec/`, `ticket/` or `chore/` branch (App mode) or the bot's fork (machine-user mode).
 2. `headSha` is taken from the PR at the moment of the check.
@@ -1141,7 +1148,7 @@ Generation/activation fixtures must prove these ordered steps:
 - On failure, one reason line per failed condition.
 - G9's uncached replay receipt and the configured gate outcomes must belong to this same admitted integration tuple. A successful candidate-generated receipt alone is not a forge approval; PR-owned-checker trust remains as stated in ADR 0001.
 
-#### 9.3 Identity setup and `doctor` checks
+### 9.3 Identity setup and `doctor` checks
 
 **Agent identity: two supported modes, chosen by `identity.agent.mode` (decided 2026-10-29).**
 
@@ -1174,11 +1181,11 @@ Generation/activation fixtures must prove these ordered steps:
 - `doctor` can detect the obvious cases but can't prove isolation.
 - `audit` flags reviews submitted via the API by the approver within N seconds of the agent's push. This is a heuristic.
 
-#### 9.4 GitHub limits and settings to verify
+### 9.4 GitHub limits and settings to verify
 
 | Item | Status |
 |---|---|
-| Branch protection and rulesets on **private org** repos need a paid plan (GitHub **Team**). The zoom-out saw a 403 "Upgrade to GitHub Pro" on the personal-workspace repo. For `r3dlex`-org repos the relevant plan is Team | VERIFY plan and price |
+| Branch protection and rulesets on **private org** repos need a paid plan (GitHub **Team**). The zoom-out saw a 403 "Upgrade to GitHub Pro" on the personal-workspace repo. For `r3dlex`-org repos the relevant plan is Team | v0 decision (2026-10-29): `legiox-workspace` stays private without GitHub Team, and `superman audit` detection (direct pushes, merges without an approval on the head SHA) suffices in v0; VERIFY Team plan and price only if upgrading later |
 | Without protection, a **Read/fork machine-user** cannot push or merge, but a **contents-write App can push/merge without waiting for approval**. Required reviews/checks are not host-enforced. Private lx's audit-only posture must not claim the App has Read-only capabilities; choose/document its identity mode at adoption | design fact; no private-repo permission was changed here |
 | Org setting "Allow forking of private repositories" and the repo setting "Allow forking" must both be on, or the bot cannot fork | VERIFY |
 | Actions for fork PRs on private repos: "Run workflows from fork pull requests" on; "Send write tokens to workflows from fork pull requests" **off**; "Send secrets and variables to workflows from fork pull requests" **off**; whether "Require approval for fork PR workflows" applies to outside collaborators (it may add a click per push) | VERIFY each in org and repo settings |
@@ -1188,7 +1195,7 @@ Generation/activation fixtures must prove these ordered steps:
 | Public Superman needs strict up-to-date required checks and expected check-source bindings, in addition to the recorded approval/tag rules | VERIFY live settings before ticket 01; public availability is not evidence those settings are enabled |
 | The GitHub docs say personal-account private repos can't give collaborators Read, while a docs issue (github/docs#45537) says the API allows `pull`. Moot for org repos, but relevant if a pilot repo is personal-owned | VERIFY if needed |
 
-### 10. Repo layout: `r3dlex/superman` (new TS repo)
+## 10. Repo layout: `r3dlex/superman`
 
 ```
 superman/
@@ -1244,7 +1251,7 @@ superman/
 
 **Size budget:** the original roughly 2k-line estimate is a review heuristic, not evidence that the retained M7b/typecheck/audit scope fits. Over 3k remains a scope smell to raise at Gate 1; do not silently drop required providers or weaken checks to meet it.
 
-### 11. legiox-workspace adoption
+## 11. legiox-workspace adoption
 
 **Today:**
 - Elixir umbrella with `apps/web` (Phoenix + Vue/Vite assets), `apps/continuity`, `apps/corpus`, and Rust `apps/sarif-core`.
@@ -1256,7 +1263,7 @@ superman/
 
 **Archgate on lx is text-level only.** Archgate's `ast` supports TS/JS/Python/Ruby, so lx rules can use only `ctx.grep`, `ctx.glob` and file presence.
 
-#### 11.1 Proposed Archgate rules (3–5)
+### 11.1 Proposed Archgate rules (3–5)
 
 | ID | Source | Scope (`files`) | Check (text-level) | Today |
 |---|---|---|---|---|
@@ -1270,7 +1277,7 @@ superman/
 - Pocock's `domain-modeling` defaults to `docs/adr/`, and lx uses `docs/architecture/adr/` (with an `ADR-` heading style).
 - Keep lx's resolved `docs/architecture/adr` and `CONTEXT.md`; configure `paths.whyAdrs`/`paths.glossary`, including locally linked GEN-001/GEN-002 policy sources. No move PR.
 
-#### 11.2 lx gates
+### 11.2 lx gates
 
 | Gate | lx command / note |
 |---|---|
@@ -1279,13 +1286,13 @@ superman/
 | G3 knip | `apps/web/assets` workspace only. Elixir and Rust have no knip equivalent in v0 |
 | G4 protected paths | same policy, plus `.ai/rules/**` and `.memory/human-override/**` |
 | G5 jscpd | `apps/**/lib`, `apps/**/src`, `apps/web/assets/src`. jscpd supports Elixir and Rust tokenizers (VERIFY) |
-| G6 mutation | **Elixir and Rust, in v0 (Elixir 2026-10-29, Rust 2026-12-01):** [muex](https://hex.pm/packages/muex) for the Elixir apps and [cargo-mutants](https://crates.io/crates/cargo-mutants) for `apps/sarif-core`, both MIT, under §5.4's *Mutation engines* contract on the Linux-arm64 leg. Apply §5.4's pull-request and weekly/release audit contract only after lx-specific scope, status, runtime/platform and test-integration proof; `--preset phoenix` is a declared operator choice to prove at adoption, and TS metrics do not transfer. Each engine's first accepted full measurement initializes its own profile. Stryker stays a declared `n/a` until the frontend has TS tests |
+| G6 mutation | **Elixir and Rust, in v0 (Elixir 2026-10-29, Rust 2026-12-01):** [muex](https://hex.pm/packages/muex) for the Elixir apps (replacing `muzak`, whose last release was 1.1.1 in Dec 2022 under `CC-BY-NC-ND-4.0`, non-commercial/no-derivatives) and [cargo-mutants](https://crates.io/crates/cargo-mutants) for `apps/sarif-core`, both MIT, under §5.4's *Mutation engines* contract on the Linux-arm64 leg. Apply §5.4's pull-request and weekly/release audit contract only after lx-specific scope, status, runtime/platform and test-integration proof; `--preset phoenix` is a declared operator choice to prove at adoption, and TS metrics do not transfer. Each engine's first accepted full measurement initializes its own profile. Stryker stays a declared `n/a` until the frontend has TS tests |
 | G7/G8 | same |
 | G10 lint **(M1 amendment)** | `mix format --check-formatted`; `mix credo --strict` if credo is present (VERIFY); `cargo fmt --check` + `cargo clippy -- -D warnings`; Biome (`biome ci`) in `apps/web/assets` only. No Ruff, no Python |
 | G11 Trivy **(M1 amendment)** | same `trivy fs` command at the repo root (covers `mix.lock`, `Cargo.lock`, the JS lockfile, Dockerfiles/IaC if any) |
 | G12 wiki **(M1 amendment 4)** | same governed vault/wiki profile and change-aware gate; Lefthook delegates to the configured polyglot Superman pipeline |
 
-#### 11.3 Adoption sequence (each step one PR, bot-authored, André-approved)
+### 11.3 Adoption sequence (each step one PR, bot-authored, André-approved)
 
 1. **lx-A, pre-fix ticket:** move the two `Web.Repo.get` calls out of `WebhookController` into a context function (e.g. `Web.Accounts`), with tests. This runs under today's CI.
 2. **lx-B, adoption spec PR (Gate 1):**
@@ -1293,10 +1300,10 @@ superman/
    - Pins Pocock.
    - Deletes `.rules.ts`, `scripts/archgate.sh`, `scripts/validate-rules.sh`, the prek `validate-rules` hook, the `bash scripts/graph-refresh.sh` Stop/SessionStart hooks in `.claude/settings.json` and `.codex/hooks.json`, and the vendored northstar/autobahn copies.
    - Archives the `.ai/handoff/*override*`/`*waiver*` files under `docs/history/`, so they stop being live instructions.
-3. **lx-C, CI PR:** adds the `superman` job to `.github/workflows/`, keeping the path-filtered Elixir and Rust jobs. A protected-path change, so it is a spec-kind PR. **(M1 amendment 3)** When lx turns on `--affected`, the Elixir, Rust and TS providers replace the path filters and those jobs' commands move into gate config, because the rule `init` renders from SUP-008 forbids raw test steps next to `superman gate` (question 23).
+3. **lx-C, CI PR:** adds the `superman` job to `.github/workflows/`, keeping the path-filtered Elixir and Rust jobs. A protected-path change, so it is a spec-kind PR. **(M1 amendment 3)** When lx turns on `--affected`, the Elixir, Rust and TS providers replace the path filters and those jobs' commands move into gate config, because GEN-002 (rendered with configured paths and a locally reviewed why-ADR link; §8.5) forbids raw test steps next to `superman gate`.
 4. From then on, all lx work runs grill → spec PR → ticket PRs.
 
-### 12. Distribution
+## 12. Distribution
 
 - **Required Deno source/assets bundle:** a versioned allowlisted GitHub release archive runnable from an unrelated directory with independently provisioned approved Deno. Ship owned source/entrypoints, explicit launch/config policy, schemas/templates, one canonical overlay skill tree, thin manifests, README and the selected MIT LICENSE. Resolve assets relative to the release, not caller cwd. Document provisioning and invocation without install hooks, runtime downloads or Node fallback; exact launcher/profile acceptance is a Gate 1 blocker (§5.10). A source archive is not automatically a verified global `deno install` interface.
 - **Required standalone binaries:** `deno compile` using the exact reviewed stable compiler/denort identities for `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`. Ship platform archives with the same required on-disk assets and manifests, plus `SHA256SUMS` and provenance/digest records. No installed Deno is needed for the CLI executable itself; controlled hooks still require Deno (§5.6). Both forms remain dependent on configured external tools, including Node/pnpm for the retained quality suite.
@@ -1307,7 +1314,7 @@ superman/
 - **Overlay plugins:** the `superman` entry in `r3dlex/superman` remains release-tag-pinned; all three harnesses are required (§12.1). Pocock is fetched unmodified at `59db609eb1e18aaf59b63284d0e52255aff0c63c`, never vendored or embedded. Preserve attribution and the existing copy fallback/hash rules.
 - **Tool versions:** André accepted Deno 2.9.8, pinned by archive and binary digests in `tool-assets.json`, on 2026-11-28 (§5.10, §17). Retain Node **26** and pnpm **12.16.1** as the currently declared development-tool hosts/pins. This document changes no dependency pin or runtime configuration and does not prove their platform execution.
 
-#### 12.1 Harness plugins from one canonical release tree
+### 12.1 Harness plugins from one canonical release tree
 
 **Requirement.** Superman must install into **Claude Code**, **OpenAI Codex** (CLI and app) and **OpenCode** from the canonical versioned release/tree, without npm distribution. Each installed release has one overlay skill tree and thin per-harness manifests; multiple platform archives may carry those identical canonical bytes, not fork them per harness. `superman.lock.json` hashes that tree (ADRs 0006/0016). A compiled virtual filesystem alone cannot supply discoverable on-disk harness skills.
 
@@ -1332,7 +1339,7 @@ The format survey above retains historical descriptions of upstream npm capabili
 - OpenCode: actual supported folders/path-list behavior for the chosen version and a path into the extracted release's `skills/`, not an assumed `node_modules` installation.
 - All three: that `disable-model-invocation: true` is honoured (Claude Code documents it; Codex and OpenCode behaviour VERIFY). If a harness ignores it, the overlay's baseline cost there is its descriptions only.
 
-#### 12.2 Tag-authorized verified-artifact release
+### 12.2 Tag-authorized verified-artifact release
 
 **Supersession:** the earlier npm package/bin/publishing setup and optional Bun product binaries are superseded **for v0** by §12's Deno source and required binaries. Historical `superman-ai@0.0.0` and npm evidence remain unchanged; npm account/publisher setup is no longer a v0 prerequisite. No registry/account changes are authorized. MIT remains selected; its source LICENSE and release metadata still need reviewed preparation.
 
@@ -1348,149 +1355,7 @@ The format survey above retains historical descriptions of upstream npm capabili
 
 **Human prerequisites before activation/tagging:** André confirms the actual upload role/worker/trust profile, human-only tags and reviewed-main restrictions, license/metadata, all ticket/activation closures and exact-artifact scan/native acceptance. The runtime/runner operator is unassigned until designated; no missing identity is invented. Future Deno/security version changes require reviewed policy and refreshed evidence. No publication, infrastructure, credential or hosted-setting operation occurred in this planning task.
 
-### 16. Test seams (to-spec step 2; M1 addition)
-
-- **One primary seam: the `superman` process boundary.** Tests run the CLI (argv in; exit code 0/1/2, stdout lines and the receipt JSON out) against tiny git repositories created in temp directories, with fake `gh`, `archgate` and other tools first on `PATH`. This is the highest seam, it already exists in the design (§5.2 exit codes, §5.5 receipts, §10 `test/`, M4 "test with a fake `gh`"), and it covers every command the same way. For product code, the 2026-11-28 product-code seam at the end of this section narrows it.
-- **One internal seam: `src/exec.ts`.** It is the only module that spawns processes (SUP-002), so it is where fakes enter; unit tests of pure modules (config validator, receipt writer, glob and path policy) call them directly only where the CLI seam would be too slow.
-- **Seam check:** the CLI process seam was retained in the 2026-10-30 interview. Its tests declare broad source dependencies by default (§5.7); a narrower unit-test import graph must not silently replace that process coverage.
-- **M1 amendment 4 seam approval:** current bootstrap tests execute `pr-policy.ts` in temporary Git repositories, and pinned Archgate against temporary SUP-004/SUP-009 rule fixtures. Observe process outcomes/diagnostics, not private helpers. These cover policy patterns/path boundaries, not general privacy proof or future G12 parser behavior. Product tickets keep the CLI seam for G12, init, hook and doctor fixtures.
-- **Gate 1 bootstrap seam approval (2026-10-30):** André additionally approved `node .superman/ci/raw-gates.ts` as a protected bootstrap-only process boundary. Temporary Git fixtures observe raw-tool routing, exit codes, diagnostics and receipts, including G9 replay/failure classification. This is not product `src/`, chronological TDD proof, live credential/protection proof or remote platform evidence; those require their own verification.
-- **Coverage seam approval (2026-10-31):** André approved the protected coverage-command process boundary with real collectors in tiny temporary repositories, plus supplemental tests of actual exported rule checks using controlled external Archgate contexts. Those callback tests make rule code measurable; the real pinned-Archgate process fixtures remain required parser/engine evidence. Observe measured reports, receipts, failures and diagnostics, not private helper behavior.
-- **Deno seam confirmation (2026-11-01, Q19):** retain the public CLI/bootstrap/collector boundaries, not new private-helper seams. Vitest drives actual Deno source processes in isolated temporary repos with fake tools; canonical source measurements cover operational Deno code, bounded Node drivers and actual rules. Mutation fixtures observe a known kill, attribution and worker isolation through public tool reports. Execute the same CLI conformance suite against exact compiled artifacts on all three native platforms; it is additional binary evidence, not collected binary coverage. The approved seam is a test design, not a verified implementation. The older `node raw-gates.ts` seam remains historical/current until the reviewed Deno switch.
-- **Quality amendment (Q12/Q24/Q31/Q35):** extend the same public process/report and actual-rule fixture seams, not a new controller/private-helper seam. Observe missing/skipped matrix work, false-green exits/reports, actual Deno graph/suppression violations, full-corpus cross-scope clones, introduced critical survivors and first-incident quarantine/recovery. Critical cases remain owner-governed and fresh outside selection/caches. These are acceptance obligations, not tests run by the synthesis; fake credential/access inputs suffice for fixtures, while native/forge evidence remains separately required.
-- **Combined-reconciliation confirmation:** André retained these public process/report, actual-Deno measurement, native artifact-conformance and pinned-Archgate seams before this synthesis. The completed SUP-005 slice uses real pinned-engine process fixtures plus supplemental actual exported-rule callbacks; no new private-helper seam or runtime migration follows.
-- **Mutation-policy seam confirmation (2026-11-08; reconfirmed 2026-11-09):** André confirmed the existing raw-gate process boundary (argv, exit, diagnostics, receipt and baseline read-back in temporary repositories), actual Deno/Vitest/Stryker source execution and native process/conformance fixtures. Observe wrong-scope/test-only selection, missing discovery, aggregate gains hiding critical loss, equivalence/timeout dispositions, same-path changed source, unsupported/stale baselines, aggregate deadlines/slow routing and explicit-clock audit staleness/recovery. The process/receipt cases include G6 passing while overall input integrity fails, with baseline read-back refusing that evidence under §5.3. Use these boundaries for §17's closed acceptance list; generic measurement-harness correctness is not an added admission criterion (ADR 0018).
-- **Retained timeout-declaration seam (confirmed 2026-11-08):** the existing `.superman/ci/mutation-budget.test.ts`, run by `node --test`, observes the protected declaration: explicit factor/floor, factor relative to declared concurrency and floor relative to declared critical-case startup. André selected this seam outside the mutation population so its assertions do not alter the suite whose budget they govern. Retain its implemented evidence at that scope; aggregate lane deadlines and actual-Deno attribution use the broader seams above.
-- **Bugfix seam (André, 2026-11-08).** A bugfix's first test is a unit test at the exported function of the module where the bug lives. It is red for the bug itself (an assertion or a missing behavior, not a syntax, fixture or tool failure) before any diagnosis or fix. It moves to the process seam only when the bug cannot show at the exported function, and the record says why. That test stays as the regression test G9 replays. For bugfixes this replaces "only where the CLI seam would be too slow" above; the seam check still holds, so the unit test adds to the process coverage and never replaces it.
-- **Gate/baseline read-back slice seam confirmation (André, 2026-11-09).** The slice that moves the local G1 and G11 onto an owned snapshot adds no seam. Its cases run through the raw-gate process boundary above (argv in; exit code, diagnostics and receipt out, in temporary Git repositories) and through the Node/Deno parity harness, which runs the same fixtures through both hosts and compares their receipts. Tool stand-ins observe which tree a scanner reads; the real pinned Archgate keeps proving detection. A real pre-PR run over a disposable clone and the G6 remeasurement are evidence steps, not tests.
-- **Product-code seam (André, 2026-11-28).** André chose "In-process + one Deno test": "Vitest imports the CLI's portable TypeScript directly, so V8 coverage and plain Stryker work today with no bridge. One process test checks that `superman --version` exits 0 under real Deno 2.9.8. This narrows the spec's 'actual Deno is the primary seam' rule." For product `src/`, the CLI's portable TypeScript is tested in-process, and actual Deno runs in that one process test; this narrows the first bullet's process seam and the Q19 bullet's actual-Deno source processes, and §5.10 follows it. A missing or wrong runtime in the process test is a tool error, never feature-red. The bootstrap seams above are unchanged.
-- **Mutation-engine seams (André, 2026-12-01).** The engine adapters add no seam: they use the product-code seam above, with fake `cargo` and `mix` executables reached through `src/exec.ts`. André also chose real-tool process tests (decision E12), which §5.4's *Mutation engines* row 10 defines; a missing toolchain on their leg is a tool error, never feature-red.
-
-### 17. Protected-path follow-ups and bootstrap readiness
-
-**Gate 1 freeze (André, 2026-11-28).** André chose "Freeze to the minimum": "Before ticket 01 only: head green, product-code measurement, Deno 2.9.8 pin accepted, an x64 runner online, Archgate arm64 accepted, main protected, then your exact-head approval and merge." The seven rows below are the complete list. Where another section of this spec places a requirement before admission, before ticket 01 or among the Gate 1 prerequisites, follow the disposition table below. [gate1-checklist.md](gate1-checklist.md) is the only place the rows' status lives. [The preparation record](gate1-preparation.md#gate-1-freeze--2026-11-28) quotes his decisions.
-
-**Before ticket 01:**
-
-1. The three required legs are green at the head.
-2. Product-code measurement: G6's declared scope is product `src/` only, and `superman.ratchet.json` is gone (§5.4). The separately authorized `spec/superman-v0--g6product` lane makes both changes. G2 also runs the pinned Deno's `deno check` over product `src/` (André, 2026-11-28: "Yes, before ticket 01"), through its own separately authorized lane.
-3. André accepts the Deno 2.9.8 pin.
-4. An x64 runner is online for `bootstrap (ubuntu-24.04)`.
-5. André accepts the registered Archgate linux-arm64 asset.
-6. `main` is protected.
-7. André approves PR #1's exact head and merges it.
-
-Ticket 01 then starts under today's Node gates. The Deno evaluator replaces them through the Deno cutover below. Between ticket 01's merge and `spec/superman-v0--baselines`, G5 and G6 refuse every PR except the baselines PR itself: the base then holds product source and no `superman.ratchet.json` (`quality.ts:1501`). The Deno cutover and the documentation spec-kind PR (`spec/superman-v0-docs`) therefore land before ticket 01 merges or after the baselines PR.
-
-**Disposition of the former completion rows.** Every row of the superseded tables, by ID; `git show 4389cc0:.scratch/superman-v0/spec.md` has their full wording. *Done* cites its evidence. *Moved* names the owner, which carries the row as its own acceptance criterion; *existing criterion* means the owner already carried it. The Deno cutover and the documentation spec-kind PR (`spec/superman-v0-docs`) are follow-ups in the last table.
-
-| Former row | Disposition |
-| --- | --- |
-| Deno prerequisite: runtime/profile selection | Pin acceptance is row 3. Launch, configuration, capability and environment manifests and pre-Deno startup neutralization moved to the Deno cutover |
-| Deno prerequisite: governing enforcement | SUP-005's comment-namespace slice is done ([G1–G4](gate1-preparation.md)). The Deno extensions of SUP-001, SUP-002, SUP-003, SUP-006 and SUP-008 and the protection of effective runtime inputs moved to the Deno cutover |
-| Deno prerequisite: operational bootstrap port | The Deno evaluator in `.superman/deno-bootstrap/` exists and runs in the required jobs as a measured candidate. Its activation moved to the Deno cutover |
-| Deno prerequisite: checker/replay/mutation/coverage integration | Moved to the Deno cutover, with the Deno inventory's carried floors (run 45955784197: 55.48% lines, 55.27% statements, 48.67% branches, 57.14% functions). Until the cutover, the twin's G5 and G6 report `n/a` (never `pass`) after the declared critical cases execute: the reviewed ratchet holds the Node evaluator's measured identity, and the twin hashes its own checker, so the twin measures nothing against it until its own baseline is recorded (André, 2026-11-29, decision 41) |
-| Deno prerequisite: native acceptance and authority | Archgate arm64, protection and the exact-head approval are rows 5–7. The Deno evaluator's native runs moved to the Deno cutover |
-| Quality: full local/CI parity and fail-closed accounting | Closure row 10, the full raw quality contract, was accepted at preparation scope on 2026-11-06. The CLI's form moved to ticket 06 (existing criterion) |
-| Quality: static correctness and advisories | Moved to ticket 06 (existing criterion); Archgate's actual-Deno graph fixtures moved to the Deno cutover |
-| Quality: critical acceptance and mutation | See M01–M08 |
-| Quality: duplication/incremental safety | Full-corpus G5 moved to ticket 06 and incremental safety to tickets 13 and 21–24 (existing criteria). Bootstrap reuse stays off |
-| GC01 | Moved to ticket 06 |
-| GC02 | Moved to ticket 06 |
-| GC03 | Moved to ticket 05 |
-| GC04 | Done: `1259ceb` |
-| GC05 | Moved to ticket 06; the Deno pin's acceptance is row 3 |
-| GC06 | Moved to the Deno cutover |
-| GC07 | Moved to the documentation spec-kind PR (`spec/superman-v0-docs`), because G4 refuses a ticket PR that changes `docs/adr/**` or `.archgate/**` |
-| GC08 | Moved to the Deno cutover |
-| GC09 | Ticket statuses and the ticket map's blocker column are done: `89d605d`. Writing the owner criteria GC09 names into tickets 05, 06, 09, 16, 17 and 33 moved to the documentation spec-kind PR (`spec/superman-v0-docs`) |
-| GC10 | Moved to the documentation spec-kind PR (`spec/superman-v0-docs`) |
-| M01 | Done at local darwin-arm64 scope: André reviewed the map on 2026-11-11 (MP1), and MP2 added group 7's assertion; landed in `f86c93c` |
-| M02 | Local part done: MP1's control and MP2's campaign, landed in `f86c93c`. The three-platform bridge and boundary controls moved to the Deno cutover |
-| M03 | Done at local darwin-arm64 scope: MP2's final run on `b0a7a49`, landed in `f86c93c`. The canonical Linux-x64 and native group-8 runs moved to the Deno cutover |
-| M04 | Done at local darwin-arm64 scope: MP3, landed in `f86c93c` |
-| M05 | Moved to ticket 06 (MP4 waits) |
-| M06 | Moved to ticket 06 |
-| M07 | The audit workflow, cadence and freshness clock moved to ticket 06; their merge consequences moved to ticket 07, then to ticket 38 (decision 59) |
-| M08 | André's review of the campaign's raw outcomes and dispositions moved to the Deno cutover; the baseline read-back follows M05 to ticket 06; §13's outcome/cost recording moved to ticket 06 (existing criterion) |
-| SB01–SB06 | Done: RB1–RB4, `ea544b0` |
-| Done 1 | Raw enforcement is pre-wired: the three required legs ran green at `90dc0af` (run 43611300555), `30173dd` (run 42868894752) and `ea544b0` (run 42833718057). Its Deno prerequisite part moved to the Deno cutover; ticket 01's own tool execution is rows 1–2 |
-| Done 2 | Protection, the x64 runner and Archgate arm64 are rows 4–6. §8.4's inventory moved to the runner routing follow-up; App, installation and execution-identity evidence moved to tickets 03 and 07 (existing criteria), and 07's execution identities on to ticket 38 (decision 59) |
-| Done 3 | Ticket 01's PR records the first product measurements, and `spec/superman-v0--baselines` records the baseline before ticket 02. The bounded profile's acceptance follows M08. The broad profile still initializes from its first accepted audit |
-| Done 4 | Row 7. Until ticket 07 provides `merge-ready`, merges use §9.2's raw forge checklist and the head-matched merge command; until ticket 38 lands, the checks §9.2's build order gives it stay on that checklist (decision 59) |
-
-Later ticket PRs implement code/tests without editing protected policy, except permitted metric tightening. Spec-kind follow-ups activate hooks, catalogs, workflow changes or infrastructure after their implementation is merged. Gate workflows invoke tools/CLI or protected verifier entrypoints directly, never editable package scripts. Completion status is carried in the ticket PR and takes effect only on merge; shared claims, not local status edits, reserve active work.
-
-| Follow-up | When and completion criterion |
-|---|---|
-| Deno cutover (`spec/superman-v0-deno-cutover`) | Its own spec PR after Gate 1 merges, alongside tickets (André, 2026-11-28). The Deno evaluator in `.superman/deno-bootstrap/` becomes the only evaluator, and the Node evaluator's operational modules in `.superman/ci/` retire; Node stays only until this PR merges. It carries the rows the disposition table moves here: the Deno prerequisites (§5.10), GC06 (§5.4), GC08 (`package.json` becomes `private: true` without `publishConfig`, `bin` and `files`, which ticket 11 re-adds only if a reviewed npm distribution returns), M02's and M03's native runs, M08's campaign review, the Deno inventory's carried floors, Archgate's actual-Deno graph fixtures (SUP-002's `Deno.(Command|run|spawn)` and shell-executable checks already widened to `src/` in `spec/superman-v0-harden-policy`, decision 60; SUP-001/003/006 and SUP-002's `src/exec.ts` `node:child_process` and `src/` blanket-permission checks remain here), the C1 `duplication` and `test` scripts, the Deno evaluator's matching G11 nightly delegation (`1b762fd` changed only the Node evaluator), the same deterministic G6 outcome order the Node evaluator gains (André, 2026-11-28: "Gate sorts outcomes"), and the Node evaluator's G9 missing-module and G5 small-file paths (decisions 14, 15 and 17), which the Deno evaluator's `replay.ts` and `quality.ts` do not have yet. It also records the twin's own first quality baseline in `.superman/deno-bootstrap/quality-baseline.json` and re-records the ratchet's `qualityInputsHash` from the twin's own measurement, which ends the twin's pre-cutover G5/G6 `n/a` (André, 2026-11-29, decision 41). It also pins the accepted Archgate linux-arm64 binary's sha256 (`181ef65d…`) in `tool-assets.json` (André, 2026-11-28). It also brings the Node evaluator's 2026-12-01 G6 lane into the twin's `quality.ts` (gate1-preparation decisions 44–49, 52 and 55), whose `validBaseline` today refuses the ratchet's `decision` key (decision 53). It also declares and pins `deno.digests` (config, capability, environment and declaration hashes checked by `src/runtime.ts`) in `tool-assets.json`, deferred here from ticket 34 bullet 4 (André, 2026-12-04, decision 60) |
-| Documentation spec-kind PR (`spec/superman-v0-docs`) | After Gate 1 merges: GC07's split of ADRs 0015–0017 into accepted and proposed parts with André's clause review, and GEN-001's accepted-source check (§5.4); GC09's owner criteria written into tickets 05, 06, 09, 16, 17 and 33 (§5.3); and GC10's simplification: `spec.md` renumbered into reading order with every reference rewritten, the answered §15 questions folded into their sections, and a one-page index marking each `.scratch/superman-v0/` document live, historical or superseded. It also adds a dated note to ADR 0017, which still declines product-only PR mutation, and corrects ADR 0016:30's open Archgate acceptance |
-| Runner routing/adoption | Before changing any route, resolve §8.4 and obtain explicit approval and activation authority. §8.4's inventory and the chosen existing profiles' proof belong here since the 2026-11-28 freeze, not to ticket 01. This document edit activates nothing. |
-| Policy and Matt-skills setup | `spec/superman-v0--flows`, right after Gate 1 merges and before 01 (André, 2026-11-08). André confirmed on 2026-11-28 that it still precedes 01: "Before ticket 01, as decided". The spec-PR allow-list gains `AGENTS.md` and `docs/agents/**` in both PR-policy twins. A bugfix or a small change request ([WORKFLOW.md](../../WORKFLOW.md#change-request) defines small) may bring its own ticket, a brought ticket: a new `ticket/<slug>-<nn>` adds exactly that ticket file, G8 reads it from the head and G9 applies by its Kind. ADR 0004 and GLOSSARY.md say that the PR declares that Kind, behavior or refactor (André, 2026-11-28: "Amend ADR 0004 + glossary"). The same PR carries the §5.4 G8 text, its fixtures, what `next`, `claim` and `pr open` do with such a ticket (§5.2), ticket 05's matching criterion and ticket 09's `ship` criterion (André, 2026-11-28: "Ticket 09"). `setup-matt-pocock-skills` writes `docs/agents/` and `AGENTS.md`, whose pointer line reads "Before a chore, change request or bugfix, follow its flow in WORKFLOW.md."; no Pocock file changes. The policy change and the setup are one PR: CI runs the PR's own `pr-policy.ts`, so the new allow-list judges the PR's own `AGENTS.md` and `docs/agents/**`. |
-| 01 baseline | `spec/superman-v0--baselines`, after ticket 01's approved first measurement and before ticket 02: records the first product baseline (§5.4), not a new CI rollout. It writes `superman.ratchet.json` with ticket 01's measured duplication % and mutation score and its own head's measured identity hash, the format G5/G6 already read through the spec-kind first-baseline path; M05's per-profile schema stays in ticket 06 (André, 2026-11-28: "The existing ratchet file"). It also models `test/**` support files in both coverage collectors for ticket 02, which moves that identity (André, 2026-11-29, decisions 35 and 39) |
-| 04 init | `spec/superman-v0-dogfood-init`: controlled Lefthook/Deno adapter and verified runtime profile, effective-config/lifecycle protection, AGENTS/CODEOWNERS; existing managers/global config are not replaced. Reconciles `superman.config.json` with `spec/superman-v0-merge-ready-config` (whichever merges first writes it; the second preserves and extends existing reviewed fields) |
-| 06 gate-ci | `spec/superman-v0-gate-ci`, after ticket 06 and before ticket 38: replace raw checks only after CLI parity; preserve §8 existing self-hosted profiles, complete quality accounting and §5.5/§8/§5.10 execution/runtime identities, nightly coverage and §5.4's PR/corpus mutation profiles and delegation; remove bootstrap code only after the same failure fixtures pass. Broad-audit schedule/clock activation moves to `spec/superman-v0-broad-audit` after ticket 38 (decision 59) |
-| 07 merge-ready config | `spec/superman-v0-merge-ready-config`, after ticket 07: adds (or extends if `spec/superman-v0-dogfood-init` merged first) the reviewed `superman.config.json` whose `forge.requiredChecks` name today's required checks (the three `bootstrap` legs and `g6-slow`) so `merge-ready` can judge this repository's own PRs (decision 59) |
-| 38 broad-audit | `spec/superman-v0-broad-audit`, after ticket 38: activates §5.4's weekly/release broad-audit schedule and fourteen-day freshness clock so ticket 38's `merge-ready` enforces the stop from the clock's first day (decision 59) |
-| 08–10 skills | Canonical skills/manifests/catalogs/lock, with actual harness smoke evidence |
-| Release assets before 33 | `spec/superman-v0-release-assets`, after 10: adopt MIT LICENSE/release metadata and concrete archive allowlist/build manifests. Runtime/measurement substrate is already initial Gate 1 work; 33 cannot implement its own governing profile |
-| 22 remote cache | André configures R2/read privacy/keys and the separate restricted writer; no test/build job receives its authority |
-| 24 affected | After all v0 providers/cache/audit dependencies and approved runner/image/privileged-profile inventory, merge safe fallback wiring first; run trusted main/nightly to produce matching safety state, then prove selection activation. No future-policy ledger is assumed before its main run; install GEN-002 with local ADR traceability |
-| Engine CI | `spec/superman-v0-engine-ci`, after tickets 36 and 37 (2026-12-01): §5.4's *Mutation engines* row 10. Complete when André has accepted the pinned Rust and Elixir/OTP toolchain assets and both real-tool process tests, kept under a protected path, pass on the Linux-arm64 leg |
-| 27 vault | `spec/superman-v0-vault`: reviewed vault policy/scaffold, ≤25-line AGENTS update; G12 remains explicitly not installed |
-| 28 G12 | `spec/superman-v0-wiki-gate`: verified full parser/profile fixtures, effective policy/CI/required checks, valid initial PR log and blocking G12 on all PR kinds; complete before maintenance or release |
-| 29 ingest | `spec/superman-v0-wiki-skills`: catalog/lock plus ship→wiki-ingest handoff and draft-first PR identity; no duplicate skill tree |
-| 30 maintenance | `spec/superman-v0-wiki-maintenance`: reviewed restricted existing self-hosted environment/access profile (§8); André supplies bot/model references before scheduling; no PR-job secrets or merge permission use, no new VM platform |
-| 31 context | `spec/superman-v0-codegraph`: reviewed selected-harness MCP config and ignores, never CodeGraph installer or instruction edits |
-| 11 release | After all v0 implementation/activation work, including 24, 27–32 and 33; required source/three-binary native acceptance, separate verified-artifact uploader, already-adopted MIT/metadata and confirmed upload authority; no npm publisher |
-
-Next: the first open row of [gate1-checklist.md](gate1-checklist.md).
-
-## Testing Decisions
-
-- **What makes a good test here:** it drives `superman` through its public interface (argv, exit code, stdout, receipt) or a pure module through its exported function, and asserts on behaviour a user or CI sees. It never asserts on internal call order, private helpers or mock call counts. Output assertions use golden files, because the writer is deterministic (§5.5).
-- **Fixtures:** tiny git repositories built in temp dirs per test (spec, ticket and chore branches; red-then-green and fix-before-test histories; ratchet up and down), plus fake `gh`/`archgate` executables on `PATH` that replay recorded JSON. No network in tests.
-- **Modules under test:** validator/schema, lock/ratchet, receipts, exec/forge identity, G1–G12, `init`/`doctor`/`gate`/`merge-ready`/`skills`/`next`/`claim`/`pr`/`audit`/`wiki`; rule fixtures through Archgate's process boundary. Include concurrent claims, unmerged-status isolation, actual App endpoint/token distinctions, H/B/M freshness and privileged-job artifact validation.
-- **(M1 amendment 3) Affected providers and the cache:** TS/JS and Python provider tests build real source trees in temp dirs (the Python files are written from TS strings inside the test, so no `*.py` is tracked, SUP-003). The moon, Nx, Turborepo, Elixir, Rust, C# and Haskell providers are tested against fake executables on `PATH` that replay recorded JSON or text from the real tools, recorded once by hand and committed as `.ts` fixtures; each provider ticket records the tool version it recorded. The remote cache is tested against an in-process HTTP stub that checks SigV4 headers; no network. Every provider has a "miss" fixture: a dependency edge it is expected to see, removed, must make the selection change.
-- **Mutation engines (2026-12-01):** the muex and cargo-mutants adapters are tested in-process (§16) against fake `mix` and `cargo` executables on `PATH` that replay reports and output recorded once by hand from the pinned real tools and committed as `.ts` fixtures; each engine ticket records the version it recorded. Each engine has negative fixtures in which each of the following fails G6: an unmapped outcome, a missing or stale report, a report whose results differ from the pre-run count, a version mismatch, an in-scope skip attribute, a refused flag, an undeclared language scope, an entry violating `normalLane` (§5.4 *Mutation engines* row 11), and an exit 0 that tested nothing. The real-tool process tests on Linux-arm64 (§5.4) catch drift between those recordings and the pinned tools.
-- **Runner and quality bar:** retain Vitest/Stryker and measured scope-bound mutation/jscpd ratchets, knip at 0, Biome/Trivy clean and primary tsrs plus supplemental Deno checking (with nonblocking `tsc` drift). §5.4 defines mutation cadence/platform allocation; native process/coverage obligations remain independently required. The bounded critical baseline precedes ticket 01, product measurements wait for source, and broad initialization waits for its accepted audit. M01–M08 prove this policy before admission rather than inferring integration from tool names.
-- **Quality failure/negative controls:** paired valid/invalid fixtures must expose rule error-versus-advisory severity, actual Deno cycle/suppression resolution, omitted full-corpus clones, critical survivor compensation and fabricated initialization. A missing tool, empty/malformed report, skipped/cancelled/neutral leg or zero-coverage inventory omission must block the public gate result. Mutate only tests/fixtures/config/runtime inputs to prove reuse invalidation; prove first-miss/stale-pass quarantine, unknown-attribution fallback and recovery only after reviewed fixes plus fresh full evidence. Critical cases execute even when affected selection returns no ordinary tests or caches contain passes.
-- **Behavior evidence:** every behavior ticket demonstrates uncached red-on-base/green-on-candidate replay with classified feature failures. Commits stay green; no assertion about authoring order is made. V0 tickets are behavior except **32, `Kind: knowledge`**, whose code replay is explicitly inapplicable and whose strict path boundary/G12/privacy checks are mandatory.
-- **TDD is the only way to implement (André, 2026-11-08).** Every change to code, tests, config, workflows or policy goes red → green → refactor through Pocock `tdd`, directly or inside `implement`, with the red at the public seam that observes the change. Prose-only changes (records, root documents, ADR text) and evidence-only steps carry no red step, and a red invented for them is not evidence. [WORKFLOW.md](../../WORKFLOW.md#the-three-flows) applies the rule in each flow.
-- **Prior art:** there is no product `src/` yet, but real Node-specific protected bootstrap/rule code and process/measurement fixtures exist. The historical hand checks in M1/Amendments 2–3 and the later [bootstrap evidence](../../.superman/ci/bootstrap-evidence.md) retain their own revision/platform scope; they are not Deno passes. Reuse the public process/report fixture patterns and actual exported-rule callbacks rather than assuming a greenfield verifier. Archgate's own `.rules.ts` remain the rule-style reference.
-- **Harness installs:** ticket 10 uses a fixture-built extracted source/assets tree for manifest/discovery smokes; 33 separately proves final source/compiled-archive parity before release. Record per-harness evidence, automated with supported noninteractive validation (`claude plugin validate`), manual otherwise (Codex/OpenCode still VERIFY). No `pnpm pack` or npm-source requirement remains.
-- **M7c/Lefthook (M1 amendment 4):** general YAML/CommonMark fixtures and safe tags/aliases, timestamp amendment cases, exact-ID/ordinary/reference/code-example links, rename/delete/heading impact, index/log/PR identity, byte boundaries and raw read-only writes. Hook fixtures cover pin/config bypasses, partial staging without stash/re-stage, unusual filenames, missing tools, existing managers/global paths and worktree concurrency. CodeGraph config fixtures prove opt-outs/no instruction edits; real platform/session smokes remain ticket 31 evidence, never inferred from source inspection.
-
-## Out of Scope
-
-### 3. Non-goals (v0)
-
-- **OMX/OMC engines and unmanaged persistent processes**, including tmux teams, ralph loops and the observer. Explicit session-scoped tools/transient workers are allowed under §5.9; no blanket child-process ban. No Python in Superman's own code/tooling/hooks or tracked shell helpers. Lefthook's static external shell executor remains the bounded exception; the planned Git adapter is Deno (§5.6).
-- **npm/npx/JSR product distribution or registry setup in v0; replacing tsrs/Vitest/Stryker/Biome; treating runtime permissions as subprocess isolation.** Node/pnpm remain development tools, not an alternative operational runtime. No new install-time scripts, automatic runtime provisioning, skill/pin changes or permission waivers follow from choosing Deno.
-- **New hosted routes/fallback, VM/image platform, external admission App/control repository, credential broker or admission-generation rollout.** Use only existing self-hosted environments and approved job-local locked tools (§8). Full adversarial containment or tamper-proof dynamic measurement is not claimed; no delivery date or later project is promised for the deferred infrastructure.
-- **Spec Kit, BMAD, Kiro, OpenSpec, Tessl.** Pocock `to-spec`/`to-tickets` covers this.
-- **herdr** fleet and multiplexer, and the voice/mobile gateway.
-- **Epic Lore** CAS for binaries.
-- **Cross-forge umbrella sync**: `umbrella-registry.json`, `sync_umbrella.ts`, federated `.ai/`, dual-mode topology.
-- **The compliance/LkSG background agent** and Mastra product agents.
-- **Out for other reasons:**
-  - Productization and onboarding for other users.
-  - A Windows host.
-  - GitLab and ADO CI templates (designed for in §8, built after v0; Azure DevOps first, then GitLab).
-  - promptfoo skill evals (next after v0, run nightly or on lock bumps).
-   - graphify/graphwiki daemons or autonomous policy-changing graph refresh. **Superseded in part by M1 amendment 4:** governed wiki/maintenance and optional CodeGraph context are **in v0**, M7c.
-  - Readiness generations, `.ai/handoff` bundles, `ct-` tokens and ssh-tag approvals.
-- **(M1 amendment 3) Not in v0's change-aware CI:**
-  - The Go provider (`go list -deps -json`; ticket 25, post-v0).
-  - Module-level Haskell precision; v0 selects whole packages.
-  - Running affected deploys; v0 only has the `affected.deploy` design (ticket 26).
-  - A cache that PR runs can write, or caching failed gate results.
-  - Being a build system: superman selects targets and runs their configured commands; it does not schedule, build or distribute tasks.
-- **Carried over from ai-catapult only as ideas, not code:** deterministic output and hash pins.
-
-## Further Notes
-
-### 13. Success metrics and kill criteria
+## 13. Success metrics and kill criteria
 
 **Pilot window:** 4 weeks after M9 or 25 ticket PRs, whichever comes first, for the workflow experiment; approval incidents are recorded from the first ticket. Affected/typecheck/cache metrics require their activation in ticket 24 and enough comparable receipts; absent data is unverified, not success. Their operational safety window is separately the rolling 50 relevant PRs in §5.7.
 
@@ -1532,7 +1397,9 @@ Next: the first open row of [gate1-checklist.md](gate1-checklist.md).
 7. **tsrs revert (M1 amendment, ADR 0008):** a confirmed wrong diagnostic compared to `tsc`, a crash, a missing CI platform, or upstream abandonment. Revert G2 to `tsc --noEmit` in one spec PR.
 8. **Affected-mode redesign (ADR 0010):** after the immediate safety responses in §5.7, two bad windows after a provider fix, a miss reaching a release, or failure to achieve the 30% latency benefit triggers reviewed repo-wide disable/redesign. A stale cached pass separately stops implicated reuse immediately; neither an unknown incident nor a missing ledger counts as zero failures.
 
-### 14. Milestones (thin slices; M7b/M7c/M7d groups have one PR per ticket, bot-authored and André-approved)
+## 14. Milestones
+
+*Thin slices: M7b, M7c, and M7d groups have one PR per ticket, bot-authored and André-approved.*
 
 **M0 (André, manual, no PR):**
 - Done 2026-10-29: `r3dlex/superman` created (public) with the `main` ruleset (no bypass, 1 approval, last-push approval, dismiss stale, threads resolved, squash only, linear history, no force push or delete); Actions default token read-only and unable to approve PRs.
@@ -1562,7 +1429,7 @@ Next: the first open row of [gate1-checklist.md](gate1-checklist.md).
 
 **Ordering note.** M9 (skills) may move ahead of M6 if agents need the pinned Pocock install sooner. Until then, Pocock is used from the official plugin listing.
 
-### Ticket map (M1 addition)
+### Ticket map
 
 | Ticket | Milestone | Title | Blocked by | Protected-path follow-up |
 |---|---|---|---|---|
@@ -1610,6 +1477,174 @@ The **Blocked by** column is the machine-readable value from each ticket's own `
 **Noted, not ticketed in M1:** M12–M14 (lx-A, lx-B, lx-C) get their own spec PR in legiox-workspace after M11 (§11.3). M15 (`plan-critic`) is owned by ticket 09 and gets its own overlay addition once a real spec needs it. Tickets 16/17 and 36/37 keep their in-repo fixtures as acceptance; acceptance criteria that need a live lx run move to the lx-A/B/C spec PR. Ticket 08 may move ahead of 05 if agents need the pinned Pocock install sooner (ordering note above).
 
 **(M1 amendment 3)** Tickets 13–20 can run in parallel once 12 merges (14 first, because superman dogfoods it). Tickets 25 and 26 stay `Status: post-v0`. M7c retains its dependency chain. **Deno amendment:** Q20 approved existing-ticket reconciliation plus blocked 33; Q21 added the release-assets prerequisite. Ticket 11's closure includes 27–32, 33 and the named reviewed follow-ups. Numeric order and labels never authorize activation; the 2026-11-10 gap amendment set the 29 unsatisfied statuses to `blocked`, preserving kinds and valid blockers, and certified no ticket ready.
+
+## 15. Open questions
+
+*Resolved items Q1–Q15, Q17–Q19, and Q21–Q37 were folded into their owning sections (and [VERIFY index](#verify-index) where applicable) in GC10 ([decision 66](gate1-preparation.md)); earlier `§15 Q<n>` citations resolve in git history before `spec/superman-v0-docs-gc10`.*
+
+- **#16** — **Deferred with owner/stage:** André chooses R2 account/bucket/read endpoint and confirms private-read credentials, signing/write keys and restrictions **before ticket 22 activation**, not during product implementation by assumption. Missing setup keeps the tier/optimization off.
+- **#20** — **Retained post-v0:** deploy execution and choosing its first target belong to ticket 26's later spec; no v0 deploy command runs.
+
+## 16. Test seams
+
+- **One primary seam: the `superman` process boundary.** Tests run the CLI (argv in; exit code 0/1/2, stdout lines and the receipt JSON out) against tiny git repositories created in temp directories, with fake `gh`, `archgate` and other tools first on `PATH`. This is the highest seam, it already exists in the design (§5.2 exit codes, §5.5 receipts, §10 `test/`, M4 "test with a fake `gh`"), and it covers every command the same way. For product code, the 2026-11-28 product-code seam at the end of this section narrows it.
+- **One internal seam: `src/exec.ts`.** It is the only module that spawns processes (SUP-002), so it is where fakes enter; unit tests of pure modules (config validator, receipt writer, glob and path policy) call them directly only where the CLI seam would be too slow.
+- **Seam check:** the CLI process seam was retained in the 2026-10-30 interview. Its tests declare broad source dependencies by default (§5.7); a narrower unit-test import graph must not silently replace that process coverage.
+- **M1 amendment 4 seam approval:** current bootstrap tests execute `pr-policy.ts` in temporary Git repositories, and pinned Archgate against temporary SUP-004/SUP-009 rule fixtures. Observe process outcomes/diagnostics, not private helpers. These cover policy patterns/path boundaries, not general privacy proof or future G12 parser behavior. Product tickets keep the CLI seam for G12, init, hook and doctor fixtures.
+- **Gate 1 bootstrap seam approval (2026-10-30):** André additionally approved `node .superman/ci/raw-gates.ts` as a protected bootstrap-only process boundary. Temporary Git fixtures observe raw-tool routing, exit codes, diagnostics and receipts, including G9 replay/failure classification. This is not product `src/`, chronological TDD proof, live credential/protection proof or remote platform evidence; those require their own verification.
+- **Coverage seam approval (2026-10-31):** André approved the protected coverage-command process boundary with real collectors in tiny temporary repositories, plus supplemental tests of actual exported rule checks using controlled external Archgate contexts. Those callback tests make rule code measurable; the real pinned-Archgate process fixtures remain required parser/engine evidence. Observe measured reports, receipts, failures and diagnostics, not private helper behavior.
+- **Deno seam confirmation (2026-11-01, Q19):** retain the public CLI/bootstrap/collector boundaries, not new private-helper seams. Vitest drives actual Deno source processes in isolated temporary repos with fake tools; canonical source measurements cover operational Deno code, bounded Node drivers and actual rules. Mutation fixtures observe a known kill, attribution and worker isolation through public tool reports. Execute the same CLI conformance suite against exact compiled artifacts on all three native platforms; it is additional binary evidence, not collected binary coverage. The approved seam is a test design, not a verified implementation. The older `node raw-gates.ts` seam remains historical/current until the reviewed Deno switch.
+- **Quality amendment (Q12/Q24/Q31/Q35):** extend the same public process/report and actual-rule fixture seams, not a new controller/private-helper seam. Observe missing/skipped matrix work, false-green exits/reports, actual Deno graph/suppression violations, full-corpus cross-scope clones, introduced critical survivors and first-incident quarantine/recovery. Critical cases remain owner-governed and fresh outside selection/caches. These are acceptance obligations, not tests run by the synthesis; fake credential/access inputs suffice for fixtures, while native/forge evidence remains separately required.
+- **Combined-reconciliation confirmation:** André retained these public process/report, actual-Deno measurement, native artifact-conformance and pinned-Archgate seams before this synthesis. The completed SUP-005 slice uses real pinned-engine process fixtures plus supplemental actual exported-rule callbacks; no new private-helper seam or runtime migration follows.
+- **Mutation-policy seam confirmation (2026-11-08; reconfirmed 2026-11-09):** André confirmed the existing raw-gate process boundary (argv, exit, diagnostics, receipt and baseline read-back in temporary repositories), actual Deno/Vitest/Stryker source execution and native process/conformance fixtures. Observe wrong-scope/test-only selection, missing discovery, aggregate gains hiding critical loss, equivalence/timeout dispositions, same-path changed source, unsupported/stale baselines, aggregate deadlines/slow routing and explicit-clock audit staleness/recovery. The process/receipt cases include G6 passing while overall input integrity fails, with baseline read-back refusing that evidence under §5.3. Use these boundaries for §17's closed acceptance list; generic measurement-harness correctness is not an added admission criterion (ADR 0018).
+- **Retained timeout-declaration seam (confirmed 2026-11-08):** the existing `.superman/ci/mutation-budget.test.ts`, run by `node --test`, observes the protected declaration: explicit factor/floor, factor relative to declared concurrency and floor relative to declared critical-case startup. André selected this seam outside the mutation population so its assertions do not alter the suite whose budget they govern. Retain its implemented evidence at that scope; aggregate lane deadlines and actual-Deno attribution use the broader seams above.
+- **Bugfix seam (André, 2026-11-08).** A bugfix's first test is a unit test at the exported function of the module where the bug lives. It is red for the bug itself (an assertion or a missing behavior, not a syntax, fixture or tool failure) before any diagnosis or fix. It moves to the process seam only when the bug cannot show at the exported function, and the record says why. That test stays as the regression test G9 replays. For bugfixes this replaces "only where the CLI seam would be too slow" above; the seam check still holds, so the unit test adds to the process coverage and never replaces it.
+- **Gate/baseline read-back slice seam confirmation (André, 2026-11-09).** The slice that moves the local G1 and G11 onto an owned snapshot adds no seam. Its cases run through the raw-gate process boundary above (argv in; exit code, diagnostics and receipt out, in temporary Git repositories) and through the Node/Deno parity harness, which runs the same fixtures through both hosts and compares their receipts. Tool stand-ins observe which tree a scanner reads; the real pinned Archgate keeps proving detection. A real pre-PR run over a disposable clone and the G6 remeasurement are evidence steps, not tests.
+- **Product-code seam (André, 2026-11-28).** André chose "In-process + one Deno test": "Vitest imports the CLI's portable TypeScript directly, so V8 coverage and plain Stryker work today with no bridge. One process test checks that `superman --version` exits 0 under real Deno 2.9.8. This narrows the spec's 'actual Deno is the primary seam' rule." For product `src/`, the CLI's portable TypeScript is tested in-process, and actual Deno runs in that one process test; this narrows the first bullet's process seam and the Q19 bullet's actual-Deno source processes, and §5.10 follows it. A missing or wrong runtime in the process test is a tool error, never feature-red. The bootstrap seams above are unchanged.
+- **Mutation-engine seams (André, 2026-12-01).** The engine adapters add no seam: they use the product-code seam above, with fake `cargo` and `mix` executables reached through `src/exec.ts`. André also chose real-tool process tests (decision E12), which §5.4's *Mutation engines* row 10 defines; a missing toolchain on their leg is a tool error, never feature-red.
+
+### Testing decisions
+
+- **What makes a good test here:** it drives `superman` through its public interface (argv, exit code, stdout, receipt) or a pure module through its exported function, and asserts on behaviour a user or CI sees. It never asserts on internal call order, private helpers or mock call counts. Output assertions use golden files, because the writer is deterministic (§5.5).
+- **Fixtures:** tiny git repositories built in temp dirs per test (spec, ticket and chore branches; red-then-green and fix-before-test histories; ratchet up and down), plus fake `gh`/`archgate` executables on `PATH` that replay recorded JSON. No network in tests.
+- **Modules under test:** validator/schema, lock/ratchet, receipts, exec/forge identity, G1–G12, `init`/`doctor`/`gate`/`merge-ready`/`skills`/`next`/`claim`/`pr`/`audit`/`wiki`; rule fixtures through Archgate's process boundary. Include concurrent claims, unmerged-status isolation, actual App endpoint/token distinctions, H/B/M freshness and privileged-job artifact validation.
+- **(M1 amendment 3) Affected providers and the cache:** TS/JS and Python provider tests build real source trees in temp dirs (the Python files are written from TS strings inside the test, so no `*.py` is tracked, SUP-003). The moon, Nx, Turborepo, Elixir, Rust, C# and Haskell providers are tested against fake executables on `PATH` that replay recorded JSON or text from the real tools, recorded once by hand and committed as `.ts` fixtures; each provider ticket records the tool version it recorded. The remote cache is tested against an in-process HTTP stub that checks SigV4 headers; no network. Every provider has a "miss" fixture: a dependency edge it is expected to see, removed, must make the selection change.
+- **Mutation engines (2026-12-01):** the muex and cargo-mutants adapters are tested in-process (§16) against fake `mix` and `cargo` executables on `PATH` that replay reports and output recorded once by hand from the pinned real tools and committed as `.ts` fixtures; each engine ticket records the version it recorded. Each engine has negative fixtures in which each of the following fails G6: an unmapped outcome, a missing or stale report, a report whose results differ from the pre-run count, a version mismatch, an in-scope skip attribute, a refused flag, an undeclared language scope, an entry violating `normalLane` (§5.4 *Mutation engines* row 11), and an exit 0 that tested nothing. The real-tool process tests on Linux-arm64 (§5.4) catch drift between those recordings and the pinned tools.
+- **Runner and quality bar:** retain Vitest/Stryker and measured scope-bound mutation/jscpd ratchets, knip at 0, Biome/Trivy clean and primary tsrs plus supplemental Deno checking (with nonblocking `tsc` drift). §5.4 defines mutation cadence/platform allocation; native process/coverage obligations remain independently required. The bounded critical baseline precedes ticket 01, product measurements wait for source, and broad initialization waits for its accepted audit. M01–M08 prove this policy before admission rather than inferring integration from tool names.
+- **Quality failure/negative controls:** paired valid/invalid fixtures must expose rule error-versus-advisory severity, actual Deno cycle/suppression resolution, omitted full-corpus clones, critical survivor compensation and fabricated initialization. A missing tool, empty/malformed report, skipped/cancelled/neutral leg or zero-coverage inventory omission must block the public gate result. Mutate only tests/fixtures/config/runtime inputs to prove reuse invalidation; prove first-miss/stale-pass quarantine, unknown-attribution fallback and recovery only after reviewed fixes plus fresh full evidence. Critical cases execute even when affected selection returns no ordinary tests or caches contain passes.
+- **Behavior evidence:** every behavior ticket demonstrates uncached red-on-base/green-on-candidate replay with classified feature failures. Commits stay green; no assertion about authoring order is made. V0 tickets are behavior except **32, `Kind: knowledge`**, whose code replay is explicitly inapplicable and whose strict path boundary/G12/privacy checks are mandatory.
+- **TDD is the only way to implement (André, 2026-11-08).** Every change to code, tests, config, workflows or policy goes red → green → refactor through Pocock `tdd`, directly or inside `implement`, with the red at the public seam that observes the change. Prose-only changes (records, root documents, ADR text) and evidence-only steps carry no red step, and a red invented for them is not evidence. [WORKFLOW.md](../../WORKFLOW.md#the-three-flows) applies the rule in each flow.
+- **Prior art:** there is no product `src/` yet, but real Node-specific protected bootstrap/rule code and process/measurement fixtures exist. The historical hand checks in M1/Amendments 2–3 and the later [bootstrap evidence](../../.superman/ci/bootstrap-evidence.md) retain their own revision/platform scope; they are not Deno passes. Reuse the public process/report fixture patterns and actual exported-rule callbacks rather than assuming a greenfield verifier. Archgate's own `.rules.ts` remain the rule-style reference.
+- **Harness installs:** ticket 10 uses a fixture-built extracted source/assets tree for manifest/discovery smokes; 33 separately proves final source/compiled-archive parity before release. Record per-harness evidence, automated with supported noninteractive validation (`claude plugin validate`), manual otherwise (Codex/OpenCode still VERIFY). No `pnpm pack` or npm-source requirement remains.
+- **M7c/Lefthook (M1 amendment 4):** general YAML/CommonMark fixtures and safe tags/aliases, timestamp amendment cases, exact-ID/ordinary/reference/code-example links, rename/delete/heading impact, index/log/PR identity, byte boundaries and raw read-only writes. Hook fixtures cover pin/config bypasses, partial staging without stash/re-stage, unusual filenames, missing tools, existing managers/global paths and worktree concurrency. CodeGraph config fixtures prove opt-outs/no instruction edits; real platform/session smokes remain ticket 31 evidence, never inferred from source inspection.
+
+## 17. Protected-path follow-ups and bootstrap readiness
+
+**Gate 1 freeze (André, 2026-11-28).** André chose "Freeze to the minimum": "Before ticket 01 only: head green, product-code measurement, Deno 2.9.8 pin accepted, an x64 runner online, Archgate arm64 accepted, main protected, then your exact-head approval and merge." The seven rows below are the complete list. Where another section of this spec places a requirement before admission, before ticket 01 or among the Gate 1 prerequisites, follow the disposition table below. [gate1-checklist.md](gate1-checklist.md) is the only place the rows' status lives. [The preparation record](gate1-preparation.md#gate-1-freeze--2026-11-28) quotes his decisions.
+
+**Before ticket 01:**
+
+1. The three required legs are green at the head.
+2. Product-code measurement: G6's declared scope is product `src/` only, and `superman.ratchet.json` is gone (§5.4). The separately authorized `spec/superman-v0--g6product` lane makes both changes. G2 also runs the pinned Deno's `deno check` over product `src/` (André, 2026-11-28: "Yes, before ticket 01"), through its own separately authorized lane.
+3. André accepts the Deno 2.9.8 pin.
+4. An x64 runner is online for `bootstrap (ubuntu-24.04)`.
+5. André accepts the registered Archgate linux-arm64 asset.
+6. `main` is protected.
+7. André approves PR #1's exact head and merges it.
+
+Ticket 01 then starts under today's Node gates. The Deno evaluator replaces them through the Deno cutover below. Between ticket 01's merge and `spec/superman-v0--baselines`, G5 and G6 refuse every PR except the baselines PR itself: the base then holds product source and no `superman.ratchet.json` (`quality.ts:1501`). The Deno cutover and the documentation spec-kind PR (`spec/superman-v0-docs`) therefore land before ticket 01 merges or after the baselines PR.
+
+**Disposition of the former completion rows.** Every row of the superseded tables, by ID; `git show 4389cc0:.scratch/superman-v0/spec.md` has their full wording. *Done* cites its evidence. *Moved* names the owner, which carries the row as its own acceptance criterion; *existing criterion* means the owner already carried it. The Deno cutover and the documentation spec-kind PRs (`spec/superman-v0-docs-gc10` and `spec/superman-v0-docs`) are follow-ups in the last table.
+
+| Former row | Disposition |
+| --- | --- |
+| Deno prerequisite: runtime/profile selection | Pin acceptance is row 3. Launch, configuration, capability and environment manifests and pre-Deno startup neutralization moved to the Deno cutover |
+| Deno prerequisite: governing enforcement | SUP-005's comment-namespace slice is done ([G1–G4](gate1-preparation.md)). The Deno extensions of SUP-001, SUP-002, SUP-003, SUP-006 and SUP-008 and the protection of effective runtime inputs moved to the Deno cutover |
+| Deno prerequisite: operational bootstrap port | The Deno evaluator in `.superman/deno-bootstrap/` exists and runs in the required jobs as a measured candidate. Its activation moved to the Deno cutover |
+| Deno prerequisite: checker/replay/mutation/coverage integration | Moved to the Deno cutover, with the Deno inventory's carried floors (run 45955784197: 55.48% lines, 55.27% statements, 48.67% branches, 57.14% functions). Until the cutover, the twin's G5 and G6 report `n/a` (never `pass`) after the declared critical cases execute: the reviewed ratchet holds the Node evaluator's measured identity, and the twin hashes its own checker, so the twin measures nothing against it until its own baseline is recorded (André, 2026-11-29, decision 41) |
+| Deno prerequisite: native acceptance and authority | Archgate arm64, protection and the exact-head approval are rows 5–7. The Deno evaluator's native runs moved to the Deno cutover |
+| Quality: full local/CI parity and fail-closed accounting | Closure row 10, the full raw quality contract, was accepted at preparation scope on 2026-11-06. The CLI's form moved to ticket 06 (existing criterion) |
+| Quality: static correctness and advisories | Moved to ticket 06 (existing criterion); Archgate's actual-Deno graph fixtures moved to the Deno cutover |
+| Quality: critical acceptance and mutation | See M01–M08 |
+| Quality: duplication/incremental safety | Full-corpus G5 moved to ticket 06 and incremental safety to tickets 13 and 21–24 (existing criteria). Bootstrap reuse stays off |
+| GC01 | Moved to ticket 06 |
+| GC02 | Moved to ticket 06 |
+| GC03 | Moved to ticket 05 |
+| GC04 | Done: `1259ceb` |
+| GC05 | Moved to ticket 06; the Deno pin's acceptance is row 3 |
+| GC06 | Moved to the Deno cutover |
+| GC07 | Moved to the documentation spec-kind PR (`spec/superman-v0-docs`), because G4 refuses a ticket PR that changes `docs/adr/**` or `.archgate/**` |
+| GC08 | Moved to the Deno cutover |
+| GC09 | Ticket statuses and the ticket map's blocker column are done: `89d605d`. Writing the owner criteria GC09 names into tickets 05, 06, 09, 16, 17 and 33 moved to the documentation spec-kind PR (`spec/superman-v0-docs`) |
+| GC10 | Split to `spec/superman-v0-docs-gc10` (decision 66): `spec.md` reordered into §1–§17 reading order without renumbering, resolved §15 items folded, and [INDEX.md](INDEX.md) added |
+| M01 | Done at local darwin-arm64 scope: André reviewed the map on 2026-11-11 (MP1), and MP2 added group 7's assertion; landed in `f86c93c` |
+| M02 | Local part done: MP1's control and MP2's campaign, landed in `f86c93c`. The three-platform bridge and boundary controls moved to the Deno cutover |
+| M03 | Done at local darwin-arm64 scope: MP2's final run on `b0a7a49`, landed in `f86c93c`. The canonical Linux-x64 and native group-8 runs moved to the Deno cutover |
+| M04 | Done at local darwin-arm64 scope: MP3, landed in `f86c93c` |
+| M05 | Moved to ticket 06 (MP4 waits) |
+| M06 | Moved to ticket 06 |
+| M07 | The audit workflow, cadence and freshness clock moved to ticket 06; their merge consequences moved to ticket 07, then to ticket 38 (decision 59) |
+| M08 | André's review of the campaign's raw outcomes and dispositions moved to the Deno cutover; the baseline read-back follows M05 to ticket 06; §13's outcome/cost recording moved to ticket 06 (existing criterion) |
+| SB01–SB06 | Done: RB1–RB4, `ea544b0` |
+| Done 1 | Raw enforcement is pre-wired: the three required legs ran green at `90dc0af` (run 43611300555), `30173dd` (run 42868894752) and `ea544b0` (run 42833718057). Its Deno prerequisite part moved to the Deno cutover; ticket 01's own tool execution is rows 1–2 |
+| Done 2 | Protection, the x64 runner and Archgate arm64 are rows 4–6. §8.4's inventory moved to the runner routing follow-up; App, installation and execution-identity evidence moved to tickets 03 and 07 (existing criteria), and 07's execution identities on to ticket 38 (decision 59) |
+| Done 3 | Ticket 01's PR records the first product measurements, and `spec/superman-v0--baselines` records the baseline before ticket 02. The bounded profile's acceptance follows M08. The broad profile still initializes from its first accepted audit |
+| Done 4 | Row 7. Until ticket 07 provides `merge-ready`, merges use §9.2's raw forge checklist and the head-matched merge command; until ticket 38 lands, the checks §9.2's build order gives it stay on that checklist (decision 59) |
+
+Later ticket PRs implement code/tests without editing protected policy, except permitted metric tightening. Spec-kind follow-ups activate hooks, catalogs, workflow changes or infrastructure after their implementation is merged. Gate workflows invoke tools/CLI or protected verifier entrypoints directly, never editable package scripts. Completion status is carried in the ticket PR and takes effect only on merge; shared claims, not local status edits, reserve active work.
+
+| Follow-up | When and completion criterion |
+|---|---|
+| Deno cutover (`spec/superman-v0-deno-cutover`) | Its own spec PR after Gate 1 merges, alongside tickets (André, 2026-11-28). The Deno evaluator in `.superman/deno-bootstrap/` becomes the only evaluator, and the Node evaluator's operational modules in `.superman/ci/` retire; Node stays only until this PR merges. It carries the rows the disposition table moves here: the Deno prerequisites (§5.10), GC06 (§5.4), GC08 (`package.json` becomes `private: true` without `publishConfig`, `bin` and `files`, which ticket 11 re-adds only if a reviewed npm distribution returns), M02's and M03's native runs, M08's campaign review, the Deno inventory's carried floors, Archgate's actual-Deno graph fixtures (SUP-002's `Deno.(Command|run|spawn)` and shell-executable checks already widened to `src/` in `spec/superman-v0-harden-policy`, decision 60; SUP-001/003/006 and SUP-002's `src/exec.ts` `node:child_process` and `src/` blanket-permission checks remain here), the C1 `duplication` and `test` scripts, the Deno evaluator's matching G11 nightly delegation (`1b762fd` changed only the Node evaluator), the same deterministic G6 outcome order the Node evaluator gains (André, 2026-11-28: "Gate sorts outcomes"), and the Node evaluator's G9 missing-module and G5 small-file paths (decisions 14, 15 and 17), which the Deno evaluator's `replay.ts` and `quality.ts` do not have yet. It also records the twin's own first quality baseline in `.superman/deno-bootstrap/quality-baseline.json` and re-records the ratchet's `qualityInputsHash` from the twin's own measurement, which ends the twin's pre-cutover G5/G6 `n/a` (André, 2026-11-29, decision 41). It also pins the accepted Archgate linux-arm64 binary's sha256 (`181ef65d…`) in `tool-assets.json` (André, 2026-11-28). It also brings the Node evaluator's 2026-12-01 G6 lane into the twin's `quality.ts` (gate1-preparation decisions 44–49, 52 and 55), whose `validBaseline` today refuses the ratchet's `decision` key (decision 53). It also declares and pins `deno.digests` (config, capability, environment and declaration hashes checked by `src/runtime.ts`) in `tool-assets.json`, deferred here from ticket 34 bullet 4 (André, 2026-12-04, decision 60) |
+| GC10 documentation simplification (`spec/superman-v0-docs-gc10`) | Split from `spec/superman-v0-docs` ([decision 66](gate1-preparation.md)): reorders `spec.md` into strict §1–§17 reading order without renumbering (reversing `gap-decisions.md` §7.1), folds resolved §15 items leaving #16 and #20, and adds [INDEX.md](INDEX.md) |
+| Documentation spec-kind PR (`spec/superman-v0-docs`) | After Gate 1 merges: GC07's split of ADRs 0015–0017 into accepted and proposed parts with André's clause review, and GEN-001's accepted-source check (§5.4); GC09's owner criteria written into tickets 05, 06, 09, 16, 17 and 33 (§5.3). It also adds a dated note to ADR 0017, which still declines product-only PR mutation, and corrects ADR 0016:30's open Archgate acceptance |
+| Runner routing/adoption | Before changing any route, resolve §8.4 and obtain explicit approval and activation authority. §8.4's inventory and the chosen existing profiles' proof belong here since the 2026-11-28 freeze, not to ticket 01. This document edit activates nothing. |
+| Policy and Matt-skills setup | `spec/superman-v0--flows`, right after Gate 1 merges and before 01 (André, 2026-11-08). André confirmed on 2026-11-28 that it still precedes 01: "Before ticket 01, as decided". The spec-PR allow-list gains `AGENTS.md` and `docs/agents/**` in both PR-policy twins. A bugfix or a small change request ([WORKFLOW.md](../../WORKFLOW.md#change-request) defines small) may bring its own ticket, a brought ticket: a new `ticket/<slug>-<nn>` adds exactly that ticket file, G8 reads it from the head and G9 applies by its Kind. ADR 0004 and GLOSSARY.md say that the PR declares that Kind, behavior or refactor (André, 2026-11-28: "Amend ADR 0004 + glossary"). The same PR carries the §5.4 G8 text, its fixtures, what `next`, `claim` and `pr open` do with such a ticket (§5.2), ticket 05's matching criterion and ticket 09's `ship` criterion (André, 2026-11-28: "Ticket 09"). `setup-matt-pocock-skills` writes `docs/agents/` and `AGENTS.md`, whose pointer line reads "Before a chore, change request or bugfix, follow its flow in WORKFLOW.md."; no Pocock file changes. The policy change and the setup are one PR: CI runs the PR's own `pr-policy.ts`, so the new allow-list judges the PR's own `AGENTS.md` and `docs/agents/**`. |
+| 01 baseline | `spec/superman-v0--baselines`, after ticket 01's approved first measurement and before ticket 02: records the first product baseline (§5.4), not a new CI rollout. It writes `superman.ratchet.json` with ticket 01's measured duplication % and mutation score and its own head's measured identity hash, the format G5/G6 already read through the spec-kind first-baseline path; M05's per-profile schema stays in ticket 06 (André, 2026-11-28: "The existing ratchet file"). It also models `test/**` support files in both coverage collectors for ticket 02, which moves that identity (André, 2026-11-29, decisions 35 and 39) |
+| 04 init | `spec/superman-v0-dogfood-init`: controlled Lefthook/Deno adapter and verified runtime profile, effective-config/lifecycle protection, AGENTS/CODEOWNERS; existing managers/global config are not replaced. Reconciles `superman.config.json` with `spec/superman-v0-merge-ready-config` (whichever merges first writes it; the second preserves and extends existing reviewed fields) |
+| 06 gate-ci | `spec/superman-v0-gate-ci`, after ticket 06 and before ticket 38: replace raw checks only after CLI parity; preserve §8 existing self-hosted profiles, complete quality accounting and §5.5/§8/§5.10 execution/runtime identities, nightly coverage and §5.4's PR/corpus mutation profiles and delegation; remove bootstrap code only after the same failure fixtures pass. Broad-audit schedule/clock activation moves to `spec/superman-v0-broad-audit` after ticket 38 (decision 59) |
+| 07 merge-ready config | `spec/superman-v0-merge-ready-config`, after ticket 07: adds (or extends if `spec/superman-v0-dogfood-init` merged first) the reviewed `superman.config.json` whose `forge.requiredChecks` name today's required checks (the three `bootstrap` legs and `g6-slow`) so `merge-ready` can judge this repository's own PRs (decision 59) |
+| 38 broad-audit | `spec/superman-v0-broad-audit`, after ticket 38: activates §5.4's weekly/release broad-audit schedule and fourteen-day freshness clock so ticket 38's `merge-ready` enforces the stop from the clock's first day (decision 59) |
+| 08–10 skills | Canonical skills/manifests/catalogs/lock, with actual harness smoke evidence |
+| Release assets before 33 | `spec/superman-v0-release-assets`, after 10: adopt MIT LICENSE/release metadata and concrete archive allowlist/build manifests. Runtime/measurement substrate is already initial Gate 1 work; 33 cannot implement its own governing profile |
+| 22 remote cache | André configures R2/read privacy/keys and the separate restricted writer; no test/build job receives its authority |
+| 24 affected | After all v0 providers/cache/audit dependencies and approved runner/image/privileged-profile inventory, merge safe fallback wiring first; run trusted main/nightly to produce matching safety state, then prove selection activation. No future-policy ledger is assumed before its main run; install GEN-002 with local ADR traceability |
+| Engine CI | `spec/superman-v0-engine-ci`, after tickets 36 and 37 (2026-12-01): §5.4's *Mutation engines* row 10. Complete when André has accepted the pinned Rust and Elixir/OTP toolchain assets and both real-tool process tests, kept under a protected path, pass on the Linux-arm64 leg |
+| 27 vault | `spec/superman-v0-vault`: reviewed vault policy/scaffold, ≤25-line AGENTS update; G12 remains explicitly not installed |
+| 28 G12 | `spec/superman-v0-wiki-gate`: verified full parser/profile fixtures, effective policy/CI/required checks, valid initial PR log and blocking G12 on all PR kinds; complete before maintenance or release |
+| 29 ingest | `spec/superman-v0-wiki-skills`: catalog/lock plus ship→wiki-ingest handoff and draft-first PR identity; no duplicate skill tree |
+| 30 maintenance | `spec/superman-v0-wiki-maintenance`: reviewed restricted existing self-hosted environment/access profile (§8); André supplies bot/model references before scheduling; no PR-job secrets or merge permission use, no new VM platform |
+| 31 context | `spec/superman-v0-codegraph`: reviewed selected-harness MCP config and ignores, never CodeGraph installer or instruction edits |
+| 11 release | After all v0 implementation/activation work, including 24, 27–32 and 33; required source/three-binary native acceptance, separate verified-artifact uploader, already-adopted MIT/metadata and confirmed upload authority; no npm publisher |
+
+Next: the next eligible ticket from `superman next` and remaining follow-up spec-kind PRs above (all rows in [gate1-checklist.md](gate1-checklist.md) are closed).
+
+## VERIFY index
+
+| Evidence still needed | Owner/stage before it may authorize behavior |
+|---|---|
+| Real 3-platform runs, Archgate arm64 self-build/checksum and Archgate's own test suite on arm64, remaining rule/input/G9 reporter failure classification (Vitest) integration and live App/rules/check-source settings | Gate 1 implementer plus André, §17 before ticket 01; the completed local SUP-005 namespace slice is supporting evidence in [Amendment history](#amendment-history), not this whole prerequisite |
+| Provider output dialects/recorded real-tool fixtures, complete compiler-project inputs/argv, process-test maps, wide-input Archgate scoping, duplication tokenizers | Tickets 12–20 before activation; uncertainty invokes the documented full/fresh fallback |
+| Actual pinned skill subset, prefixed handoffs, Archgate 0.61 rule-fixture/testing support (ticket 09 / `adr-rule`, §6.2), per-harness manifest/pinning/path behavior and `disable-model-invocation` | Tickets 08–10 with fixture-source evidence before their catalog follow-ups; ticket 33 separately proves final source/compiled-archive parity before release |
+| R2 ownership/read privacy/keys, separate writer job provenance, latest-audit identity, retention covering the PR window and signed-ledger freshness | André plus tickets 22–24 before remote/affected activation |
+| Source MIT license, exact source/three-binary native acceptance, verified-artifact upload provenance/authority and actual Trivy archive/binary coverage | André plus release implementation and ticket 11 activation before first usable tag; npm setup is not a v0 prerequisite |
+| Exact stable Deno/platform/denort selection, bounded noninteractive profiles, config/env isolation, rule/protection/operational bootstrap port, complete tsrs+Deno types, meaningful replay, mutation propagation/worker isolation and complete four-metric source coverage | Separately authorized Gate 1 implementer plus André before ticket 01; all unresolved in this planning task. Actual product binary acceptance follows implementation before release, not an invented Gate 1 product pass |
+| muex umbrella behavior/runtime (`--since` per app, an Ecto sandbox under concurrency), cargo-mutants on `apps/sarif-core`, both on Linux-arm64 and on developers' own hosts for the full local pre-PR (muex is untested upstream on macOS), lx Elixir/credo availability, ExUnit G9 reporter failure classification, existing LX violations and adoption configs, including muex's and cargo-mutants' `normalLane` values from lx's own Linux-arm64 run (§5.4 *Mutation engines* row 11) | lx adoption spec before those pilot gates activate; no lx checkout is changed here |
+| Recorded real-tool reports for each engine at its pin, cargo-mutants' `--list --json --in-diff` empty-stdout + `NoMutants` INFO line (`"No mutants to filter"`) on non-overlapping diffs (row 7), muex's single-line selection, compile-error attribution, printed counts, empty-selection message across zero-file and zero-mutation empty-selection exits (row 7, distinct from `N = 0, M > 0`) and natural-exit `report_unscored/2` report carrying an only-equivalents selection's identities and accounting (decision E20), both engines on Linux-arm64 (neither upstream CI covers it) and the pinned Rust and Elixir/OTP toolchain assets (2026-12-01) | Tickets 36–37 and `spec/superman-v0-engine-ci` before the engines activate; André accepts the toolchain assets |
+| ADO/GitLab semantics, optional binary signing, Go and deploy implementation | Their explicit post-v0 work, not assumed v0 evidence |
+| General YAML/Markdown conformance/security, timestamp validity, link-impact closure and PR-log identity on all kinds | Ticket 28 before G12 activation; no subset parser may be promoted as full coverage |
+| Lefthook exact pin/launcher/effective-config protection, no-stash direct parity and concurrent worktree behavior | Ticket 04 and reviewed init follow-up before hook adoption |
+| CodeGraph host config dialects, session lifecycle/opt-outs/platform behavior | Ticket 31 before enabling each harness; optional absence only warns |
+| Nightly agent runner/model and verified bot credential profile | André plus ticket 30 before scheduling wiki-lint; no credentials supplied by this spec |
+| Current existing runner groups/labels/access/native capacity, actual available image or native-environment inventory, tool identities and relevant credential separation | André/authorized administrator, §8.4; chosen bootstrap evidence before ticket 01, privileged roles before their own activation. Historical source/job observations are partial; no hosted exception or VM-attestation project is required |
+| Quality parity/completeness, explicit Biome error/actual-Deno graph/directive fixtures, critical contract/disposition mappings, full-corpus G5 and advisory calibration reports | Authorized Gate 1 preparation/André before activation (§17); M01–M08 govern bounded mutation admission, product first measurements wait for source and broad profiles wait for their accepted audits |
+| Conservative required-check provider profiles, first-miss/stale-pass quarantine, complete-input reuse invalidation and reviewed-fix/fresh-full recovery | Existing 12–24 stages before affected/cache activation; approved ticket criteria are aligned by the combined reconciliation, not implemented or verified by it |
+
+## Amendment history
+
+### Dated amendment banners (2026-10-30 – 2026-12-01)
+
+Design agreed with André on 2026-10-30. Product implementation is blocked on the Gate 1 bootstrap checklist in §17; ticket 01 must pass the initial raw checks before merging. **(M1 amendment 4)** This amendment includes the approved document reconciliation plus SUP-004/SUP-009 and interim path-policy enforcement/fixtures. It does not implement M7c, install hooks or change credentials/hosted settings.
+
+**Quality-first CI amendment (2026-11-01, documentation synthesis only):** André confirmed [the quality interview's current contract and Q35](code-quality-amendment.md); U2/Q32 supersede earlier controller/VM/hosted-pilot selections and the 2026-10-31 hosted-exception proposal. Archgate, Biome and the retained tools define one full local/remote quality bar (§5.4). Use only existing self-hosted environments/currently available images, with approved exact-pinned job-local tools (§8). Required check names stay unchanged. No new VM/image platform, external admission App/controller, credential broker or policy-generation rollout is required. The PR-owned-checker/human-review boundary remains explicit; this design is neither implemented nor activated.
+
+**Deno planning amendment (2026-11-01):** André confirmed decisions/seams through Q19 and follow-up corrections Q20–Q24 in [the interview record](deno-amendment.md). Deno is the planned operational runtime, including protected bootstrap; Node/pnpm and existing quality tools remain development/test hosts. V0 requires source/assets releases and three Deno-compiled binaries, **not npm/npx distribution**. §5.10, §12 and ADR 0016 define the amendment, including explicitly reviewed broader compiled grants without least-privilege claims. This synthesis changes documents only and reconciles the confirmed quality/Deno design, not its execution. No Deno runtime/profile, checker integration, mutation bridge, coverage collector or platform pass has been verified. §17 retains protected preparation and André's exact-head Gate 1 approval/merge as outstanding; the combined record below carries the approved backlog alignment, and concurrent executable work keeps its original scope.
+
+**Combined reconciliation:** [the current planning record](code-quality-planning.md) carries André's subsequent authorization to reconcile the Deno plan, completed SUP-005 preparation and Q35 draft through `to-spec` → approved `to-tickets` alignment → independent Standards/Spec review. The earlier quality synthesis below records its own narrower scope. SUP-005's comment-namespace extension is locally complete; actual-Deno collection, mutation, runtime/profile and native-platform evidence is not.
+
+**Gate 1 freeze (André, 2026-11-28):** André froze Gate 1 to the minimum; §17 lists the seven rows left before ticket 01 and where every other former row went, and its disposition table governs any other section's "before ticket 01" timing. Ticket 01 starts under today's Node gates; the Deno evaluator becomes the only evaluator through its own spec PR after Gate 1 merges. G6's declared scope narrows to product `src/` (§5.4), and product code is tested in-process with one Deno process test (§16). [The preparation record](gate1-preparation.md#gate-1-freeze--2026-11-28) quotes his decisions.
+
+**Gap-analysis amendment (2026-11-10; documentation only, unactivated):** André confirmed [the gap-analysis decisions](gap-decisions.md) after the zero-trust review of `c5a2074`. The accepted contract adds the three-value gate status vocabulary (`pass`, `n/a`, `unarmed`) with declaration-gated satisfaction, derives ticket readiness from the §5.3 blocker grammar, gives every normative requirement one owning ticket, declares the bootstrap tree a scope, marks every `tool-assets.json` entry `candidate` or `accepted`, requires an accepted why-ADR source, and lets a `spec/<slug>--<lane>` branch satisfy G4 under its landing slug. The 29 mislabelled ticket statuses are now `blocked`, and the ticket map carries each ticket's machine-readable blocker value. This amendment changes no executable policy, baseline or admission, and grants no readiness; the status change corrects an unsupported claim rather than certifying a ticket. §17 records the Gate 1 closure work and the findings deferred to named tickets.
+
+**Mutation-policy amendment (2026-11-08; confirmed planning, unactivated):** André confirmed the one-decision-at-a-time interview and existing public test seams in [the preparation record](gate1-preparation.md#mutation-policy-decisions-and-preparation-delta--2026-11-08). §5.4 replaces whole-bootstrap mutation admission with bounded critical-contract evidence, extends PR mutation to risk-affected operational code, defines normal/slow budgets and weekly/release audits, and distinguishes valid outcomes from measurement failures. §5.3 owns scope-bound baselines, §13 useful ROI and §17 the closed pre-ticket-01 evidence list. The final decision restores weekly audits and the fourteen-day source-merge stop; the intervening release-only choice was withdrawn. The failed G6 evidence remains failed. Next: prepare the §17 mutation delta under a separately approved execution slice; this document change supplies no accepted new baseline or ticket admission.
+
+**Post-G6 confirmation (2026-11-09):** André [reconfirmed §16's existing test seams and §17's M01–M08 acceptance criteria](gate1-preparation.md#mutation-policy-spec-finalization--2026-11-09). The [concurrent full-Node run](gate1-preparation.md#terminal-result-and-integration--2026-11-09) recorded G6 pass but overall fail/exit 1 because shared-checkout edits failed input integrity. Its scoped measurement changes none of D1–D14 or the admission prerequisites; the preparation record preserves the exact evidence and earlier verdicts.
+
+**Earlier confirmations carried forward:** the [parallel-session decisions](gate1-preparation.md#prior-g6-confirmations-recovered--2026-11-09) already approved the per-mutant timeout declaration, its Node-hosted test seam and retention of the measured scalar/hash. That implemented slice and the earlier D1–D14 seam confirmation remain settled; documenting them again creates no additional confirmation requirement.
+
+**Local scan-root amendment (2026-11-09; seams confirmed, unimplemented):** André [settled eight decisions](gate1-preparation.md#proposed-17-gatebaseline-read-back-slice--2026-11-09) for the gate/baseline read-back slice and confirmed its test seams. In the full local pre-PR run and its scoped `--gate` runs, G1 and G11 read an owned snapshot of the evaluated commit, so the full local pre-PR run binds the inputs its gates read instead of the whole tree (§5.4). §16 records the seams and §17 the completion evidence SB01–SB06; [the synthesis record](gate1-preparation.md#17-gatebaseline-read-back-slice--specified-2026-11-09) carries the stories and decisions. Nothing is implemented or activated.
+
+**Mutation-engine amendment (2026-12-01; confirmed planning, unactivated):** André enabled muex for Elixir and cargo-mutants for Rust as v0 G6 engines in [the mutation-engine decisions](mutation-engines-decisions.md), on [primary-source research](mutation-engines-research.md) at muex 0.13.1 and cargo-mutants 27.1.0. §5.4's *Mutation engines* subsection holds the engines' contract and §5.3 their declaration, pins and profiles; ADR 0020 records why, and tickets 35–37 with the follow-up `spec/superman-v0-engine-ci` own the work (milestone M7d). Stories 74–77 are appended and no existing ID changes. Decisions E15–E20 fit muex and cargo-mutants to the changed-line pull-request lane's pre-run mutant budget (§5.4 *Mutation engines* rows 7 and 11). Nothing is implemented or activated.
 
 ### Design reconciliation (2026-10-30)
 
@@ -1661,73 +1696,7 @@ Canonical contract reconciliation is documentation, not execution evidence. No t
 
 André subsequently selected this session to finish the combined reconciliation and approved the expanded document scope and unchanged public seams. The quality session's completed 11-file synthesis is inherited work, not recreated here. [The reconciliation record](code-quality-planning.md) distinguishes its preserved bytes, this session's fresh intake, approved backlog delta and independent review. This phase aligns planning only: it does not extend the completed SUP-005 implementation, change the active evaluator or admit a ticket. Historical no-edit/no-authorization statements above describe their original phases, not a veto on this later bounded authorization.
 
-### VERIFY index
-
-| Evidence still needed | Owner/stage before it may authorize behavior |
-|---|---|
-| Real 3-platform runs, Archgate arm64 self-build/test/checksum, remaining rule/input/replay integration and live App/rules/check-source settings | Gate 1 implementer plus André, §17 before ticket 01; the completed local SUP-005 namespace slice is supporting evidence above, not this whole prerequisite |
-| Provider output dialects/recorded real-tool fixtures, complete compiler-project inputs/argv, process-test maps, wide-input Archgate scoping, duplication tokenizers | Tickets 12–20 before activation; uncertainty invokes the documented full/fresh fallback |
-| Actual pinned skill subset, prefixed handoffs, per-harness manifest/pinning/path behavior and `disable-model-invocation` | Tickets 08–10 with fixture-source evidence before their catalog follow-ups; ticket 33 separately proves final source/compiled-archive parity before release |
-| R2 ownership/read privacy/keys, separate writer job provenance, latest-audit identity, retention covering the PR window and signed-ledger freshness | André plus tickets 22–24 before remote/affected activation |
-| Source MIT license, exact source/three-binary native acceptance, verified-artifact upload provenance/authority and actual Trivy archive/binary coverage | André plus release implementation and ticket 11 activation before first usable tag; npm setup is not a v0 prerequisite |
-| Exact stable Deno/platform/denort selection, bounded noninteractive profiles, config/env isolation, rule/protection/operational bootstrap port, complete tsrs+Deno types, meaningful replay, mutation propagation/worker isolation and complete four-metric source coverage | Separately authorized Gate 1 implementer plus André before ticket 01; all unresolved in this planning task. Actual product binary acceptance follows implementation before release, not an invented Gate 1 product pass |
-| muex umbrella behavior/runtime (`--since` per app, an Ecto sandbox under concurrency), cargo-mutants on `apps/sarif-core`, both on Linux-arm64 and on developers' own hosts for the full local pre-PR (muex is untested upstream on macOS), lx Elixir/credo availability, existing LX violations and adoption configs, including muex's and cargo-mutants' `normalLane` values from lx's own Linux-arm64 run (§5.4 *Mutation engines* row 11) | lx adoption spec before those pilot gates activate; no lx checkout is changed here |
-| Recorded real-tool reports for each engine at its pin, cargo-mutants' `--list --json --in-diff` empty-stdout + `NoMutants` INFO line (`"No mutants to filter"`) on non-overlapping diffs (row 7), muex's single-line selection, compile-error attribution, printed counts, empty-selection message across zero-file and zero-mutation empty-selection exits (row 7, distinct from `N = 0, M > 0`) and natural-exit `report_unscored/2` report carrying an only-equivalents selection's identities and accounting (decision E20), both engines on Linux-arm64 (neither upstream CI covers it) and the pinned Rust and Elixir/OTP toolchain assets (2026-12-01) | Tickets 36–37 and `spec/superman-v0-engine-ci` before the engines activate; André accepts the toolchain assets |
-| ADO/GitLab semantics, optional binary signing, Go and deploy implementation | Their explicit post-v0 work, not assumed v0 evidence |
-| General YAML/Markdown conformance/security, timestamp validity, link-impact closure and PR-log identity on all kinds | Ticket 28 before G12 activation; no subset parser may be promoted as full coverage |
-| Lefthook exact pin/launcher/effective-config protection, no-stash direct parity and concurrent worktree behavior | Ticket 04 and reviewed init follow-up before hook adoption |
-| CodeGraph host config dialects, session lifecycle/opt-outs/platform behavior | Ticket 31 before enabling each harness; optional absence only warns |
-| Nightly agent runner/model and verified bot credential profile | André plus ticket 30 before scheduling wiki-lint; no credentials supplied by this spec |
-| Current existing runner groups/labels/access/native capacity, actual available image or native-environment inventory, tool identities and relevant credential separation | André/authorized administrator, §8.4; chosen bootstrap evidence before ticket 01, privileged roles before their own activation. Historical source/job observations are partial; no hosted exception or VM-attestation project is required |
-| Quality parity/completeness, explicit Biome error/actual-Deno graph/directive fixtures, critical contract/disposition mappings, full-corpus G5 and advisory calibration reports | Authorized Gate 1 preparation/André before activation (§17); M01–M08 govern bounded mutation admission, product first measurements wait for source and broad profiles wait for their accepted audits |
-| Conservative required-check provider profiles, first-miss/stale-pass quarantine, complete-input reuse invalidation and reviewed-fix/fresh-full recovery | Existing 12–24 stages before affected/cache activation; approved ticket criteria are aligned by the combined reconciliation, not implemented or verified by it |
-
-### 15. Open questions
-
-1. ~~**Confirm the Q4 outcome**~~ **Resolved 2026-10-29:** confirmed as written:
-   - northstar → Pocock `grill-with-docs → to-spec → to-tickets`.
-   - autobahn → `ship` + `superman`.
-   - Overlay = `ship`, `adr-rule`, optional `plan-critic`.
-2. ~~Node version~~ **Resolved 2026-10-29; scoped 2026-11-01:** Node 26 remains the development/tool host, not Superman's operational runtime. Exact stable Deno artifact selection is the §17 blocker, not a guessed numeric pin.
-3. ~~**Public or private superman repo?**~~ **Resolved 2026-10-29:** `r3dlex/superman` is public with enforced rulesets; legiox-workspace stays private without GitHub Team, and `superman audit` detects bypasses (direct pushes, merges without an approval on the head SHA).
-4. ~~**Agent isolation.**~~ **Resolved 2026-10-29; retained by Q32:** same Mac/macOS user, separate bot-only `GH_CONFIG_DIR`/`GH_TOKEN`, no SSH agent and `doctor` identity checks; André approves in the browser with short-lived fine-grained human credentials. A misbehaving same-user agent could still read his config. No VM/identity-redesign project is promised or required by the quality amendment; further hardening needs separate planning.
-5. ~~**Tracker.**~~ **Resolved 2026-10-29:** tickets are local `.scratch/` markdown files, reviewed in the Gate 1 spec PR and checkable by Archgate and superman. No GitHub Issues in v0.
-6. ~~**lx ADR directory.**~~ **Resolved 2026-10-29:** keep `docs/architecture/adr` and `CONTEXT.md`. superman reads `paths.whyAdrs` (lx: `docs/architecture/adr`) and `paths.glossary` from its config, and the protected-path gate uses the configured paths. No move PR.
-7. ~~**Vendored skills.**~~ **Resolved 2026-10-29:** delivered as a pinned plugin from our own catalog (`git-subdir` + `sha`), with a hash lock and warnings on drift (CI fails on a lock/catalog mismatch). Nothing is vendored. The 12-skill subset includes `diagnosing-bugs` and `handoff`.
-8. ~~**Thresholds.**~~ **Resolved 2026-10-29:** ratchet for both mutation and jscpd, with the first measured score as the baseline and PRs unable to lower it. Elixir mutation testing in lx is in v0. Tool substitution: muzak was asked for, but its last release was 1.1.1 in Dec 2022 and its license is CC-BY-NC-ND-4.0 (non-commercial, no derivatives), which doesn't fit a commercial repo. The spec uses **muex** instead (MIT, last release 2026, ~2.8k downloads/week). It has `--since <ref>` for PR scoping, `--preset phoenix` and `--fail-at`. VERIFY in the lx milestone: runtime on the umbrella, and that `--since` works per umbrella app. **(2026-12-01)** The [research](mutation-engines-research.md) confirmed `--since`, `--preset phoenix`, `--fail-at`, MIT and a 2026 release (0.13.1, 2026-11-09); hex counted 2,355 downloads in the week to 2026-12-01. §5.4's *Mutation engines* now carries muex's contract.
-9. ~~**Archgate on linux-arm64.**~~ **Resolved 2026-10-29:** self-build with `bun build --compile --target=bun-linux-arm64` from the v0.61.0 tag. Publish it as a superman release asset, with its sha256 in `superman.lock.json`, verified by `doctor` and CI before use. The bot also opens an upstream PR adding the target, which André reviews before it's sent, and the self-build is dropped once upstream ships it. Still VERIFY: rule fixtures and tests in 0.61, and that the compiled binary passes Archgate's own test suite on arm64.
-10. ~~**Bot token type.**~~ **Resolved, then revised 2026-10-29:** v0 uses a GitHub App on `r3dlex` (1-hour installation tokens) because machine-user sign-up was blocked. The machine-user mode with a classic PAT (`repo` + `workflow`, 90 days) stays supported behind `identity.agent.mode` for a later switch (§9.3).
-11. ~~**Red→green commit-order check.**~~ **Revised 2026-10-30:** green commits with G9 red-on-base/green-on-candidate replay (§5.4). This checks regression sensitivity, not chronological TDD. Raw replay enforcement precedes ticket 01; refactors retain their green-history rule. VERIFY reporter classification before activation.
-12. ~~**GitLab/ADO.**~~ **Resolved 2026-10-29:** Azure DevOps comes first after v0, then GitLab (§8). VERIFY: fork vs. branch-permission model for the ADO bot identity.
-13. ~~**Out-of-band merges.**~~ **Resolved 2026-10-29:** protection is enforced on the public superman repo, and `audit` detection is enough for legiox-workspace in v0.
-14. **Revised 2026-11-01 (Q13):** first confirmed selection miss quarantines implicated selection; unknown attribution disables conservatively. Rolling-50 PR incidence remains diagnostic, not a grace threshold. Replay-verified attribution and reviewed-fix/fresh-full recovery live in §5.7.
-15. **Resolved 2026-10-30:** main may reuse allowlisted valid passes; nightly is uncached. Missing/untrustworthy safety state forces uncached full execution.
-16. **Deferred with owner/stage:** André chooses R2 account/bucket/read endpoint and confirms private-read credentials, signing/write keys and restrictions **before ticket 22 activation**, not during product implementation by assumption. Missing setup keeps the tier/optimization off.
-17. **Revised 2026-11-01 (Q11):** full approved-corpus G5/baseline enforcement before merge; incremental replacement needs equivalent-detection proof. Earlier accepted post-merge cross-scope/total-% detection is superseded (§5.4–5.7).
-18. **Resolved 2026-10-30:** protected Environment credentials, isolated writer jobs; an OIDC Worker is later infrastructure work if scale warrants it.
-19. **Resolved 2026-10-30:** reject blanket Markdown ignore. Declared runtime assets and protected triggers precede non-runtime documentation ignores.
-20. **Retained post-v0:** deploy execution and choosing its first target belong to ticket 26's later spec; no v0 deploy command runs.
-21. **Revised 2026-11-01 (Q16):** Elixir module-name heuristics cannot alone narrow required tests. Use complete-app/full selection until conservative profile coverage is demonstrated; no stale-manifest assumption (§5.7).
-22. **Resolved 2026-10-30:** **scoped typechecking is in v0**, limited to complete verified compiler projects and reverse dependents, with whole-repo fallback (§5.7).
-23. **Resolved 2026-10-30:** target repos receive GEN-002 with a locally reviewed why-ADR link and configured paths; SUP-008 remains local to Superman.
-24. **Resolved 2026-10-30 (M1 amendment 4; questions 24–36):** M7c is in v0; 27–32 and reviewed activation precede the first usable release; 25–26 remain post-v0.
-25. **Resolved:** pin published OKF v0.2 plus its exact explicit-offset timestamp amendment, not a nonexistent v0.3 release; Superman's stricter index/log/link policy is separate (§5.8).
-26. **Resolved:** require dependency-free **general YAML and broader Markdown parser coverage**, not a restricted YAML subset; conformance/adversarial proof is a ticket 28 activation prerequisite.
-27. **Resolved:** raw changes require explicit human-reviewed Gate 1 imports; normal ticket/maintenance writes are only candidate/wiki content, not vault policy.
-28. **Resolved:** five overlay names with budgets 150/80/60/100/80, ≤470 total; AGENTS block stays ≤25 lines (ADR 0007).
-29. **Resolved; runtime amended 2026-11-01:** Lefthook is a wrapper, not scheduler; planned controlled Deno adapter retains `--no-auto-install --no-stage-fixed`, no auto-stash/stage/native install/global Git-config edits (§5.6). Existing Node-shebang enforcement is not changed here.
-30. **Resolved:** the process restriction is no **unmanaged persistent processes**, not no child processes. Session-scoped CodeGraph/index writes/transient workers are allowed under the explicit opt-outs/residual limits (§5.9).
-31. **Resolved:** expired `stale_after` warns and triggers source rechecking/wiki-lint; malformed timestamps/structure/links/budgets fail G12.
-32. **Resolved:** wiki-lint may open only `chore/wiki-*` knowledge PRs; human approval/G12 remain required, while code/policy/raw findings need separate work.
-33. **Resolved:** prepare a verified PR-number-keyed log entry before review; it becomes effective on merge. Draft-before-ingest is allowed; do not invent merge SHAs/times. Remove promoted candidates in the same PR; keep unresolved ones pending.
-34. **Resolved:** protected byte defaults are 16 KiB concept/candidate, 32 KiB index, 128 KiB active log, 4 MiB raw source and 64 MiB total raw; indexed archives, no truncation.
-35. **Resolved:** wikilinks use exact wiki-root-relative IDs with optional `.md`, display aliases and heading fragments; no basename guessing, ambiguity/case collisions/escapes or code-example links. Standard Markdown links stay relative.
-36. **Resolved:** ticket 32 is Gate-1-declared `Kind: knowledge`, restricted to wiki/candidates/own Status with G9 code replay inapplicable; G12/privacy/human approval still mandatory. No code, policy or raw changes inherit that route.
-37. **Resolved 2026-12-01:** muex (Elixir) and cargo-mutants (Rust) are v0 G6 engines under one contract (§5.4 *Mutation engines*, ADR 0020, [decisions](mutation-engines-decisions.md)).
-
-Additional interview decisions are incorporated at their authoritative homes: PR-owned checker/integration freshness (§9), protected inputs/replay (§5.3–5.4), claims (§5.2/§6), cache/quarantine/ledger (§5.7), Deno runtime (§5.10) and MIT/tag-authorized isolated uploads (§12.2). Concrete Deno artifact/profile selection requires explicit Gate 1 review, not implementer discretion disguised as VERIFY; remaining compatibility/platform entries request facts, not default permission.
-
-### Appendix: corrections to the inputs
+## Appendix: corrections to the inputs
 
 - **Gemini chat 1** is treated as idea input only:
   - Its Python engine files are rejected (TS-only).

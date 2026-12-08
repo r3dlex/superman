@@ -1,0 +1,63 @@
+# `.scratch/superman-v0/` Document Index
+
+One-page index of every tracked document under `.scratch/superman-v0/` (GC10, [decision 66](gate1-preparation.md)). Where a historical or superseded record disagrees with `spec.md`, `spec.md` (and `GLOSSARY.md` / `docs/adr/` / `.archgate/adrs/`) wins.
+
+Status meanings:
+- **`live`** — actively maintained governing spec, tracker, checklist, decision log, or pre-implementation engine reference.
+- **`historical`** — retained append-only research, preparation record, or probe evidence for completed Gate 1 milestones; do not treat as active authority.
+- **`superseded`** — replaced by `spec.md`, the tickets, or a later recorded decision; retained for audit provenance only.
+
+## Live
+
+| Path | Role |
+|---|---|
+| [`INDEX.md`](INDEX.md) | This one-page status index of every tracked document under `.scratch/superman-v0/` |
+| [`spec.md`](spec.md) | Authoritative superman v0 specification (§1–§17 in reading order, VERIFY index, amendment history) |
+| [`issues/`](issues/) | Tracked ticket files (`01+`; `25`–`26` are `post-v0`); one file per ticket, merged-base `Status:` and `Blocked by:` |
+| [`gate1-checklist.md`](gate1-checklist.md) | Live status of Gate 1 and post-freeze follow-up rows (A1–A3) |
+| [`gate1-preparation.md`](gate1-preparation.md) | Active append-only decision and execution record |
+| [`mutation-engines-decisions.md`](mutation-engines-decisions.md) | Decisions E1–E20 for `muex` and `cargo-mutants` (backing unbuilt tickets 35–37) |
+| [`mutation-engines-research.md`](mutation-engines-research.md) | Primary-source research on pinned `muex` 0.13.1 and `cargo-mutants` 27.1.0 (backing tickets 35–37) |
+
+## Superseded
+
+| Path | Role / Superseded by |
+|---|---|
+| [`gap-decisions.md`](gap-decisions.md) | 2026-11-10 gap-analysis decisions; active items folded into `spec.md` and tickets, and §7.1 (renumbering + history rewrite) reversed by [decision 66](gate1-preparation.md) |
+
+## Historical
+
+### Completed Gate 1 design interviews & reconciliations
+
+| Path | Role |
+|---|---|
+| [`code-quality-amendment.md`](code-quality-amendment.md) | 2026-11-01 quality-first CI interview record (Q1–Q35); reconciled into `spec.md` and ADR 0017 |
+| [`code-quality-planning.md`](code-quality-planning.md) | 2026-11-01 combined Deno / Q35 / SUP-005 reconciliation record |
+| [`deno-amendment.md`](deno-amendment.md) | 2026-11-01 Deno operational-runtime interview record (Q1–Q24); reconciled into `spec.md` §5.10 and ADR 0016 |
+| [`gate1-grilling-record.md`](gate1-grilling-record.md) | 2026-11-04 three-round Gate 1 preparation grilling record |
+
+### Completed Gate 1 research & evidence notes
+
+| Path | Role |
+|---|---|
+| [`code-quality-gates-research.md`](code-quality-gates-research.md) | 2026-11-01 code-quality gates primary-source research |
+| [`deno-artifact-candidate.md`](deno-artifact-candidate.md) | Deno release artifact candidate preparation record (pin accepted in Gate 1 / Row A1) |
+| [`deno-capability-research.md`](deno-capability-research.md) | 2026-11-01 Deno compiled-binary capability research |
+| [`deno-launch-evidence.md`](deno-launch-evidence.md) | Local Deno bootstrap source-launch preparation evidence |
+| [`deno-runtime-research.md`](deno-runtime-research.md) | 2026-11-01 Deno runtime primary-source research |
+| [`deno-suppression-research.md`](deno-suppression-research.md) | 2026-11-01 Deno coverage suppression research for SUP-005 |
+| [`duplication-corpus.md`](duplication-corpus.md) | Preparation step 7 duplication corpus declaration and first-baseline rules |
+| [`gate1-loop-diagnosis.md`](gate1-loop-diagnosis.md) | Diagnosis of three pre-freeze preparation loop attempts |
+| [`gate1-pr-body.md`](gate1-pr-body.md) | Published PR #1 (`spec/superman-v0`) body snapshot (2026-11-07) |
+| [`gate1-publication-manifest.md`](gate1-publication-manifest.md) | Frozen PR #1 source manifest and SHA-256 table (2026-11-07) |
+| [`gate1-row12-operator-request.md`](gate1-row12-operator-request.md) | 2026-11-04 operator request for runner capacity, forge settings, and publication |
+| [`matt-skills-research.md`](matt-skills-research.md) | 2026-11-01 Matt Pocock skills catalog & pin research |
+| [`mutation-testing-roi-research.md`](mutation-testing-roi-research.md) | 2026-11-08 mutation-testing ROI research backing ADR 0017 / §5.4 |
+| [`runner-research.md`](runner-research.md) | 2026-10-31 self-hosted CI runner research backing ADR 0015 / §8 |
+
+### Historical Gate 1 probe scripts & candidate workflow (15 files)
+
+Retained as pre-cutover Gate 1 measurement artifacts (none are active runtime or CI entrypoints; note that `archgate-linux-arm64-candidate.yml`, `critical-campaign.host.test.ts`, and the four coverage-inventory helpers `deno-checker.manifest.ts`, `deno-coverage-independent.ts`, `deno-coverage-measurement.ts`, and `gate1-loop-check.mjs` remain referenced by active bootstrap tests/manifests and must not be deleted casually):
+- **Workflow & loop check (2):** `archgate-linux-arm64-candidate.yml`, `gate1-loop-check.mjs`
+- **Critical campaign & duplication probes (2):** `critical-campaign.host.test.ts`, `duplication.probe.test.ts`
+- **Deno preparation probes & manifests (11):** `deno-checker.manifest.ts`, `deno-checker.probe.test.ts`, `deno-compile.probe.test.ts`, `deno-coverage-independent.probe.test.ts`, `deno-coverage-independent.ts`, `deno-coverage-measurement.ts`, `deno-coverage.probe.test.ts`, `deno-launch.probe.test.ts`, `deno-mutation.probe.test.ts`, `deno-operational-mutation.probe.test.ts`, `deno-startup.probe.test.ts`

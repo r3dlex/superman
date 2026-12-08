@@ -52,6 +52,11 @@
   documents, 26 code/rule/workflow files, historical records included. **This explicitly overrides
   the append-only history rule.** It moves `qualityInputsHash` (two `§` comments in `quality.ts`), so
   it lands with §5.1's `quality.ts` change: one ratchet refresh, not two.
+  **Superseded 2026-12-07 ([gate1-preparation.md](gate1-preparation.md) decision 66):** `spec/superman-v0-docs-gc10`
+  reorders `spec.md` into strict `§1`–`§17` reading order **without renumbering**, restoring the
+  append-only history rule, keeping `§N` references stable across 139 referencing files (140
+  including `spec.md`), and avoiding any `quality.ts` edit or `qualityInputsHash` refresh; §7.2
+  and §7.3 land in the same PR.
 - **§7.2.** The 34 answered §15 questions fold into the sections they decided; only #16 (R2
   account, bucket, keys) and #20 (deploy) remain in §15.
 - **§7.3.** A one-page index of `.scratch/superman-v0/` marks each document live, historical or
