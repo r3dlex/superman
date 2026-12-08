@@ -4,7 +4,7 @@
 
 **What to build:** Canonical ≤100-line `wiki-ingest` in Pocock's format, explicitly called by ≤150-line ship after each ticket (spec §6.1/§6.4). Candidate-first promotion, provenance, exact links/index and a verified PR log stay in that ticket PR; open a draft first if necessary. Judgment is skill text, deterministic checks remain the CLI.
 
-**Blocked by:** 28, 09, spec/superman-v0-wiki-gate
+**Blocked by:** 28, 09, spec/superman-v0-wiki-gate, spec/superman-v0-wiki-gate-activate
 
 **Status:** blocked
 
