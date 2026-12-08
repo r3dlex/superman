@@ -2,10 +2,19 @@
 // caller's cwd or an installed package. A source checkout and a
 // `deno compile --include schema` artifact therefore read the same relative
 // `schema/<name>.v1.json` path.
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
+import { join, resolve as resolvePath } from "node:path";
 
-type SchemaName = "config" | "lock" | "receipt" | "hook" | "vault";
+export const SCHEMA_NAMES = ["config", "hook", "lock", "receipt", "vault"] as const;
+export type SchemaName = (typeof SCHEMA_NAMES)[number];
 export type SchemaError = { pointer: string; message: string };
+export type SchemaParityResult = {
+  ok: boolean;
+  embedded: Record<string, string>;
+  onDisk: Record<string, string>;
+  issues: string[];
+};
 type Schema = Record<string, unknown>;
 
 const METADATA = new Set([
@@ -45,8 +54,68 @@ export function schemaUrl(name: SchemaName): URL {
   return new URL(`../schema/${name}.v1.json`, import.meta.url);
 }
 
+function readSchemaBytes(name: SchemaName): Buffer {
+  return readFileSync(schemaUrl(name));
+}
+
 export function readSchema(name: SchemaName): Schema {
-  return JSON.parse(readFileSync(schemaUrl(name), "utf8")) as Schema;
+  return JSON.parse(readSchemaBytes(name).toString("utf8")) as Schema;
+}
+
+function sha256Hex(bytes: Buffer): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+export function embeddedSchemaDigests(): Record<string, string> {
+  const digests: Record<string, string> = {};
+  for (const name of SCHEMA_NAMES) {
+    digests[`schema/${name}.v1.json`] = sha256Hex(readSchemaBytes(name));
+  }
+  return digests;
+}
+
+function readDiskSchemaDigest(releaseRoot: string, rel: string): { digest?: string; issue?: string } {
+  const full = join(releaseRoot, rel);
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(full);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { issue: `on-disk schema is missing: ${rel}` };
+    throw error;
+  }
+  if (stat.isSymbolicLink()) return { issue: `on-disk schema must not be a symlink: ${rel}` };
+  if (!stat.isFile()) return { issue: `on-disk schema is not a regular file: ${rel}` };
+  return { digest: sha256Hex(readFileSync(full)) };
+}
+
+export function verifyEmbeddedSchemaParity(
+  releaseRoot: string,
+  expectedEmbedded: Record<string, string> = embeddedSchemaDigests(),
+): SchemaParityResult {
+  const root = resolvePath(releaseRoot);
+  const embedded: Record<string, string> = {};
+  const onDisk: Record<string, string> = {};
+  const issues: string[] = [];
+  for (const name of SCHEMA_NAMES) {
+    const rel = `schema/${name}.v1.json`;
+    const expected = Object.hasOwn(expectedEmbedded, rel) ? expectedEmbedded[rel] : undefined;
+    if (!expected) {
+      issues.push(`embedded schema digest is missing: ${rel}`);
+      continue;
+    }
+    embedded[rel] = expected;
+    const disk = readDiskSchemaDigest(root, rel);
+    if (disk.issue) {
+      issues.push(disk.issue);
+      continue;
+    }
+    const observed = disk.digest as string;
+    onDisk[rel] = observed;
+    if (observed !== expected) {
+      issues.push(`embedded schema mismatch for ${rel}: embedded ${expected} !== on-disk ${observed}`);
+    }
+  }
+  return { ok: issues.length === 0, embedded, onDisk, issues };
 }
 
 function escapePointer(value: string): string {

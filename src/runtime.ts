@@ -4,9 +4,9 @@
 // the source form and entrypoint, and proves the Node tool host is real Node.
 // Nothing here installs, repairs, widens a grant or falls back to Node.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
-import { type ExecHost, exec, hostRuntimeIdentity, NODE_DENO_GLOBAL_PROBE } from "./exec.ts";
+import { type ExecHost, exec, hostRuntimeIdentity, hostRuntimeVersion, NODE_DENO_GLOBAL_PROBE } from "./exec.ts";
 import { asObject, text } from "./json.ts";
 
 type RuntimeDigest = { name: string; path: string; sha256: string };
@@ -14,6 +14,7 @@ type RuntimeDigest = { name: string; path: string; sha256: string };
 export type RuntimePolicy = {
   denoVersion: string;
   denoBinarySha256: string;
+  compiledBinarySha256?: string;
   nodeMajor: string;
   entrypoint?: string;
   sourceExtensions?: string[];
@@ -70,6 +71,15 @@ function sha256File(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
+function setExecutableDigest(observed: RuntimeObservation, execPath: string | undefined): void {
+  try {
+    const resolved = realpathSync(execPath as string);
+    if (statSync(resolved).isFile()) observed.executableSha256 = sha256File(resolved);
+  } catch {
+    // verifyRuntime reports the missing executable digest.
+  }
+}
+
 function sameRealPath(left: string, right: string): boolean {
   let resolvedLeft: string | undefined;
   let resolvedRight: string | undefined;
@@ -117,23 +127,32 @@ export function verifyRuntime(policy: RuntimePolicy, observed: RuntimeObservatio
   const failures: string[] = [];
   const unarmed: RuntimeCheck["unarmed"] = [];
 
+  const admittedCompiled =
+    observed.form === "compiled" && observed.standalone === true && Boolean(policy.compiledBinarySha256);
+  const expectedExeSha256 = admittedCompiled ? (policy.compiledBinarySha256 as string) : policy.denoBinarySha256;
   if (!observed.denoVersion) failures.push("deno version evidence is missing");
   else if (observed.denoVersion !== policy.denoVersion) {
     failures.push(`deno version is ${observed.denoVersion}, expected ${policy.denoVersion}`);
   }
   if (!observed.executableSha256) failures.push("deno executable digest is missing");
-  else if (observed.executableSha256 !== policy.denoBinarySha256) {
-    failures.push(`deno executable digest is ${observed.executableSha256}, expected ${policy.denoBinarySha256}`);
+  else if (observed.executableSha256 !== expectedExeSha256) {
+    failures.push(`deno executable digest is ${observed.executableSha256}, expected ${expectedExeSha256}`);
   }
-  if (observed.execPath && observed.denoBin && !sameRealPath(observed.execPath, observed.denoBin)) {
+  if (
+    !admittedCompiled &&
+    observed.execPath &&
+    observed.denoBin &&
+    !sameRealPath(observed.execPath, observed.denoBin)
+  ) {
     failures.push(`deno executable ${observed.execPath} does not match SUPERMAN_DENO_BIN ${observed.denoBin}`);
   }
-  if (!observed.v8) failures.push("deno V8 version evidence is missing");
-  if (!observed.typescript) failures.push("deno bundled TypeScript version evidence is missing");
+  if (!admittedCompiled && !observed.v8) failures.push("deno V8 version evidence is missing");
+  if (!admittedCompiled && !observed.typescript) failures.push("deno bundled TypeScript version evidence is missing");
 
   if (!observed.form || observed.form === "unknown") failures.push("runtime form is unknown");
-  else if (observed.form === "compiled") failures.push("compiled runtime identity is not admitted (ticket 33)");
-  else if (!observed.mainModule) failures.push("source runtime entrypoint is missing");
+  else if (observed.form === "compiled") {
+    if (!admittedCompiled) failures.push("compiled runtime identity is not admitted (ticket 33)");
+  } else if (!observed.mainModule) failures.push("source runtime entrypoint is missing");
   else if (
     observed.execPath &&
     (observed.mainModule === observed.execPath || observed.mainModule === `file://${observed.execPath}`)
@@ -217,17 +236,24 @@ function readPolicy(
   }
   const root = asObject(assets);
   if (!root) throw new RuntimeProbeError("tool-assets.json is missing or invalid");
+  const platformName = options.platform ?? platformKey();
   const deno = asObject(root.deno);
-  const platform = asObject(deno?.[options.platform ?? platformKey()]);
+  const platform = asObject(deno?.[platformName]);
   const denoVersion = text(deno?.version);
   const denoBinarySha256 = text(platform?.binarySha256);
   if (!denoVersion || !denoBinarySha256) throw new RuntimeProbeError("deno pin is missing from tool-assets.json");
+  const supermanRoot = asObject(root.superman);
+  const supermanEntry =
+    supermanRoot && text(supermanRoot.status) === "accepted" ? asObject(supermanRoot[platformName]) : undefined;
+  const rawCompiledSha = text(supermanEntry?.binarySha256);
+  const compiledBinarySha256 = rawCompiledSha && /^[0-9a-f]{64}$/u.test(rawCompiledSha) ? rawCompiledSha : undefined;
   const digests = declaredDigests(deno?.digests);
   const entrypoint = text(deno?.entrypoint) ?? "src/main.ts";
   return {
     policy: {
       denoVersion,
       denoBinarySha256,
+      ...(compiledBinarySha256 ? { compiledBinarySha256 } : {}),
       nodeMajor: options.nodeMajor,
       entrypoint,
       ...(digests ? { digests } : {}),
@@ -236,12 +262,40 @@ function readPolicy(
   };
 }
 
+function collectDeclaredDigests(policy: RuntimePolicy, cwd: string, observed: RuntimeObservation): void {
+  if (!policy.digests) return;
+  observed.digests = {};
+  for (const digest of policy.digests) {
+    try {
+      observed.digests[digest.name] = sha256File(resolve(cwd, digest.path));
+    } catch {
+      // verifyRuntime reports the missing digest.
+    }
+  }
+}
+
 async function probeDeno(
   policy: RuntimePolicy,
   options: RuntimeProbeOptions,
   observed: RuntimeObservation,
 ): Promise<void> {
   const denoBin = options.env.SUPERMAN_DENO_BIN;
+  let identity: ReturnType<typeof hostRuntimeIdentity>;
+  try {
+    identity = hostRuntimeIdentity(options.host);
+  } catch {
+    throw new RuntimeProbeError(denoBin ? "deno runtime identity probe failed" : "SUPERMAN_DENO_BIN is not set");
+  }
+  if (identity.standalone === true && Boolean(policy.compiledBinarySha256)) {
+    observed.mainModule = identity.mainModule;
+    observed.execPath = identity.execPath;
+    observed.standalone = true;
+    observed.form = "compiled";
+    observed.denoVersion = identity.denoVersion ?? hostRuntimeVersion();
+    setExecutableDigest(observed, identity.execPath);
+    collectDeclaredDigests(policy, options.cwd, observed);
+    return;
+  }
   if (!denoBin) throw new RuntimeProbeError("SUPERMAN_DENO_BIN is not set");
   if (!existsSync(denoBin)) throw new RuntimeProbeError(`deno runtime is missing at ${denoBin}`);
   observed.denoBin = denoBin;
@@ -253,30 +307,12 @@ async function probeDeno(
   if (version.error?.code === "ENOENT") throw new RuntimeProbeError(`deno runtime is missing at ${denoBin}`);
   if (version.error || version.status !== 0) throw new RuntimeProbeError("deno --version failed");
   Object.assign(observed, parseDenoVersion(version.stdout));
-  try {
-    observed.executableSha256 = sha256File(denoBin);
-  } catch {
-    // verifyRuntime reports the missing digest.
-  }
-  try {
-    const identity = hostRuntimeIdentity(options.host);
-    observed.mainModule = identity.mainModule;
-    observed.execPath = identity.execPath;
-    observed.standalone = identity.standalone;
-  } catch {
-    throw new RuntimeProbeError("deno runtime identity probe failed");
-  }
+  observed.mainModule = identity.mainModule;
+  observed.execPath = identity.execPath;
+  observed.standalone = identity.standalone;
   observed.form = formOf(observed.mainModule, observed.execPath, observed.standalone);
-  if (policy.digests) {
-    observed.digests = {};
-    for (const digest of policy.digests) {
-      try {
-        observed.digests[digest.name] = sha256File(resolve(options.cwd, digest.path));
-      } catch {
-        // verifyRuntime reports the missing digest.
-      }
-    }
-  }
+  setExecutableDigest(observed, observed.execPath);
+  collectDeclaredDigests(policy, options.cwd, observed);
 }
 
 async function probeNode(options: RuntimeProbeOptions, observed: RuntimeObservation): Promise<void> {

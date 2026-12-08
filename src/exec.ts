@@ -59,6 +59,7 @@ export type HostRuntimeIdentity = {
   mainModule?: string;
   execPath?: string;
   standalone?: boolean;
+  denoVersion?: string;
 };
 
 export const NODE_DENO_GLOBAL_PROBE = "typeof Deno";
@@ -82,7 +83,9 @@ export function hostRuntimeIdentity(host: ExecHost = productHost()): HostRuntime
   const rawExecPath = typeof host?.execPath === "function" ? host.execPath() : undefined;
   const execPath = typeof rawExecPath === "string" ? rawExecPath : undefined;
   const standalone = typeof host?.build?.standalone === "boolean" ? host.build.standalone : undefined;
-  return { mainModule, execPath, standalone };
+  const rawDenoVersion = (host as { version?: { deno?: unknown } } | undefined)?.version?.deno;
+  const denoVersion = typeof rawDenoVersion === "string" ? rawDenoVersion : undefined;
+  return { mainModule, execPath, standalone, denoVersion };
 }
 
 function childEnvironment(env: Record<string, string | undefined> | undefined): Record<string, string> | undefined {
