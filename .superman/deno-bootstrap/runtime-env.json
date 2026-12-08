@@ -10,6 +10,7 @@
     "LC_ALL",
     "CI",
     "RUNNER_TEMP",
+    "RUNNER_NAME",
     "RUNNER_OS",
     "RUNNER_ARCH",
     "GITHUB_ACTIONS",
@@ -23,6 +24,8 @@
     "GITHUB_SHA",
     "GITHUB_WORKSPACE",
     "GITHUB_REPOSITORY",
+    "GITHUB_RUN_ID",
+    "GITHUB_RUN_ATTEMPT",
     "HEAD_REF",
     "BASE_REF",
     "HEAD_SHA",
@@ -31,6 +34,8 @@
     "ARCHGATE_TELEMETRY",
     "TRIVY_BIN",
     "SUPERMAN_DENO_BIN",
+    "SUPERMAN_WORKFLOW",
+    "SUPERMAN_JOB",
     "COVERAGE_MODE"
   ],
   "fixed": {
