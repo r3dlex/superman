@@ -5,10 +5,10 @@
 // unchanged; the spawns go through the exec seam and the owned children are
 // cleaned up as process groups.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, matchesGlob, posix, relative } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { GateFailure, type StageScope } from "./direct-gates.ts";
 import { execFileSync } from "./exec.ts";
 import { ownedIndexSnapshot, ownedSnapshot, type ProcessEnv, runOwned } from "./replay.ts";
@@ -56,7 +56,7 @@ export type QualityScope = {
 type MutationLane = "pull-request" | "full" | "corpus";
 
 /** Pre-run slow-lane routing accounting recorded in receipts and slow-lane-required failures. */
-type SlowLaneRouting = { required: boolean; mutants: number; budget: number };
+type SlowLaneRouting = { required: boolean; mutants: number; budget: number; dryRunMs: number };
 
 function knownKeys(value: unknown, required: string[], optional: string[] = []): boolean {
   return (
@@ -199,8 +199,12 @@ function hermeticGit(root: string, gitEnv: ProcessEnv) {
 function hermeticEnvironment(temporary: string, env: ProcessEnv): ProcessEnv {
   const home = join(temporary, "home");
   mkdirSync(home);
+  const archgateBin = env.ARCHGATE_BIN?.trim();
+  const denoBin = env.SUPERMAN_DENO_BIN?.trim();
   return {
     PATH: env.PATH,
+    ...(archgateBin ? { ARCHGATE_BIN: archgateBin } : {}),
+    ...(denoBin ? { SUPERMAN_DENO_BIN: denoBin } : {}),
     HOME: home,
     TMPDIR: temporary,
     TEMP: temporary,
@@ -219,17 +223,28 @@ function hermeticEnvironment(temporary: string, env: ProcessEnv): ProcessEnv {
 
 /** One quality tool call that no lane narrower than the whole scope narrows. */
 const TOOL_CALL_MS = 120_000;
+/**
+ * Bounded safety timeout for Stryker `--dryRunOnly` mutant-counting preflight:
+ * 11 minutes, strictly above `stryker.config.json`'s declared `dryRunTimeoutMinutes`
+ * (10 min) so Stryker's clean timeout fires before `runOwned` sends `SIGKILL`.
+ * Fast pull-request lanes run it decoupled from `FAST_LANE_STRYKER_MS` (60 s);
+ * `g6-slow` deducts it from its 50-minute / 75-minute lane deadline via
+ * `Math.min(DRY_RUN_COUNT_MS, remaining)` to stay inside the 90-minute job cap.
+ */
+const DRY_RUN_COUNT_MS = 660_000;
+/** Bounded timeout for tool `--version` identity probes on loaded or contended runners. */
+const VERSION_PROBE_MS = 30_000;
 /** A whole-scope measurement: the corpus lane, a manual scoped run or an unproposed initialization. */
 const WHOLE_SCOPE_MS = 6_000_000; // 100 min, inside the nightly's 120-minute job cap
-/** An in-budget spec-kind baseline refresh in the fast pull-request lane; over-budget refreshes route to g6-slow. */
+/** An in-budget whole-scope baseline refresh or ratchet tightening in the fast pull-request lane; over-budget runs route to g6-slow. */
 const FAST_REFRESH_STRYKER_MS = 1_500_000; // 25 min, leaving the job's setup and other gates
 /** A mutation path or range selector must not carry glob or delimiter syntax. */
 const UNSUPPORTED_SELECTOR = /[,?*[\]{}!:\\\r\n]/u;
-/** The fast pull-request lane's changed-line Stryker part: the count, the measurement and any isolated replays. */
+/** The fast pull-request lane's changed-line Stryker part: the measurement and any isolated replays. */
 const FAST_LANE_STRYKER_MS = 60_000;
-/** The g6-slow lane's changed-line Stryker part, inside its 90-minute job cap. */
+/** The g6-slow lane's changed-line Stryker part (count, measure, and replays), inside its 90-minute job cap. */
 const SLOW_LANE_STRYKER_MS = 3_000_000;
-/** The g6-slow lane's whole-scope baseline refresh Stryker part, inside its 90-minute job cap. */
+/** The g6-slow lane's whole-scope baseline refresh or ratchet tightening Stryker part (count, measure, and replays), inside its 90-minute job cap. */
 const SLOW_REFRESH_STRYKER_MS = 4_500_000; // 75 min, inside g6-slow's 90-minute job cap
 
 type StrykerTimeoutOptions = {
@@ -239,29 +254,47 @@ type StrykerTimeoutOptions = {
   slowLane: boolean;
   hasBaseline: boolean;
   hasProposed: boolean;
+  hasTightening?: boolean;
 };
 
 /**
  * Pure timeout policy for quality tool invocations: computes the default call
- * bound, the optional shared pull-request Stryker lane cap, and the exact
- * timeout for each invocation. Isolated timeout replays stay capped at
- * TOOL_CALL_MS (2 min) and are deducted from any active lane deadline via
- * Math.min(TOOL_CALL_MS, remaining), failing closed before spawning when the
+ * bound, the `--dryRunOnly` preflight cap, the optional shared pull-request
+ * Stryker lane cap, and the exact timeout for each invocation.
+ * In the fast pull-request lane (`!slowLane`), Stryker `--dryRunOnly`
+ * mutant-counting preflight runs decoupled under bounded DRY_RUN_COUNT_MS
+ * (11 min, above `stryker.config.json`'s `dryRunTimeoutMinutes: 10`) without
+ * starting or deducting from the measurement lane deadline, so larger PRs on
+ * slower runners complete routing cleanly before `g6-slow` handoff. In
+ * `g6-slow` (`slowLane`), `--dryRunOnly` starts and deducts from the active
+ * 50-minute / 75-minute lane deadline while staying capped at
+ * `Math.min(DRY_RUN_COUNT_MS, remaining)` so the job preserves its 90-minute
+ * cap headroom. Whole-scope `proposed` refreshes and `ratchetTightening` runs
+ * share the refresh caps (25 min fast / 75 min slow, or WHOLE_SCOPE_MS off the
+ * pull-request lane). Isolated timeout replays stay capped at TOOL_CALL_MS
+ * (2 min) and are deducted from any active lane deadline via
+ * `Math.min(TOOL_CALL_MS, remaining)`, failing closed before spawning when the
  * lane deadline is spent (spec §5.4).
  */
+function strykerInvocationKind(args: string[]): "dry-run" | "run" | "other" {
+  if (args[0] !== "stryker" || args.includes("--version")) return "other";
+  return args.includes("--dryRunOnly") ? "dry-run" : "run";
+}
+
 export function strykerTimeoutPolicy(options: StrykerTimeoutOptions) {
-  const { gate, lane, changedLines, slowLane, hasBaseline, hasProposed } = options;
-  const wholeScope = lane === "corpus" || !hasBaseline || hasProposed;
+  const { gate, lane, changedLines, slowLane, hasBaseline, hasProposed, hasTightening = false } = options;
+  const wholeScopeRefresh = hasProposed || hasTightening;
+  const wholeScope = lane === "corpus" || !hasBaseline || wholeScopeRefresh;
   const refreshCap = slowLane ? SLOW_REFRESH_STRYKER_MS : FAST_REFRESH_STRYKER_MS;
   const defaultTimeout = !wholeScope
     ? TOOL_CALL_MS
-    : lane === "pull-request" && hasProposed
+    : lane === "pull-request" && wholeScopeRefresh
       ? refreshCap
       : WHOLE_SCOPE_MS;
-  const hasLaneDeadline = gate === "G6" && changedLines && (!wholeScope || hasProposed);
+  const hasLaneDeadline = gate === "G6" && changedLines && (!wholeScope || wholeScopeRefresh);
   const laneCap = !hasLaneDeadline
     ? undefined
-    : hasProposed
+    : wholeScopeRefresh
       ? refreshCap
       : slowLane
         ? SLOW_LANE_STRYKER_MS
@@ -269,8 +302,10 @@ export function strykerTimeoutPolicy(options: StrykerTimeoutOptions) {
   let deadlineAt: number | undefined;
   let deadlineSpent = false;
   const timeoutFor = (args: string[], replay = false, now: () => number = () => performance.now()): number => {
-    const isStrykerRun = args[0] === "stryker" && !args.includes("--version");
-    if (laneCap === undefined || !isStrykerRun) return replay ? TOOL_CALL_MS : defaultTimeout;
+    const kind = strykerInvocationKind(args);
+    if (kind === "other") return replay ? TOOL_CALL_MS : defaultTimeout;
+    if (laneCap === undefined) return kind === "dry-run" ? DRY_RUN_COUNT_MS : replay ? TOOL_CALL_MS : defaultTimeout;
+    if (kind === "dry-run" && !slowLane) return DRY_RUN_COUNT_MS;
     const current = now();
     if (deadlineAt === undefined) deadlineAt = current + laneCap;
     const remaining = Math.floor(deadlineAt - current);
@@ -281,10 +316,12 @@ export function strykerTimeoutPolicy(options: StrykerTimeoutOptions) {
         `${gate}: the pull-request lane's ${laneCap} ms Stryker deadline is spent`,
       );
     }
+    if (kind === "dry-run") return Math.min(DRY_RUN_COUNT_MS, remaining);
     return replay ? Math.min(TOOL_CALL_MS, remaining) : remaining;
   };
   return {
     defaultTimeout,
+    dryRunTimeout: DRY_RUN_COUNT_MS,
     laneCap,
     get deadlineSpent() {
       return deadlineSpent;
@@ -294,19 +331,61 @@ export function strykerTimeoutPolicy(options: StrykerTimeoutOptions) {
 }
 
 /**
+ * Per-worker TMPDIR isolation for concurrent Stryker runs.
+ *
+ * Stryker forks workers with `STRYKER_MUTATOR_WORKER=<id>`, inheriting the
+ * parent's `TMPDIR`/`TEMP`/`TMP`. Without per-worker isolation, sibling
+ * workers share one temp directory and tests that inspect `os.tmpdir()` (such
+ * as `test/gate.stageQuality.test.ts`'s `superman-snap-*` leak check) race
+ * across workers and falsely kill surviving mutants under concurrency > 1.
+ * Marking `SUPERMAN_STRYKER_WORKER_ISOLATED` with the worker id ensures the
+ * preload runs once per Stryker worker and never overrides a test's explicit
+ * `TMPDIR` on nested child processes.
+ */
+function strykerWorkerTmpEnv(temporary: string): ProcessEnv {
+  const workerTmpRoot = join(temporary, "stryker-workers");
+  mkdirSync(workerTmpRoot, { recursive: true });
+  const preload = join(temporary, "stryker-worker-tmp.mjs");
+  writeFileSync(
+    preload,
+    [
+      'import { mkdirSync } from "node:fs";',
+      'import { join } from "node:path";',
+      "const worker = process.env.STRYKER_MUTATOR_WORKER;",
+      "const base = process.env.SUPERMAN_STRYKER_WORKER_TMP_ROOT;",
+      "if (worker && base && process.env.SUPERMAN_STRYKER_WORKER_ISOLATED !== worker && /^[A-Za-z0-9._-]+$/u.test(worker)) {",
+      '  const dir = join(base, "worker-" + worker);',
+      "  mkdirSync(dir, { recursive: true });",
+      "  process.env.TMPDIR = dir;",
+      "  process.env.TEMP = dir;",
+      "  process.env.TMP = dir;",
+      "  process.env.SUPERMAN_STRYKER_WORKER_ISOLATED = worker;",
+      "}",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  return {
+    NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+    SUPERMAN_STRYKER_WORKER_TMP_ROOT: workerTmpRoot,
+  };
+}
+
+/**
  * The owned pnpm seam a quality tool runs through.
  *
  * Both scopes run their tools through this one seam, so neither can measure
  * with a different environment or a different command shape.
  */
-function qualityRunner(gate: string, runnerEnv: ProcessEnv, toolTimeout = TOOL_CALL_MS) {
+function qualityRunner(gate: string, runnerEnv: ProcessEnv, toolTimeout = TOOL_CALL_MS, strykerEnv?: ProcessEnv) {
   return async (args: string[], cwd: string, timeout = toolTimeout): Promise<string> => {
+    const env = strykerEnv && strykerInvocationKind(args) !== "other" ? { ...runnerEnv, ...strykerEnv } : runnerEnv;
     const result = await runOwned("pnpm", ["exec", ...args], {
       cwd,
-      env: runnerEnv,
+      env,
       encoding: "utf8",
       shell: false,
-      timeout: args.includes("--version") ? 10_000 : timeout,
+      timeout: args.includes("--version") ? VERSION_PROBE_MS : timeout,
       maxBuffer: 32 * 1024 * 1024,
     });
     if (result.error || result.signal || result.status !== 0)
@@ -1968,11 +2047,23 @@ export async function qualityGate(
         : { stryker: "@stryker-mutator/core/bin/stryker.js", vitest: "vitest/vitest.mjs", tsc: "typescript/bin/tsc" };
     const snapshot = ownedSnapshot(root, temporary, "candidate", headSha, gitEnv, binaries);
     const changedLines = lane === "pull-request" && pullRequestSelection === "changed-hunks";
-    // The changed-hunks pull-request lane's Stryker part — the routing count,
-    // the measurement it routes and any isolated timeout replays (spec §5.4) —
-    // shares one deadline: 60 s fast / 50 min g6-slow for changed-line runs,
-    // and 25 min fast / 75 min g6-slow for proposed baseline refreshes and
-    // first-baseline initializations. Isolated replays stay capped at
+    const tightening = Boolean(
+      baseline &&
+        proposed === undefined &&
+        candidateBaseline &&
+        candidateBaseline.mutationScore > baseline.mutationScore,
+    );
+    // The changed-hunks pull-request lane's Stryker measurement and isolated
+    // timeout replays (spec §5.4) share one deadline: 60 s fast / 50 min
+    // g6-slow for changed-line runs, and 25 min fast / 75 min g6-slow for
+    // proposed baseline refreshes, first-baseline initializations, and
+    // whole-scope ratchet tightening. In the fast lane, Stryker `--dryRunOnly`
+    // mutant-counting preflight runs decoupled under bounded DRY_RUN_COUNT_MS
+    // (11 min, above `stryker.config.json`'s `dryRunTimeoutMinutes: 10`) and is
+    // recorded in `slowLane.dryRunMs` so larger PRs route to `g6-slow` without
+    // hitting FAST_LANE_STRYKER_MS; in `g6-slow`, `--dryRunOnly` is capped at
+    // `Math.min(DRY_RUN_COUNT_MS, remaining)` and deducted from the lane cap to
+    // preserve the 90-minute job cap. Isolated replays stay capped at
     // TOOL_CALL_MS (2 min) and deduct from any active lane deadline; corpus,
     // manual scoped full runs and unproposed initializations keep
     // WHOLE_SCOPE_MS (100 min) for measurements and TOOL_CALL_MS for replays.
@@ -1983,8 +2074,10 @@ export async function qualityGate(
       slowLane: Boolean(scope.slowLane),
       hasBaseline: baseline !== undefined,
       hasProposed: proposed !== undefined,
+      hasTightening: gate === "G6" && tightening,
     });
-    const runner = qualityRunner(gate, runnerEnv, timeouts.defaultTimeout);
+    const strykerEnv = gate === "G6" ? strykerWorkerTmpEnv(temporary) : undefined;
+    const runner = qualityRunner(gate, runnerEnv, timeouts.defaultTimeout, strykerEnv);
     const execute = (args: string[], cwd = snapshot, replay = false): Promise<string> =>
       runner(args, cwd, timeouts.timeoutFor(args, replay));
     if (gate === "G6") {
@@ -2086,9 +2179,7 @@ export async function qualityGate(
           report.projectRoot !== realpathSync(snapshot) ||
           !report.files ||
           Array.isArray(report.files) ||
-          (selection
-            ? Object.keys(report.files).some((file) => !after.includes(file))
-            : JSON.stringify(Object.keys(report.files).sort()) !== JSON.stringify([...after].sort())) ||
+          Object.keys(report.files).some((file) => !after.includes(file)) ||
           report.config?.inPlace !== true ||
           report.config.force !== true ||
           report.config.incremental !== false ||
@@ -2159,7 +2250,23 @@ export async function qualityGate(
         const mutants: Record<string, unknown>[] = [];
         for (const file of after) {
           const entry = report.files[file];
-          if (entry === undefined && selection) continue; // a selected file with no mutants is omitted
+          // Only the candidate's own measurement is judged; a base measurement
+          // is compared and a replay is judged by its caller.
+          const judged = snapshot === candidateSnapshot && !replay;
+          if (entry === undefined) {
+            // Stryker 10.1.1 builds `report.files` strictly from mutant results,
+            // omitting files that produce zero mutants (e.g. type-only modules
+            // like `src/affected/types.ts`). `report.config.mutate` and the
+            // `Instrumented <N> source file(s) with <M> mutant(s)` counters
+            // still prove every file in `after` was instrumented and every
+            // mutant accounted for; a critical campaign file must still fail closed.
+            if (judged && !selection && campaign.some((span) => span.file === file))
+              throw new GateFailure(
+                "policy-refusal",
+                `${gate}: critical campaign file ${file} produced zero Stryker mutants; a spec-kind PR must redeclare it`,
+              );
+            continue;
+          }
           if (
             !knownKeys(entry, ["language", "source", "mutants"]) ||
             entry.language !== "typescript" ||
@@ -2168,9 +2275,6 @@ export async function qualityGate(
           )
             throw new GateFailure("incomplete-report", `${gate}: invalid Stryker file identity/source`);
           const shape = sourceShape(entry.source);
-          // Only the candidate's own measurement is judged; a base measurement
-          // is compared and a replay is judged by its caller.
-          const judged = snapshot === candidateSnapshot && !replay;
           const spans = judged
             ? campaign
                 .filter((span) => span.file === file)
@@ -2443,7 +2547,12 @@ export async function qualityGate(
        * same configuration and selector, run with --dryRunOnly, which
        * instruments and runs the initial test run but tests no mutant.
        */
-      const countMutants = async (snapshot: string, files: string[], selection: string[]): Promise<number> => {
+      const countMutants = async (
+        snapshot: string,
+        files: string[],
+        selection: string[],
+      ): Promise<{ mutants: number; durationMs: number }> => {
+        const began = performance.now();
         const originals = new Map(files.map((file) => [file, readFileSync(join(snapshot, file), "utf8")]));
         const output = await execute(
           [
@@ -2467,19 +2576,23 @@ export async function qualityGate(
         const counted = /Instrumented (\d+) source file\(s\) with (\d+) mutant\(s\)/u.exec(output);
         if (!counted)
           throw new GateFailure("incomplete-report", `${gate}: Stryker reported no instrumented mutant count`);
-        return Number(counted[2]);
+        return { mutants: Number(counted[2]), durationMs: Math.round(performance.now() - began) };
       };
-      // The slow lane measures an over-budget selection or baseline refresh the
-      // fast lane routed to it; an unproposed whole-scope initialization stays
-      // the fast job's.
-      const slowNotApplicable = (why: string): QualityResult => ({
+      // The slow lane measures an over-budget selection, baseline refresh or
+      // whole-scope ratchet tightening the fast lane routed to it; an
+      // unproposed whole-scope initialization stays the fast job's.
+      const slowNotApplicable = (why: string, routing?: SlowLaneRouting): QualityResult => ({
         gate,
         status: "n/a",
         reason: `slow lane: ${why}`,
-        evidence: { baseSha, headSha, qualityInputsHash, criticalCases, slowLane: { required: false } },
+        evidence: { baseSha, headSha, qualityInputsHash, criticalCases, slowLane: routing ?? { required: false } },
       });
-      const routeSlowLane = (routed: number, subject: string): { slowLane: SlowLaneRouting; skip?: QualityResult } => {
-        const routing: SlowLaneRouting = { required: routed > budget, mutants: routed, budget };
+      const routeSlowLane = (
+        routed: number,
+        subject: string,
+        dryRunMs: number,
+      ): { slowLane: SlowLaneRouting; skip?: QualityResult } => {
+        const routing: SlowLaneRouting = { required: routed > budget, mutants: routed, budget, dryRunMs };
         if (routing.required && !scope.slowLane)
           throw new GateFailure(
             "slow-lane-required",
@@ -2491,6 +2604,7 @@ export async function qualityGate(
             slowLane: routing,
             skip: slowNotApplicable(
               `${routed} instrumented mutant(s) are within the fast lane's budget of ${budget}; the fast lane measures them`,
+              routing,
             ),
           };
         return { slowLane: routing };
@@ -2506,9 +2620,10 @@ export async function qualityGate(
         let refreshSlowLane: SlowLaneRouting | undefined;
         let routed: number | undefined;
         if (changedLines) {
-          routed = await countMutants(snapshot, after, after);
+          const counted = await countMutants(snapshot, after, after);
+          routed = counted.mutants;
           const subject = baseline ? "the baseline refresh" : "the first-baseline initialization";
-          const decision = routeSlowLane(routed, subject);
+          const decision = routeSlowLane(routed, subject, counted.durationMs);
           if (decision.skip) return decision.skip;
           refreshSlowLane = decision.slowLane;
         }
@@ -2603,7 +2718,6 @@ export async function qualityGate(
         removed,
         criticalCases,
       };
-      const tightening = candidateBaseline && candidateBaseline.mutationScore > baseline.mutationScore;
       let baseSnapshot: string | undefined;
       const ownedBase = () => {
         baseSnapshot ??= ownedSnapshot(root, temporary, "base", baseSha, gitEnv, binaries);
@@ -2706,20 +2820,32 @@ export async function qualityGate(
         return false;
       };
       let instrumented = 0;
+      let tighteningInstrumented = 0;
       if (changedLines) {
         // Routing happens before any measurement: the exact instrumented
-        // count of every Stryker run the lane would make — the selection, and
-        // each critical module it measures at candidate and at base — from
-        // the same configuration, decides the lane.
-        instrumented = selection.length ? await countMutants(snapshot, selected, selection) : 0;
+        // count of every Stryker run the lane would make — the selection,
+        // each critical module it measures at candidate and at base, and any
+        // whole-scope ratchet tightening — from the same configuration,
+        // decides the lane.
+        let dryRunMs = 0;
+        const count = async (target: string, files: string[], sel: string[]): Promise<number> => {
+          const result = await countMutants(target, files, sel);
+          dryRunMs += result.durationMs;
+          return result.mutants;
+        };
+        instrumented = selection.length ? await count(snapshot, selected, selection) : 0;
         const criticalBase = measuredCritical.filter((module) => before.includes(module));
-        const routed =
-          instrumented +
-          (measuredCritical.length ? await countMutants(snapshot, measuredCritical, measuredCritical) : 0) +
-          (criticalBase.length ? await countMutants(ownedBase(), criticalBase, criticalBase) : 0);
+        const criticalCandidateCount = measuredCritical.length
+          ? await count(snapshot, measuredCritical, measuredCritical)
+          : 0;
+        const criticalBaseCount = criticalBase.length ? await count(ownedBase(), criticalBase, criticalBase) : 0;
+        tighteningInstrumented = tightening ? await count(snapshot, after, after) : 0;
+        const routed = instrumented + criticalCandidateCount + criticalBaseCount + tighteningInstrumented;
         // g6-slow measures only what the fast lane routed to it; a change
         // the budget covers, a critical-case-only change included, is n/a.
-        const decision = routeSlowLane(routed, "the lane");
+        const subject =
+          tightening && !selection.length && !measuredCritical.length ? "the ratchet tightening" : "the lane";
+        const decision = routeSlowLane(routed, subject, dryRunMs);
         slowLane = decision.slowLane;
         if (decision.skip) return decision.skip;
       }
@@ -2825,7 +2951,12 @@ export async function qualityGate(
       }
       const initialization =
         !changedLines && added.length ? summarizeReceiptMeasurement(await mutate(snapshot, added)) : undefined;
-      const ratchetTightening = tightening ? summarizeReceiptMeasurement(await mutate(snapshot, after)) : undefined;
+      let ratchetTightening: Measurement | undefined;
+      if (tightening) {
+        const measured = await mutate(snapshot, after);
+        if (changedLines) assertInstrumentedCount(measured, tighteningInstrumented);
+        ratchetTightening = summarizeReceiptMeasurement(measured);
+      }
       if (ratchetTightening && candidateBaseline && ratchetTightening.mutationScore < candidateBaseline.mutationScore)
         throw new GateFailure(
           "policy-refusal",
@@ -2833,7 +2964,9 @@ export async function qualityGate(
         );
       const reason = changedLines
         ? !comparison?.blocking
-          ? "no mutant overlaps an added line; the changed files are measured and recorded"
+          ? tightening && !comparison
+            ? "whole-repo mutation ratchet tightening measured"
+            : "no mutant overlaps an added line; the changed files are measured and recorded"
           : "changed files and new files measured whole; every mutant on an added line killed or resolved"
         : added.length
           ? "equivalent existing scope nonregressing; new files have measured initialization"

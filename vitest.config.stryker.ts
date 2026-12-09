@@ -9,13 +9,15 @@ class FastestFirst extends BaseSequencer {
     const result = (spec: TestSpecification) => cache.getTestSpecificationResult(spec);
     const size = (spec: TestSpecification) =>
       cache.getFileStats(spec.project.name + ":" + spec.moduleId.slice(root.length + 1))?.size ?? Infinity;
-    const failed = (spec: TestSpecification) => (result(spec)?.failed ? 0 : 1);
-    const duration = (spec: TestSpecification) => result(spec)?.duration ?? Infinity;
+    const duration = (spec: TestSpecification) => {
+      const value = result(spec)?.duration;
+      if (value === undefined) return Infinity;
+      return value < 50 ? 0 : value;
+    };
     return files
       .slice()
       .sort(
         (a, b) =>
-          failed(a) - failed(b) ||
           duration(a) - duration(b) ||
           size(a) - size(b) ||
           (a.moduleId < b.moduleId ? -1 : a.moduleId > b.moduleId ? 1 : 0),
