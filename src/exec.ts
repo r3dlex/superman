@@ -72,6 +72,25 @@ export type HostRuntimeVersions = {
 
 export const NODE_DENO_GLOBAL_PROBE = "typeof Deno";
 
+const ALL_DENO_PERMISSIONS = ["read", "write", "env", "run", "net", "ffi", "sys"] as const;
+type DenoPermissions = { querySync(desc: { name: string }): { state?: string } };
+
+/**
+ * Probes whether the Deno host was launched with blanket permissions (all seven
+ * permission classes granted simultaneously). Returns `undefined` when not
+ * running under a Deno host exposing `Deno.permissions.querySync`.
+ */
+export function hostRuntimeAllowAll(): boolean | undefined {
+  let granted: boolean | undefined;
+  try {
+    const perms = (globalThis as unknown as { Deno: { permissions: DenoPermissions } }).Deno.permissions;
+    granted = ALL_DENO_PERMISSIONS.every((name) => perms.querySync({ name })?.state === "granted");
+  } catch {
+    // Missing or throwing Deno.permissions leaves granted undefined.
+  }
+  return granted;
+}
+
 function productHost(): ExecHost {
   return (globalThis as unknown as { Deno: ExecHost }).Deno;
 }

@@ -6,6 +6,7 @@ import {
   type ExecOptions,
   exec,
   execText,
+  hostRuntimeAllowAll,
   hostRuntimeIdentity,
   hostRuntimeVersion,
   runOwned,
@@ -630,4 +631,52 @@ test("sanitizeChildToolEnv strips outer CI, runner, git, and superman identity v
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_OPTIONAL_LOCKS: "0",
   });
+});
+
+test("hostRuntimeAllowAll probes all seven Deno permission classes safely", () => {
+  const runtime = globalThis as { Deno?: unknown };
+  const before = runtime.Deno;
+  try {
+    runtime.Deno = undefined;
+    expect(hostRuntimeAllowAll()).toBeUndefined();
+    runtime.Deno = {};
+    expect(hostRuntimeAllowAll()).toBeUndefined();
+    runtime.Deno = { permissions: { querySync: "not-a-fn" } };
+    expect(hostRuntimeAllowAll()).toBeUndefined();
+
+    // Receiver binding and all-7-granted check
+    const permsObj = {
+      tag: "receiver-ok",
+      querySync(this: { tag?: string }, desc: { name: string }) {
+        if (this?.tag !== "receiver-ok") throw new Error("lost receiver");
+        return { state: desc.name ? "granted" : "denied" };
+      },
+    };
+    runtime.Deno = { permissions: permsObj };
+    expect(hostRuntimeAllowAll()).toBe(true);
+
+    // Every single one of the 7 permission names being non-granted returns false
+    for (const denied of ["read", "write", "env", "run", "net", "ffi", "sys"]) {
+      runtime.Deno = {
+        permissions: {
+          querySync: ({ name }: { name: string }) => ({ state: name === denied ? "prompt" : "granted" }),
+        },
+      };
+      expect(hostRuntimeAllowAll(), denied).toBe(false);
+    }
+
+    // Nullish descriptor result returns false; thrown error returns undefined
+    runtime.Deno = { permissions: { querySync: () => undefined } };
+    expect(hostRuntimeAllowAll()).toBe(false);
+    runtime.Deno = {
+      permissions: {
+        querySync: () => {
+          throw new Error("boom");
+        },
+      },
+    };
+    expect(hostRuntimeAllowAll()).toBeUndefined();
+  } finally {
+    runtime.Deno = before;
+  }
 });

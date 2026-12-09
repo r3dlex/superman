@@ -23,6 +23,12 @@ import {
 import { branchTemplate } from "./glob.ts";
 import { createIdentity } from "./identity.ts";
 import { asObject } from "./json.ts";
+import { evaluateExecutionIdentities } from "./mergeReady/executionIdentities.ts";
+import { evaluateMutationAudit, type MutationAuditOutcome } from "./mergeReady/mutationAudit.ts";
+import { evaluateForgePathPolicy } from "./mergeReady/pathPolicy.ts";
+import { loadProtectedPolicyBundle } from "./mergeReady/policyLoader.ts";
+import { evaluateRuntimeIdentities } from "./mergeReady/runtimeIdentity.ts";
+import type { ForgeJob, ForgeRunSummary, PairedJobReceipt, RequiredCheckSpec } from "./mergeReady/types.ts";
 import { receiptDirectory, writeReceipt } from "./receipt.ts";
 
 export type MergeReadyOptions = {
@@ -44,7 +50,7 @@ type CheckIdentity = {
   checkRunId: number;
 };
 /** What the checks observed, for the receipt: the producing jobs and the tested integration. */
-type Evidence = { checks: CheckIdentity[]; testedBase?: string; testedMerge?: string };
+type Evidence = { checks: CheckIdentity[]; paired: PairedJobReceipt[]; testedBase?: string; testedMerge?: string };
 type Context = ForgeContext & { evidence: Evidence; clock: { started: number; now: () => number } };
 type Pull = {
   state?: string;
@@ -54,11 +60,13 @@ type Pull = {
   draft?: boolean;
   mergeable?: boolean | null;
   mergeable_state?: string;
+  changed_files?: number;
 };
-type RequiredCheck = { workflow: string; job: string; app: string };
-type Run = { id: number; path: string; head_branch: string; run_number: number; run_attempt: number };
+type RequiredCheck = RequiredCheckSpec;
+type Run = ForgeRunSummary;
 /** A job as its run's latest attempt lists it; a job a re-run carried over keeps its own start and end. */
-type Job = { id: number; name: string; conclusion: string | null; started_at: string; completed_at: string | null };
+type Job = ForgeJob;
+type JudgedJob = { check: RequiredCheck; job: Job };
 /** A CI receipt as an artifact carried it: untrusted JSON. */
 type CiReceipt = Carried["receipt"];
 type ResultEntry = { gate?: unknown; status?: unknown; reason?: unknown };
@@ -66,7 +74,14 @@ type Base = { branch: string; sha: string };
 /** What CI's evidence is judged against: the PR now, its head's runs and the current base. */
 type Integration = { pull: Pull; runs: Run[]; base: Base };
 /** What merge-ready concluded about the PR: its reasons to refuse, and what the receipt records. */
-type Admission = { pull: Pull; approval?: Review; base: Base; reasons: string[]; strict: boolean };
+type Admission = {
+  pull: Pull;
+  approval?: Review;
+  base: Base;
+  reasons: string[];
+  strict: boolean;
+  mutationAudit: MutationAuditOutcome;
+};
 type PrKind = "spec" | "ticket" | "chore";
 
 // A gate's non-failing outcome statuses (spec §5.5), with the ci stage's slow-lane deferral (decision 52).
@@ -74,23 +89,17 @@ const PASSING_OUTCOMES: ReadonlySet<unknown> = new Set(["pass", "n/a", "unarmed"
 const REASON_REQUIRED: ReadonlySet<unknown> = new Set(["n/a", "unarmed", "deferred"]);
 // §5.4's chore kinds are patterns, not configured templates.
 const CHORE = /^chore\/(?:skills|wiki)-[A-Za-z0-9._-]+$/u;
-// Until ticket 38 lands, merge-ready lists its scope (spec §9.2's build order, decision 59).
-const NOT_CHECKED = [
-  "condition 5's path policy recomputed from the forge",
-  "the execution identities with complete quality accounting",
-  "the runtime identities",
-  "the mutation-audit consequences",
-];
 const SCOPE =
-  "merge-ready: checked §9.2 conditions 1–4 and 6 and condition 5's PR-kind check; audit checks condition 7 after the merge\n" +
-  `merge-ready: ticket 38 adds the rest, so check these by hand: ${NOT_CHECKED.slice(0, -1).join(", ")} and ${NOT_CHECKED.at(-1)}\n`;
+  "merge-ready: checked §9.2 conditions 1–6, execution identities, runtime identities, quality accounting, and mutation-audit consequences; audit checks condition 7 after the merge\n";
 // The receipt's results: each judged §9.2 condition and the prefix its reasons carry.
 const CONDITIONS: [string, string][] = [
   ["§9.2 condition 1", "condition 1:"],
   ["§9.2 condition 3", "condition 3:"],
   ["§9.2 condition 4", "condition 4:"],
-  ["§9.2 condition 5 (PR kind)", "condition 5:"],
+  ["§9.2 condition 5", "condition 5:"],
   ["§9.2 condition 6", "condition 6:"],
+  ["§5.5/§8 execution identities", "execution identity:"],
+  ["§5.10 runtime identities", "runtime identity:"],
 ];
 
 function pullAuthor(pull: Pull): string {
@@ -213,7 +222,7 @@ async function jobReasons(context: Context, run: Run, required: RequiredCheck[])
     `run ${run.id}'s jobs`,
   );
   const reasons: string[] = [];
-  const judged: Job[] = [];
+  const judged: JudgedJob[] = [];
   for (const check of required) {
     const named = jobs.filter((entry) => entry.name === check.job);
     if (named.length === 0)
@@ -223,7 +232,7 @@ async function jobReasons(context: Context, run: Run, required: RequiredCheck[])
         reasons.push(`condition 4: required job ${check.job} concluded ${job.conclusion}, not success`);
       } else {
         reasons.push(...(await producerReasons(context, run, job, check)));
-        judged.push(job);
+        judged.push({ check, job });
       }
     }
   }
@@ -375,31 +384,53 @@ async function mergeReasons(context: Context, receipt: CiReceipt, pull: Pull, ba
   return reasons;
 }
 
+type CarriedUpload = { artifact: string; uploaded: RunArtifact; receipts: CiReceipt[] };
+
 /**
  * Maximum 1:1 matching of required jobs to distinct uploaded receipt artifacts
  * active during each job: one artifact uploaded during overlapping matrix jobs
- * can satisfy at most one job.
+ * can satisfy at most one job, preferring artifacts whose receipt names that job.
  */
-function unmatchedJobs(jobs: Job[], artifacts: RunArtifact[]): Job[] {
+function matchJobsToUploads(
+  judged: JudgedJob[],
+  uploads: CarriedUpload[],
+): { unmatched: Job[]; pairs: { judged: JudgedJob; upload: CarriedUpload }[] } {
   const matched = new Map<number, number>();
-  const assign = (jobIndex: number, visited: Set<number>): boolean => {
-    const job = jobs[jobIndex];
-    for (const [artifactIndex, artifact] of artifacts.entries()) {
-      if (visited.has(artifactIndex) || !ranDuring(job, artifact)) continue;
-      visited.add(artifactIndex);
-      const owner = matched.get(artifactIndex);
-      if (owner === undefined || assign(owner, visited)) {
-        matched.set(artifactIndex, jobIndex);
+  const matchedJobs = new Set<number>();
+  const assign = (jobIndex: number, visited: Set<number>, preferredOnly: boolean): boolean => {
+    const job = judged[jobIndex].job;
+    const candidates = [...uploads.entries()].filter(
+      ([uploadIndex, upload]) =>
+        !visited.has(uploadIndex) &&
+        ranDuring(job, upload.uploaded) &&
+        (!preferredOnly || upload.receipts.some((r) => asObject(r.executionIdentity)?.job === job.name)),
+    );
+    for (const [uploadIndex] of candidates) {
+      if (matched.has(uploadIndex)) continue;
+      matched.set(uploadIndex, jobIndex);
+      return true;
+    }
+    for (const [uploadIndex] of candidates) {
+      if (assign(matched.get(uploadIndex) as number, new Set([...visited, uploadIndex]), preferredOnly)) {
+        matched.set(uploadIndex, jobIndex);
         return true;
       }
     }
     return false;
   };
-  const missing: Job[] = [];
-  for (const [jobIndex, job] of jobs.entries()) {
-    if (!assign(jobIndex, new Set())) missing.push(job);
+  for (const [jobIndex] of judged.entries()) {
+    if (assign(jobIndex, new Set(), true)) matchedJobs.add(jobIndex);
   }
-  return missing;
+  const unmatched: Job[] = [];
+  for (const [jobIndex, entry] of judged.entries()) {
+    if (matchedJobs.has(jobIndex)) continue;
+    if (!assign(jobIndex, new Set(), false)) unmatched.push(entry.job);
+  }
+  const pairs: { judged: JudgedJob; upload: CarriedUpload }[] = [];
+  for (const [uploadIndex, jobIndex] of matched.entries()) {
+    pairs.push({ judged: judged[jobIndex], upload: uploads[uploadIndex] });
+  }
+  return { unmatched, pairs };
 }
 
 /**
@@ -408,7 +439,13 @@ function unmatchedJobs(jobs: Job[], artifacts: RunArtifact[]): Job[] {
  * newest of each name, so an upload no judged job was running for is another
  * attempt's and no evidence.
  */
-async function evidenceReasons(context: Context, run: Run, jobs: Job[], integration: Integration) {
+async function evidenceReasons(
+  context: Context,
+  workflow: string,
+  run: Run,
+  judged: JudgedJob[],
+  integration: Integration,
+) {
   const artifacts = await runArtifacts(context, run.id);
   // GitHub lists the newest upload of a name first, the one gh downloads.
   const newestByName = new Map<string, RunArtifact>();
@@ -417,7 +454,7 @@ async function evidenceReasons(context: Context, run: Run, jobs: Job[], integrat
   }
   const candidateByName = new Map<string, RunArtifact>();
   for (const artifact of newestByName.values()) {
-    if (jobs.some((job) => ranDuring(job, artifact))) candidateByName.set(artifact.name, artifact);
+    if (judged.some(({ job }) => ranDuring(job, artifact))) candidateByName.set(artifact.name, artifact);
   }
   const carried = (await carriedReceipts(context, run.id, [...candidateByName.keys()])).flatMap(
     ({ artifact, receipt }) => {
@@ -425,10 +462,26 @@ async function evidenceReasons(context: Context, run: Run, jobs: Job[], integrat
       return uploaded ? [{ artifact, uploaded, receipt }] : [];
     },
   );
-  const distinctUploads = [...new Map(carried.map(({ artifact, uploaded }) => [artifact, uploaded])).values()];
-  const reasons = unmatchedJobs(jobs, distinctUploads).map(
-    (job) => `condition 4: required job ${job.name} uploaded no CI receipt while it ran`,
-  );
+  const uploadsByName = new Map<string, CarriedUpload>();
+  for (const { artifact, uploaded, receipt } of carried) {
+    const existing = uploadsByName.get(artifact);
+    if (existing) existing.receipts.push(receipt);
+    else uploadsByName.set(artifact, { artifact, uploaded, receipts: [receipt] });
+  }
+  const { unmatched, pairs } = matchJobsToUploads(judged, [...uploadsByName.values()]);
+  for (const { judged: entry, upload } of pairs) {
+    for (const receipt of upload.receipts) {
+      context.evidence.paired.push({
+        workflow,
+        check: entry.check,
+        run,
+        job: entry.job,
+        artifact: upload.artifact,
+        receipt,
+      });
+    }
+  }
+  const reasons = unmatched.map((job) => `condition 4: required job ${job.name} uploaded no CI receipt while it ran`);
   const checkedMerges = new Set<string>();
   for (const { receipt } of carried) {
     reasons.push(...bindingReasons(receipt, run, integration.pull), ...outcomeReasons(receipt, run));
@@ -450,7 +503,7 @@ async function workflowReasons(context: Context, workflow: string, checks: Requi
   if (!run) return [`condition 4: no ${workflow} run tested the head ${pull.head.sha} on ${pull.head.ref}`];
   const { reasons, judged } = await jobReasons(context, run, checks);
   if (judged.length === 0) return reasons;
-  return [...reasons, ...(await evidenceReasons(context, run, judged, integration))];
+  return [...reasons, ...(await evidenceReasons(context, workflow, run, judged, integration))];
 }
 
 /**
@@ -504,12 +557,53 @@ async function check(config: SupermanConfig, context: Context, number: string): 
   ];
   const checks = config.forge.requiredChecks as RequiredCheck[];
   const base = { branch: config.forge.baseBranch, sha: branch.commit.sha };
+  const kinds = prKinds(config, pull.head.ref);
+  const prKind = kinds.length === 1 ? kinds[0] : undefined;
+  let ticketKind: "behavior" | "refactor" | "knowledge" | undefined;
+  let changedFiles: string[] = [];
+  if (prKind) {
+    const pathPolicy = await evaluateForgePathPolicy({
+      config,
+      context,
+      prNumber: number,
+      branch: pull.head.ref,
+      prKind,
+      baseSha: base.sha,
+      headSha: pull.head.sha,
+      expectedChangedFiles: pull.changed_files,
+    });
+    reasons.push(...pathPolicy.reasons);
+    ticketKind = pathPolicy.ticketKind;
+    changedFiles = pathPolicy.changedFiles;
+  }
   for (const workflow of new Set(checks.map((entry) => entry.workflow))) {
     const required = checks.filter((entry) => entry.workflow === workflow);
     reasons.push(...(await workflowReasons(context, workflow, required, { pull, runs, base })));
   }
+  const bundle = await loadProtectedPolicyBundle(context, base.sha);
+  const execCheck = evaluateExecutionIdentities({
+    bundle,
+    prKind,
+    ticketKind,
+    paired: context.evidence.paired,
+  });
+  reasons.push(...execCheck.reasons);
+  reasons.push(
+    ...evaluateRuntimeIdentities({
+      bundle,
+      paired: context.evidence.paired,
+      legPlatforms: execCheck.legPlatforms,
+    }),
+  );
+  const mutationAudit = evaluateMutationAudit({
+    bundle,
+    approvers: config.identity.approvers,
+    nowMs: context.clock.started,
+    changedFiles,
+  });
+  reasons.push(...mutationAudit.reasons);
   const approval = latestApproverReview(reviews, config.identity.approvers);
-  return { pull, approval, base, reasons, strict: await strictBase(context, config.forge.baseBranch) };
+  return { pull, approval, base, reasons, strict: await strictBase(context, config.forge.baseBranch), mutationAudit };
 }
 
 /** The merge-ready receipt (spec §5.5): one result per judged condition, the evidence and the listed scope. */
@@ -520,7 +614,7 @@ async function writeMergeReadyReceipt(config: SupermanConfig, context: Context, 
     context.host,
   );
   if (gitPath.error || gitPath.status !== 0) throw new ToolFailure("cannot resolve the receipt location");
-  const { pull, approval, base, reasons, strict } = admission;
+  const { pull, approval, base, reasons, strict, mutationAudit } = admission;
   const { started, now } = context.clock;
   const evidence = context.evidence;
   const path = resolve(
@@ -529,6 +623,12 @@ async function writeMergeReadyReceipt(config: SupermanConfig, context: Context, 
   );
   const approved = approval?.state === "APPROVED" ? approval : undefined;
   const kinds = prKinds(config, pull.head.ref);
+  const mutationResult =
+    mutationAudit.status === "n/a"
+      ? { gate: "§5.4 mutation audit", status: "n/a" as const, reason: mutationAudit.reason }
+      : mutationAudit.status === "fail"
+        ? { gate: "§5.4 mutation audit", status: "fail" as const, reason: mutationAudit.reasons.join("; ") }
+        : { gate: "§5.4 mutation audit", status: "pass" as const };
   writeReceipt(path, {
     kind: "merge-ready",
     repo: context.repo,
@@ -537,12 +637,15 @@ async function writeMergeReadyReceipt(config: SupermanConfig, context: Context, 
     headSha: pull.head.sha,
     ...(SHA_PATTERN.test(evidence.testedBase ?? "") ? { baseSha: evidence.testedBase } : {}),
     ...(SHA_PATTERN.test(evidence.testedMerge ?? "") ? { testedMergeSha: evidence.testedMerge } : {}),
-    results: CONDITIONS.map(([gate, prefix]) => {
-      const failed = reasons.filter((reason) => reason.startsWith(prefix));
-      return failed.length
-        ? { gate, status: "fail" as const, reason: failed.join("; ") }
-        : { gate, status: "pass" as const };
-    }),
+    results: [
+      ...CONDITIONS.map(([gate, prefix]) => {
+        const failed = reasons.filter((reason) => reason.startsWith(prefix));
+        return failed.length
+          ? { gate, status: "fail" as const, reason: failed.join("; ") }
+          : { gate, status: "pass" as const };
+      }),
+      mutationResult,
+    ],
     mergeReady: {
       pr: Number(number),
       author: pullAuthor(pull),
@@ -550,7 +653,6 @@ async function writeMergeReadyReceipt(config: SupermanConfig, context: Context, 
       currentBaseSha: base.sha,
       baseFreshness: strict ? "strict" : "best-effort",
       checks: evidence.checks,
-      notChecked: { until: "ticket 38", checks: NOT_CHECKED },
     },
     startedAt: new Date(started).toISOString(),
     durationMs: Math.max(0, Math.round(now() - started)),
@@ -568,7 +670,7 @@ export async function runMergeReady(options: MergeReadyOptions): Promise<MergeRe
     host: options.host,
     env: options.env ?? process.env,
     repo: loaded.config.forge.repo,
-    evidence: { checks: [] },
+    evidence: { checks: [], paired: [] },
     clock: { started: now(), now },
   };
   try {

@@ -1706,6 +1706,8 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
         expect(defaultEnvRes.runtimeIdentity).toEqual({
           host: "deno",
           version: "2.9.8",
+          denoVersion: "2.9.8",
+          channel: "stable",
           nodeCompat: process.versions.node,
         });
         expect(defaultEnvRes.executionIdentity.leg).toBe(`${process.platform}-${process.arch}`);
@@ -3859,7 +3861,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(multiPass.declarations).toEqual([
       { gate: "G12", stage: "ci", leg: "linux-x64", status: "unarmed", reason: "wiki ticket 28" },
     ]);
-    expect(multiPass.tools).toEqual({ G10: "2.4.10" });
+    expect(multiPass.tools).toEqual({ biome: "2.4.10" });
     expect(Object.hasOwn(multiPass.tools, "G4")).toBe(false);
     expect(multiPass.stdout).toBe("G10: pass\nG12: unarmed\nG4: pass\n");
     expect(multiPass.stderr).toBe("");
