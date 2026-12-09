@@ -63,6 +63,7 @@
     "coverage": { "type": "object", "additionalProperties": true },
     "quality": { "type": "object", "additionalProperties": true },
     "broadAudit": { "type": "object", "additionalProperties": true },
+    "affected": { "$ref": "#/$defs/affected" },
     "annotations": {
       "type": "array",
       "items": { "type": "string", "minLength": 1 }
@@ -75,6 +76,233 @@
     "sha": {
       "type": "string",
       "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+    },
+    "affectedForceFullGroup": {
+      "type": "string",
+      "enum": [
+        "policy",
+        "lock-toolchain",
+        "root-build",
+        "provider-global",
+        "deno-runtime",
+        "unclaimed",
+        "shallow-clone",
+        "provider-error",
+        "base-branch-push",
+        "affected-disabled",
+        "safety-ledger",
+        "configured-force-full",
+        "unknown-ownership"
+      ]
+    },
+    "affectedForceFullTrigger": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["group", "reason"],
+      "properties": {
+        "group": { "$ref": "#/$defs/affectedForceFullGroup" },
+        "file": { "type": "string", "minLength": 1 },
+        "provider": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    },
+    "affected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "base",
+        "head",
+        "snapshotHash",
+        "modelHash",
+        "changedFiles",
+        "providers",
+        "targets",
+        "forceFull",
+        "typecheckFallback",
+        "safetyLedger",
+        "execution",
+        "runtimeIdentity",
+        "criticalAcceptance"
+      ],
+      "properties": {
+        "mode": { "type": "string", "enum": ["affected", "full"] },
+        "base": { "type": "string", "minLength": 1 },
+        "head": { "type": "string", "minLength": 1 },
+        "testedMergeSha": { "$ref": "#/$defs/sha" },
+        "evaluatedSha": { "type": "string", "minLength": 1 },
+        "snapshotHash": { "type": "string", "pattern": "^sha256-[a-f0-9]{64}$" },
+        "modelHash": { "type": "string", "pattern": "^sha256-[a-f0-9]{64}$" },
+        "changedFiles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "status"],
+            "properties": {
+              "path": { "type": "string", "minLength": 1 },
+              "status": { "type": "string", "enum": ["A", "M", "D", "R", "C", "T", "U", "X"] },
+              "oldPath": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "version", "precision", "confidence"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "version": { "type": "string", "minLength": 1 },
+              "precision": { "type": "string", "enum": ["file", "package", "project"] },
+              "confidence": { "type": "string", "enum": ["exact", "heuristic"] },
+              "status": { "type": "string", "enum": ["ok", "error"] },
+              "error": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "provider", "kind", "files", "reasons", "commands", "identities"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "provider": { "type": "string", "minLength": 1 },
+              "kind": { "type": "string", "enum": ["ordinary", "cli-process", "bootstrap-process"] },
+              "files": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "reasons": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "commands": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "test": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+                  "typecheck": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+                }
+              },
+              "identities": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "test": { "type": "string", "pattern": "^sha256-[a-f0-9]{64}$" },
+                  "typecheck": { "type": "string", "pattern": "^sha256-[a-f0-9]{64}$" }
+                }
+              },
+              "runtimeAssets": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "nonImportInputs": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+            }
+          }
+        },
+        "forceFull": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["group", "reason", "triggers"],
+              "properties": {
+                "group": { "$ref": "#/$defs/affectedForceFullGroup" },
+                "file": { "type": "string", "minLength": 1 },
+                "provider": { "type": "string", "minLength": 1 },
+                "reason": { "type": "string", "minLength": 1 },
+                "triggers": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "$ref": "#/$defs/affectedForceFullTrigger" }
+                }
+              }
+            }
+          ]
+        },
+        "typecheckFallback": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["reason", "command"],
+              "properties": {
+                "reason": { "type": "string", "minLength": 1 },
+                "command": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+              }
+            }
+          ]
+        },
+        "safetyLedger": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["state", "selectionMissRate", "cacheQuarantines"],
+          "properties": {
+            "state": { "type": "string", "enum": ["on", "off", "quarantined", "missing", "untrustworthy"] },
+            "selectionMissRate": { "type": ["number", "null"] },
+            "cacheQuarantines": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "reason": { "type": "string", "minLength": 1 }
+          }
+        },
+        "execution": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "selectionMode",
+            "cacheReuseAllowed",
+            "uncachedFullRequired",
+            "completeScopeGates",
+            "freshOnlyGates"
+          ],
+          "properties": {
+            "selectionMode": { "type": "string", "enum": ["affected", "full"] },
+            "cacheReuseAllowed": { "type": "boolean" },
+            "uncachedFullRequired": { "type": "boolean" },
+            "completeScopeGates": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "freshOnlyGates": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "reason": { "type": "string", "minLength": 1 }
+          }
+        },
+        "runtimeIdentity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["engine", "version", "channel", "form", "inputHashes"],
+          "properties": {
+            "engine": { "type": "string", "enum": ["deno", "node"] },
+            "version": { "type": "string", "minLength": 1 },
+            "channel": { "type": "string", "minLength": 1 },
+            "form": { "type": "string", "enum": ["source", "compiled"] },
+            "executableHash": { "type": "string", "minLength": 1 },
+            "nodeToolHostVersion": { "type": "string", "minLength": 1 },
+            "inputHashes": {
+              "type": "object",
+              "additionalProperties": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "criticalAcceptance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["outsideOrdinarySelection", "cacheReuseAllowed", "policyProtected", "cases"],
+          "properties": {
+            "outsideOrdinarySelection": { "const": true },
+            "cacheReuseAllowed": { "const": false },
+            "policyProtected": { "const": true },
+            "cases": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "module", "case", "runner", "reason"],
+                "properties": {
+                  "id": { "type": "string", "minLength": 1 },
+                  "module": { "type": "string", "minLength": 1 },
+                  "case": { "type": "string", "minLength": 1 },
+                  "runner": { "type": "string", "enum": ["vitest", "node-test"] },
+                  "reason": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          }
+        }
+      }
     },
     "mergeReady": {
       "type": "object",

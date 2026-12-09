@@ -1,4 +1,5 @@
 /** Answers the CLI's arguments with an exit code from spec §5.2 and the text of both streams. */
+import { runAffectedCommand } from "./affected/cli.ts";
 import { parseSince, runAudit } from "./audit.ts";
 import { runClaim } from "./claim.ts";
 import { init } from "./commands/init.ts";
@@ -24,7 +25,7 @@ export type RunOptions = {
 export type RunResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
 
 const USAGE =
-  "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--broad-audit] [--release-revision <sha>] | next | claim <ticket> [--release|--reclaim] | skills sync [--harness claude|codex|opencode] [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
+  "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--affected] [--broad-audit] [--release-revision <sha>] | affected [--base <ref>] [--staged] [--json] | next | claim <ticket> [--release|--reclaim] | skills sync [--harness claude|codex|opencode] [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
 const DAY = 86_400_000;
 
 async function guarded(label: string, action: () => Promise<RunResult>): Promise<RunResult> {
@@ -156,6 +157,7 @@ type StageFlags = {
   gate?: string;
   receipt?: string;
   mutationLane?: "fast" | "slow";
+  affected?: boolean;
   broadAudit?: boolean;
   releaseRevision?: string;
   error?: string;
@@ -208,9 +210,14 @@ function parseStageFlags(stage: GateStage, rest: readonly string[]): StageFlags 
       continue;
     }
     if (token === "--affected") {
-      return stage === "nightly"
-        ? { error: "gate nightly: --affected is forbidden on nightly; nightly always runs uncached full checks\n" }
-        : undefined;
+      if (stage === "nightly") {
+        return {
+          error: "gate nightly: --affected is forbidden on nightly; nightly always runs uncached full checks\n",
+        };
+      }
+      if (parsed.affected !== undefined) return undefined;
+      parsed.affected = true;
+      continue;
     }
     if (token === "--broad-audit" && stage === "nightly" && parsed.broadAudit === undefined) {
       parsed.broadAudit = true;
@@ -242,6 +249,7 @@ function dispatchGate(args: readonly string[], options: RunOptions): Promise<Run
         gate: parsed.gate,
         receipt: parsed.receipt,
         mutationLane: parsed.mutationLane,
+        affected: parsed.affected,
         broadAudit: parsed.broadAudit,
         releaseRevision: parsed.releaseRevision,
         host: options.host,
@@ -269,6 +277,11 @@ export async function run(args: readonly string[], options: RunOptions = { cwd: 
   if (command === "pr" && args[1] === "open") return dispatchPrOpen(args.slice(2), options);
   if (command === "claim") return dispatchClaim(args.slice(1), options);
   if (command === "skills") return dispatchSkills(args, options);
+  if (command === "affected") {
+    return guarded("affected", () =>
+      runAffectedCommand(args.slice(1), { cwd: options.cwd, host: options.host, env: options.env }),
+    );
+  }
   const gateResult = dispatchGate(args, options);
   if (gateResult) return gateResult;
   if (command === "merge-ready") return mergeReady(args.slice(1), options);

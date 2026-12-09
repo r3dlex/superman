@@ -134,7 +134,7 @@ test("doctor refuses extra arguments with the usage line", async () => {
     code: 2,
     stdout: "",
     stderr:
-      "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--broad-audit] [--release-revision <sha>] | next | claim <ticket> [--release|--reclaim] | skills sync [--harness claude|codex|opencode] [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n",
+      "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--affected] [--broad-audit] [--release-revision <sha>] | affected [--base <ref>] [--staged] [--json] | next | claim <ticket> [--release|--reclaim] | skills sync [--harness claude|codex|opencode] [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n",
   });
 });
 
@@ -180,4 +180,42 @@ test("the schema reference is required", async () => {
     stdout: "",
     stderr: "superman.config.json: /$schema: required\n",
   });
+});
+
+test("blanket Markdown ignores in affected.ignore are refused while explicit directory ignores pass", async () => {
+  const baseAffected = {
+    enabled: true,
+    providers: "auto",
+    typecheck: { mode: "verified-projects" },
+  };
+  for (const pattern of [
+    "**/*.md",
+    "*.md",
+    "/**.md",
+    "/**/*.md",
+    "//**/*.md",
+    "./**/*.md",
+    "./*.md",
+    ".//**//*.md",
+    "**/*.MD",
+    "**/**/*.md",
+    "**/*.markdown",
+    "*.markdown",
+    "**\\*.md",
+  ]) {
+    const cwd = fixture((config) => {
+      config.affected = { ...baseAffected, ignore: ["docs/**", pattern] };
+    });
+    const res = await doctor(cwd);
+    expect(res.code, pattern).toBe(2);
+    expect(res.stderr, pattern).toContain("superman.config.json: /affected/ignore/1: blanket Markdown ignore");
+  }
+
+  const allowedCwd = fixture((config) => {
+    config.affected = {
+      ...baseAffected,
+      ignore: ["docs/**", "skills/**", "notes/**/*.md", "docs/*.md", "README.md", ".md", "*.md.bak"],
+    };
+  });
+  expect(await doctor(allowedCwd)).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "" });
 });
