@@ -1,0 +1,10 @@
+{
+  "name": "superman",
+  "version": "0.1.0",
+  "description": "Superman overlay skills for human-in-the-loop agent guardrails.",
+  "author": {
+    "name": "r3dlex"
+  },
+  "repository": "https://github.com/r3dlex/superman",
+  "license": "MIT"
+}
