@@ -1,0 +1,202 @@
+/**
+ * Domain types for the shared change model, provider interface, and the receipt
+ * `affected` block (GLOSSARY.md, ADR 0010, ADR 0016, spec §5.5, §5.7, §5.10).
+ */
+import type { AffectedTargetKind, SupermanConfig } from "../config.ts";
+import type { ExecHost } from "../exec.ts";
+
+export type GitChangeStatus = "A" | "M" | "D" | "R" | "C" | "T" | "U" | "X";
+
+export type ChangedFile = {
+  path: string;
+  status: GitChangeStatus;
+  oldPath?: string;
+};
+
+type ProviderPrecision = "file" | "package" | "project";
+type ProviderConfidence = "exact" | "heuristic";
+
+type TypecheckGraphStatus = {
+  status: "verified" | "unavailable";
+  reason: string;
+};
+
+export type TargetCommands = {
+  test?: string[];
+  typecheck?: string[];
+};
+
+export type TargetIdentities = {
+  test?: string;
+  typecheck?: string;
+};
+
+export type ProviderTarget = {
+  id: string;
+  files: string[];
+  commands: TargetCommands;
+  reasons: string[];
+  kind?: AffectedTargetKind;
+  runtimeAssets?: string[];
+  nonImportInputs?: string[];
+};
+
+export type ProviderOutput = {
+  targets: ProviderTarget[];
+  claimed: string[];
+  precision: ProviderPrecision;
+  confidence: ProviderConfidence;
+  typecheckGraph: TypecheckGraphStatus;
+  /** Set true only when a heuristic provider has proved conservative coverage per spec §5.7. */
+  conservativeCoverage?: boolean;
+};
+
+export type RepoContext = {
+  root: string;
+  config: SupermanConfig;
+  baseFiles: readonly string[];
+  candidateFiles: readonly string[];
+  staged?: boolean;
+  host?: ExecHost;
+  env?: Record<string, string | undefined>;
+  readBlob: (revision: string, path: string) => Promise<string | undefined>;
+};
+
+export type AffectedProviderInput = {
+  changed: ChangedFile[];
+  base: string;
+  head: string;
+  repo: RepoContext;
+};
+
+/** One ecosystem-specific mapping from changed inputs to affected targets (spec §5.7). */
+export interface AffectedProvider {
+  readonly id: string;
+  readonly version?: string;
+  detect(repo: RepoContext): Promise<boolean>;
+  affected(input: AffectedProviderInput): Promise<ProviderOutput>;
+}
+
+export type ForceFullGroup =
+  | "policy"
+  | "lock-toolchain"
+  | "root-build"
+  | "provider-global"
+  | "deno-runtime"
+  | "unclaimed"
+  | "shallow-clone"
+  | "provider-error"
+  | "base-branch-push"
+  | "affected-disabled"
+  | "safety-ledger"
+  | "configured-force-full"
+  | "unknown-ownership";
+
+export type ForceFullTrigger = {
+  group: ForceFullGroup;
+  file?: string;
+  provider?: string;
+  reason: string;
+};
+
+export type ForceFullRecord = {
+  group: ForceFullGroup;
+  file?: string;
+  provider?: string;
+  reason: string;
+  triggers: ForceFullTrigger[];
+};
+
+export type TypecheckFallbackRecord = {
+  reason: string;
+  command: string[];
+};
+
+type SafetyLedgerState = "on" | "off" | "quarantined" | "missing" | "untrustworthy";
+
+export type SafetyLedgerSummary = {
+  state: SafetyLedgerState;
+  selectionMissRate: number | null;
+  cacheQuarantines: string[];
+  reason?: string;
+};
+
+export type AffectedExecutionPolicy = {
+  selectionMode: "affected" | "full";
+  cacheReuseAllowed: boolean;
+  uncachedFullRequired: boolean;
+  completeScopeGates: string[];
+  freshOnlyGates: string[];
+  reason?: string;
+};
+
+export type AffectedRuntimeIdentity = {
+  engine: "deno" | "node";
+  version: string;
+  channel: string;
+  form: "source" | "compiled";
+  executableHash?: string;
+  nodeToolHostVersion?: string;
+  inputHashes: Record<string, string>;
+};
+
+export type CriticalAcceptanceCase = {
+  id: string;
+  module: string;
+  case: string;
+  runner: "vitest" | "node-test";
+  reason: string;
+};
+
+export type CriticalAcceptanceRecord = {
+  outsideOrdinarySelection: true;
+  cacheReuseAllowed: false;
+  policyProtected: true;
+  cases: CriticalAcceptanceCase[];
+};
+
+export type AffectedTarget = {
+  id: string;
+  provider: string;
+  kind: AffectedTargetKind;
+  files: string[];
+  reasons: string[];
+  commands: TargetCommands;
+  identities: TargetIdentities;
+  runtimeAssets?: string[];
+  nonImportInputs?: string[];
+};
+
+export type AffectedProviderSummary = {
+  id: string;
+  version: string;
+  precision: ProviderPrecision;
+  confidence: ProviderConfidence;
+  status?: "ok" | "error";
+  error?: string;
+};
+
+/** The receipt `affected` block and `superman affected --json` output (spec §5.5, §5.7). */
+export type AffectedReceiptBlock = {
+  mode: "affected" | "full";
+  base: string;
+  head: string;
+  testedMergeSha?: string;
+  evaluatedSha?: string;
+  snapshotHash: string;
+  modelHash: string;
+  changedFiles: ChangedFile[];
+  providers: AffectedProviderSummary[];
+  targets: AffectedTarget[];
+  forceFull: ForceFullRecord | null;
+  typecheckFallback: TypecheckFallbackRecord | null;
+  safetyLedger: SafetyLedgerSummary;
+  execution: AffectedExecutionPolicy;
+  runtimeIdentity: AffectedRuntimeIdentity;
+  criticalAcceptance: CriticalAcceptanceRecord;
+};
+
+export type SelectionReuseCheck = {
+  reusable: boolean;
+  reasons: string[];
+};

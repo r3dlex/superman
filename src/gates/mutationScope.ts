@@ -542,9 +542,9 @@ function offsetToLineCol(lineStarts: number[], offset: number): { line: number; 
   return { line, col: offset - lineStarts[line - 1] + 1 };
 }
 
-function resolveEnclosingSelectors(
+export function resolveEnclosingSelectors(
   file: string,
-  addedLines: number[] | undefined,
+  addedLines: readonly number[] | undefined,
   source: string | undefined,
 ): { selectors: string[]; units: EnclosingUnit[] } {
   if (!addedLines || addedLines.length === 0 || !source) return { selectors: [file], units: [] };

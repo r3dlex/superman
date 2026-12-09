@@ -15,7 +15,7 @@ afterAll(() => {
 });
 
 const USAGE =
-  "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--broad-audit] [--release-revision <sha>] | next | claim <ticket> [--release|--reclaim] | skills sync [--harness claude|codex|opencode] [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
+  "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--affected] [--broad-audit] [--release-revision <sha>] | affected [--base <ref>] [--staged] [--json] | next | claim <ticket> [--release|--reclaim] | skills sync [--harness claude|codex|opencode] [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
 
 test("--version prints the reviewed version and exits 0", async () => {
   expect(await run(["--version"])).toEqual({ code: 0, stdout: "superman 0.0.0\n", stderr: "" });
@@ -398,7 +398,9 @@ test("gate stage flags are strictly scoped per stage and reject flag-like values
   // Valid stage-scoped invocations dispatch to runStageGate (never USAGE)
   for (const args of [
     ["gate", "pre-pr", "--mutation-lane", "fast"],
+    ["gate", "pre-pr", "--affected"],
     ["gate", "ci", "--mutation-lane", "slow"],
+    ["gate", "ci", "--affected"],
     ["gate", "nightly"],
     ["gate", "nightly", "--broad-audit"],
     ["gate", "nightly", "--broad-audit", "--release-revision", sha40],
@@ -409,15 +411,15 @@ test("gate stage flags are strictly scoped per stage and reject flag-like values
     expect(res.stderr, args.join(" ")).toBe(`gate ${args[1]}: not a Git repository\n`);
   }
 
-  // --affected is explicitly forbidden on nightly with a dedicated message, and rejected as USAGE on pre-pr/ci
+  // --affected is explicitly forbidden on nightly with a dedicated message, and duplicate --affected is rejected as USAGE
   expect(await run(["gate", "nightly", "--affected"], { cwd: "/nonexistent", host: notARepoHost })).toEqual({
     code: 2,
     stdout: "",
     stderr: "gate nightly: --affected is forbidden on nightly; nightly always runs uncached full checks\n",
   });
   for (const bad of [
-    ["gate", "pre-pr", "--affected"],
-    ["gate", "ci", "--affected"],
+    ["gate", "pre-pr", "--affected", "--affected"],
+    ["gate", "ci", "--affected", "--affected"],
     ["gate", "pre-pr", "--broad-audit"],
     ["gate", "ci", "--broad-audit"],
     ["gate", "pre-pr", "--release-revision", sha40],

@@ -5,6 +5,7 @@
 // schema and only after sorting every object key.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import type { AffectedReceiptBlock } from "./affected/types.ts";
 import { nonEmptyText } from "./json.ts";
 import { readSchema, validateSchema } from "./schema.ts";
 
@@ -105,6 +106,7 @@ type ReceiptOptionalFields = {
   coverage?: Record<string, unknown>;
   quality?: Record<string, unknown>;
   broadAudit?: Record<string, unknown>;
+  affected?: AffectedReceiptBlock;
   annotations?: string[];
 };
 
@@ -243,6 +245,7 @@ const OPTIONAL_RECEIPT_KEYS = [
   "coverage",
   "quality",
   "broadAudit",
+  "affected",
   "annotations",
 ] as const;
 

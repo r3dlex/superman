@@ -38,7 +38,9 @@ export type DirectGateContext = {
   sourceFiles?: readonly string[];
   testFiles?: readonly string[];
   typecheckArgv?: readonly string[];
+  typecheckArgvs?: readonly (readonly string[])[];
   testArgv?: readonly string[];
+  testArgvs?: readonly (readonly string[])[];
   timeoutMs?: number;
 };
 
@@ -629,21 +631,25 @@ async function runPrimaryTypecheck(ctx: DirectGateContext): Promise<ReceiptResul
   if (ctx.env.TSRS_FAST !== undefined) {
     return failResult("G2", "policy-refusal", "G2: TSRS_FAST must be unset; fast mode is forbidden");
   }
-  const typecheckArgv = ctx.typecheckArgv ?? ["pnpm", "exec", "tsrs", "--noEmit"];
-  if (TSRS_FAST_FLAG.test(typecheckArgv.join(" "))) {
-    return failResult("G2", "policy-refusal", "G2: tsrs --fast is forbidden (SUP-006)");
-  }
-  const tcRun = await runTool(
-    ctx.scanRoot,
-    typecheckArgv,
-    { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
-    DEFAULT_TIMEOUT_MS,
-  );
-  if (tcRun.error?.code === "ENOENT") {
-    return failResult("G2", "missing-tool", `G2: missing typecheck tool ${typecheckArgv[0]}`);
-  }
-  if (tcRun.error || tcRun.status !== 0) {
-    return failResult("G2", "failed-command", `G2: typecheck failed\n${tcRun.stdout}${tcRun.stderr}`.trim());
+  const commands = ctx.typecheckArgvs?.length
+    ? ctx.typecheckArgvs
+    : [ctx.typecheckArgv ?? ["pnpm", "exec", "tsrs", "--noEmit"]];
+  for (const typecheckArgv of commands) {
+    if (TSRS_FAST_FLAG.test(typecheckArgv.join(" "))) {
+      return failResult("G2", "policy-refusal", "G2: tsrs --fast is forbidden (SUP-006)");
+    }
+    const tcRun = await runTool(
+      ctx.scanRoot,
+      typecheckArgv,
+      { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
+      DEFAULT_TIMEOUT_MS,
+    );
+    if (tcRun.error?.code === "ENOENT") {
+      return failResult("G2", "missing-tool", `G2: missing typecheck tool ${typecheckArgv[0]}`);
+    }
+    if (tcRun.error || tcRun.status !== 0) {
+      return failResult("G2", "failed-command", `G2: typecheck failed\n${tcRun.stdout}${tcRun.stderr}`.trim());
+    }
   }
   return runDenoTypecheck(ctx);
 }
@@ -698,22 +704,26 @@ export async function runG2TypecheckAndTests(ctx: DirectGateContext): Promise<Re
       ? { gate: "G2", status: "n/a", reason: verdict.reason }
       : failResult("G2", "policy-refusal", verdict.reason ?? "G2: zero tests evaluated");
   }
-  const baseArgv = ctx.testArgv ?? ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts", "--no-cache"];
-  const testArgv = withVitestJsonReporter(baseArgv);
-  const testRun = await runTool(
-    ctx.scanRoot,
-    testArgv,
-    { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
-    DEFAULT_TIMEOUT_MS,
-  );
-  if (testRun.error?.code === "ENOENT") {
-    return failResult("G2", "missing-tool", `G2: missing test runner ${testArgv[0]}`);
+  const commands = ctx.testArgvs?.length
+    ? ctx.testArgvs
+    : [ctx.testArgv ?? ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts", "--no-cache"]];
+  for (const baseArgv of commands) {
+    const testArgv = withVitestJsonReporter(baseArgv);
+    const testRun = await runTool(
+      ctx.scanRoot,
+      testArgv,
+      { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
+      DEFAULT_TIMEOUT_MS,
+    );
+    if (testRun.error?.code === "ENOENT") {
+      return failResult("G2", "missing-tool", `G2: missing test runner ${testArgv[0]}`);
+    }
+    if (testRun.error || testRun.status !== 0) {
+      return failResult("G2", "failed-command", `G2: tests failed\n${testRun.stdout}${testRun.stderr}`.trim());
+    }
+    const reportErr = validateVitestJsonReport(testRun.stdout, testArgv.includes("vitest"));
+    if (reportErr) return reportErr;
   }
-  if (testRun.error || testRun.status !== 0) {
-    return failResult("G2", "failed-command", `G2: tests failed\n${testRun.stdout}${testRun.stderr}`.trim());
-  }
-  const reportErr = validateVitestJsonReport(testRun.stdout, testArgv.includes("vitest"));
-  if (reportErr) return reportErr;
   return { gate: "G2", status: "pass", toolVersion: ctx.tools.tsrs, metrics: { tests: tests.length } };
 }
 
