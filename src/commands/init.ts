@@ -20,6 +20,15 @@ import { isLogin, parseAppId } from "../templates/identity.ts";
 import { lefthookTemplate } from "../templates/lefthook.ts";
 import { lockTemplate } from "../templates/lock.ts";
 import { DENO_VERSION, denoConfigTemplate, hookTemplate, runtimeTemplate } from "../templates/runtime.ts";
+import { vaultPolicyTemplate, wikiIndexTemplate, wikiLogTemplate } from "../templates/vault.ts";
+import {
+  findSymlinkSegment,
+  VAULT_CANDIDATES_DIR,
+  VAULT_POLICY_PATH,
+  VAULT_RAW_DIR,
+  WIKI_INDEX_PATH,
+  WIKI_LOG_PATH,
+} from "../vault.ts";
 
 export type InitResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
 export type InitOptions = { host?: ExecHost; env?: Record<string, string | undefined> };
@@ -152,6 +161,11 @@ function generatedFiles(flags: Flags, agents: string, profile: CiProfile, identi
     { file: ".superman/runtime.json", text: runtimeTemplate() },
     { file: ".superman/deno.json", text: denoConfigTemplate(), exact: true },
     { file: ".superman/hooks/pre-commit", text: hookTemplate(), mode: 0o755 },
+    { file: VAULT_POLICY_PATH, text: vaultPolicyTemplate(), exact: true },
+    { file: `${VAULT_RAW_DIR}/.gitkeep`, text: "" },
+    { file: `${VAULT_CANDIDATES_DIR}/.gitkeep`, text: "" },
+    { file: WIKI_INDEX_PATH, text: wikiIndexTemplate() },
+    { file: WIKI_LOG_PATH, text: wikiLogTemplate() },
     { file: "AGENTS.md", text: agents },
     { file: "CODEOWNERS", text: codeownersTemplate(identity.approver) },
     { file: ".npmrc", text: npmrcTemplate() },
@@ -245,6 +259,19 @@ async function enableHooks(cwd: string, target: GitOptions): Promise<string | un
   return undefined;
 }
 
+function symlinkConflict(root: string, files: readonly string[]): string | undefined {
+  for (const file of files) {
+    let link: string | undefined;
+    try {
+      link = findSymlinkSegment(root, file);
+    } catch (error) {
+      return `init: cannot inspect ${file}: ${(error as Error).message}\n`;
+    }
+    if (link) return `init: ${link} is a symlink; refusing to follow it\n`;
+  }
+  return undefined;
+}
+
 /** One line per existing generated file that differs, followed by unified diffs. */
 function conflictReport(root: string, files: Generated[]): string | undefined {
   const conflicts: string[] = [];
@@ -299,6 +326,9 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
     return { code: 2, stdout: "", stderr: "init: the repository root is empty or contains a line break\n" };
   }
 
+  const earlyLink = symlinkConflict(root, [".npmrc", "AGENTS.md"]);
+  if (earlyLink) return { code: 1, stdout: "", stderr: earlyLink };
+
   // Validate the repository's actual `.npmrc` against provisioning rules when
   // present (unless `--force` will replace it with the reviewed template).
   const existingNpmrc = read(join(root, ".npmrc"));
@@ -331,6 +361,11 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
     approver: inputs.approver,
     appSlug: inputs.appSlug,
   });
+  const linked = symlinkConflict(
+    root,
+    files.map((generated) => generated.file),
+  );
+  if (linked) return { code: 1, stdout: "", stderr: linked };
   if (!flags.force) {
     const refused = conflictReport(root, files);
     if (refused) return { code: 1, stdout: "", stderr: refused };

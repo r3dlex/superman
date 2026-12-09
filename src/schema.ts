@@ -4,7 +4,7 @@
 // `schema/<name>.v1.json` path.
 import { readFileSync } from "node:fs";
 
-type SchemaName = "config" | "lock" | "receipt" | "hook";
+type SchemaName = "config" | "lock" | "receipt" | "hook" | "vault";
 export type SchemaError = { pointer: string; message: string };
 type Schema = Record<string, unknown>;
 

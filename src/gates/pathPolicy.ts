@@ -17,6 +17,18 @@ import { asObject } from "../json.ts";
 import { escapeRegex } from "../remote.ts";
 import { normalizeAdrsDir } from "../templates/config.ts";
 import {
+  foldedGovernedIdentity,
+  GOVERNED_FILE_MODE,
+  hasUnsafePathSyntax,
+  isDisallowedGovernedWrite,
+  isGovernedCaseOrUnicodeAlias,
+  isKnowledgeIdentity,
+  isSupermanRootIdentity,
+  isVaultIdentity,
+  isWikiChoreBranch,
+  isWritableKnowledgePath,
+} from "../vault.ts";
+import {
   collectProtectedRevisions,
   isRegularFileMode,
   KNOWLEDGE_PATTERNS,
@@ -99,10 +111,6 @@ const CHORE_SKILLS_PATHS = [
   "wiki/log.md",
 ] as const;
 
-function isKnowledgeRoot(identity: string): boolean {
-  return /^(?:wiki(?:\/|$)|\.superman\/vault\/candidates(?:\/|$))/u.test(identity);
-}
-
 async function gitText(cwd: string, args: readonly string[], target?: GitTarget): Promise<string | undefined> {
   const { host, env } = unpackTarget(target);
   const result = await exec(["git", ...args], { cwd, env: { ...(env ?? process.env) }, maxBytes: MAX_GIT_BYTES }, host);
@@ -163,12 +171,69 @@ export function classifyBranch(branch: string, options: ClassifyBranchOptions): 
   if (ticket) return { kind: "ticket", ...ticket };
 
   if (/^chore\/skills-[a-z0-9-]+$/u.test(branch)) return { kind: "chore", subtype: "skills" };
-  if (/^chore\/wiki-[a-z0-9-]+$/u.test(branch)) return { kind: "chore", subtype: "wiki" };
+  if (isWikiChoreBranch(branch)) return { kind: "chore", subtype: "wiki" };
 
   return {
     kind: "unknown",
     error: `Unknown PR kind for branch "${branch}"; use spec/<slug>, ticket/<slug>-<nn>, chore/skills-<name> or chore/wiki-<name>`,
   };
+}
+
+function pushGovernedFindings(
+  entry: TreeObjectEntry,
+  raw: string,
+  kind: "knowledge" | "vault",
+  findings: PathPolicyFinding[],
+): void {
+  const isKnowledge = kind === "knowledge";
+  if (entry.mode !== GOVERNED_FILE_MODE) {
+    findings.push({
+      file: entry.path,
+      message: isKnowledge
+        ? "G4: Knowledge paths must be regular files (mode 100644), never executables, symlinks or submodules"
+        : "G4: Protected paths must be regular files (mode 100644), never executables, symlinks or submodules",
+    });
+  }
+  if (hasUnsafePathSyntax(entry.path)) {
+    findings.push({
+      file: entry.path,
+      message: isKnowledge
+        ? "G4: Governed knowledge path must not contain traversal or backslash escapes"
+        : "G4: Protected vault path must not contain traversal or backslash escapes",
+    });
+  } else if (isGovernedCaseOrUnicodeAlias(entry.path, raw)) {
+    findings.push({
+      file: entry.path,
+      message: isKnowledge
+        ? "G4: Case/Unicode alias of a governed knowledge path"
+        : "G4: Case/Unicode alias of a protected policy path",
+    });
+  }
+}
+
+function inspectGovernedEntry(entry: TreeObjectEntry, findings: PathPolicyFinding[]): void {
+  const { raw, resolved } = foldedGovernedIdentity(entry.path);
+  if (isSupermanRootIdentity(resolved)) {
+    findings.push({
+      file: entry.path,
+      message: "G4: Protected root .superman must be a directory, never a file, symlink, or alias",
+    });
+    return;
+  }
+  if (isKnowledgeIdentity(raw)) {
+    pushGovernedFindings(entry, raw, "knowledge", findings);
+    return;
+  }
+  if (isVaultIdentity(raw) || isVaultIdentity(resolved)) {
+    pushGovernedFindings(entry, raw, "vault", findings);
+    return;
+  }
+  if (hasUnsafePathSyntax(entry.path) && isKnowledgeIdentity(resolved)) {
+    findings.push({
+      file: entry.path,
+      message: "G4: Governed knowledge path must not contain traversal or backslash escapes",
+    });
+  }
 }
 
 function inspectCandidateTree(
@@ -196,19 +261,14 @@ function inspectCandidateTree(
       findings.push({ file: entry.path, message: "G4: Case/Unicode alias of a protected policy path" });
     }
 
-    if (isKnowledgeRoot(identity) && !isRegularFileMode(entry.mode)) {
-      findings.push({
-        file: entry.path,
-        message: "G4: Knowledge paths must be regular files, never symlinks or submodules",
-      });
-    }
+    inspectGovernedEntry(entry, findings);
   }
 
   for (const file of changedFiles) {
     const entry = byPath.get(file);
     if (!entry || isRegularFileMode(entry.mode)) continue;
     const identity = file.normalize("NFC").toLowerCase();
-    if (isKnowledgeRoot(identity)) continue;
+    if (isKnowledgeIdentity(identity)) continue;
     const isProtected =
       policyPaths.has(file) ||
       matchesAnchored(protectedGlobs, file, { caseInsensitive: true }) ||
@@ -348,7 +408,7 @@ async function evaluateTicketFiles(
   for (const file of changedFiles) {
     if (knowledgeTicket) {
       const allowedKnowledge =
-        matchesAnchored(KNOWLEDGE_PATTERNS, file) || (file === options.ticketPath && (await checkOnlyStatus(file)));
+        isWritableKnowledgePath(file) || (file === options.ticketPath && (await checkOnlyStatus(file)));
       if (!allowedKnowledge) {
         findings.push({
           file,
@@ -363,7 +423,8 @@ async function evaluateTicketFiles(
       // Protected package fields are validated separately; unrelated metadata stays editable.
     } else if (
       policyPaths.has(file) ||
-      (matchesAnchored(protectedGlobs, file, { caseInsensitive: true }) && !matchesAnchored(KNOWLEDGE_PATTERNS, file))
+      isDisallowedGovernedWrite(file) ||
+      (matchesAnchored(protectedGlobs, file, { caseInsensitive: true }) && !isWritableKnowledgePath(file))
     ) {
       findings.push({
         file,
@@ -504,7 +565,7 @@ export async function evaluatePathPolicy(options: PathPolicyOptions): Promise<Pa
         notes.push("kind: chore/skills");
       } else {
         for (const file of changedFiles) {
-          if (!matchesAnchored(KNOWLEDGE_PATTERNS, file)) {
+          if (!isWritableKnowledgePath(file)) {
             findings.push({
               file,
               message: "G4: chore/wiki-* PRs may only change regular Markdown wiki and candidate content",

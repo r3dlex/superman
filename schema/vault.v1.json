@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://superman.dev/schema/vault.v1.json",
+  "title": "superman.vault/1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["profile", "okf", "write_policy", "budgets_bytes", "unknown_controls"],
+  "properties": {
+    "profile": {
+      "const": 1
+    },
+    "okf": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "concepts_spec", "timestamp_amendment"],
+      "properties": {
+        "version": {
+          "const": "0.2"
+        },
+        "concepts_spec": {
+          "$ref": "#/$defs/commitSha"
+        },
+        "timestamp_amendment": {
+          "$ref": "#/$defs/commitSha"
+        }
+      }
+    },
+    "write_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["policy", "raw", "candidates", "wiki"],
+      "properties": {
+        "policy": {
+          "const": "gate-1-only"
+        },
+        "raw": {
+          "const": "explicit-gate-1-import"
+        },
+        "candidates": {
+          "const": "ticket-or-wiki-pr"
+        },
+        "wiki": {
+          "const": "ticket-or-wiki-pr"
+        }
+      }
+    },
+    "budgets_bytes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["concept_or_candidate", "index", "active_log", "raw_source", "raw_total"],
+      "properties": {
+        "concept_or_candidate": {
+          "$ref": "#/$defs/positiveBytes"
+        },
+        "index": {
+          "$ref": "#/$defs/positiveBytes"
+        },
+        "active_log": {
+          "$ref": "#/$defs/positiveBytes"
+        },
+        "raw_source": {
+          "$ref": "#/$defs/positiveBytes"
+        },
+        "raw_total": {
+          "$ref": "#/$defs/positiveBytes"
+        }
+      }
+    },
+    "unknown_controls": {
+      "const": "reject"
+    }
+  },
+  "$defs": {
+    "commitSha": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{40}$"
+    },
+    "positiveBytes": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}
