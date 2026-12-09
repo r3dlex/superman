@@ -5,6 +5,9 @@
  */
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { resolveGithubBranchRef } from "../affected/gitDiff.ts";
+import { computeAffectedForRepo } from "../affected/model.ts";
+import type { AffectedReceiptBlock } from "../affected/types.ts";
 import type { SupermanConfig } from "../config.ts";
 import { type ExecHost, exec, hostRuntimeVersion } from "../exec.ts";
 import { currentBranch, type GitOptions, receiptDirectory, showBlob } from "../git.ts";
@@ -35,6 +38,7 @@ export type GateRunnerOptions = {
   gate?: string;
   receipt?: string;
   mutationLane?: "fast" | "slow";
+  affected?: boolean;
   broadAudit?: boolean;
   releaseRevision?: string;
   host?: ExecHost;
@@ -295,8 +299,9 @@ async function evaluateQualityDriver(ctx: {
   identity: HbmIdentity;
   options: GateRunnerOptions;
   target: GitOptions;
+  affectedModel?: AffectedReceiptBlock;
 }): Promise<Evaluation> {
-  const { root, config, identity, options } = ctx;
+  const { root, config, identity, options, affectedModel } = ctx;
   const policyState = createPolicyGateEvaluator(ctx);
   const outcome = await evaluateFullStageQuality({
     root,
@@ -314,6 +319,7 @@ async function evaluateQualityDriver(ctx: {
     baseBranch: config.forge.baseBranch,
     typecheckArgv: config.gates.typecheck,
     testArgv: config.gates.test,
+    affectedModel,
     host: options.host,
     env: options.env,
     now: options.now,
@@ -647,6 +653,7 @@ async function evaluateRequestedGate(
   identity: HbmIdentity,
   options: GateRunnerOptions,
   target: GitOptions,
+  affectedModel?: AffectedReceiptBlock,
 ): Promise<Evaluation> {
   if (options.gate && POLICY_GATES.has(options.gate) && options.stage !== "nightly") {
     const res = await evaluatePolicyOnly(root, config, identity, options, target);
@@ -667,7 +674,7 @@ async function evaluateRequestedGate(
     }
     return { ...res, stage: "scoped", scope: [options.gate], satisfiesFullBar: false };
   }
-  return evaluateQualityDriver({ root, config, identity, options, target });
+  return evaluateQualityDriver({ root, config, identity, options, target, affectedModel });
 }
 
 async function resolveBaseSha(
@@ -697,6 +704,30 @@ function runtimeToolsEntry(): Record<string, string> {
   return denoVersion ? { deno: denoVersion } : { node: process.versions.node };
 }
 
+async function resolveStageAffected(
+  root: string,
+  config: SupermanConfig,
+  identity: HbmIdentity,
+  options: GateRunnerOptions,
+  env: Record<string, string | undefined>,
+): Promise<{ ok: true; model?: AffectedReceiptBlock } | { ok: false; error: string }> {
+  if (!options.affected && config.affected?.enabled !== true) return { ok: true, model: undefined };
+  const computed = await computeAffectedForRepo({
+    root,
+    config,
+    stage: options.stage,
+    affectedRequested: Boolean(options.affected),
+    baseSha: identity.baseSha,
+    headSha: identity.headSha,
+    testedMergeSha: identity.testedMergeSha,
+    evaluatedSha: identity.evaluatedSha,
+    branch: identity.branch,
+    host: options.host,
+    env,
+  });
+  return computed.ok ? { ok: true, model: computed.model } : computed;
+}
+
 /** Runs `superman gate pre-pr|ci|nightly` and writes a schema-valid `superman.receipt/1`. */
 export async function runStageGate(options: GateRunnerOptions): Promise<GateRunnerOutcome> {
   const now = options.now ?? (() => new Date());
@@ -715,7 +746,8 @@ export async function runStageGate(options: GateRunnerOptions): Promise<GateRunn
   if (!headOut.ok) return { code: 2, stdout: "", stderr: line(label, ": cannot resolve HEAD: ", headOut.stderr) };
   const baseSha = baseRes.baseSha;
   const evaluatedSha = headOut.stdout.trim();
-  const branch = env.HEAD_REF || env.GITHUB_HEAD_REF || (await currentBranch(root, target));
+  const pushRef = env.GITHUB_EVENT_NAME === "push" ? resolveGithubBranchRef(env) : "";
+  const branch = env.HEAD_REF || env.GITHUB_HEAD_REF || (await currentBranch(root, target)) || pushRef;
   const receiptFile = await resolveReceiptFile(root, options.stage, evaluatedSha, startedAt, options.receipt, target);
   if (!receiptFile.ok) return { code: 2, stdout: "", stderr: line(label, ": ", receiptFile.error) };
 
@@ -723,7 +755,8 @@ export async function runStageGate(options: GateRunnerOptions): Promise<GateRunn
     options.stage === "ci" ||
     (options.stage !== "nightly" && (env.GITHUB_ACTIONS === "true" || Boolean(env.GITHUB_EVENT_PATH)));
   let identity: HbmIdentity = { baseSha, headSha: evaluatedSha, testedMergeSha: evaluatedSha, evaluatedSha, branch };
-  let evaluation: Evaluation;
+  let affectedModel: AffectedReceiptBlock | undefined;
+  let evaluation: Evaluation | undefined;
   if (needsCi) {
     const ci = await validateCiHbm(root, baseSha, evaluatedSha, branch, env, target, config.forge.baseBranch);
     if (!ci.ok) {
@@ -735,10 +768,13 @@ export async function runStageGate(options: GateRunnerOptions): Promise<GateRunn
       };
     } else {
       identity = ci.identity;
-      evaluation = await evaluateRequestedGate(root, config, identity, options, target);
     }
-  } else {
-    evaluation = await evaluateRequestedGate(root, config, identity, options, target);
+  }
+  if (!evaluation) {
+    const affectedRes = await resolveStageAffected(root, config, identity, options, env);
+    if (!affectedRes.ok) return { code: 2, stdout: "", stderr: line(label, ": ", affectedRes.error) };
+    affectedModel = affectedRes.model;
+    evaluation = await evaluateRequestedGate(root, config, identity, options, target, affectedModel);
   }
 
   const receiptKind = options.stage === "ci" ? "gate.ci" : options.stage === "nightly" ? "gate.nightly" : "gate.pre-pr";
@@ -769,6 +805,7 @@ export async function runStageGate(options: GateRunnerOptions): Promise<GateRunn
     coverage: evaluation.coverage,
     quality: evaluation.quality,
     broadAudit: evaluation.broadAudit,
+    affected: affectedModel,
     annotations: evaluation.annotations?.length ? evaluation.annotations : undefined,
     verdict: evaluation.verdict ?? (evaluation.code === 0 ? "pass" : "fail"),
     startedAt,

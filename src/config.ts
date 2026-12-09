@@ -1,8 +1,30 @@
 // Loads the strict JSON config and validates it against the shipped
 // schema/config.v1.json. The schema is the one home of the accepted shape;
 // this module only names the file in the one-line error shape.
+import { posix } from "node:path";
 import { loadJsonFile } from "./load.ts";
 import type { SchemaError } from "./schema.ts";
+
+const BLANKET_MARKDOWN_IGNORE_RE = /^\/?(?:\*\*\/)*\*+\.(?:md|markdown)$/iu;
+
+/** Returns true when an `affected.ignore` pattern is a forbidden blanket Markdown ignore. */
+export function isBlanketMarkdownIgnore(rawPattern: string): boolean {
+  const normalized = posix.normalize(rawPattern.replaceAll("\\", "/"));
+  return BLANKET_MARKDOWN_IGNORE_RE.test(normalized);
+}
+
+function validateAffectedIgnore(ignore: readonly string[] | undefined): SchemaError[] {
+  const errors: SchemaError[] = [];
+  for (const [index, pattern] of (ignore ?? []).entries()) {
+    if (isBlanketMarkdownIgnore(pattern)) {
+      errors.push({
+        pointer: `/affected/ignore/${index}`,
+        message: `blanket Markdown ignore "${pattern}" is not allowed; scope ignores to explicit documentation directories`,
+      });
+    }
+  }
+  return errors;
+}
 
 export type AppIdentity = {
   appId: number;
@@ -15,6 +37,69 @@ export type AppIdentity = {
 export type AgentIdentity = { mode: "app"; app: AppIdentity } | { mode: "machine-user"; login: string };
 
 export type ProtectedField = { file: string; pointers: string[] };
+
+type AffectedProviderName =
+  | "moon"
+  | "nx"
+  | "turbo"
+  | "ts"
+  | "elixir"
+  | "rust"
+  | "csharp"
+  | "python"
+  | "haskell"
+  | "glob";
+
+export type AffectedTargetKind = "ordinary" | "cli-process" | "bootstrap-process";
+
+export type AffectedGlobRule = {
+  match: string;
+  target: string;
+  test?: string[];
+  typecheck?: string[];
+  kind?: AffectedTargetKind;
+  runtimeAssets?: string[];
+  nonImportInputs?: string[];
+  sourceDependencies?: string[];
+};
+
+type AffectedLink = {
+  from: string;
+  to: string[];
+};
+
+export type AffectedTypecheckProject = {
+  id: string;
+  root: string;
+  match: string[];
+  references?: string[];
+  inputs?: string[];
+  command: string[];
+};
+
+type AffectedConfig = {
+  enabled: boolean;
+  providers: "auto" | AffectedProviderName[];
+  typecheck: {
+    mode: "verified-projects";
+    projects?: AffectedTypecheckProject[];
+  };
+  global?: string[];
+  links?: AffectedLink[];
+  globs?: AffectedGlobRule[];
+  ignore?: string[];
+  forceFull?: string[];
+  missWindowPrs?: number;
+  missResetAt?: string | null;
+  safetyLedgerMaxAgeHours?: number;
+  cache?: {
+    local: boolean;
+    actions: boolean;
+    resetAt: string | null;
+    remote: { url: string | null; bucketPrefix: string; publicKey: string | null };
+  };
+  deploy?: Record<string, never>;
+};
 
 export type SkillsConfig = {
   pocock: string[];
@@ -55,6 +140,7 @@ export type SupermanConfig = {
     mutation?: { enabled: boolean; tool?: string };
     archgate?: { strict: boolean };
   };
+  affected?: AffectedConfig;
   skills?: SkillsConfig;
 };
 
@@ -64,6 +150,8 @@ export function asConfig(value: unknown): SupermanConfig {
 
 export function loadConfig(cwd: string): { config?: SupermanConfig; errors: SchemaError[] } {
   const { value, errors } = loadJsonFile<SupermanConfig>(cwd, "superman.config.json", "config");
+  const ignoreErrors = validateAffectedIgnore(value?.affected?.ignore);
+  if (ignoreErrors.length) return { errors: ignoreErrors };
   return { config: value, errors };
 }
 

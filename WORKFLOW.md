@@ -109,7 +109,7 @@ sequenceDiagram
     A->>GH: merge
 ```
 
-1. **Route** the change by what it touches: changes limited to the skill lock, overlay skill files, or catalog (`superman.lock.json`, `skills/**`, `.claude-plugin/marketplace.json`) go on `chore/skills-<name>`; wiki content goes on `chore/wiki-<name>`; a protected file, root document, or `superman skills lock --pocock <sha>` pin bump (which updates protected `superman.config.json` and `.claude/settings.json` alongside the lock and catalog) goes on `spec/<slug>`. Anything else takes the [change request](#change-request) flow with a `Kind: refactor` ticket. *Done when* every changed path is one the branch kind allows.
+1. **Route** the change by what it touches: changes limited to the skill lock, overlay skill files, thin manifests, catalogs, or wiki log (`superman.lock.json`, `skills/**`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json`, `wiki/log.md`) go on `chore/skills-<name>`; wiki content goes on `chore/wiki-<name>`; a protected file, root document, or `superman skills lock --pocock <sha>` pin bump (which updates protected `superman.config.json` and `.claude/settings.json` alongside the lock and catalog) goes on `spec/<slug>`. Anything else takes the [change request](#change-request) flow with a `Kind: refactor` ticket. *Done when* every changed path is one the branch kind allows.
 2. **Implement** each code, config, workflow or policy change with `tdd`. *Done when* each red was seen at its seam and is green now.
 3. **Check** with `superman gate pre-commit` on each commit and `superman gate pre-pr` on the head. *Done when* both receipts are green.
 4. **Propose**: `pr` writes the body, and the agent pushes and opens the PR as the App. *Done when* `superman gate ci`'s required checks pass on the exact head.
@@ -430,7 +430,7 @@ Read the receipt before you retry. The taxonomy names the reason: a missing tool
 
 ```text
 superman audit --since <date>     # approval/merge/direct-push violations, selection misses, stale passes
-superman skills sync              # make the installed catalog match the lock
+superman skills sync [--harness claude|codex|opencode] # make the installed catalog/harness config match the lock
 superman skills verify            # locally a warning; in CI a hard gate (G7)
 superman wiki check --pr <number> # the G12 validator for a governed-knowledge change
 ```

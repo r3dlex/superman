@@ -21,6 +21,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { expandChangedPaths } from "../affected/providers.ts";
+import type { AffectedReceiptBlock } from "../affected/types.ts";
 import { type ExecHost, exec, hostRuntimeIdentity, hostRuntimeVersions } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject, nonEmptyText } from "../json.ts";
@@ -51,7 +53,7 @@ import {
   runG12Wiki,
 } from "./directGates.ts";
 import { evaluateFullCorpusDuplication } from "./jscpd.ts";
-import type { CriticalCaseSpec } from "./mutation.ts";
+import { type CriticalCaseSpec, criticalCaseArgv } from "./mutation.ts";
 import {
   assertCompleteAccounting,
   evaluateGateStatus,
@@ -106,6 +108,7 @@ export type StageQualityOptions = {
   baseBranch?: string;
   typecheckArgv?: readonly string[];
   testArgv?: readonly string[];
+  affectedModel?: AffectedReceiptBlock;
   host?: ExecHost;
   env?: Record<string, string | undefined>;
   now?: () => Date;
@@ -624,6 +627,79 @@ function enforceDeclaredOutcome(result: ReceiptResultInput, d: GateDispatchConte
   return { ...result, status: verdict.status, reason: verdict.reason };
 }
 
+function pushUniqueArgv(target: string[][], seen: Set<string>, argv: readonly string[]): void {
+  const key = JSON.stringify(argv);
+  if (seen.has(key)) return;
+  seen.add(key);
+  target.push([...argv]);
+}
+
+function criticalAcceptanceArgvs(scanRoot: string, model: AffectedReceiptBlock): string[][] {
+  return model.criticalAcceptance.cases.map((entry) => criticalCaseArgv(scanRoot, entry));
+}
+
+function hasUncoveredChangedTestInput(
+  model: AffectedReceiptBlock,
+  selectedTests: readonly AffectedReceiptBlock["targets"][number][],
+): boolean {
+  const testCoveredFiles = new Set<string>();
+  for (const target of selectedTests) {
+    for (const file of target.files) testCoveredFiles.add(file);
+  }
+  const changedPaths = expandChangedPaths(model.changedFiles).map((touch) => touch.path);
+  return model.targets.some((target) =>
+    changedPaths.some((path) => target.files.includes(path) && !testCoveredFiles.has(path)),
+  );
+}
+
+function affectedTypecheckArgvs(model: AffectedReceiptBlock): string[][] {
+  if (model.typecheckFallback) return [[...model.typecheckFallback.command]];
+  const seen = new Set<string>();
+  const argvs: string[][] = [];
+  for (const target of model.targets) {
+    if (target.commands.typecheck?.length) pushUniqueArgv(argvs, seen, target.commands.typecheck);
+  }
+  return argvs;
+}
+
+function affectedTestArgvs(model: AffectedReceiptBlock, fullTestArgv: readonly string[], scanRoot: string): string[][] {
+  const seen = new Set<string>();
+  const argvs: string[][] = [];
+  const hasCommandlessTarget = model.targets.some(
+    (target) => !target.commands.test?.length && !target.commands.typecheck?.length,
+  );
+  const selectedTests = model.targets.filter((target) => Boolean(target.commands.test?.length));
+  const needsFullTests =
+    model.mode !== "affected" ||
+    hasCommandlessTarget ||
+    (model.targets.length > 0 && selectedTests.length === 0) ||
+    hasUncoveredChangedTestInput(model, selectedTests);
+  if (needsFullTests) {
+    pushUniqueArgv(argvs, seen, fullTestArgv);
+  } else {
+    for (const target of selectedTests) pushUniqueArgv(argvs, seen, target.commands.test as string[]);
+  }
+  for (const criticalArgv of criticalAcceptanceArgvs(scanRoot, model)) pushUniqueArgv(argvs, seen, criticalArgv);
+  return argvs;
+}
+
+function affectedDirectCommands(
+  model: AffectedReceiptBlock | undefined,
+  fullTestArgv: readonly string[],
+  scanRoot: string,
+): {
+  typecheckArgvs?: string[][];
+  testArgvs?: string[][];
+} {
+  if (!model) return {};
+  const typecheckArgvs = model.mode === "affected" ? affectedTypecheckArgvs(model) : [];
+  const testArgvs = affectedTestArgvs(model, fullTestArgv, scanRoot);
+  return {
+    ...(typecheckArgvs.length ? { typecheckArgvs } : {}),
+    ...(testArgvs.length ? { testArgvs } : {}),
+  };
+}
+
 function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): DirectGateContext {
   const sources = fullTreeForKnip
     ? d.candidateFiles
@@ -634,6 +710,7 @@ function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): Direct
     d.options.stage === "nightly" && !baseTestArgv.includes("--no-cache")
       ? [...baseTestArgv, "--no-cache"]
       : baseTestArgv;
+  const affectedCmds = affectedDirectCommands(d.options.affectedModel, testArgv, d.scanRoot);
   return {
     root: d.options.root,
     scanRoot: d.scanRoot,
@@ -650,7 +727,9 @@ function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): Direct
     sourceFiles: sources,
     testFiles: tests,
     typecheckArgv: d.options.typecheckArgv,
+    typecheckArgvs: affectedCmds.typecheckArgvs,
     testArgv,
+    testArgvs: affectedCmds.testArgvs,
     timeoutMs: d.options.timeoutMs,
   };
 }
@@ -1374,10 +1453,24 @@ async function loadGitTreesAndDiff(
 ): Promise<
   { ok: true; baseFiles: string[]; candidateFiles: string[]; changedFiles: string[] } | { ok: false; reason: string }
 > {
+  const reusableModel =
+    options.affectedModel?.mode === "affected" &&
+    options.affectedModel.base === options.baseSha &&
+    options.affectedModel.head === options.evaluatedSha &&
+    (options.affectedModel.evaluatedSha ?? options.affectedModel.head) === options.evaluatedSha
+      ? options.affectedModel
+      : undefined;
   const [baseTree, candTree, diffRes] = await Promise.all([
     listTreeFiles(options.root, options.baseSha, gitTarget),
     listTreeFiles(options.root, options.evaluatedSha, gitTarget),
-    listChangedFiles(options.root, options.baseSha, options.evaluatedSha, gitTarget),
+    reusableModel
+      ? Promise.resolve({
+          ok: true as const,
+          files: reusableModel.changedFiles.flatMap((entry) =>
+            entry.oldPath ? [entry.oldPath, entry.path] : [entry.path],
+          ),
+        })
+      : listChangedFiles(options.root, options.baseSha, options.evaluatedSha, gitTarget),
   ]);
   if (!baseTree.ok) return baseTree;
   if (!candTree.ok) return candTree;

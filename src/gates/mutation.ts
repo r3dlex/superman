@@ -1071,7 +1071,11 @@ function numericCount(value: unknown): number {
   return typeof value === "number" ? value : 0;
 }
 
-function vitestCriticalArgv(root: string, entry: CriticalCaseSpec, outputFile: string): string[] {
+/** Builds the fresh execution argv for a declared critical acceptance case. */
+export function criticalCaseArgv(root: string, entry: CriticalCaseSpec, outputFile?: string): string[] {
+  if (entry.runner === "node-test") {
+    return ["node", "--test", "--test-concurrency=1", entry.case];
+  }
   const config =
     entry.case.startsWith(CRITICAL_CASE_DIR_PREFIX) && existsSync(join(root, CRITICAL_VITEST_CONFIG))
       ? CRITICAL_VITEST_CONFIG
@@ -1085,8 +1089,7 @@ function vitestCriticalArgv(root: string, entry: CriticalCaseSpec, outputFile: s
     config,
     "--no-cache",
     "--reporter=json",
-    "--outputFile",
-    outputFile,
+    ...(outputFile ? ["--outputFile", outputFile] : []),
     entry.case,
   ];
 }
@@ -1134,7 +1137,7 @@ export async function executeFreshCriticalCases(options: {
     const reportDir = entry.runner === "vitest" ? mkdtempSync(join(tmpdir(), "superman-crit-")) : undefined;
     const outputFile = reportDir ? join(reportDir, "report.json") : undefined;
     const argv = outputFile
-      ? vitestCriticalArgv(options.root, entry, outputFile)
+      ? criticalCaseArgv(options.root, entry, outputFile)
       : ["node", "--test", "--test-concurrency=1", entry.case];
     try {
       const run = await runTool(

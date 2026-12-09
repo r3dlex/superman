@@ -32,10 +32,8 @@
     },
     {
       "name": "superman",
-      "description": "Superman overlay skills",
-      "source": "./",
-      "strict": false,
-      "skills": ["./skills/ship", "./skills/adr-rule"]
+      "description": "Superman overlay skills for human-in-the-loop agent guardrails.",
+      "source": "./"
     }
   ]
 }

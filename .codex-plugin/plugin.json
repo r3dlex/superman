@@ -1,0 +1,6 @@
+{
+  "name": "superman",
+  "version": "0.1.0",
+  "description": "Superman overlay skills for human-in-the-loop agent guardrails.",
+  "skills": "./skills/"
+}
