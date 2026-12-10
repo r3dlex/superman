@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { asObject, nonEmptyText } from "../json.ts";
 
 /** A significant token of a TypeScript source: a word, a literal or a punctuator. */
-type SourceToken = { text: string; kind: "word" | "literal" | "punct"; start: number; end: number };
+export type SourceToken = { text: string; kind: "word" | "literal" | "punct"; start: number; end: number };
 
 /** A unit a mutant's identity or enclosing selection binds to. */
 export type SourceUnit = { kind: "function" | "statement"; start: number; end: number };
@@ -298,7 +298,7 @@ function scanStep(state: TokenScanState, i: number): number | undefined {
   return wordNext !== undefined ? wordNext : scanPunct(source, i, tokens, open);
 }
 
-function scanTokens(source: string): SourceToken[] | undefined {
+export function scanTokens(source: string): SourceToken[] | undefined {
   const state: TokenScanState = {
     source,
     tokens: [],
@@ -321,7 +321,7 @@ function scanTokens(source: string): SourceToken[] | undefined {
 
 type BracketMap = { closing: Map<number, number>; opening: Map<number, number> };
 
-function mapBrackets(tokens: SourceToken[]): BracketMap {
+export function mapBrackets(tokens: SourceToken[]): BracketMap {
   const closing = new Map<number, number>();
   const opening = new Map<number, number>();
   const stack: number[] = [];

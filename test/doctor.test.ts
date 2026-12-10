@@ -1364,7 +1364,7 @@ test("doctor refuses when the running executable differs from SUPERMAN_DENO_BIN 
   const missing = await doctor(data, baseRoutes(), environment(data), fakeHttp(appRoutes()), missingBin);
   expect(missing.code).toBe(1);
   expect(missing.stderr).toBe(
-    `doctor: deno executable ${missingBin} does not match SUPERMAN_DENO_BIN ${data.denoBin}\n`,
+    `doctor: deno executable digest is missing\ndoctor: deno executable ${missingBin} does not match SUPERMAN_DENO_BIN ${data.denoBin}\n`,
   );
 
   const linkBin = join(data.root, "deno-link");
