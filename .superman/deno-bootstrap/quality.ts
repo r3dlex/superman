@@ -229,23 +229,23 @@ const TOOL_CALL_MS = 120_000;
  * (10 min) so Stryker's clean timeout fires before `runOwned` sends `SIGKILL`.
  * Fast pull-request lanes run it decoupled from `FAST_LANE_STRYKER_MS` (60 s);
  * `g6-slow` deducts it from its 50-minute / 75-minute lane deadline via
- * `Math.min(DRY_RUN_COUNT_MS, remaining)` to stay inside the 90-minute job cap.
+ * `Math.min(DRY_RUN_COUNT_MS, remaining)` to stay inside the 140-minute job cap (decision 68).
  */
 const DRY_RUN_COUNT_MS = 660_000;
 /** Bounded timeout for tool `--version` identity probes on loaded or contended runners. */
 const VERSION_PROBE_MS = 30_000;
 /** A whole-scope measurement: the corpus lane, a manual scoped run or an unproposed initialization. */
-const WHOLE_SCOPE_MS = 6_000_000; // 100 min, inside the nightly's 120-minute job cap
+const WHOLE_SCOPE_MS = 6_000_000; // 100 min, inside the nightly's 140-minute job cap (decision 68)
 /** An in-budget whole-scope baseline refresh or ratchet tightening in the fast pull-request lane; over-budget runs route to g6-slow. */
 const FAST_REFRESH_STRYKER_MS = 1_500_000; // 25 min, leaving the job's setup and other gates
 /** A mutation path or range selector must not carry glob or delimiter syntax. */
 const UNSUPPORTED_SELECTOR = /[,?*[\]{}!:\\\r\n]/u;
 /** The fast pull-request lane's changed-line Stryker part: the measurement and any isolated replays. */
 const FAST_LANE_STRYKER_MS = 60_000;
-/** The g6-slow lane's changed-line Stryker part (count, measure, and replays), inside its 90-minute job cap. */
+/** The g6-slow lane's changed-line Stryker part (count, measure, and replays), inside its 140-minute job cap (decision 68). */
 const SLOW_LANE_STRYKER_MS = 3_000_000;
-/** The g6-slow lane's whole-scope baseline refresh or ratchet tightening Stryker part (count, measure, and replays), inside its 90-minute job cap. */
-const SLOW_REFRESH_STRYKER_MS = 4_500_000; // 75 min, inside g6-slow's 90-minute job cap
+/** The g6-slow lane's whole-scope baseline refresh or ratchet tightening Stryker part (count, measure, and replays), inside its 140-minute job cap (decision 68). */
+const SLOW_REFRESH_STRYKER_MS = 4_500_000; // 75 min, inside g6-slow's 140-minute job cap (decision 68)
 
 type StrykerTimeoutOptions = {
   gate: "G5" | "G6";
@@ -268,8 +268,8 @@ type StrykerTimeoutOptions = {
  * slower runners complete routing cleanly before `g6-slow` handoff. In
  * `g6-slow` (`slowLane`), `--dryRunOnly` starts and deducts from the active
  * 50-minute / 75-minute lane deadline while staying capped at
- * `Math.min(DRY_RUN_COUNT_MS, remaining)` so the job preserves its 90-minute
- * cap headroom. Whole-scope `proposed` refreshes and `ratchetTightening` runs
+ * `Math.min(DRY_RUN_COUNT_MS, remaining)` so the job preserves its 140-minute
+ * job-cap headroom (decision 68). Whole-scope `proposed` refreshes and `ratchetTightening` runs
  * share the refresh caps (25 min fast / 75 min slow, or WHOLE_SCOPE_MS off the
  * pull-request lane). Isolated timeout replays stay capped at TOOL_CALL_MS
  * (2 min) and are deducted from any active lane deadline via
@@ -2063,7 +2063,7 @@ export async function qualityGate(
     // recorded in `slowLane.dryRunMs` so larger PRs route to `g6-slow` without
     // hitting FAST_LANE_STRYKER_MS; in `g6-slow`, `--dryRunOnly` is capped at
     // `Math.min(DRY_RUN_COUNT_MS, remaining)` and deducted from the lane cap to
-    // preserve the 90-minute job cap. Isolated replays stay capped at
+    // preserve the 140-minute job cap (decision 68). Isolated replays stay capped at
     // TOOL_CALL_MS (2 min) and deduct from any active lane deadline; corpus,
     // manual scoped full runs and unproposed initializations keep
     // WHOLE_SCOPE_MS (100 min) for measurements and TOOL_CALL_MS for replays.

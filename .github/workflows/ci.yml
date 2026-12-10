@@ -49,8 +49,8 @@ jobs:
     # keeping a seventy-five-minute PR ceiling (decision 62) for whole-scope
     # pull-request work or contended runners; the cap is a ceiling, not a gate
     # budget, and an ordinary PR finishes in about ten. The nightly, scheduled
-    # or dispatched, is the uncached full run and gets two hours.
-    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 120 || 75 }}
+    # or dispatched, is the uncached full run and gets 140 minutes (decision 68).
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 140 || 75 }}
     strategy:
       fail-fast: false
       matrix:
@@ -329,16 +329,16 @@ jobs:
     # the same scope on the same head under the slow cap: it measures it when
     # the budget routed it here and reports n/a with its reason otherwise.
     # Whole-scope baseline refreshes measured ~35.5 min locally (~48+ min
-    # projected on Linux X64), so the 90-minute job cap leaves clean headroom
-    # above the 75-minute SLOW_REFRESH_STRYKER_MS deadline for setup, the 8
-    # critical cases, and isolated replays, while changed-line slow runs keep
-    # their 50-minute SLOW_LANE_STRYKER_MS deadline. A slow timeout stays
-    # blocked, and a slow pass never rewrites the fast receipt. The job is a
-    # required check (bootstrap.json requiredChecks).
+    # projected on Linux X64), so the 140-minute job cap (decision 68) leaves
+    # clean headroom above the 75-minute SLOW_REFRESH_STRYKER_MS deadline for
+    # setup, the 8 critical cases, and isolated replays, while changed-line
+    # slow runs keep their 50-minute SLOW_LANE_STRYKER_MS deadline. A slow
+    # timeout stays blocked, and a slow pass never rewrites the fast receipt.
+    # The job is a required check (bootstrap.json requiredChecks).
     name: g6-slow
     if: github.event_name == 'pull_request'
     runs-on: ["self-hosted", "Linux", "X64", "r3dlex-org"]
-    timeout-minutes: 90
+    timeout-minutes: 140
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
