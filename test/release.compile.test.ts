@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +19,7 @@ import {
   type ReleasePlatform,
   sha256Hex,
 } from "../src/release/manifest.ts";
+import { SCHEMA_NAMES } from "../src/schema.ts";
 import { type Call, responderHost } from "./support/execHost.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -31,6 +32,17 @@ afterEach(() => {
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
+  return dir;
+}
+
+function makeMinimalSourceRoot(): string {
+  const dir = makeTempDir("superman-min-src-");
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(join(dir, "src", "main.ts"), "export {};\n");
+  mkdirSync(join(dir, "schema"), { recursive: true });
+  for (const name of SCHEMA_NAMES) {
+    copyFileSync(join(REPO_ROOT, "schema", `${name}.v1.json`), join(dir, "schema", `${name}.v1.json`));
+  }
   return dir;
 }
 
@@ -70,13 +82,14 @@ function makePinnedPolicyAndToolchain(platform: ReleasePlatform): {
 }
 
 test("buildCompileInvocationPlan supports all 3 targets, verifies exact digests, and builds neutralized env -i argv", () => {
+  const minSourceRoot = makeMinimalSourceRoot();
   for (const platform of RELEASE_PLATFORMS) {
     const { policy, denoBin, denortBin, denoZip, denortZip } = makePinnedPolicyAndToolchain(platform);
     const outDir = makeTempDir(`superman-out-${platform}-`);
     const plan = buildCompileInvocationPlan({
       policy,
       platform,
-      sourceRoot: REPO_ROOT,
+      sourceRoot: platform === "darwin-arm64" ? REPO_ROOT : minSourceRoot,
       outputBinaryPath: join(outDir, "bin", "superman"),
       denoBin,
       denortBin,
@@ -99,6 +112,7 @@ test("buildCompileInvocationPlan supports all 3 targets, verifies exact digests,
     expect(plan.denortZipVerified).toBe(true);
     expect(plan.denortZipSha256).toBe(policy.targetsByPlatform[platform].denort.sha256);
     expect(plan.auditedModules).toContain("src/main.ts");
+    if (platform === "darwin-arm64") expect(plan.auditedModules).toContain("src/cli.ts");
     expect(plan.embeddedSchemaDigests).toEqual(embeddedSchemaDigests());
     expect(plan.neutralizedEnv).toEqual({
       DENO_DIR: join(outDir, "deno-dir"),
@@ -118,33 +132,48 @@ test("buildCompileInvocationPlan supports all 3 targets, verifies exact digests,
   }
 });
 
-test("buildCompileInvocationPlan rejects mismatched digests (including real Homebrew deno), missing files, and extraFlags", () => {
+test("buildCompileInvocationPlan rejects mismatched digests, missing files, and extraFlags", () => {
   const realPolicy = loadReleasePolicy(REPO_ROOT);
+  const minSourceRoot = makeMinimalSourceRoot();
   const outDir = makeTempDir("superman-compile-neg-");
-  const homebrewDeno = "/opt/homebrew/bin/deno";
-  if (existsSync(homebrewDeno)) {
-    const dummyDenort = join(outDir, "denort");
-    writeFileSync(dummyDenort, "wrong");
-    expect(() =>
-      buildCompileInvocationPlan({
-        policy: realPolicy,
-        platform: "darwin-arm64",
-        sourceRoot: REPO_ROOT,
-        outputBinaryPath: join(outDir, "superman"),
-        denoBin: homebrewDeno,
-        denortBin: dummyDenort,
-        denoDir: join(outDir, "deno-dir"),
-      }),
-    ).toThrow("compiler deno (darwin-arm64) sha256 mismatch");
-  }
+  const wrongDeno = join(outDir, "wrong-deno");
+  const wrongDenoBytes = Buffer.from("wrong-deno-bytes\n");
+  writeFileSync(wrongDeno, wrongDenoBytes, { mode: 0o755 });
+  const dummyDenort = join(outDir, "denort");
+  writeFileSync(dummyDenort, "wrong");
+  expect(() =>
+    buildCompileInvocationPlan({
+      policy: realPolicy,
+      platform: "darwin-arm64",
+      sourceRoot: minSourceRoot,
+      outputBinaryPath: join(outDir, "superman"),
+      denoBin: wrongDeno,
+      denortBin: dummyDenort,
+      denoDir: join(outDir, "deno-dir"),
+    }),
+  ).toThrow(
+    `compiler deno (darwin-arm64) sha256 mismatch: got ${sha256Hex(wrongDenoBytes)}, expected ${realPolicy.targetsByPlatform["darwin-arm64"].deno.binarySha256}`,
+  );
 
   const { policy, denoBin, denortBin, denoZip, denortZip } = makePinnedPolicyAndToolchain("linux-x64");
+  expect(() =>
+    buildCompileInvocationPlan({
+      policy,
+      platform: "linux-x64",
+      sourceRoot: minSourceRoot,
+      outputBinaryPath: join(outDir, "superman"),
+      denoBin,
+      denortBin: dummyDenort,
+      denoDir: join(outDir, "deno-dir"),
+    }),
+  ).toThrow("target denort (linux-x64) sha256 mismatch");
+
   // Empty extraFlags is a no-op (not rejected as uncontrolled override).
   expect(
     buildCompileInvocationPlan({
       policy,
       platform: "linux-x64",
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: join(outDir, "superman"),
       denoBin,
       denortBin,
@@ -160,7 +189,7 @@ test("buildCompileInvocationPlan rejects mismatched digests (including real Home
     buildCompileInvocationPlan({
       policy,
       platform: "linux-x64",
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: join(outDir, "superman"),
       denoBin,
       denortBin,
@@ -172,7 +201,7 @@ test("buildCompileInvocationPlan rejects mismatched digests (including real Home
     buildCompileInvocationPlan({
       policy,
       platform: "linux-x64",
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: join(outDir, "superman"),
       denoBin,
       denortBin,
@@ -190,7 +219,7 @@ test("buildCompileInvocationPlan rejects mismatched digests (including real Home
     buildCompileInvocationPlan({
       policy: badNetPolicy,
       platform: "linux-x64",
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: join(outDir, "superman"),
       denoBin,
       denortBin,
@@ -202,7 +231,7 @@ test("buildCompileInvocationPlan rejects mismatched digests (including real Home
     buildCompileInvocationPlan({
       policy,
       platform: "win32-x64" as ReleasePlatform,
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: join(outDir, "superman"),
       denoBin,
       denortBin,
@@ -214,7 +243,7 @@ test("buildCompileInvocationPlan rejects mismatched digests (including real Home
     buildCompileInvocationPlan({
       policy,
       platform: "linux-x64",
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: join(outDir, "superman"),
       denoBin,
       denortBin,
@@ -227,7 +256,7 @@ test("buildCompileInvocationPlan rejects mismatched digests (including real Home
     buildCompileInvocationPlan({
       policy,
       platform: "linux-x64",
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: join(outDir, "superman"),
       denoBin,
       denortBin,
@@ -250,7 +279,7 @@ test("buildCompileInvocationPlan rejects mismatched digests (including real Home
 
   const symEntrySrc = makeTempDir("superman-sym-entry-");
   mkdirSync(join(symEntrySrc, "src"), { recursive: true });
-  symlinkSync(join(REPO_ROOT, "src", "main.ts"), join(symEntrySrc, "src", "main.ts"));
+  symlinkSync(join(minSourceRoot, "src", "main.ts"), join(symEntrySrc, "src", "main.ts"));
   expect(() =>
     buildCompileInvocationPlan({
       policy,
@@ -296,7 +325,7 @@ test("buildCompileInvocationPlan rejects mismatched digests (including real Home
     buildCompileInvocationPlan({
       policy,
       platform: "linux-x64",
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: join(outDir, "superman"),
       denoBin: outDir,
       denortBin,
@@ -308,7 +337,7 @@ test("buildCompileInvocationPlan rejects mismatched digests (including real Home
     buildCompileInvocationPlan({
       policy,
       platform: "linux-x64",
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: join(outDir, "superman"),
       denoBin: join(outDir, "missing-deno"),
       denortBin,
@@ -599,7 +628,9 @@ test("validateCompileFlags and inspectEmbeddedCompileReport block forbidden flag
     expect(res.ok, badLine).toBe(false);
     expect(res.violations).toHaveLength(1);
   }
+});
 
+test("auditCompileImportGraph accepts REPO_ROOT and rejects every forbidden import form", () => {
   // Static module import-graph auditor accepts real REPO_ROOT and rejects every forbidden import form.
   const realAudited = auditCompileImportGraph(REPO_ROOT, "src/main.ts");
   expect(realAudited).toContain("src/main.ts");
@@ -646,6 +677,9 @@ test("validateCompileFlags and inspectEmbeddedCompileReport block forbidden flag
       "export function testRegex() { return /'/; }",
       'const obj = { import: (x: string) => x }; obj.import("npm:method-not-dynamic");',
       'export const from = "not-a-module";',
+      'export async function asyncDecl() { const from = "not-a-module"; return from; }',
+      "export function* from() { yield 1; }",
+      'export type from = "not-a-module";',
       'import { readFileSync } from "node:fs";',
       'export type { DeepType } from "./deep.ts";',
       'export { helper } from"./helper.ts";',
@@ -666,13 +700,15 @@ test("validateCompileFlags and inspectEmbeddedCompileReport block forbidden flag
     "src/deep.ts": "export type DeepType = number; export const deep = 2;\n",
     "src/dyn-only.ts": "export const d = 3;\nexport default require",
   });
-  expect(auditCompileImportGraph(validGraph, "src/main.ts")).toEqual([
-    "src/deep.ts",
-    "src/dyn-only.ts",
-    "src/helper.ts",
-    "src/main.ts",
-    "src/side.ts",
-  ]);
+  let validAudited: string[] | undefined;
+  let validAuditErr: unknown;
+  try {
+    validAudited = auditCompileImportGraph(validGraph, "src/main.ts");
+  } catch (error) {
+    validAuditErr = error;
+  }
+  expect(validAuditErr).toBeUndefined();
+  expect(validAudited).toEqual(["src/deep.ts", "src/dyn-only.ts", "src/helper.ts", "src/main.ts", "src/side.ts"]);
 
   const badGraphCases: Array<[string, Record<string, string>, string]> = [
     ["npm specifier", { "src/main.ts": 'import x from "npm:chalk";\n' }, "forbidden remote or package import"],
@@ -1018,6 +1054,31 @@ test("validateCompileFlags and inspectEmbeddedCompileReport block forbidden flag
       "unterminated",
     ],
     ["unterminated template literal fails closed", { "src/main.ts": "const x = `unterminated;\n" }, "unterminated"],
+    [
+      "default import named async",
+      { "src/main.ts": 'import async from "npm:evil";\n' },
+      "forbidden remote or package import",
+    ],
+    [
+      "namespace import named async",
+      { "src/main.ts": 'import * as async from "npm:evil";\n' },
+      "forbidden remote or package import",
+    ],
+    [
+      "re-export namespace named async",
+      { "src/main.ts": 'export * as async from "npm:evil";\n' },
+      "forbidden remote or package import",
+    ],
+    [
+      "type re-export namespace named async",
+      { "src/main.ts": 'export type * as async from "npm:evil";\n' },
+      "forbidden remote or package import",
+    ],
+    [
+      "default import named interface",
+      { "src/main.ts": 'import interface from "npm:evil";\n' },
+      "forbidden remote or package import",
+    ],
   ];
   for (const [label, files, expectedMsg] of badGraphCases) {
     const dir = makeGraphFixture(files);
@@ -1042,7 +1103,7 @@ test("validateCompileFlags and inspectEmbeddedCompileReport block forbidden flag
   );
 });
 
-test("compileReleaseBinary runs version probe, executes compile, audits embedded report, and handles all failure modes", async () => {
+test("compileReleaseBinary runs version probe, executes compile, and returns verified record for REPO_ROOT", async () => {
   const { policy, denoBin, denortBin } = makePinnedPolicyAndToolchain("linux-arm64");
   const outDir = makeTempDir("superman-compile-run-");
   const outBin = join(outDir, "bin", "superman");
@@ -1078,6 +1139,13 @@ test("compileReleaseBinary runs version probe, executes compile, audits embedded
   expect(record.auditedModules).toContain("src/main.ts");
   expect(record.byteReproducibilityClaimed).toBe(false);
   expect(record.embeddedSchemaDigests).toEqual(embeddedSchemaDigests());
+});
+
+test("compileReleaseBinary enforces timeout and version probe failures", async () => {
+  const { policy, denoBin, denortBin } = makePinnedPolicyAndToolchain("linux-arm64");
+  const minSourceRoot = makeMinimalSourceRoot();
+  const outDir = makeTempDir("superman-compile-ver-");
+  const outBin = join(outDir, "bin", "superman");
 
   // Timeout enforcement via runOwned cleanly reports ETIMEDOUT.
   const hangingHost: ExecHost = {
@@ -1111,7 +1179,7 @@ test("compileReleaseBinary runs version probe, executes compile, audits embedded
     compileReleaseBinary({
       policy,
       platform: "linux-arm64",
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: outBin,
       denoBin,
       denortBin,
@@ -1129,7 +1197,7 @@ test("compileReleaseBinary runs version probe, executes compile, audits embedded
     compileReleaseBinary({
       policy,
       platform: "linux-arm64",
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: outBin,
       denoBin,
       denortBin,
@@ -1143,7 +1211,7 @@ test("compileReleaseBinary runs version probe, executes compile, audits embedded
     compileReleaseBinary({
       policy,
       platform: "linux-arm64",
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: outBin,
       denoBin,
       denortBin,
@@ -1159,7 +1227,7 @@ test("compileReleaseBinary runs version probe, executes compile, audits embedded
     compileReleaseBinary({
       policy,
       platform: "linux-arm64",
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: outBin,
       denoBin,
       denortBin,
@@ -1167,6 +1235,13 @@ test("compileReleaseBinary runs version probe, executes compile, audits embedded
       host: wrongVer.host,
     }),
   ).rejects.toThrow("compiler version mismatch: got undefined");
+});
+
+test("compileReleaseBinary rejects compile command failures, embedded leaks, missing/empty/symlink outputs, and incomplete reports", async () => {
+  const { policy, denoBin, denortBin } = makePinnedPolicyAndToolchain("linux-arm64");
+  const minSourceRoot = makeMinimalSourceRoot();
+  const outDir = makeTempDir("superman-compile-fail-");
+  const outBin = join(outDir, "bin", "superman");
 
   // Compile command failure (non-zero exit with trimmed stderr + spawn error).
   const failCompile = responderHost([
@@ -1177,7 +1252,7 @@ test("compileReleaseBinary runs version probe, executes compile, audits embedded
     compileReleaseBinary({
       policy,
       platform: "linux-arm64",
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: outBin,
       denoBin,
       denortBin,
@@ -1194,7 +1269,7 @@ test("compileReleaseBinary runs version probe, executes compile, audits embedded
     compileReleaseBinary({
       policy,
       platform: "linux-arm64",
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: outBin,
       denoBin,
       denortBin,
@@ -1212,7 +1287,7 @@ test("compileReleaseBinary runs version probe, executes compile, audits embedded
     compileReleaseBinary({
       policy,
       platform: "linux-arm64",
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: outBin,
       denoBin,
       denortBin,
@@ -1232,7 +1307,7 @@ test("compileReleaseBinary runs version probe, executes compile, audits embedded
     compileReleaseBinary({
       policy,
       platform: "linux-arm64",
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: noOutPath,
       denoBin,
       denortBin,
@@ -1241,7 +1316,7 @@ test("compileReleaseBinary runs version probe, executes compile, audits embedded
     }),
   ).rejects.toThrow("compiled binary missing after compile");
 
-  // Silent compile output missing Embedded Files or schema embedding fails closed!
+  // Silent compile output missing Embedded Files or schema embedding fails closed.
   const silentOutPath = join(makeTempDir("superman-silent-out-"), "superman");
   const silentHost = responderHost([
     [(c: Call) => c.args.includes("--version"), { status: 0, stdout: "deno 2.9.8\n" }],
@@ -1257,7 +1332,7 @@ test("compileReleaseBinary runs version probe, executes compile, audits embedded
     compileReleaseBinary({
       policy,
       platform: "linux-arm64",
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: silentOutPath,
       denoBin,
       denortBin,
@@ -1266,66 +1341,6 @@ test("compileReleaseBinary runs version probe, executes compile, audits embedded
     }),
   ).rejects.toThrow("compile output is missing Embedded Files");
 
-  // Pre-existing symlink at outputBinaryPath or denoDir, or outputBinaryPath inside sourceRoot/src, fails closed before compile.
-  const preSymOut = join(makeTempDir("superman-presym-out-"), "superman");
-  symlinkSync(denoBin, preSymOut);
-  expect(() =>
-    buildCompileInvocationPlan({
-      policy,
-      platform: "linux-arm64",
-      sourceRoot: REPO_ROOT,
-      outputBinaryPath: preSymOut,
-      denoBin,
-      denortBin,
-      denoDir: join(outDir, "deno-dir"),
-    }),
-  ).toThrow("symlink");
-  expect(() =>
-    buildCompileInvocationPlan({
-      policy,
-      platform: "linux-arm64",
-      sourceRoot: REPO_ROOT,
-      outputBinaryPath: join(REPO_ROOT, "src", "superman-out"),
-      denoBin,
-      denortBin,
-      denoDir: join(outDir, "deno-dir"),
-    }),
-  ).toThrow("outputBinaryPath must not write inside source tree");
-  for (const forbiddenDir of ["schema", "skills"]) {
-    expect(() =>
-      buildCompileInvocationPlan({
-        policy,
-        platform: "linux-arm64",
-        sourceRoot: REPO_ROOT,
-        outputBinaryPath: join(REPO_ROOT, forbiddenDir, "superman-out"),
-        denoBin,
-        denortBin,
-        denoDir: join(outDir, "deno-dir"),
-      }),
-    ).toThrow("outputBinaryPath must not write inside source tree");
-  }
-  expect(() =>
-    buildCompileInvocationPlan({
-      policy,
-      platform: "linux-arm64",
-      sourceRoot: REPO_ROOT,
-      outputBinaryPath: `${join(outDir, "superman")}\0bad`,
-      denoBin,
-      denortBin,
-      denoDir: join(outDir, "deno-dir"),
-    }),
-  ).toThrow("control characters");
-  expect(() =>
-    buildCompileInvocationPlan({
-      policy,
-      platform: "linux-arm64",
-      sourceRoot: REPO_ROOT,
-      outputBinaryPath: join(outDir, "superman-ctrl"),
-      denoBin,
-      denortBin,
-      denoDir: `${join(outDir, "deno-dir")}\nbad`,
-    }),
-  ).toThrow("control characters");
   const httpEmbedReport = inspectEmbeddedCompileReport("Embedded Files\nhttp://evil.example/mod.ts\n", policy);
   expect(httpEmbedReport.ok).toBe(false);
   expect(httpEmbedReport.violations.some((v: string) => v.includes("forbidden remote or package reference"))).toBe(
@@ -1348,7 +1363,7 @@ test("compileReleaseBinary runs version probe, executes compile, audits embedded
       compileReleaseBinary({
         policy,
         platform: "linux-arm64",
-        sourceRoot: REPO_ROOT,
+        sourceRoot: minSourceRoot,
         outputBinaryPath: partialReportOutPath,
         denoBin,
         denortBin,
@@ -1357,19 +1372,6 @@ test("compileReleaseBinary runs version probe, executes compile, audits embedded
       }),
     ).rejects.toThrow("missing Embedded Files / schema embedding report");
   }
-  const preSymDenoDir = join(makeTempDir("superman-presym-denodir-"), "deno-dir");
-  symlinkSync(outDir, preSymDenoDir);
-  expect(() =>
-    buildCompileInvocationPlan({
-      policy,
-      platform: "linux-arm64",
-      sourceRoot: REPO_ROOT,
-      outputBinaryPath: join(outDir, "superman-new"),
-      denoBin,
-      denortBin,
-      denoDir: preSymDenoDir,
-    }),
-  ).toThrow("symlink");
 
   const symOutPath = join(makeTempDir("superman-sym-out-"), "superman");
   const symOutHost = responderHost([
@@ -1386,7 +1388,7 @@ test("compileReleaseBinary runs version probe, executes compile, audits embedded
     compileReleaseBinary({
       policy,
       platform: "linux-arm64",
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: symOutPath,
       denoBin,
       denortBin,
@@ -1410,7 +1412,7 @@ test("compileReleaseBinary runs version probe, executes compile, audits embedded
     compileReleaseBinary({
       policy,
       platform: "linux-arm64",
-      sourceRoot: REPO_ROOT,
+      sourceRoot: minSourceRoot,
       outputBinaryPath: emptyOutPath,
       denoBin,
       denortBin,
@@ -1418,4 +1420,76 @@ test("compileReleaseBinary runs version probe, executes compile, audits embedded
       host: emptyOutHost.host,
     }),
   ).rejects.toThrow("compiled binary is empty");
+});
+
+test("buildCompileInvocationPlan rejects unsafe outputBinaryPath and denoDir paths", () => {
+  const { policy, denoBin, denortBin } = makePinnedPolicyAndToolchain("linux-arm64");
+  const minSourceRoot = makeMinimalSourceRoot();
+  const outDir = makeTempDir("superman-compile-paths-");
+
+  const preSymOut = join(makeTempDir("superman-presym-out-"), "superman");
+  symlinkSync(denoBin, preSymOut);
+  expect(() =>
+    buildCompileInvocationPlan({
+      policy,
+      platform: "linux-arm64",
+      sourceRoot: minSourceRoot,
+      outputBinaryPath: preSymOut,
+      denoBin,
+      denortBin,
+      denoDir: join(outDir, "deno-dir"),
+    }),
+  ).toThrow("symlink");
+
+  for (const forbiddenDir of ["src", "schema", "skills"]) {
+    expect(() =>
+      buildCompileInvocationPlan({
+        policy,
+        platform: "linux-arm64",
+        sourceRoot: minSourceRoot,
+        outputBinaryPath: join(minSourceRoot, forbiddenDir, "superman-out"),
+        denoBin,
+        denortBin,
+        denoDir: join(outDir, "deno-dir"),
+      }),
+    ).toThrow("outputBinaryPath must not write inside source tree");
+  }
+
+  expect(() =>
+    buildCompileInvocationPlan({
+      policy,
+      platform: "linux-arm64",
+      sourceRoot: minSourceRoot,
+      outputBinaryPath: `${join(outDir, "superman")}\0bad`,
+      denoBin,
+      denortBin,
+      denoDir: join(outDir, "deno-dir"),
+    }),
+  ).toThrow("control characters");
+
+  expect(() =>
+    buildCompileInvocationPlan({
+      policy,
+      platform: "linux-arm64",
+      sourceRoot: minSourceRoot,
+      outputBinaryPath: join(outDir, "superman-ctrl"),
+      denoBin,
+      denortBin,
+      denoDir: `${join(outDir, "deno-dir")}\nbad`,
+    }),
+  ).toThrow("control characters");
+
+  const preSymDenoDir = join(makeTempDir("superman-presym-denodir-"), "deno-dir");
+  symlinkSync(outDir, preSymDenoDir);
+  expect(() =>
+    buildCompileInvocationPlan({
+      policy,
+      platform: "linux-arm64",
+      sourceRoot: minSourceRoot,
+      outputBinaryPath: join(outDir, "superman-new"),
+      denoBin,
+      denortBin,
+      denoDir: preSymDenoDir,
+    }),
+  ).toThrow("symlink");
 });

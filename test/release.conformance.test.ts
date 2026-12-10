@@ -1,9 +1,18 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { ExecHost } from "../src/exec.ts";
 import {
   assemblePlatformBundle,
@@ -13,6 +22,11 @@ import {
   verifyEmbeddedSchemaParity,
 } from "../src/release/assemble.ts";
 import { inspectPlatformBinary, runPublicCliConformance } from "../src/release/conformance.ts";
+import {
+  type ConformanceCheckOutcome,
+  runNoninteractivePermissionCheck,
+  runTimeoutSignalCleanupCheck,
+} from "../src/release/conformance-checks.ts";
 import { loadReleasePolicy } from "../src/release/manifest.ts";
 import { currentHostPlatform } from "../src/release/platform-inspect.ts";
 import { hangingChild } from "./helpers/hangingChild.ts";
@@ -47,17 +61,24 @@ function makeValidReceiptJson(): string {
   })}\n`;
 }
 
-function withHangingSleep(baseHost: ExecHost, hangSleep = true): ExecHost {
-  if (!hangSleep) return baseHost;
+function withHangingTimeoutProbe(baseHost: ExecHost, hangTimeout = true, childPid = "9999999\n"): ExecHost {
+  if (!hangTimeout) return baseHost;
   class WrappedCommand {
     private readonly inner: InstanceType<ExecHost["Command"]>;
-    private readonly isSleep: boolean;
+    private readonly timeoutCwd: string | undefined;
     constructor(program: string, options: ConstructorParameters<ExecHost["Command"]>[1]) {
       this.inner = new baseHost.Command(program, options);
-      this.isSleep = options.args.includes("sleep");
+      const isTimeoutDoctor =
+        program === "/usr/bin/env" &&
+        options.args.includes("doctor") &&
+        Boolean(options.cwd?.endsWith("timeout-probe"));
+      this.timeoutCwd = isTimeoutDoctor ? options.cwd : undefined;
     }
     spawn() {
-      if (this.isSleep) return hangingChild();
+      if (this.timeoutCwd) {
+        if (childPid) writeFileSync(join(this.timeoutCwd, "child.pid"), childPid);
+        return hangingChild();
+      }
       return this.inner.spawn();
     }
   }
@@ -76,6 +97,7 @@ type ConformingHostOpts = {
   symlinkReceipt?: boolean;
   omitWtReceipt?: boolean;
   hangSleep?: boolean;
+  timeoutChildPid?: string;
   omitHarnessFiles?: boolean;
   omitOpenCode?: boolean;
   claudePayload?: string;
@@ -143,15 +165,15 @@ function makeConformingResponderHost(options: ConformingHostOpts): { host: ExecH
   const receiptPayload = options.doctorReceipt ?? makeValidReceiptJson();
   const ov = options.overrides ?? {};
   const skillsDir = options.extractedRoot ? join(options.extractedRoot, "skills") : join(REPO_ROOT, "skills");
+  const expectedClaimDeny = `claim: ticket 99 is already being reclaimed or released by another worker (pid ${process.pid} on local)\n`;
   const resp = responderHost([
-    [(c: Call) => c.program === "/usr/bin/env" && c.args.includes("sleep"), ov.sleep ?? { status: 0, stdout: "" }],
     [
       (c: Call) => c.program === "/usr/bin/env" && c.args.some((a: string) => a.endsWith("net-probe.ts")),
       ov.netProbe ?? { status: 1, stderr: 'error: NotCapable: Requires net access to "example.invalid"\n' },
     ],
     [
-      (c: Call) => c.program === "/usr/bin/env" && c.args.includes("--allow-sys"),
-      ov.deniedSys ?? { status: 2, stderr: "usage: superman ...\n" },
+      (c: Call) => c.program === "/usr/bin/env" && c.args.includes("claim") && c.args.includes("--release"),
+      ov.deniedSys ?? { status: 1, stderr: expectedClaimDeny },
     ],
     [
       (c: Call) => c.program === "/usr/bin/env" && c.args.includes("--version") && c.args.includes("--allow-ffi"),
@@ -325,7 +347,10 @@ function makeConformingResponderHost(options: ConformingHostOpts): { host: ExecH
       },
     ],
   ]);
-  return { host: withHangingSleep(resp.host, options.hangSleep ?? true), calls: resp.calls };
+  return {
+    host: withHangingTimeoutProbe(resp.host, options.hangSleep ?? true, options.timeoutChildPid),
+    calls: resp.calls,
+  };
 }
 
 test("TDD slice (a): public CLI conformance passes against an extracted source release from an unrelated cwd via neutralized env -i", async () => {
@@ -568,11 +593,16 @@ test("public CLI conformance runs identically against extracted compiled platfor
   expect(report.checks.find((c: { id: string }) => c.id === "harness-on-disk-canonical-assets")?.detail).toContain(
     resolve(extracted),
   );
-  const envCalls = responder.calls.filter((c: Call) => c.program === "/usr/bin/env" && !c.args.includes("sleep"));
-  expect(envCalls.length).toBeGreaterThanOrEqual(10);
+  const envCalls = responder.calls.filter((c: Call) => c.program === "/usr/bin/env");
+  expect(envCalls.length).toBeGreaterThanOrEqual(11);
   for (const call of envCalls) {
     const pathArg = call.args.find((arg: string) => arg.startsWith("PATH="));
-    expect(pathArg).toBe("PATH=/custom/safe-bin");
+    if (call.cwd?.endsWith("timeout-probe")) {
+      expect(pathArg).toBe(`PATH=${join(call.cwd, "bin")}:/custom/safe-bin`);
+    } else {
+      expect(pathArg).toBe("PATH=/custom/safe-bin");
+    }
+    expect(pathArg).not.toContain(denoDir);
     expect(call.args.some((arg: string) => arg.startsWith("SUPERMAN_DENO_BIN="))).toBe(false);
   }
   const gitCall = responder.calls.find((c: Call) => c.program === "git");
@@ -804,6 +834,12 @@ test("conformance classifies missing runtime or binary as tool-failure and catch
   expect(brokenSrc.failures.some((f: string) => f.includes("all-three-harnesses-cli-sync"))).toBe(true);
   expect(brokenSrc.failures.some((f: string) => f.includes("timeout-signal-cleanup"))).toBe(true);
   expect(nonNativeHost.calls.find((c: Call) => c.program === "git")?.env?.PATH).toBe("/usr/bin:/bin");
+  const brokenTimeoutCall = nonNativeHost.calls.find(
+    (c: Call) => c.program === "/usr/bin/env" && c.args.includes("doctor") && Boolean(c.cwd?.endsWith("timeout-probe")),
+  );
+  expect(brokenTimeoutCall?.args.find((a: string) => a.startsWith("PATH="))).toBe(
+    `PATH=${join(brokenTimeoutCall?.cwd ?? "", "bin")}:/usr/bin:/bin`,
+  );
 
   // Corrupt receipt JSON and schema-invalid receipt JSON both fail doctor-receipt-and-tools (status "fail").
   const extractedPlat2 = makeTempDir("superman-ext-plat-badrec-");
@@ -1019,18 +1055,42 @@ test("conformance catches every individual CLI check violation, worktree/harness
     ],
     [
       "deniedSys status 0",
-      { overrides: { deniedSys: { status: 0, stderr: "usage: superman \n" } } },
+      {
+        overrides: {
+          deniedSys: {
+            status: 0,
+            stderr: `claim: ticket 99 is already being reclaimed or released by another worker (pid ${process.pid} on local)\n`,
+          },
+        },
+      },
       "noninteractive-permission-denial",
     ],
     [
       "deniedSys non-empty stdout",
-      { overrides: { deniedSys: { status: 2, stdout: "noise", stderr: "usage: superman \n" } } },
+      {
+        overrides: {
+          deniedSys: {
+            status: 1,
+            stdout: "noise",
+            stderr: `claim: ticket 99 is already being reclaimed or released by another worker (pid ${process.pid} on local)\n`,
+          },
+        },
+      },
       "noninteractive-permission-denial",
     ],
     [
-      "deniedSys bad stderr",
-      { overrides: { deniedSys: { status: 2, stderr: "allowed" } } },
+      "deniedSys leaked allow-sys cannot prove stale",
+      {
+        overrides: {
+          deniedSys: {
+            status: 1,
+            stderr:
+              "  claim: ticket 99 reclaim lock cannot be proven stale (pid 1 on local since 2026-01-01T00:00:00.000Z)  \n",
+          },
+        },
+      },
       "noninteractive-permission-denial",
+      'stderr="claim: ticket 99 reclaim lock cannot be proven stale',
     ],
     [
       "badCfg status 0",
@@ -1268,7 +1328,14 @@ test("conformance catches every individual CLI check violation, worktree/harness
       "all-three-harnesses-cli-sync",
     ],
     ["harnesses verify fail", { overrides: { skillsVerifyOk: { status: 1 } } }, "all-three-harnesses-cli-sync"],
-    ["sleep does not time out", { hangSleep: false }, "timeout-signal-cleanup"],
+    ["timeout probe does not time out", { hangSleep: false }, "timeout-signal-cleanup", "error=undefined"],
+    ["timeout probe missing child.pid", { timeoutChildPid: "" }, "timeout-signal-cleanup", "descendant=missing"],
+    [
+      "timeout probe invalid child.pid",
+      { timeoutChildPid: "not-a-pid\n" },
+      "timeout-signal-cleanup",
+      "descendant=invalid",
+    ],
     [
       "quarantined macOS binary fails",
       { overrides: { xattr: { status: 0, stdout: "0081;..." } } },
@@ -2067,4 +2134,369 @@ test("inspectPlatformBinary rejects cross-host substitution and verifies macOS A
   });
   expect(linuxNoReadelf.minimumOsVerified).toBe(false);
   expect(linuxNoReadelf.unknowns[0]).toContain("readelf");
+});
+
+test("B-3 hardening: timeout-signal-cleanup invokes the extracted release route with descendant cleanup and binary noninteractive-permission-denial probes actual sys denial under DENO_NO_PROMPT=0", async () => {
+  const policy = loadReleasePolicy(REPO_ROOT);
+  const fakeBin = join(makeTempDir("superman-b3-bin-"), "superman");
+  writeFileSync(fakeBin, "compiled-bin", { mode: 0o755 });
+  const platBundle = assemblePlatformBundle({
+    policy,
+    version: "0.1.0",
+    platform: "darwin-arm64",
+    sourceRoot: REPO_ROOT,
+    binaryPath: fakeBin,
+    overlaySkills: ["ship"],
+    expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
+  });
+  const extractedPlat = makeTempDir("superman-b3-plat-");
+  extractVerifiedTarGz(platBundle.tarGz, extractedPlat, { policy, kind: "platform", overlaySkills: ["ship"] });
+
+  const seenClaimLocks: string[] = [];
+  const seenTimeoutBins: boolean[] = [];
+  const baseHost = makeConformingResponderHost({
+    platform: "darwin-arm64",
+    extractedRoot: extractedPlat,
+    hangSleep: false,
+  });
+  const calls: Call[] = [];
+  const binPath = resolve(join(extractedPlat, "superman"));
+
+  class B3ProbeCommand {
+    private readonly call: Call;
+    private readonly inner: InstanceType<ExecHost["Command"]>;
+    constructor(program: string, options: ConstructorParameters<ExecHost["Command"]>[1]) {
+      this.call = { program, args: options.args, cwd: options.cwd, env: options.env };
+      calls.push(this.call);
+      this.inner = new baseHost.host.Command(program, options);
+    }
+    spawn() {
+      const { program, args, cwd } = this.call;
+      if (
+        program === "/usr/bin/env" &&
+        args.includes(binPath) &&
+        args.includes("doctor") &&
+        cwd?.endsWith("timeout-probe")
+      ) {
+        seenTimeoutBins.push(existsSync(join(cwd, "bin", "gh")));
+        writeFileSync(join(cwd, "child.pid"), "9999999\n");
+        return hangingChild();
+      }
+      if (
+        program === "/usr/bin/env" &&
+        args.includes(binPath) &&
+        args.includes("claim") &&
+        args.includes("--release")
+      ) {
+        const lockPath = join(cwd ?? "", ".git", "superman", "claims", "99.json.reclaim.lock");
+        if (existsSync(lockPath)) seenClaimLocks.push(readFileSync(lockPath, "utf8"));
+        const text = `claim: ticket 99 is already being reclaimed or released by another worker (pid ${process.pid} on local)\n`;
+        const stream = (value: string) =>
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              if (value) controller.enqueue(new TextEncoder().encode(value));
+              controller.close();
+            },
+          });
+        return {
+          pid: 1,
+          stdout: stream(""),
+          stderr: stream(text),
+          status: Promise.resolve({ code: 1, signal: null }),
+          kill() {},
+        };
+      }
+      return this.inner.spawn();
+    }
+  }
+
+  const probeHost: ExecHost = {
+    Command: B3ProbeCommand as unknown as ExecHost["Command"],
+    kill: baseHost.host.kill,
+    cwd: baseHost.host.cwd,
+  };
+
+  const report = await runPublicCliConformance({
+    policy,
+    route: {
+      kind: "binary",
+      extractedRoot: extractedPlat,
+      binaryPath: binPath,
+      platform: "darwin-arm64",
+    },
+    overlaySkills: ["ship"],
+    host: probeHost,
+    hostPlatform: "darwin-arm64",
+    timeoutProbeMs: 10,
+    callerEnv: { PATH: "/usr/bin:/bin", HOME: makeTempDir("superman-b3-h-"), TMPDIR: makeTempDir("superman-b3-t-") },
+  });
+
+  expect(report.ok, report.failures.join("\n")).toBe(true);
+  expect(calls.some((c: Call) => c.args.includes("sleep"))).toBe(false);
+  expect(calls.some((c: Call) => c.args.includes("--allow-sys"))).toBe(false);
+  expect(seenTimeoutBins).toEqual([true]);
+  expect(seenClaimLocks).toHaveLength(1);
+  expect(JSON.parse(seenClaimLocks[0] as string)).toMatchObject({ pid: process.pid, hostname: "local" });
+  const claimCall = calls.find((c: Call) => c.args.includes("claim") && c.args.includes("--release"));
+  expect(claimCall?.args).toContain("DENO_NO_PROMPT=0");
+  expect(claimCall?.args.some((a: string) => a.startsWith("HOSTNAME="))).toBe(false);
+
+  // Source route timeout-signal-cleanup also invokes the extracted source CLI (never raw sleep)
+  // and preserves caller PATH entries (including directories containing deno).
+  const srcBundle = assembleSourceBundle({ policy, version: "0.1.0", sourceRoot: REPO_ROOT, overlaySkills: ["ship"] });
+  const extractedSrc = makeTempDir("superman-b3-src-");
+  extractVerifiedTarGz(srcBundle.tarGz, extractedSrc, { policy, kind: "source", overlaySkills: ["ship"] });
+  const srcDenoDir = makeTempDir("superman-b3-src-deno-");
+  writeFileSync(join(srcDenoDir, "deno"), "fake");
+  const srcResponder = makeConformingResponderHost({
+    platform: "darwin-arm64",
+    extractedRoot: extractedSrc,
+  });
+  const srcReport = await runPublicCliConformance({
+    policy,
+    route: {
+      kind: "source",
+      extractedRoot: extractedSrc,
+      denoBin: "/opt/deno",
+      expectedDenoVersion: policy.manifest.toolchain.deno.version,
+      platform: "darwin-arm64",
+    },
+    overlaySkills: ["ship"],
+    host: srcResponder.host,
+    hostPlatform: "darwin-arm64",
+    timeoutProbeMs: 10,
+    callerEnv: {
+      PATH: `${srcDenoDir}:/custom/source-bin`,
+      HOME: makeTempDir("superman-b3-sh-"),
+      TMPDIR: makeTempDir("superman-b3-st-"),
+    },
+  });
+  expect(srcReport.ok, srcReport.failures.join("\n")).toBe(true);
+  expect(srcResponder.calls.some((c: Call) => c.args.includes("sleep"))).toBe(false);
+  const srcTimeoutCall = srcResponder.calls.find(
+    (c: Call) => c.program === "/usr/bin/env" && c.args.includes("doctor") && Boolean(c.cwd?.endsWith("timeout-probe")),
+  );
+  expect(srcTimeoutCall?.args).toContain("/opt/deno");
+  expect(srcTimeoutCall?.args).toContain(join(resolve(extractedSrc), "src/main.ts"));
+  expect(srcTimeoutCall?.args.find((a: string) => a.startsWith("PATH="))).toBe(
+    `PATH=${join(srcTimeoutCall?.cwd ?? "", "bin")}:${srcDenoDir}:/custom/source-bin`,
+  );
+});
+
+test("runTimeoutSignalCleanupCheck and binary runNoninteractivePermissionCheck enforce descendant cleanup, lock cleanup, and exact status/signal bounds", async () => {
+  const policy = loadReleasePolicy(REPO_ROOT);
+
+  // Binary permission check removes 99.json.reclaim.lock in finally even if execution fails or the child already removed it.
+  const permRoot = makeTempDir("superman-b3-perm-");
+  const permRepo = join(permRoot, "repo");
+  mkdirSync(join(permRepo, ".git"), { recursive: true });
+  const permChecks: ConformanceCheckOutcome[] = [];
+  const permFailures: string[] = [];
+  const throwingHost = responderHost([[(c: Call) => c.args.includes("claim"), { throwNotFound: true }]]);
+  const permErr = await runNoninteractivePermissionCheck({
+    policy,
+    route: { kind: "binary", binaryPath: "/opt/superman", routeBasePath: "/usr/bin:/bin" },
+    unrelatedCwd: permRoot,
+    repoDir: permRepo,
+    callerEnv: { PATH: "/opt/deno:/usr/bin:/bin", HOSTNAME: "must-be-scrubbed", SUPERMAN_DENO_BIN: "/opt/deno/deno" },
+    timeoutMs: 1000,
+    host: throwingHost.host,
+    checks: permChecks,
+    failures: permFailures,
+  }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(permErr).toBeUndefined();
+  expect(permChecks[0]?.status).toBe("fail");
+  expect(existsSync(join(permRepo, ".git", "superman", "claims", "99.json.reclaim.lock"))).toBe(false);
+  expect(throwingHost.calls[0]?.args).toContain("DENO_NO_PROMPT=0");
+  expect(throwingHost.calls[0]?.args.some((a: string) => a.startsWith("HOSTNAME="))).toBe(false);
+  expect(throwingHost.calls[0]?.args.some((a: string) => a.startsWith("SUPERMAN_DENO_BIN="))).toBe(false);
+
+  const alreadyRemovedHost = responderHost([
+    [
+      (c: Call) => c.args.includes("claim"),
+      (c: Call) => {
+        rmSync(join(c.cwd ?? "", ".git", "superman", "claims", "99.json.reclaim.lock"));
+        return {
+          status: 1,
+          stderr: `claim: ticket 99 is already being reclaimed or released by another worker (pid ${process.pid} on local)\n`,
+        };
+      },
+    ],
+  ]);
+  const removedChecks: ConformanceCheckOutcome[] = [];
+  const removedErr = await runNoninteractivePermissionCheck({
+    policy,
+    route: { kind: "binary", binaryPath: "/opt/superman", routeBasePath: "/usr/bin:/bin" },
+    unrelatedCwd: permRoot,
+    repoDir: permRepo,
+    callerEnv: { PATH: "/usr/bin:/bin" },
+    timeoutMs: 1000,
+    host: alreadyRemovedHost.host,
+    checks: removedChecks,
+    failures: [],
+  }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(removedErr).toBeUndefined();
+  expect(removedChecks[0]?.status).toBe("pass");
+
+  // Helper to run runTimeoutSignalCleanupCheck with controlled invocation results and child.pid fixtures.
+  const runTimeoutCase = async (opts: {
+    pidContent?: string | "symlink";
+    result?: {
+      status: number | null;
+      signal: string | null;
+      stdout: string;
+      stderr: string;
+      error?: { code: "ENOENT" | "ENOBUFS" | "ETIMEDOUT"; message: string };
+    };
+    probePid?: (pid: number) => void;
+    killDescendant?: (pid: number) => void;
+  }) => {
+    const cwd = makeTempDir("superman-timeout-unit-");
+    const checks: ConformanceCheckOutcome[] = [];
+    const failures: string[] = [];
+    let observedMode = 0;
+    let observedPathEnv = "";
+    const timeoutErr = await runTimeoutSignalCleanupCheck({
+      unrelatedCwd: cwd,
+      routeBasePath: "/custom/bin",
+      timeoutProbeMs: 25,
+      invokeWithTimeout: async (cliArgs, timeoutDir, extraEnv, timeoutMs) => {
+        expect(cliArgs).toEqual(["doctor"]);
+        expect(timeoutMs).toBe(25);
+        expect(extraEnv.ARCHGATE_TELEMETRY).toBe("0");
+        observedPathEnv = extraEnv.PATH ?? "";
+        const ghPath = join(timeoutDir, "bin", "gh");
+        observedMode = statSync(ghPath).mode & 0o777;
+        const pidPath = join(timeoutDir, "child.pid");
+        if (opts.pidContent === "symlink") {
+          const target = join(timeoutDir, "real-pid");
+          writeFileSync(target, "9999999\n");
+          symlinkSync(target, pidPath);
+        } else if (opts.pidContent !== undefined) {
+          writeFileSync(pidPath, opts.pidContent);
+        }
+        return (
+          opts.result ?? {
+            status: null,
+            signal: "SIGKILL",
+            stdout: "",
+            stderr: "",
+            error: { code: "ETIMEDOUT", message: "spawn ETIMEDOUT" },
+          }
+        );
+      },
+      checks,
+      failures,
+      probePid: opts.probePid,
+      killDescendant: opts.killDescendant,
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(timeoutErr).toBeUndefined();
+    return { check: checks[0], failures, observedMode, observedPathEnv, cwd };
+  };
+
+  // Happy path with padded PID confirms .trim(), executable mode 0o755, and routeBasePath preservation.
+  const paddedOk = await runTimeoutCase({ pidContent: "  9999999  \n" });
+  expect(paddedOk.check?.status).toBe("pass");
+  expect(paddedOk.check?.detail).toContain("descendant=cleaned");
+  expect(paddedOk.observedMode & 0o111).not.toBe(0);
+  expect(paddedOk.observedPathEnv).toBe(`${join(paddedOk.cwd, "timeout-probe", "bin")}:/custom/bin`);
+
+  // Descendant transitions from alive to ESRCH on retry 2 -> waits once via Atomics.wait, stops polling early, and does not call killDescendant.
+  let probeCalls = 0;
+  let killCalls = 0;
+  const waitSpy = vi.spyOn(Atomics, "wait");
+  try {
+    const reapedOnRetry = await runTimeoutCase({
+      pidContent: "9999999\n",
+      probePid: () => {
+        probeCalls += 1;
+        if (probeCalls >= 2) throw Object.assign(new Error("no such process"), { code: "ESRCH" });
+      },
+      killDescendant: () => {
+        killCalls += 1;
+      },
+    });
+    expect(reapedOnRetry.check?.status).toBe("pass");
+    expect(probeCalls).toBe(2);
+    expect(killCalls).toBe(0);
+    expect(waitSpy).toHaveBeenCalledTimes(1);
+    expect(waitSpy).toHaveBeenCalledWith(expect.any(Int32Array), 0, 0, 10);
+  } finally {
+    waitSpy.mockRestore();
+  }
+
+  // Descendant remaining alive fails and invokes killDescendant (and default killDescendant handles ESRCH cleanly).
+  const killedPids: number[] = [];
+  const aliveWithSpy = await runTimeoutCase({
+    pidContent: `${process.pid}\n`,
+    killDescendant: (pid) => killedPids.push(pid),
+  });
+  expect(aliveWithSpy.check?.status).toBe("fail");
+  expect(aliveWithSpy.check?.detail).toContain("descendant=alive");
+  expect(killedPids).toEqual([process.pid]);
+
+  const killSpy = vi.spyOn(process, "kill").mockImplementation(() => {
+    throw Object.assign(new Error("ESRCH"), { code: "ESRCH" });
+  });
+  try {
+    const aliveDefaultKill = await runTimeoutCase({
+      pidContent: "9999999\n",
+      probePid: () => {},
+    });
+    expect(aliveDefaultKill.check?.status).toBe("fail");
+    expect(aliveDefaultKill.check?.detail).toContain("descendant=alive");
+    expect(killSpy).toHaveBeenCalledWith(9999999, "SIGKILL");
+  } finally {
+    killSpy.mockRestore();
+  }
+
+  // Non-ESRCH error (EPERM) is treated as alive, not cleaned.
+  const epermKilled: number[] = [];
+  const epermAlive = await runTimeoutCase({
+    pidContent: "9999999\n",
+    probePid: () => {
+      throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+    },
+    killDescendant: (pid) => epermKilled.push(pid),
+  });
+  expect(epermAlive.check?.status).toBe("fail");
+  expect(epermAlive.check?.detail).toContain("descendant=alive");
+  expect(epermKilled).toEqual([9999999]);
+
+  // Symlinked, missing, or malformed child.pid fail closed.
+  expect((await runTimeoutCase({ pidContent: "symlink" })).check?.detail).toContain("descendant=missing");
+  expect((await runTimeoutCase({ pidContent: undefined })).check?.detail).toContain("descendant=missing");
+  for (const badPid of ["0\n", "-5\n", "abc\n", "12x\n", "x12\n"]) {
+    const bad = await runTimeoutCase({ pidContent: badPid });
+    expect(bad.check?.status, badPid).toBe("fail");
+    expect(bad.check?.detail, badPid).toContain("descendant=invalid");
+  }
+
+  // Wrong signal, non-null exit status, or missing ETIMEDOUT error fail even when other timeout fields match.
+  const wrongSignal = await runTimeoutCase({
+    pidContent: "9999999\n",
+    result: { status: null, signal: "SIGTERM", stdout: "", stderr: "", error: { code: "ETIMEDOUT", message: "t" } },
+  });
+  expect(wrongSignal.check?.status).toBe("fail");
+
+  const nonNullStatus = await runTimeoutCase({
+    pidContent: "9999999\n",
+    result: { status: 0, signal: "SIGKILL", stdout: "", stderr: "", error: { code: "ETIMEDOUT", message: "t" } },
+  });
+  expect(nonNullStatus.check?.status).toBe("fail");
+
+  const nonTimeoutKill = await runTimeoutCase({
+    pidContent: "9999999\n",
+    result: { status: null, signal: "SIGKILL", stdout: "", stderr: "" },
+  });
+  expect(nonTimeoutKill.check?.status).toBe("fail");
 });

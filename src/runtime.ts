@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
-import { type ExecHost, exec, hostRuntimeIdentity, hostRuntimeVersion, NODE_DENO_GLOBAL_PROBE } from "./exec.ts";
+import { type ExecHost, exec, hostRuntimeIdentity, NODE_DENO_GLOBAL_PROBE } from "./exec.ts";
 import { asObject, text } from "./json.ts";
 
 type RuntimeDigest = { name: string; path: string; sha256: string };
@@ -293,7 +293,7 @@ async function probeDeno(
     observed.execPath = identity.execPath;
     observed.standalone = true;
     observed.form = "compiled";
-    observed.denoVersion = identity.denoVersion ?? hostRuntimeVersion();
+    observed.denoVersion = identity.denoVersion;
     setExecutableDigest(observed, identity.execPath);
     collectDeclaredDigests(policy, options.cwd, observed);
     return;

@@ -13,6 +13,8 @@ import { hookTemplate } from "../templates/runtime.ts";
 import { verifyExtractedBundleTree } from "./assemble.ts";
 import {
   type ConformanceCheckOutcome,
+  type ConformanceInvoke,
+  type ConformanceInvokeWithTimeout,
   hasStatus,
   makeFixtureConfig,
   recordCheck,
@@ -63,7 +65,7 @@ export const REQUIRED_BINARY_CONFORMANCE_CHECKS: readonly string[] = [
 ];
 
 const CONFORMANCE_TIMEOUT_MS = 30_000;
-const DEFAULT_TIMEOUT_PROBE_MS = 150;
+const DEFAULT_TIMEOUT_PROBE_MS = 3_000;
 const EXPECTED_VERSION_LINE = "superman 0.0.0\n";
 
 type ConformanceRoute =
@@ -251,13 +253,19 @@ export async function runPublicCliConformance(options: PublicConformanceOptions)
   }
 
   const unrelatedCwd = mkdtempSync(join(tmpdir(), "superman-conformance-cwd-"));
-  const invoke = async (
-    cliArgs: readonly string[],
-    cwd: string,
-    extraEnv: Record<string, string | undefined> = {},
+  const routeBasePath =
+    route.kind === "binary" ? stripDenoDirsFromPath(callerEnv.PATH) : (callerEnv.PATH ?? "/usr/bin:/bin");
+  const invokeWithTimeout: ConformanceInvokeWithTimeout = async (
+    cliArgs,
+    cwd,
+    extraEnv,
+    overrideTimeoutMs,
   ): Promise<ExecResult> => {
     const built = buildRouteInvocation(policy, route, cliArgs, callerEnv, extraEnv);
-    const res = await runOwned(built.argv, { cwd, env: built.env, timeoutMs }, options.host);
+    return runOwned(built.argv, { cwd, env: built.env, timeoutMs: overrideTimeoutMs }, options.host);
+  };
+  const invoke: ConformanceInvoke = async (cliArgs, cwd, extraEnv = {}): Promise<ExecResult> => {
+    const res = await invokeWithTimeout(cliArgs, cwd, extraEnv, timeoutMs);
     if (res.error) toolFailure = true;
     return res;
   };
@@ -292,18 +300,6 @@ export async function runPublicCliConformance(options: PublicConformanceOptions)
       hasStatus(ceiling, [2]) && ceiling.stdout === "" && ceiling.stderr.startsWith("usage: superman "),
       `exit=${String(ceiling.status)}`,
     );
-
-    await runNoninteractivePermissionCheck({
-      policy,
-      route,
-      unrelatedCwd,
-      callerEnv,
-      timeoutMs,
-      host: options.host,
-      invoke,
-      checks,
-      failures,
-    });
 
     mkdirSync(join(unrelatedCwd, "schema"));
     writeFileSync(join(unrelatedCwd, "schema", "config.v1.json"), '{"type":"null"}\n');
@@ -377,6 +373,20 @@ export async function runPublicCliConformance(options: PublicConformanceOptions)
           )
         : gitInit;
     const controlledTrivyBin = join(unrelatedCwd, "absent-trivy");
+    await runNoninteractivePermissionCheck({
+      policy,
+      route:
+        route.kind === "source"
+          ? { kind: "source", denoBin: route.denoBin }
+          : { kind: "binary", binaryPath: resolve(route.binaryPath), routeBasePath },
+      unrelatedCwd,
+      repoDir,
+      callerEnv,
+      timeoutMs,
+      host: options.host,
+      checks,
+      failures,
+    });
     const doctorRes = await invoke(["doctor"], repoDir, { ARCHGATE_TELEMETRY: "0", TRIVY_BIN: controlledTrivyBin });
     const receipt = validateWrittenReceiptDir(join(repoDir, ".git", "superman", "receipts"), gitCommit.status);
     const doctorHandled =
@@ -416,11 +426,10 @@ export async function runPublicCliConformance(options: PublicConformanceOptions)
     });
 
     await runTimeoutSignalCleanupCheck({
-      policy,
       unrelatedCwd,
-      callerEnv,
+      routeBasePath,
       timeoutProbeMs,
-      host: options.host,
+      invokeWithTimeout,
       checks,
       failures,
     });

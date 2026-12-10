@@ -11,7 +11,6 @@ import { assertSafeRelPath, failPolicy, hasControlChars } from "./common.ts";
 
 const FORBIDDEN_SCHEMES = ["npm:", "jsr:", "http://", "https://", "file:", "data:", "blob:", "bun:", "deno:"] as const;
 const ALLOWED_NODE_BUILTINS = new Set(["node:crypto", "node:fs", "node:os", "node:path", "node:url", "node:zlib"]);
-const DECLARATION_LEADS = new Set(["const", "let", "var", "function", "class", "interface", "enum", "async"]);
 const TRIPLE_SLASH_REF = /\/\/\/\s*<reference\b/iu;
 
 function tokenText(tokens: readonly SourceToken[], index: number): string {
@@ -65,7 +64,6 @@ function findImportOrExportFrom(
       if (!isQuotedString(next)) failPolicy(`non-literal module specifier after 'from' in ${relFile}`);
       return literalText(source, next);
     }
-    if (DECLARATION_LEADS.has(tok.text)) return undefined;
   }
   return undefined;
 }
@@ -118,8 +116,14 @@ function extractSpecifiers(source: string, relFile: string): string[] {
       continue;
     }
     if (tok.text === "export" && !isProp(prev)) {
-      const spec = findImportOrExportFrom(source, tokens, i, relFile);
-      if (spec !== undefined) specs.push(spec);
+      const isReexport =
+        nextText === "*" ||
+        nextText === "{" ||
+        (nextText === "type" && (tokenText(tokens, i + 2) === "*" || tokenText(tokens, i + 2) === "{"));
+      if (isReexport) {
+        const spec = findImportOrExportFrom(source, tokens, i, relFile);
+        if (spec !== undefined) specs.push(spec);
+      }
     }
   }
   return specs;
