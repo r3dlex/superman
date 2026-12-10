@@ -269,8 +269,12 @@ function runnerEnv(
   completionPath?: string,
 ): Record<string, string | undefined> {
   const tool = toolEnvironment(snapshotPath, baseEnv);
+  const archgateBin = tool.ARCHGATE_BIN?.trim();
+  const denoBin = tool.SUPERMAN_DENO_BIN?.trim();
   return {
     PATH: tool.PATH,
+    ...(archgateBin ? { ARCHGATE_BIN: archgateBin } : {}),
+    ...(denoBin ? { SUPERMAN_DENO_BIN: denoBin } : {}),
     HOME: join(temporary, "home"),
     TMPDIR: temporary,
     TEMP: temporary,

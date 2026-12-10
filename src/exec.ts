@@ -61,6 +61,12 @@ export type HostRuntimeIdentity = {
   standalone?: boolean;
 };
 
+export type HostRuntimeVersions = {
+  deno?: string;
+  v8?: string;
+  typescript?: string;
+};
+
 export const NODE_DENO_GLOBAL_PROBE = "typeof Deno";
 
 function productHost(): ExecHost {
@@ -68,13 +74,24 @@ function productHost(): ExecHost {
 }
 
 /**
- * The actual operational runtime version. The lookup belongs to this seam so
- * no other product module resolves the host; callers compare the value with
+ * The actual operational runtime versions. The lookup belongs to this seam so
+ * no other product module resolves the host; callers compare the values with
  * the reviewed inventory.
  */
+export function hostRuntimeVersions(): HostRuntimeVersions {
+  const host = (globalThis as unknown as { Deno?: { version?: { deno?: string; v8?: string; typescript?: string } } })
+    .Deno;
+  const version = host?.version;
+  if (!version) return {};
+  return {
+    ...(typeof version.deno === "string" ? { deno: version.deno } : {}),
+    ...(typeof version.v8 === "string" ? { v8: version.v8 } : {}),
+    ...(typeof version.typescript === "string" ? { typescript: version.typescript } : {}),
+  };
+}
+
 export function hostRuntimeVersion(): string | undefined {
-  const host = (globalThis as unknown as { Deno?: { version?: { deno?: string } } }).Deno;
-  return host?.version?.deno;
+  return hostRuntimeVersions().deno;
 }
 
 export function hostRuntimeIdentity(host: ExecHost = productHost()): HostRuntimeIdentity {
@@ -83,6 +100,29 @@ export function hostRuntimeIdentity(host: ExecHost = productHost()): HostRuntime
   const execPath = typeof rawExecPath === "string" ? rawExecPath : undefined;
   const standalone = typeof host?.build?.standalone === "boolean" ? host.build.standalone : undefined;
   return { mainModule, execPath, standalone };
+}
+
+const STRIPPED_CHILD_ENV_PREFIX = /^(?:GIT_|GITHUB_|GH_|SUPERMAN_APP_)/u;
+const STRIPPED_CHILD_ENV_KEYS = new Set(["HEAD_SHA", "BASE_SHA", "HEAD_REF", "BASE_REF"]);
+
+/**
+ * Strips caller Git/CI/forge identity variables from child test and mutation
+ * runner environments so nested fixtures do not inherit outer GitHub Actions
+ * or Git hook state (matching `.superman/deno-bootstrap/fixture-env.ts`).
+ */
+export function sanitizeChildToolEnv(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  const clean: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (STRIPPED_CHILD_ENV_PREFIX.test(key) || STRIPPED_CHILD_ENV_KEYS.has(key)) continue;
+    clean[key] = value;
+  }
+  return {
+    ...clean,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_SYSTEM: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_OPTIONAL_LOCKS: "0",
+  };
 }
 
 function childEnvironment(env: Record<string, string | undefined> | undefined): Record<string, string> | undefined {
