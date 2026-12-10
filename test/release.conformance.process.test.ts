@@ -79,4 +79,7 @@ test("TDD slice (a): public CLI conformance passes against an extracted source r
   expect(report.checks.some((check: { id: string }) => check.id === "linked-worktree-behavior")).toBe(true);
   expect(report.checks.some((check: { id: string }) => check.id === "all-three-harnesses-cli-sync")).toBe(true);
   expect(report.checks.some((check: { id: string }) => check.id === "timeout-signal-cleanup")).toBe(true);
+  expect(report.checks.find((check: { id: string }) => check.id === "timeout-signal-cleanup")?.detail).toContain(
+    "descendant=cleaned",
+  );
 });

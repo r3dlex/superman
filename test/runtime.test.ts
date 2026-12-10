@@ -816,3 +816,45 @@ test("probeRuntime admits a standalone compiled binary pinned in tool-assets.jso
   const missingDenoPin = await runCompiled(compiledHost());
   expect(missingDenoPin).toEqual({ ok: false, message: "deno pin is missing from tool-assets.json" });
 });
+
+test("probeRuntime does not leak ambient globalThis.Deno.version.deno when an explicit host omits version.deno", async () => {
+  const root = directory();
+  mkdirSync(join(root, ".superman", "ci"), { recursive: true });
+  const compiledBin = join(root, "superman");
+  writeFileSync(compiledBin, "compiled-superman-payload\n");
+  writeFileSync(
+    join(root, ".superman", "ci", "tool-assets.json"),
+    JSON.stringify({
+      deno: { version: "2.9.8", "test-platform": { binarySha256: sha("the pinned deno\n") } },
+      superman: {
+        version: "0.1.0",
+        status: "accepted",
+        "test-platform": { binarySha256: sha("compiled-superman-payload\n") },
+      },
+    }),
+  );
+
+  const injected = fakeHost(routes(), {
+    mainModule: "file:///repo/src/main.ts",
+    execPath: () => compiledBin,
+    standalone: true,
+  });
+  Object.assign(injected.host as unknown as Record<string, unknown>, { version: {} });
+
+  const previousDeno = Reflect.get(globalThis, "Deno");
+  Reflect.set(globalThis, "Deno", { version: { deno: "2.9.8" } });
+  try {
+    const result = await probeRuntime({
+      cwd: root,
+      env: { SUPERMAN_NODE_BIN: "node" },
+      host: injected.host,
+      platform: "test-platform",
+      nodeMajor: "26",
+    });
+    expect(result.observed.denoVersion).toBeUndefined();
+    expect(result.check.failures).toContain("deno version evidence is missing");
+  } finally {
+    if (previousDeno === undefined) Reflect.deleteProperty(globalThis, "Deno");
+    else Reflect.set(globalThis, "Deno", previousDeno);
+  }
+});

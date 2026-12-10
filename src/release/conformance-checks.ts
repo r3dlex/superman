@@ -1,8 +1,8 @@
 // Focused fixture and check helpers for the shared public CLI conformance suite
 // (linked worktree, controlled external tools, noninteractive permission denial,
 // timeout/signal cleanup, and all-three-harness CLI sync).
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { delimiter, join, resolve } from "node:path";
 import { type ExecHost, type ExecResult, runOwned } from "../exec.ts";
 import { asObject } from "../json.ts";
 import { readSchema, validateSchema } from "../schema.ts";
@@ -19,6 +19,13 @@ export type ConformanceInvoke = (
   cliArgs: readonly string[],
   cwd: string,
   extraEnv?: Record<string, string | undefined>,
+) => Promise<ExecResult>;
+
+export type ConformanceInvokeWithTimeout = (
+  cliArgs: readonly string[],
+  cwd: string,
+  extraEnv: Record<string, string | undefined>,
+  timeoutMs: number,
 ) => Promise<ExecResult>;
 
 export function hasStatus(result: ExecResult, allowedStatuses: readonly number[]): boolean {
@@ -159,19 +166,19 @@ export async function runGitChecked(
 
 export async function runNoninteractivePermissionCheck(options: {
   policy: LoadedReleasePolicy;
-  route: { kind: "source"; denoBin: string } | { kind: "binary" };
+  route: { kind: "source"; denoBin: string } | { kind: "binary"; binaryPath: string; routeBasePath: string };
   unrelatedCwd: string;
+  repoDir: string;
   callerEnv: Record<string, string | undefined>;
   timeoutMs: number;
   host: ExecHost | undefined;
-  invoke: ConformanceInvoke;
   checks: ConformanceCheckOutcome[];
   failures: string[];
 }): Promise<void> {
+  const launch = options.policy.manifest.sourceLaunch;
   if (options.route.kind === "source") {
     const probePath = join(options.unrelatedCwd, "net-probe.ts");
     writeFileSync(probePath, 'await fetch("https://example.invalid/");\n');
-    const launch = options.policy.manifest.sourceLaunch;
     const env = buildNeutralizedEnv(launch.startupNeutralization, { ...options.callerEnv, DENO_NO_PROMPT: "0" });
     const argv = buildEnvILaunchArgv(launch.startupNeutralization, env, [
       options.route.denoBin,
@@ -195,13 +202,43 @@ export async function runNoninteractivePermissionCheck(options: {
     );
     return;
   }
-  const deniedSys = await options.invoke(["--allow-sys", "--version"], options.unrelatedCwd, {});
+  const claimsDir = join(options.repoDir, ".git", "superman", "claims");
+  const lockPath = join(claimsDir, "99.json.reclaim.lock");
+  const holderPid = process.pid;
+  mkdirSync(claimsDir, { recursive: true });
+  writeFileSync(
+    lockPath,
+    `${JSON.stringify({ pid: holderPid, hostname: "local", createdAt: "2026-01-01T00:00:00.000Z" })}\n`,
+  );
+  const cleanedCaller: Record<string, string | undefined> = {
+    ...options.callerEnv,
+    PATH: options.route.routeBasePath,
+    SUPERMAN_DENO_BIN: undefined,
+  };
+  const env: Record<string, string> = {
+    ...buildNeutralizedEnv(launch.startupNeutralization, cleanedCaller),
+    DENO_NO_PROMPT: "0",
+  };
+  const argv = buildEnvILaunchArgv(launch.startupNeutralization, env, [
+    options.route.binaryPath,
+    "claim",
+    "99",
+    "--release",
+  ]);
+  let res: ExecResult;
+  try {
+    res = await runOwned(argv, { cwd: options.repoDir, env, timeoutMs: options.timeoutMs }, options.host);
+  } finally {
+    rmSync(lockPath, { force: true });
+  }
+  const expectedStderr = `claim: ticket 99 is already being reclaimed or released by another worker (pid ${holderPid} on local)`;
+  const ok = hasStatus(res, [1]) && res.stdout === "" && res.stderr.trim() === expectedStderr;
   recordCheck(
     options.checks,
     options.failures,
     "noninteractive-permission-denial",
-    hasStatus(deniedSys, [2]) && deniedSys.stdout === "" && deniedSys.stderr.startsWith("usage: superman "),
-    `exit=${String(deniedSys.status)}`,
+    ok,
+    `exit=${String(res.status)} stderr=${JSON.stringify(res.stderr.trim())}`,
   );
 }
 
@@ -398,25 +435,72 @@ export async function runAllThreeHarnessesSyncCheck(options: {
   );
 }
 
+function isPidGone(pid: number, probePid: (target: number) => void): boolean {
+  try {
+    probePid(pid);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
+function verifyDescendantCleanup(
+  pidPath: string,
+  probePid: (target: number) => void,
+  killDescendant: (target: number) => void,
+): "cleaned" | "missing" | "invalid" | "alive" {
+  const state = inspectOptionalRegularFile(pidPath, "child.pid");
+  if (state.state !== "file") return "missing";
+  const raw = readFileSync(pidPath, "utf8").trim();
+  if (!/^[1-9]\d*$/u.test(raw)) return "invalid";
+  const childPid = Number(raw);
+  let gone = isPidGone(childPid, probePid);
+  const pauseBuf = new Int32Array(new SharedArrayBuffer(4));
+  for (const delayMs of [10, 25, 50, 100]) {
+    if (gone) break;
+    Atomics.wait(pauseBuf, 0, 0, delayMs);
+    gone = isPidGone(childPid, probePid);
+  }
+  if (gone) return "cleaned";
+  try {
+    killDescendant(childPid);
+  } catch {
+    // Best-effort cleanup if the descendant exited between the probe and kill.
+  }
+  return "alive";
+}
+
 export async function runTimeoutSignalCleanupCheck(options: {
-  policy: LoadedReleasePolicy;
   unrelatedCwd: string;
-  callerEnv: Record<string, string | undefined>;
+  routeBasePath: string;
   timeoutProbeMs: number;
-  host: ExecHost | undefined;
+  invokeWithTimeout: ConformanceInvokeWithTimeout;
   checks: ConformanceCheckOutcome[];
   failures: string[];
+  probePid?: (pid: number) => void;
+  killDescendant?: (pid: number) => void;
 }): Promise<void> {
-  const sn = options.policy.manifest.sourceLaunch.startupNeutralization;
-  const env = buildNeutralizedEnv(sn, options.callerEnv);
-  const argv = buildEnvILaunchArgv(sn, env, ["sleep", "5"]);
-  const res = await runOwned(argv, { cwd: options.unrelatedCwd, env, timeoutMs: options.timeoutProbeMs }, options.host);
-  const ok = res.error?.code === "ETIMEDOUT";
+  const timeoutDir = join(options.unrelatedCwd, "timeout-probe");
+  const binDir = join(timeoutDir, "bin");
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(join(timeoutDir, "superman.config.json"), makeFixtureConfig());
+  writeFileSync(join(binDir, "gh"), "#!/bin/sh\nprintf '%s\\n' \"$$\" > child.pid\nexec sleep 30\n", { mode: 0o755 });
+  const res = await options.invokeWithTimeout(
+    ["doctor"],
+    timeoutDir,
+    { ARCHGATE_TELEMETRY: "0", PATH: `${binDir}${delimiter}${options.routeBasePath}` },
+    options.timeoutProbeMs,
+  );
+  const probePid = options.probePid ?? ((pid: number) => process.kill(pid, 0));
+  const killDescendant = options.killDescendant ?? ((pid: number) => process.kill(pid, "SIGKILL"));
+  const descendant = verifyDescendantCleanup(join(timeoutDir, "child.pid"), probePid, killDescendant);
+  const ok =
+    res.error?.code === "ETIMEDOUT" && res.signal === "SIGKILL" && res.status === null && descendant === "cleaned";
   recordCheck(
     options.checks,
     options.failures,
     "timeout-signal-cleanup",
     ok,
-    `error=${String(res.error?.code)} signal=${String(res.signal)} status=${String(res.status)}`,
+    `error=${String(res.error?.code)} signal=${String(res.signal)} status=${String(res.status)} descendant=${descendant}`,
   );
 }
