@@ -2915,4 +2915,105 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       }).status,
     ).toBe("pass");
   });
+
+  it("ticket 48: fails closed as policy-refusal when allowOmittedZeroMutantFiles omits a declared critical campaign file", () => {
+    const critSrc = "export function guard(flag: boolean): boolean {\n  if (flag) return true;\n  return false;\n}\n";
+    const typeSrc = "export type Marker = { id: string };\n";
+    const campaign = validateCriticalCampaign({
+      version: 1,
+      root: "src",
+      groups: [
+        {
+          id: "guard-critical",
+          case: "test/guard.test.ts",
+          name: "guard",
+          platform: "all",
+          spans: [{ module: "guard.ts", anchor: "if (flag) return true;" }],
+        },
+      ],
+    });
+    const mkReport = (files: Record<string, unknown>, mutate: string[]) => ({
+      schemaVersion: "1.0",
+      framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+      projectRoot: "/repo",
+      thresholds: { high: 80, low: 60, break: null },
+      config: {
+        inPlace: true,
+        force: true,
+        incremental: false,
+        dryRunOnly: false,
+        testRunner: "vitest",
+        mutate,
+        mutator: { excludedMutations: ["StringLiteral"] },
+      },
+      testFiles: { "test/guard.test.ts": { tests: [{ id: "t1", name: "guard" }] } },
+      files,
+    });
+
+    // Omitted non-campaign type-only file still passes when campaign covers a present file
+    const nonCritOmitted = validateStrykerReport({
+      report: mkReport(
+        {
+          "src/guard.ts": {
+            language: "typescript",
+            source: critSrc,
+            mutants: [
+              {
+                id: "m1",
+                mutatorName: "ConditionalExpression",
+                replacement: "false",
+                location: { start: { line: 2, column: 7 }, end: { line: 2, column: 11 } },
+                status: "Killed",
+                killedBy: ["t1"],
+                testsCompleted: 1,
+              },
+            ],
+          },
+        },
+        ["src/guard.ts", "src/types.ts"],
+      ),
+      projectRoot: "/repo",
+      expectedFiles: ["src/guard.ts", "src/types.ts"],
+      originals: new Map([
+        ["src/guard.ts", critSrc],
+        ["src/types.ts", typeSrc],
+      ]),
+      expectedSelectors: ["src/guard.ts", "src/types.ts"],
+      pins: { stryker: "10.1.1", typescript: "5.9.3" },
+      excludedMutations: ["StringLiteral"],
+      campaign,
+      allowOmittedZeroMutantFiles: true,
+    });
+    expect(nonCritOmitted.ok).toBe(true);
+
+    // Omitted critical campaign file MUST fail closed as policy-refusal!
+    const critOmitted = validateStrykerReport({
+      report: mkReport(
+        {
+          "src/other.ts": {
+            language: "typescript",
+            source: typeSrc,
+            mutants: [],
+          },
+        },
+        ["src/guard.ts", "src/other.ts"],
+      ),
+      projectRoot: "/repo",
+      expectedFiles: ["src/guard.ts", "src/other.ts"],
+      originals: new Map([
+        ["src/guard.ts", critSrc],
+        ["src/other.ts", typeSrc],
+      ]),
+      expectedSelectors: ["src/guard.ts", "src/other.ts"],
+      pins: { stryker: "10.1.1", typescript: "5.9.3" },
+      excludedMutations: ["StringLiteral"],
+      campaign,
+      allowOmittedZeroMutantFiles: true,
+    });
+    expect(critOmitted.ok).toBe(false);
+    if (!critOmitted.ok) {
+      expect(critOmitted.kind).toBe("policy-refusal");
+      expect(critOmitted.reason).toContain("critical campaign file src/guard.ts produced zero mutants");
+    }
+  });
 });

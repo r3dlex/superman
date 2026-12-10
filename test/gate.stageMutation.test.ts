@@ -1752,3 +1752,126 @@ test("G6 records performanceDebt above target and fails closed when aggregate de
   expect(overRes.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
   expect(overRes.result.reason).toContain("exceeded aggregate mutation deadline");
 });
+
+test("ticket 48: G6 timeout replay honors SINGLE_REPLAY_CAP_MS (120s) and caps at Math.min(replayTimeoutMs, remainingMs)", async () => {
+  const dir = setupRepo();
+  const origSetTimeout = globalThis.setTimeout;
+  const delays: number[] = [];
+  const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+    fn: Parameters<typeof setTimeout>[0],
+    ms?: number,
+    ...rest: unknown[]
+  ) => {
+    if (typeof ms === "number") delays.push(ms);
+    return origSetTimeout(fn, ms, ...rest);
+  }) as typeof globalThis.setTimeout);
+  try {
+    // 1. Slow lane with 3_600_000 ms remaining: main measurement uses 3_600_000, isolated replay MUST cap at 120_000 (SINGLE_REPLAY_CAP_MS)!
+    let runs = 0;
+    const slowReplayHost = makeHost(dir, {
+      dryRun: { stdout: "Instrumented 1 source file(s) with 2 mutant(s)\n" },
+      onRun: (_call, parsed) => {
+        runs += 1;
+        return {
+          mutantsByFile: {
+            "src/a.ts": parsed.selectors[0].includes(":")
+              ? [
+                  makeMutant(1, {
+                    status: "Timeout",
+                    statusReason: "Hit limit reached (500/500)",
+                  }),
+                ]
+              : [
+                  makeMutant(1, { status: "Timeout", statusReason: "Timed out" }),
+                  makeMutant(2, { id: "m2", replacement: "a * b", status: "Killed" }),
+                ],
+          },
+        };
+      },
+    });
+    const slowRes = await executeStageG6(
+      makeCtx(dir, slowReplayHost.host, {
+        stage: "ci",
+        mutationLane: "slow",
+        mutationPolicy: { scope: ["src/**/*.ts"], budget: 1, critical: [] },
+      }),
+    );
+    expect(slowRes.result.status, slowRes.result.reason).toBe("pass");
+    expect(runs).toBe(2);
+    // Dry-run=660_000, main run=3_600_000, isolated replay=120_000 (NOT 3_600_000!)
+    expect(delays).toContain(120_000);
+    expect(delays.filter((d) => d === 3_600_000)).toHaveLength(1);
+
+    // 2. When remainingMs shrinks below replayTimeoutMs (e.g., 45_000 < 120_000), replay caps at remainingMs!
+    delays.length = 0;
+    let tightRuns = 0;
+    let tightClock = 0;
+    const tightHost = makeHost(dir, {
+      onRun: () => {
+        tightRuns += 1;
+        if (tightRuns === 1) tightClock += 255_000; // normal cap 300_000 -> 45_000 remaining!
+        return {
+          mutantsByFile: {
+            "src/a.ts": [
+              makeMutant(1, {
+                status: "Timeout",
+                statusReason: tightRuns > 1 ? "Hit limit reached (500/500)" : "Timed out",
+              }),
+            ],
+          },
+        };
+      },
+    });
+    const tightRes = await executeStageG6(
+      makeCtx(dir, tightHost.host, {
+        now: () => new Date(tightClock),
+      }),
+    );
+    expect(tightRes.result.status, tightRes.result.reason).toBe("pass");
+    expect(delays).toContain(45_000);
+    expect(delays).not.toContain(120_000);
+
+    // 3. If clock ticks between confirmTimeouts computing replayTimeoutMs (80_000) and runSingleStrykerMeasurement checking budget (65_000), uses Math.min(80_000, 65_000) = 65_000!
+    delays.length = 0;
+    let shrinkRuns = 0;
+    let shrinkClock = 0;
+    let inReplaySetup = false;
+    const shrinkHost = makeHost(dir, {
+      onRun: () => {
+        shrinkRuns += 1;
+        if (shrinkRuns === 1) {
+          shrinkClock = 220_000; // 80_000 remaining
+          inReplaySetup = true;
+        }
+        return {
+          mutantsByFile: {
+            "src/a.ts": [
+              makeMutant(1, {
+                status: "Timeout",
+                statusReason: shrinkRuns > 1 ? "Hit limit reached (500/500)" : "Timed out",
+              }),
+            ],
+          },
+        };
+      },
+    });
+    let replayTicks = 0;
+    const shrinkRes = await executeStageG6(
+      makeCtx(dir, shrinkHost.host, {
+        now: () => {
+          if (inReplaySetup) {
+            replayTicks += 1;
+            // After candidate end + confirmTimeouts remainingMs() + began(), advance 15_000 before runSingleStrykerMeasurement requireRemainingBudget()
+            if (replayTicks === 4) shrinkClock += 15_000;
+          }
+          return new Date(shrinkClock);
+        },
+      }),
+    );
+    expect(shrinkRes.result.status, shrinkRes.result.reason).toBe("pass");
+    expect(delays).toContain(65_000);
+    expect(delays).not.toContain(80_000);
+  } finally {
+    spy.mockRestore();
+  }
+});

@@ -797,6 +797,18 @@ function finalizeMeasurement(
   };
 }
 
+function validateOmittedReportFile(
+  file: string,
+  campaign?: CampaignSpan[],
+): { ok: false; kind: ResultKind; reason: string } | undefined {
+  if (!campaign?.some((span) => span.file === file)) return undefined;
+  return {
+    ok: false,
+    kind: "policy-refusal",
+    reason: `G6: critical campaign file ${file} produced zero mutants; a spec-kind PR must redeclare it`,
+  };
+}
+
 function validateReportFiles(
   filesObj: Record<string, unknown>,
   options: ValidateReportOptions,
@@ -817,7 +829,11 @@ function validateReportFiles(
   let excluded = 0;
   for (const file of options.expectedFiles) {
     const rawEntry = filesObj[file];
-    if (rawEntry === undefined && options.allowOmittedZeroMutantFiles) continue;
+    if (rawEntry === undefined && options.allowOmittedZeroMutantFiles) {
+      const critErr = validateOmittedReportFile(file, options.campaign);
+      if (critErr) return critErr;
+      continue;
+    }
     const entry = asObject(rawEntry);
     const original = options.originals.get(file);
     if (
