@@ -432,6 +432,15 @@ test("assembleSourceBundle, assemblePlatformBundle, extraction, and SHA256SUMS w
       overlaySkills: ["ship", "adr-rule"],
     }).ok,
   ).toBe(true);
+  // The decompression bound is caller-tunable and fails closed when exceeded.
+  expect(() =>
+    extractVerifiedTarGz(platform.tarGz, makeTempDir("superman-ext-cap-"), {
+      policy,
+      kind: "platform",
+      overlaySkills: ["ship", "adr-rule"],
+      maxArchiveBytes: 1,
+    }),
+  ).toThrow("exceeds decompression limit");
   expect(resolveReleaseRoot({ runtime: { standalone: true, execPath: join(extracted, "superman") } })).toBe(extracted);
   expect(
     resolveOnDiskSkillsDir({

@@ -28,11 +28,19 @@ test("inspectPlatformBinary parses a real native executable with the host platfo
 
   expect(report.nativeHostVerified).toBe(true);
   if (platform === "darwin-arm64") {
-    expect(report.details.cpuType).toBe("ARM64");
+    expect(report.details.cpuType, report.unknowns.join("; ")).toBe("ARM64");
     expect(typeof report.details.minos).toBe("string");
   } else {
-    expect(report.details.elfClass).toBe("ELF64");
-    expect(String(report.details.elfMachine)).toContain(platform === "linux-x64" ? "X86-64" : "AArch64");
-    expect(report.details.interpreter).toBeTruthy();
+    const noReadelf = report.unknowns.some((unknown: string) => unknown.includes("readelf unavailable or failed"));
+    if (noReadelf) {
+      // Minimal Linux hosts with neither binutils nor LLVM must report the gap
+      // as an unknown; release conformance fails closed on that unknown.
+      expect(report.details.elfClass).toBeUndefined();
+      expect(report.details.interpreter).toBeUndefined();
+    } else {
+      expect(report.details.elfClass, report.unknowns.join("; ")).toBe("ELF64");
+      expect(String(report.details.elfMachine)).toContain(platform === "linux-x64" ? "X86-64" : "AArch64");
+      expect(report.details.interpreter).toBeTruthy();
+    }
   }
 });

@@ -226,14 +226,27 @@ async function inspectLinuxBinary(
   expectedGlibcCeiling: string,
 ): Promise<Omit<PlatformBinaryInspection, "platform" | "nativeHostVerified">> {
   const { failures, unknowns, details } = createInspectState();
-  const elf = await runOwned(
-    ["readelf", "-h", "-l", "-d", "-V", ctx.binaryPath],
-    { env: ctx.env, timeoutMs: ctx.timeoutMs },
-    ctx.host,
-  );
+  // Minimal Linux hosts may ship LLVM without binutils; llvm-readelf emits the
+  // same headers/sections/dynamic/version view, so accept either real parser.
+  let elf: Awaited<ReturnType<typeof runOwned>> | undefined;
+  const probeFailures: string[] = [];
+  for (const readelf of ["readelf", "llvm-readelf"]) {
+    const probe = await runOwned(
+      [readelf, "-h", "-l", "-d", "-V", ctx.binaryPath],
+      { env: ctx.env, timeoutMs: ctx.timeoutMs },
+      ctx.host,
+    );
+    if (!probe.error && probe.status === 0) {
+      elf = probe;
+      break;
+    }
+    probeFailures.push(
+      `${readelf}: ${probe.error?.message ?? (probe.stderr.trim() || `exit ${String(probe.status)}`)}`,
+    );
+  }
   let minimumOsVerified = false;
-  if (elf.error || elf.status !== 0) {
-    unknowns.push(`readelf unavailable or failed: ${elf.error?.message ?? elf.stderr.trim()}`);
+  if (!elf) {
+    unknowns.push(`readelf unavailable or failed: ${probeFailures.join("; ")}`);
   } else {
     const elfClass = /^\s*Class:\s+(\S+)/mu.exec(elf.stdout)?.[1] ?? null;
     const elfEndianness = /^\s*Data:.*little endian/mu.test(elf.stdout) ? "LSB" : null;

@@ -79,6 +79,8 @@ export type VerifyBundleOptions = {
   overlaySkills: readonly string[];
   expectedOverlayHashes?: Record<string, string>;
   expectedEmbeddedSchemaDigests?: Record<string, string>;
+  /** Hard decompression bound; defaults to the release-bundle safety cap. */
+  maxArchiveBytes?: number;
 };
 
 export type VerifiedExtractedBundle = {
@@ -402,7 +404,7 @@ export function extractVerifiedTarGz(
   options: VerifyBundleOptions,
 ): VerifiedExtractedBundle {
   const overlaySkills = validateOverlaySelection(options.policy, options.overlaySkills);
-  const entries = decodeTarGz(archiveBytes);
+  const entries = decodeTarGz(archiveBytes, options.maxArchiveBytes);
   computeTreeSummary(entries, options.kind, options.policy, overlaySkills);
   const root = resolve(targetDir);
   const rootState = inspectDirectoryRoot(root, root);
