@@ -1133,6 +1133,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     let dryCalls = 0;
     let dryCount = 85;
     let critStepMs = 360_000; // 6 min > 5 min normal cap!
+    let startupStepMs = 0;
     let dryStepMs = 180_000; // 3 min (total pre-routing = 9 min!)
     let runStepMs = 10_000;
 
@@ -1259,7 +1260,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       env: {},
       now: () => new Date(clockMs),
       readGitBlob: async () => undefined,
-      readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return x;\n+  return x + 1;\n",
+      readUnifiedDiff: async () => {
+        clockMs += startupStepMs;
+        return "@@ -2,1 +2,1 @@\n-  return x;\n+  return x + 1;\n";
+      },
       ...overrides,
     });
 
@@ -1324,7 +1328,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
 
       // 3b. Slow lane with remaining < 660_000 caps --dryRunOnly at remaining, and refusal leaves quality undefined!
       delays.length = 0;
-      critStepMs = 3_400_000; // remaining = 200_000 < 660_000
+      critStepMs = 0;
+      startupStepMs = 3_400_000; // remaining = 200_000 < 660_000
       dryStepMs = 1_000;
       dryCount = 85;
       const slowBadPrior = await executeStageG6(
@@ -1338,15 +1343,16 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(delays).toContain(200_000);
       expect(delays).not.toContain(660_000);
 
-      // 3c. Slow lane: critical + dryRun ARE deducted from slow cap (if critical eats 61m > 60m slow cap, dryRun fails before spawn!)
-      critStepMs = 3_660_000;
+      // 3c. Slow lane: startup + dryRun ARE deducted from slow cap (if startup eats 61m > 60m slow cap, dryRun fails before spawn!)
+      startupStepMs = 3_660_000;
       const beforeSlowCalls = dryCalls;
       const slowExhausted = await executeStageG6(makeCtx({ mutationLane: "slow" }));
       expect(slowExhausted.result.status).toBe("fail");
       expect(slowExhausted.result.reason).toContain("deadline");
       expect(dryCalls).toBe(beforeSlowCalls);
 
-      // 4. Broad/nightly whole-scope cap = 100 min (6_000_000 ms): an 80-minute broad run succeeds instead of failing at 60m!
+      // 4. Broad/nightly whole-scope cap = 120 min (7_200_000 ms): an 80-minute broad run succeeds instead of failing at 60m!
+      startupStepMs = 0;
       critStepMs = 1_000;
       dryStepMs = 1_000;
       dryCount = 1;
@@ -7378,5 +7384,964 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     expect(riskTightPass.result.status, riskTightPass.result.reason).toBe("pass");
     expect(riskTightPass.quality?.ratchetTightening).toEqual({ mutationScore: 100, totalMutants: 2 });
+  });
+});
+
+describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly single-corpus, zero-mutant critical, replay cap)", () => {
+  test("Fix 1: injects strykerWorkerTmpEnv preload + stryker-workers root into Stryker dryRun/measure/replay, isolates worker TMPDIR safely, and cleans up in finally", async () => {
+    const dir = makeDir("superman-t48-worker-tmp-");
+    const srcA = "export function inc(x: number): number {\n  const y = x + 1;\n  return y;\n}\n";
+    writeFile(dir, "src/a.ts", srcA);
+    writeFile(
+      dir,
+      "stryker.config.json",
+      JSON.stringify({ testRunner: "vitest", incremental: false, mutator: { excludedMutations: ["StringLiteral"] } }),
+    );
+    const observedEnvs: { kind: string; nodeOptions?: string; tmpRoot?: string; githubActions?: string }[] = [];
+    const seenTempRoots = new Set<string>();
+    let preloadChecked = false;
+    let measureRuns = 0;
+
+    const writeReport = (cwd: string, selectors: string[], status: "Timeout", statusReason: string) => {
+      writeFile(
+        cwd,
+        ".superman-ci/mutation.json",
+        JSON.stringify({
+          schemaVersion: "1.0",
+          framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+          projectRoot: realpathSync(cwd),
+          thresholds: { high: 80, low: 60, break: null },
+          config: {
+            inPlace: true,
+            force: true,
+            incremental: false,
+            dryRunOnly: false,
+            testRunner: "vitest",
+            mutate: selectors,
+            mutator: { excludedMutations: ["StringLiteral"] },
+          },
+          testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "ok" }] } },
+          files: {
+            "src/a.ts": {
+              language: "typescript",
+              source: srcA,
+              mutants: [
+                {
+                  id: "m1",
+                  mutatorName: "ArithmeticOperator",
+                  replacement: "x - 1",
+                  location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
+                  status,
+                  statusReason,
+                  testsCompleted: 1,
+                },
+              ],
+            },
+          },
+        }),
+      );
+    };
+
+    const inspectEnv = (kind: string, env: Record<string, string | undefined> | undefined) => {
+      const nodeOptions = env?.NODE_OPTIONS;
+      const tmpRoot = env?.SUPERMAN_STRYKER_WORKER_TMP_ROOT;
+      observedEnvs.push({ kind, nodeOptions, tmpRoot, githubActions: env?.GITHUB_ACTIONS });
+      expect(typeof nodeOptions, `${kind} NODE_OPTIONS`).toBe("string");
+      expect(typeof tmpRoot, `${kind} SUPERMAN_STRYKER_WORKER_TMP_ROOT`).toBe("string");
+      expect(nodeOptions, `${kind} NODE_OPTIONS`).toMatch(/^--import=file:\/\/.*\/stryker-worker-tmp\.mjs$/u);
+      expect(tmpRoot, `${kind} SUPERMAN_STRYKER_WORKER_TMP_ROOT`).toMatch(/\/stryker-workers$/u);
+      expect(existsSync(tmpRoot as string), `${kind} stryker-workers exists`).toBe(true);
+      const preloadUrl = (nodeOptions as string).slice("--import=".length);
+      const preloadPath = new URL(preloadUrl).pathname;
+      expect(existsSync(preloadPath), `${kind} preload exists`).toBe(true);
+      seenTempRoots.add(dirname(tmpRoot as string));
+
+      if (!preloadChecked) {
+        preloadChecked = true;
+        const probe =
+          "console.log(JSON.stringify({TMPDIR:process.env.TMPDIR,TEMP:process.env.TEMP,TMP:process.env.TMP,ISO:process.env.SUPERMAN_STRYKER_WORKER_ISOLATED}))";
+        // 1. Valid worker id isolates TMPDIR/TEMP/TMP into worker-2 and sets SUPERMAN_STRYKER_WORKER_ISOLATED
+        const isolated = JSON.parse(
+          execFileSync(process.execPath, [nodeOptions as string, "-e", probe], {
+            encoding: "utf8",
+            env: {
+              PATH: process.env.PATH,
+              STRYKER_MUTATOR_WORKER: "2",
+              SUPERMAN_STRYKER_WORKER_TMP_ROOT: tmpRoot,
+              TMPDIR: "/outer-tmp",
+            },
+          }),
+        );
+        const expectedWorkerDir = join(tmpRoot as string, "worker-2");
+        expect(isolated).toEqual({
+          TMPDIR: expectedWorkerDir,
+          TEMP: expectedWorkerDir,
+          TMP: expectedWorkerDir,
+          ISO: "2",
+        });
+        expect(existsSync(expectedWorkerDir)).toBe(true);
+
+        // 2. Nested child with SUPERMAN_STRYKER_WORKER_ISOLATED already matching worker does NOT clobber explicit TMPDIR
+        const nested = JSON.parse(
+          execFileSync(process.execPath, [nodeOptions as string, "-e", probe], {
+            encoding: "utf8",
+            env: {
+              PATH: process.env.PATH,
+              STRYKER_MUTATOR_WORKER: "2",
+              SUPERMAN_STRYKER_WORKER_TMP_ROOT: tmpRoot,
+              SUPERMAN_STRYKER_WORKER_ISOLATED: "2",
+              TMPDIR: "/child-explicit-tmp",
+            },
+          }),
+        );
+        expect(nested.TMPDIR).toBe("/child-explicit-tmp");
+
+        // 3. Invalid worker id (path traversal) is rejected and does NOT touch TMPDIR
+        const traversal = JSON.parse(
+          execFileSync(process.execPath, [nodeOptions as string, "-e", probe], {
+            encoding: "utf8",
+            env: {
+              PATH: process.env.PATH,
+              STRYKER_MUTATOR_WORKER: "../escape",
+              SUPERMAN_STRYKER_WORKER_TMP_ROOT: tmpRoot,
+              TMPDIR: "/safe-tmp",
+            },
+          }),
+        );
+        expect(traversal.TMPDIR).toBe("/safe-tmp");
+        expect(traversal.ISO).toBeUndefined();
+      }
+    };
+
+    const { host } = responderHost(
+      [
+        [
+          ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
+          (c) => {
+            inspectEnv("dryRun", c.env);
+            return { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" };
+          },
+        ],
+        [
+          ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
+          (c) => {
+            measureRuns += 1;
+            inspectEnv(measureRuns === 1 ? "measure" : "replay", c.env);
+            const sels = c.args[c.args.indexOf("--mutate") + 1].split(",");
+            writeReport(c.cwd ?? dir, sels, "Timeout", measureRuns > 1 ? "Hit limit reached (500/500)" : "Timed out");
+            return { stdout: "" };
+          },
+        ],
+      ],
+      dir,
+    );
+
+    const pass = await executeStageG6({
+      root: dir,
+      scanRoot: dir,
+      stage: "ci",
+      leg: "linux-x64",
+      branch: "ticket/demo-48",
+      baseSha: "a".repeat(40),
+      headSha: "b".repeat(40),
+      testedMergeSha: "c".repeat(40),
+      evaluatedSha: "c".repeat(40),
+      baseFiles: ["src/a.ts", "stryker.config.json"],
+      candidateFiles: ["src/a.ts", "stryker.config.json"],
+      changedFiles: ["src/a.ts"],
+      policyInputs: ["stryker.config.json"],
+      tools: { stryker: "10.1.1", typescript: "5.9.3" },
+      mutationPolicy: {
+        scope: ["src/**/*.ts"],
+        pullRequestSelection: "changed-hunks",
+        budget: 40,
+        concurrency: 4,
+        critical: [],
+      },
+      gateDeclarations: [],
+      host,
+      env: { PATH: process.env.PATH, GITHUB_ACTIONS: "true", GIT_DIR: "/outer/.git" },
+      now: FIXED_NOW,
+      readGitBlob: async () => undefined,
+      readUnifiedDiff: async () => "@@ -3,1 +3,1 @@\n-  return x;\n+  return y;\n",
+    });
+    expect(pass.result.status, pass.result.reason).toBe("pass");
+    expect(observedEnvs.map((e) => e.kind)).toEqual(["dryRun", "measure", "replay"]);
+    expect(observedEnvs.every((e) => e.githubActions === undefined)).toBe(true);
+    expect(seenTempRoots.size).toBe(1);
+    for (const rootTmp of seenTempRoots) {
+      expect(existsSync(rootTmp)).toBe(false);
+    }
+
+    // Failure path also cleans up per-run temp dir in finally
+    let failTempRoot: string | undefined;
+    const failHost = responderHost(
+      [
+        [
+          ({ args }) => args.includes("stryker"),
+          (c) => {
+            if (c.env?.SUPERMAN_STRYKER_WORKER_TMP_ROOT) {
+              failTempRoot = dirname(c.env.SUPERMAN_STRYKER_WORKER_TMP_ROOT);
+              expect(existsSync(failTempRoot)).toBe(true);
+            }
+            return { status: 1, stderr: "boom" };
+          },
+        ],
+      ],
+      dir,
+    ).host;
+    const failed = await executeStageG6({
+      root: dir,
+      scanRoot: dir,
+      stage: "ci",
+      leg: "linux-x64",
+      branch: "ticket/demo-48",
+      baseSha: "a".repeat(40),
+      headSha: "b".repeat(40),
+      testedMergeSha: "c".repeat(40),
+      evaluatedSha: "c".repeat(40),
+      baseFiles: ["src/a.ts", "stryker.config.json"],
+      candidateFiles: ["src/a.ts", "stryker.config.json"],
+      changedFiles: ["src/a.ts"],
+      policyInputs: ["stryker.config.json"],
+      tools: { stryker: "10.1.1", typescript: "5.9.3" },
+      mutationPolicy: { scope: ["src/**/*.ts"], pullRequestSelection: "changed-hunks", budget: 40, critical: [] },
+      gateDeclarations: [],
+      host: failHost,
+      env: {},
+      now: FIXED_NOW,
+      readGitBlob: async () => undefined,
+      readUnifiedDiff: async () => "@@ -3,1 +3,1 @@\n-  return x;\n+  return y;\n",
+    });
+    expect(failed.result.status).toBe("fail");
+    expect(failTempRoot).toBeDefined();
+    expect(existsSync(failTempRoot as string)).toBe(false);
+  });
+
+  test("Fix 2: raises slow-refresh and broad headroom to 120m/135m and excludes executeFreshCriticalCases from Stryker deadlines", async () => {
+    const dir = makeDir("superman-t48-headroom-");
+    const srcA = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
+    writeFile(dir, "src/a.ts", srcA);
+    writeFile(dir, "test/crit.test.ts", "export const ok = true;\n");
+    const strykerCfg = JSON.stringify({
+      testRunner: "vitest",
+      incremental: false,
+      mutator: { excludedMutations: ["StringLiteral"] },
+    });
+    writeFile(dir, "stryker.config.json", strykerCfg);
+
+    const critCases = [{ id: "c1", module: "src/a.ts", case: "test/crit.test.ts", runner: "vitest" as const }];
+    const blobBytes = Buffer.from(strykerCfg, "utf8");
+    const blobOid = createHash("sha1").update(`blob ${blobBytes.length}\0`).update(blobBytes).digest("hex");
+    const actualHash = createHash("sha256")
+      .update(
+        JSON.stringify({
+          schema: "superman.bootstrap-quality/3",
+          tools: { stryker: "10.1.1", typescript: "5.9.3" },
+          policies: [["stryker.config.json", `100644 blob ${blobOid}\tstryker.config.json\0`]],
+          scopes: {
+            duplication: ["src/**/*.ts"],
+            mutation: ["src/**/*.ts", "!**/*.test.ts"],
+            pullRequest: ["src/**/*.ts", "!**/*.test.ts"],
+            pullRequestSelection: "changed-hunks",
+          },
+          execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
+          critical: critCases,
+          checker: "superman-cli",
+          snapshotRunner: "superman-cli",
+        }),
+      )
+      .digest("hex");
+    const baseRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: "1".repeat(64) });
+    const candRatchet = JSON.stringify({
+      jscpdPct: 0,
+      mutationScore: 100,
+      qualityInputsHash: actualHash,
+      decision: "gate1-preparation.md#68",
+    });
+
+    let clockMs = Date.parse("2026-12-10T12:00:00.000Z");
+    let critStepMs = 0;
+    let runStepMs = 0;
+    const { host } = responderHost(
+      [
+        [
+          ({ args }) => args.includes("vitest"),
+          () => {
+            clockMs += critStepMs;
+            return {
+              stdout: JSON.stringify({
+                success: true,
+                numTotalTests: 1,
+                numPassedTests: 1,
+                numFailedTests: 0,
+                numPendingTests: 0,
+                numTodoTests: 0,
+              }),
+            };
+          },
+        ],
+        [
+          ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
+          { stdout: "Instrumented 1 source file(s) with 2 mutant(s)\n" },
+        ],
+        [
+          ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
+          (c) => {
+            clockMs += runStepMs;
+            const sels = c.args[c.args.indexOf("--mutate") + 1].split(",");
+            writeFile(
+              c.cwd ?? dir,
+              ".superman-ci/mutation.json",
+              JSON.stringify({
+                schemaVersion: "1.0",
+                framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+                projectRoot: realpathSync(c.cwd ?? dir),
+                thresholds: { high: 80, low: 60, break: null },
+                config: {
+                  inPlace: true,
+                  force: true,
+                  incremental: false,
+                  dryRunOnly: false,
+                  testRunner: "vitest",
+                  mutate: sels,
+                  mutator: { excludedMutations: ["StringLiteral"] },
+                },
+                testFiles: { "test/crit.test.ts": { tests: [{ id: "t1", name: "kills" }] } },
+                files: {
+                  "src/a.ts": {
+                    language: "typescript",
+                    source: srcA,
+                    mutants: [
+                      {
+                        id: "m1",
+                        mutatorName: "ArithmeticOperator",
+                        replacement: "a - b",
+                        location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
+                        status: "Killed",
+                        killedBy: ["t1"],
+                        testsCompleted: 1,
+                      },
+                      {
+                        id: "m2",
+                        mutatorName: "BlockStatement",
+                        replacement: "{}",
+                        location: { start: { line: 1, column: 50 }, end: { line: 3, column: 2 } },
+                        status: "Killed",
+                        killedBy: ["t1"],
+                        testsCompleted: 1,
+                      },
+                    ],
+                  },
+                },
+              }),
+            );
+            return { stdout: "" };
+          },
+        ],
+      ],
+      dir,
+    );
+
+    const BASE = "a".repeat(40);
+    const HEAD = "b".repeat(40);
+    const makeSlowRefreshCtx = (overrides: Partial<StageMutationContext> = {}): StageMutationContext => ({
+      root: dir,
+      scanRoot: dir,
+      stage: "ci",
+      leg: "linux-x64",
+      branch: "spec/demo-refresh",
+      mutationLane: "slow",
+      baseSha: BASE,
+      headSha: HEAD,
+      testedMergeSha: HEAD,
+      evaluatedSha: HEAD,
+      baseFiles: ["src/a.ts", "test/crit.test.ts", "stryker.config.json", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "test/crit.test.ts", "stryker.config.json", "superman.ratchet.json"],
+      changedFiles: ["superman.ratchet.json"],
+      policyInputs: ["stryker.config.json"],
+      tools: { stryker: "10.1.1", typescript: "5.9.3" },
+      mutationPolicy: {
+        scope: ["src/**/*.ts", "!**/*.test.ts"],
+        pullRequestScope: ["src/**/*.ts", "!**/*.test.ts"],
+        pullRequestSelection: "changed-hunks",
+        budget: 1,
+        concurrency: 4,
+        critical: critCases,
+      },
+      gateDeclarations: [],
+      host,
+      env: {},
+      now: () => new Date(clockMs),
+      readGitBlob: async (sha, path) => {
+        if (path === "stryker.config.json") return strykerCfg;
+        if (path === "superman.ratchet.json") return sha === BASE ? baseRatchet : candRatchet;
+        return undefined;
+      },
+      readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
+      ...overrides,
+    });
+
+    // 1. Slow-refresh 110m (6_600_000 ms > old 75m cap) + 15m critical cases (900_000 ms) PASSES, recording controls=900_000!
+    critStepMs = 900_000;
+    runStepMs = 6_600_000;
+    const slowRefresh110m = await executeStageG6(makeSlowRefreshCtx());
+    expect(slowRefresh110m.result.status, slowRefresh110m.result.reason).toBe("pass");
+    expect(slowRefresh110m.quality?.phases).toMatchObject({ controls: 900_000, candidateRun: 6_600_000 });
+    expect(slowRefresh110m.quality?.wallMs).toBe(6_600_000);
+
+    // 2. Slow-refresh 122m (> 120m = 7_200_000) fails aggregate deadline; 136m (> 135m = 8_100_000) fails job cap!
+    critStepMs = 0;
+    runStepMs = 7_320_000;
+    const slowRefresh122m = await executeStageG6(makeSlowRefreshCtx());
+    expect(slowRefresh122m.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(slowRefresh122m.result.reason).toContain("aggregate mutation deadline");
+    expect(slowRefresh122m.result.reason).toContain("7200000 ms");
+
+    runStepMs = 8_160_000;
+    const slowRefresh136m = await executeStageG6(makeSlowRefreshCtx());
+    expect(slowRefresh136m.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(slowRefresh136m.result.reason).toContain("exceeded job cap");
+    expect(slowRefresh136m.result.reason).toContain("8100000 ms");
+
+    // 3. Standard slow lane (60m cap) with 65m spent in executeFreshCriticalCases STILL PASSES with full 60m Stryker headroom!
+    critStepMs = 3_900_000; // 65 min > 60 min standard slow cap!
+    runStepMs = 3_000_000; // 50 min < 60 min standard slow cap!
+    const slowCritExcluded = await executeStageG6(
+      makeSlowRefreshCtx({
+        branch: "ticket/demo-48",
+        changedFiles: ["src/a.ts"],
+        readGitBlob: async (_sha, path) => (path === "stryker.config.json" ? strykerCfg : undefined),
+      }),
+    );
+    expect(slowCritExcluded.result.status, slowCritExcluded.result.reason).toBe("pass");
+    expect(slowCritExcluded.quality?.phases).toMatchObject({ controls: 3_900_000, candidateRun: 3_000_000 });
+
+    // 4. Nightly broad lane: 110m run + 15m criticals PASSES (old cap was 100m); 122m fails deadline (7200000); 136m fails job cap (8100000)!
+    const makeNightlyCtx = (): StageMutationContext =>
+      makeSlowRefreshCtx({
+        stage: "nightly",
+        branch: "main",
+        mutationLane: undefined,
+        broadAuditPolicy: { status: "deferred", until: "spec/superman-v0-broad-audit", reason: "deferred" },
+        readGitBlob: async (_sha, path) => (path === "stryker.config.json" ? strykerCfg : undefined),
+      });
+    critStepMs = 900_000;
+    runStepMs = 6_600_000;
+    const broad110m = await executeStageG6(makeNightlyCtx());
+    expect(broad110m.result.status, broad110m.result.reason).toBe("pass");
+    expect(broad110m.quality?.phases).toMatchObject({ controls: 900_000, candidateRun: 6_600_000 });
+
+    critStepMs = 0;
+    runStepMs = 7_320_000;
+    const broad122m = await executeStageG6(makeNightlyCtx());
+    expect(broad122m.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(broad122m.result.reason).toContain("7200000 ms");
+
+    runStepMs = 8_160_000;
+    const broad136m = await executeStageG6(makeNightlyCtx());
+    expect(broad136m.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(broad136m.result.reason).toContain("8100000 ms");
+  });
+
+  test("Fix 3: nightly deferred/first-audit runs single whole-corpus HEAD measurement (never HEAD^1), enforces approved ratchet floor, criticals, and broad floor", async () => {
+    const dir = makeDir("superman-t48-nightly-");
+    const srcA = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
+    const srcNew = "export function sub(a: number, b: number): number {\n  return a - b;\n}\n";
+    writeFile(dir, "src/a.ts", srcA);
+    writeFile(dir, "src/added.ts", srcNew);
+    const strykerCfg = JSON.stringify({
+      testRunner: "vitest",
+      incremental: false,
+      mutator: { excludedMutations: ["StringLiteral"] },
+    });
+    writeFile(dir, "stryker.config.json", strykerCfg);
+
+    const blobBytes = Buffer.from(strykerCfg, "utf8");
+    const blobOid = createHash("sha1").update(`blob ${blobBytes.length}\0`).update(blobBytes).digest("hex");
+    const nightlyHash = createHash("sha256")
+      .update(
+        JSON.stringify({
+          schema: "superman.bootstrap-quality/3",
+          tools: { stryker: "10.1.1", typescript: "5.9.3" },
+          policies: [["stryker.config.json", `100644 blob ${blobOid}\tstryker.config.json\0`]],
+          scopes: {
+            duplication: ["src/**/*.ts"],
+            mutation: ["src/**/*.ts", "!**/*.test.ts"],
+            pullRequest: ["src/**/*.ts", "!**/*.test.ts"],
+            pullRequestSelection: "changed-hunks",
+          },
+          execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
+          critical: [],
+          checker: "superman-cli",
+          snapshotRunner: "superman-cli",
+        }),
+      )
+      .digest("hex");
+
+    const BASE = "1".repeat(40);
+    const HEAD = "2".repeat(40);
+    let secondStatus: "Killed" | "Survived" = "Killed";
+    let dryRuns = 0;
+    const measuredSelectors: string[][] = [];
+    const { host } = responderHost(
+      [
+        [
+          ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
+          (c) => {
+            dryRuns += 1;
+            const sels = c.args[c.args.indexOf("--mutate") + 1].split(",");
+            return { stdout: `Instrumented ${sels.length} source file(s) with ${sels.length} mutant(s)\n` };
+          },
+        ],
+        [
+          ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
+          (c) => {
+            const sels = c.args[c.args.indexOf("--mutate") + 1].split(",");
+            measuredSelectors.push(sels);
+            const filesMap: Record<string, unknown> = {};
+            if (sels.includes("src/a.ts")) {
+              filesMap["src/a.ts"] = {
+                language: "typescript",
+                source: srcA,
+                mutants: [
+                  {
+                    id: "m1",
+                    mutatorName: "ArithmeticOperator",
+                    replacement: "a - b",
+                    location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
+                    status: "Killed",
+                    killedBy: ["t1"],
+                    testsCompleted: 1,
+                  },
+                ],
+              };
+            }
+            if (sels.includes("src/added.ts")) {
+              filesMap["src/added.ts"] = {
+                language: "typescript",
+                source: srcNew,
+                mutants: [
+                  {
+                    id: "m2",
+                    mutatorName: "ArithmeticOperator",
+                    replacement: "a + b",
+                    location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
+                    status: secondStatus,
+                    ...(secondStatus === "Killed" ? { killedBy: ["t1"] } : {}),
+                    testsCompleted: 1,
+                  },
+                ],
+              };
+            }
+            writeFile(
+              c.cwd ?? dir,
+              ".superman-ci/mutation.json",
+              JSON.stringify({
+                schemaVersion: "1.0",
+                framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+                projectRoot: realpathSync(c.cwd ?? dir),
+                thresholds: { high: 80, low: 60, break: null },
+                config: {
+                  inPlace: true,
+                  force: true,
+                  incremental: false,
+                  dryRunOnly: false,
+                  testRunner: "vitest",
+                  mutate: sels,
+                  mutator: { excludedMutations: ["StringLiteral"] },
+                },
+                testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "ok" }] } },
+                files: filesMap,
+              }),
+            );
+            return { stdout: "" };
+          },
+        ],
+      ],
+      dir,
+    );
+
+    let baseSnapCalls = 0;
+    const makeNightly = (
+      ratchetFloor?: number,
+      overrides: Partial<StageMutationContext> = {},
+    ): StageMutationContext => {
+      const ratchetBlob =
+        ratchetFloor === undefined
+          ? undefined
+          : JSON.stringify({ jscpdPct: 0, mutationScore: ratchetFloor, qualityInputsHash: nightlyHash });
+      return {
+        root: dir,
+        scanRoot: dir,
+        stage: "nightly",
+        leg: "linux-x64",
+        branch: "main",
+        baseSha: BASE,
+        headSha: HEAD,
+        testedMergeSha: HEAD,
+        evaluatedSha: HEAD,
+        baseFiles: ["src/a.ts", "stryker.config.json", ...(ratchetBlob ? ["superman.ratchet.json"] : [])],
+        candidateFiles: [
+          "src/a.ts",
+          "src/added.ts",
+          "stryker.config.json",
+          ...(ratchetBlob ? ["superman.ratchet.json"] : []),
+        ],
+        changedFiles: ["src/added.ts"],
+        policyInputs: ["stryker.config.json"],
+        tools: { stryker: "10.1.1", typescript: "5.9.3" },
+        mutationPolicy: {
+          scope: ["src/**/*.ts", "!**/*.test.ts"],
+          pullRequestSelection: "changed-hunks",
+          budget: 40,
+          concurrency: 4,
+          critical: [],
+        },
+        broadAuditPolicy: { status: "deferred", until: "spec/superman-v0-broad-audit", reason: "deferred" },
+        gateDeclarations: [{ gate: "G6", stage: "nightly", leg: "linux-x64", status: "n/a", reason: "empty scope" }],
+        host,
+        env: {},
+        now: FIXED_NOW,
+        readGitBlob: async (_sha, path) => {
+          if (path === "stryker.config.json") return strykerCfg;
+          if (path === "superman.ratchet.json") return ratchetBlob;
+          return undefined;
+        },
+        readUnifiedDiff: async () => undefined,
+        materializeBaseSnapshot: async () => {
+          baseSnapCalls += 1;
+          return dir;
+        },
+        ...overrides,
+      };
+    };
+
+    // 1. Nightly deferred with HEAD^1 !== HEAD + new file in HEAD: 0 materializeBaseSnapshot calls, 1 dryRun, 1 Stryker run covering BOTH files!
+    const pass100 = await executeStageG6(makeNightly(80));
+    expect(pass100.result.status, pass100.result.reason).toBe("pass");
+    expect(baseSnapCalls).toBe(0);
+    expect(dryRuns).toBe(1);
+    expect(measuredSelectors).toEqual([["src/a.ts", "src/added.ts"]]);
+
+    // 2. Score 50 < approved ratchet 80 (unchanged ratchet between HEAD^1 and HEAD) MUST fail closed!
+    secondStatus = "Survived";
+    measuredSelectors.length = 0;
+    const belowFloor = await executeStageG6(makeNightly(80));
+    expect(belowFloor.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(belowFloor.result.reason).toContain("is below approved 80");
+    expect(baseSnapCalls).toBe(0);
+    expect(measuredSelectors).toEqual([["src/a.ts", "src/added.ts"]]);
+
+    // 3. Exact boundary: score 50 === approved ratchet 50 PASSES (kills < vs <=)!
+    const exactFloor = await executeStageG6(makeNightly(50));
+    expect(exactFloor.result.status, exactFloor.result.reason).toBe("pass");
+    expect(baseSnapCalls).toBe(0);
+
+    // 4. Unresolved mandatory critical mutant on nightly deferred MUST fail closed even if score >= floor!
+    writeFile(
+      dir,
+      ".superman/ci/critical-campaign.json",
+      JSON.stringify({
+        version: 1,
+        root: "src",
+        groups: [
+          {
+            id: "crit-added",
+            case: "test/a.test.ts",
+            name: "sub",
+            platform: "all",
+            spans: [{ module: "added.ts", anchor: "return a - b;" }],
+          },
+        ],
+      }),
+    );
+    const critFail = await executeStageG6(makeNightly(50));
+    expect(critFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "critical-survivor" });
+    rmSync(join(dir, ".superman/ci/critical-campaign.json"));
+
+    // 5. Nightly with empty src/ scope: fails closed when approved ratchet exists, declared n/a when no ratchet!
+    const emptyWithRatchet = await executeStageG6(
+      makeNightly(50, {
+        baseFiles: ["stryker.config.json", "superman.ratchet.json"],
+        candidateFiles: ["stryker.config.json", "superman.ratchet.json"],
+        changedFiles: [],
+      }),
+    );
+    expect(emptyWithRatchet.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(emptyWithRatchet.result.reason).toContain("empty source scope");
+
+    const emptyNoRatchet = await executeStageG6(
+      makeNightly(undefined, {
+        baseFiles: ["stryker.config.json"],
+        candidateFiles: ["stryker.config.json"],
+        changedFiles: [],
+      }),
+    );
+    expect(emptyNoRatchet.result).toEqual({ gate: "G6", status: "n/a", reason: "empty scope" });
+
+    // 6. Nightly first-audit (`broadAudit: true`) ALSO runs single HEAD corpus (0 baseSnapCalls)!
+    secondStatus = "Killed";
+    measuredSelectors.length = 0;
+    const firstAudit = await executeStageG6(makeNightly(80, { broadAudit: true, broadAuditPolicy: undefined }));
+    expect(firstAudit.result.status, firstAudit.result.reason).toBe("pass");
+    expect(baseSnapCalls).toBe(0);
+    expect(measuredSelectors).toEqual([["src/a.ts", "src/added.ts"]]);
+
+    // 7. Nightly deferred with tightened ratchet records ratchetTightening & checks proposed floor!
+    const baseRatchet80 = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: nightlyHash });
+    const candRatchet100 = JSON.stringify({ jscpdPct: 0, mutationScore: 100, qualityInputsHash: nightlyHash });
+    const tightNightlyPass = await executeStageG6(
+      makeNightly(undefined, {
+        baseFiles: ["src/a.ts", "src/added.ts", "stryker.config.json", "superman.ratchet.json"],
+        candidateFiles: ["src/a.ts", "src/added.ts", "stryker.config.json", "superman.ratchet.json"],
+        changedFiles: ["superman.ratchet.json"],
+        readGitBlob: async (sha, path) => {
+          if (path === "stryker.config.json") return strykerCfg;
+          if (path === "superman.ratchet.json") return sha === BASE ? baseRatchet80 : candRatchet100;
+          return undefined;
+        },
+      }),
+    );
+    expect(tightNightlyPass.result.status, tightNightlyPass.result.reason).toBe("pass");
+    expect(tightNightlyPass.quality?.ratchetTightening).toMatchObject({ mutationScore: 100, totalMutants: 2 });
+    expect(baseSnapCalls).toBe(0);
+
+    // 7b. Nightly deferred enforces baseBroadProfile (checkBroadFloor) and records reporting phase!
+    let reportClock = Date.parse("2026-12-10T12:00:00.000Z");
+    const broadFiles = { "src/a.ts": sha256(srcA), "src/added.ts": sha256(srcNew) };
+    const broadProfile100 = {
+      profile: "broad" as const,
+      engine: "stryker@10.1.1",
+      scope: "src/**/*.ts",
+      lane: "broad" as const,
+      qualityInputsHash: nightlyHash,
+      sourceDigest: computeSourceDigest(broadFiles),
+      files: broadFiles,
+      mutationScore: 100,
+      counts: {
+        Killed: 2,
+        Survived: 0,
+        NoCoverage: 0,
+        Timeout: 0,
+        CompileError: 0,
+        RuntimeError: 0,
+        Ignored: 0,
+        Pending: 0,
+        totalMutants: 2,
+      },
+      receiptRef: {
+        receiptDigest: "2".repeat(64),
+        verdict: "pass" as const,
+        inputIntegrityStatus: "pass" as const,
+        gateStatus: "pass" as const,
+        reportPresent: true,
+      },
+      dispositions: [],
+      evaluatedSha: BASE,
+    };
+    secondStatus = "Survived";
+    const broadFloorFail = await executeStageG6(
+      makeNightly(undefined, {
+        baseBroadProfile: broadProfile100,
+        readGitBlob: async (sha, path) => {
+          if (path === "stryker.config.json") return strykerCfg;
+          if (sha === BASE && path === "src/a.ts") return srcA;
+          if (sha === BASE && path === "src/added.ts") return srcNew;
+          return undefined;
+        },
+      }),
+    );
+    expect(broadFloorFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(broadFloorFail.result.reason).toContain("broad floor regression");
+    expect(broadFloorFail.broadAudit).toMatchObject({ status: "deferred" });
+
+    secondStatus = "Killed";
+    const broadFloorPass = await executeStageG6(
+      makeNightly(undefined, {
+        baseBroadProfile: broadProfile100,
+        now: () => new Date(reportClock),
+        readGitBlob: async (sha, path) => {
+          if (path === "stryker.config.json") {
+            reportClock += 150;
+            return strykerCfg;
+          }
+          if (sha === BASE && path === "src/a.ts") {
+            reportClock += 75;
+            return srcA;
+          }
+          if (sha === BASE && path === "src/added.ts") return srcNew;
+          return undefined;
+        },
+      }),
+    );
+    expect(broadFloorPass.result.status, broadFloorPass.result.reason).toBe("pass");
+    expect(broadFloorPass.quality?.phases).toMatchObject({ startup: 150, reporting: 75 });
+    expect(baseSnapCalls).toBe(0);
+
+    // 7c. Nightly deferred without tightening does NOT emit quality.ratchetTightening
+    expect(pass100.quality?.ratchetTightening).toBeUndefined();
+
+    // 7d. CI broadAudit with pullRequestSelection="changed-hunks" and changedFiles=[] still runs broad lane (not changed-hunks n/a)
+    const ciBroadChangedHunks = await executeStageG6(
+      makeNightly(undefined, {
+        stage: "ci",
+        branch: "ticket/demo-48",
+        broadAudit: true,
+        broadAuditPolicy: undefined,
+        baseFiles: ["src/a.ts", "stryker.config.json"],
+        candidateFiles: ["src/a.ts", "stryker.config.json"],
+        changedFiles: [],
+        mutationPolicy: { scope: ["src/**/*.ts"], pullRequestSelection: "changed-hunks", budget: 40, critical: [] },
+      }),
+    );
+    expect(ciBroadChangedHunks.result.status, ciBroadChangedHunks.result.reason).toBe("pass");
+    expect(ciBroadChangedHunks.quality).toMatchObject({ lane: "broad" });
+
+    // 8. PR risk-affected STILL calls materializeBaseSnapshot for base vs candidate comparison, and fails closed if base snapshot misses a source file!
+    baseSnapCalls = 0;
+    const prRisk = await executeStageG6(
+      makeNightly(undefined, {
+        stage: "ci",
+        branch: "ticket/demo-48",
+        baseFiles: ["src/a.ts", "stryker.config.json"],
+        candidateFiles: ["src/a.ts", "stryker.config.json"],
+        changedFiles: ["src/a.ts"],
+        mutationPolicy: { scope: ["src/**/*.ts"], pullRequestSelection: "risk-affected", budget: 40, critical: [] },
+        broadAuditPolicy: undefined,
+      }),
+    );
+    expect(prRisk.result.status, prRisk.result.reason).toBe("pass");
+    expect(baseSnapCalls).toBe(1);
+
+    const emptyBaseDir = makeDir("superman-t48-missing-base-");
+    const prRiskMissingBaseSrc = await executeStageG6(
+      makeNightly(undefined, {
+        stage: "ci",
+        branch: "ticket/demo-48",
+        baseFiles: ["src/a.ts", "stryker.config.json"],
+        candidateFiles: ["src/a.ts", "stryker.config.json"],
+        changedFiles: ["src/a.ts"],
+        mutationPolicy: { scope: ["src/**/*.ts"], pullRequestSelection: "risk-affected", budget: 40, critical: [] },
+        broadAuditPolicy: undefined,
+        materializeBaseSnapshot: async () => emptyBaseDir,
+      }),
+    );
+    expect(prRiskMissingBaseSrc.result).toMatchObject({
+      gate: "G6",
+      status: "fail",
+      kind: "incomplete-report",
+      reason: "G6: missing source src/a.ts",
+    });
+  });
+
+  test("Fix 4: executeStageG6 fails closed as policy-refusal when a critical campaign file produces zero mutants (omitted from Stryker report)", async () => {
+    const dir = makeDir("superman-t48-zero-crit-");
+    const srcCrit = "export function guard(x: boolean): boolean {\n  return x;\n}\n";
+    const srcOk = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
+    writeFile(dir, "src/crit.ts", srcCrit);
+    writeFile(dir, "src/ok.ts", srcOk);
+    writeFile(
+      dir,
+      "stryker.config.json",
+      JSON.stringify({ testRunner: "vitest", incremental: false, mutator: { excludedMutations: ["StringLiteral"] } }),
+    );
+    writeFile(
+      dir,
+      ".superman/ci/critical-campaign.json",
+      JSON.stringify({
+        version: 1,
+        root: "src",
+        groups: [
+          {
+            id: "crit-guard",
+            case: "test/crit.test.ts",
+            name: "guard",
+            platform: "all",
+            spans: [{ module: "crit.ts", anchor: "return x;" }],
+          },
+        ],
+      }),
+    );
+    const { host } = responderHost(
+      [
+        [
+          ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
+          { stdout: "Instrumented 2 source file(s) with 1 mutant(s)\n" },
+        ],
+        [
+          ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
+          (c) => {
+            const sels = c.args[c.args.indexOf("--mutate") + 1].split(",");
+            writeFile(
+              c.cwd ?? dir,
+              ".superman-ci/mutation.json",
+              JSON.stringify({
+                schemaVersion: "1.0",
+                framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+                projectRoot: realpathSync(c.cwd ?? dir),
+                thresholds: { high: 80, low: 60, break: null },
+                config: {
+                  inPlace: true,
+                  force: true,
+                  incremental: false,
+                  dryRunOnly: false,
+                  testRunner: "vitest",
+                  mutate: sels,
+                  mutator: { excludedMutations: ["StringLiteral"] },
+                },
+                testFiles: { "test/crit.test.ts": { tests: [{ id: "t1", name: "ok" }] } },
+                // src/crit.ts omitted (0 mutants)!
+                files: {
+                  "src/ok.ts": {
+                    language: "typescript",
+                    source: srcOk,
+                    mutants: [
+                      {
+                        id: "m1",
+                        mutatorName: "ArithmeticOperator",
+                        replacement: "a - b",
+                        location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
+                        status: "Killed",
+                        killedBy: ["t1"],
+                        testsCompleted: 1,
+                      },
+                    ],
+                  },
+                },
+              }),
+            );
+            return { stdout: "" };
+          },
+        ],
+      ],
+      dir,
+    );
+
+    const res = await executeStageG6({
+      root: dir,
+      scanRoot: dir,
+      stage: "ci",
+      leg: "linux-x64",
+      branch: "ticket/demo-48",
+      baseSha: "a".repeat(40),
+      headSha: "b".repeat(40),
+      testedMergeSha: "c".repeat(40),
+      evaluatedSha: "c".repeat(40),
+      baseFiles: ["src/crit.ts", "src/ok.ts", "stryker.config.json"],
+      candidateFiles: ["src/crit.ts", "src/ok.ts", "stryker.config.json"],
+      changedFiles: ["src/crit.ts", "src/ok.ts"],
+      policyInputs: ["stryker.config.json"],
+      tools: { stryker: "10.1.1", typescript: "5.9.3" },
+      mutationPolicy: { scope: ["src/**/*.ts"], pullRequestSelection: "changed-hunks", budget: 40, critical: [] },
+      gateDeclarations: [],
+      host,
+      env: {},
+      now: FIXED_NOW,
+      readGitBlob: async () => undefined,
+      readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return 0;\n+  return x;\n",
+    });
+    expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(res.result.reason).toContain("critical campaign file src/crit.ts produced zero mutants");
   });
 });
