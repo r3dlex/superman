@@ -24,6 +24,7 @@ const mutation = (
 const stryker = JSON.parse(readFileSync(join(root, "stryker.config.json"), "utf8")) as {
   timeoutFactor?: number;
   timeoutMS?: number;
+  dryRunTimeoutMinutes?: number;
 };
 
 test("the measurement declares its timeout budget instead of inheriting one", () => {
@@ -31,6 +32,15 @@ test("the measurement declares its timeout budget instead of inheriting one", ()
   // nobody reviewed it as this repository's policy.
   assert.equal(typeof stryker.timeoutFactor, "number", "the timeout factor is not declared");
   assert.equal(typeof stryker.timeoutMS, "number", "the timeout floor is not declared");
+  assert.equal(typeof stryker.dryRunTimeoutMinutes, "number", "the dry-run timeout is not declared");
+  assert.ok(
+    Number.isFinite(stryker.dryRunTimeoutMinutes) && (stryker.dryRunTimeoutMinutes ?? 0) >= 10,
+    `the declared dryRunTimeoutMinutes ${stryker.dryRunTimeoutMinutes} must be a finite number of at least 10`,
+  );
+  assert.ok(
+    (stryker.dryRunTimeoutMinutes ?? Number.POSITIVE_INFINITY) * 60_000 < 660_000,
+    `the declared dryRunTimeoutMinutes ${stryker.dryRunTimeoutMinutes} must stay strictly below DRY_RUN_COUNT_MS (660000 ms) so Stryker times out cleanly before SIGKILL`,
+  );
 });
 
 test("the declared factor covers the contention of the declared workers", () => {
@@ -101,17 +111,47 @@ test("with a cold cache the mutant run orders its files smallest first, then by 
   ]);
 });
 
-test("with a warm cache the mutant run orders last-failed first, then shortest, then smallest", async () => {
+test("with a warm cache the mutant run buckets sub-50ms files by size, then orders >=50ms files shortest first, then smallest, then path, ignoring sticky partial-run failed flags", async () => {
+  // Bucketing instant (<50ms) unit files by size prevents millisecond dry-run
+  // jitter from swapping fast unit tests (e.g. test/glob.test.ts vs
+  // test/gate.coverage.test.ts), while keeping exact duration ordering >=50ms
+  // so small-byte subprocess tests (e.g. test/affected.process.test.ts at
+  // ~5KB/998ms or test/main.test.ts at ~3KB/360ms) never jump ahead of fast
+  // large-byte unit killer suites (e.g. test/affected.killers.test.ts at
+  // ~113KB/274ms or test/gate.mutation.test.ts at ~102KB/89ms), and ignoring
+  // Vitest 5's sticky partial-run failed flags.
   assert.deepEqual(
     await sequenced(
       {
-        "test/slow.test.ts": { failed: false, duration: 26_000 },
-        "test/fast.test.ts": { failed: false, duration: 40 },
-        "test/killer.test.ts": { failed: true, duration: 900 },
-        "test/tie.test.ts": { failed: false, duration: 40 },
+        "test/slow-small.test.ts": { failed: true, duration: 13_000 },
+        "test/process-small.test.ts": { failed: true, duration: 500 },
+        "test/unit-killer-large.test.ts": { failed: false, duration: 135 },
+        "test/instant-large.test.ts": { failed: true, duration: 8 },
+        "test/instant-small.test.ts": { failed: false, duration: 15 },
+        "test/tie-b.test.ts": { failed: true, duration: 40 },
+        "test/tie-a.test.ts": { failed: false, duration: 49 },
+        "test/cold.test.ts": undefined,
       },
-      { "test/slow.test.ts": 100, "test/fast.test.ts": 700, "test/killer.test.ts": 5_000, "test/tie.test.ts": 600 },
+      {
+        "test/slow-small.test.ts": 15_000,
+        "test/process-small.test.ts": 5_000,
+        "test/unit-killer-large.test.ts": 113_000,
+        "test/instant-large.test.ts": 41_000,
+        "test/instant-small.test.ts": 6_000,
+        "test/tie-b.test.ts": 600,
+        "test/tie-a.test.ts": 600,
+        "test/cold.test.ts": 100,
+      },
     ),
-    ["test/killer.test.ts", "test/tie.test.ts", "test/fast.test.ts", "test/slow.test.ts"],
+    [
+      "test/tie-a.test.ts",
+      "test/tie-b.test.ts",
+      "test/instant-small.test.ts",
+      "test/instant-large.test.ts",
+      "test/unit-killer-large.test.ts",
+      "test/process-small.test.ts",
+      "test/slow-small.test.ts",
+      "test/cold.test.ts",
+    ],
   );
 });
