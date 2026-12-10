@@ -165,11 +165,13 @@ describe("actual-Deno operational parity fixtures (§5.4 / §5.10)", () => {
       const receipt = JSON.parse(readFileSync(receiptPath, "utf8"));
       expect(receipt).toMatchObject({
         kind: "gate.ci",
+        stage: "ci",
+        feedback: "scoped",
         baseSha,
         headSha,
         testedMergeSha: mergeSha,
         evaluatedSha: mergeSha,
-        verdict: "pass",
+        verdict: "partial-feedback",
       });
 
       // Verify authentic Deno runtimeIdentity (not hardcoded Node!) on a quality-driver gate run

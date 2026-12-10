@@ -524,7 +524,9 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     expect(mixedReceipt.affected?.mode).toBe("full");
     expect(mixedReceipt.affected?.forceFull?.group).toBe("unknown-ownership");
     expect(mixedReceipt.affected?.forceFull?.file).toBe("packages/app/b.ts");
-    expect(mixedRecorded.some((cmd: string) => cmd === "pnpm exec vitest run --reporter=json")).toBe(true);
+    const ranFullOrdinary = (recorded: string[]): boolean =>
+      recorded.some((cmd: string) => cmd.startsWith("pnpm exec vitest run") && !cmd.includes(".test."));
+    expect(ranFullOrdinary(mixedRecorded)).toBe(true);
     expect(mixedRecorded.some((cmd: string) => cmd.includes("vitest run packages/core"))).toBe(false);
 
     const mockFiles: Record<string, string> = {
@@ -542,11 +544,15 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
       ".superman/ci/bootstrap.json": bootstrapCritical,
     };
 
-    const critBootstrapCmd =
-      "pnpm exec vitest run --config .superman/deno-bootstrap/critical/vitest.config.mjs --no-cache --reporter=json .superman/deno-bootstrap/critical/policy-selection-and-result-completeness.critical.test.ts";
-    const critOrdinaryCmd =
-      "pnpm exec vitest run --config vitest.config.ts --no-cache --reporter=json test/crit-vitest.test.ts";
+    const critBootstrapPrefix =
+      "pnpm exec vitest run --config .superman/deno-bootstrap/critical/vitest.config.mjs --no-cache --reporter=json";
+    const critOrdinaryPrefix = "pnpm exec vitest run --config vitest.config.ts --no-cache --reporter=json";
     const critNodeCmd = "node --test --test-concurrency=1 test/crit-node.mjs";
+    const critBootstrapCase =
+      ".superman/deno-bootstrap/critical/policy-selection-and-result-completeness.critical.test.ts";
+    const critOrdinaryCase = "test/crit-vitest.test.ts";
+    const ranCritical = (recorded: string[], prefix: string, testCase: string): boolean =>
+      recorded.some((cmd: string) => cmd.startsWith(prefix) && cmd.endsWith(` ${testCase}`));
 
     // 2. Narrow affected G2 with verified projects + critical acceptance fresh (including .superman/deno-bootstrap/critical config) + single git diff
     const coreMock = makeMockGateHost(cwd, mockFiles, "M\0packages/core/a.ts\0", "ticket/demo-02");
@@ -570,8 +576,8 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     expect(coreRecorded.some((cmd: string) => cmd.includes("tsrs --noEmit -p packages/core/tsconfig.json"))).toBe(true);
     expect(coreRecorded.some((cmd: string) => cmd.includes("tsrs --noEmit -p packages/app/tsconfig.json"))).toBe(true);
     expect(coreRecorded.some((cmd: string) => cmd.includes("vitest run packages/core"))).toBe(true);
-    expect(coreRecorded.includes(critBootstrapCmd)).toBe(true);
-    expect(coreRecorded.includes(critOrdinaryCmd)).toBe(true);
+    expect(ranCritical(coreRecorded, critBootstrapPrefix, critBootstrapCase)).toBe(true);
+    expect(ranCritical(coreRecorded, critOrdinaryPrefix, critOrdinaryCase)).toBe(true);
     expect(coreRecorded.includes(critNodeCmd)).toBe(true);
 
     // 3. Docs-only: ordinary targets = [], yet critical acceptance STILL runs fresh!
@@ -592,11 +598,11 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     );
     expect(docsRes.code, docsRes.stderr).toBe(0);
     const docsRecorded = docsMock.host.calls.map((c) => [c.program, ...c.args].join(" "));
-    expect(docsRecorded.includes(critBootstrapCmd)).toBe(true);
-    expect(docsRecorded.includes(critOrdinaryCmd)).toBe(true);
+    expect(ranCritical(docsRecorded, critBootstrapPrefix, critBootstrapCase)).toBe(true);
+    expect(ranCritical(docsRecorded, critOrdinaryPrefix, critOrdinaryCase)).toBe(true);
     expect(docsRecorded.includes(critNodeCmd)).toBe(true);
     expect(docsRecorded.some((cmd: string) => cmd.includes("vitest run packages/core"))).toBe(false);
-    expect(docsRecorded.some((cmd: string) => cmd === "pnpm exec vitest run --reporter=json")).toBe(false);
+    expect(ranFullOrdinary(docsRecorded)).toBe(false);
 
     // 3b. Force-full (mode: "full") STILL runs full tests AND fresh critical acceptance cases!
     const fullMock = makeMockGateHost(cwd, mockFiles, "M\0tsconfig.json\0", "ticket/demo-02");
@@ -616,9 +622,9 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     );
     expect(fullRes.code, fullRes.stderr).toBe(0);
     const fullRecorded = fullMock.host.calls.map((c) => [c.program, ...c.args].join(" "));
-    expect(fullRecorded.some((cmd: string) => cmd === "pnpm exec vitest run --reporter=json")).toBe(true);
-    expect(fullRecorded.includes(critBootstrapCmd)).toBe(true);
-    expect(fullRecorded.includes(critOrdinaryCmd)).toBe(true);
+    expect(ranFullOrdinary(fullRecorded)).toBe(true);
+    expect(ranCritical(fullRecorded, critBootstrapPrefix, critBootstrapCase)).toBe(true);
+    expect(ranCritical(fullRecorded, critOrdinaryPrefix, critOrdinaryCase)).toBe(true);
     expect(fullRecorded.includes(critNodeCmd)).toBe(true);
     expect(fullRecorded.some((cmd: string) => cmd.includes("vitest run packages/core"))).toBe(false);
 
@@ -640,7 +646,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     );
     expect(tcOnlyRes.code, tcOnlyRes.stderr).toBe(0);
     const tcOnlyRecorded = tcOnlyMock.host.calls.map((c) => [c.program, ...c.args].join(" "));
-    expect(tcOnlyRecorded.some((cmd: string) => cmd === "pnpm exec vitest run --reporter=json")).toBe(true);
+    expect(ranFullOrdinary(tcOnlyRecorded)).toBe(true);
     expect(tcOnlyRecorded.some((cmd: string) => cmd.includes("vitest run packages/core"))).toBe(false);
 
     // 5. Glob-only (no verified compiler graph) falls back to full gates.typecheck without guessed file args

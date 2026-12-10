@@ -5,9 +5,10 @@
  * cohort-separated 15/50/4 advisories), G11 Trivy (local required + GC02 per-leg
  * delegation), and G12 Wiki (GC01 declared unarmed/n/a until ticket 28).
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExecHost, ExecResult } from "../exec.ts";
+import { type ExecHost, type ExecResult, sanitizeChildToolEnv } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import type { ReceiptResultInput } from "../receipt.ts";
@@ -54,7 +55,10 @@ type AdvisoryFinding = {
 };
 
 const DEFAULT_TIMEOUT_MS = 120_000;
+const ARCHGATE_TIMEOUT_MS = 300_000;
+const VITEST_TIMEOUT_MS = 600_000;
 const TRIVY_TIMEOUT_MS = 1_200_000;
+const TOOL_MAX_BYTES = 16 * 1024 * 1024;
 const TRIVY_FUTURE_SKEW_MS = 60_000;
 const DENO_CHECK_FLAGS = ["--no-config", "--no-lock", "--no-npm", "--no-remote"] as const;
 const HOMEBREW_DENO_BIN = "/opt/homebrew/bin/deno";
@@ -86,14 +90,25 @@ function stripAnsi(text: string): string {
   return text.replace(new RegExp(`${esc}\\[[0-9;]*m`, "gu"), "");
 }
 
-function parseJsonObject(text: string): { ok: true; value: Record<string, unknown> } | { ok: false } {
-  const clean = stripAnsi(text);
+function parseJsonSlice(slice: string): { ok: true; value: Record<string, unknown> } | { ok: false } {
   try {
-    const value = JSON.parse(clean.slice(clean.indexOf("{"), clean.lastIndexOf("}") + 1)) as Record<string, unknown>;
-    return { ok: true, value };
+    return { ok: true, value: JSON.parse(slice) as Record<string, unknown> };
   } catch {
     return { ok: false };
   }
+}
+
+function parseJsonObject(text: string): { ok: true; value: Record<string, unknown> } | { ok: false } {
+  const clean = stripAnsi(text);
+  const first = clean.indexOf("{");
+  const last = clean.lastIndexOf("}");
+  const direct = parseJsonSlice(clean.slice(first, last + 1));
+  if (direct.ok) return direct;
+  for (const match of clean.matchAll(/\n\{/gu)) {
+    const candidate = parseJsonSlice(clean.slice(match.index, last + 1));
+    if (candidate.ok) return candidate;
+  }
+  return { ok: false };
 }
 
 function matchesVersionPin(output: string, expected: string): boolean {
@@ -152,6 +167,22 @@ function extractUnarmedRules(raw: unknown): string[] | undefined {
   return rules;
 }
 
+function nonNegNumber(value: unknown): number | undefined {
+  return typeof value === "number" && value >= 0 ? value : undefined;
+}
+
+function archgateViolationCount(report: Record<string, unknown>): number | undefined {
+  const direct = nonNegNumber(report.totalViolations);
+  if (direct !== undefined) return direct;
+  const failed = nonNegNumber(report.failed);
+  const errors = nonNegNumber(report.errors);
+  const ruleErrors = nonNegNumber(report.ruleErrors);
+  if (failed !== undefined && errors !== undefined && ruleErrors !== undefined) {
+    return failed + errors + ruleErrors;
+  }
+  return undefined;
+}
+
 function evaluateArchgateReport(check: ExecResult, ctx: DirectGateContext, toolVersion: string): ReceiptResultInput {
   if (check.error) {
     return failResult("G1", "failed-command", `G1: archgate failed: ${check.error.message}`, toolVersion);
@@ -161,8 +192,8 @@ function evaluateArchgateReport(check: ExecResult, ctx: DirectGateContext, toolV
     return failResult("G1", "incomplete-report", "G1: archgate produced no valid JSON report", toolVersion);
   }
   const report = parsed.value;
-  const violations = report.totalViolations;
-  if (typeof report.pass !== "boolean" || typeof violations !== "number" || violations < 0) {
+  const violations = archgateViolationCount(report);
+  if (typeof report.pass !== "boolean" || violations === undefined) {
     return failResult("G1", "incomplete-report", "G1: archgate produced no valid JSON report", toolVersion);
   }
   if (report.pass !== true || violations > 0) {
@@ -221,7 +252,8 @@ export async function runG1Archgate(ctx: DirectGateContext): Promise<ReceiptResu
     ctx.scanRoot,
     [...cmd, "check", "--strict", "--output", "json"],
     { host: ctx.host, env, timeoutMs: ctx.timeoutMs },
-    DEFAULT_TIMEOUT_MS,
+    ARCHGATE_TIMEOUT_MS,
+    TOOL_MAX_BYTES,
   );
   return evaluateArchgateReport(check, ctx, toolVersion);
 }
@@ -395,6 +427,7 @@ export async function runG10Biome(ctx: DirectGateContext): Promise<ReceiptResult
     ["pnpm", "exec", "biome", "ci", "--reporter=json"],
     { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
     DEFAULT_TIMEOUT_MS,
+    TOOL_MAX_BYTES,
   );
   if (run.error) return failResult("G10", "failed-command", `G10: biome ci failed: ${run.error.message}`, toolVersion);
   const parsed = parseJsonObject(run.stdout);
@@ -571,6 +604,7 @@ export async function runG11Trivy(ctx: DirectGateContext): Promise<ReceiptResult
     scanArgv,
     { host: ctx.host, env, timeoutMs: ctx.timeoutMs },
     TRIVY_TIMEOUT_MS,
+    TOOL_MAX_BYTES,
   );
   if (run.error) return failResult("G11", "failed-command", `G11: trivy fs failed: ${run.error.message}`, pin.version);
   return evaluateTrivyReport(run.stdout, run.status, startedMs, pin.version);
@@ -620,6 +654,7 @@ async function runDenoTypecheck(ctx: DirectGateContext): Promise<ReceiptResultIn
     [denoBin, "check", ...DENO_CHECK_FLAGS, ...sources],
     { host: ctx.host, env: { ...ctx.env, NO_COLOR: "1" }, timeoutMs: ctx.timeoutMs },
     DEFAULT_TIMEOUT_MS,
+    TOOL_MAX_BYTES,
   );
   if (check.error || check.status !== 0) {
     return failResult("G2", "failed-command", `G2: deno check failed\n${check.stdout}${check.stderr}`.trim(), actual);
@@ -643,6 +678,7 @@ async function runPrimaryTypecheck(ctx: DirectGateContext): Promise<ReceiptResul
       typecheckArgv,
       { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
       DEFAULT_TIMEOUT_MS,
+      TOOL_MAX_BYTES,
     );
     if (tcRun.error?.code === "ENOENT") {
       return failResult("G2", "missing-tool", `G2: missing typecheck tool ${typecheckArgv[0]}`);
@@ -654,10 +690,19 @@ async function runPrimaryTypecheck(ctx: DirectGateContext): Promise<ReceiptResul
   return runDenoTypecheck(ctx);
 }
 
-function withVitestJsonReporter(argv: readonly string[]): readonly string[] {
-  const isVitest = argv.includes("vitest");
+function withVitestJsonReporter(
+  argv: readonly string[],
+  outputFile: string,
+): { argv: readonly string[]; outputFile?: string } {
   const hasReporter = argv.some((arg) => arg === "--reporter" || arg.startsWith("--reporter="));
-  return isVitest && !hasReporter ? [...argv, "--reporter=json"] : argv;
+  if (hasReporter) return { argv };
+  const hasOutputFile = argv.some((arg) => arg === "--outputFile" || arg.startsWith("--outputFile="));
+  const out = [...argv, "--reporter=json"];
+  if (!hasOutputFile) {
+    out.push("--outputFile", outputFile);
+    return { argv: out, outputFile };
+  }
+  return { argv: out };
 }
 
 function numericCount(value: unknown): number {
@@ -708,21 +753,30 @@ export async function runG2TypecheckAndTests(ctx: DirectGateContext): Promise<Re
     ? ctx.testArgvs
     : [ctx.testArgv ?? ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts", "--no-cache"]];
   for (const baseArgv of commands) {
-    const testArgv = withVitestJsonReporter(baseArgv);
-    const testRun = await runTool(
-      ctx.scanRoot,
-      testArgv,
-      { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
-      DEFAULT_TIMEOUT_MS,
-    );
-    if (testRun.error?.code === "ENOENT") {
-      return failResult("G2", "missing-tool", `G2: missing test runner ${testArgv[0]}`);
+    const reportDir = baseArgv.includes("vitest") ? mkdtempSync(join(tmpdir(), "superman-vitest-")) : undefined;
+    const { argv: testArgv, outputFile } = reportDir
+      ? withVitestJsonReporter(baseArgv, join(reportDir, "report.json"))
+      : { argv: baseArgv, outputFile: undefined };
+    try {
+      const testRun = await runTool(
+        ctx.scanRoot,
+        testArgv,
+        { host: ctx.host, env: sanitizeChildToolEnv(ctx.env), timeoutMs: ctx.timeoutMs },
+        VITEST_TIMEOUT_MS,
+        TOOL_MAX_BYTES,
+      );
+      if (testRun.error?.code === "ENOENT") {
+        return failResult("G2", "missing-tool", `G2: missing test runner ${testArgv[0]}`);
+      }
+      if (testRun.error || testRun.status !== 0) {
+        return failResult("G2", "failed-command", `G2: tests failed\n${testRun.stdout}${testRun.stderr}`.trim());
+      }
+      const reportText = outputFile && existsSync(outputFile) ? readFileSync(outputFile, "utf8") : testRun.stdout;
+      const reportErr = validateVitestJsonReport(reportText, testArgv.includes("vitest"));
+      if (reportErr) return reportErr;
+    } finally {
+      if (reportDir) rmSync(reportDir, { recursive: true });
     }
-    if (testRun.error || testRun.status !== 0) {
-      return failResult("G2", "failed-command", `G2: tests failed\n${testRun.stdout}${testRun.stderr}`.trim());
-    }
-    const reportErr = validateVitestJsonReport(testRun.stdout, testArgv.includes("vitest"));
-    if (reportErr) return reportErr;
   }
   return { gate: "G2", status: "pass", toolVersion: ctx.tools.tsrs, metrics: { tests: tests.length } };
 }
@@ -815,6 +869,7 @@ export async function runG3Knip(ctx: DirectGateContext): Promise<ReceiptResultIn
     ["pnpm", "exec", "knip", "--no-progress", "--reporter", "json"],
     { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
     DEFAULT_TIMEOUT_MS,
+    TOOL_MAX_BYTES,
   );
   if (run.error) return failResult("G3", "failed-command", `G3: knip failed: ${run.error.message}`, toolVersion);
   const parsed = parseJsonObject(run.stdout);

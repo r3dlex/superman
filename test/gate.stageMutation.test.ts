@@ -140,6 +140,7 @@ type RunHookResult = {
 type HostOptions = {
   criticalStatus?: number;
   dryRun?: { status?: number; stdout?: string; stderr?: string; throwNotFound?: boolean };
+  onDryRun?: () => { status?: number; stdout?: string; stderr?: string; throwNotFound?: boolean };
   onRun?: (call: Call, parsed: { selectors: string[]; files: string[] }) => RunHookResult;
 };
 
@@ -167,12 +168,17 @@ function makeHost(root: string, opts: HostOptions = {}): { host: StageMutationCo
     ],
     [
       ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
-      () => ({
-        status: opts.dryRun?.status ?? 0,
-        stdout: opts.dryRun?.stdout ?? "Instrumented 1 source file(s) with 1 mutant(s)\n",
-        stderr: opts.dryRun?.stderr ?? "",
-        throwNotFound: opts.dryRun?.throwNotFound,
-      }),
+      (call) => {
+        const cfg = opts.onDryRun?.() ?? opts.dryRun;
+        const { files } = parseSelectors(call.args);
+        const defaultCount = Math.max(1, files.length);
+        return {
+          status: cfg?.status ?? 0,
+          stdout: cfg?.stdout ?? `Instrumented ${defaultCount} source file(s) with ${defaultCount} mutant(s)\n`,
+          stderr: cfg?.stderr ?? "",
+          throwNotFound: cfg?.throwNotFound,
+        };
+      },
     ],
     [
       ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
@@ -413,11 +419,46 @@ test("G6 nightly falls back to lastAccepted.completedAt, hashes sorted+missing p
   expect(badRel.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
   expect(badRel.result.reason).toContain("releaseRevision");
 
-  const entries: [string, string][] = [
-    ["a.json", sha256('{"ok":true}')],
-    ["z.json", "missing"],
-  ];
-  const expectedHash = sha256(JSON.stringify({ tools: { stryker: "10.1.1", typescript: "5.9.3" }, entries }));
+  // Missing policy input fails closed with policy-refusal!
+  writeFile(
+    dir,
+    ".superman/ci/broad-audit-state.json",
+    JSON.stringify({
+      lastAccepted: { sha: BASE_SHA, completedAt: "2026-12-05T00:00:00.000Z", qualityInputsHash: "a".repeat(64) },
+    }),
+  );
+  const missingInput = await executeStageG6(
+    makeCtx(dir, host, {
+      stage: "nightly",
+      policyInputs: ["z.json", "a.json"],
+      readGitBlob: async (_sha: string, p: string) => (p === "a.json" ? '{"ok":true}' : undefined),
+    }),
+  );
+  expect(missingInput.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(missingInput.result.reason).toContain("quality policy input is missing from the candidate: z.json");
+
+  const blobLine = (path: string, text: string): [string, string] => {
+    const bytes = Buffer.from(text, "utf8");
+    const oid = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+    return [path, `100644 blob ${oid}\t${path}\0`];
+  };
+  const expectedHash = sha256(
+    JSON.stringify({
+      schema: "superman.bootstrap-quality/3",
+      tools: { stryker: "10.1.1", typescript: "5.9.3" },
+      policies: [blobLine("a.json", '{"ok":true}'), blobLine("z.json", '{"z":1}')],
+      scopes: {
+        duplication: ["src/**/*.ts"],
+        mutation: ["src/**/*.ts", "!**/*.test.ts"],
+        pullRequest: ["src/**/*.ts", "!**/*.test.ts"],
+        pullRequestSelection: "changed-files",
+      },
+      execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
+      critical: [],
+      checker: "superman-cli",
+      snapshotRunner: "superman-cli",
+    }),
+  );
   writeFile(
     dir,
     ".superman/ci/broad-audit-state.json",
@@ -444,8 +485,10 @@ test("G6 nightly falls back to lastAccepted.completedAt, hashes sorted+missing p
       policyInputs: ["z.json", "a.json"],
       approvers: ["alice"],
       readGitBlob: async (sha: string, p: string) => {
-        seenShas.push(sha);
-        return p === "a.json" ? '{"ok":true}' : undefined;
+        if (p === "a.json" || p === "z.json") seenShas.push(sha);
+        if (p === "a.json") return '{"ok":true}';
+        if (p === "z.json") return '{"z":1}';
+        return undefined;
       },
     }),
   );
@@ -484,7 +527,8 @@ test("G6 nightly falls back to lastAccepted.completedAt, hashes sorted+missing p
       stage: "nightly",
       policyInputs: ["z.json", "a.json"],
       env: { SUPERMAN_APPROVER: "alice" },
-      readGitBlob: async (_sha: string, p: string) => (p === "a.json" ? '{"ok":true}' : undefined),
+      readGitBlob: async (_sha: string, p: string) =>
+        p === "a.json" ? '{"ok":true}' : p === "z.json" ? '{"z":1}' : undefined,
     }),
   );
   expect(blockedDaily.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
@@ -785,11 +829,16 @@ test("G6 dry-run failures fail closed (ENOENT, exit stderr, missing count)", asy
 test("G6 budget boundaries pass at exact limit or unbounded and route CI defer vs pre-pr fail", async () => {
   const dir = setupRepo();
 
-  const exactHost = makeHost(dir, { dryRun: { stdout: "Instrumented 12 source file(s) with 12 mutant(s)\n" } });
+  const exactHost = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 12 source file(s) with 12 mutant(s)\n" },
+    onRun: () => ({
+      mutantsByFile: { "src/a.ts": Array.from({ length: 12 }, (_, idx) => makeMutant(idx + 1)) },
+    }),
+  });
   const exact = await executeStageG6(
     makeCtx(dir, exactHost.host, { mutationPolicy: { scope: ["src/**/*.ts"], budget: 12, critical: [] } }),
   );
-  expect(exact.result).toMatchObject({ status: "pass", metrics: { mutants: 1, dryRunMutants: 12 } });
+  expect(exact.result).toMatchObject({ status: "pass", metrics: { mutants: 12, dryRunMutants: 12 } });
 
   const unbounded = await executeStageG6(
     makeCtx(dir, exactHost.host, { mutationPolicy: { scope: ["src/**/*.ts"], critical: [] } }),
@@ -825,7 +874,12 @@ test("G6 budget boundaries pass at exact limit or unbounded and route CI defer v
 
 test("G6 slow lane handles in-budget n/a, dry-run exceedance auto-justification, H/B/M env validation, and prior failures", async () => {
   const dir = setupRepo();
-  const { host } = makeHost(dir, { dryRun: { stdout: "Instrumented 1 source file(s) with 42 mutant(s)\n" } });
+  const { host } = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 1 source file(s) with 42 mutant(s)\n" },
+    onRun: () => ({
+      mutantsByFile: { "src/a.ts": Array.from({ length: 42 }, (_, idx) => makeMutant(idx + 1)) },
+    }),
+  });
 
   // In-budget slow-lane selection without SUPERMAN_SLOW_REASON returns declared n/a (42 <= 300, and exact 42 <= 42)
   const inBudget = await executeStageG6(makeCtx(dir, host, { stage: "ci", mutationLane: "slow", env: {} }));
@@ -1165,6 +1219,7 @@ test("G6 measures new-only and mixed files, enforces requireAllKilled on new fil
 
   // Mixed existing + new combines counts and scores (existing 1/2 Killed + new 1/1 Killed -> 2/3 = 66.67%, totalMutants = 3)
   const mixedHost = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 2 source file(s) with 3 mutant(s)\n" },
     onRun: (_call, parsed): RunHookResult =>
       parsed.files.includes("src/a.ts")
         ? {
@@ -1182,12 +1237,13 @@ test("G6 measures new-only and mixed files, enforces requireAllKilled on new fil
     }),
   );
   expect(mixedPass.result.status).toBe("pass");
-  expect(mixedPass.result.metrics).toEqual({ mutants: 3, dryRunMutants: 1 });
+  expect(mixedPass.result.metrics).toEqual({ mutants: 3, dryRunMutants: 3 });
   expect(mixedPass.result.score).toBeCloseTo(200 / 3, 5);
   expect(mixedPass.quality).toMatchObject({ totalMutants: 3 });
 
   // Mixed existing + new with 0 mutants in both still computes 100% cleanly
   const zeroMixedHost = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 2 source file(s) with 0 mutant(s)\n" },
     onRun: (_call, parsed) => ({ mutantsByFile: Object.fromEntries(parsed.files.map((f) => [f, []])) }),
   });
   const zeroMixed = await executeStageG6(
@@ -1197,7 +1253,7 @@ test("G6 measures new-only and mixed files, enforces requireAllKilled on new fil
       changedFiles: ["src/a.ts", "src/newOnly.ts"],
     }),
   );
-  expect(zeroMixed.result).toMatchObject({ status: "pass", score: 100, metrics: { mutants: 0, dryRunMutants: 1 } });
+  expect(zeroMixed.result).toMatchObject({ status: "pass", score: 100, metrics: { mutants: 0, dryRunMutants: 0 } });
 
   const failCmd = await executeStageG6(
     makeCtx(
@@ -1243,12 +1299,16 @@ test("G6 evaluates bounded fault controls and derives real control flags and hea
   writeCampaign(dir, "grp-a", "a.ts");
 
   // Triggered fault controls with 0 dry-run mutants fails closed
-  const zeroDryHost = makeHost(dir, { dryRun: { stdout: "Instrumented 1 source file(s) with 0 mutant(s)\n" } });
+  const zeroDryHost = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 1 source file(s) with 0 mutant(s)\n" },
+    onRun: () => ({ mutantsByFile: { "src/a.ts": [] } }),
+  });
   const zeroDryFail = await executeStageG6(makeCtx(dir, zeroDryHost.host));
   expect(zeroDryFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
   expect(zeroDryFail.result.reason).toContain("dry run instrumented 0 mutants");
 
   // Triggered fault controls with campaign file absent from candidateFiles fails closed
+  writeFile(dir, "src/b.ts", SRC_B);
   const missingFromScope = await executeStageG6(
     makeCtx(dir, makeHost(dir).host, {
       baseFiles: ["src/b.ts"],
@@ -1503,15 +1563,23 @@ test("G6 passes remaining lane budget, fails closed BEFORE spawn when exhausted,
     return origSetTimeout(fn, ms, ...rest);
   }) as typeof globalThis.setTimeout);
   try {
-    let step = 0;
-    // Budget starts at 0; dry-run runs at t=0 -> 10_000 (remaining 300_000); candidate runs at t=10_000 -> 15_000 (remaining 290_000)
-    const times = [0, 0, 0, 0, 0, 0, 0, 10_000, 10_000, 10_000, 10_000, 10_000, 10_000, 10_000, 15_000, 15_000, 15_000];
-    const clock = () => new Date(times[Math.min(step++, times.length - 1)]);
-    const res = await executeStageG6(makeCtx(dir, makeHost(dir).host, { now: clock }));
+    let clockMs = 0;
+    const timedHost = makeHost(dir, {
+      onDryRun: () => {
+        clockMs += 10_000;
+        return { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" };
+      },
+      onRun: () => {
+        clockMs += 5_000;
+        return {};
+      },
+    });
+    const res = await executeStageG6(makeCtx(dir, timedHost.host, { now: () => new Date(clockMs) }));
     expect(res.result.status).toBe("pass");
+    // Decision 66: normal-lane --dryRunOnly runs under decoupled 660s timeout; post-routing measurement gets fresh 300s cap.
+    expect(delays).toContain(660_000);
     expect(delays).toContain(300_000);
-    expect(delays).toContain(290_000);
-    expect(res.quality?.wallMs).toBe(15_000);
+    expect(res.quality?.wallMs).toBe(5_000);
     expect(res.quality?.phases).toMatchObject({
       startup: 0,
       controls: 0,
@@ -1526,12 +1594,15 @@ test("G6 passes remaining lane budget, fails closed BEFORE spawn when exhausted,
     spy.mockRestore();
   }
 
-  // Budget exhausted BEFORE dry-run: fails closed WITHOUT spawning Stryker!
+  // Slow lane budget exhausted BEFORE dry-run: fails closed WITHOUT spawning Stryker!
   let preDryStep = 0;
-  const preDryTimes = [0, 0, 300_000, 300_000, 300_000, 300_000];
-  const preDryHost = makeHost(dir);
+  const preDryTimes = [0, 0, 0, 3_600_000, 3_600_000, 3_600_000];
+  const preDryHost = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 1 source file(s) with 400 mutant(s)\n" },
+  });
   const preDryFail = await executeStageG6(
     makeCtx(dir, preDryHost.host, {
+      mutationLane: "slow",
       now: () => new Date(preDryTimes[Math.min(preDryStep++, preDryTimes.length - 1)]),
     }),
   );
@@ -1539,18 +1610,36 @@ test("G6 passes remaining lane budget, fails closed BEFORE spawn when exhausted,
   expect(preDryFail.result.reason).toContain("before spawn");
   expect(preDryHost.calls.some((c) => c.args.includes("stryker"))).toBe(false);
 
-  // Budget exhausted BEFORE candidate run (exact 300_000 ms spent in dry-run): fails closed WITHOUT spawning candidate Stryker!
-  let preCandStep = 0;
-  const preCandTimes = [0, 0, 0, 0, 0, 0, 0, 300_000, 300_000, 300_000, 300_000];
-  const preCandHost = makeHost(dir);
+  // Slow lane budget exhausted BEFORE candidate run (exact 3_600_000 ms spent in dry-run): fails closed WITHOUT spawning candidate Stryker!
+  let slowClockMs = 0;
+  const preCandHost = makeHost(dir, {
+    onDryRun: () => {
+      slowClockMs += 3_600_000;
+      return { stdout: "Instrumented 1 source file(s) with 400 mutant(s)\n" };
+    },
+  });
   const preCandFail = await executeStageG6(
     makeCtx(dir, preCandHost.host, {
-      now: () => new Date(preCandTimes[Math.min(preCandStep++, preCandTimes.length - 1)]),
+      mutationLane: "slow",
+      now: () => new Date(slowClockMs),
     }),
   );
   expect(preCandFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
   expect(preCandFail.result.reason).toContain("before spawn");
   expect(preCandHost.calls.filter((c) => c.args.includes("stryker"))).toHaveLength(1);
+
+  // Normal lane budget exhausted AFTER routing before candidate spawn: fails closed WITHOUT spawning candidate Stryker!
+  let normStep = 0;
+  const normTimes = [0, 0, 0, 0, 0, 0, 0, 0, 300_000, 300_000, 300_000];
+  const normHost = makeHost(dir);
+  const normFail = await executeStageG6(
+    makeCtx(dir, normHost.host, {
+      now: () => new Date(normTimes[Math.min(normStep++, normTimes.length - 1)]),
+    }),
+  );
+  expect(normFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(normFail.result.reason).toContain("before spawn");
+  expect(normHost.calls.filter((c) => c.args.includes("stryker"))).toHaveLength(1);
 });
 
 test("G6 enforces broad floor with real base readGitBlob and fresh candidate source digests", async () => {
