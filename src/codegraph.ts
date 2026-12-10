@@ -59,7 +59,31 @@ export const CODEGRAPH_IGNORE_ENTRIES = ["/.codegraph/", "/.codegraph-wsl/"] as 
 const CODEGRAPH_IGNORE_COMMENT = "# optional external agent context; never gate evidence";
 const OPENCODE_SCHEMA_URL = "https://opencode.ai/config.json";
 const CODEGRAPH_SERVER_KEY = "codegraph";
-const SCRUBBED_PROBE_ENV_KEYS = new Set(["CODEGRAPH_DAEMON_INTERNAL", "CODEGRAPH_FORCE_WATCH"]);
+// Strict minimal allowlist of safe OS/runtime variables forwarded to external
+// `codegraph` probes; ambient secrets, daemon overrides, and runtime-hijack
+// variables are never forwarded.
+const ALLOWED_PROBE_ENV_KEYS = new Set([
+  "PATH",
+  "HOME",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "USER",
+  "LOGNAME",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TERM",
+  "TZ",
+  "SYSTEMROOT",
+  "COMSPEC",
+  "PATHEXT",
+  "WINDIR",
+  "USERPROFILE",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_RUNTIME_DIR",
+]);
 
 export const CODEGRAPH_HOST_CONFIG_PATHS: Record<Harness, string> = {
   claude: ".mcp.json",
@@ -189,11 +213,11 @@ export function buildCodegraphLaunchSpec(repoPath: string, executable = CODEGRAP
   };
 }
 
-/** Forces all four spec opt-outs on top of the caller's child environment and scrubs daemon/watch overrides. */
+/** Builds a strict allowlisted child environment for CodeGraph probes and forces all four spec opt-outs. */
 export function buildCodegraphProbeEnv(baseEnv: Record<string, string | undefined>): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(baseEnv)) {
-    if (value !== undefined && !SCRUBBED_PROBE_ENV_KEYS.has(key)) env[key] = value;
+    if (value && ALLOWED_PROBE_ENV_KEYS.has(key)) env[key] = value;
   }
   return { ...env, ...CODEGRAPH_OPT_OUT_ENV };
 }

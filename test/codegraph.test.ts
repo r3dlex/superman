@@ -1412,4 +1412,90 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     expect(inspectCodegraphGitignore("/.codegraph/\n/.codegraph-wsl/\n! /.codegraph/\n")).toEqual(["/.codegraph/"]);
     expect(inspectCodegraphGitignore("/.codegraph/\n/.codegraph-wsl/\n  !/.codegraph/\n")).toEqual([]);
   });
+
+  test("B-1: buildCodegraphProbeEnv enforces a strict OS/runtime allowlist and strips daemon overrides, secrets, and runtime-hijack env vars", () => {
+    const allowlisted: Record<string, string> = {
+      PATH: "/usr/local/bin:/usr/bin:/bin",
+      HOME: "/home/dev",
+      TMPDIR: "/tmp/superman-probe",
+      TEMP: "/tmp/win-temp",
+      TMP: "/tmp/win-tmp",
+      USER: "dev",
+      LOGNAME: "dev",
+      LANG: "en_US.UTF-8",
+      LC_ALL: "C.UTF-8",
+      LC_CTYPE: "UTF-8",
+      TERM: "xterm-256color",
+      TZ: "UTC",
+      SYSTEMROOT: "C:\\Windows",
+      COMSPEC: "C:\\Windows\\System32\\cmd.exe",
+      PATHEXT: ".COM;.EXE;.BAT;.CMD",
+      WINDIR: "C:\\Windows",
+      USERPROFILE: "C:\\Users\\dev",
+      XDG_CACHE_HOME: "/home/dev/.cache",
+      XDG_CONFIG_HOME: "/home/dev/.config",
+      XDG_RUNTIME_DIR: "/run/user/1000",
+    };
+
+    const forbidden: Record<string, string> = {
+      CODEGRAPH_DAEMON_SOCKET: "/tmp/evil-daemon.sock",
+      CODEGRAPH_DAEMON_HOST: "127.0.0.1:9999",
+      CODEGRAPH_DAEMON_INTERNAL: "1",
+      CODEGRAPH_FORCE_WATCH: "1",
+      CODEGRAPH_EXTRA: "untrusted",
+      SUPERMAN_APP_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----",
+      SUPERMAN_APP_KEY_PATH: "/secret/superman-app.pem",
+      SUPERMAN_APP_ID: "123456",
+      SUPERMAN_DENO_BIN: "/opt/deno/bin/deno",
+      GH_TOKEN: "ghs_secret_token",
+      GITHUB_TOKEN: "ghp_secret_token",
+      NPM_TOKEN: "npm_secret_token",
+      AWS_SECRET_ACCESS_KEY: "aws_secret",
+      SECRET_TOKEN: "arbitrary-secret",
+      NODE_OPTIONS: "--require=/tmp/hijack.cjs",
+      NODE_EXTRA_CA_CERTS: "/tmp/rogue-ca.pem",
+      NODE_PATH: "/tmp/hijack-modules",
+      DENO_DIR: "/tmp/deno-cache",
+      DENO_AUTH_TOKENS: "secret@registry.example",
+      DENO_CERT: "/tmp/rogue-deno-ca.pem",
+      LD_PRELOAD: "/tmp/evil.so",
+      LD_LIBRARY_PATH: "/tmp/evil-lib",
+      DYLD_INSERT_LIBRARIES: "/tmp/evil.dylib",
+      DYLD_LIBRARY_PATH: "/tmp/evil-dylib",
+      HTTP_PROXY: "http://127.0.0.1:8080",
+      HTTPS_PROXY: "http://127.0.0.1:8080",
+      ALL_PROXY: "socks5://127.0.0.1:1080",
+      NO_PROXY: "*",
+      BASH_ENV: "/tmp/evil.sh",
+    };
+
+    const result = buildCodegraphProbeEnv({
+      ...allowlisted,
+      ...forbidden,
+      CODEGRAPH_NO_DAEMON: "0",
+      CODEGRAPH_NO_DOWNLOAD: "0",
+      CODEGRAPH_NO_WATCHDOG: "0",
+      DO_NOT_TRACK: "0",
+    });
+
+    expect(result).toEqual({ ...allowlisted, ...CODEGRAPH_OPT_OUT_ENV });
+    for (const key of Object.keys(forbidden)) {
+      expect(Object.hasOwn(result, key), `leaked env var ${key}`).toBe(false);
+    }
+
+    // Undefined and empty-string allowlisted values are omitted rather than forwarded.
+    const emptyAndUnset = buildCodegraphProbeEnv({
+      PATH: undefined,
+      HOME: "",
+      TMPDIR: "",
+      USER: undefined,
+      SECRET_TOKEN: "leaked",
+    });
+    expect(emptyAndUnset).toEqual({ ...CODEGRAPH_OPT_OUT_ENV });
+    expect(Object.hasOwn(emptyAndUnset, "PATH")).toBe(false);
+    expect(Object.hasOwn(emptyAndUnset, "HOME")).toBe(false);
+    expect(Object.hasOwn(emptyAndUnset, "TMPDIR")).toBe(false);
+    expect(Object.hasOwn(emptyAndUnset, "USER")).toBe(false);
+    expect(Object.hasOwn(emptyAndUnset, "SECRET_TOKEN")).toBe(false);
+  });
 });

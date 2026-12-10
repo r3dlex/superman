@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -78,6 +79,7 @@ function createFakeCodegraphBinary(dir: string, options: { mode: "healthy" | "ha
           "      DO_NOT_TRACK: process.env.DO_NOT_TRACK,",
           "      CODEGRAPH_NO_DOWNLOAD: process.env.CODEGRAPH_NO_DOWNLOAD,",
           "    },",
+          "    allEnv: { ...process.env },",
           "    requestMethod: req.method,",
           "    events,",
           "  }, null, 2));",
@@ -368,5 +370,155 @@ describe("Ticket 31 — fake-executable stdio session smoke and gate non-partici
     expect(archivedPaths.some((p) => p.includes(".codegraph") || p === ".mcp.json" || p.includes("node_modules"))).toBe(
       false,
     );
+  });
+
+  test("B-1 process seam: spawned codegraph subprocess runs with cleared environment under both Node and real Deno hosts", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "superman-cg-env-repo-"));
+    const binDir = mkdtempSync(join(tmpdir(), "superman-cg-env-bin-"));
+    directories.push(repo, binDir);
+
+    const leakedKeys = [
+      "CODEGRAPH_DAEMON_SOCKET",
+      "CODEGRAPH_DAEMON_HOST",
+      "CODEGRAPH_DAEMON_INTERNAL",
+      "CODEGRAPH_FORCE_WATCH",
+      "CODEGRAPH_CUSTOM_LEAK",
+      "SUPERMAN_APP_PRIVATE_KEY",
+      "SUPERMAN_APP_KEY_PATH",
+      "GH_TOKEN",
+      "GITHUB_TOKEN",
+      "NODE_OPTIONS",
+      "DENO_DIR",
+      "DENO_AUTH_TOKENS",
+      "LD_LIBRARY_PATH",
+      "DYLD_LIBRARY_PATH",
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "SECRET_TOKEN",
+      "PARENT_ONLY_SECRET",
+    ] as const;
+
+    const dirtyVars: Record<string, string> = {
+      CODEGRAPH_DAEMON_SOCKET: "/tmp/leaked-daemon.sock",
+      CODEGRAPH_DAEMON_HOST: "127.0.0.1:9999",
+      CODEGRAPH_DAEMON_INTERNAL: "1",
+      CODEGRAPH_FORCE_WATCH: "1",
+      CODEGRAPH_CUSTOM_LEAK: "leaked",
+      SUPERMAN_APP_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\nfake-secret\n-----END PRIVATE KEY-----",
+      SUPERMAN_APP_KEY_PATH: "/secret/app.pem",
+      GH_TOKEN: "ghs_leaked_token",
+      GITHUB_TOKEN: "ghp_leaked_token",
+      NODE_OPTIONS: "--title=leaked-node-option",
+      DENO_DIR: join(binDir, "deno-cache"),
+      DENO_AUTH_TOKENS: "leaked@registry.example",
+      LD_LIBRARY_PATH: "/tmp/fake-ld-lib",
+      DYLD_LIBRARY_PATH: "/tmp/fake-dyld-lib",
+      HTTP_PROXY: "http://127.0.0.1:8080",
+      HTTPS_PROXY: "http://127.0.0.1:8080",
+      SECRET_TOKEN: "super-secret-value",
+      PARENT_ONLY_SECRET: "parent-ambient-secret",
+    };
+
+    // 1. Node host real subprocess: dirty values in BOTH parent process.env and options.env must not reach child.
+    const nodeRecord = join(binDir, "node-recorded.json");
+    const nodeBin = createFakeCodegraphBinary(binDir, { mode: "healthy", recordFile: nodeRecord });
+    const savedParent = new Map<string, string | undefined>();
+    for (const [key, value] of Object.entries(dirtyVars)) {
+      savedParent.set(key, process.env[key]);
+      process.env[key] = value;
+    }
+    try {
+      const probe = await probeCodegraphMcpSession({
+        executable: nodeBin,
+        repoPath: repo,
+        env: {
+          PATH: process.env.PATH,
+          HOME: repo,
+          TMPDIR: binDir,
+          ...dirtyVars,
+          CODEGRAPH_NO_DAEMON: "0",
+          DO_NOT_TRACK: "0",
+        },
+        host: nodeHost(),
+        timeoutMs: 5_000,
+      });
+      expect(probe.ok, probe.reason).toBe(true);
+      const recorded = JSON.parse(readFileSync(nodeRecord, "utf8")) as { allEnv: Record<string, string> };
+      expect(recorded.allEnv).toMatchObject({
+        PATH: process.env.PATH,
+        HOME: repo,
+        TMPDIR: binDir,
+        ...CODEGRAPH_OPT_OUT_ENV,
+      });
+      for (const key of leakedKeys) {
+        expect(Object.hasOwn(recorded.allEnv, key), `node host leaked ${key}`).toBe(false);
+      }
+    } finally {
+      for (const [key, value] of savedParent) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+
+    // 2. Real Deno host (`Deno.Command` with `clearEnv: true`) subprocess verification.
+    const denoRecord = join(binDir, "deno-recorded.json");
+    const denoFakeBin = createFakeCodegraphBinary(binDir, { mode: "healthy", recordFile: denoRecord });
+    const driverPath = join(binDir, "probe-driver.ts");
+    const probeModuleHref = new URL("../src/codegraphProbe.ts", import.meta.url).href;
+    writeFileSync(
+      driverPath,
+      [
+        `import { probeCodegraphMcpSession } from ${JSON.stringify(probeModuleHref)};`,
+        `const result = await probeCodegraphMcpSession({ executable: ${JSON.stringify(denoFakeBin)}, repoPath: ${JSON.stringify(repo)}, timeoutMs: 5_000 });`,
+        "console.log(JSON.stringify(result));",
+      ].join("\n"),
+    );
+
+    const denoBin = process.env.SUPERMAN_DENO_BIN || "deno";
+    const denoStdout = execFileSync(
+      denoBin,
+      [
+        "run",
+        "--no-prompt",
+        "--no-config",
+        "--no-lock",
+        "--no-npm",
+        "--no-remote",
+        "--allow-read",
+        "--allow-write",
+        "--allow-env",
+        "--allow-run",
+        driverPath,
+      ],
+      {
+        cwd: binDir,
+        encoding: "utf8",
+        timeout: 30_000,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          PATH: process.env.PATH,
+          HOME: repo,
+          TMPDIR: binDir,
+          DENO_NO_UPDATE_CHECK: "1",
+          DENO_NO_PACKAGE_JSON: "1",
+          ...dirtyVars,
+          CODEGRAPH_NO_DAEMON: "0",
+          DO_NOT_TRACK: "0",
+        },
+      },
+    );
+    const driverResult = JSON.parse(denoStdout.trim().split("\n").at(-1) ?? "{}") as { ok: boolean; reason?: string };
+    expect(driverResult.ok, driverResult.reason).toBe(true);
+
+    const denoRecorded = JSON.parse(readFileSync(denoRecord, "utf8")) as { allEnv: Record<string, string> };
+    expect(denoRecorded.allEnv).toMatchObject({
+      PATH: process.env.PATH,
+      HOME: repo,
+      TMPDIR: binDir,
+      ...CODEGRAPH_OPT_OUT_ENV,
+    });
+    for (const key of [...leakedKeys, "DENO_NO_UPDATE_CHECK", "DENO_NO_PACKAGE_JSON"]) {
+      expect(Object.hasOwn(denoRecorded.allEnv, key), `real Deno host leaked ${key}`).toBe(false);
+    }
   });
 });

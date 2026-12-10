@@ -82,7 +82,14 @@ type Route = {
   throwError?: Error;
 };
 
-type Call = { program: string; args: string[]; env?: Record<string, string>; stdin?: string; detached?: boolean };
+type Call = {
+  program: string;
+  args: string[];
+  env?: Record<string, string>;
+  clearEnv?: boolean;
+  stdin?: string;
+  detached?: boolean;
+};
 
 function makeFakeHost(routes: Route[], execPath: string): { host: ExecHost; calls: Call[] } {
   const calls: Call[] = [];
@@ -98,12 +105,13 @@ function makeFakeHost(routes: Route[], execPath: string): { host: ExecHost; call
     private readonly call: Call;
     constructor(
       program: string,
-      options: { args: string[]; env?: Record<string, string>; stdin?: string; detached?: boolean },
+      options: { args: string[]; env?: Record<string, string>; clearEnv?: boolean; stdin?: string; detached?: boolean },
     ) {
       this.call = {
         program,
         args: options.args,
         env: options.env,
+        clearEnv: options.clearEnv,
         stdin: options.stdin,
         detached: options.detached,
       };
@@ -1428,6 +1436,61 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
       });
       expect(gitFail.code).toBe(2);
       expect(gitFail.stderr).toContain("cannot resolve the receipt location");
+    }
+  });
+
+  test("B-1: doctor probes codegraph with clearEnv=true and strict allowlisted env while still warning on ambient conflicts", async () => {
+    const fx = createDoctorFixture();
+    const dirtyEnv = {
+      ...fx.env,
+      HOME: fx.root,
+      CODEGRAPH_DAEMON_SOCKET: "/tmp/evil.sock",
+      CODEGRAPH_DAEMON_HOST: "127.0.0.1:9999",
+      CODEGRAPH_DAEMON_INTERNAL: "1",
+      CODEGRAPH_FORCE_WATCH: "1",
+      CODEGRAPH_NO_DAEMON: "0",
+      SUPERMAN_APP_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----",
+      GH_TOKEN: "ghs_leaked",
+      GITHUB_TOKEN: "ghp_leaked",
+      NODE_OPTIONS: "--require=/tmp/hijack.cjs",
+      DENO_DIR: "/tmp/deno-dir",
+      DENO_AUTH_TOKENS: "tok@example.com",
+      SECRET_TOKEN: "top-secret",
+    };
+    const { host, calls } = makeFakeHost(
+      [
+        { program: "codegraph", args: ["--version"], stdout: `codegraph ${CODEGRAPH_PIN.version}\n` },
+        { program: "codegraph", startsWith: "serve --mcp --no-watch --path ", stdout: mcpInitResponse() },
+      ],
+      fx.denoBin,
+    );
+    const report = await inspectCodegraphDoctor({
+      cwd: fx.root,
+      headSha: HEAD_SHA,
+      lock: JSON.parse(readFileSync(join(fx.root, "superman.lock.json"), "utf8")),
+      env: dirtyEnv,
+      host,
+      now: () => NOW,
+    });
+    expect(report.configured).toBe(true);
+    expect(report.probeOk).toBe(true);
+    // Ambient daemon/watch conflicts are still reported to the user.
+    const joinedWarnings = report.warnings.join("\n");
+    expect(joinedWarnings).toContain("CODEGRAPH_DAEMON_SOCKET");
+    expect(joinedWarnings).toContain("CODEGRAPH_DAEMON_HOST");
+    expect(joinedWarnings).toContain("CODEGRAPH_DAEMON_INTERNAL");
+    expect(joinedWarnings).toContain("CODEGRAPH_FORCE_WATCH");
+    expect(joinedWarnings).toContain("CODEGRAPH_NO_DAEMON");
+
+    // Both `--version` and `serve --mcp` invocations receive clearEnv=true and ONLY allowlisted + opt-out env.
+    const versionCall = calls.find((c) => c.program === "codegraph" && c.args[0] === "--version");
+    const serveCall = calls.find((c) => c.program === "codegraph" && c.args[0] === "serve");
+    expect(versionCall).toBeDefined();
+    expect(serveCall).toBeDefined();
+    const expectedChildEnv = { PATH: fx.env.PATH, HOME: fx.root, ...CODEGRAPH_OPT_OUT_ENV };
+    for (const call of [versionCall, serveCall]) {
+      expect(call?.clearEnv).toBe(true);
+      expect(call?.env).toEqual(expectedChildEnv);
     }
   });
 });
