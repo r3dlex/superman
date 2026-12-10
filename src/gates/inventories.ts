@@ -13,6 +13,7 @@ import { asObject } from "../json.ts";
 export type InventoryValidationOptions = {
   root: string;
   readFile?: (relativePath: string) => Buffer | undefined;
+  allowReopenedDispositions?: boolean;
 };
 
 export type InventoryValidationResult = {
@@ -422,48 +423,49 @@ function validateCriticalCampaign(readFile: Reader, errors: string[]): void {
   }
 }
 
-function validateSingleAssumption(rawAssumption: unknown, label: string, readFile: Reader, errors: string[]): void {
+type DispositionValidationCtx = {
+  readFile: Reader;
+  allowReopened: boolean;
+  errors: string[];
+};
+
+function validateSingleAssumption(rawAssumption: unknown, label: string, ctx: DispositionValidationCtx): void {
   const assumption = asObject(rawAssumption);
   if (assumption === undefined) {
-    errors.push(`${DISPOSITIONS_PATH}: disposition ${label} assumption must be an object`);
+    ctx.errors.push(`${DISPOSITIONS_PATH}: disposition ${label} assumption must be an object`);
     return;
   }
   const expectedHash =
     typeof assumption.sha256 === "string" && SHA256_HEX.test(assumption.sha256) ? assumption.sha256 : undefined;
   if (expectedHash === undefined) {
-    errors.push(`${DISPOSITIONS_PATH}: disposition ${label} assumption must declare a 64-char hex sha256`);
+    ctx.errors.push(`${DISPOSITIONS_PATH}: disposition ${label} assumption must declare a 64-char hex sha256`);
   }
   const path = safeRelativePath(assumption.path);
   if (path === undefined) {
-    errors.push(`${DISPOSITIONS_PATH}: disposition ${label} assumption must declare a safe relative path`);
+    ctx.errors.push(`${DISPOSITIONS_PATH}: disposition ${label} assumption must declare a safe relative path`);
     return;
   }
-  const bytes = readFile(path);
+  const bytes = ctx.readFile(path);
   if (bytes === undefined) {
-    errors.push(`${DISPOSITIONS_PATH}: disposition ${label} references missing assumption file ${path}`);
+    ctx.errors.push(`${DISPOSITIONS_PATH}: disposition ${label} references missing assumption file ${path}`);
     return;
   }
-  if (expectedHash === undefined) return;
+  if (expectedHash === undefined || ctx.allowReopened) return;
   const actualHash = createHash("sha256").update(bytes).digest("hex");
   if (actualHash !== expectedHash) {
-    errors.push(
+    ctx.errors.push(
       `${DISPOSITIONS_PATH}: disposition ${label} has stale assumption ${path} (expected ${expectedHash}, actual ${actualHash})`,
     );
   }
 }
 
-function validateDispositionAssumptions(
-  rawAssumptions: unknown,
-  label: string,
-  readFile: Reader,
-  errors: string[],
-): void {
+function validateDispositionAssumptions(rawAssumptions: unknown, label: string, ctx: DispositionValidationCtx): void {
   if (!Array.isArray(rawAssumptions) || rawAssumptions.length === 0) {
-    errors.push(`${DISPOSITIONS_PATH}: disposition ${label} must declare a non-empty assumptions array`);
+    ctx.errors.push(`${DISPOSITIONS_PATH}: disposition ${label} must declare a non-empty assumptions array`);
     return;
   }
   for (const rawAssumption of rawAssumptions) {
-    validateSingleAssumption(rawAssumption, label, readFile, errors);
+    validateSingleAssumption(rawAssumption, label, ctx);
   }
 }
 
@@ -494,40 +496,40 @@ function validateDispositionIdentity(
   return label;
 }
 
-function validateDisposition(rawEntry: unknown, seen: Set<string>, readFile: Reader, errors: string[]): void {
+function validateDisposition(rawEntry: unknown, seen: Set<string>, ctx: DispositionValidationCtx): void {
   const entry = asObject(rawEntry);
   if (entry === undefined) {
-    errors.push(`${DISPOSITIONS_PATH}: disposition entry must be an object`);
+    ctx.errors.push(`${DISPOSITIONS_PATH}: disposition entry must be an object`);
     return;
   }
-  const label = validateDispositionIdentity(entry, seen, readFile, errors);
+  const label = validateDispositionIdentity(entry, seen, ctx.readFile, ctx.errors);
   if (!validDispositionKindStatus(entry.kind, entry.status)) {
-    errors.push(
+    ctx.errors.push(
       `${DISPOSITIONS_PATH}: disposition ${label} has invalid kind/status (${String(entry.kind)}/${String(entry.status)})`,
     );
   }
   for (const field of DISPOSITION_TEXT_FIELDS) {
     if (nonEmptyString(entry[field]) === undefined) {
-      errors.push(`${DISPOSITIONS_PATH}: disposition ${label} must declare non-empty ${field}`);
+      ctx.errors.push(`${DISPOSITIONS_PATH}: disposition ${label} must declare non-empty ${field}`);
     }
   }
   if (typeof entry.approved !== "string" || !ISO_DATE.test(entry.approved)) {
-    errors.push(`${DISPOSITIONS_PATH}: disposition ${label} must declare YYYY-MM-DD approved date`);
+    ctx.errors.push(`${DISPOSITIONS_PATH}: disposition ${label} must declare YYYY-MM-DD approved date`);
   }
-  validateDispositionAssumptions(entry.assumptions, label, readFile, errors);
+  validateDispositionAssumptions(entry.assumptions, label, ctx);
 }
 
-function validateMutationDispositions(readFile: Reader, errors: string[]): void {
-  const doc = readJsonObject(readFile, DISPOSITIONS_PATH, errors);
+function validateMutationDispositions(ctx: DispositionValidationCtx): void {
+  const doc = readJsonObject(ctx.readFile, DISPOSITIONS_PATH, ctx.errors);
   if (doc === undefined) return;
-  if (doc.version !== 1) errors.push(`${DISPOSITIONS_PATH}: version must be 1`);
+  if (doc.version !== 1) ctx.errors.push(`${DISPOSITIONS_PATH}: version must be 1`);
   if (!Array.isArray(doc.dispositions) || doc.dispositions.length === 0) {
-    errors.push(`${DISPOSITIONS_PATH}: dispositions must be a non-empty array`);
+    ctx.errors.push(`${DISPOSITIONS_PATH}: dispositions must be a non-empty array`);
     return;
   }
   const seen = new Set<string>();
   for (const entry of doc.dispositions) {
-    validateDisposition(entry, seen, readFile, errors);
+    validateDisposition(entry, seen, ctx);
   }
 }
 
@@ -643,7 +645,7 @@ export function validatePolicyInventories(options: InventoryValidationOptions): 
   const errors: string[] = [];
   validateBootstrap(readFile, errors);
   validateCriticalCampaign(readFile, errors);
-  validateMutationDispositions(readFile, errors);
+  validateMutationDispositions({ readFile, allowReopened: options.allowReopenedDispositions === true, errors });
   validateCoverage(readFile, errors);
   validateBiome(readFile, errors);
   return { ok: errors.length === 0, errors };

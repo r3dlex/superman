@@ -496,7 +496,7 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
     });
     expect(LANE_LIMITS.slow).toEqual({
       aggregateDeadlineMs: 3_600_000,
-      jobCapMs: 7_200_000,
+      jobCapMs: 5_400_000,
     });
     expect(LANE_LIMITS.broad).toEqual({
       targetMs: 1_800_000,
@@ -2689,6 +2689,8 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       critConfig,
       "--no-cache",
       "--reporter=json",
+      "--outputFile",
+      expect.stringMatching(/superman-crit-.*\/report\.json$/u),
       critCase,
     ]);
     expect(withConfigHost.calls[0].env?.SUPERMAN_CRITICAL_CASE_CHILD).toBe("1");
@@ -2701,6 +2703,8 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       "vitest.config.ts",
       "--no-cache",
       "--reporter=json",
+      "--outputFile",
+      expect.stringMatching(/superman-crit-.*\/report\.json$/u),
       "test/ordinary.test.ts",
     ]);
 

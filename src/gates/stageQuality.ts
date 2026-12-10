@@ -6,11 +6,13 @@
  * with base read-back and proposed-ratchet check, G6 real mutation pipeline,
  * authentic runtime identity, and CI annotations/artifact names).
  */
+import { createHash } from "node:crypto";
 import {
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -18,10 +20,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { expandChangedPaths } from "../affected/providers.ts";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
-import { type ExecHost, exec, hostRuntimeVersion } from "../exec.ts";
+import { type ExecHost, exec, hostRuntimeIdentity, hostRuntimeVersions } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import { line } from "../line.ts";
@@ -34,6 +36,7 @@ import {
 } from "../receipt.ts";
 import {
   type CoverageInventoryPolicy,
+  type CoverageMetricTotals,
   type CoverageReportInput,
   evaluateCoverageReport,
   parseCoverageInventoryPolicy,
@@ -62,7 +65,7 @@ import {
   validateStagePolicy,
 } from "./qualityPolicy.ts";
 import { type QualityProfileRecord, readQualityRecord, validateProfileReadBack } from "./qualityRecord.ts";
-import { executeStageG6 } from "./stageMutation.ts";
+import { executeStageG6, inspectQualityRatchet, readOptionalJsonObject } from "./stageMutation.ts";
 import { assertToolAssetAllowed, type ToolAssetsDocument, validateToolAssets } from "./toolAssets.ts";
 
 type QualityStage = "pre-pr" | "ci" | "nightly";
@@ -70,13 +73,22 @@ type QualityStage = "pre-pr" | "ci" | "nightly";
 type ParsedBootstrapPolicy = {
   tools: Record<string, string>;
   policyInputs: string[];
+  hasDeclaredPolicyInputs: boolean;
   stageGates: Record<QualityStage, string[]>;
   stageMap: StageInventoryMap;
   gateDeclarations: GateStatusDeclaration[];
   ruleDeclarations: RuleUnarmedDeclaration[];
   g11Delegations: G11DelegationDeclaration[];
   duplication: { corpus: string; minTokens: number; minLines: number };
-  mutation: { scope: string[]; budget?: number; critical: CriticalCaseSpec[] };
+  mutation: {
+    scope: string[];
+    pullRequestScope?: string[];
+    pullRequestSelection?: "changed-hunks" | "risk-affected";
+    budget?: number;
+    concurrency?: number;
+    critical: CriticalCaseSpec[];
+  };
+  broadAudit?: { status: "deferred"; until: string; reason: string };
 };
 
 export type StageQualityOptions = {
@@ -118,7 +130,7 @@ export type StageQualityOutcome = {
   broadAudit?: Record<string, unknown>;
   annotations: string[];
   satisfiesFullBar: boolean;
-  verdict: "pass" | "fail" | "deferred";
+  verdict: "pass" | "fail" | "deferred" | "partial-feedback";
   code: 0 | 1;
   stdout: string;
   stderr: string;
@@ -148,15 +160,7 @@ function assetPlatformKeys(leg: string): string[] {
   return [leg];
 }
 
-function readJsonStrict(path: string): { ok: true; value?: Record<string, unknown> } | { ok: false; reason: string } {
-  if (!existsSync(path)) return { ok: true, value: undefined };
-  try {
-    const parsed = asObject(JSON.parse(readFileSync(path, "utf8")));
-    return parsed ? { ok: true, value: parsed } : { ok: false, reason: `${path} must be a JSON object` };
-  } catch {
-    return { ok: false, reason: `malformed JSON in ${path}` };
-  }
-}
+const readJsonStrict = (path: string) => readOptionalJsonObject(path, "");
 
 function parseDeclarationEntry(
   gate: string,
@@ -338,6 +342,25 @@ function extractStringMap(raw: unknown): Record<string, string> {
   return out;
 }
 
+function parseBroadAuditPolicy(
+  raw: unknown,
+): { ok: true; policy?: { status: "deferred"; until: string; reason: string } } | { ok: false; reason: string } {
+  if (raw === undefined) return { ok: true };
+  const obj = asObject(raw);
+  if (!obj) return { ok: false, reason: "policy-refusal: broadAudit must be an object" };
+  if (obj.status !== "deferred") {
+    return { ok: false, reason: `policy-refusal: unsupported broadAudit.status ${String(obj.status)}` };
+  }
+  const until = nonEmptyText(obj.until);
+  const reason = nonEmptyText(obj.reason);
+  if (!until || !reason) return { ok: false, reason: "policy-refusal: deferred broadAudit requires until and reason" };
+  return { ok: true, policy: { status: "deferred", until, reason } };
+}
+
+function parsePullRequestSelection(raw: unknown): "changed-hunks" | "risk-affected" | undefined {
+  return raw === "changed-hunks" || raw === "risk-affected" ? raw : undefined;
+}
+
 function loadBootstrapPolicy(
   root: string,
   leg: string,
@@ -349,12 +372,15 @@ function loadBootstrapPolicy(
   if (!declRes.ok) return declRes;
   const ruleRes = parseRuleDeclarations(raw?.ruleDeclarations, leg);
   if (!ruleRes.ok) return ruleRes;
+  const broadAuditRes = parseBroadAuditPolicy(raw?.broadAudit);
+  if (!broadAuditRes.ok) return broadAuditRes;
   const { stageGates, stageMap } = buildStageMap(asObject(raw?.stages));
   if (Object.keys(stageMap).length > 0) {
     const parity = validateStagePolicy(stageMap);
     if (!parity.ok) return { ok: false, reason: `policy-refusal: ${parity.errors.join("; ")}` };
   }
-  const policyInputs = Array.isArray(raw?.policyInputs)
+  const hasDeclaredPolicyInputs = Array.isArray(raw?.policyInputs);
+  const policyInputs = hasDeclaredPolicyInputs
     ? (raw.policyInputs as unknown[]).filter((v): v is string => typeof v === "string")
     : [...DEFAULT_POLICY_INPUTS];
   const quality = asObject(raw?.quality);
@@ -367,6 +393,7 @@ function loadBootstrapPolicy(
     policy: {
       tools: extractStringMap(raw?.tools),
       policyInputs,
+      hasDeclaredPolicyInputs,
       stageGates,
       stageMap,
       gateDeclarations: declRes.list,
@@ -379,9 +406,16 @@ function loadBootstrapPolicy(
       },
       mutation: {
         scope: Array.isArray(mut?.scope) ? (mut.scope as string[]) : ["src/**/*.ts", "!**/*.test.ts"],
+        pullRequestScope: Array.isArray(mut?.pullRequestScope) ? (mut.pullRequestScope as string[]) : undefined,
+        pullRequestSelection: parsePullRequestSelection(mut?.pullRequestSelection),
         budget: typeof mut?.budget === "number" ? mut.budget : undefined,
+        concurrency:
+          Number.isSafeInteger(mut?.concurrency) && (mut?.concurrency as number) > 0
+            ? (mut?.concurrency as number)
+            : undefined,
         critical: critRes.cases,
       },
+      broadAudit: broadAuditRes.policy,
     },
   };
 }
@@ -700,14 +734,33 @@ function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): Direct
   };
 }
 
+function findLatestUnifiedCoverageReceipt(root: string): string | undefined {
+  const ciDir = join(root, ".superman-ci");
+  if (!existsSync(ciDir)) return undefined;
+  const candidates: { path: string; mtimeMs: number }[] = [];
+  for (const entry of readdirSync(ciDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith("coverage-deno-")) continue;
+    const receiptPath = join(ciDir, entry.name, "coverage-receipt.json");
+    const stat = lstatSync(receiptPath, { throwIfNoEntry: false });
+    if (stat?.isFile()) candidates.push({ path: receiptPath, mtimeMs: stat.mtimeMs });
+  }
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs || b.path.localeCompare(a.path));
+  return candidates[0]?.path;
+}
+
 function resolveSafeCoverageReportPath(
   root: string,
   requested: string | undefined,
 ): { ok: true; path: string } | { ok: false; kind: "policy-refusal" | "incomplete-report"; reason: string } {
   const canonicalRoot = realpathSync(root);
   const allowedPrefix = `${join(canonicalRoot, ".superman-ci")}${sep}`;
+  const defaultSummary = join(root, ".superman-ci", "coverage-summary.json");
   const candidate =
-    requested !== undefined ? resolve(root, requested) : join(root, ".superman-ci", "coverage-summary.json");
+    requested !== undefined
+      ? resolve(root, requested)
+      : lstatSync(defaultSummary, { throwIfNoEntry: false })
+        ? defaultSummary
+        : (findLatestUnifiedCoverageReceipt(root) ?? defaultSummary);
   const stat = lstatSync(candidate, { throwIfNoEntry: false });
   if (!stat) {
     return { ok: false, kind: "incomplete-report", reason: "G2: missing coverage summary report" };
@@ -774,6 +827,168 @@ function validateCoverageSummaryShape(
   return undefined;
 }
 
+function normalizeCoverageFileKey(canonicalRoot: string, key: string): string {
+  const raw = isAbsolute(key) ? relative(canonicalRoot, key) : key;
+  return raw.replaceAll("\\", "/");
+}
+
+function buildUnifiedCoverageInventories(
+  receiptDir: string,
+  canonicalRoot: string,
+  reportInventories: Record<string, unknown>,
+  expectedInventories: Record<string, string[]>,
+): { ok: true; entries: CoverageReportInput["inventories"] } | { ok: false; error: ReceiptResultInput } {
+  const entries: CoverageReportInput["inventories"][number][] = [];
+  const realReceiptDir = realpathSync(receiptDir);
+  for (const [name, expectedFiles] of Object.entries(expectedInventories)) {
+    const invObj = asObject(reportInventories[name]);
+    const totals = asObject(invObj?.total);
+    if (!totals) {
+      return {
+        ok: false,
+        error: {
+          gate: "G2",
+          status: "fail",
+          kind: "incomplete-report",
+          reason: `G2: coverage receipt missing ${name} totals`,
+        },
+      };
+    }
+    const invDir = join(receiptDir, name);
+    const invDirStat = lstatSync(invDir, { throwIfNoEntry: false });
+    if (!invDirStat?.isDirectory()) {
+      return {
+        ok: false,
+        error: {
+          gate: "G2",
+          status: "fail",
+          kind: "incomplete-report",
+          reason: `G2: coverage inventory directory ${name} is missing or not a regular directory`,
+        },
+      };
+    }
+    const finalPath = join(invDir, "coverage-final.json");
+    const finalStat = lstatSync(finalPath, { throwIfNoEntry: false });
+    if (!finalStat?.isFile() || !realpathSync(finalPath).startsWith(`${realReceiptDir}${sep}`)) {
+      return {
+        ok: false,
+        error: {
+          gate: "G2",
+          status: "fail",
+          kind: "incomplete-report",
+          reason: `G2: missing or unsafe ${name}/coverage-final.json`,
+        },
+      };
+    }
+    const finalRes = readJsonStrict(finalPath);
+    if (!finalRes.ok) {
+      return {
+        ok: false,
+        error: {
+          gate: "G2",
+          status: "fail",
+          kind: "incomplete-report",
+          reason: `G2: malformed ${name}/coverage-final.json`,
+        },
+      };
+    }
+    const reportedFiles = Object.keys(finalRes.value as Record<string, unknown>)
+      .map((key) => normalizeCoverageFileKey(canonicalRoot, key))
+      .sort();
+    entries.push({ name, expectedFiles, reportedFiles, totals: totals as CoverageMetricTotals });
+  }
+  return { ok: true, entries };
+}
+
+function checkUnifiedCoverageReceipt(
+  d: GateDispatchContext,
+  covPolicy: CoverageInventoryPolicy,
+  inventories: Record<string, string[]>,
+  receipt: { path: string; report: Record<string, unknown> },
+): ReceiptResultInput | undefined {
+  const { path, report } = receipt;
+  if (report.evaluatedSha !== d.options.evaluatedSha) {
+    return {
+      gate: "G2",
+      status: "fail",
+      kind: "stale-report",
+      reason: `G2: coverage receipt evaluatedSha ${String(report.evaluatedSha)} != ${d.options.evaluatedSha}`,
+    };
+  }
+  if (report.verdict !== "pass") {
+    return {
+      gate: "G2",
+      status: "fail",
+      kind: "policy-refusal",
+      reason: `G2: unified coverage receipt verdict is ${String(report.verdict)}, not pass`,
+    };
+  }
+  const cachedFiles = report.cachedFiles;
+  if (!Number.isSafeInteger(cachedFiles) || (cachedFiles as number) < 0) {
+    return {
+      gate: "G2",
+      status: "fail",
+      kind: "incomplete-report",
+      reason: "G2: coverage receipt missing cachedFiles",
+    };
+  }
+  const safeCachedFiles = cachedFiles as number;
+  if (report.execution !== "full" && report.execution !== "incremental") {
+    return {
+      gate: "G2",
+      status: "fail",
+      kind: "incomplete-report",
+      reason: `G2: coverage receipt has invalid execution ${String(report.execution)}`,
+    };
+  }
+  if (d.options.stage === "nightly" && (safeCachedFiles > 0 || report.execution !== "full")) {
+    return {
+      gate: "G2",
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G2: nightly coverage must be uncached full execution",
+    };
+  }
+  const reportInventories = asObject(report.inventories);
+  if (!reportInventories) {
+    return {
+      gate: "G2",
+      status: "fail",
+      kind: "incomplete-report",
+      reason: "G2: coverage receipt missing inventories",
+    };
+  }
+  const receiptDir = dirname(path);
+  const built = buildUnifiedCoverageInventories(
+    receiptDir,
+    realpathSync(d.options.root),
+    reportInventories,
+    inventories,
+  );
+  if (!built.ok) return built.error;
+  const evaluated = evaluateCoverageReport({
+    policy: covPolicy,
+    mode: report.execution,
+    outputDir: receiptDir,
+    reusedFiles: safeCachedFiles,
+    inventories: built.entries,
+  });
+  if (!evaluated.ok) {
+    return { gate: "G2", status: "fail", kind: "policy-refusal", reason: `G2: ${evaluated.errors.join("; ")}` };
+  }
+  d.coverage = {
+    schema: "superman.coverage/1",
+    evaluatedSha: report.evaluatedSha,
+    execution: report.execution,
+    cachedFiles: safeCachedFiles,
+    reusedFiles: safeCachedFiles,
+    actualMode: evaluated.actualMode,
+    inventories: built.entries,
+    ...(report.total ? { total: report.total } : {}),
+  };
+  return undefined;
+}
+
 function checkCoverageSummary(
   d: GateDispatchContext,
   covPolicy: CoverageInventoryPolicy,
@@ -789,6 +1004,9 @@ function checkCoverageSummary(
     return { gate: "G2", status: "fail", kind: "incomplete-report", reason: "G2: malformed coverage summary JSON" };
   }
   const report = repRes.value as Record<string, unknown>;
+  if (report.schema === "superman.coverage/1") {
+    return checkUnifiedCoverageReceipt(d, covPolicy, inventories, { path: safePath.path, report });
+  }
   const shapeErr = validateCoverageSummaryShape(report, startedMs);
   if (shapeErr) return shapeErr;
   const evaluated = evaluateCoverageReport({
@@ -807,7 +1025,7 @@ function checkCoverageSummary(
 
 async function runStageG2(d: GateDispatchContext): Promise<ReceiptResultInput> {
   const startedMs = d.now().getTime();
-  const baseRes = await runG2TypecheckAndTests(buildDirectCtx(d));
+  const baseRes = await runG2TypecheckAndTests({ ...buildDirectCtx(d), scanRoot: d.options.root });
   if (baseRes.status !== "pass") return enforceDeclaredOutcome(baseRes, d);
   const covPolicyRes = readJsonStrict(join(d.scanRoot, ".superman/ci/coverage.json"));
   if (!covPolicyRes.ok) {
@@ -830,17 +1048,11 @@ async function runStageG2(d: GateDispatchContext): Promise<ReceiptResultInput> {
   return summaryErr ?? baseRes;
 }
 
-function readCandidateProposedJscpdPct(
-  scanRoot: string,
-): { ok: true; proposedPct?: number } | { ok: false; reason: string } {
-  const ratchetPath = join(scanRoot, "superman.ratchet.json");
-  if (!existsSync(ratchetPath)) return { ok: true };
-  const parsed = readQualityRecord(readFileSync(ratchetPath, "utf8"));
-  if (!parsed.ok) {
-    return { ok: false, reason: `G5: malformed candidate superman.ratchet.json: ${parsed.errors.join("; ")}` };
-  }
-  const proposedPct = "profiles" in parsed.record ? parsed.record.profiles.product?.jscpdPct : parsed.record.jscpdPct;
-  return { ok: true, proposedPct };
+function makeReadGitBlob(d: GateDispatchContext): (sha: string, path: string) => Promise<string | undefined> {
+  return async (sha, path) => {
+    const res = await gitOut(d.options.root, ["show", `${sha}:${path}`], d.gitTarget);
+    return res.ok ? res.stdout : undefined;
+  };
 }
 
 async function runStageG5(d: GateDispatchContext): Promise<ReceiptResultInput> {
@@ -851,13 +1063,31 @@ async function runStageG5(d: GateDispatchContext): Promise<ReceiptResultInput> {
       d,
     );
   }
-  const candRatchet = readCandidateProposedJscpdPct(d.scanRoot);
-  if (!candRatchet.ok) {
-    return { gate: "G5", status: "fail", kind: "policy-refusal", reason: candRatchet.reason };
-  }
-  const proposedPct =
-    d.changedFiles.includes("superman.ratchet.json") || candRatchet.proposedPct !== d.baselinePct
-      ? candRatchet.proposedPct
+  const ratchetRes = await inspectQualityRatchet("G5", {
+    root: d.options.root,
+    scanRoot: d.scanRoot,
+    baseSha: d.options.baseSha,
+    evaluatedSha: d.options.evaluatedSha,
+    branch: d.options.branch,
+    baseFiles: d.baseFiles,
+    candidateFiles: d.candidateFiles,
+    policyInputs: d.policy.policyInputs,
+    hasDeclaredPolicyInputs: d.policy.hasDeclaredPolicyInputs,
+    duplicationCorpus: d.policy.duplication.corpus,
+    tools: d.policy.tools,
+    mutationPolicy: d.policy.mutation,
+    readGitBlob: makeReadGitBlob(d),
+    toolVersion: d.policy.tools.jscpd,
+  });
+  if (!ratchetRes.ok) return ratchetRes.result;
+  const { ratchet } = ratchetRes;
+  const candPct = ratchet.candidateHasJscpdPct
+    ? (ratchet.candidateRatchet as NonNullable<typeof ratchet.candidateRatchet>).jscpdPct
+    : undefined;
+  const proposedPct = ratchet.proposed
+    ? ratchet.proposed.jscpdPct
+    : d.changedFiles.includes("superman.ratchet.json") || candPct !== d.baselinePct
+      ? candPct
       : undefined;
   const outcome = await evaluateFullCorpusDuplication({
     snapshot: d.scanRoot,
@@ -865,7 +1095,7 @@ async function runStageG5(d: GateDispatchContext): Promise<ReceiptResultInput> {
     expectedVersion: d.policy.tools.jscpd ?? "5.4.2",
     minTokens: d.policy.duplication.minTokens,
     minLines: d.policy.duplication.minLines,
-    baselinePct: d.baselinePct,
+    baselinePct: ratchet.proposed ? undefined : d.baselinePct,
     proposedPct,
     host: d.options.host,
     env: d.env,
@@ -889,6 +1119,7 @@ async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultI
     scanRoot: d.scanRoot,
     stage: d.options.stage,
     leg: d.leg,
+    branch: d.options.branch,
     baseSha: d.options.baseSha,
     headSha: d.hbmCtx.headSha,
     testedMergeSha: d.hbmCtx.testedMergeSha,
@@ -901,22 +1132,25 @@ async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultI
     candidateFiles: d.candidateFiles,
     changedFiles: d.changedFiles,
     policyInputs: d.policy.policyInputs,
+    hasDeclaredPolicyInputs: d.policy.hasDeclaredPolicyInputs,
+    duplicationCorpus: d.policy.duplication.corpus,
     tools: d.policy.tools,
     mutationPolicy: d.policy.mutation,
+    broadAuditPolicy: d.policy.broadAudit,
     gateDeclarations: d.policy.gateDeclarations,
     baseBroadProfile: d.baseBroadProfile,
     host: d.options.host,
     env: d.env,
     now: d.now,
     timeoutMs: d.options.timeoutMs,
-    readGitBlob: async (sha, path) => {
-      const res = await gitOut(d.options.root, ["show", `${sha}:${path}`], d.gitTarget);
-      return res.ok ? res.stdout : undefined;
-    },
+    readGitBlob: makeReadGitBlob(d),
     readUnifiedDiff: async (file) => {
+      const mb = await gitOut(d.options.root, ["merge-base", d.options.baseSha, d.options.evaluatedSha], d.gitTarget);
+      const trimmedMb = mb.ok ? mb.stdout.trim() : "";
+      const diffBase = trimmedMb || d.options.baseSha;
       const res = await gitOut(
         d.options.root,
-        ["diff", "--unified=0", "--no-renames", d.options.baseSha, d.options.evaluatedSha, "--", file],
+        ["diff", "--unified=0", "--no-renames", diffBase, d.options.evaluatedSha, "--", file],
         d.gitTarget,
       );
       return res.ok ? res.stdout : undefined;
@@ -975,33 +1209,75 @@ async function dispatchSingleGate(gate: string, d: GateDispatchContext): Promise
   return { gate, status: "fail", kind: "policy-refusal", reason: `unsupported gate ${gate}` };
 }
 
-function buildExecutionIdentity(
+export function buildExecutionIdentity(
   stage: QualityStage,
   evaluatedSha: string,
   leg: string,
   env: Record<string, string | undefined>,
 ): Record<string, unknown> {
-  const rawRunId = Number(env.GITHUB_RUN_ID ?? "1");
-  const runId = Number.isSafeInteger(rawRunId) && rawRunId > 0 ? rawRunId : 1;
+  const rawRunId = env.GITHUB_RUN_ID ?? "local";
+  const parsedRunId = /^[1-9]\d*$/u.test(rawRunId) ? Number(rawRunId) : undefined;
+  const numericRunId = Number.isSafeInteger(parsedRunId) ? parsedRunId : undefined;
+  const runId = numericRunId ?? 1;
   const rawAttempt = Number(env.GITHUB_RUN_ATTEMPT ?? "1");
   const attempt = Number.isSafeInteger(rawAttempt) && rawAttempt > 0 ? rawAttempt : 1;
   const artifactName = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(evaluatedSha)
     ? formatCiArtifactName({ runId, attempt, evaluatedSha, leg })
     : `superman-receipt-${runId}-${attempt}-${evaluatedSha}-${leg}`;
+  const trimmedNonEmpty = (value: string | undefined): string | undefined => {
+    const trimmed = value?.trim();
+    return trimmed ? trimmed : undefined;
+  };
+  const optional: Record<string, unknown> = {};
+  const ciEnvFields = [
+    ["repository", env.GITHUB_REPOSITORY],
+    ["workflow", trimmedNonEmpty(env.SUPERMAN_WORKFLOW) ?? env.GITHUB_WORKFLOW],
+    ["job", trimmedNonEmpty(env.SUPERMAN_JOB) ?? env.GITHUB_JOB],
+    ["runnerName", env.RUNNER_NAME],
+    ["runnerOs", env.RUNNER_OS],
+    ["runnerArch", env.RUNNER_ARCH],
+    ["eventName", env.GITHUB_EVENT_NAME],
+    ["ref", env.GITHUB_REF],
+  ] as const;
+  for (const [key, raw] of ciEnvFields) {
+    const val = nonEmptyText(raw);
+    if (val) optional[key] = val;
+  }
+  const osPlatform = process.platform === "darwin" ? "macos" : process.platform;
   return {
     stage: `gate.${stage}`,
-    runId: env.GITHUB_RUN_ID ?? "local",
+    runId: numericRunId ?? rawRunId,
     attempt,
     leg,
-    platform: `${process.platform}-${process.arch}`,
+    platform: `${osPlatform}-${process.arch}`,
     artifactName,
+    ...optional,
   };
 }
 
-function buildRuntimeIdentity(): Record<string, unknown> {
-  const denoVersion = hostRuntimeVersion();
-  if (denoVersion) return { host: "deno", version: denoVersion, nodeCompat: process.versions.node };
-  return { host: "node", version: process.versions.node };
+function hashIfRegularFile(path: string): string | undefined {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  return stat?.isFile() ? createHash("sha256").update(readFileSync(path)).digest("hex") : undefined;
+}
+
+export function buildRuntimeIdentity(): Record<string, unknown> {
+  const versions = hostRuntimeVersions();
+  if (!versions.deno) return { host: "node", version: process.versions.node };
+  const details = hostRuntimeIdentity();
+  const executableSha256 = details.execPath ? hashIfRegularFile(details.execPath) : undefined;
+  return {
+    host: "deno",
+    version: versions.deno,
+    nodeCompat: process.versions.node,
+    ...(versions.v8 ? { v8: versions.v8 } : {}),
+    ...(versions.typescript ? { typescript: versions.typescript } : {}),
+    ...(details.standalone !== undefined
+      ? { standalone: details.standalone, form: details.standalone ? "compiled" : "source" }
+      : {}),
+    ...(details.mainModule ? { mainModule: details.mainModule } : {}),
+    ...(details.execPath ? { execPath: details.execPath } : {}),
+    ...(executableSha256 ? { executableSha256 } : {}),
+  };
 }
 
 function checkNightlyPreconditions(
@@ -1052,11 +1328,15 @@ function toReceiptResults(results: readonly ReceiptResultInput[]): ReceiptResult
 function computeVerdict(
   results: readonly ReceiptResultInput[],
   inputIntegrity: InputIntegrityRecord,
-): { verdict: "pass" | "fail" | "deferred"; code: 0 | 1 } {
-  if (results.some((r) => r.status === "fail") || inputIntegrity.status === "fail") {
+  meta: Pick<StageMeta, "stage" | "scoped">,
+): { verdict: "pass" | "fail" | "deferred" | "partial-feedback"; code: 0 | 1 } {
+  if (results.some((r) => r.status === "fail" || r.status === undefined) || inputIntegrity.status === "fail") {
     return { verdict: "fail", code: 1 };
   }
   if (results.some((r) => r.status === "deferred")) return { verdict: "deferred", code: 0 };
+  if (meta.stage === "ci" && meta.scoped) {
+    return { verdict: "partial-feedback", code: 0 };
+  }
   if (!results.some((r) => r.status === "pass")) return { verdict: "fail", code: 1 };
   return { verdict: "pass", code: 0 };
 }
@@ -1131,7 +1411,7 @@ function finalizeStageOutcome(
   if (!accounting.ok) {
     results.push({ gate: meta.stage, status: "fail", kind: "incomplete-report", reason: accounting.errors.join("; ") });
   }
-  const { verdict, code } = computeVerdict(results, inputIntegrity);
+  const { verdict, code } = computeVerdict(results, inputIntegrity, meta);
   const stdoutLines = results.filter((r) => r.status !== "fail").map((r) => `${r.gate}: ${r.status}`);
   const stderrLines = results.filter((r) => r.status === "fail").map((r) => r.reason ?? `${r.gate}: fail`);
   if (inputIntegrity.status === "fail") stderrLines.push(inputIntegrity.reason);

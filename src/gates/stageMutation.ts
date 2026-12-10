@@ -7,9 +7,9 @@
  * replays, same-scope comparison, and source-bound broad floor read-back.
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import type { ExecHost } from "../exec.ts";
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { join, posix } from "node:path";
+import { type ExecHost, sanitizeChildToolEnv } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import type { ReceiptResultInput } from "../receipt.ts";
@@ -29,11 +29,13 @@ import {
   evaluateMutationComparison,
   evaluateSlowLaneEntry,
   executeFreshCriticalCases,
+  LANE_LIMITS,
   type MutationBudgetTracker,
   type MutationLaneKind,
   type MutationMeasurement,
   type PriorFailureRecord,
   type ReviewedDisposition,
+  type StrykerMutantRecord,
   shouldRerunFaultControls,
   validateCriticalCampaign,
   validateReviewedDispositions,
@@ -46,13 +48,20 @@ import {
   validateStrykerConfig,
 } from "./mutationScope.ts";
 import { evaluateGateStatus, type GateStatusDeclaration } from "./qualityPolicy.ts";
-import { computeSourceDigest, evaluateBroadFloor, type QualityProfileRecord, sha256Hex } from "./qualityRecord.ts";
+import {
+  computeSourceDigest,
+  evaluateBroadFloor,
+  type QualityProfileRecord,
+  readQualityRecord,
+  sha256Hex,
+} from "./qualityRecord.ts";
 
 export type StageMutationContext = {
   root: string;
   scanRoot: string;
   stage: "pre-pr" | "ci" | "nightly";
   leg: string;
+  branch?: string;
   baseSha: string;
   headSha: string;
   testedMergeSha: string;
@@ -65,8 +74,18 @@ export type StageMutationContext = {
   candidateFiles: readonly string[];
   changedFiles: readonly string[];
   policyInputs: readonly string[];
+  hasDeclaredPolicyInputs?: boolean;
+  duplicationCorpus?: string;
   tools: Record<string, string>;
-  mutationPolicy: { scope: string[]; budget?: number; critical: CriticalCaseSpec[] };
+  mutationPolicy: {
+    scope: string[];
+    pullRequestScope?: string[];
+    pullRequestSelection?: "changed-hunks" | "risk-affected";
+    budget?: number;
+    concurrency?: number;
+    critical: CriticalCaseSpec[];
+  };
+  broadAuditPolicy?: { status: "deferred"; until: string; reason: string };
   gateDeclarations: readonly GateStatusDeclaration[];
   baseBroadProfile?: QualityProfileRecord;
   host?: ExecHost;
@@ -101,18 +120,444 @@ type CombinedMutationSummary = {
   files: string[];
   counts: MutationMeasurement["counts"];
   totalMutants: number;
+  excluded: number;
   mutationScore: number;
 };
 
-function readJsonStrict(path: string): { ok: true; value?: Record<string, unknown> } | { ok: false; reason: string } {
+const STRYKER_MAX_BYTES = 32 * 1024 * 1024;
+/** Decoupled pre-routing dry-run count timeout for the fast/normal lane (Decision 67, matches stryker dryRunTimeoutMinutes: 10). */
+const DRY_RUN_COUNT_MS = 660_000;
+/** In-budget whole-scope baseline refresh or ratchet tightening cap in the fast pull-request lane (Decisions 62 and 67). */
+const FAST_REFRESH_STRYKER_MS = 1_500_000;
+/** Over-budget whole-scope baseline refresh or ratchet tightening cap in g6-slow (Decisions 62 and 67, inside 90-minute job cap). */
+const SLOW_REFRESH_STRYKER_MS = 4_500_000;
+const SLOW_REFRESH_JOB_CAP_MS = 5_400_000;
+/** Whole-scope cap for nightly / off-PR broad mutation runs (Decision 62, inside 120-minute job cap). */
+const WHOLE_SCOPE_MS = 6_000_000;
+
+const CITED_DECISION = /^[\w./-]+#\d+$/u;
+const SPEC_BRANCH = /^spec\/[a-z0-9][a-z0-9-]*$/u;
+const SHA256_HEX = /^[a-f0-9]{64}$/u;
+const LEGACY_RATCHET_KEYS = new Set(["jscpdPct", "mutationScore", "qualityInputsHash", "decision"]);
+const FIXED_QUALITY_POLICY_INPUTS = [
+  ".superman/ci/bootstrap.json",
+  "pnpm-lock.yaml",
+  ".npmrc",
+  ".jscpd.json",
+  "stryker.config.json",
+  "vitest.config.ts",
+  "tsconfig.json",
+] as const;
+const JS_STATIC_IMPORT_RE =
+  /(?:^|[;\n])\s*(?:import\s+(?:[^;]*?\sfrom\s*)?|export\s[^;]*?\sfrom\s*)["']([^"']+)["']|\b(?:require|import)\s*\(\s*["']([^"']+)["']\s*\)/gu;
+const JS_DYNAMIC_POLICY_RE =
+  /\b(?:import|require)\s*\(\s*[^\s"']|\b(?:readFile(?:Sync)?|readdir(?:Sync)?|globSync)\s*\(/u;
+
+type ParsedRatchetRecord = {
+  jscpdPct: number;
+  mutationScore: number;
+  qualityInputsHash: string;
+  decision?: string;
+};
+
+type ParsedRatchetState =
+  | { status: "missing"; record?: undefined; hasJscpdPct?: undefined }
+  | { status: "empty-profiles"; record?: undefined; hasJscpdPct?: undefined }
+  | { status: "ok"; record: ParsedRatchetRecord; hasJscpdPct: boolean }
+  | { status: "invalid"; reason: string };
+
+type RatchetInspection = {
+  baseRatchet?: ParsedRatchetRecord;
+  candidateRatchet?: ParsedRatchetRecord;
+  candidateHasJscpdPct?: boolean;
+  proposed?: ParsedRatchetRecord;
+  tightening: boolean;
+  qualityInputsHash?: string;
+};
+
+type QualityInputsHashParams = Pick<
+  StageMutationContext,
+  | "root"
+  | "scanRoot"
+  | "evaluatedSha"
+  | "baseFiles"
+  | "candidateFiles"
+  | "policyInputs"
+  | "hasDeclaredPolicyInputs"
+  | "duplicationCorpus"
+  | "tools"
+  | "mutationPolicy"
+  | "readGitBlob"
+>;
+
+function validatePolicyInputIncludes(path: string, text: string, policies: readonly string[]): string | undefined {
+  const refs: unknown[] = [];
+  if (/\.jsonc?$/u.test(path)) {
+    let data: Record<string, unknown>;
+    try {
+      const parsed = asObject(JSON.parse(text));
+      if (!parsed) return "parse failure";
+      data = parsed;
+    } catch {
+      return "parse failure";
+    }
+    if (data.extends !== undefined) {
+      refs.push(...(Array.isArray(data.extends) ? data.extends : [data.extends]));
+    }
+    if (data.references !== undefined) {
+      if (!Array.isArray(data.references)) return "unknown references";
+      for (const ref of data.references) {
+        const refPath = asObject(ref)?.path;
+        if (typeof refPath !== "string" || refPath.startsWith("/")) return "unlisted reference";
+        refs.push(`./${refPath}`);
+      }
+    }
+  } else if (/\.[cm]?[jt]sx?$/u.test(path)) {
+    for (const match of text.matchAll(JS_STATIC_IMPORT_RE)) {
+      refs.push(match[1] ?? match[2]);
+    }
+    if (JS_DYNAMIC_POLICY_RE.test(text)) return "dynamic policy input";
+  }
+  for (const ref of refs) {
+    if (
+      typeof ref !== "string" ||
+      ref.startsWith("/") ||
+      ref.startsWith("#") ||
+      (ref.includes(":") && !ref.startsWith("node:")) ||
+      (ref.startsWith(".") && !policies.includes(posix.normalize(posix.join(posix.dirname(path), ref))))
+    ) {
+      return "unlisted local policy reference";
+    }
+  }
+  return undefined;
+}
+
+/** Computes the canonical `superman.bootstrap-quality/3` qualityInputsHash matching `.superman/deno-bootstrap/quality.ts`. */
+async function computeCanonicalQualityInputsHash(
+  params: QualityInputsHashParams,
+): Promise<{ ok: true; hash: string } | { ok: false; reason: string }> {
+  const allTracked = new Set([...params.baseFiles, ...params.candidateFiles]);
+  const readBootstrapFile = async (rel: string): Promise<Buffer | undefined> => {
+    const blob = await params.readGitBlob(params.evaluatedSha, rel);
+    if (blob !== undefined) return Buffer.from(blob, "utf8");
+    const disk = join(params.root, rel);
+    return existsSync(disk) ? readFileSync(disk) : undefined;
+  };
+  const [checkerBytes, replayBytes] = await Promise.all([
+    readBootstrapFile(".superman/deno-bootstrap/quality.ts"),
+    readBootstrapFile(".superman/deno-bootstrap/replay.ts"),
+  ]);
+  const hasBootstrapChecker = checkerBytes !== undefined && replayBytes !== undefined;
+  const fixedInputs = hasBootstrapChecker
+    ? [...FIXED_QUALITY_POLICY_INPUTS]
+    : FIXED_QUALITY_POLICY_INPUTS.filter((p) => allTracked.has(p));
+  const ignoreInputs = [...allTracked].filter((p) => {
+    const base = posix.basename(p);
+    return base === ".gitignore" || base === ".ignore";
+  });
+  const nonRatchet = params.policyInputs.filter((p) => p !== "superman.ratchet.json");
+  const declaredInputs =
+    params.hasDeclaredPolicyInputs === false ? nonRatchet.filter((p) => allTracked.has(p)) : nonRatchet;
+  const policies = [...new Set([...fixedInputs, ...ignoreInputs, ...declaredInputs])].sort();
+  const identities: [string, string][] = [];
+  for (const path of policies) {
+    const diskPath = join(params.scanRoot, path);
+    const st = lstatSync(diskPath, { throwIfNoEntry: false });
+    if (st?.isSymbolicLink()) {
+      return { ok: false, reason: `quality policy input must be a regular file, not a symlink: ${path}` };
+    }
+    const text =
+      (await params.readGitBlob(params.evaluatedSha, path)) ??
+      (st?.isFile() ? readFileSync(diskPath, "utf8") : undefined);
+    if (text === undefined) {
+      return {
+        ok: false,
+        reason: `quality policy input is missing from the candidate: ${path}; Gate 1 baseline refresh required`,
+      };
+    }
+    const includeErr = validatePolicyInputIncludes(path, text, policies);
+    if (includeErr) {
+      return {
+        ok: false,
+        reason: `unmodeled quality policy input in ${path}; declare exact includes and refresh the baseline at Gate 1`,
+      };
+    }
+    const mode = st?.isFile() && (st.mode & 0o111) !== 0 ? "100755" : "100644";
+    const bytes = Buffer.from(text, "utf8");
+    const oid = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+    identities.push([path, `${mode} blob ${oid}\t${path}\0`]);
+  }
+  const checker = hasBootstrapChecker ? sha256Hex(checkerBytes) : "superman-cli";
+  const snapshotRunner = hasBootstrapChecker ? sha256Hex(replayBytes) : "superman-cli";
+  const hash = createHash("sha256")
+    .update(
+      JSON.stringify({
+        schema: "superman.bootstrap-quality/3",
+        tools: params.tools,
+        policies: identities,
+        scopes: {
+          duplication: [params.duplicationCorpus ?? "src/**/*.ts"],
+          mutation: params.mutationPolicy.scope,
+          pullRequest: params.mutationPolicy.pullRequestScope ?? params.mutationPolicy.scope,
+          pullRequestSelection: params.mutationPolicy.pullRequestSelection ?? "changed-files",
+        },
+        execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
+        critical: params.mutationPolicy.critical,
+        checker,
+        snapshotRunner,
+      }),
+    )
+    .digest("hex");
+  return { ok: true, hash };
+}
+
+function parseRatchetObject(raw: string, parsed: unknown): ParsedRatchetState {
+  const obj = asObject(parsed);
+  if (!obj) return { status: "invalid", reason: "root must be a JSON object" };
+  if ("profiles" in obj || "version" in obj) {
+    const validated = readQualityRecord(raw);
+    if (!validated.ok) return { status: "invalid", reason: validated.errors.join("; ") };
+    const product = (validated.record as { profiles: { product?: QualityProfileRecord } }).profiles.product;
+    if (!product) return { status: "empty-profiles" };
+    return {
+      status: "ok",
+      hasJscpdPct: product.jscpdPct !== undefined,
+      record: {
+        jscpdPct: product.jscpdPct ?? 0,
+        mutationScore: product.mutationScore,
+        qualityInputsHash: product.qualityInputsHash,
+        ...(product.decision ? { decision: product.decision } : {}),
+      },
+    };
+  }
+  const badKey = Object.keys(obj).find((k) => !LEGACY_RATCHET_KEYS.has(k));
+  if (badKey) return { status: "invalid", reason: `unexpected key "${badKey}"` };
+  const jscpdPct = obj.jscpdPct;
+  const mutationScore = obj.mutationScore;
+  const hash = nonEmptyText(obj.qualityInputsHash);
+  const decision = nonEmptyText(obj.decision);
+  if (typeof jscpdPct !== "number" || jscpdPct < 0 || jscpdPct > 100) {
+    return { status: "invalid", reason: "jscpdPct must be a finite number in [0, 100]" };
+  }
+  if (typeof mutationScore !== "number" || mutationScore < 0 || mutationScore > 100) {
+    return { status: "invalid", reason: "mutationScore must be a finite number in [0, 100]" };
+  }
+  if (!hash || !SHA256_HEX.test(hash)) {
+    return { status: "invalid", reason: "qualityInputsHash must be 64-char lowercase hex" };
+  }
+  if (obj.decision !== undefined && (!decision || !CITED_DECISION.test(decision))) {
+    return { status: "invalid", reason: 'decision must match "<record>#<number>"' };
+  }
+  return {
+    status: "ok",
+    hasJscpdPct: true,
+    record: { jscpdPct, mutationScore, qualityInputsHash: hash, ...(decision ? { decision } : {}) },
+  };
+}
+
+function parseRatchetBlob(raw: string | undefined): ParsedRatchetState {
+  if (raw === undefined) return { status: "missing" };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { status: "invalid", reason: "malformed JSON" };
+  }
+  return parseRatchetObject(raw, parsed);
+}
+
+function failRatchetPolicy(
+  gate: "G5" | "G6",
+  reason: string,
+  toolVersion?: string,
+): { ok: false; result: ReceiptResultInput } {
+  return {
+    ok: false,
+    result: {
+      gate,
+      status: "fail",
+      kind: "policy-refusal",
+      reason: `${gate}: ${reason}`,
+      ...(toolVersion ? { toolVersion } : {}),
+    },
+  };
+}
+
+/** Validates base/candidate `superman.ratchet.json` presence, schema, `qualityInputsHash`, refresh authority, and monotonicity for G5 and G6. */
+export async function inspectQualityRatchet(
+  gate: "G5" | "G6",
+  params: QualityInputsHashParams & { baseSha: string; branch?: string; toolVersion?: string },
+): Promise<{ ok: true; ratchet: RatchetInspection } | { ok: false; result: ReceiptResultInput }> {
+  const [baseBlob, gitCandBlob] = await Promise.all([
+    params.readGitBlob(params.baseSha, "superman.ratchet.json"),
+    params.readGitBlob(params.evaluatedSha, "superman.ratchet.json"),
+  ]);
+  const diskRatchetPath = join(params.scanRoot, "superman.ratchet.json");
+  const candBlob =
+    gitCandBlob ??
+    (params.candidateFiles.includes("superman.ratchet.json") && existsSync(diskRatchetPath)
+      ? readFileSync(diskRatchetPath, "utf8")
+      : undefined);
+  const baseState = parseRatchetBlob(baseBlob);
+  if (baseState.status === "invalid") {
+    return failRatchetPolicy(gate, `invalid base superman.ratchet.json: ${baseState.reason}`, params.toolVersion);
+  }
+  const candState = parseRatchetBlob(candBlob);
+  if (candState.status === "invalid") {
+    return failRatchetPolicy(
+      gate,
+      `malformed candidate superman.ratchet.json: ${candState.reason}`,
+      params.toolVersion,
+    );
+  }
+  if (baseState.status !== "missing" && candState.status === "missing") {
+    return failRatchetPolicy(gate, "superman.ratchet.json cannot be deleted once recorded", params.toolVersion);
+  }
+  if (baseState.status !== "empty-profiles" && candState.status === "empty-profiles") {
+    return failRatchetPolicy(
+      gate,
+      baseState.status === "ok"
+        ? "candidate superman.ratchet.json removes recorded product baseline; Gate 1 baseline refresh required"
+        : "candidate superman.ratchet.json must record a product baseline on initialization",
+      params.toolVersion,
+    );
+  }
+  if (candState.status !== "ok") {
+    return { ok: true, ratchet: { tightening: false } };
+  }
+  const baseRatchet = baseState.record;
+  const candidateRatchet = candState.record;
+  const candidateHasJscpdPct = candState.hasJscpdPct;
+  const hashRes = await computeCanonicalQualityInputsHash(params);
+  if (!hashRes.ok) return failRatchetPolicy(gate, hashRes.reason, params.toolVersion);
+  const actualHash = hashRes.hash;
+  const specKind = SPEC_BRANCH.test(params.branch ?? "");
+  const isInit = baseRatchet === undefined;
+  const isRefresh = baseRatchet !== undefined && candidateRatchet.qualityInputsHash !== baseRatchet.qualityInputsHash;
+  const proposed = isInit || isRefresh ? candidateRatchet : undefined;
+  if (proposed && !specKind) {
+    return failRatchetPolicy(
+      gate,
+      "only a spec-kind PR can initialize or refresh a recorded baseline",
+      params.toolVersion,
+    );
+  }
+  if (isRefresh && !candidateRatchet.decision) {
+    return failRatchetPolicy(
+      gate,
+      'a baseline refresh must cite the decision that approves it (superman.ratchet.json "decision": "<record>#<number>")',
+      params.toolVersion,
+    );
+  }
+  if (baseRatchet && baseRatchet.qualityInputsHash !== actualHash && proposed?.qualityInputsHash !== actualHash) {
+    return failRatchetPolicy(
+      gate,
+      `changed measurement inputs; qualityInputsHash mismatch (expected ${baseRatchet.qualityInputsHash}, actual ${actualHash}); Gate 1 baseline refresh required`,
+      params.toolVersion,
+    );
+  }
+  if (proposed && proposed.qualityInputsHash !== actualHash) {
+    return failRatchetPolicy(
+      gate,
+      `proposed superman.ratchet.json qualityInputsHash ${proposed.qualityInputsHash} does not match measured ${actualHash}`,
+      params.toolVersion,
+    );
+  }
+  if (!proposed) {
+    const approvedBase = baseRatchet as ParsedRatchetRecord;
+    if (gate === "G6" && candidateRatchet.mutationScore < approvedBase.mutationScore) {
+      return failRatchetPolicy(
+        gate,
+        `candidate baseline mutationScore ${candidateRatchet.mutationScore} lowers approved floor ${approvedBase.mutationScore}; Gate 1 baseline refresh required`,
+        params.toolVersion,
+      );
+    }
+    if (gate === "G5" && baseState.hasJscpdPct && !candidateHasJscpdPct) {
+      return failRatchetPolicy(
+        gate,
+        "candidate superman.ratchet.json removes recorded jscpdPct baseline; Gate 1 baseline refresh required",
+        params.toolVersion,
+      );
+    }
+    if (gate === "G5" && candidateHasJscpdPct && candidateRatchet.jscpdPct > approvedBase.jscpdPct) {
+      return failRatchetPolicy(
+        gate,
+        `candidate baseline jscpdPct ${candidateRatchet.jscpdPct} raises approved floor ${approvedBase.jscpdPct}; Gate 1 baseline refresh required`,
+        params.toolVersion,
+      );
+    }
+  }
+  const tightening = !proposed && candidateRatchet.mutationScore > (baseRatchet as ParsedRatchetRecord).mutationScore;
+  return {
+    ok: true,
+    ratchet: {
+      baseRatchet,
+      candidateRatchet,
+      candidateHasJscpdPct,
+      proposed,
+      tightening,
+      qualityInputsHash: actualHash,
+    },
+  };
+}
+
+function createLaneBudget(
+  lane: MutationLaneKind,
+  now: () => number,
+  isWholeScopeRefresh: boolean,
+): MutationBudgetTracker {
+  if (lane === "broad") {
+    return createMutationBudgetTracker(lane, now, {
+      aggregateDeadlineMs: WHOLE_SCOPE_MS,
+      jobCapMs: LANE_LIMITS.broad.jobCapMs,
+    });
+  }
+  if (lane === "slow" && isWholeScopeRefresh) {
+    return createMutationBudgetTracker(lane, now, {
+      aggregateDeadlineMs: SLOW_REFRESH_STRYKER_MS,
+      jobCapMs: SLOW_REFRESH_JOB_CAP_MS,
+    });
+  }
+  if (isWholeScopeRefresh) {
+    return createMutationBudgetTracker(lane, now, {
+      aggregateDeadlineMs: FAST_REFRESH_STRYKER_MS,
+      jobCapMs: FAST_REFRESH_STRYKER_MS,
+    });
+  }
+  return createMutationBudgetTracker(lane, now);
+}
+
+function assertInstrumentedCount(
+  ctx: StageMutationContext,
+  measured: Pick<MutationMeasurement, "totalMutants" | "excluded">,
+  expected: number,
+): ReceiptResultInput | undefined {
+  const actual = measured.totalMutants + measured.excluded;
+  if (actual === expected) return undefined;
+  return {
+    gate: "G6",
+    status: "fail",
+    kind: "incomplete-report",
+    reason: `G6: the measurement instrumented ${actual} mutant(s), not the ${expected} the routing counted`,
+    toolVersion: ctx.tools.stryker,
+  };
+}
+
+/** Reads an optional JSON object from disk, returning a prefixed failure on malformed or non-object JSON. */
+export function readOptionalJsonObject(
+  path: string,
+  prefix = "G6: ",
+): { ok: true; value?: Record<string, unknown> } | { ok: false; reason: string } {
   if (!existsSync(path)) return { ok: true, value: undefined };
   try {
     const parsed = asObject(JSON.parse(readFileSync(path, "utf8")));
-    return parsed ? { ok: true, value: parsed } : { ok: false, reason: `G6: ${path} must be a JSON object` };
+    return parsed ? { ok: true, value: parsed } : { ok: false, reason: `${prefix}${path} must be a JSON object` };
   } catch {
-    return { ok: false, reason: `G6: malformed JSON in ${path}` };
+    return { ok: false, reason: `${prefix}malformed JSON in ${path}` };
   }
 }
+
+const readJsonStrict = (path: string) => readOptionalJsonObject(path, "G6: ");
 
 function parseLastAccepted(raw: unknown): LastAcceptedBroadAudit | undefined {
   const last = asObject(raw);
@@ -135,18 +580,6 @@ function readBroadAuditState(
   const attempts = Array.isArray(raw.value.attempts) ? (raw.value.attempts as BroadAuditAttempt[]) : [];
   const findings = Array.isArray(raw.value.findings) ? (raw.value.findings as BroadAuditFinding[]) : [];
   return { ok: true, state: { activatedAt, lastAccepted, attempts, findings } };
-}
-
-async function computeQualityInputsHash(ctx: StageMutationContext): Promise<string> {
-  const entries: [string, string][] = [];
-  for (const path of [...ctx.policyInputs].sort()) {
-    const content = await ctx.readGitBlob(ctx.evaluatedSha, path);
-    const digest = content === undefined ? "missing" : createHash("sha256").update(content).digest("hex");
-    entries.push([path, digest]);
-  }
-  return createHash("sha256")
-    .update(JSON.stringify({ tools: ctx.tools, entries }))
-    .digest("hex");
 }
 
 function checkDeclaredNa(ctx: StageMutationContext, reason: string): ReceiptResultInput {
@@ -220,10 +653,10 @@ async function evaluateNightlyBroad(ctx: StageMutationContext): Promise<NightlyB
   if (!stateRes.ok) {
     return { ok: false, result: { gate: "G6", status: "fail", kind: "policy-refusal", reason: stateRes.reason } };
   }
-  const inputsHash = await computeQualityInputsHash(ctx);
   const state = stateRes.state;
   const activatedAt = state?.activatedAt;
-  if (!activatedAt && !ctx.broadAudit && !ctx.releaseRevision) {
+  const missingState = !activatedAt && !ctx.broadAudit && !ctx.releaseRevision;
+  if (missingState && ctx.broadAuditPolicy?.status !== "deferred") {
     return {
       ok: false,
       result: {
@@ -234,8 +667,27 @@ async function evaluateNightlyBroad(ctx: StageMutationContext): Promise<NightlyB
       },
     };
   }
+  const hashRes = await computeCanonicalQualityInputsHash(ctx);
+  if (!hashRes.ok) {
+    return {
+      ok: false,
+      result: { gate: "G6", status: "fail", kind: "policy-refusal", reason: `G6: ${hashRes.reason}` },
+    };
+  }
+  if (missingState) {
+    const deferred = ctx.broadAuditPolicy as { status: "deferred"; until: string; reason: string };
+    return {
+      ok: true,
+      broadAudit: {
+        status: "deferred",
+        until: deferred.until,
+        reason: deferred.reason,
+        qualityInputsHash: hashRes.hash,
+      },
+    };
+  }
   const effectiveActivatedAt = activatedAt ?? ctx.now().toISOString();
-  return evaluateNightlyAuditStatus(ctx, effectiveActivatedAt, inputsHash, state);
+  return evaluateNightlyAuditStatus(ctx, effectiveActivatedAt, hashRes.hash, state);
 }
 
 function loadCampaignAndDispositions(
@@ -307,6 +759,7 @@ function readAndValidateStrykerReport(
     campaign: CampaignSpan[];
     dispositions: ReviewedDisposition[];
     controls: MutationControls;
+    allowOmittedZeroMutantFiles?: boolean;
   },
 ): { ok: true; measurement: MutationMeasurement } | { ok: false; result: ReceiptResultInput } {
   const restoreErr = checkOriginalsRestored(params.snapshotDir, params.originals);
@@ -336,6 +789,7 @@ function readAndValidateStrykerReport(
     campaign: params.campaign,
     dispositions: params.dispositions,
     controls: params.controls,
+    allowOmittedZeroMutantFiles: params.allowOmittedZeroMutantFiles,
   });
   if (!validated.ok) {
     return {
@@ -365,6 +819,7 @@ async function runSingleStrykerMeasurement(
     budget: MutationBudgetTracker;
     phase?: "baseRun" | "candidateRun";
     concurrency?: number;
+    allowOmittedZeroMutantFiles?: boolean;
   },
 ): Promise<{ ok: true; measurement: MutationMeasurement } | { ok: false; result: ReceiptResultInput }> {
   const originals = readOriginals(params.snapshotDir, params.files);
@@ -378,15 +833,16 @@ async function runSingleStrykerMeasurement(
   params.budget.recordPhase("cleanup", ctx.now().getTime() - cleanBegan);
   const args = buildStrykerArgs({
     selectors: params.selectors,
-    concurrency: params.concurrency ?? 3,
+    concurrency: params.concurrency ?? ctx.mutationPolicy.concurrency ?? 3,
     allowRangeSelectors: true,
   });
   const began = ctx.now().getTime();
   const run = await runTool(
     params.snapshotDir,
     ["pnpm", "exec", ...args],
-    { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
+    { host: ctx.host, env: sanitizeChildToolEnv(ctx.env), timeoutMs: ctx.timeoutMs },
     budgetRem.remainingMs,
+    STRYKER_MAX_BYTES,
   );
   if (params.phase) params.budget.recordPhase(params.phase, ctx.now().getTime() - began);
   if (run.error || run.status !== 0) {
@@ -463,19 +919,57 @@ async function confirmMeasurementTimeouts(
 async function runDryRunCount(
   ctx: StageMutationContext,
   selectors: string[],
-  budget: MutationBudgetTracker,
-): Promise<{ ok: true; mutantCount: number } | { ok: false; result: ReceiptResultInput }> {
-  const budgetRem = requireRemainingBudget(ctx, budget);
-  if (!budgetRem.ok) return budgetRem;
+  budget?: MutationBudgetTracker,
+): Promise<{ ok: true; mutantCount: number; durationMs: number } | { ok: false; result: ReceiptResultInput }> {
+  let fallbackTimeoutMs = DRY_RUN_COUNT_MS;
+  if (budget) {
+    const budgetRem = requireRemainingBudget(ctx, budget);
+    if (!budgetRem.ok) return budgetRem;
+    fallbackTimeoutMs = Math.min(DRY_RUN_COUNT_MS, budgetRem.remainingMs);
+  }
+  const dryFiles = [...new Set(selectors.map((s) => s.split(":")[0]))];
+  const originals = readOriginals(ctx.scanRoot, dryFiles);
+  if (typeof originals === "string") {
+    return {
+      ok: false,
+      result: {
+        gate: "G6",
+        status: "fail",
+        kind: "incomplete-report",
+        reason: originals,
+        toolVersion: ctx.tools.stryker,
+      },
+    };
+  }
   const began = ctx.now().getTime();
-  const dryArgs = buildStrykerArgs({ selectors, dryRunOnly: true, allowRangeSelectors: true });
+  const dryArgs = buildStrykerArgs({
+    selectors,
+    dryRunOnly: true,
+    allowRangeSelectors: true,
+    concurrency: ctx.mutationPolicy.concurrency,
+  });
   const dryRun = await runTool(
     ctx.scanRoot,
     ["pnpm", "exec", ...dryArgs],
-    { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
-    budgetRem.remainingMs,
+    { host: ctx.host, env: sanitizeChildToolEnv(ctx.env), timeoutMs: ctx.timeoutMs },
+    fallbackTimeoutMs,
+    STRYKER_MAX_BYTES,
   );
-  budget.recordPhase("dryRun", ctx.now().getTime() - began);
+  const durationMs = ctx.now().getTime() - began;
+  if (budget) budget.recordPhase("dryRun", durationMs);
+  const restoreErr = checkOriginalsRestored(ctx.scanRoot, originals);
+  if (restoreErr) {
+    return {
+      ok: false,
+      result: {
+        gate: "G6",
+        status: "fail",
+        kind: "incomplete-report",
+        reason: restoreErr,
+        toolVersion: ctx.tools.stryker,
+      },
+    };
+  }
   if (dryRun.error || dryRun.status !== 0) {
     return {
       ok: false,
@@ -501,7 +995,7 @@ async function runDryRunCount(
       },
     };
   }
-  return { ok: true, mutantCount: Number(counted[2]) };
+  return { ok: true, mutantCount: Number(counted[2]), durationMs };
 }
 
 function evaluateFaultControls(
@@ -623,7 +1117,7 @@ function validateSlowLaneIfNeeded(
   return entry.ok ? undefined : { gate: "G6", status: "fail", kind: entry.kind, reason: entry.reason };
 }
 
-async function buildScopeContext(ctx: StageMutationContext, lane: MutationLaneKind) {
+async function buildScopeContext(ctx: StageMutationContext, lane: MutationLaneKind, forceBroaden: boolean) {
   const inScopeBase = ctx.baseFiles.filter((f) => matchesAny(ctx.mutationPolicy.scope, f));
   const inScopeCand = ctx.candidateFiles.filter((f) => matchesAny(ctx.mutationPolicy.scope, f));
   const addedLinesByFile: Record<string, number[]> = {};
@@ -636,10 +1130,11 @@ async function buildScopeContext(ctx: StageMutationContext, lane: MutationLaneKi
       if (existsSync(full)) sourceByFile[file] = readFileSync(full, "utf8");
     }
   }
+  const changedPaths = forceBroaden ? [...ctx.changedFiles, "superman.ratchet.json"] : [...ctx.changedFiles];
   return selectRiskAffectedMutationScope({
     baseFiles: inScopeBase,
     candidateFiles: inScopeCand,
-    changedPaths: [...ctx.changedFiles],
+    changedPaths,
     lane,
     criticalModules: ctx.mutationPolicy.critical.map((c) => ({ module: c.module, case: c.case })),
     addedLinesByFile,
@@ -659,6 +1154,7 @@ type ScopeMeasurementParams = {
   budget: MutationBudgetTracker;
   lane: MutationLaneKind;
   compareBaseSha: string;
+  allowOmittedZeroMutantFiles?: boolean;
 };
 
 async function measureAndConfirm(
@@ -677,6 +1173,7 @@ async function measureAndConfirm(
     controls: params.controls,
     budget: params.budget,
     phase: "candidateRun",
+    allowOmittedZeroMutantFiles: params.allowOmittedZeroMutantFiles,
   });
   if (!res.ok) return res;
   const timeoutErr = await confirmMeasurementTimeouts(ctx, res.measurement, {
@@ -722,6 +1219,7 @@ async function measureBaseExistingFiles(
     controls: params.controls,
     budget: params.budget,
     phase: "baseRun",
+    allowOmittedZeroMutantFiles: params.allowOmittedZeroMutantFiles,
   });
   if (!baseRes.ok) return baseRes;
   const timeoutErr = await confirmMeasurementTimeouts(ctx, baseRes.measurement, {
@@ -775,10 +1273,12 @@ function combineMeasurements(
     counts[key] += added.counts[key];
   }
   const totalMutants = existing.totalMutants + added.totalMutants;
+  const excluded = existing.excluded + added.excluded;
   return {
     files: [...existing.files, ...added.files],
     counts,
     totalMutants,
+    excluded,
     mutationScore: totalMutants > 0 ? (100 * counts.Killed) / totalMutants : 100,
   };
 }
@@ -823,7 +1323,9 @@ async function checkBroadFloor(
 async function executeAndCompareScope(
   ctx: StageMutationContext,
   params: ScopeMeasurementParams,
-): Promise<{ ok: true; score: number; totalMutants: number } | { ok: false; result: ReceiptResultInput }> {
+): Promise<
+  { ok: true; score: number; totalMutants: number; excluded: number } | { ok: false; result: ReceiptResultInput }
+> {
   const existingRes = await measureExistingFiles(ctx, params);
   if (!existingRes.ok) return existingRes;
   const newRes = await measureNewFiles(ctx, params);
@@ -833,7 +1335,7 @@ async function executeAndCompareScope(
   const broadErr = await checkBroadFloor(ctx, params.lane, combined, params.compareBaseSha);
   params.budget.recordPhase("reporting", ctx.now().getTime() - repBegan);
   if (broadErr) return { ok: false, result: broadErr };
-  return { ok: true, score: combined.mutationScore, totalMutants: combined.totalMutants };
+  return { ok: true, score: combined.mutationScore, totalMutants: combined.totalMutants, excluded: combined.excluded };
 }
 
 function loadStrykerPolicyInputs(
@@ -878,6 +1380,8 @@ function buildG6SuccessOutcome(
     wallMs: number;
     phases: Record<string, number>;
     performanceDebt?: Record<string, unknown>;
+    recorded?: Record<string, unknown>[];
+    extraQuality?: Record<string, unknown>;
     broadAudit?: Record<string, unknown>;
   },
 ): StageMutationOutcome {
@@ -902,7 +1406,9 @@ function buildG6SuccessOutcome(
       controls: data.controls,
       wallMs: data.wallMs,
       phases: data.phases,
+      ...(data.recorded ? { recorded: data.recorded } : {}),
       ...(data.performanceDebt ? { performanceDebt: data.performanceDebt } : {}),
+      ...(data.extraQuality ?? {}),
     },
     broadAudit: data.broadAudit,
   };
@@ -910,108 +1416,600 @@ function buildG6SuccessOutcome(
 
 type MeasuredLanePrep = {
   lane: MutationLaneKind;
-  budget: MutationBudgetTracker;
+  budget?: MutationBudgetTracker;
+  prePhases: { controls: number; startup: number; dryRun: number };
+  isWholeScopeRefresh: boolean;
   startupBegan: number;
+  startupRecorded: boolean;
   excludedMutations: string[];
   campaign: CampaignSpan[];
   dispositions: ReviewedDisposition[];
   faultControlsTriggered: boolean;
   compareBaseSha: string;
+  ratchet: RatchetInspection;
   broadAudit?: Record<string, unknown>;
 };
 
-async function finalizeMeasuredLane(
-  ctx: StageMutationContext,
+type SelectedScopeInfo = {
+  existingFiles: string[];
+  existingSelectors: string[];
+  newFiles: string[];
+  allSelectors: string[];
+  broadened: boolean;
+  broadenedReasons: string[];
+};
+
+function ensureBudget(ctx: StageMutationContext, prep: MeasuredLanePrep): MutationBudgetTracker {
+  prep.budget ??= createLaneBudget(prep.lane, () => ctx.now().getTime(), prep.isWholeScopeRefresh);
+  return prep.budget;
+}
+
+function recordStartupOnce(ctx: StageMutationContext, prep: MeasuredLanePrep): void {
+  if (prep.startupRecorded) return;
+  prep.startupRecorded = true;
+  prep.prePhases.startup += ctx.now().getTime() - prep.startupBegan;
+}
+
+function buildMeasurementParams(
   prep: MeasuredLanePrep,
-  scopePlan: Awaited<ReturnType<typeof buildScopeContext>>,
-  dryRunMutants: number,
-): Promise<StageMutationOutcome> {
-  const ctrlRes = evaluateFaultControls(ctx, {
-    faultControlsTriggered: prep.faultControlsTriggered,
-    campaign: prep.campaign,
-    dryRunMutants,
-    budget: prep.budget,
-  });
-  if (!ctrlRes.ok) return { result: ctrlRes.result, broadAudit: prep.broadAudit };
-  const measured = await executeAndCompareScope(ctx, {
-    existingFiles: scopePlan.existingFiles,
-    existingSelectors: scopePlan.selectors,
-    newFiles: scopePlan.newFiles,
+  budget: MutationBudgetTracker,
+  scope: SelectedScopeInfo,
+  controls: { controls: MutationControls; healthyControls: boolean },
+  allowOmittedZeroMutantFiles: boolean,
+): ScopeMeasurementParams {
+  return {
+    existingFiles: scope.existingFiles,
+    existingSelectors: scope.existingSelectors,
+    newFiles: scope.newFiles,
     excludedMutations: prep.excludedMutations,
     campaign: prep.campaign,
     dispositions: prep.dispositions,
-    controls: ctrlRes.controls,
-    healthyControls: ctrlRes.healthyControls,
-    budget: prep.budget,
+    controls: controls.controls,
+    healthyControls: controls.healthyControls,
+    budget,
     lane: prep.lane,
     compareBaseSha: prep.compareBaseSha,
-  });
-  if (!measured.ok) return { result: measured.result, broadAudit: prep.broadAudit };
-  const budgetStatus = prep.budget.checkStatus();
+    allowOmittedZeroMutantFiles,
+  };
+}
+
+function finalizeBudgetOutcome(
+  ctx: StageMutationContext,
+  prep: MeasuredLanePrep,
+  budget: MutationBudgetTracker,
+  data: {
+    scope: SelectedScopeInfo;
+    score: number;
+    totalMutants: number;
+    dryRunMutants: number;
+    controls: MutationControls;
+    recorded?: Record<string, unknown>[];
+    extraQuality?: Record<string, unknown>;
+  },
+): StageMutationOutcome {
+  const budgetStatus = budget.checkStatus();
   if (!budgetStatus.ok) {
     return {
       result: { gate: "G6", status: "fail", kind: budgetStatus.kind, reason: budgetStatus.reason },
       broadAudit: prep.broadAudit,
     };
   }
+  const phases = {
+    ...budgetStatus.phases,
+    controls: budgetStatus.phases.controls + prep.prePhases.controls,
+    startup: budgetStatus.phases.startup + prep.prePhases.startup,
+    dryRun: budgetStatus.phases.dryRun + prep.prePhases.dryRun,
+  };
   return buildG6SuccessOutcome(ctx, {
     lane: prep.lane,
-    existingFiles: scopePlan.existingFiles,
-    existingSelectors: scopePlan.selectors,
-    newFiles: scopePlan.newFiles,
-    broadened: scopePlan.broadened,
-    broadenedReasons: scopePlan.broadenedReasons,
-    score: measured.score,
-    totalMutants: measured.totalMutants,
-    dryRunMutants,
+    existingFiles: data.scope.existingFiles,
+    existingSelectors: data.scope.existingSelectors,
+    newFiles: data.scope.newFiles,
+    broadened: data.scope.broadened,
+    broadenedReasons: data.scope.broadenedReasons,
+    score: data.score,
+    totalMutants: data.totalMutants,
+    dryRunMutants: data.dryRunMutants,
     faultControlsTriggered: prep.faultControlsTriggered,
-    controls: ctrlRes.controls,
+    controls: data.controls,
     wallMs: budgetStatus.elapsedMs,
-    phases: budgetStatus.phases,
+    phases,
+    recorded: data.recorded,
+    extraQuality: data.extraQuality,
     performanceDebt: budgetStatus.performanceDebt,
     broadAudit: prep.broadAudit,
   });
 }
 
+type RoutedLaneResult =
+  | {
+      ok: true;
+      budget: MutationBudgetTracker;
+      dryRunMutants: number;
+      controls: MutationControls;
+      healthyControls: boolean;
+    }
+  | { ok: false; outcome: StageMutationOutcome };
+
+function runDryRunAndRouteCount(
+  ctx: StageMutationContext,
+  prep: MeasuredLanePrep,
+  scope: SelectedScopeInfo,
+  totalMutantCount: number,
+): RoutedLaneResult {
+  const snap = prep.budget?.checkStatus();
+  const dryRunMs = snap?.phases.dryRun ?? prep.prePhases.dryRun;
+  const slowOutcome = validateSlowLaneIfNeeded(ctx, prep.lane, totalMutantCount);
+  if (slowOutcome) {
+    return {
+      ok: false,
+      outcome: {
+        result: slowOutcome,
+        ...(slowOutcome.status === "n/a"
+          ? {
+              quality: {
+                lane: prep.lane,
+                slowLane: {
+                  required: false,
+                  mutants: totalMutantCount,
+                  budget: ctx.mutationPolicy.budget,
+                  dryRunMs,
+                },
+              },
+            }
+          : {}),
+        broadAudit: prep.broadAudit,
+      },
+    };
+  }
+  const routing = checkBudgetRouting(ctx, prep.lane, totalMutantCount);
+  if (routing) {
+    return {
+      ok: false,
+      outcome: {
+        result: routing,
+        quality: {
+          lane: prep.lane,
+          mutantCount: totalMutantCount,
+          slowLane: {
+            required: true,
+            mutants: totalMutantCount,
+            budget: ctx.mutationPolicy.budget,
+            dryRunMs,
+          },
+          existingFiles: scope.existingFiles,
+          existingSelectors: scope.existingSelectors,
+          newFiles: scope.newFiles,
+          wallMs: snap?.elapsedMs ?? prep.prePhases.controls + prep.prePhases.startup + prep.prePhases.dryRun,
+          phases: snap?.phases ?? { ...prep.prePhases },
+        },
+        broadAudit: prep.broadAudit,
+      },
+    };
+  }
+  const budget = ensureBudget(ctx, prep);
+  const ctrlRes = evaluateFaultControls(ctx, {
+    faultControlsTriggered: prep.faultControlsTriggered,
+    campaign: prep.campaign,
+    dryRunMutants: totalMutantCount,
+    budget,
+  });
+  if (!ctrlRes.ok) return { ok: false, outcome: { result: ctrlRes.result, broadAudit: prep.broadAudit } };
+  return {
+    ok: true,
+    budget,
+    dryRunMutants: totalMutantCount,
+    controls: ctrlRes.controls,
+    healthyControls: ctrlRes.healthyControls,
+  };
+}
+
+async function runDryRunAndRoute(
+  ctx: StageMutationContext,
+  prep: MeasuredLanePrep,
+  scope: SelectedScopeInfo,
+): Promise<RoutedLaneResult> {
+  const dryRes = await runDryRunCount(ctx, scope.allSelectors, prep.budget);
+  if (!dryRes.ok) return { ok: false, outcome: { result: dryRes.result, broadAudit: prep.broadAudit } };
+  if (!prep.budget) prep.prePhases.dryRun += dryRes.durationMs;
+  return runDryRunAndRouteCount(ctx, prep, scope, dryRes.mutantCount);
+}
+
+function mutantOverlapsAddedLines(mutant: StrykerMutantRecord, added: ReadonlySet<number>): boolean {
+  const { start, end } = mutant.location;
+  for (const line of added) {
+    if (start.line <= line && (end.line > line || (end.line === line && end.column > 1))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isResolvedDisposition(mutant: StrykerMutantRecord): boolean {
+  return mutant.disposition !== undefined && !mutant.disposition.reopened;
+}
+
+function summarizeMutant(m: StrykerMutantRecord): Record<string, unknown> {
+  return {
+    id: m.id,
+    file: m.file,
+    mutatorName: m.mutatorName,
+    status: m.status,
+    line: m.location.start.line,
+    ...(m.critical ? { critical: m.critical } : {}),
+  };
+}
+
+function findWholeScopeCriticalFailures(measurement: MutationMeasurement): StrykerMutantRecord[] {
+  return measurement.mutants.filter((m) =>
+    m.namedFault !== undefined
+      ? !m.namedFault.intendedKill
+      : m.critical !== undefined && m.status !== "Killed" && !isResolvedDisposition(m),
+  );
+}
+
+function evaluateChangedHunksMutants(
+  measurement: MutationMeasurement,
+  newFileSet: ReadonlySet<string>,
+  addedByFile: ReadonlyMap<string, Set<number>>,
+): { blocking: StrykerMutantRecord[]; recorded: Record<string, unknown>[] } {
+  const blocking: StrykerMutantRecord[] = [];
+  const recorded: Record<string, unknown>[] = [];
+  for (const mutant of measurement.mutants) {
+    if (mutant.namedFault) {
+      if (!mutant.namedFault.intendedKill) blocking.push(mutant);
+      continue;
+    }
+    if (mutant.status === "Killed" || isResolvedDisposition(mutant)) continue;
+    const isNew = newFileSet.has(mutant.file);
+    if (
+      mutant.critical !== undefined ||
+      isNew ||
+      mutantOverlapsAddedLines(mutant, addedByFile.get(mutant.file) as ReadonlySet<number>)
+    ) {
+      blocking.push(mutant);
+    } else {
+      recorded.push(summarizeMutant(mutant));
+    }
+  }
+  return { blocking, recorded };
+}
+
+async function selectChangedHunksScope(ctx: StageMutationContext): Promise<{
+  scope: SelectedScopeInfo;
+  addedByFile: Map<string, Set<number>>;
+}> {
+  const globs = ctx.mutationPolicy.pullRequestScope ?? ctx.mutationPolicy.scope;
+  const baseSet = new Set(ctx.baseFiles);
+  const changedInScope = ctx.candidateFiles.filter((f) => matchesAny(globs, f) && ctx.changedFiles.includes(f)).sort();
+  const newFiles: string[] = [];
+  const existingFiles: string[] = [];
+  const addedByFile = new Map<string, Set<number>>();
+  for (const file of changedInScope) {
+    if (!baseSet.has(file)) {
+      newFiles.push(file);
+      continue;
+    }
+    const diff = await ctx.readUnifiedDiff(file);
+    const added = diff ? parseAddedLinesFromUnifiedDiff(diff) : new Set<number>();
+    if (added.size > 0) {
+      existingFiles.push(file);
+      addedByFile.set(file, added);
+    }
+  }
+  const allFiles = [...existingFiles, ...newFiles].sort();
+  return {
+    scope: {
+      existingFiles,
+      existingSelectors: existingFiles,
+      newFiles,
+      allSelectors: allFiles,
+      broadened: false,
+      broadenedReasons: [],
+    },
+    addedByFile,
+  };
+}
+
+function wholeScopeSelection(ctx: StageMutationContext): SelectedScopeInfo {
+  const files = ctx.candidateFiles.filter((f) => matchesAny(ctx.mutationPolicy.scope, f)).sort();
+  return {
+    existingFiles: files,
+    existingSelectors: files,
+    newFiles: [],
+    allSelectors: files,
+    broadened: true,
+    broadenedReasons: ["whole-scope ratchet verification"],
+  };
+}
+
+async function routeAndMeasureSelected(
+  ctx: StageMutationContext,
+  prep: MeasuredLanePrep,
+  scope: SelectedScopeInfo,
+): Promise<
+  | {
+      ok: true;
+      routed: {
+        budget: MutationBudgetTracker;
+        dryRunMutants: number;
+        controls: MutationControls;
+        healthyControls: boolean;
+      };
+      params: ScopeMeasurementParams;
+      measurement: MutationMeasurement;
+    }
+  | { ok: false; outcome: StageMutationOutcome }
+> {
+  const routed = await runDryRunAndRoute(ctx, prep, scope);
+  if (!routed.ok) return routed;
+  const params = buildMeasurementParams(prep, routed.budget, scope, routed, true);
+  const measured = await measureAndConfirm(ctx, params, scope.allSelectors, scope.allSelectors);
+  if (!measured.ok) return { ok: false, outcome: { result: measured.result, broadAudit: prep.broadAudit } };
+  const countErr = assertInstrumentedCount(ctx, measured.measurement, routed.dryRunMutants);
+  if (countErr) return { ok: false, outcome: { result: countErr, broadAudit: prep.broadAudit } };
+  return { ok: true, routed, params, measurement: measured.measurement };
+}
+
+function checkWholeScopeCriticalFailures(
+  ctx: StageMutationContext,
+  prep: MeasuredLanePrep,
+  measurement: MutationMeasurement,
+): StageMutationOutcome | undefined {
+  const criticalFailures = findWholeScopeCriticalFailures(measurement);
+  if (criticalFailures.length === 0) return undefined;
+  return {
+    result: {
+      gate: "G6",
+      status: "fail",
+      kind: "critical-survivor",
+      reason: `G6: ${criticalFailures.length} unresolved critical or named-fault mutant(s) during whole-scope verification`,
+      toolVersion: ctx.tools.stryker,
+      survivors: criticalFailures.slice(0, 20).map(summarizeMutant),
+    },
+    broadAudit: prep.broadAudit,
+  };
+}
+
+function emptyWholeScopeOutcome(ctx: StageMutationContext, prep: MeasuredLanePrep): StageMutationOutcome {
+  return {
+    result: {
+      gate: "G6",
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G6: empty source scope cannot verify baseline refresh or ratchet tightening",
+      toolVersion: ctx.tools.stryker,
+    },
+    broadAudit: prep.broadAudit,
+  };
+}
+
+function belowRatchetFloorOutcome(
+  ctx: StageMutationContext,
+  prep: MeasuredLanePrep,
+  score: number,
+  floor: number,
+): StageMutationOutcome {
+  return {
+    result: {
+      gate: "G6",
+      status: "fail",
+      kind: "policy-refusal",
+      reason: `G6: whole-repo mutation ratchet ${score} is below proposed ${floor}`,
+      toolVersion: ctx.tools.stryker,
+    },
+    broadAudit: prep.broadAudit,
+  };
+}
+
+async function runWholeScopeRatchetVerification(
+  ctx: StageMutationContext,
+  prep: MeasuredLanePrep,
+  mode:
+    | { kind: "proposed"; proposed: ParsedRatchetRecord; base?: ParsedRatchetRecord }
+    | { kind: "tightening"; floor: number },
+): Promise<StageMutationOutcome> {
+  const scope = wholeScopeSelection(ctx);
+  recordStartupOnce(ctx, prep);
+  if (scope.allSelectors.length === 0) return emptyWholeScopeOutcome(ctx, prep);
+  const run = await routeAndMeasureSelected(ctx, prep, scope);
+  if (!run.ok) return run.outcome;
+  const { routed, measurement } = run;
+  const critOutcome = checkWholeScopeCriticalFailures(ctx, prep, measurement);
+  if (critOutcome) return critOutcome;
+  const score = measurement.mutationScore;
+  if (mode.kind === "proposed") {
+    if (score !== mode.proposed.mutationScore) {
+      return {
+        result: {
+          gate: "G6",
+          status: "fail",
+          kind: "policy-refusal",
+          reason: `G6: forged baseline metric; recorded mutationScore ${mode.proposed.mutationScore} does not match measured ${score}`,
+          toolVersion: ctx.tools.stryker,
+        },
+        broadAudit: prep.broadAudit,
+      };
+    }
+    const floor = mode.base
+      ? { from: mode.base.mutationScore, to: mode.proposed.mutationScore, decision: mode.proposed.decision }
+      : undefined;
+    return finalizeBudgetOutcome(ctx, prep, routed.budget, {
+      scope,
+      score,
+      totalMutants: measurement.totalMutants,
+      dryRunMutants: routed.dryRunMutants,
+      controls: routed.controls,
+      extraQuality: { baseline: mode.proposed, ...(floor ? { floor } : {}) },
+    });
+  }
+  if (score < mode.floor) return belowRatchetFloorOutcome(ctx, prep, score, mode.floor);
+  return finalizeBudgetOutcome(ctx, prep, routed.budget, {
+    scope,
+    score,
+    totalMutants: measurement.totalMutants,
+    dryRunMutants: routed.dryRunMutants,
+    controls: routed.controls,
+    extraQuality: {
+      ratchetTightening: {
+        mutationScore: score,
+        totalMutants: measurement.totalMutants,
+        counts: measurement.counts,
+      },
+    },
+  });
+}
+
+async function runChangedHunksLane(ctx: StageMutationContext, prep: MeasuredLanePrep): Promise<StageMutationOutcome> {
+  const { scope, addedByFile } = await selectChangedHunksScope(ctx);
+  recordStartupOnce(ctx, prep);
+  if (scope.allSelectors.length === 0) {
+    if (prep.ratchet.tightening && prep.ratchet.candidateRatchet) {
+      return runWholeScopeRatchetVerification(ctx, prep, {
+        kind: "tightening",
+        floor: prep.ratchet.candidateRatchet.mutationScore,
+      });
+    }
+    return { result: checkDeclaredNa(ctx, "no changed product mutation scope"), broadAudit: prep.broadAudit };
+  }
+  const full = prep.ratchet.tightening ? wholeScopeSelection(ctx) : undefined;
+  const scopeDry = await runDryRunCount(ctx, scope.allSelectors, prep.budget);
+  if (!scopeDry.ok) return { result: scopeDry.result, broadAudit: prep.broadAudit };
+  if (!prep.budget) prep.prePhases.dryRun += scopeDry.durationMs;
+  let fullDryCount = 0;
+  if (full) {
+    if (full.allSelectors.length === 0) return emptyWholeScopeOutcome(ctx, prep);
+    const fullDry = await runDryRunCount(ctx, full.allSelectors, prep.budget);
+    if (!fullDry.ok) return { result: fullDry.result, broadAudit: prep.broadAudit };
+    if (!prep.budget) prep.prePhases.dryRun += fullDry.durationMs;
+    fullDryCount = fullDry.mutantCount;
+  }
+  const routed = runDryRunAndRouteCount(ctx, prep, scope, scopeDry.mutantCount + fullDryCount);
+  if (!routed.ok) return routed.outcome;
+  const params = buildMeasurementParams(prep, routed.budget, scope, routed, true);
+  const measured = await measureAndConfirm(ctx, params, scope.allSelectors, scope.allSelectors);
+  if (!measured.ok) return { result: measured.result, broadAudit: prep.broadAudit };
+  const countErr = assertInstrumentedCount(ctx, measured.measurement, scopeDry.mutantCount);
+  if (countErr) return { result: countErr, broadAudit: prep.broadAudit };
+  const measurement = measured.measurement;
+  const { blocking, recorded } = evaluateChangedHunksMutants(measurement, new Set(scope.newFiles), addedByFile);
+  if (blocking.length > 0) {
+    const hasCritical = blocking.some((m) => m.critical !== undefined);
+    return {
+      result: {
+        gate: "G6",
+        status: "fail",
+        kind: hasCritical ? "critical-survivor" : "mutation-survivor",
+        reason: `G6: ${blocking.length} unresolved changed-hunk/new-file mutation survivor(s)`,
+        toolVersion: ctx.tools.stryker,
+        survivors: blocking.slice(0, 20).map(summarizeMutant),
+      },
+      quality: { lane: prep.lane, recorded, score: measurement.mutationScore },
+      broadAudit: prep.broadAudit,
+    };
+  }
+  let extraQuality: Record<string, unknown> | undefined;
+  if (full && prep.ratchet.candidateRatchet) {
+    const fullMeasured = await measureAndConfirm(ctx, params, full.allSelectors, full.allSelectors);
+    if (!fullMeasured.ok) return { result: fullMeasured.result, broadAudit: prep.broadAudit };
+    const fullCountErr = assertInstrumentedCount(ctx, fullMeasured.measurement, fullDryCount);
+    if (fullCountErr) return { result: fullCountErr, broadAudit: prep.broadAudit };
+    const critOutcome = checkWholeScopeCriticalFailures(ctx, prep, fullMeasured.measurement);
+    if (critOutcome) return critOutcome;
+    const floor = prep.ratchet.candidateRatchet.mutationScore;
+    if (fullMeasured.measurement.mutationScore < floor) {
+      return belowRatchetFloorOutcome(ctx, prep, fullMeasured.measurement.mutationScore, floor);
+    }
+    extraQuality = {
+      ratchetTightening: {
+        mutationScore: fullMeasured.measurement.mutationScore,
+        totalMutants: fullMeasured.measurement.totalMutants,
+        counts: fullMeasured.measurement.counts,
+      },
+    };
+  }
+  return finalizeBudgetOutcome(ctx, prep, routed.budget, {
+    scope,
+    score: measurement.mutationScore,
+    totalMutants: measurement.totalMutants,
+    dryRunMutants: routed.dryRunMutants,
+    controls: routed.controls,
+    recorded,
+    extraQuality,
+  });
+}
+
 async function runMeasuredLane(ctx: StageMutationContext, prep: MeasuredLanePrep): Promise<StageMutationOutcome> {
-  const scopePlan = await buildScopeContext(ctx, prep.lane);
-  prep.budget.recordPhase("startup", ctx.now().getTime() - prep.startupBegan);
+  if (prep.ratchet.proposed) {
+    return runWholeScopeRatchetVerification(ctx, prep, {
+      kind: "proposed",
+      proposed: prep.ratchet.proposed,
+      base: prep.ratchet.baseRatchet,
+    });
+  }
+  if (prep.lane !== "broad" && ctx.mutationPolicy.pullRequestSelection === "changed-hunks") {
+    return runChangedHunksLane(ctx, prep);
+  }
+  const scopePlan = await buildScopeContext(ctx, prep.lane, prep.ratchet.tightening);
+  recordStartupOnce(ctx, prep);
   const allSelectors = [...scopePlan.selectors, ...scopePlan.newFiles];
   if (allSelectors.length === 0) {
+    if (prep.ratchet.tightening) return emptyWholeScopeOutcome(ctx, prep);
     return {
       result: checkDeclaredNa(ctx, "no risk-affected product mutation scope; critical cases executed fresh"),
       broadAudit: prep.broadAudit,
     };
   }
-  const dryRes = await runDryRunCount(ctx, allSelectors, prep.budget);
-  if (!dryRes.ok) return { result: dryRes.result, broadAudit: prep.broadAudit };
-  const slowOutcome = validateSlowLaneIfNeeded(ctx, prep.lane, dryRes.mutantCount);
-  if (slowOutcome) return { result: slowOutcome, broadAudit: prep.broadAudit };
-  const routing = checkBudgetRouting(ctx, prep.lane, dryRes.mutantCount);
-  if (routing) {
-    const snap = prep.budget.checkStatus();
-    return {
-      result: routing,
-      quality: {
-        lane: prep.lane,
-        mutantCount: dryRes.mutantCount,
-        existingFiles: scopePlan.existingFiles,
-        existingSelectors: scopePlan.selectors,
-        newFiles: scopePlan.newFiles,
-        wallMs: snap.elapsedMs,
-        phases: snap.phases,
-      },
-      broadAudit: prep.broadAudit,
-    };
+  const scope: SelectedScopeInfo = {
+    existingFiles: scopePlan.existingFiles,
+    existingSelectors: scopePlan.selectors,
+    newFiles: scopePlan.newFiles,
+    allSelectors,
+    broadened: scopePlan.broadened,
+    broadenedReasons: scopePlan.broadenedReasons,
+  };
+  const routed = await runDryRunAndRoute(ctx, prep, scope);
+  if (!routed.ok) return routed.outcome;
+  const params = buildMeasurementParams(
+    prep,
+    routed.budget,
+    scope,
+    routed,
+    prep.lane === "broad" || prep.ratchet.tightening,
+  );
+  const measured = await executeAndCompareScope(ctx, params);
+  if (!measured.ok) return { result: measured.result, broadAudit: prep.broadAudit };
+  const measuredMatchesDryRun =
+    prep.compareBaseSha === ctx.evaluatedSha ||
+    scope.existingSelectors.every((selector, index) => selector === scope.existingFiles[index]);
+  if (measuredMatchesDryRun) {
+    const countErr = assertInstrumentedCount(ctx, measured, routed.dryRunMutants);
+    if (countErr) return { result: countErr, broadAudit: prep.broadAudit };
   }
-  return finalizeMeasuredLane(ctx, prep, scopePlan, dryRes.mutantCount);
+  let extraQuality: Record<string, unknown> | undefined;
+  if (prep.ratchet.tightening) {
+    const floor = (prep.ratchet.candidateRatchet as ParsedRatchetRecord).mutationScore;
+    if (measured.score < floor) return belowRatchetFloorOutcome(ctx, prep, measured.score, floor);
+    extraQuality = { ratchetTightening: { mutationScore: measured.score, totalMutants: measured.totalMutants } };
+  }
+  return finalizeBudgetOutcome(ctx, prep, routed.budget, {
+    scope,
+    score: measured.score,
+    totalMutants: measured.totalMutants,
+    dryRunMutants: routed.dryRunMutants,
+    controls: routed.controls,
+    extraQuality,
+  });
 }
 
 /** Runs the full G6 mutation gate pipeline (fresh criticals, scope, dry-run, fault controls, real Stryker, comparison). */
 export async function executeStageG6(ctx: StageMutationContext): Promise<StageMutationOutcome> {
   const lane: MutationLaneKind =
     ctx.stage === "nightly" || ctx.broadAudit ? "broad" : ctx.mutationLane === "slow" ? "slow" : "normal";
-  const budget = createMutationBudgetTracker(lane, () => ctx.now().getTime());
+  const ratchetRes = await inspectQualityRatchet("G6", { ...ctx, toolVersion: ctx.tools.stryker });
+  if (!ratchetRes.ok) return { result: ratchetRes.result };
+  const isWholeScopeRefresh = Boolean(ratchetRes.ratchet.proposed || ratchetRes.ratchet.tightening);
+  const budget = lane === "normal" ? undefined : createLaneBudget(lane, () => ctx.now().getTime(), isWholeScopeRefresh);
   const critBegan = ctx.now().getTime();
   const criticalRes = await executeFreshCriticalCases({
     root: ctx.scanRoot,
@@ -1019,10 +2017,12 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
     host: ctx.host,
     env: ctx.env,
   });
-  budget.recordPhase("controls", ctx.now().getTime() - critBegan);
+  const critMs = ctx.now().getTime() - critBegan;
+  if (budget) budget.recordPhase("controls", critMs);
   if (!criticalRes.ok) {
     return { result: { gate: "G6", status: "fail", kind: criticalRes.kind, reason: criticalRes.reason } };
   }
+  const prePhases = { controls: budget ? 0 : critMs, startup: 0, dryRun: 0 };
   const startupBegan = ctx.now().getTime();
   const faultControlsTriggered = shouldRerunFaultControls([...ctx.changedFiles], ctx.mutationPolicy.critical);
   let broadAudit: Record<string, unknown> | undefined;
@@ -1040,9 +2040,13 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
     ...loaded,
     lane,
     budget,
+    prePhases,
+    isWholeScopeRefresh,
     startupBegan,
+    startupRecorded: false,
     faultControlsTriggered,
     compareBaseSha,
+    ratchet: ratchetRes.ratchet,
     broadAudit,
   });
 }
