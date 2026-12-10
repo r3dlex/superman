@@ -1127,6 +1127,8 @@ Generation/activation fixtures must prove these ordered steps:
 - An approval going stale after a later push.
 - Stale prose being treated as authority.
 
+- **Review identity (operator decision 2026-12-09).** The operator added `glenn-the-frog` to `identity.approvers`: a separately held GitHub account whose token the agents hold for the review loop (approve, request changes, comment). Its exact-head `APPROVED` review satisfies §9.2 condition 3 and its `CHANGES_REQUESTED` blocks, exactly like a human approver's. This relaxes "an agent approving its own work" for the review loop by explicit operator decision: the agent identity (`r3dlex-superman-bot[bot]`) itself remains a non-approver and cannot approve; `audit`'s rules, including the rapid-approval heuristic and the merge-actor checks, apply to `glenn-the-frog` like any approver.
+
 **Accepted limits:** the checker is PR-owned, so tests and human review can miss weakened checker/test/reporting behavior; it is not an independent evaluator. Coverage and mutation remain bounded dynamic evidence: provenance authenticates a run/report, not every same-runtime counter, a strong oracle or general program correctness. Known fabrication, incomplete inventories and invalid evidence still block. Q32 retains this trust boundary and the existing identity/approval limits; it does not add an external admission publisher, authoring-identity redesign, broker or VM attestation. G5 full-corpus enforcement and conservative selection now replace the earlier accepted G5/Elixir omission policies (§5.4–5.7), without claiming perfect bug detection.
 
 **What is out of scope:** a compromised André account, or a malicious maintainer of Archgate or Pocock. Pinning reduces that risk but doesn't remove it.
@@ -1163,6 +1165,12 @@ Generation/activation fixtures must prove these ordered steps:
   - Stronger guarantee: it literally can't merge. Switch by changing `identity.agent` and running `superman doctor`; no code changes.
 - Both modes go through one `forge/identity.ts` interface (`token()`, `pushRemote()`, `prHead()`, `expectedAuthor()`), with fixture tests for each mode from M4.
 
+- **Review identity (operator decision 2026-12-09).** `glenn-the-frog` is an approver in `identity.approvers`, held separately from the agent identity:
+  - A GitHub account that is a `write` collaborator on `r3dlex/superman`; `write` is what GitHub requires to approve or request changes, and the operator accepts that it can also create non-protected branches.
+  - Credentials: a classic PAT (`repo`, `workflow`) exported as `GH_TOKEN_GLENN_THE_FROG` in `~/.zsh_exports`, with its own `GH_CONFIG_DIR` (`~/.config/superman-reviewer/gh`), never in the agent identity's config dir and never committed. Setup and usage live in `docs/agents/review-identity.md`.
+  - Agents use it for the review loop only: approve, request changes, comment and re-request review on PRs the agent identity authored. Pushing and opening PRs stay on the agent identity. A merge still runs through the `merge-ready` command, pressed by hand.
+  - `doctor` rules are unchanged: the review token must never appear in the agent identity's `gh auth status` or as `GH_TOKEN`/`GITHUB_TOKEN` in the agent environment.
+
 **`superman doctor` fails if any of these hold:**
 - User-token mode: `GET /user` returns an approver. App installation tokens do **not** support that endpoint; use JWT-authenticated `GET /app` and installation metadata plus paginated `GET /installation/repositories` instead (ADR 0005).
 - An independently supplied `GH_TOKEN`/`GITHUB_TOKEN` resolves to an approver or cannot be verified as the expected agent context; the key's identity alone does not prove another token's identity.
@@ -1178,6 +1186,7 @@ Generation/activation fixtures must prove these ordered steps:
 
 **Residual risk.** If the agent runs in André's own OS session, his gh token, keychain and SSH agent are reachable, and an agent could approve as André.
 - v0 decision: agents run on the same Mac and the same macOS user, with their own `GH_CONFIG_DIR` and `GH_TOKEN` holding only bot credentials, no SSH agent, and `doctor` refusing approver identities. André keeps his `gh` token fine-grained and short-lived and approves in the browser. Q32 retains this accepted limit; container/VM or authoring-identity hardening needs a separate decision and is not a promised delivery or prerequisite.
+- The review identity extends this accepted limit by operator decision: `GH_TOKEN_GLENN_THE_FROG` lives in the shared shell environment, so an agent in André's session could approve as `glenn-the-frog` — that is now an authorized action, not a detection failure. `audit`'s rapid-approval heuristic still flags API approvals submitted within N seconds of a push, `glenn-the-frog` included.
 - `doctor` can detect the obvious cases but can't prove isolation.
 - `audit` flags reviews submitted via the API by the approver within N seconds of the agent's push. This is a heuristic.
 
