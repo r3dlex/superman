@@ -1,10 +1,22 @@
+import { CODEGRAPH_PIN } from "../codegraph.ts";
 import { DENO_VERSION } from "./runtime.ts";
 
 /**
  * The initial reviewed lock. It records the exact pins the bootstrap already
  * uses; it contains no per-file skill hashes until `skills sync` runs.
  */
-export function lockTemplate(): string {
+export function lockTemplate(options?: { codegraph?: boolean }): string {
+  const tools: Record<string, string> = {
+    deno: DENO_VERSION,
+    archgate: "0.61.0",
+    tsrs: "0.20.1-ts7.1.0-beta",
+    biome: "2.6.4",
+    trivy: "0.76.1",
+    lefthook: "2.2.2",
+    ...(options?.codegraph ? { codegraph: CODEGRAPH_PIN.version } : {}),
+    node: "26",
+    pnpm: "12.16.1",
+  };
   const lock = {
     version: 1,
     pocock: {
@@ -17,16 +29,7 @@ export function lockTemplate(): string {
       version: "0.1.0",
       files: {},
     },
-    tools: {
-      deno: DENO_VERSION,
-      archgate: "0.61.0",
-      tsrs: "0.20.1-ts7.1.0-beta",
-      biome: "2.6.4",
-      trivy: "0.76.1",
-      lefthook: "2.2.2",
-      node: "26",
-      pnpm: "12.16.1",
-    },
+    tools,
   };
   return `${JSON.stringify(lock, null, 2)}\n`;
 }

@@ -3,6 +3,7 @@
 // the full local pre-PR/CI is blocked. The doctor never installs, repairs,
 // widens a grant or falls back to Node, and it never prints a credential.
 import { resolve } from "node:path";
+import { inspectCodegraphDoctor } from "./codegraphProbe.ts";
 import { loadConfigOrFail } from "./config.ts";
 import { type ExecHost, exec } from "./exec.ts";
 import { appKeyProblem, createIdentity, defaultHttp, type Http, IdentityError } from "./identity.ts";
@@ -414,18 +415,37 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
     }
   }
 
-  let receiptPath: string | undefined;
   const gitPath = await exec(
     ["git", "rev-parse", "--git-path", "superman/receipts"],
     { cwd, env, timeoutMs: TOOL_TIMEOUT_MS },
     host,
   );
   const head = await exec(["git", "rev-parse", "HEAD"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
-  if (gitPath.error || gitPath.status !== 0 || head.error || head.status !== 0) {
+  const headSha = !head.error && head.status === 0 ? head.stdout.trim() : undefined;
+
+  const codegraph = await inspectCodegraphDoctor({
+    cwd,
+    headSha,
+    lock,
+    env,
+    host,
+    now,
+    timeoutMs: TOOL_TIMEOUT_MS,
+  });
+  if (codegraph.configured) {
+    if (codegraph.warnings.length > 0) {
+      for (const warning of codegraph.warnings) unarmed("codegraph", warning);
+    } else {
+      tools.codegraph = codegraph.version as string;
+      pass("codegraph");
+    }
+  }
+
+  let receiptPath: string | undefined;
+  if (gitPath.error || gitPath.status !== 0 || !headSha) {
     fail("receipt", "cannot resolve the receipt location", true);
   } else {
     const directory = receiptDirectory(cwd, gitPath.stdout.trim());
-    const headSha = head.stdout.trim();
     receiptPath = resolve(directory, `doctor-${headSha}-${started}.json`);
     try {
       writeReceipt(receiptPath, {

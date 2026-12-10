@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 
 import type { ExecHost } from "../../src/exec.ts";
 
@@ -41,7 +41,14 @@ export function inheritedEnvironment(cwd: string): Record<string, string | undef
  * argv strings when a `record` array is passed.
  */
 export function nodeHost(record?: string[]): ExecHost {
-  type Options = { args: string[]; cwd?: string; env?: Record<string, string>; clearEnv?: boolean; detached?: boolean };
+  type Options = {
+    args: string[];
+    cwd?: string;
+    env?: Record<string, string>;
+    clearEnv?: boolean;
+    stdin?: "null" | "piped";
+    detached?: boolean;
+  };
   class Command {
     constructor(
       private readonly program: string,
@@ -54,17 +61,17 @@ export function nodeHost(record?: string[]): ExecHost {
       }
       const cwd = this.options.cwd ?? process.cwd();
       const env = this.options.clearEnv ? this.options.env : inheritedEnvironment(cwd);
-      const child = spawn(this.program, this.options.args, {
-        cwd: this.options.cwd,
-        env,
-        stdio: ["ignore", "pipe", "pipe"],
-        detached: this.options.detached ?? false,
-      });
+      const pipedStdin = this.options.stdin === "piped";
+      const spawnBase = { cwd: this.options.cwd, env, detached: this.options.detached ?? false };
+      const child = pipedStdin
+        ? spawn(this.program, this.options.args, { ...spawnBase, stdio: ["pipe", "pipe", "pipe"] })
+        : spawn(this.program, this.options.args, { ...spawnBase, stdio: ["ignore", "pipe", "pipe"] });
       const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
         child.on("close", (code, signal) => resolve({ code: code ?? 0, signal }));
       });
       return {
         pid: child.pid ?? -1,
+        ...(pipedStdin && child.stdin ? { stdin: Writable.toWeb(child.stdin) as WritableStream<Uint8Array> } : {}),
         stdout: Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
         stderr: Readable.toWeb(child.stderr) as ReadableStream<Uint8Array>,
         status,

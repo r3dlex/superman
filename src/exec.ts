@@ -9,6 +9,7 @@ const DEFAULT_MAX_BYTES = 1024 * 1024;
 export type ExecOptions = {
   cwd?: string;
   env?: Record<string, string | undefined>;
+  input?: string;
   timeoutMs?: number;
   maxBytes?: number;
   killSignal?: "SIGTERM" | "SIGKILL";
@@ -30,7 +31,7 @@ type CommandOptions = {
   cwd?: string;
   env?: Record<string, string>;
   clearEnv?: boolean;
-  stdin: "null";
+  stdin: "null" | "piped";
   stdout: "piped";
   stderr: "piped";
   detached: boolean;
@@ -38,6 +39,7 @@ type CommandOptions = {
 
 type Child = {
   pid: number;
+  stdin?: WritableStream<Uint8Array>;
   stdout: ReadableStream<Uint8Array>;
   stderr: ReadableStream<Uint8Array>;
   status: Promise<{ code: number; signal: string | null }>;
@@ -155,6 +157,19 @@ async function read(stream: ReadableStream<Uint8Array>, limit: number, overflow:
   return chunks.join("");
 }
 
+async function writeInput(stream: WritableStream<Uint8Array> | undefined, input: Uint8Array): Promise<void> {
+  if (!stream) return;
+  const writer = stream.getWriter();
+  try {
+    if (input.byteLength > 0) await writer.write(input);
+    await writer.close();
+  } catch {
+    // The child exited or closed stdin early; its status carries the outcome.
+  } finally {
+    writer.releaseLock();
+  }
+}
+
 async function run(
   argv: readonly string[],
   options: ExecOptions,
@@ -167,6 +182,10 @@ async function run(
   if (options.shell) throw new Error("a shell spawn is refused; pass an argv array");
   const environment = childEnvironment(options.env);
   const limit = options.maxBytes ?? DEFAULT_MAX_BYTES;
+  const inputBytes = options.input === undefined ? undefined : new TextEncoder().encode(options.input);
+  if (inputBytes !== undefined && inputBytes.byteLength > limit) {
+    throw new Error(`exec input exceeds maxBytes (${String(limit)})`);
+  }
   const killSignal = options.killSignal ?? "SIGTERM";
   const cwd = options.cwd === undefined ? undefined : resolve(options.cwd);
   let child: Child;
@@ -176,7 +195,7 @@ async function run(
       cwd,
       env: environment,
       clearEnv: environment !== undefined,
-      stdin: "null",
+      stdin: inputBytes === undefined ? "null" : "piped",
       stdout: "piped",
       stderr: "piped",
       detached,
@@ -194,6 +213,13 @@ async function run(
   let timedOut = false;
   let overflowed = false;
   const kill = () => {
+    if (detached && child.pid > 0) {
+      try {
+        host.kill(-child.pid, killSignal);
+      } catch {
+        // Process group may already have exited; child.kill below still runs.
+      }
+    }
     try {
       child.kill(killSignal);
     } catch {
@@ -206,7 +232,8 @@ async function run(
         kill();
       }, options.timeoutMs)
     : undefined;
-  const [stdout, stderr, status] = await Promise.all([
+  const [, stdout, stderr, status] = await Promise.all([
+    inputBytes === undefined ? Promise.resolve() : writeInput(child.stdin, inputBytes),
     read(child.stdout, limit, () => {
       overflowed = true;
       kill();
@@ -264,12 +291,15 @@ export async function runOwned(
   host: ExecHost = productHost(),
 ): Promise<ExecResult> {
   const result = await run(argv, { ...options, killSignal: options.killSignal ?? "SIGKILL" }, host, true);
-  if (result.pid !== undefined) {
+  const pid = result.pid ?? 0;
+  if (pid > 0) {
     try {
-      host.kill(-result.pid, "SIGKILL");
+      host.kill(-pid, "SIGKILL");
     } catch (error) {
-      const code = (error as { code?: string }).code;
-      if (code !== "ESRCH" && code !== "EPERM" && !isNotFound(error)) throw error;
+      const err = error as { code?: string; name?: string };
+      if (err.code !== "ESRCH" && err.code !== "EPERM" && err.name !== "PermissionDenied" && !isNotFound(error)) {
+        throw error;
+      }
     }
   }
   return result;

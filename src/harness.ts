@@ -389,7 +389,7 @@ export function buildClaudeSettings(
   };
 }
 
-function escapeTomlString(value: string): string {
+export function escapeTomlString(value: string): string {
   return JSON.stringify(value).slice(1, -1).replaceAll("\x7f", "\\u007f");
 }
 
@@ -440,13 +440,13 @@ function decodeTomlBasicStringBody(body: string): string {
   );
 }
 
-function readTomlBasicString(src: string, start: number): { value: string; next: number } {
+export function readTomlBasicString(src: string, start: number): { value: string; next: number } {
   const match = matchSticky(/"((?:[^"\\\n]|\\[^\n])*)"/uy, src, start);
   if (!match) tomlError("unterminated string");
   return { value: decodeTomlBasicStringBody(match[1] as string), next: start + match[0].length };
 }
 
-function readTomlLiteralString(src: string, start: number): { value: string; next: number } {
+export function readTomlLiteralString(src: string, start: number): { value: string; next: number } {
   const match = matchSticky(/'([^'\n]*)'/uy, src, start);
   if (!match) tomlError("unterminated string");
   return { value: match[1] as string, next: start + match[0].length };
@@ -498,7 +498,7 @@ function readTomlKeySegment(src: string, start: number): { key: string; next: nu
   return { key: bare[0], next: start + bare[0].length };
 }
 
-function readTomlDottedKey(src: string, start: number): { segments: string[]; next: number } {
+export function readTomlDottedKey(src: string, start: number): { segments: string[]; next: number } {
   let seg = readTomlKeySegment(src, skipInlineSpace(src, start));
   const segments = [seg.key];
   let pos = skipInlineSpace(src, seg.next);
@@ -544,23 +544,25 @@ function scanTomlComposite(src: string, start: number): number {
   tomlError("unbalanced brackets");
 }
 
-function scanTomlBareScalar(src: string, start: number): number {
+function scanTomlBareScalar(src: string, start: number): { valueEnd: number; stmtEnd: number } {
   const eol = skipToEol(src, start);
   const body = src.slice(start, eol).split("#")[0] as string;
   if (/["'[\]{}]/u.test(body)) tomlError("invalid bare value");
-  return eol;
+  return { valueEnd: start + body.length, stmtEnd: eol };
 }
 
-function scanTomlValue(src: string, start: number): number {
+function scanTomlValue(src: string, start: number): { valueEnd: number; stmtEnd: number } {
   const pos = skipInlineSpace(src, start);
   if (pos === src.length || src[pos] === "\n" || src[pos] === "#") tomlError("missing value");
   const ch = src[pos] as string;
-  if (src.startsWith('"""', pos)) return assertRestOfLineBlankOrComment(src, scanTomlMultilineBasic(src, pos));
-  if (src.startsWith("'''", pos)) return assertRestOfLineBlankOrComment(src, scanTomlMultilineLiteral(src, pos));
-  if (ch === '"') return assertRestOfLineBlankOrComment(src, readTomlBasicString(src, pos).next);
-  if (ch === "'") return assertRestOfLineBlankOrComment(src, readTomlLiteralString(src, pos).next);
-  if (ch === "[" || ch === "{") return assertRestOfLineBlankOrComment(src, scanTomlComposite(src, pos));
-  return scanTomlBareScalar(src, pos);
+  let valueEnd: number;
+  if (src.startsWith('"""', pos)) valueEnd = scanTomlMultilineBasic(src, pos);
+  else if (src.startsWith("'''", pos)) valueEnd = scanTomlMultilineLiteral(src, pos);
+  else if (ch === '"') valueEnd = readTomlBasicString(src, pos).next;
+  else if (ch === "'") valueEnd = readTomlLiteralString(src, pos).next;
+  else if (ch === "[" || ch === "{") valueEnd = scanTomlComposite(src, pos);
+  else return scanTomlBareScalar(src, pos);
+  return { valueEnd, stmtEnd: assertRestOfLineBlankOrComment(src, valueEnd) };
 }
 
 function isExactManagedKey(segments: readonly string[], targets: readonly (readonly string[])[]): boolean {
@@ -576,17 +578,22 @@ function keyOverlapsManaged(segments: readonly string[], targets: readonly (read
   });
 }
 
-function parseTomlHeaderStatement(
-  src: string,
-  first: number,
-  managedTargets: readonly (readonly string[])[],
-): { stmtEnd: number; segments: string[]; skipping: boolean } {
+function parseTomlHeader(src: string, first: number): { isArrayTable: boolean; segments: string[]; stmtEnd: number } {
   const isArrayTable = src[first + 1] === "[";
   const { segments, next } = readTomlDottedKey(src, first + (isArrayTable ? 2 : 1));
   const closePos = skipInlineSpace(src, next);
   const closeDelim = isArrayTable ? "]]" : "]";
   if (!src.startsWith(closeDelim, closePos)) tomlError("unterminated table header");
   const stmtEnd = assertRestOfLineBlankOrComment(src, closePos + closeDelim.length);
+  return { isArrayTable, segments, stmtEnd };
+}
+
+function parseTomlHeaderStatement(
+  src: string,
+  first: number,
+  managedTargets: readonly (readonly string[])[],
+): { stmtEnd: number; segments: string[]; skipping: boolean } {
+  const { isArrayTable, segments, stmtEnd } = parseTomlHeader(src, first);
   if (!isArrayTable && isExactManagedKey(segments, managedTargets)) {
     return { stmtEnd, segments, skipping: true };
   }
@@ -602,15 +609,20 @@ function collectLineStarts(src: string): number[] {
   return starts;
 }
 
+function parseTomlAssignment(src: string, first: number): { segments: string[]; rawValue: string; stmtEnd: number } {
+  const { segments, next } = readTomlDottedKey(src, first);
+  const eqPos = skipInlineSpace(src, next);
+  if (src[eqPos] !== "=") tomlError("expected '=' after key");
+  const { valueEnd, stmtEnd } = scanTomlValue(src, eqPos + 1);
+  return { segments, rawValue: src.slice(eqPos + 1, valueEnd).trim(), stmtEnd };
+}
+
 function scanTomlAssignment(
   src: string,
   first: number,
   state: { currentTable: readonly string[]; skipping: boolean; managedTargets: readonly (readonly string[])[] },
 ): number {
-  const { segments, next } = readTomlDottedKey(src, first);
-  const eqPos = skipInlineSpace(src, next);
-  if (src[eqPos] !== "=") tomlError("expected '=' after key");
-  const stmtEnd = scanTomlValue(src, eqPos + 1);
+  const { segments, stmtEnd } = parseTomlAssignment(src, first);
   if (!state.skipping && keyOverlapsManaged([...state.currentTable, ...segments], state.managedTargets)) {
     throw new SkillsFailure(
       `conflicting Codex config.toml definition for managed section: ${[...state.currentTable, ...segments].join(".")}`,
@@ -620,7 +632,81 @@ function scanTomlAssignment(
   return stmtEnd;
 }
 
-function stripManagedTomlSections(existingText: string, managedTargets: readonly (readonly string[])[]): string[] {
+export type TomlStatement =
+  | { kind: "table"; isArray: boolean; segments: string[] }
+  | { kind: "assignment"; segments: string[]; rawValue: string };
+
+export function parseTomlStatements(text: string): { statements: TomlStatement[]; error?: string } {
+  const src = text.replace(/^\uFEFF/u, "").replaceAll("\r\n", "\n");
+  const statements: TomlStatement[] = [];
+  let cursor = 0;
+  try {
+    for (const lineStart of collectLineStarts(src)) {
+      if (lineStart < cursor) continue;
+      const first = skipInlineSpace(src, lineStart);
+      if (first === src.length || src[first] === "\n" || src[first] === "#") continue;
+      if (src[first] === "[") {
+        const header = parseTomlHeader(src, first);
+        statements.push({ kind: "table", isArray: header.isArrayTable, segments: header.segments });
+        continue;
+      }
+      const assignment = parseTomlAssignment(src, first);
+      statements.push({ kind: "assignment", segments: assignment.segments, rawValue: assignment.rawValue });
+      cursor = assignment.stmtEnd + 1;
+    }
+  } catch (error) {
+    return { statements, error: (error as Error).message };
+  }
+  return { statements };
+}
+
+function skipTomlWsAndComments(src: string, start: number): number {
+  const match = matchSticky(/(?:[ \t\n]|#[^\n]*)*/uy, src, start) as RegExpExecArray;
+  return start + match[0].length;
+}
+
+function skipTomlInlineValue(src: string, start: number): number {
+  if (src.startsWith('"""', start)) return scanTomlMultilineBasic(src, start);
+  if (src.startsWith("'''", start)) return scanTomlMultilineLiteral(src, start);
+  const ch = src[start];
+  if (ch === '"') return readTomlBasicString(src, start).next;
+  if (ch === "'") return readTomlLiteralString(src, start).next;
+  if (ch === "[" || ch === "{") return scanTomlComposite(src, start);
+  const bare = matchSticky(/[^ \t\n,#}]+/uy, src, start);
+  if (!bare || /["'[\]{}=]/u.test(bare[0])) tomlError("invalid bare value");
+  return start + bare[0].length;
+}
+
+/** Returns decoded top-level first key segments of a TOML inline table, or undefined if unscannable. */
+export function scanTomlInlineTableTopKeys(raw: string): string[] | undefined {
+  if (!raw.startsWith("{")) return undefined;
+  const end = raw.length - 1;
+  const keys: string[] = [];
+  let pos = skipTomlWsAndComments(raw, 1);
+  try {
+    for (const _ch of raw) {
+      if (pos >= end) break;
+      const { segments, next } = readTomlDottedKey(raw, pos);
+      keys.push(segments[0]);
+      pos = skipTomlWsAndComments(raw, next);
+      if (raw[pos] !== "=") return undefined;
+      pos = skipTomlWsAndComments(raw, pos + 1);
+      pos = skipTomlWsAndComments(raw, skipTomlInlineValue(raw, pos));
+      if (pos === end) break;
+      if (raw[pos] !== ",") return undefined;
+      pos = skipTomlWsAndComments(raw, pos + 1);
+      if (pos === end) return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return keys;
+}
+
+export function stripManagedTomlSections(
+  existingText: string,
+  managedTargets: readonly (readonly string[])[],
+): string[] {
   const src = existingText.replace(/^\uFEFF/u, "").replaceAll("\r\n", "\n");
   const kept: string[] = [];
   let currentTable: string[] = [];
