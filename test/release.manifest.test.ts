@@ -570,6 +570,14 @@ test("loadReleasePolicy enforces Q23 capabilities, Q24 startup neutralization, a
       "forbidden flag rejected",
     ],
     [
+      "forbidden unstable family flag in isolationFlags",
+      (r: string) =>
+        mutateJson(r, ".superman/release/manifest.json", (m: Record<string, unknown>) => {
+          (m.compileRecipe as Record<string, unknown>).isolationFlags = ["--unstable-kv"];
+        }),
+      "forbidden flag rejected",
+    ],
+    [
       "compile env missing DENORT_BIN",
       (r: string) =>
         mutateJson(r, ".superman/release/manifest.json", (m: Record<string, unknown>) => {

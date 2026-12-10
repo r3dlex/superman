@@ -53,7 +53,9 @@ const MANDATORY_Q24_FORBIDDEN_ENV: readonly string[] = [
 ];
 
 function matchesForbiddenFlag(flag: string, forbidden: string): boolean {
-  return flag === forbidden || flag.startsWith(`${forbidden}=`);
+  // Match the flag, its `--flag=value` form, and family variants such as
+  // `--unstable-kv` for a forbidden `--unstable`.
+  return flag === forbidden || flag.startsWith(`${forbidden}=`) || flag.startsWith(`${forbidden}-`);
 }
 
 export function assertRuntimeEnvSafe(runtimeEnv: Record<string, unknown>): void {

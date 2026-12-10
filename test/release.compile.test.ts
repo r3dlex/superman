@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -454,7 +454,9 @@ test("validateCompileFlags and inspectEmbeddedCompileReport block forbidden flag
     "forbidden flag",
   );
 
-  // Verbatim real Deno 2.9.8 compile stderr (both ANSI-colored and NO_COLOR=1) parses cleanly with zero false positives.
+  // Representative Deno 2.9.8 compile stderr (ANSI-colored expanded tree plus a
+  // NO_COLOR report) parses cleanly with zero false positives. The captured real
+  // output immediately below is the ground truth; these shapes exercise the parser.
   const esc = String.fromCharCode(0x1b);
   const realDenoAnsiReport = [
     `${esc}[0m${esc}[32mCheck${esc}[0m src/main.ts`,
@@ -509,7 +511,20 @@ test("validateCompileFlags and inspectEmbeddedCompileReport block forbidden flag
   expect(noColorRes.lines).toContain("Embedded Files");
   expect(noColorRes.lines).toContain("├─ schema/* (24KB)");
 
-  // Hierarchical tree catches forbidden directories and nested forbidden files!
+  // Captured real Deno 2.9.8 output for this repository (regenerated with
+  // `deno compile --include schema src/main.ts`), including collapsed
+  // `commands/*` and `schema/*` directories. Zero false positives.
+  const capturedReal = readFileSync(join(REPO_ROOT, "test/fixtures/deno-2.9.8-embedded-files.txt"), "utf8");
+  const capturedRes = inspectEmbeddedCompileReport(capturedReal, policy);
+  expect(capturedRes.ok, capturedRes.violations.join("\n")).toBe(true);
+  expect(capturedRes.lines).toContain("Embedded Files");
+  expect(capturedRes.lines.some((line: string) => line.startsWith("└─┬ src"))).toBe(true);
+  expect(capturedRes.lines.some((line: string) => line.includes("commands/*"))).toBe(true);
+
+  // Expanded-tree compatibility cases. Real Deno 2.9.8 emits per-file lines for
+  // this repository graph but collapses large directories (e.g. `commands/*`), so
+  // a forbidden file hidden under a collapsed directory is not visible to this
+  // parser. auditCompileImportGraph runs before every compile and rejects it.
   for (const [label, tree] of [
     ["nested node_modules dir", "Embedded Files\nsuperman\n└─┬ node_modules (5MB)\n  └── pkg.js (1KB)\n"],
     ["nested test file in src", "Embedded Files\nsuperman\n└─┬ src (10KB)\n  └── foo.test.ts (1KB)\n"],
@@ -893,6 +908,11 @@ test("validateCompileFlags and inspectEmbeddedCompileReport block forbidden flag
       "direct require() call forbidden",
       { "src/main.ts": 'const x = require("vitest");\nexport default x;\n' },
       "require / createRequire is forbidden",
+    ],
+    [
+      "imported *.test.ts is outside the compile boundary",
+      { "src/main.ts": 'import "./leak.test.ts";\n', "src/leak.test.ts": "export const leak = 1;\n" },
+      "import escapes allowlisted src/*.ts boundary",
     ],
     [
       "TypeScript import-equals require forbidden",

@@ -242,6 +242,8 @@ function readPolicy(
   const denoVersion = text(deno?.version);
   const denoBinarySha256 = text(platform?.binarySha256);
   if (!denoVersion || !denoBinarySha256) throw new RuntimeProbeError("deno pin is missing from tool-assets.json");
+  // Compiled-binary admission stays inert until a release-time `superman`
+  // section is pinned into tool-assets.json (ticket 11); missing pins fail closed.
   const supermanRoot = asObject(root.superman);
   const supermanEntry =
     supermanRoot && text(supermanRoot.status) === "accepted" ? asObject(supermanRoot[platformName]) : undefined;
@@ -286,7 +288,7 @@ async function probeDeno(
   } catch {
     throw new RuntimeProbeError(denoBin ? "deno runtime identity probe failed" : "SUPERMAN_DENO_BIN is not set");
   }
-  if (identity.standalone === true && Boolean(policy.compiledBinarySha256)) {
+  if (identity.standalone === true && policy.compiledBinarySha256) {
     observed.mainModule = identity.mainModule;
     observed.execPath = identity.execPath;
     observed.standalone = true;
