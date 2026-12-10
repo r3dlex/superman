@@ -7,8 +7,12 @@ superman separates human approval, automated checks and their evidence for agent
 ### People and identities
 
 **Approver**:
-A designated human account authorized to review, approve the exact proposed head and merge agent-authored PRs.
-_Avoid_: owner, reviewer bot, human-in-the-loop account
+A designated account authorized to review, approve the exact proposed head and merge agent-authored PRs. Human by default; the review identity (below) may also be one, by operator decision.
+_Avoid_: owner, human-in-the-loop account
+
+**Review identity**:
+A separately held GitHub account whose token agents use for the review loop: approve, request changes and comment on PRs the agent identity authored. Whether its approvals satisfy the merge gate is an operator decision recorded in the spec (§9.3).
+_Avoid_: bot account (ambiguous with the agent identity), reviewer bot
 
 **Agent identity**:
 The non-approver identity under which agents author commits and open PRs. It may be an App bot or a fork-based machine-user.
