@@ -410,24 +410,30 @@ export async function inspectQualityRatchet(
       params.toolVersion,
     );
   }
-  if ((baseState.status === "ok" || baseState.status === "empty-profiles") && candState.status === "missing") {
+  if (baseState.status !== "missing" && candState.status === "missing") {
     return failRatchetPolicy(gate, "superman.ratchet.json cannot be deleted once recorded", params.toolVersion);
+  }
+  if (baseState.status !== "empty-profiles" && candState.status === "empty-profiles") {
+    return failRatchetPolicy(
+      gate,
+      baseState.status === "ok"
+        ? "candidate superman.ratchet.json removes recorded product baseline; Gate 1 baseline refresh required"
+        : "candidate superman.ratchet.json must record a product baseline on initialization",
+      params.toolVersion,
+    );
+  }
+  if (candState.status !== "ok") {
+    return { ok: true, ratchet: { tightening: false } };
   }
   const baseRatchet = baseState.record;
   const candidateRatchet = candState.record;
-  const candidateHasJscpdPct = candState.hasJscpdPct ?? false;
-  if (!baseRatchet && !candidateRatchet) {
-    return { ok: true, ratchet: { tightening: false } };
-  }
+  const candidateHasJscpdPct = candState.hasJscpdPct;
   const hashRes = await computeCanonicalQualityInputsHash(params);
   if (!hashRes.ok) return failRatchetPolicy(gate, hashRes.reason, params.toolVersion);
   const actualHash = hashRes.hash;
   const specKind = SPEC_BRANCH.test(params.branch ?? "");
   const isInit = baseRatchet === undefined;
-  const isRefresh =
-    baseRatchet !== undefined &&
-    candidateRatchet !== undefined &&
-    candidateRatchet.qualityInputsHash !== baseRatchet.qualityInputsHash;
+  const isRefresh = baseRatchet !== undefined && candidateRatchet.qualityInputsHash !== baseRatchet.qualityInputsHash;
   const proposed = isInit || isRefresh ? candidateRatchet : undefined;
   if (proposed && !specKind) {
     return failRatchetPolicy(
@@ -457,26 +463,31 @@ export async function inspectQualityRatchet(
       params.toolVersion,
     );
   }
-  if (!proposed && baseRatchet && candidateRatchet) {
-    if (gate === "G6" && candidateRatchet.mutationScore < baseRatchet.mutationScore) {
+  if (!proposed) {
+    const approvedBase = baseRatchet as ParsedRatchetRecord;
+    if (gate === "G6" && candidateRatchet.mutationScore < approvedBase.mutationScore) {
       return failRatchetPolicy(
         gate,
-        `candidate baseline mutationScore ${candidateRatchet.mutationScore} lowers approved floor ${baseRatchet.mutationScore}; Gate 1 baseline refresh required`,
+        `candidate baseline mutationScore ${candidateRatchet.mutationScore} lowers approved floor ${approvedBase.mutationScore}; Gate 1 baseline refresh required`,
         params.toolVersion,
       );
     }
-    if (gate === "G5" && candidateHasJscpdPct && candidateRatchet.jscpdPct > baseRatchet.jscpdPct) {
+    if (gate === "G5" && baseState.hasJscpdPct && !candidateHasJscpdPct) {
       return failRatchetPolicy(
         gate,
-        `candidate baseline jscpdPct ${candidateRatchet.jscpdPct} raises approved floor ${baseRatchet.jscpdPct}; Gate 1 baseline refresh required`,
+        "candidate superman.ratchet.json removes recorded jscpdPct baseline; Gate 1 baseline refresh required",
+        params.toolVersion,
+      );
+    }
+    if (gate === "G5" && candidateHasJscpdPct && candidateRatchet.jscpdPct > approvedBase.jscpdPct) {
+      return failRatchetPolicy(
+        gate,
+        `candidate baseline jscpdPct ${candidateRatchet.jscpdPct} raises approved floor ${approvedBase.jscpdPct}; Gate 1 baseline refresh required`,
         params.toolVersion,
       );
     }
   }
-  const tightening =
-    !proposed &&
-    candidateRatchet !== undefined &&
-    candidateRatchet.mutationScore > (baseRatchet as ParsedRatchetRecord).mutationScore;
+  const tightening = !proposed && candidateRatchet.mutationScore > (baseRatchet as ParsedRatchetRecord).mutationScore;
   return {
     ok: true,
     ratchet: {
@@ -1106,7 +1117,7 @@ function validateSlowLaneIfNeeded(
   return entry.ok ? undefined : { gate: "G6", status: "fail", kind: entry.kind, reason: entry.reason };
 }
 
-async function buildScopeContext(ctx: StageMutationContext, lane: MutationLaneKind) {
+async function buildScopeContext(ctx: StageMutationContext, lane: MutationLaneKind, forceBroaden: boolean) {
   const inScopeBase = ctx.baseFiles.filter((f) => matchesAny(ctx.mutationPolicy.scope, f));
   const inScopeCand = ctx.candidateFiles.filter((f) => matchesAny(ctx.mutationPolicy.scope, f));
   const addedLinesByFile: Record<string, number[]> = {};
@@ -1119,10 +1130,11 @@ async function buildScopeContext(ctx: StageMutationContext, lane: MutationLaneKi
       if (existsSync(full)) sourceByFile[file] = readFileSync(full, "utf8");
     }
   }
+  const changedPaths = forceBroaden ? [...ctx.changedFiles, "superman.ratchet.json"] : [...ctx.changedFiles];
   return selectRiskAffectedMutationScope({
     baseFiles: inScopeBase,
     candidateFiles: inScopeCand,
-    changedPaths: [...ctx.changedFiles],
+    changedPaths,
     lane,
     criticalModules: ctx.mutationPolicy.critical.map((c) => ({ module: c.module, case: c.case })),
     addedLinesByFile,
@@ -1928,7 +1940,7 @@ async function runChangedHunksLane(ctx: StageMutationContext, prep: MeasuredLane
 }
 
 async function runMeasuredLane(ctx: StageMutationContext, prep: MeasuredLanePrep): Promise<StageMutationOutcome> {
-  if (prep.lane !== "broad" && prep.ratchet.proposed) {
+  if (prep.ratchet.proposed) {
     return runWholeScopeRatchetVerification(ctx, prep, {
       kind: "proposed",
       proposed: prep.ratchet.proposed,
@@ -1938,16 +1950,11 @@ async function runMeasuredLane(ctx: StageMutationContext, prep: MeasuredLanePrep
   if (prep.lane !== "broad" && ctx.mutationPolicy.pullRequestSelection === "changed-hunks") {
     return runChangedHunksLane(ctx, prep);
   }
-  const scopePlan = await buildScopeContext(ctx, prep.lane);
+  const scopePlan = await buildScopeContext(ctx, prep.lane, prep.ratchet.tightening);
   recordStartupOnce(ctx, prep);
   const allSelectors = [...scopePlan.selectors, ...scopePlan.newFiles];
   if (allSelectors.length === 0) {
-    if (prep.lane !== "broad" && prep.ratchet.tightening) {
-      return runWholeScopeRatchetVerification(ctx, prep, {
-        kind: "tightening",
-        floor: (prep.ratchet.candidateRatchet as ParsedRatchetRecord).mutationScore,
-      });
-    }
+    if (prep.ratchet.tightening) return emptyWholeScopeOutcome(ctx, prep);
     return {
       result: checkDeclaredNa(ctx, "no risk-affected product mutation scope; critical cases executed fresh"),
       broadAudit: prep.broadAudit,
@@ -1963,7 +1970,13 @@ async function runMeasuredLane(ctx: StageMutationContext, prep: MeasuredLanePrep
   };
   const routed = await runDryRunAndRoute(ctx, prep, scope);
   if (!routed.ok) return routed.outcome;
-  const params = buildMeasurementParams(prep, routed.budget, scope, routed, prep.lane === "broad");
+  const params = buildMeasurementParams(
+    prep,
+    routed.budget,
+    scope,
+    routed,
+    prep.lane === "broad" || prep.ratchet.tightening,
+  );
   const measured = await executeAndCompareScope(ctx, params);
   if (!measured.ok) return { result: measured.result, broadAudit: prep.broadAudit };
   const measuredMatchesDryRun =
@@ -1973,12 +1986,19 @@ async function runMeasuredLane(ctx: StageMutationContext, prep: MeasuredLanePrep
     const countErr = assertInstrumentedCount(ctx, measured, routed.dryRunMutants);
     if (countErr) return { result: countErr, broadAudit: prep.broadAudit };
   }
+  let extraQuality: Record<string, unknown> | undefined;
+  if (prep.ratchet.tightening) {
+    const floor = (prep.ratchet.candidateRatchet as ParsedRatchetRecord).mutationScore;
+    if (measured.score < floor) return belowRatchetFloorOutcome(ctx, prep, measured.score, floor);
+    extraQuality = { ratchetTightening: { mutationScore: measured.score, totalMutants: measured.totalMutants } };
+  }
   return finalizeBudgetOutcome(ctx, prep, routed.budget, {
     scope,
     score: measured.score,
     totalMutants: measured.totalMutants,
     dryRunMutants: routed.dryRunMutants,
     controls: routed.controls,
+    extraQuality,
   });
 }
 

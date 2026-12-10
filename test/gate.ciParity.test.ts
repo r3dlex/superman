@@ -5631,17 +5631,57 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     const diskOk = await inspectBase("G6", { base: validInit, cand: undefined, "stryker.config.json": strykerCfg });
     expect(diskOk.ok).toBe(true);
     rmSync(join(dir, "superman.ratchet.json"));
-    // Base ok + cand empty-profiles (426, 437, 487)
+    // Base ok + cand empty-profiles MUST fail closed (never drop a recorded product baseline!)
     const empCand = await inspectBase("G6", {
       base: validInit,
       cand: JSON.stringify({ version: 1, profiles: {} }),
       "stryker.config.json": strykerCfg,
     });
-    expect(empCand.ok).toBe(true);
-    if (empCand.ok) {
-      expect(empCand.ratchet.candidateHasJscpdPct).toBe(false);
-      expect(empCand.ratchet.tightening).toBe(false);
+    expect(empCand.ok).toBe(false);
+    if (!empCand.ok) {
+      expect(empCand.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+      expect(empCand.result.reason).toContain("removes recorded product baseline");
     }
+    // Base missing + cand empty-profiles MUST fail closed (never accept empty profiles on initialization!)
+    const initEmpCand = await inspectBase(
+      "G6",
+      {
+        base: undefined,
+        cand: JSON.stringify({ version: 1, profiles: {} }),
+        "stryker.config.json": strykerCfg,
+      },
+      { branch: "spec/init-empty" },
+    );
+    expect(initEmpCand.ok).toBe(false);
+    if (!initEmpCand.ok) {
+      expect(initEmpCand.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+      expect(initEmpCand.result.reason).toContain("must record a product baseline on initialization");
+    }
+    // Base ok (with jscpdPct) + cand M05 product profile dropping jscpdPct: G5 fails closed, G6 isolated
+    const dropJscpdG5 = await inspectBase("G5", {
+      base: validInit,
+      cand: m05Base(false),
+      "stryker.config.json": strykerCfg,
+    });
+    expect(dropJscpdG5.ok).toBe(false);
+    if (!dropJscpdG5.ok) {
+      expect(dropJscpdG5.result).toMatchObject({ gate: "G5", status: "fail", kind: "policy-refusal" });
+      expect(dropJscpdG5.result.reason).toContain("removes recorded jscpdPct baseline");
+    }
+    const dropJscpdG6 = await inspectBase("G6", {
+      base: validInit,
+      cand: m05Base(false),
+      "stryker.config.json": strykerCfg,
+    });
+    expect(dropJscpdG6.ok).toBe(true);
+    // Base empty-profiles + cand empty-profiles stays valid (uninitialized M05 file unchanged)
+    const bothEmp = await inspectBase("G6", {
+      base: JSON.stringify({ version: 1, profiles: {} }),
+      cand: JSON.stringify({ version: 1, profiles: {} }),
+      "stryker.config.json": strykerCfg,
+    });
+    expect(bothEmp.ok).toBe(true);
+    if (bothEmp.ok) expect(bothEmp.ratchet).toEqual({ tightening: false });
     // G5 vs G6 monotonicity isolation (469, 476)
     const lowerMut = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: minHash });
     const higherDup = JSON.stringify({ jscpdPct: 5, mutationScore: 90, qualityInputsHash: minHash });
@@ -6421,7 +6461,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       materializeBaseSnapshot: async () => dir,
     });
     expect(normalOmitFail.result).toMatchObject({ status: "fail", kind: "incomplete-report" });
-    // Nightly broad with EMPTY src/ scope + tightened ratchet -> returns declared n/a (kills 1956 prep.lane !== "broad"!)
+    // Nightly broad with EMPTY src/ scope + tightened ratchet MUST fail closed (never n/a!)
     const nightlyEmptyHash = makeHash([blobId("stryker.config.json", strykerCfg)], { selection: "risk-affected" });
     const nightlyEmptyBase = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: nightlyEmptyHash });
     const nightlyEmptyCand = JSON.stringify({ jscpdPct: 0, mutationScore: 95, qualityInputsHash: nightlyEmptyHash });
@@ -6459,7 +6499,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       },
       readUnifiedDiff: async () => undefined,
     });
-    expect(nightlyEmpty.result.status, nightlyEmpty.result.reason).toBe("n/a");
+    expect(nightlyEmpty.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(nightlyEmpty.result.reason).toContain("empty source scope");
     // 1981-1983: mixed whole-file ("src/a.ts") + range ("src/b.ts:1:1-3:2") selectors with dryCount=1 and measured=2 -> PASSES (kills .every -> .some, true, etc.!)
     const mixedRangeHost = responderHost([
       [
@@ -6597,7 +6638,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(measuredSlowRes.result.status, measuredSlowRes.result.reason).toBe("pass");
     expect(measuredSlowRes.quality?.phases).toMatchObject({ startup: 250, dryRun: 300 });
 
-    // CI g6-slow #6 (L1933 prep.lane !== "broad" && prep.ratchet.proposed): broad lane skips proposed verification
+    // Broad lane on spec/* with proposed baseline MUST verify forged score (never skip proposed verification!)
     const broadPropHost = responderHost([
       [
         ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
@@ -6612,17 +6653,27 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         },
       ],
     ]);
+    const broadPropHash = makeHash([blobId("stryker.config.json", strykerCfg)], {
+      scope: ["src/**/*.ts"],
+      selection: "changed-files",
+    });
     const broadPropBase = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: "e".repeat(64) });
-    const broadPropCand = JSON.stringify({
+    const broadPropForgedCand = JSON.stringify({
       jscpdPct: 0,
       mutationScore: 50,
-      qualityInputsHash: makeHash([blobId("stryker.config.json", strykerCfg)], {
-        scope: ["src/**/*.ts"],
-        selection: "changed-files",
-      }),
+      qualityInputsHash: broadPropHash,
       decision: "gate1.md#1",
     });
-    const broadPropRes = await executeStageG6({
+    const broadPropMatchingCand = JSON.stringify({
+      jscpdPct: 0,
+      mutationScore: 100,
+      qualityInputsHash: broadPropHash,
+      decision: "gate1.md#1",
+    });
+    const makeBroadPropCtx = (
+      candBlob: string,
+      overrides: Partial<StageMutationContext> = {},
+    ): StageMutationContext => ({
       root: dir,
       scanRoot: dir,
       stage: "ci",
@@ -6645,14 +6696,20 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       now: FIXED_NOW,
       readGitBlob: async (sha, p) => {
         if (p === "stryker.config.json") return strykerCfg;
-        if (p === "superman.ratchet.json") return sha === BASE ? broadPropBase : broadPropCand;
+        if (p === "superman.ratchet.json") return sha === BASE ? broadPropBase : candBlob;
         return undefined;
       },
       readUnifiedDiff: async () => undefined,
       materializeBaseSnapshot: async () => dir,
+      ...overrides,
     });
-    expect(broadPropRes.result.status, broadPropRes.result.reason).toBe("pass");
-    expect(broadPropRes.quality?.score).toBe(100);
+    const broadPropForgedRes = await executeStageG6(makeBroadPropCtx(broadPropForgedCand));
+    expect(broadPropForgedRes.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(broadPropForgedRes.result.reason).toContain("forged baseline metric");
+    const broadPropMatchRes = await executeStageG6(makeBroadPropCtx(broadPropMatchingCand));
+    expect(broadPropMatchRes.result.status, broadPropMatchRes.result.reason).toBe("pass");
+    expect(broadPropMatchRes.quality?.score).toBe(100);
+    expect(broadPropMatchRes.quality?.floor).toEqual({ from: 80, to: 100, decision: "gate1.md#1" });
   });
 
   test("Blocker #1 & Bug #2: sanitizes CI/Git env vars for child Vitest/Stryker/critical cases and runs pre-pr G2 in repo root", async () => {
@@ -6999,5 +7056,327 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     expect(prePrG2.code, prePrG2.stderr).toBe(0);
     expect(prePrVitestCwd).toBe(prePrRepo);
+  });
+
+  test("Fail-closed parity regressions: empty-profiles candidate bypass, broadAudit forged proposed/tightening, and risk-affected whole-scope tightening", async () => {
+    const dir = makeDir();
+    const srcA = "export function a(x: number): number {\n  return x + 1;\n}\n";
+    const srcB = "export function b(x: number): number {\n  return x + 2;\n}\n";
+    const srcEmpty = "export type OnlyType = string;\n";
+    writeFile(dir, "src/a.ts", srcA);
+    writeFile(dir, "src/b.ts", srcB);
+    writeFile(dir, "src/empty.ts", srcEmpty);
+    const strykerCfg = JSON.stringify({ testRunner: "vitest", incremental: false, mutator: { excludedMutations: [] } });
+    writeFile(dir, "stryker.config.json", strykerCfg);
+    const BASE = "1".repeat(40);
+    const HEAD = "2".repeat(40);
+    const blobId = (path: string, text: string): [string, string] => {
+      const b = Buffer.from(text, "utf8");
+      const oid = createHash("sha1").update(`blob ${b.length}\0`).update(b).digest("hex");
+      return [path, `100644 blob ${oid}\t${path}\0`];
+    };
+    const computeHash = (selection: string) =>
+      createHash("sha256")
+        .update(
+          JSON.stringify({
+            schema: "superman.bootstrap-quality/3",
+            tools: { stryker: "10.1.1" },
+            policies: [blobId("stryker.config.json", strykerCfg)],
+            scopes: {
+              duplication: ["src/**/*.ts"],
+              mutation: ["src/**/*.ts"],
+              pullRequest: ["src/**/*.ts"],
+              pullRequestSelection: selection,
+            },
+            execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
+            critical: [],
+            checker: "superman-cli",
+            snapshotRunner: "superman-cli",
+          }),
+        )
+        .digest("hex");
+    const riskHash = computeHash("risk-affected");
+    const changedHash = computeHash("changed-files");
+    const mkMutant = (id: string, status: "Killed" | "Survived") => ({
+      id,
+      mutatorName: "ArithmeticOperator",
+      replacement: "x - 1",
+      location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
+      status,
+      ...(status === "Killed" ? { killedBy: ["t1"] } : {}),
+      testsCompleted: 1,
+    });
+    const writeReport = (
+      cwd: string,
+      sels: string[],
+      files: Record<string, { source: string; mutants: Record<string, unknown>[] }>,
+    ) => {
+      writeFile(
+        cwd,
+        ".superman-ci/mutation.json",
+        JSON.stringify({
+          schemaVersion: "1.0",
+          framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+          projectRoot: realpathSync(cwd),
+          thresholds: { high: 80, low: 60, break: null },
+          config: {
+            inPlace: true,
+            force: true,
+            incremental: false,
+            dryRunOnly: false,
+            testRunner: "vitest",
+            mutate: sels,
+            mutator: { excludedMutations: [] },
+          },
+          testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "kills" }] } },
+          files: Object.fromEntries(Object.entries(files).map(([f, data]) => [f, { language: "typescript", ...data }])),
+        }),
+      );
+    };
+
+    // 1. Empty-profiles candidate bypass fails closed end-to-end in executeStageG6 without running Stryker
+    const broadProfileObj = {
+      profile: "broad",
+      engine: "stryker",
+      scope: "src/**/*.ts",
+      lane: "broad",
+      qualityInputsHash: riskHash,
+      sourceDigest: createHash("sha256")
+        .update(JSON.stringify({ "src/a.ts": createHash("sha256").update(srcA).digest("hex") }))
+        .digest("hex"),
+      files: { "src/a.ts": createHash("sha256").update(srcA).digest("hex") },
+      mutationScore: 100,
+      jscpdPct: 0,
+      counts: {
+        Killed: 1,
+        Survived: 0,
+        NoCoverage: 0,
+        Timeout: 0,
+        RuntimeError: 0,
+        CompileError: 0,
+        Ignored: 0,
+        Pending: 0,
+        totalMutants: 1,
+      },
+      receiptRef: {
+        receiptDigest: "a".repeat(64),
+        verdict: "pass",
+        inputIntegrityStatus: "pass",
+        gateStatus: "pass",
+        reportPresent: true,
+      },
+      dispositions: [],
+    };
+    const recordedBase = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: riskHash });
+    let strykerSpawned = false;
+    const guardHost = responderHost([
+      [
+        ({ args }) => args.includes("stryker"),
+        () => {
+          strykerSpawned = true;
+          return { stdout: "" };
+        },
+      ],
+    ]);
+    for (const [label, branch, candBlob] of [
+      ["ticket empty profiles", "ticket/demo-01", JSON.stringify({ version: 1, profiles: {} })],
+      ["spec empty profiles", "spec/drop-baseline", JSON.stringify({ version: 1, profiles: {} })],
+      [
+        "spec broad-only without product",
+        "spec/drop-product",
+        JSON.stringify({ version: 1, profiles: { broad: broadProfileObj } }),
+      ],
+    ] as const) {
+      const res = await executeStageG6({
+        root: dir,
+        scanRoot: dir,
+        stage: "ci",
+        leg: "linux-x64",
+        branch,
+        baseSha: BASE,
+        headSha: HEAD,
+        testedMergeSha: HEAD,
+        evaluatedSha: HEAD,
+        baseFiles: ["src/a.ts", "stryker.config.json", "superman.ratchet.json"],
+        candidateFiles: ["src/a.ts", "stryker.config.json", "superman.ratchet.json"],
+        changedFiles: ["superman.ratchet.json"],
+        policyInputs: ["stryker.config.json"],
+        tools: { stryker: "10.1.1" },
+        mutationPolicy: { scope: ["src/**/*.ts"], pullRequestSelection: "risk-affected", budget: 40, critical: [] },
+        gateDeclarations: [],
+        host: guardHost.host,
+        env: {},
+        now: FIXED_NOW,
+        readGitBlob: async (sha, p) => {
+          if (p === "stryker.config.json") return strykerCfg;
+          if (p === "superman.ratchet.json") return sha === BASE ? recordedBase : candBlob;
+          return undefined;
+        },
+        readUnifiedDiff: async () => undefined,
+      });
+      expect(res.result, label).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+      expect(res.result.reason, label).toContain("removes recorded product baseline");
+    }
+    expect(strykerSpawned).toBe(false);
+
+    // 2. Broad lane + spec/* proposed baseline with EMPTY source scope fails closed
+    const proposedInit = JSON.stringify({
+      jscpdPct: 0,
+      mutationScore: 100,
+      qualityInputsHash: changedHash,
+      decision: "gate1.md#1",
+    });
+    const broadEmptyProposed = await executeStageG6({
+      root: dir,
+      scanRoot: dir,
+      stage: "ci",
+      leg: "linux-x64",
+      branch: "spec/init-empty-scope",
+      broadAudit: true,
+      baseSha: BASE,
+      headSha: HEAD,
+      testedMergeSha: HEAD,
+      evaluatedSha: HEAD,
+      baseFiles: ["stryker.config.json"],
+      candidateFiles: ["stryker.config.json", "superman.ratchet.json"],
+      changedFiles: ["superman.ratchet.json"],
+      policyInputs: ["stryker.config.json"],
+      tools: { stryker: "10.1.1" },
+      mutationPolicy: { scope: ["src/**/*.ts"], critical: [] },
+      gateDeclarations: [],
+      host: guardHost.host,
+      env: {},
+      now: FIXED_NOW,
+      readGitBlob: async (sha, p) => {
+        if (p === "stryker.config.json") return strykerCfg;
+        if (p === "superman.ratchet.json") return sha === BASE ? undefined : proposedInit;
+        return undefined;
+      },
+      readUnifiedDiff: async () => undefined,
+    });
+    expect(broadEmptyProposed.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(broadEmptyProposed.result.reason).toContain("empty source scope");
+
+    // 3. Broad lane (broadAudit: true) + tightened ratchet (80 -> 95) rejects forged score (50 < 95) and passes exact boundary (100 >= 100)
+    let bStatus: "Killed" | "Survived" = "Survived";
+    const twoFileHost = responderHost([
+      [
+        ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
+        (call) => {
+          const sels = call.args[call.args.indexOf("--mutate") + 1].split(",");
+          const count = sels.filter((s) => s !== "src/empty.ts").length;
+          return { stdout: `Instrumented ${count} source file(s) with ${count} mutant(s)\n` };
+        },
+      ],
+      [
+        ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
+        (call) => {
+          const sels = call.args[call.args.indexOf("--mutate") + 1].split(",");
+          const files: Record<string, { source: string; mutants: Record<string, unknown>[] }> = {};
+          if (sels.includes("src/a.ts")) files["src/a.ts"] = { source: srcA, mutants: [mkMutant("m1", "Killed")] };
+          if (sels.includes("src/b.ts")) files["src/b.ts"] = { source: srcB, mutants: [mkMutant("m2", bStatus)] };
+          writeReport(call.cwd ?? dir, sels, files);
+          return { stdout: "ok\n" };
+        },
+      ],
+    ]);
+    const tight95 = JSON.stringify({ jscpdPct: 0, mutationScore: 95, qualityInputsHash: riskHash });
+    const tight100 = JSON.stringify({ jscpdPct: 0, mutationScore: 100, qualityInputsHash: riskHash });
+    const broadTightFail = await executeStageG6({
+      root: dir,
+      scanRoot: dir,
+      stage: "ci",
+      leg: "linux-x64",
+      branch: "ticket/demo-01",
+      broadAudit: true,
+      baseSha: BASE,
+      headSha: HEAD,
+      testedMergeSha: HEAD,
+      evaluatedSha: HEAD,
+      baseFiles: ["src/a.ts", "src/b.ts", "stryker.config.json", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "src/b.ts", "stryker.config.json", "superman.ratchet.json"],
+      changedFiles: ["src/a.ts", "superman.ratchet.json"],
+      policyInputs: ["stryker.config.json"],
+      tools: { stryker: "10.1.1" },
+      mutationPolicy: { scope: ["src/**/*.ts"], pullRequestSelection: "risk-affected", budget: 40, critical: [] },
+      gateDeclarations: [],
+      host: twoFileHost.host,
+      env: {},
+      now: FIXED_NOW,
+      readGitBlob: async (sha, p) => {
+        if (p === "stryker.config.json") return strykerCfg;
+        if (p === "superman.ratchet.json") return sha === BASE ? recordedBase : tight95;
+        return undefined;
+      },
+      readUnifiedDiff: async () => undefined,
+      materializeBaseSnapshot: async () => dir,
+    });
+    expect(broadTightFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(broadTightFail.result.reason).toContain("is below proposed 95");
+
+    // 4. Normal risk-affected lane with tightened ratchet (80 -> 95) broadens to whole scope even when superman.ratchet.json is omitted from changedFiles, catching 50% < 95%
+    const riskTightFail = await executeStageG6({
+      root: dir,
+      scanRoot: dir,
+      stage: "ci",
+      leg: "linux-x64",
+      branch: "ticket/demo-01",
+      baseSha: BASE,
+      headSha: HEAD,
+      testedMergeSha: HEAD,
+      evaluatedSha: HEAD,
+      baseFiles: ["src/a.ts", "src/b.ts", "stryker.config.json", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "src/b.ts", "stryker.config.json", "superman.ratchet.json"],
+      changedFiles: ["src/a.ts"],
+      policyInputs: ["stryker.config.json"],
+      tools: { stryker: "10.1.1" },
+      mutationPolicy: { scope: ["src/**/*.ts"], pullRequestSelection: "risk-affected", budget: 40, critical: [] },
+      gateDeclarations: [],
+      host: twoFileHost.host,
+      env: {},
+      now: FIXED_NOW,
+      readGitBlob: async (sha, p) => {
+        if (p === "stryker.config.json") return strykerCfg;
+        if (p === "superman.ratchet.json") return sha === BASE ? recordedBase : tight95;
+        return undefined;
+      },
+      readUnifiedDiff: async () => undefined,
+      materializeBaseSnapshot: async () => dir,
+    });
+    expect(riskTightFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(riskTightFail.result.reason).toContain("is below proposed 95");
+
+    // 5. Normal risk-affected tightening passes exact boundary (100 === 100) even with an omitted 0-mutant file (src/empty.ts)
+    bStatus = "Killed";
+    const riskTightPass = await executeStageG6({
+      root: dir,
+      scanRoot: dir,
+      stage: "ci",
+      leg: "linux-x64",
+      branch: "ticket/demo-01",
+      baseSha: BASE,
+      headSha: HEAD,
+      testedMergeSha: HEAD,
+      evaluatedSha: HEAD,
+      baseFiles: ["src/a.ts", "src/b.ts", "src/empty.ts", "stryker.config.json", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "src/b.ts", "src/empty.ts", "stryker.config.json", "superman.ratchet.json"],
+      changedFiles: ["src/a.ts", "superman.ratchet.json"],
+      policyInputs: ["stryker.config.json"],
+      tools: { stryker: "10.1.1" },
+      mutationPolicy: { scope: ["src/**/*.ts"], pullRequestSelection: "risk-affected", budget: 40, critical: [] },
+      gateDeclarations: [],
+      host: twoFileHost.host,
+      env: {},
+      now: FIXED_NOW,
+      readGitBlob: async (sha, p) => {
+        if (p === "stryker.config.json") return strykerCfg;
+        if (p === "superman.ratchet.json") return sha === BASE ? recordedBase : tight100;
+        return undefined;
+      },
+      readUnifiedDiff: async () => undefined,
+      materializeBaseSnapshot: async () => dir,
+    });
+    expect(riskTightPass.result.status, riskTightPass.result.reason).toBe("pass");
+    expect(riskTightPass.quality?.ratchetTightening).toEqual({ mutationScore: 100, totalMutants: 2 });
   });
 });
