@@ -8,6 +8,7 @@
   "incremental": false,
   "timeoutFactor": 2,
   "timeoutMS": 10000,
+  "dryRunTimeoutMinutes": 10,
   "reporters": ["clear-text", "json"],
   "jsonReporter": { "fileName": ".superman-ci/mutation.json" }
 }

@@ -3,7 +3,7 @@
 // preflight branches in `.superman/deno-bootstrap/quality.ts`.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -1877,4 +1877,716 @@ out.corpus = await runCase(${JSON.stringify(fullBase)}, ${JSON.stringify(corpusH
   assert.equal(corpusVal?.status, "pass", JSON.stringify(results.corpus));
   assertPreservedEvidence(corpusVal?.metrics?.comparison?.base, "corpus comparison.base", false);
   assertPreservedEvidence(corpusVal?.metrics?.comparison?.candidate, "corpus comparison.candidate", true);
+});
+
+test("Deno qualityGate routes changed-hunks ratchetTightening through pre-count slow-lane routing and records dryRunMs timing", (t) => {
+  const boot = JSON.parse(readFileSync(join(repository, ".superman/ci/bootstrap.json"), "utf8"));
+  const strykerVer = boot.tools.stryker;
+  const tsVer = boot.tools.typescript;
+  const vitestVer = boot.tools.vitest;
+  const excludedMutations =
+    JSON.parse(readFileSync(join(repository, "stryker.config.json"), "utf8")).mutator?.excludedMutations ?? [];
+
+  const srcText = "export function calc(x: number) { return x > 0 ? x + 1 : x - 1; }\n";
+  const m1 = {
+    id: "1",
+    mutatorName: "ConditionalExpression",
+    replacement: "true",
+    status: "Killed",
+    location: { start: { line: 1, column: 42 }, end: { line: 1, column: 47 } },
+    killedBy: ["t1"],
+    coveredBy: ["t1"],
+    testsCompleted: 1,
+    duration: 2,
+  };
+  const m2 = {
+    id: "2",
+    mutatorName: "ArithmeticOperator",
+    replacement: "-",
+    status: "Killed",
+    location: { start: { line: 1, column: 50 }, end: { line: 1, column: 55 } },
+    killedBy: ["t1"],
+    coveredBy: ["t1"],
+    testsCompleted: 1,
+    duration: 2,
+  };
+  const m3 = {
+    id: "3",
+    mutatorName: "ArithmeticOperator",
+    replacement: "+",
+    status: "Killed",
+    location: { start: { line: 1, column: 58 }, end: { line: 1, column: 63 } },
+    killedBy: ["t1"],
+    coveredBy: ["t1"],
+    testsCompleted: 1,
+    duration: 2,
+  };
+  const mutants = [m1, m2, m3];
+
+  const makeTighteningRepo = (budget: number) => {
+    const repo = qualityFixture(
+      t,
+      { "src/a.ts": srcText, "test/a.test.ts": "export {};\n" },
+      {
+        branch: "spec/tighten-setup",
+        mutationPolicy: { pullRequestSelection: "changed-hunks", budget },
+      },
+    );
+    const logFile = join(repo.root, ".git/stryker-calls.json");
+    const cfgFile = join(repo.root, ".git/stryker-cfg.json");
+    writeFakePnpm(
+      repo,
+      `const cfg = fs.existsSync(${JSON.stringify(cfgFile)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(cfgFile)}, "utf8")) : {};
+const log = fs.existsSync(${JSON.stringify(logFile)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(logFile)}, "utf8")) : [];
+if (args[1] === "vitest" && args.includes("--version")) { console.log("vitest/" + ${JSON.stringify(vitestVer)} + " darwin-arm64"); process.exit(0); }
+if (args[1] === "tsc" && args.includes("--version")) { console.log("Version " + ${JSON.stringify(tsVer)}); process.exit(0); }
+if (args[1] === "stryker" && args.includes("--version")) { console.log(${JSON.stringify(strykerVer)}); process.exit(0); }
+if (args[1] === "stryker" && args.includes("--dryRunOnly")) {
+  log.push({ kind: "dryRun", args });
+  fs.writeFileSync(${JSON.stringify(logFile)}, JSON.stringify(log));
+  console.log("Instrumented 1 source file(s) with " + String(cfg.dryCount ?? 3) + " mutant(s)");
+  process.exit(0);
+}
+if (args[1] === "stryker") {
+  log.push({ kind: "measure", args });
+  fs.writeFileSync(${JSON.stringify(logFile)}, JSON.stringify(log));
+  const mutateIdx = args.indexOf("--mutate");
+  const mutateArg = mutateIdx >= 0 ? args[mutateIdx + 1].split(",") : ["src/a.ts"];
+  const runMutants = cfg.surviveFirst
+    ? [{ ...${JSON.stringify(mutants)}[0], status: "Survived", killedBy: undefined }, ...${JSON.stringify(mutants)}.slice(1)]
+    : ${JSON.stringify(mutants)};
+  const rep = {
+    schemaVersion: "1.0",
+    projectRoot: fs.realpathSync(process.cwd()),
+    framework: { name: "StrykerJS", version: ${JSON.stringify(strykerVer)}, dependencies: { typescript: ${JSON.stringify(tsVer)} } },
+    config: { inPlace: true, force: true, incremental: false, dryRunOnly: false, testRunner: "vitest", mutate: mutateArg, mutator: { excludedMutations: ${JSON.stringify(excludedMutations)} } },
+    thresholds: { high: 80, low: 60, break: null },
+    testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "calc" }] } },
+    files: { "src/a.ts": { language: "typescript", source: fs.readFileSync("src/a.ts", "utf8"), mutants: runMutants } },
+  };
+  fs.mkdirSync(".superman-ci", { recursive: true });
+  fs.writeFileSync(".superman-ci/mutation.json", JSON.stringify(rep));
+  console.log("Instrumented 1 source file(s) with " + String(cfg.instCount ?? 3) + " mutant(s)");
+  process.exit(0);
+}
+process.exit(1);`,
+    );
+    repo.write(
+      "superman.ratchet.json",
+      JSON.stringify({ jscpdPct: 0, mutationScore: 50, qualityInputsHash: "0".repeat(64) }),
+    );
+    const probeHead = repo.commit();
+    const probeOut = runQualityDriver(
+      t,
+      repo.root,
+      `const env = Deno.env.toObject();
+Deno.env.set("HEAD_REF", "spec/tighten-setup");
+out.probe = await run(() => qualityGate("G6", ${JSON.stringify(repo.root)}, ${JSON.stringify(repo.git("rev-parse", "origin/main").trim())}, ${JSON.stringify(probeHead)}, { ...env, HEAD_REF: "spec/tighten-setup" }));
+`,
+      { HEAD_REF: "spec/tighten-setup" },
+    );
+    const hash = /actual ([a-f0-9]{64})/u.exec(String((probeOut.probe as { error?: string }).error))?.[1];
+    assert.ok(hash, String((probeOut.probe as { error?: string }).error));
+    repo.write("superman.ratchet.json", JSON.stringify({ jscpdPct: 0, mutationScore: 50, qualityInputsHash: hash }));
+    const baseSha = repo.commit();
+    repo.git("update-ref", "refs/remotes/origin/main", baseSha);
+    repo.git("switch", "--quiet", "-c", "ticket/demo-01");
+    repo.write("superman.ratchet.json", JSON.stringify({ jscpdPct: 0, mutationScore: 100, qualityInputsHash: hash }));
+    const pureTightenHead = repo.commit();
+    repo.write("src/a.ts", "export function calc(x: number) { return x > 0 ? x + 2 : x - 1; }\n");
+    const mixedTightenHead = repo.commit();
+    return { repo, baseSha, pureTightenHead, mixedTightenHead, logFile, cfgFile };
+  };
+
+  // Over-budget tightening (budget=2, whole scope=3 mutants)
+  const over = makeTighteningRepo(2);
+  // In-budget tightening (budget=10, whole scope=3 mutants)
+  const within = makeTighteningRepo(10);
+
+  const out = runQualityDriver(
+    t,
+    over.repo.root,
+    `import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+const env = Deno.env.toObject();
+const readLog = (logFile: string) => (existsSync(logFile) ? JSON.parse(readFileSync(logFile, "utf8")) : []);
+const call = async (root: string, base: string, head: string, slowLane: boolean, logFile: string) => {
+  rmSync(logFile, { force: true });
+  Deno.env.set("HEAD_REF", "ticket/demo-01");
+  try {
+    const value = await qualityGate(
+      "G6",
+      root,
+      base,
+      head,
+      { ...env, PATH: root + "/.tools" + ${JSON.stringify(delimiter)} + ${JSON.stringify(isolated.PATH)}, HEAD_REF: "ticket/demo-01" },
+      { scope: "full", changedFiles: [], mutation: "pull-request", ...(slowLane ? { slowLane: true } : {}) },
+    );
+    return { ok: true, value, calls: readLog(logFile) };
+  } catch (e) {
+    const err = e as { message?: string; kind?: string; evidence?: Record<string, unknown> };
+    return {
+      ok: false,
+      error: err.message ?? String(e),
+      kind: err.kind,
+      evidence: err.evidence,
+      calls: readLog(logFile),
+    };
+  }
+};
+out.overPureFast = await call(${JSON.stringify(over.repo.root)}, ${JSON.stringify(over.baseSha)}, ${JSON.stringify(over.pureTightenHead)}, false, ${JSON.stringify(over.logFile)});
+out.overPureSlow = await call(${JSON.stringify(over.repo.root)}, ${JSON.stringify(over.baseSha)}, ${JSON.stringify(over.pureTightenHead)}, true, ${JSON.stringify(over.logFile)});
+out.overMixedFast = await call(${JSON.stringify(over.repo.root)}, ${JSON.stringify(over.baseSha)}, ${JSON.stringify(over.mixedTightenHead)}, false, ${JSON.stringify(over.logFile)});
+out.overMixedSlow = await call(${JSON.stringify(over.repo.root)}, ${JSON.stringify(over.baseSha)}, ${JSON.stringify(over.mixedTightenHead)}, true, ${JSON.stringify(over.logFile)});
+writeFileSync(${JSON.stringify(over.cfgFile)}, JSON.stringify({ dryCount: 4, instCount: 3 }));
+out.overCountMismatch = await call(${JSON.stringify(over.repo.root)}, ${JSON.stringify(over.baseSha)}, ${JSON.stringify(over.pureTightenHead)}, true, ${JSON.stringify(over.logFile)});
+writeFileSync(${JSON.stringify(over.cfgFile)}, JSON.stringify({ surviveFirst: true }));
+out.overScoreBelowProposed = await call(${JSON.stringify(over.repo.root)}, ${JSON.stringify(over.baseSha)}, ${JSON.stringify(over.pureTightenHead)}, true, ${JSON.stringify(over.logFile)});
+rmSync(${JSON.stringify(over.cfgFile)}, { force: true });
+out.withinPureFast = await call(${JSON.stringify(within.repo.root)}, ${JSON.stringify(within.baseSha)}, ${JSON.stringify(within.pureTightenHead)}, false, ${JSON.stringify(within.logFile)});
+out.withinPureSlow = await call(${JSON.stringify(within.repo.root)}, ${JSON.stringify(within.baseSha)}, ${JSON.stringify(within.pureTightenHead)}, true, ${JSON.stringify(within.logFile)});
+`,
+    { HEAD_REF: "ticket/demo-01" },
+  );
+
+  type CallOutcome = {
+    ok: boolean;
+    error?: string;
+    kind?: string;
+    evidence?: { slowLane?: { required?: boolean; mutants?: number; budget?: number; dryRunMs?: number } };
+    value?: {
+      status?: string;
+      reason?: string;
+      metrics?: {
+        comparison?: { files?: string[]; blocking?: number; candidate?: { mutationScore?: number } };
+        ratchetTightening?: { mutationScore?: number };
+      };
+      evidence?: { slowLane?: { required?: boolean; mutants?: number; budget?: number; dryRunMs?: number } };
+    };
+    calls: Array<{ kind: string; args: string[] }>;
+  };
+
+  // 1. Over-budget pure tightening: fast lane fails slow-lane-required without calling mutate()!
+  const overPureFast = out.overPureFast as CallOutcome;
+  assert.equal(overPureFast.ok, false, JSON.stringify(overPureFast));
+  assert.equal(overPureFast.kind, "slow-lane-required");
+  assert.match(
+    overPureFast.error ?? "",
+    /the ratchet tightening instruments 3 mutant\(s\), over the declared fast-lane budget of 2/u,
+  );
+  assert.equal(overPureFast.evidence?.slowLane?.required, true);
+  assert.equal(overPureFast.evidence?.slowLane?.mutants, 3);
+  assert.equal(overPureFast.evidence?.slowLane?.budget, 2);
+  assert.ok(
+    Number.isSafeInteger(overPureFast.evidence?.slowLane?.dryRunMs) &&
+      (overPureFast.evidence?.slowLane?.dryRunMs ?? -1) >= 0,
+    `expected nonnegative integer dryRunMs, got ${JSON.stringify(overPureFast.evidence?.slowLane)}`,
+  );
+  assert.deepEqual(
+    overPureFast.calls.map((c) => c.kind),
+    ["dryRun"],
+    "fast lane must never burn measurement time before routing over-budget ratchetTightening to g6-slow",
+  );
+
+  // 2. Over-budget pure tightening: g6-slow measures it and passes with accurate reason & dryRunMs
+  const overPureSlow = out.overPureSlow as CallOutcome;
+  assert.equal(overPureSlow.ok, true, JSON.stringify(overPureSlow));
+  assert.equal(overPureSlow.value?.status, "pass");
+  assert.equal(overPureSlow.value?.reason, "whole-repo mutation ratchet tightening measured");
+  assert.equal(overPureSlow.value?.metrics?.ratchetTightening?.mutationScore, 100);
+  assert.equal(overPureSlow.value?.evidence?.slowLane?.required, true);
+  assert.equal(overPureSlow.value?.evidence?.slowLane?.mutants, 3);
+  assert.ok(Number.isSafeInteger(overPureSlow.value?.evidence?.slowLane?.dryRunMs));
+  assert.deepEqual(
+    overPureSlow.calls.map((c) => c.kind),
+    ["dryRun", "measure"],
+  );
+
+  // 3. Over-budget mixed (changed file + tightening): fast lane sums both dry runs (3+3=6) and routes to g6-slow without measuring
+  const overMixedFast = out.overMixedFast as CallOutcome;
+  assert.equal(overMixedFast.ok, false, JSON.stringify(overMixedFast));
+  assert.equal(overMixedFast.kind, "slow-lane-required");
+  assert.match(
+    overMixedFast.error ?? "",
+    /the lane instruments 6 mutant\(s\), over the declared fast-lane budget of 2/u,
+  );
+  assert.equal(overMixedFast.evidence?.slowLane?.mutants, 6);
+  assert.ok(Number.isSafeInteger(overMixedFast.evidence?.slowLane?.dryRunMs));
+  assert.deepEqual(
+    overMixedFast.calls.map((c) => c.kind),
+    ["dryRun", "dryRun"],
+  );
+
+  // 4. Over-budget mixed: g6-slow measures selection + whole-scope tightening in order and records comparison
+  const overMixedSlow = out.overMixedSlow as CallOutcome;
+  assert.equal(overMixedSlow.ok, true, JSON.stringify(overMixedSlow));
+  assert.equal(overMixedSlow.value?.status, "pass");
+  assert.equal(overMixedSlow.value?.metrics?.ratchetTightening?.mutationScore, 100);
+  assert.deepEqual(overMixedSlow.value?.metrics?.comparison?.files, ["src/a.ts"]);
+  assert.ok((overMixedSlow.value?.metrics?.comparison?.blocking ?? 0) >= 1);
+  assert.equal(overMixedSlow.value?.metrics?.comparison?.candidate?.mutationScore, 100);
+  assert.equal(overMixedSlow.value?.evidence?.slowLane?.mutants, 6);
+  assert.deepEqual(
+    overMixedSlow.calls.map((c) => c.kind),
+    ["dryRun", "dryRun", "measure", "measure"],
+  );
+
+  // 5. Slow-lane tightening fails closed if instrumented count drifts from dry-run count
+  const overCountMismatch = out.overCountMismatch as CallOutcome;
+  assert.equal(overCountMismatch.ok, false, JSON.stringify(overCountMismatch));
+  assert.equal(overCountMismatch.kind, "incomplete-report");
+  assert.match(overCountMismatch.error ?? "", /not the 4 the routing counted/u);
+
+  // 5b. Slow-lane tightening fails closed with policy-refusal when measured whole-repo score is below candidateBaseline.mutationScore
+  const overScoreBelowProposed = out.overScoreBelowProposed as CallOutcome;
+  assert.equal(overScoreBelowProposed.ok, false, JSON.stringify(overScoreBelowProposed));
+  assert.equal(overScoreBelowProposed.kind, "policy-refusal");
+  assert.match(overScoreBelowProposed.error ?? "", /whole-repo mutation ratchet .* is below proposed 100/u);
+
+  // 6. In-budget tightening: fast lane passes; slow lane returns n/a with recorded routing + dryRunMs
+  const withinPureFast = out.withinPureFast as CallOutcome;
+  assert.equal(withinPureFast.ok, true, JSON.stringify(withinPureFast));
+  assert.equal(withinPureFast.value?.status, "pass");
+  assert.equal(withinPureFast.value?.reason, "whole-repo mutation ratchet tightening measured");
+  assert.equal(withinPureFast.value?.evidence?.slowLane?.required, false);
+  assert.equal(withinPureFast.value?.evidence?.slowLane?.mutants, 3);
+  assert.ok(Number.isSafeInteger(withinPureFast.value?.evidence?.slowLane?.dryRunMs));
+
+  const withinPureSlow = out.withinPureSlow as CallOutcome;
+  assert.equal(withinPureSlow.ok, true, JSON.stringify(withinPureSlow));
+  assert.equal(withinPureSlow.value?.status, "n/a");
+  assert.equal(withinPureSlow.value?.evidence?.slowLane?.required, false);
+  assert.equal(withinPureSlow.value?.evidence?.slowLane?.mutants, 3);
+  assert.ok(Number.isSafeInteger(withinPureSlow.value?.evidence?.slowLane?.dryRunMs));
+});
+
+function qualityToolVersions() {
+  const boot = JSON.parse(readFileSync(join(repository, ".superman/ci/bootstrap.json"), "utf8"));
+  const excludedMutations =
+    JSON.parse(readFileSync(join(repository, "stryker.config.json"), "utf8")).mutator?.excludedMutations ?? [];
+  return {
+    strykerVer: boot.tools.stryker as string,
+    tsVer: boot.tools.typescript as string,
+    vitestVer: boot.tools.vitest as string,
+    excludedMutations,
+  };
+}
+
+test("Deno qualityGate hermeticEnvironment forwards trimmed ARCHGATE_BIN and SUPERMAN_DENO_BIN while omitting blank/whitespace values and stripping unrelated host env", (t) => {
+  const { strykerVer, tsVer, vitestVer, excludedMutations } = qualityToolVersions();
+
+  const srcText = "export function ok(x: number) { return x > 0; }\n";
+  const repo = qualityFixture(t, { "src/a.ts": srcText, "test/a.test.ts": "export {};\n" });
+  const baseSha = repo.git("rev-parse", "origin/main").trim();
+  const headSha = repo.git("rev-parse", "HEAD").trim();
+  const envLog = join(repo.root, ".git/hermetic-env.json");
+
+  writeFakePnpm(
+    repo,
+    `const recordEnv = (tool) => {
+  const existing = fs.existsSync(${JSON.stringify(envLog)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(envLog)}, "utf8")) : {};
+  existing[tool] = {
+    hasArchgate: Object.hasOwn(process.env, "ARCHGATE_BIN"),
+    archgateBin: process.env.ARCHGATE_BIN ?? null,
+    hasDeno: Object.hasOwn(process.env, "SUPERMAN_DENO_BIN"),
+    denoBin: process.env.SUPERMAN_DENO_BIN ?? null,
+    hasSecret: Object.hasOwn(process.env, "SUPERMAN_TEST_HOST_SECRET"),
+    home: process.env.HOME ?? null,
+  };
+  fs.writeFileSync(${JSON.stringify(envLog)}, JSON.stringify(existing));
+};
+if (args[1] === "jscpd" && args.includes("--version")) { console.log("jscpd 5.4.2"); process.exit(0); }
+if (args[1] === "jscpd") {
+  recordEnv("jscpd");
+  const outIdx = args.indexOf("--output");
+  const outDir = outIdx >= 0 ? args[outIdx + 1] : ".superman-ci/duplication";
+  fs.mkdirSync(outDir, { recursive: true });
+  const tot = { clones: 0, duplicatedLines: 0, duplicatedTokens: 0, lines: 1, newClones: 0, newDuplicatedLines: 0, sources: 1, tokens: 12, percentage: 0, percentageTokens: 0 };
+  fs.writeFileSync(path.join(outDir, "jscpd-report.json"), JSON.stringify({ duplicates: [], statistics: { detectionDate: new Date().toISOString(), formats: { typescript: tot }, total: tot } }));
+  process.exit(0);
+}
+if (args[1] === "vitest" && args.includes("--version")) { console.log("vitest/" + ${JSON.stringify(vitestVer)} + " darwin-arm64"); process.exit(0); }
+if (args[1] === "tsc" && args.includes("--version")) { console.log("Version " + ${JSON.stringify(tsVer)}); process.exit(0); }
+if (args[1] === "stryker" && args.includes("--version")) { console.log(${JSON.stringify(strykerVer)}); process.exit(0); }
+if (args[1] === "stryker") {
+  recordEnv("stryker");
+  const mutateIdx = args.indexOf("--mutate");
+  const mutateArg = mutateIdx >= 0 ? args[mutateIdx + 1].split(",") : ["src/a.ts"];
+  const rep = {
+    schemaVersion: "1.0",
+    projectRoot: fs.realpathSync(process.cwd()),
+    framework: { name: "StrykerJS", version: ${JSON.stringify(strykerVer)}, dependencies: { typescript: ${JSON.stringify(tsVer)} } },
+    config: { inPlace: true, force: true, incremental: false, dryRunOnly: false, testRunner: "vitest", mutate: mutateArg, mutator: { excludedMutations: ${JSON.stringify(excludedMutations)} } },
+    thresholds: { high: 80, low: 60, break: null },
+    testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "ok" }] } },
+    files: {
+      "src/a.ts": {
+        language: "typescript",
+        source: ${JSON.stringify(srcText)},
+        mutants: [{ id: "1", mutatorName: "ConditionalExpression", replacement: "true", status: "Killed", location: { start: { line: 1, column: 40 }, end: { line: 1, column: 45 } }, killedBy: ["t1"], coveredBy: ["t1"], testsCompleted: 1, duration: 2 }],
+      },
+    },
+  };
+  fs.mkdirSync(".superman-ci", { recursive: true });
+  fs.writeFileSync(".superman-ci/mutation.json", JSON.stringify(rep));
+  console.log("Instrumented 1 source file(s) with 1 mutant(s)");
+  process.exit(0);
+}
+process.exit(1);`,
+  );
+
+  const hostHome = "/caller/home/must-not-leak";
+  const out = runQualityDriver(
+    t,
+    repo.root,
+    `import { readFileSync, rmSync } from "node:fs";
+const baseEnv = {
+  ...Deno.env.toObject(),
+  HOME: ${JSON.stringify(hostHome)},
+  SUPERMAN_TEST_HOST_SECRET: "secret-value",
+  HEAD_REF: "ticket/demo-01",
+};
+const runCase = async (archgate: string | undefined, denoBin: string | undefined) => {
+  rmSync(${JSON.stringify(envLog)}, { force: true });
+  const env = { ...baseEnv };
+  if (archgate === undefined) delete env.ARCHGATE_BIN;
+  else env.ARCHGATE_BIN = archgate;
+  if (denoBin === undefined) delete env.SUPERMAN_DENO_BIN;
+  else env.SUPERMAN_DENO_BIN = denoBin;
+  const g5 = await qualityGate("G5", ${JSON.stringify(repo.root)}, ${JSON.stringify(baseSha)}, ${JSON.stringify(headSha)}, env);
+  const g6 = await qualityGate("G6", ${JSON.stringify(repo.root)}, ${JSON.stringify(baseSha)}, ${JSON.stringify(headSha)}, env);
+  return { g5: g5.status, g6: g6.status, recorded: JSON.parse(readFileSync(${JSON.stringify(envLog)}, "utf8")) };
+};
+out.withTrimmedBins = await runCase("  /pinned/tools/archgate  ", "\\t/pinned/tools/deno\\n");
+out.withoutBins = await runCase(undefined, undefined);
+out.emptyBins = await runCase("", "");
+out.whitespaceBins = await runCase("   \\t  ", " \\n ");
+`,
+    { HEAD_REF: "ticket/demo-01" },
+  );
+
+  type EnvSnapshot = {
+    hasArchgate: boolean;
+    archgateBin: string | null;
+    hasDeno: boolean;
+    denoBin: string | null;
+    hasSecret: boolean;
+    home: string | null;
+  };
+  type EnvCase = { g5: string; g6: string; recorded: { jscpd: EnvSnapshot; stryker: EnvSnapshot } };
+
+  const withBins = out.withTrimmedBins as EnvCase;
+  assert.equal(withBins.g5, "pass");
+  assert.equal(withBins.g6, "pass");
+  for (const tool of ["jscpd", "stryker"] as const) {
+    assert.equal(withBins.recorded[tool].hasArchgate, true, `${tool} must receive ARCHGATE_BIN when set`);
+    assert.equal(withBins.recorded[tool].archgateBin, "/pinned/tools/archgate");
+    assert.equal(withBins.recorded[tool].hasDeno, true, `${tool} must receive SUPERMAN_DENO_BIN when set`);
+    assert.equal(withBins.recorded[tool].denoBin, "/pinned/tools/deno");
+    assert.equal(withBins.recorded[tool].hasSecret, false, `${tool} must not inherit unrelated host env`);
+    assert.notEqual(withBins.recorded[tool].home, hostHome, `${tool} must use isolated scratch HOME`);
+  }
+
+  for (const key of ["withoutBins", "emptyBins", "whitespaceBins"] as const) {
+    const row = out[key] as EnvCase;
+    assert.equal(row.g5, "pass");
+    assert.equal(row.g6, "pass");
+    for (const tool of ["jscpd", "stryker"] as const) {
+      assert.equal(row.recorded[tool].hasArchgate, false, `${key} ${tool} must omit blank/unset ARCHGATE_BIN`);
+      assert.equal(row.recorded[tool].hasDeno, false, `${key} ${tool} must omit blank/unset SUPERMAN_DENO_BIN`);
+      assert.equal(row.recorded[tool].hasSecret, false);
+    }
+  }
+});
+
+test("Deno qualityGate isolates TMPDIR per Stryker worker via preload without leaking to version probes, jscpd, or child overrides", (t) => {
+  const { strykerVer, tsVer, vitestVer, excludedMutations } = qualityToolVersions();
+
+  const srcText = "export function ok(x: number) { return x > 0; }\n";
+  const repo = qualityFixture(t, { "src/a.ts": srcText, "test/a.test.ts": "export {};\n" });
+  const baseSha = repo.git("rev-parse", "origin/main").trim();
+  const headSha = repo.git("rev-parse", "HEAD").trim();
+  const probeLog = join(repo.root, ".git/worker-tmp-probe.json");
+  const capturedPreload = join(repo.root, ".git/captured-stryker-worker-tmp.mjs");
+
+  writeFakePnpm(
+    repo,
+    `const url = await import("node:url");
+const record = (key, value) => {
+  const existing = fs.existsSync(${JSON.stringify(probeLog)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(probeLog)}, "utf8")) : {};
+  existing[key] = value;
+  fs.writeFileSync(${JSON.stringify(probeLog)}, JSON.stringify(existing));
+};
+if (args[1] === "jscpd" && args.includes("--version")) { console.log("jscpd 5.4.2"); process.exit(0); }
+if (args[1] === "jscpd") {
+  record("jscpd", { hasNodeOptions: Object.hasOwn(process.env, "NODE_OPTIONS"), hasRoot: Object.hasOwn(process.env, "SUPERMAN_STRYKER_WORKER_TMP_ROOT") });
+  const outIdx = args.indexOf("--output");
+  const outDir = outIdx >= 0 ? args[outIdx + 1] : ".superman-ci/duplication";
+  fs.mkdirSync(outDir, { recursive: true });
+  const tot = { clones: 0, duplicatedLines: 0, duplicatedTokens: 0, lines: 1, newClones: 0, newDuplicatedLines: 0, sources: 1, tokens: 12, percentage: 0, percentageTokens: 0 };
+  fs.writeFileSync(path.join(outDir, "jscpd-report.json"), JSON.stringify({ duplicates: [], statistics: { detectionDate: new Date().toISOString(), formats: { typescript: tot }, total: tot } }));
+  process.exit(0);
+}
+if (args[1] === "vitest" && args.includes("--version")) { console.log("vitest/" + ${JSON.stringify(vitestVer)} + " darwin-arm64"); process.exit(0); }
+if (args[1] === "tsc" && args.includes("--version")) { console.log("Version " + ${JSON.stringify(tsVer)}); process.exit(0); }
+if (args[1] === "stryker" && args.includes("--version")) {
+  record("strykerVersion", { hasNodeOptions: Object.hasOwn(process.env, "NODE_OPTIONS"), hasRoot: Object.hasOwn(process.env, "SUPERMAN_STRYKER_WORKER_TMP_ROOT") });
+  console.log(${JSON.stringify(strykerVer)});
+  process.exit(0);
+}
+if (args[1] === "stryker") {
+  const nodeOptions = process.env.NODE_OPTIONS ?? null;
+  const workerRoot = process.env.SUPERMAN_STRYKER_WORKER_TMP_ROOT ?? null;
+  const preloadPath = nodeOptions?.startsWith("--import=file://") ? url.fileURLToPath(nodeOptions.slice("--import=".length)) : null;
+  if (preloadPath && fs.existsSync(preloadPath)) {
+    fs.copyFileSync(preloadPath, ${JSON.stringify(capturedPreload)});
+  }
+  record("strykerRun", {
+    parentTmpdir: process.env.TMPDIR ?? null,
+    nodeOptions,
+    workerRoot,
+    workerRootExists: Boolean(workerRoot && fs.existsSync(workerRoot)),
+    preloadExists: Boolean(preloadPath && fs.existsSync(preloadPath)),
+  });
+  const mutateIdx = args.indexOf("--mutate");
+  const mutateArg = mutateIdx >= 0 ? args[mutateIdx + 1].split(",") : ["src/a.ts"];
+  const rep = {
+    schemaVersion: "1.0",
+    projectRoot: fs.realpathSync(process.cwd()),
+    framework: { name: "StrykerJS", version: ${JSON.stringify(strykerVer)}, dependencies: { typescript: ${JSON.stringify(tsVer)} } },
+    config: { inPlace: true, force: true, incremental: false, dryRunOnly: false, testRunner: "vitest", mutate: mutateArg, mutator: { excludedMutations: ${JSON.stringify(excludedMutations)} } },
+    thresholds: { high: 80, low: 60, break: null },
+    testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "ok" }] } },
+    files: {
+      "src/a.ts": {
+        language: "typescript",
+        source: ${JSON.stringify(srcText)},
+        mutants: [{ id: "1", mutatorName: "ConditionalExpression", replacement: "true", status: "Killed", location: { start: { line: 1, column: 40 }, end: { line: 1, column: 45 } }, killedBy: ["t1"], coveredBy: ["t1"], testsCompleted: 1, duration: 2 }],
+      },
+    },
+  };
+  fs.mkdirSync(".superman-ci", { recursive: true });
+  fs.writeFileSync(".superman-ci/mutation.json", JSON.stringify(rep));
+  console.log("Instrumented 1 source file(s) with 1 mutant(s)");
+  process.exit(0);
+}
+process.exit(1);`,
+  );
+
+  const out = runQualityDriver(
+    t,
+    repo.root,
+    `import { readFileSync } from "node:fs";
+const env = { ...Deno.env.toObject(), NODE_OPTIONS: "--max-old-space-size=999", HEAD_REF: "ticket/demo-01" };
+const g5 = await qualityGate("G5", ${JSON.stringify(repo.root)}, ${JSON.stringify(baseSha)}, ${JSON.stringify(headSha)}, env);
+const g6 = await qualityGate("G6", ${JSON.stringify(repo.root)}, ${JSON.stringify(baseSha)}, ${JSON.stringify(headSha)}, env);
+out.g5 = g5.status;
+out.g6 = g6.status;
+out.probe = JSON.parse(readFileSync(${JSON.stringify(probeLog)}, "utf8"));
+`,
+    { HEAD_REF: "ticket/demo-01" },
+  );
+
+  assert.equal(out.g5, "pass");
+  assert.equal(out.g6, "pass");
+  const probe = out.probe as {
+    jscpd: { hasNodeOptions: boolean; hasRoot: boolean };
+    strykerVersion: { hasNodeOptions: boolean; hasRoot: boolean };
+    strykerRun: {
+      parentTmpdir: string;
+      nodeOptions: string | null;
+      workerRoot: string | null;
+      workerRootExists: boolean;
+      preloadExists: boolean;
+    };
+  };
+  assert.equal(probe.jscpd.hasNodeOptions, false, "jscpd must not receive Stryker preload or host NODE_OPTIONS");
+  assert.equal(probe.jscpd.hasRoot, false);
+  assert.equal(probe.strykerVersion.hasNodeOptions, false, "stryker --version must not receive Stryker preload");
+  assert.equal(probe.strykerVersion.hasRoot, false);
+  assert.match(probe.strykerRun.nodeOptions ?? "", /^--import=file:\/\/\/.*stryker-worker-tmp\.mjs$/u);
+  assert.ok(probe.strykerRun.workerRoot, "stryker run must receive SUPERMAN_STRYKER_WORKER_TMP_ROOT");
+  assert.equal(probe.strykerRun.workerRootExists, true);
+  assert.equal(probe.strykerRun.preloadExists, true);
+  assert.equal(existsSync(probe.strykerRun.workerRoot), false, "temporary worker root must be cleaned up after G6");
+
+  // Exercise the exact preload script generated by quality.ts through Node's NODE_OPTIONS seam.
+  const workerRoot = mkdtempSync(join(tmpdir(), "superman-worker-probe-"));
+  const parentTmp = mkdtempSync(join(tmpdir(), "superman-parent-tmp-"));
+  t.after(() => {
+    rmSync(workerRoot, { recursive: true, force: true });
+    rmSync(parentTmp, { recursive: true, force: true });
+  });
+  const preloadOption = `--import=${pathToFileURL(capturedPreload).href}`;
+  const probeWorker = (extraEnv: Record<string, string | undefined>) => {
+    const res = runOwned(
+      process.execPath,
+      [
+        "-e",
+        [
+          'const fs = require("node:fs");',
+          'const os = require("node:os");',
+          "console.log(JSON.stringify({ tmpdir: os.tmpdir(), envTmpdir: process.env.TMPDIR, envTemp: process.env.TEMP, envTmp: process.env.TMP, isolated: process.env.SUPERMAN_STRYKER_WORKER_ISOLATED ?? null, exists: fs.existsSync(os.tmpdir()) }));",
+        ].join(" "),
+      ],
+      {
+        encoding: "utf8",
+        timeout: 30_000,
+        env: {
+          PATH: isolated.PATH,
+          TMPDIR: parentTmp,
+          TEMP: parentTmp,
+          TMP: parentTmp,
+          NODE_OPTIONS: preloadOption,
+          SUPERMAN_STRYKER_WORKER_TMP_ROOT: workerRoot,
+          ...extraEnv,
+        },
+      },
+    );
+    assert.equal(res.status, 0, `${res.stdout}${res.stderr}`);
+    return JSON.parse(res.stdout.trim()) as {
+      tmpdir: string;
+      envTmpdir: string;
+      envTemp: string;
+      envTmp: string;
+      isolated: string | null;
+      exists: boolean;
+    };
+  };
+
+  const worker1 = probeWorker({ STRYKER_MUTATOR_WORKER: "1" });
+  const worker2 = probeWorker({ STRYKER_MUTATOR_WORKER: "2" });
+  const nestedOverride = probeWorker({
+    STRYKER_MUTATOR_WORKER: "1",
+    SUPERMAN_STRYKER_WORKER_ISOLATED: "1",
+    TMPDIR: "/tmp/custom-child-override",
+  });
+  const invalidWorker = probeWorker({ STRYKER_MUTATOR_WORKER: "../escape" });
+  const noWorker = probeWorker({});
+
+  assert.equal(worker1.exists, true);
+  assert.equal(worker2.exists, true);
+  assert.equal(worker1.envTmpdir, join(workerRoot, "worker-1"));
+  assert.equal(worker2.envTmpdir, join(workerRoot, "worker-2"));
+  assert.notEqual(worker1.envTmpdir, worker2.envTmpdir);
+  assert.notEqual(worker1.envTmpdir, parentTmp);
+  assert.equal(worker1.envTemp, worker1.envTmpdir);
+  assert.equal(worker1.envTmp, worker1.envTmpdir);
+  assert.equal(worker1.isolated, "1");
+  assert.equal(nestedOverride.envTmpdir, "/tmp/custom-child-override");
+  assert.equal(invalidWorker.envTmpdir, parentTmp);
+  assert.equal(invalidWorker.isolated, null);
+  assert.equal(noWorker.envTmpdir, parentTmp);
+  assert.equal(noWorker.isolated, null);
+});
+
+test("Deno qualityGate whole-scope G6 accepts zero-mutant files omitted from Stryker report.files while refusing extra files, counter mismatches, and zero-mutant critical campaign files", (t) => {
+  const { strykerVer, tsVer, vitestVer, excludedMutations } = qualityToolVersions();
+  const srcA = "export function ok(x: number) { return x > 0; }\n";
+  const srcTypes = "export type Marker = { readonly id: string };\n";
+  const repo = qualityFixture(
+    t,
+    {
+      "src/a.ts": srcA,
+      "src/types.ts": srcTypes,
+      "test/a.test.ts": "export {};\n",
+    },
+    {
+      extraPolicies: {
+        ".superman/ci/critical-campaign.json": JSON.stringify({ version: 1, root: "src", groups: [] }),
+      },
+    },
+  );
+  const baseSha = repo.git("rev-parse", "origin/main").trim();
+  const headSha = repo.git("rev-parse", "HEAD").trim();
+  const modeFile = join(repo.root, ".git/zero-mutant-mode.txt");
+
+  writeFakePnpm(
+    repo,
+    `if (args[1] === "vitest" && args.includes("--version")) { console.log("vitest/" + ${JSON.stringify(vitestVer)} + " darwin-arm64"); process.exit(0); }
+if (args[1] === "tsc" && args.includes("--version")) { console.log("Version " + ${JSON.stringify(tsVer)}); process.exit(0); }
+if (args[1] === "stryker" && args.includes("--version")) { console.log(${JSON.stringify(strykerVer)}); process.exit(0); }
+if (args[1] === "stryker") {
+  const mode = fs.existsSync(${JSON.stringify(modeFile)}) ? fs.readFileSync(${JSON.stringify(modeFile)}, "utf8").trim() : "ok";
+  const mutateIdx = args.indexOf("--mutate");
+  const mutateArg = mutateIdx >= 0 ? args[mutateIdx + 1].split(",") : ["src/a.ts", "src/types.ts"];
+  const files = {
+    "src/a.ts": {
+      language: "typescript",
+      source: ${JSON.stringify(srcA)},
+      mutants: [{ id: "1", mutatorName: "ConditionalExpression", replacement: "true", status: "Killed", location: { start: { line: 1, column: 40 }, end: { line: 1, column: 45 } }, killedBy: ["t1"], coveredBy: ["t1"], testsCompleted: 1, duration: 2 }],
+    },
+  };
+  if (mode === "extra") {
+    files["src/extra.ts"] = { language: "typescript", source: "export const extra = 1;\\n", mutants: [] };
+  }
+  const rep = {
+    schemaVersion: "1.0",
+    projectRoot: fs.realpathSync(process.cwd()),
+    framework: { name: "StrykerJS", version: ${JSON.stringify(strykerVer)}, dependencies: { typescript: ${JSON.stringify(tsVer)} } },
+    config: { inPlace: true, force: true, incremental: false, dryRunOnly: false, testRunner: "vitest", mutate: mutateArg, mutator: { excludedMutations: ${JSON.stringify(excludedMutations)} } },
+    thresholds: { high: 80, low: 60, break: null },
+    testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "ok" }] } },
+    files,
+  };
+  fs.mkdirSync(".superman-ci", { recursive: true });
+  fs.writeFileSync(".superman-ci/mutation.json", JSON.stringify(rep));
+  const instFiles = mode === "badCount" ? 1 : 2;
+  console.log(\`Instrumented \${instFiles} source file(s) with 1 mutant(s)\`);
+  process.exit(0);
+}
+process.exit(1);`,
+  );
+
+  // Add a campaign variant on a second commit targeting src/types.ts to confirm zero-mutant critical files fail closed.
+  const campaign = JSON.parse(readFileSync(join(repo.root, ".superman/ci/critical-campaign.json"), "utf8"));
+  campaign.groups = [
+    {
+      id: "types-span",
+      case: "test/a.test.ts",
+      name: "types must not silently drop",
+      platform: "canonical-linux-x64",
+      spans: [{ module: "types.ts", anchor: "Marker", faults: [] }],
+    },
+  ];
+  repo.write(".superman/ci/critical-campaign.json", JSON.stringify(campaign));
+  const headWithCampaign = repo.commit();
+
+  const out = runQualityDriver(
+    t,
+    repo.root,
+    `import { writeFileSync } from "node:fs";
+const baseEnv = { ...Deno.env.toObject(), HEAD_REF: "ticket/demo-01" };
+writeFileSync(${JSON.stringify(modeFile)}, "ok");
+out.ok = await run(() => qualityGate("G6", ${JSON.stringify(repo.root)}, ${JSON.stringify(baseSha)}, ${JSON.stringify(headSha)}, baseEnv));
+writeFileSync(${JSON.stringify(modeFile)}, "extra");
+out.extra = await run(() => qualityGate("G6", ${JSON.stringify(repo.root)}, ${JSON.stringify(baseSha)}, ${JSON.stringify(headSha)}, baseEnv));
+writeFileSync(${JSON.stringify(modeFile)}, "badCount");
+out.badCount = await run(() => qualityGate("G6", ${JSON.stringify(repo.root)}, ${JSON.stringify(baseSha)}, ${JSON.stringify(headSha)}, baseEnv));
+writeFileSync(${JSON.stringify(modeFile)}, "ok");
+out.criticalOmitted = await run(() => qualityGate("G6", ${JSON.stringify(repo.root)}, ${JSON.stringify(baseSha)}, ${JSON.stringify(headWithCampaign)}, baseEnv));
+`,
+    { HEAD_REF: "ticket/demo-01" },
+  );
+
+  const okRes = out.ok as {
+    ok: boolean;
+    value?: { status: string; metrics?: { totalMutants: number } };
+    error?: string;
+  };
+  assert.equal(okRes.ok, true, `zero-mutant type-only file must pass whole-scope G6: ${JSON.stringify(okRes)}`);
+  assert.equal(okRes.value?.status, "pass");
+  assert.equal(okRes.value?.metrics?.totalMutants, 1);
+
+  assert.match(
+    String((out.extra as { error?: string }).error),
+    /unknown Stryker schema or mismatched execution\/scope/u,
+  );
+  assert.match(
+    String((out.badCount as { error?: string }).error),
+    /zero mutants or inconsistent Stryker instrumented counters/u,
+  );
+  assert.match(
+    String((out.criticalOmitted as { error?: string }).error),
+    /critical campaign file src\/types\.ts produced zero Stryker mutants/u,
+  );
 });

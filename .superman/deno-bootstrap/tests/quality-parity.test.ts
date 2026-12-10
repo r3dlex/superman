@@ -591,9 +591,17 @@ test("Deno G5 jscpd and G6 policy/baseline preflight enforce pins, profiles, clo
   assert.equal(fastOver.status, 0, fastOver.output);
   assert.equal(fastOver.receipt?.verdict, "deferred");
   assert.equal(fastOver.receipt?.results?.[0]?.kind, "slow-lane-required");
+  assert.ok(
+    Number.isSafeInteger(fastOver.receipt?.results?.[0]?.slowLane?.dryRunMs) &&
+      (fastOver.receipt?.results?.[0]?.slowLane?.dryRunMs as number) >= 0,
+  );
   const slowOver = runDenoGate(overRepo, "G6", "spec/refresh-over", ["--stage", "ci", "--mutation-lane", "slow"]);
   assert.equal(slowOver.status, 0, slowOver.output);
   assert.equal(slowOver.receipt?.results?.[0]?.status, "pass");
+  assert.ok(
+    Number.isSafeInteger(slowOver.receipt?.results?.[0]?.evidence?.slowLane?.dryRunMs) &&
+      (slowOver.receipt?.results?.[0]?.evidence?.slowLane?.dryRunMs as number) >= 0,
+  );
   const slowOverCounts = slowOver.receipt?.results?.[0]?.metrics?.counts as Record<string, number> | undefined;
   assert.ok((slowOverCounts?.Killed ?? 0) > 0, "expected Killed count preserved in g6-slow baseline refresh metrics");
   assertTrimmedMutants(slowOver.receipt?.results?.[0]?.evidence?.mutants, "g6-slow baseline refresh evidence.mutants");
@@ -623,7 +631,7 @@ function runDenoDriver(t: TestContext, source: string): Record<string, unknown> 
   return JSON.parse(last) as Record<string, unknown>;
 }
 
-test("Deno strykerTimeoutPolicy deducts isolated replays from pull-request refresh deadlines and fails closed when spent", (t) => {
+test("Deno strykerTimeoutPolicy decouples fast --dryRunOnly, deducts slow --dryRunOnly, deducts replays, and applies refresh caps to proposed and tightening runs", (t) => {
   const qualityUrl = pathToFileURL(join(denoRoot, "quality.ts")).href;
   const directUrl = pathToFileURL(join(denoRoot, "direct-gates.ts")).href;
   const result = runDenoDriver(
@@ -631,54 +639,66 @@ test("Deno strykerTimeoutPolicy deducts isolated replays from pull-request refre
     `import { strykerTimeoutPolicy } from ${JSON.stringify(qualityUrl)};
 import { GateFailure } from ${JSON.stringify(directUrl)};
 const TOOL_CALL_MS = 120_000;
+const DRY_RUN_COUNT_MS = 660_000;
 const strykerRun = ["stryker", "run", "stryker.config.json"];
 const strykerCount = [...strykerRun, "--dryRunOnly"];
 const checks = [];
-for (const [slowLane, expectedCap] of [[false, 1_500_000], [true, 4_500_000]] as const) {
-  const policy = strykerTimeoutPolicy({
-    gate: "G6",
-    lane: "pull-request",
-    changedLines: true,
-    slowLane,
-    hasBaseline: true,
-    hasProposed: true,
-  });
-  let spentError: { isGateFailure: boolean; kind?: string; message?: string } | undefined;
-  const defaultTimeout = policy.defaultTimeout;
-  const laneCap = policy.laneCap;
-  const spentBefore = policy.deadlineSpent;
-  const versionTimeout = policy.timeoutFor(["stryker", "--version"], false, () => 0);
-  const vitestTimeout = policy.timeoutFor(["vitest", "--version"], false, () => 9_999_999);
-  const countTimeout = policy.timeoutFor(strykerCount, false, () => 1_000);
-  const runTimeout = policy.timeoutFor(strykerRun, false, () => 101_000);
-  const replayCapped = policy.timeoutFor(strykerRun, true, () => 201_000);
-  const replayRemaining = policy.timeoutFor(strykerRun, true, () => 1_000 + expectedCap - 45_000);
-  const spentMid = policy.deadlineSpent;
-  try {
-    policy.timeoutFor(strykerRun, true, () => 1_000 + expectedCap);
-  } catch (error) {
-    spentError = {
-      isGateFailure: error instanceof GateFailure,
-      kind: error instanceof GateFailure ? error.kind : undefined,
-      message: error instanceof Error ? error.message : String(error),
-    };
+for (const mode of ["proposed", "tightening"] as const) {
+  for (const [slowLane, expectedCap] of [[false, 1_500_000], [true, 4_500_000]] as const) {
+    const policy = strykerTimeoutPolicy({
+      gate: "G6",
+      lane: "pull-request",
+      changedLines: true,
+      slowLane,
+      hasBaseline: true,
+      hasProposed: mode === "proposed",
+      hasTightening: mode === "tightening",
+    });
+    let spentError: { isGateFailure: boolean; kind?: string; message?: string } | undefined;
+    const defaultTimeout = policy.defaultTimeout;
+    const dryRunTimeout = policy.dryRunTimeout;
+    const laneCap = policy.laneCap;
+    const spentBefore = policy.deadlineSpent;
+    const versionTimeout = policy.timeoutFor(["stryker", "--version"], false, () => 0);
+    const vitestTimeout = policy.timeoutFor(["vitest", "--version"], false, () => 9_999_999);
+    // Fast lane decouples --dryRunOnly under DRY_RUN_COUNT_MS without starting laneCap;
+    // slow lane starts and deducts --dryRunOnly from laneCap while capping each dry run at DRY_RUN_COUNT_MS.
+    const countTimeout = policy.timeoutFor(strykerCount, false, () => 1_000);
+    const runTimeout = policy.timeoutFor(strykerRun, false, () => 101_000);
+    const replayCapped = policy.timeoutFor(strykerRun, true, () => 201_000);
+    const deadlineOrigin = slowLane ? 1_000 : 101_000;
+    const replayRemaining = policy.timeoutFor(strykerRun, true, () => deadlineOrigin + expectedCap - 45_000);
+    const spentMid = policy.deadlineSpent;
+    try {
+      policy.timeoutFor(strykerRun, true, () => deadlineOrigin + expectedCap);
+    } catch (error) {
+      spentError = {
+        isGateFailure: error instanceof GateFailure,
+        kind: error instanceof GateFailure ? error.kind : undefined,
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+    checks.push({
+      mode,
+      slowLane,
+      expectedCap,
+      defaultTimeout,
+      dryRunTimeout,
+      laneCap,
+      spentBefore,
+      versionTimeout,
+      vitestTimeout,
+      countTimeout,
+      runTimeout,
+      replayCapped,
+      replayRemaining,
+      spentMid,
+      spentAfter: policy.deadlineSpent,
+      spentError,
+      TOOL_CALL_MS,
+      DRY_RUN_COUNT_MS,
+    });
   }
-  checks.push({
-    expectedCap,
-    defaultTimeout,
-    laneCap,
-    spentBefore,
-    versionTimeout,
-    vitestTimeout,
-    countTimeout,
-    runTimeout,
-    replayCapped,
-    replayRemaining,
-    spentMid,
-    spentAfter: policy.deadlineSpent,
-    spentError,
-    TOOL_CALL_MS,
-  });
 }
 console.log(JSON.stringify({ checks }));
 `,
@@ -686,16 +706,18 @@ console.log(JSON.stringify({ checks }));
   const checks = result.checks as Array<
     { defaultTimeout: ReturnType<typeof strykerTimeoutPolicy>["defaultTimeout"] } & Record<string, unknown>
   >;
-  assert.equal(checks.length, 2);
+  assert.equal(checks.length, 4);
   for (const row of checks) {
     const expectedCap = row.expectedCap as number;
+    const slowLane = row.slowLane as boolean;
     assert.equal(row.defaultTimeout, expectedCap);
+    assert.equal(row.dryRunTimeout, 660_000);
     assert.equal(row.laneCap, expectedCap);
     assert.equal(row.spentBefore, false);
     assert.equal(row.versionTimeout, expectedCap);
     assert.equal(row.vitestTimeout, expectedCap);
-    assert.equal(row.countTimeout, expectedCap);
-    assert.equal(row.runTimeout, expectedCap - 100_000);
+    assert.equal(row.countTimeout, 660_000);
+    assert.equal(row.runTimeout, slowLane ? expectedCap - 100_000 : expectedCap);
     assert.equal(row.replayCapped, 120_000);
     assert.equal(row.replayRemaining, 45_000);
     assert.equal(row.spentMid, false);
@@ -710,12 +732,13 @@ console.log(JSON.stringify({ checks }));
   }
 });
 
-test("Deno strykerTimeoutPolicy enforces changed-line replay deadlines and caps non-deadline replays at TOOL_CALL_MS", (t) => {
+test("Deno strykerTimeoutPolicy decouples fast changed-line dry-run, deducts slow changed-line dry-run from lane cap, and caps non-deadline replays at TOOL_CALL_MS", (t) => {
   const qualityUrl = pathToFileURL(join(denoRoot, "quality.ts")).href;
   const result = runDenoDriver(
     t,
     `import { strykerTimeoutPolicy } from ${JSON.stringify(qualityUrl)};
 const TOOL_CALL_MS = 120_000;
+const DRY_RUN_COUNT_MS = 660_000;
 const WHOLE_SCOPE_MS = 6_000_000;
 const strykerRun = ["stryker", "run", "stryker.config.json"];
 const strykerCount = [...strykerRun, "--dryRunOnly"];
@@ -732,12 +755,16 @@ const fastChanged = strykerTimeoutPolicy({
   hasBaseline: true,
   hasProposed: false,
 });
+// A 75 s --dryRunOnly preflight on macos-15 stays within DRY_RUN_COUNT_MS (11 min) and leaves the full 60 s fast measurement cap intact.
 const fastRes = {
   defaultTimeout: fastChanged.defaultTimeout,
+  dryRunTimeout: fastChanged.dryRunTimeout,
   laneCap: fastChanged.laneCap,
   count: fastChanged.timeoutFor(strykerCount, false, () => 1_000),
-  replay: fastChanged.timeoutFor(strykerRun, true, () => 36_000),
-  spent: catchMessage(() => fastChanged.timeoutFor(strykerRun, true, () => 61_001)),
+  spentAfterCount: fastChanged.deadlineSpent,
+  measure: fastChanged.timeoutFor(strykerRun, false, () => 76_000),
+  replay: fastChanged.timeoutFor(strykerRun, true, () => 101_000),
+  spent: catchMessage(() => fastChanged.timeoutFor(strykerRun, true, () => 136_001)),
   deadlineSpent: fastChanged.deadlineSpent,
 };
 
@@ -749,18 +776,22 @@ const slowChanged = strykerTimeoutPolicy({
   hasBaseline: true,
   hasProposed: false,
 });
+// In g6-slow, --dryRunOnly starts and deducts from the 50-minute laneCap while each dry-run call stays capped at Math.min(DRY_RUN_COUNT_MS, remaining).
 const slowRes = {
   laneCap: slowChanged.laneCap,
   count: slowChanged.timeoutFor(strykerCount, false, () => 1_000),
-  replayCapped: slowChanged.timeoutFor(strykerRun, true, () => 1_001_000),
+  measure: slowChanged.timeoutFor(strykerRun, false, () => 91_000),
+  replayCapped: slowChanged.timeoutFor(strykerRun, true, () => 1_091_000),
+  countRemaining: slowChanged.timeoutFor(strykerCount, false, () => 2_801_000),
   replayRemaining: slowChanged.timeoutFor(strykerRun, true, () => 2_971_000),
-  spent: catchMessage(() => slowChanged.timeoutFor(strykerRun, true, () => 3_001_000)),
+  spentDryRun: catchMessage(() => slowChanged.timeoutFor(strykerCount, false, () => 3_001_000)),
   deadlineSpent: slowChanged.deadlineSpent,
 };
 
 const nonDeadline = [
   [{ gate: "G6", lane: "corpus", changedLines: false, slowLane: false, hasBaseline: true, hasProposed: false }, WHOLE_SCOPE_MS],
   [{ gate: "G6", lane: "full", changedLines: false, slowLane: false, hasBaseline: true, hasProposed: true }, WHOLE_SCOPE_MS],
+  [{ gate: "G6", lane: "full", changedLines: false, slowLane: true, hasBaseline: true, hasProposed: false, hasTightening: true }, WHOLE_SCOPE_MS],
   [{ gate: "G6", lane: "pull-request", changedLines: true, slowLane: false, hasBaseline: false, hasProposed: false }, WHOLE_SCOPE_MS],
   [{ gate: "G6", lane: "pull-request", changedLines: false, slowLane: false, hasBaseline: true, hasProposed: true }, 1_500_000],
   [{ gate: "G5", lane: "pull-request", changedLines: true, slowLane: false, hasBaseline: true, hasProposed: false }, TOOL_CALL_MS],
@@ -773,6 +804,7 @@ const matrix = nonDeadline.map(([options, expectedDefault]) => {
     expectedDefault,
     defaultTimeout: policy.defaultTimeout,
     laneCap: policy.laneCap ?? null,
+    dryRunTimeout: policy.timeoutFor(strykerCount, false, () => 0),
     runTimeout: policy.timeoutFor(strykerRun, false, () => 0),
     replayTimeout: policy.timeoutFor(strykerRun, true, () => 0),
     deadlineSpent: policy.deadlineSpent,
@@ -787,33 +819,49 @@ const defaultClock = strykerTimeoutPolicy({
   hasBaseline: true,
   hasProposed: false,
 });
-const defaultInitial = defaultClock.timeoutFor(strykerCount);
-console.log(JSON.stringify({ fastRes, slowRes, matrix, defaultInitial }));
+const defaultInitialCount = defaultClock.timeoutFor(strykerCount);
+const defaultInitialRun = defaultClock.timeoutFor(strykerRun);
+console.log(JSON.stringify({ fastRes, slowRes, matrix, defaultInitialCount, defaultInitialRun, DRY_RUN_COUNT_MS }));
 `,
   );
   const fastRes = result.fastRes as Record<string, unknown>;
   assert.equal(fastRes.defaultTimeout, 120_000);
+  assert.equal(fastRes.dryRunTimeout, 660_000);
+  const strykerConfig = JSON.parse(readFileSync(join(repository, "stryker.config.json"), "utf8")) as {
+    dryRunTimeoutMinutes?: number;
+  };
+  assert.equal(typeof strykerConfig.dryRunTimeoutMinutes, "number");
+  assert.ok(
+    (strykerConfig.dryRunTimeoutMinutes ?? Number.POSITIVE_INFINITY) * 60_000 < (fastRes.dryRunTimeout as number),
+    `stryker.config.json dryRunTimeoutMinutes (${strykerConfig.dryRunTimeoutMinutes} min) must stay strictly below quality.ts dryRunTimeout (${fastRes.dryRunTimeout} ms)`,
+  );
   assert.equal(fastRes.laneCap, 60_000);
-  assert.equal(fastRes.count, 60_000);
-  assert.equal(fastRes.replay, 25_000);
+  assert.equal(fastRes.count, 660_000);
+  assert.equal(fastRes.spentAfterCount, false);
+  assert.equal(fastRes.measure, 60_000);
+  assert.equal(fastRes.replay, 35_000);
   assert.match(String(fastRes.spent), /the pull-request lane's 60000 ms Stryker deadline is spent/u);
   assert.equal(fastRes.deadlineSpent, true);
 
   const slowRes = result.slowRes as Record<string, unknown>;
   assert.equal(slowRes.laneCap, 3_000_000);
-  assert.equal(slowRes.count, 3_000_000);
+  assert.equal(slowRes.count, 660_000);
+  assert.equal(slowRes.measure, 2_910_000);
   assert.equal(slowRes.replayCapped, 120_000);
+  assert.equal(slowRes.countRemaining, 200_000);
   assert.equal(slowRes.replayRemaining, 30_000);
-  assert.match(String(slowRes.spent), /the pull-request lane's 3000000 ms Stryker deadline is spent/u);
+  assert.match(String(slowRes.spentDryRun), /the pull-request lane's 3000000 ms Stryker deadline is spent/u);
   assert.equal(slowRes.deadlineSpent, true);
 
   for (const row of result.matrix as Array<Record<string, unknown>>) {
     assert.equal(row.defaultTimeout, row.expectedDefault);
     assert.equal(row.laneCap, null);
+    assert.equal(row.dryRunTimeout, 660_000);
     assert.equal(row.runTimeout, row.expectedDefault);
     assert.equal(row.replayTimeout, 120_000);
     assert.equal(row.deadlineSpent, false);
   }
-  const defaultInitial = result.defaultInitial as number;
-  assert.ok(defaultInitial > 0 && defaultInitial <= 60_000);
+  assert.equal(result.defaultInitialCount, 660_000);
+  const defaultInitialRun = result.defaultInitialRun as number;
+  assert.ok(defaultInitialRun > 0 && defaultInitialRun <= 60_000);
 });
