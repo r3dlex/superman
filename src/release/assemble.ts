@@ -404,7 +404,11 @@ export function extractVerifiedTarGz(
   options: VerifyBundleOptions,
 ): VerifiedExtractedBundle {
   const overlaySkills = validateOverlaySelection(options.policy, options.overlaySkills);
-  const entries = decodeTarGz(archiveBytes, options.maxArchiveBytes);
+  const maxArchiveBytes = options.maxArchiveBytes;
+  if (maxArchiveBytes !== undefined && (!Number.isSafeInteger(maxArchiveBytes) || maxArchiveBytes <= 0)) {
+    failPolicy("maxArchiveBytes must be a positive safe integer");
+  }
+  const entries = decodeTarGz(archiveBytes, maxArchiveBytes);
   computeTreeSummary(entries, options.kind, options.policy, overlaySkills);
   const root = resolve(targetDir);
   const rootState = inspectDirectoryRoot(root, root);

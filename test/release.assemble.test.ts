@@ -441,6 +441,14 @@ test("assembleSourceBundle, assemblePlatformBundle, extraction, and SHA256SUMS w
       maxArchiveBytes: 1,
     }),
   ).toThrow("exceeds decompression limit");
+  expect(() =>
+    extractVerifiedTarGz(platform.tarGz, makeTempDir("superman-ext-cap0-"), {
+      policy,
+      kind: "platform",
+      overlaySkills: ["ship", "adr-rule"],
+      maxArchiveBytes: 0,
+    }),
+  ).toThrow("maxArchiveBytes must be a positive safe integer");
   expect(resolveReleaseRoot({ runtime: { standalone: true, execPath: join(extracted, "superman") } })).toBe(extracted);
   expect(
     resolveOnDiskSkillsDir({

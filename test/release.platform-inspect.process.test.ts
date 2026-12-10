@@ -31,7 +31,9 @@ test("inspectPlatformBinary parses a real native executable with the host platfo
     expect(report.details.cpuType, report.unknowns.join("; ")).toBe("ARM64");
     expect(typeof report.details.minos).toBe("string");
   } else {
-    const noReadelf = report.unknowns.some((unknown: string) => unknown.includes("readelf unavailable or failed"));
+    const noReadelf = report.unknowns.some((unknown: string) =>
+      unknown.includes("readelf/llvm-readelf unavailable or failed"),
+    );
     if (noReadelf) {
       // Minimal Linux hosts with neither binutils nor LLVM must report the gap
       // as an unknown; release conformance fails closed on that unknown.
@@ -40,7 +42,9 @@ test("inspectPlatformBinary parses a real native executable with the host platfo
     } else {
       expect(report.details.elfClass, report.unknowns.join("; ")).toBe("ELF64");
       expect(String(report.details.elfMachine)).toContain(platform === "linux-x64" ? "X86-64" : "AArch64");
-      expect(report.details.interpreter).toBeTruthy();
+      // Statically linked Node builds have no program interpreter; either way the
+      // ELF header and machine must parse with the real tool.
+      if (report.details.interpreter !== null) expect(typeof report.details.interpreter).toBe("string");
     }
   }
 });

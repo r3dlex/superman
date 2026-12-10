@@ -246,7 +246,7 @@ async function inspectLinuxBinary(
   }
   let minimumOsVerified = false;
   if (!elf) {
-    unknowns.push(`readelf unavailable or failed: ${probeFailures.join("; ")}`);
+    unknowns.push(`readelf/llvm-readelf unavailable or failed: ${probeFailures.join("; ")}`);
   } else {
     const elfClass = /^\s*Class:\s+(\S+)/mu.exec(elf.stdout)?.[1] ?? null;
     const elfEndianness = /^\s*Data:.*little endian/mu.test(elf.stdout) ? "LSB" : null;

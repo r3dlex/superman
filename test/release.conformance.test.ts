@@ -2056,7 +2056,7 @@ test("inspectPlatformBinary rejects cross-host substitution and verifies macOS A
     hostPlatform: "linux-x64",
     host: responderHost([[(c: Call) => c.program === "readelf", { status: 1, stderr: "  not an ELF  \n" }]]).host,
   });
-  expect(linuxReadelfFail.unknowns[0]).toContain("readelf unavailable or failed: readelf: not an ELF");
+  expect(linuxReadelfFail.unknowns[0]).toContain("readelf/llvm-readelf unavailable or failed: readelf: not an ELF");
 
   const linuxNoReadelf = await inspectPlatformBinary({
     policy,
