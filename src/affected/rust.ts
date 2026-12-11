@@ -9,6 +9,7 @@
  */
 import { posix } from "node:path";
 import { execText } from "../exec.ts";
+import { expandChangedPaths, repositoryFiles, tagSuffix } from "./changedPaths.ts";
 import type { AffectedProvider, AffectedProviderInput, ProviderOutput, ProviderTarget } from "./types.ts";
 
 /**
@@ -148,19 +149,17 @@ async function hiddenInputRefusals(input: AffectedProviderInput, crates: readonl
   return refusals;
 }
 
-/** The owner crate and every reverse dependent reached from it, each with the chain that reached it. */
-function reverseClosure(path: string, owner: Crate, graph: CargoGraph): Map<string, string> {
-  const start = `${path} → rust:${owner.name}`;
-  const reached = new Map<string, string>([[owner.id, `${start} (crate)`]]);
-  let frontier: [string, string][] = [[owner.id, start]];
+/** The owner crate and every reverse dependent reached from it, each with the chain of crates that reached it. */
+function reverseClosure(owner: Crate, graph: CargoGraph): Map<string, string> {
+  const reached = new Map<string, string>([[owner.id, `rust:${owner.name}`]]);
+  let frontier = [owner.id];
   graph.names.forEach(() => {
-    const next: [string, string][] = [];
-    for (const [id, chain] of frontier) {
+    const next: string[] = [];
+    for (const id of frontier) {
       for (const dependent of graph.dependents.get(id) as Dependent[]) {
         if (reached.has(dependent.id)) continue;
-        const link = `${chain} → rust:${graph.names.get(dependent.id)} [${dependent.kinds}]`;
-        reached.set(dependent.id, link);
-        next.push([dependent.id, link]);
+        reached.set(dependent.id, `${reached.get(id)} → rust:${graph.names.get(dependent.id)} [${dependent.kinds}]`);
+        next.push(dependent.id);
       }
     }
     frontier = next;
@@ -175,16 +174,18 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
     input.repo.host,
   );
   const graph = parseCargoGraph(stdout);
-  for (const file of new Set([...input.repo.baseFiles, ...input.repo.candidateFiles])) {
+  const touches = expandChangedPaths(input.changed);
+  for (const file of repositoryFiles(input.repo, touches)) {
     ownerOf(file, graph.crates)?.files.push(file);
   }
   const claimed: string[] = [];
   const selected = new Map<string, Set<string>>();
-  for (const path of input.changed.flatMap((entry) => (entry.oldPath ? [entry.oldPath, entry.path] : [entry.path]))) {
+  for (const { path, tag } of touches) {
     const owner = ownerOf(path, graph.crates);
     if (!owner) continue;
     claimed.push(path);
-    for (const [id, reason] of reverseClosure(path, owner, graph)) {
+    for (const [id, chain] of reverseClosure(owner, graph)) {
+      const reason = `${path} → ${chain} (${id === owner.id ? "crate" : "reverse-dependency"}${tagSuffix(tag)})`;
       selected.set(id, new Set([...(selected.get(id) ?? []), reason]));
     }
   }
