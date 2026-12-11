@@ -1,26 +1,18 @@
 import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test } from "vitest";
 import type { DiffCollection } from "../src/affected/gitDiff.ts";
 import { evaluateChangeModel } from "../src/affected/model.ts";
 import type { AffectedReceiptBlock, ChangedFile } from "../src/affected/types.ts";
-import type { SupermanConfig } from "../src/config.ts";
-import { configTemplate } from "../src/templates/config.ts";
 import {
   BUILD_SCRIPT_METADATA,
   CORE_API_CLI_METADATA,
   FEATURES_METADATA,
   WORKSPACE_ROOT,
 } from "./fixtures/cargoMetadata.ts";
-import { cleanAffectedEnv } from "./support/affectedEnv.ts";
+import { affectedTestConfig, cleanAffectedEnv, inMemoryDiff } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
-
-const dirs: string[] = [];
-
-afterAll(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
 
 /** The tracked files of the recorded workspace (test/fixtures/cargoMetadata.ts). */
 const WORKSPACE_FILES = [
@@ -41,30 +33,6 @@ const WORKSPACE_FILES = [
   "examples/demo.rs",
 ];
 
-function makeAffectedConfig(overrides: Record<string, unknown> = {}): SupermanConfig {
-  const baseConfig = JSON.parse(
-    configTemplate({
-      appId: 42,
-      appSlug: "acme-agent",
-      approver: "octo",
-      repo: "acme/widgets",
-      requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates", app: "github-actions" }],
-    }),
-  ) as Record<string, unknown>;
-  baseConfig.affected = {
-    enabled: true,
-    providers: "auto",
-    typecheck: { mode: "verified-projects" },
-    global: [],
-    links: [],
-    globs: [],
-    ignore: ["docs/**", ".scratch/**"],
-    forceFull: [],
-    ...overrides,
-  };
-  return baseConfig as unknown as SupermanConfig;
-}
-
 /**
  * A fixture root holding a root `Cargo.toml`, with a fake `cargo` first on
  * PATH. Like the real tool, the fake refuses to run outside a directory with a
@@ -74,10 +42,11 @@ function makeAffectedConfig(overrides: Record<string, unknown> = {}): SupermanCo
  */
 function fakeCargoWorkspace(recorded: string): { root: string; env: Record<string, string | undefined> } {
   const root = mkdtempSync(join(tmpdir(), "superman-affected-rust-"));
-  dirs.push(root);
   writeFileSync(join(root, "Cargo.toml"), "[workspace]\n");
   const bin = mkdtempSync(join(tmpdir(), "superman-fake-cargo-"));
-  dirs.push(bin);
+  onTestFinished(() => {
+    for (const dir of [root, bin]) rmSync(dir, { recursive: true, force: true });
+  });
   writeFileSync(join(bin, "metadata.json"), `${recorded.replaceAll(WORKSPACE_ROOT, root)}\n`);
   const script = [
     "#!/bin/sh",
@@ -109,23 +78,15 @@ type WorkspaceOptions = {
  * whose blobs `git show :<path>` reads with the empty revision.
  */
 function workspaceDiff(changedFiles: ChangedFile[], options: WorkspaceOptions = {}): DiffCollection {
-  const head = options.staged ? "STAGED" : "2".repeat(40);
+  const diff = inMemoryDiff(changedFiles, options.files ?? WORKSPACE_FILES);
+  const head = options.staged ? "STAGED" : diff.head;
   const snapshot = options.staged ? "" : head;
-  const files = options.files ?? WORKSPACE_FILES;
   return {
-    base: "1".repeat(40),
+    ...diff,
     head,
     testedMergeSha: head,
     evaluatedSha: head,
-    branch: "ticket/demo-17",
-    baseBranchPush: false,
     staged: options.staged ?? false,
-    changedFiles,
-    baseFiles: [...files],
-    candidateFiles: [...files],
-    evaluatedFiles: [...files],
-    snapshotHash: `sha256-${"a".repeat(64)}`,
-    readContent: async () => undefined,
     readBlob: async (revision, path) =>
       revision === snapshot && !options.unreadable?.includes(path) ? (options.sources?.[path] ?? "") : undefined,
   };
@@ -139,7 +100,7 @@ async function affectedFor(
   const { root, env } = fakeCargoWorkspace(recorded);
   return evaluateChangeModel({
     root,
-    config: makeAffectedConfig(options.config),
+    config: affectedTestConfig(options.config),
     diff: workspaceDiff(changedFiles, options),
     host: nodeHost(),
     env,
@@ -162,6 +123,24 @@ function withoutEdge(recorded: string, dependent: string, dependency: string): s
 
 function testSelection(model: AffectedReceiptBlock): Record<string, string[] | undefined> {
   return Object.fromEntries(model.targets.map((target) => [target.id, target.commands.test]));
+}
+
+/** A clean core change narrows to core and its reverse dependents api and cli. */
+function expectCoreClosure(model: AffectedReceiptBlock): void {
+  expect(model.mode).toBe("affected");
+  expect(model.forceFull).toBeNull();
+  expect(model.targets.map((target) => target.id)).toEqual(["rust:api", "rust:cli", "rust:core"]);
+}
+
+/** A provider error selects nothing itself and forces full selection, its first trigger naming the failure. */
+function expectProviderError(model: AffectedReceiptBlock, failure: string): void {
+  expect(model.mode).toBe("full");
+  expect(model.targets).toEqual([]);
+  expect(model.forceFull?.triggers[0]).toEqual({
+    group: "provider-error",
+    provider: "rust",
+    reason: `provider rust failed: ${failure}`,
+  });
 }
 
 describe("rust provider: recorded cargo metadata for core ← api ← cli (AC 1)", () => {
@@ -219,7 +198,7 @@ describe("rust provider: recorded cargo metadata for core ← api ← cli (AC 1)
     const { root, env } = fakeCargoWorkspace(CORE_API_CLI_METADATA);
     const model = await evaluateChangeModel({
       root,
-      config: makeAffectedConfig(),
+      config: affectedTestConfig(),
       diff: workspaceDiff([{ path: "crates/cli/src/moved.rs", status: "R", oldPath: "crates/core/src/moved.rs" }], {
         files: [...WORKSPACE_FILES, "crates/cli/src/moved.rs", "crates/core/src/moved.rs"],
       }),
@@ -305,9 +284,7 @@ describe("rust provider: paths outside every workspace member (AC 3)", () => {
       config: { ignore: ["docs/**", ".scratch/**", "examples/**"] },
     });
 
-    expect(model.mode).toBe("affected");
-    expect(model.forceFull).toBeNull();
-    expect(model.targets.map((target) => target.id)).toEqual(["rust:api", "rust:cli", "rust:core"]);
+    expectCoreClosure(model);
   });
 });
 
@@ -345,7 +322,7 @@ describe("rust provider: complete-crate typecheck from the same package graph (A
         reason,
         triggers: [{ group: "root-build", file: config, reason }],
       });
-      expect(model.typecheckFallback).toEqual({ reason, command: makeAffectedConfig().gates.typecheck });
+      expect(model.typecheckFallback).toEqual({ reason, command: affectedTestConfig().gates.typecheck });
     },
   );
 });
@@ -356,7 +333,7 @@ describe("rust provider: missing graph evidence forces all required targets (AC 
     unlinkSync(join(root, "Cargo.toml"));
     const model = await evaluateChangeModel({
       root,
-      config: makeAffectedConfig(),
+      config: affectedTestConfig(),
       diff: workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }]),
       host: nodeHost(),
       env,
@@ -379,20 +356,14 @@ describe("rust provider: missing graph evidence forces all required targets (AC 
       },
     ]);
     expect(model.forceFull?.triggers[0]).toEqual({ group: "provider-error", provider: "rust", reason });
-    expect(model.typecheckFallback).toEqual({ reason, command: makeAffectedConfig().gates.typecheck });
+    expect(model.typecheckFallback).toEqual({ reason, command: affectedTestConfig().gates.typecheck });
   });
 
   test("metadata without a resolve graph, as cargo emits for --no-deps, forces full selection naming the missing graph", async () => {
     const graphless = JSON.stringify({ ...JSON.parse(CORE_API_CLI_METADATA), resolve: null });
     const model = await affectedFor(graphless, [{ path: "crates/core/src/lib.rs", status: "M" }]);
 
-    expect(model.mode).toBe("full");
-    expect(model.targets).toEqual([]);
-    expect(model.forceFull?.triggers[0]).toEqual({
-      group: "provider-error",
-      provider: "rust",
-      reason: "provider rust failed: cargo metadata reported no resolve graph",
-    });
+    expectProviderError(model, "cargo metadata reported no resolve graph");
   });
 });
 
@@ -429,7 +400,7 @@ describe("rust provider: member feature requests force full selection (AC 6, And
         { group: "unknown-ownership", provider: "rust", reason: cli },
       ],
     });
-    expect(model.typecheckFallback).toEqual({ reason: api, command: makeAffectedConfig().gates.typecheck });
+    expect(model.typecheckFallback).toEqual({ reason: api, command: affectedTestConfig().gates.typecheck });
     expect(model.targets.map((target) => target.id)).toEqual(["rust:api", "rust:cli", "rust:core"]);
   });
 
@@ -470,7 +441,7 @@ describe("rust provider: a build-script member forces full selection (AC 6, Andr
       reason,
       triggers: [{ group: "unknown-ownership", file: "crates/cli/build.rs", provider: "rust", reason }],
     });
-    expect(model.typecheckFallback).toEqual({ reason, command: makeAffectedConfig().gates.typecheck });
+    expect(model.typecheckFallback).toEqual({ reason, command: affectedTestConfig().gates.typecheck });
     expect(model.targets.map((target) => target.id)).toEqual(["rust:cli", "rust:core"]);
   });
 });
@@ -537,13 +508,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6, André
       unreadable: ["crates/api/src/lib.rs"],
     });
 
-    expect(model.mode).toBe("full");
-    expect(model.targets).toEqual([]);
-    expect(model.forceFull?.triggers[0]).toEqual({
-      group: "provider-error",
-      provider: "rust",
-      reason: "provider rust failed: cannot read crates/api/src/lib.rs to scan its inputs",
-    });
+    expectProviderError(model, "cannot read crates/api/src/lib.rs to scan its inputs");
   });
 
   test("a staged pre-commit diff scans the index blobs, so a clean staged change still narrows", async () => {
@@ -551,8 +516,6 @@ describe("rust provider: hidden source inputs force full selection (AC 6, André
       staged: true,
     });
 
-    expect(model.mode).toBe("affected");
-    expect(model.forceFull).toBeNull();
-    expect(model.targets.map((target) => target.id)).toEqual(["rust:api", "rust:cli", "rust:core"]);
+    expectCoreClosure(model);
   });
 });
