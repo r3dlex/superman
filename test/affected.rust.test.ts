@@ -276,13 +276,13 @@ describe("rust provider: dev and build dependency edges (AC 2)", () => {
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/codegen/src/lib.rs", status: "M" }]);
 
     expect(model.mode).toBe("affected");
-    expect(model.targets.map((target) => [target.id, target.commands.test, target.reasons])).toEqual([
-      [
-        "rust:cli",
-        ["cargo", "test", "-p", "cli"],
-        ["crates/codegen/src/lib.rs → rust:codegen → rust:cli [build] (reverse-dependency)"],
-      ],
-      ["rust:codegen", ["cargo", "test", "-p", "codegen"], ["crates/codegen/src/lib.rs → rust:codegen (crate)"]],
+    expect(testSelection(model)).toEqual({
+      "rust:cli": ["cargo", "test", "-p", "cli"],
+      "rust:codegen": ["cargo", "test", "-p", "codegen"],
+    });
+    expect(model.targets.map((target) => target.reasons)).toEqual([
+      ["crates/codegen/src/lib.rs → rust:codegen → rust:cli [build] (reverse-dependency)"],
+      ["crates/codegen/src/lib.rs → rust:codegen (crate)"],
     ]);
   });
 
