@@ -51,12 +51,17 @@ function fakeArchgate(report: Record<string, unknown>): string {
 const CUSTOM_TYPECHECK = ["pnpm", "exec", "tsrs", "--noEmit", "-p", "tsconfig.json"];
 
 /** Two independent packages, each owned by its own glob test target. */
-function twoTargetRepo(extra: Record<string, string> = {}, tools: Record<string, string> = {}): GateRepo {
+function twoTargetRepo(
+  extra: Record<string, string> = {},
+  tools: Record<string, string> = {},
+  overrides: Record<string, unknown> = {},
+): GateRepo {
   const config = affectedConfig({
     globs: [
       { match: "packages/a/**", target: "a-tests", test: vitestRun("packages/a") },
       { match: "packages/b/**", target: "b-tests", test: vitestRun("packages/b") },
     ],
+    ...overrides,
   });
   config.gates.typecheck = CUSTOM_TYPECHECK;
   const repo = createGateRepo(
@@ -114,6 +119,46 @@ describe("change-aware gate scopes (ticket 13)", () => {
         cache: "eligible",
         reason: "change model forced full selection: unclaimed non-ignored input: packages/c/z.ts",
         argvs: [["pnpm", "exec", "vitest", "run"]],
+      },
+    });
+  });
+
+  test("AC 2: removing the dependency edge from a shared file to the tests that read it, or linking it to an undeclared target, forces the full suite", async () => {
+    const shared = { "packages/shared/s.ts": "export const s = 1;\n" };
+    const change = { "packages/shared/s.ts": "export const s = 2;\n" };
+    const vitestRuns = (run: { recorded: string[] }) =>
+      run.recorded
+        .filter((argv) => argv.startsWith("pnpm exec vitest run"))
+        .map((argv) => argv.replace(/ --reporter=json --outputFile \S+$/u, ""));
+
+    const linked = twoTargetRepo(shared, {}, { links: [{ from: "packages/shared/**", to: ["a-tests"] }] });
+    commitChange(linked.cwd, change);
+    const narrowed = await runGate(linked, ["pre-pr", "--affected", "--gate", "G2"]);
+    expect(narrowed.code, narrowed.stderr).toBe(0);
+    expect(vitestRuns(narrowed)).toEqual(["pnpm exec vitest run packages/a"]);
+
+    const unlinked = twoTargetRepo(shared);
+    commitChange(unlinked.cwd, change);
+    const edgeRemoved = await runGate(unlinked, ["pre-pr", "--affected", "--gate", "G2"]);
+    expect(edgeRemoved.code, edgeRemoved.stderr).toBe(0);
+    expect(vitestRuns(edgeRemoved)).toEqual(["pnpm exec vitest run"]);
+    expect(scopeOf(edgeRemoved, "G2")).toMatchObject({
+      tests: {
+        mode: "full",
+        reason: "change model forced full selection: unclaimed non-ignored input: packages/shared/s.ts",
+      },
+    });
+
+    const misLinked = twoTargetRepo(shared, {}, { links: [{ from: "packages/shared/**", to: ["shared-tests"] }] });
+    commitChange(misLinked.cwd, change);
+    const incomplete = await runGate(misLinked, ["pre-pr", "--affected", "--gate", "G2"]);
+    expect(incomplete.code, incomplete.stderr).toBe(0);
+    expect(vitestRuns(incomplete)).toEqual(["pnpm exec vitest run"]);
+    expect(scopeOf(incomplete, "G2")).toMatchObject({
+      tests: {
+        mode: "full",
+        reason:
+          "change model forced full selection: selected target glob:shared-tests has no executable test or verified typecheck command",
       },
     });
   });
