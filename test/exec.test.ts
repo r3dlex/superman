@@ -9,6 +9,7 @@ import {
   hostRuntimeIdentity,
   hostRuntimeVersion,
   runOwned,
+  sanitizeChildToolEnv,
 } from "../src/exec.ts";
 
 type FakeCall = { program: string; options: Record<string, unknown> };
@@ -571,4 +572,62 @@ test("options.input tolerates broken stdin writes and mock hosts without stdin",
     "exec input exceeds maxBytes (3)",
   );
   expect(oversized.calls).toEqual([]);
+});
+
+test("sanitizeChildToolEnv strips outer CI, runner, git, and superman identity vars while preserving pinned tool bins", () => {
+  const kept = {
+    PATH: "/usr/bin:/bin",
+    HOME: "/home/runner",
+    TMPDIR: "/tmp/work",
+    CI: "true",
+    SUPERMAN_DENO_BIN: "/opt/deno/deno",
+    SUPERMAN_NODE_BIN: "/opt/node/node",
+    DENO_BIN: "/opt/deno/deno",
+    ARCHGATE_BIN: "/opt/archgate/archgate",
+    TRIVY_BIN: "/opt/trivy/trivy",
+    PNPM_HOME: "/opt/pnpm",
+    MY_GITHUB_SAFE: "keep-gh-mid",
+    KEEP_GIT_VAL: "keep-git-mid",
+    X_GH_SAFE: "keep-gh-short",
+    X_RUNNER_SAFE: "keep-runner-mid",
+    X_SUPERMAN_SAFE: "keep-superman-mid",
+  };
+  const stripped = {
+    SUPERMAN_WORKFLOW: ".github/workflows/ci.yml",
+    SUPERMAN_JOB: "bootstrap (ubuntu-24.04)",
+    SUPERMAN_LEG: "linux-x64",
+    SUPERMAN_APP_ID: "5526100",
+    SUPERMAN_APP_KEY_PATH: "/tmp/app.pem",
+    SUPERMAN_APPROVER: "glenn-the-frog",
+    SUPERMAN_SLOW_REASON: "budget-exceeded",
+    SUPERMAN_PRIOR_FAILURES: "[]",
+    SUPERMAN_ORIGINATING_HEAD_SHA: "a".repeat(40),
+    SUPERMAN_COVERAGE_REPORT: "/tmp/cov.json",
+    SUPERMAN_ALLOW_CANDIDATE_ASSETS: "1",
+    RUNNER_NAME: "r3dlex-linux-x64-3",
+    RUNNER_OS: "Linux",
+    RUNNER_ARCH: "X64",
+    RUNNER_TEMP: "/runner/_temp",
+    GIT_DIR: "/outer/.git",
+    GITHUB_ACTIONS: "true",
+    GITHUB_WORKFLOW: "ci",
+    GITHUB_JOB: "bootstrap",
+    GH_TOKEN: "ghs_secret",
+    HEAD_SHA: "b".repeat(40),
+    BASE_SHA: "c".repeat(40),
+    HEAD_REF: "ticket/superman-v0-49",
+    BASE_REF: "main",
+  };
+  const clean = sanitizeChildToolEnv({ ...kept, ...stripped, GIT_CONFIG_GLOBAL: "/evil/gitconfig" });
+  for (const key of Object.keys(stripped)) {
+    expect(clean[key], key).toBeUndefined();
+    expect(Object.hasOwn(clean, key), `hasOwn:${key}`).toBe(false);
+  }
+  expect(clean).toEqual({
+    ...kept,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_SYSTEM: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_OPTIONAL_LOCKS: "0",
+  });
 });

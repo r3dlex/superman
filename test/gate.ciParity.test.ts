@@ -1085,6 +1085,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       now: FIXED_NOW,
       env: {
         ...process.env,
+        // Clear ambient SUPERMAN_WORKFLOW/SUPERMAN_JOB so this fixture deterministically
+        // exercises GITHUB_WORKFLOW/GITHUB_JOB fallback even under coverage.ts or CI shells.
+        SUPERMAN_WORKFLOW: undefined,
+        SUPERMAN_JOB: undefined,
         GITHUB_ACTIONS: "true",
         GITHUB_EVENT_NAME: "pull_request",
         GITHUB_EVENT_PATH: eventPath,
@@ -6731,6 +6735,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       TMPDIR: "/tmp",
       CI: "true",
       SUPERMAN_DENO_BIN: "/opt/deno",
+      SUPERMAN_NODE_BIN: "/opt/node",
       DENO_BIN: "/opt/deno2",
       ARCHGATE_BIN: "/opt/archgate",
       TRIVY_BIN: "/opt/trivy",
@@ -6739,6 +6744,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       KEEP_GIT_VAL: "keep2",
       X_GH_SAFE: "keep3",
       X_SUPERMAN_APP_SAFE: "keep4",
+      X_RUNNER_SAFE: "keep5",
+      X_SUPERMAN_SAFE: "keep6",
       GIT_DIR: "/outer/.git",
       GIT_INDEX_FILE: "/outer/.git/index",
       GIT_CONFIG_GLOBAL: "/evil/gitconfig",
@@ -6748,7 +6755,20 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       GITHUB_SHA: "a".repeat(40),
       GITHUB_REF: "refs/pull/54/merge",
       GH_TOKEN: "ghs_secret",
+      RUNNER_NAME: "r3dlex-linux-x64-3",
+      RUNNER_OS: "Linux",
+      RUNNER_ARCH: "X64",
+      RUNNER_TEMP: "/tmp/runner-temp",
       SUPERMAN_APP_KEY_PATH: "/tmp/key.pem",
+      SUPERMAN_WORKFLOW: ".github/workflows/ci.yml",
+      SUPERMAN_JOB: "bootstrap (ubuntu-24.04)",
+      SUPERMAN_LEG: "linux-x64",
+      SUPERMAN_APPROVER: "glenn-the-frog",
+      SUPERMAN_SLOW_REASON: "budget-exceeded",
+      SUPERMAN_PRIOR_FAILURES: "[]",
+      SUPERMAN_ORIGINATING_HEAD_SHA: "d".repeat(40),
+      SUPERMAN_COVERAGE_REPORT: "/tmp/cov.json",
+      SUPERMAN_ALLOW_CANDIDATE_ASSETS: "1",
       HEAD_SHA: "b".repeat(40),
       BASE_SHA: "c".repeat(40),
       HEAD_REF: "ticket/superman-v0-45",
@@ -6766,7 +6786,20 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         "GITHUB_SHA",
         "GITHUB_REF",
         "GH_TOKEN",
+        "RUNNER_NAME",
+        "RUNNER_OS",
+        "RUNNER_ARCH",
+        "RUNNER_TEMP",
         "SUPERMAN_APP_KEY_PATH",
+        "SUPERMAN_WORKFLOW",
+        "SUPERMAN_JOB",
+        "SUPERMAN_LEG",
+        "SUPERMAN_APPROVER",
+        "SUPERMAN_SLOW_REASON",
+        "SUPERMAN_PRIOR_FAILURES",
+        "SUPERMAN_ORIGINATING_HEAD_SHA",
+        "SUPERMAN_COVERAGE_REPORT",
+        "SUPERMAN_ALLOW_CANDIDATE_ASSETS",
         "HEAD_SHA",
         "BASE_SHA",
         "HEAD_REF",
@@ -6779,6 +6812,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(env?.TMPDIR, `${label}:TMPDIR`).toBe("/tmp");
       expect(env?.CI, `${label}:CI`).toBe("true");
       expect(env?.SUPERMAN_DENO_BIN, `${label}:SUPERMAN_DENO_BIN`).toBe("/opt/deno");
+      expect(env?.SUPERMAN_NODE_BIN, `${label}:SUPERMAN_NODE_BIN`).toBe("/opt/node");
       expect(env?.DENO_BIN, `${label}:DENO_BIN`).toBe("/opt/deno2");
       expect(env?.ARCHGATE_BIN, `${label}:ARCHGATE_BIN`).toBe("/opt/archgate");
       expect(env?.TRIVY_BIN, `${label}:TRIVY_BIN`).toBe("/opt/trivy");
@@ -6787,6 +6821,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(env?.KEEP_GIT_VAL, `${label}:KEEP_GIT_VAL`).toBe("keep2");
       expect(env?.X_GH_SAFE, `${label}:X_GH_SAFE`).toBe("keep3");
       expect(env?.X_SUPERMAN_APP_SAFE, `${label}:X_SUPERMAN_APP_SAFE`).toBe("keep4");
+      expect(env?.X_RUNNER_SAFE, `${label}:X_RUNNER_SAFE`).toBe("keep5");
+      expect(env?.X_SUPERMAN_SAFE, `${label}:X_SUPERMAN_SAFE`).toBe("keep6");
       expect(env?.GIT_CONFIG_GLOBAL, `${label}:GIT_CONFIG_GLOBAL`).toBe("/dev/null");
       expect(env?.GIT_CONFIG_SYSTEM, `${label}:GIT_CONFIG_SYSTEM`).toBe("/dev/null");
       expect(env?.GIT_CONFIG_NOSYSTEM, `${label}:GIT_CONFIG_NOSYSTEM`).toBe("1");
