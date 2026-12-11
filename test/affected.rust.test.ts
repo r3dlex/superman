@@ -93,10 +93,22 @@ function fakeCargoWorkspace(recorded: string): { root: string; env: Record<strin
   return { root, env: cleanAffectedEnv({ PATH: `${bin}:${process.env.PATH ?? ""}` }) };
 }
 
-function workspaceDiff(changedFiles: ChangedFile[], files: readonly string[] = WORKSPACE_FILES): DiffCollection {
+type WorkspaceOptions = {
+  files?: readonly string[];
+  /** Blob contents by path; every other tracked file reads as empty. */
+  sources?: Readonly<Record<string, string>>;
+};
+
+/**
+ * An in-memory diff over the fixture files. Like Git, readBlob answers only
+ * for the head revision.
+ */
+function workspaceDiff(changedFiles: ChangedFile[], options: WorkspaceOptions = {}): DiffCollection {
+  const head = "2".repeat(40);
+  const files = options.files ?? WORKSPACE_FILES;
   return {
     base: "1".repeat(40),
-    head: "2".repeat(40),
+    head,
     testedMergeSha: "2".repeat(40),
     evaluatedSha: "2".repeat(40),
     branch: "ticket/demo-17",
@@ -108,20 +120,20 @@ function workspaceDiff(changedFiles: ChangedFile[], files: readonly string[] = W
     evaluatedFiles: [...files],
     snapshotHash: `sha256-${"a".repeat(64)}`,
     readContent: async () => undefined,
-    readBlob: async () => undefined,
+    readBlob: async (revision, path) => (revision === head ? (options.sources?.[path] ?? "") : undefined),
   };
 }
 
 async function affectedFor(
   recorded: string,
   changedFiles: ChangedFile[],
-  options: { config?: Record<string, unknown>; files?: readonly string[] } = {},
+  options: WorkspaceOptions & { config?: Record<string, unknown> } = {},
 ): Promise<AffectedReceiptBlock> {
   const { root, env } = fakeCargoWorkspace(recorded);
   return evaluateChangeModel({
     root,
     config: makeAffectedConfig(options.config),
-    diff: workspaceDiff(changedFiles, options.files),
+    diff: workspaceDiff(changedFiles, options),
     host: nodeHost(),
     env,
   });
@@ -201,10 +213,9 @@ describe("rust provider: recorded cargo metadata for core ← api ← cli (AC 1)
     const model = await evaluateChangeModel({
       root,
       config: makeAffectedConfig(),
-      diff: workspaceDiff(
-        [{ path: "crates/cli/src/moved.rs", status: "R", oldPath: "crates/core/src/moved.rs" }],
-        [...WORKSPACE_FILES, "crates/cli/src/moved.rs", "crates/core/src/moved.rs"],
-      ),
+      diff: workspaceDiff([{ path: "crates/cli/src/moved.rs", status: "R", oldPath: "crates/core/src/moved.rs" }], {
+        files: [...WORKSPACE_FILES, "crates/cli/src/moved.rs", "crates/core/src/moved.rs"],
+      }),
       host: nodeHost(),
       env,
     });
@@ -454,5 +465,22 @@ describe("rust provider: a build-script member forces full selection (AC 6, Andr
     });
     expect(model.typecheckFallback).toEqual({ reason, command: makeAffectedConfig().gates.typecheck });
     expect(model.targets.map((target) => target.id)).toEqual(["rust:cli", "rust:core"]);
+  });
+});
+
+describe("rust provider: hidden source inputs force full selection (AC 6, André: Q3)", () => {
+  test("external input: codegen's include_str! of a file in core's directory forces full on a change to that file", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/schema.json", status: "M" }], {
+      files: [...WORKSPACE_FILES, "crates/core/schema.json"],
+      sources: { "crates/codegen/src/lib.rs": 'pub const SCHEMA: &str = include_str!("../../core/schema.json");\n' },
+    });
+
+    const reason =
+      'crates/codegen/src/lib.rs reads "../../core/schema.json", which is not a literal path inside crate codegen';
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      { group: "unknown-ownership", file: "crates/codegen/src/lib.rs", provider: "rust", reason },
+    ]);
+    expect(model.targets.map((target) => target.id)).toEqual(["rust:api", "rust:cli", "rust:core"]);
   });
 });
