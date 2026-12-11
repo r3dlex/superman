@@ -18,6 +18,7 @@ import { createHaskellProvider } from "./haskell.ts";
 import { createMoonProvider } from "./moonProvider.ts";
 import { createNxProvider } from "./nxProvider.ts";
 import { createPythonProvider } from "./python.ts";
+import { createRustProvider } from "./rust.ts";
 import { createTsProvider } from "./ts.ts";
 import { createTurboProvider } from "./turboProvider.ts";
 import type { AffectedProvider, AffectedProviderInput, ProviderOutput, ProviderTarget } from "./types.ts";
@@ -414,6 +415,7 @@ export function resolveProviders(
     ["ts", createTsProvider()],
   ]);
   if (hasProjects) available.set("projects", createVerifiedProjectsProvider());
+  available.set("rust", createRustProvider());
   for (const provider of extraProviders) available.set(provider.id, provider);
 
   const configured = config.affected?.providers ?? "auto";

@@ -1018,6 +1018,7 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
       "elixir",
       "haskell",
       "python",
+      "rust",
       "ts",
       "glob",
     ]);
@@ -1046,6 +1047,7 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
       "haskell",
       "projects",
       "python",
+      "rust",
       "ts",
       "zeta",
       "glob",

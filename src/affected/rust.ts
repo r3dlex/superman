@@ -1,0 +1,122 @@
+/**
+ * Rust affected provider (spec §5.7, ADR 0010). Detected by a root
+ * `Cargo.toml`, it reads the workspace package graph from
+ * `cargo metadata --format-version 1` through src/exec.ts (SUP-002). A changed
+ * file belongs to the workspace member whose manifest directory contains it;
+ * that crate and its reverse dependents are selected, each tested with
+ * `cargo test -p <crate>`.
+ */
+import { posix } from "node:path";
+import { execText } from "../exec.ts";
+import type { AffectedProvider, AffectedProviderInput, ProviderOutput, ProviderTarget } from "./types.ts";
+
+const CARGO_METADATA = ["cargo", "metadata", "--format-version", "1"];
+const MAX_METADATA_BYTES = 16 * 1024 * 1024;
+
+type Crate = { id: string; name: string; dir: string; files: string[] };
+
+type Dependent = { id: string; kinds: string };
+
+type CargoGraph = { crates: Crate[]; names: Map<string, string>; dependents: Map<string, Dependent[]> };
+
+type CargoMetadata = {
+  workspace_root: string;
+  workspace_members: string[];
+  packages: { id: string; name: string; manifest_path: string }[];
+  resolve: { nodes: { id: string; deps: { pkg: string; dep_kinds: { kind: string | null }[] }[] }[] };
+};
+
+function parseCargoGraph(stdout: string): CargoGraph {
+  const metadata = JSON.parse(stdout) as CargoMetadata;
+  const packages = new Map(metadata.packages.map((pkg) => [pkg.id, pkg]));
+  const crates = metadata.workspace_members.map((id) => {
+    const pkg = packages.get(id) as CargoMetadata["packages"][number];
+    const dir = posix.relative(metadata.workspace_root, posix.dirname(pkg.manifest_path));
+    return { id, name: pkg.name, dir, files: [] };
+  });
+  const dependents = new Map<string, Dependent[]>();
+  for (const node of metadata.resolve.nodes) {
+    for (const dep of node.deps) {
+      const kinds = dep.dep_kinds.map((entry) => entry.kind ?? "normal").join(", ");
+      dependents.set(dep.pkg, [...(dependents.get(dep.pkg) ?? []), { id: node.id, kinds }]);
+    }
+  }
+  // Deepest manifest directory first, so the first containing crate is the longest prefix.
+  crates.sort((left, right) => right.dir.length - left.dir.length);
+  return { crates, names: new Map(metadata.packages.map((pkg) => [pkg.id, pkg.name])), dependents };
+}
+
+function ownerOf(path: string, crates: readonly Crate[]): Crate | undefined {
+  return crates.find((crate) => path.startsWith(`${crate.dir}/`));
+}
+
+/** The owner crate and every reverse dependent reached from it, each with the chain that reached it. */
+function reverseClosure(path: string, owner: Crate, graph: CargoGraph): Map<string, string> {
+  const start = `${path} → rust:${owner.name}`;
+  const reached = new Map<string, string>([[owner.id, `${start} (crate)`]]);
+  let frontier: [string, string][] = [[owner.id, start]];
+  graph.names.forEach(() => {
+    const next: [string, string][] = [];
+    for (const [id, chain] of frontier) {
+      for (const dependent of graph.dependents.get(id) ?? []) {
+        if (reached.has(dependent.id)) continue;
+        const link = `${chain} → rust:${graph.names.get(dependent.id)} [${dependent.kinds}]`;
+        reached.set(dependent.id, link);
+        next.push([dependent.id, link]);
+      }
+    }
+    frontier = next;
+  });
+  return reached;
+}
+
+async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutput> {
+  const stdout = await execText(
+    CARGO_METADATA,
+    { cwd: input.repo.root, env: input.repo.env, maxBytes: MAX_METADATA_BYTES },
+    input.repo.host,
+  );
+  const graph = parseCargoGraph(stdout);
+  for (const file of new Set([...input.repo.baseFiles, ...input.repo.candidateFiles])) {
+    ownerOf(file, graph.crates)?.files.push(file);
+  }
+  const claimed: string[] = [];
+  const selected = new Map<string, Set<string>>();
+  for (const path of input.changed.flatMap((entry) => (entry.oldPath ? [entry.oldPath, entry.path] : [entry.path]))) {
+    const owner = ownerOf(path, graph.crates);
+    if (!owner) continue;
+    claimed.push(path);
+    for (const [id, reason] of reverseClosure(path, owner, graph)) {
+      selected.set(id, new Set([...(selected.get(id) ?? []), reason]));
+    }
+  }
+  const targets = graph.crates.flatMap((crate): ProviderTarget[] => {
+    const reasons = selected.get(crate.id);
+    if (!reasons) return [];
+    return [
+      {
+        id: `rust:${crate.name}`,
+        files: crate.files,
+        reasons: [...reasons],
+        commands: { test: ["cargo", "test", "-p", crate.name] },
+      },
+    ];
+  });
+  return {
+    targets,
+    claimed,
+    precision: "package",
+    confidence: "exact",
+    typecheckGraph: { status: "unavailable", reason: "rust provider supplies test targets only" },
+  };
+}
+
+export function createRustProvider(): AffectedProvider {
+  return {
+    id: "rust",
+    async detect(repo) {
+      return repo.candidateFiles.includes("Cargo.toml");
+    },
+    affected: evaluateRust,
+  };
+}

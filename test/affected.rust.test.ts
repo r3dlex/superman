@@ -1,0 +1,202 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, test } from "vitest";
+import type { DiffCollection } from "../src/affected/gitDiff.ts";
+import { evaluateChangeModel } from "../src/affected/model.ts";
+import type { AffectedReceiptBlock, ChangedFile } from "../src/affected/types.ts";
+import type { SupermanConfig } from "../src/config.ts";
+import { configTemplate } from "../src/templates/config.ts";
+import { CORE_API_CLI_METADATA, WORKSPACE_ROOT } from "./fixtures/cargoMetadata.ts";
+import { cleanAffectedEnv } from "./support/affectedEnv.ts";
+import { nodeHost } from "./support/execHost.ts";
+
+const dirs: string[] = [];
+
+afterAll(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+/** The tracked files of the recorded workspace (test/fixtures/cargoMetadata.ts). */
+const WORKSPACE_FILES = [
+  "Cargo.lock",
+  "Cargo.toml",
+  "crates/api/Cargo.toml",
+  "crates/api/macros/Cargo.toml",
+  "crates/api/macros/src/lib.rs",
+  "crates/api/src/lib.rs",
+  "crates/cli/Cargo.toml",
+  "crates/cli/src/main.rs",
+  "crates/codegen/Cargo.toml",
+  "crates/codegen/src/lib.rs",
+  "crates/core/Cargo.toml",
+  "crates/core/src/lib.rs",
+  "crates/testkit/Cargo.toml",
+  "crates/testkit/src/lib.rs",
+  "examples/demo.rs",
+];
+
+function makeAffectedConfig(): SupermanConfig {
+  const baseConfig = JSON.parse(
+    configTemplate({
+      appId: 42,
+      appSlug: "acme-agent",
+      approver: "octo",
+      repo: "acme/widgets",
+      requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates", app: "github-actions" }],
+    }),
+  ) as Record<string, unknown>;
+  baseConfig.affected = {
+    enabled: true,
+    providers: "auto",
+    typecheck: { mode: "verified-projects" },
+    global: [],
+    links: [],
+    globs: [],
+    ignore: ["docs/**", ".scratch/**"],
+    forceFull: [],
+  };
+  return baseConfig as unknown as SupermanConfig;
+}
+
+/**
+ * A fixture root holding a root `Cargo.toml`, with a fake `cargo` first on
+ * PATH. Like the real tool, the fake refuses to run outside a directory with a
+ * `Cargo.toml`; it answers exactly `cargo metadata --format-version 1` with
+ * the recorded output, its workspace root rewritten to the fixture root, and
+ * refuses any other argv.
+ */
+function fakeCargoWorkspace(recorded: string): { root: string; env: Record<string, string | undefined> } {
+  const root = mkdtempSync(join(tmpdir(), "superman-affected-rust-"));
+  dirs.push(root);
+  writeFileSync(join(root, "Cargo.toml"), "[workspace]\n");
+  const bin = mkdtempSync(join(tmpdir(), "superman-fake-cargo-"));
+  dirs.push(bin);
+  writeFileSync(join(bin, "metadata.json"), `${recorded.replaceAll(WORKSPACE_ROOT, root)}\n`);
+  const script = [
+    "#!/bin/sh",
+    '[ -f Cargo.toml ] || { echo "error: could not find `Cargo.toml` in `$PWD`" >&2; exit 101; }',
+    'if [ "$*" = "metadata --format-version 1" ]; then',
+    `  cat '${join(bin, "metadata.json")}'`,
+    "  exit 0",
+    "fi",
+    'echo "fake cargo: unexpected argv: $*" >&2',
+    "exit 101",
+    "",
+  ].join("\n");
+  writeFileSync(join(bin, "cargo"), script, { mode: 0o755 });
+  return { root, env: cleanAffectedEnv({ PATH: `${bin}:${process.env.PATH ?? ""}` }) };
+}
+
+function workspaceDiff(changedFiles: ChangedFile[], files: readonly string[] = WORKSPACE_FILES): DiffCollection {
+  return {
+    base: "1".repeat(40),
+    head: "2".repeat(40),
+    testedMergeSha: "2".repeat(40),
+    evaluatedSha: "2".repeat(40),
+    branch: "ticket/demo-17",
+    baseBranchPush: false,
+    staged: false,
+    changedFiles,
+    baseFiles: [...files],
+    candidateFiles: [...files],
+    evaluatedFiles: [...files],
+    snapshotHash: `sha256-${"a".repeat(64)}`,
+    readContent: async () => undefined,
+    readBlob: async () => undefined,
+  };
+}
+
+async function affectedFor(recorded: string, changedFiles: ChangedFile[]): Promise<AffectedReceiptBlock> {
+  const { root, env } = fakeCargoWorkspace(recorded);
+  return evaluateChangeModel({
+    root,
+    config: makeAffectedConfig(),
+    diff: workspaceDiff(changedFiles),
+    host: nodeHost(),
+    env,
+  });
+}
+
+function testSelection(model: AffectedReceiptBlock): Record<string, string[] | undefined> {
+  return Object.fromEntries(model.targets.map((target) => [target.id, target.commands.test]));
+}
+
+describe("rust provider: recorded cargo metadata for core ← api ← cli (AC 1)", () => {
+  test("a core change selects core and its reverse dependents api and cli with cargo test -p argv", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }]);
+
+    expect(model.mode).toBe("affected");
+    expect(model.forceFull).toBeNull();
+    expect(model.providers).toEqual([
+      { id: "rust", version: "superman 0.0.0", precision: "package", confidence: "exact", status: "ok" },
+    ]);
+    expect(testSelection(model)).toEqual({
+      "rust:api": ["cargo", "test", "-p", "api"],
+      "rust:cli": ["cargo", "test", "-p", "cli"],
+      "rust:core": ["cargo", "test", "-p", "core"],
+    });
+    expect(model.targets.map((target) => [target.id, target.provider, target.reasons])).toEqual([
+      ["rust:api", "rust", ["crates/core/src/lib.rs → rust:core → rust:api [normal]"]],
+      ["rust:cli", "rust", ["crates/core/src/lib.rs → rust:core → rust:api [normal] → rust:cli [normal]"]],
+      ["rust:core", "rust", ["crates/core/src/lib.rs → rust:core (crate)"]],
+    ]);
+    expect(model.targets.find((target) => target.id === "rust:core")?.files).toEqual([
+      "crates/core/Cargo.toml",
+      "crates/core/src/lib.rs",
+    ]);
+  });
+
+  test("a cli change selects only cli", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }]);
+
+    expect(model.mode).toBe("affected");
+    expect(model.forceFull).toBeNull();
+    expect(testSelection(model)).toEqual({ "rust:cli": ["cargo", "test", "-p", "cli"] });
+    expect(model.targets[0]?.reasons).toEqual(["crates/cli/src/main.rs → rust:cli (crate)"]);
+    expect(model.targets[0]?.files).toEqual(["crates/cli/Cargo.toml", "crates/cli/src/main.rs"]);
+  });
+
+  test("a file belongs to the crate whose manifest directory is its longest prefix, not the enclosing crate", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/api/macros/src/lib.rs", status: "M" }]);
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => [target.id, target.reasons])).toEqual([
+      ["rust:api", ["crates/api/macros/src/lib.rs → rust:api-macros → rust:api [normal]"]],
+      ["rust:api-macros", ["crates/api/macros/src/lib.rs → rust:api-macros (crate)"]],
+      ["rust:cli", ["crates/api/macros/src/lib.rs → rust:api-macros → rust:api [normal] → rust:cli [normal]"]],
+    ]);
+    expect(model.targets.map((target) => [target.id, target.files])).toEqual([
+      ["rust:api", ["crates/api/Cargo.toml", "crates/api/src/lib.rs"]],
+      ["rust:api-macros", ["crates/api/macros/Cargo.toml", "crates/api/macros/src/lib.rs"]],
+      ["rust:cli", ["crates/cli/Cargo.toml", "crates/cli/src/main.rs"]],
+    ]);
+  });
+
+  test("a file moved from core to cli selects the owners of both its old and new paths", async () => {
+    const { root, env } = fakeCargoWorkspace(CORE_API_CLI_METADATA);
+    const model = await evaluateChangeModel({
+      root,
+      config: makeAffectedConfig(),
+      diff: workspaceDiff(
+        [{ path: "crates/cli/src/moved.rs", status: "R", oldPath: "crates/core/src/moved.rs" }],
+        [...WORKSPACE_FILES, "crates/cli/src/moved.rs", "crates/core/src/moved.rs"],
+      ),
+      host: nodeHost(),
+      env,
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => [target.id, target.reasons])).toEqual([
+      ["rust:api", ["crates/core/src/moved.rs → rust:core → rust:api [normal]"]],
+      [
+        "rust:cli",
+        [
+          "crates/cli/src/moved.rs → rust:cli (crate)",
+          "crates/core/src/moved.rs → rust:core → rust:api [normal] → rust:cli [normal]",
+        ],
+      ],
+      ["rust:core", ["crates/core/src/moved.rs → rust:core (crate)"]],
+    ]);
+  });
+});
