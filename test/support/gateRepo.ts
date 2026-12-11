@@ -28,8 +28,9 @@ function writeRepoFiles(cwd: string, files: Record<string, string>): void {
 
 /**
  * Commits `config` and `files` on `main`, then checks out `ticket/demo-13`.
- * Fake `pnpm` (answering Vitest with one passing test) and any `extraTools`
- * are installed untracked in `node_modules/.bin`.
+ * Fake `pnpm` (answering Vitest with one passing test, and jscpd with the
+ * `jscpd-report.json` extra tool, `@ROOT@` replaced by the scan directory) and
+ * any `extraTools` are installed untracked in `node_modules/.bin`.
  */
 export function createGateRepo(
   config: SupermanConfig,
@@ -51,6 +52,10 @@ export function createGateRepo(
     "#!/bin/sh",
     'case " $* " in',
     `  *" vitest "*) printf '%s\\n' '${VITEST_PASS}' ;;`,
+    '  *" jscpd --version "*) echo "jscpd 5.4.2" ;;',
+    '  *" jscpd "*) out=""; prev=""',
+    '    for arg in "$@"; do if [ "$prev" = "--output" ]; then out="$arg"; fi; prev="$arg"; done',
+    '    sed "s|@ROOT@|$PWD|g" "$(dirname "$0")/jscpd-report.json" > "$out/jscpd-report.json" ;;',
     "esac",
     "exit 0",
     "",

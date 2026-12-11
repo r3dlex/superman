@@ -219,4 +219,79 @@ describe("change-aware gate scopes (ticket 13)", () => {
       typecheck: { mode: "full", cache: "eligible", reason, argvs: [CUSTOM_TYPECHECK] },
     });
   });
+
+  test("AC 6: under --affected, G5 measures the whole approved corpus, including a changed-file clone of an unchanged file no selected test covers", async () => {
+    const body = "export function duplicated(x: number): number {\n  return x + 1;\n}\n".repeat(4);
+    const side = (file: string) => ({
+      name: `@ROOT@/${file}`,
+      start: 1,
+      end: 6,
+      startLoc: { line: 1, column: 1, position: 0 },
+      endLoc: { line: 6, column: 1, position: 80 },
+    });
+    const total = {
+      clones: 1,
+      duplicatedLines: 6,
+      duplicatedTokens: 60,
+      lines: 24,
+      newClones: 0,
+      newDuplicatedLines: 0,
+      percentage: 25,
+      percentageTokens: 37.5,
+      sources: 2,
+      tokens: 160,
+    };
+    const report = {
+      duplicates: [
+        {
+          firstFile: side("src/changed.ts"),
+          secondFile: side("src/unchanged.ts"),
+          format: "typescript",
+          fragment: body.slice(0, 60),
+          isNew: false,
+          kind: "exact",
+          lines: 6,
+          tokens: 60,
+        },
+      ],
+      statistics: { detectionDate: "2100-01-01T00:00:00.000Z", formats: { typescript: total }, total },
+    };
+    const config = affectedConfig({
+      globs: [{ match: "src/changed.ts", target: "changed-tests", test: vitestRun("src/changed.ts") }],
+      links: [],
+    });
+    const repo = createGateRepo(
+      config,
+      {
+        ".jscpd.json": '{"minTokens":50,"minLines":5}\n',
+        "src/unchanged.ts": body,
+      },
+      { "jscpd-report.json": `${JSON.stringify(report)}\n` },
+    );
+    repos.push(repo);
+    commitChange(repo.cwd, { "src/changed.ts": body });
+
+    const run = await runGate(repo, ["pre-pr", "--affected", "--gate", "G5"]);
+
+    expect(run.receipt.affected).toMatchObject({ mode: "affected", targets: [{ id: "glob:changed-tests" }] });
+    expect(run.recorded).toContainEqual(
+      expect.stringMatching(/ jscpd .* \.\/src\/changed\.ts \.\/src\/unchanged\.ts$/u),
+    );
+    expect(run.code, run.stderr).toBe(0);
+    expect(run.receipt.results).toEqual([
+      expect.objectContaining({
+        gate: "G5",
+        status: "pass",
+        metrics: { jscpdPct: 25, clones: 1, sources: 2 },
+        evidence: {
+          scope: {
+            mode: "full",
+            cache: "eligible",
+            reason: "the whole approved corpus and its total-percentage ratchet, irrespective of affected test scope",
+            files: ["src/**/*.ts"],
+          },
+        },
+      }),
+    ]);
+  });
 });
