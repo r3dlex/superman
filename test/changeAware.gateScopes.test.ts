@@ -294,4 +294,50 @@ describe("change-aware gate scopes (ticket 13)", () => {
       }),
     ]);
   });
+
+  test("AC 11: a narrowed G2 still type-checks every product source under Deno and records the full Deno and coverage scopes", async () => {
+    const config = affectedConfig({
+      globs: [
+        { match: "src/a.ts", target: "a-tests", test: vitestRun("test/a.test.ts") },
+        { match: "src/b.ts", target: "b-tests", test: vitestRun("test/b.test.ts") },
+      ],
+    });
+    const deno = ["#!/bin/sh", 'if [ "$1" = "--version" ]; then echo "deno 2.9.8"; fi', "exit 0", ""].join("\n");
+    const repo = createGateRepo(
+      config,
+      {
+        "src/a.ts": "export const a = 1;\n",
+        "src/b.ts": "export const b = 1;\n",
+        "test/a.test.ts": "export const ok = true;\n",
+        "test/b.test.ts": "export const ok = true;\n",
+      },
+      { deno },
+    );
+    repos.push(repo);
+    commitChange(repo.cwd, { "src/a.ts": "export const a = 2;\n" });
+    const denoBin = join(repo.cwd, "node_modules", ".bin", "deno");
+
+    const run = await runGate(repo, ["pre-pr", "--affected", "--gate", "G2"], { SUPERMAN_DENO_BIN: denoBin });
+
+    expect(run.code, run.stderr).toBe(0);
+    expect(run.recorded.filter((argv) => argv.startsWith("pnpm exec vitest run test/"))).toEqual([
+      expect.stringMatching(/^pnpm exec vitest run test\/a\.test\.ts /u),
+    ]);
+    expect(run.recorded).toContainEqual(
+      expect.stringMatching(new RegExp(`^${denoBin} check .* src/a\\.ts src/b\\.ts$`, "u")),
+    );
+    expect(scopeOf(run, "G2")).toMatchObject({
+      tests: { mode: "affected", targets: ["glob:a-tests"] },
+      denoCheck: {
+        mode: "full",
+        cache: "eligible",
+        reason: "the supplemental Deno entry-graph check covers every product source",
+      },
+      coverage: {
+        mode: "full",
+        cache: "never",
+        reason: "complete combined coverage inventory, never narrowed to selected tests; bootstrap reuse is off",
+      },
+    });
+  });
 });
