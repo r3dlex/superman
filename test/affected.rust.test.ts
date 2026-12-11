@@ -99,23 +99,27 @@ type WorkspaceOptions = {
   sources?: Readonly<Record<string, string>>;
   /** Paths whose blob cannot be read. */
   unreadable?: readonly string[];
+  /** A pre-commit diff of the index, as collectStagedDiff reports it. */
+  staged?: boolean;
 };
 
 /**
  * An in-memory diff over the fixture files. Like Git, readBlob answers only
- * for the head revision.
+ * for the snapshot under test: the head commit, or for a staged diff the index,
+ * whose blobs `git show :<path>` reads with the empty revision.
  */
 function workspaceDiff(changedFiles: ChangedFile[], options: WorkspaceOptions = {}): DiffCollection {
-  const head = "2".repeat(40);
+  const head = options.staged ? "STAGED" : "2".repeat(40);
+  const snapshot = options.staged ? "" : head;
   const files = options.files ?? WORKSPACE_FILES;
   return {
     base: "1".repeat(40),
     head,
-    testedMergeSha: "2".repeat(40),
-    evaluatedSha: "2".repeat(40),
+    testedMergeSha: head,
+    evaluatedSha: head,
     branch: "ticket/demo-17",
     baseBranchPush: false,
-    staged: false,
+    staged: options.staged ?? false,
     changedFiles,
     baseFiles: [...files],
     candidateFiles: [...files],
@@ -123,7 +127,7 @@ function workspaceDiff(changedFiles: ChangedFile[], options: WorkspaceOptions = 
     snapshotHash: `sha256-${"a".repeat(64)}`,
     readContent: async () => undefined,
     readBlob: async (revision, path) =>
-      revision === head && !options.unreadable?.includes(path) ? (options.sources?.[path] ?? "") : undefined,
+      revision === snapshot && !options.unreadable?.includes(path) ? (options.sources?.[path] ?? "") : undefined,
   };
 }
 
@@ -540,5 +544,15 @@ describe("rust provider: hidden source inputs force full selection (AC 6, André
       provider: "rust",
       reason: "provider rust failed: cannot read crates/api/src/lib.rs to scan its inputs",
     });
+  });
+
+  test("a staged pre-commit diff scans the index blobs, so a clean staged change still narrows", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      staged: true,
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.forceFull).toBeNull();
+    expect(model.targets.map((target) => target.id)).toEqual(["rust:api", "rust:cli", "rust:core"]);
   });
 });
