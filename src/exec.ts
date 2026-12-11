@@ -107,18 +107,25 @@ export function hostRuntimeIdentity(host: ExecHost = productHost()): HostRuntime
   return { mainModule, execPath, standalone, denoVersion };
 }
 
-const STRIPPED_CHILD_ENV_PREFIX = /^(?:GIT_|GITHUB_|GH_|SUPERMAN_APP_)/u;
+const STRIPPED_CHILD_ENV_PREFIX = /^(?:GIT_|GITHUB_|GH_|RUNNER_|SUPERMAN_)/u;
+const PRESERVED_CHILD_ENV_KEYS = new Set(["SUPERMAN_DENO_BIN", "SUPERMAN_NODE_BIN"]);
 const STRIPPED_CHILD_ENV_KEYS = new Set(["HEAD_SHA", "BASE_SHA", "HEAD_REF", "BASE_REF"]);
 
 /**
- * Strips caller Git/CI/forge identity variables from child test and mutation
- * runner environments so nested fixtures do not inherit outer GitHub Actions
- * or Git hook state (matching `.superman/deno-bootstrap/fixture-env.ts`).
+ * Strips caller Git/CI/runner/forge/superman identity and control variables
+ * from child test and mutation runner environments (preserving pinned tool
+ * binary paths such as `SUPERMAN_DENO_BIN` and `SUPERMAN_NODE_BIN`) so nested
+ * fixtures do not inherit outer CI workflow, job, leg, runner, or Git state.
  */
 export function sanitizeChildToolEnv(env: Record<string, string | undefined>): Record<string, string | undefined> {
   const clean: Record<string, string | undefined> = {};
   for (const [key, value] of Object.entries(env)) {
-    if (STRIPPED_CHILD_ENV_PREFIX.test(key) || STRIPPED_CHILD_ENV_KEYS.has(key)) continue;
+    if (
+      !PRESERVED_CHILD_ENV_KEYS.has(key) &&
+      (STRIPPED_CHILD_ENV_PREFIX.test(key) || STRIPPED_CHILD_ENV_KEYS.has(key))
+    ) {
+      continue;
+    }
     clean[key] = value;
   }
   return {
