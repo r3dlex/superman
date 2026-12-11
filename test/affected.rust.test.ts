@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
@@ -76,7 +76,7 @@ function fakeCargoWorkspace(recorded: string): { root: string; env: Record<strin
   writeFileSync(join(bin, "metadata.json"), `${recorded.replaceAll(WORKSPACE_ROOT, root)}\n`);
   const script = [
     "#!/bin/sh",
-    '[ -f Cargo.toml ] || { echo "error: could not find `Cargo.toml` in `$PWD`" >&2; exit 101; }',
+    "[ -f Cargo.toml ] || { echo 'error: could not find `Cargo.toml` in the current directory or any parent' >&2; exit 101; }",
     'if [ "$*" = "metadata --format-version 1" ]; then',
     `  cat '${join(bin, "metadata.json")}'`,
     "  exit 0",
@@ -324,6 +324,52 @@ describe("rust provider: complete-crate typecheck from the same package graph (A
     expect(model.typecheckFallback).toEqual({
       reason: "root build or compiler config changed: .cargo/config.toml",
       command: makeAffectedConfig().gates.typecheck,
+    });
+  });
+});
+
+describe("rust provider: missing graph evidence forces all required targets (AC 6)", () => {
+  test("a failing cargo metadata run is a provider error: full selection and the configured full typecheck", async () => {
+    const { root, env } = fakeCargoWorkspace(CORE_API_CLI_METADATA);
+    unlinkSync(join(root, "Cargo.toml"));
+    const model = await evaluateChangeModel({
+      root,
+      config: makeAffectedConfig(),
+      diff: workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }]),
+      host: nodeHost(),
+      env,
+    });
+
+    const error =
+      "command failed (101): cargo metadata --format-version 1\n" +
+      "error: could not find `Cargo.toml` in the current directory or any parent";
+    const reason = `provider rust failed: ${error}`;
+    expect(model.mode).toBe("full");
+    expect(model.targets).toEqual([]);
+    expect(model.providers).toEqual([
+      {
+        id: "rust",
+        version: "superman 0.0.0",
+        precision: "project",
+        confidence: "heuristic",
+        status: "error",
+        error,
+      },
+    ]);
+    expect(model.forceFull?.triggers[0]).toEqual({ group: "provider-error", provider: "rust", reason });
+    expect(model.typecheckFallback).toEqual({ reason, command: makeAffectedConfig().gates.typecheck });
+  });
+
+  test("metadata without a resolve graph, as cargo emits for --no-deps, forces full selection naming the missing graph", async () => {
+    const graphless = JSON.stringify({ ...JSON.parse(CORE_API_CLI_METADATA), resolve: null });
+    const model = await affectedFor(graphless, [{ path: "crates/core/src/lib.rs", status: "M" }]);
+
+    expect(model.mode).toBe("full");
+    expect(model.targets).toEqual([]);
+    expect(model.forceFull?.triggers[0]).toEqual({
+      group: "provider-error",
+      provider: "rust",
+      reason: "provider rust failed: cargo metadata reported no resolve graph",
     });
   });
 });

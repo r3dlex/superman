@@ -25,11 +25,12 @@ type CargoMetadata = {
   workspace_root: string;
   workspace_members: string[];
   packages: { id: string; name: string; manifest_path: string }[];
-  resolve: { nodes: { id: string; deps: { pkg: string; dep_kinds: { kind: string | null }[] }[] }[] };
+  resolve: { nodes: { id: string; deps: { pkg: string; dep_kinds: { kind: string | null }[] }[] }[] } | null;
 };
 
 function parseCargoGraph(stdout: string): CargoGraph {
   const metadata = JSON.parse(stdout) as CargoMetadata;
+  if (!metadata.resolve) throw new Error("cargo metadata reported no resolve graph");
   const packages = new Map(metadata.packages.map((pkg) => [pkg.id, pkg]));
   const crates = metadata.workspace_members.map((id) => {
     const pkg = packages.get(id) as CargoMetadata["packages"][number];
