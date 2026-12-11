@@ -22,7 +22,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { type GateScopePlan, planGateScopes, uniqueArgvs } from "../affected/gateScopes.ts";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
 import {
   type ExecHost,
@@ -51,6 +50,7 @@ import {
   validateCoverageInventory,
 } from "./coverage.ts";
 import {
+  DEFAULT_TYPECHECK_ARGV,
   type DirectGateContext,
   runG1Archgate,
   runG2TypecheckAndTests,
@@ -60,6 +60,7 @@ import {
   runG11Trivy,
   runG12Wiki,
 } from "./directGates.ts";
+import { type G2Scopes, type GateScopePlan, g2Commands, planGateScopes } from "./gateScopes.ts";
 import { evaluateFullCorpusDuplication } from "./jscpd.ts";
 import { type CriticalCaseSpec, criticalCaseArgv } from "./mutation.ts";
 import {
@@ -636,8 +637,8 @@ function enforceDeclaredOutcome(result: ReceiptResultInput, d: GateDispatchConte
   return { ...result, status: verdict.status, reason: verdict.reason };
 }
 
-function criticalAcceptanceArgvs(scanRoot: string, model: AffectedReceiptBlock): string[][] {
-  return model.criticalAcceptance.cases.map((entry) => criticalCaseArgv(scanRoot, entry));
+function criticalCaseRuns(scanRoot: string, model: AffectedReceiptBlock): { id: string; argv: string[] }[] {
+  return model.criticalAcceptance.cases.map((entry) => ({ id: entry.id, argv: criticalCaseArgv(scanRoot, entry) }));
 }
 
 function stageTestArgv(options: StageQualityOptions): readonly string[] {
@@ -647,25 +648,12 @@ function stageTestArgv(options: StageQualityOptions): readonly string[] {
     : baseTestArgv;
 }
 
-function affectedDirectCommands(d: GateDispatchContext): {
-  typecheckArgvs?: string[][];
-  testArgvs?: string[][];
-} {
-  if (!d.scopes) return {};
-  const { tests, critical, typecheck } = d.scopes.G2;
-  return {
-    typecheckArgvs: typecheck.argvs ?? [],
-    testArgvs: uniqueArgvs([...(tests.argvs ?? []), ...(critical.argvs ?? [])]),
-  };
-}
-
 function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): DirectGateContext {
   const sources = fullTreeForKnip
     ? d.candidateFiles
     : d.candidateFiles.filter((f) => matchesAny(d.policy.mutation.scope, f));
   const tests = d.candidateFiles.filter((f) => f.startsWith("test/") && /\.test\.[cm]?[jt]sx?$/u.test(f));
   const testArgv = stageTestArgv(d.options);
-  const affectedCmds = affectedDirectCommands(d);
   return {
     root: d.options.root,
     scanRoot: d.scanRoot,
@@ -682,9 +670,7 @@ function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): Direct
     sourceFiles: sources,
     testFiles: tests,
     typecheckArgv: d.options.typecheckArgv,
-    typecheckArgvs: affectedCmds.typecheckArgvs,
     testArgv,
-    testArgvs: affectedCmds.testArgvs,
     timeoutMs: d.options.timeoutMs,
   };
 }
@@ -978,9 +964,13 @@ function checkCoverageSummary(
   return undefined;
 }
 
-async function runStageG2(d: GateDispatchContext): Promise<ReceiptResultInput> {
+async function runStageG2(d: GateDispatchContext, scopes: G2Scopes | undefined): Promise<ReceiptResultInput> {
   const startedMs = d.now().getTime();
-  const baseRes = await runG2TypecheckAndTests({ ...buildDirectCtx(d), scanRoot: d.options.root });
+  const baseRes = await runG2TypecheckAndTests({
+    ...buildDirectCtx(d),
+    ...(scopes ? g2Commands(scopes) : {}),
+    scanRoot: d.options.root,
+  });
   if (baseRes.status !== "pass") return enforceDeclaredOutcome(baseRes, d);
   const covPolicyRes = readJsonStrict(join(d.scanRoot, ".superman/ci/coverage.json"));
   if (!covPolicyRes.ok) {
@@ -1145,13 +1135,22 @@ async function runStageG1(d: GateDispatchContext): Promise<ReceiptResultInput> {
   return enforceDeclaredOutcome(res, d);
 }
 
-const STAGE_HANDLERS: Record<string, (d: GateDispatchContext) => Promise<ReceiptResultInput> | ReceiptResultInput> = {
+/** A planned gate's handler receives its scope from the plan before it runs (undefined without --affected). */
+type PlannedHandler<S> = (
+  d: GateDispatchContext,
+  scope: S | undefined,
+) => Promise<ReceiptResultInput> | ReceiptResultInput;
+
+/**
+ * Handlers by gate, each handed its planned scope before it runs. The plan types every scope but
+ * G2's as a `FullScope`, so every other handler receives only a whole-check scope.
+ */
+const PLANNED_HANDLERS: { [G in keyof GateScopePlan]: PlannedHandler<GateScopePlan[G]> } = {
   G1: runStageG1,
   G2: runStageG2,
   G3: async (d) => enforceDeclaredOutcome(await runG3Knip(buildDirectCtx(d, true)), d),
   G4: (d) => dispatchPolicyGate("G4", d),
   G5: runStageG5,
-  G6: runStageG6Wrapper,
   G7: async (d) => enforceDeclaredOutcome(await runG7Skills(buildDirectCtx(d)), d),
   G8: (d) => dispatchPolicyGate("G8", d),
   G9: (d) => dispatchPolicyGate("G9", d),
@@ -1160,13 +1159,26 @@ const STAGE_HANDLERS: Record<string, (d: GateDispatchContext) => Promise<Receipt
   G12: (d) => enforceDeclaredOutcome(runG12Wiki(buildDirectCtx(d)), d),
 };
 
+function isPlannedGate(gate: string): gate is keyof GateScopePlan {
+  return Object.hasOwn(PLANNED_HANDLERS, gate);
+}
+
+async function runPlannedGate<G extends keyof GateScopePlan>(
+  gate: G,
+  d: GateDispatchContext,
+): Promise<ReceiptResultInput> {
+  const scope = d.scopes?.[gate];
+  const result = await PLANNED_HANDLERS[gate](d, scope);
+  return scope ? { ...result, evidence: { ...asObject(result.evidence), scope } } : result;
+}
+
+/** G6 is unplanned: its handler records the scope of the mutation lane that ran. */
 async function dispatchSingleGate(gate: string, d: GateDispatchContext): Promise<ReceiptResultInput> {
-  if (!Object.hasOwn(STAGE_HANDLERS, gate)) {
+  if (gate === "G6") return runStageG6Wrapper(d);
+  if (!isPlannedGate(gate)) {
     return { gate, status: "fail", kind: "policy-refusal", reason: `unsupported gate ${gate}` };
   }
-  const result = await STAGE_HANDLERS[gate](d);
-  const scope = d.scopes?.[gate as keyof GateScopePlan];
-  return scope ? { ...result, evidence: { ...asObject(result.evidence), scope } } : result;
+  return runPlannedGate(gate, d);
 }
 
 export function buildExecutionIdentity(
@@ -1710,8 +1722,8 @@ async function executePreparedStage(params: {
       ? {
           scopes: planGateScopes(options.affectedModel, {
             fullTestArgv: stageTestArgv(options),
-            fullTypecheckArgv: options.typecheckArgv ?? ["pnpm", "exec", "tsrs", "--noEmit"],
-            criticalArgvs: criticalAcceptanceArgvs(scanRoot, options.affectedModel),
+            fullTypecheckArgv: options.typecheckArgv ?? DEFAULT_TYPECHECK_ARGV,
+            criticalCases: criticalCaseRuns(scanRoot, options.affectedModel),
             duplicationCorpus: preflight.policy.duplication.corpus,
           }),
         }

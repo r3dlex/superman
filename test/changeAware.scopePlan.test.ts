@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
-import { planGateScopes } from "../src/affected/gateScopes.ts";
 import { evaluateChangeModel } from "../src/affected/model.ts";
 import type { AffectedReceiptBlock, SafetyLedgerSummary } from "../src/affected/types.ts";
+import { planGateScopes } from "../src/gates/gateScopes.ts";
 import { affectedConfig, memoryDiff } from "./support/changeModel.ts";
 
 const FULL_TESTS = ["pnpm", "exec", "vitest", "run"];
@@ -53,7 +53,7 @@ function plan(model: AffectedReceiptBlock) {
   return planGateScopes(model, {
     fullTestArgv: FULL_TESTS,
     fullTypecheckArgv: FULL_TYPECHECK,
-    criticalArgvs: [CRITICAL],
+    criticalCases: [{ id: "crit", argv: CRITICAL }],
     duplicationCorpus: "src/**/*.ts",
   });
 }
@@ -135,7 +135,7 @@ describe("per-gate scope plan (ticket 13)", () => {
         denoCheck: {
           mode: "full",
           cache: "eligible",
-          reason: "the supplemental Deno entry-graph check covers every product source",
+          reason: "the supplemental deno check of the entry graph covers every product source",
         },
         coverage: {
           mode: "full",

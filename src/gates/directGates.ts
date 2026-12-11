@@ -670,13 +670,14 @@ async function runDenoTypecheck(ctx: DirectGateContext): Promise<ReceiptResultIn
   return undefined;
 }
 
+/** G2's typecheck when no configured or planned argv replaces it (SUP-006: the pinned tsrs, default mode). */
+export const DEFAULT_TYPECHECK_ARGV: readonly string[] = ["pnpm", "exec", "tsrs", "--noEmit"];
+
 async function runPrimaryTypecheck(ctx: DirectGateContext): Promise<ReceiptResultInput | undefined> {
   if (ctx.env.TSRS_FAST !== undefined) {
     return failResult("G2", "policy-refusal", "G2: TSRS_FAST must be unset; fast mode is forbidden");
   }
-  const commands = ctx.typecheckArgvs?.length
-    ? ctx.typecheckArgvs
-    : [ctx.typecheckArgv ?? ["pnpm", "exec", "tsrs", "--noEmit"]];
+  const commands = ctx.typecheckArgvs?.length ? ctx.typecheckArgvs : [ctx.typecheckArgv ?? DEFAULT_TYPECHECK_ARGV];
   for (const typecheckArgv of commands) {
     if (TSRS_FAST_FLAG.test(typecheckArgv.join(" "))) {
       return failResult("G2", "policy-refusal", "G2: tsrs --fast is forbidden (SUP-006)");

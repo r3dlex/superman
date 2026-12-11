@@ -1,14 +1,14 @@
 /**
  * Per-gate governing scopes derived from the shared change model (spec §5.7
- * "Gate selection and cache eligibility", ADR 0010). Every gate reads its own
- * scope from this one plan, and the stage records it with the gate's result,
- * so a shared affected-test list never silently becomes another gate's corpus.
- * G6 has no plan entry: it records the scope of the mutation lane that ran.
+ * "Gate selection and cache eligibility", ADR 0010). The stage plans every
+ * scope before any gate runs and hands each gate its own scope, so a shared
+ * affected-test list never silently becomes another gate's corpus. G6 has no
+ * plan entry: it records the scope of the mutation lane that actually ran.
  */
+import { compareText } from "../affected/forceFull.ts";
+import { expandChangedPaths } from "../affected/providers.ts";
+import type { AffectedReceiptBlock } from "../affected/types.ts";
 import { matchesAny } from "../glob.ts";
-import { compareText } from "./forceFull.ts";
-import { expandChangedPaths } from "./providers.ts";
-import type { AffectedReceiptBlock } from "./types.ts";
 
 type GateScope = {
   mode: "affected" | "full";
@@ -19,25 +19,39 @@ type GateScope = {
   files?: string[];
 };
 
-export type GateScopePlan = {
-  G1: GateScope;
-  G2: { tests: GateScope; critical: GateScope; typecheck: GateScope; denoCheck: GateScope; coverage: GateScope };
-  G3: GateScope;
-  G4: GateScope;
-  G5: GateScope;
-  G7: GateScope;
-  G8: GateScope;
-  G9: GateScope;
-  G10: GateScope;
-  G11: GateScope;
-  G12: GateScope;
+/** A scope its gate never narrows: the handler runs its whole configured check. */
+type FullScope = GateScope & { mode: "full" };
+
+/** G2's parts: only its ordinary tests and its typecheck may narrow. */
+export type G2Scopes = {
+  tests: GateScope;
+  critical: FullScope;
+  typecheck: GateScope;
+  denoCheck: FullScope;
+  coverage: FullScope;
 };
 
-export type GateScopeInputs = {
+export type GateScopePlan = {
+  G1: FullScope;
+  G2: G2Scopes;
+  G3: FullScope;
+  G4: FullScope;
+  G5: FullScope;
+  G7: FullScope;
+  G8: FullScope;
+  G9: FullScope;
+  G10: FullScope;
+  G11: FullScope;
+  G12: FullScope;
+};
+
+/** One owner-governed critical case and the argv that runs it fresh. */
+type CriticalCaseRun = { id: string; argv: readonly string[] };
+
+type GateScopeInputs = {
   fullTestArgv: readonly string[];
   fullTypecheckArgv: readonly string[];
-  /** One argv per `model.criticalAcceptance.cases` entry, in the same order. */
-  criticalArgvs: readonly string[][];
+  criticalCases: readonly CriticalCaseRun[];
   duplicationCorpus: string;
 };
 
@@ -45,14 +59,28 @@ type Target = AffectedReceiptBlock["targets"][number];
 
 const FRESH_POLICY = "fresh policy, integrity, trace and replay checks are not narrowed by test selection";
 
+/**
+ * The governed knowledge roots of spec §5.8: a wiki link may reach any wiki file (pages, images,
+ * assets), a candidate or a retained raw source, and vault.json pins the budgets G12 checks.
+ */
+const KNOWLEDGE_INPUT_PATTERNS = ["wiki/**", ".superman/vault/**"];
+
 /** Argvs in first-seen order, each once. */
-export function uniqueArgvs(argvs: readonly (readonly string[])[]): string[][] {
+function uniqueArgvs(argvs: readonly (readonly string[])[]): string[][] {
   const unique = new Map<string, string[]>();
   for (const argv of argvs) unique.set(JSON.stringify(argv), [...argv]);
   return [...unique.values()];
 }
 
-function cacheFor(model: AffectedReceiptBlock, gate: string): GateScope["cache"] {
+/** The commands G2 runs from its planned scopes: typecheck argvs, then ordinary tests and critical cases. */
+export function g2Commands(scopes: G2Scopes): { typecheckArgvs: string[][]; testArgvs: string[][] } {
+  return {
+    typecheckArgvs: scopes.typecheck.argvs ?? [],
+    testArgvs: uniqueArgvs([...(scopes.tests.argvs ?? []), ...(scopes.critical.argvs ?? [])]),
+  };
+}
+
+function cacheFor(model: AffectedReceiptBlock, gate: keyof GateScopePlan | "critical-acceptance"): GateScope["cache"] {
   const { cacheReuseAllowed, freshOnlyGates } = model.execution;
   return cacheReuseAllowed && !freshOnlyGates.includes(gate) ? "eligible" : "never";
 }
@@ -80,7 +108,7 @@ function fullTestsReason(
   }
   if (model.targets.length > 0 && tested.length === 0) return "no selected target declares a test command";
   if (uncoveredChangedInput(model, tested)) return "a changed input of a selected target has no selected test target";
-  if (tested.length === 0 && inputs.criticalArgvs.length === 0) {
+  if (tested.length === 0 && inputs.criticalCases.length === 0) {
     return "no ordinary test target or critical case is selected; the configured suite runs";
   }
   return undefined;
@@ -102,18 +130,18 @@ function testScope(model: AffectedReceiptBlock, inputs: GateScopeInputs): GateSc
 
 function typecheckScope(model: AffectedReceiptBlock, inputs: GateScopeInputs): GateScope {
   const cache = cacheFor(model, "G2");
-  const full = (reason: string, argv: readonly string[]): GateScope => ({
+  const fullTypecheck = (reason: string, argv: readonly string[]): GateScope => ({
     mode: "full",
     cache,
     reason,
     argvs: [[...argv]],
   });
   const forced = forcedReason(model);
-  if (forced) return full(forced, inputs.fullTypecheckArgv);
-  if (model.typecheckFallback) return full(model.typecheckFallback.reason, model.typecheckFallback.command);
+  if (forced) return fullTypecheck(forced, inputs.fullTypecheckArgv);
+  if (model.typecheckFallback) return fullTypecheck(model.typecheckFallback.reason, model.typecheckFallback.command);
   const projects = model.targets.filter((target) => target.commands.typecheck?.length);
   if (projects.length === 0) {
-    return full(
+    return fullTypecheck(
       "no selected target declares a typecheck command; the configured typecheck runs",
       inputs.fullTypecheckArgv,
     );
@@ -127,12 +155,6 @@ function typecheckScope(model: AffectedReceiptBlock, inputs: GateScopeInputs): G
   };
 }
 
-/**
- * The governed knowledge roots of spec §5.8: a wiki link may reach any wiki file (pages, images,
- * assets), a candidate or a retained raw source, and vault.json pins the budgets G12 checks.
- */
-const KNOWLEDGE_INPUT_PATTERNS = ["wiki/**", ".superman/vault/**"];
-
 /** Changed or deleted knowledge inputs: never blanket-ignored, whatever `affected.ignore` says. */
 function knowledgeInputs(model: AffectedReceiptBlock): string[] {
   return expandChangedPaths(model.changedFiles)
@@ -141,45 +163,55 @@ function knowledgeInputs(model: AffectedReceiptBlock): string[] {
     .sort(compareText);
 }
 
-/** Derives every gate's governing scope from the change model before any gate runs. */
+/** Derives every planned gate's governing scope from the change model before any gate runs. */
 export function planGateScopes(model: AffectedReceiptBlock, inputs: GateScopeInputs): GateScopePlan {
-  const full = (gate: string, reason: string): GateScope => ({ mode: "full", cache: cacheFor(model, gate), reason });
+  const wholeCheck = (gate: keyof GateScopePlan | "critical-acceptance", reason: string): FullScope => ({
+    mode: "full",
+    cache: cacheFor(model, gate),
+    reason,
+  });
   return {
-    G1: full(
+    G1: wholeCheck(
       "G1",
       "archgate check <files> drops rules whose inputs reach beyond their files globs (GEN-001 reads docs/adr/**); the full check runs",
     ),
     G2: {
       tests: testScope(model, inputs),
       critical: {
-        ...full("critical-acceptance", "owner-governed critical cases run fresh outside affected selection"),
-        targets: model.criticalAcceptance.cases.map((entry) => entry.id),
-        argvs: inputs.criticalArgvs.map((argv) => [...argv]),
+        ...wholeCheck("critical-acceptance", "owner-governed critical cases run fresh outside affected selection"),
+        targets: inputs.criticalCases.map((entry) => entry.id),
+        argvs: inputs.criticalCases.map((entry) => [...entry.argv]),
       },
       typecheck: typecheckScope(model, inputs),
-      denoCheck: full("G2", "the supplemental Deno entry-graph check covers every product source"),
+      denoCheck: wholeCheck("G2", "the supplemental deno check of the entry graph covers every product source"),
       coverage: {
         mode: "full",
         cache: "never",
         reason: "complete combined coverage inventory, never narrowed to selected tests; bootstrap reuse is off",
       },
     },
-    G3: full("G3", "knip checks the whole repository"),
-    G4: full("G4", FRESH_POLICY),
+    G3: wholeCheck("G3", "knip checks the whole repository"),
+    G4: wholeCheck("G4", FRESH_POLICY),
     G5: {
-      ...full("G5", "the whole approved corpus and its total-percentage ratchet, irrespective of affected test scope"),
+      ...wholeCheck(
+        "G5",
+        "the whole approved corpus and its total-percentage ratchet, irrespective of affected test scope",
+      ),
       files: [inputs.duplicationCorpus],
     },
-    G7: full("G7", FRESH_POLICY),
-    G8: full("G8", FRESH_POLICY),
-    G9: full("G9", FRESH_POLICY),
-    G10: full(
+    G7: wholeCheck("G7", FRESH_POLICY),
+    G8: wholeCheck("G8", FRESH_POLICY),
+    G9: wholeCheck("G9", FRESH_POLICY),
+    G10: wholeCheck(
       "G10",
       "Biome's rule and import-cycle graph is not proven complete for a narrower set; the whole repository is checked",
     ),
-    G11: full("G11", "fresh repository security and forge evidence"),
+    G11: wholeCheck("G11", "fresh repository security and forge evidence"),
     G12: {
-      ...full("G12", "wiki impact closure is ticket 28's; unknown impact runs the full check and never reuses a pass"),
+      ...wholeCheck(
+        "G12",
+        "wiki impact closure is ticket 28's; unknown impact runs the full check and never reuses a pass",
+      ),
       files: knowledgeInputs(model),
     },
   };

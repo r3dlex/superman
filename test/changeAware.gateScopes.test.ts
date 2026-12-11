@@ -198,6 +198,19 @@ describe("change-aware gate scopes (ticket 13)", () => {
     ]);
   });
 
+  test("AC 4: a gate the plan never narrows receives its full scope under --affected; G3 runs knip over the whole repository", async () => {
+    const repo = twoTargetRepo({ "knip.json": '{"entry":["packages/a/x.ts"]}\n' });
+    commitChange(repo.cwd, { "packages/a/x.ts": "export const x = 2;\n" });
+
+    const run = await runGate(repo, ["pre-pr", "--affected", "--gate", "G3"]);
+
+    expect(run.recorded.filter((argv) => argv.startsWith("pnpm exec knip")).sort()).toEqual([
+      "pnpm exec knip --no-progress --reporter json",
+      "pnpm exec knip --version",
+    ]);
+    expect(scopeOf(run, "G3")).toEqual({ mode: "full", cache: "eligible", reason: "knip checks the whole repository" });
+  });
+
   test("AC 7: a force-full trigger under --affected runs G2 with the same full argv as a run without --affected, and records why", async () => {
     const repo = twoTargetRepo({ "pnpm-lock.yaml": "lockfileVersion: 9\n" });
     commitChange(repo.cwd, { "packages/a/x.ts": "export const x = 2;\n", "pnpm-lock.yaml": "lockfileVersion: 10\n" });
@@ -334,7 +347,7 @@ describe("change-aware gate scopes (ticket 13)", () => {
       denoCheck: {
         mode: "full",
         cache: "eligible",
-        reason: "the supplemental Deno entry-graph check covers every product source",
+        reason: "the supplemental deno check of the entry graph covers every product source",
       },
       coverage: {
         mode: "full",
