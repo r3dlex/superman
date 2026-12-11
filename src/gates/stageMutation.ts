@@ -139,12 +139,12 @@ const STRYKER_MAX_BYTES = 32 * 1024 * 1024;
 const DRY_RUN_COUNT_MS = 660_000;
 /** In-budget whole-scope baseline refresh or ratchet tightening cap in the fast pull-request lane (Decisions 62 and 67). */
 const FAST_REFRESH_STRYKER_MS = 1_500_000;
-/** Over-budget whole-scope baseline refresh or ratchet tightening cap in g6-slow (120m Stryker inside 135m job cap). */
-const SLOW_REFRESH_STRYKER_MS = 7_200_000;
-const SLOW_REFRESH_JOB_CAP_MS = 8_100_000;
-/** Whole-scope cap for nightly / off-PR broad mutation runs (120m Stryker inside 135m job cap). */
-const WHOLE_SCOPE_MS = 7_200_000;
-const WHOLE_SCOPE_JOB_CAP_MS = 8_100_000;
+/** Over-budget whole-scope baseline refresh or ratchet tightening cap in g6-slow (135m Stryker inside 150m job cap). */
+const SLOW_REFRESH_STRYKER_MS = 8_100_000;
+const SLOW_REFRESH_JOB_CAP_MS = 9_000_000;
+/** Whole-scope cap for nightly / off-PR broad mutation runs (135m Stryker inside 150m job cap). */
+const WHOLE_SCOPE_MS = 8_100_000;
+const WHOLE_SCOPE_JOB_CAP_MS = 9_000_000;
 
 const CITED_DECISION = /^[\w./-]+#\d+$/u;
 const SPEC_BRANCH = /^spec\/[a-z0-9][a-z0-9-]*$/u;
