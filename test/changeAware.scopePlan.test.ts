@@ -171,6 +171,7 @@ describe("per-gate scope plan (ticket 13)", () => {
         mode: "full",
         cache: "never",
         reason: "wiki impact closure is ticket 28's; unknown impact runs the full check and never reuses a pass",
+        files: [],
       },
     });
   });
@@ -191,6 +192,23 @@ describe("per-gate scope plan (ticket 13)", () => {
       cache: "eligible",
       reason: "no selected target declares a typecheck command; the configured typecheck runs",
       argvs: [FULL_TYPECHECK],
+    });
+  });
+
+  test("AC 10: G12's scope lists every changed knowledge input, even one affected.ignore matches, and never reuses a pass", async () => {
+    const config = affectedConfig({ ignore: ["docs/**", "wiki/**", ".superman/vault/**"] });
+    const changed = ["docs/notes.md", "wiki/topic.md", ".superman/vault/candidates/idea.md", "wiki/img.png"];
+    const diff = memoryDiff(
+      changed.map((path) => ({ path, status: "M" as const })),
+      Object.fromEntries(changed.map((path) => [path, "x\n"])),
+    );
+    const scopes = plan(await evaluateChangeModel({ root: "/repo", config, diff }));
+
+    expect(scopes.G12).toEqual({
+      mode: "full",
+      cache: "never",
+      reason: "wiki impact closure is ticket 28's; unknown impact runs the full check and never reuses a pass",
+      files: [".superman/vault/candidates/idea.md", "wiki/topic.md"],
     });
   });
 });

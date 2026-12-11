@@ -4,6 +4,8 @@
  * scope from this one plan, and the stage records it with the gate's result,
  * so a shared affected-test list never silently becomes another gate's corpus.
  */
+import { matchesAny } from "../glob.ts";
+import { compareText, KNOWLEDGE_EXCEPTION_PATTERNS } from "./forceFull.ts";
 import { expandChangedPaths } from "./providers.ts";
 import type { AffectedReceiptBlock } from "./types.ts";
 
@@ -125,6 +127,14 @@ function typecheckScope(model: AffectedReceiptBlock, inputs: GateScopeInputs): G
   };
 }
 
+/** Changed wiki and vault-candidate inputs: never blanket-ignored, whatever `affected.ignore` says. */
+function knowledgeInputs(model: AffectedReceiptBlock): string[] {
+  return expandChangedPaths(model.changedFiles)
+    .map(({ path }) => path)
+    .filter((path) => matchesAny(KNOWLEDGE_EXCEPTION_PATTERNS, path))
+    .sort(compareText);
+}
+
 /** Derives every gate's governing scope from the change model before any gate runs. */
 export function planGateScopes(model: AffectedReceiptBlock, inputs: GateScopeInputs): GateScopePlan {
   const full = (gate: string, reason: string): GateScope => ({ mode: "full", cache: cacheFor(model, gate), reason });
@@ -166,6 +176,9 @@ export function planGateScopes(model: AffectedReceiptBlock, inputs: GateScopeInp
       "Biome's rule and import-cycle graph is not proven complete for a narrower set; the whole repository is checked",
     ),
     G11: full("G11", "fresh repository security and forge evidence"),
-    G12: full("G12", "wiki impact closure is ticket 28's; unknown impact runs the full check and never reuses a pass"),
+    G12: {
+      ...full("G12", "wiki impact closure is ticket 28's; unknown impact runs the full check and never reuses a pass"),
+      files: knowledgeInputs(model),
+    },
   };
 }
