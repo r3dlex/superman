@@ -211,4 +211,16 @@ describe("per-gate scope plan (ticket 13)", () => {
       files: [".superman/vault/candidates/idea.md", "wiki/topic.md"],
     });
   });
+
+  test("AC 7: under a force-full trigger every gate's scope is full, and G6 keeps its pull-request lane record with no broad audit", async () => {
+    const narrow = plan(await modelFor("packages/a/x.ts"));
+    const forced = plan(await modelFor("pnpm-lock.yaml"));
+    const { G2, ...gates } = forced;
+
+    expect(Object.values({ ...gates, ...G2 }).map((scope) => scope.mode)).toEqual(Array(16).fill("full"));
+    expect(G2.tests.reason).toBe(
+      "change model forced full selection: lockfile or toolchain pin changed: pnpm-lock.yaml",
+    );
+    expect(forced.G6).toEqual(narrow.G6);
+  });
 });

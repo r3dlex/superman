@@ -48,6 +48,8 @@ function fakeArchgate(report: Record<string, unknown>): string {
   ].join("\n");
 }
 
+const CUSTOM_TYPECHECK = ["pnpm", "exec", "tsrs", "--noEmit", "-p", "tsconfig.json"];
+
 /** Two independent packages, each owned by its own glob test target. */
 function twoTargetRepo(extra: Record<string, string> = {}, tools: Record<string, string> = {}): GateRepo {
   const config = affectedConfig({
@@ -56,6 +58,7 @@ function twoTargetRepo(extra: Record<string, string> = {}, tools: Record<string,
       { match: "packages/b/**", target: "b-tests", test: vitestRun("packages/b") },
     ],
   });
+  config.gates.typecheck = CUSTOM_TYPECHECK;
   const repo = createGateRepo(
     config,
     {
@@ -193,5 +196,27 @@ describe("change-aware gate scopes (ticket 13)", () => {
         reason: "G1: archgate evaluated zero rules; an empty rule scope is not a pass",
       }),
     ]);
+  });
+
+  test("AC 7: a force-full trigger under --affected runs G2 with the same full argv as a run without --affected, and records why", async () => {
+    const repo = twoTargetRepo({ "pnpm-lock.yaml": "lockfileVersion: 9\n" });
+    commitChange(repo.cwd, { "packages/a/x.ts": "export const x = 2;\n", "pnpm-lock.yaml": "lockfileVersion: 10\n" });
+    const g2Argvs = (run: { recorded: string[] }) =>
+      run.recorded.filter((argv) => argv.startsWith("pnpm exec")).map((argv) => argv.replace(/ --outputFile \S+/u, ""));
+
+    const forced = await runGate(repo, ["pre-pr", "--affected", "--gate", "G2"]);
+    const plain = await runGate(repo, ["pre-pr", "--gate", "G2"]);
+
+    expect(forced.code, forced.stderr).toBe(0);
+    expect(g2Argvs(forced)).toEqual([
+      "pnpm exec tsrs --noEmit -p tsconfig.json",
+      "pnpm exec vitest run --reporter=json",
+    ]);
+    expect(g2Argvs(forced)).toEqual(g2Argvs(plain));
+    const reason = "change model forced full selection: lockfile or toolchain pin changed: pnpm-lock.yaml";
+    expect(scopeOf(forced, "G2")).toMatchObject({
+      tests: { mode: "full", cache: "eligible", reason, argvs: [["pnpm", "exec", "vitest", "run"]] },
+      typecheck: { mode: "full", cache: "eligible", reason, argvs: [CUSTOM_TYPECHECK] },
+    });
   });
 });
