@@ -158,8 +158,12 @@ describe("rust provider: recorded cargo metadata for core ← api ← cli (AC 1)
       "rust:core": ["cargo", "test", "-p", "core"],
     });
     expect(model.targets.map((target) => [target.id, target.provider, target.reasons])).toEqual([
-      ["rust:api", "rust", ["crates/core/src/lib.rs → rust:core → rust:api [normal, dev]"]],
-      ["rust:cli", "rust", ["crates/core/src/lib.rs → rust:core → rust:api [normal, dev] → rust:cli [normal]"]],
+      ["rust:api", "rust", ["crates/core/src/lib.rs → rust:core → rust:api [normal, dev] (reverse-dependency)"]],
+      [
+        "rust:cli",
+        "rust",
+        ["crates/core/src/lib.rs → rust:core → rust:api [normal, dev] → rust:cli [normal] (reverse-dependency)"],
+      ],
       ["rust:core", "rust", ["crates/core/src/lib.rs → rust:core (crate)"]],
     ]);
     expect(model.targets.find((target) => target.id === "rust:core")?.files).toEqual([
@@ -183,9 +187,12 @@ describe("rust provider: recorded cargo metadata for core ← api ← cli (AC 1)
 
     expect(model.mode).toBe("affected");
     expect(model.targets.map((target) => [target.id, target.reasons])).toEqual([
-      ["rust:api", ["crates/api/macros/src/lib.rs → rust:api-macros → rust:api [normal]"]],
+      ["rust:api", ["crates/api/macros/src/lib.rs → rust:api-macros → rust:api [normal] (reverse-dependency)"]],
       ["rust:api-macros", ["crates/api/macros/src/lib.rs → rust:api-macros (crate)"]],
-      ["rust:cli", ["crates/api/macros/src/lib.rs → rust:api-macros → rust:api [normal] → rust:cli [normal]"]],
+      [
+        "rust:cli",
+        ["crates/api/macros/src/lib.rs → rust:api-macros → rust:api [normal] → rust:cli [normal] (reverse-dependency)"],
+      ],
     ]);
     expect(model.targets.map((target) => [target.id, target.files])).toEqual([
       ["rust:api", ["crates/api/Cargo.toml", "crates/api/src/lib.rs"]],
@@ -208,15 +215,39 @@ describe("rust provider: recorded cargo metadata for core ← api ← cli (AC 1)
 
     expect(model.mode).toBe("affected");
     expect(model.targets.map((target) => [target.id, target.reasons])).toEqual([
-      ["rust:api", ["crates/core/src/moved.rs → rust:core → rust:api [normal, dev]"]],
+      [
+        "rust:api",
+        ["crates/core/src/moved.rs → rust:core → rust:api [normal, dev] (reverse-dependency, renamed-from)"],
+      ],
       [
         "rust:cli",
         [
-          "crates/cli/src/moved.rs → rust:cli (crate)",
-          "crates/core/src/moved.rs → rust:core → rust:api [normal, dev] → rust:cli [normal]",
+          "crates/cli/src/moved.rs → rust:cli (crate, renamed-to)",
+          "crates/core/src/moved.rs → rust:core → rust:api [normal, dev] → rust:cli [normal] (reverse-dependency, renamed-from)",
         ],
       ],
-      ["rust:core", ["crates/core/src/moved.rs → rust:core (crate)"]],
+      ["rust:core", ["crates/core/src/moved.rs → rust:core (crate, renamed-from)"]],
+    ]);
+  });
+
+  test("a deleted core file still selects core and its reverse dependents, each reason tagged deleted", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/old.rs", status: "D" }]);
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => [target.id, target.reasons])).toEqual([
+      ["rust:api", ["crates/core/src/old.rs → rust:core → rust:api [normal, dev] (reverse-dependency, deleted)"]],
+      [
+        "rust:cli",
+        [
+          "crates/core/src/old.rs → rust:core → rust:api [normal, dev] → rust:cli [normal] (reverse-dependency, deleted)",
+        ],
+      ],
+      ["rust:core", ["crates/core/src/old.rs → rust:core (crate, deleted)"]],
+    ]);
+    expect(model.targets.find((target) => target.id === "rust:core")?.files).toEqual([
+      "crates/core/Cargo.toml",
+      "crates/core/src/lib.rs",
+      "crates/core/src/old.rs",
     ]);
   });
 });
@@ -227,8 +258,16 @@ describe("rust provider: dev and build dependency edges (AC 2)", () => {
 
     expect(model.mode).toBe("affected");
     expect(model.targets.map((target) => [target.id, target.commands.test, target.reasons])).toEqual([
-      ["rust:api", ["cargo", "test", "-p", "api"], ["crates/testkit/src/lib.rs → rust:testkit → rust:api [dev]"]],
-      ["rust:cli", ["cargo", "test", "-p", "cli"], ["crates/testkit/src/lib.rs → rust:testkit → rust:cli [dev]"]],
+      [
+        "rust:api",
+        ["cargo", "test", "-p", "api"],
+        ["crates/testkit/src/lib.rs → rust:testkit → rust:api [dev] (reverse-dependency)"],
+      ],
+      [
+        "rust:cli",
+        ["cargo", "test", "-p", "cli"],
+        ["crates/testkit/src/lib.rs → rust:testkit → rust:cli [dev] (reverse-dependency)"],
+      ],
       ["rust:testkit", ["cargo", "test", "-p", "testkit"], ["crates/testkit/src/lib.rs → rust:testkit (crate)"]],
     ]);
   });
@@ -238,7 +277,11 @@ describe("rust provider: dev and build dependency edges (AC 2)", () => {
 
     expect(model.mode).toBe("affected");
     expect(model.targets.map((target) => [target.id, target.commands.test, target.reasons])).toEqual([
-      ["rust:cli", ["cargo", "test", "-p", "cli"], ["crates/codegen/src/lib.rs → rust:codegen → rust:cli [build]"]],
+      [
+        "rust:cli",
+        ["cargo", "test", "-p", "cli"],
+        ["crates/codegen/src/lib.rs → rust:codegen → rust:cli [build] (reverse-dependency)"],
+      ],
       ["rust:codegen", ["cargo", "test", "-p", "codegen"], ["crates/codegen/src/lib.rs → rust:codegen (crate)"]],
     ]);
   });
