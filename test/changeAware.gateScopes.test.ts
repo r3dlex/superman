@@ -128,9 +128,9 @@ describe("change-aware gate scopes (ticket 13)", () => {
     const docsOnly = await runGate(critical, ["pre-pr", "--affected", "--gate", "G2"]);
 
     expect(docsOnly.code, docsOnly.stderr).toBe(0);
-    expect(docsOnly.recorded.filter((argv) => /^(pnpm exec vitest run|node --test)/u.test(argv))).toEqual([
-      "pnpm exec vitest run --config vitest.config.ts --no-cache --reporter=json test/crit-a.test.ts",
+    expect(docsOnly.recorded.filter((argv) => /^(pnpm exec vitest run|node --test)/u.test(argv)).sort()).toEqual([
       "node --test --test-concurrency=1 test/crit-b.mjs",
+      "pnpm exec vitest run --config vitest.config.ts --no-cache --reporter=json test/crit-a.test.ts",
     ]);
     expect(scopeOf(docsOnly, "G2")).toMatchObject({
       tests: { mode: "affected", cache: "eligible", targets: [], argvs: [] },
@@ -202,7 +202,10 @@ describe("change-aware gate scopes (ticket 13)", () => {
     const repo = twoTargetRepo({ "pnpm-lock.yaml": "lockfileVersion: 9\n" });
     commitChange(repo.cwd, { "packages/a/x.ts": "export const x = 2;\n", "pnpm-lock.yaml": "lockfileVersion: 10\n" });
     const g2Argvs = (run: { recorded: string[] }) =>
-      run.recorded.filter((argv) => argv.startsWith("pnpm exec")).map((argv) => argv.replace(/ --outputFile \S+/u, ""));
+      run.recorded
+        .filter((argv) => argv.startsWith("pnpm exec"))
+        .map((argv) => argv.replace(/ --outputFile \S+/u, ""))
+        .sort();
 
     const forced = await runGate(repo, ["pre-pr", "--affected", "--gate", "G2"]);
     const plain = await runGate(repo, ["pre-pr", "--gate", "G2"]);
