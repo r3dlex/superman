@@ -324,30 +324,30 @@ describe("rust provider: complete-crate typecheck from the same package graph (A
     expect(model.typecheckFallback).toBeNull();
   });
 
-  test("a .cargo/config.toml change is cargo configuration ambiguity: full selection and the configured full typecheck", async () => {
-    const model = await affectedFor(CORE_API_CLI_METADATA, [
-      { path: ".cargo/config.toml", status: "M" },
-      { path: "crates/core/src/lib.rs", status: "M" },
-    ]);
+  // Cargo still reads the legacy extension-less .cargo/config when no config.toml exists.
+  test.each([".cargo/config.toml", ".cargo/config"])(
+    "a %s change is cargo configuration ambiguity: full selection and the configured full typecheck",
+    async (config) => {
+      const model = await affectedFor(
+        CORE_API_CLI_METADATA,
+        [
+          { path: config, status: "M" },
+          { path: "crates/core/src/lib.rs", status: "M" },
+        ],
+        { files: [...WORKSPACE_FILES, config] },
+      );
 
-    expect(model.mode).toBe("full");
-    expect(model.forceFull).toEqual({
-      group: "root-build",
-      file: ".cargo/config.toml",
-      reason: "root build or compiler config changed: .cargo/config.toml",
-      triggers: [
-        {
-          group: "root-build",
-          file: ".cargo/config.toml",
-          reason: "root build or compiler config changed: .cargo/config.toml",
-        },
-      ],
-    });
-    expect(model.typecheckFallback).toEqual({
-      reason: "root build or compiler config changed: .cargo/config.toml",
-      command: makeAffectedConfig().gates.typecheck,
-    });
-  });
+      const reason = `root build or compiler config changed: ${config}`;
+      expect(model.mode).toBe("full");
+      expect(model.forceFull).toEqual({
+        group: "root-build",
+        file: config,
+        reason,
+        triggers: [{ group: "root-build", file: config, reason }],
+      });
+      expect(model.typecheckFallback).toEqual({ reason, command: makeAffectedConfig().gates.typecheck });
+    },
+  );
 });
 
 describe("rust provider: missing graph evidence forces all required targets (AC 6)", () => {

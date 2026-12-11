@@ -77,6 +77,7 @@ const ROOT_BUILD_PATTERNS: readonly string[] = [
   "pnpm-workspace.yaml",
   "Cargo.toml",
   ".cargo/config.toml",
+  ".cargo/config",
   "mix.exs",
   "config/config.exs",
   "config/*.exs",
