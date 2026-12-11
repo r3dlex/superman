@@ -37,11 +37,12 @@ function parseCargoGraph(stdout: string): CargoGraph {
     const dir = posix.relative(metadata.workspace_root, posix.dirname(pkg.manifest_path));
     return { id, name: pkg.name, dir, files: [] };
   });
-  const dependents = new Map<string, Dependent[]>();
+  // Every resolved package has an entry, so a lookup of an unknown id fails loudly instead of selecting nothing.
+  const dependents = new Map<string, Dependent[]>(metadata.resolve.nodes.map((node) => [node.id, []]));
   for (const node of metadata.resolve.nodes) {
     for (const dep of node.deps) {
       const kinds = dep.dep_kinds.map((entry) => entry.kind ?? "normal").join(", ");
-      dependents.set(dep.pkg, [...(dependents.get(dep.pkg) ?? []), { id: node.id, kinds }]);
+      (dependents.get(dep.pkg) as Dependent[]).push({ id: node.id, kinds });
     }
   }
   // Deepest manifest directory first, so the first containing crate is the longest prefix.
@@ -61,7 +62,7 @@ function reverseClosure(path: string, owner: Crate, graph: CargoGraph): Map<stri
   graph.names.forEach(() => {
     const next: [string, string][] = [];
     for (const [id, chain] of frontier) {
-      for (const dependent of graph.dependents.get(id) ?? []) {
+      for (const dependent of graph.dependents.get(id) as Dependent[]) {
         if (reached.has(dependent.id)) continue;
         const link = `${chain} → rust:${graph.names.get(dependent.id)} [${dependent.kinds}]`;
         reached.set(dependent.id, link);
