@@ -156,8 +156,8 @@ describe("rust provider: recorded cargo metadata for core ← api ← cli (AC 1)
       "rust:core": ["cargo", "test", "-p", "core"],
     });
     expect(model.targets.map((target) => [target.id, target.provider, target.reasons])).toEqual([
-      ["rust:api", "rust", ["crates/core/src/lib.rs → rust:core → rust:api [normal]"]],
-      ["rust:cli", "rust", ["crates/core/src/lib.rs → rust:core → rust:api [normal] → rust:cli [normal]"]],
+      ["rust:api", "rust", ["crates/core/src/lib.rs → rust:core → rust:api [normal, dev]"]],
+      ["rust:cli", "rust", ["crates/core/src/lib.rs → rust:core → rust:api [normal, dev] → rust:cli [normal]"]],
       ["rust:core", "rust", ["crates/core/src/lib.rs → rust:core (crate)"]],
     ]);
     expect(model.targets.find((target) => target.id === "rust:core")?.files).toEqual([
@@ -207,12 +207,12 @@ describe("rust provider: recorded cargo metadata for core ← api ← cli (AC 1)
 
     expect(model.mode).toBe("affected");
     expect(model.targets.map((target) => [target.id, target.reasons])).toEqual([
-      ["rust:api", ["crates/core/src/moved.rs → rust:core → rust:api [normal]"]],
+      ["rust:api", ["crates/core/src/moved.rs → rust:core → rust:api [normal, dev]"]],
       [
         "rust:cli",
         [
           "crates/cli/src/moved.rs → rust:cli (crate)",
-          "crates/core/src/moved.rs → rust:core → rust:api [normal] → rust:cli [normal]",
+          "crates/core/src/moved.rs → rust:core → rust:api [normal, dev] → rust:cli [normal]",
         ],
       ],
       ["rust:core", ["crates/core/src/moved.rs → rust:core (crate)"]],
