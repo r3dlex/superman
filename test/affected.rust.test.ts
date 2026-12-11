@@ -97,6 +97,8 @@ type WorkspaceOptions = {
   files?: readonly string[];
   /** Blob contents by path; every other tracked file reads as empty. */
   sources?: Readonly<Record<string, string>>;
+  /** Paths whose blob cannot be read. */
+  unreadable?: readonly string[];
 };
 
 /**
@@ -120,7 +122,8 @@ function workspaceDiff(changedFiles: ChangedFile[], options: WorkspaceOptions = 
     evaluatedFiles: [...files],
     snapshotHash: `sha256-${"a".repeat(64)}`,
     readContent: async () => undefined,
-    readBlob: async (revision, path) => (revision === head ? (options.sources?.[path] ?? "") : undefined),
+    readBlob: async (revision, path) =>
+      revision === head && !options.unreadable?.includes(path) ? (options.sources?.[path] ?? "") : undefined,
   };
 }
 
@@ -523,5 +526,19 @@ describe("rust provider: hidden source inputs force full selection (AC 6, André
       hidden('"a.txt", "b"'),
       hidden('concat!(env!("OUT_DIR"'),
     ]);
+  });
+
+  test("a member source that cannot be read is missing input evidence: a provider error forces full", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      unreadable: ["crates/api/src/lib.rs"],
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.targets).toEqual([]);
+    expect(model.forceFull?.triggers[0]).toEqual({
+      group: "provider-error",
+      provider: "rust",
+      reason: "provider rust failed: cannot read crates/api/src/lib.rs to scan its inputs",
+    });
   });
 });
