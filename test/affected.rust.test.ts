@@ -288,3 +288,17 @@ describe("rust provider: paths outside every workspace member (AC 3)", () => {
     expect(model.targets.map((target) => target.id)).toEqual(["rust:api", "rust:cli", "rust:core"]);
   });
 });
+
+describe("rust provider: complete-crate typecheck from the same package graph (AC 4)", () => {
+  test("a core change typechecks core and its reverse dependents with cargo check -p <crate> --all-targets", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }]);
+
+    expect(model.mode).toBe("affected");
+    expect(Object.fromEntries(model.targets.map((target) => [target.id, target.commands.typecheck]))).toEqual({
+      "rust:api": ["cargo", "check", "-p", "api", "--all-targets"],
+      "rust:cli": ["cargo", "check", "-p", "cli", "--all-targets"],
+      "rust:core": ["cargo", "check", "-p", "core", "--all-targets"],
+    });
+    expect(model.typecheckFallback).toBeNull();
+  });
+});
