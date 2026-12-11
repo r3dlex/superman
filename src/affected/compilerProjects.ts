@@ -2,6 +2,7 @@
  * Compiler evidence for configured typecheck projects (spec §5.7 "Verified
  * typecheck scope", ADR 0010): each declared project edge must match the
  * project's own compiler config before its argv may narrow G2's typecheck.
+ * Every check returns the reason it refuses narrowing, or undefined.
  */
 import { posix } from "node:path";
 import type { AffectedTypecheckProject } from "../config.ts";
@@ -11,16 +12,29 @@ import { normalizeRepoPath } from "./forceFull.ts";
 
 type Verdict = { ok: true } | { ok: false; reason: string };
 
+/** Why narrowing is refused, or undefined when the compiler evidence holds. */
+type Refusal = string | undefined;
+
+type ConfigReader = (path: string) => Promise<string | undefined>;
+
+type ConfigFile = { path: string; config: Record<string, unknown> };
+
+/** A project's own tsconfig first, then every tsconfig it extends by relative path. */
+type LoadedProject = { project: AffectedTypecheckProject; path: string; chain: ConfigFile[] };
+
 /** Files the compiler never emits, so even a composite project imports them with no reference (no TS6307). */
 const UNREFERENCED_IMPORTS = [".d.ts", ".d.mts", ".d.cts", ".json"];
 
-type LoadedProject = { project: AffectedTypecheckProject; path: string; config: Record<string, unknown> };
+const PATH_OPTIONS = ["baseUrl", "rootDir", "rootDirs", "typeRoots"] as const;
 
-function configPath(project: AffectedTypecheckProject): string | undefined {
-  const flag = project.command.findIndex((arg) => arg === "-p" || arg === "--project");
-  const value = flag === -1 ? undefined : project.command[flag + 1];
-  if (!value) return undefined;
-  const path = normalizeRepoPath(value);
+const OUTPUT_OPTIONS = ["outDir", "declarationDir"] as const;
+
+function asList(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : value === undefined ? [] : [value];
+}
+
+/** A `-p`/`--project` or reference path names a tsconfig file or the directory holding `tsconfig.json`. */
+function tsconfigFile(path: string): string {
   return path.endsWith(".json") ? path : `${path}/tsconfig.json`;
 }
 
@@ -32,131 +46,145 @@ function parseObject(raw: string): Record<string, unknown> | undefined {
   }
 }
 
+function ownConfig(loaded: LoadedProject): Record<string, unknown> {
+  return (loaded.chain[0] as ConfigFile).config;
+}
+
+/**
+ * Reads `path` and every tsconfig it extends by relative path into `chain`. A Set visits each path
+ * once, so an extends cycle ends without a guard a mutant could remove.
+ */
+async function loadChain(owner: string, path: string, read: ConfigReader, chain: ConfigFile[]): Promise<Refusal> {
+  const pending = new Set([path]);
+  for (const next of pending) {
+    const raw = await read(next);
+    if (raw === undefined) return `cannot read ${next} for compiler project ${owner}`;
+    const config = parseObject(raw);
+    if (!config) return `${next} for compiler project ${owner} is not a strict JSON object`;
+    chain.push({ path: next, config });
+    for (const parent of asList(config.extends).map(String)) {
+      if (parent.startsWith(".")) pending.add(posix.normalize(posix.join(posix.dirname(next), parent)));
+    }
+  }
+  return undefined;
+}
+
 async function loadProject(
   project: AffectedTypecheckProject,
-  readConfig: (path: string) => Promise<string | undefined>,
-): Promise<LoadedProject | string> {
-  const path = configPath(project);
-  if (!path) return `compiler project ${project.id} argv does not name its tsconfig (-p/--project)`;
-  const raw = await readConfig(path);
-  if (raw === undefined) return `cannot read ${path} for compiler project ${project.id}`;
-  const config = parseObject(raw);
-  if (!config) return `${path} for compiler project ${project.id} is not a strict JSON object`;
-  return { project, path, config };
-}
-
-function evidencedReferences(
-  loaded: LoadedProject,
-  byPath: ReadonlyMap<string, LoadedProject>,
-): { ok: true; ids: Set<string> } | { ok: false; reason: string } {
-  const raw = Array.isArray(loaded.config.references) ? loaded.config.references : [];
-  const declared = new Set(loaded.project.references ?? []);
-  const ids = new Set<string>();
-  for (const entry of raw) {
-    const ref = asObject(entry)?.path;
-    if (typeof ref !== "string") return { ok: false, reason: `${loaded.path} has a reference without a path` };
-    const resolved = normalizeRepoPath(posix.join(posix.dirname(loaded.path), ref));
-    const path = resolved.endsWith(".json") ? resolved : `${resolved}/tsconfig.json`;
-    const target = byPath.get(path);
-    if (!target)
-      return { ok: false, reason: `${loaded.path} references ${path}, which is not a declared compiler project` };
-    const id = target.project.id;
-    if (!declared.has(id)) {
-      return {
-        ok: false,
-        reason: `${loaded.path} references compiler project ${id}, which ${loaded.project.id} does not declare`,
-      };
-    }
-    ids.add(id);
-  }
-  return { ok: true, ids };
-}
-
-function trackedOutputs(
-  referrer: LoadedProject,
-  target: LoadedProject,
-  candidateFiles: readonly string[],
-): string | undefined {
-  const options = asObject(target.config.compilerOptions);
-  for (const option of ["outDir", "declarationDir"] as const) {
-    const value = options?.[option];
-    if (typeof value !== "string") continue;
-    const dir = posix.normalize(posix.join(posix.dirname(target.path), value));
-    if (!candidateFiles.some((file) => file.startsWith(`${dir}/`))) continue;
-    return `compiler project ${referrer.project.id} references ${target.project.id}, whose ${option} ${dir} holds tracked outputs; stale generated declarations are not proof`;
-  }
-  return undefined;
-}
-
-function verifyReferences(
-  loaded: LoadedProject,
-  byId: ReadonlyMap<string, LoadedProject>,
-  byPath: ReadonlyMap<string, LoadedProject>,
-  candidateFiles: readonly string[],
-): string | undefined {
-  const evidenced = evidencedReferences(loaded, byPath);
-  if (!evidenced.ok) return evidenced.reason;
-  for (const ref of loaded.project.references ?? []) {
-    if (!evidenced.ids.has(ref)) {
-      return `compiler project ${loaded.project.id} declares reference ${ref}, but ${loaded.path} does not reference it`;
-    }
-    const stale = trackedOutputs(loaded, byId.get(ref) as LoadedProject, candidateFiles);
-    if (stale) return stale;
-  }
-  return undefined;
-}
-
-function listed(value: unknown): unknown[] {
-  return Array.isArray(value) ? value : value === undefined ? [] : [value];
-}
-
-function compilerOptionPaths(options: Record<string, unknown> | undefined): [string, unknown][] {
-  const paths = asObject(options?.paths) ?? {};
-  return [
-    ...listed(options?.baseUrl).map((value): [string, unknown] => ["compilerOptions.baseUrl", value]),
-    ...listed(options?.rootDir).map((value): [string, unknown] => ["compilerOptions.rootDir", value]),
-    ...listed(options?.rootDirs).map((value): [string, unknown] => ["compilerOptions.rootDirs", value]),
-    ...listed(options?.typeRoots).map((value): [string, unknown] => ["compilerOptions.typeRoots", value]),
-    ...Object.values(paths)
-      .flatMap(listed)
-      .map((value): [string, unknown] => ["compilerOptions.paths", value]),
-  ];
+  read: ConfigReader,
+  byPath: Map<string, LoadedProject>,
+): Promise<Refusal> {
+  const flag = project.command.findIndex((arg) => arg === "-p" || arg === "--project");
+  const value = flag === -1 ? undefined : project.command[flag + 1];
+  if (!value) return `compiler project ${project.id} argv does not name its tsconfig (-p/--project)`;
+  const path = tsconfigFile(normalizeRepoPath(value));
+  const twin = byPath.get(path);
+  if (twin) return `compiler projects ${twin.project.id} and ${project.id} both name ${path}`;
+  const chain: ConfigFile[] = [];
+  byPath.set(path, { project, path, chain });
+  return loadChain(project.id, path, read, chain);
 }
 
 /** Path-valued compiler inputs as `[key, resolved path]`; a bare `extends` is a package specifier. */
-function compilerInputs(loaded: LoadedProject): [string, string][] {
-  const dir = posix.dirname(loaded.path);
-  const { config } = loaded;
-  const include = config.include === undefined && config.files === undefined ? ["**/*"] : config.include;
-  const entries: [string, unknown][] = [
-    ...listed(config.extends).map((value): [string, unknown] => ["extends", value]),
-    ...listed(include).map((value): [string, unknown] => ["include", value]),
-    ...listed(config.files).map((value): [string, unknown] => ["files", value]),
-    ...compilerOptionPaths(asObject(config.compilerOptions)),
+function compilerInputs(file: ConfigFile, own: boolean): [string, string][] {
+  const { config } = file;
+  const options = asObject(config.compilerOptions) ?? {};
+  const defaultInclude = own && config.include === undefined && config.files === undefined;
+  const fields: [string, unknown][] = [
+    ["extends", config.extends],
+    ["include", defaultInclude ? "**/*" : config.include],
+    ["files", config.files],
+    ...PATH_OPTIONS.map((key): [string, unknown] => [`compilerOptions.${key}`, options[key]]),
+    ["compilerOptions.paths", Object.values(asObject(options.paths) ?? {}).flat()],
   ];
-  return entries.map(([key, raw]) => {
-    const value = String(raw);
-    const verbatim = (key === "extends" && !value.startsWith(".")) || value.startsWith("/");
-    return [key, verbatim ? value : posix.normalize(posix.join(dir, value))];
-  });
+  const dir = posix.dirname(file.path);
+  return fields.flatMap(([key, raw]) =>
+    asList(raw).map((entry): [string, string] => {
+      const value = String(entry);
+      const verbatim = (key === "extends" && !value.startsWith(".")) || value.startsWith("/");
+      return [key, verbatim ? value : posix.normalize(posix.join(dir, value))];
+    }),
+  );
 }
 
-function verifyAmbientInputs(loaded: LoadedProject): string | undefined {
+function ambientRefusal(loaded: LoadedProject): Refusal {
   const { project } = loaded;
   const root = normalizeRepoPath(project.root).replace(/\/$/u, "");
-  for (const [key, path] of compilerInputs(loaded)) {
-    if (path === root || path.startsWith(`${root}/`) || matchesAny(project.inputs ?? [], path)) continue;
-    return `${loaded.path} reaches ${path} (${key}) outside compiler project ${project.id} without a declared input`;
+  const reach = loaded.chain
+    .flatMap((file, index) => compilerInputs(file, index === 0).map(([key, path]) => ({ file: file.path, key, path })))
+    .find(({ path }) => path !== root && !path.startsWith(`${root}/`) && !matchesAny(project.inputs ?? [], path));
+  return (
+    reach &&
+    `${reach.file} reaches ${reach.path} (${reach.key}) outside compiler project ${project.id} without a declared input`
+  );
+}
+
+/** Tracked declarations a referenced project emits are stale outputs, not evidence of its current API. */
+function staleOutputRefusal(
+  referrer: LoadedProject,
+  target: LoadedProject,
+  candidateFiles: readonly string[],
+): Refusal {
+  const edge = `compiler project ${referrer.project.id} references ${target.project.id}`;
+  for (const file of target.chain) {
+    const options = asObject(file.config.compilerOptions) ?? {};
+    for (const option of OUTPUT_OPTIONS) {
+      const value = options[option];
+      if (typeof value !== "string") continue;
+      const dir = posix.normalize(posix.join(posix.dirname(file.path), value));
+      if (candidateFiles.some((tracked) => tracked.startsWith(`${dir}/`))) {
+        return `${edge}, whose ${option} ${dir} holds tracked outputs; stale generated declarations are not proof`;
+      }
+    }
   }
-  return undefined;
+  const sourceDir = posix.dirname(target.path);
+  const beside = candidateFiles.find(
+    (tracked) =>
+      tracked.startsWith(`${sourceDir}/`) &&
+      tracked.endsWith(".d.ts") &&
+      [".ts", ".tsx"].some((ext) => candidateFiles.includes(`${tracked.slice(0, -5)}${ext}`)),
+  );
+  return (
+    beside &&
+    `${edge}, whose declarations beside its sources include tracked ${beside}; stale generated declarations are not proof`
+  );
+}
+
+function referenceRefusal(
+  loaded: LoadedProject,
+  byPath: ReadonlyMap<string, LoadedProject>,
+  candidateFiles: readonly string[],
+): Refusal {
+  const declared = new Set(loaded.project.references ?? []);
+  const evidenced = new Map<string, LoadedProject>();
+  for (const entry of asList(ownConfig(loaded).references)) {
+    const ref = asObject(entry)?.path;
+    if (typeof ref !== "string") return `${loaded.path} has a reference without a path`;
+    const path = tsconfigFile(normalizeRepoPath(posix.join(posix.dirname(loaded.path), ref)));
+    const target = byPath.get(path);
+    if (!target) return `${loaded.path} references ${path}, which is not a declared compiler project`;
+    const id = target.project.id;
+    if (!declared.has(id))
+      return `${loaded.path} references compiler project ${id}, which ${loaded.project.id} does not declare`;
+    evidenced.set(id, target);
+  }
+  const missing = [...declared].find((id) => !evidenced.has(id));
+  if (missing) {
+    return `compiler project ${loaded.project.id} declares reference ${missing}, but ${loaded.path} does not reference it`;
+  }
+  return [...evidenced.values()].map((target) => staleOutputRefusal(loaded, target, candidateFiles)).find(Boolean);
 }
 
 /**
  * A composite project's compiler refuses a source file outside its own file list (TS6307), unless a
  * project reference maps it to declarations; without `composite` an undeclared edge compiles silently.
+ * Every `composite` in the extends chain must be true, so an override cannot hide a `false`.
  */
-function verifyComposite(loaded: LoadedProject): string | undefined {
-  if (asObject(loaded.config.compilerOptions)?.composite === true) return undefined;
+function compositeRefusal(loaded: LoadedProject): Refusal {
+  const values = loaded.chain
+    .map((file) => asObject(file.config.compilerOptions)?.composite)
+    .filter((value) => value !== undefined);
+  if (values.length > 0 && values.every((value) => value === true)) return undefined;
   return `${loaded.path} does not set compilerOptions.composite: true, so the compiler does not refuse an import outside compiler project ${loaded.project.id}; an undeclared project edge is not proven absent`;
 }
 
@@ -165,32 +193,26 @@ export async function verifyCompilerProjects(params: {
   projects: readonly AffectedTypecheckProject[];
   changedPaths: readonly string[];
   candidateFiles: readonly string[];
-  readConfig: (path: string) => Promise<string | undefined>;
+  readConfig: ConfigReader;
 }): Promise<Verdict> {
+  const refusal = await firstRefusal(params);
+  return refusal ? { ok: false, reason: refusal } : { ok: true };
+}
+
+async function firstRefusal(params: Parameters<typeof verifyCompilerProjects>[0]): Promise<Refusal> {
   const unreferenced = params.changedPaths.find((path) => UNREFERENCED_IMPORTS.some((ext) => path.endsWith(ext)));
   if (unreferenced) {
-    return {
-      ok: false,
-      reason: `${unreferenced} is a declaration or JSON file, which any compiler project may import without a project reference`,
-    };
+    return `${unreferenced} is a declaration or JSON file, which any compiler project may import without a project reference`;
   }
-  const byId = new Map<string, LoadedProject>();
   const byPath = new Map<string, LoadedProject>();
   for (const project of params.projects) {
-    const entry = await loadProject(project, params.readConfig);
-    if (typeof entry === "string") return { ok: false, reason: entry };
-    const twin = byPath.get(entry.path);
-    if (twin)
-      return { ok: false, reason: `compiler projects ${twin.project.id} and ${project.id} both name ${entry.path}` };
-    byId.set(project.id, entry);
-    byPath.set(entry.path, entry);
+    const refusal = await loadProject(project, params.readConfig, byPath);
+    if (refusal) return refusal;
   }
-  for (const entry of byId.values()) {
-    const reason =
-      verifyAmbientInputs(entry) ??
-      verifyReferences(entry, byId, byPath, params.candidateFiles) ??
-      verifyComposite(entry);
-    if (reason) return { ok: false, reason };
-  }
-  return { ok: true };
+  return [...byPath.values()]
+    .map(
+      (loaded) =>
+        ambientRefusal(loaded) ?? referenceRefusal(loaded, byPath, params.candidateFiles) ?? compositeRefusal(loaded),
+    )
+    .find(Boolean);
 }
