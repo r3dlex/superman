@@ -132,12 +132,14 @@ function hiddenInputs(file: string, crateDir: string, source: string): string[] 
 }
 
 async function hiddenInputRefusals(input: AffectedProviderInput, crates: readonly Crate[]): Promise<Refusal[]> {
+  // A staged diff reads the index, whose blobs `git show :<path>` names with the empty revision.
+  const revision = input.repo.staged ? "" : input.head;
   const scans = input.repo.candidateFiles
     .filter((file) => file.endsWith(".rs"))
     .map(async (file): Promise<Refusal[]> => {
       const owner = ownerOf(file, crates);
       if (!owner) return [];
-      const source = await input.repo.readBlob(input.head, file);
+      const source = await input.repo.readBlob(revision, file);
       if (source === undefined) throw new Error(`cannot read ${file} to scan its inputs`);
       return hiddenInputs(file, owner.dir, source).map((arg) => ({
         file,
