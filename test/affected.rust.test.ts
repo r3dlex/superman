@@ -118,6 +118,20 @@ async function affectedFor(recorded: string, changedFiles: ChangedFile[]): Promi
   });
 }
 
+/** The recorded metadata with one resolve edge removed: spec §16's "miss" fixture. */
+function withoutEdge(recorded: string, dependent: string, dependency: string): string {
+  const metadata = JSON.parse(recorded) as {
+    packages: { id: string; name: string }[];
+    resolve: { nodes: { id: string; dependencies: string[]; deps: { pkg: string }[] }[] };
+  };
+  const idOf = (name: string) => metadata.packages.find((pkg) => pkg.name === name)?.id;
+  const node = metadata.resolve.nodes.find((entry) => entry.id === idOf(dependent));
+  if (!node) throw new Error(`no recorded resolve node for ${dependent}`);
+  node.dependencies = node.dependencies.filter((id) => id !== idOf(dependency));
+  node.deps = node.deps.filter((dep) => dep.pkg !== idOf(dependency));
+  return JSON.stringify(metadata);
+}
+
 function testSelection(model: AffectedReceiptBlock): Record<string, string[] | undefined> {
   return Object.fromEntries(model.targets.map((target) => [target.id, target.commands.test]));
 }
@@ -198,5 +212,42 @@ describe("rust provider: recorded cargo metadata for core ← api ← cli (AC 1)
       ],
       ["rust:core", ["crates/core/src/moved.rs → rust:core (crate)"]],
     ]);
+  });
+});
+
+describe("rust provider: dev and build dependency edges (AC 2)", () => {
+  test("a dev-dependency edge counts: a testkit change selects its dev dependents api and cli", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/testkit/src/lib.rs", status: "M" }]);
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => [target.id, target.commands.test, target.reasons])).toEqual([
+      ["rust:api", ["cargo", "test", "-p", "api"], ["crates/testkit/src/lib.rs → rust:testkit → rust:api [dev]"]],
+      ["rust:cli", ["cargo", "test", "-p", "cli"], ["crates/testkit/src/lib.rs → rust:testkit → rust:cli [dev]"]],
+      ["rust:testkit", ["cargo", "test", "-p", "testkit"], ["crates/testkit/src/lib.rs → rust:testkit (crate)"]],
+    ]);
+  });
+
+  test("a build-dependency edge counts: a codegen change selects cli", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/codegen/src/lib.rs", status: "M" }]);
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => [target.id, target.commands.test, target.reasons])).toEqual([
+      ["rust:cli", ["cargo", "test", "-p", "cli"], ["crates/codegen/src/lib.rs → rust:codegen → rust:cli [build]"]],
+      ["rust:codegen", ["cargo", "test", "-p", "codegen"], ["crates/codegen/src/lib.rs → rust:codegen (crate)"]],
+    ]);
+  });
+
+  test("miss fixtures: removing the recorded api → testkit dev edge or cli → codegen build edge changes the selection", async () => {
+    const withoutDev = await affectedFor(withoutEdge(CORE_API_CLI_METADATA, "api", "testkit"), [
+      { path: "crates/testkit/src/lib.rs", status: "M" },
+    ]);
+    const withoutBuild = await affectedFor(withoutEdge(CORE_API_CLI_METADATA, "cli", "codegen"), [
+      { path: "crates/codegen/src/lib.rs", status: "M" },
+    ]);
+
+    expect(withoutDev.mode).toBe("affected");
+    expect(withoutDev.targets.map((target) => target.id)).toEqual(["rust:cli", "rust:testkit"]);
+    expect(withoutBuild.mode).toBe("affected");
+    expect(withoutBuild.targets.map((target) => target.id)).toEqual(["rust:codegen"]);
   });
 });
