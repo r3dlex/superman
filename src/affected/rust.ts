@@ -3,14 +3,16 @@
  * `Cargo.toml`, it reads the workspace package graph from
  * `cargo metadata --format-version 1` through src/exec.ts (SUP-002). A changed
  * file belongs to the workspace member whose manifest directory contains it;
- * that crate and its reverse dependents are selected, each tested with
- * `cargo test -p <crate>`.
+ * that crate and its reverse dependents (normal, dev and build edges) are
+ * selected, each tested with `cargo test -p <crate>` and typechecked as a
+ * complete crate with `cargo check -p <crate> --all-targets`.
  */
 import { posix } from "node:path";
 import { execText } from "../exec.ts";
 import type { AffectedProvider, AffectedProviderInput, ProviderOutput, ProviderTarget } from "./types.ts";
 
-const CARGO_METADATA = ["cargo", "metadata", "--format-version", "1"];
+/** The graph evidence: the argv the provider runs and the reason a verified typecheck graph cites. */
+const CARGO_METADATA = "cargo metadata --format-version 1";
 const MAX_METADATA_BYTES = 16 * 1024 * 1024;
 
 type Crate = { id: string; name: string; dir: string; files: string[] };
@@ -72,7 +74,7 @@ function reverseClosure(path: string, owner: Crate, graph: CargoGraph): Map<stri
 
 async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutput> {
   const stdout = await execText(
-    CARGO_METADATA,
+    CARGO_METADATA.split(" "),
     { cwd: input.repo.root, env: input.repo.env, maxBytes: MAX_METADATA_BYTES },
     input.repo.host,
   );
@@ -98,7 +100,10 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
         id: `rust:${crate.name}`,
         files: crate.files,
         reasons: [...reasons],
-        commands: { test: ["cargo", "test", "-p", crate.name] },
+        commands: {
+          test: ["cargo", "test", "-p", crate.name],
+          typecheck: ["cargo", "check", "-p", crate.name, "--all-targets"],
+        },
       },
     ];
   });
@@ -107,7 +112,7 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
     claimed,
     precision: "package",
     confidence: "exact",
-    typecheckGraph: { status: "unavailable", reason: "rust provider supplies test targets only" },
+    typecheckGraph: { status: "verified", reason: CARGO_METADATA },
   };
 }
 
