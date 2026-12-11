@@ -1099,6 +1099,7 @@ async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultI
     now: d.now,
     timeoutMs: d.options.timeoutMs,
     readGitBlob: makeReadGitBlob(d),
+    affectedForceFull: d.options.affectedModel?.forceFull,
     readUnifiedDiff: async (file) => {
       const mb = await gitOut(d.options.root, ["merge-base", d.options.baseSha, d.options.evaluatedSha], d.gitTarget);
       const trimmedMb = mb.ok ? mb.stdout.trim() : "";

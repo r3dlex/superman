@@ -20,6 +20,8 @@ import {
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
+import { selectMutationFromChangeModel } from "../affected/mutationConsumer.ts";
+import type { AffectedReceiptBlock } from "../affected/types.ts";
 import { type ExecHost, sanitizeChildToolEnv } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject, nonEmptyText } from "../json.ts";
@@ -51,12 +53,7 @@ import {
   validateReviewedDispositions,
   validateStrykerReport,
 } from "./mutation.ts";
-import {
-  buildStrykerArgs,
-  parseAddedLinesFromUnifiedDiff,
-  selectRiskAffectedMutationScope,
-  validateStrykerConfig,
-} from "./mutationScope.ts";
+import { buildStrykerArgs, parseAddedLinesFromUnifiedDiff, validateStrykerConfig } from "./mutationScope.ts";
 import { evaluateGateStatus, type GateStatusDeclaration } from "./qualityPolicy.ts";
 import {
   computeSourceDigest,
@@ -105,6 +102,11 @@ export type StageMutationContext = {
   readGitBlob: (sha: string, path: string) => Promise<string | undefined>;
   readUnifiedDiff: (file: string) => Promise<string | undefined>;
   materializeBaseSnapshot?: (files: readonly string[], baseShaOverride: string) => Promise<string | undefined>;
+  /**
+   * The shared change model's force-full record. It only broadens the risk-affected lane; that lane's
+   * changed files stay `changedFiles`, the diff of the evaluated revision (B4: H's model never narrows M).
+   */
+  affectedForceFull?: AffectedReceiptBlock["forceFull"];
 };
 
 export type StageMutationOutcome = {
@@ -1169,29 +1171,22 @@ function validateSlowLaneIfNeeded(
   return entry.ok ? undefined : { gate: "G6", status: "fail", kind: entry.kind, reason: entry.reason };
 }
 
-async function buildScopeContext(ctx: StageMutationContext, lane: MutationLaneKind, forceBroaden: boolean) {
-  const inScopeBase = ctx.baseFiles.filter((f) => matchesAny(ctx.mutationPolicy.scope, f));
-  const inScopeCand = ctx.candidateFiles.filter((f) => matchesAny(ctx.mutationPolicy.scope, f));
-  const addedLinesByFile: Record<string, number[]> = {};
-  const sourceByFile: Record<string, string> = {};
-  for (const file of inScopeCand) {
-    if (ctx.changedFiles.includes(file)) {
-      const diff = await ctx.readUnifiedDiff(file);
-      if (diff) addedLinesByFile[file] = [...parseAddedLinesFromUnifiedDiff(diff)];
-      const full = join(ctx.scanRoot, file);
-      if (existsSync(full)) sourceByFile[file] = readFileSync(full, "utf8");
-    }
-  }
-  const changedPaths = forceBroaden ? [...ctx.changedFiles, "superman.ratchet.json"] : [...ctx.changedFiles];
-  return selectRiskAffectedMutationScope({
-    baseFiles: inScopeBase,
-    candidateFiles: inScopeCand,
-    changedPaths,
-    lane,
-    criticalModules: ctx.mutationPolicy.critical.map((c) => ({ module: c.module, case: c.case })),
-    addedLinesByFile,
-    sourceByFile,
-  });
+/** Ticket 12's change-model consumer selects the risk-affected lane's scope (spec §5.4, §5.7). */
+function buildScopeContext(ctx: StageMutationContext, lane: MutationLaneKind, forceBroaden: boolean) {
+  const changed = forceBroaden ? [...ctx.changedFiles, "superman.ratchet.json"] : ctx.changedFiles;
+  return selectMutationFromChangeModel(
+    {
+      forceFull: ctx.affectedForceFull ?? null,
+      changedFiles: changed.map((path) => ({ path, status: "M" as const })),
+    },
+    {
+      lane,
+      baseFiles: ctx.baseFiles,
+      candidateFiles: ctx.candidateFiles,
+      productScope: ctx.mutationPolicy.scope,
+      criticalModules: ctx.mutationPolicy.critical,
+    },
+  );
 }
 
 type ScopeMeasurementParams = {
@@ -2066,7 +2061,7 @@ async function runMeasuredLane(ctx: StageMutationContext, prep: MeasuredLanePrep
   if (prep.lane !== "broad" && ctx.mutationPolicy.pullRequestSelection === "changed-hunks") {
     return runChangedHunksLane(ctx, prep);
   }
-  const scopePlan = await buildScopeContext(ctx, prep.lane, prep.ratchet.tightening);
+  const scopePlan = buildScopeContext(ctx, prep.lane, prep.ratchet.tightening);
   recordStartupOnce(ctx, prep);
   const allSelectors = [...scopePlan.selectors, ...scopePlan.newFiles];
   if (allSelectors.length === 0) {
@@ -2095,13 +2090,8 @@ async function runMeasuredLane(ctx: StageMutationContext, prep: MeasuredLanePrep
   );
   const measured = await executeAndCompareScope(ctx, params);
   if (!measured.ok) return { result: measured.result, broadAudit: prep.broadAudit };
-  const measuredMatchesDryRun =
-    prep.compareBaseSha === ctx.evaluatedSha ||
-    scope.existingSelectors.every((selector, index) => selector === scope.existingFiles[index]);
-  if (measuredMatchesDryRun) {
-    const countErr = assertInstrumentedCount(ctx, measured, routed.dryRunMutants);
-    if (countErr) return { result: countErr, broadAudit: prep.broadAudit };
-  }
+  const countErr = assertInstrumentedCount(ctx, measured, routed.dryRunMutants);
+  if (countErr) return { result: countErr, broadAudit: prep.broadAudit };
   let extraQuality: Record<string, unknown> | undefined;
   if (prep.ratchet.tightening) {
     const floor = (prep.ratchet.candidateRatchet as ParsedRatchetRecord).mutationScore;

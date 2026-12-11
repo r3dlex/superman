@@ -16,60 +16,12 @@ export type MutantLocation = {
   end: { line: number; column: number };
 };
 
-/** Change risk categories recognized by M06 scope selection. */
-type ChangeCategory =
-  | "source"
-  | "test"
-  | "fixture"
-  | "dependency"
-  | "runtime"
-  | "policy"
-  | "shared-contract"
-  | "non-executable"
-  | "unknown";
-
-/** Broadening reasons when risk-affected selection cannot safely stay narrow. */
-type BroadenedReason =
-  | "dependency-change"
-  | "runtime-change"
-  | "policy-change"
-  | "shared-contract-change"
-  | "unknown-test-impact"
-  | "unknown-fixture-impact"
-  | "unknown-impact";
-
 /** One enclosing function unit selected for narrower mutation. */
 type EnclosingUnit = {
   file: string;
   kind: "function";
   startLine: number;
   endLine: number;
-};
-
-/** Input for risk-affected mutation scope selection. */
-export type MutationScopeInput = {
-  baseFiles: string[];
-  candidateFiles: string[];
-  changedPaths: string[];
-  lane: "normal" | "slow" | "broad";
-  testToSourceMap?: Record<string, string[]>;
-  reverseImportGraph?: Record<string, string[]>;
-  criticalModules?: { module: string; case: string }[];
-  addedLinesByFile?: Record<string, number[]>;
-  sourceByFile?: Record<string, string>;
-};
-
-/** Resolved mutation scope separating equivalent base/candidate files from new files. */
-export type MutationScopePlan = {
-  lane: "normal" | "slow" | "broad";
-  existingFiles: string[];
-  newFiles: string[];
-  removedFiles: string[];
-  selectors: string[];
-  enclosingUnits: EnclosingUnit[];
-  broadened: boolean;
-  broadenedReasons: BroadenedReason[];
-  categories: ChangeCategory[];
 };
 
 const REGEX_AFTER = new Set([
@@ -147,29 +99,6 @@ const TYPE_BEFORE = new Set([":", "|", "&", "<", ",", "(", "=>", "?", "[", "exte
 const UNSUPPORTED_SELECTOR = /[,?*[\]{}!:\\\r\n\0]/u;
 const RANGE_SELECTOR = /^[^,?*[\]{}!:\\\r\n\0]+:\d+:\d+-\d+:\d+$/u;
 const SAFE_GIT_REF = /^[A-Za-z0-9._/^~@{}-]+$/u;
-
-const DEPENDENCY_FILES = new Set(["package.json", "pnpm-lock.yaml", ".npmrc", "deno.lock"]);
-const RUNTIME_FILES = new Set([
-  ".nvmrc",
-  ".node-version",
-  ".deno-version",
-  "deno.json",
-  "deno.jsonc",
-  "superman.lock.json",
-  ".superman/ci/tool-assets.json",
-]);
-const POLICY_FILES = new Set([
-  "superman.config.json",
-  "superman.ratchet.json",
-  "stryker.config.json",
-  "vitest.config.ts",
-  "vitest.config.mts",
-  "vitest.config.stryker.ts",
-  "tsconfig.json",
-  "biome.json",
-  "knip.json",
-  ".jscpd.json",
-]);
 
 function scanQuoted(source: string, start: number, quote: string, tokens: SourceToken[]): number | undefined {
   let end = start + 1;
@@ -501,39 +430,6 @@ export function parseAddedLinesFromUnifiedDiff(diff: string): Set<number> {
   return added;
 }
 
-function isNonExecutableDoc(path: string): boolean {
-  return (
-    path.endsWith(".md") ||
-    path.startsWith("docs/") ||
-    path.startsWith(".scratch/") ||
-    path === "LICENSE" ||
-    path === ".gitignore"
-  );
-}
-
-function classifyPath(path: string, candidateSet: Set<string>, baseSet: Set<string>): ChangeCategory {
-  if (DEPENDENCY_FILES.has(path)) return "dependency";
-  if (RUNTIME_FILES.has(path)) return "runtime";
-  if (POLICY_FILES.has(path) || path.startsWith(".superman/ci/") || path.startsWith(".archgate/")) return "policy";
-  if (path.startsWith("schema/")) return "shared-contract";
-  if (path.includes("/fixtures/") || path.startsWith("fixtures/") || /\.fixture\./u.test(path)) return "fixture";
-  if (path.startsWith("test/") || /\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(path)) return "test";
-  if (candidateSet.has(path) || baseSet.has(path)) return "source";
-  if (isNonExecutableDoc(path)) return "non-executable";
-  return "unknown";
-}
-
-function addDependents(file: string, graph: Record<string, string[]> | undefined, target: Set<string>): void {
-  if (!graph) return;
-  const seen = new Set<string>([file]);
-  for (const node of seen) {
-    for (const dep of graph[node] ?? []) {
-      target.add(dep);
-      seen.add(dep);
-    }
-  }
-}
-
 function offsetToLineCol(lineStarts: number[], offset: number): { line: number; col: number } {
   let line = 1;
   for (const [i, start] of lineStarts.entries()) {
@@ -571,100 +467,6 @@ export function resolveEnclosingSelectors(
   }
   const entries = [...chosen.values()];
   return { selectors: entries.map((e) => e.selector), units: entries.map((e) => e.unit) };
-}
-
-type ScopeAccum = {
-  selectedExisting: Set<string>;
-  categories: Set<ChangeCategory>;
-  broadenedReasons: Set<BroadenedReason>;
-  baseSet: Set<string>;
-  candidateSet: Set<string>;
-};
-
-const BROADEN_BY_CATEGORY: Partial<Record<ChangeCategory, BroadenedReason>> = {
-  dependency: "dependency-change",
-  runtime: "runtime-change",
-  policy: "policy-change",
-  "shared-contract": "shared-contract-change",
-  unknown: "unknown-impact",
-};
-
-function applyTestOrFixturePath(
-  path: string,
-  category: "test" | "fixture",
-  input: MutationScopeInput,
-  acc: ScopeAccum,
-): void {
-  const mapped = new Set<string>(input.testToSourceMap?.[path] ?? []);
-  for (const critical of input.criticalModules ?? []) {
-    if (critical.case === path) mapped.add(critical.module);
-  }
-  const existingMapped = [...mapped].filter((m) => acc.baseSet.has(m) && acc.candidateSet.has(m));
-  if (existingMapped.length === 0) {
-    acc.broadenedReasons.add(category === "test" ? "unknown-test-impact" : "unknown-fixture-impact");
-    return;
-  }
-  for (const m of existingMapped) acc.selectedExisting.add(m);
-}
-
-function applyChangedPath(path: string, input: MutationScopeInput, acc: ScopeAccum): void {
-  const category = classifyPath(path, acc.candidateSet, acc.baseSet);
-  acc.categories.add(category);
-  const directBroaden = BROADEN_BY_CATEGORY[category];
-  if (directBroaden) {
-    acc.broadenedReasons.add(directBroaden);
-    return;
-  }
-  if (category === "source" && acc.baseSet.has(path)) {
-    acc.selectedExisting.add(path);
-    addDependents(path, input.reverseImportGraph, acc.selectedExisting);
-  } else if (category === "test" || category === "fixture") {
-    applyTestOrFixturePath(path, category, input, acc);
-  }
-}
-
-/** Selects the risk-affected mutation scope separating base/candidate equivalent files from new source. */
-export function selectRiskAffectedMutationScope(input: MutationScopeInput): MutationScopePlan {
-  const baseSet = new Set(input.baseFiles);
-  const candidateSet = new Set(input.candidateFiles);
-  const allExisting = input.candidateFiles.filter((f) => baseSet.has(f)).sort();
-  const newFiles = input.candidateFiles.filter((f) => !baseSet.has(f)).sort();
-  const removedFiles = input.baseFiles.filter((f) => !candidateSet.has(f)).sort();
-  const acc: ScopeAccum = {
-    selectedExisting: new Set(),
-    categories: new Set(),
-    broadenedReasons: new Set(),
-    baseSet,
-    candidateSet,
-  };
-  for (const path of input.changedPaths) applyChangedPath(path, input, acc);
-  const broadened = acc.broadenedReasons.size > 0;
-  const existingFiles =
-    input.lane === "broad" || broadened
-      ? allExisting
-      : [...acc.selectedExisting].filter((f) => baseSet.has(f) && candidateSet.has(f)).sort();
-  const selectors: string[] = [];
-  const enclosingUnits: EnclosingUnit[] = [];
-  for (const file of existingFiles) {
-    if (input.lane === "broad" || broadened) {
-      selectors.push(file);
-    } else {
-      const resolved = resolveEnclosingSelectors(file, input.addedLinesByFile?.[file], input.sourceByFile?.[file]);
-      selectors.push(...resolved.selectors);
-      enclosingUnits.push(...resolved.units);
-    }
-  }
-  return {
-    lane: input.lane,
-    existingFiles,
-    newFiles,
-    removedFiles,
-    selectors,
-    enclosingUnits,
-    broadened,
-    broadenedReasons: [...acc.broadenedReasons].sort(),
-    categories: [...acc.categories].sort(),
-  };
 }
 
 /** Arguments for building an explicit Stryker CLI invocation. */

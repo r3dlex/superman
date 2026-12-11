@@ -4470,7 +4470,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         mutation: {
           scope: ["src/**/*.ts"],
           pullRequestScope: ["src/a.ts"],
-          pullRequestSelection: "risk-affected",
+          pullRequestSelection: "changed-hunks",
           budget: 40,
           concurrency: 2,
           critical: [],
@@ -4625,7 +4625,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         },
       ],
     ]);
-    // Hotspot #5 + #6 (merge-base diff + concurrency=2 + pullRequestSelection=risk-affected + pullRequestScope)
+    // Hotspot #5 + #6 (merge-base diff + concurrency=2 + pullRequestSelection=changed-hunks + pullRequestScope)
     const sqG6 = await evaluateFullStageQuality({
       root: sqRepo,
       stage: "ci",
@@ -6718,7 +6718,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     expect(nightlyEmpty.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(nightlyEmpty.result.reason).toContain("empty source scope");
-    // 1981-1983: mixed whole-file ("src/a.ts") + range ("src/b.ts:1:1-3:2") selectors with dryCount=1 and measured=2 -> PASSES (kills .every -> .some, true, etc.!)
+    // Without a narrowing proof the risk-affected lane measures whole files, so a dry-run count of 1 against
+    // 2 measured mutants fails closed even when the base snapshot is compared (ticket 13 AC 3)
     const mixedRangeHost = responderHost([
       [
         ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
@@ -6758,7 +6759,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         f === "src/b.ts" ? "@@ -2,1 +2,1 @@\n-  return a;\n+  return a - b;\n" : undefined,
       materializeBaseSnapshot: async () => dir,
     });
-    expect(mixedRangeRes.result.status, mixedRangeRes.result.reason).toBe("pass");
+    expect(mixedRangeRes.result).toMatchObject({
+      gate: "G6",
+      status: "fail",
+      reason: "G6: the measurement instrumented 2 mutant(s), not the 1 the routing counted",
+    });
 
     // 4b: 1688 allFiles sorted when newFile ("src/a.ts") sorts before existingFile ("src/z.ts")
     const sortedMutateArgs: string[] = [];
@@ -6846,14 +6851,12 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       env: {},
       now: () => new Date(measuredSlowClock),
       readGitBlob: async () => undefined,
-      readUnifiedDiff: async () => {
-        measuredSlowClock += 250;
-        return undefined;
-      },
+      readUnifiedDiff: async () => undefined,
       materializeBaseSnapshot: async () => dir,
     });
     expect(measuredSlowRes.result.status, measuredSlowRes.result.reason).toBe("pass");
-    expect(measuredSlowRes.quality?.phases).toMatchObject({ startup: 250, dryRun: 300 });
+    // The risk-affected lane reads no diff since ticket 13 (whole files without a narrowing proof): startup is 0
+    expect(measuredSlowRes.quality?.phases).toMatchObject({ startup: 0, dryRun: 300 });
 
     // Broad lane on spec/* with proposed baseline MUST verify forged score (never skip proposed verification!)
     const broadPropHost = responderHost([

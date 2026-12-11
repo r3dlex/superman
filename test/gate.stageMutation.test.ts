@@ -732,7 +732,7 @@ test("G6 resolves fresh disposition assumptions from disk and reopens missing as
   expect(reopenedFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "critical-survivor" });
 });
 
-test("G6 handles empty scope, unified diff narrowing, dependency broadening, and missing source", async () => {
+test("G6 handles empty scope, whole enclosing files without a narrowing proof, dependency broadening, and missing source", async () => {
   const dir = setupRepo();
   writeFile(dir, "src/b.ts", SRC_B);
   const { host, calls } = makeHost(dir);
@@ -756,9 +756,9 @@ test("G6 handles empty scope, unified diff narrowing, dependency broadening, and
     }),
   );
   expect(narrowed.result.status).toBe("pass");
-  expect(diffedFiles).toEqual(["src/a.ts"]);
+  expect(diffedFiles).toEqual([]);
   const dryCall = calls.find((c) => c.args.includes("--dryRunOnly"));
-  expect(dryCall?.args).toContain("src/a.ts:1:1-3:2");
+  expect(dryCall?.args).toContain("src/a.ts");
   const candCall = calls.find((c) => c.args.includes("stryker") && !c.args.includes("--dryRunOnly"));
   expect(candCall?.args).toContain("3");
 
@@ -1076,7 +1076,7 @@ test("G6 compares base snapshot: skips on same SHA, fails closed on missing snap
   const dir = setupRepo();
   const baseDir = setupRepo();
 
-  // Same SHA skips base comparison and uses narrowed existingSelectors on candidate
+  // Same SHA skips base comparison and measures the enclosing file on the candidate (no narrowing proof)
   let matCalls = 0;
   const sameShaHost = makeHost(dir);
   const sameSha = await executeStageG6(
@@ -1093,7 +1093,7 @@ test("G6 compares base snapshot: skips on same SHA, fails closed on missing snap
   expect(sameSha.result.status).toBe("pass");
   expect(matCalls).toBe(0);
   const sameShaCand = sameShaHost.calls.find((c) => c.args.includes("stryker") && !c.args.includes("--dryRunOnly"));
-  expect(sameShaCand?.args).toContain("src/a.ts:1:1-3:2");
+  expect(sameShaCand?.args).toContain("src/a.ts");
 
   // Missing base snapshot when baseSha !== evaluatedSha FAILS CLOSED (never skips!)
   const undefSnap = await executeStageG6(
@@ -1167,7 +1167,7 @@ test("G6 compares base snapshot: skips on same SHA, fails closed on missing snap
   expect(reg.result.reason).toContain("same-scope mutation regression");
 
   // Candidate & base run on strictly equivalent file population (existingFiles) when baseSha !== evaluatedSha,
-  // while preserving narrowed existingSelectors in receipt.quality!
+  // and receipt.quality records the enclosing-file selectors (no narrowing proof)
   const okHost = makeHost(dir);
   const okBase = await executeStageG6(
     makeCtx(dir, okHost.host, {
@@ -1182,7 +1182,7 @@ test("G6 compares base snapshot: skips on same SHA, fails closed on missing snap
   const baseCall = okHost.calls.find((c) => c.cwd === baseDir && c.args.includes("stryker"));
   expect(candCall?.args).toContain("src/a.ts");
   expect(baseCall?.args).toContain("src/a.ts");
-  expect(okBase.quality?.existingSelectors).toEqual(["src/a.ts:1:1-3:2"]);
+  expect(okBase.quality?.existingSelectors).toEqual(["src/a.ts"]);
 });
 
 test("G6 measures new-only and mixed files, enforces requireAllKilled on new files, and combines counts/scores", async () => {
@@ -1874,4 +1874,85 @@ test("ticket 48: G6 timeout replay honors SINGLE_REPLAY_CAP_MS (120s) and caps a
   } finally {
     spy.mockRestore();
   }
+});
+
+const TWO_SOURCES = ["src/a.ts", "src/b.ts", "README.md"];
+
+/** The `--mutate` value of every Stryker invocation, in call order. */
+function mutateValues(calls: readonly Call[]): string[] {
+  return calls
+    .filter((call) => call.args.includes("stryker"))
+    .map((call) => call.args[call.args.indexOf("--mutate") + 1]);
+}
+
+function twoSourceRepo(): string {
+  const dir = setupRepo();
+  writeFile(dir, "src/b.ts", SRC_B);
+  return dir;
+}
+
+test("AC 3 (ticket 13): the risk-affected lane mutates whole enclosing files unless function narrowing is proved", async () => {
+  const dir = twoSourceRepo();
+  const { host, calls } = makeHost(dir);
+
+  const outcome = await executeStageG6(
+    makeCtx(dir, host, {
+      baseFiles: TWO_SOURCES,
+      candidateFiles: TWO_SOURCES,
+      readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
+    }),
+  );
+
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  expect(new Set(mutateValues(calls))).toEqual(new Set(["src/a.ts"]));
+});
+
+test("AC 3 (ticket 13): a change-model force-full trigger broadens the risk-affected lane to every existing file", async () => {
+  const dir = twoSourceRepo();
+  const { host, calls } = makeHost(dir);
+
+  const outcome = await executeStageG6(
+    makeCtx(dir, host, {
+      baseFiles: TWO_SOURCES,
+      candidateFiles: TWO_SOURCES,
+      affectedForceFull: {
+        group: "unknown-ownership",
+        reason: "README.md has no owner",
+        triggers: [{ group: "unknown-ownership", reason: "README.md has no owner" }],
+      },
+    }),
+  );
+
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  expect(new Set(mutateValues(calls))).toEqual(new Set(["src/a.ts,src/b.ts"]));
+});
+
+test("AC 3 (ticket 13): a test-only change selects its mapped unchanged source, or broadens when unmapped, and never yields n/a", async () => {
+  const dir = twoSourceRepo();
+  const mapped = makeHost(dir);
+  const critical = [{ id: "crit-b", module: "src/b.ts", case: "test/b.test.ts", runner: "vitest" as const }];
+
+  const mappedOutcome = await executeStageG6(
+    makeCtx(dir, mapped.host, {
+      baseFiles: TWO_SOURCES,
+      candidateFiles: TWO_SOURCES,
+      changedFiles: ["test/b.test.ts"],
+      mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], budget: 300, critical },
+    }),
+  );
+
+  expect(mappedOutcome.result.status, mappedOutcome.result.reason).toBe("pass");
+  expect(new Set(mutateValues(mapped.calls))).toEqual(new Set(["src/b.ts"]));
+
+  const unmapped = makeHost(dir);
+  const unmappedOutcome = await executeStageG6(
+    makeCtx(dir, unmapped.host, {
+      baseFiles: TWO_SOURCES,
+      candidateFiles: TWO_SOURCES,
+      changedFiles: ["test/fixtures/input.json"],
+    }),
+  );
+
+  expect(unmappedOutcome.result.status, unmappedOutcome.result.reason).toBe("pass");
+  expect(new Set(mutateValues(unmapped.calls))).toEqual(new Set(["src/a.ts,src/b.ts"]));
 });

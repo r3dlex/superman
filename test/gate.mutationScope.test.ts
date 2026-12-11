@@ -1,14 +1,32 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { selectMutationFromChangeModel } from "../src/affected/mutationConsumer.ts";
 import {
   buildStrykerArgs,
   mutantIdentity,
   parseAddedLinesFromUnifiedDiff,
-  selectRiskAffectedMutationScope,
   sourceShape,
   sourceUnits,
   validateStrykerConfig,
 } from "../src/gates/mutationScope.ts";
+
+type RiskSelectionCase = Omit<
+  Parameters<typeof selectMutationFromChangeModel>[1],
+  "productScope" | "functionNarrowingProof"
+> & { changedPaths: string[] };
+
+/**
+ * Ticket 06's risk-affected selection cases, run through the change-model consumer that replaced its
+ * interim selector (ticket 13 AC 3), over the bootstrap mutation scope. The cases assume a proved
+ * function narrowing, as the interim selector did; the stage supplies no proof, so it selects whole
+ * enclosing files.
+ */
+function selectRisk({ changedPaths, ...options }: RiskSelectionCase) {
+  return selectMutationFromChangeModel(
+    { forceFull: null, changedFiles: changedPaths.map((path) => ({ path, status: "M" as const })) },
+    { ...options, productScope: ["src/**/*.ts", "!**/*.test.ts"], functionNarrowingProof: { proved: true } },
+  );
+}
 
 describe("mutationScope source units and mutant identity", () => {
   it("binds mutants inside functions to the outermost enclosing function and stays stable across edits outside the unit", () => {
@@ -96,7 +114,7 @@ describe("mutationScope source units and mutant identity", () => {
   });
 });
 
-describe("mutationScope risk-affected selection (M06)", () => {
+describe("risk-affected selection (M06) through the change-model consumer (ticket 13)", () => {
   const baseFiles = ["src/a.ts", "src/b.ts", "src/shared.ts"];
   const candidateFiles = ["src/a.ts", "src/b.ts", "src/shared.ts"];
 
@@ -109,7 +127,7 @@ describe("mutationScope risk-affected selection (M06)", () => {
       "  return n * 2;",
       "}",
     ].join("\n");
-    const plan = selectRiskAffectedMutationScope({
+    const plan = selectRisk({
       baseFiles,
       candidateFiles,
       changedPaths: ["src/a.ts"],
@@ -125,7 +143,7 @@ describe("mutationScope risk-affected selection (M06)", () => {
     expect(plan.selectors).toEqual(["src/a.ts:1:1-3:2"]);
 
     // When a changed line is outside any function (or syntax unproved), falls back to enclosing file
-    const fallback = selectRiskAffectedMutationScope({
+    const fallback = selectRisk({
       baseFiles,
       candidateFiles,
       changedPaths: ["src/a.ts"],
@@ -137,7 +155,7 @@ describe("mutationScope risk-affected selection (M06)", () => {
   });
 
   it("separates new source files from equivalent base/candidate existing populations", () => {
-    const plan = selectRiskAffectedMutationScope({
+    const plan = selectRisk({
       baseFiles: ["src/a.ts", "src/b.ts"],
       candidateFiles: ["src/a.ts", "src/b.ts", "src/newMod.ts"],
       changedPaths: ["src/a.ts", "src/newMod.ts"],
@@ -150,7 +168,7 @@ describe("mutationScope risk-affected selection (M06)", () => {
   });
 
   it("handles test-only and fixture-only changes: selects implicated unchanged source when mapped, broadens when unmapped", () => {
-    const mappedTest = selectRiskAffectedMutationScope({
+    const mappedTest = selectRisk({
       baseFiles,
       candidateFiles,
       changedPaths: ["test/a.test.ts"],
@@ -161,7 +179,7 @@ describe("mutationScope risk-affected selection (M06)", () => {
     expect(mappedTest.categories).toContain("test");
     expect(mappedTest.existingFiles).toEqual(["src/a.ts"]);
 
-    const unmappedTest = selectRiskAffectedMutationScope({
+    const unmappedTest = selectRisk({
       baseFiles,
       candidateFiles,
       changedPaths: ["test/mystery.test.ts"],
@@ -171,7 +189,7 @@ describe("mutationScope risk-affected selection (M06)", () => {
     expect(unmappedTest.broadenedReasons).toContain("unknown-test-impact");
     expect(unmappedTest.existingFiles).toEqual(baseFiles);
 
-    const mappedFixture = selectRiskAffectedMutationScope({
+    const mappedFixture = selectRisk({
       baseFiles,
       candidateFiles,
       changedPaths: ["test/fixtures/sample.json"],
@@ -182,7 +200,7 @@ describe("mutationScope risk-affected selection (M06)", () => {
     expect(mappedFixture.categories).toContain("fixture");
     expect(mappedFixture.existingFiles).toEqual(["src/b.ts"]);
 
-    const unmappedFixture = selectRiskAffectedMutationScope({
+    const unmappedFixture = selectRisk({
       baseFiles,
       candidateFiles,
       changedPaths: ["test/fixtures/global.json"],
@@ -201,7 +219,7 @@ describe("mutationScope risk-affected selection (M06)", () => {
       ["schema/receipt.v1.json", "shared-contract-change"],
       ["scripts/custom-helper.mjs", "unknown-impact"],
     ] as const) {
-      const plan = selectRiskAffectedMutationScope({
+      const plan = selectRisk({
         baseFiles,
         candidateFiles,
         changedPaths: [path],
@@ -214,7 +232,7 @@ describe("mutationScope risk-affected selection (M06)", () => {
   });
 
   it("selects reverse dependents when a shared contract has a complete reverse import graph", () => {
-    const plan = selectRiskAffectedMutationScope({
+    const plan = selectRisk({
       baseFiles: ["src/a.ts", "src/b.ts", "src/shared.ts"],
       candidateFiles: ["src/a.ts", "src/b.ts", "src/shared.ts"],
       changedPaths: ["src/shared.ts"],
@@ -228,7 +246,7 @@ describe("mutationScope risk-affected selection (M06)", () => {
   });
 
   it("does not broaden on pure documentation changes, returning empty selection while leaving critical cases to run fresh", () => {
-    const plan = selectRiskAffectedMutationScope({
+    const plan = selectRisk({
       baseFiles,
       candidateFiles,
       changedPaths: ["README.md", "docs/notes.md"],
@@ -240,7 +258,7 @@ describe("mutationScope risk-affected selection (M06)", () => {
   });
 
   it("always selects full existing scope in broad lane", () => {
-    const plan = selectRiskAffectedMutationScope({
+    const plan = selectRisk({
       baseFiles,
       candidateFiles,
       changedPaths: ["README.md"],
@@ -342,7 +360,7 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
     expect(sourceUnits("#!/usr/bin/env node")).toEqual([]);
 
     // Removed source file propagates reverseImportGraph dependents into existingFiles
-    const removedPlan = selectRiskAffectedMutationScope({
+    const removedPlan = selectRisk({
       baseFiles: ["src/old.ts", "src/caller.ts", "src/unrelated.ts"],
       candidateFiles: ["src/caller.ts", "src/unrelated.ts"],
       changedPaths: ["src/old.ts"],
@@ -446,7 +464,7 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
 
     // Enclosing selectors: dedup multiple lines in one fn, out-of-range line fallback, last line without trailing newline
     const twoLineFn = "export function f(x: number) {\n  const y = x + 1;\n  return y;\n}";
-    const dedup = selectRiskAffectedMutationScope({
+    const dedup = selectRisk({
       baseFiles: ["src/a.ts"],
       candidateFiles: ["src/a.ts"],
       changedPaths: ["src/a.ts"],
@@ -456,7 +474,7 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
     });
     expect(dedup.selectors).toEqual(["src/a.ts:1:1-4:2"]);
 
-    const outOfRange = selectRiskAffectedMutationScope({
+    const outOfRange = selectRisk({
       baseFiles: ["src/a.ts"],
       candidateFiles: ["src/a.ts"],
       changedPaths: ["src/a.ts"],
@@ -487,7 +505,7 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
         nestedShape,
       ).unit,
     ).toBe("function");
-    const nestedPlan = selectRiskAffectedMutationScope({
+    const nestedPlan = selectRisk({
       baseFiles: ["src/n.ts"],
       candidateFiles: ["src/n.ts"],
       changedPaths: ["src/n.ts"],
@@ -496,7 +514,7 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
       sourceByFile: { "src/n.ts": nestedSource },
     });
     expect(nestedPlan.selectors).toEqual(["src/n.ts:2:1-7:2"]);
-    const outsideFnPlan = selectRiskAffectedMutationScope({
+    const outsideFnPlan = selectRisk({
       baseFiles: ["src/n.ts"],
       candidateFiles: ["src/n.ts"],
       changedPaths: ["src/n.ts"],
@@ -507,7 +525,7 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
     expect(outsideFnPlan.selectors).toEqual(["src/n.ts"]);
 
     // Critical module mapping + diamond reverseImportGraph + buildStrykerArgs/validateStrykerConfig error branches
-    const critPlan = selectRiskAffectedMutationScope({
+    const critPlan = selectRisk({
       baseFiles: ["src/a.ts", "src/b.ts"],
       candidateFiles: ["src/a.ts", "src/b.ts"],
       changedPaths: ["test/crit.test.ts", "src/a.ts"],
@@ -707,7 +725,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     );
     expect(outerFirstId.identity).toContain(`:function:${outerFirstDigest}+`);
 
-    const outerFirstPlan = selectRiskAffectedMutationScope({
+    const outerFirstPlan = selectRisk({
       baseFiles: ["src/p.ts"],
       candidateFiles: ["src/p.ts"],
       changedPaths: ["src/p.ts"],
@@ -743,7 +761,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     );
     expect(innerFirstId.identity).toContain(`:function:${innerFirstDigest}+`);
 
-    const innerFirstPlan = selectRiskAffectedMutationScope({
+    const innerFirstPlan = selectRisk({
       baseFiles: ["src/p.ts"],
       candidateFiles: ["src/p.ts"],
       changedPaths: ["src/p.ts"],
@@ -759,7 +777,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
       [[1], "export function oops() { const s = 'unterminated;"],
       [[4], "export function f() {\n  return 1;\n}\nconst after = 2;"],
     ] as const) {
-      const plan = selectRiskAffectedMutationScope({
+      const plan = selectRisk({
         baseFiles: ["src/a.ts"],
         candidateFiles: ["src/a.ts"],
         changedPaths: ["src/a.ts"],
@@ -797,11 +815,15 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     const candidateFiles = ["src/z.ts", "src/a.ts", "src/b.ts"];
 
     // Non-executable docs without .md suffix
-    for (const doc of ["docs/diagram.svg", ".scratch/plan.txt", "LICENSE", ".gitignore"]) {
-      const plan = selectRiskAffectedMutationScope({ baseFiles, candidateFiles, changedPaths: [doc], lane: "normal" });
+    for (const doc of ["docs/diagram.svg", ".scratch/plan.txt", "LICENSE"]) {
+      const plan = selectRisk({ baseFiles, candidateFiles, changedPaths: [doc], lane: "normal" });
       expect(plan.broadened, doc).toBe(false);
       expect(plan.categories, doc).toEqual(["non-executable"]);
     }
+    // .gitignore feeds the quality-inputs hash, so the replacement treats it as unknown impact and broadens
+    const ignoreFile = selectRisk({ baseFiles, candidateFiles, changedPaths: [".gitignore"], lane: "normal" });
+    expect(ignoreFile.categories).toEqual(["unknown"]);
+    expect(ignoreFile.broadenedReasons).toEqual(["unknown-impact"]);
 
     // Policy prefixes, top-level fixtures/, test/ helper, spec/mts/bak test regex boundaries
     for (const [path, expectedCat, expectedReason] of [
@@ -815,13 +837,13 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
       ["src/a.test.mts", "test", "unknown-test-impact"],
       ["src/a.test.ts.bak", "unknown", "unknown-impact"],
     ] as const) {
-      const plan = selectRiskAffectedMutationScope({ baseFiles, candidateFiles, changedPaths: [path], lane: "normal" });
+      const plan = selectRisk({ baseFiles, candidateFiles, changedPaths: [path], lane: "normal" });
       expect(plan.categories, path).toEqual([expectedCat]);
       expect(plan.broadenedReasons, path).toEqual([expectedReason]);
     }
 
     // Transitive 2-hop reverseImportGraph propagation
-    const transitive = selectRiskAffectedMutationScope({
+    const transitive = selectRisk({
       baseFiles: ["src/shared.ts", "src/a.ts", "src/b.ts"],
       candidateFiles: ["src/shared.ts", "src/a.ts", "src/b.ts"],
       changedPaths: ["src/shared.ts"],
@@ -831,7 +853,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     expect(transitive.existingFiles).toEqual(["src/a.ts", "src/b.ts", "src/shared.ts"]);
 
     // Critical modules: ignores non-matching cases; mapped-to-new-only or mapped-to-removed-only tests broaden
-    const critFiltered = selectRiskAffectedMutationScope({
+    const critFiltered = selectRisk({
       baseFiles,
       candidateFiles,
       changedPaths: ["test/crit.test.ts"],
@@ -843,7 +865,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     });
     expect(critFiltered.existingFiles).toEqual(["src/b.ts"]);
 
-    const mappedNewOnly = selectRiskAffectedMutationScope({
+    const mappedNewOnly = selectRisk({
       baseFiles: ["src/a.ts"],
       candidateFiles: ["src/a.ts", "src/newOnly.ts"],
       changedPaths: ["test/new.test.ts"],
@@ -853,7 +875,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     expect(mappedNewOnly.broadened).toBe(true);
     expect(mappedNewOnly.broadenedReasons).toEqual(["unknown-test-impact"]);
 
-    const mappedRemovedOnly = selectRiskAffectedMutationScope({
+    const mappedRemovedOnly = selectRisk({
       baseFiles: ["src/a.ts", "src/remOnly.ts"],
       candidateFiles: ["src/a.ts"],
       changedPaths: ["test/rem.test.ts"],
@@ -864,7 +886,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     expect(mappedRemovedOnly.broadenedReasons).toEqual(["unknown-test-impact"]);
 
     // New-only source path does NOT propagate reverse dependents; test path present in baseFiles still broadens as test
-    const newWithGraph = selectRiskAffectedMutationScope({
+    const newWithGraph = selectRisk({
       baseFiles: ["src/a.ts"],
       candidateFiles: ["src/a.ts", "src/newMod.ts"],
       changedPaths: ["src/newMod.ts"],
@@ -873,7 +895,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     });
     expect(newWithGraph.existingFiles).toEqual([]);
 
-    const testInBaseFiles = selectRiskAffectedMutationScope({
+    const testInBaseFiles = selectRisk({
       baseFiles: ["src/a.ts", "test/a.test.ts"],
       candidateFiles: ["src/a.ts", "test/a.test.ts"],
       changedPaths: ["test/a.test.ts"],
@@ -884,7 +906,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
 
     // Sorting of existingFiles, newFiles, removedFiles, categories, broadenedReasons, and filtering of non-equivalent dependents
     const fnSource = "export function f() {\n  return 1;\n}";
-    const sortedBroad = selectRiskAffectedMutationScope({
+    const sortedBroad = selectRisk({
       baseFiles: ["src/z.ts", "src/a.ts", "src/rem2.ts", "src/rem1.ts"],
       candidateFiles: ["src/new2.ts", "src/new1.ts", "src/z.ts", "src/a.ts"],
       changedPaths: ["src/z.ts", "README.md"],
@@ -899,7 +921,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     expect(sortedBroad.selectors).toEqual(["src/a.ts", "src/z.ts"]);
     expect(sortedBroad.enclosingUnits).toEqual([]);
 
-    const narrowedFiltered = selectRiskAffectedMutationScope({
+    const narrowedFiltered = selectRisk({
       baseFiles: ["src/z.ts", "src/a.ts", "src/rem1.ts"],
       candidateFiles: ["src/z.ts", "src/a.ts", "src/new1.ts"],
       changedPaths: ["src/z.ts", "src/a.ts"],
@@ -908,7 +930,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     });
     expect(narrowedFiltered.existingFiles).toEqual(["src/a.ts", "src/z.ts"]);
 
-    const broadenedSkipsEnclosing = selectRiskAffectedMutationScope({
+    const broadenedSkipsEnclosing = selectRisk({
       baseFiles: ["src/a.ts"],
       candidateFiles: ["src/a.ts"],
       changedPaths: ["scripts/x.mjs", "pnpm-lock.yaml", "src/a.ts"],

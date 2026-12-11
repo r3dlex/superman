@@ -294,7 +294,7 @@ function resolveSelectors(
 
 /** Projects the shared `AffectedReceiptBlock` into G6's fresh mutation scope without recomputing git diffs. */
 export function selectMutationFromChangeModel(
-  model: AffectedReceiptBlock,
+  model: Pick<AffectedReceiptBlock, "changedFiles" | "forceFull">,
   options: MutationConsumerOptions,
 ): MutationChangeSelection {
   const population = computePopulation(options);

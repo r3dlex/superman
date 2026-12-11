@@ -155,7 +155,7 @@ describe("per-gate scope plan (ticket 13)", () => {
         mode: "full",
         cache: "never",
         reason:
-          "the reviewed profile's pull-request lane measures changed lines and new files; affected selection narrows no mutation scope and adds no broad audit",
+          "G6 runs its reviewed profile's lane fresh; the change model can only broaden that lane's scope and adds no broad audit",
       },
       G7: FRESH_POLICY,
       G8: FRESH_POLICY,
