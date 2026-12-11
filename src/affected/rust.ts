@@ -23,23 +23,57 @@ type Crate = { id: string; name: string; dir: string; files: string[] };
 
 type Dependent = { id: string; kinds: string };
 
-type CargoGraph = { crates: Crate[]; names: Map<string, string>; dependents: Map<string, Dependent[]> };
+/** A conservative refusal: workspace evidence the per-crate commands cannot honour (spec §5.7). */
+type Refusal = { reason: string; file?: string };
+
+type CargoGraph = {
+  crates: Crate[];
+  names: Map<string, string>;
+  dependents: Map<string, Dependent[]>;
+  refusals: Refusal[];
+};
+
+type CargoPackage = {
+  id: string;
+  name: string;
+  manifest_path: string;
+  dependencies: { path?: string; features: string[]; uses_default_features: boolean }[];
+};
 
 type CargoMetadata = {
   workspace_root: string;
   workspace_members: string[];
-  packages: { id: string; name: string; manifest_path: string }[];
+  packages: CargoPackage[];
   resolve: { nodes: { id: string; deps: { pkg: string; dep_kinds: { kind: string | null }[] }[] }[] } | null;
 };
+
+/**
+ * A member asking another member for non-default features: a per-crate run
+ * builds that member with other features than the full workspace run (André, Q1).
+ */
+function featureRefusals(pkg: CargoPackage, memberByDir: ReadonlyMap<string | undefined, string>): Refusal[] {
+  return pkg.dependencies.flatMap((dep) => {
+    const member = memberByDir.get(dep.path);
+    if (!member || (dep.features.length === 0 && dep.uses_default_features)) return [];
+    return [
+      {
+        reason: `workspace member ${pkg.name} requests non-default features of member ${member}, so per-crate commands cannot match the full run's feature unification`,
+      },
+    ];
+  });
+}
 
 function parseCargoGraph(stdout: string): CargoGraph {
   const metadata = JSON.parse(stdout) as CargoMetadata;
   if (!metadata.resolve) throw new Error("cargo metadata reported no resolve graph");
   const packages = new Map(metadata.packages.map((pkg) => [pkg.id, pkg]));
-  const crates = metadata.workspace_members.map((id) => {
-    const pkg = packages.get(id) as CargoMetadata["packages"][number];
+  const members = metadata.workspace_members.map((id) => packages.get(id) as CargoPackage);
+  const memberByDir = new Map<string | undefined, string>(
+    members.map((pkg) => [posix.dirname(pkg.manifest_path), pkg.name]),
+  );
+  const crates = members.map((pkg) => {
     const dir = posix.relative(metadata.workspace_root, posix.dirname(pkg.manifest_path));
-    return { id, name: pkg.name, dir, files: [] };
+    return { id: pkg.id, name: pkg.name, dir, files: [] };
   });
   // Every resolved package has an entry, so a lookup of an unknown id fails loudly instead of selecting nothing.
   const dependents = new Map<string, Dependent[]>(metadata.resolve.nodes.map((node) => [node.id, []]));
@@ -51,7 +85,12 @@ function parseCargoGraph(stdout: string): CargoGraph {
   }
   // Deepest manifest directory first, so the first containing crate is the longest prefix.
   crates.sort((left, right) => right.dir.length - left.dir.length);
-  return { crates, names: new Map(metadata.packages.map((pkg) => [pkg.id, pkg.name])), dependents };
+  return {
+    crates,
+    names: new Map(metadata.packages.map((pkg) => [pkg.id, pkg.name])),
+    dependents,
+    refusals: members.flatMap((pkg) => featureRefusals(pkg, memberByDir)),
+  };
 }
 
 function ownerOf(path: string, crates: readonly Crate[]): Crate | undefined {
@@ -119,6 +158,8 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
     precision: "package",
     confidence: "exact",
     typecheckGraph: { status: "verified", reason: CARGO_METADATA },
+    // Workspace-wide refusals bind only a change some member claims.
+    forceFull: claimed.length > 0 ? graph.refusals : [],
   };
 }
 
