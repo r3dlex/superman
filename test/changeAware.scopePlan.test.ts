@@ -5,11 +5,19 @@ import type { AffectedReceiptBlock, SafetyLedgerSummary } from "../src/affected/
 import { affectedConfig, memoryDiff } from "./support/changeModel.ts";
 
 const FULL_TESTS = ["pnpm", "exec", "vitest", "run"];
+const FULL_TYPECHECK = ["pnpm", "exec", "tsrs", "--noEmit"];
 const CRITICAL = ["node", "--test", "test/crit.mjs"];
+
+const FRESH_POLICY = {
+  mode: "full",
+  cache: "never",
+  reason: "fresh policy, integrity, trace and replay checks are not narrowed by test selection",
+};
 
 const TREE = {
   "packages/a/x.ts": "export const x = 1;\n",
   "packages/b/y.ts": "export const y = 1;\n",
+  "packages/a/tsconfig.json": "{}\n",
   "docs/notes.md": "# notes\n",
   ".superman/ci/bootstrap.json": `${JSON.stringify({
     quality: {
@@ -18,8 +26,20 @@ const TREE = {
   })}\n`,
 };
 
-async function modelFor(changed: string, safetyLedger?: SafetyLedgerSummary): Promise<AffectedReceiptBlock> {
+const PROJECT_A = {
+  id: "a",
+  root: "packages/a",
+  match: ["packages/a/**"],
+  command: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/a/tsconfig.json"],
+};
+
+async function modelFor(
+  changed: string,
+  safetyLedger?: SafetyLedgerSummary,
+  projects: Record<string, unknown>[] = [],
+): Promise<AffectedReceiptBlock> {
   const config = affectedConfig({
+    typecheck: { mode: "verified-projects", projects },
     globs: [
       { match: "packages/a/**", target: "a-tests", test: ["pnpm", "exec", "vitest", "run", "packages/a"] },
       { match: "packages/b/**", target: "b-tests", test: ["pnpm", "exec", "vitest", "run", "packages/b"] },
@@ -30,7 +50,12 @@ async function modelFor(changed: string, safetyLedger?: SafetyLedgerSummary): Pr
 }
 
 function plan(model: AffectedReceiptBlock) {
-  return planGateScopes(model, { fullTestArgv: FULL_TESTS, criticalArgvs: [CRITICAL] });
+  return planGateScopes(model, {
+    fullTestArgv: FULL_TESTS,
+    fullTypecheckArgv: FULL_TYPECHECK,
+    criticalArgvs: [CRITICAL],
+    duplicationCorpus: "src/**/*.ts",
+  });
 }
 
 describe("per-gate scope plan (ticket 13)", () => {
@@ -41,7 +66,14 @@ describe("per-gate scope plan (ticket 13)", () => {
     const expired = plan(
       await modelFor("packages/a/x.ts", { state: "missing", selectionMissRate: null, cacheQuarantines: [] }),
     );
-    expect(expired.G2).toEqual({
+    expect([expired.G3.cache, expired.G5.cache, expired.G10.cache]).toEqual(["never", "never", "never"]);
+    expect(expired.G2).toMatchObject({
+      typecheck: {
+        mode: "full",
+        cache: "never",
+        reason: "change model forced full selection: safety ledger state is missing; forcing uncached full run",
+        argvs: [FULL_TYPECHECK],
+      },
       tests: {
         mode: "full",
         cache: "never",
@@ -66,6 +98,99 @@ describe("per-gate scope plan (ticket 13)", () => {
       reason: "conservatively selected test targets",
       targets: ["glob:a-tests"],
       argvs: [["pnpm", "exec", "vitest", "run", "packages/a"]],
+    });
+  });
+
+  test("AC 4: every gate gets its own complete governing scope; the selected test list narrows G2's tests and nothing else", async () => {
+    const scopes = plan(await modelFor("packages/a/x.ts"));
+
+    expect(scopes).toEqual({
+      G1: {
+        mode: "full",
+        cache: "never",
+        reason:
+          "archgate check <files> drops rules whose inputs reach beyond their files globs (GEN-001 reads docs/adr/**); the full check runs",
+      },
+      G2: {
+        tests: {
+          mode: "affected",
+          cache: "eligible",
+          reason: "conservatively selected test targets",
+          targets: ["glob:a-tests"],
+          argvs: [["pnpm", "exec", "vitest", "run", "packages/a"]],
+        },
+        critical: {
+          mode: "full",
+          cache: "never",
+          reason: "owner-governed critical cases run fresh outside affected selection",
+          targets: ["crit"],
+          argvs: [CRITICAL],
+        },
+        typecheck: {
+          mode: "full",
+          cache: "eligible",
+          reason: "glob provider does not supply a verified compiler project graph",
+          argvs: [FULL_TYPECHECK],
+        },
+        denoCheck: {
+          mode: "full",
+          cache: "eligible",
+          reason: "the supplemental Deno entry-graph check covers every product source",
+        },
+        coverage: {
+          mode: "full",
+          cache: "never",
+          reason: "complete combined coverage inventory, never narrowed to selected tests; bootstrap reuse is off",
+        },
+      },
+      G3: { mode: "full", cache: "eligible", reason: "knip checks the whole repository" },
+      G4: FRESH_POLICY,
+      G5: {
+        mode: "full",
+        cache: "eligible",
+        reason: "the whole approved corpus and its total-percentage ratchet, irrespective of affected test scope",
+        files: ["src/**/*.ts"],
+      },
+      G6: {
+        mode: "full",
+        cache: "never",
+        reason:
+          "the reviewed profile's pull-request lane measures changed lines and new files; affected selection narrows no mutation scope and adds no broad audit",
+      },
+      G7: FRESH_POLICY,
+      G8: FRESH_POLICY,
+      G9: FRESH_POLICY,
+      G10: {
+        mode: "full",
+        cache: "eligible",
+        reason:
+          "Biome's rule and import-cycle graph is not proven complete for a narrower set; the whole repository is checked",
+      },
+      G11: { mode: "full", cache: "never", reason: "fresh repository security and forge evidence" },
+      G12: {
+        mode: "full",
+        cache: "never",
+        reason: "wiki impact closure is ticket 28's; unknown impact runs the full check and never reuses a pass",
+      },
+    });
+  });
+
+  test("AC 8: G2's typecheck scope names the verified projects it runs, or the configured typecheck when no target declares one", async () => {
+    const verified = plan(await modelFor("packages/a/x.ts", undefined, [PROJECT_A]));
+    expect(verified.G2.typecheck).toEqual({
+      mode: "affected",
+      cache: "eligible",
+      reason: "verified compiler projects and their reverse dependents",
+      targets: ["projects:a"],
+      argvs: [PROJECT_A.command],
+    });
+
+    const docsOnly = plan(await modelFor("docs/notes.md", undefined, [PROJECT_A]));
+    expect(docsOnly.G2.typecheck).toEqual({
+      mode: "full",
+      cache: "eligible",
+      reason: "no selected target declares a typecheck command; the configured typecheck runs",
+      argvs: [FULL_TYPECHECK],
     });
   });
 });

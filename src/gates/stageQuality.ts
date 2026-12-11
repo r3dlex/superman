@@ -22,7 +22,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { type GateScopePlan, planGateScopes } from "../affected/gateScopes.ts";
+import { type GateScopePlan, planGateScopes, uniqueArgvs } from "../affected/gateScopes.ts";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
 import {
   type ExecHost,
@@ -636,25 +636,8 @@ function enforceDeclaredOutcome(result: ReceiptResultInput, d: GateDispatchConte
   return { ...result, status: verdict.status, reason: verdict.reason };
 }
 
-function pushUniqueArgv(target: string[][], seen: Set<string>, argv: readonly string[]): void {
-  const key = JSON.stringify(argv);
-  if (seen.has(key)) return;
-  seen.add(key);
-  target.push([...argv]);
-}
-
 function criticalAcceptanceArgvs(scanRoot: string, model: AffectedReceiptBlock): string[][] {
   return model.criticalAcceptance.cases.map((entry) => criticalCaseArgv(scanRoot, entry));
-}
-
-function affectedTypecheckArgvs(model: AffectedReceiptBlock): string[][] {
-  if (model.typecheckFallback) return [[...model.typecheckFallback.command]];
-  const seen = new Set<string>();
-  const argvs: string[][] = [];
-  for (const target of model.targets) {
-    if (target.commands.typecheck?.length) pushUniqueArgv(argvs, seen, target.commands.typecheck);
-  }
-  return argvs;
 }
 
 function stageTestArgv(options: StageQualityOptions): readonly string[] {
@@ -668,17 +651,11 @@ function affectedDirectCommands(d: GateDispatchContext): {
   typecheckArgvs?: string[][];
   testArgvs?: string[][];
 } {
-  const model = d.options.affectedModel;
-  if (!model || !d.scopes) return {};
-  const typecheckArgvs = model.mode === "affected" ? affectedTypecheckArgvs(model) : [];
-  const seen = new Set<string>();
-  const testArgvs: string[][] = [];
-  for (const argv of [...(d.scopes.G2.tests.argvs ?? []), ...(d.scopes.G2.critical.argvs ?? [])]) {
-    pushUniqueArgv(testArgvs, seen, argv);
-  }
+  if (!d.scopes) return {};
+  const { tests, critical, typecheck } = d.scopes.G2;
   return {
-    ...(typecheckArgvs.length ? { typecheckArgvs } : {}),
-    ...(testArgvs.length ? { testArgvs } : {}),
+    typecheckArgvs: typecheck.argvs ?? [],
+    testArgvs: uniqueArgvs([...(tests.argvs ?? []), ...(critical.argvs ?? [])]),
   };
 }
 
@@ -1732,7 +1709,9 @@ async function executePreparedStage(params: {
       ? {
           scopes: planGateScopes(options.affectedModel, {
             fullTestArgv: stageTestArgv(options),
+            fullTypecheckArgv: options.typecheckArgv ?? ["pnpm", "exec", "tsrs", "--noEmit"],
             criticalArgvs: criticalAcceptanceArgvs(scanRoot, options.affectedModel),
+            duplicationCorpus: preflight.policy.duplication.corpus,
           }),
         }
       : {}),
