@@ -1,0 +1,298 @@
+import { describe, expect, test } from "vitest";
+import { evaluateChangeModel } from "../src/affected/model.ts";
+import type { AffectedReceiptBlock } from "../src/affected/types.ts";
+import { affectedConfig, memoryDiff } from "./support/changeModel.ts";
+
+const FULL_TYPECHECK = ["pnpm", "exec", "tsrs", "--noEmit"];
+const GLOB_UNAVAILABLE = "glob provider does not supply a verified compiler project graph";
+
+function tsrs(project: string): string[] {
+  return ["pnpm", "exec", "tsrs", "--noEmit", "-p", `packages/${project}/tsconfig.json`];
+}
+
+function project(id: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return { id, root: `packages/${id}`, match: [`packages/${id}/**`], command: tsrs(id), ...extra };
+}
+
+function packageTests(id: string): Record<string, unknown> {
+  return {
+    match: `packages/${id}/**`,
+    target: `${id}-tests`,
+    test: ["pnpm", "exec", "vitest", "run", `packages/${id}`],
+  };
+}
+
+/** Three packages: `core` and `util` are independent; `app` references `core`. */
+const PROJECTS = [project("core"), project("util"), project("app", { references: ["core"] })];
+const GLOBS = [packageTests("core"), packageTests("util"), packageTests("app")];
+
+const LEAF_TSCONFIG = `${JSON.stringify({ compilerOptions: { composite: true }, include: ["src/**/*.ts"] })}\n`;
+const APP_TSCONFIG = `${JSON.stringify({ references: [{ path: "../core" }], include: ["src/**/*.ts"] })}\n`;
+
+const TREE: Record<string, string> = {
+  "packages/core/tsconfig.json": LEAF_TSCONFIG,
+  "packages/core/src/a.ts": "export const a = 1;\n",
+  "packages/util/tsconfig.json": LEAF_TSCONFIG,
+  "packages/util/src/u.ts": "export const u = 1;\n",
+  "packages/app/tsconfig.json": APP_TSCONFIG,
+  "packages/app/src/main.ts": "export const main = 1;\n",
+};
+
+async function modelFor(
+  changedPath: string,
+  overrides: Record<string, string> = {},
+  projects: Record<string, unknown>[] = PROJECTS,
+): Promise<AffectedReceiptBlock> {
+  const config = affectedConfig({ typecheck: { mode: "verified-projects", projects }, globs: GLOBS });
+  const diff = memoryDiff([{ path: changedPath, status: "M" }], { ...TREE, ...overrides });
+  return evaluateChangeModel({ root: "/repo", config, diff });
+}
+
+function typecheckArgvs(model: AffectedReceiptBlock): string[][] {
+  return model.targets.flatMap((target) => (target.commands.typecheck ? [target.commands.typecheck] : []));
+}
+
+describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
+  test("two independent projects select only the changed project and its reverse dependents; removing app's reference evidence falls back to the full typecheck", async () => {
+    const verified = await modelFor("packages/core/src/a.ts");
+    expect(verified.mode).toBe("affected");
+    expect(verified.typecheckFallback).toBeNull();
+    expect(typecheckArgvs(verified)).toEqual([tsrs("app"), tsrs("core")]);
+
+    const independent = await modelFor("packages/util/src/u.ts");
+    expect(independent.typecheckFallback).toBeNull();
+    expect(typecheckArgvs(independent)).toEqual([tsrs("util")]);
+
+    const withoutEdgeEvidence = await modelFor("packages/core/src/a.ts", {
+      "packages/app/tsconfig.json": `${JSON.stringify({ include: ["src/**/*.ts"] })}\n`,
+    });
+    expect(withoutEdgeEvidence.mode).toBe("affected");
+    expect(typecheckArgvs(withoutEdgeEvidence)).toEqual([]);
+    expect(withoutEdgeEvidence.typecheckFallback).toEqual({
+      command: FULL_TYPECHECK,
+      reason: `${GLOB_UNAVAILABLE}; compiler project app declares reference core, but packages/app/tsconfig.json does not reference it`,
+    });
+  });
+
+  test("a compiler reference the config does not declare, or one naming no declared project, falls back to the full typecheck", async () => {
+    const undeclaredEdge = await modelFor("packages/core/src/a.ts", {
+      "packages/util/tsconfig.json": `${JSON.stringify({ references: [{ path: "../core/tsconfig.json" }] })}\n`,
+    });
+    expect(typecheckArgvs(undeclaredEdge)).toEqual([]);
+    expect(undeclaredEdge.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; packages/util/tsconfig.json references compiler project core, which util does not declare`,
+    );
+
+    const unknownProject = await modelFor("packages/util/src/u.ts", {
+      "packages/util/tsconfig.json": `${JSON.stringify({ references: [{ path: "../shared" }] })}\n`,
+    });
+    expect(typecheckArgvs(unknownProject)).toEqual([]);
+    expect(unknownProject.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; packages/util/tsconfig.json references packages/shared/tsconfig.json, which is not a declared compiler project`,
+    );
+  });
+
+  test("an argv without its tsconfig, an unreadable tsconfig, or one that is not strict JSON falls back to the full typecheck", async () => {
+    const noProjectFlag = await modelFor("packages/util/src/u.ts", {}, [
+      project("core"),
+      project("util", { command: ["pnpm", "exec", "tsrs", "--noEmit"] }),
+      project("app", { references: ["core"] }),
+    ]);
+    expect(typecheckArgvs(noProjectFlag)).toEqual([]);
+    expect(noProjectFlag.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; compiler project util argv does not name its tsconfig (-p/--project)`,
+    );
+
+    const directoryFlag = await modelFor("packages/util/src/u.ts", {}, [
+      project("core"),
+      project("util", { command: ["pnpm", "exec", "tsrs", "--noEmit", "--project", "packages/util"] }),
+      project("app", { references: ["core"] }),
+    ]);
+    expect(directoryFlag.typecheckFallback).toBeNull();
+    expect(typecheckArgvs(directoryFlag)).toEqual([["pnpm", "exec", "tsrs", "--noEmit", "--project", "packages/util"]]);
+
+    const unreadable = await modelFor("packages/util/src/u.ts", {}, [
+      project("core"),
+      project("util", { command: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/util/tsconfig.build.json"] }),
+      project("app", { references: ["core"] }),
+    ]);
+    expect(typecheckArgvs(unreadable)).toEqual([]);
+    expect(unreadable.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; cannot read packages/util/tsconfig.build.json for compiler project util`,
+    );
+
+    const commented = await modelFor("packages/util/src/u.ts", {
+      "packages/util/tsconfig.json": '// comment\n{ "include": ["src/**/*.ts"] }\n',
+    });
+    expect(typecheckArgvs(commented)).toEqual([]);
+    expect(commented.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; packages/util/tsconfig.json for compiler project util is not a strict JSON object`,
+    );
+
+    const arrayConfig = await modelFor("packages/util/src/u.ts", { "packages/util/tsconfig.json": "[]\n" });
+    expect(arrayConfig.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; packages/util/tsconfig.json for compiler project util is not a strict JSON object`,
+    );
+  });
+
+  test("an ambient compiler input outside the project root must be a declared input, or the full typecheck runs", async () => {
+    const extendsBase = `${JSON.stringify({ extends: "../../tsconfig.base.json", include: ["src/**/*.ts"] })}\n`;
+    const undeclared = await modelFor("packages/util/src/u.ts", { "packages/util/tsconfig.json": extendsBase });
+    expect(typecheckArgvs(undeclared)).toEqual([]);
+    expect(undeclared.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; packages/util/tsconfig.json reaches tsconfig.base.json (extends) outside compiler project util without a declared input`,
+    );
+
+    const declared = await modelFor("packages/util/src/u.ts", { "packages/util/tsconfig.json": extendsBase }, [
+      project("core"),
+      project("util", { inputs: ["tsconfig.base.json"] }),
+      project("app", { references: ["core"] }),
+    ]);
+    expect(declared.typecheckFallback).toBeNull();
+    expect(typecheckArgvs(declared)).toEqual([tsrs("util")]);
+
+    const packageExtends = await modelFor("packages/util/src/u.ts", {
+      "packages/util/tsconfig.json": `${JSON.stringify({ extends: ["./tsconfig.local.json", "@acme/tsconfig"] })}\n`,
+    });
+    expect(packageExtends.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; packages/util/tsconfig.json reaches @acme/tsconfig (extends) outside compiler project util without a declared input`,
+    );
+
+    const sharedInclude = await modelFor("packages/util/src/u.ts", {
+      "packages/util/tsconfig.json": `${JSON.stringify({ include: ["src/**/*.ts", "../shared/**/*.ts"] })}\n`,
+    });
+    expect(sharedInclude.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; packages/util/tsconfig.json reaches packages/shared/**/*.ts (include) outside compiler project util without a declared input`,
+    );
+
+    const sharedFile = await modelFor("packages/util/src/u.ts", {
+      "packages/util/tsconfig.json": `${JSON.stringify({ files: ["src/u.ts", "../../global.d.ts"] })}\n`,
+    });
+    expect(sharedFile.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; packages/util/tsconfig.json reaches global.d.ts (files) outside compiler project util without a declared input`,
+    );
+
+    const rootConfig = await modelFor("packages/util/src/u.ts", { "tsconfig.json": "{}\n" }, [
+      project("core"),
+      project("util", { command: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "tsconfig.json"] }),
+      project("app", { references: ["core"] }),
+    ]);
+    expect(rootConfig.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; tsconfig.json reaches **/* (include) outside compiler project util without a declared input`,
+    );
+  });
+
+  test("compiler path options reaching outside the project root fall back to the full typecheck", async () => {
+    const withOptions = (compilerOptions: Record<string, unknown>) =>
+      modelFor("packages/util/src/u.ts", {
+        "packages/util/tsconfig.json": `${JSON.stringify({ compilerOptions, include: ["src/**/*.ts"] })}\n`,
+      });
+    const inside = await withOptions({
+      baseUrl: ".",
+      rootDir: "src",
+      rootDirs: ["src", "generated"],
+      typeRoots: ["./types"],
+      paths: { "#u/*": ["./src/*"] },
+    });
+    expect(inside.typecheckFallback).toBeNull();
+
+    const cases: [Record<string, unknown>, string][] = [
+      [{ baseUrl: ".." }, "packages (compilerOptions.baseUrl)"],
+      [{ rootDir: "../.." }, ". (compilerOptions.rootDir)"],
+      [{ rootDirs: ["src", "../core/src"] }, "packages/core/src (compilerOptions.rootDirs)"],
+      [{ typeRoots: ["../../node_modules/@types"] }, "node_modules/@types (compilerOptions.typeRoots)"],
+      [{ paths: { "#core/*": ["../core/src/*"] } }, "packages/core/src/* (compilerOptions.paths)"],
+    ];
+    for (const [compilerOptions, reached] of cases) {
+      const model = await withOptions(compilerOptions);
+      expect(typecheckArgvs(model)).toEqual([]);
+      expect(model.typecheckFallback?.reason).toBe(
+        `${GLOB_UNAVAILABLE}; packages/util/tsconfig.json reaches ${reached} outside compiler project util without a declared input`,
+      );
+    }
+  });
+
+  test("tracked outputs of a referenced project are stale declarations, not proof, so the full typecheck runs", async () => {
+    const coreWith = (compilerOptions: Record<string, unknown>) =>
+      `${JSON.stringify({ compilerOptions: { composite: true, ...compilerOptions }, include: ["src/**/*.ts"] })}\n`;
+    const untracked = await modelFor("packages/core/src/a.ts", {
+      "packages/core/tsconfig.json": coreWith({ outDir: "dist" }),
+    });
+    expect(untracked.typecheckFallback).toBeNull();
+
+    const unreferenced = await modelFor("packages/util/src/u.ts", {
+      "packages/util/tsconfig.json": coreWith({ outDir: "dist" }),
+      "packages/util/dist/u.d.ts": "export declare const u: number;\n",
+    });
+    expect(unreferenced.typecheckFallback).toBeNull();
+
+    for (const [option, dir] of [
+      ["outDir", "dist"],
+      ["declarationDir", "types"],
+    ] as const) {
+      const model = await modelFor("packages/core/src/a.ts", {
+        "packages/core/tsconfig.json": coreWith({ [option]: dir }),
+        [`packages/core/${dir}/a.d.ts`]: "export declare const a: number;\n",
+      });
+      expect(typecheckArgvs(model)).toEqual([]);
+      expect(model.typecheckFallback?.reason).toBe(
+        `${GLOB_UNAVAILABLE}; compiler project app references core, whose ${option} packages/core/${dir} holds tracked outputs; stale generated declarations are not proof`,
+      );
+    }
+  });
+
+  test("two projects naming the same tsconfig make its references ambiguous, so the full typecheck runs", async () => {
+    const model = await modelFor("packages/util/src/u.ts", {}, [
+      ...PROJECTS,
+      { id: "util-lib", root: "packages/util", match: ["packages/util/src/**"], command: tsrs("util") },
+    ]);
+    expect(typecheckArgvs(model)).toEqual([]);
+    expect(model.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; compiler projects util and util-lib both name packages/util/tsconfig.json`,
+    );
+  });
+
+  test("edge cases of compiler evidence: a dangling -p, a reference without a path, absolute inputs and root spelling", async () => {
+    const dangling = await modelFor("packages/util/src/u.ts", {}, [
+      project("core"),
+      project("util", { command: ["pnpm", "exec", "tsrs", "--noEmit", "-p"] }),
+      project("app", { references: ["core"] }),
+    ]);
+    expect(dangling.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; compiler project util argv does not name its tsconfig (-p/--project)`,
+    );
+
+    const pathless = await modelFor("packages/core/src/a.ts", {
+      "packages/app/tsconfig.json": `${JSON.stringify({ references: ["../core"], include: ["src/**/*.ts"] })}\n`,
+    });
+    expect(pathless.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; packages/app/tsconfig.json has a reference without a path`,
+    );
+
+    const absolute = await modelFor("packages/util/src/u.ts", {
+      "packages/util/tsconfig.json": `${JSON.stringify({ include: ["src/**/*.ts", "/opt/shared/**/*.ts"] })}\n`,
+    });
+    expect(absolute.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; packages/util/tsconfig.json reaches /opt/shared/**/*.ts (include) outside compiler project util without a declared input`,
+    );
+
+    const spelledRoot = await modelFor("packages/util/src/u.ts", {}, [
+      project("core"),
+      project("util", { root: "./packages/util/" }),
+      project("app", { references: ["core"] }),
+    ]);
+    expect(spelledRoot.typecheckFallback).toBeNull();
+    expect(typecheckArgvs(spelledRoot)).toEqual([tsrs("util")]);
+
+    const rootFilesOnly = await modelFor(
+      "packages/util/src/u.ts",
+      { "tsconfig.json": '{"files":["packages/util/src/u.ts"]}\n' },
+      [
+        project("core"),
+        project("util", { command: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "tsconfig.json"] }),
+        project("app", { references: ["core"] }),
+      ],
+    );
+    expect(rootFilesOnly.typecheckFallback).toBeNull();
+  });
+});

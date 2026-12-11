@@ -263,7 +263,11 @@ describe("verified compiler-project typechecks, fallback, and distinct test/type
       evaluatedFiles: ["packages/core/index.ts", "packages/app/index.ts"],
       snapshotHash: `sha256-${"a".repeat(64)}`,
       readContent: async () => undefined,
-      readBlob: async () => undefined,
+      readBlob: async (_revision: string, path: string) =>
+        ({
+          "packages/core/tsconfig.json": "{}\n",
+          "packages/app/tsconfig.json": '{"references":[{"path":"../core"}]}\n',
+        })[path],
     };
     const model = await evaluateChangeModel({ root: "/repo", config, diff: coreDiff });
     expect(model.mode).toBe("affected");

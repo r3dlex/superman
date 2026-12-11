@@ -5,6 +5,7 @@
  */
 import type { AffectedGlobRule, AffectedTargetKind, AffectedTypecheckProject, SupermanConfig } from "../config.ts";
 import { matchesAny } from "../glob.ts";
+import { verifyCompilerProjects } from "./compilerProjects.ts";
 import { compareText, normalizeRepoPath } from "./forceFull.ts";
 import type { AffectedProvider, AffectedProviderInput, ChangedFile, ProviderOutput, ProviderTarget } from "./types.ts";
 
@@ -331,18 +332,26 @@ function finalizeProjectTargets(
     .sort((left, right) => compareText(left.id, right.id));
 }
 
-function evaluateVerifiedProjects(input: AffectedProviderInput): ProviderOutput {
+function unavailableProjects(reason: string): ProviderOutput {
+  return {
+    targets: [],
+    claimed: [],
+    precision: "project",
+    confidence: "exact",
+    typecheckGraph: { status: "unavailable", reason },
+  };
+}
+
+async function evaluateVerifiedProjects(input: AffectedProviderInput): Promise<ProviderOutput> {
   const projects = input.repo.config.affected?.typecheck.projects ?? [];
   const graph = validateProjectGraph(projects);
-  if (!graph.ok) {
-    return {
-      targets: [],
-      claimed: [],
-      precision: "project",
-      confidence: "exact",
-      typecheckGraph: { status: "unavailable", reason: graph.reason },
-    };
-  }
+  if (!graph.ok) return unavailableProjects(graph.reason);
+  const evidence = await verifyCompilerProjects({
+    projects,
+    candidateFiles: input.repo.candidateFiles,
+    readConfig: (path) => input.repo.readBlob(input.head, path),
+  });
+  if (!evidence.ok) return unavailableProjects(evidence.reason);
   const touches = expandChangedPaths(input.changed);
   const allFiles = [...new Set([...input.repo.baseFiles, ...input.repo.candidateFiles, ...touches.map((t) => t.path)])];
   const claimed = new Set<string>();

@@ -78,13 +78,18 @@ function makeDiff(overrides: Partial<DiffCollection> = {}): DiffCollection {
   };
 }
 
-function makeRepoCtx(config: SupermanConfig, baseFiles: string[], candidateFiles: string[]): RepoContext {
+function makeRepoCtx(
+  config: SupermanConfig,
+  baseFiles: string[],
+  candidateFiles: string[],
+  blobs: Record<string, string> = {},
+): RepoContext {
   return {
     root: "/repo",
     config,
     baseFiles,
     candidateFiles,
-    readBlob: async (_rev: string, _path: string) => undefined,
+    readBlob: async (_rev: string, path: string) => blobs[path],
   };
 }
 
@@ -250,6 +255,10 @@ describe("affected/cli human output formatting", () => {
         [({ args }: { args: string[] }) => args[0] === "merge-base", { stdout: `${sha}\n` }],
         [({ args }: { args: string[] }) => args[0] === "diff", { stdout: "R100\0apps/old.ts\0apps/new.ts\0" }],
         [({ args }: { args: string[] }) => args[0] === "ls-tree", { stdout: `100644 blob ${sha}\tapps/new.ts\0` }],
+        [
+          ({ args }: { args: string[] }) => args[0] === "show" && args[1] === `${sha}:apps/tsconfig.json`,
+          { stdout: "{}\n" },
+        ],
       ],
       dir,
     );
@@ -1036,6 +1045,12 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
         cfg,
         ["shared/z.d.ts", "shared/a.d.ts", "pkgs/core/b.ts", "pkgs/core/a.ts"],
         ["pkgs/core/b.ts", "pkgs/core/a.ts", "apps/a/index.ts"],
+        {
+          "apps/a/tsconfig.json": '{"references":[{"path":"../../pkgs/b"},{"path":"../../pkgs/a"}]}\n',
+          "pkgs/b/tsconfig.json": '{"references":[{"path":"../core"}]}\n',
+          "pkgs/a/tsconfig.json": '{"references":[{"path":"../core"}]}\n',
+          "pkgs/core/tsconfig.json": '{"references":[{"path":"../../apps/a"}]}\n',
+        },
       ),
     });
     expect(out.claimed).toEqual(["pkgs/core/a.ts", "pkgs/core/b.ts"]);
@@ -1478,6 +1493,11 @@ describe("affected/model exact branch coverage", () => {
         },
       ],
     });
+    const mixedOwnTsconfigs = async (_rev: string, path: string) =>
+      ({
+        "packages/core/tsconfig.json": "{}\n",
+        "packages/app/tsconfig.json": '{"references":[{"path":"../core"}]}\n',
+      })[path];
     const twoFileMixed = await evaluateChangeModel({
       root: "/repo",
       config: mixedOwnCfg,
@@ -1489,6 +1509,7 @@ describe("affected/model exact branch coverage", () => {
         baseFiles: ["packages/core/a.ts", "packages/app/b.ts"],
         candidateFiles: ["packages/core/a.ts", "packages/app/b.ts"],
         evaluatedFiles: ["packages/core/a.ts", "packages/app/b.ts"],
+        readBlob: mixedOwnTsconfigs,
       }),
     });
     expect(twoFileMixed.mode).toBe("full");
@@ -1505,6 +1526,7 @@ describe("affected/model exact branch coverage", () => {
         baseFiles: ["packages/core/a.ts", "packages/app/b.ts"],
         candidateFiles: ["packages/core/a.ts", "packages/app/b.ts"],
         evaluatedFiles: ["packages/core/a.ts", "packages/app/b.ts"],
+        readBlob: mixedOwnTsconfigs,
       }),
     });
     expect(singleTcOnly.mode).toBe("full");

@@ -388,6 +388,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     const prePrFiles: Record<string, string> = {
       "superman.config.json": readFileSync(join(cwd, "superman.config.json"), "utf8"),
       "apps/widget/index.ts": "export const w = 2;\n",
+      "apps/widget/tsconfig.json": "{}\n",
       ".scratch/demo/spec.md": "# demo\n",
       ".scratch/demo/issues/01-demo.md":
         "# 01\n**Blocked by:** None\n**Status:** ready-for-agent\n**Kind:** behavior\n",
@@ -496,7 +497,9 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
       },
       {
         "packages/core/a.ts": "export const a = 1;\n",
+        "packages/core/tsconfig.json": "{}\n",
         "packages/app/b.ts": "export const b = 1;\n",
+        "packages/app/tsconfig.json": '{"references":[{"path":"../core"}]}\n',
         "docs/readme.md": "# docs\n",
         "test/core.test.ts": "export const ok = true;\n",
       },
@@ -532,7 +535,9 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     const mockFiles: Record<string, string> = {
       "superman.config.json": readFileSync(join(cwd, "superman.config.json"), "utf8"),
       "packages/core/a.ts": "export const a = 2;\n",
+      "packages/core/tsconfig.json": "{}\n",
       "packages/app/b.ts": "export const b = 2;\n",
+      "packages/app/tsconfig.json": '{"references":[{"path":"../core"}]}\n',
       "docs/readme.md": "# docs v2\n",
       "tsconfig.json": "{}\n",
       "test/core.test.ts": "export const ok = true;\n",
