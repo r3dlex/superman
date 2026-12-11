@@ -301,4 +301,29 @@ describe("rust provider: complete-crate typecheck from the same package graph (A
     });
     expect(model.typecheckFallback).toBeNull();
   });
+
+  test("a .cargo/config.toml change is cargo configuration ambiguity: full selection and the configured full typecheck", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [
+      { path: ".cargo/config.toml", status: "M" },
+      { path: "crates/core/src/lib.rs", status: "M" },
+    ]);
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull).toEqual({
+      group: "root-build",
+      file: ".cargo/config.toml",
+      reason: "root build or compiler config changed: .cargo/config.toml",
+      triggers: [
+        {
+          group: "root-build",
+          file: ".cargo/config.toml",
+          reason: "root build or compiler config changed: .cargo/config.toml",
+        },
+      ],
+    });
+    expect(model.typecheckFallback).toEqual({
+      reason: "root build or compiler config changed: .cargo/config.toml",
+      command: makeAffectedConfig().gates.typecheck,
+    });
+  });
 });
