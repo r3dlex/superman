@@ -134,19 +134,18 @@ function hiddenInputs(file: string, crateDir: string, source: string): string[] 
 async function hiddenInputRefusals(input: AffectedProviderInput, crates: readonly Crate[]): Promise<Refusal[]> {
   // A staged diff reads the index, whose blobs `git show :<path>` names with the empty revision.
   const revision = input.repo.staged ? "" : input.head;
-  const scans = input.repo.candidateFiles
-    .filter((file) => file.endsWith(".rs"))
-    .map(async (file): Promise<Refusal[]> => {
-      const owner = ownerOf(file, crates);
-      if (!owner) return [];
-      const source = await input.repo.readBlob(revision, file);
-      if (source === undefined) throw new Error(`cannot read ${file} to scan its inputs`);
-      return hiddenInputs(file, owner.dir, source).map((arg) => ({
-        file,
-        reason: `${file} reads ${arg}, which is not a literal path inside crate ${owner.name}`,
-      }));
-    });
-  return (await Promise.all(scans)).flat();
+  const refusals: Refusal[] = [];
+  // One blob at a time: a workspace of thousands of sources must not spawn thousands of git processes at once.
+  for (const file of input.repo.candidateFiles.filter((path) => path.endsWith(".rs"))) {
+    const owner = ownerOf(file, crates);
+    if (!owner) continue;
+    const source = await input.repo.readBlob(revision, file);
+    if (source === undefined) throw new Error(`cannot read ${file} to scan its inputs`);
+    for (const arg of hiddenInputs(file, owner.dir, source)) {
+      refusals.push({ file, reason: `${file} reads ${arg}, which is not a literal path inside crate ${owner.name}` });
+    }
+  }
+  return refusals;
 }
 
 /** The owner crate and every reverse dependent reached from it, each with the chain that reached it. */
