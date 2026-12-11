@@ -111,23 +111,38 @@ function ownerOf(path: string, crates: readonly Crate[]): Crate | undefined {
   return crates.find((crate) => path.startsWith(`${crate.dir}/`));
 }
 
-/** The include_str! arguments of one member source that read outside its crate (André, Q3). */
+/** An `include!`, `include_str!` or `include_bytes!` call, or a `#[path = ...]` attribute, and its argument text. */
+const SOURCE_INPUT = /(?:include(?:_str|_bytes)?!\s*\(|#\[path\s*=)([^)\]]*)/gu;
+
+/** One plain string literal without escapes, so its text is the path. */
+const PLAIN_LITERAL = /^"([^"\\]*)"$/u;
+
+/**
+ * The input arguments of one member source that are not a plain literal path
+ * inside its crate (André, Q3). The scan is textual: a comment or string that
+ * looks like one also counts, which only over-selects.
+ */
 function hiddenInputs(file: string, crateDir: string, source: string): string[] {
-  return [...source.matchAll(/include_str!\(("[^"]*")\)/gu)]
-    .map((match) => match[1] as string)
-    .filter((arg) => !posix.resolve("/", posix.dirname(file), arg.slice(1, -1)).startsWith(`/${crateDir}/`));
+  return [...source.matchAll(SOURCE_INPUT)]
+    .map((match) => (match[1] as string).trim())
+    .filter((arg) => {
+      const literal = PLAIN_LITERAL.exec(arg)?.[1];
+      return literal === undefined || !posix.resolve("/", posix.dirname(file), literal).startsWith(`/${crateDir}/`);
+    });
 }
 
 async function hiddenInputRefusals(input: AffectedProviderInput, crates: readonly Crate[]): Promise<Refusal[]> {
-  const scans = input.repo.candidateFiles.map(async (file): Promise<Refusal[]> => {
-    const owner = ownerOf(file, crates);
-    if (!owner) return [];
-    const source = (await input.repo.readBlob(input.head, file)) as string;
-    return hiddenInputs(file, owner.dir, source).map((arg) => ({
-      file,
-      reason: `${file} reads ${arg}, which is not a literal path inside crate ${owner.name}`,
-    }));
-  });
+  const scans = input.repo.candidateFiles
+    .filter((file) => file.endsWith(".rs"))
+    .map(async (file): Promise<Refusal[]> => {
+      const owner = ownerOf(file, crates);
+      if (!owner) return [];
+      const source = (await input.repo.readBlob(input.head, file)) as string;
+      return hiddenInputs(file, owner.dir, source).map((arg) => ({
+        file,
+        reason: `${file} reads ${arg}, which is not a literal path inside crate ${owner.name}`,
+      }));
+    });
   return (await Promise.all(scans)).flat();
 }
 

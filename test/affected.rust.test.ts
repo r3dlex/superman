@@ -483,4 +483,45 @@ describe("rust provider: hidden source inputs force full selection (AC 6, André
     ]);
     expect(model.targets.map((target) => target.id)).toEqual(["rust:api", "rust:cli", "rust:core"]);
   });
+
+  test("every include!, include_str!, include_bytes! or #[path] that is not one plain literal inside its crate forces full", async () => {
+    const lib = [
+      'pub const A: &str = include_str!("data.txt");',
+      'pub const B: &[u8] = include_bytes! ( "/etc/passwd" );',
+      'include!(concat!(env!("OUT_DIR"), "/gen.rs"));',
+      'pub const C: &str = include_str!("\\x2e\\x2e/secret.txt");',
+      'pub const D: &str = include_str!("a.txt", "b");',
+      '#[path = "inner.rs"]',
+      "mod inner;",
+      '#[path="../../api/src/shared.rs"]',
+      "mod shared;",
+      '#[path = "/abs/x.rs"]',
+      "mod abs;",
+      "",
+    ].join("\n");
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files: [...WORKSPACE_FILES, "crates/core/README.md"],
+      sources: {
+        "crates/core/src/lib.rs": lib,
+        "crates/core/README.md": 'include_str!("../../../outside.txt")\n',
+        "examples/demo.rs": 'const X: &str = include_str!("../outside.txt");\n',
+      },
+    });
+
+    const hidden = (arg: string) => ({
+      group: "unknown-ownership",
+      file: "crates/core/src/lib.rs",
+      provider: "rust",
+      reason: `crates/core/src/lib.rs reads ${arg}, which is not a literal path inside crate core`,
+    });
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      hidden('"../../api/src/shared.rs"'),
+      hidden('"/abs/x.rs"'),
+      hidden('"/etc/passwd"'),
+      hidden('"\\x2e\\x2e/secret.txt"'),
+      hidden('"a.txt", "b"'),
+      hidden('concat!(env!("OUT_DIR"'),
+    ]);
+  });
 });
