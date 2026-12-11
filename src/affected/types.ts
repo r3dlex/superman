@@ -49,6 +49,8 @@ export type ProviderOutput = {
   typecheckGraph: TypecheckGraphStatus;
   /** Set true only when a heuristic provider has proved conservative coverage per spec §5.7. */
   conservativeCoverage?: boolean;
+  /** Conservative refusals: inputs the provider cannot map, each forcing full selection (spec §5.7). */
+  forceFull?: { reason: string; file?: string }[];
 };
 
 export type RepoContext = {
