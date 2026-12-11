@@ -12,8 +12,34 @@ function vitestRun(dir: string): string[] {
   return ["pnpm", "exec", "vitest", "run", dir];
 }
 
+const CRITICAL_BOOTSTRAP = `${JSON.stringify({
+  quality: {
+    mutation: {
+      critical: [
+        { id: "crit-a", module: "src/a.ts", case: "test/crit-a.test.ts", runner: "vitest" },
+        { id: "crit-b", module: "src/b.ts", case: "test/crit-b.mjs", runner: "node-test" },
+      ],
+    },
+  },
+})}\n`;
+
+const CRITICAL_ARGVS = [
+  [
+    "pnpm",
+    "exec",
+    "vitest",
+    "run",
+    "--config",
+    "vitest.config.ts",
+    "--no-cache",
+    "--reporter=json",
+    "test/crit-a.test.ts",
+  ],
+  ["node", "--test", "--test-concurrency=1", "test/crit-b.mjs"],
+];
+
 /** Two independent packages, each owned by its own glob test target. */
-function twoTargetRepo(): GateRepo {
+function twoTargetRepo(extra: Record<string, string> = {}): GateRepo {
   const config = affectedConfig({
     globs: [
       { match: "packages/a/**", target: "a-tests", test: vitestRun("packages/a") },
@@ -24,6 +50,8 @@ function twoTargetRepo(): GateRepo {
     "packages/a/x.ts": "export const x = 1;\n",
     "packages/b/y.ts": "export const y = 1;\n",
     "test/a.test.ts": "export const ok = true;\n",
+    "docs/notes.md": "# notes\n",
+    ...extra,
   });
   repos.push(repo);
   return repo;
@@ -70,6 +98,51 @@ describe("change-aware gate scopes (ticket 13)", () => {
         reason: "change model forced full selection: unclaimed non-ignored input: packages/c/z.ts",
         argvs: [["pnpm", "exec", "vitest", "run"]],
       },
+    });
+  });
+
+  test("AC 9: critical cases run fresh beside an empty ordinary selection; with neither, the configured suite runs and the record says so", async () => {
+    const critical = twoTargetRepo({
+      ".superman/ci/bootstrap.json": CRITICAL_BOOTSTRAP,
+      "test/crit-b.mjs": 'import { test } from "node:test";\ntest("critical b", () => {});\n',
+    });
+    commitChange(critical.cwd, { "docs/notes.md": "# notes v2\n" });
+
+    const docsOnly = await runGate(critical, ["pre-pr", "--affected", "--gate", "G2"]);
+
+    expect(docsOnly.code, docsOnly.stderr).toBe(0);
+    expect(docsOnly.recorded.filter((argv) => /^(pnpm exec vitest run|node --test)/u.test(argv))).toEqual([
+      "pnpm exec vitest run --config vitest.config.ts --no-cache --reporter=json test/crit-a.test.ts",
+      "node --test --test-concurrency=1 test/crit-b.mjs",
+    ]);
+    expect(scopeOf(docsOnly, "G2")).toMatchObject({
+      tests: { mode: "affected", cache: "eligible", targets: [], argvs: [] },
+      critical: {
+        mode: "full",
+        cache: "never",
+        reason: "owner-governed critical cases run fresh outside affected selection",
+        targets: ["crit-a", "crit-b"],
+        argvs: CRITICAL_ARGVS,
+      },
+    });
+
+    const bare = twoTargetRepo();
+    commitChange(bare.cwd, { "docs/notes.md": "# notes v2\n" });
+
+    const noCritical = await runGate(bare, ["pre-pr", "--affected", "--gate", "G2"]);
+
+    expect(noCritical.code, noCritical.stderr).toBe(0);
+    expect(noCritical.recorded.filter((argv) => argv.startsWith("pnpm exec vitest run"))).toEqual([
+      expect.stringMatching(/^pnpm exec vitest run --reporter=json --outputFile /u),
+    ]);
+    expect(scopeOf(noCritical, "G2")).toMatchObject({
+      tests: {
+        mode: "full",
+        cache: "eligible",
+        reason: "no ordinary test target or critical case is selected; the configured suite runs",
+        argvs: [["pnpm", "exec", "vitest", "run"]],
+      },
+      critical: { mode: "full", cache: "never", targets: [], argvs: [] },
     });
   });
 });

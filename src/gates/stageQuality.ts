@@ -673,7 +673,7 @@ function affectedDirectCommands(d: GateDispatchContext): {
   const typecheckArgvs = model.mode === "affected" ? affectedTypecheckArgvs(model) : [];
   const seen = new Set<string>();
   const testArgvs: string[][] = [];
-  for (const argv of [...(d.scopes.G2.tests.argvs ?? []), ...criticalAcceptanceArgvs(d.scanRoot, model)]) {
+  for (const argv of [...(d.scopes.G2.tests.argvs ?? []), ...(d.scopes.G2.critical.argvs ?? [])]) {
     pushUniqueArgv(testArgvs, seen, argv);
   }
   return {
@@ -1729,7 +1729,12 @@ async function executePreparedStage(params: {
     baselinePct: baseRatchet.baselinePct,
     baseBroadProfile: baseRatchet.broadProfile,
     ...(options.affectedModel
-      ? { scopes: planGateScopes(options.affectedModel, { fullTestArgv: stageTestArgv(options) }) }
+      ? {
+          scopes: planGateScopes(options.affectedModel, {
+            fullTestArgv: stageTestArgv(options),
+            criticalArgvs: criticalAcceptanceArgvs(scanRoot, options.affectedModel),
+          }),
+        }
       : {}),
     unarmed: [],
     tempDirs,
