@@ -1165,7 +1165,7 @@ async function dispatchSingleGate(gate: string, d: GateDispatchContext): Promise
   }
   const result = await STAGE_HANDLERS[gate](d);
   const scope = d.scopes?.[gate as keyof GateScopePlan];
-  return scope && typeof result.evidence !== "string" ? { ...result, evidence: { ...result.evidence, scope } } : result;
+  return scope ? { ...result, evidence: { ...asObject(result.evidence), scope } } : result;
 }
 
 export function buildExecutionIdentity(
