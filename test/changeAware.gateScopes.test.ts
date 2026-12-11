@@ -1,5 +1,8 @@
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import { canonicalQualityInputsHash } from "../src/gates/stageMutation.ts";
+import { gitIn } from "./support/affectedEnv.ts";
 import { affectedConfig } from "./support/changeModel.ts";
 import { commitChange, createGateRepo, type GateRepo, runGate, scopeOf } from "./support/gateRepo.ts";
 
@@ -77,6 +80,101 @@ function twoTargetRepo(
   );
   repos.push(repo);
   return repo;
+}
+
+const JSCPD_CONFIG = '{"minTokens":50,"minLines":5}\n';
+const CLONE_BODY = "export function duplicated(x: number): number {\n  return x + 1;\n}\n".repeat(4);
+const G5_SCOPE = {
+  mode: "full",
+  cache: "eligible",
+  reason: "the whole approved corpus and its total-percentage ratchet, irrespective of affected test scope",
+  files: ["src/**/*.ts"],
+};
+
+/** A jscpd report in which `first` and `second` share one six-line clone: 25% of 24 lines. */
+function cloneReport(first: string, second: string): Record<string, unknown> {
+  const side = (file: string) => ({
+    name: `@ROOT@/${file}`,
+    start: 1,
+    end: 6,
+    startLoc: { line: 1, column: 1, position: 0 },
+    endLoc: { line: 6, column: 1, position: 80 },
+  });
+  const total = {
+    clones: 1,
+    duplicatedLines: 6,
+    duplicatedTokens: 60,
+    lines: 24,
+    newClones: 0,
+    newDuplicatedLines: 0,
+    percentage: 25,
+    percentageTokens: 37.5,
+    sources: 2,
+    tokens: 160,
+  };
+  return {
+    duplicates: [
+      {
+        firstFile: side(first),
+        secondFile: side(second),
+        format: "typescript",
+        fragment: CLONE_BODY.slice(0, 60),
+        isNew: false,
+        kind: "exact",
+        lines: 6,
+        tokens: 60,
+      },
+    ],
+    statistics: { detectionDate: "2100-01-01T00:00:00.000Z", formats: { typescript: total }, total },
+  };
+}
+
+/** Only `src/changed.ts` has a test target; every other corpus file is outside the affected selection. */
+function changedFileConfig() {
+  return affectedConfig({
+    globs: [{ match: "src/changed.ts", target: "changed-tests", test: vitestRun("src/changed.ts") }],
+    links: [],
+  });
+}
+
+/**
+ * A gate repository whose base approves `jscpdPct` in `superman.ratchet.json`, keyed by the hash the
+ * gate itself computes over the base's quality policy inputs (the defaults: no bootstrap policy).
+ */
+async function approvedRepo(
+  jscpdPct: number,
+  files: Record<string, string>,
+  report: Record<string, unknown>,
+): Promise<GateRepo> {
+  const repo = createGateRepo(
+    changedFileConfig(),
+    { ".jscpd.json": JSCPD_CONFIG, ...files },
+    { "jscpd-report.json": `${JSON.stringify(report)}\n` },
+  );
+  repos.push(repo);
+  gitIn(repo.cwd, "checkout", "-q", "main");
+  const tracked = gitIn(repo.cwd, "ls-files").split("\n");
+  const hashed = await canonicalQualityInputsHash({
+    root: repo.cwd,
+    scanRoot: repo.cwd,
+    evaluatedSha: repo.baseSha,
+    baseFiles: tracked,
+    candidateFiles: tracked,
+    policyInputs: ["superman.config.json", ".jscpd.json"],
+    hasDeclaredPolicyInputs: false,
+    duplicationCorpus: "src/**/*.ts",
+    tools: {},
+    mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: [] },
+    readGitBlob: async () => undefined,
+  });
+  if (!hashed.ok) throw new Error(hashed.reason);
+  const ratchet = { jscpdPct, mutationScore: 0, qualityInputsHash: hashed.hash };
+  writeFileSync(join(repo.cwd, "superman.ratchet.json"), `${JSON.stringify(ratchet)}\n`);
+  gitIn(repo.cwd, "add", "superman.ratchet.json");
+  gitIn(repo.cwd, "commit", "-q", "-m", "approve the duplication baseline");
+  const baseSha = gitIn(repo.cwd, "rev-parse", "HEAD");
+  gitIn(repo.cwd, "checkout", "-q", "-B", "ticket/demo-13");
+  return { ...repo, baseSha };
 }
 
 describe("change-aware gate scopes (ticket 13)", () => {
@@ -282,55 +380,13 @@ describe("change-aware gate scopes (ticket 13)", () => {
   });
 
   test("AC 6: under --affected, G5 measures the whole approved corpus, including a changed-file clone of an unchanged file no selected test covers", async () => {
-    const body = "export function duplicated(x: number): number {\n  return x + 1;\n}\n".repeat(4);
-    const side = (file: string) => ({
-      name: `@ROOT@/${file}`,
-      start: 1,
-      end: 6,
-      startLoc: { line: 1, column: 1, position: 0 },
-      endLoc: { line: 6, column: 1, position: 80 },
-    });
-    const total = {
-      clones: 1,
-      duplicatedLines: 6,
-      duplicatedTokens: 60,
-      lines: 24,
-      newClones: 0,
-      newDuplicatedLines: 0,
-      percentage: 25,
-      percentageTokens: 37.5,
-      sources: 2,
-      tokens: 160,
-    };
-    const report = {
-      duplicates: [
-        {
-          firstFile: side("src/changed.ts"),
-          secondFile: side("src/unchanged.ts"),
-          format: "typescript",
-          fragment: body.slice(0, 60),
-          isNew: false,
-          kind: "exact",
-          lines: 6,
-          tokens: 60,
-        },
-      ],
-      statistics: { detectionDate: "2100-01-01T00:00:00.000Z", formats: { typescript: total }, total },
-    };
-    const config = affectedConfig({
-      globs: [{ match: "src/changed.ts", target: "changed-tests", test: vitestRun("src/changed.ts") }],
-      links: [],
-    });
     const repo = createGateRepo(
-      config,
-      {
-        ".jscpd.json": '{"minTokens":50,"minLines":5}\n',
-        "src/unchanged.ts": body,
-      },
-      { "jscpd-report.json": `${JSON.stringify(report)}\n` },
+      changedFileConfig(),
+      { ".jscpd.json": JSCPD_CONFIG, "src/unchanged.ts": CLONE_BODY },
+      { "jscpd-report.json": `${JSON.stringify(cloneReport("src/changed.ts", "src/unchanged.ts"))}\n` },
     );
     repos.push(repo);
-    commitChange(repo.cwd, { "src/changed.ts": body });
+    commitChange(repo.cwd, { "src/changed.ts": CLONE_BODY });
 
     const run = await runGate(repo, ["pre-pr", "--affected", "--gate", "G5"]);
 
@@ -344,14 +400,81 @@ describe("change-aware gate scopes (ticket 13)", () => {
         gate: "G5",
         status: "pass",
         metrics: { jscpdPct: 25, clones: 1, sources: 2 },
-        evidence: {
-          scope: {
-            mode: "full",
-            cache: "eligible",
-            reason: "the whole approved corpus and its total-percentage ratchet, irrespective of affected test scope",
-            files: ["src/**/*.ts"],
-          },
-        },
+        evidence: { scope: G5_SCOPE },
+      }),
+    ]);
+  });
+
+  test("AC 6: under --affected, that clone fails G5 against the approved total, and so does a total-percentage regression that adds no clone", async () => {
+    const cloned = await approvedRepo(
+      0,
+      { "src/unchanged.ts": CLONE_BODY },
+      cloneReport("src/changed.ts", "src/unchanged.ts"),
+    );
+    commitChange(cloned.cwd, { "src/changed.ts": CLONE_BODY });
+    const regressed = await approvedRepo(
+      20,
+      { "src/a.ts": CLONE_BODY, "src/b.ts": CLONE_BODY, "src/changed.ts": "export const clean = 1;\n" },
+      cloneReport("src/a.ts", "src/b.ts"),
+    );
+    commitChange(regressed.cwd, {}, ["src/changed.ts"]);
+
+    for (const [repo, approved] of [
+      [cloned, 0],
+      [regressed, 20],
+    ] as const) {
+      const run = await runGate(repo, ["pre-pr", "--affected", "--gate", "G5"]);
+
+      expect(run.receipt.affected).toMatchObject({ mode: "affected", targets: [{ id: "glob:changed-tests" }] });
+      expect(run.code).toBe(1);
+      expect(run.receipt.results).toEqual([
+        expect.objectContaining({
+          gate: "G5",
+          status: "fail",
+          kind: "policy-refusal",
+          reason: `G5: full-corpus duplication regression 25% > approved ${approved}%`,
+          evidence: { scope: G5_SCOPE },
+        }),
+      ]);
+    }
+  });
+
+  test("AC 6: under --affected, a scan that reports part of the corpus without its below-floor evidence blocks G5", async () => {
+    const total = {
+      clones: 0,
+      duplicatedLines: 0,
+      duplicatedTokens: 0,
+      lines: 12,
+      newClones: 0,
+      newDuplicatedLines: 0,
+      percentage: 0,
+      percentageTokens: 0,
+      sources: 1,
+      tokens: 80,
+    };
+    const partial = {
+      duplicates: [],
+      statistics: { detectionDate: "2100-01-01T00:00:00.000Z", formats: { typescript: total }, total },
+    };
+    const repo = createGateRepo(
+      changedFileConfig(),
+      { ".jscpd.json": JSCPD_CONFIG, "src/unchanged.ts": CLONE_BODY },
+      { "jscpd-report.json": `${JSON.stringify(partial)}\n` },
+    );
+    repos.push(repo);
+    commitChange(repo.cwd, { "src/changed.ts": "export const changed = 1;\n" });
+
+    const run = await runGate(repo, ["pre-pr", "--affected", "--gate", "G5"]);
+
+    expect(run.receipt.affected).toMatchObject({ mode: "affected", targets: [{ id: "glob:changed-tests" }] });
+    expect(run.code).toBe(1);
+    expect(run.receipt.results).toEqual([
+      expect.objectContaining({
+        gate: "G5",
+        status: "fail",
+        kind: "incomplete-report",
+        reason: "G5: missing jscpd complexity control report",
+        evidence: { scope: G5_SCOPE },
       }),
     ]);
   });
