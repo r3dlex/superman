@@ -59,6 +59,8 @@ export type ProviderOutput = {
   forceFullReasons?: string[];
   /** Conservative refusals: inputs the provider cannot map, each forcing full selection (spec §5.7). */
   forceFull?: { reason: string; file?: string }[];
+  /** The real tool version the adapter ran (spec §5.7); the receipt records it as the provider's version. */
+  toolVersion?: string;
 };
 
 export type RepoContext = {
