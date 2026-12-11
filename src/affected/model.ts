@@ -208,6 +208,9 @@ async function runSingleProvider(
         reason: `provider ${provider.id} reports heuristic confidence without proved conservative coverage`,
       });
     }
+    for (const refusal of output.forceFull ?? []) {
+      triggers.push({ group: "unknown-ownership", provider: provider.id, ...refusal });
+    }
     const verified = output.typecheckGraph.status === "verified";
     const targets = output.targets.map((target) => ({ target, providerId: provider.id, typecheckVerified: verified }));
     const tc = resolveProviderTypecheck(provider.id, output);

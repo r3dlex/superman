@@ -57,6 +57,8 @@ export type ProviderOutput = {
   conservativeCoverage?: boolean;
   /** Explicit reasons forcing full required-target selection when impact closure is unproved. */
   forceFullReasons?: string[];
+  /** Conservative refusals: inputs the provider cannot map, each forcing full selection (spec §5.7). */
+  forceFull?: { reason: string; file?: string }[];
 };
 
 export type RepoContext = {
