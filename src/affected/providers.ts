@@ -5,13 +5,14 @@
  */
 import type { AffectedGlobRule, AffectedTargetKind, AffectedTypecheckProject, SupermanConfig } from "../config.ts";
 import { matchesAny } from "../glob.ts";
-import { compareText, normalizeRepoPath } from "./forceFull.ts";
+import { expandChangedPaths, type PathTouch, repositoryFiles, tagSuffix } from "./changedPaths.ts";
+import { compareText } from "./forceFull.ts";
 import { createRustProvider } from "./rust.ts";
-import type { AffectedProvider, AffectedProviderInput, ChangedFile, ProviderOutput, ProviderTarget } from "./types.ts";
+import type { AffectedProvider, AffectedProviderInput, ProviderOutput, ProviderTarget } from "./types.ts";
+
+export { expandChangedPaths } from "./changedPaths.ts";
 
 const PROVIDER_VERSION = "superman 0.0.0";
-
-type PathTouch = { path: string; tag: "changed" | "deleted" | "renamed-from" | "renamed-to" };
 
 type TargetDraft = {
   id: string;
@@ -26,24 +27,6 @@ type TargetDraft = {
 function isDefaultCliProcessSource(path: string, config: SupermanConfig): boolean {
   if (matchesAny(config.paths.tests, path) || matchesAny(config.paths.testSupport, path)) return false;
   return path.startsWith("src/");
-}
-
-/** Expands each changed file into both old and new paths so base + candidate ownership merge cleanly. */
-export function expandChangedPaths(changed: readonly ChangedFile[]): PathTouch[] {
-  const touches: PathTouch[] = [];
-  for (const entry of changed) {
-    if (entry.oldPath) {
-      touches.push({ path: normalizeRepoPath(entry.oldPath), tag: "renamed-from" });
-      touches.push({ path: normalizeRepoPath(entry.path), tag: "renamed-to" });
-    } else {
-      touches.push({ path: normalizeRepoPath(entry.path), tag: entry.status === "D" ? "deleted" : "changed" });
-    }
-  }
-  return touches;
-}
-
-function tagSuffix(tag: PathTouch["tag"]): string {
-  return tag === "changed" ? "" : `, ${tag}`;
 }
 
 function globTargetId(rule: AffectedGlobRule): string {
@@ -213,7 +196,7 @@ function evaluateGlobProvider(input: AffectedProviderInput): ProviderOutput {
   const config = input.repo.config;
   const rules = config.affected?.globs ?? [];
   const touches = expandChangedPaths(input.changed);
-  const allFiles = [...new Set([...input.repo.baseFiles, ...input.repo.candidateFiles, ...touches.map((t) => t.path)])];
+  const allFiles = repositoryFiles(input.repo, touches);
   const drafts = new Map<string, TargetDraft>();
   const claimed = new Set<string>();
   const rulesById = new Map<string, AffectedGlobRule>();
@@ -345,7 +328,7 @@ function evaluateVerifiedProjects(input: AffectedProviderInput): ProviderOutput 
     };
   }
   const touches = expandChangedPaths(input.changed);
-  const allFiles = [...new Set([...input.repo.baseFiles, ...input.repo.candidateFiles, ...touches.map((t) => t.path)])];
+  const allFiles = repositoryFiles(input.repo, touches);
   const claimed = new Set<string>();
   const selected = new Map<string, SelectedProject>();
   for (const project of projects) {
