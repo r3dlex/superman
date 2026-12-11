@@ -111,6 +111,26 @@ function ownerOf(path: string, crates: readonly Crate[]): Crate | undefined {
   return crates.find((crate) => path.startsWith(`${crate.dir}/`));
 }
 
+/** The include_str! arguments of one member source that read outside its crate (André, Q3). */
+function hiddenInputs(file: string, crateDir: string, source: string): string[] {
+  return [...source.matchAll(/include_str!\(("[^"]*")\)/gu)]
+    .map((match) => match[1] as string)
+    .filter((arg) => !posix.resolve("/", posix.dirname(file), arg.slice(1, -1)).startsWith(`/${crateDir}/`));
+}
+
+async function hiddenInputRefusals(input: AffectedProviderInput, crates: readonly Crate[]): Promise<Refusal[]> {
+  const scans = input.repo.candidateFiles.map(async (file): Promise<Refusal[]> => {
+    const owner = ownerOf(file, crates);
+    if (!owner) return [];
+    const source = (await input.repo.readBlob(input.head, file)) as string;
+    return hiddenInputs(file, owner.dir, source).map((arg) => ({
+      file,
+      reason: `${file} reads ${arg}, which is not a literal path inside crate ${owner.name}`,
+    }));
+  });
+  return (await Promise.all(scans)).flat();
+}
+
 /** The owner crate and every reverse dependent reached from it, each with the chain that reached it. */
 function reverseClosure(path: string, owner: Crate, graph: CargoGraph): Map<string, string> {
   const start = `${path} → rust:${owner.name}`;
@@ -173,7 +193,7 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
     confidence: "exact",
     typecheckGraph: { status: "verified", reason: CARGO_METADATA },
     // Workspace-wide refusals bind only a change some member claims.
-    forceFull: claimed.length > 0 ? graph.refusals : [],
+    forceFull: claimed.length > 0 ? [...graph.refusals, ...(await hiddenInputRefusals(input, graph.crates))] : [],
   };
 }
 
