@@ -7,7 +7,12 @@ import { evaluateChangeModel } from "../src/affected/model.ts";
 import type { AffectedReceiptBlock, ChangedFile } from "../src/affected/types.ts";
 import type { SupermanConfig } from "../src/config.ts";
 import { configTemplate } from "../src/templates/config.ts";
-import { CORE_API_CLI_METADATA, FEATURES_METADATA, WORKSPACE_ROOT } from "./fixtures/cargoMetadata.ts";
+import {
+  BUILD_SCRIPT_METADATA,
+  CORE_API_CLI_METADATA,
+  FEATURES_METADATA,
+  WORKSPACE_ROOT,
+} from "./fixtures/cargoMetadata.ts";
 import { cleanAffectedEnv } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
 
@@ -421,5 +426,33 @@ describe("rust provider: member feature requests force full selection (AC 6, And
     expect(model.providers).toEqual([
       { id: "rust", version: "superman 0.0.0", precision: "package", confidence: "exact", status: "ok" },
     ]);
+  });
+});
+
+describe("rust provider: a build-script member forces full selection (AC 6, André: Q2)", () => {
+  test("a claimed change in a workspace whose cli member has build.rs forces full tests and typecheck", async () => {
+    const model = await affectedFor(BUILD_SCRIPT_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files: [
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/cli/Cargo.toml",
+        "crates/cli/build.rs",
+        "crates/cli/src/main.rs",
+        "crates/core/Cargo.toml",
+        "crates/core/src/lib.rs",
+      ],
+    });
+
+    const reason = "workspace member cli has a build script, whose inputs cargo metadata does not show";
+    expect(model.mode).toBe("full");
+    expect(model.forceFull).toEqual({
+      group: "unknown-ownership",
+      file: "crates/cli/build.rs",
+      provider: "rust",
+      reason,
+      triggers: [{ group: "unknown-ownership", file: "crates/cli/build.rs", provider: "rust", reason }],
+    });
+    expect(model.typecheckFallback).toEqual({ reason, command: makeAffectedConfig().gates.typecheck });
+    expect(model.targets.map((target) => target.id)).toEqual(["rust:cli", "rust:core"]);
   });
 });

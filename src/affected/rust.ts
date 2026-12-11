@@ -37,6 +37,7 @@ type CargoPackage = {
   id: string;
   name: string;
   manifest_path: string;
+  targets: { kind: string[]; src_path: string }[];
   dependencies: { path?: string; features: string[]; uses_default_features: boolean }[];
 };
 
@@ -61,6 +62,16 @@ function featureRefusals(pkg: CargoPackage, memberByDir: ReadonlyMap<string | un
       },
     ];
   });
+}
+
+/** A build script may read any input; metadata cannot show which (André, Q2). */
+function buildScriptRefusals(pkg: CargoPackage, workspaceRoot: string): Refusal[] {
+  return pkg.targets
+    .filter((target) => target.kind.includes("custom-build"))
+    .map((target) => ({
+      file: posix.relative(workspaceRoot, target.src_path),
+      reason: `workspace member ${pkg.name} has a build script, whose inputs cargo metadata does not show`,
+    }));
 }
 
 function parseCargoGraph(stdout: string): CargoGraph {
@@ -89,7 +100,10 @@ function parseCargoGraph(stdout: string): CargoGraph {
     crates,
     names: new Map(metadata.packages.map((pkg) => [pkg.id, pkg.name])),
     dependents,
-    refusals: members.flatMap((pkg) => featureRefusals(pkg, memberByDir)),
+    refusals: members.flatMap((pkg) => [
+      ...featureRefusals(pkg, memberByDir),
+      ...buildScriptRefusals(pkg, metadata.workspace_root),
+    ]),
   };
 }
 
