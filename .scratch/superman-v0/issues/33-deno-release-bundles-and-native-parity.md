@@ -6,7 +6,7 @@
 
 **Blocked by:** 06, 10, spec/superman-v0-release-assets
 
-**Status:** open
+**Status:** resolved
 
 **Kind:** behavior
 
