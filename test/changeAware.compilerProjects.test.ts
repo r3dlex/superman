@@ -27,7 +27,11 @@ const PROJECTS = [project("core"), project("util"), project("app", { references:
 const GLOBS = [packageTests("core"), packageTests("util"), packageTests("app")];
 
 const LEAF_TSCONFIG = `${JSON.stringify({ compilerOptions: { composite: true }, include: ["src/**/*.ts"] })}\n`;
-const APP_TSCONFIG = `${JSON.stringify({ references: [{ path: "../core" }], include: ["src/**/*.ts"] })}\n`;
+const APP_TSCONFIG = `${JSON.stringify({
+  compilerOptions: { composite: true },
+  references: [{ path: "../core" }],
+  include: ["src/**/*.ts"],
+})}\n`;
 
 const TREE: Record<string, string> = {
   "packages/core/tsconfig.json": LEAF_TSCONFIG,
@@ -72,6 +76,43 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
       command: FULL_TYPECHECK,
       reason: `${GLOB_UNAVAILABLE}; compiler project app declares reference core, but packages/app/tsconfig.json does not reference it`,
     });
+  });
+
+  test("a project that is not composite may import another project's sources with no reference anywhere, so a change there runs the full typecheck", async () => {
+    // tsrs 0.20.1 (TypeScript 7.1.0-beta) reports TS6307 for that import only when the importer is composite
+    const importsCore = 'import { a } from "../../core/src/a.ts";\nexport const main = a;\n';
+    const unreferenced = [project("core"), project("util"), project("app")];
+    const looseApp = await modelFor(
+      "packages/core/src/a.ts",
+      {
+        "packages/app/tsconfig.json": `${JSON.stringify({ include: ["src/**/*.ts"] })}\n`,
+        "packages/app/src/main.ts": importsCore,
+      },
+      unreferenced,
+    );
+    expect(typecheckArgvs(looseApp)).toEqual([]);
+    expect(looseApp.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; packages/app/tsconfig.json does not set compilerOptions.composite: true, so the compiler does not refuse an import outside compiler project app; an undeclared project edge is not proven absent`,
+    );
+
+    const compositeApp = await modelFor(
+      "packages/core/src/a.ts",
+      { "packages/app/tsconfig.json": LEAF_TSCONFIG, "packages/app/src/main.ts": importsCore },
+      unreferenced,
+    );
+    expect(compositeApp.typecheckFallback).toBeNull();
+    expect(typecheckArgvs(compositeApp)).toEqual([tsrs("core")]);
+  });
+
+  test("a composite project still imports declaration and JSON files with no reference, so changing one runs the full typecheck", async () => {
+    // tsrs 0.20.1 accepts both imports across composite projects without TS6307
+    for (const changed of ["packages/util/src/types.d.ts", "packages/util/data.json"]) {
+      const model = await modelFor(changed, { [changed]: changed.endsWith(".json") ? "{}\n" : "export type T = 1;\n" });
+      expect(typecheckArgvs(model), changed).toEqual([]);
+      expect(model.typecheckFallback?.reason).toBe(
+        `${GLOB_UNAVAILABLE}; ${changed} is a declaration or JSON file, which any compiler project may import without a project reference`,
+      );
+    }
   });
 
   test("a compiler reference the config does not declare, or one naming no declared project, falls back to the full typecheck", async () => {
@@ -136,7 +177,11 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
   });
 
   test("an ambient compiler input outside the project root must be a declared input, or the full typecheck runs", async () => {
-    const extendsBase = `${JSON.stringify({ extends: "../../tsconfig.base.json", include: ["src/**/*.ts"] })}\n`;
+    const extendsBase = `${JSON.stringify({
+      extends: "../../tsconfig.base.json",
+      compilerOptions: { composite: true },
+      include: ["src/**/*.ts"],
+    })}\n`;
     const undeclared = await modelFor("packages/util/src/u.ts", { "packages/util/tsconfig.json": extendsBase });
     expect(typecheckArgvs(undeclared)).toEqual([]);
     expect(undeclared.typecheckFallback?.reason).toBe(
@@ -185,7 +230,10 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
   test("compiler path options reaching outside the project root fall back to the full typecheck", async () => {
     const withOptions = (compilerOptions: Record<string, unknown>) =>
       modelFor("packages/util/src/u.ts", {
-        "packages/util/tsconfig.json": `${JSON.stringify({ compilerOptions, include: ["src/**/*.ts"] })}\n`,
+        "packages/util/tsconfig.json": `${JSON.stringify({
+          compilerOptions: { composite: true, ...compilerOptions },
+          include: ["src/**/*.ts"],
+        })}\n`,
       });
     const inside = await withOptions({
       baseUrl: ".",
@@ -286,7 +334,7 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
 
     const rootFilesOnly = await modelFor(
       "packages/util/src/u.ts",
-      { "tsconfig.json": '{"files":["packages/util/src/u.ts"]}\n' },
+      { "tsconfig.json": '{"compilerOptions":{"composite":true},"files":["packages/util/src/u.ts"]}\n' },
       [
         project("core"),
         project("util", { command: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "tsconfig.json"] }),

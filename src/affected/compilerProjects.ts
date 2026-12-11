@@ -11,6 +11,9 @@ import { normalizeRepoPath } from "./forceFull.ts";
 
 type Verdict = { ok: true } | { ok: false; reason: string };
 
+/** Files the compiler never emits, so even a composite project imports them with no reference (no TS6307). */
+const UNREFERENCED_IMPORTS = [".d.ts", ".d.mts", ".d.cts", ".json"];
+
 type LoadedProject = { project: AffectedTypecheckProject; path: string; config: Record<string, unknown> };
 
 function configPath(project: AffectedTypecheckProject): string | undefined {
@@ -148,12 +151,29 @@ function verifyAmbientInputs(loaded: LoadedProject): string | undefined {
   return undefined;
 }
 
+/**
+ * A composite project's compiler refuses a source file outside its own file list (TS6307), unless a
+ * project reference maps it to declarations; without `composite` an undeclared edge compiles silently.
+ */
+function verifyComposite(loaded: LoadedProject): string | undefined {
+  if (asObject(loaded.config.compilerOptions)?.composite === true) return undefined;
+  return `${loaded.path} does not set compilerOptions.composite: true, so the compiler does not refuse an import outside compiler project ${loaded.project.id}; an undeclared project edge is not proven absent`;
+}
+
 /** Verifies every declared project edge against the projects' compiler configs at the candidate revision. */
 export async function verifyCompilerProjects(params: {
   projects: readonly AffectedTypecheckProject[];
+  changedPaths: readonly string[];
   candidateFiles: readonly string[];
   readConfig: (path: string) => Promise<string | undefined>;
 }): Promise<Verdict> {
+  const unreferenced = params.changedPaths.find((path) => UNREFERENCED_IMPORTS.some((ext) => path.endsWith(ext)));
+  if (unreferenced) {
+    return {
+      ok: false,
+      reason: `${unreferenced} is a declaration or JSON file, which any compiler project may import without a project reference`,
+    };
+  }
   const byId = new Map<string, LoadedProject>();
   const byPath = new Map<string, LoadedProject>();
   for (const project of params.projects) {
@@ -166,7 +186,10 @@ export async function verifyCompilerProjects(params: {
     byPath.set(entry.path, entry);
   }
   for (const entry of byId.values()) {
-    const reason = verifyAmbientInputs(entry) ?? verifyReferences(entry, byId, byPath, params.candidateFiles);
+    const reason =
+      verifyAmbientInputs(entry) ??
+      verifyReferences(entry, byId, byPath, params.candidateFiles) ??
+      verifyComposite(entry);
     if (reason) return { ok: false, reason };
   }
   return { ok: true };

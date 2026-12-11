@@ -257,7 +257,7 @@ describe("affected/cli human output formatting", () => {
         [({ args }: { args: string[] }) => args[0] === "ls-tree", { stdout: `100644 blob ${sha}\tapps/new.ts\0` }],
         [
           ({ args }: { args: string[] }) => args[0] === "show" && args[1] === `${sha}:apps/tsconfig.json`,
-          { stdout: "{}\n" },
+          { stdout: '{"compilerOptions":{"composite":true}}\n' },
         ],
       ],
       dir,
@@ -1046,10 +1046,11 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
         ["shared/z.d.ts", "shared/a.d.ts", "pkgs/core/b.ts", "pkgs/core/a.ts"],
         ["pkgs/core/b.ts", "pkgs/core/a.ts", "apps/a/index.ts"],
         {
-          "apps/a/tsconfig.json": '{"references":[{"path":"../../pkgs/b"},{"path":"../../pkgs/a"}]}\n',
-          "pkgs/b/tsconfig.json": '{"references":[{"path":"../core"}]}\n',
-          "pkgs/a/tsconfig.json": '{"references":[{"path":"../core"}]}\n',
-          "pkgs/core/tsconfig.json": '{"references":[{"path":"../../apps/a"}]}\n',
+          "apps/a/tsconfig.json":
+            '{"compilerOptions":{"composite":true},"references":[{"path":"../../pkgs/b"},{"path":"../../pkgs/a"}]}\n',
+          "pkgs/b/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../core"}]}\n',
+          "pkgs/a/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../core"}]}\n',
+          "pkgs/core/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../../apps/a"}]}\n',
         },
       ),
     });
@@ -1495,8 +1496,8 @@ describe("affected/model exact branch coverage", () => {
     });
     const mixedOwnTsconfigs = async (_rev: string, path: string) =>
       ({
-        "packages/core/tsconfig.json": "{}\n",
-        "packages/app/tsconfig.json": '{"references":[{"path":"../core"}]}\n',
+        "packages/core/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
+        "packages/app/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../core"}]}\n',
       })[path];
     const twoFileMixed = await evaluateChangeModel({
       root: "/repo",

@@ -346,13 +346,14 @@ async function evaluateVerifiedProjects(input: AffectedProviderInput): Promise<P
   const projects = input.repo.config.affected?.typecheck.projects ?? [];
   const graph = validateProjectGraph(projects);
   if (!graph.ok) return unavailableProjects(graph.reason);
+  const touches = expandChangedPaths(input.changed);
   const evidence = await verifyCompilerProjects({
     projects,
+    changedPaths: touches.map((touch) => touch.path),
     candidateFiles: input.repo.candidateFiles,
     readConfig: (path) => input.repo.readBlob(input.head, path),
   });
   if (!evidence.ok) return unavailableProjects(evidence.reason);
-  const touches = expandChangedPaths(input.changed);
   const allFiles = [...new Set([...input.repo.baseFiles, ...input.repo.candidateFiles, ...touches.map((t) => t.path)])];
   const claimed = new Set<string>();
   const selected = new Map<string, SelectedProject>();

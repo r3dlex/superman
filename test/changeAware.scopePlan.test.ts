@@ -17,7 +17,7 @@ const FRESH_POLICY = {
 const TREE = {
   "packages/a/x.ts": "export const x = 1;\n",
   "packages/b/y.ts": "export const y = 1;\n",
-  "packages/a/tsconfig.json": "{}\n",
+  "packages/a/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
   "docs/notes.md": "# notes\n",
   ".superman/ci/bootstrap.json": `${JSON.stringify({
     quality: {

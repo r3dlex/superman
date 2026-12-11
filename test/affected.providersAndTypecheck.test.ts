@@ -265,8 +265,8 @@ describe("verified compiler-project typechecks, fallback, and distinct test/type
       readContent: async () => undefined,
       readBlob: async (_revision: string, path: string) =>
         ({
-          "packages/core/tsconfig.json": "{}\n",
-          "packages/app/tsconfig.json": '{"references":[{"path":"../core"}]}\n',
+          "packages/core/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
+          "packages/app/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../core"}]}\n',
         })[path],
     };
     const model = await evaluateChangeModel({ root: "/repo", config, diff: coreDiff });
