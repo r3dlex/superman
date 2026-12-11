@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { affectedConfig } from "./support/changeModel.ts";
 import { commitChange, createGateRepo, type GateRepo, runGate, scopeOf } from "./support/gateRepo.ts";
@@ -38,21 +39,34 @@ const CRITICAL_ARGVS = [
   ["node", "--test", "--test-concurrency=1", "test/crit-b.mjs"],
 ];
 
+function fakeArchgate(report: Record<string, unknown>): string {
+  return [
+    "#!/bin/sh",
+    'if [ "$1" = "--version" ]; then echo 0.61.0; exit 0; fi',
+    `printf '%s\\n' '${JSON.stringify(report)}'`,
+    "",
+  ].join("\n");
+}
+
 /** Two independent packages, each owned by its own glob test target. */
-function twoTargetRepo(extra: Record<string, string> = {}): GateRepo {
+function twoTargetRepo(extra: Record<string, string> = {}, tools: Record<string, string> = {}): GateRepo {
   const config = affectedConfig({
     globs: [
       { match: "packages/a/**", target: "a-tests", test: vitestRun("packages/a") },
       { match: "packages/b/**", target: "b-tests", test: vitestRun("packages/b") },
     ],
   });
-  const repo = createGateRepo(config, {
-    "packages/a/x.ts": "export const x = 1;\n",
-    "packages/b/y.ts": "export const y = 1;\n",
-    "test/a.test.ts": "export const ok = true;\n",
-    "docs/notes.md": "# notes\n",
-    ...extra,
-  });
+  const repo = createGateRepo(
+    config,
+    {
+      "packages/a/x.ts": "export const x = 1;\n",
+      "packages/b/y.ts": "export const y = 1;\n",
+      "test/a.test.ts": "export const ok = true;\n",
+      "docs/notes.md": "# notes\n",
+      ...extra,
+    },
+    tools,
+  );
   repos.push(repo);
   return repo;
 }
@@ -144,5 +158,40 @@ describe("change-aware gate scopes (ticket 13)", () => {
       },
       critical: { mode: "full", cache: "never", targets: [], argvs: [] },
     });
+  });
+
+  test("AC 4/5: G1 keeps the full Archgate check under --affected, and a report that evaluated zero rules blocks instead of passing", async () => {
+    const tools = {
+      "archgate-full": fakeArchgate({ pass: true, total: 20, totalViolations: 0 }),
+      "archgate-empty": fakeArchgate({ pass: true, total: 0, totalViolations: 0 }),
+    };
+    const repo = twoTargetRepo({}, tools);
+    commitChange(repo.cwd, { "packages/a/x.ts": "export const x = 2;\n" });
+    const bin = (name: string) => join(repo.cwd, "node_modules", ".bin", name);
+
+    const full = await runGate(repo, ["pre-pr", "--affected", "--gate", "G1"], { ARCHGATE_BIN: bin("archgate-full") });
+
+    expect(full.code, full.stderr).toBe(0);
+    expect(full.recorded).toContain(`${bin("archgate-full")} check --strict --output json`);
+    expect(scopeOf(full, "G1")).toEqual({
+      mode: "full",
+      cache: "never",
+      reason:
+        "archgate check <files> drops rules whose inputs reach beyond their files globs (GEN-001 reads docs/adr/**); the full check runs",
+    });
+
+    const empty = await runGate(repo, ["pre-pr", "--affected", "--gate", "G1"], {
+      ARCHGATE_BIN: bin("archgate-empty"),
+    });
+
+    expect(empty.code).toBe(1);
+    expect(empty.receipt.results).toEqual([
+      expect.objectContaining({
+        gate: "G1",
+        status: "fail",
+        kind: "incomplete-report",
+        reason: "G1: archgate evaluated zero rules; an empty rule scope is not a pass",
+      }),
+    ]);
   });
 });

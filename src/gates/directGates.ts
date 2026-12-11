@@ -196,6 +196,14 @@ function evaluateArchgateReport(check: ExecResult, ctx: DirectGateContext, toolV
   if (typeof report.pass !== "boolean" || violations === undefined) {
     return failResult("G1", "incomplete-report", "G1: archgate produced no valid JSON report", toolVersion);
   }
+  if (report.total === 0) {
+    return failResult(
+      "G1",
+      "incomplete-report",
+      "G1: archgate evaluated zero rules; an empty rule scope is not a pass",
+      toolVersion,
+    );
+  }
   if (report.pass !== true || violations > 0) {
     return failResult(
       "G1",
