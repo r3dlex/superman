@@ -36,7 +36,7 @@ const WORKSPACE_FILES = [
   "examples/demo.rs",
 ];
 
-function makeAffectedConfig(): SupermanConfig {
+function makeAffectedConfig(overrides: Record<string, unknown> = {}): SupermanConfig {
   const baseConfig = JSON.parse(
     configTemplate({
       appId: 42,
@@ -55,6 +55,7 @@ function makeAffectedConfig(): SupermanConfig {
     globs: [],
     ignore: ["docs/**", ".scratch/**"],
     forceFull: [],
+    ...overrides,
   };
   return baseConfig as unknown as SupermanConfig;
 }
@@ -107,11 +108,15 @@ function workspaceDiff(changedFiles: ChangedFile[], files: readonly string[] = W
   };
 }
 
-async function affectedFor(recorded: string, changedFiles: ChangedFile[]): Promise<AffectedReceiptBlock> {
+async function affectedFor(
+  recorded: string,
+  changedFiles: ChangedFile[],
+  overrides: Record<string, unknown> = {},
+): Promise<AffectedReceiptBlock> {
   const { root, env } = fakeCargoWorkspace(recorded);
   return evaluateChangeModel({
     root,
-    config: makeAffectedConfig(),
+    config: makeAffectedConfig(overrides),
     diff: workspaceDiff(changedFiles),
     host: nodeHost(),
     env,
@@ -249,5 +254,37 @@ describe("rust provider: dev and build dependency edges (AC 2)", () => {
     expect(withoutDev.targets.map((target) => target.id)).toEqual(["rust:cli", "rust:testkit"]);
     expect(withoutBuild.mode).toBe("affected");
     expect(withoutBuild.targets.map((target) => target.id)).toEqual(["rust:codegen"]);
+  });
+});
+
+describe("rust provider: paths outside every workspace member (AC 3)", () => {
+  const changed: ChangedFile[] = [
+    { path: "crates/core/src/lib.rs", status: "M" },
+    { path: "examples/demo.rs", status: "M" },
+  ];
+
+  test("a file under examples/ outside any package is unclaimed and forces full selection", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, changed);
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull).toEqual({
+      group: "unclaimed",
+      file: "examples/demo.rs",
+      reason: "unclaimed non-ignored input: examples/demo.rs",
+      triggers: [
+        { group: "unclaimed", file: "examples/demo.rs", reason: "unclaimed non-ignored input: examples/demo.rs" },
+      ],
+    });
+    expect(model.targets.map((target) => target.id)).toEqual(["rust:api", "rust:cli", "rust:core"]);
+  });
+
+  test("the same unclaimed file stays in affected mode when affected.ignore covers it", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, changed, {
+      ignore: ["docs/**", ".scratch/**", "examples/**"],
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.forceFull).toBeNull();
+    expect(model.targets.map((target) => target.id)).toEqual(["rust:api", "rust:cli", "rust:core"]);
   });
 });
