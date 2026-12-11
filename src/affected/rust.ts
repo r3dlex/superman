@@ -137,7 +137,8 @@ async function hiddenInputRefusals(input: AffectedProviderInput, crates: readonl
     .map(async (file): Promise<Refusal[]> => {
       const owner = ownerOf(file, crates);
       if (!owner) return [];
-      const source = (await input.repo.readBlob(input.head, file)) as string;
+      const source = await input.repo.readBlob(input.head, file);
+      if (source === undefined) throw new Error(`cannot read ${file} to scan its inputs`);
       return hiddenInputs(file, owner.dir, source).map((arg) => ({
         file,
         reason: `${file} reads ${arg}, which is not a literal path inside crate ${owner.name}`,
