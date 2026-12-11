@@ -63,7 +63,7 @@ function makeAffectedConfig(overrides: Record<string, unknown> = {}): SupermanCo
 /**
  * A fixture root holding a root `Cargo.toml`, with a fake `cargo` first on
  * PATH. Like the real tool, the fake refuses to run outside a directory with a
- * `Cargo.toml`; it answers exactly `cargo metadata --format-version 1` with
+ * `Cargo.toml`; it answers exactly `cargo metadata --format-version 1 --locked` with
  * the recorded output, its workspace root rewritten to the fixture root, and
  * refuses any other argv.
  */
@@ -77,7 +77,7 @@ function fakeCargoWorkspace(recorded: string): { root: string; env: Record<strin
   const script = [
     "#!/bin/sh",
     "[ -f Cargo.toml ] || { echo 'error: could not find `Cargo.toml` in the current directory or any parent' >&2; exit 101; }",
-    'if [ "$*" = "metadata --format-version 1" ]; then',
+    'if [ "$*" = "metadata --format-version 1 --locked" ]; then',
     `  exec cat '${join(bin, "metadata.json")}'`,
     "fi",
     'echo "fake cargo: unexpected argv: $*" >&2',
@@ -340,7 +340,7 @@ describe("rust provider: missing graph evidence forces all required targets (AC 
     });
 
     const error =
-      "command failed (101): cargo metadata --format-version 1\n" +
+      "command failed (101): cargo metadata --format-version 1 --locked\n" +
       "error: could not find `Cargo.toml` in the current directory or any parent";
     const reason = `provider rust failed: ${error}`;
     expect(model.mode).toBe("full");

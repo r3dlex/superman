@@ -1,7 +1,7 @@
 /**
  * Rust affected provider (spec §5.7, ADR 0010). Detected by a root
  * `Cargo.toml`, it reads the workspace package graph from
- * `cargo metadata --format-version 1` through src/exec.ts (SUP-002). A changed
+ * `cargo metadata --format-version 1 --locked` through src/exec.ts (SUP-002). A changed
  * file belongs to the workspace member whose manifest directory contains it;
  * that crate and its reverse dependents (normal, dev and build edges) are
  * selected, each tested with `cargo test -p <crate>` and typechecked as a
@@ -11,8 +11,12 @@ import { posix } from "node:path";
 import { execText } from "../exec.ts";
 import type { AffectedProvider, AffectedProviderInput, ProviderOutput, ProviderTarget } from "./types.ts";
 
-/** The graph evidence: the argv the provider runs and the reason a verified typecheck graph cites. */
-const CARGO_METADATA = "cargo metadata --format-version 1";
+/**
+ * The graph evidence: the argv the provider runs and the reason a verified
+ * typecheck graph cites. `--locked` keeps the read-only command from writing
+ * Cargo.lock (spec §5.2); a missing or stale lock fails it, forcing full selection.
+ */
+const CARGO_METADATA = "cargo metadata --format-version 1 --locked";
 const MAX_METADATA_BYTES = 16 * 1024 * 1024;
 
 type Crate = { id: string; name: string; dir: string; files: string[] };
