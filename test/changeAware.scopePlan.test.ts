@@ -195,12 +195,21 @@ describe("per-gate scope plan (ticket 13)", () => {
     });
   });
 
-  test("AC 10: G12's scope lists every changed knowledge input, even one affected.ignore matches, and never reuses a pass", async () => {
+  test("AC 10: G12's scope lists every changed or deleted knowledge input a wiki link can reach, even one affected.ignore matches, and never reuses a pass", async () => {
     const config = affectedConfig({ ignore: ["docs/**", "wiki/**", ".superman/vault/**"] });
-    const changed = ["docs/notes.md", "wiki/topic.md", ".superman/vault/candidates/idea.md", "wiki/img.png"];
+    const modified = [
+      "docs/notes.md",
+      "wiki/topic.md",
+      ".superman/vault/candidates/idea.md",
+      "wiki/img.png",
+      ".superman/vault/raw/source.pdf",
+    ];
     const diff = memoryDiff(
-      changed.map((path) => ({ path, status: "M" as const })),
-      Object.fromEntries(changed.map((path) => [path, "x\n"])),
+      [
+        ...modified.map((path) => ({ path, status: "M" as const })),
+        { path: "wiki/assets/old.svg", status: "D" as const },
+      ],
+      Object.fromEntries(modified.map((path) => [path, "x\n"])),
     );
     const scopes = plan(await evaluateChangeModel({ root: "/repo", config, diff }));
 
@@ -208,7 +217,13 @@ describe("per-gate scope plan (ticket 13)", () => {
       mode: "full",
       cache: "never",
       reason: "wiki impact closure is ticket 28's; unknown impact runs the full check and never reuses a pass",
-      files: [".superman/vault/candidates/idea.md", "wiki/topic.md"],
+      files: [
+        ".superman/vault/candidates/idea.md",
+        ".superman/vault/raw/source.pdf",
+        "wiki/assets/old.svg",
+        "wiki/img.png",
+        "wiki/topic.md",
+      ],
     });
   });
 

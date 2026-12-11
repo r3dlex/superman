@@ -5,7 +5,7 @@
  * so a shared affected-test list never silently becomes another gate's corpus.
  */
 import { matchesAny } from "../glob.ts";
-import { compareText, KNOWLEDGE_EXCEPTION_PATTERNS } from "./forceFull.ts";
+import { compareText } from "./forceFull.ts";
 import { expandChangedPaths } from "./providers.ts";
 import type { AffectedReceiptBlock } from "./types.ts";
 
@@ -127,11 +127,17 @@ function typecheckScope(model: AffectedReceiptBlock, inputs: GateScopeInputs): G
   };
 }
 
-/** Changed wiki and vault-candidate inputs: never blanket-ignored, whatever `affected.ignore` says. */
+/**
+ * The governed knowledge roots of spec §5.8: a wiki link may reach any wiki file (pages, images,
+ * assets), a candidate or a retained raw source, and vault.json pins the budgets G12 checks.
+ */
+const KNOWLEDGE_INPUT_PATTERNS = ["wiki/**", ".superman/vault/**"];
+
+/** Changed or deleted knowledge inputs: never blanket-ignored, whatever `affected.ignore` says. */
 function knowledgeInputs(model: AffectedReceiptBlock): string[] {
   return expandChangedPaths(model.changedFiles)
     .map(({ path }) => path)
-    .filter((path) => matchesAny(KNOWLEDGE_EXCEPTION_PATTERNS, path))
+    .filter((path) => matchesAny(KNOWLEDGE_INPUT_PATTERNS, path))
     .sort(compareText);
 }
 

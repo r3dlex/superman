@@ -126,7 +126,7 @@ const BUILT_IN_POLICY_PATTERNS: readonly string[] = [
   "**/.jscpd.json",
 ];
 
-export const KNOWLEDGE_EXCEPTION_PATTERNS: readonly string[] = ["wiki/**/*.md", ".superman/vault/candidates/**/*.md"];
+const KNOWLEDGE_EXCEPTION_PATTERNS: readonly string[] = ["wiki/**/*.md", ".superman/vault/candidates/**/*.md"];
 const PACKAGED_SKILL_PATTERNS: readonly string[] = ["skills/**/*.md", "skills/**"];
 
 const GROUP_PRECEDENCE: Record<ForceFullGroup, number> = {
