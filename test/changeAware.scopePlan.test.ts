@@ -151,12 +151,6 @@ describe("per-gate scope plan (ticket 13)", () => {
         reason: "the whole approved corpus and its total-percentage ratchet, irrespective of affected test scope",
         files: ["src/**/*.ts"],
       },
-      G6: {
-        mode: "full",
-        cache: "never",
-        reason:
-          "G6 runs its reviewed profile's lane fresh; the change model can only broaden that lane's scope and adds no broad audit",
-      },
       G7: FRESH_POLICY,
       G8: FRESH_POLICY,
       G9: FRESH_POLICY,
@@ -227,15 +221,14 @@ describe("per-gate scope plan (ticket 13)", () => {
     });
   });
 
-  test("AC 7: under a force-full trigger every gate's scope is full, and G6 keeps its pull-request lane record with no broad audit", async () => {
-    const narrow = plan(await modelFor("packages/a/x.ts"));
+  test("AC 7: under a force-full trigger every planned scope is full, and G6 has no plan entry because its lane records its own", async () => {
     const forced = plan(await modelFor("pnpm-lock.yaml"));
     const { G2, ...gates } = forced;
 
-    expect(Object.values({ ...gates, ...G2 }).map((scope) => scope.mode)).toEqual(Array(16).fill("full"));
+    expect(Object.values({ ...gates, ...G2 }).map((scope) => scope.mode)).toEqual(Array(15).fill("full"));
     expect(G2.tests.reason).toBe(
       "change model forced full selection: lockfile or toolchain pin changed: pnpm-lock.yaml",
     );
-    expect(forced.G6).toEqual(narrow.G6);
+    expect(Object.keys(forced)).not.toContain("G6");
   });
 });

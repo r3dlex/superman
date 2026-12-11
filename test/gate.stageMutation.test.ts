@@ -738,7 +738,7 @@ test("G6 handles empty scope, whole enclosing files without a narrowing proof, d
   const { host, calls } = makeHost(dir);
 
   const naOk = await executeStageG6(makeCtx(dir, host, { changedFiles: ["README.md"] }));
-  expect(naOk.result).toEqual({ gate: "G6", status: "n/a", reason: "declared pre-pr n/a" });
+  expect(naOk.result).toMatchObject({ gate: "G6", status: "n/a", reason: "declared pre-pr n/a" });
 
   const naFail = await executeStageG6(makeCtx(dir, host, { changedFiles: ["README.md"], gateDeclarations: [] }));
   expect(naFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
@@ -883,7 +883,7 @@ test("G6 slow lane handles in-budget n/a, dry-run exceedance auto-justification,
 
   // In-budget slow-lane selection without SUPERMAN_SLOW_REASON returns declared n/a (42 <= 300, and exact 42 <= 42)
   const inBudget = await executeStageG6(makeCtx(dir, host, { stage: "ci", mutationLane: "slow", env: {} }));
-  expect(inBudget.result).toEqual({ gate: "G6", status: "n/a", reason: "declared ci n/a" });
+  expect(inBudget.result).toMatchObject({ gate: "G6", status: "n/a", reason: "declared ci n/a" });
 
   const exactInBudget = await executeStageG6(
     makeCtx(dir, host, {
@@ -893,7 +893,7 @@ test("G6 slow lane handles in-budget n/a, dry-run exceedance auto-justification,
       env: {},
     }),
   );
-  expect(exactInBudget.result).toEqual({ gate: "G6", status: "n/a", reason: "declared ci n/a" });
+  expect(exactInBudget.result).toMatchObject({ gate: "G6", status: "n/a", reason: "declared ci n/a" });
 
   // Exact in-budget WITH explicit SUPERMAN_SLOW_REASON enters slow lane via normal-budget-exhausted
   const exactWithReason = await executeStageG6(
@@ -1955,4 +1955,54 @@ test("AC 3 (ticket 13): a test-only change selects its mapped unchanged source, 
 
   expect(unmappedOutcome.result.status, unmappedOutcome.result.reason).toBe("pass");
   expect(new Set(mutateValues(unmapped.calls))).toEqual(new Set(["src/a.ts,src/b.ts"]));
+});
+
+test("AC 4 (ticket 13): G6 records the scope of the lane that ran, never a blanket plan label", async () => {
+  const dir = twoSourceRepo();
+  const run = (overrides: Partial<StageMutationContext>) =>
+    executeStageG6(
+      makeCtx(dir, makeHost(dir).host, { baseFiles: TWO_SOURCES, candidateFiles: TWO_SOURCES, ...overrides }),
+    );
+  const risk = "the change model's risk-affected selection: whole enclosing files of changed and mapped sources";
+  const whole = "the whole mutation scope: a broad audit, a ratchet refresh or a change model that broadened the lane";
+
+  const narrow = await run({});
+  expect(narrow.result.evidence).toEqual({
+    scope: { mode: "affected", cache: "never", reason: risk, files: ["src/a.ts"] },
+  });
+
+  const none = await run({ changedFiles: ["README.md"] });
+  expect(none.result).toMatchObject({ status: "n/a" });
+  expect(none.result.evidence).toEqual({ scope: { mode: "affected", cache: "never", reason: risk, files: [] } });
+
+  const forced = await run({
+    affectedForceFull: {
+      group: "unknown-ownership",
+      reason: "x",
+      triggers: [{ group: "unknown-ownership", reason: "x" }],
+    },
+  });
+  expect(forced.result.evidence).toEqual({
+    scope: { mode: "full", cache: "never", reason: whole, files: ["src/a.ts", "src/b.ts"] },
+  });
+
+  const broad = await run({ stage: "ci", broadAudit: true, changedFiles: ["README.md"] });
+  expect(broad.quality).toMatchObject({ lane: "broad", broadened: false });
+  expect(broad.result.evidence).toEqual({
+    scope: { mode: "full", cache: "never", reason: whole, files: ["src/a.ts", "src/b.ts"] },
+  });
+
+  const hunks = await run({
+    mutationPolicy: { scope: ["src/**/*.ts"], pullRequestSelection: "changed-hunks", budget: 300, critical: [] },
+    readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
+  });
+  expect(hunks.result.status, hunks.result.reason).toBe("pass");
+  expect(hunks.result.evidence).toEqual({
+    scope: {
+      mode: "affected",
+      cache: "never",
+      reason: "the reviewed pull-request lane measures the candidate's changed lines and new files",
+      files: ["src/a.ts"],
+    },
+  });
 });

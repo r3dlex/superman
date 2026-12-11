@@ -3,6 +3,7 @@
  * "Gate selection and cache eligibility", ADR 0010). Every gate reads its own
  * scope from this one plan, and the stage records it with the gate's result,
  * so a shared affected-test list never silently becomes another gate's corpus.
+ * G6 has no plan entry: it records the scope of the mutation lane that ran.
  */
 import { matchesAny } from "../glob.ts";
 import { compareText } from "./forceFull.ts";
@@ -24,7 +25,6 @@ export type GateScopePlan = {
   G3: GateScope;
   G4: GateScope;
   G5: GateScope;
-  G6: GateScope;
   G7: GateScope;
   G8: GateScope;
   G9: GateScope;
@@ -170,10 +170,6 @@ export function planGateScopes(model: AffectedReceiptBlock, inputs: GateScopeInp
       ...full("G5", "the whole approved corpus and its total-percentage ratchet, irrespective of affected test scope"),
       files: [inputs.duplicationCorpus],
     },
-    G6: full(
-      "G6",
-      "G6 runs its reviewed profile's lane fresh; the change model can only broaden that lane's scope and adds no broad audit",
-    ),
     G7: full("G7", FRESH_POLICY),
     G8: full("G8", FRESH_POLICY),
     G9: full("G9", FRESH_POLICY),

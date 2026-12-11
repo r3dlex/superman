@@ -1021,7 +1021,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
 
     // 1. Non-src PR (ci.yml + test/a.test.ts): NO broadening, returns declared n/a, 0 Stryker spawns!
     const nonSrc = await executeStageG6(baseCtx);
-    expect(nonSrc.result).toEqual({ gate: "G6", status: "n/a", reason: "no changed product mutation scope" });
+    expect(nonSrc.result).toMatchObject({ gate: "G6", status: "n/a", reason: "no changed product mutation scope" });
     expect(calls).toHaveLength(0);
 
     // 2. Changed src/a.ts (line 3 added) + src/b.ts (0-mutant omitted file): candidate-only run, concurrency=4, line-2 survivor recorded (not blocking!)
@@ -2094,7 +2094,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
 
     // 1. Live repository parity check: main's real superman.ratchet.json qualityInputsHash validates byte-for-byte!
     const liveOk = await runLiveRepoG6();
-    expect(liveOk.result, JSON.stringify(liveOk.result)).toEqual({
+    expect(liveOk.result, JSON.stringify(liveOk.result)).toMatchObject({
       gate: "G6",
       status: "n/a",
       reason: "no changed product mutation scope",
@@ -8324,7 +8324,7 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
         changedFiles: [],
       }),
     );
-    expect(emptyNoRatchet.result).toEqual({ gate: "G6", status: "n/a", reason: "empty scope" });
+    expect(emptyNoRatchet.result).toMatchObject({ gate: "G6", status: "n/a", reason: "empty scope" });
 
     // 6. Nightly first-audit (`broadAudit: true`) ALSO runs single HEAD corpus (0 baseSnapCalls)!
     secondStatus = "Killed";

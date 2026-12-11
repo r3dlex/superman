@@ -931,7 +931,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
         cases: [],
       },
     };
-    await evaluateFullStageQuality({
+    const g6 = await evaluateFullStageQuality({
       root,
       stage: "pre-pr",
       baseSha: shaB,
@@ -944,6 +944,15 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
       host: host.host,
       env: cleanAffectedEnv(),
     } as unknown as StageQualityOptions);
+    // Ticket 13 AC 4: under --affected G6 keeps the scope of the lane that ran; B..M's lockfile broadened it
+    expect(g6.results[0]?.evidence).toMatchObject({
+      scope: {
+        mode: "full",
+        cache: "never",
+        reason: "the whole mutation scope: a broad audit, a ratchet refresh or a change model that broadened the lane",
+        files: ["src/a.ts"],
+      },
+    });
     const diffCalls = host.calls.filter((c) => c.program === "git" && c.args[0] === "diff");
     expect(diffCalls).toHaveLength(1);
     expect(diffCalls[0]?.args).toContain(shaB);
