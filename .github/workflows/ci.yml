@@ -329,9 +329,12 @@ jobs:
     # the same scope on the same head under the slow cap: it measures it when
     # the budget routed it here and reports n/a with its reason otherwise.
     # Whole-scope baseline refreshes measured ~35.5 min locally (~48+ min
-    # projected on Linux X64), so the 140-minute job cap (decision 68) leaves
-    # clean headroom above the 75-minute SLOW_REFRESH_STRYKER_MS deadline for
-    # setup, the 8 critical cases, and isolated replays, while changed-line
+    # projected on Linux X64), but the 94-file refresh did not fit the earlier
+    # 120-minute aggregate deadline, so ticket 50 (PR #64, `447e077`) raised the
+    # executed g6-slow refresh deadline to 135 minutes
+    # (SLOW_REFRESH_STRYKER_MS) under a 150-minute gate backstop. The
+    # 140-minute job cap (decision 68) covers that lane, for setup, the 8
+    # critical cases, and isolated replays, while changed-line
     # slow runs keep their 50-minute SLOW_LANE_STRYKER_MS deadline. A slow
     # timeout stays blocked, and a slow pass never rewrites the fast receipt.
     # The job is a required check (bootstrap.json requiredChecks).
