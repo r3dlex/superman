@@ -6,6 +6,7 @@
 import type { AffectedGlobRule, AffectedTargetKind, AffectedTypecheckProject, SupermanConfig } from "../config.ts";
 import { matchesAny } from "../glob.ts";
 import { compareText, normalizeRepoPath } from "./forceFull.ts";
+import { createRustProvider } from "./rust.ts";
 import type { AffectedProvider, AffectedProviderInput, ChangedFile, ProviderOutput, ProviderTarget } from "./types.ts";
 
 const PROVIDER_VERSION = "superman 0.0.0";
@@ -405,6 +406,7 @@ export function resolveProviders(
   const hasProjects = Boolean(config.affected?.typecheck.projects?.length);
   const available = new Map<string, AffectedProvider>([["glob", createGlobProvider()]]);
   if (hasProjects) available.set("projects", createVerifiedProjectsProvider());
+  available.set("rust", createRustProvider());
   for (const provider of extraProviders) available.set(provider.id, provider);
 
   const configured = config.affected?.providers ?? "auto";
