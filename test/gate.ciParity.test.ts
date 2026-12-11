@@ -1085,6 +1085,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       now: FIXED_NOW,
       env: {
         ...process.env,
+        // Pin the fixture's own workflow/job overrides so this is deterministic under any
+        // ambient env. buildExecutionIdentity prefers SUPERMAN_* over GITHUB_*, and CI
+        // exports real values (e.g. ".github/workflows/ci.yml" / "bootstrap (ubuntu-24.04)").
+        SUPERMAN_WORKFLOW: "ci",
+        SUPERMAN_JOB: "bootstrap",
         GITHUB_ACTIONS: "true",
         GITHUB_EVENT_NAME: "pull_request",
         GITHUB_EVENT_PATH: eventPath,
