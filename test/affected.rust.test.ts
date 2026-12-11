@@ -7,7 +7,7 @@ import { evaluateChangeModel } from "../src/affected/model.ts";
 import type { AffectedReceiptBlock, ChangedFile } from "../src/affected/types.ts";
 import type { SupermanConfig } from "../src/config.ts";
 import { configTemplate } from "../src/templates/config.ts";
-import { CORE_API_CLI_METADATA, WORKSPACE_ROOT } from "./fixtures/cargoMetadata.ts";
+import { CORE_API_CLI_METADATA, FEATURES_METADATA, WORKSPACE_ROOT } from "./fixtures/cargoMetadata.ts";
 import { cleanAffectedEnv } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
 
@@ -110,13 +110,13 @@ function workspaceDiff(changedFiles: ChangedFile[], files: readonly string[] = W
 async function affectedFor(
   recorded: string,
   changedFiles: ChangedFile[],
-  overrides: Record<string, unknown> = {},
+  options: { config?: Record<string, unknown>; files?: readonly string[] } = {},
 ): Promise<AffectedReceiptBlock> {
   const { root, env } = fakeCargoWorkspace(recorded);
   return evaluateChangeModel({
     root,
-    config: makeAffectedConfig(overrides),
-    diff: workspaceDiff(changedFiles),
+    config: makeAffectedConfig(options.config),
+    diff: workspaceDiff(changedFiles, options.files),
     host: nodeHost(),
     env,
   });
@@ -279,7 +279,7 @@ describe("rust provider: paths outside every workspace member (AC 3)", () => {
 
   test("the same unclaimed file stays in affected mode when affected.ignore covers it", async () => {
     const model = await affectedFor(CORE_API_CLI_METADATA, changed, {
-      ignore: ["docs/**", ".scratch/**", "examples/**"],
+      config: { ignore: ["docs/**", ".scratch/**", "examples/**"] },
     });
 
     expect(model.mode).toBe("affected");
@@ -370,5 +370,56 @@ describe("rust provider: missing graph evidence forces all required targets (AC 
       provider: "rust",
       reason: "provider rust failed: cargo metadata reported no resolve graph",
     });
+  });
+});
+
+describe("rust provider: member feature requests force full selection (AC 6, André: Q1)", () => {
+  const featureFiles = [
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates/api/Cargo.toml",
+    "crates/api/src/lib.rs",
+    "crates/cli/Cargo.toml",
+    "crates/cli/src/main.rs",
+    "crates/core/Cargo.toml",
+    "crates/core/src/lib.rs",
+    "vendor/extlib/Cargo.toml",
+    "vendor/extlib/src/lib.rs",
+  ];
+
+  test("members requesting non-default features of another member force full tests and typecheck", async () => {
+    const model = await affectedFor(FEATURES_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files: featureFiles,
+    });
+
+    const api =
+      "workspace member api requests non-default features of member core, so per-crate commands cannot match the full run's feature unification";
+    const cli =
+      "workspace member cli requests non-default features of member core, so per-crate commands cannot match the full run's feature unification";
+    expect(model.mode).toBe("full");
+    expect(model.forceFull).toEqual({
+      group: "unknown-ownership",
+      provider: "rust",
+      reason: api,
+      triggers: [
+        { group: "unknown-ownership", provider: "rust", reason: api },
+        { group: "unknown-ownership", provider: "rust", reason: cli },
+      ],
+    });
+    expect(model.typecheckFallback).toEqual({ reason: api, command: makeAffectedConfig().gates.typecheck });
+    expect(model.targets.map((target) => target.id)).toEqual(["rust:api", "rust:cli", "rust:core"]);
+  });
+
+  test("a change no member claims leaves the workspace refusals out: an ignored docs change stays affected", async () => {
+    const model = await affectedFor(FEATURES_METADATA, [{ path: "docs/guide.md", status: "M" }], {
+      files: [...featureFiles, "docs/guide.md"],
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.forceFull).toBeNull();
+    expect(model.targets).toEqual([]);
+    expect(model.providers).toEqual([
+      { id: "rust", version: "superman 0.0.0", precision: "package", confidence: "exact", status: "ok" },
+    ]);
   });
 });
