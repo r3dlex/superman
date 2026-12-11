@@ -7654,7 +7654,7 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     expect(existsSync(failTempRoot as string)).toBe(false);
   });
 
-  test("Fix 2: raises slow-refresh and broad headroom to 120m/135m and excludes executeFreshCriticalCases from Stryker deadlines", async () => {
+  test("Fix 2: raises slow-refresh and broad headroom to 135m/150m and excludes executeFreshCriticalCases from Stryker deadlines", async () => {
     const dir = makeDir("superman-t48-headroom-");
     const srcA = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
     writeFile(dir, "src/a.ts", srcA);
@@ -7826,19 +7826,19 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     expect(slowRefresh110m.quality?.phases).toMatchObject({ controls: 900_000, candidateRun: 6_600_000 });
     expect(slowRefresh110m.quality?.wallMs).toBe(6_600_000);
 
-    // 2. Slow-refresh 122m (> 120m = 7_200_000) fails aggregate deadline; 136m (> 135m = 8_100_000) fails job cap!
+    // 2. Slow-refresh 137m (> 135m = 8_100_000) fails aggregate deadline; 151m (> 150m = 9_000_000) fails job cap!
     critStepMs = 0;
-    runStepMs = 7_320_000;
-    const slowRefresh122m = await executeStageG6(makeSlowRefreshCtx());
-    expect(slowRefresh122m.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
-    expect(slowRefresh122m.result.reason).toContain("aggregate mutation deadline");
-    expect(slowRefresh122m.result.reason).toContain("7200000 ms");
+    runStepMs = 8_220_000;
+    const slowRefresh137m = await executeStageG6(makeSlowRefreshCtx());
+    expect(slowRefresh137m.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(slowRefresh137m.result.reason).toContain("aggregate mutation deadline");
+    expect(slowRefresh137m.result.reason).toContain("8100000 ms");
 
-    runStepMs = 8_160_000;
-    const slowRefresh136m = await executeStageG6(makeSlowRefreshCtx());
-    expect(slowRefresh136m.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
-    expect(slowRefresh136m.result.reason).toContain("exceeded job cap");
-    expect(slowRefresh136m.result.reason).toContain("8100000 ms");
+    runStepMs = 9_060_000;
+    const slowRefresh151m = await executeStageG6(makeSlowRefreshCtx());
+    expect(slowRefresh151m.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(slowRefresh151m.result.reason).toContain("exceeded job cap");
+    expect(slowRefresh151m.result.reason).toContain("9000000 ms");
 
     // 3. Standard slow lane (60m cap) with 65m spent in executeFreshCriticalCases STILL PASSES with full 60m Stryker headroom!
     critStepMs = 3_900_000; // 65 min > 60 min standard slow cap!
@@ -7853,7 +7853,7 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     expect(slowCritExcluded.result.status, slowCritExcluded.result.reason).toBe("pass");
     expect(slowCritExcluded.quality?.phases).toMatchObject({ controls: 3_900_000, candidateRun: 3_000_000 });
 
-    // 4. Nightly broad lane: 110m run + 15m criticals PASSES (old cap was 100m); 122m fails deadline (7200000); 136m fails job cap (8100000)!
+    // 4. Nightly broad lane: 110m run + 15m criticals PASSES; 137m fails deadline (8100000); 151m fails job cap (9000000)!
     const makeNightlyCtx = (): StageMutationContext =>
       makeSlowRefreshCtx({
         stage: "nightly",
@@ -7869,15 +7869,15 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     expect(broad110m.quality?.phases).toMatchObject({ controls: 900_000, candidateRun: 6_600_000 });
 
     critStepMs = 0;
-    runStepMs = 7_320_000;
-    const broad122m = await executeStageG6(makeNightlyCtx());
-    expect(broad122m.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
-    expect(broad122m.result.reason).toContain("7200000 ms");
+    runStepMs = 8_220_000;
+    const broad137m = await executeStageG6(makeNightlyCtx());
+    expect(broad137m.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(broad137m.result.reason).toContain("8100000 ms");
 
-    runStepMs = 8_160_000;
-    const broad136m = await executeStageG6(makeNightlyCtx());
-    expect(broad136m.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
-    expect(broad136m.result.reason).toContain("8100000 ms");
+    runStepMs = 9_060_000;
+    const broad151m = await executeStageG6(makeNightlyCtx());
+    expect(broad151m.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(broad151m.result.reason).toContain("9000000 ms");
   });
 
   test("Fix 3: nightly deferred/first-audit runs single whole-corpus HEAD measurement (never HEAD^1), enforces approved ratchet floor, criticals, and broad floor", async () => {
