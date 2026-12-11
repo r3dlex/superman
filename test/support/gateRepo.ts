@@ -1,0 +1,100 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { run } from "../../src/cli.ts";
+import type { SupermanConfig } from "../../src/config.ts";
+import { cleanAffectedEnv, gitIn } from "./affectedEnv.ts";
+import { nodeHost } from "./execHost.ts";
+
+const VITEST_PASS = JSON.stringify({
+  success: true,
+  numTotalTests: 1,
+  numPassedTests: 1,
+  numFailedTests: 0,
+  numPendingTests: 0,
+  numTodoTests: 0,
+});
+
+/** A real Git repository for gate runs, removed by `dispose`. */
+export type GateRepo = { cwd: string; baseSha: string; dispose: () => void };
+
+function writeRepoFiles(cwd: string, files: Record<string, string>): void {
+  for (const [rel, content] of Object.entries(files)) {
+    const full = join(cwd, rel);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, content, "utf8");
+  }
+}
+
+/**
+ * Commits `config` and `files` on `main`, then checks out `ticket/demo-13`.
+ * Fake `pnpm` (answering Vitest with one passing test) and any `extraTools`
+ * are installed untracked in `node_modules/.bin`.
+ */
+export function createGateRepo(
+  config: SupermanConfig,
+  files: Record<string, string>,
+  extraTools: Record<string, string> = {},
+): GateRepo {
+  const cwd = mkdtempSync(join(tmpdir(), "superman-change-aware-"));
+  gitIn(cwd, "init", "-b", "main");
+  writeRepoFiles(cwd, {
+    "superman.config.json": `${JSON.stringify(config, null, 2)}\n`,
+    ".gitignore": "node_modules/\n.superman-ci/\n",
+    ...files,
+  });
+  gitIn(cwd, "add", "-A");
+  gitIn(cwd, "commit", "-m", "base");
+  const baseSha = gitIn(cwd, "rev-parse", "HEAD");
+  gitIn(cwd, "checkout", "-b", "ticket/demo-13");
+  const pnpm = [
+    "#!/bin/sh",
+    'case " $* " in',
+    `  *" vitest "*) printf '%s\\n' '${VITEST_PASS}' ;;`,
+    "esac",
+    "exit 0",
+    "",
+  ].join("\n");
+  const bin = join(cwd, "node_modules", ".bin");
+  mkdirSync(bin, { recursive: true });
+  for (const [name, script] of Object.entries({ pnpm, ...extraTools })) {
+    writeFileSync(join(bin, name), script, { mode: 0o755 });
+  }
+  return { cwd, baseSha, dispose: () => rmSync(cwd, { recursive: true, force: true }) };
+}
+
+export function commitChange(cwd: string, files: Record<string, string>, removed: readonly string[] = []): void {
+  writeRepoFiles(cwd, files);
+  for (const rel of removed) gitIn(cwd, "rm", "-q", rel);
+  gitIn(cwd, "add", "-A");
+  gitIn(cwd, "commit", "-m", "change");
+}
+
+export type GateRun = {
+  code: number;
+  stderr: string;
+  receipt: Record<string, unknown> & { results: Record<string, unknown>[] };
+  recorded: string[];
+};
+
+/** Runs `superman gate <args>` through the real host, recording every spawned argv. */
+export async function runGate(
+  repo: GateRepo,
+  args: readonly string[],
+  env: Record<string, string | undefined> = {},
+): Promise<GateRun> {
+  const recorded: string[] = [];
+  const res = await run(["gate", ...args, "--base", repo.baseSha, "--receipt", ".superman-ci/receipt.json"], {
+    cwd: repo.cwd,
+    host: nodeHost(recorded),
+    env: cleanAffectedEnv(env),
+  });
+  const receipt = JSON.parse(readFileSync(join(repo.cwd, ".superman-ci/receipt.json"), "utf8"));
+  return { code: res.code, stderr: res.stderr, receipt, recorded };
+}
+
+/** The `evidence.scope` a gate result recorded. */
+export function scopeOf(run: GateRun, gate: string): unknown {
+  const result = run.receipt.results.find((entry) => entry.gate === gate);
+  return (result?.evidence as { scope?: unknown } | undefined)?.scope;
+}

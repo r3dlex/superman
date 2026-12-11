@@ -22,7 +22,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { expandChangedPaths } from "../affected/providers.ts";
+import { type GateScopePlan, planGateScopes } from "../affected/gateScopes.ts";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
 import {
   type ExecHost,
@@ -614,6 +614,7 @@ type GateDispatchContext = {
   changedFiles: string[];
   baselinePct?: number;
   baseBroadProfile?: QualityProfileRecord;
+  scopes?: GateScopePlan;
   unarmed: { rule: string; reason: string }[];
   coverage?: Record<string, unknown>;
   quality?: Record<string, unknown>;
@@ -646,20 +647,6 @@ function criticalAcceptanceArgvs(scanRoot: string, model: AffectedReceiptBlock):
   return model.criticalAcceptance.cases.map((entry) => criticalCaseArgv(scanRoot, entry));
 }
 
-function hasUncoveredChangedTestInput(
-  model: AffectedReceiptBlock,
-  selectedTests: readonly AffectedReceiptBlock["targets"][number][],
-): boolean {
-  const testCoveredFiles = new Set<string>();
-  for (const target of selectedTests) {
-    for (const file of target.files) testCoveredFiles.add(file);
-  }
-  const changedPaths = expandChangedPaths(model.changedFiles).map((touch) => touch.path);
-  return model.targets.some((target) =>
-    changedPaths.some((path) => target.files.includes(path) && !testCoveredFiles.has(path)),
-  );
-}
-
 function affectedTypecheckArgvs(model: AffectedReceiptBlock): string[][] {
   if (model.typecheckFallback) return [[...model.typecheckFallback.command]];
   const seen = new Set<string>();
@@ -670,38 +657,25 @@ function affectedTypecheckArgvs(model: AffectedReceiptBlock): string[][] {
   return argvs;
 }
 
-function affectedTestArgvs(model: AffectedReceiptBlock, fullTestArgv: readonly string[], scanRoot: string): string[][] {
-  const seen = new Set<string>();
-  const argvs: string[][] = [];
-  const hasCommandlessTarget = model.targets.some(
-    (target) => !target.commands.test?.length && !target.commands.typecheck?.length,
-  );
-  const selectedTests = model.targets.filter((target) => Boolean(target.commands.test?.length));
-  const needsFullTests =
-    model.mode !== "affected" ||
-    hasCommandlessTarget ||
-    (model.targets.length > 0 && selectedTests.length === 0) ||
-    hasUncoveredChangedTestInput(model, selectedTests);
-  if (needsFullTests) {
-    pushUniqueArgv(argvs, seen, fullTestArgv);
-  } else {
-    for (const target of selectedTests) pushUniqueArgv(argvs, seen, target.commands.test as string[]);
-  }
-  for (const criticalArgv of criticalAcceptanceArgvs(scanRoot, model)) pushUniqueArgv(argvs, seen, criticalArgv);
-  return argvs;
+function stageTestArgv(options: StageQualityOptions): readonly string[] {
+  const baseTestArgv = options.testArgv ?? ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"];
+  return options.stage === "nightly" && !baseTestArgv.includes("--no-cache")
+    ? [...baseTestArgv, "--no-cache"]
+    : baseTestArgv;
 }
 
-function affectedDirectCommands(
-  model: AffectedReceiptBlock | undefined,
-  fullTestArgv: readonly string[],
-  scanRoot: string,
-): {
+function affectedDirectCommands(d: GateDispatchContext): {
   typecheckArgvs?: string[][];
   testArgvs?: string[][];
 } {
-  if (!model) return {};
+  const model = d.options.affectedModel;
+  if (!model || !d.scopes) return {};
   const typecheckArgvs = model.mode === "affected" ? affectedTypecheckArgvs(model) : [];
-  const testArgvs = affectedTestArgvs(model, fullTestArgv, scanRoot);
+  const seen = new Set<string>();
+  const testArgvs: string[][] = [];
+  for (const argv of [...(d.scopes.G2.tests.argvs ?? []), ...criticalAcceptanceArgvs(d.scanRoot, model)]) {
+    pushUniqueArgv(testArgvs, seen, argv);
+  }
   return {
     ...(typecheckArgvs.length ? { typecheckArgvs } : {}),
     ...(testArgvs.length ? { testArgvs } : {}),
@@ -713,12 +687,8 @@ function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): Direct
     ? d.candidateFiles
     : d.candidateFiles.filter((f) => matchesAny(d.policy.mutation.scope, f));
   const tests = d.candidateFiles.filter((f) => f.startsWith("test/") && /\.test\.[cm]?[jt]sx?$/u.test(f));
-  const baseTestArgv = d.options.testArgv ?? ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"];
-  const testArgv =
-    d.options.stage === "nightly" && !baseTestArgv.includes("--no-cache")
-      ? [...baseTestArgv, "--no-cache"]
-      : baseTestArgv;
-  const affectedCmds = affectedDirectCommands(d.options.affectedModel, testArgv, d.scanRoot);
+  const testArgv = stageTestArgv(d.options);
+  const affectedCmds = affectedDirectCommands(d);
   return {
     root: d.options.root,
     scanRoot: d.scanRoot,
@@ -1213,8 +1183,12 @@ const STAGE_HANDLERS: Record<string, (d: GateDispatchContext) => Promise<Receipt
 };
 
 async function dispatchSingleGate(gate: string, d: GateDispatchContext): Promise<ReceiptResultInput> {
-  if (Object.hasOwn(STAGE_HANDLERS, gate)) return STAGE_HANDLERS[gate](d);
-  return { gate, status: "fail", kind: "policy-refusal", reason: `unsupported gate ${gate}` };
+  if (!Object.hasOwn(STAGE_HANDLERS, gate)) {
+    return { gate, status: "fail", kind: "policy-refusal", reason: `unsupported gate ${gate}` };
+  }
+  const result = await STAGE_HANDLERS[gate](d);
+  const scope = d.scopes?.[gate as keyof GateScopePlan];
+  return scope && typeof result.evidence !== "string" ? { ...result, evidence: { ...result.evidence, scope } } : result;
 }
 
 export function buildExecutionIdentity(
@@ -1754,6 +1728,9 @@ async function executePreparedStage(params: {
     changedFiles: trees.changedFiles,
     baselinePct: baseRatchet.baselinePct,
     baseBroadProfile: baseRatchet.broadProfile,
+    ...(options.affectedModel
+      ? { scopes: planGateScopes(options.affectedModel, { fullTestArgv: stageTestArgv(options) }) }
+      : {}),
     unarmed: [],
     tempDirs,
   };
