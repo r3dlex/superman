@@ -130,6 +130,7 @@ const FORCE_FULL_BROADEN_REASON: Partial<Record<ForceFullGroup, string>> = {
   "provider-global": "policy-change",
   "configured-force-full": "policy-change",
   "unknown-ownership": "unknown-impact",
+  unclaimed: "unknown-impact",
   "shallow-clone": "unknown-impact",
   "provider-error": "unknown-impact",
   "safety-ledger": "unknown-impact",

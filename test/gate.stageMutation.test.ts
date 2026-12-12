@@ -1908,18 +1908,12 @@ test("AC 3 (ticket 13): the risk-affected lane mutates whole enclosing files unl
 });
 
 /**
- * The change model's unknown-ownership force-full record for the stage context. A spread, not a
- * literal property, so the replay on base faf8a03 (whose context lacks the field) runs and fails by
- * assertion rather than by an excess-property type error.
+ * The change model's force-full record for the stage context. A spread, not a literal property, so the
+ * replay on base (whose context lacks the field) runs and fails by assertion rather than by an
+ * excess-property type error.
  */
-function forcedFull(reason: string) {
-  return {
-    affectedForceFull: {
-      group: "unknown-ownership" as const,
-      reason,
-      triggers: [{ group: "unknown-ownership" as const, reason }],
-    },
-  };
+function forcedFull(reason: string, group: "unknown-ownership" | "unclaimed" = "unknown-ownership") {
+  return { affectedForceFull: { group, reason, triggers: [{ group, reason }] } };
 }
 
 test("AC 3 (ticket 13): a change-model force-full trigger broadens the risk-affected lane to every existing file", async () => {
@@ -1931,6 +1925,22 @@ test("AC 3 (ticket 13): a change-model force-full trigger broadens the risk-affe
       baseFiles: TWO_SOURCES,
       candidateFiles: TWO_SOURCES,
       ...forcedFull("README.md has no owner"),
+    }),
+  );
+
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  expect(new Set(mutateValues(calls))).toEqual(new Set(["src/a.ts,src/b.ts"]));
+});
+
+test("AC 3 (ticket 13): a change no provider claims is unknown impact, so its force-full trigger broadens the risk-affected lane like unknown ownership", async () => {
+  const dir = twoSourceRepo();
+  const { host, calls } = makeHost(dir);
+
+  const outcome = await executeStageG6(
+    makeCtx(dir, host, {
+      baseFiles: TWO_SOURCES,
+      candidateFiles: TWO_SOURCES,
+      ...forcedFull("src/a.ts is claimed by no provider", "unclaimed"),
     }),
   );
 
