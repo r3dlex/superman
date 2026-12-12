@@ -11,7 +11,13 @@ import { posix } from "node:path";
 import { execText } from "../exec.ts";
 import { expandChangedPaths, repositoryFiles, tagSuffix } from "./changedPaths.ts";
 import { type FeatureNode, type FeaturePackage, featureTriggers } from "./rustFeatures.ts";
-import type { AffectedProvider, AffectedProviderInput, ProviderOutput, ProviderTarget } from "./types.ts";
+import type {
+  AffectedProvider,
+  AffectedProviderInput,
+  ProviderForceFullTrigger,
+  ProviderOutput,
+  ProviderTarget,
+} from "./types.ts";
 
 /**
  * The graph evidence: the argv the provider runs and the reason a verified
@@ -26,16 +32,13 @@ type Crate = { id: string; name: string; spec: string; dir: string; files: strin
 
 type Dependent = { id: string; kinds: string[] };
 
-/** A conservative refusal: workspace evidence the per-crate commands cannot honour (spec §5.7). */
-type Refusal = { reason: string; file?: string };
-
 type CargoGraph = {
   crates: Crate[];
   names: Map<string, string>;
   packages: Map<string, CargoPackage>;
   nodes: Map<string, FeatureNode>;
   dependents: Map<string, Dependent[]>;
-  refusals: Refusal[];
+  triggers: ProviderForceFullTrigger[];
 };
 
 type CargoPackage = Omit<FeaturePackage, "targets"> & {
@@ -55,7 +58,7 @@ type CargoMetadata = {
  * A member's build script forces full selection: it may read any file or
  * environment input, and cargo metadata cannot show which.
  */
-function buildScriptRefusals(pkg: CargoPackage, workspaceRoot: string): Refusal[] {
+function buildScriptTriggers(pkg: CargoPackage, workspaceRoot: string): ProviderForceFullTrigger[] {
   return pkg.targets
     .filter((target) => target.kind.includes("custom-build"))
     .map((target) => ({
@@ -81,7 +84,7 @@ const INPUT_FREE_PROC_MACROS: readonly string[] = ["serde_derive", "thiserror-im
  * may read any file or environment input. A crates.io macro on the reviewed
  * input-free list is the one exception.
  */
-function procMacroRefusals(pkg: CargoPackage, member: boolean, workspaceRoot: string): Refusal[] {
+function procMacroTriggers(pkg: CargoPackage, member: boolean, workspaceRoot: string): ProviderForceFullTrigger[] {
   return pkg.targets
     .filter((target) => target.kind.includes("proc-macro"))
     .flatMap((target) => {
@@ -127,10 +130,10 @@ function parseCargoGraph(stdout: string): CargoGraph {
     packages,
     nodes: new Map(metadata.resolve.nodes.map((node) => [node.id, node])),
     dependents,
-    refusals: [
-      ...members.flatMap((pkg) => buildScriptRefusals(pkg, metadata.workspace_root)),
+    triggers: [
+      ...members.flatMap((pkg) => buildScriptTriggers(pkg, metadata.workspace_root)),
       ...metadata.packages.flatMap((pkg) =>
-        procMacroRefusals(pkg, metadata.workspace_members.includes(pkg.id), metadata.workspace_root),
+        procMacroTriggers(pkg, metadata.workspace_members.includes(pkg.id), metadata.workspace_root),
       ),
     ],
   };
@@ -169,10 +172,13 @@ function hiddenInputs(file: string, owner: Crate, crates: readonly Crate[], sour
     });
 }
 
-async function hiddenInputRefusals(input: AffectedProviderInput, crates: readonly Crate[]): Promise<Refusal[]> {
+async function hiddenInputTriggers(
+  input: AffectedProviderInput,
+  crates: readonly Crate[],
+): Promise<ProviderForceFullTrigger[]> {
   // A staged diff reads the index, whose blobs `git show :<path>` names with the empty revision.
   const revision = input.repo.staged ? "" : input.head;
-  const refusals: Refusal[] = [];
+  const triggers: ProviderForceFullTrigger[] = [];
   // One blob at a time: a workspace of thousands of sources must not spawn thousands of git processes at once.
   for (const file of input.repo.candidateFiles.filter((path) => path.endsWith(".rs"))) {
     const owner = ownerOf(file, crates);
@@ -180,10 +186,10 @@ async function hiddenInputRefusals(input: AffectedProviderInput, crates: readonl
     const source = await input.repo.readBlob(revision, file);
     if (source === undefined) throw new Error(`cannot read ${file} to scan its inputs`);
     for (const arg of hiddenInputs(file, owner, crates, source)) {
-      refusals.push({ file, reason: `${file} reads ${arg}, which is not a literal path inside crate ${owner.name}` });
+      triggers.push({ file, reason: `${file} reads ${arg}, which is not a literal path inside crate ${owner.name}` });
     }
   }
-  return refusals;
+  return triggers;
 }
 
 /** The owner crate and every reverse dependent reached from it, each with the chain of crates that reached it. */
@@ -220,17 +226,21 @@ const WORKSPACE_FLAGS: readonly string[] = ["--workspace", "--all"];
  * a cargo gate running another subcommand, or passing a flag a per-crate run
  * cannot reproduce (features, package selection, test arguments), forces full.
  */
-function gateFlags(name: string, gate: readonly string[], sub: string): { flags: string[]; refusals: Refusal[] } {
-  if (gate[0] !== "cargo") return { flags: [], refusals: [] };
+function gateFlags(
+  name: string,
+  gate: readonly string[],
+  sub: string,
+): { flags: string[]; triggers: ProviderForceFullTrigger[] } {
+  if (gate[0] !== "cargo") return { flags: [], triggers: [] };
   const cannot = (what: string) => [
     { reason: `the configured full ${name} command ${what}, which a per-crate cargo ${sub} cannot reproduce` },
   ];
-  if (gate[1] !== sub) return { flags: [], refusals: cannot(`runs cargo ${gate[1]}`) };
+  if (gate[1] !== sub) return { flags: [], triggers: cannot(`runs cargo ${gate[1]}`) };
   const flags = gate.slice(2).filter((flag) => !WORKSPACE_FLAGS.includes(flag));
   const foreign = flags.filter(
     (flag) => !CARRIED_FLAGS.includes(flag) && !CARRIED_FLAG_PREFIXES.some((prefix) => flag.startsWith(prefix)),
   );
-  return { flags, refusals: foreign.flatMap((flag) => cannot(`passes ${flag}`)) };
+  return { flags, triggers: foreign.flatMap((flag) => cannot(`passes ${flag}`)) };
 }
 
 /** A cargo run in the repository root; a failing run throws, which the model records as a provider error. */
@@ -285,15 +295,15 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
     confidence: "exact",
     typecheckGraph: { status: "verified", reason: CARGO_METADATA },
     toolVersion,
-    // Workspace-wide refusals bind only a change some member claims.
-    forceFull:
+    // Workspace-wide force-full triggers bind only a change some member claims.
+    forceFullTriggers:
       claimed.length > 0
         ? [
-            ...graph.refusals,
+            ...graph.triggers,
             ...[...selected.keys()].flatMap((id) => featureTriggers(id, graph.packages, graph.nodes)),
-            ...testGate.refusals,
-            ...checkGate.refusals,
-            ...(await hiddenInputRefusals(input, graph.crates)),
+            ...testGate.triggers,
+            ...checkGate.triggers,
+            ...(await hiddenInputTriggers(input, graph.crates)),
           ]
         : [],
   };

@@ -12,6 +12,8 @@
  * changing a `Cargo.toml` or `Cargo.lock`, and either forces full on its own.
  */
 
+import type { ProviderForceFullTrigger } from "./types.ts";
+
 /** A dependency as its manifest declares it; `kind` is null for a normal dependency. */
 type ManifestDependency = {
   name: string;
@@ -114,7 +116,7 @@ export function featureTriggers(
   root: string,
   packages: ReadonlyMap<string, FeaturePackage>,
   nodes: ReadonlyMap<string, FeatureNode>,
-): { reason: string }[] {
+): ProviderForceFullTrigger[] {
   const pkg = (id: string) => packages.get(id) as FeaturePackage;
   const node = (id: string) => nodes.get(id) as FeatureNode;
   const facts = closure(root, pkg, node);
@@ -123,7 +125,7 @@ export function featureTriggers(
   return [...new Set(visits.map((fact) => fact.id))].flatMap((id) => {
     const reached = `${pkg(id).name}@${pkg(id).version}`;
     const narrowed = Object.keys(pkg(id).features).filter((name) => facts.has(`feature\n${id}\n${name}`));
-    const triggers: { reason: string }[] = [];
+    const triggers: ProviderForceFullTrigger[] = [];
     if (
       pkg(id)
         .targets.flatMap((target) => target.kind)
