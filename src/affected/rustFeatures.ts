@@ -57,6 +57,22 @@ function factKey(fact: Fact): string {
   return fact.kind === "visit" ? `visit\n${fact.id}\n${fact.host}` : `feature\n${fact.id}\n${fact.feature}`;
 }
 
+/** Lookups by package id: every id the resolve graph names has a package and a node. */
+export function lookups(graph: ResolvedGraph): {
+  pkg: (id: string) => FeaturePackage;
+  node: (id: string) => FeatureNode;
+} {
+  return {
+    pkg: (id) => graph.packages.get(id) as FeaturePackage,
+    node: (id) => graph.nodes.get(id) as FeatureNode,
+  };
+}
+
+/** A package's `name@version` spec, which names it in a cargo command and a reason. */
+export function specOf(pkg: Pick<FeaturePackage, "name" | "version">): string {
+  return `${pkg.name}@${pkg.version}`;
+}
+
 /** Whether a package's library is a proc macro, which cargo builds, with its dependencies, for the host. */
 export function isProcMacro(pkg: Pick<FeaturePackage, "targets">): boolean {
   return pkg.targets.some((target) => target.kind.includes("proc-macro"));
@@ -76,8 +92,7 @@ function built(root: string, from: string, kind: string | null): boolean {
  * features it enables on them, as a least fixpoint over the resolve graph.
  */
 function closure(root: string, graph: ResolvedGraph): Map<string, Fact> {
-  const pkg = (id: string) => graph.packages.get(id) as FeaturePackage;
-  const node = (id: string) => graph.nodes.get(id) as FeatureNode;
+  const { pkg, node } = lookups(graph);
   // A declaration reaches the resolved dependency of its extern name through an edge of its own kind.
   const requests = (from: string, dep: ManifestDependency, features: readonly string[]): Fact[] =>
     node(from)
@@ -128,13 +143,12 @@ function closure(root: string, graph: ResolvedGraph): Map<string, Fact> {
  * whose activation this check does not model, forces full.
  */
 export function featureTriggers(root: string, graph: ResolvedGraph): ProviderForceFullTrigger[] {
-  const pkg = (id: string) => graph.packages.get(id) as FeaturePackage;
-  const node = (id: string) => graph.nodes.get(id) as FeatureNode;
+  const { pkg, node } = lookups(graph);
   const facts = closure(root, graph);
   const visits = [...facts.values()].filter((fact) => fact.kind === "visit");
-  const run = `the per-crate run of ${pkg(root).name}@${pkg(root).version}`;
+  const run = `the per-crate run of ${specOf(pkg(root))}`;
   return [...new Set(visits.map((fact) => fact.id))].flatMap((id) => {
-    const reached = `${pkg(id).name}@${pkg(id).version}`;
+    const reached = specOf(pkg(id));
     const narrowed = Object.keys(pkg(id).features).filter((feature) =>
       facts.has(factKey({ kind: "feature", id, feature })),
     );
