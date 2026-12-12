@@ -1,5 +1,7 @@
 Before a chore, change request or bugfix, follow its flow in WORKFLOW.md.
 
+Write code that carries no prose comment: put meaning in names and tests, a domain term in GLOSSARY.md, a decision or workaround in an ADR.
+
 ## Agent skills
 
 ### Issue tracker
