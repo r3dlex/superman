@@ -57,6 +57,11 @@ function factKey(fact: Fact): string {
   return fact.kind === "visit" ? `visit\n${fact.id}\n${fact.host}` : `feature\n${fact.id}\n${fact.feature}`;
 }
 
+/** Whether a package's library is a proc macro, which cargo builds, with its dependencies, for the host. */
+export function isProcMacro(pkg: Pick<FeaturePackage, "targets">): boolean {
+  return pkg.targets.some((target) => target.kind.includes("proc-macro"));
+}
+
 function list(names: readonly string[]): string {
   return names.join(", ");
 }
@@ -135,11 +140,7 @@ export function featureTriggers(root: string, graph: ResolvedGraph): ProviderFor
     );
     const workspace = node(id).features;
     const triggers: ProviderForceFullTrigger[] = [];
-    if (
-      pkg(id)
-        .targets.flatMap((target) => target.kind)
-        .includes("proc-macro")
-    ) {
+    if (isProcMacro(pkg(id))) {
       triggers.push({
         reason: `${run} reaches the proc macro ${reached}, whose host build this check cannot evaluate`,
       });
