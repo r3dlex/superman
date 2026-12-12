@@ -85,6 +85,11 @@ function cacheFor(model: AffectedReceiptBlock, gate: keyof GateScopePlan | "crit
   return cacheReuseAllowed && !freshOnlyGates.includes(gate) ? "eligible" : "never";
 }
 
+/** A gate that checks fresh policy, integrity, trace or replay evidence: test selection never narrows it. */
+export function freshPolicyScope(model: AffectedReceiptBlock, gate: "G4" | "G7" | "G8" | "G9"): FullScope {
+  return { mode: "full", cache: cacheFor(model, gate), reason: FRESH_POLICY };
+}
+
 function forcedReason(model: AffectedReceiptBlock): string | undefined {
   return model.forceFull ? `change model forced full selection: ${model.forceFull.reason}` : undefined;
 }
@@ -191,7 +196,7 @@ export function planGateScopes(model: AffectedReceiptBlock, inputs: GateScopeInp
       },
     },
     G3: wholeCheck("G3", "knip checks the whole repository"),
-    G4: wholeCheck("G4", FRESH_POLICY),
+    G4: freshPolicyScope(model, "G4"),
     G5: {
       ...wholeCheck(
         "G5",
@@ -199,9 +204,9 @@ export function planGateScopes(model: AffectedReceiptBlock, inputs: GateScopeInp
       ),
       files: [inputs.duplicationCorpus],
     },
-    G7: wholeCheck("G7", FRESH_POLICY),
-    G8: wholeCheck("G8", FRESH_POLICY),
-    G9: wholeCheck("G9", FRESH_POLICY),
+    G7: freshPolicyScope(model, "G7"),
+    G8: freshPolicyScope(model, "G8"),
+    G9: freshPolicyScope(model, "G9"),
     G10: wholeCheck(
       "G10",
       "Biome's rule and import-cycle graph is not proven complete for a narrower set; the whole repository is checked",
