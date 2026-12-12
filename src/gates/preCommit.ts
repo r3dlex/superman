@@ -121,17 +121,27 @@ function testToolOptions(options: PreCommitOptions): PreCommitOptions {
 }
 
 /** Run every test argv in turn; the first failure, or else the last pass, is the outcome. */
-async function testRun(
+/** Runs each command in turn: the first that fails is the outcome, else the last; none ran is undefined. */
+async function runInTurn(
+  root: string,
+  commands: readonly (readonly string[])[],
+  options: PreCommitOptions,
+  started: number,
+  now: () => Date,
+): Promise<ToolRun | undefined> {
+  const runs: ToolRun[] = [];
+  for (const argv of commands) runs.push(await tool(root, argv, options, started, now));
+  return runs.find((run) => run.error || run.status !== 0) ?? runs.at(-1);
+}
+
+function testRun(
   root: string,
   commands: string[][],
   options: PreCommitOptions,
   started: number,
   now: () => Date,
 ): Promise<ToolRun | undefined> {
-  const testOptions = testToolOptions(options);
-  const runs: ToolRun[] = [];
-  for (const argv of commands) runs.push(await tool(root, argv, testOptions, started, now));
-  return runs.find((run) => run.error || run.status !== 0) ?? runs.at(-1);
+  return runInTurn(root, commands, testToolOptions(options), started, now);
 }
 
 function failure(toolRun: ToolRun): string {
@@ -591,7 +601,7 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
 
   const [archgateRun, typecheckRun, lintRun, testsRun, knipRun, duplicationRun] = await Promise.all([
     tool(root, archgate, options, started, now),
-    tool(root, typecheckArgvs(config.gates.typecheck)[0] as string[], options, started, now),
+    runInTurn(root, typecheckArgvs(config.gates.typecheck), options, started, now),
     scope.changed.length ? tool(root, lint, options, started, now) : Promise.resolve(undefined),
     testRun(root, tests, options, started, now),
     knip ? tool(root, knip, options, started, now) : Promise.resolve(undefined),
@@ -600,7 +610,8 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
 
   const checks: Check[] = [
     fromTool("G1", archgateRun),
-    fromTool("G2 typecheck", typecheckRun),
+    // The configured typecheck holds at least one argv (schema minItems), so a run is always there.
+    fromTool("G2 typecheck", typecheckRun as ToolRun),
     testsRun ? fromTool("G2 tests", testsRun) : skipped("G2 tests", "no staged test targets"),
     knipRun ? fromTool("G3", knipRun) : skipped("G3", "disabled in config"),
     preflight.mode === "pass"

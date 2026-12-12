@@ -13,7 +13,7 @@ afterEach(() => {
 });
 
 type GateSpec = {
-  typecheck?: string[];
+  typecheck?: string[] | string[][];
   lint?: string[];
   lintStaged?: string[];
   test?: string[];
@@ -195,6 +195,42 @@ test("the first failing test command is the gate outcome", async () => {
   stage(cwd, "src/a.ts");
   const result = await preCommit(cwd, { host: nodeHost() });
   expect(result.code).toBe(1);
+});
+
+test("a typecheck configured as a list runs every command, and the first failing one is the typecheck outcome", async () => {
+  const gates = (typecheck: string[][]): GateSpec => ({
+    typecheck,
+    lint: ["node", "tools/fake.mjs", "lint"],
+    lintStaged: ["node", "tools/fake.mjs", "lint", "--staged"],
+    test: ["node", "tools/fake.mjs", "test"],
+    testRelated: ["node", "tools/fake.mjs", "testRelated"],
+    knip: { enabled: false },
+    jscpd: { enabled: false },
+    archgate: { strict: false },
+  });
+  const failing = fixture({
+    branch: "ticket/demo-01",
+    gates: gates([
+      ["node", "tools/fake.mjs", "typecheck", "core"],
+      ["node", "-e", "process.stdout.write('TS2322 in app'); process.exit(2)"],
+    ]),
+  });
+  writeFileSync(join(failing.cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(failing.cwd, "src/a.ts");
+  const failed = await preCommit(failing.cwd, { host: nodeHost() });
+  expect(failed.code).toBe(1);
+  expect(failed.stderr).toContain("TS2322 in app");
+
+  const passing = fixture({
+    branch: "ticket/demo-01",
+    gates: gates([
+      ["node", "tools/fake.mjs", "typecheck", "core"],
+      ["node", "tools/fake.mjs", "typecheck", "app"],
+    ]),
+  });
+  writeFileSync(join(passing.cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(passing.cwd, "src/a.ts");
+  expect((await preCommit(passing.cwd, { host: nodeHost() })).code).toBe(0);
 });
 
 test("a failing related-test command is still a gate failure", async () => {
