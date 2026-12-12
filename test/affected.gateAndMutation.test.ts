@@ -920,7 +920,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
       scope: {
         mode: "full",
         cache: "never",
-        reason: "the whole mutation scope: a broad audit, a ratchet refresh or a change model that broadened the lane",
+        reason: "the risk-affected selection broadened to the whole declared mutation scope: dependency-change",
         files: ["src/a.ts"],
       },
     });

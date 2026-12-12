@@ -166,8 +166,7 @@ describe("cached-pass reuse seam (ticket 13 AC 9)", () => {
         scope: {
           mode: "full",
           cache: "never",
-          reason:
-            "the whole mutation scope: a broad audit, a ratchet refresh or a change model that broadened the lane",
+          reason: "the risk-affected selection broadened to the whole declared mutation scope: unknown-impact",
           files: ["src/a.ts", "src/b.ts"],
         },
       },

@@ -30,6 +30,8 @@ export type MutationConsumerOptions = {
   addedLinesByFile?: Record<string, number[]>;
   sourceByFile?: Record<string, string>;
   functionNarrowingProof?: { proved: boolean; reason?: string };
+  /** Why the caller already measures the whole scope (G6's ratchet tightening); it broadens like a force-full trigger. */
+  broadenedBy?: string;
 };
 
 export type MutationChangeSelection = {
@@ -312,6 +314,7 @@ export function selectMutationFromChangeModel(
     acc.broadenedReasons.add(reason);
     acc.selectionReasons.add(`change-model force-full (${trigger.group}: ${trigger.reason})`);
   }
+  if (options.broadenedBy) acc.broadenedReasons.add(options.broadenedBy);
   for (const touch of expandChangedPaths(model.changedFiles)) applyTouch(touch.path, options, acc);
 
   const broadened = acc.broadenedReasons.size > 0;

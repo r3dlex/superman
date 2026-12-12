@@ -60,7 +60,14 @@ import {
   runG11Trivy,
   runG12Wiki,
 } from "./directGates.ts";
-import { type CachedPassLookup, type G2Scopes, type GateScopePlan, g2Commands, planGateScopes } from "./gateScopes.ts";
+import {
+  type CachedPassLookup,
+  type G2Scopes,
+  type GateScopePlan,
+  g2Commands,
+  planGateScopes,
+  withScope,
+} from "./gateScopes.ts";
 import { evaluateFullCorpusDuplication } from "./jscpd.ts";
 import { type CriticalCaseSpec, criticalCaseArgv } from "./mutation.ts";
 import {
@@ -1180,7 +1187,7 @@ async function runPlannedGate<G extends keyof GateScopePlan>(
 ): Promise<ReceiptResultInput> {
   const scope = d.scopes?.[gate];
   const result = cachedPassResult(gate, scope, d.options.cachedPasses) ?? (await PLANNED_HANDLERS[gate](d, scope));
-  return scope ? { ...result, evidence: { ...asObject(result.evidence), scope } } : result;
+  return scope ? withScope(result, scope) : result;
 }
 
 /** G6 is unplanned: its handler records the scope of the mutation lane that ran. */

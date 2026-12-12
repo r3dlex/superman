@@ -9,8 +9,10 @@ import { compareText } from "../affected/forceFull.ts";
 import { expandChangedPaths } from "../affected/providers.ts";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
 import { matchesAny } from "../glob.ts";
+import { asObject } from "../json.ts";
+import type { ReceiptResultInput } from "../receipt.ts";
 
-type GateScope = {
+export type GateScope = {
   mode: "affected" | "full";
   cache: "eligible" | "never";
   reason: string;
@@ -91,13 +93,13 @@ export function g2Commands(scopes: G2Scopes): { typecheckArgvs: string[][]; test
   };
 }
 
-function cacheFor(model: AffectedReceiptBlock, gate: keyof GateScopePlan | "critical-acceptance"): GateScope["cache"] {
+function cacheFor(model: AffectedReceiptBlock, gate: string): GateScope["cache"] {
   const { cacheReuseAllowed, freshOnlyGates } = model.execution;
   return cacheReuseAllowed && !freshOnlyGates.includes(gate) ? "eligible" : "never";
 }
 
 /** A gate that checks fresh policy, integrity, trace or replay evidence: test selection never narrows it. */
-export function freshPolicyScope(model: AffectedReceiptBlock, gate: "G4" | "G7" | "G8" | "G9"): FullScope {
+export function freshPolicyScope(model: AffectedReceiptBlock, gate: string): FullScope {
   return { mode: "full", cache: cacheFor(model, gate), reason: FRESH_POLICY };
 }
 
@@ -231,4 +233,9 @@ export function planGateScopes(model: AffectedReceiptBlock, inputs: GateScopeInp
       files: knowledgeInputs(model),
     },
   };
+}
+
+/** Records the scope that governed a gate run (G2's per part) in its result's evidence, beside what the gate recorded itself. */
+export function withScope(result: ReceiptResultInput, scope: GateScope | G2Scopes): ReceiptResultInput {
+  return { ...result, evidence: { ...asObject(result.evidence), scope } };
 }

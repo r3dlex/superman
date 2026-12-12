@@ -3814,6 +3814,13 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     );
     expect(tightNewPass.result.status, tightNewPass.result.reason).toBe("pass");
     expect(tightNewPass.quality).toMatchObject({ ratchetTightening: { mutationScore: 100 } });
+    expect(tightNewPass.result.evidence).toMatchObject({
+      scope: {
+        mode: "full",
+        reason:
+          "the reviewed pull-request lane measures the candidate's changed lines and new files, and ratchet tightening the whole declared mutation scope",
+      },
+    });
 
     // Empty whole-scope when pullRequestScope matches lib/x.ts but mutationPolicy.scope is src/**/*.ts
     writeFile(dir, "lib/x.ts", srcA);
@@ -3978,6 +3985,12 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     );
     expect(riskRes.result.status, riskRes.result.reason).toBe("pass");
     expect(riskRes.quality).toMatchObject({ ratchetTightening: { mutationScore: 100 } });
+    expect(riskRes.result.evidence).toMatchObject({
+      scope: {
+        mode: "full",
+        reason: "the risk-affected selection broadened to the whole declared mutation scope: ratchet-tightening",
+      },
+    });
   });
 
   test("Review B1–B4, producer alignments, and exec/directGates/gateRunner/stageQuality mutant hotspots", async () => {
@@ -6537,6 +6550,9 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       mode: "proposed",
     });
     expect(whole21.result.survivors).toHaveLength(20);
+    expect(whole21.result.evidence).toMatchObject({
+      scope: { mode: "full", reason: "the corpus lane: a baseline refresh measures the whole declared mutation scope" },
+    });
     // Exact score === floor === 100 tightening passes (1844)
     const tightExact0 = await runWholeWith({
       filesMap: { "src/a.ts": [mkKilled(1, 2)] },
@@ -6544,6 +6560,9 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       mode: "tightening",
     });
     expect(tightExact0.result.status, tightExact0.result.reason).toBe("pass");
+    expect(tightExact0.result.evidence).toMatchObject({
+      scope: { mode: "full", reason: "ratchet tightening measures the whole declared mutation scope" },
+    });
     rmSync(join(dir, ".superman/ci/critical-campaign.json"), { force: true });
 
     // 4b: 1877, 1883, 1919: changed-hunks + tightening on BOTH normal AND slow lane (scopeDry=150, fullDry=250 -> dryRun=400, score===floor===100)
@@ -8423,6 +8442,9 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     );
     expect(broadFloorPass.result.status, broadFloorPass.result.reason).toBe("pass");
     expect(broadFloorPass.quality?.phases).toMatchObject({ startup: 150, reporting: 75 });
+    expect(broadFloorPass.result.evidence).toMatchObject({
+      scope: { mode: "full", reason: "the corpus lane: the nightly run measures the whole declared mutation scope" },
+    });
     expect(baseSnapCalls).toBe(0);
 
     // 7c. Nightly deferred without tightening does NOT emit quality.ratchetTightening
@@ -8443,6 +8465,9 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     );
     expect(ciBroadChangedHunks.result.status, ciBroadChangedHunks.result.reason).toBe("pass");
     expect(ciBroadChangedHunks.quality).toMatchObject({ lane: "broad" });
+    expect(ciBroadChangedHunks.result.evidence).toMatchObject({
+      scope: { mode: "full", reason: "the broad audit measures the whole declared mutation scope" },
+    });
 
     // 8. PR risk-affected STILL calls materializeBaseSnapshot for base vs candidate comparison, and fails closed if base snapshot misses a source file!
     baseSnapCalls = 0;

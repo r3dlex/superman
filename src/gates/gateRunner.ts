@@ -24,7 +24,7 @@ import {
 } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { isRegularFileMode, lsTreeEntries, type TreeObjectEntry } from "./effectiveConfig.ts";
-import { type CachedPassLookup, freshPolicyScope } from "./gateScopes.ts";
+import { type CachedPassLookup, freshPolicyScope, withScope } from "./gateScopes.ts";
 import { validatePolicyInventories } from "./inventories.ts";
 import { type BranchClassification, classifyBranch, evaluatePathPolicy, type PathPolicyResult } from "./pathPolicy.ts";
 import { runBehaviorReplay, runRefactorReplay } from "./replay.ts";
@@ -658,18 +658,9 @@ async function evaluatePolicyOnly(
   return runG9(root, config, identity, policy, resolution, options, target);
 }
 
-/**
- * Under --affected, a scoped G4/G8/G9 run records each result's planned scope, as the full stage does.
- * Policy results carry no evidence of their own.
- */
+/** Under --affected, a scoped G4/G8/G9 run records each result's planned scope, as the full stage does. */
 function withFreshPolicyScopes(res: Evaluation, model: AffectedReceiptBlock): Evaluation {
-  return {
-    ...res,
-    results: res.results.map((result) => ({
-      ...result,
-      evidence: { scope: freshPolicyScope(model, result.gate as "G4" | "G8" | "G9") },
-    })),
-  };
+  return { ...res, results: res.results.map((result) => withScope(result, freshPolicyScope(model, result.gate))) };
 }
 
 async function evaluateRequestedGate(

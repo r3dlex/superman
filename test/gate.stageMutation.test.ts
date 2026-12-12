@@ -1979,8 +1979,7 @@ test("AC 4 (ticket 13): G6 records the scope of the lane that ran, never a blank
     executeStageG6(
       makeCtx(dir, makeHost(dir).host, { baseFiles: TWO_SOURCES, candidateFiles: TWO_SOURCES, ...overrides }),
     );
-  const risk = "the change model's risk-affected selection: whole enclosing files of changed and mapped sources";
-  const whole = "the whole mutation scope: a broad audit, a ratchet refresh or a change model that broadened the lane";
+  const risk = "the risk-affected selection: whole enclosing files of changed and mapped sources";
 
   const narrow = await run({});
   expect(narrow.result.evidence).toEqual({
@@ -1993,13 +1992,23 @@ test("AC 4 (ticket 13): G6 records the scope of the lane that ran, never a blank
 
   const forced = await run({ changedFiles: ["src/a.ts"], ...forcedFull("x") });
   expect(forced.result.evidence).toEqual({
-    scope: { mode: "full", cache: "never", reason: whole, files: ["src/a.ts", "src/b.ts"] },
+    scope: {
+      mode: "full",
+      cache: "never",
+      reason: "the risk-affected selection broadened to the whole declared mutation scope: unknown-impact",
+      files: ["src/a.ts", "src/b.ts"],
+    },
   });
 
   const broad = await run({ stage: "ci", broadAudit: true, changedFiles: ["README.md"] });
   expect(broad.quality).toMatchObject({ lane: "broad", broadened: false });
   expect(broad.result.evidence).toEqual({
-    scope: { mode: "full", cache: "never", reason: whole, files: ["src/a.ts", "src/b.ts"] },
+    scope: {
+      mode: "full",
+      cache: "never",
+      reason: "the broad audit measures the whole declared mutation scope",
+      files: ["src/a.ts", "src/b.ts"],
+    },
   });
 
   const hunks = await run({
