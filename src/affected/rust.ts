@@ -116,8 +116,12 @@ function ownerOf(path: string, crates: readonly Crate[]): Crate | undefined {
   return crates.find((crate) => path.startsWith(`${crate.dir}/`));
 }
 
-/** An `include!`, `include_str!` or `include_bytes!` call, or a `#[path = ...]` attribute, and its argument text. */
-const SOURCE_INPUT = /(?:include(?:_str|_bytes)?!\s*\(|#\[path\s*=)([^)\]]*)/gu;
+/**
+ * An `include!`, `include_str!` or `include_bytes!` call in any delimiter, or a
+ * `path = ...` attribute, plain or inside `#[cfg_attr(...)]`, and its argument text.
+ */
+const SOURCE_INPUT =
+  /(?:include(?:_str|_bytes)?!\s*[([{]|#\[\s*path\s*=|#\[\s*cfg_attr\s*\([^\]]*?path\s*=)([^)\]}]*)/gu;
 
 /** One plain string literal without escapes, so its text is the path. */
 const PLAIN_LITERAL = /^"([^"\\]*)"$/u;

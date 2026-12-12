@@ -559,6 +559,35 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     ]);
   });
 
+  test("the bracket and brace macro forms, a spaced #[ path ] and a #[cfg_attr(..., path = ...)] are inputs too", async () => {
+    const lib = [
+      'pub const E: &str = include_str!["../../../e.txt"];',
+      'pub const F: &str = include_str!{"../../../f.txt"};',
+      'pub const D: &str = include_str!["data.txt"];',
+      '#[ path = "../../../g.rs" ]',
+      "mod g;",
+      '#[cfg_attr(unix, path = "../../../h.rs")]',
+      "mod h;",
+      '#[ cfg_attr (unix, path= "../../../i.rs")]',
+      "mod i;",
+      '#[cfg_attr(unix, path = "inner.rs")]',
+      "mod inner;",
+      "",
+    ].join("\n");
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      sources: { "crates/core/src/lib.rs": lib },
+    });
+
+    const hidden = (arg: string) => ({
+      group: "unknown-ownership",
+      file: "crates/core/src/lib.rs",
+      provider: "rust",
+      reason: `crates/core/src/lib.rs reads "../../../${arg}", which is not a literal path inside crate core`,
+    });
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual(["e.txt", "f.txt", "g.rs", "h.rs", "i.rs"].map(hidden));
+  });
+
   test("a member source that cannot be read is missing input evidence: a provider error forces full", async () => {
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
       unreadable: ["crates/api/src/lib.rs"],
