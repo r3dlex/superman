@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import { evaluateChangeModel } from "../src/affected/model.ts";
 import type { AffectedReceiptBlock } from "../src/affected/types.ts";
-import { affectedConfig, BUILD_TYPECHECK, memoryDiff, solutionTsconfig } from "./support/changeModel.ts";
+import { affectedConfig, memoryDiff } from "./support/changeModel.ts";
 
 const FULL_TYPECHECK = ["pnpm", "exec", "tsrs", "--noEmit"];
 const GLOB_UNAVAILABLE = "glob provider does not supply a verified compiler project graph";
@@ -29,6 +29,9 @@ function packageTests(id: string): Record<string, unknown> {
 const PROJECTS = [project("core"), project("util"), project("app", { references: ["core"] })];
 const GLOBS = [packageTests("core"), packageTests("util"), packageTests("app")];
 
+/** The configured full typecheck: one `tsrs --noEmit -p` command per declared project, each under its own config. */
+const LIST = PROJECTS.map((declared) => declared.command as string[]);
+
 const LEAF_TSCONFIG = `${JSON.stringify({ compilerOptions: { composite: true }, include: ["src/**/*.ts"] })}\n`;
 const APP_TSCONFIG = `${JSON.stringify({
   compilerOptions: { composite: true },
@@ -37,7 +40,6 @@ const APP_TSCONFIG = `${JSON.stringify({
 })}\n`;
 
 const TREE: Record<string, string> = {
-  "tsconfig.json": solutionTsconfig("packages/core", "packages/util", "packages/app"),
   "packages/core/tsconfig.json": LEAF_TSCONFIG,
   "packages/core/src/a.ts": "export const a = 1;\n",
   "packages/util/tsconfig.json": LEAF_TSCONFIG,
@@ -50,11 +52,11 @@ async function modelFor(
   changedPath: string,
   overrides: Record<string, string> = {},
   projects: Record<string, unknown>[] = PROJECTS,
-  typecheck: string[] = BUILD_TYPECHECK,
+  typecheck: string[] | string[][] = projects.map((declared) => declared.command as string[]),
   root = "/repo",
 ): Promise<AffectedReceiptBlock> {
   const config = affectedConfig({ typecheck: { mode: "verified-projects", projects }, globs: GLOBS });
-  config.gates.typecheck = typecheck;
+  (config.gates as { typecheck: unknown }).typecheck = typecheck;
   const diff = memoryDiff([{ path: changedPath, status: "M" }], { ...TREE, ...overrides });
   return evaluateChangeModel({ root, config, diff });
 }
@@ -85,7 +87,7 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
     expect(withoutEdgeEvidence.mode).toBe("affected");
     expect(typecheckArgvs(withoutEdgeEvidence)).toEqual([]);
     expect(withoutEdgeEvidence.typecheckFallback).toEqual({
-      command: BUILD_TYPECHECK,
+      command: LIST,
       reason: `${GLOB_UNAVAILABLE}; compiler project app declares reference core, but packages/app/tsconfig.json does not reference it`,
     });
   });
@@ -116,55 +118,54 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
     expect(typecheckArgvs(compositeApp)).toEqual([tsrs("core")]);
   });
 
-  test("composite refuses an undeclared project edge only where a project is compiled under its own config, so the configured typecheck must build every declared project or the full typecheck runs", async () => {
-    // tsrs 0.20.1: `tsrs --noEmit` over the root config compiles app's import of core's source without TS6307
-    const unreferenced = [project("core"), project("util"), project("app")];
-    const compositeApp = {
-      "packages/app/tsconfig.json": LEAF_TSCONFIG,
-      "packages/app/src/main.ts": 'import { a } from "../../core/src/a.ts";\nexport const main = a;\n',
-    };
-    const rootCompile = await modelFor("packages/core/src/a.ts", compositeApp, unreferenced, FULL_TYPECHECK);
-    expect(typecheckArgvs(rootCompile)).toEqual([]);
-    expect(rootCompile.typecheckFallback).toEqual({
-      command: FULL_TYPECHECK,
-      reason: `${GLOB_UNAVAILABLE}; the configured typecheck pnpm exec tsrs --noEmit does not build (-b/--build), so it compiles no compiler project under its own config and composite does not prove an undeclared project edge absent`,
-    });
+  test("the configured full typecheck must be one tsrs --noEmit -p command per declared project, so a narrowed run is a subset of its commands; anything else runs the full typecheck", async () => {
+    // tsrs 0.20.1: `tsrs --noEmit` over the root config compiles app's import of core's source without TS6307, and
+    // `-p a -p b` compiles only b; composite refuses an undeclared edge only where a project compiles under its own config
+    const narrowed = await modelFor("packages/util/src/u.ts", {}, PROJECTS, LIST);
+    expect(narrowed.typecheckFallback).toBeNull();
+    expect(typecheckArgvs(narrowed)).toEqual([tsrs("util")]);
 
-    const build = ["pnpm", "exec", "tsrs", "--build", "--verbose"];
-    const missesApp = await modelFor(
-      "packages/core/src/a.ts",
-      { ...compositeApp, "tsconfig.json": solutionTsconfig("packages/core", "packages/util") },
-      unreferenced,
-      build,
-    );
-    expect(typecheckArgvs(missesApp)).toEqual([]);
-    expect(missesApp.typecheckFallback?.reason).toBe(
-      `${GLOB_UNAVAILABLE}; the configured typecheck pnpm exec tsrs --build --verbose never builds compiler project app (packages/app/tsconfig.json), so composite does not prove an undeclared project edge absent`,
-    );
+    const fullChecks: [string[] | string[][], string][] = [
+      [FULL_TYPECHECK, "runs pnpm exec tsrs --noEmit, which is no declared compiler project's command"],
+      [["pnpm", "exec", "tsrs", "-b"], "runs pnpm exec tsrs -b, which is no declared compiler project's command"],
+      [
+        [...LIST, tsrs("extra")],
+        "runs pnpm exec tsrs --noEmit -p packages/extra/tsconfig.json, which is no declared compiler project's command",
+      ],
+      [
+        [tsrs("core"), tsrs("util")],
+        "never runs compiler project app's command pnpm exec tsrs --noEmit -p packages/app/tsconfig.json",
+      ],
+    ];
+    for (const [typecheck, why] of fullChecks) {
+      const model = await modelFor("packages/util/src/u.ts", {}, PROJECTS, typecheck);
+      expect(typecheckArgvs(model)).toEqual([]);
+      expect(model.typecheckFallback).toEqual({
+        command: typecheck,
+        reason: `${GLOB_UNAVAILABLE}; the configured typecheck ${why}`,
+      });
+    }
 
-    const throughReferences = await modelFor(
-      "packages/core/src/a.ts",
-      { "tsconfig.json": solutionTsconfig("packages/app", "packages/util") },
-      PROJECTS,
-      build,
-    );
-    expect(throughReferences.typecheckFallback).toBeNull();
-    expect(typecheckArgvs(throughReferences)).toEqual([tsrs("app"), tsrs("core")]);
-
-    const pathless = await modelFor("packages/core/src/a.ts", {
-      "tsconfig.json": `${JSON.stringify({ files: [], references: ["packages/core"] })}\n`,
-    });
-    expect(pathless.typecheckFallback?.reason).toBe(
-      `${GLOB_UNAVAILABLE}; tsconfig.json has a reference without a path`,
-    );
-
-    const unreadableRoot = await modelFor("packages/core/src/a.ts", {}, PROJECTS, [
-      ...BUILD_TYPECHECK,
-      "tsconfig.build.json",
-    ]);
-    expect(unreadableRoot.typecheckFallback?.reason).toBe(
-      `${GLOB_UNAVAILABLE}; the configured typecheck pnpm exec tsrs -b tsconfig.build.json never builds compiler project core (packages/core/tsconfig.json), so composite does not prove an undeclared project edge absent`,
-    );
+    const util = "packages/util/tsconfig.json";
+    for (const command of [
+      ["pnpm", "exec", "tsrs", "--noEmit", "-p", util, "-b"],
+      ["pnpm", "exec", "tsrs", "--noEmit", "--build", "-p", util],
+      ["pnpm", "exec", "tsrs", "-p", util],
+      ["pnpm", "exec", "tsc", "--noEmit", "-p", util],
+      ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/core/tsconfig.json", "--project", util],
+      ["pnpm", "exec", "tsrs", "--noEmit"],
+      ["pnpm", "exec", "tsrs", "--noEmit", "-p"],
+    ]) {
+      const model = await modelFor("packages/util/src/u.ts", {}, [
+        project("core"),
+        project("util", { command }),
+        project("app", { references: ["core"] }),
+      ]);
+      expect(typecheckArgvs(model)).toEqual([]);
+      expect(model.typecheckFallback?.reason).toBe(
+        `${GLOB_UNAVAILABLE}; compiler project util argv ${command.join(" ")} is not one tsrs --noEmit -p <config> command`,
+      );
+    }
   });
 
   test("a composite project still imports declaration and JSON files with no reference, so changing one runs the full typecheck", async () => {
@@ -196,17 +197,7 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
     );
   });
 
-  test("an argv without its tsconfig, an unreadable tsconfig, or one that is not strict JSON falls back to the full typecheck", async () => {
-    const noProjectFlag = await modelFor("packages/util/src/u.ts", {}, [
-      project("core"),
-      project("util", { command: ["pnpm", "exec", "tsrs", "--noEmit"] }),
-      project("app", { references: ["core"] }),
-    ]);
-    expect(typecheckArgvs(noProjectFlag)).toEqual([]);
-    expect(noProjectFlag.typecheckFallback?.reason).toBe(
-      `${GLOB_UNAVAILABLE}; compiler project util argv does not name its tsconfig (-p/--project)`,
-    );
-
+  test("a project argv naming its tsconfig's directory narrows; an unreadable tsconfig, or one that is not strict JSON, falls back to the full typecheck", async () => {
     const directoryFlag = await modelFor("packages/util/src/u.ts", {}, [
       project("core"),
       project("util", { command: ["pnpm", "exec", "tsrs", "--noEmit", "--project", "packages/util"] }),
@@ -451,7 +442,7 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
         mkdirSync(dirname(join(root, path)), { recursive: true });
         writeFileSync(join(root, path), "x\n");
       }
-      return modelFor("packages/core/src/a.ts", coreOutDir, PROJECTS, BUILD_TYPECHECK, root);
+      return modelFor("packages/core/src/a.ts", coreOutDir, PROJECTS, LIST, root);
     };
 
     const noOutputs = await withWorkingTree([
@@ -485,7 +476,7 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
 
     await withWorkingTree(["packages/core/dist/a.d.ts"]);
     chmodSync(join(root, "packages/core/dist"), 0o000);
-    const unlistable = await modelFor("packages/core/src/a.ts", coreOutDir, PROJECTS, BUILD_TYPECHECK, root);
+    const unlistable = await modelFor("packages/core/src/a.ts", coreOutDir, PROJECTS, LIST, root);
     chmodSync(join(root, "packages/core/dist"), 0o755);
     expect(typecheckArgvs(unlistable)).toEqual([]);
     expect(unlistable.typecheckFallback?.reason).toBe(
@@ -504,16 +495,7 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
     );
   });
 
-  test("edge cases of compiler evidence: a dangling -p, a reference without a path, absolute inputs and root spelling", async () => {
-    const dangling = await modelFor("packages/util/src/u.ts", {}, [
-      project("core"),
-      project("util", { command: ["pnpm", "exec", "tsrs", "--noEmit", "-p"] }),
-      project("app", { references: ["core"] }),
-    ]);
-    expect(dangling.typecheckFallback?.reason).toBe(
-      `${GLOB_UNAVAILABLE}; compiler project util argv does not name its tsconfig (-p/--project)`,
-    );
-
+  test("edge cases of compiler evidence: a reference without a path, absolute inputs and root spelling", async () => {
     const pathless = await modelFor("packages/core/src/a.ts", {
       "packages/app/tsconfig.json": `${JSON.stringify({ references: ["../core"], include: ["src/**/*.ts"] })}\n`,
     });
@@ -544,7 +526,6 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
         project("util", { command: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "tsconfig.json"] }),
         project("app", { references: ["core"] }),
       ],
-      ["pnpm", "exec", "tsrs", "-b", "tsconfig.json", "packages/core", "packages/app"],
     );
     expect(rootFilesOnly.typecheckFallback).toBeNull();
   });

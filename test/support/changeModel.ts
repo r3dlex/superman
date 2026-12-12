@@ -28,14 +28,6 @@ export function affectedBlock(overrides: Record<string, unknown> = {}): Record<s
   };
 }
 
-/** A full typecheck in build mode: it compiles each project the root solution reaches under that project's own config. */
-export const BUILD_TYPECHECK = ["pnpm", "exec", "tsrs", "-b"];
-
-/** A solution-style root `tsconfig.json`: no files of its own and one reference per project directory. */
-export function solutionTsconfig(...paths: string[]): string {
-  return `${JSON.stringify({ files: [], references: paths.map((path) => ({ path })) })}\n`;
-}
-
 /** A generated `superman.config.json` with `affectedBlock(overrides)` as its `affected` block. */
 export function affectedConfig(overrides: Record<string, unknown>): SupermanConfig {
   const config = JSON.parse(

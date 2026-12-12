@@ -357,7 +357,7 @@ async function evaluateVerifiedProjects(input: AffectedProviderInput): Promise<P
     projects,
     changedPaths: touches.map((touch) => touch.path),
     candidateFiles: input.repo.candidateFiles,
-    typecheck: typecheckArgvs(input.repo.config.gates.typecheck)[0] as string[],
+    typecheck: typecheckArgvs(input.repo.config.gates.typecheck),
     readConfig: (path) => input.repo.readBlob(input.head, path),
     root: input.repo.root,
   });

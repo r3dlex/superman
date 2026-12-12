@@ -2,11 +2,11 @@ import { describe, expect, test } from "vitest";
 import { evaluateChangeModel } from "../src/affected/model.ts";
 import type { AffectedReceiptBlock, SafetyLedgerSummary } from "../src/affected/types.ts";
 import { planGateScopes } from "../src/gates/gateScopes.ts";
-import { affectedConfig, BUILD_TYPECHECK, memoryDiff, solutionTsconfig } from "./support/changeModel.ts";
+import { affectedConfig, memoryDiff } from "./support/changeModel.ts";
 
 const FULL_TESTS = ["pnpm", "exec", "vitest", "run"];
-/** The configured typecheck, which the plan runs in full; build mode lets verified projects narrow it. */
-const FULL_TYPECHECK = BUILD_TYPECHECK;
+/** The configured typecheck, which the plan runs in full: project a's own command, so a narrowed run is a subset of it. */
+const FULL_TYPECHECK = ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/a/tsconfig.json"];
 const CRITICAL = ["node", "--test", "test/crit.mjs"];
 
 const FRESH_POLICY = {
@@ -19,7 +19,6 @@ const TREE = {
   "packages/a/x.ts": "export const x = 1;\n",
   "packages/b/y.ts": "export const y = 1;\n",
   "packages/a/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
-  "tsconfig.json": solutionTsconfig("packages/a"),
   "docs/notes.md": "# notes\n",
   ".superman/ci/bootstrap.json": `${JSON.stringify({
     quality: {
@@ -32,7 +31,7 @@ const PROJECT_A = {
   id: "a",
   root: "packages/a",
   match: ["packages/a/**"],
-  command: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/a/tsconfig.json"],
+  command: FULL_TYPECHECK,
 };
 
 async function modelFor(

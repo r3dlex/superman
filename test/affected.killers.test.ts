@@ -33,7 +33,6 @@ import { preCommit } from "../src/gates/preCommit.ts";
 import { evaluateFullStageQuality, type StageQualityOptions } from "../src/gates/stageQuality.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { cleanAffectedEnv } from "./support/affectedEnv.ts";
-import { BUILD_TYPECHECK, solutionTsconfig } from "./support/changeModel.ts";
 import { responderHost } from "./support/execHost.ts";
 
 const dirs: string[] = [];
@@ -246,7 +245,7 @@ describe("affected/cli human output formatting", () => {
       },
       globs: [{ match: "apps/**", target: "app", test: ["pnpm", "exec", "vitest", "run", "apps"] }],
     });
-    cfg.gates.typecheck = BUILD_TYPECHECK;
+    cfg.gates.typecheck = ["pnpm", "exec", "tsrs", "--noEmit", "-p", "apps/tsconfig.json"];
     writeFileSync(join(dir, "superman.config.json"), `${JSON.stringify(cfg, null, 2)}\n`);
 
     const verifiedHost = responderHost(
@@ -260,10 +259,6 @@ describe("affected/cli human output formatting", () => {
         [
           ({ args }: { args: string[] }) => args[0] === "show" && args[1] === `${sha}:apps/tsconfig.json`,
           { stdout: '{"compilerOptions":{"composite":true}}\n' },
-        ],
-        [
-          ({ args }: { args: string[] }) => args[0] === "show" && args[1] === `${sha}:tsconfig.json`,
-          { stdout: solutionTsconfig("apps") },
         ],
       ],
       dir,
@@ -299,7 +294,7 @@ describe("affected/cli human output formatting", () => {
     expect(ffRes.code, ffRes.stderr).toBe(0);
     expect(ffRes.stdout).toContain("  M biome.json\n");
     expect(ffRes.stdout).toContain("forceFull: group=policy file=biome.json (");
-    expect(ffRes.stdout).toContain("typecheckFallback: pnpm exec tsrs -b (");
+    expect(ffRes.stdout).toContain("typecheckFallback: pnpm exec tsrs --noEmit -p apps/tsconfig.json (");
   });
 });
 
@@ -971,7 +966,14 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
       },
       globs: [],
     });
-    cfg.gates.typecheck = BUILD_TYPECHECK;
+    (cfg.gates as { typecheck: unknown }).typecheck = ["apps/a", "pkgs/b", "pkgs/a", "pkgs/core"].map((dir) => [
+      "pnpm",
+      "exec",
+      "tsrs",
+      "--noEmit",
+      "-p",
+      `${dir}/tsconfig.json`,
+    ]);
 
     const extraZ: AffectedProvider = {
       id: "zeta",
@@ -1058,7 +1060,6 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
           "pkgs/b/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../core"}]}\n',
           "pkgs/a/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../core"}]}\n',
           "pkgs/core/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../../apps/a"}]}\n',
-          "tsconfig.json": solutionTsconfig("apps/a"),
         },
       ),
     });
@@ -1502,12 +1503,14 @@ describe("affected/model exact branch coverage", () => {
         },
       ],
     });
-    mixedOwnCfg.gates.typecheck = BUILD_TYPECHECK;
+    (mixedOwnCfg.gates as { typecheck: unknown }).typecheck = [
+      ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/core/tsconfig.json"],
+      ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/app/tsconfig.json"],
+    ];
     const mixedOwnTsconfigs = async (_rev: string, path: string) =>
       ({
         "packages/core/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
         "packages/app/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../core"}]}\n',
-        "tsconfig.json": solutionTsconfig("packages/app"),
       })[path];
     const twoFileMixed = await evaluateChangeModel({
       root: "/repo",

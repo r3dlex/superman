@@ -1,8 +1,9 @@
 /**
- * Compiler evidence for configured typecheck projects (spec §5.7 "Verified
- * typecheck scope", ADR 0010): each declared project edge must match the
- * project's own compiler config before its argv may narrow G2's typecheck.
- * Every check returns the reason it refuses narrowing, or undefined.
+ * Compiler evidence for configured typecheck projects (spec §5.7 "Verified typecheck scope", ADR 0010). A
+ * narrowed typecheck runs a subset of the configured full typecheck's own commands (André, 2026-12-12): the
+ * full typecheck must be one `tsrs --noEmit -p <config>` command per declared project, and each declared
+ * project edge must match the project's own compiler config. Every check returns the reason it refuses
+ * narrowing, or undefined.
  */
 import { readdirSync } from "node:fs";
 import { join, posix } from "node:path";
@@ -29,6 +30,10 @@ const UNREFERENCED_IMPORTS = [".d.ts", ".d.mts", ".d.cts", ".json"];
 const PATH_OPTIONS = ["baseUrl", "rootDir", "rootDirs", "typeRoots"] as const;
 
 const OUTPUT_OPTIONS = ["outDir", "declarationDir"] as const;
+
+const PROJECT_FLAGS = ["-p", "--project"];
+
+const BUILD_FLAGS = ["-b", "--build"];
 
 function asList(value: unknown): unknown[] {
   return Array.isArray(value) ? value : value === undefined ? [] : [value];
@@ -70,14 +75,29 @@ async function loadChain(owner: string, path: string, read: ConfigReader, chain:
   return undefined;
 }
 
+/**
+ * The tsconfig a `tsrs --noEmit -p <config>` command compiles under its own config, the only place composite
+ * refuses an undeclared project edge; build mode and a second `-p` (tsrs compiles only the last) are not one.
+ */
+function compiledConfig(command: readonly string[]): string | undefined {
+  const values = command.flatMap((arg, index) => (PROJECT_FLAGS.includes(arg) ? [command[index + 1]] : []));
+  const one =
+    values.length === 1 &&
+    command.includes("tsrs") &&
+    command.includes("--noEmit") &&
+    !command.some((arg) => BUILD_FLAGS.includes(arg));
+  return one ? values[0] : undefined;
+}
+
 async function loadProject(
   project: AffectedTypecheckProject,
   read: ConfigReader,
   byPath: Map<string, LoadedProject>,
 ): Promise<Refusal> {
-  const flag = project.command.findIndex((arg) => arg === "-p" || arg === "--project");
-  const value = flag === -1 ? undefined : project.command[flag + 1];
-  if (!value) return `compiler project ${project.id} argv does not name its tsconfig (-p/--project)`;
+  const value = compiledConfig(project.command);
+  if (!value) {
+    return `compiler project ${project.id} argv ${project.command.join(" ")} is not one tsrs --noEmit -p <config> command`;
+  }
   const path = tsconfigFile(normalizeRepoPath(value));
   const sameConfig = byPath.get(path);
   if (sameConfig) return `compiler projects ${sameConfig.project.id} and ${project.id} both name ${path}`;
@@ -259,33 +279,23 @@ function compositeRefusal(loaded: LoadedProject): Refusal {
 }
 
 /**
- * Composite proves an undeclared edge absent only where a project is compiled under its own config. The
- * configured typecheck does that in build mode (`-b`/`--build`), for each project its roots reach by
- * reference; a plain compile of the root config accepts an import across projects.
+ * A narrowed typecheck runs the changed projects' own commands from the configured full typecheck, so that
+ * full typecheck must be exactly the declared projects' commands.
  */
-async function buildRefusal(
-  typecheck: readonly string[],
-  byPath: ReadonlyMap<string, LoadedProject>,
-  read: ConfigReader,
-): Promise<Refusal> {
-  const command = typecheck.join(" ");
-  const flag = typecheck.findIndex((arg) => arg === "-b" || arg === "--build");
-  if (flag === -1) {
-    return `the configured typecheck ${command} does not build (-b/--build), so it compiles no compiler project under its own config and composite does not prove an undeclared project edge absent`;
+function fullTypecheckRefusal(
+  typecheck: readonly (readonly string[])[],
+  projects: readonly AffectedTypecheckProject[],
+): Refusal {
+  const key = (argv: readonly string[]) => JSON.stringify(argv);
+  const declared = new Set(projects.map((project) => key(project.command)));
+  const undeclared = typecheck.find((argv) => !declared.has(key(argv)));
+  if (undeclared) {
+    return `the configured typecheck runs ${undeclared.join(" ")}, which is no declared compiler project's command`;
   }
-  const roots = typecheck.slice(flag + 1).filter((arg) => !arg.startsWith("-"));
-  const built = new Set(
-    (roots.length > 0 ? roots : ["tsconfig.json"]).map((root) => tsconfigFile(normalizeRepoPath(root))),
-  );
-  for (const path of built) {
-    const paths = referencedConfigs({ path, config: parseObject((await read(path)) ?? "") ?? {} });
-    if (typeof paths === "string") return paths;
-    for (const referenced of paths) built.add(referenced);
-  }
-  const unbuilt = [...byPath.values()].find((loaded) => !built.has(loaded.path));
+  const configured = new Set(typecheck.map(key));
+  const unrun = projects.find((project) => !configured.has(key(project.command)));
   return (
-    unbuilt &&
-    `the configured typecheck ${command} never builds compiler project ${unbuilt.project.id} (${unbuilt.path}), so composite does not prove an undeclared project edge absent`
+    unrun && `the configured typecheck never runs compiler project ${unrun.id}'s command ${unrun.command.join(" ")}`
   );
 }
 
@@ -294,7 +304,8 @@ export async function verifyCompilerProjects(params: {
   projects: readonly AffectedTypecheckProject[];
   changedPaths: readonly string[];
   candidateFiles: readonly string[];
-  typecheck: readonly string[];
+  /** The configured full typecheck, one argv per command. */
+  typecheck: readonly (readonly string[])[];
   readConfig: ConfigReader;
   /** The working tree a narrowed typecheck compiles in. */
   root: string;
@@ -308,12 +319,14 @@ async function firstRefusal(params: Parameters<typeof verifyCompilerProjects>[0]
   if (unreferenced) {
     return `${unreferenced} is a declaration or JSON file, which any compiler project may import without a project reference`;
   }
+  const configured = fullTypecheckRefusal(params.typecheck, params.projects);
+  if (configured) return configured;
   const byPath = new Map<string, LoadedProject>();
   for (const project of params.projects) {
     const refusal = await loadProject(project, params.readConfig, byPath);
     if (refusal) return refusal;
   }
-  const projectRefusal = [...byPath.values()]
+  return [...byPath.values()]
     .map(
       (loaded) =>
         ambientRefusal(loaded) ??
@@ -321,5 +334,4 @@ async function firstRefusal(params: Parameters<typeof verifyCompilerProjects>[0]
         compositeRefusal(loaded),
     )
     .find(Boolean);
-  return projectRefusal ?? buildRefusal(params.typecheck, byPath, params.readConfig);
 }
