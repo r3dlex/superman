@@ -19,7 +19,7 @@ Source keys in square brackets resolve in section 10.
 | Python | No. Ruff: none [RUFF-rules]; pylint: none [PL-msgs]; flake8/pycodestyle: none found. | Ruff: no plugin system [RUFF-faq]. flake8 plugins get `file_tokens` [F8-params]; pylint has token checkers [PL-custom]; stdlib `tokenize` returns comments [PY-tok]. | Docstrings are string literals stored in `__doc__`, so code [PY-compound]. `doctest` runs them [PY-doctest]. |
 | Haskell | No. HLint: none [HL-hints]. | HLint user hints: no (expression rewrites and restrictions only) [HL-readme]. Through the GHC parser: yes, HLint's own comment hint reads `EpaComment` [HL-comment] [GHC-ann]. | Haddock `-- \|`, `-- ^` are comments unless GHC runs with `-haddock` [GHC-using] [HADDOCK]. `doctest` runs `>>>` lines inside them [DOCTEST]. |
 
-No language has a ready-made rule. Every ecosystem except Ruff and HLint's user configuration allows a custom one, each in a different plugin system.
+No language's own linters ship such a rule; the one ready-made rule found is the third-party ESLint plugin above. Every ecosystem except Ruff and HLint's user configuration allows a custom one, each in a different plugin system.
 
 ## 2. Where the brief's hypotheses did not hold
 
@@ -493,3 +493,237 @@ Prior art
 - [FOWLER] https://martinfowler.com/bliki/CodeAsDocumentation.html
 
 Where a rendered URL is given, the text was read from the same document's source in its repository (dotnet/docs, microsoft/TypeScript-Website, astral-sh/ruff, python/cpython, python/peps, rust-lang/reference, rust-lang/rust, PyCQA/flake8, pylint-dev/pylint, python/mypy, nedbat/coveragepy, PyCQA/isort, sphinx-doc/sphinx, torvalds/linux, google/eng-practices, rollup/rollup, ast-grep/ast-grep.github.io). The rendered anchors themselves were not opened and are UNVERIFIED as link targets.
+
+## 11. Biome plugin follow-up
+
+Researched 2026-12-12 and 2026-12-13, after the owner chose a Biome JS plugin. Same three labels as above. Source keys new to this section resolve in 11.10.
+
+**Newest release:** `@biomejs/biome` 2.6.11, published 2026-12-12T14:34Z; npm `latest` points at it [B-npm]. 2.6.10 is from 2026-12-03, 2.6.9 from 2026-11-24.
+
+**Test setup.** Every test ran in scratch directories outside the workspace, on darwin-arm64, with the `@biomejs/cli-darwin-arm64` binaries of 2.6.4 to 2.6.11 installed from npm. The repository tests ran on a `git archive` copy of the lane at `13951e6`, with its own scratch Git repository (so `vcs.useIgnoreFile` works) and `node_modules` symlinked to the existing install.
+
+**Two corrections to earlier sections.**
+
+- The plugin of sections 3.2 and 9 queried `ast("JS_MODULE", "JS_SCRIPT")`. That query never runs on `.d.ts`, `.d.mts` or `.d.cts` files, whose root is `TS_DECLARATION_MODULE`, and Biome says nothing when it does not run (Tested, 11.5). The query needs all three kinds.
+- Section 3.2 reads as if the fail-open on a throwing rule were a 2.6.4-versus-2.6.11 difference. It closed in 2.6.5 (11.2).
+
+### 11.1 Bump cleanliness
+
+`biome ci`, repository config unchanged, no plugin, 314 files checked (Tested):
+
+| Version | Exit | Errors | Warnings | Infos |
+|---|---|---|---|---|
+| 2.6.4 (pinned, control) | 0 | 0 | 8 | 877 |
+| 2.6.9 | 0 | 0 | 8 | 878 |
+| 2.6.10 | 0 | 0 | 8 | 878 |
+| 2.6.11 | **1** | **3** | 8 | 878 |
+
+- **The three errors on 2.6.11 are all `format`, all in `src/`:** `src/codegraph.ts`, `src/config.ts`, `src/gates/mutation.ts`. Format-only: 3 of 3. No lint diagnostic was added or removed.
+- Cause: 2.6.11 PR #13602, "Fixed the formatting of a type aliases. Now the alias is formatted on multiple lines only if it doesn't fit the `lineWidth`" [B-changelog]. Four union aliases that the repository writes one member per line now fit in 120 columns: `JsonServerLookup`, `AffectedProviderName`, `MutationPhase`, `StrykerStatus`.
+- The one extra info on 2.6.9 and later is `deserialize` at `biome.json:2`: "The configuration schema version does not match the CLI version".
+- `biome migrate` (dry run, exit 0) wants one change: the `$schema` URL, `2.6.4` to the CLI version. Nothing else in `biome.json` changes.
+- After `biome migrate --write` and `biome format --write` on the three files, 2.6.11 `biome ci` exits 0 with 0 errors, 8 warnings, 877 infos. The diff is 4 files, 5 insertions, 29 deletions.
+- 2.6.10 after `biome migrate --write` alone exits 0. It has the trivia API and gave the same plugin results as 2.6.11 in every test below.
+- Lint diagnostics, identical on 2.6.4 and 2.6.11:
+
+| Top-level path | Infos | Warnings |
+|---|---|---|
+| `src/` | 173 | 3 |
+| `test/` | 529 | 5 |
+| `.superman/` | 126 | 0 |
+| `.scratch/` | 38 | 0 |
+| `.archgate/` | 10 | 0 |
+| `vitest.config.stryker.ts` | 1 | 0 |
+
+  By rule: `noExcessiveLinesPerFunction` 628, `noExcessiveCognitiveComplexity` 171, `useMaxParams` 75, `useTemplate` 3 (info); `noTemplateCurlyInString` 6, `useOptionalChain` 2 (warning).
+
+### 11.2 Fail-open on the new version
+
+`biome ci`, `biome check` and `biome lint` gave the same result in every row (Tested on 2.6.4, 2.6.9, 2.6.10, 2.6.11 with all three commands; on 2.6.5 to 2.6.8 with `ci` only):
+
+| Plugin fault | 2.6.4 | 2.6.5 to 2.6.11 |
+|---|---|---|
+| Rule calls a method that does not exist | `info` diagnostic, exit 0 | `error` diagnostic, exit 1 |
+| Rule does `throw new Error(...)` | `info` diagnostic, exit 0 | `error` diagnostic, exit 1 |
+| `throw` at module top level | exit 1, "Error(s) during loading of plugins" | same |
+| Plugin file has a syntax error | exit 1, "Failed to compile the JS plugin: SyntaxError" | same |
+| Plugin exports no rule | exit 1, "The plugin must export at least one rule created with defineRule()" | same |
+| Plugin path does not exist | exit 1, "Biome couldn't find the plugin file" | same |
+
+- A load failure stops the run before any file is checked, and the JSON reporter file is not written.
+- The change is 2.6.5 PR #12858: "a plugin that throws or fails to run now reports an error diagnostic instead of an info diagnostic, so `biome lint` and `biome check` exit with a non-zero code". 2.6.7 PR #12955 adds: "Fixed an issue where Biome could silently skip configured plugins. Biome now reports an error when those plugins are unavailable during analysis" [B-changelog].
+- **No option turns a plugin error into a failure, and none is needed from 2.6.5 on:** it is the default. The CLI and configuration references name no such flag [B-cli] [B-config].
+- A runtime error is reported once per file as category `plugin`, severity `error`, location `0:0`, message `Rule <name> errored: <error and stack>`. Diagnostics the rule registered before the throw are kept (Tested). **It has the same category and severity as a real finding, so a wrapper that counts `plugin` diagnostics per file must treat that message as a failure, not as one comment.**
+
+**What still fails silently on 2.6.11** (each Tested unless marked):
+
+1. **Biome suppression comments hide plugin diagnostics, including the diagnostic on the suppression comment itself.** `// biome-ignore-all lint/plugin: x` at the top of a file removed all four diagnostics of that file (three comments and itself). `// biome-ignore-all lint: x` did the same. `// biome-ignore lint/plugin/<ruleName>: x` hid itself and the comments on the next line; the `-start`/`-end` pair hid everything between. In eight files with 28 comment tokens the plugin reported 7. Suppressed diagnostics do not appear in the JSON and the summary has no suppressed count. This is documented behaviour: "You can silence a plugin's diagnostics with a `lint/plugin` suppression comment, like a built-in rule" [B-plugins]. I found no configuration or CLI option that disables suppression comments [B-cli] [B-config]; a suppression naming another rule is reported as `suppressions/unused` (warning).
+2. A query without `TS_DECLARATION_MODULE` skips declaration files (11.5).
+3. `--skip-parse-errors` skips every file with a syntax error and exits 0. Without the flag a syntax error is an `error` even under `--only=plugin`.
+4. A file over `files.maxSize` (default 1 MiB [B-help]) is skipped with a `lint` *warning* and exit 0: a 1.15 MB file with 22,327 comments produced no plugin diagnostic. `--error-on-warnings` makes that exit 1. The largest tracked source file is `test/gate.ciParity.test.ts` at 361,284 bytes.
+5. `--skip=plugin`, `--only=<anything else>`, `--linter-enabled=false`, an override with `linter.enabled: false`, a `plugins[].includes` or `files.includes` that does not match, and the VCS ignore file all stop the plugin without a trace in the output. `biome format` never runs it.
+6. Severity `"hint"` is accepted and never printed (11.3).
+
+*Inference:* a plugin that reports one diagnostic for every file it ran on, even a file with no comment, gives the wrapper a positive receipt per file and closes 2, 4 and 5. Path 1 needs a check outside the plugin.
+
+### 11.3 Severity and counting
+
+**Severity is the plugin's choice per diagnostic:** `"hint" | "information" | "warning" | "error" | "fatal"` [B-runtime]. Tested on 2.6.11:
+
+| Passed to `registerDiagnostic` | JSON `severity` | `biome ci` / `check` exit | With `--error-on-warnings` |
+|---|---|---|---|
+| `"hint"` | not listed at all | 0 | 0 |
+| `"information"` | `info` | 0 | 0 |
+| `"warning"` | `warning` | 0 | 1 |
+| `"error"` | `error` | 1 | 1 |
+| `"fatal"` | `fatal` (counted in `summary.errors`) | 1 | 1 |
+| any other string | rule errors: "The diagnostic severity is not supported." | 1 | 1 |
+
+**Counting is exact.** On the repository copy, with a plugin that reports each comment (Tested on 2.6.9, 2.6.10 and 2.6.11, identical):
+
+- 4,758 plugin diagnostics in 258 files. That is the census's 4,746 prose comments plus its 12 `/// <reference` directives.
+- Compared with `@babel/parser` 8.0.8 over the 278 tracked `*.ts` and `*.mjs` files, keyed on file, line, column and comment text: 4,758 of 4,758 equal, 0 missed, 0 extra, 0 files differing.
+- Each JSON diagnostic carries `severity`, `message`, `category`, `location.path`, `location.start.{line,column}`, `location.end.{line,column}`.
+
+**Truncation.** `--max-diagnostics` "Limits the number of diagnostics displayed", default 20, `none` removes the limit [B-help]. Tested: the JSON reporter listed all 4,758 with the default, with `none` and with `100000`, under `lint`, `check` and `ci`, and with `5` under `lint`; `summary.diagnosticsNotPrinted` was 0 each time. The docs do not promise that the limit never applies to JSON, so pass `--max-diagnostics=none` and assert `diagnosticsNotPrinted == 0`.
+
+**What a wrapper must know** (all Tested on 2.6.11):
+
+- **`--reporter-file` must directly follow `--reporter=json`.** With `--reporter=json --max-diagnostics=none --reporter-file=F`, the file received the default reporter's text, not JSON. The help says of `--reporter-file`: "Without `--reporter`, it writes the default reporter's output" [B-help].
+- JSON on stdout starts with the bytes `ESC [ 0 m` unless `--colors=off` is passed. `NO_COLOR=1` does not remove them.
+- "The `json` and `json-pretty` reporters are experimental and may change in patch releases" [B-cli]; Biome prints the same sentence on stderr at every run.
+- `category` is `plugin` for every plugin and every rule. No reporter carries the rule name: `checkstyle` has `source="plugin"`, `junit` has `org.biome.plugin`, `github` has `title=plugin`. Rule identity has to be in the message text.
+- `location.path` is relative to the working directory (`src/a.ts` from the root, `a.ts` from inside `src/`).
+- `--diagnostic-level=error` removes `info` and `warning` diagnostics from the JSON, so a count reported at `information` severity disappears under that flag.
+- Diagnostics are not in source order.
+- Columns are 1-based and count code points; Babel counts UTF-16 units and treats U+2028 as a line break, Biome does not. Lines and columns agreed on all 4,758 repository comments and differed on 3 comments of a test file with astral characters and a U+2028 in a string.
+- `TriviaPiece.kind` cannot tell `//` from `/* */`: the repository's comments came back as 4,446 `singleLineComment` and 312 `multiLineComment`, because a JSDoc block on one line is "single line". Classify by the text prefix.
+- A count-only variant (one `information` diagnostic per file, message `comment-count N`) exited 0, reported 258 files, and its counts sum to 4,758.
+
+**Cost.** Biome's own `summary.duration`, three alternating rounds, machine under heavy unrelated load (load average about 24): a no-op plugin 0.12 to 0.16 s; a plugin that walks every token and reports nothing 1.7 to 2.8 s; the per-comment probe 2.4 to 4.2 s; the whole of `biome ci` without a plugin 0.88 to 1.02 s. The API has no file-level comment list, only per-node and per-token trivia [B-jsplug], so the token walk is the price. UNVERIFIED as a figure for a quiet machine or for CI.
+
+### 11.4 Scoping
+
+- **Per-path enable and disable: yes, through `plugins[].includes`.** `{ "path": "./p.js", "includes": ["**", "!src/gen/**", "!test/fixtures/**"] }` ran the plugin on exactly the other files (Tested). Schema: "If omitted, the plugin runs on every supported file processed by the linter. An empty list matches no files" [B-schema]. The globs resolve from the directory of `biome.json` [B-plugins].
+- **`overrides[].plugins` exists and only adds** [B-schema]. An override with `"plugins": ["./p.js"]` enabled the plugin for the matched paths only. An override with `"plugins": []` did not remove a root-level plugin (Tested). An override with `"linter": { "enabled": false }` stops the plugin on those paths together with every lint rule (Tested).
+- **No options can be passed to a plugin.** A plugin entry accepts `path`, `includes` and `resolutionKind`, with `additionalProperties: false` [B-schema]. An `options` key fails the run: "Found an unknown key `options`", exit 1 (Tested). The rule context holds `filePath` and `sourceType` only, plus `model` for a semantic rule [B-runtime].
+- **The plugin knows the file it is linting:** `ctx.filePath`, "The absolute path of the file being linted" [B-jsplug]. Tested: absolute, whatever the working directory.
+- **A plugin cannot read a file.** Its global object holds the ECMAScript built-ins and nothing else: `process`, `console`, `fetch`, `require`, `Intl`, `TextDecoder` and timers are all `undefined` (Tested). `import ... from "node:fs"` fails with "module not found". Importing a `.json` file fails with a `SyntaxError`, with or without `with { type: "json" }`, because the file is compiled as JavaScript.
+- **A plugin can import a relative `.js` or `.ts` module**, statically or with `await import()`, and may itself be a `.ts` file (Tested). Policy data therefore has to live in a JavaScript or TypeScript module, not in JSON. The docs describe plugins as "JavaScript or TypeScript modules" [B-plugins] and say nothing about imports, so this is observed behaviour under Developer Preview.
+- A module-level counter read 1 in each of four files of one run. Do not rely on state across files (observed, undocumented).
+- **No new dependency is needed to run a plugin.** `@biomejs/runtime` holds types only: its `plugin.js` throws, and the plugin ran in directories where the package is absent (Tested). The docs ask for it only "If you write it in TypeScript" [B-plugins]. Its `peerDependencies` is `@biomejs/biome: ^2.6.11` [B-runtime].
+
+### 11.5 Languages
+
+Docs: "JavaScript plugins support JavaScript, TypeScript, and their variants, such as JSX. To lint other languages, use a GritQL plugin" [B-jsplug]. The language support table marks JavaScript plugins "Supported" for JavaScript, TypeScript, JSX, TSX and Google Apps Script, and "Not started" for every other language [B-lang].
+
+Tested on 2.6.11, one file per extension, each with one comment:
+
+| File type | Plugin ran | Root kind |
+|---|---|---|
+| `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.mts`, `.cts` | yes | `JS_MODULE` |
+| `.cjs`, `.gs` | yes | `JS_SCRIPT` |
+| `.d.ts`, `.d.mts`, `.d.cts` | **only when the query names it** | `TS_DECLARATION_MODULE` |
+| `<script>` in `.html`, `.vue`, `.svelte`; `.astro` frontmatter | yes, on the script only | `JS_SCRIPT` or `JS_MODULE` |
+| `.json`, `.jsonc`, `.css`, `.graphql`, `.md`, `.yml`, `.yaml`, `.grit` | **no** | none |
+| `.mdx`, `.toml` | not processed by Biome at all | none |
+
+The HTML, Vue, Svelte and Astro row contradicts the table's "Not started" and is undocumented.
+
+**YAML.** Biome does parse YAML: the table lists parsing, formatting and linting as "Supported" [B-lang], and both 2.6.4 and 2.6.11 reported parse errors in a broken `.yml` (Tested). It has six YAML lint rules, none about comments [B-rules-all]. **A plugin cannot run on YAML: JavaScript plugins and GritQL plugins are both "Not started" for it** [B-lang], and the JS plugin produced nothing for `.yml` and `.yaml` (Tested). GritQL plugins cover JavaScript, TypeScript, JSX, TSX, Apps Script, JSON, JSONC and CSS only [B-lang]. Decision C7 needs a mechanism other than Biome.
+
+### 11.6 Completeness on TypeScript
+
+The probe walks `childrenWithTokens()` from the root and reads `leadingComments()` and `trailingComments()` of every token. Every real comment in the test files carries a unique marker; every comment-shaped text that is not a comment carries a decoy marker.
+
+**Result: 128 of 128 comments found, 0 missed, 0 false positives, 20 of 20 decoys ignored, in 23 files; identical on 2.6.9, 2.6.10 and 2.6.11** (Tested). Babel agreed with the labels in the 22 files it parsed.
+
+| Case | Comments found / expected | Decoys ignored |
+|---|---|---|
+| Template `${ }` substitutions, nested three deep, tagged, in a template literal type | 7 / 7 | 8 |
+| JSX: between attributes, in a spread, in a closing tag, `{/* */}` children, in an attribute expression | 10 / 10 | 5 |
+| Type annotations, generics, unions, tuples, conditional types, `as`, `satisfies`, enum; regex and division on the same line | 30 / 30 | 3 |
+| After the last token, no final newline | 3 / 3 | 0 |
+| After the last token, final newlines | 2 / 2 | 0 |
+| File of comments only | 3 / 3 | 0 |
+| File of one comment, no newline | 1 / 1 | 0 |
+| Empty file; whitespace-only file | 0 / 0 | 0 |
+| Hashbang, `.ts` and `.mjs` | 3 / 3 | 1 |
+| `/// <reference>` at the top | 3 / 3 | 0 |
+| `/// <reference>` after an import and inside a function | 2 / 2 | 0 |
+| `.d.ts` (query with `TS_DECLARATION_MODULE`) | 7 / 7 | 0 |
+| `.mjs` | 5 / 5 | 3 |
+| `.cjs`, `.mts`, `.cts` | 7 / 7 | 0 |
+| Empty bodies, parameter lists, arrays, objects, import clauses, labels, `new` | 30 / 30 | 0 |
+| BOM; CRLF; non-ASCII and astral characters | 8 / 8 | 0 |
+| Decorators, static block, private field (file has a Biome parse error) | 7 / 7 | 0 |
+
+- **End of file: yes.** The walk reaches the `EOF` token, and its leading trivia holds every comment after the last real token. In a comment-only file all comments hang on `EOF`, which is token 0.
+- **The hashbang is not reported.** It is its own token, not trivia.
+- **`/// <reference>` is an ordinary comment to the plugin in both positions.** Position is visible: the top-of-file ones are leading trivia of the first token, the others of token 7 and token 18. With a hashbang or a BOM, token 0 is that token, and a comment after a BOM is *trailing* trivia of `UNICODE_BOM`. A "before the first statement" test has to allow for both.
+- **Syntax errors.** In six broken files the plugin still reported all 14 marked comments, and every file also got a `parse` error and exit 1. The docs say "In files with syntax errors, the text that the parser skipped is not included in the trivia" [B-jsplug], so completeness is not promised there; the parse error is what fails the run.
+- HTML-like comments (`<!--`, `-->`) in a script are comments to Babel and a parse error to Biome. That fails closed.
+- **Real code:** the 4,758-comment comparison of 11.3. No tracked file ends in a comment, so the `EOF` case is covered by the test files only.
+
+### 11.7 Stability evidence
+
+**Between 2.6.9 and 2.6.11 the trivia API did not change** (Verified and Tested):
+
+- The changelog sections for 2.6.10 and 2.6.11 hold no entry about JavaScript plugins or trivia. The only "plugin" entry is about `biome migrate eslint` (2.6.11, PR #13600) [B-changelog].
+- `plugin.d.ts` of `@biomejs/runtime` is byte-identical in 2.6.9 and 2.6.10. In 2.6.11 it differs by formatting only: `TriviaKind` is printed on one line. `js_ast.d.ts` gains Svelte node kinds in 2.6.10, with no line removed, and changes by formatting only in 2.6.11 [B-runtime].
+- The probe gave identical output on the three releases for the repository and for the 23 test files.
+
+**Earlier patch releases did break or change the plugin API**, which is what the warning is about [B-changelog]:
+
+- 2.6.5, PR #12858: a throwing rule became an error.
+- 2.6.5, PR #12868: `node.descendants()` and `node.walk()` added.
+- 2.6.7, PR #13066: "Removed the `semantic()` query function from the JavaScript plugin API".
+- 2.6.9, PR #13195: trivia APIs added; `registerDiagnostic()` accepts tokens and trivia pieces.
+
+**The wording**, identical on both pages: "JavaScript plugins are in the Developer Preview stage. Breaking changes can happen in patch releases, and some features are missing. Share your feedback in the JavaScript plugins tracking issue."
+
+- https://biomejs.dev/linter/plugins/#create-a-javascript-plugin
+- https://biomejs.dev/reference/javascript-plugins/
+- Tracking issue: https://github.com/biomejs/biome/issues/11420
+
+### 11.8 Editor and staged runs
+
+- **Staged: yes.** `biome check --staged` and `biome lint --staged` reported the plugin diagnostic of the staged file and nothing for the unstaged and the modified-but-unstaged files (Tested). Docs: `--staged` "Checks only staged files. This option is intended for local use" [B-cli] [B-vcs].
+- `biome ci --staged` does not exist: "no such flag: `--staged`, did you mean `--changed`?" (Tested).
+- The docs say "Plugins run as part of `biome lint` and `biome check`" [B-plugins]. `biome ci` is not named there; it ran the plugin in every test here.
+- **Language server: the docs do not say.** Neither the plugin guide nor the API reference mentions editors or the language server, so by documentation this is UNVERIFIED. Tested instead: `biome lsp-proxy` 2.6.11, after `initialize` and `textDocument/didOpen`, pushed `textDocument/publishDiagnostics` with the plugin's diagnostic as `source: "biome"`, `code: "plugin"`, `severity: 1`. A pull request (`textDocument/diagnostic`) returned "Method not found". Not tested inside an editor extension.
+
+### 11.9 Tests run
+
+All in a scratch directory outside the repository:
+
+| Path | What it holds |
+|---|---|
+| `repo-copy/` | `git archive` of the lane at `13951e6`; restored to that state after each test |
+| `exp/b264/` to `exp/b2611/` | Biome 2.6.4 to 2.6.11 and `@biomejs/runtime`, installed with `npm install --ignore-scripts` |
+| `exp/ci-264.json`, `exp/ci-2611.json`, `exp/ci-b269.json`, `exp/ci-b2610.json` | `biome ci` JSON reports of 11.1 |
+| `exp/q2/`, `exp/matrix.sh` | plugin faults of 11.2 |
+| `exp/q3/` | severities |
+| `exp/q4/` | `includes`, `overrides`, options, runtime capabilities |
+| `exp/q5/`, `exp/q10/`, `exp/q11/` | file types, YAML, declaration files, file size limit |
+| `exp/q6/`, `exp/q6check.mjs` | the 23 hard-case files and their checker |
+| `exp/q7/` | suppression comments |
+| `exp/q8/` | syntax errors, HTML-like comments |
+| `exp/q9/`, `exp/lsp.mjs` | staged runs, language server |
+| `exp/plug/`, `exp/oracle.mjs`, `exp/real-b269.json`, `exp/real-b2610.json`, `exp/real-b2611.json` | probe and count-only plugins, the Babel comparison, the repository reports |
+
+Not tested: Linux and Windows binaries, an editor extension, a quiet-machine timing, `biome ci --changed` with a plugin.
+
+### 11.10 Sources added
+
+- [B-npm] https://registry.npmjs.org/@biomejs/biome (`dist-tags`, `time`)
+- [B-changelog] as in section 10; sections 2.6.5, 2.6.7, 2.6.9, 2.6.10, 2.6.11. PRs: https://github.com/biomejs/biome/pull/12858, /12868, /12955, /13066, /13195, /13600, /13602
+- [B-cli] https://biomejs.dev/reference/cli/
+- [B-help] output of `biome ci --help`, 2.6.11 binary
+- [B-config] https://biomejs.dev/reference/configuration/
+- [B-schema] `configuration_schema.json` in the `@biomejs/biome@2.6.11` npm package (`Plugins`, `PluginWithOptions`, `OverridePattern`); published as https://biomejs.dev/schemas/2.6.11/schema.json
+- [B-runtime] `plugin.d.ts`, `js_ast.d.ts`, `diagnostics.d.ts`, `plugin.js`, `package.json` in the `@biomejs/runtime` npm package, versions 2.6.8 to 2.6.11
+- [B-lang] https://biomejs.dev/internals/language-support/
+- [B-rules-all] https://biomejs.dev/linter/yaml/rules/ (served the full rule index; YAML section)
+- [B-vcs] https://biomejs.dev/guides/integrate-in-vcs/#process-only-staged-files
+- [B-plugins], [B-jsplug], [B-supp] as in section 10, fetched again on 2026-12-12

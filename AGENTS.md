@@ -1,6 +1,6 @@
 Before a chore, change request or bugfix, follow its flow in WORKFLOW.md.
 
-Write code that carries no prose comment: put meaning in names and tests, a domain term in GLOSSARY.md, a decision or workaround in an ADR.
+Write code, tests and configuration without prose comments: put the meaning in a name or a test, a domain term in `GLOSSARY.md`, a decision in a why ADR, a tool workaround in a workaround ADR.
 
 ## Agent skills
 
