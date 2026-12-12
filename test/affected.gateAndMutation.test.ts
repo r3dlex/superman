@@ -8,11 +8,10 @@ import { selectMutationFromChangeModel } from "../src/affected/mutationConsumer.
 import type { AffectedReceiptBlock } from "../src/affected/types.ts";
 import { canonicalJson } from "../src/canonicalJson.ts";
 import { run } from "../src/cli.ts";
-import type { SupermanConfig } from "../src/config.ts";
 import { preCommit } from "../src/gates/preCommit.ts";
 import { evaluateFullStageQuality, type StageQualityOptions } from "../src/gates/stageQuality.ts";
-import { configTemplate } from "../src/templates/config.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
+import { affectedConfig } from "./support/changeModel.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
 
 const dirs: string[] = [];
@@ -25,40 +24,6 @@ function writeRepoFile(root: string, rel: string, content: string): void {
   const full = join(root, rel);
   mkdirSync(dirname(full), { recursive: true });
   writeFileSync(full, content, "utf8");
-}
-
-function makeAffectedConfig(affectedConfig: Record<string, unknown>): SupermanConfig {
-  const baseConfig = JSON.parse(
-    configTemplate({
-      appId: 42,
-      appSlug: "acme-agent",
-      approver: "octo",
-      repo: "acme/widgets",
-      requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates", app: "github-actions" }],
-    }),
-  ) as Record<string, unknown>;
-  baseConfig.affected = {
-    enabled: true,
-    providers: "auto",
-    typecheck: { mode: "verified-projects" },
-    global: [],
-    links: [],
-    globs: [],
-    ignore: ["docs/**", ".scratch/**"],
-    forceFull: [],
-    missWindowPrs: 50,
-    missResetAt: null,
-    safetyLedgerMaxAgeHours: 48,
-    cache: {
-      local: true,
-      actions: true,
-      resetAt: null,
-      remote: { url: null, bucketPrefix: "superman", publicKey: null },
-    },
-    deploy: {},
-    ...affectedConfig,
-  };
-  return baseConfig as unknown as SupermanConfig;
 }
 
 function makeInMemoryDiff(
@@ -85,13 +50,13 @@ function makeInMemoryDiff(
 }
 
 function createGateRepo(
-  affectedConfig: Record<string, unknown>,
+  affected: Record<string, unknown>,
   initialFiles: Record<string, string>,
 ): { cwd: string; baseSha: string } {
   const cwd = mkdtempSync(join(tmpdir(), "superman-affected-gate-"));
   dirs.push(cwd);
   gitIn(cwd, "init", "-b", "main");
-  const baseConfig = makeAffectedConfig(affectedConfig);
+  const baseConfig = affectedConfig(affected);
   writeRepoFile(cwd, "superman.config.json", `${JSON.stringify(baseConfig, null, 2)}\n`);
   for (const [rel, content] of Object.entries(initialFiles)) writeRepoFile(cwd, rel, content);
   gitIn(cwd, "add", "-A");
@@ -218,7 +183,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     const cwd = mkdtempSync(join(tmpdir(), "superman-affected-push-"));
     dirs.push(cwd);
     mkdirSync(join(cwd, ".git"), { recursive: true });
-    const cfg = makeAffectedConfig({
+    const cfg = affectedConfig({
       providers: ["glob"],
       globs: [{ match: "src/**", target: "src-unit", test: ["pnpm", "exec", "vitest", "run", "test/a.test.ts"] }],
     });
@@ -658,7 +623,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     const fbDir = mkdtempSync(join(tmpdir(), "superman-affected-fb-"));
     dirs.push(fbDir);
     mkdirSync(join(fbDir, ".git"), { recursive: true });
-    const fbCfg = makeAffectedConfig({
+    const fbCfg = affectedConfig({
       providers: ["glob"],
       globs: [
         {
@@ -690,7 +655,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     const cwd = mkdtempSync(join(tmpdir(), "superman-affected-failclosed-"));
     dirs.push(cwd);
     mkdirSync(join(cwd, ".git"), { recursive: true });
-    const cfg = makeAffectedConfig({
+    const cfg = affectedConfig({
       providers: ["glob"],
       globs: [{ match: "apps/**", target: "apps", test: ["pnpm", "exec", "vitest", "run", "apps"] }],
     });
@@ -974,7 +939,7 @@ describe("G6 mutation consumer on the shared change model (AC 13)", () => {
       "",
     ].join("\n");
 
-    const config = makeAffectedConfig({
+    const config = affectedConfig({
       providers: ["glob"],
       globs: [
         { match: "src/**", target: "src-tests", test: ["pnpm", "exec", "vitest", "run", "test"] },
@@ -1131,7 +1096,7 @@ describe("G6 mutation consumer on the shared change model (AC 13)", () => {
       },
     ];
 
-    const invalConfig = makeAffectedConfig({
+    const invalConfig = affectedConfig({
       providers: ["glob"],
       globs: [{ match: "test/**", target: "tests", test: ["pnpm", "exec", "vitest", "run", "test"] }],
     });

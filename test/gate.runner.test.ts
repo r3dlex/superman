@@ -17,6 +17,7 @@ import { runAudit } from "../src/audit.ts";
 import { runStageGate } from "../src/gates/gateRunner.ts";
 import { runMergeReady } from "../src/merge-ready.ts";
 import { configTemplate } from "../src/templates/config.ts";
+import { affectedBlock } from "./support/changeModel.ts";
 import { nodeHost, type Reply, type Row, responderHost } from "./support/execHost.ts";
 
 const directories: string[] = [];
@@ -320,26 +321,7 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
   test("ticket 13 AC 9: under --affected, G9 replays the changed behaviour test fresh and in full although the affected selection is empty", async () => {
     const { cwd, binDir } = createRepo({
       ticketKind: "behavior",
-      affected: {
-        enabled: true,
-        providers: "auto",
-        typecheck: { mode: "verified-projects" },
-        global: [],
-        links: [],
-        globs: [],
-        ignore: [".scratch/**", "src/feature.ts", "test/feature.test.ts"],
-        forceFull: [],
-        missWindowPrs: 50,
-        missResetAt: null,
-        safetyLedgerMaxAgeHours: 48,
-        cache: {
-          local: false,
-          actions: false,
-          resetAt: null,
-          remote: { url: null, bucketPrefix: "superman", publicKey: null },
-        },
-        deploy: {},
-      },
+      affected: affectedBlock({ ignore: [".scratch/**", "src/feature.ts", "test/feature.test.ts"] }),
     });
     installFakeVitest(binDir, "pass-on-candidate-red-on-base");
     git(cwd, "checkout", "-b", "ticket/demo-01");

@@ -3,18 +3,9 @@ import type { ChangedFile } from "../../src/affected/types.ts";
 import type { SupermanConfig } from "../../src/config.ts";
 import { configTemplate } from "../../src/templates/config.ts";
 
-/** A generated `superman.config.json` with `affected` enabled and the given overrides. */
-export function affectedConfig(overrides: Record<string, unknown>): SupermanConfig {
-  const config = JSON.parse(
-    configTemplate({
-      appId: 42,
-      appSlug: "acme-agent",
-      approver: "octo",
-      repo: "acme/widgets",
-      requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates", app: "github-actions" }],
-    }),
-  ) as Record<string, unknown>;
-  config.affected = {
+/** An enabled `affected` block with every other option at a fixed test value, then `overrides`. */
+export function affectedBlock(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
     enabled: true,
     providers: "auto",
     typecheck: { mode: "verified-projects" },
@@ -35,6 +26,20 @@ export function affectedConfig(overrides: Record<string, unknown>): SupermanConf
     deploy: {},
     ...overrides,
   };
+}
+
+/** A generated `superman.config.json` with `affectedBlock(overrides)` as its `affected` block. */
+export function affectedConfig(overrides: Record<string, unknown>): SupermanConfig {
+  const config = JSON.parse(
+    configTemplate({
+      appId: 42,
+      appSlug: "acme-agent",
+      approver: "octo",
+      repo: "acme/widgets",
+      requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates", app: "github-actions" }],
+    }),
+  ) as Record<string, unknown>;
+  config.affected = affectedBlock(overrides);
   return config as unknown as SupermanConfig;
 }
 
