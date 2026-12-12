@@ -41,6 +41,9 @@ export type ProviderTarget = {
   nonImportInputs?: string[];
 };
 
+/** A force-full trigger as a provider reports it; the model adds the group and the provider id. */
+export type ProviderForceFullTrigger = Pick<ForceFullTrigger, "reason" | "file">;
+
 export type ProviderOutput = {
   targets: ProviderTarget[];
   claimed: string[];
@@ -49,9 +52,9 @@ export type ProviderOutput = {
   typecheckGraph: TypecheckGraphStatus;
   /** Set true only when a heuristic provider has proved conservative coverage per spec §5.7. */
   conservativeCoverage?: boolean;
-  /** Conservative refusals: inputs the provider cannot map, each forcing full selection (spec §5.7). */
-  forceFull?: { reason: string; file?: string }[];
-  /** The real tool version the adapter ran (spec §5.7); the receipt records it as the provider's version. */
+  /** Force-full triggers: inputs the provider cannot map, each forcing full selection (spec §5.7). */
+  forceFullTriggers?: ProviderForceFullTrigger[];
+  /** The real tool version the provider ran (spec §5.7); the receipt records it as the provider's version. */
   toolVersion?: string;
 };
 

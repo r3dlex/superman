@@ -197,8 +197,8 @@ async function runSingleProvider(
             },
           ]
         : [];
-    for (const refusal of output.forceFull ?? []) {
-      triggers.push({ group: "unknown-ownership", provider: provider.id, ...refusal });
+    for (const trigger of output.forceFullTriggers ?? []) {
+      triggers.push({ group: "unknown-ownership", provider: provider.id, ...trigger });
     }
     const verified = output.typecheckGraph.status === "verified";
     const targets = output.targets.map((target) => ({ target, providerId: provider.id, typecheckVerified: verified }));

@@ -3,8 +3,8 @@ import { evaluateChangeModel } from "../src/affected/model.ts";
 import type { AffectedProvider, ProviderOutput } from "../src/affected/types.ts";
 import { affectedTestConfig, inMemoryDiff } from "./support/affectedEnv.ts";
 
-/** A provider that owns and tests every changed file but reports the given conservative refusals. */
-function refusingProvider(forceFull: ProviderOutput["forceFull"]): AffectedProvider {
+/** A provider that owns and tests every changed file but reports the given force-full triggers. */
+function triggeringProvider(forceFullTriggers: ProviderOutput["forceFullTriggers"]): AffectedProvider {
   return {
     id: "zeta",
     version: "1.0.0",
@@ -19,20 +19,20 @@ function refusingProvider(forceFull: ProviderOutput["forceFull"]): AffectedProvi
         precision: "package",
         confidence: "exact",
         typecheckGraph: { status: "unavailable", reason: "zeta maps tests only" },
-        forceFull,
+        forceFullTriggers,
       };
     },
   };
 }
 
-describe("a provider's own conservative refusal forces full selection (ProviderOutput.forceFull)", () => {
-  test("each reported refusal becomes an unknown-ownership trigger carrying the provider id and its reason verbatim", async () => {
+describe("a provider's own force-full trigger forces full selection (ProviderOutput.forceFullTriggers)", () => {
+  test("each reported force-full trigger becomes an unknown-ownership trigger carrying the provider id and its reason verbatim", async () => {
     const model = await evaluateChangeModel({
       root: "/repo",
       config: affectedTestConfig(),
       diff: inMemoryDiff([{ path: "src/gen/schema.ts", status: "M" }], ["src/gen/schema.ts"]),
       providers: [
-        refusingProvider([
+        triggeringProvider([
           { reason: "zeta cannot see the inputs of src/gen/schema.ts", file: "src/gen/schema.ts" },
           { reason: "zeta workspace declares a code generator" },
         ]),
