@@ -182,12 +182,24 @@ function projectRoot(project: AffectedTypecheckProject): string {
   return normalizeRepoPath(project.root).replace(/\/$/u, "");
 }
 
+/** A project's compiler inputs outside its root. */
+function outsideInputs(loaded: LoadedProject): { file: string; key: string; path: string }[] {
+  const root = projectRoot(loaded.project);
+  return chainInputs(loaded).filter(({ path }) => path !== root && !path.startsWith(`${root}/`));
+}
+
+/** Wildcards a tsconfig include may hold (`*`, `**`, `?`); every other character is read as written. */
+const WILDCARDS = ["*", "?"];
+
+/** The directory a compiler input reads from: above its last segment and above every segment with a wildcard. */
+function inputDirectory(path: string): string {
+  const dir = posix.dirname(path);
+  return WILDCARDS.some((wildcard) => dir.includes(wildcard)) ? inputDirectory(dir) : dir;
+}
+
 function ambientRefusal(loaded: LoadedProject): Refusal {
   const { project } = loaded;
-  const root = projectRoot(project);
-  const reach = chainInputs(loaded).find(
-    ({ path }) => path !== root && !path.startsWith(`${root}/`) && !matchesAny(project.inputs ?? [], path),
-  );
+  const reach = outsideInputs(loaded).find(({ path }) => !matchesAny(project.inputs ?? [], path));
   return (
     reach &&
     `${reach.file} reaches ${reach.path} (${reach.key}) outside compiler project ${project.id} without a declared input`
@@ -400,7 +412,8 @@ async function firstRefusal(params: Parameters<typeof verifyCompilerProjects>[0]
     const refusal = await loadProject(project, params.readConfig, byPath);
     if (refusal) return refusal;
   }
-  const projectRefusal = [...byPath.values()]
+  const loaded = [...byPath.values()];
+  const projectRefusal = loaded
     .map(
       (loaded) =>
         ambientRefusal(loaded) ??
@@ -410,11 +423,15 @@ async function firstRefusal(params: Parameters<typeof verifyCompilerProjects>[0]
         compiledRefusal(loaded, params.changedPaths),
     )
     .find(Boolean);
-  const roots = params.projects.map(projectRoot);
+  // Where the projects read sources: each root, and the directory of each declared input outside it
+  const read = loaded.flatMap((each) => [
+    projectRoot(each.project),
+    ...outsideInputs(each).map(({ path }) => inputDirectory(path)),
+  ]);
   return (
     projectRefusal ??
     (await localPackageRefusal(params.checkout.candidateFiles, params.readConfig)) ??
-    symlinkRefusal(roots, params.checkout.root) ??
-    workspaceLinkRefusal(roots, params.checkout.root)
+    symlinkRefusal(read, params.checkout.root) ??
+    workspaceLinkRefusal(read, params.checkout.root)
   );
 }

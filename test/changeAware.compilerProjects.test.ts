@@ -666,11 +666,11 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
     expect(typecheckArgvs(registryOnly)).toEqual([tsrs("util")]);
   });
 
-  test("a symlink under any declared project's root is an edge the compiler follows with no reference and no TS6307, so the full typecheck runs", async () => {
+  test("a symlink where any declared project reads sources, its root or a declared input outside it, is an edge the compiler follows with no reference and no TS6307, so the full typecheck runs", async () => {
     // tsrs 0.20.1, packages/app/src/linked -> ../../core/src with app and core composite and no reference: app's
     // double("2") through ./linked/index fails `tsrs --noEmit -p packages/app/tsconfig.json` with TS2345, never
     // TS6307, and `tsrs --noEmit -p packages/core/tsconfig.json` exits 0. Read: the working tree under every declared
-    // project's root, except node_modules (read for package links) and .git
+    // project's root, except the node_modules there (read for package links) and .git
     const root = mkdtempSync(join(tmpdir(), "superman-compiler-symlinks-"));
     const outside = mkdtempSync(join(tmpdir(), "superman-compiler-outside-"));
     workingTrees.push(root, outside);
@@ -691,7 +691,7 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
       return modelFor("packages/util/src/u.ts", overrides, projects, list, root);
     };
     const followed = (link: string) =>
-      `${GLOB_UNAVAILABLE}; ${link} is a symlink under a compiler project's root: the compiler reads what it links to with no project reference and no TS6307, so an undeclared project edge is not proven absent`;
+      `${GLOB_UNAVAILABLE}; ${link} is a symlink where a compiler project reads sources (its root, or a declared input outside it): the compiler reads what it links to with no project reference and no TS6307, so an undeclared project edge is not proven absent`;
 
     for (const [link, target] of [
       ["packages/app/src/linked", "../../core/src"],
@@ -719,6 +719,45 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
       expect(typecheckArgvs(unwalked)).toEqual([tsrs("util")]);
     }
 
+    // A declared input outside a project's root is read the same way, from its directory up to the first wildcard,
+    // with the node_modules up it: tsrs 0.20.1 follows shared/linked -> ../packages/core/src, and a link
+    // shared/node_modules/@p/core -> ../../../packages/core, from app's include ../../shared/**/*.ts (inputs
+    // shared/**, no reference) with TS2345, never TS6307
+    const sharing = (include: string, input: string): [Record<string, unknown>[], Record<string, string>] => [
+      [project("core"), project("util", { inputs: [input] }), project("app", { references: ["core"] })],
+      {
+        "packages/util/tsconfig.json": `${JSON.stringify({ compilerOptions: { composite: true }, include: ["src/**/*.ts", include] })}\n`,
+      },
+    ];
+    const shared = sharing("../../shared/**/*.ts", "shared/**");
+    for (const [link, target, reason] of [
+      ["shared/linked", "../packages/core/src", followed("shared/linked")],
+      [
+        "shared/node_modules/@p/core",
+        "../../../packages/core",
+        `${GLOB_UNAVAILABLE}; shared/node_modules/@p/core links to packages/core, inside the repository: a compiler project imports it by package name with no project reference and no TS6307, so an undeclared project edge is not proven absent`,
+      ],
+      [
+        "shared",
+        "packages/core/src",
+        `${GLOB_UNAVAILABLE}; shared resolves to packages/core/src through a symlink: the compiler reads what it links to with no project reference and no TS6307, so an undeclared project edge is not proven absent`,
+      ],
+    ]) {
+      const model = await linkedTree([[link, target]], ...shared);
+      expect(typecheckArgvs(model), link).toEqual([]);
+      expect(model.typecheckFallback?.reason, link).toBe(reason);
+    }
+    const elsewhere = await linkedTree([["docs/linked", "../packages/core/src"]], ...shared);
+    expect(elsewhere.typecheckFallback).toBeNull();
+    expect(typecheckArgvs(elsewhere)).toEqual([tsrs("util")]);
+
+    // An absolute input is read where it is
+    mkdirSync(join(outside, "abs"));
+    symlinkSync(root, join(outside, "abs/linked"));
+    const absolute = await linkedTree([], ...sharing(`${outside}/abs/**/*.ts`, `${outside}/abs/**`));
+    expect(typecheckArgvs(absolute)).toEqual([]);
+    expect(absolute.typecheckFallback?.reason).toBe(followed(`${outside}/abs/linked`));
+
     // A project root that cannot be listed (a name over the file system's limit) proves no symlink absent
     const long = "d".repeat(300);
     const deep = {
@@ -732,7 +771,7 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
     });
     expect(typecheckArgvs(unlistable)).toEqual([]);
     expect(unlistable.typecheckFallback?.reason).toBe(
-      `${GLOB_UNAVAILABLE}; cannot list packages/${long} in the working tree (ENAMETOOLONG), so no symlink under a compiler project's root is proven absent`,
+      `${GLOB_UNAVAILABLE}; cannot list packages/${long} in the working tree (ENAMETOOLONG), so no symlink where a compiler project reads sources is proven absent`,
     );
   });
 
