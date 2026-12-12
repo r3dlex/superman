@@ -105,4 +105,72 @@ describe("cached-pass reuse seam (ticket 13 AC 9)", () => {
       ]),
     );
   });
+
+  test("a safety ledger that is not on ignores every planted pass and runs the uncached full checks", async () => {
+    const reason = "the latest trusted audit run is older than 48 hours";
+    const safetyLedger = { state: "untrustworthy", selectionMissRate: null, cacheQuarantines: [], reason };
+
+    const run = await runAffectedEntry(knipRepo(), undefined, { cachedPasses: plantedEverywhere, safetyLedger });
+
+    const results = run.receipt.results as { gate: string; evidence?: { cachedPass?: unknown; scope?: unknown } }[];
+    expect(results.filter((result) => result.evidence?.cachedPass)).toEqual([]);
+    expect(run.recorded).toContain("pnpm exec knip --no-progress --reporter json");
+    expect(run.receipt.affected).toMatchObject({
+      mode: "full",
+      forceFull: { group: "safety-ledger", reason },
+      execution: { cacheReuseAllowed: false, uncachedFullRequired: true },
+    });
+    expect(results.find((result) => result.gate === "G2")?.evidence?.scope).toMatchObject({
+      tests: { mode: "full", cache: "never", reason: `change model forced full selection: ${reason}` },
+    });
+    expect(results.find((result) => result.gate === "G3")?.evidence?.scope).toMatchObject({ cache: "never" });
+  });
+
+  test("under a safety ledger that is not on, G6 still runs its own pull-request lane fresh, with the same Stryker budget and no broad audit", async () => {
+    const strykerRun = async (safetyLedger?: Record<string, unknown>) => {
+      const repo = createGateRepo(
+        affectedConfig({
+          globs: [{ match: "src/**", target: "src-tests", test: ["pnpm", "exec", "vitest", "run", "src"] }],
+        }),
+        {
+          "stryker.config.json": JSON.stringify({
+            testRunner: "vitest",
+            incremental: false,
+            mutator: { excludedMutations: ["StringLiteral"] },
+          }),
+          "src/a.ts": "export function a(x: number): number {\n  return x + 1;\n}\n",
+          "src/b.ts": "export function b(x: number): number {\n  return x * 2;\n}\n",
+        },
+      );
+      repos.push(repo);
+      commitChange(repo.cwd, { "src/a.ts": "export function a(x: number): number {\n  return x + 2;\n}\n" });
+      const run = await runAffectedEntry(repo, "G6", { cachedPasses: plantedEverywhere, safetyLedger });
+      const stryker = run.recorded.filter((argv) => argv.startsWith("pnpm exec stryker run"));
+      return { run, stryker, budget: stryker.map((argv) => argv.replace(/ --mutate \S+/u, "")) };
+    };
+
+    const on = await strykerRun();
+    const off = await strykerRun({ state: "missing", selectionMissRate: null, cacheQuarantines: [] });
+
+    expect(off.stryker).toEqual([expect.stringMatching(/ --dryRunOnly .* --mutate src\/a\.ts,src\/b\.ts /u)]);
+    expect(off.budget).toEqual(on.budget);
+    for (const { run } of [on, off]) {
+      expect(run.receipt.broadAudit).toBeUndefined();
+      expect(run.receipt.results).toEqual([
+        expect.not.objectContaining({ evidence: expect.objectContaining({ cachedPass: expect.anything() }) }),
+      ]);
+    }
+    expect(off.run.receipt.results[0]).toMatchObject({
+      gate: "G6",
+      evidence: {
+        scope: {
+          mode: "full",
+          cache: "never",
+          reason:
+            "the whole mutation scope: a broad audit, a ratchet refresh or a change model that broadened the lane",
+          files: ["src/a.ts", "src/b.ts"],
+        },
+      },
+    });
+  });
 });

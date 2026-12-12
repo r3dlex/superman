@@ -7,7 +7,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { resolveGithubBranchRef } from "../affected/gitDiff.ts";
 import { computeAffectedForRepo } from "../affected/model.ts";
-import type { AffectedReceiptBlock } from "../affected/types.ts";
+import type { AffectedReceiptBlock, SafetyLedgerSummary } from "../affected/types.ts";
 import type { SupermanConfig } from "../config.ts";
 import { type ExecHost, exec, hostRuntimeVersion } from "../exec.ts";
 import { currentBranch, type GitOptions, receiptDirectory, showBlob } from "../git.ts";
@@ -53,6 +53,8 @@ export type GateRunnerOptions = {
   timeoutMs?: number;
   /** Not exposed by the CLI: ticket 21 supplies the stored passes. */
   cachedPasses?: CachedPassLookup;
+  /** Not exposed by the CLI: the trusted safety state; the change model defaults it to on. */
+  safetyLedger?: SafetyLedgerSummary;
 };
 export type GateRunnerOutcome = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
 
@@ -747,6 +749,7 @@ async function resolveStageAffected(
     testedMergeSha: identity.testedMergeSha,
     evaluatedSha: identity.evaluatedSha,
     branch: identity.branch,
+    safetyLedger: options.safetyLedger,
     host: options.host,
     env,
   });
