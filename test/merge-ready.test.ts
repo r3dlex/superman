@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -34,8 +35,203 @@ const RUN = 4242;
 const WORKFLOW = ".github/workflows/superman.yml";
 const JOBS = ["gates (macos-15)", "gates (ubuntu-24.04)"];
 const NOW = 1_764_846_000_000;
+const DENO_MAC_SHA = "1".repeat(64);
+const DENO_X64_SHA = "2".repeat(64);
+const ARCH_MAC_SHA = "3".repeat(64);
+const ARCH_X64_SHA = "4".repeat(64);
+const TRIVY_MAC_SHA = "5".repeat(64);
+const TRIVY_X64_SHA = "6".repeat(64);
+const DIGEST_CONFIG = "a".repeat(64);
+const DIGEST_CAPS = "b".repeat(64);
+const DIGEST_ENV = "c".repeat(64);
+const DIGEST_DECL = "d".repeat(64);
+const PROFILE_HASH_MAC = "e".repeat(64);
+const PROFILE_HASH_X64 = "f".repeat(64);
+const PROFILE_HASH_SLOW = "7".repeat(64);
+const FULL_SCOPE = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"];
 
 type Json = Record<string, unknown>;
+
+function sha(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+function encodeBase64(text: string): string {
+  return Buffer.from(text, "utf8").toString("base64");
+}
+
+function fullResults(isTicket = true): Json[] {
+  return [
+    { gate: "G1", status: "pass" },
+    { gate: "G2", status: "pass", evaluatedUnits: 20 },
+    { gate: "G3", status: "pass" },
+    { gate: "G4", status: "pass" },
+    { gate: "G5", status: "pass" },
+    { gate: "G6", status: "pass" },
+    { gate: "G7", status: "pass" },
+    isTicket ? { gate: "G8", status: "pass" } : { gate: "G8", status: "n/a", reason: "non-ticket PR" },
+    isTicket ? { gate: "G9", status: "pass" } : { gate: "G9", status: "n/a", reason: "non-ticket PR" },
+    { gate: "G10", status: "pass" },
+    { gate: "G11", status: "pass" },
+  ];
+}
+
+function defaultBootstrap(): Json {
+  return {
+    version: 1,
+    policyInputs: [],
+    tools: {
+      node: "26",
+      archgate: "0.61.0",
+      tsrs: "0.20.1-ts7.1.0-beta",
+      biome: "2.6.4",
+      stryker: "10.1.1",
+      trivy: "0.76.1",
+    },
+    stages: {
+      "pre-commit": { feedback: "partial", scope: "staged", gates: ["G1", "G2", "G3", "G4", "G5", "G9", "G10"] },
+      "pre-pr": { feedback: "full", scope: "full", gates: FULL_SCOPE },
+      ci: { feedback: "full", scope: "full", gates: FULL_SCOPE },
+      nightly: { feedback: "full", scope: "full", gates: FULL_SCOPE },
+    },
+    declarations: [
+      { gate: "G7", stage: "ci", leg: "macos-arm64", status: "unarmed", reason: "tickets 08-10" },
+      { gate: "G7", stage: "ci", leg: "linux-x64", status: "unarmed", reason: "tickets 08-10" },
+      { gate: "G12", stage: "ci", leg: "macos-arm64", status: "n/a", reason: "no matching files" },
+      { gate: "G12", stage: "ci", leg: "linux-x64", status: "n/a", reason: "no matching files" },
+    ],
+    ruleDeclarations: [],
+  };
+}
+
+function defaultToolAssets(): Json {
+  return {
+    deno: {
+      version: "2.9.8",
+      status: "accepted",
+      approval: "gate1-2026-11-28",
+      entrypoint: "src/main.ts",
+      "darwin-arm64": {
+        url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-apple-darwin.zip",
+        sha256: DENO_MAC_SHA,
+        binarySha256: DENO_MAC_SHA,
+      },
+      "linux-x64": {
+        url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
+        sha256: DENO_X64_SHA,
+        binarySha256: DENO_X64_SHA,
+      },
+      digests: [
+        { name: "runtime-config", path: ".superman/deno-bootstrap/runtime-config.json", sha256: DIGEST_CONFIG },
+        {
+          name: "runtime-capabilities",
+          path: ".superman/deno-bootstrap/runtime-capabilities.json",
+          sha256: DIGEST_CAPS,
+        },
+        { name: "runtime-env", path: ".superman/deno-bootstrap/runtime-env.json", sha256: DIGEST_ENV },
+        { name: "runtime-declaration", path: ".superman/deno-bootstrap/runtime-declaration.json", sha256: DIGEST_DECL },
+      ],
+    },
+    archgate: {
+      version: "0.61.0",
+      status: "accepted",
+      approval: "gate1-2026-11-28",
+      "darwin-arm64": {
+        url: "https://github.com/archgate/cli/releases/download/v0.61.0/archgate-darwin-arm64.tar.gz",
+        sha256: ARCH_MAC_SHA,
+      },
+      "linux-x64": {
+        url: "https://github.com/archgate/cli/releases/download/v0.61.0/archgate-linux-x64.tar.gz",
+        sha256: ARCH_X64_SHA,
+      },
+    },
+    trivy: {
+      version: "0.76.1",
+      status: "accepted",
+      approval: "gate1-2026-11-28",
+      "darwin-arm64": {
+        url: "https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_macOS-ARM64.tar.gz",
+        sha256: TRIVY_MAC_SHA,
+      },
+      "linux-x64": {
+        url: "https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_Linux-64bit.tar.gz",
+        sha256: TRIVY_X64_SHA,
+      },
+    },
+  };
+}
+
+function defaultExecutionProfiles(): Json {
+  return {
+    version: 1,
+    profiles: [
+      {
+        id: "mac-arm64-primary",
+        jobs: ["gates (macos-15)", "candidate (macos-15)"],
+        platform: "macos-arm64",
+        os: "macos",
+        arch: "arm64",
+        runnerGroup: "r3dlex-pr",
+        runnerGroupId: 10,
+        runsOn: ["self-hosted", "macOS", "ARM64", "r3dlex-org"],
+        trustProfile: "pr-read-only",
+        available: true,
+        environmentKind: "existing-native",
+        nativeInventory: { recordedAt: "2026-12-01", host: "mac-studio-arm64", runnerVersion: "2.338.2" },
+        access: { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false },
+        approvedRunners: [{ id: 101, name: "r3dlex-mac-1" }],
+        profileHash: PROFILE_HASH_MAC,
+      },
+      {
+        id: "linux-x64-primary",
+        jobs: ["gates (ubuntu-24.04)"],
+        platform: "linux-x64",
+        os: "linux",
+        arch: "x64",
+        runnerGroup: "r3dlex-pr",
+        runnerGroupId: 10,
+        runsOn: ["self-hosted", "Linux", "X64", "r3dlex-org"],
+        trustProfile: "pr-read-only",
+        available: true,
+        environmentKind: "existing-native",
+        nativeInventory: { recordedAt: "2026-12-01", host: "linux-x64-host-1", runnerVersion: "2.338.2" },
+        access: { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false },
+        approvedRunners: [{ id: 102, name: "r3dlex-x64-1" }],
+        profileHash: PROFILE_HASH_X64,
+      },
+      {
+        id: "linux-x64-slow",
+        jobs: ["g6-slow"],
+        platform: "linux-x64",
+        os: "linux",
+        arch: "x64",
+        runnerGroup: "r3dlex-pr",
+        runnerGroupId: 10,
+        runsOn: ["self-hosted", "Linux", "X64", "r3dlex-org"],
+        trustProfile: "pr-read-only",
+        available: true,
+        environmentKind: "existing-native",
+        nativeInventory: { recordedAt: "2026-12-01", host: "linux-x64-host-1", runnerVersion: "2.338.2" },
+        access: { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false },
+        approvedRunners: [{ id: 102, name: "r3dlex-x64-1" }],
+        profileHash: PROFILE_HASH_SLOW,
+      },
+    ],
+  };
+}
+
+function defaultBaseFiles(): Record<string, string> {
+  return {
+    ".scratch/superman-v0/spec.md": "# Spec\n",
+    ".scratch/superman-v0/issues/07-merge-ready.md": "# 07\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
+    ".superman/ci/bootstrap.json": JSON.stringify(defaultBootstrap()),
+    ".superman/ci/tool-assets.json": JSON.stringify(defaultToolAssets()),
+    ".superman/ci/execution-profiles.json": JSON.stringify(defaultExecutionProfiles()),
+    "src/app.ts": "export const value = 1;\n",
+    "skills/ship/SKILL.md": "# Ship\n",
+    "wiki/log.md": "# Log\n",
+  };
+}
 
 // One forge state, shaped like the REST answers for r3dlex/superman PR #16
 // (pulls, reviews, workflow runs, jobs, check runs, artifacts, commits).
@@ -49,6 +245,10 @@ type Forge = {
   artifacts: Json[];
   receipts: Record<string, Json | string>;
   commits: Record<string, unknown>;
+  /** Changed files returned by `pulls/<n>/files` plus base/head blob contents for forge G4 path policy. */
+  pullFiles: Json[];
+  baseFiles: Record<string, string>;
+  headFiles: Record<string, string>;
   /** Raw JSON bodies returned for diff-bearing `commits/<sha>` (for >1 MiB patch payload tests). */
   restCommits?: Record<string, unknown>;
   rules: Json[];
@@ -83,28 +283,114 @@ type Forge = {
 /** What the fake host saw: every call with its environment, and every download directory. */
 type Seen = { calls: { program: string; args: string[]; env: Record<string, string> }[]; downloads: string[] };
 
-function ciReceipt(): Json {
+function ciReceipt(leg: "mac" | "x64" = "mac"): Json {
+  const isMac = leg === "mac";
   return {
     schema: "superman.receipt/1",
-    kind: "bootstrap.raw",
+    kind: "gate.ci",
     stage: "ci",
+    feedback: "full",
+    satisfiesFullBar: true,
     branch: BRANCH,
     baseSha: B,
     headSha: H,
     testedMergeSha: M,
     evaluatedSha: M,
-    scope: ["G1"],
-    results: [{ gate: "G1", status: "pass" }],
+    inputIntegrity: { status: "pass", scope: "whole-tree" },
+    scope: [...FULL_SCOPE],
+    results: fullResults(true),
     verdict: "pass",
+    behaviorReplay: {
+      baseSha: B,
+      candidateSha: M,
+      tests: ["test/app.test.ts"],
+      testInputsHash: "a".repeat(64),
+      baseOutcome: { status: "feature-red" },
+      candidateOutcome: { status: "pass" },
+    },
+    tools: {
+      node: "26.0.0",
+      archgate: "0.61.0",
+      tsrs: "0.20.1-ts7.1.0-beta",
+      biome: "2.6.4",
+      stryker: "10.1.1",
+      trivy: "0.76.1",
+    },
+    executionIdentity: {
+      profileId: isMac ? "mac-arm64-primary" : "linux-x64-primary",
+      profileHash: isMac ? PROFILE_HASH_MAC : PROFILE_HASH_X64,
+      workflow: WORKFLOW,
+      job: isMac ? "gates (macos-15)" : "gates (ubuntu-24.04)",
+      runId: RUN,
+      attempt: 1,
+      leg: isMac ? "macos-arm64" : "linux-x64",
+      platform: isMac ? "macos-arm64" : "linux-x64",
+      os: isMac ? "macos" : "linux",
+      arch: isMac ? "arm64" : "x64",
+      runsOn: isMac ? ["self-hosted", "macOS", "ARM64", "r3dlex-org"] : ["self-hosted", "Linux", "X64", "r3dlex-org"],
+      runnerGroup: "r3dlex-pr",
+      runnerGroupId: 10,
+      runnerId: isMac ? 101 : 102,
+      runnerName: isMac ? "r3dlex-mac-1" : "r3dlex-x64-1",
+      trustProfile: "pr-read-only",
+      environmentKind: "existing-native",
+      nativeInventory: {
+        recordedAt: "2026-12-01",
+        host: isMac ? "mac-studio-arm64" : "linux-x64-host-1",
+        runnerVersion: "2.338.2",
+      },
+      access: { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false },
+    },
+    runtimeIdentity: {
+      host: "deno",
+      denoVersion: "2.9.8",
+      channel: "stable",
+      v8: "14.2.231.9",
+      typescript: "5.9.2",
+      executableSha256: isMac ? DENO_MAC_SHA : DENO_X64_SHA,
+      form: "source",
+      standalone: false,
+      mainModule: "file:///repo/src/main.ts",
+      execPath: "/opt/deno/bin/deno",
+      launchFlags: ["--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote"],
+      nodeHost: { version: "v26.0.0", nodeDenoGlobal: "undefined" },
+      digests: {
+        "runtime-config": DIGEST_CONFIG,
+        "runtime-capabilities": DIGEST_CAPS,
+        "runtime-env": DIGEST_ENV,
+        "runtime-declaration": DIGEST_DECL,
+      },
+    },
   };
 }
 
-function bothReceipts(receipt: Json | string = ciReceipt()): Record<string, Json | string> {
-  return { "gates-darwin-arm64": receipt, "gates-linux-x64": receipt };
+function bothReceipts(receipt?: Json | string): Record<string, Json | string> {
+  if (receipt === undefined) return { "gates-darwin-arm64": ciReceipt("mac"), "gates-linux-x64": ciReceipt("x64") };
+  if (typeof receipt === "string") return { "gates-darwin-arm64": receipt, "gates-linux-x64": receipt };
+  const bind = (leg: "mac" | "x64"): Json => {
+    const base = ciReceipt(leg);
+    const replay =
+      receipt.behaviorReplay && typeof receipt.behaviorReplay === "object"
+        ? {
+            ...(receipt.behaviorReplay as Json),
+            baseSha: receipt.baseSha ?? B,
+            candidateSha: receipt.testedMergeSha ?? receipt.headSha ?? M,
+          }
+        : receipt.behaviorReplay;
+    return {
+      ...receipt,
+      ...(replay === undefined ? {} : { behaviorReplay: replay }),
+      executionIdentity: base.executionIdentity,
+      runtimeIdentity: base.runtimeIdentity,
+      tools: base.tools,
+    };
+  };
+  return { "gates-darwin-arm64": bind("mac"), "gates-linux-x64": bind("x64") };
 }
 
 function passingForge(): Forge {
   const jobIds = JOBS.map((_, index) => 9000 + index);
+  const baseFiles = defaultBaseFiles();
   return {
     pull: {
       number: PR,
@@ -112,6 +398,7 @@ function passingForge(): Forge {
       draft: false,
       mergeable: true,
       mergeable_state: "clean",
+      changed_files: 1,
       user: { login: AGENT, type: "Bot" },
       head: { ref: BRANCH, sha: H, repo: { full_name: REPO } },
       base: { ref: "main", sha: B, repo: { full_name: REPO } },
@@ -143,6 +430,12 @@ function passingForge(): Forge {
       head_sha: H,
       started_at: "2026-12-04T10:01:00Z",
       completed_at: "2026-12-04T10:25:00Z",
+      labels:
+        index === 0 ? ["self-hosted", "macOS", "ARM64", "r3dlex-org"] : ["self-hosted", "Linux", "X64", "r3dlex-org"],
+      runner_id: index === 0 ? 101 : 102,
+      runner_name: index === 0 ? "r3dlex-mac-1" : "r3dlex-x64-1",
+      runner_group_id: 10,
+      runner_group_name: "r3dlex-pr",
     })),
     checkRuns: Object.fromEntries(
       JOBS.map((name, index) => [
@@ -168,7 +461,23 @@ function passingForge(): Forge {
     ],
     receipts: bothReceipts(),
     commits: { [M]: { sha: M, parents: [{ sha: B }, { sha: H }] } },
+    pullFiles: [{ filename: "src/app.ts", status: "modified" }],
+    baseFiles,
+    headFiles: { ...baseFiles, "src/app.ts": "export const value = 2;\n" },
     rules: [{ type: "required_status_checks", parameters: { strict_required_status_checks_policy: true } }],
+  };
+}
+
+function treeResponse(files: Record<string, string>, treeSha: string): Json {
+  return {
+    sha: treeSha,
+    truncated: false,
+    tree: Object.entries(files).map(([path, text]) => ({
+      path,
+      mode: "100644",
+      type: "blob",
+      sha: sha(text).slice(0, 40),
+    })),
   };
 }
 
@@ -180,6 +489,7 @@ function route(forge: Forge, path: string): unknown {
   const rest = resource.slice(prefix.length);
   if (rest === `pulls/${PR}`) return forge.pull;
   if (rest === `pulls/${PR}/reviews`) return forge.reviews;
+  if (rest === `pulls/${PR}/files`) return forge.pullFiles;
   if (rest === "branches/main") return { name: "main", commit: { sha: forge.baseHead } };
   if (rest === "rules/branches/main") return forge.rules;
   if (rest === "actions/runs") {
@@ -196,6 +506,23 @@ function route(forge: Forge, path: string): unknown {
   if (match) return forge.checkRuns[match[1] as string];
   match = /^git\/commits\/([0-9a-f]{40}|[0-9a-f]{64})$/u.exec(rest);
   if (match && (match[1] as string) in forge.commits) return forge.commits[match[1] as string];
+  match = /^git\/trees\/([0-9a-f]{40}|[0-9a-f]{64})$/u.exec(rest);
+  if (match) {
+    const rev = match[1] as string;
+    if (rev === forge.baseHead || rev === B) return treeResponse(forge.baseFiles, rev);
+    if (rev === H) return treeResponse(forge.headFiles, rev);
+  }
+  if (rest.startsWith("contents/")) {
+    const filePath = rest
+      .slice("contents/".length)
+      .split("/")
+      .map((s) => decodeURIComponent(s))
+      .join("/");
+    const ref = url.searchParams.get("ref");
+    const files = ref === H ? forge.headFiles : ref === forge.baseHead || ref === B ? forge.baseFiles : undefined;
+    const text = files?.[filePath];
+    if (text !== undefined) return { type: "file", encoding: "base64", content: encodeBase64(text) };
+  }
   match = /^commits\/([0-9a-f]{40}|[0-9a-f]{64})$/u.exec(rest);
   if (match && forge.restCommits && (match[1] as string) in forge.restCommits) {
     return forge.restCommits[match[1] as string];
@@ -254,7 +581,10 @@ function answer(
   }
   if (forge.garbled?.includes(resource)) return { stdout: "<html>rate limited</html>", code: 0 };
   const body = route(forge, path);
-  if (body === undefined) return { stdout: "", code: 1 };
+  if (body === undefined) {
+    if (resource.includes("/contents/")) return { stdout: "", code: 1, stderr: "gh: Not Found (HTTP 404)\n" };
+    return { stdout: "", code: 1 };
+  }
   const warning = forge.warned?.[resource];
   return {
     stdout: JSON.stringify(args.includes("--slurp") ? [body] : body),
@@ -537,10 +867,13 @@ test("a local receipt never stands in for the CI artifact", async () => {
 
 test("a CI receipt with a gate in its scope but no outcome for it fails", async () => {
   const forge = passingForge();
-  forge.receipts = bothReceipts({ ...ciReceipt(), scope: ["G1", "G2"] });
+  forge.receipts = bothReceipts({
+    ...ciReceipt(),
+    results: fullResults(true).filter((entry) => entry.gate !== "G2"),
+  });
   const result = await mergeReady(forge);
   expect(result.code).toBe(1);
-  expect(result.stderr).toBe(`merge-ready: condition 4: a CI receipt of run ${RUN} has no outcome for G2\n`);
+  expect(result.stderr).toContain(`merge-ready: condition 4: a CI receipt of run ${RUN} has no outcome for G2\n`);
 });
 
 test("a failing job that is not required does not block", async () => {
@@ -598,16 +931,15 @@ test.each([
 });
 
 const CHECKED =
-  "merge-ready: checked §9.2 conditions 1–4 and 6 and condition 5's PR-kind check; audit checks condition 7 after the merge\n";
-const LEFT =
-  "merge-ready: ticket 38 adds the rest, so check these by hand: condition 5's path policy recomputed from the forge, the execution identities with complete quality accounting, the runtime identities and the mutation-audit consequences\n";
+  "merge-ready: checked §9.2 conditions 1–6, execution identities, runtime identities, quality accounting, and mutation-audit consequences; audit checks condition 7 after the merge\n";
 
-test("the output lists merge-ready's scope and names ticket 38 for the rest, beside the command", async () => {
+test("the output lists full merge-ready scope beside the command and no longer names ticket 38 or by-hand checks", async () => {
   const result = await mergeReady(passingForge());
   expect(result.code).toBe(0);
   expect(result.stdout).toContain(CHECKED);
-  expect(result.stdout).toContain(LEFT);
-  expect(result.stdout.indexOf(LEFT)).toBeLessThan(result.stdout.indexOf("gh pr merge"));
+  expect(result.stdout).not.toContain("ticket 38");
+  expect(result.stdout).not.toContain("by hand");
+  expect(result.stdout.indexOf(CHECKED)).toBeLessThan(result.stdout.indexOf("gh pr merge"));
 });
 
 test("a refused PR's output lists the same scope", async () => {
@@ -615,7 +947,7 @@ test("a refused PR's output lists the same scope", async () => {
   forge.runs = [];
   const result = await mergeReady(forge);
   expect(result.code).toBe(1);
-  expect(result.stdout).toBe(CHECKED + LEFT);
+  expect(result.stdout).toBe(CHECKED);
 });
 
 test("on a base whose checks must be up to date, the output says GitHub refuses a merge once main moves", async () => {
@@ -666,23 +998,22 @@ test("a passing PR writes a merge-ready receipt with its approval, its evidence 
         runAttempt: 1,
         checkRunId: 9000 + index,
       })),
-      notChecked: {
-        until: "ticket 38",
-        checks: [
-          "condition 5's path policy recomputed from the forge",
-          "the execution identities with complete quality accounting",
-          "the runtime identities",
-          "the mutation-audit consequences",
-        ],
-      },
     },
   });
-  expect(receipt.results).toEqual(
-    ["condition 1", "condition 3", "condition 4", "condition 5 (PR kind)", "condition 6"].map((gate) => ({
+  expect(receipt.mergeReady).not.toHaveProperty("notChecked");
+  expect(receipt.results).toEqual([
+    ...["condition 1", "condition 3", "condition 4", "condition 5", "condition 6"].map((gate) => ({
       gate: `§9.2 ${gate}`,
       status: "pass",
     })),
-  );
+    { gate: "§5.5/§8 execution identities", status: "pass" },
+    { gate: "§5.10 runtime identities", status: "pass" },
+    {
+      gate: "§5.4 mutation audit",
+      status: "n/a",
+      reason: "broad mutation audit not yet activated (pending spec/superman-v0-broad-audit)",
+    },
+  ]);
 });
 
 test("a refused PR's receipt fails the condition its reason names and keeps the others passing", async () => {
@@ -829,14 +1160,27 @@ test("each required workflow is judged by its own run and its own jobs", async (
         id: 9500,
         name: "candidate (macos-15)",
         conclusion: "success",
+        run_attempt: 1,
         started_at: "2026-12-04T10:02:00Z",
         completed_at: "2026-12-04T10:06:00Z",
+        labels: ["self-hosted", "macOS", "ARM64", "r3dlex-org"],
+        runner_id: 101,
+        runner_name: "r3dlex-mac-1",
+        runner_group_id: 10,
+        runner_group_name: "r3dlex-pr",
       },
     ],
   };
   forge.checkRuns["9500"] = { id: 9500, app: { slug: "github-actions" } };
   forge.artifactsByRun = { "5151": [{ id: 6, name: "candidate", created_at: "2026-12-04T10:05:00Z" }] };
-  forge.receiptsByRun = { "5151": { candidate: ciReceipt() } };
+  const candidateReceipt = ciReceipt("mac");
+  candidateReceipt.executionIdentity = {
+    ...(candidateReceipt.executionIdentity as Json),
+    workflow: candidate,
+    job: "candidate (macos-15)",
+    runId: 5151,
+  };
+  forge.receiptsByRun = { "5151": { candidate: candidateReceipt } };
   const result = await mergeReady(forge, (config) => {
     config.forge.requiredChecks.push({ workflow: candidate, job: "candidate (macos-15)", app: "github-actions" });
   });
@@ -884,7 +1228,20 @@ function onBranch(branch: string): Forge {
   const forge = passingForge();
   forge.pull = { ...forge.pull, head: { ref: branch, sha: H, repo: { full_name: REPO } } };
   forge.runs = [{ ...forge.runs[0], head_branch: branch }];
-  forge.receipts = bothReceipts({ ...ciReceipt(), branch });
+  const isSpec = branch.startsWith("spec/");
+  const isSkills = branch.startsWith("chore/skills-");
+  const isWiki = branch.startsWith("chore/wiki-");
+  const isTicket = !isSpec && !isSkills && !isWiki;
+  const changed = isSpec
+    ? ".scratch/superman-v0/spec.md"
+    : isSkills
+      ? "skills/ship/SKILL.md"
+      : isWiki
+        ? "wiki/log.md"
+        : "src/app.ts";
+  forge.pullFiles = [{ filename: changed, status: "modified" }];
+  forge.headFiles = { ...forge.baseFiles, [changed]: "updated\n" };
+  forge.receipts = bothReceipts({ ...ciReceipt(), branch, results: fullResults(isTicket) });
   return forge;
 }
 
@@ -929,8 +1286,7 @@ test("a malformed entry in a receipt's results is no outcome, and the gate still
   const forge = passingForge();
   forge.receipts = bothReceipts({
     ...ciReceipt(),
-    scope: ["G1", "G2"],
-    results: [null, { gate: "G1", status: "pass" }, { gate: "G2", status: "n/a", reason: "no matching files" }],
+    results: [null, ...fullResults(true)],
   });
   const result = await mergeReady(forge);
   expect(result.stderr).toBe("");
@@ -1027,14 +1383,18 @@ test("a re-run passes: carried-over jobs keep their uploads, a re-run job brings
   const forge = passingForge();
   forge.runs = [{ ...forge.runs[0], run_attempt: 3 }];
   forge.jobs = forge.jobs.map((job) =>
-    job.name === JOBS[1] ? { ...job, started_at: "2026-12-04T11:00:00Z", completed_at: "2026-12-04T11:20:00Z" } : job,
+    job.name === JOBS[1]
+      ? { ...job, run_attempt: 3, started_at: "2026-12-04T11:00:00Z", completed_at: "2026-12-04T11:20:00Z" }
+      : job,
   );
   forge.artifacts = [
     { id: 8, name: "gates-linux-x64", created_at: "2026-12-04T11:15:00Z" },
     { id: 5, name: "gates-darwin-arm64", created_at: "2026-12-04T10:20:00Z" },
     { id: 4, name: "gates-linux-x64", created_at: "2026-12-04T10:21:00Z" },
   ];
-  forge.receipts = { "gates-darwin-arm64": ciReceipt(), "gates-linux-x64": ciReceipt() };
+  const x64Attempt3 = ciReceipt("x64");
+  x64Attempt3.executionIdentity = { ...(x64Attempt3.executionIdentity as Json), attempt: 3 };
+  forge.receipts = { "gates-darwin-arm64": ciReceipt("mac"), "gates-linux-x64": x64Attempt3 };
   const result = await mergeReady(forge);
   expect(result.stderr).toBe("");
   expect(result.code).toBe(0);
@@ -1183,28 +1543,60 @@ test.each<[string, Record<string, unknown>, string]>([
   expect(result.stderr).toContain(expected);
 });
 
-test("a CI receipt with verdict deferred (with deferred gate) or partial-feedback (with scoped feedback) passes", async () => {
-  const deferred = passingForge();
-  deferred.receipts = bothReceipts({
-    ...ciReceipt(),
-    verdict: "deferred",
-    scope: ["G1", "G6"],
-    results: [
-      { gate: "G1", status: "pass" },
-      { gate: "G6", status: "deferred", reason: "slow lane: g6-slow carries the verdict" },
-    ],
+test("a CI receipt with verdict deferred (with deferred G6) paired with g6-slow partial-feedback/scoped passes", async () => {
+  const forge = passingForge();
+  forge.jobs = [
+    ...forge.jobs,
+    {
+      id: 9002,
+      name: "g6-slow",
+      status: "completed",
+      conclusion: "success",
+      run_attempt: 1,
+      head_sha: H,
+      started_at: "2026-12-04T10:01:00Z",
+      completed_at: "2026-12-04T10:25:00Z",
+      labels: ["self-hosted", "Linux", "X64", "r3dlex-org"],
+      runner_id: 102,
+      runner_name: "r3dlex-x64-1",
+      runner_group_id: 10,
+      runner_group_name: "r3dlex-pr",
+    },
+  ];
+  forge.checkRuns["9002"] = {
+    id: 9002,
+    name: "g6-slow",
+    head_sha: H,
+    conclusion: "success",
+    app: { slug: "github-actions" },
+  };
+  forge.artifacts = [
+    ...forge.artifacts,
+    { id: 7, name: "g6-slow-linux-x64", expired: false, created_at: "2026-12-04T10:22:00Z" },
+  ];
+  const deferredResults = fullResults(true).map((entry) =>
+    entry.gate === "G6" ? { gate: "G6", status: "deferred", reason: "slow lane: g6-slow carries the verdict" } : entry,
+  );
+  const slowReceipt = ciReceipt("x64");
+  slowReceipt.verdict = "partial-feedback";
+  slowReceipt.feedback = "scoped";
+  slowReceipt.scope = ["G6"];
+  slowReceipt.results = [{ gate: "G6", status: "pass" }];
+  slowReceipt.executionIdentity = {
+    ...(slowReceipt.executionIdentity as Json),
+    profileId: "linux-x64-slow",
+    profileHash: PROFILE_HASH_SLOW,
+    job: "g6-slow",
+  };
+  forge.receipts = {
+    ...bothReceipts({ ...ciReceipt(), verdict: "deferred", satisfiesFullBar: false, results: deferredResults }),
+    "g6-slow-linux-x64": slowReceipt,
+  };
+  const result = await mergeReady(forge, (config) => {
+    config.forge.requiredChecks.push({ workflow: WORKFLOW, job: "g6-slow", app: "github-actions" });
   });
-  expect((await mergeReady(deferred)).code).toBe(0);
-
-  const scoped = passingForge();
-  scoped.receipts = bothReceipts({
-    ...ciReceipt(),
-    verdict: "partial-feedback",
-    feedback: "scoped",
-    scope: ["G6"],
-    results: [{ gate: "G6", status: "pass" }],
-  });
-  expect((await mergeReady(scoped)).code).toBe(0);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
 });
 
 test("a failing gate outcome cannot hide behind a passing outcome or sit outside scope", async () => {
@@ -1237,11 +1629,7 @@ test("a failing gate outcome cannot hide behind a passing outcome or sit outside
   const extraPass = passingForge();
   extraPass.receipts = bothReceipts({
     ...ciReceipt(),
-    scope: ["G1"],
-    results: [
-      { gate: "G1", status: "pass" },
-      { gate: "G5", status: "pass" },
-    ],
+    results: [...fullResults(true), { gate: "G12", status: "pass" }],
   });
   expect((await mergeReady(extraPass)).code).toBe(0);
 });
@@ -1292,8 +1680,8 @@ test("overlapping required jobs match distinct artifacts via augmenting paths", 
     { ...forge.jobs[1], started_at: "2026-12-04T10:00:00Z", completed_at: "2026-12-04T10:10:00Z" },
   ];
   forge.artifacts = [
-    { ...forge.artifacts[0], created_at: "2026-12-04T10:08:00Z" },
-    { ...forge.artifacts[1], created_at: "2026-12-04T10:15:00Z" },
+    { ...forge.artifacts[1], created_at: "2026-12-04T10:08:00Z" },
+    { ...forge.artifacts[0], created_at: "2026-12-04T10:15:00Z" },
   ];
   const result = await mergeReady(forge);
   expect(result.stderr).toBe("");
@@ -1308,11 +1696,9 @@ test.each([
   forge.receipts = bothReceipts({
     ...ciReceipt(),
     inputIntegrity,
-    scope: ["G1", "G7"],
-    results: [
-      { gate: "G1", status: "pass" },
-      { gate: "G7", status: "unarmed", reason: "tickets 08-10" },
-    ],
+    results: fullResults(true).map((entry) =>
+      entry.gate === "G7" ? { gate: "G7", status: "unarmed", reason: "tickets 08-10" } : entry,
+    ),
   });
   const result = await mergeReady(forge);
   expect(result.stderr).toBe("");
@@ -1551,10 +1937,10 @@ test("an oversized .json artifact file exceeding 32 MiB fails closed while an ex
   expect(failed.code).toBe(2);
   expect(failed.stderr).toContain("exceeds 33554432 bytes");
 
-  const receiptText = JSON.stringify(ciReceipt());
+  const receiptText = JSON.stringify(ciReceipt("mac"));
   const exactLimit = passingForge();
   const padded = receiptText + " ".repeat(32 * 1024 * 1024 - Buffer.byteLength(receiptText, "utf8"));
-  exactLimit.receipts = { "gates-darwin-arm64": padded, "gates-linux-x64": ciReceipt() };
+  exactLimit.receipts = { "gates-darwin-arm64": padded, "gates-linux-x64": ciReceipt("x64") };
   const ok = await mergeReady(exactLimit);
   expect(ok.stderr).toBe("");
   expect(ok.code).toBe(0);
@@ -1565,9 +1951,13 @@ test("a stray non-directory file or top-level .json in a multi-artifact download
   forge.downloadSetup = (directory) => {
     writeFileSync(join(directory, "notes.txt"), "stray file");
     writeFileSync(join(directory, "stray.json"), "{ truncated");
-    for (const name of ["gates-darwin-arm64", "gates-linux-x64"]) {
+    const legReceipts: [string, Json][] = [
+      ["gates-darwin-arm64", ciReceipt("mac")],
+      ["gates-linux-x64", ciReceipt("x64")],
+    ];
+    for (const [name, body] of legReceipts) {
       mkdirSync(join(directory, name), { recursive: true });
-      writeFileSync(join(directory, name, "bootstrap.json"), JSON.stringify(ciReceipt()));
+      writeFileSync(join(directory, name, "bootstrap.json"), JSON.stringify(body));
     }
   };
   const result = await mergeReady(forge);
@@ -1625,11 +2015,7 @@ test("an out-of-scope gate with reasoned n/a passes admission", async () => {
   const forge = passingForge();
   forge.receipts = bothReceipts({
     ...ciReceipt(),
-    scope: ["G1"],
-    results: [
-      { gate: "G1", status: "pass" },
-      { gate: "G5", status: "n/a", reason: "no matching files" },
-    ],
+    results: [...fullResults(true), { gate: "G12", status: "n/a", reason: "no matching files" }],
   });
   expect((await mergeReady(forge)).code).toBe(0);
 });
@@ -1814,4 +2200,58 @@ test.each<[string, unknown]>([
     stdout: "",
     stderr: "merge-ready: cannot parse the tested merge\n",
   });
+});
+
+test("artifact pairing prefers any matching executionIdentity.job in multi-receipt artifacts and falls back for unlabeled uploads", async () => {
+  const forge = passingForge();
+  const wrongJobReceipt = ciReceipt("x64");
+  (wrongJobReceipt.executionIdentity as Json).job = "other-job";
+  const ubuntuReceipt = ciReceipt("x64");
+  const unlabeledMac = ciReceipt("mac");
+  delete unlabeledMac.executionIdentity;
+
+  forge.artifacts = [
+    { id: 1, name: "a-multi", created_at: "2026-12-04T10:02:00Z", expired: false },
+    { id: 2, name: "b-unlabeled", created_at: "2026-12-04T10:02:30Z", expired: false },
+  ];
+  forge.receipts = {
+    "a-multi": ubuntuReceipt,
+    "b-unlabeled": unlabeledMac,
+  };
+  forge.files = {
+    "a-multi": { "z-wrong.json": JSON.stringify(wrongJobReceipt) },
+  };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  // Pass 1 pairs ubuntu -> a-multi (preserving both receipt.json and z-wrong.json); Pass 2 falls back mac -> b-unlabeled.
+  expect(result.stderr).not.toContain("uploaded no CI receipt");
+  expect(result.stderr).toContain("job gates (macos-15) receipt is missing executionIdentity");
+  expect(result.stderr).not.toContain("job gates (ubuntu-24.04) receipt is missing executionIdentity");
+  expect(result.stderr).toContain("job gates (ubuntu-24.04) workflow/job/runId/attempt binding disagrees");
+});
+
+test("artifact pairing uses Kuhn augmenting paths when an earlier unlabeled job must yield its upload to a constrained job", async () => {
+  const forge = passingForge();
+  // mac runs 10:01–10:25 (overlaps BOTH shared-early and mac-only-late);
+  // ubuntu runs 10:01–10:05 (overlaps ONLY shared-early).
+  // Both uploads lack executionIdentity.job so Pass 2 runs Kuhn's algorithm:
+  // job 0 (mac) greedily claims shared-early first, then job 1 (ubuntu) augments to move mac to b-mac-late.
+  forge.jobs[0].started_at = "2026-12-04T10:01:00Z";
+  forge.jobs[0].completed_at = "2026-12-04T10:25:00Z";
+  forge.jobs[1].started_at = "2026-12-04T10:01:00Z";
+  forge.jobs[1].completed_at = "2026-12-04T10:05:00Z";
+  const unlabeledShared = ciReceipt("x64");
+  delete unlabeledShared.executionIdentity;
+  const unknownLate = ciReceipt("mac");
+  unknownLate.executionIdentity = { profileId: "bogus-late-profile" };
+  forge.artifacts = [
+    { id: 1, name: "a-shared-early", created_at: "2026-12-04T10:02:00Z", expired: false },
+    { id: 2, name: "b-mac-late", created_at: "2026-12-04T10:20:00Z", expired: false },
+  ];
+  forge.receipts = { "a-shared-early": unlabeledShared, "b-mac-late": unknownLate };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).not.toContain("uploaded no CI receipt");
+  expect(result.stderr).toContain("job gates (ubuntu-24.04) receipt is missing executionIdentity");
+  expect(result.stderr).toContain("job gates (macos-15) uses unknown or unapproved profile bogus-late-profile");
 });

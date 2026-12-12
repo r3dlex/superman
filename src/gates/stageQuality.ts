@@ -16,6 +16,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -23,7 +24,14 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { expandChangedPaths } from "../affected/providers.ts";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
-import { type ExecHost, exec, hostRuntimeIdentity, hostRuntimeVersions } from "../exec.ts";
+import {
+  type ExecHost,
+  exec,
+  hostRuntimeAllowAll,
+  hostRuntimeIdentity,
+  hostRuntimeVersions,
+  NODE_DENO_GLOBAL_PROBE,
+} from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import { line } from "../line.ts";
@@ -1234,6 +1242,7 @@ export function buildExecutionIdentity(
     ["workflow", trimmedNonEmpty(env.SUPERMAN_WORKFLOW) ?? env.GITHUB_WORKFLOW],
     ["job", trimmedNonEmpty(env.SUPERMAN_JOB) ?? env.GITHUB_JOB],
     ["runnerName", env.RUNNER_NAME],
+    ["runnerEnvironment", env.RUNNER_ENVIRONMENT],
     ["runnerOs", env.RUNNER_OS],
     ["runnerArch", env.RUNNER_ARCH],
     ["eventName", env.GITHUB_EVENT_NAME],
@@ -1250,24 +1259,157 @@ export function buildExecutionIdentity(
     attempt,
     leg,
     platform: `${osPlatform}-${process.arch}`,
+    os: osPlatform,
+    arch: process.arch,
     artifactName,
     ...optional,
   };
 }
+
+export type ProbedNodeHost = { version: string; nodeDenoGlobal: string };
+export type RuntimeIdentityOptions = { scanRoot?: string; nodeHost?: ProbedNodeHost };
+
+const RUNTIME_PROBE_TIMEOUT_MS = 15_000;
+const GATE_TOOL_NAME: Readonly<Record<string, string>> = {
+  G1: "archgate",
+  G2: "tsrs",
+  G3: "knip",
+  G5: "jscpd",
+  G6: "stryker",
+  G10: "biome",
+  G11: "trivy",
+};
+const INSTALLED_TOOL_PACKAGE: Readonly<Record<string, string>> = {
+  archgate: "archgate",
+  tsrs: "tsrs",
+  typescript: "typescript",
+  biome: "@biomejs/biome",
+  vitest: "vitest",
+  coverageV8: "@vitest/coverage-v8",
+  c8: "c8",
+  knip: "knip",
+  jscpd: "jscpd",
+  stryker: "@stryker-mutator/core",
+};
 
 function hashIfRegularFile(path: string): string | undefined {
   const stat = lstatSync(path, { throwIfNoEntry: false });
   return stat?.isFile() ? createHash("sha256").update(readFileSync(path)).digest("hex") : undefined;
 }
 
-export function buildRuntimeIdentity(): Record<string, unknown> {
+function safeRegularFileInRoot(scanRoot: string, relPath: string): string | undefined {
+  const canonicalRoot = realpathSync(scanRoot);
+  const candidate = resolve(canonicalRoot, relPath);
+  const stat = lstatSync(candidate, { throwIfNoEntry: false });
+  if (!stat?.isFile()) return undefined;
+  const canonicalFile = realpathSync(candidate);
+  return canonicalFile.startsWith(`${canonicalRoot}${sep}`) ? canonicalFile : undefined;
+}
+
+function readJsonFileInRoot(scanRoot: string, relPath: string): Record<string, unknown> | undefined {
+  const file = safeRegularFileInRoot(scanRoot, relPath);
+  if (!file) return undefined;
+  const raw = readFileSync(file, "utf8");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    // Malformed JSON stays undefined.
+  }
+  return asObject(parsed);
+}
+
+function readRuntimeDiskEvidence(scanRoot: string | undefined): {
+  digests?: Record<string, string>;
+  launchFlags?: string[];
+} {
+  if (!scanRoot || !statSync(scanRoot, { throwIfNoEntry: false })?.isDirectory()) return {};
+  const assets = readJsonFileInRoot(scanRoot, ".superman/ci/tool-assets.json");
+  const rawDigests = asObject(assets?.deno)?.digests;
+  const digests: Record<string, string> = {};
+  let configRelPath = ".superman/deno-bootstrap/runtime-config.json";
+  if (Array.isArray(rawDigests)) {
+    for (const item of rawDigests) {
+      const obj = asObject(item);
+      if (!obj) continue;
+      const name = nonEmptyText(obj.name);
+      const path = nonEmptyText(obj.path);
+      if (!name || !path) continue;
+      if (name === "runtime-config") configRelPath = path;
+      const safePath = safeRegularFileInRoot(scanRoot, path);
+      if (safePath) digests[name] = createHash("sha256").update(readFileSync(safePath)).digest("hex");
+    }
+  }
+  const configDoc = readJsonFileInRoot(scanRoot, configRelPath);
+  const rawFlags = configDoc?.launchFlags;
+  const launchFlags =
+    Array.isArray(rawFlags) && rawFlags.length > 0 && rawFlags.every((f) => nonEmptyText(f) !== undefined)
+      ? (rawFlags as string[])
+      : undefined;
+  return {
+    ...(Object.keys(digests).length > 0 ? { digests } : {}),
+    launchFlags,
+  };
+}
+
+/** Authentically probes the external Node tool host (`--version` and runtime global check) when running under deno. */
+export async function probeNodeToolHost(
+  cwd: string,
+  env: Record<string, string | undefined>,
+  host: ExecHost | undefined,
+): Promise<ProbedNodeHost | undefined> {
+  if (!host || !hostRuntimeVersions().deno) return undefined;
+  const nodeBin = nonEmptyText(env.SUPERMAN_NODE_BIN) ?? "node";
+  const ver = await exec([nodeBin, "--version"], { cwd, env, timeoutMs: RUNTIME_PROBE_TIMEOUT_MS }, host);
+  if (ver.error || ver.status !== 0) return undefined;
+  const version = nonEmptyText(ver.stdout.trim().split("\n")[0]);
+  if (!version) return undefined;
+  const id = await exec(
+    [nodeBin, "-p", NODE_DENO_GLOBAL_PROBE],
+    { cwd, env, timeoutMs: RUNTIME_PROBE_TIMEOUT_MS },
+    host,
+  );
+  if (id.error || id.status !== 0) return undefined;
+  const nodeDenoGlobal = nonEmptyText(id.stdout.trim());
+  return nodeDenoGlobal ? { version, nodeDenoGlobal } : undefined;
+}
+
+async function probePnpmVersion(
+  cwd: string,
+  env: Record<string, string | undefined>,
+  host: ExecHost | undefined,
+  policyTools: Record<string, string>,
+): Promise<string | undefined> {
+  if (!policyTools.pnpm) return undefined;
+  const ver = await exec(["pnpm", "--version"], { cwd, env, timeoutMs: RUNTIME_PROBE_TIMEOUT_MS }, host);
+  if (ver.error || ver.status !== 0) return undefined;
+  return nonEmptyText(ver.stdout.trim().split("\n")[0]);
+}
+
+function readInstalledPackageVersion(scanRoot: string, pkgName: string): string | undefined {
+  const pkgPath = join(scanRoot, "node_modules", pkgName, "package.json");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(pkgPath, "utf8"));
+  } catch {
+    // Missing, non-file, or malformed package.json leaves parsed undefined.
+  }
+  return nonEmptyText(asObject(parsed)?.version);
+}
+
+export function buildRuntimeIdentity(options?: RuntimeIdentityOptions): Record<string, unknown> {
   const versions = hostRuntimeVersions();
   if (!versions.deno) return { host: "node", version: process.versions.node };
   const details = hostRuntimeIdentity();
   const executableSha256 = details.execPath ? hashIfRegularFile(details.execPath) : undefined;
+  const channel = /^\d+\.\d+\.\d+$/u.test(versions.deno) ? "stable" : "prerelease";
+  const allowAll = hostRuntimeAllowAll();
+  const disk = readRuntimeDiskEvidence(options?.scanRoot);
   return {
     host: "deno",
     version: versions.deno,
+    denoVersion: versions.deno,
+    channel,
     nodeCompat: process.versions.node,
     ...(versions.v8 ? { v8: versions.v8 } : {}),
     ...(versions.typescript ? { typescript: versions.typescript } : {}),
@@ -1277,6 +1419,10 @@ export function buildRuntimeIdentity(): Record<string, unknown> {
     ...(details.mainModule ? { mainModule: details.mainModule } : {}),
     ...(details.execPath ? { execPath: details.execPath } : {}),
     ...(executableSha256 ? { executableSha256 } : {}),
+    ...(allowAll === true ? { allowAll: true } : {}),
+    ...(disk.digests ? { digests: disk.digests } : {}),
+    ...(disk.launchFlags ? { launchFlags: disk.launchFlags } : {}),
+    ...(options?.nodeHost ? { nodeHost: options.nodeHost } : {}),
   };
 }
 
@@ -1341,10 +1487,28 @@ function computeVerdict(
   return { verdict: "pass", code: 0 };
 }
 
-function collectToolVersions(results: readonly ReceiptResultInput[]): Record<string, string> {
+function collectToolVersions(
+  results: readonly ReceiptResultInput[],
+  context: {
+    scanRoot: string;
+    policyTools: Record<string, string>;
+    nodeHost?: ProbedNodeHost;
+    pnpmVersion?: string;
+  },
+): Record<string, string> {
   const tools: Record<string, string> = {};
   for (const r of results) {
-    if (r.toolVersion) tools[r.gate] = r.toolVersion;
+    const toolKey = GATE_TOOL_NAME[r.gate];
+    if (r.toolVersion && toolKey) tools[toolKey] = r.toolVersion;
+  }
+  if (context.nodeHost?.nodeDenoGlobal === "undefined") tools.node = context.nodeHost.version;
+  if (context.pnpmVersion) tools.pnpm = context.pnpmVersion;
+  for (const toolName of Object.keys(context.policyTools)) {
+    if (tools[toolName] !== undefined) continue;
+    const pkg = INSTALLED_TOOL_PACKAGE[toolName];
+    if (!pkg) continue;
+    const version = readInstalledPackageVersion(context.scanRoot, pkg);
+    if (version) tools[toolName] = version;
   }
   return tools;
 }
@@ -1399,11 +1563,17 @@ function evaluateIntegrityRecord(
 }
 
 function finalizeStageOutcome(
-  params: { selected: string[]; results: ReceiptResultInput[]; inputIntegrity: EvaluatedIntegrity },
+  params: {
+    selected: string[];
+    results: ReceiptResultInput[];
+    inputIntegrity: EvaluatedIntegrity;
+    nodeHost?: ProbedNodeHost;
+    pnpmVersion?: string;
+  },
   d: GateDispatchContext,
   meta: StageMeta,
 ): StageQualityOutcome {
-  const { selected, results, inputIntegrity } = params;
+  const { selected, results, inputIntegrity, nodeHost, pnpmVersion } = params;
   const accounting = assertCompleteAccounting(
     selected,
     results.map((r) => r.gate),
@@ -1423,7 +1593,12 @@ function finalizeStageOutcome(
     inputIntegrity,
     executionIdentity: meta.executionIdentity,
     runtimeIdentity: meta.runtimeIdentity,
-    tools: collectToolVersions(results),
+    tools: collectToolVersions(results, {
+      scanRoot: d.scanRoot,
+      policyTools: d.policy.tools,
+      nodeHost,
+      pnpmVersion,
+    }),
     coverage: d.coverage,
     quality: d.quality,
     broadAudit: d.broadAudit,
@@ -1542,15 +1717,18 @@ async function executePreparedStage(params: {
 }): Promise<StageQualityOutcome> {
   const { options, scanRoot, env, now, meta, gitTarget, trees, tempDirs } = params;
   const integrityScope: "gate-inputs" | "whole-tree" = options.stage === "pre-pr" ? "gate-inputs" : "whole-tree";
-  const preflight = preflightSnapshotPolicy(scanRoot, options, env, meta);
+  const nodeHost = await probeNodeToolHost(scanRoot, env, options.host);
+  const preparedMeta: StageMeta = { ...meta, runtimeIdentity: buildRuntimeIdentity({ scanRoot, nodeHost }) };
+  const preflight = preflightSnapshotPolicy(scanRoot, options, env, preparedMeta);
   if (!preflight.ok) return preflight.outcome;
   const readBaseBlob = async (path: string) => {
     const res = await gitOut(options.root, ["show", `${options.baseSha}:${path}`], gitTarget);
     return res.ok ? res.stdout : undefined;
   };
-  const [beforeStatus, baseRatchet] = await Promise.all([
+  const [beforeStatus, baseRatchet, pnpmVersion] = await Promise.all([
     captureStatusSnapshot(options.root, integrityScope, preflight.policy.policyInputs, gitTarget),
     readBaseRatchet(trees.baseFiles, readBaseBlob),
+    probePnpmVersion(scanRoot, env, options.host, preflight.policy.tools),
   ]);
   if (!baseRatchet.ok) {
     const gate = options.gate ?? options.stage;
@@ -1558,7 +1736,7 @@ async function executePreparedStage(params: {
       { gate, status: "fail", kind: "policy-refusal", reason: baseRatchet.reason },
       [gate],
       { status: "fail", scope: integrityScope, reason: baseRatchet.reason },
-      meta,
+      preparedMeta,
     );
   }
   const selected = options.gate ? [options.gate] : preflight.policy.stageGates[options.stage];
@@ -1566,8 +1744,8 @@ async function executePreparedStage(params: {
     options,
     policy: preflight.policy,
     scanRoot,
-    leg: meta.leg,
-    hbmCtx: meta.hbmCtx,
+    leg: preparedMeta.leg,
+    hbmCtx: preparedMeta.hbmCtx,
     now,
     env,
     gitTarget,
@@ -1587,7 +1765,7 @@ async function executePreparedStage(params: {
     gitTarget,
   );
   const inputIntegrity = evaluateIntegrityRecord(integrityScope, beforeStatus, afterStatus);
-  return finalizeStageOutcome({ selected, results, inputIntegrity }, d, meta);
+  return finalizeStageOutcome({ selected, results, inputIntegrity, nodeHost, pnpmVersion }, d, preparedMeta);
 }
 
 /** Executes full-stage or single quality gate evaluation for `pre-pr`, `ci`, and `nightly`. */

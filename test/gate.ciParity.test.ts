@@ -519,7 +519,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       } as ReceiptInput),
     ).toThrow();
 
-    // End-to-end: merge-ready accepts bootstrap + g6-slow (partial-feedback, n/a) receipts
+    // End-to-end: merge-ready accepts bootstrap + g6-slow (partial-feedback, n/a) receipts under full Ticket 38 admission
     const config = JSON.parse(
       configTemplate({
         repoKind: "ts",
@@ -534,11 +534,160 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       }),
     );
     writeFile(dir, "superman.config.json", `${JSON.stringify(config, null, 2)}\n`);
+    const fullGates = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"];
+    const profileHashBoot = "e".repeat(64);
+    const profileHashSlow = "f".repeat(64);
+    const digestVal = "d".repeat(64);
+    const denoBinSha = "b".repeat(64);
+    const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
+    const policyFiles: Record<string, string> = {
+      ".scratch/demo/spec.md": "# Demo\n",
+      ".scratch/demo/issues/01-task.md": "# 01\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
+      "src/app.ts": "export const v = 1;\n",
+      ".superman/ci/bootstrap.json": JSON.stringify({
+        version: 1,
+        policyInputs: [],
+        tools: { node: "26", biome: "2.6.4", archgate: "0.61.0", trivy: "0.76.1" },
+        stages: {
+          "pre-commit": { feedback: "partial", scope: "staged", gates: ["G1", "G2", "G3", "G4", "G5", "G9", "G10"] },
+          "pre-pr": { feedback: "full", scope: "full", gates: fullGates },
+          ci: { feedback: "full", scope: "full", gates: fullGates },
+          nightly: { feedback: "full", scope: "full", gates: fullGates },
+        },
+      }),
+      ".superman/ci/tool-assets.json": JSON.stringify({
+        deno: {
+          version: "2.9.8",
+          status: "accepted",
+          approval: "gate1",
+          entrypoint: "src/main.ts",
+          "linux-x64": {
+            url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
+            sha256: "a".repeat(64),
+            binarySha256: denoBinSha,
+          },
+          digests: [
+            { name: "runtime-config", path: ".superman/deno-bootstrap/runtime-config.json", sha256: digestVal },
+          ],
+        },
+        archgate: {
+          version: "0.61.0",
+          status: "accepted",
+          approval: "gate1",
+          "linux-x64": {
+            url: "https://github.com/archgate/cli/releases/download/v0.61.0/archgate-linux-x64.tar.gz",
+            sha256: "c".repeat(64),
+          },
+        },
+        trivy: {
+          version: "0.76.1",
+          status: "accepted",
+          approval: "gate1",
+          "linux-x64": {
+            url: "https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_Linux-64bit.tar.gz",
+            sha256: "d".repeat(64),
+          },
+        },
+      }),
+      ".superman/ci/execution-profiles.json": JSON.stringify({
+        version: 1,
+        profiles: [
+          {
+            id: "linux-x64-boot",
+            jobs: ["bootstrap (ubuntu-24.04)"],
+            platform: "linux-x64",
+            os: "linux",
+            arch: "x64",
+            runnerGroup: "demo-pr",
+            runnerGroupId: 10,
+            runsOn: ["self-hosted", "Linux", "X64"],
+            trustProfile: "pr-read-only",
+            available: true,
+            environmentKind: "existing-native",
+            nativeInventory: { recordedAt: "2026-12-01", host: "demo-x64", runnerVersion: "2.338.2" },
+            access: { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false },
+            approvedRunners: [{ id: 102, name: "demo-x64-1" }],
+            profileHash: profileHashBoot,
+          },
+          {
+            id: "linux-x64-slow",
+            jobs: ["g6-slow"],
+            platform: "linux-x64",
+            os: "linux",
+            arch: "x64",
+            runnerGroup: "demo-pr",
+            runnerGroupId: 10,
+            runsOn: ["self-hosted", "Linux", "X64"],
+            trustProfile: "pr-read-only",
+            available: true,
+            environmentKind: "existing-native",
+            nativeInventory: { recordedAt: "2026-12-01", host: "demo-x64", runnerVersion: "2.338.2" },
+            access: { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false },
+            approvedRunners: [{ id: 102, name: "demo-x64-1" }],
+            profileHash: profileHashSlow,
+          },
+        ],
+      }),
+    };
+    const headFiles: Record<string, string> = { ...policyFiles, "src/app.ts": "export const v = 2;\n" };
+    const makeTree = (files: Record<string, string>, shaHex: string) => ({
+      sha: shaHex,
+      truncated: false,
+      tree: Object.keys(files).map((path, idx) => ({
+        path,
+        mode: "100644",
+        type: "blob",
+        sha: String(idx + 1).padStart(40, "0"),
+      })),
+    });
+    const sharedRt = {
+      host: "deno",
+      version: "2.9.8",
+      denoVersion: "2.9.8",
+      channel: "stable",
+      v8: "15.0",
+      typescript: "6.0",
+      executableSha256: denoBinSha,
+      form: "source",
+      standalone: false,
+      mainModule: "file:///repo/src/main.ts",
+      execPath: "/opt/deno/bin/deno",
+      launchFlags: ["--no-prompt"],
+      nodeHost: { version: "v26.0.0", nodeDenoGlobal: "undefined" },
+      digests: { "runtime-config": digestVal },
+    };
+    const sharedExec = (job: "bootstrap (ubuntu-24.04)" | "g6-slow") => ({
+      profileId: job === "g6-slow" ? "linux-x64-slow" : "linux-x64-boot",
+      profileHash: job === "g6-slow" ? profileHashSlow : profileHashBoot,
+      workflow: ".github/workflows/ci.yml",
+      job,
+      runId: 500,
+      attempt: 1,
+      leg: "linux-x64",
+      platform: "linux-x64",
+      os: "linux",
+      arch: "x64",
+      runsOn: ["self-hosted", "Linux", "X64"],
+      runnerGroup: "demo-pr",
+      runnerGroupId: 10,
+      runnerId: 102,
+      runnerName: "demo-x64-1",
+      trustProfile: "pr-read-only",
+      environmentKind: "existing-native",
+      nativeInventory: { recordedAt: "2026-12-01", host: "demo-x64", runnerVersion: "2.338.2" },
+      access: { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false },
+    });
+    const slowReceiptObj = {
+      ...(JSON.parse(readFileSync(receiptPath, "utf8")) as Record<string, unknown>),
+      tools: { node: "v26.0.0", biome: "2.6.4", archgate: "0.61.0" },
+      executionIdentity: sharedExec("g6-slow"),
+      runtimeIdentity: sharedRt,
+    };
     const bootstrapReceiptPath = join(dir, "bootstrap.json");
     writeReceipt(bootstrapReceiptPath, {
       kind: "gate.ci",
       stage: "ci",
-      scope: ["G1", "G6"],
+      scope: fullGates,
       satisfiesFullBar: true,
       feedback: "full",
       repo: "r3dlex/demo",
@@ -548,16 +697,24 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       evaluatedSha: merge,
       branch: "ticket/demo-01",
       prKind: "ticket",
-      results: [
-        { gate: "G1", status: "pass" },
-        { gate: "G6", status: "pass" },
-      ],
+      tools: { node: "v26.0.0", biome: "2.6.4", archgate: "0.61.0", trivy: "0.76.1" },
+      results: fullGates.map((gate) => ({ gate, status: "pass" as const })),
+      behaviorReplay: {
+        baseSha: base,
+        candidateSha: merge,
+        tests: ["test/app.test.ts"],
+        testInputsHash: "a".repeat(64),
+        baseOutcome: { status: "feature-red" },
+        candidateOutcome: { status: "pass" },
+      },
+      executionIdentity: sharedExec("bootstrap (ubuntu-24.04)"),
+      runtimeIdentity: sharedRt,
       inputIntegrity: { status: "pass", scope: "whole-tree" },
       verdict: "pass",
       startedAt: "2026-12-08T12:00:00.000Z",
       durationMs: 100,
     });
-    const slowJson = readFileSync(receiptPath, "utf8");
+    const slowJson = JSON.stringify(slowReceiptObj);
     const bootJson = readFileSync(bootstrapReceiptPath, "utf8");
 
     const { host } = responderHost(
@@ -584,7 +741,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         ],
         [
           ({ program, args }) =>
-            program === "gh" && args.some((a) => a.includes("repos/r3dlex/demo/pulls/7") && !a.includes("reviews")),
+            program === "gh" &&
+            args.some((a) => a.includes("repos/r3dlex/demo/pulls/7") && !a.includes("reviews") && !a.includes("files")),
           {
             stdout: JSON.stringify({
               number: 7,
@@ -592,11 +750,16 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
               draft: false,
               mergeable: true,
               mergeable_state: "clean",
+              changed_files: 1,
               user: { login: "demo-bot[bot]" },
               head: { sha: head, ref: "ticket/demo-01", repo: { full_name: "r3dlex/demo" } },
               base: { ref: "main" },
             }),
           },
+        ],
+        [
+          ({ program, args }) => program === "gh" && args.some((a) => a.includes("pulls/7/files")),
+          { stdout: JSON.stringify([[{ filename: "src/app.ts", status: "modified" }]]) },
         ],
         [
           ({ program, args }) => program === "gh" && args.some((a) => a.includes("pulls/7/reviews")),
@@ -647,15 +810,27 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
                     id: 1001,
                     name: "bootstrap (ubuntu-24.04)",
                     conclusion: "success",
+                    run_attempt: 1,
                     started_at: "2026-12-08T12:00:00Z",
                     completed_at: "2026-12-08T12:05:00Z",
+                    labels: ["self-hosted", "Linux", "X64"],
+                    runner_id: 102,
+                    runner_name: "demo-x64-1",
+                    runner_group_id: 10,
+                    runner_group_name: "demo-pr",
                   },
                   {
                     id: 1002,
                     name: "g6-slow",
                     conclusion: "success",
+                    run_attempt: 1,
                     started_at: "2026-12-08T12:00:00Z",
                     completed_at: "2026-12-08T12:02:00Z",
+                    labels: ["self-hosted", "Linux", "X64"],
+                    runner_id: 102,
+                    runner_name: "demo-x64-1",
+                    runner_group_id: 10,
+                    runner_group_name: "demo-pr",
                   },
                 ],
               },
@@ -682,6 +857,30 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         [
           ({ program, args }) => program === "gh" && args.some((a) => a.includes(`git/commits/${merge}`)),
           { stdout: JSON.stringify({ parents: [{ sha: base }, { sha: head }] }) },
+        ],
+        [
+          ({ program, args }) => program === "gh" && args.some((a) => a.includes(`git/trees/${base}`)),
+          { stdout: JSON.stringify(makeTree(policyFiles, base)) },
+        ],
+        [
+          ({ program, args }) => program === "gh" && args.some((a) => a.includes(`git/trees/${head}`)),
+          { stdout: JSON.stringify(makeTree(headFiles, head)) },
+        ],
+        [
+          ({ program, args }) => program === "gh" && args.some((a) => a.startsWith("repos/r3dlex/demo/contents/")),
+          ({ args }) => {
+            const target = args.find((a) => a.startsWith("repos/r3dlex/demo/contents/")) ?? "";
+            const url = new URL(target, "https://api.github.com/");
+            const rel = url.pathname
+              .slice("/repos/r3dlex/demo/contents/".length)
+              .split("/")
+              .map((seg) => decodeURIComponent(seg))
+              .join("/");
+            const ref = url.searchParams.get("ref");
+            const content = (ref === head ? headFiles : policyFiles)[rel];
+            if (content === undefined) return { status: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)\n" };
+            return { stdout: JSON.stringify({ type: "file", encoding: "base64", content: b64(content) }) };
+          },
         ],
         [
           ({ program, args }) => program === "gh" && args.some((a) => a.includes("rules/branches/main")),
@@ -2832,6 +3031,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(buildRuntime?.()).toEqual({
         host: "deno",
         version: "2.9.8",
+        denoVersion: "2.9.8",
+        channel: "stable",
         nodeCompat: process.versions.node,
         v8: "15.0",
         typescript: "6.0",
@@ -2843,13 +3044,15 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       });
 
       g.Deno = {
-        version: { deno: "2.9.8" },
+        version: { deno: "2.9.8+canary.1" },
         execPath: () => dir,
         build: { standalone: false },
       };
       expect(buildRuntime?.()).toEqual({
         host: "deno",
-        version: "2.9.8",
+        version: "2.9.8+canary.1",
+        denoVersion: "2.9.8+canary.1",
+        channel: "prerelease",
         nodeCompat: process.versions.node,
         standalone: false,
         form: "source",
@@ -2863,6 +3066,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(buildRuntime?.()).toEqual({
         host: "deno",
         version: "2.9.8",
+        denoVersion: "2.9.8",
+        channel: "stable",
         nodeCompat: process.versions.node,
         execPath: join(dir, "does-not-exist"),
       });
@@ -2871,6 +3076,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(buildRuntime?.()).toEqual({
         host: "deno",
         version: "2.9.8",
+        denoVersion: "2.9.8",
+        channel: "stable",
         nodeCompat: process.versions.node,
       });
     } finally {
@@ -8379,5 +8586,417 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     });
     expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(res.result.reason).toContain("critical campaign file src/crit.ts produced zero mutants");
+  });
+
+  test("Ticket 38 producer alignment: authentic runtimeIdentity disk/permission/nodeHost probes, executionIdentity os/arch/runnerEnvironment, and canonical tool-name inventory", async () => {
+    const dir = makeDir("superman-t38-align-");
+    const outsideDir = makeDir("superman-t38-out-");
+    writeFile(outsideDir, "secret.json", JSON.stringify({ launchFlags: ["--no-prompt"] }));
+
+    // The approved base takes no options and has no probeNodeToolHost export. The aliases keep
+    // G9's base compile to missing modules rather than arity/property errors, and the guard below
+    // keeps the base replay's failure a completed assertion (test/config.test.ts precedent).
+    type BuildRuntimeIdentityFn = (options?: {
+      scanRoot?: string;
+      nodeHost?: { version: string; nodeDenoGlobal: string };
+    }) => Record<string, unknown>;
+    type ProbeNodeToolHostFn = (
+      cwd: string,
+      env: Record<string, string | undefined>,
+      host?: unknown,
+    ) => Promise<unknown>;
+    const buildRuntimeIdentity = stageQualityMod.buildRuntimeIdentity as unknown as BuildRuntimeIdentityFn;
+    const probeNodeToolHost = (stageQualityMod as unknown as { probeNodeToolHost?: ProbeNodeToolHostFn })
+      .probeNodeToolHost;
+
+    // 1. buildExecutionIdentity emits os, arch, and optional runnerEnvironment
+    const sha40 = "a".repeat(40);
+    const savedPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+    const savedArch = Object.getOwnPropertyDescriptor(process, "arch");
+    try {
+      Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+      Object.defineProperty(process, "arch", { value: "arm64", configurable: true });
+      const macExec = stageQualityMod.buildExecutionIdentity("ci", sha40, "darwin-arm64", {
+        RUNNER_ENVIRONMENT: "self-hosted",
+      });
+      expect(macExec).toMatchObject({
+        platform: "macos-arm64",
+        os: "macos",
+        arch: "arm64",
+        runnerEnvironment: "self-hosted",
+      });
+      Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+      Object.defineProperty(process, "arch", { value: "x64", configurable: true });
+      const linExec = stageQualityMod.buildExecutionIdentity("ci", sha40, "linux-x64", {});
+      expect(linExec).toMatchObject({ platform: "linux-x64", os: "linux", arch: "x64" });
+      expect(Object.hasOwn(linExec, "runnerEnvironment")).toBe(false);
+    } finally {
+      if (savedPlatform) Object.defineProperty(process, "platform", savedPlatform);
+      if (savedArch) Object.defineProperty(process, "arch", savedArch);
+    }
+
+    // 2. buildRuntimeIdentity: channel stable vs prerelease, allowAll true vs false, scanRoot disk digests + launchFlags + symlink escape + malformed JSON
+    const g = globalThis as unknown as { Deno?: unknown };
+    const prevDeno = g.Deno;
+    try {
+      g.Deno = {
+        version: { deno: "2.9.8" },
+        permissions: { querySync: () => ({ state: "granted" }) },
+      };
+      // Non-existent scanRoot returns no digests/launchFlags, but allowAll=true is recorded
+      const absentScan = buildRuntimeIdentity({ scanRoot: join(dir, "does-not-exist") });
+      expect(absentScan.allowAll).toBe(true);
+      expect(absentScan.digests).toBeUndefined();
+      expect(absentScan.launchFlags).toBeUndefined();
+
+      // Custom runtime-config path in tool-assets.json + symlink escape + invalid digest entries + valid digest
+      const customCfg = JSON.stringify({ launchFlags: ["--no-prompt", "--no-config"] });
+      writeFile(dir, "custom/rt.json", customCfg);
+      writeFile(dir, "caps.json", '{"ok":true}\n');
+      symlinkSync(join(outsideDir, "secret.json"), join(dir, "escaped.json"));
+      symlinkSync(outsideDir, join(dir, "escape-dir"));
+      writeFile(
+        dir,
+        ".superman/ci/tool-assets.json",
+        JSON.stringify({
+          deno: {
+            version: "2.9.8",
+            digests: [
+              null,
+              { name: "", path: "caps.json" },
+              { name: "no-path" },
+              { name: "runtime-config", path: "custom/rt.json" },
+              { name: "caps", path: "caps.json" },
+              { name: "escaped", path: "escaped.json" },
+              { name: "escaped-dir", path: "escape-dir/secret.json" },
+              { name: "traversal", path: "../outside.json" },
+              { name: "missing", path: "missing.json" },
+            ],
+          },
+        }),
+      );
+      g.Deno = {
+        version: { deno: "2.9.8-rc.1" },
+        permissions: {
+          querySync: ({ name }: { name: string }) => ({ state: name === "net" ? "prompt" : "granted" }),
+        },
+      };
+      const rich = buildRuntimeIdentity({
+        scanRoot: dir,
+        nodeHost: { version: "v26.0.0", nodeDenoGlobal: "undefined" },
+      });
+      expect(rich.channel).toBe("prerelease");
+      for (const stableVer of ["2.9.8", "12.34.56"]) {
+        g.Deno = { version: { deno: stableVer } };
+        expect(buildRuntimeIdentity().channel, stableVer).toBe("stable");
+      }
+      for (const nonStable of ["v2.9.8", "a.b.c", "2.9.8-beta.1"]) {
+        g.Deno = { version: { deno: nonStable } };
+        expect(buildRuntimeIdentity().channel, nonStable).toBe("prerelease");
+      }
+      g.Deno = {
+        version: { deno: "2.9.8-rc.1" },
+        permissions: {
+          querySync: ({ name }: { name: string }) => ({ state: name === "net" ? "prompt" : "granted" }),
+        },
+      };
+      expect(Object.hasOwn(rich, "allowAll")).toBe(false);
+      expect(rich.digests).toEqual({
+        "runtime-config": sha256(customCfg),
+        caps: sha256('{"ok":true}\n'),
+      });
+      expect(rich.launchFlags).toEqual(["--no-prompt", "--no-config"]);
+      expect(rich.nodeHost).toEqual({ version: "v26.0.0", nodeDenoGlobal: "undefined" });
+
+      // Invalid/malformed runtime-config.json or empty/non-string launchFlags omits launchFlags
+      for (const badCfg of [
+        "{bad json",
+        "[]",
+        JSON.stringify({ launchFlags: [] }),
+        JSON.stringify({ launchFlags: ["--no-prompt", ""] }),
+      ]) {
+        writeFile(dir, "custom/rt.json", badCfg);
+        expect(buildRuntimeIdentity({ scanRoot: dir }).launchFlags).toBeUndefined();
+      }
+      // Malformed tool-assets.json falls back cleanly to default .superman/deno-bootstrap/runtime-config.json
+      writeFile(dir, ".superman/ci/tool-assets.json", "{invalid");
+      writeFile(dir, ".superman/deno-bootstrap/runtime-config.json", JSON.stringify({ launchFlags: ["--no-prompt"] }));
+      const fallbackCfg = buildRuntimeIdentity({ scanRoot: dir });
+      expect(fallbackCfg.digests).toBeUndefined();
+      expect(fallbackCfg.launchFlags).toEqual(["--no-prompt"]);
+
+      // 3. probeNodeToolHost: no host, no Deno, custom SUPERMAN_NODE_BIN, error/non-zero/empty stdout, real Node, Deno shim
+      // On the approved base the export does not exist: assert it (G9's base red) and return
+      // instead of letting the call throw a TypeError the replay cannot classify.
+      expect(typeof probeNodeToolHost).toBe("function");
+      if (typeof probeNodeToolHost !== "function") return;
+      expect(await probeNodeToolHost(dir, {}, undefined)).toBeUndefined();
+      const customNodeHost = responderHost(
+        [
+          [
+            ({ program, args }) => program === "/opt/node/bin/node" && args[0] === "--version",
+            { stdout: "\n  v26.1.0\nextra\n" },
+          ],
+          [
+            ({ program, args }) => program === "/opt/node/bin/node" && args[0] === "-p" && args[1] === "typeof Deno",
+            { stdout: "undefined\n" },
+          ],
+        ],
+        dir,
+      ).host;
+      expect(await probeNodeToolHost(dir, { SUPERMAN_NODE_BIN: "/opt/node/bin/node" }, customNodeHost)).toEqual({
+        version: "v26.1.0",
+        nodeDenoGlobal: "undefined",
+      });
+
+      const shimHost = responderHost(
+        [
+          [({ program, args }) => program === "node" && args[0] === "--version", { stdout: "v26.1.0\n" }],
+          [({ program, args }) => program === "node" && args[0] === "-p", { stdout: "object\n" }],
+        ],
+        dir,
+      ).host;
+      expect(await probeNodeToolHost(dir, {}, shimHost)).toEqual({
+        version: "v26.1.0",
+        nodeDenoGlobal: "object",
+      });
+
+      for (const badRows of [
+        [
+          [({ args }) => args[0] === "--version", { throwNotFound: true }],
+          [({ args }) => args[0] === "-p", { stdout: "undefined\n" }],
+        ] as Row[],
+        [
+          [({ args }) => args[0] === "--version", { status: 0, stdout: `v26.0.0\n${"x".repeat(1_050_000)}` }],
+          [({ args }) => args[0] === "-p", { stdout: "undefined\n" }],
+        ] as Row[],
+        [
+          [({ args }) => args[0] === "--version", { status: 1, stdout: "v26.0.0\n" }],
+          [({ args }) => args[0] === "-p", { stdout: "undefined\n" }],
+        ] as Row[],
+        [
+          [({ args }) => args[0] === "--version", { stdout: "   \n" }],
+          [({ args }) => args[0] === "-p", { stdout: "undefined\n" }],
+        ] as Row[],
+        [
+          [({ args }) => args[0] === "--version", { stdout: "v26.0.0\n" }],
+          [({ args }) => args[0] === "-p", { throwNotFound: true }],
+        ] as Row[],
+        [
+          [({ args }) => args[0] === "--version", { stdout: "v26.0.0\n" }],
+          [({ args }) => args[0] === "-p", { status: 0, stdout: `undefined\n${"x".repeat(1_050_000)}` }],
+        ] as Row[],
+        [
+          [({ args }) => args[0] === "--version", { stdout: "v26.0.0\n" }],
+          [({ args }) => args[0] === "-p", { status: 1, stdout: "undefined\n" }],
+        ] as Row[],
+        [
+          [({ args }) => args[0] === "--version", { stdout: "v26.0.0\n" }],
+          [({ args }) => args[0] === "-p", { stdout: "  \n" }],
+        ] as Row[],
+      ]) {
+        const h = responderHost(badRows, dir).host;
+        expect(await probeNodeToolHost(dir, {}, h)).toBeUndefined();
+      }
+
+      // 4. evaluateFullStageQuality: pnpm probe (success & fail), node_modules installed package lookup (valid, dir, malformed, custom unmapped tool, shim nodeHost does NOT populate tools.node), and gateRunner scoped CI G8 nodeHost probing
+      const repo = makeDir("superman-t38-tools-");
+      const sha = "c".repeat(40);
+      writeFile(
+        repo,
+        ".superman/ci/tool-assets.json",
+        JSON.stringify({
+          deno: {
+            version: "2.9.8",
+            status: "accepted",
+            approval: "gate1",
+            "linux-x64": {
+              url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
+              sha256: "a".repeat(64),
+              binarySha256: "b".repeat(64),
+            },
+          },
+        }),
+      );
+      writeFile(
+        repo,
+        ".superman/ci/bootstrap.json",
+        JSON.stringify({
+          tools: {
+            node: "26",
+            pnpm: "12.16.1",
+            biome: "2.6.4",
+            vitest: "5.0.5",
+            c8: "12.0.0",
+            knip: "6.43.0",
+            customTool: "1.0.0",
+          },
+        }),
+      );
+      writeFile(
+        repo,
+        "biome.json",
+        JSON.stringify({
+          linter: {
+            enabled: true,
+            rules: {
+              suspicious: { noExplicitAny: "error", noTsIgnore: "error", noImportCycles: "error" },
+              complexity: {
+                noExcessiveCognitiveComplexity: { level: "info", options: { maxAllowedComplexity: 15 } },
+                noExcessiveLinesPerFunction: {
+                  level: "info",
+                  options: { maxLines: 50, skipBlankLines: false, skipIifes: false },
+                },
+                useMaxParams: { level: "info", options: { max: 4 } },
+              },
+            },
+          },
+        }),
+      );
+      writeFile(repo, "node_modules/vitest/package.json", JSON.stringify({ name: "vitest", version: "5.0.5" }));
+      writeFile(
+        repo,
+        "node_modules/@biomejs/biome/package.json",
+        JSON.stringify({ name: "@biomejs/biome", version: "9.9.9" }),
+      );
+      mkdirSync(join(repo, "node_modules/c8/package.json"), { recursive: true });
+      writeFile(repo, "node_modules/knip/package.json", "{malformed");
+
+      const mkStageHost = (
+        pnpmOut: { status?: number; stdout?: string; throwNotFound?: boolean },
+        nodeGlobal: string,
+      ) =>
+        responderHost(
+          [
+            [({ program, args }) => program === "git" && args[0] === "ls-tree", { stdout: "biome.json\0" }],
+            [({ program, args }) => program === "git" && args[0] === "diff", { stdout: "" }],
+            [({ program, args }) => program === "git" && args[0] === "status", { stdout: "" }],
+            [({ program, args }) => program === "git" && args[0] === "show", { status: 1, stderr: "missing" }],
+            [({ program, args }) => program === "node" && args[0] === "--version", { stdout: "v26.0.0\n" }],
+            [({ program, args }) => program === "node" && args[0] === "-p", { stdout: `${nodeGlobal}\n` }],
+            [({ program, args }) => program === "pnpm" && args[0] === "--version", pnpmOut],
+            [({ args }) => args.includes("biome") && args.includes("--version"), { stdout: "Version: 2.6.4\n" }],
+            [
+              ({ args }) => args.includes("biome") && args.includes("ci"),
+              { stdout: JSON.stringify({ diagnostics: [] }) },
+            ],
+          ],
+          repo,
+        ).host;
+
+      const okStage = await evaluateFullStageQuality({
+        root: repo,
+        stage: "ci",
+        gate: "G10",
+        baseSha: sha,
+        evaluatedSha: sha,
+        branch: "main",
+        leg: "linux-x64",
+        host: mkStageHost({ stdout: "\n  12.16.1\nextra\n" }, "undefined"),
+        env: {},
+        now: FIXED_NOW,
+      });
+      expect(okStage.code, okStage.stderr).toBe(0);
+      // Gate-observed biome ("2.6.4") wins over node_modules ("9.9.9"); pnpm & vitest populated; dir/malformed/unmapped omitted strictly (no undefined values).
+      expect(okStage.tools).toStrictEqual({
+        biome: "2.6.4",
+        node: "v26.0.0",
+        pnpm: "12.16.1",
+        vitest: "5.0.5",
+      });
+
+      // Policy gate not in GATE_TOOL_NAME (G4 even if toolVersion set) does not pollute tools with undefined key.
+      const g4Only = await evaluateFullStageQuality({
+        root: repo,
+        stage: "ci",
+        gate: "G4",
+        baseSha: sha,
+        evaluatedSha: sha,
+        branch: "main",
+        leg: "linux-x64",
+        host: mkStageHost({ status: 1, stdout: "" }, "object"),
+        env: {},
+        now: FIXED_NOW,
+        evaluatePolicyGate: async () => ({ gate: "G4", status: "pass", toolVersion: "1.0.0" }),
+      });
+      expect(g4Only.tools).toStrictEqual({ biome: "9.9.9", vitest: "5.0.5" });
+
+      // Mapped gate returning no toolVersion (G10 failing before --version, e.g. missing biome.json) does not assign undefined to tools.biome,
+      // and when bootstrap.json omits `pnpm` from `tools`, pnpm --version is NOT probed even if the host has pnpm.
+      const noToolVerRepo = makeDir("superman-t38-notool-");
+      writeFile(
+        noToolVerRepo,
+        ".superman/ci/tool-assets.json",
+        readFileSync(join(repo, ".superman/ci/tool-assets.json"), "utf8"),
+      );
+      writeFile(noToolVerRepo, ".superman/ci/bootstrap.json", JSON.stringify({ tools: {} }));
+      const noToolVer = await evaluateFullStageQuality({
+        root: noToolVerRepo,
+        stage: "ci",
+        gate: "G10",
+        baseSha: sha,
+        evaluatedSha: sha,
+        branch: "main",
+        leg: "linux-x64",
+        host: mkStageHost({ stdout: "12.16.1\n" }, "object"),
+        env: {},
+        now: FIXED_NOW,
+      });
+      expect(noToolVer.code).toBe(1);
+      expect(noToolVer.tools).toStrictEqual({});
+
+      // Deno shim nodeHost ("object") does NOT populate tools.node, and failing pnpm omits tools.pnpm strictly.
+      const shimStage = await evaluateFullStageQuality({
+        root: repo,
+        stage: "ci",
+        gate: "G10",
+        baseSha: sha,
+        evaluatedSha: sha,
+        branch: "main",
+        leg: "linux-x64",
+        host: mkStageHost({ status: 1, stdout: "12.16.1\n" }, "object"),
+        env: {},
+        now: FIXED_NOW,
+      });
+      expect(shimStage.code, shimStage.stderr).toBe(0);
+      expect(shimStage.tools).toStrictEqual({ biome: "2.6.4", vitest: "5.0.5" });
+      expect(shimStage.runtimeIdentity.nodeHost).toEqual({ version: "v26.0.0", nodeDenoGlobal: "object" });
+
+      // pnpm spawn error & ENOBUFS omit tools.pnpm strictly
+      const pnpmErrStage = await evaluateFullStageQuality({
+        root: repo,
+        stage: "ci",
+        gate: "G10",
+        baseSha: sha,
+        evaluatedSha: sha,
+        branch: "main",
+        leg: "linux-x64",
+        host: mkStageHost({ throwNotFound: true }, "undefined"),
+        env: {},
+        now: FIXED_NOW,
+      });
+      expect(pnpmErrStage.tools).toStrictEqual({ biome: "2.6.4", node: "v26.0.0", vitest: "5.0.5" });
+
+      const pnpmEnobufsStage = await evaluateFullStageQuality({
+        root: repo,
+        stage: "ci",
+        gate: "G10",
+        baseSha: sha,
+        evaluatedSha: sha,
+        branch: "main",
+        leg: "linux-x64",
+        host: mkStageHost({ status: 0, stdout: `12.16.1\n${"x".repeat(1_050_000)}` }, "undefined"),
+        env: {},
+        now: FIXED_NOW,
+      });
+      expect(pnpmEnobufsStage.tools).toStrictEqual({ biome: "2.6.4", node: "v26.0.0", vitest: "5.0.5" });
+
+      // Non-Deno host skips probeNodeToolHost
+      delete g.Deno;
+      expect(await probeNodeToolHost(dir, {}, shimHost)).toBeUndefined();
+    } finally {
+      if (prevDeno === undefined) delete g.Deno;
+      else g.Deno = prevDeno;
+    }
   });
 });

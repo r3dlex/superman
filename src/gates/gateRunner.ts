@@ -27,7 +27,12 @@ import { isRegularFileMode, lsTreeEntries, type TreeObjectEntry } from "./effect
 import { validatePolicyInventories } from "./inventories.ts";
 import { type BranchClassification, classifyBranch, evaluatePathPolicy, type PathPolicyResult } from "./pathPolicy.ts";
 import { runBehaviorReplay, runRefactorReplay } from "./replay.ts";
-import { buildExecutionIdentity, buildRuntimeIdentity, evaluateFullStageQuality } from "./stageQuality.ts";
+import {
+  buildExecutionIdentity,
+  buildRuntimeIdentity,
+  evaluateFullStageQuality,
+  probeNodeToolHost,
+} from "./stageQuality.ts";
 import { checkMarkdownCitations, resolveTicketTraceability, type TicketResolution } from "./traceability.ts";
 
 export type GateStage = "pre-pr" | "ci" | "nightly";
@@ -661,6 +666,7 @@ async function evaluateRequestedGate(
       const env = options.env ?? process.env;
       const leg = nonEmptyText(env.SUPERMAN_LEG) ?? `${process.platform}-${process.arch}`;
       const hasFail = res.code !== 0;
+      const nodeHost = await probeNodeToolHost(root, env, options.host);
       return {
         ...res,
         stage: "ci",
@@ -669,7 +675,7 @@ async function evaluateRequestedGate(
         feedback: "scoped",
         verdict: hasFail ? "fail" : "partial-feedback",
         executionIdentity: buildExecutionIdentity("ci", identity.evaluatedSha, leg, env),
-        runtimeIdentity: buildRuntimeIdentity(),
+        runtimeIdentity: buildRuntimeIdentity({ scanRoot: root, nodeHost }),
       };
     }
     return { ...res, stage: "scoped", scope: [options.gate], satisfiesFullBar: false };

@@ -6,7 +6,7 @@
 
 **Blocked by:** 05, 06, 07, spec/superman-v0-gate-ci
 
-**Status:** blocked
+**Status:** resolved
 
 **Kind:** behavior
 

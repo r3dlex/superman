@@ -1760,7 +1760,7 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     expect(npRes.code, npRes.stderr).toBe(0);
     const npReceipt = JSON.parse(readFileSync(npRes.receipt as string, "utf8"));
     expect(npReceipt.baseSha).toBe(prevSha);
-    expect(npReceipt.tools).toEqual({ superman: "0.0.0", node: process.versions.node, G10: "2.4.10" });
+    expect(npReceipt.tools).toEqual({ superman: "0.0.0", node: process.versions.node, biome: "2.4.10" });
 
     // 2. Nightly WITH explicit --base uses that base ref (not HEAD^1^{commit})
     const nightlyExplicit = setupVirtualRunner({
@@ -2307,15 +2307,48 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
   });
 
   test("P1-1: real CI receipts from runStageGate (pass and deferred) integrate cleanly with runMergeReady and runAudit", async () => {
+    const eventDir = mkdtempSync(join(tmpdir(), "superman-e2e-ev-"));
+    directories.push(eventDir);
+    const fakeDenoBin = join(eventDir, "fake-deno");
+    writeFileSync(fakeDenoBin, "fake-deno-2.9.8-binary", "utf8");
+    const denoBinSha = createHash("sha256").update("fake-deno-2.9.8-binary").digest("hex");
+    const runtimeConfigText = JSON.stringify({
+      version: 1,
+      runtime: "deno",
+      denoVersion: "2.9.8",
+      entrypoint: "src/main.ts",
+      launchFlags: ["--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote"],
+    });
+    const digestVal = createHash("sha256").update(runtimeConfigText).digest("hex");
     const validToolAssets = JSON.stringify({
       deno: {
         version: "2.9.8",
+        status: "accepted",
+        approval: "gate1-preparation.md#64",
+        entrypoint: "src/main.ts",
         "linux-x64": {
           url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
           sha256: "a".repeat(64),
-          binarySha256: "b".repeat(64),
-          status: "accepted",
-          approval: "gate1-preparation.md#64",
+          binarySha256: denoBinSha,
+        },
+        digests: [{ name: "runtime-config", path: ".superman/deno-bootstrap/runtime-config.json", sha256: digestVal }],
+      },
+      archgate: {
+        version: "0.61.0",
+        status: "accepted",
+        approval: "gate1-preparation.md#64",
+        "linux-x64": {
+          url: "https://github.com/archgate/cli/releases/download/v0.61.0/archgate-linux-x64.tar.gz",
+          sha256: "c".repeat(64),
+        },
+      },
+      trivy: {
+        version: "0.76.1",
+        status: "accepted",
+        approval: "gate1-preparation.md#64",
+        "linux-x64": {
+          url: "https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_Linux-64bit.tar.gz",
+          sha256: "d".repeat(64),
         },
       },
     });
@@ -2336,8 +2369,6 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
       },
     });
     const fullNightly = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"];
-    const eventDir = mkdtempSync(join(tmpdir(), "superman-e2e-ev-"));
-    directories.push(eventDir);
     const eventPath = join(eventDir, "pr.json");
     writeFileSync(
       eventPath,
@@ -2352,7 +2383,7 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     );
 
     const emitCiReceipt = async (mode: "pass" | "deferred"): Promise<{ cwd: string; receiptJson: string }> => {
-      const gates = mode === "pass" ? ["G10"] : ["G6", "G10"];
+      const gates = mode === "pass" ? ["G10", "G11"] : ["G6", "G10", "G11"];
       const repo = setupVirtualRunner({
         branch: "ticket/demo-01",
         baseSha: BASE_SHA,
@@ -2360,7 +2391,14 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
         parentsReply: { stdout: `${MERGE_SHA} ${BASE_SHA} ${HEAD_SHA}\n` },
         diskFiles: {
           ".superman/ci/tool-assets.json": validToolAssets,
+          ".superman/deno-bootstrap/runtime-config.json": runtimeConfigText,
           "biome.json": validBiome,
+          "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+          "node_modules/archgate/package.json": JSON.stringify({ name: "archgate", version: "0.61.0" }),
+          "node_modules/@stryker-mutator/core/package.json": JSON.stringify({
+            name: "@stryker-mutator/core",
+            version: "10.1.1",
+          }),
           "stryker.config.json": JSON.stringify({
             testRunner: "vitest",
             incremental: false,
@@ -2368,7 +2406,7 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
           }),
           "src/feature.ts": "export const v = 2;\n",
           ".superman/ci/bootstrap.json": JSON.stringify({
-            tools: { biome: "2.4.10", stryker: "10.1.1", typescript: "5.9.3" },
+            tools: { node: "26", biome: "2.4.10", stryker: "10.1.1", archgate: "0.61.0", trivy: "0.76.1" },
             stages: {
               "pre-commit": { feedback: "partial", scope: "staged", gates: ["G10"] },
               "pre-pr": { feedback: "partial", scope: "staged", gates },
@@ -2379,10 +2417,17 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
           }),
         },
         extraRows: [
+          [({ program, args }) => program === "node" && args[0] === "--version", { stdout: "v26.0.0\n" }],
+          [({ program, args }) => program === "node" && args[0] === "-p", { stdout: "undefined\n" }],
           [({ args }) => args.includes("biome") && args.includes("--version"), { stdout: "Version: 2.4.10\n" }],
           [
             ({ args }) => args.includes("biome") && args.includes("ci"),
             { stdout: JSON.stringify({ diagnostics: [] }) },
+          ],
+          [({ program, args }) => program === "trivy" && args[0] === "--version", { stdout: "Version: 0.76.1\n" }],
+          [
+            ({ program, args }) => program === "trivy" && args[0] === "fs",
+            { stdout: JSON.stringify({ CreatedAt: FIXED_NOW().toISOString(), Results: [] }) },
           ],
           [
             ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
@@ -2390,34 +2435,290 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
           ],
         ],
       });
-      const ciOut = await runStageGate({
-        cwd: repo.cwd,
-        stage: "ci",
-        host: repo.host,
-        env: {
-          GITHUB_ACTIONS: "true",
-          GITHUB_EVENT_NAME: "pull_request",
-          GITHUB_EVENT_PATH: eventPath,
-          GITHUB_SHA: MERGE_SHA,
-          GITHUB_RUN_ID: "42",
-          GITHUB_RUN_ATTEMPT: "1",
-          HEAD_REF: "ticket/demo-01",
-          SUPERMAN_LEG: "linux-x64",
-        },
-        now: FIXED_NOW,
-      });
+      const runtimeHolder = globalThis as unknown as Record<string, unknown>;
+      const prevDeno = runtimeHolder.Deno;
+      const savedPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+      const savedArch = Object.getOwnPropertyDescriptor(process, "arch");
+      let ciOut: Awaited<ReturnType<typeof runStageGate>>;
+      try {
+        Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+        Object.defineProperty(process, "arch", { value: "x64", configurable: true });
+        runtimeHolder.Deno = {
+          version: { deno: "2.9.8", v8: "14.2.231.9", typescript: "5.9.2" },
+          execPath: () => fakeDenoBin,
+          mainModule: "file:///repo/src/main.ts",
+          build: { standalone: false },
+          permissions: {
+            querySync: ({ name }: { name: string }) => ({
+              state: name === "net" || name === "ffi" || name === "sys" ? "prompt" : "granted",
+            }),
+          },
+        };
+        ciOut = await runStageGate({
+          cwd: repo.cwd,
+          stage: "ci",
+          host: repo.host,
+          env: {
+            GITHUB_ACTIONS: "true",
+            GITHUB_EVENT_NAME: "pull_request",
+            GITHUB_EVENT_PATH: eventPath,
+            GITHUB_SHA: MERGE_SHA,
+            GITHUB_RUN_ID: "42",
+            GITHUB_RUN_ATTEMPT: "1",
+            HEAD_REF: "ticket/demo-01",
+            SUPERMAN_LEG: "linux-x64",
+            SUPERMAN_WORKFLOW: ".github/workflows/ci.yml",
+            SUPERMAN_JOB: "ci",
+            RUNNER_NAME: "demo-x64-1",
+            RUNNER_ENVIRONMENT: "self-hosted",
+          },
+          now: FIXED_NOW,
+        });
+      } finally {
+        if (prevDeno === undefined) delete runtimeHolder.Deno;
+        else runtimeHolder.Deno = prevDeno;
+        if (savedPlatform) Object.defineProperty(process, "platform", savedPlatform);
+        if (savedArch) Object.defineProperty(process, "arch", savedArch);
+      }
       expect(ciOut.code, ciOut.stderr).toBe(0);
       const raw = readFileSync(ciOut.receipt as string, "utf8");
       const parsed = JSON.parse(raw);
       expect(parsed.verdict).toBe(mode);
       expect(parsed.stage).toBe("ci");
+      // Producer natively emits authentic runtimeIdentity, tools (by tool name), and executionIdentity fields.
+      expect(parsed.runtimeIdentity).toMatchObject({
+        host: "deno",
+        version: "2.9.8",
+        denoVersion: "2.9.8",
+        channel: "stable",
+        v8: "14.2.231.9",
+        typescript: "5.9.2",
+        executableSha256: denoBinSha,
+        form: "source",
+        standalone: false,
+        mainModule: "file:///repo/src/main.ts",
+        execPath: fakeDenoBin,
+        launchFlags: ["--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote"],
+        nodeHost: { version: "v26.0.0", nodeDenoGlobal: "undefined" },
+        digests: { "runtime-config": digestVal },
+      });
+      expect(parsed.tools).toMatchObject({
+        deno: "2.9.8",
+        node: "v26.0.0",
+        biome: "2.4.10",
+        stryker: "10.1.1",
+        archgate: "0.61.0",
+        trivy: "0.76.1",
+      });
+      expect(parsed.executionIdentity).toMatchObject({
+        workflow: ".github/workflows/ci.yml",
+        job: "ci",
+        runId: 42,
+        attempt: 1,
+        leg: "linux-x64",
+        platform: "linux-x64",
+        os: "linux",
+        arch: "x64",
+        runnerName: "demo-x64-1",
+        runnerEnvironment: "self-hosted",
+      });
       return { cwd: repo.cwd, receiptJson: raw };
     };
 
     const squashSha = "8".repeat(40);
     const treeSha = "7".repeat(40);
-    const makeForgeHost = (cwd: string, receiptJson: string) =>
-      responderHost(
+    const profileHashCi = "e".repeat(64);
+    const profileHashSlow = "f".repeat(64);
+    const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
+    const baseFiles: Record<string, string> = {
+      ".scratch/demo/spec.md": "# Demo\n",
+      ".scratch/demo/issues/01-task.md": "# 01\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
+      "src/feature.ts": "export const v = 1;\n",
+    };
+    const headFiles: Record<string, string> = { ...baseFiles, "src/feature.ts": "export const v = 2;\n" };
+    const makeTreeBody = (files: Record<string, string>, shaHex: string) => ({
+      sha: shaHex,
+      truncated: false,
+      tree: Object.entries(files).map(([path], index) => ({
+        path,
+        mode: "100644",
+        type: "blob",
+        sha: `${String(index + 1).padStart(40, "0")}`,
+      })),
+    });
+
+    const policyFiles: Record<string, string> = {
+      ".superman/ci/bootstrap.json": JSON.stringify({
+        version: 1,
+        policyInputs: [],
+        tools: { node: "26", biome: "2.4.10", stryker: "10.1.1", archgate: "0.61.0", trivy: "0.76.1" },
+        stages: {
+          "pre-commit": { feedback: "partial", scope: "staged", gates: ["G1", "G2", "G3", "G4", "G5", "G9", "G10"] },
+          "pre-pr": { feedback: "full", scope: "full", gates: fullNightly },
+          ci: { feedback: "full", scope: "full", gates: fullNightly },
+          nightly: { feedback: "full", scope: "full", gates: fullNightly },
+        },
+      }),
+      ".superman/ci/tool-assets.json": validToolAssets,
+      ".superman/ci/execution-profiles.json": JSON.stringify({
+        version: 1,
+        profiles: [
+          {
+            id: "linux-x64-ci",
+            jobs: ["ci"],
+            platform: "linux-x64",
+            os: "linux",
+            arch: "x64",
+            runnerGroup: "demo-pr",
+            runnerGroupId: 10,
+            runsOn: ["self-hosted", "Linux", "X64"],
+            trustProfile: "pr-read-only",
+            available: true,
+            environmentKind: "existing-native",
+            nativeInventory: { recordedAt: "2026-12-01", host: "demo-x64", runnerVersion: "2.338.2" },
+            access: { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false },
+            approvedRunners: [{ id: 102, name: "demo-x64-1" }],
+            profileHash: profileHashCi,
+          },
+          {
+            id: "linux-x64-slow",
+            jobs: ["g6-slow"],
+            platform: "linux-x64",
+            os: "linux",
+            arch: "x64",
+            runnerGroup: "demo-pr",
+            runnerGroupId: 10,
+            runsOn: ["self-hosted", "Linux", "X64"],
+            trustProfile: "pr-read-only",
+            available: true,
+            environmentKind: "existing-native",
+            nativeInventory: { recordedAt: "2026-12-01", host: "demo-x64", runnerVersion: "2.338.2" },
+            access: { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false },
+            approvedRunners: [{ id: 102, name: "demo-x64-1" }],
+            profileHash: profileHashSlow,
+          },
+        ],
+      }),
+    };
+    Object.assign(baseFiles, policyFiles);
+    Object.assign(headFiles, policyFiles);
+
+    const configureMergeReady = (dir: string, withSlow: boolean) => {
+      const cfg = JSON.parse(readFileSync(join(dir, "superman.config.json"), "utf8")) as {
+        forge: { requiredChecks: { workflow: string; job: string; app: string }[] };
+      };
+      if (withSlow) {
+        cfg.forge.requiredChecks.push({ workflow: ".github/workflows/ci.yml", job: "g6-slow", app: "github-actions" });
+        writeFileSync(join(dir, "superman.config.json"), JSON.stringify(cfg));
+      }
+    };
+
+    const bindRunnerIdentities = (
+      rawReceiptJson: string,
+      jobName: "ci" | "g6-slow",
+      slowMode: "pass" | "na" | "bad-quality" = "pass",
+    ) => {
+      const parsed = JSON.parse(rawReceiptJson) as Record<string, unknown>;
+      const realResults = (parsed.results as { gate: string; status: string; reason?: string }[]) ?? [];
+      const byGate = new Map(realResults.map((entry) => [entry.gate, entry]));
+      const slowG6 =
+        slowMode === "na"
+          ? { gate: "G6", status: "n/a", reason: "within fast-lane budget" }
+          : { gate: "G6", status: "pass" };
+      const results =
+        jobName === "g6-slow"
+          ? [slowG6]
+          : fullNightly.map(
+              (gate) => byGate.get(gate) ?? { gate, status: "pass", ...(gate === "G2" ? { evaluatedUnits: 5 } : {}) },
+            );
+      const nativeExecId = (parsed.executionIdentity as Record<string, unknown>) ?? {};
+      return JSON.stringify({
+        ...parsed,
+        feedback: jobName === "g6-slow" ? "scoped" : "full",
+        satisfiesFullBar: jobName === "g6-slow" ? false : parsed.satisfiesFullBar,
+        verdict: jobName === "g6-slow" ? "partial-feedback" : parsed.verdict,
+        scope: jobName === "g6-slow" ? ["G6"] : fullNightly,
+        results,
+        ...(jobName === "ci"
+          ? {
+              behaviorReplay: {
+                baseSha: BASE_SHA,
+                candidateSha: MERGE_SHA,
+                tests: ["test/feature.test.ts"],
+                testInputsHash: "a".repeat(64),
+                baseOutcome: { status: "feature-red" },
+                candidateOutcome: { status: "pass" },
+              },
+            }
+          : slowMode === "bad-quality"
+            ? { quality: { ratchetOk: false, criticalSurvivors: 3 } }
+            : {}),
+        // Preserve authentic producer-emitted `tools`, `runtimeIdentity`, and `executionIdentity` fields verbatim;
+        // inject only operator-supplied runner/profile facts that exist in real GitHub Actions runners / execution-profiles.json.
+        executionIdentity: {
+          ...nativeExecId,
+          ...(jobName === "g6-slow" ? { job: "g6-slow" } : {}),
+          profileId: jobName === "g6-slow" ? "linux-x64-slow" : "linux-x64-ci",
+          profileHash: jobName === "g6-slow" ? profileHashSlow : profileHashCi,
+          runsOn: ["self-hosted", "Linux", "X64"],
+          runnerGroup: "demo-pr",
+          runnerGroupId: 10,
+          runnerId: 102,
+          trustProfile: "pr-read-only",
+          environmentKind: "existing-native",
+          nativeInventory: { recordedAt: "2026-12-01", host: "demo-x64", runnerVersion: "2.338.2" },
+          access: { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false },
+        },
+      });
+    };
+
+    const makeForgeHost = (
+      cwd: string,
+      receiptJson: string,
+      withSlow: boolean,
+      slowMode: "pass" | "na" | "bad-quality" = "pass",
+    ) => {
+      const ciArtifact = `superman-receipt-42-1-${MERGE_SHA}-linux-x64`;
+      const slowArtifact = `superman-receipt-42-1-${MERGE_SHA}-g6-slow`;
+      const ciBody = bindRunnerIdentities(receiptJson, "ci");
+      const slowBody = bindRunnerIdentities(receiptJson, "g6-slow", slowMode);
+      const jobsList = [
+        {
+          id: 501,
+          name: "ci",
+          conclusion: "success",
+          run_attempt: 1,
+          started_at: "2026-12-06T12:00:00Z",
+          completed_at: "2026-12-06T12:02:00Z",
+          labels: ["self-hosted", "Linux", "X64"],
+          runner_id: 102,
+          runner_name: "demo-x64-1",
+          runner_group_id: 10,
+          runner_group_name: "demo-pr",
+        },
+        ...(withSlow
+          ? [
+              {
+                id: 502,
+                name: "g6-slow",
+                conclusion: "success",
+                run_attempt: 1,
+                started_at: "2026-12-06T12:00:00Z",
+                completed_at: "2026-12-06T12:02:00Z",
+                labels: ["self-hosted", "Linux", "X64"],
+                runner_id: 102,
+                runner_name: "demo-x64-1",
+                runner_group_id: 10,
+                runner_group_name: "demo-pr",
+              },
+            ]
+          : []),
+      ];
+      const artifactsList = [
+        { name: ciArtifact, created_at: "2026-12-06T12:01:00Z", expired: false },
+        ...(withSlow ? [{ name: slowArtifact, created_at: "2026-12-06T12:01:30Z", expired: false }] : []),
+      ];
+      return responderHost(
         [
           [
             ({ program, args }) => program === "git" && args.includes("superman/receipts"),
@@ -2427,7 +2728,14 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
             ({ program, args }) => program === "gh" && args[0] === "run" && args[1] === "download",
             ({ args }) => {
               const outDir = args[args.indexOf("--dir") + 1];
-              writeFileSync(join(outDir, "receipt.json"), receiptJson, "utf8");
+              if (withSlow) {
+                mkdirSync(join(outDir, ciArtifact), { recursive: true });
+                writeFileSync(join(outDir, ciArtifact, "receipt.json"), ciBody, "utf8");
+                mkdirSync(join(outDir, slowArtifact), { recursive: true });
+                writeFileSync(join(outDir, slowArtifact, "receipt.json"), slowBody, "utf8");
+              } else {
+                writeFileSync(join(outDir, "receipt.json"), ciBody, "utf8");
+              }
               return { stdout: "" };
             },
           ],
@@ -2440,6 +2748,7 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
                 draft: false,
                 mergeable: true,
                 mergeable_state: "clean",
+                changed_files: 1,
                 user: { login: "demo-bot[bot]" },
                 head: { sha: HEAD_SHA, ref: "ticket/demo-01", repo: { full_name: "r3dlex/demo" } },
                 base: { ref: "main" },
@@ -2448,6 +2757,10 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
                 merge_commit_sha: squashSha,
               }),
             },
+          ],
+          [
+            ({ program, args }) => program === "gh" && args.includes("repos/r3dlex/demo/pulls/7/files?per_page=100"),
+            { stdout: JSON.stringify([[{ filename: "src/feature.ts", status: "modified" }]]) },
           ],
           [
             ({ program, args }) => program === "gh" && args.includes("repos/r3dlex/demo/pulls/7/reviews?per_page=100"),
@@ -2493,42 +2806,18 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
           [
             ({ program, args }) =>
               program === "gh" && args.includes("repos/r3dlex/demo/actions/runs/42/jobs?filter=latest&per_page=100"),
-            {
-              stdout: JSON.stringify([
-                {
-                  jobs: [
-                    {
-                      id: 501,
-                      name: "ci",
-                      conclusion: "success",
-                      started_at: "2026-12-06T12:00:00Z",
-                      completed_at: "2026-12-06T12:02:00Z",
-                    },
-                  ],
-                },
-              ]),
-            },
+            { stdout: JSON.stringify([{ jobs: jobsList }]) },
           ],
           [
-            ({ program, args }) => program === "gh" && args.includes("repos/r3dlex/demo/check-runs/501"),
+            ({ program, args }) =>
+              program === "gh" &&
+              (args.includes("repos/r3dlex/demo/check-runs/501") || args.includes("repos/r3dlex/demo/check-runs/502")),
             { stdout: JSON.stringify({ app: { slug: "github-actions" } }) },
           ],
           [
             ({ program, args }) =>
               program === "gh" && args.includes("repos/r3dlex/demo/actions/runs/42/artifacts?per_page=100"),
-            {
-              stdout: JSON.stringify([
-                {
-                  artifacts: [
-                    {
-                      name: `superman-receipt-42-1-${MERGE_SHA}-linux-x64`,
-                      created_at: "2026-12-06T12:01:00Z",
-                      expired: false,
-                    },
-                  ],
-                },
-              ]),
-            },
+            { stdout: JSON.stringify([{ artifacts: artifactsList }]) },
           ],
           [
             ({ program, args }) => program === "gh" && args.includes(`repos/r3dlex/demo/git/commits/${MERGE_SHA}`),
@@ -2542,6 +2831,32 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
           [
             ({ program, args }) => program === "gh" && args.includes(`repos/r3dlex/demo/git/commits/${squashSha}`),
             { stdout: JSON.stringify({ tree: { sha: treeSha } }) },
+          ],
+          [
+            ({ program, args }) =>
+              program === "gh" && args.includes(`repos/r3dlex/demo/git/trees/${BASE_SHA}?recursive=1`),
+            { stdout: JSON.stringify(makeTreeBody(baseFiles, BASE_SHA)) },
+          ],
+          [
+            ({ program, args }) =>
+              program === "gh" && args.includes(`repos/r3dlex/demo/git/trees/${HEAD_SHA}?recursive=1`),
+            { stdout: JSON.stringify(makeTreeBody(headFiles, HEAD_SHA)) },
+          ],
+          [
+            ({ program, args }) => program === "gh" && args.some((a) => a.startsWith("repos/r3dlex/demo/contents/")),
+            ({ args }) => {
+              const target = args.find((a) => a.startsWith("repos/r3dlex/demo/contents/")) ?? "";
+              const url = new URL(target, "https://api.github.com/");
+              const rel = url.pathname
+                .slice("/repos/r3dlex/demo/contents/".length)
+                .split("/")
+                .map((s) => decodeURIComponent(s))
+                .join("/");
+              const ref = url.searchParams.get("ref");
+              const text = (ref === HEAD_SHA ? headFiles : baseFiles)[rel];
+              if (text === undefined) return { status: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)\n" };
+              return { stdout: JSON.stringify({ type: "file", encoding: "base64", content: b64(text) }) };
+            },
           ],
           [
             ({ program, args }) => program === "gh" && args.includes("repos/r3dlex/demo/rules/branches/main"),
@@ -2564,10 +2879,19 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
         ],
         cwd,
       ).host;
+    };
 
-    for (const mode of ["pass", "deferred"] as const) {
-      const { cwd, receiptJson } = await emitCiReceipt(mode);
-      const forgeHost = makeForgeHost(cwd, receiptJson);
+    for (const scenario of [
+      { mode: "pass" as const, withSlow: false, slowMode: "pass" as const },
+      { mode: "pass" as const, withSlow: true, slowMode: "na" as const },
+      { mode: "deferred" as const, withSlow: true, slowMode: "pass" as const },
+    ]) {
+      const { cwd, receiptJson } = await emitCiReceipt(scenario.mode);
+      if (scenario.mode === "deferred") {
+        expect(JSON.parse(receiptJson).satisfiesFullBar).toBe(false);
+      }
+      configureMergeReady(cwd, scenario.withSlow);
+      const forgeHost = makeForgeHost(cwd, receiptJson, scenario.withSlow, scenario.slowMode);
       const mr = await runMergeReady({
         cwd,
         pr: "7",
@@ -2575,7 +2899,7 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
         env: {},
         now: () => FIXED_NOW().getTime(),
       });
-      expect(mr.code, `${mode} merge-ready: ${mr.stderr}`).toBe(0);
+      expect(mr.code, `${scenario.mode}/${scenario.slowMode} merge-ready: ${mr.stderr}`).toBe(0);
       const mrReceipt = JSON.parse(readFileSync(mr.receipt as string, "utf8"));
       expect(mrReceipt.verdict).toBe("pass");
       expect(mrReceipt.baseSha).toBe(BASE_SHA);
@@ -2587,7 +2911,7 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
         host: forgeHost,
         env: {},
       });
-      expect(aud.code, `${mode} audit: ${aud.stderr}`).toBe(0);
+      expect(aud.code, `${scenario.mode}/${scenario.slowMode} audit: ${aud.stderr}`).toBe(0);
       expect(aud.incidentInputs?.[0]).toMatchObject({
         pr: 7,
         headSha: HEAD_SHA,
@@ -2596,5 +2920,19 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
         violations: [],
       });
     }
+
+    // g6-slow reporting failed quality ratchet / critical survivors must fail merge-ready
+    const deferredBadSlow = await emitCiReceipt("deferred");
+    configureMergeReady(deferredBadSlow.cwd, true);
+    const badSlowMr = await runMergeReady({
+      cwd: deferredBadSlow.cwd,
+      pr: "7",
+      host: makeForgeHost(deferredBadSlow.cwd, deferredBadSlow.receiptJson, true, "bad-quality"),
+      env: {},
+      now: () => FIXED_NOW().getTime(),
+    });
+    expect(badSlowMr.code).toBe(1);
+    expect(badSlowMr.stderr).toContain("reports failed quality ratchet");
+    expect(badSlowMr.stderr).toContain("reports 3 critical survivors");
   });
 });
