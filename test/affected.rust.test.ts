@@ -410,7 +410,7 @@ describe("rust provider: missing graph evidence forces all required targets (AC 
   });
 });
 
-describe("rust provider: member feature requests force full selection (AC 6, André: Q1)", () => {
+describe("rust provider: member feature requests force full selection (AC 6)", () => {
   const featureFiles = [
     "Cargo.lock",
     "Cargo.toml",
@@ -461,7 +461,7 @@ describe("rust provider: member feature requests force full selection (AC 6, And
   });
 });
 
-describe("rust provider: a build-script member forces full selection (AC 6, André: Q2)", () => {
+describe("rust provider: a build-script member forces full selection (AC 6)", () => {
   test("a claimed change in a workspace whose cli member has build.rs forces full tests and typecheck", async () => {
     const model = await affectedFor(BUILD_SCRIPT_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
       files: [
@@ -489,7 +489,7 @@ describe("rust provider: a build-script member forces full selection (AC 6, Andr
   });
 });
 
-describe("rust provider: hidden source inputs force full selection (AC 6, André: Q3)", () => {
+describe("rust provider: hidden source inputs force full selection (AC 6)", () => {
   test("external input: codegen's include_str! of a file in core's directory forces full on a change to that file", async () => {
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/schema.json", status: "M" }], {
       files: [...WORKSPACE_FILES, "crates/core/schema.json"],
