@@ -198,8 +198,11 @@ async function hiddenInputTriggers(
   return triggers;
 }
 
+/** The flag building every target of a package, its tests and their dev-dependencies included. */
+const ALL_TARGETS = "--all-targets";
+
 /** Flags a per-crate run repeats verbatim: they fix the profile, target or lockfile policy, never the packages or features. */
-const CARRIED_FLAGS: readonly string[] = ["--release", "--locked", "--frozen", "--offline", "--all-targets"];
+const CARRIED_FLAGS: readonly string[] = ["--release", "--locked", "--frozen", "--offline", ALL_TARGETS];
 const CARRIED_FLAG_PREFIXES: readonly string[] = ["--target=", "--profile="];
 
 /** Flags selecting the whole workspace, which `-p <spec>` replaces. */
@@ -207,47 +210,45 @@ const WORKSPACE_FLAGS: readonly string[] = ["--workspace", "--all"];
 
 /**
  * A configured full gate the per-crate commands stand in for: its name in the
- * config, the cargo subcommand a per-crate run uses, and the per-crate flags
- * the provider uses when the gate is unconfigured, which a configured gate
- * must also pass. A check must build the test targets, because the features
- * cargo metadata unifies count dev-dependencies.
+ * config, the cargo subcommand a per-crate run uses, and whether the gate must
+ * build every target. A check must, because the features cargo metadata
+ * unifies count dev-dependencies, which only the test targets build.
  */
-type GateRule = { name: string; sub: string; own: readonly string[] };
-const TEST_GATE: GateRule = { name: "test", sub: "test", own: [] };
-const CHECK_GATE: GateRule = { name: "typecheck", sub: "check", own: ["--all-targets"] };
+type GateRule = { name: string; subcommand: string; requiresAllTargets: boolean };
+const TEST_GATE: GateRule = { name: "test", subcommand: "test", requiresAllTargets: false };
+const CHECK_GATE: GateRule = { name: "typecheck", subcommand: "check", requiresAllTargets: true };
 
 /**
- * The flags of a configured full gate that a per-crate `cargo <sub>` run
- * repeats. Only a plain `cargo <sub> --workspace` gate can be narrowed: any
+ * The flags of a configured full gate that a per-crate `cargo <subcommand>`
+ * run repeats. Only a plain `cargo <subcommand> --workspace` gate narrows: any
  * other program (an absolute cargo path, `env`, a task runner), subcommand,
  * package selection (no --workspace builds the root package or the default
  * members), or flag a per-crate run cannot reproduce (features, test
  * arguments) forces full. An unconfigured gate keeps the provider's own argv.
  */
 function gateFlags(rule: GateRule, gate: readonly string[]): { flags: string[]; triggers: ProviderForceFullTrigger[] } {
-  if (gate.length === 0) return { flags: [...rule.own], triggers: [] };
+  if (gate.length === 0) return { flags: rule.requiresAllTargets ? [ALL_TARGETS] : [], triggers: [] };
   const cannot = (what: string) => [
     {
-      reason: `the configured full ${rule.name} command ${what}, which a per-crate cargo ${rule.sub} cannot reproduce`,
+      reason: `the configured full ${rule.name} command ${what}, which a per-crate cargo ${rule.subcommand} cannot reproduce`,
     },
   ];
   if (gate[0] !== "cargo") return { flags: [], triggers: cannot(`runs ${gate[0]}, not cargo`) };
-  if (gate[1] !== rule.sub) return { flags: [], triggers: cannot(`runs cargo ${gate[1]}`) };
+  if (gate[1] !== rule.subcommand) return { flags: [], triggers: cannot(`runs cargo ${gate[1]}`) };
   const flags = gate.slice(2).filter((flag) => !WORKSPACE_FLAGS.includes(flag));
   const foreign = flags.filter(
     (flag) => !CARRIED_FLAGS.includes(flag) && !CARRIED_FLAG_PREFIXES.some((prefix) => flag.startsWith(prefix)),
   );
-  const members = gate.some((flag) => WORKSPACE_FLAGS.includes(flag))
+  const noWorkspace = gate.some((flag) => WORKSPACE_FLAGS.includes(flag))
     ? []
     : cannot("builds the root package or the default members (no --workspace)");
-  const missing = rule.own.filter((flag) => !flags.includes(flag));
+  const noAllTargets =
+    rule.requiresAllTargets && !flags.includes(ALL_TARGETS)
+      ? cannot(`builds no dev-dependency targets (no ${ALL_TARGETS})`)
+      : [];
   return {
     flags,
-    triggers: [
-      ...members,
-      ...missing.flatMap((flag) => cannot(`builds no dev-dependency targets (no ${flag})`)),
-      ...foreign.flatMap((flag) => cannot(`passes ${flag}`)),
-    ],
+    triggers: [...noWorkspace, ...noAllTargets, ...foreign.flatMap((flag) => cannot(`passes ${flag}`))],
   };
 }
 
