@@ -13,7 +13,7 @@ afterEach(() => {
 });
 
 type GateSpec = {
-  typecheck?: string[];
+  typecheck?: string[] | string[][];
   lint?: string[];
   lintStaged?: string[];
   test?: string[];
@@ -197,6 +197,60 @@ test("the first failing test command is the gate outcome", async () => {
   expect(result.code).toBe(1);
 });
 
+test("a typecheck configured as a list runs every command and reports each failing one with its output", async () => {
+  const gates = (typecheck: string[][]): GateSpec => ({
+    typecheck,
+    lint: ["node", "tools/fake.mjs", "lint"],
+    lintStaged: ["node", "tools/fake.mjs", "lint", "--staged"],
+    test: ["node", "tools/fake.mjs", "test"],
+    testRelated: ["node", "tools/fake.mjs", "testRelated"],
+    knip: { enabled: false },
+    jscpd: { enabled: false },
+    archgate: { strict: false },
+  });
+  const failing = fixture({
+    branch: "ticket/demo-01",
+    gates: gates([
+      ["node", "-e", "process.stdout.write(['TS2322', 'in core'].join(' ')); process.exit(2)"],
+      ["node", "-e", "process.stdout.write(['TS2304', 'in app'].join(' ')); process.exit(1)"],
+      ["node", "tools/fake.mjs", "typecheck", "web"],
+    ]),
+  });
+  writeFileSync(join(failing.cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(failing.cwd, "src/a.ts");
+  const failed = await preCommit(failing.cwd, { host: nodeHost() });
+  expect(failed.code).toBe(1);
+  expect(failed.stderr).toContain("TS2322 in core");
+  expect(failed.stderr).toContain("TS2304 in app");
+  expect(failed.stderr).not.toContain("typecheck web");
+
+  const passing = fixture({
+    branch: "ticket/demo-01",
+    gates: gates([
+      ["node", "tools/fake.mjs", "typecheck", "core"],
+      ["node", "tools/fake.mjs", "typecheck", "app"],
+    ]),
+  });
+  writeFileSync(join(passing.cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(passing.cwd, "src/a.ts");
+  expect((await preCommit(passing.cwd, { host: nodeHost() })).code).toBe(0);
+
+  // A command that errors (here its output overflows the bound) decides a tool error, and hides no later type error
+  const erroring = fixture({
+    branch: "ticket/demo-01",
+    gates: gates([
+      ["node", "-e", "process.stdout.write('x'.repeat(100000))"],
+      ["node", "-e", "process.stdout.write(['TS2304', 'in app'].join(' ')); process.exit(1)"],
+    ]),
+  });
+  writeFileSync(join(erroring.cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(erroring.cwd, "src/a.ts");
+  const errored = await preCommit(erroring.cwd, { host: nodeHost(), maxBytes: 64 });
+  expect(errored.code).toBe(2);
+  expect(errored.stderr).toContain("process.stdout.write('x'.repeat(100000)): spawn node ENOBUFS\n");
+  expect(errored.stderr).toContain("TS2304 in app");
+});
+
 test("a failing related-test command is still a gate failure", async () => {
   const { cwd } = fixture({
     branch: "ticket/demo-01",
@@ -313,7 +367,28 @@ test("a tool error that is not a missing tool keeps its own reason", async () =>
   stage(cwd, "src/a.ts");
   const result = await preCommit(cwd, { host: nodeHost(), maxBytes: 64 });
   expect(result.code).toBe(2);
-  expect(result.stderr).toContain("ENOBUFS");
+  expect(result.stderr).toBe("gate pre-commit: G2 typecheck failed: spawn node ENOBUFS\n");
+});
+
+test("a lone typecheck command whose tool is missing prints the gate's own line", async () => {
+  const { cwd } = fixture({
+    branch: "ticket/demo-01",
+    gates: {
+      typecheck: ["tsrs-absent-for-this-test", "--noEmit"],
+      lint: ["node", "tools/fake.mjs", "lint"],
+      lintStaged: ["node", "tools/fake.mjs", "lint", "--staged"],
+      test: ["node", "tools/fake.mjs", "test"],
+      testRelated: ["node", "tools/fake.mjs", "testRelated"],
+      knip: { enabled: false },
+      jscpd: { enabled: false },
+      archgate: { strict: false },
+    },
+  });
+  writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(cwd, "src/a.ts");
+  const result = await preCommit(cwd, { host: nodeHost() });
+  expect(result.code).toBe(2);
+  expect(result.stderr).toBe("gate pre-commit: G2 typecheck failed: missing tool: tsrs-absent-for-this-test\n");
 });
 
 test("a skipped check has no durationMs key in the receipt", async () => {

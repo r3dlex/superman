@@ -3,8 +3,15 @@
  * verified compiler-project provider (`projects`), plus provider resolution.
  * Real ecosystem adapters follow in tickets 14–20 using the same `AffectedProvider` interface.
  */
-import type { AffectedGlobRule, AffectedTargetKind, AffectedTypecheckProject, SupermanConfig } from "../config.ts";
+import {
+  type AffectedGlobRule,
+  type AffectedTargetKind,
+  type AffectedTypecheckProject,
+  type SupermanConfig,
+  typecheckArgvs,
+} from "../config.ts";
 import { matchesAny } from "../glob.ts";
+import { projectEdgeRefusal, verifyCompilerProjects } from "./compilerProjects.ts";
 import { compareText, normalizeRepoPath } from "./forceFull.ts";
 import type { AffectedProvider, AffectedProviderInput, ChangedFile, ProviderOutput, ProviderTarget } from "./types.ts";
 
@@ -247,23 +254,21 @@ function createGlobProvider(): AffectedProvider {
   };
 }
 
-type ProjectGraph =
-  | { ok: true; byId: Map<string, AffectedTypecheckProject>; reverse: Map<string, Set<string>> }
-  | { ok: false; reason: string };
+type ProjectGraph = { ok: true; reverse: Map<string, Set<string>> } | { ok: false; reason: string };
 
 type SelectedProject = { project: AffectedTypecheckProject; reasons: Set<string> };
 
 function validateProjectGraph(projects: readonly AffectedTypecheckProject[]): ProjectGraph {
-  const byId = new Map<string, AffectedTypecheckProject>();
+  const ids = new Set<string>();
   const reverse = new Map<string, Set<string>>();
   for (const project of projects) {
-    if (byId.has(project.id)) {
+    if (ids.has(project.id)) {
       return { ok: false, reason: `duplicate compiler project id: ${project.id}` };
     }
     if (!project.command.length) {
       return { ok: false, reason: `compiler project ${project.id} is missing explicit typecheck argv` };
     }
-    byId.set(project.id, project);
+    ids.add(project.id);
     reverse.set(project.id, new Set<string>());
   }
   for (const project of projects) {
@@ -273,39 +278,7 @@ function validateProjectGraph(projects: readonly AffectedTypecheckProject[]): Pr
       dependents.add(project.id);
     }
   }
-  return { ok: true, byId, reverse };
-}
-
-function propagateDependents(params: {
-  startId: string;
-  originPath: string;
-  tag: PathTouch["tag"];
-  byId: ReadonlyMap<string, AffectedTypecheckProject>;
-  reverse: ReadonlyMap<string, ReadonlySet<string>>;
-  selected: Map<string, SelectedProject>;
-}): void {
-  const { startId, originPath, tag, byId, reverse, selected } = params;
-  const suffix = tagSuffix(tag);
-  const visited = new Set<string>([startId]);
-  let frontier: [string, string][] = [[startId, `projects:${startId}`]];
-  byId.forEach(() => {
-    const nextFrontier: [string, string][] = [];
-    for (const [currentId, chain] of frontier) {
-      for (const depId of [...(reverse.get(currentId) ?? [])].sort(compareText)) {
-        if (visited.has(depId)) continue;
-        visited.add(depId);
-        const nextChain = `${chain} → projects:${depId}`;
-        const record = selected.get(depId) ?? {
-          project: byId.get(depId) as AffectedTypecheckProject,
-          reasons: new Set<string>(),
-        };
-        record.reasons.add(`${originPath} → ${nextChain} (project-reference${suffix})`);
-        selected.set(depId, record);
-        nextFrontier.push([depId, nextChain]);
-      }
-    }
-    frontier = nextFrontier;
-  });
+  return { ok: true, reverse };
 }
 
 function finalizeProjectTargets(
@@ -331,19 +304,29 @@ function finalizeProjectTargets(
     .sort((left, right) => compareText(left.id, right.id));
 }
 
-function evaluateVerifiedProjects(input: AffectedProviderInput): ProviderOutput {
+function unavailableProjects(reason: string): ProviderOutput {
+  return {
+    targets: [],
+    claimed: [],
+    precision: "project",
+    confidence: "exact",
+    typecheckGraph: { status: "unavailable", reason },
+  };
+}
+
+async function evaluateVerifiedProjects(input: AffectedProviderInput): Promise<ProviderOutput> {
   const projects = input.repo.config.affected?.typecheck.projects ?? [];
   const graph = validateProjectGraph(projects);
-  if (!graph.ok) {
-    return {
-      targets: [],
-      claimed: [],
-      precision: "project",
-      confidence: "exact",
-      typecheckGraph: { status: "unavailable", reason: graph.reason },
-    };
-  }
+  if (!graph.ok) return unavailableProjects(graph.reason);
   const touches = expandChangedPaths(input.changed);
+  const evidence = await verifyCompilerProjects({
+    projects,
+    changedPaths: touches.map((touch) => touch.path),
+    typecheck: typecheckArgvs(input.repo.config.gates.typecheck),
+    readConfig: (path) => input.repo.readBlob(input.head, path),
+    checkout: { candidateFiles: input.repo.candidateFiles, root: input.repo.root },
+  });
+  if (!evidence.ok) return unavailableProjects(evidence.reason);
   const allFiles = [...new Set([...input.repo.baseFiles, ...input.repo.candidateFiles, ...touches.map((t) => t.path)])];
   const claimed = new Set<string>();
   const selected = new Map<string, SelectedProject>();
@@ -355,16 +338,13 @@ function evaluateVerifiedProjects(input: AffectedProviderInput): ProviderOutput 
       const record = selected.get(project.id) ?? { project, reasons: new Set<string>() };
       record.reasons.add(`${touch.path} → projects:${project.id} (compiler-project${tagSuffix(touch.tag)})`);
       selected.set(project.id, record);
-      propagateDependents({
-        startId: project.id,
-        originPath: touch.path,
-        tag: touch.tag,
-        byId: graph.byId,
-        reverse: graph.reverse,
-        selected,
-      });
     }
   }
+  const edge = projectEdgeRefusal(
+    [...selected.values()].map(({ project }) => project),
+    graph.reverse,
+  );
+  if (edge) return unavailableProjects(edge);
   return {
     targets: finalizeProjectTargets(selected, allFiles),
     claimed: [...claimed].sort(compareText),

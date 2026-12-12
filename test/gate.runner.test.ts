@@ -17,6 +17,7 @@ import { runAudit } from "../src/audit.ts";
 import { runStageGate } from "../src/gates/gateRunner.ts";
 import { runMergeReady } from "../src/merge-ready.ts";
 import { configTemplate } from "../src/templates/config.ts";
+import { affectedBlock } from "./support/changeModel.ts";
 import { nodeHost, type Reply, type Row, responderHost } from "./support/execHost.ts";
 
 const directories: string[] = [];
@@ -68,6 +69,7 @@ function createRepo(options?: {
   includeTicket?: boolean;
   testCmd?: string[];
   typecheckCmd?: string[];
+  affected?: Record<string, unknown>;
 }): { cwd: string; baseSha: string; binDir: string } {
   const cwd = mkdtempSync(join(tmpdir(), "superman-runner-"));
   const binDir = mkdtempSync(join(tmpdir(), "superman-runner-bin-"));
@@ -86,6 +88,7 @@ function createRepo(options?: {
   const gates = config.gates as Record<string, unknown>;
   gates.test = options?.testCmd ?? ["vitest", "run"];
   gates.typecheck = options?.typecheckCmd ?? ["tsrs", "--noEmit"];
+  if (options?.affected) config.affected = options.affected;
   writeFile(cwd, "superman.config.json", `${JSON.stringify(config, null, 2)}\n`);
   writeFile(cwd, ".scratch/demo/spec.md", "# Demo spec\n");
   if (options?.includeTicket !== false) {
@@ -313,6 +316,50 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
     const redFail = await runStageGate({ cwd, stage: "pre-pr", gate: "G9", host: nodeHost(), env, now: FIXED_NOW });
     expect(redFail.code).toBe(1);
     expect(redFail.stderr).toContain("G9:");
+  });
+
+  test("ticket 13 AC 9: under --affected, G9 replays the changed behaviour test fresh and in full although the affected selection is empty", async () => {
+    const { cwd, binDir } = createRepo({
+      ticketKind: "behavior",
+      affected: affectedBlock({ ignore: [".scratch/**", "src/feature.ts", "test/feature.test.ts"] }),
+    });
+    installFakeVitest(binDir, "pass-on-candidate-red-on-base");
+    git(cwd, "checkout", "-b", "ticket/demo-01");
+    writeFile(cwd, "src/feature.ts", "export function value(): number {\n  return 2;\n}\n");
+    writeFile(cwd, "test/feature.test.ts", "export const updated = true;\n");
+    git(cwd, "add", ".");
+    git(cwd, "commit", "-m", "implement feature");
+    const env = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` };
+
+    const run = await runStageGate({
+      cwd,
+      stage: "pre-pr",
+      gate: "G9",
+      affected: true,
+      host: nodeHost(),
+      env,
+      now: FIXED_NOW,
+    });
+
+    expect(run.code, run.stderr).toBe(0);
+    const receipt = JSON.parse(readFileSync(run.receipt as string, "utf8"));
+    expect(receipt.affected).toMatchObject({ mode: "affected", forceFull: null, targets: [] });
+    expect(receipt.behaviorReplay).toMatchObject({
+      tests: ["test/feature.test.ts"],
+      baseOutcome: { status: "feature-red", classification: "assertion" },
+      candidateOutcome: { status: "pass" },
+    });
+    expect(receipt.results.at(-1)).toEqual({
+      gate: "G9",
+      status: "pass",
+      evidence: {
+        scope: {
+          mode: "full",
+          cache: "never",
+          reason: "fresh policy, integrity, trace and replay checks are not narrowed by test selection",
+        },
+      },
+    });
   });
 
   test("G9 runs uncached refactor commit-history replay, marks knowledge tickets n/a, and emits GC03 unimplemented for unsupported runner", async () => {

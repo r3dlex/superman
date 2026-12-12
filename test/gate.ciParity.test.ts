@@ -34,6 +34,8 @@ import { type Call, nodeHost, type Row, responderHost } from "./support/execHost
 
 const dirs: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-08T12:00:00.000Z");
+/** G2's typecheck as the stage resolves it from the default config. */
+const DEFAULT_TYPECHECK = { typecheckCommands: [["pnpm", "exec", "tsrs", "--noEmit"]] } as const;
 
 afterAll(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -250,7 +252,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       gateDeclarations: [],
       sourceFiles: ["src/a.ts"],
       testFiles: ["test/a.test.ts"],
-      typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+      ...DEFAULT_TYPECHECK,
       testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
     });
     expect(g2.status, g2.reason).toBe("pass");
@@ -1021,7 +1023,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
 
     // 1. Non-src PR (ci.yml + test/a.test.ts): NO broadening, returns declared n/a, 0 Stryker spawns!
     const nonSrc = await executeStageG6(baseCtx);
-    expect(nonSrc.result).toEqual({ gate: "G6", status: "n/a", reason: "no changed product mutation scope" });
+    expect(nonSrc.result).toMatchObject({ gate: "G6", status: "n/a", reason: "no changed product mutation scope" });
     expect(calls).toHaveLength(0);
 
     // 2. Changed src/a.ts (line 3 added) + src/b.ts (0-mutant omitted file): candidate-only run, concurrency=4, line-2 survivor recorded (not blocking!)
@@ -2094,7 +2096,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
 
     // 1. Live repository parity check: main's real superman.ratchet.json qualityInputsHash validates byte-for-byte!
     const liveOk = await runLiveRepoG6();
-    expect(liveOk.result, JSON.stringify(liveOk.result)).toEqual({
+    expect(liveOk.result, JSON.stringify(liveOk.result)).toMatchObject({
       gate: "G6",
       status: "n/a",
       reason: "no changed product mutation scope",
@@ -3007,6 +3009,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       sourceFiles: ["src/a.ts"],
       testFiles: ["test/a.test.ts"],
       testArgv: ["pnpm", "exec", "vitest", "run", "--outputFile=/tmp/custom.json"],
+      ...DEFAULT_TYPECHECK,
     });
     expect(g2CustomOut).toMatchObject({ gate: "G2", status: "pass" });
     expect(seenVitestArgs[0]).toContain("--reporter=json");
@@ -3814,6 +3817,13 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     );
     expect(tightNewPass.result.status, tightNewPass.result.reason).toBe("pass");
     expect(tightNewPass.quality).toMatchObject({ ratchetTightening: { mutationScore: 100 } });
+    expect(tightNewPass.result.evidence).toMatchObject({
+      scope: {
+        mode: "full",
+        reason:
+          "the reviewed pull-request lane measures the candidate's changed lines and new files, and ratchet tightening the whole declared mutation scope",
+      },
+    });
 
     // Empty whole-scope when pullRequestScope matches lib/x.ts but mutationPolicy.scope is src/**/*.ts
     writeFile(dir, "lib/x.ts", srcA);
@@ -3978,6 +3988,12 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     );
     expect(riskRes.result.status, riskRes.result.reason).toBe("pass");
     expect(riskRes.quality).toMatchObject({ ratchetTightening: { mutationScore: 100 } });
+    expect(riskRes.result.evidence).toMatchObject({
+      scope: {
+        mode: "full",
+        reason: "the risk-affected selection broadened to the whole declared mutation scope: ratchet-tightening",
+      },
+    });
   });
 
   test("Review B1–B4, producer alignments, and exec/directGates/gateRunner/stageQuality mutant hotspots", async () => {
@@ -4095,7 +4111,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       ruleDeclarations: [],
       sourceFiles: ["src/a.ts"],
       testFiles: ["test/a.test.ts"],
-      typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+      ...DEFAULT_TYPECHECK,
       testArgv: ["pnpm", "exec", "vitest", "run", "--outputFile", "existing.json"],
     });
     expect(g2Space.status, g2Space.reason).toBe("pass");
@@ -4470,7 +4486,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         mutation: {
           scope: ["src/**/*.ts"],
           pullRequestScope: ["src/a.ts"],
-          pullRequestSelection: "risk-affected",
+          pullRequestSelection: "changed-hunks",
           budget: 40,
           concurrency: 2,
           critical: [],
@@ -4625,7 +4641,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         },
       ],
     ]);
-    // Hotspot #5 + #6 (merge-base diff + concurrency=2 + pullRequestSelection=risk-affected + pullRequestScope)
+    // Hotspot #5 + #6 (merge-base diff + concurrency=2 + pullRequestSelection=changed-hunks + pullRequestScope)
     const sqG6 = await evaluateFullStageQuality({
       root: sqRepo,
       stage: "ci",
@@ -6537,6 +6553,9 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       mode: "proposed",
     });
     expect(whole21.result.survivors).toHaveLength(20);
+    expect(whole21.result.evidence).toMatchObject({
+      scope: { mode: "full", reason: "the corpus lane: a baseline refresh measures the whole declared mutation scope" },
+    });
     // Exact score === floor === 100 tightening passes (1844)
     const tightExact0 = await runWholeWith({
       filesMap: { "src/a.ts": [mkKilled(1, 2)] },
@@ -6544,6 +6563,9 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       mode: "tightening",
     });
     expect(tightExact0.result.status, tightExact0.result.reason).toBe("pass");
+    expect(tightExact0.result.evidence).toMatchObject({
+      scope: { mode: "full", reason: "ratchet tightening measures the whole declared mutation scope" },
+    });
     rmSync(join(dir, ".superman/ci/critical-campaign.json"), { force: true });
 
     // 4b: 1877, 1883, 1919: changed-hunks + tightening on BOTH normal AND slow lane (scopeDry=150, fullDry=250 -> dryRun=400, score===floor===100)
@@ -6718,7 +6740,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     expect(nightlyEmpty.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(nightlyEmpty.result.reason).toContain("empty source scope");
-    // 1981-1983: mixed whole-file ("src/a.ts") + range ("src/b.ts:1:1-3:2") selectors with dryCount=1 and measured=2 -> PASSES (kills .every -> .some, true, etc.!)
+    // Without a narrowing proof the risk-affected lane measures whole files, so a dry-run count of 1 against
+    // 2 measured mutants fails closed even when the base snapshot is compared (ticket 13 AC 3)
     const mixedRangeHost = responderHost([
       [
         ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
@@ -6758,7 +6781,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         f === "src/b.ts" ? "@@ -2,1 +2,1 @@\n-  return a;\n+  return a - b;\n" : undefined,
       materializeBaseSnapshot: async () => dir,
     });
-    expect(mixedRangeRes.result.status, mixedRangeRes.result.reason).toBe("pass");
+    expect(mixedRangeRes.result).toMatchObject({
+      gate: "G6",
+      status: "fail",
+      reason: "G6: the measurement instrumented 2 mutant(s), not the 1 the routing counted",
+    });
 
     // 4b: 1688 allFiles sorted when newFile ("src/a.ts") sorts before existingFile ("src/z.ts")
     const sortedMutateArgs: string[] = [];
@@ -6846,14 +6873,12 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       env: {},
       now: () => new Date(measuredSlowClock),
       readGitBlob: async () => undefined,
-      readUnifiedDiff: async () => {
-        measuredSlowClock += 250;
-        return undefined;
-      },
+      readUnifiedDiff: async () => undefined,
       materializeBaseSnapshot: async () => dir,
     });
     expect(measuredSlowRes.result.status, measuredSlowRes.result.reason).toBe("pass");
-    expect(measuredSlowRes.quality?.phases).toMatchObject({ startup: 250, dryRun: 300 });
+    // The risk-affected lane reads no diff since ticket 13 (whole files without a narrowing proof): startup is 0
+    expect(measuredSlowRes.quality?.phases).toMatchObject({ startup: 0, dryRun: 300 });
 
     // Broad lane on spec/* with proposed baseline MUST verify forged score (never skip proposed verification!)
     const broadPropHost = responderHost([
@@ -7088,6 +7113,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       ruleDeclarations: [],
       sourceFiles: ["src/a.ts"],
       testFiles: ["test/a.test.ts"],
+      ...DEFAULT_TYPECHECK,
     });
     expect(g2Res.status, g2Res.reason).toBe("pass");
     assertSanitized(g2VitestEnv, "G2 vitest");
@@ -8321,7 +8347,7 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
         changedFiles: [],
       }),
     );
-    expect(emptyNoRatchet.result).toEqual({ gate: "G6", status: "n/a", reason: "empty scope" });
+    expect(emptyNoRatchet.result).toMatchObject({ gate: "G6", status: "n/a", reason: "empty scope" });
 
     // 6. Nightly first-audit (`broadAudit: true`) ALSO runs single HEAD corpus (0 baseSnapCalls)!
     secondStatus = "Killed";
@@ -8420,6 +8446,9 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     );
     expect(broadFloorPass.result.status, broadFloorPass.result.reason).toBe("pass");
     expect(broadFloorPass.quality?.phases).toMatchObject({ startup: 150, reporting: 75 });
+    expect(broadFloorPass.result.evidence).toMatchObject({
+      scope: { mode: "full", reason: "the corpus lane: the nightly run measures the whole declared mutation scope" },
+    });
     expect(baseSnapCalls).toBe(0);
 
     // 7c. Nightly deferred without tightening does NOT emit quality.ratchetTightening
@@ -8440,6 +8469,12 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     );
     expect(ciBroadChangedHunks.result.status, ciBroadChangedHunks.result.reason).toBe("pass");
     expect(ciBroadChangedHunks.quality).toMatchObject({ lane: "broad" });
+    expect(ciBroadChangedHunks.result.evidence).toMatchObject({
+      scope: {
+        mode: "full",
+        reason: "the broad audit measures the whole approved operational mutation inventory G6 declares",
+      },
+    });
 
     // 8. PR risk-affected STILL calls materializeBaseSnapshot for base vs candidate comparison, and fails closed if base snapshot misses a source file!
     baseSnapCalls = 0;

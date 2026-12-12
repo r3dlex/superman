@@ -880,77 +880,132 @@ test("compiler-confirmed TS2307 missing product module classifies base as missin
   });
 });
 
+/**
+ * A behaviour replay of `test/sym.test.ts` against `src/newMod.ts` whose typecheck answers with the given
+ * replies: the base compile's, then the candidate's (a function picks a reply per compiled project).
+ */
+async function replayWithTypecheck(
+  baseTypeReply: Reply | ((call: Call) => Reply),
+  candTypeReply: Reply | ((call: Call) => Reply),
+  options: {
+    unloaded?: boolean;
+    typecheck?: string[] | string[][];
+    candidateTree?: Map<string, string>;
+  } = {},
+) {
+  const testFile = "test/sym.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
+  const reply = (chosen: Reply | ((call: Call) => Reply), call: Call) =>
+    typeof chosen === "function" ? chosen(call) : chosen;
+  const { host, calls } = responderHost([
+    ...gitSnapshotRows(),
+    [
+      (call) => call.program === "pnpm" && call.args.includes("vitest"),
+      (call) => {
+        const isBase = call.cwd?.endsWith("/base");
+        if (isBase && options.unloaded) {
+          return writeVitestReports(
+            call,
+            [
+              {
+                file: testFile,
+                status: "failed",
+                message: `Cannot find module '../src/newMod.ts' imported from '${testFile}'`,
+                assertions: [],
+              },
+            ],
+            { suiteErrors: 1, exitCode: 1, reason: "failed" },
+          );
+        }
+        return writeVitestReports(call, [
+          {
+            file: testFile,
+            status: isBase ? "failed" : "passed",
+            assertions: [
+              {
+                ancestorTitles: [],
+                title: "t",
+                fullName: "t",
+                status: isBase ? "failed" : "passed",
+                failureMessages: isBase ? ["TypeError: (0 , __vite_ssr_import_0__.missingFn) is not a function"] : [],
+              },
+            ],
+          },
+        ]);
+      },
+    ],
+    [
+      (call) => call.program === "pnpm" && call.args.includes("tsrs"),
+      (call) => reply(call.cwd?.endsWith("/base") ? baseTypeReply : candTypeReply, call),
+    ],
+  ]);
+  const config = makeConfig();
+  if (options.typecheck) (config.gates as { typecheck: unknown }).typecheck = options.typecheck;
+  // A replay that throws is a failed result, so an assertion, not the error, reports it
+  const result: Awaited<ReturnType<typeof runBehaviorReplay>> = await runBehaviorReplay({
+    cwd: "/repo",
+    baseSha: BASE,
+    candidateSha: CANDIDATE,
+    config,
+    changedFiles: ["src/newMod.ts", testFile],
+    baseTree: new Map(),
+    candidateTree:
+      options.candidateTree ??
+      new Map([
+        ["src/newMod.ts", regular],
+        [testFile, regular],
+      ]),
+    host,
+  }).catch((error: unknown) => ({ ok: false, reason: String(error) }));
+  return { result, tsrs: calls.filter((call) => call.args.includes("tsrs")) };
+}
+
+test("a typecheck configured as a list compiles base and candidate with every command: one project's missing symbol is confirmed; a failing candidate project, a crash or stderr blocks", async () => {
+  const list = [
+    ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/core/tsconfig.json"],
+    ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/app/tsconfig.json"],
+  ];
+  const missing = {
+    status: 2,
+    stdout: "test/sym.test.ts(1,1): error TS2305: Module '\"../src/newMod.ts\"' has no exported member 'missingFn'.\n",
+  };
+  const clean = { status: 0, stdout: "" };
+  /** `core` answers `core`; `app` answers `app`. */
+  const byProject = (core: Reply, app: Reply) => (call: Call) =>
+    call.args.includes("packages/core/tsconfig.json") ? core : app;
+
+  const confirmed = await replayWithTypecheck(byProject(clean, missing), clean, { typecheck: list });
+  expect(confirmed.result.ok, confirmed.result.reason).toBe(true);
+  expect(confirmed.result.behaviorReplay?.baseOutcome).toMatchObject({ classification: "missing-symbol" });
+  expect(confirmed.tsrs.map((call) => call.args.join(" ")).sort()).toEqual([
+    "exec tsrs --noEmit -p packages/app/tsconfig.json --pretty false",
+    "exec tsrs --noEmit -p packages/app/tsconfig.json --pretty false",
+    "exec tsrs --noEmit -p packages/core/tsconfig.json --pretty false",
+    "exec tsrs --noEmit -p packages/core/tsconfig.json --pretty false",
+  ]);
+
+  for (const [label, base, candidate] of [
+    [
+      "a failing candidate project",
+      byProject(clean, missing),
+      byProject(clean, { status: 2, stdout: "x(1,1): error TS2322: bad\n" }),
+    ],
+    ["a base project that crashes", byProject({ status: 1, stdout: "" }, missing), clean],
+    ["a base project with stderr", byProject({ status: 0, stdout: "", stderr: "warning\n" }, missing), clean],
+  ] as const) {
+    const blocked = await replayWithTypecheck(base, candidate, { typecheck: list });
+    expect(blocked.result.ok, label).toBe(false);
+    expect(blocked.result.reason, label).toContain(
+      "missing symbol or module compiler evidence unavailable or candidate compilation failed",
+    );
+  }
+});
+
 test("unconfirmed missing-symbol/module or failing candidate typecheck is blocked, never feature-red", async () => {
   const testFile = "test/sym.test.ts";
   const regular = `100644 blob ${"1".repeat(40)}`;
-
-  const runWithTypecheck = async (
-    baseTypeReply: Reply,
-    candTypeReply: Reply,
-    options: {
-      unloaded?: boolean;
-      typecheck?: string[];
-      candidateTree?: Map<string, string>;
-    } = {},
-  ) => {
-    const { host } = responderHost([
-      ...gitSnapshotRows(),
-      [
-        (call) => call.program === "pnpm" && call.args.includes("vitest"),
-        (call) => {
-          const isBase = call.cwd?.endsWith("/base");
-          if (isBase && options.unloaded) {
-            return writeVitestReports(
-              call,
-              [
-                {
-                  file: testFile,
-                  status: "failed",
-                  message: `Cannot find module '../src/newMod.ts' imported from '${testFile}'`,
-                  assertions: [],
-                },
-              ],
-              { suiteErrors: 1, exitCode: 1, reason: "failed" },
-            );
-          }
-          return writeVitestReports(call, [
-            {
-              file: testFile,
-              status: isBase ? "failed" : "passed",
-              assertions: [
-                {
-                  ancestorTitles: [],
-                  title: "t",
-                  fullName: "t",
-                  status: isBase ? "failed" : "passed",
-                  failureMessages: isBase ? ["TypeError: (0 , __vite_ssr_import_0__.missingFn) is not a function"] : [],
-                },
-              ],
-            },
-          ]);
-        },
-      ],
-      [
-        (call) => call.program === "pnpm" && call.args.includes("tsrs"),
-        (call) => (call.cwd?.endsWith("/base") ? baseTypeReply : candTypeReply),
-      ],
-    ]);
-    return runBehaviorReplay({
-      cwd: "/repo",
-      baseSha: BASE,
-      candidateSha: CANDIDATE,
-      config: makeConfig({ typecheck: options.typecheck }),
-      changedFiles: ["src/newMod.ts", testFile],
-      baseTree: new Map(),
-      candidateTree:
-        options.candidateTree ??
-        new Map([
-          ["src/newMod.ts", regular],
-          [testFile, regular],
-        ]),
-      host,
-    });
-  };
+  const runWithTypecheck = async (...args: Parameters<typeof replayWithTypecheck>) =>
+    (await replayWithTypecheck(...args)).result;
 
   // Candidate fails typecheck
   const candFail = await runWithTypecheck(

@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { computeAffectedForRepo } from "../affected/model.ts";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
-import type { SupermanConfig } from "../config.ts";
+import { type SupermanConfig, typecheckArgvs } from "../config.ts";
 import { type ExecHost, type ExecResult, exec } from "../exec.ts";
 import {
   currentBranch,
@@ -30,7 +30,7 @@ import { branchMatches } from "../glob.ts";
 import { line } from "../line.ts";
 import { type ReceiptInput, receiptDirectory as resolveReceiptDirectory, writeReceipt } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
-import { runTool } from "../runTool.ts";
+import { failureReason, failureReport, listOutcome, runInTurn, runTool } from "../runTool.ts";
 import {
   foldedGovernedIdentity,
   GOVERNED_FILE_MODE,
@@ -128,17 +128,11 @@ async function testRun(
   started: number,
   now: () => Date,
 ): Promise<ToolRun | undefined> {
+  const [first, ...rest] = commands;
+  if (!first) return undefined;
   const testOptions = testToolOptions(options);
-  const runs: ToolRun[] = [];
-  for (const argv of commands) runs.push(await tool(root, argv, testOptions, started, now));
-  return runs.find((run) => run.error || run.status !== 0) ?? runs.at(-1);
-}
-
-function failure(toolRun: ToolRun): string {
-  const output = `${toolRun.stdout}${toolRun.stderr}`.trimEnd();
-  return output
-    ? `${toolRun.argv.join(" ")}\n${output}\n`
-    : `${toolRun.argv.join(" ")}: exit ${String(toolRun.status)}\n`;
+  const runs = await runInTurn([first, ...rest], (argv) => tool(root, argv, testOptions, started, now));
+  return listOutcome(runs).decisive;
 }
 
 function fromTool(gate: string, toolRun: ToolRun): Check {
@@ -146,7 +140,7 @@ function fromTool(gate: string, toolRun: ToolRun): Check {
     return {
       gate,
       status: "fail",
-      reason: toolRun.error.code === "ENOENT" ? `missing tool: ${toolRun.argv[0]}` : toolRun.error.message,
+      reason: failureReason(toolRun),
       durationMs: toolRun.durationMs,
       argv: toolRun.argv,
       toolError: true,
@@ -156,11 +150,23 @@ function fromTool(gate: string, toolRun: ToolRun): Check {
   return {
     gate,
     status: "fail",
-    reason: `exit ${String(toolRun.status)}`,
+    reason: failureReason(toolRun),
     durationMs: toolRun.durationMs,
     argv: toolRun.argv,
-    output: failure(toolRun),
+    output: failureReport(toolRun),
   };
+}
+
+/**
+ * G2's typecheck from one run per configured command, in order. The first failing run decides the check: a tool
+ * error (exit 2) when that run errored, a failure (exit 1) otherwise; with none, it passes. A lone command's check
+ * reads as any tool's. A list's output is every failing run's report in order (see {@link listOutcome}), whichever
+ * run decides, so a run that errors hides no later type error.
+ */
+function typecheckCheck(runs: readonly [ToolRun, ...ToolRun[]]): Check {
+  const { decisive, report } = listOutcome(runs);
+  const check = fromTool("G2 typecheck", decisive);
+  return runs.length > 1 ? { ...check, output: report } : check;
 }
 
 /**
@@ -589,9 +595,9 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
       : undefined;
   const knip = config.gates.knip?.enabled ? ["knip"] : undefined;
 
-  const [archgateRun, typecheckRun, lintRun, testsRun, knipRun, duplicationRun] = await Promise.all([
+  const [archgateRun, typecheckRuns, lintRun, testsRun, knipRun, duplicationRun] = await Promise.all([
     tool(root, archgate, options, started, now),
-    tool(root, config.gates.typecheck, options, started, now),
+    runInTurn(typecheckArgvs(config.gates.typecheck), (argv) => tool(root, argv, options, started, now)),
     scope.changed.length ? tool(root, lint, options, started, now) : Promise.resolve(undefined),
     testRun(root, tests, options, started, now),
     knip ? tool(root, knip, options, started, now) : Promise.resolve(undefined),
@@ -600,7 +606,7 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
 
   const checks: Check[] = [
     fromTool("G1", archgateRun),
-    fromTool("G2 typecheck", typecheckRun),
+    typecheckCheck(typecheckRuns),
     testsRun ? fromTool("G2 tests", testsRun) : skipped("G2 tests", "no staged test targets"),
     knipRun ? fromTool("G3", knipRun) : skipped("G3", "disabled in config"),
     preflight.mode === "pass"

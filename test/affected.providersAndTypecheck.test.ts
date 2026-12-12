@@ -6,9 +6,8 @@ import type { DiffCollection } from "../src/affected/gitDiff.ts";
 import { evaluateChangeModel } from "../src/affected/model.ts";
 import type { AffectedProvider, AffectedReceiptBlock } from "../src/affected/types.ts";
 import { run } from "../src/cli.ts";
-import type { SupermanConfig } from "../src/config.ts";
-import { configTemplate } from "../src/templates/config.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
+import { affectedConfig } from "./support/changeModel.ts";
 import { nodeHost } from "./support/execHost.ts";
 
 const dirs: string[] = [];
@@ -23,48 +22,14 @@ function writeRepoFile(root: string, rel: string, content: string): void {
   writeFileSync(full, content, "utf8");
 }
 
-function makeAffectedConfig(affectedConfig: Record<string, unknown>): SupermanConfig {
-  const baseConfig = JSON.parse(
-    configTemplate({
-      appId: 42,
-      appSlug: "acme-agent",
-      approver: "octo",
-      repo: "acme/widgets",
-      requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates", app: "github-actions" }],
-    }),
-  ) as Record<string, unknown>;
-  baseConfig.affected = {
-    enabled: true,
-    providers: "auto",
-    typecheck: { mode: "verified-projects" },
-    global: [],
-    links: [],
-    globs: [],
-    ignore: ["docs/**", ".scratch/**"],
-    forceFull: [],
-    missWindowPrs: 50,
-    missResetAt: null,
-    safetyLedgerMaxAgeHours: 48,
-    cache: {
-      local: true,
-      actions: true,
-      resetAt: null,
-      remote: { url: null, bucketPrefix: "superman", publicKey: null },
-    },
-    deploy: {},
-    ...affectedConfig,
-  };
-  return baseConfig as unknown as SupermanConfig;
-}
-
 function createFixtureRepo(
-  affectedConfig: Record<string, unknown>,
+  affected: Record<string, unknown>,
   initialFiles: Record<string, string>,
 ): { cwd: string; baseSha: string } {
   const cwd = mkdtempSync(join(tmpdir(), "superman-affected-prov-"));
   dirs.push(cwd);
   gitIn(cwd, "init", "-b", "main");
-  const baseConfig = makeAffectedConfig(affectedConfig);
+  const baseConfig = affectedConfig(affected);
   writeRepoFile(cwd, "superman.config.json", `${JSON.stringify(baseConfig, null, 2)}\n`);
   for (const [rel, content] of Object.entries(initialFiles)) writeRepoFile(cwd, rel, content);
   gitIn(cwd, "add", "-A");
@@ -138,7 +103,7 @@ describe("deletions and renames merge base and candidate ownership (AC 5)", () =
 
 describe("multi-provider merging and byte stability (AC 6)", () => {
   test("two providers claiming the same file both contribute targets; merged output is sorted and byte-stable", async () => {
-    const config = makeAffectedConfig({
+    const config = affectedConfig({
       providers: ["glob"],
       globs: [{ match: "packages/shared/**", target: "shared-e2e", test: ["pnpm", "exec", "vitest", "run", "e2e"] }],
     });
@@ -220,8 +185,8 @@ describe("multi-provider merging and byte stability (AC 6)", () => {
 });
 
 describe("verified compiler-project typechecks, fallback, and distinct test/typecheck identities (AC 9)", () => {
-  test("a target exposes both test and typecheck argv with distinct result/cache identities; verified projects compute reverse dependents", async () => {
-    const config = makeAffectedConfig({
+  test("a target exposes both test and typecheck argv with distinct result/cache identities; a verified project another project references runs the full typecheck", async () => {
+    const config = affectedConfig({
       providers: "auto",
       typecheck: {
         mode: "verified-projects",
@@ -249,6 +214,10 @@ describe("verified compiler-project typechecks, fallback, and distinct test/type
         },
       ],
     });
+    (config.gates as { typecheck: unknown }).typecheck = [
+      ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/core/tsconfig.json"],
+      ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/app/tsconfig.json"],
+    ];
     const coreDiff: DiffCollection = {
       base: "1".repeat(40),
       head: "2".repeat(40),
@@ -263,27 +232,18 @@ describe("verified compiler-project typechecks, fallback, and distinct test/type
       evaluatedFiles: ["packages/core/index.ts", "packages/app/index.ts"],
       snapshotHash: `sha256-${"a".repeat(64)}`,
       readContent: async () => undefined,
-      readBlob: async () => undefined,
+      readBlob: async (_revision: string, path: string) =>
+        ({
+          "packages/core/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
+          "packages/app/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../core"}]}\n',
+        })[path],
     };
     const model = await evaluateChangeModel({ root: "/repo", config, diff: coreDiff });
     expect(model.mode).toBe("affected");
-    expect(model.typecheckFallback).toBeNull();
-    expect(model.targets.map((t: { id: string }) => t.id)).toEqual([
-      "glob:core-tests",
-      "projects:app",
-      "projects:core",
-    ]);
-    expect(model.targets.find((t: { id: string }) => t.id === "projects:app")?.reasons[0]).toContain(
-      "project-reference",
+    expect(model.targets.map((t: { id: string }) => t.id)).toEqual(["glob:core-tests"]);
+    expect(model.typecheckFallback?.reason).toBe(
+      "glob provider does not supply a verified compiler project graph; compiler project app references changed compiler project core, so only the full typecheck compiles that edge",
     );
-    expect(model.targets.find((t: { id: string }) => t.id === "projects:core")?.commands.typecheck).toEqual([
-      "pnpm",
-      "exec",
-      "tsrs",
-      "--noEmit",
-      "-p",
-      "packages/core/tsconfig.json",
-    ]);
 
     const dualProvider: AffectedProvider = {
       id: "dual",
@@ -314,7 +274,7 @@ describe("verified compiler-project typechecks, fallback, and distinct test/type
     };
     const dualModel = await evaluateChangeModel({
       root: "/repo",
-      config: makeAffectedConfig({
+      config: affectedConfig({
         providers: ["glob"],
         globs: [],
         typecheck: { mode: "verified-projects" },
@@ -339,7 +299,7 @@ describe("verified compiler-project typechecks, fallback, and distinct test/type
   });
 
   test("unavailable compiler graph or missing typecheck argv produces full-typecheck fallback and never guessed file args", async () => {
-    const config = makeAffectedConfig({
+    const config = affectedConfig({
       providers: "auto",
       typecheck: {
         mode: "verified-projects",

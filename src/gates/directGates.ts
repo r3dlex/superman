@@ -8,11 +8,12 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { TypecheckCommands } from "../config.ts";
 import { type ExecHost, type ExecResult, sanitizeChildToolEnv } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import type { ReceiptResultInput } from "../receipt.ts";
-import { runTool } from "../runTool.ts";
+import { listOutcome, runInTurn, runTool } from "../runTool.ts";
 import { runSkillsVerify } from "../skills.ts";
 import {
   evaluateGateStatus,
@@ -38,8 +39,8 @@ export type DirectGateContext = {
   ruleDeclarations?: readonly RuleUnarmedDeclaration[];
   sourceFiles?: readonly string[];
   testFiles?: readonly string[];
-  typecheckArgv?: readonly string[];
-  typecheckArgvs?: readonly (readonly string[])[];
+  /** G2's typecheck commands, as the stage resolved them from the config or planned them; none refuses G2. */
+  typecheckCommands?: TypecheckCommands;
   testArgv?: readonly string[];
   testArgvs?: readonly (readonly string[])[];
   timeoutMs?: number;
@@ -195,6 +196,14 @@ function evaluateArchgateReport(check: ExecResult, ctx: DirectGateContext, toolV
   const violations = archgateViolationCount(report);
   if (typeof report.pass !== "boolean" || violations === undefined) {
     return failResult("G1", "incomplete-report", "G1: archgate produced no valid JSON report", toolVersion);
+  }
+  if (report.total === 0) {
+    return failResult(
+      "G1",
+      "incomplete-report",
+      "G1: archgate evaluated zero rules; an empty rule scope is not a pass",
+      toolVersion,
+    );
   }
   if (report.pass !== true || violations > 0) {
     return failResult(
@@ -662,32 +671,41 @@ async function runDenoTypecheck(ctx: DirectGateContext): Promise<ReceiptResultIn
   return undefined;
 }
 
+/**
+ * G2's typecheck: every command runs in turn. The commands are the stage's to resolve; G2 applies no default, so
+ * a context or planned scope without one refuses. The first failing command decides the kind: missing-tool when
+ * its tool is missing, failed-command otherwise. A lone command's reason reads as it always has: `G2: missing
+ * typecheck tool <tool>`, or `G2: typecheck failed` and its output. A list's reason is `G2: typecheck failed`
+ * and every failing command's report, in order (see {@link listOutcome}).
+ */
 async function runPrimaryTypecheck(ctx: DirectGateContext): Promise<ReceiptResultInput | undefined> {
   if (ctx.env.TSRS_FAST !== undefined) {
     return failResult("G2", "policy-refusal", "G2: TSRS_FAST must be unset; fast mode is forbidden");
   }
-  const commands = ctx.typecheckArgvs?.length
-    ? ctx.typecheckArgvs
-    : [ctx.typecheckArgv ?? ["pnpm", "exec", "tsrs", "--noEmit"]];
-  for (const typecheckArgv of commands) {
-    if (TSRS_FAST_FLAG.test(typecheckArgv.join(" "))) {
-      return failResult("G2", "policy-refusal", "G2: tsrs --fast is forbidden (SUP-006)");
-    }
-    const tcRun = await runTool(
+  const commands = ctx.typecheckCommands;
+  if (!commands) return failResult("G2", "policy-refusal", "G2: no typecheck command to run");
+  if (commands.some((argv) => TSRS_FAST_FLAG.test(argv.join(" ")))) {
+    return failResult("G2", "policy-refusal", "G2: tsrs --fast is forbidden (SUP-006)");
+  }
+  const runs = await runInTurn(commands, async (argv) => ({
+    argv,
+    ...(await runTool(
       ctx.scanRoot,
-      typecheckArgv,
+      argv,
       { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
       DEFAULT_TIMEOUT_MS,
       TOOL_MAX_BYTES,
-    );
-    if (tcRun.error?.code === "ENOENT") {
-      return failResult("G2", "missing-tool", `G2: missing typecheck tool ${typecheckArgv[0]}`);
-    }
-    if (tcRun.error || tcRun.status !== 0) {
-      return failResult("G2", "failed-command", `G2: typecheck failed\n${tcRun.stdout}${tcRun.stderr}`.trim());
-    }
-  }
-  return runDenoTypecheck(ctx);
+    )),
+  }));
+  const { decisive, report } = listOutcome(runs);
+  if (!report) return runDenoTypecheck(ctx);
+  const kind = decisive.error?.code === "ENOENT" ? "missing-tool" : "failed-command";
+  if (runs.length > 1) return failResult("G2", kind, `G2: typecheck failed\n${report}`.trimEnd());
+  const lone =
+    kind === "missing-tool"
+      ? `G2: missing typecheck tool ${decisive.argv[0]}`
+      : `G2: typecheck failed\n${decisive.stdout}${decisive.stderr}`.trim();
+  return failResult("G2", kind, lone);
 }
 
 function withVitestJsonReporter(
