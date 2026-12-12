@@ -3994,6 +3994,28 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         reason: "the risk-affected selection broadened to the whole declared mutation scope: ratchet-tightening",
       },
     });
+
+    // risk-affected tightening with no product files at all: an empty whole scope cannot verify the raised
+    // floor, so G6 refuses instead of degrading to the declared n/a
+    const emptyRisk = await executeStageG6(
+      makeCtx(
+        { base: riskBase, cand: riskTight },
+        {
+          branch: "ticket/demo-01",
+          baseFiles: ["stryker.config.json", "superman.ratchet.json"],
+          candidateFiles: ["stryker.config.json", "superman.ratchet.json"],
+          changedFiles: [],
+          mutationPolicy: {
+            scope: ["src/**/*.ts", "!**/*.test.ts"],
+            pullRequestSelection: "risk-affected",
+            budget: 40,
+            critical: [],
+          },
+        },
+      ),
+    );
+    expect(emptyRisk.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(emptyRisk.result.reason).toBe("G6: empty source scope cannot verify baseline refresh or ratchet tightening");
   });
 
   test("Review B1–B4, producer alignments, and exec/directGates/gateRunner/stageQuality mutant hotspots", async () => {

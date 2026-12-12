@@ -1001,6 +1001,16 @@ test("a typecheck configured as a list compiles base and candidate with every co
   }
 });
 
+test("a clean base typecheck is missing compiler evidence, never the fallback diagnostic refusal", async () => {
+  // The base compile exits 0 with no stderr: there is no compiler evidence for the base failure at all, so G6
+  // must refuse as unavailable (baseErrors.length === 0) instead of falling through to the diagnostics check
+  // with an empty line list.
+  const cleanBase = await replayWithTypecheck({ status: 0, stdout: "" }, { status: 0, stdout: "" });
+  expect(cleanBase.result.ok).toBe(false);
+  expect(cleanBase.result.reason).toContain("missing symbol or module compiler evidence unavailable");
+  expect(cleanBase.result.reason).not.toContain("not a compiler-confirmed");
+});
+
 test("unconfirmed missing-symbol/module or failing candidate typecheck is blocked, never feature-red", async () => {
   const testFile = "test/sym.test.ts";
   const regular = `100644 blob ${"1".repeat(40)}`;

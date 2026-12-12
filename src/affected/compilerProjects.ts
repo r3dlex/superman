@@ -78,7 +78,7 @@ function parseObject(raw: string): Record<string, unknown> | undefined {
   try {
     return asObject(JSON.parse(raw));
   } catch {
-    return undefined;
+    // Unparseable JSON is not an object.
   }
 }
 
