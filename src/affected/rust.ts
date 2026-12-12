@@ -229,6 +229,32 @@ function reverseClosure(owner: Crate, graph: CargoGraph): Map<string, string> {
   return reached;
 }
 
+/** Flags a per-crate run repeats verbatim: they fix the profile, target or lockfile policy, never the packages or features. */
+const CARRIED_FLAGS: readonly string[] = ["--release", "--locked", "--frozen", "--offline", "--all-targets"];
+const CARRIED_FLAG_PREFIXES: readonly string[] = ["--target=", "--profile="];
+
+/** Flags selecting the whole workspace, which `-p <spec>` replaces. */
+const WORKSPACE_FLAGS: readonly string[] = ["--workspace", "--all"];
+
+/**
+ * The flags of a configured full gate that a per-crate `cargo <sub>` run
+ * repeats. A gate that is not a cargo command leaves the plain per-crate argv;
+ * a cargo gate running another subcommand, or passing a flag a per-crate run
+ * cannot reproduce (features, package selection, test arguments), forces full.
+ */
+function gateFlags(name: string, gate: readonly string[], sub: string): { flags: string[]; refusals: Refusal[] } {
+  if (gate[0] !== "cargo") return { flags: [], refusals: [] };
+  const cannot = (what: string) => [
+    { reason: `the configured full ${name} command ${what}, which a per-crate cargo ${sub} cannot reproduce` },
+  ];
+  if (gate[1] !== sub) return { flags: [], refusals: cannot(`runs cargo ${gate[1]}`) };
+  const flags = gate.slice(2).filter((flag) => !WORKSPACE_FLAGS.includes(flag));
+  const foreign = flags.filter(
+    (flag) => !CARRIED_FLAGS.includes(flag) && !CARRIED_FLAG_PREFIXES.some((prefix) => flag.startsWith(prefix)),
+  );
+  return { flags, refusals: foreign.flatMap((flag) => cannot(`passes ${flag}`)) };
+}
+
 async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutput> {
   const stdout = await execText(
     CARGO_METADATA.split(" "),
@@ -236,6 +262,8 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
     input.repo.host,
   );
   const graph = parseCargoGraph(stdout);
+  const testGate = gateFlags("test", input.repo.config.gates.test, "test");
+  const checkGate = gateFlags("typecheck", input.repo.config.gates.typecheck, "check");
   const touches = expandChangedPaths(input.changed);
   for (const file of repositoryFiles(input.repo, touches)) {
     ownerOf(file, graph.crates)?.files.push(file);
@@ -260,8 +288,16 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
         files: crate.files,
         reasons: [...reasons],
         commands: {
-          test: ["cargo", "test", "-p", crate.spec],
-          typecheck: ["cargo", "check", "-p", crate.spec, "--all-targets"],
+          test: ["cargo", "test", "-p", crate.spec, ...testGate.flags],
+          typecheck: [
+            "cargo",
+            "check",
+            "-p",
+            crate.spec,
+            ...checkGate.flags,
+            // A complete-crate check covers every target, once.
+            ...(checkGate.flags.includes("--all-targets") ? [] : ["--all-targets"]),
+          ],
         },
       },
     ];
@@ -273,7 +309,15 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
     confidence: "exact",
     typecheckGraph: { status: "verified", reason: CARGO_METADATA },
     // Workspace-wide refusals bind only a change some member claims.
-    forceFull: claimed.length > 0 ? [...graph.refusals, ...(await hiddenInputRefusals(input, graph.crates))] : [],
+    forceFull:
+      claimed.length > 0
+        ? [
+            ...graph.refusals,
+            ...testGate.refusals,
+            ...checkGate.refusals,
+            ...(await hiddenInputRefusals(input, graph.crates)),
+          ]
+        : [],
   };
 }
 

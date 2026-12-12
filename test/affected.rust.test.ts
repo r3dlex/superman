@@ -98,12 +98,16 @@ function workspaceDiff(changedFiles: ChangedFile[], options: WorkspaceOptions = 
 async function affectedFor(
   recorded: string,
   changedFiles: ChangedFile[],
-  options: WorkspaceOptions & { config?: Record<string, unknown> } = {},
+  options: WorkspaceOptions & {
+    config?: Record<string, unknown>;
+    gates?: { test?: string[]; typecheck?: string[] };
+  } = {},
 ): Promise<AffectedReceiptBlock> {
   const { root, env } = fakeCargoWorkspace(recorded);
+  const config = affectedTestConfig(options.config);
   return evaluateChangeModel({
     root,
-    config: affectedTestConfig(options.config),
+    config: { ...config, gates: { ...config.gates, ...options.gates } },
     diff: workspaceDiff(changedFiles, options),
     host: nodeHost(),
     env,
@@ -400,6 +404,68 @@ describe("rust provider: complete-crate typecheck from the same package graph (A
       expect(model.typecheckFallback).toEqual({ reason, command: affectedTestConfig().gates.typecheck });
     },
   );
+});
+
+describe("rust provider: the narrowed commands repeat the configured full cargo gates (AC 4)", () => {
+  test("profile, target and lockfile flags of cargo test and cargo check gates are carried verbatim", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
+      gates: {
+        test: [
+          "cargo",
+          "test",
+          "--workspace",
+          "--release",
+          "--locked",
+          "--frozen",
+          "--offline",
+          "--target=x86_64-unknown-linux-gnu",
+          "--profile=ci",
+        ],
+        typecheck: ["cargo", "check", "--all", "--all-targets", "--release"],
+      },
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => target.commands)).toEqual([
+      {
+        test: [
+          "cargo",
+          "test",
+          "-p",
+          "cli@0.1.0",
+          "--release",
+          "--locked",
+          "--frozen",
+          "--offline",
+          "--target=x86_64-unknown-linux-gnu",
+          "--profile=ci",
+        ],
+        typecheck: ["cargo", "check", "-p", "cli@0.1.0", "--all-targets", "--release"],
+      },
+    ]);
+  });
+
+  test("a feature flag or another subcommand in a full cargo gate cannot be reproduced per crate: full selection", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
+      gates: {
+        test: ["cargo", "test", "--workspace", "--all-features"],
+        typecheck: ["cargo", "clippy", "--workspace"],
+      },
+    });
+
+    const reason = (text: string) => ({ group: "unknown-ownership", provider: "rust", reason: text });
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      reason("the configured full test command passes --all-features, which a per-crate cargo test cannot reproduce"),
+      reason("the configured full typecheck command runs cargo clippy, which a per-crate cargo check cannot reproduce"),
+    ]);
+    expect(model.targets.map((target) => target.commands)).toEqual([
+      {
+        test: ["cargo", "test", "-p", "cli@0.1.0", "--all-features"],
+        typecheck: ["cargo", "check", "-p", "cli@0.1.0", "--all-targets"],
+      },
+    ]);
+  });
 });
 
 describe("rust provider: missing graph evidence forces all required targets (AC 6)", () => {
