@@ -10,6 +10,7 @@
 import { posix } from "node:path";
 import { execText } from "../exec.ts";
 import { expandChangedPaths, repositoryFiles, tagSuffix } from "./changedPaths.ts";
+import { type FeatureNode, type FeaturePackage, featureTriggers } from "./rustFeatures.ts";
 import type { AffectedProvider, AffectedProviderInput, ProviderOutput, ProviderTarget } from "./types.ts";
 
 /**
@@ -31,43 +32,24 @@ type Refusal = { reason: string; file?: string };
 type CargoGraph = {
   crates: Crate[];
   names: Map<string, string>;
+  packages: Map<string, CargoPackage>;
+  nodes: Map<string, FeatureNode>;
   dependents: Map<string, Dependent[]>;
   refusals: Refusal[];
 };
 
-type CargoPackage = {
-  id: string;
-  name: string;
-  version: string;
+type CargoPackage = Omit<FeaturePackage, "targets"> & {
   source: string | null;
   manifest_path: string;
   targets: { kind: string[]; src_path: string }[];
-  dependencies: { path?: string; features: string[]; uses_default_features: boolean }[];
 };
 
 type CargoMetadata = {
   workspace_root: string;
   workspace_members: string[];
   packages: CargoPackage[];
-  resolve: { nodes: { id: string; deps: { pkg: string; dep_kinds: { kind: string | null }[] }[] }[] } | null;
+  resolve: { nodes: FeatureNode[] } | null;
 };
-
-/**
- * A member asking another member for non-default features forces full
- * selection: cargo unifies features across the whole workspace run, so a
- * per-crate run builds that member with other features than the full run.
- */
-function featureRefusals(pkg: CargoPackage, memberByDir: ReadonlyMap<string | undefined, string>): Refusal[] {
-  return pkg.dependencies.flatMap((dep) => {
-    const member = memberByDir.get(dep.path);
-    if (!member || (dep.features.length === 0 && dep.uses_default_features)) return [];
-    return [
-      {
-        reason: `workspace member ${pkg.name} requests non-default features of member ${member}, so per-crate commands cannot match the full run's feature unification`,
-      },
-    ];
-  });
-}
 
 /**
  * A member's build script forces full selection: it may read any file or
@@ -125,9 +107,6 @@ function parseCargoGraph(stdout: string): CargoGraph {
   if (!metadata.resolve) throw new Error("cargo metadata reported no resolve graph");
   const packages = new Map(metadata.packages.map((pkg) => [pkg.id, pkg]));
   const members = metadata.workspace_members.map((id) => packages.get(id) as CargoPackage);
-  const memberByDir = new Map<string | undefined, string>(
-    members.map((pkg) => [posix.dirname(pkg.manifest_path), pkg.name]),
-  );
   const crates = members.map((pkg) => {
     const dir = posix.relative(metadata.workspace_root, posix.dirname(pkg.manifest_path));
     return { id: pkg.id, name: pkg.name, spec: `${pkg.name}@${pkg.version}`, dir, files: [] };
@@ -145,12 +124,11 @@ function parseCargoGraph(stdout: string): CargoGraph {
   return {
     crates,
     names: new Map(metadata.packages.map((pkg) => [pkg.id, pkg.name])),
+    packages,
+    nodes: new Map(metadata.resolve.nodes.map((node) => [node.id, node])),
     dependents,
     refusals: [
-      ...members.flatMap((pkg) => [
-        ...featureRefusals(pkg, memberByDir),
-        ...buildScriptRefusals(pkg, metadata.workspace_root),
-      ]),
+      ...members.flatMap((pkg) => buildScriptRefusals(pkg, metadata.workspace_root)),
       ...metadata.packages.flatMap((pkg) =>
         procMacroRefusals(pkg, metadata.workspace_members.includes(pkg.id), metadata.workspace_root),
       ),
@@ -264,6 +242,10 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
   const graph = parseCargoGraph(stdout);
   const testGate = gateFlags("test", input.repo.config.gates.test, "test");
   const checkGate = gateFlags("typecheck", input.repo.config.gates.typecheck, "check");
+  // A complete-crate check covers every target, once.
+  const checkFlags = checkGate.flags.includes("--all-targets")
+    ? checkGate.flags
+    : [...checkGate.flags, "--all-targets"];
   const touches = expandChangedPaths(input.changed);
   for (const file of repositoryFiles(input.repo, touches)) {
     ownerOf(file, graph.crates)?.files.push(file);
@@ -289,15 +271,7 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
         reasons: [...reasons],
         commands: {
           test: ["cargo", "test", "-p", crate.spec, ...testGate.flags],
-          typecheck: [
-            "cargo",
-            "check",
-            "-p",
-            crate.spec,
-            ...checkGate.flags,
-            // A complete-crate check covers every target, once.
-            ...(checkGate.flags.includes("--all-targets") ? [] : ["--all-targets"]),
-          ],
+          typecheck: ["cargo", "check", "-p", crate.spec, ...checkFlags],
         },
       },
     ];
@@ -313,6 +287,7 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
       claimed.length > 0
         ? [
             ...graph.refusals,
+            ...[...selected.keys()].flatMap((id) => featureTriggers(id, graph.packages, graph.nodes)),
             ...testGate.refusals,
             ...checkGate.refusals,
             ...(await hiddenInputRefusals(input, graph.crates)),
