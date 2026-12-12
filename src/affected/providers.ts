@@ -6,6 +6,7 @@
 import type { AffectedGlobRule, AffectedTargetKind, AffectedTypecheckProject, SupermanConfig } from "../config.ts";
 import { matchesAny } from "../glob.ts";
 import { expandChangedPaths, type PathTouch, repositoryFiles, tagSuffix } from "./changedPaths.ts";
+import { walkDependents } from "./dependents.ts";
 import { compareText } from "./forceFull.ts";
 import { createRustProvider } from "./rust.ts";
 import type { AffectedProvider, AffectedProviderInput, ProviderOutput, ProviderTarget } from "./types.ts";
@@ -270,26 +271,15 @@ function propagateDependents(params: {
 }): void {
   const { startId, originPath, tag, byId, reverse, selected } = params;
   const suffix = tagSuffix(tag);
-  const visited = new Set<string>([startId]);
-  let frontier: [string, string][] = [[startId, `projects:${startId}`]];
-  byId.forEach(() => {
-    const nextFrontier: [string, string][] = [];
-    for (const [currentId, chain] of frontier) {
-      for (const depId of [...(reverse.get(currentId) ?? [])].sort(compareText)) {
-        if (visited.has(depId)) continue;
-        visited.add(depId);
-        const nextChain = `${chain} → projects:${depId}`;
-        const record = selected.get(depId) ?? {
-          project: byId.get(depId) as AffectedTypecheckProject,
-          reasons: new Set<string>(),
-        };
-        record.reasons.add(`${originPath} → ${nextChain} (project-reference${suffix})`);
-        selected.set(depId, record);
-        nextFrontier.push([depId, nextChain]);
-      }
-    }
-    frontier = nextFrontier;
-  });
+  for (const [depId, chain] of walkDependents(startId, reverse, (id) => `projects:${id}`)) {
+    if (depId === startId) continue;
+    const record = selected.get(depId) ?? {
+      project: byId.get(depId) as AffectedTypecheckProject,
+      reasons: new Set<string>(),
+    };
+    record.reasons.add(`${originPath} → ${chain} (project-reference${suffix})`);
+    selected.set(depId, record);
+  }
 }
 
 function finalizeProjectTargets(
