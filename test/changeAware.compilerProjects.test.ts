@@ -156,24 +156,40 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
       });
     }
 
+    // A project's command is exactly `tsrs --noEmit -p|--project <config>`, alone or after `pnpm exec`: any other
+    // flag can change what the compile proves. tsrs 0.20.1 (probe-g13): app, composite with no reference, imports
+    // core's source by relative path; `tsrs --noEmit -p packages/app/tsconfig.json` fails with TS6307, while
+    // `tsrs --noEmit --composite false -p packages/app/tsconfig.json` exits 0
     const util = "packages/util/tsconfig.json";
-    for (const command of [
-      ["pnpm", "exec", "tsrs", "--noEmit", "-p", util, "-b"],
-      ["pnpm", "exec", "tsrs", "--noEmit", "--build", "-p", util],
-      ["pnpm", "exec", "tsrs", "-p", util],
-      ["pnpm", "exec", "tsc", "--noEmit", "-p", util],
-      ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/core/tsconfig.json", "--project", util],
-      ["pnpm", "exec", "tsrs", "--noEmit"],
-      ["pnpm", "exec", "tsrs", "--noEmit", "-p"],
-    ]) {
-      const model = await modelFor("packages/util/src/u.ts", {}, [
+    const shapedAs = (command: string[]) =>
+      modelFor("packages/util/src/u.ts", {}, [
         project("core"),
         project("util", { command }),
         project("app", { references: ["core"] }),
       ]);
-      expect(typecheckArgvs(model)).toEqual([]);
+    for (const command of [
+      ["tsrs", "--noEmit", "-p", util],
+      ["pnpm", "exec", "tsrs", "--noEmit", "--project", util],
+    ]) {
+      expect(typecheckArgvs(await shapedAs(command)), command.join(" ")).toEqual([command]);
+    }
+    for (const command of [
+      ["pnpm", "exec", "tsrs", "--noEmit", "-p", util, "-b"],
+      ["pnpm", "exec", "tsrs", "--noEmit", "--build", util],
+      ["pnpm", "exec", "tsrs", "-p", util],
+      ["tsrs", "--strict", "-p", util],
+      ["pnpm", "exec", "tsc", "--noEmit", "-p", util],
+      ["npx", "tsrs", "--noEmit", "-p", util],
+      ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/core/tsconfig.json", "--project", util],
+      ["pnpm", "exec", "tsrs", "--noEmit", "--composite", "false", "-p", util],
+      ["pnpm", "exec", "tsrs", "--noEmit", "-p", util, "--outDir", "out"],
+      ["pnpm", "exec", "tsrs", "--noEmit"],
+      ["pnpm", "exec", "tsrs", "--noEmit", "-p"],
+    ]) {
+      const model = await shapedAs(command);
+      expect(typecheckArgvs(model), command.join(" ")).toEqual([]);
       expect(model.typecheckFallback?.reason).toBe(
-        `${GLOB_UNAVAILABLE}; compiler project util argv ${command.join(" ")} is not one tsrs --noEmit -p <config> command`,
+        `${GLOB_UNAVAILABLE}; compiler project util argv ${command.join(" ")} is not exactly tsrs --noEmit -p <config>, alone or after pnpm exec`,
       );
     }
   });
@@ -524,6 +540,67 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
     );
   });
 
+  test("a workspace package linked into any node_modules a declared project resolves through is an edge with no reference and no TS6307, so the full typecheck runs", async () => {
+    // tsrs 0.20.1 (probe-g13): app, composite with no reference, imports `@p/core`, a link to packages/core whose
+    // `types` is src/index.ts; `tsrs --noEmit -p packages/app/tsconfig.json` type-checks core's source and fails
+    // with TS2345, never TS6307. Read: the root's node_modules and each one up a declared project's root, every
+    // package entry, scoped ones included
+    const root = mkdtempSync(join(tmpdir(), "superman-compiler-links-"));
+    const outside = mkdtempSync(join(tmpdir(), "superman-compiler-outside-"));
+    workingTrees.push(root, outside);
+    const linked = async (links: [string, string][], dirs: string[] = []) => {
+      rmSync(root, { recursive: true, force: true });
+      for (const dir of ["packages/core/src", "packages/util/src", "packages/app/src", ...dirs]) {
+        mkdirSync(join(root, dir), { recursive: true });
+      }
+      for (const [link, target] of links) {
+        mkdirSync(dirname(join(root, link)), { recursive: true });
+        symlinkSync(target, join(root, link));
+      }
+      return modelFor("packages/util/src/u.ts", {}, PROJECTS, LIST, root);
+    };
+    const edge = (entry: string, target: string) =>
+      `${GLOB_UNAVAILABLE}; ${entry} links to ${target}, inside the repository: a compiler project imports it by package name with no project reference and no TS6307, so an undeclared project edge is not proven absent`;
+
+    for (const [link, target, reason] of [
+      ["node_modules/@p/core", "../../packages/core", edge("node_modules/@p/core", "packages/core")],
+      ["packages/app/node_modules/core", "../../core", edge("packages/app/node_modules/core", "packages/core")],
+      ["packages/node_modules/@p/util", "../../util", edge("packages/node_modules/@p/util", "packages/util")],
+      [
+        "node_modules/gone",
+        "../packages/missing",
+        `${GLOB_UNAVAILABLE}; cannot resolve node_modules/gone in the working tree (ENOENT), so no workspace package link is proven absent`,
+      ],
+      [
+        "node_modules",
+        "node_modules",
+        `${GLOB_UNAVAILABLE}; cannot list node_modules in the working tree (ELOOP), so no workspace package link is proven absent`,
+      ],
+      [
+        "node_modules/@loop",
+        "@loop",
+        `${GLOB_UNAVAILABLE}; cannot list node_modules/@loop in the working tree (ELOOP), so no workspace package link is proven absent`,
+      ],
+    ]) {
+      const model = await linked([[link, target]]);
+      expect(typecheckArgvs(model), link).toEqual([]);
+      expect(model.typecheckFallback?.reason, link).toBe(reason);
+    }
+
+    // A link into node_modules (a pnpm store entry) or out of the repository is no workspace package, and only a
+    // scope's entries are packages one level down: a stale link inside a cache directory is none
+    const external = await linked(
+      [
+        ["node_modules/dep", ".pnpm/dep@1.0.0/node_modules/dep"],
+        ["node_modules/ext", outside],
+        ["node_modules/.cache/stale", "../gone"],
+      ],
+      ["node_modules/.pnpm/dep@1.0.0/node_modules/dep"],
+    );
+    expect(external.typecheckFallback).toBeNull();
+    expect(typecheckArgvs(external)).toEqual([tsrs("util")]);
+  });
+
   test("two projects naming the same tsconfig make its references ambiguous, so the full typecheck runs", async () => {
     const model = await modelFor("packages/util/src/u.ts", {}, [
       ...PROJECTS,
@@ -533,6 +610,55 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
     expect(model.typecheckFallback?.reason).toBe(
       `${GLOB_UNAVAILABLE}; compiler projects util and util-lib both name packages/util/tsconfig.json`,
     );
+  });
+
+  test("a changed file another project's include or files could compile, outside that project's match and inputs, runs the full typecheck", async () => {
+    // Two configs share packages/util: the test config compiles util's sources too, but its match selects only test/**
+    const testCommand = ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/util/tsconfig.test.json"];
+    const sharedRoot = (testConfig: Record<string, unknown>, testProject: Record<string, unknown> = {}) =>
+      modelFor(
+        "packages/util/src/u.ts",
+        {
+          "packages/util/tsconfig.test.json": `${JSON.stringify({ compilerOptions: { composite: true }, ...testConfig })}\n`,
+        },
+        [
+          project("core"),
+          project("util", { match: ["packages/util/src/**"] }),
+          project("util-test", {
+            root: "packages/util",
+            match: ["packages/util/test/**"],
+            command: testCommand,
+            ...testProject,
+          }),
+          project("app", { references: ["core"] }),
+        ],
+      );
+    const skipped = `${GLOB_UNAVAILABLE}; compiler project util-test can compile changed packages/util/src/u.ts (include/files), which its match and inputs do not select, so a narrowed typecheck could skip it`;
+
+    for (const testConfig of [
+      { include: ["src/**/*.ts", "test/**/*.ts"] },
+      { include: ["src", "test"] },
+      { files: ["src/u.ts"] },
+      {},
+    ]) {
+      const model = await sharedRoot(testConfig);
+      expect(typecheckArgvs(model), JSON.stringify(testConfig)).toEqual([]);
+      expect(model.typecheckFallback?.reason, JSON.stringify(testConfig)).toBe(skipped);
+    }
+
+    // A path option is not a file the project compiles, and a declared input selects the project that compiles it
+    const rootDirOnly = await sharedRoot({
+      include: ["test/**/*.ts"],
+      compilerOptions: { composite: true, rootDir: "." },
+    });
+    expect(rootDirOnly.typecheckFallback).toBeNull();
+    expect(typecheckArgvs(rootDirOnly)).toEqual([tsrs("util")]);
+    const declaredInput = await sharedRoot(
+      { include: ["src/**/*.ts", "test/**/*.ts"] },
+      { inputs: ["packages/util/src/**"] },
+    );
+    expect(declaredInput.typecheckFallback).toBeNull();
+    expect(typecheckArgvs(declaredInput)).toEqual([tsrs("util"), testCommand]);
   });
 
   test("edge cases of compiler evidence: a reference without a path, absolute inputs and root spelling", async () => {

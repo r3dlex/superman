@@ -1,12 +1,14 @@
 /**
  * Compiler evidence for configured typecheck projects (spec §5.7 "Verified typecheck scope", ADR 0010). A
  * narrowed typecheck runs a subset of the configured full typecheck's own commands (André, 2026-12-12): the
- * full typecheck must be one `tsrs --noEmit -p <config>` command per declared project, each declared project
- * edge must match the project's own compiler config, and no declared project may have emitted outputs a
- * compile could read in place of its sources. Every check returns the reason it refuses narrowing, or undefined.
+ * full typecheck must be exactly one `tsrs --noEmit -p <config>` command per declared project, each declared
+ * project edge must match the project's own compiler config, no declared project may have emitted outputs a
+ * compile could read in place of its sources, no project may compile a changed file it does not select, and no
+ * workspace package may be linked into a node_modules a project resolves through. Every check returns the
+ * reason it refuses narrowing, or undefined.
  */
-import { readdirSync } from "node:fs";
-import { join, posix } from "node:path";
+import { readdirSync, realpathSync } from "node:fs";
+import { join, posix, relative, sep } from "node:path";
 import type { AffectedTypecheckProject } from "../config.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject } from "../json.ts";
@@ -57,7 +59,8 @@ const CONFIG_DIR = `\${configDir}`;
 
 const PROJECT_FLAGS = ["-p", "--project"];
 
-const BUILD_FLAGS = ["-b", "--build"];
+/** What a project's command may start with: nothing, or the `pnpm exec` launcher superman's own config uses. */
+const LAUNCHERS = [[], ["pnpm", "exec"]];
 
 function asList(value: unknown): unknown[] {
   return Array.isArray(value) ? value : value === undefined ? [] : [value];
@@ -110,17 +113,20 @@ async function loadChain(owner: string, path: string, read: ConfigReader, chain:
 }
 
 /**
- * The tsconfig a `tsrs --noEmit -p <config>` command compiles under its own config, the only place composite
- * refuses an undeclared project edge; build mode and a second `-p` (tsrs compiles only the last) are not one.
+ * The tsconfig a project's command compiles, when the command is exactly `tsrs --noEmit -p|--project <config>`,
+ * alone or after a known launcher (André, 2026-12-12). Any other flag can change what the compile proves: under
+ * `--composite false` tsrs 0.20.1 no longer refuses an undeclared edge (TS6307), and build mode or a second `-p`
+ * (tsrs compiles only the last) is not one compile under the project's own config.
  */
 function compiledConfig(command: readonly string[]): string | undefined {
-  const values = command.flatMap((arg, index) => (PROJECT_FLAGS.includes(arg) ? [command[index + 1]] : []));
-  const one =
-    values.length === 1 &&
-    command.includes("tsrs") &&
-    command.includes("--noEmit") &&
-    !command.some((arg) => BUILD_FLAGS.includes(arg));
-  return one ? values[0] : undefined;
+  const [tool, noEmit, flag, config] = command.slice(-4);
+  const launcher = JSON.stringify(command.slice(0, -4));
+  const exact =
+    LAUNCHERS.some((known) => JSON.stringify(known) === launcher) &&
+    tool === "tsrs" &&
+    noEmit === "--noEmit" &&
+    PROJECT_FLAGS.includes(flag);
+  return exact ? config : undefined;
 }
 
 async function loadProject(
@@ -130,7 +136,7 @@ async function loadProject(
 ): Promise<Refusal> {
   const value = compiledConfig(project.command);
   if (!value) {
-    return `compiler project ${project.id} argv ${project.command.join(" ")} is not one tsrs --noEmit -p <config> command`;
+    return `compiler project ${project.id} argv ${project.command.join(" ")} is not exactly tsrs --noEmit -p <config>, alone or after pnpm exec`;
   }
   const path = tsconfigFile(normalizeRepoPath(value));
   const sameConfig = byPath.get(path);
@@ -160,18 +166,46 @@ function compilerInputs(file: ConfigFile, ownDir: string, own: boolean): [string
   );
 }
 
+/** Every path-valued compiler input of a project's config chain, with the config and option naming it. */
+function chainInputs(loaded: LoadedProject): { file: string; key: string; path: string }[] {
+  const ownDir = posix.dirname(loaded.path);
+  return loaded.chain.flatMap((file, index) =>
+    compilerInputs(file, ownDir, index === 0).map(([key, path]) => ({ file: file.path, key, path })),
+  );
+}
+
+/** A project's root, from the repository root, without a trailing slash. */
+function projectRoot(project: AffectedTypecheckProject): string {
+  return normalizeRepoPath(project.root).replace(/\/$/u, "");
+}
+
 function ambientRefusal(loaded: LoadedProject): Refusal {
   const { project } = loaded;
-  const root = normalizeRepoPath(project.root).replace(/\/$/u, "");
-  const ownDir = posix.dirname(loaded.path);
-  const reach = loaded.chain
-    .flatMap((file, index) =>
-      compilerInputs(file, ownDir, index === 0).map(([key, path]) => ({ file: file.path, key, path })),
-    )
-    .find(({ path }) => path !== root && !path.startsWith(`${root}/`) && !matchesAny(project.inputs ?? [], path));
+  const root = projectRoot(project);
+  const reach = chainInputs(loaded).find(
+    ({ path }) => path !== root && !path.startsWith(`${root}/`) && !matchesAny(project.inputs ?? [], path),
+  );
   return (
     reach &&
     `${reach.file} reaches ${reach.path} (${reach.key}) outside compiler project ${project.id} without a declared input`
+  );
+}
+
+/**
+ * A project is selected by its match and inputs, but compiles what its include and files name (a name without a
+ * wildcard may be a directory, so each also covers what lies below it). A changed file it could compile but does
+ * not select would be skipped by a narrowed typecheck: two configs sharing a root, say, one of them a test config.
+ */
+function compiledRefusal(loaded: LoadedProject, changedPaths: readonly string[]): Refusal {
+  const { project } = loaded;
+  const compiled = chainInputs(loaded)
+    .filter(({ key }) => key === "include" || key === "files")
+    .flatMap(({ path }) => [path, `${path}/**`]);
+  const selecting = [...project.match, ...(project.inputs ?? [])];
+  const skipped = changedPaths.find((path) => matchesAny(compiled, path) && !matchesAny(selecting, path));
+  return (
+    skipped &&
+    `compiler project ${project.id} can compile changed ${skipped} (include/files), which its match and inputs do not select, so a narrowed typecheck could skip it`
   );
 }
 
@@ -302,6 +336,54 @@ function referenceRefusal(loaded: LoadedProject, byPath: ReadonlyMap<string, Loa
   );
 }
 
+/** A project root and every directory above it, up to the repository root ("."). */
+function ancestry(root: string): string[] {
+  const segments = root.split("/");
+  return [".", ...segments.map((_, index) => segments.slice(0, index + 1).join("/"))];
+}
+
+/** Each entry of the node_modules `dirs`, and of every scope (`@scope`) among them, or why one cannot be listed. */
+function packageEntries(root: string, dirs: readonly string[]): Found<string[]> {
+  const top = workingTreeEntries(root, dirs);
+  if (!top.ok) return top;
+  const scoped = workingTreeEntries(
+    root,
+    top.value.filter((entry) => posix.basename(entry).startsWith("@")),
+  );
+  return scoped.ok ? { ok: true, value: [...top.value, ...scoped.value] } : scoped;
+}
+
+/** Where a working-tree entry resolves, as segments from the repository root, or why it does not resolve. */
+function resolvedEntry(root: string, entry: string): Found<string[]> {
+  try {
+    return { ok: true, value: relative(realpathSync(root), realpathSync(join(root, entry))).split(sep) };
+  } catch (error) {
+    return { ok: false, reason: `cannot resolve ${entry} in the working tree (${(error as { code?: string }).code})` };
+  }
+}
+
+/**
+ * An import resolved through a node_modules link into the repository compiles that package's sources with no
+ * project reference, and composite never raises TS6307 for it (tsrs 0.20.1): a pnpm or hoisted workspace link
+ * is an undeclared project edge. Read in the root's node_modules and each one up a declared project's root: every
+ * package entry, scoped ones included.
+ */
+function workspaceLinkRefusal(projects: readonly AffectedTypecheckProject[], root: string): Refusal {
+  const dirs = projects.flatMap((project) =>
+    ancestry(projectRoot(project)).map((dir) => posix.join(dir, "node_modules")),
+  );
+  const entries = packageEntries(root, dirs);
+  if (!entries.ok) return `${entries.reason}, so no workspace package link is proven absent`;
+  for (const entry of entries.value) {
+    const target = resolvedEntry(root, entry);
+    if (!target.ok) return `${target.reason}, so no workspace package link is proven absent`;
+    if (target.value[0] !== ".." && !target.value.includes("node_modules")) {
+      return `${entry} links to ${target.value.join("/")}, inside the repository: a compiler project imports it by package name with no project reference and no TS6307, so an undeclared project edge is not proven absent`;
+    }
+  }
+  return undefined;
+}
+
 /**
  * A narrowed typecheck compiles each changed project alone under its own config, so a changed project with a
  * project reference, or one another project references, runs the full typecheck (André, 2026-12-12).
@@ -382,13 +464,15 @@ async function firstRefusal(params: Parameters<typeof verifyCompilerProjects>[0]
     const refusal = await loadProject(project, params.readConfig, byPath);
     if (refusal) return refusal;
   }
-  return [...byPath.values()]
+  const projectRefusal = [...byPath.values()]
     .map(
       (loaded) =>
         ambientRefusal(loaded) ??
         referenceRefusal(loaded, byPath) ??
         compositeRefusal(loaded) ??
-        outputRefusal(loaded, params.checkout),
+        outputRefusal(loaded, params.checkout) ??
+        compiledRefusal(loaded, params.changedPaths),
     )
     .find(Boolean);
+  return projectRefusal ?? workspaceLinkRefusal(params.projects, params.checkout.root);
 }
