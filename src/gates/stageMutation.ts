@@ -20,6 +20,8 @@ import {
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
+import { selectMutationFromChangeModel } from "../affected/mutationConsumer.ts";
+import type { AffectedReceiptBlock } from "../affected/types.ts";
 import { type ExecHost, sanitizeChildToolEnv } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject, nonEmptyText } from "../json.ts";
@@ -32,6 +34,7 @@ import {
   evaluateBroadAuditClock,
   type LastAcceptedBroadAudit,
 } from "./broadAudit.ts";
+import { type GateScope, withScope } from "./gateScopes.ts";
 import {
   type CampaignSpan,
   type CriticalCaseSpec,
@@ -51,12 +54,7 @@ import {
   validateReviewedDispositions,
   validateStrykerReport,
 } from "./mutation.ts";
-import {
-  buildStrykerArgs,
-  parseAddedLinesFromUnifiedDiff,
-  selectRiskAffectedMutationScope,
-  validateStrykerConfig,
-} from "./mutationScope.ts";
+import { buildStrykerArgs, parseAddedLinesFromUnifiedDiff, validateStrykerConfig } from "./mutationScope.ts";
 import { evaluateGateStatus, type GateStatusDeclaration } from "./qualityPolicy.ts";
 import {
   computeSourceDigest,
@@ -105,6 +103,11 @@ export type StageMutationContext = {
   readGitBlob: (sha: string, path: string) => Promise<string | undefined>;
   readUnifiedDiff: (file: string) => Promise<string | undefined>;
   materializeBaseSnapshot?: (files: readonly string[], baseShaOverride: string) => Promise<string | undefined>;
+  /**
+   * The shared change model's force-full record. It only broadens the risk-affected lane; that lane's
+   * changed files stay `changedFiles`, the diff of the evaluated revision (B4: H's model never narrows M).
+   */
+  affectedForceFull?: AffectedReceiptBlock["forceFull"];
 };
 
 export type StageMutationOutcome = {
@@ -1169,29 +1172,25 @@ function validateSlowLaneIfNeeded(
   return entry.ok ? undefined : { gate: "G6", status: "fail", kind: entry.kind, reason: entry.reason };
 }
 
-async function buildScopeContext(ctx: StageMutationContext, lane: MutationLaneKind, forceBroaden: boolean) {
-  const inScopeBase = ctx.baseFiles.filter((f) => matchesAny(ctx.mutationPolicy.scope, f));
-  const inScopeCand = ctx.candidateFiles.filter((f) => matchesAny(ctx.mutationPolicy.scope, f));
-  const addedLinesByFile: Record<string, number[]> = {};
-  const sourceByFile: Record<string, string> = {};
-  for (const file of inScopeCand) {
-    if (ctx.changedFiles.includes(file)) {
-      const diff = await ctx.readUnifiedDiff(file);
-      if (diff) addedLinesByFile[file] = [...parseAddedLinesFromUnifiedDiff(diff)];
-      const full = join(ctx.scanRoot, file);
-      if (existsSync(full)) sourceByFile[file] = readFileSync(full, "utf8");
-    }
-  }
-  const changedPaths = forceBroaden ? [...ctx.changedFiles, "superman.ratchet.json"] : [...ctx.changedFiles];
-  return selectRiskAffectedMutationScope({
-    baseFiles: inScopeBase,
-    candidateFiles: inScopeCand,
-    changedPaths,
-    lane,
-    criticalModules: ctx.mutationPolicy.critical.map((c) => ({ module: c.module, case: c.case })),
-    addedLinesByFile,
-    sourceByFile,
-  });
+/**
+ * Ticket 12's change-model consumer selects the risk-affected lane's scope (spec §5.4, §5.7). G6's diff
+ * is names-only (`--no-renames`), so each changed path is a plain touch; the consumer reads only paths.
+ */
+function buildScopeContext(ctx: StageMutationContext, lane: MutationLaneKind, ratchetTightening: boolean) {
+  return selectMutationFromChangeModel(
+    {
+      forceFull: ctx.affectedForceFull ?? null,
+      changedFiles: ctx.changedFiles.map((path) => ({ path, status: "M" as const })),
+    },
+    {
+      lane,
+      baseFiles: ctx.baseFiles,
+      candidateFiles: ctx.candidateFiles,
+      productScope: ctx.mutationPolicy.scope,
+      criticalModules: ctx.mutationPolicy.critical,
+      ...(ratchetTightening ? { broadenedBy: "ratchet-tightening" } : {}),
+    },
+  );
 }
 
 type ScopeMeasurementParams = {
@@ -1487,7 +1486,55 @@ type MeasuredLanePrep = {
   strykerEnv: Record<string, string>;
   ratchet: RatchetInspection;
   broadAudit?: Record<string, unknown>;
+  /** The scope of the lane that ran, set where the lane is chosen; every lane sets one before it measures or returns. */
+  governing?: GateScope;
 };
+
+/** The mode and reason of a mutation lane, recorded with its files as G6's governing scope (ticket 13 AC 4). */
+type LaneScope = Pick<GateScope, "mode" | "reason">;
+
+const BASELINE_REFRESH: LaneScope = {
+  mode: "full",
+  reason: "the corpus lane: a baseline refresh measures the whole declared mutation scope",
+};
+const NIGHTLY_CORPUS: LaneScope = {
+  mode: "full",
+  reason: "the corpus lane: the nightly run measures the whole declared mutation scope",
+};
+const RATCHET_TIGHTENING: LaneScope = {
+  mode: "full",
+  reason: "ratchet tightening measures the whole declared mutation scope",
+};
+const CHANGED_HUNKS: LaneScope = {
+  mode: "affected",
+  reason: "the reviewed pull-request lane measures the candidate's changed lines and new files",
+};
+const CHANGED_HUNKS_TIGHTENING: LaneScope = {
+  mode: "full",
+  reason: `${CHANGED_HUNKS.reason}, and ratchet tightening the whole declared mutation scope`,
+};
+/** GLOSSARY "Broad audit": G6's part of the whole approved operational inventory is its declared scope (decision 2026-11-28). */
+const BROAD_AUDIT: LaneScope = {
+  mode: "full",
+  reason: "the broad audit measures the whole approved operational mutation inventory G6 declares",
+};
+const RISK_AFFECTED: LaneScope = {
+  mode: "affected",
+  reason: "the risk-affected selection: whole enclosing files of changed and mapped sources",
+};
+
+function riskLaneScope(
+  lane: MutationLaneKind,
+  selection: { broadened: boolean; broadenedReasons: string[] },
+): LaneScope {
+  if (lane === "broad") return BROAD_AUDIT;
+  return selection.broadened
+    ? {
+        mode: "full",
+        reason: `the risk-affected selection broadened to the whole declared mutation scope: ${selection.broadenedReasons.join(", ")}`,
+      }
+    : RISK_AFFECTED;
+}
 
 type SelectedScopeInfo = {
   existingFiles: string[];
@@ -1503,7 +1550,14 @@ function ensureBudget(ctx: StageMutationContext, prep: MeasuredLanePrep): Mutati
   return prep.budget;
 }
 
-function recordStartupOnce(ctx: StageMutationContext, prep: MeasuredLanePrep): void {
+/** Records the chosen lane's governing scope (the latest selection wins) and, once, the startup phase. */
+function recordSelection(
+  ctx: StageMutationContext,
+  prep: MeasuredLanePrep,
+  scope: SelectedScopeInfo,
+  lane: LaneScope,
+): void {
+  prep.governing = { ...lane, cache: "never", files: [...scope.existingFiles, ...scope.newFiles] };
   if (prep.startupRecorded) return;
   prep.startupRecorded = true;
   prep.prePhases.startup += ctx.now().getTime() - prep.startupBegan;
@@ -1905,7 +1959,7 @@ async function runWholeScopeRatchetVerification(
     | { kind: "tightening"; floor: number },
 ): Promise<StageMutationOutcome> {
   const scope = wholeScopeSelection(ctx);
-  recordStartupOnce(ctx, prep);
+  recordSelection(ctx, prep, scope, mode.kind === "proposed" ? BASELINE_REFRESH : RATCHET_TIGHTENING);
   if (scope.allSelectors.length === 0) return emptyWholeScopeOutcome(ctx, prep);
   const measured = await measureWholeScopeAndCheckCriticals(ctx, prep, scope);
   if (!measured.ok) return measured.outcome;
@@ -1949,7 +2003,7 @@ async function runWholeScopeRatchetVerification(
 
 async function runNightlyCorpusLane(ctx: StageMutationContext, prep: MeasuredLanePrep): Promise<StageMutationOutcome> {
   const scope = wholeScopeSelection(ctx);
-  recordStartupOnce(ctx, prep);
+  recordSelection(ctx, prep, scope, NIGHTLY_CORPUS);
   if (scope.allSelectors.length === 0) {
     return prep.ratchet.candidateRatchet
       ? emptyWholeScopeOutcome(ctx, prep)
@@ -1981,7 +2035,7 @@ async function runNightlyCorpusLane(ctx: StageMutationContext, prep: MeasuredLan
 
 async function runChangedHunksLane(ctx: StageMutationContext, prep: MeasuredLanePrep): Promise<StageMutationOutcome> {
   const { scope, addedByFile } = await selectChangedHunksScope(ctx);
-  recordStartupOnce(ctx, prep);
+  recordSelection(ctx, prep, scope, CHANGED_HUNKS);
   if (scope.allSelectors.length === 0) {
     if (prep.ratchet.tightening && prep.ratchet.candidateRatchet) {
       return runWholeScopeRatchetVerification(ctx, prep, {
@@ -1992,6 +2046,7 @@ async function runChangedHunksLane(ctx: StageMutationContext, prep: MeasuredLane
     return { result: checkDeclaredNa(ctx, "no changed product mutation scope"), broadAudit: prep.broadAudit };
   }
   const full = prep.ratchet.tightening ? wholeScopeSelection(ctx) : undefined;
+  if (full) recordSelection(ctx, prep, full, CHANGED_HUNKS_TIGHTENING);
   const scopeDry = await runDryRunCount(ctx, scope.allSelectors, prep.strykerEnv, prep.budget);
   if (!scopeDry.ok) return { result: scopeDry.result, broadAudit: prep.broadAudit };
   if (!prep.budget) prep.prePhases.dryRun += scopeDry.durationMs;
@@ -2066,16 +2121,8 @@ async function runMeasuredLane(ctx: StageMutationContext, prep: MeasuredLanePrep
   if (prep.lane !== "broad" && ctx.mutationPolicy.pullRequestSelection === "changed-hunks") {
     return runChangedHunksLane(ctx, prep);
   }
-  const scopePlan = await buildScopeContext(ctx, prep.lane, prep.ratchet.tightening);
-  recordStartupOnce(ctx, prep);
+  const scopePlan = buildScopeContext(ctx, prep.lane, prep.ratchet.tightening);
   const allSelectors = [...scopePlan.selectors, ...scopePlan.newFiles];
-  if (allSelectors.length === 0) {
-    if (prep.ratchet.tightening) return emptyWholeScopeOutcome(ctx, prep);
-    return {
-      result: checkDeclaredNa(ctx, "no risk-affected product mutation scope; critical cases executed fresh"),
-      broadAudit: prep.broadAudit,
-    };
-  }
   const scope: SelectedScopeInfo = {
     existingFiles: scopePlan.existingFiles,
     existingSelectors: scopePlan.selectors,
@@ -2084,6 +2131,14 @@ async function runMeasuredLane(ctx: StageMutationContext, prep: MeasuredLanePrep
     broadened: scopePlan.broadened,
     broadenedReasons: scopePlan.broadenedReasons,
   };
+  recordSelection(ctx, prep, scope, riskLaneScope(prep.lane, scopePlan));
+  if (allSelectors.length === 0) {
+    if (prep.ratchet.tightening) return emptyWholeScopeOutcome(ctx, prep);
+    return {
+      result: checkDeclaredNa(ctx, "no risk-affected product mutation scope; critical cases executed fresh"),
+      broadAudit: prep.broadAudit,
+    };
+  }
   const routed = await runDryRunAndRoute(ctx, prep, scope);
   if (!routed.ok) return routed.outcome;
   const params = buildMeasurementParams(
@@ -2095,13 +2150,8 @@ async function runMeasuredLane(ctx: StageMutationContext, prep: MeasuredLanePrep
   );
   const measured = await executeAndCompareScope(ctx, params);
   if (!measured.ok) return { result: measured.result, broadAudit: prep.broadAudit };
-  const measuredMatchesDryRun =
-    prep.compareBaseSha === ctx.evaluatedSha ||
-    scope.existingSelectors.every((selector, index) => selector === scope.existingFiles[index]);
-  if (measuredMatchesDryRun) {
-    const countErr = assertInstrumentedCount(ctx, measured, routed.dryRunMutants);
-    if (countErr) return { result: countErr, broadAudit: prep.broadAudit };
-  }
+  const countErr = assertInstrumentedCount(ctx, measured, routed.dryRunMutants);
+  if (countErr) return { result: countErr, broadAudit: prep.broadAudit };
   let extraQuality: Record<string, unknown> | undefined;
   if (prep.ratchet.tightening) {
     const floor = (prep.ratchet.candidateRatchet as ParsedRatchetRecord).mutationScore;
@@ -2160,7 +2210,7 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
   const workerTmpDir = mkdtempSync(join(tmpdir(), "superman-stryker-"));
   try {
     const strykerEnv = createStrykerWorkerTmpEnv(workerTmpDir);
-    return await runMeasuredLane(ctx, {
+    const prep: MeasuredLanePrep = {
       ...loaded,
       lane,
       budget,
@@ -2174,7 +2224,10 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
       strykerEnv,
       ratchet: ratchetRes.ratchet,
       broadAudit,
-    });
+    };
+    const outcome = await runMeasuredLane(ctx, prep);
+    // Every lane of runMeasuredLane records its governing scope before it measures or returns.
+    return { ...outcome, result: withScope(outcome.result, prep.governing as GateScope) };
   } finally {
     rmSync(workerTmpDir, { recursive: true });
   }

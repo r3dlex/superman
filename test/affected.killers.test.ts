@@ -78,13 +78,18 @@ function makeDiff(overrides: Partial<DiffCollection> = {}): DiffCollection {
   };
 }
 
-function makeRepoCtx(config: SupermanConfig, baseFiles: string[], candidateFiles: string[]): RepoContext {
+function makeRepoCtx(
+  config: SupermanConfig,
+  baseFiles: string[],
+  candidateFiles: string[],
+  blobs: Record<string, string> = {},
+): RepoContext {
   return {
     root: "/repo",
     config,
     baseFiles,
     candidateFiles,
-    readBlob: async (_rev: string, _path: string) => undefined,
+    readBlob: async (_rev: string, path: string) => blobs[path],
   };
 }
 
@@ -240,6 +245,7 @@ describe("affected/cli human output formatting", () => {
       },
       globs: [{ match: "apps/**", target: "app", test: ["pnpm", "exec", "vitest", "run", "apps"] }],
     });
+    cfg.gates.typecheck = ["pnpm", "exec", "tsrs", "--noEmit", "-p", "apps/tsconfig.json"];
     writeFileSync(join(dir, "superman.config.json"), `${JSON.stringify(cfg, null, 2)}\n`);
 
     const verifiedHost = responderHost(
@@ -250,6 +256,10 @@ describe("affected/cli human output formatting", () => {
         [({ args }: { args: string[] }) => args[0] === "merge-base", { stdout: `${sha}\n` }],
         [({ args }: { args: string[] }) => args[0] === "diff", { stdout: "R100\0apps/old.ts\0apps/new.ts\0" }],
         [({ args }: { args: string[] }) => args[0] === "ls-tree", { stdout: `100644 blob ${sha}\tapps/new.ts\0` }],
+        [
+          ({ args }: { args: string[] }) => args[0] === "show" && args[1] === `${sha}:apps/tsconfig.json`,
+          { stdout: '{"compilerOptions":{"composite":true}}\n' },
+        ],
       ],
       dir,
     );
@@ -284,7 +294,7 @@ describe("affected/cli human output formatting", () => {
     expect(ffRes.code, ffRes.stderr).toBe(0);
     expect(ffRes.stdout).toContain("  M biome.json\n");
     expect(ffRes.stdout).toContain("forceFull: group=policy file=biome.json (");
-    expect(ffRes.stdout).toContain("typecheckFallback: pnpm exec tsrs --noEmit (");
+    expect(ffRes.stdout).toContain("typecheckFallback: pnpm exec tsrs --noEmit -p apps/tsconfig.json (");
   });
 });
 
@@ -956,6 +966,14 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
       },
       globs: [],
     });
+    (cfg.gates as { typecheck: unknown }).typecheck = ["apps/a", "pkgs/b", "pkgs/a", "pkgs/core"].map((dir) => [
+      "pnpm",
+      "exec",
+      "tsrs",
+      "--noEmit",
+      "-p",
+      `${dir}/tsconfig.json`,
+    ]);
 
     const extraZ: AffectedProvider = {
       id: "zeta",
@@ -1024,7 +1042,7 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
     });
     expect(emptyProjOut.targets).toEqual([]);
 
-    // Diamond + cycle terminates cleanly, propagates 2-hop a-app ONCE (visited.add), sorts targets z-core AFTER a-app!
+    // A changed project in a diamond with a cycle has project references, so the provider verifies no narrowed typecheck
     const out = await projectsP.affected({
       changed: [
         { path: "pkgs/core/b.ts", status: "M" },
@@ -1036,22 +1054,83 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
         cfg,
         ["shared/z.d.ts", "shared/a.d.ts", "pkgs/core/b.ts", "pkgs/core/a.ts"],
         ["pkgs/core/b.ts", "pkgs/core/a.ts", "apps/a/index.ts"],
+        {
+          "apps/a/tsconfig.json":
+            '{"compilerOptions":{"composite":true},"references":[{"path":"../../pkgs/b"},{"path":"../../pkgs/a"}]}\n',
+          "pkgs/b/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../core"}]}\n',
+          "pkgs/a/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../core"}]}\n',
+          "pkgs/core/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../../apps/a"}]}\n',
+        },
       ),
     });
-    expect(out.claimed).toEqual(["pkgs/core/a.ts", "pkgs/core/b.ts"]);
-    expect(out.targets.map((t: { id: string }) => t.id)).toEqual([
-      "projects:a-app",
-      "projects:mid-a",
-      "projects:mid-b",
-      "projects:z-core",
+    expect(out.claimed).toEqual([]);
+    expect(out.targets).toEqual([]);
+    expect(out.typecheckGraph).toEqual({
+      status: "unavailable",
+      reason: "changed compiler project z-core references a-app, so only the full typecheck compiles that edge",
+    });
+
+    // Independent projects narrow: targets sort by id, inputs, files and reasons sort, and a project without inputs has none
+    const independentCfg = makeConfig({
+      enabled: true,
+      providers: ["glob"],
+      typecheck: {
+        mode: "verified-projects",
+        projects: [
+          {
+            id: "z-core",
+            root: "pkgs/core",
+            match: ["pkgs/core/**"],
+            inputs: ["shared/**"],
+            command: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "pkgs/core/tsconfig.json"],
+          },
+          {
+            id: "mid-b",
+            root: "pkgs/b",
+            match: ["pkgs/b/**"],
+            command: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "pkgs/b/tsconfig.json"],
+          },
+        ],
+      },
+      globs: [],
+    });
+    (independentCfg.gates as { typecheck: unknown }).typecheck = ["pkgs/core", "pkgs/b"].map((dir) => [
+      "pnpm",
+      "exec",
+      "tsrs",
+      "--noEmit",
+      "-p",
+      `${dir}/tsconfig.json`,
     ]);
-    // Diamond visited.add prevents visiting a-app a second time via mid-b (1 reason per origin path, 2 total, NOT 4!)
-    expect(out.targets[0]?.reasons).toHaveLength(2);
-    expect(out.targets[0]?.reasons[0]).toContain("projects:z-core → projects:mid-a → projects:a-app");
-    expect(out.targets[1]?.nonImportInputs).toBeUndefined();
-    expect(out.targets[3]?.nonImportInputs).toEqual(["shared/a.d.ts", "shared/z.d.ts"]);
-    expect(out.targets[3]?.files).toEqual(["pkgs/core/a.ts", "pkgs/core/b.ts", "shared/a.d.ts", "shared/z.d.ts"]);
-    expect(out.targets[3]?.reasons).toEqual([
+    const independentOut = await projectsP.affected({
+      changed: [
+        { path: "pkgs/core/b.ts", status: "M" },
+        { path: "pkgs/core/a.ts", status: "M" },
+        { path: "pkgs/b/x.ts", status: "M" },
+      ],
+      base: "1".repeat(40),
+      head: "2".repeat(40),
+      repo: makeRepoCtx(
+        independentCfg,
+        ["shared/z.d.ts", "shared/a.d.ts", "pkgs/core/b.ts", "pkgs/core/a.ts", "pkgs/b/x.ts"],
+        ["pkgs/core/b.ts", "pkgs/core/a.ts", "pkgs/b/x.ts"],
+        {
+          "pkgs/b/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
+          "pkgs/core/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
+        },
+      ),
+    });
+    expect(independentOut.claimed).toEqual(["pkgs/b/x.ts", "pkgs/core/a.ts", "pkgs/core/b.ts"]);
+    expect(independentOut.targets.map((t: { id: string }) => t.id)).toEqual(["projects:mid-b", "projects:z-core"]);
+    expect(independentOut.targets[0]?.nonImportInputs).toBeUndefined();
+    expect(independentOut.targets[1]?.nonImportInputs).toEqual(["shared/a.d.ts", "shared/z.d.ts"]);
+    expect(independentOut.targets[1]?.files).toEqual([
+      "pkgs/core/a.ts",
+      "pkgs/core/b.ts",
+      "shared/a.d.ts",
+      "shared/z.d.ts",
+    ]);
+    expect(independentOut.targets[1]?.reasons).toEqual([
       "pkgs/core/a.ts → projects:z-core (compiler-project)",
       "pkgs/core/b.ts → projects:z-core (compiler-project)",
     ]);
@@ -1465,7 +1544,6 @@ describe("affected/model exact branch coverage", () => {
             id: "app",
             root: "packages/app",
             match: ["packages/app/**"],
-            references: ["core"],
             command: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/app/tsconfig.json"],
           },
         ],
@@ -1478,6 +1556,15 @@ describe("affected/model exact branch coverage", () => {
         },
       ],
     });
+    (mixedOwnCfg.gates as { typecheck: unknown }).typecheck = [
+      ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/core/tsconfig.json"],
+      ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/app/tsconfig.json"],
+    ];
+    const mixedOwnTsconfigs = async (_rev: string, path: string) =>
+      ({
+        "packages/core/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
+        "packages/app/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
+      })[path];
     const twoFileMixed = await evaluateChangeModel({
       root: "/repo",
       config: mixedOwnCfg,
@@ -1489,6 +1576,7 @@ describe("affected/model exact branch coverage", () => {
         baseFiles: ["packages/core/a.ts", "packages/app/b.ts"],
         candidateFiles: ["packages/core/a.ts", "packages/app/b.ts"],
         evaluatedFiles: ["packages/core/a.ts", "packages/app/b.ts"],
+        readBlob: mixedOwnTsconfigs,
       }),
     });
     expect(twoFileMixed.mode).toBe("full");
@@ -1505,6 +1593,7 @@ describe("affected/model exact branch coverage", () => {
         baseFiles: ["packages/core/a.ts", "packages/app/b.ts"],
         candidateFiles: ["packages/core/a.ts", "packages/app/b.ts"],
         evaluatedFiles: ["packages/core/a.ts", "packages/app/b.ts"],
+        readBlob: mixedOwnTsconfigs,
       }),
     });
     expect(singleTcOnly.mode).toBe("full");
@@ -2082,7 +2171,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         evaluatedSha: shaH,
         branch: "ticket/demo-01",
         gate: "G2",
-        typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+        typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
         affectedModel: dedupModel,
         host: hDedup.host,
@@ -2152,7 +2241,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         evaluatedSha: shaH,
         branch: "ticket/demo-01",
         gate: "G2",
-        typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+        typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
         affectedModel: fullModel,
         host: hFull.host,
@@ -2219,7 +2308,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         evaluatedSha: shaH,
         branch: "ticket/demo-01",
         gate: "G2",
-        typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+        typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
         affectedModel: cmdlessModel,
         host: hCmdless.host,
@@ -2261,7 +2350,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         evaluatedSha: shaH,
         branch: "ticket/demo-01",
         gate: "G2",
-        typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+        typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
         affectedModel: mixedModel,
         host: hMixed.host,
@@ -2308,7 +2397,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         evaluatedSha: shaH,
         branch: "ticket/demo-01",
         gate: "G2",
-        typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+        typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
         affectedModel: mixedMissModel,
         host: hMixedMiss.host,
@@ -2351,7 +2440,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         evaluatedSha: shaH,
         branch: "ticket/demo-01",
         gate: "G2",
-        typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+        typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
         affectedModel: revDepModel,
         host: hRevDep.host,
@@ -2411,7 +2500,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         evaluatedSha: shaH,
         branch: "ticket/demo-01",
         gate: "G2",
-        typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+        typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
         affectedModel: tcOnlyFbModel,
         host: hTcOnlyFb.host,
@@ -2452,7 +2541,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         evaluatedSha: shaH,
         branch: "ticket/demo-01",
         gate: "G2",
-        typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+        typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
         affectedModel: makeSyntheticAffectedModel(shaB, shaH, { targets: [], typecheckFallback: null }),
         host: hEmpty.host,
@@ -2486,7 +2575,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
           evaluatedSha: optEval,
           branch: "ticket/demo-01",
           gate: "G2",
-          typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+          typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
           testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
           affectedModel: makeSyntheticAffectedModel(mBase, mHead, { evaluatedSha: mEval }),
           host: hMis.host,
@@ -2510,7 +2599,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         evaluatedSha: shaH,
         branch: "ticket/demo-01",
         gate: "G2",
-        typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+        typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
         affectedModel: modelWithoutEval,
         host: hNoEvalField.host,
@@ -2823,7 +2912,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
     expect(pcReceipt.affected).toBeUndefined();
   });
 
-  test("B3: runG2TypecheckAndTests falls back on empty typecheckArgvs/testArgvs and catches failures on secondary commands", async () => {
+  test("B3: runG2TypecheckAndTests refuses an absent or empty typecheck list, falls back on empty testArgvs, and catches failures on secondary commands", async () => {
     const hFallback = responderHost(
       [
         [
@@ -2835,7 +2924,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
       ],
       "/repo",
     );
-    const fallbackRes = await runG2TypecheckAndTests(
+    const g2Context = (typecheck: Record<string, unknown>) =>
       asDirectGateContext({
         root: "/repo",
         scanRoot: "/repo",
@@ -2849,12 +2938,24 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         gateDeclarations: [],
         sourceFiles: ["src/a.ts"],
         testFiles: ["test/a.test.ts"],
-        typecheckArgvs: [],
         testArgvs: [],
-      }),
+        ...typecheck,
+      });
+    // The stage resolves the configured (or default) typecheck once; a context with none (a planned scope with no
+    // command passes none) never falls back to a default typecheck.
+    const refusal = {
+      gate: "G2",
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G2: no typecheck command to run",
+    };
+    expect(await runG2TypecheckAndTests(g2Context({}))).toEqual(refusal);
+    expect(hFallback.calls).toEqual([]);
+
+    const fallbackRes = await runG2TypecheckAndTests(
+      g2Context({ typecheckCommands: [["pnpm", "exec", "tsrs", "--noEmit"]] }),
     );
     expect(fallbackRes.status).toBe("pass");
-    expect(hFallback.calls.some((c: { args: string[] }) => c.args.join(" ") === "exec tsrs --noEmit")).toBe(true);
     expect(
       hFallback.calls.some((c: { args: string[] }) => c.args.includes("vitest") && c.args.includes("vitest.config.ts")),
     ).toBe(true);
@@ -2881,7 +2982,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         gateDeclarations: [],
         sourceFiles: ["src/a.ts"],
         testFiles: ["test/a.test.ts"],
-        typecheckArgvs: [
+        typecheckCommands: [
           ["pnpm", "exec", "tsrs", "--noEmit", "-p", "good.json"],
           ["pnpm", "exec", "tsrs", "--noEmit", "-p", "bad.json"],
         ],
@@ -2914,6 +3015,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         gateDeclarations: [],
         sourceFiles: ["src/a.ts"],
         testFiles: ["test/a.test.ts"],
+        typecheckCommands: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgvs: [
           ["pnpm", "exec", "vitest", "run", "t1.test.ts"],
           ["pnpm", "exec", "vitest", "run", "t2.test.ts"],

@@ -7,8 +7,8 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { resolveGithubBranchRef } from "../affected/gitDiff.ts";
 import { computeAffectedForRepo } from "../affected/model.ts";
-import type { AffectedReceiptBlock } from "../affected/types.ts";
-import type { SupermanConfig } from "../config.ts";
+import type { AffectedReceiptBlock, SafetyLedgerSummary } from "../affected/types.ts";
+import { type SupermanConfig, typecheckArgvs } from "../config.ts";
 import { type ExecHost, exec, hostRuntimeVersion } from "../exec.ts";
 import { currentBranch, type GitOptions, receiptDirectory, showBlob } from "../git.ts";
 import { asObject, nonEmptyText, text } from "../json.ts";
@@ -24,6 +24,7 @@ import {
 } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { isRegularFileMode, lsTreeEntries, type TreeObjectEntry } from "./effectiveConfig.ts";
+import { type CachedPassLookup, freshPolicyScope, withScope } from "./gateScopes.ts";
 import { validatePolicyInventories } from "./inventories.ts";
 import { type BranchClassification, classifyBranch, evaluatePathPolicy, type PathPolicyResult } from "./pathPolicy.ts";
 import { runBehaviorReplay, runRefactorReplay } from "./replay.ts";
@@ -50,6 +51,10 @@ export type GateRunnerOptions = {
   env?: Record<string, string | undefined>;
   now?: () => Date;
   timeoutMs?: number;
+  /** Not exposed by the CLI: ticket 21 supplies the stored passes. */
+  cachedPasses?: CachedPassLookup;
+  /** Not exposed by the CLI: the trusted safety state; the change model defaults it to on. */
+  safetyLedger?: SafetyLedgerSummary;
 };
 export type GateRunnerOutcome = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
 
@@ -89,7 +94,7 @@ type Evaluation = {
 const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const GIT_RECEIPT = /^(?:receipt[^/]*\.json|superman\/(?:receipts\/)?[^/]+\.json)$/u;
 const PROJECT_RECEIPT = /^\.superman-ci\/(?:[^/]+\/)*[^/]+\.json$/u;
-const POLICY_GATES = new Set<string>(["G4", "G8", "G9"]);
+const POLICY_GATES = ["G4", "G8", "G9"] as const;
 const BOOTSTRAP_PATH = ".superman/ci/bootstrap.json";
 const UNSAFE_RECEIPT_ERROR = "receipt cannot overwrite tracked inputs, Git metadata, or paths outside allowed roots";
 
@@ -322,7 +327,7 @@ async function evaluateQualityDriver(ctx: {
     releaseRevision: options.releaseRevision,
     approvers: config.identity.approvers,
     baseBranch: config.forge.baseBranch,
-    typecheckArgv: config.gates.typecheck,
+    typecheck: typecheckArgvs(config.gates.typecheck),
     testArgv: config.gates.test,
     affectedModel,
     host: options.host,
@@ -330,6 +335,7 @@ async function evaluateQualityDriver(ctx: {
     now: options.now,
     timeoutMs: options.timeoutMs,
     evaluatePolicyGate: policyState.evaluate,
+    cachedPasses: options.cachedPasses,
   });
   const ghAnnotations =
     options.env?.GITHUB_ACTIONS === "true" && outcome.annotations.length ? `${outcome.annotations.join("\n")}\n` : "";
@@ -652,6 +658,21 @@ async function evaluatePolicyOnly(
   return runG9(root, config, identity, policy, resolution, options, target);
 }
 
+/** A scoped run of one of these gates evaluates its policy alone, outside the quality stage. */
+function isPolicyGate(gate: string | undefined): gate is (typeof POLICY_GATES)[number] {
+  return POLICY_GATES.some((policyGate) => policyGate === gate);
+}
+
+/** Under --affected, a scoped G4/G8/G9 run records the gate's planned fresh-policy scope on each result, as the full stage does. */
+function withFreshPolicyScopes(
+  res: Evaluation,
+  model: AffectedReceiptBlock,
+  gate: (typeof POLICY_GATES)[number],
+): Evaluation {
+  const scope = freshPolicyScope(model, gate);
+  return { ...res, results: res.results.map((result) => withScope(result, scope)) };
+}
+
 async function evaluateRequestedGate(
   root: string,
   config: SupermanConfig,
@@ -660,8 +681,9 @@ async function evaluateRequestedGate(
   target: GitOptions,
   affectedModel?: AffectedReceiptBlock,
 ): Promise<Evaluation> {
-  if (options.gate && POLICY_GATES.has(options.gate) && options.stage !== "nightly") {
-    const res = await evaluatePolicyOnly(root, config, identity, options, target);
+  if (isPolicyGate(options.gate) && options.stage !== "nightly") {
+    const evaluated = await evaluatePolicyOnly(root, config, identity, options, target);
+    const res = affectedModel ? withFreshPolicyScopes(evaluated, affectedModel, options.gate) : evaluated;
     if (options.stage === "ci") {
       const env = options.env ?? process.env;
       const leg = nonEmptyText(env.SUPERMAN_LEG) ?? `${process.platform}-${process.arch}`;
@@ -728,6 +750,7 @@ async function resolveStageAffected(
     testedMergeSha: identity.testedMergeSha,
     evaluatedSha: identity.evaluatedSha,
     branch: identity.branch,
+    safetyLedger: options.safetyLedger,
     host: options.host,
     env,
   });

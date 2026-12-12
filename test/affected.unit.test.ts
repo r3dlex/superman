@@ -942,7 +942,8 @@ describe("runtimeIdentity, provider safety, evaluateChangeModel, and mutationCon
         | "unknown-ownership"
         | "shallow-clone"
         | "provider-error"
-        | "safety-ledger";
+        | "safety-ledger"
+        | "unclaimed";
       expectedReason: string;
     }[] = [
       { group: "policy", expectedReason: "policy-change" },
@@ -955,6 +956,7 @@ describe("runtimeIdentity, provider safety, evaluateChangeModel, and mutationCon
       { group: "shallow-clone", expectedReason: "unknown-impact" },
       { group: "provider-error", expectedReason: "unknown-impact" },
       { group: "safety-ledger", expectedReason: "unknown-impact" },
+      { group: "unclaimed", expectedReason: "unknown-impact" },
     ];
     for (const item of secondaryGroups) {
       const withTriggers: AffectedReceiptBlock = {
@@ -1013,10 +1015,18 @@ describe("runtimeIdentity, provider safety, evaluateChangeModel, and mutationCon
       deletedPlan.selectionReasons.some((r: string) => r.includes("src/consumer.ts") && r.includes("reverse-import")),
     ).toBe(true);
 
-    // 4. Reverse import graph + criticalModules + broad lane + bad/valid project configs
+    // 4. Reverse import graph + criticalModules + broad lane + bad/valid project configs, every change claimed
     const richModel = await evaluateChangeModel({
       root: "/repo",
-      config: baseConfig({ enabled: true, providers: ["glob"], typecheck: { mode: "verified-projects" }, globs: [] }),
+      config: baseConfig({
+        enabled: true,
+        providers: ["glob"],
+        typecheck: { mode: "verified-projects" },
+        globs: [
+          { match: "src/**", target: "src", test: ["pnpm", "exec", "vitest", "run", "test"] },
+          { match: "test/**", target: "tests", test: ["pnpm", "exec", "vitest", "run", "test"] },
+        ],
+      }),
       diff: makeDiff({
         changedFiles: [
           { path: "src/a.ts", status: "M" },

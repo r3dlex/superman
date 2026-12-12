@@ -8,11 +8,10 @@ import { selectMutationFromChangeModel } from "../src/affected/mutationConsumer.
 import type { AffectedReceiptBlock } from "../src/affected/types.ts";
 import { canonicalJson } from "../src/canonicalJson.ts";
 import { run } from "../src/cli.ts";
-import type { SupermanConfig } from "../src/config.ts";
 import { preCommit } from "../src/gates/preCommit.ts";
 import { evaluateFullStageQuality, type StageQualityOptions } from "../src/gates/stageQuality.ts";
-import { configTemplate } from "../src/templates/config.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
+import { affectedConfig } from "./support/changeModel.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
 
 const dirs: string[] = [];
@@ -25,40 +24,6 @@ function writeRepoFile(root: string, rel: string, content: string): void {
   const full = join(root, rel);
   mkdirSync(dirname(full), { recursive: true });
   writeFileSync(full, content, "utf8");
-}
-
-function makeAffectedConfig(affectedConfig: Record<string, unknown>): SupermanConfig {
-  const baseConfig = JSON.parse(
-    configTemplate({
-      appId: 42,
-      appSlug: "acme-agent",
-      approver: "octo",
-      repo: "acme/widgets",
-      requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates", app: "github-actions" }],
-    }),
-  ) as Record<string, unknown>;
-  baseConfig.affected = {
-    enabled: true,
-    providers: "auto",
-    typecheck: { mode: "verified-projects" },
-    global: [],
-    links: [],
-    globs: [],
-    ignore: ["docs/**", ".scratch/**"],
-    forceFull: [],
-    missWindowPrs: 50,
-    missResetAt: null,
-    safetyLedgerMaxAgeHours: 48,
-    cache: {
-      local: true,
-      actions: true,
-      resetAt: null,
-      remote: { url: null, bucketPrefix: "superman", publicKey: null },
-    },
-    deploy: {},
-    ...affectedConfig,
-  };
-  return baseConfig as unknown as SupermanConfig;
 }
 
 function makeInMemoryDiff(
@@ -85,13 +50,15 @@ function makeInMemoryDiff(
 }
 
 function createGateRepo(
-  affectedConfig: Record<string, unknown>,
+  affected: Record<string, unknown>,
   initialFiles: Record<string, string>,
+  typecheck?: string[] | string[][],
 ): { cwd: string; baseSha: string } {
   const cwd = mkdtempSync(join(tmpdir(), "superman-affected-gate-"));
   dirs.push(cwd);
   gitIn(cwd, "init", "-b", "main");
-  const baseConfig = makeAffectedConfig(affectedConfig);
+  const baseConfig = affectedConfig(affected);
+  if (typecheck) (baseConfig.gates as { typecheck: unknown }).typecheck = typecheck;
   writeRepoFile(cwd, "superman.config.json", `${JSON.stringify(baseConfig, null, 2)}\n`);
   for (const [rel, content] of Object.entries(initialFiles)) writeRepoFile(cwd, rel, content);
   gitIn(cwd, "add", "-A");
@@ -218,7 +185,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     const cwd = mkdtempSync(join(tmpdir(), "superman-affected-push-"));
     dirs.push(cwd);
     mkdirSync(join(cwd, ".git"), { recursive: true });
-    const cfg = makeAffectedConfig({
+    const cfg = affectedConfig({
       providers: ["glob"],
       globs: [{ match: "src/**", target: "src-unit", test: ["pnpm", "exec", "vitest", "run", "test/a.test.ts"] }],
     });
@@ -380,6 +347,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
         ".scratch/demo/issues/01-demo.md":
           "# 01\n**Blocked by:** None\n**Status:** ready-for-agent\n**Kind:** behavior\n",
       },
+      ["pnpm", "exec", "tsrs", "--noEmit", "-p", "apps/widget/tsconfig.json"],
     );
     gitIn(cwd, "checkout", "-b", "ticket/demo-01");
     const env = cleanAffectedEnv();
@@ -388,6 +356,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     const prePrFiles: Record<string, string> = {
       "superman.config.json": readFileSync(join(cwd, "superman.config.json"), "utf8"),
       "apps/widget/index.ts": "export const w = 2;\n",
+      "apps/widget/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
       ".scratch/demo/spec.md": "# demo\n",
       ".scratch/demo/issues/01-demo.md":
         "# 01\n**Blocked by:** None\n**Status:** ready-for-agent\n**Kind:** behavior\n",
@@ -481,7 +450,6 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
               id: "app",
               root: "packages/app",
               match: ["packages/app/**"],
-              references: ["core"],
               command: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/app/tsconfig.json"],
             },
           ],
@@ -496,10 +464,16 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
       },
       {
         "packages/core/a.ts": "export const a = 1;\n",
+        "packages/core/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
         "packages/app/b.ts": "export const b = 1;\n",
+        "packages/app/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
         "docs/readme.md": "# docs\n",
         "test/core.test.ts": "export const ok = true;\n",
       },
+      [
+        ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/core/tsconfig.json"],
+        ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/app/tsconfig.json"],
+      ],
     );
     gitIn(cwd, "checkout", "-b", "ticket/demo-02");
     writeRepoFile(cwd, "packages/core/a.ts", "export const a = 2;\n");
@@ -532,9 +506,10 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     const mockFiles: Record<string, string> = {
       "superman.config.json": readFileSync(join(cwd, "superman.config.json"), "utf8"),
       "packages/core/a.ts": "export const a = 2;\n",
+      "packages/core/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
       "packages/app/b.ts": "export const b = 2;\n",
+      "packages/app/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
       "docs/readme.md": "# docs v2\n",
-      "tsconfig.json": "{}\n",
       "test/core.test.ts": "export const ok = true;\n",
       "test/crit-vitest.test.ts": "export const ok = true;\n",
       "test/crit-node.mjs": "import test from 'node:test'; test('ok', () => {});\n",
@@ -574,7 +549,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     const coreRecorded = coreMock.host.calls.map((c) => [c.program, ...c.args].join(" "));
     expect(coreRecorded.filter((cmd: string) => cmd.startsWith("git diff "))).toHaveLength(1);
     expect(coreRecorded.some((cmd: string) => cmd.includes("tsrs --noEmit -p packages/core/tsconfig.json"))).toBe(true);
-    expect(coreRecorded.some((cmd: string) => cmd.includes("tsrs --noEmit -p packages/app/tsconfig.json"))).toBe(true);
+    expect(coreRecorded.some((cmd: string) => cmd.includes("tsrs --noEmit -p packages/app/tsconfig.json"))).toBe(false);
     expect(coreRecorded.some((cmd: string) => cmd.includes("vitest run packages/core"))).toBe(true);
     expect(ranCritical(coreRecorded, critBootstrapPrefix, critBootstrapCase)).toBe(true);
     expect(ranCritical(coreRecorded, critOrdinaryPrefix, critOrdinaryCase)).toBe(true);
@@ -653,7 +628,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     const fbDir = mkdtempSync(join(tmpdir(), "superman-affected-fb-"));
     dirs.push(fbDir);
     mkdirSync(join(fbDir, ".git"), { recursive: true });
-    const fbCfg = makeAffectedConfig({
+    const fbCfg = affectedConfig({
       providers: ["glob"],
       globs: [
         {
@@ -685,7 +660,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     const cwd = mkdtempSync(join(tmpdir(), "superman-affected-failclosed-"));
     dirs.push(cwd);
     mkdirSync(join(cwd, ".git"), { recursive: true });
-    const cfg = makeAffectedConfig({
+    const cfg = affectedConfig({
       providers: ["glob"],
       globs: [{ match: "apps/**", target: "apps", test: ["pnpm", "exec", "vitest", "run", "apps"] }],
     });
@@ -926,7 +901,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
         cases: [],
       },
     };
-    await evaluateFullStageQuality({
+    const g6 = await evaluateFullStageQuality({
       root,
       stage: "pre-pr",
       baseSha: shaB,
@@ -939,6 +914,15 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
       host: host.host,
       env: cleanAffectedEnv(),
     } as unknown as StageQualityOptions);
+    // Ticket 13 AC 4: under --affected G6 keeps the scope of the lane that ran; B..M's lockfile broadened it
+    expect(g6.results[0]?.evidence).toMatchObject({
+      scope: {
+        mode: "full",
+        cache: "never",
+        reason: "the risk-affected selection broadened to the whole declared mutation scope: dependency-change",
+        files: ["src/a.ts"],
+      },
+    });
     const diffCalls = host.calls.filter((c) => c.program === "git" && c.args[0] === "diff");
     expect(diffCalls).toHaveLength(1);
     expect(diffCalls[0]?.args).toContain(shaB);
@@ -960,7 +944,7 @@ describe("G6 mutation consumer on the shared change model (AC 13)", () => {
       "",
     ].join("\n");
 
-    const config = makeAffectedConfig({
+    const config = affectedConfig({
       providers: ["glob"],
       globs: [
         { match: "src/**", target: "src-tests", test: ["pnpm", "exec", "vitest", "run", "test"] },
@@ -1117,7 +1101,7 @@ describe("G6 mutation consumer on the shared change model (AC 13)", () => {
       },
     ];
 
-    const invalConfig = makeAffectedConfig({
+    const invalConfig = affectedConfig({
       providers: ["glob"],
       globs: [{ match: "test/**", target: "tests", test: ["pnpm", "exec", "vitest", "run", "test"] }],
     });

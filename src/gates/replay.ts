@@ -18,10 +18,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import type { SupermanConfig } from "../config.ts";
+import { type SupermanConfig, typecheckArgvs } from "../config.ts";
 import { type ExecHost, type ExecResult, exec, runOwned } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import type { BehaviorReplay, RefactorReplay, RefactorReplayCommit, ReplayOutcome } from "../receipt.ts";
+import { runInTurn } from "../runTool.ts";
 import { toolEnvironment } from "../toolEnv.ts";
 
 export type BehaviorReplayInput = {
@@ -440,29 +441,36 @@ async function confirmMissingWithTypecheck(
   if (!ctx.config.gates.typecheck.length) {
     return "G9: missing symbol or module compiler evidence unavailable";
   }
-  const typecheckArgv = ctx.config.gates.typecheck.includes("--pretty")
-    ? [...ctx.config.gates.typecheck]
-    : [...ctx.config.gates.typecheck, "--pretty", "false"];
+  // Each configured command compiles its own project; a list's commands together are the full typecheck. Every
+  // command runs, one at a time, base first, so a list never runs two compilers at once.
   const compile = (cwd: string) =>
-    runOwned(
-      typecheckArgv,
-      {
-        cwd,
-        env: runnerEnv(cwd, ctx.temporary, ctx.env),
-        timeoutMs: Math.min(ctx.timeoutMs, TYPECHECK_TIMEOUT_MS),
-        maxBytes: MAX_REPLAY_BYTES,
-        killSignal: "SIGKILL",
-      },
-      ctx.host,
+    runInTurn(typecheckArgvs(ctx.config.gates.typecheck), (argv) =>
+      runOwned(
+        argv.includes("--pretty") ? argv : [...argv, "--pretty", "false"],
+        {
+          cwd,
+          env: runnerEnv(cwd, ctx.temporary, ctx.env),
+          timeoutMs: Math.min(ctx.timeoutMs, TYPECHECK_TIMEOUT_MS),
+          maxBytes: MAX_REPLAY_BYTES,
+          killSignal: "SIGKILL",
+        },
+        ctx.host,
+      ),
     );
-  const [baseTypes, candidateTypes] = await Promise.all([compile(ctx.basePath), compile(ctx.candidatePath)]);
-  const baseFailed = baseTypes.status !== 2 || Boolean(baseTypes.stderr.trim()) || !baseTypes.stdout.trim();
-  const candFailed =
-    candidateTypes.status !== 0 || Boolean(candidateTypes.stderr.trim()) || Boolean(candidateTypes.stdout.trim());
+  const baseTypes = await compile(ctx.basePath);
+  const candidateTypes = await compile(ctx.candidatePath);
+  const baseErrors = baseTypes.filter((types) => types.status !== 0);
+  const baseFailed =
+    baseErrors.length === 0 ||
+    baseErrors.some((types) => types.status !== 2 || !types.stdout.trim()) ||
+    baseTypes.some((types) => Boolean(types.stderr.trim()));
+  const candFailed = candidateTypes.some(
+    (types) => types.status !== 0 || Boolean(types.stderr.trim()) || Boolean(types.stdout.trim()),
+  );
   if (baseFailed || candFailed) {
     return "G9: missing symbol or module compiler evidence unavailable or candidate compilation failed";
   }
-  const lines = baseTypes.stdout.trim().split(/\r?\n/u);
+  const lines = baseErrors.flatMap((types) => types.stdout.trim().split(/\r?\n/u));
   return checkTypeDiagnostics(ctx, lines, missingSymbols, unloadedModules)
     ? undefined
     : "G9: failure is not a compiler-confirmed missing product symbol or module";

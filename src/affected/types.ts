@@ -2,7 +2,7 @@
  * Domain types for the shared change model, provider interface, and the receipt
  * `affected` block (GLOSSARY.md, ADR 0010, ADR 0016, spec §5.5, §5.7, §5.10).
  */
-import type { AffectedTargetKind, SupermanConfig } from "../config.ts";
+import type { AffectedTargetKind, ConfiguredTypecheck, SupermanConfig } from "../config.ts";
 import type { ExecHost } from "../exec.ts";
 
 export type GitChangeStatus = "A" | "M" | "D" | "R" | "C" | "T" | "U" | "X";
@@ -109,7 +109,8 @@ export type ForceFullRecord = {
 
 export type TypecheckFallbackRecord = {
   reason: string;
-  command: string[];
+  /** The configured full typecheck, as configured. */
+  command: ConfiguredTypecheck;
 };
 
 type SafetyLedgerState = "on" | "off" | "quarantined" | "missing" | "untrustworthy";

@@ -22,8 +22,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { expandChangedPaths } from "../affected/providers.ts";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
+import type { TypecheckCommands } from "../config.ts";
 import {
   type ExecHost,
   exec,
@@ -60,6 +60,14 @@ import {
   runG11Trivy,
   runG12Wiki,
 } from "./directGates.ts";
+import {
+  type CachedPassLookup,
+  type G2Scopes,
+  type GateScopePlan,
+  g2Commands,
+  planGateScopes,
+  withScope,
+} from "./gateScopes.ts";
 import { evaluateFullCorpusDuplication } from "./jscpd.ts";
 import { type CriticalCaseSpec, criticalCaseArgv } from "./mutation.ts";
 import {
@@ -114,7 +122,8 @@ export type StageQualityOptions = {
   releaseRevision?: string;
   approvers?: readonly string[];
   baseBranch?: string;
-  typecheckArgv?: readonly string[];
+  /** The configured full typecheck (`gates.typecheck`) as its commands; without one, the default typecheck runs. */
+  typecheck?: TypecheckCommands;
   testArgv?: readonly string[];
   affectedModel?: AffectedReceiptBlock;
   host?: ExecHost;
@@ -122,6 +131,7 @@ export type StageQualityOptions = {
   now?: () => Date;
   timeoutMs?: number;
   evaluatePolicyGate?: (gate: "G4" | "G8" | "G9") => Promise<ReceiptResultInput>;
+  cachedPasses?: CachedPassLookup;
 };
 
 export type StageQualityOutcome = {
@@ -614,6 +624,7 @@ type GateDispatchContext = {
   changedFiles: string[];
   baselinePct?: number;
   baseBroadProfile?: QualityProfileRecord;
+  scopes?: GateScopePlan;
   unarmed: { rule: string; reason: string }[];
   coverage?: Record<string, unknown>;
   quality?: Record<string, unknown>;
@@ -635,77 +646,23 @@ function enforceDeclaredOutcome(result: ReceiptResultInput, d: GateDispatchConte
   return { ...result, status: verdict.status, reason: verdict.reason };
 }
 
-function pushUniqueArgv(target: string[][], seen: Set<string>, argv: readonly string[]): void {
-  const key = JSON.stringify(argv);
-  if (seen.has(key)) return;
-  seen.add(key);
-  target.push([...argv]);
+function criticalCaseRuns(scanRoot: string, model: AffectedReceiptBlock): { id: string; argv: string[] }[] {
+  return model.criticalAcceptance.cases.map((entry) => ({ id: entry.id, argv: criticalCaseArgv(scanRoot, entry) }));
 }
 
-function criticalAcceptanceArgvs(scanRoot: string, model: AffectedReceiptBlock): string[][] {
-  return model.criticalAcceptance.cases.map((entry) => criticalCaseArgv(scanRoot, entry));
+function stageTestArgv(options: StageQualityOptions): readonly string[] {
+  const baseTestArgv = options.testArgv ?? ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"];
+  return options.stage === "nightly" && !baseTestArgv.includes("--no-cache")
+    ? [...baseTestArgv, "--no-cache"]
+    : baseTestArgv;
 }
 
-function hasUncoveredChangedTestInput(
-  model: AffectedReceiptBlock,
-  selectedTests: readonly AffectedReceiptBlock["targets"][number][],
-): boolean {
-  const testCoveredFiles = new Set<string>();
-  for (const target of selectedTests) {
-    for (const file of target.files) testCoveredFiles.add(file);
-  }
-  const changedPaths = expandChangedPaths(model.changedFiles).map((touch) => touch.path);
-  return model.targets.some((target) =>
-    changedPaths.some((path) => target.files.includes(path) && !testCoveredFiles.has(path)),
-  );
-}
+/** G2's typecheck when the options name none (SUP-006: the pinned tsrs, default mode). No other default exists. */
+const DEFAULT_TYPECHECK: TypecheckCommands = [["pnpm", "exec", "tsrs", "--noEmit"]];
 
-function affectedTypecheckArgvs(model: AffectedReceiptBlock): string[][] {
-  if (model.typecheckFallback) return [[...model.typecheckFallback.command]];
-  const seen = new Set<string>();
-  const argvs: string[][] = [];
-  for (const target of model.targets) {
-    if (target.commands.typecheck?.length) pushUniqueArgv(argvs, seen, target.commands.typecheck);
-  }
-  return argvs;
-}
-
-function affectedTestArgvs(model: AffectedReceiptBlock, fullTestArgv: readonly string[], scanRoot: string): string[][] {
-  const seen = new Set<string>();
-  const argvs: string[][] = [];
-  const hasCommandlessTarget = model.targets.some(
-    (target) => !target.commands.test?.length && !target.commands.typecheck?.length,
-  );
-  const selectedTests = model.targets.filter((target) => Boolean(target.commands.test?.length));
-  const needsFullTests =
-    model.mode !== "affected" ||
-    hasCommandlessTarget ||
-    (model.targets.length > 0 && selectedTests.length === 0) ||
-    hasUncoveredChangedTestInput(model, selectedTests);
-  if (needsFullTests) {
-    pushUniqueArgv(argvs, seen, fullTestArgv);
-  } else {
-    for (const target of selectedTests) pushUniqueArgv(argvs, seen, target.commands.test as string[]);
-  }
-  for (const criticalArgv of criticalAcceptanceArgvs(scanRoot, model)) pushUniqueArgv(argvs, seen, criticalArgv);
-  return argvs;
-}
-
-function affectedDirectCommands(
-  model: AffectedReceiptBlock | undefined,
-  fullTestArgv: readonly string[],
-  scanRoot: string,
-): {
-  typecheckArgvs?: string[][];
-  testArgvs?: string[][];
-} {
-  if (!model) return {};
-  const typecheckArgvs = model.mode === "affected" ? affectedTypecheckArgvs(model) : [];
-  const testArgvs = affectedTestArgvs(model, fullTestArgv, scanRoot);
-  return {
-    ...(typecheckArgvs.length ? { typecheckArgvs } : {}),
-    ...(testArgvs.length ? { testArgvs } : {}),
-  };
+/** The full typecheck: the configured commands, or the default. */
+function configuredTypecheck(options: StageQualityOptions): TypecheckCommands {
+  return options.typecheck ?? DEFAULT_TYPECHECK;
 }
 
 function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): DirectGateContext {
@@ -713,12 +670,7 @@ function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): Direct
     ? d.candidateFiles
     : d.candidateFiles.filter((f) => matchesAny(d.policy.mutation.scope, f));
   const tests = d.candidateFiles.filter((f) => f.startsWith("test/") && /\.test\.[cm]?[jt]sx?$/u.test(f));
-  const baseTestArgv = d.options.testArgv ?? ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"];
-  const testArgv =
-    d.options.stage === "nightly" && !baseTestArgv.includes("--no-cache")
-      ? [...baseTestArgv, "--no-cache"]
-      : baseTestArgv;
-  const affectedCmds = affectedDirectCommands(d.options.affectedModel, testArgv, d.scanRoot);
+  const testArgv = stageTestArgv(d.options);
   return {
     root: d.options.root,
     scanRoot: d.scanRoot,
@@ -734,10 +686,8 @@ function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): Direct
     ruleDeclarations: d.policy.ruleDeclarations,
     sourceFiles: sources,
     testFiles: tests,
-    typecheckArgv: d.options.typecheckArgv,
-    typecheckArgvs: affectedCmds.typecheckArgvs,
+    typecheckCommands: configuredTypecheck(d.options),
     testArgv,
-    testArgvs: affectedCmds.testArgvs,
     timeoutMs: d.options.timeoutMs,
   };
 }
@@ -1031,9 +981,13 @@ function checkCoverageSummary(
   return undefined;
 }
 
-async function runStageG2(d: GateDispatchContext): Promise<ReceiptResultInput> {
+async function runStageG2(d: GateDispatchContext, scopes: G2Scopes | undefined): Promise<ReceiptResultInput> {
   const startedMs = d.now().getTime();
-  const baseRes = await runG2TypecheckAndTests({ ...buildDirectCtx(d), scanRoot: d.options.root });
+  const baseRes = await runG2TypecheckAndTests({
+    ...buildDirectCtx(d),
+    ...(scopes ? g2Commands(scopes) : {}),
+    scanRoot: d.options.root,
+  });
   if (baseRes.status !== "pass") return enforceDeclaredOutcome(baseRes, d);
   const covPolicyRes = readJsonStrict(join(d.scanRoot, ".superman/ci/coverage.json"));
   if (!covPolicyRes.ok) {
@@ -1152,6 +1106,7 @@ async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultI
     now: d.now,
     timeoutMs: d.options.timeoutMs,
     readGitBlob: makeReadGitBlob(d),
+    affectedForceFull: d.options.affectedModel?.forceFull,
     readUnifiedDiff: async (file) => {
       const mb = await gitOut(d.options.root, ["merge-base", d.options.baseSha, d.options.evaluatedSha], d.gitTarget);
       const trimmedMb = mb.ok ? mb.stdout.trim() : "";
@@ -1197,13 +1152,22 @@ async function runStageG1(d: GateDispatchContext): Promise<ReceiptResultInput> {
   return enforceDeclaredOutcome(res, d);
 }
 
-const STAGE_HANDLERS: Record<string, (d: GateDispatchContext) => Promise<ReceiptResultInput> | ReceiptResultInput> = {
+/** A planned gate's handler receives its scope from the plan before it runs (undefined without --affected). */
+type PlannedHandler<S> = (
+  d: GateDispatchContext,
+  scope: S | undefined,
+) => Promise<ReceiptResultInput> | ReceiptResultInput;
+
+/**
+ * Handlers by gate, each handed its planned scope before it runs. The plan types every scope but
+ * G2's as a `FullScope`, so every other handler receives only a whole-check scope.
+ */
+const PLANNED_HANDLERS: { [G in keyof GateScopePlan]: PlannedHandler<GateScopePlan[G]> } = {
   G1: runStageG1,
   G2: runStageG2,
   G3: async (d) => enforceDeclaredOutcome(await runG3Knip(buildDirectCtx(d, true)), d),
   G4: (d) => dispatchPolicyGate("G4", d),
   G5: runStageG5,
-  G6: runStageG6Wrapper,
   G7: async (d) => enforceDeclaredOutcome(await runG7Skills(buildDirectCtx(d)), d),
   G8: (d) => dispatchPolicyGate("G8", d),
   G9: (d) => dispatchPolicyGate("G9", d),
@@ -1212,9 +1176,36 @@ const STAGE_HANDLERS: Record<string, (d: GateDispatchContext) => Promise<Receipt
   G12: (d) => enforceDeclaredOutcome(runG12Wiki(buildDirectCtx(d)), d),
 };
 
+function isPlannedGate(gate: string): gate is keyof GateScopePlan {
+  return Object.hasOwn(PLANNED_HANDLERS, gate);
+}
+
+/** An eligible planned scope with a cached pass is not run again; the result's `cached` names the pass it reused. */
+function cachedPassResult(
+  gate: keyof GateScopePlan,
+  scope: GateScopePlan[keyof GateScopePlan] | undefined,
+  cachedPasses: CachedPassLookup | undefined,
+): ReceiptResultInput | undefined {
+  const cached = scope?.cache === "eligible" ? cachedPasses?.lookup(gate, scope) : undefined;
+  return cached && { gate, status: "pass", cached };
+}
+
+async function runPlannedGate<G extends keyof GateScopePlan>(
+  gate: G,
+  d: GateDispatchContext,
+): Promise<ReceiptResultInput> {
+  const scope = d.scopes?.[gate];
+  const result = cachedPassResult(gate, scope, d.options.cachedPasses) ?? (await PLANNED_HANDLERS[gate](d, scope));
+  return scope ? withScope(result, scope) : result;
+}
+
+/** G6 is unplanned: its handler records the scope of the mutation lane that ran. */
 async function dispatchSingleGate(gate: string, d: GateDispatchContext): Promise<ReceiptResultInput> {
-  if (Object.hasOwn(STAGE_HANDLERS, gate)) return STAGE_HANDLERS[gate](d);
-  return { gate, status: "fail", kind: "policy-refusal", reason: `unsupported gate ${gate}` };
+  if (gate === "G6") return runStageG6Wrapper(d);
+  if (!isPlannedGate(gate)) {
+    return { gate, status: "fail", kind: "policy-refusal", reason: `unsupported gate ${gate}` };
+  }
+  return runPlannedGate(gate, d);
 }
 
 export function buildExecutionIdentity(
@@ -1582,7 +1573,9 @@ function finalizeStageOutcome(
     results.push({ gate: meta.stage, status: "fail", kind: "incomplete-report", reason: accounting.errors.join("; ") });
   }
   const { verdict, code } = computeVerdict(results, inputIntegrity, meta);
-  const stdoutLines = results.filter((r) => r.status !== "fail").map((r) => `${r.gate}: ${r.status}`);
+  const stdoutLines = results
+    .filter((r) => r.status !== "fail")
+    .map((r) => `${r.gate}: ${r.status}${r.cached ? ` (cached pass, ${r.cached.tier})` : ""}`);
   const stderrLines = results.filter((r) => r.status === "fail").map((r) => r.reason ?? `${r.gate}: fail`);
   if (inputIntegrity.status === "fail") stderrLines.push(inputIntegrity.reason);
   return {
@@ -1754,6 +1747,16 @@ async function executePreparedStage(params: {
     changedFiles: trees.changedFiles,
     baselinePct: baseRatchet.baselinePct,
     baseBroadProfile: baseRatchet.broadProfile,
+    ...(options.affectedModel
+      ? {
+          scopes: planGateScopes(options.affectedModel, {
+            fullTestArgv: stageTestArgv(options),
+            fullTypecheckArgvs: configuredTypecheck(options),
+            criticalCases: criticalCaseRuns(scanRoot, options.affectedModel),
+            duplicationCorpus: preflight.policy.duplication.corpus,
+          }),
+        }
+      : {}),
     unarmed: [],
     tempDirs,
   };

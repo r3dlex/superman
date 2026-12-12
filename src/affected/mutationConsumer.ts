@@ -30,6 +30,8 @@ export type MutationConsumerOptions = {
   addedLinesByFile?: Record<string, number[]>;
   sourceByFile?: Record<string, string>;
   functionNarrowingProof?: { proved: boolean; reason?: string };
+  /** Why the caller already measures the whole scope (G6's ratchet tightening); it broadens like a force-full trigger. */
+  broadenedBy?: "ratchet-tightening";
 };
 
 export type MutationChangeSelection = {
@@ -130,6 +132,7 @@ const FORCE_FULL_BROADEN_REASON: Partial<Record<ForceFullGroup, string>> = {
   "provider-global": "policy-change",
   "configured-force-full": "policy-change",
   "unknown-ownership": "unknown-impact",
+  unclaimed: "unknown-impact",
   "shallow-clone": "unknown-impact",
   "provider-error": "unknown-impact",
   "safety-ledger": "unknown-impact",
@@ -294,7 +297,7 @@ function resolveSelectors(
 
 /** Projects the shared `AffectedReceiptBlock` into G6's fresh mutation scope without recomputing git diffs. */
 export function selectMutationFromChangeModel(
-  model: AffectedReceiptBlock,
+  model: Pick<AffectedReceiptBlock, "changedFiles" | "forceFull">,
   options: MutationConsumerOptions,
 ): MutationChangeSelection {
   const population = computePopulation(options);
@@ -311,6 +314,7 @@ export function selectMutationFromChangeModel(
     acc.broadenedReasons.add(reason);
     acc.selectionReasons.add(`change-model force-full (${trigger.group}: ${trigger.reason})`);
   }
+  if (options.broadenedBy) acc.broadenedReasons.add(options.broadenedBy);
   for (const touch of expandChangedPaths(model.changedFiles)) applyTouch(touch.path, options, acc);
 
   const broadened = acc.broadenedReasons.size > 0;

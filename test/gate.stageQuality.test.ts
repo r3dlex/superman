@@ -507,13 +507,17 @@ function makeFixtureRepo(options?: {
     ],
     [
       ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
-      {
-        status: 0,
-        stdout: options?.strykerDryRunOmitCount
-          ? "Done\n"
-          : options?.slowLaneRequired
-            ? "Instrumented 1 source file(s) with 42 mutant(s)\n"
-            : "Instrumented 1 source file(s) with 1 mutant(s)\n",
+      ({ args }) => {
+        // One mutant per measured file, as the run below reports, so the measured count matches the dry run
+        const files = new Set(args[args.indexOf("--mutate") + 1].split(",").map((s) => s.split(":")[0]));
+        return {
+          status: 0,
+          stdout: options?.strykerDryRunOmitCount
+            ? "Done\n"
+            : options?.slowLaneRequired
+              ? "Instrumented 1 source file(s) with 42 mutant(s)\n"
+              : `Instrumented ${files.size} source file(s) with ${files.size} mutant(s)\n`,
+        };
       },
     ],
     [
@@ -3576,7 +3580,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
   });
 
   test("verifies G6 callbacks, executionIdentity boundaries, and finalizeStageOutcome fields", async () => {
-    // 1. G6 readUnifiedDiff range selector, non-broadened changedFiles filter, and base snapshot materialization + cleanup
+    // 1. G6 whole enclosing file without a narrowing proof (ticket 13), non-broadened changedFiles filter, and base snapshot materialization + cleanup
     const twoFnSrc = [
       "export function add(a: number, b: number): number {",
       "  return a + b + 1;",
@@ -3634,7 +3638,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(g6Res.quality).toMatchObject({
       broadened: false,
       broadenedReasons: [],
-      existingSelectors: ["src/feature.ts:1:1-3:2"],
+      existingSelectors: ["src/feature.ts"],
     });
     expect(strykerMutates).toEqual(["src/feature.ts", "src/feature.ts"]);
     expect(strykerCwds).toHaveLength(2);

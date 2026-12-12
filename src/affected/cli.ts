@@ -3,6 +3,7 @@
  * (spec §5.2, §5.7). Emits the exact same `AffectedReceiptBlock` written to
  * gate receipts.
  */
+import { typecheckArgvs } from "../config.ts";
 import type { ExecHost } from "../exec.ts";
 import { line } from "../line.ts";
 import { sorted } from "../receipt.ts";
@@ -83,7 +84,8 @@ function formatHumanSummary(model: AffectedReceiptBlock): string {
     for (const reason of target.reasons) lines.push(`    reason: ${reason}`);
   }
   if (model.typecheckFallback) {
-    lines.push(`typecheckFallback: ${model.typecheckFallback.command.join(" ")} (${model.typecheckFallback.reason})`);
+    const commands = typecheckArgvs(model.typecheckFallback.command).map((argv) => argv.join(" "));
+    lines.push(`typecheckFallback: ${commands.join("; ")} (${model.typecheckFallback.reason})`);
   }
   return `${lines.join("\n")}\n`;
 }

@@ -386,7 +386,7 @@ function resolveTypecheckFallback(params: {
   unavailableReasons: readonly string[];
 }): TypecheckFallbackRecord | null {
   const { forceFull, config, diff, verifiedTypecheckClaimed, declaredAssets, unavailableReasons } = params;
-  const fullCmd = [...config.gates.typecheck];
+  const fullCmd = config.gates.typecheck;
   if (forceFull) {
     return { reason: forceFull.reason, command: fullCmd };
   }
