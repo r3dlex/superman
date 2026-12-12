@@ -437,31 +437,42 @@ async function confirmMissingWithTypecheck(
   missingSymbols: readonly { path: string; symbol: string }[],
   unloadedModules: readonly { path: string; specifier: string }[],
 ): Promise<string | undefined> {
-  const configured = typecheckArgvs(ctx.config.gates.typecheck)[0] as string[];
-  if (!configured.length) {
+  if (!ctx.config.gates.typecheck.length) {
     return "G9: missing symbol or module compiler evidence unavailable";
   }
-  const typecheckArgv = configured.includes("--pretty") ? [...configured] : [...configured, "--pretty", "false"];
+  const typecheck = typecheckArgvs(ctx.config.gates.typecheck).map((argv) =>
+    argv.includes("--pretty") ? argv : [...argv, "--pretty", "false"],
+  );
+  // Each configured command compiles its own project; a list's commands together are the full typecheck.
   const compile = (cwd: string) =>
-    runOwned(
-      typecheckArgv,
-      {
-        cwd,
-        env: runnerEnv(cwd, ctx.temporary, ctx.env),
-        timeoutMs: Math.min(ctx.timeoutMs, TYPECHECK_TIMEOUT_MS),
-        maxBytes: MAX_REPLAY_BYTES,
-        killSignal: "SIGKILL",
-      },
-      ctx.host,
+    Promise.all(
+      typecheck.map((argv) =>
+        runOwned(
+          argv,
+          {
+            cwd,
+            env: runnerEnv(cwd, ctx.temporary, ctx.env),
+            timeoutMs: Math.min(ctx.timeoutMs, TYPECHECK_TIMEOUT_MS),
+            maxBytes: MAX_REPLAY_BYTES,
+            killSignal: "SIGKILL",
+          },
+          ctx.host,
+        ),
+      ),
     );
   const [baseTypes, candidateTypes] = await Promise.all([compile(ctx.basePath), compile(ctx.candidatePath)]);
-  const baseFailed = baseTypes.status !== 2 || Boolean(baseTypes.stderr.trim()) || !baseTypes.stdout.trim();
-  const candFailed =
-    candidateTypes.status !== 0 || Boolean(candidateTypes.stderr.trim()) || Boolean(candidateTypes.stdout.trim());
+  const baseErrors = baseTypes.filter((types) => types.status !== 0);
+  const baseFailed =
+    baseErrors.length === 0 ||
+    baseErrors.some((types) => types.status !== 2 || !types.stdout.trim()) ||
+    baseTypes.some((types) => Boolean(types.stderr.trim()));
+  const candFailed = candidateTypes.some(
+    (types) => types.status !== 0 || Boolean(types.stderr.trim()) || Boolean(types.stdout.trim()),
+  );
   if (baseFailed || candFailed) {
     return "G9: missing symbol or module compiler evidence unavailable or candidate compilation failed";
   }
-  const lines = baseTypes.stdout.trim().split(/\r?\n/u);
+  const lines = baseErrors.flatMap((types) => types.stdout.trim().split(/\r?\n/u));
   return checkTypeDiagnostics(ctx, lines, missingSymbols, unloadedModules)
     ? undefined
     : "G9: failure is not a compiler-confirmed missing product symbol or module";
