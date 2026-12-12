@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { gitIn } from "./support/affectedEnv.ts";
@@ -288,6 +288,30 @@ describe("change-aware gate scopes (ticket 13)", () => {
       },
       critical: { mode: "full", cache: "never", targets: [], argvs: [] },
     });
+  });
+
+  test("AC 9: every critical case the bootstrap policy declares runs fresh beside an empty ordinary selection", async () => {
+    const declared = readFileSync(new URL("../.superman/ci/bootstrap.json", import.meta.url), "utf8");
+    const cases = (JSON.parse(declared) as { quality: { mutation: { critical: { id: string; case: string }[] } } })
+      .quality.mutation.critical;
+    expect(cases).toHaveLength(8);
+    const repo = twoTargetRepo({
+      ".superman/ci/bootstrap.json": declared,
+      ".superman/deno-bootstrap/critical/vitest.config.mjs": "export default {};\n",
+    });
+    commitChange(repo.cwd, { "docs/notes.md": "# notes v2\n" });
+
+    const docsOnly = await runGate(repo, ["pre-pr", "--affected", "--gate", "G2"]);
+
+    expect(docsOnly.code, docsOnly.stderr).toBe(0);
+    expect(scopeOf(docsOnly, "G2")).toMatchObject({
+      tests: { mode: "affected", targets: [], argvs: [] },
+      critical: { mode: "full", cache: "never", targets: cases.map((entry) => entry.id).sort() },
+    });
+    const criticalRuns = docsOnly.recorded.filter((argv) =>
+      argv.startsWith("pnpm exec vitest run --config .superman/deno-bootstrap/critical/vitest.config.mjs --no-cache"),
+    );
+    expect(criticalRuns.map((argv) => argv.split(" ").at(-1)).sort()).toEqual(cases.map((entry) => entry.case).sort());
   });
 
   test("AC 4/5: G1 keeps the full Archgate check under --affected, and a report that evaluated zero rules blocks instead of passing", async () => {
