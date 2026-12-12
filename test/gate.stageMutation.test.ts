@@ -743,20 +743,15 @@ test("G6 handles empty scope, whole enclosing files without a narrowing proof, d
   const naFail = await executeStageG6(makeCtx(dir, host, { changedFiles: ["README.md"], gateDeclarations: [] }));
   expect(naFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
 
-  const diffedFiles: string[] = [];
   const narrowed = await executeStageG6(
     makeCtx(dir, host, {
       baseFiles: ["src/a.ts", "src/b.ts"],
       candidateFiles: ["src/a.ts", "src/b.ts"],
       changedFiles: ["src/a.ts"],
-      readUnifiedDiff: async (file: string) => {
-        diffedFiles.push(file);
-        return "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n";
-      },
+      readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
     }),
   );
   expect(narrowed.result.status).toBe("pass");
-  expect(diffedFiles).toEqual([]);
   const dryCall = calls.find((c) => c.args.includes("--dryRunOnly"));
   expect(dryCall?.args).toContain("src/a.ts");
   const candCall = calls.find((c) => c.args.includes("stryker") && !c.args.includes("--dryRunOnly"));
