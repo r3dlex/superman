@@ -84,6 +84,15 @@ describe("execution profiles: canonical hash and parsing", () => {
     expect(
       parseExecutionProfiles({ version: 1, profiles: [{ ...valid, access: { tokenPermission: "write" } }] }),
     ).toBeUndefined();
+    expect(parseExecutionProfiles({ version: 1, profiles: [{ ...valid, approvedRunners: [] }] })).toBeUndefined();
+    expect(parseExecutionProfiles({ version: 1, profiles: [{ ...valid, jobs: [] }] })).toBeUndefined();
+    expect(parseExecutionProfiles({ version: 1, profiles: [{ ...valid, runsOn: [] }] })).toBeUndefined();
+    expect(parseExecutionProfiles({ version: 1, profiles: [{ ...valid, platform: "windows-x64" }] })).toBeUndefined();
+    expect(parseExecutionProfiles({ version: 1, profiles: [{ ...valid, os: "macos" }] })).toBeUndefined();
+    expect(parseExecutionProfiles({ version: 1, profiles: [{ ...valid, arch: "arm64" }] })).toBeUndefined();
+    expect(
+      parseExecutionProfiles({ version: 1, profiles: [{ ...valid, profileHash: "0".repeat(64) }] }),
+    ).toBeUndefined();
   });
 
   test("loadExecutionProfiles reads the checkout file and tolerates absence", () => {

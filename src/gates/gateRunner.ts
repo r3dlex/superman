@@ -24,6 +24,7 @@ import {
 } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { isRegularFileMode, lsTreeEntries, type TreeObjectEntry } from "./effectiveConfig.ts";
+import { loadExecutionProfiles } from "./executionProfiles.ts";
 import { type CachedPassLookup, freshPolicyScope, withScope } from "./gateScopes.ts";
 import { validatePolicyInventories } from "./inventories.ts";
 import { type BranchClassification, classifyBranch, evaluatePathPolicy, type PathPolicyResult } from "./pathPolicy.ts";
@@ -696,7 +697,7 @@ async function evaluateRequestedGate(
         satisfiesFullBar: false,
         feedback: "scoped",
         verdict: hasFail ? "fail" : "partial-feedback",
-        executionIdentity: buildExecutionIdentity("ci", identity.evaluatedSha, leg, env),
+        executionIdentity: buildExecutionIdentity("ci", identity.evaluatedSha, leg, env, loadExecutionProfiles(root)),
         runtimeIdentity: buildRuntimeIdentity({ scanRoot: root, nodeHost }),
       };
     }

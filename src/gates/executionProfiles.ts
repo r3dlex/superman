@@ -76,6 +76,13 @@ function parseApprovedRunners(raw: unknown): ApprovedRunner[] | undefined {
   return out;
 }
 
+/** The native platforms a profile may declare, with the os/arch each implies. */
+const NATIVE_PLATFORM_SPECS: Record<string, { os: "macos" | "linux"; arch: "arm64" | "x64" }> = {
+  "macos-arm64": { os: "macos", arch: "arm64" },
+  "linux-x64": { os: "linux", arch: "x64" },
+  "linux-arm64": { os: "linux", arch: "arm64" },
+};
+
 /** Returns the valid profiles of a version-1 file, or `undefined` when the envelope is invalid. */
 export function parseExecutionProfiles(raw: unknown): ExecutionProfile[] | undefined {
   const doc = asObject(raw);
@@ -86,6 +93,7 @@ export function parseExecutionProfiles(raw: unknown): ExecutionProfile[] | undef
     if (!obj) return undefined;
     const id = nonEmptyText(obj.id);
     const platform = nonEmptyText(obj.platform);
+    const spec = platform ? NATIVE_PLATFORM_SPECS[platform] : undefined;
     const runnerGroup = nonEmptyText(obj.runnerGroup);
     const trustProfile = nonEmptyText(obj.trustProfile);
     const environmentKind: "existing-image" | "existing-native" | undefined =
@@ -113,17 +121,23 @@ export function parseExecutionProfiles(raw: unknown): ExecutionProfile[] | undef
     if (
       !id ||
       !platform ||
+      !spec ||
       !runnerGroup ||
       !trustProfile ||
       !environmentKind ||
       !jobs ||
+      jobs.length === 0 ||
       !os ||
       !arch ||
+      os !== spec.os ||
+      arch !== spec.arch ||
       !runsOn ||
+      runsOn.length === 0 ||
       !Number.isSafeInteger(obj.runnerGroupId) ||
       (obj.runnerGroupId as number) < 1 ||
       !profileHash ||
       !approvedRunners ||
+      approvedRunners.length === 0 ||
       !accessOk
     ) {
       return undefined;
@@ -134,7 +148,7 @@ export function parseExecutionProfiles(raw: unknown): ExecutionProfile[] | undef
       runnerGroup,
       runsOn,
       trustProfile,
-      available: obj.available === true,
+      available: obj.available !== false,
       environmentKind,
       jobs,
       os,
@@ -146,8 +160,8 @@ export function parseExecutionProfiles(raw: unknown): ExecutionProfile[] | undef
         persistedCredentials: false as const,
         privilegedSecrets: false as const,
       },
-      profileHash,
     };
+    let full: Omit<ExecutionProfile, "profileHash">;
     if (environmentKind === "existing-image") {
       const imageDigest = nonEmptyText(obj.imageDigest);
       const imageProvenance = nonEmptyText(obj.imageProvenance);
@@ -159,21 +173,25 @@ export function parseExecutionProfiles(raw: unknown): ExecutionProfile[] | undef
       ) {
         return undefined;
       }
-      profiles.push({ ...base, imageDigest, imageProvenance });
-      continue;
+      full = { ...base, imageDigest, imageProvenance };
+    } else {
+      const inv = asObject(obj.nativeInventory);
+      if (!inv || !nonEmptyText(inv.host) || !nonEmptyText(inv.runnerVersion) || !nonEmptyText(inv.recordedAt)) {
+        return undefined;
+      }
+      full = {
+        ...base,
+        nativeInventory: {
+          recordedAt: inv.recordedAt as string,
+          host: inv.host as string,
+          runnerVersion: inv.runnerVersion as string,
+        },
+      };
     }
-    const inv = asObject(obj.nativeInventory);
-    if (!inv || !nonEmptyText(inv.host) || !nonEmptyText(inv.runnerVersion) || !nonEmptyText(inv.recordedAt)) {
-      return undefined;
-    }
-    profiles.push({
-      ...base,
-      nativeInventory: {
-        recordedAt: inv.recordedAt as string,
-        host: inv.host as string,
-        runnerVersion: inv.runnerVersion as string,
-      },
-    });
+    // The stored hash binds the profile's declared content: recompute the canonical JSON
+    // (keys sorted, profileHash omitted) and refuse any mismatch (fail closed).
+    if (canonicalProfileHash(full) !== profileHash) return undefined;
+    profiles.push({ ...full, profileHash });
   }
   return profiles;
 }
