@@ -60,22 +60,22 @@ type CargoMetadata = {
 };
 
 /**
- * A member target whose inputs cargo metadata cannot show forces full
- * selection: a build script may read any file or environment input, and so
- * may a proc macro's expansion.
+ * Member target kinds whose inputs cargo metadata cannot show: a build script
+ * may read any file or environment input, and so may a proc macro's expansion.
  */
-function memberTargetTriggers(
-  pkg: CargoPackage,
-  workspaceRoot: string,
-  kind: string,
-  what: string,
-): ProviderForceFullTrigger[] {
-  return pkg.targets
-    .filter((target) => target.kind.includes(kind))
-    .map((target) => ({
+const OPAQUE_MEMBER_TARGETS: readonly { kind: string; what: string }[] = [
+  { kind: "custom-build", what: "has a build script, whose inputs cargo metadata does not show" },
+  { kind: "proc-macro", what: "is a proc macro, whose expansion may read inputs cargo metadata does not show" },
+];
+
+/** A member target of an opaque kind forces full selection. */
+function memberTargetTriggers(pkg: CargoPackage, workspaceRoot: string): ProviderForceFullTrigger[] {
+  return pkg.targets.flatMap((target) =>
+    OPAQUE_MEMBER_TARGETS.filter((opaque) => target.kind.includes(opaque.kind)).map((opaque) => ({
       file: posix.relative(workspaceRoot, target.src_path),
-      reason: `workspace member ${pkg.name} ${what}`,
-    }));
+      reason: `workspace member ${pkg.name} ${opaque.what}`,
+    })),
+  );
 }
 
 /** The crates.io source id cargo metadata reports for every crates.io package. */
@@ -126,20 +126,7 @@ function parseCargoGraph(stdout: string): CargoGraph {
     nodes: new Map(metadata.resolve.nodes.map((node) => [node.id, node])),
     dependents,
     triggers: [
-      ...members.flatMap((pkg) => [
-        ...memberTargetTriggers(
-          pkg,
-          metadata.workspace_root,
-          "custom-build",
-          "has a build script, whose inputs cargo metadata does not show",
-        ),
-        ...memberTargetTriggers(
-          pkg,
-          metadata.workspace_root,
-          "proc-macro",
-          "is a proc macro, whose expansion may read inputs cargo metadata does not show",
-        ),
-      ]),
+      ...members.flatMap((pkg) => memberTargetTriggers(pkg, metadata.workspace_root)),
       ...metadata.packages
         .filter((pkg) => !metadata.workspace_members.includes(pkg.id))
         .flatMap(dependencyMacroTriggers),
