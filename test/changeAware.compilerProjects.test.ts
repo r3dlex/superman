@@ -1,4 +1,7 @@
-import { describe, expect, test } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterAll, describe, expect, test } from "vitest";
 import { evaluateChangeModel } from "../src/affected/model.ts";
 import type { AffectedReceiptBlock } from "../src/affected/types.ts";
 import { affectedConfig, BUILD_TYPECHECK, memoryDiff, solutionTsconfig } from "./support/changeModel.ts";
@@ -48,12 +51,18 @@ async function modelFor(
   overrides: Record<string, string> = {},
   projects: Record<string, unknown>[] = PROJECTS,
   typecheck: string[] = BUILD_TYPECHECK,
+  root = "/repo",
 ): Promise<AffectedReceiptBlock> {
   const config = affectedConfig({ typecheck: { mode: "verified-projects", projects }, globs: GLOBS });
   config.gates.typecheck = typecheck;
   const diff = memoryDiff([{ path: changedPath, status: "M" }], { ...TREE, ...overrides });
-  return evaluateChangeModel({ root: "/repo", config, diff });
+  return evaluateChangeModel({ root, config, diff });
 }
+
+const workingTrees: string[] = [];
+afterAll(() => {
+  for (const dir of workingTrees) rmSync(dir, { recursive: true, force: true });
+});
 
 function typecheckArgvs(model: AffectedReceiptBlock): string[][] {
   return model.targets.flatMap((target) => (target.commands.typecheck ? [target.commands.typecheck] : []));
@@ -415,7 +424,7 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
       });
       expect(typecheckArgvs(model), source).toEqual([]);
       expect(model.typecheckFallback?.reason).toBe(
-        `${GLOB_UNAVAILABLE}; compiler project app references core, whose declarations beside its sources include tracked ${declaration}; stale generated declarations are not proof`,
+        `${GLOB_UNAVAILABLE}; compiler project app references core, whose outputs beside its sources include tracked ${declaration}; stale generated declarations are not proof`,
       );
     }
 
@@ -426,6 +435,49 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
       "packages/util/src/u.d.ts": "export declare const u: number;\n",
     });
     expect(unreferenced.typecheckFallback).toBeNull();
+  });
+
+  test("outputs an earlier build of a referenced project left in the working tree, untracked or ignored, are stale declarations a narrowed compile reads, so the full typecheck runs", async () => {
+    // tsrs 0.20.1: `tsrs --noEmit -p packages/app/tsconfig.json` reads core's emitted dist/a.d.ts in place of
+    // core's source (TS6305 when it is missing), and passes against a stale one after core's API changed
+    const root = mkdtempSync(join(tmpdir(), "superman-compiler-outputs-"));
+    workingTrees.push(root);
+    const coreOutDir = {
+      "packages/core/tsconfig.json": `${JSON.stringify({ compilerOptions: { composite: true, outDir: "dist" }, include: ["src/**/*.ts"] })}\n`,
+    };
+    const withWorkingTree = async (present: string[]) => {
+      rmSync(root, { recursive: true, force: true });
+      for (const path of present) {
+        mkdirSync(dirname(join(root, path)), { recursive: true });
+        writeFileSync(join(root, path), "x\n");
+      }
+      return modelFor("packages/core/src/a.ts", coreOutDir, PROJECTS, BUILD_TYPECHECK, root);
+    };
+
+    const noOutputs = await withWorkingTree([
+      "packages/core/src/a.ts",
+      "packages/core/src/env.d.ts",
+      "packages/core/src/notes.md",
+      "packages/util/src/u.d.ts",
+      "packages/util/tsconfig.tsbuildinfo",
+    ]);
+    expect(noOutputs.typecheckFallback).toBeNull();
+
+    const outputs: [string, string][] = [
+      ["packages/core/dist/a.d.ts", "whose outDir packages/core/dist holds working-tree outputs"],
+      ["packages/core/src/a.d.ts", "whose outputs beside its sources include working-tree packages/core/src/a.d.ts"],
+      [
+        "packages/core/tsconfig.tsbuildinfo",
+        "whose outputs beside its sources include working-tree packages/core/tsconfig.tsbuildinfo",
+      ],
+    ];
+    for (const [output, why] of outputs) {
+      const model = await withWorkingTree([output]);
+      expect(typecheckArgvs(model), output).toEqual([]);
+      expect(model.typecheckFallback?.reason).toBe(
+        `${GLOB_UNAVAILABLE}; compiler project app references core, ${why}; stale generated declarations are not proof`,
+      );
+    }
   });
 
   test("two projects naming the same tsconfig make its references ambiguous, so the full typecheck runs", async () => {

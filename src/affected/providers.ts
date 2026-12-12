@@ -353,6 +353,7 @@ async function evaluateVerifiedProjects(input: AffectedProviderInput): Promise<P
     candidateFiles: input.repo.candidateFiles,
     typecheck: input.repo.config.gates.typecheck,
     readConfig: (path) => input.repo.readBlob(input.head, path),
+    root: input.repo.root,
   });
   if (!evidence.ok) return unavailableProjects(evidence.reason);
   const allFiles = [...new Set([...input.repo.baseFiles, ...input.repo.candidateFiles, ...touches.map((t) => t.path)])];

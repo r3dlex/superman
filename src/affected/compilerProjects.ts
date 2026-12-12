@@ -4,7 +4,8 @@
  * project's own compiler config before its argv may narrow G2's typecheck.
  * Every check returns the reason it refuses narrowing, or undefined.
  */
-import { posix } from "node:path";
+import { readdirSync } from "node:fs";
+import { join, posix } from "node:path";
 import type { AffectedTypecheckProject } from "../config.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject } from "../json.ts";
@@ -119,34 +120,81 @@ function ambientRefusal(loaded: LoadedProject): Refusal {
   );
 }
 
-/** Tracked declarations a referenced project emits are stale outputs, not evidence of its current API. */
+/** Where a project's own config chain sends its emitted files. */
+function outputDirs(target: LoadedProject): { option: string; dir: string }[] {
+  return target.chain.flatMap((file) => {
+    const options = asObject(file.config.compilerOptions) ?? {};
+    return OUTPUT_OPTIONS.flatMap((option) => {
+      const value = options[option];
+      return typeof value === "string"
+        ? [{ option, dir: posix.normalize(posix.join(posix.dirname(file.path), value)) }]
+        : [];
+    });
+  });
+}
+
+/** The entries of each directory in the working tree; a directory that is not there lists none. */
+function workingTreeEntries(root: string, dirs: readonly string[]): string[] {
+  return [...new Set(dirs)].flatMap((dir) => {
+    try {
+      return readdirSync(join(root, dir)).map((name) => `${dir}/${name}`);
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** One listing of a referenced project's files: those searched for its output directories, and those beside its sources. */
+type OutputListing = { label: string; outputs: readonly string[]; besideSources: readonly string[] };
+
+function outputRefusal(
+  edge: string,
+  target: LoadedProject,
+  listing: OutputListing,
+  candidateFiles: readonly string[],
+): Refusal {
+  for (const { option, dir } of outputDirs(target)) {
+    if (listing.outputs.some((file) => file.startsWith(`${dir}/`))) {
+      return `${edge}, whose ${option} ${dir} holds ${listing.label} outputs; stale generated declarations are not proof`;
+    }
+  }
+  const beside = listing.besideSources.find(
+    (file) =>
+      file.endsWith(".tsbuildinfo") ||
+      (file.endsWith(".d.ts") && [".ts", ".tsx"].some((ext) => candidateFiles.includes(`${file.slice(0, -5)}${ext}`))),
+  );
+  return (
+    beside &&
+    `${edge}, whose outputs beside its sources include ${listing.label} ${beside}; stale generated declarations are not proof`
+  );
+}
+
+/**
+ * A referenced project's emitted declarations and build info are stale outputs, not evidence of its current
+ * API: a narrowed `-p` compile reads them in place of the project's sources. Tracked ones are checked, then
+ * those an earlier build left in the working tree, untracked or ignored.
+ */
 function staleOutputRefusal(
   referrer: LoadedProject,
   target: LoadedProject,
   candidateFiles: readonly string[],
+  root: string,
 ): Refusal {
   const edge = `compiler project ${referrer.project.id} references ${target.project.id}`;
-  for (const file of target.chain) {
-    const options = asObject(file.config.compilerOptions) ?? {};
-    for (const option of OUTPUT_OPTIONS) {
-      const value = options[option];
-      if (typeof value !== "string") continue;
-      const dir = posix.normalize(posix.join(posix.dirname(file.path), value));
-      if (candidateFiles.some((tracked) => tracked.startsWith(`${dir}/`))) {
-        return `${edge}, whose ${option} ${dir} holds tracked outputs; stale generated declarations are not proof`;
-      }
-    }
-  }
   const sourceDir = posix.dirname(target.path);
-  const beside = candidateFiles.find(
-    (tracked) =>
-      tracked.startsWith(`${sourceDir}/`) &&
-      tracked.endsWith(".d.ts") &&
-      [".ts", ".tsx"].some((ext) => candidateFiles.includes(`${tracked.slice(0, -5)}${ext}`)),
-  );
+  const inSource = candidateFiles.filter((file) => file.startsWith(`${sourceDir}/`));
+  const present = workingTreeEntries(root, [
+    ...outputDirs(target).map(({ dir }) => dir),
+    ...inSource.map((file) => posix.dirname(file)),
+  ]);
   return (
-    beside &&
-    `${edge}, whose declarations beside its sources include tracked ${beside}; stale generated declarations are not proof`
+    outputRefusal(
+      edge,
+      target,
+      { label: "tracked", outputs: candidateFiles, besideSources: inSource },
+      candidateFiles,
+    ) ??
+    outputRefusal(edge, target, { label: "working-tree", outputs: present, besideSources: present }, candidateFiles)
   );
 }
 
@@ -165,6 +213,7 @@ function referenceRefusal(
   loaded: LoadedProject,
   byPath: ReadonlyMap<string, LoadedProject>,
   candidateFiles: readonly string[],
+  root: string,
 ): Refusal {
   const declared = new Set(loaded.project.references ?? []);
   const evidenced = new Map<string, LoadedProject>();
@@ -182,7 +231,9 @@ function referenceRefusal(
   if (missing) {
     return `compiler project ${loaded.project.id} declares reference ${missing}, but ${loaded.path} does not reference it`;
   }
-  return [...evidenced.values()].map((target) => staleOutputRefusal(loaded, target, candidateFiles)).find(Boolean);
+  return [...evidenced.values()]
+    .map((target) => staleOutputRefusal(loaded, target, candidateFiles, root))
+    .find(Boolean);
 }
 
 /**
@@ -236,6 +287,8 @@ export async function verifyCompilerProjects(params: {
   candidateFiles: readonly string[];
   typecheck: readonly string[];
   readConfig: ConfigReader;
+  /** The working tree a narrowed typecheck compiles in. */
+  root: string;
 }): Promise<Verdict> {
   const refusal = await firstRefusal(params);
   return refusal ? { ok: false, reason: refusal } : { ok: true };
@@ -254,7 +307,9 @@ async function firstRefusal(params: Parameters<typeof verifyCompilerProjects>[0]
   const projectRefusal = [...byPath.values()]
     .map(
       (loaded) =>
-        ambientRefusal(loaded) ?? referenceRefusal(loaded, byPath, params.candidateFiles) ?? compositeRefusal(loaded),
+        ambientRefusal(loaded) ??
+        referenceRefusal(loaded, byPath, params.candidateFiles, params.root) ??
+        compositeRefusal(loaded),
     )
     .find(Boolean);
   return projectRefusal ?? buildRefusal(params.typecheck, byPath, params.readConfig);
