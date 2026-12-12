@@ -115,6 +115,7 @@ describe("per-gate scope plan (ticket 13)", () => {
           "archgate check <files> drops rules whose inputs reach beyond their files globs (GEN-001 reads docs/adr/**); the full check runs",
       },
       G2: {
+        cache: "never",
         tests: {
           mode: "affected",
           cache: "eligible",

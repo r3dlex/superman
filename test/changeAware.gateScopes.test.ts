@@ -162,7 +162,7 @@ function approvedRepo(jscpdPct: number, files: Record<string, string>, report: R
 }
 
 describe("change-aware gate scopes (ticket 13)", () => {
-  test("AC 1: with two independent targets only the changed target's tests run, and the receipt lists the skipped target nowhere", async () => {
+  test("AC 1: with two independent targets only the changed target's tests run, G2 as a whole is never reused, and the receipt lists the skipped target nowhere", async () => {
     const repo = twoTargetRepo();
     commitChange(repo.cwd, { "packages/a/x.ts": "export const x = 2;\n" });
 
@@ -173,6 +173,7 @@ describe("change-aware gate scopes (ticket 13)", () => {
       expect.stringMatching(/^pnpm exec vitest run packages\/a --reporter=json --outputFile /u),
     ]);
     expect(scopeOf(run, "G2")).toMatchObject({
+      cache: "never",
       tests: {
         mode: "affected",
         cache: "eligible",

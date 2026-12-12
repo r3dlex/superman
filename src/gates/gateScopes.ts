@@ -32,7 +32,7 @@ export type G2Scopes = {
   denoCheck: FullScope;
   coverage: FullScope;
   /** G2 as a whole is never reused: its critical cases execute fresh. Per-target reuse is ticket 21's. */
-  cache?: undefined;
+  cache: "never";
 };
 
 /** A reused pass as spec §5.5 records it on the result: its cache key, tier and producing commit. */
@@ -197,6 +197,7 @@ export function planGateScopes(model: AffectedReceiptBlock, inputs: GateScopeInp
       "archgate check <files> drops rules whose inputs reach beyond their files globs (GEN-001 reads docs/adr/**); the full check runs",
     ),
     G2: {
+      cache: "never",
       tests: testScope(model, inputs),
       critical: {
         ...wholeCheck("critical-acceptance", "owner-governed critical cases run fresh outside affected selection"),
