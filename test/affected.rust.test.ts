@@ -461,19 +461,6 @@ describe("rust provider: the narrowed commands repeat the configured full cargo 
     ]);
   });
 
-  test("a feature flag or another subcommand in a full cargo test gate cannot be reproduced per crate: full selection", async () => {
-    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
-      gates: { test: ["cargo", "test", "--workspace", "--all-features"] },
-    });
-
-    expect(model.mode).toBe("full");
-    expect(model.forceFull?.triggers).toEqual([
-      gateTrigger(
-        "the configured full test command passes --all-features, which a per-crate cargo test cannot reproduce",
-      ),
-    ]);
-  });
-
   const unreproducible = "which a per-crate cargo check cannot reproduce";
   test.each([
     [["cargo", "clippy", "--workspace", "--all-targets"], `runs cargo clippy, ${unreproducible}`],
@@ -501,13 +488,15 @@ describe("rust provider: the narrowed commands repeat the configured full cargo 
   );
 
   test.each([
-    [["/opt/homebrew/bin/cargo", "test", "--workspace"], "runs /opt/homebrew/bin/cargo, not cargo"],
-    [["env", "RUSTFLAGS=-Dwarnings", "cargo", "test", "--workspace"], "runs env, not cargo"],
-    [["just", "test"], "runs just, not cargo"],
-    [["cargo", "nextest", "run", "--workspace"], "runs cargo nextest"],
+    [["/opt/homebrew/bin/cargo", "test", "--workspace"], "runs /opt/homebrew/bin/cargo, not cargo", []],
+    [["env", "RUSTFLAGS=-Dwarnings", "cargo", "test", "--workspace"], "runs env, not cargo", []],
+    [["just", "test"], "runs just, not cargo", []],
+    [["cargo", "nextest", "run", "--workspace"], "runs cargo nextest", []],
+    [["cargo", "test", "--workspace", "--all-features"], "passes --all-features", ["--all-features"]],
+    [["cargo", "test"], "builds the root package or the default members (no --workspace)", []],
   ])(
-    "a full test gate that is not a plain cargo test, %j, forces full selection; the receipt lists the plain per-crate argv",
-    async (gate, what) => {
+    "a full test gate that is not a plain cargo test --workspace, %j, forces full selection; the receipt lists the per-crate argv",
+    async (gate, what, carried) => {
       const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
         gates: { test: gate },
       });
@@ -516,7 +505,9 @@ describe("rust provider: the narrowed commands repeat the configured full cargo 
       expect(model.forceFull?.triggers).toEqual([
         gateTrigger(`the configured full test command ${what}, which a per-crate cargo test cannot reproduce`),
       ]);
-      expect(model.targets.map((target) => target.commands.test)).toEqual([["cargo", "test", "-p", "cli@0.1.0"]]);
+      expect(model.targets.map((target) => target.commands.test)).toEqual([
+        ["cargo", "test", "-p", "cli@0.1.0", ...carried],
+      ]);
     },
   );
 
@@ -531,19 +522,6 @@ describe("rust provider: the narrowed commands repeat the configured full cargo 
     expect(model.targets).toEqual([]);
     expect(model.providers).toEqual([
       { id: "rust", version: CARGO_VERSION_TEXT, precision: "package", confidence: "exact", status: "ok" },
-    ]);
-  });
-
-  test("a test gate without --workspace builds the root package or the default members: full selection", async () => {
-    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
-      gates: { test: ["cargo", "test"] },
-    });
-
-    expect(model.mode).toBe("full");
-    expect(model.forceFull?.triggers).toEqual([
-      gateTrigger(
-        "the configured full test command builds the root package or the default members (no --workspace), which a per-crate cargo test cannot reproduce",
-      ),
     ]);
   });
 
