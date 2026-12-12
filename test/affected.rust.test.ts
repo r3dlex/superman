@@ -9,8 +9,10 @@ import {
   BUILD_SCRIPT_METADATA,
   CORE_API_CLI_METADATA,
   CORE_API_CLI_NO_DEPS_METADATA,
-  FEATURES_METADATA,
+  DEV_FEATURES_METADATA,
+  MEMBER_FEATURES_METADATA,
   PROC_MACRO_METADATA,
+  REGISTRY_FEATURES_METADATA,
   SAME_NAME_METADATA,
   WORKSPACE_ROOT,
 } from "./fixtures/cargoMetadata.ts";
@@ -507,53 +509,136 @@ describe("rust provider: missing graph evidence forces all required targets (AC 
   });
 });
 
-describe("rust provider: member feature requests force full selection (AC 6)", () => {
-  const featureFiles = [
+/** The tracked files of a recorded workspace whose members are crates/<name> with a src/lib.rs. */
+function memberFiles(names: readonly string[]): string[] {
+  return [
     "Cargo.lock",
     "Cargo.toml",
-    "crates/api/Cargo.toml",
-    "crates/api/src/lib.rs",
-    "crates/cli/Cargo.toml",
-    "crates/cli/src/main.rs",
-    "crates/core/Cargo.toml",
-    "crates/core/src/lib.rs",
-    "vendor/extlib/Cargo.toml",
-    "vendor/extlib/src/lib.rs",
+    ...names.flatMap((name) => [`crates/${name}/Cargo.toml`, `crates/${name}/src/lib.rs`]),
   ];
+}
 
-  test("members requesting non-default features of another member force full tests and typecheck", async () => {
-    const model = await affectedFor(FEATURES_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
-      files: featureFiles,
+function featureTrigger(reason: string) {
+  return { group: "unknown-ownership", provider: "rust", reason };
+}
+
+function featuresDiffer(root: string, pkg: string, narrowed: string, workspace: string) {
+  return featureTrigger(
+    `the per-crate run of ${root} builds ${pkg} with features [${narrowed}], the workspace build with [${workspace}]`,
+  );
+}
+
+describe("rust provider: a crate narrows only on the workspace build's features (AC 4, AC 6)", () => {
+  const files = memberFiles(["core", "api", "cli", "lite", "web"]);
+
+  test("a core change: core alone lacks api's extra, lite turns core's defaults off, api, cli and web match", async () => {
+    const model = await affectedFor(MEMBER_FEATURES_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files,
     });
 
-    const api =
-      "workspace member api requests non-default features of member core, so per-crate commands cannot match the full run's feature unification";
-    const cli =
-      "workspace member cli requests non-default features of member core, so per-crate commands cannot match the full run's feature unification";
     expect(model.mode).toBe("full");
-    expect(model.forceFull).toEqual({
-      group: "unknown-ownership",
-      provider: "rust",
-      reason: api,
-      triggers: [
-        { group: "unknown-ownership", provider: "rust", reason: api },
-        { group: "unknown-ownership", provider: "rust", reason: cli },
-      ],
-    });
-    expect(model.typecheckFallback).toEqual({ reason: api, command: affectedTestConfig().gates.typecheck });
-    expect(model.targets.map((target) => target.id)).toEqual(["rust:api", "rust:cli", "rust:core"]);
+    expect(model.forceFull?.triggers).toEqual([
+      featuresDiffer("core@0.1.0", "core@0.1.0", "default, std", "default, extra, std"),
+      featuresDiffer("lite@0.1.0", "core@0.1.0", "", "default, extra, std"),
+    ]);
+    expect(model.typecheckFallback?.command).toEqual(affectedTestConfig().gates.typecheck);
+    expect(model.targets.map((target) => target.id)).toEqual([
+      "rust:api",
+      "rust:cli",
+      "rust:core",
+      "rust:lite",
+      "rust:web",
+    ]);
   });
 
-  test("a change no member claims leaves the workspace refusals out: an ignored docs change stays affected", async () => {
-    const model = await affectedFor(FEATURES_METADATA, [{ path: "docs/guide.md", status: "M" }], {
-      files: [...featureFiles, "docs/guide.md"],
+  test("a cli change narrows: through api and its own edge cli builds core exactly as the workspace does", async () => {
+    const model = await affectedFor(MEMBER_FEATURES_METADATA, [{ path: "crates/cli/src/lib.rs", status: "M" }], {
+      files,
     });
 
     expect(model.mode).toBe("affected");
     expect(model.forceFull).toBeNull();
-    expect(model.targets).toEqual([]);
-    expect(model.providers).toEqual([
-      { id: "rust", version: "superman 0.0.0", precision: "package", confidence: "exact", status: "ok" },
+    expect(model.targets.map((target) => target.id)).toEqual(["rust:cli"]);
+  });
+
+  test("head-only evidence suffices: a PR changes feature requests only through a manifest or the lockfile, which force full", async () => {
+    const model = await affectedFor(
+      MEMBER_FEATURES_METADATA,
+      [
+        { path: "Cargo.lock", status: "M" },
+        { path: "crates/web/Cargo.toml", status: "M" },
+        { path: "crates/web/src/lib.rs", status: "M" },
+      ],
+      { files },
+    );
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers.map((trigger) => [trigger.group, trigger.file])).toEqual([
+      ["lock-toolchain", "Cargo.lock"],
+      ["root-build", "crates/web/Cargo.toml"],
+    ]);
+  });
+});
+
+describe("rust provider: dev, build and conditional edges in the feature check (AC 6)", () => {
+  const files = memberFiles(["core", "check", "helper", "app", "tool", "bridge", "plat", "opt"]);
+
+  test("a crate's own dev-dependency requests count for its run: a check change narrows", async () => {
+    const model = await affectedFor(DEV_FEATURES_METADATA, [{ path: "crates/check/src/lib.rs", status: "M" }], {
+      files,
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => target.id)).toEqual(["rust:check"]);
+  });
+
+  test("another member's dev edge, a host-and-target package, a target-specific or an optional dependency force full", async () => {
+    const model = await affectedFor(
+      DEV_FEATURES_METADATA,
+      ["app", "tool", "plat", "opt"].map((name) => ({ path: `crates/${name}/src/lib.rs`, status: "M" as const })),
+      { files },
+    );
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      featuresDiffer("app@0.1.0", "core@0.1.0", "", "testing"),
+      featureTrigger(
+        "the per-crate run of helper@0.1.0 reaches plat@0.1.0, whose optional or target-specific dependencies this check cannot evaluate",
+      ),
+      featureTrigger(
+        "the per-crate run of opt@0.1.0 reaches opt@0.1.0, whose optional or target-specific dependencies this check cannot evaluate",
+      ),
+      featuresDiffer("plat@0.1.0", "core@0.1.0", "", "testing"),
+      featureTrigger(
+        "the per-crate run of plat@0.1.0 reaches plat@0.1.0, whose optional or target-specific dependencies this check cannot evaluate",
+      ),
+      featureTrigger(
+        "the per-crate run of tool@0.1.0 builds core@0.1.0 for both the host and the target, which this check cannot evaluate",
+      ),
+    ]);
+  });
+});
+
+describe("rust provider: crates.io packages in the feature check (AC 6)", () => {
+  const files = memberFiles(["gen", "span"]);
+
+  test("span requests what the workspace enables on proc-macro2, so a span change narrows", async () => {
+    const model = await affectedFor(REGISTRY_FEATURES_METADATA, [{ path: "crates/span/src/lib.rs", status: "M" }], {
+      files,
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => target.id)).toEqual(["rust:span"]);
+  });
+
+  test("gen reaches proc-macro2 only through quote's proc-macro feature, so a gen change forces full", async () => {
+    const model = await affectedFor(REGISTRY_FEATURES_METADATA, [{ path: "crates/gen/src/lib.rs", status: "M" }], {
+      files,
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      featuresDiffer("gen@0.1.0", "proc-macro2@1.0.107", "proc-macro", "default, proc-macro, span-locations"),
     ]);
   });
 });
@@ -612,6 +697,40 @@ describe("rust provider: proc macros force full selection unless reviewed input-
     expect(model.mode).toBe("full");
     expect(model.forceFull?.triggers).toEqual([offList("async-trait@0.1.89"), memberMacro]);
     expect(model.targets.map((target) => target.id)).toEqual(["rust:other"]);
+  });
+
+  test("a change no member claims leaves the workspace-wide force-full triggers out: an ignored docs change stays affected", async () => {
+    const model = await affectedFor(PROC_MACRO_METADATA, [{ path: "docs/guide.md", status: "M" }], {
+      files: [...procMacroFiles, "docs/guide.md"],
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.forceFull).toBeNull();
+    expect(model.targets).toEqual([]);
+    expect(model.providers).toEqual([
+      { id: "rust", version: "superman 0.0.0", precision: "package", confidence: "exact", status: "ok" },
+    ]);
+  });
+
+  test("an allow-listed macro in a crate's closure still stops the feature check: cargo builds a proc macro's dependencies for the host", async () => {
+    const model = await affectedFor(PROC_MACRO_METADATA, [{ path: "crates/errs/src/lib.rs", status: "M" }], {
+      files: procMacroFiles,
+    });
+
+    const run = "the per-crate run of errs@0.1.0";
+    expect(model.forceFull?.triggers).toEqual([
+      offList("async-trait@0.1.89"),
+      featureTrigger(
+        `${run} builds syn@2.0.118 with features [clone-impls, default, derive, parsing, printing, proc-macro], the workspace build with [clone-impls, default, derive, full, parsing, printing, proc-macro, visit-mut]`,
+      ),
+      featureTrigger(
+        `${run} reaches syn@2.0.118, whose optional or target-specific dependencies this check cannot evaluate`,
+      ),
+      featureTrigger(
+        `${run} reaches the proc macro thiserror-impl@2.0.18, whose host build this check cannot evaluate`,
+      ),
+      memberMacro,
+    ]);
   });
 
   test("miss fixture: the listed names from another source than crates.io force full", async () => {
