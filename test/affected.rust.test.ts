@@ -500,6 +500,20 @@ describe("rust provider: the narrowed commands repeat the configured full cargo 
     ]);
   });
 
+  test("a change no member claims runs no per-crate command, so a gate that is not plain cargo leaves it affected", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "docs/guide.md", status: "M" }], {
+      files: [...WORKSPACE_FILES, "docs/guide.md"],
+      gates: { test: ["just", "test"] },
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.forceFull).toBeNull();
+    expect(model.targets).toEqual([]);
+    expect(model.providers).toEqual([
+      { id: "rust", version: CARGO_VERSION_TEXT, precision: "package", confidence: "exact", status: "ok" },
+    ]);
+  });
+
   test("gates without --workspace build the root package or the default members: full selection", async () => {
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
       gates: { test: ["cargo", "test"], typecheck: ["cargo", "check", "--all-targets"] },
@@ -780,6 +794,22 @@ describe("rust provider: a build-script member forces full selection (AC 6)", ()
     expect(model.typecheckFallback).toEqual({ reason, command: CARGO_GATES.typecheck });
     expect(model.targets.map((target) => target.id)).toEqual(["rust:cli", "rust:core"]);
   });
+
+  test("a change no member claims still forces full: the build script may read an ignored docs file", async () => {
+    const model = await affectedFor(BUILD_SCRIPT_METADATA, [{ path: "docs/api.yaml", status: "M" }], {
+      files: ["Cargo.lock", "Cargo.toml", "crates/cli/Cargo.toml", "crates/cli/build.rs", "docs/api.yaml"],
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      {
+        group: "unknown-ownership",
+        file: "crates/cli/build.rs",
+        provider: "rust",
+        reason: "workspace member cli has a build script, whose inputs cargo metadata does not show",
+      },
+    ]);
+  });
 });
 
 describe("rust provider: proc macros force full selection unless reviewed input-free (AC 6)", () => {
@@ -810,17 +840,13 @@ describe("rust provider: proc macros force full selection unless reviewed input-
     expect(model.targets.map((target) => target.id)).toEqual(["rust:other"]);
   });
 
-  test("a change no member claims leaves the workspace-wide force-full triggers out: an ignored docs change stays affected", async () => {
+  test("a change no member claims still forces full: a macro's expansion may read an ignored docs file", async () => {
     const model = await affectedFor(PROC_MACRO_METADATA, [{ path: "docs/guide.md", status: "M" }], {
       files: [...procMacroFiles, "docs/guide.md"],
     });
 
-    expect(model.mode).toBe("affected");
-    expect(model.forceFull).toBeNull();
-    expect(model.targets).toEqual([]);
-    expect(model.providers).toEqual([
-      { id: "rust", version: CARGO_VERSION_TEXT, precision: "package", confidence: "exact", status: "ok" },
-    ]);
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([offList("async-trait@0.1.89"), memberMacro]);
   });
 
   test("an allow-listed macro in a crate's closure still stops the feature check: cargo builds a proc macro's dependencies for the host", async () => {

@@ -301,16 +301,17 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
     typecheckGraph: { status: "verified", reason: CARGO_METADATA },
     toolVersion,
     forceFullTriggers: [
-      // Workspace-wide force-full triggers bind only a change some member claims.
+      // The narrowed commands' own triggers bind only a change some member claims.
       ...(claimed.length > 0
         ? [
-            ...graph.triggers,
             ...[...selected.keys()].flatMap((id) => featureTriggers(id, graph)),
             ...testGate.triggers,
             ...checkGate.triggers,
           ]
         : []),
-      // A member's hidden inputs bind every change: an included file may lie outside every member, or under affected.ignore.
+      // Unknown inputs bind every change: a build script, a proc macro or an included file may read a file
+      // outside every member, or under affected.ignore.
+      ...graph.triggers,
       ...(await hiddenInputTriggers(input, graph.crates)),
     ],
   };
