@@ -3,7 +3,7 @@
  * spec §5.5, §5.7, §5.10). Produces the exact `AffectedReceiptBlock` consumed
  * identically by `superman affected --json` and every gate stage receipt.
  */
-import { type AffectedTargetKind, type SupermanConfig, typecheckArgvs } from "../config.ts";
+import type { AffectedTargetKind, SupermanConfig } from "../config.ts";
 import type { ExecHost } from "../exec.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import {
@@ -386,7 +386,7 @@ function resolveTypecheckFallback(params: {
   unavailableReasons: readonly string[];
 }): TypecheckFallbackRecord | null {
   const { forceFull, config, diff, verifiedTypecheckClaimed, declaredAssets, unavailableReasons } = params;
-  const fullCmd = [...(typecheckArgvs(config.gates.typecheck)[0] as string[])];
+  const fullCmd = config.gates.typecheck;
   if (forceFull) {
     return { reason: forceFull.reason, command: fullCmd };
   }

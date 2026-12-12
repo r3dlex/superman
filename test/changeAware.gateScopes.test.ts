@@ -1,8 +1,10 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { gitIn } from "./support/affectedEnv.ts";
+import { run as superman } from "../src/cli.ts";
+import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { affectedConfig } from "./support/changeModel.ts";
+import { nodeHost } from "./support/execHost.ts";
 import { commitChange, createGateRepo, type GateRepo, runGate, scopeOf } from "./support/gateRepo.ts";
 
 const repos: GateRepo[] = [];
@@ -411,6 +413,30 @@ describe("change-aware gate scopes (ticket 13)", () => {
     ]);
     expect(typecheckArgvs(plain)).toEqual(typecheckArgvs(forced));
     expect(scopeOf(forced, "G2")).toMatchObject({ typecheck: { mode: "full", argvs: LIST_TYPECHECK } });
+  });
+
+  test("AC 8: a typecheck fallback records, prints and runs the whole configured list of typecheck commands", async () => {
+    const repo = twoTargetRepo({}, {}, {}, LIST_TYPECHECK);
+    commitChange(repo.cwd, { "packages/a/x.ts": "export const x = 2;\n" });
+
+    const run = await runGate(repo, ["pre-pr", "--affected", "--gate", "G2"]);
+
+    expect(run.code, run.stderr).toBe(0);
+    expect(run.receipt.affected).toMatchObject({ typecheckFallback: { command: LIST_TYPECHECK } });
+    expect(scopeOf(run, "G2")).toMatchObject({ typecheck: { mode: "full", argvs: LIST_TYPECHECK } });
+    expect(run.recorded.filter((argv) => argv.startsWith("pnpm exec tsrs")).sort()).toEqual([
+      "pnpm exec tsrs --noEmit -p packages/a/tsconfig.json",
+      "pnpm exec tsrs --noEmit -p packages/b/tsconfig.json",
+    ]);
+    const summary = await superman(["affected", "--base", repo.baseSha], {
+      cwd: repo.cwd,
+      host: nodeHost(),
+      env: cleanAffectedEnv(),
+    });
+    expect(summary.stderr).toBe("");
+    expect(summary.stdout).toContain(
+      "typecheckFallback: pnpm exec tsrs --noEmit -p packages/a/tsconfig.json; pnpm exec tsrs --noEmit -p packages/b/tsconfig.json (",
+    );
   });
 
   test("AC 6: under --affected, G5 measures the whole approved corpus, including a changed-file clone of an unchanged file no selected test covers", async () => {

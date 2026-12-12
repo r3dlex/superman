@@ -109,7 +109,8 @@ export type ForceFullRecord = {
 
 export type TypecheckFallbackRecord = {
   reason: string;
-  command: string[];
+  /** The configured full typecheck, as configured: one argv or a list of argvs. */
+  command: string[] | string[][];
 };
 
 type SafetyLedgerState = "on" | "off" | "quarantined" | "missing" | "untrustworthy";
