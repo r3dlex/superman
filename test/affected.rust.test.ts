@@ -956,6 +956,16 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     ]);
   });
 
+  test("a source no member owns is built by no per-crate run: the root examples/demo.rs including a core file is not scanned", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
+      sources: { "examples/demo.rs": 'const SCHEMA: &str = include_str!("../crates/core/schema.json");\n' },
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.forceFull).toBeNull();
+    expect(model.targets.map((target) => target.id)).toEqual(["rust:cli"]);
+  });
+
   test("a file under api's directory that the nested api-macros crate owns is outside api: api's include_str! of it forces full", async () => {
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/api/macros/x.txt", status: "M" }], {
       files: [...WORKSPACE_FILES, "crates/api/macros/x.txt"],
