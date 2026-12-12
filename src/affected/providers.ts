@@ -11,7 +11,7 @@ import {
   typecheckArgvs,
 } from "../config.ts";
 import { matchesAny } from "../glob.ts";
-import { verifyCompilerProjects } from "./compilerProjects.ts";
+import { projectEdgeRefusal, verifyCompilerProjects } from "./compilerProjects.ts";
 import { compareText, normalizeRepoPath } from "./forceFull.ts";
 import type { AffectedProvider, AffectedProviderInput, ChangedFile, ProviderOutput, ProviderTarget } from "./types.ts";
 
@@ -259,16 +259,16 @@ type ProjectGraph = { ok: true; reverse: Map<string, Set<string>> } | { ok: fals
 type SelectedProject = { project: AffectedTypecheckProject; reasons: Set<string> };
 
 function validateProjectGraph(projects: readonly AffectedTypecheckProject[]): ProjectGraph {
-  const byId = new Map<string, AffectedTypecheckProject>();
+  const ids = new Set<string>();
   const reverse = new Map<string, Set<string>>();
   for (const project of projects) {
-    if (byId.has(project.id)) {
+    if (ids.has(project.id)) {
       return { ok: false, reason: `duplicate compiler project id: ${project.id}` };
     }
     if (!project.command.length) {
       return { ok: false, reason: `compiler project ${project.id} is missing explicit typecheck argv` };
     }
-    byId.set(project.id, project);
+    ids.add(project.id);
     reverse.set(project.id, new Set<string>());
   }
   for (const project of projects) {
@@ -279,27 +279,6 @@ function validateProjectGraph(projects: readonly AffectedTypecheckProject[]): Pr
     }
   }
   return { ok: true, reverse };
-}
-
-/**
- * A narrowed typecheck compiles each changed project alone under its own config, so a changed project with a
- * project reference, or one another project references, runs the full typecheck (André, 2026-12-12).
- */
-function projectEdgeRefusal(
-  selected: ReadonlyMap<string, SelectedProject>,
-  reverse: ReadonlyMap<string, ReadonlySet<string>>,
-): string | undefined {
-  for (const { project } of selected.values()) {
-    const reference = project.references?.[0];
-    if (reference) {
-      return `changed compiler project ${project.id} references ${reference}, so only the full typecheck compiles that edge`;
-    }
-    const [dependent] = reverse.get(project.id) as ReadonlySet<string>;
-    if (dependent) {
-      return `compiler project ${dependent} references changed compiler project ${project.id}, so only the full typecheck compiles that edge`;
-    }
-  }
-  return undefined;
 }
 
 function finalizeProjectTargets(
@@ -361,7 +340,10 @@ async function evaluateVerifiedProjects(input: AffectedProviderInput): Promise<P
       selected.set(project.id, record);
     }
   }
-  const edge = projectEdgeRefusal(selected, graph.reverse);
+  const edge = projectEdgeRefusal(
+    [...selected.values()].map(({ project }) => project),
+    graph.reverse,
+  );
   if (edge) return unavailableProjects(edge);
   return {
     targets: finalizeProjectTargets(selected, allFiles),

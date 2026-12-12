@@ -298,6 +298,27 @@ function referenceRefusal(loaded: LoadedProject, byPath: ReadonlyMap<string, Loa
 }
 
 /**
+ * A narrowed typecheck compiles each changed project alone under its own config, so a changed project with a
+ * project reference, or one another project references, runs the full typecheck (André, 2026-12-12).
+ */
+export function projectEdgeRefusal(
+  changed: readonly AffectedTypecheckProject[],
+  reverse: ReadonlyMap<string, ReadonlySet<string>>,
+): Refusal {
+  for (const project of changed) {
+    const reference = project.references?.[0];
+    if (reference) {
+      return `changed compiler project ${project.id} references ${reference}, so only the full typecheck compiles that edge`;
+    }
+    const [dependent] = reverse.get(project.id) as ReadonlySet<string>;
+    if (dependent) {
+      return `compiler project ${dependent} references changed compiler project ${project.id}, so only the full typecheck compiles that edge`;
+    }
+  }
+  return undefined;
+}
+
+/**
  * A composite project's compiler refuses a source file outside its own file list (TS6307), unless a
  * project reference maps it to declarations; without `composite` an undeclared edge compiles silently.
  * Every `composite` in the extends chain must be true, so an override cannot hide a `false`.
