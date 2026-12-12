@@ -1564,7 +1564,9 @@ function finalizeStageOutcome(
     results.push({ gate: meta.stage, status: "fail", kind: "incomplete-report", reason: accounting.errors.join("; ") });
   }
   const { verdict, code } = computeVerdict(results, inputIntegrity, meta);
-  const stdoutLines = results.filter((r) => r.status !== "fail").map((r) => `${r.gate}: ${r.status}`);
+  const stdoutLines = results
+    .filter((r) => r.status !== "fail")
+    .map((r) => `${r.gate}: ${r.status}${r.cached ? ` (cached pass, ${r.cached.tier})` : ""}`);
   const stderrLines = results.filter((r) => r.status === "fail").map((r) => r.reason ?? `${r.gate}: fail`);
   if (inputIntegrity.status === "fail") stderrLines.push(inputIntegrity.reason);
   return {

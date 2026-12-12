@@ -42,11 +42,12 @@ function knipRepo(): GateRepo {
 }
 
 describe("cached-pass reuse seam (ticket 13 AC 9)", () => {
-  test("a gate whose planned scope is eligible reuses a planted pass instead of running, and its result says the pass was cached", async () => {
+  test("a gate whose planned scope is eligible reuses a planted pass instead of running, and its result and output say the pass was cached", async () => {
     const run = await runAffectedEntry(knipRepo(), "G3", { cachedPasses: plantedEverywhere });
 
     expect(run.recorded.filter((argv) => argv.startsWith("pnpm exec knip"))).toEqual([]);
     expect(run.code, run.stderr).toBe(0);
+    expect(run.stdout).toBe("G3: pass (cached pass, local)\n");
     expect(run.receipt.results).toEqual([
       {
         gate: "G3",

@@ -78,6 +78,7 @@ export function commitChange(cwd: string, files: Record<string, string>, removed
 
 export type GateRun = {
   code: number;
+  stdout: string;
   stderr: string;
   receipt: Record<string, unknown> & { results: Record<string, unknown>[] };
   recorded: string[];
@@ -96,7 +97,7 @@ export async function runGate(
     env: cleanAffectedEnv(env),
   });
   const receipt = JSON.parse(readFileSync(join(repo.cwd, ".superman-ci/receipt.json"), "utf8"));
-  return { code: res.code, stderr: res.stderr, receipt, recorded };
+  return { code: res.code, stdout: res.stdout, stderr: res.stderr, receipt, recorded };
 }
 
 /**
@@ -123,7 +124,7 @@ export async function runAffectedEntry(
   };
   const res = await runStageGate(options);
   const receipt = JSON.parse(readFileSync(join(repo.cwd, ".superman-ci/receipt.json"), "utf8"));
-  return { code: res.code, stderr: res.stderr, receipt, recorded };
+  return { code: res.code, stdout: res.stdout, stderr: res.stderr, receipt, recorded };
 }
 
 /** The `evidence.scope` a gate result recorded. */
