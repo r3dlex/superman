@@ -20,7 +20,8 @@ import type { AffectedProvider, AffectedProviderInput, ProviderOutput, ProviderT
 const CARGO_METADATA = "cargo metadata --format-version 1 --locked";
 const MAX_METADATA_BYTES = 16 * 1024 * 1024;
 
-type Crate = { id: string; name: string; dir: string; files: string[] };
+/** A workspace member; `spec` is its `name@version` package spec, which no same-named dependency makes ambiguous. */
+type Crate = { id: string; name: string; spec: string; dir: string; files: string[] };
 
 type Dependent = { id: string; kinds: string[] };
 
@@ -37,6 +38,7 @@ type CargoGraph = {
 type CargoPackage = {
   id: string;
   name: string;
+  version: string;
   manifest_path: string;
   targets: { kind: string[]; src_path: string }[];
   dependencies: { path?: string; features: string[]; uses_default_features: boolean }[];
@@ -89,7 +91,7 @@ function parseCargoGraph(stdout: string): CargoGraph {
   );
   const crates = members.map((pkg) => {
     const dir = posix.relative(metadata.workspace_root, posix.dirname(pkg.manifest_path));
-    return { id: pkg.id, name: pkg.name, dir, files: [] };
+    return { id: pkg.id, name: pkg.name, spec: `${pkg.name}@${pkg.version}`, dir, files: [] };
   });
   // Every resolved package has an entry, so a lookup of an unknown id fails loudly instead of selecting nothing.
   const dependents = new Map<string, Dependent[]>(metadata.resolve.nodes.map((node) => [node.id, []]));
@@ -214,8 +216,8 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
         files: crate.files,
         reasons: [...reasons],
         commands: {
-          test: ["cargo", "test", "-p", crate.name],
-          typecheck: ["cargo", "check", "-p", crate.name, "--all-targets"],
+          test: ["cargo", "test", "-p", crate.spec],
+          typecheck: ["cargo", "check", "-p", crate.spec, "--all-targets"],
         },
       },
     ];
