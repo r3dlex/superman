@@ -247,7 +247,7 @@ function validatePolicyInputIncludes(path: string, text: string, policies: reado
 }
 
 /** Computes the canonical `superman.bootstrap-quality/3` qualityInputsHash matching `.superman/deno-bootstrap/quality.ts`. */
-export async function canonicalQualityInputsHash(
+async function computeCanonicalQualityInputsHash(
   params: QualityInputsHashParams,
 ): Promise<{ ok: true; hash: string } | { ok: false; reason: string }> {
   const allTracked = new Set([...params.baseFiles, ...params.candidateFiles]);
@@ -442,7 +442,7 @@ export async function inspectQualityRatchet(
   const baseRatchet = baseState.record;
   const candidateRatchet = candState.record;
   const candidateHasJscpdPct = candState.hasJscpdPct;
-  const hashRes = await canonicalQualityInputsHash(params);
+  const hashRes = await computeCanonicalQualityInputsHash(params);
   if (!hashRes.ok) return failRatchetPolicy(gate, hashRes.reason, params.toolVersion);
   const actualHash = hashRes.hash;
   const specKind = SPEC_BRANCH.test(params.branch ?? "");
@@ -714,7 +714,7 @@ async function evaluateNightlyBroad(ctx: StageMutationContext): Promise<NightlyB
       },
     };
   }
-  const hashRes = await canonicalQualityInputsHash(ctx);
+  const hashRes = await computeCanonicalQualityInputsHash(ctx);
   if (!hashRes.ok) {
     return {
       ok: false,

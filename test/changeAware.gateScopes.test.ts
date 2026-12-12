@@ -1,7 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { canonicalQualityInputsHash } from "../src/gates/stageMutation.ts";
 import { gitIn } from "./support/affectedEnv.ts";
 import { affectedConfig } from "./support/changeModel.ts";
 import { commitChange, createGateRepo, type GateRepo, runGate, scopeOf } from "./support/gateRepo.ts";
@@ -138,14 +137,14 @@ function changedFileConfig() {
 }
 
 /**
- * A gate repository whose base approves `jscpdPct` in `superman.ratchet.json`, keyed by the hash the
- * gate itself computes over the base's quality policy inputs (the defaults: no bootstrap policy).
+ * The `qualityInputsHash` G5 computes over these repositories' quality policy inputs (`.gitignore`,
+ * `superman.config.json`, `.jscpd.json`; no bootstrap policy), recorded once from the gate. A change to
+ * those inputs fails G5 with `qualityInputsHash mismatch (expected …, actual …)`: record the actual one.
  */
-async function approvedRepo(
-  jscpdPct: number,
-  files: Record<string, string>,
-  report: Record<string, unknown>,
-): Promise<GateRepo> {
+const APPROVED_INPUTS_HASH = "09cb2ecefd528611509430d03c4764b8deba16d7d44383e99b820438e0e2c7fc";
+
+/** A gate repository whose base approves `jscpdPct` in `superman.ratchet.json`. */
+function approvedRepo(jscpdPct: number, files: Record<string, string>, report: Record<string, unknown>): GateRepo {
   const repo = createGateRepo(
     changedFileConfig(),
     { ".jscpd.json": JSCPD_CONFIG, ...files },
@@ -153,22 +152,7 @@ async function approvedRepo(
   );
   repos.push(repo);
   gitIn(repo.cwd, "checkout", "-q", "main");
-  const tracked = gitIn(repo.cwd, "ls-files").split("\n");
-  const hashed = await canonicalQualityInputsHash({
-    root: repo.cwd,
-    scanRoot: repo.cwd,
-    evaluatedSha: repo.baseSha,
-    baseFiles: tracked,
-    candidateFiles: tracked,
-    policyInputs: ["superman.config.json", ".jscpd.json"],
-    hasDeclaredPolicyInputs: false,
-    duplicationCorpus: "src/**/*.ts",
-    tools: {},
-    mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: [] },
-    readGitBlob: async () => undefined,
-  });
-  if (!hashed.ok) throw new Error(hashed.reason);
-  const ratchet = { jscpdPct, mutationScore: 0, qualityInputsHash: hashed.hash };
+  const ratchet = { jscpdPct, mutationScore: 0, qualityInputsHash: APPROVED_INPUTS_HASH };
   writeFileSync(join(repo.cwd, "superman.ratchet.json"), `${JSON.stringify(ratchet)}\n`);
   gitIn(repo.cwd, "add", "superman.ratchet.json");
   gitIn(repo.cwd, "commit", "-q", "-m", "approve the duplication baseline");
@@ -406,13 +390,13 @@ describe("change-aware gate scopes (ticket 13)", () => {
   });
 
   test("AC 6: under --affected, that clone fails G5 against the approved total, and so does a total-percentage regression that adds no clone", async () => {
-    const cloned = await approvedRepo(
+    const cloned = approvedRepo(
       0,
       { "src/unchanged.ts": CLONE_BODY },
       cloneReport("src/changed.ts", "src/unchanged.ts"),
     );
     commitChange(cloned.cwd, { "src/changed.ts": CLONE_BODY });
-    const regressed = await approvedRepo(
+    const regressed = approvedRepo(
       20,
       { "src/a.ts": CLONE_BODY, "src/b.ts": CLONE_BODY, "src/changed.ts": "export const clean = 1;\n" },
       cloneReport("src/a.ts", "src/b.ts"),
