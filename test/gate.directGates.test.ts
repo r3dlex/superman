@@ -1890,8 +1890,15 @@ describe("directGates mutation-killing edge assertions", () => {
       gate: "G2",
       status: "fail",
       kind: "failed-command",
-      reason: "G2: typecheck failed\npnpm exec tsrs --noEmit\ntype err",
+      reason: "G2: typecheck failed\ntype err",
     });
+    // A lone command whose tool is missing reads as it always has, too
+    const tsrsMissingHost = responderHost([[({ args }) => args.includes("tsrs"), { throwNotFound: true }]], root).host;
+    expect(
+      await runG2TypecheckAndTests(
+        baseCtx(root, tsrsMissingHost, { tools: {}, sourceFiles: ["src/main.ts"], testFiles: ["test/main.test.ts"] }),
+      ),
+    ).toEqual({ gate: "G2", status: "fail", kind: "missing-tool", reason: "G2: missing typecheck tool pnpm" });
 
     // withVitestJsonReporter does not duplicate --reporter or --reporter=...
     for (const testArgv of [
@@ -2044,16 +2051,40 @@ describe("directGates mutation-killing edge assertions", () => {
     );
     expect(overflow.kind).toBe("failed-command");
 
-    // A missing tool anywhere in the list is a missing tool, named by its own argv.
+    // The first failing command decides the kind, and a command that errors hides no other command's report:
+    // each names why it failed when it errored or printed nothing.
+    const absent = ["tsrs-absent", "--noEmit", "-p", "app/tsconfig.json"];
     expect(
       await g2(
-        [project("core"), ["tsrs-absent", "--noEmit", "-p", "app/tsconfig.json"]],
+        [project("core"), absent, project("web")],
         [
           [typecheckOf("core"), { status: 2, stdout: "core/a.ts(1,7): error TS2322\n" }],
           [typecheckOf("app"), { throwNotFound: true }],
+          [typecheckOf("web"), { status: 3 }],
         ],
       ),
-    ).toEqual({ gate: "G2", status: "fail", kind: "missing-tool", reason: "G2: missing typecheck tool tsrs-absent" });
+    ).toEqual({
+      gate: "G2",
+      status: "fail",
+      kind: "failed-command",
+      reason:
+        "G2: typecheck failed\npnpm exec tsrs --noEmit -p core/tsconfig.json\ncore/a.ts(1,7): error TS2322\ntsrs-absent --noEmit -p app/tsconfig.json: missing tool: tsrs-absent\npnpm exec tsrs --noEmit -p web/tsconfig.json: exit 3",
+    });
+    expect(
+      await g2(
+        [absent, project("core")],
+        [
+          [typecheckOf("app"), { throwNotFound: true }],
+          [typecheckOf("core"), { status: 2, stdout: "core/a.ts(1,7): error TS2322\n" }],
+        ],
+      ),
+    ).toEqual({
+      gate: "G2",
+      status: "fail",
+      kind: "missing-tool",
+      reason:
+        "G2: typecheck failed\ntsrs-absent --noEmit -p app/tsconfig.json: missing tool: tsrs-absent\npnpm exec tsrs --noEmit -p core/tsconfig.json\ncore/a.ts(1,7): error TS2322",
+    });
 
     // --fast in any command of the list is refused before any command runs.
     expect(

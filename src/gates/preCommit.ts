@@ -30,7 +30,7 @@ import { branchMatches } from "../glob.ts";
 import { line } from "../line.ts";
 import { type ReceiptInput, receiptDirectory as resolveReceiptDirectory, writeReceipt } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
-import { runInTurn, runTool } from "../runTool.ts";
+import { failureReason, failureReport, listOutcome, runInTurn, runTool } from "../runTool.ts";
 import {
   foldedGovernedIdentity,
   GOVERNED_FILE_MODE,
@@ -128,26 +128,19 @@ async function testRun(
   started: number,
   now: () => Date,
 ): Promise<ToolRun | undefined> {
+  const [first, ...rest] = commands;
+  if (!first) return undefined;
   const testOptions = testToolOptions(options);
-  const runs: ToolRun[] = [];
-  for (const argv of commands) runs.push(await tool(root, argv, testOptions, started, now));
-  return runs.find((run) => run.error || run.status !== 0) ?? runs.at(-1);
+  const runs = await runInTurn([first, ...rest], (argv) => tool(root, argv, testOptions, started, now));
+  return listOutcome(runs).decisive;
 }
 
-function failure(toolRun: ToolRun): string {
-  const output = `${toolRun.stdout}${toolRun.stderr}`.trimEnd();
-  return output
-    ? `${toolRun.argv.join(" ")}\n${output}\n`
-    : `${toolRun.argv.join(" ")}: exit ${String(toolRun.status)}\n`;
-}
-
-/** A check from one tool run; a failing exit reports `output`, by default the run's own command and output. */
-function fromTool(gate: string, toolRun: ToolRun, output = failure(toolRun)): Check {
+function fromTool(gate: string, toolRun: ToolRun): Check {
   if (toolRun.error) {
     return {
       gate,
       status: "fail",
-      reason: toolRun.error.code === "ENOENT" ? `missing tool: ${toolRun.argv[0]}` : toolRun.error.message,
+      reason: failureReason(toolRun),
       durationMs: toolRun.durationMs,
       argv: toolRun.argv,
       toolError: true,
@@ -157,20 +150,21 @@ function fromTool(gate: string, toolRun: ToolRun, output = failure(toolRun)): Ch
   return {
     gate,
     status: "fail",
-    reason: `exit ${String(toolRun.status)}`,
+    reason: failureReason(toolRun),
     durationMs: toolRun.durationMs,
     argv: toolRun.argv,
-    output,
+    output: failureReport(toolRun),
   };
 }
 
 /**
- * G2's typecheck from one run per configured command, in order: the first failing run decides the outcome, and
- * every failing command is reported with its output, not only the first.
+ * G2's typecheck from one run per configured command, in order. The first failing run decides the check: a tool
+ * error (exit 2) when that run errored, a failure (exit 1) otherwise; with none, it passes. Its output is every
+ * failing run's report in order (see {@link listOutcome}), whichever run decides.
  */
 function typecheckCheck(runs: readonly [ToolRun, ...ToolRun[]]): Check {
-  const failing = runs.filter((run) => run.error || run.status !== 0);
-  return fromTool("G2 typecheck", failing[0] ?? runs[runs.length - 1], failing.map(failure).join(""));
+  const { decisive, report } = listOutcome(runs);
+  return { ...fromTool("G2 typecheck", decisive), output: report };
 }
 
 /**

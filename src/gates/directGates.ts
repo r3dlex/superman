@@ -13,7 +13,7 @@ import { type ExecHost, type ExecResult, sanitizeChildToolEnv } from "../exec.ts
 import { matchesAny } from "../glob.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import type { ReceiptResultInput } from "../receipt.ts";
-import { runInTurn, runTool } from "../runTool.ts";
+import { listOutcome, runInTurn, runTool } from "../runTool.ts";
 import { runSkillsVerify } from "../skills.ts";
 import {
   evaluateGateStatus,
@@ -672,8 +672,11 @@ async function runDenoTypecheck(ctx: DirectGateContext): Promise<ReceiptResultIn
 }
 
 /**
- * G2's typecheck: every command runs in turn and each failing one is reported with its output. The commands are
- * the stage's to resolve; G2 applies no default, so a context or planned scope without one refuses.
+ * G2's typecheck: every command runs in turn. The commands are the stage's to resolve; G2 applies no default, so
+ * a context or planned scope without one refuses. The first failing command decides the kind: missing-tool when
+ * its tool is missing, failed-command otherwise. A lone command's reason reads as it always has: `G2: missing
+ * typecheck tool <tool>`, or `G2: typecheck failed` and its output. A list's reason is `G2: typecheck failed`
+ * and every failing command's report, in order (see {@link listOutcome}).
  */
 async function runPrimaryTypecheck(ctx: DirectGateContext): Promise<ReceiptResultInput | undefined> {
   if (ctx.env.TSRS_FAST !== undefined) {
@@ -695,14 +698,15 @@ async function runPrimaryTypecheck(ctx: DirectGateContext): Promise<ReceiptResul
       TOOL_MAX_BYTES,
     )),
   }));
-  const missing = runs.find((run) => run.error?.code === "ENOENT");
-  if (missing) return failResult("G2", "missing-tool", `G2: missing typecheck tool ${missing.argv[0]}`);
-  const failing = runs.filter((run) => run.error || run.status !== 0);
-  if (failing.length) {
-    const reports = failing.map((run) => `${run.argv.join(" ")}\n${run.stdout}${run.stderr}`.trim());
-    return failResult("G2", "failed-command", `G2: typecheck failed\n${reports.join("\n")}`);
-  }
-  return runDenoTypecheck(ctx);
+  const { decisive, report } = listOutcome(runs);
+  if (!report) return runDenoTypecheck(ctx);
+  const kind = decisive.error?.code === "ENOENT" ? "missing-tool" : "failed-command";
+  if (runs.length > 1) return failResult("G2", kind, `G2: typecheck failed\n${report}`.trimEnd());
+  const lone =
+    kind === "missing-tool"
+      ? `G2: missing typecheck tool ${decisive.argv[0]}`
+      : `G2: typecheck failed\n${decisive.stdout}${decisive.stderr}`.trim();
+  return failResult("G2", kind, lone);
 }
 
 function withVitestJsonReporter(

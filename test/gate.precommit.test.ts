@@ -234,6 +234,21 @@ test("a typecheck configured as a list runs every command and reports each faili
   writeFileSync(join(passing.cwd, "src", "a.ts"), "export const a = 2;\n");
   stage(passing.cwd, "src/a.ts");
   expect((await preCommit(passing.cwd, { host: nodeHost() })).code).toBe(0);
+
+  // A command that errors (here its output overflows the bound) decides a tool error, and hides no later type error
+  const erroring = fixture({
+    branch: "ticket/demo-01",
+    gates: gates([
+      ["node", "-e", "process.stdout.write('x'.repeat(100000))"],
+      ["node", "-e", "process.stdout.write(['TS2304', 'in app'].join(' ')); process.exit(1)"],
+    ]),
+  });
+  writeFileSync(join(erroring.cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(erroring.cwd, "src/a.ts");
+  const errored = await preCommit(erroring.cwd, { host: nodeHost(), maxBytes: 64 });
+  expect(errored.code).toBe(2);
+  expect(errored.stderr).toContain("process.stdout.write('x'.repeat(100000)): spawn node ENOBUFS\n");
+  expect(errored.stderr).toContain("TS2304 in app");
 });
 
 test("a failing related-test command is still a gate failure", async () => {
