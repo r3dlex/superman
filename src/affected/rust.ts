@@ -295,7 +295,7 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
       ...(claimed.length > 0
         ? [
             ...graph.triggers,
-            ...[...selected.keys()].flatMap((id) => featureTriggers(id, graph.packages, graph.nodes)),
+            ...[...selected.keys()].flatMap((id) => featureTriggers(id, graph)),
             ...testGate.triggers,
             ...checkGate.triggers,
           ]
