@@ -150,12 +150,20 @@ function changedFileConfig() {
  * `superman.config.json`, `.jscpd.json`; no bootstrap policy), recorded once from the gate. A change to
  * those inputs fails G5 with `qualityInputsHash mismatch (expected …, actual …)`: record the actual one.
  */
-const APPROVED_INPUTS_HASH = "09cb2ecefd528611509430d03c4764b8deba16d7d44383e99b820438e0e2c7fc";
+const APPROVED_INPUTS_HASH = "24dcd59f084bd26a203e5f107b066aabce777c0ec79b74ec9fa904d33c602814";
+
+/**
+ * The generated config's `$schema` is the absolute URL of the checkout's own schema, and the hash reads the
+ * config's bytes; a fixed reference keeps the approved hash the same in every checkout.
+ */
+const CHECKOUT_FREE_SCHEMA = "file:///superman/schema/config.v1.json";
 
 /** A gate repository whose base approves `jscpdPct` in `superman.ratchet.json`. */
 function approvedRepo(jscpdPct: number, files: Record<string, string>, report: Record<string, unknown>): GateRepo {
+  const config = changedFileConfig();
+  (config as unknown as { $schema: string }).$schema = CHECKOUT_FREE_SCHEMA;
   const repo = createGateRepo(
-    changedFileConfig(),
+    config,
     { ".jscpd.json": JSCPD_CONFIG, ...files },
     { "jscpd-report.json": `${JSON.stringify(report)}\n` },
   );
