@@ -541,17 +541,6 @@ describe("rust provider: the narrowed commands repeat the configured full cargo 
     ]);
     expect(model.targets.map((target) => target.commands.typecheck)).toEqual([["cargo", "check", "-p", "x@0.1.0"]]);
   });
-
-  test("unconfigured gates keep the provider's own per-crate argv", async () => {
-    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
-      gates: { test: [], typecheck: [] },
-    });
-
-    expect(model.mode).toBe("affected");
-    expect(model.targets.map((target) => target.commands)).toEqual([
-      { test: ["cargo", "test", "-p", "cli@0.1.0"], typecheck: ["cargo", "check", "-p", "cli@0.1.0", "--all-targets"] },
-    ]);
-  });
 });
 
 function gateTrigger(reason: string) {

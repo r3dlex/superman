@@ -213,10 +213,9 @@ const CHECK_GATE: GateRule = { name: "typecheck", subcommand: "check", requiresA
  * other program (an absolute cargo path, `env`, a task runner), subcommand,
  * package selection (no --workspace builds the root package or the default
  * members), or flag a per-crate run cannot reproduce (features, test
- * arguments) forces full. An unconfigured gate keeps the provider's own argv.
+ * arguments) forces full.
  */
 function gateFlags(rule: GateRule, gate: readonly string[]): { flags: string[]; triggers: ProviderForceFullTrigger[] } {
-  if (gate.length === 0) return { flags: rule.requiresAllTargets ? [ALL_TARGETS] : [], triggers: [] };
   const cannot = (what: string) => [
     {
       reason: `the configured full ${rule.name} command ${what}, which a per-crate cargo ${rule.subcommand} cannot reproduce`,
