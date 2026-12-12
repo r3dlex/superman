@@ -8,6 +8,7 @@
 import { compareText } from "../affected/forceFull.ts";
 import { expandChangedPaths } from "../affected/providers.ts";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
+import { typecheckArgvs } from "../config.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject } from "../json.ts";
 import type { ReceiptResult, ReceiptResultInput } from "../receipt.ts";
@@ -63,7 +64,8 @@ type CriticalCaseRun = { id: string; argv: readonly string[] };
 
 type GateScopeInputs = {
   fullTestArgv: readonly string[];
-  fullTypecheckArgv: readonly string[];
+  /** The configured full typecheck: every argv runs when G2's typecheck is not narrowed. */
+  fullTypecheckArgvs: readonly (readonly string[])[];
   criticalCases: readonly CriticalCaseRun[];
   duplicationCorpus: string;
 };
@@ -151,20 +153,22 @@ function testScope(model: AffectedReceiptBlock, inputs: GateScopeInputs): GateSc
 
 function typecheckScope(model: AffectedReceiptBlock, inputs: GateScopeInputs): GateScope {
   const cache = cacheFor(model, "G2");
-  const fullTypecheck = (reason: string, argv: readonly string[]): GateScope => ({
+  const fullTypecheck = (reason: string, argvs: readonly (readonly string[])[]): GateScope => ({
     mode: "full",
     cache,
     reason,
-    argvs: [[...argv]],
+    argvs: argvs.map((argv) => [...argv]),
   });
   const forced = forcedReason(model);
-  if (forced) return fullTypecheck(forced, inputs.fullTypecheckArgv);
-  if (model.typecheckFallback) return fullTypecheck(model.typecheckFallback.reason, model.typecheckFallback.command);
+  if (forced) return fullTypecheck(forced, inputs.fullTypecheckArgvs);
+  if (model.typecheckFallback) {
+    return fullTypecheck(model.typecheckFallback.reason, typecheckArgvs(model.typecheckFallback.command));
+  }
   const projects = model.targets.filter((target) => target.commands.typecheck?.length);
   if (projects.length === 0) {
     return fullTypecheck(
       "no selected target declares a typecheck command; the configured typecheck runs",
-      inputs.fullTypecheckArgv,
+      inputs.fullTypecheckArgvs,
     );
   }
   return {

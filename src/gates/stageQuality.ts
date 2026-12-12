@@ -23,6 +23,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
+import { typecheckArgvs } from "../config.ts";
 import {
   type ExecHost,
   exec,
@@ -122,7 +123,8 @@ export type StageQualityOptions = {
   releaseRevision?: string;
   approvers?: readonly string[];
   baseBranch?: string;
-  typecheckArgv?: readonly string[];
+  /** The configured typecheck (`gates.typecheck`): one argv, or a list of argvs that together are the full typecheck. */
+  typecheckArgv?: readonly string[] | readonly (readonly string[])[];
   testArgv?: readonly string[];
   affectedModel?: AffectedReceiptBlock;
   host?: ExecHost;
@@ -656,6 +658,11 @@ function stageTestArgv(options: StageQualityOptions): readonly string[] {
     : baseTestArgv;
 }
 
+/** The full typecheck as its list of argvs: the configured one, or the default single argv. */
+function configuredTypecheck(options: StageQualityOptions): string[][] {
+  return typecheckArgvs(options.typecheckArgv ?? DEFAULT_TYPECHECK_ARGV);
+}
+
 function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): DirectGateContext {
   const sources = fullTreeForKnip
     ? d.candidateFiles
@@ -677,7 +684,7 @@ function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): Direct
     ruleDeclarations: d.policy.ruleDeclarations,
     sourceFiles: sources,
     testFiles: tests,
-    typecheckArgv: d.options.typecheckArgv,
+    typecheckArgvs: configuredTypecheck(d.options),
     testArgv,
     timeoutMs: d.options.timeoutMs,
   };
@@ -1742,7 +1749,7 @@ async function executePreparedStage(params: {
       ? {
           scopes: planGateScopes(options.affectedModel, {
             fullTestArgv: stageTestArgv(options),
-            fullTypecheckArgv: options.typecheckArgv ?? DEFAULT_TYPECHECK_ARGV,
+            fullTypecheckArgvs: configuredTypecheck(options),
             criticalCases: criticalCaseRuns(scanRoot, options.affectedModel),
             duplicationCorpus: preflight.policy.duplication.corpus,
           }),

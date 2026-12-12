@@ -146,8 +146,10 @@ export type SupermanConfig = {
 };
 
 /** The configured typecheck as its list of argvs: a single argv is a list of one. */
-export function typecheckArgvs(typecheck: SupermanConfig["gates"]["typecheck"]): string[][] {
-  return Array.isArray(typecheck[0]) ? (typecheck as string[][]) : [typecheck as string[]];
+export function typecheckArgvs(typecheck: readonly string[] | readonly (readonly string[])[]): string[][] {
+  return Array.isArray(typecheck[0])
+    ? (typecheck as readonly (readonly string[])[]).map((argv) => [...argv])
+    : [[...(typecheck as readonly string[])]];
 }
 
 export function asConfig(value: unknown): SupermanConfig {

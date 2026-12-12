@@ -55,7 +55,7 @@ async function modelFor(
 function plan(model: AffectedReceiptBlock) {
   return planGateScopes(model, {
     fullTestArgv: FULL_TESTS,
-    fullTypecheckArgv: FULL_TYPECHECK,
+    fullTypecheckArgvs: [FULL_TYPECHECK],
     criticalCases: [{ id: "crit", argv: CRITICAL }],
     duplicationCorpus: "src/**/*.ts",
   });

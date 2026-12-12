@@ -52,11 +52,18 @@ function fakeArchgate(report: Record<string, unknown>): string {
 
 const CUSTOM_TYPECHECK = ["pnpm", "exec", "tsrs", "--noEmit", "-p", "tsconfig.json"];
 
+/** A full typecheck configured as a list of commands, one per package. */
+const LIST_TYPECHECK = [
+  ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/a/tsconfig.json"],
+  ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/b/tsconfig.json"],
+];
+
 /** Two independent packages, each owned by its own glob test target. */
 function twoTargetRepo(
   extra: Record<string, string> = {},
   tools: Record<string, string> = {},
   overrides: Record<string, unknown> = {},
+  typecheck: string[] | string[][] = CUSTOM_TYPECHECK,
 ): GateRepo {
   const config = affectedConfig({
     globs: [
@@ -65,7 +72,7 @@ function twoTargetRepo(
     ],
     ...overrides,
   });
-  config.gates.typecheck = CUSTOM_TYPECHECK;
+  (config.gates as { typecheck: unknown }).typecheck = typecheck;
   const repo = createGateRepo(
     config,
     {
@@ -386,6 +393,24 @@ describe("change-aware gate scopes (ticket 13)", () => {
       tests: { mode: "full", cache: "eligible", reason, argvs: [["pnpm", "exec", "vitest", "run"]] },
       typecheck: { mode: "full", cache: "eligible", reason, argvs: [CUSTOM_TYPECHECK] },
     });
+  });
+
+  test("AC 7: a full typecheck configured as a list of commands runs every command, with or without --affected, and records them all", async () => {
+    const repo = twoTargetRepo({ "pnpm-lock.yaml": "lockfileVersion: 9\n" }, {}, {}, LIST_TYPECHECK);
+    commitChange(repo.cwd, { "packages/a/x.ts": "export const x = 2;\n", "pnpm-lock.yaml": "lockfileVersion: 10\n" });
+    const typecheckArgvs = (run: { recorded: string[] }) =>
+      run.recorded.filter((argv) => argv.startsWith("pnpm exec tsrs")).sort();
+
+    const forced = await runGate(repo, ["pre-pr", "--affected", "--gate", "G2"]);
+    const plain = await runGate(repo, ["pre-pr", "--gate", "G2"]);
+
+    expect(forced.code, forced.stderr).toBe(0);
+    expect(typecheckArgvs(forced)).toEqual([
+      "pnpm exec tsrs --noEmit -p packages/a/tsconfig.json",
+      "pnpm exec tsrs --noEmit -p packages/b/tsconfig.json",
+    ]);
+    expect(typecheckArgvs(plain)).toEqual(typecheckArgvs(forced));
+    expect(scopeOf(forced, "G2")).toMatchObject({ typecheck: { mode: "full", argvs: LIST_TYPECHECK } });
   });
 
   test("AC 6: under --affected, G5 measures the whole approved corpus, including a changed-file clone of an unchanged file no selected test covers", async () => {
