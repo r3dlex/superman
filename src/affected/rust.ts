@@ -16,7 +16,9 @@ import {
   type FeaturePackage,
   featureTriggers,
   isProcMacro,
+  lookups,
   type ResolvedGraph,
+  specOf,
 } from "./rustFeatures.ts";
 import type {
   AffectedProvider,
@@ -97,7 +99,7 @@ function dependencyMacroTriggers(pkg: CargoPackage): ProviderForceFullTrigger[] 
   if (!isProcMacro(pkg) || (INPUT_FREE_PROC_MACROS.includes(pkg.name) && pkg.source === CRATES_IO)) return [];
   return [
     {
-      reason: `dependency ${pkg.name}@${pkg.version} is a proc macro off the reviewed input-free list, so its expansion may read inputs cargo metadata does not show`,
+      reason: `dependency ${specOf(pkg)} is a proc macro off the reviewed input-free list, so its expansion may read inputs cargo metadata does not show`,
     },
   ];
 }
@@ -109,7 +111,7 @@ function parseCargoGraph(stdout: string): CargoGraph {
   const members = metadata.workspace_members.map((id) => packages.get(id) as CargoPackage);
   const crates = members.map((pkg) => {
     const dir = posix.relative(metadata.workspace_root, posix.dirname(pkg.manifest_path));
-    return { id: pkg.id, name: pkg.name, spec: `${pkg.name}@${pkg.version}`, dir, files: [] };
+    return { id: pkg.id, name: pkg.name, spec: specOf(pkg), dir, files: [] };
   });
   // Every resolved package has an entry, so every resolved edge has a list to join.
   const dependents = new Map<string, string[]>(metadata.resolve.nodes.map((node) => [node.id, []]));
@@ -278,7 +280,8 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
   }
   const claimed: string[] = [];
   const selected = new Map<string, Set<string>>();
-  const label = (id: string) => targetId((graph.packages.get(id) as FeaturePackage).name);
+  const { pkg } = lookups(graph);
+  const label = (id: string) => targetId(pkg(id).name);
   for (const { path, tag } of touches) {
     const owner = ownerOf(path, graph.crates);
     if (!owner) continue;
