@@ -269,7 +269,19 @@
       "required": ["typecheck", "lint", "test"],
       "properties": {
         "typecheck": {
-          "$ref": "#/$defs/argv"
+          "description": "One argv, or a list of argvs that together are the full typecheck (one per compiler project).",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/argv"
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/argv"
+              }
+            }
+          ]
         },
         "lint": {
           "$ref": "#/$defs/argv"

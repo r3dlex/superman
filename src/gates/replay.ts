@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import type { SupermanConfig } from "../config.ts";
+import { type SupermanConfig, typecheckArgvs } from "../config.ts";
 import { type ExecHost, type ExecResult, exec, runOwned } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import type { BehaviorReplay, RefactorReplay, RefactorReplayCommit, ReplayOutcome } from "../receipt.ts";
@@ -437,12 +437,11 @@ async function confirmMissingWithTypecheck(
   missingSymbols: readonly { path: string; symbol: string }[],
   unloadedModules: readonly { path: string; specifier: string }[],
 ): Promise<string | undefined> {
-  if (!ctx.config.gates.typecheck.length) {
+  const configured = typecheckArgvs(ctx.config.gates.typecheck)[0] as string[];
+  if (!configured.length) {
     return "G9: missing symbol or module compiler evidence unavailable";
   }
-  const typecheckArgv = ctx.config.gates.typecheck.includes("--pretty")
-    ? [...ctx.config.gates.typecheck]
-    : [...ctx.config.gates.typecheck, "--pretty", "false"];
+  const typecheckArgv = configured.includes("--pretty") ? [...configured] : [...configured, "--pretty", "false"];
   const compile = (cwd: string) =>
     runOwned(
       typecheckArgv,

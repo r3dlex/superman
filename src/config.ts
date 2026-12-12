@@ -129,7 +129,8 @@ export type SupermanConfig = {
     protectedFields: ProtectedField[];
   };
   gates: {
-    typecheck: string[];
+    /** One argv, or a list of argvs that together are the full typecheck (one per compiler project). */
+    typecheck: string[] | string[][];
     lint: string[];
     lintStaged?: string[];
     trivy?: string[];
@@ -143,6 +144,11 @@ export type SupermanConfig = {
   affected?: AffectedConfig;
   skills?: SkillsConfig;
 };
+
+/** The configured typecheck as its list of argvs: a single argv is a list of one. */
+export function typecheckArgvs(typecheck: SupermanConfig["gates"]["typecheck"]): string[][] {
+  return Array.isArray(typecheck[0]) ? (typecheck as string[][]) : [typecheck as string[]];
+}
 
 export function asConfig(value: unknown): SupermanConfig {
   return value as SupermanConfig;

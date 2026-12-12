@@ -3,7 +3,13 @@
  * verified compiler-project provider (`projects`), plus provider resolution.
  * Real ecosystem adapters follow in tickets 14–20 using the same `AffectedProvider` interface.
  */
-import type { AffectedGlobRule, AffectedTargetKind, AffectedTypecheckProject, SupermanConfig } from "../config.ts";
+import {
+  type AffectedGlobRule,
+  type AffectedTargetKind,
+  type AffectedTypecheckProject,
+  type SupermanConfig,
+  typecheckArgvs,
+} from "../config.ts";
 import { matchesAny } from "../glob.ts";
 import { verifyCompilerProjects } from "./compilerProjects.ts";
 import { compareText, normalizeRepoPath } from "./forceFull.ts";
@@ -351,7 +357,7 @@ async function evaluateVerifiedProjects(input: AffectedProviderInput): Promise<P
     projects,
     changedPaths: touches.map((touch) => touch.path),
     candidateFiles: input.repo.candidateFiles,
-    typecheck: input.repo.config.gates.typecheck,
+    typecheck: typecheckArgvs(input.repo.config.gates.typecheck)[0] as string[],
     readConfig: (path) => input.repo.readBlob(input.head, path),
     root: input.repo.root,
   });

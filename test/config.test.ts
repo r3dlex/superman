@@ -171,6 +171,36 @@ test("an empty argv item is refused", async () => {
   });
 });
 
+test("the typecheck gate takes one argv or a list of argvs, one per compiler project", async () => {
+  const list = fixture((config) => {
+    (config.gates as Record<string, unknown>).typecheck = [
+      ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/core/tsconfig.json"],
+      ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/app/tsconfig.json"],
+    ];
+  });
+  expect(await doctor(list)).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "" });
+
+  const emptyItem = fixture((config) => {
+    (config.gates as Record<string, unknown>).typecheck = [
+      ["pnpm", "exec", "tsrs"],
+      ["pnpm", ""],
+    ];
+  });
+  expect(await doctor(emptyItem)).toEqual({
+    code: 2,
+    stdout: "",
+    // Both shapes fail once and the validator reports the first declared one: a single argv.
+    stderr: "superman.config.json: /gates/typecheck: expected argv items to be strings\n",
+  });
+
+  const emptyList = fixture((config) => {
+    (config.gates as Record<string, unknown>).typecheck = [];
+  });
+  expect((await doctor(emptyList)).stderr).toBe(
+    "superman.config.json: /gates/typecheck: expected a non-empty argv array\n",
+  );
+});
+
 test("the schema reference is required", async () => {
   const cwd = fixture((config) => {
     delete (config as Record<string, unknown>).$schema;

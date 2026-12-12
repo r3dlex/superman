@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { computeAffectedForRepo } from "../affected/model.ts";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
-import type { SupermanConfig } from "../config.ts";
+import { type SupermanConfig, typecheckArgvs } from "../config.ts";
 import { type ExecHost, type ExecResult, exec } from "../exec.ts";
 import {
   currentBranch,
@@ -591,7 +591,7 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
 
   const [archgateRun, typecheckRun, lintRun, testsRun, knipRun, duplicationRun] = await Promise.all([
     tool(root, archgate, options, started, now),
-    tool(root, config.gates.typecheck, options, started, now),
+    tool(root, typecheckArgvs(config.gates.typecheck)[0] as string[], options, started, now),
     scope.changed.length ? tool(root, lint, options, started, now) : Promise.resolve(undefined),
     testRun(root, tests, options, started, now),
     knip ? tool(root, knip, options, started, now) : Promise.resolve(undefined),
