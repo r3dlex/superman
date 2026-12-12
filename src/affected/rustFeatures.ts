@@ -65,9 +65,14 @@ function closure(
   pkg: (id: string) => FeaturePackage,
   node: (id: string) => FeatureNode,
 ): Map<string, Fact> {
+  // A declaration reaches the resolved dependency of its extern name through an edge of its own kind.
   const requests = (from: string, dep: ManifestDependency, features: readonly string[]): Fact[] =>
     node(from)
-      .deps.filter((resolved) => resolved.name === (dep.rename ?? dep.name).replaceAll("-", "_"))
+      .deps.filter(
+        (resolved) =>
+          resolved.name === (dep.rename ?? dep.name).replaceAll("-", "_") &&
+          resolved.dep_kinds.some((edge) => edge.kind === dep.kind),
+      )
       .flatMap((resolved) => features.map((value): Fact => ({ kind: "feature", id: resolved.pkg, value })));
   const derive = (fact: Fact): Fact[] => {
     if (fact.kind === "feature") {
@@ -75,7 +80,7 @@ function closure(
         const [name, feature] = entry.split("/");
         if (feature === undefined) return [{ kind: "feature", id: fact.id, value: entry }];
         return pkg(fact.id)
-          .dependencies.filter((dep) => (dep.rename ?? dep.name) === name)
+          .dependencies.filter((dep) => (dep.rename ?? dep.name) === name && built(root, fact.id, dep.kind))
           .flatMap((dep) => requests(fact.id, dep, [feature]));
       });
     }

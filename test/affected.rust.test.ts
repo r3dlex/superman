@@ -10,9 +10,11 @@ import {
   CORE_API_CLI_METADATA,
   CORE_API_CLI_NO_DEPS_METADATA,
   DEV_FEATURES_METADATA,
+  DEV_TABLE_REQUEST_METADATA,
   MEMBER_FEATURES_METADATA,
   PROC_MACRO_METADATA,
   REGISTRY_FEATURES_METADATA,
+  SAME_EXTERN_METADATA,
   SAME_NAME_METADATA,
   WORKSPACE_ROOT,
 } from "./fixtures/cargoMetadata.ts";
@@ -631,6 +633,26 @@ describe("rust provider: dev, build and conditional edges in the feature check (
         "the per-crate run of tool@0.1.0 builds core@0.1.0 for both the host and the target, which this check cannot evaluate",
       ),
     ]);
+  });
+});
+
+describe("rust provider: a feature request applies only through the edge that declares it (AC 6)", () => {
+  test("a non-root member's dev-only z/bar enables nothing in x's run: cargo builds z without bar, so x forces full", async () => {
+    const model = await affectedFor(DEV_TABLE_REQUEST_METADATA, [{ path: "crates/x/src/lib.rs", status: "M" }], {
+      files: memberFiles(["x", "y", "z"]),
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([featuresDiffer("x@0.1.0", "z@0.1.0", "", "bar")]);
+  });
+
+  test("a build dependency's request reaches only its own package, not a normal dependency under the same extern name", async () => {
+    const model = await affectedFor(SAME_EXTERN_METADATA, [{ path: "crates/w/src/lib.rs", status: "M" }], {
+      files: memberFiles(["w", "v", "z", "zb"]),
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([featuresDiffer("w@0.1.0", "z@0.1.0", "", "bar")]);
   });
 });
 
