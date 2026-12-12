@@ -133,15 +133,23 @@ function outputDirs(target: LoadedProject): { option: string; dir: string }[] {
   });
 }
 
-/** The entries of each directory in the working tree; a directory that is not there lists none. */
-function workingTreeEntries(root: string, dirs: readonly string[]): string[] {
-  return [...new Set(dirs)].flatMap((dir) => {
+/**
+ * The entries of each directory in the working tree, or why one cannot be listed. Only a directory that is
+ * not there (ENOENT) or a file on its path (ENOTDIR) lists none; any other error proves nothing absent.
+ */
+function workingTreeEntries(root: string, dirs: readonly string[]): string[] | string {
+  const entries: string[] = [];
+  for (const dir of new Set(dirs)) {
     try {
-      return readdirSync(join(root, dir)).map((name) => `${dir}/${name}`);
-    } catch {
-      return [];
+      entries.push(...readdirSync(join(root, dir)).map((name) => `${dir}/${name}`));
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        return `cannot list ${dir} in the working tree (${code}), so its outputs are not proven absent`;
+      }
     }
-  });
+  }
+  return entries;
 }
 
 /** One listing of a referenced project's files: those searched for its output directories, and those beside its sources. */
@@ -187,6 +195,7 @@ function staleOutputRefusal(
     ...outputDirs(target).map(({ dir }) => dir),
     ...inSource.map((file) => posix.dirname(file)),
   ]);
+  if (typeof present === "string") return `${edge}, but ${present}`;
   return (
     outputRefusal(
       edge,

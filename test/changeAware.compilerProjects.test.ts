@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
@@ -478,6 +478,19 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
         `${GLOB_UNAVAILABLE}; compiler project app references core, ${why}; stale generated declarations are not proof`,
       );
     }
+
+    // Only a missing directory (ENOENT) or a file on its path (ENOTDIR) lists no outputs; any other error is no proof
+    const fileAtOutDir = await withWorkingTree(["packages/core/dist"]);
+    expect(fileAtOutDir.typecheckFallback).toBeNull();
+
+    await withWorkingTree(["packages/core/dist/a.d.ts"]);
+    chmodSync(join(root, "packages/core/dist"), 0o000);
+    const unlistable = await modelFor("packages/core/src/a.ts", coreOutDir, PROJECTS, BUILD_TYPECHECK, root);
+    chmodSync(join(root, "packages/core/dist"), 0o755);
+    expect(typecheckArgvs(unlistable)).toEqual([]);
+    expect(unlistable.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; compiler project app references core, but cannot list packages/core/dist in the working tree (EACCES), so its outputs are not proven absent`,
+    );
   });
 
   test("two projects naming the same tsconfig make its references ambiguous, so the full typecheck runs", async () => {
