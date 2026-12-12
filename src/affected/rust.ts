@@ -209,20 +209,18 @@ const CHECK_GATE: GateRule = { name: "typecheck", subcommand: "check", requiresA
 
 /**
  * The flags of a configured full gate that a per-crate `cargo <subcommand>`
- * run repeats. Only a plain `cargo <subcommand> --workspace` gate narrows: any
- * other program (an absolute cargo path, `env`, a task runner), subcommand,
- * package selection (no --workspace builds the root package or the default
- * members), or flag a per-crate run cannot reproduce (features, test
- * arguments) forces full.
+ * run repeats, and why a per-crate run cannot stand in for the gate. Only a
+ * plain `cargo <subcommand> --workspace` gate can: any other program (an
+ * absolute cargo path, `env`, a task runner), subcommand, package selection
+ * (no --workspace builds the root package or the default members), or flag a
+ * per-crate run cannot reproduce (features, test arguments) cannot.
  */
-function gateFlags(rule: GateRule, gate: readonly string[]): { flags: string[]; triggers: ProviderForceFullTrigger[] } {
+function gateFlags(rule: GateRule, gate: readonly string[]): { flags: string[]; problems: string[] } {
   const cannot = (what: string) => [
-    {
-      reason: `the configured full ${rule.name} command ${what}, which a per-crate cargo ${rule.subcommand} cannot reproduce`,
-    },
+    `the configured full ${rule.name} command ${what}, which a per-crate cargo ${rule.subcommand} cannot reproduce`,
   ];
-  if (gate[0] !== "cargo") return { flags: [], triggers: cannot(`runs ${gate[0]}, not cargo`) };
-  if (gate[1] !== rule.subcommand) return { flags: [], triggers: cannot(`runs cargo ${gate[1]}`) };
+  if (gate[0] !== "cargo") return { flags: [], problems: cannot(`runs ${gate[0]}, not cargo`) };
+  if (gate[1] !== rule.subcommand) return { flags: [], problems: cannot(`runs cargo ${gate[1]}`) };
   const flags = gate.slice(2).filter((flag) => !WORKSPACE_FLAGS.includes(flag));
   const foreign = flags.filter(
     (flag) => !CARRIED_FLAGS.includes(flag) && !CARRIED_FLAG_PREFIXES.some((prefix) => flag.startsWith(prefix)),
@@ -236,7 +234,7 @@ function gateFlags(rule: GateRule, gate: readonly string[]): { flags: string[]; 
       : [];
   return {
     flags,
-    triggers: [...noWorkspace, ...noAllTargets, ...foreign.flatMap((flag) => cannot(`passes ${flag}`))],
+    problems: [...noWorkspace, ...noAllTargets, ...foreign.flatMap((flag) => cannot(`passes ${flag}`))],
   };
 }
 
@@ -297,15 +295,19 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
     claimed,
     precision: "package",
     confidence: "exact",
-    typecheckGraph: { status: "verified", reason: CARGO_METADATA },
+    // A check that cannot stand in for the configured typecheck leaves the compiler scope unverified, so the full
+    // typecheck runs while test selection stays narrowed (spec §5.7 step 3).
+    typecheckGraph:
+      checkGate.problems.length > 0
+        ? { status: "unavailable", reason: checkGate.problems.join("; ") }
+        : { status: "verified", reason: CARGO_METADATA },
     toolVersion,
     forceFullTriggers: [
       // The narrowed commands' own triggers bind only a change some member claims.
       ...(claimed.length > 0
         ? [
             ...[...selected.keys()].flatMap((id) => featureTriggers(id, graph)),
-            ...testGate.triggers,
-            ...checkGate.triggers,
+            ...testGate.problems.map((reason) => ({ reason })),
           ]
         : []),
       // Unknown inputs bind every change: a build script, a proc macro or an included file may read a file
