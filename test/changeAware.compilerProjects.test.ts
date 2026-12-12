@@ -264,13 +264,22 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
     expect(declared.typecheckFallback).toBeNull();
     expect(typecheckArgvs(declared)).toEqual([tsrs("util")]);
 
-    const packageExtends = await modelFor("packages/util/src/u.ts", {
+    // A package config is not read here, so its options (an outDir among them) are not verified, declared or not
+    const packageExtends = {
       "packages/util/tsconfig.json": `${JSON.stringify({ extends: ["./tsconfig.local.json", "@acme/tsconfig"] })}\n`,
       "packages/util/tsconfig.local.json": '{"compilerOptions":{"composite":true}}\n',
-    });
-    expect(packageExtends.typecheckFallback?.reason).toBe(
-      `${GLOB_UNAVAILABLE}; packages/util/tsconfig.json reaches @acme/tsconfig (extends) outside compiler project util without a declared input`,
-    );
+    };
+    for (const inputs of [[], ["@acme/tsconfig"]]) {
+      const model = await modelFor("packages/util/src/u.ts", packageExtends, [
+        project("core"),
+        project("util", { inputs }),
+        project("app", { references: ["core"] }),
+      ]);
+      expect(typecheckArgvs(model)).toEqual([]);
+      expect(model.typecheckFallback?.reason).toBe(
+        `${GLOB_UNAVAILABLE}; packages/util/tsconfig.json extends @acme/tsconfig, which is not a relative path, so compiler project util's inherited options are not verified`,
+      );
+    }
 
     const sharedInclude = await modelFor("packages/util/src/u.ts", {
       "packages/util/tsconfig.json": `${JSON.stringify({ include: ["src/**/*.ts", "../shared/**/*.ts"] })}\n`,
@@ -329,31 +338,39 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
     }
   });
 
-  test("tracked outputs of a referenced project are stale declarations, not proof, so the full typecheck runs", async () => {
+  test("tracked outputs of any declared project, in its outDir, declarationDir, outFile or tsBuildInfoFile, are not proof, so the full typecheck runs", async () => {
     const coreWith = (compilerOptions: Record<string, unknown>) =>
       `${JSON.stringify({ compilerOptions: { composite: true, ...compilerOptions }, include: ["src/**/*.ts"] })}\n`;
     const untracked = await modelFor("packages/util/src/u.ts", {
-      "packages/core/tsconfig.json": coreWith({ outDir: "dist" }),
+      "packages/core/tsconfig.json": coreWith({
+        outDir: "dist",
+        declarationDir: "types",
+        outFile: "out/bundle.js",
+        tsBuildInfoFile: "cache/core.tsbuildinfo",
+      }),
     });
     expect(untracked.typecheckFallback).toBeNull();
+    expect(typecheckArgvs(untracked)).toEqual([tsrs("util")]);
 
-    const unreferenced = await modelFor("packages/util/src/u.ts", {
-      "packages/util/tsconfig.json": coreWith({ outDir: "dist" }),
-      "packages/util/dist/u.d.ts": "export declare const u: number;\n",
-    });
-    expect(unreferenced.typecheckFallback).toBeNull();
-
-    for (const [option, dir] of [
-      ["outDir", "dist"],
-      ["declarationDir", "types"],
-    ] as const) {
-      const model = await modelFor("packages/core/src/a.ts", {
-        "packages/core/tsconfig.json": coreWith({ [option]: dir }),
-        [`packages/core/${dir}/a.d.ts`]: "export declare const a: number;\n",
+    const outputs: [Record<string, unknown>, string, string][] = [
+      [{ outDir: "dist" }, "packages/core/dist/a.d.ts", "outDir packages/core/dist"],
+      [{ declarationDir: "types" }, "packages/core/types/a.d.ts", "declarationDir packages/core/types"],
+      [{ outFile: "out/bundle.js" }, "packages/core/out/bundle.d.ts", "outFile packages/core/out/bundle.js"],
+      [
+        { tsBuildInfoFile: "cache/core.tsbuildinfo" },
+        "packages/core/cache/core.tsbuildinfo",
+        "tsBuildInfoFile packages/core/cache/core.tsbuildinfo",
+      ],
+      [{ tsBuildInfoFile: ".tsbuildinfo" }, "packages/core/.tsbuildinfo", "tsBuildInfoFile packages/core/.tsbuildinfo"],
+    ];
+    for (const [compilerOptions, output, where] of outputs) {
+      const model = await modelFor("packages/util/src/u.ts", {
+        "packages/core/tsconfig.json": coreWith(compilerOptions),
+        [output]: "export declare const a: number;\n",
       });
-      expect(typecheckArgvs(model)).toEqual([]);
+      expect(typecheckArgvs(model), output).toEqual([]);
       expect(model.typecheckFallback?.reason).toBe(
-        `${GLOB_UNAVAILABLE}; compiler project app references core, whose ${option} packages/core/${dir} holds tracked outputs; stale generated declarations are not proof`,
+        `${GLOB_UNAVAILABLE}; compiler project core has tracked output ${output} (${where}); generated outputs are not proof`,
       );
     }
   });
@@ -379,6 +396,10 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
         "packages/core/src/* (compilerOptions.paths)",
       ],
       [{ compilerOptions: { composite: true }, include: ["../shared/**/*.ts"] }, "packages/shared/**/*.ts (include)"],
+      [
+        { compilerOptions: { composite: true }, include: [`\${configDir}/../shared/**/*.ts`] },
+        "packages/shared/**/*.ts (include)",
+      ],
     ];
     for (const [base, reached] of reaching) {
       const model = await withBase(json(base));
@@ -406,41 +427,54 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
       `${GLOB_UNAVAILABLE}; ${UTIL_BASE} for compiler project util is not a strict JSON object`,
     );
 
-    const inheritedOutDir = await modelFor("packages/core/src/a.ts", {
-      "packages/core/tsconfig.json": json({ extends: "./tsconfig.base.json", include: ["src/**/*.ts"] }),
-      "packages/core/tsconfig.base.json": json({ compilerOptions: { composite: true, outDir: "dist" } }),
+    // A path in an extended config is relative to that config, unless it starts with ${configDir}: the compiled project's own directory
+    const sharedBase = (outDir: string) => ({
+      "packages/core/tsconfig.json": json({ extends: "../../configs/tsconfig.base.json", include: ["src/**/*.ts"] }),
+      "configs/tsconfig.base.json": json({ compilerOptions: { composite: true, outDir } }),
       "packages/core/dist/a.d.ts": "export declare const a: number;\n",
     });
-    expect(inheritedOutDir.typecheckFallback?.reason).toBe(
-      `${GLOB_UNAVAILABLE}; compiler project app references core, whose outDir packages/core/dist holds tracked outputs; stale generated declarations are not proof`,
+    const sharedProjects = [
+      project("core", { inputs: ["configs/**"] }),
+      project("util"),
+      project("app", { references: ["core"] }),
+    ];
+    const relativeOutDir = await modelFor("packages/util/src/u.ts", sharedBase("dist"), sharedProjects);
+    expect(relativeOutDir.typecheckFallback).toBeNull();
+    const ownDirOutDir = await modelFor("packages/util/src/u.ts", sharedBase(`\${configDir}/dist`), sharedProjects);
+    expect(ownDirOutDir.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; compiler project core has tracked output packages/core/dist/a.d.ts (outDir packages/core/dist); generated outputs are not proof`,
     );
   });
 
-  test("declarations a referenced project would emit beside its sources are stale outputs when tracked, so the full typecheck runs", async () => {
-    for (const source of ["packages/core/src/a.ts", "packages/core/src/view.tsx"]) {
-      const declaration = source.replace(/\.tsx?$/u, ".d.ts");
-      const model = await modelFor("packages/core/src/a.ts", {
-        [source]: "export const a = 1;\n",
-        [declaration]: "export declare const a: number;\n",
-      });
-      expect(typecheckArgvs(model), source).toEqual([]);
+  test("declarations any declared project would emit beside its sources, and build info there, are outputs when tracked, so the full typecheck runs", async () => {
+    const outputs: [string, string][] = [
+      ["packages/core/src/a.ts", "packages/core/src/a.d.ts"],
+      ["packages/core/src/view.tsx", "packages/core/src/view.d.ts"],
+      ["packages/core/src/m.mts", "packages/core/src/m.d.mts"],
+      ["packages/core/src/c.cts", "packages/core/src/c.d.cts"],
+      ["packages/util/src/u.ts", "packages/util/src/u.d.ts"],
+      ["packages/app/src/main.ts", "packages/app/tsconfig.tsbuildinfo"],
+    ];
+    for (const [source, output] of outputs) {
+      const model = await modelFor("packages/util/src/u.ts", { [source]: "export const a = 1;\n", [output]: "x\n" });
+      expect(typecheckArgvs(model), output).toEqual([]);
+      const owner = output.split("/")[1];
       expect(model.typecheckFallback?.reason).toBe(
-        `${GLOB_UNAVAILABLE}; compiler project app references core, whose outputs beside its sources include tracked ${declaration}; stale generated declarations are not proof`,
+        `${GLOB_UNAVAILABLE}; compiler project ${owner} has tracked output ${output} (beside its sources); generated outputs are not proof`,
       );
     }
 
-    const jsonBesideSource = await modelFor("packages/util/src/u.ts", { "packages/core/src/a.json": "{}\n" });
-    expect(jsonBesideSource.typecheckFallback).toBeNull();
-
-    const unreferenced = await modelFor("packages/util/src/u.ts", {
-      "packages/util/src/u.d.ts": "export declare const u: number;\n",
+    const notOutputs = await modelFor("packages/util/src/u.ts", {
+      "packages/core/src/a.json": "{}\n",
+      "packages/util/src/env.d.ts": "declare const env: string;\n",
     });
-    expect(unreferenced.typecheckFallback).toBeNull();
+    expect(notOutputs.typecheckFallback).toBeNull();
   });
 
-  test("outputs an earlier build of a referenced project left in the working tree, untracked or ignored, are stale declarations a narrowed compile reads, so the full typecheck runs", async () => {
-    // tsrs 0.20.1: `tsrs --noEmit -p packages/app/tsconfig.json` reads core's emitted dist/a.d.ts in place of
-    // core's source (TS6305 when it is missing), and passes against a stale one after core's API changed
+  test("outputs an earlier build or typecheck of any declared project left in the working tree, untracked or ignored, are not proof, so the full typecheck runs", async () => {
+    // tsrs 0.20.1: `tsrs --noEmit -p packages/app/tsconfig.json` reads core's emitted dist/a.d.ts in place of core's
+    // source (TS6305 when it is missing) and passes against a stale one; `tsrs --noEmit -p` of a composite project
+    // writes its own tsconfig.tsbuildinfo
     const root = mkdtempSync(join(tmpdir(), "superman-compiler-outputs-"));
     workingTrees.push(root);
     const coreOutDir = {
@@ -459,24 +493,20 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
       "packages/core/src/a.ts",
       "packages/core/src/env.d.ts",
       "packages/core/src/notes.md",
-      "packages/util/src/u.d.ts",
-      "packages/util/tsconfig.tsbuildinfo",
     ]);
     expect(noOutputs.typecheckFallback).toBeNull();
 
     const outputs: [string, string][] = [
-      ["packages/core/dist/a.d.ts", "whose outDir packages/core/dist holds working-tree outputs"],
-      ["packages/core/src/a.d.ts", "whose outputs beside its sources include working-tree packages/core/src/a.d.ts"],
-      [
-        "packages/core/tsconfig.tsbuildinfo",
-        "whose outputs beside its sources include working-tree packages/core/tsconfig.tsbuildinfo",
-      ],
+      ["packages/core/dist/a.d.ts", "outDir packages/core/dist"],
+      ["packages/core/src/a.d.ts", "beside its sources"],
+      ["packages/core/tsconfig.tsbuildinfo", "beside its sources"],
+      ["packages/util/tsconfig.tsbuildinfo", "beside its sources"],
     ];
-    for (const [output, why] of outputs) {
+    for (const [output, where] of outputs) {
       const model = await withWorkingTree([output]);
       expect(typecheckArgvs(model), output).toEqual([]);
       expect(model.typecheckFallback?.reason).toBe(
-        `${GLOB_UNAVAILABLE}; compiler project app references core, ${why}; stale generated declarations are not proof`,
+        `${GLOB_UNAVAILABLE}; compiler project ${output.split("/")[1]} has working-tree output ${output} (${where}); generated outputs are not proof`,
       );
     }
 
@@ -490,7 +520,7 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
     chmodSync(join(root, "packages/core/dist"), 0o755);
     expect(typecheckArgvs(unlistable)).toEqual([]);
     expect(unlistable.typecheckFallback?.reason).toBe(
-      `${GLOB_UNAVAILABLE}; compiler project app references core, but cannot list packages/core/dist in the working tree (EACCES), so its outputs are not proven absent`,
+      `${GLOB_UNAVAILABLE}; cannot list packages/core/dist in the working tree (EACCES), so compiler project core's outputs are not proven absent`,
     );
   });
 

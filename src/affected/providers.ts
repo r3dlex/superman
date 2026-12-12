@@ -343,10 +343,9 @@ async function evaluateVerifiedProjects(input: AffectedProviderInput): Promise<P
   const evidence = await verifyCompilerProjects({
     projects,
     changedPaths: touches.map((touch) => touch.path),
-    candidateFiles: input.repo.candidateFiles,
     typecheck: typecheckArgvs(input.repo.config.gates.typecheck),
     readConfig: (path) => input.repo.readBlob(input.head, path),
-    root: input.repo.root,
+    checkout: { candidateFiles: input.repo.candidateFiles, root: input.repo.root },
   });
   if (!evidence.ok) return unavailableProjects(evidence.reason);
   const allFiles = [...new Set([...input.repo.baseFiles, ...input.repo.candidateFiles, ...touches.map((t) => t.path)])];
