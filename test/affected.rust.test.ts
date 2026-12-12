@@ -461,44 +461,64 @@ describe("rust provider: the narrowed commands repeat the configured full cargo 
     ]);
   });
 
-  test("a feature flag or another subcommand in a full cargo gate cannot be reproduced per crate: full selection", async () => {
+  test("a feature flag or another subcommand in a full cargo test gate cannot be reproduced per crate: full selection", async () => {
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
-      gates: {
-        test: ["cargo", "test", "--workspace", "--all-features"],
-        typecheck: ["cargo", "clippy", "--workspace"],
-      },
-    });
-
-    const reason = (text: string) => ({ group: "unknown-ownership", provider: "rust", reason: text });
-    expect(model.mode).toBe("full");
-    expect(model.forceFull?.triggers).toEqual([
-      reason("the configured full test command passes --all-features, which a per-crate cargo test cannot reproduce"),
-      reason("the configured full typecheck command runs cargo clippy, which a per-crate cargo check cannot reproduce"),
-    ]);
-    expect(model.targets.map((target) => target.commands)).toEqual([
-      {
-        test: ["cargo", "test", "-p", "cli@0.1.0", "--all-features"],
-        typecheck: ["cargo", "check", "-p", "cli@0.1.0"],
-      },
-    ]);
-  });
-
-  test.each([
-    ["/opt/homebrew/bin/cargo", "test", "--workspace"],
-    ["env", "RUSTFLAGS=-Dwarnings", "cargo", "test", "--workspace"],
-    ["just", "test"],
-  ])("a full test gate that is not a plain cargo invocation, %s …, forces full selection", async (...gate) => {
-    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
-      gates: { test: gate },
+      gates: { test: ["cargo", "test", "--workspace", "--all-features"] },
     });
 
     expect(model.mode).toBe("full");
     expect(model.forceFull?.triggers).toEqual([
       gateTrigger(
-        `the configured full test command runs ${gate[0]}, not cargo, which a per-crate cargo test cannot reproduce`,
+        "the configured full test command passes --all-features, which a per-crate cargo test cannot reproduce",
       ),
     ]);
   });
+
+  const unreproducible = "which a per-crate cargo check cannot reproduce";
+  test.each([
+    [["cargo", "clippy", "--workspace", "--all-targets"], `runs cargo clippy, ${unreproducible}`],
+    [["pnpm", "exec", "tsrs", "--noEmit"], `runs pnpm, not cargo, ${unreproducible}`],
+    [["cargo", "check", "--workspace", "--all-targets", "--all-features"], `passes --all-features, ${unreproducible}`],
+    [
+      ["cargo", "check"],
+      `builds the root package or the default members (no --workspace), ${unreproducible}; the configured full typecheck command builds no dev-dependency targets (no --all-targets), ${unreproducible}`,
+    ],
+  ])(
+    "a typecheck gate that is not plain cargo check, %j, leaves the typecheck graph unverified and test selection narrowed",
+    async (gate, what) => {
+      const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
+        gates: { typecheck: gate },
+      });
+
+      expect(model.mode).toBe("affected");
+      expect(model.forceFull).toBeNull();
+      expect(model.targets.map((target) => target.commands.test)).toEqual([["cargo", "test", "-p", "cli@0.1.0"]]);
+      expect(model.typecheckFallback).toEqual({
+        reason: `the configured full typecheck command ${what}`,
+        command: gate,
+      });
+    },
+  );
+
+  test.each([
+    [["/opt/homebrew/bin/cargo", "test", "--workspace"], "runs /opt/homebrew/bin/cargo, not cargo"],
+    [["env", "RUSTFLAGS=-Dwarnings", "cargo", "test", "--workspace"], "runs env, not cargo"],
+    [["just", "test"], "runs just, not cargo"],
+    [["cargo", "nextest", "run", "--workspace"], "runs cargo nextest"],
+  ])(
+    "a full test gate that is not a plain cargo test, %j, forces full selection; the receipt lists the plain per-crate argv",
+    async (gate, what) => {
+      const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
+        gates: { test: gate },
+      });
+
+      expect(model.mode).toBe("full");
+      expect(model.forceFull?.triggers).toEqual([
+        gateTrigger(`the configured full test command ${what}, which a per-crate cargo test cannot reproduce`),
+      ]);
+      expect(model.targets.map((target) => target.commands.test)).toEqual([["cargo", "test", "-p", "cli@0.1.0"]]);
+    },
+  );
 
   test("a change no member claims runs no per-crate command, so a gate that is not plain cargo leaves it affected", async () => {
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "docs/guide.md", status: "M" }], {
@@ -514,32 +534,32 @@ describe("rust provider: the narrowed commands repeat the configured full cargo 
     ]);
   });
 
-  test("gates without --workspace build the root package or the default members: full selection", async () => {
+  test("a test gate without --workspace builds the root package or the default members: full selection", async () => {
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
-      gates: { test: ["cargo", "test"], typecheck: ["cargo", "check", "--all-targets"] },
-    });
-
-    const tail = "builds the root package or the default members (no --workspace), which a per-crate cargo";
-    expect(model.mode).toBe("full");
-    expect(model.forceFull?.triggers).toEqual([
-      gateTrigger(`the configured full test command ${tail} test cannot reproduce`),
-      gateTrigger(`the configured full typecheck command ${tail} check cannot reproduce`),
-    ]);
-  });
-
-  test("a check gate building no test targets is not what cargo metadata's dev-unified features describe: full, and no --all-targets added", async () => {
-    const model = await affectedFor(DEV_CHECK_METADATA, [{ path: "crates/x/src/lib.rs", status: "M" }], {
-      files: memberFiles(["x", "p"]),
-      gates: { typecheck: ["cargo", "check", "--workspace"] },
+      gates: { test: ["cargo", "test"] },
     });
 
     expect(model.mode).toBe("full");
     expect(model.forceFull?.triggers).toEqual([
       gateTrigger(
-        "the configured full typecheck command builds no dev-dependency targets (no --all-targets), which a per-crate cargo check cannot reproduce",
+        "the configured full test command builds the root package or the default members (no --workspace), which a per-crate cargo test cannot reproduce",
       ),
     ]);
-    expect(model.targets.map((target) => target.commands.typecheck)).toEqual([["cargo", "check", "-p", "x@0.1.0"]]);
+  });
+
+  test("a check gate building no test targets is not what cargo metadata's dev-unified features describe: the full typecheck runs", async () => {
+    const model = await affectedFor(DEV_CHECK_METADATA, [{ path: "crates/x/src/lib.rs", status: "M" }], {
+      files: memberFiles(["x", "p"]),
+      gates: { typecheck: ["cargo", "check", "--workspace"] },
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => target.commands.test)).toEqual([["cargo", "test", "-p", "x@0.1.0"]]);
+    expect(model.typecheckFallback).toEqual({
+      reason:
+        "the configured full typecheck command builds no dev-dependency targets (no --all-targets), which a per-crate cargo check cannot reproduce",
+      command: ["cargo", "check", "--workspace"],
+    });
   });
 });
 
