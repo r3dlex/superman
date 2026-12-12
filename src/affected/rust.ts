@@ -290,17 +290,19 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
     confidence: "exact",
     typecheckGraph: { status: "verified", reason: CARGO_METADATA },
     toolVersion,
-    // Workspace-wide force-full triggers bind only a change some member claims.
-    forceFullTriggers:
-      claimed.length > 0
+    forceFullTriggers: [
+      // Workspace-wide force-full triggers bind only a change some member claims.
+      ...(claimed.length > 0
         ? [
             ...graph.triggers,
             ...[...selected.keys()].flatMap((id) => featureTriggers(id, graph.packages, graph.nodes)),
             ...testGate.triggers,
             ...checkGate.triggers,
-            ...(await hiddenInputTriggers(input, graph.crates)),
           ]
-        : [],
+        : []),
+      // A member's hidden inputs bind every change: an included file may lie outside every member, or under affected.ignore.
+      ...(await hiddenInputTriggers(input, graph.crates)),
+    ],
   };
 }
 
