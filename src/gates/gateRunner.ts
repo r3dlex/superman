@@ -94,7 +94,7 @@ type Evaluation = {
 const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const GIT_RECEIPT = /^(?:receipt[^/]*\.json|superman\/(?:receipts\/)?[^/]+\.json)$/u;
 const PROJECT_RECEIPT = /^\.superman-ci\/(?:[^/]+\/)*[^/]+\.json$/u;
-const POLICY_GATES = new Set<string>(["G4", "G8", "G9"]);
+const POLICY_GATES = ["G4", "G8", "G9"] as const;
 const BOOTSTRAP_PATH = ".superman/ci/bootstrap.json";
 const UNSAFE_RECEIPT_ERROR = "receipt cannot overwrite tracked inputs, Git metadata, or paths outside allowed roots";
 
@@ -658,9 +658,19 @@ async function evaluatePolicyOnly(
   return runG9(root, config, identity, policy, resolution, options, target);
 }
 
-/** Under --affected, a scoped G4/G8/G9 run records each result's planned scope, as the full stage does. */
-function withFreshPolicyScopes(res: Evaluation, model: AffectedReceiptBlock): Evaluation {
-  return { ...res, results: res.results.map((result) => withScope(result, freshPolicyScope(model, result.gate))) };
+/** A scoped run of one of these gates evaluates its policy alone, outside the quality stage. */
+function isPolicyGate(gate: string | undefined): gate is (typeof POLICY_GATES)[number] {
+  return POLICY_GATES.some((policyGate) => policyGate === gate);
+}
+
+/** Under --affected, a scoped G4/G8/G9 run records the gate's planned fresh-policy scope on each result, as the full stage does. */
+function withFreshPolicyScopes(
+  res: Evaluation,
+  model: AffectedReceiptBlock,
+  gate: (typeof POLICY_GATES)[number],
+): Evaluation {
+  const scope = freshPolicyScope(model, gate);
+  return { ...res, results: res.results.map((result) => withScope(result, scope)) };
 }
 
 async function evaluateRequestedGate(
@@ -671,9 +681,9 @@ async function evaluateRequestedGate(
   target: GitOptions,
   affectedModel?: AffectedReceiptBlock,
 ): Promise<Evaluation> {
-  if (options.gate && POLICY_GATES.has(options.gate) && options.stage !== "nightly") {
+  if (isPolicyGate(options.gate) && options.stage !== "nightly") {
     const evaluated = await evaluatePolicyOnly(root, config, identity, options, target);
-    const res = affectedModel ? withFreshPolicyScopes(evaluated, affectedModel) : evaluated;
+    const res = affectedModel ? withFreshPolicyScopes(evaluated, affectedModel, options.gate) : evaluated;
     if (options.stage === "ci") {
       const env = options.env ?? process.env;
       const leg = nonEmptyText(env.SUPERMAN_LEG) ?? `${process.platform}-${process.arch}`;

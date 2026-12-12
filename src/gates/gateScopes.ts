@@ -93,13 +93,16 @@ export function g2Commands(scopes: G2Scopes): { typecheckArgvs: string[][]; test
   };
 }
 
-function cacheFor(model: AffectedReceiptBlock, gate: string): GateScope["cache"] {
+function cacheFor(model: AffectedReceiptBlock, gate: keyof GateScopePlan | "critical-acceptance"): GateScope["cache"] {
   const { cacheReuseAllowed, freshOnlyGates } = model.execution;
   return cacheReuseAllowed && !freshOnlyGates.includes(gate) ? "eligible" : "never";
 }
 
+/** The gates that check fresh policy, integrity, trace or replay evidence. */
+type FreshPolicyGate = "G4" | "G7" | "G8" | "G9";
+
 /** A gate that checks fresh policy, integrity, trace or replay evidence: test selection never narrows it. */
-export function freshPolicyScope(model: AffectedReceiptBlock, gate: string): FullScope {
+export function freshPolicyScope(model: AffectedReceiptBlock, gate: FreshPolicyGate): FullScope {
   return { mode: "full", cache: cacheFor(model, gate), reason: FRESH_POLICY };
 }
 
