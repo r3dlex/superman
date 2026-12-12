@@ -152,6 +152,18 @@ function withoutEdge(recorded: string, dependent: string, dependency: string): s
   return JSON.stringify(metadata);
 }
 
+/**
+ * A derived negative case, not a recording: the recorded metadata with one
+ * edit, the named packages' `source` set to a registry other than crates.io.
+ */
+function fromOtherRegistry(recorded: string, names: readonly string[]): string {
+  const metadata = JSON.parse(recorded) as { packages: { name: string; source: string | null }[] };
+  for (const pkg of metadata.packages.filter((entry) => names.includes(entry.name))) {
+    pkg.source = "registry+https://registry.example/index";
+  }
+  return JSON.stringify(metadata);
+}
+
 function testSelection(model: AffectedReceiptBlock): Record<string, string[] | undefined> {
   return Object.fromEntries(model.targets.map((target) => [target.id, target.commands.test]));
 }
@@ -832,13 +844,9 @@ describe("rust provider: proc macros force full selection unless reviewed input-
     ]);
   });
 
-  test("miss fixture: the listed names from another source than crates.io force full", async () => {
-    const metadata = JSON.parse(PROC_MACRO_METADATA) as { packages: { name: string; source: string | null }[] };
-    for (const pkg of metadata.packages) {
-      if (pkg.name === "serde_derive" || pkg.name === "thiserror-impl")
-        pkg.source = "registry+https://mirror.example/index";
-    }
-    const model = await affectedFor(JSON.stringify(metadata), otherChange, { files: procMacroFiles });
+  test("derived negative case: the listed names from a registry other than crates.io force full", async () => {
+    const recorded = fromOtherRegistry(PROC_MACRO_METADATA, ["serde_derive", "thiserror-impl"]);
+    const model = await affectedFor(recorded, otherChange, { files: procMacroFiles });
 
     expect(model.forceFull?.triggers).toEqual([
       offList("async-trait@0.1.89"),
