@@ -505,6 +505,19 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     expect(model.targets.map((target) => target.id)).toEqual(["rust:api", "rust:cli", "rust:core"]);
   });
 
+  test("a file under api's directory that the nested api-macros crate owns is outside api: api's include_str! of it forces full", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/api/macros/x.txt", status: "M" }], {
+      files: [...WORKSPACE_FILES, "crates/api/macros/x.txt"],
+      sources: { "crates/api/src/lib.rs": 'pub const X: &str = include_str!("../macros/x.txt");\n' },
+    });
+
+    const reason = 'crates/api/src/lib.rs reads "../macros/x.txt", which is not a literal path inside crate api';
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      { group: "unknown-ownership", file: "crates/api/src/lib.rs", provider: "rust", reason },
+    ]);
+  });
+
   test("every include!, include_str!, include_bytes! or #[path] that is not one plain literal inside its crate forces full", async () => {
     const lib = [
       'pub const A: &str = include_str!("data.txt");',
