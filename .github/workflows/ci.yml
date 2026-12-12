@@ -1,5 +1,5 @@
-# Deno-hosted raw G1–G11 enforcement (cutover). Ticket 06 replaces raw-gates
-# with `superman gate ci` only after failure-fixture parity.
+# Deno-hosted `superman gate ci` / `superman gate nightly` G1–G11 enforcement
+# (switched from `.superman/deno-bootstrap/raw-gates.ts` in `spec/superman-v0-gate-ci`).
 # No pull_request_target anywhere; no secrets; read-only token.
 name: ci
 
@@ -49,8 +49,8 @@ jobs:
     # keeping a seventy-five-minute PR ceiling (decision 62) for whole-scope
     # pull-request work or contended runners; the cap is a ceiling, not a gate
     # budget, and an ordinary PR finishes in about ten. The nightly, scheduled
-    # or dispatched, is the uncached full run and gets two hours.
-    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 120 || 75 }}
+    # or dispatched, is the uncached full run and gets 140 minutes (decision 68).
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 140 || 75 }}
     strategy:
       fail-fast: false
       matrix:
@@ -143,6 +143,7 @@ jobs:
             LC_ALL="${LC_ALL:-}" \
             CI="${CI:-true}" \
             RUNNER_TEMP="${RUNNER_TEMP:-}" \
+            RUNNER_NAME="${RUNNER_NAME:-}" \
             RUNNER_OS="${RUNNER_OS:-}" \
             RUNNER_ARCH="${RUNNER_ARCH:-}" \
             GITHUB_ACTIONS="${GITHUB_ACTIONS:-}" \
@@ -156,6 +157,8 @@ jobs:
             GITHUB_SHA="${GITHUB_SHA:-}" \
             GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-}" \
             GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}" \
+            GITHUB_RUN_ID="${GITHUB_RUN_ID:-}" \
+            GITHUB_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-}" \
             HEAD_REF="${HEAD_REF:-}" \
             BASE_REF="${BASE_REF:-}" \
             HEAD_SHA="${HEAD_SHA:-}" \
@@ -164,9 +167,11 @@ jobs:
             ARCHGATE_TELEMETRY="${ARCHGATE_TELEMETRY:-0}" \
             TRIVY_BIN="${TRIVY_BIN:-}" \
             SUPERMAN_DENO_BIN="$SUPERMAN_DENO_BIN" \
+            SUPERMAN_WORKFLOW=".github/workflows/ci.yml" \
+            SUPERMAN_JOB="bootstrap (${{ matrix.os }})" \
             DENO_NO_UPDATE_CHECK=1 \
             DENO_NO_PACKAGE_JSON=1 \
-            "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/pr-policy.ts
+            "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run src/main.ts gate ci --gate G8
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
         # Isolate both `dest` and `npm_config_cache` per job, run and attempt
         # under `runner.temp` (ADR 0019, 2026-12-08 amendment): avoids ENOTEMPTY
@@ -231,6 +236,7 @@ jobs:
             LC_ALL="${LC_ALL:-}" \
             CI="${CI:-true}" \
             RUNNER_TEMP="${RUNNER_TEMP:-}" \
+            RUNNER_NAME="${RUNNER_NAME:-}" \
             RUNNER_OS="${RUNNER_OS:-}" \
             RUNNER_ARCH="${RUNNER_ARCH:-}" \
             GITHUB_ACTIONS="${GITHUB_ACTIONS:-}" \
@@ -244,6 +250,8 @@ jobs:
             GITHUB_SHA="${GITHUB_SHA:-}" \
             GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-}" \
             GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}" \
+            GITHUB_RUN_ID="${GITHUB_RUN_ID:-}" \
+            GITHUB_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-}" \
             HEAD_REF="${HEAD_REF:-}" \
             BASE_REF="${BASE_REF:-}" \
             HEAD_SHA="${HEAD_SHA:-}" \
@@ -252,11 +260,13 @@ jobs:
             ARCHGATE_TELEMETRY="${ARCHGATE_TELEMETRY:-0}" \
             TRIVY_BIN="${TRIVY_BIN:-}" \
             SUPERMAN_DENO_BIN="$SUPERMAN_DENO_BIN" \
+            SUPERMAN_WORKFLOW=".github/workflows/ci.yml" \
+            SUPERMAN_JOB="bootstrap (${{ matrix.os }})" \
             COVERAGE_MODE="$COVERAGE_MODE" \
             DENO_NO_UPDATE_CHECK=1 \
             DENO_NO_PACKAGE_JSON=1 \
             "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/coverage.ts --mode "$COVERAGE_MODE"
-      - name: Applicable raw G1–G11 (direct tools, no package scripts)
+      - name: Applicable G1–G11 via superman gate ci / nightly
         if: github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
           env -i \
@@ -268,6 +278,7 @@ jobs:
             LC_ALL="${LC_ALL:-}" \
             CI="${CI:-true}" \
             RUNNER_TEMP="${RUNNER_TEMP:-}" \
+            RUNNER_NAME="${RUNNER_NAME:-}" \
             RUNNER_OS="${RUNNER_OS:-}" \
             RUNNER_ARCH="${RUNNER_ARCH:-}" \
             GITHUB_ACTIONS="${GITHUB_ACTIONS:-}" \
@@ -281,6 +292,8 @@ jobs:
             GITHUB_SHA="${GITHUB_SHA:-}" \
             GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-}" \
             GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}" \
+            GITHUB_RUN_ID="${GITHUB_RUN_ID:-}" \
+            GITHUB_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-}" \
             HEAD_REF="${HEAD_REF:-}" \
             BASE_REF="${BASE_REF:-}" \
             HEAD_SHA="${HEAD_SHA:-}" \
@@ -289,9 +302,11 @@ jobs:
             ARCHGATE_TELEMETRY="${ARCHGATE_TELEMETRY:-0}" \
             TRIVY_BIN="${TRIVY_BIN:-}" \
             SUPERMAN_DENO_BIN="$SUPERMAN_DENO_BIN" \
+            SUPERMAN_WORKFLOW=".github/workflows/ci.yml" \
+            SUPERMAN_JOB="bootstrap (${{ matrix.os }})" \
             DENO_NO_UPDATE_CHECK=1 \
             DENO_NO_PACKAGE_JSON=1 \
-            "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/raw-gates.ts --stage ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'nightly' || 'ci' }} --receipt .superman-ci/bootstrap.json
+            "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run src/main.ts gate ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'nightly' || 'ci' }} --receipt .superman-ci/bootstrap.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -314,16 +329,19 @@ jobs:
     # the same scope on the same head under the slow cap: it measures it when
     # the budget routed it here and reports n/a with its reason otherwise.
     # Whole-scope baseline refreshes measured ~35.5 min locally (~48+ min
-    # projected on Linux X64), so the 90-minute job cap leaves clean headroom
-    # above the 75-minute SLOW_REFRESH_STRYKER_MS deadline for setup, the 8
-    # critical cases, and isolated replays, while changed-line slow runs keep
-    # their 50-minute SLOW_LANE_STRYKER_MS deadline. A slow timeout stays
-    # blocked, and a slow pass never rewrites the fast receipt. The job is a
-    # required check (bootstrap.json requiredChecks).
+    # projected on Linux X64), but the 94-file refresh did not fit the earlier
+    # 120-minute aggregate deadline, so ticket 50 (PR #64, `447e077`) raised the
+    # executed g6-slow refresh deadline to 135 minutes
+    # (SLOW_REFRESH_STRYKER_MS) under a 150-minute gate backstop. The
+    # 140-minute job cap (decision 68) covers that lane, for setup, the 8
+    # critical cases, and isolated replays, while changed-line
+    # slow runs keep their 50-minute SLOW_LANE_STRYKER_MS deadline. A slow
+    # timeout stays blocked, and a slow pass never rewrites the fast receipt.
+    # The job is a required check (bootstrap.json requiredChecks).
     name: g6-slow
     if: github.event_name == 'pull_request'
     runs-on: ["self-hosted", "Linux", "X64", "r3dlex-org"]
-    timeout-minutes: 90
+    timeout-minutes: 140
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -391,6 +409,7 @@ jobs:
             LC_ALL="${LC_ALL:-}" \
             CI="${CI:-true}" \
             RUNNER_TEMP="${RUNNER_TEMP:-}" \
+            RUNNER_NAME="${RUNNER_NAME:-}" \
             RUNNER_OS="${RUNNER_OS:-}" \
             RUNNER_ARCH="${RUNNER_ARCH:-}" \
             GITHUB_ACTIONS="${GITHUB_ACTIONS:-}" \
@@ -404,6 +423,8 @@ jobs:
             GITHUB_SHA="${GITHUB_SHA:-}" \
             GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-}" \
             GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}" \
+            GITHUB_RUN_ID="${GITHUB_RUN_ID:-}" \
+            GITHUB_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-}" \
             HEAD_REF="${HEAD_REF:-}" \
             BASE_REF="${BASE_REF:-}" \
             HEAD_SHA="${HEAD_SHA:-}" \
@@ -412,9 +433,11 @@ jobs:
             ARCHGATE_TELEMETRY="${ARCHGATE_TELEMETRY:-0}" \
             TRIVY_BIN="${TRIVY_BIN:-}" \
             SUPERMAN_DENO_BIN="$SUPERMAN_DENO_BIN" \
+            SUPERMAN_WORKFLOW=".github/workflows/ci.yml" \
+            SUPERMAN_JOB="g6-slow" \
             DENO_NO_UPDATE_CHECK=1 \
             DENO_NO_PACKAGE_JSON=1 \
-            "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/pr-policy.ts
+            "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run src/main.ts gate ci --gate G8
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
         # Job-, run- and attempt-unique `dest` and `npm_config_cache` under
         # `runner.temp` (ADR 0019): avoids shared-`_work` ENOTEMPTY, root-owned
@@ -468,7 +491,7 @@ jobs:
           appendFileSync(process.env.GITHUB_ENV, `ARCHGATE_BIN=${binary}\n`);
           appendFileSync(process.env.GITHUB_PATH, `${directory}\n`);
           NODE
-      - name: G6 slow lane (direct tools, no package scripts)
+      - name: G6 slow lane via superman gate ci
         run: |
           env -i \
             PATH="$PATH" \
@@ -479,6 +502,7 @@ jobs:
             LC_ALL="${LC_ALL:-}" \
             CI="${CI:-true}" \
             RUNNER_TEMP="${RUNNER_TEMP:-}" \
+            RUNNER_NAME="${RUNNER_NAME:-}" \
             RUNNER_OS="${RUNNER_OS:-}" \
             RUNNER_ARCH="${RUNNER_ARCH:-}" \
             GITHUB_ACTIONS="${GITHUB_ACTIONS:-}" \
@@ -492,6 +516,8 @@ jobs:
             GITHUB_SHA="${GITHUB_SHA:-}" \
             GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-}" \
             GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}" \
+            GITHUB_RUN_ID="${GITHUB_RUN_ID:-}" \
+            GITHUB_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-}" \
             HEAD_REF="${HEAD_REF:-}" \
             BASE_REF="${BASE_REF:-}" \
             HEAD_SHA="${HEAD_SHA:-}" \
@@ -500,9 +526,11 @@ jobs:
             ARCHGATE_TELEMETRY="${ARCHGATE_TELEMETRY:-0}" \
             TRIVY_BIN="${TRIVY_BIN:-}" \
             SUPERMAN_DENO_BIN="$SUPERMAN_DENO_BIN" \
+            SUPERMAN_WORKFLOW=".github/workflows/ci.yml" \
+            SUPERMAN_JOB="g6-slow" \
             DENO_NO_UPDATE_CHECK=1 \
             DENO_NO_PACKAGE_JSON=1 \
-            "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/raw-gates.ts --stage ci --gate G6 --mutation-lane slow --receipt .superman-ci/g6-slow.json
+            "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run src/main.ts gate ci --gate G6 --mutation-lane slow --receipt .superman-ci/g6-slow.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

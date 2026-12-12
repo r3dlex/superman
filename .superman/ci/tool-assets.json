@@ -1,6 +1,8 @@
 {
   "archgate": {
     "version": "0.61.0",
+    "status": "accepted",
+    "approval": "gate1-preparation.md#9 (Gate 1 PR #1 merge 209963d; darwin-arm64/linux-x64 upstream v0.61.0 and linux-arm64 self-build accepted 2026-11-28, binarySha256 pinned in gate1-preparation.md#64)",
     "sourceCommit": "f65d99f56d02757cca94d53f6d717333770e0170",
     "darwin-arm64": {
       "url": "https://github.com/archgate/cli/releases/download/v0.61.0/archgate-darwin-arm64.tar.gz",
@@ -18,6 +20,8 @@
   },
   "trivy": {
     "version": "0.76.1",
+    "status": "accepted",
+    "approval": "gate1-preparation.md#4 (Gate 1 PR #1 merge 209963d, ADR 0009; upstream v0.76.1 linux-x64 and darwin-arm64 archive digests verified in .superman/ci/bootstrap-evidence.md)",
     "linux-x64": {
       "url": "https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_Linux-64bit.tar.gz",
       "sha256": "c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0"
@@ -61,7 +65,7 @@
       {
         "name": "runtime-env",
         "path": ".superman/deno-bootstrap/runtime-env.json",
-        "sha256": "315cd50b3c72d619b1ea46f450594515dbc18984a695524ee389907412e51f69"
+        "sha256": "72f2202bb4112a3afdfbbdbf8edece1a0c7b9b9cab75638d48a1032caad7ef23"
       },
       {
         "name": "runtime-declaration",

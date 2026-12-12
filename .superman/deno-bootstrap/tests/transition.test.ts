@@ -12,18 +12,25 @@
 //     `bootstrap (ubuntu-24.04-arm)`, `g6-slow`) with exact runners and timeouts.
 //   - `.github/workflows/deno-candidate.yml` and `.superman/deno-bootstrap/ci.template.yml`
 //     are retired and deleted.
-//   - Both `bootstrap` and `g6-slow` provision pinned Deno before `pr-policy.ts`
-//     and before `pnpm install`, with zero references to retired Node CI scripts.
+//   - Both `bootstrap` and `g6-slow` provision pinned Deno before pre-install
+//     `src/main.ts gate ci --gate G8` and before `pnpm install`, with zero
+//     references to retired Node CI scripts or `.superman/deno-bootstrap/raw-gates.ts`.
+//   - Both `bootstrap` and `g6-slow` invoke `src/main.ts gate ci` / `gate nightly`
+//     with exact `SUPERMAN_WORKFLOW`, `SUPERMAN_JOB`, `GITHUB_RUN_ID`,
+//     `GITHUB_RUN_ATTEMPT`, and `RUNNER_NAME` execution-identity bindings.
 //   - Both `bootstrap` and `g6-slow` provision checksum-locked Archgate onto
-//     `GITHUB_ENV` (`ARCHGATE_BIN`) and `GITHUB_PATH` after `pr-policy.ts` and
-//     before running `coverage.ts` / `raw-gates.ts`, with syntactically valid
-//     embedded provisioning scripts.
+//     `GITHUB_ENV` (`ARCHGATE_BIN`) and `GITHUB_PATH` after pre-install policy
+//     and before running `coverage.ts` / `src/main.ts gate`, with syntactically
+//     valid embedded provisioning scripts.
 //   - Every operational Deno invocation runs under `env -i` matching
 //     `.superman/deno-bootstrap/runtime-env.json`, carries the exact reviewed
 //     permission profile with no blanket grant and no banned Deno subcommand,
 //     and executes a single hard-failing coverage step (no `set +e` tolerance).
-//   - `.superman/ci/tool-assets.json`'s `deno.digests` match the 4 reviewed
-//     `runtime-*.json` manifests byte-for-byte.
+//   - `.superman/ci/tool-assets.json` passes full GC05 `validateToolAssets`
+//     across all entries (`archgate`, `trivy`, `deno`, `denort`), and its
+//     `deno.digests` match the 4 reviewed `runtime-*.json` manifests byte-for-byte.
+//   - `.superman/ci/bootstrap.json` declares GC01 `declarations`, GC02 G11
+//     `delegations`, and explicit deferred `broadAudit` policy.
 //   - The expected forge evidence names the tested merge by its parent pair,
 //     and profile/tool/source identity guards catch drift.
 //
@@ -37,6 +44,8 @@ import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import sup008 from "../../../.archgate/adrs/SUP-008-tests-through-superman.rules.ts";
 import sup010 from "../../../.archgate/adrs/SUP-010-per-runner-pnpm-install.rules.ts";
+import { validatePolicyInventories } from "../../../src/gates/inventories.ts";
+import { assertToolAssetAllowed, validateToolAssets } from "../../../src/gates/toolAssets.ts";
 import { fixture, fixtureEnvironment, runOwned } from "../../ci/raw-fixture.ts";
 import { DENO_LAUNCH_FLAGS, denoPermissions } from "../exec.ts";
 
@@ -709,19 +718,19 @@ function stepOrderFindings(job: WorkflowJob): string[] {
   const denoInstallIdx = job.steps.findIndex(
     (step) => (step.run ?? "").includes("SUPERMAN_DENO_BIN") && (step.run ?? "").includes("extract-zip.ts"),
   );
-  const prPolicyIdx = job.steps.findIndex((step) => (step.run ?? "").includes(".superman/deno-bootstrap/pr-policy.ts"));
+  const preInstallIdx = job.steps.findIndex((step) => (step.run ?? "").includes("src/main.ts gate ci --gate G8"));
   const pnpmSetupIdx = job.steps.findIndex((step) => (step.uses ?? "").startsWith("pnpm/action-setup@"));
   const pnpmInstallIdx = job.steps.findIndex((step) => (step.run ?? "").includes("pnpm install"));
   if (denoInstallIdx < 0) findings.push(`job ${job.id} does not provision checksum-locked Deno`);
-  if (prPolicyIdx < 0) findings.push(`job ${job.id} does not run .superman/deno-bootstrap/pr-policy.ts`);
+  if (preInstallIdx < 0) findings.push(`job ${job.id} does not run pre-install src/main.ts gate ci --gate G8`);
   if (pnpmSetupIdx < 0) findings.push(`job ${job.id} does not run pnpm/action-setup`);
   if (pnpmInstallIdx < 0) findings.push(`job ${job.id} does not run pnpm install`);
-  if (denoInstallIdx >= 0 && prPolicyIdx >= 0 && denoInstallIdx >= prPolicyIdx)
-    findings.push(`job ${job.id} must provision Deno before pr-policy.ts`);
-  if (prPolicyIdx >= 0 && pnpmSetupIdx >= 0 && prPolicyIdx >= pnpmSetupIdx)
-    findings.push(`job ${job.id} must run pr-policy.ts before pnpm/action-setup`);
-  if (prPolicyIdx >= 0 && pnpmInstallIdx >= 0 && prPolicyIdx >= pnpmInstallIdx)
-    findings.push(`job ${job.id} must run pr-policy.ts before pnpm install`);
+  if (denoInstallIdx >= 0 && preInstallIdx >= 0 && denoInstallIdx >= preInstallIdx)
+    findings.push(`job ${job.id} must provision Deno before pre-install policy`);
+  if (preInstallIdx >= 0 && pnpmSetupIdx >= 0 && preInstallIdx >= pnpmSetupIdx)
+    findings.push(`job ${job.id} must run pre-install policy before pnpm/action-setup`);
+  if (preInstallIdx >= 0 && pnpmInstallIdx >= 0 && preInstallIdx >= pnpmInstallIdx)
+    findings.push(`job ${job.id} must run pre-install policy before pnpm install`);
   return findings;
 }
 
@@ -791,14 +800,16 @@ function archgateStepContentFindings(jobId: string, step: WorkflowStep): string[
 }
 
 function archgateEnvForwardingFindings(job: WorkflowJob): string[] {
-  const rawGates = denoInvocations(job).filter((item) => item.script === ".superman/deno-bootstrap/raw-gates.ts");
-  if (!rawGates.length) return [`job ${job.id} does not invoke .superman/deno-bootstrap/raw-gates.ts`];
+  const cliGates = denoInvocations(job).filter(
+    (item) => item.script === "src/main.ts" && !item.line.includes("gate ci --gate G8"),
+  );
+  if (!cliGates.length) return [`job ${job.id} does not invoke src/main.ts gate`];
   const findings: string[] = [];
   const expectedArchgateEnv = `"\${ARCHGATE_BIN:-}"`;
-  for (const inv of rawGates) {
+  for (const inv of cliGates) {
     if (inv.envAssignments.ARCHGATE_BIN !== expectedArchgateEnv)
-      findings.push(`job ${job.id} raw-gates.ts env -i does not forward ARCHGATE_BIN`);
-    if (inv.envAssignments.PATH !== '"$PATH"') findings.push(`job ${job.id} raw-gates.ts env -i does not forward PATH`);
+      findings.push(`job ${job.id} src/main.ts env -i does not forward ARCHGATE_BIN`);
+    if (inv.envAssignments.PATH !== '"$PATH"') findings.push(`job ${job.id} src/main.ts env -i does not forward PATH`);
   }
   return findings;
 }
@@ -807,17 +818,70 @@ function archgateProvisioningFindings(job: WorkflowJob): string[] {
   const installIdx = job.steps.findIndex(isArchgateInstallStep);
   if (installIdx < 0) return [`job ${job.id} does not provision checksum-locked archgate`];
   const findings = archgateStepContentFindings(job.id, job.steps[installIdx]);
-  const prPolicyIdx = job.steps.findIndex((step) => (step.run ?? "").includes(".superman/deno-bootstrap/pr-policy.ts"));
+  const preInstallIdx = job.steps.findIndex((step) => (step.run ?? "").includes("src/main.ts gate ci --gate G8"));
   const gateIdx = job.steps.findIndex(
     (step) =>
       (step.run ?? "").includes(".superman/deno-bootstrap/coverage.ts") ||
-      (step.run ?? "").includes(".superman/deno-bootstrap/raw-gates.ts"),
+      ((step.run ?? "").includes("src/main.ts gate ") && !(step.run ?? "").includes("--gate G8")),
   );
-  if (prPolicyIdx < 0 || installIdx <= prPolicyIdx)
-    findings.push(`job ${job.id} must provision archgate after pr-policy.ts`);
+  if (preInstallIdx < 0 || installIdx <= preInstallIdx)
+    findings.push(`job ${job.id} must provision archgate after pre-install policy`);
   if (gateIdx < 0 || installIdx >= gateIdx)
-    findings.push(`job ${job.id} must provision archgate before coverage/raw-gates execution`);
+    findings.push(`job ${job.id} must provision archgate before coverage/gate execution`);
   return [...findings, ...archgateEnvForwardingFindings(job)];
+}
+
+const GH_EXPR_OPEN = "$" + "{{";
+
+function cliInvocationIdentityFindings(job: WorkflowJob, inv: DenoInvocation, expectedJobName: string): string[] {
+  const findings: string[] = [];
+  if (inv.envAssignments.SUPERMAN_WORKFLOW !== '".github/workflows/ci.yml"') {
+    findings.push(`job ${job.id} src/main.ts invocation omits SUPERMAN_WORKFLOW=".github/workflows/ci.yml"`);
+  }
+  if (inv.envAssignments.SUPERMAN_JOB !== expectedJobName) {
+    findings.push(`job ${job.id} src/main.ts invocation omits SUPERMAN_JOB=${expectedJobName}`);
+  }
+  for (const key of ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "RUNNER_NAME"] as const) {
+    if (inv.envAssignments[key] !== `"\${${key}:-}"`) {
+      findings.push(`job ${job.id} src/main.ts invocation omits ${key}`);
+    }
+  }
+  return findings;
+}
+
+function legacyScriptCutoverFindings(job: WorkflowJob): string[] {
+  const findings: string[] = [];
+  for (const inv of denoInvocations(job)) {
+    if (inv.script === ".superman/deno-bootstrap/raw-gates.ts") {
+      findings.push(`job ${job.id} still invokes raw-gates.ts instead of src/main.ts`);
+    }
+    if (inv.script === ".superman/deno-bootstrap/pr-policy.ts") {
+      findings.push(`job ${job.id} still invokes pr-policy.ts instead of src/main.ts gate ci --gate G8`);
+    }
+  }
+  return findings;
+}
+
+function cliGateCutoverFindings(ci: { bootstrap: WorkflowJob; g6Slow: WorkflowJob }): string[] {
+  const findings = [...legacyScriptCutoverFindings(ci.bootstrap), ...legacyScriptCutoverFindings(ci.g6Slow)];
+  const expectedJobs: Array<[WorkflowJob, string, string]> = [
+    [
+      ci.bootstrap,
+      `"bootstrap (${GH_EXPR_OPEN} matrix.os }})"`,
+      `src/main.ts gate ${GH_EXPR_OPEN} (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'nightly' || 'ci' }} --receipt .superman-ci/bootstrap.json`,
+    ],
+    [ci.g6Slow, '"g6-slow"', "src/main.ts gate ci --gate G6 --mutation-lane slow --receipt .superman-ci/g6-slow.json"],
+  ];
+  for (const [job, expectedJobName, expectedCommand] of expectedJobs) {
+    const cliInvocations = denoInvocations(job).filter((inv) => inv.script === "src/main.ts");
+    if (!cliInvocations.some((inv) => inv.line.includes(expectedCommand))) {
+      findings.push(`job ${job.id} does not invoke ${expectedCommand}`);
+    }
+    for (const inv of cliInvocations) {
+      findings.push(...cliInvocationIdentityFindings(job, inv, expectedJobName));
+    }
+  }
+  return findings;
 }
 
 function hardFailingCoverageFindings(bootstrapJob: WorkflowJob): string[] {
@@ -1081,9 +1145,9 @@ test("ci.yml produces exactly the recorded required check producers with exact r
   assert.deepEqual(slow?.runner, ["self-hosted", "Linux", "X64", "r3dlex-org"]);
   assert.equal(
     ci.bootstrap.timeoutMinutes,
-    `${expression("(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 120 || 75")}`,
+    `${expression("(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 140 || 75")}`,
   );
-  assert.equal(ci.g6Slow.timeoutMinutes, "90");
+  assert.equal(ci.g6Slow.timeoutMinutes, "140");
 
   const regrouped = mutate(
     ci.source,
@@ -1106,7 +1170,7 @@ test("retired candidate workflow and inert template are deleted", () => {
   }
 });
 
-test("ci.yml provisions Deno before pr-policy.ts and before pnpm install in both jobs", () => {
+test("ci.yml provisions Deno before pre-install policy and before pnpm install in both jobs", () => {
   const ci = readCi();
   assert.deepEqual(stepOrderFindings(ci.bootstrap), []);
   assert.deepEqual(stepOrderFindings(ci.g6Slow), []);
@@ -1120,6 +1184,31 @@ test("ci.yml provisions Deno before pr-policy.ts and before pnpm install in both
   const orderErrors = stepOrderFindings(parseWorkflow(reordered).jobs[0]);
   assert.equal(orderErrors.length, 1);
   assert.match(orderErrors[0], /pnpm install/u);
+});
+
+test("ci.yml switches bootstrap, nightly, g6-slow, and pre-install to src/main.ts gate with execution identities", () => {
+  const ci = readCi();
+  assert.deepEqual(cliGateCutoverFindings(ci), []);
+
+  const reverted = mutate(
+    ci.source,
+    "src/main.ts gate ci --gate G6 --mutation-lane slow --receipt .superman-ci/g6-slow.json",
+    ".superman/deno-bootstrap/raw-gates.ts --stage ci --gate G6 --mutation-lane slow --receipt .superman-ci/g6-slow.json",
+  );
+  const revertedParsed = parseWorkflow(reverted);
+  const revertedFindings = cliGateCutoverFindings({
+    bootstrap: revertedParsed.jobs[0],
+    g6Slow: revertedParsed.jobs[1],
+  });
+  assert.ok(revertedFindings.some((msg) => /raw-gates\.ts/u.test(msg)));
+
+  const missingJob = mutate(ci.source, 'SUPERMAN_JOB="g6-slow"', 'SUPERMAN_JOB="wrong-job"');
+  const missingJobParsed = parseWorkflow(missingJob);
+  const jobFindings = cliGateCutoverFindings({
+    bootstrap: missingJobParsed.jobs[0],
+    g6Slow: missingJobParsed.jobs[1],
+  });
+  assert.ok(jobFindings.some((msg) => /SUPERMAN_JOB="g6-slow"/u.test(msg)));
 });
 
 function assertArchgateScriptsParse(t: TestContext, jobs: WorkflowJob[]): void {
@@ -1211,9 +1300,9 @@ const G6_SLOW_ARCHGATE_MUTATIONS: Array<[RegExp, string, RegExp]> = [
     /omits EXPECTED_PLATFORM/u,
   ],
   [
-    /(\n {6}- name: G6 slow lane \(direct tools, no package scripts\)[\s\S]*?)ARCHGATE_BIN="\$\{ARCHGATE_BIN:-\}"/u,
+    /(\n {6}- name: G6 slow lane via superman gate ci[\s\S]*?)ARCHGATE_BIN="\$\{ARCHGATE_BIN:-\}"/u,
     '$1ARCHGATE_BIN=""',
-    /raw-gates\.ts env -i does not forward ARCHGATE_BIN/u,
+    /src\/main\.ts env -i does not forward ARCHGATE_BIN/u,
   ],
   [
     /\n {6}- name: Verify platform and install checksum-locked Archgate[\s\S]*?\n {10}NODE/u,
@@ -1226,18 +1315,18 @@ function assertG6SlowArchgateMutations(source: string): void {
   for (const [pattern, replacement, expected] of G6_SLOW_ARCHGATE_MUTATIONS)
     assertG6SlowArchgateMutation(source, pattern, replacement, expected);
   const swapped = source.replace(
-    /(\n {6}- name: Verify platform and install checksum-locked Archgate[\s\S]*?\n {10}NODE)(\n {6}- name: G6 slow lane \(direct tools, no package scripts\)[\s\S]*?--receipt \.superman-ci\/g6-slow\.json)/u,
+    /(\n {6}- name: Verify platform and install checksum-locked Archgate[\s\S]*?\n {10}NODE)(\n {6}- name: G6 slow lane via superman gate ci[\s\S]*?--receipt \.superman-ci\/g6-slow\.json)/u,
     "$2$1",
   );
   assert.notEqual(swapped, source, "ordering mutation did not match g6-slow steps");
   const swappedJob = parseWorkflow(swapped).jobs.find((entry) => entry.id === "g6-slow");
   assert.ok(swappedJob, "swapped ci.yml must retain g6-slow");
   const orderFindings = archgateProvisioningFindings(swappedJob);
-  assert.equal(orderFindings.length, 1, `expected 1 ordering finding, got: ${orderFindings.join("; ")}`);
-  assert.match(orderFindings[0], /before coverage\/raw-gates execution/u);
+  assert.equal(orderFindings.length, 1, `expected 1 finding, got: ${orderFindings.join("; ")}`);
+  assert.match(orderFindings[0], /before coverage\/gate execution/u);
 }
 
-test("ci.yml provisions checksum-locked archgate onto ARCHGATE_BIN and GITHUB_PATH before raw-gates.ts in both jobs", (t) => {
+test("ci.yml provisions checksum-locked archgate onto ARCHGATE_BIN and GITHUB_PATH before src/main.ts gate in both jobs", (t) => {
   const ci = readCi();
   const assets = JSON.parse(readFileSync(toolAssetsPath, "utf8")) as {
     archgate?: { version?: string; "linux-x64"?: { url?: string; sha256?: string } };
@@ -1259,7 +1348,7 @@ test("ci.yml never evaluates retired Node CI scripts or carries shell fallback o
   const ci = readCi();
   assert.deepEqual(fallbackFindings(ci.bootstrap), []);
   assert.deepEqual(fallbackFindings(ci.g6Slow), []);
-  const fallback = mutate(ci.source, ".superman/deno-bootstrap/pr-policy.ts", ".superman/ci/pr-policy.ts");
+  const fallback = mutate(ci.source, "src/main.ts gate ci --gate G8", ".superman/ci/pr-policy.ts");
   const findings = fallbackFindings(parseWorkflow(fallback).jobs[0]);
   assert.equal(findings.length, 1);
   assert.match(findings[0], /retired Node surface/u);
@@ -1302,15 +1391,15 @@ test("ci.yml carries the reviewed permission profile, no blanket grant, no banne
   // Mutation reachability for permission profile, blanket grant, env -i, and banned Deno subcommand.
   const narrowed = mutate(
     ci.source,
-    "--allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/pr-policy.ts",
-    "--allow-read --allow-write --allow-env .superman/deno-bootstrap/pr-policy.ts",
+    "--allow-read --allow-write --allow-env --allow-run src/main.ts gate ci --gate G8",
+    "--allow-read --allow-write --allow-env src/main.ts gate ci --gate G8",
   );
   assert.equal(permissionProfileFindings(parseWorkflow(narrowed).jobs[0]).length, 1);
 
   const widened = mutate(
     ci.source,
-    "--allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/pr-policy.ts",
-    `--allow-read --allow-write --allow-env --allow-run ${BLANKET_GRANT} .superman/deno-bootstrap/pr-policy.ts`,
+    "--allow-read --allow-write --allow-env --allow-run src/main.ts gate ci --gate G8",
+    `--allow-read --allow-write --allow-env --allow-run ${BLANKET_GRANT} src/main.ts gate ci --gate G8`,
   );
   assert.equal(blanketFindings(parseWorkflow(widened).jobs[0]).length, 1);
 
@@ -1410,10 +1499,23 @@ test("ci.yml installs pnpm per-runner (SUP-010), uses valid contexts, omits raw 
   assert.match(sup008Findings[0], /SUP-008/u);
 });
 
-test("tool-assets.json deno.digests entries all exist and match their runtime-*.json SHA-256s", () => {
-  const assets = JSON.parse(readFileSync(toolAssetsPath, "utf8")) as {
+test("tool-assets.json passes full GC05 validateToolAssets and deno.digests match runtime-*.json SHA-256s", () => {
+  const assets = JSON.parse(readFileSync(toolAssetsPath, "utf8")) as Record<string, Record<string, unknown>> & {
     deno?: { digests?: Array<{ name: string; path: string; sha256: string }> };
   };
+  assert.deepEqual(validateToolAssets(assets), { ok: true, errors: [] });
+  for (const [tool, platforms] of [
+    ["archgate", ["darwin-arm64", "linux-x64", "linux-arm64"]],
+    ["trivy", ["linux-x64", "darwin-arm64"]],
+    ["deno", ["darwin-arm64", "linux-x64", "linux-arm64"]],
+    ["denort", ["darwin-arm64", "linux-x64", "linux-arm64"]],
+  ] as const) {
+    for (const platform of platforms) {
+      const admitted = assertToolAssetAllowed(assets, tool, platform, { legKind: "required" });
+      assert.equal(admitted.ok, true, `required leg must admit accepted ${tool}.${platform}`);
+      if (admitted.ok) assert.equal(admitted.status, "accepted");
+    }
+  }
   const digests = assets.deno?.digests ?? [];
   assert.equal(digests.length, 4);
   for (const entry of digests) {
@@ -1421,6 +1523,43 @@ test("tool-assets.json deno.digests entries all exist and match their runtime-*.
     assert.equal(existsSync(target), true, `missing digest target: ${entry.path}`);
     assert.equal(sha256(readFileSync(target)), entry.sha256, `digest mismatch for ${entry.name}`);
   }
+});
+
+test("bootstrap.json declares GC01 gate declarations, GC02 G11 delegations, and deferred broadAudit policy", () => {
+  const bootstrap = JSON.parse(readFileSync(policyPath, "utf8")) as {
+    declarations?: Array<{ gate: string; stage: string; leg: string; status: string; reason: string }>;
+    delegations?: { G11?: Record<string, Record<string, { delegatedTo: string; reason: string }>> };
+    broadAudit?: { status: string; until: string; reason: string };
+  };
+  const legs = ["darwin-arm64", "linux-x64", "linux-arm64"] as const;
+  const decls = bootstrap.declarations ?? [];
+  const hasDecl = (gate: string, stage: string, leg: string, status: string) =>
+    decls.some(
+      (d) => d.gate === gate && d.stage === stage && d.leg === leg && d.status === status && d.reason.trim().length > 0,
+    );
+  for (const leg of legs) {
+    for (const stage of ["pre-pr", "ci", "nightly"] as const) {
+      assert.equal(hasDecl("G12", stage, leg, "unarmed"), true, `missing G12 unarmed for ${stage}/${leg}`);
+      assert.equal(hasDecl("G6", stage, leg, "n/a"), true, `missing G6 n/a for ${stage}/${leg}`);
+      assert.equal(hasDecl("G8", stage, leg, "n/a"), true, `missing G8 n/a for ${stage}/${leg}`);
+      assert.equal(hasDecl("G9", stage, leg, "n/a"), true, `missing G9 n/a for ${stage}/${leg}`);
+    }
+    assert.equal(hasDecl("G4", "nightly", leg, "n/a"), true, `missing G4 n/a for nightly/${leg}`);
+  }
+  for (const stage of ["ci", "nightly"] as const) {
+    for (const leg of ["darwin-arm64", "linux-arm64"] as const) {
+      const entry = bootstrap.delegations?.G11?.[stage]?.[leg];
+      assert.equal(entry?.delegatedTo, "linux-x64", `missing G11 delegation for ${stage}/${leg}`);
+      assert.ok((entry?.reason ?? "").trim().length > 0, `missing G11 delegation reason for ${stage}/${leg}`);
+    }
+  }
+  assert.equal(bootstrap.broadAudit?.status, "deferred");
+  assert.equal(bootstrap.broadAudit?.until, "spec/superman-v0-broad-audit");
+  assert.ok((bootstrap.broadAudit?.reason ?? "").includes("decision 59"));
+  assert.deepEqual(validatePolicyInventories({ root: repository, allowReopenedDispositions: true }), {
+    ok: true,
+    errors: [],
+  });
 });
 
 test("the Deno policy scan accepts this repository's tree under the reviewed spec policy without errors", () => {

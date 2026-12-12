@@ -147,5 +147,309 @@
       "app": "github-actions",
       "appId": 15368
     }
-  ]
+  ],
+  "declarations": [
+    {
+      "gate": "G12",
+      "stage": "pre-pr",
+      "leg": "darwin-arm64",
+      "status": "unarmed",
+      "reason": "wiki gate G12 is unarmed until spec/superman-v0-wiki-gate-activate after ticket 28"
+    },
+    {
+      "gate": "G12",
+      "stage": "pre-pr",
+      "leg": "linux-x64",
+      "status": "unarmed",
+      "reason": "wiki gate G12 is unarmed until spec/superman-v0-wiki-gate-activate after ticket 28"
+    },
+    {
+      "gate": "G12",
+      "stage": "pre-pr",
+      "leg": "linux-arm64",
+      "status": "unarmed",
+      "reason": "wiki gate G12 is unarmed until spec/superman-v0-wiki-gate-activate after ticket 28"
+    },
+    {
+      "gate": "G12",
+      "stage": "ci",
+      "leg": "darwin-arm64",
+      "status": "unarmed",
+      "reason": "wiki gate G12 is unarmed until spec/superman-v0-wiki-gate-activate after ticket 28"
+    },
+    {
+      "gate": "G12",
+      "stage": "ci",
+      "leg": "linux-x64",
+      "status": "unarmed",
+      "reason": "wiki gate G12 is unarmed until spec/superman-v0-wiki-gate-activate after ticket 28"
+    },
+    {
+      "gate": "G12",
+      "stage": "ci",
+      "leg": "linux-arm64",
+      "status": "unarmed",
+      "reason": "wiki gate G12 is unarmed until spec/superman-v0-wiki-gate-activate after ticket 28"
+    },
+    {
+      "gate": "G12",
+      "stage": "nightly",
+      "leg": "darwin-arm64",
+      "status": "unarmed",
+      "reason": "wiki gate G12 is unarmed until spec/superman-v0-wiki-gate-activate after ticket 28"
+    },
+    {
+      "gate": "G12",
+      "stage": "nightly",
+      "leg": "linux-x64",
+      "status": "unarmed",
+      "reason": "wiki gate G12 is unarmed until spec/superman-v0-wiki-gate-activate after ticket 28"
+    },
+    {
+      "gate": "G12",
+      "stage": "nightly",
+      "leg": "linux-arm64",
+      "status": "unarmed",
+      "reason": "wiki gate G12 is unarmed until spec/superman-v0-wiki-gate-activate after ticket 28"
+    },
+    {
+      "gate": "G4",
+      "stage": "nightly",
+      "leg": "darwin-arm64",
+      "status": "n/a",
+      "reason": "post-merge run on main"
+    },
+    {
+      "gate": "G4",
+      "stage": "nightly",
+      "leg": "linux-x64",
+      "status": "n/a",
+      "reason": "post-merge run on main"
+    },
+    {
+      "gate": "G4",
+      "stage": "nightly",
+      "leg": "linux-arm64",
+      "status": "n/a",
+      "reason": "post-merge run on main"
+    },
+    {
+      "gate": "G6",
+      "stage": "pre-pr",
+      "leg": "darwin-arm64",
+      "status": "n/a",
+      "reason": "no changed product mutation scope; critical cases executed fresh"
+    },
+    {
+      "gate": "G6",
+      "stage": "pre-pr",
+      "leg": "linux-x64",
+      "status": "n/a",
+      "reason": "no changed product mutation scope; critical cases executed fresh"
+    },
+    {
+      "gate": "G6",
+      "stage": "pre-pr",
+      "leg": "linux-arm64",
+      "status": "n/a",
+      "reason": "no changed product mutation scope; critical cases executed fresh"
+    },
+    {
+      "gate": "G6",
+      "stage": "ci",
+      "leg": "darwin-arm64",
+      "status": "n/a",
+      "reason": "no changed product mutation scope or in-budget g6-slow; critical cases executed fresh"
+    },
+    {
+      "gate": "G6",
+      "stage": "ci",
+      "leg": "linux-x64",
+      "status": "n/a",
+      "reason": "no changed product mutation scope or in-budget g6-slow; critical cases executed fresh"
+    },
+    {
+      "gate": "G6",
+      "stage": "ci",
+      "leg": "linux-arm64",
+      "status": "n/a",
+      "reason": "no changed product mutation scope or in-budget g6-slow; critical cases executed fresh"
+    },
+    {
+      "gate": "G6",
+      "stage": "nightly",
+      "leg": "darwin-arm64",
+      "status": "n/a",
+      "reason": "broad mutation audit not required for this nightly run"
+    },
+    {
+      "gate": "G6",
+      "stage": "nightly",
+      "leg": "linux-x64",
+      "status": "n/a",
+      "reason": "broad mutation audit not required for this nightly run"
+    },
+    {
+      "gate": "G6",
+      "stage": "nightly",
+      "leg": "linux-arm64",
+      "status": "n/a",
+      "reason": "broad mutation audit not required for this nightly run"
+    },
+    {
+      "gate": "G8",
+      "stage": "pre-pr",
+      "leg": "darwin-arm64",
+      "status": "n/a",
+      "reason": "non-ticket PR kind (spec/chore); no ticket traceability applies"
+    },
+    {
+      "gate": "G8",
+      "stage": "pre-pr",
+      "leg": "linux-x64",
+      "status": "n/a",
+      "reason": "non-ticket PR kind (spec/chore); no ticket traceability applies"
+    },
+    {
+      "gate": "G8",
+      "stage": "pre-pr",
+      "leg": "linux-arm64",
+      "status": "n/a",
+      "reason": "non-ticket PR kind (spec/chore); no ticket traceability applies"
+    },
+    {
+      "gate": "G8",
+      "stage": "ci",
+      "leg": "darwin-arm64",
+      "status": "n/a",
+      "reason": "non-ticket PR kind (spec/chore); no ticket traceability applies"
+    },
+    {
+      "gate": "G8",
+      "stage": "ci",
+      "leg": "linux-x64",
+      "status": "n/a",
+      "reason": "non-ticket PR kind (spec/chore); no ticket traceability applies"
+    },
+    {
+      "gate": "G8",
+      "stage": "ci",
+      "leg": "linux-arm64",
+      "status": "n/a",
+      "reason": "non-ticket PR kind (spec/chore); no ticket traceability applies"
+    },
+    {
+      "gate": "G8",
+      "stage": "nightly",
+      "leg": "darwin-arm64",
+      "status": "n/a",
+      "reason": "post-merge run on main"
+    },
+    {
+      "gate": "G8",
+      "stage": "nightly",
+      "leg": "linux-x64",
+      "status": "n/a",
+      "reason": "post-merge run on main"
+    },
+    {
+      "gate": "G8",
+      "stage": "nightly",
+      "leg": "linux-arm64",
+      "status": "n/a",
+      "reason": "post-merge run on main"
+    },
+    {
+      "gate": "G9",
+      "stage": "pre-pr",
+      "leg": "darwin-arm64",
+      "status": "n/a",
+      "reason": "non-code PR kind (spec/chore or knowledge-only ticket); no code replay applies"
+    },
+    {
+      "gate": "G9",
+      "stage": "pre-pr",
+      "leg": "linux-x64",
+      "status": "n/a",
+      "reason": "non-code PR kind (spec/chore or knowledge-only ticket); no code replay applies"
+    },
+    {
+      "gate": "G9",
+      "stage": "pre-pr",
+      "leg": "linux-arm64",
+      "status": "n/a",
+      "reason": "non-code PR kind (spec/chore or knowledge-only ticket); no code replay applies"
+    },
+    {
+      "gate": "G9",
+      "stage": "ci",
+      "leg": "darwin-arm64",
+      "status": "n/a",
+      "reason": "non-code PR kind (spec/chore or knowledge-only ticket); no code replay applies"
+    },
+    {
+      "gate": "G9",
+      "stage": "ci",
+      "leg": "linux-x64",
+      "status": "n/a",
+      "reason": "non-code PR kind (spec/chore or knowledge-only ticket); no code replay applies"
+    },
+    {
+      "gate": "G9",
+      "stage": "ci",
+      "leg": "linux-arm64",
+      "status": "n/a",
+      "reason": "non-code PR kind (spec/chore or knowledge-only ticket); no code replay applies"
+    },
+    {
+      "gate": "G9",
+      "stage": "nightly",
+      "leg": "darwin-arm64",
+      "status": "n/a",
+      "reason": "post-merge run on main"
+    },
+    {
+      "gate": "G9",
+      "stage": "nightly",
+      "leg": "linux-x64",
+      "status": "n/a",
+      "reason": "post-merge run on main"
+    },
+    {
+      "gate": "G9",
+      "stage": "nightly",
+      "leg": "linux-arm64",
+      "status": "n/a",
+      "reason": "post-merge run on main"
+    }
+  ],
+  "delegations": {
+    "G11": {
+      "ci": {
+        "darwin-arm64": {
+          "delegatedTo": "linux-x64",
+          "reason": "delegated to the required linux-x64 CI leg; an explicit delegation, not a tool pass"
+        },
+        "linux-arm64": {
+          "delegatedTo": "linux-x64",
+          "reason": "delegated to the required linux-x64 CI leg; an explicit delegation, not a tool pass"
+        }
+      },
+      "nightly": {
+        "darwin-arm64": {
+          "delegatedTo": "linux-x64",
+          "reason": "delegated to the required linux-x64 nightly leg; an explicit delegation, not a tool pass"
+        },
+        "linux-arm64": {
+          "delegatedTo": "linux-x64",
+          "reason": "delegated to the required linux-x64 nightly leg; an explicit delegation, not a tool pass"
+        }
+      }
+    }
+  },
+  "broadAudit": {
+    "status": "deferred",
+    "until": "spec/superman-v0-broad-audit",
+    "reason": "Activated by spec/superman-v0-broad-audit after ticket 38 (decision 59)"
+  }
 }
