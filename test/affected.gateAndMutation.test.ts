@@ -450,7 +450,6 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
               id: "app",
               root: "packages/app",
               match: ["packages/app/**"],
-              references: ["core"],
               command: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/app/tsconfig.json"],
             },
           ],
@@ -467,7 +466,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
         "packages/core/a.ts": "export const a = 1;\n",
         "packages/core/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
         "packages/app/b.ts": "export const b = 1;\n",
-        "packages/app/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../core"}]}\n',
+        "packages/app/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
         "docs/readme.md": "# docs\n",
         "test/core.test.ts": "export const ok = true;\n",
       },
@@ -509,7 +508,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
       "packages/core/a.ts": "export const a = 2;\n",
       "packages/core/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
       "packages/app/b.ts": "export const b = 2;\n",
-      "packages/app/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../core"}]}\n',
+      "packages/app/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
       "docs/readme.md": "# docs v2\n",
       "test/core.test.ts": "export const ok = true;\n",
       "test/crit-vitest.test.ts": "export const ok = true;\n",
@@ -550,7 +549,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     const coreRecorded = coreMock.host.calls.map((c) => [c.program, ...c.args].join(" "));
     expect(coreRecorded.filter((cmd: string) => cmd.startsWith("git diff "))).toHaveLength(1);
     expect(coreRecorded.some((cmd: string) => cmd.includes("tsrs --noEmit -p packages/core/tsconfig.json"))).toBe(true);
-    expect(coreRecorded.some((cmd: string) => cmd.includes("tsrs --noEmit -p packages/app/tsconfig.json"))).toBe(true);
+    expect(coreRecorded.some((cmd: string) => cmd.includes("tsrs --noEmit -p packages/app/tsconfig.json"))).toBe(false);
     expect(coreRecorded.some((cmd: string) => cmd.includes("vitest run packages/core"))).toBe(true);
     expect(ranCritical(coreRecorded, critBootstrapPrefix, critBootstrapCase)).toBe(true);
     expect(ranCritical(coreRecorded, critOrdinaryPrefix, critOrdinaryCase)).toBe(true);

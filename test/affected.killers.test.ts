@@ -1042,7 +1042,7 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
     });
     expect(emptyProjOut.targets).toEqual([]);
 
-    // Diamond + cycle terminates cleanly, propagates 2-hop a-app ONCE (visited.add), sorts targets z-core AFTER a-app!
+    // A changed project in a diamond with a cycle has project references, so the provider verifies no narrowed typecheck
     const out = await projectsP.affected({
       changed: [
         { path: "pkgs/core/b.ts", status: "M" },
@@ -1063,20 +1063,74 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
         },
       ),
     });
-    expect(out.claimed).toEqual(["pkgs/core/a.ts", "pkgs/core/b.ts"]);
-    expect(out.targets.map((t: { id: string }) => t.id)).toEqual([
-      "projects:a-app",
-      "projects:mid-a",
-      "projects:mid-b",
-      "projects:z-core",
+    expect(out.claimed).toEqual([]);
+    expect(out.targets).toEqual([]);
+    expect(out.typecheckGraph).toEqual({
+      status: "unavailable",
+      reason: "changed compiler project z-core references a-app, so only the full typecheck compiles that edge",
+    });
+
+    // Independent projects narrow: targets sort by id, inputs, files and reasons sort, and a project without inputs has none
+    const independentCfg = makeConfig({
+      enabled: true,
+      providers: ["glob"],
+      typecheck: {
+        mode: "verified-projects",
+        projects: [
+          {
+            id: "z-core",
+            root: "pkgs/core",
+            match: ["pkgs/core/**"],
+            inputs: ["shared/**"],
+            command: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "pkgs/core/tsconfig.json"],
+          },
+          {
+            id: "mid-b",
+            root: "pkgs/b",
+            match: ["pkgs/b/**"],
+            command: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "pkgs/b/tsconfig.json"],
+          },
+        ],
+      },
+      globs: [],
+    });
+    (independentCfg.gates as { typecheck: unknown }).typecheck = ["pkgs/core", "pkgs/b"].map((dir) => [
+      "pnpm",
+      "exec",
+      "tsrs",
+      "--noEmit",
+      "-p",
+      `${dir}/tsconfig.json`,
     ]);
-    // Diamond visited.add prevents visiting a-app a second time via mid-b (1 reason per origin path, 2 total, NOT 4!)
-    expect(out.targets[0]?.reasons).toHaveLength(2);
-    expect(out.targets[0]?.reasons[0]).toContain("projects:z-core → projects:mid-a → projects:a-app");
-    expect(out.targets[1]?.nonImportInputs).toBeUndefined();
-    expect(out.targets[3]?.nonImportInputs).toEqual(["shared/a.d.ts", "shared/z.d.ts"]);
-    expect(out.targets[3]?.files).toEqual(["pkgs/core/a.ts", "pkgs/core/b.ts", "shared/a.d.ts", "shared/z.d.ts"]);
-    expect(out.targets[3]?.reasons).toEqual([
+    const independentOut = await projectsP.affected({
+      changed: [
+        { path: "pkgs/core/b.ts", status: "M" },
+        { path: "pkgs/core/a.ts", status: "M" },
+        { path: "pkgs/b/x.ts", status: "M" },
+      ],
+      base: "1".repeat(40),
+      head: "2".repeat(40),
+      repo: makeRepoCtx(
+        independentCfg,
+        ["shared/z.d.ts", "shared/a.d.ts", "pkgs/core/b.ts", "pkgs/core/a.ts", "pkgs/b/x.ts"],
+        ["pkgs/core/b.ts", "pkgs/core/a.ts", "pkgs/b/x.ts"],
+        {
+          "pkgs/b/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
+          "pkgs/core/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
+        },
+      ),
+    });
+    expect(independentOut.claimed).toEqual(["pkgs/b/x.ts", "pkgs/core/a.ts", "pkgs/core/b.ts"]);
+    expect(independentOut.targets.map((t: { id: string }) => t.id)).toEqual(["projects:mid-b", "projects:z-core"]);
+    expect(independentOut.targets[0]?.nonImportInputs).toBeUndefined();
+    expect(independentOut.targets[1]?.nonImportInputs).toEqual(["shared/a.d.ts", "shared/z.d.ts"]);
+    expect(independentOut.targets[1]?.files).toEqual([
+      "pkgs/core/a.ts",
+      "pkgs/core/b.ts",
+      "shared/a.d.ts",
+      "shared/z.d.ts",
+    ]);
+    expect(independentOut.targets[1]?.reasons).toEqual([
       "pkgs/core/a.ts → projects:z-core (compiler-project)",
       "pkgs/core/b.ts → projects:z-core (compiler-project)",
     ]);
@@ -1490,7 +1544,6 @@ describe("affected/model exact branch coverage", () => {
             id: "app",
             root: "packages/app",
             match: ["packages/app/**"],
-            references: ["core"],
             command: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/app/tsconfig.json"],
           },
         ],
@@ -1510,7 +1563,7 @@ describe("affected/model exact branch coverage", () => {
     const mixedOwnTsconfigs = async (_rev: string, path: string) =>
       ({
         "packages/core/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
-        "packages/app/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../core"}]}\n',
+        "packages/app/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
       })[path];
     const twoFileMixed = await evaluateChangeModel({
       root: "/repo",

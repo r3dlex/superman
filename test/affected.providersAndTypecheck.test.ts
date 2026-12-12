@@ -185,7 +185,7 @@ describe("multi-provider merging and byte stability (AC 6)", () => {
 });
 
 describe("verified compiler-project typechecks, fallback, and distinct test/typecheck identities (AC 9)", () => {
-  test("a target exposes both test and typecheck argv with distinct result/cache identities; verified projects compute reverse dependents", async () => {
+  test("a target exposes both test and typecheck argv with distinct result/cache identities; a verified project another project references runs the full typecheck", async () => {
     const config = affectedConfig({
       providers: "auto",
       typecheck: {
@@ -240,23 +240,10 @@ describe("verified compiler-project typechecks, fallback, and distinct test/type
     };
     const model = await evaluateChangeModel({ root: "/repo", config, diff: coreDiff });
     expect(model.mode).toBe("affected");
-    expect(model.typecheckFallback).toBeNull();
-    expect(model.targets.map((t: { id: string }) => t.id)).toEqual([
-      "glob:core-tests",
-      "projects:app",
-      "projects:core",
-    ]);
-    expect(model.targets.find((t: { id: string }) => t.id === "projects:app")?.reasons[0]).toContain(
-      "project-reference",
+    expect(model.targets.map((t: { id: string }) => t.id)).toEqual(["glob:core-tests"]);
+    expect(model.typecheckFallback?.reason).toBe(
+      "glob provider does not supply a verified compiler project graph; compiler project app references changed compiler project core, so only the full typecheck compiles that edge",
     );
-    expect(model.targets.find((t: { id: string }) => t.id === "projects:core")?.commands.typecheck).toEqual([
-      "pnpm",
-      "exec",
-      "tsrs",
-      "--noEmit",
-      "-p",
-      "packages/core/tsconfig.json",
-    ]);
 
     const dualProvider: AffectedProvider = {
       id: "dual",

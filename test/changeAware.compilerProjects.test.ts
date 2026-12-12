@@ -71,15 +71,25 @@ function typecheckArgvs(model: AffectedReceiptBlock): string[][] {
 }
 
 describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
-  test("two independent projects select only the changed project and its reverse dependents; removing app's reference evidence falls back to the full typecheck", async () => {
-    const verified = await modelFor("packages/core/src/a.ts");
-    expect(verified.mode).toBe("affected");
-    expect(verified.typecheckFallback).toBeNull();
-    expect(typecheckArgvs(verified)).toEqual([tsrs("app"), tsrs("core")]);
-
+  test("a change to an independent project narrows to its own command; a changed project with a reference, a changed project another one references, or missing reference evidence runs the full typecheck", async () => {
     const independent = await modelFor("packages/util/src/u.ts");
+    expect(independent.mode).toBe("affected");
     expect(independent.typecheckFallback).toBeNull();
     expect(typecheckArgvs(independent)).toEqual([tsrs("util")]);
+
+    const reverseDependent = await modelFor("packages/core/src/a.ts");
+    expect(reverseDependent.mode).toBe("affected");
+    expect(typecheckArgvs(reverseDependent)).toEqual([]);
+    expect(reverseDependent.typecheckFallback).toEqual({
+      command: LIST,
+      reason: `${GLOB_UNAVAILABLE}; compiler project app references changed compiler project core, so only the full typecheck compiles that edge`,
+    });
+
+    const referencing = await modelFor("packages/app/src/main.ts");
+    expect(typecheckArgvs(referencing)).toEqual([]);
+    expect(referencing.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; changed compiler project app references core, so only the full typecheck compiles that edge`,
+    );
 
     const withoutEdgeEvidence = await modelFor("packages/core/src/a.ts", {
       "packages/app/tsconfig.json": `${JSON.stringify({ include: ["src/**/*.ts"] })}\n`,
@@ -322,7 +332,7 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
   test("tracked outputs of a referenced project are stale declarations, not proof, so the full typecheck runs", async () => {
     const coreWith = (compilerOptions: Record<string, unknown>) =>
       `${JSON.stringify({ compilerOptions: { composite: true, ...compilerOptions }, include: ["src/**/*.ts"] })}\n`;
-    const untracked = await modelFor("packages/core/src/a.ts", {
+    const untracked = await modelFor("packages/util/src/u.ts", {
       "packages/core/tsconfig.json": coreWith({ outDir: "dist" }),
     });
     expect(untracked.typecheckFallback).toBeNull();
@@ -419,7 +429,7 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
       );
     }
 
-    const jsonBesideSource = await modelFor("packages/core/src/a.ts", { "packages/core/src/a.json": "{}\n" });
+    const jsonBesideSource = await modelFor("packages/util/src/u.ts", { "packages/core/src/a.json": "{}\n" });
     expect(jsonBesideSource.typecheckFallback).toBeNull();
 
     const unreferenced = await modelFor("packages/util/src/u.ts", {
@@ -442,7 +452,7 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
         mkdirSync(dirname(join(root, path)), { recursive: true });
         writeFileSync(join(root, path), "x\n");
       }
-      return modelFor("packages/core/src/a.ts", coreOutDir, PROJECTS, LIST, root);
+      return modelFor("packages/util/src/u.ts", coreOutDir, PROJECTS, LIST, root);
     };
 
     const noOutputs = await withWorkingTree([
@@ -476,7 +486,7 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
 
     await withWorkingTree(["packages/core/dist/a.d.ts"]);
     chmodSync(join(root, "packages/core/dist"), 0o000);
-    const unlistable = await modelFor("packages/core/src/a.ts", coreOutDir, PROJECTS, LIST, root);
+    const unlistable = await modelFor("packages/util/src/u.ts", coreOutDir, PROJECTS, LIST, root);
     chmodSync(join(root, "packages/core/dist"), 0o755);
     expect(typecheckArgvs(unlistable)).toEqual([]);
     expect(unlistable.typecheckFallback?.reason).toBe(

@@ -254,9 +254,7 @@ function createGlobProvider(): AffectedProvider {
   };
 }
 
-type ProjectGraph =
-  | { ok: true; byId: Map<string, AffectedTypecheckProject>; reverse: Map<string, Set<string>> }
-  | { ok: false; reason: string };
+type ProjectGraph = { ok: true; reverse: Map<string, Set<string>> } | { ok: false; reason: string };
 
 type SelectedProject = { project: AffectedTypecheckProject; reasons: Set<string> };
 
@@ -280,39 +278,28 @@ function validateProjectGraph(projects: readonly AffectedTypecheckProject[]): Pr
       dependents.add(project.id);
     }
   }
-  return { ok: true, byId, reverse };
+  return { ok: true, reverse };
 }
 
-function propagateDependents(params: {
-  startId: string;
-  originPath: string;
-  tag: PathTouch["tag"];
-  byId: ReadonlyMap<string, AffectedTypecheckProject>;
-  reverse: ReadonlyMap<string, ReadonlySet<string>>;
-  selected: Map<string, SelectedProject>;
-}): void {
-  const { startId, originPath, tag, byId, reverse, selected } = params;
-  const suffix = tagSuffix(tag);
-  const visited = new Set<string>([startId]);
-  let frontier: [string, string][] = [[startId, `projects:${startId}`]];
-  byId.forEach(() => {
-    const nextFrontier: [string, string][] = [];
-    for (const [currentId, chain] of frontier) {
-      for (const depId of [...(reverse.get(currentId) ?? [])].sort(compareText)) {
-        if (visited.has(depId)) continue;
-        visited.add(depId);
-        const nextChain = `${chain} → projects:${depId}`;
-        const record = selected.get(depId) ?? {
-          project: byId.get(depId) as AffectedTypecheckProject,
-          reasons: new Set<string>(),
-        };
-        record.reasons.add(`${originPath} → ${nextChain} (project-reference${suffix})`);
-        selected.set(depId, record);
-        nextFrontier.push([depId, nextChain]);
-      }
+/**
+ * A narrowed typecheck compiles each changed project alone under its own config, so a changed project with a
+ * project reference, or one another project references, runs the full typecheck (André, 2026-12-12).
+ */
+function projectEdgeRefusal(
+  selected: ReadonlyMap<string, SelectedProject>,
+  reverse: ReadonlyMap<string, ReadonlySet<string>>,
+): string | undefined {
+  for (const { project } of selected.values()) {
+    const reference = project.references?.[0];
+    if (reference) {
+      return `changed compiler project ${project.id} references ${reference}, so only the full typecheck compiles that edge`;
     }
-    frontier = nextFrontier;
-  });
+    const [dependent] = reverse.get(project.id) as ReadonlySet<string>;
+    if (dependent) {
+      return `compiler project ${dependent} references changed compiler project ${project.id}, so only the full typecheck compiles that edge`;
+    }
+  }
+  return undefined;
 }
 
 function finalizeProjectTargets(
@@ -373,16 +360,10 @@ async function evaluateVerifiedProjects(input: AffectedProviderInput): Promise<P
       const record = selected.get(project.id) ?? { project, reasons: new Set<string>() };
       record.reasons.add(`${touch.path} → projects:${project.id} (compiler-project${tagSuffix(touch.tag)})`);
       selected.set(project.id, record);
-      propagateDependents({
-        startId: project.id,
-        originPath: touch.path,
-        tag: touch.tag,
-        byId: graph.byId,
-        reverse: graph.reverse,
-        selected,
-      });
     }
   }
+  const edge = projectEdgeRefusal(selected, graph.reverse);
+  if (edge) return unavailableProjects(edge);
   return {
     targets: finalizeProjectTargets(selected, allFiles),
     claimed: [...claimed].sort(compareText),
