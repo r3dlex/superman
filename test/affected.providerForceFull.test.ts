@@ -3,8 +3,8 @@ import { evaluateChangeModel } from "../src/affected/model.ts";
 import type { AffectedProvider, ProviderOutput } from "../src/affected/types.ts";
 import { affectedTestConfig, inMemoryDiff } from "./support/affectedEnv.ts";
 
-/** A provider that owns and tests every changed file but reports the given force-full triggers. */
-function triggeringProvider(forceFullTriggers: ProviderOutput["forceFullTriggers"]): AffectedProvider {
+/** A provider that owns and tests every changed file, reporting the given force-full triggers and tool version. */
+function zetaProvider(reported: Pick<ProviderOutput, "forceFullTriggers" | "toolVersion">): AffectedProvider {
   return {
     id: "zeta",
     version: "1.0.0",
@@ -19,7 +19,7 @@ function triggeringProvider(forceFullTriggers: ProviderOutput["forceFullTriggers
         precision: "package",
         confidence: "exact",
         typecheckGraph: { status: "unavailable", reason: "zeta maps tests only" },
-        forceFullTriggers,
+        ...reported,
       };
     },
   };
@@ -32,10 +32,12 @@ describe("a provider's own force-full trigger forces full selection (ProviderOut
       config: affectedTestConfig(),
       diff: inMemoryDiff([{ path: "src/gen/schema.ts", status: "M" }], ["src/gen/schema.ts"]),
       providers: [
-        triggeringProvider([
-          { reason: "zeta cannot see the inputs of src/gen/schema.ts", file: "src/gen/schema.ts" },
-          { reason: "zeta workspace declares a code generator" },
-        ]),
+        zetaProvider({
+          forceFullTriggers: [
+            { reason: "zeta cannot see the inputs of src/gen/schema.ts", file: "src/gen/schema.ts" },
+            { reason: "zeta workspace declares a code generator" },
+          ],
+        }),
       ],
     });
 
@@ -61,5 +63,25 @@ describe("a provider's own force-full trigger forces full selection (ProviderOut
       reason: "zeta workspace declares a code generator",
       command: affectedTestConfig().gates.typecheck,
     });
+  });
+});
+
+describe("a provider's tool version is its receipt version (ProviderOutput.toolVersion)", () => {
+  test("a reported tool version is the provider summary's version; without one the summary keeps the declared version", async () => {
+    const summaryVersion = async (reported: Pick<ProviderOutput, "toolVersion">) => {
+      const model = await evaluateChangeModel({
+        root: "/repo",
+        config: affectedTestConfig(),
+        diff: inMemoryDiff([{ path: "src/zeta.ts", status: "M" }], ["src/zeta.ts"]),
+        providers: [zetaProvider(reported)],
+      });
+      expect(model.mode).toBe("affected");
+      return model.providers.map((summary) => [summary.id, summary.status, summary.version]);
+    };
+
+    expect(await summaryVersion({ toolVersion: "zeta 2.4.1 (build 7)" })).toEqual([
+      ["zeta", "ok", "zeta 2.4.1 (build 7)"],
+    ]);
+    expect(await summaryVersion({})).toEqual([["zeta", "ok", "1.0.0"]]);
   });
 });
