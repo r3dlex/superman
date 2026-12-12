@@ -1513,7 +1513,11 @@ const CHANGED_HUNKS_TIGHTENING: LaneScope = {
   mode: "full",
   reason: `${CHANGED_HUNKS.reason}, and ratchet tightening the whole declared mutation scope`,
 };
-const BROAD_AUDIT: LaneScope = { mode: "full", reason: "the broad audit measures the whole declared mutation scope" };
+/** GLOSSARY "Broad audit": G6's part of the whole approved operational inventory is its declared scope (decision 2026-11-28). */
+const BROAD_AUDIT: LaneScope = {
+  mode: "full",
+  reason: "the broad audit measures the whole approved operational mutation inventory G6 declares",
+};
 const RISK_AFFECTED: LaneScope = {
   mode: "affected",
   reason: "the risk-affected selection: whole enclosing files of changed and mapped sources",

@@ -8466,7 +8466,10 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     expect(ciBroadChangedHunks.result.status, ciBroadChangedHunks.result.reason).toBe("pass");
     expect(ciBroadChangedHunks.quality).toMatchObject({ lane: "broad" });
     expect(ciBroadChangedHunks.result.evidence).toMatchObject({
-      scope: { mode: "full", reason: "the broad audit measures the whole declared mutation scope" },
+      scope: {
+        mode: "full",
+        reason: "the broad audit measures the whole approved operational mutation inventory G6 declares",
+      },
     });
 
     // 8. PR risk-affected STILL calls materializeBaseSnapshot for base vs candidate comparison, and fails closed if base snapshot misses a source file!

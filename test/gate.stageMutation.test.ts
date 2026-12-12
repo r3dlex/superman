@@ -2006,7 +2006,7 @@ test("AC 4 (ticket 13): G6 records the scope of the lane that ran, never a blank
     scope: {
       mode: "full",
       cache: "never",
-      reason: "the broad audit measures the whole declared mutation scope",
+      reason: "the broad audit measures the whole approved operational mutation inventory G6 declares",
       files: ["src/a.ts", "src/b.ts"],
     },
   });

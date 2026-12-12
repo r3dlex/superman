@@ -31,7 +31,7 @@ export type MutationConsumerOptions = {
   sourceByFile?: Record<string, string>;
   functionNarrowingProof?: { proved: boolean; reason?: string };
   /** Why the caller already measures the whole scope (G6's ratchet tightening); it broadens like a force-full trigger. */
-  broadenedBy?: string;
+  broadenedBy?: "ratchet-tightening";
 };
 
 export type MutationChangeSelection = {
