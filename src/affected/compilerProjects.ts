@@ -12,7 +12,13 @@ import type { AffectedTypecheckProject } from "../config.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject } from "../json.ts";
 import { normalizeRepoPath } from "./forceFull.ts";
-import { type Found, localPackageRefusal, workingTreeEntries, workspaceLinkRefusal } from "./workingTree.ts";
+import {
+  type Found,
+  localPackageRefusal,
+  symlinkRefusal,
+  workingTreeEntries,
+  workspaceLinkRefusal,
+} from "./workingTree.ts";
 
 type Verdict = { ok: true } | { ok: false; reason: string };
 
@@ -404,9 +410,11 @@ async function firstRefusal(params: Parameters<typeof verifyCompilerProjects>[0]
         compiledRefusal(loaded, params.changedPaths),
     )
     .find(Boolean);
+  const roots = params.projects.map(projectRoot);
   return (
     projectRefusal ??
     (await localPackageRefusal(params.checkout.candidateFiles, params.readConfig)) ??
-    workspaceLinkRefusal(params.projects.map(projectRoot), params.checkout.root)
+    symlinkRefusal(roots, params.checkout.root) ??
+    workspaceLinkRefusal(roots, params.checkout.root)
   );
 }

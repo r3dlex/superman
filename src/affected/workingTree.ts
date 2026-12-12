@@ -1,10 +1,11 @@
 /**
  * What the checkout a narrowed typecheck compiles in proves (spec §5.7 "Verified typecheck scope", ADR 0010): the
  * compiler-project checks list the directories where a project's emitted outputs would be, no tracked lockfile or
- * package.json may declare a local package, and no workspace package may be linked into a node_modules a
- * declared project resolves through. A probe that cannot read what it needs refuses narrowing with the reason.
+ * package.json may declare a local package, no symlink may lie under a declared project's root, and no workspace
+ * package may be linked into a node_modules a declared project resolves through. The working tree is read
+ * because the narrowed typecheck compiles there. A probe that cannot read what it needs refuses narrowing.
  */
-import { readdirSync, realpathSync } from "node:fs";
+import { type Dirent, readdirSync, realpathSync } from "node:fs";
 import { join, posix, relative, sep } from "node:path";
 
 /** What a probe read, or why it could not read it. */
@@ -29,23 +30,54 @@ const PACKAGE_DECLARATIONS = [
  */
 const LOCAL_PACKAGE_MARKERS = ["link:", "file:", "workspace:", '"link": true', '"link":true', "injected"];
 
+/** Directories under a project root that are not walked for symlinks: package links are read on their own. */
+const UNWALKED = ["node_modules", ".git"];
+
 /**
- * The entries of each directory in the working tree, or why one cannot be listed. Only a directory that is
- * not there (ENOENT) or a file on its path (ENOTDIR) lists none; any other error proves nothing absent.
+ * A working-tree directory's entries, or why it cannot be listed. Only a directory that is not there (ENOENT) or
+ * a file on its path (ENOTDIR) lists none; any other error proves nothing absent.
  */
+function listDirectory(root: string, dir: string): Found<Dirent[]> {
+  try {
+    return { ok: true, value: readdirSync(join(root, dir), { withFileTypes: true }) };
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    return code === "ENOENT" || code === "ENOTDIR"
+      ? { ok: true, value: [] }
+      : { ok: false, reason: `cannot list ${dir} in the working tree (${code})` };
+  }
+}
+
+/** The entries of each directory in the working tree, from the repository root, or why one cannot be listed. */
 export function workingTreeEntries(root: string, dirs: readonly string[]): Found<string[]> {
   const entries: string[] = [];
   for (const dir of new Set(dirs)) {
-    try {
-      entries.push(...readdirSync(join(root, dir)).map((name) => posix.join(dir, name)));
-    } catch (error) {
-      const code = (error as { code?: string }).code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") {
-        return { ok: false, reason: `cannot list ${dir} in the working tree (${code})` };
-      }
-    }
+    const listed = listDirectory(root, dir);
+    if (!listed.ok) return listed;
+    entries.push(...listed.value.map((entry) => posix.join(dir, entry.name)));
   }
   return { ok: true, value: entries };
+}
+
+/**
+ * A symlink under a declared project's root (`projectRoots`, from the repository root) lets the compiler read what
+ * it links to as the project's own file, with no project reference and no TS6307 (tsrs 0.20.1), so any symlink
+ * there, file or directory, dangling or not, refuses narrowing. A Set visits each directory once.
+ */
+export function symlinkRefusal(projectRoots: readonly string[], root: string): Refusal {
+  const pending = new Set(projectRoots);
+  for (const dir of pending) {
+    const listed = listDirectory(root, dir);
+    if (!listed.ok) return `${listed.reason}, so no symlink under a compiler project's root is proven absent`;
+    for (const entry of listed.value) {
+      const path = posix.join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        return `${path} is a symlink under a compiler project's root: the compiler reads what it links to with no project reference and no TS6307, so an undeclared project edge is not proven absent`;
+      }
+      if (entry.isDirectory() && !UNWALKED.includes(entry.name)) pending.add(path);
+    }
+  }
+  return undefined;
 }
 
 /** A project root and every directory above it, up to the repository root ("."). */

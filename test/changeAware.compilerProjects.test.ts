@@ -666,6 +666,68 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
     expect(typecheckArgvs(registryOnly)).toEqual([tsrs("util")]);
   });
 
+  test("a symlink under any declared project's root is an edge the compiler follows with no reference and no TS6307, so the full typecheck runs", async () => {
+    // tsrs 0.20.1, packages/app/src/linked -> ../../core/src with app and core composite and no reference: app's
+    // double("2") through ./linked/index fails `tsrs --noEmit -p packages/app/tsconfig.json` with TS2345, never
+    // TS6307, and `tsrs --noEmit -p packages/core/tsconfig.json` exits 0. Read: the working tree under every declared
+    // project's root, except node_modules (read for package links) and .git
+    const root = mkdtempSync(join(tmpdir(), "superman-compiler-symlinks-"));
+    const outside = mkdtempSync(join(tmpdir(), "superman-compiler-outside-"));
+    workingTrees.push(root, outside);
+    const linkedTree = async (
+      links: [string, string][],
+      projects: Record<string, unknown>[] = PROJECTS,
+      overrides: Record<string, string> = {},
+    ) => {
+      rmSync(root, { recursive: true, force: true });
+      for (const dir of ["packages/core/src", "packages/util/src", "packages/app/src"]) {
+        mkdirSync(join(root, dir), { recursive: true });
+      }
+      for (const [link, target] of links) {
+        mkdirSync(dirname(join(root, link)), { recursive: true });
+        symlinkSync(target, join(root, link));
+      }
+      const list = projects.map((declared) => declared.command as string[]);
+      return modelFor("packages/util/src/u.ts", overrides, projects, list, root);
+    };
+    const followed = (link: string) =>
+      `${GLOB_UNAVAILABLE}; ${link} is a symlink under a compiler project's root: the compiler reads what it links to with no project reference and no TS6307, so an undeclared project edge is not proven absent`;
+
+    for (const [link, target] of [
+      ["packages/app/src/linked", "../../core/src"],
+      ["packages/util/src/deep/er/u2.ts", "../../../../core/src/a.ts"],
+      ["packages/core/notes", outside],
+      ["packages/core/gone", "missing"],
+    ]) {
+      const model = await linkedTree([[link, target]]);
+      expect(typecheckArgvs(model), link).toEqual([]);
+      expect(model.typecheckFallback?.reason, link).toBe(followed(link));
+    }
+
+    const unwalked = await linkedTree([
+      ["packages/app/node_modules/ext", outside],
+      ["packages/core/.git/hooks/pre-commit", outside],
+    ]);
+    expect(unwalked.typecheckFallback).toBeNull();
+    expect(typecheckArgvs(unwalked)).toEqual([tsrs("util")]);
+
+    // A project root that cannot be listed (a name over the file system's limit) proves no symlink absent
+    const long = "d".repeat(300);
+    const deep = {
+      id: "deep",
+      root: `packages/${long}`,
+      match: [`packages/${long}/**`],
+      command: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/deep.json"],
+    };
+    const unlistable = await linkedTree([], [...PROJECTS, deep], {
+      "packages/deep.json": `${JSON.stringify({ compilerOptions: { composite: true }, include: [`${long}/src/**/*.ts`] })}\n`,
+    });
+    expect(typecheckArgvs(unlistable)).toEqual([]);
+    expect(unlistable.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; cannot list packages/${long} in the working tree (ENAMETOOLONG), so no symlink under a compiler project's root is proven absent`,
+    );
+  });
+
   test("two projects naming the same tsconfig make its references ambiguous, so the full typecheck runs", async () => {
     const model = await modelFor("packages/util/src/u.ts", {}, [
       ...PROJECTS,
