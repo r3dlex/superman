@@ -197,11 +197,20 @@ async function runSingleProvider(
             },
           ]
         : [];
+    for (const trigger of output.forceFullTriggers ?? []) {
+      triggers.push({ group: "unknown-ownership", provider: provider.id, ...trigger });
+    }
     const verified = output.typecheckGraph.status === "verified";
     const targets = output.targets.map((target) => ({ target, providerId: provider.id, typecheckVerified: verified }));
     const tc = resolveProviderTypecheck(provider.id, output);
     return {
-      summary: { id: provider.id, version, precision: output.precision, confidence: output.confidence, status: "ok" },
+      summary: {
+        id: provider.id,
+        version: output.toolVersion ?? version,
+        precision: output.precision,
+        confidence: output.confidence,
+        status: "ok",
+      },
       targets,
       claimed: output.claimed,
       verifiedTypecheckClaimed: tc.verifiedTypecheckClaimed,

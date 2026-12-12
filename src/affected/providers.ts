@@ -5,12 +5,15 @@
  */
 import type { AffectedGlobRule, AffectedTargetKind, AffectedTypecheckProject, SupermanConfig } from "../config.ts";
 import { matchesAny } from "../glob.ts";
-import { compareText, normalizeRepoPath } from "./forceFull.ts";
-import type { AffectedProvider, AffectedProviderInput, ChangedFile, ProviderOutput, ProviderTarget } from "./types.ts";
+import { expandChangedPaths, type PathTouch, repositoryFiles, tagSuffix } from "./changedPaths.ts";
+import { walkDependents } from "./dependents.ts";
+import { compareText } from "./forceFull.ts";
+import { createRustProvider } from "./rust.ts";
+import type { AffectedProvider, AffectedProviderInput, ProviderOutput, ProviderTarget } from "./types.ts";
+
+export { expandChangedPaths } from "./changedPaths.ts";
 
 const PROVIDER_VERSION = "superman 0.0.0";
-
-type PathTouch = { path: string; tag: "changed" | "deleted" | "renamed-from" | "renamed-to" };
 
 type TargetDraft = {
   id: string;
@@ -25,24 +28,6 @@ type TargetDraft = {
 function isDefaultCliProcessSource(path: string, config: SupermanConfig): boolean {
   if (matchesAny(config.paths.tests, path) || matchesAny(config.paths.testSupport, path)) return false;
   return path.startsWith("src/");
-}
-
-/** Expands each changed file into both old and new paths so base + candidate ownership merge cleanly. */
-export function expandChangedPaths(changed: readonly ChangedFile[]): PathTouch[] {
-  const touches: PathTouch[] = [];
-  for (const entry of changed) {
-    if (entry.oldPath) {
-      touches.push({ path: normalizeRepoPath(entry.oldPath), tag: "renamed-from" });
-      touches.push({ path: normalizeRepoPath(entry.path), tag: "renamed-to" });
-    } else {
-      touches.push({ path: normalizeRepoPath(entry.path), tag: entry.status === "D" ? "deleted" : "changed" });
-    }
-  }
-  return touches;
-}
-
-function tagSuffix(tag: PathTouch["tag"]): string {
-  return tag === "changed" ? "" : `, ${tag}`;
 }
 
 function globTargetId(rule: AffectedGlobRule): string {
@@ -212,7 +197,7 @@ function evaluateGlobProvider(input: AffectedProviderInput): ProviderOutput {
   const config = input.repo.config;
   const rules = config.affected?.globs ?? [];
   const touches = expandChangedPaths(input.changed);
-  const allFiles = [...new Set([...input.repo.baseFiles, ...input.repo.candidateFiles, ...touches.map((t) => t.path)])];
+  const allFiles = repositoryFiles(input.repo, touches);
   const drafts = new Map<string, TargetDraft>();
   const claimed = new Set<string>();
   const rulesById = new Map<string, AffectedGlobRule>();
@@ -286,26 +271,15 @@ function propagateDependents(params: {
 }): void {
   const { startId, originPath, tag, byId, reverse, selected } = params;
   const suffix = tagSuffix(tag);
-  const visited = new Set<string>([startId]);
-  let frontier: [string, string][] = [[startId, `projects:${startId}`]];
-  byId.forEach(() => {
-    const nextFrontier: [string, string][] = [];
-    for (const [currentId, chain] of frontier) {
-      for (const depId of [...(reverse.get(currentId) ?? [])].sort(compareText)) {
-        if (visited.has(depId)) continue;
-        visited.add(depId);
-        const nextChain = `${chain} → projects:${depId}`;
-        const record = selected.get(depId) ?? {
-          project: byId.get(depId) as AffectedTypecheckProject,
-          reasons: new Set<string>(),
-        };
-        record.reasons.add(`${originPath} → ${nextChain} (project-reference${suffix})`);
-        selected.set(depId, record);
-        nextFrontier.push([depId, nextChain]);
-      }
-    }
-    frontier = nextFrontier;
-  });
+  for (const [depId, chain] of walkDependents(startId, reverse, (id) => `projects:${id}`)) {
+    if (depId === startId) continue;
+    const record = selected.get(depId) ?? {
+      project: byId.get(depId) as AffectedTypecheckProject,
+      reasons: new Set<string>(),
+    };
+    record.reasons.add(`${originPath} → ${chain} (project-reference${suffix})`);
+    selected.set(depId, record);
+  }
 }
 
 function finalizeProjectTargets(
@@ -344,7 +318,7 @@ function evaluateVerifiedProjects(input: AffectedProviderInput): ProviderOutput 
     };
   }
   const touches = expandChangedPaths(input.changed);
-  const allFiles = [...new Set([...input.repo.baseFiles, ...input.repo.candidateFiles, ...touches.map((t) => t.path)])];
+  const allFiles = repositoryFiles(input.repo, touches);
   const claimed = new Set<string>();
   const selected = new Map<string, SelectedProject>();
   for (const project of projects) {
@@ -405,6 +379,7 @@ export function resolveProviders(
   const hasProjects = Boolean(config.affected?.typecheck.projects?.length);
   const available = new Map<string, AffectedProvider>([["glob", createGlobProvider()]]);
   if (hasProjects) available.set("projects", createVerifiedProjectsProvider());
+  available.set("rust", createRustProvider());
   for (const provider of extraProviders) available.set(provider.id, provider);
 
   const configured = config.affected?.providers ?? "auto";

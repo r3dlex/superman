@@ -1,0 +1,1082 @@
+import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import type { DiffCollection } from "../src/affected/gitDiff.ts";
+import { evaluateChangeModel } from "../src/affected/model.ts";
+import { resolveProviders } from "../src/affected/providers.ts";
+import type { AffectedProvider, AffectedReceiptBlock, ChangedFile, ProviderOutput } from "../src/affected/types.ts";
+import {
+  BUILD_SCRIPT_METADATA,
+  CORE_API_CLI_METADATA,
+  CORE_API_CLI_NO_DEPS_METADATA,
+  DEV_CHECK_METADATA,
+  DEV_FEATURES_METADATA,
+  DEV_TABLE_REQUEST_METADATA,
+  MEMBER_FEATURES_METADATA,
+  NAMED_REQUEST_METADATA,
+  PROC_MACRO_METADATA,
+  REGISTRY_FEATURES_METADATA,
+  SAME_EXTERN_METADATA,
+  SAME_NAME_METADATA,
+  WORKSPACE_ROOT,
+} from "./fixtures/cargoMetadata.ts";
+import { CARGO_VERSION, CARGO_VERSION_MISSING_TOOLCHAIN } from "./fixtures/cargoVersion.ts";
+import { affectedTestConfig, cleanAffectedEnv, inMemoryDiff } from "./support/affectedEnv.ts";
+import { nodeHost } from "./support/execHost.ts";
+
+/** The configured full gates of a Rust workspace: every member, and every target for the check. */
+const CARGO_GATES = {
+  test: ["cargo", "test", "--workspace"],
+  typecheck: ["cargo", "check", "--workspace", "--all-targets"],
+};
+
+/** The provider version the receipt records: the recorded `cargo --version` line. */
+const CARGO_VERSION_TEXT = "cargo 1.100.1 (3acc79c0c 2026-11-05) (Homebrew)";
+
+/** The tracked files of the recorded workspace (test/fixtures/cargoMetadata.ts). */
+const WORKSPACE_FILES = [
+  "Cargo.lock",
+  "Cargo.toml",
+  "crates/api/Cargo.toml",
+  "crates/api/macros/Cargo.toml",
+  "crates/api/macros/src/lib.rs",
+  "crates/api/src/lib.rs",
+  "crates/cli/Cargo.toml",
+  "crates/cli/src/main.rs",
+  "crates/codegen/Cargo.toml",
+  "crates/codegen/src/lib.rs",
+  "crates/core/Cargo.toml",
+  "crates/core/src/lib.rs",
+  "crates/testkit/Cargo.toml",
+  "crates/testkit/src/lib.rs",
+  "examples/demo.rs",
+];
+
+/**
+ * A fixture root holding a root `Cargo.toml`, with a fake `cargo` first on
+ * PATH. Like the real tool, the fake refuses to run outside a directory with a
+ * `Cargo.toml`; it answers exactly `cargo metadata --format-version 1 --locked` with
+ * the recorded output, its workspace root rewritten to the fixture root, and
+ * refuses any other argv. `cargo --version` needs no manifest: it replays the
+ * recorded probe anywhere.
+ */
+function fakeCargoWorkspace(
+  recorded: string,
+  probe: { code: number; stdout: string; stderr: string } = CARGO_VERSION,
+): { root: string; env: Record<string, string | undefined> } {
+  const root = mkdtempSync(join(tmpdir(), "superman-affected-rust-"));
+  writeFileSync(join(root, "Cargo.toml"), "[workspace]\n");
+  const bin = mkdtempSync(join(tmpdir(), "superman-fake-cargo-"));
+  onTestFinished(() => {
+    for (const dir of [root, bin]) rmSync(dir, { recursive: true, force: true });
+  });
+  writeFileSync(join(bin, "metadata.json"), `${recorded.replaceAll(WORKSPACE_ROOT, root)}\n`);
+  writeFileSync(join(bin, "version.out"), probe.stdout);
+  writeFileSync(join(bin, "version.err"), probe.stderr.replaceAll(WORKSPACE_ROOT, root));
+  const script = [
+    "#!/bin/sh",
+    'if [ "$*" = "--version" ]; then',
+    `  cat '${join(bin, "version.out")}'; cat '${join(bin, "version.err")}' >&2; exit ${probe.code}`,
+    "fi",
+    "[ -f Cargo.toml ] || { echo 'error: could not find `Cargo.toml` in the current directory or any parent' >&2; exit 101; }",
+    'if [ "$*" = "metadata --format-version 1 --locked" ]; then',
+    `  exec cat '${join(bin, "metadata.json")}'`,
+    "fi",
+    'echo "fake cargo: unexpected argv: $*" >&2',
+    "exit 101",
+    "",
+  ].join("\n");
+  writeFileSync(join(bin, "cargo"), script, { mode: 0o755 });
+  return { root, env: cleanAffectedEnv({ PATH: `${bin}:${process.env.PATH ?? ""}` }) };
+}
+
+type WorkspaceOptions = {
+  files?: readonly string[];
+  /** Blob contents by path; every other tracked file reads as empty. */
+  sources?: Readonly<Record<string, string>>;
+  /** Paths whose blob cannot be read. */
+  unreadable?: readonly string[];
+  /** A pre-commit diff of the index, as collectStagedDiff reports it. */
+  staged?: boolean;
+};
+
+/**
+ * An in-memory diff over the fixture files. Like Git, readBlob answers only
+ * for the snapshot under test: the head commit, or for a staged diff the index,
+ * whose blobs `git show :<path>` reads with the empty revision.
+ */
+function workspaceDiff(changedFiles: ChangedFile[], options: WorkspaceOptions = {}): DiffCollection {
+  const diff = inMemoryDiff(changedFiles, options.files ?? WORKSPACE_FILES);
+  const head = options.staged ? "STAGED" : diff.head;
+  const snapshot = options.staged ? "" : head;
+  return {
+    ...diff,
+    head,
+    testedMergeSha: head,
+    evaluatedSha: head,
+    staged: options.staged ?? false,
+    readBlob: async (revision, path) =>
+      revision === snapshot && !options.unreadable?.includes(path) ? (options.sources?.[path] ?? "") : undefined,
+  };
+}
+
+async function affectedFor(
+  recorded: string,
+  changedFiles: ChangedFile[],
+  options: WorkspaceOptions & {
+    config?: Record<string, unknown>;
+    gates?: { test?: string[]; typecheck?: string[] };
+    providers?: AffectedProvider[];
+  } = {},
+): Promise<AffectedReceiptBlock> {
+  const { root, env } = fakeCargoWorkspace(recorded);
+  const config = affectedTestConfig(options.config);
+  return evaluateChangeModel({
+    root,
+    config: { ...config, gates: { ...config.gates, ...CARGO_GATES, ...options.gates } },
+    diff: workspaceDiff(changedFiles, options),
+    host: nodeHost(),
+    env,
+    providers: options.providers,
+  });
+}
+
+/** The recorded metadata with one resolve edge removed: spec §16's "miss" fixture. */
+function withoutEdge(recorded: string, dependent: string, dependency: string): string {
+  const metadata = JSON.parse(recorded) as {
+    packages: { id: string; name: string }[];
+    resolve: { nodes: { id: string; dependencies: string[]; deps: { pkg: string }[] }[] };
+  };
+  const idOf = (name: string) => metadata.packages.find((pkg) => pkg.name === name)?.id;
+  const node = metadata.resolve.nodes.find((entry) => entry.id === idOf(dependent));
+  if (!node) throw new Error(`no recorded resolve node for ${dependent}`);
+  node.dependencies = node.dependencies.filter((id) => id !== idOf(dependency));
+  node.deps = node.deps.filter((dep) => dep.pkg !== idOf(dependency));
+  return JSON.stringify(metadata);
+}
+
+/**
+ * A derived negative case, not a recording: the recorded metadata with one
+ * edit, the named packages' `source` set to a registry other than crates.io.
+ */
+function fromOtherRegistry(recorded: string, names: readonly string[]): string {
+  const metadata = JSON.parse(recorded) as { packages: { name: string; source: string | null }[] };
+  for (const pkg of metadata.packages.filter((entry) => names.includes(entry.name))) {
+    pkg.source = "registry+https://registry.example/index";
+  }
+  return JSON.stringify(metadata);
+}
+
+function testSelection(model: AffectedReceiptBlock): Record<string, string[] | undefined> {
+  return Object.fromEntries(model.targets.map((target) => [target.id, target.commands.test]));
+}
+
+/** A clean core change narrows to core and its reverse dependents api and cli. */
+function expectCoreClosure(model: AffectedReceiptBlock): void {
+  expect(model.mode).toBe("affected");
+  expect(model.forceFull).toBeNull();
+  expect(model.targets.map((target) => target.id)).toEqual(["rust:api", "rust:cli", "rust:core"]);
+}
+
+/** A provider error selects nothing itself and forces full selection, its first trigger naming the failure. */
+function expectProviderError(model: AffectedReceiptBlock, failure: string): void {
+  expect(model.mode).toBe("full");
+  expect(model.targets).toEqual([]);
+  expect(model.forceFull?.triggers[0]).toEqual({
+    group: "provider-error",
+    provider: "rust",
+    reason: `provider rust failed: ${failure}`,
+  });
+}
+
+describe("rust provider: recorded cargo metadata for core ← api ← cli (AC 1)", () => {
+  test("a core change selects core and its reverse dependents api and cli with cargo test -p argv", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }]);
+
+    expect(model.mode).toBe("affected");
+    expect(model.forceFull).toBeNull();
+    expect(model.providers).toEqual([
+      { id: "rust", version: CARGO_VERSION_TEXT, precision: "package", confidence: "exact", status: "ok" },
+    ]);
+    expect(testSelection(model)).toEqual({
+      "rust:api": ["cargo", "test", "-p", "api@0.1.0"],
+      "rust:cli": ["cargo", "test", "-p", "cli@0.1.0"],
+      "rust:core": ["cargo", "test", "-p", "core@0.1.0"],
+    });
+    expect(model.targets.map((target) => [target.id, target.provider, target.reasons])).toEqual([
+      ["rust:api", "rust", ["crates/core/src/lib.rs → rust:core → rust:api (reverse-dependency)"]],
+      ["rust:cli", "rust", ["crates/core/src/lib.rs → rust:core → rust:api → rust:cli (reverse-dependency)"]],
+      ["rust:core", "rust", ["crates/core/src/lib.rs → rust:core (crate)"]],
+    ]);
+    expect(model.targets.find((target) => target.id === "rust:core")?.files).toEqual([
+      "crates/core/Cargo.toml",
+      "crates/core/src/lib.rs",
+    ]);
+  });
+
+  test("a cli change selects only cli", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }]);
+
+    expect(model.mode).toBe("affected");
+    expect(model.forceFull).toBeNull();
+    expect(testSelection(model)).toEqual({ "rust:cli": ["cargo", "test", "-p", "cli@0.1.0"] });
+    expect(model.targets[0]?.reasons).toEqual(["crates/cli/src/main.rs → rust:cli (crate)"]);
+    expect(model.targets[0]?.files).toEqual(["crates/cli/Cargo.toml", "crates/cli/src/main.rs"]);
+  });
+
+  test("a file belongs to the crate whose manifest directory is its longest prefix, not the enclosing crate", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/api/macros/src/lib.rs", status: "M" }]);
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => [target.id, target.reasons])).toEqual([
+      ["rust:api", ["crates/api/macros/src/lib.rs → rust:api-macros → rust:api (reverse-dependency)"]],
+      ["rust:api-macros", ["crates/api/macros/src/lib.rs → rust:api-macros (crate)"]],
+      ["rust:cli", ["crates/api/macros/src/lib.rs → rust:api-macros → rust:api → rust:cli (reverse-dependency)"]],
+    ]);
+    expect(model.targets.map((target) => [target.id, target.files])).toEqual([
+      ["rust:api", ["crates/api/Cargo.toml", "crates/api/src/lib.rs"]],
+      ["rust:api-macros", ["crates/api/macros/Cargo.toml", "crates/api/macros/src/lib.rs"]],
+      ["rust:cli", ["crates/cli/Cargo.toml", "crates/cli/src/main.rs"]],
+    ]);
+  });
+
+  test("a file moved from core to cli selects the owners of both its old and new paths", async () => {
+    const model = await affectedFor(
+      CORE_API_CLI_METADATA,
+      [{ path: "crates/cli/src/moved.rs", status: "R", oldPath: "crates/core/src/moved.rs" }],
+      { files: [...WORKSPACE_FILES, "crates/cli/src/moved.rs", "crates/core/src/moved.rs"] },
+    );
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => [target.id, target.reasons])).toEqual([
+      ["rust:api", ["crates/core/src/moved.rs → rust:core → rust:api (reverse-dependency, renamed-from)"]],
+      [
+        "rust:cli",
+        [
+          "crates/cli/src/moved.rs → rust:cli (crate, renamed-to)",
+          "crates/core/src/moved.rs → rust:core → rust:api → rust:cli (reverse-dependency, renamed-from)",
+        ],
+      ],
+      ["rust:core", ["crates/core/src/moved.rs → rust:core (crate, renamed-from)"]],
+    ]);
+  });
+
+  test("a deleted core file still selects core and its reverse dependents, each reason tagged deleted", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/old.rs", status: "D" }]);
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => [target.id, target.reasons])).toEqual([
+      ["rust:api", ["crates/core/src/old.rs → rust:core → rust:api (reverse-dependency, deleted)"]],
+      ["rust:cli", ["crates/core/src/old.rs → rust:core → rust:api → rust:cli (reverse-dependency, deleted)"]],
+      ["rust:core", ["crates/core/src/old.rs → rust:core (crate, deleted)"]],
+    ]);
+    expect(model.targets.find((target) => target.id === "rust:core")?.files).toEqual([
+      "crates/core/Cargo.toml",
+      "crates/core/src/lib.rs",
+      "crates/core/src/old.rs",
+    ]);
+  });
+});
+
+describe("rust provider: package specs that cannot be ambiguous (AC 1)", () => {
+  test("a member sharing its name with a crates.io package is selected as name@version", async () => {
+    const model = await affectedFor(
+      SAME_NAME_METADATA,
+      [{ path: "crates/static_assertions/src/lib.rs", status: "M" }],
+      {
+        files: [
+          "Cargo.lock",
+          "Cargo.toml",
+          "crates/app/Cargo.toml",
+          "crates/app/src/lib.rs",
+          "crates/static_assertions/Cargo.toml",
+          "crates/static_assertions/src/lib.rs",
+        ],
+      },
+    );
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => [target.id, target.commands.test, target.commands.typecheck])).toEqual([
+      ["rust:app", ["cargo", "test", "-p", "app@0.1.0"], ["cargo", "check", "-p", "app@0.1.0", "--all-targets"]],
+      [
+        "rust:static_assertions",
+        ["cargo", "test", "-p", "static_assertions@0.1.0"],
+        ["cargo", "check", "-p", "static_assertions@0.1.0", "--all-targets"],
+      ],
+    ]);
+  });
+});
+
+describe("rust provider: dev and build dependency edges (AC 2)", () => {
+  test("a dev-dependency edge counts: a testkit change selects its dev dependents api and cli", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/testkit/src/lib.rs", status: "M" }]);
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => [target.id, target.commands.test, target.reasons])).toEqual([
+      [
+        "rust:api",
+        ["cargo", "test", "-p", "api@0.1.0"],
+        ["crates/testkit/src/lib.rs → rust:testkit → rust:api (reverse-dependency)"],
+      ],
+      [
+        "rust:cli",
+        ["cargo", "test", "-p", "cli@0.1.0"],
+        ["crates/testkit/src/lib.rs → rust:testkit → rust:cli (reverse-dependency)"],
+      ],
+      ["rust:testkit", ["cargo", "test", "-p", "testkit@0.1.0"], ["crates/testkit/src/lib.rs → rust:testkit (crate)"]],
+    ]);
+  });
+
+  test("a build-dependency edge counts: a codegen change selects cli", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/codegen/src/lib.rs", status: "M" }]);
+
+    expect(model.mode).toBe("affected");
+    expect(testSelection(model)).toEqual({
+      "rust:cli": ["cargo", "test", "-p", "cli@0.1.0"],
+      "rust:codegen": ["cargo", "test", "-p", "codegen@0.1.0"],
+    });
+    expect(model.targets.map((target) => target.reasons)).toEqual([
+      ["crates/codegen/src/lib.rs → rust:codegen → rust:cli (reverse-dependency)"],
+      ["crates/codegen/src/lib.rs → rust:codegen (crate)"],
+    ]);
+  });
+
+  test("miss fixtures: removing the recorded api → testkit dev edge or cli → codegen build edge changes the selection", async () => {
+    const withoutDev = await affectedFor(withoutEdge(CORE_API_CLI_METADATA, "api", "testkit"), [
+      { path: "crates/testkit/src/lib.rs", status: "M" },
+    ]);
+    const withoutBuild = await affectedFor(withoutEdge(CORE_API_CLI_METADATA, "cli", "codegen"), [
+      { path: "crates/codegen/src/lib.rs", status: "M" },
+    ]);
+
+    expect(withoutDev.mode).toBe("affected");
+    expect(withoutDev.targets.map((target) => target.id)).toEqual(["rust:cli", "rust:testkit"]);
+    expect(withoutBuild.mode).toBe("affected");
+    expect(withoutBuild.targets.map((target) => target.id)).toEqual(["rust:codegen"]);
+  });
+});
+
+describe("rust provider: paths outside every workspace member (AC 3)", () => {
+  const changed: ChangedFile[] = [
+    { path: "crates/core/src/lib.rs", status: "M" },
+    { path: "examples/demo.rs", status: "M" },
+  ];
+
+  test("a file under examples/ outside any package is unclaimed and forces full selection", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, changed);
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull).toEqual({
+      group: "unclaimed",
+      file: "examples/demo.rs",
+      reason: "unclaimed non-ignored input: examples/demo.rs",
+      triggers: [
+        { group: "unclaimed", file: "examples/demo.rs", reason: "unclaimed non-ignored input: examples/demo.rs" },
+      ],
+    });
+    expect(model.targets.map((target) => target.id)).toEqual(["rust:api", "rust:cli", "rust:core"]);
+  });
+
+  test("the same unclaimed file stays in affected mode when affected.ignore covers it", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, changed, {
+      config: { ignore: ["docs/**", ".scratch/**", "examples/**"] },
+    });
+
+    expectCoreClosure(model);
+  });
+});
+
+describe("rust provider: complete-crate typecheck from the same package graph (AC 4)", () => {
+  test("a core change typechecks core and its reverse dependents with cargo check -p <crate> --all-targets", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }]);
+
+    expect(model.mode).toBe("affected");
+    expect(Object.fromEntries(model.targets.map((target) => [target.id, target.commands.typecheck]))).toEqual({
+      "rust:api": ["cargo", "check", "-p", "api@0.1.0", "--all-targets"],
+      "rust:cli": ["cargo", "check", "-p", "cli@0.1.0", "--all-targets"],
+      "rust:core": ["cargo", "check", "-p", "core@0.1.0", "--all-targets"],
+    });
+    expect(model.typecheckFallback).toBeNull();
+  });
+
+  // Cargo still reads the legacy extension-less .cargo/config when no config.toml exists.
+  test.each([".cargo/config.toml", ".cargo/config"])(
+    "a %s change is cargo configuration ambiguity: full selection and the configured full typecheck",
+    async (config) => {
+      const model = await affectedFor(
+        CORE_API_CLI_METADATA,
+        [
+          { path: config, status: "M" },
+          { path: "crates/core/src/lib.rs", status: "M" },
+        ],
+        { files: [...WORKSPACE_FILES, config] },
+      );
+
+      const reason = `root build or compiler config changed: ${config}`;
+      expect(model.mode).toBe("full");
+      expect(model.forceFull).toEqual({
+        group: "root-build",
+        file: config,
+        reason,
+        triggers: [{ group: "root-build", file: config, reason }],
+      });
+      expect(model.typecheckFallback).toEqual({ reason, command: CARGO_GATES.typecheck });
+    },
+  );
+});
+
+describe("rust provider: the narrowed commands repeat the configured full cargo gates (AC 4)", () => {
+  test("profile, target and lockfile flags of cargo test and cargo check gates are carried verbatim", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
+      gates: {
+        test: [
+          "cargo",
+          "test",
+          "--workspace",
+          "--release",
+          "--locked",
+          "--frozen",
+          "--offline",
+          "--target=x86_64-unknown-linux-gnu",
+          "--profile=ci",
+        ],
+        typecheck: ["cargo", "check", "--all", "--all-targets", "--release"],
+      },
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => target.commands)).toEqual([
+      {
+        test: [
+          "cargo",
+          "test",
+          "-p",
+          "cli@0.1.0",
+          "--release",
+          "--locked",
+          "--frozen",
+          "--offline",
+          "--target=x86_64-unknown-linux-gnu",
+          "--profile=ci",
+        ],
+        typecheck: ["cargo", "check", "-p", "cli@0.1.0", "--all-targets", "--release"],
+      },
+    ]);
+  });
+
+  const unreproducible = "which a per-crate cargo check cannot reproduce";
+  test.each([
+    [["cargo", "clippy", "--workspace", "--all-targets"], `runs cargo clippy, ${unreproducible}`],
+    [["pnpm", "exec", "tsrs", "--noEmit"], `runs pnpm, not cargo, ${unreproducible}`],
+    [["cargo", "check", "--workspace", "--all-targets", "--all-features"], `passes --all-features, ${unreproducible}`],
+    [
+      ["cargo", "check"],
+      `builds the root package or the default members (no --workspace), ${unreproducible}; the configured full typecheck command builds no dev-dependency targets (no --all-targets), ${unreproducible}`,
+    ],
+  ])(
+    "a typecheck gate that is not plain cargo check, %j, leaves the typecheck graph unverified and test selection narrowed",
+    async (gate, what) => {
+      const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
+        gates: { typecheck: gate },
+      });
+
+      expect(model.mode).toBe("affected");
+      expect(model.forceFull).toBeNull();
+      expect(model.targets.map((target) => target.commands.test)).toEqual([["cargo", "test", "-p", "cli@0.1.0"]]);
+      expect(model.typecheckFallback).toEqual({
+        reason: `the configured full typecheck command ${what}`,
+        command: gate,
+      });
+    },
+  );
+
+  test("the provider emits no per-crate check argv for a check gate it cannot stand in for", async () => {
+    const outputs: ProviderOutput[] = [];
+    const rust = resolveProviders(affectedTestConfig()).find((provider) => provider.id === "rust") as AffectedProvider;
+    const recording: AffectedProvider = {
+      id: "rust",
+      detect: (repo) => rust.detect(repo),
+      async affected(input) {
+        const output = await rust.affected(input);
+        outputs.push(output);
+        return output;
+      },
+    };
+    await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
+      gates: { typecheck: ["cargo", "clippy", "--workspace", "--all-targets"] },
+      providers: [recording],
+    });
+
+    expect(outputs.map((output) => output.targets.map((target) => target.commands))).toEqual([
+      [{ test: ["cargo", "test", "-p", "cli@0.1.0"] }],
+    ]);
+  });
+
+  test.each([
+    [["/opt/homebrew/bin/cargo", "test", "--workspace"], "runs /opt/homebrew/bin/cargo, not cargo", []],
+    [["env", "RUSTFLAGS=-Dwarnings", "cargo", "test", "--workspace"], "runs env, not cargo", []],
+    [["just", "test"], "runs just, not cargo", []],
+    [["cargo", "nextest", "run", "--workspace"], "runs cargo nextest", []],
+    [["cargo", "test", "--workspace", "--all-features"], "passes --all-features", ["--all-features"]],
+    [["cargo", "test"], "builds the root package or the default members (no --workspace)", []],
+  ])(
+    "a full test gate that is not a plain cargo test --workspace, %j, forces full selection; the receipt lists the per-crate argv",
+    async (gate, what, carried) => {
+      const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
+        gates: { test: gate },
+      });
+
+      expect(model.mode).toBe("full");
+      expect(model.forceFull?.triggers).toEqual([
+        gateTrigger(`the configured full test command ${what}, which a per-crate cargo test cannot reproduce`),
+      ]);
+      expect(model.targets.map((target) => target.commands.test)).toEqual([
+        ["cargo", "test", "-p", "cli@0.1.0", ...carried],
+      ]);
+    },
+  );
+
+  test("a change no member claims leaves the typecheck reason to the provider that owns it, though the check gate is not plain cargo", async () => {
+    const web: AffectedProvider = {
+      id: "web",
+      async detect() {
+        return true;
+      },
+      async affected(input) {
+        const files = input.changed.map((entry) => entry.path);
+        return {
+          targets: [{ id: "app", files, commands: { test: ["web", "test"] }, reasons: ["owned by web"] }],
+          claimed: files,
+          precision: "package",
+          confidence: "exact",
+          typecheckGraph: { status: "unavailable", reason: "web maps tests only" },
+        };
+      },
+    };
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "web/app.ts", status: "M" }], {
+      files: [...WORKSPACE_FILES, "web/app.ts"],
+      gates: { typecheck: ["pnpm", "exec", "tsrs", "--noEmit"] },
+      providers: [web],
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.typecheckFallback).toEqual({
+      reason: "web maps tests only",
+      command: ["pnpm", "exec", "tsrs", "--noEmit"],
+    });
+    expect(model.providers.map((provider) => provider.id)).toContain("rust");
+  });
+
+  test("a change no member claims runs no per-crate command, so a gate that is not plain cargo leaves it affected", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "docs/guide.md", status: "M" }], {
+      files: [...WORKSPACE_FILES, "docs/guide.md"],
+      gates: { test: ["just", "test"] },
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.forceFull).toBeNull();
+    expect(model.targets).toEqual([]);
+    expect(model.providers).toEqual([
+      { id: "rust", version: CARGO_VERSION_TEXT, precision: "package", confidence: "exact", status: "ok" },
+    ]);
+  });
+
+  test("a check gate building no test targets is not what cargo metadata's dev-unified features describe: the full typecheck runs", async () => {
+    const model = await affectedFor(DEV_CHECK_METADATA, [{ path: "crates/x/src/lib.rs", status: "M" }], {
+      files: memberFiles(["x", "p"]),
+      gates: { typecheck: ["cargo", "check", "--workspace"] },
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => target.commands.test)).toEqual([["cargo", "test", "-p", "x@0.1.0"]]);
+    expect(model.typecheckFallback).toEqual({
+      reason:
+        "the configured full typecheck command builds no dev-dependency targets (no --all-targets), which a per-crate cargo check cannot reproduce",
+      command: ["cargo", "check", "--workspace"],
+    });
+  });
+});
+
+function gateTrigger(reason: string) {
+  return { group: "unknown-ownership", provider: "rust", reason };
+}
+
+describe("rust provider: missing graph evidence forces all required targets (AC 6)", () => {
+  test("a failing cargo --version probe is a provider error carrying cargo's message: a pinned toolchain rustup lacks", async () => {
+    const { root, env } = fakeCargoWorkspace(CORE_API_CLI_METADATA, CARGO_VERSION_MISSING_TOOLCHAIN);
+    const model = await evaluateChangeModel({
+      root,
+      config: affectedTestConfig(),
+      diff: workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }]),
+      host: nodeHost(),
+      env,
+    });
+
+    expectProviderError(
+      model,
+      "command failed (1): cargo --version\n" +
+        `error: custom toolchain 'superman-missing-toolchain' specified in override file '${root}/rust-toolchain.toml' is not installed`,
+    );
+  });
+
+  test("a failing cargo metadata run is a provider error: full selection and the configured full typecheck", async () => {
+    const { root, env } = fakeCargoWorkspace(CORE_API_CLI_METADATA);
+    unlinkSync(join(root, "Cargo.toml"));
+    const model = await evaluateChangeModel({
+      root,
+      config: affectedTestConfig(),
+      diff: workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }]),
+      host: nodeHost(),
+      env,
+    });
+
+    const error =
+      "command failed (101): cargo metadata --format-version 1 --locked\n" +
+      "error: could not find `Cargo.toml` in the current directory or any parent";
+    const reason = `provider rust failed: ${error}`;
+    expect(model.mode).toBe("full");
+    expect(model.targets).toEqual([]);
+    expect(model.providers).toEqual([
+      {
+        id: "rust",
+        version: "superman 0.0.0",
+        precision: "project",
+        confidence: "heuristic",
+        status: "error",
+        error,
+      },
+    ]);
+    expect(model.forceFull?.triggers[0]).toEqual({ group: "provider-error", provider: "rust", reason });
+    expect(model.typecheckFallback).toEqual({ reason, command: affectedTestConfig().gates.typecheck });
+  });
+
+  test("metadata without a resolve graph, as cargo emits for --no-deps, forces full selection naming the missing graph", async () => {
+    const model = await affectedFor(CORE_API_CLI_NO_DEPS_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }]);
+
+    expectProviderError(model, "cargo metadata reported no resolve graph");
+  });
+});
+
+/** The tracked files of a recorded workspace whose members are crates/<name> with a src/lib.rs. */
+/** The change narrows: no force-full trigger, and exactly these targets selected. */
+function expectNarrowedTo(model: AffectedReceiptBlock, ids: readonly string[]): void {
+  expect(model.mode).toBe("affected");
+  expect(model.forceFull).toBeNull();
+  expect(model.targets.map((target) => target.id)).toEqual(ids);
+}
+
+function memberFiles(names: readonly string[]): string[] {
+  return [
+    "Cargo.lock",
+    "Cargo.toml",
+    ...names.flatMap((name) => [`crates/${name}/Cargo.toml`, `crates/${name}/src/lib.rs`]),
+  ];
+}
+
+function featureTrigger(reason: string) {
+  return { group: "unknown-ownership", provider: "rust", reason };
+}
+
+function featuresDiffer(root: string, pkg: string, narrowed: string, workspace: string) {
+  return featureTrigger(
+    `the per-crate run of ${root} builds ${pkg} with features [${narrowed}], the workspace build with [${workspace}]`,
+  );
+}
+
+describe("rust provider: a crate narrows only on the workspace build's features (AC 4, AC 6)", () => {
+  const files = memberFiles(["core", "api", "cli", "lite", "web"]);
+
+  test("a core change: core alone lacks api's extra, lite turns core's defaults off, api, cli and web match", async () => {
+    const model = await affectedFor(MEMBER_FEATURES_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files,
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      featuresDiffer("core@0.1.0", "core@0.1.0", "default, std", "default, extra, std"),
+      featuresDiffer("lite@0.1.0", "core@0.1.0", "", "default, extra, std"),
+    ]);
+    expect(model.typecheckFallback?.command).toEqual(CARGO_GATES.typecheck);
+    expect(model.targets.map((target) => target.id)).toEqual([
+      "rust:api",
+      "rust:cli",
+      "rust:core",
+      "rust:lite",
+      "rust:web",
+    ]);
+  });
+
+  test("a cli change narrows: through api and its own edge cli builds core exactly as the workspace does", async () => {
+    const model = await affectedFor(MEMBER_FEATURES_METADATA, [{ path: "crates/cli/src/lib.rs", status: "M" }], {
+      files,
+    });
+
+    expectNarrowedTo(model, ["rust:cli"]);
+  });
+
+  test("head-only evidence suffices: a PR changes feature requests only through a manifest or the lockfile, which force full", async () => {
+    const model = await affectedFor(
+      MEMBER_FEATURES_METADATA,
+      [
+        { path: "Cargo.lock", status: "M" },
+        { path: "crates/web/Cargo.toml", status: "M" },
+        { path: "crates/web/src/lib.rs", status: "M" },
+      ],
+      { files },
+    );
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers.map((trigger) => [trigger.group, trigger.file])).toEqual([
+      ["lock-toolchain", "Cargo.lock"],
+      ["root-build", "crates/web/Cargo.toml"],
+    ]);
+  });
+});
+
+describe("rust provider: dev, build and conditional edges in the feature check (AC 6)", () => {
+  const files = memberFiles(["core", "check", "helper", "app", "tool", "bridge", "plat", "opt"]);
+
+  test("a crate's own dev-dependency requests count for its run: a check change narrows", async () => {
+    const model = await affectedFor(DEV_FEATURES_METADATA, [{ path: "crates/check/src/lib.rs", status: "M" }], {
+      files,
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => target.id)).toEqual(["rust:check"]);
+  });
+
+  test("another member's dev edge, a host-and-target package, a target-specific or an optional dependency force full", async () => {
+    const model = await affectedFor(
+      DEV_FEATURES_METADATA,
+      ["app", "tool", "plat", "opt"].map((name) => ({ path: `crates/${name}/src/lib.rs`, status: "M" as const })),
+      { files },
+    );
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      featuresDiffer("app@0.1.0", "core@0.1.0", "", "testing"),
+      featureTrigger(
+        "the per-crate run of helper@0.1.0 reaches plat@0.1.0, whose optional or target-specific dependencies this check cannot evaluate",
+      ),
+      featureTrigger(
+        "the per-crate run of opt@0.1.0 reaches opt@0.1.0, whose optional or target-specific dependencies this check cannot evaluate",
+      ),
+      featuresDiffer("plat@0.1.0", "core@0.1.0", "", "testing"),
+      featureTrigger(
+        "the per-crate run of plat@0.1.0 reaches plat@0.1.0, whose optional or target-specific dependencies this check cannot evaluate",
+      ),
+      featureTrigger(
+        "the per-crate run of tool@0.1.0 builds core@0.1.0 for both the host and the target, which this check cannot evaluate",
+      ),
+    ]);
+  });
+});
+
+describe("rust provider: a feature request applies only through the edge that declares it (AC 6)", () => {
+  test("a non-root member's dev-only z/bar enables nothing in x's run: cargo builds z without bar, so x forces full", async () => {
+    const model = await affectedFor(DEV_TABLE_REQUEST_METADATA, [{ path: "crates/x/src/lib.rs", status: "M" }], {
+      files: memberFiles(["x", "y", "z"]),
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([featuresDiffer("x@0.1.0", "z@0.1.0", "", "bar")]);
+  });
+
+  test("a build dependency's request reaches only its own package, not a normal dependency under the same extern name", async () => {
+    const model = await affectedFor(SAME_EXTERN_METADATA, [{ path: "crates/w/src/lib.rs", status: "M" }], {
+      files: memberFiles(["w", "v", "z", "zb"]),
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([featuresDiffer("w@0.1.0", "z@0.1.0", "", "bar")]);
+  });
+
+  test.each([
+    ["x", 'its dependency declaration p = { features = ["f"] }'],
+    ["y", "its feature table entry p/f"],
+  ])("%s requests f through %s, which reaches p and never q, though q declares f too: narrowed", async (member) => {
+    const model = await affectedFor(NAMED_REQUEST_METADATA, [{ path: `crates/${member}/src/lib.rs`, status: "M" }], {
+      files: memberFiles(["x", "y", "p", "q"]),
+    });
+
+    expectNarrowedTo(model, [`rust:${member}`]);
+  });
+});
+
+describe("rust provider: crates.io packages in the feature check (AC 6)", () => {
+  const files = memberFiles(["gen", "span"]);
+
+  test("span requests what the workspace enables on proc-macro2, so a span change narrows", async () => {
+    const model = await affectedFor(REGISTRY_FEATURES_METADATA, [{ path: "crates/span/src/lib.rs", status: "M" }], {
+      files,
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => target.id)).toEqual(["rust:span"]);
+  });
+
+  test("gen reaches proc-macro2 only through quote's proc-macro feature, so a gen change forces full", async () => {
+    const model = await affectedFor(REGISTRY_FEATURES_METADATA, [{ path: "crates/gen/src/lib.rs", status: "M" }], {
+      files,
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      featuresDiffer("gen@0.1.0", "proc-macro2@1.0.107", "proc-macro", "default, proc-macro, span-locations"),
+    ]);
+  });
+});
+
+describe("rust provider: a build-script member forces full selection (AC 6)", () => {
+  test("a claimed change in a workspace whose cli member has build.rs forces full tests and typecheck", async () => {
+    const model = await affectedFor(BUILD_SCRIPT_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files: [
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/cli/Cargo.toml",
+        "crates/cli/build.rs",
+        "crates/cli/src/main.rs",
+        "crates/core/Cargo.toml",
+        "crates/core/src/lib.rs",
+      ],
+    });
+
+    const reason = "workspace member cli has a build script, whose inputs cargo metadata does not show";
+    expect(model.mode).toBe("full");
+    expect(model.forceFull).toEqual({
+      group: "unknown-ownership",
+      file: "crates/cli/build.rs",
+      provider: "rust",
+      reason,
+      triggers: [{ group: "unknown-ownership", file: "crates/cli/build.rs", provider: "rust", reason }],
+    });
+    expect(model.typecheckFallback).toEqual({ reason, command: CARGO_GATES.typecheck });
+    expect(model.targets.map((target) => target.id)).toEqual(["rust:cli", "rust:core"]);
+  });
+
+  test("a change no member claims still forces full: the build script may read an ignored docs file", async () => {
+    const model = await affectedFor(BUILD_SCRIPT_METADATA, [{ path: "docs/api.yaml", status: "M" }], {
+      files: ["Cargo.lock", "Cargo.toml", "crates/cli/Cargo.toml", "crates/cli/build.rs", "docs/api.yaml"],
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      {
+        group: "unknown-ownership",
+        file: "crates/cli/build.rs",
+        provider: "rust",
+        reason: "workspace member cli has a build script, whose inputs cargo metadata does not show",
+      },
+    ]);
+  });
+});
+
+describe("rust provider: proc macros force full selection unless reviewed input-free (AC 6)", () => {
+  const procMacroFiles = ["Cargo.lock", "Cargo.toml"].concat(
+    ["macros", "errs", "ser", "traits", "other"].flatMap((name) => [
+      `crates/${name}/Cargo.toml`,
+      `crates/${name}/src/lib.rs`,
+    ]),
+  );
+  const otherChange = [{ path: "crates/other/src/lib.rs", status: "M" as const }];
+  const memberMacro = {
+    group: "unknown-ownership",
+    file: "crates/macros/src/lib.rs",
+    provider: "rust",
+    reason: "workspace member macros is a proc macro, whose expansion may read inputs cargo metadata does not show",
+  };
+  const offList = (spec: string) => ({
+    group: "unknown-ownership",
+    provider: "rust",
+    reason: `dependency ${spec} is a proc macro off the reviewed input-free list, so its expansion may read inputs cargo metadata does not show`,
+  });
+
+  test("a member proc macro and the crates.io async-trait force full; serde_derive and thiserror-impl are on the list", async () => {
+    const model = await affectedFor(PROC_MACRO_METADATA, otherChange, { files: procMacroFiles });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([offList("async-trait@0.1.89"), memberMacro]);
+    expect(model.targets.map((target) => target.id)).toEqual(["rust:other"]);
+  });
+
+  test("a change no member claims still forces full: a macro's expansion may read an ignored docs file", async () => {
+    const model = await affectedFor(PROC_MACRO_METADATA, [{ path: "docs/guide.md", status: "M" }], {
+      files: [...procMacroFiles, "docs/guide.md"],
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([offList("async-trait@0.1.89"), memberMacro]);
+  });
+
+  test("an allow-listed macro in a crate's closure still stops the feature check: cargo builds a proc macro's dependencies for the host", async () => {
+    const model = await affectedFor(PROC_MACRO_METADATA, [{ path: "crates/errs/src/lib.rs", status: "M" }], {
+      files: procMacroFiles,
+    });
+
+    const run = "the per-crate run of errs@0.1.0";
+    expect(model.forceFull?.triggers).toEqual([
+      offList("async-trait@0.1.89"),
+      featureTrigger(
+        `${run} builds syn@2.0.118 with features [clone-impls, default, derive, parsing, printing, proc-macro], the workspace build with [clone-impls, default, derive, full, parsing, printing, proc-macro, visit-mut]`,
+      ),
+      featureTrigger(
+        `${run} reaches syn@2.0.118, whose optional or target-specific dependencies this check cannot evaluate`,
+      ),
+      featureTrigger(
+        `${run} reaches the proc macro thiserror-impl@2.0.18, whose host build this check cannot evaluate`,
+      ),
+      memberMacro,
+    ]);
+  });
+
+  test("derived negative case: the listed names from a registry other than crates.io force full", async () => {
+    const recorded = fromOtherRegistry(PROC_MACRO_METADATA, ["serde_derive", "thiserror-impl"]);
+    const model = await affectedFor(recorded, otherChange, { files: procMacroFiles });
+
+    expect(model.forceFull?.triggers).toEqual([
+      offList("async-trait@0.1.89"),
+      offList("serde_derive@1.0.229"),
+      offList("thiserror-impl@2.0.18"),
+      memberMacro,
+    ]);
+  });
+});
+
+describe("rust provider: hidden source inputs force full selection (AC 6)", () => {
+  test("external input: codegen's include_str! of a file in core's directory forces full on a change to that file", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/schema.json", status: "M" }], {
+      files: [...WORKSPACE_FILES, "crates/core/schema.json"],
+      sources: { "crates/codegen/src/lib.rs": 'pub const SCHEMA: &str = include_str!("../../core/schema.json");\n' },
+    });
+
+    const reason =
+      'crates/codegen/src/lib.rs reads "../../core/schema.json", which is not a literal path inside crate codegen';
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      { group: "unknown-ownership", file: "crates/codegen/src/lib.rs", provider: "rust", reason },
+    ]);
+    expect(model.targets.map((target) => target.id)).toEqual(["rust:api", "rust:cli", "rust:core"]);
+  });
+
+  test("a docs-only change that a member includes as its crate docs forces full, though no member claims it and docs/** is ignored", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "docs/guide.md", status: "M" }], {
+      files: [...WORKSPACE_FILES, "docs/guide.md"],
+      sources: { "crates/core/src/lib.rs": '#![doc = include_str!("../../../docs/guide.md")]\n' },
+    });
+
+    const reason =
+      'crates/core/src/lib.rs reads "../../../docs/guide.md", which is not a literal path inside crate core';
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      { group: "unknown-ownership", file: "crates/core/src/lib.rs", provider: "rust", reason },
+    ]);
+  });
+
+  test("a source no member owns is built by no per-crate run: the root examples/demo.rs including a core file is not scanned", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
+      sources: { "examples/demo.rs": 'const SCHEMA: &str = include_str!("../crates/core/schema.json");\n' },
+    });
+
+    expectNarrowedTo(model, ["rust:cli"]);
+  });
+
+  test("a file under api's directory that the nested api-macros crate owns is outside api: api's include_str! of it forces full", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/api/macros/x.txt", status: "M" }], {
+      files: [...WORKSPACE_FILES, "crates/api/macros/x.txt"],
+      sources: { "crates/api/src/lib.rs": 'pub const X: &str = include_str!("../macros/x.txt");\n' },
+    });
+
+    const reason = 'crates/api/src/lib.rs reads "../macros/x.txt", which is not a literal path inside crate api';
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      { group: "unknown-ownership", file: "crates/api/src/lib.rs", provider: "rust", reason },
+    ]);
+  });
+
+  test("every include!, include_str!, include_bytes! or #[path] that is not one plain literal inside its crate forces full", async () => {
+    const lib = [
+      'pub const A: &str = include_str!("data.txt");',
+      'pub const B: &[u8] = include_bytes! ( "/etc/passwd" );',
+      'include!(concat!(env!("OUT_DIR"), "/gen.rs"));',
+      'pub const C: &str = include_str!("\\x2e\\x2e/secret.txt");',
+      'pub const D: &str = include_str!("a.txt", "b");',
+      '#[path = "inner.rs"]',
+      "mod inner;",
+      '#[path="../../api/src/shared.rs"]',
+      "mod shared;",
+      '#[path = "/abs/x.rs"]',
+      "mod abs;",
+      "",
+    ].join("\n");
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files: [...WORKSPACE_FILES, "crates/core/README.md"],
+      sources: {
+        "crates/core/src/lib.rs": lib,
+        "crates/core/README.md": 'include_str!("../../../outside.txt")\n',
+        "examples/demo.rs": 'const X: &str = include_str!("../outside.txt");\n',
+      },
+    });
+
+    const hidden = (arg: string) => ({
+      group: "unknown-ownership",
+      file: "crates/core/src/lib.rs",
+      provider: "rust",
+      reason: `crates/core/src/lib.rs reads ${arg}, which is not a literal path inside crate core`,
+    });
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      hidden('"../../api/src/shared.rs"'),
+      hidden('"/abs/x.rs"'),
+      hidden('"/etc/passwd"'),
+      hidden('"\\x2e\\x2e/secret.txt"'),
+      hidden('"a.txt", "b"'),
+      hidden('concat!(env!("OUT_DIR"'),
+    ]);
+  });
+
+  test("the bracket and brace macro forms, a spaced #[ path ] and a #[cfg_attr(..., path = ...)] are inputs too", async () => {
+    const lib = [
+      'pub const E: &str = include_str!["../../../e.txt"];',
+      'pub const F: &str = include_str!{"../../../f.txt"};',
+      'pub const D: &str = include_str!["data.txt"];',
+      '#[ path = "../../../g.rs" ]',
+      "mod g;",
+      '#[cfg_attr(unix, path = "../../../h.rs")]',
+      "mod h;",
+      '#[ cfg_attr (unix, path= "../../../i.rs")]',
+      "mod i;",
+      '#[cfg_attr(unix, path = "inner.rs")]',
+      "mod inner;",
+      "",
+    ].join("\n");
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      sources: { "crates/core/src/lib.rs": lib },
+    });
+
+    const hidden = (arg: string) => ({
+      group: "unknown-ownership",
+      file: "crates/core/src/lib.rs",
+      provider: "rust",
+      reason: `crates/core/src/lib.rs reads "../../../${arg}", which is not a literal path inside crate core`,
+    });
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual(["e.txt", "f.txt", "g.rs", "h.rs", "i.rs"].map(hidden));
+  });
+
+  test("a member source that cannot be read is missing input evidence: a provider error forces full", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      unreadable: ["crates/api/src/lib.rs"],
+    });
+
+    expectProviderError(model, "cannot read crates/api/src/lib.rs to scan its inputs");
+  });
+
+  test("a staged pre-commit diff scans the index blobs, so a clean staged change still narrows", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      staged: true,
+    });
+
+    expectCoreClosure(model);
+  });
+});
