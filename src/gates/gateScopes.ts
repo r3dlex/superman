@@ -10,7 +10,7 @@ import { expandChangedPaths } from "../affected/providers.ts";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject } from "../json.ts";
-import type { ReceiptResultInput } from "../receipt.ts";
+import type { ReceiptResult, ReceiptResultInput } from "../receipt.ts";
 
 export type GateScope = {
   mode: "affected" | "full";
@@ -35,8 +35,8 @@ export type G2Scopes = {
   cache?: undefined;
 };
 
-/** Where a reused pass came from; ticket 21 adds its cache key. */
-type CachedPass = { tier: string; producer: string };
+/** A reused pass as spec §5.5 records it on the result: its cache key, tier and producing commit. */
+type CachedPass = NonNullable<ReceiptResult["cached"]>;
 
 /**
  * The seam through which a gate run looks up a cached pass for a planned scope. Only a scope labelled

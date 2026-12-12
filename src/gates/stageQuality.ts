@@ -1171,14 +1171,14 @@ function isPlannedGate(gate: string): gate is keyof GateScopePlan {
   return Object.hasOwn(PLANNED_HANDLERS, gate);
 }
 
-/** An eligible planned scope with a cached pass is not run again; the result names the pass it reused. */
+/** An eligible planned scope with a cached pass is not run again; the result's `cached` names the pass it reused. */
 function cachedPassResult(
   gate: keyof GateScopePlan,
   scope: GateScopePlan[keyof GateScopePlan] | undefined,
   cachedPasses: CachedPassLookup | undefined,
 ): ReceiptResultInput | undefined {
-  const cachedPass = scope?.cache === "eligible" ? cachedPasses?.lookup(gate, scope) : undefined;
-  return cachedPass && { gate, status: "pass", evidence: { cachedPass } };
+  const cached = scope?.cache === "eligible" ? cachedPasses?.lookup(gate, scope) : undefined;
+  return cached && { gate, status: "pass", cached };
 }
 
 async function runPlannedGate<G extends keyof GateScopePlan>(

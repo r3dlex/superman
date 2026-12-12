@@ -8,7 +8,12 @@ afterEach(() => {
   for (const repo of repos.splice(0)) repo.dispose();
 });
 
-const PLANTED = { tier: "planted", producer: "ticket 13 fixture" };
+/** A reused pass in the receipt's §5.5 shape: the cache key, its tier and the commit that produced it. */
+const PLANTED = {
+  key: "sha256-0b7c3f0a9e2d4c6b8a1f3e5d7c9b0a2f4e6d8c0b1a3f5e7d9c2b4a6f8e0d1c3b",
+  tier: "local",
+  producerSha: "5f0c1e2d3b4a5968778695a4b3c2d1e0f9a8b7c6",
+} as const;
 
 /** A cached-pass lookup that offers a planted pass for every gate and scope it is asked about. */
 const plantedEverywhere = { lookup: () => PLANTED };
@@ -46,10 +51,8 @@ describe("cached-pass reuse seam (ticket 13 AC 9)", () => {
       {
         gate: "G3",
         status: "pass",
-        evidence: {
-          scope: { mode: "full", cache: "eligible", reason: "knip checks the whole repository" },
-          cachedPass: PLANTED,
-        },
+        cached: PLANTED,
+        evidence: { scope: { mode: "full", cache: "eligible", reason: "knip checks the whole repository" } },
       },
     ]);
   });
@@ -71,12 +74,8 @@ describe("cached-pass reuse seam (ticket 13 AC 9)", () => {
 
     const run = await runAffectedEntry(repo, undefined, { cachedPasses: plantedEverywhere });
 
-    const results = run.receipt.results as { gate: string; evidence?: { cachedPass?: unknown; scope?: unknown } }[];
-    expect(results.filter((result) => result.evidence?.cachedPass).map((result) => result.gate)).toEqual([
-      "G3",
-      "G5",
-      "G10",
-    ]);
+    const results = run.receipt.results as { gate: string; cached?: unknown; evidence?: { scope?: unknown } }[];
+    expect(results.filter((result) => result.cached).map((result) => result.gate)).toEqual(["G3", "G5", "G10"]);
     expect(results.map((result) => result.gate)).toEqual([
       "G1",
       "G2",
@@ -112,8 +111,8 @@ describe("cached-pass reuse seam (ticket 13 AC 9)", () => {
 
     const run = await runAffectedEntry(knipRepo(), undefined, { cachedPasses: plantedEverywhere, safetyLedger });
 
-    const results = run.receipt.results as { gate: string; evidence?: { cachedPass?: unknown; scope?: unknown } }[];
-    expect(results.filter((result) => result.evidence?.cachedPass)).toEqual([]);
+    const results = run.receipt.results as { gate: string; cached?: unknown; evidence?: { scope?: unknown } }[];
+    expect(results.filter((result) => result.cached)).toEqual([]);
     expect(run.recorded).toContain("pnpm exec knip --no-progress --reporter json");
     expect(run.receipt.affected).toMatchObject({
       mode: "full",
@@ -156,9 +155,7 @@ describe("cached-pass reuse seam (ticket 13 AC 9)", () => {
     expect(off.budget).toEqual(on.budget);
     for (const { run } of [on, off]) {
       expect(run.receipt.broadAudit).toBeUndefined();
-      expect(run.receipt.results).toEqual([
-        expect.not.objectContaining({ evidence: expect.objectContaining({ cachedPass: expect.anything() }) }),
-      ]);
+      expect(run.receipt.results).toEqual([expect.not.objectContaining({ cached: expect.anything() })]);
     }
     expect(off.run.receipt.results[0]).toMatchObject({
       gate: "G6",
