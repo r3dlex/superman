@@ -87,10 +87,14 @@ function uniqueArgvs(argvs: readonly (readonly string[])[]): string[][] {
   return [...unique.values()];
 }
 
-/** The commands G2 runs from its planned scopes: typecheck argvs, then ordinary tests and critical cases. */
-export function g2Commands(scopes: G2Scopes): { typecheckArgvs: string[][]; testArgvs: string[][] } {
+/** G2's commands from its planned scopes: the typecheck's (none when unplanned), then tests and critical cases. */
+export function g2Commands(scopes: G2Scopes): {
+  typecheckCommands: TypecheckCommands | undefined;
+  testArgvs: string[][];
+} {
+  const [first, ...rest] = scopes.typecheck.argvs ?? [];
   return {
-    typecheckArgvs: scopes.typecheck.argvs ?? [],
+    typecheckCommands: first && [first, ...rest],
     testArgvs: uniqueArgvs([...(scopes.tests.argvs ?? []), ...(scopes.critical.argvs ?? [])]),
   };
 }

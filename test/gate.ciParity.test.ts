@@ -34,6 +34,8 @@ import { type Call, nodeHost, type Row, responderHost } from "./support/execHost
 
 const dirs: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-08T12:00:00.000Z");
+/** G2's typecheck as the stage resolves it from the default config. */
+const DEFAULT_TYPECHECK = { typecheckCommands: [["pnpm", "exec", "tsrs", "--noEmit"]] } as const;
 
 afterAll(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -250,7 +252,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       gateDeclarations: [],
       sourceFiles: ["src/a.ts"],
       testFiles: ["test/a.test.ts"],
-      typecheckArgvs: [["pnpm", "exec", "tsrs", "--noEmit"]],
+      ...DEFAULT_TYPECHECK,
       testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
     });
     expect(g2.status, g2.reason).toBe("pass");
@@ -3007,7 +3009,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       sourceFiles: ["src/a.ts"],
       testFiles: ["test/a.test.ts"],
       testArgv: ["pnpm", "exec", "vitest", "run", "--outputFile=/tmp/custom.json"],
-      typecheckArgvs: [["pnpm", "exec", "tsrs", "--noEmit"]],
+      ...DEFAULT_TYPECHECK,
     });
     expect(g2CustomOut).toMatchObject({ gate: "G2", status: "pass" });
     expect(seenVitestArgs[0]).toContain("--reporter=json");
@@ -4109,7 +4111,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       ruleDeclarations: [],
       sourceFiles: ["src/a.ts"],
       testFiles: ["test/a.test.ts"],
-      typecheckArgvs: [["pnpm", "exec", "tsrs", "--noEmit"]],
+      ...DEFAULT_TYPECHECK,
       testArgv: ["pnpm", "exec", "vitest", "run", "--outputFile", "existing.json"],
     });
     expect(g2Space.status, g2Space.reason).toBe("pass");
@@ -7111,7 +7113,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       ruleDeclarations: [],
       sourceFiles: ["src/a.ts"],
       testFiles: ["test/a.test.ts"],
-      typecheckArgvs: [["pnpm", "exec", "tsrs", "--noEmit"]],
+      ...DEFAULT_TYPECHECK,
     });
     expect(g2Res.status, g2Res.reason).toBe("pass");
     assertSanitized(g2VitestEnv, "G2 vitest");

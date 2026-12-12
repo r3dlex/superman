@@ -84,6 +84,11 @@ function makeConsumerSkillsRepo(lockSha: string, onDrift = "warn", extraFiles: R
   });
 }
 
+/** G2's typecheck commands for a context, as the stage resolves or plans them. */
+function g2Typecheck(...commands: [string[], ...string[][]]): { typecheckCommands: [string[], ...string[][]] } {
+  return { typecheckCommands: commands };
+}
+
 function baseCtx(
   root: string,
   host: DirectGateContext["host"],
@@ -129,7 +134,7 @@ function baseCtx(
       { gate: "G2", stage: "pre-pr", leg: "darwin-arm64", status: "n/a", reason: "no product tests yet" },
     ],
     // The stage resolves G2's typecheck; these contexts stand in for it with the default command.
-    typecheckArgvs: [["pnpm", "exec", "tsrs", "--noEmit"]],
+    ...g2Typecheck(["pnpm", "exec", "tsrs", "--noEmit"]),
     ...overrides,
   };
 }
@@ -536,7 +541,7 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     const fastEq = await runG2TypecheckAndTests(
       baseCtx(root, emptyHost, {
         scanRoot,
-        typecheckArgvs: [["pnpm", "exec", "tsrs", "--noEmit", "--fast=true"]],
+        ...g2Typecheck(["pnpm", "exec", "tsrs", "--noEmit", "--fast=true"]),
         sourceFiles: ["src/main.ts"],
         testFiles: ["test/main.test.ts"],
       }),
@@ -1781,7 +1786,7 @@ describe("directGates mutation-killing edge assertions", () => {
       const res = await runG2TypecheckAndTests(
         baseCtx(root, okHost, {
           tools: { tsrs: "0.20.1" },
-          typecheckArgvs: [typecheckArgv],
+          ...g2Typecheck(typecheckArgv),
           sourceFiles: ["src/main.ts"],
           testFiles: ["test/main.test.ts"],
         }),
@@ -2010,13 +2015,13 @@ describe("directGates mutation-killing edge assertions", () => {
     const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     const passVitest = JSON.stringify({ numTotalTests: 1, numPassedTests: 1, numPendingTests: 0, success: true });
     const project = (name: string) => ["pnpm", "exec", "tsrs", "--noEmit", "-p", `${name}/tsconfig.json`];
-    const g2 = (typecheckArgvs: string[][], answers: Parameters<typeof responderHost>[0]) =>
+    const g2 = (commands: [string[], ...string[][]], answers: Parameters<typeof responderHost>[0]) =>
       runG2TypecheckAndTests(
         baseCtx(
           root,
           responderHost([...answers, [({ args }) => args.includes("vitest"), { status: 0, stdout: passVitest }]], root)
             .host,
-          { tools: {}, typecheckArgvs, sourceFiles: ["src/main.ts"], testFiles: ["test/main.test.ts"] },
+          { tools: {}, ...g2Typecheck(...commands), sourceFiles: ["src/main.ts"], testFiles: ["test/main.test.ts"] },
         ),
       );
     const typecheckOf =

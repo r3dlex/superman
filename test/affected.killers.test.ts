@@ -2941,20 +2941,19 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         testArgvs: [],
         ...typecheck,
       });
-    // The stage resolves the configured (or default) typecheck once; a planned scope with no command, or
-    // a context with none, never falls back to a default typecheck.
+    // The stage resolves the configured (or default) typecheck once; a context with none (a planned scope with no
+    // command passes none) never falls back to a default typecheck.
     const refusal = {
       gate: "G2",
       status: "fail",
       kind: "policy-refusal",
       reason: "G2: no typecheck command to run",
     };
-    expect(await runG2TypecheckAndTests(g2Context({ typecheckArgvs: [] }))).toEqual(refusal);
     expect(await runG2TypecheckAndTests(g2Context({}))).toEqual(refusal);
     expect(hFallback.calls).toEqual([]);
 
     const fallbackRes = await runG2TypecheckAndTests(
-      g2Context({ typecheckArgvs: [["pnpm", "exec", "tsrs", "--noEmit"]] }),
+      g2Context({ typecheckCommands: [["pnpm", "exec", "tsrs", "--noEmit"]] }),
     );
     expect(fallbackRes.status).toBe("pass");
     expect(
@@ -2983,7 +2982,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         gateDeclarations: [],
         sourceFiles: ["src/a.ts"],
         testFiles: ["test/a.test.ts"],
-        typecheckArgvs: [
+        typecheckCommands: [
           ["pnpm", "exec", "tsrs", "--noEmit", "-p", "good.json"],
           ["pnpm", "exec", "tsrs", "--noEmit", "-p", "bad.json"],
         ],
@@ -3016,7 +3015,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         gateDeclarations: [],
         sourceFiles: ["src/a.ts"],
         testFiles: ["test/a.test.ts"],
-        typecheckArgvs: [["pnpm", "exec", "tsrs", "--noEmit"]],
+        typecheckCommands: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgvs: [
           ["pnpm", "exec", "vitest", "run", "t1.test.ts"],
           ["pnpm", "exec", "vitest", "run", "t2.test.ts"],

@@ -40,7 +40,7 @@ export type DirectGateContext = {
   sourceFiles?: readonly string[];
   testFiles?: readonly string[];
   /** G2's typecheck commands, as the stage resolved them from the config or planned them; none refuses G2. */
-  typecheckArgvs?: readonly (readonly string[])[];
+  typecheckCommands?: TypecheckCommands;
   testArgv?: readonly string[];
   testArgvs?: readonly (readonly string[])[];
   timeoutMs?: number;
@@ -682,9 +682,8 @@ async function runPrimaryTypecheck(ctx: DirectGateContext): Promise<ReceiptResul
   if (ctx.env.TSRS_FAST !== undefined) {
     return failResult("G2", "policy-refusal", "G2: TSRS_FAST must be unset; fast mode is forbidden");
   }
-  const [first, ...rest] = ctx.typecheckArgvs ?? [];
-  if (!first) return failResult("G2", "policy-refusal", "G2: no typecheck command to run");
-  const commands: TypecheckCommands = [first, ...rest];
+  const commands = ctx.typecheckCommands;
+  if (!commands) return failResult("G2", "policy-refusal", "G2: no typecheck command to run");
   if (commands.some((argv) => TSRS_FAST_FLAG.test(argv.join(" ")))) {
     return failResult("G2", "policy-refusal", "G2: tsrs --fast is forbidden (SUP-006)");
   }

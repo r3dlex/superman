@@ -686,7 +686,7 @@ function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): Direct
     ruleDeclarations: d.policy.ruleDeclarations,
     sourceFiles: sources,
     testFiles: tests,
-    typecheckArgvs: configuredTypecheck(d.options),
+    typecheckCommands: configuredTypecheck(d.options),
     testArgv,
     timeoutMs: d.options.timeoutMs,
   };
