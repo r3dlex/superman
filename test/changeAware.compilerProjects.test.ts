@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
@@ -514,13 +514,13 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
     const fileAtOutDir = await withWorkingTree(["packages/core/dist"]);
     expect(fileAtOutDir.typecheckFallback).toBeNull();
 
-    await withWorkingTree(["packages/core/dist/a.d.ts"]);
-    chmodSync(join(root, "packages/core/dist"), 0o000);
+    // A symlink to itself cannot be listed by any user, root included (ELOOP)
+    await withWorkingTree(["packages/core/src/a.ts"]);
+    symlinkSync("dist", join(root, "packages/core/dist"));
     const unlistable = await modelFor("packages/util/src/u.ts", coreOutDir, PROJECTS, LIST, root);
-    chmodSync(join(root, "packages/core/dist"), 0o755);
     expect(typecheckArgvs(unlistable)).toEqual([]);
     expect(unlistable.typecheckFallback?.reason).toBe(
-      `${GLOB_UNAVAILABLE}; cannot list packages/core/dist in the working tree (EACCES), so compiler project core's outputs are not proven absent`,
+      `${GLOB_UNAVAILABLE}; cannot list packages/core/dist in the working tree (ELOOP), so compiler project core's outputs are not proven absent`,
     );
   });
 

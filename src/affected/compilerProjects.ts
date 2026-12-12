@@ -14,6 +14,9 @@ import { normalizeRepoPath } from "./forceFull.ts";
 
 type Verdict = { ok: true } | { ok: false; reason: string };
 
+/** What a check read, or why it could not read it. */
+type Found<T> = { ok: true; value: T } | { ok: false; reason: string };
+
 /** Why narrowing is refused, or undefined when the compiler evidence holds. */
 type Refusal = string | undefined;
 
@@ -227,17 +230,19 @@ function outputRules(loaded: LoadedProject, candidateFiles: readonly string[]): 
  * The entries of each directory in the working tree, or why one cannot be listed. Only a directory that is
  * not there (ENOENT) or a file on its path (ENOTDIR) lists none; any other error proves nothing absent.
  */
-function workingTreeEntries(root: string, dirs: readonly string[]): string[] | string {
+function workingTreeEntries(root: string, dirs: readonly string[]): Found<string[]> {
   const entries: string[] = [];
   for (const dir of new Set(dirs)) {
     try {
       entries.push(...readdirSync(join(root, dir)).map((name) => posix.join(dir, name)));
     } catch (error) {
       const code = (error as { code?: string }).code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") return `cannot list ${dir} in the working tree (${code})`;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        return { ok: false, reason: `cannot list ${dir} in the working tree (${code})` };
+      }
     }
   }
-  return entries;
+  return { ok: true, value: entries };
 }
 
 /**
@@ -252,10 +257,10 @@ function outputRefusal(loaded: LoadedProject, checkout: Checkout): Refusal {
     checkout.root,
     rules.map((rule) => rule.dir),
   );
-  if (typeof present === "string") return `${present}, so compiler project ${id}'s outputs are not proven absent`;
+  if (!present.ok) return `${present.reason}, so compiler project ${id}'s outputs are not proven absent`;
   for (const [label, files] of [
     ["tracked", checkout.candidateFiles],
-    ["working-tree", present],
+    ["working-tree", present.value],
   ] as const) {
     for (const rule of rules) {
       const output = files.find(rule.holds);
@@ -267,22 +272,22 @@ function outputRefusal(loaded: LoadedProject, checkout: Checkout): Refusal {
 }
 
 /** The tsconfig each of `file`'s project references names, or why one names none. */
-function referencedConfigs(file: ConfigFile): string[] | string {
+function referencedConfigs(file: ConfigFile): Found<string[]> {
   const paths: string[] = [];
   for (const entry of asList(file.config.references)) {
     const ref = asObject(entry)?.path;
-    if (typeof ref !== "string") return `${file.path} has a reference without a path`;
+    if (typeof ref !== "string") return { ok: false, reason: `${file.path} has a reference without a path` };
     paths.push(tsconfigFile(normalizeRepoPath(posix.join(posix.dirname(file.path), ref))));
   }
-  return paths;
+  return { ok: true, value: paths };
 }
 
 function referenceRefusal(loaded: LoadedProject, byPath: ReadonlyMap<string, LoadedProject>): Refusal {
   const declared = new Set(loaded.project.references ?? []);
   const evidenced = new Set<string>();
   const paths = referencedConfigs({ path: loaded.path, config: ownConfig(loaded) });
-  if (typeof paths === "string") return paths;
-  for (const path of paths) {
+  if (!paths.ok) return paths.reason;
+  for (const path of paths.value) {
     const target = byPath.get(path);
     if (!target) return `${loaded.path} references ${path}, which is not a declared compiler project`;
     const id = target.project.id;
