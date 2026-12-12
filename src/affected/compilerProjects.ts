@@ -79,8 +79,8 @@ async function loadProject(
   const value = flag === -1 ? undefined : project.command[flag + 1];
   if (!value) return `compiler project ${project.id} argv does not name its tsconfig (-p/--project)`;
   const path = tsconfigFile(normalizeRepoPath(value));
-  const twin = byPath.get(path);
-  if (twin) return `compiler projects ${twin.project.id} and ${project.id} both name ${path}`;
+  const sameConfig = byPath.get(path);
+  if (sameConfig) return `compiler projects ${sameConfig.project.id} and ${project.id} both name ${path}`;
   const chain: ConfigFile[] = [];
   byPath.set(path, { project, path, chain });
   return loadChain(project.id, path, read, chain);
