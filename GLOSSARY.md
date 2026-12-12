@@ -102,6 +102,10 @@ _Avoid_: mutator (one mutation operator), mutation runner, test runner
 A generated mutant that the compiler refuses to build, so no test can run against it.
 _Avoid_: unviable, invalid mutant
 
+**Spanning node**:
+A source node whose range extends past a selected changed line, so Stryker cannot select it (it mutates only nodes lying wholly inside a selected range). The pull-request lane does not measure it; the corpus lane and the broad audit do (decision D15).
+_Avoid_: missed mutant (it is measured on another lane), skipped mutant
+
 **Mutant budget**:
 The most mutants one mutation engine's pull-request selection may hold in the fast lane; a larger selection that starts a measured run is routed to the slow lane when the stage has one and otherwise fails, while an only-equivalents pull-request selection blocks until dispositioned instead.
 _Avoid_: ratchet (a ratchet only tightens), threshold, a mutant's budget (one mutant's time limit is its timeout)
