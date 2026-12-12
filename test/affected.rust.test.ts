@@ -8,6 +8,7 @@ import type { AffectedReceiptBlock, ChangedFile } from "../src/affected/types.ts
 import {
   BUILD_SCRIPT_METADATA,
   CORE_API_CLI_METADATA,
+  CORE_API_CLI_NO_DEPS_METADATA,
   FEATURES_METADATA,
   WORKSPACE_ROOT,
 } from "./fixtures/cargoMetadata.ts";
@@ -403,8 +404,7 @@ describe("rust provider: missing graph evidence forces all required targets (AC 
   });
 
   test("metadata without a resolve graph, as cargo emits for --no-deps, forces full selection naming the missing graph", async () => {
-    const graphless = JSON.stringify({ ...JSON.parse(CORE_API_CLI_METADATA), resolve: null });
-    const model = await affectedFor(graphless, [{ path: "crates/core/src/lib.rs", status: "M" }]);
+    const model = await affectedFor(CORE_API_CLI_NO_DEPS_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }]);
 
     expectProviderError(model, "cargo metadata reported no resolve graph");
   });
