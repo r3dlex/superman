@@ -49,8 +49,8 @@ jobs:
     # keeping a seventy-five-minute PR ceiling (decision 62) for whole-scope
     # pull-request work or contended runners; the cap is a ceiling, not a gate
     # budget, and an ordinary PR finishes in about ten. The nightly, scheduled
-    # or dispatched, is the uncached full run and gets 140 minutes (decision 68).
-    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 140 || 75 }}
+    # or dispatched, is the uncached full run and gets 150 minutes (decision 68).
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 150 || 75 }}
     strategy:
       fail-fast: false
       matrix:
@@ -333,7 +333,7 @@ jobs:
     # 120-minute aggregate deadline, so ticket 50 (PR #64, `447e077`) raised the
     # executed g6-slow refresh deadline to 135 minutes
     # (SLOW_REFRESH_STRYKER_MS) under a 150-minute gate backstop. The
-    # 140-minute job cap (decision 68) covers that lane, for setup, the 8
+    # 150-minute job cap (decision 68) covers that lane, for setup, the 8
     # critical cases, and isolated replays, while changed-line
     # slow runs keep their 50-minute SLOW_LANE_STRYKER_MS deadline. A slow
     # timeout stays blocked, and a slow pass never rewrites the fast receipt.
@@ -341,7 +341,7 @@ jobs:
     name: g6-slow
     if: github.event_name == 'pull_request'
     runs-on: ["self-hosted", "Linux", "X64", "r3dlex-org"]
-    timeout-minutes: 140
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
