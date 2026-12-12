@@ -295,10 +295,10 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
     claimed,
     precision: "package",
     confidence: "exact",
-    // A check that cannot stand in for the configured typecheck leaves the compiler scope unverified, so the full
-    // typecheck runs while test selection stays narrowed (spec §5.7 step 3).
+    // For a claimed change, a check that cannot stand in for the configured typecheck leaves the compiler scope
+    // unverified, so the full typecheck runs while test selection stays narrowed (spec §5.7 step 3).
     typecheckGraph:
-      checkGate.problems.length > 0
+      claimed.length > 0 && checkGate.problems.length > 0
         ? { status: "unavailable", reason: checkGate.problems.join("; ") }
         : { status: "verified", reason: CARGO_METADATA },
     toolVersion,

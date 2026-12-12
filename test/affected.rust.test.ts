@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import type { DiffCollection } from "../src/affected/gitDiff.ts";
 import { evaluateChangeModel } from "../src/affected/model.ts";
-import type { AffectedReceiptBlock, ChangedFile } from "../src/affected/types.ts";
+import type { AffectedProvider, AffectedReceiptBlock, ChangedFile } from "../src/affected/types.ts";
 import {
   BUILD_SCRIPT_METADATA,
   CORE_API_CLI_METADATA,
@@ -125,6 +125,7 @@ async function affectedFor(
   options: WorkspaceOptions & {
     config?: Record<string, unknown>;
     gates?: { test?: string[]; typecheck?: string[] };
+    providers?: AffectedProvider[];
   } = {},
 ): Promise<AffectedReceiptBlock> {
   const { root, env } = fakeCargoWorkspace(recorded);
@@ -135,6 +136,7 @@ async function affectedFor(
     diff: workspaceDiff(changedFiles, options),
     host: nodeHost(),
     env,
+    providers: options.providers,
   });
 }
 
@@ -510,6 +512,37 @@ describe("rust provider: the narrowed commands repeat the configured full cargo 
       ]);
     },
   );
+
+  test("a change no member claims leaves the typecheck reason to the provider that owns it, though the check gate is not plain cargo", async () => {
+    const web: AffectedProvider = {
+      id: "web",
+      async detect() {
+        return true;
+      },
+      async affected(input) {
+        const files = input.changed.map((entry) => entry.path);
+        return {
+          targets: [{ id: "app", files, commands: { test: ["web", "test"] }, reasons: ["owned by web"] }],
+          claimed: files,
+          precision: "package",
+          confidence: "exact",
+          typecheckGraph: { status: "unavailable", reason: "web maps tests only" },
+        };
+      },
+    };
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "web/app.ts", status: "M" }], {
+      files: [...WORKSPACE_FILES, "web/app.ts"],
+      gates: { typecheck: ["pnpm", "exec", "tsrs", "--noEmit"] },
+      providers: [web],
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.typecheckFallback).toEqual({
+      reason: "web maps tests only",
+      command: ["pnpm", "exec", "tsrs", "--noEmit"],
+    });
+    expect(model.providers.map((provider) => provider.id)).toContain("rust");
+  });
 
   test("a change no member claims runs no per-crate command, so a gate that is not plain cargo leaves it affected", async () => {
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "docs/guide.md", status: "M" }], {
