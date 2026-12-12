@@ -233,13 +233,15 @@ function gateFlags(name: string, gate: readonly string[], sub: string): { flags:
   return { flags, refusals: foreign.flatMap((flag) => cannot(`passes ${flag}`)) };
 }
 
+/** A cargo run in the repository root; a failing run throws, which the model records as a provider error. */
+function cargo(argv: readonly string[], input: AffectedProviderInput): Promise<string> {
+  return execText(argv, { cwd: input.repo.root, env: input.repo.env, maxBytes: MAX_METADATA_BYTES }, input.repo.host);
+}
+
 async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutput> {
-  const stdout = await execText(
-    CARGO_METADATA.split(" "),
-    { cwd: input.repo.root, env: input.repo.env, maxBytes: MAX_METADATA_BYTES },
-    input.repo.host,
-  );
-  const graph = parseCargoGraph(stdout);
+  // The receipt names the cargo that produced the graph (spec §5.7).
+  const toolVersion = (await cargo(["cargo", "--version"], input)).trim();
+  const graph = parseCargoGraph(await cargo(CARGO_METADATA.split(" "), input));
   const testGate = gateFlags("test", input.repo.config.gates.test, "test");
   const checkGate = gateFlags("typecheck", input.repo.config.gates.typecheck, "check");
   // A complete-crate check covers every target, once.
@@ -282,6 +284,7 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
     precision: "package",
     confidence: "exact",
     typecheckGraph: { status: "verified", reason: CARGO_METADATA },
+    toolVersion,
     // Workspace-wide refusals bind only a change some member claims.
     forceFull:
       claimed.length > 0

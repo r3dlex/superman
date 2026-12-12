@@ -16,8 +16,12 @@ import {
   SAME_NAME_METADATA,
   WORKSPACE_ROOT,
 } from "./fixtures/cargoMetadata.ts";
+import { CARGO_VERSION, CARGO_VERSION_MISSING_TOOLCHAIN } from "./fixtures/cargoVersion.ts";
 import { affectedTestConfig, cleanAffectedEnv, inMemoryDiff } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
+
+/** The provider version the receipt records: the recorded `cargo --version` line. */
+const CARGO_VERSION_TEXT = "cargo 1.100.1 (3acc79c0c 2026-11-05) (Homebrew)";
 
 /** The tracked files of the recorded workspace (test/fixtures/cargoMetadata.ts). */
 const WORKSPACE_FILES = [
@@ -43,9 +47,13 @@ const WORKSPACE_FILES = [
  * PATH. Like the real tool, the fake refuses to run outside a directory with a
  * `Cargo.toml`; it answers exactly `cargo metadata --format-version 1 --locked` with
  * the recorded output, its workspace root rewritten to the fixture root, and
- * refuses any other argv.
+ * refuses any other argv. `cargo --version` needs no manifest: it replays the
+ * recorded probe anywhere.
  */
-function fakeCargoWorkspace(recorded: string): { root: string; env: Record<string, string | undefined> } {
+function fakeCargoWorkspace(
+  recorded: string,
+  probe: { code: number; stdout: string; stderr: string } = CARGO_VERSION,
+): { root: string; env: Record<string, string | undefined> } {
   const root = mkdtempSync(join(tmpdir(), "superman-affected-rust-"));
   writeFileSync(join(root, "Cargo.toml"), "[workspace]\n");
   const bin = mkdtempSync(join(tmpdir(), "superman-fake-cargo-"));
@@ -53,8 +61,13 @@ function fakeCargoWorkspace(recorded: string): { root: string; env: Record<strin
     for (const dir of [root, bin]) rmSync(dir, { recursive: true, force: true });
   });
   writeFileSync(join(bin, "metadata.json"), `${recorded.replaceAll(WORKSPACE_ROOT, root)}\n`);
+  writeFileSync(join(bin, "version.out"), probe.stdout);
+  writeFileSync(join(bin, "version.err"), probe.stderr.replaceAll(WORKSPACE_ROOT, root));
   const script = [
     "#!/bin/sh",
+    'if [ "$*" = "--version" ]; then',
+    `  cat '${join(bin, "version.out")}'; cat '${join(bin, "version.err")}' >&2; exit ${probe.code}`,
+    "fi",
     "[ -f Cargo.toml ] || { echo 'error: could not find `Cargo.toml` in the current directory or any parent' >&2; exit 101; }",
     'if [ "$*" = "metadata --format-version 1 --locked" ]; then',
     `  exec cat '${join(bin, "metadata.json")}'`,
@@ -159,7 +172,7 @@ describe("rust provider: recorded cargo metadata for core ← api ← cli (AC 1)
     expect(model.mode).toBe("affected");
     expect(model.forceFull).toBeNull();
     expect(model.providers).toEqual([
-      { id: "rust", version: "superman 0.0.0", precision: "package", confidence: "exact", status: "ok" },
+      { id: "rust", version: CARGO_VERSION_TEXT, precision: "package", confidence: "exact", status: "ok" },
     ]);
     expect(testSelection(model)).toEqual({
       "rust:api": ["cargo", "test", "-p", "api@0.1.0"],
@@ -471,6 +484,23 @@ describe("rust provider: the narrowed commands repeat the configured full cargo 
 });
 
 describe("rust provider: missing graph evidence forces all required targets (AC 6)", () => {
+  test("a failing cargo --version probe is a provider error carrying cargo's message: a pinned toolchain rustup lacks", async () => {
+    const { root, env } = fakeCargoWorkspace(CORE_API_CLI_METADATA, CARGO_VERSION_MISSING_TOOLCHAIN);
+    const model = await evaluateChangeModel({
+      root,
+      config: affectedTestConfig(),
+      diff: workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }]),
+      host: nodeHost(),
+      env,
+    });
+
+    expectProviderError(
+      model,
+      "command failed (1): cargo --version\n" +
+        `error: custom toolchain 'superman-missing-toolchain' specified in override file '${root}/rust-toolchain.toml' is not installed`,
+    );
+  });
+
   test("a failing cargo metadata run is a provider error: full selection and the configured full typecheck", async () => {
     const { root, env } = fakeCargoWorkspace(CORE_API_CLI_METADATA);
     unlinkSync(join(root, "Cargo.toml"));
@@ -708,7 +738,7 @@ describe("rust provider: proc macros force full selection unless reviewed input-
     expect(model.forceFull).toBeNull();
     expect(model.targets).toEqual([]);
     expect(model.providers).toEqual([
-      { id: "rust", version: "superman 0.0.0", precision: "package", confidence: "exact", status: "ok" },
+      { id: "rust", version: CARGO_VERSION_TEXT, precision: "package", confidence: "exact", status: "ok" },
     ]);
   });
 
