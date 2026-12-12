@@ -14,6 +14,7 @@ import {
   DEV_FEATURES_METADATA,
   DEV_TABLE_REQUEST_METADATA,
   MEMBER_FEATURES_METADATA,
+  NAMED_REQUEST_METADATA,
   PROC_MACRO_METADATA,
   REGISTRY_FEATURES_METADATA,
   SAME_EXTERN_METADATA,
@@ -658,6 +659,13 @@ describe("rust provider: missing graph evidence forces all required targets (AC 
 });
 
 /** The tracked files of a recorded workspace whose members are crates/<name> with a src/lib.rs. */
+/** The change narrows: no force-full trigger, and exactly these targets selected. */
+function expectNarrowedTo(model: AffectedReceiptBlock, ids: readonly string[]): void {
+  expect(model.mode).toBe("affected");
+  expect(model.forceFull).toBeNull();
+  expect(model.targets.map((target) => target.id)).toEqual(ids);
+}
+
 function memberFiles(names: readonly string[]): string[] {
   return [
     "Cargo.lock",
@@ -704,9 +712,7 @@ describe("rust provider: a crate narrows only on the workspace build's features 
       files,
     });
 
-    expect(model.mode).toBe("affected");
-    expect(model.forceFull).toBeNull();
-    expect(model.targets.map((target) => target.id)).toEqual(["rust:cli"]);
+    expectNarrowedTo(model, ["rust:cli"]);
   });
 
   test("head-only evidence suffices: a PR changes feature requests only through a manifest or the lockfile, which force full", async () => {
@@ -784,6 +790,17 @@ describe("rust provider: a feature request applies only through the edge that de
 
     expect(model.mode).toBe("full");
     expect(model.forceFull?.triggers).toEqual([featuresDiffer("w@0.1.0", "z@0.1.0", "", "bar")]);
+  });
+
+  test.each([
+    ["x", 'its dependency declaration p = { features = ["f"] }'],
+    ["y", "its feature table entry p/f"],
+  ])("%s requests f through %s, which reaches p and never q, though q declares f too: narrowed", async (member) => {
+    const model = await affectedFor(NAMED_REQUEST_METADATA, [{ path: `crates/${member}/src/lib.rs`, status: "M" }], {
+      files: memberFiles(["x", "y", "p", "q"]),
+    });
+
+    expectNarrowedTo(model, [`rust:${member}`]);
   });
 });
 
@@ -961,9 +978,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       sources: { "examples/demo.rs": 'const SCHEMA: &str = include_str!("../crates/core/schema.json");\n' },
     });
 
-    expect(model.mode).toBe("affected");
-    expect(model.forceFull).toBeNull();
-    expect(model.targets.map((target) => target.id)).toEqual(["rust:cli"]);
+    expectNarrowedTo(model, ["rust:cli"]);
   });
 
   test("a file under api's directory that the nested api-macros crate owns is outside api: api's include_str! of it forces full", async () => {

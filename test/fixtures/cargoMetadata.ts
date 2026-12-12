@@ -259,6 +259,41 @@ export const DEV_CHECK_METADATA =
   '{"packages":[{"name":"p","version":"0.1.0","id":"path+file:///__WORKSPACE__/crates/p#0.1.0","license":null,"license_file":null,"description":null,"source":null,"dependencies":[],"targets":[{"kind":["lib"],"crate_types":["lib"],"name":"p","src_path":"/__WORKSPACE__/crates/p/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true}],"features":{"f":[]},"manifest_path":"/__WORKSPACE__/crates/p/Cargo.toml","metadata":null,"publish":null,"authors":[],"categories":[],"keywords":[],"readme":null,"repository":null,"homepage":null,"documentation":null,"edition":"2021","links":null,"default_run":null,"rust_version":null},{"name":"x","version":"0.1.0","id":"path+file:///__WORKSPACE__/crates/x#0.1.0","license":null,"license_file":null,"description":null,"source":null,"dependencies":[{"name":"p","source":null,"req":"*","kind":null,"rename":null,"optional":false,"uses_default_features":true,"features":[],"target":null,"registry":null,"path":"/__WORKSPACE__/crates/p"},{"name":"p","source":null,"req":"*","kind":"dev","rename":null,"optional":false,"uses_default_features":true,"features":["f"],"target":null,"registry":null,"path":"/__WORKSPACE__/crates/p"}],"targets":[{"kind":["lib"],"crate_types":["lib"],"name":"x","src_path":"/__WORKSPACE__/crates/x/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true}],"features":{},"manifest_path":"/__WORKSPACE__/crates/x/Cargo.toml","metadata":null,"publish":null,"authors":[],"categories":[],"keywords":[],"readme":null,"repository":null,"homepage":null,"documentation":null,"edition":"2021","links":null,"default_run":null,"rust_version":null}],"workspace_members":["path+file:///__WORKSPACE__/crates/x#0.1.0","path+file:///__WORKSPACE__/crates/p#0.1.0"],"workspace_default_members":["path+file:///__WORKSPACE__/crates/x#0.1.0","path+file:///__WORKSPACE__/crates/p#0.1.0"],"resolve":{"nodes":[{"id":"path+file:///__WORKSPACE__/crates/p#0.1.0","dependencies":[],"deps":[],"features":["f"]},{"id":"path+file:///__WORKSPACE__/crates/x#0.1.0","dependencies":["path+file:///__WORKSPACE__/crates/p#0.1.0"],"deps":[{"name":"p","pkg":"path+file:///__WORKSPACE__/crates/p#0.1.0","dep_kinds":[{"kind":null,"target":null},{"kind":"dev","target":null}]}],"features":[]}],"root":null},"target_directory":"/__WORKSPACE__/target","build_directory":"/__WORKSPACE__/target","version":1,"workspace_root":"/__WORKSPACE__","metadata":null}';
 
 /**
+ * NAMED_REQUEST_METADATA: path members only (resolver 2); p and q both declare
+ * feature f and only p is requested it, by x through its dependency declaration
+ * and by y through its feature table (default = ["p/f"]), so cargo unifies p
+ * with f and q without it.
+ * Recorded from:
+ *   Cargo.toml
+ *     [workspace]
+ *     resolver = "2"
+ *     members = ["crates/x", "crates/y", "crates/p", "crates/q"]
+ *   crates/p/Cargo.toml
+ *     [features]
+ *     f = []
+ *   crates/p/src/lib.rs
+ *   crates/q/Cargo.toml
+ *     [features]
+ *     f = []
+ *   crates/q/src/lib.rs
+ *   crates/x/Cargo.toml
+ *     [dependencies]
+ *     p = { path = "../p", features = ["f"] }
+ *     q = { path = "../q" }
+ *   crates/x/src/lib.rs
+ *   crates/y/Cargo.toml
+ *     [features]
+ *     default = ["p/f"]
+ *
+ *     [dependencies]
+ *     p = { path = "../p" }
+ *     q = { path = "../q" }
+ *   crates/y/src/lib.rs
+ */
+export const NAMED_REQUEST_METADATA =
+  '{"packages":[{"name":"p","version":"0.1.0","id":"path+file:///__WORKSPACE__/crates/p#0.1.0","license":null,"license_file":null,"description":null,"source":null,"dependencies":[],"targets":[{"kind":["lib"],"crate_types":["lib"],"name":"p","src_path":"/__WORKSPACE__/crates/p/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true}],"features":{"f":[]},"manifest_path":"/__WORKSPACE__/crates/p/Cargo.toml","metadata":null,"publish":null,"authors":[],"categories":[],"keywords":[],"readme":null,"repository":null,"homepage":null,"documentation":null,"edition":"2021","links":null,"default_run":null,"rust_version":null},{"name":"q","version":"0.1.0","id":"path+file:///__WORKSPACE__/crates/q#0.1.0","license":null,"license_file":null,"description":null,"source":null,"dependencies":[],"targets":[{"kind":["lib"],"crate_types":["lib"],"name":"q","src_path":"/__WORKSPACE__/crates/q/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true}],"features":{"f":[]},"manifest_path":"/__WORKSPACE__/crates/q/Cargo.toml","metadata":null,"publish":null,"authors":[],"categories":[],"keywords":[],"readme":null,"repository":null,"homepage":null,"documentation":null,"edition":"2021","links":null,"default_run":null,"rust_version":null},{"name":"x","version":"0.1.0","id":"path+file:///__WORKSPACE__/crates/x#0.1.0","license":null,"license_file":null,"description":null,"source":null,"dependencies":[{"name":"p","source":null,"req":"*","kind":null,"rename":null,"optional":false,"uses_default_features":true,"features":["f"],"target":null,"registry":null,"path":"/__WORKSPACE__/crates/p"},{"name":"q","source":null,"req":"*","kind":null,"rename":null,"optional":false,"uses_default_features":true,"features":[],"target":null,"registry":null,"path":"/__WORKSPACE__/crates/q"}],"targets":[{"kind":["lib"],"crate_types":["lib"],"name":"x","src_path":"/__WORKSPACE__/crates/x/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true}],"features":{},"manifest_path":"/__WORKSPACE__/crates/x/Cargo.toml","metadata":null,"publish":null,"authors":[],"categories":[],"keywords":[],"readme":null,"repository":null,"homepage":null,"documentation":null,"edition":"2021","links":null,"default_run":null,"rust_version":null},{"name":"y","version":"0.1.0","id":"path+file:///__WORKSPACE__/crates/y#0.1.0","license":null,"license_file":null,"description":null,"source":null,"dependencies":[{"name":"p","source":null,"req":"*","kind":null,"rename":null,"optional":false,"uses_default_features":true,"features":[],"target":null,"registry":null,"path":"/__WORKSPACE__/crates/p"},{"name":"q","source":null,"req":"*","kind":null,"rename":null,"optional":false,"uses_default_features":true,"features":[],"target":null,"registry":null,"path":"/__WORKSPACE__/crates/q"}],"targets":[{"kind":["lib"],"crate_types":["lib"],"name":"y","src_path":"/__WORKSPACE__/crates/y/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true}],"features":{"default":["p/f"]},"manifest_path":"/__WORKSPACE__/crates/y/Cargo.toml","metadata":null,"publish":null,"authors":[],"categories":[],"keywords":[],"readme":null,"repository":null,"homepage":null,"documentation":null,"edition":"2021","links":null,"default_run":null,"rust_version":null}],"workspace_members":["path+file:///__WORKSPACE__/crates/x#0.1.0","path+file:///__WORKSPACE__/crates/p#0.1.0","path+file:///__WORKSPACE__/crates/q#0.1.0","path+file:///__WORKSPACE__/crates/y#0.1.0"],"workspace_default_members":["path+file:///__WORKSPACE__/crates/x#0.1.0","path+file:///__WORKSPACE__/crates/p#0.1.0","path+file:///__WORKSPACE__/crates/q#0.1.0","path+file:///__WORKSPACE__/crates/y#0.1.0"],"resolve":{"nodes":[{"id":"path+file:///__WORKSPACE__/crates/p#0.1.0","dependencies":[],"deps":[],"features":["f"]},{"id":"path+file:///__WORKSPACE__/crates/q#0.1.0","dependencies":[],"deps":[],"features":[]},{"id":"path+file:///__WORKSPACE__/crates/x#0.1.0","dependencies":["path+file:///__WORKSPACE__/crates/p#0.1.0","path+file:///__WORKSPACE__/crates/q#0.1.0"],"deps":[{"name":"p","pkg":"path+file:///__WORKSPACE__/crates/p#0.1.0","dep_kinds":[{"kind":null,"target":null}]},{"name":"q","pkg":"path+file:///__WORKSPACE__/crates/q#0.1.0","dep_kinds":[{"kind":null,"target":null}]}],"features":[]},{"id":"path+file:///__WORKSPACE__/crates/y#0.1.0","dependencies":["path+file:///__WORKSPACE__/crates/p#0.1.0","path+file:///__WORKSPACE__/crates/q#0.1.0"],"deps":[{"name":"p","pkg":"path+file:///__WORKSPACE__/crates/p#0.1.0","dep_kinds":[{"kind":null,"target":null}]},{"name":"q","pkg":"path+file:///__WORKSPACE__/crates/q#0.1.0","dep_kinds":[{"kind":null,"target":null}]}],"features":["default"]}],"root":null},"target_directory":"/__WORKSPACE__/target","build_directory":"/__WORKSPACE__/target","version":1,"workspace_root":"/__WORKSPACE__","metadata":null}';
+
+/**
  * SAME_NAME_METADATA: a member shares its name with a crates.io package (resolver 2).
  * Recorded from:
  *   Cargo.toml
