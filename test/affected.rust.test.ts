@@ -10,6 +10,7 @@ import {
   CORE_API_CLI_METADATA,
   CORE_API_CLI_NO_DEPS_METADATA,
   FEATURES_METADATA,
+  PROC_MACRO_METADATA,
   SAME_NAME_METADATA,
   WORKSPACE_ROOT,
 } from "./fixtures/cargoMetadata.ts";
@@ -516,6 +517,51 @@ describe("rust provider: a build-script member forces full selection (AC 6)", ()
     });
     expect(model.typecheckFallback).toEqual({ reason, command: affectedTestConfig().gates.typecheck });
     expect(model.targets.map((target) => target.id)).toEqual(["rust:cli", "rust:core"]);
+  });
+});
+
+describe("rust provider: proc macros force full selection unless reviewed input-free (AC 6)", () => {
+  const procMacroFiles = ["Cargo.lock", "Cargo.toml"].concat(
+    ["macros", "errs", "ser", "traits", "other"].flatMap((name) => [
+      `crates/${name}/Cargo.toml`,
+      `crates/${name}/src/lib.rs`,
+    ]),
+  );
+  const otherChange = [{ path: "crates/other/src/lib.rs", status: "M" as const }];
+  const memberMacro = {
+    group: "unknown-ownership",
+    file: "crates/macros/src/lib.rs",
+    provider: "rust",
+    reason: "workspace member macros is a proc macro, whose expansion may read inputs cargo metadata does not show",
+  };
+  const offList = (spec: string) => ({
+    group: "unknown-ownership",
+    provider: "rust",
+    reason: `dependency ${spec} is a proc macro off the reviewed input-free list, so its expansion may read inputs cargo metadata does not show`,
+  });
+
+  test("a member proc macro and the crates.io async-trait force full; serde_derive and thiserror-impl are on the list", async () => {
+    const model = await affectedFor(PROC_MACRO_METADATA, otherChange, { files: procMacroFiles });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([offList("async-trait@0.1.89"), memberMacro]);
+    expect(model.targets.map((target) => target.id)).toEqual(["rust:other"]);
+  });
+
+  test("miss fixture: the listed names from another source than crates.io force full", async () => {
+    const metadata = JSON.parse(PROC_MACRO_METADATA) as { packages: { name: string; source: string | null }[] };
+    for (const pkg of metadata.packages) {
+      if (pkg.name === "serde_derive" || pkg.name === "thiserror-impl")
+        pkg.source = "registry+https://mirror.example/index";
+    }
+    const model = await affectedFor(JSON.stringify(metadata), otherChange, { files: procMacroFiles });
+
+    expect(model.forceFull?.triggers).toEqual([
+      offList("async-trait@0.1.89"),
+      offList("serde_derive@1.0.229"),
+      offList("thiserror-impl@2.0.18"),
+      memberMacro,
+    ]);
   });
 });
 

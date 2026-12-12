@@ -39,6 +39,7 @@ type CargoPackage = {
   id: string;
   name: string;
   version: string;
+  source: string | null;
   manifest_path: string;
   targets: { kind: string[]; src_path: string }[];
   dependencies: { path?: string; features: string[]; uses_default_features: boolean }[];
@@ -81,6 +82,44 @@ function buildScriptRefusals(pkg: CargoPackage, workspaceRoot: string): Refusal[
     }));
 }
 
+/** The crates.io source id cargo metadata reports for every crates.io package. */
+const CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index";
+
+/**
+ * crates.io proc macros reviewed to read no input but their own tokens: in
+ * serde_derive 1.0.229 (Serialize/Deserialize derives) and thiserror-impl
+ * 2.0.18 (Error derive) no source touches the filesystem, the environment or a
+ * process, neither has a build script, and their only env! is their own
+ * CARGO_PKG_VERSION_PATCH.
+ */
+const INPUT_FREE_PROC_MACROS: readonly string[] = ["serde_derive", "thiserror-impl"];
+
+/**
+ * A proc macro forces full selection, as a build script does: its expansion
+ * may read any file or environment input. A crates.io macro on the reviewed
+ * input-free list is the one exception.
+ */
+function procMacroRefusals(pkg: CargoPackage, member: boolean, workspaceRoot: string): Refusal[] {
+  return pkg.targets
+    .filter((target) => target.kind.includes("proc-macro"))
+    .flatMap((target) => {
+      if (member) {
+        return [
+          {
+            file: posix.relative(workspaceRoot, target.src_path),
+            reason: `workspace member ${pkg.name} is a proc macro, whose expansion may read inputs cargo metadata does not show`,
+          },
+        ];
+      }
+      if (INPUT_FREE_PROC_MACROS.includes(pkg.name) && pkg.source === CRATES_IO) return [];
+      return [
+        {
+          reason: `dependency ${pkg.name}@${pkg.version} is a proc macro off the reviewed input-free list, so its expansion may read inputs cargo metadata does not show`,
+        },
+      ];
+    });
+}
+
 function parseCargoGraph(stdout: string): CargoGraph {
   const metadata = JSON.parse(stdout) as CargoMetadata;
   if (!metadata.resolve) throw new Error("cargo metadata reported no resolve graph");
@@ -107,10 +146,15 @@ function parseCargoGraph(stdout: string): CargoGraph {
     crates,
     names: new Map(metadata.packages.map((pkg) => [pkg.id, pkg.name])),
     dependents,
-    refusals: members.flatMap((pkg) => [
-      ...featureRefusals(pkg, memberByDir),
-      ...buildScriptRefusals(pkg, metadata.workspace_root),
-    ]),
+    refusals: [
+      ...members.flatMap((pkg) => [
+        ...featureRefusals(pkg, memberByDir),
+        ...buildScriptRefusals(pkg, metadata.workspace_root),
+      ]),
+      ...metadata.packages.flatMap((pkg) =>
+        procMacroRefusals(pkg, metadata.workspace_members.includes(pkg.id), metadata.workspace_root),
+      ),
+    ],
   };
 }
 
