@@ -3,9 +3,13 @@
  * 2026-11-05) (Homebrew), rustc 1.100.1, on 2026-12-11 and 2026-12-12 (spec §16,
  * M1 amendment 3), each with the provider's exact argv
  * `cargo metadata --format-version 1 --locked` after `cargo generate-lockfile`,
- * unless its comment names another flag. The only edits replace two absolute
- * paths: the workspace root by WORKSPACE_ROOT, which a test rewrites to its own
- * fixture root, and the Cargo home holding registry sources by /__CARGO_HOME__.
+ * unless its comment names another flag. This file edits a recording only to
+ * replace two absolute paths: the workspace root by WORKSPACE_ROOT, which a test
+ * rewrites to its own fixture root, and the Cargo home holding registry sources
+ * by /__CARGO_HOME__. Tests derive two more kinds of input from a recording,
+ * each by one named edit: a miss fixture removes one resolve edge (withoutEdge),
+ * and a derived negative case moves named packages to a registry other than
+ * crates.io (fromOtherRegistry), since no alternate registry was recorded.
  */
 export const WORKSPACE_ROOT = "/__WORKSPACE__";
 
