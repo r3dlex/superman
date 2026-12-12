@@ -9,6 +9,7 @@ import {
   BUILD_SCRIPT_METADATA,
   CORE_API_CLI_METADATA,
   CORE_API_CLI_NO_DEPS_METADATA,
+  DEV_CHECK_METADATA,
   DEV_FEATURES_METADATA,
   DEV_TABLE_REQUEST_METADATA,
   MEMBER_FEATURES_METADATA,
@@ -21,6 +22,12 @@ import {
 import { CARGO_VERSION, CARGO_VERSION_MISSING_TOOLCHAIN } from "./fixtures/cargoVersion.ts";
 import { affectedTestConfig, cleanAffectedEnv, inMemoryDiff } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
+
+/** The configured full gates of a Rust workspace: every member, and every target for the check. */
+const CARGO_GATES = {
+  test: ["cargo", "test", "--workspace"],
+  typecheck: ["cargo", "check", "--workspace", "--all-targets"],
+};
 
 /** The provider version the receipt records: the recorded `cargo --version` line. */
 const CARGO_VERSION_TEXT = "cargo 1.100.1 (3acc79c0c 2026-11-05) (Homebrew)";
@@ -124,7 +131,7 @@ async function affectedFor(
   const config = affectedTestConfig(options.config);
   return evaluateChangeModel({
     root,
-    config: { ...config, gates: { ...config.gates, ...options.gates } },
+    config: { ...config, gates: { ...config.gates, ...CARGO_GATES, ...options.gates } },
     diff: workspaceDiff(changedFiles, options),
     host: nodeHost(),
     env,
@@ -219,16 +226,11 @@ describe("rust provider: recorded cargo metadata for core ← api ← cli (AC 1)
   });
 
   test("a file moved from core to cli selects the owners of both its old and new paths", async () => {
-    const { root, env } = fakeCargoWorkspace(CORE_API_CLI_METADATA);
-    const model = await evaluateChangeModel({
-      root,
-      config: affectedTestConfig(),
-      diff: workspaceDiff([{ path: "crates/cli/src/moved.rs", status: "R", oldPath: "crates/core/src/moved.rs" }], {
-        files: [...WORKSPACE_FILES, "crates/cli/src/moved.rs", "crates/core/src/moved.rs"],
-      }),
-      host: nodeHost(),
-      env,
-    });
+    const model = await affectedFor(
+      CORE_API_CLI_METADATA,
+      [{ path: "crates/cli/src/moved.rs", status: "R", oldPath: "crates/core/src/moved.rs" }],
+      { files: [...WORKSPACE_FILES, "crates/cli/src/moved.rs", "crates/core/src/moved.rs"] },
+    );
 
     expect(model.mode).toBe("affected");
     expect(model.targets.map((target) => [target.id, target.reasons])).toEqual([
@@ -403,7 +405,7 @@ describe("rust provider: complete-crate typecheck from the same package graph (A
         reason,
         triggers: [{ group: "root-build", file: config, reason }],
       });
-      expect(model.typecheckFallback).toEqual({ reason, command: affectedTestConfig().gates.typecheck });
+      expect(model.typecheckFallback).toEqual({ reason, command: CARGO_GATES.typecheck });
     },
   );
 });
@@ -464,11 +466,71 @@ describe("rust provider: the narrowed commands repeat the configured full cargo 
     expect(model.targets.map((target) => target.commands)).toEqual([
       {
         test: ["cargo", "test", "-p", "cli@0.1.0", "--all-features"],
-        typecheck: ["cargo", "check", "-p", "cli@0.1.0", "--all-targets"],
+        typecheck: ["cargo", "check", "-p", "cli@0.1.0"],
       },
     ]);
   });
+
+  test.each([
+    ["/opt/homebrew/bin/cargo", "test", "--workspace"],
+    ["env", "RUSTFLAGS=-Dwarnings", "cargo", "test", "--workspace"],
+    ["just", "test"],
+  ])("a full test gate that is not a plain cargo invocation, %s …, forces full selection", async (...gate) => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
+      gates: { test: gate },
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      gateTrigger(
+        `the configured full test command runs ${gate[0]}, not cargo, which a per-crate cargo test cannot reproduce`,
+      ),
+    ]);
+  });
+
+  test("gates without --workspace build the root package or the default members: full selection", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
+      gates: { test: ["cargo", "test"], typecheck: ["cargo", "check", "--all-targets"] },
+    });
+
+    const tail = "builds the root package or the default members (no --workspace), which a per-crate cargo";
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      gateTrigger(`the configured full test command ${tail} test cannot reproduce`),
+      gateTrigger(`the configured full typecheck command ${tail} check cannot reproduce`),
+    ]);
+  });
+
+  test("a check gate building no test targets is not what cargo metadata's dev-unified features describe: full, and no --all-targets added", async () => {
+    const model = await affectedFor(DEV_CHECK_METADATA, [{ path: "crates/x/src/lib.rs", status: "M" }], {
+      files: memberFiles(["x", "p"]),
+      gates: { typecheck: ["cargo", "check", "--workspace"] },
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      gateTrigger(
+        "the configured full typecheck command builds no dev-dependency targets (no --all-targets), which a per-crate cargo check cannot reproduce",
+      ),
+    ]);
+    expect(model.targets.map((target) => target.commands.typecheck)).toEqual([["cargo", "check", "-p", "x@0.1.0"]]);
+  });
+
+  test("unconfigured gates keep the provider's own per-crate argv", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
+      gates: { test: [], typecheck: [] },
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => target.commands)).toEqual([
+      { test: ["cargo", "test", "-p", "cli@0.1.0"], typecheck: ["cargo", "check", "-p", "cli@0.1.0", "--all-targets"] },
+    ]);
+  });
 });
+
+function gateTrigger(reason: string) {
+  return { group: "unknown-ownership", provider: "rust", reason };
+}
 
 describe("rust provider: missing graph evidence forces all required targets (AC 6)", () => {
   test("a failing cargo --version probe is a provider error carrying cargo's message: a pinned toolchain rustup lacks", async () => {
@@ -558,7 +620,7 @@ describe("rust provider: a crate narrows only on the workspace build's features 
       featuresDiffer("core@0.1.0", "core@0.1.0", "default, std", "default, extra, std"),
       featuresDiffer("lite@0.1.0", "core@0.1.0", "", "default, extra, std"),
     ]);
-    expect(model.typecheckFallback?.command).toEqual(affectedTestConfig().gates.typecheck);
+    expect(model.typecheckFallback?.command).toEqual(CARGO_GATES.typecheck);
     expect(model.targets.map((target) => target.id)).toEqual([
       "rust:api",
       "rust:cli",
@@ -703,7 +765,7 @@ describe("rust provider: a build-script member forces full selection (AC 6)", ()
       reason,
       triggers: [{ group: "unknown-ownership", file: "crates/cli/build.rs", provider: "rust", reason }],
     });
-    expect(model.typecheckFallback).toEqual({ reason, command: affectedTestConfig().gates.typecheck });
+    expect(model.typecheckFallback).toEqual({ reason, command: CARGO_GATES.typecheck });
     expect(model.targets.map((target) => target.id)).toEqual(["rust:cli", "rust:core"]);
   });
 });
