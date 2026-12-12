@@ -1145,9 +1145,9 @@ test("ci.yml produces exactly the recorded required check producers with exact r
   assert.deepEqual(slow?.runner, ["self-hosted", "Linux", "X64", "r3dlex-org"]);
   assert.equal(
     ci.bootstrap.timeoutMinutes,
-    `${expression("(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 140 || 75")}`,
+    `${expression("(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 150 || 75")}`,
   );
-  assert.equal(ci.g6Slow.timeoutMinutes, "140");
+  assert.equal(ci.g6Slow.timeoutMinutes, "150");
 
   const regrouped = mutate(
     ci.source,
