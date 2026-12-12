@@ -3,21 +3,18 @@
  * narrowed typecheck runs a subset of the configured full typecheck's own commands (André, 2026-12-12): the
  * full typecheck must be exactly one `tsrs --noEmit -p <config>` command per declared project, each declared
  * project edge must match the project's own compiler config, no declared project may have emitted outputs a
- * compile could read in place of its sources, no project may compile a changed file it does not select, and no
- * workspace package may be linked into a node_modules a project resolves through. Every check returns the
- * reason it refuses narrowing, or undefined.
+ * compile could read in place of its sources, no project may compile a changed file it does not select, and the
+ * working tree must hold no undeclared project edge (`workingTree.ts`). Every check returns the reason it
+ * refuses narrowing, or undefined.
  */
-import { readdirSync, realpathSync } from "node:fs";
-import { join, posix, relative, sep } from "node:path";
+import { posix } from "node:path";
 import type { AffectedTypecheckProject } from "../config.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject } from "../json.ts";
 import { normalizeRepoPath } from "./forceFull.ts";
+import { type Found, workingTreeEntries, workspaceLinkRefusal } from "./workingTree.ts";
 
 type Verdict = { ok: true } | { ok: false; reason: string };
-
-/** What a check read, or why it could not read it. */
-type Found<T> = { ok: true; value: T } | { ok: false; reason: string };
 
 /** Why narrowing is refused, or undefined when the compiler evidence holds. */
 type Refusal = string | undefined;
@@ -261,25 +258,6 @@ function outputRules(loaded: LoadedProject, candidateFiles: readonly string[]): 
 }
 
 /**
- * The entries of each directory in the working tree, or why one cannot be listed. Only a directory that is
- * not there (ENOENT) or a file on its path (ENOTDIR) lists none; any other error proves nothing absent.
- */
-function workingTreeEntries(root: string, dirs: readonly string[]): Found<string[]> {
-  const entries: string[] = [];
-  for (const dir of new Set(dirs)) {
-    try {
-      entries.push(...readdirSync(join(root, dir)).map((name) => posix.join(dir, name)));
-    } catch (error) {
-      const code = (error as { code?: string }).code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") {
-        return { ok: false, reason: `cannot list ${dir} in the working tree (${code})` };
-      }
-    }
-  }
-  return { ok: true, value: entries };
-}
-
-/**
  * Emitted declarations and build info are not evidence of a project's current sources: a compile reads them
  * in their place (André, 2026-12-12: no declared project's outputs may be present). Tracked ones are checked,
  * then those an earlier build or typecheck left in the working tree, untracked or ignored.
@@ -334,54 +312,6 @@ function referenceRefusal(loaded: LoadedProject, byPath: ReadonlyMap<string, Loa
     missing &&
     `compiler project ${loaded.project.id} declares reference ${missing}, but ${loaded.path} does not reference it`
   );
-}
-
-/** A project root and every directory above it, up to the repository root ("."). */
-function ancestry(root: string): string[] {
-  const segments = root.split("/");
-  return [".", ...segments.map((_, index) => segments.slice(0, index + 1).join("/"))];
-}
-
-/** Each entry of the node_modules `dirs`, and of every scope (`@scope`) among them, or why one cannot be listed. */
-function packageEntries(root: string, dirs: readonly string[]): Found<string[]> {
-  const top = workingTreeEntries(root, dirs);
-  if (!top.ok) return top;
-  const scoped = workingTreeEntries(
-    root,
-    top.value.filter((entry) => posix.basename(entry).startsWith("@")),
-  );
-  return scoped.ok ? { ok: true, value: [...top.value, ...scoped.value] } : scoped;
-}
-
-/** Where a working-tree entry resolves, as segments from the repository root, or why it does not resolve. */
-function resolvedEntry(root: string, entry: string): Found<string[]> {
-  try {
-    return { ok: true, value: relative(realpathSync(root), realpathSync(join(root, entry))).split(sep) };
-  } catch (error) {
-    return { ok: false, reason: `cannot resolve ${entry} in the working tree (${(error as { code?: string }).code})` };
-  }
-}
-
-/**
- * An import resolved through a node_modules link into the repository compiles that package's sources with no
- * project reference, and composite never raises TS6307 for it (tsrs 0.20.1): a pnpm or hoisted workspace link
- * is an undeclared project edge. Read in the root's node_modules and each one up a declared project's root: every
- * package entry, scoped ones included.
- */
-function workspaceLinkRefusal(projects: readonly AffectedTypecheckProject[], root: string): Refusal {
-  const dirs = projects.flatMap((project) =>
-    ancestry(projectRoot(project)).map((dir) => posix.join(dir, "node_modules")),
-  );
-  const entries = packageEntries(root, dirs);
-  if (!entries.ok) return `${entries.reason}, so no workspace package link is proven absent`;
-  for (const entry of entries.value) {
-    const target = resolvedEntry(root, entry);
-    if (!target.ok) return `${target.reason}, so no workspace package link is proven absent`;
-    if (target.value[0] !== ".." && !target.value.includes("node_modules")) {
-      return `${entry} links to ${target.value.join("/")}, inside the repository: a compiler project imports it by package name with no project reference and no TS6307, so an undeclared project edge is not proven absent`;
-    }
-  }
-  return undefined;
 }
 
 /**
@@ -474,5 +404,5 @@ async function firstRefusal(params: Parameters<typeof verifyCompilerProjects>[0]
         compiledRefusal(loaded, params.changedPaths),
     )
     .find(Boolean);
-  return projectRefusal ?? workspaceLinkRefusal(params.projects, params.checkout.root);
+  return projectRefusal ?? workspaceLinkRefusal(params.projects.map(projectRoot), params.checkout.root);
 }
