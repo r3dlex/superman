@@ -22,7 +22,7 @@ const MAX_METADATA_BYTES = 16 * 1024 * 1024;
 
 type Crate = { id: string; name: string; dir: string; files: string[] };
 
-type Dependent = { id: string; kinds: string };
+type Dependent = { id: string; kinds: string[] };
 
 /** A conservative refusal: workspace evidence the per-crate commands cannot honour (spec §5.7). */
 type Refusal = { reason: string; file?: string };
@@ -50,8 +50,9 @@ type CargoMetadata = {
 };
 
 /**
- * A member asking another member for non-default features: a per-crate run
- * builds that member with other features than the full workspace run (André, Q1).
+ * A member asking another member for non-default features forces full
+ * selection: cargo unifies features across the whole workspace run, so a
+ * per-crate run builds that member with other features than the full run.
  */
 function featureRefusals(pkg: CargoPackage, memberByDir: ReadonlyMap<string | undefined, string>): Refusal[] {
   return pkg.dependencies.flatMap((dep) => {
@@ -65,7 +66,10 @@ function featureRefusals(pkg: CargoPackage, memberByDir: ReadonlyMap<string | un
   });
 }
 
-/** A build script may read any input; metadata cannot show which (André, Q2). */
+/**
+ * A member's build script forces full selection: it may read any file or
+ * environment input, and cargo metadata cannot show which.
+ */
 function buildScriptRefusals(pkg: CargoPackage, workspaceRoot: string): Refusal[] {
   return pkg.targets
     .filter((target) => target.kind.includes("custom-build"))
@@ -91,7 +95,7 @@ function parseCargoGraph(stdout: string): CargoGraph {
   const dependents = new Map<string, Dependent[]>(metadata.resolve.nodes.map((node) => [node.id, []]));
   for (const node of metadata.resolve.nodes) {
     for (const dep of node.deps) {
-      const kinds = dep.dep_kinds.map((entry) => entry.kind ?? "normal").join(", ");
+      const kinds = dep.dep_kinds.map((entry) => entry.kind ?? "normal");
       (dependents.get(dep.pkg) as Dependent[]).push({ id: node.id, kinds });
     }
   }
@@ -120,7 +124,8 @@ const PLAIN_LITERAL = /^"([^"\\]*)"$/u;
 
 /**
  * The input arguments of one member source that are not a plain literal path
- * inside its crate (André, Q3). The scan is textual: a comment or string that
+ * inside its crate. Such an input can change without any change to the crate,
+ * so it forces full selection. The scan is textual: a comment or string that
  * looks like one also counts, which only over-selects.
  */
 function hiddenInputs(file: string, crateDir: string, source: string): string[] {
@@ -158,7 +163,10 @@ function reverseClosure(owner: Crate, graph: CargoGraph): Map<string, string> {
     for (const id of frontier) {
       for (const dependent of graph.dependents.get(id) as Dependent[]) {
         if (reached.has(dependent.id)) continue;
-        reached.set(dependent.id, `${reached.get(id)} → rust:${graph.names.get(dependent.id)} [${dependent.kinds}]`);
+        reached.set(
+          dependent.id,
+          `${reached.get(id)} → rust:${graph.names.get(dependent.id)} [${dependent.kinds.join(", ")}]`,
+        );
         next.push(dependent.id);
       }
     }
