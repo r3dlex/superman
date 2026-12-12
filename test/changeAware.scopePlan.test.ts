@@ -223,10 +223,22 @@ describe("per-gate scope plan (ticket 13)", () => {
 
   test("AC 7: under a force-full trigger every planned scope is full, and G6 has no plan entry because its lane records its own", async () => {
     const forced = plan(await modelFor("pnpm-lock.yaml"));
-    const { G2, ...gates } = forced;
+    const full = { mode: "full" };
 
-    expect(Object.values({ ...gates, ...G2 }).map((scope) => scope.mode)).toEqual(Array(15).fill("full"));
-    expect(G2.tests.reason).toBe(
+    expect(forced).toMatchObject({
+      G1: full,
+      G2: { tests: full, critical: full, typecheck: full, denoCheck: full, coverage: full },
+      G3: full,
+      G4: full,
+      G5: full,
+      G7: full,
+      G8: full,
+      G9: full,
+      G10: full,
+      G11: full,
+      G12: full,
+    });
+    expect(forced.G2.tests.reason).toBe(
       "change model forced full selection: lockfile or toolchain pin changed: pnpm-lock.yaml",
     );
     expect(Object.keys(forced)).not.toContain("G6");

@@ -23,7 +23,9 @@ type RiskSelectionCase = Omit<
  */
 function selectRisk({ changedPaths, ...options }: RiskSelectionCase) {
   return selectMutationFromChangeModel(
-    { forceFull: null, changedFiles: changedPaths.map((path) => ({ path, status: "M" as const })) },
+    { forceFull: null, changedFiles: changedPaths.map((path) => ({ path, status: "M" as const })) } as Parameters<
+      typeof selectMutationFromChangeModel
+    >[0],
     { ...options, productScope: ["src/**/*.ts", "!**/*.test.ts"], functionNarrowingProof: { proved: true } },
   );
 }

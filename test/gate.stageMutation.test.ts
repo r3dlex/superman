@@ -1907,6 +1907,21 @@ test("AC 3 (ticket 13): the risk-affected lane mutates whole enclosing files unl
   expect(new Set(mutateValues(calls))).toEqual(new Set(["src/a.ts"]));
 });
 
+/**
+ * The change model's unknown-ownership force-full record for the stage context. A spread, not a
+ * literal property, so the replay on base faf8a03 (whose context lacks the field) runs and fails by
+ * assertion rather than by an excess-property type error.
+ */
+function forcedFull(reason: string) {
+  return {
+    affectedForceFull: {
+      group: "unknown-ownership" as const,
+      reason,
+      triggers: [{ group: "unknown-ownership" as const, reason }],
+    },
+  };
+}
+
 test("AC 3 (ticket 13): a change-model force-full trigger broadens the risk-affected lane to every existing file", async () => {
   const dir = twoSourceRepo();
   const { host, calls } = makeHost(dir);
@@ -1915,11 +1930,7 @@ test("AC 3 (ticket 13): a change-model force-full trigger broadens the risk-affe
     makeCtx(dir, host, {
       baseFiles: TWO_SOURCES,
       candidateFiles: TWO_SOURCES,
-      affectedForceFull: {
-        group: "unknown-ownership",
-        reason: "README.md has no owner",
-        triggers: [{ group: "unknown-ownership", reason: "README.md has no owner" }],
-      },
+      ...forcedFull("README.md has no owner"),
     }),
   );
 
@@ -1975,13 +1986,7 @@ test("AC 4 (ticket 13): G6 records the scope of the lane that ran, never a blank
   expect(none.result).toMatchObject({ status: "n/a" });
   expect(none.result.evidence).toEqual({ scope: { mode: "affected", cache: "never", reason: risk, files: [] } });
 
-  const forced = await run({
-    affectedForceFull: {
-      group: "unknown-ownership",
-      reason: "x",
-      triggers: [{ group: "unknown-ownership", reason: "x" }],
-    },
-  });
+  const forced = await run({ changedFiles: ["src/a.ts"], ...forcedFull("x") });
   expect(forced.result.evidence).toEqual({
     scope: { mode: "full", cache: "never", reason: whole, files: ["src/a.ts", "src/b.ts"] },
   });
