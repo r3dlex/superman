@@ -2,8 +2,10 @@
  * What the checkout a narrowed typecheck compiles in proves (spec §5.7 "Verified typecheck scope", ADR 0010): the
  * compiler-project checks list the directories where a project's emitted outputs would be, no tracked lockfile or
  * package.json may declare a local package, no symlink may lie under a declared project's root, and no workspace
- * package may be linked into a node_modules a declared project resolves through. The working tree is read
- * because the narrowed typecheck compiles there. A probe that cannot read what it needs refuses narrowing.
+ * package may be linked into a node_modules a declared project resolves through. Links and symlinks are read in
+ * the working tree, not from tracked file modes: the narrowed and the full typecheck both compile in the tree the
+ * model reads (CI's checkout or the developer's), and pre-pr's snapshot writes a tracked symlink as a plain text
+ * file, which neither compile follows. A probe that cannot read what it needs refuses narrowing.
  */
 import { type Dirent, readdirSync, realpathSync } from "node:fs";
 import { join, posix, relative, sep } from "node:path";
@@ -61,8 +63,10 @@ export function workingTreeEntries(root: string, dirs: readonly string[]): Found
 
 /**
  * A symlink under a declared project's root (`projectRoots`, from the repository root) lets the compiler read what
- * it links to as the project's own file, with no project reference and no TS6307 (tsrs 0.20.1), so any symlink
- * there, file or directory, dangling or not, refuses narrowing. A Set visits each directory once.
+ * it links to as the project's own file, with no project reference and no TS6307: with packages/app/src/linked ->
+ * ../../core/src, `tsrs --noEmit -p packages/app/tsconfig.json` (tsrs 0.20.1) type-checks core's source through it
+ * (TS2345). So any symlink there, file or directory, dangling or not, refuses narrowing. A Set visits each
+ * directory once.
  */
 export function symlinkRefusal(projectRoots: readonly string[], root: string): Refusal {
   const pending = new Set(projectRoots);
