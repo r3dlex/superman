@@ -11,7 +11,13 @@ import { posix } from "node:path";
 import { execText } from "../exec.ts";
 import { expandChangedPaths, repositoryFiles, tagSuffix } from "./changedPaths.ts";
 import { walkDependents } from "./dependents.ts";
-import { type FeatureNode, type FeaturePackage, featureTriggers } from "./rustFeatures.ts";
+import {
+  type FeatureNode,
+  type FeaturePackage,
+  featureTriggers,
+  isProcMacro,
+  type ResolvedGraph,
+} from "./rustFeatures.ts";
 import type {
   AffectedProvider,
   AffectedProviderInput,
@@ -26,16 +32,13 @@ import type {
  * Cargo.lock (spec §5.2); a missing or stale lock fails it, forcing full selection.
  */
 const CARGO_METADATA = "cargo metadata --format-version 1 --locked";
-const MAX_METADATA_BYTES = 16 * 1024 * 1024;
+const MAX_CARGO_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 /** A workspace member; `spec` is its `name@version` package spec, which no same-named dependency makes ambiguous. */
 type Crate = { id: string; name: string; spec: string; dir: string; files: string[] };
 
-type CargoGraph = {
+type CargoGraph = ResolvedGraph & {
   crates: Crate[];
-  names: Map<string, string>;
-  packages: Map<string, CargoPackage>;
-  nodes: Map<string, FeatureNode>;
   /** Each resolved package's direct dependents, over normal, dev and build edges alike. */
   dependents: Map<string, string[]>;
   triggers: ProviderForceFullTrigger[];
@@ -55,15 +58,21 @@ type CargoMetadata = {
 };
 
 /**
- * A member's build script forces full selection: it may read any file or
- * environment input, and cargo metadata cannot show which.
+ * A member target whose inputs cargo metadata cannot show forces full
+ * selection: a build script may read any file or environment input, and so
+ * may a proc macro's expansion.
  */
-function buildScriptTriggers(pkg: CargoPackage, workspaceRoot: string): ProviderForceFullTrigger[] {
+function memberTargetTriggers(
+  pkg: CargoPackage,
+  workspaceRoot: string,
+  kind: string,
+  what: string,
+): ProviderForceFullTrigger[] {
   return pkg.targets
-    .filter((target) => target.kind.includes("custom-build"))
+    .filter((target) => target.kind.includes(kind))
     .map((target) => ({
       file: posix.relative(workspaceRoot, target.src_path),
-      reason: `workspace member ${pkg.name} has a build script, whose inputs cargo metadata does not show`,
+      reason: `workspace member ${pkg.name} ${what}`,
     }));
 }
 
@@ -80,29 +89,17 @@ const CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index";
 const INPUT_FREE_PROC_MACROS: readonly string[] = ["serde_derive", "thiserror-impl"];
 
 /**
- * A proc macro forces full selection, as a build script does: its expansion
- * may read any file or environment input. A crates.io macro on the reviewed
- * input-free list is the one exception.
+ * A dependency's proc macro forces full selection, as a member's does: its
+ * expansion may read any file or environment input. A crates.io macro on the
+ * reviewed input-free list is the one exception.
  */
-function procMacroTriggers(pkg: CargoPackage, member: boolean, workspaceRoot: string): ProviderForceFullTrigger[] {
-  return pkg.targets
-    .filter((target) => target.kind.includes("proc-macro"))
-    .flatMap((target) => {
-      if (member) {
-        return [
-          {
-            file: posix.relative(workspaceRoot, target.src_path),
-            reason: `workspace member ${pkg.name} is a proc macro, whose expansion may read inputs cargo metadata does not show`,
-          },
-        ];
-      }
-      if (INPUT_FREE_PROC_MACROS.includes(pkg.name) && pkg.source === CRATES_IO) return [];
-      return [
-        {
-          reason: `dependency ${pkg.name}@${pkg.version} is a proc macro off the reviewed input-free list, so its expansion may read inputs cargo metadata does not show`,
-        },
-      ];
-    });
+function dependencyMacroTriggers(pkg: CargoPackage): ProviderForceFullTrigger[] {
+  if (!isProcMacro(pkg) || (INPUT_FREE_PROC_MACROS.includes(pkg.name) && pkg.source === CRATES_IO)) return [];
+  return [
+    {
+      reason: `dependency ${pkg.name}@${pkg.version} is a proc macro off the reviewed input-free list, so its expansion may read inputs cargo metadata does not show`,
+    },
+  ];
 }
 
 function parseCargoGraph(stdout: string): CargoGraph {
@@ -123,15 +120,27 @@ function parseCargoGraph(stdout: string): CargoGraph {
   crates.sort((left, right) => right.dir.length - left.dir.length);
   return {
     crates,
-    names: new Map(metadata.packages.map((pkg) => [pkg.id, pkg.name])),
     packages,
     nodes: new Map(metadata.resolve.nodes.map((node) => [node.id, node])),
     dependents,
     triggers: [
-      ...members.flatMap((pkg) => buildScriptTriggers(pkg, metadata.workspace_root)),
-      ...metadata.packages.flatMap((pkg) =>
-        procMacroTriggers(pkg, metadata.workspace_members.includes(pkg.id), metadata.workspace_root),
-      ),
+      ...members.flatMap((pkg) => [
+        ...memberTargetTriggers(
+          pkg,
+          metadata.workspace_root,
+          "custom-build",
+          "has a build script, whose inputs cargo metadata does not show",
+        ),
+        ...memberTargetTriggers(
+          pkg,
+          metadata.workspace_root,
+          "proc-macro",
+          "is a proc macro, whose expansion may read inputs cargo metadata does not show",
+        ),
+      ]),
+      ...metadata.packages
+        .filter((pkg) => !metadata.workspace_members.includes(pkg.id))
+        .flatMap(dependencyMacroTriggers),
     ],
   };
 }
@@ -242,9 +251,18 @@ function gateFlags(rule: GateRule, gate: readonly string[]): { flags: string[]; 
   };
 }
 
+/** The selection target id of a package, by its name. */
+function targetId(name: string): string {
+  return `rust:${name}`;
+}
+
 /** A cargo run in the repository root; a failing run throws, which the model records as a provider error. */
 function cargo(argv: readonly string[], input: AffectedProviderInput): Promise<string> {
-  return execText(argv, { cwd: input.repo.root, env: input.repo.env, maxBytes: MAX_METADATA_BYTES }, input.repo.host);
+  return execText(
+    argv,
+    { cwd: input.repo.root, env: input.repo.env, maxBytes: MAX_CARGO_OUTPUT_BYTES },
+    input.repo.host,
+  );
 }
 
 async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutput> {
@@ -259,11 +277,12 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
   }
   const claimed: string[] = [];
   const selected = new Map<string, Set<string>>();
+  const label = (id: string) => targetId((graph.packages.get(id) as FeaturePackage).name);
   for (const { path, tag } of touches) {
     const owner = ownerOf(path, graph.crates);
     if (!owner) continue;
     claimed.push(path);
-    for (const [id, chain] of walkDependents(owner.id, graph.dependents, (id) => `rust:${graph.names.get(id)}`)) {
+    for (const [id, chain] of walkDependents(owner.id, graph.dependents, label)) {
       const reason = `${path} → ${chain} (${id === owner.id ? "crate" : "reverse-dependency"}${tagSuffix(tag)})`;
       selected.set(id, new Set([...(selected.get(id) ?? []), reason]));
     }
@@ -273,7 +292,7 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
     if (!reasons) return [];
     return [
       {
-        id: `rust:${crate.name}`,
+        id: targetId(crate.name),
         files: crate.files,
         reasons: [...reasons],
         commands: {
