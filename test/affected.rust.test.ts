@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
 import type { DiffCollection } from "../src/affected/gitDiff.ts";
 import { evaluateChangeModel } from "../src/affected/model.ts";
-import type { AffectedProvider, AffectedReceiptBlock, ChangedFile } from "../src/affected/types.ts";
+import { resolveProviders } from "../src/affected/providers.ts";
+import type { AffectedProvider, AffectedReceiptBlock, ChangedFile, ProviderOutput } from "../src/affected/types.ts";
 import {
   BUILD_SCRIPT_METADATA,
   CORE_API_CLI_METADATA,
@@ -488,6 +489,28 @@ describe("rust provider: the narrowed commands repeat the configured full cargo 
       });
     },
   );
+
+  test("the provider emits no per-crate check argv for a check gate it cannot stand in for", async () => {
+    const outputs: ProviderOutput[] = [];
+    const rust = resolveProviders(affectedTestConfig()).find((provider) => provider.id === "rust") as AffectedProvider;
+    const recording: AffectedProvider = {
+      id: "rust",
+      detect: (repo) => rust.detect(repo),
+      async affected(input) {
+        const output = await rust.affected(input);
+        outputs.push(output);
+        return output;
+      },
+    };
+    await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
+      gates: { typecheck: ["cargo", "clippy", "--workspace", "--all-targets"] },
+      providers: [recording],
+    });
+
+    expect(outputs.map((output) => output.targets.map((target) => target.commands))).toEqual([
+      [{ test: ["cargo", "test", "-p", "cli@0.1.0"] }],
+    ]);
+  });
 
   test.each([
     [["/opt/homebrew/bin/cargo", "test", "--workspace"], "runs /opt/homebrew/bin/cargo, not cargo", []],
