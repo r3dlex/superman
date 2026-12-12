@@ -60,7 +60,7 @@ import {
   runG11Trivy,
   runG12Wiki,
 } from "./directGates.ts";
-import { type G2Scopes, type GateScopePlan, g2Commands, planGateScopes } from "./gateScopes.ts";
+import { type CachedPassLookup, type G2Scopes, type GateScopePlan, g2Commands, planGateScopes } from "./gateScopes.ts";
 import { evaluateFullCorpusDuplication } from "./jscpd.ts";
 import { type CriticalCaseSpec, criticalCaseArgv } from "./mutation.ts";
 import {
@@ -123,6 +123,7 @@ export type StageQualityOptions = {
   now?: () => Date;
   timeoutMs?: number;
   evaluatePolicyGate?: (gate: "G4" | "G8" | "G9") => Promise<ReceiptResultInput>;
+  cachedPasses?: CachedPassLookup;
 };
 
 export type StageQualityOutcome = {
@@ -1163,12 +1164,22 @@ function isPlannedGate(gate: string): gate is keyof GateScopePlan {
   return Object.hasOwn(PLANNED_HANDLERS, gate);
 }
 
+/** An eligible planned scope with a cached pass is not run again; the result names the pass it reused. */
+function cachedPassResult(
+  gate: keyof GateScopePlan,
+  scope: GateScopePlan[keyof GateScopePlan] | undefined,
+  cachedPasses: CachedPassLookup | undefined,
+): ReceiptResultInput | undefined {
+  const cachedPass = scope?.cache === "eligible" ? cachedPasses?.lookup(gate, scope) : undefined;
+  return cachedPass && { gate, status: "pass", evidence: { cachedPass } };
+}
+
 async function runPlannedGate<G extends keyof GateScopePlan>(
   gate: G,
   d: GateDispatchContext,
 ): Promise<ReceiptResultInput> {
   const scope = d.scopes?.[gate];
-  const result = await PLANNED_HANDLERS[gate](d, scope);
+  const result = cachedPassResult(gate, scope, d.options.cachedPasses) ?? (await PLANNED_HANDLERS[gate](d, scope));
   return scope ? { ...result, evidence: { ...asObject(result.evidence), scope } } : result;
 }
 

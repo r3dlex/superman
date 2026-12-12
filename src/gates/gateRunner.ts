@@ -24,7 +24,7 @@ import {
 } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { isRegularFileMode, lsTreeEntries, type TreeObjectEntry } from "./effectiveConfig.ts";
-import { freshPolicyScope } from "./gateScopes.ts";
+import { type CachedPassLookup, freshPolicyScope } from "./gateScopes.ts";
 import { validatePolicyInventories } from "./inventories.ts";
 import { type BranchClassification, classifyBranch, evaluatePathPolicy, type PathPolicyResult } from "./pathPolicy.ts";
 import { runBehaviorReplay, runRefactorReplay } from "./replay.ts";
@@ -51,6 +51,8 @@ export type GateRunnerOptions = {
   env?: Record<string, string | undefined>;
   now?: () => Date;
   timeoutMs?: number;
+  /** Not exposed by the CLI: ticket 21 supplies the stored passes. */
+  cachedPasses?: CachedPassLookup;
 };
 export type GateRunnerOutcome = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
 
@@ -331,6 +333,7 @@ async function evaluateQualityDriver(ctx: {
     now: options.now,
     timeoutMs: options.timeoutMs,
     evaluatePolicyGate: policyState.evaluate,
+    cachedPasses: options.cachedPasses,
   });
   const ghAnnotations =
     options.env?.GITHUB_ACTIONS === "true" && outcome.annotations.length ? `${outcome.annotations.join("\n")}\n` : "";

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { run } from "../../src/cli.ts";
 import type { SupermanConfig } from "../../src/config.ts";
+import { runStageGate } from "../../src/gates/gateRunner.ts";
 import { cleanAffectedEnv, gitIn } from "./affectedEnv.ts";
 import { nodeHost } from "./execHost.ts";
 
@@ -94,6 +95,33 @@ export async function runGate(
     host: nodeHost(recorded),
     env: cleanAffectedEnv(env),
   });
+  const receipt = JSON.parse(readFileSync(join(repo.cwd, ".superman-ci/receipt.json"), "utf8"));
+  return { code: res.code, stderr: res.stderr, receipt, recorded };
+}
+
+/**
+ * Runs `superman gate pre-pr --affected` through the gate entry point itself, adding run options the CLI
+ * does not expose (an injected cached-pass lookup, a safety ledger). The options travel as a variable,
+ * so a runner that does not know them ignores them.
+ */
+export async function runAffectedEntry(
+  repo: GateRepo,
+  gate: string | undefined,
+  extra: Record<string, unknown>,
+): Promise<GateRun> {
+  const recorded: string[] = [];
+  const options = {
+    cwd: repo.cwd,
+    stage: "pre-pr" as const,
+    base: repo.baseSha,
+    affected: true,
+    receipt: ".superman-ci/receipt.json",
+    host: nodeHost(recorded),
+    env: cleanAffectedEnv(),
+    ...(gate ? { gate } : {}),
+    ...extra,
+  };
+  const res = await runStageGate(options);
   const receipt = JSON.parse(readFileSync(join(repo.cwd, ".superman-ci/receipt.json"), "utf8"));
   return { code: res.code, stderr: res.stderr, receipt, recorded };
 }

@@ -29,7 +29,18 @@ export type G2Scopes = {
   typecheck: GateScope;
   denoCheck: FullScope;
   coverage: FullScope;
+  /** G2 as a whole is never reused: its critical cases execute fresh. Per-target reuse is ticket 21's. */
+  cache?: undefined;
 };
+
+/** Where a reused pass came from; ticket 21 adds its cache key. */
+type CachedPass = { tier: string; producer: string };
+
+/**
+ * The seam through which a gate run looks up a cached pass for a planned scope. Only a scope labelled
+ * `cache: "eligible"` is looked up. Production runs pass none; ticket 21 supplies the real storage.
+ */
+export type CachedPassLookup = { lookup(gate: keyof GateScopePlan, scope: GateScope): CachedPass | undefined };
 
 export type GateScopePlan = {
   G1: FullScope;
