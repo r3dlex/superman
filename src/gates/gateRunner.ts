@@ -8,7 +8,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { resolveGithubBranchRef } from "../affected/gitDiff.ts";
 import { computeAffectedForRepo } from "../affected/model.ts";
 import type { AffectedReceiptBlock, SafetyLedgerSummary } from "../affected/types.ts";
-import type { SupermanConfig } from "../config.ts";
+import { type SupermanConfig, typecheckArgvs } from "../config.ts";
 import { type ExecHost, exec, hostRuntimeVersion } from "../exec.ts";
 import { currentBranch, type GitOptions, receiptDirectory, showBlob } from "../git.ts";
 import { asObject, nonEmptyText, text } from "../json.ts";
@@ -327,7 +327,7 @@ async function evaluateQualityDriver(ctx: {
     releaseRevision: options.releaseRevision,
     approvers: config.identity.approvers,
     baseBranch: config.forge.baseBranch,
-    typecheckArgv: config.gates.typecheck,
+    typecheck: typecheckArgvs(config.gates.typecheck),
     testArgv: config.gates.test,
     affectedModel,
     host: options.host,

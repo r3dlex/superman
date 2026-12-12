@@ -22,6 +22,7 @@ import { type SupermanConfig, typecheckArgvs } from "../config.ts";
 import { type ExecHost, type ExecResult, exec, runOwned } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import type { BehaviorReplay, RefactorReplay, RefactorReplayCommit, ReplayOutcome } from "../receipt.ts";
+import { runInTurn } from "../runTool.ts";
 import { toolEnvironment } from "../toolEnv.ts";
 
 export type BehaviorReplayInput = {
@@ -440,27 +441,24 @@ async function confirmMissingWithTypecheck(
   if (!ctx.config.gates.typecheck.length) {
     return "G9: missing symbol or module compiler evidence unavailable";
   }
-  const typecheck = typecheckArgvs(ctx.config.gates.typecheck).map((argv) =>
-    argv.includes("--pretty") ? argv : [...argv, "--pretty", "false"],
-  );
-  // Each configured command compiles its own project; a list's commands together are the full typecheck.
+  // Each configured command compiles its own project; a list's commands together are the full typecheck. Every
+  // command runs, one at a time, base first, so a list never runs two compilers at once.
   const compile = (cwd: string) =>
-    Promise.all(
-      typecheck.map((argv) =>
-        runOwned(
-          argv,
-          {
-            cwd,
-            env: runnerEnv(cwd, ctx.temporary, ctx.env),
-            timeoutMs: Math.min(ctx.timeoutMs, TYPECHECK_TIMEOUT_MS),
-            maxBytes: MAX_REPLAY_BYTES,
-            killSignal: "SIGKILL",
-          },
-          ctx.host,
-        ),
+    runInTurn(typecheckArgvs(ctx.config.gates.typecheck), (argv) =>
+      runOwned(
+        argv.includes("--pretty") ? argv : [...argv, "--pretty", "false"],
+        {
+          cwd,
+          env: runnerEnv(cwd, ctx.temporary, ctx.env),
+          timeoutMs: Math.min(ctx.timeoutMs, TYPECHECK_TIMEOUT_MS),
+          maxBytes: MAX_REPLAY_BYTES,
+          killSignal: "SIGKILL",
+        },
+        ctx.host,
       ),
     );
-  const [baseTypes, candidateTypes] = await Promise.all([compile(ctx.basePath), compile(ctx.candidatePath)]);
+  const baseTypes = await compile(ctx.basePath);
+  const candidateTypes = await compile(ctx.candidatePath);
   const baseErrors = baseTypes.filter((types) => types.status !== 0);
   const baseFailed =
     baseErrors.length === 0 ||

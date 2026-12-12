@@ -128,6 +128,8 @@ function baseCtx(
       { gate: "G7", stage: "pre-pr", leg: "darwin-arm64", status: "n/a", reason: "skills catalog not activated" },
       { gate: "G2", stage: "pre-pr", leg: "darwin-arm64", status: "n/a", reason: "no product tests yet" },
     ],
+    // The stage resolves G2's typecheck; these contexts stand in for it with the default command.
+    typecheckArgvs: [["pnpm", "exec", "tsrs", "--noEmit"]],
     ...overrides,
   };
 }
@@ -534,7 +536,7 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     const fastEq = await runG2TypecheckAndTests(
       baseCtx(root, emptyHost, {
         scanRoot,
-        typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit", "--fast=true"],
+        typecheckArgvs: [["pnpm", "exec", "tsrs", "--noEmit", "--fast=true"]],
         sourceFiles: ["src/main.ts"],
         testFiles: ["test/main.test.ts"],
       }),
@@ -1779,7 +1781,7 @@ describe("directGates mutation-killing edge assertions", () => {
       const res = await runG2TypecheckAndTests(
         baseCtx(root, okHost, {
           tools: { tsrs: "0.20.1" },
-          typecheckArgv,
+          typecheckArgvs: [typecheckArgv],
           sourceFiles: ["src/main.ts"],
           testFiles: ["test/main.test.ts"],
         }),
@@ -1888,7 +1890,7 @@ describe("directGates mutation-killing edge assertions", () => {
       gate: "G2",
       status: "fail",
       kind: "failed-command",
-      reason: "G2: typecheck failed\ntype err",
+      reason: "G2: typecheck failed\npnpm exec tsrs --noEmit\ntype err",
     });
 
     // withVitestJsonReporter does not duplicate --reporter or --reporter=...
@@ -1995,6 +1997,74 @@ describe("directGates mutation-killing edge assertions", () => {
       kind: "failed-command",
       reason: "G2: tests failed\nboom",
     });
+  });
+
+  test("G2 runs every command of a typecheck list and reports each failing command with its own output", async () => {
+    const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
+    const passVitest = JSON.stringify({ numTotalTests: 1, numPassedTests: 1, numPendingTests: 0, success: true });
+    const project = (name: string) => ["pnpm", "exec", "tsrs", "--noEmit", "-p", `${name}/tsconfig.json`];
+    const g2 = (typecheckArgvs: string[][], answers: Parameters<typeof responderHost>[0]) =>
+      runG2TypecheckAndTests(
+        baseCtx(
+          root,
+          responderHost([...answers, [({ args }) => args.includes("vitest"), { status: 0, stdout: passVitest }]], root)
+            .host,
+          { tools: {}, typecheckArgvs, sourceFiles: ["src/main.ts"], testFiles: ["test/main.test.ts"] },
+        ),
+      );
+    const typecheckOf =
+      (name: string) =>
+      ({ args }: { args: string[] }) =>
+        args.includes(`${name}/tsconfig.json`);
+
+    expect(
+      await g2(
+        [project("core"), project("app"), project("web")],
+        [
+          [typecheckOf("core"), { status: 2, stdout: "core/a.ts(1,7): error TS2322\n" }],
+          [typecheckOf("app"), { status: 0 }],
+          [typecheckOf("web"), { status: 2, stderr: "web/b.ts(2,1): error TS2304\n" }],
+        ],
+      ),
+    ).toEqual({
+      gate: "G2",
+      status: "fail",
+      kind: "failed-command",
+      reason:
+        "G2: typecheck failed\npnpm exec tsrs --noEmit -p core/tsconfig.json\ncore/a.ts(1,7): error TS2322\npnpm exec tsrs --noEmit -p web/tsconfig.json\nweb/b.ts(2,1): error TS2304",
+    });
+
+    // A command whose output overflows the bound fails even when it exits 0.
+    const overflow = await g2(
+      [project("core"), project("app")],
+      [
+        [typecheckOf("core"), { status: 0 }],
+        [typecheckOf("app"), { status: 0, stdout: "x".repeat(16 * 1024 * 1024 + 1) }],
+      ],
+    );
+    expect(overflow.kind).toBe("failed-command");
+
+    // A missing tool anywhere in the list is a missing tool, named by its own argv.
+    expect(
+      await g2(
+        [project("core"), ["tsrs-absent", "--noEmit", "-p", "app/tsconfig.json"]],
+        [
+          [typecheckOf("core"), { status: 2, stdout: "core/a.ts(1,7): error TS2322\n" }],
+          [typecheckOf("app"), { throwNotFound: true }],
+        ],
+      ),
+    ).toEqual({ gate: "G2", status: "fail", kind: "missing-tool", reason: "G2: missing typecheck tool tsrs-absent" });
+
+    // --fast in any command of the list is refused before any command runs.
+    expect(
+      await g2(
+        [project("core"), [...project("app"), "--fast"]],
+        [
+          [typecheckOf("core"), { status: 0 }],
+          [typecheckOf("app"), { status: 0 }],
+        ],
+      ),
+    ).toEqual({ gate: "G2", status: "fail", kind: "policy-refusal", reason: "G2: tsrs --fast is forbidden (SUP-006)" });
   });
 
   test("G3, G7, and G12 enforce config reasons, entry/issue rules, slicing, G7 ci:true & trimmed stderr, and exact GC01 reasons", async () => {

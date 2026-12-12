@@ -8,7 +8,7 @@
 import { compareText } from "../affected/forceFull.ts";
 import { expandChangedPaths } from "../affected/providers.ts";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
-import { typecheckArgvs } from "../config.ts";
+import { type TypecheckCommands, typecheckArgvs } from "../config.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject } from "../json.ts";
 import type { ReceiptResult, ReceiptResultInput } from "../receipt.ts";
@@ -64,8 +64,8 @@ type CriticalCaseRun = { id: string; argv: readonly string[] };
 
 type GateScopeInputs = {
   fullTestArgv: readonly string[];
-  /** The configured full typecheck: every argv runs when G2's typecheck is not narrowed. */
-  fullTypecheckArgvs: readonly (readonly string[])[];
+  /** The configured full typecheck: every command runs when G2's typecheck is not narrowed. */
+  fullTypecheckArgvs: TypecheckCommands;
   criticalCases: readonly CriticalCaseRun[];
   duplicationCorpus: string;
 };

@@ -8,11 +8,12 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { TypecheckCommands } from "../config.ts";
 import { type ExecHost, type ExecResult, sanitizeChildToolEnv } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import type { ReceiptResultInput } from "../receipt.ts";
-import { runTool } from "../runTool.ts";
+import { runInTurn, runTool } from "../runTool.ts";
 import { runSkillsVerify } from "../skills.ts";
 import {
   evaluateGateStatus,
@@ -38,7 +39,7 @@ export type DirectGateContext = {
   ruleDeclarations?: readonly RuleUnarmedDeclaration[];
   sourceFiles?: readonly string[];
   testFiles?: readonly string[];
-  typecheckArgv?: readonly string[];
+  /** G2's typecheck commands, as the stage resolved them from the config or planned them; none refuses G2. */
   typecheckArgvs?: readonly (readonly string[])[];
   testArgv?: readonly string[];
   testArgvs?: readonly (readonly string[])[];
@@ -670,31 +671,36 @@ async function runDenoTypecheck(ctx: DirectGateContext): Promise<ReceiptResultIn
   return undefined;
 }
 
-/** G2's typecheck when no configured or planned argv replaces it (SUP-006: the pinned tsrs, default mode). */
-export const DEFAULT_TYPECHECK_ARGV: readonly string[] = ["pnpm", "exec", "tsrs", "--noEmit"];
-
+/**
+ * G2's typecheck: every command runs in turn and each failing one is reported with its output. The commands are
+ * the stage's to resolve; G2 applies no default, so a context or planned scope without one refuses.
+ */
 async function runPrimaryTypecheck(ctx: DirectGateContext): Promise<ReceiptResultInput | undefined> {
   if (ctx.env.TSRS_FAST !== undefined) {
     return failResult("G2", "policy-refusal", "G2: TSRS_FAST must be unset; fast mode is forbidden");
   }
-  const commands = ctx.typecheckArgvs?.length ? ctx.typecheckArgvs : [ctx.typecheckArgv ?? DEFAULT_TYPECHECK_ARGV];
-  for (const typecheckArgv of commands) {
-    if (TSRS_FAST_FLAG.test(typecheckArgv.join(" "))) {
-      return failResult("G2", "policy-refusal", "G2: tsrs --fast is forbidden (SUP-006)");
-    }
-    const tcRun = await runTool(
+  const [first, ...rest] = ctx.typecheckArgvs ?? [];
+  if (!first) return failResult("G2", "policy-refusal", "G2: no typecheck command to run");
+  const commands: TypecheckCommands = [first, ...rest];
+  if (commands.some((argv) => TSRS_FAST_FLAG.test(argv.join(" ")))) {
+    return failResult("G2", "policy-refusal", "G2: tsrs --fast is forbidden (SUP-006)");
+  }
+  const runs = await runInTurn(commands, async (argv) => ({
+    argv,
+    ...(await runTool(
       ctx.scanRoot,
-      typecheckArgv,
+      argv,
       { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
       DEFAULT_TIMEOUT_MS,
       TOOL_MAX_BYTES,
-    );
-    if (tcRun.error?.code === "ENOENT") {
-      return failResult("G2", "missing-tool", `G2: missing typecheck tool ${typecheckArgv[0]}`);
-    }
-    if (tcRun.error || tcRun.status !== 0) {
-      return failResult("G2", "failed-command", `G2: typecheck failed\n${tcRun.stdout}${tcRun.stderr}`.trim());
-    }
+    )),
+  }));
+  const missing = runs.find((run) => run.error?.code === "ENOENT");
+  if (missing) return failResult("G2", "missing-tool", `G2: missing typecheck tool ${missing.argv[0]}`);
+  const failing = runs.filter((run) => run.error || run.status !== 0);
+  if (failing.length) {
+    const reports = failing.map((run) => `${run.argv.join(" ")}\n${run.stdout}${run.stderr}`.trim());
+    return failResult("G2", "failed-command", `G2: typecheck failed\n${reports.join("\n")}`);
   }
   return runDenoTypecheck(ctx);
 }

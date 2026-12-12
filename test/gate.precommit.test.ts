@@ -197,7 +197,7 @@ test("the first failing test command is the gate outcome", async () => {
   expect(result.code).toBe(1);
 });
 
-test("a typecheck configured as a list runs every command, and the first failing one is the typecheck outcome", async () => {
+test("a typecheck configured as a list runs every command and reports each failing one with its output", async () => {
   const gates = (typecheck: string[][]): GateSpec => ({
     typecheck,
     lint: ["node", "tools/fake.mjs", "lint"],
@@ -211,15 +211,18 @@ test("a typecheck configured as a list runs every command, and the first failing
   const failing = fixture({
     branch: "ticket/demo-01",
     gates: gates([
-      ["node", "tools/fake.mjs", "typecheck", "core"],
-      ["node", "-e", "process.stdout.write('TS2322 in app'); process.exit(2)"],
+      ["node", "-e", "process.stdout.write(['TS2322', 'in core'].join(' ')); process.exit(2)"],
+      ["node", "-e", "process.stdout.write(['TS2304', 'in app'].join(' ')); process.exit(1)"],
+      ["node", "tools/fake.mjs", "typecheck", "web"],
     ]),
   });
   writeFileSync(join(failing.cwd, "src", "a.ts"), "export const a = 2;\n");
   stage(failing.cwd, "src/a.ts");
   const failed = await preCommit(failing.cwd, { host: nodeHost() });
   expect(failed.code).toBe(1);
-  expect(failed.stderr).toContain("TS2322 in app");
+  expect(failed.stderr).toContain("TS2322 in core");
+  expect(failed.stderr).toContain("TS2304 in app");
+  expect(failed.stderr).not.toContain("typecheck web");
 
   const passing = fixture({
     branch: "ticket/demo-01",

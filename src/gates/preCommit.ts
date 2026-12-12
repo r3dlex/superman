@@ -30,7 +30,7 @@ import { branchMatches } from "../glob.ts";
 import { line } from "../line.ts";
 import { type ReceiptInput, receiptDirectory as resolveReceiptDirectory, writeReceipt } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
-import { runTool } from "../runTool.ts";
+import { runInTurn, runTool } from "../runTool.ts";
 import {
   foldedGovernedIdentity,
   GOVERNED_FILE_MODE,
@@ -121,27 +121,17 @@ function testToolOptions(options: PreCommitOptions): PreCommitOptions {
 }
 
 /** Run every test argv in turn; the first failure, or else the last pass, is the outcome. */
-/** Runs each command in turn: the first that fails is the outcome, else the last; none ran is undefined. */
-async function runInTurn(
-  root: string,
-  commands: readonly (readonly string[])[],
-  options: PreCommitOptions,
-  started: number,
-  now: () => Date,
-): Promise<ToolRun | undefined> {
-  const runs: ToolRun[] = [];
-  for (const argv of commands) runs.push(await tool(root, argv, options, started, now));
-  return runs.find((run) => run.error || run.status !== 0) ?? runs.at(-1);
-}
-
-function testRun(
+async function testRun(
   root: string,
   commands: string[][],
   options: PreCommitOptions,
   started: number,
   now: () => Date,
 ): Promise<ToolRun | undefined> {
-  return runInTurn(root, commands, testToolOptions(options), started, now);
+  const testOptions = testToolOptions(options);
+  const runs: ToolRun[] = [];
+  for (const argv of commands) runs.push(await tool(root, argv, testOptions, started, now));
+  return runs.find((run) => run.error || run.status !== 0) ?? runs.at(-1);
 }
 
 function failure(toolRun: ToolRun): string {
@@ -151,7 +141,8 @@ function failure(toolRun: ToolRun): string {
     : `${toolRun.argv.join(" ")}: exit ${String(toolRun.status)}\n`;
 }
 
-function fromTool(gate: string, toolRun: ToolRun): Check {
+/** A check from one tool run; a failing exit reports `output`, by default the run's own command and output. */
+function fromTool(gate: string, toolRun: ToolRun, output = failure(toolRun)): Check {
   if (toolRun.error) {
     return {
       gate,
@@ -169,8 +160,17 @@ function fromTool(gate: string, toolRun: ToolRun): Check {
     reason: `exit ${String(toolRun.status)}`,
     durationMs: toolRun.durationMs,
     argv: toolRun.argv,
-    output: failure(toolRun),
+    output,
   };
+}
+
+/**
+ * G2's typecheck from one run per configured command, in order: the first failing run decides the outcome, and
+ * every failing command is reported with its output, not only the first.
+ */
+function typecheckCheck(runs: readonly [ToolRun, ...ToolRun[]]): Check {
+  const failing = runs.filter((run) => run.error || run.status !== 0);
+  return fromTool("G2 typecheck", failing[0] ?? runs[runs.length - 1], failing.map(failure).join(""));
 }
 
 /**
@@ -599,9 +599,9 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
       : undefined;
   const knip = config.gates.knip?.enabled ? ["knip"] : undefined;
 
-  const [archgateRun, typecheckRun, lintRun, testsRun, knipRun, duplicationRun] = await Promise.all([
+  const [archgateRun, typecheckRuns, lintRun, testsRun, knipRun, duplicationRun] = await Promise.all([
     tool(root, archgate, options, started, now),
-    runInTurn(root, typecheckArgvs(config.gates.typecheck), options, started, now),
+    runInTurn(typecheckArgvs(config.gates.typecheck), (argv) => tool(root, argv, options, started, now)),
     scope.changed.length ? tool(root, lint, options, started, now) : Promise.resolve(undefined),
     testRun(root, tests, options, started, now),
     knip ? tool(root, knip, options, started, now) : Promise.resolve(undefined),
@@ -610,8 +610,7 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
 
   const checks: Check[] = [
     fromTool("G1", archgateRun),
-    // The configured typecheck holds at least one argv (schema minItems), so a run is always there.
-    fromTool("G2 typecheck", typecheckRun as ToolRun),
+    typecheckCheck(typecheckRuns),
     testsRun ? fromTool("G2 tests", testsRun) : skipped("G2 tests", "no staged test targets"),
     knipRun ? fromTool("G3", knipRun) : skipped("G3", "disabled in config"),
     preflight.mode === "pass"

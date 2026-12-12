@@ -250,7 +250,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       gateDeclarations: [],
       sourceFiles: ["src/a.ts"],
       testFiles: ["test/a.test.ts"],
-      typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+      typecheckArgvs: [["pnpm", "exec", "tsrs", "--noEmit"]],
       testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
     });
     expect(g2.status, g2.reason).toBe("pass");
@@ -3007,6 +3007,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       sourceFiles: ["src/a.ts"],
       testFiles: ["test/a.test.ts"],
       testArgv: ["pnpm", "exec", "vitest", "run", "--outputFile=/tmp/custom.json"],
+      typecheckArgvs: [["pnpm", "exec", "tsrs", "--noEmit"]],
     });
     expect(g2CustomOut).toMatchObject({ gate: "G2", status: "pass" });
     expect(seenVitestArgs[0]).toContain("--reporter=json");
@@ -4108,7 +4109,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       ruleDeclarations: [],
       sourceFiles: ["src/a.ts"],
       testFiles: ["test/a.test.ts"],
-      typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+      typecheckArgvs: [["pnpm", "exec", "tsrs", "--noEmit"]],
       testArgv: ["pnpm", "exec", "vitest", "run", "--outputFile", "existing.json"],
     });
     expect(g2Space.status, g2Space.reason).toBe("pass");
@@ -7110,6 +7111,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       ruleDeclarations: [],
       sourceFiles: ["src/a.ts"],
       testFiles: ["test/a.test.ts"],
+      typecheckArgvs: [["pnpm", "exec", "tsrs", "--noEmit"]],
     });
     expect(g2Res.status, g2Res.reason).toBe("pass");
     assertSanitized(g2VitestEnv, "G2 vitest");

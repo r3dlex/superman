@@ -110,6 +110,16 @@ export type SkillsConfig = {
 };
 
 /**
+ * `gates.typecheck` as configured: one argv, or a list of argvs that together are the full typecheck (one per
+ * compiler project). Only the config and the receipt hold this shape: whoever reads one converts it with
+ * {@link typecheckArgvs}, and everything that runs the typecheck takes {@link TypecheckCommands}.
+ */
+export type ConfiguredTypecheck = string[] | string[][];
+
+/** The full typecheck as the commands that run it, one argv each; the schema makes the list non-empty. */
+export type TypecheckCommands = readonly [readonly string[], ...(readonly string[])[]];
+
+/**
  * The validated shape the gate reads. The shipped schema owns the accepted
  * JSON; this type names only the fields this slice consumes, so the schema
  * and the consumers cannot drift into two hand-written contracts.
@@ -129,8 +139,7 @@ export type SupermanConfig = {
     protectedFields: ProtectedField[];
   };
   gates: {
-    /** One argv, or a list of argvs that together are the full typecheck (one per compiler project). */
-    typecheck: string[] | string[][];
+    typecheck: ConfiguredTypecheck;
     lint: string[];
     lintStaged?: string[];
     trivy?: string[];
@@ -145,11 +154,10 @@ export type SupermanConfig = {
   skills?: SkillsConfig;
 };
 
-/** The configured typecheck as its list of argvs: a single argv is a list of one. */
-export function typecheckArgvs(typecheck: readonly string[] | readonly (readonly string[])[]): string[][] {
-  return Array.isArray(typecheck[0])
-    ? (typecheck as readonly (readonly string[])[]).map((argv) => [...argv])
-    : [[...(typecheck as readonly string[])]];
+/** The configured typecheck as its commands: a single argv is a list of one. */
+export function typecheckArgvs(typecheck: ConfiguredTypecheck): TypecheckCommands {
+  const [first, ...rest] = Array.isArray(typecheck[0]) ? (typecheck as string[][]) : [typecheck as string[]];
+  return [[...first], ...rest.map((argv) => [...argv])];
 }
 
 export function asConfig(value: unknown): SupermanConfig {

@@ -23,7 +23,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
-import { typecheckArgvs } from "../config.ts";
+import type { TypecheckCommands } from "../config.ts";
 import {
   type ExecHost,
   exec,
@@ -51,7 +51,6 @@ import {
   validateCoverageInventory,
 } from "./coverage.ts";
 import {
-  DEFAULT_TYPECHECK_ARGV,
   type DirectGateContext,
   runG1Archgate,
   runG2TypecheckAndTests,
@@ -123,8 +122,8 @@ export type StageQualityOptions = {
   releaseRevision?: string;
   approvers?: readonly string[];
   baseBranch?: string;
-  /** The configured typecheck (`gates.typecheck`): one argv, or a list of argvs that together are the full typecheck. */
-  typecheckArgv?: readonly string[] | readonly (readonly string[])[];
+  /** The configured full typecheck (`gates.typecheck`) as its commands; without one, the default typecheck runs. */
+  typecheck?: TypecheckCommands;
   testArgv?: readonly string[];
   affectedModel?: AffectedReceiptBlock;
   host?: ExecHost;
@@ -658,9 +657,12 @@ function stageTestArgv(options: StageQualityOptions): readonly string[] {
     : baseTestArgv;
 }
 
-/** The full typecheck as its list of argvs: the configured one, or the default single argv. */
-function configuredTypecheck(options: StageQualityOptions): string[][] {
-  return typecheckArgvs(options.typecheckArgv ?? DEFAULT_TYPECHECK_ARGV);
+/** G2's typecheck when the options name none (SUP-006: the pinned tsrs, default mode). No other default exists. */
+const DEFAULT_TYPECHECK: TypecheckCommands = [["pnpm", "exec", "tsrs", "--noEmit"]];
+
+/** The full typecheck: the configured commands, or the default. */
+function configuredTypecheck(options: StageQualityOptions): TypecheckCommands {
+  return options.typecheck ?? DEFAULT_TYPECHECK;
 }
 
 function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): DirectGateContext {

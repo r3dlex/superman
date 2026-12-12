@@ -2171,7 +2171,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         evaluatedSha: shaH,
         branch: "ticket/demo-01",
         gate: "G2",
-        typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+        typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
         affectedModel: dedupModel,
         host: hDedup.host,
@@ -2241,7 +2241,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         evaluatedSha: shaH,
         branch: "ticket/demo-01",
         gate: "G2",
-        typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+        typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
         affectedModel: fullModel,
         host: hFull.host,
@@ -2308,7 +2308,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         evaluatedSha: shaH,
         branch: "ticket/demo-01",
         gate: "G2",
-        typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+        typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
         affectedModel: cmdlessModel,
         host: hCmdless.host,
@@ -2350,7 +2350,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         evaluatedSha: shaH,
         branch: "ticket/demo-01",
         gate: "G2",
-        typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+        typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
         affectedModel: mixedModel,
         host: hMixed.host,
@@ -2397,7 +2397,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         evaluatedSha: shaH,
         branch: "ticket/demo-01",
         gate: "G2",
-        typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+        typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
         affectedModel: mixedMissModel,
         host: hMixedMiss.host,
@@ -2440,7 +2440,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         evaluatedSha: shaH,
         branch: "ticket/demo-01",
         gate: "G2",
-        typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+        typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
         affectedModel: revDepModel,
         host: hRevDep.host,
@@ -2500,7 +2500,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         evaluatedSha: shaH,
         branch: "ticket/demo-01",
         gate: "G2",
-        typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+        typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
         affectedModel: tcOnlyFbModel,
         host: hTcOnlyFb.host,
@@ -2541,7 +2541,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         evaluatedSha: shaH,
         branch: "ticket/demo-01",
         gate: "G2",
-        typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+        typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
         affectedModel: makeSyntheticAffectedModel(shaB, shaH, { targets: [], typecheckFallback: null }),
         host: hEmpty.host,
@@ -2575,7 +2575,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
           evaluatedSha: optEval,
           branch: "ticket/demo-01",
           gate: "G2",
-          typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+          typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
           testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
           affectedModel: makeSyntheticAffectedModel(mBase, mHead, { evaluatedSha: mEval }),
           host: hMis.host,
@@ -2599,7 +2599,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         evaluatedSha: shaH,
         branch: "ticket/demo-01",
         gate: "G2",
-        typecheckArgv: ["pnpm", "exec", "tsrs", "--noEmit"],
+        typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
         affectedModel: modelWithoutEval,
         host: hNoEvalField.host,
@@ -2912,7 +2912,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
     expect(pcReceipt.affected).toBeUndefined();
   });
 
-  test("B3: runG2TypecheckAndTests falls back on empty typecheckArgvs/testArgvs and catches failures on secondary commands", async () => {
+  test("B3: runG2TypecheckAndTests refuses an absent or empty typecheck list, falls back on empty testArgvs, and catches failures on secondary commands", async () => {
     const hFallback = responderHost(
       [
         [
@@ -2924,7 +2924,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
       ],
       "/repo",
     );
-    const fallbackRes = await runG2TypecheckAndTests(
+    const g2Context = (typecheck: Record<string, unknown>) =>
       asDirectGateContext({
         root: "/repo",
         scanRoot: "/repo",
@@ -2938,12 +2938,25 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         gateDeclarations: [],
         sourceFiles: ["src/a.ts"],
         testFiles: ["test/a.test.ts"],
-        typecheckArgvs: [],
         testArgvs: [],
-      }),
+        ...typecheck,
+      });
+    // The stage resolves the configured (or default) typecheck once; a planned scope with no command, or
+    // a context with none, never falls back to a default typecheck.
+    const refusal = {
+      gate: "G2",
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G2: no typecheck command to run",
+    };
+    expect(await runG2TypecheckAndTests(g2Context({ typecheckArgvs: [] }))).toEqual(refusal);
+    expect(await runG2TypecheckAndTests(g2Context({}))).toEqual(refusal);
+    expect(hFallback.calls).toEqual([]);
+
+    const fallbackRes = await runG2TypecheckAndTests(
+      g2Context({ typecheckArgvs: [["pnpm", "exec", "tsrs", "--noEmit"]] }),
     );
     expect(fallbackRes.status).toBe("pass");
-    expect(hFallback.calls.some((c: { args: string[] }) => c.args.join(" ") === "exec tsrs --noEmit")).toBe(true);
     expect(
       hFallback.calls.some((c: { args: string[] }) => c.args.includes("vitest") && c.args.includes("vitest.config.ts")),
     ).toBe(true);
@@ -3003,6 +3016,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         gateDeclarations: [],
         sourceFiles: ["src/a.ts"],
         testFiles: ["test/a.test.ts"],
+        typecheckArgvs: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgvs: [
           ["pnpm", "exec", "vitest", "run", "t1.test.ts"],
           ["pnpm", "exec", "vitest", "run", "t2.test.ts"],
