@@ -197,26 +197,49 @@ const CARRIED_FLAG_PREFIXES: readonly string[] = ["--target=", "--profile="];
 const WORKSPACE_FLAGS: readonly string[] = ["--workspace", "--all"];
 
 /**
- * The flags of a configured full gate that a per-crate `cargo <sub>` run
- * repeats. A gate that is not a cargo command leaves the plain per-crate argv;
- * a cargo gate running another subcommand, or passing a flag a per-crate run
- * cannot reproduce (features, package selection, test arguments), forces full.
+ * A configured full gate the per-crate commands stand in for: its name in the
+ * config, the cargo subcommand a per-crate run uses, and the per-crate flags
+ * the provider uses when the gate is unconfigured, which a configured gate
+ * must also pass. A check must build the test targets, because the features
+ * cargo metadata unifies count dev-dependencies.
  */
-function gateFlags(
-  name: string,
-  gate: readonly string[],
-  sub: string,
-): { flags: string[]; triggers: ProviderForceFullTrigger[] } {
-  if (gate[0] !== "cargo") return { flags: [], triggers: [] };
+type GateRule = { name: string; sub: string; own: readonly string[] };
+const TEST_GATE: GateRule = { name: "test", sub: "test", own: [] };
+const CHECK_GATE: GateRule = { name: "typecheck", sub: "check", own: ["--all-targets"] };
+
+/**
+ * The flags of a configured full gate that a per-crate `cargo <sub>` run
+ * repeats. Only a plain `cargo <sub> --workspace` gate can be narrowed: any
+ * other program (an absolute cargo path, `env`, a task runner), subcommand,
+ * package selection (no --workspace builds the root package or the default
+ * members), or flag a per-crate run cannot reproduce (features, test
+ * arguments) forces full. An unconfigured gate keeps the provider's own argv.
+ */
+function gateFlags(rule: GateRule, gate: readonly string[]): { flags: string[]; triggers: ProviderForceFullTrigger[] } {
+  if (gate.length === 0) return { flags: [...rule.own], triggers: [] };
   const cannot = (what: string) => [
-    { reason: `the configured full ${name} command ${what}, which a per-crate cargo ${sub} cannot reproduce` },
+    {
+      reason: `the configured full ${rule.name} command ${what}, which a per-crate cargo ${rule.sub} cannot reproduce`,
+    },
   ];
-  if (gate[1] !== sub) return { flags: [], triggers: cannot(`runs cargo ${gate[1]}`) };
+  if (gate[0] !== "cargo") return { flags: [], triggers: cannot(`runs ${gate[0]}, not cargo`) };
+  if (gate[1] !== rule.sub) return { flags: [], triggers: cannot(`runs cargo ${gate[1]}`) };
   const flags = gate.slice(2).filter((flag) => !WORKSPACE_FLAGS.includes(flag));
   const foreign = flags.filter(
     (flag) => !CARRIED_FLAGS.includes(flag) && !CARRIED_FLAG_PREFIXES.some((prefix) => flag.startsWith(prefix)),
   );
-  return { flags, triggers: foreign.flatMap((flag) => cannot(`passes ${flag}`)) };
+  const members = gate.some((flag) => WORKSPACE_FLAGS.includes(flag))
+    ? []
+    : cannot("builds the root package or the default members (no --workspace)");
+  const missing = rule.own.filter((flag) => !flags.includes(flag));
+  return {
+    flags,
+    triggers: [
+      ...members,
+      ...missing.flatMap((flag) => cannot(`builds no dev-dependency targets (no ${flag})`)),
+      ...foreign.flatMap((flag) => cannot(`passes ${flag}`)),
+    ],
+  };
 }
 
 /** A cargo run in the repository root; a failing run throws, which the model records as a provider error. */
@@ -228,12 +251,8 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
   // The receipt names the cargo that produced the graph (spec §5.7).
   const toolVersion = (await cargo(["cargo", "--version"], input)).trim();
   const graph = parseCargoGraph(await cargo(CARGO_METADATA.split(" "), input));
-  const testGate = gateFlags("test", input.repo.config.gates.test, "test");
-  const checkGate = gateFlags("typecheck", input.repo.config.gates.typecheck, "check");
-  // A complete-crate check covers every target, once.
-  const checkFlags = checkGate.flags.includes("--all-targets")
-    ? checkGate.flags
-    : [...checkGate.flags, "--all-targets"];
+  const testGate = gateFlags(TEST_GATE, input.repo.config.gates.test);
+  const checkGate = gateFlags(CHECK_GATE, input.repo.config.gates.typecheck);
   const touches = expandChangedPaths(input.changed);
   for (const file of repositoryFiles(input.repo, touches)) {
     ownerOf(file, graph.crates)?.files.push(file);
@@ -259,7 +278,7 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
         reasons: [...reasons],
         commands: {
           test: ["cargo", "test", "-p", crate.spec, ...testGate.flags],
-          typecheck: ["cargo", "check", "-p", crate.spec, ...checkFlags],
+          typecheck: ["cargo", "check", "-p", crate.spec, ...checkGate.flags],
         },
       },
     ];
