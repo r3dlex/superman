@@ -367,7 +367,28 @@ test("a tool error that is not a missing tool keeps its own reason", async () =>
   stage(cwd, "src/a.ts");
   const result = await preCommit(cwd, { host: nodeHost(), maxBytes: 64 });
   expect(result.code).toBe(2);
-  expect(result.stderr).toContain("ENOBUFS");
+  expect(result.stderr).toBe("gate pre-commit: G2 typecheck failed: spawn node ENOBUFS\n");
+});
+
+test("a lone typecheck command whose tool is missing prints the gate's own line", async () => {
+  const { cwd } = fixture({
+    branch: "ticket/demo-01",
+    gates: {
+      typecheck: ["tsrs-absent-for-this-test", "--noEmit"],
+      lint: ["node", "tools/fake.mjs", "lint"],
+      lintStaged: ["node", "tools/fake.mjs", "lint", "--staged"],
+      test: ["node", "tools/fake.mjs", "test"],
+      testRelated: ["node", "tools/fake.mjs", "testRelated"],
+      knip: { enabled: false },
+      jscpd: { enabled: false },
+      archgate: { strict: false },
+    },
+  });
+  writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(cwd, "src/a.ts");
+  const result = await preCommit(cwd, { host: nodeHost() });
+  expect(result.code).toBe(2);
+  expect(result.stderr).toBe("gate pre-commit: G2 typecheck failed: missing tool: tsrs-absent-for-this-test\n");
 });
 
 test("a skipped check has no durationMs key in the receipt", async () => {

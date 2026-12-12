@@ -159,12 +159,14 @@ function fromTool(gate: string, toolRun: ToolRun): Check {
 
 /**
  * G2's typecheck from one run per configured command, in order. The first failing run decides the check: a tool
- * error (exit 2) when that run errored, a failure (exit 1) otherwise; with none, it passes. Its output is every
- * failing run's report in order (see {@link listOutcome}), whichever run decides.
+ * error (exit 2) when that run errored, a failure (exit 1) otherwise; with none, it passes. A lone command's check
+ * reads as any tool's. A list's output is every failing run's report in order (see {@link listOutcome}), whichever
+ * run decides, so a run that errors hides no later type error.
  */
 function typecheckCheck(runs: readonly [ToolRun, ...ToolRun[]]): Check {
   const { decisive, report } = listOutcome(runs);
-  return { ...fromTool("G2 typecheck", decisive), output: report };
+  const check = fromTool("G2 typecheck", decisive);
+  return runs.length > 1 ? { ...check, output: report } : check;
 }
 
 /**
