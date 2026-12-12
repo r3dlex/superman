@@ -2,10 +2,11 @@ import { describe, expect, test } from "vitest";
 import { evaluateChangeModel } from "../src/affected/model.ts";
 import type { AffectedReceiptBlock, SafetyLedgerSummary } from "../src/affected/types.ts";
 import { planGateScopes } from "../src/gates/gateScopes.ts";
-import { affectedConfig, memoryDiff } from "./support/changeModel.ts";
+import { affectedConfig, BUILD_TYPECHECK, memoryDiff, solutionTsconfig } from "./support/changeModel.ts";
 
 const FULL_TESTS = ["pnpm", "exec", "vitest", "run"];
-const FULL_TYPECHECK = ["pnpm", "exec", "tsrs", "--noEmit"];
+/** The configured typecheck, which the plan runs in full; build mode lets verified projects narrow it. */
+const FULL_TYPECHECK = BUILD_TYPECHECK;
 const CRITICAL = ["node", "--test", "test/crit.mjs"];
 
 const FRESH_POLICY = {
@@ -18,6 +19,7 @@ const TREE = {
   "packages/a/x.ts": "export const x = 1;\n",
   "packages/b/y.ts": "export const y = 1;\n",
   "packages/a/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
+  "tsconfig.json": solutionTsconfig("packages/a"),
   "docs/notes.md": "# notes\n",
   ".superman/ci/bootstrap.json": `${JSON.stringify({
     quality: {
@@ -45,6 +47,7 @@ async function modelFor(
       { match: "packages/b/**", target: "b-tests", test: ["pnpm", "exec", "vitest", "run", "packages/b"] },
     ],
   });
+  config.gates.typecheck = FULL_TYPECHECK;
   const diff = memoryDiff([{ path: changed, status: "M" }], TREE);
   return evaluateChangeModel({ root: "/repo", config, diff, ...(safetyLedger ? { safetyLedger } : {}) });
 }

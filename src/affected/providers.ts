@@ -351,6 +351,7 @@ async function evaluateVerifiedProjects(input: AffectedProviderInput): Promise<P
     projects,
     changedPaths: touches.map((touch) => touch.path),
     candidateFiles: input.repo.candidateFiles,
+    typecheck: input.repo.config.gates.typecheck,
     readConfig: (path) => input.repo.readBlob(input.head, path),
   });
   if (!evidence.ok) return unavailableProjects(evidence.reason);

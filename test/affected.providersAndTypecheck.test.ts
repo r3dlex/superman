@@ -7,7 +7,7 @@ import { evaluateChangeModel } from "../src/affected/model.ts";
 import type { AffectedProvider, AffectedReceiptBlock } from "../src/affected/types.ts";
 import { run } from "../src/cli.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
-import { affectedConfig } from "./support/changeModel.ts";
+import { affectedConfig, BUILD_TYPECHECK, solutionTsconfig } from "./support/changeModel.ts";
 import { nodeHost } from "./support/execHost.ts";
 
 const dirs: string[] = [];
@@ -214,6 +214,7 @@ describe("verified compiler-project typechecks, fallback, and distinct test/type
         },
       ],
     });
+    config.gates.typecheck = BUILD_TYPECHECK;
     const coreDiff: DiffCollection = {
       base: "1".repeat(40),
       head: "2".repeat(40),
@@ -232,6 +233,7 @@ describe("verified compiler-project typechecks, fallback, and distinct test/type
         ({
           "packages/core/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
           "packages/app/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../core"}]}\n',
+          "tsconfig.json": solutionTsconfig("packages/app"),
         })[path],
     };
     const model = await evaluateChangeModel({ root: "/repo", config, diff: coreDiff });

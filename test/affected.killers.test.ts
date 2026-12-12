@@ -33,6 +33,7 @@ import { preCommit } from "../src/gates/preCommit.ts";
 import { evaluateFullStageQuality, type StageQualityOptions } from "../src/gates/stageQuality.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { cleanAffectedEnv } from "./support/affectedEnv.ts";
+import { BUILD_TYPECHECK, solutionTsconfig } from "./support/changeModel.ts";
 import { responderHost } from "./support/execHost.ts";
 
 const dirs: string[] = [];
@@ -245,6 +246,7 @@ describe("affected/cli human output formatting", () => {
       },
       globs: [{ match: "apps/**", target: "app", test: ["pnpm", "exec", "vitest", "run", "apps"] }],
     });
+    cfg.gates.typecheck = BUILD_TYPECHECK;
     writeFileSync(join(dir, "superman.config.json"), `${JSON.stringify(cfg, null, 2)}\n`);
 
     const verifiedHost = responderHost(
@@ -258,6 +260,10 @@ describe("affected/cli human output formatting", () => {
         [
           ({ args }: { args: string[] }) => args[0] === "show" && args[1] === `${sha}:apps/tsconfig.json`,
           { stdout: '{"compilerOptions":{"composite":true}}\n' },
+        ],
+        [
+          ({ args }: { args: string[] }) => args[0] === "show" && args[1] === `${sha}:tsconfig.json`,
+          { stdout: solutionTsconfig("apps") },
         ],
       ],
       dir,
@@ -293,7 +299,7 @@ describe("affected/cli human output formatting", () => {
     expect(ffRes.code, ffRes.stderr).toBe(0);
     expect(ffRes.stdout).toContain("  M biome.json\n");
     expect(ffRes.stdout).toContain("forceFull: group=policy file=biome.json (");
-    expect(ffRes.stdout).toContain("typecheckFallback: pnpm exec tsrs --noEmit (");
+    expect(ffRes.stdout).toContain("typecheckFallback: pnpm exec tsrs -b (");
   });
 });
 
@@ -965,6 +971,7 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
       },
       globs: [],
     });
+    cfg.gates.typecheck = BUILD_TYPECHECK;
 
     const extraZ: AffectedProvider = {
       id: "zeta",
@@ -1051,6 +1058,7 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
           "pkgs/b/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../core"}]}\n',
           "pkgs/a/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../core"}]}\n',
           "pkgs/core/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../../apps/a"}]}\n',
+          "tsconfig.json": solutionTsconfig("apps/a"),
         },
       ),
     });
@@ -1494,10 +1502,12 @@ describe("affected/model exact branch coverage", () => {
         },
       ],
     });
+    mixedOwnCfg.gates.typecheck = BUILD_TYPECHECK;
     const mixedOwnTsconfigs = async (_rev: string, path: string) =>
       ({
         "packages/core/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
         "packages/app/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../core"}]}\n',
+        "tsconfig.json": solutionTsconfig("packages/app"),
       })[path];
     const twoFileMixed = await evaluateChangeModel({
       root: "/repo",

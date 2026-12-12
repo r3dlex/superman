@@ -150,6 +150,17 @@ function staleOutputRefusal(
   );
 }
 
+/** The tsconfig each of `file`'s project references names, or why one names none. */
+function referencedConfigs(file: ConfigFile): string[] | string {
+  const paths: string[] = [];
+  for (const entry of asList(file.config.references)) {
+    const ref = asObject(entry)?.path;
+    if (typeof ref !== "string") return `${file.path} has a reference without a path`;
+    paths.push(tsconfigFile(normalizeRepoPath(posix.join(posix.dirname(file.path), ref))));
+  }
+  return paths;
+}
+
 function referenceRefusal(
   loaded: LoadedProject,
   byPath: ReadonlyMap<string, LoadedProject>,
@@ -157,10 +168,9 @@ function referenceRefusal(
 ): Refusal {
   const declared = new Set(loaded.project.references ?? []);
   const evidenced = new Map<string, LoadedProject>();
-  for (const entry of asList(ownConfig(loaded).references)) {
-    const ref = asObject(entry)?.path;
-    if (typeof ref !== "string") return `${loaded.path} has a reference without a path`;
-    const path = tsconfigFile(normalizeRepoPath(posix.join(posix.dirname(loaded.path), ref)));
+  const paths = referencedConfigs({ path: loaded.path, config: ownConfig(loaded) });
+  if (typeof paths === "string") return paths;
+  for (const path of paths) {
     const target = byPath.get(path);
     if (!target) return `${loaded.path} references ${path}, which is not a declared compiler project`;
     const id = target.project.id;
@@ -188,11 +198,43 @@ function compositeRefusal(loaded: LoadedProject): Refusal {
   return `${loaded.path} does not set compilerOptions.composite: true, so the compiler does not refuse an import outside compiler project ${loaded.project.id}; an undeclared project edge is not proven absent`;
 }
 
+/**
+ * Composite proves an undeclared edge absent only where a project is compiled under its own config. The
+ * configured typecheck does that in build mode (`-b`/`--build`), for each project its roots reach by
+ * reference; a plain compile of the root config accepts an import across projects.
+ */
+async function buildRefusal(
+  typecheck: readonly string[],
+  byPath: ReadonlyMap<string, LoadedProject>,
+  read: ConfigReader,
+): Promise<Refusal> {
+  const command = typecheck.join(" ");
+  const flag = typecheck.findIndex((arg) => arg === "-b" || arg === "--build");
+  if (flag === -1) {
+    return `the configured typecheck ${command} does not build (-b/--build), so it compiles no compiler project under its own config and composite does not prove an undeclared project edge absent`;
+  }
+  const roots = typecheck.slice(flag + 1).filter((arg) => !arg.startsWith("-"));
+  const built = new Set(
+    (roots.length > 0 ? roots : ["tsconfig.json"]).map((root) => tsconfigFile(normalizeRepoPath(root))),
+  );
+  for (const path of built) {
+    const paths = referencedConfigs({ path, config: parseObject((await read(path)) ?? "") ?? {} });
+    if (typeof paths === "string") return paths;
+    for (const referenced of paths) built.add(referenced);
+  }
+  const unbuilt = [...byPath.values()].find((loaded) => !built.has(loaded.path));
+  return (
+    unbuilt &&
+    `the configured typecheck ${command} never builds compiler project ${unbuilt.project.id} (${unbuilt.path}), so composite does not prove an undeclared project edge absent`
+  );
+}
+
 /** Verifies every declared project edge against the projects' compiler configs at the candidate revision. */
 export async function verifyCompilerProjects(params: {
   projects: readonly AffectedTypecheckProject[];
   changedPaths: readonly string[];
   candidateFiles: readonly string[];
+  typecheck: readonly string[];
   readConfig: ConfigReader;
 }): Promise<Verdict> {
   const refusal = await firstRefusal(params);
@@ -209,10 +251,11 @@ async function firstRefusal(params: Parameters<typeof verifyCompilerProjects>[0]
     const refusal = await loadProject(project, params.readConfig, byPath);
     if (refusal) return refusal;
   }
-  return [...byPath.values()]
+  const projectRefusal = [...byPath.values()]
     .map(
       (loaded) =>
         ambientRefusal(loaded) ?? referenceRefusal(loaded, byPath, params.candidateFiles) ?? compositeRefusal(loaded),
     )
     .find(Boolean);
+  return projectRefusal ?? buildRefusal(params.typecheck, byPath, params.readConfig);
 }

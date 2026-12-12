@@ -11,7 +11,7 @@ import { run } from "../src/cli.ts";
 import { preCommit } from "../src/gates/preCommit.ts";
 import { evaluateFullStageQuality, type StageQualityOptions } from "../src/gates/stageQuality.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
-import { affectedConfig } from "./support/changeModel.ts";
+import { affectedConfig, BUILD_TYPECHECK, solutionTsconfig } from "./support/changeModel.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
 
 const dirs: string[] = [];
@@ -52,11 +52,13 @@ function makeInMemoryDiff(
 function createGateRepo(
   affected: Record<string, unknown>,
   initialFiles: Record<string, string>,
+  typecheck?: string[],
 ): { cwd: string; baseSha: string } {
   const cwd = mkdtempSync(join(tmpdir(), "superman-affected-gate-"));
   dirs.push(cwd);
   gitIn(cwd, "init", "-b", "main");
   const baseConfig = affectedConfig(affected);
+  if (typecheck) baseConfig.gates.typecheck = typecheck;
   writeRepoFile(cwd, "superman.config.json", `${JSON.stringify(baseConfig, null, 2)}\n`);
   for (const [rel, content] of Object.entries(initialFiles)) writeRepoFile(cwd, rel, content);
   gitIn(cwd, "add", "-A");
@@ -345,6 +347,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
         ".scratch/demo/issues/01-demo.md":
           "# 01\n**Blocked by:** None\n**Status:** ready-for-agent\n**Kind:** behavior\n",
       },
+      BUILD_TYPECHECK,
     );
     gitIn(cwd, "checkout", "-b", "ticket/demo-01");
     const env = cleanAffectedEnv();
@@ -354,6 +357,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
       "superman.config.json": readFileSync(join(cwd, "superman.config.json"), "utf8"),
       "apps/widget/index.ts": "export const w = 2;\n",
       "apps/widget/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
+      "tsconfig.json": solutionTsconfig("apps/widget"),
       ".scratch/demo/spec.md": "# demo\n",
       ".scratch/demo/issues/01-demo.md":
         "# 01\n**Blocked by:** None\n**Status:** ready-for-agent\n**Kind:** behavior\n",
@@ -465,9 +469,11 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
         "packages/core/tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
         "packages/app/b.ts": "export const b = 1;\n",
         "packages/app/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../core"}]}\n',
+        "tsconfig.json": solutionTsconfig("packages/app"),
         "docs/readme.md": "# docs\n",
         "test/core.test.ts": "export const ok = true;\n",
       },
+      BUILD_TYPECHECK,
     );
     gitIn(cwd, "checkout", "-b", "ticket/demo-02");
     writeRepoFile(cwd, "packages/core/a.ts", "export const a = 2;\n");
@@ -504,7 +510,7 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
       "packages/app/b.ts": "export const b = 2;\n",
       "packages/app/tsconfig.json": '{"compilerOptions":{"composite":true},"references":[{"path":"../core"}]}\n',
       "docs/readme.md": "# docs v2\n",
-      "tsconfig.json": '{"compilerOptions":{"composite":true}}\n',
+      "tsconfig.json": solutionTsconfig("packages/app"),
       "test/core.test.ts": "export const ok = true;\n",
       "test/crit-vitest.test.ts": "export const ok = true;\n",
       "test/crit-node.mjs": "import test from 'node:test'; test('ok', () => {});\n",
