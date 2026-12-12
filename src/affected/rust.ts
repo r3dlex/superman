@@ -10,6 +10,7 @@
 import { posix } from "node:path";
 import { execText } from "../exec.ts";
 import { expandChangedPaths, repositoryFiles, tagSuffix } from "./changedPaths.ts";
+import { walkDependents } from "./dependents.ts";
 import { type FeatureNode, type FeaturePackage, featureTriggers } from "./rustFeatures.ts";
 import type {
   AffectedProvider,
@@ -30,14 +31,13 @@ const MAX_METADATA_BYTES = 16 * 1024 * 1024;
 /** A workspace member; `spec` is its `name@version` package spec, which no same-named dependency makes ambiguous. */
 type Crate = { id: string; name: string; spec: string; dir: string; files: string[] };
 
-type Dependent = { id: string; kinds: string[] };
-
 type CargoGraph = {
   crates: Crate[];
   names: Map<string, string>;
   packages: Map<string, CargoPackage>;
   nodes: Map<string, FeatureNode>;
-  dependents: Map<string, Dependent[]>;
+  /** Each resolved package's direct dependents, over normal, dev and build edges alike. */
+  dependents: Map<string, string[]>;
   triggers: ProviderForceFullTrigger[];
 };
 
@@ -114,13 +114,10 @@ function parseCargoGraph(stdout: string): CargoGraph {
     const dir = posix.relative(metadata.workspace_root, posix.dirname(pkg.manifest_path));
     return { id: pkg.id, name: pkg.name, spec: `${pkg.name}@${pkg.version}`, dir, files: [] };
   });
-  // Every resolved package has an entry, so a lookup of an unknown id fails loudly instead of selecting nothing.
-  const dependents = new Map<string, Dependent[]>(metadata.resolve.nodes.map((node) => [node.id, []]));
+  // Every resolved package has an entry, so every resolved edge has a list to join.
+  const dependents = new Map<string, string[]>(metadata.resolve.nodes.map((node) => [node.id, []]));
   for (const node of metadata.resolve.nodes) {
-    for (const dep of node.deps) {
-      const kinds = dep.dep_kinds.map((entry) => entry.kind ?? "normal");
-      (dependents.get(dep.pkg) as Dependent[]).push({ id: node.id, kinds });
-    }
+    for (const dep of node.deps) (dependents.get(dep.pkg) as string[]).push(node.id);
   }
   // Deepest manifest directory first, so the first containing crate is the longest prefix.
   crates.sort((left, right) => right.dir.length - left.dir.length);
@@ -192,27 +189,6 @@ async function hiddenInputTriggers(
   return triggers;
 }
 
-/** The owner crate and every reverse dependent reached from it, each with the chain of crates that reached it. */
-function reverseClosure(owner: Crate, graph: CargoGraph): Map<string, string> {
-  const reached = new Map<string, string>([[owner.id, `rust:${owner.name}`]]);
-  let frontier = [owner.id];
-  graph.names.forEach(() => {
-    const next: string[] = [];
-    for (const id of frontier) {
-      for (const dependent of graph.dependents.get(id) as Dependent[]) {
-        if (reached.has(dependent.id)) continue;
-        reached.set(
-          dependent.id,
-          `${reached.get(id)} → rust:${graph.names.get(dependent.id)} [${dependent.kinds.join(", ")}]`,
-        );
-        next.push(dependent.id);
-      }
-    }
-    frontier = next;
-  });
-  return reached;
-}
-
 /** Flags a per-crate run repeats verbatim: they fix the profile, target or lockfile policy, never the packages or features. */
 const CARRIED_FLAGS: readonly string[] = ["--release", "--locked", "--frozen", "--offline", "--all-targets"];
 const CARRIED_FLAG_PREFIXES: readonly string[] = ["--target=", "--profile="];
@@ -268,7 +244,7 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
     const owner = ownerOf(path, graph.crates);
     if (!owner) continue;
     claimed.push(path);
-    for (const [id, chain] of reverseClosure(owner, graph)) {
+    for (const [id, chain] of walkDependents(owner.id, graph.dependents, (id) => `rust:${graph.names.get(id)}`)) {
       const reason = `${path} → ${chain} (${id === owner.id ? "crate" : "reverse-dependency"}${tagSuffix(tag)})`;
       selected.set(id, new Set([...(selected.get(id) ?? []), reason]));
     }
