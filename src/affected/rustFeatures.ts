@@ -41,11 +41,21 @@ export type FeatureNode = {
   deps: { name: string; pkg: string; dep_kinds: { kind: string | null }[] }[];
 };
 
+/** The resolve graph's packages and nodes, by package id. */
+export type ResolvedGraph = {
+  packages: ReadonlyMap<string, FeaturePackage>;
+  nodes: ReadonlyMap<string, FeatureNode>;
+};
+
 /**
- * A package the run builds, whose value says whether it builds it for the host
- * (a build dependency and everything below it), or a feature it enables.
+ * A package the run builds, for the host (a build dependency and everything
+ * below it) or the target, or a feature it enables on a package.
  */
-type Fact = { kind: "visit" | "feature"; id: string; value: string };
+type Fact = { kind: "visit"; id: string; host: boolean } | { kind: "feature"; id: string; feature: string };
+
+function factKey(fact: Fact): string {
+  return fact.kind === "visit" ? `visit\n${fact.id}\n${fact.host}` : `feature\n${fact.id}\n${fact.feature}`;
+}
 
 function list(names: readonly string[]): string {
   return names.join(", ");
@@ -60,11 +70,9 @@ function built(root: string, from: string, kind: string | null): boolean {
  * The packages the per-crate run of `root` builds, in which context, and the
  * features it enables on them, as a least fixpoint over the resolve graph.
  */
-function closure(
-  root: string,
-  pkg: (id: string) => FeaturePackage,
-  node: (id: string) => FeatureNode,
-): Map<string, Fact> {
+function closure(root: string, graph: ResolvedGraph): Map<string, Fact> {
+  const pkg = (id: string) => graph.packages.get(id) as FeaturePackage;
+  const node = (id: string) => graph.nodes.get(id) as FeatureNode;
   // A declaration reaches the resolved dependency of its extern name through an edge of its own kind.
   const requests = (from: string, dep: ManifestDependency, features: readonly string[]): Fact[] =>
     node(from)
@@ -73,12 +81,12 @@ function closure(
           resolved.name === (dep.rename ?? dep.name).replaceAll("-", "_") &&
           resolved.dep_kinds.some((edge) => edge.kind === dep.kind),
       )
-      .flatMap((resolved) => features.map((value): Fact => ({ kind: "feature", id: resolved.pkg, value })));
+      .flatMap((resolved) => features.map((feature): Fact => ({ kind: "feature", id: resolved.pkg, feature })));
   const derive = (fact: Fact): Fact[] => {
     if (fact.kind === "feature") {
-      return (pkg(fact.id).features[fact.value] ?? []).flatMap((entry) => {
+      return (pkg(fact.id).features[fact.feature] ?? []).flatMap((entry): Fact[] => {
         const [name, feature] = entry.split("/");
-        if (feature === undefined) return [{ kind: "feature", id: fact.id, value: entry }];
+        if (feature === undefined) return [{ kind: "feature", id: fact.id, feature: entry }];
         return pkg(fact.id)
           .dependencies.filter((dep) => (dep.rename ?? dep.name) === name && built(root, fact.id, dep.kind))
           .flatMap((dep) => requests(fact.id, dep, [feature]));
@@ -87,10 +95,7 @@ function closure(
     const edges = node(fact.id).deps.flatMap((resolved) =>
       resolved.dep_kinds
         .filter((edge) => built(root, fact.id, edge.kind))
-        .map((edge): Fact => {
-          const value = String(fact.value === "true" || edge.kind === "build");
-          return { kind: "visit", id: resolved.pkg, value };
-        }),
+        .map((edge): Fact => ({ kind: "visit", id: resolved.pkg, host: fact.host || edge.kind === "build" })),
     );
     const requested = pkg(fact.id)
       .dependencies.filter((dep) => built(root, fact.id, dep.kind))
@@ -100,9 +105,9 @@ function closure(
     return [...edges, ...requested];
   };
   const facts = new Map<string, Fact>();
-  const add = (fact: Fact) => facts.set(`${fact.kind}\n${fact.id}\n${fact.value}`, fact);
-  add({ kind: "visit", id: root, value: String(false) });
-  add({ kind: "feature", id: root, value: "default" });
+  const add = (fact: Fact) => facts.set(factKey(fact), fact);
+  add({ kind: "visit", id: root, host: false });
+  add({ kind: "feature", id: root, feature: "default" });
   // A Map's iteration reaches the entries added while it runs, and re-adding a key is a no-op: a least fixpoint.
   for (const [, fact] of facts) derive(fact).forEach(add);
   return facts;
@@ -117,19 +122,18 @@ function closure(
  * for the host) or one building an optional or target-specific dependency,
  * whose activation this check does not model, forces full.
  */
-export function featureTriggers(
-  root: string,
-  packages: ReadonlyMap<string, FeaturePackage>,
-  nodes: ReadonlyMap<string, FeatureNode>,
-): ProviderForceFullTrigger[] {
-  const pkg = (id: string) => packages.get(id) as FeaturePackage;
-  const node = (id: string) => nodes.get(id) as FeatureNode;
-  const facts = closure(root, pkg, node);
+export function featureTriggers(root: string, graph: ResolvedGraph): ProviderForceFullTrigger[] {
+  const pkg = (id: string) => graph.packages.get(id) as FeaturePackage;
+  const node = (id: string) => graph.nodes.get(id) as FeatureNode;
+  const facts = closure(root, graph);
   const visits = [...facts.values()].filter((fact) => fact.kind === "visit");
   const run = `the per-crate run of ${pkg(root).name}@${pkg(root).version}`;
   return [...new Set(visits.map((fact) => fact.id))].flatMap((id) => {
     const reached = `${pkg(id).name}@${pkg(id).version}`;
-    const narrowed = Object.keys(pkg(id).features).filter((name) => facts.has(`feature\n${id}\n${name}`));
+    const narrowed = Object.keys(pkg(id).features).filter((feature) =>
+      facts.has(factKey({ kind: "feature", id, feature })),
+    );
+    const workspace = node(id).features;
     const triggers: ProviderForceFullTrigger[] = [];
     if (
       pkg(id)
@@ -150,9 +154,10 @@ export function featureTriggers(
         reason: `${run} reaches ${reached}, whose optional or target-specific dependencies this check cannot evaluate`,
       });
     }
-    if (list(narrowed) !== list(node(id).features)) {
+    // Equal as sets: neither list's order is part of cargo's contract.
+    if ([...narrowed, ...workspace].some((feature) => narrowed.includes(feature) !== workspace.includes(feature))) {
       triggers.push({
-        reason: `${run} builds ${reached} with features [${list(narrowed)}], the workspace build with [${list(node(id).features)}]`,
+        reason: `${run} builds ${reached} with features [${list(narrowed)}], the workspace build with [${list(workspace)}]`,
       });
     }
     return triggers;
