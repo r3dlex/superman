@@ -10,6 +10,7 @@ import {
   CORE_API_CLI_METADATA,
   CORE_API_CLI_NO_DEPS_METADATA,
   FEATURES_METADATA,
+  SAME_NAME_METADATA,
   WORKSPACE_ROOT,
 } from "./fixtures/cargoMetadata.ts";
 import { affectedTestConfig, cleanAffectedEnv, inMemoryDiff } from "./support/affectedEnv.ts";
@@ -154,9 +155,9 @@ describe("rust provider: recorded cargo metadata for core ← api ← cli (AC 1)
       { id: "rust", version: "superman 0.0.0", precision: "package", confidence: "exact", status: "ok" },
     ]);
     expect(testSelection(model)).toEqual({
-      "rust:api": ["cargo", "test", "-p", "api"],
-      "rust:cli": ["cargo", "test", "-p", "cli"],
-      "rust:core": ["cargo", "test", "-p", "core"],
+      "rust:api": ["cargo", "test", "-p", "api@0.1.0"],
+      "rust:cli": ["cargo", "test", "-p", "cli@0.1.0"],
+      "rust:core": ["cargo", "test", "-p", "core@0.1.0"],
     });
     expect(model.targets.map((target) => [target.id, target.provider, target.reasons])).toEqual([
       ["rust:api", "rust", ["crates/core/src/lib.rs → rust:core → rust:api [normal, dev] (reverse-dependency)"]],
@@ -178,7 +179,7 @@ describe("rust provider: recorded cargo metadata for core ← api ← cli (AC 1)
 
     expect(model.mode).toBe("affected");
     expect(model.forceFull).toBeNull();
-    expect(testSelection(model)).toEqual({ "rust:cli": ["cargo", "test", "-p", "cli"] });
+    expect(testSelection(model)).toEqual({ "rust:cli": ["cargo", "test", "-p", "cli@0.1.0"] });
     expect(model.targets[0]?.reasons).toEqual(["crates/cli/src/main.rs → rust:cli (crate)"]);
     expect(model.targets[0]?.files).toEqual(["crates/cli/Cargo.toml", "crates/cli/src/main.rs"]);
   });
@@ -253,6 +254,35 @@ describe("rust provider: recorded cargo metadata for core ← api ← cli (AC 1)
   });
 });
 
+describe("rust provider: package specs that cannot be ambiguous (AC 1)", () => {
+  test("a member sharing its name with a crates.io package is selected as name@version", async () => {
+    const model = await affectedFor(
+      SAME_NAME_METADATA,
+      [{ path: "crates/static_assertions/src/lib.rs", status: "M" }],
+      {
+        files: [
+          "Cargo.lock",
+          "Cargo.toml",
+          "crates/app/Cargo.toml",
+          "crates/app/src/lib.rs",
+          "crates/static_assertions/Cargo.toml",
+          "crates/static_assertions/src/lib.rs",
+        ],
+      },
+    );
+
+    expect(model.mode).toBe("affected");
+    expect(model.targets.map((target) => [target.id, target.commands.test, target.commands.typecheck])).toEqual([
+      ["rust:app", ["cargo", "test", "-p", "app@0.1.0"], ["cargo", "check", "-p", "app@0.1.0", "--all-targets"]],
+      [
+        "rust:static_assertions",
+        ["cargo", "test", "-p", "static_assertions@0.1.0"],
+        ["cargo", "check", "-p", "static_assertions@0.1.0", "--all-targets"],
+      ],
+    ]);
+  });
+});
+
 describe("rust provider: dev and build dependency edges (AC 2)", () => {
   test("a dev-dependency edge counts: a testkit change selects its dev dependents api and cli", async () => {
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/testkit/src/lib.rs", status: "M" }]);
@@ -261,15 +291,15 @@ describe("rust provider: dev and build dependency edges (AC 2)", () => {
     expect(model.targets.map((target) => [target.id, target.commands.test, target.reasons])).toEqual([
       [
         "rust:api",
-        ["cargo", "test", "-p", "api"],
+        ["cargo", "test", "-p", "api@0.1.0"],
         ["crates/testkit/src/lib.rs → rust:testkit → rust:api [dev] (reverse-dependency)"],
       ],
       [
         "rust:cli",
-        ["cargo", "test", "-p", "cli"],
+        ["cargo", "test", "-p", "cli@0.1.0"],
         ["crates/testkit/src/lib.rs → rust:testkit → rust:cli [dev] (reverse-dependency)"],
       ],
-      ["rust:testkit", ["cargo", "test", "-p", "testkit"], ["crates/testkit/src/lib.rs → rust:testkit (crate)"]],
+      ["rust:testkit", ["cargo", "test", "-p", "testkit@0.1.0"], ["crates/testkit/src/lib.rs → rust:testkit (crate)"]],
     ]);
   });
 
@@ -278,8 +308,8 @@ describe("rust provider: dev and build dependency edges (AC 2)", () => {
 
     expect(model.mode).toBe("affected");
     expect(testSelection(model)).toEqual({
-      "rust:cli": ["cargo", "test", "-p", "cli"],
-      "rust:codegen": ["cargo", "test", "-p", "codegen"],
+      "rust:cli": ["cargo", "test", "-p", "cli@0.1.0"],
+      "rust:codegen": ["cargo", "test", "-p", "codegen@0.1.0"],
     });
     expect(model.targets.map((target) => target.reasons)).toEqual([
       ["crates/codegen/src/lib.rs → rust:codegen → rust:cli [build] (reverse-dependency)"],
@@ -338,9 +368,9 @@ describe("rust provider: complete-crate typecheck from the same package graph (A
 
     expect(model.mode).toBe("affected");
     expect(Object.fromEntries(model.targets.map((target) => [target.id, target.commands.typecheck]))).toEqual({
-      "rust:api": ["cargo", "check", "-p", "api", "--all-targets"],
-      "rust:cli": ["cargo", "check", "-p", "cli", "--all-targets"],
-      "rust:core": ["cargo", "check", "-p", "core", "--all-targets"],
+      "rust:api": ["cargo", "check", "-p", "api@0.1.0", "--all-targets"],
+      "rust:cli": ["cargo", "check", "-p", "cli@0.1.0", "--all-targets"],
+      "rust:core": ["cargo", "check", "-p", "core@0.1.0", "--all-targets"],
     });
     expect(model.typecheckFallback).toBeNull();
   });
