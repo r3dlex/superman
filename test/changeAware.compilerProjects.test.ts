@@ -157,7 +157,7 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
     }
 
     // A project's command is exactly `tsrs --noEmit -p|--project <config>`, alone or after `pnpm exec`: any other
-    // flag can change what the compile proves. tsrs 0.20.1 (probe-g13): app, composite with no reference, imports
+    // flag can change what the compile proves. tsrs 0.20.1, with app composite and no reference importing
     // core's source by relative path; `tsrs --noEmit -p packages/app/tsconfig.json` fails with TS6307, while
     // `tsrs --noEmit --composite false -p packages/app/tsconfig.json` exits 0
     const util = "packages/util/tsconfig.json";
@@ -541,7 +541,7 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
   });
 
   test("a workspace package linked into any node_modules a declared project resolves through is an edge with no reference and no TS6307, so the full typecheck runs", async () => {
-    // tsrs 0.20.1 (probe-g13): app, composite with no reference, imports `@p/core`, a link to packages/core whose
+    // tsrs 0.20.1, with app composite and no reference importing `@p/core`, a link to packages/core whose
     // `types` is src/index.ts; `tsrs --noEmit -p packages/app/tsconfig.json` type-checks core's source and fails
     // with TS2345, never TS6307. Read: the root's node_modules and each one up a declared project's root, every
     // package entry, scoped ones included
