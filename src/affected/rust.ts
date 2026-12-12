@@ -285,7 +285,10 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
         reasons: [...reasons],
         commands: {
           test: ["cargo", "test", "-p", crate.spec, ...testGate.flags],
-          typecheck: ["cargo", "check", "-p", crate.spec, ...checkGate.flags],
+          // A per-crate check stands in only for a check gate it can reproduce.
+          ...(checkGate.problems.length > 0
+            ? {}
+            : { typecheck: ["cargo", "check", "-p", crate.spec, ...checkGate.flags] }),
         },
       },
     ];
