@@ -1,0 +1,106 @@
+# Comment-policy decisions — to-spec input
+
+**Date:** 2026-12-12. **Source:** André's request that superman's code carry "as little comments as possible moving forward", then `grill-with-docs` (`grilling` + `domain-modeling`) rounds answered in popups.
+**Status:** decisions, not implementation. `spec.md` and the tickets will carry them; this record keeps the questions and the answers as André chose them.
+
+## The request
+
+André's reasons, in his order:
+
+1. Code should be the best documentation for agents to rely on.
+2. A comment usually identifies a workaround.
+3. Comments inflate the codebase without adding value.
+4. Comments can grow out of sync with the code.
+5. Some comments should be ADRs.
+6. A linter should ensure that only named files may carry comments, for every supported language and above all for this repository.
+7. Some code should move to meaningful naming and patterns in unit, integration and end-to-end tests.
+8. Most comments that carry meaning should be part of `GLOSSARY.md`.
+
+"n:n testing" in the request is read as end-to-end testing.
+
+## Measurement
+
+Taken on `main` at `13951e6` with `@babel/parser` 8.0.8 over every tracked `*.ts` and `*.mjs` file. A comment is one comment token; a logical comment merges adjacent `//` lines.
+
+| Area | Files | Lines | Prose comments | Comment lines | Share of lines |
+|---|---|---|---|---|---|
+| `src/` | 105 | 40,609 | 689 (441 JSDoc) | 1,300 | 3.2% |
+| `test/` | 99 | 98,574 | 1,933 | 2,035 | 2.1% |
+| `.superman/deno-bootstrap/` code | 14 | 9,363 | 887 | 1,483 | 15.8% |
+| `.superman/deno-bootstrap/` tests | 25 | 16,650 | 833 | 1,054 | 6.3% |
+| `.superman/ci/` | 8 | 5,254 | 129 | 187 | 3.6% |
+| `.archgate/` | 11 | 2,519 | 113 | 118 | 4.7% |
+| `.scratch/` | 14 | 8,955 | 162 | 215 | 2.4% |
+| **All** | **278** | **181,965** | **4,746** | **6,392** | **3.5%** |
+
+- The total includes the two root Vitest configs, which hold none. 255 of the 278 files hold at least one prose comment. 3,820 are `//` comments and 926 are JSDoc blocks; no plain `/* */` block exists.
+- The only tool directive in use is `/// <reference … />`, 12 times, 11 of them in `.archgate/`.
+- By keyword over 3,405 logical comments, a comment may match several classes: about 65% only describe what the code does, 17% state a reason, 13% cite a record (an ADR, a decision, a spec section, a ticket), 8% mention mutation testing, 2% name a workaround or a tool version.
+- Tests: 1,947 test cases in 132 files, and 1,425 of them hold no comment. 247 cases hold three or more and together carry 1,580 of the 1,940 comments inside test bodies; 40 cases hold ten or more. The largest case is 1,278 lines with 80 assertions and 41 comments (`test/gate.ciParity.test.ts:5700`).
+- YAML: `.github/workflows/ci.yml` holds 55 full-line comments and about 8 trailing ones. No other tracked YAML file and no JSON file holds one.
+
+## Round 1
+
+| # | Question | André's answer | Effect |
+|---|---|---|---|
+| C1 | Does the ban cover every prose comment in source and test files, JSDoc included? | "All prose, JSDoc too (Recommended)" | `//`, `/* */` and `/** */` are all prose comments, in tests as in source. Only a closed list of tool directives survives |
+| C2 | How are the existing comments handled when the rule lands? | "Ratchet, then burn down (Recommended)" | Each file's prose-comment count is recorded. A file's count may fall or hold, and a new file starts at zero. Refactor tickets then remove comments area by area |
+| C3 | Where does a workaround's explanation go? | "ADR per workaround" | An ADR, not a pinning test with a name alone (the recommendation) and not an exempt adapter file. C9 sets its grain |
+| C4 | What starts outside the rule? | "Fixtures and generated only (Recommended)" | Whole files named in protected policy and changed only in spec-kind PRs. Authored source has no exemption and no inline escape marker (ADR 0004) |
+
+## Round 2
+
+| # | Question | André's answer | Effect |
+|---|---|---|---|
+| C5 | How granular are workaround ADRs? | "One ADR per pinned tool (Recommended)" | Superseded by C9 the same day |
+| C6 | What links code to its governing record once a comment that only cited it is gone? | "Record cites the code (Recommended)" | The ADR, decision or ticket names the path it governs, and a check can verify that the path exists. Code never points at a record |
+| C7 | Does the rule cover config formats from the start? | "Include YAML now" | YAML follows the same rule and the same ratchet as TypeScript and JavaScript from the first ticket. The recommendation was source languages only |
+
+## Round 3
+
+| # | Question | André's answer | Effect |
+|---|---|---|---|
+| C8 | Where does this work live in the tracker? | "Its own spec (Recommended)" | `.scratch/comment-policy/` with tickets from `01`, on `spec/comment-policy` |
+| C9 | What did "grouping at the ADR level … by file or folder" mean? | "Workaround ADRs per file or folder" | A workaround ADR is written for one file or folder and collects every workaround handled there, whichever tool causes it. It replaces C5. Each entry names its tool and version, so a pin bump can find it by search |
+| C10 | What replaces the comment labels in multi-scenario test cases? | "One behavior per case (Recommended)" | Each scenario becomes its own `test` or a named `test.each` row. A title states subject, condition and outcome, never the process that produced the test (a review round, a mutant campaign, an AC number). The split happens during burn-down |
+| C11 | What is the agent-facing instruction? | "Overall the instruction(s) should be to not generate comment(s) in code in general." | One general, language-neutral instruction, given beside the destinations a meaning moves to. Its wording and home are open |
+
+## Round 4 (after the gate map)
+
+Facts first, each checked at `13951e6`:
+
+- A pull-request change that adds no line enters no G6 scope (`src/gates/stageMutation.ts:1809`), so a deletion-only comment removal measures nothing.
+- `.superman/ci/mutation-dispositions.json` binds each disposition to its file's sha256 and to the sha256 of the enclosing function's source (`src/gates/mutation.ts:284-299`, `src/gates/mutationScope.ts:384-405`). Removing a comment reopens the dispositions of that file; 65 of the 88 are already stale.
+- `quality.ts` and `replay.ts` under `.superman/deno-bootstrap/` are hashed into `qualityInputsHash` (`src/gates/stageMutation.ts:261-262`), so changing either forces a Gate 1 mutation-baseline refresh.
+- A spec-kind PR may not change `src/**` or `test/**`, and a ticket PR may not change a protected path (`src/gates/pathPolicy.ts:380-385,424-432`). An area's ADRs and glossary terms therefore land in a spec-kind PR before the ticket PRs that remove its comments.
+- Archgate 0.61.0 reports an informational finding without failing `check --strict`, fails it on a warning, blocks a rule file that imports another module, and refuses a rule file without the triple-slash reference directive.
+- Archgate 0.61.0 accepts an ADR with `rules: false` and a `files:` scope: `check --strict` passes, and `review-context --staged` lists the ADR for a changed file inside the scope and not for one outside. A scope that matches no file also passes, so that case needs its own check.
+
+| # | Question | André's answer | Effect |
+|---|---|---|---|
+| C12 | Where do workaround ADRs live? | "Archgate ADRs, one file each (Recommended)" | `.archgate/adrs/WRK-NNN-<slug>.md` with a `files:` scope and `rules: false`, in a new `workaround` domain. Each names the comment-policy why ADR as its `Source:`, so GEN-001 holds. A check fails a scope that matches no file |
+| C13 | In which order are existing comments burned down? | "src/ first (Recommended)" | `src/` (689), then `test/` (1,933, with C10's split), then the protected paths `.archgate/`, `.superman/ci/` and `ci.yml` in spec-kind PRs |
+| C14 | How is `.superman/deno-bootstrap/` treated? | "Freeze under the ratchet (Recommended)" | Its 1,720 comments are recorded and cannot grow. No burn-down ticket targets it; they leave when its files are deleted |
+| C15 | What is the written test-file convention? | "Two tiers by suffix (Recommended)" | `<area>.<topic>.test.ts` runs in-process through an exported function. `<area>.<topic>.process.test.ts` spawns the real CLI or tool and is the end-to-end tier. A file named for its origin (`killers`, `hardening`) is renamed by behavior during burn-down |
+
+## Round 5 (after the research note)
+
+Facts come from [research.md](research.md): no supported language has a ready-made rule that bans every comment; Biome 2.6.4 cannot see comments from a plugin, and a plugin that throws there still exits 0; Archgate's own comment collector misreads regex literals and JSX; each language's own tokenizer yields an exact comment stream.
+
+| # | Question | André's answer | Effect |
+|---|---|---|---|
+| C16 | Where does the check run? | "Biome plugin", then the same hour: "create archgate now first, and then later superman gate with biome plugin complementing" | Two mechanisms, both in the spec: an Archgate rule for this repository's TypeScript, JavaScript and YAML, and a `superman` gate for adopting repositories with a Biome plugin complementing it for TypeScript and JavaScript. He added: "consider both as part of the spec and decide later on if they will be implemented together or separate and in which sequence", so the order is a `to-tickets` decision |
+| C17 | What does the rule cover where documentation is not a comment? | "What the tokenizer calls a comment (Recommended)" | One definition for every language. JSDoc, C# `///`, Rust `///` and Haddock are comments and fall under the rule. Elixir doc attributes and Python docstrings are code and stay outside it. A doctest inside a removed doc comment moves to an ordinary test |
+
+## `to-spec` seams
+
+| # | Question | André's answer | Effect |
+|---|---|---|---|
+| C18 | Do three existing seams match your expectations? | "Yes, those three (Recommended)" | The pinned Archgate process on a generated repository, for the rule. `superman gate <stage>` on a fixture repository, read through its receipt with the real pinned Biome behind it, for the gate and its plugin. `superman init` on an empty repository, for what an adopting repository receives |
+| C19 | Where does the check sit in the gate inventory? | "A new gate, G13 (Recommended)" | Its own outcome line in every receipt and its own ratchet, with one comment source per language behind it. The v0 gate table and the closed gate-id sets are amended when it is built |
+
+**Glossary.** `domain-modeling` added **Prose comment** and **Tool directive** once C1 separated what is banned from what a pinned tool reads, and **Workaround ADR** once C9 fixed its grain. **Ratchet** now names prose-comment counts. The request's "file exceptions" are written as files *outside the rule's scope*, because the glossary reserves an exemption from an applicable gate for **Waiver** and superman grants none.
+
+## Open
+
+- The wording of the agent-facing instruction (C11); the spec-kind PR proposes it.
