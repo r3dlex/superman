@@ -1414,7 +1414,8 @@ describe("tsProjects independent verification edge cases", () => {
       { "tsconfig.json": JSON.stringify({ compilerOptions: { composite: true }, references: [] }) },
       [{ path: "a.ts", tag: "changed" }],
     );
-    expect(emptyRefsRes.status).toBe("unavailable");
+    // No compiler project graph exists to verify, so the provider owns no typecheck scope for the change.
+    expect(emptyRefsRes.status).toBe("not-applicable");
     expect(emptyRefsRes.reason).toContain("single-root-project");
 
     const noCompositeRes = await evalProj(

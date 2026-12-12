@@ -17,7 +17,11 @@ type ProviderPrecision = "file" | "package" | "project";
 type ProviderConfidence = "exact" | "heuristic";
 
 type TypecheckGraphStatus = {
-  status: "verified" | "unavailable";
+  /**
+   * `not-applicable` means the provider maps files and tests but does not own typecheck scope (another provider
+   * verifies it), so it contributes no typecheck fallback reason.
+   */
+  status: "verified" | "unavailable" | "not-applicable";
   reason: string;
 };
 

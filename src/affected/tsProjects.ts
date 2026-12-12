@@ -8,7 +8,7 @@
  * ADR 0010, ADR 0016).
  */
 import { posix } from "node:path";
-import type { SupermanConfig } from "../config.ts";
+import { type SupermanConfig, typecheckArgvs } from "../config.ts";
 import { asObject, text } from "../json.ts";
 import { compareText, normalizeRepoPath, type PathTouch } from "./forceFull.ts";
 import {
@@ -32,6 +32,13 @@ export type VerifiedProjectsResult =
     }
   | {
       status: "unavailable";
+      reason: string;
+      targets: [];
+      claimed: [];
+    }
+  | {
+      /** No compiler-project graph exists to verify, so this provider owns no typecheck scope for the change. */
+      status: "not-applicable";
       reason: string;
       targets: [];
       claimed: [];
@@ -117,8 +124,11 @@ function resolveProjectArgv(projectId: string, tsconfigPath: string, config: Sup
     if (!projectArg || !matchesTsconfigTarget(projectArg, tsconfigPath)) return undefined;
     return [...match.command];
   }
-  if (!isValidTsrsArgv(config.gates.typecheck, false)) return undefined;
-  return [...config.gates.typecheck, "-p", tsconfigPath];
+  const base = typecheckArgvs(config.gates.typecheck);
+  if (base.length !== 1) return undefined;
+  const argv = base[0] as readonly string[];
+  if (!isValidTsrsArgv(argv, false)) return undefined;
+  return [...argv, "-p", tsconfigPath];
 }
 
 function hasPathEscape(pattern: string): boolean {
@@ -268,13 +278,18 @@ function failUnavailable(reason: string): VerifiedProjectsResult {
 
 function discoverReferencedProjects(
   env: TsResolutionEnv,
-): { ok: true; refs: Map<string, string[]>; concrete: string[] } | { ok: false; reason: string } {
+): { ok: true; refs: Map<string, string[]>; concrete: string[] } | { ok: false; reason: string; noProjects?: boolean } {
   const roots = [...env.tsconfigs.values()].filter(
     (cfg) => Array.isArray(cfg.raw.references) && cfg.raw.references.length > 0,
   );
   if (roots.length === 0) {
+    const malformed = [...env.tsconfigs.values()].find(
+      (cfg) => cfg.raw.references !== undefined && !Array.isArray(cfg.raw.references),
+    );
+    if (malformed) return { ok: false, reason: `malformed references array in ${malformed.path}` };
     return {
       ok: false,
+      noProjects: true,
       reason: "single-root-project or no tsconfig project references; falling back to full typecheck",
     };
   }
@@ -477,7 +492,11 @@ export function evaluateTsCompilerProjects(params: {
     return failUnavailable(`invalid TypeScript configuration: ${env.configIssues[0]}`);
   }
   const discovered = discoverReferencedProjects(env);
-  if (!discovered.ok) return failUnavailable(discovered.reason);
+  if (!discovered.ok) {
+    return discovered.noProjects
+      ? { status: "not-applicable", reason: discovered.reason, targets: [], claimed: [] }
+      : failUnavailable(discovered.reason);
+  }
 
   const built = buildConcreteProjects({
     concretePaths: discovered.concrete,

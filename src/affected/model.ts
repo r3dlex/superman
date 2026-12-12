@@ -146,9 +146,10 @@ function resolveProviderTypecheck(
   output: {
     targets: ProviderTarget[];
     claimed: string[];
-    typecheckGraph: { status: "verified" | "unavailable"; reason: string };
+    typecheckGraph: { status: "verified" | "unavailable" | "not-applicable"; reason: string };
   },
 ): { verifiedTypecheckClaimed: string[]; typecheckUnavailableReason?: string } {
+  if (output.typecheckGraph.status === "not-applicable") return { verifiedTypecheckClaimed: [] };
   if (output.typecheckGraph.status !== "verified") {
     return {
       verifiedTypecheckClaimed: [],

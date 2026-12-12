@@ -61,16 +61,29 @@ async function buildSnapshotGraph(params: {
   readBlob: (revision: string, path: string) => Promise<string | undefined>;
   baseResolvedTargets?: ReadonlyMap<string, ReadonlyMap<string, readonly string[]>>;
   deletedSet?: ReadonlySet<string>;
-}): Promise<SnapshotGraph> {
-  const { revision, files, config, readBlob, baseResolvedTargets, deletedSet } = params;
+  omitTsconfigIssues?: boolean;
+  /** Treat a snapshot whose every source read failed as absent instead of unprovable. */
+  absentWhenUnreadable?: boolean;
+}): Promise<SnapshotGraph | undefined> {
+  const {
+    revision,
+    files,
+    config,
+    readBlob,
+    baseResolvedTargets,
+    deletedSet,
+    omitTsconfigIssues,
+    absentWhenUnreadable,
+  } = params;
   const deleted = deletedSet ?? new Set<string>();
   const read = (path: string) => readBlob(revision, path);
-  const env = await buildResolutionEnv(files, read);
+  const env = await buildResolutionEnv(files, read, { omitTsconfigIssues });
   const issues: string[] = [...env.configIssues, ...env.denoIssues];
   const forward = new Map<string, Set<string>>();
   const parsedByFile = new Map<string, ParsedTsSource>();
   const resolvedSpecs = new Map<string, Map<string, string[]>>();
   const sourceFiles = files.filter((f) => isTsJsFile(f) && !isExcludedFromGraph(f, config));
+  let readable = 0;
 
   await Promise.all(
     sourceFiles.map(async (file) => {
@@ -79,6 +92,7 @@ async function buildSnapshotGraph(params: {
         issues.push(`unreadable source file: ${file}`);
         return;
       }
+      readable += 1;
       const parsed = parseTsSource(textContent, /\.[jt]sx$/iu.test(file));
       parsedByFile.set(file, parsed);
       for (const issue of parsed.issues) issues.push(formatParseIssue(file, issue.kind, issue.detail));
@@ -100,6 +114,7 @@ async function buildSnapshotGraph(params: {
     }),
   );
 
+  if (absentWhenUnreadable && sourceFiles.length > 0 && readable === 0) return undefined;
   return { env, forward, issues: [...new Set(issues)], parsedByFile, resolvedSpecs };
 }
 
@@ -255,7 +270,7 @@ async function evaluateTsAffected(input: AffectedProviderInput): Promise<Provide
       claimed: [],
       precision: "file",
       confidence: "exact",
-      typecheckGraph: { status: "unavailable", reason: "no TS/JS source or declared asset inputs changed" },
+      typecheckGraph: tsTypecheckGraph(config, "unavailable", "no TS/JS source or declared asset inputs changed"),
     };
   }
 
@@ -263,6 +278,10 @@ async function evaluateTsAffected(input: AffectedProviderInput): Promise<Provide
   const candidateSet = new Set(input.repo.candidateFiles);
   const allFiles = [...new Set([...input.repo.baseFiles, ...input.repo.candidateFiles, ...touches.map((t) => t.path)])];
 
+  const projectsOwnTypecheck = Boolean(config.affected?.typecheck.projects?.length);
+  // A deleted TS/JSON input is the one case that cannot be proved without the base snapshot, so a base revision that
+  // cannot be read at all is unproved there and absent (a shallow or unborn base) everywhere else.
+  const deletedGraphInput = [...deletedSet].some((path) => isGraphInputFile(path, config));
   const baseGraph =
     input.base !== "UNBORN"
       ? await buildSnapshotGraph({
@@ -270,6 +289,8 @@ async function evaluateTsAffected(input: AffectedProviderInput): Promise<Provide
           files: input.repo.baseFiles,
           config,
           readBlob: input.repo.readBlob,
+          omitTsconfigIssues: projectsOwnTypecheck,
+          absentWhenUnreadable: !deletedGraphInput,
         })
       : undefined;
   const candidateGraph = await buildSnapshotGraph({
@@ -279,7 +300,17 @@ async function evaluateTsAffected(input: AffectedProviderInput): Promise<Provide
     readBlob: input.repo.readBlob,
     baseResolvedTargets: baseGraph?.resolvedSpecs,
     deletedSet,
+    omitTsconfigIssues: projectsOwnTypecheck,
   });
+  if (!candidateGraph) {
+    return {
+      targets: [],
+      claimed: [],
+      precision: "file",
+      confidence: "heuristic",
+      typecheckGraph: tsTypecheckGraph(config, "unavailable", `candidate revision ${input.head} is not readable`),
+    };
+  }
 
   const { forward, reverse, nodeCount } = mergeGraphs(baseGraph, candidateGraph);
   const drafts = new Map<string, GraphDraft>();
@@ -315,24 +346,26 @@ async function evaluateTsAffected(input: AffectedProviderInput): Promise<Provide
       confidence: "heuristic",
       conservativeCoverage: false,
       forceFullReasons: allIssues,
-      typecheckGraph: { status: "unavailable", reason: allIssues[0] as string },
+      typecheckGraph: tsTypecheckGraph(config, "unavailable", allIssues[0] as string),
     };
   }
 
-  const tcResult = evaluateTsCompilerProjects({
-    env: candidateGraph.env,
-    allFiles,
-    forwardEdges: forward,
-    touches,
-    config,
-  });
-  for (const c of tcResult.claimed) claimed.add(c);
+  const tcResult = projectsOwnTypecheck
+    ? undefined
+    : evaluateTsCompilerProjects({
+        env: candidateGraph.env,
+        allFiles,
+        forwardEdges: forward,
+        touches,
+        config,
+      });
+  for (const c of tcResult?.claimed ?? []) claimed.add(c);
   return {
-    targets: [...finalizeDraftTargets(drafts), ...tcResult.targets].sort((a, b) => compareText(a.id, b.id)),
+    targets: [...finalizeDraftTargets(drafts), ...(tcResult?.targets ?? [])].sort((a, b) => compareText(a.id, b.id)),
     claimed: [...claimed].sort(compareText),
     precision: "file",
     confidence: "exact",
-    typecheckGraph: { status: tcResult.status, reason: tcResult.reason },
+    typecheckGraph: tsTypecheckGraph(config, tcResult?.status ?? "not-applicable", tcResult?.reason ?? ""),
   };
 }
 
@@ -344,6 +377,20 @@ function detectTsRepo(repo: RepoContext): boolean {
     return allFiles.some((f) => isTsJsFile(f) && !isExcludedFromGraph(f, repo.config));
   }
   return false;
+}
+
+/**
+ * This provider owns typecheck scope only when no declared compiler projects exist: with `affected.typecheck.projects`
+ * configured, the verified `projects` provider (ticket 13) owns it, and a competing fallback reason here would make
+ * that provider's receipt reasons depend on how many providers happen to be auto-detected.
+ */
+function tsTypecheckGraph(
+  config: SupermanConfig,
+  status: "verified" | "unavailable" | "not-applicable",
+  reason: string,
+): { status: "verified" | "unavailable" | "not-applicable"; reason: string } {
+  if (config.affected?.typecheck.projects?.length) return { status: "not-applicable", reason: "" };
+  return { status, reason };
 }
 
 /** Creates the built-in zero-dependency TS/JS import-graph `AffectedProvider`. */

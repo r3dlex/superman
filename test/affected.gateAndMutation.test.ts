@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -15,6 +16,14 @@ import { affectedConfig } from "./support/changeModel.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
 
 const dirs: string[] = [];
+
+/** Git's blob object id for `content`, so `ls-tree` names the content a reader would verify against the worktree. */
+function blobOid(content: string): string {
+  return createHash("sha1")
+    .update(`blob ${Buffer.byteLength(content)}\0`)
+    .update(content)
+    .digest("hex");
+}
 
 afterAll(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -146,8 +155,8 @@ function makeMockGateHost(dir: string, files: Record<string, string>, diffOut: s
       [
         ({ args }: { args: string[] }) => args[0] === "ls-tree",
         {
-          stdout: `${Object.keys(files)
-            .map((p) => `100644 blob ${head}\t${p}`)
+          stdout: `${Object.entries(files)
+            .map(([p, content]) => `100644 blob ${blobOid(content)}\t${p}`)
             .join("\0")}\0`,
         },
       ],

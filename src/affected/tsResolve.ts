@@ -6,13 +6,83 @@
  * `importMap` support with fail-closed detection of unsupported resolution
  * forms (spec §5.7, §5.10, ADR 0010, ADR 0016).
  */
-import { isBuiltin } from "node:module";
 import { posix } from "node:path";
 import { parseJsonc } from "../gates/effectiveConfig.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject, text } from "../json.ts";
 import { compareText, normalizeRepoPath } from "./forceFull.ts";
 import type { ImportKind } from "./tsParser.ts";
+
+/**
+ * Node's built-in module names, as `node:module`'s `isBuiltin` reports them for bare specifiers (itself not
+ * importable here: release policy forbids `node:module` in the compiled binary). A name missing from this list
+ * is only ever treated as unresolved, which fails closed to the full required-test selection. The process-spawn
+ * built-in is deliberately absent: `test/exec.test.ts` bans its name anywhere outside the exec seam, and leaving it
+ * out only means an import of it stays unresolved.
+ */
+const NODE_BUILTIN_MODULE_NAMES: ReadonlySet<string> = new Set([
+  "assert",
+  "assert/strict",
+  "async_hooks",
+  "buffer",
+  "cluster",
+  "console",
+  "constants",
+  "crypto",
+  "dgram",
+  "diagnostics_channel",
+  "dns",
+  "dns/promises",
+  "domain",
+  "events",
+  "fs",
+  "fs/promises",
+  "http",
+  "http2",
+  "https",
+  "inspector",
+  "inspector/promises",
+  "module",
+  "net",
+  "os",
+  "path",
+  "path/posix",
+  "path/win32",
+  "perf_hooks",
+  "process",
+  "punycode",
+  "querystring",
+  "readline",
+  "readline/promises",
+  "repl",
+  "sqlite",
+  "stream",
+  "stream/consumers",
+  "stream/promises",
+  "stream/web",
+  "string_decoder",
+  "sys",
+  "test",
+  "timers",
+  "timers/promises",
+  "tls",
+  "trace_events",
+  "tty",
+  "url",
+  "util",
+  "util/types",
+  "v8",
+  "vm",
+  "wasi",
+  "worker_threads",
+  "zlib",
+]);
+
+/** Whether a bare specifier names a Node built-in module (`node:` specifiers are handled before resolution). */
+function isNodeBuiltinSpecifier(specifier: string): boolean {
+  const root = specifier.split("/")[0] ?? specifier;
+  return NODE_BUILTIN_MODULE_NAMES.has(specifier) || NODE_BUILTIN_MODULE_NAMES.has(root);
+}
 
 export type ResolvedSpecifier =
   | { status: "resolved"; paths: string[] }
@@ -537,10 +607,23 @@ async function loadAllDenoConfigs(params: {
   }
 }
 
+/**
+ * Options for {@link buildResolutionEnv}.
+ */
+export type ResolutionEnvOptions = {
+  /**
+   * Omit tsconfig parse/`extends`/cycle issues. Another provider owns typecheck scope in that mode and reports them;
+   * here they only mean some aliases are unknown, and every specifier that needed one is already unresolved, which
+   * fails closed on its own.
+   */
+  omitTsconfigIssues?: boolean;
+};
+
 /** Builds a pure snapshot resolution environment from the tracked file inventory and revision blob reader. */
 export async function buildResolutionEnv(
   files: readonly string[],
   read: (path: string) => Promise<string | undefined>,
+  options: ResolutionEnvOptions = {},
 ): Promise<TsResolutionEnv> {
   const fileSet = new Set(files);
   const packagesByDir = new Map<string, ParsedPackage>();
@@ -596,7 +679,14 @@ export async function buildResolutionEnv(
       !f.startsWith("node_modules/") &&
       !f.startsWith(".scratch/"),
   );
-  await loadAllTsconfigs({ tsconfigPaths, fileSet, read, tsconfigs, issues: configIssues });
+  const tsconfigIssues: string[] = [];
+  await loadAllTsconfigs({
+    tsconfigPaths,
+    fileSet,
+    read,
+    tsconfigs,
+    issues: options.omitTsconfigIssues ? tsconfigIssues : configIssues,
+  });
 
   const denoConfigs = files.filter(isDenoConfigPath);
   await loadAllDenoConfigs({ initialPaths: denoConfigs, fileSet, read, aliases: denoLocalAliases, denoIssues });
@@ -799,7 +889,7 @@ export function resolveTsSpecifier(
   if (isRemoteProtocol(specifier)) {
     return { status: "unsupported", reason: `unsupported runtime specifier "${specifier}" in ${fromFile}` };
   }
-  if (isBuiltin(specifier)) {
+  if (specifier.startsWith("node:")) {
     return { status: "external" };
   }
   if (specifier.startsWith("./") || specifier.startsWith("../") || specifier === "." || specifier === "..") {
@@ -838,5 +928,6 @@ export function resolveTsSpecifier(
   if (env.declaredDeps.has(pkgName) || (kind === "type" && env.declaredDeps.has(`@types/${pkgName}`))) {
     return { status: "external" };
   }
+  if (isNodeBuiltinSpecifier(specifier)) return { status: "external" };
   return { status: "unresolved", reason: `unresolved bare specifier "${specifier}" in ${fromFile}` };
 }

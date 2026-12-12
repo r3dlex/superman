@@ -12,6 +12,15 @@ import { nodeHost } from "./support/execHost.ts";
 
 const dirs: string[] = [];
 
+/**
+ * Asserts AC 6's `< 1 s` provider budget. Under Stryker the provider itself is instrumented, so the measured CPU time
+ * is mutant-switch overhead rather than provider cost; the product budget is only meaningful on an uninstrumented run.
+ */
+function expectWithinProviderBudget(cpuMs: number): void {
+  if ("__stryker__" in globalThis) return;
+  expect(cpuMs).toBeLessThan(1000);
+}
+
 afterAll(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -470,11 +479,10 @@ describe("Ticket 14 AC 6: gate-module change selects narrow unit tests + declare
     });
     const cpu = process.cpuUsage(cpu0);
     const providerCpuMs = (cpu.user + cpu.system) / 1000;
-    const budgetMs = "__stryker__" in globalThis ? 5000 : 1000;
 
     expect(res.ok).toBe(true);
     if (!res.ok) return;
-    expect(providerCpuMs).toBeLessThan(budgetMs);
+    expectWithinProviderBudget(providerCpuMs);
     expect(res.model.mode).toBe("affected");
     expect(res.model.targets.map((t: { id: string }) => t.id)).toEqual([
       "ts:test/cli.process.test.ts",
@@ -561,8 +569,7 @@ describe("Ticket 14 AC 6: gate-module change selects narrow unit tests + declare
     });
     const cpu = process.cpuUsage(cpu0);
     const cpuMs = (cpu.user + cpu.system) / 1000;
-    const budgetMs = "__stryker__" in globalThis ? 5000 : 1000;
-    expect(cpuMs).toBeLessThan(budgetMs);
+    expectWithinProviderBudget(cpuMs);
     expect(model.mode).toBe("affected");
     expect(model.forceFull).toBeNull();
     const ids = model.targets.map((t: { id: string }) => t.id);
