@@ -128,12 +128,16 @@ const PLAIN_LITERAL = /^"([^"\\]*)"$/u;
  * so it forces full selection. The scan is textual: a comment or string that
  * looks like one also counts, which only over-selects.
  */
-function hiddenInputs(file: string, crateDir: string, source: string): string[] {
+function hiddenInputs(file: string, owner: Crate, crates: readonly Crate[], source: string): string[] {
   return [...source.matchAll(SOURCE_INPUT)]
     .map((match) => (match[1] as string).trim())
     .filter((arg) => {
       const literal = PLAIN_LITERAL.exec(arg)?.[1];
-      return literal === undefined || !posix.resolve("/", posix.dirname(file), literal).startsWith(`/${crateDir}/`);
+      // Inside means owned by the same crate, so a nested member's directory is outside its parent.
+      return (
+        literal === undefined ||
+        ownerOf(posix.relative("/", posix.resolve("/", posix.dirname(file), literal)), crates) !== owner
+      );
     });
 }
 
@@ -147,7 +151,7 @@ async function hiddenInputRefusals(input: AffectedProviderInput, crates: readonl
     if (!owner) continue;
     const source = await input.repo.readBlob(revision, file);
     if (source === undefined) throw new Error(`cannot read ${file} to scan its inputs`);
-    for (const arg of hiddenInputs(file, owner.dir, source)) {
+    for (const arg of hiddenInputs(file, owner, crates, source)) {
       refusals.push({ file, reason: `${file} reads ${arg}, which is not a literal path inside crate ${owner.name}` });
     }
   }
