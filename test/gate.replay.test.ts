@@ -941,7 +941,8 @@ async function replayWithTypecheck(
   ]);
   const config = makeConfig();
   if (options.typecheck) (config.gates as { typecheck: unknown }).typecheck = options.typecheck;
-  const result = await runBehaviorReplay({
+  // A replay that throws is a failed result, so an assertion, not the error, reports it
+  const result: Awaited<ReturnType<typeof runBehaviorReplay>> = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
     candidateSha: CANDIDATE,
@@ -955,7 +956,7 @@ async function replayWithTypecheck(
         [testFile, regular],
       ]),
     host,
-  });
+  }).catch((error: unknown) => ({ ok: false, reason: String(error) }));
   return { result, tsrs: calls.filter((call) => call.args.includes("tsrs")) };
 }
 

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { run } from "../../src/cli.ts";
@@ -84,6 +84,12 @@ export type GateRun = {
   recorded: string[];
 };
 
+/** The run's receipt; a gate that stops before writing one leaves none, so the code and stderr assertions report why. */
+function readReceipt(cwd: string): GateRun["receipt"] {
+  const path = join(cwd, ".superman-ci/receipt.json");
+  return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : { results: [] };
+}
+
 /** Runs `superman gate <args>` through the real host, recording every spawned argv. */
 export async function runGate(
   repo: GateRepo,
@@ -96,8 +102,7 @@ export async function runGate(
     host: nodeHost(recorded),
     env: cleanAffectedEnv(env),
   });
-  const receipt = JSON.parse(readFileSync(join(repo.cwd, ".superman-ci/receipt.json"), "utf8"));
-  return { code: res.code, stdout: res.stdout, stderr: res.stderr, receipt, recorded };
+  return { code: res.code, stdout: res.stdout, stderr: res.stderr, receipt: readReceipt(repo.cwd), recorded };
 }
 
 /**
@@ -123,8 +128,7 @@ export async function runAffectedEntry(
     ...extra,
   };
   const res = await runStageGate(options);
-  const receipt = JSON.parse(readFileSync(join(repo.cwd, ".superman-ci/receipt.json"), "utf8"));
-  return { code: res.code, stdout: res.stdout, stderr: res.stderr, receipt, recorded };
+  return { code: res.code, stdout: res.stdout, stderr: res.stderr, receipt: readReceipt(repo.cwd), recorded };
 }
 
 /** The `evidence.scope` a gate result recorded. */
