@@ -139,12 +139,16 @@ An authorized exemption that permits a merge without satisfying its applicable g
 _Avoid_: override, gate exception, bypass
 
 **Prose comment**:
-Whatever a language's own tokenizer calls a comment, documentation comments included, unless it is a tool directive. Its meaning belongs in a name, a test, this glossary or an ADR.
+Whatever a language's own tokenizer calls a comment, documentation comments included, unless it is a tool directive.
 _Avoid_: comment (it also covers a tool directive), doc comment, docstring, note
 
 **Tool directive**:
-A comment-shaped line that a pinned tool reads and acts on, such as a type-reference line. An inline suppression is a waiver, never a tool directive.
+A comment that a pinned tool reads and acts on and that protected policy lists, valid only at the position its tool reads it. An inline suppression is a waiver, never a tool directive.
 _Avoid_: pragma, magic comment, annotation
+
+**Comment source**:
+The language-specific tool that reads the comments of one declared language scope for the prose-comment gate.
+_Avoid_: comment provider (a provider selects affected targets), comment parser
 
 ### Governed knowledge
 
@@ -263,11 +267,11 @@ A decision record preserving the trade-offs and rationale, whether or not mechan
 _Avoid_: design note
 
 **Archgate ADR**:
-The enforceable companion to a why ADR, linking its decision to mechanically checkable rules.
+The companion to a why ADR in Archgate's format, linking the why ADR's decision to mechanically checkable rules or, as a workaround ADR, to the files it explains.
 _Avoid_: rule doc, policy file
 
 **Workaround ADR**:
-A decision record, scoped to one file or folder, that explains the code there compensating for tools superman does not control.
+An Archgate ADR with a scope of one file or folder and no rule of its own, explaining the code there that compensates for tools superman does not control.
 _Avoid_: hack note, quirk list, TODO
 
 **Overlay**:
