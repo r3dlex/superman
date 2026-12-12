@@ -601,6 +601,71 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
     expect(typecheckArgvs(external)).toEqual([tsrs("util")]);
   });
 
+  test("a local package any lockfile or package.json declares may be linked or copied at any depth of node_modules, so the full typecheck runs", async () => {
+    // tsrs 0.20.1, pnpm store peer link node_modules/.pnpm/ext@1.0.0/node_modules/@p/core -> packages/core, with
+    // packages/app/node_modules/ext -> the store's ext, whose index.d.ts imports @p/core: app, composite with no
+    // reference, calls ext's twice("2"); `tsrs --noEmit -p packages/app/tsconfig.json` fails with TS2345, never
+    // TS6307, and `tsrs --noEmit -p packages/core/tsconfig.json` exits 0. The store is not walked: the declaration is read
+    const root = mkdtempSync(join(tmpdir(), "superman-compiler-store-"));
+    workingTrees.push(root);
+    for (const dir of ["packages/core/src", "packages/util/src", "packages/app/src"]) {
+      mkdirSync(join(root, dir), { recursive: true });
+    }
+    const store = "node_modules/.pnpm/ext@1.0.0/node_modules";
+    mkdirSync(join(root, store, "ext"), { recursive: true });
+    mkdirSync(join(root, store, "@p"), { recursive: true });
+    symlinkSync("../../../../../packages/core", join(root, store, "@p/core"));
+    mkdirSync(join(root, "packages/app/node_modules"), { recursive: true });
+    symlinkSync(`../../../${store}/ext`, join(root, "packages/app/node_modules/ext"));
+    const declaring = (files: Record<string, string>) =>
+      modelFor("packages/util/src/u.ts", files, PROJECTS, LIST, root);
+    const local = (path: string, marker: string) =>
+      `${GLOB_UNAVAILABLE}; ${path} declares a local package (${marker}): a compiler project can resolve it by package name through a link or copy at any depth of node_modules, with no project reference and no TS6307, so an undeclared project edge is not proven absent`;
+
+    for (const [path, text, marker] of [
+      [
+        "pnpm-lock.yaml",
+        "importers:\n  packages/app:\n    dependencies:\n      ext:\n        version: 1.0.0(@p/core@link:packages/core)\n",
+        "link:",
+      ],
+      [
+        "packages/app/pnpm-lock.yaml",
+        "dependencies:\n  '@p/core':\n    specifier: workspace:*\n    version: link:../core\n",
+        "link:",
+      ],
+      [
+        "package-lock.json",
+        '{"packages":{"node_modules/@p/core":{"resolved":"packages/core","link": true}}}\n',
+        '"link": true',
+      ],
+      ["npm-shrinkwrap.json", '{"packages":{"node_modules/@p/core":{"link":true}}}\n', '"link":true'],
+      ["yarn.lock", '"@p/core@workspace:packages/core":\n  version: 0.0.0-use.local\n', "workspace:"],
+      ["bun.lock", '{"workspaces":{"packages/app":{"dependencies":{"@p/core":"workspace:*"}}}}\n', "workspace:"],
+      ["packages/app/package.json", '{"dependencies":{"@p/core":"file:../core"}}\n', "file:"],
+      ["packages/web/package.json", '{"dependenciesMeta":{"@p/core":{"injected":true}}}\n', "injected"],
+    ]) {
+      const model = await declaring({ [path]: text });
+      expect(typecheckArgvs(model), path).toEqual([]);
+      expect(model.typecheckFallback?.reason, path).toBe(local(path, marker));
+    }
+
+    const unreadable = await declaring({ "yarn.lock": undefined as unknown as string });
+    expect(typecheckArgvs(unreadable)).toEqual([]);
+    expect(unreadable.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; cannot read yarn.lock, so no local package dependency is proven absent`,
+    );
+
+    // A lockfile or package.json declaring only registry packages proves no link, and a marker in any other file is no declaration
+    const registryOnly = await declaring({
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      "packages/util/package.json": '{"name":"@p/util","dependencies":{"left-pad":"^1.0.0"}}\n',
+      "packages/util/src/u.ts": 'export const u = "workspace:*";\n',
+      "packages/util/my-package.json": '{"dependencies":{"@p/core":"link:../core"}}\n',
+    });
+    expect(registryOnly.typecheckFallback).toBeNull();
+    expect(typecheckArgvs(registryOnly)).toEqual([tsrs("util")]);
+  });
+
   test("two projects naming the same tsconfig make its references ambiguous, so the full typecheck runs", async () => {
     const model = await modelFor("packages/util/src/u.ts", {}, [
       ...PROJECTS,
