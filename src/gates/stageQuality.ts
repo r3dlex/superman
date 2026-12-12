@@ -60,6 +60,7 @@ import {
   runG11Trivy,
   runG12Wiki,
 } from "./directGates.ts";
+import { type ExecutionProfile, loadExecutionProfiles, matchExecutionProfile } from "./executionProfiles.ts";
 import {
   type CachedPassLookup,
   type G2Scopes,
@@ -1213,6 +1214,7 @@ export function buildExecutionIdentity(
   evaluatedSha: string,
   leg: string,
   env: Record<string, string | undefined>,
+  profiles?: readonly ExecutionProfile[],
 ): Record<string, unknown> {
   const rawRunId = env.GITHUB_RUN_ID ?? "local";
   const parsedRunId = /^[1-9]\d*$/u.test(rawRunId) ? Number(rawRunId) : undefined;
@@ -1244,6 +1246,37 @@ export function buildExecutionIdentity(
     if (val) optional[key] = val;
   }
   const osPlatform = process.platform === "darwin" ? "macos" : process.platform;
+  const isCi = Number.isSafeInteger(numericRunId);
+  if (isCi) {
+    // The workflow's token is read-only (`permissions: contents: read`), and no step
+    // persists credentials or reads privileged secrets; the CI receipt declares that.
+    optional.access = { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false };
+  }
+  // Stamp the reviewed execution-profile identity when this CI receipt's job/runner match a
+  // declared profile; absent or mismatched, the fields stay out and merge-ready fails closed.
+  const jobName = trimmedNonEmpty(env.SUPERMAN_JOB) ?? trimmedNonEmpty(env.GITHUB_JOB);
+  const runnerName = trimmedNonEmpty(env.RUNNER_NAME);
+  const matched = profiles ? matchExecutionProfile(profiles, jobName, runnerName) : undefined;
+  if (matched && isCi) {
+    optional.profileId = matched.id;
+    optional.profileHash = matched.profileHash;
+    optional.trustProfile = matched.trustProfile;
+    optional.environmentKind = matched.environmentKind;
+    optional.runnerGroup = matched.runnerGroup;
+    optional.runsOn = matched.runsOn;
+    // Profile-declared (operator-evidence) runner/group identity; merge-ready cross-checks
+    // these against the forge jobs API, so a re-registered runner fails closed until the
+    // operator refreshes the profile.
+    const approvedRunner = matched.approvedRunners.find((runner) => runner.name === runnerName);
+    if (approvedRunner) optional.runnerId = approvedRunner.id;
+    optional.runnerGroupId = matched.runnerGroupId;
+    if (matched.environmentKind === "existing-native" && matched.nativeInventory) {
+      optional.nativeInventory = matched.nativeInventory;
+    } else {
+      optional.imageDigest = matched.imageDigest;
+      optional.imageProvenance = matched.imageProvenance;
+    }
+  }
   return {
     stage: `gate.${stage}`,
     runId: numericRunId ?? rawRunId,
@@ -1687,7 +1720,13 @@ function buildStageMeta(options: StageQualityOptions, env: Record<string, string
     stage: options.stage,
     leg,
     scoped: Boolean(options.gate),
-    executionIdentity: buildExecutionIdentity(options.stage, options.evaluatedSha, leg, env),
+    executionIdentity: buildExecutionIdentity(
+      options.stage,
+      options.evaluatedSha,
+      leg,
+      env,
+      loadExecutionProfiles(options.root),
+    ),
     runtimeIdentity: buildRuntimeIdentity(),
     hbmCtx: {
       baseSha: options.baseSha,
