@@ -698,18 +698,26 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
       ["packages/util/src/deep/er/u2.ts", "../../../../core/src/a.ts"],
       ["packages/core/notes", outside],
       ["packages/core/gone", "missing"],
+      ["packages/app/src/node_modules/x", outside],
     ]) {
       const model = await linkedTree([[link, target]]);
       expect(typecheckArgvs(model), link).toEqual([]);
       expect(model.typecheckFallback?.reason, link).toBe(followed(link));
     }
 
-    const unwalked = await linkedTree([
-      ["packages/app/node_modules/ext", outside],
-      ["packages/core/.git/hooks/pre-commit", outside],
-    ]);
-    expect(unwalked.typecheckFallback).toBeNull();
-    expect(typecheckArgvs(unwalked)).toEqual([tsrs("util")]);
+    // The node_modules right under a walked root is read for package links instead, even when it is itself a
+    // symlink (a lane worktree's is), and the .git there holds no source; a node_modules deeper down is walked
+    for (const links of [
+      [
+        ["packages/app/node_modules/ext", outside],
+        ["packages/core/.git/hooks/pre-commit", outside],
+      ],
+      [["packages/app/node_modules", outside]],
+    ] as [string, string][][]) {
+      const unwalked = await linkedTree(links);
+      expect(unwalked.typecheckFallback, links[0]?.[0]).toBeNull();
+      expect(typecheckArgvs(unwalked)).toEqual([tsrs("util")]);
+    }
 
     // A project root that cannot be listed (a name over the file system's limit) proves no symlink absent
     const long = "d".repeat(300);

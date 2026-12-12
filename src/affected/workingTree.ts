@@ -32,7 +32,10 @@ const PACKAGE_DECLARATIONS = [
  */
 const LOCAL_PACKAGE_MARKERS = ["link:", "file:", "workspace:", '"link": true', '"link":true', "injected"];
 
-/** Directories under a project root that are not walked for symlinks: package links are read on their own. */
+/**
+ * What right under a walked directory is not walked for symlinks: its node_modules, read for package links instead
+ * (even when it is itself a symlink, as a lane worktree's is), and its .git, which holds no source.
+ */
 const UNWALKED = ["node_modules", ".git"];
 
 /**
@@ -65,20 +68,22 @@ export function workingTreeEntries(root: string, dirs: readonly string[]): Found
  * A symlink under a declared project's root (`projectRoots`, from the repository root) lets the compiler read what
  * it links to as the project's own file, with no project reference and no TS6307: with packages/app/src/linked ->
  * ../../core/src, `tsrs --noEmit -p packages/app/tsconfig.json` (tsrs 0.20.1) type-checks core's source through it
- * (TS2345). So any symlink there, file or directory, dangling or not, refuses narrowing. A Set visits each
- * directory once.
+ * (TS2345). So any symlink there, file or directory, dangling or not, refuses narrowing. Every other entry is
+ * walked in turn (a file lists nothing), and a Set visits each once.
  */
 export function symlinkRefusal(projectRoots: readonly string[], root: string): Refusal {
+  const unwalked = new Set(projectRoots.flatMap((dir) => UNWALKED.map((name) => posix.join(dir, name))));
   const pending = new Set(projectRoots);
   for (const dir of pending) {
     const listed = listDirectory(root, dir);
     if (!listed.ok) return `${listed.reason}, so no symlink under a compiler project's root is proven absent`;
     for (const entry of listed.value) {
       const path = posix.join(dir, entry.name);
+      if (unwalked.has(path)) continue;
       if (entry.isSymbolicLink()) {
         return `${path} is a symlink under a compiler project's root: the compiler reads what it links to with no project reference and no TS6307, so an undeclared project edge is not proven absent`;
       }
-      if (entry.isDirectory() && !UNWALKED.includes(entry.name)) pending.add(path);
+      pending.add(path);
     }
   }
   return undefined;
