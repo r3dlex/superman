@@ -23,7 +23,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
-import type { TypecheckCommands } from "../config.ts";
+import type { CommentsGateConfig, TypecheckCommands } from "../config.ts";
 import {
   type ExecHost,
   exec,
@@ -42,6 +42,8 @@ import {
   type ReceiptResult,
   type ReceiptResultInput,
 } from "../receipt.ts";
+import { isRepoRelativePath } from "./commentBaselines.ts";
+import { evaluateCommentTree, isCommentGateEnabled, resolveCommentBaselinePath } from "./commentGate.ts";
 import {
   type CoverageInventoryPolicy,
   type CoverageMetricTotals,
@@ -126,6 +128,7 @@ export type StageQualityOptions = {
   /** The configured full typecheck (`gates.typecheck`) as its commands; without one, the default typecheck runs. */
   typecheck?: TypecheckCommands;
   testArgv?: readonly string[];
+  commentsConfig?: CommentsGateConfig;
   affectedModel?: AffectedReceiptBlock;
   host?: ExecHost;
   env?: Record<string, string | undefined>;
@@ -1182,6 +1185,14 @@ const PLANNED_HANDLERS: { [G in keyof GateScopePlan]: PlannedHandler<GateScopePl
   G10: async (d) => enforceDeclaredOutcome(await runG10Biome(buildDirectCtx(d)), d),
   G11: async (d) => enforceDeclaredOutcome(await runG11Trivy(buildDirectCtx(d)), d),
   G12: (d) => enforceDeclaredOutcome(runG12Wiki(buildDirectCtx(d)), d),
+  G13: (d) =>
+    evaluateCommentTree({
+      commentsConfig: d.options.commentsConfig,
+      root: d.options.root,
+      scanRoot: d.scanRoot,
+      sha: d.options.evaluatedSha,
+      gitTarget: d.gitTarget,
+    }),
 };
 
 function isPlannedGate(gate: string): gate is keyof GateScopePlan {
@@ -1725,6 +1736,18 @@ function buildStageMeta(options: StageQualityOptions, env: Record<string, string
   };
 }
 
+function selectStageGates(options: StageQualityOptions, stageGates: readonly string[]): string[] {
+  if (options.gate) return [options.gate];
+  const addComments = isCommentGateEnabled(options.commentsConfig) && !stageGates.includes("G13");
+  return addComments ? [...stageGates, "G13"] : [...stageGates];
+}
+
+function stagePolicyInputs(options: StageQualityOptions, policyInputs: readonly string[]): string[] {
+  const baselinePath = resolveCommentBaselinePath(options.commentsConfig);
+  const watchBaseline = isCommentGateEnabled(options.commentsConfig) && isRepoRelativePath(baselinePath);
+  return watchBaseline ? [...policyInputs, baselinePath] : [...policyInputs];
+}
+
 async function executePreparedStage(params: {
   options: StageQualityOptions;
   scanRoot: string;
@@ -1741,12 +1764,13 @@ async function executePreparedStage(params: {
   const preparedMeta: StageMeta = { ...meta, runtimeIdentity: buildRuntimeIdentity({ scanRoot, nodeHost }) };
   const preflight = preflightSnapshotPolicy(scanRoot, options, env, preparedMeta);
   if (!preflight.ok) return preflight.outcome;
+  const policyInputs = stagePolicyInputs(options, preflight.policy.policyInputs);
   const readBaseBlob = async (path: string) => {
     const res = await gitOut(options.root, ["show", `${options.baseSha}:${path}`], gitTarget);
     return res.ok ? res.stdout : undefined;
   };
   const [beforeStatus, baseRatchet, pnpmVersion] = await Promise.all([
-    captureStatusSnapshot(options.root, integrityScope, preflight.policy.policyInputs, gitTarget),
+    captureStatusSnapshot(options.root, integrityScope, policyInputs, gitTarget),
     readBaseRatchet(trees.baseFiles, readBaseBlob),
     probePnpmVersion(scanRoot, env, options.host, preflight.policy.tools),
   ]);
@@ -1759,7 +1783,7 @@ async function executePreparedStage(params: {
       preparedMeta,
     );
   }
-  const selected = options.gate ? [options.gate] : preflight.policy.stageGates[options.stage];
+  const selected = selectStageGates(options, preflight.policy.stageGates[options.stage]);
   const d: GateDispatchContext = {
     options,
     policy: preflight.policy,
@@ -1788,12 +1812,7 @@ async function executePreparedStage(params: {
     tempDirs,
   };
   const results = await runSelectedGates(selected, d);
-  const afterStatus = await captureStatusSnapshot(
-    options.root,
-    integrityScope,
-    preflight.policy.policyInputs,
-    gitTarget,
-  );
+  const afterStatus = await captureStatusSnapshot(options.root, integrityScope, policyInputs, gitTarget);
   const inputIntegrity = evaluateIntegrityRecord(integrityScope, beforeStatus, afterStatus);
   return finalizeStageOutcome({ selected, results, inputIntegrity, nodeHost, pnpmVersion }, d, preparedMeta);
 }

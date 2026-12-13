@@ -56,7 +56,7 @@ export type G11DelegationResolution =
   | { ok: false; kind: "policy-refusal"; reason: string };
 
 const REQUIRED_FULL_GATES = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"] as const;
-const VALID_GATE = /^G(?:[1-9]|1[0-2])$/u;
+const VALID_GATE = /^G(?:[1-9]|1[0-3])$/u;
 
 function evaluateDeferredStatus(observation: GateObservation, stage: PolicyStage): GateStatusVerdict {
   if (stage !== "ci") {

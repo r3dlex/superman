@@ -4,7 +4,7 @@
 
 **Blocked by:** spec/comment-policy-archgate-rule, spec/superman-v0-comment-gate
 
-**Status:** blocked
+**Status:** resolved
 
 **Kind:** behavior
 

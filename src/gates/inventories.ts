@@ -29,7 +29,7 @@ const DISPOSITIONS_PATH = ".superman/ci/mutation-dispositions.json";
 const COVERAGE_PATH = ".superman/ci/coverage.json";
 const BIOME_PATH = "biome.json";
 
-const GATE_ID = /^G(?:[1-9]|1[0-2])$/u;
+const GATE_ID = /^G(?:[1-9]|1[0-3])$/u;
 const SHA256_HEX = /^[a-f0-9]{64}$/u;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const DISPOSITION_TEXT_FIELDS = ["behaviour", "domain", "argument", "evidence"] as const;
