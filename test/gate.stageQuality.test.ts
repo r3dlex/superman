@@ -4355,6 +4355,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     try {
       const repo = setupVirtualStage({
         changedFiles: ["src/feature.ts"],
+        diffUnifiedReply: { stdout: "@@ -2,1 +2,1 @@\n-  return a + b;\n+  return a + b + 0;\n" },
         files: {
           ".superman/ci/bootstrap.json": JSON.stringify({
             tools: { stryker: "10.1.1", typescript: "5.9.3" },
@@ -4379,7 +4380,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       });
       expect(res.code, res.stderr).toBe(0);
       const strykerCalls = repo.calls.filter((c) => c.args.includes("stryker"));
-      expect(strykerCalls).toHaveLength(2);
+      expect(strykerCalls).toHaveLength(3);
       for (const call of strykerCalls) {
         expect(dirname(call.cwd ?? "")).toBe(isolatedTmp);
         expect(call.env?.SUPERMAN_REPO_ROOT).toBe(repo.root);
