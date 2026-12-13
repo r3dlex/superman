@@ -2,7 +2,9 @@
 // prints one line; a missing Trivy is a diagnostic that keeps exit 0 but says
 // the full local pre-PR/CI is blocked. The doctor never installs, repairs,
 // widens a grant or falls back to Node, and it never prints a credential.
+import { statSync } from "node:fs";
 import { resolve } from "node:path";
+import { parseElixirVersion, supportsXrefJson } from "./affected/elixir.ts";
 import { inspectCodegraphDoctor } from "./codegraphProbe.ts";
 import { loadConfigOrFail } from "./config.ts";
 import { type ExecHost, exec } from "./exec.ts";
@@ -381,6 +383,30 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
     else {
       tools.trivy = actual;
       pass("trivy");
+    }
+  }
+
+  if (statSync(resolve(cwd, "mix.exs"), { throwIfNoEntry: false })?.isFile()) {
+    const elixir = await exec(["elixir", "--version"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
+    if (elixir.error?.code === "ENOENT") {
+      unarmed(
+        "elixir",
+        "elixir not found; Elixir affected analysis requires Elixir >= 1.19 for mix xref graph --format json",
+      );
+    } else if (elixir.error || elixir.status !== 0) {
+      fail("elixir", "elixir --version failed", true);
+    } else {
+      const parsed = parseElixirVersion(elixir.stdout);
+      if (!parsed) fail("elixir", "elixir version is missing");
+      else {
+        tools.elixir = parsed.raw;
+        if (!supportsXrefJson(parsed)) {
+          unarmed(
+            "elixir",
+            `elixir ${parsed.raw} is older than 1.19; mix xref graph --format json is unavailable, so affected selection degrades to app-level package precision`,
+          );
+        } else pass("elixir");
+      }
     }
   }
 
