@@ -64,6 +64,7 @@ type MutantOverride = {
   statusReason?: string;
   killedBy?: string[];
   testsCompleted?: number;
+  location?: { start: { line: number; column: number }; end: { line: number; column: number } };
 };
 
 function makeMutant(index: number, ov?: MutantOverride): Record<string, unknown> {
@@ -72,7 +73,7 @@ function makeMutant(index: number, ov?: MutantOverride): Record<string, unknown>
     id: ov?.id ?? `m${index}`,
     mutatorName: ov?.mutatorName ?? "ArithmeticOperator",
     replacement: ov?.replacement ?? "a - b",
-    location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
+    location: ov?.location ?? { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
     status,
   };
   if (ov?.statusReason !== undefined) base.statusReason = ov.statusReason;
@@ -99,10 +100,11 @@ function writeStrykerReport(cwd: string, opts: ReportOptions): void {
   let idx = 1;
   for (const file of opts.files) {
     const source = readFileSync(join(cwd, file), "utf8");
+    const index = idx++;
     filesMap[file] = {
       language: "typescript",
       source,
-      mutants: opts.mutantsByFile?.[file] ?? [makeMutant(idx++)],
+      mutants: opts.mutantsByFile?.[file] ?? [makeMutant(index)],
     };
   }
   writeFile(
@@ -153,7 +155,10 @@ type RunHookResult = {
 type HostOptions = {
   criticalStatus?: number;
   dryRun?: { status?: number; stdout?: string; stderr?: string; throwNotFound?: boolean };
-  onDryRun?: () => { status?: number; stdout?: string; stderr?: string; throwNotFound?: boolean };
+  onDryRun?: (
+    call: Call,
+    parsed: { selectors: string[]; files: string[] },
+  ) => { status?: number; stdout?: string; stderr?: string; throwNotFound?: boolean };
   onRun?: (call: Call, parsed: { selectors: string[]; files: string[] }) => RunHookResult;
 };
 
@@ -182,9 +187,9 @@ function makeHost(root: string, opts: HostOptions = {}): { host: StageMutationCo
     [
       ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
       (call) => {
-        const cfg = opts.onDryRun?.() ?? opts.dryRun;
-        const { files } = parseSelectors(call.args);
-        const defaultCount = Math.max(1, files.length);
+        const parsed = parseSelectors(call.args);
+        const cfg = opts.onDryRun?.(call, parsed) ?? opts.dryRun;
+        const defaultCount = Math.max(1, parsed.files.length);
         return {
           status: cfg?.status ?? 0,
           stdout: cfg?.stdout ?? `Instrumented ${defaultCount} source file(s) with ${defaultCount} mutant(s)\n`,
@@ -2522,8 +2527,8 @@ test("ticket 59: preserves quality on changed-hunks measurement failure and reus
   );
   expect(hunksMeasFail.quality).toMatchObject({
     lane: "normal",
-    wallMs: 1_500,
-    dryRunMs: 700,
+    wallMs: 2_200,
+    dryRunMs: 1_400,
     dryRunMutants: 4,
     failureTail: "hunk progress 2/4\ntimed out",
   });
@@ -2698,7 +2703,7 @@ function makeReplayFixture() {
       candidateFiles: files,
       changedFiles: files,
       mutationPolicy: { scope: ["src/**/*.ts"], pullRequestSelection: "changed-hunks", budget: 40, critical: [] },
-      readUnifiedDiff: async () => "@@ -3,1 +3,1 @@\n-}\n+}\n",
+      readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
       ...overrides,
     });
   const expectPrimaryReportPreserved = () => {
@@ -2707,10 +2712,14 @@ function makeReplayFixture() {
       config: { mutate: string[] };
       files: Record<string, { mutants: { id: string }[] }>;
     };
-    expect(saved.config.mutate).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(saved.config.mutate).toEqual(["src/a.ts:2-2", "src/b.ts:2-2"]);
     expect(Object.keys(saved.files).sort()).toEqual(["src/a.ts", "src/b.ts"]);
   };
   return { dir, reportPath, twoFileCtx, expectPrimaryReportPreserved };
+}
+
+function isTimeoutReplay(call: Call): boolean {
+  return call.args[call.args.indexOf("--concurrency") + 1] === "1";
 }
 
 test("ticket 59: preserves primary .superman-ci/mutation.json across confirmed and multi-attempt timeout replays without rewriting non-timeout reports", async () => {
@@ -2718,8 +2727,8 @@ test("ticket 59: preserves primary .superman-ci/mutation.json across confirmed a
 
   const confirmedHost = makeHost(dir, {
     dryRun: { stdout: "Instrumented 2 source file(s) with 2 mutant(s)\n" },
-    onRun: (_call, parsed): RunHookResult =>
-      parsed.selectors[0].includes(":")
+    onRun: (call): RunHookResult =>
+      isTimeoutReplay(call)
         ? {
             mutantsByFile: {
               "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Hit limit reached (500/500)" })],
@@ -2728,13 +2737,13 @@ test("ticket 59: preserves primary .superman-ci/mutation.json across confirmed a
         : { mutantsByFile: primaryTimeoutMutants() },
   });
   const confirmed = await executeStageG6(twoFileCtx(confirmedHost.host));
-  expect(confirmed.result.status, confirmed.result.reason).toBe("pass");
+  expect(confirmed.result).toMatchObject({ gate: "G6", status: "fail", kind: "mutation-survivor" });
   expectPrimaryReportPreserved();
 
   const multiAttemptHost = makeHost(dir, {
     dryRun: { stdout: "Instrumented 2 source file(s) with 2 mutant(s)\n" },
-    onRun: (_call, parsed): RunHookResult =>
-      parsed.selectors[0].includes(":")
+    onRun: (call): RunHookResult =>
+      isTimeoutReplay(call)
         ? { mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out" })] } }
         : { mutantsByFile: primaryTimeoutMutants() },
   });
@@ -2761,8 +2770,8 @@ test("ticket 59: preserves primary .superman-ci/mutation.json across failed, del
 
   const deletedDirHost = makeHost(dir, {
     dryRun: { stdout: "Instrumented 2 source file(s) with 2 mutant(s)\n" },
-    onRun: (_call, parsed) => {
-      if (parsed.selectors[0].includes(":")) {
+    onRun: (call) => {
+      if (isTimeoutReplay(call)) {
         rmSync(dirname(reportPath), { recursive: true, force: true });
         return { status: 1, stderr: "replay crashed" };
       }
@@ -2819,8 +2828,8 @@ test("ticket 59: reports restore I/O errors on passing replays without masking f
   let replayTicks = 0;
   const passThenDirHost = makeHost(dir, {
     dryRun: { stdout: "Instrumented 2 source file(s) with 2 mutant(s)\n" },
-    onRun: (_call, parsed): RunHookResult => {
-      if (parsed.selectors[0].includes(":")) {
+    onRun: (call): RunHookResult => {
+      if (isTimeoutReplay(call)) {
         replayDone = true;
         return {
           mutantsByFile: {
@@ -2851,8 +2860,8 @@ test("ticket 59: reports restore I/O errors on passing replays without masking f
 
   const failAndDirHost = makeHost(dir, {
     dryRun: { stdout: "Instrumented 2 source file(s) with 2 mutant(s)\n" },
-    onRun: (_call, parsed) => {
-      if (parsed.selectors[0].includes(":")) {
+    onRun: (call) => {
+      if (isTimeoutReplay(call)) {
         rmSync(reportPath, { recursive: true, force: true });
         mkdirSync(reportPath, { recursive: true });
         return { status: 1, stderr: "replay-oom" };
@@ -2868,4 +2877,389 @@ test("ticket 59: reports restore I/O errors on passing replays without masking f
     kind: "failed-command",
     reason: "G6: Stryker run failed: replay-oom",
   });
+});
+const CHANGED_LINE_POLICY: StageMutationContext["mutationPolicy"] = {
+  scope: ["src/**/*.ts", "!**/*.test.ts"],
+  pullRequestScope: ["src/**/*.ts", "!**/*.test.ts"],
+  pullRequestSelection: "changed-hunks",
+  budget: 300,
+  critical: [],
+};
+
+function changedLineHost(
+  dir: string,
+  counts: { selected: number; whole: number },
+  run: (parsed: { selectors: string[]; files: string[] }) => RunHookResult,
+): { host: StageMutationContext["host"]; calls: Call[] } {
+  return makeHost(dir, {
+    onDryRun: (_call, parsed) => ({
+      stdout: `Instrumented 1 source file(s) with ${
+        parsed.selectors.some((selector) => selector.includes(":")) ? counts.selected : counts.whole
+      } mutant(s)\n`,
+    }),
+    onRun: (_call, parsed) => run(parsed),
+  });
+}
+
+function changedLineCtx(
+  dir: string,
+  host: StageMutationContext["host"],
+  overrides: Partial<StageMutationContext> = {},
+): StageMutationContext {
+  return makeCtx(dir, host, {
+    baseFiles: ["src/a.ts", "README.md"],
+    candidateFiles: ["src/a.ts", "README.md"],
+    changedFiles: ["src/a.ts"],
+    mutationPolicy: CHANGED_LINE_POLICY,
+    readUnifiedDiff: async () => "@@ -2,0 +2,1 @@\n+  return a + b;\n",
+    ...overrides,
+  });
+}
+
+const INSIDE_LINE_2 = { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } };
+const SPANS_LINE_2 = { start: { line: 1, column: 1 }, end: { line: 3, column: 2 } };
+
+test("AC 1 (ticket 54): a mutant wholly inside an added line is selected and blocks, while a node spanning past it is not measured", async () => {
+  const dir = setupRepo();
+
+  const selected = changedLineHost(dir, { selected: 1, whole: 2 }, () => ({
+    mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Killed", location: INSIDE_LINE_2 })] },
+  }));
+  const passed = await executeStageG6(changedLineCtx(dir, selected.host));
+  expect(passed.result.status, passed.result.reason).toBe("pass");
+  expect(passed.result.metrics).toMatchObject({ mutants: 1, dryRunMutants: 1 });
+  expect(passed.quality?.selection).toEqual({
+    rule: "changed-line (D15)",
+    files: [
+      {
+        path: "src/a.ts",
+        mode: "changed-lines",
+        ranges: [{ start: 2, end: 2 }],
+        selectors: ["src/a.ts:2-2"],
+      },
+    ],
+    selectedMutants: 1,
+    unselectedMutants: 1,
+  });
+  const measurement = selected.calls.filter((call) => !call.args.includes("--dryRunOnly"));
+  expect(measurement).toHaveLength(1);
+  expect(measurement[0].args[measurement[0].args.indexOf("--mutate") + 1]).toBe("src/a.ts:2-2");
+
+  const clocked = changedLineHost(dir, { selected: 1, whole: 2 }, () => ({
+    mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Killed", location: INSIDE_LINE_2 })] },
+  }));
+  const timed = await executeStageG6(changedLineCtx(dir, clocked.host, { now: makeClock(250) }));
+  expect(timed.result.status, timed.result.reason).toBe("pass");
+  expect(timed.quality?.phases).toMatchObject({ dryRun: 500 });
+
+  const surviving = changedLineHost(dir, { selected: 1, whole: 2 }, () => ({
+    mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Survived", location: INSIDE_LINE_2 })] },
+  }));
+  const blocked = await executeStageG6(changedLineCtx(dir, surviving.host));
+  expect(blocked.result).toMatchObject({ gate: "G6", status: "fail", kind: "mutation-survivor" });
+  expect(blocked.result.survivors).toHaveLength(1);
+  expect(blocked.quality?.selection).toMatchObject({ selectedMutants: 1, unselectedMutants: 1 });
+
+  const spanning = changedLineHost(dir, { selected: 1, whole: 2 }, () => ({
+    mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Survived", location: SPANS_LINE_2 })] },
+  }));
+  const refused = await executeStageG6(changedLineCtx(dir, spanning.host));
+  expect(refused.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(refused.result.reason).toContain("outside the changed-line selection");
+});
+
+test("AC 2 (ticket 54): the pull-request lane's --mutate is the added lines per changed file in the fast lane and g6-slow", async () => {
+  const dir = setupRepo();
+  writeFile(
+    dir,
+    "src/a.ts",
+    [
+      "export function add(a: number, b: number): number {",
+      "  const seed = a - b;",
+      "  const x = a + b;",
+      "  const scale = seed * 2;",
+      "  if (seed > 0) {",
+      "    return seed;",
+      "  }",
+      "  return x;",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const diff = "@@ -2,0 +3,1 @@\n+  const x = a + b;\n@@ -4,0 +8,1 @@\n+  return x;\n";
+  const run = () => ({
+    mutantsByFile: {
+      "src/a.ts": [
+        makeMutant(1, { status: "Killed", location: { start: { line: 3, column: 13 }, end: { line: 3, column: 18 } } }),
+        makeMutant(2, { status: "Killed", location: { start: { line: 8, column: 10 }, end: { line: 8, column: 11 } } }),
+      ],
+    },
+  });
+
+  const fast = changedLineHost(dir, { selected: 2, whole: 6 }, run);
+  const fastOutcome = await executeStageG6(
+    changedLineCtx(dir, fast.host, { stage: "ci", readUnifiedDiff: async () => diff }),
+  );
+  expect(fastOutcome.result.status, fastOutcome.result.reason).toBe("pass");
+  const fastRuns = fast.calls.filter((call) => !call.args.includes("--dryRunOnly"));
+  expect(fastRuns[0].args[fastRuns[0].args.indexOf("--mutate") + 1]).toBe("src/a.ts:3-3,src/a.ts:8-8");
+  expect(fastOutcome.quality?.selection).toMatchObject({
+    selectedMutants: 2,
+    files: [
+      {
+        path: "src/a.ts",
+        mode: "changed-lines",
+        ranges: [
+          { start: 3, end: 3 },
+          { start: 8, end: 8 },
+        ],
+        selectors: ["src/a.ts:3-3", "src/a.ts:8-8"],
+      },
+    ],
+  });
+
+  const slow = changedLineHost(dir, { selected: 2, whole: 6 }, run);
+  const slowOutcome = await executeStageG6(
+    changedLineCtx(dir, slow.host, {
+      stage: "ci",
+      mutationLane: "slow",
+      env: { SUPERMAN_SLOW_REASON: "the normal lane's aggregate deadline was exhausted" },
+      readUnifiedDiff: async () => diff,
+    }),
+  );
+  expect(slowOutcome.result.status, slowOutcome.result.reason).toBe("pass");
+  const slowRuns = slow.calls.filter((call) => !call.args.includes("--dryRunOnly"));
+  expect(slowRuns[0].args[slowRuns[0].args.indexOf("--mutate") + 1]).toBe("src/a.ts:3-3,src/a.ts:8-8");
+});
+
+test("AC 3 (ticket 54): a new source file stays whole-file, and its surviving mutant blocks", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "src/b.ts", SRC_B);
+  const files = ["src/a.ts", "src/b.ts", "README.md"];
+  const { host, calls } = changedLineHost(
+    dir,
+    { selected: 2, whole: 4 },
+    (parsed): RunHookResult => ({
+      mutantsByFile:
+        parsed.files.length === 2
+          ? {
+              "src/a.ts": [makeMutant(1, { status: "Killed", location: INSIDE_LINE_2 })],
+              "src/b.ts": [
+                makeMutant(2, {
+                  status: "Survived",
+                  location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
+                }),
+              ],
+            }
+          : {},
+    }),
+  );
+  const outcome = await executeStageG6(
+    changedLineCtx(dir, host, {
+      baseFiles: ["src/a.ts", "README.md"],
+      candidateFiles: files,
+      changedFiles: ["src/a.ts", "src/b.ts"],
+    }),
+  );
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "mutation-survivor" });
+  expect(outcome.result.survivors?.map((entry) => entry.file)).toEqual(["src/b.ts"]);
+  expect(outcome.quality?.selection).toMatchObject({
+    files: [
+      {
+        path: "src/a.ts",
+        mode: "changed-lines",
+        ranges: [{ start: 2, end: 2 }],
+        selectors: ["src/a.ts:2-2"],
+      },
+      { path: "src/b.ts", mode: "whole-file", ranges: [], selectors: ["src/b.ts"] },
+    ],
+    selectedMutants: 2,
+    unselectedMutants: 2,
+  });
+  const measurement = calls.filter((call) => !call.args.includes("--dryRunOnly"));
+  expect(measurement[0].args[measurement[0].args.indexOf("--mutate") + 1]).toBe("src/a.ts:2-2,src/b.ts");
+});
+
+test("AC 4 (ticket 54): the routed count and the measurement use the changed-line selection, and the whole-file count never routes", async () => {
+  const dir = setupRepo();
+  const inBudget = changedLineHost(dir, { selected: 6, whole: 400 }, () => ({
+    mutantsByFile: {
+      "src/a.ts": [1, 2, 3, 4, 5, 6].map((index) =>
+        makeMutant(index, { status: "Killed", location: INSIDE_LINE_2, replacement: `a - b${index}` }),
+      ),
+    },
+  }));
+  const passed = await executeStageG6(
+    changedLineCtx(dir, inBudget.host, {
+      stage: "ci",
+      mutationPolicy: { ...CHANGED_LINE_POLICY, budget: 10 },
+    }),
+  );
+  expect(passed.result.status, passed.result.reason).toBe("pass");
+  const dryRuns = inBudget.calls.filter((call) => call.args.includes("--dryRunOnly"));
+  expect(dryRuns[0].args[dryRuns[0].args.indexOf("--mutate") + 1]).toBe("src/a.ts:2-2");
+  const measured = inBudget.calls.filter((call) => !call.args.includes("--dryRunOnly"));
+  expect(measured[0].args[measured[0].args.indexOf("--mutate") + 1]).toBe("src/a.ts:2-2");
+
+  const overBudget = changedLineHost(dir, { selected: 11, whole: 400 }, () => ({}));
+  const deferred = await executeStageG6(
+    changedLineCtx(dir, overBudget.host, {
+      stage: "ci",
+      mutationPolicy: { ...CHANGED_LINE_POLICY, budget: 10 },
+    }),
+  );
+  expect(deferred.result).toMatchObject({ gate: "G6", status: "deferred", kind: "slow-lane-required" });
+  expect(deferred.quality?.selection).toMatchObject({
+    rule: "changed-line (D15)",
+    selectedMutants: 11,
+    files: [{ path: "src/a.ts", mode: "changed-lines", ranges: [{ start: 2, end: 2 }] }],
+  });
+  expect(overBudget.calls.filter((call) => !call.args.includes("--dryRunOnly"))).toHaveLength(0);
+});
+
+test("AC 4 (ticket 54): a new-file-only selection needs no whole-file count, and a negative exclusion fails closed", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "src/b.ts", SRC_B);
+  const newOnly = changedLineHost(dir, { selected: 1, whole: 1 }, () => ({
+    mutantsByFile: {
+      "src/b.ts": [
+        makeMutant(1, { status: "Killed", location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } } }),
+      ],
+    },
+  }));
+  const outcome = await executeStageG6(
+    changedLineCtx(dir, newOnly.host, {
+      baseFiles: ["src/a.ts"],
+      candidateFiles: ["src/a.ts", "src/b.ts"],
+      changedFiles: ["src/b.ts"],
+    }),
+  );
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  expect(outcome.quality?.selection).toEqual({
+    rule: "changed-line (D15)",
+    files: [{ path: "src/b.ts", mode: "whole-file", ranges: [], selectors: ["src/b.ts"] }],
+    selectedMutants: 1,
+    unselectedMutants: 0,
+  });
+  expect(newOnly.calls.filter((call) => call.args.includes("--dryRunOnly"))).toHaveLength(1);
+  expect(outcome.result.evidence).toMatchObject({ scope: { files: ["src/b.ts"] } });
+
+  const drifted = changedLineHost(dir, { selected: 3, whole: 2 }, () => ({
+    mutantsByFile: {
+      "src/a.ts": [1, 2, 3].map((index) =>
+        makeMutant(index, { status: "Killed", location: INSIDE_LINE_2, replacement: `a - b${index}` }),
+      ),
+    },
+  }));
+  const refused = await executeStageG6(changedLineCtx(dir, drifted.host));
+  expect(refused.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(refused.result.reason).toContain("more than the 2 the whole file(s) hold");
+});
+
+test("AC 5 (ticket 54): a changed in-scope file whose unified diff cannot be read fails closed", async () => {
+  const dir = setupRepo();
+  const { host } = changedLineHost(dir, { selected: 1, whole: 2 }, () => ({ mutantsByFile: {} }));
+  const outcome = await executeStageG6(changedLineCtx(dir, host, { readUnifiedDiff: async () => undefined }));
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(outcome.result.reason).toContain("cannot read the unified diff of changed file src/a.ts");
+});
+
+test("AC 5 (ticket 54): a deletion-only changed file is not part of the selection, even beside an added-line file", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "src/b.ts", SRC_B);
+  const host = changedLineHost(dir, { selected: 1, whole: 2 }, () => ({
+    mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Killed", location: INSIDE_LINE_2 })] },
+  }));
+  const outcome = await executeStageG6(
+    changedLineCtx(dir, host.host, {
+      baseFiles: ["src/a.ts", "src/b.ts"],
+      candidateFiles: ["src/a.ts", "src/b.ts"],
+      changedFiles: ["src/a.ts", "src/b.ts"],
+      readUnifiedDiff: async (file) =>
+        file === "src/a.ts" ? "@@ -2,0 +2,1 @@\n+  return a + b;\n" : "@@ -2,1 +1,0 @@\n-  return a * b;\n",
+    }),
+  );
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  expect(outcome.quality?.selection).toMatchObject({
+    files: [{ path: "src/a.ts", mode: "changed-lines", ranges: [{ start: 2, end: 2 }], selectors: ["src/a.ts:2-2"] }],
+    selectedMutants: 1,
+  });
+  const run = host.calls.find((call) => !call.args.includes("--dryRunOnly"));
+  expect(run?.args[run.args.indexOf("--mutate") + 1]).toBe("src/a.ts:2-2");
+});
+
+test("AC 5 (ticket 54): a failing whole-file exclusion count fails closed, and a deletion-only change selects nothing", async () => {
+  const dir = setupRepo();
+  let dryRuns = 0;
+  const { host, calls } = makeHost(dir, {
+    onDryRun: () => {
+      dryRuns += 1;
+      return dryRuns === 1
+        ? { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" }
+        : { status: 1, stderr: "whole dry failed" };
+    },
+    onRun: () => ({ mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Killed", location: INSIDE_LINE_2 })] } }),
+  });
+  const failed = await executeStageG6(changedLineCtx(dir, host));
+  expect(failed.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expect(failed.result.reason).toContain("Stryker dry run failed: whole dry failed");
+  expect(calls.filter((call) => !call.args.includes("--dryRunOnly"))).toHaveLength(0);
+
+  const deletionOnly = changedLineHost(dir, { selected: 0, whole: 2 }, () => ({}));
+  const outcome = await executeStageG6(
+    changedLineCtx(dir, deletionOnly.host, {
+      readUnifiedDiff: async () => "@@ -2,1 +1,0 @@\n-  return a + b;\n",
+    }),
+  );
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "n/a", reason: "declared pre-pr n/a" });
+  expect(deletionOnly.calls).toHaveLength(0);
+});
+
+test("AC 4 (ticket 54): the broad lane allows a changed file that instruments no mutants to be omitted from the report", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "src/b.ts", "export type OnlyType = { id: string };\n");
+  const { host } = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 2 source file(s) with 1 mutant(s)\n" },
+    onRun: (call, parsed) => {
+      const entry = (file: string, mutants: Record<string, unknown>[]) => ({
+        language: "typescript",
+        source: readFileSync(join(call.cwd ?? dir, file), "utf8"),
+        mutants,
+      });
+      writeFile(
+        call.cwd ?? dir,
+        ".superman-ci/mutation.json",
+        JSON.stringify({
+          schemaVersion: "1.0",
+          framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+          projectRoot: realpathSync(call.cwd ?? dir),
+          thresholds: { high: 80, low: 60, break: null },
+          config: {
+            inPlace: true,
+            force: true,
+            incremental: false,
+            dryRunOnly: false,
+            testRunner: "vitest",
+            mutate: parsed.selectors,
+            mutator: { excludedMutations: ["StringLiteral"] },
+          },
+          testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "adds numbers" }] } },
+          files: { "src/a.ts": entry("src/a.ts", [makeMutant(1)]) },
+        }),
+      );
+      return { skipReport: true };
+    },
+  });
+  const outcome = await executeStageG6(
+    makeCtx(dir, host, {
+      stage: "ci",
+      broadAudit: true,
+      baseFiles: ["src/a.ts", "src/b.ts"],
+      candidateFiles: ["src/a.ts", "src/b.ts"],
+      changedFiles: ["README.md"],
+    }),
+  );
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  expect(outcome.quality?.lane).toBe("broad");
+  expect(outcome.quality?.existingFiles).toEqual(["src/a.ts", "src/b.ts"]);
 });

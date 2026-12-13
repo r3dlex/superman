@@ -97,7 +97,7 @@ const STATEMENT_WORDS = new Set([
 const TYPE_BEFORE = new Set([":", "|", "&", "<", ",", "(", "=>", "?", "[", "extends", "keyof", "typeof"]);
 
 const UNSUPPORTED_SELECTOR = /[,?*[\]{}!:\\\r\n\0]/u;
-const RANGE_SELECTOR = /^[^,?*[\]{}!:\\\r\n\0]+:\d+:\d+-\d+:\d+$/u;
+const RANGE_SELECTOR = /^[^,?*[\]{}!:\\\r\n\0]+:(\d+)(?::\d+)?-(\d+)(?::\d+)?$/u;
 const SAFE_GIT_REF = /^[A-Za-z0-9._/^~@{}-]+$/u;
 
 function scanQuoted(source: string, start: number, quote: string, tokens: SourceToken[]): number | undefined {

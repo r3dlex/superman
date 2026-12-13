@@ -7,6 +7,7 @@ import { asObject, nonEmptyText } from "../json.ts";
 import type { ReceiptResultInput, ResultKind } from "../receipt.ts";
 import { runTool } from "../runTool.ts";
 import { type MutantLocation, mutantIdentity, sourceShape } from "./mutationScope.ts";
+import { type ChangedLineRange, mutantWithinSelection } from "./mutationSelection.ts";
 
 /** Mutation execution lanes with §5.4 hard deadlines and job caps. */
 export type MutationLaneKind = "normal" | "slow" | "broad";
@@ -602,6 +603,7 @@ export type ValidateReportOptions = {
   dispositions?: ReviewedDisposition[];
   controls?: MutationControlChecks;
   allowOmittedZeroMutantFiles?: boolean;
+  selection?: Record<string, readonly ChangedLineRange[]>;
 };
 
 type FileValidationContext = {
@@ -614,6 +616,7 @@ type FileValidationContext = {
   dispositions: ReviewedDisposition[];
   seenIds: Set<string>;
   counts: Record<StrykerStatus, number>;
+  selection?: readonly ChangedLineRange[];
 };
 
 type ResolvedSpan = { group: CampaignGroup; faults: NamedFault[]; start: number; end: number };
@@ -689,6 +692,13 @@ function validateOneMutant(
   const mutatorName = nonEmptyText(m.mutatorName);
   if (!id || ctx.seenIds.has(id) || !VALID_STATUSES.has(status) || !location || !mutatorName) {
     return { ok: false, kind: "incomplete-report", reason: `G6: invalid mutant schema in ${ctx.file}` };
+  }
+  if (ctx.selection && !mutantWithinSelection(location, ctx.selection)) {
+    return {
+      ok: false,
+      kind: "incomplete-report",
+      reason: `G6: Stryker reported a mutant outside the changed-line selection in ${ctx.file} (${location.start.line}:${location.start.column}-${location.end.line}:${location.end.column})`,
+    };
   }
   ctx.seenIds.add(id);
   const ev = validateMutantEvidence(m, status, ctx.tests);
@@ -854,6 +864,7 @@ function validateReportFiles(
       dispositions: options.dispositions ?? [],
       seenIds,
       counts,
+      ...(options.selection?.[file] ? { selection: options.selection[file] } : {}),
     });
     if (!processed.ok) return processed;
     allMutants.push(...processed.mutants);

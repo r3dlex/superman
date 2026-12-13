@@ -55,6 +55,14 @@ import {
   validateStrykerReport,
 } from "./mutation.ts";
 import { buildStrykerArgs, parseAddedLinesFromUnifiedDiff, validateStrykerConfig } from "./mutationScope.ts";
+import {
+  addedLineRanges,
+  CHANGED_LINE_SELECTION_RULE,
+  type ChangedLineRange,
+  changedLineSelector,
+  type MutationFileSelection,
+  type MutationSelection,
+} from "./mutationSelection.ts";
 import { evaluateGateStatus, type GateStatusDeclaration } from "./qualityPolicy.ts";
 import {
   computeSourceDigest,
@@ -882,6 +890,7 @@ function readAndValidateStrykerReport(
     dispositions: ReviewedDisposition[];
     controls: MutationControls;
     allowOmittedZeroMutantFiles?: boolean;
+    selection?: Record<string, readonly ChangedLineRange[]>;
   },
 ): { ok: true; measurement: MutationMeasurement } | { ok: false; result: ReceiptResultInput } {
   const restoreErr = checkOriginalsRestored(params.snapshotDir, params.originals);
@@ -912,6 +921,7 @@ function readAndValidateStrykerReport(
     dispositions: params.dispositions,
     controls: params.controls,
     allowOmittedZeroMutantFiles: params.allowOmittedZeroMutantFiles,
+    ...(params.selection ? { selection: params.selection } : {}),
   });
   if (!validated.ok) {
     return {
@@ -944,6 +954,7 @@ async function runSingleStrykerMeasurement(
     allowOmittedZeroMutantFiles?: boolean;
     timeoutCapMs?: number;
     strykerEnv: Record<string, string>;
+    selection?: Record<string, readonly ChangedLineRange[]>;
   },
 ): Promise<{ ok: true; measurement: MutationMeasurement } | { ok: false; result: ReceiptResultInput }> {
   const originals = readOriginals(params.snapshotDir, params.files);
@@ -1185,6 +1196,31 @@ function validateDryRunOutput(
   return { ok: true, mutantCount: Number(counted[2]), durationMs };
 }
 
+async function countUnselectedMutants(
+  ctx: StageMutationContext,
+  prep: MeasuredLanePrep,
+  wholeFiles: string[],
+  selectedMutants: number,
+): Promise<{ ok: true; count: number } | { ok: false; result: ReceiptResultInput }> {
+  if (wholeFiles.length === 0) return { ok: true, count: 0 };
+  const whole = await runDryRunCount(ctx, wholeFiles, prep.strykerEnv, prep.budget);
+  if (!whole.ok) return { ok: false, result: whole.result };
+  const count = whole.mutantCount - selectedMutants;
+  if (count < 0) {
+    return {
+      ok: false,
+      result: {
+        gate: "G6",
+        status: "fail",
+        kind: "incomplete-report",
+        reason: `G6: the changed-line selection instrumented ${selectedMutants} mutant(s), more than the ${whole.mutantCount} the whole file(s) hold`,
+        toolVersion: ctx.tools.stryker,
+      },
+    };
+  }
+  return { ok: true, count };
+}
+
 function evaluateFaultControls(
   ctx: StageMutationContext,
   params: {
@@ -1339,6 +1375,7 @@ type ScopeMeasurementParams = {
   compareBaseSha: string;
   strykerEnv: Record<string, string>;
   allowOmittedZeroMutantFiles?: boolean;
+  selection?: Record<string, readonly ChangedLineRange[]>;
 };
 
 async function measureAndConfirm(
@@ -1359,6 +1396,7 @@ async function measureAndConfirm(
     phase: "candidateRun",
     allowOmittedZeroMutantFiles: params.allowOmittedZeroMutantFiles,
     strykerEnv: params.strykerEnv,
+    ...(params.selection ? { selection: params.selection } : {}),
   });
   if (!res.ok) return res;
   const timeoutErr = await confirmMeasurementTimeouts(ctx, res.measurement, {
@@ -1428,8 +1466,7 @@ async function measureExistingFiles(
   params: ScopeMeasurementParams,
 ): Promise<{ ok: true; measurement?: MutationMeasurement } | { ok: false; result: ReceiptResultInput }> {
   if (params.existingFiles.length === 0) return { ok: true, measurement: undefined };
-  const candSelectors = params.compareBaseSha !== ctx.evaluatedSha ? params.existingFiles : params.existingSelectors;
-  const candRes = await measureAndConfirm(ctx, params, params.existingFiles, candSelectors);
+  const candRes = await measureAndConfirm(ctx, params, params.existingFiles, params.existingSelectors);
   if (!candRes.ok) return candRes;
   const baseRes = await measureBaseExistingFiles(ctx, params);
   if (!baseRes.ok) return baseRes;
@@ -1568,9 +1605,9 @@ function buildG6SuccessOutcome(
     wallMs: number;
     phases: Record<string, number>;
     performanceDebt?: Record<string, unknown>;
-    recorded?: Record<string, unknown>[];
     extraQuality?: Record<string, unknown>;
     broadAudit?: Record<string, unknown>;
+    selection?: MutationSelection;
   },
 ): StageMutationOutcome {
   return {
@@ -1594,7 +1631,7 @@ function buildG6SuccessOutcome(
       controls: data.controls,
       wallMs: data.wallMs,
       phases: data.phases,
-      ...(data.recorded ? { recorded: data.recorded } : {}),
+      ...(data.selection ? { selection: data.selection } : {}),
       ...(data.performanceDebt ? { performanceDebt: data.performanceDebt } : {}),
       ...(data.extraQuality ?? {}),
     },
@@ -1637,13 +1674,13 @@ const RATCHET_TIGHTENING: LaneScope = {
   mode: "full",
   reason: "ratchet tightening measures the whole declared mutation scope",
 };
-const CHANGED_HUNKS: LaneScope = {
+const CHANGED_LINES: LaneScope = {
   mode: "affected",
   reason: "the reviewed pull-request lane measures the candidate's changed lines and new files",
 };
-const CHANGED_HUNKS_TIGHTENING: LaneScope = {
+const CHANGED_LINES_TIGHTENING: LaneScope = {
   mode: "full",
-  reason: `${CHANGED_HUNKS.reason}, and ratchet tightening the whole declared mutation scope`,
+  reason: `${CHANGED_LINES.reason}, and ratchet tightening the whole declared mutation scope`,
 };
 /** GLOSSARY "Broad audit": G6's part of the whole approved operational inventory is its declared scope (decision 2026-11-28). */
 const BROAD_AUDIT: LaneScope = {
@@ -1675,6 +1712,7 @@ type SelectedScopeInfo = {
   allSelectors: string[];
   broadened: boolean;
   broadenedReasons: string[];
+  selection?: MutationSelection;
 };
 
 function ensureBudget(ctx: StageMutationContext, prep: MeasuredLanePrep): MutationBudgetTracker {
@@ -1701,6 +1739,7 @@ function buildMeasurementParams(
   scope: SelectedScopeInfo,
   controls: { controls: MutationControls; healthyControls: boolean },
   allowOmittedZeroMutantFiles: boolean,
+  selection?: Record<string, readonly ChangedLineRange[]>,
 ): ScopeMeasurementParams {
   return {
     existingFiles: scope.existingFiles,
@@ -1716,6 +1755,7 @@ function buildMeasurementParams(
     compareBaseSha: prep.compareBaseSha,
     strykerEnv: prep.strykerEnv,
     allowOmittedZeroMutantFiles,
+    ...(selection ? { selection } : {}),
   };
 }
 
@@ -1767,7 +1807,6 @@ function finalizeBudgetOutcome(
     totalMutants: number;
     dryRunMutants: number;
     controls: MutationControls;
-    recorded?: Record<string, unknown>[];
     extraQuality?: Record<string, unknown>;
   },
 ): StageMutationOutcome {
@@ -1794,10 +1833,10 @@ function finalizeBudgetOutcome(
     controls: data.controls,
     wallMs: budgetStatus.elapsedMs,
     phases,
-    recorded: data.recorded,
     extraQuality: data.extraQuality,
     performanceDebt: budgetStatus.performanceDebt,
     broadAudit: prep.broadAudit,
+    selection: data.scope.selection,
   });
 }
 
@@ -1835,6 +1874,7 @@ function runDryRunAndRouteCount(
                   budget: ctx.mutationPolicy.budget,
                   dryRunMs,
                 },
+                ...(scope.selection ? { selection: scope.selection } : {}),
               },
             }
           : {}),
@@ -1860,6 +1900,7 @@ function runDryRunAndRouteCount(
           existingFiles: scope.existingFiles,
           existingSelectors: scope.existingSelectors,
           newFiles: scope.newFiles,
+          ...(scope.selection ? { selection: scope.selection } : {}),
           wallMs: snap?.elapsedMs ?? prep.prePhases.controls + prep.prePhases.startup + prep.prePhases.dryRun,
           phases: snap?.phases ?? { ...prep.prePhases },
         },
@@ -1907,14 +1948,10 @@ async function runDryRunAndRoute(
   return runDryRunAndRouteCount(ctx, prep, scope, dryRes.mutantCount);
 }
 
-function mutantOverlapsAddedLines(mutant: StrykerMutantRecord, added: ReadonlySet<number>): boolean {
-  const { start, end } = mutant.location;
-  for (const line of added) {
-    if (start.line <= line && (end.line > line || (end.line === line && end.column > 1))) {
-      return true;
-    }
-  }
-  return false;
+function selectBlockingMutants(measurement: MutationMeasurement): StrykerMutantRecord[] {
+  return measurement.mutants.filter((mutant) =>
+    mutant.namedFault ? !mutant.namedFault.intendedKill : mutant.status !== "Killed" && !isResolvedDisposition(mutant),
+  );
 }
 
 function isResolvedDisposition(mutant: StrykerMutantRecord): boolean {
@@ -1940,67 +1977,71 @@ function findWholeScopeCriticalFailures(measurement: MutationMeasurement): Stryk
   );
 }
 
-function evaluateChangedHunksMutants(
-  measurement: MutationMeasurement,
-  newFileSet: ReadonlySet<string>,
-  addedByFile: ReadonlyMap<string, Set<number>>,
-): { blocking: StrykerMutantRecord[]; recorded: Record<string, unknown>[] } {
-  const blocking: StrykerMutantRecord[] = [];
-  const recorded: Record<string, unknown>[] = [];
-  for (const mutant of measurement.mutants) {
-    if (mutant.namedFault) {
-      if (!mutant.namedFault.intendedKill) blocking.push(mutant);
-      continue;
-    }
-    if (mutant.status === "Killed" || isResolvedDisposition(mutant)) continue;
-    const isNew = newFileSet.has(mutant.file);
-    if (
-      mutant.critical !== undefined ||
-      isNew ||
-      mutantOverlapsAddedLines(mutant, addedByFile.get(mutant.file) as ReadonlySet<number>)
-    ) {
-      blocking.push(mutant);
-    } else {
-      recorded.push(summarizeMutant(mutant));
-    }
-  }
-  return { blocking, recorded };
-}
-
-async function selectChangedHunksScope(ctx: StageMutationContext): Promise<{
+type ChangedLineScope = {
   scope: SelectedScopeInfo;
-  addedByFile: Map<string, Set<number>>;
-}> {
+  selections: MutationFileSelection[];
+  rangesByFile: Map<string, readonly ChangedLineRange[]>;
+};
+
+async function selectChangedLineScope(
+  ctx: StageMutationContext,
+): Promise<{ ok: true; value: ChangedLineScope } | { ok: false; result: ReceiptResultInput }> {
   const globs = ctx.mutationPolicy.pullRequestScope ?? ctx.mutationPolicy.scope;
   const baseSet = new Set(ctx.baseFiles);
   const changedInScope = ctx.candidateFiles.filter((f) => matchesAny(globs, f) && ctx.changedFiles.includes(f)).sort();
-  const newFiles: string[] = [];
-  const existingFiles: string[] = [];
-  const addedByFile = new Map<string, Set<number>>();
+  const selections: MutationFileSelection[] = [];
+  const rangesByFile = new Map<string, readonly ChangedLineRange[]>();
   for (const file of changedInScope) {
     if (!baseSet.has(file)) {
-      newFiles.push(file);
+      selections.push({ path: file, mode: "whole-file", ranges: [], selectors: [file] });
       continue;
     }
     const diff = await ctx.readUnifiedDiff(file);
-    const added = diff ? parseAddedLinesFromUnifiedDiff(diff) : new Set<number>();
-    if (added.size > 0) {
-      existingFiles.push(file);
-      addedByFile.set(file, added);
+    if (diff === undefined) {
+      return {
+        ok: false,
+        result: {
+          gate: "G6",
+          status: "fail",
+          kind: "incomplete-report",
+          reason: `G6: cannot read the unified diff of changed file ${file}`,
+          toolVersion: ctx.tools.stryker,
+        },
+      };
     }
+    const ranges = addedLineRanges(parseAddedLinesFromUnifiedDiff(diff));
+    if (ranges.length === 0) continue;
+    rangesByFile.set(file, ranges);
+    selections.push({
+      path: file,
+      mode: "changed-lines",
+      ranges,
+      selectors: ranges.map((range) => changedLineSelector(file, range)),
+    });
   }
-  const allFiles = [...existingFiles, ...newFiles].sort();
+  const existing = selections.filter((file) => file.mode === "changed-lines");
+  const added = selections.filter((file) => file.mode === "whole-file");
   return {
-    scope: {
-      existingFiles,
-      existingSelectors: existingFiles,
-      newFiles,
-      allSelectors: allFiles,
-      broadened: false,
-      broadenedReasons: [],
+    ok: true,
+    value: {
+      scope: {
+        existingFiles: existing.map((file) => file.path),
+        existingSelectors: existing.flatMap((file) => file.selectors),
+        newFiles: added.map((file) => file.path),
+        allSelectors: selections.flatMap((file) => file.selectors),
+        broadened: false,
+        broadenedReasons: [],
+      },
+      selections,
+      rangesByFile,
     },
-    addedByFile,
   };
+}
+
+function selectionRanges(
+  rangesByFile: ReadonlyMap<string, readonly ChangedLineRange[]>,
+): Record<string, readonly ChangedLineRange[]> {
+  return Object.fromEntries(rangesByFile);
 }
 
 function wholeScopeSelection(ctx: StageMutationContext): SelectedScopeInfo {
@@ -2221,9 +2262,11 @@ async function runNightlyCorpusLane(ctx: StageMutationContext, prep: MeasuredLan
   });
 }
 
-async function runChangedHunksLane(ctx: StageMutationContext, prep: MeasuredLanePrep): Promise<StageMutationOutcome> {
-  const { scope, addedByFile } = await selectChangedHunksScope(ctx);
-  recordSelection(ctx, prep, scope, CHANGED_HUNKS);
+async function runChangedLineLane(ctx: StageMutationContext, prep: MeasuredLanePrep): Promise<StageMutationOutcome> {
+  const selected = await selectChangedLineScope(ctx);
+  if (!selected.ok) return { result: selected.result, broadAudit: prep.broadAudit };
+  const { scope, selections, rangesByFile } = selected.value;
+  recordSelection(ctx, prep, scope, CHANGED_LINES);
   if (scope.allSelectors.length === 0) {
     if (prep.ratchet.tightening && prep.ratchet.candidateRatchet) {
       return runWholeScopeRatchetVerification(ctx, prep, {
@@ -2234,9 +2277,14 @@ async function runChangedHunksLane(ctx: StageMutationContext, prep: MeasuredLane
     return { result: checkDeclaredNa(ctx, "no changed product mutation scope"), broadAudit: prep.broadAudit };
   }
   const full = prep.ratchet.tightening ? wholeScopeSelection(ctx) : undefined;
-  if (full) recordSelection(ctx, prep, full, CHANGED_HUNKS_TIGHTENING);
+  if (full) recordSelection(ctx, prep, full, CHANGED_LINES_TIGHTENING);
   const scopeDry = await runLaneDryRun(ctx, prep, scope.allSelectors);
   if (!scopeDry.ok) return scopeDry.outcome;
+  scope.selection = {
+    rule: CHANGED_LINE_SELECTION_RULE,
+    files: selections,
+    selectedMutants: scopeDry.mutantCount,
+  };
   let fullDryCount = 0;
   if (full) {
     if (full.allSelectors.length === 0) return emptyWholeScopeOutcome(ctx, prep);
@@ -2246,13 +2294,22 @@ async function runChangedHunksLane(ctx: StageMutationContext, prep: MeasuredLane
   }
   const routed = runDryRunAndRouteCount(ctx, prep, scope, scopeDry.mutantCount + fullDryCount);
   if (!routed.ok) return routed.outcome;
-  const params = buildMeasurementParams(prep, routed.budget, scope, routed, true);
-  const measured = await measureAndConfirm(ctx, params, scope.allSelectors, scope.allSelectors);
+  const wholeCount = await countUnselectedMutants(
+    ctx,
+    prep,
+    rangesByFile.size > 0 ? selections.map((file) => file.path) : [],
+    scopeDry.mutantCount,
+  );
+  if (!wholeCount.ok) return buildFailureOutcome(prep, wholeCount.result, { dryRunMutants: routed.dryRunMutants });
+  scope.selection = { ...scope.selection, unselectedMutants: wholeCount.count };
+  const params = buildMeasurementParams(prep, routed.budget, scope, routed, true, selectionRanges(rangesByFile));
+  const files = [...scope.existingFiles, ...scope.newFiles];
+  const measured = await measureAndConfirm(ctx, params, files, scope.allSelectors);
   if (!measured.ok) return buildFailureOutcome(prep, measured.result, { dryRunMutants: routed.dryRunMutants });
   const countErr = assertInstrumentedCount(ctx, measured.measurement, scopeDry.mutantCount);
   if (countErr) return buildFailureOutcome(prep, countErr, { dryRunMutants: routed.dryRunMutants });
   const measurement = measured.measurement;
-  const { blocking, recorded } = evaluateChangedHunksMutants(measurement, new Set(scope.newFiles), addedByFile);
+  const blocking = selectBlockingMutants(measurement);
   if (blocking.length > 0) {
     const hasCritical = blocking.some((m) => m.critical !== undefined);
     return buildFailureOutcome(
@@ -2261,16 +2318,20 @@ async function runChangedHunksLane(ctx: StageMutationContext, prep: MeasuredLane
         gate: "G6",
         status: "fail",
         kind: hasCritical ? "critical-survivor" : "mutation-survivor",
-        reason: `G6: ${blocking.length} unresolved changed-hunk/new-file mutation survivor(s)`,
+        reason: `G6: ${blocking.length} unresolved changed-line/new-file mutation survivor(s)`,
         toolVersion: ctx.tools.stryker,
         survivors: blocking.slice(0, 20).map(summarizeMutant),
       },
-      { dryRunMutants: routed.dryRunMutants, extraQuality: { recorded, score: measurement.mutationScore } },
+      {
+        dryRunMutants: routed.dryRunMutants,
+        extraQuality: { score: measurement.mutationScore, selection: scope.selection },
+      },
     );
   }
   let extraQuality: Record<string, unknown> | undefined;
   if (full && prep.ratchet.candidateRatchet) {
-    const fullMeasured = await measureAndConfirm(ctx, params, full.allSelectors, full.allSelectors);
+    const fullParams = buildMeasurementParams(prep, routed.budget, full, routed, true);
+    const fullMeasured = await measureAndConfirm(ctx, fullParams, full.allSelectors, full.allSelectors);
     if (!fullMeasured.ok)
       return buildFailureOutcome(prep, fullMeasured.result, { dryRunMutants: routed.dryRunMutants });
     const fullCountErr = assertInstrumentedCount(ctx, fullMeasured.measurement, fullDryCount);
@@ -2293,7 +2354,6 @@ async function runChangedHunksLane(ctx: StageMutationContext, prep: MeasuredLane
     totalMutants: measurement.totalMutants,
     dryRunMutants: routed.dryRunMutants,
     controls: routed.controls,
-    recorded,
     extraQuality,
   });
 }
@@ -2310,7 +2370,7 @@ async function runMeasuredLane(ctx: StageMutationContext, prep: MeasuredLanePrep
     return runNightlyCorpusLane(ctx, prep);
   }
   if (prep.lane !== "broad" && ctx.mutationPolicy.pullRequestSelection === "changed-hunks") {
-    return runChangedHunksLane(ctx, prep);
+    return runChangedLineLane(ctx, prep);
   }
   const scopePlan = buildScopeContext(ctx, prep.lane, prep.ratchet.tightening);
   const allSelectors = [...scopePlan.selectors, ...scopePlan.newFiles];

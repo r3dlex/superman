@@ -61,7 +61,13 @@
       "items": { "type": "object", "additionalProperties": true }
     },
     "coverage": { "type": "object", "additionalProperties": true },
-    "quality": { "type": "object", "additionalProperties": true },
+    "quality": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "selection": { "$ref": "#/$defs/mutationSelection" }
+      }
+    },
     "broadAudit": { "type": "object", "additionalProperties": true },
     "affected": { "$ref": "#/$defs/affected" },
     "annotations": {
@@ -76,6 +82,45 @@
     "sha": {
       "type": "string",
       "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+    },
+    "mutationSelection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "files", "selectedMutants"],
+      "properties": {
+        "rule": { "const": "changed-line (D15)" },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "mode", "ranges", "selectors"],
+            "properties": {
+              "path": { "type": "string", "minLength": 1 },
+              "mode": { "type": "string", "enum": ["changed-lines", "whole-file"] },
+              "ranges": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["start", "end"],
+                  "properties": {
+                    "start": { "type": "integer", "minimum": 1 },
+                    "end": { "type": "integer", "minimum": 1 }
+                  }
+                }
+              },
+              "selectors": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        },
+        "selectedMutants": { "type": "integer", "minimum": 0 },
+        "unselectedMutants": { "type": "integer", "minimum": 0 }
+      }
     },
     "affectedForceFullGroup": {
       "type": "string",
