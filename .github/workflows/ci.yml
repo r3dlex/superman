@@ -80,7 +80,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 26
+          node-version: '26.14.0'
       - name: Verify platform and install checksum-locked Deno
         env:
           EXPECTED_PLATFORM: ${{ matrix.platform }}
@@ -92,6 +92,7 @@ jobs:
           import { join } from 'node:path';
           const platform = `${process.platform}-${process.arch}`;
           if (platform !== process.env.EXPECTED_PLATFORM) throw new Error(`Wrong runner platform: ${platform}`);
+          if (!process.env.RUNNER_TEMP || !process.env.GITHUB_RUN_ID || !process.env.GITHUB_RUN_ATTEMPT) throw new Error('Missing RUNNER_TEMP, GITHUB_RUN_ID, or GITHUB_RUN_ATTEMPT');
           const assets = JSON.parse(readFileSync('.superman/ci/tool-assets.json', 'utf8'));
           const denoPolicy = assets.deno;
           const asset = denoPolicy?.[platform];
@@ -108,7 +109,7 @@ jobs:
           if (!response.ok) throw new Error(`Deno download failed: ${response.status}`);
           const bytes = Buffer.from(await response.arrayBuffer());
           if (createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw new Error('deno archive checksum mismatch');
-          const directory = join(process.env.RUNNER_TEMP, 'superman-deno');
+          const directory = join(process.env.RUNNER_TEMP, `superman-deno-bootstrap-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`);
           mkdirSync(directory, { recursive: true });
           writeFileSync(join(directory, 'asset.zip'), bytes);
           // Read the zip with the repository's own zero-dependency reader before
@@ -194,6 +195,7 @@ jobs:
           import { join } from 'node:path';
           const platform = `${process.platform}-${process.arch}`;
           if (platform !== process.env.EXPECTED_PLATFORM) throw new Error(`Wrong runner platform: ${platform}`);
+          if (!process.env.RUNNER_TEMP || !process.env.GITHUB_RUN_ID || !process.env.GITHUB_RUN_ATTEMPT) throw new Error('Missing RUNNER_TEMP, GITHUB_RUN_ID, or GITHUB_RUN_ATTEMPT');
           const assets = JSON.parse(readFileSync('.superman/ci/tool-assets.json', 'utf8'));
           for (const tool of ['archgate', ...(platform === 'linux-x64' ? ['trivy'] : [])]) {
             const asset = assets[tool][platform];
@@ -208,7 +210,7 @@ jobs:
             if (!response.ok) throw new Error(`Asset download failed: ${response.status}`);
             const bytes = Buffer.from(await response.arrayBuffer());
             if (createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw new Error(`${tool} checksum mismatch`);
-            const directory = join(process.env.RUNNER_TEMP, `superman-${tool}`);
+            const directory = join(process.env.RUNNER_TEMP, `superman-${tool}-bootstrap-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`);
             mkdirSync(directory, { recursive: true });
             const archive = join(directory, 'asset.tar.gz');
             writeFileSync(archive, bytes);
@@ -349,7 +351,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 26
+          node-version: '26.14.0'
       - name: Verify platform and install checksum-locked Deno
         env:
           EXPECTED_PLATFORM: linux-x64
@@ -361,6 +363,7 @@ jobs:
           import { join } from 'node:path';
           const platform = `${process.platform}-${process.arch}`;
           if (platform !== process.env.EXPECTED_PLATFORM) throw new Error(`Wrong runner platform: ${platform}`);
+          if (!process.env.RUNNER_TEMP || !process.env.GITHUB_RUN_ID || !process.env.GITHUB_RUN_ATTEMPT) throw new Error('Missing RUNNER_TEMP, GITHUB_RUN_ID, or GITHUB_RUN_ATTEMPT');
           const assets = JSON.parse(readFileSync('.superman/ci/tool-assets.json', 'utf8'));
           const denoPolicy = assets.deno;
           const asset = denoPolicy?.[platform];
@@ -377,7 +380,7 @@ jobs:
           if (!response.ok) throw new Error(`Asset download failed: ${response.status}`);
           const bytes = Buffer.from(await response.arrayBuffer());
           if (createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw new Error('Deno checksum mismatch');
-          const directory = join(process.env.RUNNER_TEMP, 'superman-deno');
+          const directory = join(process.env.RUNNER_TEMP, `superman-deno-g6-slow-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`);
           mkdirSync(directory, { recursive: true });
           writeFileSync(join(directory, 'asset.zip'), bytes);
           const { zipContent, zipEntry } = await import(
@@ -458,6 +461,7 @@ jobs:
           import { join } from 'node:path';
           const platform = `${process.platform}-${process.arch}`;
           if (platform !== process.env.EXPECTED_PLATFORM) throw new Error(`Wrong runner platform: ${platform}`);
+          if (!process.env.RUNNER_TEMP || !process.env.GITHUB_RUN_ID || !process.env.GITHUB_RUN_ATTEMPT) throw new Error('Missing RUNNER_TEMP, GITHUB_RUN_ID, or GITHUB_RUN_ATTEMPT');
           const assets = JSON.parse(readFileSync('.superman/ci/tool-assets.json', 'utf8'));
           const archgatePolicy = assets.archgate;
           const asset = archgatePolicy?.[platform];
@@ -473,7 +477,7 @@ jobs:
           if (!response.ok) throw new Error(`Asset download failed: ${response.status}`);
           const bytes = Buffer.from(await response.arrayBuffer());
           if (createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw new Error('archgate checksum mismatch');
-          const directory = join(process.env.RUNNER_TEMP, 'superman-archgate');
+          const directory = join(process.env.RUNNER_TEMP, `superman-archgate-g6-slow-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`);
           mkdirSync(directory, { recursive: true });
           const archive = join(directory, 'asset.tar.gz');
           writeFileSync(archive, bytes);

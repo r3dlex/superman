@@ -1995,17 +1995,25 @@ const SUP010_MISSING_DEST =
 const SUP010_MISSING_CACHE =
   "has no `env.npm_config_cache`, so npm uses ~/.npm, which runners of the host user share and can fail with EACCES";
 
-async function assertSup010Messages(t: TestContext, steps: unknown[], expected: string[]) {
+async function assertSup010Messages(
+  t: TestContext,
+  steps: unknown[],
+  expected: string[],
+  options: { rule?: string; job?: string; fix?: string } = {},
+) {
   const workflow = ".github/workflows/ci.yml";
-  const findings = await fixture(t).check("SUP-010", "per-runner-pnpm-install", {
+  const rule = options.rule ?? "per-runner-pnpm-install";
+  const job = options.job ?? "bootstrap";
+  const fix = options.fix ?? SUP010_FIX;
+  const findings = await fixture(t).check("SUP-010", rule, {
     scopedFiles: [workflow],
-    yaml: { [workflow]: { name: "ci", jobs: { bootstrap: { steps } } } },
+    yaml: { [workflow]: { name: "ci", jobs: { [job]: { steps } } } },
   });
   assert.deepEqual(
     diagnostics(findings),
     expected.map((message) => ({ file: workflow, line: undefined, message })),
   );
-  assert.ok(findings.every((finding) => finding.fix === SUP010_FIX));
+  assert.ok(findings.every((finding) => finding.fix === fix));
 }
 
 test("SUP-010 reports missing or non-run-unique with.dest on pnpm/action-setup steps", async (t) => {
@@ -2151,6 +2159,250 @@ test("SUP-010 accepts run-unique dest and npm_config_cache under runner.temp and
   const findings = await fixture(t).check("SUP-010", "per-runner-pnpm-install", {
     scopedFiles: Object.keys(documents),
     yaml: documents,
+  });
+  assert.deepEqual(findings, []);
+});
+
+const SUP010_TOOL_FIX = `Isolate tool installs under \`RUNNER_TEMP\` with job, run ID and run attempt (e.g. \`join(process.env.RUNNER_TEMP, \`superman-<tool>-<job>-\${process.env.GITHUB_RUN_ID}-\${process.env.GITHUB_RUN_ATTEMPT}\`)\` with a fail-closed guard on \`RUNNER_TEMP\`, \`GITHUB_RUN_ID\`, and \`GITHUB_RUN_ATTEMPT\`, or a \`step.env\` path \`\${{ runner.temp }}/superman-<tool>-<job>-\${{ github.run_id }}-\${{ github.run_attempt }}\`) (ADR 0019)`;
+const NODE_RUN_ID = `\${process.env.GITHUB_RUN_ID}`;
+const NODE_RUN_ATTEMPT = `\${process.env.GITHUB_RUN_ATTEMPT}`;
+const NODE_RUN_SUFFIX = `${NODE_RUN_ID}-${NODE_RUN_ATTEMPT}`;
+const NODE_FAIL_CLOSED_GUARD =
+  "if (!process.env.RUNNER_TEMP || !process.env.GITHUB_RUN_ID || !process.env.GITHUB_RUN_ATTEMPT) throw new Error('Missing env');";
+const INLINE_TEMP_NOTE =
+  "inline runner-temp paths are disallowed — use `join(process.env.RUNNER_TEMP, ...)` or an isolated `step.env` variable";
+
+const SUP010_BAD_TOOL_JOINS = [
+  "'superman-deno'",
+  "'superman-denort'",
+  `\`superman-\${tool}\``,
+  `\`superman-deno-${NODE_RUN_SUFFIX}\``,
+  `\`superman-deno-g6-slow-${NODE_RUN_SUFFIX}\``,
+  `\`superman-deno-bootstrap-${NODE_RUN_ID}\``,
+  `\`superman-deno-bootstrap-${NODE_RUN_ATTEMPT}-${NODE_RUN_ID}\``,
+  `\`../superman-deno-bootstrap-${NODE_RUN_SUFFIX}\``,
+  `\`./superman-deno-bootstrap-${NODE_RUN_SUFFIX}\``,
+  `\`-bootstrap-${NODE_RUN_SUFFIX}\``,
+  `\`.-bootstrap-${NODE_RUN_SUFFIX}\``,
+  `\`..-bootstrap-${NODE_RUN_SUFFIX}\``,
+  `\`superman-deno\\\\bootstrap-${NODE_RUN_SUFFIX}\``,
+  `\`superman-deno-bootstrap-${NODE_RUN_SUFFIX}/\``,
+  `\`superman-\${process.env.EVIL}-bootstrap-${NODE_RUN_SUFFIX}\``,
+];
+
+test("SUP-010 per-runner-tool-install rejects static, wrong-job, malformed, and resolve/bracket tool dirs", async (t) => {
+  const toolScript = (body: string) => `readFileSync('.superman/ci/tool-assets.json');\n${body}`;
+  const joinSuffix = `which is not a job-, run- and attempt-unique subdirectory ending in -bootstrap-${NODE_RUN_SUFFIX}`;
+  const steps = [
+    ...SUP010_BAD_TOOL_JOINS.map((arg) => ({ run: toolScript(`const dir = join(process.env.RUNNER_TEMP, ${arg});`) })),
+    { run: toolScript("const dir = resolve(process.env['RUNNER_TEMP'], 'superman-deno');") },
+    { run: toolScript("const dir = resolve(process.env[\"RUNNER_TEMP\"], 'superman-archgate');") },
+  ];
+  const base = SUP010_BAD_TOOL_JOINS.length;
+  await assertSup010Messages(
+    t,
+    steps,
+    [
+      ...SUP010_BAD_TOOL_JOINS.map(
+        (arg, index) =>
+          `Job \`bootstrap\`, step ${index + 1}: tool install joins \`process.env.RUNNER_TEMP\` with \`${arg}\`, ${joinSuffix}`,
+      ),
+      `Job \`bootstrap\`, step ${base + 1}: tool install resolves \`process.env.RUNNER_TEMP\` with \`'superman-deno'\`, ${joinSuffix}`,
+      `Job \`bootstrap\`, step ${base + 2}: tool install resolves \`process.env.RUNNER_TEMP\` with \`'superman-archgate'\`, ${joinSuffix}`,
+    ],
+    { rule: "per-runner-tool-install", job: "bootstrap", fix: SUP010_TOOL_FIX },
+  );
+});
+
+const SUP010_INLINE_AND_GUARD_CASES: readonly [string, string][] = [
+  [
+    'mkdir -p "$RUNNER_TEMP/superman-deno"',
+    `uses inline runner temp path \`$RUNNER_TEMP/superman-deno\` in \`run\`; ${INLINE_TEMP_NOTE}`,
+  ],
+  [
+    'mkdir -p "$RUNNER_TEMP"/superman-deno',
+    `uses inline runner temp path \`"$RUNNER_TEMP"/superman-deno\` in \`run\`; ${INLINE_TEMP_NOTE}`,
+  ],
+  [
+    `mkdir -p "\${RUNNER_TEMP}"/superman-deno`,
+    `uses inline runner temp path \`"\${RUNNER_TEMP}"/superman-deno\` in \`run\`; ${INLINE_TEMP_NOTE}`,
+  ],
+  [
+    `mkdir -p "\${RUNNER_TEMP:-/tmp}/superman-deno"`,
+    `uses inline runner temp path \`\${RUNNER_TEMP:-/tmp}/superman-deno\` in \`run\`; ${INLINE_TEMP_NOTE}`,
+  ],
+  [
+    `const dir = \`\${process.env.RUNNER_TEMP}/superman-deno\`;`,
+    `uses inline runner temp path \`\${process.env.RUNNER_TEMP}/superman-deno\` in \`run\`; ${INLINE_TEMP_NOTE}`,
+  ],
+  [
+    "const dir = process.env.RUNNER_TEMP + '/superman-deno';",
+    `uses inline runner temp path \`process.env.RUNNER_TEMP +\` in \`run\`; ${INLINE_TEMP_NOTE}`,
+  ],
+  [
+    "const dir = '/tmp/superman-denort';",
+    "does not isolate tool installs into a job-, run- and attempt-unique subdirectory under `RUNNER_TEMP` for job `bootstrap`",
+  ],
+  [
+    `const x = 1; // join(process.env.RUNNER_TEMP, \`superman-deno-bootstrap-${NODE_RUN_SUFFIX}\`)\nconst dir = '/tmp/superman-deno';`,
+    "does not isolate tool installs into a job-, run- and attempt-unique subdirectory under `RUNNER_TEMP` for job `bootstrap`",
+  ],
+  [
+    `/* join(process.env.RUNNER_TEMP, \`superman-deno-bootstrap-${NODE_RUN_SUFFIX}\`) */\nconst dir = '/tmp/superman-deno';`,
+    "does not isolate tool installs into a job-, run- and attempt-unique subdirectory under `RUNNER_TEMP` for job `bootstrap`",
+  ],
+  [
+    `const dir = join(process.env.RUNNER_TEMP, \`superman-deno-bootstrap-${NODE_RUN_SUFFIX}\`); /* unclosed`,
+    "does not fail closed when required env vars are missing (RUNNER_TEMP, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT)",
+  ],
+  [
+    `if (!process.env.GITHUB_RUN_ID || !process.env.GITHUB_RUN_ATTEMPT) throw new Error('x');\nconst dir = join(process.env.RUNNER_TEMP, \`superman-deno-bootstrap-${NODE_RUN_SUFFIX}\`);`,
+    "does not fail closed when required env vars are missing (RUNNER_TEMP)",
+  ],
+  [
+    `if (!process.env.RUNNER_TEMP && !process.env.GITHUB_RUN_ID && !process.env.GITHUB_RUN_ATTEMPT) throw new Error('x');\nconst dir = join(process.env.RUNNER_TEMP, \`superman-deno-bootstrap-${NODE_RUN_SUFFIX}\`);`,
+    "does not fail closed when required env vars are missing (RUNNER_TEMP, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT)",
+  ],
+  [
+    `if (!process.env.RUNNER_TEMP || !process.env.GITHUB_RUN_ID || !process.env.GITHUB_RUN_ATTEMPT) console.log('x');\nconst dir = join(process.env.RUNNER_TEMP, \`superman-deno-bootstrap-${NODE_RUN_SUFFIX}\`);`,
+    "does not fail closed when required env vars are missing (RUNNER_TEMP, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT)",
+  ],
+];
+
+test("SUP-010 per-runner-tool-install rejects inline temp paths, comment decoys, and missing fail-closed guards", async (t) => {
+  const steps = SUP010_INLINE_AND_GUARD_CASES.map(([body]) => ({
+    run: `readFileSync('.superman/ci/tool-assets.json');\n${body}`,
+  }));
+  await assertSup010Messages(
+    t,
+    steps,
+    SUP010_INLINE_AND_GUARD_CASES.map(([, msg], index) => `Job \`bootstrap\`, step ${index + 1}: tool install ${msg}`),
+    { rule: "per-runner-tool-install", job: "bootstrap", fix: SUP010_TOOL_FIX },
+  );
+});
+
+test("SUP-010 per-runner-tool-install checks workflow.env, job.env, step.env, and duplicate case-insensitive keys", async (t) => {
+  const workflow = ".github/workflows/ci.yml";
+  const validDir = `\${{ runner.temp }}/superman-deno-bootstrap-\${{ github.run_id }}-\${{ github.run_attempt }}`;
+  const envSuffix = `which is not a job-, run- and attempt-unique subdirectory under \${{ runner.temp }} ending in -bootstrap-\${{ github.run_id }}-\${{ github.run_attempt }}`;
+  const findings = await fixture(t).check("SUP-010", "per-runner-tool-install", {
+    scopedFiles: [workflow],
+    yaml: {
+      [workflow]: {
+        env: {
+          WF_TOOL_DIR: `\${{ runner.temp }}/superman-deno`,
+          OVER_DIR: `\${{ runner.temp }}/superman-deno`,
+          CASE_DIR: validDir,
+        },
+        jobs: {
+          bootstrap: {
+            env: {
+              JOB_TOOL_DIR: `\${{ runner.temp }}/superman-denort`,
+              DUP_JOB: validDir,
+              dup_job: validDir,
+            },
+            steps: [
+              { env: { TOOL_DIR: `\${{ runner.temp }}/superman-deno` }, run: 'mkdir -p "$TOOL_DIR"' },
+              {
+                env: {
+                  TOOL_DIR: `\${{ runner.temp }}/superman-deno-g6-slow-\${{ github.run_id }}-\${{ github.run_attempt }}`,
+                },
+                run: "readFileSync('.superman/ci/tool-assets.json');\nmkdirSync(process.env.TOOL_DIR);",
+              },
+              {
+                env: { TOOL_DIR: validDir },
+                run: "readFileSync('.superman/ci/tool-assets.json');\nmkdirSync('/tmp/other');",
+              },
+              { env: { TOOL_DIR: validDir, tool_dir: validDir }, run: 'mkdir -p "$TOOL_DIR"' },
+              { env: { TOOL_DIR: validDir, tool_dir: 123 }, run: 'mkdir -p "$TOOL_DIR"' },
+              { run: 'mkdir -p "$WF_TOOL_DIR"' },
+              { run: 'mkdir -p "$JOB_TOOL_DIR"' },
+              { run: 'mkdir -p "$DUP_JOB"' },
+              { env: { case_dir: validDir }, run: 'mkdir -p "$case_dir"' },
+              { env: { OVER_DIR: validDir }, run: `mkdir -p "\${OVER_DIR:?missing}"` },
+            ],
+          },
+        },
+      },
+    },
+  });
+  assert.deepEqual(
+    diagnostics(findings),
+    [
+      `Job \`bootstrap\`, step 1: tool install sets \`env.TOOL_DIR\` to \`\${{ runner.temp }}/superman-deno\`, ${envSuffix}`,
+      `Job \`bootstrap\`, step 2: tool install sets \`env.TOOL_DIR\` to \`\${{ runner.temp }}/superman-deno-g6-slow-\${{ github.run_id }}-\${{ github.run_attempt }}\`, ${envSuffix}`,
+      "Job `bootstrap`, step 3: tool install does not isolate tool installs into a job-, run- and attempt-unique subdirectory under `RUNNER_TEMP` for job `bootstrap`",
+      "Job `bootstrap`, step 4: tool install sets duplicate case-insensitive keys (`env.TOOL_DIR`, `env.tool_dir`)",
+      `Job \`bootstrap\`, step 5: tool install sets \`env.tool_dir\` to \`123\`, ${envSuffix}`,
+      `Job \`bootstrap\`, step 6: tool install sets \`workflow.env.WF_TOOL_DIR\` to \`\${{ runner.temp }}/superman-deno\`, ${envSuffix}`,
+      `Job \`bootstrap\`, step 7: tool install sets \`job.env.JOB_TOOL_DIR\` to \`\${{ runner.temp }}/superman-denort\`, ${envSuffix}`,
+      "Job `bootstrap`, step 8: tool install sets duplicate case-insensitive keys (`job.env.DUP_JOB`, `job.env.dup_job`)",
+      "Job `bootstrap`, step 9: tool install sets duplicate case-insensitive keys (`env.case_dir`, `workflow.env.CASE_DIR`)",
+    ].map((message) => ({ file: workflow, line: undefined, message })),
+  );
+  assert.ok(findings.every((finding) => finding.fix === SUP010_TOOL_FIX));
+});
+
+test("SUP-010 per-runner-tool-install accepts isolated dirs with fail-closed guards and avoids false positives", async (t) => {
+  const workflow = ".github/workflows/ci.yml";
+  const findings = await fixture(t).check("SUP-010", "per-runner-tool-install", {
+    scopedFiles: [workflow],
+    yaml: {
+      [workflow]: {
+        env: { UNUSED_TEMP: `\${{ runner.temp }}/scratch` },
+        jobs: {
+          bootstrap: {
+            steps: [
+              { uses: "actions/checkout@v7" },
+              { run: "pnpm install --frozen-lockfile" },
+              {
+                run: "node -e \"console.log(JSON.parse(readFileSync('.superman/ci/tool-assets.json')).deno.version)\"",
+              },
+              { run: `echo "artifact=superman-\${TARGET}.tar.gz"` },
+              { run: `mkdir -p "superman-\${{ github.ref_name }}"` },
+              { run: "echo 'escaped \\'quote' # $RUNNER_TEMP/superman-deno\necho 'unterminated" },
+              { run: "echo ok // trailing comment at eof" },
+              {
+                env: { EXPECTED_PLATFORM: "linux-x64", RETRY_COUNT: 1 },
+                run: [
+                  "# provision deno",
+                  "const url = 'https://github.com/denoland/deno/releases/download/v2.9.8/deno.zip'; // ok",
+                  NODE_FAIL_CLOSED_GUARD,
+                  "const assets = readFileSync('.superman/ci/tool-assets.json', 'utf8');",
+                  `const directory = join(process.env.RUNNER_TEMP, \`superman-deno-bootstrap-${NODE_RUN_SUFFIX}\`);`,
+                ].join("\n"),
+              },
+              {
+                env: { EXPECTED_PLATFORM: "linux-x64" },
+                run: [
+                  "if (!process.env['RUNNER_TEMP']) { process.exit(1); }",
+                  "if (!process.env[\"GITHUB_RUN_ID\"] || !process.env['GITHUB_RUN_ATTEMPT']) throw new Error('missing');",
+                  "const assets = readFileSync('.superman/ci/tool-assets.json', 'utf8');",
+                  "const directory = resolve(",
+                  "  process.env['RUNNER_TEMP'],",
+                  `  \`tools/superman-\${tool}-bootstrap-${NODE_RUN_SUFFIX}\`,`,
+                  ");",
+                ].join("\n"),
+              },
+              {
+                env: {
+                  TOOL_DIR: `\${{ runner.temp }}/superman-denort-bootstrap-\${{ github.run_id }}-\${{ github.run_attempt }}`,
+                },
+                run: `mkdir -p "\${TOOL_DIR:?TOOL_DIR required}"`,
+              },
+            ],
+          },
+          "g6-slow": {
+            steps: [
+              {
+                env: { EXPECTED_PLATFORM: "linux-x64" },
+                run: `${NODE_FAIL_CLOSED_GUARD}\nreadFileSync('.superman/ci/tool-assets.json');\nconst directory = join(process.env.RUNNER_TEMP, \`superman-archgate-g6-slow-${NODE_RUN_SUFFIX}\`);`,
+              },
+            ],
+          },
+        },
+      },
+    },
   });
   assert.deepEqual(findings, []);
 });

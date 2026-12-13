@@ -2192,6 +2192,122 @@ test("SUP-010 accepts run-unique with.dest and env.npm_config_cache under runner
   assert.equal(result.status, 0, result.output);
 });
 
+function toolWorkflow(job: string, stepLines: string[]): string {
+  return [
+    "name: ci",
+    "on:",
+    "  pull_request:",
+    "jobs:",
+    `  ${job}:`,
+    "    runs-on: ubuntu-24.04",
+    "    steps:",
+    "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+    ...stepLines,
+    "",
+  ].join("\n");
+}
+
+const NODE_RUN_SUFFIX = `\${process.env.GITHUB_RUN_ID}-\${process.env.GITHUB_RUN_ATTEMPT}`;
+const NODE_ENV_GUARD =
+  "          if (!process.env.RUNNER_TEMP || !process.env.GITHUB_RUN_ID || !process.env.GITHUB_RUN_ATTEMPT) throw new Error('Missing env');";
+
+function nodeToolStep(name: string, dirExpr: string, includeGuard = true): string[] {
+  return [
+    `      - name: ${name}`,
+    "        run: |",
+    "          node --input-type=module <<'NODE'",
+    ...(includeGuard ? [NODE_ENV_GUARD] : []),
+    "          readFileSync('.superman/ci/tool-assets.json', 'utf8');",
+    `          const directory = join(process.env.RUNNER_TEMP, ${dirExpr});`,
+    "          NODE",
+  ];
+}
+
+const SUP010_TOOL_REJECT_CASES: readonly [string, string, string[], RegExp][] = [
+  [
+    ".github/workflows/static-deno.yml",
+    "bootstrap",
+    nodeToolStep("Install Deno", "'superman-deno'"),
+    /joins `process\.env\.RUNNER_TEMP` with `'superman-deno'`/u,
+  ],
+  [
+    ".github/workflows/static-loop.yml",
+    "bootstrap",
+    nodeToolStep("Install tools", `\`superman-\${tool}\``),
+    /joins `process\.env\.RUNNER_TEMP` with ``superman-\$\{tool\}``/u,
+  ],
+  [
+    ".github/workflows/wrong-job.yml",
+    "g6-slow",
+    nodeToolStep("Install Archgate", `\`superman-archgate-bootstrap-${NODE_RUN_SUFFIX}\``),
+    /ending in -g6-slow-\$\{process\.env\.GITHUB_RUN_ID\}-\$\{process\.env\.GITHUB_RUN_ATTEMPT\}/u,
+  ],
+  [
+    ".github/workflows/missing-guard.yml",
+    "bootstrap",
+    nodeToolStep("Install Deno without guard", `\`superman-deno-bootstrap-${NODE_RUN_SUFFIX}\``, false),
+    /does not fail closed when required env vars are missing \(RUNNER_TEMP, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT\)/u,
+  ],
+  [
+    ".github/workflows/inline-temp.yml",
+    "bootstrap",
+    ["      - name: Inline temp path", '        run: mkdir -p "$RUNNER_TEMP"/superman-denort'],
+    /uses inline runner temp path `"\$RUNNER_TEMP"\/superman-denort` in `run`; inline runner-temp paths are disallowed/u,
+  ],
+  [
+    ".github/workflows/static-env-dir.yml",
+    "bootstrap",
+    [
+      "      - name: Install Deno via env",
+      "        env:",
+      `          TOOL_DIR: \${{ runner.temp }}/superman-deno`,
+      '        run: mkdir -p "$TOOL_DIR"',
+    ],
+    /sets `env\.TOOL_DIR` to `\$\{\{ runner\.temp \}\}\/superman-deno`/u,
+  ],
+];
+
+test("SUP-010 rejects static, wrong-job, unguarded, inline, and unisolated checksum-locked tool install directories", (t) => {
+  const repo = fixture(t, "SUP-010", "per-runner-pnpm-install", "0019-per-runner-pnpm-install.md");
+  for (const [file, job, stepLines] of SUP010_TOOL_REJECT_CASES) repo.write(file, toolWorkflow(job, stepLines));
+  const result = repo.check();
+  assert.equal(result.status, 1, result.output);
+  const violations: { file: string; ruleId: string; message: string; fix?: string }[] = JSON.parse(
+    result.stdout,
+  ).results.flatMap((rule: { ruleId: string; violations: { file: string; message: string; fix?: string }[] }) =>
+    rule.violations.map((violation) => ({ ...violation, ruleId: rule.ruleId })),
+  );
+  for (const [file, , , expected] of SUP010_TOOL_REJECT_CASES) {
+    const fileViolations = violations.filter((violation) => violation.file === file);
+    assert.equal(fileViolations.length, 1, `${file}: ${JSON.stringify(fileViolations)}`);
+    assert.equal(fileViolations[0].ruleId, "per-runner-tool-install");
+    assert.match(fileViolations[0].message, expected);
+    assert.match(fileViolations[0].fix ?? "", /Isolate tool installs under `RUNNER_TEMP`.*\(ADR 0019\)/u);
+  }
+});
+
+test("SUP-010 accepts job-, run- and attempt-unique tool install directories under RUNNER_TEMP", (t) => {
+  const repo = fixture(t, "SUP-010", "per-runner-pnpm-install", "0019-per-runner-pnpm-install.md");
+  const workflow = [
+    toolWorkflow("bootstrap", [
+      ...nodeToolStep("Install Deno", `\`superman-deno-bootstrap-${NODE_RUN_SUFFIX}\``),
+      ...nodeToolStep("Install tools", `\`superman-\${tool}-bootstrap-${NODE_RUN_SUFFIX}\``),
+      "      - name: Install denort via step env",
+      "        env:",
+      `          TOOL_DIR: \${{ runner.temp }}/superman-denort-bootstrap-\${{ github.run_id }}-\${{ github.run_attempt }}`,
+      `        run: mkdir -p "\${TOOL_DIR:?TOOL_DIR required}"`,
+    ]).trimEnd(),
+    "  g6-slow:",
+    "    runs-on: ubuntu-24.04",
+    "    steps:",
+    ...nodeToolStep("Install Archgate", `\`superman-archgate-g6-slow-${NODE_RUN_SUFFIX}\``),
+    "",
+  ].join("\n");
+  repo.write(".github/workflows/ci.yml", workflow);
+  const result = repo.check();
+  assert.equal(result.status, 0, result.output);
+});
+
 test("the Deno declaration and build inputs are effective and protected", (t) => {
   const declaration = fixture(t, "SUP-001", "zero-runtime-deps", "0003-zero-runtime-deps-typescript-only.md");
   declaration.write(".superman/deno-bootstrap/types.d.ts", 'declare module "npm:chalk";\n');
