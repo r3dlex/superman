@@ -130,9 +130,7 @@ describe("pythonParser — lexer, strings, comments, imports, and dynamic hazard
       ],
       hazards: [],
     });
-    // Colon inside parens must NOT split statements
     expect(parsePythonSource("d = {k: import_var}\n").imports).toEqual([]);
-    // Strings, raw strings, triple quotes (preserving escaped/partial quotes in strValue), and comments
     expect(parsePythonSource('S1 = "import fake \\"still\\" \\\n"\nS2 = \'from fake import x\'\n')).toEqual({
       imports: [],
       hazards: [],
@@ -145,7 +143,6 @@ describe("pythonParser — lexer, strings, comments, imports, and dynamic hazard
       imports: [],
       hazards: [],
     });
-    // Escaped strings in static import_module fail closed (no silent escape corruption); unescaped triple/single work; CRLF string continuations parse cleanly
     expect(parsePythonSource('importlib.import_module("pkg.\\a")\n').hazards).toContain(
       "non-literal importlib.import_module call",
     );
@@ -169,7 +166,6 @@ describe("pythonParser — lexer, strings, comments, imports, and dynamic hazard
       imports: [],
       hazards: [],
     });
-    // pytest.importorskip static literal extraction (1-arg and multi-arg) & alias
     expect(
       parsePythonSource(
         'import pytest\nfrom pytest import importorskip as ios\npytest.importorskip("pkg.a")\npytest.importorskip("pkg.b", minversion="1.0")\nios("pkg.c", reason="opt")\n',
@@ -184,7 +180,6 @@ describe("pythonParser — lexer, strings, comments, imports, and dynamic hazard
       ],
       hazards: [],
     });
-    // Finding 1: f-string starting directly with aliased sys.path or import_module does NOT crash
     expect(parsePythonSource('from sys import path as p\nx = f"{p[0]}"\n')).toEqual({
       imports: [{ kind: "from", level: 0, module: "sys", names: ["path"], isStar: false }],
       hazards: [],
@@ -202,19 +197,16 @@ describe("pythonParser — lexer, strings, comments, imports, and dynamic hazard
       ],
       hazards: [],
     });
-    // Preserves inner single/double quotes in triple string (test via f""" ""{__import__(x)} """)
     expect(parsePythonSource('x = f"""a""{__import__(y)}"""\n').hazards).toContain("dynamic __import__ call");
     expect(parsePythonSource('x = f"""a\\"\\"{__import__(y)}"""\n').hazards).toContain("dynamic __import__ call");
     expect(parsePythonSource('x = f"""a""\\n{__import__(y)}"""\n').hazards).toContain("dynamic __import__ call");
     expect(parsePythonSource('x = f"a\\"b{__import__(y)}"\n').hazards).toContain("dynamic __import__ call");
-    // Escaped f-string braces followed by real hazard
     expect(parsePythonSource('F1 = f"{{ok}} }} {normal_var}"\nF2 = f"dict { {\'k\': 1} }"\n')).toEqual({
       imports: [],
       hazards: [],
     });
     expect(parsePythonSource('x = f"{{ok}} {__import__(y)}"\n').hazards).toContain("dynamic __import__ call");
     expect(parsePythonSource('x = f"}} {__import__(y)}"\n').hazards).toContain("dynamic __import__ call");
-    // Identifiers vs digits, aliases, non-mutating sys.path / pytest_plugins / non-stdlib aliases
     expect(
       parsePythonSource(
         [
@@ -245,7 +237,6 @@ describe("pythonParser — lexer, strings, comments, imports, and dynamic hazard
       ],
       hazards: [],
     });
-    // EOF edge checks: bare tokens at EOF do not crash or false-trigger
     for (const safe of [
       "pytest_plugins",
       "sys",
@@ -346,18 +337,14 @@ describe("pythonParser — lexer, strings, comments, imports, and dynamic hazard
       const parsed = parsePythonSource(code);
       expect(parsed.hazards, `code: ${code}`).toContain(expected);
     }
-    // Malformed from-target emits NO import entry
     expect(parsePythonSource("from a import 1").imports).toEqual([]);
-    // Single-line unterminated string followed by real import on next line STILL parses next line!
     const afterUnterm = parsePythonSource('"unclosed\nimport ok_next\n');
     expect(afterUnterm.hazards).toContain("unterminated string literal");
     expect(afterUnterm.imports).toEqual([{ kind: "import", module: "ok_next" }]);
-    // Multi-segment static import_module is valid (kills regex * removal)
     expect(parsePythonSource('importlib.import_module("a.b.c")\n')).toEqual({
       imports: [{ kind: "import", module: "a.b.c" }],
       hazards: [],
     });
-    // Malformed non-parenthesized from-import with trailing tokens like `from a import b)`
     expect(parsePythonSource("from a import (b)\n")).toEqual({
       imports: [{ kind: "from", level: 0, module: "a", names: ["b"], isStar: false }],
       hazards: [],
@@ -366,10 +353,8 @@ describe("pythonParser — lexer, strings, comments, imports, and dynamic hazard
       imports: [{ kind: "from", level: 0, module: "a", names: ["b"], isStar: false }],
       hazards: [],
     });
-    // Non-mutating sys.path + x or sys.path.1 or sys.path[0] =?=
     expect(parsePythonSource("import sys\nx = sys.path + []\n").hazards).toEqual([]);
     expect(parsePythonSource("import sys\nx = sys.path[0] + 1\n").hazards).toEqual([]);
-    // Finding 5(b)/(c): pytest.importorskip, pytest_plugins, sys hooks/modules/del, non-call refs, getattr, builtins/compile, importlib attrs, unittest discover, Python 3.14 t-strings
     const extraHazards: readonly [string, string][] = [
       ["pytest.importorskip(name)\n", "non-literal pytest.importorskip call"],
       ['pytest.importorskip("\\x70kg.a")\n', "non-literal pytest.importorskip call"],
@@ -426,7 +411,6 @@ describe("pythonParser — lexer, strings, comments, imports, and dynamic hazard
         `${src} -> ${parsed.hazards.join(",")}`,
       ).toBe(true);
     }
-    // Benign controls: re.compile, obj.getattr, obj.pytest_plugins, non-mutating sys.modules read, obj.importlib
     expect(
       parsePythonSource(
         'import re\nimport sys\nre.compile("x")\ngetattr(obj, "x")\nobj.getattr(sys, "x")\nobj.pytest_plugins = 1\nx = sys.modules["a"]\nobj.importlib.machinery\nfrom sys import modules as m\ny = m["a"]\nobj.m.update({})\nfrom builtins import len as mylen\nmylen([])\nobj.f()\ndiscover("x")\n',
@@ -488,7 +472,6 @@ describe("pythonConfig — TOML/INI parsing, src/ detection, and fail-closed val
     const res = await parsePythonRepoConfig(Object.keys(pyprojectOnly), async (p: string) => pyprojectOnly[p]);
     expect(res.ok, res.ok ? "" : res.reason).toBe(true);
     if (!res.ok) return;
-    // Preserves declared pythonpath order first, then build roots, then auto-detected src, then ""
     expect(res.roots).toEqual([
       "custom_src",
       "a_root",
@@ -506,14 +489,12 @@ describe("pythonConfig — TOML/INI parsing, src/ detection, and fail-closed val
     ]);
     expect(res.pythonFiles).toEqual(["check_*.py", "spec_*.py"]);
 
-    // Pytest 9+ native [tool.pytest] table + whitespace-split string pythonpath + empty python_files preserves defaults
     const nativePytest = await parsePythonRepoConfig(
       ["pyproject.toml"],
       async () => '[tool.pytest]\npythonpath = "a bb"\npython_files = ["   ", ""]\naddopts = """\n-q\n"""\n',
     );
     expect(nativePytest).toEqual({ ok: true, roots: ["a", "bb", ""], pythonFiles: ["test_*.py", "*_test.py"] });
 
-    // Real pytest config precedence: pytest.ini (without python_files) overrides pyproject.toml python_files and keeps defaults
     const precBlobs: Record<string, string> = {
       "pytest.ini":
         "orphan = ignored\n[  pytest  ]\n  # pythonpath = ../bad\n  ; addopts = --doctest-modules\npythonpath =\n  ini_src   ini_lib\n\tini_tab\nno_eq_line\n= ignored\n   \naddopts = -ra -p no:cacheprovider -pno:warnings testmon\n[options]\npackage_dir =\n  pkg = ignored_in_pytest_ini\n",
@@ -526,7 +507,6 @@ describe("pythonConfig — TOML/INI parsing, src/ detection, and fail-closed val
       pythonFiles: ["test_*.py", "*_test.py"],
     });
 
-    // tox.ini and setup.cfg [tool:pytest] when higher-precedence pytest configs are absent
     const toxRes = await parsePythonRepoConfig(
       ["tox.ini"],
       async () => "[tox]\nenvlist = py312\n[pytest]\npythonpath = tox_a tox_bb\npython_files = *_spec.py\n",
@@ -543,7 +523,6 @@ describe("pythonConfig — TOML/INI parsing, src/ detection, and fail-closed val
       pythonFiles: ["test_*.py", "*_test.py"],
     });
 
-    // "." and "" map to "" (not literal "."), and src/__init__.py / src/readme.txt / pkg/a.py do NOT add "src"
     const dotRoot = await parsePythonRepoConfig(
       ["pyproject.toml", "src/readme.txt", "pkg/a.py"],
       async () => '[tool.pytest.ini_options]\npythonpath = ["."]\n',
@@ -562,7 +541,6 @@ describe("pythonConfig — TOML/INI parsing, src/ detection, and fail-closed val
     );
     expect(emptyArr).toEqual({ ok: true, roots: [""], pythonFiles: ["test_*.py", "*_test.py"] });
 
-    // setup.cfg without [options] section succeeds cleanly
     const cfgNoOptions = await parsePythonRepoConfig(["setup.cfg"], async () => "[metadata]\nname = demo\n");
     expect(cfgNoOptions).toEqual({ ok: true, roots: [""], pythonFiles: ["test_*.py", "*_test.py"] });
   });
@@ -678,7 +656,6 @@ describe("pythonConfig — TOML/INI parsing, src/ detection, and fail-closed val
       ["[tool.poetry]\npackages = [123]\n", "unsupported poetry packages entry"],
       ['[tool.poetry]\npackages = [{ include = "p", to = "x" }]\n', "unsupported poetry package remapping"],
       ['[tool.poetry]\npackages = [{ include = "p", from = "/abs" }]\n', "unsupported dynamic or absolute pythonpath"],
-      // Malformed bracket-only strings (not ending in ] or not starting with [)
       ["[tool.pytest.ini_options]\npythonpath = x]\n", "malformed brackets"],
       ['[tool.pytest.ini_options]\npythonpath = x"y"\n', "unsupported non-literal pythonpath"],
       ['[tool.pytest.ini_options]\npythonpath = "a"b\n', "unsupported non-literal pythonpath"],
@@ -720,7 +697,6 @@ describe("pythonConfig — TOML/INI parsing, src/ detection, and fail-closed val
       expect(res.ok, `${filename}: ${content}`).toBe(false);
       if (!res.ok) expect(res.reason).toContain(expected);
     }
-    // INI line with `=` at index 0 is ignored cleanly, indented `#`/`;` comment lines are skipped (not appended to addopts), and multi-space python_files produces no empty entries
     const iniEdge = await parsePythonRepoConfig(["pytest.ini"], async () =>
       [
         "[pytest]",
@@ -753,7 +729,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     ).toBe(true);
     expect(await provider.detect(makeRepo({ baseBlobs: { "a.ts": "" }, candBlobs: { "a.ts": "" } }))).toBe(false);
 
-    // No .py touches -> empty targets, exact confidence even if config/source has hazards
     const noPy = await runPy({
       changed: [{ path: "docs/readme.md", status: "M" }],
       baseBlobs: { "pyproject.toml": "[broken", "pkg/a.py": "eval(x)\n" },
@@ -763,7 +738,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     expect(noPy.claimed).toEqual([]);
     expect(noPy.confidence).toBe("exact");
 
-    // src/ layout + relative `from .. import core` + conftest (root + subdir) + conftest sibling helper + renames + deletions + sorting + blob cache reuse
     const baseBlobs: Record<string, string> = {
       "pyproject.toml": "",
       "conftest.py": "ROOT = 1\n",
@@ -791,7 +765,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     delete candBlobs["src/pkg/old_mod.py"];
     delete candBlobs["src/pkg/deleted_mod.py"];
 
-    // 1. Verify readBlob caching (unchanged files read once from head, changed files read from base too)
     const reads: string[] = [];
     const srcOut = await runPy({
       changed: [
@@ -820,7 +793,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
       "python:tests/unit/test_a.py",
       "python:tests/unit/test_z.py",
     ]);
-    // Both H and B are always read (never reuses candidate blobs for base on diverged branches)
     expect(reads.filter((r: string) => r.endsWith(":tests/other/test_other.py"))).toEqual([
       "H:tests/other/test_other.py",
       "B:tests/other/test_other.py",
@@ -829,7 +801,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
       "H:src/pkg/core.py",
       "B:src/pkg/core.py",
     ]);
-    // test_a has renamed-from and renamed-to reasons; test_z has deleted_mod.py in files AND exact sorted reasons
     const targetA = srcOut.targets[0];
     const targetZ = srcOut.targets[1];
     expect(targetA?.reasons).toEqual([
@@ -856,8 +827,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
       "src/pkg/deleted_mod.py → src/pkg/del_consumer.py → python:tests/unit/test_z.py (import, deleted)",
     ]);
 
-    // 2. Subdir conftest.py affects ONLY tests/unit/* (and helper imported by conftest.py too), NOT tests/other/*
-    //    AND tests/unit/test_a.py has BOTH conftest and import edges from tests/unit/conftest.py (dedup + sort)!
     const subConftestOut = await runPy({
       changed: [{ path: "tests/unit/conftest.py", status: "M" }],
       baseBlobs: candBlobs,
@@ -881,7 +850,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
       "python:tests/unit/test_z.py",
     ]);
 
-    // 3. Root conftest.py affects ALL tests (including tests/other/test_other.py)
     const rootConftestOut = await runPy({
       changed: [{ path: "conftest.py", status: "M" }],
       baseBlobs: candBlobs,
@@ -893,7 +861,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
       "python:tests/unit/test_z.py",
     ]);
 
-    // 4. conftest.py and __init__.py are excluded even if paths.tests matches all .py files
     const wideTestsOut = await runPy({
       changed: [{ path: "conftest.py", status: "M" }],
       baseBlobs: candBlobs,
@@ -908,7 +875,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
       wideTestsOut.targets.some((t: { id: string }) => t.id.endsWith("conftest.py") || t.id.endsWith("__init__.py")),
     ).toBe(false);
 
-    // 5. Pure relative `from .. import core` without __init__.py re-export selects test_leaf via sub/leaf.py
     const pureRelBlobs = {
       "pyproject.toml": "",
       "src/pkg/__init__.py": "",
@@ -948,7 +914,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     const candWithoutDeleted = { ...richBlobs };
     delete candWithoutDeleted["tests/test_deleted.py"];
 
-    // 1. Cycle produces EXACT single shortest chain (kills visited.has mutation!) + sibling ignored for non-test pkg/sub/a.py
     const cycleOut = await runPy({
       changed: [
         { path: "pkg/sub/a.py", status: "M" },
@@ -976,7 +941,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
       "tests/test_cycle.py → python:tests/test_cycle.py (test-file)",
     ]);
 
-    // Non-test pkg/sub/a.py did NOT resolve sibling pkg/sub/sibling.py
     const nonTestSibling = await runPy({
       changed: [{ path: "pkg/sub/sibling.py", status: "M" }],
       baseBlobs: candWithoutDeleted,
@@ -984,7 +948,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     });
     expect(nonTestSibling.targets).toEqual([]);
 
-    // 2. Deleted test file is claimed but NOT emitted as a runnable pytest target
     const delTestOut = await runPy({
       changed: [{ path: "tests/test_deleted.py", status: "D" }],
       baseBlobs: richBlobs,
@@ -993,7 +956,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     expect(delTestOut.claimed).toEqual(["tests/test_deleted.py"]);
     expect(delTestOut.targets).toEqual([]);
 
-    // 3. Unborn / pre-Python base (no base .py files) skips base snapshot graph cleanly
     const unbornOut = await runPy({
       changed: [{ path: "pkg/sub/a.py", status: "A" }],
       baseBlobs: { "pyproject.toml": "[unclosed\n" },
@@ -1002,7 +964,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     expect(unbornOut.confidence).toBe("exact");
     expect(unbornOut.targets.map((t: { id: string }) => t.id)).toEqual(["python:tests/test_cycle.py"]);
 
-    // 4. Ancestor __init__.py change propagates through submodule imports
     const initOut = await runPy({
       changed: [{ path: "pkg/__init__.py", status: "M" }],
       baseBlobs: richBlobs,
@@ -1010,7 +971,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     });
     expect(initOut.targets.map((t: { id: string }) => t.id)).toEqual(["python:tests/test_cycle.py"]);
 
-    // 5. testRelated invoking pytest (including /usr/bin/pytest), safe -p plugin, and non-pytest fallback
     const relatedOut = await runPy({
       changed: [{ path: "pkg/sub/a.py", status: "M" }],
       baseBlobs: richBlobs,
@@ -1195,7 +1155,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
       );
     }
 
-    // Unreadable candidate blob and unreadable base blob both fail closed
     const validBlobs = { "pyproject.toml": "", "pkg/a.py": "X = 1\n", "tests/test_a.py": "import pkg.a\n" };
     const unreadCand = await runPy({
       changed: [{ path: "pkg/a.py", status: "M" }],
@@ -1215,7 +1174,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     expect(unreadBase.confidence).toBe("heuristic");
     expect(unreadBase.forceFullReasons?.[0]).toContain("unreadable Python source blob: pkg/a.py");
 
-    // Base hazard fails closed even when candidate is clean
     const baseHazard = await runPy({
       changed: [{ path: "pkg/a.py", status: "M" }],
       baseBlobs: { ...validBlobs, "pkg/a.py": "eval(x)\n" },
@@ -1224,7 +1182,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     expect(baseHazard.confidence).toBe("heuristic");
     expect(baseHazard.forceFullReasons?.[0]).toContain("dynamic eval call");
 
-    // pytest-testmon in gates.test or gates.testRelated fails closed and never emits --testmon
     for (const gateOverride of [
       { test: ["pytest", "--testmon"] },
       { test: ["pytest", "--testmon=1"] },
@@ -1322,7 +1279,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
         .map((t: { reason: string }) => t.reason),
     ).toEqual(["explicit unproved reason", "second reason"]);
 
-    // collectStagedDiff readBlob handles both STAGED (":path") and commit sha ("sha:path")
     const sha = "a".repeat(40);
     const stagedOid = "b".repeat(40);
     const { host } = responderHost(
@@ -1344,7 +1300,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
       expect(await staged.diff.readBlob(sha, "pkg/a.py")).toBe("base-py");
     }
 
-    // Undefined forceFullReasons triggers default fallback message in model.ts
     const undefReasonProvider: AffectedProvider = {
       ...blankReasonProvider,
       id: "undef-heur",
@@ -1368,7 +1323,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
   });
 
   test("kills remaining boundary, sorting, and edge-case mutants across pythonParser, pythonConfig, and python", async () => {
-    // Parser edge killers
     expect(parsePythonSource("exec[0]\neval[0]\n")).toEqual({ imports: [], hazards: [] });
     expect(parsePythonSource("from a import [b]\n").hazards).toContain("malformed from-import target");
     expect(parsePythonSource("x = 1 \\ \n").hazards).toContain("invalid backslash outside string");
@@ -1415,8 +1369,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
       "non-literal importlib.import_module call",
     );
 
-    // Provider killers:
-    // 1. findMatchingRoot stripping "src/" is essential for localTopLevels & relative beyond-root
     const srcMissing = await runPy({
       changed: [{ path: "src/pkg/a.py", status: "M" }],
       baseBlobs: { "pyproject.toml": "", "src/pkg/a.py": "import pkg.missing\n", "tests/test_a.py": "import pkg.a\n" },
@@ -1431,7 +1383,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     });
     expect(srcBeyond.forceFullReasons?.[0]).toContain("relative import beyond top-level package");
 
-    // 2a. Module file with same name as subdir (no __init__.py) allows `from pkg.a import *` (kills isPackage = true)
     const modOnlyBlobs = {
       "pyproject.toml": "",
       "pkg/__init__.py": "",
@@ -1448,7 +1399,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     expect(modOnly.targets.map((t: { id: string }) => t.id)).toEqual(["python:tests/test_star.py"]);
     expect(modOnly.targets[0]?.files).toEqual(["pkg/__init__.py", "pkg/a.py", "tests/test_star.py"]);
 
-    // 2b. Package __init__.py takes precedence over module .py matching real Python FileFinder (and fails closed on star-import with submodules)
     const pkgWinsBlobs = {
       "pyproject.toml": "",
       "pkg/__init__.py": "",
@@ -1464,7 +1414,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     });
     expect(pkgWinsStar.forceFullReasons?.[0]).toContain("unproved wildcard package import");
 
-    // 2c. Leading-dash test file uses `./` prefix in both narrow and fail-closed modes, and gates.test/testRelated flags fail closed
     const dashBlobs = {
       "pyproject.toml": "",
       "pkg/a.py": "X = 1\n",
@@ -1490,7 +1439,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     expect(checkAddoptsTokens(["-q", "-p", "no:cacheprovider"], "gates.test")).toBeUndefined();
     expect(checkAddoptsTokens(["--doctest-modules"], "gates.test")).toContain("--doctest-modules");
 
-    // 2d. collectForwardInputs does not revisit cyclic nodes (kills visited.has(dep) continue mutant)
     let depLookups = 0;
     const cyclicDeps: ReadonlyMap<string, ReadonlySet<string>> = {
       size: 2,
@@ -1509,7 +1457,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     expect(collectForwardInputs("a.py", cyclicDeps, allCycleNodes).sort()).toEqual(["a.py", "b.py"]);
     expect(depLookups).toBe(2);
 
-    // 2e. Enclosing __init__.py stops at non-package boundary (outer/__init__.py NOT pulled into outer/inner/test_x.py)
     const boundaryInitBlobs = {
       "pyproject.toml": "",
       "outer/__init__.py": "O = 1\n",
@@ -1522,7 +1469,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     });
     expect(boundaryOut.targets).toEqual([]);
 
-    // 2f. Unresolved import inside test basedir fails closed via basedir localTopLevels, and pytest basedir with nested package resolves cleanly
     const basedirLocalFail = await runPy({
       changed: [{ path: "tests/helper_a.py", status: "M" }],
       baseBlobs: {
@@ -1540,7 +1486,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     });
     expect(basedirLocalFail.forceFullReasons?.[0]).toContain("unresolved local import 'sub.missing'");
 
-    // 3. Outer __init__.py ancestor when middle dir is namespace package (kills subHit.ancestors add)
     const nsAncBlobs = {
       "pyproject.toml": "",
       "outer/__init__.py": "O = 1\n",
@@ -1554,7 +1499,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     });
     expect(nsAnc.targets.map((t: { id: string }) => t.id)).toEqual(["python:tests/test_ns_anc.py"]);
 
-    // 4. Non-.py files filtered out (README.md with invalid Python), deterministic file sort picks pkg/a.py hazard over pkg/z.py
     const nonPyBlobs = {
       "pyproject.toml": "",
       "README.md": "(\n",
@@ -1580,7 +1524,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     ]);
     expect(hazardSort.targets[0]?.files).toEqual(["pkg/a.py", "pkg/z.py", "tests/test_a.py"]);
 
-    // Clean repo with README.md invalid Python does NOT fail closed (kills .filter(endsWith(".py")))
     const readmeClean = {
       "pyproject.toml": "",
       "README.md": "(\n",
@@ -1601,7 +1544,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     expect(orderOut.targets[0]?.files).toEqual(["pkg/a.py", "pkg/z.py", "tests/test_order.py"]);
     expect(orderOut.targets[0]?.commands.test).toEqual(["uv", "run", "pytest", "tests/test_order.py"]);
 
-    // 5. Rename overwriting an existing file reads base content of overwritten path (kills baseChanged.add(path))
     const overwriteBase = {
       "pyproject.toml": "",
       "pkg/a.py": "A = 1\n",
@@ -1625,7 +1567,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     });
     expect(overwriteOut.targets[0]?.reasons.some((r: string) => r.includes("pkg/c.py"))).toBe(true);
 
-    // 6. Parser mutant killers for new constructs
     expect(parsePythonSource('x = "a\\b\nc"\n').hazards).toContain("unterminated string literal");
     expect(parsePythonSource('x = "a\\\r" + __import__(y)\n').hazards).toContain("dynamic __import__ call");
     expect(parsePythonSource('x = f"{sys.path\\\n.append(1)}"\n').hazards).toContain("sys.path mutation");
@@ -1664,7 +1605,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     expect(suiteRes.imports).toEqual([{ kind: "import", module: "pkg.a" }]);
     expect(suiteRes.hazards).toContain("dynamic __import__ call");
 
-    // 7. Config mutant killers for new TOML/INI features & strict TOML basic escapes
     expect(
       await parsePythonRepoConfig(
         ["pyproject.toml"],
@@ -1733,7 +1673,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
       expect(r.ok, badToml).toBe(false);
       if (!r.ok) expect(r.reason, badToml).toContain(expected);
     }
-    // Pyproject without pytest section delegates to tox.ini; empty pytest.ini skips [pytest] and ignores [options.package_dir]
     const toxFallback = await parsePythonRepoConfig(["pyproject.toml", "tox.ini"], async (p: string) =>
       p === "pyproject.toml" ? '[project]\nname = "x"\n' : "[pytest]\npythonpath = tox_only\n",
     );
@@ -1761,7 +1700,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     expect(setupTrimRemap.ok).toBe(false);
     if (!setupTrimRemap.ok) expect(setupTrimRemap.reason).toContain("remapping 'pkg'");
 
-    // 8. Provider mutant killers: ownershipRoots sort + non-mutation of parsedConfig.roots, multi-basedir isolation & conftest-only basedir, enclosing __init__.py, gates.test validation
     const nestedRootsOut = await runPy({
       changed: [{ path: "a/sub/pkg/m.py", status: "M" }],
       baseBlobs: {
@@ -1781,7 +1719,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     });
     expect(nestedRootsOut.forceFullReasons?.[0]).toContain("relative import beyond top-level package");
 
-    // Declared pythonpath order ["a", "bb"] MUST NOT be mutated in-place by ownershipRoots sort (kills .slice() removal)
     const orderPreservedBlobs = {
       "pyproject.toml": '[tool.pytest.ini_options]\npythonpath = ["a", "bb"]\n',
       "a/pkg.py": "V = 'a'\n",
@@ -1795,7 +1732,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     });
     expect(orderPreservedOut.targets.map((t: { id: string }) => t.id)).toEqual(["python:tests/test_p.py"]);
 
-    // Multi-basedir precedence, conftest-only basedir, non-test dir exclusion, sibling test dir isolation, prefix slice isolation
     const multiBasedirBlobs = {
       "pyproject.toml": "",
       "pkg/mod.py": "import sibling\n",
@@ -1815,7 +1751,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
       "pkg_tests/sub/test_pi.py": "def test_pi(): pass\n",
       "test_root.py": "def test_root(): pass\n",
     };
-    // pkg/ is NOT a test basedir -> pkg/sibling.py does NOT link to pkg/mod.py
     const nonTestDirOut = await runPy({
       changed: [{ path: "pkg/sibling.py", status: "M" }],
       baseBlobs: multiBasedirBlobs,
@@ -1823,21 +1758,18 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     });
     expect(nonTestDirOut.confidence, nonTestDirOut.forceFullReasons?.join("; ")).toBe("exact");
     expect(nonTestDirOut.targets).toEqual([]);
-    // t_only/test_only.py resolves t_only/help.py (testFileSet basedir without conftest.py)
     const testOnlyBasedirOut = await runPy({
       changed: [{ path: "t_only/help.py", status: "M" }],
       baseBlobs: multiBasedirBlobs,
       candBlobs: multiBasedirBlobs,
     });
     expect(testOnlyBasedirOut.targets.map((t: { id: string }) => t.id)).toEqual(["python:t_only/test_only.py"]);
-    // tests/conftest.py adds tests/ basedir (even with NO test directly in tests/), so tests/unit/test_u.py resolves tests/shared.py
     const conftestBasedirOut = await runPy({
       changed: [{ path: "tests/shared.py", status: "M" }],
       baseBlobs: multiBasedirBlobs,
       candBlobs: multiBasedirBlobs,
     });
     expect(conftestBasedirOut.targets.map((t: { id: string }) => t.id)).toEqual(["python:tests/unit/test_u.py"]);
-    // sibling other_tests/only_other.py selects ONLY other_tests/test_o.py, NOT t_only/test_only.py (kills unfiltered testBasedirs)
     const siblingIsoOut = await runPy({
       changed: [{ path: "other_tests/only_other.py", status: "M" }],
       baseBlobs: multiBasedirBlobs,
@@ -1856,7 +1788,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
       candBlobs: multiBasedirBlobs,
     });
     expect(parentInitOut.targets.map((t: { id: string }) => t.id)).toEqual(["python:pkg_tests/sub/test_pi.py"]);
-    // Root-level file inside basedir (rel.slice(0, -3)): helper.missing fails closed
     const basedirModFail = await runPy({
       changed: [{ path: "tests/test_u.py", status: "M" }],
       baseBlobs: {
@@ -1871,7 +1802,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
       },
     });
     expect(basedirModFail.forceFullReasons?.[0]).toContain("unresolved local import 'helper.missing'");
-    // gates.test validation (with testRelated unset): fails on --doctest-modules, passes when non-pytest tool
     const gatesTestFail = await runPy({
       changed: [{ path: "pkg/a.py", status: "M" }],
       baseBlobs: { "pyproject.toml": "", "pkg/a.py": "X = 1\n", "tests/test_a.py": "import pkg.a\n" },
@@ -1892,7 +1822,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
       ),
     });
     expect(nonPytestGatesOk.confidence).toBe("exact");
-    // Runner flags before `pytest` (e.g. `uv run -p 3.12 pytest` / `-p3.12 pytest`) are NOT misclassified as pytest `-p` plugin flags
     const uvPyVersionOk = await runPy({
       changed: [{ path: "pkg/a.py", status: "M" }],
       baseBlobs: { "pyproject.toml": "", "pkg/a.py": "X = 1\n", "tests/test_a.py": "import pkg.a\n" },
@@ -1904,7 +1833,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     });
     expect(uvPyVersionOk.confidence, uvPyVersionOk.forceFullReasons?.join("; ")).toBe("exact");
     expect(uvPyVersionOk.targets[0]?.commands.test).toEqual(["uv", "run", "-p3.12", "pytest", "tests/test_a.py"]);
-    // gates.test starting at index 0 with extra flags preserves full argv (kills testIdx >= 0 -> testIdx > 0)
     const pytestZeroFlag = await runPy({
       changed: [{ path: "pkg/a.py", status: "M" }],
       baseBlobs: { "pyproject.toml": "", "pkg/a.py": "X = 1\n", "tests/test_a.py": "import pkg.a\n" },
@@ -1918,7 +1846,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
   });
 
   test("covers B1–B4, N1, and N4 unit regressions and edge cases", async () => {
-    // B1: f-string & t-string format spec, PEP 701 comments, nested strings, backslash escapes, and valid specs
     for (const [code, expected] of [
       ['x = f"{255:#{len(str(__import__(name)))}x}"\n', "dynamic __import__ call"],
       ['x = t"{255:#{__import__(name)}x}"\n', "dynamic __import__ call"],
@@ -1939,7 +1866,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
       hazards: [],
     });
 
-    // N1: setattr/delattr, __builtins__, sys.modules |=, parenthesized & multi-target del
     for (const [code, expected] of [
       ['import sys\nsetattr(sys, "path", [])\n', "dynamic setattr on sys"],
       ['import importlib\ndelattr(importlib, "import_module")\n', "dynamic delattr on importlib"],
@@ -1963,12 +1889,10 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
       ).hazards,
     ).toEqual([]);
 
-    // N4: strHasEscape reset in startString so unterminated string with escape doesn't taint next static import_module
     const n4 = parsePythonSource('"a\\n\nimportlib.import_module("pkg.a")\n');
     expect(n4.hazards).toContain("unterminated string literal");
     expect(n4.imports).toEqual([{ kind: "import", module: "pkg.a" }]);
 
-    // B2: fnmatch_ex character classes [!seq], literal ], unclosed [, literal ^, **/ prefix, invalid range fail-closed
     const fnmatchOut = await runPy({
       changed: [{ path: "pkg/a.py", status: "M" }],
       baseBlobs: {
@@ -2018,7 +1942,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     );
     expect(badRange.ok).toBe(false);
 
-    // B3 & B4: config unit edge cases (dotted/quoted TOML, parent inline tables, INI colons, shlex quotes/escapes, bundled flags, .pytest.ini/pytest.toml/.pytest.toml)
     const dottedOk = await parsePythonRepoConfig(
       ["pyproject.toml"],
       async () => '[tool]\npytest.ini_options."pythonpath" = ["alt_src"]\n',
@@ -2084,7 +2007,6 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     expect(parseTomlQuotedString('"""src"""')).toBe("src");
     expect(parseTomlQuotedString("'''src'''")).toBe("src");
 
-    // Public seam: malformed inline table whose '=' split yields '"' and "'src\"" must fail closed
     const badInline = await parsePythonRepoConfig(
       ["pyproject.toml"],
       async () => '[tool.setuptools]\npackage-dir = { " = \'src" }\n',
@@ -2175,13 +2097,11 @@ describe("python mutation hardening (G6 changed-hunk/new-file survivors)", () =>
   test("shlex addopts: double and single quotes, escapes, trailing escape, unterminated quote, empty tokens", async () => {
     const parse = (addopts: string) =>
       parsePythonRepoConfig(["pyproject.toml"], async () => `[tool.pytest.ini_options]\naddopts = ${addopts}\n`);
-    // Double-quoted token with an inner space, plus a plugin allowlist token
     await expect(parse('"-q \\"a b\\" -p no:x"')).resolves.toEqual({
       ok: true,
       roots: [""],
       pythonFiles: ["test_*.py", "*_test.py"],
     });
-    // `\\` keeps one backslash and `\n` keeps the backslash-n pair inside a double-quoted token
     await expect(parse('"-q \\"a\\\\\\\\b\\" -p no:x"')).resolves.toEqual({
       ok: true,
       roots: [""],
@@ -2192,7 +2112,6 @@ describe("python mutation hardening (G6 changed-hunk/new-file survivors)", () =>
       roots: [""],
       pythonFiles: ["test_*.py", "*_test.py"],
     });
-    // Single quotes group a token and cannot be closed by a double quote
     await expect(parse("\"-q 'a b' -p no:x\"")).resolves.toEqual({
       ok: true,
       roots: [""],
@@ -2206,19 +2125,15 @@ describe("python mutation hardening (G6 changed-hunk/new-file survivors)", () =>
     const single = await parse("\"'-c other.ini'\"");
     expect(single.ok).toBe(false);
     if (!single.ok) expect(single.reason).toContain("unsupported pytest addopts '-c other.ini'");
-    // A trailing escape inside a double-quoted token is an unterminated escape
     const trailing = await parse('"-q \\"a\\\\"');
     expect(trailing.ok).toBe(false);
     if (!trailing.ok) expect(trailing.reason).toContain("unterminated escape in addopts");
-    // An unquoted escape still starts a token, so an escaped `-c` still fails closed
     const escapedFlag = await parse('"\\\\-c other.ini -q"');
     expect(escapedFlag.ok).toBe(false);
     if (!escapedFlag.ok) expect(escapedFlag.reason).toContain("unsupported pytest addopts '-c'");
-    // A dangling quote is an unterminated quote
     const dangling = await parse('"-q \\"abc"');
     expect(dangling.ok).toBe(false);
     if (!dangling.ok) expect(dangling.reason).toContain("unterminated quote in addopts");
-    // Whitespace alone never produces an empty argv token
     await expect(parse('"-q "')).resolves.toEqual({
       ok: true,
       roots: [""],
@@ -2229,7 +2144,6 @@ describe("python mutation hardening (G6 changed-hunk/new-file survivors)", () =>
       roots: [""],
       pythonFiles: ["test_*.py", "*_test.py"],
     });
-    // An explicitly empty addopts argv token is rejected rather than silently ignored
     const empty = await parse("\"''\"");
     expect(empty.ok).toBe(false);
     if (!empty.ok) expect(empty.reason).toContain("empty pytest addopts token");
@@ -2243,19 +2157,16 @@ describe("python mutation hardening (G6 changed-hunk/new-file survivors)", () =>
     const leading = await parse("= value\n");
     expect(leading.ok).toBe(false);
     if (!leading.ok) expect(leading.reason).toContain("malformed assignment");
-    // A spaced key still trims to the real option name
     await expect(parse('[tool.pytest.ini_options]\npythonpath = "src"\n')).resolves.toEqual({
       ok: true,
       roots: ["src", ""],
       pythonFiles: ["test_*.py", "*_test.py"],
     });
-    // The section header itself must register so pytest entries are read
     await expect(parse('[tool.pytest.ini_options]\npython_files = "spec_*.py"\n')).resolves.toEqual({
       ok: true,
       roots: [""],
       pythonFiles: ["spec_*.py"],
     });
-    // A top-level key before the section is harmless
     await expect(parse('title = "x"\n[tool.pytest.ini_options]\npythonpath = "top"\n')).resolves.toEqual({
       ok: true,
       roots: ["top", ""],
@@ -2264,7 +2175,6 @@ describe("python mutation hardening (G6 changed-hunk/new-file survivors)", () =>
     const badPattern = await parse('[tool.pytest.ini_options]\npython_files = "test_[z-a].py"\n');
     expect(badPattern.ok).toBe(false);
     if (!badPattern.ok) expect(badPattern.reason).toContain("unsupported python_files pattern");
-    // A plain project file parses without inventing an unsupported config
     await expect(parse('[project]\nname = "plain"\n')).resolves.toEqual({
       ok: true,
       roots: [""],
@@ -2273,27 +2183,22 @@ describe("python mutation hardening (G6 changed-hunk/new-file survivors)", () =>
   });
 
   test("INI config: delimiter choice, setup.cfg lowercasing, and interpolated values per file", async () => {
-    // The earliest delimiter wins: a colon before an equals keeps the value intact
     await expect(parsePythonRepoConfig(["pytest.ini"], async () => "[pytest]\npythonpath: a = b\n")).resolves.toEqual({
       ok: true,
       roots: ["a", "=", "b", ""],
       pythonFiles: ["test_*.py", "*_test.py"],
     });
-    // Only setup.cfg keys are case-insensitive
     await expect(parsePythonRepoConfig(["pytest.ini"], async () => "[pytest]\nPYTHONPATH = src\n")).resolves.toEqual({
       ok: true,
       roots: [""],
       pythonFiles: ["test_*.py", "*_test.py"],
     });
-    // An ini key with no equals colon-free still parses package_dir roots
     await expect(
       parsePythonRepoConfig(["setup.cfg"], async () => "[options.package_dir]\n= src_col\n"),
     ).resolves.toEqual({ ok: true, roots: ["src_col", ""], pythonFiles: ["test_*.py", "*_test.py"] });
-    // A colon-only line still splits at its delimiter
     await expect(
       parsePythonRepoConfig(["pytest.ini"], async () => "[pytest]\npythonpath: colon_only\n"),
     ).resolves.toEqual({ ok: true, roots: ["colon_only", ""], pythonFiles: ["test_*.py", "*_test.py"] });
-    // Interpolation is rejected for setup.cfg and tox.ini only
     for (const [file, body] of [
       ["tox.ini", "[pytest]\naddopts = -q %(x)s\n"],
       ["setup.cfg", "[tool:pytest]\naddopts = -q %(x)s\n"],
@@ -2307,7 +2212,6 @@ describe("python mutation hardening (G6 changed-hunk/new-file survivors)", () =>
       roots: [""],
       pythonFiles: ["test_*.py", "*_test.py"],
     });
-    // tox.ini and setup.cfg still apply their own pytest sections
     await expect(parsePythonRepoConfig(["tox.ini"], async () => "[pytest]\npythonpath = toxsrc\n")).resolves.toEqual({
       ok: true,
       roots: ["toxsrc", ""],

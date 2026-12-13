@@ -1,9 +1,3 @@
-/**
- * Pure TypeScript parser for Python repository configuration (`pyproject.toml`,
- * `setup.cfg`, `pytest.ini`, `tox.ini`), extracting configured `pythonpath`
- * roots and `python_files` test patterns while failing closed on malformed or
- * unsupported/dynamic build or pytest options (spec §5.7, SUP-001, SUP-003).
- */
 import { escapeRegex } from "../remote.ts";
 import { normalizeRepoPath } from "./forceFull.ts";
 
@@ -46,13 +40,9 @@ function translateFnmatchClass(pattern: string, start: number): { regex: string;
   let idx = start + 1;
   const negate = pattern[idx] === "!";
   if (negate) idx += 1;
-  // A `]` directly after `[` or `[!` is class content, so the close search always starts one past it.
   const closeIdx = pattern.indexOf("]", idx + 1);
   if (closeIdx === -1) return { regex: "\\[", nextIdx: start };
-  // `normalizePythonFilePattern` already turns every backslash into `/`, so the class body has none left.
   const raw = pattern.slice(idx, closeIdx);
-  // Every member becomes its own code-point escape, so class syntax (leading `^`, any `]`) cannot leak in.
-  // `-` stays literal so fnmatch ranges like `[0-9]` keep their meaning.
   const safe = [...raw].map((ch) => (ch === "-" ? "-" : `\\u{${(ch.codePointAt(0) as number).toString(16)}}`)).join("");
   return { regex: `[${negate ? "^" : ""}${safe}]`, nextIdx: closeIdx };
 }
@@ -90,7 +80,6 @@ function compilePythonFilePattern(pattern: string): RegExp | null {
   }
 }
 
-/** Matches a repo-relative file path against a pytest `python_files` `fnmatch_ex` pattern. */
 export function matchesPythonFilePattern(pattern: string, file: string): boolean {
   const normalized = normalizePythonFilePattern(pattern);
   const target = normalized.includes("/") ? file : (file.split("/").at(-1) as string);
@@ -192,7 +181,6 @@ function validateSafeRoot(raw: string, sourceFile: string): { ok: true; root: st
   return { ok: true, root: normalized };
 }
 
-/** Validates pytest option tokens (addopts or gates.test argv) and fails closed on unsupported flags. */
 export function checkAddoptsTokens(tokens: readonly string[], sourceFile: string): string | undefined {
   for (const [index, token] of tokens.entries()) {
     const flag = token.includes("=") ? (token.split("=")[0] as string) : token;
@@ -214,7 +202,6 @@ export function checkAddoptsTokens(tokens: readonly string[], sourceFile: string
   return undefined;
 }
 
-/** Walks characters of a TOML snippet tracking single/double and triple-quoted strings plus escapes. */
 function walkTomlText(
   text: string,
   onChar: (ch: string, inQuote: boolean, index: number) => boolean | undefined,
@@ -324,7 +311,6 @@ function parseTomlBasicInterior(interior: string, triple: boolean): string | und
   return out;
 }
 
-/** Parses a single TOML basic, literal, or triple-quoted string token; returns undefined when malformed. */
 export function parseTomlQuotedString(raw: string): string | undefined {
   if (raw.startsWith('"""')) {
     return raw.length >= 6 && raw.endsWith('"""') ? parseTomlBasicInterior(raw.slice(3, -3), true) : undefined;
@@ -388,7 +374,6 @@ function splitTomlKeySegments(raw: string): string[] | undefined {
   parts.push(current.trim());
   const out: string[] = [];
   for (const part of parts) {
-    // The TOML text scan already rejects unbalanced quotes, so a quoted segment always parses.
     if (part.includes('"') || part.includes("'")) {
       out.push(parseTomlQuotedString(part) as string);
     } else {
@@ -805,7 +790,6 @@ async function readIniFile(
   return collectIniSections(raw, filename);
 }
 
-/** Parses root Python configuration files and detects `src/` layout safely (fail-closed). */
 export async function parsePythonRepoConfig(
   files: readonly string[],
   readFile: (path: string) => Promise<string | undefined>,
@@ -849,7 +833,6 @@ export async function parsePythonRepoConfig(
     if (err) return { ok: false, reason: err };
   }
 
-  // Real pytest config precedence: pytest.ini > pyproject.toml > tox.ini > setup.cfg
   const pytestIni = iniMaps.get("pytest.ini");
   if (pytestIni) {
     const sec = pytestIni.get("pytest");

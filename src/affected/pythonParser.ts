@@ -1,9 +1,3 @@
-/**
- * Zero-dependency pure TypeScript lexer, static/relative import parser, and
- * conservative dynamic-import hazard detector for Python source files
- * (spec §3, §5.7, SUP-001, SUP-003). Never spawns Python.
- */
-
 export type PythonImportSpec =
   | { kind: "import"; module: string }
   | { kind: "from"; level: number; module: string; names: string[]; isStar: boolean };
@@ -594,7 +588,6 @@ function isDelTarget(tokens: readonly Token[], index: number): boolean {
   if (prev.kind === "IDENT" && prev.value === "del") return true;
   if (prev.kind !== "COMMA") return false;
   const lastColon = before.findLastIndex((tok) => tok.kind === "COLON");
-  // `prev` is a comma after the colon, so the statement head always exists.
   const stmtHead = before[lastColon + 1] as Token;
   return stmtHead.kind === "IDENT" && stmtHead.value === "del";
 }
@@ -780,7 +773,6 @@ function scanTokens(tokens: readonly Token[], ctx: ScanCtx, fstringDepth: number
   }
 }
 
-/** Parses Python source text in pure TypeScript into static/relative imports and conservative hazards. */
 export function parsePythonSource(source: string): ParsedPythonFile {
   const lexed = lexPython(source);
   const ctx: ScanCtx = {

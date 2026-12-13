@@ -184,7 +184,6 @@ describe("Python provider — static import narrowing, miss fixture, and detecti
     expect(model.targets[0]?.commands.typecheck).toBeUndefined();
     expect(model.targets[0]?.reasons.some((r: string) => r.includes("pkg/a.py") && r.includes("pkg/b.py"))).toBe(true);
 
-    // Miss fixture (spec Testing Decisions): removing the expected import edge from pkg/b.py changes selection!
     writeRepoFile(withEdge.cwd, "pkg/b.py", "def compute():\n    return 2\n");
     gitIn(withEdge.cwd, "add", "pkg/b.py");
     gitIn(withEdge.cwd, "commit", "-m", "remove import edge from pkg/b.py");
@@ -195,7 +194,6 @@ describe("Python provider — static import narrowing, miss fixture, and detecti
 
     const missModel = await runAffectedJson(withEdge.cwd, baseWithoutEdge);
     expect(missModel.targets.map((t: { id: string }) => t.id)).toEqual([]);
-    // Ticket 12 B2 invariant: a non-ignored changed input with no covering test target forces full.
     expect(missModel.mode).toBe("full");
     expect(missModel.forceFull?.group).toBe("unknown-ownership");
     expect(missModel.forceFull?.file).toBe("pkg/a.py");
@@ -230,7 +228,6 @@ describe("Python provider — static import narrowing, miss fixture, and detecti
     writeRepoFile(fixture.cwd, "pkg/mod.py", "X = 2\n");
     gitIn(fixture.cwd, "add", "pkg/mod.py");
 
-    // Check --staged before committing!
     const stagedRes = await run(["affected", "--staged", "--json"], {
       cwd: fixture.cwd,
       host: nodeHost(),
@@ -287,7 +284,6 @@ describe("Python provider — relative imports, src/ layout, conftest.py, __init
       "tests/integration/test_int.py": "def test_int():\n    assert True\n",
     };
 
-    // 1. Editing tests/unit/conftest.py affects tests/unit/** only, not tests/integration/**
     const unitModel = await evaluateTempDirFixture({
       files,
       changedFile: "tests/unit/conftest.py",
@@ -300,7 +296,6 @@ describe("Python provider — relative imports, src/ layout, conftest.py, __init
     ]);
     expect(unitModel.targets[0]?.reasons.some((r: string) => r.includes("conftest"))).toBe(true);
 
-    // 2. Editing pkg/fixture_helper.py (imported by tests/unit/conftest.py) affects tests/unit/** only
     const helperModel = await evaluateTempDirFixture({
       files,
       changedFile: "pkg/fixture_helper.py",
@@ -312,7 +307,6 @@ describe("Python provider — relative imports, src/ layout, conftest.py, __init
       "python:tests/unit/test_a.py",
     ]);
 
-    // 3. Editing root conftest.py affects EVERY test in the repo
     const rootModel = await evaluateTempDirFixture({
       files,
       changedFile: "conftest.py",
@@ -565,8 +559,6 @@ describe("Python provider — zero spawned Python programs and typecheck project
       updatedContent: "def add(a: int, b: int) -> int:\n    return a + b + 0\n",
     });
     expect(model.mode).toBe("affected");
-    // The declared project graph is TypeScript compiler evidence (`compilerProjects.ts`); a pure-Python repo cannot
-    // prove it, so §5.7 requires the full configured checker instead of a narrowed project typecheck.
     expect(model.typecheckFallback).not.toBeNull();
     expect(model.typecheckFallback?.command).toEqual(["mypy", "packages"]);
     expect(model.typecheckFallback?.reason).toContain("does not prove a typecheck project");
@@ -578,7 +570,6 @@ describe("Python provider — zero spawned Python programs and typecheck project
       true,
     );
 
-    // Missing project reference evidence falls back to full configured checker
     const brokenModel = await evaluateTempDirFixture({
       gates: {
         test: ["pytest"],
@@ -625,7 +616,6 @@ describe("Python provider — adversarial soundness and fail-closed regressions"
         "tests/test_b.py": "import pkg.b\n\ndef test_b():\n    assert pkg.b.VAL > 0\n",
       },
     });
-    // Create feature branch from merge-base, then advance main (baseSha) so pkg/b.py imports pkg.a
     gitIn(fixture.cwd, "checkout", "-b", "feature/edit-a");
     writeRepoFile(fixture.cwd, "pkg/a.py", "VAL = 99\n");
     gitIn(fixture.cwd, "add", "pkg/a.py");
@@ -676,7 +666,6 @@ describe("Python provider — adversarial soundness and fail-closed regressions"
       "pkg_tests/test_pkg_init.py": "def test_ok():\n    assert True\n",
       "checks/spec_slash.py": "import pkg\n",
     };
-    // (a) transitive helper_b -> helper_a -> test_api.py
     const mHelper = await evaluateTempDirFixture({
       files,
       changedFile: "tests/helper_b.py",
@@ -685,7 +674,6 @@ describe("Python provider — adversarial soundness and fail-closed regressions"
     expect(mHelper.mode).toBe("affected");
     expect(mHelper.targets.map((t: { id: string }) => t.id)).toEqual(["python:tests/test_api.py"]);
 
-    // (a2) nested unit test importing parent conftest-dir helper
     const mShared = await evaluateTempDirFixture({
       files,
       changedFile: "tests/shared_helper.py",
@@ -694,7 +682,6 @@ describe("Python provider — adversarial soundness and fail-closed regressions"
     expect(mShared.mode).toBe("affected");
     expect(mShared.targets.map((t: { id: string }) => t.id)).toEqual(["python:tests/unit/test_u.py"]);
 
-    // (b) enclosing __init__.py of packaged test file
     const mInit = await evaluateTempDirFixture({
       files,
       changedFile: "pkg_tests/__init__.py",
@@ -703,7 +690,6 @@ describe("Python provider — adversarial soundness and fail-closed regressions"
     expect(mInit.mode).toBe("affected");
     expect(mInit.targets.map((t: { id: string }) => t.id)).toEqual(["python:pkg_tests/test_pkg_init.py"]);
 
-    // (c) & (d) slash-containing python_files AND declared pythonpath order ["a", "bb"] -> a/pkg.py wins
     const mOrder = await evaluateTempDirFixture({
       files,
       changedFile: "a/pkg.py",

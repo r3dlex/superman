@@ -1,11 +1,3 @@
-/**
- * Pure TypeScript Python affected provider (spec §3, §5.7, ADR 0003, ADR 0010,
- * SUP-001, SUP-003). Auto-detected by `pyproject.toml`, `setup.cfg`, or
- * `pytest.ini`. Parses `.py` files as text from TS (never ships or spawns
- * Python), resolves static/relative imports, `src/` and configured roots,
- * `__init__.py` re-exports, and `conftest.py` directory scoping across base
- * and candidate snapshots, and fails closed on any dynamic or unproved impact.
- */
 import type { SupermanConfig } from "../config.ts";
 import { matchesAny } from "../glob.ts";
 import { compareText, expandChangedPaths, normalizeRepoPath, type PathTouch } from "./forceFull.ts";
@@ -115,7 +107,6 @@ function collectTestBasedirs(
     if (!testFileSet.has(file) && basenameOf(file) !== "conftest.py") continue;
     dirSet.add(findPytestBasedir(file, pySet));
   }
-  // Longest basedir first so a nested test directory resolves its own modules before its parent's.
   const dirs = [...dirSet].sort((left, right) => right.length - left.length);
   const topLevelsByDir = new Map<string, Set<string>>();
   for (const dir of dirs) {
@@ -420,7 +411,6 @@ function mergeReverseEdges(
   return merged;
 }
 
-/** Collects transitive forward dependencies of a test file without revisiting cyclic nodes. */
 export function collectForwardInputs(
   startFile: string,
   deps: ReadonlyMap<string, ReadonlySet<string>>,
@@ -611,7 +601,6 @@ async function evaluatePythonProvider(input: AffectedProviderInput): Promise<Pro
   return selectAffectedPythonTargets({ baseGraph, candGraph, pyTouches, pytestPrefix: pytestCmd.prefix });
 }
 
-/** Creates the built-in pure-TS Python affected provider (`python`). */
 export function createPythonProvider(): AffectedProvider {
   return {
     id: "python",
