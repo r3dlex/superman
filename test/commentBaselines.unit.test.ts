@@ -222,8 +222,11 @@ describe("parseCommentBaseline", () => {
         ],
       }),
     );
-    expect(allowedDirectives.directives).toHaveLength(3);
-    expect(allowedDirectives.directives[0]?.regex).toBeInstanceOf(RegExp);
+    const withDirectives = allowedDirectives as typeof allowedDirectives & {
+      directives: Array<{ regex: unknown }>;
+    };
+    expect(withDirectives.directives).toHaveLength(3);
+    expect(withDirectives.directives[0]?.regex).toBeInstanceOf(RegExp);
 
     expect(() =>
       parseCommentBaseline(
