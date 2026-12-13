@@ -4,7 +4,7 @@
   "directives": [
     {
       "language": "typescript",
-      "pattern": "^///\\s*<reference\\b[^\\r\\n]*/>\\s*$",
+      "pattern": "^///\\s*<reference(?:\\s+(?:path|types|lib|no-default-lib|resolution-mode)\\s*=\\s*(?:\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'))+\\s*/>\\s*$",
       "position": "top",
       "allowTrailingText": false,
       "reason": "Archgate rule file type reference required by pinned Archgate 0.61.0"

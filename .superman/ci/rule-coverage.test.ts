@@ -2158,7 +2158,8 @@ test("SUP-010 accepts run-unique dest and npm_config_cache under runner.temp and
 const SUP011_BASE_DIRECTIVES = [
   {
     language: "typescript",
-    pattern: "^///\\s*<reference\\b[^\\r\\n]*/>\\s*$",
+    pattern:
+      "^///\\s*<reference(?:\\s+(?:path|types|lib|no-default-lib|resolution-mode)\\s*=\\s*(?:\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'))+\\s*/>\\s*$",
     position: "top",
     allowTrailingText: false,
     reason: "Archgate rule file type reference",
@@ -2175,14 +2176,15 @@ function sup011Baseline(overrides: Record<string, unknown> = {}): string {
   });
 }
 
-test("SUP-011 rejects missing, malformed JSON, duplicate key and invalid schema baselines", async (t) => {
+test("SUP-011 fails closed with rule errors on missing, malformed JSON, duplicate key and invalid schema baselines", async (t) => {
   const missing = fixture(t, { "src/a.ts": "export const a = 1;\n" });
-  const missingViolations = await missing.check("SUP-011", "no-prose-comments", {
-    scopedFiles: ["src/a.ts"],
-    ast: { "src/a.ts": { language: "typescript", literals: [] } },
-  });
-  assert.equal(missingViolations.length, 1);
-  assert.match(missingViolations[0].message, /Missing or unreadable comment baseline file/u);
+  await assert.rejects(
+    missing.check("SUP-011", "no-prose-comments", {
+      scopedFiles: ["src/a.ts"],
+      ast: { "src/a.ts": { language: "typescript", literals: [] } },
+    }),
+    /Missing or unreadable comment baseline file/u,
+  );
 
   const malformedCases: readonly [string, RegExp][] = [
     ["", /Unexpected end of JSON input/u],
@@ -2208,6 +2210,8 @@ test("SUP-011 rejects missing, malformed JSON, duplicate key and invalid schema 
     [sup011Baseline({ exclude: ["../escape.ts"] }), /exclude entry "\.\.\/escape\.ts" is invalid/u],
     [sup011Baseline({ exclude: ["/abs.ts"] }), /exclude entry "\/abs\.ts" is invalid/u],
     [sup011Baseline({ exclude: ["a\\b.ts"] }), /is invalid/u],
+    [sup011Baseline({ exclude: ["src/{a,b}.ts"] }), /is invalid/u],
+    [sup011Baseline({ exclude: ["src/a**b.ts"] }), /is invalid/u],
     [sup011Baseline({ exclude: ["a.ts", "a.ts"] }), /duplicate exclude entry/u],
     [sup011Baseline({ directives: "bad" }), /`directives` must be an array/u],
     [sup011Baseline({ directives: [null] }), /directive\[0\] must be an object/u],
@@ -2275,10 +2279,24 @@ test("SUP-011 rejects missing, malformed JSON, duplicate key and invalid schema 
         directives: [
           {
             language: "typescript",
-            pattern: "^//\\s*biome-ignore\\b",
+            pattern: "^//\\s*biome-ignore\\s+lint/style/noNonNullAssertion:",
             position: "any",
             allowTrailingText: true,
-            reason: "sneaky",
+            reason: "sneaky keyword",
+          },
+        ],
+      }),
+      /targets a forbidden inline suppression/u,
+    ],
+    [
+      sup011Baseline({
+        directives: [
+          {
+            language: "typescript",
+            pattern: "^//",
+            position: "any",
+            allowTrailingText: true,
+            reason: "catch-all",
           },
         ],
       }),
@@ -2286,6 +2304,7 @@ test("SUP-011 rejects missing, malformed JSON, duplicate key and invalid schema 
     ],
     [sup011Baseline({ counts: [] }), /`counts` must be an object/u],
     [sup011Baseline({ counts: { "./a.ts": 1 } }), /count path "\.\/a\.ts" is invalid/u],
+    [sup011Baseline({ exclude: ["fixtures/**"], counts: { "fixtures/a.ts": 1 } }), /is excluded by `exclude`/u],
     [sup011Baseline({ counts: { "a.ts": 0 } }), /must be a positive integer/u],
     [sup011Baseline({ counts: { "a.ts": -2 } }), /must be a positive integer/u],
     [sup011Baseline({ counts: { "a.ts": 1.5 } }), /must be a positive integer/u],
@@ -2294,10 +2313,7 @@ test("SUP-011 rejects missing, malformed JSON, duplicate key and invalid schema 
 
   for (const [raw, expected] of malformedCases) {
     const repo = fixture(t, { ".superman/comment-baselines.json": raw });
-    const findings = await repo.check("SUP-011", "no-prose-comments", { scopedFiles: [] });
-    assert.equal(findings.length, 1, raw);
-    assert.equal(findings[0].file, ".superman/comment-baselines.json");
-    assert.match(findings[0].message, expected, raw);
+    await assert.rejects(repo.check("SUP-011", "no-prose-comments", { scopedFiles: [] }), expected, raw);
   }
 });
 
@@ -2305,11 +2321,11 @@ test("SUP-011 parses every strict JSON escape, literal and exclude glob pattern"
   const baseline = `{
     "version": 1,
     "decision": "docs/adr/0021-no-prose-comments.md",
-    "exclude": ["pnpm-lock.yaml", "fixtures/**", "gen/**/out?.ts", "tmp/*mid*.ts", "tail*"],
+    "exclude": ["pnpm-lock.yaml", "fixtures/**", "gen/**/out?.ts", "tmp/*mid*.ts", "tail*", "src/not-dir.ts/**"],
     "directives": [
       {
         "language": "typescript",
-        "pattern": "^///\\\\s*<reference\\\\b[^\\\\r\\\\n]*/>\\\\s*$",
+        "pattern": "^///\\\\s*<reference(?:\\\\s+(?:path|types|lib|no-default-lib|resolution-mode)\\\\s*=\\\\s*(?:\\"[^\\"\\\\r\\\\n]*\\"|'[^'\\\\r\\\\n]*'))+\\\\s*/>\\\\s*$",
         "position": "top",
         "allowTrailingText": false,
         "reason": "escapes \\" \\\\ \\/ \\b \\f \\n \\r \\t \\u0041"
@@ -2347,6 +2363,7 @@ test("SUP-011 parses every strict JSON escape, literal and exclude glob pattern"
     "gen/x/y/out2.ts": "// excluded multi-segment globstar\n",
     "tmp/abmidcdmid.ts": "// excluded star backtracking\n",
     "tail-end.ts": "// excluded trailing star\n",
+    "src/not-dir.ts": "export const nd = 1;\n",
     "src/non-scope.ex": "# elixir file outside SUP-011 scope\n",
     "src/shrunk.ts": "// only one\nexport const s = 1;\n",
     "src/exact.ts": '/// <reference path="../rules.d.ts" />\n// exact one\nexport const e = 1;\n',
@@ -2356,8 +2373,7 @@ test("SUP-011 parses every strict JSON escape, literal and exclude glob pattern"
   });
   const jsonLiterals = '{"version":1,"exclude":[],"directives":[],"counts":{},"flag":true,"none":null,"num":-1.5e+2}';
   const litRepo = fixture(t, { ".superman/comment-baselines.json": jsonLiterals });
-  const litFindings = await litRepo.check("SUP-011", "no-prose-comments", { scopedFiles: [] });
-  assert.match(litFindings[0].message, /unknown top-level field/u);
+  await assert.rejects(litRepo.check("SUP-011", "no-prose-comments", { scopedFiles: [] }), /unknown top-level field/u);
 
   const { violations, infos } = await repo.checkWithInfos("SUP-011", "no-prose-comments", {
     scopedFiles: [
@@ -2369,6 +2385,7 @@ test("SUP-011 parses every strict JSON escape, literal and exclude glob pattern"
       "gen/x/y/out2.ts",
       "tmp/abmidcdmid.ts",
       "tail-end.ts",
+      "src/not-dir.ts",
       "src/shrunk.ts",
       "src/exact.ts",
       "src/over.ts",
@@ -2376,6 +2393,7 @@ test("SUP-011 parses every strict JSON escape, literal and exclude glob pattern"
       "src/jsonc-ok.jsonc",
     ],
     ast: {
+      "src/not-dir.ts": { language: "typescript", literals: [] },
       "src/shrunk.ts": { language: "typescript", literals: [] },
       "src/exact.ts": { language: "typescript", literals: [] },
       "src/over.ts": { language: "typescript", literals: [] },
@@ -2391,7 +2409,7 @@ test("SUP-011 parses every strict JSON escape, literal and exclude glob pattern"
   );
 });
 
-test("SUP-011 covers YAML, JSON, JS/TS, JSX, regex, directive and fail-closed scanner branches", async (t) => {
+test("SUP-011 covers YAML, JSON, JS/TS, Annex B, JSX, regex, directive and fail-closed scanner branches", async (t) => {
   const baseline = sup011Baseline({
     directives: [
       ...SUP011_BASE_DIRECTIVES,
@@ -2409,6 +2427,13 @@ test("SUP-011 covers YAML, JSON, JS/TS, JSX, regex, directive and fail-closed sc
         allowTrailingText: false,
         reason: "Non-anchored directive for index-zero test",
       },
+      {
+        language: "yaml",
+        pattern: "^#\\s*NOTE:",
+        position: "any",
+        allowTrailingText: true,
+        reason: "YAML note directive for runtime trivy check",
+      },
     ],
   });
   const repo = fixture(t, {
@@ -2417,18 +2442,35 @@ test("SUP-011 covers YAML, JSON, JS/TS, JSX, regex, directive and fail-closed sc
       'double: "escaped \\" # inert"',
       "single: 'don''t # inert'",
       'anchored: &a "# inert"',
+      "tagged: !!str |",
+      "  # inside tagged block",
+      "verbatim: !<tag:yaml.org,2002:str> |+",
+      "  # inside verbatim tagged block",
+      "empty_block: |",
       "flow: [1, {k: 'v'}]",
       "list:",
       " - item",
+      " - |2",
+      "   # inside sequence block scalar",
+      " - run: |",
+      "     # inside seq mapping block scalar",
+      "   env:",
+      "     FOO: bar",
+      "   # prose after seq mapping block",
       "colon:",
       "literal: |2- # header prose",
       "  # inside block",
       "",
       "folded: >-",
       "  # inside folded",
+      "title: foo - |",
+      "  # prose after plain dash",
       "url: a#b",
+      "# NOTE: ok hint",
+      "# NOTE: trivy:ignore:AVD-KSV-0014",
       "# trailing prose",
     ].join("\r\n"),
+    "root-scalar.yml": "|\n  # root block scalar\n",
     "a.json": '{"str":"ok \\\\ \\" // inert"}\r\n/* block */\u2028// line\u2029',
     "a.js": [
       "\uFEFF#!/usr/bin/env node // hashbang",
@@ -2441,8 +2483,10 @@ test("SUP-011 covers YAML, JSON, JS/TS, JSX, regex, directive and fail-closed sc
       "/* biome-ignore lint: never directive */",
       "// @ts-ignore never directive",
       '/// <reference path="a" />',
+      "<!-- annex b open",
+      "--> annex b close",
+      "const dec = x-->0;",
     ].join("\r"),
-    "div.ts": "const r = /[/* p */]/g;\nconst q = a/[/* p */]/g;\n",
     "view.tsx": [
       "export const v = (<>",
       "  <UI.Widget disabled a=\"1\" b='2' c={1} d=<Child /> {...{ k: 1 }}>",
@@ -2455,7 +2499,7 @@ test("SUP-011 covers YAML, JSON, JS/TS, JSX, regex, directive and fail-closed sc
   });
 
   const findings = await repo.check("SUP-011", "no-prose-comments", {
-    scopedFiles: ["a.yaml", "a.json", "a.js", "div.ts", "view.tsx"],
+    scopedFiles: ["a.yaml", "root-scalar.yml", "a.json", "a.js", "view.tsx"],
     ast: {
       "a.js": {
         language: "javascript",
@@ -2467,18 +2511,17 @@ test("SUP-011 covers YAML, JSON, JS/TS, JSX, regex, directive and fail-closed sc
           { regex: { pattern: "foo", flags: "g" } },
         ],
       },
-      "div.ts": {
-        language: "typescript",
-        literals: [{ regex: { pattern: "[/* p */]", flags: "g" } }],
-      },
       "view.tsx": { language: "typescript", literals: [] },
     },
   });
   assert.deepEqual(
     findings.map((f) => [f.file, f.line]),
     [
-      ["a.yaml", 8],
-      ["a.yaml", 14],
+      ["a.yaml", 18],
+      ["a.yaml", 20],
+      ["a.yaml", 26],
+      ["a.yaml", 29],
+      ["a.yaml", 30],
       ["a.json", 2],
       ["a.json", 3],
       ["a.js", 3],
@@ -2486,10 +2529,10 @@ test("SUP-011 covers YAML, JSON, JS/TS, JSX, regex, directive and fail-closed sc
       ["a.js", 8],
       ["a.js", 9],
       ["a.js", 10],
-      ["div.ts", 1],
+      ["a.js", 11],
+      ["a.js", 12],
     ],
   );
-  assert.match(findings[findings.length - 1].message, /lines 1\/2/u);
 
   const failClosedCases: readonly [string, string, AstFixture | undefined, RegExp][] = [
     ["bad.yaml", "value: &\n", undefined, /Cannot inspect YAML anchor/u],
@@ -2508,6 +2551,18 @@ test("SUP-011 covers YAML, JSON, JS/TS, JSX, regex, directive and fail-closed sc
       "const a = 1;",
       { language: "typescript", literals: [{ regex: { pattern: "missing", flags: "u" } }] },
       /Cannot reconcile AST regex literals/u,
+    ],
+    [
+      "div.ts",
+      "const r = /[/* p */]/g;\nconst q = a/[/* p */]/g;\n",
+      { language: "typescript", literals: [{ regex: { pattern: "[/* p */]", flags: "g" } }] },
+      /Cannot reconcile ambiguous regex\/division spelling/u,
+    ],
+    [
+      "div-jsx.tsx",
+      "const r = /a<b/g;\nconst q = x/a<b/g;\n",
+      { language: "typescript", literals: [{ regex: { pattern: "a<b", flags: "g" } }] },
+      /Cannot reconcile ambiguous regex\/division spelling/u,
     ],
     ["bad.tsx", "const x = a<b;", { language: "typescript", literals: [] }, /Ambiguous JSX\/angle expression/u],
     ["bad.tsx", "const f = <T,>(x: T) => x;", { language: "typescript", literals: [] }, /Cannot inspect JSX name/u],
@@ -2583,6 +2638,8 @@ test("SUP-011 workaround-adr-valid checks rules, companion files, ADR 0021 sourc
       "---\ndomain: workaround\nrules: false\n---\n\nSource: docs/adr/0021-no-prose-comments.md\n",
     ".archgate/adrs/WRK-007-no-files.md":
       "---\ndomain: workaround\nrules: false\n---\n\nSource: docs/adr/0021-no-prose-comments.md\n",
+    ".archgate/adrs/WRK-008-extglob.md":
+      "---\ndomain: workaround\nrules: false\n---\n\nSource: docs/adr/0021-no-prose-comments.md\n",
   });
 
   const findings = await repo.check("SUP-011", "workaround-adr-valid", {
@@ -2596,6 +2653,7 @@ test("SUP-011 workaround-adr-valid checks rules, companion files, ADR 0021 sourc
       ".archgate/adrs/WRK-005-root-star.md": { domain: "workaround", rules: false, files: ["**"] },
       ".archgate/adrs/WRK-006-glob.md": { domain: "workaround", rules: false, files: ["src/*.ts"] },
       ".archgate/adrs/WRK-007-no-files.md": { domain: "workaround", rules: false, files: [123] },
+      ".archgate/adrs/WRK-008-extglob.md": { domain: "workaround", rules: false, files: ["src/(real|other).ts"] },
     },
   });
 
@@ -2619,6 +2677,7 @@ test("SUP-011 workaround-adr-valid checks rules, companion files, ADR 0021 sourc
       [".archgate/adrs/WRK-005-root-star.md", "Workaround ADR `files` scope must name exactly one file or one folder"],
       [".archgate/adrs/WRK-006-glob.md", "Workaround ADR `files` scope must name exactly one file or one folder"],
       [".archgate/adrs/WRK-007-no-files.md", "Workaround ADR `files` scope must name exactly one file or one folder"],
+      [".archgate/adrs/WRK-008-extglob.md", "Workaround ADR `files` scope must name exactly one file or one folder"],
     ],
   );
 });

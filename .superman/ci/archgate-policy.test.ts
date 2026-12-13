@@ -2212,7 +2212,8 @@ test("the Deno declaration and build inputs are effective and protected", (t) =>
 const DEFAULT_COMMENT_DIRECTIVES = [
   {
     language: "typescript",
-    pattern: "^///\\s*<reference\\b[^\\r\\n]*/>\\s*$",
+    pattern:
+      "^///\\s*<reference(?:\\s+(?:path|types|lib|no-default-lib|resolution-mode)\\s*=\\s*(?:\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'))+\\s*/>\\s*$",
     position: "top",
     allowTrailingText: false,
     reason: "Archgate rule file type reference required by pinned Archgate 0.61.0",
@@ -2324,10 +2325,32 @@ test("SUP-011 ignores comment-like tokens inside strings, templates, regexes, JS
   assert.match(trailingResult.output, /3/u);
 });
 
-test("SUP-011 enforces tool directive position, allowTrailingText and suppression ban", (t) => {
+test("SUP-011 enforces tool directive position, strict reference grammar, allowTrailingText and suppression ban", (t) => {
   const validTop = sup011Fixture(t);
-  validTop.write("src/top.ts", '#!/usr/bin/env deno\n/// <reference path="../rules.d.ts" />\nexport const x = 1;\n');
+  validTop.write(
+    "src/top.ts",
+    [
+      "#!/usr/bin/env deno",
+      '/// <reference path="../rules.d.ts" />',
+      "/// <reference types='node' />",
+      '/// <reference lib="es2022" no-default-lib="true" />',
+      '/// <reference types="pkg" resolution-mode="import" />',
+      "export const x = 1;",
+      "",
+    ].join("\n"),
+  );
   assert.equal(validTop.check().status, 0);
+
+  for (const bogusReference of [
+    "/// <reference this whole sentence is arbitrary prose />\nexport const x = 1;\n",
+    '/// <reference path="../rules.d.ts" /> arbitrary prose />\nexport const x = 1;\n',
+    "/// <reference />\nexport const x = 1;\n",
+  ]) {
+    const bogus = sup011Fixture(t);
+    bogus.write("src/bogus-ref.ts", bogusReference);
+    const bogusResult = bogus.check();
+    assert.equal(bogusResult.status, 1, `${bogusReference}: ${bogusResult.output}`);
+  }
 
   const middle = sup011Fixture(t);
   middle.write("src/mid.ts", 'export const x = 1;\n/// <reference path="../rules.d.ts" />\n');
@@ -2368,32 +2391,72 @@ test("SUP-011 enforces tool directive position, allowTrailingText and suppressio
           allowTrailingText: true,
           reason: "Fixture safety directive allowing trailing explanation",
         },
+        {
+          language: "yaml",
+          pattern: "^#\\s*NOTE:",
+          position: "any",
+          allowTrailingText: true,
+          reason: "Fixture YAML note directive allowing trailing text",
+        },
       ],
     }),
   );
   trailingAllowed.write("src/safe.ts", "export const x = 1;\n// SAFETY: aligned pointer\n");
+  trailingAllowed.write("config/note.yml", "name: ok\n# NOTE: schema hint\n");
   assert.equal(trailingAllowed.check().status, 0);
 
-  for (const badPattern of [
-    "^//\\s*biome-ignore\\b",
-    "^//\\s*@ts-expect-error\\b",
-    "^//\\s*@ts-ignore\\b",
-    "^//\\s*@ts-nocheck\\b",
-    "^//\\s*eslint-disable\\b",
-    "^//\\s*deno-coverage-ignore\\b",
-    "^//\\s*Stryker disable\\b",
-    "^/\\*\\s*c8 ignore\\b",
-    "^/\\*\\s*v8 ignore\\b",
-    "^#\\s*trivy:ignore:",
-    "^//\\s*archgate-ignore\\b",
-    "^//",
-  ]) {
+  trailingAllowed.write("config/note.yml", "name: ok\n# NOTE: trivy:ignore:AVD-KSV-0014\n");
+  const trivySmuggle = trailingAllowed.check();
+  assert.equal(trivySmuggle.status, 1, trivySmuggle.output);
+  assert.match(trivySmuggle.output, /config\/note\.yml/u);
+
+  for (const [language, badPattern] of [
+    ["typescript", "^//\\s*biome-ignore\\b"],
+    ["typescript", "^//\\s*biome-ignore\\s+lint/style/noNonNullAssertion:"],
+    ["typescript", "^//\\s*biome_ignore\\b"],
+    ["typescript", "^/\\*\\s*biome-ignore-all\\b"],
+    ["typescript", "^/\\*\\*\\s*biome-ignore\\b"],
+    ["typescript", "^//\\s*@ts-expect-error\\b"],
+    ["typescript", "^//\\s*@ts-ignore\\b"],
+    ["typescript", "^//\\s*@ts-nocheck\\b"],
+    ["typescript", "^/\\*\\s*@ts-nocheck\\b"],
+    ["typescript", "^//\\s*eslint-disable\\b"],
+    ["typescript", "^//\\s*deno-coverage-ignore\\b"],
+    ["typescript", "^//\\s*deno-fmt-ignore\\b"],
+    ["typescript", "^//\\s*prettier-ignore\\b"],
+    ["typescript", "^//\\s*Stryker disable\\b"],
+    ["typescript", "^//\\s*Stryker restore\\b"],
+    ["typescript", "^/\\*\\s*c8 ignore\\b"],
+    ["typescript", "^/\\*\\s*v8 ignore\\b"],
+    ["yaml", "^#\\s*trivy:ignore:"],
+    ["typescript", "^//\\s*archgate-ignore\\b"],
+    ["elixir", "^#\\s*credo:disable"],
+    ["elixir", "^#\\s*sobelow_skip"],
+    ["elixir", "^#\\s*coveralls-ignore"],
+    ["python", "^#\\s*noqa\\b"],
+    ["python", "^#\\s*flake8:\\s*noqa"],
+    ["python", "^#\\s*ruff:\\s*noqa"],
+    ["python", "^#\\s*type:\\s*ignore"],
+    ["python", "^#\\s*pyright:\\s*ignore"],
+    ["python", "^#\\s*pylint:\\s*disable"],
+    ["python", "^#\\s*pragma:\\s*no cover"],
+    ["python", "^#\\s*nosec\\b"],
+    ["python", "^#\\s*fmt:\\s*off"],
+    ["python", "^#\\s*isort:\\s*skip"],
+    ["csharp", "^//\\s*ReSharper disable\\b"],
+    ["csharp", "^//\\s*csharpier-ignore\\b"],
+    ["csharp", "^//\\s*NOSONAR\\b"],
+    ["haskell", "^\\{-\\s*HLINT ignore\\b"],
+    ["haskell", "^\\{-\\s*ORMOLU_DISABLE\\b"],
+    ["haskell", "^\\{-\\s*FOURMOLU_DISABLE\\b"],
+    ["typescript", "^//"],
+  ] as const) {
     const repo = sup011Fixture(
       t,
       commentBaseline({
         directives: [
           {
-            language: "typescript",
+            language,
             pattern: badPattern,
             position: "any",
             allowTrailingText: true,
@@ -2404,12 +2467,13 @@ test("SUP-011 enforces tool directive position, allowTrailingText and suppressio
     );
     repo.write("src/clean.ts", "export const x = 1;\n");
     const result = repo.check();
-    assert.equal(result.status, 1, `${badPattern}: ${result.output}`);
+    assert.equal(result.status, 2, `${badPattern}: ${result.output}`);
+    assert.equal(JSON.parse(result.stdout).ruleErrors, 1, `${badPattern}: ${result.output}`);
     assert.match(result.output, /suppression/iu);
   }
 });
 
-test("SUP-011 distinguishes YAML and JSON comments from quoted and block scalars", (t) => {
+test("SUP-011 distinguishes YAML and JSON comments from quoted, tagged and block scalars", (t) => {
   const valid = sup011Fixture(t);
   valid.write(
     "config/valid.yml",
@@ -2421,6 +2485,15 @@ test("SUP-011 distinguishes YAML and JSON comments from quoted and block scalars
       "  # inside literal scalar",
       "folded: >-",
       "  # inside folded scalar",
+      "script: !!str |",
+      "  # inside tagged block scalar",
+      "steps:",
+      "  - run: |",
+      "      # inside sequence mapping block scalar",
+      "    env:",
+      "      FOO: bar",
+      "title: foo - |",
+      "other: ok",
       "",
     ].join("\n"),
   );
@@ -2429,21 +2502,37 @@ test("SUP-011 distinguishes YAML and JSON comments from quoted and block scalars
   const validResult = valid.check();
   assert.equal(validResult.status, 0, validResult.output);
 
-  for (const [file, content] of [
-    ["config/bad.yaml", "name: ci\n# real yaml comment\n"],
-    ["config/bad-inline.yml", "name: ci # trailing yaml comment\n"],
-    ["config/bad.jsonc", "// jsonc comment\n{}\n"],
-    ["config/bad.json", "/* json block comment */\n{}\n"],
-  ]) {
+  for (const [file, content, expectedLine] of [
+    ["config/bad.yaml", "name: ci\n# real yaml comment\n", 2],
+    ["config/bad-inline.yml", "name: ci # trailing yaml comment\n", 1],
+    [
+      "config/bad-seq-sibling.yml",
+      [
+        "steps:",
+        "  - run: |",
+        "      # inside block scalar",
+        "    env:",
+        "      FOO: bar",
+        "    # sibling prose comment",
+        "",
+      ].join("\n"),
+      6,
+    ],
+    ["config/bad-mid-dash.yml", "title: foo - |\n  # prose after plain scalar\n", 2],
+    ["config/bad-after-tagged.yml", "script: !!str |\n  # inside tagged scalar\n# outside prose\n", 3],
+    ["config/bad.jsonc", "// jsonc comment\n{}\n", 1],
+    ["config/bad.json", "/* json block comment */\n{}\n", 1],
+  ] as const) {
     const bad = sup011Fixture(t);
     bad.write(file, content);
     const badResult = bad.check();
     assert.equal(badResult.status, 1, `${file}: ${badResult.output}`);
     assert.ok(badResult.output.includes(file), badResult.output);
+    assert.match(badResult.output, new RegExp(`line ${expectedLine}\\b`, "u"), badResult.output);
   }
 });
 
-test("SUP-011 enforces per-file baselines, exclusions, informational shrink/stale entries and baseline validation", (t) => {
+test("SUP-011 enforces per-file baselines, exclusions, informational shrink/stale entries and baseline rule errors", (t) => {
   const equal = sup011Fixture(
     t,
     commentBaseline({
@@ -2458,13 +2547,15 @@ test("SUP-011 enforces per-file baselines, exclusions, informational shrink/stal
   const equalResult = equal.check();
   assert.equal(equalResult.status, 0, equalResult.output);
 
+  const dirGlobDoesNotExcludeFile = sup011Fixture(t, commentBaseline({ exclude: ["src/same.ts/**"] }));
+  dirGlobDoesNotExcludeFile.write("src/same.ts", "// must not be excluded by trailing globstar\nexport const s = 1;\n");
+  assert.equal(dirGlobDoesNotExcludeFile.check().status, 1);
+
   const above = sup011Fixture(t, commentBaseline({ counts: { "src/legacy.ts": 2 } }));
   above.write("src/legacy.ts", "// one\n// two\n// three\nexport const x = 1;\n");
   const aboveResult = above.check();
   assert.equal(aboveResult.status, 1, aboveResult.output);
-  assert.match(aboveResult.output, /src\/legacy\.ts/u);
-  assert.match(aboveResult.output, /3/u);
-  assert.match(aboveResult.output, /2/u);
+  assert.match(aboveResult.output, /src\/legacy\.ts is 3, exceeding baseline 2/u);
   assert.match(aboveResult.output, /GLOSSARY\.md/u);
 
   const belowAndStale = sup011Fixture(t, commentBaseline({ counts: { "src/legacy.ts": 3, "src/deleted.ts": 1 } }));
@@ -2475,12 +2566,24 @@ test("SUP-011 enforces per-file baselines, exclusions, informational shrink/stal
   assert.equal(belowJson.pass, true);
   assert.equal(belowJson.warnings, 0);
   assert.equal(belowJson.errors, 0);
-  assert.ok(belowJson.infos >= 2, belowResult.stdout);
+  assert.equal(belowJson.infos, 2, belowResult.stdout);
+  const infoMessages: string[] = belowJson.results.flatMap((r: { violations: { message: string }[] }) =>
+    r.violations.map((v) => v.message),
+  );
+  assert.ok(
+    infoMessages.some((m) => /src\/legacy\.ts fell to 1 \(baseline 3\)/u.test(m)),
+    belowResult.stdout,
+  );
+  assert.ok(
+    infoMessages.some((m) => /Baseline entry src\/deleted\.ts \(baseline 1\) no longer exists/u.test(m)),
+    belowResult.stdout,
+  );
 
   const missing = sup011Fixture(t, null);
   missing.write("src/clean.ts", "export const x = 1;\n");
   const missingResult = missing.check();
-  assert.equal(missingResult.status, 1, missingResult.output);
+  assert.equal(missingResult.status, 2, missingResult.output);
+  assert.equal(JSON.parse(missingResult.stdout).ruleErrors, 1, missingResult.output);
   assert.match(missingResult.output, /comment-baselines\.json/u);
 
   for (const rawBaseline of [
@@ -2491,16 +2594,22 @@ test("SUP-011 enforces per-file baselines, exclusions, informational shrink/stal
     '{"version":1,"exclude":[],"directives":[],"counts":{"src/a.ts":0}}',
     '{"version":1,"exclude":[],"directives":[],"counts":{"src/a.ts":-1}}',
     '{"version":1,"exclude":[],"directives":[],"counts":{"src/a.ts":1.5}}',
+    '{"version":1,"exclude":["src/{a,b}.ts"],"directives":[],"counts":{}}',
+    '{"version":1,"exclude":["src/[a].ts"],"directives":[],"counts":{}}',
+    '{"version":1,"exclude":["!src/a.ts"],"directives":[],"counts":{}}',
+    '{"version":1,"exclude":["src/a**b.ts"],"directives":[],"counts":{}}',
+    '{"version":1,"exclude":["fixtures/**"],"directives":[],"counts":{"fixtures/a.ts":1}}',
     '{"version":1,"exclude":[],"directives":[{"language":"typescript","pattern":"[unclosed","position":"top","allowTrailingText":false,"reason":"bad"}],"counts":{}}',
   ]) {
     const malformed = sup011Fixture(t, rawBaseline);
     malformed.write("src/a.ts", "export const a = 1;\n");
     const malformedResult = malformed.check();
-    assert.equal(malformedResult.status, 1, `${rawBaseline}: ${malformedResult.output}`);
+    assert.equal(malformedResult.status, 2, `${rawBaseline}: ${malformedResult.output}`);
+    assert.equal(JSON.parse(malformedResult.stdout).ruleErrors, 1, `${rawBaseline}: ${malformedResult.output}`);
   }
 });
 
-test("SUP-011 enforces staged files and fails closed on unreconcilable source", (t) => {
+test("SUP-011 enforces staged files, Annex B HTML comments and fails closed on unreconcilable source", (t) => {
   const repo = sup011Fixture(t);
   repo.write("src/clean.ts", "export const a = 1;\n");
   repo.git("add", "--all");
@@ -2516,6 +2625,52 @@ test("SUP-011 enforces staged files and fails closed on unreconcilable source", 
   repo.git("add", "src/staged.ts");
   const stagedPass = repo.check(["--staged"]);
   assert.equal(stagedPass.status, 0, stagedPass.output);
+  repo.git("commit", "--quiet", "-m", "add clean staged file");
+
+  repo.write(".superman/comment-baselines.json", "{broken");
+  repo.git("add", ".superman/comment-baselines.json");
+  const stagedBaselineFail = repo.check(["--staged"]);
+  assert.equal(stagedBaselineFail.status, 2, stagedBaselineFail.output);
+  assert.equal(JSON.parse(stagedBaselineFail.stdout).ruleErrors, 1, stagedBaselineFail.output);
+  repo.write(".superman/comment-baselines.json", commentBaseline());
+  repo.git("add", ".superman/comment-baselines.json");
+  assert.equal(repo.check(["--staged"]).status, 0);
+
+  repo.write(
+    ".archgate/adrs/WRK-010-staged.md",
+    [
+      "---",
+      "id: WRK-010",
+      "title: Staged dangling workaround",
+      "domain: workaround",
+      "rules: false",
+      'files: ["src/nonexistent.ts"]',
+      "---",
+      "",
+      "Source: docs/adr/0021-no-prose-comments.md",
+      "",
+    ].join("\n"),
+  );
+  repo.git("add", ".archgate/adrs/WRK-010-staged.md");
+  const stagedWorkaroundFail = repo.check(["--staged"]);
+  assert.equal(stagedWorkaroundFail.status, 1, stagedWorkaroundFail.output);
+  assert.match(stagedWorkaroundFail.output, /matches no existing file/u);
+
+  const annexBOpen = sup011Fixture(t);
+  annexBOpen.write("src/open.cjs", "<!-- html open prose\nconst a = 1;\n");
+  const annexBOpenResult = annexBOpen.check();
+  assert.equal(annexBOpenResult.status, 1, annexBOpenResult.output);
+  assert.match(annexBOpenResult.output, /src\/open\.cjs.*line 1/u);
+
+  const annexBAfter = sup011Fixture(t);
+  annexBAfter.write("src/open-after.cjs", "const a = 1; <!-- html open prose\n");
+  const annexBAfterResult = annexBAfter.check();
+  assert.equal(annexBAfterResult.status, 1, annexBAfterResult.output);
+  assert.match(annexBAfterResult.output, /src\/open-after\.cjs.*line 1/u);
+
+  const decrementOk = sup011Fixture(t);
+  decrementOk.write("src/decrement.js", "let x = 2;\nexport const y = x-->0;\n");
+  assert.equal(decrementOk.check().status, 0);
 
   const brokenJsonc = sup011Fixture(t);
   brokenJsonc.write("config/broken.jsonc", '{"a": 1 /* unterminated\n');
@@ -2529,9 +2684,14 @@ test("SUP-011 enforces staged files and fails closed on unreconcilable source", 
   assert.equal(brokenTsResult.status, 2, brokenTsResult.output);
   assert.equal(JSON.parse(brokenTsResult.stdout).ruleErrors, 1, brokenTsResult.output);
 
-  const divisionComment = sup011Fixture(t);
-  divisionComment.write(
-    "src/div.ts",
+  const harmlessDual = sup011Fixture(t);
+  harmlessDual.write(
+    "src/harmless-dual.ts",
+    "const r = /foo/g;\nlet x = 6, foo = 2, g = 1;\nexport const q = x/foo/g;\n",
+  );
+  assert.equal(harmlessDual.check().status, 0);
+
+  for (const dualSource of [
     [
       "const re = /[/* prose */]/g;",
       "let value = 6;",
@@ -2539,11 +2699,71 @@ test("SUP-011 enforces staged files and fails closed on unreconcilable source", 
       "export const q = value/[/* prose */]/g;",
       "",
     ].join("\n"),
-  );
-  const divisionResult = divisionComment.check();
-  assert.equal(divisionResult.status, 1, divisionResult.output);
-  assert.match(divisionResult.output, /src\/div\.ts/u);
-  assert.match(divisionResult.output, /1\/4/u);
+    ['const re = /"[/*]*/;', "let a = 1;", 'export const e = a/"[/*]*/"; // hidden prose "', ""].join("\n"),
+  ]) {
+    const dual = sup011Fixture(t);
+    dual.write("src/div.ts", dualSource);
+    const dualResult = dual.check();
+    assert.equal(dualResult.status, 2, dualResult.output);
+    assert.equal(JSON.parse(dualResult.stdout).ruleErrors, 1, dualResult.output);
+    assert.match(dualResult.output, /Cannot reconcile ambiguous regex\/division spelling/u);
+  }
+});
+
+test("SUP-005 and SUP-011 share scanner fixtures across hidden files, line terminators, YAML quotes and ambiguous JSX", (t) => {
+  const sharedAdrs = [
+    ["SUP-005", "no-inline-suppression", "0004-no-waivers.md"],
+    ["SUP-011", "no-prose-comments", "0021-no-prose-comments.md"],
+  ] as const;
+
+  const makeRepo = (adr: "SUP-005" | "SUP-011", slug: string, why: string) => {
+    const repo = fixture(t, adr, slug, why);
+    repo.write(".gitignore", ".archgate/rules.d.ts\n");
+    if (adr === "SUP-011") repo.write(".superman/comment-baselines.json", commentBaseline());
+    return repo;
+  };
+
+  for (const [adr, slug, why] of sharedAdrs) {
+    const hidden = makeRepo(adr, slug, why);
+    hidden.write(".superman/ci/hidden.ts", "export const ok = 1;\n");
+    hidden.write(".github/workflows/hidden.yml", "name: ok\n");
+    hidden.git("add", "--all");
+    hidden.git("commit", "--quiet", "-m", "clean hidden base");
+    assert.equal(hidden.check().status, 0);
+
+    hidden.write(".superman/ci/hidden.ts", "// biome-ignore lint: fixture reason\ndebugger;\n");
+    hidden.git("add", ".superman/ci/hidden.ts");
+    const stagedTs = hidden.check(["--staged"]);
+    assert.equal(stagedTs.status, 1, `${adr} staged ts: ${stagedTs.output}`);
+
+    hidden.write(".superman/ci/hidden.ts", "export const ok = 1;\n");
+    hidden.write(".github/workflows/hidden.yml", "name: ok # trivy:ignore:AVD-KSV-0014\n");
+    hidden.git("add", "--all");
+    const stagedYml = hidden.check(["--staged"]);
+    assert.equal(stagedYml.status, 1, `${adr} staged yml: ${stagedYml.output}`);
+
+    for (const sep of ["\r", "\r\n", "\u2028", "\u2029"]) {
+      const term = makeRepo(adr, slug, why);
+      term.write("src/term.ts", ["export const a = 1;", "// biome-ignore lint: fixture reason", "debugger;"].join(sep));
+      const termResult = term.check();
+      assert.equal(termResult.status, 1, `${adr} sep=${JSON.stringify(sep)}: ${termResult.output}`);
+      assert.match(termResult.output, /src\/term\.ts.*2/u);
+    }
+
+    const yamlRepo = makeRepo(adr, slug, why);
+    const inertYaml = ['quoted: &anc "first', "  # trivy:ignore:AVD-KSV-0014", '  last"', ""].join("\n");
+    yamlRepo.write("config/anchored.yml", inertYaml);
+    assert.equal(yamlRepo.check().status, 0, `${adr} inert anchored yaml`);
+    yamlRepo.write("config/anchored.yml", `${inertYaml}kind: "Pod # literal" # trivy:ignore:AVD-KSV-0014\n`);
+    const activeYaml = yamlRepo.check();
+    assert.equal(activeYaml.status, 1, `${adr} active anchored yaml: ${activeYaml.output}`);
+
+    const jsxRepo = makeRepo(adr, slug, why);
+    jsxRepo.write("src/ambiguous.tsx", "export const identity = <T,>(value: T) => value;\n");
+    const jsxResult = jsxRepo.check();
+    assert.equal(jsxResult.status, 2, `${adr} ambiguous jsx: ${jsxResult.output}`);
+    assert.equal(JSON.parse(jsxResult.stdout).ruleErrors, 1, `${adr} ambiguous jsx: ${jsxResult.output}`);
+  }
 });
 
 test("SUP-011 validates workaround ADRs and rejects dangling scope, wrong source, multi-scope and rules", (t) => {
@@ -2626,6 +2846,23 @@ test("SUP-011 validates workaround ADRs and rejects dangling scope, wrong source
       /matches no existing file/u,
     ],
     [
+      "dangling-folder",
+      [
+        "---",
+        "id: WRK-011",
+        "title: Dangling folder workaround",
+        "domain: workaround",
+        "rules: false",
+        'files: ["src/missing/**"]',
+        "---",
+        "",
+        "Source: docs/adr/0021-no-prose-comments.md",
+        "",
+      ].join("\n"),
+      {},
+      /matches no existing file/u,
+    ],
+    [
       "wrong-source",
       [
         "---",
@@ -2675,6 +2912,124 @@ test("SUP-011 validates workaround ADRs and rejects dangling scope, wrong source
       ].join("\n"),
       {},
       /exactly one file or one folder/u,
+    ],
+    [
+      "missing-files",
+      [
+        "---",
+        "id: WRK-012",
+        "title: Missing files workaround",
+        "domain: workaround",
+        "rules: false",
+        "---",
+        "",
+        "Source: docs/adr/0021-no-prose-comments.md",
+        "",
+      ].join("\n"),
+      {},
+      /exactly one file or one folder/u,
+    ],
+    [
+      "empty-files",
+      [
+        "---",
+        "id: WRK-013",
+        "title: Empty files workaround",
+        "domain: workaround",
+        "rules: false",
+        "files: []",
+        "---",
+        "",
+        "Source: docs/adr/0021-no-prose-comments.md",
+        "",
+      ].join("\n"),
+      {},
+      /exactly one file or one folder/u,
+    ],
+    [
+      "blank-file-entry",
+      [
+        "---",
+        "id: WRK-014",
+        "title: Blank entry workaround",
+        "domain: workaround",
+        "rules: false",
+        'files: [""]',
+        "---",
+        "",
+        "Source: docs/adr/0021-no-prose-comments.md",
+        "",
+      ].join("\n"),
+      {},
+      /exactly one file or one folder/u,
+    ],
+    [
+      "negation-scope",
+      [
+        "---",
+        "id: WRK-015",
+        "title: Negation scope workaround",
+        "domain: workaround",
+        "rules: false",
+        'files: ["!src/exec.ts"]',
+        "---",
+        "",
+        "Source: docs/adr/0021-no-prose-comments.md",
+        "",
+      ].join("\n"),
+      {},
+      /exactly one file or one folder/u,
+    ],
+    [
+      "root-globstar-scope",
+      [
+        "---",
+        "id: WRK-016",
+        "title: Root globstar workaround",
+        "domain: workaround",
+        "rules: false",
+        'files: ["**"]',
+        "---",
+        "",
+        "Source: docs/adr/0021-no-prose-comments.md",
+        "",
+      ].join("\n"),
+      {},
+      /exactly one file or one folder/u,
+    ],
+    [
+      "extglob-scope",
+      [
+        "---",
+        "id: WRK-017",
+        "title: Extglob scope workaround",
+        "domain: workaround",
+        "rules: false",
+        'files: ["src/(exec|other).ts"]',
+        "---",
+        "",
+        "Source: docs/adr/0021-no-prose-comments.md",
+        "",
+      ].join("\n"),
+      {},
+      /exactly one file or one folder/u,
+    ],
+    [
+      "rules-true-no-companion",
+      [
+        "---",
+        "id: WRK-018",
+        "title: Rules true without companion",
+        "domain: workaround",
+        "rules: true",
+        'files: ["src/exec.ts"]',
+        "---",
+        "",
+        "Source: docs/adr/0021-no-prose-comments.md",
+        "",
+      ].join("\n"),
+      {},
+      /rules: false/u,
     ],
     [
       "has-rules",

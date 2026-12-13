@@ -7,10 +7,15 @@ const DESTINATIONS =
 
 const SUPPRESSION_PROBES = [
   "// biome-ignore lint/suspicious/noDebugger: reason",
+  "// biome_ignore lint/suspicious/noDebugger: reason",
   "// biome-ignore-all lint: reason",
   "// biome-ignore-start lint: reason",
   "// biome-ignore-end lint: reason",
   "/* biome-ignore lint: reason */",
+  "/* biome-ignore-all lint: reason */",
+  "/* biome-ignore-start lint: reason */",
+  "/* biome-ignore-end lint: reason */",
+  "/** biome-ignore lint: reason */",
   "// @ts-expect-error reason",
   "// @ts-expect-error",
   "// @ts-ignore reason",
@@ -21,9 +26,11 @@ const SUPPRESSION_PROBES = [
   "// ts-nocheck",
   "/* @ts-expect-error */",
   "/* @ts-ignore */",
+  "/* @ts-nocheck */",
   "/// @ts-ignore",
   "/// biome-ignore lint: reason",
   "// eslint-disable-next-line no-console",
+  "// eslint-disable-line no-console",
   "// eslint-disable",
   "/* eslint-disable */",
   "// deno-coverage-ignore",
@@ -32,8 +39,14 @@ const SUPPRESSION_PROBES = [
   "// deno-coverage-ignore-stop",
   "// deno-lint-ignore no-explicit-any",
   "// deno-lint-ignore-file",
+  "// deno-fmt-ignore",
+  "// deno-fmt-ignore-file",
+  "// prettier-ignore",
+  "/* prettier-ignore */",
   "// Stryker disable all: reason",
   "// stryker disable next-line all",
+  "// Stryker restore all",
+  "/* Stryker disable all */",
   ["/*", "c8", "ignore", "next", "*/"].join(" "),
   ["/*", "c8", "ignore", "start", "*/"].join(" "),
   ["/*", "v8", "ignore", "next", "*/"].join(" "),
@@ -47,10 +60,106 @@ const SUPPRESSION_PROBES = [
   "// archgate-ignore-file SUP-001/no-runtime-deps reason",
   "# archgate-ignore SUP-001/no-runtime-deps reason",
   "# archgate-ignore-file SUP-001/no-runtime-deps reason",
+  "# credo:disable-for-this-file",
+  "# credo:disable-for-next-line",
+  "# sobelow_skip",
+  "# coveralls-ignore-start",
+  "# coveralls-ignore-stop",
+  "# noqa",
+  "# noqa: F401",
+  "# flake8: noqa",
+  "# ruff: noqa",
+  "# ruff: ignore",
+  "# ruff: disable",
+  "# type: ignore",
+  "# pyright: ignore",
+  "# pylint: disable=unused-variable",
+  "# pragma: no cover",
+  "# pragma: no mutate",
+  "# nosec",
+  "# fmt: off",
+  "# fmt: skip",
+  "# isort: skip",
+  "// ReSharper disable All",
+  "// csharpier-ignore",
+  "// NOSONAR",
+  "/* NOSONAR */",
+  '{- HLINT ignore "Use camelCase" -}',
+  '{-# HLINT ignore "Use camelCase" #-}',
+  "{- ORMOLU_DISABLE -}",
+  "{- FOURMOLU_DISABLE -}",
 ];
 
-const INLINE_SUPPRESSION_LINE =
-  /^(?:biome[-_]ignore(?:-all|-start|-end)?\b|@?ts-(?:expect-error|ignore|nocheck)\b|eslint-disable(?:-next-line|-line)?\b|deno-(?:coverage|lint)-ignore(?:-file|-start|-stop)?\b|stryker\s+(?:disable|restore)\b|(?:c8|v8|istanbul)\s+ignore\b|node:coverage\b|trivy:ignore:|archgate-ignore(?:-file)?\b)/iu;
+const INLINE_SUPPRESSION_LINE = new RegExp(
+  [
+    "^(?:biome[-_]ignore(?:-all|-start|-end)?\\b",
+    "@?ts-(?:expect-error|ignore|nocheck)\\b",
+    "eslint-disable(?:-next-line|-line)?\\b",
+    "deno-(?:coverage|lint|fmt)-ignore(?:-file|-start|-stop)?\\b",
+    "prettier-ignore\\b",
+    "stryker\\s+(?:disable|restore)\\b",
+    "(?:c8|v8|istanbul)\\s+ignore\\b",
+    "node:coverage\\b",
+    "archgate-ignore(?:-file)?\\b",
+    "credo:disable\\b",
+    "sobelow_skip\\b",
+    "coveralls-ignore\\b",
+    "noqa\\b",
+    "flake8:\\s*noqa\\b",
+    "ruff:\\s*(?:noqa|ignore|disable)\\b",
+    "type:\\s*ignore\\b",
+    "pyright:\\s*ignore\\b",
+    "pylint:\\s*disable\\b",
+    "pragma:\\s*no\\s+(?:cover|mutate)\\b",
+    "nosec\\b",
+    "fmt:\\s*(?:off|skip)\\b",
+    "isort:\\s*skip\\b",
+    "resharper\\s+disable\\b",
+    "csharpier-ignore\\b",
+    "nosonar\\b",
+    "hlint\\s+ignore\\b",
+    "ormolu_disable\\b",
+    "fourmolu_disable\\b)",
+  ].join("|"),
+  "iu",
+);
+
+const INLINE_SUPPRESSION_ANYWHERE = /(?:^|\s)trivy:ignore:[^\s:]+/iu;
+
+const FORBIDDEN_PATTERN_KEYWORD = new RegExp(
+  [
+    "biome[-_]ignore",
+    "ts-(?:expect-error|ignore|nocheck)",
+    "eslint-disable",
+    "deno-(?:coverage|lint|fmt)-ignore",
+    "prettier-ignore",
+    "stryker(?:\\s|\\\\s[+*?]?)+(?:disable|restore)",
+    "(?:c8|v8|istanbul)(?:\\s|\\\\s[+*?]?)+ignore",
+    "node:coverage",
+    "trivy:ignore",
+    "archgate-ignore",
+    "credo:disable",
+    "sobelow_skip",
+    "coveralls-ignore",
+    "\\bnoqa\\b",
+    "flake8:(?:\\s|\\\\s[+*?]?)*noqa",
+    "ruff:(?:\\s|\\\\s[+*?]?)*(?:noqa|ignore|disable)",
+    "type:(?:\\s|\\\\s[+*?]?)*ignore",
+    "pyright:(?:\\s|\\\\s[+*?]?)*ignore",
+    "pylint:(?:\\s|\\\\s[+*?]?)*disable",
+    "pragma:(?:\\s|\\\\s[+*?]?)*no(?:\\s|\\\\s[+*?]?)+(?:cover|mutate)",
+    "\\bnosec\\b",
+    "fmt:(?:\\s|\\\\s[+*?]?)*(?:off|skip)",
+    "isort:(?:\\s|\\\\s[+*?]?)*skip",
+    "resharper(?:\\s|\\\\s[+*?]?)+disable",
+    "csharpier-ignore",
+    "\\bnosonar\\b",
+    "hlint(?:\\s|\\\\s[+*?]?)+ignore",
+    "ormolu_disable",
+    "fourmolu_disable",
+  ].join("|"),
+  "iu",
+);
 
 interface DirectiveEntry {
   language: string;
@@ -68,7 +177,11 @@ interface BaselinePolicy {
 
 interface ProseComment {
   line: number;
-  possibleLines?: number[];
+}
+
+interface YamlBlockScalar {
+  parentIndent: number;
+  contentIndent: number | undefined;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -210,6 +323,12 @@ function isRepoRelativePath(value: string): boolean {
   return !value.split("/").some((segment) => segment === "" || segment === "." || segment === "..");
 }
 
+function isValidExcludePattern(pattern: string): boolean {
+  if (!isRepoRelativePath(pattern)) return false;
+  if (/[{}[\]!()|]/u.test(pattern)) return false;
+  return pattern.split("/").every((segment) => segment === "**" || !segment.includes("**"));
+}
+
 function matchesDirectivePattern(regex: RegExp, rawComment: string, allowTrailingText: boolean): boolean {
   const match = regex.exec(rawComment);
   if (match?.index !== 0) return false;
@@ -217,20 +336,25 @@ function matchesDirectivePattern(regex: RegExp, rawComment: string, allowTrailin
   return rawComment.slice(match[0].length).trim() === "";
 }
 
+function stripCommentDelimiters(rawComment: string): string {
+  if (rawComment.startsWith("/*")) return rawComment.slice(2, rawComment.endsWith("*/") ? -2 : undefined);
+  if (rawComment.startsWith("{-#")) return rawComment.slice(3, rawComment.endsWith("#-}") ? -3 : undefined);
+  if (rawComment.startsWith("{-")) return rawComment.slice(2, rawComment.endsWith("-}") ? -2 : undefined);
+  if (rawComment.startsWith("<!--")) return rawComment.slice(4);
+  if (rawComment.startsWith("-->")) return rawComment.slice(3);
+  if (rawComment.startsWith("//")) return rawComment.slice(2);
+  if (rawComment.startsWith("#")) return rawComment.slice(1);
+  return rawComment;
+}
+
 function isInlineSuppression(rawComment: string): boolean {
-  const inner = rawComment.startsWith("/*")
-    ? rawComment.slice(2, rawComment.endsWith("*/") ? -2 : undefined)
-    : rawComment.startsWith("//")
-      ? rawComment.slice(2)
-      : rawComment.startsWith("#")
-        ? rawComment.slice(1)
-        : rawComment;
+  const inner = stripCommentDelimiters(rawComment);
   return inner.split(/\r\n?|[\n\u2028\u2029]/u).some((line) => {
     const normalized = line
       .replace(/^[\s\u0085]+/u, "")
       .replace(/^\*+[\s\u0085]*/u, "")
       .replace(/^\/+[\s\u0085]*/u, "");
-    return INLINE_SUPPRESSION_LINE.test(normalized);
+    return INLINE_SUPPRESSION_LINE.test(normalized) || INLINE_SUPPRESSION_ANYWHERE.test(line);
   });
 }
 
@@ -266,6 +390,9 @@ function validateDirectives(rawDirectives: unknown): DirectiveEntry[] {
     if (typeof reason !== "string" || reason.trim().length === 0) {
       throw new Error(`Baseline directive[${index}] must provide a non-empty reason`);
     }
+    if (FORBIDDEN_PATTERN_KEYWORD.test(pattern)) {
+      throw new Error(`Baseline directive[${index}] pattern targets a forbidden inline suppression`);
+    }
     for (const probe of SUPPRESSION_PROBES) {
       if (matchesDirectivePattern(regex, probe, allowTrailingText)) {
         throw new Error(`Baseline directive[${index}] would admit an inline suppression (${probe})`);
@@ -291,7 +418,7 @@ function validateBaseline(rawText: string): BaselinePolicy {
   const exclude: string[] = [];
   const seenExclude = new Set<string>();
   for (const entry of parsed.exclude) {
-    if (typeof entry !== "string" || !isRepoRelativePath(entry)) {
+    if (typeof entry !== "string" || !isValidExcludePattern(entry)) {
       throw new Error(`Baseline exclude entry "${String(entry)}" is invalid`);
     }
     if (seenExclude.has(entry)) throw new Error(`Baseline has duplicate exclude entry "${entry}"`);
@@ -303,6 +430,9 @@ function validateBaseline(rawText: string): BaselinePolicy {
   const counts: Record<string, number> = Object.create(null);
   for (const [filePath, count] of Object.entries(parsed.counts)) {
     if (!isRepoRelativePath(filePath)) throw new Error(`Baseline count path "${filePath}" is invalid`);
+    if (exclude.some((pattern) => matchesGlobPattern(filePath, pattern))) {
+      throw new Error(`Baseline count path "${filePath}" is excluded by \`exclude\``);
+    }
     if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1) {
       throw new Error(`Baseline count for "${filePath}" must be a positive integer`);
     }
@@ -347,7 +477,10 @@ function matchesGlobPattern(filePath: string, pattern: string): boolean {
     if (pi === patParts.length) {
       ok = fi === pathParts.length;
     } else if (patParts[pi] === "**") {
-      ok = match(pi + 1, fi) || (fi < pathParts.length && match(pi, fi + 1));
+      ok =
+        pi === patParts.length - 1
+          ? fi < pathParts.length
+          : match(pi + 1, fi) || (fi < pathParts.length && match(pi, fi + 1));
     } else if (fi < pathParts.length && matchSegment(pathParts[fi], patParts[pi])) {
       ok = match(pi + 1, fi + 1);
     }
@@ -372,20 +505,57 @@ function isAllowedDirective(
   return false;
 }
 
+function parseYamlBlockHeader(code: string): YamlBlockScalar | undefined {
+  const seqMatch = /^([ ]*(?:-[ ]+)*)/u.exec(code);
+  const lead = seqMatch ? seqMatch[1] : "";
+  const rest = code.slice(lead.length);
+  const bareMatch = /^([|>])(?:([1-9])([+-]?)|([+-])([1-9]?))?[ \t]*$/u.exec(rest);
+  if (bareMatch) {
+    const parentIndent = lead.includes("-") ? lead.lastIndexOf("-") : lead.length - 1;
+    const digit = bareMatch[2] || bareMatch[5];
+    return {
+      parentIndent,
+      contentIndent: digit ? Math.max(0, parentIndent) + Number(digit) : undefined,
+    };
+  }
+  const colonMatch = /:[ \t]+/u.exec(rest);
+  if (!colonMatch) return undefined;
+  const afterColon = rest.slice(colonMatch.index + colonMatch[0].length);
+  const valueMatch = /^([|>])(?:([1-9])([+-]?)|([+-])([1-9]?))?[ \t]*$/u.exec(afterColon);
+  if (!valueMatch) return undefined;
+  const parentIndent = lead.length;
+  const digit = valueMatch[2] || valueMatch[5];
+  return {
+    parentIndent,
+    contentIndent: digit ? parentIndent + Number(digit) : undefined,
+  };
+}
+
 function scanYamlComments(text: string, directives: DirectiveEntry[]): ProseComment[] {
   const lines = text.split(/\r?\n/u);
   const prose: ProseComment[] = [];
-  let scalarIndent: number | undefined;
+  let blockScalar: YamlBlockScalar | undefined;
   let quote = "";
   let atTop = true;
   for (let n = 0; n < lines.length; n++) {
     const line = lines[n];
     const indent = line.length - line.trimStart().length;
-    if (scalarIndent !== undefined) {
-      if (line.trim() === "" || indent > scalarIndent) continue;
-      scalarIndent = undefined;
+    if (blockScalar !== undefined) {
+      if (line.trim() === "") continue;
+      if (blockScalar.contentIndent === undefined) {
+        if (indent > blockScalar.parentIndent) {
+          blockScalar.contentIndent = indent;
+          continue;
+        }
+        blockScalar = undefined;
+      } else if (indent >= blockScalar.contentIndent) {
+        continue;
+      } else {
+        blockScalar = undefined;
+      }
     }
     let scalarStart = true;
+    let atLinePrefix = true;
     let code = "";
     for (let i = 0; i < line.length; i++) {
       const c = line[i];
@@ -396,15 +566,25 @@ function scanYamlComments(text: string, directives: DirectiveEntry[]): ProseComm
           else quote = "";
         }
         code += " ";
+        atLinePrefix = false;
       } else if (c === "&" && scalarStart) {
         const anchor = /^&[^\s,[\]{}]+/u.exec(line.slice(i));
         if (!anchor) throw new Error("Cannot inspect YAML anchor; inspection is incomplete");
         code += " ".repeat(anchor[0].length);
         i += anchor[0].length - 1;
         atTop = false;
+        atLinePrefix = false;
+      } else if (c === "!" && scalarStart) {
+        const tag = /^!(?:<[^>\s]+>|[^\s,[\]{}]*)/u.exec(line.slice(i));
+        const length = tag ? tag[0].length : 1;
+        code += " ".repeat(length);
+        i += length - 1;
+        atTop = false;
+        atLinePrefix = false;
       } else if ((c === '"' || c === "'") && scalarStart) {
         quote = c;
         scalarStart = false;
+        atLinePrefix = false;
         code += " ";
         atTop = false;
       } else if (c === "#" && (i === 0 || /\s/u.test(line[i - 1]))) {
@@ -417,20 +597,18 @@ function scanYamlComments(text: string, directives: DirectiveEntry[]): ProseComm
       } else {
         code += c;
         if (!/\s/u.test(c)) atTop = false;
-        if (
-          /[[\]{},]/u.test(c) ||
-          (c === ":" && /\s|$/u.test(line.slice(i + 1, i + 2))) ||
-          (c === "-" && scalarStart && /\s/u.test(line[i + 1] ?? ""))
-        ) {
+        if (/[[\]{},]/u.test(c) || (c === ":" && /\s|$/u.test(line.slice(i + 1, i + 2)))) {
+          scalarStart = true;
+          atLinePrefix = false;
+        } else if (c === "-" && atLinePrefix && /\s/u.test(line[i + 1] ?? "")) {
           scalarStart = true;
         } else if (!/\s/u.test(c)) {
           scalarStart = false;
+          atLinePrefix = false;
         }
       }
     }
-    if (quote === "" && /(?:^|:\s*|-\s+)[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*$/u.test(code)) {
-      scalarIndent = indent;
-    }
+    if (quote === "") blockScalar = parseYamlBlockHeader(code);
   }
   if (quote !== "") throw new Error("Unterminated YAML quoted scalar; inspection is incomplete");
   return prose;
@@ -453,11 +631,17 @@ function scanSlashComments(text: string, options: SlashScanOptions): ProseCommen
   let i = text.startsWith("\uFEFF") ? 1 : 0;
   let line = 1;
   let atTop = true;
+  let atLineStart = true;
 
   const advance = (): void => {
     const c = text[i++];
-    if (c === "\r" || c === "\u2028" || c === "\u2029") line++;
-    else if (c === "\n" && text[i - 2] !== "\r") line++;
+    if (c === "\r" || c === "\u2028" || c === "\u2029") {
+      line++;
+      atLineStart = true;
+    } else if (c === "\n") {
+      if (text[i - 2] !== "\r") line++;
+      atLineStart = true;
+    }
   };
 
   if (javascript && text[i] === "#" && text[i + 1] === "!") {
@@ -477,6 +661,7 @@ function scanSlashComments(text: string, options: SlashScanOptions): ProseCommen
 
   const skipDelimited = (delimiter: string, kind: "string" | "template"): void => {
     atTop = false;
+    atLineStart = false;
     advance();
     let closed = false;
     while (i < text.length) {
@@ -499,8 +684,22 @@ function scanSlashComments(text: string, options: SlashScanOptions): ProseCommen
     if (!closed) throw new Error(`Unterminated ${kind} literal; inspection is incomplete`);
   };
 
+  const recordLineComment = (prefixLength: number): void => {
+    const startLine = line;
+    const offset = i;
+    for (let k = 0; k < prefixLength; k++) advance();
+    while (i < text.length && !/[\r\n\u2028\u2029]/u.test(text[i])) advance();
+    const raw = text.slice(offset, i);
+    if (!isAllowedDirective(raw, language, atTop, directives)) {
+      prose.push({ line: startLine });
+      atTop = false;
+    }
+    atLineStart = false;
+  };
+
   const jsxElement = (): void => {
     atTop = false;
+    atLineStart = false;
     advance();
     const name = text[i] === ">" ? "" : jsxName();
     if (/^(?:const|in|out)$/u.test(name)) {
@@ -576,7 +775,11 @@ function scanSlashComments(text: string, options: SlashScanOptions): ProseCommen
     while (i < text.length) {
       const c = text[i];
       const regex = javascript && c === "/" ? regexes.find((raw) => text.startsWith(raw, i)) : undefined;
-      if (jsx && c === "<" && /[\p{ID_Start}_$>]/u.test(text[i + 1] ?? "")) {
+      if (javascript && c === "<" && text.startsWith("<!--", i)) {
+        recordLineComment(4);
+      } else if (javascript && atLineStart && c === "-" && text.startsWith("-->", i)) {
+        recordLineComment(3);
+      } else if (jsx && c === "<" && /[\p{ID_Start}_$>]/u.test(text[i + 1] ?? "")) {
         const prefix = text.slice(0, i).trimEnd();
         if (
           prefix !== "" &&
@@ -590,20 +793,17 @@ function scanSlashComments(text: string, options: SlashScanOptions): ProseCommen
         skipDelimited(c, "string");
       } else if (javascript && c === "`") {
         skipDelimited("`", "template");
-      } else if (c === "/" && (text[i + 1] === "/" || text[i + 1] === "*")) {
-        const isLine = text[i + 1] === "/";
+      } else if (c === "/" && text[i + 1] === "/") {
+        recordLineComment(2);
+      } else if (c === "/" && text[i + 1] === "*") {
         const startLine = line;
         const offset = i;
         advance();
         advance();
-        if (isLine) {
-          while (i < text.length && !/[\r\n\u2028\u2029]/u.test(text[i])) advance();
-        } else {
-          while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) advance();
-          if (i >= text.length) throw new Error("Unterminated block comment; inspection is incomplete");
-          advance();
-          advance();
-        }
+        while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) advance();
+        if (i >= text.length) throw new Error("Unterminated block comment; inspection is incomplete");
+        advance();
+        advance();
         const raw = text.slice(offset, i);
         if (!isAllowedDirective(raw, language, atTop, directives)) {
           prose.push({ line: startLine });
@@ -611,12 +811,16 @@ function scanSlashComments(text: string, options: SlashScanOptions): ProseCommen
         }
       } else if (regex !== undefined) {
         atTop = false;
+        atLineStart = false;
         const places = candidates.get(regex) ?? [];
         places.push({ offset: i, line });
         candidates.set(regex, places);
         for (let n = 0; n < regex.length; n++) advance();
       } else {
-        if (!/\s/u.test(c)) atTop = false;
+        if (!/\s/u.test(c)) {
+          atTop = false;
+          atLineStart = false;
+        }
         advance();
         if (c === "{") braces++;
         else if (c === "}") {
@@ -636,15 +840,8 @@ function scanSlashComments(text: string, options: SlashScanOptions): ProseCommen
       throw new Error("Cannot reconcile AST regex literals with source; inspection is incomplete");
     }
     if (places.length === count) continue;
-    const inner = scanSlashComments(raw, { language, regexes: [], jsx: false, directives: [] });
-    const extras = places.length - count;
-    for (let k = 0; k < extras; k++) {
-      for (const comment of inner) {
-        prose.push({
-          line: places[0].line + comment.line - 1,
-          possibleLines: places.map((place) => place.line + comment.line - 1),
-        });
-      }
+    if (/\/\/|\/\*|["'`]/u.test(raw) || (jsx && raw.includes("<"))) {
+      throw new Error("Cannot reconcile ambiguous regex/division spelling with source; inspection is incomplete");
     }
   }
   return prose;
@@ -666,7 +863,7 @@ function isSingleFileOrFolderScope(pattern: string): boolean {
   const isFolderWildcard = last === "**" || last === "*";
   if (isFolderWildcard && segments.length < 2) return false;
   const literalSegments = isFolderWildcard ? segments.slice(0, -1) : segments;
-  return literalSegments.every((segment) => !/[*?{}[\]!]/u.test(segment));
+  return literalSegments.every((segment) => !/[*?{}[\]!()|]/u.test(segment));
 }
 
 export default {
@@ -678,24 +875,14 @@ export default {
         try {
           rawBaseline = await ctx.readFile(BASELINE_PATH);
         } catch {
-          ctx.report.violation({
-            message: `Missing or unreadable comment baseline file: ${BASELINE_PATH}`,
-            file: BASELINE_PATH,
-            fix: `Restore ${BASELINE_PATH} with valid schema version 1`,
-          });
-          return;
+          throw new Error(`Missing or unreadable comment baseline file: ${BASELINE_PATH}`);
         }
         let baseline: BaselinePolicy;
         try {
           baseline = validateBaseline(rawBaseline);
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error);
-          ctx.report.violation({
-            message: `Malformed comment baseline file ${BASELINE_PATH}: ${detail}`,
-            file: BASELINE_PATH,
-            fix: `Fix ${BASELINE_PATH} to match schema version 1`,
-          });
-          return;
+          throw new Error(`Malformed comment baseline file ${BASELINE_PATH}: ${detail}`);
         }
 
         const scopedSet = new Set(ctx.scopedFiles);
@@ -753,11 +940,8 @@ export default {
             }
           } else if (measured > 0) {
             for (const comment of proseComments) {
-              const location = comment.possibleLines
-                ? `lines ${comment.possibleLines.join("/")}`
-                : `line ${comment.line}`;
               ctx.report.violation({
-                message: `Prose comment in ${file} at ${location} (baseline 0). ${DESTINATIONS}`,
+                message: `Prose comment in ${file} at line ${comment.line} (baseline 0). ${DESTINATIONS}`,
                 file,
                 line: comment.line,
                 fix: DESTINATIONS,
@@ -801,7 +985,13 @@ export default {
           }
 
           const companion = adrFile.replace(/\.md$/u, ".rules.ts");
-          if ((await ctx.glob(companion)).length > 0) {
+          let hasCompanion = true;
+          try {
+            await ctx.readFile(companion);
+          } catch {
+            hasCompanion = false;
+          }
+          if (hasCompanion) {
             ctx.report.violation({
               message: `Workaround ADR must not have a companion rule file (${companion})`,
               file: adrFile,
