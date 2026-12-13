@@ -2758,3 +2758,225 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     }
   });
 });
+
+describe("ts provider snapshot availability and typecheck ownership", () => {
+  const FILES: Record<string, string> = {
+    "package.json": "{}",
+    "src/a.ts": "export const a = 1;\n",
+    "test/a.test.ts": 'import { a } from "../src/a.ts"; void a;\n',
+  };
+
+  function repoFor(
+    config: SupermanConfig,
+    files: Record<string, string>,
+    read: (revision: string, path: string) => string | undefined,
+  ): RepoContext {
+    const paths = Object.keys(files).sort();
+    return {
+      root: "/mem",
+      config,
+      baseFiles: paths,
+      candidateFiles: paths,
+      readBlob: async (revision, path) => read(revision, path),
+    };
+  }
+
+  test("a base revision that cannot be read at all is absent, so a change still narrows to its importer's test", async () => {
+    const out = await createTsProvider().affected({
+      changed: [{ path: "src/a.ts", status: "M" }],
+      base: "BASE",
+      head: "HEAD",
+      repo: repoFor(makeConfig(), FILES, (revision, path) => (revision === "HEAD" ? FILES[path] : undefined)),
+    });
+    expect(out.confidence).toBe("exact");
+    expect(out.forceFullReasons).toBeUndefined();
+    expect(out.targets.map((target) => target.id)).toEqual(["ts:test/a.test.ts"]);
+  });
+
+  test("an unprovable base revision is not absent when a deleted TS input needs it", async () => {
+    const files: Record<string, string> = { ...FILES, "src/orphan.ts": "export const orphan = 1;\n" };
+    const out = await createTsProvider().affected({
+      changed: [{ path: "src/orphan.ts", status: "D" }],
+      base: "BASE",
+      head: "HEAD",
+      repo: repoFor(makeConfig(), files, (revision, path) => (revision === "HEAD" ? files[path] : undefined)),
+    });
+    expect(out.confidence).toBe("heuristic");
+    expect(out.forceFullReasons).toEqual(
+      expect.arrayContaining([expect.stringContaining("unreadable source file: src/orphan.ts")]),
+    );
+  });
+
+  test("a partially readable base revision is unprovable rather than absent", async () => {
+    const files: Record<string, string> = { ...FILES, "src/b.ts": "export const b = 1;\n" };
+    const out = await createTsProvider().affected({
+      changed: [{ path: "src/a.ts", status: "M" }],
+      base: "BASE",
+      head: "HEAD",
+      repo: repoFor(makeConfig(), files, (revision, path) =>
+        revision === "HEAD" ? files[path] : path === "src/b.ts" ? undefined : files[path],
+      ),
+    });
+    expect(out.confidence).toBe("heuristic");
+    expect(out.forceFullReasons).toEqual(
+      expect.arrayContaining([expect.stringContaining("unreadable source file: src/b.ts")]),
+    );
+  });
+
+  test("an unreadable candidate source file is reported and forces full selection", async () => {
+    const files: Record<string, string> = { ...FILES, "src/broken.ts": "export const broken = 1;\n" };
+    const out = await createTsProvider().affected({
+      changed: [{ path: "src/a.ts", status: "M" }],
+      base: "BASE",
+      head: "HEAD",
+      repo: repoFor(makeConfig(), files, (revision, path) =>
+        path === "src/broken.ts" ? undefined : revision === "HEAD" || revision === "BASE" ? files[path] : undefined,
+      ),
+    });
+    expect(out.confidence).toBe("heuristic");
+    expect(out.forceFullReasons).toEqual(
+      expect.arrayContaining([expect.stringContaining("unreadable source file: src/broken.ts")]),
+    );
+  });
+
+  test("a declared verified-project typecheck leaves the ts provider without typecheck scope", async () => {
+    const config = makeConfig({
+      affected: {
+        typecheck: {
+          mode: "verified-projects",
+          projects: [
+            {
+              id: "a",
+              root: "src",
+              match: ["src/**"],
+              command: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "tsconfig.json"],
+            },
+          ],
+        },
+      },
+    });
+    const out = await createTsProvider().affected({
+      changed: [{ path: "src/a.ts", status: "M" }],
+      base: "BASE",
+      head: "HEAD",
+      repo: repoFor(config, FILES, (revision, path) => (revision === "HEAD" ? FILES[path] : undefined)),
+    });
+    expect(out.typecheckGraph).toEqual({ status: "not-applicable", reason: "" });
+  });
+
+  test("a force-full selection promotes declared process targets without promoting ordinary glob rules", async () => {
+    const config = makeConfig({
+      affected: {
+        globs: [
+          { match: "test/order.test.ts", target: "order-tests", test: ["pnpm", "exec", "vitest", "run"] },
+          {
+            match: "test/cli.test.ts",
+            target: "cli.process",
+            kind: "cli-process",
+            test: ["pnpm", "exec", "vitest", "run", "test/cli.test.ts"],
+          },
+          {
+            match: "test/boot.test.ts",
+            target: "boot.process",
+            kind: "bootstrap-process",
+            test: ["pnpm", "exec", "vitest", "run", ".superman/deno-bootstrap/tests/boot.test.ts"],
+          },
+        ],
+      },
+    });
+    const files: Record<string, string> = {
+      ...FILES,
+      "src/x.ts": 'import { join } from "left-pad";\nexport const x = join;\n',
+      "test/cli.test.ts": "// spawns the CLI without a static src import\nexport const ok = true;\n",
+      ".superman/deno-bootstrap/tests/boot.test.ts": "export const boot = true;\n",
+      "test/order.test.ts": "export const ordered = true;\n",
+    };
+    const out = await createTsProvider().affected({
+      changed: [{ path: "src/x.ts", status: "M" }],
+      base: "BASE",
+      head: "HEAD",
+      repo: repoFor(config, files, (revision, path) => (revision === "HEAD" ? files[path] : undefined)),
+    });
+    const ids = out.targets.map((target) => target.id);
+    expect(ids).not.toContain("glob:order-tests");
+    for (const id of ["glob:cli.process", "glob:boot.process"]) {
+      const processTarget = out.targets.find((target) => target.id === id);
+      expect(processTarget?.reasons, id).toEqual(expect.arrayContaining([expect.stringContaining("left-pad")]));
+    }
+  });
+
+  test("a self-referencing tsconfig is reported as a cycle instead of dereferencing forever", async () => {
+    const files: Record<string, string> = {
+      "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./a" }, { path: "./b" }] }),
+      "a/tsconfig.json": JSON.stringify({
+        compilerOptions: { composite: true },
+        references: [{ path: "./tsconfig.json" }],
+      }),
+      "b/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true } }),
+      "a/x.ts": "export const a = 1;\n",
+      "b/y.ts": "export const b = 1;\n",
+    };
+    const all = Object.keys(files).sort();
+    const env = await buildResolutionEnv(all, async (path) => files[path]);
+    const res = evaluateTsCompilerProjects({
+      env,
+      allFiles: all,
+      forwardEdges: new Map(),
+      touches: [{ path: "a/x.ts", tag: "changed" }],
+      config: makeConfig(),
+    });
+    expect(res.status).toBe("unavailable");
+    expect(res.reason).toContain("cyclic");
+  });
+
+  test("a reference to a JSON file that is not a compiler config is refused as not loaded", async () => {
+    const files: Record<string, string> = {
+      "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./a" }, { path: "./shared.json" }] }),
+      "a/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true } }),
+      "shared.json": JSON.stringify({ compilerOptions: { composite: true } }),
+    };
+    const all = Object.keys(files).sort();
+    const env = await buildResolutionEnv(all, async (path) => files[path]);
+    const res = evaluateTsCompilerProjects({
+      env,
+      allFiles: all,
+      forwardEdges: new Map(),
+      touches: [{ path: "a/x.ts", tag: "changed" }],
+      config: makeConfig(),
+    });
+    expect(res.status).toBe("unavailable");
+    expect(res.reason).toContain("is not loaded in tsconfig set");
+  });
+
+  test("a typecheck configured as one argv per project cannot be narrowed for a single project", async () => {
+    const files: Record<string, string> = {
+      "tsconfig.json": JSON.stringify({
+        files: [],
+        references: [{ path: "./a" }, { path: "./b" }],
+      }),
+      "a/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true } }),
+      "b/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true } }),
+      "a/x.ts": "export const a = 1;\n",
+      "b/y.ts": "export const b = 1;\n",
+    };
+    const config = makeConfig({
+      gates: {
+        typecheck: [
+          ["pnpm", "exec", "tsrs", "--noEmit"],
+          ["pnpm", "exec", "tsrs", "--noEmit", "-p", "b/tsconfig.json"],
+        ],
+      },
+    });
+    const all = Object.keys(files).sort();
+    const env = await buildResolutionEnv(all, async (path) => files[path]);
+    const res = evaluateTsCompilerProjects({
+      env,
+      allFiles: all,
+      forwardEdges: new Map(),
+      touches: [{ path: "a/x.ts", tag: "changed" }],
+      config,
+    });
+    expect(res.status).toBe("unavailable");
+    expect(res.reason).toContain("missing or incompatible explicit tsrs typecheck argv");
+  });
+});

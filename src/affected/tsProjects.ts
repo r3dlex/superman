@@ -293,42 +293,56 @@ function discoverReferencedProjects(
       reason: "single-root-project or no tsconfig project references; falling back to full typecheck",
     };
   }
+  // Every config's direct references are resolved once, so a cycle or a shared target is never re-entered: there is
+  // no traversal state to lose, and a reference graph that points back at itself cannot recurse.
+  type ReferenceResolution = { targets: string[]; reason?: string };
+  const resolvedRefs = new Map<string, ReferenceResolution>();
+  for (const cfg of env.tsconfigs.values()) {
+    const rawRefs = extractRawReferences(cfg);
+    if (rawRefs === undefined) {
+      resolvedRefs.set(cfg.path, { targets: [], reason: `malformed references array in ${cfg.path}` });
+      continue;
+    }
+    const targets: string[] = [];
+    let reason: string | undefined;
+    for (const rawRef of rawRefs) {
+      const target = resolveReferenceTsconfig(cfg.path, rawRef, env.fileSet);
+      if (!target) {
+        reason = `compiler project ${cfg.path} references missing tsconfig "${rawRef}"`;
+        break;
+      }
+      targets.push(target);
+    }
+    resolvedRefs.set(cfg.path, { targets, reason });
+  }
+
+  // Reachability is a monotone closure over at most one entry per config, so a fixed sweep count reaches it and no
+  // already-seen guard is needed. Iterating the growing set is safe: a sweep only ever adds entries it then visits.
+  const reachable = new Set<string>(roots.map((root) => root.path));
+  for (const _ of new Uint8Array(env.tsconfigs.size)) {
+    for (const cfgPath of reachable) {
+      for (const target of resolvedRefs.get(cfgPath)?.targets ?? []) reachable.add(target);
+    }
+  }
+
   const refs = new Map<string, string[]>();
   const concreteSet = new Set<string>();
   const extendedPaths = new Set<string>();
-  const visited = new Set<string>();
-
-  const visitConfig = (cfgPath: string): string | undefined => {
-    if (visited.has(cfgPath)) return undefined;
-    visited.add(cfgPath);
+  for (const cfgPath of reachable) {
     const cfg = env.tsconfigs.get(cfgPath);
-    if (!cfg) return `referenced compiler project ${cfgPath} is not loaded in tsconfig set`;
+    if (!cfg) return { ok: false, reason: `referenced compiler project ${cfgPath} is not loaded in tsconfig set` };
+    const resolution = resolvedRefs.get(cfgPath) as ReferenceResolution;
+    if (resolution.reason !== undefined) return { ok: false, reason: resolution.reason };
     for (const ext of cfg.extendsChain) extendedPaths.add(ext);
     if (!isSolutionOnlyConfig(cfg)) concreteSet.add(cfgPath);
-    const rawRefs = extractRawReferences(cfg);
-    if (rawRefs === undefined) return `malformed references array in ${cfgPath}`;
-    const resolvedRefs: string[] = [];
-    for (const rawRef of rawRefs) {
-      const target = resolveReferenceTsconfig(cfgPath, rawRef, env.fileSet);
-      if (!target) return `compiler project ${cfgPath} references missing tsconfig "${rawRef}"`;
-      resolvedRefs.push(target);
-      const err = visitConfig(target);
-      if (err) return err;
-    }
-    refs.set(cfgPath, [...new Set(resolvedRefs)]);
-    return undefined;
-  };
-
-  for (const root of roots) {
-    const err = visitConfig(root.path);
-    if (err) return { ok: false, reason: err };
+    refs.set(cfgPath, [...new Set(resolution.targets)]);
   }
 
   const cycleErr = findCycleError(refs);
   if (cycleErr) return { ok: false, reason: cycleErr };
 
   for (const cfg of env.tsconfigs.values()) {
-    if (!visited.has(cfg.path) && !extendedPaths.has(cfg.path)) {
+    if (!reachable.has(cfg.path) && !extendedPaths.has(cfg.path)) {
       return { ok: false, reason: `unreferenced tsconfig ${cfg.path} is outside verified project references` };
     }
   }

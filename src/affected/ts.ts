@@ -54,7 +54,17 @@ function formatParseIssue(
   return `non-literal ${label} in ${file}: ${detail}; unproved impact closure forces full required-test selection`;
 }
 
-async function buildSnapshotGraph(params: {
+type SnapshotRead = {
+  graph: SnapshotGraph;
+  sourceCount: number;
+  unreadableSources: number;
+};
+
+/**
+ * Reads one revision's import graph. Sources whose blob cannot be read are reported as issues, and the counts let the
+ * caller tell a revision that is unavailable as a whole from one where only some evidence is missing.
+ */
+async function readSnapshotGraph(params: {
   revision: string;
   files: readonly string[];
   config: SupermanConfig;
@@ -62,19 +72,8 @@ async function buildSnapshotGraph(params: {
   baseResolvedTargets?: ReadonlyMap<string, ReadonlyMap<string, readonly string[]>>;
   deletedSet?: ReadonlySet<string>;
   omitTsconfigIssues?: boolean;
-  /** Treat a snapshot whose every source read failed as absent instead of unprovable. */
-  absentWhenUnreadable?: boolean;
-}): Promise<SnapshotGraph | undefined> {
-  const {
-    revision,
-    files,
-    config,
-    readBlob,
-    baseResolvedTargets,
-    deletedSet,
-    omitTsconfigIssues,
-    absentWhenUnreadable,
-  } = params;
+}): Promise<SnapshotRead> {
+  const { revision, files, config, readBlob, baseResolvedTargets, deletedSet, omitTsconfigIssues } = params;
   const deleted = deletedSet ?? new Set<string>();
   const read = (path: string) => readBlob(revision, path);
   const env = await buildResolutionEnv(files, read, { omitTsconfigIssues });
@@ -83,16 +82,16 @@ async function buildSnapshotGraph(params: {
   const parsedByFile = new Map<string, ParsedTsSource>();
   const resolvedSpecs = new Map<string, Map<string, string[]>>();
   const sourceFiles = files.filter((f) => isTsJsFile(f) && !isExcludedFromGraph(f, config));
-  let readable = 0;
+  let unreadable = 0;
 
   await Promise.all(
     sourceFiles.map(async (file) => {
       const textContent = await read(file);
       if (textContent === undefined) {
+        unreadable += 1;
         issues.push(`unreadable source file: ${file}`);
         return;
       }
-      readable += 1;
       const parsed = parseTsSource(textContent, /\.[jt]sx$/iu.test(file));
       parsedByFile.set(file, parsed);
       for (const issue of parsed.issues) issues.push(formatParseIssue(file, issue.kind, issue.detail));
@@ -114,8 +113,19 @@ async function buildSnapshotGraph(params: {
     }),
   );
 
-  if (absentWhenUnreadable && sourceFiles.length > 0 && readable === 0) return undefined;
-  return { env, forward, issues: [...new Set(issues)], parsedByFile, resolvedSpecs };
+  return {
+    graph: { env, forward, issues: [...new Set(issues)], parsedByFile, resolvedSpecs },
+    sourceCount: sourceFiles.length,
+    unreadableSources: unreadable,
+  };
+}
+
+/**
+ * A revision whose every source read failed is not a snapshot at all (a shallow clone or unborn base), so a caller
+ * that needs it only for stale edges can pass over it; a deleted input still has to be proved.
+ */
+function isAbsentSnapshot(read: SnapshotRead, tolerateUnreadable: boolean): boolean {
+  return tolerateUnreadable && read.unreadableSources === read.sourceCount;
 }
 
 function mergeGraphs(
@@ -282,35 +292,28 @@ async function evaluateTsAffected(input: AffectedProviderInput): Promise<Provide
   // A deleted TS/JSON input is the one case that cannot be proved without the base snapshot, so a base revision that
   // cannot be read at all is unproved there and absent (a shallow or unborn base) everywhere else.
   const deletedGraphInput = [...deletedSet].some((path) => isGraphInputFile(path, config));
-  const baseGraph =
+  const baseRead =
     input.base !== "UNBORN"
-      ? await buildSnapshotGraph({
+      ? await readSnapshotGraph({
           revision: input.base,
           files: input.repo.baseFiles,
           config,
           readBlob: input.repo.readBlob,
           omitTsconfigIssues: projectsOwnTypecheck,
-          absentWhenUnreadable: !deletedGraphInput,
         })
       : undefined;
-  const candidateGraph = await buildSnapshotGraph({
-    revision: input.head,
-    files: input.repo.candidateFiles,
-    config,
-    readBlob: input.repo.readBlob,
-    baseResolvedTargets: baseGraph?.resolvedSpecs,
-    deletedSet,
-    omitTsconfigIssues: projectsOwnTypecheck,
-  });
-  if (!candidateGraph) {
-    return {
-      targets: [],
-      claimed: [],
-      precision: "file",
-      confidence: "heuristic",
-      typecheckGraph: tsTypecheckGraph(config, "unavailable", `candidate revision ${input.head} is not readable`),
-    };
-  }
+  const baseGraph = baseRead && isAbsentSnapshot(baseRead, !deletedGraphInput) ? undefined : baseRead?.graph;
+  const candidateGraph = (
+    await readSnapshotGraph({
+      revision: input.head,
+      files: input.repo.candidateFiles,
+      config,
+      readBlob: input.repo.readBlob,
+      baseResolvedTargets: baseGraph?.resolvedSpecs,
+      deletedSet,
+      omitTsconfigIssues: projectsOwnTypecheck,
+    })
+  ).graph;
 
   const { forward, reverse, nodeCount } = mergeGraphs(baseGraph, candidateGraph);
   const drafts = new Map<string, GraphDraft>();
@@ -365,7 +368,7 @@ async function evaluateTsAffected(input: AffectedProviderInput): Promise<Provide
     claimed: [...claimed].sort(compareText),
     precision: "file",
     confidence: "exact",
-    typecheckGraph: tsTypecheckGraph(config, tcResult?.status ?? "not-applicable", tcResult?.reason ?? ""),
+    typecheckGraph: tsTypecheckGraph(config, tcResult?.status ?? "unavailable", tcResult?.reason ?? ""),
   };
 }
 

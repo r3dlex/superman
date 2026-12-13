@@ -78,10 +78,9 @@ const NODE_BUILTIN_MODULE_NAMES: ReadonlySet<string> = new Set([
   "zlib",
 ]);
 
-/** Whether a bare specifier names a Node built-in module (`node:` specifiers are handled before resolution). */
+/** Whether a bare specifier's root names a Node built-in module (`node:` specifiers are handled before resolution). */
 function isNodeBuiltinSpecifier(specifier: string): boolean {
-  const root = specifier.split("/")[0] ?? specifier;
-  return NODE_BUILTIN_MODULE_NAMES.has(specifier) || NODE_BUILTIN_MODULE_NAMES.has(root);
+  return NODE_BUILTIN_MODULE_NAMES.has(specifier.split("/")[0] as string);
 }
 
 export type ResolvedSpecifier =
