@@ -57,7 +57,7 @@ const LOCK_TOOLCHAIN_PATTERNS: readonly string[] = [
   "pdm.lock",
   "requirements*.txt",
   "packages.lock.json",
-  "cabal.project.freeze",
+  "*.freeze",
   "stack.yaml.lock",
   ".nvmrc",
   ".node-version",
@@ -92,8 +92,9 @@ const ROOT_BUILD_PATTERNS: readonly string[] = [
   "Directory.Packages.props",
   "*.sln",
   "*.slnx",
-  "cabal.project",
+  "cabal.project*",
   "stack.yaml",
+  "hie.yaml",
 ];
 
 /** Provider configuration files that alter the whole workspace graph (spec §5.7). */
