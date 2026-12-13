@@ -62,7 +62,7 @@ _Avoid_: spec approval meeting, sign-off
 André's review, approval on the exact head, and merge of a ticket PR after its applicable admission evidence passes.
 _Avoid_: final review, release gate
 
-**Gate (G1–G12)**:
+**Gate (G1–G13)**:
 One deterministic acceptance check within the delivery workflow, with a pass, fail or not-applicable outcome.
 _Avoid_: hook, policy, check (when the gate is meant)
 
