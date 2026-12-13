@@ -40,7 +40,7 @@ import type {
   TypecheckFallbackRecord,
 } from "./types.ts";
 
-const FRESH_ONLY_GATES = ["G1", "G4", "G6", "G7", "G8", "G9", "G11", "G12", "G13", "critical-acceptance"];
+const FRESH_ONLY_GATES = ["G1", "G4", "G6", "G7", "G8", "G9", "G11", "G12", "critical-acceptance"];
 const COMPLETE_SCOPE_GATES = ["G5", "G2-coverage"];
 const MONOREPO_PROVIDER_IDS = new Set(["moon", "nx", "turbo"]);
 const DOWNSTREAM_OF_MONOREPO_IDS = new Set(["projects", "ts", "elixir", "rust", "csharp", "python", "haskell"]);

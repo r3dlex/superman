@@ -196,11 +196,11 @@ function record(check: Check): ReceiptInput["results"][number] {
   return {
     gate: check.gate,
     status: check.status,
-    ...(check.kind ? { kind: check.kind } : {}),
+    kind: check.kind,
     reason: check.reason,
     ...(check.durationMs === 0 ? {} : { durationMs: check.durationMs }),
-    ...(check.metrics ? { metrics: check.metrics } : {}),
-    ...(check.evidence ? { evidence: check.evidence } : {}),
+    metrics: check.metrics,
+    evidence: check.evidence,
   };
 }
 
@@ -608,7 +608,6 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
       : undefined;
   const knip = config.gates.knip?.enabled ? ["knip"] : undefined;
 
-  const commentsConfig = isCommentGateEnabled(config.gates.comments) ? config.gates.comments : undefined;
   const [archgateRun, typecheckRuns, lintRun, testsRun, knipRun, duplicationRun, commentsRun] = await Promise.all([
     tool(root, archgate, options, started, now),
     runInTurn(typecheckArgvs(config.gates.typecheck), (argv) => tool(root, argv, options, started, now)),
@@ -616,12 +615,9 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
     testRun(root, tests, options, started, now),
     knip ? tool(root, knip, options, started, now) : Promise.resolve(undefined),
     duplication ? tool(root, duplication, options, started, now) : Promise.resolve(undefined),
-    commentsConfig
-      ? evaluatePreCommitComments({ root, commentsConfig, entries, gitTarget }).then(
-          (result): Check => ({
-            ...result,
-            durationMs: Math.max(0, Math.round(now().getTime() - started)),
-          }),
+    isCommentGateEnabled(config.gates.comments)
+      ? evaluatePreCommitComments({ root, commentsConfig: config.gates.comments, entries, gitTarget }).then(
+          (result): Check => ({ ...result, durationMs: Math.max(0, Math.round(now().getTime() - started)) }),
         )
       : Promise.resolve(undefined),
   ]);

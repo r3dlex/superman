@@ -170,6 +170,7 @@ describe("per-gate scope plan (ticket 13)", () => {
         reason: "wiki impact closure is ticket 28's; unknown impact runs the full check and never reuses a pass",
         files: [],
       },
+      G13: { mode: "full", cache: "never", reason: "prose-comment gate runs fresh over every tracked in-scope file" },
     });
   });
 

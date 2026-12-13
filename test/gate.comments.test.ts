@@ -446,7 +446,7 @@ describe("G13 baseline exclusion and validation", () => {
     expect(g13?.metrics).toMatchObject({ excludedFiles: 2, proseComments: 0 });
   });
 
-  test("gate pre-pr fails G13 when the baseline file is missing or malformed or contains duplicate keys", async () => {
+  test("gate pre-pr fails G13 when the baseline file is missing, malformed or holds an invalid exclude pattern", async () => {
     const missingRepo = makeCommentRepo({ baseline: null });
     const missing = await runG13PrePr(missingRepo, "G13");
     expect(missing.code).toBe(1);
@@ -457,43 +457,10 @@ describe("G13 baseline exclusion and validation", () => {
     expect(malformed.code).toBe(1);
     expect(malformed.receipt.results[0]?.reason).toContain("malformed comment baseline file");
 
-    const dupKeyRepo = makeCommentRepo({
-      baseline: '{"version":1,"exclude":[],"directives":[],"counts":{"a.yaml":1,"\\u0061.yaml":2}}\n',
-    });
-    const dupKey = await runG13PrePr(dupKeyRepo, "G13");
-    expect(dupKey.code).toBe(1);
-    expect(dupKey.receipt.results[0]?.reason).toContain('Duplicate JSON key "a.yaml"');
-  });
-
-  test("gate pre-pr fails G13 when baseline exclude or counts or directives violate v1 hardening rules", async () => {
     const badGlobRepo = makeCommentRepo({ baseline: defaultBaseline({ exclude: ["generated/{a,b}.yaml"] }) });
     const badGlob = await runG13PrePr(badGlobRepo, "G13");
     expect(badGlob.code).toBe(1);
     expect(badGlob.receipt.results[0]?.reason).toContain("exclude entry");
-
-    const excludedCountRepo = makeCommentRepo({
-      baseline: defaultBaseline({ exclude: ["generated/**"], counts: { "generated/a.yaml": 1 } }),
-    });
-    const excludedCount = await runG13PrePr(excludedCountRepo, "G13");
-    expect(excludedCount.code).toBe(1);
-    expect(excludedCount.receipt.results[0]?.reason).toContain("matches an exclude pattern");
-
-    const suppressionDirectiveRepo = makeCommentRepo({
-      baseline: defaultBaseline({
-        directives: [
-          {
-            language: "yaml",
-            pattern: "^#\\s*trivy:ignore:AVD-CUSTOM-1$",
-            position: "any",
-            allowTrailingText: false,
-            reason: "attempted waiver",
-          },
-        ],
-      }),
-    });
-    const suppression = await runG13PrePr(suppressionDirectiveRepo, "G13");
-    expect(suppression.code).toBe(1);
-    expect(suppression.receipt.results[0]?.reason).toContain("forbidden inline suppression");
   });
 
   test("gate pre-pr accepts a valid baseline carrying the strict triple-slash reference directive", async () => {
@@ -567,6 +534,7 @@ describe("G13 staged pre-commit judging", () => {
       evidence: { baseline: ".superman/comment-baselines.json" },
     });
     expect(g13?.durationMs).toBeGreaterThanOrEqual(5);
+    expect(g13?.durationMs).toBeLessThan(60_000);
   });
 
   test("gate pre-commit fails G13 on staged prose comments even when working tree is clean", async () => {

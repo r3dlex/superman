@@ -11,6 +11,7 @@ import {
   parseCommentBaseline,
 } from "./commentBaselines.ts";
 import { type ScannedComment, scanJsonComments, scanYamlComments } from "./commentScanner.ts";
+import { lsTreeEntries } from "./effectiveConfig.ts";
 
 const DESTINATIONS =
   "Move meaning to a name or type, a behavior test, GLOSSARY.md, a why ADR (docs/adr/), or a workaround ADR (.archgate/adrs/WRK-*.md)";
@@ -38,7 +39,7 @@ export type PreCommitCommentResult = {
   evidence?: Record<string, unknown>;
 };
 
-export function isCommentGateEnabled(config: CommentsGateConfig | undefined): boolean {
+export function isCommentGateEnabled(config: CommentsGateConfig | undefined): config is CommentsGateConfig {
   return config?.enabled === true;
 }
 
@@ -52,9 +53,8 @@ function commentLanguageForFile(filePath: string): CommentFileLanguage | undefin
   return undefined;
 }
 
-function isRegularTrackedMode(filePath: string, trackedModes: ReadonlyMap<string, string> | undefined): boolean {
-  const mode = trackedModes?.get(filePath);
-  return mode === undefined || REGULAR_GIT_MODES.has(mode);
+function isRegularTrackedFile(filePath: string, trackedModes: ReadonlyMap<string, string>): boolean {
+  return REGULAR_GIT_MODES.has(trackedModes.get(filePath) ?? "");
 }
 
 function formatProseCommentFinding(file: string, lineNumber: number): string {
@@ -65,7 +65,6 @@ function readRegularFileInRoot(canonicalRoot: string, relPath: string): FileRead
   const candidate = resolve(canonicalRoot, relPath);
   const stat = lstatSync(candidate, { throwIfNoEntry: false });
   if (!stat) return { kind: "missing", reason: `missing file ${relPath}` };
-  if (stat.isSymbolicLink()) return { kind: "skip" };
   if (!stat.isFile()) return { kind: "missing", reason: `non-regular file ${relPath}` };
   const resolved = realpathSync(candidate);
   if (!resolved.startsWith(`${canonicalRoot}${sep}`)) {
@@ -113,6 +112,10 @@ function appendFileFindings(
     });
   }
   return { proseCount: scanned.comments.length };
+}
+
+function readContent(read: FileReadOutcome | undefined): string | undefined {
+  return read?.kind === "ok" ? read.content : undefined;
 }
 
 function loadBaselineFromText(
@@ -222,8 +225,7 @@ function recordFileRead(
 export function evaluateCommentSnapshot(options: {
   commentsConfig: CommentsGateConfig | undefined;
   scanRoot: string;
-  trackedFiles: readonly string[];
-  trackedModes?: ReadonlyMap<string, string>;
+  trackedModes: ReadonlyMap<string, string>;
 }): ReceiptResultInput {
   if (!isCommentGateEnabled(options.commentsConfig)) {
     return {
@@ -236,16 +238,14 @@ export function evaluateCommentSnapshot(options: {
   const baselinePath = resolveCommentBaselinePath(options.commentsConfig);
   if (!isRepoRelativePath(baselinePath)) return invalidBaselinePathResult(baselinePath);
   const canonicalRoot = realpathSync(options.scanRoot);
-  const trackedSet = new Set(options.trackedFiles);
-  const baselineRead =
-    trackedSet.has(baselinePath) && isRegularTrackedMode(baselinePath, options.trackedModes)
-      ? readRegularFileInRoot(canonicalRoot, baselinePath)
-      : undefined;
-  const loaded = loadBaselineFromText(baselinePath, baselineRead?.kind === "ok" ? baselineRead.content : undefined);
+  const baselineRead = isRegularTrackedFile(baselinePath, options.trackedModes)
+    ? readRegularFileInRoot(canonicalRoot, baselinePath)
+    : undefined;
+  const loaded = loadBaselineFromText(baselinePath, readContent(baselineRead));
   if (!loaded.ok) return loaded.result;
   const acc = createScanAccumulator();
-  for (const file of options.trackedFiles) {
-    if (!isRegularTrackedMode(file, options.trackedModes)) continue;
+  for (const file of options.trackedModes.keys()) {
+    if (!isRegularTrackedFile(file, options.trackedModes)) continue;
     const language = commentLanguageForFile(file);
     if (!language) continue;
     if (matchesAnyExclude(file, loaded.baseline.exclude)) {
@@ -258,6 +258,29 @@ export function evaluateCommentSnapshot(options: {
     });
   }
   return buildCommentOutcome({ baselinePath, ...acc, emptyPreCommit: false });
+}
+
+export async function evaluateCommentTree(options: {
+  commentsConfig: CommentsGateConfig | undefined;
+  root: string;
+  scanRoot: string;
+  sha: string;
+  gitTarget: GitOptions;
+}): Promise<ReceiptResultInput> {
+  const entries = await lsTreeEntries(options.root, options.sha, options.gitTarget);
+  if (!entries) {
+    return {
+      gate: "G13",
+      status: "fail",
+      kind: "failed-command",
+      reason: `G13: cannot list the tracked files of ${options.sha}`,
+    };
+  }
+  return evaluateCommentSnapshot({
+    commentsConfig: options.commentsConfig,
+    scanRoot: options.scanRoot,
+    trackedModes: new Map(entries.map((entry) => [entry.path, entry.mode])),
+  });
 }
 
 async function readStagedRegularBlob(root: string, filePath: string, gitTarget: GitOptions): Promise<FileReadOutcome> {
@@ -279,7 +302,7 @@ export async function evaluatePreCommitComments(options: {
   const baselinePath = resolveCommentBaselinePath(commentsConfig);
   if (!isRepoRelativePath(baselinePath)) return invalidBaselinePathResult(baselinePath);
   const baselineRead = await readStagedRegularBlob(root, baselinePath, gitTarget);
-  const loaded = loadBaselineFromText(baselinePath, baselineRead.kind === "ok" ? baselineRead.content : undefined);
+  const loaded = loadBaselineFromText(baselinePath, readContent(baselineRead));
   if (!loaded.ok) return loaded.result;
   const acc = createScanAccumulator();
   for (const entry of entries) {
