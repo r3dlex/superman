@@ -70,18 +70,19 @@ Facts first, each checked at `13951e6`:
 - `quality.ts` and `replay.ts` under `.superman/deno-bootstrap/` are hashed into `qualityInputsHash` (`src/gates/stageMutation.ts:261-262`), so changing either forces a Gate 1 mutation-baseline refresh.
 - A spec-kind PR may not change `src/**` or `test/**`, and a ticket PR may not change a protected path (`src/gates/pathPolicy.ts:380-385,424-432`). An area's ADRs and glossary terms therefore land in a spec-kind PR before the ticket PRs that remove its comments.
 - Archgate 0.61.0 reports an informational finding without failing `check --strict`, fails it on a warning, blocks a rule file that imports a relative module, and refuses a rule file without the triple-slash reference directive.
+- Archgate 0.61.0 hands a rule that runs every file in its scope. With `--staged` or a resolvable base it runs a rule only when a changed file falls in that rule's scope, and every rule when nothing changed. Deleting the last file in a rule's scope runs the rule; deleting a file outside it does not.
 - Archgate 0.61.0 accepts an ADR with `rules: false` and a `files:` scope: `check --strict` passes, and `review-context --staged` lists the ADR for a changed file inside the scope and not for one outside. A scope that matches no file also passes, so that case needs its own check.
 
 | # | Question | André's answer | Effect |
 |---|---|---|---|
 | C12 | Where do workaround ADRs live? | "Archgate ADRs, one file each (Recommended)" | `.archgate/adrs/WRK-NNN-<slug>.md` with a `files:` scope and `rules: false`, in a new `workaround` domain. Each names the comment-policy why ADR as its `Source:`, so GEN-001 holds. A check fails a scope that matches no file |
 | C13 | In which order are existing comments burned down? | "src/ first (Recommended)" | `src/` (689), then `test/` (1,933, with C10's split), then the protected paths `.archgate/`, `.superman/ci/` and `ci.yml` in spec-kind PRs |
-| C14 | How is `.superman/deno-bootstrap/` treated? | "Freeze under the ratchet (Recommended)" | Its 1,720 comments are recorded in the baseline and cannot grow. No burn-down ticket targets it; they leave when its files are deleted |
+| C14 | How is `.superman/deno-bootstrap/` treated? | "Freeze under the ratchet (Recommended)" | Its 1,720 comments are recorded in the baseline file and cannot grow. No burn-down ticket targets it; they leave when its files are deleted |
 | C15 | What is the written test-file convention? | "Two tiers by suffix (Recommended)" | `<area>.<topic>.test.ts` runs in-process through an exported function. `<area>.<topic>.process.test.ts` spawns the real CLI or tool and is the end-to-end tier. A file named for its origin (`killers`, `hardening`) is renamed by behavior during burn-down |
 
 ## Round 5 (after the research note)
 
-Facts come from [research.md](research.md): no built-in rule of the linters superman's supported languages use bans every comment, and the one ready-made rule found is a third-party ESLint plugin, for a linter superman does not use; Biome 2.6.4 cannot see comments from a plugin, and a plugin that throws there still exits 0; Archgate's own comment collector misreads regex literals and JSX; each language's own tokenizer yields an exact comment stream.
+Facts come from [research.md](research.md): no built-in rule of the linters superman's supported languages use bans every comment, and the one ready-made rule found is a third-party ESLint plugin, for a linter superman does not use; Biome 2.6.4 cannot see comments from a plugin, and a plugin rule that throws there is reported as information and the run exits 0; Archgate's own comment collector misreads regex literals and JSX; each language's own tokenizer yields an exact comment stream.
 
 | # | Question | André's answer | Effect |
 |---|---|---|---|
@@ -92,7 +93,7 @@ Facts come from [research.md](research.md): no built-in rule of the linters supe
 
 | # | Question | André's answer | Effect |
 |---|---|---|---|
-| C18 | Do three existing seams match your expectations? | "Yes, those three (Recommended)" | The pinned Archgate process on a generated repository, for the rule. `superman gate <stage>` on a fixture repository, read through its receipt with the real pinned Biome behind it, for the gate and its plugin. `superman init` on an empty repository, for what an adopting repository receives. Running the real Biome behind the second seam is new: today's G10 tests answer for Biome with a fake |
+| C18 | Do three existing seams match your expectations? | "Yes, those three (Recommended)" | The pinned Archgate process on a generated repository, for the rule. `superman gate <stage>` on a fixture repository, read through its receipt with the real pinned Biome behind it, for the gate and its plugin. `superman init` on an empty repository, for what an adopting repository receives. `superman gate pre-commit` already runs on a fixture repository with the real pinned Biome behind the exec seam; the real Biome behind a full stage and the plugin are new |
 | C19 | Where does the check sit in the gate inventory? | "A new gate, G13 (Recommended)" | Its own outcome line in every receipt and its own ratchet, with one comment source per language behind it. The v0 spec's gate table and the glossary's Gate entry change in spec-kind PRs; the closed gate-id sets change in the ticket that builds G13 |
 
 **Glossary.** `domain-modeling` added **Prose comment** and **Tool directive** once C1 separated what is banned from what a pinned tool reads, and **Workaround ADR** once C9 fixed its grain. **Ratchet** now names prose-comment counts. After the review, **Comment source** names the tool G13 reads one language's comments from, as C19 has it, and **Archgate ADR** also covers workaround ADRs. The request's "file exceptions" are written as files *outside the rule's scope*, because the glossary reserves an exemption from an applicable gate for **Waiver** and superman grants none.

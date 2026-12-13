@@ -496,7 +496,7 @@ Where a rendered URL is given, the text was read from the same document's source
 
 ## 11. Biome plugin follow-up
 
-Researched 2026-12-12 and 2026-12-13, after the owner chose a Biome JS plugin. Same three labels as above. Source keys new to this section resolve in 11.10.
+Researched 2026-12-12 and 2026-12-13, after André answered "Biome plugin". Same three labels as above. Source keys new to this section resolve in 11.10.
 
 **Newest release:** `@biomejs/biome` 2.6.11, published 2026-12-12T14:34Z; npm `latest` points at it [B-npm]. 2.6.10 is from 2026-12-03, 2.6.9 from 2026-11-24.
 
