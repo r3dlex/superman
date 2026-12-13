@@ -2,6 +2,7 @@ export type ScannedComment = {
   line: number;
   column: number;
   text: string;
+  beforeCode: boolean;
 };
 
 type BlockScalarState = {
@@ -15,6 +16,7 @@ type YamlScanState = {
   openQuoteKeyCol: number | undefined;
   flowStack: ("]" | "}")[];
   blockScalar: BlockScalarState | undefined;
+  beforeCode: boolean;
   comments: ScannedComment[];
 };
 
@@ -69,7 +71,12 @@ function parseBlockScalarHeader(
   if (!header) throw new Error("Invalid YAML block scalar header");
   const trailing = line.slice(index + header[0].length).trimStart();
   if (trailing.startsWith("#")) {
-    state.comments.push({ line: lineNumber, column: line.length - trailing.length + 1, text: trailing });
+    state.comments.push({
+      line: lineNumber,
+      column: line.length - trailing.length + 1,
+      text: trailing,
+      beforeCode: false,
+    });
   } else if (trailing !== "") {
     throw new Error("Invalid YAML block scalar header");
   }
@@ -148,9 +155,10 @@ function stepYamlLineChar(
   const c = line[index];
   if (c === " " || c === "\t") return index;
   if (isYamlCommentStart(line, index)) {
-    state.comments.push({ line: lineNumber, column: index + 1, text: line.slice(index) });
+    state.comments.push({ line: lineNumber, column: index + 1, text: line.slice(index), beforeCode: state.beforeCode });
     return line.length;
   }
+  state.beforeCode = false;
   if (tracker.blockSeqPosition && isYamlBlockSeqIndicator(line, index)) {
     tracker.lastSeqCol = index;
     return index;
@@ -172,6 +180,8 @@ function scanYamlLine(state: YamlScanState, line: string, lineNumber: number): v
     state.blockScalar = undefined;
   }
   const startsInQuote = state.quote !== "";
+  const atDocBoundary = /^(?:---|\.\.\.)\s/u.test(`${line}\n`);
+  if (atDocBoundary) state.beforeCode = false;
   const tracker: YamlLineTracker = {
     scalarStart: !startsInQuote,
     blockSeqPosition: !startsInQuote,
@@ -179,7 +189,7 @@ function scanYamlLine(state: YamlScanState, line: string, lineNumber: number): v
     keyStartCol: undefined,
     mappingKeyCol: undefined,
   };
-  let resumeAt = /^(?:---|\.\.\.)\s/u.test(`${line}\n`) ? 3 : 0;
+  let resumeAt = atDocBoundary ? 3 : 0;
   for (const index of line.split("").keys()) {
     if (index < resumeAt) continue;
     resumeAt = stepYamlLineChar(state, tracker, line, { index, lineNumber }) + 1;
@@ -192,6 +202,7 @@ export function scanYamlComments(text: string): ScannedComment[] {
     openQuoteKeyCol: undefined,
     flowStack: [],
     blockScalar: undefined,
+    beforeCode: true,
     comments: [],
   };
   withoutBom(text)
@@ -220,11 +231,18 @@ function assertJsonSyntax(stripped: string): void {
 export function scanJsonComments(text: string): ScannedComment[] {
   const source = withoutBom(text);
   const comments: ScannedComment[] = [];
+  let beforeCode = true;
+  let lastEnd = 0;
   const stripped = source.replace(
     /"(?:[^"\\]|\\.)*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//gu,
     (token: string, offset: number) => {
-      if (token.startsWith('"')) return token;
-      comments.push({ ...positionAt(source, offset), text: token });
+      if (/\S/u.test(source.slice(lastEnd, offset))) beforeCode = false;
+      lastEnd = offset + token.length;
+      if (token.startsWith('"')) {
+        beforeCode = false;
+        return token;
+      }
+      comments.push({ ...positionAt(source, offset), text: token, beforeCode });
       return " ";
     },
   );

@@ -384,7 +384,7 @@ describe("evaluatePreCommitComments", () => {
     ).toEqual({
       gate: "G13",
       status: "n/a",
-      reason: "no staged YAML/JSON files in scope",
+      reason: "no staged comment-scanned files in scope",
       metrics: { scannedFiles: 0, excludedFiles: 1, proseComments: 0 },
       evidence: { baseline: BASELINE },
     });

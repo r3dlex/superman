@@ -10,14 +10,21 @@ import {
   matchesAnyExclude,
   parseCommentBaseline,
 } from "./commentBaselines.ts";
+import { type CommentDirective, filterProseComments } from "./commentDirectives.ts";
 import { type ScannedComment, scanJsonComments, scanYamlComments } from "./commentScanner.ts";
+import { scanTsJsComments } from "./commentTsScanner.ts";
 import { lsTreeEntries } from "./effectiveConfig.ts";
 
 const DESTINATIONS =
   "Move meaning to a name or type, a behavior test, GLOSSARY.md, a why ADR (docs/adr/), or a workaround ADR (.archgate/adrs/WRK-*.md)";
 const REGULAR_GIT_MODES = new Set(["100644", "100755"]);
 
-type CommentFileLanguage = "yaml" | "json";
+type CommentFileTarget =
+  | { language: "yaml" }
+  | { language: "json" }
+  | { language: "jsonc" }
+  | { language: "typescript"; jsx: boolean }
+  | { language: "javascript"; jsx: boolean };
 
 type CommentFinding = {
   file: string;
@@ -45,9 +52,19 @@ export function resolveCommentBaselinePath(config: CommentsGateConfig | undefine
   return config?.baseline ?? DEFAULT_COMMENT_BASELINE_PATH;
 }
 
-function commentLanguageForFile(filePath: string): CommentFileLanguage | undefined {
-  if (/\.ya?ml$/iu.test(filePath)) return "yaml";
-  if (/\.jsonc?$/iu.test(filePath)) return "json";
+function commentTargetForFile(filePath: string): CommentFileTarget | undefined {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith(".yaml") || lower.endsWith(".yml")) return { language: "yaml" };
+  if (lower.endsWith(".jsonc")) return { language: "jsonc" };
+  if (lower.endsWith(".json")) return { language: "json" };
+  if (lower.endsWith(".tsx")) return { language: "typescript", jsx: true };
+  if (lower.endsWith(".ts") || lower.endsWith(".mts") || lower.endsWith(".cts")) {
+    return { language: "typescript", jsx: false };
+  }
+  if (lower.endsWith(".jsx")) return { language: "javascript", jsx: true };
+  if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) {
+    return { language: "javascript", jsx: false };
+  }
   return undefined;
 }
 
@@ -73,43 +90,51 @@ function readRegularFileInRoot(canonicalRoot: string, relPath: string): FileRead
 
 function scanSingleFile(
   file: string,
-  language: CommentFileLanguage,
+  target: CommentFileTarget,
   content: string,
 ): {
   comments: ScannedComment[];
   error?: string;
 } {
   try {
-    const comments = language === "yaml" ? scanYamlComments(content) : scanJsonComments(content);
+    let comments: ScannedComment[];
+    if (target.language === "yaml") {
+      comments = scanYamlComments(content);
+    } else if (target.language === "json" || target.language === "jsonc") {
+      comments = scanJsonComments(content);
+    } else {
+      comments = scanTsJsComments(content, { jsx: target.jsx, typescript: target.language === "typescript" });
+    }
     return { comments };
   } catch (error) {
     return {
       comments: [],
-      error: `G13: ${file}: cannot reconcile ${language.toUpperCase()} source: ${(error as Error).message}`,
+      error: `G13: ${file}: cannot reconcile ${target.language.toUpperCase()} source: ${(error as Error).message}`,
     };
   }
 }
 
 function appendFileFindings(
   file: string,
-  language: CommentFileLanguage,
+  target: CommentFileTarget,
   content: string,
-  findings: CommentFinding[],
+  context: { directives: readonly CommentDirective[]; findings: CommentFinding[] },
 ): { proseCount: number } {
-  const scanned = scanSingleFile(file, language, content);
+  const scanned = scanSingleFile(file, target, content);
   if (scanned.error) {
-    findings.push({ file, message: scanned.error });
+    context.findings.push({ file, message: scanned.error });
     return { proseCount: 0 };
   }
-  for (const comment of scanned.comments) {
-    findings.push({
+  const proseComments = filterProseComments(scanned.comments, target.language, context.directives);
+  for (const comment of proseComments) {
+    context.findings.push({
       file,
       line: comment.line,
       column: comment.column,
       message: formatProseCommentFinding(file, comment.line),
     });
   }
-  return { proseCount: scanned.comments.length };
+  return { proseCount: proseComments.length };
 }
 
 function readContent(read: FileReadOutcome | undefined): string | undefined {
@@ -171,7 +196,7 @@ function buildCommentOutcome(params: {
     return {
       gate: "G13",
       status: "n/a",
-      reason: "no staged YAML/JSON files in scope",
+      reason: "no staged comment-scanned files in scope",
       metrics: { scannedFiles: 0, excludedFiles, proseComments: 0 },
       evidence: { baseline: baselinePath },
     };
@@ -208,8 +233,8 @@ function createScanAccumulator(): ScanAccumulator {
 function recordFileRead(
   acc: ScanAccumulator,
   file: string,
-  language: CommentFileLanguage,
-  outcome: { read: FileReadOutcome; sourceLabel: string },
+  target: CommentFileTarget,
+  outcome: { read: FileReadOutcome; sourceLabel: string; directives: readonly CommentDirective[] },
 ): void {
   if (outcome.read.kind === "skip") return;
   if (outcome.read.kind === "missing") {
@@ -217,7 +242,10 @@ function recordFileRead(
     return;
   }
   acc.scannedFiles++;
-  acc.proseComments += appendFileFindings(file, language, outcome.read.content, acc.findings).proseCount;
+  acc.proseComments += appendFileFindings(file, target, outcome.read.content, {
+    directives: outcome.directives,
+    findings: acc.findings,
+  }).proseCount;
 }
 
 export function evaluateCommentSnapshot(options: {
@@ -244,15 +272,16 @@ export function evaluateCommentSnapshot(options: {
   const acc = createScanAccumulator();
   for (const file of options.trackedModes.keys()) {
     if (!isRegularTrackedFile(file, options.trackedModes)) continue;
-    const language = commentLanguageForFile(file);
-    if (!language) continue;
+    const target = commentTargetForFile(file);
+    if (!target) continue;
     if (matchesAnyExclude(file, loaded.baseline.exclude)) {
       acc.excludedFiles++;
       continue;
     }
-    recordFileRead(acc, file, language, {
+    recordFileRead(acc, file, target, {
       read: readRegularFileInRoot(canonicalRoot, file),
       sourceLabel: "tracked file",
+      directives: loaded.baseline.directives,
     });
   }
   return buildCommentOutcome({ baselinePath, ...acc, emptyPreCommit: false });
@@ -305,15 +334,16 @@ export async function evaluatePreCommitComments(options: {
   const acc = createScanAccumulator();
   for (const entry of entries) {
     if (entry.status === "D") continue;
-    const language = commentLanguageForFile(entry.path);
-    if (!language) continue;
+    const target = commentTargetForFile(entry.path);
+    if (!target) continue;
     if (matchesAnyExclude(entry.path, loaded.baseline.exclude)) {
       acc.excludedFiles++;
       continue;
     }
-    recordFileRead(acc, entry.path, language, {
+    recordFileRead(acc, entry.path, target, {
       read: await readStagedRegularBlob(root, entry.path, gitTarget),
       sourceLabel: "staged file",
+      directives: loaded.baseline.directives,
     });
   }
   return buildCommentOutcome({ baselinePath, ...acc, emptyPreCommit: true });
