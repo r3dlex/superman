@@ -107,7 +107,7 @@ async function affectedFor(
   changedFiles: ChangedFile[],
   options: WorkspaceOptions & {
     config?: Record<string, unknown>;
-    gates?: { test?: string[]; typecheck?: string[] };
+    gates?: { test?: string[]; typecheck?: string[] | string[][] };
     providers?: AffectedProvider[];
   } = {},
 ): Promise<AffectedReceiptBlock> {
@@ -463,6 +463,24 @@ describe("rust provider: the narrowed commands repeat the configured full cargo 
       });
     },
   );
+
+  test("a typecheck gate of two argvs cannot be stood in for per crate: no per-crate check argv and the full typecheck runs", async () => {
+    const gate = [
+      ["cargo", "check", "--workspace", "--all-targets"],
+      ["cargo", "check", "--workspace"],
+    ];
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/cli/src/main.rs", status: "M" }], {
+      gates: { typecheck: gate },
+    });
+
+    expect(model.mode).toBe("affected");
+    expect(model.forceFull).toBeNull();
+    expect(model.targets.map((target) => target.commands)).toEqual([{ test: ["cargo", "test", "-p", "cli@0.1.0"] }]);
+    expect(model.typecheckFallback).toEqual({
+      reason: "the configured full typecheck runs 2 commands, which a per-crate cargo check cannot reproduce",
+      command: gate,
+    });
+  });
 
   test("the provider emits no per-crate check argv for a check gate it cannot stand in for", async () => {
     const outputs: ProviderOutput[] = [];

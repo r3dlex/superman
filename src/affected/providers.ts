@@ -291,7 +291,7 @@ function validateProjectGraph(projects: readonly AffectedTypecheckProject[]): Pr
   return { ok: true, byId, reverse };
 }
 
-function propagateDependents(params: {
+export function propagateDependents(params: {
   startId: string;
   originPath: string;
   tag: PathTouch["tag"];
