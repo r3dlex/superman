@@ -573,7 +573,7 @@ describe("G13 staged pre-commit judging", () => {
     expect(passReceipt.results.find((entry) => entry.gate === "G13")).toMatchObject({
       gate: "G13",
       status: "n/a",
-      reason: "no staged YAML/JSON files in scope",
+      reason: "no staged comment-scanned files in scope",
       metrics: { scannedFiles: 0, excludedFiles: 1 },
     });
 

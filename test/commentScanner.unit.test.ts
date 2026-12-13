@@ -180,19 +180,21 @@ describe("scanJsonComments", () => {
       "} // end",
     ].join("\r\n");
     expect(scanJsonComments(jsonc)).toEqual([
-      { line: 2, column: 3, text: "// line comment on line 2" },
-      { line: 4, column: 3, text: "/* multi\r\n     block */" },
-      { line: 7, column: 3, text: "// end" },
+      { line: 2, column: 3, text: "// line comment on line 2", beforeCode: false },
+      { line: 4, column: 3, text: "/* multi\r\n     block */", beforeCode: false },
+      { line: 7, column: 3, text: "// end", beforeCode: false },
     ]);
     expect(scanJsonComments('{\r// cr line\r/* a\nb */\n"a":1 // after block\r}')).toEqual([
-      { line: 2, column: 1, text: "// cr line" },
-      { line: 3, column: 1, text: "/* a\nb */" },
-      { line: 5, column: 7, text: "// after block" },
+      { line: 2, column: 1, text: "// cr line", beforeCode: false },
+      { line: 3, column: 1, text: "/* a\nb */", beforeCode: false },
+      { line: 5, column: 7, text: "// after block", beforeCode: false },
     ]);
-    expect(scanJsonComments('{"a": 1} // say "hi"')).toEqual([{ line: 1, column: 10, text: '// say "hi"' }]);
-    expect(scanJsonComments("[1]//x")).toEqual([{ line: 1, column: 4, text: "//x" }]);
-    expect(scanJsonComments("[1]/**/")).toEqual([{ line: 1, column: 4, text: "/**/" }]);
-    expect(scanJsonComments("[1,/*,*/2]")).toEqual([{ line: 1, column: 4, text: "/*,*/" }]);
+    expect(scanJsonComments('{"a": 1} // say "hi"')).toEqual([
+      { line: 1, column: 10, text: '// say "hi"', beforeCode: false },
+    ]);
+    expect(scanJsonComments("[1]//x")).toEqual([{ line: 1, column: 4, text: "//x", beforeCode: false }]);
+    expect(scanJsonComments("[1]/**/")).toEqual([{ line: 1, column: 4, text: "/**/", beforeCode: false }]);
+    expect(scanJsonComments("[1,/*,*/2]")).toEqual([{ line: 1, column: 4, text: "/*,*/", beforeCode: false }]);
   });
 
   test("treats comment markers inside strings as string content", () => {
@@ -202,7 +204,7 @@ describe("scanJsonComments", () => {
 
   test("accepts JSONC trailing commas and keeps commas inside strings", () => {
     expect(scanJsonComments('{"a": [1, 2,],\n "b": {"c": ", ]",\t},\r\n}')).toEqual([]);
-    expect(scanJsonComments("[1, // tail\n]")).toEqual([{ line: 1, column: 5, text: "// tail" }]);
+    expect(scanJsonComments("[1, // tail\n]")).toEqual([{ line: 1, column: 5, text: "// tail", beforeCode: false }]);
   });
 
   test.each(["[]", "{}", "1", '"text"', "null", " \t\r\n[ ]\n"])("accepts the JSON value %j", (input) => {
