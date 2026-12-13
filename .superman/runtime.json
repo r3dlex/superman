@@ -1,7 +1,7 @@
 {
   "version": 1,
   "deno": {
-    "version": "2.9.8",
+    "version": "2.9.9",
     "channel": "stable",
     "executable": "deno"
   },

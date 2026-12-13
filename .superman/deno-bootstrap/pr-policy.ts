@@ -313,12 +313,14 @@ function effectivePolicy(base: string): { paths: Set<string>; findings: Finding[
               (ref === "vitest/config" || ref === "vitest/node") &&
               (file === "vitest.config.ts" || file === "vitest.config.stryker.ts") &&
               /^100(?:644|755) /u.test(tree.get("package.json") ?? "") &&
-              JSON.parse(readAt(revision, "package.json") ?? "{}").devDependencies?.vitest === "5.0.5" &&
-              JSON.parse(readAt(revision, ".superman/ci/bootstrap.json") ?? "{}").tools?.vitest === "5.0.5" &&
+              JSON.parse(readAt(revision, "package.json") ?? "{}").devDependencies?.vitest === "5.1.2" &&
+              JSON.parse(readAt(revision, ".superman/ci/bootstrap.json") ?? "{}").tools?.vitest === "5.1.2" &&
               !tree.has("pnpm-workspace.yaml") &&
               [
                 "cdeabea99c80d8d4bbb3bf09d7f9677defbcd94ec22a0064d9c0b1159091772b",
                 "d5c245a6ce12ceebcf175d9eb4f1569486e36e590db1e17dece40590ec2755ed",
+                "818367ab5c0417db5ebb7f12bed66cdbb4df03003eb14e0e917218cb0f0ca592",
+                "4dc42b7441290980eb05098e09070983cf44845aa9b3994ac7eab679ec6837a2",
               ].includes(
                 createHash("sha256")
                   .update(readAt(revision, "pnpm-lock.yaml") ?? "")

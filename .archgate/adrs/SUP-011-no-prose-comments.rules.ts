@@ -903,16 +903,21 @@ export default {
           } else if (/\.[cm]?[jt]sx?$/u.test(file)) {
             const text = await ctx.readFile(file);
             const language = /\.[cm]?tsx?$/u.test(file) ? "typescript" : "javascript";
-            const tree = await ctx.ast(file, language);
-            const regexes = ctx
-              .findAstNodes(tree, "Literal")
-              .flatMap((node) => {
-                const regex = node.regex as { pattern?: unknown; flags?: unknown } | undefined;
-                return typeof regex?.pattern === "string" && typeof regex.flags === "string"
-                  ? [`/${regex.pattern}/${regex.flags}`]
-                  : [];
-              })
-              .sort((a, b) => b.length - a.length);
+            let regexes: string[] = [];
+            try {
+              const tree = await ctx.ast(file, language);
+              regexes = ctx
+                .findAstNodes(tree, "Literal")
+                .flatMap((node) => {
+                  const regex = node.regex as { pattern?: unknown; flags?: unknown } | undefined;
+                  return typeof regex?.pattern === "string" && typeof regex.flags === "string"
+                    ? [`/${regex.pattern}/${regex.flags}`]
+                    : [];
+                })
+                .sort((a, b) => b.length - a.length);
+            } catch (error) {
+              if (!text.includes("<!--")) throw error;
+            }
             proseComments = scanSlashComments(text, {
               language,
               regexes,

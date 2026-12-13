@@ -140,16 +140,16 @@ export const GATE_CHILD_TIMEOUT = 45_000;
 export const REPLAY_CHILD_TIMEOUT = 120_000;
 
 const pins = {
-  archgate: "0.61.0",
-  tsrs: "0.20.1-ts7.1.0-beta",
-  typescript: "7.1.0-beta",
-  biome: "2.6.4",
-  trivy: "0.76.1",
-  pnpm: "12.16.1",
+  archgate: "0.63.0",
+  tsrs: "7.1.0-rc.4",
+  typescript: "7.1.1-rc",
+  biome: "2.6.11",
+  trivy: "0.77.0",
+  pnpm: "12.29.0",
   node: "26",
-  vitest: "5.0.5",
-  knip: "6.43.0",
-  jscpd: "5.4.2",
+  vitest: "5.1.2",
+  knip: "6.56.0",
+  jscpd: "5.4.3",
   stryker: "10.1.1",
 };
 
@@ -246,7 +246,7 @@ function buildTemplate(kind: string): Template {
     "package.json",
     JSON.stringify({
       type: "module",
-      packageManager: "pnpm@12.16.1",
+      packageManager: "pnpm@12.29.0",
       devDependencies: JSON.parse(readFileSync(resolve(here, "../../package.json"), "utf8")).devDependencies,
     }),
   );
@@ -301,7 +301,7 @@ export function fixture(t: TestContext, branch = "ticket/demo-01", kind = "behav
   // shim left .tools absent and G11 died on ENOENT instead of the gate refusal.
   const preferred =
     process.env.SUPERMAN_TEST_PNPM ??
-    join(homedir(), ".local/share/pnpm/.tools/pnpm/12.16.1/node_modules/pnpm/bin/pnpm.mjs");
+    join(homedir(), ".local/share/pnpm/.tools/pnpm/12.29.0/node_modules/pnpm/bin/pnpm.mjs");
   const pnpmCli = existsSync(preferred)
     ? preferred
     : execFileSync("which", ["pnpm"], { env: isolated, encoding: "utf8", shell: false }).trim();

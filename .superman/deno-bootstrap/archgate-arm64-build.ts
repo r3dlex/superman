@@ -19,7 +19,7 @@
 // environment and the upload of the release archive. The command runner and
 // the acquisition are injected, so the module states and checks the build
 // without performing a real build, and no publication follows from it. The
-// external runtime identities — Bun v1.4.3, Node v26.13.0, Archgate v0.61.0
+// external runtime identities — Bun v1.4.5, Node v26.15.0, Archgate v0.63.0
 // at the pinned commit, the bun-linux-arm64 target and the archive members —
 // are the declared ones, unchanged.
 import { join } from "node:path";
@@ -27,22 +27,22 @@ import { join } from "node:path";
 /** The declared external runtime identities of the candidate build. */
 export const BUILD_IDENTITIES = {
   bun: {
-    version: "1.4.3",
+    version: "1.4.5",
     archive: "bun-linux-aarch64.zip",
-    url: "https://github.com/oven-sh/bun/releases/download/bun-v1.4.3/bun-linux-aarch64.zip",
-    sums: "https://github.com/oven-sh/bun/releases/download/bun-v1.4.3/SHASUMS256.txt",
+    url: "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-aarch64.zip",
+    sums: "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/SHASUMS256.txt",
   },
   node: {
-    version: "26.13.0",
-    archive: "node-v26.13.0-linux-arm64.tar.gz",
-    url: "https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-arm64.tar.gz",
-    sums: "https://nodejs.org/dist/v26.13.0/SHASUMS256.txt",
+    version: "26.15.0",
+    archive: "node-v26.15.0-linux-arm64.tar.gz",
+    url: "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-arm64.tar.gz",
+    sums: "https://nodejs.org/dist/v26.15.0/SHASUMS256.txt",
   },
   archgate: {
-    version: "0.61.0",
+    version: "0.63.0",
     repository: "https://github.com/archgate/cli.git",
-    branch: "v0.61.0",
-    commit: "f65d99f56d02757cca94d53f6d717333770e0170",
+    branch: "v0.63.0",
+    commit: "22df2f144b410c8519b8fca4c4a41829376c2e15",
     target: "bun-linux-arm64",
     compileExecArgv: "--use-system-ca",
   },
