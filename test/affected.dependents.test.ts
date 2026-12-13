@@ -10,7 +10,7 @@ describe("walkDependents", () => {
         ["alpha", ["beta"]],
         ["zeta", ["beta"]],
       ]),
-      (id) => `projects:${id}`,
+      (id: string) => `projects:${id}`,
     );
     expect([...chains]).toEqual([
       ["root", "projects:root"],

@@ -3,7 +3,14 @@ import { evaluateChangeModel } from "../src/affected/model.ts";
 import type { AffectedProvider, ProviderOutput } from "../src/affected/types.ts";
 import { affectedTestConfig, inMemoryDiff } from "./support/affectedEnv.ts";
 
-function providerReporting(reported: Pick<ProviderOutput, "forceFullTriggers" | "toolVersion">): AffectedProvider {
+type ReportedOutput = {
+  forceFullTriggers?: { reason: string; file?: string }[];
+  toolVersion?: string;
+};
+
+type OutputWithReportedFields = ProviderOutput & ReportedOutput;
+
+function providerReporting(reported: ReportedOutput): AffectedProvider {
   return {
     id: "zeta",
     version: "1.0.0",
@@ -12,7 +19,7 @@ function providerReporting(reported: Pick<ProviderOutput, "forceFullTriggers" | 
     },
     async affected(input) {
       const files = input.changed.map((entry) => entry.path);
-      return {
+      const output: OutputWithReportedFields = {
         targets: [{ id: "unit", files, commands: { test: ["zeta", "test"] }, reasons: ["owned by zeta"] }],
         claimed: files,
         precision: "package",
@@ -20,6 +27,7 @@ function providerReporting(reported: Pick<ProviderOutput, "forceFullTriggers" | 
         typecheckGraph: { status: "unavailable", reason: "zeta maps tests only" },
         ...reported,
       };
+      return output;
     },
   };
 }
@@ -67,7 +75,7 @@ describe("a provider's own force-full trigger forces full selection (ProviderOut
 
 describe("a provider's tool version is its receipt version (ProviderOutput.toolVersion)", () => {
   test("a reported tool version is the provider summary's version; without one the summary keeps the declared version", async () => {
-    const summaryVersion = async (reported: Pick<ProviderOutput, "toolVersion">) => {
+    const summaryVersion = async (reported: ReportedOutput) => {
       const model = await evaluateChangeModel({
         root: "/repo",
         config: affectedTestConfig(),
