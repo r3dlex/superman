@@ -1,0 +1,254 @@
+# Comment policy
+
+**Status:** proposed at Gate 1. Tickets 01 to 13 are in [issues/](issues/), and nothing is built yet. On 2026-12-13 André decided the build order, the Archgate rule first and then G13 ([C22](decisions.md)), and the Biome plugin's role, an editor complement that is no part of G13 (C21). One question stays open: whether the Archgate count rule retires once G13's ratchet runs on this repository (*This repository under G13*).
+
+*Shaped by `to-spec` from the [decisions](decisions.md) André took on 2026-12-12 and the [research note](research.md), and broken into tickets by `to-tickets` on 2026-12-13. Meanings are in `GLOSSARY.md` (**Prose comment**, **Tool directive**, **Comment source**, **Workaround ADR**, **Ratchet**), the rationale in ADR 0021. **VERIFY** marks a fact to establish before the ticket that depends on it starts; it is not permission to assume.*
+
+## Problem Statement
+
+André maintains superman through agents, and agents take the code as the documentation. The code does not hold up as one. On 2026-12-12 `main` carried 4,746 prose comments in 255 of 278 TypeScript and JavaScript files, and one workflow file carried 63 more.
+
+- By keyword, about 65% of the 3,405 logical comments only describe what the code does, so they say nothing the code does not, and they are wrong as soon as the code changes and the comment does not.
+- Some mark a workaround for a tool's behavior. The reason exists only beside the line, where no review of the tool's next version will look for it.
+- Some cite a decision, a spec section or a ticket. The citation points from code to a record and goes stale silently.
+- Some define a domain term or state a decision. `GLOSSARY.md` and the ADRs are where agents are told to look, and the term or decision is not there.
+- In tests, 247 of 1,947 cases hold three or more logical comments and carry 1,580 of the 1,940 logical comments inside test bodies; 40 hold ten or more. The most-commented case runs 1,278 lines with 80 assertions and 41 logical comments. A scenario that a comment labels inside such a case has no test name of its own.
+
+Nothing stops an agent from writing the next prose comment. No built-in rule of the linters that superman's supported languages use forbids every comment, in TypeScript, JavaScript, Elixir, Rust, C#, Python or Haskell. A third-party ESLint plugin does, and superman does not use ESLint.
+
+## Solution
+
+Code, tests and configuration carry no prose comment. The proposed routing sends each meaning to the place that checks or governs it:
+
+| What the comment held | Where it goes |
+|---|---|
+| What the code does | A name or a type. Otherwise it is deleted |
+| A reason or an invariant | A test of one behavior, named for it. A reason that is a decision goes to a why ADR |
+| A domain term | `GLOSSARY.md` |
+| A decision or a trade-off | A why ADR |
+| A workaround for a tool | A workaround ADR scoped to the file or folder |
+| A citation of a record | Deleted. The record cites the code by path |
+| Disabled code or a reminder of later work | Deleted. Later work is a ticket |
+
+Only tool directives remain, each listed in protected policy. Each file's existing prose comments are counted and recorded as its baseline under a ratchet, so no file gains one from the first day, and refactor tickets then burn the counts down.
+
+Two mechanisms enforce it:
+
+- **An Archgate rule in this repository**, for TypeScript, JavaScript, JSON and YAML, in every stage that runs G1. It is built first, in one spec-kind PR (C22).
+- **Gate G13 in `superman`**, for every adopting repository and every supported language, built after the rule by this spec's tickets. superman's own scanner reads TypeScript, JavaScript, YAML and JSON (C21); every other language's comments come from that language's own tokenizer.
+
+A Biome plugin marks each comment in the editor and in `biome check`. It complements G13 and is no part of its verdict (C21).
+
+One instruction tells agents to write none, beside where the meaning goes instead.
+
+## User Stories
+
+Actors: **André** (the approver), **the agent** (an AI coding agent working as the agent identity), **a pilot repo maintainer** (André maintaining superman or legiox-workspace).
+
+### The policy
+
+1. As André, I want code to carry no prose comment, so that what an agent reads is what runs.
+2. As André, I want documentation comments covered like every other comment, so that a signature is not restated in text that can drift.
+3. As André, I want tests covered like source, so that a scenario is named by its test and not by a comment above an assertion.
+4. As André, I want YAML covered from the start, so that workflows follow the same rule as the code they run.
+5. As André, I want one definition of a comment for every language, namely what the language's own tokenizer calls one, so that the rule needs no judgement per language.
+6. As the agent, I want one short instruction that names where a meaning goes, so that I do not delete a reason along with its comment.
+7. As the agent, I want a finding to name the file, the line of each prose comment for a file the baseline file does not list or the measured count and the baseline for a listed file, and the destinations, so that I can fix it without reading the policy.
+
+### Tool directives
+
+8. As André, I want only a closed list of tool directives to remain, so that a comment survives only because a pinned tool reads it.
+9. As André, I want a directive matched on its position as well as its text, so that a type-reference line in the middle of a file is a prose comment.
+10. As André, I want an inline suppression never to count as a tool directive, so that the rule cannot be used to carry a waiver.
+11. As a pilot repo maintainer, I want to declare the directives my pinned tools require in protected config, so that a linter that demands a safety comment and this rule can both pass.
+
+### Existing comments
+
+12. As André, I want each file's count recorded as its baseline and allowed only to fall, so that the rule protects from the first day while old prose comments remain.
+13. As André, I want a new file to start at zero, so that nothing new is written with prose comments.
+14. As André, I want no inline marker that allows one prose comment, so that a ticket PR cannot grant itself a waiver.
+15. As André, I want only fixtures and generated files outside the rule, named in protected policy, so that the scope changes only in a spec-kind PR I review.
+16. As André, I want each file's first baseline to equal a fresh measurement, so that it holds no room for new prose comments.
+17. As the agent, I want a ticket PR to lower a file's baseline in the same PR that removes its prose comments where G13 runs, so that the baseline never sits above the truth.
+18. As the agent, I want a file's baseline to follow the file when it is renamed where G13 runs, so that moving a legacy file is not treated as creating one.
+19. As André, I want G13 to fail a baseline above the measured count, so that slack cannot be spent on new prose comments.
+
+### Where meaning goes
+
+20. As the agent, I want a domain term that a comment defined to be in `GLOSSARY.md`, so that I find it where I am told to look.
+21. As André, I want a decision or a trade-off that a comment stated to be in a why ADR, so that it is reviewed as a decision and found where agents are told to look.
+22. As André, I want a workaround explained in a workaround ADR scoped to its file or folder, so that the reason is reviewed and found from the file being changed.
+23. As the agent, I want `archgate review-context` to list the workaround ADRs for the files I change, so that I reach a reason without a pointer in the code.
+24. As André, I want each workaround entry to name its tool and version, so that a pin bump finds every entry the new version may retire.
+25. As André, I want a workaround ADR whose scope matches no file to fail, so that a record does not outlive its code.
+26. As André, I want records to cite code by path and code never to cite a record, so that no citation in code can go stale.
+
+### Tests
+
+27. As André, I want each test case to check one behavior, so that a failure names what broke.
+28. As André, I want a test title to state subject, condition and outcome, so that it reads as a statement about the product.
+29. As André, I want no title or file name to state how the test came about, so that a review round or a mutation campaign is not the name of a behavior.
+30. As the agent, I want two file tiers by suffix, in-process and process, so that I know from the name whether a test starts the real CLI or tool.
+
+### The Archgate rule
+
+31. As André, I want the rule to run wherever G1 runs, including on staged files at commit, so that a new prose comment is refused before it is pushed.
+32. As André, I want the rule to fail closed when it cannot reconcile a file's source, so that an unreadable construct is not a clean result.
+33. As André, I want the rule to refuse a missing or malformed baseline file, so that deleting the baseline file does not switch the rule off.
+34. As the agent, I want removing prose comments to pass even before the file's baseline is lowered, so that burn-down is not blocked by a protected file.
+
+### Gate G13
+
+35. As a pilot repo maintainer, I want G13 to cover every language my repository holds, so that the policy does not stop at TypeScript.
+36. As a pilot repo maintainer, I want a language with neither a declared comment source nor a declared `n/a` to fail, so that an undeclared scope is not an empty one.
+37. As André, I want Elixir, Python, C#, Rust and Haskell comments read by each language's own tokenizer, so that superman maintains no lexer for a language it does not already read.
+38. As André, I want a missing toolchain to fail G13 as a missing tool, so that an unavailable tokenizer is never a pass.
+39. As André, I want every G13 run to prove that each external comment source still reports a known set of comments, so that a source or an output format that a pin bump changed cannot pass the gate.
+40. As a pilot repo maintainer, I want a Biome plugin to mark each comment in my editor as I type, so that I do not wait for a gate.
+41. As André, I want a Biome pin bump to re-prove the plugin, so that a preview API change is caught at the bump.
+42. As André, I want each receipt to carry G13's own outcome, so that I see it apart from lint.
+
+### Burn-down
+
+43. As André, I want burn-down to run through `src/`, then `test/`, then the protected paths, so that the code agents read most is clean first.
+44. As André, I want `.superman/deno-bootstrap/` to stay recorded and not be burned down, so that no work goes into files that are leaving.
+45. As André, I want an area's ADRs and glossary terms merged before its prose comments are removed, so that no reason is lost between two PRs.
+46. As André, I want a burn-down ticket to list the mutation dispositions its files reopen, so that the refresh is planned and not a surprise.
+47. As the agent, I want a doctest inside a documentation comment moved to an ordinary test before the comment goes, so that removing prose does not remove a test.
+
+### Adoption
+
+48. As a pilot repo maintainer, I want `superman init` to render the instruction and the G13 declaration, so that a new repository starts under the policy.
+49. As a pilot repo maintainer, I want a recording mode that writes my repository's first baseline file, so that I adopt the ratchet without counting by hand.
+
+## Implementation Decisions
+
+### Policy, shared by both mechanisms
+
+- **Comment.** Whatever the language's tokenizer yields as a comment token: each `//` line, each block, each documentation comment, each YAML `#` comment. A hashbang line is not a comment. Elixir doc attributes and Python docstrings are string values and are outside the policy.
+- **Tool directive.** An entry in a closed list in protected policy. Each entry names a language, the directive's grammar and where in a file it is valid. A comment that matches the text but sits elsewhere is a prose comment. This repository's list has one entry: the triple-slash reference directive at the top of a file, which Archgate requires in every rule file. Where a tool's grammar allows free text after the directive, that text is part of the directive.
+- **Count.** A file's count is its number of comment tokens that are not tool directives.
+- **Baseline.** One protected policy input, the baseline file, lists files with their recorded counts, the patterns of files outside the scope, and the directive list. Both mechanisms read it. A file's recorded count is its baseline; a file the baseline file does not list has a baseline of zero.
+- **Scope.** Every tracked file of a covered language, minus the patterns the baseline file names. This repository starts with its two generated lockfiles, `pnpm-lock.yaml` and `superman.lock.json`, as the only patterns.
+- **Ratchet.** A file's baseline may fall or hold. A new or raised baseline is a spec-kind change that cites a decision, as a mutation-ratchet refresh does. G4 decides who may change a baseline and in which direction; the comparison with a fresh measurement is the measuring gate's (*Ratchet duties*).
+- **Workaround ADR.** An Archgate ADR in a new `workaround` domain, with a scope of one file or one folder and no rule of its own. Its source is ADR 0021. Each entry names the tool and its pinned version, the behavior, and what the code does about it. A scope that matches no tracked file fails.
+- **Test conventions.** One behavior per case; a title states subject, condition and outcome; a file is `<area>.<topic>.test.ts` in-process or `<area>.<topic>.process.test.ts` when it starts the real CLI or tool. Neither is checked mechanically.
+- **Instruction.** One line in `AGENTS.md` tells agents to write code, tests and configuration without prose comments and names where the main kinds of meaning go instead. Its wording and position are the agent's proposal (*Choices for review*). In this repository it sits outside the block `superman init` renders, because `init` refuses a block that differs from its template. It enters the rendered block, which stays within its 25 lines, with G13.
+
+### The Archgate rule
+
+- A new Archgate ADR in the superman domain, sourced from ADR 0021, scoped to the TypeScript and JavaScript file family, JSON, JSONC and YAML, the baseline file and the workaround ADRs.
+- **Scanner.** It follows SUP-005: validate through the engine's syntax tree, then collect comments from the original source with literal, template and regular-expression state, using the tree's regular-expression spellings. Source that cannot be reconciled is a rule error. Archgate's own comment collector is not used; it misreads regular-expression literals and JSX. YAML comments are hash comments outside quoted and block scalars, as SUP-005 reads them.
+- **Two copies of one scanner.** Archgate 0.61.0 blocks a rule file that imports a relative module, so the new rule carries its own copy of SUP-005's scanner, and one fixture set runs against both.
+- **Findings.** A violation when a file's count exceeds its baseline. A finding names the file; for a file the baseline file does not list, the line of each prose comment; for a listed file, the measured count and the baseline. Every finding's message names the destinations. A baseline above the measured count and a baseline for a file that no longer exists are reported as information, which passes `--strict`; a warning would fail it.
+- **A missing or malformed baseline file** is a rule error.
+- **Workaround ADR check.** A second rule in the same companion reads every ADR of the `workaround` domain: no rule, one file or folder as scope, source ADR 0021, and a scope that matches a tracked file.
+- **Which files it sees.** A rule that runs is handed every file in its scope. With `--staged` or a resolvable base, the engine runs a rule only when a changed file falls in its scope; when nothing is staged, or HEAD equals the base, every rule runs. G1 in the full stages passes no `--base`, so the Archgate config's base branch decides whether a run narrows. The rule's scope therefore includes the baseline file and the workaround ADRs, so that a change to either runs it. On the pinned Archgate 0.61.0, deleting the last file in a rule's scope runs that rule, and deleting a file that sits under a workaround ADR's scope but outside the checking rule's own scope does not run it. A workaround ADR scoped to a file kind the rule does not cover is therefore rechecked only by a run that runs every rule, as pre-pr's does on a snapshot with no base to narrow against, or by a later change in the rule's scope.
+- **Limits.** The rule reads no base revision, by choice: the engine offers a file's base content only where a base resolves, which excludes staged files and a local snapshot, and G4 already keeps a ticket PR from changing the protected baseline file. The rule therefore cannot tell a lowered baseline from a raised one. While the Archgate rule runs without G13's ratchet, only a spec-kind PR changes the baseline file, and a renamed file is a new file. Three things follow for that time. A ticket may add prose comments to a file up to a baseline that no spec-kind PR has lowered yet, because story 19's guard is G13's. A ticket that renames a file removes every prose comment from it in the same PR, or follows a spec-kind PR that lists the new path, since a baseline for a path that does not exist yet is only reported as information. And there is no recording mode: the spec-kind PR that adds the rule carries the first baselines, measured by the rule's own scanner, and only review and the rule's informational findings hold them to the measurement.
+
+### Gate G13 and the Biome plugin
+
+- **G13, prose comments.** A new gate with its own outcome in every receipt. It runs at pre-commit on staged files and in full at pre-pr, ci and nightly, in a repository whose protected config declares it. The v0 spec's gate table and the glossary's Gate entry change in a spec-kind PR on that spec's own branch, `spec/superman-v0-comment-gate`; the closed gate-id sets in code change in the ticket that builds G13. ADR 0004's list of permitted tightening and the v0 spec's ratchet rules (§5.3) gain prose-comment baselines in that same spec-kind PR.
+- **Declared per language.** Protected config declares a comment source for each language scope, or `n/a` with a reason. A language the repository holds with neither fails G13, as ADR 0020 decides for G6's mutation engines. A repository holds a language when it tracks a file with one of that language's extensions that the baseline file's patterns do not place outside the scope. That test is the agent's proposal (*Choices for review*) and needs no provider: at `64cb647` the registered affected providers are `glob`, `ts`, `projects`, `moon`, `nx`, `turbo` (PR #80) and `elixir` (ticket 16, PR #82), while the Rust (ticket 17), C# (ticket 18), Python (ticket 19) and Haskell (ticket 20) providers remain unbuilt, and `superman init` takes the repository kind from its caller.
+- **Comment sources.** One adapter per language, an external tool behind the exec seam. Each returns the same shape: path, line, column and text of every comment. G13 owns the count, the directive match, the scope and the ratchet.
+
+| Language | Source | Note |
+|---|---|---|
+| TypeScript, JavaScript | superman's own scanner (C21) | Built in ticket 02 |
+| YAML, JSON | superman's own scanner | No pinned tool tokenizes them for this purpose |
+| Elixir | The compiler's parser with comments | Elixir 1.13 or later |
+| Python | The standard library tokenizer | |
+| C# | Roslyn syntax trivia | |
+| Rust | The compiler's lexer | **VERIFY** that it is usable outside the compiler |
+| Haskell | The GHC parser's comments | |
+
+- **superman's own scanner for TypeScript and JavaScript.** It reads comment tokens with string, template, regular-expression and JSX state, and source it cannot reconcile fails G13, as it is a rule error for the Archgate rule. The Archgate rule's scanner cannot serve G13, because it validates through the Archgate engine's syntax tree. Since `8fe3157` the import-graph provider holds a lexer without dependencies that skips comments, strings, templates and regular-expression literals and reports source it cannot lex; whether G13's scanner extends it is ticket 02's decision. The rule fixtures of *Testing Decisions* run against G13's scanner too.
+- **A missing toolchain** fails G13 as a missing tool, as G1, G10 and G11 record one, and is never a pass.
+- **Control.** Every G13 run feeds each external comment source a canary with a known set of comments, which proves that the source and its output format still report that set after a pin bump. A source that reports anything else for the canary fails G13. G13 also needs a result from an external source for every file it handed over, and fails when one is missing. superman's own scanners need neither: no pin moves them, and their fixtures run in the product's own tests.
+- **The Biome plugin.** It marks each comment in the editor and in `biome check`. G13 neither runs Biome nor reads the plugin's output (C21). The plugin needs Biome 2.6.9 or later: the pinned 2.6.4 cannot read comments from a plugin, and a plugin rule that throws there is reported as information while the run exits 0 (`research.md` section 11.2). It reports at a severity that does not fail G10, because G10 would otherwise fail on every file with a baseline above zero. A plugin takes no options, cannot read a file and cannot import JSON, so it knows neither the baselines nor the directive list: it marks every comment, a tool directive and a prose comment that a baseline still allows included. It can import a relative JavaScript or TypeScript module; that is observed, undocumented behavior under the Developer Preview (`research.md` section 11.4), and the plugin does not depend on it. On this repository its count matched the measurement exactly: 4,758 comment tokens, the 4,746 prose comments plus the 12 directives (`research.md` section 11.3). Editor display was tested through Biome's language-server proxy and not in an editor: **VERIFY** it in an editor.
+- **What the plugin does not show.** A Biome suppression comment for the plugin's category or for all of lint hides the plugin's diagnostics over the range it covers, up to the whole file. A file above Biome's size limit, `--skip-parse-errors`, a query that omits the declaration-file root, `--skip=plugin`, an `--only` that names something else, a linter disabled by an override, an `includes` that does not match and the VCS ignore file each stop the plugin without a trace (`research.md` section 11.2). None of this reaches G13's verdict. A suppression comment is itself a comment that is no tool directive, so G13 counts it as a prose comment.
+- **Pin.** Only the plugin needs a newer Biome. On this repository 2.6.10 passes `biome ci` with only the schema line migrated, and 2.6.11 also needs three `src/` files reformatted (`research.md` section 11.1). Biome's JavaScript plugin API is a Developer Preview that may change in a patch release. A Biome pin bump is a spec-kind change. The first, `spec/comment-policy-biome-pin`, precedes ticket 07, which builds the plugin; every later bump passes the plugin's fixtures before it lands.
+- **Ratchet duties.** G4 decides who may change a baseline and in which direction: a ticket PR may lower a file's baseline, remove a baseline entry (when tightening an existing tracked file to zero, deleting the file, or renaming a file while clearing its prose comments) and move a baseline with a file it renames, and may not add or raise one or change the scope patterns, the directive list or the decision field. A spec-kind PR that adds or raises a baseline cites a decision. What counts as a rename is defined in the ticket that builds G4's part; the proposal is Git's rename detection at its default similarity, so that a baseline cannot be carried to an unrelated new file. The comparison with a fresh measurement is G13's, as G6's is for the mutation ratchet: G13 fails a baseline that differs from the measured count (including any surviving unlisted file whose count is above zero), and a baseline for a file that is no longer tracked.
+- **Recording mode.** G13 can write each file's measured count as its baseline, for a spec-kind PR to propose. G4 admits a new or raised baseline only in a spec-kind PR, and G13 fails it if it differs from the measured count.
+- **`superman init`** renders the instruction line, the G13 declaration with superman's own scanners for TypeScript, JavaScript, YAML and JSON, and a baseline file that lists no file and populates the directive list with Archgate's top-of-file triple-slash reference directive (`/// <reference ... />`) so the rendered `.archgate/adrs/GEN-001-adr-source.rules.ts` passes G13. `src/templates/ci.ts` renders `.github/workflows/superman.yml` without YAML `#` prose comments so every rendered file passes G13 at zero. A maintainer declares every other language the repository holds. The plugin ships in the release tree; adding it to the repository's Biome config is the maintainer's step.
+- **This repository under G13.** The Archgate rule is built first (C22). G13 reaches this repository when a spec-kind PR, `spec/comment-policy-g13-arm`, declares it, after the tickets that build its ratchet. Both mechanisms then read the same baseline file, so a file the two scanners count differently fails G13 or the rule, or shows as the rule's informational finding. Whether the count rule then retires is open and is decided in that spec-kind PR (Status). The workaround ADR check remains an Archgate rule either way.
+
+### Burn-down
+
+- **Order.** `src/`, then `test/`, then the protected paths: the Archgate rules, the CI policy code and tests, and the workflows.
+- **Not burned down.** The Deno twin and the retained pre-cutover probes under `.scratch/superman-v0/` stay recorded and are not burned down; their prose comments leave with their files.
+- **Per area.** First a spec-kind PR with the area's glossary terms, why ADRs and workaround ADRs. Then refactor tickets that delete, rename and restructure. Then the baselines fall: in the same ticket PR where G13 runs, in a spec-kind PR while the Archgate rule runs without G13. A ticket that renames, deletes or empties a file or folder a workaround ADR names as its scope follows a spec-kind PR that re-scopes that ADR to an enclosing folder or retires it, because the ticket PR may not change `.archgate/adrs/`. After a rename a second spec-kind PR re-scopes the ADR to the new path; nothing checks that a workaround in moved code is still inside a workaround ADR's scope (*Out of Scope*).
+- **Mutation.** A pull-request change that adds no line enters no G6 scope, so a deletion-only ticket measures nothing. A ticket that renames or restructures adds lines: under decision D15 (PR #70), changed existing files use changed-line selection once v0 ticket 54 lands, while new files (and existing files until ticket 54 merges) are measured whole against the mutant budget.
+- **Dispositions.** Each mutation disposition binds its file's bytes; 84 of the 88 also bind the enclosing function's source and 4 a statement. 12 also bind other files' bytes, so removing a prose comment from one of those files reopens dispositions that other files own. A burn-down ticket lists every disposition it reopens, those included, and a spec-kind follow-up refreshes them.
+- **Tests.** A multi-scenario case is split into one case per scenario or a named row per scenario. A file named for its origin is renamed by behavior.
+
+## Testing Decisions
+
+- **A good test here** drives one of the four seams and asserts what a user or CI sees: an exit code, a finding, a receipt line, a rendered file. It never asserts a private helper, a call order or a call count.
+- **Seams (C18).** All three seams exist.
+  1. The pinned Archgate process on a generated repository, for the rule and the workaround ADR check. The supplemental exported-rule callbacks keep the rule's coverage measurable; they are not parser evidence.
+  2. `superman gate <stage>` on a fixture repository, read through its receipt, for G13 and its ratchet. G4's part of the ratchet is tested where G4's other ratchet rules are.
+  3. `superman init` on an empty repository, for what an adopting repository receives.
+- **The plugin's seam.** C21 takes Biome out of G13, so the plugin's fixtures leave seam 2. They start the real pinned Biome on a fixture repository with the plugin enabled and assert its diagnostics; `superman gate pre-commit` already starts the real pinned Biome on a fixture repository for G10. That placement is the agent's (*Choices for review*).
+- **Rule fixtures, each paired valid and invalid.** A line comment, a block comment and a documentation comment. A comment inside a template substitution. `//` inside a string, a regular-expression literal and JSX text. The reference directive at the top of a file and in the middle. A hashbang. A YAML hash inside a quoted and a block scalar, and a real YAML comment. A count equal to, above and below its baseline. A file the baseline file does not list. A file outside the scope. A missing and a malformed baseline file. A staged run. A workaround ADR whose scope matches no file.
+- **G13 fixtures.** The same comment cases through the gate. A fake external source that fails its canary, and one that gives no result for a file it was handed. An undeclared language. A missing toolchain. A baseline lowered, raised, added, moved with a rename and removed on burn-down to zero or deletion.
+- **Plugin fixtures.** Each comment form marked, a file without comments unmarked, and G10 passing on a file the plugin marks.
+- **Other languages.** Each adapter is tested in-process against a fake executable that replays output recorded from the real tool, and by a real-tool process test on the leg that holds the toolchain, as ADR 0020 specifies for the mutation engines.
+- **No red step for prose.** The ADR, the glossary terms and the instruction line are prose. Every rule, gate, config and template change goes red, green, refactor at its seam.
+- **Prior art.** The pinned-Archgate policy tests and the rule-coverage callbacks for SUP-005; the pre-commit gate test that runs the real pinned Biome on a fixture repository; the gate ratchet-policy tests; the `init` completeness tests.
+
+## Out of Scope
+
+- Markdown, commit messages and PR bodies.
+- Elixir doc attributes and Python docstrings.
+- TOML, Dockerfiles and HCL, until a ticket adds them.
+- A check that a workaround still present in code keeps its entry in a workaround ADR.
+- A check of the paths that why ADRs, decisions and tickets cite, beyond the workaround ADR check.
+- A size limit on test cases, and a mechanical check of test titles and file names.
+- Moving tests into folders by tier.
+- Burning down the Deno twin and the retained probes.
+- Burn-down tickets. They are cut per area once a mechanism runs (C23).
+- Whether the Archgate count rule retires once G13's ratchet runs on this repository (Status).
+
+
+## Further Notes
+
+- **Measurement and sources.** The counts are in [decisions.md](decisions.md), taken on `main` at `13951e6`. The per-language findings, with their sources and the tests run, are in [research.md](research.md).
+- **Choices for review.** These choices are the agent's, not André's:
+  1. JSON and JSONC are covered although they were not asked about: at `13951e6` the 36 tracked JSON files held no comment, and coverage makes the first one fail.
+  2. The retained pre-cutover probes under `.scratch/superman-v0/` stay recorded and are not burned down, like the Deno twin, because they are leaving too (C14's reasoning).
+  3. The wording and position of the `AGENTS.md` line are the agent's answer to André's "What do you think?" (C11): the line names the destinations so that a reason is not deleted with its comment, and it sits outside the rendered block because `init` refuses a block that differs from its template.
+  4. Free text after a directive counts as part of the directive, because a comment that a linter requires, such as Clippy's safety comment, is all reason; the cost is that prose survives inside a directive where a pinned tool's grammar asks for it.
+  5. The routing table in *Solution* is the agent's, so that every kind of meaning has one destination: André named ADRs (reason 5 of the request), `GLOSSARY.md` (reason 8) and naming and test patterns (reason 7); the mapping of each kind of meaning, a test as the home of a reason, and the ticket are the agent's.
+  6. The path-citation check is out of scope although C6 was chosen partly because a path can be checked: this spec builds no check of the paths that why ADRs, decisions or tickets cite beyond the workaround ADR check. Checking citations in records is not a comment check and needs its own decision.
+  7. Adopting repositories may add directives in protected config (story 11), so that a linter that demands a comment and G13 can both pass, and get a recording mode (story 49), so that they adopt the ratchet without counting by hand.
+  8. Workaround ADRs amend ADR 0002, because André chose Archgate ADRs for them (C12) while ADR 0002 keeps a decision without a mechanical check in `docs/adr/` only (ADR 0021, Consequences).
+  9. Where G13 runs, a ticket PR may remove a file's baseline entry (when tightening an existing tracked file to zero, deleting the file, or renaming a file while clearing its prose comments) and move a baseline with a file it renames (*Ratchet duties*), although v0 spec §5.3 sends removing a mutation profile or changing its scope to Gate 1. Because a baseline file never stores zero, blocking entry removal on surviving files would deadlock burn-down to zero, and a baseline that cannot follow its file would force a spec-kind PR for every rename or deletion; G13 enforces that every surviving unlisted file has count zero.
+  10. A ticket that renames, deletes or empties a file or folder a workaround ADR names as its scope follows a spec-kind PR that re-scopes or retires that ADR (*Per area*), because a scope that matches no tracked file fails and the ticket PR may not change `.archgate/adrs/`. Each such ticket adds a PR to André's review load, and a rename adds a second.
+  11. A repository holds a language when it tracks a file with one of that language's extensions inside the scope (*Declared per language*). ADR 0020 has a provider detect a language for G6; at `64cb647` the Rust (17), C# (18), Python (19) and Haskell (20) providers remain unbuilt (only TS/JS, monorepo providers and Elixir have merged), and a tracked file is a fact a ticket PR cannot hide.
+  12. The plugin's fixtures start the real pinned Biome on a fixture repository and are read through Biome's diagnostics (*The plugin's seam*). C18 confirmed three seams when the plugin was still proposed as G13's source; C21 moved it out of G13, and its test had to move with it.
+  13. Every G13 ticket waits for the Archgate rule's PR, and the plugin's ticket waits only for the Biome pin (*Tickets*). C22 orders the rule before G13; the plugin is neither, so the agent left it outside that order.
+- **Version tags in workflows.** Eight of the workflow's comments are a release tag after a pinned action commit. No pinned tool reads them, so they are prose comments and count toward the workflow's baseline. Where that tag goes is decided in the spec-kind PR that burns down the workflows.
+- **Conflicts in adopting repositories.** Some linters require comments: Clippy's rule for unsafe blocks, and C#'s warning for undocumented public members when the documentation file is generated. Such a repository declares the comment as a tool directive or turns the requirement off; G13 does not choose.
+- **Cross-reference.** The v0 spec's gate table gains G13 in `spec/superman-v0-comment-gate`, a spec-kind PR on that spec's own branch; this spec's branch may not change that directory.
+- **Tickets.** The breakdown is André's (C23): thirteen tickets for G13, the plugin, `init` and five more languages, each one file in [issues/](issues/) with its own `Blocked by` line. Burn-down tickets follow per area in a later round. Four changes to protected paths are spec-kind PRs and have no ticket; a ticket that waits for one names its branch as a blocker.
+
+| Spec-kind PR | What it changes | Waiting for it |
+|---|---|---|
+| `spec/comment-policy-archgate-rule` | The Archgate rule, the first baseline file and the workaround ADR check | Ticket 01, and through it every G13 ticket |
+| `spec/superman-v0-comment-gate` | The v0 spec's gate table and ratchet rules, the glossary's Gate entry and ADR 0004's amendment | Ticket 01 |
+| `spec/comment-policy-biome-pin` | The Biome pin, to a release that lets a plugin read comments | Ticket 07 |
+| `spec/comment-policy-g13-arm` | G13's declaration for this repository, and the decision whether the count rule retires | Nothing; it follows tickets 01 to 06 |
+
+| Stories | Delivered by |
+|---|---|
+| 1 to 5, 26 to 30 | The policy itself: ADR 0021, the glossary and the instruction line. Nothing checks 26 to 30 mechanically |
+| 6 | The instruction line in `AGENTS.md`, and ticket 08 for adopting repositories |
+| 7 to 10, 12 to 16, 22 to 25, 31 to 34 | `spec/comment-policy-archgate-rule` for this repository |
+| 7 to 10, 13 to 15, 42 | Tickets 01 and 02 for G13 |
+| 12, 16 to 19, 49 | Tickets 03, 04 and 05 |
+| 11, 35, 36, 38, 39 | Ticket 06 |
+| 37 | Tickets 09 to 13 |
+| 40, 41 | Ticket 07 and `spec/comment-policy-biome-pin` |
+| 48 | Ticket 08 |
+| 20, 21, 43 to 47 | The burn-down round |

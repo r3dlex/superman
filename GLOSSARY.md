@@ -83,7 +83,7 @@ A path protected as a whole, rather than only selected fields. A ticket PR may c
 _Avoid_: locked file, frozen file
 
 **Ratchet**:
-A quality baseline that ticket work may only tighten: mutation scores may rise or hold, and duplication percentages may fall or hold. Mutation regressions are judged over equivalent source scopes of one mutation engine.
+A quality baseline that ticket work may only tighten: mutation scores may rise or hold, and duplication percentages and prose-comment counts may fall or hold. Mutation regressions are judged over equivalent source scopes of one mutation engine.
 _Avoid_: threshold (a ratchet moves); budget for the ratchet itself (`quality.mutation.budget` is the fast lane's mutant budget, which routes a selection, not a floor)
 
 **Corpus lane**:
@@ -141,6 +141,18 @@ _Avoid_: proof of TDD order, red-commit requirement
 **Waiver**:
 An authorized exemption that permits a merge without satisfying its applicable gate policy. Superman provides no such exemption; policy changes receive Gate 1 review.
 _Avoid_: override, gate exception, bypass
+
+**Prose comment**:
+Whatever a language's own tokenizer calls a comment, documentation comments included, unless it is a tool directive.
+_Avoid_: comment (it also covers a tool directive), doc comment, docstring, note
+
+**Tool directive**:
+A comment that a pinned tool reads and acts on and that protected policy lists, valid only at the position its tool reads it. An inline suppression is a waiver, never a tool directive.
+_Avoid_: pragma, magic comment, annotation
+
+**Comment source**:
+The language-specific tool that reads the comments of one declared language scope for the prose-comment gate.
+_Avoid_: comment provider (a provider selects affected targets), comment parser
 
 ### Governed knowledge
 
@@ -259,8 +271,12 @@ A decision record preserving the trade-offs and rationale, whether or not mechan
 _Avoid_: design note
 
 **Archgate ADR**:
-The enforceable companion to a why ADR, linking its decision to mechanically checkable rules.
+The companion to a why ADR in Archgate's format, linking the why ADR's decision to mechanically checkable rules or, as a workaround ADR, to the files it explains.
 _Avoid_: rule doc, policy file
+
+**Workaround ADR**:
+An Archgate ADR with a scope of one file or folder and no rule of its own, explaining the code there that compensates for tools superman does not control.
+_Avoid_: hack note, quirk list, TODO
 
 **Overlay**:
 superman's own `ship`, `adr-rule`, `wiki-ingest`, `wiki-lint` and optional `plan-critic` skills, used on top of Pocock's skills and never replacing them.

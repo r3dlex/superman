@@ -5,7 +5,7 @@ How the engineering skills should consume this repo's domain documentation when 
 ## Before exploring, read these
 
 - **`GLOSSARY.md`** at the repo root.
-- **`docs/adr/`**: read ADRs that touch the area you're about to work in. Their enforced rules live in `.archgate/adrs/`.
+- **`docs/adr/`**: read ADRs that touch the area you're about to work in. Their enforced rules live in `.archgate/adrs/`, and so do the workaround ADRs that explain code compensating for a tool (ADR 0021).
 
 ## File structure
 
@@ -15,7 +15,7 @@ Single-context repo:
 /
 ├── GLOSSARY.md
 ├── docs/adr/            ← why each decision was made
-└── .archgate/adrs/      ← the decisions' enforced rules
+└── .archgate/adrs/      ← the decisions' enforced rules and the workaround ADRs
 ```
 
 ## Use the glossary's vocabulary
