@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { scanJsonComments, scanYamlComments } from "../src/gates/commentScanner.ts";
+import { scanJsonComments, scanYamlComments, type ScannedComment } from "../src/gates/commentScanner.ts";
 
 type ScannedEntry = { line: number; column: number; text: string };
 
@@ -142,7 +142,7 @@ describe("scanYamlComments", () => {
     ['-"x # y"\n', ['1:5 # y"']],
     ['{\n  ? "x # y"\n}\n', []],
   ])("scans the inline YAML %j", (input, expected) => {
-    expect(scanYamlComments(input).map((entry) => `${entry.line}:${entry.column} ${entry.text}`)).toEqual(expected);
+    expect(scanYamlComments(input).map((entry: ScannedComment) => `${entry.line}:${entry.column} ${entry.text}`)).toEqual(expected);
   });
 
   test.each([
@@ -161,7 +161,7 @@ describe("scanYamlComments", () => {
     ["key: >\n  folded # inside\n  more\nnext: 1 # c\n", [4]],
     ["key: [a, |\n  b] # c\n", [2]],
   ])("tracks block scalar extents in %j", (input, lines) => {
-    expect(scanYamlComments(input).map((entry) => entry.line)).toEqual(lines);
+    expect(scanYamlComments(input).map((entry: ScannedComment) => entry.line)).toEqual(lines);
   });
 });
 
