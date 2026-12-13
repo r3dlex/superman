@@ -2790,7 +2790,7 @@ describe("ts provider snapshot availability and typecheck ownership", () => {
     });
     expect(out.confidence).toBe("exact");
     expect(out.forceFullReasons).toBeUndefined();
-    expect(out.targets.map((target) => target.id)).toEqual(["ts:test/a.test.ts"]);
+    expect(out.targets.map((target: { id: string }) => target.id)).toEqual(["ts:test/a.test.ts"]);
   });
 
   test("an unprovable base revision is not absent when a deleted TS input needs it", async () => {
@@ -2897,10 +2897,10 @@ describe("ts provider snapshot availability and typecheck ownership", () => {
       head: "HEAD",
       repo: repoFor(config, files, (revision, path) => (revision === "HEAD" ? files[path] : undefined)),
     });
-    const ids = out.targets.map((target) => target.id);
+    const ids = out.targets.map((target: { id: string }) => target.id);
     expect(ids).not.toContain("glob:order-tests");
     for (const id of ["glob:cli.process", "glob:boot.process"]) {
-      const processTarget = out.targets.find((target) => target.id === id);
+      const processTarget = out.targets.find((target: { id: string }) => target.id === id);
       expect(processTarget?.reasons, id).toEqual(expect.arrayContaining([expect.stringContaining("left-pad")]));
     }
   });
@@ -2917,7 +2917,7 @@ describe("ts provider snapshot availability and typecheck ownership", () => {
       "b/y.ts": "export const b = 1;\n",
     };
     const all = Object.keys(files).sort();
-    const env = await buildResolutionEnv(all, async (path) => files[path]);
+    const env = await buildResolutionEnv(all, async (path: string) => files[path]);
     const res = evaluateTsCompilerProjects({
       env,
       allFiles: all,
@@ -2964,7 +2964,7 @@ describe("ts provider snapshot availability and typecheck ownership", () => {
       "m/src/m.ts": "export const m = 1;\n",
     };
     const all = Object.keys(files).sort();
-    const env = await buildResolutionEnv(all, async (path) => files[path]);
+    const env = await buildResolutionEnv(all, async (path: string) => files[path]);
     const res = evaluateTsCompilerProjects({
       env,
       allFiles: all,
@@ -2973,7 +2973,7 @@ describe("ts provider snapshot availability and typecheck ownership", () => {
       config: makeConfig(),
     });
     expect(res.status).toBe("verified");
-    const shared = res.targets.find((target) => target.id === "ts:project:m");
+    const shared = res.targets.find((target: { id: string }) => target.id === "ts:project:m");
     expect(shared?.reasons).toEqual([
       "core/src/c.ts → core/tsconfig.json → a/tsconfig.json → m/tsconfig.json (project-reference)",
     ]);
@@ -2986,7 +2986,7 @@ describe("ts provider snapshot availability and typecheck ownership", () => {
       "shared.json": JSON.stringify({ compilerOptions: { composite: true } }),
     };
     const all = Object.keys(files).sort();
-    const env = await buildResolutionEnv(all, async (path) => files[path]);
+    const env = await buildResolutionEnv(all, async (path: string) => files[path]);
     const res = evaluateTsCompilerProjects({
       env,
       allFiles: all,
@@ -3018,7 +3018,7 @@ describe("ts provider snapshot availability and typecheck ownership", () => {
       },
     });
     const all = Object.keys(files).sort();
-    const env = await buildResolutionEnv(all, async (path) => files[path]);
+    const env = await buildResolutionEnv(all, async (path: string) => files[path]);
     const res = evaluateTsCompilerProjects({
       env,
       allFiles: all,
