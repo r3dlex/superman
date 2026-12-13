@@ -18,6 +18,7 @@ const ruleFiles = {
   "SUP-008": "SUP-008-tests-through-superman.rules.ts",
   "SUP-009": "SUP-009-no-sensitive-knowledge.rules.ts",
   "SUP-010": "SUP-010-per-runner-pnpm-install.rules.ts",
+  "SUP-011": "SUP-011-no-prose-comments.rules.ts",
 } as const;
 type Adr = keyof typeof ruleFiles;
 type Language = "typescript" | "javascript";
@@ -56,7 +57,7 @@ interface ExternalContext {
   grep(file: string, pattern: RegExp): Promise<{ file: string; line: number; column: number; content: string }[]>;
   ast(file: string, language: Language): Promise<AstFixture>;
   findAstNodes(tree: AstFixture, type: string): (LiteralFixture | AstNodeFixture)[];
-  report: { violation(finding: Finding): void };
+  report: { violation(finding: Finding): void; info(finding: Finding): void };
 }
 
 interface ExternalRuleSet {
@@ -81,55 +82,65 @@ function fixture(t: TestContext, initial: Record<string, string> = {}) {
     writeFileSync(join(root, file), text);
   }
   for (const [file, text] of Object.entries(initial)) write(file, text);
+  const runRule = async (
+    adr: Adr,
+    rule: string,
+    options: CheckOptions = {},
+  ): Promise<{ violations: Finding[]; infos: Finding[] }> => {
+    const url = pathToFileURL(resolve(import.meta.dirname, "../../.archgate/adrs", ruleFiles[adr]));
+    const loaded: { default: ExternalRuleSet } = await import(url.href);
+    const definition = loaded.default.rules[rule];
+    assert.ok(definition, `${adr}/${rule} must be an exported rule`);
+    const violations: Finding[] = [];
+    const infos: Finding[] = [];
+    const ctx: ExternalContext = {
+      scopedFiles: options.scopedFiles ?? [...files],
+      async readFile(file) {
+        return readFileSync(join(root, file), "utf8");
+      },
+      async readJSON(file) {
+        return JSON.parse(await ctx.readFile(file));
+      },
+      async readYAML(file) {
+        if (options.yaml && Object.hasOwn(options.yaml, file))
+          return { frontmatter: null, content: options.yaml[file] };
+        assert.ok(options.frontmatter && Object.hasOwn(options.frontmatter, file), `Unplanned YAML read: ${file}`);
+        return { frontmatter: options.frontmatter[file] };
+      },
+      async glob(pattern) {
+        return globSync(pattern, { cwd: root }).sort();
+      },
+      async grep(file, pattern) {
+        return (await ctx.readFile(file)).split(/\r?\n/u).flatMap((content, index) => {
+          const match = new RegExp(pattern.source, pattern.flags).exec(content);
+          return match ? [{ file, line: index + 1, column: match.index + 1, content }] : [];
+        });
+      },
+      async ast(file, language) {
+        const tree = options.ast?.[file];
+        assert.ok(tree, `Unplanned AST read: ${file}`);
+        assert.equal(language, tree.language, `Parser language for ${file}`);
+        if (tree.error) throw new Error(tree.error);
+        return tree;
+      },
+      findAstNodes(tree, type) {
+        if (type === "Literal") return tree.literals;
+        return tree.nodes?.[type] ?? [];
+      },
+      report: {
+        violation: (finding) => violations.push(finding),
+        info: (finding) => infos.push(finding),
+      },
+    };
+    await definition.check(ctx);
+    return { violations, infos };
+  };
   return {
     write,
     async check(adr: Adr, rule: string, options: CheckOptions = {}): Promise<Finding[]> {
-      // A computed URL keeps the engine's ambient RuleSet declarations out of the bootstrap typecheck.
-      const url = pathToFileURL(resolve(import.meta.dirname, "../../.archgate/adrs", ruleFiles[adr]));
-      const loaded: { default: ExternalRuleSet } = await import(url.href);
-      const definition = loaded.default.rules[rule];
-      assert.ok(definition, `${adr}/${rule} must be an exported rule`);
-      const findings: Finding[] = [];
-      const ctx: ExternalContext = {
-        scopedFiles: options.scopedFiles ?? [...files],
-        async readFile(file) {
-          return readFileSync(join(root, file), "utf8");
-        },
-        async readJSON(file) {
-          return JSON.parse(await ctx.readFile(file));
-        },
-        async readYAML(file) {
-          if (options.yaml && Object.hasOwn(options.yaml, file))
-            return { frontmatter: null, content: options.yaml[file] };
-          assert.ok(options.frontmatter && Object.hasOwn(options.frontmatter, file), `Unplanned YAML read: ${file}`);
-          return { frontmatter: options.frontmatter[file] };
-        },
-        async glob(pattern) {
-          return globSync(pattern, { cwd: root }).sort();
-        },
-        async grep(file, pattern) {
-          return (await ctx.readFile(file)).split(/\r?\n/u).flatMap((content, index) => {
-            const match = new RegExp(pattern.source, pattern.flags).exec(content);
-            return match ? [{ file, line: index + 1, column: match.index + 1, content }] : [];
-          });
-        },
-        // These are controlled external-parser responses for the specific source fixtures below.
-        async ast(file, language) {
-          const tree = options.ast?.[file];
-          assert.ok(tree, `Unplanned AST read: ${file}`);
-          assert.equal(language, tree.language, `Parser language for ${file}`);
-          if (tree.error) throw new Error(tree.error);
-          return tree;
-        },
-        findAstNodes(tree, type) {
-          if (type === "Literal") return tree.literals;
-          return tree.nodes?.[type] ?? [];
-        },
-        report: { violation: (finding) => findings.push(finding) },
-      };
-      await definition.check(ctx);
-      return findings;
+      return (await runRule(adr, rule, options)).violations;
     },
+    checkWithInfos: runRule,
   };
 }
 
@@ -2142,4 +2153,472 @@ test("SUP-010 accepts run-unique dest and npm_config_cache under runner.temp and
     yaml: documents,
   });
   assert.deepEqual(findings, []);
+});
+
+const SUP011_BASE_DIRECTIVES = [
+  {
+    language: "typescript",
+    pattern: "^///\\s*<reference\\b[^\\r\\n]*/>\\s*$",
+    position: "top",
+    allowTrailingText: false,
+    reason: "Archgate rule file type reference",
+  },
+];
+
+function sup011Baseline(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    version: 1,
+    exclude: ["pnpm-lock.yaml", "superman.lock.json"],
+    directives: SUP011_BASE_DIRECTIVES,
+    counts: {},
+    ...overrides,
+  });
+}
+
+test("SUP-011 rejects missing, malformed JSON, duplicate key and invalid schema baselines", async (t) => {
+  const missing = fixture(t, { "src/a.ts": "export const a = 1;\n" });
+  const missingViolations = await missing.check("SUP-011", "no-prose-comments", {
+    scopedFiles: ["src/a.ts"],
+    ast: { "src/a.ts": { language: "typescript", literals: [] } },
+  });
+  assert.equal(missingViolations.length, 1);
+  assert.match(missingViolations[0].message, /Missing or unreadable comment baseline file/u);
+
+  const malformedCases: readonly [string, RegExp][] = [
+    ["", /Unexpected end of JSON input/u],
+    ['{"a": "unterminated', /Unterminated JSON string/u],
+    ['{"a": "esc\\', /Unterminated escape in JSON string/u],
+    ['{"a": "\\x"}', /Invalid escape/u],
+    ['{"a": "\\uZZZZ"}', /Invalid unicode escape/u],
+    ['{"a": "\u0001"}', /Unescaped control character/u],
+    ["undefined", /Invalid JSON token/u],
+    ["{} trailing", /Unexpected trailing JSON content/u],
+    ["[1 2]", /Expected ',' or '\]'/u],
+    ["{1: 2}", /Expected JSON object key/u],
+    ['{"a" 1}', /Expected ':'/u],
+    ['{"a": 1 "b": 2}', /Expected ',' or '\}'/u],
+    ['{"version":1,"version":1,"exclude":[],"directives":[],"counts":{}}', /Duplicate JSON key "version"/u],
+    ['{"version":1,"exclude":[],"directives":[],"counts":{"a.ts":1,"\\u0061.ts":2}}', /Duplicate JSON key "a\.ts"/u],
+    ["[]", /Baseline root must be a JSON object/u],
+    [sup011Baseline({ extra: true }), /unknown top-level field "extra"/u],
+    [sup011Baseline({ version: 2 }), /`version` must be 1/u],
+    [sup011Baseline({ decision: "   " }), /`decision` must be a non-empty string/u],
+    [sup011Baseline({ decision: 42 }), /`decision` must be a non-empty string/u],
+    [sup011Baseline({ exclude: "not-array" }), /`exclude` must be an array/u],
+    [sup011Baseline({ exclude: ["../escape.ts"] }), /exclude entry "\.\.\/escape\.ts" is invalid/u],
+    [sup011Baseline({ exclude: ["/abs.ts"] }), /exclude entry "\/abs\.ts" is invalid/u],
+    [sup011Baseline({ exclude: ["a\\b.ts"] }), /is invalid/u],
+    [sup011Baseline({ exclude: ["a.ts", "a.ts"] }), /duplicate exclude entry/u],
+    [sup011Baseline({ directives: "bad" }), /`directives` must be an array/u],
+    [sup011Baseline({ directives: [null] }), /directive\[0\] must be an object/u],
+    [
+      sup011Baseline({
+        directives: [
+          {
+            language: "typescript",
+            pattern: "^///$",
+            position: "top",
+            allowTrailingText: false,
+            reason: "ok",
+            bogus: 1,
+          },
+        ],
+      }),
+      /unknown field "bogus"/u,
+    ],
+    [
+      sup011Baseline({
+        directives: [{ language: "TS", pattern: "^///$", position: "top", allowTrailingText: false, reason: "ok" }],
+      }),
+      /invalid language/u,
+    ],
+    [
+      sup011Baseline({
+        directives: [{ language: "typescript", pattern: "", position: "top", allowTrailingText: false, reason: "ok" }],
+      }),
+      /invalid pattern/u,
+    ],
+    [
+      sup011Baseline({
+        directives: [
+          { language: "typescript", pattern: "[unclosed", position: "top", allowTrailingText: false, reason: "ok" },
+        ],
+      }),
+      /malformed regex pattern/u,
+    ],
+    [
+      sup011Baseline({
+        directives: [
+          { language: "typescript", pattern: "^///$", position: "bottom", allowTrailingText: false, reason: "ok" },
+        ],
+      }),
+      /position must be "top" or "any"/u,
+    ],
+    [
+      sup011Baseline({
+        directives: [
+          { language: "typescript", pattern: "^///$", position: "top", allowTrailingText: "no", reason: "ok" },
+        ],
+      }),
+      /allowTrailingText must be boolean/u,
+    ],
+    [
+      sup011Baseline({
+        directives: [
+          { language: "typescript", pattern: "^///$", position: "top", allowTrailingText: false, reason: "   " },
+        ],
+      }),
+      /non-empty reason/u,
+    ],
+    [
+      sup011Baseline({
+        directives: [
+          {
+            language: "typescript",
+            pattern: "^//\\s*biome-ignore\\b",
+            position: "any",
+            allowTrailingText: true,
+            reason: "sneaky",
+          },
+        ],
+      }),
+      /would admit an inline suppression/u,
+    ],
+    [sup011Baseline({ counts: [] }), /`counts` must be an object/u],
+    [sup011Baseline({ counts: { "./a.ts": 1 } }), /count path "\.\/a\.ts" is invalid/u],
+    [sup011Baseline({ counts: { "a.ts": 0 } }), /must be a positive integer/u],
+    [sup011Baseline({ counts: { "a.ts": -2 } }), /must be a positive integer/u],
+    [sup011Baseline({ counts: { "a.ts": 1.5 } }), /must be a positive integer/u],
+    [sup011Baseline({ counts: { "a.ts": "1" } }), /must be a positive integer/u],
+  ];
+
+  for (const [raw, expected] of malformedCases) {
+    const repo = fixture(t, { ".superman/comment-baselines.json": raw });
+    const findings = await repo.check("SUP-011", "no-prose-comments", { scopedFiles: [] });
+    assert.equal(findings.length, 1, raw);
+    assert.equal(findings[0].file, ".superman/comment-baselines.json");
+    assert.match(findings[0].message, expected, raw);
+  }
+});
+
+test("SUP-011 parses every strict JSON escape, literal and exclude glob pattern", async (t) => {
+  const baseline = `{
+    "version": 1,
+    "decision": "docs/adr/0021-no-prose-comments.md",
+    "exclude": ["pnpm-lock.yaml", "fixtures/**", "gen/**/out?.ts", "tmp/*mid*.ts", "tail*"],
+    "directives": [
+      {
+        "language": "typescript",
+        "pattern": "^///\\\\s*<reference\\\\b[^\\\\r\\\\n]*/>\\\\s*$",
+        "position": "top",
+        "allowTrailingText": false,
+        "reason": "escapes \\" \\\\ \\/ \\b \\f \\n \\r \\t \\u0041"
+      },
+      {
+        "language": "yaml",
+        "pattern": "^#\\\\s*yaml-language-server:",
+        "position": "top",
+        "allowTrailingText": true,
+        "reason": "YAML schema directive"
+      },
+      {
+        "language": "jsonc",
+        "pattern": "^//\\\\s*schema:",
+        "position": "top",
+        "allowTrailingText": true,
+        "reason": "JSONC schema directive"
+      }
+    ],
+    "counts": {
+      "src/non-scope.ex": 2,
+      "src/stale.ts": 1,
+      "src/shrunk.ts": 3,
+      "src/exact.ts": 1,
+      "src/over.ts": 1
+    }
+  }`;
+  const repo = fixture(t, {
+    ".superman/comment-baselines.json": baseline,
+    "README.md": "# ignored markdown\n",
+    "notes.txt": "ignored text\n",
+    "pnpm-lock.yaml": "# excluded exact\n",
+    "fixtures/a/b.ts": "// excluded dir\n",
+    "gen/out1.ts": "// excluded zero-segment globstar\n",
+    "gen/x/y/out2.ts": "// excluded multi-segment globstar\n",
+    "tmp/abmidcdmid.ts": "// excluded star backtracking\n",
+    "tail-end.ts": "// excluded trailing star\n",
+    "src/non-scope.ex": "# elixir file outside SUP-011 scope\n",
+    "src/shrunk.ts": "// only one\nexport const s = 1;\n",
+    "src/exact.ts": '/// <reference path="../rules.d.ts" />\n// exact one\nexport const e = 1;\n',
+    "src/over.ts": "// first\n// second\nexport const o = 1;\n",
+    "src/yaml-ok.yml": "# yaml-language-server: $schema=x\nname: ok\n",
+    "src/jsonc-ok.jsonc": "\uFEFF// schema: ok\n{}\n",
+  });
+  const jsonLiterals = '{"version":1,"exclude":[],"directives":[],"counts":{},"flag":true,"none":null,"num":-1.5e+2}';
+  const litRepo = fixture(t, { ".superman/comment-baselines.json": jsonLiterals });
+  const litFindings = await litRepo.check("SUP-011", "no-prose-comments", { scopedFiles: [] });
+  assert.match(litFindings[0].message, /unknown top-level field/u);
+
+  const { violations, infos } = await repo.checkWithInfos("SUP-011", "no-prose-comments", {
+    scopedFiles: [
+      "README.md",
+      "notes.txt",
+      "pnpm-lock.yaml",
+      "fixtures/a/b.ts",
+      "gen/out1.ts",
+      "gen/x/y/out2.ts",
+      "tmp/abmidcdmid.ts",
+      "tail-end.ts",
+      "src/shrunk.ts",
+      "src/exact.ts",
+      "src/over.ts",
+      "src/yaml-ok.yml",
+      "src/jsonc-ok.jsonc",
+    ],
+    ast: {
+      "src/shrunk.ts": { language: "typescript", literals: [] },
+      "src/exact.ts": { language: "typescript", literals: [] },
+      "src/over.ts": { language: "typescript", literals: [] },
+    },
+  });
+  assert.equal(violations.length, 1);
+  assert.equal(violations[0].file, "src/over.ts");
+  assert.match(violations[0].message, /is 2, exceeding baseline 1/u);
+  assert.equal(infos.length, 2);
+  assert.ok(infos.some((info) => info.file === "src/shrunk.ts" && /fell to 1 \(baseline 3\)/u.test(info.message)));
+  assert.ok(
+    infos.some((info) => info.file === ".superman/comment-baselines.json" && /src\/stale\.ts/u.test(info.message)),
+  );
+});
+
+test("SUP-011 covers YAML, JSON, JS/TS, JSX, regex, directive and fail-closed scanner branches", async (t) => {
+  const baseline = sup011Baseline({
+    directives: [
+      ...SUP011_BASE_DIRECTIVES,
+      {
+        language: "javascript",
+        pattern: "^//\\s*SAFE:",
+        position: "any",
+        allowTrailingText: true,
+        reason: "Directive allowing trailing text",
+      },
+      {
+        language: "javascript",
+        pattern: "MID_ONLY",
+        position: "any",
+        allowTrailingText: false,
+        reason: "Non-anchored directive for index-zero test",
+      },
+    ],
+  });
+  const repo = fixture(t, {
+    ".superman/comment-baselines.json": baseline,
+    "a.yaml": [
+      'double: "escaped \\" # inert"',
+      "single: 'don''t # inert'",
+      'anchored: &a "# inert"',
+      "flow: [1, {k: 'v'}]",
+      "list:",
+      " - item",
+      "colon:",
+      "literal: |2- # header prose",
+      "  # inside block",
+      "",
+      "folded: >-",
+      "  # inside folded",
+      "url: a#b",
+      "# trailing prose",
+    ].join("\r\n"),
+    "a.json": '{"str":"ok \\\\ \\" // inert"}\r\n/* block */\u2028// line\u2029',
+    "a.js": [
+      "\uFEFF#!/usr/bin/env node // hashbang",
+      'const s = "a\\"b";',
+      `const t = \`x\\\`y \${(() => { const o = { a: 1 }; /* tpl comment */ return o.a; })()}\`;`,
+      "const re1 = /foo/gi, re2 = /foo/g, re3 = /foo/g;",
+      "const div = x/foo/g;",
+      "// SAFE: allowed trailing text",
+      "// prefix MID_ONLY",
+      "/* biome-ignore lint: never directive */",
+      "// @ts-ignore never directive",
+      '/// <reference path="a" />',
+    ].join("\r"),
+    "div.ts": "const r = /[/* p */]/g;\nconst q = a/[/* p */]/g;\n",
+    "view.tsx": [
+      "export const v = (<>",
+      "  <UI.Widget disabled a=\"1\" b='2' c={1} d=<Child /> {...{ k: 1 }}>",
+      "    don't // inert /* inert */",
+      "    {(() => { return 1; })()}",
+      "    <Self />",
+      "  </UI.Widget  >",
+      "</>);",
+    ].join("\n"),
+  });
+
+  const findings = await repo.check("SUP-011", "no-prose-comments", {
+    scopedFiles: ["a.yaml", "a.json", "a.js", "div.ts", "view.tsx"],
+    ast: {
+      "a.js": {
+        language: "javascript",
+        literals: [
+          {},
+          { regex: { pattern: 7, flags: "" } },
+          { regex: { pattern: "foo", flags: "gi" } },
+          { regex: { pattern: "foo", flags: "g" } },
+          { regex: { pattern: "foo", flags: "g" } },
+        ],
+      },
+      "div.ts": {
+        language: "typescript",
+        literals: [{ regex: { pattern: "[/* p */]", flags: "g" } }],
+      },
+      "view.tsx": { language: "typescript", literals: [] },
+    },
+  });
+  assert.deepEqual(
+    findings.map((f) => [f.file, f.line]),
+    [
+      ["a.yaml", 8],
+      ["a.yaml", 14],
+      ["a.json", 2],
+      ["a.json", 3],
+      ["a.js", 3],
+      ["a.js", 7],
+      ["a.js", 8],
+      ["a.js", 9],
+      ["a.js", 10],
+      ["div.ts", 1],
+    ],
+  );
+  assert.match(findings[findings.length - 1].message, /lines 1\/2/u);
+
+  const failClosedCases: readonly [string, string, AstFixture | undefined, RegExp][] = [
+    ["bad.yaml", "value: &\n", undefined, /Cannot inspect YAML anchor/u],
+    ["bad.yaml", 'key: "unterminated\n', undefined, /Unterminated YAML quoted scalar/u],
+    ["bad.json", '{"a": "esc\\', undefined, /Unterminated string escape/u],
+    ["bad.json", '{"a": "unterminated', undefined, /Unterminated string literal/u],
+    ["bad.jsonc", "{} /* unclosed", undefined, /Unterminated block comment/u],
+    ["bad.ts", 'const a = "esc\\', { language: "typescript", literals: [] }, /Unterminated string escape/u],
+    ["bad.ts", 'const a = "unclosed', { language: "typescript", literals: [] }, /Unterminated string literal/u],
+    ["bad.ts", "const a = `esc\\", { language: "typescript", literals: [] }, /Unterminated template escape/u],
+    ["bad.ts", "const a = `unclosed", { language: "typescript", literals: [] }, /Unterminated template literal/u],
+    ["bad.ts", "const a = `${1", { language: "typescript", literals: [] }, /Unterminated template or JSX expression/u],
+    ["bad.ts", "/* unclosed", { language: "typescript", literals: [] }, /Unterminated block comment/u],
+    [
+      "bad.ts",
+      "const a = 1;",
+      { language: "typescript", literals: [{ regex: { pattern: "missing", flags: "u" } }] },
+      /Cannot reconcile AST regex literals/u,
+    ],
+    ["bad.tsx", "const x = a<b;", { language: "typescript", literals: [] }, /Ambiguous JSX\/angle expression/u],
+    ["bad.tsx", "const f = <T,>(x: T) => x;", { language: "typescript", literals: [] }, /Cannot inspect JSX name/u],
+    [
+      "bad.tsx",
+      "const f = <const T>(x: T) => x;",
+      { language: "typescript", literals: [] },
+      /Ambiguous JSX\/type-parameter syntax/u,
+    ],
+    [
+      "bad.tsx",
+      "const f = <T extends object>(x: T) => x;",
+      { language: "typescript", literals: [] },
+      /Ambiguous JSX\/type-parameter syntax/u,
+    ],
+    [
+      "bad.tsx",
+      "const f = <T>(x: T) => x;",
+      { language: "typescript", literals: [] },
+      /Ambiguous JSX\/type-parameter syntax/u,
+    ],
+    ["bad.tsx", 'const v = <div a="unclosed', { language: "typescript", literals: [] }, /Unclosed JSX attribute/u],
+    [
+      "bad.tsx",
+      "const v = <div a=bare />;",
+      { language: "typescript", literals: [] },
+      /Cannot inspect JSX attribute value/u,
+    ],
+    [
+      "bad.tsx",
+      "const v = <div></span>;",
+      { language: "typescript", literals: [] },
+      /Cannot reconcile JSX closing tag/u,
+    ],
+    [
+      "bad.tsx",
+      "const v = <div>unclosed",
+      { language: "typescript", literals: [] },
+      /Unclosed or ambiguous JSX element/u,
+    ],
+  ];
+
+  for (const [file, content, ast, expected] of failClosedCases) {
+    const errRepo = fixture(t, { ".superman/comment-baselines.json": baseline, [file]: content });
+    await assert.rejects(
+      errRepo.check("SUP-011", "no-prose-comments", {
+        scopedFiles: [file],
+        ...(ast ? { ast: { [file]: ast } } : {}),
+      }),
+      expected,
+      `${file}: ${content}`,
+    );
+  }
+});
+
+test("SUP-011 workaround-adr-valid checks rules, companion files, ADR 0021 source and single-target scope", async (t) => {
+  const repo = fixture(t, {
+    "src/real.ts": "export const x = 1;\n",
+    ".archgate/adrs/GEN-001-skip.md": "Source: docs/adr/0002-two-adr-tiers.md\n",
+    ".archgate/adrs/SUP-001-skip.md":
+      "---\ndomain: superman\n---\nSource: docs/adr/0003-zero-runtime-deps-typescript-only.md\n",
+    ".archgate/adrs/WRK-001-ok-file.md":
+      "---\r\ndomain: workaround\r\nrules: false\r\n---\r\n\r\nSource: docs/adr/0021-no-prose-comments.md\r\n",
+    ".archgate/adrs/WRK-002-ok-folder.md": "Source: docs/adr/0021-no-prose-comments.md\n",
+    ".archgate/adrs/WRK-003-bad-all.md":
+      "---\ndomain: workaround\nrules: true\n---\n\nSource: docs/adr/0004-no-waivers.md\n",
+    ".archgate/adrs/WRK-003-bad-all.rules.ts": "export default { rules: {} };\n",
+    ".archgate/adrs/WRK-004-dangling.md":
+      "---\ndomain: workaround\nrules: false\n---\n\nSource: docs/adr/0021-no-prose-comments.md\n",
+    ".archgate/adrs/WRK-005-root-star.md":
+      "---\ndomain: workaround\nrules: false\n---\n\nSource: docs/adr/0021-no-prose-comments.md\n",
+    ".archgate/adrs/WRK-006-glob.md":
+      "---\ndomain: workaround\nrules: false\n---\n\nSource: docs/adr/0021-no-prose-comments.md\n",
+    ".archgate/adrs/WRK-007-no-files.md":
+      "---\ndomain: workaround\nrules: false\n---\n\nSource: docs/adr/0021-no-prose-comments.md\n",
+  });
+
+  const findings = await repo.check("SUP-011", "workaround-adr-valid", {
+    frontmatter: {
+      ".archgate/adrs/GEN-001-skip.md": null,
+      ".archgate/adrs/SUP-001-skip.md": { domain: "superman", rules: true, files: ["src/**"] },
+      ".archgate/adrs/WRK-001-ok-file.md": { domain: "workaround", rules: false, files: ["src/real.ts"] },
+      ".archgate/adrs/WRK-002-ok-folder.md": { domain: "workaround", rules: false, files: ["src/**"] },
+      ".archgate/adrs/WRK-003-bad-all.md": { domain: "workaround", rules: true, files: ["src/real.ts", "src/two.ts"] },
+      ".archgate/adrs/WRK-004-dangling.md": { domain: "workaround", rules: false, files: ["src/missing.ts"] },
+      ".archgate/adrs/WRK-005-root-star.md": { domain: "workaround", rules: false, files: ["**"] },
+      ".archgate/adrs/WRK-006-glob.md": { domain: "workaround", rules: false, files: ["src/*.ts"] },
+      ".archgate/adrs/WRK-007-no-files.md": { domain: "workaround", rules: false, files: [123] },
+    },
+  });
+
+  assert.deepEqual(
+    findings.map((f) => [f.file, f.message]),
+    [
+      [".archgate/adrs/WRK-003-bad-all.md", "Workaround ADR must set `rules: false` (it carries no rule of its own)"],
+      [
+        ".archgate/adrs/WRK-003-bad-all.md",
+        "Workaround ADR must not have a companion rule file (.archgate/adrs/WRK-003-bad-all.rules.ts)",
+      ],
+      [
+        ".archgate/adrs/WRK-003-bad-all.md",
+        "Workaround ADR first body line must be `Source: docs/adr/0021-no-prose-comments.md`",
+      ],
+      [".archgate/adrs/WRK-003-bad-all.md", "Workaround ADR `files` scope must name exactly one file or one folder"],
+      [
+        ".archgate/adrs/WRK-004-dangling.md",
+        'Workaround ADR scope "src/missing.ts" matches no existing file in the repository',
+      ],
+      [".archgate/adrs/WRK-005-root-star.md", "Workaround ADR `files` scope must name exactly one file or one folder"],
+      [".archgate/adrs/WRK-006-glob.md", "Workaround ADR `files` scope must name exactly one file or one folder"],
+      [".archgate/adrs/WRK-007-no-files.md", "Workaround ADR `files` scope must name exactly one file or one folder"],
+    ],
+  );
 });

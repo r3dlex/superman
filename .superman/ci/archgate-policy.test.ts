@@ -2208,3 +2208,524 @@ test("the Deno declaration and build inputs are effective and protected", (t) =>
   assert.equal(built.status, 1, built.output);
   assert.match(built.output, /blanket permission/u);
 });
+
+const DEFAULT_COMMENT_DIRECTIVES = [
+  {
+    language: "typescript",
+    pattern: "^///\\s*<reference\\b[^\\r\\n]*/>\\s*$",
+    position: "top",
+    allowTrailingText: false,
+    reason: "Archgate rule file type reference required by pinned Archgate 0.61.0",
+  },
+];
+
+function commentBaseline(
+  overrides: { version?: unknown; decision?: unknown; exclude?: unknown; directives?: unknown; counts?: unknown } = {},
+) {
+  return `${JSON.stringify(
+    {
+      version: overrides.version ?? 1,
+      ...(overrides.decision !== undefined ? { decision: overrides.decision } : {}),
+      exclude: overrides.exclude ?? ["pnpm-lock.yaml", "superman.lock.json"],
+      directives: overrides.directives ?? DEFAULT_COMMENT_DIRECTIVES,
+      counts: overrides.counts ?? {},
+    },
+    null,
+    2,
+  )}\n`;
+}
+
+function sup011Fixture(t: TestContext, baselineText: string | null = commentBaseline()) {
+  const repo = fixture(t, "SUP-011", "no-prose-comments", "0021-no-prose-comments.md");
+  repo.write(".gitignore", ".archgate/rules.d.ts\n");
+  repo.write(
+    ".archgate/config.json",
+    JSON.stringify({ domains: { superman: "SUP", workaround: "WRK" }, strict: true }),
+  );
+  if (baselineText !== null) repo.write(".superman/comment-baselines.json", baselineText);
+  return repo;
+}
+
+test("SUP-011 rejects line, block, JSDoc and template-substitution comments across JS and TS extensions", (t) => {
+  const cases: readonly [string, string, number, string][] = [
+    ["src/line.ts", "export const a = 1;\n// prose comment\n", 2, "export const a = 1;\n"],
+    ["src/block.mts", "/* block prose */\nexport const a = 1;\n", 1, "export const a = 1;\n"],
+    [
+      "src/doc.cts",
+      "/**\n * JSDoc prose\n */\nconst a: number = 1;\nmodule.exports = a;\n",
+      1,
+      "const a: number = 1;\nmodule.exports = a;\n",
+    ],
+    ["src/tpl.js", `export const s = \`ok \${/* inner */ 1}\`;\n`, 1, `export const s = \`ok \${1}\`;\n`],
+    [
+      "src/tpl-line.mjs",
+      `export const s = \`ok \${(() => {\n  // nested line\n  return 1;\n})()}\`;\n`,
+      2,
+      `export const s = \`ok \${(() => {\n  return 1;\n})()}\`;\n`,
+    ],
+    ["src/cjs.cjs", "// commonjs prose\nmodule.exports = 1;\n", 1, "module.exports = 1;\n"],
+    ["src/view.tsx", "export const v = <div>{/* jsx comment */}ok</div>;\n", 1, "export const v = <div>ok</div>;\n"],
+    ["src/view.jsx", "export const v = <div>ok</div>;\n// after jsx\n", 2, "export const v = <div>ok</div>;\n"],
+    ["src/types.d.ts", "// ambient prose\nexport declare const x: number;\n", 1, "export declare const x: number;\n"],
+  ];
+  for (const [file, invalid, expectedLine, valid] of cases) {
+    const bad = sup011Fixture(t);
+    bad.write(file, invalid);
+    const badResult = bad.check();
+    assert.equal(badResult.status, 1, `${file}: ${badResult.output}`);
+    assert.ok(badResult.output.includes(file), badResult.output);
+    assert.match(badResult.output, new RegExp(`line ${expectedLine}\\b|:${expectedLine}\\b`, "u"));
+    assert.match(badResult.output, /GLOSSARY\.md/u);
+
+    const good = sup011Fixture(t);
+    good.write(file, valid);
+    const goodResult = good.check();
+    assert.equal(goodResult.status, 0, `${file}: ${goodResult.output}`);
+  }
+});
+
+test("SUP-011 ignores comment-like tokens inside strings, templates, regexes, JSX text and hashbangs", (t) => {
+  const clean = sup011Fixture(t);
+  clean.write(
+    "src/inert.ts",
+    [
+      "#!/usr/bin/env deno // hashbang is not a comment",
+      'export const a = "// not a comment /* neither */";',
+      "export const b = '/* still not */';",
+      "export const c = `raw // not a comment /* neither */`;",
+      String.raw`export const d = /\/\/|\/\*.*\*\//gu;`,
+      "",
+    ].join("\n"),
+  );
+  clean.write(
+    "src/inert.tsx",
+    [
+      "export const view = <div>don't panic // not a comment /* neither */</div>;",
+      'export const attr = <span title="/* inert */">{"// inert"}</span>;',
+      "",
+    ].join("\n"),
+  );
+  const cleanResult = clean.check();
+  assert.equal(cleanResult.status, 0, cleanResult.output);
+
+  const trailing = sup011Fixture(t);
+  trailing.write(
+    "src/after-inert.tsx",
+    [
+      "#!/usr/bin/env deno",
+      "export const view = <div>don't panic // inert</div>;",
+      "// real comment after JSX",
+      "",
+    ].join("\n"),
+  );
+  const trailingResult = trailing.check();
+  assert.equal(trailingResult.status, 1, trailingResult.output);
+  assert.match(trailingResult.output, /src\/after-inert\.tsx/u);
+  assert.match(trailingResult.output, /3/u);
+});
+
+test("SUP-011 enforces tool directive position, allowTrailingText and suppression ban", (t) => {
+  const validTop = sup011Fixture(t);
+  validTop.write("src/top.ts", '#!/usr/bin/env deno\n/// <reference path="../rules.d.ts" />\nexport const x = 1;\n');
+  assert.equal(validTop.check().status, 0);
+
+  const middle = sup011Fixture(t);
+  middle.write("src/mid.ts", 'export const x = 1;\n/// <reference path="../rules.d.ts" />\n');
+  const middleResult = middle.check();
+  assert.equal(middleResult.status, 1, middleResult.output);
+  assert.match(middleResult.output, /src\/mid\.ts/u);
+
+  const afterProse = sup011Fixture(t);
+  afterProse.write(
+    "src/after-prose.ts",
+    '// first prose\n/// <reference path="../rules.d.ts" />\nexport const x = 1;\n',
+  );
+  const afterProseResult = afterProse.check();
+  assert.equal(afterProseResult.status, 1, afterProseResult.output);
+  const afterProseJson = JSON.parse(afterProseResult.stdout);
+  assert.equal(afterProseJson.errors, 2, afterProseResult.stdout);
+
+  const emptyDirectives = sup011Fixture(t, commentBaseline({ directives: [] }));
+  emptyDirectives.write("src/ref.ts", '/// <reference path="../rules.d.ts" />\nexport const x = 1;\n');
+  assert.equal(emptyDirectives.check().status, 1);
+
+  const trailingDenied = sup011Fixture(t);
+  trailingDenied.write(
+    "src/trailing.ts",
+    '/// <reference path="../rules.d.ts" /> trailing prose\nexport const x = 1;\n',
+  );
+  assert.equal(trailingDenied.check().status, 1);
+
+  const trailingAllowed = sup011Fixture(
+    t,
+    commentBaseline({
+      directives: [
+        ...DEFAULT_COMMENT_DIRECTIVES,
+        {
+          language: "typescript",
+          pattern: "^//\\s*SAFETY:",
+          position: "any",
+          allowTrailingText: true,
+          reason: "Fixture safety directive allowing trailing explanation",
+        },
+      ],
+    }),
+  );
+  trailingAllowed.write("src/safe.ts", "export const x = 1;\n// SAFETY: aligned pointer\n");
+  assert.equal(trailingAllowed.check().status, 0);
+
+  for (const badPattern of [
+    "^//\\s*biome-ignore\\b",
+    "^//\\s*@ts-expect-error\\b",
+    "^//\\s*@ts-ignore\\b",
+    "^//\\s*@ts-nocheck\\b",
+    "^//\\s*eslint-disable\\b",
+    "^//\\s*deno-coverage-ignore\\b",
+    "^//\\s*Stryker disable\\b",
+    "^/\\*\\s*c8 ignore\\b",
+    "^/\\*\\s*v8 ignore\\b",
+    "^#\\s*trivy:ignore:",
+    "^//\\s*archgate-ignore\\b",
+    "^//",
+  ]) {
+    const repo = sup011Fixture(
+      t,
+      commentBaseline({
+        directives: [
+          {
+            language: "typescript",
+            pattern: badPattern,
+            position: "any",
+            allowTrailingText: true,
+            reason: "Attempted suppression directive",
+          },
+        ],
+      }),
+    );
+    repo.write("src/clean.ts", "export const x = 1;\n");
+    const result = repo.check();
+    assert.equal(result.status, 1, `${badPattern}: ${result.output}`);
+    assert.match(result.output, /suppression/iu);
+  }
+});
+
+test("SUP-011 distinguishes YAML and JSON comments from quoted and block scalars", (t) => {
+  const valid = sup011Fixture(t);
+  valid.write(
+    "config/valid.yml",
+    [
+      'double: "# not a comment"',
+      "single: '# still not'",
+      "url: https://example.invalid/#fragment",
+      "literal: |",
+      "  # inside literal scalar",
+      "folded: >-",
+      "  # inside folded scalar",
+      "",
+    ].join("\n"),
+  );
+  valid.write("config/valid.json", JSON.stringify({ url: "https://example.invalid//a/*b*/", escaped: '\\" // ok' }));
+  valid.write("config/valid.jsonc", '{"note": "// inside string /* also */"}\n');
+  const validResult = valid.check();
+  assert.equal(validResult.status, 0, validResult.output);
+
+  for (const [file, content] of [
+    ["config/bad.yaml", "name: ci\n# real yaml comment\n"],
+    ["config/bad-inline.yml", "name: ci # trailing yaml comment\n"],
+    ["config/bad.jsonc", "// jsonc comment\n{}\n"],
+    ["config/bad.json", "/* json block comment */\n{}\n"],
+  ]) {
+    const bad = sup011Fixture(t);
+    bad.write(file, content);
+    const badResult = bad.check();
+    assert.equal(badResult.status, 1, `${file}: ${badResult.output}`);
+    assert.ok(badResult.output.includes(file), badResult.output);
+  }
+});
+
+test("SUP-011 enforces per-file baselines, exclusions, informational shrink/stale entries and baseline validation", (t) => {
+  const equal = sup011Fixture(
+    t,
+    commentBaseline({
+      decision: "docs/adr/0021-no-prose-comments.md",
+      exclude: ["pnpm-lock.yaml", "superman.lock.json", "fixtures/**"],
+      counts: { "src/legacy.ts": 2 },
+    }),
+  );
+  equal.write("src/legacy.ts", "// one\n// two\nexport const x = 1;\n");
+  equal.write("pnpm-lock.yaml", "# generated lockfile comment\nlockfileVersion: '9.0'\n");
+  equal.write("fixtures/ignored.ts", "// excluded fixture comment\nexport const f = 1;\n");
+  const equalResult = equal.check();
+  assert.equal(equalResult.status, 0, equalResult.output);
+
+  const above = sup011Fixture(t, commentBaseline({ counts: { "src/legacy.ts": 2 } }));
+  above.write("src/legacy.ts", "// one\n// two\n// three\nexport const x = 1;\n");
+  const aboveResult = above.check();
+  assert.equal(aboveResult.status, 1, aboveResult.output);
+  assert.match(aboveResult.output, /src\/legacy\.ts/u);
+  assert.match(aboveResult.output, /3/u);
+  assert.match(aboveResult.output, /2/u);
+  assert.match(aboveResult.output, /GLOSSARY\.md/u);
+
+  const belowAndStale = sup011Fixture(t, commentBaseline({ counts: { "src/legacy.ts": 3, "src/deleted.ts": 1 } }));
+  belowAndStale.write("src/legacy.ts", "// only one\nexport const x = 1;\n");
+  const belowResult = belowAndStale.check();
+  assert.equal(belowResult.status, 0, belowResult.output);
+  const belowJson = JSON.parse(belowResult.stdout);
+  assert.equal(belowJson.pass, true);
+  assert.equal(belowJson.warnings, 0);
+  assert.equal(belowJson.errors, 0);
+  assert.ok(belowJson.infos >= 2, belowResult.stdout);
+
+  const missing = sup011Fixture(t, null);
+  missing.write("src/clean.ts", "export const x = 1;\n");
+  const missingResult = missing.check();
+  assert.equal(missingResult.status, 1, missingResult.output);
+  assert.match(missingResult.output, /comment-baselines\.json/u);
+
+  for (const rawBaseline of [
+    "{broken",
+    '{"version":2,"exclude":[],"directives":[],"counts":{}}',
+    '{"version":1,"decision":"","exclude":[],"directives":[],"counts":{}}',
+    '{"version":1,"exclude":[],"directives":[],"counts":{"src/a.ts":1,"src/a.ts":2}}',
+    '{"version":1,"exclude":[],"directives":[],"counts":{"src/a.ts":0}}',
+    '{"version":1,"exclude":[],"directives":[],"counts":{"src/a.ts":-1}}',
+    '{"version":1,"exclude":[],"directives":[],"counts":{"src/a.ts":1.5}}',
+    '{"version":1,"exclude":[],"directives":[{"language":"typescript","pattern":"[unclosed","position":"top","allowTrailingText":false,"reason":"bad"}],"counts":{}}',
+  ]) {
+    const malformed = sup011Fixture(t, rawBaseline);
+    malformed.write("src/a.ts", "export const a = 1;\n");
+    const malformedResult = malformed.check();
+    assert.equal(malformedResult.status, 1, `${rawBaseline}: ${malformedResult.output}`);
+  }
+});
+
+test("SUP-011 enforces staged files and fails closed on unreconcilable source", (t) => {
+  const repo = sup011Fixture(t);
+  repo.write("src/clean.ts", "export const a = 1;\n");
+  repo.git("add", "--all");
+  repo.git("commit", "--quiet", "-m", "clean base");
+
+  repo.write("src/staged.ts", "// new prose comment\nexport const b = 2;\n");
+  repo.git("add", "src/staged.ts");
+  const stagedFail = repo.check(["--staged"]);
+  assert.equal(stagedFail.status, 1, stagedFail.output);
+  assert.match(stagedFail.output, /src\/staged\.ts/u);
+
+  repo.write("src/staged.ts", "export const b = 2;\n");
+  repo.git("add", "src/staged.ts");
+  const stagedPass = repo.check(["--staged"]);
+  assert.equal(stagedPass.status, 0, stagedPass.output);
+
+  const brokenJsonc = sup011Fixture(t);
+  brokenJsonc.write("config/broken.jsonc", '{"a": 1 /* unterminated\n');
+  const brokenJsoncResult = brokenJsonc.check();
+  assert.equal(brokenJsoncResult.status, 2, brokenJsoncResult.output);
+  assert.equal(JSON.parse(brokenJsoncResult.stdout).ruleErrors, 1, brokenJsoncResult.output);
+
+  const brokenTs = sup011Fixture(t);
+  brokenTs.write("src/broken.ts", "export const = ;\n");
+  const brokenTsResult = brokenTs.check();
+  assert.equal(brokenTsResult.status, 2, brokenTsResult.output);
+  assert.equal(JSON.parse(brokenTsResult.stdout).ruleErrors, 1, brokenTsResult.output);
+
+  const divisionComment = sup011Fixture(t);
+  divisionComment.write(
+    "src/div.ts",
+    [
+      "const re = /[/* prose */]/g;",
+      "let value = 6;",
+      "let g = 2;",
+      "export const q = value/[/* prose */]/g;",
+      "",
+    ].join("\n"),
+  );
+  const divisionResult = divisionComment.check();
+  assert.equal(divisionResult.status, 1, divisionResult.output);
+  assert.match(divisionResult.output, /src\/div\.ts/u);
+  assert.match(divisionResult.output, /1\/4/u);
+});
+
+test("SUP-011 validates workaround ADRs and rejects dangling scope, wrong source, multi-scope and rules", (t) => {
+  const valid = sup011Fixture(t);
+  valid.write("src/exec.ts", "export const run = 1;\n");
+  valid.write("src/gates/g1.ts", "export const g1 = 1;\n");
+  valid.write(
+    ".archgate/adrs/WRK-001-exec.md",
+    [
+      "---",
+      "id: WRK-001",
+      "title: Workaround for exec file",
+      "domain: workaround",
+      "rules: false",
+      'files: ["src/exec.ts"]',
+      "---",
+      "",
+      "Source: docs/adr/0021-no-prose-comments.md",
+      "",
+      "## Decision",
+      "Pinned tool workaround for src/exec.ts.",
+      "",
+    ].join("\n"),
+  );
+  valid.write(
+    ".archgate/adrs/WRK-002-gates.md",
+    [
+      "---",
+      "id: WRK-002",
+      "title: Workaround for gates folder",
+      "domain: workaround",
+      "rules: false",
+      'files: ["src/gates/**"]',
+      "---",
+      "",
+      "Source: docs/adr/0021-no-prose-comments.md",
+      "",
+      "## Decision",
+      "Pinned tool workaround for src/gates.",
+      "",
+    ].join("\n"),
+  );
+  valid.write(
+    ".archgate/adrs/WRK-008-shallow.md",
+    [
+      "---",
+      "id: WRK-008",
+      "title: Workaround for direct files in gates folder",
+      'domain: "workaround"',
+      "rules: false",
+      'files: ["src/gates/*"]',
+      "---",
+      "",
+      "Source: docs/adr/0021-no-prose-comments.md",
+      "",
+      "## Decision",
+      "Pinned tool workaround for direct files in src/gates.",
+      "",
+    ].join("\n"),
+  );
+  const validResult = valid.check();
+  assert.equal(validResult.status, 0, validResult.output);
+
+  const invalidCases: readonly [string, string, Record<string, string>, RegExp][] = [
+    [
+      "dangling-scope",
+      [
+        "---",
+        "id: WRK-003",
+        "title: Dangling workaround",
+        "domain: workaround",
+        "rules: false",
+        'files: ["src/missing.ts"]',
+        "---",
+        "",
+        "Source: docs/adr/0021-no-prose-comments.md",
+        "",
+      ].join("\n"),
+      {},
+      /matches no existing file/u,
+    ],
+    [
+      "wrong-source",
+      [
+        "---",
+        "id: WRK-004",
+        "title: Wrong source workaround",
+        "domain: workaround",
+        "rules: false",
+        'files: ["src/exec.ts"]',
+        "---",
+        "",
+        "Source: docs/adr/0004-no-waivers.md",
+        "",
+      ].join("\n"),
+      { "docs/adr/0004-no-waivers.md": "# Other ADR\n" },
+      /0021-no-prose-comments\.md/u,
+    ],
+    [
+      "multi-scope",
+      [
+        "---",
+        "id: WRK-005",
+        "title: Multi scope workaround",
+        "domain: workaround",
+        "rules: false",
+        'files: ["src/exec.ts", "src/other.ts"]',
+        "---",
+        "",
+        "Source: docs/adr/0021-no-prose-comments.md",
+        "",
+      ].join("\n"),
+      { "src/other.ts": "export const other = 1;\n" },
+      /exactly one file or one folder/u,
+    ],
+    [
+      "wildcard-scope",
+      [
+        "---",
+        "id: WRK-006",
+        "title: Wildcard scope workaround",
+        "domain: workaround",
+        "rules: false",
+        'files: ["**/*.ts"]',
+        "---",
+        "",
+        "Source: docs/adr/0021-no-prose-comments.md",
+        "",
+      ].join("\n"),
+      {},
+      /exactly one file or one folder/u,
+    ],
+    [
+      "has-rules",
+      [
+        "---",
+        "id: WRK-007",
+        "title: Rules true workaround",
+        "domain: workaround",
+        "rules: true",
+        'files: ["src/exec.ts"]',
+        "---",
+        "",
+        "Source: docs/adr/0021-no-prose-comments.md",
+        "",
+      ].join("\n"),
+      {
+        ".archgate/adrs/WRK-007-has-rules.rules.ts":
+          '/// <reference path="../rules.d.ts" />\nexport default { rules: {} } satisfies RuleSet;\n',
+      },
+      /rules: false|companion rule file/u,
+    ],
+    [
+      "companion-with-false",
+      [
+        "---",
+        "id: WRK-009",
+        "title: Companion file despite rules false",
+        "domain: workaround",
+        "rules: false",
+        'files: ["src/exec.ts"]',
+        "---",
+        "",
+        "Source: docs/adr/0021-no-prose-comments.md",
+        "",
+      ].join("\n"),
+      {
+        ".archgate/adrs/WRK-009-companion-with-false.rules.ts":
+          '/// <reference path="../rules.d.ts" />\nexport default { rules: {} } satisfies RuleSet;\n',
+      },
+      /companion rule file/u,
+    ],
+  ];
+
+  for (const [slug, adrText, extraFiles, expected] of invalidCases) {
+    const bad = sup011Fixture(t);
+    bad.write("src/exec.ts", "export const run = 1;\n");
+    for (const [file, text] of Object.entries(extraFiles)) bad.write(file, text);
+    const id = adrText.match(/^id:\s*(WRK-\d+)/mu)?.[1] ?? "WRK-099";
+    bad.write(`.archgate/adrs/${id}-${slug}.md`, adrText);
+    const badResult = bad.check();
+    assert.equal(badResult.status, 1, `${slug}: ${badResult.output}`);
+    assert.match(badResult.output, expected);
+  }
+});
