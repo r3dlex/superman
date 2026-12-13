@@ -2345,3 +2345,118 @@ describe("python mutation hardening (G6 changed-hunk/new-file survivors)", () =>
     expect(parsePythonSource("x = (a: b, sys.path)\n").hazards).toEqual([]);
   });
 });
+
+describe("python mutation hardening (round 2: observable branches)", () => {
+  test("fnmatch class bodies escape only regex-significant leaders", () => {
+    expect(matchesPythonFilePattern("test_[ab].py", "test_a.py")).toBe(true);
+    expect(matchesPythonFilePattern("test_[ab].py", "test_b.py")).toBe(true);
+    expect(matchesPythonFilePattern("test_[!b].py", "test_!.py")).toBe(true);
+    expect(matchesPythonFilePattern("test_[!b].py", "test_[.py")).toBe(true);
+    expect(matchesPythonFilePattern("test_[!b].py", "test_b.py")).toBe(false);
+    expect(matchesPythonFilePattern("test_[a^].py", "test_a.py")).toBe(true);
+    expect(matchesPythonFilePattern("test_[]a].py", "test_].py")).toBe(true);
+    expect(matchesPythonFilePattern("test_[]a].py", "test_a.py")).toBe(true);
+  });
+
+  test("addopts short flags keep a literal -- suffix check", () => {
+    expect(checkAddoptsTokens(["-c--"], "gates.test")).toContain("unsupported pytest addopts '-c--'");
+    expect(checkAddoptsTokens(["--"], "gates.test")).toBeUndefined();
+  });
+
+  test("shlex escapes inside double quotes produce the exact token text", async () => {
+    const parse = (addopts: string) =>
+      parsePythonRepoConfig(["pyproject.toml"], async () => `[tool.pytest.ini_options]\naddopts = ${addopts}\n`);
+    const quote = await parse(`'''-q "-c\\"x"'''`);
+    expect(quote.ok).toBe(false);
+    if (!quote.ok) expect(quote.reason).toBe(`unsupported pytest addopts '-c"x' in pyproject.toml`);
+    const backslash = await parse(`'''-q "-c\\\\x"'''`);
+    expect(backslash.ok).toBe(false);
+    if (!backslash.ok) expect(backslash.reason).toBe("unsupported pytest addopts '-c\\x' in pyproject.toml");
+    const other = await parse(`'''-q "-c\\nx"'''`);
+    expect(other.ok).toBe(false);
+    if (!other.ok) expect(other.reason).toBe("unsupported pytest addopts '-c\\nx' in pyproject.toml");
+    const escapedFlag = await parse(`'''\\-c other.ini -q'''`);
+    expect(escapedFlag.ok).toBe(false);
+    if (!escapedFlag.ok) expect(escapedFlag.reason).toContain("unsupported pytest addopts '-c'");
+  });
+
+  test("TOML key segments, quoted sections, ambiguous empty sections, and unsupported configs", async () => {
+    const parse = (raw: string, files: string[] = ["pyproject.toml"]) => parsePythonRepoConfig(files, async () => raw);
+    await expect(parse('[tool."pytest".ini_options]\npythonpath = "quoted_src"\n')).resolves.toEqual({
+      ok: true,
+      roots: ["quoted_src", ""],
+      pythonFiles: ["test_*.py", "*_test.py"],
+    });
+    const ambiguous = await parse('[tool.pytest]\npythonpath = "x"\n[tool.pytest.ini_options]\n');
+    expect(ambiguous.ok).toBe(false);
+    if (!ambiguous.ok) expect(ambiguous.reason).toContain("ambiguous [tool.pytest]");
+    const iniGlob = await parsePythonRepoConfig(["pytest.ini"], async () => "[pytest]\npython_files = test_[z-a].py\n");
+    expect(iniGlob.ok).toBe(false);
+    if (!iniGlob.ok) expect(iniGlob.reason).toContain("unsupported python_files pattern");
+    const unsupported = await parsePythonRepoConfig(["pytest.toml"], async () => "[pytest]\n");
+    expect(unsupported.ok).toBe(false);
+    if (!unsupported.ok) expect(unsupported.reason).toContain("unsupported Python pytest config: pytest.toml");
+  });
+
+  test("pythonParser: format specs, nested strings, comments, and del targets are observable", () => {
+    expect(parsePythonSource("f\"{importlib.import_module('pkg.a'):>10}\"\n")).toEqual({
+      imports: [{ kind: "import", module: "pkg.a" }],
+      hazards: [],
+    });
+    expect(parsePythonSource("f\"{ 'a:b' }\"\n")).toEqual({ imports: [], hazards: [] });
+    expect(parsePythonSource("f\"\"\"{'''a\nb'''}\"\"\"\n")).toEqual({ imports: [], hazards: [] });
+    expect(parsePythonSource('f"""{\'a\nb\'}"""\n').hazards).toContain("unterminated f-string expression");
+    expect(parsePythonSource('f"""{\'a\\\r\nb\' + importlib.import_module(\'pkg.a\')}"""\n')).toEqual({
+      imports: [{ kind: "import", module: "pkg.a" }],
+      hazards: [],
+    });
+    expect(parsePythonSource('f"""{importlib.import_module(\'pkg.a\') # note\n}"""\n')).toEqual({
+      imports: [{ kind: "import", module: "pkg.a" }],
+      hazards: [],
+    });
+    expect(parsePythonSource("f\"\"\"{'''abc''' + eval(x)}\"\"\"\n").hazards).toContain("dynamic eval call");
+    expect(parsePythonSource("f\"{ '''a:b}''' }\"\n")).toEqual({ imports: [], hazards: [] });
+    expect(parsePythonSource('x = (a: "del", sys.path)\n').hazards).toEqual([]);
+    expect(parsePythonSource("del (sys.path)\n").hazards).toContain("sys.path mutation");
+    expect(parsePythonSource('x = f"{ a\\ b }"\n').hazards).toContain("invalid backslash outside string");
+    expect(parsePythonSource('importlib.import_module("pkg\\.a")\n')).toEqual({
+      imports: [],
+      hazards: ["non-literal importlib.import_module call"],
+    });
+  });
+});
+
+describe("python mutation hardening (round 3: operand branches)", () => {
+  test("fnmatch class keeps an escaped backslash literal", () => {
+    expect(matchesPythonFilePattern("test_[\\a].py", "test_a.py")).toBe(true);
+  });
+
+  test("shlex tokens made only of escapes still split and validate", async () => {
+    const parse = (addopts: string) =>
+      parsePythonRepoConfig(["pyproject.toml"], async () => `[tool.pytest.ini_options]\naddopts = ${addopts}\n`);
+    const separated = await parse(`'''-q \\-\\p x'''`);
+    expect(separated.ok).toBe(false);
+    if (!separated.ok) expect(separated.reason).toContain("unsupported pytest plugin flag '-p'");
+    const trailing = await parse(`'''-q \\-\\p'''`);
+    expect(trailing.ok).toBe(false);
+    if (!trailing.ok) expect(trailing.reason).toContain("unsupported pytest plugin flag '-p'");
+  });
+
+  test("pythonParser: double quotes, escapes, and newlines inside f-string operands stay observable", () => {
+    expect(parsePythonSource("f'{ \"a:b\" }'\n")).toEqual({ imports: [], hazards: [] });
+    expect(parsePythonSource('f"""{\'a\\a\nb\'}"""\n').hazards).toContain("unterminated f-string expression");
+    expect(parsePythonSource('f"""{\'a\\\n\'}"""\n')).toEqual({ imports: [], hazards: [] });
+    expect(parsePythonSource('f"""{\'a\nb\' + eval(x)}"""\n').hazards).toContain("unterminated f-string expression");
+    expect(parsePythonSource("f\"\"\"{'''ab}c''' + eval(x)}\"\"\"\n").hazards).toContain("dynamic eval call");
+    expect(parsePythonSource("f\"\"\"{'''abc''' + eval(x)}\"\"\"\n").hazards).toContain("dynamic eval call");
+  });
+});
+
+describe("python mutation hardening (round 4: leftover operands)", () => {
+  test("pythonParser: CR escapes, triple-quote closes, and del heads keep their exact hazards", () => {
+    expect(parsePythonSource('f"""{\'a\\\r\'} + eval(x)}"""\n').hazards).toEqual(["unmatched f-string closing brace"]);
+    expect(parsePythonSource("f\"\"\"{'''a''b''' + eval(x)}\"\"\"\n").hazards).toEqual(["dynamic eval call"]);
+    expect(parsePythonSource("f\"\"\"{'''a''' + eval(x)}\"\"\"\n").hazards).toEqual(["dynamic eval call"]);
+    expect(parsePythonSource('x = "del" sys.path\n').hazards).toEqual([]);
+  });
+});

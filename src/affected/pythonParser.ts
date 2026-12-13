@@ -27,7 +27,7 @@ type TokenKind =
   | "NEWLINE"
   | "OTHER";
 
-type Token = { kind: TokenKind; value: string; interpolated?: boolean; hasEscape?: boolean };
+type Token = { kind: TokenKind; value: string; interpolated?: boolean };
 
 const STRING_PREFIXES = new Set(["r", "u", "b", "f", "t", "rb", "br", "rf", "fr", "rt", "tr"]);
 const DYNAMIC_LOADER_MODULES = new Set(["pkgutil", "importlib.util", "importlib.machinery", "runpy"]);
@@ -53,7 +53,6 @@ type LexState = {
   closeCount: number;
   strPrefix: string;
   strValue: string;
-  strHasEscape?: boolean;
   ident: string;
   parenDepth: number;
   tokens: Token[];
@@ -96,7 +95,6 @@ function startString(state: LexState, quote: "'" | '"', isTriple: boolean): numb
   state.quote = quote;
   state.closeCount = 0;
   state.strValue = "";
-  state.strHasEscape = false;
   return isTriple ? 2 : 0;
 }
 
@@ -105,13 +103,11 @@ function emitStringToken(state: LexState): void {
     kind: "STRING",
     value: state.strValue,
     interpolated: state.strPrefix.includes("f") || state.strPrefix.includes("t"),
-    hasEscape: state.strHasEscape === true,
   });
   state.mode = "code";
 }
 
 function consumeStringBackslash(state: LexState, next1: string | undefined, next2: string | undefined): number {
-  state.strHasEscape = true;
   if (next1 === "\r" && next2 === "\n") {
     state.strValue += "\\\r\n";
     return 2;
@@ -329,7 +325,7 @@ function stepFStringStr(st: FStringState, ch: string, next1: string | undefined,
   }
   if (st.mode === "str") {
     if (ch === "\n") {
-      st.hazards.push("unterminated f-string expression");
+      st.hazards = [...st.hazards, "unterminated f-string expression"];
       st.mode = "expr";
       return 0;
     }
@@ -598,8 +594,9 @@ function isDelTarget(tokens: readonly Token[], index: number): boolean {
   if (prev.kind === "IDENT" && prev.value === "del") return true;
   if (prev.kind !== "COMMA") return false;
   const lastColon = before.findLastIndex((tok) => tok.kind === "COLON");
-  const stmtHead = before[lastColon + 1];
-  return stmtHead?.kind === "IDENT" && stmtHead.value === "del";
+  // `prev` is a comma after the colon, so the statement head always exists.
+  const stmtHead = before[lastColon + 1] as Token;
+  return stmtHead.kind === "IDENT" && stmtHead.value === "del";
 }
 
 function checkDynamicImportHelper(
@@ -619,7 +616,6 @@ function checkDynamicImportHelper(
   if (
     arg?.kind === "STRING" &&
     !arg.interpolated &&
-    !arg.hasEscape &&
     validClose &&
     /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/u.test(arg.value)
   ) {
@@ -745,7 +741,7 @@ function scanInterpolatedToken(token: Token, ctx: ScanCtx, fstringDepth: number)
       continue;
     }
     const sub = lexPython(expr);
-    ctx.hazards.push(...sub.hazards);
+    ctx.hazards = [...ctx.hazards, ...sub.hazards];
     scanTokens(sub.tokens, ctx, fstringDepth + 1);
   }
 }

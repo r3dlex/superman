@@ -49,8 +49,12 @@ function translateFnmatchClass(pattern: string, start: number): { regex: string;
   // A `]` directly after `[` or `[!` is class content, so the close search always starts one past it.
   const closeIdx = pattern.indexOf("]", idx + 1);
   if (closeIdx === -1) return { regex: "\\[", nextIdx: start };
-  const raw = pattern.slice(idx, closeIdx).replaceAll("\\", "\\\\").replace(/^\^/u, "\\^").replace(/^\]/u, "\\]");
-  return { regex: `[${negate ? "^" : ""}${raw}]`, nextIdx: closeIdx };
+  // `normalizePythonFilePattern` already turns every backslash into `/`, so the class body has none left.
+  const raw = pattern.slice(idx, closeIdx);
+  // Every member becomes its own code-point escape, so class syntax (leading `^`, any `]`) cannot leak in.
+  // `-` stays literal so fnmatch ranges like `[0-9]` keep their meaning.
+  const safe = [...raw].map((ch) => (ch === "-" ? "-" : `\\u{${(ch.codePointAt(0) as number).toString(16)}}`)).join("");
+  return { regex: `[${negate ? "^" : ""}${safe}]`, nextIdx: closeIdx };
 }
 
 function translateFnmatch(pattern: string): string {
@@ -131,7 +135,7 @@ function shlexSplitOne(raw: string): { ok: true; tokens: string[] } | { ok: fals
       continue;
     }
     if (/\s/u.test(ch)) {
-      if (hasToken) {
+      if (hasToken || current !== "") {
         tokens.push(current);
         current = "";
         hasToken = false;
@@ -147,15 +151,13 @@ function shlexSplitOne(raw: string): { ok: true; tokens: string[] } | { ok: fals
       const next = chars[index + 1];
       if (next === undefined) return { ok: false, reason: "unterminated escape in addopts" };
       current += next;
-      hasToken = true;
       skip = 1;
       continue;
     }
     current += ch;
-    hasToken = true;
   }
   if (quote !== null) return { ok: false, reason: "unterminated quote in addopts" };
-  if (hasToken) tokens.push(current);
+  if (hasToken || current !== "") tokens.push(current);
   return { ok: true, tokens };
 }
 
@@ -386,10 +388,9 @@ function splitTomlKeySegments(raw: string): string[] | undefined {
   parts.push(current.trim());
   const out: string[] = [];
   for (const part of parts) {
-    if (part.startsWith('"') || part.startsWith("'")) {
-      const unquoted = parseTomlQuotedString(part);
-      if (unquoted === undefined) return undefined;
-      out.push(unquoted);
+    // The TOML text scan already rejects unbalanced quotes, so a quoted segment always parses.
+    if (part.includes('"') || part.includes("'")) {
+      out.push(parseTomlQuotedString(part) as string);
     } else {
       if (!part) return undefined;
       out.push(part);
@@ -635,7 +636,7 @@ function stepTomlLine(col: TomlCollector, rawLine: string): string | undefined {
   }
   const eq = findTomlAssignmentEq(line);
   if (eq === -1) return "malformed assignment in pyproject.toml";
-  const key = line.slice(0, eq).trim();
+  const key = line.slice(0, eq);
   const val = line.slice(eq + 1).trim();
   if (delta < 0) return "malformed brackets in pyproject.toml";
   if (delta > 0 || endState.quote !== null) {
