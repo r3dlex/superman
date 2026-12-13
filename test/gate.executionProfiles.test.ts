@@ -45,6 +45,20 @@ function fixtureProfile(): ExecutionProfile {
   return { ...FIXTURE_PROFILE, profileHash: FIXTURE_HASH };
 }
 
+const IMAGE_DIGEST = `sha256:${"f".repeat(64)}`;
+const IMAGE_PROVENANCE = `https://ghcr.io/example/superman-image@${IMAGE_DIGEST}`;
+
+function imageFixtureProfile(): ExecutionProfile {
+  const base: Omit<ExecutionProfile, "profileHash"> = {
+    ...FIXTURE_PROFILE,
+    environmentKind: "existing-image",
+    imageDigest: IMAGE_DIGEST,
+    imageProvenance: IMAGE_PROVENANCE,
+    nativeInventory: undefined,
+  };
+  return { ...base, profileHash: canonicalProfileHash(base) };
+}
+
 describe("execution profiles: canonical hash and parsing", () => {
   test("the canonical profile hash is stable across key order and omits profileHash", () => {
     const a = canonicalProfileHash(FIXTURE_PROFILE);
@@ -93,6 +107,32 @@ describe("execution profiles: canonical hash and parsing", () => {
     expect(
       parseExecutionProfiles({ version: 1, profiles: [{ ...valid, profileHash: "0".repeat(64) }] }),
     ).toBeUndefined();
+  });
+
+  test("an existing-image profile parses with immutable digest and provenance, and rejects malformed ones", () => {
+    const image = imageFixtureProfile();
+    expect(parseExecutionProfiles({ version: 1, profiles: [image] })).toEqual([image]);
+    expect(
+      parseExecutionProfiles({ version: 1, profiles: [{ ...image, imageDigest: "not-a-digest" }] }),
+    ).toBeUndefined();
+    expect(
+      parseExecutionProfiles({ version: 1, profiles: [{ ...image, imageDigest: `sha256:${"z".repeat(64)}` }] }),
+    ).toBeUndefined();
+    expect(
+      parseExecutionProfiles({ version: 1, profiles: [{ ...image, imageProvenance: undefined }] }),
+    ).toBeUndefined();
+    expect(
+      parseExecutionProfiles({ version: 1, profiles: [{ ...image, imageProvenance: "no digest suffix" }] }),
+    ).toBeUndefined();
+  });
+
+  test("the canonical hash tolerates a null field without treating it as an object", () => {
+    expect(
+      canonicalProfileHash({ ...FIXTURE_PROFILE, nativeInventory: null } as unknown as Omit<
+        ExecutionProfile,
+        "profileHash"
+      >),
+    ).toEqual(expect.any(String));
   });
 
   test("loadExecutionProfiles reads the checkout file and tolerates absence", () => {
@@ -179,6 +219,14 @@ describe("execution profiles: receipt stamping", () => {
     expect(local.access).toBeUndefined();
     expect(local.runnerId).toBeUndefined();
     expect(local.runnerGroupId).toBeUndefined();
+  });
+
+  test("an existing-image match stamps digest and provenance instead of a native inventory", () => {
+    const identity = buildExecutionIdentity("ci", "a".repeat(40), "linux-x64", ciEnv, [imageFixtureProfile()]);
+    expect(identity.environmentKind).toBe("existing-image");
+    expect(identity.imageDigest).toBe(IMAGE_DIGEST);
+    expect(identity.imageProvenance).toBe(IMAGE_PROVENANCE);
+    expect(identity.nativeInventory).toBeUndefined();
   });
 
   test("matchExecutionProfile selects by job and runner", () => {

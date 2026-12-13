@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { asObject, nonEmptyText } from "../json.ts";
+import { PLATFORM_SPECS } from "./ciAccounting.ts";
 
 /**
  * Protected execution profiles (`.superman/ci/execution-profiles.json`), read by the live
@@ -76,24 +77,17 @@ function parseApprovedRunners(raw: unknown): ApprovedRunner[] | undefined {
   return out;
 }
 
-/** The native platforms a profile may declare, with the os/arch each implies. */
-const NATIVE_PLATFORM_SPECS: Record<string, { os: "macos" | "linux"; arch: "arm64" | "x64" }> = {
-  "macos-arm64": { os: "macos", arch: "arm64" },
-  "linux-x64": { os: "linux", arch: "x64" },
-  "linux-arm64": { os: "linux", arch: "arm64" },
-};
-
 /** Returns the valid profiles of a version-1 file, or `undefined` when the envelope is invalid. */
 export function parseExecutionProfiles(raw: unknown): ExecutionProfile[] | undefined {
   const doc = asObject(raw);
-  if (!doc || doc.version !== 1 || !Array.isArray(doc.profiles)) return undefined;
+  if (doc?.version !== 1 || !Array.isArray(doc.profiles)) return undefined;
   const profiles: ExecutionProfile[] = [];
   for (const entry of doc.profiles) {
     const obj = asObject(entry);
     if (!obj) return undefined;
     const id = nonEmptyText(obj.id);
     const platform = nonEmptyText(obj.platform);
-    const spec = platform ? NATIVE_PLATFORM_SPECS[platform] : undefined;
+    const spec = platform ? PLATFORM_SPECS[platform as keyof typeof PLATFORM_SPECS] : undefined;
     const runnerGroup = nonEmptyText(obj.runnerGroup);
     const trustProfile = nonEmptyText(obj.trustProfile);
     const environmentKind: "existing-image" | "existing-native" | undefined =
@@ -165,12 +159,7 @@ export function parseExecutionProfiles(raw: unknown): ExecutionProfile[] | undef
     if (environmentKind === "existing-image") {
       const imageDigest = nonEmptyText(obj.imageDigest);
       const imageProvenance = nonEmptyText(obj.imageProvenance);
-      if (
-        !imageDigest ||
-        !imageDigest.startsWith("sha256:") ||
-        !/^[a-f0-9]{64}$/u.test(imageDigest.slice(7)) ||
-        !imageProvenance
-      ) {
+      if (!imageDigest?.startsWith("sha256:") || !/^[a-f0-9]{64}$/u.test(imageDigest.slice(7)) || !imageProvenance) {
         return undefined;
       }
       full = { ...base, imageDigest, imageProvenance };

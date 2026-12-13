@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import { run as cliRun } from "../src/cli.ts";
+import { canonicalProfileHash, type ExecutionProfile } from "../src/gates/executionProfiles.ts";
 import { runStageGate } from "../src/gates/gateRunner.ts";
 import { computeSourceDigest } from "../src/gates/qualityRecord.ts";
 import { evaluateFullStageQuality } from "../src/gates/stageQuality.ts";
@@ -65,6 +66,26 @@ function git(cwd: string, ...args: string[]): string {
       GIT_CONFIG_NOSYSTEM: "1",
     },
   }).trim();
+}
+
+function fixtureExecutionProfile(): ExecutionProfile {
+  const base: Omit<ExecutionProfile, "profileHash"> = {
+    id: "linux-x64-precision5570",
+    platform: "linux-x64",
+    runnerGroup: "default",
+    runsOn: ["self-hosted", "Linux", "X64", "r3dlex-org"],
+    trustProfile: "linux-x64",
+    available: true,
+    environmentKind: "existing-native",
+    jobs: ["ci"],
+    os: "linux",
+    arch: "x64",
+    runnerGroupId: 1,
+    approvedRunners: [{ id: 200, name: "r3dlex-linux-x64-1" }],
+    nativeInventory: { recordedAt: "2026-12-12T12:00:00Z", host: "fixture-host", runnerVersion: "2.334.0" },
+    access: { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false },
+  };
+  return { ...base, profileHash: canonicalProfileHash(base) };
 }
 
 function writeStrykerReport(cwd: string, selectors: string[], files: string[], opts?: { survived?: boolean }): void {
@@ -130,6 +151,7 @@ function makeFixtureRepo(options?: {
   coverageFloorFail?: boolean;
   strykerDryRunOmitCount?: boolean;
   strykerSurvived?: boolean;
+  includeExecutionProfiles?: boolean;
 }) {
   const cwd = mkdtempSync(join(tmpdir(), "superman-stage-q-"));
   directories.push(cwd);
@@ -220,6 +242,13 @@ function makeFixtureRepo(options?: {
       },
     }),
   );
+  if (options?.includeExecutionProfiles) {
+    writeFile(
+      cwd,
+      ".superman/ci/execution-profiles.json",
+      `${JSON.stringify({ version: 1, profiles: [fixtureExecutionProfile()] }, null, 2)}\n`,
+    );
+  }
   if (options?.includeCoveragePolicy) {
     writeFile(
       cwd,
@@ -532,6 +561,13 @@ function makeFixtureRepo(options?: {
     ],
   ];
   const { host, calls } = responderHost(rows, cwd);
+  if (options?.includeExecutionProfiles) {
+    writeFile(
+      cwd,
+      ".superman/ci/execution-profiles.json",
+      `${JSON.stringify({ version: 1, profiles: [fixtureExecutionProfile()] }, null, 2)}\n`,
+    );
+  }
   if (options?.includeCoveragePolicy) {
     const covOutDir = join(cwd, ".superman-ci", "cov-out");
     mkdirSync(covOutDir, { recursive: true });
@@ -903,6 +939,45 @@ describe("full pre-pr, ci, and nightly quality driver (M1 amendment, GC01, GC02,
       },
     });
     expect(pushCi.code, pushCi.stderr).toBe(0);
+  });
+
+  test("a CI receipt stamps the reviewed execution-profile identity when job and runner match a declared profile", async () => {
+    const repo = makeFixtureRepo({ includeExecutionProfiles: true });
+    const stamped = await runStageGate({
+      cwd: repo.cwd,
+      stage: "ci",
+      gate: "G10",
+      host: repo.host,
+      now: FIXED_NOW,
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_SHA: repo.baseSha,
+        GITHUB_RUN_ID: "777",
+        GITHUB_RUN_ATTEMPT: "1",
+        HEAD_REF: "main",
+        SUPERMAN_LEG: "linux-x64",
+        SUPERMAN_JOB: "ci",
+        RUNNER_NAME: "r3dlex-linux-x64-1",
+      },
+    });
+    expect(stamped.code, stamped.stderr).toBe(0);
+    const receipt = JSON.parse(readFileSync(stamped.receipt as string, "utf8"));
+    const identity = receipt.executionIdentity as Record<string, unknown>;
+    expect(identity.profileId).toBe("linux-x64-precision5570");
+    expect(identity.profileHash).toBe(fixtureExecutionProfile().profileHash);
+    expect(identity.runnerId).toBe(200);
+    expect(identity.runnerGroupId).toBe(1);
+    expect(identity.runnerGroup).toBe("default");
+    expect(identity.trustProfile).toBe("linux-x64");
+    expect(identity.environmentKind).toBe("existing-native");
+    expect(identity.access).toEqual({
+      tokenPermission: "read-only",
+      persistedCredentials: false,
+      privilegedSecrets: false,
+    });
+    expect(identity.nativeInventory).toEqual(fixtureExecutionProfile().nativeInventory);
   });
 });
 

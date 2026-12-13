@@ -220,7 +220,7 @@ const FORBIDDEN_PROVISION_FLAGS = new Set([
   "--config.frozen-lockfile=false",
 ]);
 const DELEGATED_PLATFORMS: readonly ("macos-arm64" | "linux-arm64")[] = ["macos-arm64", "linux-arm64"];
-const PLATFORM_SPECS: Record<NativePlatformId, { os: "macos" | "linux"; arch: "arm64" | "x64" }> = {
+export const PLATFORM_SPECS: Record<NativePlatformId, { os: "macos" | "linux"; arch: "arm64" | "x64" }> = {
   "macos-arm64": { os: "macos", arch: "arm64" },
   "linux-x64": { os: "linux", arch: "x64" },
   "linux-arm64": { os: "linux", arch: "arm64" },
