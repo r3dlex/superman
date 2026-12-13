@@ -478,7 +478,10 @@ describe("G13 baseline exclusion and validation", () => {
         ],
         counts: { "src/legacy.ts": 2 },
       }),
-      files: { "config/clean.yaml": "mode: strict\n" },
+      files: {
+        "config/clean.yaml": "mode: strict\n",
+        "src/legacy.ts": "// one\n// two\nexport const legacy = 1;\n",
+      },
     });
     const res = await runG13PrePr(repo, "G13");
     expect(res.code, res.stderr).toBe(0);
@@ -749,6 +752,9 @@ describe("G13 stage integration across pre-pr, ci, nightly, affected, undeclared
       status: "fail",
       kind: "policy-refusal",
     });
+    expect(explicitOnUndeclared.receipt.results[0]?.reason).toContain(
+      "prose-comment gate is not declared in superman.config.json",
+    );
   });
 
   test("gate pre-pr --affected executes G13 fresh and ignores planted cached passes", async () => {
