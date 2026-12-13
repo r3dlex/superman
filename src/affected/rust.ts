@@ -88,7 +88,7 @@ function parseCargoGraph(stdout: string): CargoGraph {
     const dir = posix.relative(metadata.workspace_root, posix.dirname(pkg.manifest_path));
     return { id: pkg.id, name: pkg.name, spec: specOf(pkg), dir, files: [] };
   });
-  const dependents = new Map<string, string[]>(metadata.resolve.nodes.map((node) => [node.id, []]));
+  const dependents = new Map<string, string[]>();
   for (const node of metadata.resolve.nodes) {
     for (const dep of node.deps) pushDependent(dependents, dep.pkg, node.id);
   }

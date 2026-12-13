@@ -13,7 +13,6 @@ import {
 import { matchesAny } from "../glob.ts";
 import { expandChangedPaths, type PathTouch, repositoryFiles, tagSuffix } from "./changedPaths.ts";
 import { projectEdgeRefusal, verifyCompilerProjects } from "./compilerProjects.ts";
-import { walkDependents } from "./dependents.ts";
 import { createElixirProvider } from "./elixir.ts";
 import { compareText } from "./forceFull.ts";
 import { createHaskellProvider } from "./haskell.ts";
@@ -262,23 +261,19 @@ function createGlobProvider(): AffectedProvider {
   };
 }
 
-type ProjectGraph =
-  | { ok: true; byId: Map<string, AffectedTypecheckProject>; reverse: Map<string, Set<string>> }
-  | { ok: false; reason: string };
+type ProjectGraph = { ok: true; reverse: Map<string, Set<string>> } | { ok: false; reason: string };
 
 type SelectedProject = { project: AffectedTypecheckProject; reasons: Set<string> };
 
 function validateProjectGraph(projects: readonly AffectedTypecheckProject[]): ProjectGraph {
-  const byId = new Map<string, AffectedTypecheckProject>();
   const reverse = new Map<string, Set<string>>();
   for (const project of projects) {
-    if (byId.has(project.id)) {
+    if (reverse.has(project.id)) {
       return { ok: false, reason: `duplicate compiler project id: ${project.id}` };
     }
     if (!project.command.length) {
       return { ok: false, reason: `compiler project ${project.id} is missing explicit typecheck argv` };
     }
-    byId.set(project.id, project);
     reverse.set(project.id, new Set<string>());
   }
   for (const project of projects) {
@@ -288,28 +283,7 @@ function validateProjectGraph(projects: readonly AffectedTypecheckProject[]): Pr
       dependents.add(project.id);
     }
   }
-  return { ok: true, byId, reverse };
-}
-
-export function propagateDependents(params: {
-  startId: string;
-  originPath: string;
-  tag: PathTouch["tag"];
-  byId: ReadonlyMap<string, AffectedTypecheckProject>;
-  reverse: ReadonlyMap<string, ReadonlySet<string>>;
-  selected: Map<string, SelectedProject>;
-}): void {
-  const { startId, originPath, tag, byId, reverse, selected } = params;
-  const suffix = tagSuffix(tag);
-  for (const [depId, chain] of walkDependents(startId, reverse, (id) => `projects:${id}`)) {
-    if (depId === startId) continue;
-    const record = selected.get(depId) ?? {
-      project: byId.get(depId) as AffectedTypecheckProject,
-      reasons: new Set<string>(),
-    };
-    record.reasons.add(`${originPath} → ${chain} (project-reference${suffix})`);
-    selected.set(depId, record);
-  }
+  return { ok: true, reverse };
 }
 
 function finalizeProjectTargets(
@@ -369,14 +343,6 @@ async function evaluateVerifiedProjects(input: AffectedProviderInput): Promise<P
       const record = selected.get(project.id) ?? { project, reasons: new Set<string>() };
       record.reasons.add(`${touch.path} → projects:${project.id} (compiler-project${tagSuffix(touch.tag)})`);
       selected.set(project.id, record);
-      propagateDependents({
-        startId: project.id,
-        originPath: touch.path,
-        tag: touch.tag,
-        byId: graph.byId,
-        reverse: graph.reverse,
-        selected,
-      });
     }
   }
   const edge = projectEdgeRefusal(
