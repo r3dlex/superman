@@ -509,6 +509,46 @@
             }
           }
         },
+        "targets": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "test": {
+                "$ref": "#/$defs/argv"
+              },
+              "typecheck": {
+                "$ref": "#/$defs/argv"
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["ordinary", "cli-process", "bootstrap-process"]
+              },
+              "runtimeAssets": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "nonImportInputs": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "sourceDependencies": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
         "ignore": {
           "type": "array",
           "description": "Explicit documentation directory ignores; blanket Markdown ignores (such as **/*.md, *.md, or /**.md) are rejected.",

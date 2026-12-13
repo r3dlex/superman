@@ -91,7 +91,7 @@ const ROOT_BUILD_PATTERNS: readonly string[] = [
 ];
 
 /** Provider configuration files that alter the whole workspace graph (spec §5.7). */
-const PROVIDER_CONFIG_PATTERNS: readonly string[] = [".moon/**", "nx.json", "turbo.json"];
+const PROVIDER_CONFIG_PATTERNS: readonly string[] = [".moon/**", "nx.json", "turbo.json", "turbo.jsonc"];
 
 /** Built-in protected policy inputs (spec §5.3, §5.7). */
 const BUILT_IN_POLICY_PATTERNS: readonly string[] = [
@@ -267,6 +267,10 @@ function isDeclaredRuntimeAsset(
     ) {
       return true;
     }
+  }
+  for (const target of Object.values(config.affected?.targets ?? {})) {
+    if (target.runtimeAssets?.length && matchesAny(target.runtimeAssets, path)) return true;
+    if (target.nonImportInputs?.length && matchesAny(target.nonImportInputs, path)) return true;
   }
   for (const link of config.affected?.links ?? []) {
     if (matchesAny(normalizePatterns([link.from]), path, { caseInsensitive: true })) return true;

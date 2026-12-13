@@ -12,9 +12,12 @@ import {
 } from "../config.ts";
 import { matchesAny } from "../glob.ts";
 import { projectEdgeRefusal, verifyCompilerProjects } from "./compilerProjects.ts";
-import { compareText, expandChangedPaths, normalizeRepoPath, type PathTouch } from "./forceFull.ts";
+import { compareText, expandChangedPaths, type PathTouch } from "./forceFull.ts";
+import { createMoonProvider } from "./moonProvider.ts";
+import { createNxProvider } from "./nxProvider.ts";
 import { createTsProvider } from "./ts.ts";
-import type { AffectedProvider, AffectedProviderInput, ChangedFile, ProviderOutput, ProviderTarget } from "./types.ts";
+import { createTurboProvider } from "./turboProvider.ts";
+import type { AffectedProvider, AffectedProviderInput, ProviderOutput, ProviderTarget } from "./types.ts";
 
 export { expandChangedPaths };
 
@@ -90,10 +93,17 @@ function getOrCreateGlobDraft(
   return draft;
 }
 
-function matchGlobRule(rule: AffectedGlobRule, touch: PathTouch, config: SupermanConfig): string | undefined {
+function matchGlobRule(
+  rule: AffectedGlobRule,
+  touch: PathTouch,
+  config: SupermanConfig,
+  skipMatchPaths?: ReadonlySet<string>,
+): string | undefined {
   const id = globTargetId(rule);
   const suffix = tagSuffix(touch.tag);
-  if (matchesAny([rule.match], touch.path)) return `${touch.path} → ${id} (glob: ${rule.match}${suffix})`;
+  if (!skipMatchPaths?.has(touch.path) && matchesAny([rule.match], touch.path)) {
+    return `${touch.path} → ${id} (glob: ${rule.match}${suffix})`;
+  }
   if (rule.runtimeAssets?.length && matchesAny(rule.runtimeAssets, touch.path)) {
     return `${touch.path} → ${id} (runtime-asset${suffix})`;
   }
@@ -191,10 +201,11 @@ function applyRuleMatches(params: {
   allFiles: readonly string[];
   drafts: Map<string, TargetDraft>;
   claimed: Set<string>;
+  skipMatchPaths?: ReadonlySet<string>;
 }): void {
-  const { rule, touches, config, allFiles, drafts, claimed } = params;
+  const { rule, touches, config, allFiles, drafts, claimed, skipMatchPaths } = params;
   for (const touch of touches) {
-    const reason = matchGlobRule(rule, touch, config);
+    const reason = matchGlobRule(rule, touch, config, skipMatchPaths);
     if (!reason) continue;
     claimed.add(touch.path);
     const draft = getOrCreateGlobDraft(drafts, rule, allFiles, config);
@@ -212,7 +223,15 @@ function evaluateGlobProvider(input: AffectedProviderInput): ProviderOutput {
   const rulesById = new Map<string, AffectedGlobRule>();
   for (const rule of rules) {
     rulesById.set(globTargetId(rule), rule);
-    applyRuleMatches({ rule, touches, config, allFiles, drafts, claimed });
+    applyRuleMatches({
+      rule,
+      touches,
+      config,
+      allFiles,
+      drafts,
+      claimed,
+      skipMatchPaths: input.repo.monorepoClaimed,
+    });
   }
   applyLinks({ touches, config, allFiles, rulesById, drafts, claimed });
   return {
@@ -364,6 +383,17 @@ function appendUniqueProvider(
   added.add(provider.id);
 }
 
+const AUTO_PROVIDER_RANK: Readonly<Record<string, number>> = {
+  moon: 0,
+  nx: 1,
+  turbo: 2,
+  glob: 4,
+};
+
+function autoProviderRank(id: string): number {
+  return AUTO_PROVIDER_RANK[id] ?? 3;
+}
+
 /** Resolves active providers in deterministic order from config plus any registered adapters. */
 export function resolveProviders(
   config: SupermanConfig,
@@ -371,6 +401,9 @@ export function resolveProviders(
 ): AffectedProvider[] {
   const hasProjects = Boolean(config.affected?.typecheck.projects?.length);
   const available = new Map<string, AffectedProvider>([
+    ["moon", createMoonProvider()],
+    ["nx", createNxProvider()],
+    ["turbo", createTurboProvider()],
     ["glob", createGlobProvider()],
     ["ts", createTsProvider()],
   ]);
@@ -379,7 +412,9 @@ export function resolveProviders(
 
   const configured = config.affected?.providers ?? "auto";
   if (configured === "auto") {
-    return [...available.values()].sort((left, right) => compareText(left.id, right.id));
+    return [...available.values()].sort(
+      (left, right) => autoProviderRank(left.id) - autoProviderRank(right.id) || compareText(left.id, right.id),
+    );
   }
   const ordered: AffectedProvider[] = [];
   const added = new Set<string>();

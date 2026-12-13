@@ -12,6 +12,7 @@ import {
   collectFileForceFullTriggers,
   compareText,
   isIgnorableDocumentation,
+  normalizeRepoPath,
 } from "./forceFull.ts";
 import { collectBranchDiff, collectStagedDiff, type DiffCollection } from "./gitDiff.ts";
 import { expandChangedPaths, resolveProviders } from "./providers.ts";
@@ -28,6 +29,7 @@ import type {
   AffectedReceiptBlock,
   AffectedRuntimeIdentity,
   AffectedTarget,
+  ChangedFile,
   CriticalAcceptanceCase,
   CriticalAcceptanceRecord,
   ForceFullRecord,
@@ -40,6 +42,8 @@ import type {
 
 const FRESH_ONLY_GATES = ["G1", "G4", "G6", "G7", "G8", "G9", "G11", "G12", "critical-acceptance"];
 const COMPLETE_SCOPE_GATES = ["G5", "G2-coverage"];
+const MONOREPO_PROVIDER_IDS = new Set(["moon", "nx", "turbo"]);
+const DOWNSTREAM_OF_MONOREPO_IDS = new Set(["projects", "ts", "elixir", "rust", "csharp", "python", "haskell"]);
 const DEFAULT_SAFETY_LEDGER: SafetyLedgerSummary = {
   state: "on",
   selectionMissRate: 0,
@@ -81,6 +85,7 @@ type ProviderRunResult = {
   summary: AffectedProviderSummary;
   targets: TargetContribution[];
   claimed: string[];
+  rootClaimed?: string[];
   verifiedTypecheckClaimed: string[];
   typecheckUnavailableReason?: string;
   triggers: ForceFullTrigger[];
@@ -131,13 +136,14 @@ function buildCriticalAcceptance(
 function buildProviderFailure(id: string, version: string, error: unknown): ProviderRunResult {
   const raw = error instanceof Error ? error.message : String(error);
   const message = raw.trim() || "unknown provider error";
+  const reason = message.startsWith("provider-missing:") ? message : `provider ${id} failed: ${message}`;
   return {
     summary: { id, version, precision: "project", confidence: "heuristic", status: "error", error: message },
     targets: [],
     claimed: [],
     verifiedTypecheckClaimed: [],
-    typecheckUnavailableReason: `provider ${id} failed: ${message}`,
-    triggers: [{ group: "provider-error", provider: id, reason: `provider ${id} failed: ${message}` }],
+    typecheckUnavailableReason: reason,
+    triggers: [{ group: "provider-error", provider: id, reason }],
   };
 }
 
@@ -146,6 +152,7 @@ function resolveProviderTypecheck(
   output: {
     targets: ProviderTarget[];
     claimed: string[];
+    rootClaimed?: string[];
     typecheckGraph: { status: "verified" | "unavailable" | "not-applicable"; reason: string };
   },
 ): { verifiedTypecheckClaimed: string[]; typecheckUnavailableReason?: string } {
@@ -176,7 +183,8 @@ function resolveProviderTypecheck(
         : {}),
     };
   }
-  return { verifiedTypecheckClaimed: output.claimed.filter((file) => coveredFiles.has(file)) };
+  const typecheckScope = output.rootClaimed ?? output.claimed;
+  return { verifiedTypecheckClaimed: typecheckScope.filter((file) => coveredFiles.has(file)) };
 }
 
 async function runSingleProvider(
@@ -207,6 +215,7 @@ async function runSingleProvider(
       summary: { id: provider.id, version, precision: output.precision, confidence: output.confidence, status: "ok" },
       targets,
       claimed: output.claimed,
+      rootClaimed: output.rootClaimed,
       verifiedTypecheckClaimed: tc.verifiedTypecheckClaimed,
       typecheckUnavailableReason: tc.typecheckUnavailableReason,
       triggers,
@@ -439,16 +448,24 @@ function aggregateProviderRuns(runs: readonly ProviderRunResult[]): {
 } {
   const claimed = new Set<string>();
   const verifiedTypecheckClaimed = new Set<string>();
+  const blockedTypecheckFiles = new Set<string>();
   const unavailableReasons: string[] = [];
   const triggers: ForceFullTrigger[] = [];
   const contributions: TargetContribution[] = [];
   for (const run of runs) {
     for (const file of run.claimed) claimed.add(file);
-    for (const file of run.verifiedTypecheckClaimed) verifiedTypecheckClaimed.add(file);
+    const verifiedSet = new Set(run.verifiedTypecheckClaimed);
+    for (const file of verifiedSet) verifiedTypecheckClaimed.add(file);
+    if (MONOREPO_PROVIDER_IDS.has(run.summary.id)) {
+      for (const file of run.rootClaimed ?? run.claimed) {
+        if (!verifiedSet.has(file)) blockedTypecheckFiles.add(file);
+      }
+    }
     if (run.typecheckUnavailableReason) unavailableReasons.push(run.typecheckUnavailableReason);
     triggers.push(...run.triggers);
     contributions.push(...run.targets);
   }
+  for (const file of blockedTypecheckFiles) verifiedTypecheckClaimed.delete(file);
   return { claimed, verifiedTypecheckClaimed, unavailableReasons, triggers, contributions };
 }
 
@@ -537,6 +554,53 @@ function assembleAffectedReceipt(params: {
   };
 }
 
+function isFullyClaimed(entry: ChangedFile, claimed: ReadonlySet<string>): boolean {
+  const currentClaimed = claimed.has(normalizeRepoPath(entry.path));
+  const oldClaimed = !entry.oldPath || claimed.has(normalizeRepoPath(entry.oldPath));
+  return currentClaimed && oldClaimed;
+}
+
+async function runProvidersInPrecedenceOrder(
+  candidates: readonly AffectedProvider[],
+  diff: DiffCollection,
+  repo: RepoContext,
+): Promise<ProviderRunResult[]> {
+  const monorepoCandidates = candidates.filter((provider) => MONOREPO_PROVIDER_IDS.has(provider.id));
+  const otherCandidates = candidates.filter((provider) => !MONOREPO_PROVIDER_IDS.has(provider.id));
+
+  const monorepoRuns: ProviderRunResult[] = [];
+  const monorepoClaimed = new Set<string>();
+  for (const provider of monorepoCandidates) {
+    let activeDiff = diff;
+    if (monorepoClaimed.size > 0) {
+      const remaining = diff.changedFiles.filter((entry) => !isFullyClaimed(entry, monorepoClaimed));
+      if (remaining.length === 0) continue;
+      activeDiff = { ...diff, changedFiles: remaining };
+    }
+    const run = await runSingleProvider(provider, activeDiff, repo);
+    if (!run) continue;
+    monorepoRuns.push(run);
+    for (const file of run.rootClaimed ?? run.claimed) monorepoClaimed.add(file);
+  }
+
+  const remainingChanged = diff.changedFiles.filter((entry) => !isFullyClaimed(entry, monorepoClaimed));
+  const otherRepo: RepoContext = { ...repo, monorepoClaimed };
+
+  const otherRuns = (
+    await Promise.all(
+      otherCandidates.map((provider) => {
+        if (DOWNSTREAM_OF_MONOREPO_IDS.has(provider.id) && monorepoClaimed.size > 0) {
+          if (remainingChanged.length === 0) return Promise.resolve(undefined);
+          return runSingleProvider(provider, { ...diff, changedFiles: remainingChanged }, otherRepo);
+        }
+        return runSingleProvider(provider, diff, otherRepo);
+      }),
+    )
+  ).filter((entry): entry is ProviderRunResult => entry !== undefined);
+
+  return [...monorepoRuns, ...otherRuns].sort((left, right) => compareText(left.summary.id, right.summary.id));
+}
+
 /** Pure change-model evaluator given resolved Git diff, config, and providers. */
 export async function evaluateChangeModel(options: EvaluateChangeModelOptions): Promise<AffectedReceiptBlock> {
   const safetyLedger: SafetyLedgerSummary = {
@@ -566,9 +630,7 @@ export async function evaluateChangeModel(options: EvaluateChangeModelOptions): 
     readBlob: options.diff.readBlob,
   };
   const candidates = resolveProviders(options.config, options.providers);
-  const runs = (await Promise.all(candidates.map((p) => runSingleProvider(p, options.diff, repo))))
-    .filter((entry): entry is ProviderRunResult => entry !== undefined)
-    .sort((left, right) => compareText(left.summary.id, right.summary.id));
+  const runs = await runProvidersInPrecedenceOrder(candidates, options.diff, repo);
   return assembleAffectedReceipt({ options, runs, runtimeIdentity, criticalAcceptance, safetyLedger });
 }
 

@@ -48,6 +48,8 @@ export type ProviderTarget = {
 export type ProviderOutput = {
   targets: ProviderTarget[];
   claimed: string[];
+  /** Paths owned strictly under a project/package root (used for downstream precedence and verified compiler scope). */
+  rootClaimed?: string[];
   precision: ProviderPrecision;
   confidence: ProviderConfidence;
   typecheckGraph: TypecheckGraphStatus;
@@ -65,6 +67,7 @@ export type RepoContext = {
   staged?: boolean;
   host?: ExecHost;
   env?: Record<string, string | undefined>;
+  monorepoClaimed?: ReadonlySet<string>;
   readBlob: (revision: string, path: string) => Promise<string | undefined>;
 };
 
