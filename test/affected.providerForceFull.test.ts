@@ -3,8 +3,7 @@ import { evaluateChangeModel } from "../src/affected/model.ts";
 import type { AffectedProvider, ProviderOutput } from "../src/affected/types.ts";
 import { affectedTestConfig, inMemoryDiff } from "./support/affectedEnv.ts";
 
-/** A provider that owns and tests every changed file, reporting the given force-full triggers and tool version. */
-function zetaProvider(reported: Pick<ProviderOutput, "forceFullTriggers" | "toolVersion">): AffectedProvider {
+function providerReporting(reported: Pick<ProviderOutput, "forceFullTriggers" | "toolVersion">): AffectedProvider {
   return {
     id: "zeta",
     version: "1.0.0",
@@ -32,7 +31,7 @@ describe("a provider's own force-full trigger forces full selection (ProviderOut
       config: affectedTestConfig(),
       diff: inMemoryDiff([{ path: "src/gen/schema.ts", status: "M" }], ["src/gen/schema.ts"]),
       providers: [
-        zetaProvider({
+        providerReporting({
           forceFullTriggers: [
             { reason: "zeta cannot see the inputs of src/gen/schema.ts", file: "src/gen/schema.ts" },
             { reason: "zeta workspace declares a code generator" },
@@ -73,7 +72,7 @@ describe("a provider's tool version is its receipt version (ProviderOutput.toolV
         root: "/repo",
         config: affectedTestConfig(),
         diff: inMemoryDiff([{ path: "src/zeta.ts", status: "M" }], ["src/zeta.ts"]),
-        providers: [zetaProvider(reported)],
+        providers: [providerReporting(reported)],
       });
       expect(model.mode).toBe("affected");
       return model.providers.map((summary) => [summary.id, summary.status, summary.version]);

@@ -25,16 +25,13 @@ import { CARGO_VERSION, CARGO_VERSION_MISSING_TOOLCHAIN } from "./fixtures/cargo
 import { affectedTestConfig, cleanAffectedEnv, inMemoryDiff } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
 
-/** The configured full gates of a Rust workspace: every member, and every target for the check. */
 const CARGO_GATES = {
   test: ["cargo", "test", "--workspace"],
   typecheck: ["cargo", "check", "--workspace", "--all-targets"],
 };
 
-/** The provider version the receipt records: the recorded `cargo --version` line. */
 const CARGO_VERSION_TEXT = "cargo 1.100.1 (3acc79c0c 2026-11-05) (Homebrew)";
 
-/** The tracked files of the recorded workspace (test/fixtures/cargoMetadata.ts). */
 const WORKSPACE_FILES = [
   "Cargo.lock",
   "Cargo.toml",
@@ -53,14 +50,6 @@ const WORKSPACE_FILES = [
   "examples/demo.rs",
 ];
 
-/**
- * A fixture root holding a root `Cargo.toml`, with a fake `cargo` first on
- * PATH. Like the real tool, the fake refuses to run outside a directory with a
- * `Cargo.toml`; it answers exactly `cargo metadata --format-version 1 --locked` with
- * the recorded output, its workspace root rewritten to the fixture root, and
- * refuses any other argv. `cargo --version` needs no manifest: it replays the
- * recorded probe anywhere.
- */
 function fakeCargoWorkspace(
   recorded: string,
   probe: { code: number; stdout: string; stderr: string } = CARGO_VERSION,
@@ -93,19 +82,11 @@ function fakeCargoWorkspace(
 
 type WorkspaceOptions = {
   files?: readonly string[];
-  /** Blob contents by path; every other tracked file reads as empty. */
   sources?: Readonly<Record<string, string>>;
-  /** Paths whose blob cannot be read. */
   unreadable?: readonly string[];
-  /** A pre-commit diff of the index, as collectStagedDiff reports it. */
   staged?: boolean;
 };
 
-/**
- * An in-memory diff over the fixture files. Like Git, readBlob answers only
- * for the snapshot under test: the head commit, or for a staged diff the index,
- * whose blobs `git show :<path>` reads with the empty revision.
- */
 function workspaceDiff(changedFiles: ChangedFile[], options: WorkspaceOptions = {}): DiffCollection {
   const diff = inMemoryDiff(changedFiles, options.files ?? WORKSPACE_FILES);
   const head = options.staged ? "STAGED" : diff.head;
@@ -142,7 +123,6 @@ async function affectedFor(
   });
 }
 
-/** The recorded metadata with one resolve edge removed: spec §16's "miss" fixture. */
 function withoutEdge(recorded: string, dependent: string, dependency: string): string {
   const metadata = JSON.parse(recorded) as {
     packages: { id: string; name: string }[];
@@ -156,10 +136,6 @@ function withoutEdge(recorded: string, dependent: string, dependency: string): s
   return JSON.stringify(metadata);
 }
 
-/**
- * A derived negative case, not a recording: the recorded metadata with one
- * edit, the named packages' `source` set to a registry other than crates.io.
- */
 function fromOtherRegistry(recorded: string, names: readonly string[]): string {
   const metadata = JSON.parse(recorded) as { packages: { name: string; source: string | null }[] };
   for (const pkg of metadata.packages.filter((entry) => names.includes(entry.name))) {
@@ -172,14 +148,12 @@ function testSelection(model: AffectedReceiptBlock): Record<string, string[] | u
   return Object.fromEntries(model.targets.map((target) => [target.id, target.commands.test]));
 }
 
-/** A clean core change narrows to core and its reverse dependents api and cli. */
 function expectCoreClosure(model: AffectedReceiptBlock): void {
   expect(model.mode).toBe("affected");
   expect(model.forceFull).toBeNull();
   expect(model.targets.map((target) => target.id)).toEqual(["rust:api", "rust:cli", "rust:core"]);
 }
 
-/** A provider error selects nothing itself and forces full selection, its first trigger naming the failure. */
 function expectProviderError(model: AffectedReceiptBlock, failure: string): void {
   expect(model.mode).toBe("full");
   expect(model.targets).toEqual([]);
@@ -400,7 +374,6 @@ describe("rust provider: complete-crate typecheck from the same package graph (A
     expect(model.typecheckFallback).toBeNull();
   });
 
-  // Cargo still reads the legacy extension-less .cargo/config when no config.toml exists.
   test.each([".cargo/config.toml", ".cargo/config"])(
     "a %s change is cargo configuration ambiguity: full selection and the configured full typecheck",
     async (config) => {
@@ -658,8 +631,6 @@ describe("rust provider: missing graph evidence forces all required targets (AC 
   });
 });
 
-/** The tracked files of a recorded workspace whose members are crates/<name> with a src/lib.rs. */
-/** The change narrows: no force-full trigger, and exactly these targets selected. */
 function expectNarrowedTo(model: AffectedReceiptBlock, ids: readonly string[]): void {
   expect(model.mode).toBe("affected");
   expect(model.forceFull).toBeNull();

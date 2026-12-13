@@ -45,7 +45,6 @@ export type ProviderTarget = {
   nonImportInputs?: string[];
 };
 
-/** A force-full trigger as a provider reports it; the model adds the group and the provider id. */
 export type ProviderForceFullTrigger = Pick<ForceFullTrigger, "reason" | "file">;
 
 export type ProviderOutput = {
@@ -60,9 +59,7 @@ export type ProviderOutput = {
   conservativeCoverage?: boolean;
   /** Explicit reasons forcing full required-target selection when impact closure is unproved. */
   forceFullReasons?: string[];
-  /** Force-full triggers: inputs the provider cannot map, each forcing full selection (spec §5.7). */
   forceFullTriggers?: ProviderForceFullTrigger[];
-  /** The real tool version the adapter ran (spec §5.7); the receipt records it as the provider's version. */
   toolVersion?: string;
 };
 

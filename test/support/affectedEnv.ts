@@ -58,8 +58,7 @@ export function gitIn(cwd: string, ...args: string[]): string {
   }).trim();
 }
 
-/** The app identity a scratch affected config is templated from. */
-const TEMPLATE_IDENTITY = {
+const TEMPLATE_APP_IDENTITY = {
   appId: 42,
   appSlug: "acme-agent",
   approver: "octo",
@@ -67,13 +66,8 @@ const TEMPLATE_IDENTITY = {
   requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates", app: "github-actions" }],
 };
 
-/**
- * A templated config whose affected block is enabled with auto providers, the
- * verified-projects typecheck and the docs/.scratch ignore list; `overrides`
- * replaces any of those keys.
- */
 export function affectedTestConfig(overrides: Record<string, unknown> = {}): SupermanConfig {
-  const config = JSON.parse(configTemplate(TEMPLATE_IDENTITY)) as Record<string, unknown>;
+  const config = JSON.parse(configTemplate(TEMPLATE_APP_IDENTITY)) as Record<string, unknown>;
   const affected = {
     enabled: true,
     providers: "auto",
@@ -87,7 +81,6 @@ export function affectedTestConfig(overrides: Record<string, unknown> = {}): Sup
   return { ...config, affected: { ...affected, ...overrides } } as unknown as SupermanConfig;
 }
 
-/** A branch diff held in memory: every listed file exists on both sides, and no blob is readable. */
 export function inMemoryDiff(changedFiles: ChangedFile[], files: readonly string[]): DiffCollection {
   const head = "2".repeat(40);
   return {
