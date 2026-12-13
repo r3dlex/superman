@@ -53,7 +53,7 @@ export function createGateRepo(
     "#!/bin/sh",
     'case " $* " in',
     `  *" vitest "*) printf '%s\\n' '${VITEST_PASS}' ;;`,
-    '  *" jscpd --version "*) echo "jscpd 5.4.2" ;;',
+    '  *" jscpd --version "*) echo "jscpd 5.4.3" ;;',
     '  *" jscpd "*) out=""; prev=""',
     '    for arg in "$@"; do if [ "$prev" = "--output" ]; then out="$arg"; fi; prev="$arg"; done',
     '    sed "s|@ROOT@|$PWD|g" "$(dirname "$0")/jscpd-report.json" > "$out/jscpd-report.json" ;;',

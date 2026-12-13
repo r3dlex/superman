@@ -6,6 +6,7 @@ import { afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
 import { isLinkedWorktree } from "../src/git.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
+import { DENO_VERSION } from "../src/templates/runtime.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
@@ -60,7 +61,7 @@ async function init(cwd: string, args: string[] = [], record?: string[]) {
 }
 
 function profile(): Record<string, unknown> {
-  const tools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: "2.9.8" };
+  const tools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: DENO_VERSION };
   const base = {
     check: "",
     os: "linux",
@@ -286,7 +287,7 @@ test("init writes every reviewed surface byte-stably", async () => {
   expect(git(cwd, "config", "--local", "--get", "core.hooksPath")).toBe(".superman/hooks");
   expect(readFileSync(join(cwd, "lefthook.yml"), "utf8")).toBe(
     [
-      "min_version: 2.2.2",
+      "min_version: 2.3.2",
       "no_auto_install: true",
       "assert_lefthook_installed: true",
       "pre-commit:",
@@ -302,7 +303,7 @@ test("init writes every reviewed surface byte-stably", async () => {
   expect(hook).toContain('"hook", "pre-commit"');
   expect(hook).not.toMatch(/lefthook\s+install|--reset-hooks-path|\{staged_files\}|\{all_files\}|sh -c/u);
   expect(JSON.parse(readFileSync(join(cwd, ".superman/runtime.json"), "utf8"))).toMatchObject({
-    deno: { version: "2.9.8", channel: "stable" },
+    deno: { version: DENO_VERSION, channel: "stable" },
   });
   const agents = readFileSync(join(cwd, "AGENTS.md"), "utf8");
   expect(agents).toContain("<!-- superman:start -->");

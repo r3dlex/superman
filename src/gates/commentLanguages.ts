@@ -1,13 +1,5 @@
 export type CommentLanguageName =
-  | "typescript"
-  | "javascript"
-  | "yaml"
-  | "json"
-  | "elixir"
-  | "python"
-  | "csharp"
-  | "rust"
-  | "haskell";
+  "typescript" | "javascript" | "yaml" | "json" | "elixir" | "python" | "csharp" | "rust" | "haskell";
 
 type CommentLanguageDefinition = {
   name: CommentLanguageName;

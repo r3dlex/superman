@@ -178,12 +178,12 @@ function createRepoFixture(
         files: Object.keys(overlayFiles).length ? overlayFiles : { "skills/ship/SKILL.md": sha256("ship-canonical\n") },
       },
       tools: {
-        deno: "2.9.8",
+        deno: "2.9.9",
         node: "26",
-        pnpm: "12.16.1",
-        archgate: "0.61.0",
-        biome: "2.6.4",
-        trivy: "0.76.1",
+        pnpm: "12.29.0",
+        archgate: "0.63.0",
+        biome: "2.6.11",
+        trivy: "0.77.0",
       },
     });
   }
@@ -370,7 +370,7 @@ test("skills sync writes deterministic Claude settings without undocumented skil
     false,
   );
   expect(lock.overlay.files["skills/ship/SKILL.md"]).toBe(sha256(shipBefore));
-  expect(lock.tools.deno).toBe("2.9.8");
+  expect(lock.tools.deno).toBe("2.9.9");
 
   utimesSync(settingsPath, 1_000_000, 1_000_000);
   const second = await run(["skills", "sync"], { cwd: root, host: fake.host, env: { PATH: "/bin" } });
@@ -599,7 +599,7 @@ test("skills lock --pocock <sha> rejects non-40-hex SHAs and bumps config, catal
     files: expectedPocockLockFiles(nextUpstream),
   });
   expect(lock.overlay).toMatchObject({ version: "0.1.0", files: { "skills/ship/SKILL.md": sha256(shipBefore) } });
-  expect((lock.tools as Record<string, string>).deno).toBe("2.9.8");
+  expect((lock.tools as Record<string, string>).deno).toBe("2.9.9");
   expect((await run(["skills", "verify", "--ci"], { cwd: root, host: fake.host, env: { PATH: "/bin" } })).code).toBe(0);
 
   // Locking also replaces a non-object pocock.source cleanly.
@@ -638,7 +638,7 @@ test("skills refuses implement-spec in config and preserves adopter overlay hash
   };
   expect(lock.overlay.version).toBe("0.1.0");
   expect(lock.overlay.files).toEqual({ "skills/ship/SKILL.md": sha256("ship-canonical\n") });
-  expect(lock.tools.deno).toBe("2.9.8");
+  expect(lock.tools.deno).toBe("2.9.9");
 
   const verified = await run(["skills", "verify", "--ci"], { cwd: adopter.root, host, env: { PATH: "/bin" } });
   expect(verified.code, verified.stderr).toBe(0);

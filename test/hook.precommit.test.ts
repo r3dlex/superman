@@ -76,7 +76,7 @@ import { execFileSync } from "node:child_process";
 const args = process.argv.slice(2);
 const staged = execFileSync("git", ["diff", "--cached", "--name-only", "-z"], { encoding: "utf8" }).split("\\0").filter(Boolean);
 appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ argv: args, env: process.env, cwd: process.cwd(), staged }) + "\\n");
-if (args[0] === "version") { process.stdout.write("2.2.2\\n"); process.exit(0); }
+if (args[0] === "version") { process.stdout.write("2.3.2\\n"); process.exit(0); }
 if (args[0] === "dump") { process.stdout.write(${JSON.stringify(dump)}); process.exit(0); }
 if (args[0] === "run") {
   const startedAt = new Date().toISOString();
@@ -168,7 +168,7 @@ function fastFixture(options: FastFixtureOptions = {}): {
   mkdirSync(join(directory, ".git"), { recursive: true });
   writeHookFixtureFiles(directory, { wrapper: options.wrapper });
   const dump = options.dumpText ?? JSON.stringify(options.dump ?? lefthookEffective());
-  const version = options.version ?? "2.2.2";
+  const version = options.version ?? "2.3.2";
   const recorded: { argv: string[] }[] = [];
   const { host } = responderHost(
     [
@@ -219,7 +219,7 @@ function fastFixture(options: FastFixtureOptions = {}): {
     receiptDir,
     recorded,
     run(runOptions = {}) {
-      const runtime = runOptions.runtime === null ? undefined : (runOptions.runtime ?? { denoVersion: "2.9.8" });
+      const runtime = runOptions.runtime === null ? undefined : (runOptions.runtime ?? { denoVersion: "2.9.9" });
       return hookPreCommit(directory, runOptions.args ?? [], {
         host,
         ...(runtime ? { runtime } : {}),
@@ -248,7 +248,7 @@ function hookWith(
 ) {
   return hookPreCommit(cwd, [], {
     host: nodeHost(),
-    runtime: { denoVersion: "2.9.8" },
+    runtime: { denoVersion: "2.9.9" },
     env: { ...process.env, ...options.env },
     ...(options.now ? { now: options.now } : {}),
     ...(options.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
@@ -265,7 +265,7 @@ function receiptlessHost(cwd: string): ExecHost {
     [
       [matchCall("git", (args) => args[0] === "rev-parse" && args[1] === "--show-toplevel"), { stdout: `${cwd}\n` }],
       [matchCall("git", (args) => args.includes("superman/receipts")), { status: 1 }],
-      [matchCall("lefthook", (args) => args[0] === "version"), { stdout: "2.2.2\n" }],
+      [matchCall("lefthook", (args) => args[0] === "version"), { stdout: "2.3.2\n" }],
       [matchCall("lefthook", (args) => args[0] === "dump"), { stdout: JSON.stringify(lefthookEffective()) }],
       [matchCall("lefthook", (args) => args[0] === "run"), { stdout: "lefthook output\n" }],
     ],
@@ -319,7 +319,7 @@ test("a wrong or missing Lefthook fails closed before the run", async () => {
   const wrong = fastFixture({ version: "2.2.1" });
   const wrongResult = await wrong.run();
   expect(wrongResult.code).toBe(2);
-  expect(wrongResult.stderr).toContain("Lefthook 2.2.1 is not the reviewed 2.2.2");
+  expect(wrongResult.stderr).toContain("Lefthook 2.2.1 is not the reviewed 2.3.2");
   expect(wrong.recorded.some((call) => call.argv[0] === "run")).toBe(false);
 
   const missing = fastFixture({ versionMissing: true });
@@ -412,7 +412,7 @@ test("the actual Deno version must be the reviewed version", async () => {
   const fix = fastFixture();
   const result = await fix.run({ runtime: { denoVersion: "2.9.7" } });
   expect(result.code).toBe(2);
-  expect(result.stderr).toContain("actual runtime 2.9.7 is not the reviewed 2.9.8");
+  expect(result.stderr).toContain("actual runtime 2.9.7 is not the reviewed 2.9.9");
   expect(fix.recorded.some((call) => call.argv[0] === "run")).toBe(false);
 });
 
@@ -435,7 +435,7 @@ test("a hostile parent config, HOME and PATH do not substitute the reviewed prof
   const { cwd, calls: callsPath } = fixture({ parent });
   const result = await hookPreCommit(cwd, [], {
     host: nodeHost(),
-    runtime: { denoVersion: "2.9.8" },
+    runtime: { denoVersion: "2.9.9" },
     env: { ...process.env, HOME: home, PATH: `${join(parent, "node_modules", ".bin")}:${process.env.PATH ?? ""}` },
   });
   expect(result.code, result.stdout + result.stderr).toBe(0);
@@ -804,7 +804,7 @@ test("an overflowing Lefthook run keeps its spawn error", async () => {
     cwd,
     `#!/usr/bin/env node
 const args = process.argv.slice(2);
-if (args[0] === "version") { process.stdout.write("2.2.2\\n"); process.exit(0); }
+if (args[0] === "version") { process.stdout.write("2.3.2\\n"); process.exit(0); }
 if (args[0] === "dump") { process.stdout.write(${JSON.stringify(JSON.stringify(lefthookEffective()))}); process.exit(0); }
 process.stdout.write("x".repeat(600));
 process.exit(0);
@@ -819,7 +819,7 @@ test("a receipt directory Git cannot resolve is a tool error", async () => {
   const { cwd } = fastFixture();
   const result = await hookPreCommit(cwd, [], {
     host: receiptlessHost(cwd),
-    runtime: { denoVersion: "2.9.8" },
+    runtime: { denoVersion: "2.9.9" },
     env: { ...process.env },
   });
   expect(result.code).toBe(2);
@@ -858,10 +858,10 @@ test("a gate receipt with an out-of-range exit code fails hook receipt schema va
   expect(result.stderr).toContain("the receipt is not schema-valid: /supermanExit");
 });
 
-test("the adapter accepts real Lefthook 2.2.2 dump output that omits stage_fixed: false", async () => {
+test("the adapter accepts real Lefthook 2.3.2 dump output that omits stage_fixed: false", async () => {
   const realDump = {
     assert_lefthook_installed: true,
-    min_version: "2.2.2",
+    min_version: "2.3.2",
     no_auto_install: true,
     "pre-commit": {
       commands: {
@@ -882,7 +882,7 @@ test("the adapter accepts real Lefthook 2.2.2 dump output that omits stage_fixed
 test("the adapter accepts an explicit stage_fixed: false effective dump", async () => {
   const explicitDump = {
     assert_lefthook_installed: true,
-    min_version: "2.2.2",
+    min_version: "2.3.2",
     no_auto_install: true,
     "pre-commit": {
       commands: {
@@ -906,7 +906,7 @@ test.each<[string, Record<string, unknown>]>([
     "stage_fixed: true",
     {
       assert_lefthook_installed: true,
-      min_version: "2.2.2",
+      min_version: "2.3.2",
       no_auto_install: true,
       "pre-commit": { commands: { superman: { run: "superman gate pre-commit", stage_fixed: true } } },
     },
@@ -915,7 +915,7 @@ test.each<[string, Record<string, unknown>]>([
     "non-boolean stage_fixed",
     {
       assert_lefthook_installed: true,
-      min_version: "2.2.2",
+      min_version: "2.3.2",
       no_auto_install: true,
       "pre-commit": { commands: { superman: { run: "superman gate pre-commit", stage_fixed: "false" } } },
     },
@@ -924,7 +924,7 @@ test.each<[string, Record<string, unknown>]>([
     "extra field on superman command",
     {
       assert_lefthook_installed: true,
-      min_version: "2.2.2",
+      min_version: "2.3.2",
       no_auto_install: true,
       "pre-commit": { commands: { superman: { run: "superman gate pre-commit", glob: "*.ts" } } },
     },
@@ -933,7 +933,7 @@ test.each<[string, Record<string, unknown>]>([
     "extra command alongside omitted stage_fixed",
     {
       assert_lefthook_installed: true,
-      min_version: "2.2.2",
+      min_version: "2.3.2",
       no_auto_install: true,
       "pre-commit": {
         commands: {
@@ -947,7 +947,7 @@ test.each<[string, Record<string, unknown>]>([
     "wrong run command",
     {
       assert_lefthook_installed: true,
-      min_version: "2.2.2",
+      min_version: "2.3.2",
       no_auto_install: true,
       "pre-commit": { commands: { superman: { run: "superman gate pre-commit --all" } } },
     },
@@ -956,7 +956,7 @@ test.each<[string, Record<string, unknown>]>([
     "no_auto_install: false",
     {
       assert_lefthook_installed: true,
-      min_version: "2.2.2",
+      min_version: "2.3.2",
       no_auto_install: false,
       "pre-commit": { commands: { superman: { run: "superman gate pre-commit" } } },
     },
@@ -965,7 +965,7 @@ test.each<[string, Record<string, unknown>]>([
     "assert_lefthook_installed: false",
     {
       assert_lefthook_installed: false,
-      min_version: "2.2.2",
+      min_version: "2.3.2",
       no_auto_install: true,
       "pre-commit": { commands: { superman: { run: "superman gate pre-commit" } } },
     },
@@ -974,14 +974,14 @@ test.each<[string, Record<string, unknown>]>([
     "missing no_auto_install",
     {
       assert_lefthook_installed: true,
-      min_version: "2.2.2",
+      min_version: "2.3.2",
       "pre-commit": { commands: { superman: { run: "superman gate pre-commit" } } },
     },
   ],
   [
     "missing assert_lefthook_installed",
     {
-      min_version: "2.2.2",
+      min_version: "2.3.2",
       no_auto_install: true,
       "pre-commit": { commands: { superman: { run: "superman gate pre-commit" } } },
     },
@@ -990,7 +990,7 @@ test.each<[string, Record<string, unknown>]>([
     "extra top-level field",
     {
       assert_lefthook_installed: true,
-      min_version: "2.2.2",
+      min_version: "2.3.2",
       no_auto_install: true,
       extends: ["other.yml"],
       "pre-commit": { commands: { superman: { run: "superman gate pre-commit" } } },

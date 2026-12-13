@@ -22,6 +22,7 @@ import { computeScope } from "../src/gates/scope.ts";
 import { buildFixtureReleaseArchive, isAllowlistedReleasePath } from "../src/release-tree.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
+import { DENO_VERSION } from "../src/templates/runtime.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
@@ -102,7 +103,7 @@ function createFakeCodegraphBinary(dir: string, options: { mode: "healthy" | "ha
 function createProfile(): string {
   const dir = mkdtempSync(join(tmpdir(), "superman-smoke-profile-"));
   directories.push(dir);
-  const tools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: "2.9.8" };
+  const tools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: DENO_VERSION };
   const platform = (id: string, os: string, arch: string, labels: string[]) => ({
     id,
     check: `gates (${id})`,

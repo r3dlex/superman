@@ -31,12 +31,10 @@ export type ExternalCommentSourceRequest = {
 type RawSourceComment = { line: number; column: number; text: string };
 
 export type ExternalCommentSourceOutcome =
-  | { ok: true; files: { path: string; content: string; comments: RawSourceComment[] }[] }
-  | CommentSourceFailure;
+  { ok: true; files: { path: string; content: string; comments: RawSourceComment[] }[] } | CommentSourceFailure;
 
 export type ParsedCommentSource =
-  | { ok: true; result: { files: string[]; comments: SourceComment[] } }
-  | CommentSourceFailure;
+  { ok: true; result: { files: string[]; comments: SourceComment[] } } | CommentSourceFailure;
 
 const SOURCE_VERSION = 1;
 const SOURCE_TIMEOUT_MS = 120_000;

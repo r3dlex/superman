@@ -118,7 +118,7 @@ export function validateJscpdConfig(
   return { ok: errors.length === 0, errors };
 }
 
-/** Matches jscpd 5.4.2's slash-comment scan for forbidden source-level jscpd ignore directives. */
+/** Matches jscpd 5.4.3's slash-comment scan for forbidden source-level jscpd ignore directives. */
 export function detectSourceIgnoreRange(source: string): boolean {
   for (const [comment] of source.matchAll(/\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/gu)) {
     if (comment.includes("jscpd:ignore-start") || comment.includes("jscpd:ignore-end")) return true;

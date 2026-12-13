@@ -246,14 +246,14 @@ test("lockTemplate includes deno and aligns with the repository lock pins", () =
       files: {},
     },
     tools: {
-      deno: "2.9.8",
-      archgate: "0.61.0",
-      tsrs: "0.20.1-ts7.1.0-beta",
-      biome: "2.6.4",
-      trivy: "0.76.1",
-      lefthook: "2.2.2",
+      deno: "2.9.9",
+      archgate: "0.63.0",
+      tsrs: "7.1.0-rc.4",
+      biome: "2.6.11",
+      trivy: "0.77.0",
+      lefthook: "2.3.2",
       node: "26",
-      pnpm: "12.16.1",
+      pnpm: "12.29.0",
     },
   });
 });

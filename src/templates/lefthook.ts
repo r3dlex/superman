@@ -5,7 +5,7 @@
  * adapter's `--no-stage-fixed` flag is what disables this pin's default
  * partial-staging stash/restore.
  */
-export const LEFTHOOK_VERSION = "2.2.2";
+export const LEFTHOOK_VERSION = "2.3.2";
 const LEFTHOOK_JOB = "superman gate pre-commit";
 
 /** The first whole `x.y.z` in `lefthook version`'s output, or undefined. */
@@ -45,7 +45,7 @@ export function lefthookEffective(): Record<string, unknown> {
 
 /**
  * The effective JSON dumps accepted for the reviewed wrapper.
- * Lefthook 2.2.2 serializes `stage_fixed` with Go `omitempty`, omitting
+ * Lefthook 2.3.2 serializes `stage_fixed` with Go `omitempty`, omitting
  * `stage_fixed: false` from `lefthook dump --format json`, while explicit
  * `stage_fixed: false` is semantically identical. Any other value (including
  * `stage_fixed: true`) or any other deviation is rejected.

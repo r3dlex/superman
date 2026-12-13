@@ -4,10 +4,11 @@ import type { ExecHost } from "../src/exec.ts";
 import { type CiProfile, ciProfileErrors, ciTemplate, requiredChecks } from "../src/templates/ci.ts";
 import { isLogin } from "../src/templates/identity.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
+import { DENO_VERSION } from "../src/templates/runtime.ts";
 
 const tools: Record<string, string> = {
   ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools,
-  deno: "2.9.8",
+  deno: DENO_VERSION,
 };
 
 type Mutable = {

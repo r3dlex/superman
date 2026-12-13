@@ -323,9 +323,7 @@ function parseXrefGraphJson(stdout: string): { ok: true; graph: XrefGraph } | { 
 }
 
 type ResolvedXrefNode =
-  | { status: "ok"; repoPath: string; appName: string }
-  | { status: "ambiguous" }
-  | { status: "unresolved" };
+  { status: "ok"; repoPath: string; appName: string } | { status: "ambiguous" } | { status: "unresolved" };
 
 function isExternalXrefPath(rawPath: string): boolean {
   const normalized = normalizeRepoPath(rawPath);

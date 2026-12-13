@@ -39,16 +39,7 @@ export type AgentIdentity = { mode: "app"; app: AppIdentity } | { mode: "machine
 export type ProtectedField = { file: string; pointers: string[] };
 
 type AffectedProviderName =
-  | "moon"
-  | "nx"
-  | "turbo"
-  | "ts"
-  | "elixir"
-  | "rust"
-  | "csharp"
-  | "python"
-  | "haskell"
-  | "glob";
+  "moon" | "nx" | "turbo" | "ts" | "elixir" | "rust" | "csharp" | "python" | "haskell" | "glob";
 
 export type AffectedTargetKind = "ordinary" | "cli-process" | "bootstrap-process";
 

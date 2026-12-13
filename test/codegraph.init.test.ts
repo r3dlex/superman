@@ -16,6 +16,7 @@ import { CODEGRAPH_OPT_OUT_ENV, CODEGRAPH_PIN, inspectHostMcpConfig } from "../s
 import type { Harness } from "../src/harness.ts";
 import { readSchema, validateSchema } from "../src/schema.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
+import { DENO_VERSION } from "../src/templates/runtime.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
@@ -38,7 +39,7 @@ function createRepo(withGitignore = false): string {
 function createProfile(): string {
   const dir = mkdtempSync(join(tmpdir(), "superman-cg-profile-"));
   directories.push(dir);
-  const tools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: "2.9.8" };
+  const tools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: DENO_VERSION };
   const platform = (id: string, os: string, arch: string, labels: string[]) => ({
     id,
     check: `gates (${id})`,
