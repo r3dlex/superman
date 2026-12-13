@@ -53,7 +53,7 @@
     "deno": "2.9.8",
     "archgate": "0.61.0",
     "tsrs": "0.20.1-ts7.1.0-beta",
-    "biome": "2.6.4",
+    "biome": "2.6.10",
     "trivy": "0.76.1",
     "lefthook": "2.2.2",
     "node": "26",

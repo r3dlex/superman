@@ -62,7 +62,7 @@ function fixture(t: TestContext, adr: string, slug: string, why: string) {
       const shim = join(source, "node_modules/@biomejs/biome/bin/biome");
       const version = spawnSync(process.execPath, [shim, "--version"], { cwd: root, env, encoding: "utf8" });
       assert.equal(version.status, 0, version.stderr);
-      assert.equal(version.stdout.trim(), "Version: 2.6.4");
+      assert.equal(version.stdout.trim(), "Version: 2.6.10");
       const result = spawnSync(
         process.execPath,
         [shim, "lint", "--only=suspicious/noDebugger", "--error-on-warnings", file],

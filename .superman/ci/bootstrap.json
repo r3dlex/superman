@@ -6,7 +6,7 @@
     "archgate": "0.61.0",
     "tsrs": "0.20.1-ts7.1.0-beta",
     "typescript": "7.1.0-beta",
-    "biome": "2.6.4",
+    "biome": "2.6.10",
     "vitest": "5.0.5",
     "coverageV8": "5.0.5",
     "c8": "12.0.0",

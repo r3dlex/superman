@@ -109,7 +109,7 @@ function preCommitModel(root: string, write: (file: string, content: string) => 
         engines: { node: ">=26" },
         scripts: { lint: "biome ci", knip: "knip" },
         devDependencies: {
-          "@biomejs/biome": "2.6.4",
+          "@biomejs/biome": "2.6.10",
           knip: "6.43.0",
           vitest: "5.0.5",
           archgate: "0.61.0",
@@ -397,34 +397,219 @@ function runDeno(
   return { status: result.status, output: `${result.stdout}${result.stderr}`, receipt: readReceipt(receipt) };
 }
 
+type GateOutcome = {
+  status?: string;
+  scope?: string;
+  reason?: string;
+  kind?: string;
+  checked?: string;
+  notChecked?: string;
+  stagedTests?: string[];
+  metrics?: Record<string, unknown>;
+  evidence?: Record<string, unknown>;
+  denoCheck?: { scope?: string; modules?: string[]; entryPoints?: string[] };
+};
+
+type FixtureRepo = ReturnType<typeof fixture>;
+
 /** One gate result of a receipt. */
-function gateResult(receipt: Record<string, unknown> | undefined, gate: string) {
+function gateResult(receipt: Record<string, unknown> | undefined, gate: string): GateOutcome {
   const results = receipt?.results;
-  if (!Array.isArray(results))
-    return {} as {
-      status?: string;
-      scope?: string;
-      reason?: string;
-      kind?: string;
-      checked?: string;
-      notChecked?: string;
-      stagedTests?: string[];
-      metrics?: Record<string, unknown>;
-      evidence?: Record<string, unknown>;
-      denoCheck?: { scope?: string; modules?: string[]; entryPoints?: string[] };
-    };
-  return (results.find((result) => (result as { gate?: string }).gate === gate) ?? {}) as {
-    status?: string;
-    scope?: string;
-    reason?: string;
-    kind?: string;
-    checked?: string;
-    notChecked?: string;
-    stagedTests?: string[];
-    metrics?: Record<string, unknown>;
-    evidence?: Record<string, unknown>;
-    denoCheck?: { scope?: string; modules?: string[]; entryPoints?: string[] };
-  };
+  if (!Array.isArray(results)) return {};
+  return (results.find((result) => (result as { gate?: string }).gate === gate) ?? {}) as GateOutcome;
+}
+
+function stageBroughtTicket(repo: FixtureRepo) {
+  repo.git("switch", "--quiet", "-c", "ticket/demo-02");
+  repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
+  repo.git("add", ".scratch/demo/issues/02-fix.md");
+}
+
+function assertStagedG4Pass(observed: Observed) {
+  assert.equal(observed.status, 0, observed.output);
+  assert.deepEqual(observed.receipt?.results, [{ gate: "G4", status: "pass", sharedCheck: "G4/G8 policy preflight" }]);
+}
+
+function runPrePrStandIns(t: TestContext, repo: FixtureRepo, prepare?: () => void) {
+  const archgate = markerArchgate(repo);
+  const trivy = scanRootTrivy(repo);
+  const observed = runDeno(
+    repo,
+    ["--stage", "pre-pr"],
+    { ARCHGATE_BIN: archgate.binary, TRIVY_BIN: trivy.binary, TMPDIR: runTemporary(t) },
+    prepare,
+  );
+  return { archgate, trivy, observed };
+}
+
+function runLocalG11(t: TestContext, repo: FixtureRepo) {
+  const trivy = scanRootTrivy(repo);
+  const temporary = runTemporary(t);
+  const kept = callerStateKept(repo);
+  const observed = runDeno(repo, ["--stage", "pre-pr", "--gate", "G11"], {
+    TRIVY_BIN: trivy.binary,
+    TMPDIR: temporary,
+  });
+  return { trivy, temporary, kept, observed };
+}
+
+function switchToNightly(repo: FixtureRepo) {
+  repo.git("switch", "--quiet", "main");
+  repo.git("commit", "--quiet", "--allow-empty", "-m", "nightly candidate");
+}
+
+async function checkCiAndNightlyCheckout(t: TestContext, gate: "G1" | "G11") {
+  for (const stage of ["ci", "nightly"]) {
+    await t.test(stage, (sub) => {
+      const repo = fixture(sub);
+      if (stage === "nightly") switchToNightly(repo);
+      checkLiveCheckout(sub, repo, { stage, gate, integrityScope: "whole-tree" });
+    });
+  }
+}
+
+function checkLiveCheckout(
+  t: TestContext,
+  repo: FixtureRepo,
+  opts: { stage: string; gate: "G1" | "G11"; integrityScope: string },
+) {
+  if (opts.gate === "G11") {
+    const trivy = scanRootTrivy(repo);
+    const observed = runDeno(
+      repo,
+      ["--stage", opts.stage, "--gate", "G11"],
+      { TRIVY_BIN: trivy.binary, TMPDIR: absentTemporary(t) },
+      () => plantIgnoredFinding(repo),
+    );
+    assertCheckoutFinding(observed, {
+      gate: "G11",
+      pattern: /Trivy reported 1 HIGH\/CRITICAL finding/u,
+      roots: trivy.roots(),
+      root: repo.root,
+      integrityScope: opts.integrityScope,
+    });
+    return;
+  }
+  const archgate = markerArchgate(repo);
+  const observed = runDeno(
+    repo,
+    ["--stage", opts.stage, "--gate", "G1"],
+    { ARCHGATE_BIN: archgate.binary, TMPDIR: absentTemporary(t) },
+    () => plantIgnoredFinding(repo),
+  );
+  assertCheckoutFinding(observed, {
+    gate: "G1",
+    pattern: /planted finding in the judged tree/u,
+    roots: archgate.directories(),
+    root: repo.root,
+    integrityScope: opts.integrityScope,
+  });
+}
+
+function runStagedNoteOnly(
+  t: TestContext,
+  configure: (root: string, write: (file: string, content: string) => void) => void,
+) {
+  const repo = fixture(t, ({ root, write }) => {
+    configure(root, write);
+    write("docs/note.md", "# Reviewed note\n");
+  });
+  const observed = runDeno(repo, ["--stage", "pre-commit"], {}, () => {
+    repo.write("docs/note.md", "# Staged note\n");
+    repo.git("add", "docs/note.md");
+  });
+  assert.equal(observed.status, 0, observed.output);
+  return observed;
+}
+
+function assertCheckoutFinding(
+  observed: Observed,
+  opts: { gate: "G1" | "G11"; pattern: RegExp; roots: string[]; root: string; integrityScope: string },
+) {
+  assert.equal(observed.status, 1, observed.output);
+  assert.match(gateResult(observed.receipt, opts.gate).reason ?? "", opts.pattern);
+  assert.deepEqual([...new Set(opts.roots)], [realpathSync(opts.root)]);
+  assert.equal((observed.receipt?.inputIntegrity as { scope?: string } | undefined)?.scope, opts.integrityScope);
+}
+
+function assertG11PolicyRefusal(observed: Observed, trivy: { ran: () => boolean }, pattern: RegExp, msg: string) {
+  assert.equal(observed.status, 1, observed.output);
+  assert.equal(observed.receipt?.error, undefined, observed.output);
+  const g11 = gateResult(observed.receipt, "G11");
+  assert.equal(g11.kind, "policy-refusal", observed.output);
+  assert.match(g11.reason ?? "", pattern);
+  assert.equal(trivy.ran(), false, msg);
+}
+
+function mutatePreCommitStage(
+  root: string,
+  write: (file: string, content: string) => void,
+  mutate: (stage: Record<string, unknown>) => void,
+) {
+  const bootstrap = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
+  mutate(bootstrap.stages["pre-commit"]);
+  write(".superman/ci/bootstrap.json", `${JSON.stringify(bootstrap, null, 2)}\n`);
+}
+
+function stageTestFile(repo: FixtureRepo, content = greenStagedTest) {
+  repo.write("test/value.test.ts", content);
+  repo.git("add", "test/value.test.ts");
+}
+
+function runStagedG9(
+  t: TestContext,
+  setup?: (args: { root: string; write: (file: string, content: string) => void }) => void,
+  prepare?: (repo: FixtureRepo) => void,
+) {
+  const repo = fixture(t, ({ root, write }) => {
+    stagedG9Stage(root, write);
+    setup?.({ root, write });
+  });
+  return runDeno(repo, ["--stage", "pre-commit"], {}, () => (prepare ? prepare(repo) : stageTestFile(repo)));
+}
+
+function runStagedG9Policy(
+  t: TestContext,
+  mutate: (policy: StagedPolicy) => void,
+  extraSetup?: (write: (file: string, content: string) => void) => void,
+) {
+  const repo = fixture(t, ({ root, write }) => {
+    stagedG9Stage(root, write, mutate);
+    extraSetup?.(write);
+  });
+  return runDeno(repo, ["--stage", "pre-commit"], {}, () => stageTestFile(repo));
+}
+
+function assertStagedG9Refusal(observed: Observed, kind: string, reasonPattern: RegExp) {
+  assert.equal(observed.status, 1, observed.output);
+  const outcome = gateResult(observed.receipt, "G9");
+  assert.equal(outcome.status, "fail");
+  assert.equal(outcome.kind, kind);
+  assert.equal(outcome.scope, "staged");
+  assert.match(outcome.reason ?? "", reasonPattern);
+  assert.match(outcome.checked ?? "", /no staged test file was checked/u);
+  assert.equal(observed.receipt?.verdict, "fail");
+}
+
+function runStagedG5(
+  t: TestContext,
+  setup: ((args: { root: string; write: (file: string, content: string) => void }) => void) | undefined,
+  prepare: (repo: FixtureRepo) => void,
+) {
+  const repo = fixture(t, ({ root, write }) => {
+    stagedG5Stage(root, write);
+    setup?.({ root, write });
+  });
+  return runDeno(repo, ["--stage", "pre-commit"], {}, () => prepare(repo));
+}
+
+function assertStagedG5PolicyRefusal(observed: Observed, reasonPattern: RegExp) {
+  assert.equal(observed.status, 1, observed.output);
+  const outcome = gateResult(observed.receipt, "G5");
+  assert.equal(outcome.status, "fail");
+  assert.equal(outcome.kind, "policy-refusal");
+  assert.match(outcome.reason ?? "", reasonPattern);
+  assert.equal(observed.receipt?.verdict, "fail");
 }
 
 /**
@@ -488,15 +673,10 @@ test("the commit that brings its ticket passes the staged policy preflight", (t)
   // before HEAD holds it. The outcome it produces: the evaluator reads the
   // brought ticket from the index, and G4 passes.
   const repo = fixture(t, stagedG4Stage);
-  const observed = runDeno(repo, ["--stage", "pre-commit"], {}, () => {
-    repo.git("switch", "--quiet", "-c", "ticket/demo-02");
-    repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
-    repo.git("add", ".scratch/demo/issues/02-fix.md");
-  });
-  assert.equal(observed.status, 0, observed.output);
+  const observed = runDeno(repo, ["--stage", "pre-commit"], {}, () => stageBroughtTicket(repo));
+  assertStagedG4Pass(observed);
   assert.equal(observed.receipt?.branch, "ticket/demo-02");
   assert.equal(observed.receipt?.inputScope, "staged");
-  assert.deepEqual(observed.receipt?.results, [{ gate: "G4", status: "pass", sharedCheck: "G4/G8 policy preflight" }]);
 });
 
 test("a commit that renames its brought ticket passes the staged policy preflight", (t) => {
@@ -505,14 +685,11 @@ test("a commit that renames its brought ticket passes the staged policy prefligh
   // the staged snapshot, where only the new name exists, and G4 passes.
   const repo = fixture(t, stagedG4Stage);
   const observed = runDeno(repo, ["--stage", "pre-commit"], {}, () => {
-    repo.git("switch", "--quiet", "-c", "ticket/demo-02");
-    repo.write(".scratch/demo/issues/02-fix.md", "# 02: Fix\n\n**Kind:** behavior\n");
-    repo.git("add", ".scratch/demo/issues/02-fix.md");
+    stageBroughtTicket(repo);
     repo.git("commit", "--quiet", "-m", "bring ticket 02");
     repo.git("mv", ".scratch/demo/issues/02-fix.md", ".scratch/demo/issues/02-bugfix.md");
   });
-  assert.equal(observed.status, 0, observed.output);
-  assert.deepEqual(observed.receipt?.results, [{ gate: "G4", status: "pass", sharedCheck: "G4/G8 policy preflight" }]);
+  assertStagedG4Pass(observed);
 });
 
 test("a commit that concludes a merge of main passes the staged policy preflight", (t) => {
@@ -527,8 +704,7 @@ test("a commit that concludes a merge of main passes the staged policy preflight
       repo.write(".scratch/demo/note.md", "# Merged on main\n");
     }),
   );
-  assert.equal(observed.status, 0, observed.output);
-  assert.deepEqual(observed.receipt?.results, [{ gate: "G4", status: "pass", sharedCheck: "G4/G8 policy preflight" }]);
+  assertStagedG4Pass(observed);
 });
 
 test("the staged policy preflight still refuses the ticket's own protected-path edit in a merge", (t) => {
@@ -565,8 +741,7 @@ test("a commit that concludes a merge of another branch keeps HEAD as its first 
     repo.git("switch", "--quiet", "ticket/demo-02");
     repo.git("merge", "--quiet", "--no-ff", "--no-commit", "side");
   });
-  assert.equal(observed.status, 0, observed.output);
-  assert.deepEqual(observed.receipt?.results, [{ gate: "G4", status: "pass", sharedCheck: "G4/G8 policy preflight" }]);
+  assertStagedG4Pass(observed);
 });
 
 test("a local full run refuses a pull-request reference that names another branch", (t) => {
@@ -628,14 +803,7 @@ test("a local full run accepts a document it did not commit", (t) => {
   // outcome it produces: the evaluator binds the inputs its gates read and passes
   // input integrity, so the document refuses nothing.
   const repo = fixture(t);
-  const archgate = markerArchgate(repo);
-  const trivy = scanRootTrivy(repo);
-  const observed = runDeno(
-    repo,
-    ["--stage", "pre-pr"],
-    { ARCHGATE_BIN: archgate.binary, TRIVY_BIN: trivy.binary, TMPDIR: runTemporary(t) },
-    () => repo.write(".scratch/demo/note.md", "# An uncommitted note\n"),
-  );
+  const { observed } = runPrePrStandIns(t, repo, () => repo.write(".scratch/demo/note.md", "# An uncommitted note\n"));
   assert.deepEqual(observed.receipt?.inputIntegrity, { scope: "gate-inputs", status: "pass" }, observed.output);
   assert.doesNotMatch(observed.output, /dirty inputs/u);
 });
@@ -892,13 +1060,7 @@ test("a local G11 run whose owned snapshot fails midway fails with the cause and
   // The fixture's link to the reviewed modules: unlinking it removes the link,
   // never the modules it points at.
   unlinkSync(join(repo.root, "node_modules"));
-  const trivy = scanRootTrivy(repo);
-  const temporary = runTemporary(t);
-  const kept = callerStateKept(repo);
-  const observed = runDeno(repo, ["--stage", "pre-pr", "--gate", "G11"], {
-    TRIVY_BIN: trivy.binary,
-    TMPDIR: temporary,
-  });
+  const { trivy, temporary, kept, observed } = runLocalG11(t, repo);
   assert.equal(observed.status, 1, observed.output);
   const modules = join(realpathSync(repo.root), "node_modules");
   assert.equal(observed.receipt?.error, undefined, "the run failed as a whole instead of as G11's own result");
@@ -918,13 +1080,7 @@ test("a committed finding fails a local G11 run", (t) => {
   const repo = fixture(t, ({ write }) => {
     write(plantedFinding, "a finding the commit holds\n");
   });
-  const trivy = scanRootTrivy(repo);
-  const temporary = runTemporary(t);
-  const kept = callerStateKept(repo);
-  const observed = runDeno(repo, ["--stage", "pre-pr", "--gate", "G11"], {
-    TRIVY_BIN: trivy.binary,
-    TMPDIR: temporary,
-  });
+  const { temporary, kept, observed } = runLocalG11(t, repo);
   assert.equal(observed.status, 1, observed.output);
   assert.match(gateResult(observed.receipt, "G11").reason ?? "", /Trivy reported 1 HIGH\/CRITICAL finding/u);
   assert.deepEqual(readdirSync(temporary), [], "left files in its temporary directory");
@@ -936,27 +1092,8 @@ test("the CI and nightly legs' G11 still read the checkout", async (t) => {
   // that holds an ignored finding, with no temporary directory an owned
   // snapshot could be built in. The outcome it produces: the evaluator scans
   // the checkout itself and fails on the finding.
-  for (const stage of ["ci", "nightly"]) {
-    await t.test(stage, (t) => {
-      const repo = fixture(t);
-      if (stage === "nightly") {
-        // The nightly runs on main and compares it with the main before it.
-        repo.git("switch", "--quiet", "main");
-        repo.git("commit", "--quiet", "--allow-empty", "-m", "nightly candidate");
-      }
-      const trivy = scanRootTrivy(repo);
-      const observed = runDeno(
-        repo,
-        ["--stage", stage, "--gate", "G11"],
-        { TRIVY_BIN: trivy.binary, TMPDIR: absentTemporary(t) },
-        () => plantIgnoredFinding(repo),
-      );
-      assert.equal(observed.status, 1, observed.output);
-      assert.match(gateResult(observed.receipt, "G11").reason ?? "", /Trivy reported 1 HIGH\/CRITICAL finding/u);
-      assert.deepEqual([...new Set(trivy.roots())], [realpathSync(repo.root)]);
-      assert.equal((observed.receipt?.inputIntegrity as { scope?: string } | undefined)?.scope, "whole-tree");
-    });
-  }
+  // The nightly runs on main and compares it with the main before it.
+  await checkCiAndNightlyCheckout(t, "G11");
 });
 
 test("a scoped pre-commit G11 still reads the checkout", (t) => {
@@ -965,17 +1102,7 @@ test("a scoped pre-commit G11 still reads the checkout", (t) => {
   // outcome it produces: the staged stage keeps the live checkout, scans it
   // and fails on the finding.
   const repo = fixture(t);
-  const trivy = scanRootTrivy(repo);
-  const observed = runDeno(
-    repo,
-    ["--stage", "pre-commit", "--gate", "G11"],
-    { TRIVY_BIN: trivy.binary, TMPDIR: absentTemporary(t) },
-    () => plantIgnoredFinding(repo),
-  );
-  assert.equal(observed.status, 1, observed.output);
-  assert.match(gateResult(observed.receipt, "G11").reason ?? "", /Trivy reported 1 HIGH\/CRITICAL finding/u);
-  assert.deepEqual([...new Set(trivy.roots())], [realpathSync(repo.root)]);
-  assert.equal((observed.receipt?.inputIntegrity as { scope?: string } | undefined)?.scope, "index");
+  checkLiveCheckout(t, repo, { stage: "pre-commit", gate: "G11", integrityScope: "index" });
 });
 
 test("a local G1 run judges an owned snapshot of the commit, not a file the checkout ignores", (t) => {
@@ -1068,13 +1195,7 @@ test("a local pre-PR run's G1 and G11 share one owned snapshot", (t) => {
   // produces: G1 and G11 pass after reading the same single owned snapshot
   // outside the caller's repository, gone after the run.
   const repo = fixture(t);
-  const archgate = markerArchgate(repo);
-  const trivy = scanRootTrivy(repo);
-  const observed = runDeno(repo, ["--stage", "pre-pr"], {
-    ARCHGATE_BIN: archgate.binary,
-    TRIVY_BIN: trivy.binary,
-    TMPDIR: runTemporary(t),
-  });
+  const { archgate, trivy, observed } = runPrePrStandIns(t, repo);
   for (const gate of ["G1", "G11"]) {
     assert.equal(gateResult(observed.receipt, gate).status, "pass", `${gate} did not pass\n${observed.output}`);
   }
@@ -1136,27 +1257,8 @@ test("the CI and nightly legs' G1 still judge the checkout", async (t) => {
   // that holds an ignored finding, with no temporary directory an owned
   // snapshot could be built in. The outcome it produces: Archgate runs in the
   // checkout itself and fails on the finding.
-  for (const stage of ["ci", "nightly"]) {
-    await t.test(stage, (t) => {
-      const repo = fixture(t);
-      if (stage === "nightly") {
-        // The nightly runs on main and compares it with the main before it.
-        repo.git("switch", "--quiet", "main");
-        repo.git("commit", "--quiet", "--allow-empty", "-m", "nightly candidate");
-      }
-      const archgate = markerArchgate(repo);
-      const observed = runDeno(
-        repo,
-        ["--stage", stage, "--gate", "G1"],
-        { ARCHGATE_BIN: archgate.binary, TMPDIR: absentTemporary(t) },
-        () => plantIgnoredFinding(repo),
-      );
-      assert.equal(observed.status, 1, observed.output);
-      assert.match(gateResult(observed.receipt, "G1").reason ?? "", /planted finding in the judged tree/u);
-      assert.deepEqual([...new Set(archgate.directories())], [realpathSync(repo.root)]);
-      assert.equal((observed.receipt?.inputIntegrity as { scope?: string } | undefined)?.scope, "whole-tree");
-    });
-  }
+  // The nightly runs on main and compares it with the main before it.
+  await checkCiAndNightlyCheckout(t, "G1");
 });
 
 test("a scoped pre-commit G1 still judges the checkout", (t) => {
@@ -1165,17 +1267,7 @@ test("a scoped pre-commit G1 still judges the checkout", (t) => {
   // produces: the staged stage keeps the live checkout, runs Archgate's
   // whole-repository form there and fails on the finding.
   const repo = fixture(t);
-  const archgate = markerArchgate(repo);
-  const observed = runDeno(
-    repo,
-    ["--stage", "pre-commit", "--gate", "G1"],
-    { ARCHGATE_BIN: archgate.binary, TMPDIR: absentTemporary(t) },
-    () => plantIgnoredFinding(repo),
-  );
-  assert.equal(observed.status, 1, observed.output);
-  assert.match(gateResult(observed.receipt, "G1").reason ?? "", /planted finding in the judged tree/u);
-  assert.deepEqual([...new Set(archgate.directories())], [realpathSync(repo.root)]);
-  assert.equal((observed.receipt?.inputIntegrity as { scope?: string } | undefined)?.scope, "index");
+  checkLiveCheckout(t, repo, { stage: "pre-commit", gate: "G1", integrityScope: "index" });
 });
 
 test("a local scoped G1 run binds the inputs its gates read and judges the commit", (t) => {
@@ -1239,12 +1331,12 @@ test("a local G11 run refuses a Trivy config or ignore file the commit holds, th
         { TRIVY_BIN: trivy.binary, TMPDIR: runTemporary(t) },
         () => rmSync(join(repo.root, file)),
       );
-      assert.equal(observed.status, 1, observed.output);
-      assert.equal(observed.receipt?.error, undefined, observed.output);
-      const g11 = gateResult(observed.receipt, "G11");
-      assert.equal(g11.kind, "policy-refusal", observed.output);
-      assert.match(g11.reason ?? "", /G11: Trivy ignore\/config files are forbidden/u);
-      assert.equal(trivy.ran(), false, "ran the scanner over a commit that holds a Trivy config or ignore file");
+      assertG11PolicyRefusal(
+        observed,
+        trivy,
+        /G11: Trivy ignore\/config files are forbidden/u,
+        "ran the scanner over a commit that holds a Trivy config or ignore file",
+      );
     });
   }
 });
@@ -1271,23 +1363,23 @@ test("a local G11 run refuses a commit without the reviewed lockfile, though the
     { TRIVY_BIN: trivy.binary, TMPDIR: runTemporary(t) },
     () => writeIgnored(repo, "pnpm-lock.yaml", readFileSync(join(repository, "pnpm-lock.yaml"), "utf8")),
   );
-  assert.equal(observed.status, 1, observed.output);
-  assert.equal(observed.receipt?.error, undefined, observed.output);
-  const g11 = gateResult(observed.receipt, "G11");
-  assert.equal(g11.kind, "policy-refusal", observed.output);
-  assert.match(g11.reason ?? "", /G11: dependency scan requires the reviewed lockfile/u);
-  assert.equal(trivy.ran(), false, "ran the scanner over a commit without the reviewed lockfile");
+  assertG11PolicyRefusal(
+    observed,
+    trivy,
+    /G11: dependency scan requires the reviewed lockfile/u,
+    "ran the scanner over a commit without the reviewed lockfile",
+  );
 });
 
 test("a declared partial stage may not declare a whole-repository scope", (t) => {
   // The input that reaches the guard: a partial stage that declares the
   // whole-repository scope. The outcome it produces: the declaration is
   // refused, because partial feedback is staged feedback.
-  const repo = fixture(t, ({ root, write }) => {
-    const bootstrap = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
-    bootstrap.stages["pre-commit"].scope = "full";
-    write(".superman/ci/bootstrap.json", `${JSON.stringify(bootstrap, null, 2)}\n`);
-  });
+  const repo = fixture(t, ({ root, write }) =>
+    mutatePreCommitStage(root, write, (stage) => {
+      stage.scope = "full";
+    }),
+  );
   const observed = runDeno(repo, ["--stage", "pre-commit"]);
   assert.notEqual(observed.status, 0);
   assert.match(observed.output, /partial feedback must be staged/u);
@@ -1297,11 +1389,11 @@ test("a declared partial stage may not declare a whole-repository scope", (t) =>
 test("a declared stage must declare a scope", (t) => {
   // The input that reaches the guard: a stage declaration with no scope at
   // all. The outcome it produces: the declaration is refused as incomplete.
-  const repo = fixture(t, ({ root, write }) => {
-    const bootstrap = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
-    delete bootstrap.stages["pre-commit"].scope;
-    write(".superman/ci/bootstrap.json", `${JSON.stringify(bootstrap, null, 2)}\n`);
-  });
+  const repo = fixture(t, ({ root, write }) =>
+    mutatePreCommitStage(root, write, (stage) => {
+      delete stage.scope;
+    }),
+  );
   const observed = runDeno(repo, ["--stage", "pre-commit"]);
   assert.notEqual(observed.status, 0);
   assert.match(observed.output, /invalid scope/u);
@@ -1339,13 +1431,7 @@ test("Deno G2 typechecks the whole Deno operational graph", (t) => {
 });
 
 test("a staged G9 passes when the staged test file is green", (t) => {
-  const repo = fixture(t, ({ root, write }) => {
-    stagedG9Stage(root, write);
-  });
-  const observed = runDeno(repo, ["--stage", "pre-commit"], {}, () => {
-    repo.write("test/value.test.ts", greenStagedTest);
-    repo.git("add", "test/value.test.ts");
-  });
+  const observed = runStagedG9(t);
   assert.equal(observed.status, 0, observed.output);
   const outcome = gateResult(observed.receipt, "G9");
   assert.equal(outcome.status, "pass");
@@ -1366,13 +1452,7 @@ test("stripAnsi reads the tool's text, not the terminal's colour", () => {
 });
 
 test("a staged G9 fails when the staged test file is red", (t) => {
-  const repo = fixture(t, ({ root, write }) => {
-    stagedG9Stage(root, write);
-  });
-  const observed = runDeno(repo, ["--stage", "pre-commit"], {}, () => {
-    repo.write("test/value.test.ts", redStagedTest);
-    repo.git("add", "test/value.test.ts");
-  });
+  const observed = runStagedG9(t, undefined, (repo) => stageTestFile(repo, redStagedTest));
   assert.equal(observed.status, 1, observed.output);
   const deno = gateResult(observed.receipt, "G9");
   assert.equal(deno.status, "fail");
@@ -1386,15 +1466,7 @@ test("a staged G9 fails when the staged test file is red", (t) => {
 });
 
 test("a staged G9 reports n/a when no staged file is a test file", (t) => {
-  const repo = fixture(t, ({ root, write }) => {
-    stagedG9Stage(root, write);
-    write("docs/note.md", "# Reviewed note\n");
-  });
-  const observed = runDeno(repo, ["--stage", "pre-commit"], {}, () => {
-    repo.write("docs/note.md", "# Staged note\n");
-    repo.git("add", "docs/note.md");
-  });
-  assert.equal(observed.status, 0, observed.output);
+  const observed = runStagedNoteOnly(t, stagedG9Stage);
   const outcome = gateResult(observed.receipt, "G9");
   assert.equal(outcome.status, "n/a");
   assert.equal(outcome.scope, "staged");
@@ -1406,135 +1478,63 @@ test("a staged G9 reports n/a when no staged file is a test file", (t) => {
 });
 
 test("a staged G9 refuses a staged test file that is not a regular file", (t) => {
-  const repo = fixture(t, ({ root, write }) => {
-    stagedG9Stage(root, write);
-  });
-  const observed = runDeno(repo, ["--stage", "pre-commit"], {}, () => {
+  const observed = runStagedG9(t, undefined, (repo) => {
     symlinkSync("../src/cli.ts", join(repo.root, "test/alias.test.ts"));
     repo.git("add", "test/alias.test.ts");
   });
-  assert.equal(observed.status, 1, observed.output);
-  const outcome = gateResult(observed.receipt, "G9");
-  assert.equal(outcome.status, "fail");
-  assert.equal(outcome.kind, "policy-refusal");
-  assert.equal(outcome.scope, "staged");
-  assert.match(outcome.reason ?? "", /staged test file must be a regular file: test\/alias\.test\.ts/u);
-  assert.match(outcome.checked ?? "", /no staged test file was checked/u);
-  assert.equal(observed.receipt?.verdict, "fail");
+  assertStagedG9Refusal(observed, "policy-refusal", /staged test file must be a regular file: test\/alias\.test\.ts/u);
 });
 
 test("a staged G9 refuses a Node pin the reviewed policy does not declare", (t) => {
-  const repo = fixture(t, ({ root, write }) => {
-    stagedG9Stage(root, write, (policy) => {
-      policy.tools.node = "0.0";
-    });
+  const observed = runStagedG9Policy(t, (policy) => {
+    policy.tools.node = "0.0";
   });
-  const observed = runDeno(repo, ["--stage", "pre-commit"], {}, () => {
-    repo.write("test/value.test.ts", greenStagedTest);
-    repo.git("add", "test/value.test.ts");
-  });
-  assert.equal(observed.status, 1, observed.output);
-  const outcome = gateResult(observed.receipt, "G9");
-  assert.equal(outcome.status, "fail");
-  assert.equal(outcome.kind, "policy-refusal");
-  assert.equal(outcome.scope, "staged");
-  assert.match(outcome.reason ?? "", /Node pin expected 0\.0, actual /u);
-  assert.match(outcome.checked ?? "", /no staged test file was checked/u);
-  assert.equal(observed.receipt?.verdict, "fail");
+  assertStagedG9Refusal(observed, "policy-refusal", /Node pin expected 0\.0, actual /u);
 });
 
 test("a staged G9 refuses a pnpm pin the reviewed policy does not declare", (t) => {
-  const repo = fixture(t, ({ root, write }) => {
-    stagedG9Stage(root, write, (policy) => {
-      policy.tools.pnpm = "0.0.0";
-    });
+  const observed = runStagedG9Policy(t, (policy) => {
+    policy.tools.pnpm = "0.0.0";
   });
-  const observed = runDeno(repo, ["--stage", "pre-commit"], {}, () => {
-    repo.write("test/value.test.ts", greenStagedTest);
-    repo.git("add", "test/value.test.ts");
-  });
-  assert.equal(observed.status, 1, observed.output);
-  const outcome = gateResult(observed.receipt, "G9");
-  assert.equal(outcome.status, "fail");
-  assert.equal(outcome.kind, "policy-refusal");
-  assert.equal(outcome.scope, "staged");
-  assert.match(outcome.reason ?? "", /pnpm pin expected 0\.0\.0, actual /u);
-  assert.match(outcome.checked ?? "", /no staged test file was checked/u);
-  assert.equal(observed.receipt?.verdict, "fail");
+  assertStagedG9Refusal(observed, "policy-refusal", /pnpm pin expected 0\.0\.0, actual /u);
 });
 
 test("a staged G9 refuses a Vitest pin the declared and installed versions do not match", (t) => {
-  const repo = fixture(t, ({ root, write }) => {
-    stagedG9Stage(root, write, (policy) => {
+  const observed = runStagedG9Policy(
+    t,
+    (policy) => {
       policy.tools.vitest = "0.0.0";
-    });
-    write("vitest.config.ts", 'export default { test: { include: ["test/**/*.test.ts", "src/**/*.test.ts"] } };\n');
-    write("vitest.config.stryker.ts", 'export { default } from "./vitest.config.ts";\n');
-  });
-  const observed = runDeno(repo, ["--stage", "pre-commit"], {}, () => {
-    repo.write("test/value.test.ts", greenStagedTest);
-    repo.git("add", "test/value.test.ts");
-  });
-  assert.equal(observed.status, 1, observed.output);
-  const outcome = gateResult(observed.receipt, "G9");
-  assert.equal(outcome.status, "fail");
-  assert.equal(outcome.kind, "policy-refusal");
-  assert.equal(outcome.scope, "staged");
-  assert.match(outcome.reason ?? "", /vitest pin expected 0\.0\.0, declared 5\.0\.5, installed 5\.0\.5/u);
-  assert.match(outcome.checked ?? "", /no staged test file was checked/u);
-  assert.equal(observed.receipt?.verdict, "fail");
+    },
+    (write) => {
+      write("vitest.config.ts", 'export default { test: { include: ["test/**/*.test.ts", "src/**/*.test.ts"] } };\n');
+      write("vitest.config.stryker.ts", 'export { default } from "./vitest.config.ts";\n');
+    },
+  );
+  assertStagedG9Refusal(
+    observed,
+    "policy-refusal",
+    /vitest pin expected 0\.0\.0, declared 5\.0\.5, installed 5\.0\.5/u,
+  );
 });
 
 test("a staged G9 refuses a Vitest executable that reports another version", (t) => {
-  const repo = fixture(t, ({ root, write }) => {
-    stagedG9Stage(root, write);
-  });
-  const observed = runDeno(repo, ["--stage", "pre-commit"], {}, () => {
+  const observed = runStagedG9(t, undefined, (repo) => {
     rmSync(join(repo.root, ".tools/pnpm"), { force: true });
     writeFileSync(join(repo.root, ".tools/pnpm"), pnpmVersionShim, { mode: 0o755 });
-    repo.write("test/value.test.ts", greenStagedTest);
-    repo.git("add", "test/value.test.ts");
+    stageTestFile(repo);
   });
-  assert.equal(observed.status, 1, observed.output);
-  const outcome = gateResult(observed.receipt, "G9");
-  assert.equal(outcome.status, "fail");
-  assert.equal(outcome.kind, "policy-refusal");
-  assert.equal(outcome.scope, "staged");
-  assert.match(outcome.reason ?? "", /vitest executable version mismatch: vitest\/0\.0\.0/u);
-  assert.match(outcome.checked ?? "", /no staged test file was checked/u);
-  assert.equal(observed.receipt?.verdict, "fail");
+  assertStagedG9Refusal(observed, "policy-refusal", /vitest executable version mismatch: vitest\/0\.0\.0/u);
 });
 
 test("a staged G9 refuses a bootstrap policy with no declared test files", (t) => {
-  const repo = fixture(t, ({ root, write }) => {
-    stagedG9Stage(root, write, (policy) => {
-      policy.test.files = [];
-    });
+  const observed = runStagedG9Policy(t, (policy) => {
+    policy.test.files = [];
   });
-  const observed = runDeno(repo, ["--stage", "pre-commit"], {}, () => {
-    repo.write("test/value.test.ts", greenStagedTest);
-    repo.git("add", "test/value.test.ts");
-  });
-  assert.equal(observed.status, 1, observed.output);
-  const outcome = gateResult(observed.receipt, "G9");
-  assert.equal(outcome.status, "fail");
-  assert.equal(outcome.kind, "incomplete-report");
-  assert.equal(outcome.scope, "staged");
-  assert.match(outcome.reason ?? "", /invalid bootstrap tool\/test policy/u);
-  assert.match(outcome.checked ?? "", /no staged test file was checked/u);
-  assert.equal(observed.receipt?.verdict, "fail");
+  assertStagedG9Refusal(observed, "incomplete-report", /invalid bootstrap tool\/test policy/u);
 });
 
 test("a staged G5 reports n/a when no staged file is in the duplication corpus", (t) => {
-  const repo = fixture(t, ({ root, write }) => {
-    stagedG5Stage(root, write);
-    write("docs/note.md", "# Reviewed note\n");
-  });
-  const observed = runDeno(repo, ["--stage", "pre-commit"], {}, () => {
-    repo.write("docs/note.md", "# Staged note\n");
-    repo.git("add", "docs/note.md");
-  });
-  assert.equal(observed.status, 0, observed.output);
+  const observed = runStagedNoteOnly(t, stagedG5Stage);
   const outcome = gateResult(observed.receipt, "G5");
   assert.equal(outcome.status, "n/a");
   assert.equal(outcome.scope, "staged");
@@ -1598,10 +1598,7 @@ test("a staged G5 passes when the clone already existed at the approved base", (
 });
 
 test("a staged jscpd profile change is refused by the staged policy preflight", (t) => {
-  const repo = fixture(t, ({ root, write }) => {
-    stagedG5Stage(root, write);
-  });
-  const observed = runDeno(repo, ["--stage", "pre-commit"], {}, () => {
+  const observed = runStagedG5(t, undefined, (repo) => {
     const profile = JSON.parse(readFileSync(join(repo.root, ".jscpd.json"), "utf8"));
     profile.minTokens = 40;
     repo.write(".jscpd.json", `${JSON.stringify(profile, null, 2)}\n`);
@@ -1618,44 +1615,33 @@ test("a staged jscpd profile change is refused by the staged policy preflight", 
 });
 
 test("a staged G5 refuses a reviewed profile that is not the reviewed measurement profile", (t) => {
-  const repo = fixture(t, ({ root, write }) => {
-    stagedG5Stage(root, write);
-    const profile = JSON.parse(readFileSync(join(root, ".jscpd.json"), "utf8"));
-    profile.minTokens = 40;
-    write(".jscpd.json", `${JSON.stringify(profile, null, 2)}\n`);
-  });
-  const observed = runDeno(repo, ["--stage", "pre-commit"], {}, () => {
-    repo.write("src/clone-a.ts", repeatedSource());
-    repo.git("add", "src/clone-a.ts");
-  });
-  assert.equal(observed.status, 1, observed.output);
-  const outcome = gateResult(observed.receipt, "G5");
-  assert.equal(outcome.status, "fail");
-  assert.equal(outcome.kind, "policy-refusal");
-  assert.match(
-    outcome.reason ?? "",
+  const observed = runStagedG5(
+    t,
+    ({ root, write }) => {
+      const profile = JSON.parse(readFileSync(join(root, ".jscpd.json"), "utf8"));
+      profile.minTokens = 40;
+      write(".jscpd.json", `${JSON.stringify(profile, null, 2)}\n`);
+    },
+    (repo) => {
+      repo.write("src/clone-a.ts", repeatedSource());
+      repo.git("add", "src/clone-a.ts");
+    },
+  );
+  assertStagedG5PolicyRefusal(
+    observed,
     /the reviewed jscpd profile does not declare the reviewed clone floors \(50 tokens, 5 lines\)/u,
   );
-  assert.equal(observed.receipt?.verdict, "fail");
 });
 
 test("a staged G5 refuses a staged source-level jscpd exclusion", (t) => {
-  const repo = fixture(t, ({ root, write }) => {
-    stagedG5Stage(root, write);
-  });
-  const observed = runDeno(repo, ["--stage", "pre-commit"], {}, () => {
+  const observed = runStagedG5(t, undefined, (repo) => {
     repo.write(
       "src/clone-a.ts",
       `// jscpd:ignore-start\n${repeatedSource()}// jscpd:ignore-end\nexport const distinct = 2;\n`,
     );
     repo.git("add", "src/clone-a.ts");
   });
-  assert.equal(observed.status, 1, observed.output);
-  const outcome = gateResult(observed.receipt, "G5");
-  assert.equal(outcome.status, "fail");
-  assert.equal(outcome.kind, "policy-refusal");
-  assert.match(outcome.reason ?? "", /source-level jscpd ignore range is forbidden: src\/clone-a\.ts/u);
-  assert.equal(observed.receipt?.verdict, "fail");
+  assertStagedG5PolicyRefusal(observed, /source-level jscpd ignore range is forbidden: src\/clone-a\.ts/u);
 });
 
 test("a staged scope refuses a gate that declares no staged form", (t) => {

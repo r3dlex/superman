@@ -26,15 +26,38 @@ const denoRoot = realpathSync(join(repository, ".superman/deno-bootstrap"));
 const rawEntry = join(denoRoot, "raw-gates.ts");
 const isolated = fixtureEnvironment();
 
-function explicitDeno(): string {
-  const binary = process.env.SUPERMAN_DENO_BIN;
-  if (!binary) throw new Error("explicit Deno path is required");
-  if (binary === process.execPath) throw new Error("Node is not a Deno launch fallback");
-  return binary;
+function denoBin(): string {
+  const bin = process.env.SUPERMAN_DENO_BIN;
+  if (!bin || bin === process.execPath) throw new Error("explicit non-Node Deno path is required");
+  return bin;
 }
 
-function denoProfile(): string[] {
-  return [...DENO_LAUNCH_FLAGS, ...DENO_PERMISSIONS];
+function denoArgs(script: string, extra: string[] = []): string[] {
+  return ["run", ...DENO_LAUNCH_FLAGS, ...DENO_PERMISSIONS, script, ...extra];
+}
+
+function denoEnv(extra: Record<string, string | undefined> = {}): Record<string, string | undefined> {
+  return {
+    ...isolated,
+    ...(process.env.DENO_COVERAGE_DIR ? { DENO_COVERAGE_DIR: process.env.DENO_COVERAGE_DIR } : {}),
+    ...(process.env.DENO_DIR ? { DENO_DIR: process.env.DENO_DIR } : {}),
+    ...extra,
+  };
+}
+
+function runDenoDriver(
+  script: string,
+  options: { cwd: string; env?: Record<string, string | undefined>; timeout?: number },
+) {
+  const res = runOwned(denoBin(), denoArgs(script), {
+    cwd: options.cwd,
+    env: denoEnv(options.env),
+    encoding: "utf8",
+    shell: false,
+    timeout: options.timeout ?? 60_000,
+  });
+  assert.equal(res.status, 0, `${res.stdout}${res.stderr}`);
+  return JSON.parse(res.stdout.trim().split("\n").at(-1) ?? "");
 }
 
 function runDeno(
@@ -47,18 +70,15 @@ function runDeno(
   rmSync(receiptPath, { force: true });
   const hasReceiptArg = args.includes("--receipt");
   const fullArgs = hasReceiptArg ? args : [...args, "--receipt", receiptPath];
-  const res = runOwned(explicitDeno(), ["run", ...denoProfile(), rawEntry, ...fullArgs], {
+  const res = runOwned(denoBin(), denoArgs(rawEntry, fullArgs), {
     cwd: repo.root,
-    env: {
-      ...isolated,
+    env: denoEnv({
       PATH: `${join(repo.root, ".tools")}${delimiter}${isolated.PATH}`,
       HEAD_REF: branch,
       NODE_TEST_CONTEXT: undefined,
-      SUPERMAN_DENO_BIN: explicitDeno(),
-      ...(process.env.DENO_COVERAGE_DIR ? { DENO_COVERAGE_DIR: process.env.DENO_COVERAGE_DIR } : {}),
-      ...(process.env.DENO_DIR ? { DENO_DIR: process.env.DENO_DIR } : {}),
+      SUPERMAN_DENO_BIN: denoBin(),
       ...extra,
-    },
+    }),
     encoding: "utf8",
     shell: false,
     timeout: 120_000,
@@ -209,20 +229,10 @@ const unknownDirect = await catchMsg(() => directGate("G99", { root, baseSha: "0
 console.log(JSON.stringify({ lanes, missingDecl, fallbackDecl, badGates, badFeedback, badScope, partialAll, fullMissing, fullDup, g5Direct, unknownDirect }));
 `,
   );
-  const dRes = runOwned(explicitDeno(), ["run", ...denoProfile(), driver], {
+  const parsed = runDenoDriver(driver, {
     cwd: stageRepo.root,
-    env: {
-      ...isolated,
-      PATH: `${join(stageRepo.root, ".tools")}${delimiter}${isolated.PATH}`,
-      ...(process.env.DENO_COVERAGE_DIR ? { DENO_COVERAGE_DIR: process.env.DENO_COVERAGE_DIR } : {}),
-      ...(process.env.DENO_DIR ? { DENO_DIR: process.env.DENO_DIR } : {}),
-    },
-    encoding: "utf8",
-    shell: false,
-    timeout: 60_000,
-  });
-  assert.equal(dRes.status, 0, `${dRes.stdout}${dRes.stderr}`);
-  const parsed = JSON.parse(dRes.stdout.trim().split("\n").at(-1) ?? "") as Record<string, unknown>;
+    env: { PATH: `${join(stageRepo.root, ".tools")}${delimiter}${isolated.PATH}` },
+  }) as Record<string, unknown>;
   assert.deepEqual(parsed.lanes, ["corpus", "full", "pull-request"]);
   assert.match(String(parsed.missingDecl), /has no declared inventory/u);
   assert.deepEqual(
@@ -426,25 +436,25 @@ test("Deno direct-gates G3 Knip and G10 Biome validate schemas, reports, finding
 
   writeFakePnpm(
     biomeRepo,
-    'if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.4"); process.exit(0); } console.log("not json");',
+    'if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.10"); process.exit(0); } console.log("not json");',
   );
   assert.match(runDeno(biomeRepo, ["--gate", "G10"], "spec/biome").output, /Biome produced no readable report/u);
 
   writeFakePnpm(
     biomeRepo,
-    'if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.4"); process.exit(0); } console.log(JSON.stringify({ diagnostics: [{ severity: "error", category: "lint/suspicious/noExplicitAny", location: { path: "src/a.ts" }, message: "no any" }] })); process.exit(1);',
+    'if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.10"); process.exit(0); } console.log(JSON.stringify({ diagnostics: [{ severity: "error", category: "lint/suspicious/noExplicitAny", location: { path: "src/a.ts" }, message: "no any" }] })); process.exit(1);',
   );
   assert.match(runDeno(biomeRepo, ["--gate", "G10"], "spec/biome").output, /1 correctness error/u);
 
   writeFakePnpm(
     biomeRepo,
-    'if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.4"); process.exit(0); } console.log(JSON.stringify({ diagnostics: [] })); process.exit(2);',
+    'if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.10"); process.exit(0); } console.log(JSON.stringify({ diagnostics: [] })); process.exit(2);',
   );
   assert.match(runDeno(biomeRepo, ["--gate", "G10"], "spec/biome").output, /biome ci failed \(2\)/u);
 
   writeFakePnpm(
     biomeRepo,
-    'if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.4"); process.exit(0); } console.log(JSON.stringify({ diagnostics: [{ severity: "info", category: "lint/complexity/useMaxParams", location: { path: "src/a.ts" } }, { severity: "info", category: "lint/complexity/useMaxParams", location: { path: ".superman/a.ts" } }, { severity: "info", category: "lint/complexity/useMaxParams", location: { path: "test/a.test.ts" } }, { severity: "info", category: "lint/complexity/useMaxParams", location: { path: "misc/a.ts" } }] }));',
+    'if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.10"); process.exit(0); } console.log(JSON.stringify({ diagnostics: [{ severity: "info", category: "lint/complexity/useMaxParams", location: { path: "src/a.ts" } }, { severity: "info", category: "lint/complexity/useMaxParams", location: { path: ".superman/a.ts" } }, { severity: "info", category: "lint/complexity/useMaxParams", location: { path: "test/a.test.ts" } }, { severity: "info", category: "lint/complexity/useMaxParams", location: { path: "misc/a.ts" } }] }));',
   );
   const advPass = runDeno(biomeRepo, ["--gate", "G10"], "spec/biome");
   assert.equal(advPass.status, 0, advPass.output);
@@ -687,19 +697,7 @@ const nodePin = await catchMsg(() => replayBehavior(${JSON.stringify(pinRepo.roo
 console.log(JSON.stringify({ badVer, nodePin }));
 `,
   );
-  const rDrv = runOwned(explicitDeno(), ["run", ...denoProfile(), drv], {
-    cwd: pinRepo.root,
-    env: {
-      ...isolated,
-      ...(process.env.DENO_COVERAGE_DIR ? { DENO_COVERAGE_DIR: process.env.DENO_COVERAGE_DIR } : {}),
-      ...(process.env.DENO_DIR ? { DENO_DIR: process.env.DENO_DIR } : {}),
-    },
-    encoding: "utf8",
-    shell: false,
-    timeout: 60_000,
-  });
-  assert.equal(rDrv.status, 0, `${rDrv.stdout}${rDrv.stderr}`);
-  const dOut = JSON.parse(rDrv.stdout.trim().split("\n").at(-1) ?? "") as Record<string, string>;
+  const dOut = runDenoDriver(drv, { cwd: pinRepo.root }) as Record<string, string>;
   assert.match(dOut.badVer, /did not report a version/u);
   assert.match(dOut.nodePin, /G9: Node pin expected 999/u);
 });
@@ -789,7 +787,7 @@ test("Deno direct-gates, raw-gates, and replay cover staged scopes, G11 guards, 
   );
   writeFakePnpm(
     dgRepo,
-    `if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.4"); process.exit(0); }
+    `if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.10"); process.exit(0); }
 if (args[1] === "biome") { console.log(JSON.stringify({ diagnostics: [{ severity: "info" }, { severity: "info", category: "lint/complexity/useMaxParams" }] })); process.exit(0); }
 if (args[1] === "tsrs" && args.includes("--version")) { console.log("0.20.1-ts7.1.0-beta"); process.exit(0); }
 if (args[1] === "tsc" && args.includes("--version")) { console.log("Version 7.1.0-beta"); process.exit(0); }
@@ -978,25 +976,15 @@ const g1WrongVer = await catchMsg(() => directGate("G1", { ...base, env: { ...en
 console.log(JSON.stringify({ g1Staged, g1BadVer, g10Staged, g10Empty, g2BadProd, repBadPnpm, repNoReport, repBadStdout, repHookFail, repUnhandled, repBadResultsLen, repSetupFail, repBadAssertId, repNonAssertFail, repBadFileStatus, repDisagreeComp, repSuiteErr, g2BadDenoVer, g2NoDenoVer, g2CheckFail, g11Ci, g11UnkSev, g1SnapErr, g1WrongVer }));
 `,
   );
-  const res = runOwned(explicitDeno(), ["run", ...denoProfile(), drv], {
+  const out = runDenoDriver(drv, {
     cwd: dgRepo.root,
     env: {
-      ...isolated,
       PATH: `${join(dgRepo.root, ".tools")}${delimiter}${isolated.PATH}`,
       ARCHGATE_BIN: fakeArch,
-      SUPERMAN_DENO_BIN: explicitDeno(),
-      ...(process.env.DENO_COVERAGE_DIR ? { DENO_COVERAGE_DIR: process.env.DENO_COVERAGE_DIR } : {}),
-      ...(process.env.DENO_DIR ? { DENO_DIR: process.env.DENO_DIR } : {}),
+      SUPERMAN_DENO_BIN: denoBin(),
     },
-    encoding: "utf8",
-    shell: false,
     timeout: 90_000,
-  });
-  assert.equal(res.status, 0, `${res.stdout}${res.stderr}`);
-  const out = JSON.parse(res.stdout.trim().split("\n").at(-1) ?? "") as Record<
-    string,
-    { ok: boolean; value?: { status?: string; scope?: string }; error?: string }
-  >;
+  }) as Record<string, { ok: boolean; value?: { status?: string; scope?: string }; error?: string }>;
   assert.equal(out.g1Staged.value?.scope, "staged");
   assert.equal(out.g1BadVer.ok, false);
   assert.equal(out.g10Staged.value?.scope, "staged");

@@ -143,7 +143,7 @@ const pins = {
   archgate: "0.61.0",
   tsrs: "0.20.1-ts7.1.0-beta",
   typescript: "7.1.0-beta",
-  biome: "2.6.4",
+  biome: "2.6.10",
   trivy: "0.76.1",
   pnpm: "12.16.1",
   node: "26",
