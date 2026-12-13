@@ -1,6 +1,6 @@
 # Comment-policy decisions — to-spec input
 
-**Date:** 2026-12-12. **Source:** André's request that superman's code carry "as little comments as possible moving forward", then `grill-with-docs` (`grilling` + `domain-modeling`) rounds answered in popups.
+**Date:** 2026-12-12, with the `to-tickets` round on 2026-12-13. **Source:** André's request that superman's code carry "as little comments as possible moving forward", then `grill-with-docs` (`grilling` + `domain-modeling`) rounds answered in popups.
 **Status:** decisions, not implementation. `spec.md` and the tickets will carry them; this record keeps the questions and the answers as André chose them.
 
 ## The request
@@ -70,7 +70,7 @@ Facts first, each checked at `13951e6`:
 - `quality.ts` and `replay.ts` under `.superman/deno-bootstrap/` are hashed into `qualityInputsHash` (`src/gates/stageMutation.ts:261-262`), so changing either forces a Gate 1 mutation-baseline refresh.
 - A spec-kind PR may not change `src/**` or `test/**`, and a ticket PR may not change a protected path (`src/gates/pathPolicy.ts:380-385,424-432`). An area's ADRs and glossary terms therefore land in a spec-kind PR before the ticket PRs that remove its comments.
 - Archgate 0.61.0 reports an informational finding without failing `check --strict`, fails it on a warning, blocks a rule file that imports a relative module, and refuses a rule file without the triple-slash reference directive.
-- Archgate 0.61.0 hands a rule that runs every file in its scope. With `--staged` or a resolvable base it runs a rule only when a changed file falls in that rule's scope, and every rule when nothing changed. Deleting the last file in a rule's scope runs the rule; deleting a file outside it does not.
+- Archgate 0.61.0 hands a rule that runs every file in its scope. With `--staged` or a resolvable base it runs a rule only when a changed file falls in that rule's scope, and every rule when nothing changed. Deleting the last file in a rule's scope runs the rule; deleting a file outside it does not. This fact was probed on 2026-12-13, after André answered this round.
 - Archgate 0.61.0 accepts an ADR with `rules: false` and a `files:` scope: `check --strict` passes, and `review-context --staged` lists the ADR for a changed file inside the scope and not for one outside. A scope that matches no file also passes, so that case needs its own check.
 
 | # | Question | André's answer | Effect |
@@ -98,8 +98,22 @@ Facts come from [research.md](research.md): no built-in rule of the linters supe
 
 **Glossary.** `domain-modeling` added **Prose comment** and **Tool directive** once C1 separated what is banned from what a pinned tool reads, and **Workaround ADR** once C9 fixed its grain. **Ratchet** now names prose-comment counts. After the review, **Comment source** names the tool G13 reads one language's comments from, as C19 has it, and **Archgate ADR** also covers workaround ADRs. The request's "file exceptions" are written as files *outside the rule's scope*, because the glossary reserves an exemption from an applicable gate for **Waiver** and superman grants none.
 
+## Round 6 (`to-tickets`, 2026-12-13)
+
+André's message, verbatim: "Okay ensure all PR(s) are in place for spec(s) and ticket(s) but do not yet start with the implementation for this one".
+
+Facts put to him with the questions, from [research.md](research.md), section 11: a Biome suppression comment hides the plugin's diagnostics, and Biome's plugin API and JSON reporter are a Developer Preview and an experimental feature. The breakdown was shown as a list of the thirteen tickets with their blockers, the spec-kind PRs that have no ticket, and the burn-down as a later round.
+
+| # | Question | André's answer | Effect |
+|---|---|---|---|
+| C20 | How does the breakdown run when the `to-tickets` skill is reserved for André's own invocation? | "From its installed file (Recommended)" | The agent follows `to-tickets` step by step from its installed file and says so in the commit and the PR, as André chose for `implement` on 2026-11-29 |
+| C21 | What is the Biome plugin's role in gate G13? | "Editor complement only (Recommended)" | superman's own scanner is G13's TypeScript and JavaScript comment source. The plugin marks comments in the editor and in `biome check` and is no part of G13's verdict. G13 needs no Biome bump, and a Biome suppression comment cannot silence it. This settles what C16 left open |
+| C22 | In which order are the Archgate rule and G13 built? | "Archgate rule first, then G13 (Recommended)" | The rule is one spec-kind PR and stops new prose comments in this repository when it merges. G13 follows as tickets. While only the rule runs, a file's baseline falls only in a spec-kind PR. The question said that nothing is built until André says so and that the answer only fixes the order |
+| C23 | Which tickets go into the tracker now? | "Mechanisms now, burn-down later (Recommended)" | Thirteen tickets for G13, the plugin, `init` and five more languages. The Archgate rule is a spec-kind PR and has no ticket. Burn-down tickets are cut per area once a mechanism runs |
+
+**Where the tickets differ from the list André approved.** The list showed tickets 01 and 07 without a blocker. Ticket 01 names `spec/comment-policy-archgate-rule`, which is C22's order, and `spec/superman-v0-comment-gate`, because the v0 spec's gate table lists a gate before code adds its id. Ticket 07 names `spec/comment-policy-biome-pin`, because the pinned Biome 2.6.4 cannot read comments from a plugin. The list put the Biome pin in one spec-kind PR with the v0 gate table; they are two, so that the gate-table PR changes documents only. Every ticket is therefore blocked until a spec-kind PR merges, and nothing is ready for an agent to take.
+
 ## Open
 
-- The build order of the two mechanisms: together or separately, and in which sequence (C16). It is decided at ticket breakdown.
-- Whether the Biome plugin is G13's TypeScript and JavaScript comment source, as the spec proposes, or superman's own scanner is the source and the plugin only complements it in the editor. André's words were "superman gate with biome plugin complementing" (C16).
+- Whether the Archgate count rule retires once G13's ratchet runs on this repository. It is decided in the spec-kind PR that declares G13 here.
 - The choices the spec makes that are the agent's and not André's, listed under *Choices for review* in the spec's Further Notes, the wording and position of the `AGENTS.md` line (C11) among them.
