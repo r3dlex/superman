@@ -70,7 +70,7 @@ type PullRequestView = {
   headRefName: string;
   url: string;
   isDraft: boolean;
-  author?: { login?: string };
+  author?: { login?: string; is_bot?: boolean };
   headRepositoryOwner?: { login?: string };
   headRefOid: string;
 };
@@ -225,6 +225,16 @@ async function broughtTicket(changes: Change[], slug: string, number: number, co
   return path;
 }
 
+const APP_BOT_SUFFIX = "[bot]";
+
+function matchesViewAuthor(author: PullRequestView["author"], expected: string): boolean {
+  const login = author?.login;
+  if (login === expected) return true;
+  const isBot = author?.is_bot;
+  if (!expected.endsWith(APP_BOT_SUFFIX) || (isBot !== undefined && isBot !== true)) return false;
+  return login === `app/${expected.slice(0, -APP_BOT_SUFFIX.length)}`;
+}
+
 function verifyView(
   view: PullRequestView,
   identity: ReturnType<typeof createIdentity>,
@@ -232,7 +242,7 @@ function verifyView(
   expectedOwner: string,
   draft: boolean,
 ): void {
-  if (view.author?.login !== identity.expectedAuthor()) {
+  if (!matchesViewAuthor(view.author, identity.expectedAuthor())) {
     throw new Refusal(`PR author is ${view.author?.login}, expected ${identity.expectedAuthor()}`);
   }
   if (view.headRefName !== branch) throw new Refusal(`PR head is ${view.headRefName}, expected ${branch}`);
