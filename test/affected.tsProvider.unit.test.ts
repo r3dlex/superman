@@ -2929,6 +2929,56 @@ describe("ts provider snapshot availability and typecheck ownership", () => {
     expect(res.reason).toContain("cyclic");
   });
 
+  test("reverse dependents are walked in a stable order, so a shared dependent keeps the first chain", async () => {
+    const composite = JSON.stringify({ compilerOptions: { composite: true }, include: ["src/**/*.ts"] });
+    const files: Record<string, string> = {
+      "tsconfig.json": JSON.stringify({
+        files: [],
+        references: [{ path: "./x" }, { path: "./z" }, { path: "./m" }],
+      }),
+      "x/tsconfig.json": JSON.stringify({
+        compilerOptions: { composite: true },
+        include: ["src/**/*.ts"],
+        references: [{ path: "../a" }],
+      }),
+      "z/tsconfig.json": JSON.stringify({
+        compilerOptions: { composite: true },
+        include: ["src/**/*.ts"],
+        references: [{ path: "../core" }],
+      }),
+      "a/tsconfig.json": JSON.stringify({
+        compilerOptions: { composite: true },
+        include: ["src/**/*.ts"],
+        references: [{ path: "../core" }],
+      }),
+      "m/tsconfig.json": JSON.stringify({
+        compilerOptions: { composite: true },
+        include: ["src/**/*.ts"],
+        references: [{ path: "../a" }, { path: "../z" }],
+      }),
+      "core/tsconfig.json": composite,
+      "core/src/c.ts": "export const c = 1;\n",
+      "x/src/x.ts": "export const x = 1;\n",
+      "z/src/z.ts": "export const z = 1;\n",
+      "a/src/a.ts": "export const a = 1;\n",
+      "m/src/m.ts": "export const m = 1;\n",
+    };
+    const all = Object.keys(files).sort();
+    const env = await buildResolutionEnv(all, async (path) => files[path]);
+    const res = evaluateTsCompilerProjects({
+      env,
+      allFiles: all,
+      forwardEdges: new Map(),
+      touches: [{ path: "core/src/c.ts", tag: "changed" }],
+      config: makeConfig(),
+    });
+    expect(res.status).toBe("verified");
+    const shared = res.targets.find((target) => target.id === "ts:project:m");
+    expect(shared?.reasons).toEqual([
+      "core/src/c.ts → core/tsconfig.json → a/tsconfig.json → m/tsconfig.json (project-reference)",
+    ]);
+  });
+
   test("a reference to a JSON file that is not a compiler config is refused as not loaded", async () => {
     const files: Record<string, string> = {
       "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./a" }, { path: "./shared.json" }] }),

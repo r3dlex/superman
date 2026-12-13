@@ -462,7 +462,8 @@ function selectAffectedProjects(params: {
     for (const _ of new Uint8Array(byPath.size)) {
       if (queue.length === 0) break;
       const cur = queue.shift() as { cfgPath: string; chain: string };
-      for (const dep of [...(reverse.get(cur.cfgPath) ?? [])].sort(compareText)) {
+      // Every reverse-map source is a root config, and roots iterate in path order, so this walk is already stable.
+      for (const dep of reverse.get(cur.cfgPath) ?? []) {
         if (visited.has(dep)) continue;
         visited.add(dep);
         const nextChain = `${cur.chain} → ${dep}`;
