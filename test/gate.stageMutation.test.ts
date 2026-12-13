@@ -1,5 +1,18 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, expect, test, vi } from "vitest";
@@ -2023,5 +2036,836 @@ test("AC 4 (ticket 13): G6 records the scope of the lane that ran, never a blank
       reason: "the reviewed pull-request lane measures the candidate's changed lines and new files",
       files: ["src/a.ts"],
     },
+  });
+});
+
+type CommandOpts = ConstructorParameters<NonNullable<StageMutationContext["host"]>["Command"]>[1];
+type CommandSpawnResult = ReturnType<InstanceType<NonNullable<StageMutationContext["host"]>["Command"]>["spawn"]>;
+
+function interceptCommand(
+  base: NonNullable<StageMutationContext["host"]>,
+  onSpawn: (opts: CommandOpts, delegate: () => CommandSpawnResult) => CommandSpawnResult,
+): NonNullable<StageMutationContext["host"]> {
+  return {
+    ...base,
+    Command: class {
+      constructor(
+        private readonly program: string,
+        private readonly opts: CommandOpts,
+      ) {}
+      spawn() {
+        return onSpawn(this.opts, () => new base.Command(this.program, this.opts).spawn());
+      }
+    } as unknown as NonNullable<StageMutationContext["host"]>["Command"],
+  };
+}
+
+function primaryTimeoutMutants() {
+  return {
+    "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out" })],
+    "src/b.ts": [makeMutant(2, { id: "m2", status: "Killed" })],
+  };
+}
+
+function setupRestoreFixture() {
+  const dir = setupRepo();
+  const srcSub = "export const sub = (a: number, b: number): number => a - b;\n";
+  const srcClean = "export const clean = 1;\n";
+  writeFile(dir, "src/sub/deleted.ts", srcSub);
+  writeFile(dir, "src/clean.ts", srcClean);
+  const sentinelTime = new Date("2020-01-01T00:00:00.000Z");
+  utimesSync(join(dir, "src/clean.ts"), sentinelTime, sentinelTime);
+  const cleanMtimeBefore = statSync(join(dir, "src/clean.ts")).mtimeMs;
+  const files = ["src/a.ts", "src/sub/deleted.ts", "src/clean.ts"];
+  const tamperTree = () => {
+    writeFile(dir, "src/a.ts", "// instrumented by Stryker\n");
+    rmSync(join(dir, "src/sub"), { recursive: true, force: true });
+    writeFile(dir, ".stryker-tmp/sandbox/mutant.ts", "// temp\n");
+  };
+  const expectTreeClean = () => {
+    expect(existsSync(join(dir, "src/a.ts"))).toBe(true);
+    expect(readFileSync(join(dir, "src/a.ts"), "utf8")).toBe(SRC_A);
+    expect(existsSync(join(dir, "src/sub/deleted.ts"))).toBe(true);
+    expect(readFileSync(join(dir, "src/sub/deleted.ts"), "utf8")).toBe(srcSub);
+    expect(readFileSync(join(dir, "src/clean.ts"), "utf8")).toBe(srcClean);
+    expect(statSync(join(dir, "src/clean.ts")).mtimeMs).toBe(cleanMtimeBefore);
+    expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
+  };
+  return { dir, files, tamperTree, expectTreeClean };
+}
+
+test("ticket 59: restores modified and deleted originals without churning clean files and cleans .stryker-tmp across dryRun and measurement failures", async () => {
+  const { dir, files, tamperTree, expectTreeClean } = setupRestoreFixture();
+
+  const measFailHost = makeHost(dir, {
+    onRun: () => {
+      tamperTree();
+      return { status: 1, stderr: "ETIMEDOUT" };
+    },
+  });
+  const measFail = await executeStageG6(
+    makeCtx(dir, measFailHost.host, { baseFiles: files, candidateFiles: files, changedFiles: files }),
+  );
+  expect(measFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expectTreeClean();
+
+  const dryFailHost = makeHost(dir, {
+    onDryRun: () => {
+      tamperTree();
+      return { status: 1, stderr: "dry-run timed out" };
+    },
+  });
+  const dryFail = await executeStageG6(
+    makeCtx(dir, dryFailHost.host, { baseFiles: files, candidateFiles: files, changedFiles: files }),
+  );
+  expect(dryFail.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "failed-command",
+    reason: "G6: Stryker dry run failed: dry-run timed out",
+  });
+  expectTreeClean();
+});
+
+test("ticket 59: keeps exit-0 unrestored-file failure closed before cleaning originals and .stryker-tmp", async () => {
+  const { dir, files, tamperTree, expectTreeClean } = setupRestoreFixture();
+
+  const measExitZeroDeletedHost = makeHost(dir, {
+    onRun: () => {
+      rmSync(join(dir, "src/sub"), { recursive: true, force: true });
+      writeFile(dir, ".stryker-tmp/leftover.txt", "x");
+      return { skipReport: true };
+    },
+  });
+  let measExitZeroDeleted: Awaited<ReturnType<typeof executeStageG6>> | undefined;
+  let thrown: unknown;
+  try {
+    measExitZeroDeleted = await executeStageG6(
+      makeCtx(dir, measExitZeroDeletedHost.host, { baseFiles: files, candidateFiles: files, changedFiles: files }),
+    );
+  } catch (error) {
+    thrown = error;
+  }
+  expect(thrown).toBeUndefined();
+  expect(measExitZeroDeleted?.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "incomplete-report",
+    reason: "G6: Stryker did not restore src/sub/deleted.ts",
+  });
+  expectTreeClean();
+
+  const dryExitZeroTamperHost = makeHost(dir, {
+    onDryRun: () => {
+      tamperTree();
+      return { status: 0, stdout: "Instrumented 3 source file(s) with 3 mutant(s)\n" };
+    },
+  });
+  const dryExitZeroTamper = await executeStageG6(
+    makeCtx(dir, dryExitZeroTamperHost.host, { baseFiles: files, candidateFiles: files, changedFiles: files }),
+  );
+  expect(dryExitZeroTamper.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "incomplete-report",
+    reason: "G6: Stryker did not restore src/a.ts",
+  });
+  expectTreeClean();
+});
+
+test("ticket 59: restores originals and cleans .stryker-tmp when Stryker spawn throws", async () => {
+  const { dir, files, tamperTree, expectTreeClean } = setupRestoreFixture();
+  const makeThrowingHost = (throwOnDryRun: boolean) =>
+    interceptCommand(makeHost(dir).host as NonNullable<StageMutationContext["host"]>, (opts, delegate) => {
+      const isDry = opts.args.includes("--dryRunOnly");
+      if (opts.args.includes("stryker") && isDry === throwOnDryRun) {
+        tamperTree();
+        throw new Error(throwOnDryRun ? "dry-spawn-boom" : "meas-spawn-boom");
+      }
+      return delegate();
+    });
+
+  await expect(
+    executeStageG6(
+      makeCtx(dir, makeThrowingHost(true), { baseFiles: files, candidateFiles: files, changedFiles: files }),
+    ),
+  ).rejects.toThrow("dry-spawn-boom");
+  expectTreeClean();
+
+  await expect(
+    executeStageG6(
+      makeCtx(dir, makeThrowingHost(false), { baseFiles: files, candidateFiles: files, changedFiles: files }),
+    ),
+  ).rejects.toThrow("meas-spawn-boom");
+  expectTreeClean();
+});
+
+test("ticket 59: detects symlinked original on exit-0 and replaces it with a regular file", async () => {
+  const dir = twoSourceRepo();
+  const outsideDir = makeDir("superman-g6-outside-");
+  const outsideSameContent = join(outsideDir, "same-b.ts");
+  writeFileSync(outsideSameContent, SRC_B, "utf8");
+  const files = ["src/a.ts", "src/b.ts"];
+
+  const sameLinkHost = makeHost(dir, {
+    onRun: () => {
+      rmSync(join(dir, "src/b.ts"), { force: true });
+      symlinkSync(outsideSameContent, join(dir, "src/b.ts"));
+      return { skipReport: true };
+    },
+  });
+  const sameLinkRes = await executeStageG6(
+    makeCtx(dir, sameLinkHost.host, { baseFiles: files, candidateFiles: files, changedFiles: files }),
+  );
+  expect(sameLinkRes.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "incomplete-report",
+    reason: "G6: Stryker did not restore src/b.ts",
+  });
+  expect(lstatSync(join(dir, "src/b.ts")).isFile()).toBe(true);
+  expect(readFileSync(join(dir, "src/b.ts"), "utf8")).toBe(SRC_B);
+});
+
+test("ticket 59: replaces symlink or directory safely without following symlink, preserves mode, and isolates restore errors", async () => {
+  const dir = twoSourceRepo();
+  const outsideDir = makeDir("superman-g6-outside-");
+  const outsideSentinel = join(outsideDir, "sentinel.txt");
+  writeFileSync(outsideSentinel, "do-not-overwrite\n", "utf8");
+  writeFile(dir, "src/dirTarget.ts", "export const d = 1;\n");
+  writeFile(dir, "src/exec.ts", "export const e = 1;\n");
+  writeFile(dir, "src/locked.ts", "export const locked = 1;\n");
+  chmodSync(join(dir, "src/exec.ts"), 0o755);
+  const lockedPath = join(dir, "src/locked.ts");
+  const failFiles = ["src/locked.ts", "src/a.ts", "src/b.ts", "src/dirTarget.ts", "src/exec.ts"];
+  try {
+    const complexHost = makeHost(dir, {
+      onRun: () => {
+        writeFile(dir, "src/locked.ts", "// tampered locked\n");
+        chmodSync(lockedPath, 0o444);
+        rmSync(join(dir, "src/a.ts"), { force: true });
+        symlinkSync(outsideSentinel, join(dir, "src/a.ts"));
+        rmSync(join(dir, "src/dirTarget.ts"), { force: true });
+        writeFile(dir, "src/dirTarget.ts/nested/junk.txt", "junk");
+        writeFile(dir, "src/exec.ts", "// modified exec\n");
+        writeFile(dir, ".stryker-tmp/sandbox/x.ts", "tmp");
+        return { status: 1, stderr: "stryker crashed" };
+      },
+    });
+    const res = await executeStageG6(
+      makeCtx(dir, complexHost.host, { baseFiles: failFiles, candidateFiles: failFiles, changedFiles: failFiles }),
+    );
+    expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+    expect(readFileSync(outsideSentinel, "utf8")).toBe("do-not-overwrite\n");
+    expect(lstatSync(join(dir, "src/a.ts")).isFile()).toBe(true);
+    expect(readFileSync(join(dir, "src/a.ts"), "utf8")).toBe(SRC_A);
+    expect(lstatSync(join(dir, "src/dirTarget.ts")).isFile()).toBe(true);
+    expect(readFileSync(join(dir, "src/dirTarget.ts"), "utf8")).toBe("export const d = 1;\n");
+    expect(statSync(join(dir, "src/exec.ts")).mode & 0o777).toBe(0o755);
+    expect(readFileSync(join(dir, "src/exec.ts"), "utf8")).toBe("export const e = 1;\n");
+    expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
+  } finally {
+    chmodSync(lockedPath, 0o644);
+  }
+});
+
+test("ticket 59: handles real ETIMEDOUT with partial stdout, preserving strykerTail, failureTail, quality, and restoring originals", async () => {
+  const dir = setupRepo();
+  const baseHost = makeHost(dir).host as NonNullable<StageMutationContext["host"]>;
+  const hangingHost = interceptCommand(baseHost, (opts, delegate) => {
+    if (!opts.args.includes("stryker") || opts.args.includes("--dryRunOnly")) return delegate();
+    writeFile(dir, "src/a.ts", "// instrumented during timeout\n");
+    writeFile(dir, ".stryker-tmp/in-flight.ts", "tmp");
+    let resolveStatus!: (val: { code: number; signal: string | null }) => void;
+    const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
+      resolveStatus = resolve;
+    });
+    const encoder = new TextEncoder();
+    return {
+      pid: 4242,
+      stdout: new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode("Mutation testing 42% (21/50)\n"));
+          controller.close();
+        },
+      }),
+      stderr: new ReadableStream({
+        start(controller) {
+          controller.close();
+        },
+      }),
+      status,
+      kill(signal: string) {
+        resolveStatus({ code: 143, signal });
+      },
+    };
+  });
+
+  const outcome = await executeStageG6(makeCtx(dir, hangingHost, { timeoutMs: 30 }));
+  expect(outcome.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "failed-command",
+    reason: "G6: Stryker run failed: spawn pnpm ETIMEDOUT",
+  });
+  expect((outcome.result.evidence as Record<string, unknown> | undefined)?.strykerTail).toBe(
+    "Mutation testing 42% (21/50)",
+  );
+  expect(outcome.quality).toMatchObject({ lane: "normal", failureTail: "Mutation testing 42% (21/50)" });
+  expect(readFileSync(join(dir, "src/a.ts"), "utf8")).toBe(SRC_A);
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
+});
+
+test("ticket 59: preserves dryRun phases, fallback reason, and numeric zeros on normal-lane and pre-spawn dryRun failures", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "test/crit.test.ts", "export const ok = true;\n");
+  const esc = String.fromCharCode(27);
+  let clockMs = Date.parse(FIXED_TIME);
+  const lines12 = Array.from({ length: 12 }, (_, i) => `  ${esc}[32mstep-${i + 1}${esc}[0m  `);
+  const dryStdout = `${lines12.slice(0, 6).join("\r")}\r\n\n${lines12.slice(6).join("\n")}\n`;
+  const dryHost = makeHost(dir, {
+    onDryRun: () => {
+      clockMs += 400;
+      return { status: 1, stdout: dryStdout, stderr: `  ${esc}[31mboom-err${esc}[0m  ` };
+    },
+  });
+  const timedDryHost = interceptCommand(dryHost.host as NonNullable<StageMutationContext["host"]>, (opts, delegate) => {
+    if (opts.args.includes("vitest")) clockMs += 150;
+    return delegate();
+  });
+  const hunksDryFail = await executeStageG6(
+    makeCtx(dir, timedDryHost, {
+      stage: "ci",
+      mutationPolicy: {
+        scope: ["src/**/*.ts"],
+        pullRequestSelection: "changed-hunks",
+        budget: 40,
+        critical: [{ id: "c1", module: "src/a.ts", case: "test/crit.test.ts", runner: "vitest" }],
+      },
+      now: () => new Date(clockMs),
+      readUnifiedDiff: async () => {
+        clockMs += 250;
+        return "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n";
+      },
+    }),
+  );
+  const expectedTenLines = [
+    "step-4",
+    "step-5",
+    "step-6",
+    "step-7",
+    "step-8",
+    "step-9",
+    "step-10",
+    "step-11",
+    "step-12",
+    "boom-err",
+  ].join("\n");
+  expect(hunksDryFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expect((hunksDryFail.result.evidence as Record<string, unknown> | undefined)?.strykerTail).toBe(expectedTenLines);
+  expect((hunksDryFail.result.evidence as Record<string, unknown> | undefined)?.scope).toBeDefined();
+  expect(hunksDryFail.quality).toEqual({
+    lane: "normal",
+    wallMs: 800,
+    dryRunMs: 400,
+    phases: { controls: 150, startup: 250, dryRun: 400 },
+    failureTail: expectedTenLines,
+  });
+  expect(Object.hasOwn(hunksDryFail.quality ?? {}, "dryRunMutants")).toBe(false);
+});
+
+test("ticket 59: uses exit fallback and numeric zeros on empty-output and pre-spawn dryRun failures", async () => {
+  const dir = setupRepo();
+  const emptyDryFail = await executeStageG6(
+    makeCtx(dir, makeHost(dir, { dryRun: { status: 2, stdout: "  \r\n ", stderr: "   " } }).host),
+  );
+  expect(emptyDryFail.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "failed-command",
+    reason: "G6: Stryker dry run failed: exit 2",
+  });
+  expect(Object.hasOwn((emptyDryFail.result.evidence as Record<string, unknown>) ?? {}, "strykerTail")).toBe(false);
+  expect(Object.hasOwn(emptyDryFail.quality ?? {}, "failureTail")).toBe(false);
+
+  const preSpawnDryFail = await executeStageG6(
+    makeCtx(dir, makeHost(dir).host, {
+      baseFiles: ["src/missing-before-dry.ts"],
+      candidateFiles: ["src/missing-before-dry.ts"],
+      changedFiles: ["src/missing-before-dry.ts"],
+    }),
+  );
+  expect(preSpawnDryFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(preSpawnDryFail.quality).toEqual({
+    lane: "normal",
+    wallMs: 0,
+    dryRunMs: 0,
+    phases: { controls: 0, startup: 0, dryRun: 0 },
+  });
+});
+
+test("ticket 59: strips OSC, full CSI, and C0/DEL control chars, bounds 64 KiB scan window, and protects UTF-16 surrogate pairs in strykerTail", async () => {
+  const dir = setupRepo();
+  const esc = String.fromCharCode(27);
+  const bel = String.fromCharCode(7);
+  const nul = String.fromCharCode(0);
+  const del = String.fromCharCode(127);
+
+  const noisyStdout = `${esc}]0;window-title${bel}${esc}]8;;https://example.com${esc}\\ok-link${esc}]8;;${esc}\\ ${esc}[?25l${esc}[38:2::1:2:3m${esc}[0 qclean${nul}${bel}${del}${esc}end`;
+  const noisyFail = await executeStageG6(
+    makeCtx(dir, makeHost(dir, { dryRun: { status: 1, stdout: noisyStdout } }).host),
+  );
+  expect((noisyFail.result.evidence as Record<string, unknown> | undefined)?.strykerTail).toBe("ok-link cleanend");
+
+  const windowFail = await executeStageG6(
+    makeCtx(
+      dir,
+      makeHost(dir, {
+        dryRun: {
+          status: 1,
+          stdout: `STALE_OUT\n${" ".repeat(70_000)}`,
+          stderr: `STALE_ERR\n${" ".repeat(70_000)}`,
+        },
+      }).host,
+    ),
+  );
+  expect(Object.hasOwn((windowFail.result.evidence as Record<string, unknown>) ?? {}, "strykerTail")).toBe(false);
+
+  const runTail = async (stdout: string) => {
+    const res = await executeStageG6(makeCtx(dir, makeHost(dir, { dryRun: { status: 1, stdout } }).host));
+    return (res.result.evidence as Record<string, unknown> | undefined)?.strykerTail as string;
+  };
+  const lowMinTail = await runTail(`${String.fromCodePoint(0x1f400)}${"x".repeat(999)}`);
+  expect(lowMinTail).toBe("x".repeat(999));
+  const lowMaxTail = await runTail(`${String.fromCodePoint(0x1f7ff)}${"y".repeat(999)}`);
+  expect(lowMaxTail).toBe("y".repeat(999));
+  const bmpHighTail = await runTail(`A\uFFFD${"z".repeat(999)}`);
+  expect(bmpHighTail).toBe(`\uFFFD${"z".repeat(999)}`);
+});
+
+test("ticket 59: preserves quality phases, timings, and capped failureTail on nightly corpus and risk-affected failures", async () => {
+  const dir = setupRepo();
+
+  let broadClock = Date.parse(FIXED_TIME);
+  const longLine = `${"A".repeat(300)}${"B".repeat(950)}END-MARKER`;
+  const broadFailHost = makeHost(dir, {
+    onDryRun: () => {
+      broadClock += 3_000;
+      return { stdout: "Instrumented 1 source file(s) with 7 mutant(s)\n" };
+    },
+    onRun: () => {
+      broadClock += 12_000;
+      return { status: 1, stdout: `Mutation testing 65%\n${longLine}\n`, stderr: "" };
+    },
+  });
+  const nightlyFail = await executeStageG6(
+    makeCtx(dir, broadFailHost.host, {
+      stage: "nightly",
+      branch: "main",
+      broadAuditPolicy: { status: "deferred", until: "spec/superman-v0-broad-audit", reason: "deferred" },
+      now: () => new Date(broadClock),
+    }),
+  );
+  const cappedTail = (nightlyFail.result.evidence as Record<string, unknown> | undefined)?.strykerTail as string;
+  expect(cappedTail).toHaveLength(1000);
+  expect(cappedTail).toBe(`Mutation testing 65%\n${longLine}`.slice(-1000));
+  expect(nightlyFail.quality).toMatchObject({
+    lane: "broad",
+    wallMs: 15_000,
+    dryRunMs: 3_000,
+    dryRunMutants: 7,
+    failureTail: cappedTail,
+  });
+  expect(nightlyFail.quality?.phases).toMatchObject({ controls: 0, startup: 0, dryRun: 3_000, candidateRun: 12_000 });
+
+  let riskClock = Date.parse(FIXED_TIME);
+  const riskFailHost = makeHost(dir, {
+    onDryRun: () => {
+      riskClock += 500;
+      return { stdout: "Instrumented 1 source file(s) with 3 mutant(s)\n" };
+    },
+    onRun: () => {
+      riskClock += 2_000;
+      return { status: 1, stdout: "progress 1/3 tested\n", stderr: "worker died" };
+    },
+  });
+  const riskFail = await executeStageG6(makeCtx(dir, riskFailHost.host, { now: () => new Date(riskClock) }));
+  expect(riskFail.quality).toMatchObject({
+    lane: "normal",
+    wallMs: 2_000,
+    dryRunMs: 500,
+    dryRunMutants: 3,
+    failureTail: "progress 1/3 tested\nworker died",
+  });
+  expect(riskFail.quality?.phases).toMatchObject({ dryRun: 500, candidateRun: 2_000 });
+});
+
+test("ticket 59: preserves quality on changed-hunks measurement failure and reuses a single budget snapshot on post-run deadline", async () => {
+  const dir = setupRepo();
+  let hunksClock = Date.parse(FIXED_TIME);
+  const hunksMeasFailHost = makeHost(dir, {
+    onDryRun: () => {
+      hunksClock += 700;
+      return { stdout: "Instrumented 1 source file(s) with 4 mutant(s)\n" };
+    },
+    onRun: () => {
+      hunksClock += 1_500;
+      return { status: 1, stdout: "hunk progress 2/4\n", stderr: "timed out" };
+    },
+  });
+  const hunksMeasFail = await executeStageG6(
+    makeCtx(dir, hunksMeasFailHost.host, {
+      mutationPolicy: { scope: ["src/**/*.ts"], pullRequestSelection: "changed-hunks", budget: 40, critical: [] },
+      now: () => new Date(hunksClock),
+      readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
+    }),
+  );
+  expect(hunksMeasFail.quality).toMatchObject({
+    lane: "normal",
+    wallMs: 1_500,
+    dryRunMs: 700,
+    dryRunMutants: 4,
+    failureTail: "hunk progress 2/4\ntimed out",
+  });
+
+  let overClock = Date.parse(FIXED_TIME);
+  let tickAfterRun = false;
+  const overHost = makeHost(dir, {
+    onDryRun: () => {
+      overClock += 1_000;
+      return { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" };
+    },
+    onRun: () => {
+      overClock += 350_000;
+      tickAfterRun = true;
+      return {};
+    },
+  });
+  const overRes = await executeStageG6(
+    makeCtx(dir, overHost.host, {
+      now: () => {
+        const current = overClock;
+        if (tickAfterRun) overClock += 1_000;
+        return new Date(current);
+      },
+    }),
+  );
+  expect(overRes.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  const reasonMs = Number(/\((\d+) ms/u.exec(overRes.result.reason ?? "")?.[1]);
+  expect(reasonMs).toBeGreaterThan(300_000);
+  expect(overRes.quality).toMatchObject({ lane: "normal", wallMs: reasonMs, dryRunMs: 1_000, dryRunMutants: 1 });
+});
+
+function computeTestRatchetHash(overrides?: {
+  pullRequestSelection?: "changed-files" | "changed-hunks";
+  critical?: StageMutationContext["mutationPolicy"]["critical"];
+}): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        schema: "superman.bootstrap-quality/3",
+        tools: { stryker: "10.1.1", typescript: "5.9.3" },
+        policies: [],
+        scopes: {
+          duplication: ["src/**/*.ts"],
+          mutation: ["src/**/*.ts", "!**/*.test.ts"],
+          pullRequest: ["src/**/*.ts", "!**/*.test.ts"],
+          pullRequestSelection: overrides?.pullRequestSelection ?? "changed-files",
+        },
+        execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
+        critical: overrides?.critical ?? [],
+        checker: "superman-cli",
+        snapshotRunner: "superman-cli",
+      }),
+    )
+    .digest("hex");
+}
+
+function ratchetBlobReader(base: Record<string, unknown>, cand: Record<string, unknown>) {
+  const baseJson = JSON.stringify(base);
+  const candJson = JSON.stringify(cand);
+  return async (sha: string, path: string) =>
+    path === "superman.ratchet.json" ? (sha === BASE_SHA ? baseJson : candJson) : undefined;
+}
+
+test("ticket 59: preserves quality on whole-scope critical survivor, empty scope, and forged baseline failures", async () => {
+  const critDir = setupRepo();
+  writeCampaign(critDir, "grp-a", "a.ts");
+  const critFailHost = makeHost(critDir, {
+    onRun: () => ({ mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Survived" })] } }),
+  });
+  const critFail = await executeStageG6(
+    makeCtx(critDir, critFailHost.host, {
+      stage: "nightly",
+      branch: "main",
+      broadAuditPolicy: { status: "deferred", until: "spec/superman-v0-broad-audit", reason: "deferred" },
+    }),
+  );
+  expect(critFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "critical-survivor" });
+  expect(critFail.quality).toMatchObject({ lane: "broad", dryRunMutants: 1 });
+  expect(critFail.quality?.phases).toBeDefined();
+
+  const dir = setupRepo();
+  const hash = computeTestRatchetHash();
+  const emptyTight = await executeStageG6(
+    makeCtx(dir, makeHost(dir).host, {
+      branch: "ticket/demo-59",
+      policyInputs: [],
+      baseFiles: ["README.md", "superman.ratchet.json"],
+      candidateFiles: ["README.md", "superman.ratchet.json"],
+      changedFiles: ["superman.ratchet.json"],
+      readGitBlob: ratchetBlobReader(
+        { jscpdPct: 0, mutationScore: 80, qualityInputsHash: hash },
+        { jscpdPct: 0, mutationScore: 100, qualityInputsHash: hash },
+      ),
+    }),
+  );
+  expect(emptyTight.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(emptyTight.quality).toMatchObject({ lane: "normal", dryRunMs: 0 });
+
+  const forged = await executeStageG6(
+    makeCtx(dir, makeHost(dir).host, {
+      branch: "spec/demo-59",
+      policyInputs: [],
+      baseFiles: ["src/a.ts", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "superman.ratchet.json"],
+      changedFiles: ["superman.ratchet.json"],
+      readGitBlob: ratchetBlobReader(
+        { jscpdPct: 0, mutationScore: 80, qualityInputsHash: "1".repeat(64) },
+        { jscpdPct: 0, mutationScore: 99, qualityInputsHash: hash, decision: "gate1-preparation.md#66" },
+      ),
+    }),
+  );
+  expect(forged.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(forged.quality).toMatchObject({ lane: "normal", dryRunMutants: 1 });
+});
+
+test("ticket 59: preserves quality on below-ratchet-floor failures and passes exact equality boundaries", async () => {
+  const dir = setupRepo();
+  const hash = computeTestRatchetHash();
+  const hunksHash = computeTestRatchetHash({ pullRequestSelection: "changed-hunks" });
+  const baseRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: hash });
+  const tightRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 100, qualityInputsHash: hash });
+  const lowScoreHost = makeHost(dir, {
+    onRun: () => ({ mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Survived" })] } }),
+  });
+  const tightCtx = (host: StageMutationContext["host"], changedFiles: string[]) =>
+    makeCtx(dir, host, {
+      branch: "ticket/demo-59",
+      policyInputs: [],
+      baseFiles: ["src/a.ts", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "superman.ratchet.json"],
+      changedFiles,
+      mutationPolicy: {
+        scope: ["src/**/*.ts", "!**/*.test.ts"],
+        pullRequestSelection: "changed-hunks",
+        budget: 300,
+        critical: [],
+      },
+      readUnifiedDiff: async () => "",
+      readGitBlob: async (sha, path) =>
+        path === "superman.ratchet.json"
+          ? JSON.stringify({ jscpdPct: 0, mutationScore: sha === BASE_SHA ? 80 : 100, qualityInputsHash: hunksHash })
+          : undefined,
+    });
+  const belowProposed = await executeStageG6(tightCtx(lowScoreHost.host, ["superman.ratchet.json"]));
+  expect(belowProposed.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(belowProposed.quality).toMatchObject({ lane: "normal", dryRunMutants: 1 });
+
+  const exactWhole = await executeStageG6(tightCtx(makeHost(dir).host, ["superman.ratchet.json"]));
+  expect(exactWhole.result.status, exactWhole.result.reason).toBe("pass");
+  const exactRisk = await executeStageG6(
+    makeCtx(dir, makeHost(dir).host, {
+      branch: "ticket/demo-59",
+      policyInputs: [],
+      baseFiles: ["src/a.ts", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "superman.ratchet.json"],
+      changedFiles: ["src/a.ts", "superman.ratchet.json"],
+      readGitBlob: async (sha, path) =>
+        path === "superman.ratchet.json" ? (sha === BASE_SHA ? baseRatchet : tightRatchet) : undefined,
+    }),
+  );
+  expect(exactRisk.result.status, exactRisk.result.reason).toBe("pass");
+});
+
+function makeReplayFixture() {
+  const dir = twoSourceRepo();
+  const reportPath = join(dir, ".superman-ci", "mutation.json");
+  const files = ["src/a.ts", "src/b.ts"];
+  const twoFileCtx = (host: StageMutationContext["host"], overrides?: Partial<StageMutationContext>) =>
+    makeCtx(dir, host, {
+      baseFiles: files,
+      candidateFiles: files,
+      changedFiles: files,
+      mutationPolicy: { scope: ["src/**/*.ts"], pullRequestSelection: "changed-hunks", budget: 40, critical: [] },
+      readUnifiedDiff: async () => "@@ -3,1 +3,1 @@\n-}\n+}\n",
+      ...overrides,
+    });
+  const expectPrimaryReportPreserved = () => {
+    expect(existsSync(reportPath)).toBe(true);
+    const saved = JSON.parse(readFileSync(reportPath, "utf8")) as {
+      config: { mutate: string[] };
+      files: Record<string, { mutants: { id: string }[] }>;
+    };
+    expect(saved.config.mutate).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(Object.keys(saved.files).sort()).toEqual(["src/a.ts", "src/b.ts"]);
+  };
+  return { dir, reportPath, twoFileCtx, expectPrimaryReportPreserved };
+}
+
+test("ticket 59: preserves primary .superman-ci/mutation.json across confirmed and multi-attempt timeout replays without rewriting non-timeout reports", async () => {
+  const { dir, reportPath, twoFileCtx, expectPrimaryReportPreserved } = makeReplayFixture();
+
+  const confirmedHost = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 2 source file(s) with 2 mutant(s)\n" },
+    onRun: (_call, parsed): RunHookResult =>
+      parsed.selectors[0].includes(":")
+        ? {
+            mutantsByFile: {
+              "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Hit limit reached (500/500)" })],
+            },
+          }
+        : { mutantsByFile: primaryTimeoutMutants() },
+  });
+  const confirmed = await executeStageG6(twoFileCtx(confirmedHost.host));
+  expect(confirmed.result.status, confirmed.result.reason).toBe("pass");
+  expectPrimaryReportPreserved();
+
+  const multiAttemptHost = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 2 source file(s) with 2 mutant(s)\n" },
+    onRun: (_call, parsed): RunHookResult =>
+      parsed.selectors[0].includes(":")
+        ? { mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out" })] } }
+        : { mutantsByFile: primaryTimeoutMutants() },
+  });
+  const unconfirmed = await executeStageG6(twoFileCtx(multiAttemptHost.host));
+  expect(unconfirmed.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expectPrimaryReportPreserved();
+
+  const sentinelTime = new Date("2020-01-01T00:00:00.000Z");
+  const noTimeoutHost = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 2 source file(s) with 2 mutant(s)\n" },
+    onRun: (_call, parsed) => {
+      writeStrykerReport(dir, { selectors: parsed.selectors, files: parsed.files });
+      utimesSync(reportPath, sentinelTime, sentinelTime);
+      return { skipReport: true };
+    },
+  });
+  const noTimeout = await executeStageG6(twoFileCtx(noTimeoutHost.host));
+  expect(noTimeout.result.status, noTimeout.result.reason).toBe("pass");
+  expect(statSync(reportPath).mtimeMs).toBe(sentinelTime.getTime());
+});
+
+test("ticket 59: preserves primary .superman-ci/mutation.json across failed, deleted-dir, and throwing timeout replays", async () => {
+  const { dir, reportPath, twoFileCtx, expectPrimaryReportPreserved } = makeReplayFixture();
+
+  const deletedDirHost = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 2 source file(s) with 2 mutant(s)\n" },
+    onRun: (_call, parsed) => {
+      if (parsed.selectors[0].includes(":")) {
+        rmSync(dirname(reportPath), { recursive: true, force: true });
+        return { status: 1, stderr: "replay crashed" };
+      }
+      return { mutantsByFile: primaryTimeoutMutants() };
+    },
+  });
+  const failedReplay = await executeStageG6(twoFileCtx(deletedDirHost.host));
+  expect(failedReplay.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expectPrimaryReportPreserved();
+
+  const baseThrowHost = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 2 source file(s) with 2 mutant(s)\n" },
+    onRun: () => ({ mutantsByFile: primaryTimeoutMutants() }),
+  }).host as NonNullable<StageMutationContext["host"]>;
+  const throwingReplayHost = interceptCommand(baseThrowHost, (opts, delegate) => {
+    if (opts.args.includes("--concurrency") && opts.args.includes("1")) throw new Error("replay-throw-boom");
+    return delegate();
+  });
+  const thrownReplay = await executeStageG6(twoFileCtx(throwingReplayHost));
+  expect(thrownReplay.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expect(thrownReplay.result.reason).toContain("replay-throw-boom");
+  expectPrimaryReportPreserved();
+});
+
+test("ticket 59: returns incomplete-report when primary mutation.json is missing before timeout replay", async () => {
+  const { dir, reportPath, twoFileCtx } = makeReplayFixture();
+  let primaryTicks = 0;
+  let primaryStarted = false;
+  const missingPrimaryHost = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 2 source file(s) with 2 mutant(s)\n" },
+    onRun: () => {
+      primaryStarted = true;
+      return { mutantsByFile: primaryTimeoutMutants() };
+    },
+  });
+  const missingPrimary = await executeStageG6(
+    twoFileCtx(missingPrimaryHost.host, {
+      now: () => {
+        if (primaryStarted) {
+          primaryTicks += 1;
+          if (primaryTicks === 2) rmSync(reportPath, { force: true });
+        }
+        return new Date(FIXED_TIME);
+      },
+    }),
+  );
+  expect(missingPrimary.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(missingPrimary.result.reason).toContain("failed to read primary Stryker report");
+});
+
+test("ticket 59: reports restore I/O errors on passing replays without masking failing replays", async () => {
+  const { dir, reportPath, twoFileCtx } = makeReplayFixture();
+  let replayDone = false;
+  let replayTicks = 0;
+  const passThenDirHost = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 2 source file(s) with 2 mutant(s)\n" },
+    onRun: (_call, parsed): RunHookResult => {
+      if (parsed.selectors[0].includes(":")) {
+        replayDone = true;
+        return {
+          mutantsByFile: {
+            "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Hit limit reached (500/500)" })],
+          },
+        };
+      }
+      return { mutantsByFile: primaryTimeoutMutants() };
+    },
+  });
+  const restoreFailOnPass = await executeStageG6(
+    twoFileCtx(passThenDirHost.host, {
+      now: () => {
+        if (replayDone) {
+          replayTicks += 1;
+          if (replayTicks === 1) {
+            rmSync(reportPath, { force: true });
+            mkdirSync(reportPath, { recursive: true });
+          }
+        }
+        return new Date(FIXED_TIME);
+      },
+    }),
+  );
+  rmSync(reportPath, { recursive: true, force: true });
+  expect(restoreFailOnPass.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(restoreFailOnPass.result.reason).toContain("failed to restore primary Stryker report");
+
+  const failAndDirHost = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 2 source file(s) with 2 mutant(s)\n" },
+    onRun: (_call, parsed) => {
+      if (parsed.selectors[0].includes(":")) {
+        rmSync(reportPath, { recursive: true, force: true });
+        mkdirSync(reportPath, { recursive: true });
+        return { status: 1, stderr: "replay-oom" };
+      }
+      return { mutantsByFile: primaryTimeoutMutants() };
+    },
+  });
+  const restoreFailOnFail = await executeStageG6(twoFileCtx(failAndDirHost.host));
+  rmSync(reportPath, { recursive: true, force: true });
+  expect(restoreFailOnFail.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "failed-command",
+    reason: "G6: Stryker run failed: replay-oom",
   });
 });
