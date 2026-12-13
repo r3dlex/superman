@@ -2152,3 +2152,196 @@ describe("python provider — graph resolution, src/, conftest, renames, cycles,
     expect(out.forceFullReasons).toEqual(["dynamic eval call in pkg/a.py"]);
   });
 });
+
+describe("python mutation hardening (G6 changed-hunk/new-file survivors)", () => {
+  test("fnmatch classes: negation, leading close bracket, caret escape, unterminated class, and ? wildcard", () => {
+    expect(matchesPythonFilePattern("test_?.py", "test_a.py")).toBe(true);
+    expect(matchesPythonFilePattern("test_[!b].py", "test_c.py")).toBe(true);
+    expect(matchesPythonFilePattern("test_[!b].py", "test_b.py")).toBe(false);
+    expect(matchesPythonFilePattern("test_[]a].py", "test_].py")).toBe(true);
+    expect(matchesPythonFilePattern("test_[^a].py", "test_b.py")).toBe(false);
+    expect(matchesPythonFilePattern("test_[^a].py", "test_^.py")).toBe(true);
+    expect(matchesPythonFilePattern("test_[.py", "test_[.py")).toBe(true);
+    expect(matchesPythonFilePattern("test_*.py", "test_a.py")).toBe(true);
+  });
+
+  test("addopts tokens keep a bare -- and malformed TOML string tokens are rejected", () => {
+    expect(checkAddoptsTokens(["--"], "gates.test")).toBeUndefined();
+    expect(checkAddoptsTokens(["-c"], "gates.test")).toContain("unsupported pytest addopts '-c'");
+    expect(parseTomlQuotedString("x'")).toBeUndefined();
+    expect(parseTomlQuotedString('x"')).toBeUndefined();
+  });
+
+  test("shlex addopts: double and single quotes, escapes, trailing escape, unterminated quote, empty tokens", async () => {
+    const parse = (addopts: string) =>
+      parsePythonRepoConfig(["pyproject.toml"], async () => `[tool.pytest.ini_options]\naddopts = ${addopts}\n`);
+    // Double-quoted token with an inner space, plus a plugin allowlist token
+    await expect(parse('"-q \\"a b\\" -p no:x"')).resolves.toEqual({
+      ok: true,
+      roots: [""],
+      pythonFiles: ["test_*.py", "*_test.py"],
+    });
+    // `\\` keeps one backslash and `\n` keeps the backslash-n pair inside a double-quoted token
+    await expect(parse('"-q \\"a\\\\\\\\b\\" -p no:x"')).resolves.toEqual({
+      ok: true,
+      roots: [""],
+      pythonFiles: ["test_*.py", "*_test.py"],
+    });
+    await expect(parse('"-q \\"a\\\\nb\\" -p no:x"')).resolves.toEqual({
+      ok: true,
+      roots: [""],
+      pythonFiles: ["test_*.py", "*_test.py"],
+    });
+    // Single quotes group a token and cannot be closed by a double quote
+    await expect(parse("\"-q 'a b' -p no:x\"")).resolves.toEqual({
+      ok: true,
+      roots: [""],
+      pythonFiles: ["test_*.py", "*_test.py"],
+    });
+    await expect(parse("\"'-p' 'no:cacheprovider'\"")).resolves.toEqual({
+      ok: true,
+      roots: [""],
+      pythonFiles: ["test_*.py", "*_test.py"],
+    });
+    const single = await parse("\"'-c other.ini'\"");
+    expect(single.ok).toBe(false);
+    if (!single.ok) expect(single.reason).toContain("unsupported pytest addopts '-c other.ini'");
+    // A trailing escape inside a double-quoted token is an unterminated escape
+    const trailing = await parse('"-q \\"a\\\\"');
+    expect(trailing.ok).toBe(false);
+    if (!trailing.ok) expect(trailing.reason).toContain("unterminated escape in addopts");
+    // An unquoted escape still starts a token, so an escaped `-c` still fails closed
+    const escapedFlag = await parse('"\\\\-c other.ini -q"');
+    expect(escapedFlag.ok).toBe(false);
+    if (!escapedFlag.ok) expect(escapedFlag.reason).toContain("unsupported pytest addopts '-c'");
+    // A dangling quote is an unterminated quote
+    const dangling = await parse('"-q \\"abc"');
+    expect(dangling.ok).toBe(false);
+    if (!dangling.ok) expect(dangling.reason).toContain("unterminated quote in addopts");
+    // Whitespace alone never produces an empty argv token
+    await expect(parse('"-q "')).resolves.toEqual({
+      ok: true,
+      roots: [""],
+      pythonFiles: ["test_*.py", "*_test.py"],
+    });
+    await expect(parse('"  -q"')).resolves.toEqual({
+      ok: true,
+      roots: [""],
+      pythonFiles: ["test_*.py", "*_test.py"],
+    });
+    // An explicitly empty addopts argv token is rejected rather than silently ignored
+    const empty = await parse("\"''\"");
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) expect(empty.reason).toContain("empty pytest addopts token");
+  });
+
+  test("pyproject TOML: malformed headers, spaced and dotted keys, section tracking, and python_files validation", async () => {
+    const parse = (raw: string, files: string[] = ["pyproject.toml"]) => parsePythonRepoConfig(files, async () => raw);
+    const malformed = await parse("[tool.]\n");
+    expect(malformed.ok).toBe(false);
+    if (!malformed.ok) expect(malformed.reason).toContain("malformed section header");
+    const leading = await parse("= value\n");
+    expect(leading.ok).toBe(false);
+    if (!leading.ok) expect(leading.reason).toContain("malformed assignment");
+    // A spaced key still trims to the real option name
+    await expect(parse('[tool.pytest.ini_options]\npythonpath = "src"\n')).resolves.toEqual({
+      ok: true,
+      roots: ["src", ""],
+      pythonFiles: ["test_*.py", "*_test.py"],
+    });
+    // The section header itself must register so pytest entries are read
+    await expect(parse('[tool.pytest.ini_options]\npython_files = "spec_*.py"\n')).resolves.toEqual({
+      ok: true,
+      roots: [""],
+      pythonFiles: ["spec_*.py"],
+    });
+    // A top-level key before the section is harmless
+    await expect(parse('title = "x"\n[tool.pytest.ini_options]\npythonpath = "top"\n')).resolves.toEqual({
+      ok: true,
+      roots: ["top", ""],
+      pythonFiles: ["test_*.py", "*_test.py"],
+    });
+    const badPattern = await parse('[tool.pytest.ini_options]\npython_files = "test_[z-a].py"\n');
+    expect(badPattern.ok).toBe(false);
+    if (!badPattern.ok) expect(badPattern.reason).toContain("unsupported python_files pattern");
+    // A plain project file parses without inventing an unsupported config
+    await expect(parse('[project]\nname = "plain"\n')).resolves.toEqual({
+      ok: true,
+      roots: [""],
+      pythonFiles: ["test_*.py", "*_test.py"],
+    });
+  });
+
+  test("INI config: delimiter choice, setup.cfg lowercasing, and interpolated values per file", async () => {
+    // The earliest delimiter wins: a colon before an equals keeps the value intact
+    await expect(parsePythonRepoConfig(["pytest.ini"], async () => "[pytest]\npythonpath: a = b\n")).resolves.toEqual({
+      ok: true,
+      roots: ["a", "=", "b", ""],
+      pythonFiles: ["test_*.py", "*_test.py"],
+    });
+    // Only setup.cfg keys are case-insensitive
+    await expect(parsePythonRepoConfig(["pytest.ini"], async () => "[pytest]\nPYTHONPATH = src\n")).resolves.toEqual({
+      ok: true,
+      roots: [""],
+      pythonFiles: ["test_*.py", "*_test.py"],
+    });
+    // An ini key with no equals colon-free still parses package_dir roots
+    await expect(
+      parsePythonRepoConfig(["setup.cfg"], async () => "[options.package_dir]\n= src_col\n"),
+    ).resolves.toEqual({ ok: true, roots: ["src_col", ""], pythonFiles: ["test_*.py", "*_test.py"] });
+    // A colon-only line still splits at its delimiter
+    await expect(
+      parsePythonRepoConfig(["pytest.ini"], async () => "[pytest]\npythonpath: colon_only\n"),
+    ).resolves.toEqual({ ok: true, roots: ["colon_only", ""], pythonFiles: ["test_*.py", "*_test.py"] });
+    // Interpolation is rejected for setup.cfg and tox.ini only
+    for (const [file, body] of [
+      ["tox.ini", "[pytest]\naddopts = -q %(x)s\n"],
+      ["setup.cfg", "[tool:pytest]\naddopts = -q %(x)s\n"],
+    ] as const) {
+      const interpolation = await parsePythonRepoConfig([file], async () => body);
+      expect(interpolation.ok, file).toBe(false);
+      if (!interpolation.ok) expect(interpolation.reason).toContain("unsupported INI interpolation");
+    }
+    await expect(parsePythonRepoConfig(["pytest.ini"], async () => "[pytest]\naddopts = -q %(x)s\n")).resolves.toEqual({
+      ok: true,
+      roots: [""],
+      pythonFiles: ["test_*.py", "*_test.py"],
+    });
+    // tox.ini and setup.cfg still apply their own pytest sections
+    await expect(parsePythonRepoConfig(["tox.ini"], async () => "[pytest]\npythonpath = toxsrc\n")).resolves.toEqual({
+      ok: true,
+      roots: ["toxsrc", ""],
+      pythonFiles: ["test_*.py", "*_test.py"],
+    });
+  });
+
+  test("pythonParser: f-string literal braces, escapes, specs, comments, and del targets stay conservative", () => {
+    expect(parsePythonSource("f\"{ {'a': importlib.import_module('pkg.a')} }\"\n")).toEqual({
+      imports: [{ kind: "import", module: "pkg.a" }],
+      hazards: [],
+    });
+    expect(parsePythonSource("f\"{ '''abc''' + importlib.import_module('pkg.a').__name__ }\"\n")).toEqual({
+      imports: [{ kind: "import", module: "pkg.a" }],
+      hazards: [],
+    });
+    expect(parsePythonSource("f\"{ 'a\\\r\nb' + importlib.import_module('pkg.a') }\"\n")).toEqual({
+      imports: [{ kind: "import", module: "pkg.a" }],
+      hazards: [],
+    });
+    expect(parsePythonSource("f\"{importlib.import_module('pkg.a')}\"\n")).toEqual({
+      imports: [{ kind: "import", module: "pkg.a" }],
+      hazards: [],
+    });
+    expect(parsePythonSource('f"{eval(x)}"\n').hazards).toContain("dynamic eval call");
+    expect(parsePythonSource("f\"{f'{eval(y)}'}\"\n").hazards).toContain("dynamic eval call");
+    expect(parsePythonSource("f\"{'a\nb'}\"\n").hazards).toContain("unterminated string literal");
+    expect(parsePythonSource('f"{a}{b:{c}}"\n').hazards).toEqual([]);
+    expect(parsePythonSource('f"{a:}{b:{c}}"\n').hazards).toEqual([]);
+    expect(parsePythonSource("del (sys.path)\n").hazards).toContain("sys.path mutation");
+    expect(parsePythonSource("del [sys.path[0]]\n").hazards).toContain("sys.path mutation");
+    expect(parsePythonSource("if x: del a, sys.path\n").hazards).toContain("sys.path mutation");
+    expect(parsePythonSource("a = sys.path\n").hazards).toEqual([]);
+    expect(parsePythonSource("del a b sys.path\n").hazards).toEqual([]);
+    expect(parsePythonSource("x = (a: b, sys.path)\n").hazards).toEqual([]);
+  });
+});

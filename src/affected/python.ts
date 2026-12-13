@@ -95,8 +95,7 @@ function collectLocalTopLevelNames(pyFiles: readonly string[], ownershipRoots: r
 
 function findPytestBasedir(file: string, pySet: ReadonlySet<string>): string {
   const dir = dirnameOf(file);
-  if (!dir) return "";
-  const parts = dir.split("/");
+  const parts = dir.split("/").filter(Boolean);
   let end = parts.length;
   for (const idx of [...parts.keys()].reverse()) {
     const candidate = parts.slice(0, idx + 1).join("/");
@@ -114,10 +113,9 @@ function collectTestBasedirs(
   const dirSet = new Set<string>();
   for (const file of pyFiles) {
     if (!testFileSet.has(file) && basenameOf(file) !== "conftest.py") continue;
-    const basedir = findPytestBasedir(file, pySet);
-    if (basedir) dirSet.add(basedir);
+    dirSet.add(findPytestBasedir(file, pySet));
   }
-  const dirs = [...dirSet].sort((left, right) => right.length - left.length);
+  const dirs = [...dirSet].filter((dir) => dir !== "").sort((left, right) => right.length - left.length);
   const topLevelsByDir = new Map<string, Set<string>>();
   for (const dir of dirs) {
     const prefix = `${dir}/`;

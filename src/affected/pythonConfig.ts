@@ -46,9 +46,9 @@ function translateFnmatchClass(pattern: string, start: number): { regex: string;
   let idx = start + 1;
   const negate = pattern[idx] === "!";
   if (negate) idx += 1;
-  const searchFrom = pattern[idx] === "]" ? idx + 1 : idx;
-  const closeIdx = pattern.indexOf("]", searchFrom);
-  if (closeIdx < 0) return { regex: "\\[", nextIdx: start };
+  // A `]` directly after `[` or `[!` is class content, so the close search always starts one past it.
+  const closeIdx = pattern.indexOf("]", idx + 1);
+  if (closeIdx === -1) return { regex: "\\[", nextIdx: start };
   const raw = pattern.slice(idx, closeIdx).replaceAll("\\", "\\\\").replace(/^\^/u, "\\^").replace(/^\]/u, "\\]");
   return { regex: `[${negate ? "^" : ""}${raw}]`, nextIdx: closeIdx };
 }
@@ -164,6 +164,7 @@ function checkAddoptsStrings(items: readonly string[], sourceFile: string): stri
   for (const item of items) {
     const split = shlexSplitOne(item);
     if (!split.ok) return `${split.reason} in ${sourceFile}`;
+    if (split.tokens.includes("")) return `empty pytest addopts token in ${sourceFile}`;
     tokens.push(...split.tokens);
   }
   return checkAddoptsTokens(tokens, sourceFile);
@@ -589,7 +590,7 @@ function pushTomlEntry(col: TomlCollector, rawKey: string, value: string): strin
   const leafKey = segs.at(-1) as string;
   const prefix = segs.slice(0, -1).join(".");
   const section = prefix ? (col.section ? `${col.section}.${prefix}` : prefix) : col.section;
-  if (section) col.sections.add(section);
+  col.sections.add(section);
   col.entries.push({ section, key: leafKey, value });
   return undefined;
 }
@@ -633,7 +634,7 @@ function stepTomlLine(col: TomlCollector, rawLine: string): string | undefined {
     return undefined;
   }
   const eq = findTomlAssignmentEq(line);
-  if (eq < 0) return "malformed assignment in pyproject.toml";
+  if (eq === -1) return "malformed assignment in pyproject.toml";
   const key = line.slice(0, eq).trim();
   const val = line.slice(eq + 1).trim();
   if (delta < 0) return "malformed brackets in pyproject.toml";
@@ -695,11 +696,7 @@ function parsePyprojectToml(raw: string, buildRoots: Set<string>): ParsedPyproje
 type IniSections = Map<string, Map<string, string[]>>;
 
 function findIniDelimiter(line: string): number {
-  const eq = line.indexOf("=");
-  const colon = line.indexOf(":");
-  if (eq < 0) return colon;
-  if (colon < 0) return eq;
-  return Math.min(eq, colon);
+  return line.search(/[:=]/u);
 }
 
 function collectIniSections(

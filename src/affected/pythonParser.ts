@@ -53,7 +53,7 @@ type LexState = {
   closeCount: number;
   strPrefix: string;
   strValue: string;
-  strHasEscape: boolean;
+  strHasEscape?: boolean;
   ident: string;
   parenDepth: number;
   tokens: Token[];
@@ -105,7 +105,7 @@ function emitStringToken(state: LexState): void {
     kind: "STRING",
     value: state.strValue,
     interpolated: state.strPrefix.includes("f") || state.strPrefix.includes("t"),
-    hasEscape: state.strHasEscape,
+    hasEscape: state.strHasEscape === true,
   });
   state.mode = "code";
 }
@@ -220,7 +220,6 @@ function lexPython(source: string): { tokens: Token[]; hazards: string[] } {
     closeCount: 0,
     strPrefix: "",
     strValue: "",
-    strHasEscape: false,
     ident: "",
     parenDepth: 0,
     tokens: [],
