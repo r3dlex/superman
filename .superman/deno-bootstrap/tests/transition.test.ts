@@ -775,7 +775,10 @@ function archgateStepContentFindings(jobId: string, step: WorkflowStep): string[
       `job ${jobId} archgate provisioning omits optional binarySha256 verification`,
     ],
     [code.includes("https://github.com/"), `job ${jobId} archgate provisioning omits GitHub release URL guard`],
-    [code.includes("process.env.RUNNER_TEMP"), `job ${jobId} archgate provisioning omits RUNNER_TEMP isolation`],
+    [
+      /\b(?:join|resolve)\(\s*process\.env\.RUNNER_TEMP\b/u.test(code),
+      `job ${jobId} archgate provisioning omits RUNNER_TEMP isolation`,
+    ],
     [
       allExecFileSyncCallsDisableShell(code),
       `job ${jobId} archgate provisioning must invoke every execFileSync with shell: false`,
@@ -1075,17 +1078,21 @@ async function publishedViolations(source: string, path: string): Promise<string
   return violations;
 }
 
-async function pnpmInstallFindings(source: string, path: string): Promise<string[]> {
+async function sup010Findings(source: string, path: string): Promise<string[]> {
+  const parsed = parseWorkflow(source);
   const jobs = Object.fromEntries(
-    parseWorkflow(source).jobs.map((job) => [
+    parsed.jobs.map((job) => [
       job.id,
-      { steps: job.steps.map((step) => ({ uses: step.uses, with: step.with, env: step.env })) },
+      {
+        env: job.env,
+        steps: job.steps.map((step) => ({ uses: step.uses, with: step.with, env: step.env, run: step.run })),
+      },
     ]),
   );
   const findings: string[] = [];
   const context = {
     scopedFiles: [path],
-    readYAML: async () => ({ frontmatter: null, content: { jobs } }),
+    readYAML: async () => ({ frontmatter: null, content: { env: parsed.env, jobs } }),
     report: {
       violation: (detail: { message: string }) => findings.push(detail.message),
       warning: () => {},
@@ -1280,7 +1287,7 @@ const G6_SLOW_ARCHGATE_MUTATIONS: Array<[RegExp, string, RegExp]> = [
     "$1false",
     /GitHub/u,
   ],
-  [new RegExp(`${G6_ARCHGATE_HEADER}process\\.env\\.RUNNER_TEMP`, "u"), "$1'/tmp'", /RUNNER_TEMP/u],
+  [new RegExp(`${G6_ARCHGATE_HEADER}join\\(process\\.env\\.RUNNER_TEMP`, "u"), "$1join('/tmp'", /RUNNER_TEMP/u],
   [
     new RegExp(
       `${G6_ARCHGATE_HEADER}execFileSync\\('tar', \\['-xzf', archive, '-C', directory\\], \\{ shell: false \\}\\);`,
@@ -1434,8 +1441,17 @@ test("ci.yml runs a single hard-failing Deno coverage step with no shortfall tol
   assert.match(findings[0], /set \+e/u);
 });
 
+function replaceNth(source: string, target: string, replacement: string, index: number): string {
+  let pos = -1;
+  for (let i = 0; i <= index; i++) {
+    pos = source.indexOf(target, pos + 1);
+    assert.notEqual(pos, -1, `occurrence ${index} of target absent from ci.yml: ${target}`);
+  }
+  return `${source.slice(0, pos)}${replacement}${source.slice(pos + target.length)}`;
+}
+
 async function assertCiPnpmInstallPolicy(ci: ReturnType<typeof readCi>): Promise<void> {
-  assert.deepEqual(await pnpmInstallFindings(ci.source, ".github/workflows/ci.yml"), []);
+  assert.deepEqual(await sup010Findings(ci.source, ".github/workflows/ci.yml"), []);
   const runSuffix = `${expression("github.run_id")}-${expression("github.run_attempt")}`;
   const bootstrapDest = `${expression("runner.temp")}/setup-pnpm-bootstrap-${runSuffix}`;
   const bootstrapCache = `${expression("runner.temp")}/npm-cache-bootstrap-${runSuffix}`;
@@ -1462,7 +1478,7 @@ async function assertCiPnpmInstallPolicy(ci: ReturnType<typeof readCi>): Promise
       /not a run-unique subdirectory/u,
     ],
   ] as const) {
-    const findings = await pnpmInstallFindings(mutate(ci.source, from, to), ".github/workflows/ci.yml");
+    const findings = await sup010Findings(mutate(ci.source, from, to), ".github/workflows/ci.yml");
     assert.equal(findings.length, 1, `expected 1 finding for ${from} -> ${to}, got: ${findings.join("; ")}`);
     assert.match(findings[0], expected);
   }
@@ -1478,9 +1494,76 @@ async function assertCiPnpmInstallPolicy(ci: ReturnType<typeof readCi>): Promise
   }
 }
 
-test("ci.yml installs pnpm per-runner (SUP-010), uses valid contexts, omits raw v8 dumps, binds source, and satisfies SUP-008", async () => {
+function assertCiNodeVersionPin(ci: ReturnType<typeof readCi>): void {
+  for (const job of [ci.bootstrap, ci.g6Slow]) {
+    const nodeSteps = job.steps.filter((step) => (step.uses ?? "").startsWith("actions/setup-node@"));
+    assert.equal(nodeSteps.length, 1, `expected 1 actions/setup-node step in ${job.id}`);
+    assert.equal(
+      nodeSteps[0].with["node-version"],
+      "'26.14.0'",
+      `actions/setup-node node-version in ${job.id} must pin exact 26.14.0 for runner fleet parity`,
+    );
+  }
+}
+
+async function assertCiToolInstallPolicy(ci: ReturnType<typeof readCi>): Promise<void> {
+  const nodeRunSuffix = `\${process.env.GITHUB_RUN_ID}-\${process.env.GITHUB_RUN_ATTEMPT}`;
+  for (const [from, to, expected] of [
+    [
+      `\`superman-deno-bootstrap-${nodeRunSuffix}\``,
+      "'superman-deno'",
+      /joins `process\.env\.RUNNER_TEMP` with `'superman-deno'`/u,
+    ],
+    [
+      `\`superman-\${tool}-bootstrap-${nodeRunSuffix}\``,
+      `\`superman-\${tool}\``,
+      /joins `process\.env\.RUNNER_TEMP` with ``superman-\$\{tool\}``/u,
+    ],
+    [
+      `\`superman-deno-g6-slow-${nodeRunSuffix}\``,
+      "'superman-deno'",
+      /joins `process\.env\.RUNNER_TEMP` with `'superman-deno'`/u,
+    ],
+    [
+      `\`superman-archgate-g6-slow-${nodeRunSuffix}\``,
+      `\`superman-archgate-bootstrap-${nodeRunSuffix}\``,
+      /ending in -g6-slow-\$\{process\.env\.GITHUB_RUN_ID\}-\$\{process\.env\.GITHUB_RUN_ATTEMPT\}/u,
+    ],
+  ] as const) {
+    const findings = await sup010Findings(mutate(ci.source, from, to), ".github/workflows/ci.yml");
+    assert.equal(
+      findings.length,
+      1,
+      `expected 1 tool-isolation finding for ${from} -> ${to}, got: ${findings.join("; ")}`,
+    );
+    assert.match(findings[0], expected);
+  }
+  const guardLine =
+    "if (!process.env.RUNNER_TEMP || !process.env.GITHUB_RUN_ID || !process.env.GITHUB_RUN_ATTEMPT) throw new Error('Missing RUNNER_TEMP, GITHUB_RUN_ID, or GITHUB_RUN_ATTEMPT');";
+  for (const [occurrence, replacement, expected] of [
+    [0, "if (!process.env.GITHUB_RUN_ID || !process.env.GITHUB_RUN_ATTEMPT) throw new Error('x');", /\(RUNNER_TEMP\)/u],
+    [1, "if (!process.env.RUNNER_TEMP || !process.env.GITHUB_RUN_ATTEMPT) throw new Error('x');", /\(GITHUB_RUN_ID\)/u],
+    [2, "if (!process.env.RUNNER_TEMP || !process.env.GITHUB_RUN_ID) throw new Error('x');", /\(GITHUB_RUN_ATTEMPT\)/u],
+    [3, "// guard removed", /\(RUNNER_TEMP, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT\)/u],
+  ] as const) {
+    const findings = await sup010Findings(
+      replaceNth(ci.source, guardLine, replacement, occurrence),
+      ".github/workflows/ci.yml",
+    );
+    assert.equal(
+      findings.length,
+      1,
+      `expected 1 guard finding for occurrence ${occurrence}, got: ${findings.join("; ")}`,
+    );
+    assert.match(findings[0], expected);
+  }
+}
+
+test("ci.yml installs pnpm and tools per-runner (SUP-010), pins Node, uses valid contexts, omits raw v8 dumps, binds source, and satisfies SUP-008", async () => {
   const ci = readCi();
   await assertCiPnpmInstallPolicy(ci);
+  assertCiNodeVersionPin(ci);
+  await assertCiToolInstallPolicy(ci);
 
   assert.deepEqual(contextFindings(ci.workflow.env, "workflow"), []);
   for (const job of ci.workflow.jobs) {
