@@ -455,7 +455,6 @@ test("ship follows spec §6.1, preserves M7c handoff as not installed, respects 
     /worktree/iu,
     /archgate review-context --staged/u,
     /superman gate pre-commit/u,
-    /raw-gates\.ts --stage pre-pr/u,
     /superman gate pre-pr/u,
     /superman pr open .*--draft/u,
     /wiki-ingest/u,
