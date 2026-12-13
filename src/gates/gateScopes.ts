@@ -57,6 +57,7 @@ export type GateScopePlan = {
   G10: FullScope;
   G11: FullScope;
   G12: FullScope;
+  G13?: FullScope;
 };
 
 /** One owner-governed critical case and the argv that runs it fresh. */
@@ -68,6 +69,7 @@ type GateScopeInputs = {
   fullTypecheckArgvs: TypecheckCommands;
   criticalCases: readonly CriticalCaseRun[];
   duplicationCorpus: string;
+  includeComments?: boolean;
 };
 
 type Target = AffectedReceiptBlock["targets"][number];
@@ -244,6 +246,15 @@ export function planGateScopes(model: AffectedReceiptBlock, inputs: GateScopeInp
       ),
       files: knowledgeInputs(model),
     },
+    ...(inputs.includeComments
+      ? {
+          G13: {
+            mode: "full" as const,
+            cache: "never" as const,
+            reason: "prose-comment gate runs fresh over every tracked in-scope file",
+          },
+        }
+      : {}),
   };
 }
 

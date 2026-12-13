@@ -283,11 +283,12 @@ function validateLegAccounting(
     if (gate) recordedGates.push(gate);
   }
   const expectedSet = new Set(ctx.expectedGates);
-  const g12Count = recordedGates.filter((gate) => gate === "G12").length;
-  if (g12Count > 1) {
-    reasons.push(`execution identity: job ${job.name}: duplicate gate result recorded: G12`);
+  for (const optionalGate of ["G12", "G13"] as const) {
+    if (!expectedSet.has(optionalGate) && recordedGates.filter((gate) => gate === optionalGate).length > 1) {
+      reasons.push(`execution identity: job ${job.name}: duplicate gate result recorded: ${optionalGate}`);
+    }
   }
-  const accountingGates = recordedGates.filter((gate) => expectedSet.has(gate) || gate !== "G12");
+  const accountingGates = recordedGates.filter((gate) => expectedSet.has(gate) || (gate !== "G12" && gate !== "G13"));
   const completeness = assertCompleteAccounting(ctx.expectedGates, accountingGates);
   for (const err of completeness.errors) reasons.push(`execution identity: job ${job.name}: ${err}`);
   for (const entry of results) {

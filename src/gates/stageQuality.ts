@@ -23,7 +23,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
-import type { TypecheckCommands } from "../config.ts";
+import type { CommentsGateConfig, TypecheckCommands } from "../config.ts";
 import {
   type ExecHost,
   exec,
@@ -42,6 +42,8 @@ import {
   type ReceiptResult,
   type ReceiptResultInput,
 } from "../receipt.ts";
+import { isRepoRelativePath } from "./commentBaselines.ts";
+import { evaluateCommentSnapshot, isCommentGateEnabled, resolveCommentBaselinePath } from "./commentGate.ts";
 import {
   type CoverageInventoryPolicy,
   type CoverageMetricTotals,
@@ -60,6 +62,7 @@ import {
   runG11Trivy,
   runG12Wiki,
 } from "./directGates.ts";
+import { isRegularFileMode, lsTreeEntries } from "./effectiveConfig.ts";
 import { applyProfileIdentity, loadExecutionProfiles } from "./executionProfiles.ts";
 import {
   type CachedPassLookup,
@@ -126,6 +129,7 @@ export type StageQualityOptions = {
   /** The configured full typecheck (`gates.typecheck`) as its commands; without one, the default typecheck runs. */
   typecheck?: TypecheckCommands;
   testArgv?: readonly string[];
+  commentsConfig?: CommentsGateConfig;
   affectedModel?: AffectedReceiptBlock;
   host?: ExecHost;
   env?: Record<string, string | undefined>;
@@ -527,8 +531,7 @@ async function captureStatusSnapshot(
 
 async function materializeSnapshot(
   root: string,
-  sha: string,
-  files: readonly string[],
+  snapshot: { sha: string; files: readonly string[]; modes?: ReadonlyMap<string, string> },
   target: GitTarget,
 ): Promise<string | undefined> {
   const rawTmp = nonEmptyText(target.env.TMPDIR)?.trim();
@@ -540,8 +543,10 @@ async function materializeSnapshot(
     return undefined;
   }
   try {
-    for (const file of files) {
-      const blob = await gitOut(root, ["show", `${sha}:${file}`], target);
+    for (const file of snapshot.files) {
+      const mode = snapshot.modes?.get(file);
+      if (mode !== undefined && !isRegularFileMode(mode)) continue;
+      const blob = await gitOut(root, ["show", `${snapshot.sha}:${file}`], target);
       if (!blob.ok) {
         rmSync(snap, { recursive: true });
         return undefined;
@@ -629,6 +634,7 @@ type GateDispatchContext = {
   gitTarget: GitTarget;
   baseFiles: string[];
   candidateFiles: string[];
+  candidateModes?: ReadonlyMap<string, string>;
   changedFiles: string[];
   baselinePct?: number;
   baseBroadProfile?: QualityProfileRecord;
@@ -1133,7 +1139,7 @@ async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultI
         if (!tree.ok) return undefined;
         snapshotFiles = tree.files;
       }
-      const snap = await materializeSnapshot(d.options.root, targetSha, snapshotFiles, d.gitTarget);
+      const snap = await materializeSnapshot(d.options.root, { sha: targetSha, files: snapshotFiles }, d.gitTarget);
       if (snap) d.tempDirs.push(snap);
       return snap;
     },
@@ -1170,7 +1176,7 @@ type PlannedHandler<S> = (
  * Handlers by gate, each handed its planned scope before it runs. The plan types every scope but
  * G2's as a `FullScope`, so every other handler receives only a whole-check scope.
  */
-const PLANNED_HANDLERS: { [G in keyof GateScopePlan]: PlannedHandler<GateScopePlan[G]> } = {
+const PLANNED_HANDLERS: { [G in keyof GateScopePlan]-?: PlannedHandler<NonNullable<GateScopePlan[G]>> } = {
   G1: runStageG1,
   G2: runStageG2,
   G3: async (d) => enforceDeclaredOutcome(await runG3Knip(buildDirectCtx(d, true)), d),
@@ -1182,6 +1188,16 @@ const PLANNED_HANDLERS: { [G in keyof GateScopePlan]: PlannedHandler<GateScopePl
   G10: async (d) => enforceDeclaredOutcome(await runG10Biome(buildDirectCtx(d)), d),
   G11: async (d) => enforceDeclaredOutcome(await runG11Trivy(buildDirectCtx(d)), d),
   G12: (d) => enforceDeclaredOutcome(runG12Wiki(buildDirectCtx(d)), d),
+  G13: (d) =>
+    enforceDeclaredOutcome(
+      evaluateCommentSnapshot({
+        commentsConfig: d.options.commentsConfig,
+        scanRoot: d.scanRoot,
+        trackedFiles: d.candidateFiles,
+        trackedModes: d.candidateModes,
+      }),
+      d,
+    ),
 };
 
 function isPlannedGate(gate: string): gate is keyof GateScopePlan {
@@ -1198,12 +1214,11 @@ function cachedPassResult(
   return cached && { gate, status: "pass", cached };
 }
 
-async function runPlannedGate<G extends keyof GateScopePlan>(
-  gate: G,
-  d: GateDispatchContext,
-): Promise<ReceiptResultInput> {
+async function runPlannedGate(gate: keyof GateScopePlan, d: GateDispatchContext): Promise<ReceiptResultInput> {
   const scope = d.scopes?.[gate];
-  const result = cachedPassResult(gate, scope, d.options.cachedPasses) ?? (await PLANNED_HANDLERS[gate](d, scope));
+  const result =
+    cachedPassResult(gate, scope, d.options.cachedPasses) ??
+    (gate === "G2" ? await PLANNED_HANDLERS.G2(d, d.scopes?.G2) : await PLANNED_HANDLERS[gate](d, d.scopes?.[gate]));
   return scope ? withScope(result, scope) : result;
 }
 
@@ -1642,11 +1657,36 @@ async function runSelectedGates(selected: readonly string[], d: GateDispatchCont
   return selected.map((g) => results.get(g) as ReceiptResultInput);
 }
 
+function wantsCommentGate(options: StageQualityOptions): boolean {
+  return isCommentGateEnabled(options.commentsConfig) || options.gate === "G13";
+}
+
+async function listCandidateTree(
+  options: StageQualityOptions,
+  gitTarget: GitTarget,
+): Promise<{ ok: true; files: string[]; modes?: ReadonlyMap<string, string> } | { ok: false; reason: string }> {
+  if (!wantsCommentGate(options)) return listTreeFiles(options.root, options.evaluatedSha, gitTarget);
+  const entries = await lsTreeEntries(options.root, options.evaluatedSha, gitTarget);
+  if (!entries) return { ok: false, reason: "cannot inspect candidate tree modes" };
+  return {
+    ok: true,
+    files: entries.map((entry) => entry.path).sort(),
+    modes: new Map(entries.map((entry) => [entry.path, entry.mode])),
+  };
+}
+
 async function loadGitTreesAndDiff(
   options: StageQualityOptions,
   gitTarget: GitTarget,
 ): Promise<
-  { ok: true; baseFiles: string[]; candidateFiles: string[]; changedFiles: string[] } | { ok: false; reason: string }
+  | {
+      ok: true;
+      baseFiles: string[];
+      candidateFiles: string[];
+      candidateModes?: ReadonlyMap<string, string>;
+      changedFiles: string[];
+    }
+  | { ok: false; reason: string }
 > {
   const reusableModel =
     options.affectedModel?.mode === "affected" &&
@@ -1657,7 +1697,7 @@ async function loadGitTreesAndDiff(
       : undefined;
   const [baseTree, candTree, diffRes] = await Promise.all([
     listTreeFiles(options.root, options.baseSha, gitTarget),
-    listTreeFiles(options.root, options.evaluatedSha, gitTarget),
+    listCandidateTree(options, gitTarget),
     reusableModel
       ? Promise.resolve({
           ok: true as const,
@@ -1670,7 +1710,13 @@ async function loadGitTreesAndDiff(
   if (!baseTree.ok) return baseTree;
   if (!candTree.ok) return candTree;
   if (!diffRes.ok) return diffRes;
-  return { ok: true, baseFiles: baseTree.files, candidateFiles: candTree.files, changedFiles: diffRes.files };
+  return {
+    ok: true,
+    baseFiles: baseTree.files,
+    candidateFiles: candTree.files,
+    candidateModes: candTree.modes,
+    changedFiles: diffRes.files,
+  };
 }
 
 function preflightSnapshotPolicy(
@@ -1725,6 +1771,20 @@ function buildStageMeta(options: StageQualityOptions, env: Record<string, string
   };
 }
 
+function selectStageGates(options: StageQualityOptions, stageGates: readonly string[]): string[] {
+  if (options.gate) return [options.gate];
+  if (isCommentGateEnabled(options.commentsConfig) && !stageGates.includes("G13")) {
+    return [...stageGates, "G13"];
+  }
+  return [...stageGates];
+}
+
+function stagePolicyInputs(options: StageQualityOptions, policyInputs: readonly string[]): string[] {
+  if (!isCommentGateEnabled(options.commentsConfig)) return [...policyInputs];
+  const baselinePath = resolveCommentBaselinePath(options.commentsConfig);
+  return isRepoRelativePath(baselinePath) ? [...policyInputs, baselinePath] : [...policyInputs];
+}
+
 async function executePreparedStage(params: {
   options: StageQualityOptions;
   scanRoot: string;
@@ -1732,7 +1792,12 @@ async function executePreparedStage(params: {
   now: () => Date;
   meta: StageMeta;
   gitTarget: GitTarget;
-  trees: { baseFiles: string[]; candidateFiles: string[]; changedFiles: string[] };
+  trees: {
+    baseFiles: string[];
+    candidateFiles: string[];
+    candidateModes?: ReadonlyMap<string, string>;
+    changedFiles: string[];
+  };
   tempDirs: string[];
 }): Promise<StageQualityOutcome> {
   const { options, scanRoot, env, now, meta, gitTarget, trees, tempDirs } = params;
@@ -1741,12 +1806,13 @@ async function executePreparedStage(params: {
   const preparedMeta: StageMeta = { ...meta, runtimeIdentity: buildRuntimeIdentity({ scanRoot, nodeHost }) };
   const preflight = preflightSnapshotPolicy(scanRoot, options, env, preparedMeta);
   if (!preflight.ok) return preflight.outcome;
+  const effectivePolicyInputs = stagePolicyInputs(options, preflight.policy.policyInputs);
   const readBaseBlob = async (path: string) => {
     const res = await gitOut(options.root, ["show", `${options.baseSha}:${path}`], gitTarget);
     return res.ok ? res.stdout : undefined;
   };
   const [beforeStatus, baseRatchet, pnpmVersion] = await Promise.all([
-    captureStatusSnapshot(options.root, integrityScope, preflight.policy.policyInputs, gitTarget),
+    captureStatusSnapshot(options.root, integrityScope, effectivePolicyInputs, gitTarget),
     readBaseRatchet(trees.baseFiles, readBaseBlob),
     probePnpmVersion(scanRoot, env, options.host, preflight.policy.tools),
   ]);
@@ -1759,7 +1825,7 @@ async function executePreparedStage(params: {
       preparedMeta,
     );
   }
-  const selected = options.gate ? [options.gate] : preflight.policy.stageGates[options.stage];
+  const selected = selectStageGates(options, preflight.policy.stageGates[options.stage]);
   const d: GateDispatchContext = {
     options,
     policy: preflight.policy,
@@ -1771,6 +1837,7 @@ async function executePreparedStage(params: {
     gitTarget,
     baseFiles: trees.baseFiles,
     candidateFiles: trees.candidateFiles,
+    candidateModes: trees.candidateModes,
     changedFiles: trees.changedFiles,
     baselinePct: baseRatchet.baselinePct,
     baseBroadProfile: baseRatchet.broadProfile,
@@ -1781,6 +1848,7 @@ async function executePreparedStage(params: {
             fullTypecheckArgvs: configuredTypecheck(options),
             criticalCases: criticalCaseRuns(scanRoot, options.affectedModel),
             duplicationCorpus: preflight.policy.duplication.corpus,
+            includeComments: wantsCommentGate(options),
           }),
         }
       : {}),
@@ -1788,12 +1856,7 @@ async function executePreparedStage(params: {
     tempDirs,
   };
   const results = await runSelectedGates(selected, d);
-  const afterStatus = await captureStatusSnapshot(
-    options.root,
-    integrityScope,
-    preflight.policy.policyInputs,
-    gitTarget,
-  );
+  const afterStatus = await captureStatusSnapshot(options.root, integrityScope, effectivePolicyInputs, gitTarget);
   const inputIntegrity = evaluateIntegrityRecord(integrityScope, beforeStatus, afterStatus);
   return finalizeStageOutcome({ selected, results, inputIntegrity, nodeHost, pnpmVersion }, d, preparedMeta);
 }
@@ -1828,7 +1891,11 @@ export async function evaluateFullStageQuality(options: StageQualityOptions): Pr
   const tempDirs: string[] = [];
   const ownedSnap =
     options.stage === "pre-pr"
-      ? await materializeSnapshot(options.root, options.evaluatedSha, trees.candidateFiles, gitTarget)
+      ? await materializeSnapshot(
+          options.root,
+          { sha: options.evaluatedSha, files: trees.candidateFiles, modes: trees.candidateModes },
+          gitTarget,
+        )
       : undefined;
   if (options.stage === "pre-pr" && !ownedSnap) {
     const reason = "pre-pr: failed to materialize evaluated commit snapshot";

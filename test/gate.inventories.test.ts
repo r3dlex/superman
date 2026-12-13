@@ -345,7 +345,7 @@ describe("validatePolicyInventories — disk reader and bootstrap.json", () => {
         };
       }).ok,
     ).toBe(false);
-    for (const badGate of ["G0", "G13", "XG1", "G1X", "G100", 1, ["G1"]]) {
+    for (const badGate of ["G0", "G14", "XG1", "G1X", "G100", 1, ["G1"]]) {
       expect(
         mutateBootstrap((d) => {
           (d.stages as Record<string, unknown>)["pre-commit"] = {
@@ -362,7 +362,7 @@ describe("validatePolicyInventories — disk reader and bootstrap.json", () => {
         (d.stages as Record<string, unknown>)["pre-commit"] = {
           feedback: "partial",
           scope: "staged",
-          gates: ["G1", "G9", "G10", "G12"],
+          gates: ["G1", "G9", "G10", "G12", "G13"],
         };
       }),
     ).toEqual({ ok: true, errors: [] });

@@ -111,6 +111,17 @@ type AffectedConfig = {
   deploy?: Record<string, never>;
 };
 
+type CommentSourceConfig =
+  | { kind: "builtin" }
+  | { kind?: "external"; command: string[] }
+  | { status: "n/a"; reason: string };
+
+export type CommentsGateConfig = {
+  enabled: boolean;
+  baseline?: string;
+  sources?: Record<string, CommentSourceConfig>;
+};
+
 export type SkillsConfig = {
   pocock: string[];
   overlay: string[];
@@ -159,6 +170,7 @@ export type SupermanConfig = {
     jscpd?: { enabled: boolean; minTokens?: number };
     mutation?: { enabled: boolean; tool?: string };
     archgate?: { strict: boolean };
+    comments?: CommentsGateConfig;
   };
   affected?: AffectedConfig;
   skills?: SkillsConfig;

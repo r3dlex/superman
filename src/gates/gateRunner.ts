@@ -329,6 +329,7 @@ async function evaluateQualityDriver(ctx: {
     baseBranch: config.forge.baseBranch,
     typecheck: typecheckArgvs(config.gates.typecheck),
     testArgv: config.gates.test,
+    commentsConfig: config.gates.comments,
     affectedModel,
     host: options.host,
     env: options.env,
