@@ -155,7 +155,7 @@ export type StageQualityOutcome = {
   stderr: string;
 };
 
-type GitTarget = { host?: ExecHost; env?: Record<string, string | undefined> };
+type GitTarget = { host?: ExecHost; env: Record<string, string | undefined> };
 
 const DEFAULT_GATES = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11", "G12"];
 const DEFAULT_POLICY_INPUTS = [
@@ -531,7 +531,14 @@ async function materializeSnapshot(
   files: readonly string[],
   target: GitTarget,
 ): Promise<string | undefined> {
-  const snap = mkdtempSync(join(tmpdir(), "superman-snap-"));
+  const rawTmp = nonEmptyText(target.env.TMPDIR)?.trim();
+  const baseTmp = rawTmp ? resolve(rawTmp) : tmpdir();
+  let snap: string;
+  try {
+    snap = mkdtempSync(join(baseTmp, "superman-snap-"));
+  } catch {
+    return undefined;
+  }
   try {
     for (const file of files) {
       const blob = await gitOut(root, ["show", `${sha}:${file}`], target);

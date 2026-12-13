@@ -75,6 +75,46 @@ function git(cwd: string, ...args: string[]): string {
   }).trim();
 }
 
+function writeKilledStrykerReport(cwd: string, selectors: string[], source: string): void {
+  writeFile(
+    cwd,
+    ".superman-ci/mutation.json",
+    JSON.stringify({
+      schemaVersion: "1.0",
+      framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+      projectRoot: realpathSync(cwd),
+      thresholds: { high: 80, low: 60, break: null },
+      config: {
+        inPlace: true,
+        force: true,
+        incremental: false,
+        dryRunOnly: false,
+        testRunner: "vitest",
+        mutate: selectors,
+        mutator: { excludedMutations: ["StringLiteral"] },
+      },
+      testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "adds" }] } },
+      files: {
+        "src/a.ts": {
+          language: "typescript",
+          source,
+          mutants: [
+            {
+              id: "1",
+              mutatorName: "ArithmeticOperator",
+              replacement: "-",
+              location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
+              status: "Killed",
+              killedBy: ["t1"],
+              testsCompleted: 1,
+            },
+          ],
+        },
+      },
+    }),
+  );
+}
+
 describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
   test("buildExecutionIdentity normalizes runId, workflow/job overrides, optional env fields, and platform", () => {
     const buildExecId = (stageQualityMod as Record<string, unknown>).buildExecutionIdentity as
@@ -1991,7 +2031,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
   });
 
   test("B1: canonical qualityInputsHash matches main superman.ratchet.json byte-for-byte and refuses drift, malformed, deleted, symlink, or unmodeled inputs in G5 & G6", async () => {
-    const repoRoot = process.cwd();
+    const repoRoot = process.env.SUPERMAN_REPO_ROOT?.trim() || process.cwd();
     const boot = JSON.parse(readFileSync(join(repoRoot, ".superman/ci/bootstrap.json"), "utf8")) as {
       tools: Record<string, string>;
       policyInputs: string[];
@@ -9055,5 +9095,62 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
       if (prevDeno === undefined) delete g.Deno;
       else g.Deno = prevDeno;
     }
+  });
+});
+
+describe("ticket 60 — pre-pr owned snapshot TMPDIR and Stryker SUPERMAN_REPO_ROOT", () => {
+  test("executeStageG6 exposes SUPERMAN_REPO_ROOT bound to ctx.root in Stryker child env", async () => {
+    const repoRoot = makeDir("superman-repo-root-");
+    const snapRoot = makeDir("superman-snap-root-");
+    const src = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
+    writeFile(snapRoot, "src/a.ts", src);
+    writeFile(
+      snapRoot,
+      "stryker.config.json",
+      JSON.stringify({ testRunner: "vitest", incremental: false, mutator: { excludedMutations: ["StringLiteral"] } }),
+    );
+    const { host, calls } = responderHost([
+      [
+        ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
+        { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" },
+      ],
+      [
+        ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
+        (c) => {
+          writeKilledStrykerReport(c.cwd ?? snapRoot, c.args[c.args.indexOf("--mutate") + 1].split(","), src);
+          return { stdout: "" };
+        },
+      ],
+    ]);
+    const shaB = "b".repeat(40);
+    const res = await executeStageG6({
+      root: repoRoot,
+      scanRoot: snapRoot,
+      stage: "pre-pr",
+      leg: "linux-x64",
+      branch: "ticket/demo-60",
+      baseSha: "a".repeat(40),
+      headSha: shaB,
+      testedMergeSha: shaB,
+      evaluatedSha: shaB,
+      baseFiles: ["src/a.ts"],
+      candidateFiles: ["src/a.ts"],
+      changedFiles: ["src/a.ts"],
+      policyInputs: ["stryker.config.json"],
+      tools: { stryker: "10.1.1" },
+      mutationPolicy: { scope: ["src/**/*.ts"], pullRequestSelection: "changed-hunks", budget: 40, critical: [] },
+      gateDeclarations: [],
+      host,
+      env: { SUPERMAN_REPO_ROOT: "/stale/outer", GITHUB_ACTIONS: "true" },
+      now: FIXED_NOW,
+      readGitBlob: async () => undefined,
+      readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
+    });
+    expect(res.result.status, res.result.reason).toBe("pass");
+    const strykerCalls = calls.filter((c) => c.args.includes("stryker"));
+    expect(strykerCalls.map((c) => [c.env?.SUPERMAN_REPO_ROOT, c.env?.GITHUB_ACTIONS])).toEqual([
+      [repoRoot, undefined],
+      [repoRoot, undefined],
+    ]);
   });
 });
