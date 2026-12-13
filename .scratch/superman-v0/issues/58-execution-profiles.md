@@ -12,7 +12,7 @@
 
 **Protected-path follow-up:** `spec/superman-v0-execution-profiles` records the §5.5 contract bullet and amendment-history banner for this change; `.github/workflows/ci.yml` needs no change (the runner identity is profile-declared operator evidence, not a workflow lookup).
 
-**Merge order:** the `spec/superman-v0-execution-profiles` PR (the operator-evidence profiles file) must land on `main` first — this PR's own `merge-ready` reads the file from the base revision, so its CI receipts can only be stamped once the file is on the base.
+**Merge order:** the `spec/superman-v0-execution-profiles` PR (the operator-evidence profiles file) landed on `main` in #73; this PR's `merge-ready` reads the file from the base revision, and its CI receipts are stamped against it.
 
 - [ ] `src/gates/executionProfiles.ts` parses a version-1 `execution-profiles.json` (rejecting wrong versions, unknown platforms, os/arch disagreeing with `platform`, empty `jobs`/`runsOn`/`approvedRunners`, missing `access`, invalid `profileHash`, unknown `environmentKind`, and `existing-image` entries without immutable digest/provenance), verifies each stored `profileHash` by recomputing `canonicalProfileHash` over sorted keys with `profileHash` omitted, loads the file from the checkout, and matches a profile by `jobs` + approved runner name.
 - [ ] `buildExecutionIdentity` stamps CI receipts only (numeric `GITHUB_RUN_ID`): read-only `access`; matched-profile `profileId`, `profileHash`, `trustProfile`, `environmentKind`, `runnerGroup`, `runsOn`, `nativeInventory`/image identity, approved-runner `runnerId` and `runnerGroupId`. Local stages and unmatched CI runners stamp nothing.

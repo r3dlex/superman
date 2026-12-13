@@ -978,6 +978,28 @@ describe("full pre-pr, ci, and nightly quality driver (M1 amendment, GC01, GC02,
       privilegedSecrets: false,
     });
     expect(identity.nativeInventory).toEqual(fixtureExecutionProfile().nativeInventory);
+
+    // Without a numeric CI run id the same stage leaves the access declaration unstamped.
+    const local = await runStageGate({
+      cwd: repo.cwd,
+      stage: "ci",
+      gate: "G10",
+      host: repo.host,
+      now: FIXED_NOW,
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_SHA: repo.baseSha,
+        HEAD_REF: "main",
+        SUPERMAN_LEG: "linux-x64",
+        SUPERMAN_JOB: "ci",
+        RUNNER_NAME: "r3dlex-linux-x64-1",
+      },
+    });
+    expect(local.code, local.stderr).toBe(0);
+    const localReceipt = JSON.parse(readFileSync(local.receipt as string, "utf8"));
+    expect(localReceipt.executionIdentity.access).toBeUndefined();
   });
 });
 
