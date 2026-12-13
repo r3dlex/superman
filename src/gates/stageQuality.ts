@@ -60,6 +60,7 @@ import {
   runG11Trivy,
   runG12Wiki,
 } from "./directGates.ts";
+import { applyProfileIdentity, loadExecutionProfiles } from "./executionProfiles.ts";
 import {
   type CachedPassLookup,
   type G2Scopes,
@@ -1244,6 +1245,12 @@ export function buildExecutionIdentity(
     if (val) optional[key] = val;
   }
   const osPlatform = process.platform === "darwin" ? "macos" : process.platform;
+  const isCi = Number.isSafeInteger(numericRunId);
+  if (isCi) {
+    // The workflow's token is read-only (`permissions: contents: read`), and no step
+    // persists credentials or reads privileged secrets; the CI receipt declares that.
+    optional.access = { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false };
+  }
   return {
     stage: `gate.${stage}`,
     runId: numericRunId ?? rawRunId,
@@ -1255,6 +1262,19 @@ export function buildExecutionIdentity(
     artifactName,
     ...optional,
   };
+}
+
+/** Builds the base CI execution identity and stamps the reviewed profile identity on top (fail closed when absent). */
+function applyExecutionProfileIdentity(
+  stage: QualityStage,
+  evaluatedSha: string,
+  leg: string,
+  env: Record<string, string | undefined>,
+  root: string,
+): Record<string, unknown> {
+  const identity = buildExecutionIdentity(stage, evaluatedSha, leg, env);
+  applyProfileIdentity(identity, loadExecutionProfiles(root), env);
+  return identity;
 }
 
 export type ProbedNodeHost = { version: string; nodeDenoGlobal: string };
@@ -1687,7 +1707,7 @@ function buildStageMeta(options: StageQualityOptions, env: Record<string, string
     stage: options.stage,
     leg,
     scoped: Boolean(options.gate),
-    executionIdentity: buildExecutionIdentity(options.stage, options.evaluatedSha, leg, env),
+    executionIdentity: applyExecutionProfileIdentity(options.stage, options.evaluatedSha, leg, env, options.root),
     runtimeIdentity: buildRuntimeIdentity(),
     hbmCtx: {
       baseSha: options.baseSha,
