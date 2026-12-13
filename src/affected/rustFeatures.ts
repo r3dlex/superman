@@ -62,6 +62,10 @@ function sameSet(left: readonly string[], right: readonly string[]): boolean {
   return left.every((entry) => right.includes(entry)) && right.every((entry) => left.includes(entry));
 }
 
+function dependencyName(dep: ManifestDependency): string {
+  return dep.rename ?? dep.name;
+}
+
 function builtInRootRun(root: string, from: string, kind: string | null): boolean {
   return kind !== "dev" || from === root;
 }
@@ -72,7 +76,7 @@ function closure(root: string, graph: ResolvedGraph): Map<string, Fact> {
     node(from)
       .deps.filter(
         (resolved) =>
-          resolved.name === (dep.rename ?? dep.name).replaceAll("-", "_") &&
+          resolved.name === dependencyName(dep).replaceAll("-", "_") &&
           resolved.dep_kinds.some((edge) => edge.kind === dep.kind),
       )
       .flatMap((resolved) => features.map((feature): Fact => ({ kind: "feature", id: resolved.pkg, feature })));
@@ -82,7 +86,7 @@ function closure(root: string, graph: ResolvedGraph): Map<string, Fact> {
         const [name, feature] = entry.split("/");
         if (feature === undefined) return [{ kind: "feature", id: fact.id, feature: entry }];
         return pkg(fact.id)
-          .dependencies.filter((dep) => (dep.rename ?? dep.name) === name && builtInRootRun(root, fact.id, dep.kind))
+          .dependencies.filter((dep) => dependencyName(dep) === name && builtInRootRun(root, fact.id, dep.kind))
           .flatMap((dep) => requests(fact.id, dep, [feature]));
       });
     }

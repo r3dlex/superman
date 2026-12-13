@@ -71,13 +71,23 @@ function dependencyMacroTriggers(pkg: CargoPackage): ProviderForceFullTrigger[] 
   ];
 }
 
+function pathDependencyBuildTriggers(pkg: CargoPackage, workspaceRoot: string): ProviderForceFullTrigger[] {
+  if (pkg.source !== null) return [];
+  return pkg.targets
+    .filter((target) => target.kind.includes("custom-build"))
+    .map((target) => ({
+      file: posix.relative(workspaceRoot, target.src_path),
+      reason: `path dependency ${specOf(pkg)} has a build script, whose inputs cargo metadata does not show`,
+    }));
+}
+
 function pushDependent(dependents: Map<string, string[]>, target: string, from: string): void {
   const list = dependents.get(target) ?? [];
   list.push(from);
   dependents.set(target, list);
 }
 
-const byDeepestManifestDirFirst = (left: Crate, right: Crate): number => right.dir.length - left.dir.length;
+const longestManifestDirFirst = (left: Crate, right: Crate): number => right.dir.length - left.dir.length;
 
 function parseCargoGraph(stdout: string): CargoGraph {
   const metadata = JSON.parse(stdout) as CargoMetadata;
@@ -92,7 +102,7 @@ function parseCargoGraph(stdout: string): CargoGraph {
   for (const node of metadata.resolve.nodes) {
     for (const dep of node.deps) pushDependent(dependents, dep.pkg, node.id);
   }
-  crates.sort(byDeepestManifestDirFirst);
+  crates.sort(longestManifestDirFirst);
   return {
     crates,
     packages,
@@ -102,13 +112,16 @@ function parseCargoGraph(stdout: string): CargoGraph {
       ...members.flatMap((pkg) => memberTargetTriggers(pkg, metadata.workspace_root)),
       ...metadata.packages
         .filter((pkg) => !metadata.workspace_members.includes(pkg.id))
-        .flatMap(dependencyMacroTriggers),
+        .flatMap((pkg) => [
+          ...dependencyMacroTriggers(pkg),
+          ...pathDependencyBuildTriggers(pkg, metadata.workspace_root),
+        ]),
     ],
   };
 }
 
 function ownerOf(path: string, crates: readonly Crate[]): Crate | undefined {
-  return crates.find((crate) => path.startsWith(`${crate.dir}/`));
+  return crates.find((crate) => path.startsWith(crate.dir === "" ? "" : `${crate.dir}/`));
 }
 
 const SOURCE_INPUT =
@@ -200,6 +213,12 @@ function runCargo(argv: readonly string[], input: AffectedProviderInput): Promis
 async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutput> {
   const toolVersion = (await runCargo(["cargo", "--version"], input)).trim();
   const graph = parseCargoGraph(await runCargo(CARGO_METADATA.split(" "), input));
+  const memberManifests = new Set(
+    graph.crates.map((crate) => (crate.dir === "" ? "Cargo.toml" : `${crate.dir}/Cargo.toml`)),
+  );
+  const foreignManifests = input.repo.candidateFiles.filter(
+    (path) => posix.basename(path) === "Cargo.toml" && path !== "Cargo.toml" && !memberManifests.has(path),
+  );
   const testGate = gateFlags(TEST_GATE, input.repo.config.gates.test);
   const checkCommands = typecheckArgvs(input.repo.config.gates.typecheck);
   const checkGate =
@@ -263,6 +282,10 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
           ]
         : []),
       ...graph.triggers,
+      ...foreignManifests.map((file) => ({
+        file,
+        reason: `${file} is a Cargo manifest outside every workspace member, so its packages are not in the selected graph`,
+      })),
       ...(await hiddenInputTriggers(input, graph.crates)),
     ],
   };

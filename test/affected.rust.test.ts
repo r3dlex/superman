@@ -144,6 +144,38 @@ function fromOtherRegistry(recorded: string, names: readonly string[]): string {
   return JSON.stringify(metadata);
 }
 
+function withRootPackage(recorded: string, name: string, rootOnly = false): string {
+  const metadata = JSON.parse(recorded) as {
+    workspace_root: string;
+    workspace_members: string[];
+    packages: { id: string; name: string; manifest_path: string }[];
+  };
+  const pkg = metadata.packages.find((entry) => entry.name === name) as {
+    id: string;
+    manifest_path: string;
+  };
+  pkg.manifest_path = `${metadata.workspace_root}/Cargo.toml`;
+  if (rootOnly) metadata.workspace_members = [pkg.id];
+  return JSON.stringify(metadata);
+}
+
+function withDependencyBuildScript(recorded: string, name: string, source: string | null): string {
+  const metadata = JSON.parse(recorded) as {
+    workspace_root: string;
+    workspace_members: string[];
+    packages: { id: string; name: string; source: string | null; targets: { kind: string[]; src_path: string }[] }[];
+  };
+  const pkg = metadata.packages.find((entry) => entry.name === name) as {
+    id: string;
+    source: string | null;
+    targets: { kind: string[]; src_path: string }[];
+  };
+  metadata.workspace_members = metadata.workspace_members.filter((id) => id !== pkg.id);
+  pkg.source = source;
+  pkg.targets.push({ kind: ["custom-build"], src_path: `${metadata.workspace_root}/crates/${name}/build.rs` });
+  return JSON.stringify(metadata);
+}
+
 function testSelection(model: AffectedReceiptBlock): Record<string, string[] | undefined> {
   return Object.fromEntries(model.targets.map((target) => [target.id, target.commands.test]));
 }
@@ -213,6 +245,34 @@ describe("rust provider: recorded cargo metadata for core ← api ← cli (AC 1)
       ["rust:api-macros", ["crates/api/macros/Cargo.toml", "crates/api/macros/src/lib.rs"]],
       ["rust:cli", ["crates/cli/Cargo.toml", "crates/cli/src/main.rs"]],
     ]);
+  });
+
+  test("the workspace-root package owns files no nested member owns: a single-crate workspace narrows to it", async () => {
+    const model = await affectedFor(
+      withRootPackage(CORE_API_CLI_METADATA, "core", true),
+      [{ path: "src/lib.rs", status: "M" }],
+      { files: ["Cargo.lock", "Cargo.toml", "src/lib.rs"] },
+    );
+
+    expect(model.mode).toBe("affected");
+    expect(model.forceFull).toBeNull();
+    expect(model.targets.map((target) => target.id)).toEqual(["rust:core"]);
+    expect(testSelection(model)).toEqual({ "rust:core": ["cargo", "test", "-p", "core@0.1.0"] });
+  });
+
+  test("a Cargo manifest outside every workspace member forces full selection", async () => {
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/api/nested/Cargo.toml", status: "M" }], {
+      files: [...WORKSPACE_FILES, "crates/api/nested/Cargo.toml"],
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toContainEqual({
+      group: "unknown-ownership",
+      provider: "rust",
+      file: "crates/api/nested/Cargo.toml",
+      reason:
+        "crates/api/nested/Cargo.toml is a Cargo manifest outside every workspace member, so its packages are not in the selected graph",
+    });
   });
 
   test("a file moved from core to cli selects the owners of both its old and new paths", async () => {
@@ -520,7 +580,7 @@ describe("rust provider: the narrowed commands repeat the configured full cargo 
 
       expect(model.mode).toBe("full");
       expect(model.forceFull?.triggers).toEqual([
-        gateTrigger(`the configured full test command ${what}, which a per-crate cargo test cannot reproduce`),
+        rustTrigger(`the configured full test command ${what}, which a per-crate cargo test cannot reproduce`),
       ]);
       expect(model.targets.map((target) => target.commands.test)).toEqual([
         ["cargo", "test", "-p", "cli@0.1.0", ...carried],
@@ -589,7 +649,7 @@ describe("rust provider: the narrowed commands repeat the configured full cargo 
   });
 });
 
-function gateTrigger(reason: string) {
+function rustTrigger(reason: string) {
   return { group: "unknown-ownership", provider: "rust", reason };
 }
 
@@ -663,12 +723,8 @@ function memberFiles(names: readonly string[]): string[] {
   ];
 }
 
-function featureTrigger(reason: string) {
-  return { group: "unknown-ownership", provider: "rust", reason };
-}
-
 function featuresDiffer(root: string, pkg: string, narrowed: string, workspace: string) {
-  return featureTrigger(
+  return rustTrigger(
     `the per-crate run of ${root} builds ${pkg} with features [${narrowed}], the workspace build with [${workspace}]`,
   );
 }
@@ -745,17 +801,17 @@ describe("rust provider: dev, build and conditional edges in the feature check (
     expect(model.mode).toBe("full");
     expect(model.forceFull?.triggers).toEqual([
       featuresDiffer("app@0.1.0", "core@0.1.0", "", "testing"),
-      featureTrigger(
+      rustTrigger(
         "the per-crate run of helper@0.1.0 reaches plat@0.1.0, whose optional or target-specific dependencies this check cannot evaluate",
       ),
-      featureTrigger(
+      rustTrigger(
         "the per-crate run of opt@0.1.0 reaches opt@0.1.0, whose optional or target-specific dependencies this check cannot evaluate",
       ),
       featuresDiffer("plat@0.1.0", "core@0.1.0", "", "testing"),
-      featureTrigger(
+      rustTrigger(
         "the per-crate run of plat@0.1.0 reaches plat@0.1.0, whose optional or target-specific dependencies this check cannot evaluate",
       ),
-      featureTrigger(
+      rustTrigger(
         "the per-crate run of tool@0.1.0 builds core@0.1.0 for both the host and the target, which this check cannot evaluate",
       ),
     ]);
@@ -859,6 +915,32 @@ describe("rust provider: a build-script member forces full selection (AC 6)", ()
       },
     ]);
   });
+
+  test("a path dependency with a build script forces full selection, a registry dependency with one does not", async () => {
+    const files = WORKSPACE_FILES.filter((file) => file !== "crates/codegen/Cargo.toml");
+    const pathDependency = withDependencyBuildScript(CORE_API_CLI_METADATA, "codegen", null);
+    const pathModel = await affectedFor(pathDependency, [{ path: "crates/core/src/lib.rs", status: "M" }], { files });
+
+    expect(pathModel.mode).toBe("full");
+    expect(pathModel.forceFull?.triggers).toContainEqual({
+      group: "unknown-ownership",
+      provider: "rust",
+      file: "crates/codegen/build.rs",
+      reason: "path dependency codegen@0.1.0 has a build script, whose inputs cargo metadata does not show",
+    });
+
+    const registryDependency = withDependencyBuildScript(
+      CORE_API_CLI_METADATA,
+      "codegen",
+      "registry+https://github.com/rust-lang/crates.io-index",
+    );
+    const registryModel = await affectedFor(registryDependency, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files,
+    });
+
+    expect(registryModel.mode).toBe("affected");
+    expect(registryModel.forceFull).toBeNull();
+  });
 });
 
 describe("rust provider: proc macros force full selection unless reviewed input-free (AC 6)", () => {
@@ -906,15 +988,13 @@ describe("rust provider: proc macros force full selection unless reviewed input-
     const run = "the per-crate run of errs@0.1.0";
     expect(model.forceFull?.triggers).toEqual([
       offList("async-trait@0.1.89"),
-      featureTrigger(
+      rustTrigger(
         `${run} builds syn@2.0.118 with features [clone-impls, default, derive, parsing, printing, proc-macro], the workspace build with [clone-impls, default, derive, full, parsing, printing, proc-macro, visit-mut]`,
       ),
-      featureTrigger(
+      rustTrigger(
         `${run} reaches syn@2.0.118, whose optional or target-specific dependencies this check cannot evaluate`,
       ),
-      featureTrigger(
-        `${run} reaches the proc macro thiserror-impl@2.0.18, whose host build this check cannot evaluate`,
-      ),
+      rustTrigger(`${run} reaches the proc macro thiserror-impl@2.0.18, whose host build this check cannot evaluate`),
       memberMacro,
     ]);
   });
