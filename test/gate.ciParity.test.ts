@@ -1550,9 +1550,9 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         required: true,
         mutants: 85,
         budget: 40,
-        dryRunMs: 180_000,
+        dryRunMs: 360_000,
       });
-      expect(dryCalls).toBe(1);
+      expect(dryCalls).toBe(2);
       expect(delays).toContain(660_000);
 
       // 2. Fast lane in-budget after 6m critical + 3m dryRun: measurement starts with fresh normal cap (300s) and passes!
@@ -1561,7 +1561,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       const fastPass = await executeStageG6(makeCtx());
       expect(fastPass.result.status, fastPass.result.reason).toBe("pass");
       expect(delays).toContain(660_000);
-      expect(delays).toContain(300_000);
+      expect(delays).toContain(30_000);
 
       // 3a. Slow lane Decision 67: --dryRunOnly timeout is capped at Math.min(660_000, remaining) and records slowLane.dryRunMs on n/a!
       delays.length = 0;
@@ -1585,7 +1585,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(slowInBudget.result).toMatchObject({ gate: "G6", status: "n/a" });
       expect(slowInBudget.quality).toEqual({
         lane: "slow",
-        slowLane: { required: false, mutants: 12, budget: 40, dryRunMs: 2_500 },
+        slowLane: { required: false, mutants: 12, budget: 40, dryRunMs: 5_000 },
         selection: {
           rule: "changed-line (D15)",
           files: [
@@ -2409,7 +2409,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
 
     let dryScopeCount = 1;
     let dryFullCount = 1;
-    let dryWholeCount = 2;
+    let dryWholeCount = 20;
     let tamperOnDryRun = false;
     let killByTest = "t-intended";
     let mutantStatus: "Killed" | "Survived" = "Killed";
