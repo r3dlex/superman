@@ -1771,3 +1771,181 @@ test("pr open validates --body-file before pushing when reusing an existing PR a
   expect(refused.result).toEqual({ code: 1, stdout: "", stderr: "pr open: body file cannot be read: missing.md\n" });
   expect(refused.calls).toEqual([]);
 });
+
+test("app mode accepts GraphQL gh pr view app/<slug> author when is_bot is true or omitted", async () => {
+  const data = fixture("app");
+  for (const author of [
+    { is_bot: true, login: "app/r3dlex-superman-bot" },
+    { login: "app/r3dlex-superman-bot" },
+    { is_bot: true, login: "r3dlex-superman-bot[bot]" },
+  ]) {
+    const { result } = await open(
+      data,
+      prRoutes({
+        view: {
+          number: 42,
+          url: "https://github.com/r3dlex/superman/pull/42",
+          headRefOid: HEAD_SHA,
+          isDraft: false,
+          author,
+          headRefName: BRANCH,
+          headRepositoryOwner: { login: "r3dlex" },
+        },
+      }),
+    );
+    expect(result, JSON.stringify(author)).toEqual({
+      code: 0,
+      stdout: `pr: r3dlex/superman#42 https://github.com/r3dlex/superman/pull/42 head=${HEAD_SHA} draft=false\n`,
+      stderr: "",
+    });
+  }
+});
+
+test("app mode refuses non-bot, wrong-slug, missing, or human gh pr view authors", async () => {
+  const data = fixture("app");
+  const cases: readonly [string, Record<string, unknown> | undefined, string][] = [
+    [
+      "is_bot false with app/<slug>",
+      { is_bot: false, login: "app/r3dlex-superman-bot" },
+      "pr open: PR author is app/r3dlex-superman-bot, expected r3dlex-superman-bot[bot]\n",
+    ],
+    [
+      "wrong app slug",
+      { is_bot: true, login: "app/other-bot" },
+      "pr open: PR author is app/other-bot, expected r3dlex-superman-bot[bot]\n",
+    ],
+    [
+      "bare slug without app/ or [bot]",
+      { is_bot: true, login: "r3dlex-superman-bot" },
+      "pr open: PR author is r3dlex-superman-bot, expected r3dlex-superman-bot[bot]\n",
+    ],
+    ["missing author object", undefined, "pr open: PR author is undefined, expected r3dlex-superman-bot[bot]\n"],
+    [
+      "missing author login with is_bot true",
+      { is_bot: true },
+      "pr open: PR author is undefined, expected r3dlex-superman-bot[bot]\n",
+    ],
+    ["empty author object", {}, "pr open: PR author is undefined, expected r3dlex-superman-bot[bot]\n"],
+    [
+      "approver human login",
+      { is_bot: false, login: "br4vesirrobin" },
+      "pr open: PR author is br4vesirrobin, expected r3dlex-superman-bot[bot]\n",
+    ],
+  ];
+
+  for (const [label, author, expectedStderr] of cases) {
+    const view: Record<string, unknown> = {
+      number: 42,
+      url: "https://github.com/r3dlex/superman/pull/42",
+      headRefOid: HEAD_SHA,
+      isDraft: false,
+      headRefName: BRANCH,
+      headRepositoryOwner: { login: "r3dlex" },
+      ...(author !== undefined ? { author } : {}),
+    };
+    const { result } = await open(data, prRoutes({ view }));
+    expect(result, label).toEqual({ code: 1, stdout: "", stderr: expectedStderr });
+  }
+});
+
+test("machine-user mode refuses app/<login> gh pr view authors while accepting exact login with is_bot false", async () => {
+  const data = fixture("machine-user");
+  const pushRemote = "https://github.com/r3dlex-bot/superman.git";
+
+  const exact = await open(
+    data,
+    prRoutes({
+      pushRemote,
+      view: { ...MACHINE_VIEW, author: { is_bot: false, login: "r3dlex-bot" } },
+    }),
+  );
+  expect(exact.result.code).toBe(0);
+
+  for (const author of [
+    { is_bot: true, login: "app/r3dlex-bot" },
+    { login: "app/r3dlex-bot" },
+    { is_bot: true, login: "app/r3dle" },
+  ]) {
+    const { result } = await open(data, prRoutes({ pushRemote, view: { ...MACHINE_VIEW, author } }));
+    expect(result, JSON.stringify(author)).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `pr open: PR author is ${author.login}, expected r3dlex-bot\n`,
+    });
+  }
+});
+
+test("REST open PR listing keeps exact expectedAuthor matching and refuses app/<slug>", async () => {
+  const data = fixture("app");
+  const { result, calls } = await open(
+    data,
+    prRoutes({
+      prs: [
+        {
+          number: 42,
+          headRefName: BRANCH,
+          url: "https://github.com/r3dlex/superman/pull/42",
+          isDraft: false,
+          author: { login: "app/r3dlex-superman-bot" },
+          headRepositoryOwner: { login: "r3dlex" },
+        },
+      ],
+    }),
+  );
+  expect(result).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: `pr open: ticket branch ${BRANCH} has an open PR by app/r3dlex-superman-bot\n`,
+  });
+  expect(calls.some((call) => call.program === "git" && call.args.includes("push"))).toBe(false);
+});
+
+test("app mode refuses empty or non-string author login and non-boolean is_bot values", async () => {
+  const data = fixture("app");
+  const cases: readonly [string, Record<string, unknown>, string][] = [
+    ["empty login", { is_bot: true, login: "" }, "pr open: PR author is , expected r3dlex-superman-bot[bot]\n"],
+    [
+      "non-string array login",
+      { is_bot: true, login: ["app/r3dlex-superman-bot"] },
+      "pr open: PR author is app/r3dlex-superman-bot, expected r3dlex-superman-bot[bot]\n",
+    ],
+    [
+      "null is_bot",
+      { is_bot: null, login: "app/r3dlex-superman-bot" },
+      "pr open: PR author is app/r3dlex-superman-bot, expected r3dlex-superman-bot[bot]\n",
+    ],
+    [
+      "string false is_bot",
+      { is_bot: "false", login: "app/r3dlex-superman-bot" },
+      "pr open: PR author is app/r3dlex-superman-bot, expected r3dlex-superman-bot[bot]\n",
+    ],
+    [
+      "numeric zero is_bot",
+      { is_bot: 0, login: "app/r3dlex-superman-bot" },
+      "pr open: PR author is app/r3dlex-superman-bot, expected r3dlex-superman-bot[bot]\n",
+    ],
+    [
+      "object is_bot",
+      { is_bot: {}, login: "app/r3dlex-superman-bot" },
+      "pr open: PR author is app/r3dlex-superman-bot, expected r3dlex-superman-bot[bot]\n",
+    ],
+  ];
+
+  for (const [label, author, expectedStderr] of cases) {
+    const { result } = await open(
+      data,
+      prRoutes({
+        view: {
+          number: 42,
+          url: "https://github.com/r3dlex/superman/pull/42",
+          headRefOid: HEAD_SHA,
+          isDraft: false,
+          author,
+          headRefName: BRANCH,
+          headRepositoryOwner: { login: "r3dlex" },
+        },
+      }),
+    );
+    expect(result, label).toEqual({ code: 1, stdout: "", stderr: expectedStderr });
+  }
+});
