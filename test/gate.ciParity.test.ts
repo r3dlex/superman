@@ -946,21 +946,28 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       JSON.stringify({ testRunner: "vitest", incremental: false, mutator: { excludedMutations: ["StringLiteral"] } }),
     );
     const calls: Call[] = [];
-    const writeReport = (cwd: string, selectors: string[], includeB: boolean, survivedLine: number) => {
+    // Stryker instruments only the nodes wholly inside the changed-line selection, so the
+    // report holds the added line's mutant and never the unchanged line's mutant.
+    const writeReport = (cwd: string, selectors: string[], survivedLine: number) => {
+      const wholeFile = selectors.includes("src/a.ts");
       const filesMap: Record<string, unknown> = {
         "src/a.ts": {
           language: "typescript",
           source: srcA,
           mutants: [
-            {
-              id: "m-untouched",
-              mutatorName: "ArithmeticOperator",
-              replacement: "a - b",
-              location: { start: { line: 2, column: 13 }, end: { line: 2, column: 18 } },
-              status: survivedLine === 2 ? "Survived" : "Killed",
-              ...(survivedLine === 2 ? {} : { killedBy: ["t1"] }),
-              testsCompleted: 1,
-            },
+            ...(wholeFile
+              ? [
+                  {
+                    id: "m-untouched",
+                    mutatorName: "ArithmeticOperator",
+                    replacement: "a - b",
+                    location: { start: { line: 2, column: 13 }, end: { line: 2, column: 18 } },
+                    status: "Killed",
+                    killedBy: ["t1"],
+                    testsCompleted: 1,
+                  },
+                ]
+              : []),
             {
               id: "m-added",
               mutatorName: "ArithmeticOperator",
@@ -973,13 +980,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
           ],
         },
       };
-      if (includeB) {
-        filesMap["src/b.ts"] = {
-          language: "typescript",
-          source: readFileSync(join(cwd, "src/b.ts"), "utf8"),
-          mutants: [],
-        };
-      }
       writeFile(
         cwd,
         ".superman-ci/mutation.json",
@@ -1010,7 +1010,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
           ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
           (c) => {
             calls.push(c);
-            return { stdout: "Instrumented 1 source file(s) with 2 mutant(s)\n" };
+            const ranged = c.args[c.args.indexOf("--mutate") + 1].includes(":");
+            return { stdout: `Instrumented 1 source file(s) with ${ranged ? 1 : 2} mutant(s)\n` };
           },
         ],
         [
@@ -1018,7 +1019,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
           (c) => {
             calls.push(c);
             const sels = c.args[c.args.indexOf("--mutate") + 1].split(",");
-            writeReport(c.cwd ?? dir, sels, false, survivedLine);
+            writeReport(c.cwd ?? dir, sels, survivedLine);
             return { stdout: "" };
           },
         ],
@@ -1066,7 +1067,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(nonSrc.result).toMatchObject({ gate: "G6", status: "n/a", reason: "no changed product mutation scope" });
     expect(calls).toHaveLength(0);
 
-    // 2. Changed src/a.ts (line 3 added) + src/b.ts (0-mutant omitted file): candidate-only run, concurrency=4, line-2 survivor recorded (not blocking!)
     let baseSnapCalled = false;
     const nonBlocking = await executeStageG6({
       ...baseCtx,
@@ -1080,9 +1080,28 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(nonBlocking.result.status, nonBlocking.result.reason).toBe("pass");
     expect(calls.filter((c) => !c.args.includes("--dryRunOnly"))).toHaveLength(1);
     const runArgs = calls.find((c) => !c.args.includes("--dryRunOnly"))?.args ?? [];
+    expect(runArgs[runArgs.indexOf("--mutate") + 1]).toBe("src/a.ts:3-3,src/b.ts:1-1");
     expect(runArgs[runArgs.indexOf("--concurrency") + 1]).toBe("4");
+    expect(nonBlocking.quality?.selection).toEqual({
+      rule: "changed-line (D15)",
+      files: [
+        {
+          path: "src/a.ts",
+          mode: "changed-lines",
+          ranges: [{ start: 3, end: 3 }],
+          selectors: ["src/a.ts:3-3"],
+        },
+        {
+          path: "src/b.ts",
+          mode: "changed-lines",
+          ranges: [{ start: 1, end: 1 }],
+          selectors: ["src/b.ts:1-1"],
+        },
+      ],
+      selectedMutants: 1,
+      unselectedMutants: 1,
+    });
 
-    // 3. Survivor overlapping added line 3 MUST block!
     survivedLine = 3;
     const blocking = await executeStageG6({ ...baseCtx, changedFiles: ["src/a.ts"] });
     expect(blocking.result).toMatchObject({ gate: "G6", status: "fail", kind: "mutation-survivor" });
@@ -1567,6 +1586,18 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(slowInBudget.quality).toEqual({
         lane: "slow",
         slowLane: { required: false, mutants: 12, budget: 40, dryRunMs: 2_500 },
+        selection: {
+          rule: "changed-line (D15)",
+          files: [
+            {
+              path: "src/a.ts",
+              mode: "changed-lines",
+              ranges: [{ start: 2, end: 2 }],
+              selectors: ["src/a.ts:2-2"],
+            },
+          ],
+          selectedMutants: 12,
+        },
       });
       expect(delays).toContain(660_000);
       expect(delays).not.toContain(3_599_000);
@@ -2378,6 +2409,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
 
     let dryScopeCount = 1;
     let dryFullCount = 1;
+    let dryWholeCount = 2;
     let tamperOnDryRun = false;
     let killByTest = "t-intended";
     let mutantStatus: "Killed" | "Survived" = "Killed";
@@ -2390,9 +2422,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
           (c) => {
             dryArgsSeen.push([...c.args]);
             if (tamperOnDryRun) writeFile(c.cwd ?? dir, "src/a.ts", "// left mutated\n");
-            const sels = c.args[c.args.indexOf("--mutate") + 1].split(",");
-            const cnt = sels.length > 1 ? dryFullCount : dryScopeCount;
-            return { stdout: `Instrumented ${sels.length} source file(s) with ${cnt} mutant(s)\n` };
+            const mutate = c.args[c.args.indexOf("--mutate") + 1];
+            const ranged = mutate.includes(":");
+            const cnt = ranged ? dryScopeCount : mutate === "src/a.ts,src/b.ts" ? dryFullCount : dryWholeCount;
+            return { stdout: `Instrumented ${mutate.split(",").length} source file(s) with ${cnt} mutant(s)\n` };
           },
         ],
         [
@@ -2400,7 +2433,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
           (c) => {
             const sels = c.args[c.args.indexOf("--mutate") + 1].split(",");
             const filesMap: Record<string, unknown> = {};
-            for (const f of sels) {
+            for (const f of sels.map((sel) => sel.split(":")[0])) {
               filesMap[f] = {
                 language: "typescript",
                 source: readFileSync(join(c.cwd ?? dir, f), "utf8"),
@@ -3487,7 +3520,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
 
     const makeStrykerReport = (cwd: string, sels: string[], callIdx: number) => {
       const filesMap: Record<string, unknown> = {};
-      for (const f of sels) {
+      for (const f of sels.map((sel) => sel.split(":")[0])) {
+        if (f === "src/empty.ts") continue;
         const isSecondLow = callIdx === 2 && secondRunScoreLow && f === "src/a.ts";
         const isSecondCrit = callIdx === 2 && secondRunCriticalFail && f === "src/a.ts";
         filesMap[f] = {
@@ -3843,15 +3877,17 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       dryCounts = [1, 2];
     };
 
-    // Changed-hunks with new file src/new.ts + existing file with undefined diff + tightening pass!
+    writeFile(dir, "src/empty.ts", "export type OnlyType = { id: string };\n");
     resetCounters();
     const tightNewPass = await executeStageG6(
       makeCtx(
         { base: validBase, cand: tightRatchet },
         {
           branch: "ticket/demo-01",
+          baseFiles: ["src/a.ts", "src/empty.ts", "stryker.config.json", "superman.ratchet.json"],
+          candidateFiles: ["src/a.ts", "src/empty.ts", "src/new.ts", "stryker.config.json", "superman.ratchet.json"],
           changedFiles: ["src/a.ts", "src/new.ts", "superman.ratchet.json"],
-          readUnifiedDiff: async () => undefined,
+          readUnifiedDiff: async (file) => (file === "src/a.ts" ? "@@ -2,1 +1,0 @@\n-  return a;\n" : undefined),
         },
       ),
     );
@@ -4662,6 +4698,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         (call) => {
           sqStrykerCalls.push(call);
           const cwd = call.cwd ?? sqRepo;
+          const mutate = (call.args[call.args.indexOf("--mutate") + 1] ?? "src/a.ts").split(",");
           writeFile(
             cwd,
             ".superman-ci/mutation.json",
@@ -4676,7 +4713,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
                 incremental: false,
                 dryRunOnly: false,
                 testRunner: "vitest",
-                mutate: ["src/a.ts"],
+                mutate,
                 mutator: { excludedMutations: ["StringLiteral"] },
               },
               testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "ok" }] } },
@@ -5259,22 +5296,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(deletedMasked.result.reason).toContain("cannot be deleted");
     rmSync(join(dir, "superman.ratchet.json"));
 
-    // 3. B6: mutantOverlapsAddedLines exact half-open boundaries (added line = 2)
-    const runOverlapCase = async (start: { line: number; column: number }, end: { line: number; column: number }) => {
-      const mHost = makeStrykerHost({
-        dryCount: 1,
-        mutants: [
-          {
-            id: "1",
-            mutatorName: "ArithmeticOperator",
-            replacement: "-",
-            location: { start, end },
-            status: "Survived",
-            coveredBy: ["t1"],
-            testsCompleted: 1,
-          },
-        ],
-      });
+    const runRangeCase = async (mutants: Record<string, unknown>[], dryCount: number) => {
+      const mHost = makeStrykerHost({ dryCount, mutants });
       return executeStageG6({
         root: dir,
         scanRoot: dir,
@@ -5299,16 +5322,25 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
       });
     };
-    // Multi-line span crossing added line 2 -> blocking
-    expect((await runOverlapCase({ line: 1, column: 1 }, { line: 4, column: 1 })).result.status).toBe("fail");
-    // Ending at (2, 1) -> non-overlapping (half-open!)
-    expect((await runOverlapCase({ line: 1, column: 1 }, { line: 2, column: 1 })).result.status).toBe("pass");
-    // Ending at (2, 2) -> overlapping (blocking!)
-    expect((await runOverlapCase({ line: 1, column: 1 }, { line: 2, column: 2 })).result.status).toBe("fail");
-    // Zero-width at (2, 1)-(2, 1) -> non-overlapping (kills || start.line === line!)
-    expect((await runOverlapCase({ line: 2, column: 1 }, { line: 2, column: 1 })).result.status).toBe("pass");
-    // Starting after line 2 -> non-overlapping
-    expect((await runOverlapCase({ line: 3, column: 1 }, { line: 4, column: 2 })).result.status).toBe("pass");
+    const survivedAt = (start: { line: number; column: number }, end: { line: number; column: number }) => [
+      {
+        id: "1",
+        mutatorName: "ArithmeticOperator",
+        replacement: "-",
+        location: { start, end },
+        status: "Survived",
+        testsCompleted: 1,
+      },
+    ];
+    expect((await runRangeCase(survivedAt({ line: 2, column: 1 }, { line: 2, column: 15 }), 1)).result).toMatchObject({
+      gate: "G6",
+      status: "fail",
+      kind: "mutation-survivor",
+    });
+    const spanned = await runRangeCase(survivedAt({ line: 1, column: 1 }, { line: 4, column: 1 }), 1);
+    expect(spanned.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(spanned.result.reason).toContain("outside the changed-line selection");
+    expect((await runRangeCase([], 0)).result.status).toBe("pass");
 
     // 4. Hotspots #7, #8, #9: validatePolicyInputIncludes, maybeBootstrap/.ignore/hasDeclaredPolicyInputs, parseRatchetBlob boundaries
     const runRatchetPolicy = async (
@@ -6326,7 +6358,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       },
     });
     expect(slowPhaseRes.result.status, slowPhaseRes.result.reason).toBe("pass");
-    expect(slowPhaseRes.quality?.phases).toMatchObject({ controls: 120, startup: 250, dryRun: 300 });
+    expect(slowPhaseRes.quality?.phases).toMatchObject({ controls: 120, startup: 250, dryRun: 600 });
 
     // 4b: 1627-1628 (valid vs reopened disposition), 1631/1671/1705 (exact recorded shape & broadened=false), 1662-1663 (killed namedFault unintended killer), 1670/1896/1904 (21 blocking + critical non-overlapping survivor), 1682/1698 (sorted files), 1863 (startup > 0)
     const survIdent = mutantIdentity(
@@ -6425,9 +6457,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       disposition: makeDisp("0".repeat(64)),
     });
     expect(reopenedDispRes.result.status).toBe("fail");
-    // Exact recorded summary + broadened=false + sorted files + startup=250 (1631, 1671, 1682, 1698, 1705, 1863)
     const recordedRes = await runChangedHunksWith({
-      filesMap: { "src/a.ts": [mkSurvived(1, 1)], "src/z.ts": [mkKilled(2, 2)] },
+      filesMap: { "src/a.ts": [mkKilled(1, 2)], "src/z.ts": [mkKilled(2, 2)] },
       dryCount: 2,
       candidateFiles: ["src/z.ts", "src/a.ts"],
       changedFiles: ["src/z.ts", "src/a.ts"],
@@ -6436,10 +6467,16 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(recordedRes.result.status, recordedRes.result.reason).toBe("pass");
     expect(recordedRes.quality?.broadened).toBe(false);
     expect(recordedRes.quality?.existingFiles).toEqual(["src/a.ts", "src/z.ts"]);
-    expect(recordedRes.quality?.existingSelectors).toEqual(["src/a.ts", "src/z.ts"]);
-    expect(recordedRes.quality?.recorded).toEqual([
-      { id: "1", file: "src/a.ts", mutatorName: "ArithmeticOperator", status: "Survived", line: 1 },
-    ]);
+    expect(recordedRes.quality?.existingSelectors).toEqual(["src/a.ts:2-2", "src/z.ts:2-2"]);
+    expect(recordedRes.quality?.selection).toEqual({
+      rule: "changed-line (D15)",
+      files: [
+        { path: "src/a.ts", mode: "changed-lines", ranges: [{ start: 2, end: 2 }], selectors: ["src/a.ts:2-2"] },
+        { path: "src/z.ts", mode: "changed-lines", ranges: [{ start: 2, end: 2 }], selectors: ["src/z.ts:2-2"] },
+      ],
+      selectedMutants: 2,
+      unselectedMutants: 0,
+    });
     expect(recordedRes.quality?.phases).toMatchObject({ startup: 250 });
 
     // Killed namedFault by WRONG test ("t2", not "intended-case") blocks in changed-hunks (1662, 1663)
@@ -6487,11 +6524,16 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     const twentyOneBlocking = await runChangedHunksWith({
       filesMap: {
-        "src/a.ts": [mkSurvived(1, 2), ...Array.from({ length: 20 }, (_, i) => mkSurvived(i + 2, 4))],
+        "src/a.ts": [
+          mkSurvived(1, 2),
+          ...Array.from({ length: 20 }, (_, i) => ({
+            ...mkSurvived(i + 2, 2),
+            location: { start: { line: 2, column: 1 }, end: { line: 2, column: 2 } },
+          })),
+        ],
       },
       dryCount: 21,
       campaign: critOnlyCampaign,
-      diffLine: 4,
     });
     expect(twentyOneBlocking.result).toMatchObject({ status: "fail", kind: "critical-survivor" });
     expect(twentyOneBlocking.result.survivors).toHaveLength(20);
@@ -6501,7 +6543,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       filesMap: { "src/a.ts": [mkSurvived(1, 2)] },
       dryCount: 1,
       campaign: critOnlyCampaign,
-      diffLine: 4,
     });
     expect(critAlone.result).toMatchObject({ status: "fail", kind: "critical-survivor" });
     // Single non-critical overlapping survivor alone (kills m.critical || m.namedFault -> true)
@@ -6630,7 +6671,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     rmSync(join(dir, ".superman/ci/critical-campaign.json"), { force: true });
 
-    // 4b: 1877, 1883, 1919: changed-hunks + tightening on BOTH normal AND slow lane (scopeDry=150, fullDry=250 -> dryRun=400, score===floor===100)
     for (const laneMode of ["normal", "slow"] as const) {
       let ck = 1000;
       let dryCall = 0;
@@ -6691,7 +6731,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-old\n+new\n",
       });
       expect(res.result.status, `${laneMode}: ${res.result.reason}`).toBe("pass");
-      expect(res.quality?.phases).toMatchObject({ dryRun: 400 });
+      expect(res.quality?.phases).toMatchObject({ dryRun: 650 });
     }
 
     // 4b: 1949, 1956, 1977, 1981-1983 (runMeasuredLane broad vs normal + omitted files + mixed whole/range selectors)
@@ -6892,7 +6932,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a * b;\n",
     });
     expect(sortedChRes.result.status, sortedChRes.result.reason).toBe("pass");
-    expect(sortedMutateArgs).toEqual(["src/a.ts,src/z.ts"]);
+    expect(sortedMutateArgs).toEqual(["src/a.ts,src/z.ts:2-2", "src/a.ts,src/z.ts"]);
 
     // CI g6-slow #1 (L1944 recordStartupOnce in runMeasuredLane) & #2 (L1604 !prep.budget in runDryRunAndRoute)
     let measuredSlowClock = 2000;
@@ -7894,10 +7934,10 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
       env: { PATH: process.env.PATH, GITHUB_ACTIONS: "true", GIT_DIR: "/outer/.git" },
       now: FIXED_NOW,
       readGitBlob: async () => undefined,
-      readUnifiedDiff: async () => "@@ -3,1 +3,1 @@\n-  return x;\n+  return y;\n",
+      readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return x;\n+  return y;\n",
     });
-    expect(pass.result.status, pass.result.reason).toBe("pass");
-    expect(observedEnvs.map((e) => e.kind)).toEqual(["dryRun", "measure", "replay"]);
+    expect(pass.result).toMatchObject({ gate: "G6", status: "fail", kind: "mutation-survivor" });
+    expect(observedEnvs.map((e) => e.kind)).toEqual(["dryRun", "dryRun", "measure", "replay"]);
     expect(observedEnvs.every((e) => e.githubActions === undefined)).toBe(true);
     expect(seenTempRoots.size).toBe(1);
     for (const rootTmp of seenTempRoots) {
@@ -8014,13 +8054,17 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
         ],
         [
           ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
-          { stdout: "Instrumented 1 source file(s) with 2 mutant(s)\n" },
+          ({ args }) => {
+            const ranged = args[args.indexOf("--mutate") + 1].includes(":");
+            return { stdout: `Instrumented 1 source file(s) with ${ranged ? 2 : 3} mutant(s)\n` };
+          },
         ],
         [
           ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
           (c) => {
             clockMs += runStepMs;
             const sels = c.args[c.args.indexOf("--mutate") + 1].split(",");
+            const ranged = sels.some((sel) => sel.includes(":"));
             writeFile(
               c.cwd ?? dir,
               ".superman-ci/mutation.json",
@@ -8053,15 +8097,38 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
                         killedBy: ["t1"],
                         testsCompleted: 1,
                       },
-                      {
-                        id: "m2",
-                        mutatorName: "BlockStatement",
-                        replacement: "{}",
-                        location: { start: { line: 1, column: 50 }, end: { line: 3, column: 2 } },
-                        status: "Killed",
-                        killedBy: ["t1"],
-                        testsCompleted: 1,
-                      },
+                      ...(ranged
+                        ? [
+                            {
+                              id: "m3",
+                              mutatorName: "ArithmeticOperator",
+                              replacement: "a / b",
+                              location: { start: { line: 2, column: 10 }, end: { line: 2, column: 11 } },
+                              status: "Killed",
+                              killedBy: ["t1"],
+                              testsCompleted: 1,
+                            },
+                          ]
+                        : [
+                            {
+                              id: "m2",
+                              mutatorName: "BlockStatement",
+                              replacement: "{}",
+                              location: { start: { line: 1, column: 50 }, end: { line: 3, column: 2 } },
+                              status: "Killed",
+                              killedBy: ["t1"],
+                              testsCompleted: 1,
+                            },
+                            {
+                              id: "m3",
+                              mutatorName: "ArithmeticOperator",
+                              replacement: "a / b",
+                              location: { start: { line: 2, column: 10 }, end: { line: 2, column: 11 } },
+                              status: "Killed",
+                              killedBy: ["t1"],
+                              testsCompleted: 1,
+                            },
+                          ]),
                     ],
                   },
                 },
@@ -9149,6 +9216,7 @@ describe("ticket 60 — pre-pr owned snapshot TMPDIR and Stryker SUPERMAN_REPO_R
     expect(res.result.status, res.result.reason).toBe("pass");
     const strykerCalls = calls.filter((c) => c.args.includes("stryker"));
     expect(strykerCalls.map((c) => [c.env?.SUPERMAN_REPO_ROOT, c.env?.GITHUB_ACTIONS])).toEqual([
+      [repoRoot, undefined],
       [repoRoot, undefined],
       [repoRoot, undefined],
     ]);
