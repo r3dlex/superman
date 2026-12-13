@@ -16,7 +16,7 @@
  * to app-level `precision: "package"` using the verified umbrella graph.
  */
 import { posix } from "node:path";
-import type { SupermanConfig } from "../config.ts";
+import { type SupermanConfig, typecheckArgvs } from "../config.ts";
 import { exec } from "../exec.ts";
 import { asObject } from "../json.ts";
 import {
@@ -529,6 +529,15 @@ function isScopeableMixCompile(argv: readonly string[]): boolean {
   return argv.slice(2).every((token) => token.startsWith("-") && token !== "--" && !token.endsWith(","));
 }
 
+/**
+ * The one configured typecheck argv, or `undefined` when the config lists several argvs (one per compiler
+ * project). A multi-argv typecheck cannot be rewritten per Elixir app, so it keeps the full-command fallback.
+ */
+function singleTypecheckArgv(config: SupermanConfig): readonly string[] | undefined {
+  const argvs = typecheckArgvs(config.gates.typecheck);
+  return argvs.length === 1 ? argvs[0] : undefined;
+}
+
 function safeFallbackTestArgv(config: SupermanConfig): string[] {
   return findForbiddenMixTestFlag(config.gates.test) ? ["mix", "test"] : [...config.gates.test];
 }
@@ -567,9 +576,13 @@ function appTestArgv(app: ParsedElixirApp, config: SupermanConfig, layout: "umbr
   return [...config.gates.test, ...app.testPaths.map((tp) => `${app.dir}/${tp}`)];
 }
 
-function appCompileArgv(app: ParsedElixirApp, config: SupermanConfig, layout: "umbrella" | "single"): string[] {
-  if (layout === "single") return [...config.gates.typecheck];
-  return ["mix", "do", "--app", app.name, ...config.gates.typecheck.slice(1)];
+function appCompileArgv(
+  app: ParsedElixirApp,
+  typecheckArgv: readonly string[],
+  layout: "umbrella" | "single",
+): string[] {
+  if (layout === "single") return [...typecheckArgv];
+  return ["mix", "do", "--app", app.name, ...typecheckArgv.slice(1)];
 }
 
 function collectAppFiles(
@@ -600,9 +613,9 @@ function buildAppTarget(params: {
   allFiles: readonly string[];
   reasons: string[];
   includeTest: boolean;
-  includeTypecheck: boolean;
+  typecheckArgv?: readonly string[];
 }): ProviderTarget {
-  const { app, layout, config, allFiles, reasons, includeTest, includeTypecheck } = params;
+  const { app, layout, config, allFiles, reasons, includeTest, typecheckArgv } = params;
   const { files, nonImportInputs } = collectAppFiles(app, layout, allFiles);
   return {
     id: `elixir:${app.name}`,
@@ -610,7 +623,7 @@ function buildAppTarget(params: {
     files,
     commands: {
       ...(includeTest ? { test: appTestArgv(app, config, layout) } : {}),
-      ...(includeTypecheck ? { typecheck: appCompileArgv(app, config, layout) } : {}),
+      ...(typecheckArgv ? { typecheck: appCompileArgv(app, typecheckArgv, layout) } : {}),
     },
     reasons,
     nonImportInputs,
@@ -651,7 +664,6 @@ function buildFallbackTargets(params: {
         allFiles,
         reasons: [`elixir:${app.name} (all required targets: ${reason})`],
         includeTest: true,
-        includeTypecheck: false,
       }),
     );
   }
@@ -852,7 +864,8 @@ function buildVerifiedOutput(params: {
   mode: "xref" | "app-level";
 }): ProviderOutput {
   const { workspace, config, candidateFiles, allFiles, claimed, selectedReasons, elixirVersion, mode } = params;
-  const compileVerified = isScopeableMixCompile(config.gates.typecheck);
+  const typecheckArgv = singleTypecheckArgv(config);
+  const compileVerified = typecheckArgv !== undefined && isScopeableMixCompile(typecheckArgv);
   const targets: ProviderTarget[] = [];
   for (const [appName, reasons] of [...selectedReasons.entries()].sort(([left], [right]) => compareText(left, right))) {
     const app = workspace.appsByName.get(appName) as ParsedElixirApp;
@@ -866,7 +879,7 @@ function buildVerifiedOutput(params: {
         allFiles,
         reasons: [...reasons].sort(compareText),
         includeTest,
-        includeTypecheck: compileVerified,
+        ...(compileVerified && typecheckArgv ? { typecheckArgv } : {}),
       }),
     );
   }

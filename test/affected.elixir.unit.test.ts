@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { createElixirProvider, parseElixirVersion, supportsXrefJson } from "../src/affected/elixir.ts";
 import { evaluateChangeModel } from "../src/affected/model.ts";
 import type { AffectedProvider, AffectedProviderInput, ChangedFile, RepoContext } from "../src/affected/types.ts";
-import type { SupermanConfig } from "../src/config.ts";
+import type { ConfiguredTypecheck, SupermanConfig } from "../src/config.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import {
   RECORDED_ELIXIR_118_VERSION_STDOUT,
@@ -19,7 +19,7 @@ import { type Row, responderHost } from "./support/execHost.ts";
 const BASE = "a".repeat(40);
 const HEAD = "b".repeat(40);
 
-function makeConfig(overrides: { test?: string[]; typecheck?: string[] } = {}): SupermanConfig {
+function makeConfig(overrides: { test?: string[]; typecheck?: ConfiguredTypecheck } = {}): SupermanConfig {
   const raw = JSON.parse(
     configTemplate({
       appId: 42,
@@ -47,7 +47,7 @@ type BuildInputOptions = {
   head?: string;
   staged?: boolean;
   testCmd?: string[];
-  typecheckCmd?: string[];
+  typecheckCmd?: ConfiguredTypecheck;
   rows?: Row[];
   omitEnv?: boolean;
   extraEnv?: Record<string, string | undefined>;
@@ -721,6 +721,23 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       expect(out.confidence).toBe("exact");
       expect(out.typecheckGraph.status).toBe("unavailable");
       expect(out.targets[0]?.commands.typecheck).toBeUndefined();
+    }
+
+    // 6b. several typecheck argvs (one per compiler project) cannot be rewritten per Elixir app: full fallback
+    {
+      const { input } = buildInput({
+        changed: [{ path: "apps/billing/lib/billing/invoice.ex", status: "M" }],
+        typecheckCmd: [
+          ["mix", "compile", "--warnings-as-errors"],
+          ["mix", "compile", "--warnings-as-errors", "--force"],
+        ],
+      });
+      const out = await provider.affected(input);
+      expect(out.confidence).toBe("exact");
+      expect(out.typecheckGraph.status).toBe("unavailable");
+      expect(out.typecheckGraph.reason).toContain("not a verifiable complete-app mix compile argv");
+      expect(out.targets[0]?.commands.typecheck).toBeUndefined();
+      expect(out.targets[0]?.commands.test).toEqual(["mix", "test", "apps/billing/test"]);
     }
 
     // 7. elixir tool errors: ENOENT, non-zero empty stderr, unparseable version, omitEnv

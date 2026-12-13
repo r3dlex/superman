@@ -702,14 +702,7 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
 
     const emptyCfg = makeConfig();
     const resolvedEmpty = resolveProviders(emptyCfg);
-    expect(resolvedEmpty.map((p: { id: string }) => p.id)).toEqual([
-      "moon",
-      "nx",
-      "turbo",
-      "elixir",
-      "ts",
-      "glob",
-    ]);
+    expect(resolvedEmpty.map((p: { id: string }) => p.id)).toEqual(["moon", "nx", "turbo", "elixir", "ts", "glob"]);
     const globP = resolvedEmpty.find((p: { id: string }) => p.id === "glob");
     expect(globP?.id).toBe("glob");
     expect(await globP?.detect(makeRepoCtx(emptyCfg, [], []))).toBe(false);

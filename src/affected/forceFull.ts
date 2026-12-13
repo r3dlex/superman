@@ -152,8 +152,6 @@ export function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-export type PathTouch = { path: string; tag: "changed" | "deleted" | "renamed-from" | "renamed-to" };
-
 export function normalizeRepoPath(path: string): string {
   const normalized = posix.normalize(path.normalize("NFC").replaceAll("\\", "/"));
   return normalized === "." || normalized === "./" ? "" : normalized;
