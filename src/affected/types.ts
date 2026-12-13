@@ -17,7 +17,11 @@ type ProviderPrecision = "file" | "package" | "project";
 type ProviderConfidence = "exact" | "heuristic";
 
 type TypecheckGraphStatus = {
-  status: "verified" | "unavailable";
+  /**
+   * `not-applicable` means the provider maps files and tests but does not own typecheck scope (another provider
+   * verifies it), so it contributes no typecheck fallback reason.
+   */
+  status: "verified" | "unavailable" | "not-applicable";
   reason: string;
 };
 
@@ -49,6 +53,8 @@ export type ProviderOutput = {
   typecheckGraph: TypecheckGraphStatus;
   /** Set true only when a heuristic provider has proved conservative coverage per spec §5.7. */
   conservativeCoverage?: boolean;
+  /** Explicit reasons forcing full required-target selection when impact closure is unproved. */
+  forceFullReasons?: string[];
 };
 
 export type RepoContext = {

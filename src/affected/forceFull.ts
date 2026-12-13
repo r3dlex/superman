@@ -150,9 +150,25 @@ export function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
+export type PathTouch = { path: string; tag: "changed" | "deleted" | "renamed-from" | "renamed-to" };
+
 export function normalizeRepoPath(path: string): string {
   const normalized = posix.normalize(path.normalize("NFC").replaceAll("\\", "/"));
   return normalized === "." || normalized === "./" ? "" : normalized;
+}
+
+/** Expands each changed file into both old and new paths so base + candidate ownership merge cleanly. */
+export function expandChangedPaths(changed: readonly ChangedFile[]): PathTouch[] {
+  const touches: PathTouch[] = [];
+  for (const entry of changed) {
+    if (entry.oldPath) {
+      touches.push({ path: normalizeRepoPath(entry.oldPath), tag: "renamed-from" });
+      touches.push({ path: normalizeRepoPath(entry.path), tag: "renamed-to" });
+    } else {
+      touches.push({ path: normalizeRepoPath(entry.path), tag: entry.status === "D" ? "deleted" : "changed" });
+    }
+  }
+  return touches;
 }
 
 function normalizePatterns(patterns: readonly string[]): string[] {

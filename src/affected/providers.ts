@@ -12,12 +12,13 @@ import {
 } from "../config.ts";
 import { matchesAny } from "../glob.ts";
 import { projectEdgeRefusal, verifyCompilerProjects } from "./compilerProjects.ts";
-import { compareText, normalizeRepoPath } from "./forceFull.ts";
+import { compareText, expandChangedPaths, normalizeRepoPath, type PathTouch } from "./forceFull.ts";
+import { createTsProvider } from "./ts.ts";
 import type { AffectedProvider, AffectedProviderInput, ChangedFile, ProviderOutput, ProviderTarget } from "./types.ts";
 
-const PROVIDER_VERSION = "superman 0.0.0";
+export { expandChangedPaths };
 
-type PathTouch = { path: string; tag: "changed" | "deleted" | "renamed-from" | "renamed-to" };
+const PROVIDER_VERSION = "superman 0.0.0";
 
 type TargetDraft = {
   id: string;
@@ -32,20 +33,6 @@ type TargetDraft = {
 function isDefaultCliProcessSource(path: string, config: SupermanConfig): boolean {
   if (matchesAny(config.paths.tests, path) || matchesAny(config.paths.testSupport, path)) return false;
   return path.startsWith("src/");
-}
-
-/** Expands each changed file into both old and new paths so base + candidate ownership merge cleanly. */
-export function expandChangedPaths(changed: readonly ChangedFile[]): PathTouch[] {
-  const touches: PathTouch[] = [];
-  for (const entry of changed) {
-    if (entry.oldPath) {
-      touches.push({ path: normalizeRepoPath(entry.oldPath), tag: "renamed-from" });
-      touches.push({ path: normalizeRepoPath(entry.path), tag: "renamed-to" });
-    } else {
-      touches.push({ path: normalizeRepoPath(entry.path), tag: entry.status === "D" ? "deleted" : "changed" });
-    }
-  }
-  return touches;
 }
 
 function tagSuffix(tag: PathTouch["tag"]): string {
@@ -383,7 +370,10 @@ export function resolveProviders(
   extraProviders: readonly AffectedProvider[] = [],
 ): AffectedProvider[] {
   const hasProjects = Boolean(config.affected?.typecheck.projects?.length);
-  const available = new Map<string, AffectedProvider>([["glob", createGlobProvider()]]);
+  const available = new Map<string, AffectedProvider>([
+    ["glob", createGlobProvider()],
+    ["ts", createTsProvider()],
+  ]);
   if (hasProjects) available.set("projects", createVerifiedProjectsProvider());
   for (const provider of extraProviders) available.set(provider.id, provider);
 
