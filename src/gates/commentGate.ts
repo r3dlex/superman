@@ -15,8 +15,6 @@ import { lsTreeEntries } from "./effectiveConfig.ts";
 
 const DESTINATIONS =
   "Move meaning to a name or type, a behavior test, GLOSSARY.md, a why ADR (docs/adr/), or a workaround ADR (.archgate/adrs/WRK-*.md)";
-const YAML_FILE_RE = /\.ya?ml$/iu;
-const JSON_FILE_RE = /\.jsonc?$/iu;
 const REGULAR_GIT_MODES = new Set(["100644", "100755"]);
 
 type CommentFileLanguage = "yaml" | "json";
@@ -48,8 +46,8 @@ export function resolveCommentBaselinePath(config: CommentsGateConfig | undefine
 }
 
 function commentLanguageForFile(filePath: string): CommentFileLanguage | undefined {
-  if (YAML_FILE_RE.test(filePath)) return "yaml";
-  if (JSON_FILE_RE.test(filePath)) return "json";
+  if (/\.ya?ml$/iu.test(filePath)) return "yaml";
+  if (/\.jsonc?$/iu.test(filePath)) return "json";
   return undefined;
 }
 

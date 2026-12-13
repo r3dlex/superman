@@ -28,13 +28,6 @@ type YamlLineTracker = {
 
 type YamlLineContext = { index: number; lineNumber: number };
 
-const LINE_BREAK_RE = /\r\n|\n|\r/u;
-const DOC_BOUNDARY_RE = /^(?:---|\.\.\.)(?:\s|$)/u;
-const NODE_PROPERTY_RE = /^(?:&[^\s,[\]{}]+|!<[^\s>]+>|!(?!<)[^\s,[\]{}]*)/u;
-const BLOCK_HEADER_RE = /^[|>](?:([1-9])([+-])?|([+-])([1-9])?)?(?=$|\s)/u;
-const JSON_STRING_OR_COMMENT_RE = /"(?:[^"\\]|\\.)*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//gu;
-const TRAILING_COMMA_RE = /(?<![[{,][ \t\r\n]*),(?=[ \t\r\n]*[\]}])/gu;
-
 function withoutBom(text: string): string {
   return text.startsWith("\uFEFF") ? text.slice(1) : text;
 }
@@ -50,7 +43,7 @@ function noteBlankLine(state: YamlScanState, line: string): void {
 }
 
 function continuesBlockScalar(scalar: BlockScalarState, line: string): boolean {
-  if (DOC_BOUNDARY_RE.test(line)) return false;
+  if (/^(?:---|\.\.\.)(?:\s|$)/u.test(line)) return false;
   const indent = countLeadingSpaces(line);
   if (scalar.contentIndent === undefined) {
     if (indent <= scalar.parentIndent) return false;
@@ -61,7 +54,7 @@ function continuesBlockScalar(scalar: BlockScalarState, line: string): boolean {
 }
 
 function consumeYamlNodeProperty(line: string, index: number): number {
-  const property = NODE_PROPERTY_RE.exec(line.slice(index));
+  const property = /^(?:&[^\s,[\]{}]+|!<[^\s>]+>|!(?!<)[^\s,[\]{}]*)/u.exec(line.slice(index));
   if (!property) throw new Error("Invalid YAML node property");
   return index + property[0].length - 1;
 }
@@ -72,7 +65,7 @@ function parseBlockScalarHeader(
   context: YamlLineContext & { parentIndent: number },
 ): BlockScalarState {
   const { index, lineNumber, parentIndent } = context;
-  const header = BLOCK_HEADER_RE.exec(line.slice(index));
+  const header = /^[|>](?:([1-9])([+-])?|([+-])([1-9])?)?(?=$|\s)/u.exec(line.slice(index));
   if (!header) throw new Error("Invalid YAML block scalar header");
   const trailing = line.slice(index + header[0].length).trimStart();
   if (trailing.startsWith("#")) {
@@ -186,7 +179,7 @@ function scanYamlLine(state: YamlScanState, line: string, lineNumber: number): v
     keyStartCol: undefined,
     mappingKeyCol: undefined,
   };
-  let resumeAt = DOC_BOUNDARY_RE.test(line) ? 3 : 0;
+  let resumeAt = /^(?:---|\.\.\.)\s/u.test(`${line}\n`) ? 3 : 0;
   for (const index of line.split("").keys()) {
     if (index < resumeAt) continue;
     resumeAt = stepYamlLineChar(state, tracker, line, { index, lineNumber }) + 1;
@@ -202,7 +195,7 @@ export function scanYamlComments(text: string): ScannedComment[] {
     comments: [],
   };
   withoutBom(text)
-    .split(LINE_BREAK_RE)
+    .split(/\r\n|\n|\r/u)
     .forEach((line, index) => {
       scanYamlLine(state, line, index + 1);
     });
@@ -212,13 +205,13 @@ export function scanYamlComments(text: string): ScannedComment[] {
 }
 
 function positionAt(text: string, offset: number): { line: number; column: number } {
-  const lines = text.slice(0, offset).split(LINE_BREAK_RE);
+  const lines = text.slice(0, offset).split(/\r\n|\n|\r/u);
   return { line: lines.length, column: lines[lines.length - 1].length + 1 };
 }
 
 function assertJsonSyntax(stripped: string): void {
   try {
-    JSON.parse(stripped.replace(TRAILING_COMMA_RE, ""));
+    JSON.parse(stripped.replace(/(?<![[{,][ \t\r\n]*),(?=[ \t\r\n]*[\]}])/gu, ""));
   } catch {
     throw new Error("Invalid JSON syntax");
   }
@@ -227,11 +220,14 @@ function assertJsonSyntax(stripped: string): void {
 export function scanJsonComments(text: string): ScannedComment[] {
   const source = withoutBom(text);
   const comments: ScannedComment[] = [];
-  const stripped = source.replace(JSON_STRING_OR_COMMENT_RE, (token: string, offset: number) => {
-    if (token.startsWith('"')) return token;
-    comments.push({ ...positionAt(source, offset), text: token });
-    return " ";
-  });
+  const stripped = source.replace(
+    /"(?:[^"\\]|\\.)*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//gu,
+    (token: string, offset: number) => {
+      if (token.startsWith('"')) return token;
+      comments.push({ ...positionAt(source, offset), text: token });
+      return " ";
+    },
+  );
   assertJsonSyntax(stripped);
   return comments;
 }

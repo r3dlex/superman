@@ -5,7 +5,6 @@ export type CommentBaseline = {
 };
 
 const ALLOWED_TOP_KEYS = new Set(["version", "decision", "exclude", "directives", "counts"]);
-const UNSUPPORTED_GLOB_CHARS_RE = /[{}[\]!()|]/u;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -17,7 +16,7 @@ export function isRepoRelativePath(value: string): boolean {
 }
 
 function isValidExcludePattern(value: string): boolean {
-  if (!isRepoRelativePath(value) || UNSUPPORTED_GLOB_CHARS_RE.test(value)) return false;
+  if (!isRepoRelativePath(value) || /[{}[\]!()|]/u.test(value)) return false;
   return value.split("/").every((segment) => segment === "**" || !segment.includes("**"));
 }
 
