@@ -18,11 +18,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, posix } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
 import { selectMutationFromChangeModel } from "../affected/mutationConsumer.ts";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
-import { type ExecHost, sanitizeChildToolEnv } from "../exec.ts";
+import { type ExecHost, type ExecResult, sanitizeChildToolEnv } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import type { ReceiptResultInput } from "../receipt.ts";
@@ -766,13 +766,88 @@ function readOriginals(snapshotDir: string, files: readonly string[]): Map<strin
   return originals;
 }
 
+type StrykerRunOutput = Pick<ExecResult, "error" | "status" | "stdout" | "stderr">;
+
+function isOriginalIntact(full: string, original: string): boolean {
+  try {
+    return lstatSync(full).isFile() && readFileSync(full, "utf8") === original;
+  } catch {}
+  return false;
+}
+
 function checkOriginalsRestored(snapshotDir: string, originals: Map<string, string>): string | undefined {
   for (const [file, original] of originals) {
-    if (readFileSync(join(snapshotDir, file), "utf8") !== original) {
+    if (!isOriginalIntact(join(snapshotDir, file), original)) {
       return `G6: Stryker did not restore ${file}`;
     }
   }
   return undefined;
+}
+
+const STRYKER_TAIL_MAX_LINES = 10;
+const STRYKER_TAIL_MAX_CHARS = 1000;
+const STRYKER_TAIL_SCAN_CHARS = 65_536;
+const ESC = String.fromCharCode(27);
+const BEL = String.fromCharCode(7);
+const ANSI_TERMINAL_ESCAPE_RE = new RegExp(
+  `${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)|${ESC}\\[[0-9:;<=>?]*[ -/]*[@-~]`,
+  "gu",
+);
+const CONTROL_CHAR_RE = new RegExp(
+  `[${String.fromCharCode(0)}-${String.fromCharCode(9)}${String.fromCharCode(11)}-${String.fromCharCode(12)}${String.fromCharCode(14)}-${String.fromCharCode(31)}${String.fromCharCode(127)}]`,
+  "gu",
+);
+
+function sanitizeStrykerTail(stdout: string, stderr: string): string {
+  const raw = `${stdout.slice(-STRYKER_TAIL_SCAN_CHARS)}\n${stderr.slice(-STRYKER_TAIL_SCAN_CHARS)}`;
+  const capped = raw
+    .replace(ANSI_TERMINAL_ESCAPE_RE, "")
+    .replace(CONTROL_CHAR_RE, "")
+    .replaceAll("\r", "\n")
+    .split("\n")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .slice(-STRYKER_TAIL_MAX_LINES)
+    .join("\n")
+    .slice(-STRYKER_TAIL_MAX_CHARS);
+  const first = capped.charCodeAt(0);
+  return first >= 0xdc00 && first <= 0xdfff ? capped.slice(1) : capped;
+}
+
+function buildStrykerFailureResult(
+  ctx: StageMutationContext,
+  label: "run" | "dry run",
+  run: StrykerRunOutput,
+): ReceiptResultInput {
+  const msg = run.error?.message ?? (run.stderr.trim() || `exit ${String(run.status)}`);
+  const tail = sanitizeStrykerTail(run.stdout, run.stderr);
+  return {
+    gate: "G6",
+    status: "fail",
+    kind: "failed-command",
+    reason: `G6: Stryker ${label} failed: ${msg}`,
+    toolVersion: ctx.tools.stryker,
+    ...(tail ? { evidence: { strykerTail: tail } } : {}),
+  };
+}
+
+function restoreSingleOriginal(full: string, original: string): void {
+  try {
+    if (isOriginalIntact(full, original)) return;
+    const stat = lstatSync(full, { throwIfNoEntry: false });
+    if (stat && !stat.isFile()) rmSync(full, { recursive: true });
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, original, "utf8");
+  } catch {}
+}
+
+function restoreOriginalsAndCleanTemp(snapshotDir: string, originals: Map<string, string>): void {
+  for (const [file, original] of originals) {
+    restoreSingleOriginal(join(snapshotDir, file), original);
+  }
+  try {
+    rmSync(join(snapshotDir, ".stryker-tmp"), { recursive: true });
+  } catch {}
 }
 
 function requireRemainingBudget(
@@ -888,86 +963,133 @@ async function runSingleStrykerMeasurement(
     allowRangeSelectors: true,
   });
   const began = ctx.now().getTime();
-  const run = await runTool(
-    params.snapshotDir,
-    ["pnpm", "exec", ...args],
-    { host: ctx.host, env: { ...sanitizeChildToolEnv(ctx.env), ...params.strykerEnv }, timeoutMs: ctx.timeoutMs },
-    runTimeoutMs,
-    STRYKER_MAX_BYTES,
-  );
-  if (params.phase) params.budget.recordPhase(params.phase, ctx.now().getTime() - began);
-  if (run.error || run.status !== 0) {
-    const msg = run.error?.message ?? (run.stderr.trim() || `exit ${String(run.status)}`);
+  try {
+    const run = await runTool(
+      params.snapshotDir,
+      ["pnpm", "exec", ...args],
+      { host: ctx.host, env: { ...sanitizeChildToolEnv(ctx.env), ...params.strykerEnv }, timeoutMs: ctx.timeoutMs },
+      runTimeoutMs,
+      STRYKER_MAX_BYTES,
+    );
+    if (params.phase) params.budget.recordPhase(params.phase, ctx.now().getTime() - began);
+    if (run.error || run.status !== 0) {
+      return { ok: false, result: buildStrykerFailureResult(ctx, "run", run) };
+    }
+    return readAndValidateStrykerReport(ctx, { ...params, originals });
+  } finally {
+    restoreOriginalsAndCleanTemp(params.snapshotDir, originals);
+  }
+}
+
+type TimeoutConfirmParams = {
+  snapshotDir: string;
+  excludedMutations: string[];
+  campaign: CampaignSpan[];
+  dispositions: ReviewedDisposition[];
+  controls: MutationControls;
+  healthyControls: boolean;
+  budget: MutationBudgetTracker;
+  strykerEnv: Record<string, string>;
+};
+
+function readPrimaryMutationReport(ctx: StageMutationContext, reportPath: string): Buffer {
+  try {
+    return readFileSync(reportPath);
+  } catch (error) {
+    const failure: ReceiptResultInput = {
+      gate: "G6",
+      status: "fail",
+      kind: "incomplete-report",
+      reason: `G6: failed to read primary Stryker report before timeout replay: ${(error as Error).message}`,
+      toolVersion: ctx.tools.stryker,
+    };
+    throw Object.assign(new Error(failure.reason), { replayFailure: failure });
+  }
+}
+
+function restorePrimaryMutationReport(
+  ctx: StageMutationContext,
+  reportPath: string,
+  savedReport: Buffer,
+): ReceiptResultInput | undefined {
+  try {
+    mkdirSync(dirname(reportPath), { recursive: true });
+    writeFileSync(reportPath, savedReport);
+    return undefined;
+  } catch (error) {
     return {
-      ok: false,
-      result: {
-        gate: "G6",
-        status: "fail",
-        kind: "failed-command",
-        reason: `G6: Stryker run failed: ${msg}`,
-        toolVersion: ctx.tools.stryker,
-      },
+      gate: "G6",
+      status: "fail",
+      kind: "incomplete-report",
+      reason: `G6: failed to restore primary Stryker report: ${(error as Error).message}`,
+      toolVersion: ctx.tools.stryker,
     };
   }
-  return readAndValidateStrykerReport(ctx, { ...params, originals });
+}
+
+async function runTimeoutReplay(
+  ctx: StageMutationContext,
+  params: TimeoutConfirmParams,
+  target: { range: string; timeoutMs: number },
+): Promise<MutationMeasurement> {
+  const file = target.range.slice(0, target.range.indexOf(":"));
+  const replayed = await runSingleStrykerMeasurement(ctx, {
+    snapshotDir: params.snapshotDir,
+    files: [file],
+    selectors: [target.range],
+    excludedMutations: params.excludedMutations,
+    campaign: params.campaign,
+    dispositions: params.dispositions,
+    controls: params.controls,
+    budget: params.budget,
+    concurrency: 1,
+    timeoutCapMs: target.timeoutMs,
+    strykerEnv: params.strykerEnv,
+  });
+  if (!replayed.ok) {
+    throw Object.assign(new Error(replayed.result.reason), { replayFailure: replayed.result });
+  }
+  return replayed.measurement;
 }
 
 async function confirmMeasurementTimeouts(
   ctx: StageMutationContext,
   measurement: MutationMeasurement,
-  params: {
-    snapshotDir: string;
-    excludedMutations: string[];
-    campaign: CampaignSpan[];
-    dispositions: ReviewedDisposition[];
-    controls: MutationControls;
-    healthyControls: boolean;
-    budget: MutationBudgetTracker;
-    strykerEnv: Record<string, string>;
-  },
+  params: TimeoutConfirmParams,
 ): Promise<ReceiptResultInput | undefined> {
+  const reportPath = join(params.snapshotDir, ".superman-ci", "mutation.json");
+  let savedReport: Buffer | undefined;
+  let outcome: ReceiptResultInput | undefined;
   try {
     const res = await confirmTimeouts({
       mutants: measurement.mutants,
       budget: params.budget,
       healthyControls: params.healthyControls,
       now: () => ctx.now().getTime(),
-      replayMutant: async (range, replayTimeoutMs) => {
-        const file = range.slice(0, range.indexOf(":"));
-        const replayed = await runSingleStrykerMeasurement(ctx, {
-          snapshotDir: params.snapshotDir,
-          files: [file],
-          selectors: [range],
-          excludedMutations: params.excludedMutations,
-          campaign: params.campaign,
-          dispositions: params.dispositions,
-          controls: params.controls,
-          budget: params.budget,
-          concurrency: 1,
-          timeoutCapMs: replayTimeoutMs,
-          strykerEnv: params.strykerEnv,
-        });
-        if (!replayed.ok) {
-          throw Object.assign(new Error(replayed.result.reason), { replayFailure: replayed.result });
-        }
-        return replayed.measurement;
+      replayMutant: (range, timeoutMs) => {
+        if (savedReport === undefined) savedReport = readPrimaryMutationReport(ctx, reportPath);
+        return runTimeoutReplay(ctx, params, { range, timeoutMs });
       },
     });
-    return res.ok
+    outcome = res.ok
       ? undefined
       : { gate: "G6", status: "fail", kind: res.kind, reason: res.reason, toolVersion: ctx.tools.stryker };
   } catch (error) {
     const replayFailure = (error as { replayFailure?: ReceiptResultInput }).replayFailure;
-    return (
-      replayFailure ?? {
-        gate: "G6",
-        status: "fail",
-        kind: "failed-command",
-        reason: `G6: timeout replay failed: ${error instanceof Error ? error.message : String(error)}`,
-        toolVersion: ctx.tools.stryker,
-      }
-    );
+    outcome = replayFailure ?? {
+      gate: "G6",
+      status: "fail",
+      kind: "failed-command",
+      reason: `G6: timeout replay failed: ${error instanceof Error ? error.message : String(error)}`,
+      toolVersion: ctx.tools.stryker,
+    };
+  } finally {
+    if (savedReport !== undefined) {
+      const restoreFailure = restorePrimaryMutationReport(ctx, reportPath, savedReport);
+      if (!outcome) outcome = restoreFailure;
+    }
   }
+  return outcome;
 }
 
 async function runDryRunCount(
@@ -975,7 +1097,7 @@ async function runDryRunCount(
   selectors: string[],
   strykerEnv: Record<string, string>,
   budget?: MutationBudgetTracker,
-): Promise<{ ok: true; mutantCount: number; durationMs: number } | { ok: false; result: ReceiptResultInput }> {
+): Promise<DryRunCountResult> {
   let fallbackTimeoutMs = DRY_RUN_COUNT_MS;
   if (budget) {
     const budgetRem = requireRemainingBudget(ctx, budget);
@@ -1003,19 +1125,40 @@ async function runDryRunCount(
     allowRangeSelectors: true,
     concurrency: ctx.mutationPolicy.concurrency,
   });
-  const dryRun = await runTool(
-    ctx.scanRoot,
-    ["pnpm", "exec", ...dryArgs],
-    { host: ctx.host, env: { ...sanitizeChildToolEnv(ctx.env), ...strykerEnv }, timeoutMs: ctx.timeoutMs },
-    fallbackTimeoutMs,
-    STRYKER_MAX_BYTES,
-  );
-  const durationMs = ctx.now().getTime() - began;
-  if (budget) budget.recordPhase("dryRun", durationMs);
+  try {
+    const dryRun = await runTool(
+      ctx.scanRoot,
+      ["pnpm", "exec", ...dryArgs],
+      { host: ctx.host, env: { ...sanitizeChildToolEnv(ctx.env), ...strykerEnv }, timeoutMs: ctx.timeoutMs },
+      fallbackTimeoutMs,
+      STRYKER_MAX_BYTES,
+    );
+    const durationMs = ctx.now().getTime() - began;
+    if (budget) budget.recordPhase("dryRun", durationMs);
+    return validateDryRunOutput(ctx, dryRun, originals, durationMs);
+  } finally {
+    restoreOriginalsAndCleanTemp(ctx.scanRoot, originals);
+  }
+}
+
+type DryRunCountResult =
+  | { ok: true; mutantCount: number; durationMs: number }
+  | { ok: false; result: ReceiptResultInput; durationMs?: number };
+
+function validateDryRunOutput(
+  ctx: StageMutationContext,
+  dryRun: StrykerRunOutput,
+  originals: Map<string, string>,
+  durationMs: number,
+): DryRunCountResult {
+  if (dryRun.error || dryRun.status !== 0) {
+    return { ok: false, durationMs, result: buildStrykerFailureResult(ctx, "dry run", dryRun) };
+  }
   const restoreErr = checkOriginalsRestored(ctx.scanRoot, originals);
   if (restoreErr) {
     return {
       ok: false,
+      durationMs,
       result: {
         gate: "G6",
         status: "fail",
@@ -1025,22 +1168,11 @@ async function runDryRunCount(
       },
     };
   }
-  if (dryRun.error || dryRun.status !== 0) {
-    return {
-      ok: false,
-      result: {
-        gate: "G6",
-        status: "fail",
-        kind: "failed-command",
-        reason: `G6: Stryker dry run failed: ${dryRun.error?.message ?? dryRun.stderr.trim()}`,
-        toolVersion: ctx.tools.stryker,
-      },
-    };
-  }
   const counted = /Instrumented (\d+) source file\(s\) with (\d+) mutant\(s\)/u.exec(dryRun.stdout);
   if (!counted) {
     return {
       ok: false,
+      durationMs,
       result: {
         gate: "G6",
         status: "fail",
@@ -1587,6 +1719,44 @@ function buildMeasurementParams(
   };
 }
 
+function mergedPhases(prep: MeasuredLanePrep, budgetPhases?: Record<string, number>): Record<string, number> {
+  if (!budgetPhases) return { ...prep.prePhases };
+  return {
+    ...budgetPhases,
+    controls: budgetPhases.controls + prep.prePhases.controls,
+    startup: budgetPhases.startup + prep.prePhases.startup,
+    dryRun: budgetPhases.dryRun + prep.prePhases.dryRun,
+  };
+}
+
+function buildFailureOutcome(
+  prep: MeasuredLanePrep,
+  result: ReceiptResultInput,
+  extra?: {
+    dryRunMutants?: number;
+    extraQuality?: Record<string, unknown>;
+    budgetStatus?: { elapsedMs: number; phases: Record<string, number> };
+  },
+): StageMutationOutcome {
+  const snap = extra?.budgetStatus ?? prep.budget?.checkStatus();
+  const phases = mergedPhases(prep, snap?.phases);
+  const wallMs = snap?.elapsedMs ?? prep.prePhases.controls + prep.prePhases.startup + prep.prePhases.dryRun;
+  const failureTail = nonEmptyText(asObject(result.evidence)?.strykerTail);
+  return {
+    result,
+    quality: {
+      lane: prep.lane,
+      wallMs,
+      phases,
+      dryRunMs: phases.dryRun,
+      ...(extra?.dryRunMutants !== undefined ? { dryRunMutants: extra.dryRunMutants } : {}),
+      ...(failureTail ? { failureTail } : {}),
+      ...extra?.extraQuality,
+    },
+    broadAudit: prep.broadAudit,
+  };
+}
+
 function finalizeBudgetOutcome(
   ctx: StageMutationContext,
   prep: MeasuredLanePrep,
@@ -1603,17 +1773,13 @@ function finalizeBudgetOutcome(
 ): StageMutationOutcome {
   const budgetStatus = budget.checkStatus();
   if (!budgetStatus.ok) {
-    return {
-      result: { gate: "G6", status: "fail", kind: budgetStatus.kind, reason: budgetStatus.reason },
-      broadAudit: prep.broadAudit,
-    };
+    return buildFailureOutcome(
+      prep,
+      { gate: "G6", status: "fail", kind: budgetStatus.kind, reason: budgetStatus.reason },
+      { dryRunMutants: data.dryRunMutants, budgetStatus },
+    );
   }
-  const phases = {
-    ...budgetStatus.phases,
-    controls: budgetStatus.phases.controls + prep.prePhases.controls,
-    startup: budgetStatus.phases.startup + prep.prePhases.startup,
-    dryRun: budgetStatus.phases.dryRun + prep.prePhases.dryRun,
-  };
+  const phases = mergedPhases(prep, budgetStatus.phases);
   return buildG6SuccessOutcome(ctx, {
     lane: prep.lane,
     existingFiles: data.scope.existingFiles,
@@ -1708,7 +1874,9 @@ function runDryRunAndRouteCount(
     dryRunMutants: totalMutantCount,
     budget,
   });
-  if (!ctrlRes.ok) return { ok: false, outcome: { result: ctrlRes.result, broadAudit: prep.broadAudit } };
+  if (!ctrlRes.ok) {
+    return { ok: false, outcome: buildFailureOutcome(prep, ctrlRes.result, { dryRunMutants: totalMutantCount }) };
+  }
   return {
     ok: true,
     budget,
@@ -1718,14 +1886,24 @@ function runDryRunAndRouteCount(
   };
 }
 
+async function runLaneDryRun(
+  ctx: StageMutationContext,
+  prep: MeasuredLanePrep,
+  selectors: string[],
+): Promise<{ ok: true; mutantCount: number } | { ok: false; outcome: StageMutationOutcome }> {
+  const dryRes = await runDryRunCount(ctx, selectors, prep.strykerEnv, prep.budget);
+  if (!prep.budget && dryRes.durationMs !== undefined) prep.prePhases.dryRun += dryRes.durationMs;
+  if (!dryRes.ok) return { ok: false, outcome: buildFailureOutcome(prep, dryRes.result) };
+  return { ok: true, mutantCount: dryRes.mutantCount };
+}
+
 async function runDryRunAndRoute(
   ctx: StageMutationContext,
   prep: MeasuredLanePrep,
   scope: SelectedScopeInfo,
 ): Promise<RoutedLaneResult> {
-  const dryRes = await runDryRunCount(ctx, scope.allSelectors, prep.strykerEnv, prep.budget);
-  if (!dryRes.ok) return { ok: false, outcome: { result: dryRes.result, broadAudit: prep.broadAudit } };
-  if (!prep.budget) prep.prePhases.dryRun += dryRes.durationMs;
+  const dryRes = await runLaneDryRun(ctx, prep, scope.allSelectors);
+  if (!dryRes.ok) return dryRes;
   return runDryRunAndRouteCount(ctx, prep, scope, dryRes.mutantCount);
 }
 
@@ -1859,9 +2037,13 @@ async function routeAndMeasureSelected(
   if (!routed.ok) return routed;
   const params = buildMeasurementParams(prep, routed.budget, scope, routed, true);
   const measured = await measureAndConfirm(ctx, params, scope.allSelectors, scope.allSelectors);
-  if (!measured.ok) return { ok: false, outcome: { result: measured.result, broadAudit: prep.broadAudit } };
+  if (!measured.ok) {
+    return { ok: false, outcome: buildFailureOutcome(prep, measured.result, { dryRunMutants: routed.dryRunMutants }) };
+  }
   const countErr = assertInstrumentedCount(ctx, measured.measurement, routed.dryRunMutants);
-  if (countErr) return { ok: false, outcome: { result: countErr, broadAudit: prep.broadAudit } };
+  if (countErr) {
+    return { ok: false, outcome: buildFailureOutcome(prep, countErr, { dryRunMutants: routed.dryRunMutants }) };
+  }
   return { ok: true, routed, params, measurement: measured.measurement };
 }
 
@@ -1869,11 +2051,13 @@ function checkWholeScopeCriticalFailures(
   ctx: StageMutationContext,
   prep: MeasuredLanePrep,
   measurement: MutationMeasurement,
+  dryRunMutants: number,
 ): StageMutationOutcome | undefined {
   const criticalFailures = findWholeScopeCriticalFailures(measurement);
   if (criticalFailures.length === 0) return undefined;
-  return {
-    result: {
+  return buildFailureOutcome(
+    prep,
+    {
       gate: "G6",
       status: "fail",
       kind: "critical-survivor",
@@ -1881,40 +2065,37 @@ function checkWholeScopeCriticalFailures(
       toolVersion: ctx.tools.stryker,
       survivors: criticalFailures.slice(0, 20).map(summarizeMutant),
     },
-    broadAudit: prep.broadAudit,
-  };
+    { dryRunMutants },
+  );
 }
 
 function emptyWholeScopeOutcome(ctx: StageMutationContext, prep: MeasuredLanePrep): StageMutationOutcome {
-  return {
-    result: {
-      gate: "G6",
-      status: "fail",
-      kind: "policy-refusal",
-      reason: "G6: empty source scope cannot verify baseline refresh or ratchet tightening",
-      toolVersion: ctx.tools.stryker,
-    },
-    broadAudit: prep.broadAudit,
-  };
+  return buildFailureOutcome(prep, {
+    gate: "G6",
+    status: "fail",
+    kind: "policy-refusal",
+    reason: "G6: empty source scope cannot verify baseline refresh or ratchet tightening",
+    toolVersion: ctx.tools.stryker,
+  });
 }
 
 function belowRatchetFloorOutcome(
   ctx: StageMutationContext,
   prep: MeasuredLanePrep,
-  score: number,
-  floor: number,
+  info: { score: number; floor: number; dryRunMutants: number },
 ): StageMutationOutcome {
   const label = prep.ratchet.tightening ? "proposed" : "approved";
-  return {
-    result: {
+  return buildFailureOutcome(
+    prep,
+    {
       gate: "G6",
       status: "fail",
       kind: "policy-refusal",
-      reason: `G6: whole-repo mutation ratchet ${score} is below ${label} ${floor}`,
+      reason: `G6: whole-repo mutation ratchet ${info.score} is below ${label} ${info.floor}`,
       toolVersion: ctx.tools.stryker,
     },
-    broadAudit: prep.broadAudit,
-  };
+    { dryRunMutants: info.dryRunMutants },
+  );
 }
 
 function ratchetTighteningQuality(measurement: MutationMeasurement): Record<string, unknown> {
@@ -1946,7 +2127,7 @@ async function measureWholeScopeAndCheckCriticals(
 > {
   const run = await routeAndMeasureSelected(ctx, prep, scope);
   if (!run.ok) return run;
-  const critOutcome = checkWholeScopeCriticalFailures(ctx, prep, run.measurement);
+  const critOutcome = checkWholeScopeCriticalFailures(ctx, prep, run.measurement, run.routed.dryRunMutants);
   if (critOutcome) return { ok: false, outcome: critOutcome };
   return { ok: true, routed: run.routed, measurement: run.measurement };
 }
@@ -1967,16 +2148,17 @@ async function runWholeScopeRatchetVerification(
   const score = measurement.mutationScore;
   if (mode.kind === "proposed") {
     if (score !== mode.proposed.mutationScore) {
-      return {
-        result: {
+      return buildFailureOutcome(
+        prep,
+        {
           gate: "G6",
           status: "fail",
           kind: "policy-refusal",
           reason: `G6: forged baseline metric; recorded mutationScore ${mode.proposed.mutationScore} does not match measured ${score}`,
           toolVersion: ctx.tools.stryker,
         },
-        broadAudit: prep.broadAudit,
-      };
+        { dryRunMutants: routed.dryRunMutants },
+      );
     }
     const floor = mode.base
       ? { from: mode.base.mutationScore, to: mode.proposed.mutationScore, decision: mode.proposed.decision }
@@ -1990,7 +2172,9 @@ async function runWholeScopeRatchetVerification(
       extraQuality: { baseline: mode.proposed, ...(floor ? { floor } : {}) },
     });
   }
-  if (score < mode.floor) return belowRatchetFloorOutcome(ctx, prep, score, mode.floor);
+  if (score < mode.floor) {
+    return belowRatchetFloorOutcome(ctx, prep, { score, floor: mode.floor, dryRunMutants: routed.dryRunMutants });
+  }
   return finalizeBudgetOutcome(ctx, prep, routed.budget, {
     scope,
     score,
@@ -2018,10 +2202,14 @@ async function runNightlyCorpusLane(ctx: StageMutationContext, prep: MeasuredLan
   const repBegan = ctx.now().getTime();
   const broadErr = await checkBroadFloor(ctx, prep.lane, measurement, ctx.baseSha);
   routed.budget.recordPhase("reporting", ctx.now().getTime() - repBegan);
-  if (broadErr) return { result: broadErr, broadAudit: prep.broadAudit };
+  if (broadErr) return buildFailureOutcome(prep, broadErr, { dryRunMutants: routed.dryRunMutants });
   const approved = prep.ratchet.candidateRatchet;
   if (approved && measurement.mutationScore < approved.mutationScore) {
-    return belowRatchetFloorOutcome(ctx, prep, measurement.mutationScore, approved.mutationScore);
+    return belowRatchetFloorOutcome(ctx, prep, {
+      score: measurement.mutationScore,
+      floor: approved.mutationScore,
+      dryRunMutants: routed.dryRunMutants,
+    });
   }
   return finalizeBudgetOutcome(ctx, prep, routed.budget, {
     scope,
@@ -2047,30 +2235,29 @@ async function runChangedHunksLane(ctx: StageMutationContext, prep: MeasuredLane
   }
   const full = prep.ratchet.tightening ? wholeScopeSelection(ctx) : undefined;
   if (full) recordSelection(ctx, prep, full, CHANGED_HUNKS_TIGHTENING);
-  const scopeDry = await runDryRunCount(ctx, scope.allSelectors, prep.strykerEnv, prep.budget);
-  if (!scopeDry.ok) return { result: scopeDry.result, broadAudit: prep.broadAudit };
-  if (!prep.budget) prep.prePhases.dryRun += scopeDry.durationMs;
+  const scopeDry = await runLaneDryRun(ctx, prep, scope.allSelectors);
+  if (!scopeDry.ok) return scopeDry.outcome;
   let fullDryCount = 0;
   if (full) {
     if (full.allSelectors.length === 0) return emptyWholeScopeOutcome(ctx, prep);
-    const fullDry = await runDryRunCount(ctx, full.allSelectors, prep.strykerEnv, prep.budget);
-    if (!fullDry.ok) return { result: fullDry.result, broadAudit: prep.broadAudit };
-    if (!prep.budget) prep.prePhases.dryRun += fullDry.durationMs;
+    const fullDry = await runLaneDryRun(ctx, prep, full.allSelectors);
+    if (!fullDry.ok) return fullDry.outcome;
     fullDryCount = fullDry.mutantCount;
   }
   const routed = runDryRunAndRouteCount(ctx, prep, scope, scopeDry.mutantCount + fullDryCount);
   if (!routed.ok) return routed.outcome;
   const params = buildMeasurementParams(prep, routed.budget, scope, routed, true);
   const measured = await measureAndConfirm(ctx, params, scope.allSelectors, scope.allSelectors);
-  if (!measured.ok) return { result: measured.result, broadAudit: prep.broadAudit };
+  if (!measured.ok) return buildFailureOutcome(prep, measured.result, { dryRunMutants: routed.dryRunMutants });
   const countErr = assertInstrumentedCount(ctx, measured.measurement, scopeDry.mutantCount);
-  if (countErr) return { result: countErr, broadAudit: prep.broadAudit };
+  if (countErr) return buildFailureOutcome(prep, countErr, { dryRunMutants: routed.dryRunMutants });
   const measurement = measured.measurement;
   const { blocking, recorded } = evaluateChangedHunksMutants(measurement, new Set(scope.newFiles), addedByFile);
   if (blocking.length > 0) {
     const hasCritical = blocking.some((m) => m.critical !== undefined);
-    return {
-      result: {
+    return buildFailureOutcome(
+      prep,
+      {
         gate: "G6",
         status: "fail",
         kind: hasCritical ? "critical-survivor" : "mutation-survivor",
@@ -2078,21 +2265,25 @@ async function runChangedHunksLane(ctx: StageMutationContext, prep: MeasuredLane
         toolVersion: ctx.tools.stryker,
         survivors: blocking.slice(0, 20).map(summarizeMutant),
       },
-      quality: { lane: prep.lane, recorded, score: measurement.mutationScore },
-      broadAudit: prep.broadAudit,
-    };
+      { dryRunMutants: routed.dryRunMutants, extraQuality: { recorded, score: measurement.mutationScore } },
+    );
   }
   let extraQuality: Record<string, unknown> | undefined;
   if (full && prep.ratchet.candidateRatchet) {
     const fullMeasured = await measureAndConfirm(ctx, params, full.allSelectors, full.allSelectors);
-    if (!fullMeasured.ok) return { result: fullMeasured.result, broadAudit: prep.broadAudit };
+    if (!fullMeasured.ok)
+      return buildFailureOutcome(prep, fullMeasured.result, { dryRunMutants: routed.dryRunMutants });
     const fullCountErr = assertInstrumentedCount(ctx, fullMeasured.measurement, fullDryCount);
-    if (fullCountErr) return { result: fullCountErr, broadAudit: prep.broadAudit };
-    const critOutcome = checkWholeScopeCriticalFailures(ctx, prep, fullMeasured.measurement);
+    if (fullCountErr) return buildFailureOutcome(prep, fullCountErr, { dryRunMutants: routed.dryRunMutants });
+    const critOutcome = checkWholeScopeCriticalFailures(ctx, prep, fullMeasured.measurement, routed.dryRunMutants);
     if (critOutcome) return critOutcome;
     const floor = prep.ratchet.candidateRatchet.mutationScore;
     if (fullMeasured.measurement.mutationScore < floor) {
-      return belowRatchetFloorOutcome(ctx, prep, fullMeasured.measurement.mutationScore, floor);
+      return belowRatchetFloorOutcome(ctx, prep, {
+        score: fullMeasured.measurement.mutationScore,
+        floor,
+        dryRunMutants: routed.dryRunMutants,
+      });
     }
     extraQuality = ratchetTighteningQuality(fullMeasured.measurement);
   }
@@ -2149,13 +2340,15 @@ async function runMeasuredLane(ctx: StageMutationContext, prep: MeasuredLanePrep
     prep.lane === "broad" || prep.ratchet.tightening,
   );
   const measured = await executeAndCompareScope(ctx, params);
-  if (!measured.ok) return { result: measured.result, broadAudit: prep.broadAudit };
+  if (!measured.ok) return buildFailureOutcome(prep, measured.result, { dryRunMutants: routed.dryRunMutants });
   const countErr = assertInstrumentedCount(ctx, measured, routed.dryRunMutants);
-  if (countErr) return { result: countErr, broadAudit: prep.broadAudit };
+  if (countErr) return buildFailureOutcome(prep, countErr, { dryRunMutants: routed.dryRunMutants });
   let extraQuality: Record<string, unknown> | undefined;
   if (prep.ratchet.tightening) {
     const floor = (prep.ratchet.candidateRatchet as ParsedRatchetRecord).mutationScore;
-    if (measured.score < floor) return belowRatchetFloorOutcome(ctx, prep, measured.score, floor);
+    if (measured.score < floor) {
+      return belowRatchetFloorOutcome(ctx, prep, { score: measured.score, floor, dryRunMutants: routed.dryRunMutants });
+    }
     extraQuality = { ratchetTightening: { mutationScore: measured.score, totalMutants: measured.totalMutants } };
   }
   return finalizeBudgetOutcome(ctx, prep, routed.budget, {
