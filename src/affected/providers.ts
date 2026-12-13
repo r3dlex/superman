@@ -11,10 +11,10 @@ import {
   typecheckArgvs,
 } from "../config.ts";
 import { matchesAny } from "../glob.ts";
-import { projectEdgeRefusal, verifyCompilerProjects } from "./compilerProjects.ts";
 import { expandChangedPaths, type PathTouch, repositoryFiles, tagSuffix } from "./changedPaths.ts";
-import { createElixirProvider } from "./elixir.ts";
+import { projectEdgeRefusal, verifyCompilerProjects } from "./compilerProjects.ts";
 import { walkDependents } from "./dependents.ts";
+import { createElixirProvider } from "./elixir.ts";
 import { compareText } from "./forceFull.ts";
 import { createHaskellProvider } from "./haskell.ts";
 import { createMoonProvider } from "./moonProvider.ts";

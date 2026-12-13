@@ -8,6 +8,7 @@
  * complete crate with `cargo check -p <crate> --all-targets`.
  */
 import { posix } from "node:path";
+import { typecheckArgvs } from "../config.ts";
 import { execText } from "../exec.ts";
 import { expandChangedPaths, repositoryFiles, tagSuffix } from "./changedPaths.ts";
 import { walkDependents } from "./dependents.ts";
@@ -257,7 +258,16 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
   const toolVersion = (await cargo(["cargo", "--version"], input)).trim();
   const graph = parseCargoGraph(await cargo(CARGO_METADATA.split(" "), input));
   const testGate = gateFlags(TEST_GATE, input.repo.config.gates.test);
-  const checkGate = gateFlags(CHECK_GATE, input.repo.config.gates.typecheck);
+  const checkCommands = typecheckArgvs(input.repo.config.gates.typecheck);
+  const checkGate =
+    checkCommands.length === 1
+      ? gateFlags(CHECK_GATE, checkCommands[0])
+      : {
+          flags: [],
+          problems: [
+            `the configured full typecheck runs ${checkCommands.length} commands, which a per-crate cargo check cannot reproduce`,
+          ],
+        };
   const touches = expandChangedPaths(input.changed);
   for (const file of repositoryFiles(input.repo, touches)) {
     ownerOf(file, graph.crates)?.files.push(file);
