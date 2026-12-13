@@ -16,6 +16,7 @@ import { createElixirProvider } from "./elixir.ts";
 import { compareText, expandChangedPaths, type PathTouch } from "./forceFull.ts";
 import { createMoonProvider } from "./moonProvider.ts";
 import { createNxProvider } from "./nxProvider.ts";
+import { createPythonProvider } from "./python.ts";
 import { createTsProvider } from "./ts.ts";
 import { createTurboProvider } from "./turboProvider.ts";
 import type { AffectedProvider, AffectedProviderInput, ProviderOutput, ProviderTarget } from "./types.ts";
@@ -407,6 +408,7 @@ export function resolveProviders(
     ["turbo", createTurboProvider()],
     ["elixir", createElixirProvider()],
     ["glob", createGlobProvider()],
+    ["python", createPythonProvider()],
     ["ts", createTsProvider()],
   ]);
   if (hasProjects) available.set("projects", createVerifiedProjectsProvider());
