@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import { run as cliRun } from "../src/cli.ts";
 import { canonicalProfileHash, type ExecutionProfile } from "../src/gates/executionProfiles.ts";
@@ -2238,28 +2238,43 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(badBlobRes.results[0]).toMatchObject({ gate: "G10", status: "fail", kind: "incomplete-report" });
     expect(badBlobRes.stderr).toContain("failed to materialize evaluated commit snapshot");
 
-    // materializeSnapshot catch block cleans up snap directory if filesystem write throws
-    const beforeSnaps = new Set(readdirSync(tmpdir()).filter((n) => n.startsWith("superman-snap-")));
-    const collidePrePr = setupVirtualStage({
-      candidateFiles: ["collide", "collide/child.ts"],
-      candBlobs: { collide: "file-content", "collide/child.ts": "nested" },
-    });
-    await expect(
-      evaluateFullStageQuality({
-        root: collidePrePr.root,
-        stage: "pre-pr",
-        baseSha: SHA_BASE,
-        evaluatedSha: SHA_HEAD,
-        branch: "ticket/demo-01",
-        leg: "linux-x64",
-        gate: "G10",
-        host: collidePrePr.host,
-        env: {},
-        now: FIXED_NOW,
-      }),
-    ).rejects.toThrow();
-    const afterSnaps = readdirSync(tmpdir()).filter((n) => n.startsWith("superman-snap-") && !beforeSnaps.has(n));
-    expect(afterSnaps).toEqual([]);
+    // materializeSnapshot catch block cleans up snap directory inside env.TMPDIR if filesystem write throws
+    const isolatedTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-snap-isolated-")));
+    try {
+      let seenDuringWrite: string[] = [];
+      const collidePrePr = setupVirtualStage({
+        candidateFiles: ["collide", "collide/child.ts"],
+        candBlobs: { collide: "file-content", "collide/child.ts": "nested" },
+        extraRows: [
+          [
+            ({ program, args }) =>
+              program === "git" && args[0] === "show" && args[1] === `${SHA_HEAD}:collide/child.ts`,
+            () => {
+              seenDuringWrite = readdirSync(isolatedTmp).filter((n) => n.startsWith("superman-snap-"));
+              return { stdout: "nested" };
+            },
+          ],
+        ],
+      });
+      await expect(
+        evaluateFullStageQuality({
+          root: collidePrePr.root,
+          stage: "pre-pr",
+          baseSha: SHA_BASE,
+          evaluatedSha: SHA_HEAD,
+          branch: "ticket/demo-01",
+          leg: "linux-x64",
+          gate: "G10",
+          host: collidePrePr.host,
+          env: { TMPDIR: isolatedTmp },
+          now: FIXED_NOW,
+        }),
+      ).rejects.toThrow();
+      expect(seenDuringWrite).toHaveLength(1);
+      expect(readdirSync(isolatedTmp)).toEqual([]);
+    } finally {
+      rmSync(isolatedTmp, { recursive: true, force: true });
+    }
 
     // 7. G6 callbacks: materializeBaseSnapshot failure fails closed, readUnifiedDiff failure falls back to file selector
     const g6FailSnap = setupVirtualStage({
@@ -4230,5 +4245,149 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     });
     expect(earlyCi.code).toBe(1);
     expect(earlyCi.inputIntegrity.scope).toBe("whole-tree");
+  });
+
+  test("pre-pr owned snapshot honors env.TMPDIR and falls back to os.tmpdir when blank", async () => {
+    const isolatedTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-snap-tmpdir-")));
+    try {
+      let capturedSnapDir = "";
+      let activeEntries: string[] = [];
+      const repo = setupVirtualStage({
+        extraRows: [
+          [
+            ({ args }) => args.includes("biome") && args.includes("ci"),
+            ({ cwd: callCwd }) => {
+              capturedSnapDir = callCwd ? realpathSync(callCwd) : "";
+              activeEntries = readdirSync(isolatedTmp);
+              return { stdout: JSON.stringify({ diagnostics: [] }) };
+            },
+          ],
+        ],
+      });
+      const res = await evaluateFullStageQuality({
+        root: repo.root,
+        stage: "pre-pr",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "ticket/demo-60",
+        leg: "linux-x64",
+        gate: "G10",
+        host: repo.host,
+        env: { TMPDIR: isolatedTmp },
+        now: FIXED_NOW,
+      });
+      expect(res.code, res.stderr).toBe(0);
+      expect(dirname(capturedSnapDir)).toBe(isolatedTmp);
+      expect(activeEntries).toHaveLength(1);
+      expect(activeEntries[0]).toMatch(/^superman-snap-/u);
+      expect(readdirSync(isolatedTmp)).toEqual([]);
+
+      capturedSnapDir = "";
+      const blankTmpRes = await evaluateFullStageQuality({
+        root: repo.root,
+        stage: "pre-pr",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "ticket/demo-60",
+        leg: "linux-x64",
+        gate: "G10",
+        host: repo.host,
+        env: { TMPDIR: "   " },
+        now: FIXED_NOW,
+      });
+      expect(blankTmpRes.code, blankTmpRes.stderr).toBe(0);
+      expect(dirname(capturedSnapDir)).toBe(realpathSync(tmpdir()));
+    } finally {
+      rmSync(isolatedTmp, { recursive: true, force: true });
+    }
+  });
+
+  test("pre-pr owned snapshot trims/resolves env.TMPDIR and fails closed when TMPDIR does not exist", async () => {
+    const isolatedTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-snap-trim-")));
+    try {
+      let capturedSnapDir = "";
+      const repo = setupVirtualStage({
+        extraRows: [
+          [
+            ({ args }) => args.includes("biome") && args.includes("ci"),
+            ({ cwd: callCwd }) => {
+              capturedSnapDir = callCwd ? realpathSync(callCwd) : "";
+              return { stdout: JSON.stringify({ diagnostics: [] }) };
+            },
+          ],
+        ],
+      });
+      const baseOpts = {
+        root: repo.root,
+        stage: "pre-pr" as const,
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "ticket/demo-60",
+        leg: "linux-x64",
+        gate: "G10",
+        host: repo.host,
+        now: FIXED_NOW,
+      };
+      const padded = await evaluateFullStageQuality({ ...baseOpts, env: { TMPDIR: `  ${isolatedTmp}  ` } });
+      expect(padded.code, padded.stderr).toBe(0);
+      expect(dirname(capturedSnapDir)).toBe(isolatedTmp);
+      expect(readdirSync(isolatedTmp)).toEqual([]);
+
+      capturedSnapDir = "";
+      const rel = await evaluateFullStageQuality({
+        ...baseOpts,
+        env: { TMPDIR: relative(process.cwd(), isolatedTmp) },
+      });
+      expect(rel.code, rel.stderr).toBe(0);
+      expect(dirname(capturedSnapDir)).toBe(isolatedTmp);
+
+      const missing = await evaluateFullStageQuality({ ...baseOpts, env: { TMPDIR: join(isolatedTmp, "missing") } });
+      expect(missing.code).toBe(1);
+      expect(missing.results[0]).toMatchObject({ gate: "G10", status: "fail", kind: "incomplete-report" });
+      expect(missing.stderr).toContain("failed to materialize evaluated commit snapshot");
+    } finally {
+      rmSync(isolatedTmp, { recursive: true, force: true });
+    }
+  });
+
+  test("pre-pr G6 runs Stryker in owned snapshot under env.TMPDIR with SUPERMAN_REPO_ROOT bound to root", async () => {
+    const isolatedTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-g6-tmp-")));
+    try {
+      const repo = setupVirtualStage({
+        changedFiles: ["src/feature.ts"],
+        files: {
+          ".superman/ci/bootstrap.json": JSON.stringify({
+            tools: { stryker: "10.1.1", typescript: "5.9.3" },
+            policyInputs: [".jscpd.json"],
+            quality: {
+              mutation: { scope: ["src/**/*.ts"], pullRequestSelection: "changed-hunks", budget: 40, critical: [] },
+            },
+          }),
+        },
+      });
+      const res = await evaluateFullStageQuality({
+        root: repo.root,
+        stage: "pre-pr",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_HEAD,
+        branch: "ticket/demo-60",
+        leg: "linux-x64",
+        gate: "G6",
+        host: repo.host,
+        env: { TMPDIR: isolatedTmp, SUPERMAN_REPO_ROOT: "/stale/outer", GITHUB_ACTIONS: "true" },
+        now: FIXED_NOW,
+      });
+      expect(res.code, res.stderr).toBe(0);
+      const strykerCalls = repo.calls.filter((c) => c.args.includes("stryker"));
+      expect(strykerCalls).toHaveLength(2);
+      for (const call of strykerCalls) {
+        expect(dirname(call.cwd ?? "")).toBe(isolatedTmp);
+        expect(call.env?.SUPERMAN_REPO_ROOT).toBe(repo.root);
+        expect(call.env?.GITHUB_ACTIONS).toBeUndefined();
+      }
+      expect(readdirSync(isolatedTmp)).toEqual([]);
+    } finally {
+      rmSync(isolatedTmp, { recursive: true, force: true });
+    }
   });
 });

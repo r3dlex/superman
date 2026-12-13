@@ -2402,7 +2402,7 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
   if (!loaded.ok) return { result: loaded.result, broadAudit };
   const workerTmpDir = mkdtempSync(join(tmpdir(), "superman-stryker-"));
   try {
-    const strykerEnv = createStrykerWorkerTmpEnv(workerTmpDir);
+    const strykerEnv = { ...createStrykerWorkerTmpEnv(workerTmpDir), SUPERMAN_REPO_ROOT: ctx.root };
     const prep: MeasuredLanePrep = {
       ...loaded,
       lane,

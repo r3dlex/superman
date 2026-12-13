@@ -1497,7 +1497,8 @@ describe("collectProtectedRevisions", () => {
   });
 
   test("live repository HEAD configs and Deno runtime manifests pass cleanly", async () => {
-    const live = await collectProtectedRevisions(process.cwd(), ["HEAD"], undefined, nodeHost());
+    const liveRoot = process.env.SUPERMAN_REPO_ROOT?.trim() || process.cwd();
+    const live = await collectProtectedRevisions(liveRoot, ["HEAD"], undefined, nodeHost());
     expect(live.errors).toEqual([]);
     expect(live.paths).toContain("vitest.config.ts");
     expect(live.paths).toContain("vitest.config.stryker.ts");

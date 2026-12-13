@@ -864,9 +864,10 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
   });
 
   test("live repository self-check on main reports n/a with zero findings", async () => {
-    const head = git(process.cwd(), "rev-parse", "HEAD");
+    const liveRoot = process.env.SUPERMAN_REPO_ROOT?.trim() || process.cwd();
+    const head = git(liveRoot, "rev-parse", "HEAD");
     const live = await evaluatePathPolicy({
-      cwd: process.cwd(),
+      cwd: liveRoot,
       baseSha: head,
       candidateSha: head,
       branch: "main",
