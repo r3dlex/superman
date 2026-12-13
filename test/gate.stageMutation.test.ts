@@ -2527,7 +2527,7 @@ test("ticket 59: preserves quality on changed-hunks measurement failure and reus
   );
   expect(hunksMeasFail.quality).toMatchObject({
     lane: "normal",
-    wallMs: 2_200,
+    wallMs: 1_500,
     dryRunMs: 1_400,
     dryRunMutants: 4,
     failureTail: "hunk progress 2/4\ntimed out",
@@ -3262,4 +3262,42 @@ test("AC 4 (ticket 54): the broad lane allows a changed file that instruments no
   expect(outcome.result.status, outcome.result.reason).toBe("pass");
   expect(outcome.quality?.lane).toBe("broad");
   expect(outcome.quality?.existingFiles).toEqual(["src/a.ts", "src/b.ts"]);
+});
+
+test("ticket 55: a changed-line measurement past the 30 s provisional deadline fails as incomplete evidence", async () => {
+  const dir = setupRepo();
+  let clock = Date.parse(FIXED_TIME);
+  const { host } = changedLineHost(dir, { selected: 1, whole: 2 }, () => {
+    clock += 31_000;
+    return { mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Killed", location: INSIDE_LINE_2 })] } };
+  });
+  const outcome = await executeStageG6(changedLineCtx(dir, host, { now: () => new Date(clock) }));
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(outcome.result.reason).toContain("exceeded aggregate mutation deadline");
+});
+
+test("ticket 55: a changed-line measurement between the 15 s p95 target and the deadline passes with performanceDebt", async () => {
+  const dir = setupRepo();
+  let clock = Date.parse(FIXED_TIME);
+  const { host } = changedLineHost(dir, { selected: 1, whole: 2 }, () => {
+    clock += 20_000;
+    return { mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Killed", location: INSIDE_LINE_2 })] } };
+  });
+  const outcome = await executeStageG6(changedLineCtx(dir, host, { now: () => new Date(clock) }));
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  expect(outcome.quality?.performanceDebt).toMatchObject({ targetMs: 15_000, actualMs: 20_000, exceededByMs: 5_000 });
+  expect(outcome.quality?.mutationBudget).toMatchObject({ targetMs: 15_000, deadlineMs: 30_000, elapsedMs: 20_000 });
+});
+
+test("ticket 55: a changed-line measurement under the 15 s target records no performance debt", async () => {
+  const dir = setupRepo();
+  let clock = Date.parse(FIXED_TIME);
+  const { host } = changedLineHost(dir, { selected: 1, whole: 2 }, () => {
+    clock += 10_000;
+    return { mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Killed", location: INSIDE_LINE_2 })] } };
+  });
+  const outcome = await executeStageG6(changedLineCtx(dir, host, { now: () => new Date(clock) }));
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  expect(outcome.quality?.performanceDebt).toBeUndefined();
+  expect(outcome.quality?.mutationBudget).toMatchObject({ targetMs: 15_000, deadlineMs: 30_000, elapsedMs: 10_000 });
 });
