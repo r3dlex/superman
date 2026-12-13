@@ -213,9 +213,7 @@ function runCargo(argv: readonly string[], input: AffectedProviderInput): Promis
 async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutput> {
   const toolVersion = (await runCargo(["cargo", "--version"], input)).trim();
   const graph = parseCargoGraph(await runCargo(CARGO_METADATA.split(" "), input));
-  const memberManifests = new Set(
-    graph.crates.map((crate) => (crate.dir === "" ? "Cargo.toml" : `${crate.dir}/Cargo.toml`)),
-  );
+  const memberManifests = new Set(graph.crates.map((crate) => posix.join(crate.dir, "Cargo.toml")));
   const foreignManifests = input.repo.candidateFiles.filter(
     (path) => posix.basename(path) === "Cargo.toml" && path !== "Cargo.toml" && !memberManifests.has(path),
   );
