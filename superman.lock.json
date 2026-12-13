@@ -46,7 +46,7 @@
     "version": "0.1.0",
     "files": {
       "skills/adr-rule/SKILL.md": "sha256-ecc6ad436ebeeb4809143a02fd0a44bed6ea253657e6a127f3a74561f783b4a2",
-      "skills/ship/SKILL.md": "sha256-accf8b6ba0898f012dd690a67ec460262cd18eefa3c3336320b0a51f85173855"
+      "skills/ship/SKILL.md": "sha256-9beba566f64b760e64806344029d84d77ce1803d5eb3b4c0c9adb95661c0a2e4"
     }
   },
   "tools": {
