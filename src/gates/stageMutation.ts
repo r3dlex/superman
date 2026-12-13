@@ -2322,7 +2322,10 @@ async function runChangedLineLane(ctx: StageMutationContext, prep: MeasuredLaneP
         toolVersion: ctx.tools.stryker,
         survivors: blocking.slice(0, 20).map(summarizeMutant),
       },
-      { dryRunMutants: routed.dryRunMutants, extraQuality: { score: measurement.mutationScore, selection: scope.selection } },
+      {
+        dryRunMutants: routed.dryRunMutants,
+        extraQuality: { score: measurement.mutationScore, selection: scope.selection },
+      },
     );
   }
   let extraQuality: Record<string, unknown> | undefined;
