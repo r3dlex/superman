@@ -132,6 +132,8 @@ Facts put to him with C28 and C29: ticket 05 had merged (PR #103) with recording
 
 Ticket 14 was written by following `to-tickets` from its installed file (C20). Its breakdown is the option André selected in C28, which named one new ticket.
 
+**A tracker correction that is no decision.** Ticket 07 named `spec/comment-policy-biome-pin` as its blocker. That branch's PR #85 was closed unmerged on 2026-12-14 as obsolete, because PR #91 from `spec/tool-pins-2026-12` had already put Biome 2.6.11 on `main`. A blocker that names a branch is satisfied only by a merged PR from that branch, so ticket 07 could never start. Its blocker now names `spec/tool-pins-2026-12`.
+
 ## Open
 
 - The choices the spec makes that are the agent's and not André's, listed under *Choices for review* in the spec's Further Notes, the wording and position of the `AGENTS.md` line (C11) among them.
