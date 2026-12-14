@@ -1,6 +1,6 @@
 # Comment policy
 
-**Status:** proposed at Gate 1. Tickets 01 to 13 are in [issues/](issues/), and nothing is built yet. On 2026-12-13 André decided the build order, the Archgate rule first and then G13 ([C22](decisions.md)), and the Biome plugin's role, an editor complement that is no part of G13 (C21). One question stays open: whether the Archgate count rule retires once G13's ratchet runs on this repository (*This repository under G13*).
+**Status:** active implementation; Gate 1 merged with PR #75 on 2026-12-13. Tickets 01 to 14 are in [issues/](issues/), and each ticket's `Status:` line says whether it is built. On 2026-12-13 André decided the build order, the Archgate rule first and then G13 ([C22](decisions.md)), and the Biome plugin's role, an editor complement that is no part of G13 (C21). On 2026-12-14 he decided that the Archgate count rule retires when G13 is armed in this repository (C26), that recording mode is its own command, `superman comments record` (C25, C28), and that G13's refusal of suppression forms in the directive list stays (C29). No question is open.
 
 *Shaped by `to-spec` from the [decisions](decisions.md) André took on 2026-12-12 and the [research note](research.md), and broken into tickets by `to-tickets` on 2026-12-13. Meanings are in `GLOSSARY.md` (**Prose comment**, **Tool directive**, **Comment source**, **Workaround ADR**, **Ratchet**), the rationale in ADR 0021. **VERIFY** marks a fact to establish before the ticket that depends on it starts; it is not permission to assume.*
 
@@ -126,7 +126,7 @@ Actors: **André** (the approver), **the agent** (an AI coding agent working as 
 ### Policy, shared by both mechanisms
 
 - **Comment.** Whatever the language's tokenizer yields as a comment token: each `//` line, each block, each documentation comment, each YAML `#` comment. A hashbang line is not a comment. Elixir doc attributes and Python docstrings are string values and are outside the policy.
-- **Tool directive.** An entry in a closed list in protected policy. Each entry names a language, the directive's grammar and where in a file it is valid. A comment that matches the text but sits elsewhere is a prose comment. This repository's list has one entry: the triple-slash reference directive at the top of a file, which Archgate requires in every rule file. Where a tool's grammar allows free text after the directive, that text is part of the directive.
+- **Tool directive.** An entry in a closed list in protected policy. Each entry names a language, the directive's grammar and where in a file it is valid. A comment that matches the text but sits elsewhere is a prose comment. This repository's list has one entry: the triple-slash reference directive at the top of a file, which Archgate requires in every rule file. Where a tool's grammar allows free text after the directive, that text is part of the directive. G13 refuses a directive-list entry in a known suppression form and counts such a comment as a prose comment, which holds story 10 (ticket 02; C29).
 - **Count.** A file's count is its number of comment tokens that are not tool directives.
 - **Baseline.** One protected policy input, the baseline file, lists files with their recorded counts, the patterns of files outside the scope, and the directive list. Both mechanisms read it. A file's recorded count is its baseline; a file the baseline file does not list has a baseline of zero.
 - **Scope.** Every tracked file of a covered language, minus the patterns the baseline file names. This repository starts with its two generated lockfiles, `pnpm-lock.yaml` and `superman.lock.json`, as the only patterns.
@@ -169,9 +169,9 @@ Actors: **André** (the approver), **the agent** (an AI coding agent working as 
 - **What the plugin does not show.** A Biome suppression comment for the plugin's category or for all of lint hides the plugin's diagnostics over the range it covers, up to the whole file. A file above Biome's size limit, `--skip-parse-errors`, a query that omits the declaration-file root, `--skip=plugin`, an `--only` that names something else, a linter disabled by an override, an `includes` that does not match and the VCS ignore file each stop the plugin without a trace (`research.md` section 11.2). None of this reaches G13's verdict. A suppression comment is itself a comment that is no tool directive, so G13 counts it as a prose comment.
 - **Pin.** Only the plugin needs a newer Biome. On this repository 2.6.10 passes `biome ci` with only the schema line migrated, and 2.6.11 also needs three `src/` files reformatted (`research.md` section 11.1). Biome's JavaScript plugin API is a Developer Preview that may change in a patch release. A Biome pin bump is a spec-kind change. The first, `spec/comment-policy-biome-pin`, precedes ticket 07, which builds the plugin; every later bump passes the plugin's fixtures before it lands.
 - **Ratchet duties.** G4 decides who may change a baseline and in which direction: a ticket PR may lower a file's baseline, remove a baseline entry (when tightening an existing tracked file to zero, deleting the file, or renaming a file while clearing its prose comments) and move a baseline with a file it renames, and may not add or raise one or change the scope patterns, the directive list or the decision field. A spec-kind PR that adds or raises a baseline cites a decision. What counts as a rename is defined in the ticket that builds G4's part; the proposal is Git's rename detection at its default similarity, so that a baseline cannot be carried to an unrelated new file. The comparison with a fresh measurement is G13's, as G6's is for the mutation ratchet: G13 fails a baseline that differs from the measured count (including any surviving unlisted file whose count is above zero), and a baseline for a file that is no longer tracked.
-- **Recording mode.** G13 can write each file's measured count as its baseline, for a spec-kind PR to propose. G4 admits a new or raised baseline only in a spec-kind PR, and G13 fails it if it differs from the measured count.
+- **Recording mode.** G13 can write each file's measured count as its baseline, for a spec-kind PR to propose. G4 admits a new or raised baseline only in a spec-kind PR, and G13 fails it if it differs from the measured count. Recording mode is its own command, `superman comments record`, so that a gate command only judges (C25, C28). Ticket 05 built it as the flag `--record-comments` on `superman gate`; ticket 14 moves it to the command and removes the flag.
 - **`superman init`** renders the instruction line, the G13 declaration with superman's own scanners for TypeScript, JavaScript, YAML and JSON, and a baseline file that lists no file and populates the directive list with Archgate's top-of-file triple-slash reference directive (`/// <reference ... />`) so the rendered `.archgate/adrs/GEN-001-adr-source.rules.ts` passes G13. `src/templates/ci.ts` renders `.github/workflows/superman.yml` without YAML `#` prose comments so every rendered file passes G13 at zero. A maintainer declares every other language the repository holds. The plugin ships in the release tree; adding it to the repository's Biome config is the maintainer's step.
-- **This repository under G13.** The Archgate rule is built first (C22). G13 reaches this repository when a spec-kind PR, `spec/comment-policy-g13-arm`, declares it, after the tickets that build its ratchet. Both mechanisms then read the same baseline file, so a file the two scanners count differently fails G13 or the rule, or shows as the rule's informational finding. Whether the count rule then retires is open and is decided in that spec-kind PR (Status). The workaround ADR check remains an Archgate rule either way.
+- **This repository under G13.** The Archgate rule is built first (C22). G13 reaches this repository when a spec-kind PR, `spec/comment-policy-g13-arm`, declares it, after the tickets that build its ratchet. The same PR removes the Archgate count rule (C26), so that one scanner is maintained and G13 holds every baseline. G13 runs on that PR against the baseline file the rule's scanner measured, so a file the two scanners count differently fails there, once. The workaround ADR check stays an Archgate rule.
 
 ### Burn-down
 
@@ -208,7 +208,6 @@ Actors: **André** (the approver), **the agent** (an AI coding agent working as 
 - Moving tests into folders by tier.
 - Burning down the Deno twin and the retained probes.
 - Burn-down tickets. They are cut per area once a mechanism runs (C23).
-- Whether the Archgate count rule retires once G13's ratchet runs on this repository (Status).
 
 
 ## Further Notes
@@ -230,15 +229,16 @@ Actors: **André** (the approver), **the agent** (an AI coding agent working as 
   13. Every G13 ticket waits for the Archgate rule's PR, and the plugin's ticket waits only for the Biome pin (*Tickets*). C22 orders the rule before G13; the plugin is neither, so the agent left it outside that order.
 - **Version tags in workflows.** Eight of the workflow's comments are a release tag after a pinned action commit. No pinned tool reads them, so they are prose comments and count toward the workflow's baseline. Where that tag goes is decided in the spec-kind PR that burns down the workflows.
 - **Conflicts in adopting repositories.** Some linters require comments: Clippy's rule for unsafe blocks, and C#'s warning for undocumented public members when the documentation file is generated. Such a repository declares the comment as a tool directive or turns the requirement off; G13 does not choose.
-- **Cross-reference.** The v0 spec's gate table gains G13 in `spec/superman-v0-comment-gate`, a spec-kind PR on that spec's own branch; this spec's branch may not change that directory.
-- **Tickets.** The breakdown is André's (C23): thirteen tickets for G13, the plugin, `init` and five more languages, each one file in [issues/](issues/) with its own `Blocked by` line. Burn-down tickets follow per area in a later round. Four changes to protected paths are spec-kind PRs and have no ticket; a ticket that waits for one names its branch as a blocker.
+- **Cross-reference.** The v0 spec's gate table gains G13 in `spec/superman-v0-comment-gate`, a spec-kind PR on that spec's own branch; this spec's branch may not change that directory. Its command table gains `superman comments record` the same way, in `spec/superman-v0-comments-record` (C28).
+- **Tickets.** The breakdown is André's (C23): thirteen tickets for G13, the plugin, `init` and five more languages, each one file in [issues/](issues/) with its own `Blocked by` line. Ticket 14 followed on 2026-12-14 (C28) and moves recording mode to its own command. Burn-down tickets follow per area in a later round. Four changes to protected paths and one to the v0 spec's command table are spec-kind PRs and have no ticket; a ticket that waits for one names its branch as a blocker.
 
 | Spec-kind PR | What it changes | Waiting for it |
 |---|---|---|
 | `spec/comment-policy-archgate-rule` | The Archgate rule, the first baseline file and the workaround ADR check | Ticket 01, and through it every G13 ticket |
 | `spec/superman-v0-comment-gate` | The v0 spec's gate table and ratchet rules, the glossary's Gate entry and ADR 0004's amendment | Ticket 01 |
 | `spec/comment-policy-biome-pin` | The Biome pin, to a release that lets a plugin read comments | Ticket 07 |
-| `spec/comment-policy-g13-arm` | G13's declaration for this repository, and the decision whether the count rule retires | Nothing; it follows tickets 01 to 06 |
+| `spec/comment-policy-g13-arm` | G13's declaration for this repository, and the removal of the Archgate count rule (C26) | Nothing; it follows tickets 01 to 06 |
+| `spec/superman-v0-comments-record` | The v0 spec's command table, which gains `superman comments record` (C28) | Ticket 14 |
 
 | Stories | Delivered by |
 |---|---|
@@ -246,7 +246,7 @@ Actors: **André** (the approver), **the agent** (an AI coding agent working as 
 | 6 | The instruction line in `AGENTS.md`, and ticket 08 for adopting repositories |
 | 7 to 10, 12 to 16, 22 to 25, 31 to 34 | `spec/comment-policy-archgate-rule` for this repository |
 | 7 to 10, 13 to 15, 42 | Tickets 01 and 02 for G13 |
-| 12, 16 to 19, 49 | Tickets 03, 04 and 05 |
+| 12, 16 to 19, 49 | Tickets 03, 04 and 05. Ticket 14 moves story 49's recording mode to its own command |
 | 11, 35, 36, 38, 39 | Ticket 06 |
 | 37 | Tickets 09 to 13 |
 | 40, 41 | Ticket 07 and `spec/comment-policy-biome-pin` |
