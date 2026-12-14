@@ -156,7 +156,7 @@ const FAST_REFRESH_STRYKER_MS = 1_500_000;
 const SLOW_REFRESH_STRYKER_MS = 8_100_000;
 const SLOW_REFRESH_JOB_CAP_MS = 9_000_000;
 /** Whole-scope cap for nightly / off-PR broad mutation runs (135m Stryker inside 150m job cap). */
-const WHOLE_SCOPE_MS = 8_100_000;
+const WHOLE_SCOPE_MS = 3_600_000;
 const WHOLE_SCOPE_JOB_CAP_MS = 9_000_000;
 
 const CITED_DECISION = /^[\w./-]+#\d+$/u;
