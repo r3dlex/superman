@@ -1,6 +1,6 @@
 # superman
 
-superman separates human approval, automated checks and their evidence for agent-authored changes. These terms distinguish planning authority, implementation work and performance optimizations.
+superman separates approval, automated checks and their evidence for agent-authored changes. These terms distinguish planning authority, implementation work and performance optimizations.
 
 ## Language
 
@@ -11,7 +11,7 @@ A designated account authorized to review, approve the exact proposed head and m
 _Avoid_: owner, human-in-the-loop account
 
 **Review identity**:
-A separately held GitHub account whose token agents use for the review loop: approve, request changes and comment on PRs the agent identity authored. Whether its approvals satisfy the merge gate, and whether agents may merge as it, are operator decisions recorded in the spec (§9.3).
+A separately held approver account whose credentials agents hold, distinct from the agent identity.
 _Avoid_: bot account (ambiguous with the agent identity), reviewer bot
 
 **Agent identity**:
@@ -55,12 +55,16 @@ _Avoid_: companion hack, side PR
 ### Gates and evidence
 
 **Gate 1**:
-André's review and merge of a spec-kind PR.
+An approver's review and merge of a spec-kind PR.
 _Avoid_: spec approval meeting, sign-off
 
 **Gate 2**:
-André's review, approval on the exact head, and merge of a ticket PR after its applicable admission evidence passes.
+An approver's review, approval on the exact head, and merge of a ticket PR after its applicable admission evidence passes.
 _Avoid_: final review, release gate
+
+**Agent-merge conditions**:
+The conditions under which an agent may merge a PR as the review identity; spec §9.3 lists them.
+_Avoid_: auto-merge conditions, merge rules
 
 **Gate (G1–G13)**:
 One deterministic acceptance check within the delivery workflow, with a pass, fail or not-applicable outcome.
@@ -193,7 +197,7 @@ A notice that a page's declared freshness window has elapsed, requiring source r
 _Avoid_: automatic truth assessment, automatic merge block
 
 **Wiki maintenance PR**:
-A knowledge-only change proposal subject to human review and the same wiki-validity checks as other changes.
+A knowledge-only change proposal subject to an approver's review and the same wiki-validity checks as other changes.
 _Avoid_: automatic cleanup merge, policy repair
 
 **Context graph**:
