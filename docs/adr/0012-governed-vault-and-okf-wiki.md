@@ -19,7 +19,7 @@ Status: accepted
 
 Tickets 27–32 and their protected activation follow-ups precede release. Policy/raw paths remain protected while ticket and wiki-maintenance PRs can change regular candidate/wiki content. The ≤25-line AGENTS block requires reading the wiki index before code but subordinates all knowledge to reviewed instructions/code/CI. Wiki-lint cannot change code/policy/raw, approve, merge or directly push main. Candidate-first and full parsing are not waived to make a small implementation estimate fit.
 
-Ticket 32 is explicitly `Kind: knowledge`: inventing product behavior just to obtain a red test would be false evidence. Its strict Markdown-only/own-Status boundary makes code replay inapplicable while G12, privacy checks and an approver's approval remain mandatory (ADR 0004, amended on 2026-12-14; human approval until then).
+Ticket 32 is explicitly `Kind: knowledge`: inventing product behavior just to obtain a red test would be false evidence. Its strict Markdown-only/own-Status boundary makes code replay inapplicable while G12, privacy checks and an approver's approval remain mandatory (ADR 0001; the review identity since 2026-12-09, its merge since 2026-12-14).
 
 ## Primary sources (checked 2026-10-30)
 

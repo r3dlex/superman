@@ -16,14 +16,17 @@ decisions 2026-12-09 and 2026-12-14).
 - **Role:** review actions on PRs authored by the agent identity
   (`r3dlex-superman-bot[bot]`): **approve**, **request changes**, comment,
   re-request review. Its exact-head `APPROVED` satisfies `merge-ready` like any
-  approver; its `CHANGES_REQUESTED` blocks like any approver's. Once the
-  agent-merge amendment is on `main`, an agent may also **merge** such a PR as
-  this identity (see Merging).
-- **It never** pushes branches or opens PRs: that stays the agent identity.
-- **It never** dismisses a review, resolves another reviewer's thread, updates a
-  PR's branch, merges with `--admin`, or changes settings, rulesets,
-  collaborators or tags. André's `CHANGES_REQUESTED` stands until André changes
-  it.
+  approver; its `CHANGES_REQUESTED` blocks like any approver's. An agent may
+  also **merge** such a PR as this identity (see Merging).
+- **Its acts:** as the review identity an agent reads, takes the review actions
+  of the 2026-12-09 decision (approve, request changes, comment and re-request
+  review), and, since the 2026-12-14 amendment, merges with the printed
+  command. Every other act on the forge is the agent identity's or André's:
+  pushing branches and opening PRs stay the agent identity's.
+- **It never** resolves another reviewer's thread, updates a PR's branch,
+  merges with `--admin`, or changes settings, rulesets, collaborators or tags.
+- **No agent**, under either identity, dismisses a review. André's
+  `CHANGES_REQUESTED` stands until André changes it.
 - **It never** reviews a PR authored by `glenn-the-frog` itself — GitHub
   forbids self-approval, and the identity exists to be distinct from the author.
 
@@ -39,7 +42,17 @@ decisions 2026-12-09 and 2026-12-14).
 
 ## Usage
 
-Use the wrapper — review actions must never run under ambient personal `gh`:
+Use the wrapper — review actions must never run under ambient personal `gh`.
+Check the identity before the first use: when `GH_TOKEN_GLENN_THE_FROG` is not
+loaded, an inherited `GH_TOKEN` or `GITHUB_TOKEN` wins, and the wrapper then
+acts as whatever account that token belongs to.
+
+```bash
+~/.config/superman-reviewer/review-gh auth status   # account glenn-the-frog
+~/.config/superman-reviewer/review-gh api /user --jq .login
+```
+
+Then:
 
 ```bash
 ~/.config/superman-reviewer/review-gh pr review <pr> --approve
@@ -49,56 +62,58 @@ Use the wrapper — review actions must never run under ambient personal `gh`:
 
 An approval that an agent's merge relies on takes the form in Merging.
 
-Equivalent with the env var:
-
-```bash
-env -u GH_TOKEN -u GITHUB_TOKEN GH_CONFIG_DIR="$HOME/.config/superman-reviewer/gh" gh pr review <pr> --approve
-```
-
-Verify the identity before relying on it:
-
-```bash
-~/.config/superman-reviewer/review-gh auth status   # account glenn-the-frog
-~/.config/superman-reviewer/review-gh api /user --jq .login
-```
-
 ## Merging
 
 Spec §9.3 lists the agent-merge conditions (operator decision 2026-12-14,
-`.scratch/superman-v0/agent-merge-decisions.md`). On the PR's current head:
+`.scratch/superman-v0/agent-merge-decisions.md`). Every command below runs
+without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
 
-1. Once the code review of condition 2 leaves no finding open on the reviewed
-   head, approve that head with a body that names it, each axis's result and
-   each accepted answer. This form binds the approval to the reviewed head, so a
-   later push leaves it on a stale head:
+1. Check the identity before the wrapper's first use:
 
    ```bash
-   ~/.config/superman-reviewer/review-gh api --method POST repos/r3dlex/superman/pulls/<pr>/reviews -f commit_id=<reviewed head> -f event=APPROVE -F body=@<file>
+   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api /user --jq .login   # prints glenn-the-frog
    ```
 
-2. When conditions 1 to 4 hold, check the identity, then run `merge-ready`
-   without an inherited token:
+2. Once every axis of the code review of condition 2 approves the reviewed
+   head, approve that head with a body that names it, each axis's verdict and
+   every finding left open. This form binds the approval to the reviewed head,
+   so a later push leaves it on a stale head:
 
    ```bash
-   ~/.config/superman-reviewer/review-gh api /user --jq .login   # prints glenn-the-frog
-   env -u GH_TOKEN -u GITHUB_TOKEN GH_CONFIG_DIR="$HOME/.config/superman-reviewer/gh" superman merge-ready <pr>
+   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --method POST repos/r3dlex/superman/pulls/<pr>/reviews -f commit_id=<reviewed head> -f event=APPROVE -F body=@<file>
    ```
 
-   The check is needed because the wrapper uses an inherited `GH_TOKEN` when
-   `GH_TOKEN_GLENN_THE_FROG` is not loaded, and then acts as whatever account
-   that token belongs to.
-
-3. When `merge-ready` exits 0, run the printed command's arguments unchanged
-   through the wrapper:
+3. When conditions 1 to 4 hold, run `merge-ready` from a clean checkout of the
+   current `main`, never from the PR's worktree. `merge-ready` reads its
+   checker and `superman.config.json` from the working directory, so in the
+   PR's worktree the PR's own code and config would judge the PR. In any
+   checkout of `r3dlex/superman`:
 
    ```bash
-   ~/.config/superman-reviewer/review-gh pr merge <pr> --repo r3dlex/superman --squash --match-head-commit <head sha>
+   git fetch origin main
+   git worktree add --detach "$TMPDIR/superman-main-<pr>" origin/main
+   cd "$TMPDIR/superman-main-<pr>"
+   env -u GH_TOKEN -u GITHUB_TOKEN GH_CONFIG_DIR="$HOME/.config/superman-reviewer/gh" <pinned deno> run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run src/main.ts merge-ready <pr>
    ```
 
-When a condition fails, leave the PR unmerged: fix the cause, or hand the PR to
-André with the failing condition named. The merge goes through this wrapper
-only: `audit` flags a merge by the agent identity, and ambient personal `gh`
-would record André as the merge actor.
+   `src/main.ts` is `superman`, launched as in `WORKFLOW.md`'s bootstrap
+   table. Remove the worktree afterwards with `git worktree remove`.
+
+4. When `merge-ready` exits 0, run the printed command's arguments unchanged in
+   one command line that drops both inherited tokens, checks the wrapper's
+   login and only then merges:
+
+   ```bash
+   env -u GH_TOKEN -u GITHUB_TOKEN sh -c '[ "$(~/.config/superman-reviewer/review-gh api /user --jq .login)" = glenn-the-frog ] && ~/.config/superman-reviewer/review-gh pr merge <pr> --repo r3dlex/superman --squash --match-head-commit <head sha>'
+   ```
+
+When a condition fails, leave the PR unmerged. A finding raised later, or a
+head that moved (a fix, or a rebase onto a moved base), sends the PR back to
+the code review of condition 2 (step 8 of a `ship` run): the agent identity
+pushes any fix, and the review runs on the new head before a new approval. A
+condition that no fix meets goes to André, with the failing condition named.
+The merge goes through this wrapper only: `audit` flags a merge by the agent
+identity, and ambient personal `gh` would record André as the merge actor.
 
 ## On another machine
 

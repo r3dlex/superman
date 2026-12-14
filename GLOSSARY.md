@@ -7,7 +7,7 @@ superman separates approval, automated checks and their evidence for agent-autho
 ### People and identities
 
 **Approver**:
-A designated account authorized to review, approve the exact proposed head and merge agent-authored PRs. Human by default; the review identity (below) may also be one, by operator decision.
+A designated account authorized to review, approve the exact proposed head and merge agent-authored PRs. Human by default; the review identity (below) is one, by operator decision.
 _Avoid_: owner, human-in-the-loop account
 
 **Review identity**:
@@ -63,7 +63,7 @@ An approver's review, approval on the exact head, and merge of a ticket PR after
 _Avoid_: final review, release gate
 
 **Agent-merge conditions**:
-The conditions under which an agent may merge a PR as the review identity; spec §9.3 lists them.
+The conditions under which an agent may merge a PR as the review identity.
 _Avoid_: auto-merge conditions, merge rules
 
 **Gate (G1–G13)**:
