@@ -40,6 +40,7 @@ export function affectedConfig(overrides: Record<string, unknown>): SupermanConf
     }),
   ) as Record<string, unknown>;
   config.affected = affectedBlock(overrides);
+  (config.gates as Record<string, unknown>).comments = { enabled: false };
   return config as unknown as SupermanConfig;
 }
 

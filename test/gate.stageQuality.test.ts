@@ -168,6 +168,7 @@ function makeFixtureRepo(options?: {
     }),
   ) as Record<string, unknown>;
   const gates = config.gates as Record<string, unknown>;
+  gates.comments = { enabled: false };
   gates.test = ["vitest", "run"];
   gates.typecheck = ["tsrs", "--noEmit"];
   writeFile(cwd, "superman.config.json", `${JSON.stringify(config, null, 2)}\n`);

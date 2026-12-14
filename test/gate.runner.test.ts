@@ -86,6 +86,7 @@ function createRepo(options?: {
     }),
   ) as Record<string, unknown>;
   const gates = config.gates as Record<string, unknown>;
+  gates.comments = { enabled: false };
   gates.test = options?.testCmd ?? ["vitest", "run"];
   gates.typecheck = options?.typecheckCmd ?? ["tsrs", "--noEmit"];
   if (options?.affected) config.affected = options.affected;
@@ -784,6 +785,7 @@ function setupVirtualRunner(opts: VirtualRunnerOptions = {}) {
     }),
   ) as Record<string, unknown>;
   const gates = config.gates as Record<string, unknown>;
+  gates.comments = { enabled: false };
   gates.test = opts.testCmd ?? ["vitest", "run"];
   gates.typecheck = ["tsrs", "--noEmit"];
   if (opts.omitBranches) delete config.branches;

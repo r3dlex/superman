@@ -135,9 +135,8 @@ function makeCommentRepo(options?: {
   gates.testRelated = ["vitest", "related", "--run"];
   gates.knip = { enabled: false };
   gates.jscpd = { enabled: false };
-  if (options?.commentsConfig !== null) {
-    gates.comments = options?.commentsConfig ?? { enabled: true, sources: BUILTIN_SOURCES };
-  }
+  if (options?.commentsConfig === null) delete gates.comments;
+  else gates.comments = options?.commentsConfig ?? { enabled: true, sources: BUILTIN_SOURCES };
   const initialFiles: Record<string, string> = {
     "superman.config.json": `${JSON.stringify(config, null, 2)}\n`,
     ".gitignore": "node_modules/\n.superman-ci/\n",

@@ -51,6 +51,7 @@ function makeConfig(affected?: Record<string, unknown>, pathsPatch?: Record<stri
       requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates", app: "github-actions" }],
     }),
   ) as Record<string, unknown>;
+  (parsed.gates as Record<string, unknown>).comments = { enabled: false };
   if (affected !== undefined) parsed.affected = affected;
   if (pathsPatch) {
     parsed.paths = { ...(parsed.paths as Record<string, unknown>), ...pathsPatch };

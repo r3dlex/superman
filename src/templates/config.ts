@@ -1,5 +1,6 @@
 import { schemaUrl } from "../schema.ts";
 import type { RequiredCheck } from "./ci.ts";
+import { commentGateConfig } from "./comments.ts";
 import { appAgent } from "./identity.ts";
 
 export type RepoKind = "ts" | "polyglot";
@@ -24,6 +25,7 @@ const TS_GATES = {
   knip: { enabled: true, workspaces: ["."] },
   jscpd: { enabled: true, minTokens: 50 },
   archgate: { strict: true },
+  comments: commentGateConfig(),
 };
 
 const PROTECTED_PATHS = [
@@ -160,6 +162,7 @@ export function configTemplate(options: ConfigOptions): string {
           knip: { enabled: false },
           jscpd: { enabled: true, minTokens: 50 },
           archgate: { strict: true },
+          comments: commentGateConfig(),
         }
       : TS_GATES;
   const whyAdrs = normalizeAdrsDir(options.whyAdrs);
