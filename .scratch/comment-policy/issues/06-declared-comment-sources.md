@@ -4,7 +4,7 @@
 
 **Blocked by:** 03
 
-**Status:** blocked
+**Status:** resolved
 
 **Kind:** behavior
 

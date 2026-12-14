@@ -616,9 +616,15 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
     knip ? tool(root, knip, options, started, now) : Promise.resolve(undefined),
     duplication ? tool(root, duplication, options, started, now) : Promise.resolve(undefined),
     isCommentGateEnabled(config.gates.comments)
-      ? evaluatePreCommitComments({ root, commentsConfig: config.gates.comments, entries, gitTarget }).then(
-          (result): Check => ({ ...result, durationMs: Math.max(0, Math.round(now().getTime() - started)) }),
-        )
+      ? evaluatePreCommitComments({
+          root,
+          commentsConfig: config.gates.comments,
+          entries,
+          gitTarget,
+          host: options.host,
+          env: options.env,
+          timeoutMs: options.timeoutMs,
+        }).then((result): Check => ({ ...result, durationMs: Math.max(0, Math.round(now().getTime() - started)) }))
       : Promise.resolve(undefined),
   ]);
 

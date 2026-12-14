@@ -23,6 +23,13 @@ import { affectedConfig } from "./support/changeModel.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { commitChange, createGateRepo, type GateRepo, runAffectedEntry } from "./support/gateRepo.ts";
 
+const BUILTIN_SOURCES = {
+  typescript: { kind: "builtin" },
+  javascript: { kind: "builtin" },
+  yaml: { kind: "builtin" },
+  json: { kind: "builtin" },
+};
+
 const tempDirs: string[] = [];
 const gateRepos: GateRepo[] = [];
 const FIXED_NOW = () => new Date("2026-12-13T10:00:00.000Z");
@@ -129,7 +136,7 @@ function makeCommentRepo(options?: {
   gates.knip = { enabled: false };
   gates.jscpd = { enabled: false };
   if (options?.commentsConfig !== null) {
-    gates.comments = options?.commentsConfig ?? { enabled: true };
+    gates.comments = options?.commentsConfig ?? { enabled: true, sources: BUILTIN_SOURCES };
   }
   const initialFiles: Record<string, string> = {
     "superman.config.json": `${JSON.stringify(config, null, 2)}\n`,
@@ -948,7 +955,15 @@ describe("G13 stage integration across pre-pr, ci, nightly, affected, undeclared
               baseline: ".superman/comment-baselines.json",
               sources: {
                 yaml: { kind: "builtin" },
-                elixir: { kind: "external", command: ["elixir", "-e", "IO.puts(:ok)"] },
+                elixir: {
+                  kind: "external",
+                  command: ["elixir", "-e", "IO.puts(:ok)"],
+                  canary: {
+                    path: "canary.ex",
+                    content: "# canary\n",
+                    comments: [{ line: 1, column: 1, text: "# canary" }],
+                  },
+                },
                 rust: { status: "n/a", reason: "no rust files" },
               },
             },

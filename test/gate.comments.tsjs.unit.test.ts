@@ -657,7 +657,7 @@ describe("commentDirectives runtime directive matching, inline-suppression detec
     expect(jsonStringFirst.map((entry: CommentRecord) => entry.beforeCode)).toEqual([false]);
   });
 
-  test("evaluateCommentSnapshot routes json, jsonc, javascript, and typescript to their exact language scanners", () => {
+  test("evaluateCommentSnapshot routes json, jsonc, javascript, and typescript to their exact language scanners", async () => {
     const root = mkdtempSync(join(tmpdir(), "superman-g13-route-"));
     tempDirs.push(root);
     writeFileSync(
@@ -674,8 +674,17 @@ describe("commentDirectives runtime directive matching, inline-suppression detec
     writeFileSync(join(root, "upper.TSX"), "export const v = <div>// inert</div>;\n");
     writeFileSync(join(root, "upper.JSX"), "export const v = <div>// inert</div>;\n");
 
-    const jsonErr = evaluateCommentSnapshot({
-      commentsConfig: { enabled: true, baseline: ".superman-baseline.json" },
+    const jsonErr = await evaluateCommentSnapshot({
+      commentsConfig: {
+        enabled: true,
+        baseline: ".superman-baseline.json",
+        sources: {
+          typescript: { kind: "builtin" },
+          javascript: { kind: "builtin" },
+          yaml: { kind: "builtin" },
+          json: { kind: "builtin" },
+        },
+      },
       scanRoot: root,
       trackedModes: trackedModesOf(".superman-baseline.json", "single.json", "single.jsonc"),
     });
@@ -683,8 +692,17 @@ describe("commentDirectives runtime directive matching, inline-suppression detec
     expect(jsonErr.reason).toContain("single.json: cannot reconcile JSON source");
     expect(jsonErr.reason).toContain("single.jsonc: cannot reconcile JSONC source");
 
-    const jsPass = evaluateCommentSnapshot({
-      commentsConfig: { enabled: true, baseline: ".superman-baseline.json" },
+    const jsPass = await evaluateCommentSnapshot({
+      commentsConfig: {
+        enabled: true,
+        baseline: ".superman-baseline.json",
+        sources: {
+          typescript: { kind: "builtin" },
+          javascript: { kind: "builtin" },
+          yaml: { kind: "builtin" },
+          json: { kind: "builtin" },
+        },
+      },
       scanRoot: root,
       trackedModes: trackedModesOf(
         ".superman-baseline.json",
@@ -698,8 +716,17 @@ describe("commentDirectives runtime directive matching, inline-suppression detec
     expect(jsPass.status).toBe("pass");
     expect(jsPass.metrics).toMatchObject({ scannedFiles: 6, proseComments: 0 });
 
-    const tsFail = evaluateCommentSnapshot({
-      commentsConfig: { enabled: true, baseline: ".superman-baseline.json" },
+    const tsFail = await evaluateCommentSnapshot({
+      commentsConfig: {
+        enabled: true,
+        baseline: ".superman-baseline.json",
+        sources: {
+          typescript: { kind: "builtin" },
+          javascript: { kind: "builtin" },
+          yaml: { kind: "builtin" },
+          json: { kind: "builtin" },
+        },
+      },
       scanRoot: root,
       trackedModes: trackedModesOf(".superman-baseline.json", "ts-bang.ts", "js-non-jsx.js"),
     });

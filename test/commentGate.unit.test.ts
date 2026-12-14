@@ -14,6 +14,17 @@ import type { StagedEntry } from "../src/git.ts";
 import { responderHost } from "./support/execHost.ts";
 
 const BASELINE = ".superman/comment-baselines.json";
+const PY_CANARY = {
+  path: "canary.py",
+  content: "# canary\n",
+  comments: [{ line: 1, column: 1, text: "# canary" }],
+};
+const BUILTIN_SOURCES = {
+  typescript: { kind: "builtin" },
+  javascript: { kind: "builtin" },
+  yaml: { kind: "builtin" },
+  json: { kind: "builtin" },
+} as const;
 const DESTINATIONS =
   "Move meaning to a name or type, a behavior test, GLOSSARY.md, a why ADR (docs/adr/), or a workaround ADR (.archgate/adrs/WRK-*.md)";
 const tempDirs: string[] = [];
@@ -40,10 +51,10 @@ function regular(...paths: string[]): Map<string, string> {
   return new Map(paths.map((path) => [path, "100644"]));
 }
 
-function snapshot(files: Record<string, string>, options: { exclude?: string[]; baseline?: string } = {}) {
+async function snapshot(files: Record<string, string>, options: { exclude?: string[]; baseline?: string } = {}) {
   const all = { [BASELINE]: options.baseline ?? baselineText(options.exclude), ...files };
   return evaluateCommentSnapshot({
-    commentsConfig: { enabled: true },
+    commentsConfig: { enabled: true, sources: BUILTIN_SOURCES },
     scanRoot: snapshotRoot(all),
     trackedModes: regular(...Object.keys(all)),
   });
@@ -68,7 +79,7 @@ function stagedIndex(blobs: Record<string, StagedBlob>) {
 function preCommit(blobs: Record<string, StagedBlob>, entries: StagedEntry[], baseline?: string) {
   return evaluatePreCommitComments({
     root: process.cwd(),
-    commentsConfig: { enabled: true, ...(baseline ? { baseline } : {}) },
+    commentsConfig: { enabled: true, sources: BUILTIN_SOURCES, ...(baseline ? { baseline } : {}) },
     entries,
     gitTarget: { host: stagedIndex(blobs) },
   });
@@ -103,9 +114,13 @@ describe("comment gate configuration", () => {
 });
 
 describe("evaluateCommentSnapshot", () => {
-  test("refuses to run when the gate is not declared", () => {
+  test("refuses to run when the gate is not declared", async () => {
     expect(
-      evaluateCommentSnapshot({ commentsConfig: { enabled: false }, scanRoot: process.cwd(), trackedModes: new Map() }),
+      await evaluateCommentSnapshot({
+        commentsConfig: { enabled: false },
+        scanRoot: process.cwd(),
+        trackedModes: new Map(),
+      }),
     ).toEqual({
       gate: "G13",
       status: "fail",
@@ -114,10 +129,10 @@ describe("evaluateCommentSnapshot", () => {
     });
   });
 
-  test("refuses a baseline path outside the repository", () => {
+  test("refuses a baseline path outside the repository", async () => {
     expect(
-      evaluateCommentSnapshot({
-        commentsConfig: { enabled: true, baseline: "../b.json" },
+      await evaluateCommentSnapshot({
+        commentsConfig: { enabled: true, sources: BUILTIN_SOURCES, baseline: "../b.json" },
         scanRoot: process.cwd(),
         trackedModes: new Map(),
       }),
@@ -130,8 +145,8 @@ describe("evaluateCommentSnapshot", () => {
     });
   });
 
-  test("names each prose comment with its file, line, column and destinations", () => {
-    const result = snapshot({
+  test("names each prose comment with its file, line, column and destinations", async () => {
+    const result = await snapshot({
       "a.yaml": "a: 1 # one\nb: 2\n# two\n",
       "B.YML": "# upper\n",
       "c.json": '{\n  "a": 1 // three\n}\n',
@@ -154,6 +169,10 @@ describe("evaluateCommentSnapshot", () => {
       metrics: { scannedFiles: 5, excludedFiles: 0, proseComments: 5, failures: 5 },
       evidence: {
         baseline: BASELINE,
+        sources: [
+          { language: "json", source: "builtin" },
+          { language: "yaml", source: "builtin" },
+        ],
         findings: [
           { file: "a.yaml", line: 1, column: 6, message: `G13: a.yaml:1: prose comment (baseline 0). ${DESTINATIONS}` },
           { file: "a.yaml", line: 3, column: 1, message: `G13: a.yaml:3: prose comment (baseline 0). ${DESTINATIONS}` },
@@ -175,8 +194,8 @@ describe("evaluateCommentSnapshot", () => {
     });
   });
 
-  test("scans YAML as YAML and JSON as JSON", () => {
-    expect(snapshot({ "a.yaml": "a: 'x' # c\n", "b.json": '{"a": "# not yaml"}\n' }).metrics).toEqual({
+  test("scans YAML as YAML and JSON as JSON", async () => {
+    expect((await snapshot({ "a.yaml": "a: 'x' # c\n", "b.json": '{"a": "# not yaml"}\n' })).metrics).toEqual({
       scannedFiles: 3,
       excludedFiles: 0,
       proseComments: 1,
@@ -184,8 +203,8 @@ describe("evaluateCommentSnapshot", () => {
     });
   });
 
-  test("fails and names a file the scanner cannot reconcile, counting no prose comment for it", () => {
-    const result = snapshot({ "a.yaml": "a: 'open\n", "b.json": "{ /* open\n", "c.yaml": "c: 1 # c\n" });
+  test("fails and names a file the scanner cannot reconcile, counting no prose comment for it", async () => {
+    const result = await snapshot({ "a.yaml": "a: 'open\n", "b.json": "{ /* open\n", "c.yaml": "c: 1 # c\n" });
     expect(result.reason).toBe(
       [
         "G13: a.yaml: cannot reconcile YAML source: Unterminated YAML quoted scalar",
@@ -196,26 +215,32 @@ describe("evaluateCommentSnapshot", () => {
     expect(result.metrics).toEqual({ scannedFiles: 4, excludedFiles: 0, proseComments: 1, failures: 3 });
   });
 
-  test("passes with zero prose comments and counts excluded files without reading them", () => {
-    expect(snapshot({ "gen/a.yaml": "a: 'open\n", "ok.yaml": "a: 1\n" }, { exclude: ["gen/**"] })).toEqual({
+  test("passes with zero prose comments and counts excluded files without reading them", async () => {
+    expect(await snapshot({ "gen/a.yaml": "a: 'open\n", "ok.yaml": "a: 1\n" }, { exclude: ["gen/**"] })).toEqual({
       gate: "G13",
       status: "pass",
       metrics: { scannedFiles: 2, excludedFiles: 1, proseComments: 0 },
-      evidence: { baseline: BASELINE },
+      evidence: {
+        baseline: BASELINE,
+        sources: [
+          { language: "json", source: "builtin" },
+          { language: "yaml", source: "builtin" },
+        ],
+      },
     });
   });
 
-  test("passes when every in-scope file is excluded", () => {
-    expect(snapshot({}, { exclude: [BASELINE] })).toEqual({
+  test("passes when every in-scope file is excluded", async () => {
+    expect(await snapshot({}, { exclude: [BASELINE] })).toEqual({
       gate: "G13",
       status: "pass",
       metrics: { scannedFiles: 0, excludedFiles: 1, proseComments: 0 },
-      evidence: { baseline: BASELINE },
+      evidence: { baseline: BASELINE, sources: [] },
     });
   });
 
-  test("fails on a malformed baseline and on a baseline that is not tracked as a regular file", () => {
-    expect(snapshot({ "a.yaml": "a: 1\n" }, { baseline: '{"version":2}' })).toEqual({
+  test("fails on a malformed baseline and on a baseline that is not tracked as a regular file", async () => {
+    expect(await snapshot({ "a.yaml": "a: 1\n" }, { baseline: '{"version":2}' })).toEqual({
       gate: "G13",
       status: "fail",
       kind: "policy-refusal",
@@ -231,30 +256,139 @@ describe("evaluateCommentSnapshot", () => {
       evidence: { baseline: BASELINE },
     };
     expect(
-      evaluateCommentSnapshot({ commentsConfig: { enabled: true }, scanRoot: root, trackedModes: new Map() }),
+      await evaluateCommentSnapshot({
+        commentsConfig: { enabled: true, sources: BUILTIN_SOURCES },
+        scanRoot: root,
+        trackedModes: new Map(),
+      }),
     ).toEqual(missing);
     expect(
-      evaluateCommentSnapshot({
-        commentsConfig: { enabled: true },
+      await evaluateCommentSnapshot({
+        commentsConfig: { enabled: true, sources: BUILTIN_SOURCES },
         scanRoot: root,
         trackedModes: new Map([[BASELINE, "120000"]]),
       }),
     ).toEqual(missing);
     rmSync(join(root, BASELINE));
     expect(
-      evaluateCommentSnapshot({ commentsConfig: { enabled: true }, scanRoot: root, trackedModes: regular(BASELINE) }),
+      await evaluateCommentSnapshot({
+        commentsConfig: { enabled: true, sources: BUILTIN_SOURCES },
+        scanRoot: root,
+        trackedModes: regular(BASELINE),
+      }),
     ).toEqual(missing);
   });
 
-  test("skips symlinks and non-regular tracked modes and fails closed on missing, non-regular or escaping files", () => {
+  test("a symlink alone does not hold its language", async () => {
+    const root = snapshotRoot({ [BASELINE]: baselineText() });
+    symlinkSync("dangling.py", join(root, "link.py"));
+    expect(
+      await evaluateCommentSnapshot({
+        commentsConfig: { enabled: true, sources: BUILTIN_SOURCES },
+        scanRoot: root,
+        trackedModes: new Map([
+          [BASELINE, "100644"],
+          ["link.py", "120000"],
+        ]),
+      }),
+    ).toMatchObject({ status: "pass", evidence: { sources: [{ language: "json", source: "builtin" }] } });
+  });
+
+  test("a JSONC directive matches only JSONC files", async () => {
+    const baseline = JSON.stringify({
+      version: 1,
+      exclude: [],
+      directives: [
+        {
+          language: "jsonc",
+          pattern: "^//\\s*SCHEMA$",
+          position: "top",
+          allowTrailingText: false,
+          reason: "schema header",
+        },
+      ],
+      counts: {},
+    });
+    expect(await snapshot({ "a.jsonc": '// SCHEMA\n{"a": 1}\n' }, { baseline })).toMatchObject({
+      status: "pass",
+      metrics: { proseComments: 0 },
+    });
+    expect(await snapshot({ "b.json": '// SCHEMA\n{"a": 1}\n' }, { baseline })).toMatchObject({
+      status: "fail",
+      metrics: { proseComments: 1 },
+    });
+  });
+
+  test("a builtin language declared n/a is not scanned and is named with its reason", async () => {
+    const root = snapshotRoot({ [BASELINE]: baselineText(), "a.yaml": "# prose\n" });
+    expect(
+      await evaluateCommentSnapshot({
+        commentsConfig: {
+          enabled: true,
+          sources: { json: { kind: "builtin" }, yaml: { status: "n/a", reason: "yaml policy is owned elsewhere" } },
+        },
+        scanRoot: root,
+        trackedModes: regular(BASELINE, "a.yaml"),
+      }),
+    ).toMatchObject({
+      status: "pass",
+      metrics: { scannedFiles: 1, proseComments: 0 },
+      evidence: {
+        sources: [
+          { language: "json", source: "builtin" },
+          { language: "yaml", source: "n/a", reason: "yaml policy is owned elsewhere" },
+        ],
+      },
+    });
+  });
+
+  test("refuses a builtin source for a language with no builtin scanner and an external source for a builtin language", async () => {
+    const externalLanguageRoot = snapshotRoot({ [BASELINE]: baselineText(), "a.py": "# x\n" });
+    expect(
+      await evaluateCommentSnapshot({
+        commentsConfig: { enabled: true, sources: { python: { kind: "builtin" } } },
+        scanRoot: externalLanguageRoot,
+        trackedModes: regular(BASELINE, "a.py"),
+      }),
+    ).toMatchObject({
+      status: "fail",
+      reason: expect.stringContaining('language "python" declares the builtin source'),
+    });
+    const builtinLanguageRoot = snapshotRoot({ [BASELINE]: baselineText(), "a.yaml": "ok: true\n" });
+    expect(
+      await evaluateCommentSnapshot({
+        commentsConfig: {
+          enabled: true,
+          sources: {
+            yaml: {
+              kind: "external",
+              command: ["comment-source"],
+              canary: {
+                path: "canary.yaml",
+                content: "# canary\n",
+                comments: [{ line: 1, column: 1, text: "# canary" }],
+              },
+            },
+          },
+        },
+        scanRoot: builtinLanguageRoot,
+        trackedModes: regular(BASELINE, "a.yaml"),
+      }),
+    ).toMatchObject({
+      status: "fail",
+      reason: expect.stringContaining("cannot declare an external source"),
+    });
+  });
+
+  test("skips symlinks and non-regular tracked modes and fails closed on missing, non-regular or escaping files", async () => {
     const outside = snapshotRoot({ "secret.yaml": "a: 1 # outside\n" });
     const root = snapshotRoot({ [BASELINE]: baselineText(), "ok.yaml": "a: 1\n", "sub.yaml": "a: 1 # c\n" });
     mkdirSync(join(root, "dir.yaml"));
     symlinkSync("ok.yaml", join(root, "link.yaml"));
     symlinkSync(outside, join(root, "escape"));
     symlinkSync("ok.yaml", join(root, "swapped.yaml"));
-    const result = evaluateCommentSnapshot({
-      commentsConfig: { enabled: true },
+    const result = await evaluateCommentSnapshot({
+      commentsConfig: { enabled: true, sources: BUILTIN_SOURCES },
       scanRoot: root,
       trackedModes: new Map([
         [BASELINE, "100644"],
@@ -292,7 +426,7 @@ describe("evaluateCommentTree", () => {
   test("judges the regular files of the evaluated tree and skips its symlinks", async () => {
     const scanRoot = snapshotRoot({ [BASELINE]: baselineText(), "a.yaml": "a: 1 # c\n", "link.yaml": "# link text\n" });
     const result = await evaluateCommentTree({
-      commentsConfig: { enabled: true },
+      commentsConfig: { enabled: true, sources: BUILTIN_SOURCES },
       root: scanRoot,
       scanRoot,
       sha: "abc123",
@@ -306,10 +440,43 @@ describe("evaluateCommentTree", () => {
     expect(result.metrics).toEqual({ scannedFiles: 2, excludedFiles: 0, proseComments: 1, failures: 1 });
   });
 
+  test("fails closed when a declared external language's tracked file is missing from the scan root", async () => {
+    const scanRoot = snapshotRoot({ [BASELINE]: baselineText() });
+    const result = await evaluateCommentTree({
+      commentsConfig: {
+        enabled: true,
+        sources: {
+          json: { kind: "builtin" },
+          python: {
+            kind: "external",
+            command: ["comment-source"],
+            canary: { path: "canary.py", content: "# canary\n", comments: [{ line: 1, column: 1, text: "# canary" }] },
+          },
+        },
+      },
+      root: scanRoot,
+      scanRoot,
+      sha: "abc123",
+      gitTarget: {
+        host: treeHost([`100644 blob aa\t${BASELINE}`, "100644 blob bb\ta.py", ""].join("\0")),
+      },
+    });
+    expect(result).toMatchObject({
+      status: "fail",
+      reason: expect.stringContaining("cannot read tracked file (missing file a.py)"),
+      evidence: {
+        sources: [
+          { language: "json", source: "builtin" },
+          { language: "python", source: "external", command: ["comment-source"] },
+        ],
+      },
+    });
+  });
+
   test("fails when the evaluated tree cannot be listed", async () => {
     expect(
       await evaluateCommentTree({
-        commentsConfig: { enabled: true },
+        commentsConfig: { enabled: true, sources: BUILTIN_SOURCES },
         root: process.cwd(),
         scanRoot: process.cwd(),
         sha: "abc123",
@@ -351,6 +518,10 @@ describe("evaluatePreCommitComments", () => {
       metrics: { scannedFiles: 2, excludedFiles: 1, proseComments: 1, failures: 1 },
       evidence: {
         baseline: BASELINE,
+        sources: [
+          { language: "json", source: "builtin" },
+          { language: "yaml", source: "builtin" },
+        ],
         findings: [
           { file: "a.yaml", line: 1, column: 6, message: `G13: a.yaml:1: prose comment (baseline 0). ${DESTINATIONS}` },
         ],
@@ -367,7 +538,7 @@ describe("evaluatePreCommitComments", () => {
       gate: "G13",
       status: "pass",
       metrics: { scannedFiles: 1, excludedFiles: 0, proseComments: 0 },
-      evidence: { baseline: BASELINE },
+      evidence: { baseline: BASELINE, sources: [{ language: "yaml", source: "builtin" }] },
     });
     expect(
       await preCommit({ [BASELINE]: baseline, "gen/a.yaml": { mode: "100644", content: "# c\n" } }, [
@@ -386,7 +557,7 @@ describe("evaluatePreCommitComments", () => {
       status: "n/a",
       reason: "no staged comment-scanned files in scope",
       metrics: { scannedFiles: 0, excludedFiles: 1, proseComments: 0 },
-      evidence: { baseline: BASELINE },
+      evidence: { baseline: BASELINE, sources: [] },
     });
   });
 
@@ -410,6 +581,94 @@ describe("evaluatePreCommitComments", () => {
       ].join("\n"),
     );
     expect(result.metrics).toEqual({ scannedFiles: 0, excludedFiles: 0, proseComments: 0, failures: 2 });
+  });
+
+  test("runs a declared external source over staged content and fails closed on a missing or symlinked staged file", async () => {
+    const external = {
+      python: { kind: "external" as const, command: ["comment-source"], canary: PY_CANARY },
+    };
+    const countsBaseline = JSON.stringify({ version: 1, exclude: [], directives: [], counts: { "a.py": 1 } });
+    const sourceHost = responderHost([
+      [
+        () => true,
+        (call) => {
+          const paths = call.args.slice(call.args.indexOf("--") + 1);
+          const comments = paths.flatMap((path) =>
+            path === PY_CANARY.path
+              ? PY_CANARY.comments.map((comment) => ({ path, ...comment }))
+              : [{ path, line: 1, column: 1, text: "# one" }],
+          );
+          return { stdout: JSON.stringify({ version: 1, files: paths, comments }) };
+        },
+      ],
+    ]).host;
+    const runPreCommit = (blobs: Record<string, StagedBlob>) =>
+      evaluatePreCommitComments({
+        root: process.cwd(),
+        commentsConfig: { enabled: true, sources: external },
+        entries: [{ status: "A", path: "a.py" }],
+        gitTarget: { host: stagedIndex(blobs) },
+        host: sourceHost,
+      });
+
+    expect(
+      await runPreCommit({
+        [BASELINE]: { mode: "100644", content: countsBaseline },
+        "a.py": { mode: "100644", content: "# one\n" },
+      }),
+    ).toMatchObject({
+      status: "pass",
+      metrics: { scannedFiles: 1, proseComments: 1 },
+      evidence: { sources: [{ language: "python", source: "external", command: ["comment-source"] }] },
+    });
+    expect(await runPreCommit({ [BASELINE]: { mode: "100644", content: countsBaseline } })).toMatchObject({
+      status: "fail",
+      reason: expect.stringContaining("cannot read staged file (not staged in index: a.py)"),
+    });
+    expect(
+      await runPreCommit({
+        [BASELINE]: { mode: "100644", content: countsBaseline },
+        "a.py": { mode: "120000", content: "# one\n" },
+      }),
+    ).toMatchObject({ status: "n/a", metrics: { scannedFiles: 0, proseComments: 0 } });
+  });
+
+  test("fails a staged file of a declared or undeclared external language and skips a builtin language declared n/a", async () => {
+    const countsBaseline = JSON.stringify({ version: 1, exclude: [], directives: [], counts: {} });
+    const blobs = {
+      [BASELINE]: { mode: "100644", content: countsBaseline },
+      "a.py": { mode: "100644", content: "# one\n" },
+      "b.yaml": { mode: "100644", content: "# two\n" },
+    };
+    expect(
+      await evaluatePreCommitComments({
+        root: process.cwd(),
+        commentsConfig: { enabled: true, sources: BUILTIN_SOURCES },
+        entries: [
+          { status: "A", path: "a.py" },
+          { status: "A", path: "b.yaml" },
+        ],
+        gitTarget: { host: stagedIndex(blobs) },
+      }),
+    ).toMatchObject({
+      status: "fail",
+      reason: expect.stringContaining('language "python"'),
+    });
+    expect(
+      await evaluatePreCommitComments({
+        root: process.cwd(),
+        commentsConfig: {
+          enabled: true,
+          sources: { ...BUILTIN_SOURCES, yaml: { status: "n/a", reason: "yaml policy is owned elsewhere" } },
+        },
+        entries: [{ status: "A", path: "b.yaml" }],
+        gitTarget: { host: stagedIndex(blobs) },
+      }),
+    ).toMatchObject({
+      status: "n/a",
+      metrics: { scannedFiles: 0, proseComments: 0 },
+      evidence: { sources: [{ language: "yaml", source: "n/a", reason: "yaml policy is owned elsewhere" }] },
+    });
   });
 
   test("reads the staged baseline from the declared path and refuses a missing, symlinked or unsafe one", async () => {

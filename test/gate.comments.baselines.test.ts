@@ -17,6 +17,13 @@ import { configTemplate } from "../src/templates/config.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
 
+const BUILTIN_SOURCES = {
+  typescript: { kind: "builtin" },
+  javascript: { kind: "builtin" },
+  yaml: { kind: "builtin" },
+  json: { kind: "builtin" },
+};
+
 const tempDirs: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-13T10:00:00.000Z");
 
@@ -123,7 +130,7 @@ function makeCommentRepo(options?: {
   gates.knip = { enabled: false };
   gates.jscpd = { enabled: false };
   if (options?.commentsConfig !== null) {
-    gates.comments = options?.commentsConfig ?? { enabled: true };
+    gates.comments = options?.commentsConfig ?? { enabled: true, sources: BUILTIN_SOURCES };
   }
   const initialFiles: Record<string, string> = {
     "superman.config.json": `${JSON.stringify(config, null, 2)}\n`,

@@ -111,9 +111,17 @@ type AffectedConfig = {
   deploy?: Record<string, never>;
 };
 
-type CommentSourceConfig =
+export type CommentCanaryComment = { line: number; column: number; text: string };
+
+export type CommentSourceCanary = {
+  path: string;
+  content: string;
+  comments: CommentCanaryComment[];
+};
+
+export type CommentSourceConfig =
   | { kind: "builtin" }
-  | { kind?: "external"; command: string[] }
+  | { kind?: "external"; command: string[]; canary: CommentSourceCanary }
   | { status: "n/a"; reason: string };
 
 export type CommentsGateConfig = {
