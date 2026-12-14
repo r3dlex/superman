@@ -16,7 +16,7 @@ Before you explore the code or name a domain concept, read `docs/agents/domain.m
 
 ### Review identity
 
-Before you approve, request changes, or comment on a PR on GitHub, read `docs/agents/review-identity.md`. Review actions run as `glenn-the-frog` through its wrapper, never with personal `gh`.
+Before you approve, request changes, comment on or merge a PR on GitHub, read `docs/agents/review-identity.md`. Review actions and merges run as `glenn-the-frog` through its wrapper, never with personal `gh`.
 
 <!-- superman:start -->
 ## Superman

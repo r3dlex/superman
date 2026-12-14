@@ -1,8 +1,8 @@
 # Agent merge: decisions record
 
-**Status:** proposed at Gate 1 on `spec/superman-v0-agent-merge`. André merges this PR himself (AM1). The rule it records takes effect when the PR is on `main`.
+**Date:** 2026-12-14. **Status:** decisions AM1 to AM4, not implementation. The spec-kind PR on `spec/superman-v0-agent-merge` records them and is André's to merge by hand (AM1); the rule takes effect when that PR is on `main`.
 
-This file records what André decided on 2026-12-14 about who presses merge, in his words, with the facts that were put to him. The rule is in [spec §9.3](spec.md), the rationale in [ADR 0001](../../docs/adr/0001-human-approval-on-head-sha.md), the operating steps in [`docs/agents/review-identity.md`](../../docs/agents/review-identity.md).
+This file records what André decided on 2026-12-14 about who presses merge and about the review identity's role, in his words, with the facts that were put to him. The rule is in [spec §9.3](spec.md), the rationale in [ADR 0001](../../docs/adr/0001-human-approval-on-head-sha.md), the operating steps in [`docs/agents/review-identity.md`](../../docs/agents/review-identity.md).
 
 ## The request
 
@@ -16,6 +16,10 @@ On 2026-12-13 an agent session brought a PR to an approved, green head and hande
 - `identity.approvers` holds `br4vesirrobin` and `glenn-the-frog`. No account named Grace is a collaborator on `r3dlex/superman` or configured on the machine.
 - `audit` flags a merge by the agent identity even after approval, and accepts an approver as merge actor (spec §9.2 condition 7).
 
+ADR 0004's clause reads in full: "A gate, rule, protected policy input or ticket `Kind:` changes only in a spec-kind (Gate 1) PR that André reviews." It was not put to André verbatim; the fact above leaves out "that André reviews".
+
+Further texts on `main` said the same and were not named to him: `README.md` ("The workflow forbids agent approval and merging"); `WORKFLOW.md` ("the merge itself stays the command André (or a delegated operator) runs by hand", the three flows' steps in which "**André** approves the exact head, runs `superman merge-ready <pr>` and merges", and "The human merges."); `GLOSSARY.md`'s Gate 1 and Gate 2 ("André's review and merge of a spec-kind PR"); spec §2 goal 1 ("André merges"), §5.4 ("**Every PR kind** needs André's approval."), §6.1's `ship` outline ("Never approve, never merge, never waive." and "André merges"), §7's diagram ("André reviews, approves, merges"), §9.3's App trade-off ("`merge-ready` prints the merge command for André") and §13's first kill criterion ("André merges without a passing `merge-ready`"); ADR 0005 ("`merge-ready` prints the merge command for André"); and the overlay skills `skills/ship/SKILL.md` and `skills/adr-rule/SKILL.md` ("Never approve, never merge").
+
 ## Decisions
 
 Each question was a dialog with the options listed below it. The answer column holds the label André selected, verbatim.
@@ -25,6 +29,7 @@ Each question was a dialog with the options listed below it. The answer column h
 | AM1 | "How do you want the merge authority changed?" | "Record it first (Recommended)" | This spec-kind PR records the rule. André merges it by hand. Until it is on `main`, agents keep handing him the merge command. |
 | AM2 | "Which identity presses merge when I do it?" | "glenn-the-frog (Recommended)" | The review identity is the merge actor. The same account approves and merges; the author stays the agent identity. |
 | AM3 | "Which PRs may I merge as glenn-the-frog under the new rule?" | "Every PR the App authored" | No exception by kind or by path. A PR that changes the approval and merge rules is covered. |
+| AM4 | "Spec §9.3 says the review identity glenn-the-frog is a `write` collaborator, but GitHub reports `admin` for it. An admin can change the `main` ruleset. PR #115 lets agents merge as glenn-the-frog. What should hold?" | "Record admin in the spec" | Spec §9.3 and `docs/agents/review-identity.md` say `admin` and name what the role allows. The role stays as it is. |
 
 **AM1, the options as shown.**
 
@@ -44,15 +49,30 @@ Each question was a dialog with the options listed below it. The answer column h
 - "Every PR the App authored": "No exception. A PR that changes the approval and merge rules could then merge with no human involved."
 - "Ticket PRs only": "Spec-kind PRs (Gate 1: specs, policy, protected paths) stay yours to merge, so #75 and the v0 amendment would still wait for you."
 
+**AM4, the options as shown.** It was asked in a later dialog on 2026-12-14, once the state of `main` was known; that dialog's other two questions concern other work and are not recorded here.
+
+- "Lower it to write (Recommended)": "You change the role in the repository's settings; I do not change collaborator roles. `write` is enough to approve and to merge under the ruleset, and it matches the spec."
+- "Record admin in the spec": "PR #115 changes §9.3 to say `admin` and names the consequence: whoever holds the token could change the ruleset."
+- "Leave it open": "PR #115 keeps listing it as an open point and nothing changes."
+
+**What the AM4 question did not name.** The question named the `main` ruleset and not the tag ruleset. The fact check that followed found that the tag ruleset (`tag-protection`, `repos/r3dlex/superman/rulesets/26121851`) covers every tag, blocks creating, updating and deleting them, and lists the admin role (`RepositoryRole` 5) as an `always` bypass actor. So the review identity can create, move or delete tags, including the `v*` tags that ADR 0006 reserves to André. The `main` ruleset (`main-protection`, 26119791) lists no bypass actor. Both were read on 2026-12-14, with `repos/r3dlex/superman/collaborators/glenn-the-frog/permission` reporting `admin`.
+
 **A stale reference in the questions.** Two option texts name PR #75 as a PR still to merge. It had merged on 2026-12-13; the session that asked had not yet read that. No answer depends on it.
 
 ## What the agent wrote and André did not
 
-- **The wording of the five conditions in spec §9.3.** AM3's question names them in one sentence. The spec spells out the review as Matt's `code-review` skill run in contexts that did not author the change, with every finding fixed or answered, and requires the approval's body to name the reviewed head.
+- **The wording of the conditions in spec §9.3.** AM3's question names them in one sentence. The spec spells out the review as Pocock's `code-review` skill run in contexts that did not author the change, with every finding fixed or answered, and an answer counting only when a reviewing context that did not author the change accepts it. The approval is submitted only after that review leaves no finding open, is bound to the reviewed head, and names in its body that head, each axis's result and each accepted answer.
 - **André's objection still blocks.** No answer says so. It follows from spec §9.2 condition 3, which `merge-ready` already checks for every approver, and AM3's conditions keep `merge-ready`.
-- **Sentences about approval that the decision of 2026-12-09 left unchanged.** ADR 0001 named `br4vesirrobin` as the only approver, and spec §13 measured "André's approval". Where a sentence this PR rewrites for the merge also named the approver, it now reads "an approver".
-- **A stale clause removed.** `WORKFLOW.md` said that André checks part of spec §9.2 by hand "until ticket 38 lands". Ticket 38 is `resolved` on `main`, and `merge-ready` reports that it checked conditions 1 to 6, the execution and runtime identities, the quality accounting and the mutation-audit consequences. The rewritten sentences no longer carry the clause.
+- **The review identity's fence.** No answer sets it. As the review identity an agent never dismisses a review, never resolves another reviewer's thread, never updates a PR's branch, never merges with `--admin`, and never changes settings, rulesets, collaborators or tags; André's `CHANGES_REQUESTED` stands until André changes it. With AM4 this fence is the only thing that holds back what the `admin` role allows.
+- **A wider kill criterion.** Spec §13's first kill criterion counted only merges without a passing `merge-ready`. It now also counts an agent's merge outside §9.3's agent-merge conditions. `audit` finds a merge actor that is not an approver and a missing exact-head approval; a skipped code review or a skipped `merge-ready` shows only in the PR's record.
+- **`ship` and the session that merges.** André's message addresses the session that authored the PR ("you should be able to merge the PRs as you go"). Spec §9.3 says that `ship` ends its acts as the agent identity at the hand-off, that the review loop that follows may run in the same session through reviewing contexts that did not author the change, and that `ship`'s "never approve, never merge" binds the acts taken as the agent identity.
+- **Sentences about approval and merge that the decisions left unchanged.** ADR 0001 named `br4vesirrobin` as the only approver, and spec §13 measured "André's approval". AM3 covers spec-kind, knowledge and wiki PRs, so the sentences that named André or a human as the one who reviews, approves or merges a PR kind now say "an approver", with a dated marker: in ADR 0004, ADR 0012, ADR 0016, `GLOSSARY.md`, `WORKFLOW.md`, `README.md` and the spec.
+- **A stale clause removed.** `WORKFLOW.md` said that André checks part of spec §9.2 by hand "until ticket 38 lands". Ticket 38 is `resolved` on `main`, and `merge-ready` reports that it checked conditions 1 to 6, the execution and runtime identities, the quality accounting and the mutation-audit consequences. `WORKFLOW.md` no longer carries the clause, and spec §9.2's build order notes that ticket 38 is resolved.
+
+## Follow-up
+
+- **`chore/skills-ship-handoff`.** A PR that rewrites the hand-off lines of `skills/ship/SKILL.md` (lines 62 to 63 and 71) so that they match spec §9.3. It also checks lines 9 and 52 of `skills/adr-rule/SKILL.md` ("Never approve, never merge"). `skills/**` is not a spec-kind path (spec §5.4), so this PR cannot change them. Until that PR merges, the overlay's hand-off text is read with spec §9.3, and the `adr-rule` lines are read like `ship`'s: they bind the acts taken as the agent identity.
 
 ## Open
 
-- **The review identity's role on the forge.** Spec §9.3 says `glenn-the-frog` is a `write` collaborator. On 2026-12-14 the forge reports `admin` for it (`repos/r3dlex/superman/collaborators/glenn-the-frog/permission`). The `main` ruleset lists no bypass actor, so an admin merges under the same rules, but an admin can change a ruleset. This PR leaves §9.3's `write` as it is. The role is André's to set: lower it to `write`, or record `admin` in §9.3.
+- **What does spec §13 measure once approvals come from two approvers?** Should its rubber-stamping trigger and review-effort metric count André's approvals apart from the review identity's? And since `merge-ready` receipts are local, is an agent's merge counted from the forge by its merge actor, `glenn-the-frog`? No decision asks for either; the question is André's.
