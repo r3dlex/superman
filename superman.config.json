@@ -220,6 +220,19 @@
     },
     "archgate": {
       "strict": true
+    },
+    "comments": {
+      "enabled": true,
+      "sources": {
+        "typescript": { "kind": "builtin" },
+        "javascript": { "kind": "builtin" },
+        "yaml": { "kind": "builtin" },
+        "json": { "kind": "builtin" },
+        "csharp": {
+          "status": "n/a",
+          "reason": "No CI leg provisions the .NET SDK that the C# comment source runs on (ticket 11's protected-path follow-up)"
+        }
+      }
     }
   },
   "affected": {
