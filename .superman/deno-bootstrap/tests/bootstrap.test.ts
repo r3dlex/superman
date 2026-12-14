@@ -711,7 +711,7 @@ test("the Deno quality gate rejects an invalid proposed baseline over an empty s
     {
       ".jscpd.json": readFileSync(join(repository, ".jscpd.json"), "utf8"),
       "stryker.config.json": readFileSync(join(repository, "stryker.config.json"), "utf8"),
-      "vitest.config.stryker.ts": readFileSync(join(repository, "vitest.config.stryker.ts"), "utf8"),
+      "vitest.config.stryker.ts": 'export { default } from "./vitest.config.ts";\n',
       "vitest.config.ts": "export default { test: { include: ['.superman/ci/critical/*.critical.test.ts'] } };\n",
     },
   );
@@ -741,7 +741,7 @@ const twinQualityBaseline = ".superman/deno-bootstrap/quality-baseline.json";
 const twinQualityInputs = {
   ".jscpd.json": readFileSync(join(repository, ".jscpd.json"), "utf8"),
   "stryker.config.json": readFileSync(join(repository, "stryker.config.json"), "utf8"),
-  "vitest.config.stryker.ts": readFileSync(join(repository, "vitest.config.stryker.ts"), "utf8"),
+  "vitest.config.stryker.ts": 'export { default } from "./vitest.config.ts";\n',
   "vitest.config.ts": "export default { test: { include: ['.superman/ci/critical/*.critical.test.ts'] } };\n",
 };
 
