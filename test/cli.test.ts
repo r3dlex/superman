@@ -398,6 +398,7 @@ test("gate stage flags are strictly scoped per stage and reject flag-like values
   // Valid stage-scoped invocations dispatch to runStageGate (never USAGE)
   for (const args of [
     ["gate", "pre-pr", "--mutation-lane", "fast"],
+    ["gate", "pre-pr", "--incremental"],
     ["gate", "pre-pr", "--affected"],
     ["gate", "ci", "--mutation-lane", "slow"],
     ["gate", "ci", "--affected"],
@@ -419,6 +420,7 @@ test("gate stage flags are strictly scoped per stage and reject flag-like values
   });
   for (const bad of [
     ["gate", "pre-pr", "--affected", "--affected"],
+    ["gate", "pre-pr", "--incremental", "--incremental"],
     ["gate", "ci", "--affected", "--affected"],
     ["gate", "pre-pr", "--broad-audit"],
     ["gate", "ci", "--broad-audit"],

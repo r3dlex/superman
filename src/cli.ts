@@ -210,7 +210,8 @@ function parseStageFlags(stage: GateStage, rest: readonly string[]): StageFlags 
       pendingFlag = undefined;
       continue;
     }
-    if (token === "--incremental" && parsed.incremental === undefined) {
+    if (token === "--incremental") {
+      if (parsed.incremental) return undefined;
       parsed.incremental = true;
       continue;
     }

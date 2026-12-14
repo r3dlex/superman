@@ -3390,4 +3390,21 @@ test("ticket 52: a local changed-line measurement passes --incremental to Stryke
   const refused = await executeStageG6(changedLineCtx(dir, host, { stage: "ci", incremental: true }));
   expect(refused.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
   expect(refused.result.reason).toContain("ci and nightly stages refuse");
+  const refusedNightly = await executeStageG6(
+    changedLineCtx(dir, host, {
+      stage: "nightly",
+      branch: "main",
+      broadAuditPolicy: { status: "deferred", until: "spec/superman-v0-broad-audit", reason: "deferred" },
+      incremental: true,
+    }),
+  );
+  expect(refusedNightly.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+
+  const plain = changedLineHost(dir, { selected: 1, whole: 1 }, () => ({
+    mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Killed", location: INSIDE_LINE_2 })] },
+  }));
+  const plainOutcome = await executeStageG6(changedLineCtx(dir, plain.host, { stage: "pre-pr" }));
+  expect(plainOutcome.result.status, plainOutcome.result.reason).toBe("pass");
+  const plainMeasured = plain.calls.filter((call) => !call.args.includes("--dryRunOnly"));
+  expect(plainMeasured[0].args).not.toContain("--incremental");
 });

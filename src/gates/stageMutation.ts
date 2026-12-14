@@ -1388,7 +1388,7 @@ async function measureAndConfirm(
   params: ScopeMeasurementParams,
   files: string[],
   selectors: string[],
-  incremental = false,
+  incremental?: boolean,
 ): Promise<{ ok: true; measurement: MutationMeasurement } | { ok: false; result: ReceiptResultInput }> {
   const res = await runSingleStrykerMeasurement(ctx, {
     snapshotDir: ctx.scanRoot,
