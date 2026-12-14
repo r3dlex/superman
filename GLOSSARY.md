@@ -11,7 +11,7 @@ A designated account authorized to review, approve the exact proposed head and m
 _Avoid_: owner, human-in-the-loop account
 
 **Review identity**:
-A separately held GitHub account whose token agents use for the review loop: approve, request changes and comment on PRs the agent identity authored. Whether its approvals satisfy the merge gate is an operator decision recorded in the spec (§9.3).
+A separately held GitHub account whose token agents use for the review loop: approve, request changes and comment on PRs the agent identity authored. Whether its approvals satisfy the merge gate, and whether agents may merge as it, are operator decisions recorded in the spec (§9.3).
 _Avoid_: bot account (ambiguous with the agent identity), reviewer bot
 
 **Agent identity**:
