@@ -1,6 +1,6 @@
 # Comment-policy decisions — to-spec input
 
-**Date:** 2026-12-12, with the `to-tickets` round on 2026-12-13 and a round on 2026-12-14. **Source:** André's request that superman's code carry "as little comments as possible moving forward", then `grill-with-docs` (`grilling` + `domain-modeling`) rounds answered in popups.
+**Date:** 2026-12-12, with the `to-tickets` round on 2026-12-13 and two rounds on 2026-12-14. **Source:** André's request that superman's code carry "as little comments as possible moving forward", then `grill-with-docs` (`grilling` + `domain-modeling`) rounds answered in popups.
 **Status:** decisions, not implementation. `spec.md` and the tickets carry them; this record keeps the questions and the answers as André chose them.
 
 ## The request
@@ -134,9 +134,66 @@ Ticket 14 was written by following `to-tickets` from its installed file (C20). I
 
 **A tracker correction that is no decision.** Ticket 07 named `spec/comment-policy-biome-pin` as its blocker. That branch's PR #85 was closed unmerged on 2026-12-14 as obsolete, because PR #91 from `spec/tool-pins-2026-12` had already put Biome 2.6.11 on `main`. A blocker that names a branch is satisfied only by a merged PR from that branch, so ticket 07 could never start. Its blocker now names `spec/tool-pins-2026-12` and its status is `ready-for-agent`, so ticket 07 is available to an agent when this correction merges.
 
+## Round 8 (burn-down, 2026-12-14)
+
+André's message, verbatim:
+
+> Ensure you are working on removing most comments, as recently specified. This should prevent issues caused by agents leaving comments as workarounds or test facilitators.
+>
+> Please review this and confirm you are focusing on comment removal overall. Arcade and the biome will now enforce this to ensure you are addressing the correct task.
+
+"Arcade" in the message is read as Archgate, and "the biome" as Biome.
+
+Facts put to him, measured on `main` at `eef1ea1e`:
+
+- `.superman/comment-baselines.json` records 5,350 prose comments in 277 files: test suites 2,395 in 90 files; `.superman/deno-bootstrap/` 1,720 in 38; the top level of `src/` 259 in 38; `src/gates/` 211 in 24; `.scratch/` 162 in 14; `src/affected/` 145 in 21; `.superman/ci/` 127 in 8; `.archgate/` 113 in 8; `.github/` 63 in 1; `src/release/` 58 in 15; `src/mergeReady/` 45 in 8; `src/templates/` 27 in 9; `src/commands/` 12 in 1; `test/fixtures/` 7 in 1; `src/hooks/` 6 in 1.
+- `.superman/ci/mutation-dispositions.json` holds 88 dispositions: `src/gates/` 49, `src/git.ts` 15, `src/diff.ts` 11, `src/commands/` 8, `src/forge.ts` 4, `src/glob.ts` 1.
+- G13 is built but not armed in this repository. Until it is, SUP-011 lets a file's count fall below its baseline, reported as information, and the baseline itself falls only in a spec-kind PR.
+
+C30's question said that `src/` holds 763 prose comments in 127 files. The baseline file lists 117 files under `src/`, which is what the counts above add up to. `main` moved to `a2ec162d` the same day (PR #108, ticket 11), which changes neither file nor any file a disposition binds.
+
+| # | Question | André's answer | Effect |
+|---|---|---|---|
+| C30 | How is round 1 of the burn-down, `src/`, cut, when the spec wants each area's glossary terms and ADRs merged before its prose comments go? | "Tracer slice, then the rest (Recommended)", with the preview below | A tracer slice, `src/mergeReady/`, `src/release/` and `src/hooks/`, goes end to end first: its harvest PR `spec/comment-policy-burn-src-1`, then ticket 15. Then one harvest PR for the rest of `src/`, `spec/comment-policy-burn-src-2`, and tickets 16 to 20 in parallel, each blocked by 15 and that PR. After tickets 18 to 20, spec-kind PRs refresh the reopened dispositions. `test/` and the protected paths follow in later rounds. Not chosen: "One harvest PR per slice", "All of src/ at once". |
+| C31 | When is G13 armed in this repository? | "In parallel (Recommended)" | Removal starts under SUP-011. `spec/comment-policy-g13-arm` is prepared alongside: it declares G13 here, records the counts as they then are, and removes the count rule (C26). A ticket PR merged before it leaves the baseline file unchanged, and a spec-kind PR lowers its baselines afterwards; a ticket PR merged after it lowers its own. Not chosen: "Arm first", "After round 1". |
+
+The preview André selected with C30, verbatim:
+
+```
+Slice 1 (tracer)   src/mergeReady, src/release, src/hooks
+                   109 comments, 24 files, no mutation dispositions
+  harvest PR  -> glossary terms, why ADRs, workaround ADRs
+  ticket 15   -> comments removed, names and tests carry the meaning
+
+Then one harvest PR for the rest of src/, and:
+  ticket 16   src/affected                 145 comments, 21 files
+  ticket 17   src/templates + src top level
+              without git/diff/forge/glob  ~250 comments
+  ticket 18   src/git.ts, diff.ts, forge.ts, glob.ts
+              reopens 31 mutation dispositions
+  ticket 19   src/gates, first half
+  ticket 20   src/gates, second half + src/commands
+              tickets 19 and 20 reopen 57 dispositions
+
+After 18 to 20: spec-kind PRs refresh the reopened dispositions.
+Later rounds: test/, then .archgate, .superman/ci, workflows.
+```
+
+Tickets 15 to 20 were written by following `to-tickets` from its installed file (C20); its quiz step is C30. Their Kind is `refactor`, as *Per area* in the spec already names burn-down tickets.
+
+**Where the tickets differ from the preview André approved.** Measured at `a2ec162d`:
+
+- Ticket 17 holds 256 prose comments in 43 files; the preview said about 250. It lists one disposition, which the preview did not show: a disposition of `src/commands/init.ts` also binds the bytes of `src/canonicalJson.ts`, `src/receipt.ts`, `src/templates/config.ts`, `src/templates/lock.ts` and `src/templates/runtime.ts`.
+- Ticket 18 lists 33 dispositions, not 31: two dispositions of `src/gates/protectedFields.ts` also bind the bytes of `src/git.ts`.
+- The preview left the split of `src/gates/` to the tickets. The agent split it by count and by topic: 107 prose comments in nine mutation and quality files for ticket 19, 104 in fifteen gate runner, policy and replay files for ticket 20. Every disposition of `src/gates/` belongs to a file of ticket 20, so ticket 20 lists all 57 of the preview's figure, and ticket 19 lists none and needs no refresh.
+- 65 of the 88 dispositions were already reopened: every one of `src/gates/`, `src/commands/` and `src/forge.ts`, and four of `src/git.ts` through the bytes of `.superman/ci/bootstrap.json`. Only ticket 18 reopens dispositions that still match their bytes, 23 of them.
+- A PR that changes the dispositions file may leave no disposition with a stale assumption (`src/gates/gateRunner.ts:600`, `src/gates/inventories.ts:453`), so each refresh rebinds every disposition then reopened, not only one ticket's. Whether one spec-kind PR refreshes them after tickets 17, 18 and 20 have merged, or one follows each ticket, is open.
+- The tickets measure each removal against a harvest record, `.scratch/comment-policy/harvest/src-1.md` and `src-2.md`, that the harvest PR writes. The record is the agent's addition (spec *Choices for review*).
+
 ## Open
 
 - The choices the spec makes that are the agent's and not André's, listed under *Choices for review* in the spec's Further Notes, the wording and position of the `AGENTS.md` line (C11) among them.
+- Whether the dispositions that tickets 17, 18 and 20 reopen are refreshed by one spec-kind PR after the three have merged, or by one after each (Round 8).
 
 ## Spec-kind amendment: Rust comment source (2026-12-14)
 

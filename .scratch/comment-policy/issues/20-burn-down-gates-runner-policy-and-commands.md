@@ -1,0 +1,91 @@
+# 20: The other files of `src/gates/` and `src/commands/` carry no prose comment
+
+**What to build:** An agent reading `src/commands/` or the gate runner, policy and replay files of `src/gates/` finds no prose comment. Each prose comment's meaning is where the harvest record of `spec/comment-policy-burn-src-2` sends it: a name or a type, a test of one behavior, a `GLOSSARY.md` term, a why ADR or a workaround ADR. A prose comment that only restated the code is gone. Behavior does not change. This is the second half of `src/gates/`; ticket 19 holds the first, and no file is in both. It starts once the tracer slice, ticket 15, has merged (spec *Burn-down*; C30, C31; stories 43, 45, 46 and 47).
+
+**Blocked by:** 15, spec/comment-policy-burn-src-2
+
+**Status:** blocked
+
+**Kind:** refactor
+
+**Protected-path follow-up:** If this ticket merges while its base does not declare G13 for this repository, a spec-kind baseline PR removes the entries of its 16 files from `.superman/comment-baselines.json` after it, unless `spec/comment-policy-g13-arm` merges first, because that PR records every count as it then is (C31); once G13 is declared here, the ticket PR removes them itself. A spec-kind PR refreshes the 57 dispositions below after this ticket merges. A PR that changes `.superman/ci/mutation-dispositions.json` may leave no disposition with a stale assumption (`src/gates/gateRunner.ts`, `src/gates/inventories.ts`), so that PR rebinds every disposition stale at its head, not only these.
+
+**Files:** `src/commands/init.ts` and fifteen files of `src/gates/`. At `a2ec162d` `.superman/comment-baselines.json` records 116 prose comments in them: `src/commands/init.ts` 12, and 104 of `src/gates/`'s 211 in `gateScopes.ts` 16, `effectiveConfig.ts` 13, `directGates.ts` 11, `executionProfiles.ts` 10, `traceability.ts` 8, `gateRunner.ts` 7, `preCommit.ts` 7, `protectedFields.ts` 7, `ciAccounting.ts` 5, `scope.ts` 5, `pathPolicy.ts` 4, `replay.ts` 4, `toolAssets.ts` 3, `inventories.ts` 2, `ratchetPolicy.ts` 2. The other files of `src/gates/` that the baseline file lists are ticket 19's; the files it does not list hold no prose comment.
+
+- [ ] The sixteen files measure 0 prose comments on the head.
+- [ ] Each removed prose comment's meaning is where `.scratch/comment-policy/harvest/src-2.md` sends it, or that record says the prose comment restated the code.
+- [ ] An example in a removed documentation comment, a fenced code block or an `@example` tag, is an ordinary test in the same PR (story 47). At `a2ec162d` these files hold none.
+- [ ] Behavior is unchanged: G9's refactor replay passes the full suite at every commit, G6 passes, no test case is deleted, and no assertion is removed or loosened.
+- [ ] No prose comment is added anywhere: every file the PR changes measures at most as many prose comments on the head as on the base.
+- [ ] A file the PR renames carries no prose comment at its new path, and `pnpm exec archgate check --strict` passes, the workaround ADR check included.
+- [ ] Baselines follow the base the PR is tested against (C31). If that base does not declare G13 for this repository, the PR leaves `.superman/comment-baselines.json` unchanged and SUP-011 reports `fell to 0` for each of the 16 files. If it declares G13, the PR removes the 16 entries and G13 passes.
+- [ ] The PR reopens no mutation disposition beyond the 57 listed below: no file it changes outside this ticket's files is one that a disposition binds.
+- [ ] The PR adds or modifies no line that holds a mutant one of the dispositions below covers. Such a mutant on a changed line enters G6's pull-request selection, where it survives or times out as its disposition records, and blocks the PR until a reviewed disposition resolves it (v0 spec §5.3), which a ticket PR cannot add.
+
+**Mutation dispositions:** 57 (story 46), every disposition that belongs to these files: `src/gates/effectiveConfig.ts` 44, five of them also bound to `.superman/ci/bootstrap.json` and `.superman/ci/tool-assets.json`; `src/commands/init.ts` 8, one of them also bound to five of ticket 17's files; `src/gates/protectedFields.ts` 4, two of them also bound to `src/git.ts`; `src/gates/scope.ts` 1. Each was already reopened at `a2ec162d` by the bytes of the file it belongs to, so this ticket reopens none that was valid there. On the base this command prints all 57:
+
+```sh
+jq -r '.dispositions[] | select(any(.assumptions[]; .path | test("^src/(gates|commands)/") and (IN("src/gates/broadAudit.ts", "src/gates/coverage.ts", "src/gates/jscpd.ts", "src/gates/mutation.ts", "src/gates/mutationScope.ts", "src/gates/qualityPolicy.ts", "src/gates/qualityRecord.ts", "src/gates/stageMutation.ts", "src/gates/stageQuality.ts") | not))) | .file + " " + (.identity | tojson)' .superman/ci/mutation-dispositions.json
+```
+
+```text
+src/commands/init.ts "BlockStatement:function:ccc29fb9577d7a4f48b1566330bc543c3012262b7154dc076ea0eb2e80c538ff+542:{\n    return false;\n  }->{}"
+src/commands/init.ts "BlockStatement:function:ccf30da894c0637994cb7ba92aa3cabc64dca0dd76f27aa4a41162ac490aa934+107:{\n    return undefined;\n  }->{}"
+src/commands/init.ts "ConditionalExpression:function:92d29f76e49ab46ba7bcc006caeba10a1a07b9d5ff8cd06d81e3d67bc09f6e3c+116:existing === undefined->false"
+src/commands/init.ts "ConditionalExpression:function:caf52c764450c5e9d0fd77605d24c1bed37dbcdcd8643411ce82cd6fa3e403b2+104:isRecord(value) && Object.hasOwn(value, \"gates\")->true"
+src/commands/init.ts "ConditionalExpression:function:ccc29fb9577d7a4f48b1566330bc543c3012262b7154dc076ea0eb2e80c538ff+101:existing === undefined->false"
+src/commands/init.ts "ConditionalExpression:function:ccc29fb9577d7a4f48b1566330bc543c3012262b7154dc076ea0eb2e80c538ff+362:!isRecord(left)->false"
+src/commands/init.ts "LogicalOperator:function:caf52c764450c5e9d0fd77605d24c1bed37dbcdcd8643411ce82cd6fa3e403b2+104:isRecord(value) && Object.hasOwn(value, \"gates\")->isRecord(value) || Object.hasOwn(value, \"gates\")"
+src/commands/init.ts "UpdateOperator:function:e87beffd7c6a6bdfdf531593ef2cac8ebec112490c94ac431b48c81530477af1+161:index++->index--"
+src/gates/effectiveConfig.ts "ArithmeticOperator:function:13d994b25961a5e36e7dd1e148496dc2350c56d8cce85d6fe9eb7c2e4497f7df+176:index + 1->index - 1"
+src/gates/effectiveConfig.ts "ArithmeticOperator:function:13d994b25961a5e36e7dd1e148496dc2350c56d8cce85d6fe9eb7c2e4497f7df+239:index + 1->index - 1"
+src/gates/effectiveConfig.ts "ArithmeticOperator:function:7c6356de32bea3aaa9379bff38351236f18d03275782f98502906d6f5567f2ca+329:index + 1->index - 1"
+src/gates/effectiveConfig.ts "ArithmeticOperator:function:eae109f0ae80580dc5c5a5f2532bf5ffe3cdaf6771ea7b1c03ac2196f90ee01f+200:index + 1->index - 1"
+src/gates/effectiveConfig.ts "ArithmeticOperator:function:eae109f0ae80580dc5c5a5f2532bf5ffe3cdaf6771ea7b1c03ac2196f90ee01f+270:index + 1->index - 1"
+src/gates/effectiveConfig.ts "AssignmentOperator:function:2947e154ef8f74b91f068fd0890103eeaed848c6a5262441a843076a391be3a2+141:index += 1->index -= 1"
+src/gates/effectiveConfig.ts "AssignmentOperator:function:2947e154ef8f74b91f068fd0890103eeaed848c6a5262441a843076a391be3a2+239:index += 1->index -= 1"
+src/gates/effectiveConfig.ts "AssignmentOperator:function:7c6356de32bea3aaa9379bff38351236f18d03275782f98502906d6f5567f2ca+177:index += 1->index -= 1"
+src/gates/effectiveConfig.ts "AssignmentOperator:function:7c6356de32bea3aaa9379bff38351236f18d03275782f98502906d6f5567f2ca+355:index += 1->index -= 1"
+src/gates/effectiveConfig.ts "AssignmentOperator:function:ba0616315cb0ea36e23c9505a3ba3d4cc46ec6bde8bc340ad8cb93a730ce9cb1+1166:index += 1->index -= 1"
+src/gates/effectiveConfig.ts "BlockStatement:function:eae109f0ae80580dc5c5a5f2532bf5ffe3cdaf6771ea7b1c03ac2196f90ee01f+1249:{\n    return undefined;\n  }->{}"
+src/gates/effectiveConfig.ts "CallExpression:function:b4dd1aa6a24d3f588d7b479870af255ff49072dd37ee47d170b022d641a8a750+667:visited.add(visitKey);->;"
+src/gates/effectiveConfig.ts "ConditionalExpression:function:313bb9f63dfc5e4a143f7d829779fd3504f475cc87f1e1e180633ff2858f5fcb+171:item !== \"//\"->true"
+src/gates/effectiveConfig.ts "ConditionalExpression:function:313bb9f63dfc5e4a143f7d829779fd3504f475cc87f1e1e180633ff2858f5fcb+320:typeof ref === \"object\"->true"
+src/gates/effectiveConfig.ts "ConditionalExpression:function:313bb9f63dfc5e4a143f7d829779fd3504f475cc87f1e1e180633ff2858f5fcb+803:typeof vitest === \"object\"->true"
+src/gates/effectiveConfig.ts "ConditionalExpression:function:7631b785aad6befd016dd93fc39add181b6c3b2ad1bbefdd76a45053becdf8d4+89:left > right->false"
+src/gates/effectiveConfig.ts "ConditionalExpression:function:7631b785aad6befd016dd93fc39add181b6c3b2ad1bbefdd76a45053becdf8d4+89:left > right->true"
+src/gates/effectiveConfig.ts "ConditionalExpression:function:7c6356de32bea3aaa9379bff38351236f18d03275782f98502906d6f5567f2ca+580:value->true"
+src/gates/effectiveConfig.ts "ConditionalExpression:function:7c6356de32bea3aaa9379bff38351236f18d03275782f98502906d6f5567f2ca+713:value->true"
+src/gates/effectiveConfig.ts "ConditionalExpression:function:8bdd1fb53d2dc77a112a45fe99241dfea123ca1aa1f5ff47897574e1cdf68a80+399:/\\.cjs$/iu.test(relative)->true"
+src/gates/effectiveConfig.ts "ConditionalExpression:function:aed5a6aa861ed4769ebe3e4756ff81eeb9ef06fb824263efffa6bc21c2a877da+489:specifier->true"
+src/gates/effectiveConfig.ts "ConditionalExpression:function:b4dd1aa6a24d3f588d7b479870af255ff49072dd37ee47d170b022d641a8a750+632:visited.has(visitKey)->false"
+src/gates/effectiveConfig.ts "ConditionalExpression:function:ba0616315cb0ea36e23c9505a3ba3d4cc46ec6bde8bc340ad8cb93a730ce9cb1+1604:!errors.has(error.file)->true"
+src/gates/effectiveConfig.ts "ConditionalExpression:function:d082efac9ad0698967b967549f4c9b245ad3448f80766f0850449b47f1503793+1398:value->true"
+src/gates/effectiveConfig.ts "ConditionalExpression:function:d082efac9ad0698967b967549f4c9b245ad3448f80766f0850449b47f1503793+655:blockIndent !== undefined->true"
+src/gates/effectiveConfig.ts "ConditionalExpression:function:d082efac9ad0698967b967549f4c9b245ad3448f80766f0850449b47f1503793+832:value->true"
+src/gates/effectiveConfig.ts "ConditionalExpression:function:de06ec0305dd9f6af928b4b53c19e7227c3e4e915131ecbd8b4de45097878042+500:/^\\.superman\\/deno\\.json$/iu.test(normalized)->false"
+src/gates/effectiveConfig.ts "ConditionalExpression:function:eae109f0ae80580dc5c5a5f2532bf5ffe3cdaf6771ea7b1c03ac2196f90ee01f+847:end < 0->false"
+src/gates/effectiveConfig.ts "EqualityOperator:function:13d994b25961a5e36e7dd1e148496dc2350c56d8cce85d6fe9eb7c2e4497f7df+138:index < text.length->index <= text.length"
+src/gates/effectiveConfig.ts "EqualityOperator:function:13d994b25961a5e36e7dd1e148496dc2350c56d8cce85d6fe9eb7c2e4497f7df+647:newline < 0->newline <= 0"
+src/gates/effectiveConfig.ts "EqualityOperator:function:13d994b25961a5e36e7dd1e148496dc2350c56d8cce85d6fe9eb7c2e4497f7df+817:end < 0->end <= 0"
+src/gates/effectiveConfig.ts "EqualityOperator:function:2947e154ef8f74b91f068fd0890103eeaed848c6a5262441a843076a391be3a2+121:index < raw.length->index <= raw.length"
+src/gates/effectiveConfig.ts "EqualityOperator:function:2947e154ef8f74b91f068fd0890103eeaed848c6a5262441a843076a391be3a2+121:index < raw.length->index >= raw.length"
+src/gates/effectiveConfig.ts "EqualityOperator:function:7631b785aad6befd016dd93fc39add181b6c3b2ad1bbefdd76a45053becdf8d4+69:left < right->left <= right"
+src/gates/effectiveConfig.ts "EqualityOperator:function:7631b785aad6befd016dd93fc39add181b6c3b2ad1bbefdd76a45053becdf8d4+89:left > right->left <= right"
+src/gates/effectiveConfig.ts "EqualityOperator:function:7631b785aad6befd016dd93fc39add181b6c3b2ad1bbefdd76a45053becdf8d4+89:left > right->left >= right"
+src/gates/effectiveConfig.ts "EqualityOperator:function:ba0616315cb0ea36e23c9505a3ba3d4cc46ec6bde8bc340ad8cb93a730ce9cb1+1143:index < merged.length->index <= merged.length"
+src/gates/effectiveConfig.ts "EqualityOperator:function:d082efac9ad0698967b967549f4c9b245ad3448f80766f0850449b47f1503793+1234:close >= 0->close > 0"
+src/gates/effectiveConfig.ts "EqualityOperator:function:eae109f0ae80580dc5c5a5f2532bf5ffe3cdaf6771ea7b1c03ac2196f90ee01f+700:newline < 0->newline <= 0"
+src/gates/effectiveConfig.ts "EqualityOperator:function:eae109f0ae80580dc5c5a5f2532bf5ffe3cdaf6771ea7b1c03ac2196f90ee01f+847:end < 0->end <= 0"
+src/gates/effectiveConfig.ts "LogicalOperator:function:7c6356de32bea3aaa9379bff38351236f18d03275782f98502906d6f5567f2ca+321:content[index + 1] ?? \"\"->content[index + 1] && \"\""
+src/gates/effectiveConfig.ts "Regex:function:8bdd1fb53d2dc77a112a45fe99241dfea123ca1aa1f5ff47897574e1cdf68a80+399:/\\.cjs$/iu->/\\.cjs/iu"
+src/gates/effectiveConfig.ts "Regex:function:de06ec0305dd9f6af928b4b53c19e7227c3e4e915131ecbd8b4de45097878042+500:/^\\.superman\\/deno\\.json$/iu->/\\.superman\\/deno\\.json$/iu"
+src/gates/effectiveConfig.ts "Regex:statement:9781a7f4c409d4dce7ae719b5d8bef4e997cd3b4c1a538da3f33cef4a1aaae35+20:/(?:^|[;\\r\\n\\u2028\\u2029}])\\s*(?:import\\s+(?:[^;]*?\\sfrom\\s*)?|export\\s+[^;]*?\\sfrom\\s*)[\"']([^\"']+)[\"']|\\b(?:require|import)\\s*\\(\\s*[\"']([^\"']+)[\"']\\s*\\)/gu->/(?:^|[;\\r\\n\\u2028\\u2029}])\\s*(?:import\\s+(?:[^;]*?\\sfrom\\s*)?|export\\s[^;]*?\\sfrom\\s*)[\"']([^\"']+)[\"']|\\b(?:require|import)\\s*\\(\\s*[\"']([^\"']+)[\"']\\s*\\)/gu"
+src/gates/protectedFields.ts "ConditionalExpression:function:954de12fa35af41543e27a10b64e4fe66e0aff8b36f0c56dee2656f35e7e3a0e+1456:after.state === \"object\"->true"
+src/gates/protectedFields.ts "ConditionalExpression:function:954de12fa35af41543e27a10b64e4fe66e0aff8b36f0c56dee2656f35e7e3a0e+2169:before.state === \"object\"->true"
+src/gates/protectedFields.ts "Regex:statement:d2e0c97c365734186b6c2f783ab4e92c79b5bbefbe6ce6c23a0d46767a99f7ad+21:/^100(?:644|755)$/u->/100(?:644|755)$/u"
+src/gates/protectedFields.ts "Regex:statement:d2e0c97c365734186b6c2f783ab4e92c79b5bbefbe6ce6c23a0d46767a99f7ad+21:/^100(?:644|755)$/u->/^100(?:644|755)/u"
+src/gates/scope.ts "OptionalChaining:function:2a608b3aa3c39bfe7e11da2eef754811e4e9f11aeff61f76d214b9a2b909659b+446:config.gates.testRelated?.length->config.gates.testRelated.length"
+```
+
+Start with `src/gates/effectiveConfig.ts`, 13 prose comments and 44 of the 57 dispositions.
