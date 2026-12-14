@@ -101,7 +101,7 @@ Actors: **André** (the approver), **the agent** (an AI coding agent working as 
 
 35. As a pilot repo maintainer, I want G13 to cover every language my repository holds, so that the policy does not stop at TypeScript.
 36. As a pilot repo maintainer, I want a language with neither a declared comment source nor a declared `n/a` to fail, so that an undeclared scope is not an empty one.
-37. As André, I want Elixir, Python, C#, Rust and Haskell comments read by each language's own tokenizer, so that superman maintains no lexer for a language it does not already read.
+37. As André, I want Elixir, Python, C# and Haskell comments read by each language's own tokenizer and Rust comments read by a recorded script implementing rustc's token rules, so that superman maintains no lexer for a language it does not already read beyond the verified Rust exception.
 38. As André, I want a missing toolchain to fail G13 as a missing tool, so that an unavailable tokenizer is never a pass.
 39. As André, I want every G13 run to prove that each external comment source still reports a known set of comments, so that a source or an output format that a pin bump changed cannot pass the gate.
 40. As a pilot repo maintainer, I want a Biome plugin to mark each comment in my editor as I type, so that I do not wait for a gate.
@@ -159,7 +159,7 @@ Actors: **André** (the approver), **the agent** (an AI coding agent working as 
 | Elixir | The compiler's parser with comments | Elixir 1.13 or later |
 | Python | The standard library tokenizer | |
 | C# | Roslyn syntax trivia | |
-| Rust | The compiler's lexer | **VERIFY** that it is usable outside the compiler |
+| Rust | A recorded script implementing rustc's token rules, guarded on `rustc` on PATH | Verified in ticket 12 on rustc 1.100.1: `rustc_lexer` is not usable outside the compiler, `-Zunpretty` has no token mode and reflows source; the script is cross-checked against rustc's comment stream and records rustc 1.100.1 |
 | Haskell | The GHC parser's comments | |
 
 - **superman's own scanner for TypeScript and JavaScript.** It reads comment tokens with string, template, regular-expression and JSX state, and source it cannot reconcile fails G13, as it is a rule error for the Archgate rule. The Archgate rule's scanner cannot serve G13, because it validates through the Archgate engine's syntax tree. Since `8fe3157` the import-graph provider holds a lexer without dependencies that skips comments, strings, templates and regular-expression literals and reports source it cannot lex; whether G13's scanner extends it is ticket 02's decision. The rule fixtures of *Testing Decisions* run against G13's scanner too.
@@ -239,6 +239,7 @@ Actors: **André** (the approver), **the agent** (an AI coding agent working as 
 | `spec/superman-v0-comment-gate` | The v0 spec's gate table and ratchet rules, the glossary's Gate entry and ADR 0004's amendment | Ticket 01 |
 | `spec/comment-policy-biome-pin` | The Biome pin, to a release that lets a plugin read comments | Ticket 07 |
 | `spec/comment-policy-g13-arm` | G13's declaration for this repository, and the decision whether the count rule retires | Nothing; it follows tickets 01 to 06 |
+| `spec/comment-policy-rust-source` | The Rust comment source's recorded token-rule script, replacing the compiler's lexer after ticket 12 verified it unusable outside rustc | Nothing; it unblocks ticket 12 |
 
 | Stories | Delivered by |
 |---|---|
