@@ -753,3 +753,111 @@ describe("commentBaselines strict JSON parser, glob rules, and suppression guard
     ).toThrow("would admit an inline suppression");
   });
 });
+
+describe("validateCommentBaselineChange", () => {
+  type BaselineChange = {
+    beforeText: string | undefined;
+    afterText: string | undefined;
+    prKind: "spec" | "ticket";
+    renamedPaths: Map<string, string>;
+  };
+
+  async function validate(change: BaselineChange): Promise<{ ok: boolean; errors: string[] }> {
+    const { validateCommentBaselineChange } = await import("../src/gates/commentBaselines.ts");
+    expect(validateCommentBaselineChange).toBeTypeOf("function");
+    return validateCommentBaselineChange(change);
+  }
+
+  test("accepts an unchanged ticket baseline as ok", async () => {
+    const text = baseline({ counts: { "src/app.ts": 2 } });
+    expect(await validate({ beforeText: text, afterText: text, prKind: "ticket", renamedPaths: new Map() })).toEqual({
+      ok: true,
+      errors: [],
+    });
+  });
+
+  test("accepts a spec-kind deletion of the baseline file as ok", async () => {
+    expect(
+      await validate({ beforeText: baseline(), afterText: undefined, prKind: "spec", renamedPaths: new Map() }),
+    ).toEqual({ ok: true, errors: [] });
+  });
+
+  test("accepts no baseline on either side as ok for a ticket", async () => {
+    expect(
+      await validate({ beforeText: undefined, afterText: undefined, prKind: "ticket", renamedPaths: new Map() }),
+    ).toEqual({ ok: true, errors: [] });
+  });
+
+  test("refuses a ticket deletion of the baseline file as not ok, naming the change", async () => {
+    const res = await validate({
+      beforeText: baseline(),
+      afterText: undefined,
+      prKind: "ticket",
+      renamedPaths: new Map(),
+    });
+    expect(res.ok).toBe(false);
+    expect(res.errors[0]).toContain("deleted");
+  });
+
+  test("refuses a malformed base or proposed baseline as not ok", async () => {
+    const badBase = await validate({ beforeText: "{", afterText: baseline(), prKind: "spec", renamedPaths: new Map() });
+    expect(badBase.ok).toBe(false);
+    expect(badBase.errors[0]).toContain("Base comment baseline invalid");
+    const badAfter = await validate({
+      beforeText: baseline(),
+      afterText: "{",
+      prKind: "spec",
+      renamedPaths: new Map(),
+    });
+    expect(badAfter.ok).toBe(false);
+    expect(badAfter.errors[0]).toContain("Proposed comment baseline invalid");
+  });
+
+  test("refuses a ticket creation of the baseline file as not ok", async () => {
+    const res = await validate({
+      beforeText: undefined,
+      afterText: baseline(),
+      prKind: "ticket",
+      renamedPaths: new Map(),
+    });
+    expect(res.ok).toBe(false);
+    expect(res.errors[0]).toContain("added");
+  });
+
+  test("reports a moved baseline as ok when its count holds and not ok when a copy keeps the old path", async () => {
+    const renamedPaths = new Map([["src/old.ts", "src/new.ts"]]);
+    const moved = await validate({
+      beforeText: baseline({ counts: { "src/old.ts": 2 } }),
+      afterText: baseline({ counts: { "src/new.ts": 2 } }),
+      prKind: "ticket",
+      renamedPaths,
+    });
+    expect(moved).toEqual({ ok: true, errors: [] });
+    const copied = await validate({
+      beforeText: baseline({ counts: { "src/old.ts": 2 } }),
+      afterText: baseline({ counts: { "src/old.ts": 2, "src/new.ts": 2 } }),
+      prKind: "ticket",
+      renamedPaths,
+    });
+    expect(copied.ok).toBe(false);
+    expect(copied.errors[0]).toContain('"src/new.ts"');
+  });
+
+  test("reports a spec-kind add without a decision as not ok and with one as ok", async () => {
+    const uncited = await validate({
+      beforeText: baseline(),
+      afterText: baseline({ counts: { "src/app.ts": 1 } }),
+      prKind: "spec",
+      renamedPaths: new Map(),
+    });
+    expect(uncited.ok).toBe(false);
+    expect(uncited.errors[0]).toContain("decision citation");
+    const cited = await validate({
+      beforeText: baseline(),
+      afterText: baseline({ decision: "ADR-0021#1", counts: { "src/app.ts": 1 } }),
+      prKind: "spec",
+      renamedPaths: new Map(),
+    });
+    expect(cited).toEqual({ ok: true, errors: [] });
+  });
+});

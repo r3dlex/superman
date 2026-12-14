@@ -19,6 +19,19 @@ afterEach(() => {
 type FileSpec = { text: string; mode?: string };
 type FileInput = string | FileSpec;
 
+const COMMENT_BASELINE = ".superman/comment-baselines.json";
+const REFERENCE_DIRECTIVE = {
+  language: "typescript",
+  pattern: "^///\\s*<reference",
+  position: "top",
+  allowTrailingText: false,
+  reason: "Archgate rule file type reference",
+};
+
+function commentBaseline(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({ version: 1, exclude: [], directives: [], counts: {}, ...overrides });
+}
+
 const DEFAULT_BASE_FILES: Record<string, string> = {
   ".scratch/demo/spec.md": "# Demo Spec\n",
   ".scratch/demo/issues/01-task.md": "# 01: Task\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
@@ -34,6 +47,35 @@ const DEFAULT_BASE_FILES: Record<string, string> = {
 
 function toFileSpec(value: FileInput): FileSpec {
   return typeof value === "string" ? { text: value } : value;
+}
+
+function buildNameStatusZ(baseTree: Record<string, FileSpec>, candTree: Record<string, FileSpec>): string {
+  const removed = Object.keys(baseTree)
+    .filter((file) => candTree[file] === undefined)
+    .sort();
+  const added = Object.keys(candTree)
+    .filter((file) => baseTree[file] === undefined)
+    .sort();
+  const renamed = new Set<string>();
+  const records: string[] = [];
+  for (const from of removed) {
+    const to = added.find((candidate) => !renamed.has(candidate) && candTree[candidate].text === baseTree[from].text);
+    if (to === undefined) continue;
+    renamed.add(from);
+    renamed.add(to);
+    records.push(`R100\0${from}\0${to}`);
+  }
+  for (const file of [...new Set([...Object.keys(baseTree), ...Object.keys(candTree)])].sort()) {
+    if (renamed.has(file)) continue;
+    const before = baseTree[file];
+    const after = candTree[file];
+    if (before === undefined) records.push(`A\0${file}`);
+    else if (after === undefined) records.push(`D\0${file}`);
+    else if (before.text !== after.text || (before.mode ?? "100644") !== (after.mode ?? "100644")) {
+      records.push(`M\0${file}`);
+    }
+  }
+  return records.length ? `${records.join("\0")}\0` : "";
 }
 
 function buildUnifiedZeroDiff(before: string | undefined, after: string | undefined): string {
@@ -63,6 +105,7 @@ function createVirtualPolicyRepo(baseOverrides: Record<string, FileInput> = {}) 
       baseTreeReply?: Reply;
       candTreeReply?: Reply;
       diffNameReply?: Reply;
+      diffRenameReply?: Reply;
       diffFileReply?: Reply;
     } = {},
   ) {
@@ -130,6 +173,10 @@ function createVirtualPolicyRepo(baseOverrides: Record<string, FileInput> = {}) 
       [
         ({ args }) => args[0] === "diff" && args[1] === "--name-only",
         () => overrides.diffNameReply ?? { stdout: changed.length ? `${changed.join("\0")}\0` : "" },
+      ],
+      [
+        ({ args }) => args[0] === "diff" && args[1] === "--name-status",
+        () => overrides.diffRenameReply ?? { stdout: buildNameStatusZ(baseTree, candTree) },
       ],
       [
         ({ args }) => args[0] === "diff" && args[1] === "-U0",
@@ -619,6 +666,23 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     ).toBe(true);
   });
 
+  test("refuses a ticket PR that raises a comment baseline, naming the file and the raise", async () => {
+    const baseline = (counts: Record<string, number>) =>
+      JSON.stringify({ version: 1, exclude: [], directives: [], counts });
+    const repo = createVirtualPolicyRepo({
+      ".superman/comment-baselines.json": baseline({ "src/legacy.ts": 2 }),
+    });
+    const raised = await repo.evaluate(
+      "ticket/demo-01",
+      { ".superman/comment-baselines.json": baseline({ "src/legacy.ts": 3 }) },
+      { ticketKind: "behavior" },
+    );
+    expect(raised.status).toBe("fail");
+    const refusal = raised.findings.find((f: PathPolicyFinding) => f.file === ".superman/comment-baselines.json");
+    expect(refusal?.message).toMatch(/src\/legacy\.ts/u);
+    expect(refusal?.message).toMatch(/raised 2 -> 3/u);
+  });
+
   test("enforces base-declared Kind: knowledge strictly (wiki/candidates/Status-only; refuses code, tests, ratchet, package.json, self-reclassification)", async () => {
     const repo = createVirtualPolicyRepo({
       ".scratch/demo/issues/01-task.md": "# 01: Docs\n\n**Status:** ready-for-agent\n\n**Kind:** knowledge\n",
@@ -875,5 +939,427 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     });
     expect(live.status, JSON.stringify(live.findings)).toBe("n/a");
     expect(live.findings).toEqual([]);
+  });
+});
+
+describe("evaluatePathPolicy (comment baseline ratchet)", () => {
+  function baselineFinding(findings: readonly PathPolicyFinding[]): PathPolicyFinding | undefined {
+    return findings.find((finding) => finding.file === COMMENT_BASELINE);
+  }
+
+  test("a ticket PR that lowers a file's baseline passes G4 and an unchanged one holds", async () => {
+    const repo = createVirtualPolicyRepo({
+      [COMMENT_BASELINE]: commentBaseline({ counts: { "src/app.ts": 3, "src/stable.ts": 2 } }),
+    });
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      { [COMMENT_BASELINE]: commentBaseline({ counts: { "src/app.ts": 2, "src/stable.ts": 2 } }) },
+      { ticketKind: "behavior" },
+    );
+    expect(res.status, JSON.stringify(res.findings)).toBe("pass");
+  });
+
+  test("a ticket PR that raises or adds a baseline fails G4, naming the file and the change", async () => {
+    const repo = createVirtualPolicyRepo({
+      [COMMENT_BASELINE]: commentBaseline({ counts: { "src/app.ts": 2 } }),
+    });
+    const raised = await repo.evaluate(
+      "ticket/demo-01",
+      { [COMMENT_BASELINE]: commentBaseline({ counts: { "src/app.ts": 3 } }) },
+      { ticketKind: "behavior" },
+    );
+    expect(raised.status).toBe("fail");
+    expect(baselineFinding(raised.findings)?.message).toContain('"src/app.ts"');
+    expect(baselineFinding(raised.findings)?.message).toMatch(/raised 2 -> 3/u);
+
+    const added = await repo.evaluate(
+      "ticket/demo-01",
+      { [COMMENT_BASELINE]: commentBaseline({ counts: { "src/app.ts": 2, "src/new.ts": 1 } }) },
+      { ticketKind: "behavior" },
+    );
+    expect(added.status).toBe("fail");
+    expect(baselineFinding(added.findings)?.message).toContain('"src/new.ts"');
+    expect(baselineFinding(added.findings)?.message).toMatch(/added \(1\)/u);
+  });
+
+  test("a ticket PR that removes a baseline passes for a deleted file, a file tightened to zero and a renamed file", async () => {
+    const repo = createVirtualPolicyRepo({
+      ".superman/comment-baselines.json": commentBaseline({
+        counts: { "src/gone.ts": 2, "src/app.ts": 1, "src/old.ts": 4 },
+      }),
+      "src/gone.ts": "export const gone = 1;\n",
+      "src/app.ts": "// prose\nexport const app = 1;\n",
+      "src/old.ts": "// prose\nexport const old = 1;\n",
+    });
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "src/gone.ts": undefined,
+        "src/app.ts": "export const app = 1;\n",
+        "src/old.ts": undefined,
+        "src/new.ts": "export const old = 1;\n",
+        [COMMENT_BASELINE]: commentBaseline(),
+      },
+      { ticketKind: "behavior" },
+    );
+    expect(res.status, JSON.stringify(res.findings)).toBe("pass");
+  });
+
+  test("a ticket PR may move a baseline with a Git-detected rename, unchanged or lowered, but not raised or to another path", async () => {
+    const repo = createVirtualPolicyRepo({
+      [COMMENT_BASELINE]: commentBaseline({ counts: { "src/old.ts": 4, "src/other.ts": 6 } }),
+      "src/old.ts": "export const old = 1;\n",
+      "src/other.ts": "export const other = 2;\n",
+    });
+    const moved = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "src/old.ts": undefined,
+        "src/new.ts": "export const old = 1;\n",
+        [COMMENT_BASELINE]: commentBaseline({ counts: { "src/new.ts": 4 } }),
+      },
+      { ticketKind: "behavior" },
+    );
+    expect(moved.status, JSON.stringify(moved.findings)).toBe("pass");
+
+    const lowered = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "src/old.ts": undefined,
+        "src/new.ts": "export const old = 1;\n",
+        [COMMENT_BASELINE]: commentBaseline({ counts: { "src/new.ts": 3 } }),
+      },
+      { ticketKind: "behavior" },
+    );
+    expect(lowered.status, JSON.stringify(lowered.findings)).toBe("pass");
+
+    const raised = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "src/old.ts": undefined,
+        "src/new.ts": "export const old = 1;\n",
+        [COMMENT_BASELINE]: commentBaseline({ counts: { "src/new.ts": 5 } }),
+      },
+      { ticketKind: "behavior" },
+    );
+    expect(raised.status).toBe("fail");
+    expect(baselineFinding(raised.findings)?.message).toContain('"src/new.ts"');
+    expect(baselineFinding(raised.findings)?.message).toMatch(/moved from "src\/old\.ts" and raised 4 -> 5/u);
+
+    const unrelated = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "src/old.ts": undefined,
+        "src/new.ts": "export const unrelated = 2;\n",
+        [COMMENT_BASELINE]: commentBaseline({ counts: { "src/new.ts": 4 } }),
+      },
+      { ticketKind: "behavior" },
+    );
+    expect(unrelated.status).toBe("fail");
+    expect(baselineFinding(unrelated.findings)?.message).toContain('"src/new.ts"');
+    expect(baselineFinding(unrelated.findings)?.message).toMatch(/added \(4\)/u);
+
+    const copied = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "src/new.ts": "export const old = 1;\n",
+        [COMMENT_BASELINE]: commentBaseline({ counts: { "src/old.ts": 4, "src/new.ts": 4 } }),
+      },
+      { ticketKind: "behavior" },
+    );
+    expect(copied.status).toBe("fail");
+    expect(baselineFinding(copied.findings)?.message).toMatch(/added \(4\)/u);
+
+    const twoRenames = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "src/old.ts": undefined,
+        "src/new.ts": "export const old = 1;\n",
+        "src/other.ts": undefined,
+        "src/renamed-other.ts": "export const other = 2;\n",
+        [COMMENT_BASELINE]: commentBaseline({ counts: { "src/new.ts": 4, "src/renamed-other.ts": 6 } }),
+      },
+      { ticketKind: "behavior" },
+    );
+    expect(twoRenames.status, JSON.stringify(twoRenames.findings)).toBe("pass");
+  });
+
+  test("a rename does not invent a baseline for an origin the baseline never listed", async () => {
+    const repo = createVirtualPolicyRepo({
+      [COMMENT_BASELINE]: commentBaseline({ counts: { "src/keep.ts": 2 } }),
+      "src/old.ts": "export const old = 1;\n",
+    });
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "src/old.ts": undefined,
+        "src/new.ts": "export const old = 1;\n",
+        [COMMENT_BASELINE]: commentBaseline({ counts: { "src/keep.ts": 2, "src/new.ts": 1 } }),
+      },
+      { ticketKind: "behavior" },
+    );
+    expect(res.status).toBe("fail");
+    expect(baselineFinding(res.findings)?.message).toMatch(/added \(1\)/u);
+  });
+
+  test("a copied file does not carry a baseline as a move", async () => {
+    const repo = createVirtualPolicyRepo({
+      [COMMENT_BASELINE]: commentBaseline({ counts: { "src/old.ts": 2 } }),
+      "src/old.ts": "export const old = 1;\n",
+    });
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "src/new.ts": "export const old = 1;\n",
+        [COMMENT_BASELINE]: commentBaseline({ counts: { "src/new.ts": 2 } }),
+      },
+      { ticketKind: "behavior" },
+      { diffRenameReply: { stdout: "C100\0src/old.ts\0src/new.ts\0" } },
+    );
+    expect(res.status).toBe("fail");
+    expect(baselineFinding(res.findings)?.message).toMatch(/added \(2\)/u);
+  });
+
+  test("a ticket PR that drops a baseline when clearing all prose comments from a renamed file passes G4", async () => {
+    const repo = createVirtualPolicyRepo({
+      [COMMENT_BASELINE]: commentBaseline({ counts: { "src/old.ts": 1 } }),
+      "src/old.ts": "// prose\nexport const old = 1;\n",
+    });
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "src/old.ts": undefined,
+        "src/new.ts": "export const old = 1;\n",
+        [COMMENT_BASELINE]: commentBaseline(),
+      },
+      { ticketKind: "behavior" },
+    );
+    expect(res.status, JSON.stringify(res.findings)).toBe("pass");
+  });
+
+  test("a ticket PR may not change a comment baseline's scope patterns, directive list or decision field", async () => {
+    const base = commentBaseline({
+      decision: "ADR-0021#1",
+      exclude: ["pnpm-lock.yaml"],
+      directives: [REFERENCE_DIRECTIVE],
+      counts: { "src/app.ts": 2 },
+    });
+    const repo = createVirtualPolicyRepo({ [COMMENT_BASELINE]: base });
+    const changes = [
+      [
+        "exclude patterns changed",
+        commentBaseline({ decision: "ADR-0021#1", directives: [REFERENCE_DIRECTIVE], counts: { "src/app.ts": 2 } }),
+      ],
+      [
+        "directive list changed",
+        commentBaseline({ decision: "ADR-0021#1", exclude: ["pnpm-lock.yaml"], counts: { "src/app.ts": 2 } }),
+      ],
+      [
+        "decision changed",
+        commentBaseline({
+          exclude: ["pnpm-lock.yaml"],
+          directives: [REFERENCE_DIRECTIVE],
+          counts: { "src/app.ts": 2 },
+        }),
+      ],
+    ] as const;
+    for (const [label, next] of changes) {
+      const res = await repo.evaluate("ticket/demo-01", { [COMMENT_BASELINE]: next }, { ticketKind: "behavior" });
+      expect(res.status, label).toBe("fail");
+      expect(baselineFinding(res.findings)?.message, label).toContain(label);
+    }
+  });
+
+  test("a ticket PR may not create or delete the baseline file", async () => {
+    const empty = createVirtualPolicyRepo();
+    const created = await empty.evaluate(
+      "ticket/demo-01",
+      { [COMMENT_BASELINE]: commentBaseline() },
+      { ticketKind: "behavior" },
+    );
+    expect(created.status).toBe("fail");
+    expect(baselineFinding(created.findings)?.message).toMatch(/may not add a baseline/u);
+
+    const filled = createVirtualPolicyRepo({ [COMMENT_BASELINE]: commentBaseline({ counts: { "src/app.ts": 2 } }) });
+    const deleted = await filled.evaluate(
+      "ticket/demo-01",
+      { [COMMENT_BASELINE]: undefined },
+      { ticketKind: "behavior" },
+    );
+    expect(deleted.status).toBe("fail");
+    expect(baselineFinding(deleted.findings)?.message).toMatch(/may only lower, remove or move a baseline/u);
+  });
+
+  test("a ticket PR whose Git rename detection cannot run fails G4", async () => {
+    const repo = createVirtualPolicyRepo({
+      [COMMENT_BASELINE]: commentBaseline({ counts: { "src/app.ts": 2 } }),
+    });
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      { [COMMENT_BASELINE]: commentBaseline({ counts: { "src/app.ts": 1 } }) },
+      { ticketKind: "behavior" },
+      { diffRenameReply: { status: 128 } },
+    );
+    expect(res.status).toBe("fail");
+    expect(baselineFinding(res.findings)?.message).toMatch(/Cannot read Git rename detection/u);
+  });
+
+  test("a spec-kind PR may add, raise, remove, move and re-scope baselines and change directives when it cites a decision", async () => {
+    const repo = createVirtualPolicyRepo({
+      [COMMENT_BASELINE]: commentBaseline({ counts: { "src/keep.ts": 2, "src/old.ts": 3 } }),
+    });
+    const res = await repo.evaluate("spec/demo", {
+      [COMMENT_BASELINE]: commentBaseline({
+        decision: "ADR-0021#1",
+        exclude: ["pnpm-lock.yaml"],
+        directives: [REFERENCE_DIRECTIVE],
+        counts: { "src/keep.ts": 5, "src/new.ts": 1 },
+      }),
+    });
+    expect(res.status, JSON.stringify(res.findings)).toBe("pass");
+  });
+
+  test("a spec-kind PR may move a baseline with a rename without a decision when its count holds", async () => {
+    const repo = createVirtualPolicyRepo({
+      [COMMENT_BASELINE]: commentBaseline({ counts: { ".scratch/demo/legacy.ts": 2 } }),
+      ".scratch/demo/legacy.ts": "export const legacy = 1;\n",
+    });
+    const moved = await repo.evaluate("spec/demo", {
+      ".scratch/demo/legacy.ts": undefined,
+      ".scratch/demo/renamed.ts": "export const legacy = 1;\n",
+      [COMMENT_BASELINE]: commentBaseline({ counts: { ".scratch/demo/renamed.ts": 2 } }),
+    });
+    expect(moved.status, JSON.stringify(moved.findings)).toBe("pass");
+
+    const raised = await repo.evaluate("spec/demo", {
+      ".scratch/demo/legacy.ts": undefined,
+      ".scratch/demo/renamed.ts": "export const legacy = 1;\n",
+      [COMMENT_BASELINE]: commentBaseline({ counts: { ".scratch/demo/renamed.ts": 3 } }),
+    });
+    expect(raised.status).toBe("fail");
+    expect(baselineFinding(raised.findings)?.message).toMatch(
+      /moved from "\.scratch\/demo\/legacy\.ts" and raised 2 -> 3/u,
+    );
+  });
+
+  test("a spec-kind PR that does not change the baseline does not run Git rename detection", async () => {
+    const repo = createVirtualPolicyRepo();
+    const res = await repo.evaluate(
+      "spec/demo",
+      { "README.md": "# Updated\n" },
+      {},
+      { diffRenameReply: { status: 128 } },
+    );
+    expect(res.status, JSON.stringify(res.findings)).toBe("pass");
+  });
+
+  test("a spec-kind PR that adds or raises a baseline without a decision citation fails G4", async () => {
+    const repo = createVirtualPolicyRepo({
+      [COMMENT_BASELINE]: commentBaseline({ counts: { "src/app.ts": 2 } }),
+    });
+    const raised = await repo.evaluate("spec/demo", {
+      [COMMENT_BASELINE]: commentBaseline({ counts: { "src/app.ts": 3 } }),
+    });
+    expect(raised.status).toBe("fail");
+    expect(baselineFinding(raised.findings)?.message).toContain('"src/app.ts"');
+    expect(baselineFinding(raised.findings)?.message).toMatch(/raised 2 -> 3 without a decision citation/u);
+
+    const added = await repo.evaluate("spec/demo", {
+      [COMMENT_BASELINE]: commentBaseline({ counts: { "src/app.ts": 2, "src/new.ts": 1 } }),
+    });
+    expect(added.status).toBe("fail");
+    expect(baselineFinding(added.findings)?.message).toContain('"src/new.ts"');
+    expect(baselineFinding(added.findings)?.message).toMatch(/added \(1\) without a decision citation/u);
+
+    const lowered = await repo.evaluate("spec/demo", {
+      [COMMENT_BASELINE]: commentBaseline({ counts: { "src/app.ts": 1 } }),
+    });
+    expect(lowered.status, JSON.stringify(lowered.findings)).toBe("pass");
+  });
+
+  test("a spec-kind PR may create an empty baseline or delete the baseline file", async () => {
+    const empty = createVirtualPolicyRepo();
+    const created = await empty.evaluate("spec/demo", { [COMMENT_BASELINE]: commentBaseline() });
+    expect(created.status, JSON.stringify(created.findings)).toBe("pass");
+
+    const uncited = await empty.evaluate("spec/demo", {
+      [COMMENT_BASELINE]: commentBaseline({ counts: { "src/app.ts": 1 } }),
+    });
+    expect(uncited.status).toBe("fail");
+
+    const cited = await empty.evaluate("spec/demo", {
+      [COMMENT_BASELINE]: commentBaseline({ decision: "ADR-0021#1", counts: { "src/app.ts": 1 } }),
+    });
+    expect(cited.status, JSON.stringify(cited.findings)).toBe("pass");
+
+    const filled = createVirtualPolicyRepo({ [COMMENT_BASELINE]: commentBaseline({ counts: { "src/app.ts": 1 } }) });
+    const deleted = await filled.evaluate("spec/demo", { [COMMENT_BASELINE]: undefined });
+    expect(deleted.status, JSON.stringify(deleted.findings)).toBe("pass");
+  });
+
+  test("a spec-kind PR with a malformed base or proposed baseline fails G4", async () => {
+    const badBase = createVirtualPolicyRepo({ [COMMENT_BASELINE]: "{broken" });
+    const baseRes = await badBase.evaluate("spec/demo", { [COMMENT_BASELINE]: commentBaseline() });
+    expect(baseRes.status).toBe("fail");
+    expect(baselineFinding(baseRes.findings)?.message).toMatch(/Base comment baseline invalid/u);
+
+    const badAfter = createVirtualPolicyRepo({ [COMMENT_BASELINE]: commentBaseline() });
+    const afterRes = await badAfter.evaluate("spec/demo", { [COMMENT_BASELINE]: "{broken" });
+    expect(afterRes.status).toBe("fail");
+    expect(baselineFinding(afterRes.findings)?.message).toMatch(/Proposed comment baseline invalid/u);
+  });
+
+  test("G4 reads the comment baseline path from gates.comments.baseline", async () => {
+    const config = {
+      ...CUSTOM_CONFIG,
+      gates: { ...CUSTOM_CONFIG.gates, comments: { enabled: true, baseline: "policy/comments.json" } },
+    };
+    const repo = createVirtualPolicyRepo({
+      "policy/comments.json": commentBaseline({ counts: { "src/app.ts": 2 } }),
+    });
+    const lowered = await repo.evaluate(
+      "ticket/demo-01",
+      { "policy/comments.json": commentBaseline({ counts: { "src/app.ts": 1 } }) },
+      { config, ticketKind: "behavior" },
+    );
+    expect(lowered.status, JSON.stringify(lowered.findings)).toBe("pass");
+
+    const raised = await repo.evaluate(
+      "ticket/demo-01",
+      { "policy/comments.json": commentBaseline({ counts: { "src/app.ts": 3 } }) },
+      { config, ticketKind: "behavior" },
+    );
+    expect(raised.status).toBe("fail");
+    expect(raised.findings.find((finding: PathPolicyFinding) => finding.file === "policy/comments.json")).toBeDefined();
+  });
+
+  test("real Git rename detection moves a baseline at the default similarity", async () => {
+    const cwd = initRepo("superman-path-policy-baseline-");
+    directories.push(cwd);
+    const write = (file: string, content: string) => {
+      const full = join(cwd, file);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, content);
+    };
+    write(".superman/comment-baselines.json", commentBaseline({ counts: { "src/old.ts": 2 } }));
+    write("src/old.ts", "export const old = 1;\n");
+    git(cwd, "add", "--all");
+    git(cwd, "commit", "-qm", "base");
+    const baseSha = git(cwd, "rev-parse", "HEAD");
+    git(cwd, "switch", "-q", "-C", "ticket/demo-01", baseSha);
+    git(cwd, "mv", "src/old.ts", "src/new.ts");
+    write(".superman/comment-baselines.json", commentBaseline({ counts: { "src/new.ts": 2 } }));
+    git(cwd, "add", "--all");
+    git(cwd, "commit", "-qm", "ticket");
+    const candidateSha = git(cwd, "rev-parse", "HEAD");
+    const res = await evaluatePathPolicy({
+      cwd,
+      baseSha,
+      candidateSha,
+      branch: "ticket/demo-01",
+      ticketKind: "behavior",
+      target: nodeHost(),
+    });
+    expect(res.status, JSON.stringify(res.findings)).toBe("pass");
   });
 });

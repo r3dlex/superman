@@ -1,3 +1,4 @@
+import { canonicalJson } from "../canonicalJson.ts";
 import { type CommentDirective, matchesDirectivePattern } from "./commentDirectives.ts";
 
 export const DEFAULT_COMMENT_BASELINE_PATH = ".superman/comment-baselines.json";
@@ -445,6 +446,132 @@ function validateCounts(rawCounts: unknown, exclude: readonly string[]): Record<
     counts[filePath] = count;
   }
   return counts;
+}
+
+type CommentBaselinePrKind = "spec" | "ticket";
+
+export type CommentBaselineChangeOptions = {
+  beforeText: string | undefined;
+  afterText: string | undefined;
+  prKind: CommentBaselinePrKind;
+  renamedPaths: ReadonlyMap<string, string>;
+};
+
+export type CommentBaselineChangeResult = {
+  ok: boolean;
+  errors: string[];
+};
+
+type ParsedBaselineSide = { ok: true; baseline: CommentBaseline } | { ok: false; error: string };
+
+function parseBaselineText(text: string, label: string): ParsedBaselineSide {
+  try {
+    return { ok: true, baseline: parseCommentBaseline(text) };
+  } catch (error) {
+    return { ok: false, error: `${label} comment baseline invalid: ${(error as Error).message}` };
+  }
+}
+
+function parseOptionalBaselineText(text: string | undefined, label: string): ParsedBaselineSide | undefined {
+  if (text === undefined) return undefined;
+  return parseBaselineText(text, label);
+}
+
+function movedBaselines(
+  renamedPaths: ReadonlyMap<string, string>,
+  previousCounts: Readonly<Record<string, number>>,
+  afterCounts: Readonly<Record<string, number>>,
+): Map<string, { from: string; count: number }> {
+  const moved = new Map<string, { from: string; count: number }>();
+  for (const [from, to] of renamedPaths) {
+    const count = previousCounts[from];
+    if (count === undefined) continue;
+    if (afterCounts[from] !== undefined) continue;
+    moved.set(to, { from, count });
+  }
+  return moved;
+}
+
+function countIncreases(
+  before: CommentBaseline | undefined,
+  after: CommentBaseline,
+  renamedPaths: ReadonlyMap<string, string>,
+): string[] {
+  const previousCounts: Readonly<Record<string, number>> = before === undefined ? {} : before.counts;
+  const moved = movedBaselines(renamedPaths, previousCounts, after.counts);
+  const increases: string[] = [];
+  for (const [file, count] of Object.entries(after.counts)) {
+    const previous = previousCounts[file];
+    if (previous === undefined) {
+      const move = moved.get(file);
+      if (move === undefined) {
+        increases.push(`baseline for "${file}" added (${count})`);
+      } else if (count > move.count) {
+        increases.push(`baseline for "${file}" moved from "${move.from}" and raised ${move.count} -> ${count}`);
+      }
+      continue;
+    }
+    if (count > previous) increases.push(`baseline for "${file}" raised ${previous} -> ${count}`);
+  }
+  return increases;
+}
+
+function ticketBaselineErrors(
+  before: CommentBaseline,
+  after: CommentBaseline,
+  renamedPaths: ReadonlyMap<string, string>,
+): string[] {
+  const errors: string[] = [];
+  if (canonicalJson(before.decision) !== canonicalJson(after.decision)) {
+    errors.push("decision changed; a ticket PR may not change the decision field");
+  }
+  if (canonicalJson(before.exclude) !== canonicalJson(after.exclude)) {
+    errors.push("exclude patterns changed; a ticket PR may not change the scope patterns");
+  }
+  if (canonicalJson(before.directives) !== canonicalJson(after.directives)) {
+    errors.push("directive list changed; a ticket PR may not change the directive list");
+  }
+  for (const increase of countIncreases(before, after, renamedPaths)) {
+    errors.push(`${increase}; a ticket PR may only lower, remove or move a baseline`);
+  }
+  return errors;
+}
+
+function specBaselineErrors(
+  before: CommentBaseline | undefined,
+  after: CommentBaseline,
+  renamedPaths: ReadonlyMap<string, string>,
+): string[] {
+  const increases = countIncreases(before, after, renamedPaths);
+  if (after.decision !== undefined) return [];
+  return increases.map((increase) => `${increase} without a decision citation; a spec-kind PR must cite one`);
+}
+
+export function validateCommentBaselineChange(options: CommentBaselineChangeOptions): CommentBaselineChangeResult {
+  const before = parseOptionalBaselineText(options.beforeText, "Base");
+  if (before !== undefined && !before.ok) return { ok: false, errors: [before.error] };
+  if (options.afterText === undefined) {
+    if (options.prKind === "spec" || before === undefined) return { ok: true, errors: [] };
+    return {
+      ok: false,
+      errors: ["comment baseline file deleted; a ticket PR may only lower, remove or move a baseline"],
+    };
+  }
+  const after = parseBaselineText(options.afterText, "Proposed");
+  if (!after.ok) return { ok: false, errors: [after.error] };
+  if (options.prKind === "spec") {
+    const errors = specBaselineErrors(
+      before?.ok === true ? before.baseline : undefined,
+      after.baseline,
+      options.renamedPaths,
+    );
+    return { ok: errors.length === 0, errors };
+  }
+  if (before === undefined) {
+    return { ok: false, errors: ["comment baseline file added; a ticket PR may not add a baseline"] };
+  }
+  const errors = ticketBaselineErrors(before.baseline, after.baseline, options.renamedPaths);
+  return { ok: errors.length === 0, errors };
 }
 
 export function parseCommentBaseline(rawText: string): CommentBaseline {
