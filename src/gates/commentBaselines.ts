@@ -3,8 +3,11 @@ import { type CommentDirective, matchesDirectivePattern } from "./commentDirecti
 export const DEFAULT_COMMENT_BASELINE_PATH = ".superman/comment-baselines.json";
 
 export type CommentBaseline = {
+  version: 1;
+  decision?: string;
   exclude: string[];
   directives: CommentDirective[];
+  counts: Record<string, number>;
 };
 
 const ALLOWED_TOP_KEYS = new Set(["version", "decision", "exclude", "directives", "counts"]);
@@ -115,6 +118,164 @@ const SUPPRESSION_PROBES: readonly string[] = [
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+type JsonCursor = { text: string; index: number };
+
+const SIMPLE_ESCAPES: Readonly<Record<string, string>> = {
+  '"': '"',
+  "\\": "\\",
+  "/": "/",
+  b: "\b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+};
+
+function skipJsonWs(cursor: JsonCursor): void {
+  const length = cursor.text.length;
+  for (const _ of new Uint8Array(length)) {
+    const c = cursor.text[cursor.index];
+    if (c !== " " && c !== "\t" && c !== "\r" && c !== "\n") return;
+    cursor.index++;
+  }
+}
+
+const HEX_DIGITS = "0123456789abcdefABCDEF";
+
+function isHexQuad(value: string): boolean {
+  if (value.length !== 4) return false;
+  for (const char of value) {
+    if (!HEX_DIGITS.includes(char)) return false;
+  }
+  return true;
+}
+
+function readJsonEscape(cursor: JsonCursor): string {
+  if (cursor.text[cursor.index] === undefined) throw new Error("Unterminated escape in JSON string");
+  const esc = cursor.text[cursor.index++] ?? "";
+  if (esc === "u") {
+    const hex = cursor.text.slice(cursor.index, cursor.index + 4);
+    if (!isHexQuad(hex)) throw new Error("Invalid unicode escape in JSON string");
+    cursor.index += 4;
+    return String.fromCharCode(Number.parseInt(hex, 16));
+  }
+  const decoded = SIMPLE_ESCAPES[esc];
+  if (decoded === undefined) throw new Error(`Invalid escape \\${esc} in JSON string`);
+  return decoded;
+}
+
+function readJsonString(cursor: JsonCursor): string {
+  cursor.index++;
+  let out = "";
+  const length = cursor.text.length;
+  for (const _ of new Uint8Array(length)) {
+    const c = cursor.text[cursor.index++] ?? "";
+    if (c === '"') return out;
+    if (c === "\\") out += readJsonEscape(cursor);
+    else if (c.charCodeAt(0) < 0x20) throw new Error("Unescaped control character in JSON string");
+    else out += c;
+  }
+  throw new Error("Unterminated JSON string");
+}
+
+function readJsonNumber(cursor: JsonCursor): number {
+  const match = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/u.exec(cursor.text.slice(cursor.index));
+  if (!match) throw new Error(`Invalid JSON token at offset ${cursor.index}`);
+  cursor.index += match[0].length;
+  return Number(match[0]);
+}
+
+function readJsonArray(cursor: JsonCursor): unknown[] {
+  cursor.index++;
+  skipJsonWs(cursor);
+  const items: unknown[] = [];
+  if (cursor.text[cursor.index] === "]") {
+    cursor.index++;
+    return items;
+  }
+  const length = cursor.text.length;
+  for (const _ of new Uint8Array(length)) {
+    items.push(readJsonValue(cursor));
+    skipJsonWs(cursor);
+    const sep = cursor.text[cursor.index];
+    if (sep === ",") {
+      cursor.index++;
+      continue;
+    }
+    if (sep === undefined) break;
+    if (sep !== "]") throw new Error(`Expected ',' or ']' in JSON array at offset ${cursor.index}`);
+    cursor.index++;
+    return items;
+  }
+  throw new Error(`Unterminated JSON array at offset ${cursor.index}`);
+}
+
+function readJsonObject(cursor: JsonCursor): Record<string, unknown> {
+  cursor.index++;
+  skipJsonWs(cursor);
+  const obj: Record<string, unknown> = Object.create(null);
+  const seen = new Set<string>();
+  if (cursor.text[cursor.index] === "}") {
+    cursor.index++;
+    return obj;
+  }
+  const length = cursor.text.length;
+  for (const _ of new Uint8Array(length)) {
+    if (cursor.text[cursor.index] !== '"') throw new Error(`Expected JSON object key at offset ${cursor.index}`);
+    const key = readJsonString(cursor);
+    if (seen.has(key)) throw new Error(`Duplicate JSON key "${key}"`);
+    seen.add(key);
+    skipJsonWs(cursor);
+    if (cursor.text[cursor.index] !== ":") throw new Error(`Expected ':' after key "${key}"`);
+    cursor.index++;
+    obj[key] = readJsonValue(cursor);
+    skipJsonWs(cursor);
+    const sep = cursor.text[cursor.index];
+    if (sep === ",") {
+      cursor.index++;
+      skipJsonWs(cursor);
+      continue;
+    }
+    if (sep === undefined) break;
+    if (sep !== "}") throw new Error(`Expected ',' or '}' in JSON object at offset ${cursor.index}`);
+    cursor.index++;
+    return obj;
+  }
+  throw new Error(`Unterminated JSON object at offset ${cursor.index}`);
+}
+
+function readJsonValue(cursor: JsonCursor): unknown {
+  skipJsonWs(cursor);
+  if (cursor.text[cursor.index] === undefined) throw new Error("Unexpected end of JSON input");
+  const c = cursor.text[cursor.index];
+  if (c === "{") return readJsonObject(cursor);
+  if (c === "[") return readJsonArray(cursor);
+  if (c === '"') return readJsonString(cursor);
+  if (cursor.text.startsWith("true", cursor.index)) {
+    cursor.index += 4;
+    return true;
+  }
+  if (cursor.text.startsWith("false", cursor.index)) {
+    cursor.index += 5;
+    return false;
+  }
+  if (cursor.text.startsWith("null", cursor.index)) {
+    cursor.index += 4;
+    return null;
+  }
+  return readJsonNumber(cursor);
+}
+
+function parseStrictJson(text: string): unknown {
+  const cursor: JsonCursor = { text, index: 0 };
+  const result = readJsonValue(cursor);
+  skipJsonWs(cursor);
+  if (cursor.index !== cursor.text.length) {
+    throw new Error(`Unexpected trailing JSON content at offset ${cursor.index}`);
+  }
+  return result;
 }
 
 export function isRepoRelativePath(value: string): boolean {
@@ -266,8 +427,28 @@ function validateExcludeList(rawExclude: unknown): string[] {
   return [...seen];
 }
 
+function isPositiveInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 1;
+}
+
+function validateCounts(rawCounts: unknown, exclude: readonly string[]): Record<string, number> {
+  if (!isPlainObject(rawCounts)) throw new Error("Baseline `counts` must be an object");
+  const counts: Record<string, number> = Object.create(null);
+  for (const [filePath, count] of Object.entries(rawCounts)) {
+    if (!isRepoRelativePath(filePath)) throw new Error(`Baseline count path "${filePath}" is invalid`);
+    if (matchesAnyExclude(filePath, exclude)) {
+      throw new Error(`Baseline count path "${filePath}" matches an exclude pattern`);
+    }
+    if (!isPositiveInteger(count)) {
+      throw new Error(`Baseline count for "${filePath}" must be a positive integer`);
+    }
+    counts[filePath] = count;
+  }
+  return counts;
+}
+
 export function parseCommentBaseline(rawText: string): CommentBaseline {
-  const parsed: unknown = JSON.parse(rawText);
+  const parsed: unknown = parseStrictJson(rawText);
   if (!isPlainObject(parsed)) throw new Error("Baseline root must be a JSON object");
   const unknownKey = Object.keys(parsed).find((key) => !ALLOWED_TOP_KEYS.has(key));
   if (unknownKey !== undefined) throw new Error(`Baseline has unknown top-level field "${unknownKey}"`);
@@ -277,6 +458,13 @@ export function parseCommentBaseline(rawText: string): CommentBaseline {
   }
   if (!Array.isArray(parsed.directives)) throw new Error("Baseline `directives` must be an array");
   const directives = validateDirectives(parsed.directives);
-  if (!isPlainObject(parsed.counts)) throw new Error("Baseline `counts` must be an object");
-  return { exclude: validateExcludeList(parsed.exclude), directives };
+  const exclude = validateExcludeList(parsed.exclude);
+  const decision = parsed.decision as string | undefined;
+  return {
+    version: 1,
+    ...(decision !== undefined ? { decision } : {}),
+    exclude,
+    directives,
+    counts: validateCounts(parsed.counts, exclude),
+  };
 }

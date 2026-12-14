@@ -296,6 +296,7 @@ export function evaluateCommentSnapshot(options: {
   const baselinePath = resolveCommentBaselinePath(options.commentsConfig);
   if (!isRepoRelativePath(baselinePath)) return invalidBaselinePathResult(baselinePath);
   const canonicalRoot = realpathSync(options.scanRoot);
+  const trackedSet = new Set(options.trackedModes.keys());
   const baselineRead = isRegularTrackedFile(baselinePath, options.trackedModes)
     ? readRegularFileInRoot(canonicalRoot, baselinePath)
     : undefined;
