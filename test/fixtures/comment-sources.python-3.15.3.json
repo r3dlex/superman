@@ -1,0 +1,84 @@
+{
+  "tool": "python3",
+  "version": "3.15.3",
+  "script": "import json\nimport sys\nimport tokenize\n\n\ndef comments_of(path):\n    found = []\n    with open(path, \"rb\") as handle:\n        for token in tokenize.tokenize(handle.readline):\n            if token.type != tokenize.COMMENT:\n                continue\n            line, column = token.start\n            if line == 1 and column == 0 and token.string.startswith(\"#!\"):\n                continue\n            found.append({\"path\": path, \"line\": line, \"column\": column + 1, \"text\": token.string})\n    return found\n\n\ndef main(paths):\n    comments = [comment for path in paths for comment in comments_of(path)]\n    sys.stdout.write(json.dumps({\"version\": 1, \"files\": paths, \"comments\": comments}))\n\n\nif __name__ == \"__main__\":\n    arguments = sys.argv[1:]\n    if \"--\" in arguments:\n        arguments = arguments[arguments.index(\"--\") + 1 :]\n    main(arguments)",
+  "runs": {
+    "fixture": {
+      "path": "fixture.py",
+      "content": "#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\n\"\"\"Module docstring holds # but is no comment.\"\"\"\n# own line\nname = \"world\"\ngreeting = \"hello # not a comment\"\nsingle = 'hash # not a comment'\nraw = r\"raw # not a comment\"\ndata = b\"bytes # not a comment\"\ntriple = \"\"\"triple\n# not a comment either\n\"\"\"\nfstring = f\"{name}# not a comment in the literal\"\nreplacement = f\"{name # a real comment in a replacement field\n}\"\ndef greet(who):\n    \"\"\"A docstring holds # but is no comment.\"\"\"\n    # inside a function\n    return f\"hi {who}\"  # trailing after code\nclass Greeter:\n    '''A class docstring # no comment.'''\n    def render(self):\n        return self  # trailing in a method\n",
+      "output": {
+        "version": 1,
+        "files": ["fixture.py"],
+        "comments": [
+          {
+            "path": "fixture.py",
+            "line": 2,
+            "column": 1,
+            "text": "# -*- coding: utf-8 -*-"
+          },
+          {
+            "path": "fixture.py",
+            "line": 4,
+            "column": 1,
+            "text": "# own line"
+          },
+          {
+            "path": "fixture.py",
+            "line": 14,
+            "column": 23,
+            "text": "# a real comment in a replacement field"
+          },
+          {
+            "path": "fixture.py",
+            "line": 18,
+            "column": 5,
+            "text": "# inside a function"
+          },
+          {
+            "path": "fixture.py",
+            "line": 19,
+            "column": 25,
+            "text": "# trailing after code"
+          },
+          {
+            "path": "fixture.py",
+            "line": 23,
+            "column": 22,
+            "text": "# trailing in a method"
+          }
+        ]
+      }
+    },
+    "exclusions": {
+      "path": "exclusions.py",
+      "content": "\"\"\"Module docstring # no comment.\"\"\"\ntext = \"# not a comment\"\nother = '# not a comment'\nraw = r\"# not a comment\"\ntriple = \"\"\"# not a comment\n# not a comment either\n\"\"\"\nvalue = f\"# not a comment {text}\"\n",
+      "output": {
+        "version": 1,
+        "files": ["exclusions.py"],
+        "comments": []
+      }
+    },
+    "canary": {
+      "path": "canary.py",
+      "content": "#!/usr/bin/env python3\n\"\"\"Canary docstring holds # but is no comment.\"\"\"\n# canary own line\nvalue = \"# not a comment\"\nx = 1  # canary trailing\n",
+      "output": {
+        "version": 1,
+        "files": ["canary.py"],
+        "comments": [
+          {
+            "path": "canary.py",
+            "line": 3,
+            "column": 1,
+            "text": "# canary own line"
+          },
+          {
+            "path": "canary.py",
+            "line": 5,
+            "column": 8,
+            "text": "# canary trailing"
+          }
+        ]
+      }
+    }
+  }
+}

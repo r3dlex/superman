@@ -20,7 +20,7 @@ const COMMENT_LANGUAGE_DEFINITIONS: readonly CommentLanguageDefinition[] = [
   { name: "yaml", extensions: [".yaml", ".yml"] },
   { name: "json", extensions: [".json", ".jsonc"] },
   { name: "elixir", extensions: [".ex", ".exs"] },
-  { name: "python", extensions: [".py"] },
+  { name: "python", extensions: [".py", ".pyi", ".pyw"] },
   { name: "csharp", extensions: [".cs"] },
   { name: "rust", extensions: [".rs"] },
   { name: "haskell", extensions: [".hs", ".lhs"] },
