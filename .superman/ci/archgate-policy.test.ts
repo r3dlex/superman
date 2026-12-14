@@ -2335,17 +2335,34 @@ function sup011Fixture(t: TestContext) {
   return repo;
 }
 
+function workaroundAdr(id: string, title: string, files: string): string {
+  return [
+    "---",
+    `id: ${id}`,
+    `title: ${title}`,
+    "domain: workaround",
+    "rules: false",
+    `files: ${files}`,
+    "---",
+    "",
+    "Source: docs/adr/0021-no-prose-comments.md",
+    "",
+  ].join("\n");
+}
+
 test("SUP-011 passes a file with a prose comment when no comment baseline file exists", (t) => {
   const repo = sup011Fixture(t);
   repo.write("src/prose.ts", "// prose comment\nexport const a = 1;\n");
   const result = repo.check();
   assert.equal(result.status, 0, result.output);
+  const summary = JSON.parse(result.stdout);
+  assert.equal(summary.total, 1, result.output);
+  assert.equal(summary.passed, 1, result.output);
 });
 
 test("SUP-005 scans hidden files, line terminators, YAML quotes and ambiguous JSX", (t) => {
-  const adr = "SUP-005";
   const makeRepo = () => {
-    const repo = fixture(t, adr, "no-inline-suppression", "0004-no-waivers.md");
+    const repo = fixture(t, "SUP-005", "no-inline-suppression", "0004-no-waivers.md");
     repo.write(".gitignore", ".archgate/rules.d.ts\n");
     return repo;
   };
@@ -2360,35 +2377,35 @@ test("SUP-005 scans hidden files, line terminators, YAML quotes and ambiguous JS
   hidden.write(".superman/ci/hidden.ts", "// biome-ignore lint: fixture reason\ndebugger;\n");
   hidden.git("add", ".superman/ci/hidden.ts");
   const stagedTs = hidden.check(["--staged"]);
-  assert.equal(stagedTs.status, 1, `${adr} staged ts: ${stagedTs.output}`);
+  assert.equal(stagedTs.status, 1, `staged ts: ${stagedTs.output}`);
 
   hidden.write(".superman/ci/hidden.ts", "export const ok = 1;\n");
   hidden.write(".github/workflows/hidden.yml", "name: ok # trivy:ignore:AVD-KSV-0014\n");
   hidden.git("add", "--all");
   const stagedYml = hidden.check(["--staged"]);
-  assert.equal(stagedYml.status, 1, `${adr} staged yml: ${stagedYml.output}`);
+  assert.equal(stagedYml.status, 1, `staged yml: ${stagedYml.output}`);
 
   for (const sep of ["\r", "\r\n", "\u2028", "\u2029"]) {
     const term = makeRepo();
     term.write("src/term.ts", ["export const a = 1;", "// biome-ignore lint: fixture reason", "debugger;"].join(sep));
     const termResult = term.check();
-    assert.equal(termResult.status, 1, `${adr} sep=${JSON.stringify(sep)}: ${termResult.output}`);
+    assert.equal(termResult.status, 1, `sep=${JSON.stringify(sep)}: ${termResult.output}`);
     assert.match(termResult.output, /src\/term\.ts.*2/u);
   }
 
   const yamlRepo = makeRepo();
   const inertYaml = ['quoted: &anc "first', "  # trivy:ignore:AVD-KSV-0014", '  last"', ""].join("\n");
   yamlRepo.write("config/anchored.yml", inertYaml);
-  assert.equal(yamlRepo.check().status, 0, `${adr} inert anchored yaml`);
+  assert.equal(yamlRepo.check().status, 0, "inert anchored yaml");
   yamlRepo.write("config/anchored.yml", `${inertYaml}kind: "Pod # literal" # trivy:ignore:AVD-KSV-0014\n`);
   const activeYaml = yamlRepo.check();
-  assert.equal(activeYaml.status, 1, `${adr} active anchored yaml: ${activeYaml.output}`);
+  assert.equal(activeYaml.status, 1, `active anchored yaml: ${activeYaml.output}`);
 
   const jsxRepo = makeRepo();
   jsxRepo.write("src/ambiguous.tsx", "export const identity = <T,>(value: T) => value;\n");
   const jsxResult = jsxRepo.check();
-  assert.equal(jsxResult.status, 2, `${adr} ambiguous jsx: ${jsxResult.output}`);
-  assert.equal(JSON.parse(jsxResult.stdout).ruleErrors, 1, `${adr} ambiguous jsx: ${jsxResult.output}`);
+  assert.equal(jsxResult.status, 2, `ambiguous jsx: ${jsxResult.output}`);
+  assert.equal(JSON.parse(jsxResult.stdout).ruleErrors, 1, `ambiguous jsx: ${jsxResult.output}`);
 });
 
 test("SUP-011 refuses a staged workaround ADR whose scope matches no file", (t) => {
@@ -2399,18 +2416,7 @@ test("SUP-011 refuses a staged workaround ADR whose scope matches no file", (t) 
 
   repo.write(
     ".archgate/adrs/WRK-010-staged.md",
-    [
-      "---",
-      "id: WRK-010",
-      "title: Staged dangling workaround",
-      "domain: workaround",
-      "rules: false",
-      'files: ["src/nonexistent.ts"]',
-      "---",
-      "",
-      "Source: docs/adr/0021-no-prose-comments.md",
-      "",
-    ].join("\n"),
+    workaroundAdr("WRK-010", "Staged dangling workaround", '["src/nonexistent.ts"]'),
   );
   repo.git("add", ".archgate/adrs/WRK-010-staged.md");
   const result = repo.check(["--staged"]);
@@ -2418,29 +2424,17 @@ test("SUP-011 refuses a staged workaround ADR whose scope matches no file", (t) 
   assert.match(result.output, /matches no existing file/u);
 });
 
-test("SUP-011 refuses the staged deletion of a file that a workaround ADR scopes", (t) => {
+test("SUP-011 refuses the staged deletion of a C# file that a workaround ADR scopes", (t) => {
   const repo = sup011Fixture(t);
-  repo.write("src/scoped.ts", "export const a = 1;\n");
-  repo.write("src/other.ts", "export const b = 1;\n");
+  repo.write("src/Scoped.cs", "namespace Fixture;\n");
   repo.write(
     ".archgate/adrs/WRK-019-scoped.md",
-    [
-      "---",
-      "id: WRK-019",
-      "title: Workaround for a deleted file",
-      "domain: workaround",
-      "rules: false",
-      'files: ["src/scoped.ts"]',
-      "---",
-      "",
-      "Source: docs/adr/0021-no-prose-comments.md",
-      "",
-    ].join("\n"),
+    workaroundAdr("WRK-019", "Workaround for a deleted file", '["src/Scoped.cs"]'),
   );
   repo.git("add", "--all");
   repo.git("commit", "--quiet", "-m", "scoped base");
 
-  repo.git("rm", "--quiet", "src/scoped.ts");
+  repo.git("rm", "--quiet", "src/Scoped.cs");
   const result = repo.check(["--staged"]);
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /matches no existing file/u);
@@ -2510,35 +2504,13 @@ test("SUP-011 validates workaround ADRs and rejects dangling scope, wrong source
   const invalidCases: readonly [string, string, Record<string, string>, RegExp][] = [
     [
       "dangling-scope",
-      [
-        "---",
-        "id: WRK-003",
-        "title: Dangling workaround",
-        "domain: workaround",
-        "rules: false",
-        'files: ["src/missing.ts"]',
-        "---",
-        "",
-        "Source: docs/adr/0021-no-prose-comments.md",
-        "",
-      ].join("\n"),
+      workaroundAdr("WRK-003", "Dangling workaround", '["src/missing.ts"]'),
       {},
       /matches no existing file/u,
     ],
     [
       "dangling-folder",
-      [
-        "---",
-        "id: WRK-011",
-        "title: Dangling folder workaround",
-        "domain: workaround",
-        "rules: false",
-        'files: ["src/missing/**"]',
-        "---",
-        "",
-        "Source: docs/adr/0021-no-prose-comments.md",
-        "",
-      ].join("\n"),
+      workaroundAdr("WRK-011", "Dangling folder workaround", '["src/missing/**"]'),
       {},
       /matches no existing file/u,
     ],
@@ -2561,35 +2533,13 @@ test("SUP-011 validates workaround ADRs and rejects dangling scope, wrong source
     ],
     [
       "multi-scope",
-      [
-        "---",
-        "id: WRK-005",
-        "title: Multi scope workaround",
-        "domain: workaround",
-        "rules: false",
-        'files: ["src/exec.ts", "src/other.ts"]',
-        "---",
-        "",
-        "Source: docs/adr/0021-no-prose-comments.md",
-        "",
-      ].join("\n"),
+      workaroundAdr("WRK-005", "Multi scope workaround", '["src/exec.ts", "src/other.ts"]'),
       { "src/other.ts": "export const other = 1;\n" },
       /exactly one file or one folder/u,
     ],
     [
       "wildcard-scope",
-      [
-        "---",
-        "id: WRK-006",
-        "title: Wildcard scope workaround",
-        "domain: workaround",
-        "rules: false",
-        'files: ["**/*.ts"]',
-        "---",
-        "",
-        "Source: docs/adr/0021-no-prose-comments.md",
-        "",
-      ].join("\n"),
+      workaroundAdr("WRK-006", "Wildcard scope workaround", '["**/*.ts"]'),
       {},
       /exactly one file or one folder/u,
     ],
@@ -2609,88 +2559,28 @@ test("SUP-011 validates workaround ADRs and rejects dangling scope, wrong source
       {},
       /exactly one file or one folder/u,
     ],
-    [
-      "empty-files",
-      [
-        "---",
-        "id: WRK-013",
-        "title: Empty files workaround",
-        "domain: workaround",
-        "rules: false",
-        "files: []",
-        "---",
-        "",
-        "Source: docs/adr/0021-no-prose-comments.md",
-        "",
-      ].join("\n"),
-      {},
-      /exactly one file or one folder/u,
-    ],
+    ["empty-files", workaroundAdr("WRK-013", "Empty files workaround", "[]"), {}, /exactly one file or one folder/u],
     [
       "blank-file-entry",
-      [
-        "---",
-        "id: WRK-014",
-        "title: Blank entry workaround",
-        "domain: workaround",
-        "rules: false",
-        'files: [""]',
-        "---",
-        "",
-        "Source: docs/adr/0021-no-prose-comments.md",
-        "",
-      ].join("\n"),
+      workaroundAdr("WRK-014", "Blank entry workaround", '[""]'),
       {},
       /exactly one file or one folder/u,
     ],
     [
       "negation-scope",
-      [
-        "---",
-        "id: WRK-015",
-        "title: Negation scope workaround",
-        "domain: workaround",
-        "rules: false",
-        'files: ["!src/exec.ts"]',
-        "---",
-        "",
-        "Source: docs/adr/0021-no-prose-comments.md",
-        "",
-      ].join("\n"),
+      workaroundAdr("WRK-015", "Negation scope workaround", '["!src/exec.ts"]'),
       {},
       /exactly one file or one folder/u,
     ],
     [
       "root-globstar-scope",
-      [
-        "---",
-        "id: WRK-016",
-        "title: Root globstar workaround",
-        "domain: workaround",
-        "rules: false",
-        'files: ["**"]',
-        "---",
-        "",
-        "Source: docs/adr/0021-no-prose-comments.md",
-        "",
-      ].join("\n"),
+      workaroundAdr("WRK-016", "Root globstar workaround", '["**"]'),
       {},
       /exactly one file or one folder/u,
     ],
     [
       "extglob-scope",
-      [
-        "---",
-        "id: WRK-017",
-        "title: Extglob scope workaround",
-        "domain: workaround",
-        "rules: false",
-        'files: ["src/(exec|other).ts"]',
-        "---",
-        "",
-        "Source: docs/adr/0021-no-prose-comments.md",
-        "",
-      ].join("\n"),
+      workaroundAdr("WRK-017", "Extglob scope workaround", '["src/(exec|other).ts"]'),
       {},
       /exactly one file or one folder/u,
     ],
@@ -2733,18 +2623,7 @@ test("SUP-011 validates workaround ADRs and rejects dangling scope, wrong source
     ],
     [
       "companion-with-false",
-      [
-        "---",
-        "id: WRK-009",
-        "title: Companion file despite rules false",
-        "domain: workaround",
-        "rules: false",
-        'files: ["src/exec.ts"]',
-        "---",
-        "",
-        "Source: docs/adr/0021-no-prose-comments.md",
-        "",
-      ].join("\n"),
+      workaroundAdr("WRK-009", "Companion file despite rules false", '["src/exec.ts"]'),
       {
         ".archgate/adrs/WRK-009-companion-with-false.rules.ts":
           '/// <reference path="../rules.d.ts" />\nexport default { rules: {} } satisfies RuleSet;\n',

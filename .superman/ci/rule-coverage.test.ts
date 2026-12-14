@@ -57,7 +57,7 @@ interface ExternalContext {
   grep(file: string, pattern: RegExp): Promise<{ file: string; line: number; column: number; content: string }[]>;
   ast(file: string, language: Language): Promise<AstFixture>;
   findAstNodes(tree: AstFixture, type: string): (LiteralFixture | AstNodeFixture)[];
-  report: { violation(finding: Finding): void; info(finding: Finding): void };
+  report: { violation(finding: Finding): void };
 }
 
 interface ExternalRuleSet {
@@ -82,17 +82,12 @@ function fixture(t: TestContext, initial: Record<string, string> = {}) {
     writeFileSync(join(root, file), text);
   }
   for (const [file, text] of Object.entries(initial)) write(file, text);
-  const runRule = async (
-    adr: Adr,
-    rule: string,
-    options: CheckOptions = {},
-  ): Promise<{ violations: Finding[]; infos: Finding[] }> => {
+  const runRule = async (adr: Adr, rule: string, options: CheckOptions = {}): Promise<Finding[]> => {
     const url = pathToFileURL(resolve(import.meta.dirname, "../../.archgate/adrs", ruleFiles[adr]));
     const loaded: { default: ExternalRuleSet } = await import(url.href);
     const definition = loaded.default.rules[rule];
     assert.ok(definition, `${adr}/${rule} must be an exported rule`);
     const violations: Finding[] = [];
-    const infos: Finding[] = [];
     const ctx: ExternalContext = {
       scopedFiles: options.scopedFiles ?? [...files],
       async readFile(file) {
@@ -129,18 +124,14 @@ function fixture(t: TestContext, initial: Record<string, string> = {}) {
       },
       report: {
         violation: (finding) => violations.push(finding),
-        info: (finding) => infos.push(finding),
       },
     };
     await definition.check(ctx);
-    return { violations, infos };
+    return violations;
   };
   return {
     write,
-    async check(adr: Adr, rule: string, options: CheckOptions = {}): Promise<Finding[]> {
-      return (await runRule(adr, rule, options)).violations;
-    },
-    checkWithInfos: runRule,
+    check: runRule,
   };
 }
 
@@ -2431,6 +2422,18 @@ test("SUP-011 workaround-adr-valid checks rules, companion files, ADR 0021 sourc
       "---\ndomain: workaround\nrules: false\n---\n\nSource: docs/adr/0021-no-prose-comments.md\n",
     ".archgate/adrs/WRK-009-absolute.md":
       "---\ndomain: workaround\nrules: false\n---\n\nSource: docs/adr/0021-no-prose-comments.md\n",
+    ".archgate/adrs/WRK-010-dotdot.md":
+      "---\ndomain: workaround\nrules: false\n---\n\nSource: docs/adr/0021-no-prose-comments.md\n",
+    ".archgate/adrs/WRK-011-dot.md":
+      "---\ndomain: workaround\nrules: false\n---\n\nSource: docs/adr/0021-no-prose-comments.md\n",
+    ".archgate/adrs/WRK-012-empty-segment.md":
+      "---\ndomain: workaround\nrules: false\n---\n\nSource: docs/adr/0021-no-prose-comments.md\n",
+    ".archgate/adrs/WRK-013-backslash.md":
+      "---\ndomain: workaround\nrules: false\n---\n\nSource: docs/adr/0021-no-prose-comments.md\n",
+    ".archgate/adrs/WRK-014-trailing-slash.md":
+      "---\ndomain: workaround\nrules: false\n---\n\nSource: docs/adr/0021-no-prose-comments.md\n",
+    ".archgate/adrs/WRK-015-dot-prefix.md":
+      "---\ndomain: workaround\nrules: false\n---\n\nSource: docs/adr/0021-no-prose-comments.md\n",
   });
 
   const findings = await repo.check("SUP-011", "workaround-adr-valid", {
@@ -2446,6 +2449,12 @@ test("SUP-011 workaround-adr-valid checks rules, companion files, ADR 0021 sourc
       ".archgate/adrs/WRK-007-no-files.md": { domain: "workaround", rules: false, files: [123] },
       ".archgate/adrs/WRK-008-extglob.md": { domain: "workaround", rules: false, files: ["src/(real|other).ts"] },
       ".archgate/adrs/WRK-009-absolute.md": { domain: "workaround", rules: false, files: ["/src/real.ts"] },
+      ".archgate/adrs/WRK-010-dotdot.md": { domain: "workaround", rules: false, files: ["src/../src/real.ts"] },
+      ".archgate/adrs/WRK-011-dot.md": { domain: "workaround", rules: false, files: ["src/./real.ts"] },
+      ".archgate/adrs/WRK-012-empty-segment.md": { domain: "workaround", rules: false, files: ["src//real.ts"] },
+      ".archgate/adrs/WRK-013-backslash.md": { domain: "workaround", rules: false, files: ["src\\real.ts"] },
+      ".archgate/adrs/WRK-014-trailing-slash.md": { domain: "workaround", rules: false, files: ["src/"] },
+      ".archgate/adrs/WRK-015-dot-prefix.md": { domain: "workaround", rules: false, files: ["./src/real.ts"] },
     },
   });
 
@@ -2471,6 +2480,18 @@ test("SUP-011 workaround-adr-valid checks rules, companion files, ADR 0021 sourc
       [".archgate/adrs/WRK-007-no-files.md", "Workaround ADR `files` scope must name exactly one file or one folder"],
       [".archgate/adrs/WRK-008-extglob.md", "Workaround ADR `files` scope must name exactly one file or one folder"],
       [".archgate/adrs/WRK-009-absolute.md", "Workaround ADR `files` scope must name exactly one file or one folder"],
+      [".archgate/adrs/WRK-010-dotdot.md", "Workaround ADR `files` scope must name exactly one file or one folder"],
+      [".archgate/adrs/WRK-011-dot.md", "Workaround ADR `files` scope must name exactly one file or one folder"],
+      [
+        ".archgate/adrs/WRK-012-empty-segment.md",
+        "Workaround ADR `files` scope must name exactly one file or one folder",
+      ],
+      [".archgate/adrs/WRK-013-backslash.md", "Workaround ADR `files` scope must name exactly one file or one folder"],
+      [
+        ".archgate/adrs/WRK-014-trailing-slash.md",
+        "Workaround ADR `files` scope must name exactly one file or one folder",
+      ],
+      [".archgate/adrs/WRK-015-dot-prefix.md", "Workaround ADR `files` scope must name exactly one file or one folder"],
     ],
   );
 });
