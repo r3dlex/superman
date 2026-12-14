@@ -574,6 +574,37 @@ export function validateCommentBaselineChange(options: CommentBaselineChangeOpti
   return { ok: errors.length === 0, errors };
 }
 
+function directiveRecord(directive: CommentDirective): Record<string, unknown> {
+  return {
+    language: directive.language,
+    pattern: directive.pattern,
+    position: directive.position,
+    allowTrailingText: directive.allowTrailingText,
+    reason: directive.reason,
+  };
+}
+
+function sortedPositiveCounts(counts: Readonly<Record<string, number>>): Record<string, number> {
+  const sorted: Record<string, number> = Object.create(null);
+  for (const file of Object.keys(counts)
+    .filter((file) => counts[file] > 0)
+    .sort()) {
+    sorted[file] = counts[file];
+  }
+  return sorted;
+}
+
+export function serializeCommentBaseline(baseline: CommentBaseline, counts: Readonly<Record<string, number>>): string {
+  const fields: readonly [string, unknown][] = [
+    ["version", baseline.version],
+    ["decision", baseline.decision],
+    ["exclude", baseline.exclude],
+    ["directives", baseline.directives.map(directiveRecord)],
+    ["counts", sortedPositiveCounts(counts)],
+  ];
+  return `${JSON.stringify(Object.fromEntries(fields), null, 2)}\n`;
+}
+
 export function parseCommentBaseline(rawText: string): CommentBaseline {
   const parsed: unknown = parseStrictJson(rawText);
   if (!isPlainObject(parsed)) throw new Error("Baseline root must be a JSON object");

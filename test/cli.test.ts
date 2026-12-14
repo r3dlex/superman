@@ -15,7 +15,7 @@ afterAll(() => {
 });
 
 const USAGE =
-  "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--incremental] [--affected] [--broad-audit] [--release-revision <sha>] | affected [--base <ref>] [--staged] [--json] | next | claim <ticket> [--release|--reclaim] | skills sync [--harness claude|codex|opencode] [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
+  "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--incremental] [--affected] [--broad-audit] [--release-revision <sha>] [--record-comments] | affected [--base <ref>] [--staged] [--json] | next | claim <ticket> [--release|--reclaim] | skills sync [--harness claude|codex|opencode] [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
 
 test("--version prints the reviewed version and exits 0", async () => {
   expect(await run(["--version"])).toEqual({ code: 0, stdout: "superman 0.0.0\n", stderr: "" });
@@ -288,6 +288,11 @@ test("gate pre-pr and gate ci parse flags, guard throws, and forward options thr
     stdout: "",
     stderr: "gate pre-pr: not a Git repository\n",
   });
+  expect(await run(["gate", "pre-pr", "--record-comments"], { cwd: "/nonexistent", host: notARepoHost })).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "gate pre-pr: not a Git repository\n",
+  });
   expect(
     await run(["gate", "ci", "--base", "origin/main", "--gate", "G8", "--receipt", ".superman-ci/g8.json"], {
       cwd: "/nonexistent",
@@ -320,6 +325,9 @@ test("gate pre-pr and gate ci parse flags, guard throws, and forward options thr
     ["gate", "pre-pr", "--gate", "G4", "--gate", "G8"],
     ["gate", "pre-pr", "--base", "a", "--base", "b"],
     ["gate", "pre-pr", "--receipt", "a", "--receipt", "b"],
+    ["gate", "pre-pr", "--gate", "G6", "--record-comments"],
+    ["gate", "pre-pr", "--record-comments", "--record-comments"],
+    ["gate", "pre-commit", "--record-comments"],
   ]) {
     expect(await run(bad, { cwd: "/nonexistent", host: notARepoHost })).toEqual({
       code: 2,

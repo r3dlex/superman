@@ -1,5 +1,5 @@
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { resolve, sep } from "node:path";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, resolve, sep } from "node:path";
 import type { CommentSourceCanary, CommentSourceConfig, CommentsGateConfig } from "../config.ts";
 import type { ExecHost } from "../exec.ts";
 import { type GitOptions, type StagedEntry, showBlob, stagedMode } from "../git.ts";
@@ -10,6 +10,7 @@ import {
   isRepoRelativePath,
   matchesAnyExclude,
   parseCommentBaseline,
+  serializeCommentBaseline,
 } from "./commentBaselines.ts";
 import { type CommentDirective, filterProseComments } from "./commentDirectives.ts";
 import { type CommentLanguageName, commentLanguageForPath, isBuiltinCommentLanguage } from "./commentLanguages.ts";
@@ -155,7 +156,7 @@ function scanSingleFile(
 
 type CommentContext = {
   directives: readonly CommentDirective[];
-  baselineCounts: Record<string, number>;
+  baselineCounts: Record<string, number> | undefined;
   findings: CommentFinding[];
 };
 
@@ -167,6 +168,7 @@ function applyComments(
 ): { proseCount: number } {
   const proseComments = filterProseComments(comments, language, context.directives);
   const measured = proseComments.length;
+  if (context.baselineCounts === undefined) return { proseCount: measured };
   const baseline = context.baselineCounts[file];
   if (baseline === undefined) {
     for (const comment of proseComments) {
@@ -350,12 +352,13 @@ type ScanAccumulator = {
   scannedFiles: number;
   excludedFiles: number;
   proseComments: number;
+  counts: Record<string, number>;
   findings: CommentFinding[];
   kind?: ResultKind;
 };
 
 function createScanAccumulator(): ScanAccumulator {
-  return { scannedFiles: 0, excludedFiles: 0, proseComments: 0, findings: [] };
+  return { scannedFiles: 0, excludedFiles: 0, proseComments: 0, counts: Object.create(null), findings: [] };
 }
 
 function recordFileRead(
@@ -366,7 +369,7 @@ function recordFileRead(
     read: FileReadOutcome;
     sourceLabel: string;
     directives: readonly CommentDirective[];
-    baselineCounts: Record<string, number>;
+    baselineCounts: Record<string, number> | undefined;
   },
 ): void {
   if (outcome.read.kind === "skip") return;
@@ -380,11 +383,13 @@ function recordFileRead(
     acc.findings.push({ file, message: scanned.error });
     return;
   }
-  acc.proseComments += applyComments(file, target.language, scanned.comments, {
+  const measured = applyComments(file, target.language, scanned.comments, {
     directives: outcome.directives,
     baselineCounts: outcome.baselineCounts,
     findings: acc.findings,
   }).proseCount;
+  acc.proseComments += measured;
+  acc.counts[file] = measured;
 }
 
 function externalRunFor(
@@ -417,12 +422,14 @@ async function runExternalSources(
     }
     for (const file of outcome.files) {
       acc.scannedFiles++;
-      acc.proseComments += applyComments(
+      const measured = applyComments(
         file.path,
         target.language,
         markBeforeCode(file.content, file.comments),
         context,
       ).proseCount;
+      acc.proseComments += measured;
+      acc.counts[file.path] = measured;
     }
   }
 }
@@ -432,11 +439,12 @@ function runDeclaredSources(
   runs: Map<CommentLanguageName, ExternalRun>,
   baseline: CommentBaseline,
   runtime: CommentSourceRuntime,
+  baselineCounts: Record<string, number> | undefined,
 ): Promise<void> {
   return runExternalSources(
     acc,
     runs.values(),
-    { directives: baseline.directives, baselineCounts: baseline.counts, findings: acc.findings },
+    { directives: baseline.directives, baselineCounts, findings: acc.findings },
     runtime,
   );
 }
@@ -453,6 +461,15 @@ function appendDanglingBaselineFindings(
   }
 }
 
+function writeRecordedBaseline(recordRoot: string, baselinePath: string, text: string): string | undefined {
+  const destination = resolve(recordRoot, baselinePath);
+  const stat = lstatSync(destination, { throwIfNoEntry: false });
+  if (stat && !stat.isFile()) return `G13: cannot write comment baseline file ${baselinePath}: not a regular file`;
+  mkdirSync(dirname(destination), { recursive: true });
+  writeFileSync(destination, text, "utf8");
+  return undefined;
+}
+
 export async function evaluateCommentSnapshot(options: {
   commentsConfig: CommentsGateConfig | undefined;
   scanRoot: string;
@@ -460,6 +477,7 @@ export async function evaluateCommentSnapshot(options: {
   host?: ExecHost;
   env?: Record<string, string | undefined>;
   timeoutMs?: number;
+  recordRoot?: string;
 }): Promise<ReceiptResultInput> {
   if (!isCommentGateEnabled(options.commentsConfig)) {
     return {
@@ -492,6 +510,7 @@ export async function evaluateCommentSnapshot(options: {
   }
   const declared = resolveLanguageSources(options.commentsConfig.sources, [...held].sort());
   acc.findings.push(...declared.findings);
+  const comparisonCounts = options.recordRoot === undefined ? loaded.baseline.counts : undefined;
   const runs = new Map<CommentLanguageName, ExternalRun>();
   for (const file of options.trackedModes.keys()) {
     if (!isRegularTrackedFile(file, options.trackedModes)) continue;
@@ -505,7 +524,7 @@ export async function evaluateCommentSnapshot(options: {
         read: readRegularFileInRoot(canonicalRoot, file),
         sourceLabel: "tracked file",
         directives: loaded.baseline.directives,
-        baselineCounts: loaded.baseline.counts,
+        baselineCounts: comparisonCounts,
       });
     } else if (source?.kind === "external") {
       const read = readRegularFileInRoot(canonicalRoot, file);
@@ -517,7 +536,18 @@ export async function evaluateCommentSnapshot(options: {
     }
   }
   const runtime: CommentSourceRuntime = { host: options.host, env: options.env, timeoutMs: options.timeoutMs };
-  await runDeclaredSources(acc, runs, loaded.baseline, runtime);
+  await runDeclaredSources(acc, runs, loaded.baseline, runtime, comparisonCounts);
+  if (options.recordRoot !== undefined) {
+    if (acc.findings.length === 0) {
+      const writeError = writeRecordedBaseline(
+        options.recordRoot,
+        baselinePath,
+        serializeCommentBaseline(loaded.baseline, acc.counts),
+      );
+      if (writeError !== undefined) acc.findings.push({ file: baselinePath, message: writeError });
+    }
+    return buildCommentOutcome({ baselinePath, ...acc, emptyPreCommit: false, sources: declared.entries });
+  }
   appendDanglingBaselineFindings(loaded.baseline.counts, trackedSet, acc.findings);
   return buildCommentOutcome({ baselinePath, ...acc, emptyPreCommit: false, sources: declared.entries });
 }
@@ -531,6 +561,7 @@ export async function evaluateCommentTree(options: {
   host?: ExecHost;
   env?: Record<string, string | undefined>;
   timeoutMs?: number;
+  record?: boolean;
 }): Promise<ReceiptResultInput> {
   const entries = await lsTreeEntries(options.root, options.sha, options.gitTarget);
   if (!entries) {
@@ -548,6 +579,7 @@ export async function evaluateCommentTree(options: {
     host: options.host,
     env: options.env,
     timeoutMs: options.timeoutMs,
+    recordRoot: options.record ? options.root : undefined,
   });
 }
 
@@ -627,6 +659,6 @@ export async function evaluatePreCommitComments(options: {
     }
   }
   const runtime: CommentSourceRuntime = { host: options.host, env: options.env, timeoutMs: options.timeoutMs };
-  await runDeclaredSources(acc, runs, loaded.baseline, runtime);
+  await runDeclaredSources(acc, runs, loaded.baseline, runtime, loaded.baseline.counts);
   return buildCommentOutcome({ baselinePath, ...acc, emptyPreCommit: true, sources: declared.entries });
 }

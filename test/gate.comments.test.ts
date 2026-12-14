@@ -181,9 +181,10 @@ type ParsedReceipt = {
 async function runG13PrePr(
   repo: { cwd: string; baseSha: string; env: Record<string, string | undefined> },
   gateArg?: string,
+  extraArgs: readonly string[] = [],
 ): Promise<{ code: number; stdout: string; stderr: string; receipt: ParsedReceipt }> {
   const receiptPath = ".superman-ci/g13-receipt.json";
-  const args = ["gate", "pre-pr", "--base", repo.baseSha, "--receipt", receiptPath];
+  const args = ["gate", "pre-pr", "--base", repo.baseSha, "--receipt", receiptPath, ...extraArgs];
   if (gateArg) args.push("--gate", gateArg);
   const outcome = await run(args, { cwd: repo.cwd, host: nodeHost(), env: repo.env });
   const fullReceiptPath = join(repo.cwd, receiptPath);
@@ -1069,5 +1070,122 @@ describe("G13 stage integration across pre-pr, ci, nightly, affected, undeclared
     });
     expect(dupDeclaredReasons).toHaveLength(1);
     expect(dupDeclaredReasons[0]).toContain("duplicate gate result recorded: G13");
+  });
+});
+
+describe("G13 recording mode through superman gate pre-pr", () => {
+  const BASELINE = ".superman/comment-baselines.json";
+
+  function readBaseline(cwd: string): Record<string, unknown> {
+    return JSON.parse(readFileSync(join(cwd, BASELINE), "utf8")) as Record<string, unknown>;
+  }
+
+  test("writes each tracked file's measured count, then G13 passes on the recorded baseline", async () => {
+    const repo = makeCommentRepo({
+      files: {
+        "src/legacy.ts": "// one\n// two\nexport const legacy = 1;\n",
+        "config/app.yaml": "port: 80\n# explains the port\n",
+        "config/clean.json": '{"port": 80}\n',
+      },
+    });
+    const recorded = await runG13PrePr(repo, "G13", ["--record-comments"]);
+    expect(recorded.code, recorded.stderr).toBe(0);
+    expect(recorded.receipt.inputIntegrity?.status).toBe("pass");
+    expect(readBaseline(repo.cwd).counts).toEqual({ "config/app.yaml": 1, "src/legacy.ts": 2 });
+
+    gitIn(repo.cwd, "add", "-A");
+    gitIn(repo.cwd, "commit", "-m", "record the baselines");
+    const checked = await runG13PrePr(repo, "G13");
+    expect(checked.code, checked.stderr).toBe(0);
+    expect(checked.receipt.results.find((entry) => entry.gate === "G13")?.status).toBe("pass");
+  });
+
+  test("keeps the scope patterns, the directive list and the existing decision unchanged", async () => {
+    const repo = makeCommentRepo({
+      baseline: defaultBaseline({
+        decision: "docs/adr/0001-comment-policy.md",
+        exclude: ["pnpm-lock.yaml", "generated/**"],
+        directives: [
+          {
+            language: "typescript",
+            pattern: STRICT_TRIPLE_SLASH_PATTERN,
+            position: "top",
+            allowTrailingText: false,
+            reason: "Archgate rule file type reference",
+          },
+        ],
+        counts: { "src/legacy.ts": 1 },
+      }),
+      files: {
+        "src/legacy.ts": '/// <reference path="./x.d.ts" />\n// one\n// two\nexport const x = 1;\n',
+        "generated/out.yaml": "# excluded\nkey: 1\n",
+      },
+    });
+    const res = await runG13PrePr(repo, "G13", ["--record-comments"]);
+    expect(res.code, res.stderr).toBe(0);
+    const recorded = readBaseline(repo.cwd);
+    expect(recorded.decision).toBe("docs/adr/0001-comment-policy.md");
+    expect(recorded.exclude).toEqual(["pnpm-lock.yaml", "generated/**"]);
+    expect(recorded.directives).toEqual([
+      {
+        language: "typescript",
+        pattern: STRICT_TRIPLE_SLASH_PATTERN,
+        position: "top",
+        allowTrailingText: false,
+        reason: "Archgate rule file type reference",
+      },
+    ]);
+    expect(recorded.counts).toEqual({ "src/legacy.ts": 2 });
+  });
+
+  test("writes no decision field when the baseline carries none", async () => {
+    const repo = makeCommentRepo({ files: { "config/notes.yaml": "a: 1 # one\n" } });
+    const res = await runG13PrePr(repo, "G13", ["--record-comments"]);
+    expect(res.code, res.stderr).toBe(0);
+    expect(Object.hasOwn(readBaseline(repo.cwd), "decision")).toBe(false);
+  });
+
+  test("drops the entry of a file no longer tracked and of a file whose count is zero", async () => {
+    const repo = makeCommentRepo({
+      baseline: defaultBaseline({ counts: { "src/gone.ts": 2, "config/clean.json": 1, "src/legacy.ts": 2 } }),
+      files: {
+        "config/clean.json": '{"a": 1}\n',
+        "src/legacy.ts": "// one\n// two\nexport const legacy = 1;\n",
+      },
+    });
+    const res = await runG13PrePr(repo, "G13", ["--record-comments"]);
+    expect(res.code, res.stderr).toBe(0);
+    expect(readBaseline(repo.cwd).counts).toEqual({ "src/legacy.ts": 2 });
+  });
+
+  test("fails without writing the baseline when a file cannot be reconciled", async () => {
+    const original = defaultBaseline();
+    const repo = makeCommentRepo({
+      baseline: original,
+      files: { "config/broken.yaml": "a: 'open\n", "config/ok.yaml": "ok: true\n" },
+    });
+    const res = await runG13PrePr(repo, "G13", ["--record-comments"]);
+    expect(res.code).toBe(1);
+    const g13 = res.receipt.results.find((entry) => entry.gate === "G13");
+    expect(g13?.status).toBe("fail");
+    expect(g13?.reason).toContain("config/broken.yaml");
+    expect(readFileSync(join(repo.cwd, BASELINE), "utf8")).toBe(original);
+  });
+
+  test("writes the same bytes when run twice without a change in between", async () => {
+    const repo = makeCommentRepo({ files: { "src/b.ts": "// b\n", "src/a.ts": "// a\n// a2\n" } });
+    const first = await runG13PrePr(repo, "G13", ["--record-comments"]);
+    expect(first.code, first.stderr).toBe(0);
+    const firstBytes = readFileSync(join(repo.cwd, BASELINE), "utf8");
+    const second = await runG13PrePr(repo, "G13", ["--record-comments"]);
+    expect(second.code, second.stderr).toBe(0);
+    expect(readFileSync(join(repo.cwd, BASELINE), "utf8")).toBe(firstBytes);
+  });
+
+  test("scopes the stage to G13 when --record-comments is given without --gate", async () => {
+    const repo = makeCommentRepo({ files: { "config/notes.yaml": "a: 1 # one\n" } });
+    const res = await runG13PrePr(repo, undefined, ["--record-comments"]);
+    expect(res.code, res.stderr).toBe(0);
+    expect(res.receipt.scope).toEqual(["G13"]);
   });
 });
