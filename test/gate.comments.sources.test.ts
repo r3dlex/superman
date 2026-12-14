@@ -1,8 +1,18 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
+import { pythonCommentSource } from "../src/gates/commentSourcePython.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
@@ -68,6 +78,14 @@ function installFakeSource(binDir: string, name: string, mode: string): void {
   const file = join(binDir, name);
   writeFileSync(file, fakeSourceScript(mode), "utf8");
   chmodSync(file, 0o755);
+}
+
+function executableOnPath(name: string): string {
+  for (const directory of (process.env.PATH ?? "").split(":")) {
+    const candidate = join(directory, name);
+    if (existsSync(candidate)) return candidate;
+  }
+  throw new Error(`missing ${name} on PATH`);
 }
 
 function makeCommentRepo(options?: {
@@ -333,6 +351,21 @@ describe("G13 declared comment sources", () => {
     expect(entry?.kind).toBe("missing-tool");
     expect(entry?.reason).toContain("no-such-comment-source-xyz");
     expect(entry?.reason).not.toContain("n/a");
+  });
+
+  test("gate pre-pr fails G13 as a missing tool when the Python source's executable is absent", async () => {
+    const repo = makeCommentRepo({
+      commentsSources: { ...BUILTIN_SOURCES, python: pythonCommentSource() },
+      files: { "lib/a.py": "# one\n" },
+    });
+    symlinkSync(executableOnPath("git"), join(repo.binDir, "git"));
+    repo.env.PATH = repo.binDir;
+    const res = await runG13PrePr(repo);
+    expect(res.code).toBe(1);
+    const entry = g13Of(res.receipt);
+    expect(entry?.status).toBe("fail");
+    expect(entry?.kind).toBe("missing-tool");
+    expect(entry?.reason).toContain("python3");
   });
 
   test("gate pre-pr keeps the first external source failure's kind when several sources fail", async () => {

@@ -84,6 +84,8 @@ describe("commentLanguages", () => {
       ["a.ex", "elixir"],
       ["a.exs", "elixir"],
       ["a.py", "python"],
+      ["a.pyi", "python"],
+      ["a.pyw", "python"],
       ["a.cs", "csharp"],
       ["a.rs", "rust"],
       ["a.hs", "haskell"],
