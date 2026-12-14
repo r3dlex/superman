@@ -23,7 +23,7 @@ const COMMENT_LANGUAGE_DEFINITIONS: readonly CommentLanguageDefinition[] = [
   { name: "python", extensions: [".py", ".pyi", ".pyw"] },
   { name: "csharp", extensions: [".cs"] },
   { name: "rust", extensions: [".rs"] },
-  { name: "haskell", extensions: [".hs", ".lhs"] },
+  { name: "haskell", extensions: [".hs", ".lhs", ".hs-boot"] },
 ];
 
 const BUILTIN_COMMENT_LANGUAGES: readonly CommentLanguageName[] = ["typescript", "javascript", "yaml", "json"];
