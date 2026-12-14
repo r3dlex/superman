@@ -585,7 +585,8 @@ describe("G13 staged pre-commit judging", () => {
     gitIn(specRepo.cwd, "add", ".superman/comment-baselines.json");
     const failOutcome = await preCommit(specRepo.cwd, { host: nodeHost(), env: specRepo.env, now: FIXED_NOW });
     expect(failOutcome.code).toBe(1);
-    expect(failOutcome.stderr).toContain("malformed comment baseline file");
+    expect(failOutcome.stderr).toContain(".superman/comment-baselines.json");
+    expect(failOutcome.stderr).toContain("G4: Proposed comment baseline invalid");
   });
 
   test("gate pre-commit omits G13 when gates.comments is not declared and marks G13 skipped on G4 refusal when declared", async () => {

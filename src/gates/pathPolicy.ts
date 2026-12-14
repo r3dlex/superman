@@ -9,6 +9,7 @@
  * regular-file knowledge exceptions, base-declared `Kind: knowledge` lockdown,
  * candidate-tree NFC lowercase collisions, and case/Unicode protected aliases.
  */
+import { parseNameStatusZ } from "../affected/gitDiff.ts";
 import type { ProtectedField, SupermanConfig } from "../config.ts";
 import { exec } from "../exec.ts";
 import { type GitTarget, showBlob } from "../git.ts";
@@ -28,6 +29,8 @@ import {
   isWikiChoreBranch,
   isWritableKnowledgePath,
 } from "../vault.ts";
+import { validateCommentBaselineChange } from "./commentBaselines.ts";
+import { resolveCommentBaselinePath } from "./commentGate.ts";
 import {
   collectProtectedRevisions,
   isRegularFileMode,
@@ -367,6 +370,40 @@ async function checkRatchetFile(
   for (const error of ratchet.errors) findings.push({ file: RATCHET_FILE, message: `G4: ${error}` });
 }
 
+async function readRenamedPathsAtGitDefaultSimilarity(
+  options: PathPolicyOptions,
+): Promise<Map<string, string> | undefined> {
+  const diff = await gitText(
+    options.cwd,
+    ["diff", "--name-status", "-z", "-M", `${options.baseSha}...${options.candidateSha}`],
+    options.target,
+  );
+  if (diff === undefined) return undefined;
+  const pairs = parseNameStatusZ(diff).flatMap((entry) =>
+    entry.status === "R" ? [[entry.oldPath as string, entry.path] as const] : [],
+  );
+  return new Map(pairs);
+}
+
+async function checkCommentBaselineFile(
+  options: PathPolicyOptions,
+  prKind: "spec" | "ticket",
+  findings: PathPolicyFinding[],
+): Promise<void> {
+  const baselinePath = resolveCommentBaselinePath(options.config?.gates.comments);
+  const [beforeText, afterText, renamedPaths] = await Promise.all([
+    showBlob(options.cwd, options.baseSha, baselinePath, options.target),
+    showBlob(options.cwd, options.candidateSha, baselinePath, options.target),
+    readRenamedPathsAtGitDefaultSimilarity(options),
+  ]);
+  if (renamedPaths === undefined) {
+    findings.push({ file: baselinePath, message: "G4: Cannot read Git rename detection for the comment baseline" });
+    return;
+  }
+  const change = validateCommentBaselineChange({ beforeText, afterText, prKind, renamedPaths });
+  for (const error of change.errors) findings.push({ file: baselinePath, message: `G4: ${error}` });
+}
+
 async function evaluateSpecFiles(
   options: PathPolicyOptions,
   slug: string,
@@ -376,6 +413,7 @@ async function evaluateSpecFiles(
   findings: PathPolicyFinding[],
 ): Promise<void> {
   const allowed = buildSpecAllowedGlobs(slug, protectedGlobs, options.config);
+  const baselinePath = resolveCommentBaselinePath(options.config?.gates.comments);
   for (const file of changedFiles) {
     const isCodeOrTest = file === "src" || file.startsWith("src/") || file === "test" || file.startsWith("test/");
     if (isCodeOrTest || (!policyPaths.has(file) && !matchesAnchored(allowed, file))) {
@@ -385,6 +423,8 @@ async function evaluateSpecFiles(
       });
     } else if (file === RATCHET_FILE) {
       await checkRatchetFile(options, "spec", findings);
+    } else if (file === baselinePath) {
+      await checkCommentBaselineFile(options, "spec", findings);
     }
   }
 }
@@ -400,6 +440,7 @@ async function evaluateTicketFiles(
     findings.push({ file: options.ticketPath, message: "G4: a brought ticket cannot declare Kind: knowledge" });
   }
   const knowledgeTicket = !options.broughtTicket && options.ticketKind === "knowledge";
+  const baselinePath = resolveCommentBaselinePath(options.config?.gates.comments);
   const checkOnlyStatus = (file: string): Promise<boolean> =>
     options.onlyStatusChanged !== undefined
       ? Promise.resolve(options.onlyStatusChanged)
@@ -419,6 +460,8 @@ async function evaluateTicketFiles(
     }
     if (file === RATCHET_FILE) {
       await checkRatchetFile(options, "ticket", findings);
+    } else if (file === baselinePath) {
+      await checkCommentBaselineFile(options, "ticket", findings);
     } else if (file === "package.json" && !policyPaths.has(file)) {
       // Protected package fields are validated separately; unrelated metadata stays editable.
     } else if (
