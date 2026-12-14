@@ -19,7 +19,7 @@ export function commentBaselineTemplate(): string {
       "^///\\s*<reference(?:\\s+(?:path|types|lib|no-default-lib|resolution-mode)\\s*=\\s*(?:\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'))+\\s*/>\\s*$",
     position: "top",
     allowTrailingText: false,
-    reason: "Archgate rule file type reference required by pinned Archgate 0.61.0",
+    reason: "Archgate rule file type reference required by pinned Archgate 0.63.0",
   };
   return `${JSON.stringify({ version: 1, exclude: [], directives: [referenceDirective], counts: {} }, null, 2)}\n`;
 }
