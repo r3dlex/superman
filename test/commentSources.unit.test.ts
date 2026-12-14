@@ -90,6 +90,7 @@ describe("commentLanguages", () => {
       ["a.rs", "rust"],
       ["a.hs", "haskell"],
       ["a.lhs", "haskell"],
+      ["a.hs-boot", "haskell"],
       ["DIR/A.PY", "python"],
     ];
     for (const [path, language] of cases) expect(commentLanguageForPath(path), path).toBe(language);

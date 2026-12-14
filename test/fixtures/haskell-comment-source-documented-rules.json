@@ -1,0 +1,34 @@
+{
+  "tool": "ghc",
+  "version": null,
+  "versionOutput": null,
+  "recordingKind": "documented-rule",
+  "captured": false,
+  "pendingCapture": "No GHC toolchain is provisioned on this host. These recordings follow the documented token rules and are replaced by a real GHC capture, with its version, in the protected-path follow-up.",
+  "ruleSources": [
+    "Haskell 2010 report 2.3: nested {- -} comments, and -- only when it does not form part of a legal lexeme",
+    "Haskell 2010 report 12.4: pragmas share the comment lexeme",
+    "Haskell 2010 report 10.4: in literate files code is marked and comment is the default",
+    "research.md section 6.3: Haddock -- |, -- ^ and {-| -} are comments; quasi-quotes hold arbitrary strings",
+    "GHC.Parser.Annotation EpaComment: EpaLineComment, EpaBlockComment and EpaDocComment"
+  ],
+  "classifications": {
+    "pragma": "A {-# ... #-} pragma is recorded as no comment: GHC's lexer returns it as a pragma token, and the Haskell report only says the lexeme is comment-shaped. A pragma never becomes prose here; if a real capture reports one as an EpaComment, the directive list decides it, and a pragma a pinned tool reads is a tool directive only when the list names it.",
+    "hashbang": "A #! line on line 1 is recorded as no comment; it is skipped like GHC's lexer does, and it is never an EpaComment.",
+    "literate": "A .lhs file is recorded after unlit: bird-track lines are code and every other line is documentation, so the parser's comment stream holds only comments inside code. Positions stay on the original lines. The real capture confirms this.",
+    "operator": "-- glued into a longer symbol, such as -->, is recorded as no comment, because it is one operator lexeme.",
+    "stringAndChar": "-- inside a string, a char literal or a quasi-quote is recorded as no comment; the lexer is in that literal's state."
+  },
+  "recordings": [
+    {
+      "path": "canary.hs",
+      "content": "#!/usr/bin/env runghc\n-- canary own line\nmodule Canary where\n\ntext :: String\ntext = \"-- not a canary comment\"\n\nchar :: Char\nchar = '-'\n\n{- canary block -}\nvalue :: Int\nvalue = 1 -- canary trailing\n\n-- | canary haddock\nhaddock :: Int\nhaddock = 2\n",
+      "stdout": "{\"version\":1,\"files\":[\"canary.hs\"],\"comments\":[{\"path\":\"canary.hs\",\"line\":2,\"column\":1,\"text\":\"-- canary own line\"},{\"path\":\"canary.hs\",\"line\":11,\"column\":1,\"text\":\"{- canary block -}\"},{\"path\":\"canary.hs\",\"line\":13,\"column\":11,\"text\":\"-- canary trailing\"},{\"path\":\"canary.hs\",\"line\":15,\"column\":1,\"text\":\"-- | canary haddock\"}]}"
+    },
+    {
+      "path": "src/Recorded.hs",
+      "content": "#!/usr/bin/env runghc\n-- own line\nmodule Recorded where\n\nimport Data.List (sort) -- trailing after import\n\n{- block\n   comment -}\n\nnested :: Int\nnested = 1 {- outer {- inner -} still outer -}\n\ntext :: String\ntext = \"-- inside a string\"\nchar :: Char\nchar = '-'\n\n{-# LANGUAGE TemplateHaskell #-}\n\nhaddockNext :: Int\n-- | Haddock before a definition\nhaddockNext = 2\n\nhaddockPrev :: Int\nhaddockPrev = 3\n-- ^ Haddock after a definition\n\nhaddockBlock :: Int\n{-| Haddock block before a definition -}\nhaddockBlock = 4\n\noperator :: Int -> Int -> Int\noperator = (-->)\n\nquasi :: String\nquasi = [q| -- inside a quasi-quote |]\n",
+      "stdout": "{\"version\":1,\"files\":[\"src/Recorded.hs\"],\"comments\":[{\"path\":\"src/Recorded.hs\",\"line\":2,\"column\":1,\"text\":\"-- own line\"},{\"path\":\"src/Recorded.hs\",\"line\":5,\"column\":25,\"text\":\"-- trailing after import\"},{\"path\":\"src/Recorded.hs\",\"line\":7,\"column\":1,\"text\":\"{- block\\n   comment -}\"},{\"path\":\"src/Recorded.hs\",\"line\":11,\"column\":12,\"text\":\"{- outer {- inner -} still outer -}\"},{\"path\":\"src/Recorded.hs\",\"line\":21,\"column\":1,\"text\":\"-- | Haddock before a definition\"},{\"path\":\"src/Recorded.hs\",\"line\":26,\"column\":1,\"text\":\"-- ^ Haddock after a definition\"},{\"path\":\"src/Recorded.hs\",\"line\":29,\"column\":1,\"text\":\"{-| Haddock block before a definition -}\"}]}"
+    }
+  ]
+}
