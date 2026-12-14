@@ -20,6 +20,13 @@ import { configTemplate } from "../src/templates/config.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
 
+const BUILTIN_SOURCES = {
+  typescript: { kind: "builtin" },
+  javascript: { kind: "builtin" },
+  yaml: { kind: "builtin" },
+  json: { kind: "builtin" },
+};
+
 const tempDirs: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-13T10:00:00.000Z");
 const STRICT_TRIPLE_SLASH_PATTERN =
@@ -107,7 +114,7 @@ function makeCommentRepo(options?: { baseline?: string; files?: Record<string, s
   gates.testRelated = ["vitest", "related", "--run"];
   gates.knip = { enabled: false };
   gates.jscpd = { enabled: false };
-  gates.comments = { enabled: true };
+  gates.comments = { enabled: true, sources: BUILTIN_SOURCES };
   writeFiles(cwd, {
     "superman.config.json": `${JSON.stringify(config, null, 2)}\n`,
     ".gitignore": "node_modules/\n.superman-ci/\n",

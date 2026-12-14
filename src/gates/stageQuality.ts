@@ -1194,6 +1194,9 @@ const PLANNED_HANDLERS: { [G in keyof GateScopePlan]: PlannedHandler<GateScopePl
       scanRoot: d.scanRoot,
       sha: d.options.evaluatedSha,
       gitTarget: d.gitTarget,
+      host: d.options.host,
+      env: d.options.env,
+      timeoutMs: d.options.timeoutMs,
     }),
 };
 

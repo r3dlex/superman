@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { resolve, sep } from "node:path";
-import type { CommentsGateConfig } from "../config.ts";
+import type { CommentSourceCanary, CommentSourceConfig, CommentsGateConfig } from "../config.ts";
+import type { ExecHost } from "../exec.ts";
 import { type GitOptions, type StagedEntry, showBlob, stagedMode } from "../git.ts";
 import type { ReceiptResultInput, ResultKind } from "../receipt.ts";
 import {
@@ -11,15 +12,32 @@ import {
   parseCommentBaseline,
 } from "./commentBaselines.ts";
 import { type CommentDirective, filterProseComments } from "./commentDirectives.ts";
+import { type CommentLanguageName, commentLanguageForPath, isBuiltinCommentLanguage } from "./commentLanguages.ts";
 import { type ScannedComment, scanJsonComments, scanYamlComments } from "./commentScanner.ts";
+import {
+  type CommentSourceFile,
+  type CommentSourceRuntime,
+  markBeforeCode,
+  runExternalCommentSource,
+} from "./commentSources.ts";
 import { scanTsJsComments } from "./commentTsScanner.ts";
 import { lsTreeEntries } from "./effectiveConfig.ts";
 
 const DESTINATIONS =
   "Move meaning to a name or type, a behavior test, GLOSSARY.md, a why ADR (docs/adr/), or a workaround ADR (.archgate/adrs/WRK-*.md)";
 const REGULAR_GIT_MODES = new Set(["100644", "100755"]);
+const SOURCES_POINTER = "gates.comments.sources";
+
+type ExternalLanguage = Exclude<CommentLanguageName, "typescript" | "javascript" | "yaml" | "json">;
 
 type CommentFileTarget =
+  | { language: "json" }
+  | { language: "jsonc" }
+  | { language: "typescript"; jsx: boolean }
+  | { language: "javascript"; jsx: boolean }
+  | { language: "yaml" | ExternalLanguage };
+
+type BuiltinTarget =
   | { language: "yaml" }
   | { language: "json" }
   | { language: "jsonc" }
@@ -35,6 +53,8 @@ type CommentFinding = {
 
 type FileReadOutcome = { kind: "ok"; content: string } | { kind: "skip" } | { kind: "missing"; reason: string };
 
+type RegularFileRead = { kind: "ok"; content: string } | { kind: "missing"; reason: string };
+
 export type PreCommitCommentResult = {
   gate: "G13";
   status: "pass" | "n/a" | "fail";
@@ -42,6 +62,24 @@ export type PreCommitCommentResult = {
   reason?: string;
   metrics?: Record<string, unknown>;
   evidence?: Record<string, unknown>;
+};
+
+type ResolvedLanguageSource =
+  | { kind: "builtin" }
+  | { kind: "external"; command: readonly string[]; canary: CommentSourceCanary }
+  | { kind: "n/a"; reason: string };
+
+type ResolvedLanguageSources = {
+  sources: Map<CommentLanguageName, ResolvedLanguageSource | undefined>;
+  entries: Record<string, unknown>[];
+  findings: CommentFinding[];
+};
+
+type ExternalRun = {
+  language: CommentLanguageName;
+  command: readonly string[];
+  canary: CommentSourceCanary;
+  files: CommentSourceFile[];
 };
 
 export function isCommentGateEnabled(config: CommentsGateConfig | undefined): config is CommentsGateConfig {
@@ -54,18 +92,20 @@ export function resolveCommentBaselinePath(config: CommentsGateConfig | undefine
 
 function commentTargetForFile(filePath: string): CommentFileTarget | undefined {
   const lower = filePath.toLowerCase();
-  if (lower.endsWith(".yaml") || lower.endsWith(".yml")) return { language: "yaml" };
-  if (lower.endsWith(".jsonc")) return { language: "jsonc" };
-  if (lower.endsWith(".json")) return { language: "json" };
-  if (lower.endsWith(".tsx")) return { language: "typescript", jsx: true };
-  if (lower.endsWith(".ts") || lower.endsWith(".mts") || lower.endsWith(".cts")) {
-    return { language: "typescript", jsx: false };
-  }
-  if (lower.endsWith(".jsx")) return { language: "javascript", jsx: true };
-  if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) {
-    return { language: "javascript", jsx: false };
-  }
-  return undefined;
+  const language = commentLanguageForPath(filePath);
+  if (language === undefined) return undefined;
+  if (language === "json") return lower.endsWith(".jsonc") ? { language: "jsonc" } : { language: "json" };
+  if (language === "typescript") return { language: "typescript", jsx: lower.endsWith(".tsx") };
+  if (language === "javascript") return { language: "javascript", jsx: lower.endsWith(".jsx") };
+  return { language };
+}
+
+function sourceLanguageForTarget(target: CommentFileTarget): CommentLanguageName {
+  return target.language === "jsonc" ? "json" : target.language;
+}
+
+function isBuiltinTarget(target: CommentFileTarget): target is BuiltinTarget {
+  return isBuiltinCommentLanguage(sourceLanguageForTarget(target));
 }
 
 function isRegularTrackedFile(filePath: string, trackedModes: ReadonlyMap<string, string>): boolean {
@@ -76,7 +116,7 @@ function formatProseCommentFinding(file: string, lineNumber: number): string {
   return `G13: ${file}:${lineNumber}: prose comment (baseline 0). ${DESTINATIONS}`;
 }
 
-function readRegularFileInRoot(canonicalRoot: string, relPath: string): FileReadOutcome {
+function readRegularFileInRoot(canonicalRoot: string, relPath: string): RegularFileRead {
   const candidate = resolve(canonicalRoot, relPath);
   const stat = lstatSync(candidate, { throwIfNoEntry: false });
   if (!stat) return { kind: "missing", reason: `missing file ${relPath}` };
@@ -90,22 +130,21 @@ function readRegularFileInRoot(canonicalRoot: string, relPath: string): FileRead
 
 function scanSingleFile(
   file: string,
-  target: CommentFileTarget,
+  target: BuiltinTarget,
   content: string,
-): {
-  comments: ScannedComment[];
-  error?: string;
-} {
+): { comments: ScannedComment[]; error?: string } {
   try {
-    let comments: ScannedComment[];
-    if (target.language === "yaml") {
-      comments = scanYamlComments(content);
-    } else if (target.language === "json" || target.language === "jsonc") {
-      comments = scanJsonComments(content);
-    } else {
-      comments = scanTsJsComments(content, { jsx: target.jsx, typescript: target.language === "typescript" });
+    switch (target.language) {
+      case "yaml":
+        return { comments: scanYamlComments(content) };
+      case "json":
+      case "jsonc":
+        return { comments: scanJsonComments(content) };
+      case "typescript":
+        return { comments: scanTsJsComments(content, { jsx: target.jsx, typescript: true }) };
+      case "javascript":
+        return { comments: scanTsJsComments(content, { jsx: target.jsx, typescript: false }) };
     }
-    return { comments };
   } catch (error) {
     return {
       comments: [],
@@ -114,22 +153,19 @@ function scanSingleFile(
   }
 }
 
-function appendFileFindings(
+type CommentContext = {
+  directives: readonly CommentDirective[];
+  baselineCounts: Record<string, number>;
+  findings: CommentFinding[];
+};
+
+function applyComments(
   file: string,
-  target: CommentFileTarget,
-  content: string,
-  context: {
-    directives: readonly CommentDirective[];
-    baselineCounts: Record<string, number>;
-    findings: CommentFinding[];
-  },
+  language: string,
+  comments: readonly ScannedComment[],
+  context: CommentContext,
 ): { proseCount: number } {
-  const scanned = scanSingleFile(file, target, content);
-  if (scanned.error) {
-    context.findings.push({ file, message: scanned.error });
-    return { proseCount: 0 };
-  }
-  const proseComments = filterProseComments(scanned.comments, target.language, context.directives);
+  const proseComments = filterProseComments(comments, language, context.directives);
   const measured = proseComments.length;
   const baseline = context.baselineCounts[file];
   if (baseline === undefined) {
@@ -194,16 +230,18 @@ function buildCommentOutcome(params: {
   proseComments: number;
   findings: CommentFinding[];
   emptyPreCommit: boolean;
+  sources: Record<string, unknown>[];
+  kind?: ResultKind;
 }): PreCommitCommentResult {
-  const { baselinePath, scannedFiles, excludedFiles, proseComments, findings, emptyPreCommit } = params;
+  const { baselinePath, scannedFiles, excludedFiles, proseComments, findings, emptyPreCommit, sources, kind } = params;
   if (findings.length > 0) {
     return {
       gate: "G13",
       status: "fail",
-      kind: "policy-refusal",
+      kind: kind ?? "policy-refusal",
       reason: findings.map((finding) => finding.message).join("\n"),
       metrics: { scannedFiles, excludedFiles, proseComments, failures: findings.length },
-      evidence: { baseline: baselinePath, findings },
+      evidence: { baseline: baselinePath, sources, findings },
     };
   }
   if (emptyPreCommit && scannedFiles === 0) {
@@ -212,14 +250,14 @@ function buildCommentOutcome(params: {
       status: "n/a",
       reason: "no staged comment-scanned files in scope",
       metrics: { scannedFiles: 0, excludedFiles, proseComments: 0 },
-      evidence: { baseline: baselinePath },
+      evidence: { baseline: baselinePath, sources },
     };
   }
   return {
     gate: "G13",
     status: "pass",
     metrics: { scannedFiles, excludedFiles, proseComments },
-    evidence: { baseline: baselinePath },
+    evidence: { baseline: baselinePath, sources },
   };
 }
 
@@ -233,11 +271,87 @@ function invalidBaselinePathResult(baselinePath: string): PreCommitCommentResult
   };
 }
 
+function languageFinding(language: CommentLanguageName, detail: string): CommentFinding {
+  return {
+    file: `superman.config.json#/${SOURCES_POINTER}/${language}`,
+    message: `G13: language "${language}" ${detail}`,
+  };
+}
+
+function resolveLanguageSource(
+  language: CommentLanguageName,
+  declaration: CommentSourceConfig | undefined,
+): { source?: ResolvedLanguageSource; entry: Record<string, unknown>; findings: CommentFinding[] } {
+  if (declaration === undefined) {
+    return {
+      entry: { language, source: "undeclared" },
+      findings: [
+        languageFinding(
+          language,
+          `is held by in-scope files but declares no comment source (set ${SOURCES_POINTER}.${language} to a source or n/a with a reason)`,
+        ),
+      ],
+    };
+  }
+  if ("status" in declaration) {
+    if (declaration.reason.trim() === "") {
+      return {
+        entry: { language, source: "n/a", reason: declaration.reason },
+        findings: [languageFinding(language, "is declared n/a with an empty reason")],
+      };
+    }
+    return {
+      source: { kind: "n/a", reason: declaration.reason },
+      entry: { language, source: "n/a", reason: declaration.reason },
+      findings: [],
+    };
+  }
+  if (declaration.kind === "builtin") {
+    if (!isBuiltinCommentLanguage(language)) {
+      return {
+        entry: { language, source: "builtin" },
+        findings: [
+          languageFinding(language, "declares the builtin source but superman has no built-in scanner for it"),
+        ],
+      };
+    }
+    return { source: { kind: "builtin" }, entry: { language, source: "builtin" }, findings: [] };
+  }
+  if (isBuiltinCommentLanguage(language)) {
+    return {
+      entry: { language, source: "external", command: declaration.command },
+      findings: [
+        languageFinding(language, "is read by superman's built-in scanner and cannot declare an external source"),
+      ],
+    };
+  }
+  return {
+    source: { kind: "external", command: declaration.command, canary: declaration.canary },
+    entry: { language, source: "external", command: declaration.command },
+    findings: [],
+  };
+}
+
+function resolveLanguageSources(
+  sources: Record<string, CommentSourceConfig> | undefined,
+  held: readonly CommentLanguageName[],
+): ResolvedLanguageSources {
+  const resolved: ResolvedLanguageSources = { sources: new Map(), entries: [], findings: [] };
+  for (const language of held) {
+    const outcome = resolveLanguageSource(language, sources?.[language]);
+    resolved.sources.set(language, outcome.source);
+    resolved.entries.push(outcome.entry);
+    resolved.findings.push(...outcome.findings);
+  }
+  return resolved;
+}
+
 type ScanAccumulator = {
   scannedFiles: number;
   excludedFiles: number;
   proseComments: number;
   findings: CommentFinding[];
+  kind?: ResultKind;
 };
 
 function createScanAccumulator(): ScanAccumulator {
@@ -247,7 +361,7 @@ function createScanAccumulator(): ScanAccumulator {
 function recordFileRead(
   acc: ScanAccumulator,
   file: string,
-  target: CommentFileTarget,
+  target: BuiltinTarget,
   outcome: {
     read: FileReadOutcome;
     sourceLabel: string;
@@ -261,11 +375,70 @@ function recordFileRead(
     return;
   }
   acc.scannedFiles++;
-  acc.proseComments += appendFileFindings(file, target, outcome.read.content, {
+  const scanned = scanSingleFile(file, target, outcome.read.content);
+  if (scanned.error) {
+    acc.findings.push({ file, message: scanned.error });
+    return;
+  }
+  acc.proseComments += applyComments(file, target.language, scanned.comments, {
     directives: outcome.directives,
     baselineCounts: outcome.baselineCounts,
     findings: acc.findings,
   }).proseCount;
+}
+
+function externalRunFor(
+  runs: Map<CommentLanguageName, ExternalRun>,
+  language: CommentLanguageName,
+  source: Extract<ResolvedLanguageSource, { kind: "external" }>,
+): ExternalRun {
+  const existing = runs.get(language);
+  if (existing) return existing;
+  const created: ExternalRun = { language, command: source.command, canary: source.canary, files: [] };
+  runs.set(language, created);
+  return created;
+}
+
+async function runExternalSources(
+  acc: ScanAccumulator,
+  runs: Iterable<ExternalRun>,
+  context: CommentContext,
+  runtime: CommentSourceRuntime,
+): Promise<void> {
+  for (const target of runs) {
+    const outcome = await runExternalCommentSource(
+      { language: target.language, command: target.command, canary: target.canary, files: target.files },
+      runtime,
+    );
+    if (!outcome.ok) {
+      if (acc.kind === undefined) acc.kind = outcome.kind;
+      acc.findings.push({ file: `${SOURCES_POINTER}.${target.language}`, message: outcome.reason });
+      continue;
+    }
+    for (const file of outcome.files) {
+      acc.scannedFiles++;
+      acc.proseComments += applyComments(
+        file.path,
+        target.language,
+        markBeforeCode(file.content, file.comments),
+        context,
+      ).proseCount;
+    }
+  }
+}
+
+function runDeclaredSources(
+  acc: ScanAccumulator,
+  runs: Map<CommentLanguageName, ExternalRun>,
+  baseline: CommentBaseline,
+  runtime: CommentSourceRuntime,
+): Promise<void> {
+  return runExternalSources(
+    acc,
+    runs.values(),
+    { directives: baseline.directives, baselineCounts: baseline.counts, findings: acc.findings },
+    runtime,
+  );
 }
 
 function appendDanglingBaselineFindings(
@@ -280,11 +453,14 @@ function appendDanglingBaselineFindings(
   }
 }
 
-export function evaluateCommentSnapshot(options: {
+export async function evaluateCommentSnapshot(options: {
   commentsConfig: CommentsGateConfig | undefined;
   scanRoot: string;
   trackedModes: ReadonlyMap<string, string>;
-}): ReceiptResultInput {
+  host?: ExecHost;
+  env?: Record<string, string | undefined>;
+  timeoutMs?: number;
+}): Promise<ReceiptResultInput> {
   if (!isCommentGateEnabled(options.commentsConfig)) {
     return {
       gate: "G13",
@@ -303,6 +479,7 @@ export function evaluateCommentSnapshot(options: {
   const loaded = loadBaselineFromText(baselinePath, readContent(baselineRead));
   if (!loaded.ok) return loaded.result;
   const acc = createScanAccumulator();
+  const held = new Set<CommentLanguageName>();
   for (const file of options.trackedModes.keys()) {
     if (!isRegularTrackedFile(file, options.trackedModes)) continue;
     const target = commentTargetForFile(file);
@@ -311,15 +488,38 @@ export function evaluateCommentSnapshot(options: {
       acc.excludedFiles++;
       continue;
     }
-    recordFileRead(acc, file, target, {
-      read: readRegularFileInRoot(canonicalRoot, file),
-      sourceLabel: "tracked file",
-      directives: loaded.baseline.directives,
-      baselineCounts: loaded.baseline.counts,
-    });
+    held.add(sourceLanguageForTarget(target));
   }
+  const declared = resolveLanguageSources(options.commentsConfig.sources, [...held].sort());
+  acc.findings.push(...declared.findings);
+  const runs = new Map<CommentLanguageName, ExternalRun>();
+  for (const file of options.trackedModes.keys()) {
+    if (!isRegularTrackedFile(file, options.trackedModes)) continue;
+    const target = commentTargetForFile(file);
+    if (!target || matchesAnyExclude(file, loaded.baseline.exclude)) continue;
+    const language = sourceLanguageForTarget(target);
+    const source = declared.sources.get(language);
+    if (source?.kind === "n/a") continue;
+    if (isBuiltinTarget(target)) {
+      recordFileRead(acc, file, target, {
+        read: readRegularFileInRoot(canonicalRoot, file),
+        sourceLabel: "tracked file",
+        directives: loaded.baseline.directives,
+        baselineCounts: loaded.baseline.counts,
+      });
+    } else if (source?.kind === "external") {
+      const read = readRegularFileInRoot(canonicalRoot, file);
+      if (read.kind === "missing") {
+        acc.findings.push({ file, message: `G13: ${file}: cannot read tracked file (${read.reason})` });
+        continue;
+      }
+      externalRunFor(runs, language, source).files.push({ path: file, content: read.content });
+    }
+  }
+  const runtime: CommentSourceRuntime = { host: options.host, env: options.env, timeoutMs: options.timeoutMs };
+  await runDeclaredSources(acc, runs, loaded.baseline, runtime);
   appendDanglingBaselineFindings(loaded.baseline.counts, trackedSet, acc.findings);
-  return buildCommentOutcome({ baselinePath, ...acc, emptyPreCommit: false });
+  return buildCommentOutcome({ baselinePath, ...acc, emptyPreCommit: false, sources: declared.entries });
 }
 
 export async function evaluateCommentTree(options: {
@@ -328,6 +528,9 @@ export async function evaluateCommentTree(options: {
   scanRoot: string;
   sha: string;
   gitTarget: GitOptions;
+  host?: ExecHost;
+  env?: Record<string, string | undefined>;
+  timeoutMs?: number;
 }): Promise<ReceiptResultInput> {
   const entries = await lsTreeEntries(options.root, options.sha, options.gitTarget);
   if (!entries) {
@@ -342,6 +545,9 @@ export async function evaluateCommentTree(options: {
     commentsConfig: options.commentsConfig,
     scanRoot: options.scanRoot,
     trackedModes: new Map(entries.map((entry) => [entry.path, entry.mode])),
+    host: options.host,
+    env: options.env,
+    timeoutMs: options.timeoutMs,
   });
 }
 
@@ -359,6 +565,9 @@ export async function evaluatePreCommitComments(options: {
   commentsConfig: CommentsGateConfig;
   entries: readonly StagedEntry[];
   gitTarget: GitOptions;
+  host?: ExecHost;
+  env?: Record<string, string | undefined>;
+  timeoutMs?: number;
 }): Promise<PreCommitCommentResult> {
   const { root, commentsConfig, entries, gitTarget } = options;
   const baselinePath = resolveCommentBaselinePath(commentsConfig);
@@ -367,6 +576,20 @@ export async function evaluatePreCommitComments(options: {
   const loaded = loadBaselineFromText(baselinePath, readContent(baselineRead));
   if (!loaded.ok) return loaded.result;
   const acc = createScanAccumulator();
+  const held = new Set<CommentLanguageName>();
+  for (const entry of entries) {
+    if (entry.status === "D") continue;
+    const target = commentTargetForFile(entry.path);
+    if (!target) continue;
+    if (matchesAnyExclude(entry.path, loaded.baseline.exclude)) {
+      acc.excludedFiles++;
+      continue;
+    }
+    held.add(sourceLanguageForTarget(target));
+  }
+  const declared = resolveLanguageSources(commentsConfig.sources, [...held].sort());
+  acc.findings.push(...declared.findings);
+  const runs = new Map<CommentLanguageName, ExternalRun>();
   for (const entry of entries) {
     if (entry.status === "D") {
       const recorded = loaded.baseline.counts[entry.path];
@@ -379,17 +602,31 @@ export async function evaluatePreCommitComments(options: {
       continue;
     }
     const target = commentTargetForFile(entry.path);
-    if (!target) continue;
-    if (matchesAnyExclude(entry.path, loaded.baseline.exclude)) {
-      acc.excludedFiles++;
-      continue;
+    if (!target || matchesAnyExclude(entry.path, loaded.baseline.exclude)) continue;
+    const language = sourceLanguageForTarget(target);
+    const source = declared.sources.get(language);
+    if (source?.kind === "n/a") continue;
+    const read = await readStagedRegularBlob(root, entry.path, gitTarget);
+    if (isBuiltinTarget(target)) {
+      recordFileRead(acc, entry.path, target, {
+        read,
+        sourceLabel: "staged file",
+        directives: loaded.baseline.directives,
+        baselineCounts: loaded.baseline.counts,
+      });
+    } else if (source?.kind === "external") {
+      if (read.kind === "missing") {
+        acc.findings.push({
+          file: entry.path,
+          message: `G13: ${entry.path}: cannot read staged file (${read.reason})`,
+        });
+        continue;
+      }
+      if (read.kind === "skip") continue;
+      externalRunFor(runs, language, source).files.push({ path: entry.path, content: read.content });
     }
-    recordFileRead(acc, entry.path, target, {
-      read: await readStagedRegularBlob(root, entry.path, gitTarget),
-      sourceLabel: "staged file",
-      directives: loaded.baseline.directives,
-      baselineCounts: loaded.baseline.counts,
-    });
   }
-  return buildCommentOutcome({ baselinePath, ...acc, emptyPreCommit: true });
+  const runtime: CommentSourceRuntime = { host: options.host, env: options.env, timeoutMs: options.timeoutMs };
+  await runDeclaredSources(acc, runs, loaded.baseline, runtime);
+  return buildCommentOutcome({ baselinePath, ...acc, emptyPreCommit: true, sources: declared.entries });
 }

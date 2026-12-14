@@ -366,6 +366,7 @@
               "minLength": 1
             },
             "sources": {
+              "description": "One comment source per language scope the repository holds, or n/a with a reason. Language keys are typescript, javascript, yaml, json, elixir, python, csharp, rust and haskell. TypeScript, JavaScript, YAML and JSON take the builtin source; every other language takes an external one. A held language with no entry fails G13.",
               "type": "object",
               "additionalProperties": {
                 "oneOf": [
@@ -382,13 +383,52 @@
                   {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["command"],
+                    "required": ["command", "canary"],
                     "properties": {
                       "kind": {
                         "const": "external"
                       },
                       "command": {
+                        "description": "The external comment source executable and its fixed arguments. G13 appends `--` and the repository-relative paths to read, runs it from a temporary mirror of the exact content under judgement, and reads the JSON result document described at canary.",
                         "$ref": "#/$defs/argv"
+                      },
+                      "canary": {
+                        "description": "The known comment set G13 proves an external source with on every run. G13 hands the source one argv: command, then `--`, then repository-relative paths, run from a temporary mirror of the exact content under judgement. The source prints one JSON object on stdout: {\"version\":1,\"files\":[<every path handed, exactly once>],\"comments\":[{\"path\":...,\"line\":...,\"column\":...,\"text\":...}]}. Line and column are 1-based. A handed file without comments is still listed in files.",
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["path", "content", "comments"],
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "content": {
+                            "type": "string"
+                          },
+                          "comments": {
+                            "type": "array",
+                            "minItems": 1,
+                            "items": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": ["line", "column", "text"],
+                              "properties": {
+                                "line": {
+                                  "type": "integer",
+                                  "minimum": 1
+                                },
+                                "column": {
+                                  "type": "integer",
+                                  "minimum": 1
+                                },
+                                "text": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              }
+                            }
+                          }
+                        }
                       }
                     }
                   },
