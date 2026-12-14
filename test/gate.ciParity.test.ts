@@ -2191,6 +2191,45 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(liveDrift.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(liveDrift.result.reason).toContain("qualityInputsHash mismatch");
 
+    let bootstrapReads = 0;
+    const liveConcurrency = await runLiveRepoG6((p) => {
+      if (p !== ".superman/ci/bootstrap.json") return undefined;
+      bootstrapReads += 1;
+      return bootstrapReads === 1
+        ? readFileSync(join(repoRoot, p), "utf8").replace(/("concurrency"\s*:\s*)\d+/u, "$112")
+        : undefined;
+    });
+    expect(liveConcurrency.result).toMatchObject({
+      gate: "G6",
+      status: "n/a",
+      reason: "no changed product mutation scope",
+    });
+
+    let strykerReads = 0;
+    const liveTimeoutFactor = await runLiveRepoG6((p) => {
+      if (p !== "stryker.config.json") return undefined;
+      strykerReads += 1;
+      return strykerReads === 1
+        ? readFileSync(join(repoRoot, p), "utf8").replace(/("timeoutFactor"\s*:\s*)\d+/u, "$16")
+        : undefined;
+    });
+    expect(liveTimeoutFactor.result).toMatchObject({
+      gate: "G6",
+      status: "n/a",
+      reason: "no changed product mutation scope",
+    });
+
+    let budgetReads = 0;
+    const liveSiblingKey = await runLiveRepoG6((p) => {
+      if (p !== ".superman/ci/bootstrap.json") return undefined;
+      budgetReads += 1;
+      return budgetReads === 1
+        ? readFileSync(join(repoRoot, p), "utf8").replace(/("budget"\s*:\s*)\d+/u, "$141")
+        : undefined;
+    });
+    expect(liveSiblingKey.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(liveSiblingKey.result.reason).toContain("qualityInputsHash mismatch");
+
     // 2. Malformed candidate, bad decision, out-of-range score, extra key, deletion, hash drift, symlink, and unmodeled includes all fail closed!
     const dir = makeDir();
     writeFile(dir, "src/a.ts", "export const a = 1;\n");
@@ -2420,7 +2459,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
 
     let dryScopeCount = 1;
     let dryFullCount = 1;
-    let dryWholeCount = 20;
+    const dryWholeCount = 20;
     let tamperOnDryRun = false;
     let killByTest = "t-intended";
     let mutantStatus: "Killed" | "Survived" = "Killed";
@@ -8586,7 +8625,7 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
       }),
     );
     expect(broadFloorPass.result.status, broadFloorPass.result.reason).toBe("pass");
-    expect(broadFloorPass.quality?.phases).toMatchObject({ startup: 150, reporting: 75 });
+    expect(broadFloorPass.quality?.phases).toMatchObject({ startup: 300, reporting: 75 });
     expect(broadFloorPass.result.evidence).toMatchObject({
       scope: { mode: "full", reason: "the corpus lane: the nightly run measures the whole declared mutation scope" },
     });
@@ -9232,5 +9271,63 @@ describe("ticket 60 — pre-pr owned snapshot TMPDIR and Stryker SUPERMAN_REPO_R
       [repoRoot, undefined],
       [repoRoot, undefined],
     ]);
+  });
+});
+
+describe("ticket 65 - throughput knobs are outside the measurement identity", () => {
+  const project = stageMutationMod.normalizedPolicyText;
+  const requireProjection = () => {
+    expect(typeof project).toBe("function");
+    return project;
+  };
+  const bootstrapPath = ".superman/ci/bootstrap.json";
+  const strykerPath = "stryker.config.json";
+  const baseBootstrap = '{"quality":{"mutation":{"concurrency":4,"budget":40}}}';
+  test("projects concurrency onto the base value through every spacing", () => {
+    const project = requireProjection();
+    expect(project(bootstrapPath, '{"quality":{"mutation":{"concurrency":12,"budget":40}}}', baseBootstrap)).toBe(
+      '{"quality":{"mutation":{"concurrency":4,"budget":40}}}',
+    );
+    expect(project(bootstrapPath, '{"quality":{"mutation":{"concurrency": 12,"budget":40}}}', baseBootstrap)).toBe(
+      '{"quality":{"mutation":{"concurrency": 4,"budget":40}}}',
+    );
+    expect(project(bootstrapPath, '{"quality":{"mutation":{"concurrency" :12,"budget":40}}}', baseBootstrap)).toBe(
+      '{"quality":{"mutation":{"concurrency" :4,"budget":40}}}',
+    );
+    expect(project(bootstrapPath, '{"quality":{"mutation":{"concurrency"\t:\n12,"budget":40}}}', baseBootstrap)).toBe(
+      '{"quality":{"mutation":{"concurrency"\t:\n4,"budget":40}}}',
+    );
+  });
+  test("projects timeoutFactor for integers and fractions", () => {
+    const project = requireProjection();
+    expect(project(strykerPath, '{"timeoutFactor":12}', '{"timeoutFactor":2}')).toBe('{"timeoutFactor":2}');
+    expect(project(strykerPath, '{"timeoutFactor": 2.5}', '{"timeoutFactor": 2}')).toBe('{"timeoutFactor": 2}');
+    expect(project(strykerPath, '{"timeoutFactor":2.75}', '{"timeoutFactor":2}')).toBe('{"timeoutFactor":2}');
+    expect(project(strykerPath, '{"timeoutFactor":2}', '{"timeoutFactor":2}')).toBe('{"timeoutFactor":2}');
+    expect(project(strykerPath, '{"timeoutFactor" : 2.5}', '{"timeoutFactor": 2}')).toBe('{"timeoutFactor" : 2}');
+  });
+  test("leaves the text untouched when the field is absent, unreadable, non-numeric or ambiguous", () => {
+    const project = requireProjection();
+    const candidate = '{"quality":{"mutation":{"concurrency":8}}}';
+    expect(project("other.json", candidate, '{"quality":{"mutation":{"concurrency":4}}}')).toBe(candidate);
+    expect(project(bootstrapPath, candidate, undefined)).toBe(candidate);
+    expect(project(bootstrapPath, candidate, '{"quality":{}}')).toBe(candidate);
+    expect(project(bootstrapPath, candidate, "{broken")).toBe(candidate);
+    expect(project(bootstrapPath, candidate, '{"quality":{"mutation":{"concurrency":"4"}}}')).toBe(candidate);
+    expect(project(bootstrapPath, '{"quality":{"mutation":{}}}', '{"quality":{"mutation":{"concurrency":4}}}')).toBe(
+      '{"quality":{"mutation":{}}}',
+    );
+    expect(
+      project(
+        bootstrapPath,
+        '{"quality":{"mutation":{"concurrency":1e3}}}',
+        '{"quality":{"mutation":{"concurrency":4}}}',
+      ),
+    ).toBe('{"quality":{"mutation":{"concurrency":1e3}}}');
+    const twice = '{"quality":{"mutation":{"concurrency":8}},"concurrency":9}';
+    expect(project(bootstrapPath, twice, '{"quality":{"mutation":{"concurrency":4}}}')).toBe(twice);
+    expect(project(bootstrapPath, '{"quality":{"mutation":{"other":8}}}', baseBootstrap)).toBe(
+      '{"quality":{"mutation":{"other":8}}}',
+    );
   });
 });
