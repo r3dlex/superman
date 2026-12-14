@@ -1383,7 +1383,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
   });
 
-  test("G6 decouples fast-lane critical/dryRun time under DRY_RUN_COUNT_MS (660s), caps slow-lane dryRun at Math.min(660s, remaining), records slowLane.dryRunMs, and honors 75m slow-refresh / 100m broad caps", async () => {
+  test("G6 decouples fast-lane critical/dryRun time under DRY_RUN_COUNT_MS (660s), caps slow-lane dryRun at Math.min(660s, remaining), records slowLane.dryRunMs, and honors 75m slow-refresh / 60m broad caps", async () => {
     const dir = makeDir();
     const srcA = "export function inc(x: number): number {\n  return x + 1;\n}\n";
     writeFile(dir, "src/a.ts", srcA);
@@ -1627,12 +1627,12 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(slowExhausted.result.reason).toContain("deadline");
       expect(dryCalls).toBe(beforeSlowCalls);
 
-      // 4. Broad/nightly whole-scope cap = 120 min (7_200_000 ms): an 80-minute broad run succeeds instead of failing at 60m!
+      // 4. Broad/nightly whole-scope cap = 60 min (3_600_000 ms, D19): an 80-minute broad run fails on the deadline, a 50-minute one passes
       startupStepMs = 0;
       critStepMs = 1_000;
       dryStepMs = 1_000;
       dryCount = 1;
-      runStepMs = 4_800_000; // 80 min > 60 min old cap, < 100 min Decision 62/67 cap
+      runStepMs = 3_000_000;
       const broadOk = await executeStageG6(
         makeCtx({
           stage: "nightly",
@@ -1641,6 +1641,16 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         }),
       );
       expect(broadOk.result.status, broadOk.result.reason).toBe("pass");
+      runStepMs = 4_800_000;
+      const broadFail = await executeStageG6(
+        makeCtx({
+          stage: "nightly",
+          branch: "main",
+          broadAuditPolicy: { status: "deferred", until: "spec/superman-v0-broad-audit", reason: "deferred" },
+        }),
+      );
+      expect(broadFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+      expect(broadFail.result.reason).toContain("exceeded aggregate mutation deadline");
     } finally {
       spy.mockRestore();
     }
@@ -7991,7 +8001,7 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     expect(existsSync(failTempRoot as string)).toBe(false);
   });
 
-  test("Fix 2: raises slow-refresh and broad headroom to 135m/150m and excludes executeFreshCriticalCases from Stryker deadlines", async () => {
+  test("Fix 2: raises slow-refresh headroom to 135m/150m, keeps the broad lane at its 60m corpus cap, and excludes executeFreshCriticalCases from Stryker deadlines", async () => {
     const dir = makeDir("superman-t48-headroom-");
     const srcA = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
     writeFile(dir, "src/a.ts", srcA);
@@ -8217,7 +8227,7 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     expect(slowCritExcluded.result.status, slowCritExcluded.result.reason).toBe("pass");
     expect(slowCritExcluded.quality?.phases).toMatchObject({ controls: 3_900_000, candidateRun: 3_000_000 });
 
-    // 4. Nightly broad lane: 110m run + 15m criticals PASSES; 137m fails deadline (8100000); 151m fails job cap (9000000)!
+    // 4. Nightly broad lane (D19, 60m cap): 50m run + 15m criticals PASSES; 65m fails deadline (3600000); 151m fails job cap (9000000)!
     const makeNightlyCtx = (): StageMutationContext =>
       makeSlowRefreshCtx({
         stage: "nightly",
@@ -8227,16 +8237,16 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
         readGitBlob: async (_sha, path) => (path === "stryker.config.json" ? strykerCfg : undefined),
       });
     critStepMs = 900_000;
-    runStepMs = 6_600_000;
-    const broad110m = await executeStageG6(makeNightlyCtx());
-    expect(broad110m.result.status, broad110m.result.reason).toBe("pass");
-    expect(broad110m.quality?.phases).toMatchObject({ controls: 900_000, candidateRun: 6_600_000 });
+    runStepMs = 3_000_000;
+    const broad50m = await executeStageG6(makeNightlyCtx());
+    expect(broad50m.result.status, broad50m.result.reason).toBe("pass");
+    expect(broad50m.quality?.phases).toMatchObject({ controls: 900_000, candidateRun: 3_000_000 });
 
     critStepMs = 0;
-    runStepMs = 8_220_000;
-    const broad137m = await executeStageG6(makeNightlyCtx());
-    expect(broad137m.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
-    expect(broad137m.result.reason).toContain("8100000 ms");
+    runStepMs = 3_900_000;
+    const broad65m = await executeStageG6(makeNightlyCtx());
+    expect(broad65m.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(broad65m.result.reason).toContain("3600000 ms");
 
     runStepMs = 9_060_000;
     const broad151m = await executeStageG6(makeNightlyCtx());
