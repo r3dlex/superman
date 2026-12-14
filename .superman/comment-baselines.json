@@ -229,7 +229,7 @@
     "test/fixtures/elixirXref.ts": 7,
     "test/gate.broadAudit.test.ts": 28,
     "test/gate.ciAccounting.test.ts": 8,
-    "test/gate.ciParity.test.ts": 267,
+    "test/gate.ciParity.test.ts": 257,
     "test/gate.coverage.test.ts": 16,
     "test/gate.denoParity.test.ts": 10,
     "test/gate.directGates.test.ts": 94,
