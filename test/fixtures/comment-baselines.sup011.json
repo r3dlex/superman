@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "decision": "docs/adr/0021-no-prose-comments.md",
+  "exclude": ["pnpm-lock.yaml", "superman.lock.json", "fixtures/**"],
+  "directives": [
+    {
+      "language": "typescript",
+      "pattern": "^///\\s*<reference(?:\\s+(?:path|types|lib|no-default-lib|resolution-mode)\\s*=\\s*(?:\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'))+\\s*/>\\s*$",
+      "position": "top",
+      "allowTrailingText": false,
+      "reason": "Archgate rule file type reference required by pinned Archgate 0.61.0"
+    }
+  ],
+  "counts": {
+    "src/legacy.ts": 2
+  }
+}

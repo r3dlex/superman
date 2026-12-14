@@ -118,7 +118,11 @@ function appendFileFindings(
   file: string,
   target: CommentFileTarget,
   content: string,
-  context: { directives: readonly CommentDirective[]; findings: CommentFinding[] },
+  context: {
+    directives: readonly CommentDirective[];
+    baselineCounts: Record<string, number>;
+    findings: CommentFinding[];
+  },
 ): { proseCount: number } {
   const scanned = scanSingleFile(file, target, content);
   if (scanned.error) {
@@ -126,37 +130,47 @@ function appendFileFindings(
     return { proseCount: 0 };
   }
   const proseComments = filterProseComments(scanned.comments, target.language, context.directives);
-  for (const comment of proseComments) {
+  const measured = proseComments.length;
+  const baseline = context.baselineCounts[file];
+  if (baseline === undefined) {
+    for (const comment of proseComments) {
+      context.findings.push({
+        file,
+        line: comment.line,
+        column: comment.column,
+        message: formatProseCommentFinding(file, comment.line),
+      });
+    }
+    return { proseCount: measured };
+  }
+  if (measured !== baseline) {
     context.findings.push({
       file,
-      line: comment.line,
-      column: comment.column,
-      message: formatProseCommentFinding(file, comment.line),
+      message: `G13: ${file}: measured ${measured}, baseline ${baseline}. ${DESTINATIONS}`,
     });
   }
-  return { proseCount: proseComments.length };
+  return { proseCount: measured };
 }
 
 function readContent(read: FileReadOutcome | undefined): string | undefined {
   return read?.kind === "ok" ? read.content : undefined;
 }
 
+function missingBaselineResult(baselinePath: string): PreCommitCommentResult {
+  return {
+    gate: "G13",
+    status: "fail",
+    kind: "policy-refusal",
+    reason: `G13: missing or unreadable comment baseline file: ${baselinePath}`,
+    evidence: { baseline: baselinePath },
+  };
+}
+
 function loadBaselineFromText(
   baselinePath: string,
   rawText: string | undefined,
 ): { ok: true; baseline: CommentBaseline } | { ok: false; result: PreCommitCommentResult } {
-  if (rawText === undefined) {
-    return {
-      ok: false,
-      result: {
-        gate: "G13",
-        status: "fail",
-        kind: "policy-refusal",
-        reason: `G13: missing or unreadable comment baseline file: ${baselinePath}`,
-        evidence: { baseline: baselinePath },
-      },
-    };
-  }
+  if (rawText === undefined) return { ok: false, result: missingBaselineResult(baselinePath) };
   try {
     return { ok: true, baseline: parseCommentBaseline(rawText) };
   } catch (error) {
@@ -204,7 +218,7 @@ function buildCommentOutcome(params: {
   return {
     gate: "G13",
     status: "pass",
-    metrics: { scannedFiles, excludedFiles, proseComments: 0 },
+    metrics: { scannedFiles, excludedFiles, proseComments },
     evidence: { baseline: baselinePath },
   };
 }
@@ -234,7 +248,12 @@ function recordFileRead(
   acc: ScanAccumulator,
   file: string,
   target: CommentFileTarget,
-  outcome: { read: FileReadOutcome; sourceLabel: string; directives: readonly CommentDirective[] },
+  outcome: {
+    read: FileReadOutcome;
+    sourceLabel: string;
+    directives: readonly CommentDirective[];
+    baselineCounts: Record<string, number>;
+  },
 ): void {
   if (outcome.read.kind === "skip") return;
   if (outcome.read.kind === "missing") {
@@ -244,8 +263,21 @@ function recordFileRead(
   acc.scannedFiles++;
   acc.proseComments += appendFileFindings(file, target, outcome.read.content, {
     directives: outcome.directives,
+    baselineCounts: outcome.baselineCounts,
     findings: acc.findings,
   }).proseCount;
+}
+
+function appendDanglingBaselineFindings(
+  counts: Record<string, number>,
+  trackedSet: ReadonlySet<string>,
+  findings: CommentFinding[],
+): void {
+  for (const [file, count] of Object.entries(counts)) {
+    if (!trackedSet.has(file)) {
+      findings.push({ file, message: `G13: ${file}: baseline ${count} names a file that is no longer tracked` });
+    }
+  }
 }
 
 export function evaluateCommentSnapshot(options: {
@@ -264,6 +296,7 @@ export function evaluateCommentSnapshot(options: {
   const baselinePath = resolveCommentBaselinePath(options.commentsConfig);
   if (!isRepoRelativePath(baselinePath)) return invalidBaselinePathResult(baselinePath);
   const canonicalRoot = realpathSync(options.scanRoot);
+  const trackedSet = new Set(options.trackedModes.keys());
   const baselineRead = isRegularTrackedFile(baselinePath, options.trackedModes)
     ? readRegularFileInRoot(canonicalRoot, baselinePath)
     : undefined;
@@ -282,8 +315,10 @@ export function evaluateCommentSnapshot(options: {
       read: readRegularFileInRoot(canonicalRoot, file),
       sourceLabel: "tracked file",
       directives: loaded.baseline.directives,
+      baselineCounts: loaded.baseline.counts,
     });
   }
+  appendDanglingBaselineFindings(loaded.baseline.counts, trackedSet, acc.findings);
   return buildCommentOutcome({ baselinePath, ...acc, emptyPreCommit: false });
 }
 
@@ -333,7 +368,16 @@ export async function evaluatePreCommitComments(options: {
   if (!loaded.ok) return loaded.result;
   const acc = createScanAccumulator();
   for (const entry of entries) {
-    if (entry.status === "D") continue;
+    if (entry.status === "D") {
+      const recorded = loaded.baseline.counts[entry.path];
+      if (recorded !== undefined) {
+        acc.findings.push({
+          file: entry.path,
+          message: `G13: ${entry.path}: baseline ${recorded} names a file that will no longer be tracked`,
+        });
+      }
+      continue;
+    }
     const target = commentTargetForFile(entry.path);
     if (!target) continue;
     if (matchesAnyExclude(entry.path, loaded.baseline.exclude)) {
@@ -344,6 +388,7 @@ export async function evaluatePreCommitComments(options: {
       read: await readStagedRegularBlob(root, entry.path, gitTarget),
       sourceLabel: "staged file",
       directives: loaded.baseline.directives,
+      baselineCounts: loaded.baseline.counts,
     });
   }
   return buildCommentOutcome({ baselinePath, ...acc, emptyPreCommit: true });

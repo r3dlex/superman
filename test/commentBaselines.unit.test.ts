@@ -13,8 +13,10 @@ function baseline(overrides: Record<string, unknown> = {}): string {
 describe("parseCommentBaseline", () => {
   test("returns the exclude patterns of a well-formed baseline in their declared order", () => {
     expect(parseCommentBaseline(baseline({ exclude: ["pnpm-lock.yaml", "fixtures/**", "a/*.json"] }))).toEqual({
+      version: 1,
       exclude: ["pnpm-lock.yaml", "fixtures/**", "a/*.json"],
       directives: [],
+      counts: {},
     });
   });
 
@@ -29,6 +31,8 @@ describe("parseCommentBaseline", () => {
       }),
     );
     expect(parsed).toEqual({
+      version: 1,
+      decision: "ADR 0021",
       exclude: [],
       directives: [
         {
@@ -40,6 +44,7 @@ describe("parseCommentBaseline", () => {
           reason: "r",
         },
       ],
+      counts: { "src/app.ts": 3 },
     });
   });
 
@@ -399,5 +404,352 @@ describe("matchesExcludePattern", () => {
     expect(matchesAnyExclude("gen/a.yaml", ["pnpm-lock.yaml", "gen/**"])).toBe(true);
     expect(matchesAnyExclude("src/a.yaml", ["pnpm-lock.yaml", "gen/**"])).toBe(false);
     expect(matchesAnyExclude("src/a.yaml", [])).toBe(false);
+  });
+});
+
+describe("commentBaselines strict JSON parser, glob rules, and suppression guard", () => {
+  test("parses valid baseline JSON with escapes, unicode, decision, directives, and counts", () => {
+    const raw = JSON.stringify({
+      version: 1,
+      decision: 'ADR 0021 "quoted" \\ / \b \f \n \r \t \u0041',
+      exclude: ["pnpm-lock.yaml", "fixtures/**"],
+      directives: [
+        {
+          language: "typescript",
+          pattern:
+            "^///\\s*<reference(?:\\s+(?:path|types|lib|no-default-lib|resolution-mode)\\s*=\\s*(?:\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'))+\\s*/>\\s*$",
+          position: "top",
+          allowTrailingText: false,
+          reason: "Archgate rule reference",
+        },
+        {
+          language: "rust",
+          pattern: "^//\\s*SAFETY:",
+          position: "any",
+          allowTrailingText: true,
+          reason: "Clippy undocumented_unsafe_blocks requires safety explanation",
+        },
+      ],
+      counts: { "src/app.ts": 3 },
+    });
+    const parsed = parseCommentBaseline(raw);
+    expect(parsed.version).toBe(1);
+    expect(parsed.decision).toBe('ADR 0021 "quoted" \\ / \b \f \n \r \t A');
+    expect(parsed.exclude).toEqual(["pnpm-lock.yaml", "fixtures/**"]);
+    expect(parsed.directives).toHaveLength(2);
+    expect(parsed.counts["src/app.ts"]).toBe(3);
+
+    const spaced = parseCommentBaseline(
+      '\t\r\n{\n  "version": 1,\n  "exclude": [ "a.yaml" , "b.yaml" ],\n  "directives": [],\n  "counts": { "x.yaml": 1e2 }\n}\r\n',
+    );
+    expect(spaced.exclude).toEqual(["a.yaml", "b.yaml"]);
+    expect(spaced.counts["x.yaml"]).toBe(100);
+  });
+
+  test("rejects malformed strict JSON inputs including duplicate keys, bad escapes, and trailing tokens", () => {
+    const cases: [string, string][] = [
+      ["", "Unexpected end of JSON input"],
+      ["[]", "Baseline root must be a JSON object"],
+      ['{"version":1,"extra":true,"exclude":[],"directives":[],"counts":{}}', "unknown top-level field"],
+      ['{"version":2,"exclude":[],"directives":[],"counts":{}}', "must be 1"],
+      ['{"version":1,"decision":"   ","exclude":[],"directives":[],"counts":{}}', "non-empty string"],
+      [
+        '{"version":1,"decision":123,"exclude":[],"directives":[],"counts":{}}',
+        "Baseline `decision` must be a non-empty string when present",
+      ],
+      ['{"version":1,"exclude":[],"directives":[],"counts":{}} trailing', "Unexpected trailing JSON content"],
+      ['{"version":1,"version":1,"exclude":[],"directives":[],"counts":{}}', 'Duplicate JSON key "version"'],
+      ['{"version":1,"exclude":[],"directives":[],"counts":{"a.ts":1,"\\u0061.ts":2}}', 'Duplicate JSON key "a.ts"'],
+      ['{"version":1,"decision":"bad\\x","exclude":[],"directives":[],"counts":{}}', "Invalid escape"],
+      ['{"version":1,"decision":"bad\\u123g","exclude":[],"directives":[],"counts":{}}', "Invalid unicode escape"],
+      ['{"version":1,"decision":"bad\\', "Unterminated escape"],
+      [
+        '{"version":1,"decision":"raw\nnewline","exclude":[],"directives":[],"counts":{}}',
+        "Unescaped control character",
+      ],
+      ['{"version":1,"decision":"unterminated', "Unterminated JSON string"],
+      ['{"version":1,"exclude":[1,],"directives":[],"counts":{}}', "Invalid JSON token"],
+      ['{"version":1,"exclude":["a.yaml" "b.yaml"],"directives":[],"counts":{}}', "Expected ',' or ']'"],
+      ["{1:2}", "Expected JSON object key"],
+      ['{"version" 1}', "Expected ':'"],
+      ['{"version":1 "exclude":[]}', "Expected ',' or '}'"],
+      ['{"version":null,"exclude":[],"directives":[],"counts":{}}', "must be 1"],
+      ['{"version":false,"exclude":[],"directives":[],"counts":{}}', "must be 1"],
+      ['{"version":true,"exclude":[],"directives":[],"counts":{}}', "must be 1"],
+    ];
+    for (const [input, expected] of cases) {
+      expect(() => parseCommentBaseline(input), input).toThrow(expected);
+    }
+  });
+
+  test("skips whitespace inside empty containers and around separators", () => {
+    const spaced = parseCommentBaseline('{ "version" : 1 , "exclude" : [ ] , "directives" : [ ] , "counts" : { } }');
+    expect(spaced).toEqual({ version: 1, exclude: [], directives: [], counts: {} });
+  });
+
+  test("reports the unterminated container at end of input", () => {
+    expect(() => parseCommentBaseline('{"version":1,"exclude":[1')).toThrow("Unterminated JSON array");
+    expect(() => parseCommentBaseline('{"version":1')).toThrow("Unterminated JSON object");
+  });
+
+  test("keeps the number grammar: anchored start, multi-digit fractions and exponents", () => {
+    expect(() => parseCommentBaseline('{"version":1,"exclude":[],"directives":[],"counts":{"a.ts":x1}}')).toThrow(
+      "Invalid JSON token",
+    );
+    expect(() => parseCommentBaseline('{"version":1,"exclude":[],"directives":[],"counts":{"a.ts":1.25}}')).toThrow(
+      "must be a positive integer",
+    );
+    expect(
+      parseCommentBaseline('{"version":1,"exclude":[],"directives":[],"counts":{"a.ts":1e+2}}').counts["a.ts"],
+    ).toBe(100);
+    expect(
+      parseCommentBaseline('{"version":1,"exclude":[],"directives":[],"counts":{"a.ts":1e10}}').counts["a.ts"],
+    ).toBe(10000000000);
+  });
+
+  test("rejects a unicode escape with fewer than four hex digits at end of input", () => {
+    expect(() => parseCommentBaseline('{"version":1,"decision":"\\u12')).toThrow(
+      "Invalid unicode escape in JSON string",
+    );
+    expect(
+      parseCommentBaseline('{"version":1,"decision":"\\u00E9","exclude":[],"directives":[],"counts":{}}').decision,
+    ).toBe("\u00E9");
+  });
+
+  test("omits the decision field when the baseline has none", () => {
+    expect(Object.keys(parseCommentBaseline(baseline()))).toEqual(["version", "exclude", "directives", "counts"]);
+  });
+
+  test("validates exclude patterns, trailing /** semantics, and counts consistency", () => {
+    expect(isRepoRelativePath("a/b.yaml")).toBe(true);
+    expect(isRepoRelativePath("")).toBe(false);
+    expect(isRepoRelativePath("/abs.yaml")).toBe(false);
+    expect(isRepoRelativePath("dir/")).toBe(false);
+    expect(isRepoRelativePath("a\\b.yaml")).toBe(false);
+    expect(isRepoRelativePath("a/../b.yaml")).toBe(false);
+    expect(isRepoRelativePath("a/./b.yaml")).toBe(false);
+    expect(isRepoRelativePath("a//b.yaml")).toBe(false);
+
+    expect(matchesExcludePattern("a", "a/**")).toBe(false);
+    expect(matchesExcludePattern("a/b", "a/**")).toBe(true);
+    expect(matchesExcludePattern("a/b/c.yaml", "a/**")).toBe(true);
+    expect(matchesExcludePattern("x.yaml", "**/x.yaml")).toBe(true);
+    expect(matchesExcludePattern("d/e/x.yaml", "**/x.yaml")).toBe(true);
+    expect(matchesExcludePattern("a/b.yaml", "a/**/b.yaml")).toBe(true);
+    expect(matchesExcludePattern("a/x/y/b.yaml", "a/**/b.yaml")).toBe(true);
+    expect(matchesExcludePattern("foo.yml", "f?o.*l")).toBe(true);
+    expect(matchesExcludePattern("ababa", "*ba")).toBe(true);
+    expect(matchesExcludePattern("ababx", "*ba")).toBe(false);
+    expect(matchesExcludePattern("a/b", "a/b")).toBe(true);
+    expect(matchesExcludePattern("a/b", "a/c")).toBe(false);
+    expect(matchesExcludePattern("a", "a/b")).toBe(false);
+    expect(matchesExcludePattern("a/b/c", "a/b")).toBe(false);
+    expect(matchesExcludePattern("a", "**")).toBe(true);
+    expect(matchesExcludePattern("a/b/c", "**")).toBe(true);
+    expect(matchesExcludePattern("foo", "foo**")).toBe(true);
+    expect(matchesExcludePattern("ab", "a?")).toBe(true);
+    expect(matchesExcludePattern("a", "a?")).toBe(false);
+    expect(matchesAnyExclude("gen/a.yaml", ["pnpm-lock.yaml", "gen/**"])).toBe(true);
+    expect(matchesAnyExclude("src/a.yaml", ["pnpm-lock.yaml", "gen/**"])).toBe(false);
+
+    const invalidExcludes: Record<string, unknown>[] = [
+      { exclude: "not-array" },
+      { exclude: [123] },
+      { exclude: ["../escape.yaml"] },
+      { exclude: ["a/{b,c}.yaml"] },
+      { exclude: ["a/[bc].yaml"] },
+      { exclude: ["!keep.yaml"] },
+      { exclude: ["a/(b|c).yaml"] },
+      { exclude: ["a/b(1).yaml"] },
+      { exclude: ["a/b)1.yaml"] },
+      { exclude: ["a/b|c.yaml"] },
+      { exclude: ["a/**b.yaml"] },
+      { exclude: ["a/b**.yaml"] },
+      { exclude: ["dup.yaml", "dup.yaml"] },
+    ];
+    for (const override of invalidExcludes) {
+      expect(() =>
+        parseCommentBaseline(JSON.stringify({ version: 1, exclude: [], directives: [], counts: {}, ...override })),
+      ).toThrow();
+    }
+
+    const invalidCounts: Record<string, unknown>[] = [
+      { counts: [] },
+      { counts: { "../bad.yaml": 1 } },
+      { counts: { "a.yaml": 0 } },
+      { counts: { "a.yaml": -2 } },
+      { counts: { "a.yaml": 1.5 } },
+      { counts: { "a.yaml": "1" } },
+      { exclude: ["gen/**"], counts: { "gen/a.yaml": 1 } },
+    ];
+    for (const override of invalidCounts) {
+      expect(() =>
+        parseCommentBaseline(JSON.stringify({ version: 1, exclude: [], directives: [], counts: {}, ...override })),
+      ).toThrow();
+    }
+  });
+
+  test("rejects malformed directives and every forbidden inline suppression form", () => {
+    const malformed: Record<string, unknown>[] = [
+      { directives: "bad" },
+      { directives: [null] },
+      {
+        directives: [
+          { language: "ts", pattern: "^//$", position: "top", allowTrailingText: false, reason: "r", extra: 1 },
+        ],
+      },
+      { directives: [{ language: "BAD", pattern: "^//$", position: "top", allowTrailingText: false, reason: "r" }] },
+      { directives: [{ language: "ts", pattern: "", position: "top", allowTrailingText: false, reason: "r" }] },
+      {
+        directives: [{ language: "ts", pattern: "[unclosed", position: "top", allowTrailingText: false, reason: "r" }],
+      },
+      { directives: [{ language: "ts", pattern: "^//$", position: "middle", allowTrailingText: false, reason: "r" }] },
+      { directives: [{ language: "ts", pattern: "^//$", position: "top", allowTrailingText: "no", reason: "r" }] },
+      { directives: [{ language: "ts", pattern: "^//$", position: "top", allowTrailingText: false, reason: "  " }] },
+    ];
+    for (const override of malformed) {
+      expect(() =>
+        parseCommentBaseline(JSON.stringify({ version: 1, exclude: [], directives: [], counts: {}, ...override })),
+      ).toThrow();
+    }
+
+    expect(() =>
+      parseCommentBaseline(
+        JSON.stringify({
+          version: 1,
+          exclude: [],
+          directives: [{ language: "ts", pattern: "^//$", position: "top", allowTrailingText: false, reason: 123 }],
+          counts: {},
+        }),
+      ),
+    ).toThrow("Baseline directive[0] must provide a non-empty reason");
+
+    const allowedDirectives = parseCommentBaseline(
+      JSON.stringify({
+        version: 1,
+        exclude: [],
+        directives: [
+          {
+            language: "typescript",
+            pattern: "^//\\s*@",
+            position: "any",
+            allowTrailingText: false,
+            reason: "exact at",
+          },
+          { language: "rust", pattern: "SAFETY:", position: "any", allowTrailingText: true, reason: "mid marker" },
+          {
+            language: "typescript",
+            pattern: "no-console",
+            position: "any",
+            allowTrailingText: true,
+            reason: "mid probe text",
+          },
+        ],
+        counts: {},
+      }),
+    );
+    expect(allowedDirectives.directives).toHaveLength(3);
+
+    expect(() =>
+      parseCommentBaseline(
+        JSON.stringify({
+          version: 1,
+          exclude: [],
+          directives: [
+            {
+              language: "typescript",
+              pattern: "^//\\s*@",
+              position: "any",
+              allowTrailingText: true,
+              reason: "trailing text admits ts-ignore",
+            },
+          ],
+          counts: {},
+        }),
+      ),
+    ).toThrow("would admit an inline suppression");
+
+    const forbiddenPatterns = [
+      "^//\\s*biome-ignore\\b",
+      "^//\\s*biome_ignore\\b",
+      "^/\\*\\s*biome-ignore-all\\b",
+      "^/\\*\\*\\s*biome-ignore\\b",
+      "^//\\s*@ts-expect-error",
+      "^//\\s*deno-coverage-ignore$",
+      "^//\\s*deno-fmt-ignore",
+      "^//\\s*prettier-ignore",
+      "^/\\*\\s*Stryker\\s+disable\\b",
+      "^//\\s*Stryker\\s+restore\\b",
+      "^#\\s*trivy:ignore:AVD-1234$",
+      "^#\\s*trivy\\:ignore\\:AVD-1234$",
+      "^#\\s*biome\\-ignore\\b",
+      "^//\\s*[b]iome[-]ignore\\b",
+      "^#\\s*credo:disable-for-next-line$",
+      "^#\\s*sobelow_skip",
+      "^#\\s*coveralls-ignore",
+      "^#\\s*noqa:\\s*F401$",
+      "^#\\s*[n]oqa\\b",
+      "^#\\s*flake8:\\s*noqa$",
+      "^#\\s*ruff:\\s*noqa$",
+      "^#\\s*ruff:\\s*ignore\\b",
+      "^#\\s*ruff:\\s*disable\\b",
+      "^#\\s*[r]uff:\\s*ignore\\b",
+      "^#\\s*ruff[\\:]\\s*disable\\b",
+      "^#\\s*type:\\s*ignore",
+      "^#\\s*pyright:\\s*ignore",
+      "^#\\s*pylint:\\s*disable",
+      "^#\\s*pragma:\\s*no\\s+cover",
+      "^#\\s*pragma:[ \\t\\s]*no[\\s]+cover$",
+      "^#\\s*pragma:\\s*no\\s+mutate",
+      "^#\\s*nosec\\b",
+      "^#\\s*fmt:\\s*off$",
+      "^#\\s*fmt:\\s*skip$",
+      "^#\\s*isort:\\s*skip$",
+      "^//\\s*ReSharper\\s+disable",
+      "^//\\s*csharpier-ignore$",
+      "^//\\s*NOSONAR$",
+      "^\\{-\\s*HLINT\\s+ignore",
+      "^\\{-#\\s*HLINT\\s+ignore",
+      "^\\{-\\s*ORMOLU_DISABLE",
+      "^\\{-\\s*FOURMOLU_DISABLE",
+      "^//",
+      "^/\\*",
+      "^#",
+      "^\\{-",
+    ];
+    for (const pattern of forbiddenPatterns) {
+      const allowTrailingText = !pattern.endsWith("$");
+      expect(
+        () =>
+          parseCommentBaseline(
+            JSON.stringify({
+              version: 1,
+              exclude: [],
+              directives: [{ language: "yaml", pattern, position: "any", allowTrailingText, reason: "test" }],
+              counts: {},
+            }),
+          ),
+        pattern,
+      ).toThrow();
+    }
+
+    expect(() =>
+      parseCommentBaseline(
+        JSON.stringify({
+          version: 1,
+          exclude: [],
+          directives: [
+            {
+              language: "typescript",
+              pattern: "^//\\s*@\\S+",
+              position: "any",
+              allowTrailingText: false,
+              reason: "overly broad at-tag",
+            },
+          ],
+          counts: {},
+        }),
+      ),
+    ).toThrow("would admit an inline suppression");
   });
 });
