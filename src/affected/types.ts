@@ -45,6 +45,8 @@ export type ProviderTarget = {
   nonImportInputs?: string[];
 };
 
+export type ProviderForceFullTrigger = Pick<ForceFullTrigger, "reason" | "file">;
+
 export type ProviderOutput = {
   targets: ProviderTarget[];
   claimed: string[];
@@ -57,6 +59,8 @@ export type ProviderOutput = {
   conservativeCoverage?: boolean;
   /** Explicit reasons forcing full required-target selection when impact closure is unproved. */
   forceFullReasons?: string[];
+  forceFullTriggers?: ProviderForceFullTrigger[];
+  toolVersion?: string;
 };
 
 export type RepoContext = {
