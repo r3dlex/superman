@@ -10,7 +10,7 @@ Source: docs/adr/0021-no-prose-comments.md
 
 ## Decision
 
-Code, tests and configuration carry no prose comments (ADR 0021). Gate G13, declared in `superman.config.json` under `gates.comments`, holds each file to its count in `.superman/comment-baselines.json` and owns the closed list of tool directives; this companion counts no comments. Workaround ADRs live in the `workaround` domain (`.archgate/adrs/WRK-*.md`) with no companion rule, a single file or folder scope matching at least one existing file, and `Source: docs/adr/0021-no-prose-comments.md`.
+Code, tests and configuration carry no prose comments (ADR 0021). Gate G13, declared in `superman.config.json` under `gates.comments`, holds each file to its count in `.superman/comment-baselines.json` and owns the closed list of tool directives; this companion counts no prose comments. Workaround ADRs live in the `workaround` domain (`.archgate/adrs/WRK-*.md`) with no companion rule, a single file or folder scope matching at least one existing file, and `Source: docs/adr/0021-no-prose-comments.md`.
 
 ## Compliance and Enforcement
 
