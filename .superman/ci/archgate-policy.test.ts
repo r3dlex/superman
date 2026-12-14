@@ -2418,6 +2418,34 @@ test("SUP-011 refuses a staged workaround ADR whose scope matches no file", (t) 
   assert.match(result.output, /matches no existing file/u);
 });
 
+test("SUP-011 refuses the staged deletion of a file that a workaround ADR scopes", (t) => {
+  const repo = sup011Fixture(t);
+  repo.write("src/scoped.ts", "export const a = 1;\n");
+  repo.write("src/other.ts", "export const b = 1;\n");
+  repo.write(
+    ".archgate/adrs/WRK-019-scoped.md",
+    [
+      "---",
+      "id: WRK-019",
+      "title: Workaround for a deleted file",
+      "domain: workaround",
+      "rules: false",
+      'files: ["src/scoped.ts"]',
+      "---",
+      "",
+      "Source: docs/adr/0021-no-prose-comments.md",
+      "",
+    ].join("\n"),
+  );
+  repo.git("add", "--all");
+  repo.git("commit", "--quiet", "-m", "scoped base");
+
+  repo.git("rm", "--quiet", "src/scoped.ts");
+  const result = repo.check(["--staged"]);
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /matches no existing file/u);
+});
+
 test("SUP-011 validates workaround ADRs and rejects dangling scope, wrong source, multi-scope and rules", (t) => {
   const valid = sup011Fixture(t);
   valid.write("src/exec.ts", "export const run = 1;\n");
