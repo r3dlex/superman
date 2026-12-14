@@ -91,7 +91,7 @@ function preCommitModel(root: string, write: (file: string, content: string) => 
   write(
     "knip.json",
     `{
-  "$schema": "https://unpkg.com/knip@6.43.0/schema.json",
+  "$schema": "https://unpkg.com/knip@6.56.0/schema.json",
   "entry": ["src/cli.ts", "test/value.test.ts"],
   "project": ["src/**/*.ts", "test/**/*.ts"],
   "ignore": ["ignored/**/*.ts", "vitest.config.ts"],
@@ -105,16 +105,16 @@ function preCommitModel(root: string, write: (file: string, content: string) => 
       {
         name: "superman-ai",
         type: "module",
-        packageManager: "pnpm@12.16.1",
+        packageManager: "pnpm@12.29.0",
         engines: { node: ">=26" },
         scripts: { lint: "biome ci", knip: "knip" },
         devDependencies: {
-          "@biomejs/biome": "2.6.4",
-          knip: "6.43.0",
-          vitest: "5.0.5",
-          archgate: "0.61.0",
-          tsrs: "0.20.1-ts7.1.0-beta",
-          typescript: "7.1.0-beta",
+          "@biomejs/biome": "2.6.11",
+          knip: "6.56.0",
+          vitest: "5.1.2",
+          archgate: "0.63.0",
+          tsrs: "7.1.0-rc.4",
+          typescript: "7.1.1-rc",
         },
       },
       null,
@@ -178,7 +178,7 @@ function stagedG5Stage(root: string, write: (file: string, content: string) => v
   // jscpd pin before it scans, so the reviewed policy must declare the pin
   // the gate verifies.
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  pkg.devDependencies.jscpd = "5.4.2";
+  pkg.devDependencies.jscpd = "5.4.3";
   write("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
 }
 
@@ -240,7 +240,7 @@ const redStagedTest =
 const pnpmVersionShim = `#!/usr/bin/env node
 const args = process.argv.slice(2);
 if (args.length === 1 && args[0] === "--version") {
-  process.stdout.write("12.16.1\\n");
+  process.stdout.write("12.29.0\\n");
   process.exit(0);
 }
 if (args[0] === "exec" && args[1] === "vitest" && args[2] === "--version") {
@@ -263,7 +263,7 @@ process.exit(1);
 function toolchain(root: string) {
   const pinned =
     process.env.SUPERMAN_TEST_PNPM ??
-    join(homedir(), ".local/share/pnpm/.tools/pnpm/12.16.1/node_modules/pnpm/bin/pnpm.mjs");
+    join(homedir(), ".local/share/pnpm/.tools/pnpm/12.29.0/node_modules/pnpm/bin/pnpm.mjs");
   const pnpm = existsSync(pinned) ? pinned : whichPnpm();
   symlinkSync(pnpm, join(root, ".tools/pnpm"));
   symlinkSync(process.execPath, join(root, ".tools/node"));
@@ -670,7 +670,7 @@ import { join, resolve } from "node:path";
 const args = process.argv.slice(2);
 if (args.includes("--version")) {
   appendFileSync(${JSON.stringify(calls)}, "{}\\n");
-  console.log("Version: 0.76.1");
+  console.log("Version: 0.77.0");
   process.exit(0);
 }
 const root = resolve(args.at(-1) ?? ".");
@@ -709,7 +709,7 @@ import { join } from "node:path";
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ cwd: process.cwd(), args }) + "\\n");
 if (args.includes("--version")) {
-  console.log("0.61.0");
+  console.log("0.63.0");
   process.exit(0);
 }
 const found = existsSync(join(process.cwd(), ${JSON.stringify(plantedFinding)}));
@@ -751,7 +751,7 @@ function standInArchgateModules(t: TestContext) {
   mkdirSync(join(modules, "archgate/bin"), { recursive: true });
   writeFileSync(
     join(modules, "archgate/package.json"),
-    JSON.stringify({ name: "archgate", version: "0.61.0", bin: { archgate: "bin/archgate.mjs" } }),
+    JSON.stringify({ name: "archgate", version: "0.63.0", bin: { archgate: "bin/archgate.mjs" } }),
   );
   writeFileSync(
     join(modules, "archgate/bin/archgate.mjs"),
@@ -766,7 +766,7 @@ appendFileSync(${JSON.stringify(calls)}, JSON.stringify({
   pathHead: realpathSync((process.env.PATH ?? "").split(delimiter)[0]),
 }) + "\\n");
 if (args.includes("--version")) {
-  console.log("archgate 0.61.0 (stand-in)");
+  console.log("archgate 0.63.0 (stand-in)");
   process.exit(0);
 }
 console.log(JSON.stringify({ pass: true, results: [] }));
@@ -1040,7 +1040,7 @@ test("a local G1 run resolves pnpm's archgate inside the owned snapshot", (t) =>
   assert.equal(observed.status, 0, observed.output);
   assert.equal(
     (observed.receipt?.tools as { archgate?: { executableVersion?: string } } | undefined)?.archgate?.executableVersion,
-    "archgate 0.61.0 (stand-in)",
+    "archgate 0.63.0 (stand-in)",
   );
   const calls = archgate.calls();
   assert.ok(
@@ -1480,7 +1480,7 @@ test("a staged G9 refuses a Vitest pin the declared and installed versions do no
   assert.equal(outcome.status, "fail");
   assert.equal(outcome.kind, "policy-refusal");
   assert.equal(outcome.scope, "staged");
-  assert.match(outcome.reason ?? "", /vitest pin expected 0\.0\.0, declared 5\.0\.5, installed 5\.0\.5/u);
+  assert.match(outcome.reason ?? "", /vitest pin expected 0\.0\.0, declared 5\.1\.2, installed 5\.1\.2/u);
   assert.match(outcome.checked ?? "", /no staged test file was checked/u);
   assert.equal(observed.receipt?.verdict, "fail");
 });

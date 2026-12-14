@@ -197,7 +197,7 @@ test("Deno qualityGate jscpd report integrity refuses missing, malformed, clippe
     repo,
     `const cfg = JSON.parse(fs.readFileSync(${JSON.stringify(stateFile)}, "utf8"));
 if (args[1] === "jscpd" && args.includes("--version")) {
-  console.log(cfg.version ?? "jscpd 5.4.2");
+  console.log(cfg.version ?? "jscpd 5.4.3");
   process.exit(0);
 }
 if (args[1] === "jscpd") {
@@ -1369,7 +1369,7 @@ process.exit(1);`,
 if (args[1] === "vitest" && args.includes("--version")) { console.log("vitest/" + ${JSON.stringify(vitestVer)} + " darwin-arm64"); process.exit(0); }
 if (args[1] === "vitest") { process.exit(cfg.vitestFail ? 1 : 0); }
 if (args[1] === "tsc" && args.includes("--version")) { console.log("Version " + ${JSON.stringify(tsVer)}); process.exit(0); }
-if (args[1] === "jscpd" && args.includes("--version")) { console.log("jscpd 5.4.2"); process.exit(0); }
+if (args[1] === "jscpd" && args.includes("--version")) { console.log("jscpd 5.4.3"); process.exit(0); }
 if (args[1] === "jscpd") {
   const outIdx = args.indexOf("--output");
   const outDir = outIdx >= 0 ? args[outIdx + 1] : ".superman-ci/duplication";
@@ -2194,7 +2194,7 @@ test("Deno qualityGate hermeticEnvironment forwards trimmed ARCHGATE_BIN and SUP
   };
   fs.writeFileSync(${JSON.stringify(envLog)}, JSON.stringify(existing));
 };
-if (args[1] === "jscpd" && args.includes("--version")) { console.log("jscpd 5.4.2"); process.exit(0); }
+if (args[1] === "jscpd" && args.includes("--version")) { console.log("jscpd 5.4.3"); process.exit(0); }
 if (args[1] === "jscpd") {
   recordEnv("jscpd");
   const outIdx = args.indexOf("--output");
@@ -2316,7 +2316,7 @@ const record = (key, value) => {
   existing[key] = value;
   fs.writeFileSync(${JSON.stringify(probeLog)}, JSON.stringify(existing));
 };
-if (args[1] === "jscpd" && args.includes("--version")) { console.log("jscpd 5.4.2"); process.exit(0); }
+if (args[1] === "jscpd" && args.includes("--version")) { console.log("jscpd 5.4.3"); process.exit(0); }
 if (args[1] === "jscpd") {
   record("jscpd", { hasNodeOptions: Object.hasOwn(process.env, "NODE_OPTIONS"), hasRoot: Object.hasOwn(process.env, "SUPERMAN_STRYKER_WORKER_TMP_ROOT") });
   const outIdx = args.indexOf("--output");

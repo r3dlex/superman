@@ -968,7 +968,9 @@ export async function directGate(gate: string, ctx: GateContext): Promise<GateRe
   const denoCheck = await denoGraphCheck(ctx);
   await pin(ctx, policy, "tsrs", "tsrs", "tsrs");
   await pin(ctx, policy, "typescript", "typescript", "tsc");
-  if (!policy.tools.tsrs.endsWith(`-ts${policy.tools.typescript}`))
+  const tsrsVersionOutput = (await execute(ctx, ["pnpm", "exec", "tsrs", "--version"])).trim();
+  const embeddedTs = /^Version (\S+) \(tsrs /u.exec(tsrsVersionOutput)?.[1];
+  if (embeddedTs !== policy.tools.typescript)
     throw new Error("G2: tsrs and reference TypeScript versions do not match");
   await execute(ctx, ["pnpm", "exec", "tsrs", "--noEmit", "--pretty", "false"]);
   const files = execFileSync("git", ["ls-files", "-z"], { cwd: ctx.root, env: ctx.env, encoding: "utf8", shell: false })

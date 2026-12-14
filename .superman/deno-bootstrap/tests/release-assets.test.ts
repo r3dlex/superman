@@ -1,7 +1,7 @@
 // Public contract and G4 policy process suite for `spec/superman-v0-release-assets`
 // (spec §5.10, §12, §12.1, §12.2, §17; ADR 0006, ADR 0016; ticket 33 prerequisite).
 //
-// Verifies the adopted MIT LICENSE, GC08 package.json metadata, accepted Deno 2.9.8
+// Verifies the adopted MIT LICENSE, GC08 package.json metadata, accepted Deno 2.9.9
 // compiler/denort SHA-256 pins in tool-assets.json against Ticket 06's GC05
 // `validateToolAssets` / `assertToolAssetAllowed` validator, the concrete release
 // allowlist, compile recipe, Q23 capability profile, Q24 startup neutralization,
@@ -41,35 +41,35 @@ const isolated = fixtureEnvironment();
 const BLANKET_LONG = ["--allow", "all"].join("-");
 const BLANKET_SHORT = ["-", "A"].join("");
 
-const EXPECTED_DENO_COMMIT = "fe7ed012d92c642fd8e5607ac5a45d517538b5c5";
-const EXPECTED_REVIEWED_RECORD = ".scratch/superman-v0/deno-artifact-candidate.md";
+const EXPECTED_DENO_COMMIT = "2dd4b99cebf52880ce1a8549fb4bdb2b5850335f";
+const EXPECTED_REVIEWED_RECORD = ".scratch/tool-pins-2026-12/deno-2.9.9-artifact-candidate.md";
 
 const EXPECTED_TARGETS = {
   "darwin-arm64": {
     denoTarget: "aarch64-apple-darwin",
-    denoZip: "9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e",
-    denoBin: "d1e99265e5e6ee096c5780d88ff7d3e6cfdf33b1953a118b4889cab8ca6980ba",
-    denortZip: "0d44d476ffcb0406771ed62eca9da8a9bc12b2f0b4a2c7b477b5303809c5b483",
-    denortBin: "f0003b0441a483f4a88ef18342549ee38ff76d829b48c9f51b43df911e780cfb",
+    denoZip: "09a92f9c78ae8f6215631156dd5585f038aa81f9e20d185d6f8a7dcfe925e17f",
+    denoBin: "ae2721a7c8ab143131475fe3c28f36ac8b8a0fc0570821cb441e39e2f9e7f98d",
+    denortZip: "ca4d63d5638b6b6720d9248fb2d6e9fbf544fb85bc4c40857da64cf53f019ea4",
+    denortBin: "eb4c77a3f37f09d48aa05f038d46b19dc8adc81086e262b0dcc68232a711f3ad",
     minos: "12.0",
     nativeRunnerLabels: ["self-hosted", "macOS", "ARM64", "r3dlex-org"],
   },
   "linux-x64": {
     denoTarget: "x86_64-unknown-linux-gnu",
-    denoZip: "e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609",
-    denoBin: "368bca08999e02c6911b8f248167b582276b1f547db5712b6e736d7eda1dbda7",
-    denortZip: "1577df68c9fe13ec7b974d10d483e9f8974575a3d17f7c127489cf5032e14bd4",
-    denortBin: "7b91d3d117804c0ebe05ac017a3430e0f09d9ab05b588ff0bda6f514dd0a4f2d",
+    denoZip: "96d071a7efe3104f3aab665ea4cfd7be8268a9b0e1ecdb4648b0108da91dd909",
+    denoBin: "db2a5857522380eb5181819a52be76d0d2dec03145873e0da95a322bf9ebd730",
+    denortZip: "9cbcc94e9b9bd69f03fe3bd5dbfe337bca29b9a9b9431b2afc59bc6c66c2f53e",
+    denortBin: "9c27f5ffb896967d3d821f00919dbab24baa41442fbaacec8e3c506350dc69cf",
     kernelAbiNote: "3.2.0",
     glibc: "GLIBC_2.27",
     nativeRunnerLabels: ["self-hosted", "Linux", "X64", "r3dlex-org"],
   },
   "linux-arm64": {
     denoTarget: "aarch64-unknown-linux-gnu",
-    denoZip: "d49596c20b9788cf8f5d8ddf644103d4bde56ed239753f0bdb92ba9361d51905",
-    denoBin: "b484f780e5149ca05c673f1f79f7fb466f12a2295933bdad917af4a8a5c020e8",
-    denortZip: "1cf6a3b3e8c1f364c2b89fd08605e5c2d16ed1c670fed330fb5e370c2dbf6b3d",
-    denortBin: "bab7bc2f98ff656f335712f064b97bdedfa243d4a59ada40bd30b48e268db01b",
+    denoZip: "038787cef2029b4c8260abfea17bbfd7b7af2d62e023d4d629d0006848c36df1",
+    denoBin: "f09244447cc8b457198f4979fd1533b7ad6d65816ac5260aecbe8d1d508e12a5",
+    denortZip: "9af1edf47e824331954b4032a7d6496ab9d80c68216869ab5cfb90c14f0ce91f",
+    denortBin: "4b76d4f47dd356eaf749e55f71d45aca7aeff214f86d35cb8357b9d8e76a4447",
     kernelAbiNote: "3.7.0",
     glibc: "GLIBC_2.27",
     nativeRunnerLabels: ["self-hosted", "Linux", "ARM64", "r3dlex-linux-arm64"],
@@ -207,7 +207,7 @@ test("root LICENSE is a regular MIT license file and package.json keeps GC08 pri
   }
 });
 
-test("tool-assets.json pins accepted Deno 2.9.8 compiler and denort digests conforming to GC05 validateToolAssets", () => {
+test("tool-assets.json pins accepted Deno 2.9.9 compiler and denort digests conforming to GC05 validateToolAssets", () => {
   type PlatformPin = { target?: string; url: string; sha256: string; binarySha256: string };
   type ToolEntry = {
     version: string;
@@ -229,7 +229,7 @@ test("tool-assets.json pins accepted Deno 2.9.8 compiler and denort digests conf
     ["deno", assets.deno],
     ["denort", assets.denort],
   ] as const) {
-    assert.equal(entry.version, "2.9.8", `${label}.version must be 2.9.8`);
+    assert.equal(entry.version, "2.9.9", `${label}.version must be 2.9.9`);
     assert.equal(entry.status, "accepted", `${label}.status must be accepted (GC05)`);
     assert.equal(
       typeof entry.approval === "string" && entry.approval.includes(EXPECTED_REVIEWED_RECORD),
@@ -253,7 +253,7 @@ test("tool-assets.json pins accepted Deno 2.9.8 compiler and denort digests conf
     assert.ok(denoPin, `tool-assets.json missing deno.${platform}`);
     assert.equal(
       denoPin.url,
-      `https://github.com/denoland/deno/releases/download/v2.9.8/deno-${expected.denoTarget}.zip`,
+      `https://github.com/denoland/deno/releases/download/v2.9.9/deno-${expected.denoTarget}.zip`,
     );
     assert.equal(denoPin.sha256, expected.denoZip);
     assert.equal(denoPin.binarySha256, expected.denoBin);
@@ -263,7 +263,7 @@ test("tool-assets.json pins accepted Deno 2.9.8 compiler and denort digests conf
     assert.equal(denortPin.target, expected.denoTarget);
     assert.equal(
       denortPin.url,
-      `https://github.com/denoland/deno/releases/download/v2.9.8/denort-${expected.denoTarget}.zip`,
+      `https://github.com/denoland/deno/releases/download/v2.9.9/denort-${expected.denoTarget}.zip`,
     );
     assert.equal(denortPin.sha256, expected.denortZip);
     assert.equal(denortPin.binarySha256, expected.denortBin);
@@ -275,7 +275,7 @@ test("tool-assets.json pins accepted Deno 2.9.8 compiler and denort digests conf
       assert.equal(admitted.ok, true, `required leg must admit accepted ${tool}.${platform}`);
       if (admitted.ok) {
         assert.equal(admitted.status, "accepted");
-        assert.equal(admitted.version, "2.9.8");
+        assert.equal(admitted.version, "2.9.9");
       }
     }
   }
@@ -474,10 +474,10 @@ test("release manifest binds targets, Ticket 10 allowlist, compile recipe, Q23 c
   assert.equal(manifest.distribution.uploadWorkflowInstalled, false);
 
   assert.equal(manifest.toolchain.toolAssetsPath, ".superman/ci/tool-assets.json");
-  assert.equal(manifest.toolchain.deno.version, "2.9.8");
+  assert.equal(manifest.toolchain.deno.version, "2.9.9");
   assert.equal(manifest.toolchain.deno.channel, "stable");
   assert.equal(manifest.toolchain.deno.status, "accepted");
-  assert.equal(manifest.toolchain.deno.releaseTag, "v2.9.8");
+  assert.equal(manifest.toolchain.deno.releaseTag, "v2.9.9");
   assert.equal(manifest.toolchain.deno.sourceCommit, EXPECTED_DENO_COMMIT);
   assert.equal(manifest.toolchain.deno.reviewedRecord, EXPECTED_REVIEWED_RECORD);
   assert.equal(existsSync(resolve(repository, manifest.toolchain.deno.reviewedRecord)), true);
@@ -641,7 +641,7 @@ test("release manifest binds targets, Ticket 10 allowlist, compile recipe, Q23 c
 
   // Runtime sourceLaunch env policy is distinct from compile-only env policy.
   assert.equal(manifest.sourceLaunch.requiresProvisionedDeno, true);
-  assert.equal(manifest.sourceLaunch.denoVersion, "2.9.8");
+  assert.equal(manifest.sourceLaunch.denoVersion, "2.9.9");
   assert.equal(manifest.sourceLaunch.entrypoint, "src/main.ts");
   assert.equal(manifest.sourceLaunch.startupNeutralization.mechanism, "env-i-allowlist");
   assert.equal(manifest.sourceLaunch.startupNeutralization.launcher, "/usr/bin/env");

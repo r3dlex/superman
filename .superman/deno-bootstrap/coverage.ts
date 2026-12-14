@@ -691,7 +691,7 @@ async function main() {
     ["@vitest/coverage-v8", "coverageV8"],
   ] as const) {
     const version = JSON.parse(readFileSync(join(root, "node_modules", name, "package.json"), "utf8")).version;
-    if (version !== "5.0.5" || pkg.devDependencies[name] !== version || bootstrap.tools[pin] !== version)
+    if (version !== "5.1.2" || pkg.devDependencies[name] !== version || bootstrap.tools[pin] !== version)
       throw new Error(`Coverage ${name} pin mismatch`);
   }
   if (
@@ -1228,8 +1228,8 @@ async function main() {
           node: `v${nodeVersion}`,
           deno: Deno.version.deno,
           c8: actualC8,
-          vitest: "5.0.5",
-          coverageV8: "5.0.5",
+          vitest: "5.1.2",
+          coverageV8: "5.1.2",
           conversion: "ast-v8-to-istanbul (locked, Node conversion host)",
         },
         inventories,

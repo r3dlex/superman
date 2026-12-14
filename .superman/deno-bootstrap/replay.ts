@@ -326,9 +326,9 @@ export async function replayBehavior(
     actual: actualVitest,
     status: actualVitest === config.tools?.vitest ? "pass" : "fail",
   };
-  if (actualVitest !== config.tools?.vitest || actualVitest !== "5.0.5")
+  if (actualVitest !== config.tools?.vitest || actualVitest !== "5.1.2")
     throw new Error(
-      `G9: Vitest pin expected ${config.tools?.vitest}, actual ${actualVitest}; reporter supports 5.0.5 only`,
+      `G9: Vitest pin expected ${config.tools?.vitest}, actual ${actualVitest}; reporter supports 5.1.2 only`,
     );
   const inputs = changed
     .filter((file) => tests.includes(file) || config.test.support.some((glob: string) => matchesGlob(file, glob)))

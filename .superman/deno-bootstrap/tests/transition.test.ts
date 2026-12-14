@@ -83,7 +83,7 @@ const PLATFORMS = [
   },
 ];
 
-const REVIEWED_ARCHGATE_VERSION = "0.61.0";
+const REVIEWED_ARCHGATE_VERSION = "0.63.0";
 
 function explicitDeno(): string {
   const binary = process.env.SUPERMAN_DENO_BIN;

@@ -1,61 +1,61 @@
 {
   "archgate": {
-    "version": "0.61.0",
+    "version": "0.63.0",
     "status": "accepted",
-    "approval": "gate1-preparation.md#9 (Gate 1 PR #1 merge 209963d; darwin-arm64/linux-x64 upstream v0.61.0 and linux-arm64 self-build accepted 2026-11-28, binarySha256 pinned in gate1-preparation.md#64)",
-    "sourceCommit": "f65d99f56d02757cca94d53f6d717333770e0170",
+    "approval": "tool pins update 2026-12-13 (spec decision 2, .scratch/tool-pins-2026-12/spec.md; Andre approved exact archive sha256 df4947b90150fe5e19fc6eb636892e61ece6a0af279a485163c09577ae30d08a; linux-arm64 self-build of archgate/cli 22df2f144b410c8519b8fca4c4a41829376c2e15 in node:26-bookworm@sha256:b355f0cc26c413eda7a4e04be3d14a992b5aa37ee2a5d772f626f01f77c47255 with checksum-verified Bun 1.4.5, upstream suite 3048 pass / 42 skip / 0 fail; upstream v0.63.0 darwin-arm64/linux-x64 archive digests verified against release .sha256 files 2026-12-13)",
+    "sourceCommit": "22df2f144b410c8519b8fca4c4a41829376c2e15",
     "darwin-arm64": {
-      "url": "https://github.com/archgate/cli/releases/download/v0.61.0/archgate-darwin-arm64.tar.gz",
-      "sha256": "44c645602313bc6be7ef99ebc34c5e08f3169695b631bd9ab09bda0d3b699cf3"
+      "url": "https://github.com/archgate/cli/releases/download/v0.63.0/archgate-darwin-arm64.tar.gz",
+      "sha256": "96df56739d237ef80952ea6702d926e2b5462cb98708d7c7689b7057046d1310"
     },
     "linux-x64": {
-      "url": "https://github.com/archgate/cli/releases/download/v0.61.0/archgate-linux-x64.tar.gz",
-      "sha256": "82037281f74617323715703db492d7284d75531cf8032bcf7af41148a9f416b3"
+      "url": "https://github.com/archgate/cli/releases/download/v0.63.0/archgate-linux-x64.tar.gz",
+      "sha256": "cafbb67308b06df13a03c6e5409026de9694d2092de439613d5946198fad1cd1"
     },
     "linux-arm64": {
-      "url": "https://github.com/r3dlex/superman/releases/download/archgate-v0.61.0-linux-arm64/archgate-linux-arm64.tar.gz",
-      "sha256": "a8b860aeb06df957e2128a4cb4ca4b1ce389c4390429bbffb4f7e6fe62674df1",
-      "binarySha256": "181ef65d8a0c73a9abb2279baf710e7ded18e05cfa04c37f033ce95aa6357708"
+      "url": "https://github.com/r3dlex/superman/releases/download/archgate-v0.63.0-linux-arm64/archgate-linux-arm64.tar.gz",
+      "sha256": "df4947b90150fe5e19fc6eb636892e61ece6a0af279a485163c09577ae30d08a",
+      "binarySha256": "a029e324126ae2e2635a50fb6d8715ab1e1d4b6c5f8ec070a77d6d4c080e285d"
     }
   },
   "trivy": {
-    "version": "0.76.1",
+    "version": "0.77.0",
     "status": "accepted",
-    "approval": "gate1-preparation.md#4 (Gate 1 PR #1 merge 209963d, ADR 0009; upstream v0.76.1 linux-x64 and darwin-arm64 archive digests verified in .superman/ci/bootstrap-evidence.md)",
+    "approval": "gate1-preparation.md#4 (Gate 1 PR #1 merge 209963d, ADR 0009; upstream v0.77.0 linux-x64 and darwin-arm64 archive digests verified against trivy_0.77.0_checksums.txt 2026-12-13 (tool pins update))",
     "linux-x64": {
-      "url": "https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_Linux-64bit.tar.gz",
-      "sha256": "c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0"
+      "url": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz",
+      "sha256": "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
     },
     "darwin-arm64": {
-      "url": "https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_macOS-ARM64.tar.gz",
-      "sha256": "11a9b6cd2752011b54f01ea4bd0dbfa9f0c41dc6538d5a3f9d23955f471bf4e5"
+      "url": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_macOS-ARM64.tar.gz",
+      "sha256": "83a0ed9b360e31c07b9bdfed3dadea01136f83fbe3b7f6f57112b2aa033783c5"
     }
   },
   "deno": {
-    "version": "2.9.8",
+    "version": "2.9.9",
     "status": "accepted",
-    "approval": "gate1-preparation.md#8 (.scratch/superman-v0/deno-artifact-candidate.md)",
-    "sourceCommit": "fe7ed012d92c642fd8e5607ac5a45d517538b5c5",
+    "approval": "tool pins update 2026-12-13 (spec decision 1, .scratch/tool-pins-2026-12/spec.md; candidate record .scratch/tool-pins-2026-12/deno-2.9.9-artifact-candidate.md)",
+    "sourceCommit": "2dd4b99cebf52880ce1a8549fb4bdb2b5850335f",
     "darwin-arm64": {
-      "url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-apple-darwin.zip",
-      "sha256": "9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e",
-      "binarySha256": "d1e99265e5e6ee096c5780d88ff7d3e6cfdf33b1953a118b4889cab8ca6980ba"
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.9/deno-aarch64-apple-darwin.zip",
+      "sha256": "09a92f9c78ae8f6215631156dd5585f038aa81f9e20d185d6f8a7dcfe925e17f",
+      "binarySha256": "ae2721a7c8ab143131475fe3c28f36ac8b8a0fc0570821cb441e39e2f9e7f98d"
     },
     "linux-x64": {
-      "url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
-      "sha256": "e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609",
-      "binarySha256": "368bca08999e02c6911b8f248167b582276b1f547db5712b6e736d7eda1dbda7"
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-unknown-linux-gnu.zip",
+      "sha256": "96d071a7efe3104f3aab665ea4cfd7be8268a9b0e1ecdb4648b0108da91dd909",
+      "binarySha256": "db2a5857522380eb5181819a52be76d0d2dec03145873e0da95a322bf9ebd730"
     },
     "linux-arm64": {
-      "url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-unknown-linux-gnu.zip",
-      "sha256": "d49596c20b9788cf8f5d8ddf644103d4bde56ed239753f0bdb92ba9361d51905",
-      "binarySha256": "b484f780e5149ca05c673f1f79f7fb466f12a2295933bdad917af4a8a5c020e8"
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.9/deno-aarch64-unknown-linux-gnu.zip",
+      "sha256": "038787cef2029b4c8260abfea17bbfd7b7af2d62e023d4d629d0006848c36df1",
+      "binarySha256": "f09244447cc8b457198f4979fd1533b7ad6d65816ac5260aecbe8d1d508e12a5"
     },
     "digests": [
       {
         "name": "runtime-config",
         "path": ".superman/deno-bootstrap/runtime-config.json",
-        "sha256": "c68e290b98d0a80606123d7c9601249b4e21052653e6aced8d05f6967cf3f7b9"
+        "sha256": "f9d6f9f93e56f8cbc480a2e7755db0ee3118296fbc02f20d739f8436fa4d7611"
       },
       {
         "name": "runtime-capabilities",
@@ -75,27 +75,27 @@
     ]
   },
   "denort": {
-    "version": "2.9.8",
+    "version": "2.9.9",
     "status": "accepted",
-    "approval": "spec/superman-v0-release-assets (.scratch/superman-v0/deno-artifact-candidate.md)",
-    "sourceCommit": "fe7ed012d92c642fd8e5607ac5a45d517538b5c5",
+    "approval": "tool pins update 2026-12-13 (spec decision 1, .scratch/tool-pins-2026-12/spec.md; candidate record .scratch/tool-pins-2026-12/deno-2.9.9-artifact-candidate.md)",
+    "sourceCommit": "2dd4b99cebf52880ce1a8549fb4bdb2b5850335f",
     "darwin-arm64": {
       "target": "aarch64-apple-darwin",
-      "url": "https://github.com/denoland/deno/releases/download/v2.9.8/denort-aarch64-apple-darwin.zip",
-      "sha256": "0d44d476ffcb0406771ed62eca9da8a9bc12b2f0b4a2c7b477b5303809c5b483",
-      "binarySha256": "f0003b0441a483f4a88ef18342549ee38ff76d829b48c9f51b43df911e780cfb"
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.9/denort-aarch64-apple-darwin.zip",
+      "sha256": "ca4d63d5638b6b6720d9248fb2d6e9fbf544fb85bc4c40857da64cf53f019ea4",
+      "binarySha256": "eb4c77a3f37f09d48aa05f038d46b19dc8adc81086e262b0dcc68232a711f3ad"
     },
     "linux-x64": {
       "target": "x86_64-unknown-linux-gnu",
-      "url": "https://github.com/denoland/deno/releases/download/v2.9.8/denort-x86_64-unknown-linux-gnu.zip",
-      "sha256": "1577df68c9fe13ec7b974d10d483e9f8974575a3d17f7c127489cf5032e14bd4",
-      "binarySha256": "7b91d3d117804c0ebe05ac017a3430e0f09d9ab05b588ff0bda6f514dd0a4f2d"
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.9/denort-x86_64-unknown-linux-gnu.zip",
+      "sha256": "9cbcc94e9b9bd69f03fe3bd5dbfe337bca29b9a9b9431b2afc59bc6c66c2f53e",
+      "binarySha256": "9c27f5ffb896967d3d821f00919dbab24baa41442fbaacec8e3c506350dc69cf"
     },
     "linux-arm64": {
       "target": "aarch64-unknown-linux-gnu",
-      "url": "https://github.com/denoland/deno/releases/download/v2.9.8/denort-aarch64-unknown-linux-gnu.zip",
-      "sha256": "1cf6a3b3e8c1f364c2b89fd08605e5c2d16ed1c670fed330fb5e370c2dbf6b3d",
-      "binarySha256": "bab7bc2f98ff656f335712f064b97bdedfa243d4a59ada40bd30b48e268db01b"
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.9/denort-aarch64-unknown-linux-gnu.zip",
+      "sha256": "9af1edf47e824331954b4032a7d6496ab9d80c68216869ab5cfb90c14f0ce91f",
+      "binarySha256": "4b76d4f47dd356eaf749e55f71d45aca7aeff214f86d35cb8357b9d8e76a4447"
     }
   }
 }

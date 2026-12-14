@@ -31,12 +31,12 @@
   "toolchain": {
     "toolAssetsPath": ".superman/ci/tool-assets.json",
     "deno": {
-      "version": "2.9.8",
+      "version": "2.9.9",
       "channel": "stable",
       "status": "accepted",
-      "releaseTag": "v2.9.8",
-      "sourceCommit": "fe7ed012d92c642fd8e5607ac5a45d517538b5c5",
-      "reviewedRecord": ".scratch/superman-v0/deno-artifact-candidate.md"
+      "releaseTag": "v2.9.9",
+      "sourceCommit": "2dd4b99cebf52880ce1a8549fb4bdb2b5850335f",
+      "reviewedRecord": ".scratch/tool-pins-2026-12/deno-2.9.9-artifact-candidate.md"
     },
     "runtimeManifests": {
       "config": ".superman/deno-bootstrap/runtime-config.json",
@@ -53,15 +53,15 @@
       "archiveNameTemplate": "superman-{version}-darwin-arm64.tar.gz",
       "deno": {
         "archiveName": "deno-aarch64-apple-darwin.zip",
-        "url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-apple-darwin.zip",
-        "sha256": "9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e",
-        "binarySha256": "d1e99265e5e6ee096c5780d88ff7d3e6cfdf33b1953a118b4889cab8ca6980ba"
+        "url": "https://github.com/denoland/deno/releases/download/v2.9.9/deno-aarch64-apple-darwin.zip",
+        "sha256": "09a92f9c78ae8f6215631156dd5585f038aa81f9e20d185d6f8a7dcfe925e17f",
+        "binarySha256": "ae2721a7c8ab143131475fe3c28f36ac8b8a0fc0570821cb441e39e2f9e7f98d"
       },
       "denort": {
         "archiveName": "denort-aarch64-apple-darwin.zip",
-        "url": "https://github.com/denoland/deno/releases/download/v2.9.8/denort-aarch64-apple-darwin.zip",
-        "sha256": "0d44d476ffcb0406771ed62eca9da8a9bc12b2f0b4a2c7b477b5303809c5b483",
-        "binarySha256": "f0003b0441a483f4a88ef18342549ee38ff76d829b48c9f51b43df911e780cfb"
+        "url": "https://github.com/denoland/deno/releases/download/v2.9.9/denort-aarch64-apple-darwin.zip",
+        "sha256": "ca4d63d5638b6b6720d9248fb2d6e9fbf544fb85bc4c40857da64cf53f019ea4",
+        "binarySha256": "eb4c77a3f37f09d48aa05f038d46b19dc8adc81086e262b0dcc68232a711f3ad"
       },
       "minimumOs": {
         "format": "Mach-O 64-bit arm64",
@@ -80,15 +80,15 @@
       "archiveNameTemplate": "superman-{version}-linux-x64.tar.gz",
       "deno": {
         "archiveName": "deno-x86_64-unknown-linux-gnu.zip",
-        "url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
-        "sha256": "e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609",
-        "binarySha256": "368bca08999e02c6911b8f248167b582276b1f547db5712b6e736d7eda1dbda7"
+        "url": "https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-unknown-linux-gnu.zip",
+        "sha256": "96d071a7efe3104f3aab665ea4cfd7be8268a9b0e1ecdb4648b0108da91dd909",
+        "binarySha256": "db2a5857522380eb5181819a52be76d0d2dec03145873e0da95a322bf9ebd730"
       },
       "denort": {
         "archiveName": "denort-x86_64-unknown-linux-gnu.zip",
-        "url": "https://github.com/denoland/deno/releases/download/v2.9.8/denort-x86_64-unknown-linux-gnu.zip",
-        "sha256": "1577df68c9fe13ec7b974d10d483e9f8974575a3d17f7c127489cf5032e14bd4",
-        "binarySha256": "7b91d3d117804c0ebe05ac017a3430e0f09d9ab05b588ff0bda6f514dd0a4f2d"
+        "url": "https://github.com/denoland/deno/releases/download/v2.9.9/denort-x86_64-unknown-linux-gnu.zip",
+        "sha256": "9cbcc94e9b9bd69f03fe3bd5dbfe337bca29b9a9b9431b2afc59bc6c66c2f53e",
+        "binarySha256": "9c27f5ffb896967d3d821f00919dbab24baa41442fbaacec8e3c506350dc69cf"
       },
       "minimumOs": {
         "format": "ELF64 LSB PIE x86-64",
@@ -108,15 +108,15 @@
       "archiveNameTemplate": "superman-{version}-linux-arm64.tar.gz",
       "deno": {
         "archiveName": "deno-aarch64-unknown-linux-gnu.zip",
-        "url": "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-unknown-linux-gnu.zip",
-        "sha256": "d49596c20b9788cf8f5d8ddf644103d4bde56ed239753f0bdb92ba9361d51905",
-        "binarySha256": "b484f780e5149ca05c673f1f79f7fb466f12a2295933bdad917af4a8a5c020e8"
+        "url": "https://github.com/denoland/deno/releases/download/v2.9.9/deno-aarch64-unknown-linux-gnu.zip",
+        "sha256": "038787cef2029b4c8260abfea17bbfd7b7af2d62e023d4d629d0006848c36df1",
+        "binarySha256": "f09244447cc8b457198f4979fd1533b7ad6d65816ac5260aecbe8d1d508e12a5"
       },
       "denort": {
         "archiveName": "denort-aarch64-unknown-linux-gnu.zip",
-        "url": "https://github.com/denoland/deno/releases/download/v2.9.8/denort-aarch64-unknown-linux-gnu.zip",
-        "sha256": "1cf6a3b3e8c1f364c2b89fd08605e5c2d16ed1c670fed330fb5e370c2dbf6b3d",
-        "binarySha256": "bab7bc2f98ff656f335712f064b97bdedfa243d4a59ada40bd30b48e268db01b"
+        "url": "https://github.com/denoland/deno/releases/download/v2.9.9/denort-aarch64-unknown-linux-gnu.zip",
+        "sha256": "9af1edf47e824331954b4032a7d6496ab9d80c68216869ab5cfb90c14f0ce91f",
+        "binarySha256": "4b76d4f47dd356eaf749e55f71d45aca7aeff214f86d35cb8357b9d8e76a4447"
       },
       "minimumOs": {
         "format": "ELF64 LSB PIE aarch64",
@@ -232,7 +232,7 @@
   },
   "sourceLaunch": {
     "requiresProvisionedDeno": true,
-    "denoVersion": "2.9.8",
+    "denoVersion": "2.9.9",
     "entrypoint": "src/main.ts",
     "startupNeutralization": {
       "mechanism": "env-i-allowlist",
@@ -393,7 +393,7 @@
         "NODE_CHANNEL_FD"
       ],
       "neutralizedBeforeDenoEntry": true,
-      "denortRuntimeNote": "Standard Deno 2.9.8 denort does not initialize full-Deno DENO_PERMISSION_BROKER_PATH or DENO_V8_FLAGS, but is not ambient-free (runtime cwd/PATH lookup and DENO_INTERNAL_CHILD_ENTRYPOINT/NODE_CHANNEL_FD remain); source launches and compile invocations must neutralize startup controls via env -i before full Deno entry."
+      "denortRuntimeNote": "Standard Deno 2.9.9 denort does not initialize full-Deno DENO_PERMISSION_BROKER_PATH or DENO_V8_FLAGS, but is not ambient-free (runtime cwd/PATH lookup and DENO_INTERNAL_CHILD_ENTRYPOINT/NODE_CHANNEL_FD remain); source launches and compile invocations must neutralize startup controls via env -i before full Deno entry."
     },
     "outputNaming": {
       "sourceArchive": "superman-{version}-source.tar.gz",

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "exclude": ["pnpm-lock.yaml", "superman.lock.json"],
+  "exclude": ["pnpm-lock.yaml", "superman.lock.json", ".archgate/rules.d.ts"],
   "directives": [
     {
       "language": "typescript",
