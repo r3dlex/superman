@@ -4,7 +4,7 @@
 
 **Blocked by:** spec/tool-pins-2026-12
 
-**Status:** blocked
+**Status:** ready-for-agent
 
 **Kind:** behavior
 

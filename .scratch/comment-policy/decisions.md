@@ -1,7 +1,7 @@
 # Comment-policy decisions — to-spec input
 
 **Date:** 2026-12-12, with the `to-tickets` round on 2026-12-13 and a round on 2026-12-14. **Source:** André's request that superman's code carry "as little comments as possible moving forward", then `grill-with-docs` (`grilling` + `domain-modeling`) rounds answered in popups.
-**Status:** decisions, not implementation. `spec.md` and the tickets will carry them; this record keeps the questions and the answers as André chose them.
+**Status:** decisions, not implementation. `spec.md` and the tickets carry them; this record keeps the questions and the answers as André chose them.
 
 ## The request
 
@@ -117,22 +117,22 @@ Facts put to him with the questions, from [research.md](research.md), section 11
 
 A session that had not yet read the merge of PR #75 asked André four questions on 2026-12-14 as if no ticket were built (C24 to C27). By then tickets 01 to 06 had merged. Once that session had read `main`, it put to him again the two answers that the built code contradicted (C28, C29).
 
-Facts put to him with C24 to C27, from a review of PR #75's earlier head `3b02581`: ticket 06 needs the directive list and the baselines and so waits for ticket 03; the v0 spec's command table names no invocation for recording mode; no ticket checks story 10. Two of the three were out of date when they were put to him. `main` already held ticket 06 with `Blocked by: 03`, and ticket 02 on `main` already carried a criterion for story 10. The count rule's retirement (C26) was open on `main` as stated.
+Facts put to him with C24 to C27, from a review of PR #75's earlier head `3b02581`: ticket 06 needs the directive list and the baselines and so waits for ticket 03; the v0 spec's command table names no invocation for recording mode and must name one before ticket 05 can start; no ticket checks story 10. Three of the four questions rested on an out-of-date premise. `main` already held ticket 06 with `Blocked by: 03` (C24), ticket 02 on `main` already carried a criterion for story 10 (C27), and C25 said ticket 05 could not start until the table named the mode, while ticket 05 had merged with the flag (PR #103). The count rule's retirement (C26) was open on `main` as stated.
 
 Facts put to him with C28 and C29: ticket 05 had merged (PR #103) with recording mode as a flag, `superman gate pre-pr --record-comments`, which `gate ci` and `gate nightly` accept too; ticket 02 had merged (PR #94) with a check that refuses a directive-list entry in a known suppression form.
 
 | # | Question | André's answer | Effect |
 |---|---|---|---|
-| C24 | Does he approve the revised breakdown: ticket 06 behind 03, tickets 01 and 07 waiting for spec-kind PRs, and a spec-kind PR that arms G13 here after tickets 01 to 06? | "Approve as revised (Recommended)" | The breakdown on `main` is the approved one. Nothing changes. Not chosen: "Keep 06 beside 02". |
-| C25 | How is G13's recording mode invoked? | "New command (Recommended)" | `superman comments record` writes the baseline file and nothing else; see C28. Not chosen: "Flag on gate", "Decide later". |
-| C26 | Once G13 is armed in this repository, does the Archgate count rule retire? | "Retire it (Recommended)" | `spec/comment-policy-g13-arm` declares G13 here and removes the count rule in the same PR. The workaround ADR check stays an Archgate rule. Not chosen: "Keep both", "Decide at arming". |
-| C27 | How is story 10 held for G13's directive list? | "By review only (Recommended)" | Superseded by C29. Not chosen then: "Also refuse known forms". |
-| C28 | Ticket 05 built recording mode as a flag on `superman gate`. Which stands, the flag or the command of C25? | "Move it to the command (Recommended)" | The v0 spec's command table gains the command in `spec/superman-v0-comments-record`, and ticket 14 replaces the flag. Not chosen: "Keep the merged flag". |
-| C29 | Ticket 02 built a check that refuses suppression forms in the directive list. Which stands, the check or C27? | "Keep the built check (Recommended)" | G13 keeps the check, and story 10 is held by it. Not chosen: "Remove the check". |
+| C24 | Do you approve the revised breakdown: ticket 06 behind 03, tickets 01 and 07 waiting for spec-kind PRs, and a spec-kind PR that arms G13 here after tickets 01 to 06? | "Approve as revised (Recommended)" | The breakdown on `main` is the approved one. Nothing changes |
+| C25 | How is G13's recording mode invoked? | "New command (Recommended)" | `superman comments record` writes the baseline file and nothing else; see C28 |
+| C26 | Once G13 is armed in this repository, does the Archgate count rule retire? | "Retire it (Recommended)" | `spec/comment-policy-g13-arm` declares G13 here and removes the count rule in the same PR. The workaround ADR check stays an Archgate rule |
+| C27 | How is story 10 held for G13's directive list? | "By review only (Recommended)" | Superseded by C29 |
+| C28 | Ticket 05 built recording mode as a flag on `superman gate`. Which stands, the flag or the command of C25? | "Move it to the command (Recommended)" | The v0 spec's command table gains the command in `spec/superman-v0-comments-record`, and ticket 14 replaces the flag |
+| C29 | Ticket 02 built a check that refuses suppression forms in the directive list. Which stands, the check or C27? | "Keep the built check (Recommended)" | G13 keeps the check, and story 10 is held by it. A ticket that adds a language adds its suppression forms to the refused list |
 
 Ticket 14 was written by following `to-tickets` from its installed file (C20). Its breakdown is the option André selected in C28, which named one new ticket.
 
-**A tracker correction that is no decision.** Ticket 07 named `spec/comment-policy-biome-pin` as its blocker. That branch's PR #85 was closed unmerged on 2026-12-14 as obsolete, because PR #91 from `spec/tool-pins-2026-12` had already put Biome 2.6.11 on `main`. A blocker that names a branch is satisfied only by a merged PR from that branch, so ticket 07 could never start. Its blocker now names `spec/tool-pins-2026-12`.
+**A tracker correction that is no decision.** Ticket 07 named `spec/comment-policy-biome-pin` as its blocker. That branch's PR #85 was closed unmerged on 2026-12-14 as obsolete, because PR #91 from `spec/tool-pins-2026-12` had already put Biome 2.6.11 on `main`. A blocker that names a branch is satisfied only by a merged PR from that branch, so ticket 07 could never start. Its blocker now names `spec/tool-pins-2026-12` and its status is `ready-for-agent`, so ticket 07 is available to an agent when this correction merges.
 
 ## Open
 
