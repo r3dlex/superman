@@ -1,0 +1,67 @@
+{
+  "tool": "node",
+  "version": "v26.15.0",
+  "rulesTool": "rustc",
+  "rulesVersion": "1.100.1",
+  "rulesVersionOutput": "rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew)",
+  "recordedAt": "2026-12-14",
+  "script": "RUST_COMMENT_SOURCE_SCRIPT in src/gates/commentSourceRust.ts",
+  "rulesProbe": {
+    "env": {
+      "RUSTC_BOOTSTRAP": "1"
+    },
+    "runs": [
+      {
+        "path": "canary.rs",
+        "command": ["rustc", "--edition", "2024", "-Zunpretty=normal", "canary.rs"],
+        "commentTexts": [
+          "//! canary inner doc",
+          "/*! canary inner doc block */",
+          "// canary own line",
+          "/* canary block /* canary nested */ */",
+          "/// canary doc line",
+          "/** canary doc block */",
+          "/* canary inline */",
+          "// canary trailing"
+        ]
+      },
+      {
+        "path": "recorded.rs",
+        "command": ["rustc", "--edition", "2024", "-Zunpretty=normal", "recorded.rs"],
+        "commentTexts": [
+          "//! Inner doc at the crate top.",
+          "/*! Inner doc block at the crate top. */",
+          "// own line",
+          "/// Doc line before an item.",
+          "/** Doc block before an item. */",
+          "/* block /* nested */ still the outer block\n       with a // line inside it */",
+          "// trailing after code",
+          "// tail expression comment"
+        ]
+      }
+    ]
+  },
+  "compilerLexer": {
+    "usable": false,
+    "verifiedWith": "rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew)",
+    "probes": [
+      "rustc -Z help -> error: the option `Z` is only accepted on the nightly compiler",
+      "RUSTC_BOOTSTRAP=1 rustc -Zunpretty=tokens recorded.rs -> error: argument to `unpretty` must be one of normal, expanded, expanded,identified, expanded,hygiene, ast-tree, ast-tree,expanded, hir, hir,identified, hir,typed, hir-tree, thir-tree, thir-flat, mir, stable-mir, or mir-cfg; got tokens (no token or comment mode)",
+      "-Zunpretty=normal preserves every comment's text but reflows the source, so line and column no longer identify the comment in the file: fn main(){let x=1; /* block */ let y = \"s\";} -> fn main() { let x = 1;/* block */  let y = \"s\"; }",
+      "rust-src ships only library/ (no compiler/rustc_lexer) and the sysroot holds no rustc_lexer library, so the compiler's lexer is not usable as a crate outside the compiler either"
+    ],
+    "chosen": "a recorded script using rustc's token rules (RUST_COMMENT_SOURCE_SCRIPT), guarded on the rustc toolchain"
+  },
+  "recordings": [
+    {
+      "path": "canary.rs",
+      "content": "#!/usr/bin/env rustc\n//! canary inner doc\n/*! canary inner doc block */\n// canary own line\n/// canary doc line\n/** canary doc block */\n/* canary block /* canary nested */ */\nfn canary<'a>(value: &'a str) -> &'a str {\n    let text = \"// not a canary comment\";\n    let raw = r#\"// not a canary comment\"#;\n    let character = '/';\n    value /* canary inline */ // canary trailing\n}\n",
+      "stdout": "{\"version\":1,\"files\":[\"canary.rs\"],\"comments\":[{\"path\":\"canary.rs\",\"line\":2,\"column\":1,\"text\":\"//! canary inner doc\"},{\"path\":\"canary.rs\",\"line\":3,\"column\":1,\"text\":\"/*! canary inner doc block */\"},{\"path\":\"canary.rs\",\"line\":4,\"column\":1,\"text\":\"// canary own line\"},{\"path\":\"canary.rs\",\"line\":5,\"column\":1,\"text\":\"/// canary doc line\"},{\"path\":\"canary.rs\",\"line\":6,\"column\":1,\"text\":\"/** canary doc block */\"},{\"path\":\"canary.rs\",\"line\":7,\"column\":1,\"text\":\"/* canary block /* canary nested */ */\"},{\"path\":\"canary.rs\",\"line\":12,\"column\":11,\"text\":\"/* canary inline */\"},{\"path\":\"canary.rs\",\"line\":12,\"column\":31,\"text\":\"// canary trailing\"}]}"
+    },
+    {
+      "path": "recorded.rs",
+      "content": "#!/usr/bin/env rustc\n//! Inner doc at the crate top.\n/*! Inner doc block at the crate top. */\n// own line\n/// Doc line before an item.\n/** Doc block before an item. */\nfn recorded<'a>(value: &'a str) -> &'a str {\n    /* block /* nested */ still the outer block\n       with a // line inside it */\n    let text = \"// inside a string\";\n    let raw = r#\"// inside a raw string\"#;\n    let hashes = br##\"contains \"# and // inside a raw byte string\"##;\n    let c_text = c\"// inside a c string\";\n    let raw_c = cr#\"// inside a raw c string\"#;\n    let character = '/';\n    let quote = '\"';\n    let apostrophe = '\\'';\n    let byte = b'/';\n    let static_text: &'static str = value;\n    let escaped = \"a quote \\\" and a slash // still inside\";\n    let empty = \"/**/\";\n    let four = \"////\";\n    // trailing after code\n    value // tail expression comment\n}\n",
+      "stdout": "{\"version\":1,\"files\":[\"recorded.rs\"],\"comments\":[{\"path\":\"recorded.rs\",\"line\":2,\"column\":1,\"text\":\"//! Inner doc at the crate top.\"},{\"path\":\"recorded.rs\",\"line\":3,\"column\":1,\"text\":\"/*! Inner doc block at the crate top. */\"},{\"path\":\"recorded.rs\",\"line\":4,\"column\":1,\"text\":\"// own line\"},{\"path\":\"recorded.rs\",\"line\":5,\"column\":1,\"text\":\"/// Doc line before an item.\"},{\"path\":\"recorded.rs\",\"line\":6,\"column\":1,\"text\":\"/** Doc block before an item. */\"},{\"path\":\"recorded.rs\",\"line\":8,\"column\":5,\"text\":\"/* block /* nested */ still the outer block\\n       with a // line inside it */\"},{\"path\":\"recorded.rs\",\"line\":23,\"column\":5,\"text\":\"// trailing after code\"},{\"path\":\"recorded.rs\",\"line\":24,\"column\":11,\"text\":\"// tail expression comment\"}]}"
+    }
+  ]
+}

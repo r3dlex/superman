@@ -44,6 +44,8 @@ function sourceHost(mode = "ok"): ReturnType<typeof responderHost>["host"] {
         if (mode === "drop-canary" && canaryCall) return { stdout: resultDocument([], []) };
         if (mode === "exit" && canaryCall) return { status: 3, stderr: "source exploded\n" };
         if (mode === "exit-real" && !canaryCall) return { status: 3, stderr: "real failed\n" };
+        if (mode === "toolchain-missing" && canaryCall) return { status: 127, stderr: "rustc\n" };
+        if (mode === "toolchain-missing-unnamed" && canaryCall) return { status: 127, stderr: "" };
         if (mode === "bad-json" && canaryCall) return { stdout: "{ not json" };
         if (mode === "bad-json-real" && !canaryCall) return { stdout: "{ not json" };
         const files = mode === "missing-file" && !canaryCall ? paths.slice(0, -1) : paths.slice();
@@ -378,6 +380,22 @@ describe("runExternalCommentSource", () => {
 
   test("reports a missing tool as a missing tool", async () => {
     expect(await runSource("missing-tool")).toEqual({
+      ok: false,
+      kind: "missing-tool",
+      reason: "G13: comment source comment-source is missing from PATH",
+    });
+  });
+
+  test("reports a 127 exit as a missing tool, naming the tool the source names", async () => {
+    expect(await runSource("toolchain-missing")).toEqual({
+      ok: false,
+      kind: "missing-tool",
+      reason: "G13: comment source rustc is missing from PATH",
+    });
+  });
+
+  test("names the source's own executable when a 127 exit names no tool", async () => {
+    expect(await runSource("toolchain-missing-unnamed")).toEqual({
       ok: false,
       kind: "missing-tool",
       reason: "G13: comment source comment-source is missing from PATH",
