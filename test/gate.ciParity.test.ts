@@ -2139,14 +2139,15 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       writeFile(liveScanDir, c.case, "export {};\n");
       writeFile(liveScanDir, c.module, "export {};\n");
     }
-    const runLiveRepoG6 = (overrideBlob?: (path: string) => string | undefined) =>
-      executeStageG6({
+    const runLiveRepoG6 = (overrideBlob?: (path: string, sha: string) => string | undefined) => {
+      const liveBaseSha = process.env.BASE_SHA?.trim() || repoSha;
+      return executeStageG6({
         root: repoRoot,
         scanRoot: liveScanDir,
         stage: "ci",
         leg: "linux-x64",
         branch: "ticket/superman-v0-45",
-        baseSha: repoSha,
+        baseSha: liveBaseSha,
         headSha: repoSha,
         testedMergeSha: repoSha,
         evaluatedSha: repoSha,
@@ -2164,17 +2165,22 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         host: repoHost,
         env: {},
         now: FIXED_NOW,
-        readGitBlob: async (_sha, path) => {
-          const ov = overrideBlob?.(path);
+        readGitBlob: async (sha, path) => {
+          const ov = overrideBlob?.(path, sha);
           if (ov !== undefined) return ov;
-          return execFileSync("git", ["show", `HEAD:${path}`], {
-            cwd: repoRoot,
-            encoding: "utf8",
-            stdio: ["ignore", "pipe", "pipe"],
-          });
+          try {
+            return execFileSync("git", ["show", `${sha}:${path}`], {
+              cwd: repoRoot,
+              encoding: "utf8",
+              stdio: ["ignore", "pipe", "pipe"],
+            });
+          } catch {
+            return undefined;
+          }
         },
         readUnifiedDiff: async () => "",
       });
+    };
 
     // 1. Live repository parity check: main's real superman.ratchet.json qualityInputsHash validates byte-for-byte!
     const liveOk = await runLiveRepoG6();
@@ -2229,6 +2235,33 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     expect(liveSiblingKey.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(liveSiblingKey.result.reason).toContain("qualityInputsHash mismatch");
+
+    const baseForEnv = execFileSync("git", ["rev-parse", "HEAD~1"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    const savedBaseSha = process.env.BASE_SHA;
+    try {
+      process.env.BASE_SHA = baseForEnv;
+      const seenWithBase: string[] = [];
+      await runLiveRepoG6((p, sha) => {
+        if (p === "stryker.config.json") seenWithBase.push(sha);
+        return undefined;
+      });
+      expect(seenWithBase).toContain(baseForEnv);
+      delete process.env.BASE_SHA;
+      const seenWithoutBase: string[] = [];
+      await runLiveRepoG6((p, sha) => {
+        if (p === "stryker.config.json") seenWithoutBase.push(sha);
+        return undefined;
+      });
+      expect(seenWithoutBase).toContain(repoSha);
+      expect(seenWithoutBase).not.toContain(baseForEnv);
+    } finally {
+      if (savedBaseSha === undefined) delete process.env.BASE_SHA;
+      else process.env.BASE_SHA = savedBaseSha;
+    }
 
     // 2. Malformed candidate, bad decision, out-of-range score, extra key, deletion, hash drift, symlink, and unmodeled includes all fail closed!
     const dir = makeDir();
