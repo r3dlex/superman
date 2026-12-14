@@ -3373,3 +3373,21 @@ test("ticket 57: a slow-lane measurement under the 30 min p95 target records no 
     elapsedMs: 1_000_000,
   });
 });
+
+test("ticket 52: a local changed-line measurement passes --incremental to Stryker, and the ci stage refuses it", async () => {
+  const dir = setupRepo();
+  const { host, calls } = changedLineHost(dir, { selected: 1, whole: 1 }, () => ({
+    mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Killed", location: INSIDE_LINE_2 })] },
+  }));
+  const local = await executeStageG6(changedLineCtx(dir, host, { stage: "pre-pr", incremental: true }));
+  expect(local.result.status, local.result.reason).toBe("pass");
+  const measured = calls.filter((call) => !call.args.includes("--dryRunOnly"));
+  expect(measured[0].args).toContain("--incremental");
+  expect(measured[0].args[measured[0].args.indexOf("--incrementalFile") + 1]).toBe(".stryker-tmp/incremental.json");
+  const dryRuns = calls.filter((call) => call.args.includes("--dryRunOnly"));
+  for (const call of dryRuns) expect(call.args).not.toContain("--incremental");
+
+  const refused = await executeStageG6(changedLineCtx(dir, host, { stage: "ci", incremental: true }));
+  expect(refused.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(refused.result.reason).toContain("ci and nightly stages refuse");
+});

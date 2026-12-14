@@ -121,6 +121,7 @@ export type StageQualityOptions = {
   leg?: string;
   gate?: string;
   mutationLane?: "fast" | "slow";
+  incremental?: boolean;
   broadAudit?: boolean;
   releaseRevision?: string;
   approvers?: readonly string[];
@@ -1098,6 +1099,7 @@ async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultI
     testedMergeSha: d.hbmCtx.testedMergeSha,
     evaluatedSha: d.options.evaluatedSha,
     mutationLane: d.options.mutationLane,
+    incremental: d.options.incremental,
     broadAudit: d.options.broadAudit,
     releaseRevision: d.options.releaseRevision,
     approvers: d.options.approvers,

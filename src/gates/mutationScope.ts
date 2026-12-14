@@ -478,6 +478,7 @@ export type StrykerArgOptions = {
   verifiedSincePin?: string;
   currentStrykerPin?: string;
   allowRangeSelectors?: boolean;
+  incremental?: boolean;
 };
 
 function isValidSelector(selector: string, allowRangeSelectors: boolean): boolean {
@@ -515,6 +516,7 @@ export function buildStrykerArgs(options: StrykerArgOptions): string[] {
     "--concurrency",
     String(concurrency),
   ];
+  if (options.incremental) args.push("--incremental", "--incrementalFile", ".stryker-tmp/incremental.json");
   if (options.since !== undefined) {
     if (!options.verifiedSincePin || options.verifiedSincePin !== options.currentStrykerPin) {
       throw new Error("G6: --since is forbidden unless explicitly verified under the retained Stryker pin");
