@@ -1946,7 +1946,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     );
     expect(tightOk.result.status, tightOk.result.reason).toBe("pass");
     expect(tightOk.quality).toMatchObject({ ratchetTightening: { mutationScore: 100 } });
-    expect(tightOk.quality?.mutationBudget).toMatchObject({ targetMs: 120_000, enforcedDeadlineMs: 1_500_000 });
+    expect(tightOk.quality?.mutationBudget).toMatchObject({ targetMs: 120_000, deadlineMs: 1_500_000 });
 
     // 6. Ratchet tightening where measured (0) < proposed (90) fails policy-refusal!
     killed = false;
@@ -3904,7 +3904,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     );
     expect(tightNewPass.result.status, tightNewPass.result.reason).toBe("pass");
     expect(tightNewPass.quality).toMatchObject({ ratchetTightening: { mutationScore: 100 } });
-    expect(tightNewPass.quality?.mutationBudget).toMatchObject({ targetMs: 120_000, enforcedDeadlineMs: 1_500_000 });
+    expect(tightNewPass.quality?.mutationBudget).toMatchObject({ targetMs: 120_000, deadlineMs: 1_500_000 });
     expect(tightNewPass.result.evidence).toMatchObject({
       scope: {
         mode: "full",
