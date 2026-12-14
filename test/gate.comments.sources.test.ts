@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
 import { pythonCommentSource } from "../src/gates/commentSourcePython.ts";
+import { rustCommentSource } from "../src/gates/commentSourceRust.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
@@ -366,6 +367,22 @@ describe("G13 declared comment sources", () => {
     expect(entry?.status).toBe("fail");
     expect(entry?.kind).toBe("missing-tool");
     expect(entry?.reason).toContain("python3");
+  });
+
+  test("gate pre-pr fails G13 as a missing tool when the Rust toolchain is absent", async () => {
+    const repo = makeCommentRepo({
+      commentsSources: { ...BUILTIN_SOURCES, rust: rustCommentSource() },
+      files: { "lib/a.rs": "// one\n" },
+    });
+    symlinkSync(executableOnPath("git"), join(repo.binDir, "git"));
+    symlinkSync(process.execPath, join(repo.binDir, "node"));
+    repo.env.PATH = repo.binDir;
+    const res = await runG13PrePr(repo);
+    expect(res.code).toBe(1);
+    const entry = g13Of(res.receipt);
+    expect(entry?.status).toBe("fail");
+    expect(entry?.kind).toBe("missing-tool");
+    expect(entry?.reason).toContain("rustc");
   });
 
   test("gate pre-pr keeps the first external source failure's kind when several sources fail", async () => {

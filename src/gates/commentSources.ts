@@ -152,6 +152,13 @@ async function invokeSource(
       reason: `G13: comment source ${command[0]} failed: ${run.error.message}`,
     };
   }
+  if (run.status === 127) {
+    return {
+      ok: false,
+      kind: "missing-tool",
+      reason: `G13: comment source ${run.stderr.trim() || command[0]} is missing from PATH`,
+    };
+  }
   if (run.status !== 0) {
     return {
       ok: false,
