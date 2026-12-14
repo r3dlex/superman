@@ -2,9 +2,9 @@
 
 **What to build:** superman ships a Biome plugin that marks every comment in a TypeScript or JavaScript file, in the editor and in `biome check`, at a severity that leaves G10 passing. A maintainer adds it to the repository's Biome config. It complements G13 and is no part of its verdict: G13 neither runs Biome nor reads the plugin's output, and the plugin knows neither the baselines nor the directive list, so it marks tool directives too (spec *The Biome plugin*, *What the plugin does not show* and *The plugin's seam*; stories 40 and 41). `research.md`, section 11, holds what was tested.
 
-**Blocked by:** spec/comment-policy-biome-pin
+**Blocked by:** spec/tool-pins-2026-12
 
-**Status:** blocked
+**Status:** ready-for-agent
 
 **Kind:** behavior
 
