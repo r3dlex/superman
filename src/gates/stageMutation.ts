@@ -148,6 +148,8 @@ type CombinedMutationSummary = {
 const STRYKER_MAX_BYTES = 32 * 1024 * 1024;
 /** Decoupled pre-routing dry-run count timeout for the fast/normal lane (Decision 67, matches stryker dryRunTimeoutMinutes: 10). */
 const DRY_RUN_COUNT_MS = 660_000;
+const FAST_CHANGED_LINE_TARGET_MS = 15_000;
+const FAST_CHANGED_LINE_DEADLINE_MS = 30_000;
 /** In-budget whole-scope baseline refresh or ratchet tightening cap in the fast pull-request lane (Decisions 62 and 67). */
 const FAST_REFRESH_STRYKER_MS = 1_500_000;
 /** Over-budget whole-scope baseline refresh or ratchet tightening cap in g6-slow (135m Stryker inside 150m job cap). */
@@ -1205,6 +1207,7 @@ async function countUnselectedMutants(
   if (wholeFiles.length === 0) return { ok: true, count: 0 };
   const whole = await runDryRunCount(ctx, wholeFiles, prep.strykerEnv, prep.budget);
   if (!whole.ok) return { ok: false, result: whole.result };
+  if (!prep.budget) prep.prePhases.dryRun += whole.durationMs;
   const count = whole.mutantCount - selectedMutants;
   if (count < 0) {
     return {
@@ -1605,6 +1608,7 @@ function buildG6SuccessOutcome(
     wallMs: number;
     phases: Record<string, number>;
     performanceDebt?: Record<string, unknown>;
+    mutationBudget?: Record<string, unknown>;
     extraQuality?: Record<string, unknown>;
     broadAudit?: Record<string, unknown>;
     selection?: MutationSelection;
@@ -1633,6 +1637,7 @@ function buildG6SuccessOutcome(
       phases: data.phases,
       ...(data.selection ? { selection: data.selection } : {}),
       ...(data.performanceDebt ? { performanceDebt: data.performanceDebt } : {}),
+      ...(data.mutationBudget ? { mutationBudget: data.mutationBudget } : {}),
       ...(data.extraQuality ?? {}),
     },
     broadAudit: data.broadAudit,
@@ -1835,6 +1840,16 @@ function finalizeBudgetOutcome(
     phases,
     extraQuality: data.extraQuality,
     performanceDebt: budgetStatus.performanceDebt,
+    ...(budgetStatus.targetMs !== undefined
+      ? {
+          mutationBudget: {
+            targetMs: budgetStatus.targetMs,
+            provisionalDeadlineMs: FAST_CHANGED_LINE_DEADLINE_MS,
+            enforcedDeadlineMs: budgetStatus.aggregateDeadlineMs,
+            elapsedMs: budgetStatus.elapsedMs,
+          },
+        }
+      : {}),
     broadAudit: prep.broadAudit,
     selection: data.scope.selection,
   });
@@ -1857,7 +1872,7 @@ function runDryRunAndRouteCount(
   totalMutantCount: number,
 ): RoutedLaneResult {
   const snap = prep.budget?.checkStatus();
-  const dryRunMs = snap?.phases.dryRun ?? prep.prePhases.dryRun;
+  const dryRunMs = mergedPhases(prep, snap?.phases).dryRun;
   const slowOutcome = validateSlowLaneIfNeeded(ctx, prep.lane, totalMutantCount);
   if (slowOutcome) {
     return {
@@ -2285,6 +2300,13 @@ async function runChangedLineLane(ctx: StageMutationContext, prep: MeasuredLaneP
     files: selections,
     selectedMutants: scopeDry.mutantCount,
   };
+  const wholeCount = await countUnselectedMutants(
+    ctx,
+    prep,
+    rangesByFile.size > 0 ? selections.map((file) => file.path) : [],
+    scopeDry.mutantCount,
+  );
+  if (!wholeCount.ok) return buildFailureOutcome(prep, wholeCount.result);
   let fullDryCount = 0;
   if (full) {
     if (full.allSelectors.length === 0) return emptyWholeScopeOutcome(ctx, prep);
@@ -2292,15 +2314,13 @@ async function runChangedLineLane(ctx: StageMutationContext, prep: MeasuredLaneP
     if (!fullDry.ok) return fullDry.outcome;
     fullDryCount = fullDry.mutantCount;
   }
+  if (!prep.isWholeScopeRefresh) {
+    prep.budget ??= createMutationBudgetTracker(prep.lane, () => ctx.now().getTime(), {
+      targetMs: FAST_CHANGED_LINE_TARGET_MS,
+    });
+  }
   const routed = runDryRunAndRouteCount(ctx, prep, scope, scopeDry.mutantCount + fullDryCount);
   if (!routed.ok) return routed.outcome;
-  const wholeCount = await countUnselectedMutants(
-    ctx,
-    prep,
-    rangesByFile.size > 0 ? selections.map((file) => file.path) : [],
-    scopeDry.mutantCount,
-  );
-  if (!wholeCount.ok) return buildFailureOutcome(prep, wholeCount.result, { dryRunMutants: routed.dryRunMutants });
   scope.selection = { ...scope.selection, unselectedMutants: wholeCount.count };
   const params = buildMeasurementParams(prep, routed.budget, scope, routed, true, selectionRanges(rangesByFile));
   const files = [...scope.existingFiles, ...scope.newFiles];

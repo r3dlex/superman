@@ -1237,7 +1237,7 @@ describe("createMutationCostRecord & summarizeMutationRoi (§13)", () => {
             prId: `PR-${idx + 1}`,
             lane: "normal",
             outcome: idx === 7 ? "fail" : "pass",
-            wallMs: 10_000 + idx * 1_000,
+            wallMs: 10_000 + idx * 500,
             phases: {
               startupMs: 1_000,
               dryRunMs: 1_000,
@@ -1281,7 +1281,7 @@ describe("createMutationCostRecord & summarizeMutationRoi (§13)", () => {
           prId: "PR-10",
           lane: "normal",
           outcome: "infra-fail",
-          wallMs: 15_000,
+          wallMs: 12_000,
           signals: { ...makeCostInput().signals, infraFailures: 1, discoveryFailures: 1 },
         }),
       ),
@@ -1290,7 +1290,7 @@ describe("createMutationCostRecord & summarizeMutationRoi (§13)", () => {
           prId: "PR-10",
           lane: "normal",
           outcome: "infra-fail",
-          wallMs: 16_000,
+          wallMs: 13_000,
           signals: { ...makeCostInput().signals, infraFailures: 1 },
         }),
       ),
@@ -1299,7 +1299,7 @@ describe("createMutationCostRecord & summarizeMutationRoi (§13)", () => {
           prId: "PR-10",
           lane: "normal",
           outcome: "pass",
-          wallMs: 14_000,
+          wallMs: 13_000,
           signals: {
             ...makeCostInput().signals,
             equivalentCount: 2,
@@ -1317,7 +1317,7 @@ describe("createMutationCostRecord & summarizeMutationRoi (§13)", () => {
     expect(pilot.slowLanePrRate).toBeCloseTo(0.1, 6);
     expect(pilot.infraFailurePrCount).toBe(1);
     expect(pilot.infraFailurePrRate).toBeCloseTo(0.1, 6);
-    expect(pilot.normalLaneLatency).toEqual({ p95Ms: 17_000, sampleSize: 12, calibrated: true });
+    expect(pilot.normalLaneLatency).toEqual({ p95Ms: 13_500, sampleSize: 12, calibrated: true });
     expect(pilot.allPrLatency).toEqual({ p95Ms: 180_000, sampleSize: 14, calibrated: true });
     expect(pilot.reviewTriggers).toEqual({
       normalP95Exceeded: false,
@@ -1337,7 +1337,7 @@ describe("createMutationCostRecord & summarizeMutationRoi (§13)", () => {
     });
     expect(pilot.coldAttempts).toBe(4);
     expect(pilot.warmAttempts).toBe(10);
-    expect(pilot.costs.totalWallMs).toBe(458_000);
+    expect(pilot.costs.totalWallMs).toBe(437_000);
     expect(pilot.costs.totalWorkerMs).toBe(336_000);
     expect(pilot.costs.totalQueueWaitMs).toBe(42_000);
     expect(pilot.costs.totalExecutionMs).toBe(71_000);
@@ -1372,14 +1372,14 @@ describe("createMutationCostRecord & summarizeMutationRoi (§13)", () => {
   });
 
   test("evaluates all three §13 review trigger boundaries accurately", () => {
-    // 20 PRs: 1 infra-fail (5.0% exact -> no trigger), 2 slow (10.0% exact -> no trigger), normal p95 = 20_000 exact -> no trigger
+    // 20 PRs: 1 infra-fail (5.0% exact -> no trigger), 2 slow (10.0% exact -> no trigger), normal p95 = 15_000 exact -> no trigger
     const atBoundary = Array.from({ length: 20 }, (_, i) =>
       createMutationCostRecord(
         makeCostInput({
           prId: `PR-${i + 1}`,
           lane: i < 2 ? "slow" : "normal",
           outcome: i === 2 ? "infra-fail" : "pass",
-          wallMs: 20_000,
+          wallMs: 15_000,
         }),
       ),
     );
@@ -1392,14 +1392,14 @@ describe("createMutationCostRecord & summarizeMutationRoi (§13)", () => {
       reasons: [],
     });
 
-    // Exceed all three: normal p95 = 20_001, 2/10 slow (20%), 1/10 infra (10%)
+    // Exceed all three: normal p95 = 15_001, 2/10 slow (20%), 1/10 infra (10%)
     const exceeded = Array.from({ length: 10 }, (_, i) =>
       createMutationCostRecord(
         makeCostInput({
           prId: `PR-${i + 1}`,
           lane: i < 2 ? "slow" : "normal",
           outcome: i === 2 ? "infra-fail" : "pass",
-          wallMs: i === 9 ? 20_001 : 10_000,
+          wallMs: i === 9 ? 15_001 : 10_000,
           phases: {
             startupMs: 1_000,
             dryRunMs: 1_000,

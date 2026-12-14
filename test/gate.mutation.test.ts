@@ -503,6 +503,9 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
       aggregateDeadlineMs: 3_600_000,
       jobCapMs: 7_200_000,
     });
+    expect(createMutationBudgetTracker("normal", () => 0).checkStatus()).toMatchObject({ targetMs: 120_000 });
+    const slowStatus = createMutationBudgetTracker("slow", () => 0).checkStatus();
+    expect(slowStatus.ok && Object.hasOwn(slowStatus, "targetMs")).toBe(false);
 
     let clock = 0;
     const tracker = createMutationBudgetTracker("normal", () => clock);

@@ -53,6 +53,8 @@ type BudgetStatus =
       elapsedMs: number;
       remainingMs: number;
       phases: Record<MutationPhase, number>;
+      targetMs?: number;
+      aggregateDeadlineMs?: number;
       performanceDebt?: PerformanceDebt;
     }
   | { ok: false; kind: ResultKind; reason: string; elapsedMs: number; phases: Record<MutationPhase, number> };
@@ -70,11 +72,11 @@ export type MutationBudgetTracker = {
 export function createMutationBudgetTracker(
   lane: MutationLaneKind,
   now: () => number = () => Date.now(),
-  overrides?: { aggregateDeadlineMs?: number; jobCapMs?: number },
+  overrides?: { aggregateDeadlineMs?: number; jobCapMs?: number; targetMs?: number },
 ): MutationBudgetTracker {
   const base = LANE_LIMITS[lane];
   const limits = {
-    targetMs: base.targetMs,
+    targetMs: overrides?.targetMs ?? base.targetMs,
     aggregateDeadlineMs: overrides?.aggregateDeadlineMs ?? base.aggregateDeadlineMs,
     jobCapMs: overrides?.jobCapMs ?? base.jobCapMs,
   };
@@ -123,6 +125,8 @@ export function createMutationBudgetTracker(
       elapsedMs: elapsed,
       remainingMs: Math.max(0, limits.aggregateDeadlineMs - elapsed),
       phases: { ...phases },
+      ...(limits.targetMs !== undefined ? { targetMs: limits.targetMs } : {}),
+      aggregateDeadlineMs: limits.aggregateDeadlineMs,
       ...(performanceDebt ? { performanceDebt } : {}),
     };
   };

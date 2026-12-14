@@ -1550,9 +1550,9 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         required: true,
         mutants: 85,
         budget: 40,
-        dryRunMs: 180_000,
+        dryRunMs: 360_000,
       });
-      expect(dryCalls).toBe(1);
+      expect(dryCalls).toBe(2);
       expect(delays).toContain(660_000);
 
       // 2. Fast lane in-budget after 6m critical + 3m dryRun: measurement starts with fresh normal cap (300s) and passes!
@@ -1585,7 +1585,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(slowInBudget.result).toMatchObject({ gate: "G6", status: "n/a" });
       expect(slowInBudget.quality).toEqual({
         lane: "slow",
-        slowLane: { required: false, mutants: 12, budget: 40, dryRunMs: 2_500 },
+        slowLane: { required: false, mutants: 12, budget: 40, dryRunMs: 5_000 },
         selection: {
           rule: "changed-line (D15)",
           files: [
@@ -1936,6 +1936,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     );
     expect(tightOk.result.status, tightOk.result.reason).toBe("pass");
     expect(tightOk.quality).toMatchObject({ ratchetTightening: { mutationScore: 100 } });
+    expect(tightOk.quality?.mutationBudget).toMatchObject({ targetMs: 120_000, enforcedDeadlineMs: 1_500_000 });
 
     // 6. Ratchet tightening where measured (0) < proposed (90) fails policy-refusal!
     killed = false;
@@ -2409,7 +2410,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
 
     let dryScopeCount = 1;
     let dryFullCount = 1;
-    let dryWholeCount = 2;
+    let dryWholeCount = 20;
     let tamperOnDryRun = false;
     let killByTest = "t-intended";
     let mutantStatus: "Killed" | "Survived" = "Killed";
@@ -3893,6 +3894,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     );
     expect(tightNewPass.result.status, tightNewPass.result.reason).toBe("pass");
     expect(tightNewPass.quality).toMatchObject({ ratchetTightening: { mutationScore: 100 } });
+    expect(tightNewPass.quality?.mutationBudget).toMatchObject({ targetMs: 120_000, enforcedDeadlineMs: 1_500_000 });
     expect(tightNewPass.result.evidence).toMatchObject({
       scope: {
         mode: "full",
