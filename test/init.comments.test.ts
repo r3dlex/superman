@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
+import { DENO_VERSION } from "../src/templates/runtime.ts";
 import { cleanAffectedEnv } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
@@ -25,7 +26,7 @@ function fixture(): string {
 }
 
 function profile(): Record<string, unknown> {
-  const tools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: "2.9.8" };
+  const tools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: DENO_VERSION };
   const base = {
     check: "",
     os: "linux",
