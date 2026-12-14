@@ -1207,7 +1207,7 @@ async function countUnselectedMutants(
   if (wholeFiles.length === 0) return { ok: true, count: 0 };
   const whole = await runDryRunCount(ctx, wholeFiles, prep.strykerEnv, prep.budget);
   if (!whole.ok) return { ok: false, result: whole.result };
-  if (!prep.budget && whole.durationMs !== undefined) prep.prePhases.dryRun += whole.durationMs;
+  if (!prep.budget) prep.prePhases.dryRun += whole.durationMs;
   const count = whole.mutantCount - selectedMutants;
   if (count < 0) {
     return {

@@ -3028,6 +3028,7 @@ test("AC 2 (ticket 54): the pull-request lane's --mutate is the added lines per 
     }),
   );
   expect(slowOutcome.result.status, slowOutcome.result.reason).toBe("pass");
+  expect(slowOutcome.quality?.mutationBudget).toBeUndefined();
   const slowRuns = slow.calls.filter((call) => !call.args.includes("--dryRunOnly"));
   expect(slowRuns[0].args[slowRuns[0].args.indexOf("--mutate") + 1]).toBe("src/a.ts:3-3,src/a.ts:8-8");
 });
