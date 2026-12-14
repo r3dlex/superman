@@ -247,7 +247,7 @@ The Archgate test in 3.2 shows each of the first, third and last points failing 
 |---|---|---|
 | TS/JS | Deno lint plugin (tested), Biome 2.6.9+ JS plugin (tested), TypeScript scanner API [TS-scanner] | first two are preview APIs |
 | Elixir | `Code.string_to_quoted_with_comments/2` [EX-code] | needs Elixir 1.13+ on the runner |
-| Rust | `rustc_lexer::tokenize` [CL-unsafe] | compiler-internal crate; standalone availability UNVERIFIED |
+| Rust | `rustc_lexer::tokenize` [CL-unsafe] | verified in ticket 12 on rustc 1.100.1 as not usable outside the compiler; a recorded script implementing rustc's token rules is used instead |
 | C# | Roslyn `SyntaxTree` trivia [RO-syntax] | needs the .NET SDK |
 | Python | stdlib `tokenize` [PY-tok] | needs Python |
 | Haskell | GHC parser comments [GHC-ann] | needs GHC or ghc-lib-parser |

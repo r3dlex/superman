@@ -117,3 +117,7 @@ Facts put to him with the questions, from [research.md](research.md), section 11
 
 - Whether the Archgate count rule retires once G13's ratchet runs on this repository. It is decided in the spec-kind PR that declares G13 here.
 - The choices the spec makes that are the agent's and not André's, listed under *Choices for review* in the spec's Further Notes, the wording and position of the `AGENTS.md` line (C11) among them.
+
+## Spec-kind amendment: Rust comment source (2026-12-14)
+
+Ticket 12 verified on rustc 1.100.1 that the compiler's lexer is not usable outside the compiler: `-Z` is nightly-only, `-Zunpretty` has no token or comment mode and reflows the source so line and column no longer identify a comment, and the sysroot and `rust-src` ship no `rustc_lexer` crate. André authorized the spec-kind amendment: Rust's comment source is a recorded script implementing rustc's token rules, guarded on `rustc` on PATH, with output cross-checked against rustc's own comment stream and the recording naming rustc 1.100.1. Story 37 and the comment-source table carry this exception; ticket 12 implements it.
