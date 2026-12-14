@@ -3028,7 +3028,7 @@ test("AC 2 (ticket 54): the pull-request lane's --mutate is the added lines per 
     }),
   );
   expect(slowOutcome.result.status, slowOutcome.result.reason).toBe("pass");
-  expect(slowOutcome.quality?.mutationBudget).toBeUndefined();
+  expect(slowOutcome.quality?.mutationBudget).toMatchObject({ targetMs: 1_800_000, deadlineMs: 3_600_000 });
   const slowRuns = slow.calls.filter((call) => !call.args.includes("--dryRunOnly"));
   expect(slowRuns[0].args[slowRuns[0].args.indexOf("--mutate") + 1]).toBe("src/a.ts:3-3,src/a.ts:8-8");
 });
@@ -3277,8 +3277,7 @@ test("ticket 55: the 30 s provisional deadline is recorded while the lane's aggr
   expect(outcome.quality?.performanceDebt).toMatchObject({ targetMs: 15_000, actualMs: 31_000 });
   expect(outcome.quality?.mutationBudget).toMatchObject({
     targetMs: 15_000,
-    provisionalDeadlineMs: 30_000,
-    enforcedDeadlineMs: 300_000,
+    deadlineMs: 300_000,
     elapsedMs: 31_000,
   });
 });
@@ -3307,7 +3306,6 @@ test("ticket 55: a changed-line measurement between the 15 s p95 target and the 
   expect(outcome.quality?.performanceDebt).toMatchObject({ targetMs: 15_000, actualMs: 20_000, exceededByMs: 5_000 });
   expect(outcome.quality?.mutationBudget).toMatchObject({
     targetMs: 15_000,
-    provisionalDeadlineMs: 30_000,
     elapsedMs: 20_000,
   });
 });
@@ -3324,7 +3322,54 @@ test("ticket 55: a changed-line measurement under the 15 s target records no per
   expect(outcome.quality?.performanceDebt).toBeUndefined();
   expect(outcome.quality?.mutationBudget).toMatchObject({
     targetMs: 15_000,
-    provisionalDeadlineMs: 30_000,
     elapsedMs: 10_000,
+  });
+});
+
+test("ticket 57: a slow-lane measurement over the 30 min p95 target records performanceDebt", async () => {
+  const dir = setupRepo();
+  let clock = Date.parse(FIXED_TIME);
+  const { host } = changedLineHost(dir, { selected: 1, whole: 1 }, () => {
+    clock += 1_900_000;
+    return { mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Killed", location: INSIDE_LINE_2 })] } };
+  });
+  const outcome = await executeStageG6(
+    changedLineCtx(dir, host, {
+      stage: "ci",
+      mutationLane: "slow",
+      env: { SUPERMAN_SLOW_REASON: "the normal lane's aggregate deadline was exhausted" },
+      now: () => new Date(clock),
+    }),
+  );
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  expect(outcome.quality?.performanceDebt).toMatchObject({
+    targetMs: 1_800_000,
+    actualMs: 1_900_000,
+    exceededByMs: 100_000,
+  });
+  expect(outcome.quality?.mutationBudget).toMatchObject({ targetMs: 1_800_000, deadlineMs: 3_600_000 });
+});
+
+test("ticket 57: a slow-lane measurement under the 30 min p95 target records no performanceDebt", async () => {
+  const dir = setupRepo();
+  let clock = Date.parse(FIXED_TIME);
+  const { host } = changedLineHost(dir, { selected: 1, whole: 1 }, () => {
+    clock += 1_000_000;
+    return { mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Killed", location: INSIDE_LINE_2 })] } };
+  });
+  const outcome = await executeStageG6(
+    changedLineCtx(dir, host, {
+      stage: "ci",
+      mutationLane: "slow",
+      env: { SUPERMAN_SLOW_REASON: "the normal lane's aggregate deadline was exhausted" },
+      now: () => new Date(clock),
+    }),
+  );
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  expect(outcome.quality?.performanceDebt).toBeUndefined();
+  expect(outcome.quality?.mutationBudget).toMatchObject({
+    targetMs: 1_800_000,
+    deadlineMs: 3_600_000,
+    elapsedMs: 1_000_000,
   });
 });

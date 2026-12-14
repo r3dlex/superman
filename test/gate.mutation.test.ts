@@ -495,6 +495,7 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
       jobCapMs: 900_000,
     });
     expect(LANE_LIMITS.slow).toEqual({
+      targetMs: 1_800_000,
       aggregateDeadlineMs: 3_600_000,
       jobCapMs: 5_400_000,
     });
@@ -504,8 +505,7 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
       jobCapMs: 7_200_000,
     });
     expect(createMutationBudgetTracker("normal", () => 0).checkStatus()).toMatchObject({ targetMs: 120_000 });
-    const slowStatus = createMutationBudgetTracker("slow", () => 0).checkStatus();
-    expect(slowStatus.ok && Object.hasOwn(slowStatus, "targetMs")).toBe(false);
+    expect(createMutationBudgetTracker("slow", () => 0).checkStatus()).toMatchObject({ targetMs: 1_800_000 });
 
     let clock = 0;
     const tracker = createMutationBudgetTracker("normal", () => clock);
@@ -1342,7 +1342,8 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
     slowClock = 3_600_000;
     const slowAtDeadline = slowTracker.checkStatus();
     expect(slowAtDeadline.ok).toBe(true);
-    if (slowAtDeadline.ok) expect(slowAtDeadline.performanceDebt).toBeUndefined();
+    if (slowAtDeadline.ok)
+      expect(slowAtDeadline.performanceDebt).toMatchObject({ targetMs: 1_800_000, actualMs: 3_600_000 });
   });
 
   it("enforces slow-lane mutant budget strict inequalities and single-field H/B/M identity matching", () => {

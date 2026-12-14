@@ -149,7 +149,6 @@ const STRYKER_MAX_BYTES = 32 * 1024 * 1024;
 /** Decoupled pre-routing dry-run count timeout for the fast/normal lane (Decision 67, matches stryker dryRunTimeoutMinutes: 10). */
 const DRY_RUN_COUNT_MS = 660_000;
 const FAST_CHANGED_LINE_TARGET_MS = 15_000;
-const FAST_CHANGED_LINE_DEADLINE_MS = 30_000;
 /** In-budget whole-scope baseline refresh or ratchet tightening cap in the fast pull-request lane (Decisions 62 and 67). */
 const FAST_REFRESH_STRYKER_MS = 1_500_000;
 /** Over-budget whole-scope baseline refresh or ratchet tightening cap in g6-slow (135m Stryker inside 150m job cap). */
@@ -1844,8 +1843,7 @@ function finalizeBudgetOutcome(
       ? {
           mutationBudget: {
             targetMs: budgetStatus.targetMs,
-            provisionalDeadlineMs: FAST_CHANGED_LINE_DEADLINE_MS,
-            enforcedDeadlineMs: budgetStatus.aggregateDeadlineMs,
+            deadlineMs: budgetStatus.aggregateDeadlineMs,
             elapsedMs: budgetStatus.elapsedMs,
           },
         }

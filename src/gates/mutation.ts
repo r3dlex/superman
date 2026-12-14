@@ -18,7 +18,7 @@ export const LANE_LIMITS: Record<
   { targetMs?: number; aggregateDeadlineMs: number; jobCapMs: number }
 > = {
   normal: { targetMs: 120_000, aggregateDeadlineMs: 300_000, jobCapMs: 900_000 },
-  slow: { aggregateDeadlineMs: 3_600_000, jobCapMs: 5_400_000 },
+  slow: { targetMs: 1_800_000, aggregateDeadlineMs: 3_600_000, jobCapMs: 5_400_000 },
   broad: { targetMs: 1_800_000, aggregateDeadlineMs: 3_600_000, jobCapMs: 7_200_000 },
 };
 
