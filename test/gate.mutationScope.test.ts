@@ -290,6 +290,10 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
       "3",
     ]);
 
+    const incremental = buildStrykerArgs({ selectors: ["src/a.ts"], incremental: true });
+    expect(incremental).toContain("--incremental");
+    expect(incremental[incremental.indexOf("--incrementalFile") + 1]).toBe(".stryker-tmp/incremental.json");
+
     expect(() =>
       buildStrykerArgs({
         selectors: ["src/a.ts"],

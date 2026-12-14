@@ -83,6 +83,7 @@ export type StageMutationContext = {
   testedMergeSha: string;
   evaluatedSha: string;
   mutationLane?: "fast" | "slow";
+  incremental?: boolean;
   broadAudit?: boolean;
   releaseRevision?: string;
   approvers?: readonly string[];
@@ -956,6 +957,7 @@ async function runSingleStrykerMeasurement(
     timeoutCapMs?: number;
     strykerEnv: Record<string, string>;
     selection?: Record<string, readonly ChangedLineRange[]>;
+    incremental?: boolean;
   },
 ): Promise<{ ok: true; measurement: MutationMeasurement } | { ok: false; result: ReceiptResultInput }> {
   const originals = readOriginals(params.snapshotDir, params.files);
@@ -973,6 +975,7 @@ async function runSingleStrykerMeasurement(
     selectors: params.selectors,
     concurrency: params.concurrency ?? ctx.mutationPolicy.concurrency ?? 3,
     allowRangeSelectors: true,
+    ...(params.incremental ? { incremental: true } : {}),
   });
   const began = ctx.now().getTime();
   try {
@@ -1385,6 +1388,7 @@ async function measureAndConfirm(
   params: ScopeMeasurementParams,
   files: string[],
   selectors: string[],
+  incremental?: boolean,
 ): Promise<{ ok: true; measurement: MutationMeasurement } | { ok: false; result: ReceiptResultInput }> {
   const res = await runSingleStrykerMeasurement(ctx, {
     snapshotDir: ctx.scanRoot,
@@ -1399,6 +1403,7 @@ async function measureAndConfirm(
     allowOmittedZeroMutantFiles: params.allowOmittedZeroMutantFiles,
     strykerEnv: params.strykerEnv,
     ...(params.selection ? { selection: params.selection } : {}),
+    ...(incremental ? { incremental: true } : {}),
   });
   if (!res.ok) return res;
   const timeoutErr = await confirmMeasurementTimeouts(ctx, res.measurement, {
@@ -2322,7 +2327,7 @@ async function runChangedLineLane(ctx: StageMutationContext, prep: MeasuredLaneP
   scope.selection = { ...scope.selection, unselectedMutants: wholeCount.count };
   const params = buildMeasurementParams(prep, routed.budget, scope, routed, true, selectionRanges(rangesByFile));
   const files = [...scope.existingFiles, ...scope.newFiles];
-  const measured = await measureAndConfirm(ctx, params, files, scope.allSelectors);
+  const measured = await measureAndConfirm(ctx, params, files, scope.allSelectors, ctx.incremental === true);
   if (!measured.ok) return buildFailureOutcome(prep, measured.result, { dryRunMutants: routed.dryRunMutants });
   const countErr = assertInstrumentedCount(ctx, measured.measurement, scopeDry.mutantCount);
   if (countErr) return buildFailureOutcome(prep, countErr, { dryRunMutants: routed.dryRunMutants });
@@ -2441,6 +2446,17 @@ async function runMeasuredLane(ctx: StageMutationContext, prep: MeasuredLanePrep
 
 /** Runs the full G6 mutation gate pipeline (fresh criticals, scope, dry-run, fault controls, real Stryker, comparison). */
 export async function executeStageG6(ctx: StageMutationContext): Promise<StageMutationOutcome> {
+  if (ctx.incremental && (ctx.stage === "ci" || ctx.stage === "nightly")) {
+    return {
+      result: {
+        gate: "G6",
+        status: "fail",
+        kind: "policy-refusal",
+        reason:
+          "G6: --incremental is a local iteration passthrough; the ci and nightly stages refuse reused incremental evidence",
+      },
+    };
+  }
   const lane: MutationLaneKind =
     ctx.stage === "nightly" || ctx.broadAudit ? "broad" : ctx.mutationLane === "slow" ? "slow" : "normal";
   const ratchetRes = await inspectQualityRatchet("G6", { ...ctx, toolVersion: ctx.tools.stryker });
