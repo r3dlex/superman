@@ -45,6 +45,12 @@
 | D15 | Your "changed lines only" contradicts decision 55's recorded rationale (Stryker mutates only nodes lying wholly inside a selected range; a line selector misses every node spanning past the changed line). Resolve? | "Overturn D55: line-level selection" | Decision 55's line-selector exclusion is superseded. The PR lane selects added/modified lines; a node spanning past a changed line is not selected, and the 60-minute nightly corpus lane is the recorded backstop for spanning nodes and unchanged lines |
 | D23 | Branch base for the amendment prep? | "New branch off main, sequence after both" | `spec/superman-v0-mutation-fast-lane` off main. Decision-67 prep (`spec/superman-v0-decision-67-prep-v2`) was in flight; PR #66's ceilings work (decision 68: 150-minute nightly and `g6-slow` caps after the 140-minute first raise, 135-minute slow refresh lane) merged into main during prep — D19's 150 → 60 replacement for the nightly cap is written against the merged state |
 
+## Round 6 — operator amendment
+
+| # | Question | André's answer | Effect |
+|---|---|---|---|
+| D24 | Do `quality.mutation.concurrency` and Stryker's `timeoutFactor` belong in the measurement-input identity that proposes a baseline refresh? | Operator decision: exempt both | They change throughput, never which mutants exist or whether one is killed. The identity projects both onto the approved base's values, so changing either alone proposes no refresh. `dryRunTimeoutMinutes` and every other policy input stay inside the identity |
+
 **Measurement (D23 evidence).** 20 of 20 mutation-bearing PRs in the most recent 30 PR-triggered runs were slow-laned (100%); the fast lane measured mutation zero times. g6-slow real-mutation durations: median 12.2 min, range 3.4–43.9 min. Spec §13's review trigger (>10%) has fired decisively; this amendment is that review.
 
 **Glossary.** `domain-modeling` adds **Spanning node** (GLOSSARY.md): a node whose source range extends past a selected changed line; the PR lane does not select it (D15), and the corpus lane and the broad audit measure it. "Nightly build" is not a repo term — the corpus lane's 60-minute deadline is what it names.
