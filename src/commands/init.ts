@@ -10,12 +10,14 @@ import {
 } from "../codegraph.ts";
 import { unifiedDiff } from "../diff.ts";
 import type { ExecHost } from "../exec.ts";
+import { DEFAULT_COMMENT_BASELINE_PATH } from "../gates/commentBaselines.ts";
 import { configValue, type GitOptions, gitPath, isLinkedWorktree, repoRoot, setLocalConfig } from "../git.ts";
 import { type Harness, parseHarness } from "../harness.ts";
 import { HOOK_MANAGER_PATHS } from "../lefthookPaths.ts";
 import { npmrcTemplate, provisionArgv, provisioningErrors } from "../provision.ts";
 import { codeownersTemplate, mergeAgents } from "../templates/agents.ts";
 import { CI_WORKFLOW, type CiProfile, ciProfileErrors, ciTemplate, requiredChecks } from "../templates/ci.ts";
+import { commentBaselineTemplate } from "../templates/comments.ts";
 import {
   type ConfigOptions,
   configTemplate,
@@ -175,6 +177,7 @@ function generatedFiles(flags: Flags, agents: string, profile: CiProfile, identi
     { file: "superman.lock.json", text: lockTemplate({ codegraph: flags.codegraphHarness !== undefined }) },
     { file: ".archgate/adrs/GEN-001-adr-source.md", text: gen001AdrTemplate(whyAdrs) },
     { file: ".archgate/adrs/GEN-001-adr-source.rules.ts", text: gen001RulesTemplate(whyAdrs) },
+    { file: DEFAULT_COMMENT_BASELINE_PATH, text: commentBaselineTemplate() },
     { file: "lefthook.yml", text: lefthookTemplate() },
     { file: ".superman/runtime.json", text: runtimeTemplate() },
     { file: ".superman/deno.json", text: denoConfigTemplate(), exact: true },

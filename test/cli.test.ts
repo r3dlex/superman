@@ -181,8 +181,7 @@ test("cli forwards injected env and now to init, gate pre-commit and hook pre-co
   directories.push(cwd);
   const receiptDir = join(cwd, ".git", "superman", "receipts");
   mkdirSync(join(cwd, ".superman", "hooks"), { recursive: true });
-  writeFileSync(
-    join(cwd, "superman.config.json"),
+  const config = JSON.parse(
     configTemplate({
       appId: 42,
       appSlug: "acme-agent",
@@ -190,7 +189,9 @@ test("cli forwards injected env and now to init, gate pre-commit and hook pre-co
       repo: "acme/widgets",
       requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates (linux)", app: "github-actions" }],
     }),
-  );
+  ) as { gates: Record<string, unknown> };
+  config.gates.comments = { enabled: false };
+  writeFileSync(join(cwd, "superman.config.json"), `${JSON.stringify(config, null, 2)}\n`);
   writeFileSync(join(cwd, "lefthook.yml"), lefthookTemplate());
   writeFileSync(join(cwd, ".superman", "runtime.json"), runtimeTemplate());
   writeFileSync(join(cwd, ".superman", "deno.json"), denoConfigTemplate());

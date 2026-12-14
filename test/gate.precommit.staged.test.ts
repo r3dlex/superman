@@ -72,6 +72,7 @@ function createRepo(ticketKind: "behavior" | "knowledge" = "behavior"): { cwd: s
     }),
   ) as Record<string, unknown>;
   const gates = config.gates as Record<string, unknown>;
+  gates.comments = { enabled: false };
   gates.typecheck = ["tsrs", "--noEmit"];
   gates.lint = ["biome", "ci"];
   gates.lintStaged = ["biome", "check"];
@@ -238,6 +239,7 @@ function setupVirtualPreCommit(opts: VirtualStagedOptions = {}) {
     }),
   ) as Record<string, unknown>;
   const gates = config.gates as Record<string, unknown>;
+  gates.comments = { enabled: false };
   gates.typecheck = ["tsrs", "--noEmit"];
   gates.lint = ["biome", "ci"];
   gates.lintStaged = ["biome", "check"];

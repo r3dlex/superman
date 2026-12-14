@@ -150,7 +150,7 @@ function changedFileConfig() {
  * `superman.config.json`, `.jscpd.json`; no bootstrap policy), recorded once from the gate. A change to
  * those inputs fails G5 with `qualityInputsHash mismatch (expected …, actual …)`: record the actual one.
  */
-const APPROVED_INPUTS_HASH = "24dcd59f084bd26a203e5f107b066aabce777c0ec79b74ec9fa904d33c602814";
+const APPROVED_INPUTS_HASH = "5952a8b7dc745860b17cb713570d98fe5fbb41a1675356cda2c1744f13bec45e";
 
 /**
  * The generated config's `$schema` is the absolute URL of the checkout's own schema, and the hash reads the

@@ -53,6 +53,7 @@ function buildFixtureConfig(options: Omit<FixtureOptions, "files">): SupermanCon
   const paths = baseConfig.paths as Record<string, unknown>;
   if (options.pathsTests) paths.tests = options.pathsTests;
   const gates = baseConfig.gates as Record<string, unknown>;
+  gates.comments = { enabled: false };
   if (options.gates) Object.assign(gates, options.gates);
   baseConfig.affected = {
     enabled: true,

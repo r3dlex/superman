@@ -274,6 +274,7 @@ test("init writes every reviewed surface byte-stably", async () => {
     "superman.lock.json",
     ".archgate/adrs/GEN-001-adr-source.md",
     ".archgate/adrs/GEN-001-adr-source.rules.ts",
+    ".superman/comment-baselines.json",
     "lefthook.yml",
     ".superman/runtime.json",
     ".superman/deno.json",
@@ -281,6 +282,7 @@ test("init writes every reviewed surface byte-stably", async () => {
     "AGENTS.md",
     "CODEOWNERS",
     ".npmrc",
+    ".github/workflows/superman.yml",
   ]) {
     expect(existsSync(join(cwd, file)), file).toBe(true);
   }
