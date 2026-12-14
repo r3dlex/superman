@@ -1561,7 +1561,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       const fastPass = await executeStageG6(makeCtx());
       expect(fastPass.result.status, fastPass.result.reason).toBe("pass");
       expect(delays).toContain(660_000);
-      expect(delays).toContain(30_000);
+      expect(delays).toContain(300_000);
 
       // 3a. Slow lane Decision 67: --dryRunOnly timeout is capped at Math.min(660_000, remaining) and records slowLane.dryRunMs on n/a!
       delays.length = 0;

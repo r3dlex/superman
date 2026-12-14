@@ -1844,7 +1844,8 @@ function finalizeBudgetOutcome(
       ? {
           mutationBudget: {
             targetMs: budgetStatus.targetMs,
-            deadlineMs: budgetStatus.aggregateDeadlineMs,
+            provisionalDeadlineMs: FAST_CHANGED_LINE_DEADLINE_MS,
+            enforcedDeadlineMs: budgetStatus.aggregateDeadlineMs,
             elapsedMs: budgetStatus.elapsedMs,
           },
         }
@@ -2316,7 +2317,6 @@ async function runChangedLineLane(ctx: StageMutationContext, prep: MeasuredLaneP
   if (prep.lane === "normal" && !prep.isWholeScopeRefresh) {
     prep.budget ??= createMutationBudgetTracker(prep.lane, () => ctx.now().getTime(), {
       targetMs: FAST_CHANGED_LINE_TARGET_MS,
-      aggregateDeadlineMs: FAST_CHANGED_LINE_DEADLINE_MS,
     });
   }
   const routed = runDryRunAndRouteCount(ctx, prep, scope, scopeDry.mutantCount + fullDryCount);

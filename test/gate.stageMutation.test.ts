@@ -3264,11 +3264,29 @@ test("AC 4 (ticket 54): the broad lane allows a changed file that instruments no
   expect(outcome.quality?.existingFiles).toEqual(["src/a.ts", "src/b.ts"]);
 });
 
-test("ticket 55: a changed-line measurement past the 30 s provisional deadline fails as incomplete evidence", async () => {
+test("ticket 55: the 30 s provisional deadline is recorded while the lane's aggregate deadline still bounds the run", async () => {
   const dir = setupRepo();
   let clock = Date.parse(FIXED_TIME);
   const { host } = changedLineHost(dir, { selected: 1, whole: 2 }, () => {
     clock += 31_000;
+    return { mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Killed", location: INSIDE_LINE_2 })] } };
+  });
+  const outcome = await executeStageG6(changedLineCtx(dir, host, { now: () => new Date(clock) }));
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  expect(outcome.quality?.performanceDebt).toMatchObject({ targetMs: 15_000, actualMs: 31_000 });
+  expect(outcome.quality?.mutationBudget).toMatchObject({
+    targetMs: 15_000,
+    provisionalDeadlineMs: 30_000,
+    enforcedDeadlineMs: 300_000,
+    elapsedMs: 31_000,
+  });
+});
+
+test("ticket 55: a changed-line measurement past the enforced aggregate deadline fails as incomplete evidence", async () => {
+  const dir = setupRepo();
+  let clock = Date.parse(FIXED_TIME);
+  const { host } = changedLineHost(dir, { selected: 1, whole: 2 }, () => {
+    clock += 301_000;
     return { mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Killed", location: INSIDE_LINE_2 })] } };
   });
   const outcome = await executeStageG6(changedLineCtx(dir, host, { now: () => new Date(clock) }));
@@ -3286,7 +3304,11 @@ test("ticket 55: a changed-line measurement between the 15 s p95 target and the 
   const outcome = await executeStageG6(changedLineCtx(dir, host, { now: () => new Date(clock) }));
   expect(outcome.result.status, outcome.result.reason).toBe("pass");
   expect(outcome.quality?.performanceDebt).toMatchObject({ targetMs: 15_000, actualMs: 20_000, exceededByMs: 5_000 });
-  expect(outcome.quality?.mutationBudget).toMatchObject({ targetMs: 15_000, deadlineMs: 30_000, elapsedMs: 20_000 });
+  expect(outcome.quality?.mutationBudget).toMatchObject({
+    targetMs: 15_000,
+    provisionalDeadlineMs: 30_000,
+    elapsedMs: 20_000,
+  });
 });
 
 test("ticket 55: a changed-line measurement under the 15 s target records no performance debt", async () => {
@@ -3299,5 +3321,9 @@ test("ticket 55: a changed-line measurement under the 15 s target records no per
   const outcome = await executeStageG6(changedLineCtx(dir, host, { now: () => new Date(clock) }));
   expect(outcome.result.status, outcome.result.reason).toBe("pass");
   expect(outcome.quality?.performanceDebt).toBeUndefined();
-  expect(outcome.quality?.mutationBudget).toMatchObject({ targetMs: 15_000, deadlineMs: 30_000, elapsedMs: 10_000 });
+  expect(outcome.quality?.mutationBudget).toMatchObject({
+    targetMs: 15_000,
+    provisionalDeadlineMs: 30_000,
+    elapsedMs: 10_000,
+  });
 });
