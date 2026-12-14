@@ -256,6 +256,8 @@ describe("canaryMismatch", () => {
   });
 });
 
+type MarkedComment = { beforeCode: boolean };
+
 describe("markBeforeCode", () => {
   test("marks comments before any code and unmarks those after it", () => {
     const marked = markBeforeCode("// top\nexport const x = 1;\n// after\n", [
@@ -273,7 +275,7 @@ describe("markBeforeCode", () => {
       { line: 2, column: 1, text: "# two" },
       { line: 1, column: 1, text: "# one" },
     ]);
-    expect(marked.map((comment) => comment.beforeCode)).toEqual([true, true]);
+    expect(marked.map((comment: MarkedComment) => comment.beforeCode)).toEqual([true, true]);
   });
 
   test("a comment after code on a later line is not before code", () => {
@@ -281,7 +283,7 @@ describe("markBeforeCode", () => {
       { line: 1, column: 1, text: "// one" },
       { line: 2, column: 2, text: "// two" },
     ]);
-    expect(marked.map((comment) => comment.beforeCode)).toEqual([true, false]);
+    expect(marked.map((comment: MarkedComment) => comment.beforeCode)).toEqual([true, false]);
   });
 
   test("clamps an out-of-range line or column to the end of the file", () => {
@@ -295,7 +297,7 @@ describe("markBeforeCode", () => {
       { line: 1, column: 1, text: "/* one\n   two */" },
       { line: 3, column: 1, text: "# after block" },
     ]);
-    expect(marked.map((comment) => comment.beforeCode)).toEqual([true, true]);
+    expect(marked.map((comment: MarkedComment) => comment.beforeCode)).toEqual([true, true]);
   });
 });
 

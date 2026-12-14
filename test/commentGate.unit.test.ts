@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import type { CommentsGateConfig } from "../src/config.ts";
 import {
   evaluateCommentSnapshot,
   evaluateCommentTree,
@@ -112,6 +113,9 @@ describe("comment gate configuration", () => {
     expect(invalid.errors.join("\n")).toContain("invalid gate id G14");
   });
 });
+
+const commentsConfigWithSources = (sources: Record<string, unknown>): CommentsGateConfig =>
+  ({ enabled: true, sources }) as unknown as CommentsGateConfig;
 
 describe("evaluateCommentSnapshot", () => {
   test("refuses to run when the gate is not declared", async () => {
@@ -357,20 +361,17 @@ describe("evaluateCommentSnapshot", () => {
     const builtinLanguageRoot = snapshotRoot({ [BASELINE]: baselineText(), "a.yaml": "ok: true\n" });
     expect(
       await evaluateCommentSnapshot({
-        commentsConfig: {
-          enabled: true,
-          sources: {
-            yaml: {
-              kind: "external",
-              command: ["comment-source"],
-              canary: {
-                path: "canary.yaml",
-                content: "# canary\n",
-                comments: [{ line: 1, column: 1, text: "# canary" }],
-              },
+        commentsConfig: commentsConfigWithSources({
+          yaml: {
+            kind: "external",
+            command: ["comment-source"],
+            canary: {
+              path: "canary.yaml",
+              content: "# canary\n",
+              comments: [{ line: 1, column: 1, text: "# canary" }],
             },
           },
-        },
+        }),
         scanRoot: builtinLanguageRoot,
         trackedModes: regular(BASELINE, "a.yaml"),
       }),
@@ -443,17 +444,14 @@ describe("evaluateCommentTree", () => {
   test("fails closed when a declared external language's tracked file is missing from the scan root", async () => {
     const scanRoot = snapshotRoot({ [BASELINE]: baselineText() });
     const result = await evaluateCommentTree({
-      commentsConfig: {
-        enabled: true,
-        sources: {
-          json: { kind: "builtin" },
-          python: {
-            kind: "external",
-            command: ["comment-source"],
-            canary: { path: "canary.py", content: "# canary\n", comments: [{ line: 1, column: 1, text: "# canary" }] },
-          },
+      commentsConfig: commentsConfigWithSources({
+        json: { kind: "builtin" },
+        python: {
+          kind: "external",
+          command: ["comment-source"],
+          canary: { path: "canary.py", content: "# canary\n", comments: [{ line: 1, column: 1, text: "# canary" }] },
         },
-      },
+      }),
       root: scanRoot,
       scanRoot,
       sha: "abc123",
@@ -602,14 +600,16 @@ describe("evaluatePreCommitComments", () => {
         },
       ],
     ]).host;
-    const runPreCommit = (blobs: Record<string, StagedBlob>) =>
-      evaluatePreCommitComments({
+    const runPreCommit = (blobs: Record<string, StagedBlob>) => {
+      const options = {
         root: process.cwd(),
         commentsConfig: { enabled: true, sources: external },
-        entries: [{ status: "A", path: "a.py" }],
+        entries: [{ status: "A" as const, path: "a.py" }],
         gitTarget: { host: stagedIndex(blobs) },
         host: sourceHost,
-      });
+      };
+      return evaluatePreCommitComments(options);
+    };
 
     expect(
       await runPreCommit({
