@@ -48,6 +48,7 @@ export type GateRunnerOptions = {
   affected?: boolean;
   broadAudit?: boolean;
   releaseRevision?: string;
+  recordComments?: boolean;
   host?: ExecHost;
   env?: Record<string, string | undefined>;
   now?: () => Date;
@@ -327,6 +328,7 @@ async function evaluateQualityDriver(ctx: {
     incremental: options.incremental,
     broadAudit: options.broadAudit,
     releaseRevision: options.releaseRevision,
+    recordComments: options.recordComments,
     approvers: config.identity.approvers,
     baseBranch: config.forge.baseBranch,
     typecheck: typecheckArgvs(config.gates.typecheck),

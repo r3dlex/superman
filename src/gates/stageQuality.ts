@@ -130,6 +130,7 @@ export type StageQualityOptions = {
   typecheck?: TypecheckCommands;
   testArgv?: readonly string[];
   commentsConfig?: CommentsGateConfig;
+  recordComments?: boolean;
   affectedModel?: AffectedReceiptBlock;
   host?: ExecHost;
   env?: Record<string, string | undefined>;
@@ -1197,6 +1198,7 @@ const PLANNED_HANDLERS: { [G in keyof GateScopePlan]: PlannedHandler<GateScopePl
       host: d.options.host,
       env: d.options.env,
       timeoutMs: d.options.timeoutMs,
+      record: d.options.recordComments,
     }),
 };
 
@@ -1749,7 +1751,8 @@ function selectStageGates(options: StageQualityOptions, stageGates: readonly str
 
 function stagePolicyInputs(options: StageQualityOptions, policyInputs: readonly string[]): string[] {
   const baselinePath = resolveCommentBaselinePath(options.commentsConfig);
-  const watchBaseline = isCommentGateEnabled(options.commentsConfig) && isRepoRelativePath(baselinePath);
+  const watchBaseline =
+    !options.recordComments && isCommentGateEnabled(options.commentsConfig) && isRepoRelativePath(baselinePath);
   return watchBaseline ? [...policyInputs, baselinePath] : [...policyInputs];
 }
 

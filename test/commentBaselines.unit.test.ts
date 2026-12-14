@@ -4,6 +4,7 @@ import {
   matchesAnyExclude,
   matchesExcludePattern,
   parseCommentBaseline,
+  serializeCommentBaseline,
 } from "../src/gates/commentBaselines.ts";
 
 function baseline(overrides: Record<string, unknown> = {}): string {
@@ -859,5 +860,51 @@ describe("validateCommentBaselineChange", () => {
       renamedPaths: new Map(),
     });
     expect(cited).toEqual({ ok: true, errors: [] });
+  });
+});
+
+describe("serializeCommentBaseline", () => {
+  test("keeps the decision, scope and directives and writes the positive counts in path order", () => {
+    const parsed = parseCommentBaseline(
+      baseline({
+        decision: "docs/adr/0001-comment-policy.md",
+        exclude: ["gen/**"],
+        directives: [
+          { language: "typescript", pattern: "^///", position: "top", allowTrailingText: false, reason: "r" },
+        ],
+        counts: { "b.ts": 2 },
+      }),
+    );
+    expect(serializeCommentBaseline(parsed, { "z.yaml": 3, "a.ts": 1, "zero.json": 0 })).toBe(
+      [
+        "{",
+        '  "version": 1,',
+        '  "decision": "docs/adr/0001-comment-policy.md",',
+        '  "exclude": [',
+        '    "gen/**"',
+        "  ],",
+        '  "directives": [',
+        "    {",
+        '      "language": "typescript",',
+        '      "pattern": "^///",',
+        '      "position": "top",',
+        '      "allowTrailingText": false,',
+        '      "reason": "r"',
+        "    }",
+        "  ],",
+        '  "counts": {',
+        '    "a.ts": 1,',
+        '    "z.yaml": 3',
+        "  }",
+        "}",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  test("omits the decision field when the baseline has none", () => {
+    const out = serializeCommentBaseline(parseCommentBaseline(baseline()), { "a.ts": 1 });
+    expect(Object.hasOwn(JSON.parse(out), "decision")).toBe(false);
+    expect(parseCommentBaseline(out).counts).toEqual({ "a.ts": 1 });
   });
 });

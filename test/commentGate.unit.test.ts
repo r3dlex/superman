@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -694,6 +694,123 @@ describe("evaluatePreCommitComments", () => {
       kind: "policy-refusal",
       reason: "G13: invalid comment baseline path: /abs.json",
       evidence: { baseline: "/abs.json" },
+    });
+  });
+});
+
+type SnapshotRecordOptions = Parameters<typeof evaluateCommentSnapshot>[0];
+
+function recordOptions(scanRoot: string, recordRoot: string, tracked: string[]): SnapshotRecordOptions {
+  return {
+    commentsConfig: {
+      enabled: true,
+      sources: {
+        typescript: { kind: "builtin" },
+        javascript: { kind: "builtin" },
+        yaml: { kind: "builtin" },
+        json: { kind: "builtin" },
+      },
+    },
+    scanRoot,
+    trackedModes: regular(...tracked),
+    recordRoot,
+  } as SnapshotRecordOptions;
+}
+
+describe("evaluateCommentSnapshot recording mode", () => {
+  async function record(files: Record<string, string>, tracked: string[], baseline = baselineText()) {
+    const root = snapshotRoot({ [BASELINE]: baseline, ...files });
+    const result = await evaluateCommentSnapshot(recordOptions(root, root, tracked));
+    return { root, result };
+  }
+
+  test("writes each in-scope file's measured count, dropping zero counts and entries no longer tracked", async () => {
+    const { root, result } = await record(
+      {
+        "a.yaml": "a: 1 # one\n# two\n",
+        "clean.json": '{"a": 1}\n',
+        "gen/x.yaml": "# excluded\n",
+      },
+      [BASELINE, "a.yaml", "clean.json", "gen/x.yaml"],
+      JSON.stringify({
+        version: 1,
+        decision: "docs/adr/0001-comment-policy.md",
+        exclude: ["gen/**"],
+        directives: [
+          { language: "typescript", pattern: "^///", position: "top", allowTrailingText: false, reason: "r" },
+        ],
+        counts: { "gone.ts": 9 },
+      }),
+    );
+    expect(result).toMatchObject({
+      gate: "G13",
+      status: "pass",
+      metrics: { scannedFiles: 3, excludedFiles: 1, proseComments: 2 },
+    });
+    expect(JSON.parse(readFileSync(join(root, BASELINE), "utf8"))).toEqual({
+      version: 1,
+      decision: "docs/adr/0001-comment-policy.md",
+      exclude: ["gen/**"],
+      directives: [{ language: "typescript", pattern: "^///", position: "top", allowTrailingText: false, reason: "r" }],
+      counts: { "a.yaml": 2 },
+    });
+  });
+
+  test("writes identical bytes for the same measurement", async () => {
+    const root = snapshotRoot({ [BASELINE]: baselineText(), "b.ts": "// b\n", "a.ts": "// a\n" });
+    const options = recordOptions(root, root, [BASELINE, "a.ts", "b.ts"]);
+    await evaluateCommentSnapshot(options);
+    const first = readFileSync(join(root, BASELINE), "utf8");
+    await evaluateCommentSnapshot(options);
+    expect(readFileSync(join(root, BASELINE), "utf8")).toBe(first);
+  });
+
+  test("writes nothing and fails when a source cannot be reconciled", async () => {
+    const original = baselineText();
+    const { root, result } = await record({ "broken.yaml": "a: 'open\n" }, [BASELINE, "broken.yaml"], original);
+    expect(result).toMatchObject({ gate: "G13", status: "fail", kind: "policy-refusal" });
+    expect(result.reason).toContain("broken.yaml");
+    expect(readFileSync(join(root, BASELINE), "utf8")).toBe(original);
+  });
+
+  test("writes nothing and fails when a tracked file cannot be read", async () => {
+    const original = baselineText();
+    const { root, result } = await record({}, [BASELINE, "missing.yaml"], original);
+    expect(result).toMatchObject({ gate: "G13", status: "fail", kind: "policy-refusal" });
+    expect(result.reason).toContain("missing.yaml");
+    expect(readFileSync(join(root, BASELINE), "utf8")).toBe(original);
+  });
+
+  test("records an empty baseline and passes when every tracked file is out of scope", async () => {
+    const baseline = JSON.stringify({ version: 1, exclude: [".superman/**"], directives: [], counts: {} });
+    const { root, result } = await record({}, [BASELINE], baseline);
+    expect(result).toMatchObject({
+      gate: "G13",
+      status: "pass",
+      metrics: { scannedFiles: 0, excludedFiles: 1, proseComments: 0 },
+    });
+    expect(JSON.parse(readFileSync(join(root, BASELINE), "utf8")).counts).toEqual({});
+  });
+});
+
+describe("evaluateCommentSnapshot recording target", () => {
+  test("refuses to write through a non-regular baseline in the working tree", async () => {
+    const scanRoot = snapshotRoot({ [BASELINE]: baselineText(), "a.ts": "// a\n" });
+    const recordRoot = snapshotRoot({});
+    mkdirSync(dirname(join(recordRoot, BASELINE)), { recursive: true });
+    symlinkSync("/nonexistent/target.json", join(recordRoot, BASELINE));
+    const result = await evaluateCommentSnapshot(recordOptions(scanRoot, recordRoot, [BASELINE, "a.ts"]));
+    expect(result).toMatchObject({ gate: "G13", status: "fail", kind: "policy-refusal" });
+    expect(result.reason).toContain("not a regular file");
+  });
+
+  test("creates the baseline in the working tree when the evaluated tree holds one but the working tree does not", async () => {
+    const scanRoot = snapshotRoot({ [BASELINE]: baselineText(), "a.ts": "// a\n" });
+    const recordRoot = snapshotRoot({});
+    const result = await evaluateCommentSnapshot(recordOptions(scanRoot, recordRoot, [BASELINE, "a.ts"]));
+    expect(result).toMatchObject({ gate: "G13", status: "pass" });
+    expect(JSON.parse(readFileSync(join(recordRoot, BASELINE), "utf8")).counts).toEqual({
+      "a.ts": 1,
     });
   });
 });
