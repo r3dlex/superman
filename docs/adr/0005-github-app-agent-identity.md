@@ -14,7 +14,7 @@ The first plan was a machine-user account (`r3dlex-bot`) with a classic PAT, but
 ## Consequences
 
 - The `main` ruleset (no bypass, 1 approval, last-push approval, dismiss stale) stops the App from pushing to `main` or approving its own PR, and the tag ruleset stops it from tagging, so it cannot trigger a release.
-- The App can press merge after André approves; `merge-ready` prints the merge command for André and `audit` flags a merge by any non-approver (ADR 0001).
+- The App can press merge after an approver approves; `merge-ready` prints the merge command for an approver, and `audit` flags a merge by any non-approver, the App included (ADR 0001, amended on 2026-12-14).
 - Branch pushes by the App trigger `pull_request` workflows normally; CI needs no secrets.
 - `doctor` must not use `GET /user` to identify an installation token: that endpoint supports App **user** tokens, not installation tokens. Verify the key's App ID/slug with an App JWT (`GET /app`), the installation account/grants with `GET /app/installations/{id}` or the repository-installation endpoint, and the token's accessible repositories with paginated `GET /installation/repositories`. Registration permissions, installation grants and token grants are distinct. Do not infer an independently supplied token's identity solely from the key's identity.
 - Configure the expected App ID, bot login and selected repositories explicitly; a slug convention alone is not proof of bot identity. The App JWT uses RS256 and the configured App/client ID; the private key alone does not supply that issuer ID.
