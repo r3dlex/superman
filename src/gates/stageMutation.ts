@@ -2314,7 +2314,7 @@ async function runChangedLineLane(ctx: StageMutationContext, prep: MeasuredLaneP
     if (!fullDry.ok) return fullDry.outcome;
     fullDryCount = fullDry.mutantCount;
   }
-  if (prep.lane === "normal" && !prep.isWholeScopeRefresh) {
+  if (!prep.isWholeScopeRefresh) {
     prep.budget ??= createMutationBudgetTracker(prep.lane, () => ctx.now().getTime(), {
       targetMs: FAST_CHANGED_LINE_TARGET_MS,
     });
