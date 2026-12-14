@@ -19,6 +19,7 @@ import { evaluatePathPolicy } from "../src/gates/pathPolicy.ts";
 import { preCommit } from "../src/gates/preCommit.ts";
 import { computeScope } from "../src/gates/scope.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
+import { DENO_VERSION } from "../src/templates/runtime.ts";
 import {
   DEFAULT_VAULT_BUDGETS,
   findSymlinkSegment,
@@ -86,7 +87,7 @@ function createFixture(): string {
 function createProfilePath(): string {
   const directory = mkdtempSync(join(tmpdir(), "superman-vault-profile-"));
   directories.push(directory);
-  const tools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: "2.9.8" };
+  const tools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: DENO_VERSION };
   const platform = (id: string, os: string, arch: string, labels: string[]) => ({
     id,
     check: `gates (${id})`,

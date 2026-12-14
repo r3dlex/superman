@@ -19,13 +19,13 @@ import * as harness from "../src/harness.ts";
 describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MCP dialects", () => {
   test("records exact pinned MIT license, tarball notice omission, residual limits, and zero runtime redistribution", () => {
     expect(CODEGRAPH_PIN.package).toBe("@colbymchenry/codegraph");
-    expect(CODEGRAPH_PIN.version).toBe("1.6.2");
-    expect(CODEGRAPH_PIN.commit).toBe("6560052a6f856855d3f71eee838fd66ccfa4285d");
+    expect(CODEGRAPH_PIN.version).toBe("1.6.7");
+    expect(CODEGRAPH_PIN.commit).toBe("1dd70eb2f9987e2110f8962557f467f6107a94ae");
     expect(CODEGRAPH_PIN.license).toEqual({
       spdx: "MIT",
       copyright: "Copyright (c) 2026 Colby Mchenry",
       verifiedFrom: "pinned-git-license",
-      licenseUrl: "https://github.com/colbymchenry/codegraph/blob/6560052a6f856855d3f71eee838fd66ccfa4285d/LICENSE",
+      licenseUrl: "https://github.com/colbymchenry/codegraph/blob/1dd70eb2f9987e2110f8962557f467f6107a94ae/LICENSE",
       npmMetadataAgrees: true,
       tarballNoticeOmitted: true,
       redistributed: false,

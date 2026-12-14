@@ -5,6 +5,7 @@ import { afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
 import { readSchema, validateSchema } from "../src/schema.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
+import { DENO_VERSION } from "../src/templates/runtime.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
@@ -28,7 +29,7 @@ function fixture(): string {
 function profilePath(): string {
   const directory = mkdtempSync(join(tmpdir(), "superman-init-profile-"));
   directories.push(directory);
-  const tools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: "2.9.8" };
+  const tools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: DENO_VERSION };
   const platform = (id: string, os: string, arch: string, labels: string[]) => ({
     id,
     check: `gates (${id})`,

@@ -483,7 +483,7 @@ test("validateCompileFlags and inspectEmbeddedCompileReport block forbidden flag
     "forbidden flag",
   );
 
-  // Representative Deno 2.9.8 compile stderr (ANSI-colored expanded tree plus a
+  // Representative Deno 2.9.9 compile stderr (ANSI-colored expanded tree plus a
   // NO_COLOR report) parses cleanly with zero false positives. The captured real
   // output immediately below is the ground truth; these shapes exercise the parser.
   const esc = String.fromCharCode(0x1b);
@@ -540,17 +540,17 @@ test("validateCompileFlags and inspectEmbeddedCompileReport block forbidden flag
   expect(noColorRes.lines).toContain("Embedded Files");
   expect(noColorRes.lines).toContain("├─ schema/* (24KB)");
 
-  // Captured real Deno 2.9.8 output for this repository (regenerated with
+  // Captured real Deno 2.9.9 output for this repository (regenerated with
   // `deno compile --include schema src/main.ts`), including collapsed
   // `commands/*` and `schema/*` directories. Zero false positives.
-  const capturedReal = readFileSync(join(REPO_ROOT, "test/fixtures/deno-2.9.8-embedded-files.txt"), "utf8");
+  const capturedReal = readFileSync(join(REPO_ROOT, "test/fixtures/deno-2.9.9-embedded-files.txt"), "utf8");
   const capturedRes = inspectEmbeddedCompileReport(capturedReal, policy);
   expect(capturedRes.ok, capturedRes.violations.join("\n")).toBe(true);
   expect(capturedRes.lines).toContain("Embedded Files");
   expect(capturedRes.lines.some((line: string) => line.startsWith("└─┬ src"))).toBe(true);
   expect(capturedRes.lines.some((line: string) => line.includes("commands/*"))).toBe(true);
 
-  // Expanded-tree compatibility cases. Real Deno 2.9.8 emits per-file lines for
+  // Expanded-tree compatibility cases. Real Deno 2.9.9 emits per-file lines for
   // this repository graph but collapses large directories (e.g. `commands/*`), so
   // a forbidden file hidden under a collapsed directory is not visible to this
   // parser. auditCompileImportGraph runs before every compile and rejects it.
@@ -1111,7 +1111,7 @@ test("compileReleaseBinary runs version probe, executes compile, and returns ver
   const okHost = responderHost([
     [
       (c: Call) => c.args.includes("--version"),
-      { status: 0, stdout: "deno  2.9.8 (stable, release, aarch64-unknown-linux-gnu)\n" },
+      { status: 0, stdout: "deno  2.9.9 (stable, release, aarch64-unknown-linux-gnu)\n" },
     ],
     [
       (c: Call) => c.args.includes("compile"),
@@ -1221,7 +1221,7 @@ test("compileReleaseBinary enforces timeout and version probe failures", async (
   ).rejects.toThrow("compiler version probe failed:");
 
   const wrongVer = responderHost([
-    [(c: Call) => c.args.includes("--version"), { status: 0, stdout: "prefix deno 2.9.8\n" }],
+    [(c: Call) => c.args.includes("--version"), { status: 0, stdout: "prefix deno 2.9.9\n" }],
   ]);
   await expect(
     compileReleaseBinary({
@@ -1245,7 +1245,7 @@ test("compileReleaseBinary rejects compile command failures, embedded leaks, mis
 
   // Compile command failure (non-zero exit with trimmed stderr + spawn error).
   const failCompile = responderHost([
-    [(c: Call) => c.args.includes("--version"), { status: 0, stdout: "deno 2.9.8\n" }],
+    [(c: Call) => c.args.includes("--version"), { status: 0, stdout: "deno 2.9.9\n" }],
     [(c: Call) => c.args.includes("compile"), { status: 1, stderr: "  download refused  \n" }],
   ]);
   await expect(
@@ -1262,7 +1262,7 @@ test("compileReleaseBinary rejects compile command failures, embedded leaks, mis
   ).rejects.toThrow(/^compile failed for linux-arm64: download refused$/u);
 
   const errCompile = responderHost([
-    [(c: Call) => c.args.includes("--version"), { status: 0, stdout: "deno 2.9.8\n" }],
+    [(c: Call) => c.args.includes("--version"), { status: 0, stdout: "deno 2.9.9\n" }],
     [(c: Call) => c.args.includes("compile"), { throwNotFound: true }],
   ]);
   await expect(
@@ -1280,7 +1280,7 @@ test("compileReleaseBinary rejects compile command failures, embedded leaks, mis
 
   // Dev module embedded violation.
   const leakCompile = responderHost([
-    [(c: Call) => c.args.includes("--version"), { status: 0, stdout: "deno 2.9.8\n" }],
+    [(c: Call) => c.args.includes("--version"), { status: 0, stdout: "deno 2.9.9\n" }],
     [(c: Call) => c.args.includes("compile"), { status: 0, stdout: "node_modules/vitest/index.js\n" }],
   ]);
   await expect(
@@ -1300,7 +1300,7 @@ test("compileReleaseBinary rejects compile command failures, embedded leaks, mis
   const noOutPath = join(makeTempDir("superman-no-out-"), "superman");
   const okEmbeddedStdout = "Embedded Files\nschema/* (24KB)\nsrc/main.ts (1KB)\n";
   const noOutHost = responderHost([
-    [(c: Call) => c.args.includes("--version"), { status: 0, stdout: "deno 2.9.8\n" }],
+    [(c: Call) => c.args.includes("--version"), { status: 0, stdout: "deno 2.9.9\n" }],
     [(c: Call) => c.args.includes("compile"), { status: 0, stdout: okEmbeddedStdout }],
   ]);
   await expect(
@@ -1319,7 +1319,7 @@ test("compileReleaseBinary rejects compile command failures, embedded leaks, mis
   // Silent compile output missing Embedded Files or schema embedding fails closed.
   const silentOutPath = join(makeTempDir("superman-silent-out-"), "superman");
   const silentHost = responderHost([
-    [(c: Call) => c.args.includes("--version"), { status: 0, stdout: "deno 2.9.8\n" }],
+    [(c: Call) => c.args.includes("--version"), { status: 0, stdout: "deno 2.9.9\n" }],
     [
       (c: Call) => c.args.includes("compile"),
       () => {
@@ -1350,7 +1350,7 @@ test("compileReleaseBinary rejects compile command failures, embedded leaks, mis
   const partialReportOutPath = join(makeTempDir("superman-partial-report-"), "superman");
   for (const incompleteStdout of ["Embedded Files\nsrc/main.ts\n", "schema/config.v1.json\n"]) {
     const partialHost = responderHost([
-      [(c: Call) => c.args.includes("--version"), { status: 0, stdout: "deno 2.9.8\n" }],
+      [(c: Call) => c.args.includes("--version"), { status: 0, stdout: "deno 2.9.9\n" }],
       [
         (c: Call) => c.args.includes("compile"),
         () => {
@@ -1375,7 +1375,7 @@ test("compileReleaseBinary rejects compile command failures, embedded leaks, mis
 
   const symOutPath = join(makeTempDir("superman-sym-out-"), "superman");
   const symOutHost = responderHost([
-    [(c: Call) => c.args.includes("--version"), { status: 0, stdout: "deno 2.9.8\n" }],
+    [(c: Call) => c.args.includes("--version"), { status: 0, stdout: "deno 2.9.9\n" }],
     [
       (c: Call) => c.args.includes("compile"),
       () => {
@@ -1399,7 +1399,7 @@ test("compileReleaseBinary rejects compile command failures, embedded leaks, mis
 
   const emptyOutPath = join(makeTempDir("superman-empty-out-"), "superman");
   const emptyOutHost = responderHost([
-    [(c: Call) => c.args.includes("--version"), { status: 0, stdout: "deno 2.9.8\n" }],
+    [(c: Call) => c.args.includes("--version"), { status: 0, stdout: "deno 2.9.9\n" }],
     [
       (c: Call) => c.args.includes("compile"),
       () => {

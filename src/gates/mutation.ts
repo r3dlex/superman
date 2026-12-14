@@ -30,14 +30,7 @@ const CRITICAL_VITEST_CONFIG = ".superman/deno-bootstrap/critical/vitest.config.
 
 /** Tracked mutation phases for budget accounting. */
 type MutationPhase =
-  | "startup"
-  | "dryRun"
-  | "baseRun"
-  | "candidateRun"
-  | "controls"
-  | "replays"
-  | "reporting"
-  | "cleanup";
+  "startup" | "dryRun" | "baseRun" | "candidateRun" | "controls" | "replays" | "reporting" | "cleanup";
 
 /** Performance debt emitted when normal lane exceeds target but stays inside hard deadline. */
 type PerformanceDebt = {
@@ -362,14 +355,7 @@ export function validateReviewedDispositions(
 
 /** Raw Stryker mutant status union. */
 type StrykerStatus =
-  | "Killed"
-  | "Survived"
-  | "NoCoverage"
-  | "Timeout"
-  | "CompileError"
-  | "RuntimeError"
-  | "Ignored"
-  | "Pending";
+  "Killed" | "Survived" | "NoCoverage" | "Timeout" | "CompileError" | "RuntimeError" | "Ignored" | "Pending";
 
 /** Normalized mutant record preserving raw Stryker status and optional disposition/control metadata. */
 export type StrykerMutantRecord = {

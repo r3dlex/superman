@@ -185,7 +185,7 @@ function makeConformingResponderHost(options: ConformingHostOpts): { host: ExecH
         c.args.includes("--version") &&
         !c.args.includes("run") &&
         c.args.some((a: string) => !a.includes("=") && a.endsWith("deno")),
-      ov.denoProbe ?? { status: 0, stdout: "deno  2.9.8 (stable, release, aarch64-apple-darwin)\n" },
+      ov.denoProbe ?? { status: 0, stdout: "deno  2.9.9 (stable, release, aarch64-apple-darwin)\n" },
     ],
     [
       (c: Call) => c.program === "/usr/bin/env" && c.args.includes("--version") && !c.args.includes("run"),
@@ -435,7 +435,7 @@ test("TDD slice (a): public CLI conformance passes against an extracted source r
         kind: "source",
         extractedRoot: extractedDir,
         denoBin: "/opt/deno",
-        expectedDenoVersion: "2.9.8",
+        expectedDenoVersion: "2.9.9",
         platform: "darwin-arm64",
       },
       overlaySkills: ["ship", "adr-rule"],
@@ -453,7 +453,7 @@ test("TDD slice (a): public CLI conformance passes against an extracted source r
         kind: "source",
         extractedRoot: extractedDir,
         denoBin: "/opt/deno",
-        expectedDenoVersion: "2.9.8",
+        expectedDenoVersion: "2.9.9",
         platform: "darwin-arm64",
       },
       overlaySkills: ["ship", "adr-rule"],
@@ -646,7 +646,7 @@ test("conformance classifies missing runtime or binary as tool-failure and catch
       kind: "source",
       extractedRoot: extractedSrc,
       denoBin: "/absent/deno",
-      expectedDenoVersion: "2.9.8",
+      expectedDenoVersion: "2.9.9",
       platform: "linux-x64",
     },
     overlaySkills: ["ship"],
@@ -661,8 +661,8 @@ test("conformance classifies missing runtime or binary as tool-failure and catch
 
   // Source preflight failure sub-cases + source net-probe stdout denial + non-denied net-probe failure.
   for (const [label, reply, expectedDetail] of [
-    ["non-zero", { status: 1, stdout: "deno 2.9.8\n" }, "(2.9.8)"],
-    ["prefixed", { status: 0, stdout: "prefix deno 2.9.8\n" }, "(exit 0)"],
+    ["non-zero", { status: 1, stdout: "deno 2.9.9\n" }, "(2.9.9)"],
+    ["prefixed", { status: 0, stdout: "prefix deno 2.9.9\n" }, "(exit 0)"],
     ["wrong version", { status: 0, stdout: "deno 2.9.7\n" }, "(2.9.7)"],
   ] as const) {
     const r = await runPublicCliConformance({
@@ -671,7 +671,7 @@ test("conformance classifies missing runtime or binary as tool-failure and catch
         kind: "source",
         extractedRoot: extractedSrc,
         denoBin: "/opt/deno",
-        expectedDenoVersion: "2.9.8",
+        expectedDenoVersion: "2.9.9",
         platform: "darwin-arm64",
       },
       overlaySkills: ["ship"],
@@ -691,7 +691,7 @@ test("conformance classifies missing runtime or binary as tool-failure and catch
       kind: "source",
       extractedRoot: extractedSrc,
       denoBin: "/opt/deno",
-      expectedDenoVersion: "2.9.8",
+      expectedDenoVersion: "2.9.9",
       platform: "darwin-arm64",
     },
     overlaySkills: ["ship"],
@@ -711,7 +711,7 @@ test("conformance classifies missing runtime or binary as tool-failure and catch
       kind: "source",
       extractedRoot: extractedSrc,
       denoBin: "/opt/deno",
-      expectedDenoVersion: "2.9.8",
+      expectedDenoVersion: "2.9.9",
       platform: "darwin-arm64",
     },
     overlaySkills: ["ship"],
@@ -732,7 +732,7 @@ test("conformance classifies missing runtime or binary as tool-failure and catch
       kind: "source",
       extractedRoot: extractedSrc,
       denoBin: "/opt/deno",
-      expectedDenoVersion: "2.9.8",
+      expectedDenoVersion: "2.9.9",
       platform: "darwin-arm64",
     },
     overlaySkills: ["ship"],
@@ -755,7 +755,7 @@ test("conformance classifies missing runtime or binary as tool-failure and catch
       kind: "source",
       extractedRoot: extractedSrc,
       denoBin: "/opt/deno",
-      expectedDenoVersion: "2.9.8",
+      expectedDenoVersion: "2.9.9",
       platform: "darwin-arm64",
     },
     overlaySkills: ["ship"],
@@ -806,7 +806,7 @@ test("conformance classifies missing runtime or binary as tool-failure and catch
   // Missing on-disk skills + non-native source host + git init failure + version spawn error.
   rmSync(join(extractedSrc, "skills"), { recursive: true, force: true });
   const nonNativeHost = responderHost([
-    [(c: Call) => c.args.includes("--version") && !c.args.includes("run"), { status: 0, stdout: "deno 2.9.8\n" }],
+    [(c: Call) => c.args.includes("--version") && !c.args.includes("run"), { status: 0, stdout: "deno 2.9.9\n" }],
     [(c: Call) => c.args.includes("--version") && c.args.includes("run"), { throwNotFound: true }],
     [(c: Call) => c.program === "git", { status: 1, stderr: "git failed" }],
     [(c: Call) => c.program === "/usr/bin/env", { status: 0, stdout: "" }],
@@ -817,7 +817,7 @@ test("conformance classifies missing runtime or binary as tool-failure and catch
       kind: "source",
       extractedRoot: extractedSrc,
       denoBin: "deno",
-      expectedDenoVersion: "2.9.8",
+      expectedDenoVersion: "2.9.9",
       platform: "linux-arm64",
     },
     overlaySkills: ["ship"],

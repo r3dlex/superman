@@ -1067,7 +1067,7 @@ async function runStageG5(d: GateDispatchContext): Promise<ReceiptResultInput> {
   const outcome = await evaluateFullCorpusDuplication({
     snapshot: d.scanRoot,
     corpusFiles,
-    expectedVersion: d.policy.tools.jscpd ?? "5.4.2",
+    expectedVersion: d.policy.tools.jscpd ?? "5.4.3",
     minTokens: d.policy.duplication.minTokens,
     minLines: d.policy.duplication.minLines,
     baselinePct: ratchet.proposed ? undefined : d.baselinePct,

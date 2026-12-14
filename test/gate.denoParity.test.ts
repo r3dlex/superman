@@ -60,10 +60,10 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 describe("actual-Deno operational parity fixtures (§5.4 / §5.10)", () => {
-  test("executes real Deno 2.9.8 checker on valid and invalid Deno module graphs and runs CLI src/main.ts over a real B/H/M repository", () => {
+  test("executes real Deno 2.9.9 checker on valid and invalid Deno module graphs and runs CLI src/main.ts over a real B/H/M repository", () => {
     const ver = runCmd(DENO_BIN, ["--version"], REPO_ROOT);
     expect(ver.status).toBe(0);
-    expect(ver.stdout).toContain("deno 2.9.8");
+    expect(ver.stdout).toContain("deno 2.9.9");
 
     // Valid vs invalid actual-Deno graph
     const graphDir = mkdtempSync(join(tmpdir(), "superman-deno-graph-"));
@@ -180,7 +180,7 @@ describe("actual-Deno operational parity fixtures (§5.4 / §5.10)", () => {
       const g12ReceiptPath = join(repoDir, ".superman-ci", "deno-runtime.json");
       runCmd(DENO_BIN, [...denoFlags, "gate", "pre-pr", "--gate", "G12", "--receipt", g12ReceiptPath], repoDir);
       const rtReceipt = JSON.parse(readFileSync(g12ReceiptPath, "utf8"));
-      expect(rtReceipt.runtimeIdentity).toMatchObject({ host: "deno", version: "2.9.8" });
+      expect(rtReceipt.runtimeIdentity).toMatchObject({ host: "deno", version: "2.9.9" });
     } finally {
       rmSync(eventPath, { force: true });
     }

@@ -296,7 +296,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     const fx = createDoctorFixture();
     const { host, calls } = makeFakeHost(
       baseRoutes(fx.root, fx.denoBin, [
-        { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.2\n" },
+        { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.7\n" },
         {
           program: "codegraph",
           startsWith: "serve --mcp --no-watch --path ",
@@ -324,7 +324,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
       results: Array<{ gate: string; status: string }>;
     };
     expect(receipt.verdict).toBe("pass");
-    expect(receipt.tools.codegraph).toBe("1.6.2");
+    expect(receipt.tools.codegraph).toBe("1.6.7");
     expect(receipt.results).toContainEqual({ gate: "codegraph", status: "pass" });
   });
 
@@ -369,7 +369,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     const fx1b = createDoctorFixture({ freshIndex: false });
     const { host: host1b } = makeFakeHost(
       baseRoutes(fx1b.root, fx1b.denoBin, [
-        { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.2\n" },
+        { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.7\n" },
         { program: "codegraph", startsWith: "serve --mcp --no-watch --path ", code: 1, stderr: "connect refused\n" },
       ]),
       fx1b.denoBin,
@@ -394,7 +394,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
 
     const { host: host2 } = makeFakeHost(
       baseRoutes(fx2.root, fx2.denoBin, [
-        { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.2\n" },
+        { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.7\n" },
         { program: "codegraph", startsWith: "serve --mcp --no-watch --path ", stdout: mcpInitResponse() },
       ]),
       fx2.denoBin,
@@ -451,7 +451,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
 
     const { host } = makeFakeHost(
       baseRoutes(fx.root, fx.denoBin, [
-        { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.2\n" },
+        { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.7\n" },
         {
           program: "codegraph",
           startsWith: "serve --mcp --no-watch --path ",
@@ -519,7 +519,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     // 1b. Pinned version + unclean shutdown reports warning cleanly.
     const { host: host1b } = makeFakeHost(
       baseRoutes(fx1.root, fx1.denoBin, [
-        { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.2\n" },
+        { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.7\n" },
         { program: "codegraph", startsWith: "serve --mcp --no-watch --path ", stdout: mcpInitResponse(), code: 1 },
       ]),
       fx1.denoBin,
@@ -598,7 +598,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     mkdirSync(join(fx3.root, ".codegraph", "a", "b", "c", "d", "e"), { recursive: true });
     const { host: host3 } = makeFakeHost(
       baseRoutes(fx3.root, fx3.denoBin, [
-        { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.2\n" },
+        { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.7\n" },
         {
           program: "codegraph",
           startsWith: "serve --mcp --no-watch --path ",
@@ -663,7 +663,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     try {
       const { host: host2 } = makeFakeHost(
         baseRoutes(fx2.root, fx2.denoBin, [
-          { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.2\n" },
+          { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.7\n" },
           { program: "codegraph", startsWith: "serve --mcp --no-watch --path ", stdout: mcpInitResponse() },
         ]),
         fx2.denoBin,
@@ -690,7 +690,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     try {
       const { host: host3 } = makeFakeHost(
         baseRoutes(fx3.root, fx3.denoBin, [
-          { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.2\n" },
+          { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.7\n" },
           { program: "codegraph", startsWith: "serve --mcp --no-watch --path ", stdout: mcpInitResponse() },
         ]),
         fx3.denoBin,
@@ -712,7 +712,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     const relCwd = relative(process.cwd(), fx4.root);
     const { host: host4 } = makeFakeHost(
       [
-        { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.2\n" },
+        { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.7\n" },
         { program: "codegraph", startsWith: "serve --mcp --no-watch --path ", stdout: mcpInitResponse() },
       ],
       fx4.denoBin,
@@ -841,7 +841,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
 
       const { host: cleanHost, calls: cleanCalls } = makeFakeHost(
         baseRoutes(fx.root, fx.denoBin, [
-          { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.2\n" },
+          { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.7\n" },
           { program: "codegraph", startsWith: "serve --mcp --no-watch --path ", stdout: mcpInitResponse() },
         ]),
         fx.denoBin,
@@ -963,13 +963,13 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     expect(mixedReport.warnings.join("\n")).not.toContain("--version");
     expect(mixedCalls).toEqual([]);
 
-    // 4. Sibling opencode.json WITHOUT codegraph must not trigger multiple-host warning; lock: undefined skips lock check; missing .gitignore warns; matching/undefined opt-out env does not warn; Version:1.6.2 parses cleanly.
+    // 4. Sibling opencode.json WITHOUT codegraph must not trigger multiple-host warning; lock: undefined skips lock check; missing .gitignore warns; matching/undefined opt-out env does not warn; Version:1.6.7 parses cleanly.
     const fxSibling = createDoctorFixture();
     writeFileSync(join(fxSibling.root, "opencode.json"), JSON.stringify({ mcp: { other: {} } }));
     rmSync(join(fxSibling.root, ".gitignore"));
     const { host: siblingHost } = makeFakeHost(
       [
-        { program: "codegraph", args: ["--version"], stdout: "Version:1.6.2" },
+        { program: "codegraph", args: ["--version"], stdout: "Version:1.6.7" },
         {
           program: "codegraph",
           startsWith: "serve --mcp --no-watch --path ",
@@ -986,7 +986,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
       host: siblingHost,
       now: () => NOW,
     });
-    expect(siblingReport.version).toBe("1.6.2");
+    expect(siblingReport.version).toBe("1.6.7");
     expect(siblingReport.probeOk).toBe(true);
     expect(siblingReport.instructionsIgnored).toBe(false);
     expect(siblingReport.warnings.join("\n")).not.toContain("multiple host MCP configs");
@@ -1072,7 +1072,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     expect(verErrCalls).toHaveLength(1);
 
     const { host: verStatus1Host, calls: verStatus1Calls } = makeFakeHost(
-      [{ program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.2\n", code: 1 }],
+      [{ program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.7\n", code: 1 }],
       fxVer.denoBin,
     );
     const verStatus1 = await inspectCodegraphDoctor({
@@ -1232,7 +1232,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     // 7. Index walk boundaries: depth 4 found, depth 5 excluded, directory named daemon.pid ignored as daemon marker, regular file at .codegraph,
     // newest mtime wins over older later-sorted file, non-meta JSON ignored, matching headSha & exact 7d / +1000ms boundaries not stale, symlink-only dir is missing, non-file .git/index ignored.
     const healthyRoutes = [
-      { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.2\n" },
+      { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.7\n" },
       { program: "codegraph", startsWith: "serve --mcp --no-watch --path ", stdout: mcpInitResponse() },
     ];
 

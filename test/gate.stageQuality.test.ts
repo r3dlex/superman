@@ -179,7 +179,7 @@ function makeFixtureRepo(options?: {
       private: true,
       devDependencies: {
         "@biomejs/biome": "2.4.10",
-        jscpd: "5.4.2",
+        jscpd: "5.4.3",
         knip: "6.4.0",
         vitest: "5.0.5",
         "@stryker-mutator/core": "10.1.1",
@@ -269,7 +269,7 @@ function makeFixtureRepo(options?: {
       archgate: "0.28.4",
       biome: "2.4.10",
       trivy: "0.69.3",
-      jscpd: "5.4.2",
+      jscpd: "5.4.3",
       knip: "6.4.0",
       vitest: "5.0.5",
       stryker: "10.1.1",
@@ -474,7 +474,7 @@ function makeFixtureRepo(options?: {
     ],
     [({ args }) => args.includes("knip") && args.includes("--version"), { stdout: "6.4.0\n" }],
     [({ args }) => args.includes("knip"), { status: 0, stdout: JSON.stringify({ issues: [] }) }],
-    [({ args }) => args.includes("jscpd") && args.includes("--version"), { stdout: "jscpd 5.4.2\n" }],
+    [({ args }) => args.includes("jscpd") && args.includes("--version"), { stdout: "jscpd 5.4.3\n" }],
     [
       ({ args }) => args.includes("jscpd") && args.includes("--output"),
       ({ args }) => {
@@ -1240,7 +1240,7 @@ function setupVirtualStage(opts: VirtualStageOpts = {}) {
       ({ program, args }) => isBinary(program, "trivy", "TRIVY_BIN") && args[0] === "fs",
       () => ({ stdout: JSON.stringify({ CreatedAt: new Date().toISOString(), Results: [] }) }),
     ],
-    [({ args }) => args.includes("jscpd") && args.includes("--version"), { stdout: "jscpd 5.4.2\n" }],
+    [({ args }) => args.includes("jscpd") && args.includes("--version"), { stdout: "jscpd 5.4.3\n" }],
     [
       ({ args }) => args.includes("jscpd") && args.includes("--output"),
       ({ args }) => {
@@ -1294,7 +1294,7 @@ function setupVirtualStage(opts: VirtualStageOpts = {}) {
 
 describe("stageQuality exhaustive branch and policy coverage", () => {
   test("parses bootstrap declarations (array & object), ruleDeclarations, delegations (array & object), critical cases, stages, and refuses malformed configs", async () => {
-    // 1. Missing bootstrap.json uses all defaults (including fallback jscpd version 5.4.2)
+    // 1. Missing bootstrap.json uses all defaults (including fallback jscpd version 5.4.3)
     const noBoot = setupVirtualStage();
     const g5Default = await evaluateFullStageQuality({
       root: noBoot.root,
@@ -1309,7 +1309,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       now: FIXED_NOW,
     });
     expect(g5Default.code).toBe(0);
-    expect(g5Default.results[0]).toMatchObject({ gate: "G5", status: "pass", toolVersion: "5.4.2" });
+    expect(g5Default.results[0]).toMatchObject({ gate: "G5", status: "pass", toolVersion: "5.4.3" });
 
     // 2. Malformed & non-object bootstrap.json (both with gate omitted and gate set)
     for (const [content, expectedReason, gate] of [
@@ -2997,7 +2997,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       now: FIXED_NOW,
     });
     expect(g5NonStringPin.code, g5NonStringPin.stderr).toBe(0);
-    expect(g5NonStringPin.results[0]).toMatchObject({ gate: "G5", status: "pass", toolVersion: "5.4.2" });
+    expect(g5NonStringPin.results[0]).toMatchObject({ gate: "G5", status: "pass", toolVersion: "5.4.3" });
 
     // 3. Custom quality.duplication corpus, minTokens, and minLines override defaults
     const customDup = setupVirtualStage({

@@ -362,7 +362,7 @@ test("loadReleasePolicy fails closed on targets, tool-assets, and runtime manife
 
   const versionMismatchTool = clonePolicyFixture();
   mutateJson(versionMismatchTool, ".superman/ci/tool-assets.json", (a: Record<string, unknown>) => {
-    (a.denort as Record<string, unknown>).version = "2.9.9";
+    (a.denort as Record<string, unknown>).version = "2.9.10";
   });
   expect(() => loadReleasePolicy(versionMismatchTool)).toThrow("disagrees with manifest");
 

@@ -5,7 +5,7 @@
  * an unreviewed version or profile cannot be selected by editing a flag at
  * hook time.
  */
-export const DENO_VERSION = "2.9.8";
+export const DENO_VERSION = "2.9.9";
 const DENO_CHANNEL = "stable";
 
 export function runtimeTemplate(): string {

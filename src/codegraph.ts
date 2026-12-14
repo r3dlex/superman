@@ -1,5 +1,5 @@
 // Optional pinned CodeGraph MCP context contract (spec §5.9, ADR 0013).
-// External `@colbymchenry/codegraph@1.6.2` supplies agent-only stdio context;
+// External `@colbymchenry/codegraph@1.6.7` supplies agent-only stdio context;
 // never launch-time install, never gate authority, never redistributed.
 import { realpathSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
@@ -17,13 +17,13 @@ import { asObject } from "./json.ts";
 
 export const CODEGRAPH_PIN = {
   package: "@colbymchenry/codegraph",
-  version: "1.6.2",
-  commit: "6560052a6f856855d3f71eee838fd66ccfa4285d",
+  version: "1.6.7",
+  commit: "1dd70eb2f9987e2110f8962557f467f6107a94ae",
   license: {
     spdx: "MIT",
     copyright: "Copyright (c) 2026 Colby Mchenry",
     verifiedFrom: "pinned-git-license",
-    licenseUrl: "https://github.com/colbymchenry/codegraph/blob/6560052a6f856855d3f71eee838fd66ccfa4285d/LICENSE",
+    licenseUrl: "https://github.com/colbymchenry/codegraph/blob/1dd70eb2f9987e2110f8962557f467f6107a94ae/LICENSE",
     npmMetadataAgrees: true,
     tarballNoticeOmitted: true,
     redistributed: false,
@@ -755,8 +755,7 @@ export function mergeHostMcpConfig(
 }
 
 type JsonServerLookup =
-  | { kind: "entry"; obj: Record<string, unknown> }
-  | { kind: "done"; inspection: HostMcpInspection };
+  { kind: "entry"; obj: Record<string, unknown> } | { kind: "done"; inspection: HostMcpInspection };
 
 function lookupJsonCodegraphEntry(
   harness: "claude" | "opencode",
