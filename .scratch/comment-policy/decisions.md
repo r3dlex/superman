@@ -134,6 +134,8 @@ Ticket 14 was written by following `to-tickets` from its installed file (C20). I
 
 **A tracker correction that is no decision.** Ticket 07 named `spec/comment-policy-biome-pin` as its blocker. That branch's PR #85 was closed unmerged on 2026-12-14 as obsolete, because PR #91 from `spec/tool-pins-2026-12` had already put Biome 2.6.11 on `main`. A blocker that names a branch is satisfied only by a merged PR from that branch, so ticket 07 could never start. Its blocker now names `spec/tool-pins-2026-12` and its status is `ready-for-agent`, so ticket 07 is available to an agent when this correction merges.
 
+**An exit-code correction that is no decision (2026-12-15).** PR #117 merged at `aba0af13` on 2026-12-14 while a review round still held the finding that ticket 14's exit codes contradicted the v0 spec's §5.2, "Every command exits 0 (ok), 1 (gate failed), or 2 (misconfigured or tool error)": ticket 14 exited 1 when a comment source failed. `spec/comment-policy-recording-exit-codes` applies that finding. Ticket 14 now lists its exit codes as a closed list, in the same words as the v0 spec's row for the command, which `spec/superman-v0-comments-record-exit-codes` corrects: 1 when the command refuses to record, 2 when it cannot measure, on a usage error and when its write throws. The grouping is the agent's reading of §5.2, listed under *Choices for review* in the spec. Ticket 14's status is `ready-for-agent`, because both of its blockers have merged.
+
 ## Open
 
 - The choices the spec makes that are the agent's and not André's, listed under *Choices for review* in the spec's Further Notes, the wording and position of the `AGENTS.md` line (C11) among them.
