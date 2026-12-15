@@ -115,7 +115,7 @@ The evidence record of one gate run, including its inputs, outcomes and evaluate
 _Avoid_: report, log, attestation
 
 **Hook receipt**:
-The record of one pre-commit hook run, a refused one included: Superman's outcome beside the hook wrapper's, when the wrapper ran. It explains the hook's result; the receipt of the gate run, when one ran, is the evidence.
+The record of one pre-commit hook run, a refused one included: superman's outcome beside the hook wrapper's, when the wrapper ran. It explains the hook's result; the receipt of the gate run, when one ran, is the evidence.
 _Avoid_: gate receipt (the receipt of the gate run it records), hook log
 
 **Binding scope**:
