@@ -27,7 +27,7 @@ V0 requires a versioned source/assets release and Deno-compiled binaries for mac
 | ADRs 0010–0011 | Actual operational/test-host/launch/config/permission/build identities extend the input model | Conservative selection, cache allowlist/trust/credential separation, safety ledger, incident recovery and uncached nightly |
 | Proposed ADR 0015 | Deno identities extend execution evidence; the later quality amendment supersedes hosted exceptions/disposable-worker delivery | Proposed status, existing self-hosted environments only, native platforms, actual tool/access identities and separate activation authority |
 
-Other accepted decisions are unchanged, including an approver's exact-head approval (ADR 0001; the review identity since 2026-12-09, its merge since 2026-12-14)/H/B/M, no waivers, identity limits, tool/skill pins and budgets, Biome/Trivy obligations, governed knowledge/G12 and optional external CodeGraph. Archgate's externally built Bun arm64 asset is not a Superman product binary; its existing acceptance blocker remains.
+Other accepted decisions are unchanged, including H/B/M and an approver's exact-head approval (ADR 0001; the review identity since 2026-12-09, its merge under the 2026-12-14 amendment), no waivers, identity limits, tool/skill pins and budgets, Biome/Trivy obligations, governed knowledge/G12 and optional external CodeGraph. Archgate's externally built Bun arm64 asset is not a Superman product binary; its existing acceptance blocker remains.
 
 ## Implementation and evidence boundary
 
