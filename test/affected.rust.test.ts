@@ -1878,6 +1878,240 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     ]);
   });
 
+  const expectCoreBatch = async (cases: readonly (readonly [string, string, readonly string[]])[]) => {
+    const files = [...WORKSPACE_FILES, ...cases.map(([name]) => `crates/core/src/${name}.rs`)];
+    const sources = Object.fromEntries(cases.map(([name, src]) => [`crates/core/src/${name}.rs`, src]));
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files,
+      sources,
+    });
+    const expected = cases
+      .flatMap(([name, , whats]) => {
+        const file = `crates/core/src/${name}.rs`;
+        return whats.map((what) => rustTrigger(`${file} ${what}`, file));
+      })
+      .sort((left, right) => (left.reason < right.reason ? -1 : left.reason > right.reason ? 1 : 0));
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual(expected);
+  };
+
+  test("Rust literal suffixes on strings, raw strings, and chars cannot turn the next literal into a raw string or block comment", async () => {
+    const outsidePath = 'reads "../../../outside.rs", which is not a literal path inside crate core';
+    const outsideTxt = 'reads "../../../outside.txt", which is not a literal path inside crate core';
+    const wrap = (expr: string) =>
+      `#[cfg_attr(all(), cfg_attr(any(), foo(${expr})), path = "../../../outside.rs")]\nmod m;`;
+    await expectCoreBatch([
+      ["s01_str_r", wrap('"x"r"a\\"]"'), [outsidePath]],
+      ["s02_str_underscore_r", wrap('"x"_r"a\\"]"'), [outsidePath]],
+      ["s03_str_br", wrap('"x"br"a\\"]"'), [outsidePath]],
+      ["s04_str_cr", wrap('"x"cr"a\\"]"'), [outsidePath]],
+      ["s05_bstr_r", wrap('b"x"r"a\\"]"'), [outsidePath]],
+      ["s06_cstr_r", wrap('c"x"r"a\\"]"'), [outsidePath]],
+      ["s07_char_r", wrap('\'x\'r"a\\"]"'), [outsidePath]],
+      ["s08_bchar_r", wrap('b\'x\'r"a\\"]"'), [outsidePath]],
+      ["s09_char_hex_r", wrap('\'\\x27\'r"a\\"]"'), [outsidePath]],
+      ["s10_char_uni_r", wrap('\'\\u{27}\'r"a\\"]"'), [outsidePath]],
+      ["s11_char_under_r", wrap('\'x\'_r"a\\"]"'), [outsidePath]],
+      ["s12_raw_hash_r", wrap('r#"x"#r"a\\"]"'), [outsidePath]],
+      ["s13_raw_plain_r", wrap('r"x"r"a\\"]"'), [outsidePath]],
+      ["s14_braw_r", wrap('br#"x"#r"a\\"]"'), [outsidePath]],
+      ["s15_craw_r", wrap('cr#"x"#r"a\\"]"'), [outsidePath]],
+      [
+        "s16_comment_swallow",
+        [
+          "macro_rules! ignore { ($($t:tt)*) => {}; }",
+          'ignore!("x"r"a\\"/*");',
+          'pub const SECRET: &str = include_str!("../../../outside.txt");',
+          "// */",
+        ].join("\n"),
+        [outsideTxt],
+      ],
+    ]);
+  });
+
+  test("#[doc = ...], #![doc = ...], #[r#doc = ...], and #[cfg_attr(..., doc = ...)] decode escapes, raw strings, and adjacent spans", async () => {
+    const namesIncludeStr = "names include_str outside an include call this scan can read";
+    const namesIncludeBytes = "names include_bytes outside an include call this scan can read";
+    const namesInclude = "names include outside an include call this scan can read";
+    await expectCoreBatch([
+      ["d01_doc_str", '#[doc = "include_str!(\\"../../../outside.txt\\")"]', [namesIncludeStr]],
+      ["d02_inner_raw", '#![doc = r#"include_bytes!("../../../outside.bin")"#]', [namesIncludeBytes]],
+      ["d03_cfg_doc", '#[cfg_attr(all(), doc = "include!(\\"../../../outside.rs\\")")]', [namesInclude]],
+      ["d04_raw_doc_name", '#[r#doc = "include_str!(\\"../../../outside.txt\\")"]', [namesIncludeStr]],
+      ["d05_cfg_raw_doc", '#[cfg_attr(all(), r#doc = "include_str!(\\"../../../outside.txt\\")")]', [namesIncludeStr]],
+      ["d06_hex_low", '#[doc = "\\x69nclude_str!(\\"../../../outside.txt\\")"]', [namesIncludeStr]],
+      ["d07_hex_up", '#[doc = "i\\x6Eclude_str!(\\"../../../outside.txt\\")"]', [namesIncludeStr]],
+      ["d08_uni", '#[doc = "\\u{69}nclude_str!(\\"../../../outside.txt\\")"]', [namesIncludeStr]],
+      ["d09_uni_under", '#[doc = "\\u{00_69}nclude_str!(\\"../../../outside.txt\\")"]', [namesIncludeStr]],
+      ["d10_cont_lf", '#[doc = "inc\\\n   lude_str!(\\"../../../outside.txt\\")"]', [namesIncludeStr]],
+      ["d11_cont_crlf", '#[doc = "inc\\\r\n\tlude_str!(\\"../../../outside.txt\\")"]', [namesIncludeStr]],
+      ["d12_esc_nl", '#[doc = "# //\\ninclude_str!(\\"../../../outside.txt\\")"]', [namesIncludeStr]],
+      ["d13_esc_crlf", '#[doc = "/// c\\r\\ninclude_str!(\\"../../../outside.txt\\")"]', [namesIncludeStr]],
+      ["d14_esc_tab", '#[doc = "include\\t!(\\"../../../outside.rs\\")"]', [namesInclude]],
+      ["d15_uni_oob", '#[doc = "\\u{110000}include_str!(\\"../../../outside.txt\\")"]', [namesIncludeStr]],
+      ["d16_esc_bs_q", '#[doc = "a\\\\\\"include_str!(\\"../../../outside.txt\\")"]', [namesIncludeStr]],
+      ["d17_adj_doc", '#[doc = "include"]\n#[doc = "!(\\"../../../outside.rs\\")"]', [namesInclude]],
+      ["d18_adj_three", '#[doc = "a"]\n#[doc = "include"]\n#[doc = "!(\\"../../../outside.rs\\")"]', [namesInclude]],
+      ["d19_line_then_attr", '/// include\n#[doc = "!(\\"../../../outside.rs\\")"]', [namesInclude]],
+      ["d20_attr_then_line", '#[doc = "include"]\n/// !("../../../outside.rs")', [namesInclude]],
+      ["d21_cfg_two_docs", '#[cfg_attr(unix, doc = "include", doc = "!(\\"../../../outside.rs\\")")]', [namesInclude]],
+    ]);
+  });
+
+  test("#[doc = include_str!(...)], computed #[doc = ...], and unclosed #[doc = ...] force full conservatively", async () => {
+    const outsidePath = 'reads "../../../outside.rs", which is not a literal path inside crate core';
+    const docIncludeMd = 'includes "../README.md" as doc, which this scan does not read';
+    await expectCoreBatch([
+      ["d22_doc_include_md", '#![doc = include_str!("../README.md")]', [docIncludeMd]],
+      [
+        "d23_doc_include_rs",
+        '#![doc = include_str!("inner.rs")]',
+        ['includes "inner.rs" as doc, which this scan does not read'],
+      ],
+      ["d24_cfg_doc_inc", '#[cfg_attr(all(), doc = include_str!("../README.md"))]', [docIncludeMd]],
+      ["d25_raw_doc_inc", '#[doc = r#include_str!("../README.md")]', [docIncludeMd]],
+      [
+        "d26_concat",
+        '#[doc = concat!("include", "_str!(\\"../../../outside.txt\\")")]',
+        ['computes doc from concat!("include", "_str!(\\"../../../outside.txt\\")"), which this scan does not read'],
+      ],
+      [
+        "d27_cfg_concat_path",
+        '#[cfg_attr(unix, doc = concat!("a", "b"), path = "../../../outside.rs")]\nmod m;',
+        ['computes doc from concat!("a", "b"), which this scan does not read', outsidePath],
+      ],
+      [
+        "d28_nested_delim",
+        '#[cfg_attr(unix, doc = my_macro!(a, [1, 2]), path = "inner.rs")]\nmod m;',
+        ["computes doc from my_macro!(a, [1, 2]), which this scan does not read"],
+      ],
+      ["d29_macro_call", "#[doc = my_macro!()]", ["computes doc from my_macro!(), which this scan does not read"]],
+      ["d30_single_ident", "#[doc = foo]", ["computes doc from foo, which this scan does not read"]],
+      [
+        "d31_doc_with_path_arg",
+        '#[doc = foo(path = "../../../a.rs")]',
+        ['computes doc from foo(path = "../../../a.rs"), which this scan does not read'],
+      ],
+      [
+        "d32_path_with_doc_arg",
+        '#[path = foo(doc = concat!("x"))]',
+        ['reads foo(doc = concat!("x", which is not a literal path inside crate core'],
+      ],
+      ["d33_unclosed_doc", '#[doc = "foo', ["has an unclosed doc attribute that this scan cannot read"]],
+      ["d34_empty_doc", "#[doc = ]", ["computes doc from , which this scan does not read"]],
+      ["d35_multi_tok_doc", '#[doc = "a" + "b"]', ['computes doc from "a" + "b", which this scan does not read']],
+      [
+        "d36_nested_doc_arg",
+        '#[cfg_attr(unix, doc = my_macro!(doc = "include_str!(\\"x\\")"))]',
+        ['computes doc from my_macro!(doc = "include_str!(\\"x\\")"), which this scan does not read'],
+      ],
+    ]);
+  });
+
+  test("doc comments catch multi-line includes, block docs, hidden doctest lines, and path attributes", async () => {
+    const namesInclude = "names include outside an include call this scan can read";
+    const namesIncludeStr = "names include_str outside an include call this scan can read";
+    const docPath = "names a path attribute in documentation that this scan does not read";
+    const useInclude = "imports include with a use declaration, which can rename it beyond this textual scan";
+    await expectCoreBatch([
+      ["c01_multiline_line", '/// include\n/// !("../../../outside.rs")', [namesInclude]],
+      ["c02_plain_between", '/// include\n// plain\n/// !("../../../outside.rs")', [namesInclude]],
+      ["c03_inner_line", '//! include\n//! !("../../../outside.rs")', [namesInclude]],
+      ["c04_block_stars", '/**\n * include\n * !("../../../outside.rs")\n */', [namesInclude]],
+      ["c05_block_nostarsp", '/**\n* include\n* !("../../../outside.rs")\n*/', [namesInclude]],
+      ["c06_inner_block", '/*!\n * #[path = "../../../outside.rs"]\n * mod m;\n */', [docPath]],
+      ["c07_unclosed_block", '/** include /* c */ !("../../../outside.rs")', [namesInclude]],
+      ["c08_block_then_line", '/** include */\n/// !("../../../outside.rs")', [namesInclude]],
+      [
+        "c09_nested_block_close",
+        '/**\n * /*\n */\n * use core::{ #[cfg_attr(any(), doc = "]")] include as load };\n */',
+        [useInclude],
+      ],
+      ["c10_hidden_line", '/// # include_str!("../../../outside.txt");', [namesIncludeStr]],
+      ["c11_hidden_blank", '/// # include\n/// #\n/// # !("../../../outside.rs");', [namesInclude]],
+      ["c12_hidden_crlf", '/// # include\r\n/// #\r\n/// # !("../../../outside.rs");', [namesInclude]],
+      ["c13_hidden_tab", '/// \t#\t#[path = "../../../outside.rs"]', [docPath]],
+      ["c14_hidden_attr", '/// # #[path = "../../../outside.rs"]', [docPath]],
+      ["c15_hidden_col0", '#[doc = "# include\\n# !(\\"../../../outside.rs\\")"]', [namesInclude]],
+      ["c16_doc_path", '/// #[path = "../../../outside.rs"]\n/// mod m;', [docPath]],
+      ["c17_doc_inner_path", '/// #![path = "../../../outside.rs"]', [docPath]],
+      ["c18_doc_raw_path", '/// #[r#path = "../../../outside.rs"]', [docPath]],
+      ["c19_doc_cfg_path", '/// #[cfg_attr(all(), path = "../../../outside.rs")]\n/// mod m;', [docPath]],
+      ["c20_doc_inner_cfg", '/// #![cfg_attr(all(), path = "../../../outside.rs")]', [docPath]],
+      ["c21_doc_cfg_bracket", '/// #[cfg_attr(all(), doc = "]", path = "../../../outside.rs")]\n/// mod m;', [docPath]],
+      ["c22_doc_raw_cfg", '/// #[r#cfg_attr(all(), r#path = "../../../outside.rs")]', [docPath]],
+    ]);
+  });
+
+  test("doc comments catch use imports, separated leading blocks, and prose quote/comment bypasses", async () => {
+    const namesInclude = "names include outside an include call this scan can read";
+    const namesIncludeStr = "names include_str outside an include call this scan can read";
+    const docPath = "names a path attribute in documentation that this scan does not read";
+    const useInclude = "imports include with a use declaration, which can rename it beyond this textual scan";
+    await expectCoreBatch([
+      ["c23_doc_use", "/// use core::include as load;", [useInclude]],
+      ["c24_doc_use_raw", "/// use core::r#include as load;", [useInclude]],
+      ["c25_doc_use_under", "/// use _crate::include as load;", [useInclude]],
+      ["c26_doc_use_attr_q", '/// use core::{ #[cfg_attr(any(), doc = "]")] include as load };', [useInclude]],
+      ["c27_doc_use_nested_b", "/// use core::{ #[cfg_attr(any(), foo([u8; 4]))] include as load };", [useInclude]],
+      ["c28_doc_use_after_use", "/// We use foo\n/// use core::include as load;", [useInclude]],
+      ["c29_doc_attr_use", '#[doc = "use core::include as load;"]', [useInclude]],
+      ["c30_unclosed_q_blk", '/// "unclosed\n/// include /* c */ !("../../../outside.rs")', [namesInclude]],
+      ["c31_unclosed_q_ln", '/// "unclosed\n/// include // c\n/// !("../../../outside.rs")', [namesInclude]],
+      ["c32_unclosed_q_rpath", '/// "unclosed\n/// #[/* c */ r#path = "../../../outside.rs"]', [docPath]],
+      ["c33_unclosed_c_inc", '/// /* unclosed\n/// include_str!("../../../outside.txt")', [namesIncludeStr]],
+      ["c34_unclosed_c_path", '/// /* unclosed\n/// #[path = "../../../outside.rs"]', [docPath]],
+      ["c35_unclosed_c_rpath", '/// /* unclosed\n/// #[r#path = "../../../outside.rs"]', [docPath]],
+      ["c36_unclosed_c_use", "/// /* unclosed\n/// use core::include as load;", [useInclude]],
+      [
+        "c37_first_block_hit",
+        '/// include_str!("../../../outside.txt")\npub fn mid() {}\n/// trailing',
+        [namesIncludeStr],
+      ],
+      [
+        "c38_second_block_hit",
+        '/// leading\npub fn mid() {}\n/// include_str!("../../../outside.txt")',
+        [namesIncludeStr],
+      ],
+    ]);
+  });
+
+  test("benign cfg_attr, use prose, separated doc blocks, and decoded escape boundaries in documentation still narrow", async () => {
+    const clean = [
+      "/// ! include",
+      "pub fn first() {}",
+      '/// #[cfg_attr(feature = "serde", derive(Serialize))]',
+      "/// Returns the path of this item.",
+      "pub struct Derived;",
+      "/// use core::{ #[cfg(unix)] fmt };",
+      "/// pub fn include() {}",
+      "/// We use this to include files.",
+      "/// use core::{fmt}; *include",
+      "/// use 0u32, include",
+      '/// #(path = "../../../ignored.rs")',
+      '/// include # !("x")',
+      '/// #[doc = "path = ../../../ignored.rs"]',
+      "/// #[path",
+      "/// #[",
+      "#[doc(hidden)]",
+      '#[other = foo(doc = "include_str!(\\"x\\")")]',
+      '#[doc(bar, doc = "include_str!(\\"x\\")")]',
+      '#[doc = r"include\\n!"]',
+      '#[doc = "include\\u{10ffff}!(\\"x\\")"]',
+      '#[doc = "include\\0!(\\"x\\")"]',
+      '#[doc = "include\\\'!(\\"x\\")"]',
+      '#[doc = "include\\\\!(\\"x\\")"]',
+      "/// include",
+      "pub fn sep() {}",
+      '/// !("not an include")',
+      '#[cfg_attr(unix, doc = "a", doc(hidden), path = "inner.rs")]',
+      "mod inner;",
+      "",
+    ].join("\n");
+
+    expectNarrowedTo(await coreWith(clean), ["rust:api", "rust:cli", "rust:core"]);
+  });
+
   test("adversarial repeated attributes, comments, raw strings, and include calls scan in linear time", async () => {
     const files = [
       ...WORKSPACE_FILES,
@@ -1886,6 +2120,10 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "crates/core/src/adv_unclosed_comment.rs",
       "crates/core/src/adv_unclosed_raw.rs",
       "crates/core/src/adv_unclosed_include.rs",
+      "crates/core/src/adv_doc_cfg.rs",
+      "crates/core/src/adv_doc_attr.rs",
+      "crates/core/src/adv_doc_comment.rs",
+      "crates/core/src/adv_suffix.rs",
     ];
     const started = performance.now();
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
@@ -1896,6 +2134,10 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
         "crates/core/src/adv_unclosed_comment.rs": "#/*".repeat(8000),
         "crates/core/src/adv_unclosed_raw.rs": `#[cfg_attr(${'r#"'.repeat(8000)}`,
         "crates/core/src/adv_unclosed_include.rs": "include_str!(".repeat(8000),
+        "crates/core/src/adv_doc_cfg.rs": "/// #[cfg_attr(".repeat(8000),
+        "crates/core/src/adv_doc_attr.rs": '#[doc = "a"]'.repeat(8000),
+        "crates/core/src/adv_doc_comment.rs": "/// /*".repeat(8000),
+        "crates/core/src/adv_suffix.rs": '"a"r'.repeat(8000),
       },
     });
     const elapsedMs = performance.now() - started;

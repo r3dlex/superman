@@ -160,19 +160,40 @@ const PLAIN_LITERAL = /^"([^"\\]*)"$/u;
 const OPEN_DELIMITERS = new Set(["(", "[", "{"]);
 const CLOSE_DELIMITERS = new Set([")", "]", "}"]);
 const ATTRIBUTE_VALUE_DELIMITERS = new Set([",", ")", "]", "}"]);
+const USE_CONTINUATION = new Set(["#", ":", "{", "}", ",", "*", "as"]);
+const SIMPLE_ESCAPES: Record<string, string> = {
+  n: "\n",
+  r: "\r",
+  t: "\t",
+  "0": "\0",
+  "\\": "\\",
+  '"': '"',
+  "'": "'",
+};
 
 type Scanned = { file: string; owner: Crate; crates: readonly Crate[] };
 type Cursor = { lastIndex: number };
 type CodeToken = { text: string; start: number; end: number };
-type LexedSource = { tokens: CodeToken[]; docComments: string[] };
+type DocSpan = { text: string; startToken: number; endToken: number };
+type LexedSource = { tokens: CodeToken[]; docSpans: DocSpan[] };
+type ScanContext = Scanned & { source: string; tokens: readonly CodeToken[] };
+type AttrKind = "path" | "doc" | "cfg_attr";
+type AttrBounds = { attrStart: number; head: number; close: number };
+type DocValueBounds = AttrBounds & { valueStart: number; valueEnd: number };
+type AttributeScan = { reasons: string[]; docSpans: DocSpan[]; docIncludeIndices: Set<number> };
+type ReadKind = "data" | "code" | "doc";
+type UseScanState = { mode: "idle" | "ready" | "ident"; bracketDepth: number };
 
-function readReasons({ file, owner, crates }: Scanned, arg: string, code: boolean): string[] {
+function readReasons({ file, owner, crates }: Scanned, arg: string, kind: ReadKind): string[] {
   const literal = PLAIN_LITERAL.exec(arg)?.[1];
   const outside = [`${file} reads ${arg}, which is not a literal path inside crate ${owner.name}`];
   if (literal === undefined || posix.isAbsolute(literal)) return outside;
   const path = posix.join(posix.dirname(file), literal);
   if (ownerOf(path, crates) !== owner) return outside;
-  return code && !literal.endsWith(".rs") ? [`${file} includes ${arg} as code, which this scan does not read`] : [];
+  if (kind === "doc") return [`${file} includes ${arg} as doc, which this scan does not read`];
+  return kind === "code" && !literal.endsWith(".rs")
+    ? [`${file} includes ${arg} as code, which this scan does not read`]
+    : [];
 }
 
 function unraw(text: string): string {
@@ -189,6 +210,18 @@ function isLineDocComment(comment: string): boolean {
 
 function isBlockDocComment(comment: string): boolean {
   return comment.startsWith("/*!") || (comment.startsWith("/**") && !comment.startsWith("/***"));
+}
+
+function blockDocText(comment: string): string {
+  const body = comment.endsWith("*/") ? comment.slice(3, -2) : comment.slice(3);
+  return body.replace(/\n[ \t]*\*(?!\/)/gu, "\n");
+}
+
+function skipLiteralSuffix(source: string, cursor: Cursor): void {
+  const suffix = /[\p{XID_Start}_]\p{XID_Continue}*/duy;
+  suffix.lastIndex = cursor.lastIndex;
+  const match = suffix.exec(source);
+  if (match !== null) cursor.lastIndex = (match.indices as [[number, number]])[0][1];
 }
 
 function skipBlockComment(source: string, cursor: Cursor): void {
@@ -211,6 +244,7 @@ function skipQuotedString(source: string, cursor: Cursor): void {
   for (let match = token.exec(source); match !== null; match = token.exec(source)) {
     if (match[0] === '"') {
       cursor.lastIndex = token.lastIndex;
+      skipLiteralSuffix(source, cursor);
       return;
     }
   }
@@ -221,24 +255,33 @@ function skipRawString(source: string, cursor: Cursor, opener: string): void {
   const closer = new RegExp(`"${opener.slice(opener.indexOf("r") + 1, -1)}`, "dgu");
   closer.lastIndex = cursor.lastIndex;
   const end = closer.exec(source);
-  cursor.lastIndex = end === null ? source.length : (end.indices as [[number, number]])[0][1];
+  if (end === null) {
+    cursor.lastIndex = source.length;
+    return;
+  }
+  cursor.lastIndex = (end.indices as [[number, number]])[0][1];
+  skipLiteralSuffix(source, cursor);
 }
 
 function skipCharOrLifetime(source: string, cursor: Cursor): void {
-  const body = /(?:\\x[0-9a-fA-F]{2}|\\u\{[0-9a-fA-F_]+\}|\\.|[^'\\])'|(?:r#)?[\p{XID_Start}_]\p{XID_Continue}*/duy;
+  const body =
+    /(?:\\x[0-9a-fA-F]{2}|\\u\{[0-9a-fA-F_]+\}|\\.|[^'\\])'(?:[\p{XID_Start}_]\p{XID_Continue}*)?|(?:r#)?[\p{XID_Start}_]\p{XID_Continue}*/duy;
   body.lastIndex = cursor.lastIndex;
   const match = body.exec(source);
   if (match !== null) cursor.lastIndex = (match.indices as [[number, number]])[0][1];
 }
 
-function skipComment(source: string, cursor: Cursor, text: string, docComments: string[]): void {
+function skipComment(source: string, cursor: Cursor, text: string, lexed: LexedSource): void {
   const start = cursor.lastIndex - text.length;
+  const tokenIndex = lexed.tokens.length;
   if (text === "/*") {
     skipBlockComment(source, cursor);
     const comment = source.slice(start, cursor.lastIndex);
-    if (isBlockDocComment(comment)) docComments.push(comment);
+    if (isBlockDocComment(comment)) {
+      lexed.docSpans.push({ text: blockDocText(comment), startToken: tokenIndex, endToken: tokenIndex });
+    }
   } else if (isLineDocComment(text)) {
-    docComments.push(text);
+    lexed.docSpans.push({ text: text.slice(3), startToken: tokenIndex, endToken: tokenIndex });
   }
 }
 
@@ -259,18 +302,36 @@ function consumeLiteral(source: string, cursor: Cursor, text: string): string {
 }
 
 function lexRust(source: string): LexedSource {
-  const tokens: CodeToken[] = [];
-  const docComments: string[] = [];
+  const lexed: LexedSource = { tokens: [], docSpans: [] };
   const token = /\/\*|\/\/[^\n]*|"|'|r#[\p{XID_Start}_]\p{XID_Continue}*|[bc]?r#*"|\p{XID_Continue}+|\S/gu;
   for (let match = token.exec(source); match !== null; match = token.exec(source)) {
     const text = match[0];
     if (text === "/*" || text.startsWith("//")) {
-      skipComment(source, token, text, docComments);
+      skipComment(source, token, text, lexed);
     } else {
-      tokens.push({ text: consumeLiteral(source, token, text), start: match.index, end: token.lastIndex });
+      lexed.tokens.push({ text: consumeLiteral(source, token, text), start: match.index, end: token.lastIndex });
     }
   }
-  return { tokens, docComments };
+  return lexed;
+}
+
+function decodeQuotedBody(inner: string): string {
+  return inner.replace(
+    /\\(?:\r?\n[ \t\r\n]*|x([0-9a-fA-F]{2})|u\{([0-9a-fA-F_]+)\}|([nrt0\\"']))/gu,
+    (_match, hex?: string, unicode?: string, simple?: string) => {
+      if (hex !== undefined) return String.fromCharCode(Number.parseInt(hex, 16));
+      if (unicode !== undefined) {
+        const code = Number.parseInt(unicode.replaceAll("_", ""), 16);
+        return code <= 0x10ffff ? String.fromCodePoint(code) : "";
+      }
+      return simple === undefined ? "" : SIMPLE_ESCAPES[simple];
+    },
+  );
+}
+
+function decodeRustString(raw: string): string {
+  const inner = raw.slice(raw.indexOf('"') + 1, raw.lastIndexOf('"'));
+  return raw.startsWith('"') ? decodeQuotedBody(inner) : inner;
 }
 
 function sliceTokens(source: string, tokens: readonly CodeToken[], from: number, to: number): string {
@@ -289,11 +350,11 @@ function attributeEnd(tokens: readonly CodeToken[], open: number): number | unde
   return undefined;
 }
 
-function pathValuesInAttribute(scanned: Scanned, source: string, body: readonly CodeToken[]): string[] {
+function pathValuesInAttribute(ctx: ScanContext, body: readonly CodeToken[]): string[] {
   const reasons: string[] = [];
   let valueStart = -1;
   const finishValue = (end: number) => {
-    reasons.push(...readReasons(scanned, sliceTokens(source, body, valueStart, end), true));
+    reasons.push(...readReasons(ctx, sliceTokens(ctx.source, body, valueStart, end), "code"));
     valueStart = -1;
   };
   for (const [i, tok] of body.entries()) {
@@ -307,28 +368,90 @@ function pathValuesInAttribute(scanned: Scanned, source: string, body: readonly 
   return reasons;
 }
 
-function isPathAttribute(tokens: readonly CodeToken[], head: number): boolean {
-  const name = unraw(tokenText(tokens, head));
-  const next = tokenText(tokens, head + 1);
-  return (name === "path" && next === "=") || (name === "cfg_attr" && next === "(");
+function recordDocValue(
+  ctx: ScanContext,
+  body: readonly CodeToken[],
+  bounds: DocValueBounds,
+  result: AttributeScan,
+): void {
+  const { attrStart, head, close, valueStart, valueEnd } = bounds;
+  if (valueEnd - valueStart === 1 && body[valueStart].text === '"') {
+    const tok = body[valueStart];
+    result.docSpans.push({
+      text: decodeRustString(ctx.source.slice(tok.start, tok.end)),
+      startToken: attrStart,
+      endToken: close + 1,
+    });
+  } else if (unraw(tokenText(body, valueStart)) === "include_str") {
+    result.docIncludeIndices.add(head + valueStart);
+  } else {
+    result.reasons.push(
+      `${ctx.file} computes doc from ${sliceTokens(ctx.source, body, valueStart, valueEnd)}, which this scan does not read`,
+    );
+  }
 }
 
-function pathAttributeReasons(scanned: Scanned, source: string, tokens: readonly CodeToken[]): string[] {
-  const reasons: string[] = [];
+function scanDocValues(ctx: ScanContext, body: readonly CodeToken[], bounds: AttrBounds, result: AttributeScan): void {
+  let valueStart = -1;
+  let depth = 0;
+  const finishValue = (end: number) => {
+    recordDocValue(ctx, body, { ...bounds, valueStart, valueEnd: end }, result);
+    valueStart = -1;
+  };
+  for (const [i, tok] of body.entries()) {
+    if (valueStart === -1) {
+      if (unraw(tok.text) === "doc" && tokenText(body, i + 1) === "=") valueStart = i + 2;
+      continue;
+    }
+    if (OPEN_DELIMITERS.has(tok.text)) depth += 1;
+    else if (depth === 0 && ATTRIBUTE_VALUE_DELIMITERS.has(tok.text)) finishValue(i);
+    else if (CLOSE_DELIMITERS.has(tok.text)) depth -= 1;
+  }
+  if (valueStart !== -1) finishValue(body.length);
+}
+
+function classifyAttr(name: string, next: string | undefined): AttrKind | undefined {
+  const raw = unraw(name);
+  if (raw === "path" && next === "=") return "path";
+  if (raw === "doc" && next === "=") return "doc";
+  if (raw === "cfg_attr" && next === "(") return "cfg_attr";
+  return undefined;
+}
+
+function attrAt(
+  tokens: readonly CodeToken[],
+  hashIndex: number,
+): { open: number; head: number; kind: AttrKind } | undefined {
+  if (tokens[hashIndex].text !== "#") return undefined;
+  const open = tokenText(tokens, hashIndex + 1) === "!" ? hashIndex + 2 : hashIndex + 1;
+  if (tokenText(tokens, open) !== "[") return undefined;
+  const head = open + 1;
+  const kind = classifyAttr(tokenText(tokens, head), tokenText(tokens, head + 1));
+  return kind === undefined ? undefined : { open, head, kind };
+}
+
+function scanAttributes(ctx: ScanContext): AttributeScan {
+  const result: AttributeScan = { reasons: [], docSpans: [], docIncludeIndices: new Set() };
+  const { tokens } = ctx;
   for (let i = 0; i < tokens.length; i += 1) {
-    if (tokens[i].text !== "#") continue;
-    const open = tokenText(tokens, i + 1) === "!" ? i + 2 : i + 1;
-    const head = open + 1;
-    if (tokenText(tokens, open) !== "[" || !isPathAttribute(tokens, head)) continue;
-    const close = attributeEnd(tokens, open);
+    const attr = attrAt(tokens, i);
+    if (attr === undefined) continue;
+    const close = attributeEnd(tokens, attr.open);
     if (close === undefined) {
-      reasons.push(`${scanned.file} has an unclosed path attribute that this scan cannot read`);
+      const label = attr.kind === "doc" ? "doc" : "path";
+      result.reasons.push(`${ctx.file} has an unclosed ${label} attribute that this scan cannot read`);
       break;
     }
-    reasons.push(...pathValuesInAttribute(scanned, source, tokens.slice(head, close)));
+    const body = tokens.slice(attr.head, close);
+    if (attr.kind !== "doc") {
+      result.reasons.push(...pathValuesInAttribute(ctx, body));
+    }
+    if (attr.kind !== "path") {
+      scanDocValues(ctx, body, { attrStart: i, head: attr.head, close }, result);
+    }
     i = close;
   }
-  return reasons;
+  return result;
 }
 
 function includeCallEnd(tokens: readonly CodeToken[], from: number): number | undefined {
@@ -338,7 +461,13 @@ function includeCallEnd(tokens: readonly CodeToken[], from: number): number | un
   return undefined;
 }
 
-function includeMacroReasons(scanned: Scanned, source: string, tokens: readonly CodeToken[]): string[] {
+function includeKind(isCode: boolean, asDoc: boolean): ReadKind {
+  if (asDoc) return "doc";
+  return isCode ? "code" : "data";
+}
+
+function includeMacroReasons(ctx: ScanContext, docIncludeIndices: ReadonlySet<number>): string[] {
+  const { source, tokens } = ctx;
   const reasons: string[] = [];
   for (let i = 0; i < tokens.length; i += 1) {
     const name = unraw(tokens[i].text);
@@ -348,28 +477,128 @@ function includeMacroReasons(scanned: Scanned, source: string, tokens: readonly 
     if (isCode && !hasBang) continue;
     const open = i + 2;
     if (!hasBang || !OPEN_DELIMITERS.has(tokenText(tokens, open))) {
-      reasons.push(`${scanned.file} names ${name} outside an include call this scan can read`);
+      reasons.push(`${ctx.file} names ${name} outside an include call this scan can read`);
       continue;
     }
     const argStart = open + 1;
     const close = includeCallEnd(tokens, argStart);
     if (close === undefined) {
-      reasons.push(`${scanned.file} names ${name} outside an include call this scan can read`);
+      reasons.push(`${ctx.file} names ${name} outside an include call this scan can read`);
       break;
     }
-    reasons.push(...readReasons(scanned, sliceTokens(source, tokens, argStart, close), isCode));
+    reasons.push(
+      ...readReasons(ctx, sliceTokens(source, tokens, argStart, close), includeKind(isCode, docIncludeIndices.has(i))),
+    );
     i = close;
   }
   return reasons;
 }
 
-function docCommentReasons(file: string, docComments: readonly string[]): string[] {
-  const reasons: string[] = [];
-  for (const comment of docComments) {
-    const mention = /\b(?:r#)?(include_(?:str|bytes)\b|include(?=\s*[!/]))/gu;
-    for (let match = mention.exec(comment); match !== null; match = mention.exec(comment)) {
-      reasons.push(`${file} names ${match[1]} outside an include call this scan can read`);
+function mergeDocBlocks(spans: readonly DocSpan[]): string[] {
+  if (spans.length === 0) return [];
+  const ordered = [...spans].sort((left, right) => left.startToken - right.startToken);
+  const blocks: string[] = [];
+  let parts: string[] = [ordered[0].text];
+  let prevEnd = ordered[0].endToken;
+  for (const span of ordered.slice(1)) {
+    if (span.startToken <= prevEnd) {
+      parts.push(span.text);
+    } else {
+      blocks.push(parts.join("\n"));
+      parts = [span.text];
     }
+    prevEnd = span.endToken;
+  }
+  blocks.push(parts.join("\n"));
+  return blocks;
+}
+
+function lexDoc(source: string, skipComments: boolean): string[] {
+  const tokens: string[] = [];
+  const token = skipComments
+    ? /\/\*|\/\/[^\n]*|r#[\p{XID_Start}_]\p{XID_Continue}*|\p{XID_Continue}+|\S/gu
+    : /r#[\p{XID_Start}_]\p{XID_Continue}*|\p{XID_Continue}+|\S/gu;
+  for (let match = token.exec(source); match !== null; match = token.exec(source)) {
+    const text = match[0];
+    if (text === "/*") skipBlockComment(source, token);
+    else if (!text.startsWith("//")) tokens.push(text);
+  }
+  return tokens;
+}
+
+function stepDocUse(state: UseScanState, tok: string): boolean {
+  if (state.bracketDepth > 0) {
+    if (tok === "[") state.bracketDepth += 1;
+    else if (tok === "]") state.bracketDepth -= 1;
+    return false;
+  }
+  if (tok === "use") {
+    state.mode = "ready";
+    return false;
+  }
+  if (state.mode === "idle") return false;
+  if (tok === "[") {
+    state.bracketDepth = 1;
+  } else if (USE_CONTINUATION.has(tok)) {
+    state.mode = "ready";
+  } else if (state.mode === "ready" && /^(?:r#)?[\p{XID_Start}_]/u.test(tok)) {
+    if (unraw(tok) === "include") return true;
+    state.mode = "ident";
+  } else {
+    state.mode = "idle";
+  }
+  return false;
+}
+
+function hasDocIncludeImport(tokens: readonly string[]): boolean {
+  const state: UseScanState = { mode: "idle", bracketDepth: 0 };
+  return tokens.some((tok) => stepDocUse(state, tok));
+}
+
+function docAttrAt(tokens: readonly string[], hashIndex: number): AttrKind | undefined {
+  const open = tokens[hashIndex + 1] === "!" ? hashIndex + 2 : hashIndex + 1;
+  if (tokens[open] !== "[") return undefined;
+  return classifyAttr(tokens[open + 1] ?? "", tokens[open + 2]);
+}
+
+function isDocIncludeMention(name: string, next: string | undefined): boolean {
+  return name === "include_str" || name === "include_bytes" || (name === "include" && next === "!");
+}
+
+function docTokenReasons(file: string, tokens: readonly string[], reasons: Set<string>): void {
+  const pathReason = `${file} names a path attribute in documentation that this scan does not read`;
+  let sawCfgAttr = false;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    const name = unraw(tok);
+    if (isDocIncludeMention(name, tokens[i + 1])) {
+      reasons.add(`${file} names ${name} outside an include call this scan can read`);
+    } else if (tok === "#") {
+      const kind = docAttrAt(tokens, i);
+      if (kind === "path") reasons.add(pathReason);
+      else if (kind === "cfg_attr") sawCfgAttr = true;
+    } else if (sawCfgAttr && name === "path" && tokens[i + 1] === "=") {
+      reasons.add(pathReason);
+    }
+  }
+  if (hasDocIncludeImport(tokens)) {
+    reasons.add(`${file} imports include with a use declaration, which can rename it beyond this textual scan`);
+  }
+}
+
+function docBlockReasons(file: string, docBlocks: readonly string[]): string[] {
+  const reasons: string[] = [];
+  for (const block of docBlocks) {
+    const cleaned = block.replace(/^[ \t]*#(?:[ \t]|(?=\r?$))/gmu, "");
+    const blockReasons = new Set<string>();
+    docTokenReasons(
+      file,
+      lexRust(cleaned).tokens.map((tok) => tok.text),
+      blockReasons,
+    );
+    docTokenReasons(file, lexDoc(cleaned, true), blockReasons);
+    docTokenReasons(file, lexDoc(cleaned, false), blockReasons);
+    reasons.push(...blockReasons);
   }
   return reasons;
 }
@@ -388,11 +617,14 @@ function hasIncludeImport(tokens: readonly CodeToken[]): boolean {
 }
 
 function hiddenInputs(scanned: Scanned, source: string): string[] {
-  const { tokens, docComments } = lexRust(source);
+  const { tokens, docSpans } = lexRust(source);
+  const ctx: ScanContext = { ...scanned, source, tokens };
+  const attrs = scanAttributes(ctx);
+  const docBlocks = mergeDocBlocks([...docSpans, ...attrs.docSpans]);
   const reasons = [
-    ...includeMacroReasons(scanned, source, tokens),
-    ...docCommentReasons(scanned.file, docComments),
-    ...pathAttributeReasons(scanned, source, tokens),
+    ...includeMacroReasons(ctx, attrs.docIncludeIndices),
+    ...docBlockReasons(scanned.file, docBlocks),
+    ...attrs.reasons,
   ];
   if (hasIncludeImport(tokens)) {
     reasons.push(
