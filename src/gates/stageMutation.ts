@@ -258,7 +258,20 @@ function validatePolicyInputIncludes(path: string, text: string, policies: reado
   return undefined;
 }
 
-const PERF_ONLY_POLICY_PATHS: readonly string[] = [".superman/ci/bootstrap.json", "stryker.config.json"];
+const PERF_ONLY_POLICY_FIELDS: Readonly<
+  Record<string, { keys: readonly string[]; pattern: RegExp; canonical: number }>
+> = {
+  ".superman/ci/bootstrap.json": {
+    keys: ["quality", "mutation", "concurrency"],
+    pattern: /("concurrency"\s*:\s*)(\d+)/gu,
+    canonical: 4,
+  },
+  "stryker.config.json": {
+    keys: ["timeoutFactor"],
+    pattern: /("timeoutFactor"\s*:\s*)(\d+(?:\.\d+)?)/gu,
+    canonical: 2,
+  },
+};
 
 function nestedPolicyValue(doc: unknown, keys: readonly string[]): unknown {
   let cursor: unknown = doc;
@@ -270,27 +283,15 @@ function nestedPolicyValue(doc: unknown, keys: readonly string[]): unknown {
   return cursor;
 }
 
-export function normalizedPolicyText(path: string, text: string, baseText: string | undefined): string {
-  const perfFields: Record<string, { keys: readonly string[]; pattern: RegExp }> = {
-    ".superman/ci/bootstrap.json": {
-      keys: ["quality", "mutation", "concurrency"],
-      pattern: /("concurrency"\s*:\s*)(\d+)/gu,
-    },
-    "stryker.config.json": {
-      keys: ["timeoutFactor"],
-      pattern: /("timeoutFactor"\s*:\s*)(\d+(?:\.\d+)?)/gu,
-    },
-  };
-  const field = perfFields[path];
+export function normalizedPolicyText(path: string, text: string, _baseText?: string): string {
+  const field = PERF_ONLY_POLICY_FIELDS[path];
   if (field === undefined) return text;
-  const baseValue = nestedPolicyValue(parseStrictJsonObject(baseText), field.keys);
-  if (typeof baseValue !== "number") return text;
   const candidateValue = nestedPolicyValue(parseStrictJsonObject(text), field.keys);
   const matches = [...text.matchAll(field.pattern)];
   if (matches.length !== 1) return text;
   const matched = matches[0] as RegExpMatchArray;
   if (Number(matched[2]) !== candidateValue) return text;
-  return text.replace(field.pattern, (_match, prefix: string) => `${prefix}${baseValue}`);
+  return text.replace(field.pattern, (_match, prefix: string) => `${prefix}${field.canonical}`);
 }
 
 /** Computes the canonical `superman.bootstrap-quality/3` qualityInputsHash matching `.superman/deno-bootstrap/quality.ts`. */
@@ -344,8 +345,7 @@ async function computeCanonicalQualityInputsHash(
       };
     }
     const mode = st?.isFile() && (st.mode & 0o111) !== 0 ? "100755" : "100644";
-    const baseText = PERF_ONLY_POLICY_PATHS.includes(path) ? await params.readGitBlob(params.baseSha, path) : undefined;
-    const bytes = Buffer.from(normalizedPolicyText(path, text, baseText), "utf8");
+    const bytes = Buffer.from(normalizedPolicyText(path, text), "utf8");
     const oid = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
     identities.push([path, `${mode} blob ${oid}\t${path}\0`]);
   }
