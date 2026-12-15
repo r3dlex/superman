@@ -1,17 +1,17 @@
 # superman
 
-superman separates human approval, automated checks and their evidence for agent-authored changes. These terms distinguish planning authority, implementation work and performance optimizations.
+superman separates approval, automated checks and their evidence for agent-authored changes. These terms distinguish planning authority, implementation work and performance optimizations.
 
 ## Language
 
 ### People and identities
 
 **Approver**:
-A designated account authorized to review, approve the exact proposed head and merge agent-authored PRs. Human by default; the review identity (below) may also be one, by operator decision.
+A designated account authorized to review, approve the exact proposed head and merge agent-authored PRs. Human by default; the review identity (below) is one, by operator decision.
 _Avoid_: owner, human-in-the-loop account
 
 **Review identity**:
-A separately held GitHub account whose token agents use for the review loop: approve, request changes and comment on PRs the agent identity authored. Whether its approvals satisfy the merge gate is an operator decision recorded in the spec (§9.3).
+An approver account, distinct from the agent identity, whose credentials agents hold.
 _Avoid_: bot account (ambiguous with the agent identity), reviewer bot
 
 **Agent identity**:
@@ -55,12 +55,20 @@ _Avoid_: companion hack, side PR
 ### Gates and evidence
 
 **Gate 1**:
-André's review and merge of a spec-kind PR.
+An approver's review and merge of a spec-kind PR.
 _Avoid_: spec approval meeting, sign-off
 
 **Gate 2**:
-André's review, approval on the exact head, and merge of a ticket PR after its applicable admission evidence passes.
+An approver's review, approval on the exact head, and merge of a ticket PR after its applicable admission evidence passes.
 _Avoid_: final review, release gate
+
+**Agent-merge conditions**:
+The conditions, numbered in the spec, that must all hold on a PR before an agent merges it as the review identity. Rules on which identity may take which act are not among them.
+_Avoid_: auto-merge conditions, merge rules
+
+**Authoring context**:
+The model conversation that wrote a change, together with any fork of it. A context that reviews the change is given the diff, the decisions and standards it is judged by, the earlier findings and the answer to each; it is not given the argument for the change, or the authoring conversation.
+_Avoid_: author (the PR's author is the agent identity), same session (a session can start fresh subagents that did not author the change)
 
 **Gate (G1–G13)**:
 One deterministic acceptance check within the delivery workflow, with a pass, fail or not-applicable outcome.
@@ -193,7 +201,7 @@ A notice that a page's declared freshness window has elapsed, requiring source r
 _Avoid_: automatic truth assessment, automatic merge block
 
 **Wiki maintenance PR**:
-A knowledge-only change proposal subject to human review and the same wiki-validity checks as other changes.
+A knowledge-only change proposal subject to an approver's review and the same wiki-validity checks as other changes.
 _Avoid_: automatic cleanup merge, policy repair
 
 **Context graph**:

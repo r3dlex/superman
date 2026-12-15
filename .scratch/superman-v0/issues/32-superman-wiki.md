@@ -10,7 +10,7 @@
 
 **Kind:** knowledge
 
-**Protected-path follow-up:** None. Existing vault policy/G12/skills/nightly/context adoption must already be merged/verified. This ticket may change only regular wiki/candidate content and its own Status; no code/tests, raw, policy, config, ratchet or skill-lock edits. G9 is `n/a (knowledge-only ticket)`, not waived behavior replay. G12/privacy/human approval remain mandatory.
+**Protected-path follow-up:** None. Existing vault policy/G12/skills/nightly/context adoption must already be merged/verified. This ticket may change only regular wiki/candidate content and its own Status; no code/tests, raw, policy, config, ratchet or skill-lock edits. G9 is `n/a (knowledge-only ticket)`, not waived behavior replay. G12/privacy/an approver's approval **(2026-12-09, 2026-12-14: André's or the review identity's, spec §9.3)** remain mandatory.
 
 - [ ] One real ticket PR demonstrates candidate→wiki promotion, provenance, complete index, real PR-keyed log and removal of promoted candidates; no invented dates/merge SHAs, personal data or secrets.
 - [ ] Run the already-implemented G12 process checks against this PR's actual knowledge tree; do not invent parser fixes/tests or claim its content changes prove red–green code behavior. The approved base says Kind: knowledge and any non-content edit is rejected.

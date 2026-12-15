@@ -4,9 +4,9 @@
 
 **Why this ticket is sequenced after the spec PR:** G4 forbids `spec/*` branches from modifying `src/**` or `test/**` and forbids `ticket/*` branches from touching protected paths, while the pin cross-checks (`templates.test` template-versus-lock, `gate.denoParity`, `release.compile` manifest-versus-probe) span both kinds. The spec PR therefore lands the protected pins, `.superman/**` suites and the ratchet refresh first; this `Kind: refactor` brought ticket then moves the product templates and their oracles with no behavior change, keeping the suite green at its commit. Spec: `.scratch/tool-pins-2026-12/spec.md` decisions 1-3.
 
-**Blocked by:** spec/tool-pins-2026-12 (PR #91)
+**Blocked by:** spec/tool-pins-2026-12
 
-**Status:** open
+**Status:** resolved
 
 **Kind:** refactor
 
