@@ -52,6 +52,18 @@ _Avoid_: feature PR, implementation PR
 A spec-kind PR that activates protected settings or adoption artifacts after their ticket implementation has merged.
 _Avoid_: companion hack, side PR
 
+**Burn-down ticket**:
+A refactor ticket that removes the prose comments of one area, once that area's harvest PR has given each one's meaning a home, and leaves behavior unchanged.
+_Avoid_: cleanup ticket, comment-removal ticket
+
+**Harvest PR**:
+The spec-kind PR that, before an area's burn-down tickets start, adds the glossary terms, why ADRs and workaround ADRs that the area's prose comments call for, and the area's harvest record.
+_Avoid_: preparation PR, prep PR
+
+**Harvest record**:
+The list a harvest PR writes of every prose comment in its area, each named by file and line at one measured commit, with where its meaning goes or that it only restated the code.
+_Avoid_: comment inventory, harvest list
+
 ### Gates and evidence
 
 **Gate 1**:
