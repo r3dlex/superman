@@ -49,8 +49,8 @@ jobs:
     # keeping a seventy-five-minute PR ceiling (decision 62) for whole-scope
     # pull-request work or contended runners; the cap is a ceiling, not a gate
     # budget, and an ordinary PR finishes in about ten. The nightly, scheduled
-    # or dispatched, is the uncached full run and gets 150 minutes (decision 68).
-    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 150 || 75 }}
+    # or dispatched, is the uncached corpus run with a 60-minute deadline (D19).
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 60 || 75 }}
     strategy:
       fail-fast: false
       matrix:

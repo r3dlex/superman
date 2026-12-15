@@ -4,7 +4,7 @@
 
 **Blocked by:** 54
 
-**Status:** blocked
+**Status:** resolved
 
 **Kind:** knowledge
 
