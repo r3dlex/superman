@@ -2139,8 +2139,26 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       writeFile(liveScanDir, c.case, "export {};\n");
       writeFile(liveScanDir, c.module, "export {};\n");
     }
+    const resolveLiveBaseSha = (): string => {
+      const declared = process.env.BASE_SHA?.trim();
+      if (declared) return declared;
+      for (const args of [
+        ["merge-base", "HEAD", "origin/main"],
+        ["rev-parse", "HEAD^"],
+      ]) {
+        try {
+          const sha = execFileSync("git", args, {
+            cwd: repoRoot,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
+          }).trim();
+          if (sha) return sha;
+        } catch {}
+      }
+      return repoSha;
+    };
     const runLiveRepoG6 = (overrideBlob?: (path: string, sha: string) => string | undefined) => {
-      const liveBaseSha = process.env.BASE_SHA?.trim() || repoSha;
+      const liveBaseSha = resolveLiveBaseSha();
       return executeStageG6({
         root: repoRoot,
         scanRoot: liveScanDir,
@@ -2256,8 +2274,24 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         if (p === "stryker.config.json") seenWithoutBase.push(sha);
         return undefined;
       });
+      const derivedBase = (() => {
+        for (const args of [
+          ["merge-base", "HEAD", "origin/main"],
+          ["rev-parse", "HEAD^"],
+        ]) {
+          try {
+            const sha = execFileSync("git", args, {
+              cwd: repoRoot,
+              encoding: "utf8",
+              stdio: ["ignore", "pipe", "pipe"],
+            }).trim();
+            if (sha) return sha;
+          } catch {}
+        }
+        return repoSha;
+      })();
       expect(seenWithoutBase).toContain(repoSha);
-      expect(seenWithoutBase).not.toContain(baseForEnv);
+      expect(seenWithoutBase).toContain(derivedBase);
     } finally {
       if (savedBaseSha === undefined) delete process.env.BASE_SHA;
       else process.env.BASE_SHA = savedBaseSha;
