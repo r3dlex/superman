@@ -13,7 +13,7 @@
 - [ ] Neither test title names SUP-011 or the Archgate rule; each states subject, condition and outcome (story 28).
 - [ ] The helper and the fixture file are named by what the fixture holds, not by the rule it was first written for (story 29), and the test that reads the fixture checks what it checked before.
 - [ ] `grep -rnE "sup011|SUP-011 fixture|Archgate rule's tests|shape the Archgate rule reads" test/` prints nothing.
-- [ ] Behavior is unchanged: G9's refactor replay passes the full suite at every commit, G6 passes or is `n/a`, and no behavior a test checks is dropped. Code review checks that no test case is deleted and no assertion is removed or loosened.
+- [ ] Behavior is unchanged: G9's refactor replay passes the full suite at every commit, G6 passes or is `n/a`, and no behavior a test checks is dropped. Code review checks that no assertion is removed or loosened, and that a case split into one case per scenario keeps every assertion of the case it replaces.
 - [ ] Every file the PR changes measures at most as many prose comments on the head as on the base.
 
 Start with the fixture and its helper, renamed together in one commit.
