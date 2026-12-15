@@ -1,97 +1,116 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterAll, describe, expect, test } from "vitest";
 import { executeStageG6, normalizedPolicyText } from "../src/gates/stageMutation.ts";
 import { responderHost } from "./support/execHost.ts";
 
 const BOOTSTRAP_PATH = ".superman/ci/bootstrap.json";
 const STRYKER_PATH = "stryker.config.json";
 const FIXED_NOW = () => new Date("2026-12-15T06:00:00.000Z");
+const TEMP_DIRS: string[] = [];
 
-const REPO_ROOT = execFileSync("git", ["rev-parse", "--show-toplevel"], {
-  encoding: "utf8",
-  stdio: ["ignore", "pipe", "pipe"],
-}).trim();
+afterAll(() => {
+  for (const dir of TEMP_DIRS.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
-const HEAD_SHA = execFileSync("git", ["rev-parse", "HEAD"], {
-  cwd: REPO_ROOT,
-  encoding: "utf8",
-  stdio: ["ignore", "pipe", "pipe"],
-}).trim();
-
-const TRACKED_FILES = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", "HEAD"], {
-  cwd: REPO_ROOT,
-  encoding: "utf8",
-  stdio: ["ignore", "pipe", "pipe"],
-})
-  .split("\0")
-  .filter(Boolean);
-
-const BOOTSTRAP_POLICY = JSON.parse(readFileSync(join(REPO_ROOT, BOOTSTRAP_PATH), "utf8")) as {
-  tools: Record<string, string>;
-  policyInputs: string[];
-  quality: {
-    duplication: { corpus: string };
-    mutation: {
-      scope: string[];
-      pullRequestScope?: string[];
-      pullRequestSelection?: "changed-hunks" | "risk-affected";
-      budget?: number;
-      concurrency?: number;
-      critical: { id: string; module: string; case: string; runner: "vitest" | "node-test" }[];
-    };
-  };
-};
-
-const { host: REPO_HOST } = responderHost(
-  [
-    [
-      ({ args }) => args.includes("vitest"),
-      ({ args }) => {
-        const outIdx = args.indexOf("--outputFile");
-        if (outIdx >= 0) {
-          writeFileSync(
-            args[outIdx + 1],
-            JSON.stringify({
-              success: true,
-              numTotalTests: 1,
-              numPassedTests: 1,
-              numFailedTests: 0,
-              numPendingTests: 0,
-            }),
-          );
-        }
-        return { stdout: "" };
-      },
-    ],
-  ],
-  REPO_ROOT,
-);
+function writeFixtureFile(root: string, rel: string, content: string): void {
+  const full = join(root, rel);
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, content, "utf8");
+}
 
 function runIdentityCheck(overrideBlob?: (path: string) => string | undefined) {
+  const repoRoot = process.env.SUPERMAN_REPO_ROOT?.trim() || process.cwd();
+  const headSha = execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+  const trackedFiles = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", "HEAD"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  })
+    .split("\0")
+    .filter(Boolean);
+  const bootstrapPolicy = JSON.parse(readFileSync(join(repoRoot, BOOTSTRAP_PATH), "utf8")) as {
+    tools: Record<string, string>;
+    policyInputs: string[];
+    quality: {
+      duplication: { corpus: string };
+      mutation: {
+        scope: string[];
+        pullRequestScope?: string[];
+        pullRequestSelection?: "changed-hunks" | "risk-affected";
+        budget?: number;
+        concurrency?: number;
+        critical: { id: string; module: string; case: string; runner: "vitest" | "node-test" }[];
+      };
+    };
+  };
+  const scanDir = mkdtempSync(join(tmpdir(), "superman-quality-identity-"));
+  TEMP_DIRS.push(scanDir);
+  writeFixtureFile(
+    scanDir,
+    STRYKER_PATH,
+    execFileSync("git", ["show", `${headSha}:${STRYKER_PATH}`], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
+  );
+  for (const criticalCase of bootstrapPolicy.quality.mutation.critical) {
+    writeFixtureFile(scanDir, criticalCase.case, "export {};\n");
+    writeFixtureFile(scanDir, criticalCase.module, "export {};\n");
+  }
+  const { host } = responderHost(
+    [
+      [
+        ({ args }) => args.includes("vitest"),
+        ({ args }) => {
+          const outIdx = args.indexOf("--outputFile");
+          if (outIdx >= 0) {
+            writeFileSync(
+              args[outIdx + 1],
+              JSON.stringify({
+                success: true,
+                numTotalTests: 1,
+                numPassedTests: 1,
+                numFailedTests: 0,
+                numPendingTests: 0,
+              }),
+            );
+          }
+          return { stdout: "" };
+        },
+      ],
+    ],
+    repoRoot,
+  );
   return executeStageG6({
     stage: "ci",
-    root: REPO_ROOT,
-    scanRoot: REPO_ROOT,
+    root: repoRoot,
+    scanRoot: scanDir,
     leg: "linux-x64",
     branch: "ticket/superman-v0-68",
-    baseSha: HEAD_SHA,
-    headSha: HEAD_SHA,
-    testedMergeSha: HEAD_SHA,
-    evaluatedSha: HEAD_SHA,
-    baseFiles: TRACKED_FILES,
-    candidateFiles: TRACKED_FILES,
+    baseSha: headSha,
+    headSha,
+    testedMergeSha: headSha,
+    evaluatedSha: headSha,
+    baseFiles: trackedFiles,
+    candidateFiles: trackedFiles,
     changedFiles: [],
-    policyInputs: BOOTSTRAP_POLICY.policyInputs,
+    policyInputs: bootstrapPolicy.policyInputs,
     hasDeclaredPolicyInputs: true,
-    duplicationCorpus: BOOTSTRAP_POLICY.quality.duplication.corpus,
-    tools: BOOTSTRAP_POLICY.tools,
-    mutationPolicy: BOOTSTRAP_POLICY.quality.mutation,
+    duplicationCorpus: bootstrapPolicy.quality.duplication.corpus,
+    tools: bootstrapPolicy.tools,
+    mutationPolicy: bootstrapPolicy.quality.mutation,
     gateDeclarations: [
       { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "no changed product mutation scope" },
     ],
-    host: REPO_HOST,
+    host,
     env: {},
     now: FIXED_NOW,
     readGitBlob: async (sha, path) => {
@@ -99,7 +118,7 @@ function runIdentityCheck(overrideBlob?: (path: string) => string | undefined) {
       if (overridden !== undefined) return overridden;
       try {
         return execFileSync("git", ["show", `${sha}:${path}`], {
-          cwd: REPO_ROOT,
+          cwd: repoRoot,
           encoding: "utf8",
           stdio: ["ignore", "pipe", "pipe"],
         });
@@ -158,7 +177,8 @@ describe("quality measurement identity throughput knob canonicalization", () => 
   test("executeStageG6 refuses a non-throughput mutation budget change with qualityInputsHash mismatch", async () => {
     const outcome = await runIdentityCheck((path) => {
       if (path !== BOOTSTRAP_PATH) return undefined;
-      return readFileSync(join(REPO_ROOT, path), "utf8").replace(/("budget"\s*:\s*)\d+/u, "$141");
+      const repoRoot = process.env.SUPERMAN_REPO_ROOT?.trim() || process.cwd();
+      return readFileSync(join(repoRoot, path), "utf8").replace(/("budget"\s*:\s*)\d+/u, "$141");
     });
     expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(outcome.result.reason).toContain("qualityInputsHash mismatch");
