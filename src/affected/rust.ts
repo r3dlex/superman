@@ -35,6 +35,7 @@ type Crate = {
 
 type CargoGraph = ResolvedGraph & {
   crates: Crate[];
+  manifests: ReadonlySet<string>;
   dependents: Map<string, string[]>;
   triggers: ProviderForceFullTrigger[];
 };
@@ -106,23 +107,30 @@ function pushDependent(dependents: Map<string, string[]>, target: string, from: 
 
 const longestManifestDirFirst = (left: Crate, right: Crate): number => right.dir.length - left.dir.length;
 
+function isOutsideWorkspace(path: string): boolean {
+  return path === ".." || path.startsWith("../");
+}
+
 function parseCargoGraph(stdout: string): CargoGraph {
   const metadata = JSON.parse(stdout) as CargoMetadata;
   if (!metadata.resolve) throw new Error("cargo metadata reported no resolve graph");
   const packages = new Map(metadata.packages.map((pkg) => [pkg.id, pkg]));
   const isMember = (pkg: CargoPackage) => metadata.workspace_members.includes(pkg.id);
-  const crates = metadata.packages.map((pkg) => {
-    const dir = posix.relative(metadata.workspace_root, posix.dirname(pkg.manifest_path));
-    return {
-      id: pkg.id,
-      name: pkg.name,
-      spec: specOf(pkg),
-      dir,
-      member: isMember(pkg),
-      local: pkg.source === null,
-      files: [],
-    };
-  });
+  const manifests = new Set(metadata.packages.map((pkg) => posix.relative(metadata.workspace_root, pkg.manifest_path)));
+  const crates = metadata.packages
+    .map((pkg) => {
+      const dir = posix.relative(metadata.workspace_root, posix.dirname(pkg.manifest_path));
+      return {
+        id: pkg.id,
+        name: pkg.name,
+        spec: specOf(pkg),
+        dir,
+        member: isMember(pkg),
+        local: pkg.source === null,
+        files: [],
+      };
+    })
+    .filter((crate) => !isOutsideWorkspace(crate.dir));
   const dependents = new Map<string, string[]>();
   for (const node of metadata.resolve.nodes) {
     for (const dep of node.deps) pushDependent(dependents, dep.pkg, node.id);
@@ -130,6 +138,7 @@ function parseCargoGraph(stdout: string): CargoGraph {
   crates.sort(longestManifestDirFirst);
   return {
     crates,
+    manifests,
     packages,
     nodes: new Map(metadata.resolve.nodes.map((node) => [node.id, node])),
     dependents,
@@ -143,13 +152,16 @@ function parseCargoGraph(stdout: string): CargoGraph {
 }
 
 function ownerOf(path: string, crates: readonly Crate[]): Crate | undefined {
-  if (path === ".." || path.startsWith("../")) return undefined;
-  return crates.find((crate) => crate.dir === "" || path.startsWith(`${crate.dir}/`));
+  if (isOutsideWorkspace(path)) return undefined;
+  return crates.find((crate) => crate.dir === "" || path === crate.dir || path.startsWith(`${crate.dir}/`));
 }
 
 const PLAIN_LITERAL = /^"([^"\\]*)"$/u;
+const RAW_STRING_PREFIXES = new Set(["r", "br", "cr"]);
 
 type Scanned = { file: string; owner: Crate; crates: readonly Crate[] };
+type Cursor = { lastIndex: number };
+type CodeToken = { text: string; start: number; end: number };
 
 function readReasons({ file, owner, crates }: Scanned, argument: string, code: boolean): string[] {
   const arg = argument.trim();
@@ -161,80 +173,167 @@ function readReasons({ file, owner, crates }: Scanned, argument: string, code: b
   return code && !literal.endsWith(".rs") ? [`${file} includes ${arg} as code, which this scan does not read`] : [];
 }
 
-function consumeTrivia(source: string, index: number): number {
-  const piece = /\s|\/\*[\s\S]*?\*\/|\/\/.*/uy;
-  piece.lastIndex = index;
-  let pos = index;
-  for (let match = piece.exec(source); match !== null; match = piece.exec(source)) {
-    pos += match[0].length;
-  }
-  return pos;
+function matchAt(source: string, cursor: Cursor, pattern: RegExp): string | undefined {
+  pattern.lastIndex = cursor.lastIndex;
+  const match = pattern.exec(source);
+  if (match === null) return undefined;
+  cursor.lastIndex = pattern.lastIndex;
+  return match[0];
 }
 
-function includeCallArgument(source: string, afterName: number): string | undefined {
-  const bang = consumeTrivia(source, afterName);
-  if (source[bang] !== "!") return undefined;
-  const open = consumeTrivia(source, bang + 1);
-  const opener = source[open];
-  if (opener !== "(" && opener !== "[" && opener !== "{") return undefined;
-  const tail = source.slice(open + 1);
-  const close = tail.search(/[)\]}]/u);
-  return close === -1 ? undefined : tail.slice(0, close);
-}
-
-function attributeBody(source: string, start: number): string | undefined {
-  const token = /r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\])'|\/\*[\s\S]*?\*\/|\/\/.*|\[|\]/gu;
-  token.lastIndex = start;
+function skipBlockComment(source: string, cursor: Cursor): void {
+  const marker = /\/\*|\*\//gu;
+  marker.lastIndex = cursor.lastIndex;
   let depth = 1;
-  for (let match = token.exec(source); match !== null; match = token.exec(source)) {
-    if (match[0] === "[") depth += 1;
-    else if (match[0] === "]") {
-      depth -= 1;
-      if (depth === 0) return source.slice(start, match.index);
+  for (let match = marker.exec(source); match !== null; match = marker.exec(source)) {
+    depth += match[0] === "/*" ? 1 : -1;
+    if (depth === 0) {
+      cursor.lastIndex = marker.lastIndex;
+      return;
     }
+  }
+  cursor.lastIndex = source.length;
+}
+
+function skipQuotedString(source: string, cursor: Cursor): void {
+  const token = /\\["\\]|"/gu;
+  token.lastIndex = cursor.lastIndex;
+  for (let match = token.exec(source); match !== null; match = token.exec(source)) {
+    if (match[0] === '"') {
+      cursor.lastIndex = token.lastIndex;
+      return;
+    }
+  }
+  cursor.lastIndex = source.length;
+}
+
+function skipRawString(source: string, cursor: Cursor): void {
+  const opener = /(#*)"/uy;
+  opener.lastIndex = cursor.lastIndex;
+  const match = opener.exec(source);
+  if (match === null) return;
+  const closer = new RegExp(`"${match[1]}`, "dgu");
+  closer.lastIndex = opener.lastIndex;
+  const end = closer.exec(source);
+  if (end === null) {
+    cursor.lastIndex = source.length;
+    return;
+  }
+  cursor.lastIndex = (end.indices as [[number, number]])[0][1];
+}
+
+function skipCharLiteral(source: string, cursor: Cursor): void {
+  const body = /(?:\\x[0-9a-fA-F]{2}|\\u\{[0-9a-fA-F_]+\}|\\.|[^'\\])'/duy;
+  body.lastIndex = cursor.lastIndex;
+  const match = body.exec(source);
+  if (match === null) return;
+  cursor.lastIndex = (match.indices as [[number, number]])[0][1];
+}
+
+function consumeTrivia(source: string, cursor: Cursor): void {
+  const piece = /\s|\/\/.*|\/\*/uy;
+  piece.lastIndex = cursor.lastIndex;
+  for (let match = piece.exec(source); match !== null; match = piece.exec(source)) {
+    if (match[0] === "/*") skipBlockComment(source, piece);
+    cursor.lastIndex = piece.lastIndex;
+  }
+}
+
+function nextCodeToken(source: string, from: number): CodeToken | undefined {
+  const token = /\/\*|\/\/.*|"|'|\w+|[[\];]/gu;
+  token.lastIndex = from;
+  for (let match = token.exec(source); match !== null; match = token.exec(source)) {
+    const text = match[0];
+    if (text === "/*") skipBlockComment(source, token);
+    else if (text === '"') skipQuotedString(source, token);
+    else if (text === "'") skipCharLiteral(source, token);
+    else if (RAW_STRING_PREFIXES.has(text)) skipRawString(source, token);
+    else return { text, start: match.index, end: token.lastIndex };
   }
   return undefined;
 }
 
+function includeCallArgument(source: string, cursor: Cursor): string | undefined {
+  consumeTrivia(source, cursor);
+  if (matchAt(source, cursor, /!/uy) === undefined) return undefined;
+  consumeTrivia(source, cursor);
+  if (matchAt(source, cursor, /[([{]/uy) === undefined) return undefined;
+  const start = cursor.lastIndex;
+  const closeToken = /[)\]}]/dgu;
+  closeToken.lastIndex = start;
+  const close = closeToken.exec(source);
+  if (close === null) {
+    cursor.lastIndex = source.length;
+    return undefined;
+  }
+  cursor.lastIndex = (close.indices as [[number, number]])[0][1];
+  return source.slice(start, close.index);
+}
+
+function attributeBody(source: string, start: number): { body: string | undefined; end: number } {
+  let depth = 1;
+  for (let tok = nextCodeToken(source, start); tok !== undefined; tok = nextCodeToken(source, tok.end)) {
+    if (tok.text === "[") depth += 1;
+    else if (tok.text === "]") {
+      depth -= 1;
+      if (depth === 0) return { body: source.slice(start, tok.start), end: tok.end };
+    }
+  }
+  return { body: undefined, end: source.length };
+}
+
 function pathValuesInAttribute(scanned: Scanned, body: string): string[] {
   const reasons: string[] = [];
-  for (const match of body.matchAll(/\bpath\b/gu)) {
-    const eq = consumeTrivia(body, match.index + 4);
-    if (body[eq] !== "=") continue;
-    const tail = body.slice(consumeTrivia(body, eq + 1));
-    const end = tail.search(/[,)\]}]/u);
-    reasons.push(...readReasons(scanned, end === -1 ? tail : tail.slice(0, end), true));
+  const delimiter = /[,)\]}]/gu;
+  for (let tok = nextCodeToken(body, 0); tok !== undefined; tok = nextCodeToken(body, tok.end)) {
+    if (tok.text !== "path") continue;
+    const cursor: Cursor = { lastIndex: tok.end };
+    consumeTrivia(body, cursor);
+    if (matchAt(body, cursor, /=/uy) === undefined) {
+      tok.end = cursor.lastIndex;
+      continue;
+    }
+    consumeTrivia(body, cursor);
+    const valueStart = cursor.lastIndex;
+    delimiter.lastIndex = valueStart;
+    const endMatch = delimiter.exec(body);
+    const valueEnd = endMatch === null ? body.length : endMatch.index;
+    reasons.push(...readReasons(scanned, body.slice(valueStart, valueEnd), true));
+    tok.end = valueEnd;
   }
   return reasons;
 }
 
 function pathAttributeReasons(scanned: Scanned, source: string): string[] {
   const reasons: string[] = [];
-  for (const match of source.matchAll(/#/gu)) {
-    const bracket = consumeTrivia(source, match.index + 1);
-    if (source[bracket] !== "[") continue;
-    const head = consumeTrivia(source, bracket + 1);
-    const isPath = source.startsWith("path", head) && source[consumeTrivia(source, head + 4)] === "=";
-    const isCfgAttr = source.startsWith("cfg_attr", head) && source[consumeTrivia(source, head + 8)] === "(";
-    if (!isPath && !isCfgAttr) continue;
-    const body = attributeBody(source, bracket + 1);
-    if (body === undefined) {
+  const cursor = /#/dgu;
+  for (let match = cursor.exec(source); match !== null; match = cursor.exec(source)) {
+    cursor.lastIndex = (match.indices as [[number, number]])[0][1];
+    consumeTrivia(source, cursor);
+    if (matchAt(source, cursor, /\[/uy) === undefined) continue;
+    consumeTrivia(source, cursor);
+    const head = cursor.lastIndex;
+    const kind = matchAt(source, cursor, /path|cfg_attr/uy);
+    if (kind === undefined) continue;
+    consumeTrivia(source, cursor);
+    if (source[cursor.lastIndex] !== (kind === "path" ? "=" : "(")) continue;
+    const parsed = attributeBody(source, head);
+    cursor.lastIndex = parsed.end;
+    if (parsed.body === undefined) {
       reasons.push(`${scanned.file} has an unclosed path attribute that this scan cannot read`);
-      continue;
+    } else {
+      reasons.push(...pathValuesInAttribute(scanned, parsed.body));
     }
-    reasons.push(...pathValuesInAttribute(scanned, body));
   }
   return reasons;
 }
 
 function hasIncludeImport(source: string): boolean {
-  const token = /\/\*[\s\S]*?\*\/|\/\/.*|;|\buse\b|\binclude\b/gu;
   let inUse = false;
-  for (const match of source.matchAll(token)) {
-    const text = match[0];
-    if (text === ";") inUse = false;
-    else if (text === "use") inUse = true;
-    else if (text === "include" && inUse) return true;
+  for (let tok = nextCodeToken(source, 0); tok !== undefined; tok = nextCodeToken(source, tok.end)) {
+    if (tok.text === ";") inUse = false;
+    else if (tok.text === "use") inUse = true;
+    else if (tok.text === "include" && inUse) return true;
   }
   return false;
 }
@@ -243,9 +342,9 @@ function hiddenInputs(scanned: Scanned, source: string): string[] {
   const includeMention = /\b(include_(?:str|bytes)\b|include(?=\s*[!/]))/gu;
   const { file } = scanned;
   const reasons: string[] = [];
-  for (const mention of source.matchAll(includeMention)) {
+  for (let mention = includeMention.exec(source); mention !== null; mention = includeMention.exec(source)) {
     const name = mention[1] as string;
-    const arg = includeCallArgument(source, mention.index + name.length);
+    const arg = includeCallArgument(source, includeMention);
     if (arg !== undefined) reasons.push(...readReasons(scanned, arg, name === "include"));
     else reasons.push(`${file} names ${name} outside an include call this scan can read`);
   }
@@ -324,9 +423,8 @@ function runCargo(argv: readonly string[], input: AffectedProviderInput): Promis
 
 function foreignManifestTriggers(
   candidateFiles: readonly string[],
-  crates: readonly Crate[],
+  known: ReadonlySet<string>,
 ): ProviderForceFullTrigger[] {
-  const known = new Set(crates.map((crate) => posix.join(crate.dir, "Cargo.toml")));
   return candidateFiles
     .filter((path) => posix.basename(path) === "Cargo.toml" && path !== "Cargo.toml" && !known.has(path))
     .map((file) => ({
@@ -430,7 +528,7 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
         : []),
       ...outsideMembers,
       ...graph.triggers,
-      ...foreignManifestTriggers(input.repo.candidateFiles, graph.crates),
+      ...foreignManifestTriggers(input.repo.candidateFiles, graph.manifests),
       ...(await hiddenInputTriggers(input, graph.crates)),
     ],
   };

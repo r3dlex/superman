@@ -479,6 +479,7 @@ describe("rust provider: a root package owns every path no deeper package owns (
       'pub const B: &[u8] = include_bytes!("/etc/hosts");',
       'pub const C: &str = include_str!("../README.md");',
       'pub const D: &str = include_str!("../..");',
+      'pub const E: &str = include_str!("../crates/core");',
       "",
     ].join("\n");
     const model = await affectedFor(ROOT_PACKAGE_METADATA, [{ path: "README.md", status: "M" }], {
@@ -490,6 +491,7 @@ describe("rust provider: a root package owns every path no deeper package owns (
     expect(model.forceFull?.triggers).toEqual([
       rustTrigger('src/lib.rs reads "../..", which is not a literal path inside crate app', "src/lib.rs"),
       rustTrigger('src/lib.rs reads "../../outside.txt", which is not a literal path inside crate app', "src/lib.rs"),
+      rustTrigger('src/lib.rs reads "../crates/core", which is not a literal path inside crate app', "src/lib.rs"),
       rustTrigger('src/lib.rs reads "/etc/hosts", which is not a literal path inside crate app', "src/lib.rs"),
     ]);
   });
@@ -616,6 +618,60 @@ describe("rust provider: a target whose source lies outside its package (AC 3, A
         "crates/cli/src/main.inc",
       ),
     ]);
+  });
+
+  test("a workspace member whose manifest lies outside the workspace root forces full and is excluded from in-repo crate ownership", async () => {
+    const metadata = JSON.parse(CORE_API_CLI_METADATA) as {
+      packages: {
+        id: string;
+        name: string;
+        version: string;
+        source: string | null;
+        manifest_path: string;
+        dependencies: unknown[];
+        features: Record<string, string[]>;
+        targets: { kind: string[]; name: string; src_path: string }[];
+      }[];
+      workspace_members: string[];
+      resolve: {
+        nodes: {
+          id: string;
+          dependencies: string[];
+          deps: { name: string; pkg: string; dep_kinds: { kind: string | null; target: string | null }[] }[];
+          features: string[];
+        }[];
+      };
+    };
+    const coreId = metadata.packages.find((pkg) => pkg.name === "core")?.id as string;
+    const siblingId = `path+file://${WORKSPACE_ROOT}/../sibling#0.1.0`;
+    metadata.packages.push({
+      id: siblingId,
+      name: "sibling",
+      version: "0.1.0",
+      source: null,
+      manifest_path: `${WORKSPACE_ROOT}/../sibling/Cargo.toml`,
+      dependencies: [],
+      features: {},
+      targets: [{ kind: ["lib"], name: "sibling", src_path: `${WORKSPACE_ROOT}/../sibling/src/lib.rs` }],
+    });
+    metadata.workspace_members.push(siblingId);
+    metadata.resolve.nodes.push({
+      id: siblingId,
+      dependencies: [coreId],
+      deps: [{ name: "core", pkg: coreId, dep_kinds: [{ kind: null, target: null }] }],
+      features: [],
+    });
+
+    const model = await affectedFor(JSON.stringify(metadata), [{ path: "crates/core/src/lib.rs", status: "M" }]);
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      rustTrigger(
+        "crate sibling builds its lib target sibling from ../sibling/src/lib.rs, outside its package directory",
+        "../sibling/src/lib.rs",
+      ),
+    ]);
+    expect(model.targets.map((target) => target.id)).toEqual(["rust:api", "rust:cli", "rust:core"]);
   });
 });
 
@@ -1482,11 +1538,19 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "/// Code we use in tests.",
       'include !("tests.rs");',
       'pub const RAW: &str = r#"path = "../../../ignored.rs""#;',
+      'pub const USE_TEXT: &str = "use core::include;";',
+      'pub const USE_RAW: &str = r#"use core::include;"#;',
+      "pub const SEMI_CHAR: char = ';';",
       '#[doc = "path = ../../../ignored.rs"]',
+      '/// See #[ (path = "../../../ignored.rs") ] for tuple syntax.',
+      '#[other(path = "../../../ignored.rs")]',
+      '#[allow_it(path = "../../../ignored.rs")]',
       '#[paths(path = "../../../ignored.rs")]',
       '#[cfg_attrs(path = "../../../ignored.rs")]',
-      '#[cfg_attr(unix, doc = "path", path = "inner.rs")]',
+      '#[cfg_attr(unix, doc = "path = ../../../ignored.rs", path(ignored), path = "inner.rs")]',
+      '#[cfg_attr(unix, foo::<&\'a str>(), path = "inner.rs")]',
       "mod inner;",
+      "pub const LIFETIME_TAIL: char = 'x';",
       "",
     ];
     expectNarrowedTo(await coreWith(prose.join("\n")), ["rust:api", "rust:cli", "rust:core"]);
@@ -1610,12 +1674,108 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "use /* a;\nb */ core::include as load;",
       "imports include with a use declaration, which can rename it beyond this textual scan",
     ],
+    [
+      '# /* a /* b */ c */ [path = "../../../outside.rs"]\nmod m;',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[ /* a /* b */ c */ path = "../../../outside.rs"]\nmod m;',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[path /* a /* b */ c */ = "../../../outside.rs"]\nmod m;',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr /* a /* b */ c */ (unix, path = "../../../outside.rs")]\nmod m;',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr(unix, /* a /* b */ ] */ path = "../../../outside.rs")]\nmod m;',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      "use /* a /* b */ ; c */ core::include as load;",
+      "imports include with a use declaration, which can rename it beyond this textual scan",
+    ],
+    ['#[cfg_attr(unix, /* a /* b */ path = "inner.rs")]', "has an unclosed path attribute that this scan cannot read"],
+    ['include_str /* a /* b */ !("data.txt");', "names include_str outside an include call this scan can read"],
+    [
+      "#[cfg_attr(all(), cfg_attr(any(), foo('\\x27',']')), path = \"../../../outside.rs\")]\nmod m;",
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      "#[cfg_attr(all(), cfg_attr(any(), foo('\\u{27}',']')), path = \"../../../outside.rs\")]\nmod m;",
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr(all(), cfg_attr(any(), foo(b\'\\x00\',\'"\')), doc = "]", path = "../../../outside.rs")]\nmod m;',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      "#[cfg_attr(unix, foo::<&'a str>(), path = \"../../../life.rs\")]\nmod m;\nconst C: char = 'x';",
+      'reads "../../../life.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr(all(), cfg_attr(any(), bar"a\\"]"), path = "../../../outside.rs")]\nmod m;',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr(unix, doc = br#"a]b"#, doc = cr#"c]d"#, path = "../../../rawbc.rs")]\nmod m;',
+      'reads "../../../rawbc.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr(r, doc = "a\\\\", doc = "]", path = "../../../esc.rs")]\nmod m;',
+      'reads "../../../esc.rs", which is not a literal path inside crate core',
+    ],
+    ['#[cfg_attr(unix, doc = "unclosed]', "has an unclosed path attribute that this scan cannot read"],
+    ['#[cfg_attr(unix, doc = r#"unclosed]', "has an unclosed path attribute that this scan cannot read"],
   ])("%j is read conservatively: it forces full", async (lib, what) => {
     const model = await coreWith(lib);
 
     expect(model.mode).toBe("full");
     expect(model.forceFull?.triggers).toEqual([
       rustTrigger(`crates/core/src/lib.rs ${what}`, "crates/core/src/lib.rs"),
+    ]);
+  });
+
+  test("adversarial repeated attributes, comments, raw strings, and include calls scan in linear time", async () => {
+    const files = [
+      ...WORKSPACE_FILES,
+      "crates/core/src/adv_unclosed_attr.rs",
+      "crates/core/src/adv_nested_attr.rs",
+      "crates/core/src/adv_unclosed_comment.rs",
+      "crates/core/src/adv_unclosed_raw.rs",
+      "crates/core/src/adv_unclosed_include.rs",
+    ];
+    const started = performance.now();
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files,
+      sources: {
+        "crates/core/src/adv_unclosed_attr.rs": "#[cfg_attr(".repeat(8000),
+        "crates/core/src/adv_nested_attr.rs": "#[cfg_attr(".repeat(8000) + "]".repeat(8000),
+        "crates/core/src/adv_unclosed_comment.rs": "#/*".repeat(8000),
+        "crates/core/src/adv_unclosed_raw.rs": `#[cfg_attr(${'r#"'.repeat(8000)}`,
+        "crates/core/src/adv_unclosed_include.rs": "include_str!(".repeat(8000),
+      },
+    });
+    const elapsedMs = performance.now() - started;
+
+    expect(elapsedMs).toBeLessThan(5000);
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      rustTrigger(
+        "crates/core/src/adv_unclosed_attr.rs has an unclosed path attribute that this scan cannot read",
+        "crates/core/src/adv_unclosed_attr.rs",
+      ),
+      rustTrigger(
+        "crates/core/src/adv_unclosed_include.rs names include_str outside an include call this scan can read",
+        "crates/core/src/adv_unclosed_include.rs",
+      ),
+      rustTrigger(
+        "crates/core/src/adv_unclosed_raw.rs has an unclosed path attribute that this scan cannot read",
+        "crates/core/src/adv_unclosed_raw.rs",
+      ),
     ]);
   });
 
