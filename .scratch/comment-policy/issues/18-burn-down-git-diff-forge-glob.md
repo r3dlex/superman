@@ -10,7 +10,7 @@
 
 **Protected-path follow-up:** If this ticket merges while its base does not declare G13 for this repository, a spec-kind baseline PR removes the entries of its 4 files from `.superman/comment-baselines.json` after it, unless `spec/comment-policy-g13-arm` merges before that baseline PR, because the arming PR records every count as it then is. If the base declares G13, none: the ticket PR removes the entries itself (C31; spec *Arming in parallel*). After tickets 17, 18 and 20 have merged, `spec/comment-policy-burn-src-dispositions` refreshes every disposition then stale, those below included (C34; spec *Dispositions*).
 
-**Files:** `src/git.ts`, `src/diff.ts`, `src/forge.ts` and `src/glob.ts`. At `a2ec162d` `.superman/comment-baselines.json` records 30 prose comments in them: `src/forge.ts` 20, `src/glob.ts` 5, `src/git.ts` 4, `src/diff.ts` 1. At `a2ec162d` none of them holds an example in a documentation comment, a fenced code block or an `@example` tag, so no example becomes a test (story 47).
+**Files:** `src/git.ts`, `src/diff.ts`, `src/forge.ts` and `src/glob.ts`. At `0afa701c` `.superman/comment-baselines.json` records 30 prose comments in them: `src/forge.ts` 20, `src/glob.ts` 5, `src/git.ts` 4, `src/diff.ts` 1. At `0afa701c` none of them holds an example in a documentation comment, a fenced code block or an `@example` tag, so no example becomes a test (story 47).
 
 - [ ] Every file of this ticket measures 0 prose comments on the head, as `pnpm exec archgate check --strict` measures it through SUP-011, or as `superman gate pre-pr --gate G13` measures it where the base declares G13.
 - [ ] Each removed prose comment's meaning is where `.scratch/comment-policy/harvest/src-2.md` sends it, or that record says the prose comment restated the code. The record names each prose comment by file and line at the commit it measured, and that commit stays the reference when the PR's base has moved on (spec *Per area*).
@@ -23,13 +23,13 @@
 - [ ] The PR renames and deletes no file that a disposition printed below names as its `file` or as an assumption path. G6 measures a path absent at the base as a new file and a disposition matches on file and identity, so the file's mutants would lose their dispositions, and a disposition whose file or assumption path is missing fails G4 on every later spec-kind PR (spec *Dispositions*).
 - [ ] G6 keeps passing because the PR changes no line that holds a mutant one of the dispositions below covers. Such a mutant on an added or modified line enters G6's pull-request selection, survives or times out as its disposition records, and blocks the PR until a reviewed disposition resolves it, which a ticket PR cannot add (v0 spec §5.3). Each identity names the mutator, the outermost enclosing function or statement by the sha256 of its source, the mutant's offset in it, and the original and replacement text, which locate its line.
 
-**Mutation dispositions:** 33 (story 46): the 31 that belong to these four files, and two of `src/gates/protectedFields.ts` that also bind the bytes of `src/git.ts`. At `a2ec162d` this command prints all 33:
+**Mutation dispositions:** 33 (story 46): the 31 that belong to these four files, and two of `src/gates/protectedFields.ts` that also bind the bytes of `src/git.ts`. At `0afa701c` this command prints all 33:
 
 ```sh
 jq -r '.dispositions[] | select(any(.assumptions[]; .path | IN("src/git.ts", "src/diff.ts", "src/forge.ts", "src/glob.ts"))) | .file + " " + (.identity | tojson)' .superman/ci/mutation-dispositions.json
 ```
 
-This ticket reopens 23 of them, which match their bound bytes at `a2ec162d`:
+This ticket reopens 23 of them, which match their bound bytes at `0afa701c`:
 
 ```text
 src/diff.ts "BlockStatement:function:0fae60910ba052b120962fd5f74dde92296a8a71b2950e589bfdc16f955617ac+485:{\n    suffix++;\n  }->{}"
@@ -57,7 +57,7 @@ src/git.ts "Regex:function:8d11e00073bcef201a907d9074bfbc5b0991b9ea043a8a054b153
 src/glob.ts "AssignmentOperator:function:25361c550fa2e4c3ebbce508d2fcb7d7fb924a1e29a3572593cbe43f7d693deb+224:index += 1->index -= 1"
 ```
 
-The other 10 were already reopened at `a2ec162d`: the four of `src/forge.ts` by its own bytes, four of `src/git.ts` by the bytes of `.superman/ci/bootstrap.json`, and the two of `src/gates/protectedFields.ts` by that file's bytes:
+The other 10 were already reopened at `0afa701c`: the four of `src/forge.ts` by its own bytes, four of `src/git.ts` by the bytes of `.superman/ci/bootstrap.json`, and the two of `src/gates/protectedFields.ts` by that file's bytes:
 
 ```text
 src/forge.ts "BlockStatement:function:a1ab2cf6e95a69e9f260e9b0484b12f492af3ff410d3bfa1600f84c893edbe07+162:{\n    const match = HEADER_BREAK.exec(rest);\n    if (!match) throw new ToolFailure(`cannot parse ${what}`);\n    headers = rest.slice(0, match.index);\n    rest = rest.slice(match.index + match[0].length);\n  }->{}"
@@ -72,4 +72,4 @@ src/git.ts "EqualityOperator:function:0912a9f97ec4fda37f3e224b19ff4417781fb09fb6
 src/git.ts "EqualityOperator:function:0912a9f97ec4fda37f3e224b19ff4417781fb09fb690d84e15abe338d3d0da4e+652:left.path > right.path->left.path >= right.path"
 ```
 
-Start with `src/forge.ts`, the largest count at 20 prose comments, none of whose four dispositions match its bytes at `a2ec162d`.
+Start with `src/forge.ts`, the largest count at 20 prose comments, none of whose four dispositions match its bytes at `0afa701c`.
