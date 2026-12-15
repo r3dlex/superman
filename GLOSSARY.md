@@ -11,7 +11,7 @@ A designated account authorized to review, approve the exact proposed head and m
 _Avoid_: owner, human-in-the-loop account
 
 **Review identity**:
-A separately held approver account whose credentials agents hold, distinct from the agent identity.
+An approver account, distinct from the agent identity, whose credentials agents hold.
 _Avoid_: bot account (ambiguous with the agent identity), reviewer bot
 
 **Agent identity**:
@@ -63,8 +63,12 @@ An approver's review, approval on the exact head, and merge of a ticket PR after
 _Avoid_: final review, release gate
 
 **Agent-merge conditions**:
-The conditions under which an agent may merge a PR as the review identity.
+The conditions, numbered in the spec, that must all hold on a PR before an agent merges it as the review identity. Rules on which identity may take which act are not among them.
 _Avoid_: auto-merge conditions, merge rules
+
+**Authoring context**:
+The model conversation that wrote a change, together with any fork of it. A context that reviews the change is given the diff, the decisions and standards it is judged by, the earlier findings and the answer to each; it is not given the argument for the change, or the authoring conversation.
+_Avoid_: author (the PR's author is the agent identity), same session (a session can start fresh subagents that did not author the change)
 
 **Gate (G1–G13)**:
 One deterministic acceptance check within the delivery workflow, with a pass, fail or not-applicable outcome.

@@ -1,9 +1,9 @@
 # Review identity: glenn-the-frog
 
 The agents hold a second GitHub identity for review actions and merges,
-distinct from the agent identity that pushes and opens PRs. This page is the operational contract;
-the spec records the decisions (`identity.approvers`, spec §9.3, operator
-decisions 2026-12-09 and 2026-12-14).
+distinct from the agent identity that pushes and opens PRs. This page is the
+operational contract; the spec records the decisions (`identity.approvers`,
+spec §9.3, operator decisions 2026-12-09 and 2026-12-14).
 
 ## What it is
 
@@ -11,20 +11,27 @@ decisions 2026-12-09 and 2026-12-14).
   (recorded on 2026-12-14, spec §9.3). Whoever holds its token can change the
   repository's settings, rulesets and collaborators, and the tag ruleset lists
   the admin role as a bypass actor, so this identity can create, move or delete
-  tags, including the `v*` tags ADR 0006 reserves to André. Only the fence
-  below holds these powers back.
+  tags, including the `v*` tags ADR 0006 reserves to André. It is also an
+  owner of the `r3dlex` organization, which makes it `admin` on every
+  repository of the organization; spec §9.3 gives it acts on `r3dlex/superman`
+  only, and the fence's "every other act on the forge" covers every other
+  repository. Only the fence below holds these powers back.
 - **Role:** review actions on PRs authored by the agent identity
   (`r3dlex-superman-bot[bot]`): **approve**, **request changes**, comment,
   re-request review. Its exact-head `APPROVED` satisfies `merge-ready` like any
   approver; its `CHANGES_REQUESTED` blocks like any approver's. An agent may
   also **merge** such a PR as this identity (see Merging).
-- **Its acts:** as the review identity an agent reads, takes the review actions
-  §9.3 listed on 2026-12-09 (approve, request changes, comment and re-request
-  review), and, since the 2026-12-14 amendment, merges with the printed
-  command. Every other act on the forge is the agent identity's or André's:
-  pushing branches and opening PRs stay the agent identity's.
-- **It never** resolves another reviewer's thread, updates a PR's branch,
-  merges with `--admin`, or changes settings, rulesets, collaborators or tags.
+- **Its acts:** as the review identity an agent reads `r3dlex/superman`, takes
+  the review actions §9.3 listed on 2026-12-09 (approve, request changes,
+  comment and re-request review), and, under the 2026-12-14 amendment, merges
+  with the printed command. Every other act on the forge is the agent
+  identity's or André's: pushing branches and opening PRs stay the agent
+  identity's.
+- **It never** resolves a review thread, updates a PR's branch, merges with
+  `--admin`, or changes settings, rulesets, collaborators or tags. A thread it
+  opened is André's to resolve: the agent identity resolves no approver's
+  thread (spec §6.1, step 8), and `main`'s ruleset requires every thread
+  resolved before a merge.
 - **No agent**, under either identity, dismisses a review. André's
   `CHANGES_REQUESTED` stands until André changes it.
 - **It never** reviews a PR authored by `glenn-the-frog` itself — GitHub
@@ -74,21 +81,49 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api /user --jq .login   # prints glenn-the-frog
    ```
 
-2. Once every axis of the code review of condition 2 approves the reviewed
-   head, approve that head with a body that names it, each axis's verdict,
-   every finding left open and every withdrawn finding with its reason. This
-   form binds the approval to the reviewed head, so a later push leaves it on a
-   stale head:
+2. Check condition 6. If the PR makes a change for which the spec or
+   `WORKFLOW.md` gives André an act by name, find that act recorded in one of
+   two ways. Either André made it on the PR, as a review or a comment from his
+   account, `br4vesirrobin`:
+
+   ```bash
+   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --paginate repos/r3dlex/superman/pulls/<pr>/reviews --jq '.[] | select(.user.login == "br4vesirrobin") | [.state, .commit_id, .body] | @tsv'
+   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --paginate repos/r3dlex/superman/issues/<pr>/comments --jq '.[] | select(.user.login == "br4vesirrobin") | .body'
+   ```
+
+   Or he made it in a dialog whose question and selection the PR's decision
+   record reproduces verbatim, as `agent-merge-decisions.md` does for AM1 to
+   AM4. What a record lists as the agent's own, written or chosen by the agent
+   and not by André, counts as neither: a PR whose record carries such a list
+   waits for André's act on the PR. The decisions record lists the acts found on
+   2026-12-15; an act of the kind counts whether or not the list names it.
+
+3. A finding of medium severity or above is closed in one of three ways: fixed
+   on a new head; withdrawn by the axis that raised it, or by a fresh review of
+   that axis on the same head; or answered by the session that authored the
+   change and accepted by a later fresh review of that axis, which may also
+   re-raise it. An answer alone closes nothing. A context that reviews the
+   change is given the diff, the decisions and standards it is judged by, the
+   earlier findings and the answer to each; it is not given the argument for the
+   change, or the authoring conversation.
+
+   Once every axis of the code review of condition 2 approves the reviewed
+   head, approve that head with a body that names it, every review verdict
+   given on it, in order, and every finding left open; and that names each
+   finding of medium severity or above raised on the PR as fixed (on which
+   head), withdrawn (by which review, with its reason) or answered and
+   accepted (by which review). This form binds the approval to the reviewed
+   head, so a later push leaves it on a stale head:
 
    ```bash
    env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --method POST repos/r3dlex/superman/pulls/<pr>/reviews -f commit_id=<reviewed head> -f event=APPROVE -F body=@<file>
    ```
 
-3. When conditions 1 to 4 hold, run `merge-ready` from an unmodified checkout of
-   the current `main`, never from the PR's worktree. `merge-ready` reads its
-   checker and `superman.config.json` from the working directory, so in the
-   PR's worktree the PR's own code and config would judge the PR. `<checkout>`
-   is the checkout of `r3dlex/superman` you work from:
+4. When conditions 1 to 4 and 6 hold, run `merge-ready` from an unmodified
+   checkout of the current `main`, never from the PR's worktree. `merge-ready`
+   reads its checker and `superman.config.json` from the working directory, so
+   in the PR's worktree the PR's own code and config would judge the PR.
+   `<checkout>` is the checkout of `r3dlex/superman` you work from:
 
    ```bash
    git -C <checkout> fetch origin main
@@ -116,7 +151,7 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    when that worktree is removed. It stays a local file; nothing of it reaches
    the forge.
 
-4. When `merge-ready` exits 0, run the printed command's arguments unchanged in
+5. When `merge-ready` exits 0, run the printed command's arguments unchanged in
    one command line that drops both inherited tokens, checks the wrapper's
    login and only then merges:
 
