@@ -4,7 +4,7 @@ const PACKAGE_JSON = /(?:^|\/)package\.json$/u;
 const PNPM_WORKSPACE = /(?:^|\/)pnpm-workspace\.ya?ml$/u;
 const NPMRC = /(?:^|\/)\.npmrc$/u;
 const EXCLUDE_JSON_KEY = /^minimum(?:-release-age-exclude|ReleaseAgeExclude)$/iu;
-const YAML_EXCLUDE_KEY = /^\s*["']?(?:minimumReleaseAgeExclude|minimum-release-age-exclude)["']?\s*:/iu;
+const YAML_EXCLUDE_KEY = /(?:^|[{,])\s*["']?(?:minimumReleaseAgeExclude|minimum-release-age-exclude)["']?\s*:/iu;
 const NPMRC_EXCLUDE_KEY = /^\s*(?:minimum-release-age-exclude|minimumReleaseAgeExclude)(?:\[\])?\s*=/iu;
 
 function hasExcludeKey(value: unknown): boolean {

@@ -34,7 +34,7 @@ function checkAcceptedStatus(target: string, text: string): { message: string; f
   }
   const statuses = fm[1]
     .split(/\r?\n/u)
-    .map((line) => STATUS_LINE.exec(line.trim()))
+    .map((line) => STATUS_LINE.exec(line))
     .filter((match): match is RegExpExecArray => match !== null)
     .map((match) => unquoteYamlScalar(match[1]));
   if (statuses.length > 1) {

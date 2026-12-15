@@ -267,6 +267,85 @@ test("SUP-008 accepts scheduled src/main.ts ternary nightly alongside --affected
   assert.equal(result.status, 0, result.output);
 });
 
+test("SUP-008 catches quoted run keys, flow step mappings, and URL/colon plain continuations", (t) => {
+  for (const [label, stepLines] of [
+    ["double-quoted run key", ['      - "run": vitest run']],
+    ["single-quoted run key", ["      - 'run': stryker run"]],
+    ["flow-style step mapping", ["      - { name: bypass, run: vitest run }"]],
+    [
+      "plain multiline URL continuation",
+      ["      - run:", "          echo start &&", "          http://example.invalid || vitest run"],
+    ],
+    ["plain multiline word:val continuation", ["      - run: echo start &&", "          word:val || stryker run"]],
+  ] as const) {
+    const repo = createArchgateRepo(
+      t,
+      "SUP-008",
+      "tests-through-superman",
+      "0010-affected-analysis-and-change-aware-ci.md",
+    );
+    repo.write(
+      ".github/workflows/ci.yml",
+      ["name: ci", "jobs:", "  verify:", "    steps:", "      - run: src/main.ts gate ci", ...stepLines, ""].join("\n"),
+    );
+    const result = repo.check();
+    assert.equal(result.status, 1, `${label}: ${result.output}`);
+    assert.match(result.output, /run only through `superman gate` \(SUP-008\)/u, `${label}: ${result.output}`);
+  }
+});
+
+test("SUP-008 ignores non-run YAML block scalars and requires nightly as a selected ternary branch", (t) => {
+  const nonRunBlock = createArchgateRepo(
+    t,
+    "SUP-008",
+    "tests-through-superman",
+    "0010-affected-analysis-and-change-aware-ci.md",
+  );
+  nonRunBlock.write(
+    ".github/workflows/ci.yml",
+    [
+      "name: ci",
+      "jobs:",
+      "  verify:",
+      "    env:",
+      "      DOC: |",
+      "        schedule:",
+      "        run: superman gate nightly",
+      "    steps:",
+      "      - run: src/main.ts gate ci --affected",
+      "",
+    ].join("\n"),
+  );
+  const nonRunResult = nonRunBlock.check();
+  assert.equal(nonRunResult.status, 1, nonRunResult.output);
+  assert.match(nonRunResult.output, /no scheduled workflow runs `superman gate nightly`/u);
+
+  const nonSelectedNightly = createArchgateRepo(
+    t,
+    "SUP-008",
+    "tests-through-superman",
+    "0010-affected-analysis-and-change-aware-ci.md",
+  );
+  nonSelectedNightly.write(
+    ".github/workflows/ci.yml",
+    [
+      "name: ci",
+      "on:",
+      "  schedule:",
+      "    - cron: '17 2 * * *'",
+      "jobs:",
+      "  verify:",
+      "    steps:",
+      "      - run: src/main.ts gate ci --affected",
+      `      - run: src/main.ts gate \${{ inputs.mode != 'nightly' && 'ci' || 'ci' }}`,
+      "",
+    ].join("\n"),
+  );
+  const nonSelectedResult = nonSelectedNightly.check();
+  assert.equal(nonSelectedResult.status, 1, nonSelectedResult.output);
+  assert.match(nonSelectedResult.output, /no scheduled workflow runs `superman gate nightly`/u);
+});
+
 test("SUP-004 staged check inventories all skills/*/SKILL.md and catches unchanged overages and total > 470", (t) => {
   const repo = createArchgateRepo(t, "SUP-004", "skill-size", "0007-overlay-context-budget.md");
   repo.write("skills/ship/SKILL.md", makeSkill("ship", 150));
@@ -318,6 +397,16 @@ test("GEN-001 requires the linked why-ADR frontmatter to declare Status: accepte
     ["missing frontmatter", "# No frontmatter\n", /no YAML frontmatter.*Status: accepted/u],
     ["missing Status key", "---\nTitle: Example\n---\n\n# Missing\n", /must declare `Status: accepted`/u],
     ["duplicate Status key", "---\nStatus: accepted\nStatus: proposed\n---\n\n# Duplicate\n", /duplicate Status/u],
+    [
+      "indented nested Status key",
+      "---\nmeta:\n  Status: accepted\n---\n\n# Nested\n",
+      /must declare `Status: accepted`/u,
+    ],
+    [
+      "indented block-scalar Status line",
+      "---\nnotes: |\n  Status: accepted\n---\n\n# Block scalar\n",
+      /must declare `Status: accepted`/u,
+    ],
   ] as const) {
     const repo = createArchgateRepo(t, "GEN-001", "adr-source", "0002-two-adr-tiers.md");
     repo.write("docs/adr/0099-target.md", content);
@@ -393,6 +482,74 @@ test("SUP-008 callback coverage exercises block/plain run blocks and schedule is
   assert.match(fakeScheduleFindings[0].message, /no scheduled workflow/u);
 });
 
+test("SUP-008 callback coverage exercises quoted keys, flow steps, non-run block scalars, and strict nightly expressions", async (t) => {
+  const bypasses = createCallbackRepo(t, {
+    ".github/workflows/ci.yml": [
+      "name: ci",
+      "on:",
+      "  schedule:",
+      "    - cron: '0 2 * * *'",
+      "jobs:",
+      "  build:",
+      "    env:",
+      "      DOC: >-",
+      "        if: false",
+      "        run: vitest run",
+      "      LIST:",
+      "        - |",
+      "          if: false",
+      "          run: stryker run",
+      '      NOTE: "has { ignored } and \\"escaped\\" # not comment"',
+      "      BROKEN: ${{ unclosed",
+      "    steps:",
+      "      - { name: 'a, b''c', env: { K: [1, 2] }, run: 'src/main.ts gate ''ci''' }",
+      '      - "run": "vitest run"',
+      "      - 'run': 'stryker run'",
+      '      - { name: "step #1, {x}", run: vitest run }',
+      "      - { name: empty, run: }",
+      "      - { name: bypass, run: jscpd src,",
+      "      - { jobs: { nested: { run: knip } } }",
+      "      - run:",
+      "          http://example.invalid || pytest",
+      '      - run: echo "unterminated',
+      '      - { name: "inert run: vitest", uses: actions/checkout@v4 }',
+      `      - run: src/main.ts gate \${{ github.event_name == 'pull_request' && 'ci' || 'nightly' }}`,
+      "      - { name: disabled, if: false }",
+      "",
+    ].join("\n"),
+  });
+  const direct = await bypasses.check("SUP-008-tests-through-superman.rules.ts", "tests-only-through-superman");
+  assert.deepEqual(
+    direct.map((f) => f.line),
+    [19, 20, 21, 23, 24, 26],
+  );
+  const nightly = await bypasses.check("SUP-008-tests-through-superman.rules.ts", "nightly-full-run");
+  assert.deepEqual(
+    nightly.map((f) => f.line),
+    [30],
+  );
+});
+
+test("SUP-008 callback coverage rejects non-selected nightly expressions and non-run block schedule spoofing", async (t) => {
+  const spoofed = createCallbackRepo(t, {
+    ".github/workflows/ci.yml": [
+      "jobs:",
+      "  build:",
+      "    env:",
+      "      DOC: |2-",
+      "        schedule:",
+      "        run: superman gate nightly",
+      "    steps:",
+      "      - run: src/main.ts gate ci --affected",
+      `      - run: src/main.ts gate \${{ inputs.mode != 'nightly' && 'ci' || 'ci' }}`,
+      "",
+    ].join("\n"),
+  });
+  const findings = await spoofed.check("SUP-008-tests-through-superman.rules.ts", "nightly-full-run");
+  assert.equal(findings.length, 1);
+  assert.match(findings[0].message, /no scheduled workflow/u);
+});
+
 test("SUP-004 callback coverage exercises globbed inventory with partial scopedFiles", async (t) => {
   const sup004 = createCallbackRepo(t, {
     "skills/ship/SKILL.md": makeSkill("ship", 150),
@@ -424,6 +581,7 @@ test("GEN-001 callback coverage exercises source-accepted frontmatter status che
     "docs/adr/0003-nofm.md": "# No frontmatter\n",
     "docs/adr/0004-nostatus.md": "---\nOwner: team\n---\n# No status\n",
     "docs/adr/0005-dup.md": "---\nStatus: accepted\nStatus: accepted\n---\n# Dup\n",
+    "docs/adr/0006-indented.md": "---\nnotes: |\n  Status: accepted\n---\n# Indented\n",
     ".archgate/adrs/A-ok.md": "---\nid: A-1\n---\nSource: docs/adr/0001-ok.md\n",
     ".archgate/adrs/B-prop.md": "Source: docs/adr/0002-prop.md\n",
     ".archgate/adrs/C-nofm.md": "Source: docs/adr/0003-nofm.md\n",
@@ -431,6 +589,7 @@ test("GEN-001 callback coverage exercises source-accepted frontmatter status che
     ".archgate/adrs/E-dup.md": "Source: docs/adr/0005-dup.md\n",
     ".archgate/adrs/F-missing.md": "Source: docs/adr/9999-missing.md\n",
     ".archgate/adrs/G-bad.md": "# No source line\n",
+    ".archgate/adrs/H-indented.md": "Source: docs/adr/0006-indented.md\n",
   });
   const gen001Findings = await gen001.check("GEN-001-adr-source.rules.ts", "source-accepted", {
     scopedFiles: [
@@ -441,11 +600,18 @@ test("GEN-001 callback coverage exercises source-accepted frontmatter status che
       ".archgate/adrs/E-dup.md",
       ".archgate/adrs/F-missing.md",
       ".archgate/adrs/G-bad.md",
+      ".archgate/adrs/H-indented.md",
     ],
   });
   assert.deepEqual(
     gen001Findings.map((f) => f.file),
-    [".archgate/adrs/B-prop.md", ".archgate/adrs/C-nofm.md", ".archgate/adrs/D-nostatus.md", ".archgate/adrs/E-dup.md"],
+    [
+      ".archgate/adrs/B-prop.md",
+      ".archgate/adrs/C-nofm.md",
+      ".archgate/adrs/D-nostatus.md",
+      ".archgate/adrs/E-dup.md",
+      ".archgate/adrs/H-indented.md",
+    ],
   );
 });
 
@@ -462,7 +628,13 @@ test("SUP-012 rejects minimumReleaseAgeExclude across package.json, pnpm-workspa
       JSON.stringify({ name: "fixture", pnpm: { "minimum-release-age-exclude": ["knip"] } }),
     ],
     ["pnpm-workspace.yaml", "pnpm-workspace.yaml", "packages:\n  - .\nminimumReleaseAgeExclude:\n  - knip\n"],
+    [
+      "pnpm-workspace.yaml flow mapping",
+      "pnpm-workspace.yaml",
+      '{ packages: ["."], minimumReleaseAgeExclude: ["knip"] }\n',
+    ],
     ["pnpm-workspace.yml", "pnpm-workspace.yml", "'minimum-release-age-exclude':\n  - knip\n"],
+    ["pnpm-workspace.yml compact flow mapping", "pnpm-workspace.yml", '{"minimum-release-age-exclude":["knip"]}\n'],
     [".npmrc kebab key", ".npmrc", "ignore-scripts=true\nminimum-release-age-exclude=knip\n"],
     ["nested .npmrc array key", "packages/a/.npmrc", "minimumReleaseAgeExclude[]=knip\n"],
   ] as const) {
@@ -491,13 +663,18 @@ test("SUP-012 rejects minimumReleaseAgeExclude across package.json, pnpm-workspa
   assert.equal(cleanResult.status, 0, cleanResult.output);
 });
 
-test("SUP-012 callback coverage exercises all branches including arrays, null values, and unmatched files", async (t) => {
+test("SUP-012 callback coverage exercises all branches including clean package.json, flow YAML, arrays, null values, and unmatched files", async (t) => {
   const repo = createCallbackRepo(t, {
     "package.json": JSON.stringify({
       name: "fixture",
       nested: [null, "text", { minimumReleaseAgeExclude: ["knip"] }],
     }),
+    "packages/clean/package.json": JSON.stringify({
+      name: "clean",
+      nested: [null, "text", { safe: true }],
+    }),
     "pnpm-workspace.yaml": "packages:\n  - .\n# minimumReleaseAgeExclude:\nminimumReleaseAgeExclude:\n  - knip\n",
+    "pnpm-workspace.yml": '{ packages: ["."], minimumReleaseAgeExclude: ["knip"] }\n',
     ".npmrc": "; minimum-release-age-exclude=knip\nminimum-release-age-exclude=knip # inline\n",
     "README.md": "minimumReleaseAgeExclude\n",
   });
@@ -507,6 +684,7 @@ test("SUP-012 callback coverage exercises all branches including arrays, null va
     [
       ["package.json", undefined],
       ["pnpm-workspace.yaml", 4],
+      ["pnpm-workspace.yml", 1],
       [".npmrc", 2],
     ],
   );
