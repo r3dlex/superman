@@ -2,7 +2,7 @@
 Status: accepted
 ---
 
-# An approver approves the exact head SHA; the authoring identity never approves or merges
+# An approver approves the exact head SHA; the agent identity never approves or merges
 
 **2026-12-14 (agent merge):** retitled; until then the title was "A human approves the exact head SHA; agents author, never approve or merge".
 
@@ -15,7 +15,7 @@ The agent identity has two supported modes, selected by `identity.agent.mode` wi
 - `app` (v0 default): a GitHub App installation token, branches pushed to the upstream repo (see ADR 0005).
 - `machine-user`: a separate account with Read access that opens PRs from its own fork, so it cannot merge at all.
 
-**2026-12-14 (agent merge):** Two operator decisions change who takes the approver's acts. Since 2026-12-09 the agents hold the review identity `glenn-the-frog`, an approver, for the review loop (spec §9.3). On 2026-12-14 André decided that an agent may also merge as that identity. The rule covers every PR the agent identity authored on `r3dlex/superman`. It applies only when spec §9.3's agent-merge conditions hold, including the code review that their condition 2 defines ([decisions](../../.scratch/superman-v0/agent-merge-decisions.md)). Every merge still needs what this ADR required from the start: an approver's `APPROVED` review on the exact head, an author that is not an approver, and an approver as merge actor. It no longer needs a human to take either act. The failure this ADR answers was one account that authored, approved and merged. The separation is now between the authoring identity and the review identity, and between the authoring context and the reviewing contexts.
+**2026-12-14 (agent merge):** Two operator decisions change who takes the approver's acts. Since 2026-12-09 the agents hold the review identity `glenn-the-frog`, an approver, for review actions (spec §9.3). On 2026-12-14 André decided that an agent may also merge as that identity. The rule covers every PR the agent identity authored on `r3dlex/superman`. It applies only when spec §9.3's agent-merge conditions hold, including the code review that their condition 2 defines ([decisions](../../.scratch/superman-v0/agent-merge-decisions.md)). Every merge still needs what this ADR required from the start: an approver's `APPROVED` review on the exact head, an author that is not an approver, and an approver as merge actor. It no longer needs a human to take either act. The failure this ADR answers was one account that authored, approved and merged. The separation is now between the authoring identity and the review identity, and between the authoring context and contexts that did not author the change, as spec §9.3's reading rule defines them.
 
 ## Considered Options
 
@@ -37,6 +37,6 @@ The agent identity has two supported modes, selected by `identity.agent.mode` wi
 - **2026-12-14:** A PR can reach `main` with no human act. That holds for every PR the agent identity authors, including one that changes this ADR, the identities or the PR-owned checker. What stands between an authoring agent and `main` is spec §9.3's agent-merge conditions and the forge's rule that someone other than the last pusher approves. The review identity holds the `admin` role (decision AM4), so the token the agents hold can also change the repository's settings, rulesets and collaborators and create, move or delete tags, the `v*` tags ADR 0006 reserves to André included, and only the fence in spec §9.3 holds that back.
 - **2026-12-14:** The same account approves and merges, as it did while André took both acts. The author stays another identity, and `audit` still flags a merge by the agent identity.
 - **2026-12-14:** André's review stays effective whenever he gives it. His `CHANGES_REQUESTED` blocks `merge-ready` like any approver's, and he may approve and merge any PR himself. An agent may take both acts without asking André, and merges only when spec §9.3's agent-merge conditions hold.
-- **2026-12-14:** No tool checks spec §9.3's condition 2 or the review identity's fence; neither is enforceable (ADR 0002), and `audit` sees a breach of neither. A merge that skipped the code review shows in the PR's record as a missing review result in the approval body; a skipped `merge-ready` leaves no trace on the forge.
+- **2026-12-14:** No tool checks spec §9.3's condition 2 or the review identity's fence; neither is enforceable (ADR 0002), and `audit` sees a breach of neither. A merge that skipped the code review shows in the PR's record only when the approval body omits the review results; a skipped `merge-ready` leaves no trace on the forge.
 
 Sources for the SHA distinction: [PR events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request), [head matching](https://cli.github.com/manual/gh_pr_merge), and [strict required checks](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-status-checks-before-merging).

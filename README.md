@@ -4,7 +4,7 @@ Human-in-the-loop guardrails for AI coding agents.
 
 Status: bootstrapping. The v0 design was agreed on 2026-10-30; product implementation remains blocked on the Gate 1 bootstrap prerequisites in [spec §17](.scratch/superman-v0/spec.md#17-protected-path-follow-ups-and-bootstrap-readiness). M1 amendment 4 updates the plan and narrow bootstrap rules/path policy, not the remaining raw gates or product implementation. The first PR (`spec/superman-v0`) is authored by the GitHub App `r3dlex-superman-bot` and reviewed and merged by [@br4vesirrobin](https://github.com/br4vesirrobin).
 
-The approver reviews the exact PR head; CI tests its merge with a recorded base. Public Superman requires a fresh base at merge. The agent identity never approves or merges. By operator decision an agent may approve and merge as the review identity under spec §9.3's agent-merge conditions. The App can technically merge after approval, and audit detects that. Private legiox-workspace remains audit-only where host protection is unavailable.
+The approver reviews the exact PR head; CI tests its merge with a recorded base. Public Superman requires a fresh base at merge. The agent identity never approves or merges. By operator decision an agent may approve as the review identity, and merge only when spec §9.3's agent-merge conditions hold. The App can technically merge after approval, and audit detects that. Private legiox-workspace remains audit-only where host protection is unavailable.
 
 - Spec: [`.scratch/superman-v0/spec.md`](.scratch/superman-v0/spec.md)
 - Tickets: [`.scratch/superman-v0/issues/`](.scratch/superman-v0/issues/)
