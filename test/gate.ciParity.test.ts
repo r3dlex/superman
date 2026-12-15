@@ -2254,6 +2254,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(liveSiblingKey.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(liveSiblingKey.result.reason).toContain("qualityInputsHash mismatch");
 
+    const baseForEnv = execFileSync("git", ["rev-parse", "HEAD~1"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
     const savedBaseSha = process.env.BASE_SHA;
     try {
       process.env.BASE_SHA = repoSha;
@@ -2263,8 +2268,40 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         status: "n/a",
         reason: "no changed product mutation scope",
       });
+      process.env.BASE_SHA = baseForEnv;
+      const seenWithBase: string[] = [];
+      const strykerWithBase: string[] = [];
+      await runLiveRepoG6((p, sha) => {
+        if (p === "superman.ratchet.json") seenWithBase.push(sha);
+        if (p === "stryker.config.json") strykerWithBase.push(sha);
+        return undefined;
+      });
+      expect(seenWithBase).toContain(baseForEnv);
+      expect(strykerWithBase).toEqual([repoSha]);
       delete process.env.BASE_SHA;
-      const liveUnsetBase = await runLiveRepoG6();
+      const seenWithoutBase: string[] = [];
+      const liveUnsetBase = await runLiveRepoG6((p, sha) => {
+        if (p === "superman.ratchet.json") seenWithoutBase.push(sha);
+        return undefined;
+      });
+      const derivedBase = (() => {
+        for (const args of [
+          ["merge-base", "HEAD", "origin/main"],
+          ["rev-parse", "HEAD^"],
+        ]) {
+          try {
+            const sha = execFileSync("git", args, {
+              cwd: repoRoot,
+              encoding: "utf8",
+              stdio: ["ignore", "pipe", "pipe"],
+            }).trim();
+            if (sha) return sha;
+          } catch {}
+        }
+        return repoSha;
+      })();
+      expect(seenWithoutBase).toContain(repoSha);
+      expect(seenWithoutBase).toContain(derivedBase);
       expect(liveUnsetBase.result).toMatchObject({
         gate: "G6",
         status: "n/a",
