@@ -1,6 +1,6 @@
 # Architecture Restructuring & Bootstrap Retirement
 
-**Status:** proposed Gate 1 spec amendment (`spec/superman-v0-architecture`), measured against `origin/main` at `5901d585`.
+**Status:** proposed Gate 1 spec amendment (`spec/superman-v0-architecture`), measured against `origin/main` at `515af76a`.
 **Tickets:** [69](issues/69-core-kernel-and-cycle-break.md), [70](issues/70-gates-decomposition-and-mutation-engine-seam.md), [71](issues/71-platform-policy-comments-and-cli-domains.md), [72](issues/72-retire-deno-bootstrap-and-migrate-critical-cases.md).
 **Zero overlap:** This spec-kind PR adds only new files under `.scratch/superman-v0/` and modifies no existing spec, ticket, ADR, workflow, root document, protected policy input, or `.gitignore`.
 
@@ -8,7 +8,7 @@
 
 ## 1. Problem Statement
 
-At `5901d585`, the product `src/` tree holds **142 files** (**55,310 lines**: 140 TypeScript files plus 2 C# comment-source files). Rapid incremental delivery of tickets 01–68 produced working gates and CLI commands, but left six structural debts that increase agent context cost, block clean multi-language mutation engines (ADR 0020), and keep **35,187 lines** of superseded bootstrap and probe code alive in the repository:
+At `515af76a`, the product `src/` tree holds **142 files** (**55,310 lines**: 140 TypeScript files plus 2 C# comment-source files). Rapid incremental delivery of tickets 01–68 produced working gates and CLI commands, but left six structural debts that increase agent context cost, block clean multi-language mutation engines (ADR 0020), and keep **35,187 lines** of superseded bootstrap and probe code alive in the repository:
 
 1. **Monolithic gate drivers.** Ten files exceed 850 lines, led by `src/gates/stageMutation.ts` (2,558L), `src/gates/stageQuality.ts` (1,884L), `src/gates/mutation.ts` (1,198L), `src/gates/qualityRecord.ts` (1,119L), `src/gates/replay.ts` (1,066L), `src/affected/haskellParsers.ts` (1,047L), `src/affected/elixir.ts` (1,005L), `src/gates/directGates.ts` (940L), `src/affected/tsResolve.ts` (932L), and `src/codegraph.ts` (917L). `stageMutation.ts` and `mutation.ts` mix Stryker-specific process invocation with engine-neutral G6 accounting, directly obstructing ADR 0020's `MutationEngine` seam (ticket 35).
 2. **Inverted cross-domain edges and directory cycles.**
@@ -129,7 +129,7 @@ After Ticket 71 merges, a dedicated Gate 1 spec-kind PR (`spec/superman-v0-modul
 
 ## 4. Complete Current-to-Target File Mapping (All 142 `src/` Files)
 
-Every file present in `src/` at `5901d585` (142 files / 55,310 lines) is mapped below. Notes flag **Disp** (primary file in `.superman/ci/mutation-dispositions.json`), **Assump** (assumption-only file in `mutation-dispositions.json`), and **Pinned** (path fixed by `SUP-002` or CI).
+Every file present in `src/` at `515af76a` (142 files / 55,310 lines) is mapped below. Notes flag **Disp** (primary file in `.superman/ci/mutation-dispositions.json`), **Assump** (assumption-only file in `mutation-dispositions.json`), and **Pinned** (path fixed by `SUP-002` or CI).
 
 ### L0: `core` (`src/core/**`)
 
@@ -336,13 +336,13 @@ Two active streams touch the same `src/` files and must coordinate cleanly so no
 
 ### 5.1 Burn-down Sequencing (`burn-src-2` & G13 / SUP-011)
 
-- **Retire `src/release-tree.ts` first (Ticket 69).** At `5901d585`, `src/release-tree.ts` carries 4 prose comments and 0 mutation dispositions. Deleting it in Ticket 69 **before** `spec/comment-policy-burn-src-2` harvests top-level `src/` avoids harvesting or burning down a dead duplicate file.
+- **Retire `src/release-tree.ts` first (Ticket 69).** At `515af76a`, `src/release-tree.ts` carries 4 prose comments and 0 mutation dispositions. Deleting it in Ticket 69 **before** `spec/comment-policy-burn-src-2` harvests top-level `src/` avoids harvesting or burning down a dead duplicate file.
 - **Zero new prose comments (ADR 0021, C2, comment-policy spec #13).** Every new file created under `src/core/`, `src/platform/`, `src/policy/`, `src/gates/direct/`, `src/gates/mutation/`, `src/gates/comments/`, `src/admission/`, `src/workflow/`, `src/skills/`, and `src/cli/` starts at **0 prose comments**. When moving or splitting an existing file, carry zero prose comments to the new path: move any meaning into names, tests, `GLOSSARY.md`, a why ADR, or a workaround ADR (never adding comments).
-- **Workaround ADR scope check (C9, C12).** Before renaming, deleting, or emptying any file named in a `WRK-*.md` workaround ADR's `files:` scope, verify no active `WRK-*` ADR targets it (at `5901d585`, zero `WRK-*` files exist on `main`; re-check against `origin/main` before starting Tickets 69–71 once `burn-src-1`/`burn-src-2` merge).
+- **Workaround ADR scope check (C9, C12).** Before renaming, deleting, or emptying any file named in a `WRK-*.md` workaround ADR's `files:` scope, verify no active `WRK-*` ADR targets it (at `515af76a`, zero `WRK-*` files exist on `main`; re-check against `origin/main` before starting Tickets 69–71 once `burn-src-1`/`burn-src-2` merge).
 
 ### 5.2 C34 Disposition-Bound Files (`mutation-dispositions.json`)
 
-At `5901d585`, `.superman/ci/mutation-dispositions.json` holds **88 reviewed dispositions** across **8 primary `src/` files**, plus **5 assumption-only `src/` files** (and 2 protected `.superman/ci/` JSON files):
+At `515af76a`, `.superman/ci/mutation-dispositions.json` holds **88 reviewed dispositions** across **8 primary `src/` files**, plus **5 assumption-only `src/` files** (and 2 protected `.superman/ci/` JSON files):
 
 | File | Primary Dispositions | Assumption Refs | Planned Ticket | Coordination Rule |
 |---|---|---|---|---|
@@ -360,7 +360,7 @@ At `5901d585`, `.superman/ci/mutation-dispositions.json` holds **88 reviewed dis
 | `src/templates/lock.ts` | 0 | 1 | 69 | Assumption of `init.ts` `sameText` disposition |
 | `src/templates/runtime.ts` | 0 | 1 | — | **Pinned** in place by `SUP-002` |
 
-**Why sequencing matters:** `validateReviewedDispositions()` (`src/gates/mutation.ts:282-330`) matches each disposition by `(file, identity)` and verifies every assumption's SHA-256. Moving a disposition-bound file to a new path makes G6 measure the new file whole as a new file, where any equivalent or temporal survivor cannot match the old path's disposition and blocks a ticket PR (which cannot edit protected `.superman/ci/mutation-dispositions.json`).
+**Why sequencing matters:** `validateReviewedDispositions()` (`src/gates/mutation.ts:282-354`) matches each disposition by `(file, identity)` and verifies every assumption's SHA-256. Moving a disposition-bound file to a new path makes G6 measure the new file whole as a new file, where any equivalent or temporal survivor cannot match the old path's disposition and blocks a ticket PR (which cannot edit protected `.superman/ci/mutation-dispositions.json`).
 
 **Coordinated sequence with C34 (`spec/comment-policy-burn-src-dispositions`):**
 1. **Tickets 69 & 70** avoid moving any of the 8 primary disposition-bound files (in Ticket 69, `src/canonicalJson.ts` keeps a thin unchanged re-export or waits if `init.ts` is untouched, while `src/gates/effectiveConfig.ts` keeps its existing `parseJsonc` signature delegating to `src/core/syntax/jsonc.ts` only if its dispositioned lines stay untouched, or defers `effectiveConfig.ts` internals to Ticket 71).
