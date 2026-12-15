@@ -1,7 +1,7 @@
 # Review identity: glenn-the-frog
 
-The agents hold a second GitHub identity for the review loop, distinct from the
-agent identity that pushes and opens PRs. This page is the operational contract;
+The agents hold a second GitHub identity for review actions and merges,
+distinct from the agent identity that pushes and opens PRs. This page is the operational contract;
 the spec records the decisions (`identity.approvers`, spec §9.3, operator
 decisions 2026-12-09 and 2026-12-14).
 
@@ -19,7 +19,7 @@ decisions 2026-12-09 and 2026-12-14).
   approver; its `CHANGES_REQUESTED` blocks like any approver's. An agent may
   also **merge** such a PR as this identity (see Merging).
 - **Its acts:** as the review identity an agent reads, takes the review actions
-  of the 2026-12-09 decision (approve, request changes, comment and re-request
+  §9.3 listed on 2026-12-09 (approve, request changes, comment and re-request
   review), and, since the 2026-12-14 amendment, merges with the printed
   command. Every other act on the forge is the agent identity's or André's:
   pushing branches and opening PRs stay the agent identity's.
@@ -75,29 +75,46 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    ```
 
 2. Once every axis of the code review of condition 2 approves the reviewed
-   head, approve that head with a body that names it, each axis's verdict and
-   every finding left open. This form binds the approval to the reviewed head,
-   so a later push leaves it on a stale head:
+   head, approve that head with a body that names it, each axis's verdict,
+   every finding left open and every withdrawn finding with its reason. This
+   form binds the approval to the reviewed head, so a later push leaves it on a
+   stale head:
 
    ```bash
    env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --method POST repos/r3dlex/superman/pulls/<pr>/reviews -f commit_id=<reviewed head> -f event=APPROVE -F body=@<file>
    ```
 
-3. When conditions 1 to 4 hold, run `merge-ready` from a clean checkout of the
-   current `main`, never from the PR's worktree. `merge-ready` reads its
+3. When conditions 1 to 4 hold, run `merge-ready` from an unmodified checkout of
+   the current `main`, never from the PR's worktree. `merge-ready` reads its
    checker and `superman.config.json` from the working directory, so in the
-   PR's worktree the PR's own code and config would judge the PR. In any
-   checkout of `r3dlex/superman`:
+   PR's worktree the PR's own code and config would judge the PR. `<checkout>`
+   is the checkout of `r3dlex/superman` you work from:
 
    ```bash
-   git fetch origin main
-   git worktree add --detach "$TMPDIR/superman-main-<pr>" origin/main
+   git -C <checkout> fetch origin main
+   git -C <checkout> worktree add --detach "$TMPDIR/superman-main-<pr>" origin/main
    cd "$TMPDIR/superman-main-<pr>"
    env -u GH_TOKEN -u GITHUB_TOKEN GH_CONFIG_DIR="$HOME/.config/superman-reviewer/gh" <pinned deno> run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run src/main.ts merge-ready <pr>
    ```
 
    `src/main.ts` is `superman`, launched as in `WORKFLOW.md`'s bootstrap
-   table. Remove the worktree afterwards with `git worktree remove`.
+   table. `merge-ready` writes its receipt into this worktree's git directory,
+   which `git worktree remove` deletes with it. Still in the worktree, copy the
+   receipt into the receipts directory of `<checkout>`, then remove the
+   worktree:
+
+   ```bash
+   mkdir -p "$(git -C <checkout> rev-parse --path-format=absolute --git-path superman/receipts)"
+   cp "$(git rev-parse --path-format=absolute --git-path superman/receipts)"/merge-ready-<head sha>-*.json "$(git -C <checkout> rev-parse --path-format=absolute --git-path superman/receipts)"/
+   cd <checkout>
+   git worktree remove "$TMPDIR/superman-main-<pr>"
+   ```
+
+   The receipt then lies in `<checkout>`'s `git rev-parse --git-path
+   superman/receipts`: `.git/superman/receipts/` in the main checkout, or
+   `.git/worktrees/<name>/superman/receipts/` in a linked worktree, which goes
+   when that worktree is removed. It stays a local file; nothing of it reaches
+   the forge.
 
 4. When `merge-ready` exits 0, run the printed command's arguments unchanged in
    one command line that drops both inherited tokens, checks the wrapper's
