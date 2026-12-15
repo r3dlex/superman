@@ -1,6 +1,6 @@
 # 15: `src/mergeReady/`, `src/release/` and `src/hooks/` carry no prose comment
 
-**What to build:** An agent reading `src/mergeReady/`, `src/release/` or `src/hooks/` finds no prose comment. Each prose comment's meaning is where the harvest record of `spec/comment-policy-burn-src-1` sends it: a name or a type, a test of one behavior, a `GLOSSARY.md` term, a why ADR or a workaround ADR. A prose comment that only restated the code is gone. Behavior does not change. This is round 1's tracer slice: it takes the burn-down end to end on 109 prose comments before the rest of `src/` starts (spec *Burn-down*; C30, C31; stories 43, 45 and 47).
+**What to build:** An agent reading `src/mergeReady/`, `src/release/` or `src/hooks/` finds no prose comment. Each prose comment's meaning is where the harvest record of `spec/comment-policy-burn-src-1` sends it: a name or a type, a test of one behavior, a `GLOSSARY.md` term, a why ADR or a workaround ADR. A prose comment that only restated the code is gone. Behavior does not change. This is round 1's tracer slice: it takes the burn-down end to end on 109 prose comments before the rest of `src/` starts (spec *Burn-down*; C30, C31, C35; stories 43, 45 and 47).
 
 **Blocked by:** spec/comment-policy-burn-src-1
 
@@ -8,20 +8,20 @@
 
 **Kind:** refactor
 
-**Protected-path follow-up:** If this ticket merges while its base does not declare G13 for this repository, a spec-kind baseline PR removes the entries of its 24 files from `.superman/comment-baselines.json` after it, unless `spec/comment-policy-g13-arm` merges first, because that PR records every count as it then is (C31). Once G13 is declared here, none: the ticket PR removes the entries itself.
+**Protected-path follow-up:** If this ticket merges while its base does not declare G13 for this repository, a spec-kind baseline PR removes the entries of its 24 files from `.superman/comment-baselines.json` after it, unless `spec/comment-policy-g13-arm` merges before that baseline PR, because the arming PR records every count as it then is. If the base declares G13, none: the ticket PR removes the entries itself (C31; spec *Arming in parallel*).
 
-**Files:** every file under `src/mergeReady/`, `src/release/` and `src/hooks/`. At `a2ec162d` `.superman/comment-baselines.json` records 109 prose comments in 24 of them: `src/release/` 58 in 15 files, `src/mergeReady/` 45 in 8, `src/hooks/` 6 in 1.
+**Files:** every file under `src/mergeReady/`, `src/release/` and `src/hooks/`. At `a2ec162d` `.superman/comment-baselines.json` records 109 prose comments in 24 of them: `src/release/` 58 in 15 files, `src/mergeReady/` 45 in 8, `src/hooks/` 6 in 1. At `a2ec162d` none of them holds an example in a documentation comment, a fenced code block or an `@example` tag, so no example becomes a test (story 47).
 
-- [ ] Every file under `src/mergeReady/`, `src/release/` and `src/hooks/` measures 0 prose comments on the head.
-- [ ] Each removed prose comment's meaning is where `.scratch/comment-policy/harvest/src-1.md` sends it, or that record says the prose comment restated the code.
-- [ ] An example in a removed documentation comment, a fenced code block or an `@example` tag, is an ordinary test in the same PR (story 47). At `a2ec162d` these files hold none.
-- [ ] Behavior is unchanged: G9's refactor replay passes the full suite at every commit, G6 passes, no test case is deleted, and no assertion is removed or loosened.
+- [ ] Every file of this ticket measures 0 prose comments on the head, as `pnpm exec archgate check --strict` measures it through SUP-011, or as `superman gate pre-pr --gate G13` measures it where the base declares G13.
+- [ ] Each removed prose comment's meaning is where `.scratch/comment-policy/harvest/src-1.md` sends it, or that record says the prose comment restated the code. The record names each prose comment by file and line at the commit it measured, and that commit stays the reference when the PR's base has moved on (spec *Per area*).
+- [ ] Each test the PR adds checks behavior the code already has, and the PR records two runs of it: red against a deliberately broken line of that code, and green on the real code (C35; spec *Burn-down*, *Tests*).
+- [ ] Behavior is unchanged: G9's refactor replay passes the full suite at every commit, G6 passes or is `n/a` for a change that adds no line, and no behavior a test checks is dropped. Code review checks that no test case is deleted and no assertion is removed or loosened.
 - [ ] No prose comment is added anywhere: every file the PR changes measures at most as many prose comments on the head as on the base.
-- [ ] A file the PR renames carries no prose comment at its new path, and `pnpm exec archgate check --strict` passes, the workaround ADR check included.
-- [ ] Baselines follow the base the PR is tested against (C31). If that base does not declare G13 for this repository, the PR leaves `.superman/comment-baselines.json` unchanged and SUP-011 reports `fell to 0` for each of the 24 files. If it declares G13, the PR removes the 24 entries and G13 passes.
-- [ ] The PR reopens no mutation disposition beyond those listed below: no file it changes outside this ticket's files is one that a disposition binds.
+- [ ] A file the PR renames is a new file to SUP-011 and to G6: it holds no prose comment at its new path, and G6 measures it whole against the mutant budget (spec *Mutation*). A file or folder that a workaround ADR names as its scope is renamed, deleted or emptied only after the spec-kind PR that re-scopes that ADR (spec *Per area*), and `pnpm exec archgate check --strict` passes, the workaround ADR check included.
+- [ ] Baselines follow the base the PR is tested against (C31; spec *Arming in parallel*). Where the base does not declare G13, so that `git show <base>:superman.config.json | jq -e '.gates.comments.enabled'` exits non-zero, `git diff --quiet <base>...HEAD -- .superman/comment-baselines.json` exits 0, and SUP-011 reports each of the 24 files as `fell to 0`, or, for a file the PR renames or deletes, as `no longer exists`. Where the base declares G13, the PR removes the 24 entries, lowers or removes the entry of every other file whose count it lowers, and G13 passes.
+- [ ] Every path that `git diff --name-only <base>...HEAD` lists and `jq -r '.dispositions[].assumptions[].path' .superman/ci/mutation-dispositions.json` prints is a file of this ticket, so the PR reopens no disposition beyond those the section below names (spec *Dispositions*).
 
-**Mutation dispositions:** none. No disposition binds the bytes of these files, so the ticket reopens none (story 46). On the base this command prints nothing:
+**Mutation dispositions:** none. No disposition binds the bytes of these files, so the ticket reopens none (story 46). At `a2ec162d` this command prints nothing:
 
 ```sh
 jq -r '.dispositions[] | select(any(.assumptions[]; .path | test("^src/(mergeReady|release|hooks)/"))) | .file + " " + (.identity | tojson)' .superman/ci/mutation-dispositions.json
