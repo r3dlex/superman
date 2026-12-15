@@ -9343,7 +9343,7 @@ describe("ticket 65 - throughput knobs are outside the measurement identity", ()
       '{"quality":{"mutation":{"concurrency"\t:\n4,"budget":40}}}',
     );
   });
-  test("projects timeoutFactor for integers and fractions", () => {
+  test("normalizes timeoutFactor to canonical 2 for integers and fractions", () => {
     const project = requireProjection();
     expect(project(strykerPath, '{"timeoutFactor":12}', '{"timeoutFactor":2}')).toBe('{"timeoutFactor":2}');
     expect(project(strykerPath, '{"timeoutFactor": 2.5}', '{"timeoutFactor": 2}')).toBe('{"timeoutFactor": 2}');

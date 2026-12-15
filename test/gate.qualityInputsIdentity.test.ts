@@ -153,6 +153,7 @@ describe("quality measurement identity throughput knob canonicalization", () => 
     ["scientific notation value", BOOTSTRAP_PATH, '{"quality":{"mutation":{"concurrency":1e3}}}'],
     ["duplicate key occurrence", BOOTSTRAP_PATH, '{"quality":{"mutation":{"concurrency":8}},"concurrency":9}'],
   ])("normalizedPolicyText leaves text unchanged on %s", (_label, path, text) => {
+    expect(() => normalizedPolicyText(path, text, BASE_BOOTSTRAP)).not.toThrow();
     expect(normalizedPolicyText(path, text, BASE_BOOTSTRAP)).toBe(text);
   });
 
