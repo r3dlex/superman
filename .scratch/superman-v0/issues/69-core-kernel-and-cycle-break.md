@@ -4,9 +4,9 @@
 
 **What to build:** Establish Layer 0 (`src/core/`) and `src/policy/defaults.ts` per [architecture-restructuring.md](../architecture-restructuring.md) §2–§5 without changing any observable behavior. Extract pure data, hashing, safe regular-file traversal, and unified syntax lexers (`tsLexer`, `jsonc`, `toml`, `yamlScanner`) out of domain modules so that all inverted cross-domain edges break cleanly (`canonicalJson -> receipt`, `gates -> templates`, `affected -> gates` via `tsResolve`, `templates -> codegraph`, `release -> gates/mutationScope`, and all 11 `release -> skills-policy` edges). Deduplicate the 3 TOML parsers, 4 JSONC strippers, and 3 `src/` TypeScript lexers onto the shared `src/core/syntax/` implementations, and retire the test-only duplicate `src/release-tree.ts` (504L) **before** `spec/comment-policy-burn-src-2` harvests top-level `src/`.
 
-**Blocked by:** spec/superman-v0-architecture
+**Blocked by:** none
 
-**Status:** blocked
+**Status:** ready-for-agent
 
 **Kind:** refactor
 
