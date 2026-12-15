@@ -1,12 +1,12 @@
 ---
-Status: proposed
+Status: accepted
 ---
 
 # One quality contract locally and remotely, without a new admission platform
 
 André confirmed [the quality interview's current contract and Q35](../../.scratch/superman-v0/code-quality-amendment.md) on 2026-11-01. U2/Q32 select lean repository-owned CI: strengthen observable quality and fail-closed evidence accounting with the retained tools, rather than make v0 depend on a new external controller/App, VM platform, credential broker or policy-generation rollout. The existing PR-owned-checker/human-review and identity limits remain (ADRs 0001/0005); bounded dynamic evidence is not tamper-proof correctness proof. Spec §5.4 owns acceptance, §5.7 optimization/recovery, §8 existing self-hosted execution and §17 readiness.
 
-On 2026-11-08 André confirmed [the mutation-policy interview and public seams](../../.scratch/superman-v0/gate1-preparation.md#mutation-policy-decisions-and-preparation-delta--2026-11-08), challenging the [ROI research](../../.scratch/superman-v0/mutation-testing-roi-research.md) rather than adopting it wholesale. Mutation should establish that important assertions detect relevant faults, with its scope and cost visible. The new design uses bounded pre-admission critical evidence, risk-affected PR mutation, explicit slow execution and weekly/release broad audits. This is a reviewed planning change, still requiring implementation/evidence and exact-head Gate 1 approval before activation.
+On 2026-11-08 André confirmed [the mutation-policy interview and public seams](../../.scratch/superman-v0/gate1-preparation.md#mutation-policy-decisions-and-preparation-delta--2026-11-08), challenging the [ROI research](../../.scratch/superman-v0/mutation-testing-roi-research.md) rather than adopting it wholesale. Mutation should establish that important assertions detect relevant faults, with its scope and cost visible. The design uses bounded pre-admission critical evidence, risk-affected PR mutation, explicit slow execution and weekly/release broad audits, adopted through Gate 1 and implemented in `superman gate`.
 
 André [reconfirmed the existing seams and closed M01–M08 acceptance list on 2026-11-09](../../.scratch/superman-v0/gate1-preparation.md#mutation-policy-spec-finalization--2026-11-09), after the parallel G6 reconciliation. The scope, budgets, audit consequences and baseline timing remain the confirmed design.
 
@@ -42,6 +42,4 @@ The accepted local Deno bridge pilot retains its local fixture scope. Historical
 
 The [concurrent run's terminal receipt](../../.scratch/superman-v0/gate1-preparation.md#terminal-result-and-integration--2026-11-09) illustrates the distinction: its G6 measurement passed while the receipt failed input integrity because planning edits shared its checkout. Preserve both outcomes. An accepted baseline needs valid source-bound evidence, so §5.3/M05 explicitly reject that failed receipt even when its subgate passed.
 
-This is confirmed design with **unproved activation**, not human Gate 1 approval, ticket admission or a green CI claim. Existing documents and executable work retain their provenance; the original quality synthesis edited no tickets. The later [combined reconciliation](../../.scratch/superman-v0/code-quality-planning.md) aligns only its separately approved planning/backlog delta and records the completed SUP-005 slice without upgrading it to Deno execution. Actual Deno/measurement/native-platform/tool/environment/host-authority evidence remains outstanding under §17. André is accountable for policy, calibration and recovery until explicit bounded delegation.
-
-Next: select a bounded implementation slice from spec §17's M01–M08 mutation delta and reconcile affected ticket criteria before their implementation; obtain the applicable §8.4 existing-environment evidence before native execution/activation.
+Gate 1 admission, the M01–M08 mutation slices, the Deno operational runtime cutover, and the protected CI cutover to `superman gate ci`/`nightly` have landed on `main`; weekly/release broad-audit activation remains deferred until `spec/superman-v0-broad-audit`. Historical records retain their original provenance and scope. André remains accountable for policy, calibration and recovery until explicit bounded delegation.

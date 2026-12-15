@@ -16,7 +16,11 @@ export default {
         "Only the five reviewed overlay names exist within individual budgets and 470 total lines, user-invoked only",
       async check(ctx) {
         let total = 0;
-        for (const file of ctx.scopedFiles) {
+        const globbed = await ctx.glob("skills/*/SKILL.md");
+        const existing = new Set(globbed);
+        const files = new Set(ctx.scopedFiles.filter((file) => existing.has(file)));
+        for (const file of globbed) files.add(file);
+        for (const file of files) {
           const name = file.split("/")[1] ?? "";
           const text = await ctx.readFile(file);
           const lines = text.endsWith("\n") ? text.split("\n").length - 1 : text.split("\n").length;

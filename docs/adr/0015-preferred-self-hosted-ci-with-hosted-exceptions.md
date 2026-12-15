@@ -1,5 +1,5 @@
 ---
-Status: proposed
+Status: accepted
 ---
 
 # Quality-first CI uses existing self-hosted environments only
@@ -21,10 +21,8 @@ Bind actual route/native platform/runner software and currently available image 
 
 Retain read-only PR tokens, no persisted checkout credentials and no approver/App/private keys or privileged writer/uploader/bot/model credentials in project jobs. Privileged roles use separately restricted operator-approved **existing self-hosted** profiles; actual credential/access separation must be established before each role activates. A job/Environment name alone proves no separation. If an existing route cannot meet the relevant boundary, block that role rather than provision a VM or claim hostile-code containment. Data-only cache/safety writers and release uploaders execute no project installs/builds/tests/hooks; reviewed wiki maintenance retains only its bounded bot/model role. ADRs 0001/0017 retain the PR-owned-checker/human-review and same-user local-agent limits.
 
-This governs Superman, not organization settings or another repository. Required `bootstrap (…)` contexts and their App binding stay unchanged; actual source selectors and historical public observations live in spec §8.4. They are not current complete capacity/environment/access acceptance. André (`br4vesirrobin`) is accountable for quality policy/profiles/calibration/recovery and may explicitly delegate bounded operations; that assigns no credential-use authority. Existing Archgate-arm64/runtime/native-platform/live-protection blockers remain. This ADR stays proposed: synthesis activates no route, installs no tool, updates no image and admits no ticket.
+This governs Superman, not organization settings or another repository. Required `bootstrap (…)` contexts and their App binding stay unchanged; actual source selectors and historical public observations live in spec §8.4. André (`br4vesirrobin`) is accountable for quality policy/profiles/calibration/recovery and may explicitly delegate bounded operations; that assigns no credential-use authority. The pre-Gate-1 readiness blockers (Archgate linux-arm64 self-build, Deno runtime cutover, native execution profiles in `.superman/ci/execution-profiles.json`, and protected CI cutover to `superman gate ci`/`nightly`) have since been discharged and landed on `main`; missing capacity or unmatched profiles still fail closed rather than falling back to hosted runners.
 
 ## Primary-source limits
 
 Previously read official [routing](https://docs.github.com/en/actions/reference/runners/self-hosted-runners), [labels/groups](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/use-in-a-workflow) and [self-hosted security guidance](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners) explain queue and persistent-host risks. They do not certify this fleet, approve an image or establish current access. Research remains evidence about sources, not a native execution result or new provisioning authority.
-
-Next: review the narrowed spec/ADR delta and request §8.4's sanitized current existing-environment/tool inventory before authorizing preparation or route activation.

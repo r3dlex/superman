@@ -51,6 +51,8 @@
 |---|---|---|---|
 | D24 | Do `quality.mutation.concurrency` and Stryker's `timeoutFactor` belong in the measurement-input identity that proposes a baseline refresh? | Operator decision: exempt both | They change throughput, never which mutants exist or whether one is killed. The identity projects both onto the approved base's values, so changing either alone proposes no refresh. `dryRunTimeoutMinutes` and every other policy input stay inside the identity |
 
+**2026-12-15 follow-up (D24 canonicalization, ticket 68):** Base-relative projection broke post-merge `qualityInputsHash` identity on `0afa701c` (once PR #110 changed `concurrency` `4 → 8` and `timeoutFactor` `2 → 4`, every post-merge `baseSha` projected onto `8`/`4` instead of `4`/`2`, diverging from `superman.ratchet.json`). Ticket 68 fixes `normalizedPolicyText` to project `quality.mutation.concurrency` and Stryker's `timeoutFactor` onto fixed canonical baseline values (`4` and `2`), independent of `baseSha`.
+
 **Measurement (D23 evidence).** 20 of 20 mutation-bearing PRs in the most recent 30 PR-triggered runs were slow-laned (100%); the fast lane measured mutation zero times. g6-slow real-mutation durations: median 12.2 min, range 3.4–43.9 min. Spec §13's review trigger (>10%) has fired decisively; this amendment is that review.
 
 **Glossary.** `domain-modeling` adds **Spanning node** (GLOSSARY.md): a node whose source range extends past a selected changed line; the PR lane does not select it (D15), and the corpus lane and the broad audit measure it. "Nightly build" is not a repo term — the corpus lane's 60-minute deadline is what it names.
