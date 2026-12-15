@@ -20,6 +20,7 @@ Status meanings:
 | [`mutation-engines-research.md`](mutation-engines-research.md) | Primary-source research on pinned `muex` 0.13.1 and `cargo-mutants` 27.1.0 (backing tickets 35–37) |
 | [`mutation-fast-lane-decisions.md`](mutation-fast-lane-decisions.md) | Decisions D15–D23 for the mutation fast-lane amendment (backing tickets 51–57) |
 | [`agent-merge-decisions.md`](agent-merge-decisions.md) | Decisions AM1–AM4 for the agent-merge amendment (spec §9.3, ADR 0001; no tickets) |
+| [`architecture-restructuring.md`](architecture-restructuring.md) | Proposed 9-component / 7-layer acyclic restructuring spec and `.superman/deno-bootstrap/` retirement sequence (backing tickets 69–72) |
 
 ## Superseded
 
