@@ -204,7 +204,6 @@ type QualityInputsHashParams = Pick<
   StageMutationContext,
   | "root"
   | "scanRoot"
-  | "baseSha"
   | "evaluatedSha"
   | "baseFiles"
   | "candidateFiles"
@@ -284,8 +283,8 @@ function nestedPolicyValue(doc: unknown, keys: readonly string[]): unknown {
 }
 
 export function normalizedPolicyText(path: string, text: string, _baseText?: string): string {
+  if (!Object.hasOwn(PERF_ONLY_POLICY_FIELDS, path)) return text;
   const field = PERF_ONLY_POLICY_FIELDS[path];
-  if (field === undefined) return text;
   const candidateValue = nestedPolicyValue(parseStrictJsonObject(text), field.keys);
   const matches = [...text.matchAll(field.pattern)];
   if (matches.length !== 1) return text;

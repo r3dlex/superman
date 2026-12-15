@@ -9328,7 +9328,7 @@ describe("ticket 65 - throughput knobs are outside the measurement identity", ()
   const bootstrapPath = ".superman/ci/bootstrap.json";
   const strykerPath = "stryker.config.json";
   const baseBootstrap = '{"quality":{"mutation":{"concurrency":4,"budget":40}}}';
-  test("projects concurrency onto the base value through every spacing", () => {
+  test("normalizes concurrency to canonical 4 through every spacing", () => {
     const project = requireProjection();
     expect(project(bootstrapPath, '{"quality":{"mutation":{"concurrency":12,"budget":40}}}', baseBootstrap)).toBe(
       '{"quality":{"mutation":{"concurrency":4,"budget":40}}}',
@@ -9351,15 +9351,19 @@ describe("ticket 65 - throughput knobs are outside the measurement identity", ()
     expect(project(strykerPath, '{"timeoutFactor":2}', '{"timeoutFactor":2}')).toBe('{"timeoutFactor":2}');
     expect(project(strykerPath, '{"timeoutFactor" : 2.5}', '{"timeoutFactor": 2}')).toBe('{"timeoutFactor" : 2}');
   });
-  test("leaves the text untouched when the field is absent, unreadable, non-numeric or ambiguous", () => {
+  test("normalizes concurrency to canonical 4 regardless of baseText", () => {
     const project = requireProjection();
     const candidate = '{"quality":{"mutation":{"concurrency":8}}}';
     const canonical = '{"quality":{"mutation":{"concurrency":4}}}';
-    expect(project("other.json", candidate, '{"quality":{"mutation":{"concurrency":4}}}')).toBe(candidate);
     expect(project(bootstrapPath, candidate, undefined)).toBe(canonical);
     expect(project(bootstrapPath, candidate, '{"quality":{}}')).toBe(canonical);
     expect(project(bootstrapPath, candidate, "{broken")).toBe(canonical);
     expect(project(bootstrapPath, candidate, '{"quality":{"mutation":{"concurrency":"4"}}}')).toBe(canonical);
+  });
+  test("leaves the text untouched when the field is absent, unreadable, non-numeric or ambiguous", () => {
+    const project = requireProjection();
+    const candidate = '{"quality":{"mutation":{"concurrency":8}}}';
+    expect(project("other.json", candidate, '{"quality":{"mutation":{"concurrency":4}}}')).toBe(candidate);
     expect(project(bootstrapPath, '{"quality":{"mutation":{}}}', '{"quality":{"mutation":{"concurrency":4}}}')).toBe(
       '{"quality":{"mutation":{}}}',
     );
