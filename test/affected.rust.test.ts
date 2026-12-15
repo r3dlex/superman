@@ -13,12 +13,17 @@ import {
   DEV_CHECK_METADATA,
   DEV_FEATURES_METADATA,
   DEV_TABLE_REQUEST_METADATA,
+  EXCLUDED_OPAQUE_METADATA,
+  EXCLUDED_PATH_METADATA,
   MEMBER_FEATURES_METADATA,
   NAMED_REQUEST_METADATA,
+  OUTSIDE_TARGET_METADATA,
   PROC_MACRO_METADATA,
   REGISTRY_FEATURES_METADATA,
+  ROOT_PACKAGE_METADATA,
   SAME_EXTERN_METADATA,
   SAME_NAME_METADATA,
+  VENDORED_METADATA,
   WORKSPACE_ROOT,
 } from "./fixtures/cargoMetadata.ts";
 import { CARGO_VERSION, CARGO_VERSION_MISSING_TOOLCHAIN } from "./fixtures/cargoVersion.ts";
@@ -180,10 +185,18 @@ function testSelection(model: AffectedReceiptBlock): Record<string, string[] | u
   return Object.fromEntries(model.targets.map((target) => [target.id, target.commands.test]));
 }
 
-function expectCoreClosure(model: AffectedReceiptBlock): void {
+function expectNarrowedTo(model: AffectedReceiptBlock, ids: readonly string[]): void {
   expect(model.mode).toBe("affected");
   expect(model.forceFull).toBeNull();
-  expect(model.targets.map((target) => target.id)).toEqual(["rust:api", "rust:cli", "rust:core"]);
+  expect(model.targets.map((target) => target.id)).toEqual(ids);
+}
+
+function rustTrigger(reason: string, file?: string) {
+  return { group: "unknown-ownership", ...(file === undefined ? {} : { file }), provider: "rust", reason };
+}
+
+function expectCoreClosure(model: AffectedReceiptBlock): void {
+  expectNarrowedTo(model, ["rust:api", "rust:cli", "rust:core"]);
 }
 
 function expectProviderError(model: AffectedReceiptBlock, failure: string): void {
@@ -421,6 +434,311 @@ describe("rust provider: paths outside every workspace member (AC 3)", () => {
   });
 });
 
+describe("rust provider: a root package owns every path no deeper package owns (AC 1, AC 3)", () => {
+  const files = [
+    "Cargo.lock",
+    "Cargo.toml",
+    "README.md",
+    "crates/cli/Cargo.toml",
+    "crates/cli/src/lib.rs",
+    "crates/core/Cargo.toml",
+    "crates/core/schema.json",
+    "crates/core/src/lib.rs",
+    "docs/guide.md",
+    "src/lib.rs",
+  ];
+  const recordedRoot = 'pub const SCHEMA: &str = include_str!("../crates/core/schema.json");\n';
+
+  test("a root package source that includes a file under core forces full when that file changes", async () => {
+    const model = await affectedFor(ROOT_PACKAGE_METADATA, [{ path: "crates/core/schema.json", status: "M" }], {
+      files,
+      sources: { "src/lib.rs": recordedRoot },
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      rustTrigger(
+        'src/lib.rs reads "../crates/core/schema.json", which is not a literal path inside crate app',
+        "src/lib.rs",
+      ),
+    ]);
+  });
+
+  test.each(["src/lib.rs", "README.md", "docs/guide.md"])(
+    "a change to %s, a root source, readme or ignored doc, selects the root package app and its dependent cli",
+    async (path) => {
+      const model = await affectedFor(ROOT_PACKAGE_METADATA, [{ path, status: "M" }], { files });
+
+      expectNarrowedTo(model, ["rust:app", "rust:cli"]);
+    },
+  );
+
+  test("a root package include that leaves the repository forces full; one naming a root path stays inside app", async () => {
+    const lib = [
+      'pub const A: &str = include_str!("../../outside.txt");',
+      'pub const B: &[u8] = include_bytes!("/etc/hosts");',
+      'pub const C: &str = include_str!("../README.md");',
+      'pub const D: &str = include_str!("../..");',
+      "",
+    ].join("\n");
+    const model = await affectedFor(ROOT_PACKAGE_METADATA, [{ path: "README.md", status: "M" }], {
+      files,
+      sources: { "src/lib.rs": lib },
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      rustTrigger('src/lib.rs reads "../..", which is not a literal path inside crate app', "src/lib.rs"),
+      rustTrigger('src/lib.rs reads "../../outside.txt", which is not a literal path inside crate app', "src/lib.rs"),
+      rustTrigger('src/lib.rs reads "/etc/hosts", which is not a literal path inside crate app', "src/lib.rs"),
+    ]);
+  });
+});
+
+describe("rust provider: a package vendored into the repository (AC 3, AC 6)", () => {
+  const vendoredFiles = [
+    ".cargo/config.toml",
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates/core/Cargo.toml",
+    "crates/core/src/lib.rs",
+    "src/lib.rs",
+    "vendor/unicode-ident/Cargo.toml",
+    "vendor/unicode-ident/src/lib.rs",
+    "vendor/unicode-ident/src/tables.rs",
+  ];
+
+  test("a change to the vendored unicode-ident forces full, naming it, instead of selecting only app", async () => {
+    const model = await affectedFor(VENDORED_METADATA, [{ path: "vendor/unicode-ident/src/lib.rs", status: "M" }], {
+      files: vendoredFiles,
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      rustTrigger(
+        "vendor/unicode-ident/src/lib.rs belongs to crate unicode-ident, which is not a workspace member",
+        "vendor/unicode-ident/src/lib.rs",
+      ),
+      {
+        group: "unclaimed",
+        file: "vendor/unicode-ident/src/lib.rs",
+        reason: "unclaimed non-ignored input: vendor/unicode-ident/src/lib.rs",
+      },
+    ]);
+  });
+
+  test("a vendored source is not scanned for inputs: a published package reads nothing outside its own files", async () => {
+    const model = await affectedFor(VENDORED_METADATA, [{ path: "src/lib.rs", status: "M" }], {
+      files: vendoredFiles,
+      sources: { "vendor/unicode-ident/src/lib.rs": 'include!(concat!(env!("OUT_DIR"), "/tables.rs"));\n' },
+    });
+
+    expectNarrowedTo(model, ["rust:app"]);
+  });
+});
+
+describe("rust provider: a target whose source lies outside its package (AC 3, AC 6)", () => {
+  test("cli's bin built from bin/cli.rs forces full selection, rather than letting the root package claim the file", async () => {
+    const model = await affectedFor(OUTSIDE_TARGET_METADATA, [{ path: "bin/cli.rs", status: "M" }], {
+      files: ["Cargo.lock", "Cargo.toml", "bin/cli.rs", "crates/cli/Cargo.toml", "crates/cli/src/lib.rs", "src/lib.rs"],
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      rustTrigger("crate cli builds its bin target cli from bin/cli.rs, outside its package directory", "bin/cli.rs"),
+    ]);
+  });
+
+  test("in a virtual workspace with no root package, an unowned target source still forces full selection", async () => {
+    const metadata = JSON.parse(OUTSIDE_TARGET_METADATA) as {
+      packages: { id: string; name: string }[];
+      workspace_members: string[];
+      resolve: { nodes: { id: string }[] };
+    };
+    const rootId = metadata.packages.find((pkg) => pkg.name === "app")?.id;
+    metadata.packages = metadata.packages.filter((pkg) => pkg.id !== rootId);
+    metadata.workspace_members = metadata.workspace_members.filter((id) => id !== rootId);
+    metadata.resolve.nodes = metadata.resolve.nodes.filter((node) => node.id !== rootId);
+
+    const model = await affectedFor(JSON.stringify(metadata), [{ path: "crates/cli/src/lib.rs", status: "M" }], {
+      files: ["Cargo.lock", "Cargo.toml", "bin/cli.rs", "crates/cli/Cargo.toml", "crates/cli/src/lib.rs"],
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      rustTrigger("crate cli builds its bin target cli from bin/cli.rs, outside its package directory", "bin/cli.rs"),
+    ]);
+  });
+
+  test("a root-package target whose source climbs above the workspace root forces full selection", async () => {
+    const metadata = JSON.parse(ROOT_PACKAGE_METADATA) as {
+      packages: { name: string; targets: { kind: string[]; name: string; src_path: string }[] }[];
+    };
+    const app = metadata.packages.find((pkg) => pkg.name === "app");
+    app?.targets.push({ kind: ["bin"], name: "tool", src_path: `${WORKSPACE_ROOT}/../outside.rs` });
+
+    const model = await affectedFor(JSON.stringify(metadata), [{ path: "src/lib.rs", status: "M" }], {
+      files: [
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/cli/Cargo.toml",
+        "crates/cli/src/lib.rs",
+        "crates/core/Cargo.toml",
+        "crates/core/src/lib.rs",
+        "src/lib.rs",
+      ],
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      rustTrigger(
+        "crate app builds its bin target tool from ../outside.rs, outside its package directory",
+        "../outside.rs",
+      ),
+    ]);
+  });
+
+  test("a local target inside its package whose source is not a .rs file forces full selection", async () => {
+    const metadata = JSON.parse(CORE_API_CLI_METADATA) as {
+      packages: { name: string; targets: { kind: string[]; name: string; src_path: string }[] }[];
+    };
+    const cli = metadata.packages.find((pkg) => pkg.name === "cli");
+    if (cli?.targets[0]) cli.targets[0].src_path = `${WORKSPACE_ROOT}/crates/cli/src/main.inc`;
+
+    const model = await affectedFor(JSON.stringify(metadata), [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files: WORKSPACE_FILES.map((file) => (file === "crates/cli/src/main.rs" ? "crates/cli/src/main.inc" : file)),
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      rustTrigger(
+        "crate cli builds its bin target cli from crates/cli/src/main.inc, which this scan does not read",
+        "crates/cli/src/main.inc",
+      ),
+    ]);
+  });
+});
+
+describe("rust provider: a local package outside the workspace members (AC 3, AC 6)", () => {
+  const excludedFiles = [
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates/api/Cargo.toml",
+    "crates/api/src/lib.rs",
+    "crates/core/Cargo.toml",
+    "crates/core/src/lib.rs",
+    "src/lib.rs",
+    "vendor/shim/Cargo.toml",
+    "vendor/shim/src/lib.rs",
+  ];
+
+  test("a change to an excluded package inside the root package forces full, naming it, instead of selecting only app", async () => {
+    const model = await affectedFor(EXCLUDED_PATH_METADATA, [{ path: "vendor/shim/src/lib.rs", status: "M" }], {
+      files: excludedFiles,
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      rustTrigger(
+        "vendor/shim/src/lib.rs belongs to crate shim, which is not a workspace member",
+        "vendor/shim/src/lib.rs",
+      ),
+      {
+        group: "unclaimed",
+        file: "vendor/shim/src/lib.rs",
+        reason: "unclaimed non-ignored input: vendor/shim/src/lib.rs",
+      },
+    ]);
+  });
+
+  test("a member change reaches its member dependents through an excluded package, which gets no per-crate run", async () => {
+    const model = await affectedFor(EXCLUDED_PATH_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files: excludedFiles,
+    });
+
+    expectNarrowedTo(model, ["rust:api", "rust:core"]);
+  });
+
+  test("an excluded package's own dev-dependencies do not trigger the per-crate feature check on a member change", async () => {
+    const metadata = JSON.parse(EXCLUDED_PATH_METADATA) as {
+      packages: {
+        name: string;
+        dependencies: {
+          name: string;
+          rename: string | null;
+          kind: string | null;
+          optional: boolean;
+          uses_default_features: boolean;
+          features: string[];
+          target: string | null;
+        }[];
+      }[];
+    };
+    const shim = metadata.packages.find((pkg) => pkg.name === "shim");
+    shim?.dependencies.push({
+      name: "core",
+      rename: null,
+      kind: "dev",
+      optional: false,
+      uses_default_features: true,
+      features: [],
+      target: "cfg(unix)",
+    });
+
+    const model = await affectedFor(JSON.stringify(metadata), [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files: excludedFiles,
+    });
+
+    expectNarrowedTo(model, ["rust:api", "rust:core"]);
+  });
+
+  test("an excluded local path dependency with an out-of-crate include forces full on a member change", async () => {
+    const model = await affectedFor(EXCLUDED_PATH_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files: [...excludedFiles, "README.md"],
+      sources: { "vendor/shim/src/lib.rs": 'pub const X: &str = include_str!("../../README.md");\n' },
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      rustTrigger(
+        'vendor/shim/src/lib.rs reads "../../README.md", which is not a literal path inside crate shim',
+        "vendor/shim/src/lib.rs",
+      ),
+    ]);
+  });
+
+  test("an excluded package's build script or proc macro forces full selection, as a member's does", async () => {
+    const model = await affectedFor(EXCLUDED_OPAQUE_METADATA, [{ path: "crates/app/src/lib.rs", status: "M" }], {
+      files: [
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/app/Cargo.toml",
+        "crates/app/src/lib.rs",
+        "vendor/gen/Cargo.toml",
+        "vendor/gen/build.rs",
+        "vendor/gen/src/lib.rs",
+        "vendor/mac/Cargo.toml",
+        "vendor/mac/src/lib.rs",
+      ],
+    });
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      rustTrigger(
+        "the per-crate run of app@0.1.0 reaches the proc macro mac@0.1.0, whose host build this check cannot evaluate",
+      ),
+      rustTrigger(
+        "local package gen has a build script, whose inputs cargo metadata does not show",
+        "vendor/gen/build.rs",
+      ),
+      rustTrigger(
+        "local package mac is a proc macro, whose expansion may read inputs cargo metadata does not show",
+        "vendor/mac/src/lib.rs",
+      ),
+    ]);
+  });
+});
+
 describe("rust provider: complete-crate typecheck from the same package graph (AC 4)", () => {
   test("a core change typechecks core and its reverse dependents with cargo check -p <crate> --all-targets", async () => {
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }]);
@@ -649,10 +967,6 @@ describe("rust provider: the narrowed commands repeat the configured full cargo 
   });
 });
 
-function rustTrigger(reason: string) {
-  return { group: "unknown-ownership", provider: "rust", reason };
-}
-
 describe("rust provider: missing graph evidence forces all required targets (AC 6)", () => {
   test("a failing cargo --version probe is a provider error carrying cargo's message: a pinned toolchain rustup lacks", async () => {
     const { root, env } = fakeCargoWorkspace(CORE_API_CLI_METADATA, CARGO_VERSION_MISSING_TOOLCHAIN);
@@ -708,12 +1022,6 @@ describe("rust provider: missing graph evidence forces all required targets (AC 
     expectProviderError(model, "cargo metadata reported no resolve graph");
   });
 });
-
-function expectNarrowedTo(model: AffectedReceiptBlock, ids: readonly string[]): void {
-  expect(model.mode).toBe("affected");
-  expect(model.forceFull).toBeNull();
-  expect(model.targets.map((target) => target.id)).toEqual(ids);
-}
 
 function memberFiles(names: readonly string[]): string[] {
   return [
@@ -926,7 +1234,7 @@ describe("rust provider: a build-script member forces full selection (AC 6)", ()
       group: "unknown-ownership",
       provider: "rust",
       file: "crates/codegen/build.rs",
-      reason: "path dependency codegen@0.1.0 has a build script, whose inputs cargo metadata does not show",
+      reason: "local package codegen has a build script, whose inputs cargo metadata does not show",
     });
 
     const registryDependency = withDependencyBuildScript(
@@ -1013,6 +1321,16 @@ describe("rust provider: proc macros force full selection unless reviewed input-
 });
 
 describe("rust provider: hidden source inputs force full selection (AC 6)", () => {
+  const coreReads = (arg: string) =>
+    rustTrigger(
+      `crates/core/src/lib.rs reads ${arg}, which is not a literal path inside crate core`,
+      "crates/core/src/lib.rs",
+    );
+  const coreWith = (lib: string) =>
+    affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      sources: { "crates/core/src/lib.rs": lib },
+    });
+
   test("external input: codegen's include_str! of a file in core's directory forces full on a change to that file", async () => {
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/schema.json", status: "M" }], {
       files: [...WORKSPACE_FILES, "crates/core/schema.json"],
@@ -1119,18 +1437,202 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "mod inner;",
       "",
     ].join("\n");
-    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
-      sources: { "crates/core/src/lib.rs": lib },
-    });
+    const model = await coreWith(lib);
 
-    const hidden = (arg: string) => ({
-      group: "unknown-ownership",
-      file: "crates/core/src/lib.rs",
-      provider: "rust",
-      reason: `crates/core/src/lib.rs reads "../../../${arg}", which is not a literal path inside crate core`,
-    });
     expect(model.mode).toBe("full");
-    expect(model.forceFull?.triggers).toEqual(["e.txt", "f.txt", "g.rs", "h.rs", "i.rs"].map(hidden));
+    expect(model.forceFull?.triggers).toEqual([
+      coreReads('"../../../e.txt"'),
+      coreReads('"../../../f.txt"'),
+      coreReads('"../../../g.rs"'),
+      coreReads('"../../../h.rs"'),
+      coreReads('"../../../i.rs"'),
+    ]);
+  });
+
+  test("a space before or after an include's `!` still makes it an input", async () => {
+    const lib = [
+      'pub const S: &str = include_str !("../../../s.txt");',
+      "pub const T: &[u8] = include_bytes",
+      '    ! ["../../../t.bin"];',
+      'include !("../../../u.rs");',
+      "",
+    ].join("\n");
+
+    const model = await coreWith(lib);
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      coreReads('"../../../s.txt"'),
+      coreReads('"../../../t.bin"'),
+      coreReads('"../../../u.rs"'),
+    ]);
+  });
+
+  test("a use that imports or renames an include macro forces full; prose that only says use does not", async () => {
+    const prose = [
+      "use /* a;b */ std::io;",
+      "use std::io; // a;b",
+      ...Array.from({ length: 50 }, (_, index) => `/// line ${index} we use here`),
+      "/// Text we use at runtime.",
+      'pub const D: &str = include_str!("data.txt");',
+      "/// Bytes we use in tests.",
+      'pub const E: &[u8] = include_bytes !("data.bin");',
+      "/// Code we use here.",
+      'include!("inner.rs");',
+      "/// Code we use in tests.",
+      'include !("tests.rs");',
+      'pub const RAW: &str = r#"path = "../../../ignored.rs""#;',
+      '#[doc = "path = ../../../ignored.rs"]',
+      '#[paths(path = "../../../ignored.rs")]',
+      '#[cfg_attrs(path = "../../../ignored.rs")]',
+      '#[cfg_attr(unix, doc = "path", path = "inner.rs")]',
+      "mod inner;",
+      "",
+    ];
+    expectNarrowedTo(await coreWith(prose.join("\n")), ["rust:api", "rust:cli", "rust:core"]);
+
+    const model = await coreWith(
+      [
+        "use std::include_str as load;",
+        "pub use core::{include, include_bytes as bytes};",
+        'pub const A: &str = load!("data.txt");',
+        ...prose,
+      ].join("\n"),
+    );
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      rustTrigger(
+        "crates/core/src/lib.rs imports include with a use declaration, which can rename it beyond this textual scan",
+        "crates/core/src/lib.rs",
+      ),
+      rustTrigger(
+        "crates/core/src/lib.rs names include_bytes outside an include call this scan can read",
+        "crates/core/src/lib.rs",
+      ),
+      rustTrigger(
+        "crates/core/src/lib.rs names include_str outside an include call this scan can read",
+        "crates/core/src/lib.rs",
+      ),
+    ]);
+  });
+
+  test.each([
+    [
+      'pub const A: &str = include_str! /* c */ ("../../../a.txt");',
+      'reads "../../../a.txt", which is not a literal path inside crate core',
+    ],
+    [
+      'pub const B: &str = include_str /* c */ !("../../../b.txt");',
+      'reads "../../../b.txt", which is not a literal path inside crate core',
+    ],
+    ['include /* c */ !("../../../d.rs");', 'reads "../../../d.rs", which is not a literal path inside crate core'],
+    [
+      'pub const E: &str = include_str // c\n!("../../../e.txt");',
+      'reads "../../../e.txt", which is not a literal path inside crate core',
+    ],
+    [
+      'pub const F: &[u8] = include_bytes! // c\n["../../../f.bin"];',
+      'reads "../../../f.bin", which is not a literal path inside crate core',
+    ],
+    ['include // c\n!("../../../g.rs");', 'reads "../../../g.rs", which is not a literal path inside crate core'],
+    ["/// Reads like `include!`, at compile time.", "names include outside an include call this scan can read"],
+    ['# [path = "../../../c.rs"]\nmod c;', 'reads "../../../c.rs", which is not a literal path inside crate core'],
+    ['#[ path="../../../h.rs"]\nmod h;', 'reads "../../../h.rs", which is not a literal path inside crate core'],
+    ["use::core::include_str as load;", "names include_str outside an include call this scan can read"],
+    ["use{core::include_str as load};", "names include_str outside an include call this scan can read"],
+    [
+      "use::core::include as load;",
+      "imports include with a use declaration, which can rename it beyond this textual scan",
+    ],
+    [
+      "use{core::include as load};",
+      "imports include with a use declaration, which can rename it beyond this textual scan",
+    ],
+    [
+      '#[cfg_attr(unix, cfg_attr(target_os = "linux", path = "linux.rs"), cfg_attr(target_os = "macos", path = "../../../outside.rs"))]\nmod m;',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr(unix, doc = "a\\"]b]\\"c", path = "../../../str.rs")]\nmod s;',
+      'reads "../../../str.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr(unix, doc = r##"a "# ] \n b"##, path = "../../../r2.rs")]\nmod r2;',
+      'reads "../../../r2.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr(unix, doc = r"a\\", doc = "]", path = "../../../r0.rs")]\nmod r0;',
+      'reads "../../../r0.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr(unix, doc = "a\\\n]b", path = "../../../nl.rs")]\nmod nl;',
+      'reads "../../../nl.rs", which is not a literal path inside crate core',
+    ],
+    [
+      "#[cfg_attr(unix, foo('\\'', ']'), path = \"../../../ch.rs\")]\nmod ch;",
+      'reads "../../../ch.rs", which is not a literal path inside crate core',
+    ],
+    [`include_str\n${"//     \n".repeat(20)}`, "names include_str outside an include call this scan can read"],
+    ['include_str!("data.txt"', "names include_str outside an include call this scan can read"],
+    ['let _ = (include_str, ("data.txt"));', "names include_str outside an include call this scan can read"],
+    ['/// (see `include!` "data.txt")', "names include outside an include call this scan can read"],
+    [
+      '#[cfg_attr(unix, /* ]\n c */ path = "../../../blk.rs")]\nmod b;',
+      'reads "../../../blk.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr(unix, // note ]\n path = "../../../ln.rs")]\nmod l;',
+      'reads "../../../ln.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr(unix, foo([1, 2]), path = "../../../arr.rs")]\nmod a;',
+      'reads "../../../arr.rs", which is not a literal path inside crate core',
+    ],
+    ['#[cfg_attr(unix, path = "inner.rs"', "has an unclosed path attribute that this scan cannot read"],
+    [
+      '# /* c\n d */ [ /* c */ path /* c */ = /* c */ "../../../p1.rs"]\nmod p1;',
+      'reads "../../../p1.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[path // comment\n = "../../../p2.rs"]\nmod p2;',
+      'reads "../../../p2.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr /* c */ (unix, path = "../../../p3.rs")]\nmod p3;',
+      'reads "../../../p3.rs", which is not a literal path inside crate core',
+    ],
+    [
+      "use core::{ // note; needed\n include as load };",
+      "imports include with a use declaration, which can rename it beyond this textual scan",
+    ],
+    [
+      "use /* a;\nb */ core::include as load;",
+      "imports include with a use declaration, which can rename it beyond this textual scan",
+    ],
+  ])("%j is read conservatively: it forces full", async (lib, what) => {
+    const model = await coreWith(lib);
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      rustTrigger(`crates/core/src/lib.rs ${what}`, "crates/core/src/lib.rs"),
+    ]);
+  });
+
+  test("an include! or #[path] of a file inside the crate that is not a .rs source forces full: the scan reads only .rs files", async () => {
+    const model = await coreWith(['include!("tables.in");', '#[path = "gen.txt"]', "mod gen;", ""].join("\n"));
+
+    expect(model.mode).toBe("full");
+    expect(model.forceFull?.triggers).toEqual([
+      rustTrigger(
+        'crates/core/src/lib.rs includes "gen.txt" as code, which this scan does not read',
+        "crates/core/src/lib.rs",
+      ),
+      rustTrigger(
+        'crates/core/src/lib.rs includes "tables.in" as code, which this scan does not read',
+        "crates/core/src/lib.rs",
+      ),
+    ]);
   });
 
   test("a member source that cannot be read is missing input evidence: a provider error forces full", async () => {

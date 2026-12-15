@@ -23,7 +23,15 @@ import type {
 const CARGO_METADATA = "cargo metadata --format-version 1 --locked";
 const MAX_CARGO_OUTPUT_BYTES = 16 * 1024 * 1024;
 
-type Crate = { id: string; name: string; spec: string; dir: string; files: string[] };
+type Crate = {
+  id: string;
+  name: string;
+  spec: string;
+  dir: string;
+  member: boolean;
+  local: boolean;
+  files: string[];
+};
 
 type CargoGraph = ResolvedGraph & {
   crates: Crate[];
@@ -34,7 +42,7 @@ type CargoGraph = ResolvedGraph & {
 type CargoPackage = Omit<FeaturePackage, "targets"> & {
   source: string | null;
   manifest_path: string;
-  targets: { kind: string[]; src_path: string }[];
+  targets: { kind: string[]; name: string; src_path: string }[];
 };
 
 type CargoMetadata = {
@@ -44,18 +52,37 @@ type CargoMetadata = {
   resolve: { nodes: FeatureNode[] } | null;
 };
 
-const OPAQUE_MEMBER_TARGETS: readonly { kind: string; reason: string }[] = [
-  { kind: "custom-build", reason: "has a build script, whose inputs cargo metadata does not show" },
-  { kind: "proc-macro", reason: "is a proc macro, whose expansion may read inputs cargo metadata does not show" },
+const OPAQUE_LOCAL_TARGETS: readonly { kind: string; what: string }[] = [
+  { kind: "custom-build", what: "has a build script, whose inputs cargo metadata does not show" },
+  { kind: "proc-macro", what: "is a proc macro, whose expansion may read inputs cargo metadata does not show" },
 ];
 
-function memberTargetTriggers(pkg: CargoPackage, workspaceRoot: string): ProviderForceFullTrigger[] {
-  return pkg.targets.flatMap((target) =>
-    OPAQUE_MEMBER_TARGETS.filter((opaque) => target.kind.includes(opaque.kind)).map((opaque) => ({
-      file: posix.relative(workspaceRoot, target.src_path),
-      reason: `workspace member ${pkg.name} ${opaque.reason}`,
-    })),
-  );
+function localTargetTriggers(
+  pkg: CargoPackage,
+  member: boolean,
+  crates: readonly Crate[],
+  workspaceRoot: string,
+): ProviderForceFullTrigger[] {
+  const role = member ? "workspace member" : "local package";
+  return pkg.targets.flatMap((target) => {
+    const file = posix.relative(workspaceRoot, target.src_path);
+    const triggers = OPAQUE_LOCAL_TARGETS.filter((kind) => target.kind.includes(kind.kind)).map((kind) => ({
+      file,
+      reason: `${role} ${pkg.name} ${kind.what}`,
+    }));
+    if (ownerOf(file, crates)?.id !== pkg.id) {
+      triggers.push({
+        file,
+        reason: `crate ${pkg.name} builds its ${target.kind.join(", ")} target ${target.name} from ${file}, outside its package directory`,
+      });
+    } else if (!file.endsWith(".rs")) {
+      triggers.push({
+        file,
+        reason: `crate ${pkg.name} builds its ${target.kind.join(", ")} target ${target.name} from ${file}, which this scan does not read`,
+      });
+    }
+    return triggers;
+  });
 }
 
 const CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index";
@@ -71,16 +98,6 @@ function dependencyMacroTriggers(pkg: CargoPackage): ProviderForceFullTrigger[] 
   ];
 }
 
-function pathDependencyBuildTriggers(pkg: CargoPackage, workspaceRoot: string): ProviderForceFullTrigger[] {
-  if (pkg.source !== null) return [];
-  return pkg.targets
-    .filter((target) => target.kind.includes("custom-build"))
-    .map((target) => ({
-      file: posix.relative(workspaceRoot, target.src_path),
-      reason: `path dependency ${specOf(pkg)} has a build script, whose inputs cargo metadata does not show`,
-    }));
-}
-
 function pushDependent(dependents: Map<string, string[]>, target: string, from: string): void {
   const list = dependents.get(target) ?? [];
   list.push(from);
@@ -93,10 +110,18 @@ function parseCargoGraph(stdout: string): CargoGraph {
   const metadata = JSON.parse(stdout) as CargoMetadata;
   if (!metadata.resolve) throw new Error("cargo metadata reported no resolve graph");
   const packages = new Map(metadata.packages.map((pkg) => [pkg.id, pkg]));
-  const members = metadata.workspace_members.map((id) => packages.get(id) as CargoPackage);
-  const crates = members.map((pkg) => {
+  const isMember = (pkg: CargoPackage) => metadata.workspace_members.includes(pkg.id);
+  const crates = metadata.packages.map((pkg) => {
     const dir = posix.relative(metadata.workspace_root, posix.dirname(pkg.manifest_path));
-    return { id: pkg.id, name: pkg.name, spec: specOf(pkg), dir, files: [] };
+    return {
+      id: pkg.id,
+      name: pkg.name,
+      spec: specOf(pkg),
+      dir,
+      member: isMember(pkg),
+      local: pkg.source === null,
+      files: [],
+    };
   });
   const dependents = new Map<string, string[]>();
   for (const node of metadata.resolve.nodes) {
@@ -109,37 +134,126 @@ function parseCargoGraph(stdout: string): CargoGraph {
     nodes: new Map(metadata.resolve.nodes.map((node) => [node.id, node])),
     dependents,
     triggers: [
-      ...members.flatMap((pkg) => memberTargetTriggers(pkg, metadata.workspace_root)),
       ...metadata.packages
-        .filter((pkg) => !metadata.workspace_members.includes(pkg.id))
-        .flatMap((pkg) => [
-          ...dependencyMacroTriggers(pkg),
-          ...pathDependencyBuildTriggers(pkg, metadata.workspace_root),
-        ]),
+        .filter((pkg) => pkg.source === null)
+        .flatMap((pkg) => localTargetTriggers(pkg, isMember(pkg), crates, metadata.workspace_root)),
+      ...metadata.packages.filter((pkg) => pkg.source !== null).flatMap(dependencyMacroTriggers),
     ],
   };
 }
 
 function ownerOf(path: string, crates: readonly Crate[]): Crate | undefined {
-  return crates.find((crate) => path.startsWith(crate.dir === "" ? "" : `${crate.dir}/`));
+  if (path === ".." || path.startsWith("../")) return undefined;
+  return crates.find((crate) => crate.dir === "" || path.startsWith(`${crate.dir}/`));
 }
-
-const SOURCE_INPUT =
-  /(?:include(?:_str|_bytes)?!\s*[([{]|#\[\s*path\s*=|#\[\s*cfg_attr\s*\([^\]]*?path\s*=)([^)\]}]*)/gu;
 
 const PLAIN_LITERAL = /^"([^"\\]*)"$/u;
 
-function insideCrate(absolute: string, owner: Crate, crates: readonly Crate[]): boolean {
-  return ownerOf(posix.relative("/", absolute), crates) === owner;
+type Scanned = { file: string; owner: Crate; crates: readonly Crate[] };
+
+function readReasons({ file, owner, crates }: Scanned, argument: string, code: boolean): string[] {
+  const arg = argument.trim();
+  const literal = PLAIN_LITERAL.exec(arg)?.[1];
+  const outside = [`${file} reads ${arg}, which is not a literal path inside crate ${owner.name}`];
+  if (literal === undefined || posix.isAbsolute(literal)) return outside;
+  const path = posix.join(posix.dirname(file), literal);
+  if (ownerOf(path, crates) !== owner) return outside;
+  return code && !literal.endsWith(".rs") ? [`${file} includes ${arg} as code, which this scan does not read`] : [];
 }
 
-function inputsOutsideCrate(file: string, owner: Crate, crates: readonly Crate[], source: string): string[] {
-  return [...source.matchAll(SOURCE_INPUT)]
-    .map((match) => (match[1] as string).trim())
-    .filter((arg) => {
-      const literal = PLAIN_LITERAL.exec(arg)?.[1];
-      return literal === undefined || !insideCrate(posix.resolve("/", posix.dirname(file), literal), owner, crates);
-    });
+function consumeTrivia(source: string, index: number): number {
+  const piece = /\s|\/\*[\s\S]*?\*\/|\/\/.*/uy;
+  piece.lastIndex = index;
+  let pos = index;
+  for (let match = piece.exec(source); match !== null; match = piece.exec(source)) {
+    pos += match[0].length;
+  }
+  return pos;
+}
+
+function includeCallArgument(source: string, afterName: number): string | undefined {
+  const bang = consumeTrivia(source, afterName);
+  if (source[bang] !== "!") return undefined;
+  const open = consumeTrivia(source, bang + 1);
+  const opener = source[open];
+  if (opener !== "(" && opener !== "[" && opener !== "{") return undefined;
+  const tail = source.slice(open + 1);
+  const close = tail.search(/[)\]}]/u);
+  return close === -1 ? undefined : tail.slice(0, close);
+}
+
+function attributeBody(source: string, start: number): string | undefined {
+  const token = /r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\])'|\/\*[\s\S]*?\*\/|\/\/.*|\[|\]/gu;
+  token.lastIndex = start;
+  let depth = 1;
+  for (let match = token.exec(source); match !== null; match = token.exec(source)) {
+    if (match[0] === "[") depth += 1;
+    else if (match[0] === "]") {
+      depth -= 1;
+      if (depth === 0) return source.slice(start, match.index);
+    }
+  }
+  return undefined;
+}
+
+function pathValuesInAttribute(scanned: Scanned, body: string): string[] {
+  const reasons: string[] = [];
+  for (const match of body.matchAll(/\bpath\b/gu)) {
+    const eq = consumeTrivia(body, match.index + 4);
+    if (body[eq] !== "=") continue;
+    const tail = body.slice(consumeTrivia(body, eq + 1));
+    const end = tail.search(/[,)\]}]/u);
+    reasons.push(...readReasons(scanned, end === -1 ? tail : tail.slice(0, end), true));
+  }
+  return reasons;
+}
+
+function pathAttributeReasons(scanned: Scanned, source: string): string[] {
+  const reasons: string[] = [];
+  for (const match of source.matchAll(/#/gu)) {
+    const bracket = consumeTrivia(source, match.index + 1);
+    if (source[bracket] !== "[") continue;
+    const head = consumeTrivia(source, bracket + 1);
+    const isPath = source.startsWith("path", head) && source[consumeTrivia(source, head + 4)] === "=";
+    const isCfgAttr = source.startsWith("cfg_attr", head) && source[consumeTrivia(source, head + 8)] === "(";
+    if (!isPath && !isCfgAttr) continue;
+    const body = attributeBody(source, bracket + 1);
+    if (body === undefined) {
+      reasons.push(`${scanned.file} has an unclosed path attribute that this scan cannot read`);
+      continue;
+    }
+    reasons.push(...pathValuesInAttribute(scanned, body));
+  }
+  return reasons;
+}
+
+function hasIncludeImport(source: string): boolean {
+  const token = /\/\*[\s\S]*?\*\/|\/\/.*|;|\buse\b|\binclude\b/gu;
+  let inUse = false;
+  for (const match of source.matchAll(token)) {
+    const text = match[0];
+    if (text === ";") inUse = false;
+    else if (text === "use") inUse = true;
+    else if (text === "include" && inUse) return true;
+  }
+  return false;
+}
+
+function hiddenInputs(scanned: Scanned, source: string): string[] {
+  const includeMention = /\b(include_(?:str|bytes)\b|include(?=\s*[!/]))/gu;
+  const { file } = scanned;
+  const reasons: string[] = [];
+  for (const mention of source.matchAll(includeMention)) {
+    const name = mention[1] as string;
+    const arg = includeCallArgument(source, mention.index + name.length);
+    if (arg !== undefined) reasons.push(...readReasons(scanned, arg, name === "include"));
+    else reasons.push(`${file} names ${name} outside an include call this scan can read`);
+  }
+  reasons.push(...pathAttributeReasons(scanned, source));
+  if (hasIncludeImport(source)) {
+    reasons.push(`${file} imports include with a use declaration, which can rename it beyond this textual scan`);
+  }
+  return reasons;
 }
 
 const INDEX_REVISION = "";
@@ -152,12 +266,10 @@ async function hiddenInputTriggers(
   const triggers: ProviderForceFullTrigger[] = [];
   for (const file of input.repo.candidateFiles.filter((path) => path.endsWith(".rs"))) {
     const owner = ownerOf(file, crates);
-    if (!owner) continue;
+    if (!owner?.local) continue;
     const source = await input.repo.readBlob(revision, file);
     if (source === undefined) throw new Error(`cannot read ${file} to scan its inputs`);
-    for (const arg of inputsOutsideCrate(file, owner, crates, source)) {
-      triggers.push({ file, reason: `${file} reads ${arg}, which is not a literal path inside crate ${owner.name}` });
-    }
+    for (const reason of hiddenInputs({ file, owner, crates }, source)) triggers.push({ file, reason });
   }
   return triggers;
 }
@@ -210,44 +322,79 @@ function runCargo(argv: readonly string[], input: AffectedProviderInput): Promis
   );
 }
 
-async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutput> {
-  const toolVersion = (await runCargo(["cargo", "--version"], input)).trim();
-  const graph = parseCargoGraph(await runCargo(CARGO_METADATA.split(" "), input));
-  const memberManifests = new Set(graph.crates.map((crate) => posix.join(crate.dir, "Cargo.toml")));
-  const foreignManifests = input.repo.candidateFiles.filter(
-    (path) => posix.basename(path) === "Cargo.toml" && path !== "Cargo.toml" && !memberManifests.has(path),
-  );
-  const testGate = gateFlags(TEST_GATE, input.repo.config.gates.test);
-  const checkCommands = typecheckArgvs(input.repo.config.gates.typecheck);
-  const checkGate =
-    checkCommands.length === 1
-      ? gateFlags(CHECK_GATE, checkCommands[0])
-      : {
-          flags: [],
-          problems: [
-            `the configured full typecheck runs ${checkCommands.length} commands, which a per-crate cargo check cannot reproduce`,
-          ],
-        };
-  const touches = expandChangedPaths(input.changed);
-  for (const file of repositoryFiles(input.repo, touches)) {
-    ownerOf(file, graph.crates)?.files.push(file);
-  }
+function foreignManifestTriggers(
+  candidateFiles: readonly string[],
+  crates: readonly Crate[],
+): ProviderForceFullTrigger[] {
+  const known = new Set(crates.map((crate) => posix.join(crate.dir, "Cargo.toml")));
+  return candidateFiles
+    .filter((path) => posix.basename(path) === "Cargo.toml" && path !== "Cargo.toml" && !known.has(path))
+    .map((file) => ({
+      file,
+      reason: `${file} is a Cargo manifest outside every workspace member, so its packages are not in the selected graph`,
+    }));
+}
+
+function selectAffected(
+  graph: CargoGraph,
+  touches: ReturnType<typeof expandChangedPaths>,
+): {
+  claimed: string[];
+  outsideMembers: ProviderForceFullTrigger[];
+  selected: Map<string, Set<string>>;
+} {
   const claimed: string[] = [];
+  const outsideMembers: ProviderForceFullTrigger[] = [];
   const selected = new Map<string, Set<string>>();
   const { pkg } = lookups(graph);
   const label = (id: string) => targetId(pkg(id).name);
   for (const { path, tag } of touches) {
     const owner = ownerOf(path, graph.crates);
     if (!owner) continue;
+    if (!owner.member) {
+      outsideMembers.push({
+        file: path,
+        reason: `${path} belongs to crate ${owner.name}, which is not a workspace member`,
+      });
+      continue;
+    }
     claimed.push(path);
     for (const [id, chain] of walkDependents(owner.id, graph.dependents, label)) {
       const reason = `${path} → ${chain} (${id === owner.id ? "crate" : "reverse-dependency"}${tagSuffix(tag)})`;
       selected.set(id, new Set([...(selected.get(id) ?? []), reason]));
     }
   }
+  return { claimed, outsideMembers, selected };
+}
+
+function checkGateFlags(typecheck: AffectedProviderInput["repo"]["config"]["gates"]["typecheck"]): {
+  flags: string[];
+  problems: string[];
+} {
+  const commands = typecheckArgvs(typecheck);
+  return commands.length === 1
+    ? gateFlags(CHECK_GATE, commands[0])
+    : {
+        flags: [],
+        problems: [
+          `the configured full typecheck runs ${commands.length} commands, which a per-crate cargo check cannot reproduce`,
+        ],
+      };
+}
+
+async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutput> {
+  const toolVersion = (await runCargo(["cargo", "--version"], input)).trim();
+  const graph = parseCargoGraph(await runCargo(CARGO_METADATA.split(" "), input));
+  const testGate = gateFlags(TEST_GATE, input.repo.config.gates.test);
+  const checkGate = checkGateFlags(input.repo.config.gates.typecheck);
+  const touches = expandChangedPaths(input.changed);
+  for (const file of repositoryFiles(input.repo, touches)) {
+    ownerOf(file, graph.crates)?.files.push(file);
+  }
+  const { claimed, outsideMembers, selected } = selectAffected(graph, touches);
   const targets = graph.crates.flatMap((crate): ProviderTarget[] => {
     const reasons = selected.get(crate.id);
-    if (!reasons) return [];
+    if (!reasons || !crate.member) return [];
     return [
       {
         id: targetId(crate.name),
@@ -275,15 +422,15 @@ async function evaluateRust(input: AffectedProviderInput): Promise<ProviderOutpu
     forceFullTriggers: [
       ...(claimed.length > 0
         ? [
-            ...[...selected.keys()].flatMap((id) => featureTriggers(id, graph)),
+            ...graph.crates
+              .filter((crate) => crate.member && selected.has(crate.id))
+              .flatMap((crate) => featureTriggers(crate.id, graph)),
             ...testGate.problems.map((reason) => ({ reason })),
           ]
         : []),
+      ...outsideMembers,
       ...graph.triggers,
-      ...foreignManifests.map((file) => ({
-        file,
-        reason: `${file} is a Cargo manifest outside every workspace member, so its packages are not in the selected graph`,
-      })),
+      ...foreignManifestTriggers(input.repo.candidateFiles, graph.crates),
       ...(await hiddenInputTriggers(input, graph.crates)),
     ],
   };
