@@ -3,7 +3,7 @@ id: SUP-011
 title: Workaround ADRs carry no rule, cite ADR 0021 and scope one existing file or folder
 domain: superman
 rules: true
-files: ["**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}", "**/*.{json,jsonc}", "**/*.{yml,yaml}", ".archgate/adrs/*.md"]
+files: ["**/*"]
 ---
 
 Source: docs/adr/0021-no-prose-comments.md
@@ -15,8 +15,8 @@ Code, tests and configuration carry no prose comments (ADR 0021). Gate G13, decl
 ## Compliance and Enforcement
 
 - Rule `workaround-adr-valid` validates every `.archgate/adrs/*.md` with `domain: workaround`: `rules: false` with no companion `.rules.ts`, single file or single folder `files:` scope, `Source: docs/adr/0021-no-prose-comments.md`, and a scope matching at least one existing file.
-- The rule's `files:` scope holds the TypeScript/JavaScript family, JSON/JSONC, YAML and the Archgate ADRs, so a staged change to any of them runs the check, including the deletion of a file that a workaround ADR scopes.
-- The per-file prose-comment counts, the directive list and recording mode are G13's (`.scratch/comment-policy/spec.md`, *Gate G13 and the Biome plugin*). On 2026-12-14 André retired this companion's count rule in the PR that arms G13 in this repository (decision C26, recorded in PR #117).
+- The rule's `files:` scope is every file, so a staged change to any file runs the check, including the deletion of a file of any kind that a workaround ADR scopes.
+- The per-file prose-comment counts, the directive list and recording mode are G13's (`.scratch/comment-policy/spec.md`, *Gate G13 and the Biome plugin*). On 2026-12-14 André retired this companion's count rule in the PR that arms G13 in this repository (C26, `.scratch/comment-policy/decisions.md`).
 
 ## References
 
