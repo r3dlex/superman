@@ -69,7 +69,7 @@
       "pullRequestScope": ["src/**/*.ts", "!**/*.test.ts"],
       "pullRequestSelection": "changed-hunks",
       "budget": 40,
-      "concurrency": 4,
+      "concurrency": 8,
       "critical": [
         {
           "id": "policy-selection-and-result-completeness",

@@ -6,7 +6,7 @@
   "mutate": ["src/**/*.ts", "!src/**/*.test.ts"],
   "mutator": { "excludedMutations": ["StringLiteral", "ObjectLiteral", "ArrayDeclaration"] },
   "incremental": false,
-  "timeoutFactor": 2,
+  "timeoutFactor": 4,
   "timeoutMS": 10000,
   "dryRunTimeoutMinutes": 10,
   "reporters": ["clear-text", "json"],
