@@ -113,19 +113,19 @@ Three files remain at their exact existing paths so Tickets 69–71 never collid
 2. **`src/templates/runtime.ts`** (logically L2 `policy`) — exact path hardcoded in `.archgate/adrs/SUP-002-exec-boundary.rules.ts:33` (`GENERATED_HOOK_TEMPLATE = "src/templates/runtime.ts"`, Decisions 56 and 60). All `src/templates/*.ts` remain in `src/templates/` under L2 `policy`.
 3. **`src/main.ts`** (logically L6 `cli`) — exact entrypoint invoked by `.github/workflows/ci.yml`, `.superman/hooks/pre-commit`, `.superman/release/manifest.json`, and `package.json`.
 
-## 3. Layer Rules for Future `SUP-012-module-boundaries`
+## 3. Layer Rules for Future `SUP-013-module-boundaries`
 
-After Ticket 71 merges, a dedicated Gate 1 spec-kind PR (`spec/superman-v0-module-boundaries`) will introduce `docs/adr/0023-module-boundaries.md` and `.archgate/adrs/SUP-012-module-boundaries.{md,rules.ts}` mechanically enforcing seven invariants over `src/**/*.ts`:
+After Ticket 71 merges, a dedicated Gate 1 spec-kind PR (`spec/superman-v0-module-boundaries`) will introduce `docs/adr/0023-module-boundaries.md` and `.archgate/adrs/SUP-013-module-boundaries.{md,rules.ts}` mechanically enforcing seven invariants over `src/**/*.ts`:
 
 | Rule ID | Invariant | Failure Condition |
 |---|---|---|
-| `SUP-012.1` | **Strict downward layering** | Any relative import from layer `L_i` to `L_j` where `j > i` fails (using the exact component path table in §2). |
-| `SUP-012.2` | **Peer isolation** | Any import between `affected` and `skills` (L3), between `gates` and `release` (L4), or between `admission` and `workflow` (L5) fails. |
-| `SUP-012.3` | **Acyclic graph** | Any strongly connected component of size > 1 across `src/**/*.ts` (file-level or component-level cycle) fails. |
-| `SUP-012.4` | **Sole Git invocation boundary** | Any subprocess argv array beginning with `"git"` outside `src/platform/git.ts` fails (mirroring `SUP-002`'s exec seam). |
-| `SUP-012.5` | **Templates isolation** | Any import into `src/templates/**` from `src/gates/**`, `src/affected/**`, `src/skills/**`, or `src/admission/**` fails; only `src/workflow/**`, `src/release/conformance.ts`, and `src/templates/**` itself may import `src/templates/**`. |
-| `SUP-012.6` | **Admission & release independence from gates** | Any import into `src/gates/**` from `src/admission/**` or `src/release/**` fails. |
-| `SUP-012.7` | **Pure kernel boundary** | Any import of `src/exec.ts`, `src/platform/**`, or `node:child_process` from `src/core/**` fails; `src/core/**` imports only `src/core/**` and allowlisted pure Node built-ins (`node:crypto`, `node:fs`, `node:path`, `node:url`, `node:zlib`). |
+| `SUP-013.1` | **Strict downward layering** | Any relative import from layer `L_i` to `L_j` where `j > i` fails (using the exact component path table in §2). |
+| `SUP-013.2` | **Peer isolation** | Any import between `affected` and `skills` (L3), between `gates` and `release` (L4), or between `admission` and `workflow` (L5) fails. |
+| `SUP-013.3` | **Acyclic graph** | Any strongly connected component of size > 1 across `src/**/*.ts` (file-level or component-level cycle) fails. |
+| `SUP-013.4` | **Sole Git invocation boundary** | Any subprocess argv array beginning with `"git"` outside `src/platform/git.ts` fails (mirroring `SUP-002`'s exec seam). |
+| `SUP-013.5` | **Templates isolation** | Any import into `src/templates/**` from `src/gates/**`, `src/affected/**`, `src/skills/**`, or `src/admission/**` fails; only `src/workflow/**`, `src/release/conformance.ts`, and `src/templates/**` itself may import `src/templates/**`. |
+| `SUP-013.6` | **Admission & release independence from gates** | Any import into `src/gates/**` from `src/admission/**` or `src/release/**` fails. |
+| `SUP-013.7` | **Pure kernel boundary** | Any import of `src/exec.ts`, `src/platform/**`, or `node:child_process` from `src/core/**` fails; `src/core/**` imports only `src/core/**` and allowlisted pure Node built-ins (`node:crypto`, `node:fs`, `node:path`, `node:url`, `node:zlib`). |
 
 ## 4. Complete Current-to-Target File Mapping (All 142 `src/` Files)
 
