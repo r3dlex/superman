@@ -1,6 +1,6 @@
 # Comment-policy decisions — to-spec input
 
-**Date:** 2026-12-12, with the `to-tickets` round on 2026-12-13 and a round on 2026-12-14. **Source:** André's request that superman's code carry "as little comments as possible moving forward", then `grill-with-docs` (`grilling` + `domain-modeling`) rounds answered in popups.
+**Date:** 2026-12-12, with the `to-tickets` round on 2026-12-13, a round on 2026-12-14 and a correction on 2026-12-15. **Source:** André's request that superman's code carry "as little comments as possible moving forward", then `grill-with-docs` (`grilling` + `domain-modeling`) rounds answered in popups.
 **Status:** decisions, not implementation. `spec.md` and the tickets carry them; this record keeps the questions and the answers as André chose them.
 
 ## The request
@@ -134,8 +134,6 @@ Ticket 14 was written by following `to-tickets` from its installed file (C20). I
 
 **A tracker correction that is no decision.** Ticket 07 named `spec/comment-policy-biome-pin` as its blocker. That branch's PR #85 was closed unmerged on 2026-12-14 as obsolete, because PR #91 from `spec/tool-pins-2026-12` had already put Biome 2.6.11 on `main`. A blocker that names a branch is satisfied only by a merged PR from that branch, so ticket 07 could never start. Its blocker now names `spec/tool-pins-2026-12` and its status is `ready-for-agent`, so ticket 07 is available to an agent when this correction merges.
 
-**An exit-code correction that is no decision (2026-12-15).** PR #117 merged at `aba0af13` on 2026-12-14 while a review round still held the finding that ticket 14's exit codes contradicted the v0 spec's §5.2, "Every command exits 0 (ok), 1 (gate failed), or 2 (misconfigured or tool error)": ticket 14 exited 1 when a comment source failed. `spec/comment-policy-recording-exit-codes` applies that finding. Ticket 14 now lists its exit codes as a closed list, in the same words as the v0 spec's row for the command, which `spec/superman-v0-comments-record-exit-codes` corrects: 1 when the command refuses to record, 2 when it cannot measure, on a usage error and when its write throws. The grouping is the agent's reading of §5.2, listed under *Choices for review* in the spec. Ticket 14's status is `ready-for-agent`, because both of its blockers have merged.
-
 ## Open
 
 - The choices the spec makes that are the agent's and not André's, listed under *Choices for review* in the spec's Further Notes, the wording and position of the `AGENTS.md` line (C11) among them.
@@ -143,3 +141,7 @@ Ticket 14 was written by following `to-tickets` from its installed file (C20). I
 ## Spec-kind amendment: Rust comment source (2026-12-14)
 
 Ticket 12 verified on rustc 1.100.1 that the compiler's lexer is not usable outside the compiler: `-Z` is nightly-only, `-Zunpretty` has no token or comment mode and reflows the source so line and column no longer identify a comment, and the sysroot and `rust-src` ship no `rustc_lexer` crate. André authorized the spec-kind amendment: Rust's comment source is a recorded script implementing rustc's token rules, guarded on `rustc` on PATH, with output cross-checked against rustc's own comment stream and the recording naming rustc 1.100.1. Story 37 and the comment-source table carry this exception; ticket 12 implements it.
+
+## Correction: ticket 14's exit codes (2026-12-15)
+
+**A correction that is no decision.** PR #117 merged as `18f5aef0` on 2026-12-14 while a review round still held the finding that ticket 14's exit codes contradicted the v0 spec's §5.2, "Every command exits 0 (ok), 1 (gate failed), or 2 (misconfigured or tool error)": ticket 14 exited 1 when a comment source failed. `spec/comment-policy-recording-exit-codes` applies that finding. Ticket 14 now gives its exit codes as a closed list, in the same words as the v0 spec's row for the command, which `spec/superman-v0-comments-record-exit-codes` corrects: 1 when the command refuses to record, 2 when it cannot measure, when a run does both, on a usage error and when a step throws. The sorting and the criterion that the written file passes this repository's `biome ci` are the agent's, listed under *Choices for review* in the spec. Ticket 14's status is `ready-for-agent`, because both of its blockers have merged.
