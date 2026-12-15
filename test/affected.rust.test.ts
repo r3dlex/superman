@@ -1526,15 +1526,30 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
 
   test("a use that imports or renames an include macro forces full; prose that only says use does not", async () => {
     const prose = [
+      "#![allow(unused)]",
+      "const ARR: [u8; 1] = [0];",
       "use /* a;b */ std::io;",
       "use std::io; // a;b",
       ...Array.from({ length: 50 }, (_, index) => `/// line ${index} we use here`),
       "/// Text we use at runtime.",
+      "/// We include this helper.",
+      "/// foo_include_str",
+      "/// include_str_extra",
+      '// include_str!("../../../outside.txt")',
+      '//// include_str!("../../../outside.txt")',
+      '/* include_str!("../../../outside.txt") */',
+      '/*** include_str!("../../../outside.txt") */',
+      "/**/",
+      '/** doc */ pub const DOC_AFTER_STR: &str = "include_str!(\\"../../../outside.txt\\")";',
+      'pub const INCLUDE_STR_TEXT: &str = "include_str!(\\"../../../outside.txt\\")";',
+      'pub const INCLUDE_STR_RAW: &str = r#"include_str!("../../../outside.txt")"#;',
+      "pub fn include() {}",
       'pub const D: &str = include_str!("data.txt");',
       "/// Bytes we use in tests.",
       'pub const E: &[u8] = include_bytes !("data.bin");',
       "/// Code we use here.",
       'include!("inner.rs");',
+      'r#include!("inner.rs");',
       "/// Code we use in tests.",
       'include !("tests.rs");',
       'pub const RAW: &str = r#"path = "../../../ignored.rs""#;',
@@ -1546,8 +1561,13 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       '#[other(path = "../../../ignored.rs")]',
       '#[allow_it(path = "../../../ignored.rs")]',
       '#[paths(path = "../../../ignored.rs")]',
+      '#[path(path = "../../../ignored.rs")]',
+      '#[cfg_attr = (path = "../../../ignored.rs")]',
       '#[cfg_attrs(path = "../../../ignored.rs")]',
+      'macro_call!([path = "../../../ignored.rs"]);',
+      'macro_call!(# (path = "../../../ignored.rs"));',
       '#[cfg_attr(unix, doc = "path = ../../../ignored.rs", path(ignored), path = "inner.rs")]',
+      '#[cfg_attr(unix, doc = "a", path = "a,b.rs")]',
       '#[cfg_attr(unix, foo::<&\'a str>(), path = "inner.rs")]',
       "mod inner;",
       "pub const LIFETIME_TAIL: char = 'x';",
@@ -1730,6 +1750,125 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     ],
     ['#[cfg_attr(unix, doc = "unclosed]', "has an unclosed path attribute that this scan cannot read"],
     ['#[cfg_attr(unix, doc = r#"unclosed]', "has an unclosed path attribute that this scan cannot read"],
+    [
+      'const X: &str = "# //"; #[path = "../../../outside.rs"] mod m;',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[doc = "# //"] #[path = "../../../outside.rs"] mod m;',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      'const A: &str = "#/*";\n#[path = "../../../outside.rs"]\nmod m;\nconst B: &str = "*/";',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      'const S: &str = "#[cfg_attr(unix, /*";\n#[path = "../../../outside.rs"]\nmod m;\nconst T: &str = "*/)]";',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '// # /*\n#[path = "../../../outside.rs"]\nmod m;\n// */',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '/// #[cfg_attr(unix, doc = "foo\n#[path = "../../../outside.rs"]\nmod m;\n/// bar")]',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '// include_str! /*\npub const S: &str = include_str!("../../../outside.txt");\n// */ ("data.txt")',
+      'reads "../../../outside.txt", which is not a literal path inside crate core',
+    ],
+    [
+      'const X = ("include_str! //", include_str!("../../../outside.txt"),\n("data.txt"));',
+      'reads "../../../outside.txt", which is not a literal path inside crate core',
+    ],
+    [
+      'const S = r#"include/*"#;\npub const SECRET = include_str!("../../../outside.txt");\nconst T = r#"*/!("inner.rs")"#;',
+      'reads "../../../outside.txt", which is not a literal path inside crate core',
+    ],
+    [
+      '// include_str! /*\nuse core::include_str as load;\n// */ ("data.txt")\nconst S = load!("../../../outside.txt");',
+      "names include_str outside an include call this scan can read",
+    ],
+    [
+      '#[cfg_attr(all(), cfg_attr(any(), foo(\'r"a\\"]")), path = "../../../outside.rs")]\nmod m;',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr(all(), cfg_attr(any(), foo(\'br"a\\"]")), path = "../../../outside.rs")]\nmod m;',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr(all(), cfg_attr(any(), foo(\'cr"a\\"]")), path = "../../../outside.rs")]\nmod m;',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr(all(), cfg_attr(any(), foo(\'r#r"a\\"]")), path = "../../../outside.rs")]\nmod m;',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr(all(), cfg_attr(any(), foo(r#r"a\\"]")), path = "../../../outside.rs")]\nmod m;',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr(all(), cfg_attr(any(), foo(αr"a\\"]")), path = "../../../outside.rs")]\nmod m;',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      "use core::{ #[cfg_attr(any(), foo([u8; 4]))] include as load };",
+      "imports include with a use declaration, which can rename it beyond this textual scan",
+    ],
+    [
+      "use core::r#include as load;",
+      "imports include with a use declaration, which can rename it beyond this textual scan",
+    ],
+    [
+      '#[r#path = "../../../outside.rs"]\nmod m;',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[r#cfg_attr(unix, path = "../../../outside.rs")]\nmod m;',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr(unix, r#path = "../../../outside.rs")]\nmod m;',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    ['#! [path = "../../../outside.rs"]', 'reads "../../../outside.rs", which is not a literal path inside crate core'],
+    [
+      '#! [cfg_attr(unix, path = "../../../outside.rs")]',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '//! let b = include_bytes!("../../../outside.bin");',
+      "names include_bytes outside an include call this scan can read",
+    ],
+    [
+      'const X: i32 = 1; /** include!("../../../outside.rs"); */',
+      "names include outside an include call this scan can read",
+    ],
+    ['/*! include_str!("../../../outside.txt"); */', "names include_str outside an include call this scan can read"],
+    ['/// include !("../../../outside.rs")', "names include outside an include call this scan can read"],
+    ['/// include /* c */ !("../../../outside.rs")', "names include outside an include call this scan can read"],
+    ['/// r#include_str!("../../../outside.txt")', "names include_str outside an include call this scan can read"],
+    [
+      'r#include_str!("../../../outside.txt");',
+      'reads "../../../outside.txt", which is not a literal path inside crate core',
+    ],
+    [
+      'r#include!("../../../outside.rs");',
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    ['let _ = (include_str! , "data.txt");', "names include_str outside an include call this scan can read"],
+    ["#[path = ]", "reads , which is not a literal path inside crate core"],
+    [
+      "#[cfg_attr(unix, foo(''), path = \"../../../outside.rs\")]\nmod m;",
+      'reads "../../../outside.rs", which is not a literal path inside crate core',
+    ],
+    [
+      '#[cfg_attr(unix, path = foo(path = "../../../a.rs"))]\nmod m;',
+      'reads foo(path = "../../../a.rs", which is not a literal path inside crate core',
+    ],
   ])("%j is read conservatively: it forces full", async (lib, what) => {
     const model = await coreWith(lib);
 
@@ -1780,10 +1919,23 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
   });
 
   test("an include! or #[path] of a file inside the crate that is not a .rs source forces full: the scan reads only .rs files", async () => {
-    const model = await coreWith(['include!("tables.in");', '#[path = "gen.txt"]', "mod gen;", ""].join("\n"));
+    const model = await coreWith(
+      [
+        'include!("tables.in");',
+        '#[path = "gen.txt"]',
+        "mod gen;",
+        '#[cfg_attr(unix, path = "cfg.txt")]',
+        "mod cfg;",
+        "",
+      ].join("\n"),
+    );
 
     expect(model.mode).toBe("full");
     expect(model.forceFull?.triggers).toEqual([
+      rustTrigger(
+        'crates/core/src/lib.rs includes "cfg.txt" as code, which this scan does not read',
+        "crates/core/src/lib.rs",
+      ),
       rustTrigger(
         'crates/core/src/lib.rs includes "gen.txt" as code, which this scan does not read',
         "crates/core/src/lib.rs",

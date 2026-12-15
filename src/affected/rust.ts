@@ -157,14 +157,16 @@ function ownerOf(path: string, crates: readonly Crate[]): Crate | undefined {
 }
 
 const PLAIN_LITERAL = /^"([^"\\]*)"$/u;
-const RAW_STRING_PREFIXES = new Set(["r", "br", "cr"]);
+const OPEN_DELIMITERS = new Set(["(", "[", "{"]);
+const CLOSE_DELIMITERS = new Set([")", "]", "}"]);
+const ATTRIBUTE_VALUE_DELIMITERS = new Set([",", ")", "]", "}"]);
 
 type Scanned = { file: string; owner: Crate; crates: readonly Crate[] };
 type Cursor = { lastIndex: number };
 type CodeToken = { text: string; start: number; end: number };
+type LexedSource = { tokens: CodeToken[]; docComments: string[] };
 
-function readReasons({ file, owner, crates }: Scanned, argument: string, code: boolean): string[] {
-  const arg = argument.trim();
+function readReasons({ file, owner, crates }: Scanned, arg: string, code: boolean): string[] {
   const literal = PLAIN_LITERAL.exec(arg)?.[1];
   const outside = [`${file} reads ${arg}, which is not a literal path inside crate ${owner.name}`];
   if (literal === undefined || posix.isAbsolute(literal)) return outside;
@@ -173,12 +175,20 @@ function readReasons({ file, owner, crates }: Scanned, argument: string, code: b
   return code && !literal.endsWith(".rs") ? [`${file} includes ${arg} as code, which this scan does not read`] : [];
 }
 
-function matchAt(source: string, cursor: Cursor, pattern: RegExp): string | undefined {
-  pattern.lastIndex = cursor.lastIndex;
-  const match = pattern.exec(source);
-  if (match === null) return undefined;
-  cursor.lastIndex = pattern.lastIndex;
-  return match[0];
+function unraw(text: string): string {
+  return text.startsWith("r#") ? text.slice(2) : text;
+}
+
+function tokenText(tokens: readonly CodeToken[], index: number): string {
+  return tokens[index]?.text ?? "";
+}
+
+function isLineDocComment(comment: string): boolean {
+  return comment.startsWith("//!") || (comment.startsWith("///") && !comment.startsWith("////"));
+}
+
+function isBlockDocComment(comment: string): boolean {
+  return comment.startsWith("/*!") || (comment.startsWith("/**") && !comment.startsWith("/***"));
 }
 
 function skipBlockComment(source: string, cursor: Cursor): void {
@@ -207,150 +217,187 @@ function skipQuotedString(source: string, cursor: Cursor): void {
   cursor.lastIndex = source.length;
 }
 
-function skipRawString(source: string, cursor: Cursor): void {
-  const opener = /(#*)"/uy;
-  opener.lastIndex = cursor.lastIndex;
-  const match = opener.exec(source);
-  if (match === null) return;
-  const closer = new RegExp(`"${match[1]}`, "dgu");
-  closer.lastIndex = opener.lastIndex;
+function skipRawString(source: string, cursor: Cursor, opener: string): void {
+  const closer = new RegExp(`"${opener.slice(opener.indexOf("r") + 1, -1)}`, "dgu");
+  closer.lastIndex = cursor.lastIndex;
   const end = closer.exec(source);
-  if (end === null) {
-    cursor.lastIndex = source.length;
-    return;
-  }
-  cursor.lastIndex = (end.indices as [[number, number]])[0][1];
+  cursor.lastIndex = end === null ? source.length : (end.indices as [[number, number]])[0][1];
 }
 
-function skipCharLiteral(source: string, cursor: Cursor): void {
-  const body = /(?:\\x[0-9a-fA-F]{2}|\\u\{[0-9a-fA-F_]+\}|\\.|[^'\\])'/duy;
+function skipCharOrLifetime(source: string, cursor: Cursor): void {
+  const body = /(?:\\x[0-9a-fA-F]{2}|\\u\{[0-9a-fA-F_]+\}|\\.|[^'\\])'|(?:r#)?[\p{XID_Start}_]\p{XID_Continue}*/duy;
   body.lastIndex = cursor.lastIndex;
   const match = body.exec(source);
-  if (match === null) return;
-  cursor.lastIndex = (match.indices as [[number, number]])[0][1];
+  if (match !== null) cursor.lastIndex = (match.indices as [[number, number]])[0][1];
 }
 
-function consumeTrivia(source: string, cursor: Cursor): void {
-  const piece = /\s|\/\/.*|\/\*/uy;
-  piece.lastIndex = cursor.lastIndex;
-  for (let match = piece.exec(source); match !== null; match = piece.exec(source)) {
-    if (match[0] === "/*") skipBlockComment(source, piece);
-    cursor.lastIndex = piece.lastIndex;
+function skipComment(source: string, cursor: Cursor, text: string, docComments: string[]): void {
+  const start = cursor.lastIndex - text.length;
+  if (text === "/*") {
+    skipBlockComment(source, cursor);
+    const comment = source.slice(start, cursor.lastIndex);
+    if (isBlockDocComment(comment)) docComments.push(comment);
+  } else if (isLineDocComment(text)) {
+    docComments.push(text);
   }
 }
 
-function nextCodeToken(source: string, from: number): CodeToken | undefined {
-  const token = /\/\*|\/\/.*|"|'|\w+|[[\];]/gu;
-  token.lastIndex = from;
+function consumeLiteral(source: string, cursor: Cursor, text: string): string {
+  if (text === '"') {
+    skipQuotedString(source, cursor);
+    return '"';
+  }
+  if (text === "'") {
+    skipCharOrLifetime(source, cursor);
+    return "'";
+  }
+  if (text.endsWith('"')) {
+    skipRawString(source, cursor, text);
+    return '"';
+  }
+  return text;
+}
+
+function lexRust(source: string): LexedSource {
+  const tokens: CodeToken[] = [];
+  const docComments: string[] = [];
+  const token = /\/\*|\/\/[^\n]*|"|'|r#[\p{XID_Start}_]\p{XID_Continue}*|[bc]?r#*"|\p{XID_Continue}+|\S/gu;
   for (let match = token.exec(source); match !== null; match = token.exec(source)) {
     const text = match[0];
-    if (text === "/*") skipBlockComment(source, token);
-    else if (text === '"') skipQuotedString(source, token);
-    else if (text === "'") skipCharLiteral(source, token);
-    else if (RAW_STRING_PREFIXES.has(text)) skipRawString(source, token);
-    else return { text, start: match.index, end: token.lastIndex };
+    if (text === "/*" || text.startsWith("//")) {
+      skipComment(source, token, text, docComments);
+    } else {
+      tokens.push({ text: consumeLiteral(source, token, text), start: match.index, end: token.lastIndex });
+    }
+  }
+  return { tokens, docComments };
+}
+
+function sliceTokens(source: string, tokens: readonly CodeToken[], from: number, to: number): string {
+  return from === to ? "" : source.slice(tokens[from].start, tokens[to - 1].end);
+}
+
+function attributeEnd(tokens: readonly CodeToken[], open: number): number | undefined {
+  let depth = 1;
+  for (let i = open + 1; i < tokens.length; i += 1) {
+    if (tokens[i].text === "[") depth += 1;
+    else if (tokens[i].text === "]") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
   }
   return undefined;
 }
 
-function includeCallArgument(source: string, cursor: Cursor): string | undefined {
-  consumeTrivia(source, cursor);
-  if (matchAt(source, cursor, /!/uy) === undefined) return undefined;
-  consumeTrivia(source, cursor);
-  if (matchAt(source, cursor, /[([{]/uy) === undefined) return undefined;
-  const start = cursor.lastIndex;
-  const closeToken = /[)\]}]/dgu;
-  closeToken.lastIndex = start;
-  const close = closeToken.exec(source);
-  if (close === null) {
-    cursor.lastIndex = source.length;
-    return undefined;
-  }
-  cursor.lastIndex = (close.indices as [[number, number]])[0][1];
-  return source.slice(start, close.index);
-}
-
-function attributeBody(source: string, start: number): { body: string | undefined; end: number } {
-  let depth = 1;
-  for (let tok = nextCodeToken(source, start); tok !== undefined; tok = nextCodeToken(source, tok.end)) {
-    if (tok.text === "[") depth += 1;
-    else if (tok.text === "]") {
-      depth -= 1;
-      if (depth === 0) return { body: source.slice(start, tok.start), end: tok.end };
+function pathValuesInAttribute(scanned: Scanned, source: string, body: readonly CodeToken[]): string[] {
+  const reasons: string[] = [];
+  let valueStart = -1;
+  const finishValue = (end: number) => {
+    reasons.push(...readReasons(scanned, sliceTokens(source, body, valueStart, end), true));
+    valueStart = -1;
+  };
+  for (const [i, tok] of body.entries()) {
+    if (valueStart !== -1) {
+      if (ATTRIBUTE_VALUE_DELIMITERS.has(tok.text)) finishValue(i);
+    } else if (unraw(tok.text) === "path" && tokenText(body, i + 1) === "=") {
+      valueStart = i + 2;
     }
   }
-  return { body: undefined, end: source.length };
+  if (valueStart !== -1) finishValue(body.length);
+  return reasons;
 }
 
-function pathValuesInAttribute(scanned: Scanned, body: string): string[] {
+function isPathAttribute(tokens: readonly CodeToken[], head: number): boolean {
+  const name = unraw(tokenText(tokens, head));
+  const next = tokenText(tokens, head + 1);
+  return (name === "path" && next === "=") || (name === "cfg_attr" && next === "(");
+}
+
+function pathAttributeReasons(scanned: Scanned, source: string, tokens: readonly CodeToken[]): string[] {
   const reasons: string[] = [];
-  const delimiter = /[,)\]}]/gu;
-  for (let tok = nextCodeToken(body, 0); tok !== undefined; tok = nextCodeToken(body, tok.end)) {
-    if (tok.text !== "path") continue;
-    const cursor: Cursor = { lastIndex: tok.end };
-    consumeTrivia(body, cursor);
-    if (matchAt(body, cursor, /=/uy) === undefined) {
-      tok.end = cursor.lastIndex;
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i].text !== "#") continue;
+    const open = tokenText(tokens, i + 1) === "!" ? i + 2 : i + 1;
+    const head = open + 1;
+    if (tokenText(tokens, open) !== "[" || !isPathAttribute(tokens, head)) continue;
+    const close = attributeEnd(tokens, open);
+    if (close === undefined) {
+      reasons.push(`${scanned.file} has an unclosed path attribute that this scan cannot read`);
+      break;
+    }
+    reasons.push(...pathValuesInAttribute(scanned, source, tokens.slice(head, close)));
+    i = close;
+  }
+  return reasons;
+}
+
+function includeCallEnd(tokens: readonly CodeToken[], from: number): number | undefined {
+  for (let i = from; i < tokens.length; i += 1) {
+    if (CLOSE_DELIMITERS.has(tokens[i].text)) return i;
+  }
+  return undefined;
+}
+
+function includeMacroReasons(scanned: Scanned, source: string, tokens: readonly CodeToken[]): string[] {
+  const reasons: string[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const name = unraw(tokens[i].text);
+    const isCode = name === "include";
+    if (!isCode && name !== "include_str" && name !== "include_bytes") continue;
+    const hasBang = tokenText(tokens, i + 1) === "!";
+    if (isCode && !hasBang) continue;
+    const open = i + 2;
+    if (!hasBang || !OPEN_DELIMITERS.has(tokenText(tokens, open))) {
+      reasons.push(`${scanned.file} names ${name} outside an include call this scan can read`);
       continue;
     }
-    consumeTrivia(body, cursor);
-    const valueStart = cursor.lastIndex;
-    delimiter.lastIndex = valueStart;
-    const endMatch = delimiter.exec(body);
-    const valueEnd = endMatch === null ? body.length : endMatch.index;
-    reasons.push(...readReasons(scanned, body.slice(valueStart, valueEnd), true));
-    tok.end = valueEnd;
+    const argStart = open + 1;
+    const close = includeCallEnd(tokens, argStart);
+    if (close === undefined) {
+      reasons.push(`${scanned.file} names ${name} outside an include call this scan can read`);
+      break;
+    }
+    reasons.push(...readReasons(scanned, sliceTokens(source, tokens, argStart, close), isCode));
+    i = close;
   }
   return reasons;
 }
 
-function pathAttributeReasons(scanned: Scanned, source: string): string[] {
+function docCommentReasons(file: string, docComments: readonly string[]): string[] {
   const reasons: string[] = [];
-  const cursor = /#/dgu;
-  for (let match = cursor.exec(source); match !== null; match = cursor.exec(source)) {
-    cursor.lastIndex = (match.indices as [[number, number]])[0][1];
-    consumeTrivia(source, cursor);
-    if (matchAt(source, cursor, /\[/uy) === undefined) continue;
-    consumeTrivia(source, cursor);
-    const head = cursor.lastIndex;
-    const kind = matchAt(source, cursor, /path|cfg_attr/uy);
-    if (kind === undefined) continue;
-    consumeTrivia(source, cursor);
-    if (source[cursor.lastIndex] !== (kind === "path" ? "=" : "(")) continue;
-    const parsed = attributeBody(source, head);
-    cursor.lastIndex = parsed.end;
-    if (parsed.body === undefined) {
-      reasons.push(`${scanned.file} has an unclosed path attribute that this scan cannot read`);
-    } else {
-      reasons.push(...pathValuesInAttribute(scanned, parsed.body));
+  for (const comment of docComments) {
+    const mention = /\b(?:r#)?(include_(?:str|bytes)\b|include(?=\s*[!/]))/gu;
+    for (let match = mention.exec(comment); match !== null; match = mention.exec(comment)) {
+      reasons.push(`${file} names ${match[1]} outside an include call this scan can read`);
     }
   }
   return reasons;
 }
 
-function hasIncludeImport(source: string): boolean {
+function hasIncludeImport(tokens: readonly CodeToken[]): boolean {
   let inUse = false;
-  for (let tok = nextCodeToken(source, 0); tok !== undefined; tok = nextCodeToken(source, tok.end)) {
-    if (tok.text === ";") inUse = false;
+  let bracketDepth = 0;
+  for (const tok of tokens) {
+    if (tok.text === "[") bracketDepth += 1;
+    else if (tok.text === "]") bracketDepth -= 1;
+    else if (tok.text === ";" && bracketDepth === 0) inUse = false;
     else if (tok.text === "use") inUse = true;
-    else if (tok.text === "include" && inUse) return true;
+    else if (unraw(tok.text) === "include" && inUse) return true;
   }
   return false;
 }
 
 function hiddenInputs(scanned: Scanned, source: string): string[] {
-  const includeMention = /\b(include_(?:str|bytes)\b|include(?=\s*[!/]))/gu;
-  const { file } = scanned;
-  const reasons: string[] = [];
-  for (let mention = includeMention.exec(source); mention !== null; mention = includeMention.exec(source)) {
-    const name = mention[1] as string;
-    const arg = includeCallArgument(source, includeMention);
-    if (arg !== undefined) reasons.push(...readReasons(scanned, arg, name === "include"));
-    else reasons.push(`${file} names ${name} outside an include call this scan can read`);
-  }
-  reasons.push(...pathAttributeReasons(scanned, source));
-  if (hasIncludeImport(source)) {
-    reasons.push(`${file} imports include with a use declaration, which can rename it beyond this textual scan`);
+  const { tokens, docComments } = lexRust(source);
+  const reasons = [
+    ...includeMacroReasons(scanned, source, tokens),
+    ...docCommentReasons(scanned.file, docComments),
+    ...pathAttributeReasons(scanned, source, tokens),
+  ];
+  if (hasIncludeImport(tokens)) {
+    reasons.push(
+      `${scanned.file} imports include with a use declaration, which can rename it beyond this textual scan`,
+    );
   }
   return reasons;
 }
