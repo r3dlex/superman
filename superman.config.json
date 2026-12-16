@@ -220,6 +220,19 @@
     },
     "archgate": {
       "strict": true
+    },
+    "comments": {
+      "enabled": true,
+      "sources": {
+        "typescript": { "kind": "builtin" },
+        "javascript": { "kind": "builtin" },
+        "yaml": { "kind": "builtin" },
+        "json": { "kind": "builtin" },
+        "csharp": {
+          "status": "n/a",
+          "reason": "No CI leg provisions the .NET SDK, and the repository's one C# file is the C# comment source itself (C32); this ends when the spec-kind PR of ticket 11's protected-path follow-up provisions a pinned .NET SDK on a CI leg"
+        }
+      }
     }
   },
   "affected": {
