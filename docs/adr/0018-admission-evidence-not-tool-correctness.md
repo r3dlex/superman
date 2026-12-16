@@ -1,5 +1,5 @@
 ---
-Status: proposed
+Status: accepted
 ---
 
 # Gate 1 admission is judged on evidence, not on measurement-tool correctness
@@ -19,8 +19,8 @@ Gate 1's pre-admission criteria are closed before each preparation step executes
 
 - Each preparation step states its acceptance criterion before execution, as a closed list. A requirement discovered during execution is recorded as a note and needs André's explicit approval to become a blocker. Open lists are how five checker-side obligations were carried by three consecutive stops without ever being retired.
 - A measurement is acceptable when the properties the spec names for that measurement — worker isolation, per-test attribution, cleanup and startup-control neutralization — are proven at that measurement's own seam. Generic recorder custody and lifecycle properties are not acceptance criteria.
-- The Step 3 dual-checker measurement uses the approved probe `.scratch/superman-v0/deno-checker.probe.test.ts` and no other harness. The D1 corpus's rewritten-edge and canonical-target binding preservation is discharged by byte-level reversal (202/202, zero mismatches), exact loaded-input-set identity and cross-checker diagnostic agreement, and is recorded as a residual limit rather than a blocker.
-- The native Deno checker profile stays required before ticket 01 admission. It is not deferred, and closing Step 3 does not by itself admit ticket 01.
-- Row 3 runs next; rows 4 and 5 follow in parallel, because their probes already exist. Rows 1–12 all remain on the critical path to ticket 01.
+- The Step 3 dual-checker measurement used the approved probe `.scratch/superman-v0/deno-checker.probe.test.ts` and no other harness. The D1 corpus's rewritten-edge and canonical-target binding preservation was discharged by byte-level reversal (202/202, zero mismatches), exact loaded-input-set identity and cross-checker diagnostic agreement, and is recorded as a residual limit rather than a blocker.
+- The native Deno checker profile remained required before ticket 01 admission under these criteria: it was not deferred, and closing Step 3 did not by itself admit ticket 01.
+- Gate 1 preparation rows 1–12 completed under these closed pre-stated criteria and ticket 01 and subsequent v0 tickets have since landed on `main`; this ADR remains the accepted precedent for future admission steps.
 - The staged S3-B2-A5 capsule intake was deleted as unreferenced and never executed. The S3-B2-A2, A3-R and A4-R intake directories are preserved: the historical records cite their receipts by SHA-256, and ADR 0016 requires preserving historical failures and receipts at their original scope.
 - **Not enforceable.** This is a "why" ADR in the `docs/adr/` tier; no rule file changes and no protected policy input moves. A step's acceptance criterion is a document, and the loop-observing script `.scratch/superman-v0/gate1-loop-check.mjs` detects the symptom without enforcing anything.

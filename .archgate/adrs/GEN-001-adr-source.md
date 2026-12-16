@@ -10,11 +10,11 @@ Source: docs/adr/0002-two-adr-tiers.md
 
 ## Context
 
-superman keeps two ADR tiers: short Pocock "why" ADRs in `docs/adr/` and enforced Archgate ADRs with `.rules.ts` here. Without a link, a rule can outlive or drift from the decision that justified it.
+superman keeps two ADR tiers: short Pocock "why" ADRs in `docs/adr/` and Archgate ADRs here — enforced rules with companion `.rules.ts` files, plus ADR 0021 workaround ADRs (`domain: workaround`, `rules: false`) that record tool-compensating code with a `files:` scope for `archgate review-context`. Without a link to an accepted why-ADR, a rule or workaround record can outlive, precede, or drift from the decision that justified it.
 
 ## Decision
 
-The first non-empty line of every Archgate ADR body is `Source: docs/adr/NNNN-slug.md`, and that file exists in the repository.
+The first non-empty line of every Archgate ADR body is `Source: docs/adr/NNNN-slug.md`, that file exists in the repository, and its YAML frontmatter declares `Status: accepted` (GC07). Workaround ADRs (`rules: false`) obey this rule too, linking `Source: docs/adr/0021-no-prose-comments.md` alongside `SUP-011/workaround-adr-valid`.
 
 ## Do's and Don'ts
 
@@ -39,9 +39,13 @@ The first non-empty line of every Archgate ADR body is `Source: docs/adr/NNNN-sl
 
 ## Compliance and Enforcement
 
-Rule `source-link` reads each scoped ADR and reports a missing, malformed or dangling `Source:` line. It always has files to check (this ADR included), so it is active from M1.
+- Rule `source-link` reads each scoped ADR and reports a missing, malformed or dangling `Source:` line.
+- Rule `source-accepted` reads each linked why-ADR and fails closed unless its YAML frontmatter declares a single `Status: accepted` entry (rejecting `Status: proposed`, any other status, duplicate `Status` fields, or missing frontmatter).
+
+Both rules check every `.archgate/adrs/*.md` (including this ADR and ADR 0021 workaround ADRs with `rules: false`), so they are always active.
 
 ## References
 
 - docs/adr/0002-two-adr-tiers.md
+- docs/adr/0021-no-prose-comments.md
 - spec §10, §11.1 (GEN-001)
