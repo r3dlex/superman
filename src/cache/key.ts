@@ -223,7 +223,7 @@ function validateRuntimeIdentity(rt: RuntimeCacheIdentity, reasons: string[]): v
   ] as const) {
     if (!isSha256Digest(rt[field])) reasons.push(`runtimeIdentity missing valid ${field}`);
   }
-  if (rt.nodeToolHostDigest !== undefined && !isSha256Digest(rt.nodeToolHostDigest)) {
+  if ((rt.engine === "deno" || rt.nodeToolHostDigest !== undefined) && !isSha256Digest(rt.nodeToolHostDigest)) {
     reasons.push("runtimeIdentity has invalid nodeToolHostDigest");
   }
   if (rt.realNodeHostVerified === false) {

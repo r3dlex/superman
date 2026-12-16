@@ -736,7 +736,10 @@ async function runPrimaryTypecheck(
   const units = ctx.typecheckUnits?.length
     ? ctx.typecheckUnits
     : ctx.typecheckCommands?.length
-      ? ctx.typecheckCommands.map((argv) => ({ target: "repo:typecheck", argv }))
+      ? ctx.typecheckCommands.map((argv, index, list) => ({
+          target: list.length === 1 ? "repo:typecheck" : `repo:typecheck:${index}`,
+          argv,
+        }))
       : undefined;
   if (!units) return failResult("G2", "policy-refusal", "G2: no typecheck command to run");
   if (units.some((u) => TSRS_FAST_FLAG.test(u.argv.join(" ")))) {
@@ -771,7 +774,10 @@ async function runPrimaryTypecheckUnits(
         runtimeAssets: unit.runtimeAssets,
         nonImportInputs: unit.nonImportInputs,
         extraTools: isLast && hasDenoCheck ? ["deno"] : undefined,
-        corpusScope: unit.target === "repo:typecheck" ? "full-corpus" : "target-scope",
+        corpusScope:
+          unit.target === "repo:typecheck" || unit.target.startsWith("repo:typecheck:")
+            ? "full-corpus"
+            : "target-scope",
       },
       executeFresh,
     );

@@ -168,8 +168,8 @@ export function buildG2UnitsFromScopes(input: BuildG2UnitsInput): G2UnitPlan {
       : (
           (!forceFull && affected ? g2Commands(affected.scopes).typecheckCommands : undefined) ??
           input.fullTypecheckArgvs
-        ).map((argv) => ({
-          target: "repo:typecheck",
+        ).map((argv, index, list) => ({
+          target: list.length === 1 ? "repo:typecheck" : `repo:typecheck:${index}`,
           argv: [...argv],
           files: allCandidateFiles,
           runtimeAssets: [],

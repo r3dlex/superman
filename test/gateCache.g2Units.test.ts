@@ -709,6 +709,28 @@ describe("buildG2UnitsFromScopes", () => {
     });
     expect(configuredPlan.typecheckUnits[0]?.files).toEqual(["packages/app/src/index.ts"]);
   });
+
+  it("disambiguates multi-command full repo:typecheck targets with indices while keeping single command as repo:typecheck", () => {
+    const singlePlan = buildG2UnitsFromScopes({
+      candidateFiles: ["src/a.ts"],
+      fullTypecheckArgvs: [["pnpm", "exec", "tsrs", "--noEmit"]],
+      fullTestArgv: ["pnpm", "exec", "vitest", "run"],
+    });
+    expect(singlePlan.typecheckUnits.map((u: { target: string }) => u.target)).toEqual(["repo:typecheck"]);
+
+    const multiPlan = buildG2UnitsFromScopes({
+      candidateFiles: ["src/a.ts", "packages/app/src/b.ts"],
+      fullTypecheckArgvs: [
+        ["pnpm", "exec", "tsrs", "-p", "tsconfig.json", "--noEmit"],
+        ["pnpm", "exec", "tsrs", "-p", "packages/app/tsconfig.json", "--noEmit"],
+      ],
+      fullTestArgv: ["pnpm", "exec", "vitest", "run"],
+    });
+    expect(multiPlan.typecheckUnits.map((u: { target: string }) => u.target)).toEqual([
+      "repo:typecheck:0",
+      "repo:typecheck:1",
+    ]);
+  });
 });
 
 describe("runG2TypecheckAndTests cached unit execution", () => {
@@ -1063,6 +1085,36 @@ describe("runG2TypecheckAndTests cached unit execution", () => {
       "G2-typecheck:repo:typecheck:tsrs --noEmit",
       "G2-test:repo:test:node --test default.test.ts",
     ]);
+  });
+
+  it("disambiguates multi-command cached typecheckCommands and assigns full-corpus scope to indexed repo:typecheck units", async () => {
+    const seen: string[] = [];
+    const res = await runG2TypecheckAndTests(
+      makeDirectCtx({
+        host: responderHost([[() => true, { status: 0 }]]).host,
+        typecheckCommands: [
+          ["tsrs", "-p", "tsconfig.a.json", "--noEmit"],
+          ["tsrs", "-p", "tsconfig.b.json", "--noEmit"],
+        ],
+        testUnits: [],
+        criticalTestArgvs: [],
+        testArgv: ["node", "--test", "default.test.ts"],
+        cacheRunG2Unit: (async (unit, executeFresh) => {
+          seen.push(`${unit.gate}:${unit.target}:${unit.corpusScope}`);
+          return executeFresh();
+        }) satisfies CachedG2UnitCallback,
+      }),
+    );
+    expect(res.status).toBe("pass");
+    expect(seen).toEqual([
+      "G2-typecheck:repo:typecheck:0:full-corpus",
+      "G2-typecheck:repo:typecheck:1:full-corpus",
+      "G2-test:repo:test:full-corpus",
+    ]);
+    const targetResults = (res.evidence as { targetResults: ReceiptResultInput[] }).targetResults;
+    expect(
+      targetResults.filter((r) => r.gate === "G2-typecheck").map((r) => (r as { target?: string }).target),
+    ).toEqual(["repo:typecheck:0", "repo:typecheck:1"]);
   });
 
   it("prefers testArgvs over fallback testArgv when testUnits is omitted", async () => {

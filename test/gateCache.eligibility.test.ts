@@ -79,6 +79,7 @@ describe("Gate eligibility and quarantine matching", () => {
       "G9",
       "G11",
       "G12",
+      "G13",
       "G2-critical",
       "critical-acceptance",
       "G99",

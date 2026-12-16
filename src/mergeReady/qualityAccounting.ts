@@ -31,6 +31,7 @@ export type QualityAccountingContext = {
 };
 
 const GATE_STATUSES = new Set(["pass", "n/a", "unarmed", "fail", "deferred"]);
+const G2_TARGET_SUB_GATES = new Set(["G2-typecheck", "G2-test", "G2-critical"]);
 const POLICY_STAGES = new Set(["pre-commit", "pre-pr", "ci", "nightly"]);
 const DEFAULT_SLOW_JOB = "g6-slow";
 
@@ -253,6 +254,29 @@ function validateGateEntry(
   }
 }
 
+function validateG2SubResult(
+  gate: string,
+  entry: Record<string, unknown>,
+  jobName: string,
+  seenG2Targets: Set<string>,
+  reasons: string[],
+): void {
+  const target = nonEmptyText(entry.target);
+  if (!target) {
+    reasons.push(`execution identity: job ${jobName}: ${gate} sub-result missing target`);
+    return;
+  }
+  const pairKey = `${gate}\0${target}`;
+  if (seenG2Targets.has(pairKey)) {
+    reasons.push(`execution identity: job ${jobName}: duplicate ${gate} target sub-result: ${target}`);
+  } else {
+    seenG2Targets.add(pairKey);
+  }
+  if (gate === "G2-critical" && entry.cached !== undefined) {
+    reasons.push(`execution identity: job ${jobName}: G2-critical sub-result cannot reuse a cached pass`);
+  }
+}
+
 function validateLegAccounting(
   item: PairedJobReceipt,
   leg: NativePlatformId,
@@ -288,11 +312,18 @@ function validateLegAccounting(
       reasons.push(`execution identity: job ${job.name}: duplicate gate result recorded: ${optionalGate}`);
     }
   }
-  const accountingGates = recordedGates.filter((gate) => expectedSet.has(gate) || (gate !== "G12" && gate !== "G13"));
+  const accountingGates = recordedGates.filter(
+    (gate) => expectedSet.has(gate) || (gate !== "G12" && gate !== "G13" && !G2_TARGET_SUB_GATES.has(gate)),
+  );
   const completeness = assertCompleteAccounting(ctx.expectedGates, accountingGates);
   for (const err of completeness.errors) reasons.push(`execution identity: job ${job.name}: ${err}`);
+  const seenG2Targets = new Set<string>();
   for (const entry of results) {
     validateGateEntry(entry, job.name, leg, ctx, track, reasons);
+    const gate = nonEmptyText(entry.gate);
+    if (gate && G2_TARGET_SUB_GATES.has(gate)) {
+      validateG2SubResult(gate, entry, job.name, seenG2Targets, reasons);
+    }
     if (entry.gate === "G6" && entry.status === "deferred") {
       track.deferredG6Jobs.push({
         job: job.name,

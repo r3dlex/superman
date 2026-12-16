@@ -563,7 +563,11 @@ describe("Checker binary resolution and content hashing", () => {
     writeFileSync(join(bTree, "a.js"), "a");
     writeFileSync(join(bTree, "sub", "b.js"), "b");
     symlinkSync(join(bTree, "sub"), join(bTree, "sub-link"));
-    expect(hashDirectoryTreeBounded(join(dir, "no-such-dir")).ok).toBe(false);
+    const missingDir = join(dir, "no-such-dir");
+    expect(hashDirectoryTreeBounded(missingDir)).toEqual({
+      ok: false,
+      reason: `checker package directory is unreadable: ${missingDir}`,
+    });
     expect(hashDirectoryTreeBounded(bTree, { maxFiles: 2, maxWalkSteps: 2 }).ok).toBe(true);
     expect(hashDirectoryTreeBounded(bTree, { maxFiles: 1, maxWalkSteps: 2 }).ok).toBe(false);
     expect(hashDirectoryTreeBounded(bTree, { maxFiles: 2, maxWalkSteps: 1 }).ok).toBe(false);
@@ -577,6 +581,50 @@ describe("Checker binary resolution and content hashing", () => {
     mkdirSync(badTree2, { recursive: true });
     symlinkSync(join(dir, "dangling-target"), join(badTree2, "dangling.js"));
     expect(hashDirectoryTreeBounded(badTree2).ok).toBe(false);
+  });
+
+  test("hashDirectoryTreeBounded fails closed on unreadable subdirectories and unreadable files", () => {
+    const dir = makeTempDir("superman-checker-perm-");
+    const unreadableSub = join(dir, "tree-dir", "locked");
+    mkdirSync(unreadableSub, { recursive: true });
+    writeFileSync(join(unreadableSub, "a.js"), "export const a = 1;\n");
+    chmodSync(unreadableSub, 0o000);
+    try {
+      const subRes = hashDirectoryTreeBounded(join(dir, "tree-dir"));
+      expect(subRes.ok).toBe(false);
+      if (!subRes.ok) expect(subRes.reason).toContain("checker package directory is unreadable");
+    } finally {
+      chmodSync(unreadableSub, 0o755);
+    }
+
+    const unreadableFileRoot = join(dir, "tree-file");
+    mkdirSync(unreadableFileRoot, { recursive: true });
+    const lockedFile = join(unreadableFileRoot, "secret.js");
+    writeFileSync(lockedFile, "export const b = 2;\n");
+    chmodSync(lockedFile, 0o000);
+    try {
+      const fileRes = hashDirectoryTreeBounded(unreadableFileRoot);
+      expect(fileRes.ok).toBe(false);
+      if (!fileRes.ok) expect(fileRes.reason).toContain("checker package file is unreadable");
+    } finally {
+      chmodSync(lockedFile, 0o644);
+    }
+  });
+
+  test("hashCheckerBinaryImplementation fails closed when an installed optional package path is unreadable", () => {
+    const dir = makeTempDir("superman-checker-opt-unreadable-");
+    const pkgDir = join(dir, "node_modules", "tool-pkg");
+    mkdirSync(join(pkgDir, "node_modules"), { recursive: true });
+    writeFileSync(
+      join(pkgDir, "package.json"),
+      JSON.stringify({ name: "tool-pkg", optionalDependencies: { "opt-native": "1.0.0" } }),
+    );
+    const entry = join(pkgDir, "cli.js");
+    writeFileSync(entry, "export const run = 1;\n");
+    writeFileSync(join(pkgDir, "node_modules", "opt-native"), "not-a-directory");
+    const res = hashCheckerBinaryImplementation({ name: "tool-pkg", binaryPath: entry });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.reason).toContain("checker optional package is unreadable");
   });
 });
 
@@ -1203,9 +1251,33 @@ describe("validateKeyCompleteness fail-closed checks", () => {
       substr: "declarationsDigest",
     },
     {
-      name: "runtime bad nodeToolHostDigest",
+      name: "runtime bad nodeToolHostDigest under deno engine",
       input: makeCompleteKeyInput({
         runtimeIdentity: { ...baseForValidation.runtimeIdentity, nodeToolHostDigest: "bad" },
+      }),
+      substr: "nodeToolHostDigest",
+    },
+    {
+      name: "runtime missing nodeToolHostDigest under deno engine",
+      input: makeCompleteKeyInput({
+        runtimeIdentity: {
+          ...baseForValidation.runtimeIdentity,
+          engine: "deno",
+          realNodeHostVerified: true,
+          nodeToolHostDigest: undefined,
+        },
+      }),
+      substr: "nodeToolHostDigest",
+    },
+    {
+      name: "runtime bad nodeToolHostDigest under node engine",
+      input: makeCompleteKeyInput({
+        runtimeIdentity: {
+          ...baseForValidation.runtimeIdentity,
+          engine: "node",
+          realNodeHostVerified: true,
+          nodeToolHostDigest: "bad",
+        },
       }),
       substr: "nodeToolHostDigest",
     },
@@ -1392,6 +1464,22 @@ describe("validateKeyCompleteness fail-closed checks", () => {
       expect(res.reasons.join("; ")).toContain(substr);
     }
     expect(computeGateCacheKey(input).ok).toBe(false);
+  });
+
+  test("accepts node runtime identity without nodeToolHostDigest", () => {
+    const base = makeCompleteKeyInput();
+    expect(
+      validateKeyCompleteness(
+        makeCompleteKeyInput({
+          runtimeIdentity: {
+            ...base.runtimeIdentity,
+            engine: "node",
+            realNodeHostVerified: true,
+            nodeToolHostDigest: undefined,
+          },
+        }),
+      ),
+    ).toEqual({ ok: true });
   });
 
   test("accepts darwin execution identity without libc and optional image version", () => {

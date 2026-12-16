@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { type Dirent, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { canonicalJson } from "../canonicalJson.ts";
 import { asObject, nonEmptyText } from "../json.ts";
@@ -147,7 +147,13 @@ export function hashDirectoryTreeBounded(
       return { ok: false, reason: `checker package exceeds bounded directory walk (${maxWalkSteps})` };
     }
     const cur = queue[i] as string;
-    for (const ent of readdirSync(cur, { withFileTypes: true })) {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(cur, { withFileTypes: true });
+    } catch {
+      return { ok: false, reason: `checker package directory is unreadable: ${cur}` };
+    }
+    for (const ent of entries) {
       if (ent.name === "node_modules") continue;
       const full = join(cur, ent.name);
       if (ent.isDirectory()) {
@@ -168,7 +174,11 @@ export function hashDirectoryTreeBounded(
         if (fileCount > maxFiles) {
           return { ok: false, reason: `checker package exceeds maximum file count (${maxFiles})` };
         }
-        hashes[relative(realRoot, full)] = sha256Of(readFileSync(realTarget));
+        try {
+          hashes[relative(realRoot, full)] = sha256Of(readFileSync(realTarget));
+        } catch {
+          return { ok: false, reason: `checker package file is unreadable: ${realTarget}` };
+        }
       }
     }
   }
@@ -191,10 +201,14 @@ function hashInstalledOptionalPackages(
     ];
     let foundDir: string | undefined;
     for (const cand of candidates) {
-      const pjStat = lstatSync(join(cand, "package.json"), { throwIfNoEntry: false });
-      if (pjStat?.isFile()) {
-        foundDir = realpathSync(cand);
-        break;
+      try {
+        const pjStat = lstatSync(join(cand, "package.json"), { throwIfNoEntry: false });
+        if (pjStat?.isFile()) {
+          foundDir = realpathSync(cand);
+          break;
+        }
+      } catch {
+        return { ok: false, reason: `checker optional package is unreadable: ${cand}` };
       }
     }
     if (!foundDir) continue;
