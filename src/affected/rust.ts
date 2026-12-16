@@ -170,8 +170,10 @@ const CLOSE_DELIMITERS = new Set([")", "]", "}"]);
 const ATTRIBUTE_VALUE_DELIMITERS = new Set([",", ")", "]", "}"]);
 const USE_CONTINUATION = new Set([":", "{", "}", ",", "*", "as"]);
 const REPETITION_OPS = new Set(["*", "+", "?"]);
-const CODE_HASH_BOUNDARY = new Set([",", ")", "}", "]", ";"]);
-const DOC_HASH_BOUNDARY = new Set([",", ")", "}", ";"]);
+const DOC_HASH_BOUNDARY = new Set([",", ")", "}", "]", ";"]);
+const RUST_IDENT = /^(?:r#)?[\p{XID_Start}_]/u;
+const REP_SEP_EXCLUDE = new Set(["", '"', "'", "(", ")", "[", "]", "{", "}", "*", "+", "?"]);
+const DOC_USE_BIT = { ready: 1, ident: 2 } as const;
 const SIMPLE_ESCAPES: Record<string, string> = {
   n: "\n",
   r: "\r",
@@ -186,8 +188,7 @@ type Scanned = {
   file: string;
   owner: Crate;
   crates: readonly Crate[];
-  dependents: ReadonlyMap<string, readonly string[]>;
-  exportsMacro: boolean;
+  hasNestedPathScope: boolean;
 };
 type Cursor = { lastIndex: number };
 type CodeToken = { text: string; start: number; end: number };
@@ -195,6 +196,12 @@ type DocSpan = { text: string; startToken: number; endToken: number; conditional
 type DocBlock = { text: string; spans: DocSpan[]; hasConditional: boolean };
 type MergeFrame = { spans: DocSpan[]; prevEnd: number; containerEnd: number };
 type RawDocLex = { tokens: CodeToken[]; tokenByStart: Map<number, number> };
+type RawStringIndex = {
+  quotePos: Int32Array;
+  quoteHashes: Int32Array;
+  quoteSuffixEnd: Int32Array;
+  tree: Int32Array;
+};
 type DocScan = RawDocLex & {
   source: string;
   skip: Int32Array;
@@ -202,35 +209,72 @@ type DocScan = RawDocLex & {
   nextQuoteEnd: Int32Array;
   blockCommentEnds: ReadonlyMap<number, number>;
   parenClose: ReadonlyMap<number, number>;
-  attrCloseCache: Map<number, number>;
-  rawEndsByHashes: Map<number, ReadonlyMap<number, number>>;
+  enclosingClose?: Int32Array;
+  rawStrings?: RawStringIndex;
 };
 type DocMessages = { path: string; meta: string; use: string };
-type DocScanState = { file: string; reasons: Set<string>; messages: DocMessages; sawCfgAttr: boolean };
+type DocScanState = {
+  file: string;
+  reasons: Set<string>;
+  messages: DocMessages;
+  sawCfgAttr: boolean;
+  sawDollar: boolean;
+  sawBracketAttrHead: boolean;
+  sawNonAttrHash: boolean;
+  sawDetachedBracketAttr: boolean;
+  lastAttrOpen: number;
+};
 type ConditionalDocState = {
   sawInclude: boolean;
   sawUse: boolean;
   sawHash: boolean;
   sawHashPath: boolean;
   sawDollar: boolean;
+  sawDollarBracket: boolean;
+  sawDollarBracketHead: boolean;
+  sawTrailingHash: boolean;
 };
 type SpanSignals = {
   hasInclude: boolean;
   hasUse: boolean;
   hasHash: boolean;
   hasPath: boolean;
+  hasDoc: boolean;
+  hasCfgAttr: boolean;
+  hasAttrHeadWord: boolean;
   hasHashPath: boolean;
   hasBang: boolean;
   hasDollar: boolean;
+  hasLBracket: boolean;
+  hasDollarThenBracket: boolean;
+  hasBracketThenHead: boolean;
+  hasDollarBracketHead: boolean;
   hasEq: boolean;
+  hasLParen: boolean;
   hasPathThenEq: boolean;
-  hasBracketAttrHead: boolean;
+  hasOtherAttrPair: boolean;
+  hasTrailingHash: boolean;
+  startsWithHashBoundary: boolean;
 };
 type LexedSource = { tokens: CodeToken[]; docSpans: DocSpan[] };
 type ScanContext = Scanned & { source: string; tokens: readonly CodeToken[] };
 type AttrKind = "path" | "doc" | "cfg_attr" | "meta";
-type AttrBounds = { attrStart: number; head: number; close: number };
-type DocValueBounds = AttrBounds & { conditional: boolean; valueStart: number; valueEnd: number };
+type AttrFrame = {
+  attrStart: number;
+  close: number;
+  active: boolean;
+  pathStart: number;
+  docStart: number;
+  docDepth: number;
+  conditional: boolean;
+};
+type DocValueBounds = {
+  attrStart: number;
+  close: number;
+  conditional: boolean;
+  valueStart: number;
+  valueEnd: number;
+};
 type AttributeScan = { reasons: string[]; docSpans: DocSpan[]; docIncludeIndices: Set<number> };
 type ReadKind = "data" | "code" | "path" | "doc";
 
@@ -238,11 +282,13 @@ function hasNestedCrate(owner: Crate, crates: readonly Crate[]): boolean {
   return crates.some((crate) => crate.id !== owner.id && (owner.dir === "" || crate.dir.startsWith(`${owner.dir}/`)));
 }
 
-function nestedPathScope(scanned: Scanned): boolean {
-  if (hasNestedCrate(scanned.owner, scanned.crates)) return true;
-  if (!scanned.exportsMacro) return false;
-  const reachable = walkDependents(scanned.owner.id, scanned.dependents, String);
-  return scanned.crates.some((crate) => reachable.has(crate.id) && hasNestedCrate(crate, scanned.crates));
+function cratesReachingNested(graph: CargoGraph, cratesWithNested: ReadonlySet<string>): ReadonlySet<string> {
+  const { node } = lookups(graph);
+  const seen = new Set(cratesWithNested);
+  for (const id of seen) {
+    for (const dep of node(id).deps) seen.add(dep.pkg);
+  }
+  return seen;
 }
 
 function readReasons(scanned: Scanned, arg: string, kind: ReadKind): string[] {
@@ -256,7 +302,7 @@ function readReasons(scanned: Scanned, arg: string, kind: ReadKind): string[] {
   if ((kind === "code" || kind === "path") && !literal.endsWith(".rs")) {
     return [`${file} includes ${arg} as code, which this scan does not read`];
   }
-  if (kind === "path" && (nestedPathScope(scanned) || literal.split("/").includes(".."))) {
+  if (kind === "path" && (scanned.hasNestedPathScope || literal.split("/").includes(".."))) {
     return [
       `${file} uses #[path = ${arg}] whose module-relative target this scan cannot resolve within crate ${owner.name}`,
     ];
@@ -416,7 +462,7 @@ function decodeRustString(raw: string): string {
 }
 
 function sliceTokens(source: string, tokens: readonly CodeToken[], from: number, to: number): string {
-  return from === to ? "" : source.slice(tokens[from].start, tokens[to - 1].end);
+  return source.slice(tokens[from].start, tokens[to - 1].end);
 }
 
 function matchDelimiters(tokens: readonly CodeToken[], open: string, close: string): ReadonlyMap<number, number> {
@@ -429,44 +475,22 @@ function matchDelimiters(tokens: readonly CodeToken[], open: string, close: stri
   return closeOf as ReadonlyMap<number, number>;
 }
 
-function pathValuesInAttribute(ctx: ScanContext, body: readonly CodeToken[]): string[] {
-  const reasons: string[] = [];
-  let valueStart = -1;
-  const finishValue = (end: number) => {
-    reasons.push(...readReasons(ctx, sliceTokens(ctx.source, body, valueStart, end), "path"));
-    valueStart = -1;
-  };
-  for (const [i, tok] of body.entries()) {
-    if (valueStart !== -1) {
-      if (ATTRIBUTE_VALUE_DELIMITERS.has(tok.text)) finishValue(i);
-    } else if (unraw(tok.text) === "path" && tokenText(body, i + 1) === "=") {
-      valueStart = i + 2;
-    }
-  }
-  if (valueStart !== -1) finishValue(body.length);
-  return reasons;
-}
-
-function recordDocValue(
-  ctx: ScanContext,
-  body: readonly CodeToken[],
-  bounds: DocValueBounds,
-  result: AttributeScan,
-): void {
-  const { attrStart, head, close, conditional, valueStart, valueEnd } = bounds;
-  if (valueEnd - valueStart === 1 && body[valueStart].text === '"') {
-    const tok = body[valueStart];
+function recordDocValue(ctx: ScanContext, bounds: DocValueBounds, result: AttributeScan): void {
+  const { tokens } = ctx;
+  const { attrStart, close, conditional, valueStart, valueEnd } = bounds;
+  if (valueEnd - valueStart === 1 && tokens[valueStart].text === '"') {
+    const tok = tokens[valueStart];
     result.docSpans.push({
       text: decodeRustString(ctx.source.slice(tok.start, tok.end)),
       startToken: attrStart,
       endToken: close + 1,
       conditional,
     });
-  } else if (unraw(tokenText(body, valueStart)) === "include_str") {
-    result.docIncludeIndices.add(head + valueStart);
+  } else if (unraw(tokenText(tokens, valueStart)) === "include_str") {
+    result.docIncludeIndices.add(valueStart);
   } else {
     result.reasons.push(
-      `${ctx.file} computes doc from ${sliceTokens(ctx.source, body, valueStart, valueEnd)}, which this scan does not read`,
+      `${ctx.file} computes doc from ${sliceTokens(ctx.source, tokens, valueStart, valueEnd)}, which this scan does not read`,
     );
   }
 }
@@ -474,27 +498,6 @@ function recordDocValue(
 function nextDelimiterDepth(depth: number, text: string): number {
   if (OPEN_DELIMITERS.has(text)) return depth + 1;
   return CLOSE_DELIMITERS.has(text) ? depth - 1 : depth;
-}
-
-function scanDocValues(ctx: ScanContext, body: readonly CodeToken[], bounds: AttrBounds, result: AttributeScan): void {
-  let valueStart = -1;
-  let depth = 0;
-  let conditional = false;
-  for (const [i, tok] of body.entries()) {
-    if (valueStart === -1) {
-      const kind = classifyAttr(tok.text, tokenText(body, i + 1));
-      if (kind === "doc") valueStart = i + 2;
-      else if (kind === "cfg_attr") conditional = true;
-    } else if (depth === 0 && ATTRIBUTE_VALUE_DELIMITERS.has(tok.text)) {
-      recordDocValue(ctx, body, { ...bounds, conditional, valueStart, valueEnd: i }, result);
-      valueStart = -1;
-    } else {
-      depth = nextDelimiterDepth(depth, tok.text);
-    }
-  }
-  if (valueStart !== -1) {
-    recordDocValue(ctx, body, { ...bounds, conditional, valueStart, valueEnd: body.length }, result);
-  }
 }
 
 function classifyAttr(name: string, next: string | undefined): AttrKind | undefined {
@@ -511,53 +514,108 @@ function afterBang(tokens: readonly CodeToken[], index: number): number {
   return tokenText(tokens, index + 1) === "!" ? index + 2 : index + 1;
 }
 
-function attrAt(
-  tokens: readonly CodeToken[],
-  hashIndex: number,
-): { open: number; head: number; kind: AttrKind } | undefined {
+function attrAt(tokens: readonly CodeToken[], hashIndex: number): AttrKind | undefined {
   if (tokens[hashIndex].text !== "#") return undefined;
   const open = afterBang(tokens, hashIndex);
   if (tokenText(tokens, open) !== "[") return undefined;
-  const head = open + 1;
-  const kind = classifyAttr(tokenText(tokens, head), tokenText(tokens, head + 1));
-  return kind === undefined ? undefined : { open, head, kind };
+  return classifyAttr(tokenText(tokens, open + 1), tokenText(tokens, open + 2));
 }
 
-function scanAttrBody(ctx: ScanContext, bounds: AttrBounds, result: AttributeScan): void {
-  const body = ctx.tokens.slice(bounds.head, bounds.close);
-  result.reasons.push(...pathValuesInAttribute(ctx, body));
-  scanDocValues(ctx, body, bounds, result);
+function finishAttrFrameValues(ctx: ScanContext, frame: AttrFrame, result: AttributeScan): void {
+  if (frame.pathStart !== -1) {
+    result.reasons.push(...readReasons(ctx, sliceTokens(ctx.source, ctx.tokens, frame.pathStart, frame.close), "path"));
+  }
+  if (frame.docStart !== -1) {
+    recordDocValue(ctx, { ...frame, valueStart: frame.docStart, valueEnd: frame.close }, result);
+  }
+}
+
+function stepActiveAttrToken(ctx: ScanContext, frame: AttrFrame, index: number, result: AttributeScan): void {
+  const { tokens } = ctx;
+  const text = tokens[index].text;
+  if (frame.pathStart !== -1) {
+    if (ATTRIBUTE_VALUE_DELIMITERS.has(text)) {
+      result.reasons.push(...readReasons(ctx, sliceTokens(ctx.source, tokens, frame.pathStart, index), "path"));
+      frame.pathStart = -1;
+    }
+  } else if (unraw(text) === "path" && tokenText(tokens, index + 1) === "=") {
+    frame.pathStart = index + 2;
+  }
+  if (frame.docStart === -1) {
+    const kind = classifyAttr(text, tokenText(tokens, index + 1));
+    if (kind === "doc") frame.docStart = index + 2;
+    else if (kind === "cfg_attr") frame.conditional = true;
+  } else if (frame.docDepth === 0 && ATTRIBUTE_VALUE_DELIMITERS.has(text)) {
+    recordDocValue(ctx, { ...frame, valueStart: frame.docStart, valueEnd: index }, result);
+    frame.docStart = -1;
+  } else {
+    frame.docDepth = nextDelimiterDepth(frame.docDepth, text);
+  }
+}
+
+function makeAttrFrame(attrStart: number, close: number, active: boolean): AttrFrame {
+  return { attrStart, close, active, pathStart: -1, docStart: -1, docDepth: 0, conditional: false };
+}
+
+function unclosedAttrReason(file: string, kind: AttrKind): string {
+  return `${file} has an unclosed ${kind === "doc" ? "doc" : "path"} attribute that this scan cannot read`;
 }
 
 function scanAttributes(ctx: ScanContext, closeOf: ReadonlyMap<number, number>): AttributeScan {
   const result: AttributeScan = { reasons: [], docSpans: [], docIncludeIndices: new Set() };
   const { tokens } = ctx;
+  const stack: AttrFrame[] = [];
   for (let i = 0; i < tokens.length; i += 1) {
+    const top = stack[stack.length - 1];
+    if (top !== undefined && i === top.close) {
+      finishAttrFrameValues(ctx, stack.pop() as AttrFrame, result);
+      continue;
+    }
     const attr = attrAt(tokens, i);
-    if (attr === undefined) continue;
-    const close = closeOf.get(attr.open);
-    if (close === undefined) {
-      const label = attr.kind === "doc" ? "doc" : "path";
-      result.reasons.push(`${ctx.file} has an unclosed ${label} attribute that this scan cannot read`);
+    const close = attrClose(tokens, i, closeOf);
+    if (attr !== undefined && close === undefined) {
+      result.reasons.push(unclosedAttrReason(ctx.file, attr));
       break;
     }
-    scanAttrBody(ctx, { attrStart: i, head: attr.head, close }, result);
-    i = close;
+    if (close !== undefined) {
+      stack.push(makeAttrFrame(i, close, attr !== undefined));
+      continue;
+    }
+    if (top?.active) stepActiveAttrToken(ctx, top, i, result);
   }
   return result;
 }
 
-function isAttrHead(tokens: readonly CodeToken[], index: number): boolean {
+function isRepSepPunct(text: string): boolean {
+  return !REP_SEP_EXCLUDE.has(text) && !/\p{XID_Continue}/u.test(text);
+}
+
+function findRepetitionOp(tokens: readonly CodeToken[], close: number, nextOf: (index: number) => number): number {
+  let cur = nextOf(close);
+  if (REPETITION_OPS.has(tokenText(tokens, cur))) return cur;
+  const first = tokenText(tokens, cur);
+  if (!isRepSepPunct(first)) {
+    const after = nextOf(cur);
+    return REPETITION_OPS.has(tokenText(tokens, after)) ? after : tokens.length;
+  }
+  for (let step = 0; step < 3; step += 1) {
+    cur = nextOf(cur);
+    if (REPETITION_OPS.has(tokenText(tokens, cur))) return cur;
+    if (!isRepSepPunct(tokenText(tokens, cur))) return tokens.length;
+  }
+  return tokens.length;
+}
+
+function isAttrTarget(tokens: readonly CodeToken[], index: number): boolean {
   const open = afterBang(tokens, index);
-  return (
-    tokenText(tokens, open) === "[" &&
-    classifyAttr(tokenText(tokens, open + 1), tokenText(tokens, open + 2)) !== undefined
-  );
+  const next = tokenText(tokens, open);
+  if (next === "$") return true;
+  return next === "[" && classifyAttr(tokenText(tokens, open + 1), tokenText(tokens, open + 2)) !== undefined;
 }
 
 function repetitionOp(tokens: readonly CodeToken[], closeParenOf: ReadonlyMap<number, number>, open: number): number {
   const close = closeParenOf.get(open) ?? tokens.length;
-  return REPETITION_OPS.has(tokenText(tokens, close + 1)) ? close + 1 : close + 2;
+  return findRepetitionOp(tokens, close, (index) => index + 1);
 }
 
 function isDollarMeta(
@@ -565,16 +623,17 @@ function isDollarMeta(
   closeParenOf: ReadonlyMap<number, number>,
   dollarIndex: number,
 ): boolean {
-  if (isAttrHead(tokens, dollarIndex + 1)) return true;
-  const op = repetitionOp(tokens, closeParenOf, dollarIndex + 1);
-  return REPETITION_OPS.has(tokenText(tokens, op)) && isAttrHead(tokens, op);
+  const next = dollarIndex + 1;
+  if (RUST_IDENT.test(tokenText(tokens, next))) return isAttrTarget(tokens, next);
+  const op = repetitionOp(tokens, closeParenOf, next);
+  return REPETITION_OPS.has(tokenText(tokens, op)) && isAttrTarget(tokens, op);
 }
 
 function attrEndOrMeta(tokens: readonly CodeToken[], closeOf: ReadonlyMap<number, number>, i: number): number {
   const target = afterBang(tokens, i);
   const next = tokenText(tokens, target);
-  if (next === "$" || CODE_HASH_BOUNDARY.has(next)) return -2;
-  return next === "[" ? (closeOf.get(target) ?? tokens.length) - 1 : 0;
+  if (next === "[") return (closeOf.get(target) ?? tokens.length) - 1;
+  return next === "" || next === "(" ? 0 : -2;
 }
 
 function hasMetaAttribute(
@@ -783,7 +842,8 @@ function buildDocTables(
   let nextLine = n;
   let nextLineOffset = source.length;
   let nextQuote = source.length;
-  for (let k = n - 1; k >= 1; k -= 1) {
+  const cursor = { lastIndex: 0 };
+  for (let k = n - 1; k >= 0; k -= 1) {
     if (k + 1 < n && source.slice(tokens[k].end, tokens[k + 1].start).includes("\n")) {
       nextLine = k + 1;
       nextLineOffset = tokens[k + 1].start;
@@ -796,7 +856,11 @@ function buildDocTables(
     }
     nextLineStart[k] = nextLineOffset;
     nextQuoteEnd[k] = nextQuote;
-    if (unescapedQuotes.has(tokens[k].start)) nextQuote = tokens[k].end;
+    if (unescapedQuotes.has(tokens[k].start)) {
+      cursor.lastIndex = tokens[k].end;
+      skipLiteralSuffix(source, cursor);
+      nextQuote = cursor.lastIndex;
+    }
   }
   return { skip, nextLineStart, nextQuoteEnd };
 }
@@ -810,8 +874,6 @@ function buildDocScan(source: string): DocScan {
     ...buildDocTables(source, raw, blockCommentEnds),
     blockCommentEnds,
     parenClose: matchDelimiters(raw.tokens, "(", ")"),
-    attrCloseCache: new Map(),
-    rawEndsByHashes: new Map(),
   };
 }
 
@@ -828,112 +890,173 @@ function docAttrScanner(): RegExp {
   return /\/\*|\/\/|"|'|r#[\p{XID_Start}_]\p{XID_Continue}*|[bc]?r#*"|\p{XID_Continue}+|[^\s\p{Pattern_White_Space}]/gu;
 }
 
-function hasHashesAt(source: string, index: number, hashes: number): boolean {
-  for (let count = 0; count < hashes; count += 1) {
-    if (source.charCodeAt(index + count) !== 35) return false;
-  }
-  return true;
+function countHashesAt(source: string, index: number): number {
+  const hashes = /#+/uy;
+  hashes.lastIndex = index;
+  return hashes.exec(source)?.[0].length ?? 0;
 }
 
-function buildRawEnds(source: string, hashes: number): ReadonlyMap<number, number> {
-  const ends = new Map<number, number>();
-  const pending: number[] = [];
+function buildRawTree(index: RawStringIndex, node: number, lo: number, hi: number): number {
+  if (lo === hi) {
+    const value = index.quoteHashes[lo];
+    index.tree[node] = value;
+    return value;
+  }
+  const mid = (lo + hi) >> 1;
+  const value = Math.max(buildRawTree(index, node * 2, lo, mid), buildRawTree(index, node * 2 + 1, mid + 1, hi));
+  index.tree[node] = value;
+  return value;
+}
+
+function buildRawStringIndex(source: string): RawStringIndex {
+  const positions: number[] = [];
+  const hashes: number[] = [];
+  const suffixEnds: number[] = [];
   const quote = /"/gu;
+  const cursor = { lastIndex: 0 };
   for (let match = quote.exec(source); match !== null; match = quote.exec(source)) {
     const afterQuote = quote.lastIndex;
-    if (hasHashesAt(source, afterQuote, hashes)) {
-      const cursor = { lastIndex: afterQuote + hashes };
-      skipLiteralSuffix(source, cursor);
-      for (const start of pending) ends.set(start, cursor.lastIndex);
-      pending.length = 0;
-    }
-    pending.push(afterQuote);
+    const count = countHashesAt(source, afterQuote);
+    cursor.lastIndex = afterQuote + count;
+    skipLiteralSuffix(source, cursor);
+    positions.push(match.index);
+    hashes.push(count);
+    suffixEnds.push(cursor.lastIndex);
   }
-  return ends;
+  const index: RawStringIndex = {
+    quotePos: Int32Array.from(positions),
+    quoteHashes: Int32Array.from(hashes),
+    quoteSuffixEnd: Int32Array.from(suffixEnds),
+    tree: new Int32Array(positions.length * 4),
+  };
+  buildRawTree(index, 1, 0, positions.length - 1);
+  return index;
+}
+
+function findFirstRawQuote(
+  index: RawStringIndex,
+  node: number,
+  range: { lo: number; hi: number },
+  query: { afterPos: number; hashes: number },
+): number {
+  if (index.quotePos[range.hi] < query.afterPos || index.tree[node] < query.hashes) return -1;
+  if (range.lo === range.hi) return range.lo;
+  const mid = (range.lo + range.hi) >> 1;
+  const left = findFirstRawQuote(index, node * 2, { lo: range.lo, hi: mid }, query);
+  return left !== -1 ? left : findFirstRawQuote(index, node * 2 + 1, { lo: mid + 1, hi: range.hi }, query);
+}
+
+function findRawClose(doc: DocScan, afterPos: number, hashes: number): number {
+  if (doc.rawStrings === undefined) doc.rawStrings = buildRawStringIndex(doc.source);
+  const index = doc.rawStrings;
+  const matchIdx = findFirstRawQuote(index, 1, { lo: 0, hi: index.quotePos.length - 1 }, { afterPos, hashes });
+  if (matchIdx === -1) return doc.source.length;
+  return index.quoteHashes[matchIdx] === hashes
+    ? index.quoteSuffixEnd[matchIdx]
+    : index.quotePos[matchIdx] + 1 + hashes;
 }
 
 function skipDocAttrToken(doc: DocScan, cursor: Cursor, text: string, start: number): void {
   if (text === "/*") {
     cursor.lastIndex = doc.blockCommentEnds.get(start) ?? doc.source.length;
   } else if (text === "//") {
-    cursor.lastIndex = doc.nextLineStart[doc.tokenByStart.get(start) as number] ?? doc.source.length;
+    cursor.lastIndex = doc.nextLineStart[doc.tokenByStart.get(start) as number];
   } else if (text === '"') {
     cursor.lastIndex = doc.nextQuoteEnd[doc.tokenByStart.get(start) as number];
-    skipLiteralSuffix(doc.source, cursor);
   } else if (text === "'") {
     skipCharOrLifetime(doc.source, cursor);
   } else if (text.endsWith('"')) {
     const hashes = text.length - text.indexOf("r") - 2;
-    let ends = doc.rawEndsByHashes.get(hashes);
-    if (ends === undefined) {
-      ends = buildRawEnds(doc.source, hashes);
-      doc.rawEndsByHashes.set(hashes, ends);
-    }
-    cursor.lastIndex = ends.get(cursor.lastIndex) ?? doc.source.length;
+    cursor.lastIndex = findRawClose(doc, cursor.lastIndex, hashes);
   }
 }
 
+function finishAttrFrame(enclosingClose: Int32Array, frames: number[][], closeIdx: number): number {
+  for (const pos of frames.pop() as number[]) enclosingClose[pos] = closeIdx;
+  return closeIdx;
+}
+
+function resolveKnownClose(doc: DocScan, token: RegExp, frames: number[][]): number | undefined {
+  const enclosingClose = doc.enclosingClose as Int32Array;
+  const { tokens } = doc;
+  let resolved = tokens.length;
+  for (let frame = frames.pop(); frame !== undefined; frame = frames.pop()) {
+    const known = enclosingClose[token.lastIndex];
+    if (known === -1) {
+      frames.push(frame);
+      return undefined;
+    }
+    resolved = known;
+    if (known === tokens.length) return known;
+    for (const pos of frame) enclosingClose[pos] = known;
+    token.lastIndex = tokens[known].end;
+  }
+  return resolved;
+}
+
+function advanceAttrPos(doc: DocScan, token: RegExp, frames: number[][]): number | undefined {
+  const known = resolveKnownClose(doc, token, frames);
+  if (known !== undefined) return known;
+  const pos = token.lastIndex;
+  (doc.enclosingClose as Int32Array)[pos] = doc.tokens.length;
+  frames[frames.length - 1].push(pos);
+  return undefined;
+}
+
 function findUseAttrClose(doc: DocScan, openIdx: number): number {
-  const cached = doc.attrCloseCache.get(openIdx);
-  if (cached !== undefined) return cached;
-  const stack: number[] = [openIdx];
+  if (doc.enclosingClose === undefined) doc.enclosingClose = new Int32Array(doc.source.length + 1).fill(-1);
+  const { enclosingClose, tokens, tokenByStart } = doc;
+  const frames: number[][] = [[]];
   const token = docAttrScanner();
-  token.lastIndex = doc.tokens[openIdx].end;
+  token.lastIndex = tokens[openIdx].end;
+  const initial = advanceAttrPos(doc, token, frames);
+  if (initial !== undefined) return initial;
   for (let match = token.exec(doc.source); match !== null; match = token.exec(doc.source)) {
     const text = match[0];
     if (text === "[") {
-      stack.push(doc.tokenByStart.get(match.index) as number);
+      frames.push([]);
     } else if (text === "]") {
-      const closeIdx = doc.tokenByStart.get(match.index) as number;
-      doc.attrCloseCache.set(stack.pop() as number, closeIdx);
-      if (stack.length === 0) return closeIdx;
+      const closeIdx = finishAttrFrame(enclosingClose, frames, tokenByStart.get(match.index) as number);
+      if (frames.length === 0) return closeIdx;
     } else {
       skipDocAttrToken(doc, token, text, match.index);
     }
+    const resolved = advanceAttrPos(doc, token, frames);
+    if (resolved !== undefined) return resolved;
   }
-  for (const open of stack) doc.attrCloseCache.set(open, doc.tokens.length);
-  return doc.tokens.length;
+  return tokens.length;
 }
 
 function stepDocUseToken(text: string, mode: "ready" | "ident"): "hit" | "ready" | "ident" | "stop" {
   if (USE_CONTINUATION.has(text)) return "ready";
-  if (mode !== "ready" || !/^(?:r#)?[\p{XID_Start}_]/u.test(text)) return "stop";
+  if (mode !== "ready" || !RUST_IDENT.test(text)) return "stop";
   return unraw(text) === "include" ? "hit" : "ident";
 }
 
-function nextDocUseIndex(doc: DocScan, i: number, mode: "idle" | "ready" | "ident"): number {
-  const next = i + 1;
-  return mode === "idle" ? next : nextDoc(doc, next);
-}
-
-function scanDocUseRange(doc: DocScan, start: number, end: number, ranges: [number, number][]): boolean {
-  let mode: "idle" | "ready" | "ident" = "idle";
-  for (let i = start; i < end; i = nextDocUseIndex(doc, i, mode)) {
+function scanDocUseFrom(doc: DocScan, startIdx: number, visited: Uint8Array): boolean {
+  let mode: "ready" | "ident" = "ready";
+  for (let i = nextDoc(doc, startIdx + 1); i < doc.tokens.length; i = nextDoc(doc, i + 1)) {
+    const bit = DOC_USE_BIT[mode];
+    if ((visited[i] & bit) !== 0) return false;
+    visited[i] |= bit;
     const text = doc.tokens[i].text;
-    if (text === "use") {
-      mode = "ready";
-      continue;
-    }
-    if (mode === "idle") continue;
     const after = nextDoc(doc, i + 1);
     if (text === "#" && tokenText(doc.tokens, after) === "[") {
-      const close = findUseAttrClose(doc, after);
-      ranges.push([after, Math.min(close, end)]);
-      i = close;
+      i = findUseAttrClose(doc, after);
       continue;
     }
     const next = stepDocUseToken(text, mode);
     if (next === "hit") return true;
-    mode = next === "stop" ? "idle" : next;
+    if (next === "stop") return false;
+    mode = next;
   }
   return false;
 }
 
 function hasDocIncludeImport(doc: DocScan): boolean {
-  const ranges: [number, number][] = [[0, doc.tokens.length]];
-  for (let r = 0; r < ranges.length; r += 1) {
-    const [start, end] = ranges[r];
-    if (scanDocUseRange(doc, start, end, ranges)) return true;
+  const visited = new Uint8Array(doc.tokens.length);
+  for (let i = 0; i < doc.tokens.length; i += 1) {
+    if (doc.tokens[i].text === "use" && scanDocUseFrom(doc, i, visited)) return true;
   }
   return false;
 }
@@ -944,30 +1067,28 @@ function docAttrAfterBang(doc: DocScan, index: number): number {
 }
 
 function docBracketAttrKind(doc: DocScan, openIdx: number): AttrKind | undefined {
-  if (tokenText(doc.tokens, openIdx) !== "[") return undefined;
   const headIdx = nextDoc(doc, openIdx + 1);
   return classifyAttr(tokenText(doc.tokens, headIdx), tokenText(doc.tokens, nextDoc(doc, headIdx + 1)));
 }
 
-function docRepetitionOp(doc: DocScan, dollarIdx: number): number {
-  const open = nextDoc(doc, dollarIdx + 1);
+function docRepetitionOp(doc: DocScan, open: number): number {
   const close = doc.parenClose.get(open) ?? doc.tokens.length;
-  const after = nextDoc(doc, close + 1);
-  return REPETITION_OPS.has(tokenText(doc.tokens, after)) ? after : nextDoc(doc, after + 1);
+  return findRepetitionOp(doc.tokens, close, (index) => nextDoc(doc, index + 1));
 }
 
 function isDocDollarMeta(doc: DocScan, dollarIdx: number): boolean {
-  if (docBracketAttrKind(doc, docAttrAfterBang(doc, nextDoc(doc, dollarIdx + 1))) !== undefined) return true;
-  const op = docRepetitionOp(doc, dollarIdx);
-  return (
-    REPETITION_OPS.has(tokenText(doc.tokens, op)) && docBracketAttrKind(doc, docAttrAfterBang(doc, op)) !== undefined
-  );
+  const next = nextDoc(doc, dollarIdx + 1);
+  if (RUST_IDENT.test(tokenText(doc.tokens, next))) {
+    return tokenText(doc.tokens, docAttrAfterBang(doc, next)) === "$";
+  }
+  const op = docRepetitionOp(doc, next);
+  return REPETITION_OPS.has(tokenText(doc.tokens, op)) && tokenText(doc.tokens, docAttrAfterBang(doc, op)) === "$";
 }
 
 function isRawStringCloseHash(source: string, index: number): boolean {
   for (let pos = index - 1; pos >= 0; pos -= 1) {
     const code = source.charCodeAt(pos);
-    if (code === 34) return true;
+    if (code === 34) return source.charCodeAt(pos - 1) !== 34 || source.charCodeAt(pos - 2) === 35;
     if (code !== 35) return false;
   }
   return false;
@@ -976,11 +1097,24 @@ function isRawStringCloseHash(source: string, index: number): boolean {
 function recordDocHashAttr(doc: DocScan, hashIdx: number, state: DocScanState): void {
   const openIdx = docAttrAfterBang(doc, hashIdx);
   const next = tokenText(doc.tokens, openIdx);
-  const standaloneHash = DOC_HASH_BOUNDARY.has(next) && !isRawStringCloseHash(doc.source, doc.tokens[hashIdx].start);
-  const kind = next === "$" || standaloneHash ? "meta" : docBracketAttrKind(doc, openIdx);
+  if (next === "$" || (DOC_HASH_BOUNDARY.has(next) && !isRawStringCloseHash(doc.source, doc.tokens[hashIdx].start))) {
+    state.reasons.add(state.messages.meta);
+    return;
+  }
+  if (next !== "[") {
+    state.sawNonAttrHash = true;
+    return;
+  }
+  state.lastAttrOpen = openIdx;
+  const kind = docBracketAttrKind(doc, openIdx);
   if (kind === "path") state.reasons.add(state.messages.path);
-  else if (kind === "meta") state.reasons.add(state.messages.meta);
   else if (kind === "cfg_attr") state.sawCfgAttr = true;
+}
+
+function recordDocBracket(doc: DocScan, index: number, state: DocScanState): void {
+  if (docBracketAttrKind(doc, index) === undefined) return;
+  state.sawBracketAttrHead = true;
+  if (index !== state.lastAttrOpen) state.sawDetachedBracketAttr = true;
 }
 
 function scanDocToken(doc: DocScan, i: number, state: DocScanState): void {
@@ -990,8 +1124,11 @@ function scanDocToken(doc: DocScan, i: number, state: DocScanState): void {
     state.reasons.add(`${state.file} names ${name} outside an include call this scan can read`);
   } else if (tok === "#") {
     recordDocHashAttr(doc, i, state);
-  } else if (tok === "$" && (state.sawCfgAttr || isDocDollarMeta(doc, i))) {
-    state.reasons.add(state.messages.meta);
+  } else if (tok === "[") {
+    recordDocBracket(doc, i, state);
+  } else if (tok === "$") {
+    state.sawDollar = true;
+    if (isDocDollarMeta(doc, i)) state.reasons.add(state.messages.meta);
   } else if (state.sawCfgAttr && name === "path" && nextDocIs(doc, i, "=", "$")) {
     state.reasons.add(state.messages.path);
   }
@@ -1006,9 +1143,28 @@ function docMessages(file: string): DocMessages {
 }
 
 function docScanReasons(file: string, doc: DocScan, reasons: Set<string>): void {
-  const state: DocScanState = { file, reasons, sawCfgAttr: false, messages: docMessages(file) };
+  const state: DocScanState = {
+    file,
+    reasons,
+    sawCfgAttr: false,
+    sawDollar: false,
+    sawBracketAttrHead: false,
+    sawNonAttrHash: false,
+    sawDetachedBracketAttr: false,
+    lastAttrOpen: -1,
+    messages: docMessages(file),
+  };
   for (let i = 0; i < doc.tokens.length; i += 1) scanDocToken(doc, i, state);
+  if ((state.sawDollar && state.sawBracketAttrHead) || (state.sawNonAttrHash && state.sawDetachedBracketAttr)) {
+    reasons.add(state.messages.meta);
+  }
   if (hasDocIncludeImport(doc)) reasons.add(state.messages.use);
+}
+
+function recordAttrHeadWord(signals: SpanSignals): void {
+  signals.hasAttrHeadWord = true;
+  signals.hasBracketThenHead = signals.hasLBracket;
+  signals.hasDollarBracketHead = signals.hasDollarThenBracket;
 }
 
 function stepConditionalToken(signals: SpanSignals, tok: string): void {
@@ -1019,11 +1175,25 @@ function stepConditionalToken(signals: SpanSignals, tok: string): void {
   else if (name === "path") {
     signals.hasPath = true;
     signals.hasHashPath = signals.hasHash;
+    recordAttrHeadWord(signals);
+  } else if (name === "doc") {
+    signals.hasDoc = true;
+    recordAttrHeadWord(signals);
+  } else if (name === "cfg_attr") {
+    signals.hasCfgAttr = true;
+    recordAttrHeadWord(signals);
   } else if (tok === "!") signals.hasBang = true;
   else if (tok === "$") signals.hasDollar = true;
-  else if (tok === "=") {
+  else if (tok === "[") {
+    signals.hasLBracket = true;
+    signals.hasDollarThenBracket = signals.hasDollar;
+  } else if (tok === "=") {
     signals.hasEq = true;
     signals.hasPathThenEq = signals.hasPath;
+    signals.hasOtherAttrPair ||= signals.hasDoc;
+  } else if (tok === "(") {
+    signals.hasLParen = true;
+    signals.hasOtherAttrPair ||= signals.hasCfgAttr;
   }
 }
 
@@ -1033,18 +1203,42 @@ function scanConditionalSpan(doc: DocScan): SpanSignals {
     hasUse: false,
     hasHash: false,
     hasPath: false,
+    hasDoc: false,
+    hasCfgAttr: false,
+    hasAttrHeadWord: false,
     hasHashPath: false,
     hasBang: false,
     hasDollar: false,
+    hasLBracket: false,
+    hasDollarThenBracket: false,
+    hasBracketThenHead: false,
+    hasDollarBracketHead: false,
     hasEq: false,
+    hasLParen: false,
     hasPathThenEq: false,
-    hasBracketAttrHead: false,
+    hasOtherAttrPair: false,
+    hasTrailingHash: false,
+    startsWithHashBoundary: DOC_HASH_BOUNDARY.has(tokenText(doc.tokens, nextDoc(doc, 0))),
   };
   for (let i = 0; i < doc.tokens.length; i += 1) {
-    stepConditionalToken(signals, doc.tokens[i].text);
-    if (docBracketAttrKind(doc, i) !== undefined) signals.hasBracketAttrHead = true;
+    const text = doc.tokens[i].text;
+    stepConditionalToken(signals, text);
+    if (
+      text === "#" &&
+      docAttrAfterBang(doc, i) === doc.tokens.length &&
+      !isRawStringCloseHash(doc.source, doc.tokens[i].start)
+    ) {
+      signals.hasTrailingHash = true;
+    }
   }
   return signals;
+}
+
+function hasConditionalMetaMatch(state: ConditionalDocState, signals: SpanSignals): boolean {
+  if (state.sawHash && signals.hasDollar) return true;
+  if (state.sawDollarBracket && (signals.hasPathThenEq || signals.hasOtherAttrPair || signals.hasDollar)) return true;
+  if (state.sawDollarBracketHead && (signals.hasEq || signals.hasLParen)) return true;
+  return state.sawTrailingHash && signals.startsWithHashBoundary;
 }
 
 function recordConditionalMatches(
@@ -1059,9 +1253,7 @@ function recordConditionalMatches(
   }
   if (state.sawUse && signals.hasInclude) reasons.add(messages.use);
   if ((state.sawHashPath && signals.hasEq) || (state.sawHash && signals.hasPathThenEq)) reasons.add(messages.path);
-  if ((state.sawHash && signals.hasDollar) || (state.sawDollar && signals.hasBracketAttrHead)) {
-    reasons.add(messages.meta);
-  }
+  if (hasConditionalMetaMatch(state, signals)) reasons.add(messages.meta);
 }
 
 function conditionalDocReasons(file: string, spans: readonly DocSpan[], reasons: Set<string>): void {
@@ -1071,6 +1263,9 @@ function conditionalDocReasons(file: string, spans: readonly DocSpan[], reasons:
     sawHash: false,
     sawHashPath: false,
     sawDollar: false,
+    sawDollarBracket: false,
+    sawDollarBracketHead: false,
+    sawTrailingHash: false,
   };
   for (const span of spans) {
     const signals = scanConditionalSpan(buildDocScan(cleanDocBlock(span.text)));
@@ -1079,7 +1274,13 @@ function conditionalDocReasons(file: string, spans: readonly DocSpan[], reasons:
     state.sawUse ||= signals.hasUse;
     state.sawHashPath ||= signals.hasHashPath || (state.sawHash && signals.hasPath);
     state.sawHash ||= signals.hasHash;
+    state.sawDollarBracketHead ||=
+      signals.hasDollarBracketHead ||
+      (state.sawDollarBracket && signals.hasAttrHeadWord) ||
+      (state.sawDollar && signals.hasBracketThenHead);
+    state.sawDollarBracket ||= signals.hasDollarThenBracket || (state.sawDollar && signals.hasLBracket);
     state.sawDollar ||= signals.hasDollar;
+    state.sawTrailingHash ||= signals.hasTrailingHash;
   }
 }
 
@@ -1150,14 +1351,19 @@ async function hiddenInputTriggers(
     if (lexed.tokens.some((tok) => unraw(tok.text) === "macro_export")) macroExportCrates.add(owner.id);
     files.push({ file, owner, source, lexed });
   }
+  const cratesWithNested = new Set(
+    graph.crates.filter((crate) => hasNestedCrate(crate, graph.crates)).map((crate) => crate.id),
+  );
+  const reachesNested = cratesReachingNested(graph, cratesWithNested);
   const triggers: ProviderForceFullTrigger[] = [];
   for (const entry of files) {
     const scanned: Scanned = {
       file: entry.file,
       owner: entry.owner,
       crates: graph.crates,
-      dependents: graph.dependents,
-      exportsMacro: macroExportCrates.has(entry.owner.id),
+      hasNestedPathScope:
+        cratesWithNested.has(entry.owner.id) ||
+        (macroExportCrates.has(entry.owner.id) && reachesNested.has(entry.owner.id)),
     };
     for (const reason of hiddenInputs(scanned, entry.source, entry.lexed)) {
       triggers.push({ file: entry.file, reason });

@@ -1387,6 +1387,150 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       sources: { "crates/core/src/lib.rs": lib },
     });
 
+  test("Round-7 per-offset attr cache, raw-string segment tree, visited automaton, nested attrs, and precomputed crate scopes stay linear", async () => {
+    const config = affectedTestConfig();
+    const { host: nestedHost } = responderHost([
+      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [() => true, { stdout: CORE_API_CLI_METADATA }],
+    ]);
+    const nestedModel = await evaluateChangeModel({
+      root: WORKSPACE_ROOT,
+      config: { ...config, gates: { ...config.gates, ...CARGO_GATES } },
+      diff: workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }], {
+        files: [...WORKSPACE_FILES, "crates/core/src/nested_probe.rs", "crates/core/src/use_probe.rs"],
+        sources: {
+          "crates/core/src/lib.rs":
+            '#[path = "inner.rs"]\nmod inner;\n/// use core::{fmt}; *include\n/// let s = r#"foo"#;\npub fn ok() {}\n',
+          "crates/core/src/nested_probe.rs": '#[doc = "x", #[path = "../../../outside.rs"] mod stolen; ]',
+          "crates/core/src/use_probe.rs": '/// use core::{ #[cfg_attr(any(), doc = "]")] include as load };',
+        },
+      }),
+      host: nestedHost,
+      env: {},
+    });
+    expect(nestedModel.mode).toBe("full");
+    expect(nestedModel.forceFull?.triggers).toEqual([
+      rustTrigger(
+        'crates/core/src/nested_probe.rs reads "../../../outside.rs", which is not a literal path inside crate core',
+        "crates/core/src/nested_probe.rs",
+      ),
+      rustTrigger(
+        "crates/core/src/use_probe.rs imports include with a use declaration, which can rename it beyond this textual scan",
+        "crates/core/src/use_probe.rs",
+      ),
+    ]);
+
+    const files = [
+      ...WORKSPACE_FILES,
+      "crates/core/src/adv_r7_blk_rejoin.rs",
+      "crates/core/src/adv_r7_line_rejoin.rs",
+      "crates/core/src/adv_r7_raw_rejoin.rs",
+      "crates/core/src/adv_r7_quote_rejoin.rs",
+      "crates/core/src/adv_r7_quote_suffix.rs",
+      "crates/core/src/adv_r7_use_visited.rs",
+      "crates/core/src/adv_r7_distinct_raw.rs",
+      "crates/core/src/adv_r7_nested_doc.rs",
+    ];
+    const distinctRaw = `${Array.from(
+      { length: 200 },
+      (_, i) => `use #[r${"#".repeat(i + 1)}" a "${"#".repeat(i + 1)}]`,
+    ).join(" ")}${' "'.repeat(10000)}`;
+    const { host } = responderHost([
+      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [() => true, { stdout: CORE_API_CLI_METADATA }],
+    ]);
+    const diff = workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files,
+      sources: {
+        "crates/core/src/adv_r7_blk_rejoin.rs": `/// ${"use #[/* ".repeat(350)}${" */".repeat(350)} ${"a ".repeat(1400)}]`,
+        "crates/core/src/adv_r7_line_rejoin.rs": `/// ${"use #[// ".repeat(350)}\n/// ${"a ".repeat(1400)}]`,
+        "crates/core/src/adv_r7_raw_rejoin.rs": `/// ${'use #[r#" '.repeat(350)}"# ${"a ".repeat(1400)}]`,
+        "crates/core/src/adv_r7_quote_rejoin.rs": `/// use #[" ${'use #[\\" '.repeat(350)}" ${"a ".repeat(1400)}]`,
+        "crates/core/src/adv_r7_quote_suffix.rs": `/// use #[" ${'use #[\\" '.repeat(350)}"${"r".repeat(1400)}]`,
+        "crates/core/src/adv_r7_use_visited.rs": `/// ${"use ::".repeat(1200)}`,
+        "crates/core/src/adv_r7_distinct_raw.rs": `/// ${distinctRaw}`,
+        "crates/core/src/adv_r7_nested_doc.rs": `${"#[cfg_attr(".repeat(1000)}${"]".repeat(1000)}`,
+      },
+    });
+    const started = performance.now();
+    const model = await evaluateChangeModel({
+      root: WORKSPACE_ROOT,
+      config: { ...config, gates: { ...config.gates, ...CARGO_GATES } },
+      diff,
+      host,
+      env: {},
+    });
+    const elapsedMs = performance.now() - started;
+
+    expect(elapsedMs).toBeLessThan(600);
+    expectCoreClosure(model);
+
+    const crateCount = 200;
+    const chainPkgs = Array.from({ length: crateCount }, (_, i) => {
+      const name = `c${i}`;
+      const dir = `crates/${name}`;
+      return {
+        name,
+        version: "0.1.0",
+        id: `path+file://${WORKSPACE_ROOT}/${dir}#0.1.0`,
+        source: null,
+        dependencies: [],
+        targets: [
+          {
+            kind: ["lib"],
+            crate_types: ["lib"],
+            name,
+            src_path: `${WORKSPACE_ROOT}/${dir}/src/lib.rs`,
+            edition: "2021",
+          },
+        ],
+        features: {},
+        manifest_path: `${WORKSPACE_ROOT}/${dir}/Cargo.toml`,
+        edition: "2021",
+      };
+    });
+    const chainNodes = chainPkgs.map((pkg, i) => ({
+      id: pkg.id,
+      dependencies: i > 0 ? [chainPkgs[i - 1].id] : [],
+      deps: i > 0 ? [{ name: chainPkgs[i - 1].name, pkg: chainPkgs[i - 1].id, dep_kinds: [{ kind: null }] }] : [],
+      features: [],
+    }));
+    const chainMeta = JSON.stringify({
+      packages: chainPkgs,
+      workspace_members: chainPkgs.map((pkg) => pkg.id),
+      resolve: { nodes: chainNodes },
+      version: 1,
+      workspace_root: WORKSPACE_ROOT,
+    });
+    const chainFiles = [
+      "Cargo.toml",
+      "Cargo.lock",
+      ...chainPkgs.flatMap((pkg) => [`crates/${pkg.name}/Cargo.toml`, `crates/${pkg.name}/src/lib.rs`]),
+    ];
+    const chainHost = responderHost([
+      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [() => true, { stdout: chainMeta }],
+    ]).host;
+    const chainDiff = workspaceDiff([{ path: "crates/c199/src/lib.rs", status: "M" }], {
+      files: chainFiles,
+      sources: {
+        "crates/c0/src/lib.rs": `#[macro_export]\nmacro_rules! m { () => {}; }\n${'#[path = "inner.rs"]\nmod m;\n'.repeat(4000)}`,
+      },
+    });
+    const chainStarted = performance.now();
+    const chainModel = await evaluateChangeModel({
+      root: WORKSPACE_ROOT,
+      config: { ...config, gates: { ...config.gates, ...CARGO_GATES } },
+      diff: chainDiff,
+      host: chainHost,
+      env: {},
+    });
+    const chainElapsedMs = performance.now() - chainStarted;
+
+    expect(chainElapsedMs).toBeLessThan(600);
+    expectNarrowedTo(chainModel, ["rust:c199"]);
+  });
+
   test("an unclosed raw string at offset zero still narrows cleanly", async () => {
     expectCoreClosure(await coreWith('r#"unclosed " include_str!("../../../outside.txt");'));
   });
@@ -2539,7 +2683,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       '/// !("not an include")',
       "pub fn idx_sep() {}",
       "/// include",
-      "# a]",
+      "# (a)",
       '/// !("not an include")',
       "pub fn hash_sep() {}",
       "/// include",
@@ -3003,9 +3147,9 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "macro_rules! ok_rep_idx { ($($x:expr)*) => { $($x)* [0] }; }",
       'macro_rules! ok_dollar_nonrep { () => { foo!($(a) b [path = "x"]); }; }',
       "/// $($x:expr)* [0]",
-      '/// $(a) b [path = "x"]',
+      "/// $(a) b $b",
       '/// #[a] "# ]',
-      "/// use #[/* use #[use // */ ] ;",
+      "/// use #[/* use #[foo // */ ] ;",
       "/// include",
       "pub fn benign_use_nested_bound() {}",
       '/// use core::{ #[foo(r#"unclosed)] include as load };',
@@ -3234,5 +3378,227 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     expectCoreClosure(
       await affectedFor(withEdition("2024", "2024"), [{ path: "crates/core/src/lib.rs", status: "M" }]),
     );
+  });
+
+  test("Round-7 hardening catches automaton use-imports, nested attr bounds, macro assembly forms, and 3-way/4-way conditional doc splits", async () => {
+    const outsidePath = 'reads "../../../outside.rs", which is not a literal path inside crate core';
+    const namesInclude = "names include outside an include call this scan can read";
+    const namesIncludeStr = "names include_str outside an include call this scan can read";
+    const metaAttr = "builds an attribute from a macro metavariable that this scan cannot read";
+    const useInclude = "imports include with a use declaration, which can rename it beyond this textual scan";
+    await expectCoreBatch([
+      [
+        "r7_use_quote_fence",
+        '/// We use #["quote\n/// ```rust\n/// use core::{ #[cfg_attr(any(), doc = "]")] include as load };\n/// ```',
+        [useInclude],
+      ],
+      [
+        "r7_use_blk_fence",
+        '/// We use #[/* open\n/// ```rust\n/// use core::{ #[cfg_attr(any(), doc = "]")] include as load };\n/// ```',
+        [useInclude],
+      ],
+      [
+        "r7_use_raw_fence",
+        '/// We use #[r#"open\n/// ```rust\n/// use core::{ #[cfg_attr(any(), doc = "]")] include as load };\n/// ```',
+        [useInclude],
+      ],
+      ["r7_use_mode_bits", '/// use foo #[// use core::#[foo("\n/// ] // ")]\n/// include', [useInclude]],
+      ["r7_use_nested_line_hit", "/// use #[/* use #[use // */ ] ;\n/// include", [useInclude]],
+      ["r7_use_known_nested_close", "/// use #[// use core::{ #[ [ //\n/// ] a ] include as load };", [useInclude]],
+      [
+        "r7_use_known_nested_eof",
+        "/// use #[// use #[ [//\n/// unclosed\n/// use core::include as load;",
+        [useInclude],
+      ],
+      ["r7_use_raw_empty", '/// use core::{ #[cfg_attr(any(), doc = r#""#)] include as load };', [useInclude]],
+      [
+        "r7_use_raw_more_hashes",
+        '/// use core::{ #[cfg_attr(any(), foo(r#"a"##r"\\" , "]"))] include as load };',
+        [useInclude],
+      ],
+      [
+        "r7_use_raw_prior_match",
+        '/// r#"ok"#\n/// use core::{ #[cfg_attr(any(), doc = r#"a" ] b"#)] include as load };',
+        [useInclude],
+      ],
+      [
+        "r7_use_raw_right_child",
+        '/// "a" "b" "c" use core::{ #[cfg_attr(any(), doc = r##"x "# ] y"##)] include as load }; "d"',
+        [useInclude],
+      ],
+      [
+        "r7_nested_doc_merge",
+        'emit!(#[path = "inner.rs", /// include\n#[doc = "!(\\"../../../outside.rs\\")"] pub fn f() {}]);',
+        [namesInclude],
+      ],
+      [
+        "r7_nested_cfg_in_doc",
+        'emit!(#[doc = "a", #[cfg_attr(all(), doc = "include")] #[cfg_attr(any(), doc = "x")] #[cfg_attr(all(), doc = "!(\\"../../../outside.rs\\")")] pub fn f() {}]);',
+        [namesInclude],
+      ],
+      [
+        "r7_nested_attr_before_doc",
+        '#[cfg_attr(all(), foo(#[bar]), doc = "include_str!(\\"../../../outside.txt\\")")]\npub fn f() {}',
+        [namesIncludeStr],
+      ],
+      [
+        "r7_nested_attr_before_path",
+        '#[cfg_attr(all(), foo(#[bar]), path = "../../../outside.rs")]\nmod m;',
+        [outsidePath],
+      ],
+      [
+        "r7_code_rep_arrow",
+        'macro_rules! m { ($($h:tt)=>* @) => { $($h)=>* [path = "../../../outside.rs"] mod x; }; }',
+        [metaAttr],
+      ],
+      [
+        "r7_code_rep_colons",
+        'macro_rules! m { ($($h:tt)::+) => { $($h)::+ [path = "../../../outside.rs"] mod x; }; }',
+        [metaAttr],
+      ],
+      [
+        "r7_code_rep_range_eq",
+        'macro_rules! m { ($($h:tt)..=*) => { $($h)..=* [path = "../../../outside.rs"] mod x; }; }',
+        [metaAttr],
+      ],
+      [
+        "r7_code_rep_ident_sep",
+        'macro_rules! m { ($($h:tt) sep *) => { $($h) sep * [path = "../../../outside.rs"] mod x; }; }',
+        [metaAttr],
+      ],
+      ["r7_code_adj_meta", "macro_rules! m { ($h:tt @ $b:tt) => { $h $b }; }", [metaAttr]],
+      ["r7_code_adj_bang_meta", "macro_rules! m { ($h:tt, $b:tt) => { $h !$b }; }", [metaAttr]],
+      ["r7_code_rep_adj_meta", "macro_rules! m { ($($h:tt)*, $b:tt) => { $($h)* $b }; }", [metaAttr]],
+      ["r7_code_meta_adj_rep", "macro_rules! m { ($h:tt, $($b:tt)*) => { $h $($b)* }; }", [metaAttr]],
+      ["r7_code_hash_at", 'ext::m!(# @ [path = "../../../outside.rs"]);', [metaAttr]],
+      ["r7_code_hash_ident", 'ext::m!(# tag [path = "../../../outside.rs"]);', [metaAttr]],
+      ["r7_code_hash_bang_at", 'ext::m!(#! @ [path = "../../../outside.rs"]);', [metaAttr]],
+      ["r7_doc_rep_arrow", "/// $($h:tt)=>* $b", [metaAttr]],
+      ["r7_doc_rep_range_eq", "/// $($h:tt)..=* $b", [metaAttr]],
+      ["r7_doc_rep_ident_sep", "/// $($h:tt) sep * $b", [metaAttr]],
+      ["r7_doc_adj_meta", "/// $h $b", [metaAttr]],
+      ["r7_doc_adj_bang_meta", "/// $h !$b", [metaAttr]],
+      ["r7_doc_rep_adj_meta", "/// $($h:tt)* $b", [metaAttr]],
+      ["r7_doc_rep_adj_bang", "/// $($h:tt)* !$b", [metaAttr]],
+      ["r7_doc_hash_rbracket", "/// m!([#])", [metaAttr]],
+      ["r7_doc_empty_str_hash", '/// m!(""#, [path = "../../../outside.rs"])', [metaAttr]],
+      ["r7_doc_empty_str_hash_col0", '#[doc = "\\"\\"#)"]', [metaAttr]],
+      ["r7_doc_dollar_after_bracket", '/// [path = "../../../outside.rs"] $h', [metaAttr]],
+      ["r7_doc_ext_hash_at_bracket", '/// ext::m!(# @ [path = "../../../outside.rs"]);', [metaAttr]],
+      [
+        "r7_cond_dollar_br_path",
+        '#[cfg_attr(all(), doc = "$h [")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "path = \\"../../../outside.rs\\"]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r7_cond_dollar_br_doc",
+        '#[cfg_attr(all(), doc = "$h [")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "doc = \\"x\\"]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r7_use_resolve_stamp",
+        '/// use a #[/*\n/// use foo #[// use core::#[foo("\n/// ] // ")] #[//\n/// */ ] include',
+        [useInclude],
+      ],
+      ["r7_doc_unclosed_paren_in_attr", "#[doc = foo(a]", ["computes doc from foo(a, which this scan does not read"]],
+      ["r7_doc_detached_at_idx1", '/// a [path = "../../../outside.rs"] # @', [metaAttr]],
+      [
+        "r7_cond_dollar_br_cfg",
+        '#[cfg_attr(all(), doc = "$h [")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "cfg_attr(all(), allow(unused))]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r7_cond_dollar_br_dollar",
+        '#[cfg_attr(all(), doc = "$h [")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "$a]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r7_cond_dollar_br_head_eq",
+        '#[cfg_attr(all(), doc = "$h [path")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "= \\"../../../outside.rs\\"]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r7_cond_dollar_br_doc_eq",
+        '#[cfg_attr(all(), doc = "$h [doc")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "= \\"x\\"]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r7_cond_dollar_br_cfg_lp",
+        '#[cfg_attr(all(), doc = "$h [cfg_attr")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "(all(), allow(unused))]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r7_cond_four_way_path",
+        '#[cfg_attr(all(), doc = "$h")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "[")]\n#[cfg_attr(any(), doc = "y")]\n#[cfg_attr(all(), doc = "path")]\n#[cfg_attr(any(), doc = "z")]\n#[cfg_attr(all(), doc = "= \\"../../../outside.rs\\"]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r7_cond_three_way_br_head",
+        '#[cfg_attr(all(), doc = "$h")]\n#[cfg_attr(all(), doc = "[path")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "= \\"../../../outside.rs\\"]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r7_cond_trailing_hash",
+        '#[cfg_attr(all(), doc = "m!(#")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = ");")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r7_cond_trailing_hash_bang",
+        '#[cfg_attr(all(), doc = "m!(#!")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "/* c */ )")]\npub fn f() {}',
+        [metaAttr],
+      ],
+    ]);
+  });
+
+  test("Round-7 benign repetition boundaries, raw string closes, heading attributes, and ordered conditional prose still narrow", async () => {
+    const clean = [
+      'macro_rules! ok_four_punct { () => { foo!($(a) ....* [path = "x"]); }; }',
+      'macro_rules! ok_ident_punct_rep { () => { foo!($(a) b = * [path = "x"]); }; }',
+      'macro_rules! ok_raw_ident_punct_rep { () => { foo!($(a) r#foo = * [path = "x"]); }; }',
+      'macro_rules! ok_delim_punct_rep { () => { foo!($(a) ( = * [path = "x"]); }; }',
+      'macro_rules! ok_punct_ident_rep { () => { foo!($(a) = b * [path = "x"]); }; }',
+      '/// let s = r#"foo"#;',
+      '/// let e = r#""#;',
+      '/// #[doc = "ok"]',
+      "pub fn ok_raw_doc_attr() {}",
+      "/// ## Heading",
+      '/// #[cfg_attr(feature = "serde", derive(Serialize))]',
+      "pub struct OkHeadingCfg;",
+      "/// Costs $10 $20",
+      "pub fn ok_two_prices() {}",
+      '#[cfg_attr(unix, doc = "Costs $10", doc = "arr[0]", doc = "let x = 1;")]',
+      "pub fn ok_cond_price_arr_eq() {}",
+      '#[cfg_attr(unix, doc = "#[allow(unused)]", doc = "fn f() {}")]',
+      "pub fn ok_cond_allow_fn() {}",
+      '#[cfg_attr(unix, doc = "#[allow(unused)]", doc = ")")]',
+      "pub fn ok_cond_allow_rparen() {}",
+      '#[cfg_attr(unix, doc = "let s = r#\\"foo\\"#", doc = ";")]',
+      "pub fn ok_cond_raw_close_semi() {}",
+      '#[cfg_attr(unix, doc = "[ a $h", doc = "path = 1")]',
+      "pub fn ok_cond_br_before_dollar() {}",
+      '#[cfg_attr(unix, doc = "$h", doc = "path [", doc = "= 1")]',
+      "pub fn ok_cond_head_before_br() {}",
+      '#[cfg_attr(unix, doc = "$h [", doc = "x = path")]',
+      "pub fn ok_cond_eq_before_path() {}",
+      '#[cfg_attr(unix, doc = "$h [", doc = "x = doc")]',
+      "pub fn ok_cond_eq_before_doc() {}",
+      '#[cfg_attr(unix, doc = "$h [", doc = "foo(cfg_attr)")]',
+      "pub fn ok_cond_lparen_before_cfg() {}",
+      '#[path = "inner.rs", doc = "include"]',
+      '#[doc = "x"]',
+      '#[doc = "!"]',
+      "mod ok_non_cfg_doc;",
+      '/// [path = "x"]',
+      "pub fn ok_detached_bracket_no_hash() {}",
+      '#[cfg_attr(unix, doc = "Costs $10", doc = "arr[0]", doc = "mid", doc = "let x = 1;")]',
+      "pub fn ok_cond_price_arr_mid_eq() {}",
+      '#[cfg_attr(unix, doc = "$h [path", doc = "foo")]',
+      "pub fn ok_cond_dollar_br_head_no_op() {}",
+      '#[doc = "a", #[allow(path = "../../../ignored.rs")]]',
+      "pub fn ok_inert_nested_attr() {}",
+      "",
+    ].join("\n");
+
+    expectCoreClosure(await coreWith(clean));
   });
 });
