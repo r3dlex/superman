@@ -79,6 +79,35 @@ function installFakePythonSource(binDir: string, mode: "ok" | "fail"): string[] 
   return [process.execPath, script];
 }
 
+function installPreCommitPassTools(binDir: string): void {
+  const vitestPass = JSON.stringify({
+    success: true,
+    numTotalTests: 1,
+    numPassedTests: 1,
+    numFailedTests: 0,
+    numPendingTests: 0,
+    numTodoTests: 0,
+  });
+  const archgatePass = JSON.stringify({
+    passed: true,
+    summary: { totalRules: 1, passedRules: 1, failedRules: 0, errors: 0, warnings: 0, info: 0 },
+    results: [{ ruleId: "GEN-001", passed: true, violations: [] }],
+  });
+  const biomePass = JSON.stringify({ diagnostics: [] });
+  const scripts: Record<string, string> = {
+    archgate: `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 0.61.0; exit 0; fi\nprintf '%s\\n' '${archgatePass}'\n`,
+    tsrs: "#!/bin/sh\nexit 0\n",
+    biome: `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "Version: 2.6.4"; exit 0; fi\nprintf '%s\\n' '${biomePass}'\n`,
+    vitest: `#!/bin/sh\nprintf '%s\\n' '${vitestPass}'\n`,
+  };
+  mkdirSync(binDir, { recursive: true });
+  for (const [name, content] of Object.entries(scripts)) {
+    const file = join(binDir, name);
+    writeFileSync(file, content, "utf8");
+    chmodSync(file, 0o755);
+  }
+}
+
 function makeRepo(options?: {
   commentsConfig?: Record<string, unknown> | null;
   baseline?: string | null;
@@ -86,10 +115,12 @@ function makeRepo(options?: {
   files?: Record<string, string>;
   branch?: string;
   commit?: boolean;
+  withTools?: boolean;
 }): { cwd: string; baseSha: string; binDir: string; env: Record<string, string | undefined> } {
   const cwd = mkdtempSync(join(tmpdir(), "superman-comments-record-"));
   const binDir = mkdtempSync(join(tmpdir(), "superman-comments-bin-"));
   tempDirs.push(cwd, binDir);
+  if (options?.withTools) installPreCommitPassTools(binDir);
   gitIn(cwd, "init", "-b", "main");
   const config = JSON.parse(
     configTemplate({
@@ -102,6 +133,13 @@ function makeRepo(options?: {
     }),
   ) as Record<string, unknown>;
   const gates = config.gates as Record<string, unknown>;
+  if (options?.withTools) {
+    gates.typecheck = ["tsrs", "--noEmit"];
+    gates.lint = ["biome", "ci"];
+    gates.lintStaged = ["biome", "check"];
+    gates.test = ["vitest", "run"];
+    gates.testRelated = ["vitest", "related", "--run"];
+  }
   gates.knip = { enabled: false };
   gates.jscpd = { enabled: false };
   if (options?.commentsConfig === null) delete gates.comments;
@@ -124,7 +162,8 @@ function makeRepo(options?: {
       gitIn(cwd, "checkout", "-b", options.branch);
     }
   }
-  return { cwd, baseSha, binDir, env: cleanAffectedEnv({}) };
+  const env = cleanAffectedEnv(options?.withTools ? { PATH: `${binDir}:${process.env.PATH ?? ""}` } : {});
+  return { cwd, baseSha, binDir, env };
 }
 
 describe("superman comments record", () => {
@@ -203,6 +242,38 @@ describe("superman comments record", () => {
     );
   });
 
+  test("measures HEAD bytes and ignores staged modifications, staged baseline edits, and staged new files", async () => {
+    const repo = makeRepo({
+      baseline: defaultBaseline({
+        decision: "docs/adr/0001-comment-policy.md",
+        exclude: ["gen/**"],
+        counts: {},
+      }),
+      files: {
+        "src/a.ts": "// one\n// two\nexport const a = 1;\n",
+        "gen/ignored.ts": "// excluded\n",
+      },
+    });
+    writeFiles(repo.cwd, {
+      "src/a.ts": "export const a = 1;\n",
+      [BASELINE]: defaultBaseline({ exclude: [], counts: { "src/a.ts": 99 } }),
+      "src/staged.ts": "// staged comment\nexport const s = 1;\n",
+    });
+    gitIn(repo.cwd, "add", "-A");
+
+    const res = await run(["comments", "record"], { cwd: repo.cwd, host: nodeHost(), env: repo.env });
+    expect(res).toEqual({ code: 0, stdout: "comments record: ok\n", stderr: "" });
+    expect(JSON.parse(readFileSync(join(repo.cwd, BASELINE), "utf8"))).toEqual({
+      version: 1,
+      decision: "docs/adr/0001-comment-policy.md",
+      exclude: ["gen/**"],
+      directives: [],
+      counts: { "src/a.ts": 2 },
+    });
+    expect(readFileSync(join(repo.cwd, "src/a.ts"), "utf8")).toBe("export const a = 1;\n");
+    expect(readFileSync(join(repo.cwd, "src/staged.ts"), "utf8")).toBe("// staged comment\nexport const s = 1;\n");
+  });
+
   test("writes the baseline at repository root when invoked from a subdirectory", async () => {
     const repo = makeRepo({
       files: { "src/nested/item.ts": "// nested\nexport const item = 1;\n" },
@@ -264,7 +335,8 @@ describe("superman comments record", () => {
     expect(res).toEqual({ code: 0, stdout: "comments record: ok\n", stderr: "" });
     expect(JSON.parse(readFileSync(join(repo.cwd, customPath), "utf8")).counts).toEqual({ "src/a.ts": 1 });
   });
-  test("falls back to the OS temp directory when env.TMPDIR is undefined", async () => {
+
+  test("falls back to the OS temp directory when TMPDIR is undefined", async () => {
     const repo = makeRepo({ files: { "src/a.ts": "// one\nexport const a = 1;\n" } });
     const res = await run(["comments", "record"], {
       cwd: repo.cwd,
@@ -343,6 +415,13 @@ describe("superman comments record", () => {
     const shown = calls.filter((call) => call.args[0] === "show").map((call) => call.args[1]);
     expect(shown).toEqual([`${repo.baseSha}:${BASELINE}`]);
     expect(readFileSync(join(repo.cwd, BASELINE), "utf8")).toBe(original);
+  });
+
+  test("uses process env by default when invoked without an explicit environment", async () => {
+    const repo = makeRepo({ files: { "src/a.ts": "// one\nexport const a = 1;\n" } });
+    const res = await run(["comments", "record"], { cwd: repo.cwd, host: nodeHost() });
+    expect(res).toEqual({ code: 0, stdout: "comments record: ok\n", stderr: "" });
+    expect(JSON.parse(readFileSync(join(repo.cwd, BASELINE), "utf8")).counts).toEqual({ "src/a.ts": 1 });
   });
 });
 
@@ -426,6 +505,66 @@ describe("superman comments record exit codes", () => {
     expect(res.stdout).toBe("");
     expect(res.stderr).toContain(BASELINE);
     expect(readdirSync(join(repo.cwd, BASELINE))).toEqual([]);
+  });
+
+  test("exits 1 and writes nothing when a parent directory of the baseline path is a symlink outside the repository", async () => {
+    const repo = makeRepo({ files: { "src/a.ts": "// one\n" } });
+    const outsideDir = mkdtempSync(join(tmpdir(), "superman-comments-outside-"));
+    tempDirs.push(outsideDir);
+    rmSync(join(repo.cwd, ".superman"), { recursive: true, force: true });
+    symlinkSync(outsideDir, join(repo.cwd, ".superman"));
+
+    const res = await run(["comments", "record"], { cwd: repo.cwd, host: nodeHost(), env: repo.env });
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toContain(BASELINE);
+    expect(res.stderr).toContain("not a regular file");
+    expect(readdirSync(outsideDir)).toEqual([]);
+  });
+
+  test("exits 1 and writes nothing when a nested parent directory of the baseline path is a symlink outside the repository", async () => {
+    const nestedBaseline = "nested/sub/comment-baselines.json";
+    const repo = makeRepo({
+      commentsConfig: { enabled: true, baseline: nestedBaseline, sources: BUILTIN_SOURCES },
+      baselinePath: nestedBaseline,
+      files: { "src/a.ts": "// one\n" },
+    });
+    const outsideDir = mkdtempSync(join(tmpdir(), "superman-comments-nested-outside-"));
+    tempDirs.push(outsideDir);
+    rmSync(join(repo.cwd, "nested", "sub"), { recursive: true, force: true });
+    symlinkSync(outsideDir, join(repo.cwd, "nested", "sub"));
+
+    const res = await run(["comments", "record"], { cwd: repo.cwd, host: nodeHost(), env: repo.env });
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toContain(nestedBaseline);
+    expect(res.stderr).toContain("not a regular file");
+    expect(readdirSync(outsideDir)).toEqual([]);
+  });
+
+  test("exits 1 and names the baseline file when a parent directory of the baseline path is a dangling symlink", async () => {
+    const repo = makeRepo({ files: { "src/a.ts": "// one\n" } });
+    rmSync(join(repo.cwd, ".superman"), { recursive: true, force: true });
+    symlinkSync(join(repo.cwd, "missing-target-dir"), join(repo.cwd, ".superman"));
+
+    const res = await run(["comments", "record"], { cwd: repo.cwd, host: nodeHost(), env: repo.env });
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toContain(BASELINE);
+    expect(res.stderr).toContain("not a regular file");
+  });
+
+  test("exits 1 and names the baseline file when a regular file occupies a parent directory of the baseline path", async () => {
+    const repo = makeRepo({ files: { "src/a.ts": "// one\n" } });
+    rmSync(join(repo.cwd, ".superman"), { recursive: true, force: true });
+    writeFileSync(join(repo.cwd, ".superman"), "blocking file\n", "utf8");
+
+    const res = await run(["comments", "record"], { cwd: repo.cwd, host: nodeHost(), env: repo.env });
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toContain(BASELINE);
+    expect(res.stderr).toContain("not a regular file");
+    expect(readFileSync(join(repo.cwd, ".superman"), "utf8")).toBe("blocking file\n");
   });
 
   test("exits 2 and names the comment source without writing when an external comment source fails", async () => {
@@ -677,13 +816,6 @@ describe("superman comments record exit codes", () => {
     expect(res).toEqual({ code: 2, stdout: "", stderr: "comments record: tool failure\n" });
     expect(readdirSync(customTmp)).toEqual([]);
   });
-
-  test("uses process env by default when invoked without an explicit environment", async () => {
-    const repo = makeRepo({ files: { "src/a.ts": "// one\nexport const a = 1;\n" } });
-    const res = await run(["comments", "record"], { cwd: repo.cwd, host: nodeHost() });
-    expect(res).toEqual({ code: 0, stdout: "comments record: ok\n", stderr: "" });
-    expect(JSON.parse(readFileSync(join(repo.cwd, BASELINE), "utf8")).counts).toEqual({ "src/a.ts": 1 });
-  });
 });
 
 describe("superman comments record usage and gate flag refusal", () => {
@@ -692,11 +824,11 @@ describe("superman comments record usage and gate flag refusal", () => {
     { label: "comments with unknown subcommand", args: ["comments", "check"] },
     { label: "comments record with flag", args: ["comments", "record", "--force"] },
     { label: "comments record with argument", args: ["comments", "record", "extra"] },
-    { label: "gate pre-commit with removed flag", args: ["gate", "pre-commit", "--record-comments"] },
-    { label: "gate pre-pr with removed flag", args: ["gate", "pre-pr", "--record-comments"] },
-    { label: "gate ci with removed flag", args: ["gate", "ci", "--record-comments"] },
-    { label: "gate nightly with removed flag", args: ["gate", "nightly", "--record-comments"] },
-  ])("exits 2 with the updated usage line and leaves the baseline unchanged for $label", async ({ args }) => {
+    { label: "gate pre-commit with --record-comments", args: ["gate", "pre-commit", "--record-comments"] },
+    { label: "gate pre-pr with --record-comments", args: ["gate", "pre-pr", "--record-comments"] },
+    { label: "gate ci with --record-comments", args: ["gate", "ci", "--record-comments"] },
+    { label: "gate nightly with --record-comments", args: ["gate", "nightly", "--record-comments"] },
+  ])("exits 2 with the usage line and leaves the baseline unchanged for $label", async ({ args }) => {
     const original = defaultBaseline();
     const repo = makeRepo({ baseline: original, files: { "src/a.ts": "// one\n" } });
     const res = await run(args, { cwd: repo.cwd, host: nodeHost(), env: repo.env });
@@ -710,38 +842,66 @@ describe("superman comments record usage and gate flag refusal", () => {
 });
 
 describe("superman gate stages leave the comment baseline file unchanged", () => {
-  test("gate pre-commit leaves the baseline file bytes unchanged", async () => {
+  type StageReceipt = { results: { gate: string; status: string }[] };
+
+  test("gate pre-commit runs G13 and leaves the baseline file bytes unchanged", async () => {
     const original = defaultBaseline({ counts: { "src/a.ts": 1 } });
     const repo = makeRepo({
-      branch: "ticket/demo-01",
+      branch: "main",
+      withTools: true,
       baseline: original,
       files: { "src/a.ts": "// one\nexport const a = 1;\n" },
     });
     writeFiles(repo.cwd, { "src/a.ts": "// one\n// two\nexport const a = 1;\n" });
     gitIn(repo.cwd, "add", "src/a.ts");
 
-    await run(["gate", "pre-commit"], { cwd: repo.cwd, host: nodeHost(), env: repo.env });
+    const res = await run(["gate", "pre-commit"], { cwd: repo.cwd, host: nodeHost(), env: repo.env });
+    expect(res.code).toBe(1);
+    const receiptDir = join(repo.cwd, ".git", "superman", "receipts");
+    const files = readdirSync(receiptDir)
+      .filter((name) => name.startsWith("gate.pre-commit-"))
+      .sort();
+    const receipt = JSON.parse(readFileSync(join(receiptDir, files[files.length - 1]), "utf8")) as StageReceipt;
+    expect(receipt.results.find((entry) => entry.gate === "G13")?.status).toBe("fail");
     expect(readFileSync(join(repo.cwd, BASELINE), "utf8")).toBe(original);
   });
 
   test.each([
-    { label: "pre-pr", stage: "pre-pr", branch: "ticket/demo-01" },
-    { label: "ci", stage: "ci", branch: "ticket/demo-01" },
-    { label: "nightly", stage: "nightly", branch: "main" },
-  ] as const)("gate $label leaves the baseline file bytes unchanged", async ({ stage, branch }) => {
-    const original = defaultBaseline();
-    const repo = makeRepo({
-      branch,
-      baseline: original,
-      files: { "src/a.ts": "// one\nexport const a = 1;\n" },
-    });
-    const receiptPath = `.superman-ci/${stage}-immutability.json`;
-    const res = await run(["gate", stage, "--base", repo.baseSha, "--gate", "G13", "--receipt", receiptPath], {
-      cwd: repo.cwd,
-      host: nodeHost(),
-      env: repo.env,
-    });
-    expect(res.code).toBe(1);
-    expect(readFileSync(join(repo.cwd, BASELINE), "utf8")).toBe(original);
-  });
+    { label: "pre-pr", stage: "pre-pr", branch: "ticket/demo-01", ciPush: false },
+    { label: "ci", stage: "ci", branch: "main", ciPush: true },
+    { label: "nightly", stage: "nightly", branch: "main", ciPush: false },
+  ] as const)(
+    "gate $label runs G13 and leaves the baseline file bytes unchanged",
+    async ({ stage, branch, ciPush }) => {
+      const original = defaultBaseline();
+      const repo = makeRepo({
+        branch,
+        baseline: original,
+        files: { "src/a.ts": "// one\nexport const a = 1;\n" },
+      });
+      const receiptPath = `.superman-ci/${stage}-immutability.json`;
+      let env = repo.env;
+      if (ciPush) {
+        const eventPath = join(repo.cwd, ".superman-ci/push-event.json");
+        writeFiles(repo.cwd, { ".superman-ci/push-event.json": "{}\n" });
+        env = {
+          ...repo.env,
+          GITHUB_ACTIONS: "true",
+          GITHUB_EVENT_NAME: "push",
+          GITHUB_REF: "refs/heads/main",
+          GITHUB_SHA: repo.baseSha,
+          GITHUB_EVENT_PATH: eventPath,
+        };
+      }
+      const res = await run(["gate", stage, "--base", repo.baseSha, "--gate", "G13", "--receipt", receiptPath], {
+        cwd: repo.cwd,
+        host: nodeHost(),
+        env,
+      });
+      expect(res.code).toBe(1);
+      const receipt = JSON.parse(readFileSync(join(repo.cwd, receiptPath), "utf8")) as StageReceipt;
+      expect(receipt.results.find((entry) => entry.gate === "G13")?.status).toBe("fail");
+      expect(readFileSync(join(repo.cwd, BASELINE), "utf8")).toBe(original);
+    },
+  );
 });

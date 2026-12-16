@@ -505,7 +505,16 @@ function appendDanglingBaselineFindings(
 }
 
 function writeRecordedBaseline(recordRoot: string, baselinePath: string, text: string): string | undefined {
-  const destination = resolve(recordRoot, baselinePath);
+  const canonicalRoot = realpathSync(recordRoot);
+  let cursor = canonicalRoot;
+  for (const segment of baselinePath.split("/").slice(0, -1)) {
+    cursor = resolve(cursor, segment);
+    const parentStat = lstatSync(cursor, { throwIfNoEntry: false });
+    if (parentStat && !parentStat.isDirectory()) {
+      return `G13: cannot write comment baseline file ${baselinePath}: not a regular file`;
+    }
+  }
+  const destination = resolve(canonicalRoot, baselinePath);
   const stat = lstatSync(destination, { throwIfNoEntry: false });
   if (stat && !stat.isFile()) return `G13: cannot write comment baseline file ${baselinePath}: not a regular file`;
   mkdirSync(dirname(destination), { recursive: true });

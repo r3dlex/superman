@@ -900,9 +900,8 @@ describe("serializeCommentBaseline", () => {
     );
   });
 
-  test("keeps exclude on one line at the 120-column limit and wraps across lines at 121 columns", () => {
+  test("keeps exclude on one line when the formatted property fits within 120 columns", () => {
     const fitsAt120 = ["a".repeat(50), "b".repeat(48)];
-    const wrapsAt121 = ["a".repeat(50), "b".repeat(49)];
     const inlineOut = serializeCommentBaseline(parseCommentBaseline(baseline({ exclude: fitsAt120 })), {});
     expect(inlineOut).toBe(
       [
@@ -915,6 +914,10 @@ describe("serializeCommentBaseline", () => {
         "",
       ].join("\n"),
     );
+  });
+
+  test("wraps exclude across lines when the formatted property exceeds 120 columns", () => {
+    const wrapsAt121 = ["a".repeat(50), "b".repeat(49)];
     const wrappedOut = serializeCommentBaseline(parseCommentBaseline(baseline({ exclude: wrapsAt121 })), {});
     expect(wrappedOut).toBe(
       [

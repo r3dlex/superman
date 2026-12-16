@@ -879,6 +879,58 @@ describe("recordCommentSnapshot", () => {
     expect(result.code !== 0 && result.reason).toContain("not a regular file");
   });
 
+  test("exits 1 without writing outside when a parent directory of the baseline path is a symlink", async () => {
+    const scanRoot = snapshotRoot({ [BASELINE]: baselineText(), "a.ts": "// a\n" });
+    const recordRoot = snapshotRoot({});
+    const outsideDir = snapshotRoot({});
+    symlinkSync(outsideDir, join(recordRoot, ".superman"));
+    const result = await recordCommentSnapshot(recordOptions(scanRoot, recordRoot, [BASELINE, "a.ts"]));
+    expect(result.code).toBe(1);
+    expect(result.code !== 0 && result.reason).toContain(BASELINE);
+    expect(result.code !== 0 && result.reason).toContain("not a regular file");
+    expect(readFileSync(join(scanRoot, BASELINE), "utf8")).toBe(baselineText());
+    expect(() => readFileSync(join(outsideDir, "comment-baselines.json"), "utf8")).toThrow();
+  });
+
+  test("exits 1 without writing when a nested parent directory of the baseline path is a symlink", async () => {
+    const nestedBaseline = "nested/sub/comment-baselines.json";
+    const scanRoot = snapshotRoot({ [nestedBaseline]: baselineText(), "a.ts": "// a\n" });
+    const recordRoot = snapshotRoot({});
+    const outsideDir = snapshotRoot({});
+    mkdirSync(join(recordRoot, "nested"), { recursive: true });
+    symlinkSync(outsideDir, join(recordRoot, "nested", "sub"));
+    const result = await recordCommentSnapshot(
+      recordOptions(scanRoot, recordRoot, [nestedBaseline, "a.ts"], {
+        commentsConfig: { enabled: true, baseline: nestedBaseline, sources: BUILTIN_SOURCES },
+      }),
+    );
+    expect(result.code).toBe(1);
+    expect(result.code !== 0 && result.reason).toContain(nestedBaseline);
+    expect(result.code !== 0 && result.reason).toContain("not a regular file");
+    expect(() => readFileSync(join(outsideDir, "comment-baselines.json"), "utf8")).toThrow();
+  });
+
+  test("exits 1 without throwing when a parent directory of the baseline path is a dangling symlink", async () => {
+    const scanRoot = snapshotRoot({ [BASELINE]: baselineText(), "a.ts": "// a\n" });
+    const recordRoot = snapshotRoot({});
+    symlinkSync(join(recordRoot, "nonexistent-dir"), join(recordRoot, ".superman"));
+    const result = await recordCommentSnapshot(recordOptions(scanRoot, recordRoot, [BASELINE, "a.ts"]));
+    expect(result.code).toBe(1);
+    expect(result.code !== 0 && result.reason).toContain(BASELINE);
+    expect(result.code !== 0 && result.reason).toContain("not a regular file");
+  });
+
+  test("exits 1 without throwing when a regular file occupies a parent directory of the baseline path", async () => {
+    const scanRoot = snapshotRoot({ [BASELINE]: baselineText(), "a.ts": "// a\n" });
+    const recordRoot = snapshotRoot({});
+    writeFileSync(join(recordRoot, ".superman"), "blocking\n", "utf8");
+    const result = await recordCommentSnapshot(recordOptions(scanRoot, recordRoot, [BASELINE, "a.ts"]));
+    expect(result.code).toBe(1);
+    expect(result.code !== 0 && result.reason).toContain(BASELINE);
+    expect(result.code !== 0 && result.reason).toContain("not a regular file");
+    expect(readFileSync(join(recordRoot, ".superman"), "utf8")).toBe("blocking\n");
+  });
+
   test("creates the baseline in the working tree when the evaluated tree holds one but the working tree does not", async () => {
     const scanRoot = snapshotRoot({ [BASELINE]: baselineText(), "a.ts": "// a\n" });
     const recordRoot = snapshotRoot({});
