@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { SafetyLedgerSummary } from "../../src/affected/types.ts";
@@ -109,6 +110,14 @@ type FixtureCacheEntry = {
 
 export function sha(ch: string): string {
   return `sha256-${ch.repeat(64)}`;
+}
+
+export function makeEd25519Keys(): { publicKeyPem: string; privateKeyPem: string } {
+  const pair = generateKeyPairSync("ed25519");
+  return {
+    publicKeyPem: pair.publicKey.export({ type: "spki", format: "pem" }).toString(),
+    privateKeyPem: pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+  };
 }
 
 export function writeFixtureFile(root: string, rel: string, content: string): string {

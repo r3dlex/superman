@@ -8,6 +8,7 @@ import type { ReceiptResultInput } from "../receipt.ts";
 import { findActiveLockout, isGateQuarantined, readLockouts } from "./eligibility.ts";
 import { type ExecuteCachedGateOutcome, executeCachedGateCheck } from "./executor.ts";
 import { validateStageIdentities } from "./key.ts";
+import { canAttemptRemoteRead, createRemoteCacheReader } from "./remoteTransport.ts";
 import {
   buildDefaultExecutionIdentity,
   buildDefaultRuntimeIdentity,
@@ -52,17 +53,28 @@ function resolveStageCacheFlags(params: {
   config?: SupermanConfig;
   gateCache?: GateCacheRuntimeOptions;
   env: Record<string, string | undefined>;
-}): { localEnabled: boolean; actionsDir: string | undefined; actionsEnabled: boolean; active: boolean } {
+}): {
+  localEnabled: boolean;
+  actionsDir: string | undefined;
+  actionsEnabled: boolean;
+  remoteReady: boolean;
+  active: boolean;
+} {
   const cacheCfg = params.config?.affected?.cache;
   const localEnabled =
     params.stage === "pre-pr" && (cacheCfg?.local === true || Boolean(params.gateCache?.localCacheDir));
   const actionsDir = params.gateCache?.actionsCacheDir ?? nonEmptyText(params.env.SUPERMAN_ACTIONS_CACHE_DIR);
   const actionsEnabled = cacheCfg?.actions === true || Boolean(actionsDir);
+  const remoteReady =
+    params.stage !== "nightly" &&
+    (Boolean(params.gateCache?.remoteReader) ||
+      canAttemptRemoteRead({ config: cacheCfg?.remote, env: params.env }).ready);
   return {
     localEnabled,
     actionsDir,
     actionsEnabled,
-    active: localEnabled || actionsEnabled || Boolean(params.gateCache),
+    remoteReady,
+    active: localEnabled || actionsEnabled || remoteReady || Boolean(params.gateCache),
   };
 }
 
@@ -101,7 +113,7 @@ export function resolveRepoSafetyLedger(params: {
 }
 
 export async function prepareStageGateCache(params: PrepareStageCacheParams): Promise<StageGateCacheContext> {
-  const { localEnabled, actionsDir, actionsEnabled, active } = resolveStageCacheFlags(params);
+  const { localEnabled, actionsDir, actionsEnabled, remoteReady, active } = resolveStageCacheFlags(params);
   if (!active) {
     return {
       active: false,
@@ -182,6 +194,12 @@ export async function prepareStageGateCache(params: PrepareStageCacheParams): Pr
     findActiveLockout("G2-typecheck", lockouts, globalLockoutReason);
   const stageUncachedFullReason = identityErr ?? safetyLedgerReason ?? g2QuarantineReason ?? activeG2Lockout?.reason;
   const stageUncachedFullRequired = Boolean(stageUncachedFullReason);
+  const remoteCfg = params.config?.affected?.cache?.remote;
+  const remoteReader =
+    params.gateCache?.remoteReader ??
+    (remoteReady && remoteCfg
+      ? createRemoteCacheReader({ config: remoteCfg, env: params.env, now: params.now })
+      : undefined);
   const pendingWrites: Array<() => void> = [];
   const runUnit = (
     unit: StageGateCacheUnitInput,
@@ -207,7 +225,7 @@ export async function prepareStageGateCache(params: PrepareStageCacheParams): Pr
         githubHeadRef: params.env.GITHUB_HEAD_REF,
         lockouts,
         globalLockoutReason: unit.bypassCacheReason || globalLockoutReason,
-        remoteReader: params.gateCache?.remoteReader,
+        remoteReader,
       },
       executeFresh,
       pendingWrites,

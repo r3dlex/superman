@@ -356,3 +356,25 @@ export function evaluateCachePermission(input: CachePermissionInput): CachePermi
     reasons: [],
   };
 }
+
+export function evaluateRemotePublishPermission(input: {
+  gate: string;
+  safetyLedger: SafetyLedgerSummary;
+  lockouts?: readonly StalePassLockoutRecord[];
+  globalLockoutReason?: string;
+  runtimeProfileApproved?: boolean;
+  corpusScope?: CorpusScope;
+}): { allowed: boolean; reasons: string[] } {
+  const perm = evaluateCachePermission({
+    gate: input.gate,
+    stage: "ci",
+    safetyLedger: input.safetyLedger,
+    cacheEnabled: true,
+    lockouts: input.lockouts,
+    globalLockoutReason: input.globalLockoutReason,
+    runtimeProfileApproved: input.runtimeProfileApproved,
+    corpusScope: input.corpusScope,
+    tier: "actions",
+  });
+  return { allowed: perm.writeAllowed, reasons: perm.reasons };
+}
