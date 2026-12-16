@@ -5,6 +5,11 @@ import type { NativePlatformId, PairedJobReceipt } from "../src/mergeReady/types
 const BASE_GATES = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"];
 const LEGS = new Map<string, NativePlatformId>([["ci-x64", "linux-x64"]]);
 const ABSENT_COVERAGE = { status: "absent" as const };
+const ACTIONS_CACHED = {
+  key: `sha256-${"a".repeat(64)}`,
+  tier: "actions",
+  producerSha: "1".repeat(40),
+};
 
 function makeBootstrap(gates: string[] = BASE_GATES): Record<string, unknown> {
   return {
@@ -54,10 +59,10 @@ describe("merge-ready quality accounting for G2 target sub-results", () => {
       paired: makePaired([
         ...passingBaseResults(),
         { gate: "G13", status: "pass" },
-        { gate: "G2-typecheck", target: "repo:typecheck:0", status: "pass", cached: { hit: true, tier: "actions" } },
+        { gate: "G2-typecheck", target: "repo:typecheck:0", status: "pass", cached: ACTIONS_CACHED },
         { gate: "G2-typecheck", target: "repo:typecheck:1", status: "pass" },
-        { gate: "G2-typecheck", target: "packages/app", status: "pass", cached: { hit: true, tier: "actions" } },
-        { gate: "G2-test", target: "packages/app", status: "pass", cached: { hit: true, tier: "actions" } },
+        { gate: "G2-typecheck", target: "packages/app", status: "pass", cached: ACTIONS_CACHED },
+        { gate: "G2-test", target: "packages/app", status: "pass", cached: ACTIONS_CACHED },
         { gate: "G2-critical", target: "test/crit-a.test.ts", status: "pass" },
         { gate: "G2-critical", target: "test/crit-b.test.ts", status: "pass" },
       ]),
@@ -113,10 +118,13 @@ describe("merge-ready quality accounting for G2 target sub-results", () => {
     const reasons = evaluateQualityAccounting({
       bootstrap: makeBootstrap(),
       coveragePolicy: ABSENT_COVERAGE,
-      paired: makePaired([...passingBaseResults(), { gate: "G2-typecheck", target: "repo:typecheck", status: "n/a" }]),
+      paired: makePaired([
+        ...passingBaseResults(),
+        { gate: "G2-typecheck", target: "repo:typecheck", status: "n/a", reason: "skipped" },
+      ]),
       legPlatforms: LEGS,
     });
-    expect(reasons.some((r) => r.includes("G2-typecheck"))).toBe(true);
+    expect(reasons).toContain("execution identity: job ci-x64: G2-typecheck: undeclared n/a for ci/linux-x64");
   });
 
   test("rejects G2-critical target sub-result carrying cached pass reuse metadata", () => {
@@ -125,7 +133,7 @@ describe("merge-ready quality accounting for G2 target sub-results", () => {
       coveragePolicy: ABSENT_COVERAGE,
       paired: makePaired([
         ...passingBaseResults(),
-        { gate: "G2-critical", target: "test/crit-a.test.ts", status: "pass", cached: { hit: true, tier: "actions" } },
+        { gate: "G2-critical", target: "test/crit-a.test.ts", status: "pass", cached: ACTIONS_CACHED },
       ]),
       legPlatforms: LEGS,
     });

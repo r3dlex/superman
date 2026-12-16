@@ -868,7 +868,7 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
 
   it("runs G13 fresh despite planted local and Actions cache pass entries", async () => {
     const actionsDir = makeTempDir("superman-g13-actions-");
-    const { cwd, baseSha } = createStageCacheRepo(
+    const { cwd, baseSha, cfg } = createStageCacheRepo(
       dirs,
       {
         cache: {
@@ -879,16 +879,14 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
         },
       },
       {
-        ".superman/comment-baselines.json": JSON.stringify({ files: {} }, null, 2),
+        ".superman/comment-baselines.json": JSON.stringify(
+          { version: 1, exclude: ["pnpm-lock.yaml"], directives: [], counts: {} },
+          null,
+          2,
+        ),
       },
     );
-    const cfgRaw = JSON.parse(readFileSync(join(cwd, "superman.config.json"), "utf8")) as Record<string, unknown>;
-    const gatesRaw = cfgRaw.gates as Record<string, unknown>;
-    gatesRaw.comments = { enabled: true, sources: { typescript: { kind: "builtin" } } };
-    writeRepoFile(cwd, "superman.config.json", `${JSON.stringify(cfgRaw, null, 2)}\n`);
-    gitIn(cwd, "add", "superman.config.json");
-    gitIn(cwd, "commit", "-m", "arm G13");
-    const g13BaseSha = gitIn(cwd, "rev-parse", "HEAD");
+    expect(cfg.gates.comments?.enabled).toBe(true);
     gitIn(cwd, "checkout", "-b", "ticket/demo-13");
     writeRepoFile(cwd, "src/commented.ts", "// disallowed prose comment\nexport const flagged = 1;\n");
     gitIn(cwd, "add", "src/commented.ts");
@@ -904,7 +902,7 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
     const g13Run = await runStageGate({
       cwd,
       stage: "pre-pr",
-      base: g13BaseSha,
+      base: baseSha,
       gate: "G13",
       receipt: ".superman-ci/g13-fresh.json",
       host: makeHybridHost(cwd, makeStandardToolRows(cwd)).host,
@@ -913,10 +911,11 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
     });
     expect(g13Run.code).toBe(1);
     const parsed = JSON.parse(readFileSync(g13Run.receipt as string, "utf8")) as {
-      results: { gate: string; status: string; cached?: unknown }[];
+      results: { gate: string; status: string; reason?: string; cached?: unknown }[];
     };
     const g13Result = parsed.results.find((r) => r.gate === "G13");
     expect(g13Result?.status).toBe("fail");
+    expect(g13Result?.reason).toContain("src/commented.ts");
     expect(g13Result?.cached).toBeUndefined();
   });
 });

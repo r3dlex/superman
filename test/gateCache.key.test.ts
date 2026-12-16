@@ -583,8 +583,8 @@ describe("Checker binary resolution and content hashing", () => {
     expect(hashDirectoryTreeBounded(badTree2).ok).toBe(false);
   });
 
-  test("hashDirectoryTreeBounded fails closed on unreadable subdirectories and unreadable files", () => {
-    const dir = makeTempDir("superman-checker-perm-");
+  test("hashDirectoryTreeBounded fails closed on an unreadable subdirectory", () => {
+    const dir = makeTempDir("superman-checker-perm-dir-");
     const unreadableSub = join(dir, "tree-dir", "locked");
     mkdirSync(unreadableSub, { recursive: true });
     writeFileSync(join(unreadableSub, "a.js"), "export const a = 1;\n");
@@ -596,7 +596,10 @@ describe("Checker binary resolution and content hashing", () => {
     } finally {
       chmodSync(unreadableSub, 0o755);
     }
+  });
 
+  test("hashDirectoryTreeBounded fails closed on an unreadable file", () => {
+    const dir = makeTempDir("superman-checker-perm-file-");
     const unreadableFileRoot = join(dir, "tree-file");
     mkdirSync(unreadableFileRoot, { recursive: true });
     const lockedFile = join(unreadableFileRoot, "secret.js");
