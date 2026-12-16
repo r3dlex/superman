@@ -141,7 +141,6 @@
     "src/git.ts": 4,
     "src/glob.ts": 5,
     "src/harness.ts": 4,
-    "src/hooks/preCommit.ts": 6,
     "src/identity.ts": 7,
     "src/json.ts": 2,
     "src/lefthookPaths.ts": 3,
