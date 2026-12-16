@@ -5,6 +5,7 @@ import {
   type RemoteCacheConfig,
   resolveRemoteReadCredentials,
   resolveRemoteWriteCredentials,
+  validateBucketPrefix,
   validateRemoteCacheUrl,
 } from "./remoteTransport.ts";
 
@@ -19,6 +20,7 @@ type RemoteCacheDoctorStatus = {
 export function inspectRemoteCacheDoctor(
   remote: RemoteCacheConfig | undefined,
   env: Record<string, string | undefined>,
+  baseBranch?: string,
 ): RemoteCacheDoctorStatus {
   if (!remote) {
     return { mode: "off", configured: false, detail: "remote cache is not configured" };
@@ -32,6 +34,10 @@ export function inspectRemoteCacheDoctor(
   if (!urlCheck.ok) {
     return { mode: "off", configured: true, detail: urlCheck.reason };
   }
+  const prefixCheck = validateBucketPrefix(remote.bucketPrefix);
+  if (!prefixCheck.ok) {
+    return { mode: "off", configured: true, detail: prefixCheck.reason };
+  }
   const pubCheck = parseEd25519PublicKey(remote.publicKey ?? "");
   if (!pubCheck.ok) {
     return { mode: "off", configured: true, detail: pubCheck.reason };
@@ -40,8 +46,12 @@ export function inspectRemoteCacheDoctor(
   const jobRole = nonEmptyText(env.SUPERMAN_JOB_ROLE);
   const eventName = nonEmptyText(env.GITHUB_EVENT_NAME);
   const sourceExec = env.SUPERMAN_SOURCE_EXECUTION === "1" || env.SUPERMAN_SOURCE_EXECUTION === "true";
+  const targetBranch = nonEmptyText(baseBranch) ?? "main";
   const isVerifiedWriterRole =
-    jobRole === "cache-writer" && !sourceExec && (eventName === "push" || eventName === "schedule");
+    jobRole === "cache-writer" &&
+    !sourceExec &&
+    (eventName === "push" || eventName === "schedule") &&
+    nonEmptyText(env.GITHUB_REF) === `refs/heads/${targetBranch}`;
   if (isVerifiedWriterRole) {
     const writeCreds = resolveRemoteWriteCredentials(env);
     const signingKey = loadSigningPrivateKeyFromEnv(env);

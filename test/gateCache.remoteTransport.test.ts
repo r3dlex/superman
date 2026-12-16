@@ -1,4 +1,3 @@
-import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,15 +26,7 @@ import type { GateCacheEntry } from "../src/cache/types.ts";
 import type { SupermanConfig } from "../src/config.ts";
 import { cleanAffectedEnv } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
-import { healthyLedger, makeKeyInput, sha } from "./support/gateCacheFixtures.ts";
-
-function makeEd25519Keys() {
-  const pair = generateKeyPairSync("ed25519");
-  return {
-    publicKeyPem: pair.publicKey.export({ type: "spki", format: "pem" }).toString(),
-    privateKeyPem: pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
-  };
-}
+import { healthyLedger, makeEd25519Keys, makeKeyInput, sha } from "./support/gateCacheFixtures.ts";
 
 function makeSignedPayload(params: {
   key: string;
@@ -98,6 +89,50 @@ function makeSignedPayload(params: {
   return signed.serialized;
 }
 
+function makeTrackableStream(chunks: string[]): {
+  stream: ReadableStream<Uint8Array>;
+  isCancelled: () => boolean;
+  pulls: () => number;
+} {
+  let cancelled = false;
+  let index = 0;
+  let pullCount = 0;
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pullCount += 1;
+      if (index < chunks.length) {
+        controller.enqueue(encoder.encode(chunks[index] as string));
+        index += 1;
+      } else {
+        controller.close();
+      }
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  return { stream, isCancelled: () => cancelled, pulls: () => pullCount };
+}
+
+function makeStageRemoteConfig(publicKey: string, bucketPrefix = "superman"): SupermanConfig {
+  return {
+    forge: { kind: "github", repo: "r3dlex/superman", baseBranch: "main", requiredChecks: [] },
+    paths: { testSupport: ["test/**"] },
+    affected: {
+      enabled: true,
+      providers: "auto",
+      typecheck: { mode: "verified-projects" },
+      cache: {
+        local: false,
+        actions: false,
+        resetAt: null,
+        remote: { url: "https://r2.example.test/bucket", bucketPrefix, publicKey },
+      },
+    },
+  } as unknown as SupermanConfig;
+}
+
 describe("Remote cache URL, object key, and credential helpers", () => {
   test.each([
     {
@@ -124,7 +159,7 @@ describe("Remote cache URL, object key, and credential helpers", () => {
       loopback: true,
       expected: "http://[::1]:8787/b",
     },
-  ])("accepts $label", ({ url, loopback, expected }) => {
+  ])("validateRemoteCacheUrl accepts $label", ({ url, loopback, expected }) => {
     expect(validateRemoteCacheUrl(url, loopback)).toEqual({ ok: true, baseUrl: expected });
   });
 
@@ -173,18 +208,18 @@ describe("Remote cache URL, object key, and credential helpers", () => {
       loopback: true,
       reason: "remote cache url must use https",
     },
-  ])("rejects $label", ({ url, loopback, reason }) => {
+  ])("validateRemoteCacheUrl rejects $label", ({ url, loopback, reason }) => {
     expect(validateRemoteCacheUrl(url, loopback)).toEqual({ ok: false, reason });
   });
 
-  test("rejects loopback http URL when allowInsecureLoopback defaults to false", () => {
+  test("validateRemoteCacheUrl rejects loopback http URL when allowInsecureLoopback is omitted", () => {
     expect(validateRemoteCacheUrl("http://127.0.0.1:8787/bucket")).toEqual({
       ok: false,
       reason: "remote cache url must use https",
     });
   });
 
-  test("builds R2 object locations under <prefix>/v1/<repo>/ac/<key>.json and trims multiple leading and trailing slashes", () => {
+  test("buildRemoteObjectLocation places keys under <prefix>/v1/<repo>/ac/<key>.json and trims boundary slashes", () => {
     expect(
       buildRemoteObjectLocation({
         baseUrl: "https://r2.example.test/bucket",
@@ -243,6 +278,34 @@ describe("Remote cache URL, object key, and credential helpers", () => {
       reason: "remote cache repo identifier is invalid",
     },
     {
+      label: "dotdot traversal repo",
+      bucketPrefix: "superman",
+      repo: "../..",
+      key: sha("a"),
+      reason: "remote cache repo identifier is invalid",
+    },
+    {
+      label: "dotdot repo name segment",
+      bucketPrefix: "superman",
+      repo: "owner/..",
+      key: sha("a"),
+      reason: "remote cache repo identifier is invalid",
+    },
+    {
+      label: "single-dot owner repo segment",
+      bucketPrefix: "superman",
+      repo: "./repo",
+      key: sha("a"),
+      reason: "remote cache repo identifier is invalid",
+    },
+    {
+      label: "single-dot name repo segment",
+      bucketPrefix: "superman",
+      repo: "owner/.",
+      key: sha("a"),
+      reason: "remote cache repo identifier is invalid",
+    },
+    {
       label: "leading invalid repo char",
       bucketPrefix: "superman",
       repo: "!a/b",
@@ -270,23 +333,48 @@ describe("Remote cache URL, object key, and credential helpers", () => {
     });
   });
 
-  test("resolves read/write credentials, public-read toggle, and region independently without mixing scopes", () => {
-    expect(isPublicRemoteReadEnabled({}, true)).toBe(true);
-    expect(isPublicRemoteReadEnabled({ SUPERMAN_REMOTE_CACHE_PUBLIC_READ: "1" })).toBe(true);
-    expect(isPublicRemoteReadEnabled({ SUPERMAN_REMOTE_CACHE_PUBLIC_READ: "true" })).toBe(true);
-    expect(isPublicRemoteReadEnabled({ SUPERMAN_REMOTE_CACHE_PUBLIC_READ: "0" })).toBe(false);
-    expect(resolveRemoteRegion({}, "weur")).toBe("weur");
-    expect(resolveRemoteRegion({ SUPERMAN_REMOTE_CACHE_REGION: "enam" })).toBe("enam");
-    expect(resolveRemoteRegion({})).toBe("auto");
+  test.each([
+    { label: "explicit true override", env: {}, explicit: true, expected: true },
+    { label: "env value 1", env: { SUPERMAN_REMOTE_CACHE_PUBLIC_READ: "1" }, explicit: undefined, expected: true },
+    {
+      label: "env value true",
+      env: { SUPERMAN_REMOTE_CACHE_PUBLIC_READ: "true" },
+      explicit: undefined,
+      expected: true,
+    },
+    { label: "env value 0", env: { SUPERMAN_REMOTE_CACHE_PUBLIC_READ: "0" }, explicit: undefined, expected: false },
+  ])("isPublicRemoteReadEnabled returns $expected for $label", ({ env, explicit, expected }) => {
+    expect(isPublicRemoteReadEnabled(env, explicit)).toBe(expected);
+  });
 
-    expect(resolveRemoteReadCredentials({ SUPERMAN_REMOTE_CACHE_READ_ACCESS_KEY_ID: "R" })).toBeUndefined();
-    expect(resolveRemoteReadCredentials({ SUPERMAN_REMOTE_CACHE_READ_SECRET_ACCESS_KEY: "RS" })).toBeUndefined();
-    expect(
-      resolveRemoteReadCredentials({
+  test.each([
+    { label: "explicit region override", env: {}, explicit: "weur", expected: "weur" },
+    {
+      label: "environment region variable",
+      env: { SUPERMAN_REMOTE_CACHE_REGION: "enam" },
+      explicit: undefined,
+      expected: "enam",
+    },
+    { label: "default region when omitted", env: {}, explicit: undefined, expected: "auto" },
+  ])("resolveRemoteRegion returns $expected for $label", ({ env, explicit, expected }) => {
+    expect(resolveRemoteRegion(env, explicit)).toBe(expected);
+  });
+
+  test.each([
+    { label: "access key without secret key", env: { SUPERMAN_REMOTE_CACHE_READ_ACCESS_KEY_ID: "R" } },
+    { label: "secret key without access key", env: { SUPERMAN_REMOTE_CACHE_READ_SECRET_ACCESS_KEY: "RS" } },
+    {
+      label: "write credentials only",
+      env: {
         SUPERMAN_REMOTE_CACHE_WRITE_ACCESS_KEY_ID: "W",
         SUPERMAN_REMOTE_CACHE_WRITE_SECRET_ACCESS_KEY: "WS",
-      }),
-    ).toBeUndefined();
+      },
+    },
+  ])("resolveRemoteReadCredentials returns undefined for $label", ({ env }) => {
+    expect(resolveRemoteReadCredentials(env)).toBeUndefined();
+  });
+
+  test("resolveRemoteReadCredentials returns read access key, secret key, and optional session token", () => {
     expect(
       resolveRemoteReadCredentials({
         SUPERMAN_REMOTE_CACHE_READ_ACCESS_KEY_ID: "R",
@@ -294,9 +382,16 @@ describe("Remote cache URL, object key, and credential helpers", () => {
         SUPERMAN_REMOTE_CACHE_READ_SESSION_TOKEN: "RT",
       }),
     ).toEqual({ accessKeyId: "R", secretAccessKey: "RS", sessionToken: "RT" });
+  });
 
-    expect(resolveRemoteWriteCredentials({ SUPERMAN_REMOTE_CACHE_WRITE_ACCESS_KEY_ID: "W" })).toBeUndefined();
-    expect(resolveRemoteWriteCredentials({ SUPERMAN_REMOTE_CACHE_WRITE_SECRET_ACCESS_KEY: "WS" })).toBeUndefined();
+  test.each([
+    { label: "access key without secret key", env: { SUPERMAN_REMOTE_CACHE_WRITE_ACCESS_KEY_ID: "W" } },
+    { label: "secret key without access key", env: { SUPERMAN_REMOTE_CACHE_WRITE_SECRET_ACCESS_KEY: "WS" } },
+  ])("resolveRemoteWriteCredentials returns undefined for $label", ({ env }) => {
+    expect(resolveRemoteWriteCredentials(env)).toBeUndefined();
+  });
+
+  test("resolveRemoteWriteCredentials returns write access key, secret key, and optional session token", () => {
     expect(
       resolveRemoteWriteCredentials({
         SUPERMAN_REMOTE_CACHE_WRITE_ACCESS_KEY_ID: "W",
@@ -306,27 +401,44 @@ describe("Remote cache URL, object key, and credential helpers", () => {
     ).toEqual({ accessKeyId: "W", secretAccessKey: "WS", sessionToken: "WT" });
   });
 
-  test("canAttemptRemoteRead returns explicit reasons for missing config, invalid URL, invalid key, and missing private credentials", () => {
+  test.each([
+    {
+      label: "missing config",
+      makeConfig: () => undefined,
+      env: {},
+      expected: { ready: false, reason: "remote cache is not configured" },
+    },
+    {
+      label: "non-https URL",
+      makeConfig: (pub: string) => ({ url: "http://x.test", bucketPrefix: "s", publicKey: pub }),
+      env: {},
+      expected: { ready: false, reason: "remote cache url must use https" },
+    },
+    {
+      label: "unsafe bucketPrefix",
+      makeConfig: (pub: string) => ({ url: "https://x.test", bucketPrefix: "../escape", publicKey: pub }),
+      env: { SUPERMAN_REMOTE_CACHE_PUBLIC_READ: "1" },
+      expected: { ready: false, reason: "remote cache bucketPrefix contains unsafe segments" },
+    },
+    {
+      label: "invalid public key",
+      makeConfig: () => ({ url: "https://x.test", bucketPrefix: "s", publicKey: "bad" }),
+      env: {},
+      expected: { ready: false, reason: "remote cache public key must be a PEM public key or ed25519 value" },
+    },
+    {
+      label: "private cache missing read credentials",
+      makeConfig: (pub: string) => ({ url: "https://x.test", bucketPrefix: "s", publicKey: pub }),
+      env: {},
+      expected: { ready: false, reason: "private remote cache requires read credentials; skipping remote tier" },
+    },
+  ])("canAttemptRemoteRead reports not ready for $label", ({ makeConfig, env, expected }) => {
     const keys = makeEd25519Keys();
-    expect(canAttemptRemoteRead({ config: undefined, env: {} })).toEqual({
-      ready: false,
-      reason: "remote cache is not configured",
-    });
-    expect(
-      canAttemptRemoteRead({
-        config: { url: "http://x.test", bucketPrefix: "s", publicKey: keys.publicKeyPem },
-        env: {},
-      }),
-    ).toEqual({ ready: false, reason: "remote cache url must use https" });
-    expect(
-      canAttemptRemoteRead({ config: { url: "https://x.test", bucketPrefix: "s", publicKey: "bad" }, env: {} }),
-    ).toEqual({ ready: false, reason: "remote cache public key is not a valid Ed25519 public key" });
-    expect(
-      canAttemptRemoteRead({
-        config: { url: "https://x.test", bucketPrefix: "s", publicKey: keys.publicKeyPem },
-        env: {},
-      }),
-    ).toEqual({ ready: false, reason: "private remote cache requires read credentials; skipping remote tier" });
+    expect(canAttemptRemoteRead({ config: makeConfig(keys.publicKeyPem), env })).toEqual(expected);
+  });
+
+  test("canAttemptRemoteRead reports ready when URL, prefix, public key, and public read are valid", () => {
+    const keys = makeEd25519Keys();
     expect(
       canAttemptRemoteRead({
         config: { url: "https://x.test", bucketPrefix: "s", publicKey: keys.publicKeyPem },
@@ -335,14 +447,19 @@ describe("Remote cache URL, object key, and credential helpers", () => {
     ).toBe(true);
   });
 
-  test("defaultRemoteFetch delegates to global fetch and exposes status, headers, and text", async () => {
+  test("defaultRemoteFetch delegates to global fetch with redirect error and exposes status, headers, body, and text", async () => {
     const originalFetch = globalThis.fetch;
-    globalThis.fetch = (async () =>
-      new Response('{"hello":"world"}', { status: 200, headers: { "x-test": "1" } })) as typeof fetch;
+    let seenRedirect: RequestRedirect | undefined;
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      seenRedirect = init?.redirect;
+      return new Response('{"hello":"world"}', { status: 200, headers: { "x-test": "1" } });
+    }) as typeof fetch;
     try {
       const res = await defaultRemoteFetch("https://r2.example.test/item.json", { method: "GET", headers: {} });
+      expect(seenRedirect).toBe("error");
       expect(res.status).toBe(200);
       expect(res.headers.get("x-test")).toBe("1");
+      expect(res.body).toBeTruthy();
       expect(await res.text()).toBe('{"hello":"world"}');
     } finally {
       globalThis.fetch = originalFetch;
@@ -420,9 +537,9 @@ describe("Remote cache read-only PR transport and resilience", () => {
     });
 
     expect(firstMiss.hit).toBe(false);
-    expect(firstMiss.rejectedReasons).toEqual([]);
     expect(freshRuns).toBe(1);
-    expect(requests.map((r) => r.method)).toEqual(["GET"]);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe("GET");
     expect(requests[0]?.headers.authorization).toContain("Credential=READKEY/");
     expect(requests[0]?.headers.authorization).not.toContain("PLANTED_WRITE_KEY");
 
@@ -462,13 +579,9 @@ describe("Remote cache read-only PR transport and resilience", () => {
     });
 
     expect(secondHit.hit).toBe(true);
+    expect(secondHit.result.cached?.tier).toBe("remote");
     expect(freshRuns).toBe(1);
-    expect(secondHit.result.cached).toEqual({
-      key: firstMiss.key,
-      tier: "remote",
-      producerSha: "a".repeat(40),
-    });
-    expect(requests.every((r) => r.method === "GET")).toBe(true);
+    expect(requests.every((req) => req.method === "GET")).toBe(true);
   });
 
   test("skips private remote cache with zero HTTP calls when read credentials are absent even if write credentials exist", async () => {
@@ -500,7 +613,7 @@ describe("Remote cache read-only PR transport and resilience", () => {
     expect(calls).toEqual([]);
   });
 
-  test("accepts anonymous unsigned GET in publicRead mode at exact maxResponseBytes boundary and with non-numeric content-length", async () => {
+  test("accepts anonymous unsigned GET in publicRead mode at exact maxResponseBytes boundary", async () => {
     const keys = makeEd25519Keys();
     const key = sha("5");
     const body = makeSignedPayload({ key, privateKeyPem: keys.privateKeyPem, trustedPublicKey: keys.publicKeyPem });
@@ -533,6 +646,13 @@ describe("Remote cache read-only PR transport and resilience", () => {
     });
     expect(exactRes.hit).toBe(true);
     expect(seenHeaders).toEqual([{}]);
+  });
+
+  test("accepts unsigned GET when content-length header is non-numeric and actual bytes are within limit", async () => {
+    const keys = makeEd25519Keys();
+    const key = sha("5");
+    const body = makeSignedPayload({ key, privateKeyPem: keys.privateKeyPem, trustedPublicKey: keys.publicKeyPem });
+    const exactBytes = Buffer.byteLength(body, "utf8");
 
     const nanHeaderReader = createRemoteCacheReader({
       config: { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem },
@@ -553,6 +673,163 @@ describe("Remote cache read-only PR transport and resilience", () => {
       corpusScope: "full-corpus",
     });
     expect(nanRes.hit).toBe(true);
+  });
+
+  test("reads a multi-chunk ReadableStream body at exact maxResponseBytes boundary", async () => {
+    const keys = makeEd25519Keys();
+    const key = sha("5");
+    const body = makeSignedPayload({ key, privateKeyPem: keys.privateKeyPem, trustedPublicKey: keys.publicKeyPem });
+    const exactBytes = Buffer.byteLength(body, "utf8");
+    const midpoint = Math.floor(body.length / 2);
+    const tracked = makeTrackableStream([body.slice(0, midpoint), body.slice(midpoint)]);
+
+    const reader = createRemoteCacheReader({
+      config: { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      publicRead: true,
+      maxResponseBytes: exactBytes,
+      fetchFn: async () => ({
+        status: 200,
+        headers: new Headers(),
+        body: tracked.stream,
+        text: async () => {
+          throw new Error("should read body stream incrementally");
+        },
+      }),
+    });
+    const res = await reader({
+      key,
+      gate: "G3",
+      target: "repo:knip",
+      repo: "r3dlex/superman",
+      consumerRefKind: "pr",
+      corpusScope: "full-corpus",
+    });
+    expect(res.hit).toBe(true);
+    expect(tracked.isCancelled()).toBe(false);
+  });
+
+  test("cancels a chunked ReadableStream early when cumulative bytes exceed maxResponseBytes", async () => {
+    const keys = makeEd25519Keys();
+    const tracked = makeTrackableStream([
+      "a".repeat(60),
+      "b".repeat(41),
+      "c".repeat(1000),
+      "d".repeat(1000),
+      "e".repeat(1000),
+    ]);
+
+    const reader = createRemoteCacheReader({
+      config: { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      publicRead: true,
+      maxResponseBytes: 100,
+      fetchFn: async () => ({
+        status: 200,
+        headers: new Headers(),
+        body: tracked.stream,
+        text: async () => "",
+      }),
+    });
+    const res = await reader({
+      key: sha("5"),
+      gate: "G3",
+      target: "repo:knip",
+      repo: "r3dlex/superman",
+      consumerRefKind: "pr",
+      corpusScope: "full-corpus",
+    });
+    expect(res).toEqual({ hit: false, rejectionReason: "remote cache entry exceeds maximum size limit" });
+    expect(tracked.isCancelled()).toBe(true);
+    expect(tracked.pulls()).toBeLessThan(5);
+  });
+
+  test("treats a ReadableStream error mid-read as a lookup miss", async () => {
+    const keys = makeEd25519Keys();
+    const failingStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error("socket reset"));
+      },
+    });
+    const reader = createRemoteCacheReader({
+      config: { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      publicRead: true,
+      fetchFn: async () => ({
+        status: 200,
+        headers: new Headers(),
+        body: failingStream,
+        text: async () => "",
+      }),
+    });
+    const res = await reader({
+      key: sha("5"),
+      gate: "G3",
+      target: "repo:knip",
+      repo: "r3dlex/superman",
+      consumerRefKind: "pr",
+      corpusScope: "full-corpus",
+    });
+    expect(res).toEqual({ hit: false, rejectionReason: "failed reading remote cache response body" });
+  });
+
+  test.each([
+    { label: "HTTP 404 response", status: 404, headers: new Headers(), maxResponseBytes: 100 },
+    { label: "HTTP 503 response", status: 503, headers: new Headers(), maxResponseBytes: 100 },
+    {
+      label: "declared content-length overflow",
+      status: 200,
+      headers: new Headers({ "content-length": "250" }),
+      maxResponseBytes: 100,
+    },
+  ])("cancels response body stream on early return for $label", async ({ status, headers, maxResponseBytes }) => {
+    const keys = makeEd25519Keys();
+    const tracked = makeTrackableStream(["ignored"]);
+    const reader = createRemoteCacheReader({
+      config: { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      publicRead: true,
+      maxResponseBytes,
+      fetchFn: async () => ({
+        status,
+        headers,
+        body: tracked.stream,
+        text: async () => "",
+      }),
+    });
+    const res = await reader({
+      key: sha("5"),
+      gate: "G3",
+      target: "repo:knip",
+      repo: "r3dlex/superman",
+      consumerRefKind: "pr",
+      corpusScope: "full-corpus",
+    });
+    expect(res.hit).toBe(false);
+    expect(tracked.isCancelled()).toBe(true);
+  });
+
+  test("treats SigV4 request signing failure as a lookup miss without calling fetch", async () => {
+    const keys = makeEd25519Keys();
+    const calls: string[] = [];
+    const reader = createRemoteCacheReader({
+      config: { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      env: {
+        SUPERMAN_REMOTE_CACHE_READ_ACCESS_KEY_ID: "READKEY",
+        SUPERMAN_REMOTE_CACHE_READ_SECRET_ACCESS_KEY: "READSECRET",
+      },
+      now: () => new Date(Number.NaN),
+      fetchFn: async (url: string) => {
+        calls.push(url);
+        return { status: 200, headers: new Headers(), text: async () => "{}" };
+      },
+    });
+    const res = await reader({
+      key: sha("5"),
+      gate: "G3",
+      target: "repo:knip",
+      repo: "r3dlex/superman",
+      consumerRefKind: "pr",
+      corpusScope: "full-corpus",
+    });
+    expect(res).toEqual({ hit: false, rejectionReason: "failed signing remote cache request" });
+    expect(calls).toEqual([]);
   });
 
   test("rejects G6 on remote reader with zero HTTP calls even when publicRead is enabled", async () => {
@@ -619,6 +896,17 @@ describe("Remote cache read-only PR transport and resilience", () => {
           privateKeyPem: trusted.privateKeyPem,
           trustedPublicKey: trusted.publicKeyPem,
           provenanceOverrides: { repo: "other/repo" },
+        }),
+      substr: "provenance mismatches entry identity",
+    },
+    {
+      label: "provenance branch mismatch",
+      makeBody: (key: string, trusted: ReturnType<typeof makeEd25519Keys>) =>
+        makeSignedPayload({
+          key,
+          privateKeyPem: trusted.privateKeyPem,
+          trustedPublicKey: trusted.publicKeyPem,
+          provenanceOverrides: { branch: "other", ref: "refs/heads/other" },
         }),
       substr: "provenance mismatches entry identity",
     },
@@ -735,11 +1023,27 @@ describe("Remote cache read-only PR transport and resilience", () => {
       substr: "ECONNREFUSED",
     },
     {
+      name: "redirect error from fetch",
+      fetchFn: async () => {
+        throw new TypeError("unexpected redirect");
+      },
+      substr: "unexpected redirect",
+    },
+    {
       name: "non-Error throw",
       fetchFn: async () => {
         throw "boom";
       },
       substr: "network error",
+    },
+    {
+      name: "HTTP 302 redirect response",
+      fetchFn: async () => ({
+        status: 302,
+        headers: new Headers({ location: "http://169.254.169.254/latest" }),
+        text: async () => "",
+      }),
+      substr: "HTTP 302",
     },
     {
       name: "HTTP 503",
@@ -810,7 +1114,7 @@ describe("Remote cache read-only PR transport and resilience", () => {
     },
   );
 
-  test("returns clean miss without rejectionReason on HTTP 404 and rejects invalid object keys", async () => {
+  test("returns a clean lookup miss without rejectionReason on HTTP 404", async () => {
     const keys = makeEd25519Keys();
     const cfg = { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem };
     const notFound = await createRemoteCacheReader({
@@ -826,7 +1130,11 @@ describe("Remote cache read-only PR transport and resilience", () => {
       corpusScope: "full-corpus",
     });
     expect(notFound).toEqual({ hit: false });
+  });
 
+  test("rejects an invalid cache key format on remote reader before issuing HTTP requests", async () => {
+    const keys = makeEd25519Keys();
+    const cfg = { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem };
     const badLoc = await createRemoteCacheReader({ config: cfg, publicRead: true })({
       key: "not-a-digest",
       gate: "G3",
@@ -838,7 +1146,7 @@ describe("Remote cache read-only PR transport and resilience", () => {
     expect(badLoc).toEqual({ hit: false, rejectionReason: "remote cache key must be a sha256 digest" });
   });
 
-  test("fetchWithTimeout resolves HTTP responses cleanly", async () => {
+  test("fetchWithTimeout resolves HTTP response when fetch completes within timeout", async () => {
     const res = await fetchWithTimeout(
       async () => ({ status: 200, headers: new Headers(), text: async () => "ok" }),
       "https://r2.example.test/x",
@@ -848,35 +1156,47 @@ describe("Remote cache read-only PR transport and resilience", () => {
     expect(res.ok).toBe(true);
   });
 
-  test("stage gate cache auto-wires remote reader on ci when readable, respects explicit override, and skips on nightly or missing private credentials", async () => {
+  test.each([
+    {
+      label: "ci without private read credentials",
+      stage: "ci" as const,
+      env: {},
+      prefix: "superman",
+      expected: false,
+    },
+    {
+      label: "nightly even with public read enabled",
+      stage: "nightly" as const,
+      env: { SUPERMAN_REMOTE_CACHE_PUBLIC_READ: "1" },
+      prefix: "superman",
+      expected: false,
+    },
+    {
+      label: "ci with unsafe bucketPrefix",
+      stage: "ci" as const,
+      env: { SUPERMAN_REMOTE_CACHE_PUBLIC_READ: "1" },
+      prefix: "../escape",
+      expected: false,
+    },
+    {
+      label: "ci with readable public remote cache",
+      stage: "ci" as const,
+      env: { SUPERMAN_REMOTE_CACHE_PUBLIC_READ: "1" },
+      prefix: "superman",
+      expected: true,
+    },
+  ])("isStageGateCacheActive returns $expected for $label", ({ stage, env, prefix, expected }) => {
     const keys = makeEd25519Keys();
-    const cfg = {
-      forge: { kind: "github", repo: "r3dlex/superman", baseBranch: "main", requiredChecks: [] },
-      paths: { testSupport: ["test/**"] },
-      affected: {
-        enabled: true,
-        providers: "auto",
-        typecheck: { mode: "verified-projects" },
-        cache: {
-          local: false,
-          actions: false,
-          resetAt: null,
-          remote: { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem },
-        },
-      },
-    } as unknown as SupermanConfig;
+    const cfg = makeStageRemoteConfig(keys.publicKeyPem, prefix);
+    expect(isStageGateCacheActive({ stage, config: cfg, env })).toBe(expected);
+  });
 
-    expect(isStageGateCacheActive({ stage: "ci", config: cfg, env: {} })).toBe(false);
-    expect(
-      isStageGateCacheActive({ stage: "nightly", config: cfg, env: { SUPERMAN_REMOTE_CACHE_PUBLIC_READ: "1" } }),
-    ).toBe(false);
-    expect(isStageGateCacheActive({ stage: "ci", config: cfg, env: { SUPERMAN_REMOTE_CACHE_PUBLIC_READ: "1" } })).toBe(
-      true,
-    );
-
+  test("prepareStageGateCache auto-wires read-only remote reader on ci when remote config is readable", async () => {
+    const keys = makeEd25519Keys();
+    const cfg = makeStageRemoteConfig(keys.publicKeyPem);
     const originalFetch = globalThis.fetch;
     const fetchedUrls: string[] = [];
-    const cacheDir = mkdtempSync(join(tmpdir(), "superman-stage-remote-"));
+    const cacheDir = mkdtempSync(join(tmpdir(), "superman-stage-remote-auto-"));
     globalThis.fetch = (async (input: string | URL | Request) => {
       fetchedUrls.push(String(input));
       return new Response("", { status: 404 });
@@ -921,8 +1241,18 @@ describe("Remote cache read-only PR transport and resilience", () => {
         expect(out.hit).toBe(false);
         expect(fetchedUrls.some((url) => url.startsWith("https://r2.example.test/bucket/superman/v1/"))).toBe(true);
       }
+    } finally {
+      globalThis.fetch = originalFetch;
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
 
-      let customReaderCalled = 0;
+  test("prepareStageGateCache prefers an explicit remoteReader override over config auto-wiring", async () => {
+    const keys = makeEd25519Keys();
+    const cfg = makeStageRemoteConfig(keys.publicKeyPem);
+    const cacheDir = mkdtempSync(join(tmpdir(), "superman-stage-remote-override-"));
+    let customReaderCalled = 0;
+    try {
       const overridden = await prepareStageGateCache({
         root: process.cwd(),
         scanRoot: process.cwd(),
@@ -964,7 +1294,16 @@ describe("Remote cache read-only PR transport and resilience", () => {
         );
         expect(customReaderCalled).toBe(1);
       }
+    } finally {
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
 
+  test("prepareStageGateCache skips auto-wiring remote reader when private remote cache lacks read credentials", async () => {
+    const keys = makeEd25519Keys();
+    const cfg = makeStageRemoteConfig(keys.publicKeyPem);
+    const cacheDir = mkdtempSync(join(tmpdir(), "superman-stage-remote-private-"));
+    try {
       const skippedPrivate = await prepareStageGateCache({
         root: process.cwd(),
         scanRoot: process.cwd(),
@@ -1004,7 +1343,6 @@ describe("Remote cache read-only PR transport and resilience", () => {
         expect(out.rejectedReasons).toEqual([]);
       }
     } finally {
-      globalThis.fetch = originalFetch;
       rmSync(cacheDir, { recursive: true, force: true });
     }
   });

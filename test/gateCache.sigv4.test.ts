@@ -90,6 +90,22 @@ describe("AWS Signature Version 4 signing", () => {
     expect(signed.credentialScope).toBe("20261216/auto/s3/aws4_request");
   });
 
+  test("omits x-amz-security-token when sessionToken is whitespace only", () => {
+    const signed = signAwsV4Request({
+      method: "GET",
+      url: "https://r2.example.test/bucket/item.json",
+      region: "auto",
+      service: "s3",
+      accessKeyId: "AK",
+      secretAccessKey: "SK",
+      sessionToken: "   \t  ",
+      now: new Date("2026-12-16T08:09:10.000Z"),
+    });
+
+    expect(signed.headers["x-amz-security-token"]).toBeUndefined();
+    expect(signed.signedHeaders).toBe("host;x-amz-content-sha256;x-amz-date");
+  });
+
   test("uses current timestamp and empty payload hash when optional S3 signing fields are omitted", () => {
     const signed = signAwsV4Request({
       method: "GET",
@@ -105,26 +121,44 @@ describe("AWS Signature Version 4 signing", () => {
     expect(signed.headers["x-amz-content-sha256"]).toBe(signed.payloadHash);
   });
 
-  test("encodes RFC 3986 reserved punctuation and canonicalizes relative, trailing-slash, and malformed URI segments", () => {
+  test("encodeRfc3986 percent-encodes RFC 3986 reserved punctuation while keeping unreserved characters", () => {
     expect(encodeRfc3986("a!b'c(d)e*f~_-.")).toBe("a%21b%27c%28d%29e%2Af~_-.");
-    expect(buildCanonicalUri("bucket/my file/a%20b/%E0%A4%A")).toBe("/bucket/my%20file/a%20b/%25E0%25A4%25A");
-    expect(buildCanonicalUri("bucket/")).toBe("/bucket/");
-    expect(buildCanonicalUri("/")).toBe("/");
   });
 
-  test("sorts canonical query parameters by key and value in both ascending and descending input order", () => {
-    expect(buildCanonicalQuery("")).toBe("");
-    expect(buildCanonicalQuery("?")).toBe("");
-    expect(buildCanonicalQuery("?b=2&a=1&a=2&a=3&flag&&bad=%E0%A4%A")).toBe("a=1&a=2&a=3&b=2&bad=%25E0%25A4%25A&flag=");
-    expect(buildCanonicalQuery("?a=3&a=1&a=2")).toBe("a=1&a=2&a=3");
-    expect(buildCanonicalQuery("z=1&a=2")).toBe("a=2&z=1");
+  test.each([
+    {
+      label: "relative path with spaces, encoded spaces, and malformed percent escape",
+      input: "bucket/my file/a%20b/%E0%A4%A",
+      expected: "/bucket/my%20file/a%20b/%25E0%25A4%25A",
+    },
+    { label: "trailing slash path", input: "bucket/", expected: "/bucket/" },
+    { label: "root slash", input: "/", expected: "/" },
+  ])("buildCanonicalUri normalizes $label", ({ input, expected }) => {
+    expect(buildCanonicalUri(input)).toBe(expected);
   });
 
-  test("formats UTC timestamps as SigV4 amzDate and rejects invalid Date instances", () => {
+  test.each([
+    { label: "empty search string", input: "", expected: "" },
+    { label: "bare question mark", input: "?", expected: "" },
+    {
+      label: "mixed keys, duplicate keys, empty pairs, valueless flags, and malformed escapes",
+      input: "?b=2&a=1&a=2&a=3&flag&&bad=%E0%A4%A",
+      expected: "a=1&a=2&a=3&b=2&bad=%25E0%25A4%25A&flag=",
+    },
+    { label: "duplicate keys in descending value order", input: "?a=3&a=1&a=2", expected: "a=1&a=2&a=3" },
+    { label: "leading-question-mark-omitted descending keys", input: "z=1&a=2", expected: "a=2&z=1" },
+  ])("buildCanonicalQuery canonicalizes $label", ({ input, expected }) => {
+    expect(buildCanonicalQuery(input)).toBe(expected);
+  });
+
+  test("formatAmzDate formats a valid UTC Date into SigV4 amzDate and dateStamp", () => {
     expect(formatAmzDate(new Date("2026-01-02T03:04:05.678Z"))).toEqual({
       amzDate: "20260102T030405Z",
       dateStamp: "20260102",
     });
+  });
+
+  test("formatAmzDate throws on an invalid Date instance", () => {
     expect(() => formatAmzDate(new Date(Number.NaN))).toThrow("invalid SigV4 timestamp");
   });
 });

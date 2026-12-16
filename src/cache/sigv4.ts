@@ -117,7 +117,8 @@ export function signAwsV4Request(params: SigV4SignParams): SigV4SignedRequest {
   if (!lowered.has("host")) lowered.set("host", parsed.host);
   lowered.set("x-amz-date", amzDate);
   if (includePayloadHash) lowered.set("x-amz-content-sha256", payloadHash);
-  if (params.sessionToken) lowered.set("x-amz-security-token", params.sessionToken.trim());
+  const sessionToken = params.sessionToken?.trim();
+  if (sessionToken) lowered.set("x-amz-security-token", sessionToken);
 
   const sortedKeys = [...lowered.keys()].sort(compareAscii);
   const canonicalHeaders = sortedKeys.map((key) => `${key}:${lowered.get(key)}\n`).join("");

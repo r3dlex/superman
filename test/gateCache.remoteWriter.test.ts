@@ -1,17 +1,9 @@
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
 import { createRemoteCacheReader } from "../src/cache/remoteTransport.ts";
 import { type PublishRemoteCacheParams, publishRemoteCacheEntry } from "../src/cache/remoteWriter.ts";
 import type { GateCacheEntry } from "../src/cache/types.ts";
-import { healthyLedger, sha } from "./support/gateCacheFixtures.ts";
-
-function makeKeyPair(): { publicKeyPem: string; privateKeyPem: string } {
-  const pair = generateKeyPairSync("ed25519");
-  return {
-    publicKeyPem: pair.publicKey.export({ type: "spki", format: "pem" }).toString(),
-    privateKeyPem: pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
-  };
-}
+import { healthyLedger, makeEd25519Keys, sha } from "./support/gateCacheFixtures.ts";
 
 function makeMainEntry(overrides: Partial<GateCacheEntry> = {}): GateCacheEntry {
   return {
@@ -79,10 +71,26 @@ function makeValidPublishParams(
       schema: "superman.receipt/1",
       kind: "gate.ci",
       repo: "r3dlex/superman",
+      branch: "main",
       headSha: "a".repeat(40),
       evaluatedSha: "a".repeat(40),
       verdict: "pass",
       inputIntegrity: { status: "pass", scope: "whole-tree" },
+      executionIdentity: {
+        runId: "run-900",
+        attempt: 1,
+        ref: "refs/heads/main",
+        eventName: "push",
+        platform: "linux-x64",
+        profileId: "linux-x64-ci",
+        profileHash: sha("b"),
+      },
+      runtimeIdentity: {
+        host: "deno",
+        version: "2.9.8",
+        form: "source",
+        executableSha256: "d".repeat(64),
+      },
       results: [{ gate: "G3", target: "repo:knip", status: "pass" }],
     },
     producerExecutionIdentity: {
@@ -142,7 +150,7 @@ function makeValidPublishParams(
 
 describe("Remote gate cache writer privilege boundary", () => {
   test("blocks a main build job carrying planted write and signing credentials from entering the writer or issuing PUT", async () => {
-    const keys = makeKeyPair();
+    const keys = makeEd25519Keys();
     const requests: { method: string; url: string }[] = [];
     const base = makeValidPublishParams(keys);
     const outcome = await publishRemoteCacheEntry({
@@ -262,7 +270,7 @@ describe("Remote gate cache writer privilege boundary", () => {
       substr: "GITHUB_REF must be refs/heads/main",
     },
   ])("refuses writer entry on $label with zero HTTP calls", async ({ patch, substr }) => {
-    const keys = makeKeyPair();
+    const keys = makeEd25519Keys();
     const base = makeValidPublishParams(keys);
     const calls: string[] = [];
     const outcome = await publishRemoteCacheEntry({
@@ -284,7 +292,7 @@ describe("Remote gate cache writer privilege boundary", () => {
 
 describe("Dedicated verified main and nightly remote cache writer", () => {
   test("publishes a SigV4-signed Ed25519 envelope on main push and round-trips cleanly through the remote reader", async () => {
-    const keys = makeKeyPair();
+    const keys = makeEd25519Keys();
     const stored = new Map<string, string>();
     const putHeaders: Record<string, string>[] = [];
     const base = makeValidPublishParams(keys, {
@@ -330,7 +338,7 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
   });
 
   test("publishes using default clock and default timeout when optional timing fields are omitted", async () => {
-    const keys = makeKeyPair();
+    const keys = makeEd25519Keys();
     const base = makeValidPublishParams(keys);
     const outcome = await publishRemoteCacheEntry({
       ...base,
@@ -341,7 +349,7 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
   });
 
   test("publishes verified nightly schedule G2-test entries with matching aggregate G2 and target sub-result under existing-image profile", async () => {
-    const keys = makeKeyPair();
+    const keys = makeEd25519Keys();
     const base = makeValidPublishParams(keys);
     const outcome = await publishRemoteCacheEntry({
       ...base,
@@ -352,6 +360,11 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
       producerReceipt: {
         ...base.producerReceipt,
         kind: "gate.nightly",
+        executionIdentity: {
+          ...(base.producerReceipt.executionIdentity as Record<string, unknown>),
+          eventName: "schedule",
+          profileId: "linux-x64-img",
+        },
         results: [
           { gate: "G2", status: "pass" },
           { gate: "G2-test", target: "projects:app", status: "pass" },
@@ -379,12 +392,30 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
     expect(outcome.ok).toBe(true);
   });
 
-  test("publishes G2-test entry when receipt reports fresh aggregate G2 pass without per-target sub-results", async () => {
-    const keys = makeKeyPair();
+  test("publishes G2-test entry when receipt reports fresh aggregate G2 pass alongside non-G2-prefixed gates and non-string gate values", async () => {
+    const keys = makeEd25519Keys();
     const base = makeValidPublishParams(keys);
     const outcome = await publishRemoteCacheEntry({
       ...base,
       entry: makeMainEntry({ gate: "G2-test", target: "repo:test", corpusScope: "full-corpus" }),
+      producerReceipt: {
+        ...base.producerReceipt,
+        results: [
+          { gate: 123, status: "pass" },
+          { gate: "xG2-", status: "pass" },
+          { gate: "G2", status: "pass" },
+        ],
+      },
+    });
+    expect(outcome.ok).toBe(true);
+  });
+
+  test("publishes G2-typecheck entry when receipt reports fresh aggregate G2 pass without per-target sub-results", async () => {
+    const keys = makeEd25519Keys();
+    const base = makeValidPublishParams(keys);
+    const outcome = await publishRemoteCacheEntry({
+      ...base,
+      entry: makeMainEntry({ gate: "G2-typecheck", target: "repo:typecheck", corpusScope: "full-corpus" }),
       producerReceipt: {
         ...base.producerReceipt,
         results: [{ gate: "G2", status: "pass" }],
@@ -393,18 +424,105 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
     expect(outcome.ok).toBe(true);
   });
 
-  test("publishes G3 entry when receipt reports fresh untargeted G3 pass alongside other gates and non-object entries", async () => {
-    const keys = makeKeyPair();
-    const base = makeValidPublishParams(keys, {
-      consumerExecutionIdentity: makeValidPublishParams(keys).producerExecutionIdentity,
+  test("publishes with numeric receipt runId, explicit approved profileHash, cache-schema runtimeIdentity, matching cacheAttempt key, and cancels PUT response stream", async () => {
+    const keys = makeEd25519Keys();
+    const base = makeValidPublishParams(keys);
+    let cancelled = false;
+    const responseStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("{}"));
+        controller.close();
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const outcome = await publishRemoteCacheEntry({
+      ...base,
+      entry: makeMainEntry({ producerRunId: "900" }),
+      expectedRun: { ...base.expectedRun, runId: "900" },
+      approvedProfiles: base.approvedProfiles.map((profile: PublishRemoteCacheParams["approvedProfiles"][number]) => ({
+        ...profile,
+        profileHash: "c".repeat(64),
+      })),
       producerReceipt: {
-        schema: "superman.receipt/1",
-        kind: "gate.ci",
-        repo: "r3dlex/superman",
-        headSha: "a".repeat(40),
-        evaluatedSha: "a".repeat(40),
-        verdict: "pass",
-        inputIntegrity: { status: "pass", scope: "whole-tree" },
+        ...base.producerReceipt,
+        executionIdentity: {
+          runId: 900,
+          attempt: 1,
+          ref: "refs/heads/main",
+          eventName: "push",
+          platform: "linux-x64",
+          profileId: "linux-x64-ci",
+          profileHash: "c".repeat(64),
+        },
+        runtimeIdentity: {
+          engine: "deno",
+          version: "2.9.8",
+          launchForm: "source",
+          hostExecutableDigest: sha("d"),
+        },
+        results: [
+          {
+            gate: "G3",
+            target: "repo:knip",
+            status: "pass",
+            evidence: { cacheAttempt: { hit: false, key: sha("1") } },
+          },
+        ],
+      },
+      fetchFn: async () => ({
+        status: 200,
+        headers: new Headers(),
+        body: responseStream,
+        text: async () => "{}",
+      }),
+    });
+    expect(outcome.ok).toBe(true);
+    expect(cancelled).toBe(true);
+  });
+
+  test("publishes when producerReceipt omits runtimeIdentity completely", async () => {
+    const keys = makeEd25519Keys();
+    const base = makeValidPublishParams(keys);
+    const outcome = await publishRemoteCacheEntry({
+      ...base,
+      producerReceipt: {
+        ...base.producerReceipt,
+        runtimeIdentity: undefined,
+      },
+    });
+    expect(outcome.ok).toBe(true);
+  });
+
+  test("publishes when optional receipt profileId, profileHash, runtimeIdentity fields, and cacheAttempt.key are omitted", async () => {
+    const keys = makeEd25519Keys();
+    const base = makeValidPublishParams(keys);
+    const outcome = await publishRemoteCacheEntry({
+      ...base,
+      producerReceipt: {
+        ...base.producerReceipt,
+        executionIdentity: {
+          runId: "run-900",
+          attempt: 1,
+          ref: "refs/heads/main",
+          eventName: "push",
+          platform: "linux-x64",
+        },
+        runtimeIdentity: {},
+        results: [{ gate: "G3", target: "repo:knip", status: "pass", evidence: { cacheAttempt: { hit: false } } }],
+      },
+    });
+    expect(outcome.ok).toBe(true);
+  });
+
+  test("publishes G3 entry when receipt reports fresh untargeted G3 pass alongside other gates and non-object entries", async () => {
+    const keys = makeEd25519Keys();
+    const valid = makeValidPublishParams(keys);
+    const base = makeValidPublishParams(keys, {
+      consumerExecutionIdentity: valid.producerExecutionIdentity,
+      producerReceipt: {
+        ...valid.producerReceipt,
         results: [
           "ignored-non-object",
           { gate: "G1", status: "pass" },
@@ -417,7 +535,7 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
   });
 
   test("refuses to publish G6 pass entries even with valid provenance and signing credentials", async () => {
-    const keys = makeKeyPair();
+    const keys = makeEd25519Keys();
     const base = makeValidPublishParams(keys);
     const out = await publishRemoteCacheEntry({
       ...base,
@@ -432,7 +550,7 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
   });
 
   test("refuses to publish entries for gates quarantined in the safety ledger", async () => {
-    const keys = makeKeyPair();
+    const keys = makeEd25519Keys();
     const base = makeValidPublishParams(keys);
     const out = await publishRemoteCacheEntry({
       ...base,
@@ -443,7 +561,7 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
   });
 
   test("refuses to publish entries when safety ledger state is untrustworthy", async () => {
-    const keys = makeKeyPair();
+    const keys = makeEd25519Keys();
     const base = makeValidPublishParams(keys);
     const out = await publishRemoteCacheEntry({
       ...base,
@@ -517,6 +635,22 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
       substr: "commitSha is invalid",
     },
     {
+      label: "mismatched expectedRun eventName vs writerContext even when write credentials are absent",
+      patch: (base) => ({
+        expectedRun: { ...base.expectedRun, eventName: "schedule" as const },
+        env: { ...base.env, SUPERMAN_REMOTE_CACHE_WRITE_SECRET_ACCESS_KEY: undefined },
+      }),
+      substr: "eventName mismatches writerContext.eventName",
+    },
+    {
+      label: "invalid expectedRun eventName pull_request even when write credentials are absent",
+      patch: (base) => ({
+        expectedRun: { ...base.expectedRun, eventName: "pull_request" as unknown as "push" },
+        env: { ...base.env, SUPERMAN_REMOTE_CACHE_WRITE_SECRET_ACCESS_KEY: undefined },
+      }),
+      substr: "eventName mismatches writerContext.eventName",
+    },
+    {
       label: "wrong producer ref",
       patch: (base) => ({
         expectedRun: { ...base.expectedRun, ref: "refs/heads/feature" },
@@ -567,6 +701,336 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
       label: "invalid producer receipt kind gate.pre-pr",
       patch: (base) => ({ producerReceipt: { ...base.producerReceipt, kind: "gate.pre-pr" } }),
       substr: "passing-verdict",
+    },
+    {
+      label: "gate.nightly receipt kind on push event",
+      patch: (base) => ({ producerReceipt: { ...base.producerReceipt, kind: "gate.nightly" } }),
+      substr: "passing-verdict",
+    },
+    {
+      label: "gate.ci receipt kind on schedule event",
+      patch: (base) => ({
+        writerContext: { ...base.writerContext, eventName: "schedule" },
+        env: { ...base.env, GITHUB_EVENT_NAME: "schedule" },
+        expectedRun: { ...base.expectedRun, eventName: "schedule" as const },
+        producerReceipt: {
+          ...base.producerReceipt,
+          kind: "gate.ci",
+          executionIdentity: {
+            ...(base.producerReceipt.executionIdentity as Record<string, unknown>),
+            eventName: "schedule",
+          },
+        },
+      }),
+      substr: "passing-verdict",
+    },
+    {
+      label: "mismatched producer receipt branch",
+      patch: (base) => ({ producerReceipt: { ...base.producerReceipt, branch: "feature" } }),
+      substr: "passing-verdict",
+    },
+    {
+      label: "pull_request prKind on producer receipt",
+      patch: (base) => ({ producerReceipt: { ...base.producerReceipt, prKind: "ticket" } }),
+      substr: "passing-verdict",
+    },
+    {
+      label: "pull_request testedMergeSha on producer receipt",
+      patch: (base) => ({ producerReceipt: { ...base.producerReceipt, testedMergeSha: "c".repeat(40) } }),
+      substr: "passing-verdict",
+    },
+    {
+      label: "missing producer receipt executionIdentity",
+      patch: (base) => ({ producerReceipt: { ...base.producerReceipt, executionIdentity: undefined } }),
+      substr: "missing executionIdentity",
+    },
+    {
+      label: "receipt exec runId mismatch",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          executionIdentity: {
+            ...(base.producerReceipt.executionIdentity as Record<string, unknown>),
+            runId: "other-run",
+          },
+        },
+      }),
+      substr: "executionIdentity mismatches",
+    },
+    {
+      label: "receipt exec non-scalar runId",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          executionIdentity: {
+            ...(base.producerReceipt.executionIdentity as Record<string, unknown>),
+            runId: { toString: () => "run-900" },
+          },
+        },
+      }),
+      substr: "executionIdentity mismatches",
+    },
+    {
+      label: "receipt exec attempt mismatch",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          executionIdentity: {
+            ...(base.producerReceipt.executionIdentity as Record<string, unknown>),
+            attempt: 2,
+          },
+        },
+      }),
+      substr: "executionIdentity mismatches",
+    },
+    {
+      label: "receipt exec ref mismatch",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          executionIdentity: {
+            ...(base.producerReceipt.executionIdentity as Record<string, unknown>),
+            ref: "refs/heads/other",
+          },
+        },
+      }),
+      substr: "executionIdentity mismatches",
+    },
+    {
+      label: "receipt exec eventName mismatch",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          executionIdentity: {
+            ...(base.producerReceipt.executionIdentity as Record<string, unknown>),
+            eventName: "schedule",
+          },
+        },
+      }),
+      substr: "executionIdentity mismatches",
+    },
+    {
+      label: "receipt exec platform mismatch",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          executionIdentity: {
+            ...(base.producerReceipt.executionIdentity as Record<string, unknown>),
+            platform: "darwin-arm64",
+          },
+        },
+      }),
+      substr: "executionIdentity mismatches",
+    },
+    {
+      label: "receipt exec profileId mismatch",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          executionIdentity: {
+            ...(base.producerReceipt.executionIdentity as Record<string, unknown>),
+            profileId: "other-profile",
+          },
+        },
+      }),
+      substr: "profileId mismatches",
+    },
+    {
+      label: "receipt exec profileHash mismatch",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          executionIdentity: {
+            ...(base.producerReceipt.executionIdentity as Record<string, unknown>),
+            profileHash: sha("e"),
+          },
+        },
+      }),
+      substr: "profileHash mismatches",
+    },
+    {
+      label: "receipt exec non-string profileHash",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          executionIdentity: {
+            ...(base.producerReceipt.executionIdentity as Record<string, unknown>),
+            profileHash: { toString: () => "b".repeat(64) },
+          },
+        },
+      }),
+      substr: "profileHash mismatches",
+    },
+    {
+      label: "receipt profileHash leading char",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          executionIdentity: {
+            ...(base.producerReceipt.executionIdentity as Record<string, unknown>),
+            profileHash: `x${"b".repeat(64)}`,
+          },
+        },
+      }),
+      substr: "profileHash mismatches",
+    },
+    {
+      label: "receipt profileHash trailing char",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          executionIdentity: {
+            ...(base.producerReceipt.executionIdentity as Record<string, unknown>),
+            profileHash: `${"b".repeat(64)}x`,
+          },
+        },
+      }),
+      substr: "profileHash mismatches",
+    },
+    {
+      label: "malformed approved profileHash",
+      patch: (base) => ({
+        approvedProfiles: base.approvedProfiles.map(
+          (profile: PublishRemoteCacheParams["approvedProfiles"][number]) => ({
+            ...profile,
+            profileHash: "not-a-digest",
+          }),
+        ),
+        producerReceipt: {
+          ...base.producerReceipt,
+          executionIdentity: {
+            ...(base.producerReceipt.executionIdentity as Record<string, unknown>),
+            profileHash: "not-a-digest",
+          },
+        },
+      }),
+      substr: "profileHash mismatches",
+    },
+    {
+      label: "missing receipt profileHash",
+      patch: (base) => ({
+        approvedProfiles: base.approvedProfiles.map(
+          (profile: PublishRemoteCacheParams["approvedProfiles"][number]) => ({
+            ...profile,
+            profileHash: "c".repeat(64),
+          }),
+        ),
+        producerReceipt: {
+          ...base.producerReceipt,
+          executionIdentity: {
+            ...(base.producerReceipt.executionIdentity as Record<string, unknown>),
+            profileHash: undefined,
+          },
+        },
+      }),
+      substr: "missing profileHash",
+    },
+    {
+      label: "non-object receipt runtimeIdentity",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          runtimeIdentity: "deno-2.9.8",
+        },
+      }),
+      substr: "runtimeIdentity must be an object",
+    },
+    {
+      label: "receipt runtime host mismatch",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          runtimeIdentity: {
+            ...(base.producerReceipt.runtimeIdentity as Record<string, unknown>),
+            host: "node",
+          },
+        },
+      }),
+      substr: "runtimeIdentity mismatches",
+    },
+    {
+      label: "receipt runtime engine mismatch",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          runtimeIdentity: {
+            engine: "node",
+            version: "2.9.8",
+            launchForm: "source",
+            hostExecutableDigest: sha("d"),
+          },
+        },
+      }),
+      substr: "runtimeIdentity mismatches",
+    },
+    {
+      label: "receipt runtime version mismatch",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          runtimeIdentity: {
+            ...(base.producerReceipt.runtimeIdentity as Record<string, unknown>),
+            version: "2.9.9",
+          },
+        },
+      }),
+      substr: "runtimeIdentity mismatches",
+    },
+    {
+      label: "receipt runtime form mismatch",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          runtimeIdentity: {
+            ...(base.producerReceipt.runtimeIdentity as Record<string, unknown>),
+            form: "compiled",
+          },
+        },
+      }),
+      substr: "runtimeIdentity mismatches",
+    },
+    {
+      label: "receipt runtime launchForm mismatch",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          runtimeIdentity: {
+            engine: "deno",
+            version: "2.9.8",
+            launchForm: "compiled",
+            hostExecutableDigest: sha("d"),
+          },
+        },
+      }),
+      substr: "runtimeIdentity mismatches",
+    },
+    {
+      label: "receipt runtime executableSha256 mismatch",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          runtimeIdentity: {
+            ...(base.producerReceipt.runtimeIdentity as Record<string, unknown>),
+            executableSha256: "e".repeat(64),
+          },
+        },
+      }),
+      substr: "runtimeIdentity mismatches",
+    },
+    {
+      label: "receipt runtime hostExecutableDigest",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          runtimeIdentity: {
+            engine: "deno",
+            version: "2.9.8",
+            launchForm: "source",
+            hostExecutableDigest: sha("e"),
+          },
+        },
+      }),
+      substr: "runtimeIdentity mismatches",
     },
     {
       label: "mismatched producer receipt repo",
@@ -742,6 +1206,136 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
       substr: "lacks fresh passing result",
     },
     {
+      label: "mixed failing and passing duplicate G2 aggregate results",
+      patch: (base) => ({
+        entry: makeMainEntry({ gate: "G2-test", target: "projects:app", corpusScope: "target-scope" }),
+        producerReceipt: {
+          ...base.producerReceipt,
+          results: [
+            { gate: "G2", status: "fail" },
+            { gate: "G2", status: "pass" },
+            { gate: "G2-test", target: "projects:app", status: "pass" },
+          ],
+        },
+      }),
+      substr: "lacks fresh passing result",
+    },
+    {
+      label: "aggregate G2 pass with evidence.cacheAttempt.hit true",
+      patch: (base) => ({
+        entry: makeMainEntry({ gate: "G2-test", target: "repo:test", corpusScope: "full-corpus" }),
+        producerReceipt: {
+          ...base.producerReceipt,
+          results: [{ gate: "G2", status: "pass", evidence: { cacheAttempt: { hit: true } } }],
+        },
+      }),
+      substr: "lacks fresh passing result",
+    },
+    {
+      label: "unexecuted aggregate G2-test repo:test target when other G2 sub-results exist in receipt",
+      patch: (base) => ({
+        entry: makeMainEntry({ gate: "G2-test", target: "repo:test", corpusScope: "full-corpus" }),
+        producerReceipt: {
+          ...base.producerReceipt,
+          results: [
+            { gate: "G2", status: "pass" },
+            { gate: "G2-test", target: "projects:other", status: "pass" },
+          ],
+        },
+      }),
+      substr: "lacks fresh passing result",
+    },
+    {
+      label: "mixed failing and passing duplicate G2-test sub-results",
+      patch: (base) => ({
+        entry: makeMainEntry({ gate: "G2-test", target: "projects:app", corpusScope: "target-scope" }),
+        producerReceipt: {
+          ...base.producerReceipt,
+          results: [
+            { gate: "G2", status: "pass" },
+            { gate: "G2-test", target: "projects:app", status: "fail" },
+            { gate: "G2-test", target: "projects:app", status: "pass" },
+          ],
+        },
+      }),
+      substr: "lacks fresh passing result",
+    },
+    {
+      label: "non-aggregate G2-test target when receipt only has aggregate G2 pass",
+      patch: (base) => ({
+        entry: makeMainEntry({ gate: "G2-test", target: "projects:app", corpusScope: "target-scope" }),
+        producerReceipt: {
+          ...base.producerReceipt,
+          results: [{ gate: "G2", status: "pass" }],
+        },
+      }),
+      substr: "lacks fresh passing result",
+    },
+    {
+      label: "non-aggregate G2-typecheck target when receipt only has aggregate G2 pass",
+      patch: (base) => ({
+        entry: makeMainEntry({ gate: "G2-typecheck", target: "projects:app", corpusScope: "target-scope" }),
+        producerReceipt: {
+          ...base.producerReceipt,
+          results: [{ gate: "G2", status: "pass" }],
+        },
+      }),
+      substr: "lacks fresh passing result",
+    },
+    {
+      label: "G3 result with evidence.cacheAttempt.hit true",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          results: [{ gate: "G3", target: "repo:knip", status: "pass", evidence: { cacheAttempt: { hit: true } } }],
+        },
+      }),
+      substr: "lacks fresh passing result",
+    },
+    {
+      label: "G3 result with evidence.cacheAttempt.key mismatching entry key",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          results: [
+            {
+              gate: "G3",
+              target: "repo:knip",
+              status: "pass",
+              evidence: { cacheAttempt: { hit: false, key: sha("e") } },
+            },
+          ],
+        },
+      }),
+      substr: "lacks fresh passing result",
+    },
+    {
+      label: "mixed failing and passing duplicate untargeted G3 results",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          results: [
+            { gate: "G3", status: "fail" },
+            { gate: "G3", status: "pass" },
+          ],
+        },
+      }),
+      substr: "lacks fresh passing result",
+    },
+    {
+      label: "failing untargeted G3 alongside passing targeted G3 result",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          results: [
+            { gate: "G3", status: "fail" },
+            { gate: "G3", target: "repo:knip", status: "pass" },
+          ],
+        },
+      }),
+      substr: "lacks fresh passing result",
+    },
+    {
       label: "unverified Deno Node host in producer runtime identity",
       patch: (base) => ({
         producerRuntimeIdentity: { ...base.producerRuntimeIdentity, realNodeHostVerified: false },
@@ -878,6 +1472,61 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
       substr: "approved profile set",
     },
     {
+      label: "unapproved consumer runtime identity missing profileApproved",
+      patch: (base) => ({
+        consumerRuntimeIdentity: { ...base.producerRuntimeIdentity, profileApproved: false },
+      }),
+      substr: "consumer runtime identity lacks explicit profile approval",
+    },
+    {
+      label: "invalid consumer runtime identity failing stage identity validation",
+      patch: (base) => ({
+        consumerRuntimeIdentity: { ...base.producerRuntimeIdentity, realNodeHostVerified: false },
+      }),
+      substr: "deno shim",
+    },
+    {
+      label: "mismatched consumer runtime channel",
+      patch: (base) => ({
+        consumerRuntimeIdentity: { ...base.producerRuntimeIdentity, channel: "canary" },
+      }),
+      substr: "consumer runtime identity mismatches",
+    },
+    {
+      label: "mismatched consumer runtime bundledCheckerVersion",
+      patch: (base) => ({
+        consumerRuntimeIdentity: { ...base.producerRuntimeIdentity, bundledCheckerVersion: "5.9.9" },
+      }),
+      substr: "consumer runtime identity mismatches",
+    },
+    {
+      label: "mismatched consumer runtime nodeToolHostDigest",
+      patch: (base) => ({
+        consumerRuntimeIdentity: { ...base.producerRuntimeIdentity, nodeToolHostDigest: sha("e") },
+      }),
+      substr: "consumer runtime identity mismatches",
+    },
+    {
+      label: "invalid consumer execution identity failing stage identity validation",
+      patch: (base) => ({
+        consumerExecutionIdentity: {
+          ...base.producerExecutionIdentity,
+          hostCharacteristics: { ...base.producerExecutionIdentity.hostCharacteristics, libc: undefined },
+        },
+      }),
+      substr: "libc",
+    },
+    {
+      label: "mismatched consumer execution hostCharacteristics kernel",
+      patch: (base) => ({
+        consumerExecutionIdentity: {
+          ...base.producerExecutionIdentity,
+          hostCharacteristics: { ...base.producerExecutionIdentity.hostCharacteristics, kernel: "6.9.0" },
+        },
+      }),
+      substr: "consumer execution identity mismatches",
+    },
+    {
       label: "mismatched consumer runtime engine",
       patch: (base) => ({
         consumerRuntimeIdentity: { ...base.producerRuntimeIdentity, engine: "node" as const },
@@ -894,7 +1543,16 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
     {
       label: "mismatched consumer runtime launchForm",
       patch: (base) => ({
-        consumerRuntimeIdentity: { ...base.producerRuntimeIdentity, launchForm: "compiled" as const },
+        consumerRuntimeIdentity: {
+          ...base.producerRuntimeIdentity,
+          launchForm: "compiled" as const,
+          compiledIdentity: {
+            denortDigest: sha("1"),
+            compilerDigest: sha("2"),
+            buildInputsDigest: sha("3"),
+            artifactDigest: sha("4"),
+          },
+        },
       }),
       substr: "consumer runtime identity mismatches",
     },
@@ -934,7 +1592,7 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
       substr: "unsafe segments",
     },
   ])("blocks signing and upload on $label", async ({ patch, substr }) => {
-    const keys = makeKeyPair();
+    const keys = makeEd25519Keys();
     const base = makeValidPublishParams(keys);
     const calls: string[] = [];
     const outcome = await publishRemoteCacheEntry({
@@ -984,15 +1642,15 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
       expectedReason: "remote cache signing key does not match configured publicKey",
     },
   ])("returns credential-missing on $label", async ({ patch, expectedReason }) => {
-    const keysA = makeKeyPair();
-    const keysB = makeKeyPair();
+    const keysA = makeEd25519Keys();
+    const keysB = makeEd25519Keys();
     const base = makeValidPublishParams(keysA);
     const out = await publishRemoteCacheEntry({ ...base, ...patch(base, keysB.privateKeyPem) });
     expect(out).toEqual({ ok: false, kind: "credential-missing", reason: expectedReason });
   });
 
   test("returns transport-error on network error during remote cache PUT", async () => {
-    const keys = makeKeyPair();
+    const keys = makeEd25519Keys();
     const base = makeValidPublishParams(keys);
     const netErr = await publishRemoteCacheEntry({
       ...base,
@@ -1007,17 +1665,20 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
     });
   });
 
-  test.each([199, 300, 500])("returns transport-error when PUT receives non-2xx HTTP status %i", async (status) => {
-    const keys = makeKeyPair();
-    const base = makeValidPublishParams(keys);
-    const res = await publishRemoteCacheEntry({
-      ...base,
-      fetchFn: async () => ({ status, headers: new Headers(), text: async () => "err" }),
-    });
-    expect(res).toEqual({
-      ok: false,
-      kind: "transport-error",
-      reason: `remote cache PUT failed with HTTP ${status}`,
-    });
-  });
+  test.each([199, 300, 302, 500])(
+    "returns transport-error when PUT receives non-2xx HTTP status %i",
+    async (status) => {
+      const keys = makeEd25519Keys();
+      const base = makeValidPublishParams(keys);
+      const res = await publishRemoteCacheEntry({
+        ...base,
+        fetchFn: async () => ({ status, headers: new Headers(), text: async () => "err" }),
+      });
+      expect(res).toEqual({
+        ok: false,
+        kind: "transport-error",
+        reason: `remote cache PUT failed with HTTP ${status}`,
+      });
+    },
+  );
 });

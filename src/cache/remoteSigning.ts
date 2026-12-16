@@ -60,6 +60,9 @@ export function parseEd25519PublicKey(
       const der = bytes.length === 32 ? Buffer.concat([ED25519_SPKI_PREFIX, bytes]) : bytes;
       keyObj = createPublicKey({ key: der, format: "der", type: "spki" });
     } else {
+      if (!trimmed.startsWith("-----BEGIN PUBLIC KEY-----")) {
+        return { ok: false, reason: "remote cache public key must be a PEM public key or ed25519 value" };
+      }
       keyObj = createPublicKey(trimmed);
     }
   } catch {
@@ -115,10 +118,10 @@ export function validateRemoteWriteProvenance(raw: unknown): string | undefined 
   const obj = asObject(raw);
   if (!obj) return "remote cache provenance must be an object";
   if (!nonEmptyText(obj.repo)) return "remote cache provenance missing repo";
-  if (!nonEmptyText(obj.ref) || !(obj.ref as string).startsWith("refs/heads/")) {
-    return "remote cache provenance ref must be a branch ref";
-  }
   if (!nonEmptyText(obj.branch)) return "remote cache provenance missing branch";
+  if (obj.ref !== `refs/heads/${obj.branch as string}`) {
+    return "remote cache provenance ref must match branch";
+  }
   if (obj.eventName !== "push" && obj.eventName !== "schedule") {
     return "remote cache provenance eventName must be push or schedule";
   }
@@ -228,8 +231,12 @@ export function verifyRemoteCacheEnvelope(
     entry: entry as unknown as GateCacheEntry,
     provenance: obj.provenance as RemoteWriteProvenance,
   };
-  const payload = envelopeSigningPayload(unsigned);
-  const valid = verify(null, Buffer.from(payload, "utf8"), pub.key, sigBytes);
-  if (!valid) return { ok: false, reason: "remote cache envelope signature verification failed" };
+  try {
+    const payload = envelopeSigningPayload(unsigned);
+    const valid = verify(null, Buffer.from(payload, "utf8"), pub.key, sigBytes);
+    if (!valid) return { ok: false, reason: "remote cache envelope signature verification failed" };
+  } catch {
+    return { ok: false, reason: "remote cache envelope signature verification failed" };
+  }
   return { ok: true, envelope: { ...unsigned, signature } };
 }

@@ -7,6 +7,7 @@ import { inspectRemoteCacheDoctor } from "../src/cache/remoteDoctor.ts";
 import { run } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import type { Http } from "../src/identity.ts";
+import { makeEd25519Keys } from "./support/gateCacheFixtures.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -34,14 +35,6 @@ const EXPECTED_PERMISSIONS = {
 
 function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
-}
-
-function makeEd25519Keys() {
-  const pair = generateKeyPairSync("ed25519");
-  return {
-    publicKeyPem: pair.publicKey.export({ type: "spki", format: "pem" }).toString(),
-    privateKeyPem: pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
-  };
 }
 
 function makeDoctorRepo(patchConfig: (cfg: Record<string, unknown>) => void) {
@@ -203,10 +196,26 @@ describe("Remote cache doctor mode evaluation", () => {
       expected: { mode: "off", configured: true, detail: "remote cache url must use https" },
     },
     {
+      label: "unsafe traversal bucketPrefix",
+      config: (pub: string) => ({ url: "https://r2.example.test/bucket", bucketPrefix: "../escape", publicKey: pub }),
+      env: () => ({ SUPERMAN_REMOTE_CACHE_PUBLIC_READ: "1" }),
+      expected: { mode: "off", configured: true, detail: "remote cache bucketPrefix contains unsafe segments" },
+    },
+    {
+      label: "blank bucketPrefix",
+      config: (pub: string) => ({ url: "https://r2.example.test/bucket", bucketPrefix: "   ", publicKey: pub }),
+      env: () => ({ SUPERMAN_REMOTE_CACHE_PUBLIC_READ: "1" }),
+      expected: { mode: "off", configured: true, detail: "remote cache bucketPrefix is missing" },
+    },
+    {
       label: "malformed publicKey",
       config: () => ({ url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: "not-a-key" }),
       env: () => ({}),
-      expected: { mode: "off", configured: true, detail: "remote cache public key is not a valid Ed25519 public key" },
+      expected: {
+        mode: "off",
+        configured: true,
+        detail: "remote cache public key must be a PEM public key or ed25519 value",
+      },
     },
     {
       label: "null publicKey with valid url",
@@ -225,6 +234,7 @@ describe("Remote cache doctor mode evaluation", () => {
       config: (pub: string) => ({ url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: pub }),
       env: (priv: string) => ({
         GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_REF: "refs/heads/main",
         SUPERMAN_JOB_ROLE: "cache-writer",
         SUPERMAN_REMOTE_CACHE_WRITE_ACCESS_KEY_ID: "PLANTED_WRITE",
         SUPERMAN_REMOTE_CACHE_WRITE_SECRET_ACCESS_KEY: "PLANTED_SECRET",
@@ -241,9 +251,27 @@ describe("Remote cache doctor mode evaluation", () => {
       config: (pub: string) => ({ url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: pub }),
       env: (priv: string) => ({
         GITHUB_EVENT_NAME: "push",
+        GITHUB_REF: "refs/heads/main",
         SUPERMAN_JOB_ROLE: "build",
         SUPERMAN_REMOTE_CACHE_WRITE_ACCESS_KEY_ID: "PLANTED_WRITE",
         SUPERMAN_REMOTE_CACHE_WRITE_SECRET_ACCESS_KEY: "PLANTED_SECRET",
+        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: priv,
+      }),
+      expected: {
+        mode: "off",
+        configured: true,
+        detail: "private remote cache credentials missing; skipping remote tier",
+      },
+    },
+    {
+      label: "writer role on non-base branch GITHUB_REF without read creds",
+      config: (pub: string) => ({ url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: pub }),
+      env: (priv: string) => ({
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_REF: "refs/heads/ticket/demo-01",
+        SUPERMAN_JOB_ROLE: "cache-writer",
+        SUPERMAN_REMOTE_CACHE_WRITE_ACCESS_KEY_ID: "WRITE_KEY",
+        SUPERMAN_REMOTE_CACHE_WRITE_SECRET_ACCESS_KEY: "WRITE_SECRET",
         SUPERMAN_REMOTE_CACHE_SIGNING_KEY: priv,
       }),
       expected: {
@@ -257,6 +285,7 @@ describe("Remote cache doctor mode evaluation", () => {
       config: (pub: string) => ({ url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: pub }),
       env: () => ({
         GITHUB_EVENT_NAME: "push",
+        GITHUB_REF: "refs/heads/main",
         SUPERMAN_JOB_ROLE: "cache-writer",
         SUPERMAN_REMOTE_CACHE_WRITE_ACCESS_KEY_ID: "WRITE_ONLY",
         SUPERMAN_REMOTE_CACHE_WRITE_SECRET_ACCESS_KEY: "WRITE_SECRET",
@@ -272,6 +301,7 @@ describe("Remote cache doctor mode evaluation", () => {
       config: (pub: string) => ({ url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: pub }),
       env: (priv: string) => ({
         GITHUB_EVENT_NAME: "push",
+        GITHUB_REF: "refs/heads/main",
         SUPERMAN_JOB_ROLE: "cache-writer",
         SUPERMAN_REMOTE_CACHE_SIGNING_KEY: priv,
       }),
@@ -286,68 +316,91 @@ describe("Remote cache doctor mode evaluation", () => {
     expect(inspectRemoteCacheDoctor(config(keys.publicKeyPem), env(keys.privateKeyPem))).toEqual(expected);
   });
 
-  test("reports read-only for public read mode, authenticated read credentials, source-execution runs, and mismatched writer keys", () => {
-    const keys = makeEd25519Keys();
-    const otherKeys = makeEd25519Keys();
-    const cfg = { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem };
-
-    expect(inspectRemoteCacheDoctor(cfg, { SUPERMAN_REMOTE_CACHE_PUBLIC_READ: "1" })).toEqual({
-      mode: "read-only",
-      configured: true,
-      detail: "public read-only remote cache enabled",
-    });
-    expect(
-      inspectRemoteCacheDoctor(cfg, {
+  test.each([
+    {
+      label: "public read mode",
+      env: () => ({ SUPERMAN_REMOTE_CACHE_PUBLIC_READ: "1" }),
+      expected: { mode: "read-only", configured: true, detail: "public read-only remote cache enabled" },
+    },
+    {
+      label: "authenticated read credentials",
+      env: () => ({
         SUPERMAN_REMOTE_CACHE_READ_ACCESS_KEY_ID: "READ_KEY",
         SUPERMAN_REMOTE_CACHE_READ_SECRET_ACCESS_KEY: "READ_SECRET",
       }),
-    ).toEqual({
-      mode: "read-only",
-      configured: true,
-      detail: "authenticated read-only remote cache enabled",
-    });
-    expect(
-      inspectRemoteCacheDoctor(cfg, {
+      expected: { mode: "read-only", configured: true, detail: "authenticated read-only remote cache enabled" },
+    },
+    {
+      label: "SUPERMAN_SOURCE_EXECUTION=1 writer fallback",
+      env: (priv: string) => ({
         GITHUB_EVENT_NAME: "push",
+        GITHUB_REF: "refs/heads/main",
         SUPERMAN_JOB_ROLE: "cache-writer",
         SUPERMAN_SOURCE_EXECUTION: "1",
         SUPERMAN_REMOTE_CACHE_WRITE_ACCESS_KEY_ID: "WRITE_KEY",
         SUPERMAN_REMOTE_CACHE_WRITE_SECRET_ACCESS_KEY: "WRITE_SECRET",
-        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: keys.privateKeyPem,
+        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: priv,
         SUPERMAN_REMOTE_CACHE_PUBLIC_READ: "true",
-      }).mode,
-    ).toBe("read-only");
-    expect(
-      inspectRemoteCacheDoctor(cfg, {
+      }),
+      expected: { mode: "read-only", configured: true, detail: "public read-only remote cache enabled" },
+    },
+    {
+      label: "SUPERMAN_SOURCE_EXECUTION=true writer fallback",
+      env: (priv: string) => ({
         GITHUB_EVENT_NAME: "push",
+        GITHUB_REF: "refs/heads/main",
         SUPERMAN_JOB_ROLE: "cache-writer",
         SUPERMAN_SOURCE_EXECUTION: "true",
         SUPERMAN_REMOTE_CACHE_WRITE_ACCESS_KEY_ID: "WRITE_KEY",
         SUPERMAN_REMOTE_CACHE_WRITE_SECRET_ACCESS_KEY: "WRITE_SECRET",
-        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: keys.privateKeyPem,
+        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: priv,
         SUPERMAN_REMOTE_CACHE_PUBLIC_READ: "1",
-      }).mode,
-    ).toBe("read-only");
-    expect(
-      inspectRemoteCacheDoctor(cfg, {
+      }),
+      expected: { mode: "read-only", configured: true, detail: "public read-only remote cache enabled" },
+    },
+    {
+      label: "mismatched signing key writer fallback",
+      env: (_priv: string, otherPriv: string) => ({
         GITHUB_EVENT_NAME: "push",
+        GITHUB_REF: "refs/heads/main",
         SUPERMAN_JOB_ROLE: "cache-writer",
         SUPERMAN_REMOTE_CACHE_WRITE_ACCESS_KEY_ID: "WRITE_KEY",
         SUPERMAN_REMOTE_CACHE_WRITE_SECRET_ACCESS_KEY: "WRITE_SECRET",
-        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: otherKeys.privateKeyPem,
+        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: otherPriv,
         SUPERMAN_REMOTE_CACHE_PUBLIC_READ: "1",
-      }).mode,
-    ).toBe("read-only");
+      }),
+      expected: { mode: "read-only", configured: true, detail: "public read-only remote cache enabled" },
+    },
+    {
+      label: "non-base branch ref writer fallback",
+      env: (priv: string) => ({
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_REF: "refs/heads/feature",
+        SUPERMAN_JOB_ROLE: "cache-writer",
+        SUPERMAN_REMOTE_CACHE_WRITE_ACCESS_KEY_ID: "WRITE_KEY",
+        SUPERMAN_REMOTE_CACHE_WRITE_SECRET_ACCESS_KEY: "WRITE_SECRET",
+        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: priv,
+        SUPERMAN_REMOTE_CACHE_READ_ACCESS_KEY_ID: "READ_KEY",
+        SUPERMAN_REMOTE_CACHE_READ_SECRET_ACCESS_KEY: "READ_SECRET",
+      }),
+      expected: { mode: "read-only", configured: true, detail: "authenticated read-only remote cache enabled" },
+    },
+  ])("reports read-only for $label", ({ env, expected }) => {
+    const keys = makeEd25519Keys();
+    const otherKeys = makeEd25519Keys();
+    const cfg = { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem };
+    expect(inspectRemoteCacheDoctor(cfg, env(keys.privateKeyPem, otherKeys.privateKeyPem))).toEqual(expected);
   });
 
   test.each(["push", "schedule"] as const)(
-    "reports read-write for verified cache-writer role on %s with write credentials and matching signing key",
+    "reports read-write for verified cache-writer role on %s with matching base branch ref, write credentials, and signing key",
     (eventName) => {
       const keys = makeEd25519Keys();
       const cfg = { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem };
       expect(
         inspectRemoteCacheDoctor(cfg, {
           GITHUB_EVENT_NAME: eventName,
+          GITHUB_REF: "refs/heads/main",
           SUPERMAN_JOB_ROLE: "cache-writer",
           SUPERMAN_REMOTE_CACHE_WRITE_ACCESS_KEY_ID: "WRITE_KEY",
           SUPERMAN_REMOTE_CACHE_WRITE_SECRET_ACCESS_KEY: "WRITE_SECRET",
@@ -360,43 +413,56 @@ describe("Remote cache doctor mode evaluation", () => {
       });
     },
   );
+
+  test("honors an explicit non-default baseBranch when authorizing read-write mode", () => {
+    const keys = makeEd25519Keys();
+    const cfg = { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem };
+    const env = {
+      GITHUB_EVENT_NAME: "push",
+      GITHUB_REF: "refs/heads/trunk",
+      SUPERMAN_JOB_ROLE: "cache-writer",
+      SUPERMAN_REMOTE_CACHE_WRITE_ACCESS_KEY_ID: "WRITE_KEY",
+      SUPERMAN_REMOTE_CACHE_WRITE_SECRET_ACCESS_KEY: "WRITE_SECRET",
+      SUPERMAN_REMOTE_CACHE_SIGNING_KEY: keys.privateKeyPem,
+    };
+    expect(inspectRemoteCacheDoctor(cfg, env, "trunk").mode).toBe("read-write");
+    expect(inspectRemoteCacheDoctor(cfg, env, "main").mode).toBe("off");
+  });
 });
 
 describe("doctor CLI remote cache reporting", () => {
-  test("records remote-cache pass as off when affected or cache sections are absent from config", async () => {
-    const noAffected = makeDoctorRepo((cfg) => {
-      delete cfg.affected;
-    });
-    const res1 = await run(["doctor"], {
-      cwd: noAffected.root,
-      host: makeFakeDoctorHost(noAffected.denoBin),
-      env: noAffected.baseEnv,
+  test.each([
+    {
+      label: "affected section is absent",
+      patch: (cfg: Record<string, unknown>) => {
+        delete cfg.affected;
+      },
+    },
+    {
+      label: "affected.cache section is absent",
+      patch: (cfg: Record<string, unknown>) => {
+        delete (cfg.affected as Record<string, unknown>).cache;
+      },
+    },
+  ])("records remote-cache pass as off when $label from config", async ({ patch }) => {
+    const repo = makeDoctorRepo(patch);
+    const res = await run(["doctor"], {
+      cwd: repo.root,
+      host: makeFakeDoctorHost(repo.denoBin),
+      env: repo.baseEnv,
       http: fakeDoctorHttp,
       now: () => NOW,
     });
-    expect(res1.code).toBe(0);
-    expect(res1.stdout).toBe("doctor: ok\n");
-    const rec1 = JSON.parse(readFileSync(res1.receipt as string, "utf8")) as {
+    expect(res.code).toBe(0);
+    expect(res.stdout).toBe("doctor: ok\n");
+    const rec = JSON.parse(readFileSync(res.receipt as string, "utf8")) as {
       tools: { remoteCache?: string };
       results: { gate: string; status: string; reason?: string }[];
     };
-    expect(rec1.tools.remoteCache).toBe("off");
-    expect(rec1.results).toContainEqual(
+    expect(rec.tools.remoteCache).toBe("off");
+    expect(rec.results).toContainEqual(
       expect.objectContaining({ gate: "remote-cache", status: "pass", reason: "remote cache tier: off" }),
     );
-
-    const noCache = makeDoctorRepo((cfg) => {
-      delete (cfg.affected as Record<string, unknown>).cache;
-    });
-    const res2 = await run(["doctor"], {
-      cwd: noCache.root,
-      host: makeFakeDoctorHost(noCache.denoBin),
-      env: noCache.baseEnv,
-      http: fakeDoctorHttp,
-      now: () => NOW,
-    });
-    expect(res2.code).toBe(0);
-    expect(JSON.parse(readFileSync(res2.receipt as string, "utf8")).tools.remoteCache).toBe("off");
   });
 
   test("reports configured private remote cache without read credentials as unarmed off", async () => {
@@ -460,9 +526,10 @@ describe("doctor CLI remote cache reporting", () => {
     );
   });
 
-  test("reports verified cache-writer role as read-write without leaking write or signing credentials", async () => {
+  test("reports verified cache-writer role as read-write for configured forge.baseBranch without leaking secrets", async () => {
     const keys = makeEd25519Keys();
     const repo = makeDoctorRepo((cfg) => {
+      (cfg.forge as Record<string, unknown>).baseBranch = "trunk";
       ((cfg.affected as Record<string, unknown>).cache as Record<string, unknown>).remote = {
         url: "https://r2.example.test/bucket",
         bucketPrefix: "superman",
@@ -475,6 +542,7 @@ describe("doctor CLI remote cache reporting", () => {
       env: {
         ...repo.baseEnv,
         GITHUB_EVENT_NAME: "push",
+        GITHUB_REF: "refs/heads/trunk",
         SUPERMAN_JOB_ROLE: "cache-writer",
         SUPERMAN_REMOTE_CACHE_WRITE_ACCESS_KEY_ID: "WRITE_KEY_VAL",
         SUPERMAN_REMOTE_CACHE_WRITE_SECRET_ACCESS_KEY: "WRITE_SECRET_DO_NOT_LEAK",

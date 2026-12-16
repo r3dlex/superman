@@ -468,7 +468,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
     }
   }
 
-  const remoteCache = inspectRemoteCacheDoctor(typed.affected?.cache?.remote, env);
+  const remoteCache = inspectRemoteCacheDoctor(typed.affected?.cache?.remote, env, typed.forge.baseBranch);
   tools.remoteCache = remoteCache.mode;
   if (remoteCache.mode === "read-only" || remoteCache.mode === "read-write") {
     diagnostics.push(`doctor: remote cache tier: ${remoteCache.mode}`);

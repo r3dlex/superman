@@ -1,10 +1,12 @@
 import type { SafetyLedgerSummary } from "../affected/types.ts";
+import { canonicalJson } from "../canonicalJson.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import { evaluateRemotePublishPermission } from "./eligibility.ts";
 import { isHexSha, isSha256Digest, validateStageIdentities } from "./key.ts";
 import { loadSigningPrivateKeyFromEnv, type RemoteWriteProvenance, signRemoteCacheEnvelope } from "./remoteSigning.ts";
 import {
   buildRemoteObjectLocation,
+  cancelResponseBody,
   defaultRemoteFetch,
   fetchWithTimeout,
   type RemoteCacheConfig,
@@ -40,6 +42,7 @@ export type ExpectedProducerRun = {
 export type ApprovedExecutionProfile = {
   profileId: string;
   profilePolicyHash: string;
+  profileHash?: string;
   platform: string;
   environmentKind: "existing-native" | "existing-image";
   imageDigest?: string;
@@ -143,19 +146,95 @@ function validateWriterBoundary(
   return undefined;
 }
 
+function normalizeSha256Digest(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const normalized = raw.startsWith("sha256-") ? raw : `sha256-${raw}`;
+  return isSha256Digest(normalized) ? normalized : undefined;
+}
+
+function isFreshPassingResultForEntry(obj: Record<string, unknown>, entry: GateCacheEntry): boolean {
+  if (obj.status !== "pass" || obj.cached !== undefined) return false;
+  const cacheAttempt = asObject(asObject(obj.evidence)?.cacheAttempt);
+  if (cacheAttempt) {
+    if (cacheAttempt.hit === true) return false;
+    if (cacheAttempt.key !== undefined && cacheAttempt.key !== entry.key) return false;
+  }
+  return true;
+}
+
+function isAggregateFreshG2Pass(obj: Record<string, unknown>): boolean {
+  if (obj.status !== "pass" || obj.cached !== undefined) return false;
+  const cacheAttempt = asObject(asObject(obj.evidence)?.cacheAttempt);
+  return cacheAttempt?.hit !== true;
+}
+
 function receiptContainsFreshPassingResult(receipt: Record<string, unknown>, entry: GateCacheEntry): boolean {
   if (!Array.isArray(receipt.results)) return false;
   const objects = receipt.results.map(asObject).filter((item): item is Record<string, unknown> => item !== undefined);
-  const hasFreshG2 = objects.some((obj) => obj.gate === "G2" && obj.status === "pass" && obj.cached === undefined);
   const exactMatches = objects.filter((obj) => obj.gate === entry.gate && obj.target === entry.target);
-  if (exactMatches.length > 0) {
-    const exactFreshPass = exactMatches.every((obj) => obj.status === "pass" && obj.cached === undefined);
-    return entry.gate.startsWith("G2-") ? hasFreshG2 && exactFreshPass : exactFreshPass;
+  if (exactMatches.some((obj) => !isFreshPassingResultForEntry(obj, entry))) return false;
+  if (entry.gate.startsWith("G2-")) {
+    const g2Entries = objects.filter((obj) => obj.gate === "G2");
+    if (g2Entries.length === 0 || !g2Entries.every(isAggregateFreshG2Pass)) return false;
+    if (exactMatches.length > 0) return true;
+    if (objects.some((obj) => typeof obj.gate === "string" && obj.gate.startsWith("G2-"))) return false;
+    return entry.target === (entry.gate === "G2-test" ? "repo:test" : "repo:typecheck");
   }
-  if (entry.gate.startsWith("G2-")) return hasFreshG2;
-  return objects.some(
-    (obj) => obj.gate === entry.gate && obj.target === undefined && obj.status === "pass" && obj.cached === undefined,
-  );
+  const untargetedMatches = objects.filter((obj) => obj.gate === entry.gate && obj.target === undefined);
+  if (untargetedMatches.some((obj) => !isFreshPassingResultForEntry(obj, entry))) return false;
+  return exactMatches.length > 0 || untargetedMatches.length > 0;
+}
+
+function validateReceiptIdentities(
+  params: PublishRemoteCacheParams,
+  matchedProfile: ApprovedExecutionProfile,
+): string | undefined {
+  const { producerReceipt, expectedRun, producerExecutionIdentity, producerRuntimeIdentity } = params;
+  const receiptExec = asObject(producerReceipt.executionIdentity);
+  if (!receiptExec) return "producer receipt missing executionIdentity";
+  const receiptRunId =
+    typeof receiptExec.runId === "string" || typeof receiptExec.runId === "number"
+      ? String(receiptExec.runId)
+      : undefined;
+  if (
+    receiptRunId !== expectedRun.runId ||
+    receiptExec.attempt !== expectedRun.attempt ||
+    receiptExec.ref !== expectedRun.ref ||
+    receiptExec.eventName !== expectedRun.eventName ||
+    receiptExec.platform !== producerExecutionIdentity.platform
+  ) {
+    return "producer receipt executionIdentity mismatches expected run or execution profile";
+  }
+  if (receiptExec.profileId !== undefined && receiptExec.profileId !== matchedProfile.profileId) {
+    return "producer receipt executionIdentity profileId mismatches approved profile";
+  }
+  if (receiptExec.profileHash !== undefined) {
+    const expectedHash =
+      matchedProfile.profileHash !== undefined
+        ? normalizeSha256Digest(matchedProfile.profileHash)
+        : producerExecutionIdentity.profilePolicyHash;
+    if (!expectedHash || normalizeSha256Digest(receiptExec.profileHash) !== expectedHash) {
+      return "producer receipt executionIdentity profileHash mismatches approved profile";
+    }
+  } else if (matchedProfile.profileHash !== undefined) {
+    return "producer receipt executionIdentity missing profileHash";
+  }
+  if (producerReceipt.runtimeIdentity !== undefined) {
+    const receiptRt = asObject(producerReceipt.runtimeIdentity);
+    if (!receiptRt) return "producer receipt runtimeIdentity must be an object";
+    const rtEngine = receiptRt.host ?? receiptRt.engine;
+    const rtForm = receiptRt.form ?? receiptRt.launchForm;
+    const rtExec = receiptRt.executableSha256 ?? receiptRt.hostExecutableDigest;
+    if (
+      (rtEngine !== undefined && rtEngine !== producerRuntimeIdentity.engine) ||
+      (receiptRt.version !== undefined && receiptRt.version !== producerRuntimeIdentity.version) ||
+      (rtForm !== undefined && rtForm !== producerRuntimeIdentity.launchForm) ||
+      (rtExec !== undefined && normalizeSha256Digest(rtExec) !== producerRuntimeIdentity.hostExecutableDigest)
+    ) {
+      return "producer receipt runtimeIdentity mismatches producer runtime identity";
+    }
+  }
+  return undefined;
 }
 
 function validateProducerProvenance(
@@ -194,6 +273,9 @@ function validateProducerProvenance(
   if (!isHexSha(expectedRun.commitSha)) {
     return { ok: false, reason: "expected producer commitSha is invalid" };
   }
+  if (expectedRun.eventName !== params.writerContext.eventName) {
+    return { ok: false, reason: "expected producer eventName mismatches writerContext.eventName" };
+  }
   const expectedRef = `refs/heads/${expectedRun.baseBranch}`;
   if (expectedRun.ref !== expectedRef) {
     return { ok: false, reason: `producer ref ${expectedRun.ref} does not match ${expectedRef}` };
@@ -214,10 +296,14 @@ function validateProducerProvenance(
   ) {
     return { ok: false, reason: "cache entry provenance does not match expected producing run" };
   }
+  const expectedReceiptKind = expectedRun.eventName === "schedule" ? "gate.nightly" : "gate.ci";
   if (
     producerReceipt.schema !== "superman.receipt/1" ||
-    (producerReceipt.kind !== "gate.ci" && producerReceipt.kind !== "gate.nightly") ||
+    producerReceipt.kind !== expectedReceiptKind ||
     producerReceipt.repo !== expectedRun.repo ||
+    producerReceipt.branch !== expectedRun.baseBranch ||
+    producerReceipt.prKind !== undefined ||
+    producerReceipt.testedMergeSha !== undefined ||
     producerReceipt.headSha !== expectedRun.commitSha ||
     producerReceipt.evaluatedSha !== expectedRun.commitSha ||
     producerReceipt.verdict !== "pass"
@@ -263,22 +349,23 @@ function validateProducerProvenance(
     return { ok: false, reason: "producer execution profile is not in the approved profile set" };
   }
 
+  const receiptIdentityErr = validateReceiptIdentities(params, matchedProfile);
+  if (receiptIdentityErr) return { ok: false, reason: receiptIdentityErr };
+
   if (consumerRuntimeIdentity) {
-    if (
-      consumerRuntimeIdentity.engine !== producerRuntimeIdentity.engine ||
-      consumerRuntimeIdentity.version !== producerRuntimeIdentity.version ||
-      consumerRuntimeIdentity.launchForm !== producerRuntimeIdentity.launchForm ||
-      consumerRuntimeIdentity.hostExecutableDigest !== producerRuntimeIdentity.hostExecutableDigest
-    ) {
+    if (consumerRuntimeIdentity.profileApproved !== true) {
+      return { ok: false, reason: "consumer runtime identity lacks explicit profile approval" };
+    }
+    const consumerRtErr = validateStageIdentities(producerExecutionIdentity, consumerRuntimeIdentity);
+    if (consumerRtErr) return { ok: false, reason: consumerRtErr };
+    if (canonicalJson(consumerRuntimeIdentity) !== canonicalJson(producerRuntimeIdentity)) {
       return { ok: false, reason: "consumer runtime identity mismatches producer runtime identity" };
     }
   }
   if (consumerExecutionIdentity) {
-    if (
-      consumerExecutionIdentity.platform !== producerExecutionIdentity.platform ||
-      consumerExecutionIdentity.profilePolicyHash !== producerExecutionIdentity.profilePolicyHash ||
-      consumerExecutionIdentity.imageIdentity?.digest !== producerExecutionIdentity.imageIdentity?.digest
-    ) {
+    const consumerExecErr = validateStageIdentities(consumerExecutionIdentity, producerRuntimeIdentity);
+    if (consumerExecErr) return { ok: false, reason: consumerExecErr };
+    if (canonicalJson(consumerExecutionIdentity) !== canonicalJson(producerExecutionIdentity)) {
       return { ok: false, reason: "consumer execution identity mismatches producer execution identity" };
     }
   }
@@ -395,6 +482,7 @@ export async function publishRemoteCacheEntry(params: PublishRemoteCacheParams):
     timeoutMs,
   );
   if (!response.ok) return { ok: false, kind: "transport-error", reason: response.reason };
+  await cancelResponseBody(response.response);
   if (response.response.status < 200 || response.response.status >= 300) {
     return {
       ok: false,

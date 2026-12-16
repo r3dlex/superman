@@ -14,14 +14,14 @@ import {
   verifyRemoteCacheEnvelope,
 } from "../src/cache/remoteSigning.ts";
 import type { GateCacheEntry } from "../src/cache/types.ts";
-import { sha } from "./support/gateCacheFixtures.ts";
+import { makeEd25519Keys, sha } from "./support/gateCacheFixtures.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function makeEd25519Keys() {
+function makeEd25519KeyFormats() {
   const pair = generateKeyPairSync("ed25519");
   const publicKeyPem = pair.publicKey.export({ type: "spki", format: "pem" }).toString();
   const privateKeyPem = pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
@@ -80,7 +80,7 @@ function makeEntry(): GateCacheEntry {
 
 describe("Ed25519 remote cache key parsing and signing", () => {
   test("parses SPKI PEM, padded raw 32-byte ed25519:, and DER ed25519: public keys to the same keyId", () => {
-    const keys = makeEd25519Keys();
+    const keys = makeEd25519KeyFormats();
     const pem = parseEd25519PublicKey(keys.publicKeyPem);
     const raw = parseEd25519PublicKey(keys.compactRaw);
     const padded = parseEd25519PublicKey(keys.compactRawPadded);
@@ -102,6 +102,7 @@ describe("Ed25519 remote cache key parsing and signing", () => {
     { label: "empty string", raw: "   ", substr: "missing" },
     { label: "invalid compact base64", raw: "ed25519:not*valid!", substr: "invalid ed25519 encoding" },
     { label: "empty compact payload", raw: "ed25519:   ", substr: "invalid ed25519 encoding" },
+    { label: "non-PEM plain text", raw: "not-a-key", substr: "must be a PEM public key or ed25519 value" },
     {
       label: "corrupt PEM",
       raw: "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----",
@@ -113,29 +114,44 @@ describe("Ed25519 remote cache key parsing and signing", () => {
     if (!res.ok) expect(res.reason).toContain(substr);
   });
 
-  test("rejects RSA public and private keys where Ed25519 keys are required", () => {
+  test("parseEd25519PublicKey refuses a private key PEM rather than deriving a public key", () => {
+    const keys = makeEd25519Keys();
+    expect(parseEd25519PublicKey(keys.privateKeyPem)).toEqual({
+      ok: false,
+      reason: "remote cache public key must be a PEM public key or ed25519 value",
+    });
+  });
+
+  test("parseEd25519PublicKey rejects an RSA public key", () => {
     const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
     const pubRes = parseEd25519PublicKey(rsa.publicKey.export({ type: "spki", format: "pem" }).toString());
-    const privRes = parseEd25519PrivateKey(rsa.privateKey.export({ type: "pkcs8", format: "pem" }).toString());
     expect(pubRes).toEqual({ ok: false, reason: "remote cache public key must use Ed25519" });
+  });
+
+  test("parseEd25519PrivateKey rejects an RSA private key", () => {
+    const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const privRes = parseEd25519PrivateKey(rsa.privateKey.export({ type: "pkcs8", format: "pem" }).toString());
     expect(privRes).toEqual({ ok: false, reason: "remote cache signing key must use Ed25519" });
   });
 
-  test("rejects blank and malformed private signing keys", () => {
+  test("parseEd25519PrivateKey rejects a blank signing key", () => {
     expect(parseEd25519PrivateKey("  ")).toEqual({ ok: false, reason: "remote cache signing key is missing" });
+  });
+
+  test("parseEd25519PrivateKey rejects a malformed signing key", () => {
     expect(parseEd25519PrivateKey("not-a-key")).toEqual({
       ok: false,
       reason: "remote cache signing key is not a valid Ed25519 private key",
     });
   });
 
-  test("loads inline signing private key PEM from environment", () => {
+  test("loadSigningPrivateKeyFromEnv loads an inline signing private key PEM from environment", () => {
     const keys = makeEd25519Keys();
     const loaded = loadSigningPrivateKeyFromEnv({ SUPERMAN_REMOTE_CACHE_SIGNING_KEY: keys.privateKeyPem });
     expect(loaded.ok).toBe(true);
   });
 
-  test("loads signing private key from a mode-0600 file path", () => {
+  test("loadSigningPrivateKeyFromEnv loads a signing private key from a mode-0600 file path", () => {
     const keys = makeEd25519Keys();
     const dir = mkdtempSync(join(tmpdir(), "superman-rkey-ok-"));
     dirs.push(dir);
@@ -148,24 +164,37 @@ describe("Ed25519 remote cache key parsing and signing", () => {
     if (loaded.ok && inline.ok) expect(loaded.publicKeyId).toBe(inline.publicKeyId);
   });
 
-  test("refuses missing, nonexistent, directory, wide-mode, and unreadable signing key paths", () => {
-    const keys = makeEd25519Keys();
+  test("loadSigningPrivateKeyFromEnv refuses missing signing key environment variables", () => {
     expect(loadSigningPrivateKeyFromEnv({})).toEqual({
       ok: false,
       reason: "remote cache signing key is not configured",
     });
-    const dir = mkdtempSync(join(tmpdir(), "superman-rkey-err-"));
+  });
+
+  test("loadSigningPrivateKeyFromEnv refuses a nonexistent signing key path", () => {
+    const dir = mkdtempSync(join(tmpdir(), "superman-rkey-missing-"));
     dirs.push(dir);
     expect(loadSigningPrivateKeyFromEnv({ SUPERMAN_REMOTE_CACHE_SIGNING_KEY_PATH: join(dir, "missing.pem") })).toEqual({
       ok: false,
       reason: "remote cache signing key file is unreadable",
     });
+  });
+
+  test("loadSigningPrivateKeyFromEnv refuses a directory as a signing key path", () => {
+    const dir = mkdtempSync(join(tmpdir(), "superman-rkey-dir-"));
+    dirs.push(dir);
     const subDir = join(dir, "dir-as-key");
     mkdirSync(subDir);
     expect(loadSigningPrivateKeyFromEnv({ SUPERMAN_REMOTE_CACHE_SIGNING_KEY_PATH: subDir })).toEqual({
       ok: false,
       reason: "remote cache signing key path must be a regular file",
     });
+  });
+
+  test("loadSigningPrivateKeyFromEnv refuses a signing key file with permissions wider than 0600", () => {
+    const keys = makeEd25519Keys();
+    const dir = mkdtempSync(join(tmpdir(), "superman-rkey-mode-"));
+    dirs.push(dir);
     const keyFile = join(dir, "writer.pem");
     writeFileSync(keyFile, keys.privateKeyPem, "utf8");
     chmodSync(keyFile, 0o644);
@@ -173,6 +202,14 @@ describe("Ed25519 remote cache key parsing and signing", () => {
       ok: false,
       reason: "remote cache signing key file mode is wider than 600",
     });
+  });
+
+  test("loadSigningPrivateKeyFromEnv refuses an unreadable mode-0000 signing key file", () => {
+    const keys = makeEd25519Keys();
+    const dir = mkdtempSync(join(tmpdir(), "superman-rkey-unreadable-"));
+    dirs.push(dir);
+    const keyFile = join(dir, "writer.pem");
+    writeFileSync(keyFile, keys.privateKeyPem, "utf8");
     chmodSync(keyFile, 0o000);
     try {
       expect(loadSigningPrivateKeyFromEnv({ SUPERMAN_REMOTE_CACHE_SIGNING_KEY_PATH: keyFile })).toEqual({
@@ -185,7 +222,7 @@ describe("Ed25519 remote cache key parsing and signing", () => {
   });
 
   test("signs and verifies a canonical Ed25519 remote cache envelope round-trip", () => {
-    const keys = makeEd25519Keys();
+    const keys = makeEd25519KeyFormats();
     const priv = parseEd25519PrivateKey(keys.privateKeyPem);
     expect(priv.ok).toBe(true);
     if (!priv.ok) return;
@@ -220,7 +257,7 @@ describe("Ed25519 remote cache key parsing and signing", () => {
     {
       label: "invalid trustedPublicKey",
       patch: () => ({ trustedPublicKey: "bad-key" }),
-      expected: "remote cache public key is not a valid Ed25519 public key",
+      expected: "remote cache public key must be a PEM public key or ed25519 value",
     },
     {
       label: "mismatched private/public keypair",
@@ -249,7 +286,12 @@ describe("Ed25519 remote cache key parsing and signing", () => {
   test.each([
     { label: "non-object", value: null, substr: "must be an object" },
     { label: "blank repo", value: makeProvenance({ repo: " " }), substr: "missing repo" },
-    { label: "non-branch ref", value: makeProvenance({ ref: "refs/pull/1/merge" }), substr: "branch ref" },
+    { label: "non-branch ref", value: makeProvenance({ ref: "refs/pull/1/merge" }), substr: "ref must match branch" },
+    {
+      label: "branch ref mismatching branch field",
+      value: makeProvenance({ ref: "refs/heads/other", branch: "main" }),
+      substr: "ref must match branch",
+    },
     { label: "blank branch", value: makeProvenance({ branch: "" }), substr: "missing branch" },
     {
       label: "invalid eventName",
@@ -304,7 +346,7 @@ describe("Ed25519 remote cache key parsing and signing", () => {
     {
       label: "invalid trusted public key",
       mutate: (valid: Record<string, unknown>) => ({ raw: valid, key: "bad-key" }),
-      expected: "remote cache public key is not a valid Ed25519 public key",
+      expected: "remote cache public key must be a PEM public key or ed25519 value",
     },
     {
       label: "non-object envelope",
@@ -371,6 +413,15 @@ describe("Ed25519 remote cache key parsing and signing", () => {
         raw: { ...valid, schema: REMOTE_CACHE_ENVELOPE_SCHEMA, signature: Buffer.alloc(64, 1).toString("base64") },
         key: pub,
       }),
+      expected: "remote cache envelope signature verification failed",
+    },
+    {
+      label: "circular entry structure throwing during canonical payload hashing",
+      mutate: (valid: Record<string, unknown>, pub: string) => {
+        const circular: Record<string, unknown> = { ...(valid.entry as Record<string, unknown>) };
+        circular.self = circular;
+        return { raw: { ...valid, entry: circular }, key: pub };
+      },
       expected: "remote cache envelope signature verification failed",
     },
   ])("verifyRemoteCacheEnvelope rejects $label", ({ mutate, expected }) => {

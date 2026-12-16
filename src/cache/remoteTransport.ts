@@ -28,6 +28,7 @@ export type RemoteFetchInit = {
 export type RemoteFetchResponse = {
   status: number;
   headers: { get(name: string): string | null };
+  body?: ReadableStream<Uint8Array> | null;
   text(): Promise<string>;
 };
 
@@ -52,10 +53,11 @@ const SAFE_PREFIX_SEGMENT = /^[A-Za-z0-9._-]+$/u;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 export const defaultRemoteFetch: RemoteFetch = async (url, init) => {
-  const response = await fetch(url, init);
+  const response = await fetch(url, { ...init, redirect: "error" });
   return {
     status: response.status,
     headers: response.headers,
+    body: response.body,
     text: () => response.text(),
   };
 };
@@ -124,25 +126,34 @@ export function validateRemoteCacheUrl(
   return { ok: true, baseUrl: `${parsed.origin}${cleanPath}` };
 }
 
+export function validateBucketPrefix(
+  bucketPrefix: string | null | undefined,
+): { ok: true; segments: string[] } | { ok: false; reason: string } {
+  const trimmedPrefix = nonEmptyText(bucketPrefix);
+  if (!trimmedPrefix) return { ok: false, reason: "remote cache bucketPrefix is missing" };
+  const segments = trimmedPrefix.replace(/^\/+|\/+$/gu, "").split("/");
+  if (segments.some((seg) => !SAFE_PREFIX_SEGMENT.test(seg) || seg === "." || seg === "..")) {
+    return { ok: false, reason: "remote cache bucketPrefix contains unsafe segments" };
+  }
+  return { ok: true, segments };
+}
+
 export function buildRemoteObjectLocation(params: {
   baseUrl: string;
   bucketPrefix: string;
   repo: string;
   key: string;
 }): { ok: true; objectKey: string; url: string } | { ok: false; reason: string } {
-  const trimmedPrefix = nonEmptyText(params.bucketPrefix);
-  if (!trimmedPrefix) return { ok: false, reason: "remote cache bucketPrefix is missing" };
-  const segments = trimmedPrefix.replace(/^\/+|\/+$/gu, "").split("/");
-  if (segments.some((seg) => !SAFE_PREFIX_SEGMENT.test(seg) || seg === "." || seg === "..")) {
-    return { ok: false, reason: "remote cache bucketPrefix contains unsafe segments" };
-  }
-  if (!SAFE_REPO_PATTERN.test(params.repo)) {
+  const prefixCheck = validateBucketPrefix(params.bucketPrefix);
+  if (!prefixCheck.ok) return prefixCheck;
+  const repoSegments = params.repo.split("/");
+  if (!SAFE_REPO_PATTERN.test(params.repo) || repoSegments.some((seg) => seg === "." || seg === "..")) {
     return { ok: false, reason: "remote cache repo identifier is invalid" };
   }
   if (!isSha256Digest(params.key)) {
     return { ok: false, reason: "remote cache key must be a sha256 digest" };
   }
-  const objectKey = `${segments.join("/")}/v1/${params.repo}/ac/${params.key}.json`;
+  const objectKey = `${prefixCheck.segments.join("/")}/v1/${params.repo}/ac/${params.key}.json`;
   return { ok: true, objectKey, url: `${params.baseUrl}/${objectKey}` };
 }
 
@@ -173,6 +184,8 @@ export function canAttemptRemoteRead(options: {
   }
   const urlCheck = validateRemoteCacheUrl(cfg.url, options.allowInsecureLoopback);
   if (!urlCheck.ok) return { ready: false, reason: urlCheck.reason };
+  const prefixCheck = validateBucketPrefix(cfg.bucketPrefix);
+  if (!prefixCheck.ok) return { ready: false, reason: prefixCheck.reason };
   const pubCheck = parseEd25519PublicKey(cfg.publicKey);
   if (!pubCheck.ok) return { ready: false, reason: pubCheck.reason };
   const publicRead = isPublicRemoteReadEnabled(options.env, options.publicRead);
@@ -181,6 +194,44 @@ export function canAttemptRemoteRead(options: {
     return { ready: false, reason: "private remote cache requires read credentials; skipping remote tier" };
   }
   return { ready: true, baseUrl: urlCheck.baseUrl, publicKey: cfg.publicKey };
+}
+
+export async function cancelResponseBody(response: RemoteFetchResponse): Promise<void> {
+  if (response.body) await response.body.cancel();
+}
+
+async function readBoundedBody(
+  response: RemoteFetchResponse,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
+  if (response.body) {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (let part = await reader.read(); !part.done; part = await reader.read()) {
+        total += part.value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel();
+          return { ok: false, reason: "remote cache entry exceeds maximum size limit" };
+        }
+        chunks.push(part.value);
+      }
+      return { ok: true, text: Buffer.concat(chunks).toString("utf8") };
+    } catch {
+      return { ok: false, reason: "failed reading remote cache response body" };
+    }
+  }
+  let bodyText: string;
+  try {
+    bodyText = await response.text();
+  } catch {
+    return { ok: false, reason: "failed reading remote cache response body" };
+  }
+  if (Buffer.byteLength(bodyText, "utf8") > maxBytes) {
+    return { ok: false, reason: "remote cache entry exceeds maximum size limit" };
+  }
+  return { ok: true, text: bodyText };
 }
 
 export function createRemoteCacheReader(options: RemoteReaderOptions): RemoteCacheLookup {
@@ -213,8 +264,10 @@ export function createRemoteCacheReader(options: RemoteReaderOptions): RemoteCac
     if (!location.ok) return { hit: false, rejectionReason: location.reason };
 
     const readCreds = resolveRemoteReadCredentials(env);
-    const headers: Record<string, string> = readCreds
-      ? signAwsV4Request({
+    let headers: Record<string, string> = {};
+    if (readCreds) {
+      try {
+        headers = signAwsV4Request({
           method: "GET",
           url: location.url,
           region,
@@ -223,32 +276,33 @@ export function createRemoteCacheReader(options: RemoteReaderOptions): RemoteCac
           secretAccessKey: readCreds.secretAccessKey,
           sessionToken: readCreds.sessionToken,
           now: options.now?.(),
-        }).headers
-      : {};
+        }).headers;
+      } catch {
+        return { hit: false, rejectionReason: "failed signing remote cache request" };
+      }
+    }
 
     const fetched = await fetchWithTimeout(fetchFn, location.url, { method: "GET", headers }, timeoutMs);
     if (!fetched.ok) return { hit: false, rejectionReason: fetched.reason };
     const { response } = fetched;
-    if (response.status === 404) return { hit: false };
+    if (response.status === 404) {
+      await cancelResponseBody(response);
+      return { hit: false };
+    }
     if (response.status !== 200) {
+      await cancelResponseBody(response);
       return { hit: false, rejectionReason: `remote cache returned HTTP ${response.status}` };
     }
     const parsedLen = Number(response.headers.get("content-length"));
     if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      await cancelResponseBody(response);
       return { hit: false, rejectionReason: "remote cache entry exceeds maximum size limit" };
     }
-    let bodyText: string;
-    try {
-      bodyText = await response.text();
-    } catch {
-      return { hit: false, rejectionReason: "failed reading remote cache response body" };
-    }
-    if (Buffer.byteLength(bodyText, "utf8") > maxBytes) {
-      return { hit: false, rejectionReason: "remote cache entry exceeds maximum size limit" };
-    }
+    const bodyRead = await readBoundedBody(response, maxBytes);
+    if (!bodyRead.ok) return { hit: false, rejectionReason: bodyRead.reason };
     let parsedJson: unknown;
     try {
-      parsedJson = JSON.parse(bodyText);
+      parsedJson = JSON.parse(bodyRead.text);
     } catch {
       return { hit: false, rejectionReason: "remote cache entry is malformed JSON" };
     }
@@ -258,6 +312,7 @@ export function createRemoteCacheReader(options: RemoteReaderOptions): RemoteCac
     const { envelope } = verified;
     if (
       envelope.provenance.repo !== params.repo ||
+      envelope.provenance.branch !== envelope.entry.producerBranch ||
       envelope.provenance.commitSha !== envelope.entry.producerSha ||
       envelope.provenance.runId !== envelope.entry.producerRunId ||
       envelope.provenance.attempt !== envelope.entry.producerAttempt
