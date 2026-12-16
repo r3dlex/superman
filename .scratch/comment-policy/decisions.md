@@ -1,6 +1,6 @@
 # Comment-policy decisions — to-spec input
 
-**Date:** 2026-12-12, with the `to-tickets` round on 2026-12-13 and a round on 2026-12-14. **Source:** André's request that superman's code carry "as little comments as possible moving forward", then `grill-with-docs` (`grilling` + `domain-modeling`) rounds answered in popups.
+**Date:** 2026-12-12, with the `to-tickets` round on 2026-12-13, a round on 2026-12-14 and a correction on 2026-12-15. **Source:** André's request that superman's code carry "as little comments as possible moving forward", then `grill-with-docs` (`grilling` + `domain-modeling`) rounds answered in popups.
 **Status:** decisions, not implementation. `spec.md` and the tickets carry them; this record keeps the questions and the answers as André chose them.
 
 ## The request
@@ -141,3 +141,7 @@ Ticket 14 was written by following `to-tickets` from its installed file (C20). I
 ## Spec-kind amendment: Rust comment source (2026-12-14)
 
 Ticket 12 verified on rustc 1.100.1 that the compiler's lexer is not usable outside the compiler: `-Z` is nightly-only, `-Zunpretty` has no token or comment mode and reflows the source so line and column no longer identify a comment, and the sysroot and `rust-src` ship no `rustc_lexer` crate. André authorized the spec-kind amendment: Rust's comment source is a recorded script implementing rustc's token rules, guarded on `rustc` on PATH, with output cross-checked against rustc's own comment stream and the recording naming rustc 1.100.1. Story 37 and the comment-source table carry this exception; ticket 12 implements it.
+
+## Correction: ticket 14's exit codes (2026-12-15)
+
+**A correction that is no decision.** PR #117 merged as `18f5aef0` on 2026-12-14 while a review round still held the finding that ticket 14's exit codes contradicted the v0 spec's §5.2, "Every command exits 0 (ok), 1 (gate failed), or 2 (misconfigured or tool error)": ticket 14 exited 1 when a comment source failed. `spec/comment-policy-recording-exit-codes` applies that finding. Ticket 14 now gives its exit codes as a closed list, in the same words as the v0 spec's row for the command, which `spec/superman-v0-comments-record-exit-codes` corrects: 1 when the command refuses to record, 2 when it cannot measure, when a run does both, on a usage error and when a step throws. The sorting and the criterion that the written file passes this repository's `biome ci` are the agent's, listed under *Choices for review* in the spec. Ticket 14's status is `ready-for-agent`, because both of its blockers have merged.
