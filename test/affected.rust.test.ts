@@ -28,7 +28,7 @@ import {
 } from "./fixtures/cargoMetadata.ts";
 import { CARGO_VERSION, CARGO_VERSION_MISSING_TOOLCHAIN } from "./fixtures/cargoVersion.ts";
 import { affectedTestConfig, cleanAffectedEnv, inMemoryDiff } from "./support/affectedEnv.ts";
-import { nodeHost } from "./support/execHost.ts";
+import { nodeHost, responderHost } from "./support/execHost.ts";
 
 const CARGO_GATES = {
   test: ["cargo", "test", "--workspace"],
@@ -2848,5 +2848,391 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     });
 
     expectNarrowedTo(singleRootModel, ["rust:app"]);
+  });
+
+  test("doc unescaping, Unicode hidden lines, split dollar/bracket docs, nested cfg_attr, macro repetitions, and standalone # force full", async () => {
+    const namesInclude = "names include outside an include call this scan can read";
+    const namesIncludeStr = "names include_str outside an include call this scan can read";
+    const docPath = "names a path attribute in documentation that this scan does not read";
+    const metaAttr = "builds an attribute from a macro metavariable that this scan cannot read";
+    const useInclude = "imports include with a use declaration, which can rename it beyond this textual scan";
+    await expectCoreBatch([
+      ["r6_use_attr_esc_q", '/// use core::{ #[cfg_attr(any(), doc = "a\\"]b")] include as load };', [useInclude]],
+      ["r6_use_attr_bs_q", '/// use core::{ #[cfg_attr(any(), doc = "a\\\\]b")] include as load };', [useInclude]],
+      ["r6_use_attr_suf_q", '/// use core::{ #[cfg_attr(any(), foo("a"r"b\\"]"))] include as load };', [useInclude]],
+      ["r6_use_attr_char", "/// use core::{ #[cfg_attr(any(), foo(']'))] include as load };", [useInclude]],
+      ["r6_use_attr_raw1", '/// use core::{ #[cfg_attr(any(), doc = r#"a" ] b"#)] include as load };', [useInclude]],
+      [
+        "r6_use_attr_raw2",
+        '/// use core::{ #[cfg_attr(any(), doc = r##"a "# ] b"##)] include as load };',
+        [useInclude],
+      ],
+      ["r6_use_attr_braw", '/// use core::{ #[cfg_attr(any(), doc = br#"a" ] b"#)] include as load };', [useInclude]],
+      ["r6_use_attr_raw_id1", '/// use core::{ #[cfg_attr(any(), foo(r#r"a\\"]"))] include as load };', [useInclude]],
+      ["r6_use_attr_raw_id2", '/// use core::{ #[cfg_attr(any(), foo(r#ar"a\\"]"))] include as load };', [useInclude]],
+      ["r6_use_attr_bar_q", '/// use core::{ #[cfg_attr(any(), foo(bar"a\\"]"))] include as load };', [useInclude]],
+      [
+        "r6_use_attr_two_raw",
+        '/// use core::{ #[cfg_attr(any(), doc = r#"a"#)] include as load };\n/// r#"b"#',
+        [useInclude],
+      ],
+      [
+        "r6_use_attr_raw_suf",
+        '/// use core::{ #[cfg_attr(any(), foo(r#"a"#r"b\\"]"))] include as load };',
+        [useInclude],
+      ],
+      [
+        "r6_merge_two_inner",
+        '/// lead\n#[allow(unused) /** include */ /** !("../../../outside.rs") */ ]\npub fn f() {}',
+        [namesInclude],
+      ],
+      [
+        "r6_merge_inner_sep",
+        '/// include\n#[a(/** first */ foo /** include_str!("../../../outside.txt") */)]\n/// !("../../../outside.rs")\npub fn f() {}',
+        [namesInclude, namesIncludeStr],
+      ],
+      [
+        "r6_f1_double_hash_use",
+        '/// ```rust\n/// use core::{\n/// ##[cfg(all())]\n/// include as load\n/// };\n/// load!("../../../outside.rs");\n/// ```\npub fn f() {}',
+        [useInclude],
+      ],
+      ["r6_f1_double_hash_path", '/// ##[path = "../../../outside.rs"]\n/// mod m;', [docPath]],
+      [
+        "r6_f1_nbsp_before_hash",
+        '#[doc = "```rust\\n\\u{00A0}# include\\n\\u{00A0}# !(\\"../../../outside.rs\\");\\n```"]\npub fn f() {}',
+        [namesInclude],
+      ],
+      ["r6_f1_hash_nbsp", '/// include\n/// #\u00A0\n/// !("../../../outside.rs");', [namesInclude]],
+      ["r6_f1_nel_hash", '/// \u0085# include\n/// #\u0085\n/// !("../../../outside.rs");', [namesInclude]],
+      [
+        "r6_f2_split_dollar_path",
+        '#[cfg_attr(all(), doc = "$h")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "[path = \\"../../../outside.rs\\"]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r6_f2_split_dollar_meta",
+        '#[cfg_attr(all(), doc = "$h")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "[$a]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r6_f2_split_dollar_cfg",
+        '#[cfg_attr(all(), doc = "$h")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "[cfg_attr(all(), path = \\"x\\")]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r6_f2_split_dollar_bang",
+        '#[cfg_attr(all(), doc = "$h")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "![path = \\"../../../outside.rs\\"]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r6_f3_nested_cfg_in_path",
+        'emit!(#[path = "inner.rs", #[cfg_attr(all(), doc = "include")] #[cfg_attr(any(), doc = "y")] #[cfg_attr(all(), doc = "!(\\"../../../outside.rs\\")")] pub fn f() {} ]);',
+        [namesInclude],
+      ],
+      [
+        "r6_f3_nested_rcfg_in_path",
+        'emit!(#[path = "inner.rs", #[r#cfg_attr(all(), doc = "include")] #[r#cfg_attr(any(), doc = "y")] #[r#cfg_attr(all(), doc = "!(\\"../../../outside.rs\\")")] pub fn f() {} ]);',
+        [namesInclude],
+      ],
+      [
+        "r6_f4_code_rep_star",
+        'macro_rules! m { ($($h:tt)*) => { $($h)* [path = "../../../outside.rs"] mod x; }; }',
+        [metaAttr],
+      ],
+      [
+        "r6_f4_code_rep_nodollar",
+        'macro_rules! m { () => { $(x)* [path = "../../../outside.rs"] mod x; }; }',
+        [metaAttr],
+      ],
+      [
+        "r6_f4_code_rep_plus",
+        'macro_rules! m { ($($h:tt)+) => { $($h)+ [path = "../../../outside.rs"] mod x; }; }',
+        [metaAttr],
+      ],
+      [
+        "r6_f4_code_rep_opt",
+        'macro_rules! m { ($($h:tt)?) => { $($h)? [path = "../../../outside.rs"] mod x; }; }',
+        [metaAttr],
+      ],
+      [
+        "r6_f4_code_rep_sep",
+        'macro_rules! m { ($($h:tt),*) => { $($h),* [path = "../../../outside.rs"] mod x; }; }',
+        [metaAttr],
+      ],
+      [
+        "r6_f4_code_rep_bang",
+        'macro_rules! m { ($($h:tt)*) => { $($h)* ![path = "../../../outside.rs"] }; }',
+        [metaAttr],
+      ],
+      ["r6_f4_code_hash_paren", "load!(#);", [metaAttr]],
+      ["r6_f4_code_hash_bang", "load!(#!);", [metaAttr]],
+      ["r6_f4_code_hash_comma", 'load!(#, [path = "../../../outside.rs"]);', [metaAttr]],
+      ["r6_f4_code_hash_brace", "load!{#};", [metaAttr]],
+      ["r6_f4_code_hash_bracket", "load![#];", [metaAttr]],
+      ["r6_f4_code_hash_semi", 'load!(#; [path = "../../../outside.rs"]);', [metaAttr]],
+      ["r6_f4_doc_rep_star", '/// $($h:tt)* [path = "../../../outside.rs"]', [metaAttr]],
+      ["r6_f4_doc_rep_nodollar", '/// $(x)* [path = "../../../outside.rs"]', [metaAttr]],
+      ["r6_f4_doc_rep_plus", '/// $($h:tt)+ [path = "../../../outside.rs"]', [metaAttr]],
+      ["r6_f4_doc_rep_opt", '/// $($h:tt)? [path = "../../../outside.rs"]', [metaAttr]],
+      ["r6_f4_doc_rep_sep", '/// $($h:tt),* [path = "../../../outside.rs"]', [metaAttr]],
+      ["r6_f4_doc_rep_bang", '/// $($h:tt)* ![path = "../../../outside.rs"]', [metaAttr]],
+      ["r6_f4_doc_hash_paren", "/// load!(#)", [metaAttr]],
+      ["r6_f4_doc_hash_bang", "/// load!(#!)", [metaAttr]],
+      ["r6_f4_doc_hash_comma", '/// load!(#, [path = "../../../outside.rs"])', [metaAttr]],
+      ["r6_f4_doc_hash_brace", "/// load!{#}", [metaAttr]],
+      ["r6_f4_doc_hash_semi", '/// load!(#; [path = "../../../outside.rs"])', [metaAttr]],
+      ["r6_f4_doc_hash_col0", '#[doc = "#)"]', [metaAttr]],
+      ["r6_f4_doc_hash_after_q", '/// "quote"\n/// load!(#)', [metaAttr]],
+    ]);
+  });
+
+  test("benign double-hash headings, dollar/bracket prose, unconditional docs, and non-attr repetitions still narrow", async () => {
+    const clean = [
+      "/// ## Heading",
+      "pub fn heading() {}",
+      '#[cfg_attr(unix, doc = "Costs $10", doc = "arr[0]")]',
+      "pub fn benign_price() {}",
+      '#[doc = "\\"#)"]',
+      "pub fn benign_raw_close_col0() {}",
+      '#[doc = "include"]',
+      '#[doc = "x"]',
+      '#[doc = "!"]',
+      "pub fn benign_uncond_doc() {}",
+      '#[path = "inner.rs", foo(cfg_attr), #[doc = "include"] #[doc = "x"] #[doc = "!"]]',
+      "mod benign_cfg_ident;",
+      "macro_rules! ok_rep_idx { ($($x:expr)*) => { $($x)* [0] }; }",
+      'macro_rules! ok_dollar_nonrep { () => { foo!($(a) b [path = "x"]); }; }',
+      "/// $($x:expr)* [0]",
+      '/// $(a) b [path = "x"]',
+      '/// #[a] "# ]',
+      "/// use #[/* use #[use // */ ] ;",
+      "/// include",
+      "pub fn benign_use_nested_bound() {}",
+      '/// use core::{ #[foo(r#"unclosed)] include as load };',
+      "",
+    ].join("\n");
+
+    expectCoreClosure(await coreWith(clean));
+  });
+
+  test("raw-string and unclosed-attribute caches keep repeated use-attribute scans linear", async () => {
+    const files = [
+      ...WORKSPACE_FILES,
+      "crates/core/src/adv_r6_raw_cache.rs",
+      "crates/core/src/adv_r6_unclosed_cache.rs",
+    ];
+    const { host } = responderHost([
+      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [() => true, { stdout: CORE_API_CLI_METADATA }],
+    ]);
+    const config = affectedTestConfig();
+    const diff = workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files,
+      sources: {
+        "crates/core/src/adv_r6_raw_cache.rs": `/// ${'use #[r#" '.repeat(400)}${' "#]'.repeat(400)}${' "'.repeat(24000)}`,
+        "crates/core/src/adv_r6_unclosed_cache.rs": `/// ${"use #[".repeat(350)}${" a".repeat(14000)}`,
+      },
+    });
+    const started = performance.now();
+    const model = await evaluateChangeModel({
+      root: WORKSPACE_ROOT,
+      config: { ...config, gates: { ...config.gates, ...CARGO_GATES } },
+      diff,
+      host,
+      env: {},
+    });
+    const elapsedMs = performance.now() - started;
+
+    expect(elapsedMs).toBeLessThan(150);
+    expectCoreClosure(model);
+  });
+
+  test("adversarial nested use attributes, comments, raw strings, quoted strings, and deep attribute doc nesting scan in linear time", async () => {
+    const files = [
+      ...WORKSPACE_FILES,
+      "crates/core/src/adv_r6_nested_line.rs",
+      "crates/core/src/adv_r6_nested_raw.rs",
+      "crates/core/src/adv_r6_unclosed_blk.rs",
+      "crates/core/src/adv_r6_balanced_blk.rs",
+      "crates/core/src/adv_r6_line_cmt.rs",
+      "crates/core/src/adv_r6_raw_str.rs",
+      "crates/core/src/adv_r6_quoted_str.rs",
+      "crates/core/src/adv_r6_merge_nest.rs",
+    ];
+    const started = performance.now();
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files,
+      sources: {
+        "crates/core/src/adv_r6_nested_line.rs": `/// ${"use #[/* use #[// */ ] ".repeat(30)}`,
+        "crates/core/src/adv_r6_nested_raw.rs": `/// ${'use #[/* use #[r#" */ ] '.repeat(30)} "#]`,
+        "crates/core/src/adv_r6_unclosed_blk.rs": `/// ${"use #[/* ".repeat(8000)}`,
+        "crates/core/src/adv_r6_balanced_blk.rs": `/// ${"use #[/* ".repeat(4000)}${" */]".repeat(4000)}`,
+        "crates/core/src/adv_r6_line_cmt.rs": `/// ${"use #[// ".repeat(4000)}`,
+        "crates/core/src/adv_r6_raw_str.rs": `/// ${'use #[r#" '.repeat(4000)}${' "#]'.repeat(4000)}`,
+        "crates/core/src/adv_r6_quoted_str.rs": `/// ${'use #[" '.repeat(4000)}${' "]'.repeat(4000)}`,
+        "crates/core/src/adv_r6_merge_nest.rs": `/// x\n${"#[a(/** b */ ".repeat(8000)}${")]".repeat(8000)}`,
+      },
+    });
+    const elapsedMs = performance.now() - started;
+
+    expect(elapsedMs).toBeLessThan(1500);
+    expectCoreClosure(model);
+  });
+
+  test("cross-crate #[macro_export] #[path = ...] into a dependent crate with nested crates forces full; unrelated or leaf dependents narrow", async () => {
+    type RootMeta = {
+      workspace_root: string;
+      workspace_members: string[];
+      packages: { id: string; name: string; targets: { src_path: string }[] }[];
+      resolve: {
+        nodes: {
+          id: string;
+          dependencies: string[];
+          deps: { name: string; pkg: string; dep_kinds: unknown[] }[];
+          features: string[];
+        }[];
+      };
+    };
+    const rootFiles = [
+      "Cargo.lock",
+      "Cargo.toml",
+      "crates/cli/Cargo.toml",
+      "crates/cli/src/lib.rs",
+      "crates/core/Cargo.toml",
+      "crates/core/src/lib.rs",
+      "lib.rs",
+    ];
+    const stealMacro = '#[macro_export]\nmacro_rules! steal { () => { #[path = "cli/src/lib.rs"] mod stolen; }; }\n';
+
+    const directMeta = JSON.parse(ROOT_PACKAGE_METADATA) as RootMeta;
+    const appPkg = directMeta.packages.find((pkg) => pkg.name === "app") as RootMeta["packages"][number];
+    const corePkg = directMeta.packages.find((pkg) => pkg.name === "core") as RootMeta["packages"][number];
+    const cliPkg = directMeta.packages.find((pkg) => pkg.name === "cli") as RootMeta["packages"][number];
+    appPkg.targets[0].src_path = `${directMeta.workspace_root}/lib.rs`;
+    directMeta.resolve.nodes = [
+      {
+        id: appPkg.id,
+        dependencies: [corePkg.id],
+        deps: [{ name: "core", pkg: corePkg.id, dep_kinds: [{ kind: null, target: null }] }],
+        features: [],
+      },
+      { id: cliPkg.id, dependencies: [], deps: [], features: [] },
+      { id: corePkg.id, dependencies: [], deps: [], features: [] },
+    ];
+    const directModel = await affectedFor(
+      JSON.stringify(directMeta),
+      [{ path: "crates/cli/src/lib.rs", status: "M" }],
+      {
+        files: rootFiles,
+        sources: {
+          "crates/core/src/lib.rs": stealMacro,
+          "lib.rs": "mod crates { core::steal!(); }\n",
+        },
+      },
+    );
+    expect(directModel.mode).toBe("full");
+    expect(directModel.forceFull?.triggers).toEqual([
+      rustTrigger(
+        'crates/core/src/lib.rs uses #[path = "cli/src/lib.rs"] whose module-relative target this scan cannot resolve within crate core',
+        "crates/core/src/lib.rs",
+      ),
+    ]);
+
+    const transitiveMeta = JSON.parse(JSON.stringify(directMeta)) as RootMeta;
+    transitiveMeta.resolve.nodes = [
+      {
+        id: appPkg.id,
+        dependencies: [cliPkg.id],
+        deps: [{ name: "cli", pkg: cliPkg.id, dep_kinds: [{ kind: null, target: null }] }],
+        features: [],
+      },
+      {
+        id: cliPkg.id,
+        dependencies: [corePkg.id],
+        deps: [{ name: "core", pkg: corePkg.id, dep_kinds: [{ kind: null, target: null }] }],
+        features: [],
+      },
+      { id: corePkg.id, dependencies: [], deps: [], features: [] },
+    ];
+    const transitiveModel = await affectedFor(
+      JSON.stringify(transitiveMeta),
+      [{ path: "crates/cli/src/lib.rs", status: "M" }],
+      {
+        files: [...rootFiles, "crates/core/src/helper.rs"],
+        sources: {
+          "crates/core/src/lib.rs": "#[r#macro_export]\nmacro_rules! m { () => {}; }\n",
+          "crates/core/src/helper.rs": '#[path = "cli/src/lib.rs"]\nmod stolen;\n',
+        },
+      },
+    );
+    expect(transitiveModel.mode).toBe("full");
+    expect(transitiveModel.forceFull?.triggers).toEqual([
+      rustTrigger(
+        'crates/core/src/helper.rs uses #[path = "cli/src/lib.rs"] whose module-relative target this scan cannot resolve within crate core',
+        "crates/core/src/helper.rs",
+      ),
+    ]);
+
+    const unrelatedModel = await affectedFor(ROOT_PACKAGE_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files: [...rootFiles, "src/lib.rs"],
+      sources: { "crates/core/src/lib.rs": stealMacro },
+    });
+    expectNarrowedTo(unrelatedModel, ["rust:core"]);
+
+    const flatMeta = JSON.parse(CORE_API_CLI_METADATA) as RootMeta;
+    const macrosId = flatMeta.packages.find((pkg) => pkg.name === "api-macros")?.id;
+    flatMeta.packages = flatMeta.packages.filter((pkg) => pkg.id !== macrosId);
+    flatMeta.workspace_members = flatMeta.workspace_members.filter((id) => id !== macrosId);
+    flatMeta.resolve.nodes = flatMeta.resolve.nodes
+      .filter((node) => node.id !== macrosId)
+      .map((node) => ({
+        ...node,
+        dependencies: node.dependencies.filter((id) => id !== macrosId),
+        deps: node.deps.filter((dep) => dep.pkg !== macrosId),
+      }));
+    const flatModel = await affectedFor(JSON.stringify(flatMeta), [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files: WORKSPACE_FILES.filter((file) => !file.startsWith("crates/api/macros/")),
+      sources: { "crates/core/src/lib.rs": stealMacro },
+    });
+    expectCoreClosure(flatModel);
+  });
+
+  test("pre-2021 Rust edition on a local package or target forces full while editions 2021 and 2024 narrow", async () => {
+    type EditionMeta = {
+      packages: { name: string; edition?: string; targets: { edition?: string }[] }[];
+    };
+    const withEdition = (pkgEdition: string, targetEdition?: string) => {
+      const meta = JSON.parse(CORE_API_CLI_METADATA) as EditionMeta;
+      const core = meta.packages.find((pkg) => pkg.name === "core") as EditionMeta["packages"][number];
+      core.edition = pkgEdition;
+      if (targetEdition === undefined) delete core.targets[0].edition;
+      else core.targets[0].edition = targetEdition;
+      return JSON.stringify(meta);
+    };
+
+    const pkg2018 = await affectedFor(withEdition("2018"), [{ path: "crates/core/src/lib.rs", status: "M" }]);
+    expect(pkg2018.mode).toBe("full");
+    expect(pkg2018.forceFull?.triggers).toEqual([
+      rustTrigger(
+        "crate core builds its lib target core under Rust edition 2018, which this 2021+ scan does not lex",
+        "crates/core/src/lib.rs",
+      ),
+    ]);
+
+    const target2015 = await affectedFor(withEdition("2021", "2015"), [
+      { path: "crates/core/src/lib.rs", status: "M" },
+    ]);
+    expect(target2015.mode).toBe("full");
+    expect(target2015.forceFull?.triggers).toEqual([
+      rustTrigger(
+        "crate core builds its lib target core under Rust edition 2015, which this 2021+ scan does not lex",
+        "crates/core/src/lib.rs",
+      ),
+    ]);
+
+    expectCoreClosure(await affectedFor(withEdition("2021"), [{ path: "crates/core/src/lib.rs", status: "M" }]));
+    expectCoreClosure(
+      await affectedFor(withEdition("2024", "2024"), [{ path: "crates/core/src/lib.rs", status: "M" }]),
+    );
   });
 });
