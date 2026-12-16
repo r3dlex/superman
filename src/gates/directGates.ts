@@ -15,6 +15,7 @@ import { asObject, nonEmptyText } from "../json.ts";
 import type { ReceiptResultInput } from "../receipt.ts";
 import { listOutcome, runInTurn, runTool } from "../runTool.ts";
 import { runSkillsVerify } from "../skills.ts";
+import type { G2TargetUnit } from "./g2Units.ts";
 import {
   evaluateGateStatus,
   type G11DelegationDeclaration,
@@ -23,6 +24,17 @@ import {
   resolveG11Delegation,
   validateRuleUnarmed,
 } from "./qualityPolicy.ts";
+
+type G2CacheUnitSpec = {
+  gate: "G2-typecheck" | "G2-test";
+  target: string;
+  argv: readonly string[];
+  files: readonly string[];
+  runtimeAssets?: readonly string[];
+  nonImportInputs?: readonly string[];
+  extraTools?: readonly string[];
+  corpusScope: "full-corpus" | "target-scope";
+};
 
 export type DirectGateContext = {
   root: string;
@@ -41,8 +53,17 @@ export type DirectGateContext = {
   testFiles?: readonly string[];
   /** G2's typecheck commands, as the stage resolved them from the config or planned them; none refuses G2. */
   typecheckCommands?: TypecheckCommands;
+  typecheckUnits?: readonly G2TargetUnit[];
   testArgv?: readonly string[];
   testArgvs?: readonly (readonly string[])[];
+  testUnits?: readonly G2TargetUnit[];
+  criticalTestArgvs?: readonly (readonly string[])[];
+  denoCheckSources?: readonly string[];
+  denoCheckFlags?: readonly string[];
+  cacheRunG2Unit?: (
+    unit: G2CacheUnitSpec,
+    executeFresh: () => Promise<ReceiptResultInput>,
+  ) => Promise<ReceiptResultInput>;
   timeoutMs?: number;
 };
 
@@ -645,7 +666,7 @@ function resolveDenoBin(ctx: DirectGateContext, denoPin: string | undefined): st
 async function runDenoTypecheck(ctx: DirectGateContext): Promise<ReceiptResultInput | undefined> {
   const denoPin = resolveDenoPin(ctx);
   const denoBin = resolveDenoBin(ctx, denoPin);
-  const sources = ctx.sourceFiles ?? [];
+  const sources = ctx.denoCheckSources ?? ctx.sourceFiles ?? [];
   if (!denoBin || !sources.length) return undefined;
   const ver = await runTool(ctx.scanRoot, [denoBin, "--version"], { host: ctx.host, env: ctx.env }, DEFAULT_TIMEOUT_MS);
   if (ver.error?.code === "ENOENT") return failResult("G2", "missing-tool", `G2: deno runtime missing at ${denoBin}`);
@@ -658,9 +679,10 @@ async function runDenoTypecheck(ctx: DirectGateContext): Promise<ReceiptResultIn
       `G2: deno pin mismatch: expected ${String(denoPin)}, actual ${String(actual)}`,
     );
   }
+  const denoFlags = ctx.denoCheckFlags ?? DENO_CHECK_FLAGS;
   const check = await runTool(
     ctx.scanRoot,
-    [denoBin, "check", ...DENO_CHECK_FLAGS, ...sources],
+    [denoBin, "check", ...denoFlags, ...sources],
     { host: ctx.host, env: { ...ctx.env, NO_COLOR: "1" }, timeoutMs: ctx.timeoutMs },
     DEFAULT_TIMEOUT_MS,
     TOOL_MAX_BYTES,
@@ -678,34 +700,116 @@ async function runDenoTypecheck(ctx: DirectGateContext): Promise<ReceiptResultIn
  * typecheck tool <tool>`, or `G2: typecheck failed` and its output. A list's reason is `G2: typecheck failed`
  * and every failing command's report, in order (see {@link listOutcome}).
  */
-async function runPrimaryTypecheck(ctx: DirectGateContext): Promise<ReceiptResultInput | undefined> {
+async function runPrimaryTypecheck(
+  ctx: DirectGateContext,
+  targetResults: ReceiptResultInput[],
+): Promise<ReceiptResultInput | undefined> {
   if (ctx.env.TSRS_FAST !== undefined) {
     return failResult("G2", "policy-refusal", "G2: TSRS_FAST must be unset; fast mode is forbidden");
   }
-  const commands = ctx.typecheckCommands;
-  if (!commands) return failResult("G2", "policy-refusal", "G2: no typecheck command to run");
-  if (commands.some((argv) => TSRS_FAST_FLAG.test(argv.join(" ")))) {
+  if (!ctx.cacheRunG2Unit) {
+    const commands = ctx.typecheckCommands;
+    if (!commands?.length) return failResult("G2", "policy-refusal", "G2: no typecheck command to run");
+    if (commands.some((argv) => TSRS_FAST_FLAG.test(argv.join(" ")))) {
+      return failResult("G2", "policy-refusal", "G2: tsrs --fast is forbidden (SUP-006)");
+    }
+    const runs = await runInTurn(commands, async (argv) => ({
+      argv,
+      ...(await runTool(
+        ctx.scanRoot,
+        argv,
+        { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
+        DEFAULT_TIMEOUT_MS,
+        TOOL_MAX_BYTES,
+      )),
+    }));
+    const { decisive, report } = listOutcome(runs);
+    if (!report) return runDenoTypecheck(ctx);
+    const kind = decisive.error?.code === "ENOENT" ? "missing-tool" : "failed-command";
+    if (runs.length > 1) return failResult("G2", kind, `G2: typecheck failed\n${report}`.trimEnd());
+    const lone =
+      kind === "missing-tool"
+        ? `G2: missing typecheck tool ${decisive.argv[0]}`
+        : `G2: typecheck failed\n${decisive.stdout}${decisive.stderr}`.trim();
+    return failResult("G2", kind, lone);
+  }
+  const units = ctx.typecheckUnits?.length
+    ? ctx.typecheckUnits
+    : ctx.typecheckCommands?.length
+      ? ctx.typecheckCommands.map((argv, index, list) => ({
+          target: list.length === 1 ? "repo:typecheck" : `repo:typecheck:${index}`,
+          argv,
+        }))
+      : undefined;
+  if (!units) return failResult("G2", "policy-refusal", "G2: no typecheck command to run");
+  if (units.some((u) => TSRS_FAST_FLAG.test(u.argv.join(" ")))) {
     return failResult("G2", "policy-refusal", "G2: tsrs --fast is forbidden (SUP-006)");
   }
-  const runs = await runInTurn(commands, async (argv) => ({
-    argv,
-    ...(await runTool(
-      ctx.scanRoot,
-      argv,
-      { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
-      DEFAULT_TIMEOUT_MS,
-      TOOL_MAX_BYTES,
-    )),
-  }));
-  const { decisive, report } = listOutcome(runs);
-  if (!report) return runDenoTypecheck(ctx);
-  const kind = decisive.error?.code === "ENOENT" ? "missing-tool" : "failed-command";
-  if (runs.length > 1) return failResult("G2", kind, `G2: typecheck failed\n${report}`.trimEnd());
-  const lone =
-    kind === "missing-tool"
-      ? `G2: missing typecheck tool ${decisive.argv[0]}`
-      : `G2: typecheck failed\n${decisive.stdout}${decisive.stderr}`.trim();
-  return failResult("G2", kind, lone);
+  return runPrimaryTypecheckUnits(ctx, ctx.cacheRunG2Unit, units, targetResults);
+}
+
+async function runPrimaryTypecheckUnits(
+  ctx: DirectGateContext,
+  cacheRunG2Unit: NonNullable<DirectGateContext["cacheRunG2Unit"]>,
+  plan: readonly G2TargetUnit[],
+  targetResults: ReceiptResultInput[],
+): Promise<ReceiptResultInput | undefined> {
+  const denoPin = resolveDenoPin(ctx);
+  const denoBin = resolveDenoBin(ctx, denoPin);
+  const denoSources = ctx.denoCheckSources ?? ctx.sourceFiles ?? [];
+  const hasDenoCheck = Boolean(denoBin && denoSources.length);
+  const denoCheckArgv = hasDenoCheck
+    ? ["deno", "check", ...(ctx.denoCheckFlags ?? DENO_CHECK_FLAGS), ...denoSources]
+    : undefined;
+  for (const [i, unit] of plan.entries()) {
+    const isLast = i === plan.length - 1;
+    const executeFresh = () => runSingleTypecheckCommand(ctx, unit.argv, isLast);
+    const baseFiles = unit.files ?? ctx.sourceFiles ?? [];
+    const unitResult = await cacheRunG2Unit(
+      {
+        gate: "G2-typecheck",
+        target: unit.target,
+        argv: isLast && denoCheckArgv ? [...unit.argv, "--", ...denoCheckArgv] : unit.argv,
+        files: isLast && hasDenoCheck ? [...new Set([...baseFiles, ...denoSources])] : baseFiles,
+        runtimeAssets: unit.runtimeAssets,
+        nonImportInputs: unit.nonImportInputs,
+        extraTools: isLast && hasDenoCheck ? ["deno"] : undefined,
+        corpusScope:
+          unit.target === "repo:typecheck" || unit.target.startsWith("repo:typecheck:")
+            ? "full-corpus"
+            : "target-scope",
+      },
+      executeFresh,
+    );
+    targetResults.push({ ...unitResult, gate: "G2-typecheck", target: unit.target });
+    if (unitResult.status !== "pass") return { ...unitResult, gate: "G2" };
+  }
+  return undefined;
+}
+
+async function runSingleTypecheckCommand(
+  ctx: DirectGateContext,
+  typecheckArgv: readonly string[],
+  includeDenoCheck: boolean,
+): Promise<ReceiptResultInput> {
+  const tcRun = await runTool(
+    ctx.scanRoot,
+    typecheckArgv,
+    { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
+    DEFAULT_TIMEOUT_MS,
+    TOOL_MAX_BYTES,
+  );
+  if (tcRun.error?.code === "ENOENT") {
+    return failResult("G2", "missing-tool", `G2: missing typecheck tool ${typecheckArgv[0]}`);
+  }
+  if (tcRun.error || tcRun.status !== 0) {
+    return failResult("G2", "failed-command", `G2: typecheck failed\n${tcRun.stdout}${tcRun.stderr}`.trim());
+  }
+  if (includeDenoCheck) {
+    const denoFail = await runDenoTypecheck(ctx);
+    if (denoFail) return denoFail;
+  }
+  return { gate: "G2-typecheck", status: "pass", toolVersion: ctx.tools.tsrs };
 }
 
 function withVitestJsonReporter(
@@ -750,53 +854,159 @@ function validateVitestJsonReport(stdout: string, requireJson: boolean): Receipt
   return undefined;
 }
 
+type G2TestCommand = {
+  target: string;
+  argv: readonly string[];
+  critical: boolean;
+  files?: readonly string[];
+  runtimeAssets?: readonly string[];
+  nonImportInputs?: readonly string[];
+};
+
+function collectG2TestCommands(ctx: DirectGateContext): G2TestCommand[] {
+  const criticals = ctx.criticalTestArgvs ?? [];
+  const defaultArgv = ctx.testArgv ?? ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts", "--no-cache"];
+  const ordinary: G2TestCommand[] =
+    ctx.testUnits !== undefined
+      ? ctx.testUnits.length > 0 || criticals.length > 0
+        ? ctx.testUnits.map((u) => ({
+            target: u.target,
+            argv: u.argv,
+            critical: false,
+            files: u.files,
+            runtimeAssets: u.runtimeAssets,
+            nonImportInputs: u.nonImportInputs,
+          }))
+        : [{ target: "repo:test", argv: defaultArgv, critical: false, files: ctx.sourceFiles }]
+      : (ctx.testArgvs !== undefined
+          ? ctx.testArgvs.length > 0 || criticals.length > 0
+            ? ctx.testArgvs
+            : [defaultArgv]
+          : [defaultArgv]
+        ).map((argv) => ({ target: "repo:test", argv, critical: false, files: ctx.sourceFiles }));
+  const byKey = new Map<string, G2TestCommand>();
+  for (const unit of ordinary) byKey.set(JSON.stringify(unit.argv), unit);
+  for (const argv of criticals) {
+    const casePath = argv.at(-1) as string;
+    byKey.set(JSON.stringify(argv), { target: casePath, argv, critical: true });
+  }
+  return [...byKey.values()];
+}
+
+function canonicalCacheTestArgv(baseArgv: readonly string[]): readonly string[] {
+  if (!baseArgv.includes("vitest")) return baseArgv;
+  const hasReporter = baseArgv.some((arg) => arg === "--reporter" || arg.startsWith("--reporter="));
+  return hasReporter ? baseArgv : [...baseArgv, "--reporter=json"];
+}
+
+async function runSingleTestCommand(
+  ctx: DirectGateContext,
+  baseArgv: readonly string[],
+  critical: boolean,
+): Promise<ReceiptResultInput> {
+  const reportDir = baseArgv.includes("vitest") ? mkdtempSync(join(tmpdir(), "superman-vitest-")) : undefined;
+  const { argv: testArgv, outputFile } = reportDir
+    ? withVitestJsonReporter(baseArgv, join(reportDir, "report.json"))
+    : { argv: baseArgv, outputFile: undefined };
+  const sanitized = sanitizeChildToolEnv(ctx.env);
+  const cmdEnv = critical ? { ...sanitized, SUPERMAN_CRITICAL_CASE_CHILD: "1" } : sanitized;
+  try {
+    const testRun = await runTool(
+      ctx.scanRoot,
+      testArgv,
+      { host: ctx.host, env: cmdEnv, timeoutMs: ctx.timeoutMs },
+      VITEST_TIMEOUT_MS,
+      TOOL_MAX_BYTES,
+    );
+    if (testRun.error?.code === "ENOENT") {
+      return failResult("G2", "missing-tool", `G2: missing test runner ${testArgv[0]}`);
+    }
+    if (testRun.error || testRun.status !== 0) {
+      return failResult("G2", "failed-command", `G2: tests failed\n${testRun.stdout}${testRun.stderr}`.trim());
+    }
+    const reportText = outputFile && existsSync(outputFile) ? readFileSync(outputFile, "utf8") : testRun.stdout;
+    const reportErr = validateVitestJsonReport(reportText, testArgv.includes("vitest"));
+    if (reportErr) return reportErr;
+    return { gate: "G2-test", status: "pass" };
+  } finally {
+    if (reportDir) rmSync(reportDir, { recursive: true });
+  }
+}
+
+function withG2TargetResults(
+  result: ReceiptResultInput,
+  targetResults: readonly ReceiptResultInput[],
+): ReceiptResultInput {
+  if (targetResults.length === 0) return result;
+  return { ...result, evidence: { ...asObject(result.evidence), targetResults } };
+}
+
 /** G2: Exact-pinned `tsrs --noEmit`, supplemental `deno check`, and Vitest suite (never pass on zero tests). */
 export async function runG2TypecheckAndTests(ctx: DirectGateContext): Promise<ReceiptResultInput> {
-  const tcFail = await runPrimaryTypecheck(ctx);
-  if (tcFail) return tcFail;
+  const targetResults: ReceiptResultInput[] = [];
+  const tcFail = await runPrimaryTypecheck(ctx, targetResults);
+  if (tcFail) return withG2TargetResults(tcFail, targetResults);
   const tests = ctx.testFiles ?? [];
   const sources = ctx.sourceFiles ?? [];
-  if (!tests.length) {
-    if (sources.length) return failResult("G2", "policy-refusal", "G2: product source exists without tests");
+  const criticals = ctx.criticalTestArgvs ?? [];
+  if (!tests.length && !criticals.length) {
+    if (sources.length) {
+      return withG2TargetResults(
+        failResult("G2", "policy-refusal", "G2: product source exists without tests"),
+        targetResults,
+      );
+    }
     const verdict = evaluateGateStatus(
       { gate: "G2", status: "n/a", reason: "no product tests declared", evaluatedUnits: 0 },
       ctx.gateDeclarations,
       { stage: ctx.stage, leg: ctx.leg },
     );
-    return verdict.ok
-      ? { gate: "G2", status: "n/a", reason: verdict.reason }
-      : failResult("G2", "policy-refusal", verdict.reason ?? "G2: zero tests evaluated");
+    return withG2TargetResults(
+      verdict.ok
+        ? { gate: "G2", status: "n/a", reason: verdict.reason }
+        : failResult("G2", "policy-refusal", verdict.reason as string),
+      targetResults,
+    );
   }
-  const commands = ctx.testArgvs?.length
-    ? ctx.testArgvs
-    : [ctx.testArgv ?? ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts", "--no-cache"]];
-  for (const baseArgv of commands) {
-    const reportDir = baseArgv.includes("vitest") ? mkdtempSync(join(tmpdir(), "superman-vitest-")) : undefined;
-    const { argv: testArgv, outputFile } = reportDir
-      ? withVitestJsonReporter(baseArgv, join(reportDir, "report.json"))
-      : { argv: baseArgv, outputFile: undefined };
-    try {
-      const testRun = await runTool(
-        ctx.scanRoot,
-        testArgv,
-        { host: ctx.host, env: sanitizeChildToolEnv(ctx.env), timeoutMs: ctx.timeoutMs },
-        VITEST_TIMEOUT_MS,
-        TOOL_MAX_BYTES,
+  const commands = collectG2TestCommands(ctx);
+  for (const unit of commands) {
+    const executeFresh = () => runSingleTestCommand(ctx, unit.argv, unit.critical);
+    let unitResult: ReceiptResultInput;
+    if (unit.critical) {
+      unitResult = await executeFresh();
+      if (ctx.cacheRunG2Unit) {
+        targetResults.push({
+          ...unitResult,
+          gate: "G2-critical",
+          target: unit.target,
+          evidence: { freshOnly: true, cacheReuseAllowed: false },
+        });
+      }
+    } else if (ctx.cacheRunG2Unit) {
+      unitResult = await ctx.cacheRunG2Unit(
+        {
+          gate: "G2-test",
+          target: unit.target,
+          argv: canonicalCacheTestArgv(unit.argv),
+          files: unit.files ?? ctx.sourceFiles ?? [],
+          runtimeAssets: unit.runtimeAssets,
+          nonImportInputs: unit.nonImportInputs,
+          corpusScope: unit.target === "repo:test" ? "full-corpus" : "target-scope",
+        },
+        executeFresh,
       );
-      if (testRun.error?.code === "ENOENT") {
-        return failResult("G2", "missing-tool", `G2: missing test runner ${testArgv[0]}`);
-      }
-      if (testRun.error || testRun.status !== 0) {
-        return failResult("G2", "failed-command", `G2: tests failed\n${testRun.stdout}${testRun.stderr}`.trim());
-      }
-      const reportText = outputFile && existsSync(outputFile) ? readFileSync(outputFile, "utf8") : testRun.stdout;
-      const reportErr = validateVitestJsonReport(reportText, testArgv.includes("vitest"));
-      if (reportErr) return reportErr;
-    } finally {
-      if (reportDir) rmSync(reportDir, { recursive: true });
+      targetResults.push({ ...unitResult, gate: "G2-test", target: unit.target });
+    } else {
+      unitResult = await executeFresh();
+    }
+    if (unitResult.status !== "pass") {
+      return withG2TargetResults({ ...unitResult, gate: "G2" }, targetResults);
     }
   }
-  return { gate: "G2", status: "pass", toolVersion: ctx.tools.tsrs, metrics: { tests: tests.length } };
+  return withG2TargetResults(
+    { gate: "G2", status: "pass", toolVersion: ctx.tools.tsrs, metrics: { tests: tests.length } },
+    targetResults,
+  );
 }
 
 function collectTopLevelKnipFiles(files: unknown, found: string[]): string | undefined {

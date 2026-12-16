@@ -5,9 +5,12 @@
  */
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { buildForceFullRecord } from "../affected/forceFull.ts";
 import { resolveGithubBranchRef } from "../affected/gitDiff.ts";
 import { computeAffectedForRepo } from "../affected/model.ts";
 import type { AffectedReceiptBlock, SafetyLedgerSummary } from "../affected/types.ts";
+import { isStageGateCacheActive, resolveRepoSafetyLedger } from "../cache/stageContext.ts";
+import type { GateCacheRuntimeOptions } from "../cache/types.ts";
 import { type SupermanConfig, typecheckArgvs } from "../config.ts";
 import { type ExecHost, exec, hostRuntimeVersion } from "../exec.ts";
 import { currentBranch, type GitOptions, receiptDirectory, showBlob } from "../git.ts";
@@ -55,6 +58,7 @@ export type GateRunnerOptions = {
   timeoutMs?: number;
   /** Not exposed by the CLI: ticket 21 supplies the stored passes. */
   cachedPasses?: CachedPassLookup;
+  gateCache?: GateCacheRuntimeOptions;
   /** Not exposed by the CLI: the trusted safety state; the change model defaults it to on. */
   safetyLedger?: SafetyLedgerSummary;
 };
@@ -335,12 +339,15 @@ async function evaluateQualityDriver(ctx: {
     testArgv: config.gates.test,
     commentsConfig: config.gates.comments,
     affectedModel,
+    gateCache: options.gateCache,
     host: options.host,
     env: options.env,
     now: options.now,
     timeoutMs: options.timeoutMs,
     evaluatePolicyGate: policyState.evaluate,
     cachedPasses: options.cachedPasses,
+    config,
+    safetyLedger: options.safetyLedger,
   });
   const ghAnnotations =
     options.env?.GITHUB_ACTIONS === "true" && outcome.annotations.length ? `${outcome.annotations.join("\n")}\n` : "";
@@ -737,6 +744,43 @@ function runtimeToolsEntry(): Record<string, string> {
   return denoVersion ? { deno: denoVersion } : { node: process.versions.node };
 }
 
+function hasDefaultSafetyLedgerPath(root: string): boolean {
+  try {
+    lstatSync(join(root, ".superman-ci", "safety-ledger.json"));
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
+
+function resolveGateSafetyLedger(params: {
+  root: string;
+  config: SupermanConfig;
+  options: GateRunnerOptions;
+  activeProviders?: readonly string[];
+  env: Record<string, string | undefined>;
+  now: () => Date;
+}): SafetyLedgerSummary | undefined {
+  if (params.options.safetyLedger) return params.options.safetyLedger;
+  const cacheActive = isStageGateCacheActive({
+    stage: params.options.stage,
+    config: params.config,
+    gateCache: params.options.gateCache,
+    env: params.env,
+  });
+  const ledgerPresent =
+    Boolean(nonEmptyText(params.env.SUPERMAN_SAFETY_LEDGER)) || hasDefaultSafetyLedgerPath(params.root);
+  if (!cacheActive && !ledgerPresent) return undefined;
+  return resolveRepoSafetyLedger({
+    root: params.root,
+    repo: params.config.forge.repo,
+    affected: params.config.affected,
+    activeProviders: params.activeProviders,
+    now: params.now,
+    env: params.env,
+  });
+}
+
 async function resolveStageAffected(
   root: string,
   config: SupermanConfig,
@@ -805,10 +849,52 @@ export async function runStageGate(options: GateRunnerOptions): Promise<GateRunn
     }
   }
   if (!evaluation) {
-    const affectedRes = await resolveStageAffected(root, config, identity, options, env);
+    const configuredProviders = Array.isArray(config.affected?.providers) ? config.affected.providers : undefined;
+    let safetyLedger = resolveGateSafetyLedger({
+      root,
+      config,
+      options,
+      activeProviders: configuredProviders,
+      env,
+      now,
+    });
+    let stageOptions = safetyLedger ? { ...options, safetyLedger } : options;
+    const affectedRes = await resolveStageAffected(root, config, identity, stageOptions, env);
     if (!affectedRes.ok) return { code: 2, stdout: "", stderr: line(label, ": ", affectedRes.error) };
     affectedModel = affectedRes.model;
-    evaluation = await evaluateRequestedGate(root, config, identity, options, target, affectedModel);
+    if (safetyLedger?.state === "on" && !options.safetyLedger && affectedModel?.providers.length) {
+      const rechecked = resolveRepoSafetyLedger({
+        root,
+        repo: config.forge.repo,
+        affected: config.affected,
+        activeProviders: affectedModel.providers.map((p) => p.id),
+        now,
+        env,
+      });
+      if (rechecked.state !== "on") {
+        safetyLedger = rechecked;
+        stageOptions = { ...options, safetyLedger };
+        const reason = safetyLedger.reason ?? "safety ledger downgraded to untrustworthy";
+        affectedModel = {
+          ...affectedModel,
+          mode: "full",
+          forceFull: buildForceFullRecord([
+            ...(affectedModel.forceFull?.triggers ?? []),
+            { group: "safety-ledger", reason },
+          ]),
+          typecheckFallback: { reason, command: config.gates.typecheck },
+          safetyLedger,
+          execution: {
+            ...affectedModel.execution,
+            selectionMode: "full",
+            cacheReuseAllowed: false,
+            uncachedFullRequired: true,
+            reason,
+          },
+        };
+      }
+    }
+    evaluation = await evaluateRequestedGate(root, config, identity, stageOptions, target, affectedModel);
   }
 
   const receiptKind = options.stage === "ci" ? "gate.ci" : options.stage === "nightly" ? "gate.nightly" : "gate.pre-pr";
