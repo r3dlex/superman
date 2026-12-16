@@ -1397,12 +1397,19 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       root: WORKSPACE_ROOT,
       config: { ...config, gates: { ...config.gates, ...CARGO_GATES } },
       diff: workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }], {
-        files: [...WORKSPACE_FILES, "crates/core/src/nested_probe.rs", "crates/core/src/use_probe.rs"],
+        files: [
+          ...WORKSPACE_FILES,
+          "crates/core/src/nested_probe.rs",
+          "crates/core/src/use_probe.rs",
+          "crates/core/src/raw_probe.rs",
+        ],
         sources: {
           "crates/core/src/lib.rs":
-            '#[path = "inner.rs"]\nmod inner;\n/// use core::{fmt}; *include\n/// let s = r#"foo"#;\npub fn ok() {}\n',
+            '#[path = "inner.rs"]\nmod inner;\n/// use core::{fmt}; *include\n/// let s = r#"foo"#;\n/// use core::{ #[cfg_attr(any(), doc = r#"unclosed)] include as load };\npub fn ok() {}\n',
           "crates/core/src/nested_probe.rs": '#[doc = "x", #[path = "../../../outside.rs"] mod stolen; ]',
-          "crates/core/src/use_probe.rs": '/// use core::{ #[cfg_attr(any(), doc = "]")] include as load };',
+          "crates/core/src/use_probe.rs":
+            '/// r#"ok"#\n/// use core::{ #[cfg_attr(any(), doc = r##"a "# ] b"##)] include as load };',
+          "crates/core/src/raw_probe.rs": '/// foo#"a"#)',
         },
       }),
       host: nestedHost,
@@ -1413,6 +1420,10 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       rustTrigger(
         'crates/core/src/nested_probe.rs reads "../../../outside.rs", which is not a literal path inside crate core',
         "crates/core/src/nested_probe.rs",
+      ),
+      rustTrigger(
+        "crates/core/src/raw_probe.rs builds an attribute from a macro metavariable that this scan cannot read",
+        "crates/core/src/raw_probe.rs",
       ),
       rustTrigger(
         "crates/core/src/use_probe.rs imports include with a use declaration, which can rename it beyond this textual scan",
@@ -1712,8 +1723,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       '#[path(path = "../../../ignored.rs")]',
       '#[cfg_attr = (path = "../../../ignored.rs")]',
       '#[cfg_attrs(path = "../../../ignored.rs")]',
-      'macro_call!([path = "../../../ignored.rs"]);',
-      'macro_call!(# (path = "../../../ignored.rs"));',
+      "pub fn sep_attr_prose() {}",
       '#[cfg_attr(unix, doc = "path = ../../../ignored.rs", path(ignored), path = "inner.rs")]',
       '#[cfg_attr(unix, doc = "a", path = "a,b.rs")]',
       '#[cfg_attr(unix, foo::<&\'a str>(), path = "inner.rs")]',
@@ -1722,6 +1732,16 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "",
     ];
     expectNarrowedTo(await coreWith(prose.join("\n")), ["rust:api", "rust:cli", "rust:core"]);
+    expectNarrowedTo(await coreWith('macro_call!([path = "../../../ignored.rs"]);\n'), [
+      "rust:api",
+      "rust:cli",
+      "rust:core",
+    ]);
+    expectNarrowedTo(await coreWith('macro_call!(# (path = "../../../ignored.rs"));\n'), [
+      "rust:api",
+      "rust:cli",
+      "rust:core",
+    ]);
 
     const model = await coreWith(
       [
@@ -3136,7 +3156,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "pub fn heading() {}",
       '#[cfg_attr(unix, doc = "Costs $10", doc = "arr[0]")]',
       "pub fn benign_price() {}",
-      '#[doc = "\\"#)"]',
+      '#[doc = "r#\\"x\\"#)"]',
       "pub fn benign_raw_close_col0() {}",
       '#[doc = "include"]',
       '#[doc = "x"]',
@@ -3145,7 +3165,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       '#[path = "inner.rs", foo(cfg_attr), #[doc = "include"] #[doc = "x"] #[doc = "!"]]',
       "mod benign_cfg_ident;",
       "macro_rules! ok_rep_idx { ($($x:expr)*) => { $($x)* [0] }; }",
-      'macro_rules! ok_dollar_nonrep { () => { foo!($(a) b [path = "x"]); }; }',
+      "macro_rules! ok_dollar_nonrep { () => { foo!($(a) b $b); }; }",
       "/// $($x:expr)* [0]",
       "/// $(a) b $b",
       '/// #[a] "# ]',
@@ -3552,11 +3572,11 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
 
   test("Round-7 benign repetition boundaries, raw string closes, heading attributes, and ordered conditional prose still narrow", async () => {
     const clean = [
-      'macro_rules! ok_four_punct { () => { foo!($(a) ....* [path = "x"]); }; }',
-      'macro_rules! ok_ident_punct_rep { () => { foo!($(a) b = * [path = "x"]); }; }',
-      'macro_rules! ok_raw_ident_punct_rep { () => { foo!($(a) r#foo = * [path = "x"]); }; }',
-      'macro_rules! ok_delim_punct_rep { () => { foo!($(a) ( = * [path = "x"]); }; }',
-      'macro_rules! ok_punct_ident_rep { () => { foo!($(a) = b * [path = "x"]); }; }',
+      "macro_rules! ok_four_punct { () => { foo!($(a) ....* $b); }; }",
+      "macro_rules! ok_ident_punct_rep { () => { foo!($(a) b = * $b); }; }",
+      "macro_rules! ok_raw_ident_punct_rep { () => { foo!($(a) r#foo = * $b); }; }",
+      "macro_rules! ok_delim_punct_rep { () => { foo!($(a) ( = * $b); }; }",
+      "macro_rules! ok_punct_ident_rep { () => { foo!($(a) = b * $b); }; }",
       '/// let s = r#"foo"#;',
       '/// let e = r#""#;',
       '/// #[doc = "ok"]',
@@ -3600,5 +3620,336 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     ].join("\n");
 
     expectCoreClosure(await coreWith(clean));
+  });
+
+  test("Round-8 hardening catches nested macro_rules!, detached hash/dollar brackets, literal/lifetime repetition seps, exact raw close hashes, and reversed conditional splits", async () => {
+    const metaAttr = "builds an attribute from a macro metavariable that this scan cannot read";
+    const expr120 = "a".repeat(120);
+    const expr121 = "b".repeat(121);
+    const expr125 = "c".repeat(125);
+    const expr126 = "d".repeat(126);
+    await expectCoreBatch([
+      [
+        "r8_bound_exact_120",
+        `#[path = ${expr120}]`,
+        [`reads ${expr120}, which is not a literal path inside crate core`],
+      ],
+      [
+        "r8_bound_over_121",
+        `#[path = ${expr121}]`,
+        [`reads ${"b".repeat(120)}..., which is not a literal path inside crate core`],
+      ],
+      [
+        "r8_bound_offset_short",
+        `${" ".repeat(140)}#[path = foo(1)]`,
+        ["reads foo(1, which is not a literal path inside crate core"],
+      ],
+      [
+        "r8_bound_doc_over",
+        `#[doc = ${expr125}]`,
+        [`computes doc from ${"c".repeat(120)}..., which this scan does not read`],
+      ],
+      [
+        "r8_bound_include_over",
+        `include_str!(${expr126});`,
+        [`reads ${"d".repeat(120)}..., which is not a literal path inside crate core`],
+      ],
+      [
+        "r8_plain_lit_raw_prefix",
+        'include_str!(r"inner.rs");',
+        ['reads r"inner.rs", which is not a literal path inside crate core'],
+      ],
+      [
+        "r8_plain_lit_suffix",
+        'include_str!("inner.rs"suf);',
+        ['reads "inner.rs"suf, which is not a literal path inside crate core'],
+      ],
+      [
+        "r8_nested_macro_dollar",
+        "macro_rules! make_loader { ($d:tt) => { macro_rules! loader { ($d h:tt, $d b:tt) => { $d h $d b }; } }; }\nmake_loader!($);",
+        [metaAttr],
+      ],
+      [
+        "r8_nested_macro_named",
+        "macro_rules! make_loader { ($d:tt $name:ident) => { macro_rules! $name { ($d h:tt, $d b:tt) => { $d h $d b }; } }; }\nmake_loader!($ foo);",
+        [metaAttr],
+      ],
+      ["r8_nested_macro_paren", "macro_rules! outer ( ($d:tt) => { macro_rules! inner { () => {}; } }; );", [metaAttr]],
+      [
+        "r8_nested_macro_bracket",
+        "macro_rules! outer [ ($d:tt) => { macro_rules! inner { () => {}; } }; ];",
+        [metaAttr],
+      ],
+      ["r8_nested_macro_unclosed", "macro_rules! outer { ($d:tt) => { macro_rules! inner { () => {}; } };", [metaAttr]],
+      ["r8_nested_macro_raw_outer", "r#macro_rules! outer { () => { macro_rules! inner { () => {}; } }; }", [metaAttr]],
+      ["r8_nested_macro_raw_inner", "macro_rules! outer { () => { r#macro_rules! inner { () => {}; } }; }", [metaAttr]],
+      [
+        "r8_doc_nested_macro_dollar",
+        "/// macro_rules! make_doc { ($d:tt) => { macro_rules! loader { ($d h:tt, $d b:tt) => { $d h $d b }; } }; }\n/// make_doc!($);",
+        [metaAttr],
+      ],
+      [
+        "r8_doc_nested_macro_named",
+        "/// macro_rules! make_loader { ($d:tt $n:ident) => { macro_rules! $n { ($d h:tt, $d b:tt) => { $d h $d b }; } }; }",
+        [metaAttr],
+      ],
+      [
+        "r8_doc_nested_macro_paren",
+        "/// macro_rules! outer ( () => { macro_rules! inner { () => {}; } }; );",
+        [metaAttr],
+      ],
+      [
+        "r8_doc_nested_macro_bracket",
+        "/// macro_rules! outer [ () => { macro_rules! inner { () => {}; } }; ];",
+        [metaAttr],
+      ],
+      [
+        "r8_doc_nested_macro_unclosed",
+        "/// macro_rules! outer { () => { macro_rules! inner { () => {}; } };",
+        [metaAttr],
+      ],
+      [
+        "r8_doc_nested_macro_str_brace",
+        '/// macro_rules! outer { ($d:tt) => { const S: &str = "}}"; /* } */ macro_rules! inner { () => {}; } }; }',
+        [metaAttr],
+      ],
+      [
+        "r8_doc_nested_macro_raw",
+        "/// r#macro_rules! outer { () => { macro_rules! inner { () => {}; } }; }",
+        [metaAttr],
+      ],
+      [
+        "r8_doc_nested_macro_cmts",
+        "/// macro_rules /* c */ ! /* c */ outer /* c */ { () => { macro_rules /* c */ ! inner { () => {}; } }; }",
+        [metaAttr],
+      ],
+      ["r8_code_hash_paren_detached_path", 'ext::m!(# () [path = "../../../outside.rs"]);', [metaAttr]],
+      ["r8_code_hash_bang_paren_detached", 'ext::m!(#! () [path = "../../../outside.rs"]);', [metaAttr]],
+      ["r8_code_hash_paren_detached_doc", 'ext::m!(# () [doc = "x"]);', [metaAttr]],
+      ["r8_code_hash_paren_detached_cfg", 'ext::m!(# () [cfg_attr(all(), path = "x")]);', [metaAttr]],
+      ["r8_code_detached_before_hash_paren", 'ext::m!([path = "../../../outside.rs"] # ());', [metaAttr]],
+      [
+        "r8_code_dollar_detached_path",
+        'macro_rules! m { ($x:expr) => { [path = "../../../outside.rs"] $x }; }',
+        [metaAttr],
+      ],
+      ["r8_code_dollar_detached_doc", 'macro_rules! m { ($x:expr) => { $x; foo!([doc = "x"]); }; }', [metaAttr]],
+      ["r8_code_rep_float", "macro_rules! m { ($($h:tt) 1.0 *, $b:tt) => { $($h) 1.0 * $b }; }", [metaAttr]],
+      ["r8_code_rep_exp_plus", "macro_rules! m { ($($h:tt) 1e+5 *, $b:tt) => { $($h) 1e+5 * $b }; }", [metaAttr]],
+      [
+        "r8_code_rep_float_exp_minus",
+        "macro_rules! m { ($($h:tt) 1.5e-3f64 *, $b:tt) => { $($h) 1.5e-3f64 * $b }; }",
+        [metaAttr],
+      ],
+      ["r8_code_rep_exp_upper", "macro_rules! m { ($($h:tt) 1E+2 *, $b:tt) => { $($h) 1E+2 * $b }; }", [metaAttr]],
+      ["r8_code_rep_dot_trail", "macro_rules! m { ($($h:tt) 1. *, $b:tt) => { $($h) 1. * $b }; }", [metaAttr]],
+      ["r8_code_rep_bstr", 'macro_rules! m { ($($h:tt) b"x" *, $b:tt) => { $($h) b"x" * $b }; }', [metaAttr]],
+      ["r8_code_rep_cstr", 'macro_rules! m { ($($h:tt) c"x" *, $b:tt) => { $($h) c"x" * $b }; }', [metaAttr]],
+      ["r8_code_rep_bchar", "macro_rules! m { ($($h:tt) b'x' *, $b:tt) => { $($h) b'x' * $b }; }", [metaAttr]],
+      ["r8_doc_rep_str", '/// $($h:tt) "a b" * $b', [metaAttr]],
+      ["r8_doc_rep_str_nel", '/// $($h:tt) "a b"\u0085* $b', [metaAttr]],
+      ["r8_doc_rep_str_adj", '/// $($h:tt)"a"*$b', [metaAttr]],
+      ["r8_doc_rep_str_cmt", '/// $($h:tt) "a b" /* c */ * $b', [metaAttr]],
+      ["r8_doc_rep_char", "/// $($h:tt) 'a' * $b", [metaAttr]],
+      ["r8_doc_rep_lifetime", "/// $($h:tt) 'a * $b", [metaAttr]],
+      ["r8_doc_rep_char_star", "/// $($h:tt) '*' * $b", [metaAttr]],
+      ["r8_doc_rep_raw_hash", '/// $($h:tt) r#"a b"# * $b', [metaAttr]],
+      ["r8_doc_rep_raw_zero", '/// $($h:tt) r"a b" * $b', [metaAttr]],
+      ["r8_doc_rep_braw", '/// $($h:tt) br#"a b"# * $b', [metaAttr]],
+      ["r8_doc_rep_bstr", '/// $($h:tt) b"a b" * $b', [metaAttr]],
+      ["r8_doc_rep_cstr", '/// $($h:tt) c"a b" * $b', [metaAttr]],
+      ["r8_doc_rep_bchar", "/// $($h:tt) b'x' * $b", [metaAttr]],
+      ["r8_doc_rep_float", "/// $($h:tt) 1.0 * $b", [metaAttr]],
+      ["r8_doc_rep_exp", "/// $($h:tt) 1e+5 * $b", [metaAttr]],
+      ["r8_doc_rep_float_exp", "/// $($h:tt) 1.5e-3f64 * $b", [metaAttr]],
+      ["r8_doc_rep_dot_trail", "/// $($h:tt) 1. * $b", [metaAttr]],
+      ["r8_doc_str_hash_paren", '/// m!("a"#)', [metaAttr]],
+      ["r8_doc_bare_qhash_col0", '#[doc = "\\"#)"]', [metaAttr]],
+      ["r8_doc_raw_extra_hash", '/// m!(r#"foo"##)', [metaAttr]],
+      ["r8_doc_raw_inner_opener", '/// let s = r#" r##" "#; m!("a"##)', [metaAttr]],
+      ["r8_doc_nonraw_prefix_hash", '/// foo#"a"#)', [metaAttr]],
+      [
+        "r8_cond_hash_bang_boundary",
+        '#[cfg_attr(all(), doc = "m!(#")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "! )")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r8_cond_hash_cmt_bang_boundary",
+        '#[cfg_attr(all(), doc = "m!(#")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "/* c */ ! /* c */ )")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r8_cond_reversed_detached_path",
+        '#[cfg_attr(all(), doc = "ext::m!([path")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "= \\"../../../outside.rs\\"] , # @);")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r8_cond_reversed_detached_doc",
+        '#[cfg_attr(all(), doc = "ext::m!([doc")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "= \\"x\\"] , # @);")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r8_cond_reversed_detached_cfg",
+        '#[cfg_attr(all(), doc = "ext::m!([cfg_attr")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "(all(), allow(unused))] , # @);")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r8_cond_fwd_hash_detached",
+        '#[cfg_attr(all(), doc = "ext::m!(#")]\n#[cfg_attr(any(), doc = "[allow(unused)]")]\n#[cfg_attr(all(), doc = "@ [doc = \\"x\\"]);")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r8_cond_rev_detached_then_hash",
+        '#[cfg_attr(all(), doc = "ext::m!([path = \\"../../../outside.rs\\"]")]\n#[cfg_attr(all(), doc = ", #")]\n#[cfg_attr(any(), doc = "[inline]")]\n#[cfg_attr(all(), doc = "@);")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r8_cond_rev_three_way_hash",
+        '#[cfg_attr(all(), doc = "ext::m!([path")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "= \\"../../../outside.rs\\"]")]\n#[cfg_attr(all(), doc = ", #")]\n#[cfg_attr(any(), doc = "[inline]")]\n#[cfg_attr(all(), doc = "@);")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r8_cond_rev_three_way_cfg_hash",
+        '#[cfg_attr(all(), doc = "ext::m!([cfg_attr")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "(all(), inline)]")]\n#[cfg_attr(all(), doc = ", #")]\n#[cfg_attr(any(), doc = "[inline]")]\n#[cfg_attr(all(), doc = "@);")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r8_cond_fwd_three_way_hash",
+        '#[cfg_attr(all(), doc = "ext::m!(#")]\n#[cfg_attr(any(), doc = "[allow(unused)]")]\n#[cfg_attr(all(), doc = "@ [doc")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "= \\"x\\"]);")]\npub fn f() {}',
+        [metaAttr],
+      ],
+    ]);
+  });
+
+  test("Round-8 benign sibling macros, long in-crate literals, non-literal rep boundaries, multi-hash raw strings, and conditional prose still narrow", async () => {
+    const longInCrate = `${"a".repeat(130)}.txt`;
+    const clean = [
+      `pub const LONG_OK: &str = include_str!("${longInCrate}");`,
+      '#[path = "inner.rs"]',
+      "mod attached_ok;",
+      "macro_rules! sib_a { () => { { 1 } }; }",
+      "macro_rules! sib_b ( () => {}; );",
+      "macro_rules! sib_c [ () => {}; ];",
+      "macro_rules! sib_d { ($x:expr) => { $x }; }",
+      "macro_rules! ok_ident_inside { () => { let macro_rules = 1; }; }",
+      "fn non_macro_rules() { let macro_rules = 1; }",
+      "foo!(macro_rules! 0 { macro_rules! sib_e { () => {}; } });",
+      "macro_rules! no_delim;",
+      'macro_rules! ok_prefix_nonbc { () => { foo!($(a) a"x"* $b); }; }',
+      'macro_rules! ok_prefix_space { () => { foo!($(a) b "x"* $b); }; }',
+      "macro_rules! ok_prefix_adj_op { () => { foo!($(a) b=* $b); }; }",
+      "macro_rules! ok_num_space_dot { () => { foo!($(a) 1 . 0 * $b); }; }",
+      "macro_rules! ok_num_dot_space { () => { foo!($(a) 1. 0 * $b); }; }",
+      "macro_rules! ok_num_dot_dot { () => { foo!($(a) 1..* $b); }; }",
+      "macro_rules! ok_num_dot_raw { () => { foo!($(a) 1.r#foo * $b); }; }",
+      "macro_rules! ok_ident_digit_dot { () => { foo!($(a) a1.0 * $b); }; }",
+      "macro_rules! ok_num_exp_space { () => { foo!($(a) 1e - 5 * $b); }; }",
+      "macro_rules! ok_num_exp_sign_space { () => { foo!($(a) 1e- 5 * $b); }; }",
+      "macro_rules! ok_num_exp_nonword { () => { foo!($(a) 1e-.* $b); }; }",
+      "macro_rules! ok_num_nonexp_sign { () => { foo!($(a) 1ea-5 * $b); }; }",
+      "macro_rules! ok_num_exp_other_op { () => { foo!($(a) 1e=5 * $b); }; }",
+      "macro_rules! ok_eof_rep { () => { $(a) }; }",
+      '/// macro_rules! doc_a { () => { { let s = "}}"; } }; }',
+      "/// macro_rules! doc_b ( () => {}; );",
+      "/// macro_rules! doc_c [ () => {}; ];",
+      "/// macro_rules! doc_d { () => { let macro_rules = 1; }; }",
+      "/// let macro_rules = 1; foo!(macro_rules! 0 { macro_rules! doc_e { () => {}; } }); macro_rules! no_delim; macro_rules! doc_f { () => {}; }",
+      "pub fn ok_doc_siblings() {}",
+      '/// $(a) r "x" * $b;',
+      '/// $(a) r# "x" * $b;',
+      '/// $(a) r;a"* $b;',
+      '/// $(a) "unclosed',
+      "pub fn ok_doc_rep_nonraw() {}",
+      "/// $(a)",
+      "pub fn ok_doc_rep_eof() {}",
+      "/// $(a) 1",
+      "pub fn ok_doc_rep_num_eof() {}",
+      "/// $(a) 1.",
+      "pub fn ok_doc_rep_dot_eof() {}",
+      "/// $(a) 1e",
+      "pub fn ok_doc_rep_exp_eof() {}",
+      '/// let s = r##"foo"##;',
+      '/// let b = br#"bar"#; let c = cr#"baz"#;',
+      '/// let u = r##" unclosed',
+      '/// let v = r#"closed"#;',
+      "pub fn ok_doc_raw_multi() {}",
+      '#[cfg_attr(unix, doc = "#[doc = \\"ok\\"]", doc = "## Heading")]',
+      "pub fn ok_cond_attached_doc_heading() {}",
+      '#[cfg_attr(unix, doc = "#[allow(unused)]", doc = "[doc = \\"x\\"]")]',
+      "pub fn ok_cond_attached_allow_detached() {}",
+      '#[cfg_attr(unix, doc = "a", doc = "[path = \\"x\\"]")]',
+      "pub fn ok_cond_detached_no_hash() {}",
+      '#[cfg_attr(unix, doc = "## Heading", doc = "fn f() {}")]',
+      "pub fn ok_cond_heading_fn() {}",
+      '#[cfg_attr(unix, doc = "[path = \\"x\\"]", doc = "fn f() {}")]',
+      "pub fn ok_cond_detached_then_fn() {}",
+      '#[cfg_attr(unix, doc = "ext::m!([path", doc = "## Heading")]',
+      "pub fn ok_cond_head_heading_noop() {}",
+      '#[cfg_attr(unix, doc = "ext::m!([path", doc = "= \\"x\\"]")]',
+      "pub fn ok_cond_head_op_nohash() {}",
+      '#[cfg_attr(unix, doc = "a", doc = "let x = 1;\\n## Heading")]',
+      "pub fn ok_cond_eq_heading_nohead() {}",
+      '#[cfg_attr(unix, doc = "a path", doc = "let x = 1;\\n## Heading")]',
+      "pub fn ok_cond_nonbracket_path_heading() {}",
+      '#[cfg_attr(unix, doc = "arr[0]", doc = "let x = 1;\\n## Heading")]',
+      "pub fn ok_cond_nonattr_bracket_heading() {}",
+      '#[cfg_attr(unix, doc = "ext::m!([path", doc = "foo", doc = "## Heading")]',
+      "pub fn ok_cond_head_mid_heading() {}",
+      "",
+    ].join("\n");
+
+    expectCoreClosure(await coreWith(clean));
+    expectCoreClosure(
+      await coreWith('macro_rules! at_zero { () => {}; }\n#[path = "inner.rs"]\nmod m;\nmacro_call!(# ());\n'),
+    );
+  });
+
+  test("deeply nested non-literal path, doc, and cfg_attr attributes emit bounded O(N) reasons and stringify cleanly", async () => {
+    const depth = 4000;
+    const files = [
+      ...WORKSPACE_FILES,
+      "crates/core/src/deep_path.rs",
+      "crates/core/src/deep_doc.rs",
+      "crates/core/src/deep_cfg_path.rs",
+      "crates/core/src/deep_cfg_doc.rs",
+    ];
+    const { host } = responderHost([
+      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [() => true, { stdout: CORE_API_CLI_METADATA }],
+    ]);
+    const config = affectedTestConfig();
+    const diff = workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files,
+      sources: {
+        "crates/core/src/deep_path.rs": `${"#[path = ".repeat(depth)}x${"]".repeat(depth)}`,
+        "crates/core/src/deep_doc.rs": `${"#[doc = ".repeat(depth)}x${"]".repeat(depth)}`,
+        "crates/core/src/deep_cfg_path.rs": `${"#[cfg_attr(a, path = ".repeat(depth)}x${",)]".repeat(depth)}`,
+        "crates/core/src/deep_cfg_doc.rs": `${"#[cfg_attr(a, doc = f(".repeat(depth)}x${"))]".repeat(depth)}`,
+      },
+    });
+    const started = performance.now();
+    const model = await evaluateChangeModel({
+      root: WORKSPACE_ROOT,
+      config: { ...config, gates: { ...config.gates, ...CARGO_GATES } },
+      diff,
+      host,
+      env: {},
+    });
+    const elapsedMs = performance.now() - started;
+    const triggers = model.forceFull?.triggers ?? [];
+    const serialized = JSON.stringify(model);
+
+    expect(model.mode).toBe("full");
+    expect(elapsedMs).toBeLessThan(2000);
+    expect(new Set(triggers.map((trigger) => trigger.file))).toEqual(
+      new Set([
+        "crates/core/src/deep_path.rs",
+        "crates/core/src/deep_doc.rs",
+        "crates/core/src/deep_cfg_path.rs",
+        "crates/core/src/deep_cfg_doc.rs",
+      ]),
+    );
+    expect(triggers.every((trigger) => trigger.reason.length <= 250)).toBe(true);
+    expect(serialized.length).toBeLessThan(1_000_000);
   });
 });
