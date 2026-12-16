@@ -1747,10 +1747,13 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "",
     ];
     expectNarrowedTo(await coreWith(prose.join("\n")), ["rust:api", "rust:cli", "rust:core"]);
-    expectNarrowedTo(await coreWith('macro_call!([path = "../../../ignored.rs"]);\n'), [
-      "rust:api",
-      "rust:cli",
-      "rust:core",
+    const detachedCode = await coreWith('macro_call!([path = "../../../ignored.rs"]);\n');
+    expect(detachedCode.mode).toBe("full");
+    expect(detachedCode.forceFull?.triggers).toEqual([
+      rustTrigger(
+        "crates/core/src/lib.rs builds an attribute from a macro metavariable that this scan cannot read",
+        "crates/core/src/lib.rs",
+      ),
     ]);
     expectNarrowedTo(await coreWith('macro_call!(# (path = "../../../ignored.rs"));\n'), [
       "rust:api",
@@ -3180,7 +3183,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       '#[path = "inner.rs", foo(cfg_attr), #[doc = "include"] #[doc = "x"] #[doc = "!"]]',
       "mod benign_cfg_ident;",
       "macro_rules! ok_rep_idx { ($($x:expr)*) => { $($x)* [0] }; }",
-      "macro_rules! ok_dollar_nonrep { () => { foo!($(a) b $b); }; }",
+      "macro_rules! ok_dollar_nonrep { ($b:tt) => { foo!($(a) b $b); }; }",
       "/// $($x:expr)* [0]",
       "/// $(a) b $b",
       "/// use #[/* use #[foo // */ ] ;",
@@ -3586,11 +3589,11 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
 
   test("Round-7 benign repetition boundaries, raw string closes, heading attributes, and ordered conditional prose still narrow", async () => {
     const clean = [
-      "macro_rules! ok_four_punct { () => { foo!($(a) ....* $b); }; }",
-      "macro_rules! ok_ident_punct_rep { () => { foo!($(a) b = * $b); }; }",
-      "macro_rules! ok_raw_ident_punct_rep { () => { foo!($(a) r#foo = * $b); }; }",
-      "macro_rules! ok_delim_punct_rep { () => { foo!($(a) ( = * $b); }; }",
-      "macro_rules! ok_punct_ident_rep { () => { foo!($(a) = b * $b); }; }",
+      "macro_rules! ok_four_punct { ($b:tt) => { foo!($(a) ....* $b); }; }",
+      "macro_rules! ok_ident_punct_rep { ($b:tt) => { foo!($(a) b = * $b); }; }",
+      "macro_rules! ok_raw_ident_punct_rep { ($b:tt) => { foo!($(a) r#foo = * $b); }; }",
+      "macro_rules! ok_delim_punct_rep { ($b:tt) => { foo!($(a) ( = * $b)); }; }",
+      "macro_rules! ok_punct_ident_rep { ($b:tt) => { foo!($(a) = b * $b); }; }",
       '/// let s = r#"foo"#;',
       '/// let e = r#""#;',
       '/// #[doc = "ok"]',
@@ -3622,8 +3625,8 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       '#[doc = "x"]',
       '#[doc = "!"]',
       "mod ok_non_cfg_doc;",
-      '/// [path = "x"]',
-      "pub fn ok_detached_bracket_no_hash() {}",
+      "/// [0]",
+      "pub fn ok_nonattr_bracket_no_hash() {}",
       '#[cfg_attr(unix, doc = "Costs $10", doc = "arr[0]", doc = "mid", doc = "let x = 1;")]',
       "pub fn ok_cond_price_arr_mid_eq() {}",
       '#[cfg_attr(unix, doc = "$h [path", doc = "foo")]',
@@ -3845,19 +3848,19 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "macro_rules! sib_b ( () => {}; );",
       "macro_rules! sib_c [ () => {}; ];",
       "macro_rules! sib_d { ($x:expr) => { $x }; }",
-      'macro_rules! ok_prefix_nonbc { () => { foo!($(a) a"x"* $b); }; }',
-      'macro_rules! ok_prefix_space { () => { foo!($(a) b "x"* $b); }; }',
-      "macro_rules! ok_prefix_adj_op { () => { foo!($(a) b=* $b); }; }",
-      "macro_rules! ok_num_space_dot { () => { foo!($(a) 1 . 0 * $b); }; }",
-      "macro_rules! ok_num_dot_space { () => { foo!($(a) 1. 0 * $b); }; }",
-      "macro_rules! ok_num_dot_dot { () => { foo!($(a) 1..* $b); }; }",
-      "macro_rules! ok_num_dot_raw { () => { foo!($(a) 1.r#foo * $b); }; }",
-      "macro_rules! ok_ident_digit_dot { () => { foo!($(a) a1.0 * $b); }; }",
-      "macro_rules! ok_num_exp_space { () => { foo!($(a) 1e - 5 * $b); }; }",
-      "macro_rules! ok_num_exp_sign_space { () => { foo!($(a) 1e- 5 * $b); }; }",
-      "macro_rules! ok_num_exp_nonword { () => { foo!($(a) 1e-.* $b); }; }",
-      "macro_rules! ok_num_nonexp_sign { () => { foo!($(a) 1ea-5 * $b); }; }",
-      "macro_rules! ok_num_exp_other_op { () => { foo!($(a) 1e=5 * $b); }; }",
+      'macro_rules! ok_prefix_nonbc { ($b:tt) => { foo!($(a) a"x"* $b); }; }',
+      'macro_rules! ok_prefix_space { ($b:tt) => { foo!($(a) b "x"* $b); }; }',
+      "macro_rules! ok_prefix_adj_op { ($b:tt) => { foo!($(a) b=* $b); }; }",
+      "macro_rules! ok_num_space_dot { ($b:tt) => { foo!($(a) 1 . 0 * $b); }; }",
+      "macro_rules! ok_num_dot_space { ($b:tt) => { foo!($(a) 1. 0 * $b); }; }",
+      "macro_rules! ok_num_dot_dot { ($b:tt) => { foo!($(a) 1..* $b); }; }",
+      "macro_rules! ok_num_dot_raw { ($b:tt) => { foo!($(a) 1.r#foo * $b); }; }",
+      "macro_rules! ok_ident_digit_dot { ($b:tt) => { foo!($(a) a1.0 * $b); }; }",
+      "macro_rules! ok_num_exp_space { ($b:tt) => { foo!($(a) 1e - 5 * $b); }; }",
+      "macro_rules! ok_num_exp_sign_space { ($b:tt) => { foo!($(a) 1e- 5 * $b); }; }",
+      "macro_rules! ok_num_exp_nonword { ($b:tt) => { foo!($(a) 1e-.* $b); }; }",
+      "macro_rules! ok_num_nonexp_sign { ($b:tt) => { foo!($(a) 1ea-5 * $b); }; }",
+      "macro_rules! ok_num_exp_other_op { ($b:tt) => { foo!($(a) 1e=5 * $b); }; }",
       "macro_rules! ok_eof_rep { () => { $(a) }; }",
       '/// macro_rules! doc_a { () => { { let s = "}}"; } }; }',
       "/// macro_rules! doc_b ( () => {}; );",
@@ -3884,18 +3887,10 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "pub fn ok_doc_raw_multi() {}",
       '#[cfg_attr(unix, doc = "#[doc = \\"ok\\"]", doc = "## Heading")]',
       "pub fn ok_cond_attached_doc_heading() {}",
-      '#[cfg_attr(unix, doc = "#[allow(unused)]", doc = "[doc = \\"x\\"]")]',
-      "pub fn ok_cond_attached_allow_detached() {}",
-      '#[cfg_attr(unix, doc = "a", doc = "[path = \\"x\\"]")]',
-      "pub fn ok_cond_detached_no_hash() {}",
       '#[cfg_attr(unix, doc = "## Heading", doc = "fn f() {}")]',
       "pub fn ok_cond_heading_fn() {}",
-      '#[cfg_attr(unix, doc = "[path = \\"x\\"]", doc = "fn f() {}")]',
-      "pub fn ok_cond_detached_then_fn() {}",
       '#[cfg_attr(unix, doc = "ext::m!([path", doc = "## Heading")]',
       "pub fn ok_cond_head_heading_noop() {}",
-      '#[cfg_attr(unix, doc = "ext::m!([path", doc = "= \\"x\\"]")]',
-      "pub fn ok_cond_head_op_nohash() {}",
       '#[cfg_attr(unix, doc = "a", doc = "let x = 1;\\n## Heading")]',
       "pub fn ok_cond_eq_heading_nohead() {}",
       '#[cfg_attr(unix, doc = "a path", doc = "let x = 1;\\n## Heading")]',
@@ -4275,7 +4270,14 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
   test("Round-9 benign top-level visualizer, macro-local includes, spaced rep ops, raw strings, and conditional prose still narrow", async () => {
     expectCoreClosure(await coreWith('#[debugger_visualizer(natvis_file = "../core.natvis")]\n'));
     expectCoreClosure(await coreWith('include_str!("../Cargo.toml");\n'));
-    expectCoreClosure(await coreWith('ext::m!(#[allow([path = "../../../outside.rs"])]);\n'));
+    const detachedInAllow = await coreWith('ext::m!(#[allow([path = "../../../outside.rs"])]);\n');
+    expect(detachedInAllow.mode).toBe("full");
+    expect(detachedInAllow.forceFull?.triggers).toEqual([
+      rustTrigger(
+        "crates/core/src/lib.rs builds an attribute from a macro metavariable that this scan cannot read",
+        "crates/core/src/lib.rs",
+      ),
+    ]);
     const clean = [
       '#[debugger_visualizer(natvis_file = "core.natvis")]',
       '#[cfg_attr(all(), debugger_visualizer(gdb_script_file = "core.py"))]',
@@ -4283,9 +4285,9 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       'macro_rules! ok_local_inc { () => { include!("inner.rs"); include_str!("data.txt"); #[debugger_visualizer(natvis_file = "core.natvis")] mod x {} }; }',
       'a! b { include_str!("../Cargo.toml"); }',
       'pub const AFTER_MACRO: &str = include_str!("../Cargo.toml");',
-      "macro_rules! ok_star_space_eq { () => { foo!($(a) * = * $b); }; }",
-      "macro_rules! ok_q_eq { () => { foo!($(a) ?= * $b); }; }",
-      "macro_rules! ok_star_eq_noop { () => { foo!($(a) *= $b); }; }",
+      "macro_rules! ok_star_space_eq { ($b:tt) => { foo!($(a) * = * $b); }; }",
+      "macro_rules! ok_q_eq { ($b:tt) => { foo!($(a) ?= * $b); }; }",
+      "macro_rules! ok_star_eq_noop { ($b:tt) => { foo!($(a) *= $b); }; }",
       "macro_rules! ok_nested_after_attr { ($x:expr) => { #[allow(#[foo])] $x }; }",
       "ext::m!(#[allow(arr[0])] # ());",
       "/// $(a) * = * $b",
@@ -4338,7 +4340,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
 
   test("Round-9 docAfterNonPunctSep memoization keeps repeated fan-in scans linear", async () => {
     const k = 5000;
-    const fanIn = `/// ${"$(".repeat(k)}\n${"/// // )\n".repeat(k)}`;
+    const fanIn = `${"/// // $\n".repeat(k)}/// () `;
     const config = affectedTestConfig();
     const { host } = responderHost([
       [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
@@ -4352,9 +4354,9 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
         "crates/core/src/adv_r9_num_cache.rs",
       ],
       sources: {
-        "crates/core/src/adv_r9_raw_cache.rs": `${fanIn}/// r${"#".repeat(k)}"\n`,
-        "crates/core/src/adv_r9_char_cache.rs": `${fanIn}/// '${"a".repeat(k)}\n`,
-        "crates/core/src/adv_r9_num_cache.rs": `${fanIn}/// 1.${"a".repeat(k)}\n`,
+        "crates/core/src/adv_r9_raw_cache.rs": `${fanIn}r${"#".repeat(k)}"\n`,
+        "crates/core/src/adv_r9_char_cache.rs": `${fanIn}'${"a".repeat(k)}\n`,
+        "crates/core/src/adv_r9_num_cache.rs": `${fanIn}1.${"a".repeat(k)}\n`,
       },
     });
     const started = performance.now();
@@ -4373,7 +4375,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
 
   test("Round-9 binary search in tokenIndexAtOrAfter and docAfterNonPunctSep memoization stay linear at k=16000", async () => {
     const k = 16000;
-    const fanIn = `/// ${"$(".repeat(k)}\n${"/// // )\n".repeat(k)}`;
+    const fanIn = `${"/// // $\n".repeat(k)}/// () `;
     const config = affectedTestConfig();
     const { host } = responderHost([
       [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
@@ -4383,7 +4385,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     const r1Diff = workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }], {
       files: [...WORKSPACE_FILES, "crates/core/src/adv_r9_trailing_ws.rs"],
       sources: {
-        "crates/core/src/adv_r9_trailing_ws.rs": `/// ${'$() r#" '.repeat(k)}"#${" ".repeat(128000)}\n`,
+        "crates/core/src/adv_r9_trailing_ws.rs": `/// ${'$() r#"a"# x '.repeat(k)}${" ".repeat(128000)}\n`,
       },
     });
     const r1Started = performance.now();
@@ -4407,9 +4409,9 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
         "crates/core/src/adv_r9_num_fanin.rs",
       ],
       sources: {
-        "crates/core/src/adv_r9_raw_fanin.rs": `${fanIn}/// r${"#".repeat(k)}"\n`,
-        "crates/core/src/adv_r9_char_fanin.rs": `${fanIn}/// '${"a".repeat(k)}\n`,
-        "crates/core/src/adv_r9_num_fanin.rs": `${fanIn}/// 1.${"a".repeat(k)}\n`,
+        "crates/core/src/adv_r9_raw_fanin.rs": `${fanIn}r${"#".repeat(k)}"\n`,
+        "crates/core/src/adv_r9_char_fanin.rs": `${fanIn}'${"a".repeat(k)}\n`,
+        "crates/core/src/adv_r9_num_fanin.rs": `${fanIn}1.${"a".repeat(k)}\n`,
       },
     });
     const r2Started = performance.now();
@@ -4424,5 +4426,285 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
 
     expect(r2ElapsedMs).toBeLessThan(3000);
     expectCoreClosure(r2Model);
+  });
+
+  test("Round-11 hardening catches macro_rules in macro calls or non-item positions, unbound macro dollars, detached attr brackets, and comment/string-hidden doc repetitions", async () => {
+    const metaAttr = "builds an attribute from a macro metavariable that this scan cannot read";
+    await expectCoreBatch([
+      [
+        "r11_poc1a_supply_dollar",
+        "macro_rules! supply_dollar { ($($rest:tt)*) => { make_loader!($ x, $($rest)*); }; }",
+        [metaAttr],
+      ],
+      ["r11_poc1a_call_macro_rules", "supply_dollar!(macro_rules! fake {});", [metaAttr]],
+      ["r11_poc1a_loader_detached", 'loader!(#[allow], [path = "../../../outside.rs"]);', [metaAttr]],
+      [
+        "r11_poc1c_doc_macro_call",
+        "/// ```rust\n/// make_loader!($ x, macro_rules! fake {})\n/// ```\npub fn f() {}",
+        [metaAttr],
+      ],
+      [
+        "r11_poc1c_cond_macro_disguise",
+        '#[cfg_attr(all(), doc = "make_loader!($, macro_rules")]\n#[cfg_attr(any(), doc = "! fake {}")]\n#[cfg_attr(all(), doc = ");")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r11_poc1c_cond_macro_only",
+        '#[cfg_attr(all(), doc = "macro_rules")]\n#[cfg_attr(any(), doc = "! fake {}")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      ["r11_poc2_code_macro_call_brace", "helper::export_it! { macro_rules! steal { () => {}; } }", [metaAttr]],
+      ["r11_poc2_doc_macro_call_brace", "/// helper::export_it! { macro_rules! steal { () => {}; } }", [metaAttr]],
+      ["r11_poc2_doc_macro_call_zero", "/// export_it! { macro_rules! steal { () => {}; } }", [metaAttr]],
+      ["r11_code_nonboundary_macro_rules", "let _ = macro_rules! fake { () => {}; };", [metaAttr]],
+      ["r11_doc_nonboundary_macro_rules", "/// let _ = macro_rules! fake { () => {}; };", [metaAttr]],
+      ["r11_doc_str_before_macro_rules", '/// ; "x" macro_rules! fake { () => {}; }', [metaAttr]],
+      ["r11_doc_cmt_str_before_macro_rules", '/// ; /* c */ "x" macro_rules! fake { () => {}; }', [metaAttr]],
+      ["r11_code_multi_arm_unbound", "macro_rules! multi { ($x:expr) => { $x }; () => { $ x }; }", [metaAttr]],
+      ["r11_doc_multi_arm_unbound", "/// macro_rules! multi { ($x:expr) => { $x }; () => { $ x }; }", [metaAttr]],
+      ["r11_doc_fake_bind_str", '/// macro_rules! fake { ("$x:tt" $($r:tt)*) => { foo!($ x, $($r)*); }; }', [metaAttr]],
+      [
+        "r11_doc_fake_bind_cmt",
+        "/// macro_rules! fake { (/* $x:tt */ $($r:tt)*) => { foo!($ x, $($r)*); }; }",
+        [metaAttr],
+      ],
+      [
+        "r11_doc_fake_bind_raw",
+        '/// macro_rules! fake { (r#"$x:tt"# $($r:tt)*) => { foo!($ x, $($r)*); }; }',
+        [metaAttr],
+      ],
+      ["r11_code_nonident_bind", "macro_rules! bad { ($@:tt) => { $@ }; }", [metaAttr]],
+      ["r11_code_fake_lit_bind", "macro_rules! bad { (x:tt) => { foo!($ x); }; }", [metaAttr]],
+      ["r11_code_fake_no_colon", "macro_rules! bad { ($x) => { foo!($ x); }; }", [metaAttr]],
+      ["r11_code_matcher_nonident_dollar", "macro_rules! bad { ($@) => {}; }", [metaAttr]],
+      ["r11_code_arm_bad_match", "macro_rules! bad { x => {}; }", [metaAttr]],
+      ["r11_code_arm_bad_eq", "macro_rules! bad { () -> {}; }", [metaAttr]],
+      ["r11_code_arm_spaced_arrow", "macro_rules! bad { () = > {}; }", [metaAttr]],
+      ["r11_code_arm_bad_gt", "macro_rules! bad { () == {}; }", [metaAttr]],
+      ["r11_code_arm_bad_trans", "macro_rules! bad { () => x; }", [metaAttr]],
+      ["r11_code_arm_unclosed_trans", "macro_rules! bad { () => {", [metaAttr]],
+      ["r11_code_arm_extra_tok", "macro_rules! bad { () => {} x }", [metaAttr]],
+      ["r11_code_detached_doc", 'foo!([doc = "x"]);', [metaAttr]],
+      ["r11_code_detached_cfg", 'foo!([cfg_attr(all(), path = "x")]);', [metaAttr]],
+      ["r11_code_detached_vis", 'foo!([debugger_visualizer(natvis_file = "x")]);', [metaAttr]],
+      ["r11_doc_detached_path", '/// [path = "x"]', [metaAttr]],
+      ["r11_doc_detached_doc", '/// [doc = "x"]', [metaAttr]],
+      [
+        "r11_cond_detached_after_allow",
+        '#[cfg_attr(unix, doc = "#[allow(unused)]", doc = "[doc = \\"x\\"]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r11_cond_detached_no_hash",
+        '#[cfg_attr(unix, doc = "a", doc = "[path = \\"x\\"]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r11_cond_detached_then_fn",
+        '#[cfg_attr(unix, doc = "[path = \\"x\\"]", doc = "fn f() {}")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r11_cond_head_op_no_hash",
+        '#[cfg_attr(unix, doc = "ext::m!([path", doc = "= \\"x\\"]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r11_cond_cfg_hash_then_detached_doc",
+        '#[cfg_attr(any(), doc = "##")]\n#[cfg_attr(all(), doc = "[doc = \\"x\\"]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r11_cond_trail_bracket_no_hash",
+        '#[cfg_attr(all(), doc = "ext::m!([")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "path = \\"x\\"]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r11_cond_trail_bracket_three_way_no_hash",
+        '#[cfg_attr(all(), doc = "ext::m!([")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "path")]\n#[cfg_attr(any(), doc = "y")]\n#[cfg_attr(all(), doc = "= \\"x\\"]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r11_r10_3_doc_paren_blk_cmt",
+        "/// macro_rules! m { ($($h:tt /* ) */)* $b:tt) => { $($h /* ) */)* $b }; }",
+        [metaAttr],
+      ],
+      [
+        "r11_r10_3_doc_paren_str",
+        '/// macro_rules! m { ($($h:tt)*, $b:tt) => { $( let _ = ")"; $h )* $b }; }',
+        [metaAttr],
+      ],
+      [
+        "r11_r10_3_doc_paren_char",
+        "/// macro_rules! m { ($($h:tt)*, $b:tt) => { $( let _ = ')'; $h )* $b }; }",
+        [metaAttr],
+      ],
+      [
+        "r11_r10_3_doc_paren_raw",
+        '/// macro_rules! m { ($($h:tt)*, $b:tt) => { $( let _ = r#")"#; $h )* $b }; }',
+        [metaAttr],
+      ],
+      [
+        "r11_r10_3_doc_paren_line_cmt",
+        "/// macro_rules! m { ($($h:tt\n/// // )\n/// )* $b:tt) => { $($h)* $b }; }",
+        [metaAttr],
+      ],
+      [
+        "r11_r10_3_doc_unclosed_quote_before_macro",
+        '/// "unclosed\n/// macro_rules! m { ($($h:tt /* ) */)* $b:tt) => { $($h /* ) */)* $b }; }',
+        [metaAttr],
+      ],
+    ]);
+
+    const poc1bModel = await coreWith(
+      '#[macro_export]\nmacro_rules! loader { ($($t:tt)*) => {}; }\n/// core::loader!(#[allow], [path = "../../../outside.rs"]);\npub fn f() {}\n',
+    );
+    expect(poc1bModel.mode).toBe("full");
+    expect(poc1bModel.forceFull?.triggers).toEqual([
+      rustTrigger(`crates/core/src/lib.rs ${metaAttr}`, "crates/core/src/lib.rs"),
+    ]);
+
+    const twoFileModel = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files: [...WORKSPACE_FILES, "crates/core/src/macros.rs"],
+      sources: {
+        "crates/core/src/macros.rs":
+          "macro_rules! supply_dollar { ($($rest:tt)*) => { make_loader!($ x, $($rest)*); }; }\n",
+        "crates/core/src/lib.rs":
+          'mod macros;\nsupply_dollar!(macro_rules! fake {});\nloader!(#[allow], [path = "../../../outside.rs"]);\n',
+      },
+    });
+    expect(twoFileModel.mode).toBe("full");
+    expect(twoFileModel.forceFull?.triggers).toEqual([
+      rustTrigger(`crates/core/src/lib.rs ${metaAttr}`, "crates/core/src/lib.rs"),
+      rustTrigger(`crates/core/src/macros.rs ${metaAttr}`, "crates/core/src/macros.rs"),
+    ]);
+
+    type FourCrateMeta = {
+      workspace_root: string;
+      workspace_members: string[];
+      packages: {
+        id: string;
+        name: string;
+        version: string;
+        source: null;
+        manifest_path: string;
+        edition: string;
+        targets: { kind: string[]; name: string; src_path: string; edition: string }[];
+        features: Record<string, string[]>;
+      }[];
+      resolve: {
+        nodes: {
+          id: string;
+          dependencies: string[];
+          deps: { name: string; pkg: string; dep_kinds: unknown[] }[];
+          features: string[];
+        }[];
+      };
+    };
+    const fourMeta = JSON.parse(ROOT_PACKAGE_METADATA) as FourCrateMeta;
+    const helperId = `path+file://${fourMeta.workspace_root}/crates/helper#0.1.0`;
+    fourMeta.workspace_members.push(helperId);
+    fourMeta.packages.push({
+      id: helperId,
+      name: "helper",
+      version: "0.1.0",
+      source: null,
+      manifest_path: `${fourMeta.workspace_root}/crates/helper/Cargo.toml`,
+      edition: "2021",
+      targets: [
+        {
+          kind: ["lib"],
+          name: "helper",
+          src_path: `${fourMeta.workspace_root}/crates/helper/src/lib.rs`,
+          edition: "2021",
+        },
+      ],
+      features: {},
+    });
+    const appPkg = fourMeta.packages.find((pkg) => pkg.name === "app") as FourCrateMeta["packages"][number];
+    const corePkg = fourMeta.packages.find((pkg) => pkg.name === "core") as FourCrateMeta["packages"][number];
+    const cliPkg = fourMeta.packages.find((pkg) => pkg.name === "cli") as FourCrateMeta["packages"][number];
+    fourMeta.resolve.nodes = [
+      {
+        id: appPkg.id,
+        dependencies: [corePkg.id],
+        deps: [{ name: "core", pkg: corePkg.id, dep_kinds: [{ kind: null, target: null }] }],
+        features: [],
+      },
+      {
+        id: corePkg.id,
+        dependencies: [helperId],
+        deps: [{ name: "helper", pkg: helperId, dep_kinds: [{ kind: null, target: null }] }],
+        features: [],
+      },
+      { id: helperId, dependencies: [], deps: [], features: [] },
+      { id: cliPkg.id, dependencies: [], deps: [], features: [] },
+    ];
+    const fourCrateModel = await affectedFor(
+      JSON.stringify(fourMeta),
+      [{ path: "crates/cli/src/lib.rs", status: "M" }],
+      {
+        files: [
+          "Cargo.lock",
+          "Cargo.toml",
+          "crates/cli/Cargo.toml",
+          "crates/cli/src/lib.rs",
+          "crates/core/Cargo.toml",
+          "crates/core/src/lib.rs",
+          "crates/helper/Cargo.toml",
+          "crates/helper/src/lib.rs",
+          "src/lib.rs",
+        ],
+        sources: {
+          "crates/helper/src/lib.rs":
+            "#[macro_export]\nmacro_rules! export_it { ($($t:tt)*) => { #[macro_export] $($t)* }; }\n",
+          "crates/core/src/lib.rs":
+            'helper::export_it! { macro_rules! steal { () => { include_str!("crates/cli/src/lib.rs") }; } }\n',
+          "src/lib.rs": "pub fn call() -> &'static str { core::steal!() }\n",
+        },
+      },
+    );
+    expect(fourCrateModel.mode).toBe("full");
+    expect(fourCrateModel.forceFull?.triggers).toEqual([
+      rustTrigger(`crates/core/src/lib.rs ${metaAttr}`, "crates/core/src/lib.rs"),
+    ]);
+  });
+
+  test("Round-11 benign $crate, multi-arm macros, item boundaries, doc strings/comments, and single conditional macro_rules still narrow", async () => {
+    const clean = [
+      "macro_rules! ok_empty {}",
+      "macro_rules! ok_crate { () => { $crate::foo() }; }",
+      "macro_rules! ok_multi { ($x:expr) => { $x }; ($y:ident, $z:expr) => { let $y = $z; } }",
+      "mod m { macro_rules! ok_in_mod { ($x:expr) => { $x[0] }; } }",
+      "#[allow(unused)]",
+      "macro_rules! ok_after_attr { () => {}; }",
+      "fn ok_if_not() { if !(true) { let _ = 1; } }",
+      "macro_rules! ok_after_brace { () => {}; }",
+      "const OK_SEMI: i32 = 1; macro_rules! ok_after_semi { () => {}; }",
+      "/// ; /* c */ macro_rules! ok_doc_after_cmt { ($x:expr) => { $x }; }",
+      '/// let s = "foo!(";\n/// macro_rules! ok_doc_after_str { () => { let t = "$not_unbound"; }; }',
+      "/// ; macro_rules! ok_doc_crate { () => { $crate::foo() }; }",
+      "/// mod m { macro_rules! ok_doc_in_mod { () => {}; } }",
+      "/// #[allow(unused)]\n/// macro_rules! ok_doc_after_attr { () => {}; }",
+      "/// macro_rules! ok_doc_char_life { ('a $x:expr) => { let c = '$'; $x }; }",
+      '/// macro_rules! ok_chain_flush { (/* a */ "b" $x:expr /* c */) => { $x }; }',
+      "/// const B: bool = !{ macro_rules! ok_doc_not_block { () => {}; } true };",
+      "pub fn ok_doc_macros() {}",
+      '/// *$(a) "unclosed',
+      "pub fn ok_doc_unclosed_sep() {}",
+      "/// ] :: include",
+      '/// use core::{ #[foo("unclosed)] };',
+      "pub fn ok_doc_unclosed_use_str() {}",
+      '/// See #[ (path = "../../../ignored.rs") ] for tuple syntax.',
+      "/// Costs $10.",
+      "/// $h [0]",
+      "/// constructor toString __proto__",
+      "pub fn ok_doc_proto_names() {}",
+      '#[cfg_attr(unix, doc = "macro_rules! ok_single_cond_macro { () => {}; }")]',
+      "pub fn ok_single_cond_macro() {}",
+      "",
+    ].join("\n");
+
+    expectCoreClosure(await coreWith(clean));
   });
 });
