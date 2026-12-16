@@ -1,8 +1,3 @@
-// §5.5/§8 execution-identity validation for `merge-ready` (plus Ticket 07 carried requirement).
-// Verifies actual native-platform/OS/arch/tool/environment/access identities
-// against base-branch protected policy and GitHub forge runner evidence,
-// rejecting unapproved/mismatched profiles, forged env-only identities, hosted
-// substitutions, historical receipts, aggregators, and GC05 candidate assets.
 import { type ReviewedSelfHostedProfile, validateSelfHostedRouting } from "../gates/ciAccounting.ts";
 import type { TicketKind } from "../gates/pathPolicy.ts";
 import { assertToolAssetAllowed, validateToolAssets } from "../gates/toolAssets.ts";
@@ -432,7 +427,6 @@ function validatePairedExecution(
   validateToolsAndAssets(item, profile, bootstrapTools, toolAssets, reasons);
 }
 
-/** Validates §5.5/§8 execution identities and complete quality accounting for all paired required legs. */
 export function evaluateExecutionIdentities(input: ExecutionIdentityInput): ExecutionIdentityResult {
   const reasons: string[] = [];
   const legPlatforms = new Map<string, NativePlatformId>();

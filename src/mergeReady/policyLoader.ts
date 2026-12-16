@@ -1,6 +1,3 @@
-// Protected base-branch policy loader for `merge-ready` (spec §5.4, §5.5, §5.10, §8).
-// Reads governing policy JSON strictly from the forge at `baseSha` so neither
-// candidate PR edits nor local working-tree files can ever relax or spoof policy.
 import { exec } from "../exec.ts";
 import { type ForgeContext, TOOL_TIMEOUT_MS, ToolFailure } from "../forge.ts";
 import { asObject } from "../json.ts";
@@ -18,7 +15,6 @@ export type ProtectedPolicyBundle = {
   broadAuditState: PolicyLoadResult;
 };
 
-/** Encodes each path segment for GitHub's `contents/{path}` endpoint. */
 export function encodeRepoPath(path: string): string {
   return path
     .split("/")
@@ -26,7 +22,6 @@ export function encodeRepoPath(path: string): string {
     .join("/");
 }
 
-/** Strictly decodes a GitHub `contents` regular-file base64 payload. */
 export function decodeGitHubContent(
   raw: unknown,
   label: string,
@@ -52,7 +47,6 @@ function parseJsonObject(rawText: string, path: string): PolicyLoadResult {
   }
 }
 
-/** Reads a protected JSON policy file strictly from `baseSha` on the forge; HTTP 404 is absent, all other errors fail closed. */
 async function readProtectedPolicyJson(
   context: ForgeContext,
   baseSha: string,
@@ -80,7 +74,6 @@ async function readProtectedPolicyJson(
   return parseJsonObject(decoded.text, path);
 }
 
-/** Loads all governing protected policy files strictly anchored to `baseSha` (never candidate `headSha` or local `cwd`). */
 export async function loadProtectedPolicyBundle(
   context: ForgeContext,
   baseSha: string,

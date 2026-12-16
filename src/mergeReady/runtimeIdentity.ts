@@ -1,9 +1,3 @@
-// §5.10 actual runtime identity validation for `merge-ready` (plus Ticket 07 carried requirement).
-// Verifies actual deno runtime version/channel/V8/TypeScript/executable SHA-256,
-// source vs compiled launch form and provenance, reviewed config/capability/env/
-// declaration digests, real Node tool host, permission constraints, and refuses
-// Node-compat labels, candidate assertions, grant boundary claims, and historical
-// Node / bounded SUP-005 fixture evidence.
 import { asObject, nonEmptyText } from "../json.ts";
 import type { ProtectedPolicyBundle } from "./policyLoader.ts";
 import {
@@ -127,9 +121,7 @@ function parseSourcePath(mainModule: string): string | undefined {
   let decoded: string | undefined;
   try {
     decoded = decodeURIComponent(new URL(mainModule).pathname);
-  } catch {
-    // Malformed file:// URI stays undefined.
-  }
+  } catch {}
   return decoded;
 }
 
@@ -368,7 +360,6 @@ function validateLegRuntime(
   validateNodeToolHost(rt, jobName, policy.nodeMajor, reasons);
 }
 
-/** Validates §5.10 actual runtime identity across every paired required CI leg. */
 export function evaluateRuntimeIdentities(input: RuntimeIdentityInput): string[] {
   const reasons: string[] = [];
   const policy = parseExpectedDenoPolicy(input.bundle, reasons);

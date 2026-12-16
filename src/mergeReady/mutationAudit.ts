@@ -1,7 +1,3 @@
-// §5.4 / Gate 1 M07 mutation-audit consequences for `merge-ready`.
-// Consumes protected base-branch `.superman/ci/broad-audit-state.json` via
-// Ticket 06's `evaluateBroadAuditClock` and `verifyBroadMutationDelegation`.
-// Kept strictly separate from Ticket 23's optimization-safety ledger.
 import { type BroadAuditAttempt, type BroadAuditFinding, evaluateBroadAuditClock } from "../gates/broadAudit.ts";
 import { type BroadMutationDelegationInput, verifyBroadMutationDelegation } from "../gates/ciAccounting.ts";
 import { matchesAnchored } from "../gates/effectiveConfig.ts";
@@ -221,7 +217,6 @@ function parseFindings(raw: unknown, errors: string[]): BroadAuditFinding[] {
   return findings;
 }
 
-/** Evaluates §5.4 broad mutation-audit merge consequences against protected base-branch state. */
 export function evaluateMutationAudit(input: MutationAuditInput): MutationAuditOutcome {
   const bootstrapBroad =
     input.bundle.bootstrap.status === "ok" ? asObject(input.bundle.bootstrap.data.broadAudit) : undefined;
