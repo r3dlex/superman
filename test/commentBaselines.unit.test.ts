@@ -21,7 +21,7 @@ describe("parseCommentBaseline", () => {
     });
   });
 
-  test("accepts a decision, directives and counts in the shape the Archgate rule reads", () => {
+  test("returns the decision, compiled directive regexes and counts of a well-formed baseline", () => {
     const parsed = parseCommentBaseline(
       baseline({
         decision: "ADR 0021",

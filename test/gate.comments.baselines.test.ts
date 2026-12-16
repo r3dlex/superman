@@ -194,7 +194,7 @@ function readLatestPreCommitReceipt(cwd: string): ParsedReceipt {
 }
 
 describe("G13 baseline comparison through superman gate pre-pr", () => {
-  test("gate pre-pr passes G13 on the SUP-011 fixture baseline the Archgate rule's tests accept when a listed file's count equals its baseline", async () => {
+  test("gate pre-pr passes G13 when a listed file's count equals its baseline and excluded files match the baseline's exclude patterns", async () => {
     const repo = makeCommentRepo({
       baseline: validBaselineFixture(),
       files: {
