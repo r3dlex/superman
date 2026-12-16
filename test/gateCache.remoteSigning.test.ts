@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from "node:crypto";
+import { createPublicKey, generateKeyPairSync } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,10 +22,8 @@ afterEach(() => {
 });
 
 function makeEd25519KeyFormats() {
-  const pair = generateKeyPairSync("ed25519");
-  const publicKeyPem = pair.publicKey.export({ type: "spki", format: "pem" }).toString();
-  const privateKeyPem = pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-  const spkiDer = pair.publicKey.export({ type: "spki", format: "der" });
+  const { publicKeyPem, privateKeyPem } = makeEd25519Keys();
+  const spkiDer = createPublicKey(publicKeyPem).export({ type: "spki", format: "der" });
   const raw32 = spkiDer.subarray(spkiDer.length - 32);
   return {
     publicKeyPem,
@@ -114,9 +112,62 @@ describe("Ed25519 remote cache key parsing and signing", () => {
     if (!res.ok) expect(res.reason).toContain(substr);
   });
 
+  test("parseEd25519PublicKey accepts a whitespace-padded CRLF SPKI PEM", () => {
+    const keys = makeEd25519Keys();
+    const expected = parseEd25519PublicKey(keys.publicKeyPem);
+    const padded = parseEd25519PublicKey(`  \r\n${keys.publicKeyPem.replaceAll("\n", "\r\n")}\r\n  `);
+    expect(expected.ok && padded.ok).toBe(true);
+    if (expected.ok && padded.ok) expect(padded.keyId).toBe(expected.keyId);
+  });
+
+  test("parseEd25519PublicKey accepts a whitespace-padded compact ed25519: key", () => {
+    const keys = makeEd25519KeyFormats();
+    const expected = parseEd25519PublicKey(keys.publicKeyPem);
+    const padded = parseEd25519PublicKey(`  ${keys.compactRaw}  `);
+    expect(expected.ok && padded.ok).toBe(true);
+    if (expected.ok && padded.ok) expect(padded.keyId).toBe(expected.keyId);
+  });
+
   test("parseEd25519PublicKey refuses a private key PEM rather than deriving a public key", () => {
     const keys = makeEd25519Keys();
     expect(parseEd25519PublicKey(keys.privateKeyPem)).toEqual({
+      ok: false,
+      reason: "remote cache public key must be a PEM public key or ed25519 value",
+    });
+  });
+
+  test.each([
+    {
+      label: "empty PUBLIC KEY block",
+      makePem: () => "-----BEGIN PUBLIC KEY-----\n-----END PUBLIC KEY-----",
+    },
+    {
+      label: "missing END PUBLIC KEY footer",
+      makePem: (keys: { publicKeyPem: string }) => keys.publicKeyPem.replace("-----END PUBLIC KEY-----", ""),
+    },
+    {
+      label: "wrong PEM header with valid END PUBLIC KEY footer",
+      makePem: (keys: { publicKeyPem: string }) =>
+        keys.publicKeyPem.replace("-----BEGIN PUBLIC KEY-----", "-----BEGIN PRIVATE KEY-----"),
+    },
+    {
+      label: "valid BEGIN PUBLIC KEY header with wrong PEM footer",
+      makePem: (keys: { publicKeyPem: string }) =>
+        keys.publicKeyPem.replace("-----END PUBLIC KEY-----", "-----END PRIVATE KEY-----"),
+    },
+    {
+      label: "multi-block PEM appending a PRIVATE KEY",
+      makePem: (keys: { publicKeyPem: string; privateKeyPem: string }) =>
+        `${keys.publicKeyPem.trim()}\n${keys.privateKeyPem.trim()}`,
+    },
+    {
+      label: "multi-block PEM smuggling PRIVATE KEY between PUBLIC KEY markers",
+      makePem: (keys: { publicKeyPem: string; privateKeyPem: string }) =>
+        `-----BEGIN PUBLIC KEY-----\n-----END PUBLIC KEY-----\n${keys.privateKeyPem.trim()}\n-----END PUBLIC KEY-----`,
+    },
+  ])("parseEd25519PublicKey rejects $label", ({ makePem }) => {
+    const keys = makeEd25519Keys();
+    expect(parseEd25519PublicKey(makePem(keys))).toEqual({
       ok: false,
       reason: "remote cache public key must be a PEM public key or ed25519 value",
     });

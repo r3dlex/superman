@@ -60,7 +60,7 @@ describe("AWS Signature Version 4 signing", () => {
     expect(signed.headers["x-amz-content-sha256"]).toBeUndefined();
   });
 
-  test("signs S3 PUT requests with x-amz-content-sha256, session token, explicit host, and normalized header whitespace", () => {
+  test("signAwsV4Request signs S3 PUT payload digest and credential scope", () => {
     const body = '{"ok":true}';
     const signed = signAwsV4Request({
       method: "PUT",
@@ -69,25 +69,62 @@ describe("AWS Signature Version 4 signing", () => {
       service: "s3",
       accessKeyId: "R2KEY",
       secretAccessKey: "R2SECRET",
-      sessionToken: "  tok-123  ",
-      headers: {
-        Host: "custom.r2.example.test",
-        "X-Custom": "  a   \t  b  ",
-        "Content-Type": "application/json",
-      },
+      headers: { "Content-Type": "application/json" },
       body,
       now: new Date("2026-12-16T08:09:10.000Z"),
     });
 
     expect(signed.payloadHash).toBe(sha256Hex(body));
     expect(signed.headers["x-amz-content-sha256"]).toBe(signed.payloadHash);
-    expect(signed.headers["x-amz-security-token"]).toBe("tok-123");
-    expect(signed.headers.host).toBe("custom.r2.example.test");
-    expect(signed.headers["x-custom"]).toBe("a b");
-    expect(signed.signedHeaders).toBe(
-      "content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token;x-custom",
-    );
     expect(signed.credentialScope).toBe("20261216/auto/s3/aws4_request");
+    expect(signed.signedHeaders).toBe("content-type;host;x-amz-content-sha256;x-amz-date");
+  });
+
+  test("signAwsV4Request adds trimmed x-amz-security-token when sessionToken is provided", () => {
+    const signed = signAwsV4Request({
+      method: "GET",
+      url: "https://r2.example.test/bucket/item.json",
+      region: "auto",
+      service: "s3",
+      accessKeyId: "R2KEY",
+      secretAccessKey: "R2SECRET",
+      sessionToken: "  tok-123  ",
+      now: new Date("2026-12-16T08:09:10.000Z"),
+    });
+
+    expect(signed.headers["x-amz-security-token"]).toBe("tok-123");
+    expect(signed.signedHeaders).toBe("host;x-amz-content-sha256;x-amz-date;x-amz-security-token");
+  });
+
+  test("signAwsV4Request preserves an explicit Host header override", () => {
+    const signed = signAwsV4Request({
+      method: "GET",
+      url: "https://r2.example.test/bucket/item.json",
+      region: "auto",
+      service: "s3",
+      accessKeyId: "R2KEY",
+      secretAccessKey: "R2SECRET",
+      headers: { Host: "custom.r2.example.test" },
+      now: new Date("2026-12-16T08:09:10.000Z"),
+    });
+
+    expect(signed.headers.host).toBe("custom.r2.example.test");
+  });
+
+  test("signAwsV4Request collapses repeated spaces and tabs in custom header values", () => {
+    const signed = signAwsV4Request({
+      method: "GET",
+      url: "https://r2.example.test/bucket/item.json",
+      region: "auto",
+      service: "s3",
+      accessKeyId: "R2KEY",
+      secretAccessKey: "R2SECRET",
+      headers: { "X-Custom": "  a   \t  b  " },
+      now: new Date("2026-12-16T08:09:10.000Z"),
+    });
+
+    expect(signed.headers["x-custom"]).toBe("a b");
+    expect(signed.signedHeaders).toBe("host;x-amz-content-sha256;x-amz-date;x-custom");
   });
 
   test("omits x-amz-security-token when sessionToken is whitespace only", () => {

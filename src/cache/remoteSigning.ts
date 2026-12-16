@@ -10,6 +10,14 @@ export const REMOTE_CACHE_ENVELOPE_SCHEMA = "superman.remote-cache-entry/1" as c
 
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/u;
+const PEM_PUBLIC_HEADER = "-----BEGIN PUBLIC KEY-----";
+const PEM_PUBLIC_FOOTER = "-----END PUBLIC KEY-----";
+
+function isSinglePublicKeyPem(trimmed: string): boolean {
+  const lines = trimmed.replaceAll("\r\n", "\n").split("\n");
+  if (lines[0] !== PEM_PUBLIC_HEADER || lines.at(-1) !== PEM_PUBLIC_FOOTER) return false;
+  return BASE64_PATTERN.test(lines.slice(1, -1).join(""));
+}
 
 export type RemoteWriteProvenance = {
   repo: string;
@@ -47,7 +55,7 @@ function keyFingerprint(pubKey: KeyObject): string {
 export function parseEd25519PublicKey(
   raw: string,
 ): { ok: true; key: KeyObject; keyId: string } | { ok: false; reason: string } {
-  const trimmed = nonEmptyText(raw);
+  const trimmed = raw.trim();
   if (!trimmed) return { ok: false, reason: "remote cache public key is missing" };
   let keyObj: KeyObject;
   try {
@@ -60,7 +68,7 @@ export function parseEd25519PublicKey(
       const der = bytes.length === 32 ? Buffer.concat([ED25519_SPKI_PREFIX, bytes]) : bytes;
       keyObj = createPublicKey({ key: der, format: "der", type: "spki" });
     } else {
-      if (!trimmed.startsWith("-----BEGIN PUBLIC KEY-----")) {
+      if (!isSinglePublicKeyPem(trimmed)) {
         return { ok: false, reason: "remote cache public key must be a PEM public key or ed25519 value" };
       }
       keyObj = createPublicKey(trimmed);

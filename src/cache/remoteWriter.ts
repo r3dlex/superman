@@ -146,9 +146,21 @@ function validateWriterBoundary(
   return undefined;
 }
 
+const CANONICAL_UNTARGETED_TARGET: Partial<Record<string, string>> = {
+  "G2-test": "repo:test",
+  "G2-typecheck": "repo:typecheck",
+  G3: "repo:knip",
+  G5: "repo:jscpd",
+  G10: "repo:biome",
+};
+
 function normalizeSha256Digest(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
-  const normalized = raw.startsWith("sha256-") ? raw : `sha256-${raw}`;
+  const normalized = raw.startsWith("sha256-")
+    ? raw
+    : raw.startsWith("sha256:")
+      ? `sha256-${raw.slice(7)}`
+      : `sha256-${raw}`;
   return isSha256Digest(normalized) ? normalized : undefined;
 }
 
@@ -171,6 +183,7 @@ function isAggregateFreshG2Pass(obj: Record<string, unknown>): boolean {
 function receiptContainsFreshPassingResult(receipt: Record<string, unknown>, entry: GateCacheEntry): boolean {
   if (!Array.isArray(receipt.results)) return false;
   const objects = receipt.results.map(asObject).filter((item): item is Record<string, unknown> => item !== undefined);
+  if (objects.some((obj) => obj.status === "fail")) return false;
   const exactMatches = objects.filter((obj) => obj.gate === entry.gate && obj.target === entry.target);
   if (exactMatches.some((obj) => !isFreshPassingResultForEntry(obj, entry))) return false;
   if (entry.gate.startsWith("G2-")) {
@@ -178,11 +191,13 @@ function receiptContainsFreshPassingResult(receipt: Record<string, unknown>, ent
     if (g2Entries.length === 0 || !g2Entries.every(isAggregateFreshG2Pass)) return false;
     if (exactMatches.length > 0) return true;
     if (objects.some((obj) => typeof obj.gate === "string" && obj.gate.startsWith("G2-"))) return false;
-    return entry.target === (entry.gate === "G2-test" ? "repo:test" : "repo:typecheck");
+    return entry.target === CANONICAL_UNTARGETED_TARGET[entry.gate];
   }
   const untargetedMatches = objects.filter((obj) => obj.gate === entry.gate && obj.target === undefined);
   if (untargetedMatches.some((obj) => !isFreshPassingResultForEntry(obj, entry))) return false;
-  return exactMatches.length > 0 || untargetedMatches.length > 0;
+  if (exactMatches.length > 0) return true;
+  if (objects.some((obj) => obj.gate === entry.gate && obj.target !== undefined)) return false;
+  return untargetedMatches.length > 0 && entry.target === CANONICAL_UNTARGETED_TARGET[entry.gate];
 }
 
 function validateReceiptIdentities(
@@ -205,34 +220,51 @@ function validateReceiptIdentities(
   ) {
     return "producer receipt executionIdentity mismatches expected run or execution profile";
   }
-  if (receiptExec.profileId !== undefined && receiptExec.profileId !== matchedProfile.profileId) {
+  if (receiptExec.repository !== undefined && receiptExec.repository !== expectedRun.repo) {
+    return "producer receipt executionIdentity repository mismatches expected repo";
+  }
+  if (receiptExec.profileId !== matchedProfile.profileId) {
     return "producer receipt executionIdentity profileId mismatches approved profile";
   }
-  if (receiptExec.profileHash !== undefined) {
-    const expectedHash =
-      matchedProfile.profileHash !== undefined
-        ? normalizeSha256Digest(matchedProfile.profileHash)
-        : producerExecutionIdentity.profilePolicyHash;
-    if (!expectedHash || normalizeSha256Digest(receiptExec.profileHash) !== expectedHash) {
-      return "producer receipt executionIdentity profileHash mismatches approved profile";
-    }
-  } else if (matchedProfile.profileHash !== undefined) {
-    return "producer receipt executionIdentity missing profileHash";
+  const expectedProfileHash =
+    matchedProfile.profileHash !== undefined
+      ? normalizeSha256Digest(matchedProfile.profileHash)
+      : producerExecutionIdentity.profilePolicyHash;
+  if (!expectedProfileHash || normalizeSha256Digest(receiptExec.profileHash) !== expectedProfileHash) {
+    return "producer receipt executionIdentity profileHash mismatches approved profile";
   }
-  if (producerReceipt.runtimeIdentity !== undefined) {
-    const receiptRt = asObject(producerReceipt.runtimeIdentity);
-    if (!receiptRt) return "producer receipt runtimeIdentity must be an object";
-    const rtEngine = receiptRt.host ?? receiptRt.engine;
-    const rtForm = receiptRt.form ?? receiptRt.launchForm;
-    const rtExec = receiptRt.executableSha256 ?? receiptRt.hostExecutableDigest;
-    if (
-      (rtEngine !== undefined && rtEngine !== producerRuntimeIdentity.engine) ||
-      (receiptRt.version !== undefined && receiptRt.version !== producerRuntimeIdentity.version) ||
-      (rtForm !== undefined && rtForm !== producerRuntimeIdentity.launchForm) ||
-      (rtExec !== undefined && normalizeSha256Digest(rtExec) !== producerRuntimeIdentity.hostExecutableDigest)
-    ) {
-      return "producer receipt runtimeIdentity mismatches producer runtime identity";
+  if (receiptExec.environmentKind !== matchedProfile.environmentKind) {
+    return "producer receipt executionIdentity environmentKind mismatches approved profile";
+  }
+  if (matchedProfile.environmentKind === "existing-image") {
+    const expectedImageDigest = normalizeSha256Digest(matchedProfile.imageDigest);
+    if (normalizeSha256Digest(receiptExec.imageDigest) !== expectedImageDigest) {
+      return "producer receipt executionIdentity imageDigest mismatches approved profile";
     }
+  } else if (receiptExec.imageDigest !== undefined) {
+    return "producer receipt executionIdentity imageDigest is unexpected for native profile";
+  }
+  const receiptRt = asObject(producerReceipt.runtimeIdentity);
+  if (!receiptRt) return "producer receipt missing runtimeIdentity";
+  if (receiptRt.allowAll === true) {
+    return "producer receipt runtimeIdentity cannot hold blanket allowAll permission";
+  }
+  const rtEngine = receiptRt.host ?? receiptRt.engine;
+  const rtForm = receiptRt.form ?? receiptRt.launchForm;
+  const rtExec = receiptRt.executableSha256 ?? receiptRt.hostExecutableDigest;
+  if (
+    rtEngine !== producerRuntimeIdentity.engine ||
+    receiptRt.version !== producerRuntimeIdentity.version ||
+    rtForm !== producerRuntimeIdentity.launchForm ||
+    normalizeSha256Digest(rtExec) !== producerRuntimeIdentity.hostExecutableDigest
+  ) {
+    return "producer receipt runtimeIdentity mismatches producer runtime identity";
+  }
+  if (receiptRt.channel !== undefined && receiptRt.channel !== producerRuntimeIdentity.channel) {
+    return "producer receipt runtimeIdentity channel mismatches producer runtime identity";
+  }
+  if (receiptRt.nodeHost !== undefined && asObject(receiptRt.nodeHost)?.nodeDenoGlobal !== "undefined") {
+    return "producer receipt runtimeIdentity nodeHost failed real-Node verification";
   }
   return undefined;
 }
@@ -303,7 +335,7 @@ function validateProducerProvenance(
     producerReceipt.repo !== expectedRun.repo ||
     producerReceipt.branch !== expectedRun.baseBranch ||
     producerReceipt.prKind !== undefined ||
-    producerReceipt.testedMergeSha !== undefined ||
+    producerReceipt.testedMergeSha !== expectedRun.commitSha ||
     producerReceipt.headSha !== expectedRun.commitSha ||
     producerReceipt.evaluatedSha !== expectedRun.commitSha ||
     producerReceipt.verdict !== "pass"
@@ -336,15 +368,22 @@ function validateProducerProvenance(
     return { ok: false, reason: "producer runtime identity is not in the approved runtime set" };
   }
 
-  const matchedProfile = approvedProfiles.find(
-    (profile) =>
-      profile.profilePolicyHash === producerExecutionIdentity.profilePolicyHash &&
-      profile.platform === producerExecutionIdentity.platform &&
-      (profile.environmentKind === "existing-image"
-        ? nonEmptyText(profile.imageDigest) !== undefined &&
-          producerExecutionIdentity.imageIdentity?.digest === profile.imageDigest
-        : producerExecutionIdentity.imageIdentity === undefined),
-  );
+  const matchedProfile = approvedProfiles.find((profile) => {
+    if (
+      profile.profilePolicyHash !== producerExecutionIdentity.profilePolicyHash ||
+      profile.platform !== producerExecutionIdentity.platform
+    ) {
+      return false;
+    }
+    if (profile.environmentKind === "existing-image") {
+      const approvedDigest = normalizeSha256Digest(profile.imageDigest);
+      return (
+        approvedDigest !== undefined &&
+        normalizeSha256Digest(producerExecutionIdentity.imageIdentity?.digest) === approvedDigest
+      );
+    }
+    return producerExecutionIdentity.imageIdentity === undefined;
+  });
   if (!matchedProfile) {
     return { ok: false, reason: "producer execution profile is not in the approved profile set" };
   }
@@ -432,6 +471,9 @@ export async function publishRemoteCacheEntry(params: PublishRemoteCacheParams):
   if (!location.ok) return { ok: false, kind: "provenance-refused", reason: location.reason };
 
   const now = (params.now ?? (() => new Date()))();
+  if (!Number.isFinite(now.getTime())) {
+    return { ok: false, kind: "transport-error", reason: "remote cache writer timestamp is invalid" };
+  }
   const provenance: RemoteWriteProvenance = {
     repo: params.expectedRun.repo,
     ref: params.expectedRun.ref,
@@ -461,24 +503,29 @@ export async function publishRemoteCacheEntry(params: PublishRemoteCacheParams):
     return { ok: false, kind: "credential-missing", reason: signed.reason };
   }
 
-  const signedReq = signAwsV4Request({
-    method: "PUT",
-    url: location.url,
-    region: resolveRemoteRegion(params.env, params.region),
-    service: "s3",
-    accessKeyId: writeCreds.accessKeyId,
-    secretAccessKey: writeCreds.secretAccessKey,
-    sessionToken: writeCreds.sessionToken,
-    headers: { "content-type": "application/json" },
-    body: signed.serialized,
-    now,
-  });
+  let signedHeaders: Record<string, string>;
+  try {
+    signedHeaders = signAwsV4Request({
+      method: "PUT",
+      url: location.url,
+      region: resolveRemoteRegion(params.env, params.region),
+      service: "s3",
+      accessKeyId: writeCreds.accessKeyId,
+      secretAccessKey: writeCreds.secretAccessKey,
+      sessionToken: writeCreds.sessionToken,
+      headers: { "content-type": "application/json" },
+      body: signed.serialized,
+      now,
+    }).headers;
+  } catch {
+    return { ok: false, kind: "transport-error", reason: "failed signing remote cache PUT request" };
+  }
   const fetchFn = params.fetchFn ?? defaultRemoteFetch;
   const timeoutMs = params.timeoutMs ?? DEFAULT_WRITE_TIMEOUT_MS;
   const response = await fetchWithTimeout(
     fetchFn,
     location.url,
-    { method: "PUT", headers: signedReq.headers, body: signed.serialized },
+    { method: "PUT", headers: signedHeaders, body: signed.serialized },
     timeoutMs,
   );
   if (!response.ok) return { ok: false, kind: "transport-error", reason: response.reason };

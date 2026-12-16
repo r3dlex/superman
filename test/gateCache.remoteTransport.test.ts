@@ -742,6 +742,78 @@ describe("Remote cache read-only PR transport and resilience", () => {
     expect(tracked.pulls()).toBeLessThan(5);
   });
 
+  test("treats an oversized chunked ReadableStream whose reader.cancel rejects as a size-limit miss", async () => {
+    const keys = makeEd25519Keys();
+    const encoder = new TextEncoder();
+    const chunks = ["a".repeat(60), "b".repeat(41)];
+    let index = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (index < chunks.length) {
+          controller.enqueue(encoder.encode(chunks[index] as string));
+          index += 1;
+        } else {
+          controller.close();
+        }
+      },
+      cancel() {
+        return Promise.reject(new Error("cancel exploded"));
+      },
+    });
+    const reader = createRemoteCacheReader({
+      config: { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      publicRead: true,
+      maxResponseBytes: 100,
+      fetchFn: async () => ({
+        status: 200,
+        headers: new Headers(),
+        body: stream,
+        text: async () => "",
+      }),
+    });
+    const res = await reader({
+      key: sha("5"),
+      gate: "G3",
+      target: "repo:knip",
+      repo: "r3dlex/superman",
+      consumerRefKind: "pr",
+      corpusScope: "full-corpus",
+    });
+    expect(res).toEqual({ hit: false, rejectionReason: "remote cache entry exceeds maximum size limit" });
+  });
+
+  test("treats an HTTP 503 response whose body.cancel rejects as a lookup miss without unhandled rejection", async () => {
+    const keys = makeEd25519Keys();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("unavailable"));
+        controller.close();
+      },
+      cancel() {
+        return Promise.reject(new Error("cancel rejected"));
+      },
+    });
+    const reader = createRemoteCacheReader({
+      config: { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      publicRead: true,
+      fetchFn: async () => ({
+        status: 503,
+        headers: new Headers(),
+        body: stream,
+        text: async () => "",
+      }),
+    });
+    const res = await reader({
+      key: sha("5"),
+      gate: "G3",
+      target: "repo:knip",
+      repo: "r3dlex/superman",
+      consumerRefKind: "pr",
+      corpusScope: "full-corpus",
+    });
+    expect(res).toEqual({ hit: false, rejectionReason: "remote cache returned HTTP 503" });
+  });
+
   test("treats a ReadableStream error mid-read as a lookup miss", async () => {
     const keys = makeEd25519Keys();
     const failingStream = new ReadableStream<Uint8Array>({

@@ -197,7 +197,11 @@ export function canAttemptRemoteRead(options: {
 }
 
 export async function cancelResponseBody(response: RemoteFetchResponse): Promise<void> {
-  if (response.body) await response.body.cancel();
+  if (!response.body) return;
+  const cancel = response.body.cancel.bind(response.body);
+  try {
+    await cancel();
+  } catch {}
 }
 
 async function readBoundedBody(
@@ -212,7 +216,9 @@ async function readBoundedBody(
       for (let part = await reader.read(); !part.done; part = await reader.read()) {
         total += part.value.byteLength;
         if (total > maxBytes) {
-          await reader.cancel();
+          try {
+            await reader.cancel();
+          } catch {}
           return { ok: false, reason: "remote cache entry exceeds maximum size limit" };
         }
         chunks.push(part.value);
