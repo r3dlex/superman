@@ -210,6 +210,8 @@ type CodeDelimiters = {
 };
 type CodeMetaState = {
   attrEnd: number;
+  lastAttrOpen: number;
+  macroEnd: number;
   sawDollar: boolean;
   sawNonAttrHash: boolean;
   sawDetachedBracketAttr: boolean;
@@ -224,8 +226,9 @@ type DocScan = RawDocLex & {
   rawCloseHashes: Set<number>;
   enclosingClose?: Int32Array;
   rawStrings?: RawStringIndex;
+  afterNonPunct?: Map<number, number>;
 };
-type DocMessages = { path: string; meta: string; use: string };
+type DocMessages = { path: string; visualizer: string; meta: string; use: string };
 type DocScanState = {
   file: string;
   reasons: Set<string>;
@@ -243,10 +246,10 @@ type ConditionalDocState = {
   sawUse: boolean;
   sawHash: boolean;
   sawHashPath: boolean;
+  sawHashVisualizer: boolean;
   sawDollar: boolean;
-  sawDollarBracket: boolean;
-  sawDollarBracketHead: boolean;
   sawTrailingHash: boolean;
+  sawTrailingBracket: boolean;
   sawBracketHead: boolean;
   sawBracketAttr: boolean;
   sawNonAttrHash: boolean;
@@ -258,19 +261,19 @@ type SpanSignals = {
   hasPath: boolean;
   hasDoc: boolean;
   hasCfgAttr: boolean;
+  hasVisualizer: boolean;
   hasAttrHeadWord: boolean;
   hasHashPath: boolean;
+  hasHashVisualizer: boolean;
   hasBang: boolean;
   hasDollar: boolean;
-  hasLBracket: boolean;
-  hasDollarThenBracket: boolean;
-  hasBracketThenHead: boolean;
-  hasDollarBracketHead: boolean;
   hasEq: boolean;
   hasLParen: boolean;
   hasPathThenEq: boolean;
+  hasVisualizerThenLParen: boolean;
   hasOtherAttrPair: boolean;
   hasTrailingHash: boolean;
+  hasTrailingBracket: boolean;
   startsWithHashBoundary: boolean;
   hasBracketHead: boolean;
   hasBracketAttrHead: boolean;
@@ -278,12 +281,14 @@ type SpanSignals = {
 };
 type LexedSource = { tokens: CodeToken[]; docSpans: DocSpan[] };
 type ScanContext = Scanned & { source: string; tokens: readonly CodeToken[] };
-type AttrKind = "path" | "doc" | "cfg_attr" | "meta";
+type AttrKind = "path" | "doc" | "cfg_attr" | "visualizer" | "meta";
 type AttrFrame = {
   attrStart: number;
   close: number;
   active: boolean;
+  inMacro: boolean;
   pathStart: number;
+  pathKind: ReadKind;
   docStart: number;
   docDepth: number;
   conditional: boolean;
@@ -296,7 +301,7 @@ type DocValueBounds = {
   valueEnd: number;
 };
 type AttributeScan = { reasons: string[]; docSpans: DocSpan[]; docIncludeIndices: Set<number> };
-type ReadKind = "data" | "code" | "path" | "doc";
+type ReadKind = "data" | "code" | "path" | "doc" | "macro_data" | "macro_code";
 
 function hasNestedCrate(owner: Crate, crates: readonly Crate[]): boolean {
   return crates.some((crate) => crate.id !== owner.id && (owner.dir === "" || crate.dir.startsWith(`${owner.dir}/`)));
@@ -323,12 +328,17 @@ function readReasons(scanned: Scanned, arg: string, kind: ReadKind): string[] {
   const path = posix.join(posix.dirname(file), literal);
   if (ownerOf(path, crates) !== owner) return outside;
   if (kind === "doc") return [`${file} includes ${arg} as doc, which this scan does not read`];
-  if ((kind === "code" || kind === "path") && !literal.endsWith(".rs")) {
+  if ((kind === "code" || kind === "macro_code" || kind === "path") && !literal.endsWith(".rs")) {
     return [`${file} includes ${arg} as code, which this scan does not read`];
   }
-  if (kind === "path" && (scanned.hasNestedPathScope || literal.split("/").includes(".."))) {
+  if (
+    (kind === "path" || kind === "macro_data" || kind === "macro_code") &&
+    (scanned.hasNestedPathScope || literal.split("/").includes(".."))
+  ) {
     return [
-      `${file} uses #[path = ${arg}] whose module-relative target this scan cannot resolve within crate ${owner.name}`,
+      kind === "path"
+        ? `${file} uses #[path = ${arg}] whose module-relative target this scan cannot resolve within crate ${owner.name}`
+        : `${file} uses a macro-relative path ${arg} whose callsite target this scan cannot resolve within crate ${owner.name}`,
     ];
   }
   return [];
@@ -541,7 +551,7 @@ function nextDelimiterDepth(depth: number, text: string): number {
 
 function isAttrHeadName(text: string): boolean {
   const raw = unraw(text);
-  return raw === "path" || raw === "doc" || raw === "cfg_attr";
+  return raw === "path" || raw === "doc" || raw === "cfg_attr" || raw === "debugger_visualizer";
 }
 
 function classifyAttr(name: string, next: string | undefined): AttrKind | undefined {
@@ -551,6 +561,13 @@ function classifyAttr(name: string, next: string | undefined): AttrKind | undefi
   if (raw === "path" && next === "=") return "path";
   if (raw === "doc" && next === "=") return "doc";
   if (raw === "cfg_attr" && next === "(") return "cfg_attr";
+  if (raw === "debugger_visualizer" && next === "(") return "visualizer";
+  return undefined;
+}
+
+function attrValueKind(name: string, inMacro: boolean): ReadKind | undefined {
+  if (name === "path") return "path";
+  if (name === "natvis_file" || name === "gdb_script_file") return inMacro ? "macro_data" : "data";
   return undefined;
 }
 
@@ -567,7 +584,7 @@ function attrAt(tokens: readonly CodeToken[], hashIndex: number): AttrKind | und
 
 function finishAttrFrameValues(ctx: ScanContext, frame: AttrFrame, result: AttributeScan): void {
   if (frame.pathStart !== -1) {
-    result.reasons.push(...readTokenReasons(ctx, frame.pathStart, frame.close, "path"));
+    result.reasons.push(...readTokenReasons(ctx, frame.pathStart, frame.close, frame.pathKind));
   }
   if (frame.docStart !== -1) {
     recordDocValue(ctx, { ...frame, valueStart: frame.docStart, valueEnd: frame.close }, result);
@@ -579,11 +596,15 @@ function stepActiveAttrToken(ctx: ScanContext, frame: AttrFrame, index: number, 
   const text = tokens[index].text;
   if (frame.pathStart !== -1) {
     if (ATTRIBUTE_VALUE_DELIMITERS.has(text)) {
-      result.reasons.push(...readTokenReasons(ctx, frame.pathStart, index, "path"));
+      result.reasons.push(...readTokenReasons(ctx, frame.pathStart, index, frame.pathKind));
       frame.pathStart = -1;
     }
-  } else if (unraw(text) === "path" && tokenText(tokens, index + 1) === "=") {
-    frame.pathStart = index + 2;
+  } else if (tokenText(tokens, index + 1) === "=") {
+    const kind = attrValueKind(unraw(text), frame.inMacro);
+    if (kind !== undefined) {
+      frame.pathStart = index + 2;
+      frame.pathKind = kind;
+    }
   }
   if (frame.docStart === -1) {
     const kind = classifyAttr(text, tokenText(tokens, index + 1));
@@ -597,32 +618,44 @@ function stepActiveAttrToken(ctx: ScanContext, frame: AttrFrame, index: number, 
   }
 }
 
-function makeAttrFrame(attrStart: number, close: number, active: boolean): AttrFrame {
-  return { attrStart, close, active, pathStart: -1, docStart: -1, docDepth: 0, conditional: false };
+function makeAttrFrame(attrStart: number, close: number, active: boolean, inMacro: boolean): AttrFrame {
+  return {
+    attrStart,
+    close,
+    active,
+    inMacro,
+    pathStart: -1,
+    pathKind: "path",
+    docStart: -1,
+    docDepth: 0,
+    conditional: false,
+  };
 }
 
 function unclosedAttrReason(file: string, kind: AttrKind): string {
   return `${file} has an unclosed ${kind === "doc" ? "doc" : "path"} attribute that this scan cannot read`;
 }
 
-function scanAttributes(ctx: ScanContext, closeOf: ReadonlyMap<number, number>): AttributeScan {
+function scanAttributes(ctx: ScanContext, delims: CodeDelimiters): AttributeScan {
   const result: AttributeScan = { reasons: [], docSpans: [], docIncludeIndices: new Set() };
   const { tokens } = ctx;
   const stack: AttrFrame[] = [];
+  let macroEnd = 0;
   for (let i = 0; i < tokens.length; i += 1) {
     const top = stack[stack.length - 1];
     if (top !== undefined && i === top.close) {
       finishAttrFrameValues(ctx, stack.pop() as AttrFrame, result);
       continue;
     }
+    macroEnd = Math.max(macroEnd, macroBodyEndAt(tokens, delims, i));
     const attr = attrAt(tokens, i);
-    const close = attrClose(tokens, i, closeOf);
+    const close = attrClose(tokens, i, delims.bracket);
     if (attr !== undefined && close === undefined) {
       result.reasons.push(unclosedAttrReason(ctx.file, attr));
       break;
     }
     if (close !== undefined) {
-      stack.push(makeAttrFrame(i, close, attr !== undefined));
+      stack.push(makeAttrFrame(i, close, attr !== undefined, i < macroEnd));
       continue;
     }
     if (top?.active) stepActiveAttrToken(ctx, top, i, result);
@@ -684,6 +717,9 @@ function findRepetitionOp(
   let cur = nextOf(close);
   const first = tokenText(tokens, cur);
   if (first === "") return tokens.length;
+  if ((first === "*" || first === "+") && isAdjacent(tokens, cur) && tokenText(tokens, cur + 1) === "=") {
+    return nextOf(cur + 1);
+  }
   if (REPETITION_OPS.has(first)) return cur;
   if (!isRepSepPunct(first)) {
     const after = afterNonPunct(cur);
@@ -733,46 +769,77 @@ function codeMacroBodyEnd(tokens: readonly CodeToken[], delims: CodeDelimiters, 
   return open === "[" ? (delims.bracket.get(openIdx) ?? tokens.length) : 0;
 }
 
-function hasNestedMacroRules(tokens: readonly CodeToken[], delims: CodeDelimiters): boolean {
-  let bodyEnd = 0;
-  for (let i = 0; i < tokens.length; i += 1) {
-    if (unraw(tokens[i].text) !== "macro_rules" || tokenText(tokens, i + 1) !== "!") continue;
-    if (i < bodyEnd) return true;
-    if (isRustIdent(tokenText(tokens, i + 2))) bodyEnd = codeMacroBodyEnd(tokens, delims, i + 3);
-  }
-  return false;
+function macroBodyEndAt(tokens: readonly CodeToken[], delims: CodeDelimiters, i: number): number {
+  if (unraw(tokens[i].text) !== "macro_rules" || tokenText(tokens, i + 1) !== "!") return 0;
+  return isRustIdent(tokenText(tokens, i + 2)) ? codeMacroBodyEnd(tokens, delims, i + 3) : 0;
 }
 
 function attrEndOrMeta(tokens: readonly CodeToken[], closeOf: ReadonlyMap<number, number>, i: number): number {
   const target = afterBang(tokens, i);
   const next = tokenText(tokens, target);
-  if (next === "[") return (closeOf.get(target) ?? tokens.length) - 1;
+  if (next === "[") return closeOf.get(target) ?? tokens.length;
   if (next === "(") return -1;
   return next === "" ? 0 : -2;
 }
 
+function stepCodeMacroRules(
+  tokens: readonly CodeToken[],
+  delims: CodeDelimiters,
+  i: number,
+  state: CodeMetaState,
+): boolean {
+  if (i < state.macroEnd) return true;
+  const end = macroBodyEndAt(tokens, delims, i);
+  if (end === 0) return true;
+  state.macroEnd = end;
+  return false;
+}
+
+function isCodeDollarMeta(
+  tokens: readonly CodeToken[],
+  delims: CodeDelimiters,
+  i: number,
+  state: CodeMetaState,
+): boolean {
+  if (state.attrEnd !== -1 || i >= state.macroEnd) return true;
+  const next = tokenText(tokens, i + 1);
+  if (next !== "(" && !isRustIdent(next)) return true;
+  state.sawDollar = true;
+  return isDollarMeta(tokens, delims.paren, i);
+}
+
 function stepCodeMeta(tokens: readonly CodeToken[], delims: CodeDelimiters, i: number, state: CodeMetaState): boolean {
-  const text = tokens[i].text;
-  if (i <= state.attrEnd) return text === "$";
-  if (text === "$") {
-    state.sawDollar = true;
-    return isDollarMeta(tokens, delims.paren, i);
+  if (i === state.attrEnd) {
+    state.attrEnd = -1;
+    return false;
   }
+  const text = tokens[i].text;
+  if (unraw(text) === "macro_rules") return stepCodeMacroRules(tokens, delims, i, state);
+  if (text === "$") return isCodeDollarMeta(tokens, delims, i, state);
   if (text === "[") {
-    if (isAttrHead(tokens, i)) state.sawDetachedBracketAttr = true;
+    if (i !== state.lastAttrOpen && isAttrHead(tokens, i)) state.sawDetachedBracketAttr = true;
     return false;
   }
   if (text !== "#") return false;
   const end = attrEndOrMeta(tokens, delims.bracket, i);
   if (end === -2) return true;
   if (end === -1) state.sawNonAttrHash = true;
-  else state.attrEnd = end;
+  else {
+    state.attrEnd = Math.max(state.attrEnd, end);
+    state.lastAttrOpen = afterBang(tokens, i);
+  }
   return false;
 }
 
 function hasMetaAttribute(tokens: readonly CodeToken[], delims: CodeDelimiters): boolean {
-  if (hasNestedMacroRules(tokens, delims)) return true;
-  const state: CodeMetaState = { attrEnd: -1, sawDollar: false, sawNonAttrHash: false, sawDetachedBracketAttr: false };
+  const state: CodeMetaState = {
+    attrEnd: -1,
+    lastAttrOpen: -1,
+    macroEnd: 0,
+    sawDollar: false,
+    sawNonAttrHash: false,
+    sawDetachedBracketAttr: false,
+  };
   for (let i = 0; i < tokens.length; i += 1) {
     if (stepCodeMeta(tokens, delims, i, state)) return true;
   }
@@ -786,15 +853,22 @@ function includeCallEnd(tokens: readonly CodeToken[], from: number): number | un
   return undefined;
 }
 
-function includeKind(isCode: boolean, asDoc: boolean): ReadKind {
+function includeKind(isCode: boolean, asDoc: boolean, inMacro: boolean): ReadKind {
   if (asDoc) return "doc";
+  if (inMacro) return isCode ? "macro_code" : "macro_data";
   return isCode ? "code" : "data";
 }
 
-function includeMacroReasons(ctx: ScanContext, docIncludeIndices: ReadonlySet<number>): string[] {
+function includeMacroReasons(
+  ctx: ScanContext,
+  delims: CodeDelimiters,
+  docIncludeIndices: ReadonlySet<number>,
+): string[] {
   const { tokens } = ctx;
   const reasons: string[] = [];
+  let macroEnd = 0;
   for (let i = 0; i < tokens.length; i += 1) {
+    macroEnd = Math.max(macroEnd, macroBodyEndAt(tokens, delims, i));
     const name = unraw(tokens[i].text);
     const isCode = name === "include";
     if (!isCode && name !== "include_str" && name !== "include_bytes") continue;
@@ -812,7 +886,9 @@ function includeMacroReasons(ctx: ScanContext, docIncludeIndices: ReadonlySet<nu
       reasons.push(`${ctx.file} names ${name} outside an include call this scan can read`);
       break;
     }
-    reasons.push(...readTokenReasons(ctx, argStart, close, includeKind(isCode, docIncludeIndices.has(i))));
+    reasons.push(
+      ...readTokenReasons(ctx, argStart, close, includeKind(isCode, docIncludeIndices.has(i), i < macroEnd)),
+    );
     i = close;
   }
   return reasons;
@@ -993,22 +1069,33 @@ function rawOpener(tokens: readonly CodeToken[], start: number): { quoteIdx: num
   return undefined;
 }
 
-function markRawCloseHashes(doc: DocScan): void {
+function markRawAt(doc: DocScan, i: number): number {
   const { tokens, tokenByStart } = doc;
+  const opener = rawOpener(tokens, i);
+  if (opener === undefined) return 0;
+  const index = ensureRawStrings(doc);
+  const matchIdx = findFirstRawQuote(
+    index,
+    1,
+    { lo: 0, hi: index.quotePos.length - 1 },
+    { afterPos: tokens[opener.quoteIdx].end, hashes: opener.hashes },
+  );
+  if (matchIdx === -1) return opener.quoteIdx + 1;
+  const closeIdx = tokenByStart.get(index.quotePos[matchIdx]) as number;
+  for (let d = 1; d <= opener.hashes; d += 1) doc.rawCloseHashes.add(tokens[closeIdx + d].start);
+  return closeIdx + opener.hashes + 1;
+}
+
+function markRawCloseHashes(doc: DocScan): void {
+  const { tokens } = doc;
+  let skipUntil = 0;
   for (let i = 0; i < tokens.length; i += 1) {
-    const opener = rawOpener(tokens, i);
-    if (opener === undefined) continue;
-    const index = ensureRawStrings(doc);
-    const matchIdx = findFirstRawQuote(
-      index,
-      1,
-      { lo: 0, hi: index.quotePos.length - 1 },
-      { afterPos: tokens[opener.quoteIdx].end, hashes: opener.hashes },
-    );
-    if (matchIdx === -1) continue;
-    const closeIdx = tokenByStart.get(index.quotePos[matchIdx]) as number;
-    for (let d = 1; d <= opener.hashes; d += 1) doc.rawCloseHashes.add(tokens[closeIdx + d].start);
-    i = Math.max(i, closeIdx);
+    const text = tokens[i].text;
+    if (i < skipUntil) continue;
+    if (doc.skip[i] > i) skipUntil = doc.skip[i];
+    else if (text === '"') skipUntil = tokenIndexAtOrAfter(doc, doc.nextQuoteEnd[i]);
+    else if (text === "'") skipUntil = docAfterChar(doc, i);
+    else skipUntil = markRawAt(doc, i);
   }
 }
 
@@ -1225,11 +1312,16 @@ function docBracketAttrKind(doc: DocScan, openIdx: number): AttrKind | undefined
   return classifyAttr(tokenText(doc.tokens, headIdx), tokenText(doc.tokens, nextDoc(doc, headIdx + 1)));
 }
 
+function findTokenEndAfter(tokens: readonly CodeToken[], offset: number, lo: number, hi: number): number {
+  if (lo === hi) return lo;
+  const mid = (lo + hi) >> 1;
+  return tokens[mid].end <= offset
+    ? findTokenEndAfter(tokens, offset, mid + 1, hi)
+    : findTokenEndAfter(tokens, offset, lo, mid);
+}
+
 function tokenIndexAtOrAfter(doc: DocScan, offset: number): number {
-  const nonWs = /[^\s\p{Pattern_White_Space}]/gu;
-  nonWs.lastIndex = offset;
-  const match = nonWs.exec(doc.source);
-  return match === null ? doc.tokens.length : nextDoc(doc, doc.tokenByStart.get(match.index) ?? doc.tokens.length);
+  return nextDoc(doc, findTokenEndAfter(doc.tokens, offset, 0, doc.tokens.length));
 }
 
 function docAfterChar(doc: DocScan, quoteIdx: number): number {
@@ -1238,7 +1330,7 @@ function docAfterChar(doc: DocScan, quoteIdx: number): number {
   return tokenIndexAtOrAfter(doc, cursor.lastIndex);
 }
 
-function docAfterNonPunctSep(doc: DocScan, cur: number): number {
+function computeDocAfterNonPunctSep(doc: DocScan, cur: number): number {
   const { tokens } = doc;
   const text = tokens[cur].text;
   if (text === '"') return tokenIndexAtOrAfter(doc, doc.nextQuoteEnd[cur]);
@@ -1254,6 +1346,15 @@ function docAfterNonPunctSep(doc: DocScan, cur: number): number {
   }
   const last = isDigitStart(text) ? skipNumericToken(tokens, cur) : cur;
   return nextDoc(doc, last + 1);
+}
+
+function docAfterNonPunctSep(doc: DocScan, cur: number): number {
+  doc.afterNonPunct ??= new Map();
+  const cached = doc.afterNonPunct.get(cur);
+  if (cached !== undefined) return cached;
+  const result = computeDocAfterNonPunctSep(doc, cur);
+  doc.afterNonPunct.set(cur, result);
+  return result;
 }
 
 function docRepetitionOp(doc: DocScan, open: number): number {
@@ -1294,28 +1395,26 @@ function findDocMacroEnd(doc: DocScan, openIdx: number, open: string, close: str
 }
 
 function recordDocMacroRules(doc: DocScan, index: number, state: DocScanState): void {
-  const bang = nextDoc(doc, index + 1);
-  if (tokenText(doc.tokens, bang) !== "!") return;
   if (index < state.macroBodyEnd) {
     state.reasons.add(state.messages.meta);
     return;
   }
+  const bang = nextDoc(doc, index + 1);
   const name = nextDoc(doc, bang + 1);
-  if (!isRustIdent(tokenText(doc.tokens, name))) return;
   const openIdx = nextDoc(doc, name + 1);
   const open = tokenText(doc.tokens, openIdx);
   const close = MATCHING_CLOSE[open];
-  if (close !== undefined) state.macroBodyEnd = findDocMacroEnd(doc, openIdx, open, close);
+  if (tokenText(doc.tokens, bang) !== "!" || !isRustIdent(tokenText(doc.tokens, name)) || close === undefined) {
+    state.reasons.add(state.messages.meta);
+    return;
+  }
+  state.macroBodyEnd = findDocMacroEnd(doc, openIdx, open, close);
 }
 
 function recordDocHashAttr(doc: DocScan, hashIdx: number, state: DocScanState): void {
   const openIdx = docAttrAfterBang(doc, hashIdx);
   const next = tokenText(doc.tokens, openIdx);
-  const hashStart = doc.tokens[hashIdx].start;
-  const standaloneHash =
-    DOC_HASH_BOUNDARY.has(next) &&
-    !doc.rawCloseHashes.has(hashStart) &&
-    !(next === "]" && doc.source.charCodeAt(hashStart - 1) === 34);
+  const standaloneHash = DOC_HASH_BOUNDARY.has(next) && !doc.rawCloseHashes.has(doc.tokens[hashIdx].start);
   if (next === "$" || standaloneHash) {
     state.reasons.add(state.messages.meta);
     return;
@@ -1327,6 +1426,7 @@ function recordDocHashAttr(doc: DocScan, hashIdx: number, state: DocScanState): 
   state.lastAttrOpen = openIdx;
   const kind = docBracketAttrKind(doc, openIdx);
   if (kind === "path") state.reasons.add(state.messages.path);
+  else if (kind === "visualizer") state.reasons.add(state.messages.visualizer);
   else if (kind === "cfg_attr") state.sawCfgAttr = true;
 }
 
@@ -1349,15 +1449,20 @@ function scanDocToken(doc: DocScan, i: number, state: DocScanState): void {
     recordDocBracket(doc, i, state);
   } else if (tok === "$") {
     state.sawDollar = true;
-    if (isDocDollarMeta(doc, i)) state.reasons.add(state.messages.meta);
+    if (DOC_HASH_BOUNDARY.has(tokenText(doc.tokens, nextDoc(doc, i + 1))) || isDocDollarMeta(doc, i)) {
+      state.reasons.add(state.messages.meta);
+    }
   } else if (state.sawCfgAttr && name === "path" && nextDocIs(doc, i, "=", "$")) {
     state.reasons.add(state.messages.path);
+  } else if (state.sawCfgAttr && name === "debugger_visualizer" && nextDocIs(doc, i, "(", "$")) {
+    state.reasons.add(state.messages.visualizer);
   }
 }
 
 function docMessages(file: string): DocMessages {
   return {
     path: `${file} names a path attribute in documentation that this scan does not read`,
+    visualizer: `${file} names a debugger_visualizer attribute in documentation that this scan does not read`,
     meta: `${file} builds an attribute from a macro metavariable that this scan cannot read`,
     use: `${file} imports include with a use declaration, which can rename it beyond this textual scan`,
   };
@@ -1383,39 +1488,34 @@ function docScanReasons(file: string, doc: DocScan, reasons: Set<string>): void 
   if (hasDocIncludeImport(doc)) reasons.add(state.messages.use);
 }
 
-function recordAttrHeadWord(signals: SpanSignals): void {
-  signals.hasAttrHeadWord = true;
-  signals.hasBracketThenHead = signals.hasLBracket;
-  signals.hasDollarBracketHead = signals.hasDollarThenBracket;
-}
-
-function stepConditionalToken(signals: SpanSignals, tok: string): void {
-  const name = unraw(tok);
+function stepConditionalWord(signals: SpanSignals, name: string): void {
+  if (isAttrHeadName(name)) signals.hasAttrHeadWord = true;
   if (name === "include") signals.hasInclude = true;
-  else if (tok === "use") signals.hasUse = true;
-  else if (tok === "#") signals.hasHash = true;
   else if (name === "path") {
     signals.hasPath = true;
     signals.hasHashPath = signals.hasHash;
-    recordAttrHeadWord(signals);
-  } else if (name === "doc") {
-    signals.hasDoc = true;
-    recordAttrHeadWord(signals);
-  } else if (name === "cfg_attr") {
-    signals.hasCfgAttr = true;
-    recordAttrHeadWord(signals);
-  } else if (tok === "!") signals.hasBang = true;
+  } else if (name === "doc") signals.hasDoc = true;
+  else if (name === "cfg_attr") signals.hasCfgAttr = true;
+  else if (name === "debugger_visualizer") {
+    signals.hasVisualizer = true;
+    signals.hasHashVisualizer = signals.hasHash;
+  }
+}
+
+function stepConditionalToken(signals: SpanSignals, tok: string): void {
+  stepConditionalWord(signals, unraw(tok));
+  if (tok === "use") signals.hasUse = true;
+  else if (tok === "#") signals.hasHash = true;
+  else if (tok === "!") signals.hasBang = true;
   else if (tok === "$") signals.hasDollar = true;
-  else if (tok === "[") {
-    signals.hasLBracket = true;
-    signals.hasDollarThenBracket = signals.hasDollar;
-  } else if (tok === "=") {
+  else if (tok === "=") {
     signals.hasEq = true;
     signals.hasPathThenEq = signals.hasPath;
     signals.hasOtherAttrPair ||= signals.hasDoc;
   } else if (tok === "(") {
     signals.hasLParen = true;
-    signals.hasOtherAttrPair ||= signals.hasCfgAttr;
+    signals.hasVisualizerThenLParen = signals.hasVisualizer;
+    signals.hasOtherAttrPair ||= signals.hasCfgAttr || signals.hasVisualizer;
   }
 }
 
@@ -1423,6 +1523,13 @@ function docStartsWithHashBoundary(doc: DocScan): boolean {
   const first = nextDoc(doc, 0);
   const boundary = tokenText(doc.tokens, first) === "!" ? nextDoc(doc, first + 1) : first;
   return DOC_HASH_BOUNDARY.has(tokenText(doc.tokens, boundary));
+}
+
+function recordConditionalBracket(doc: DocScan, i: number, signals: SpanSignals): void {
+  if (docBracketAttrKind(doc, i) !== undefined) signals.hasBracketAttrHead = true;
+  const nextIdx = nextDoc(doc, i + 1);
+  if (nextIdx === doc.tokens.length) signals.hasTrailingBracket = true;
+  else if (isAttrHeadName(tokenText(doc.tokens, nextIdx))) signals.hasBracketHead = true;
 }
 
 function stepConditionalDocAt(doc: DocScan, i: number, signals: SpanSignals, lastAttrOpen: number): number {
@@ -1436,8 +1543,7 @@ function stepConditionalDocAt(doc: DocScan, i: number, signals: SpanSignals, las
       if (openIdx === doc.tokens.length) signals.hasTrailingHash = true;
     }
   } else if (text === "[" && i !== lastAttrOpen) {
-    if (docBracketAttrKind(doc, i) !== undefined) signals.hasBracketAttrHead = true;
-    if (isAttrHeadName(tokenText(doc.tokens, nextDoc(doc, i + 1)))) signals.hasBracketHead = true;
+    recordConditionalBracket(doc, i, signals);
   }
   return lastAttrOpen;
 }
@@ -1450,19 +1556,19 @@ function scanConditionalSpan(doc: DocScan): SpanSignals {
     hasPath: false,
     hasDoc: false,
     hasCfgAttr: false,
+    hasVisualizer: false,
     hasAttrHeadWord: false,
     hasHashPath: false,
+    hasHashVisualizer: false,
     hasBang: false,
     hasDollar: false,
-    hasLBracket: false,
-    hasDollarThenBracket: false,
-    hasBracketThenHead: false,
-    hasDollarBracketHead: false,
     hasEq: false,
     hasLParen: false,
     hasPathThenEq: false,
+    hasVisualizerThenLParen: false,
     hasOtherAttrPair: false,
     hasTrailingHash: false,
+    hasTrailingBracket: false,
     startsWithHashBoundary: docStartsWithHashBoundary(doc),
     hasBracketHead: false,
     hasBracketAttrHead: false,
@@ -1476,16 +1582,17 @@ function scanConditionalSpan(doc: DocScan): SpanSignals {
 }
 
 function hasConditionalDetachedMatch(state: ConditionalDocState, signals: SpanSignals, hasAttrOp: boolean): boolean {
+  const hasPair = signals.hasPathThenEq || signals.hasOtherAttrPair;
+  const hasTrigger = state.sawNonAttrHash || signals.hasNonAttrHash || state.sawDollar || signals.hasDollar;
   if (state.sawNonAttrHash && signals.hasBracketAttrHead) return true;
-  if (state.sawBracketAttr && signals.hasNonAttrHash) return true;
-  return state.sawBracketHead && hasAttrOp && (state.sawNonAttrHash || signals.hasNonAttrHash);
+  if (state.sawBracketAttr && (signals.hasNonAttrHash || signals.hasDollar)) return true;
+  if (state.sawTrailingBracket && ((hasPair && hasTrigger) || (state.sawDollar && signals.hasDollar))) return true;
+  return state.sawBracketHead && hasAttrOp && hasTrigger;
 }
 
 function hasConditionalMetaMatch(state: ConditionalDocState, signals: SpanSignals): boolean {
   const hasAttrOp = signals.hasEq || signals.hasLParen;
   if (state.sawHash && signals.hasDollar) return true;
-  if (state.sawDollarBracket && (signals.hasPathThenEq || signals.hasOtherAttrPair || signals.hasDollar)) return true;
-  if (state.sawDollarBracketHead && hasAttrOp) return true;
   if (state.sawTrailingHash && signals.startsWithHashBoundary) return true;
   return hasConditionalDetachedMatch(state, signals, hasAttrOp);
 }
@@ -1502,7 +1609,27 @@ function recordConditionalMatches(
   }
   if (state.sawUse && signals.hasInclude) reasons.add(messages.use);
   if ((state.sawHashPath && signals.hasEq) || (state.sawHash && signals.hasPathThenEq)) reasons.add(messages.path);
+  if ((state.sawHashVisualizer && signals.hasLParen) || (state.sawHash && signals.hasVisualizerThenLParen)) {
+    reasons.add(messages.visualizer);
+  }
   if (hasConditionalMetaMatch(state, signals)) reasons.add(messages.meta);
+}
+
+function advanceConditionalState(state: ConditionalDocState, signals: SpanSignals): void {
+  const hasAttrOp = signals.hasEq || signals.hasLParen;
+  const hasPair = signals.hasPathThenEq || signals.hasOtherAttrPair;
+  state.sawInclude ||= signals.hasInclude;
+  state.sawUse ||= signals.hasUse;
+  state.sawHashPath ||= signals.hasHashPath || (state.sawHash && signals.hasPath);
+  state.sawHashVisualizer ||= signals.hasHashVisualizer || (state.sawHash && signals.hasVisualizer);
+  state.sawHash ||= signals.hasHash;
+  state.sawDollar ||= signals.hasDollar;
+  state.sawTrailingHash ||= signals.hasTrailingHash;
+  state.sawBracketAttr ||=
+    signals.hasBracketAttrHead || (state.sawBracketHead && hasAttrOp) || (state.sawTrailingBracket && hasPair);
+  state.sawBracketHead ||= signals.hasBracketHead || (state.sawTrailingBracket && signals.hasAttrHeadWord);
+  state.sawTrailingBracket ||= signals.hasTrailingBracket;
+  state.sawNonAttrHash ||= signals.hasNonAttrHash;
 }
 
 function conditionalDocReasons(file: string, spans: readonly DocSpan[], reasons: Set<string>): void {
@@ -1511,10 +1638,10 @@ function conditionalDocReasons(file: string, spans: readonly DocSpan[], reasons:
     sawUse: false,
     sawHash: false,
     sawHashPath: false,
+    sawHashVisualizer: false,
     sawDollar: false,
-    sawDollarBracket: false,
-    sawDollarBracketHead: false,
     sawTrailingHash: false,
+    sawTrailingBracket: false,
     sawBracketHead: false,
     sawBracketAttr: false,
     sawNonAttrHash: false,
@@ -1522,21 +1649,7 @@ function conditionalDocReasons(file: string, spans: readonly DocSpan[], reasons:
   for (const span of spans) {
     const signals = scanConditionalSpan(buildDocScan(cleanDocBlock(span.text)));
     recordConditionalMatches(file, state, signals, reasons);
-    const hasAttrOp = signals.hasEq || signals.hasLParen;
-    state.sawInclude ||= signals.hasInclude;
-    state.sawUse ||= signals.hasUse;
-    state.sawHashPath ||= signals.hasHashPath || (state.sawHash && signals.hasPath);
-    state.sawHash ||= signals.hasHash;
-    state.sawDollarBracketHead ||=
-      signals.hasDollarBracketHead ||
-      (state.sawDollarBracket && signals.hasAttrHeadWord) ||
-      (state.sawDollar && signals.hasBracketThenHead);
-    state.sawDollarBracket ||= signals.hasDollarThenBracket || (state.sawDollar && signals.hasLBracket);
-    state.sawDollar ||= signals.hasDollar;
-    state.sawTrailingHash ||= signals.hasTrailingHash;
-    state.sawBracketAttr ||= signals.hasBracketAttrHead || (state.sawBracketHead && hasAttrOp);
-    state.sawBracketHead ||= signals.hasBracketHead;
-    state.sawNonAttrHash ||= signals.hasNonAttrHash;
+    advanceConditionalState(state, signals);
   }
 }
 
@@ -1575,10 +1688,10 @@ function hiddenInputs(scanned: Scanned, source: string, lexed: LexedSource): str
     paren: matchDelimiters(tokens, "(", ")"),
     brace: matchDelimiters(tokens, "{", "}"),
   };
-  const attrs = scanAttributes(ctx, closeOf);
+  const attrs = scanAttributes(ctx, delims);
   const docBlocks = mergeDocBlocks(tokens, closeOf, [...attrs.docSpans, ...docSpans]);
   const reasons = [
-    ...includeMacroReasons(ctx, attrs.docIncludeIndices),
+    ...includeMacroReasons(ctx, delims, attrs.docIncludeIndices),
     ...docBlockReasons(scanned.file, docBlocks),
     ...attrs.reasons,
   ];

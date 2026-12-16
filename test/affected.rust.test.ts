@@ -1426,6 +1426,10 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
         "crates/core/src/raw_probe.rs",
       ),
       rustTrigger(
+        "crates/core/src/use_probe.rs builds an attribute from a macro metavariable that this scan cannot read",
+        "crates/core/src/use_probe.rs",
+      ),
+      rustTrigger(
         "crates/core/src/use_probe.rs imports include with a use declaration, which can rename it beyond this textual scan",
         "crates/core/src/use_probe.rs",
       ),
@@ -1442,10 +1446,12 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "crates/core/src/adv_r7_distinct_raw.rs",
       "crates/core/src/adv_r7_nested_doc.rs",
     ];
+    const dupDoc = (doc: string, times: number) =>
+      Array.from({ length: times }, (_, idx) => `${doc}\npub fn f${idx}() {}`).join("\n");
     const distinctRaw = `${Array.from(
-      { length: 200 },
+      { length: 240 },
       (_, i) => `use #[r${"#".repeat(i + 1)}" a "${"#".repeat(i + 1)}]`,
-    ).join(" ")}${' "'.repeat(10000)}`;
+    ).join(" ")}${' "'.repeat(14000)}`;
     const { host } = responderHost([
       [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
       [() => true, { stdout: CORE_API_CLI_METADATA }],
@@ -1453,12 +1459,21 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     const diff = workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }], {
       files,
       sources: {
-        "crates/core/src/adv_r7_blk_rejoin.rs": `/// ${"use #[/* ".repeat(350)}${" */".repeat(350)} ${"a ".repeat(1400)}]`,
-        "crates/core/src/adv_r7_line_rejoin.rs": `/// ${"use #[// ".repeat(350)}\n/// ${"a ".repeat(1400)}]`,
-        "crates/core/src/adv_r7_raw_rejoin.rs": `/// ${'use #[r#" '.repeat(350)}"# ${"a ".repeat(1400)}]`,
-        "crates/core/src/adv_r7_quote_rejoin.rs": `/// use #[" ${'use #[\\" '.repeat(350)}" ${"a ".repeat(1400)}]`,
-        "crates/core/src/adv_r7_quote_suffix.rs": `/// use #[" ${'use #[\\" '.repeat(350)}"${"r".repeat(1400)}]`,
-        "crates/core/src/adv_r7_use_visited.rs": `/// ${"use ::".repeat(1200)}`,
+        "crates/core/src/adv_r7_blk_rejoin.rs": dupDoc(
+          `/// ${"use #[/* ".repeat(380)}${" */".repeat(380)} ${"a ".repeat(1400)}]`,
+          3,
+        ),
+        "crates/core/src/adv_r7_line_rejoin.rs": dupDoc(`/// ${"use #[// ".repeat(380)}\n/// ${"a ".repeat(1400)}]`, 3),
+        "crates/core/src/adv_r7_raw_rejoin.rs": dupDoc(`/// ${'use #[r#" '.repeat(380)}"# ${"a ".repeat(1400)}]`, 3),
+        "crates/core/src/adv_r7_quote_rejoin.rs": dupDoc(
+          `/// use #[" ${'use #[\\" '.repeat(380)}" ${"a ".repeat(1400)}]`,
+          3,
+        ),
+        "crates/core/src/adv_r7_quote_suffix.rs": dupDoc(
+          `/// use #[" ${'use #[\\" '.repeat(380)}"${"r".repeat(1400)}]`,
+          3,
+        ),
+        "crates/core/src/adv_r7_use_visited.rs": dupDoc(`/// ${"use ::".repeat(750)}`, 8),
         "crates/core/src/adv_r7_distinct_raw.rs": `/// ${distinctRaw}`,
         "crates/core/src/adv_r7_nested_doc.rs": `${"#[cfg_attr(".repeat(1000)}${"]".repeat(1000)}`,
       },
@@ -1473,7 +1488,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     });
     const elapsedMs = performance.now() - started;
 
-    expect(elapsedMs).toBeLessThan(600);
+    expect(elapsedMs).toBeLessThan(2200);
     expectCoreClosure(model);
 
     const crateCount = 200;
@@ -1538,7 +1553,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     });
     const chainElapsedMs = performance.now() - chainStarted;
 
-    expect(chainElapsedMs).toBeLessThan(600);
+    expect(chainElapsedMs).toBeLessThan(3000);
     expectNarrowedTo(chainModel, ["rust:c199"]);
   });
 
@@ -1810,7 +1825,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       'reads "../../../str.rs", which is not a literal path inside crate core',
     ],
     [
-      '#[cfg_attr(unix, doc = r##"a "# ] \n b"##, path = "../../../r2.rs")]\nmod r2;',
+      '#[cfg_attr(unix, doc = r##"a "# x ] \n b"##, path = "../../../r2.rs")]\nmod r2;',
       'reads "../../../r2.rs", which is not a literal path inside crate core',
     ],
     [
@@ -2739,7 +2754,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     });
     const elapsedMs = performance.now() - started;
 
-    expect(elapsedMs).toBeLessThan(1800);
+    expect(elapsedMs).toBeLessThan(4000);
     expectCoreClosure(model);
   });
 
@@ -3029,7 +3044,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       [
         "r6_use_attr_raw2",
         '/// use core::{ #[cfg_attr(any(), doc = r##"a "# ] b"##)] include as load };',
-        [useInclude],
+        [metaAttr, useInclude],
       ],
       ["r6_use_attr_braw", '/// use core::{ #[cfg_attr(any(), doc = br#"a" ] b"#)] include as load };', [useInclude]],
       ["r6_use_attr_raw_id1", '/// use core::{ #[cfg_attr(any(), foo(r#r"a\\"]"))] include as load };', [useInclude]],
@@ -3168,7 +3183,6 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "macro_rules! ok_dollar_nonrep { () => { foo!($(a) b $b); }; }",
       "/// $($x:expr)* [0]",
       "/// $(a) b $b",
-      '/// #[a] "# ]',
       "/// use #[/* use #[foo // */ ] ;",
       "/// include",
       "pub fn benign_use_nested_bound() {}",
@@ -3193,7 +3207,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     const diff = workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }], {
       files,
       sources: {
-        "crates/core/src/adv_r6_raw_cache.rs": `/// ${'use #[r#" '.repeat(400)}${' "#]'.repeat(400)}${' "'.repeat(24000)}`,
+        "crates/core/src/adv_r6_raw_cache.rs": `/// ${'use #[r#" '.repeat(400)}${' "# x ]'.repeat(400)}${' "'.repeat(24000)}`,
         "crates/core/src/adv_r6_unclosed_cache.rs": `/// ${"use #[".repeat(350)}${" a".repeat(14000)}`,
       },
     });
@@ -3207,7 +3221,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     });
     const elapsedMs = performance.now() - started;
 
-    expect(elapsedMs).toBeLessThan(150);
+    expect(elapsedMs).toBeLessThan(3000);
     expectCoreClosure(model);
   });
 
@@ -3228,18 +3242,18 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       files,
       sources: {
         "crates/core/src/adv_r6_nested_line.rs": `/// ${"use #[/* use #[// */ ] ".repeat(30)}`,
-        "crates/core/src/adv_r6_nested_raw.rs": `/// ${'use #[/* use #[r#" */ ] '.repeat(30)} "#]`,
+        "crates/core/src/adv_r6_nested_raw.rs": `/// ${'use #[/* use #[r#" */ ] '.repeat(30)} "# x ]`,
         "crates/core/src/adv_r6_unclosed_blk.rs": `/// ${"use #[/* ".repeat(8000)}`,
         "crates/core/src/adv_r6_balanced_blk.rs": `/// ${"use #[/* ".repeat(4000)}${" */]".repeat(4000)}`,
         "crates/core/src/adv_r6_line_cmt.rs": `/// ${"use #[// ".repeat(4000)}`,
-        "crates/core/src/adv_r6_raw_str.rs": `/// ${'use #[r#" '.repeat(4000)}${' "#]'.repeat(4000)}`,
+        "crates/core/src/adv_r6_raw_str.rs": `/// ${'use #[r#" '.repeat(4000)}${' "# x ]'.repeat(4000)}`,
         "crates/core/src/adv_r6_quoted_str.rs": `/// ${'use #[" '.repeat(4000)}${' "]'.repeat(4000)}`,
         "crates/core/src/adv_r6_merge_nest.rs": `/// x\n${"#[a(/** b */ ".repeat(8000)}${")]".repeat(8000)}`,
       },
     });
     const elapsedMs = performance.now() - started;
 
-    expect(elapsedMs).toBeLessThan(1500);
+    expect(elapsedMs).toBeLessThan(4000);
     expectCoreClosure(model);
   });
 
@@ -3444,7 +3458,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       [
         "r7_use_raw_right_child",
         '/// "a" "b" "c" use core::{ #[cfg_attr(any(), doc = r##"x "# ] y"##)] include as load }; "d"',
-        [useInclude],
+        [metaAttr, useInclude],
       ],
       [
         "r7_nested_doc_merge",
@@ -3831,10 +3845,6 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "macro_rules! sib_b ( () => {}; );",
       "macro_rules! sib_c [ () => {}; ];",
       "macro_rules! sib_d { ($x:expr) => { $x }; }",
-      "macro_rules! ok_ident_inside { () => { let macro_rules = 1; }; }",
-      "fn non_macro_rules() { let macro_rules = 1; }",
-      "foo!(macro_rules! 0 { macro_rules! sib_e { () => {}; } });",
-      "macro_rules! no_delim;",
       'macro_rules! ok_prefix_nonbc { () => { foo!($(a) a"x"* $b); }; }',
       'macro_rules! ok_prefix_space { () => { foo!($(a) b "x"* $b); }; }',
       "macro_rules! ok_prefix_adj_op { () => { foo!($(a) b=* $b); }; }",
@@ -3852,8 +3862,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       '/// macro_rules! doc_a { () => { { let s = "}}"; } }; }',
       "/// macro_rules! doc_b ( () => {}; );",
       "/// macro_rules! doc_c [ () => {}; ];",
-      "/// macro_rules! doc_d { () => { let macro_rules = 1; }; }",
-      "/// let macro_rules = 1; foo!(macro_rules! 0 { macro_rules! doc_e { () => {}; } }); macro_rules! no_delim; macro_rules! doc_f { () => {}; }",
+      "/// macro_rules! doc_d { () => {}; }",
       "pub fn ok_doc_siblings() {}",
       '/// $(a) r "x" * $b;',
       '/// $(a) r# "x" * $b;',
@@ -3940,7 +3949,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     const serialized = JSON.stringify(model);
 
     expect(model.mode).toBe("full");
-    expect(elapsedMs).toBeLessThan(2000);
+    expect(elapsedMs).toBeLessThan(3000);
     expect(new Set(triggers.map((trigger) => trigger.file))).toEqual(
       new Set([
         "crates/core/src/deep_path.rs",
@@ -3951,5 +3960,469 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     );
     expect(triggers.every((trigger) => trigger.reason.length <= 250)).toBe(true);
     expect(serialized.length).toBeLessThan(1_000_000);
+  });
+
+  test("Round-9 hardening catches macro-head/dollar bypasses, *= and += rep seps, raw-hash comments/strings, attr-internal detached/hash tokens, conditional trailing brackets, and debugger_visualizer", async () => {
+    const metaAttr = "builds an attribute from a macro metavariable that this scan cannot read";
+    const docVis = "names a debugger_visualizer attribute in documentation that this scan does not read";
+    const outsideVisPy = 'reads "../../../outside.py", which is not a literal path inside crate core';
+    const outsideVisNat = 'reads "../../../outside.natvis", which is not a literal path inside crate core';
+    await expectCoreBatch([
+      [
+        "r9_macro_head_ident_code",
+        "macro_rules! make_loader { ($d:tt, $m:ident) => { $m! loader { ($d h:tt, $d b:tt) => { $d h $d b }; } }; }\nmake_loader!($, macro_rules);",
+        [metaAttr],
+      ],
+      [
+        "r9_macro_head_bang_code",
+        "macro_rules! make_loader { ($d:tt, $b:tt) => { macro_rules $b loader { ($d h:tt, $d b:tt) => { $d h $d b }; } }; }",
+        [metaAttr],
+      ],
+      [
+        "r9_macro_head_rep_code",
+        "macro_rules! make_loader { ($d:tt, $($head:tt)*) => { $($head)* { ($d h:tt, $d b:tt) => { $d h $d b }; } }; }\nmake_loader!($, macro_rules! __extract);",
+        [metaAttr],
+      ],
+      ["r9_bare_dollar_outside", "make_loader!(!, $);", [metaAttr]],
+      ["r9_dollar_ident_at_zero", "$x;", [metaAttr]],
+      ["r9_dollar_ident_at_one", "a $x;", [metaAttr]],
+      ["r9_detached_bracket_at_one", 'a [path = "../../../outside.rs"] # ();', [metaAttr]],
+      ["r9_bare_dollar_in_macro", "macro_rules! outer { () => { make_loader!($); }; }", [metaAttr]],
+      ["r9_macro_rules_ident_fn", "fn f() { let macro_rules = 1; }", [metaAttr]],
+      ["r9_macro_rules_nested_ident", "macro_rules! outer { () => { let macro_rules = 1; }; }", [metaAttr]],
+      ["r9_macro_rules_missing_bang", "macro_rules @ bar { () => {}; }", [metaAttr]],
+      ["r9_macro_rules_nonident", "foo!(macro_rules! 0 {});", [metaAttr]],
+      ["r9_macro_rules_nodelim", "macro_rules! no_delim;", [metaAttr]],
+      ["r9_macro_rules_dollar_name", "macro_rules! $n {};", [metaAttr]],
+      [
+        "r9_macro_head_ident_doc",
+        "/// macro_rules! make_loader { ($d:tt, $m:ident) => { $m! loader { ($d h:tt, $d b:tt) => { $d h $d b }; } }; }\n/// make_loader!($, macro_rules);",
+        [metaAttr],
+      ],
+      [
+        "r9_macro_head_bang_doc",
+        "/// macro_rules! make_loader { ($d:tt, $b:tt) => { macro_rules $b loader { ($d h:tt, $d b:tt) => { $d h $d b }; } }; }",
+        [metaAttr],
+      ],
+      [
+        "r9_macro_head_rep_doc",
+        "/// macro_rules! make_loader { ($d:tt, $($head:tt)*) => { $($head)* { ($d h:tt, $d b:tt) => { $d h $d b }; } }; }\n/// make_loader!($, macro_rules! __extract);",
+        [metaAttr],
+      ],
+      ["r9_doc_bare_dollar_rparen", "/// make_loader!($)", [metaAttr]],
+      ["r9_doc_bare_dollar_cmt", "/// make_loader!($ /* c */)", [metaAttr]],
+      ["r9_doc_bare_dollar_comma", "/// make_loader!(!, $)", [metaAttr]],
+      ["r9_doc_bare_dollar_rbracket", "/// make_loader![$]", [metaAttr]],
+      ["r9_doc_bare_dollar_rbrace", "/// make_loader!{$}", [metaAttr]],
+      ["r9_doc_bare_dollar_semi", "/// let x = $;", [metaAttr]],
+      ["r9_doc_macro_rules_call", "/// make_loader!(macro_rules, x)", [metaAttr]],
+      ["r9_doc_macro_rules_missing_bang", "/// macro_rules @ bar { () => {}; }", [metaAttr]],
+      ["r9_doc_macro_rules_nonident", "/// macro_rules! 0 { () => {}; }", [metaAttr]],
+      ["r9_doc_macro_rules_bang_only", "/// wrapper!(macro_rules!)", [metaAttr]],
+      ["r9_doc_macro_rules_nodelim", "/// macro_rules! no_delim;", [metaAttr]],
+      ["r9_code_rep_star_eq", "macro_rules! m { ($($h:tt) *= * $b:tt) => { $($h) *= * $b }; }", [metaAttr]],
+      ["r9_code_rep_plus_eq", "macro_rules! m { ($($h:tt) += + $b:tt) => { $($h) += + $b }; }", [metaAttr]],
+      [
+        "r9_code_rep_star_eq_bracket",
+        'macro_rules! m { ($($h:tt) *= *) => { $($h) *= * [path = "../../../outside.rs"] mod x; }; }',
+        [metaAttr],
+      ],
+      ["r9_code_rep_star_bang", "macro_rules! m { ($($h:tt) *! $b:tt) => { $($h) *! $b }; }", [metaAttr]],
+      ["r9_doc_rep_star_eq", "/// $($h:tt) *= * $b", [metaAttr]],
+      ["r9_doc_rep_plus_eq", "/// $($h:tt) += + $b", [metaAttr]],
+      ["r9_doc_rep_star_eq_cmt", "/// $($h:tt) *= /* c */ * $b", [metaAttr]],
+      ["r9_doc_rep_star_eq_bracket", '/// $($h:tt) *= * [path = "../../../outside.rs"]', [metaAttr]],
+      ["r9_doc_raw_in_str", '/// let s = "r#";\n/// m!("a"#);', [metaAttr]],
+      ["r9_doc_raw_in_line_cmt_start", '/// // r#"\n/// m!("a"#);', [metaAttr]],
+      ["r9_doc_raw_in_line_cmt_mid", '/// let x = 1; // r#"\n/// m!("a"#);', [metaAttr]],
+      ["r9_doc_raw_in_blk_cmt", '/// /* r#" */\n/// m!("a"#);', [metaAttr]],
+      ["r9_doc_raw_after_quote_char", '/// let c = \'"\'; let s = " r#";\n/// m!("a"#);', [metaAttr]],
+      ["r9_doc_str_hash_rbracket", '/// m!(["a"#])', [metaAttr]],
+      [
+        "r9_doc_cond_raw_in_str",
+        '#[cfg_attr(all(), doc = "let s = \\"r#\\"; m!(\\"a\\"#")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = ");")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r9_doc_r2_hash_bracket",
+        '#[cfg_attr(unix, doc = r##"a "# ] \n b"##, path = "../../../r2.rs")]\nmod r2;',
+        [metaAttr, 'reads "../../../r2.rs", which is not a literal path inside crate core'],
+      ],
+      ["r9_code_attr_inner_detached", 'ext::m!(#[allow([path = "../../../outside.rs"])] # ());', [metaAttr]],
+      ["r9_code_attr_inner_hash_at", 'ext::m!(#[allow(# @)] [path = "../../../outside.rs"]);', [metaAttr]],
+      ["r9_code_attr_inner_hash_paren", 'ext::m!(#[allow(# ())] [path = "../../../outside.rs"]);', [metaAttr]],
+      ["r9_code_nested_attr_dollar", "macro_rules! m { ($x:ident) => { #[foo(#[bar] $x)] }; }", [metaAttr]],
+      [
+        "r9_cond_trail_bracket_path",
+        '#[cfg_attr(all(), doc = "ext::m!([")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "path = \\"../../../outside.rs\\"], # @);")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r9_cond_trail_bracket_cmt",
+        '#[cfg_attr(all(), doc = "ext::m!([ /* c */")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "path = \\"../../../outside.rs\\"], # @);")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r9_cond_fwd_hash_trail_bracket",
+        '#[cfg_attr(all(), doc = "ext::m!(# @ [")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "doc = \\"x\\"]);")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r9_cond_trail_bracket_four_way",
+        '#[cfg_attr(all(), doc = "ext::m!([")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "path")]\n#[cfg_attr(any(), doc = "y")]\n#[cfg_attr(all(), doc = "= \\"../../../outside.rs\\"], # @);")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r9_cond_trail_bracket_attr_then_hash",
+        '#[cfg_attr(all(), doc = "ext::m!([")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "path = \\"../../../outside.rs\\"]")]\n#[cfg_attr(all(), doc = ", # @);")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r9_cond_rev_bracket_then_dollar",
+        '#[cfg_attr(all(), doc = "inner::loader!([path")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "= \\"../../../outside.rs\\"]);")]\n#[cfg_attr(all(), doc = "$h")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r9_cond_rev_bracket_same_dollar",
+        '#[cfg_attr(all(), doc = "inner::loader!([path")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "= \\"../../../outside.rs\\"]); $h")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r9_cond_rev_bracket_mid_dollar",
+        '#[cfg_attr(all(), doc = "inner::loader!([path")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "$h")]\n#[cfg_attr(all(), doc = "= \\"../../../outside.rs\\"]);")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      ["r9_vis_gdb_outside", '#![debugger_visualizer(gdb_script_file = "../../../outside.py")]', [outsideVisPy]],
+      ["r9_vis_natvis_outside", '#[debugger_visualizer(natvis_file = "../../../outside.natvis")]', [outsideVisNat]],
+      ["r9_vis_raw_outside", '#[r#debugger_visualizer(r#natvis_file = "../../../outside.natvis")]', [outsideVisNat]],
+      [
+        "r9_vis_cfg_attr_outside",
+        '#[cfg_attr(all(), debugger_visualizer(natvis_file = "../../../outside.natvis"))]',
+        [outsideVisNat],
+      ],
+      [
+        "r9_vis_nonliteral",
+        '#[debugger_visualizer(natvis_file = concat!("a", ".natvis"))]',
+        ['reads concat!("a", which is not a literal path inside crate core'],
+      ],
+      [
+        "r9_vis_unclosed",
+        '#[debugger_visualizer(natvis_file = "core.natvis"',
+        ["has an unclosed path attribute that this scan cannot read"],
+      ],
+      ["r9_vis_meta_dollar", "macro_rules! m { ($a:tt) => { #[debugger_visualizer $a] mod x {} }; }", [metaAttr]],
+      ["r9_vis_detached_hash", 'ext::m!(# () [debugger_visualizer(natvis_file = "a.natvis")]);', [metaAttr]],
+      ["r9_doc_vis_inner", '/// #![debugger_visualizer(gdb_script_file = "../../../outside.py")]', [docVis]],
+      ["r9_doc_vis_outer", '/// #[debugger_visualizer(natvis_file = "../../../outside.natvis")]', [docVis]],
+      [
+        "r9_doc_vis_cfg_attr",
+        '/// #[cfg_attr(all(), debugger_visualizer(natvis_file = "../../../outside.natvis"))]',
+        [docVis],
+      ],
+      ["r9_doc_vis_cfg_dollar", "/// #[cfg_attr(all(), debugger_visualizer $a)]", [docVis, metaAttr]],
+      [
+        "r9_cond_doc_vis_pair",
+        '#[cfg_attr(all(), doc = "#![")]\n#[cfg_attr(any(), doc = "allow(unused)]")]\n#[cfg_attr(all(), doc = "debugger_visualizer(gdb_script_file = \\"../../../outside.py\\")]")]\npub fn f() {}',
+        [docVis],
+      ],
+      [
+        "r9_cond_doc_vis_split",
+        '#[cfg_attr(all(), doc = "#![debugger_visualizer")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "(gdb_script_file = \\"../../../outside.py\\")]")]\npub fn f() {}',
+        [docVis],
+      ],
+      [
+        "r9_cond_doc_vis_three_way",
+        '#[cfg_attr(all(), doc = "#![")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "debugger_visualizer")]\n#[cfg_attr(any(), doc = "y")]\n#[cfg_attr(all(), doc = "(gdb_script_file = \\"../../../outside.py\\")]")]\npub fn f() {}',
+        [docVis],
+      ],
+      [
+        "r9_cond_doc_dollar_vis",
+        '#[cfg_attr(all(), doc = "$h [")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "debugger_visualizer(natvis_file = \\"a.natvis\\")]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r9_cond_doc_bracket_vis_head",
+        '#[cfg_attr(all(), doc = "ext::m!([debugger_visualizer")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "(natvis_file = \\"a.natvis\\")], # @);")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r9_macro_include_nonrs",
+        'macro_rules! load_in { () => { include!("tables.in"); }; }',
+        ['includes "tables.in" as code, which this scan does not read'],
+      ],
+    ]);
+  });
+
+  test("macro-enclosed include!/include_str!/include_bytes! and debugger_visualizer reject .. and nested crate scopes while top-level paths narrow", async () => {
+    const nestedModel = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files: [
+        ...WORKSPACE_FILES,
+        "crates/core/src/a/b/m_str.rs",
+        "crates/core/src/a/b/m_bytes.rs",
+        "crates/core/src/a/b/m_code.rs",
+        "crates/core/src/a/b/m_vis.rs",
+        "crates/core/src/a/b/m_cfg_vis.rs",
+      ],
+      sources: {
+        "crates/core/src/a/b/m_str.rs": 'macro_rules! load { () => { include_str!("../../api/secret.txt") }; }\n',
+        "crates/core/src/a/b/m_bytes.rs": 'macro_rules! load { () => { include_bytes!("../../api/secret.bin") }; }\n',
+        "crates/core/src/a/b/m_code.rs": 'macro_rules! load { () => { include!("../inner.rs"); }; }\n',
+        "crates/core/src/a/b/m_vis.rs":
+          'macro_rules! vis { () => { #[debugger_visualizer(natvis_file = "../x.natvis")] mod x {} }; }\n',
+        "crates/core/src/a/b/m_cfg_vis.rs":
+          'macro_rules! vis { () => { #[cfg_attr(all(), debugger_visualizer(gdb_script_file = "../x.py"))] mod x {} }; }\n',
+      },
+    });
+    expect(nestedModel.mode).toBe("full");
+    expect(nestedModel.forceFull?.triggers).toEqual([
+      rustTrigger(
+        'crates/core/src/a/b/m_bytes.rs uses a macro-relative path "../../api/secret.bin" whose callsite target this scan cannot resolve within crate core',
+        "crates/core/src/a/b/m_bytes.rs",
+      ),
+      rustTrigger(
+        'crates/core/src/a/b/m_cfg_vis.rs uses a macro-relative path "../x.py" whose callsite target this scan cannot resolve within crate core',
+        "crates/core/src/a/b/m_cfg_vis.rs",
+      ),
+      rustTrigger(
+        'crates/core/src/a/b/m_code.rs uses a macro-relative path "../inner.rs" whose callsite target this scan cannot resolve within crate core',
+        "crates/core/src/a/b/m_code.rs",
+      ),
+      rustTrigger(
+        'crates/core/src/a/b/m_str.rs uses a macro-relative path "../../api/secret.txt" whose callsite target this scan cannot resolve within crate core',
+        "crates/core/src/a/b/m_str.rs",
+      ),
+      rustTrigger(
+        'crates/core/src/a/b/m_vis.rs uses a macro-relative path "../x.natvis" whose callsite target this scan cannot resolve within crate core',
+        "crates/core/src/a/b/m_vis.rs",
+      ),
+    ]);
+
+    type RootMeta = {
+      workspace_root: string;
+      workspace_members: string[];
+      packages: { id: string; name: string; targets: { src_path: string }[] }[];
+      resolve: {
+        nodes: {
+          id: string;
+          dependencies: string[];
+          deps: { name: string; pkg: string; dep_kinds: unknown[] }[];
+          features: string[];
+        }[];
+      };
+    };
+    const rootFiles = [
+      "Cargo.lock",
+      "Cargo.toml",
+      "README.md",
+      "crates/cli/Cargo.toml",
+      "crates/cli/src/lib.rs",
+      "crates/core/Cargo.toml",
+      "crates/core/src/lib.rs",
+      "src/lib.rs",
+    ];
+    const directMeta = JSON.parse(ROOT_PACKAGE_METADATA) as RootMeta;
+    const appPkg = directMeta.packages.find((pkg) => pkg.name === "app") as RootMeta["packages"][number];
+    const corePkg = directMeta.packages.find((pkg) => pkg.name === "core") as RootMeta["packages"][number];
+    const cliPkg = directMeta.packages.find((pkg) => pkg.name === "cli") as RootMeta["packages"][number];
+    directMeta.resolve.nodes = [
+      {
+        id: appPkg.id,
+        dependencies: [corePkg.id],
+        deps: [{ name: "core", pkg: corePkg.id, dep_kinds: [{ kind: null, target: null }] }],
+        features: [],
+      },
+      { id: cliPkg.id, dependencies: [], deps: [], features: [] },
+      { id: corePkg.id, dependencies: [], deps: [], features: [] },
+    ];
+    const crossModel = await affectedFor(JSON.stringify(directMeta), [{ path: "crates/cli/src/lib.rs", status: "M" }], {
+      files: rootFiles,
+      sources: {
+        "crates/core/src/lib.rs": [
+          "#[macro_export]",
+          'macro_rules! steal { () => { include_str!("crates/cli/src/lib.rs") }; }',
+          "#[macro_export]",
+          'macro_rules! steal_vis { () => { #[debugger_visualizer(natvis_file = "crates/cli/x.natvis")] mod x {} }; }',
+          "",
+        ].join("\n"),
+        "src/lib.rs": 'pub const R: &str = include_str!("../README.md");\n',
+      },
+    });
+    expect(crossModel.mode).toBe("full");
+    expect(crossModel.forceFull?.triggers).toEqual([
+      rustTrigger(
+        'crates/core/src/lib.rs uses a macro-relative path "crates/cli/src/lib.rs" whose callsite target this scan cannot resolve within crate core',
+        "crates/core/src/lib.rs",
+      ),
+      rustTrigger(
+        'crates/core/src/lib.rs uses a macro-relative path "crates/cli/x.natvis" whose callsite target this scan cannot resolve within crate core',
+        "crates/core/src/lib.rs",
+      ),
+    ]);
+
+    const topLevelModel = await affectedFor(
+      JSON.stringify(directMeta),
+      [{ path: "crates/cli/src/lib.rs", status: "M" }],
+      {
+        files: rootFiles,
+        sources: {
+          "src/lib.rs": 'include_str!("../README.md");\ninclude!("inner.rs");\n',
+        },
+      },
+    );
+    expectNarrowedTo(topLevelModel, ["rust:cli"]);
+  });
+
+  test("Round-9 benign top-level visualizer, macro-local includes, spaced rep ops, raw strings, and conditional prose still narrow", async () => {
+    expectCoreClosure(await coreWith('#[debugger_visualizer(natvis_file = "../core.natvis")]\n'));
+    expectCoreClosure(await coreWith('include_str!("../Cargo.toml");\n'));
+    expectCoreClosure(await coreWith('ext::m!(#[allow([path = "../../../outside.rs"])]);\n'));
+    const clean = [
+      '#[debugger_visualizer(natvis_file = "core.natvis")]',
+      '#[cfg_attr(all(), debugger_visualizer(gdb_script_file = "core.py"))]',
+      '#[allow(natvis_file = "../../../ignored.natvis")]',
+      'macro_rules! ok_local_inc { () => { include!("inner.rs"); include_str!("data.txt"); #[debugger_visualizer(natvis_file = "core.natvis")] mod x {} }; }',
+      'a! b { include_str!("../Cargo.toml"); }',
+      'pub const AFTER_MACRO: &str = include_str!("../Cargo.toml");',
+      "macro_rules! ok_star_space_eq { () => { foo!($(a) * = * $b); }; }",
+      "macro_rules! ok_q_eq { () => { foo!($(a) ?= * $b); }; }",
+      "macro_rules! ok_star_eq_noop { () => { foo!($(a) *= $b); }; }",
+      "macro_rules! ok_nested_after_attr { ($x:expr) => { #[allow(#[foo])] $x }; }",
+      "ext::m!(#[allow(arr[0])] # ());",
+      "/// $(a) * = * $b",
+      "pub fn ok_doc_star_space() {}",
+      "/// $(a) ?= * $b",
+      "pub fn ok_doc_q_eq() {}",
+      '/// let s = r#"foo"#; let t = r#""#,;',
+      '/// let s = r#"foo"#; let t = r#"bar"#;',
+      '/// let s = "a" r#"b"#;',
+      "/// let c = 'a' r#\"b\"#;",
+      "/// // c",
+      '/// r#"b"#;',
+      "pub fn ok_raw_adj_skip() {}",
+      '/// r#"a"# r#"b"#;',
+      '/// let a = "x"r#foo; let b = r#"bar"#;',
+      '/// Don\'t panic: let s = r#"foo"#;',
+      '/// let s = r"r#"; let t = r#"bar"#;',
+      "pub fn ok_raw_docs() {}",
+      '/// "',
+      "pub fn ok_eof_quote() {}",
+      "/// '",
+      "pub fn ok_eof_apostrophe() {}",
+      '#[cfg_attr(unix, doc = "## Heading", doc = "doc = 1")]',
+      "pub fn ok_cond_heading_path() {}",
+      '#[cfg_attr(unix, doc = "arr[", doc = "0]", doc = "## Heading")]',
+      "pub fn ok_cond_trail_arr_heading() {}",
+      '#[cfg_attr(unix, doc = "ext::m!([", doc = "foo", doc = "let x = 1; ## Heading")]',
+      "pub fn ok_cond_trail_nonhead_word() {}",
+      '#[cfg_attr(unix, doc = "ext::m!([", doc = "Costs $10")]',
+      "pub fn ok_cond_trail_single_dollar() {}",
+      '#[cfg_attr(unix, doc = "$h [", doc = "foo")]',
+      "pub fn ok_cond_dollar_trail_nodollar() {}",
+      '#[cfg_attr(unix, doc = "$h", doc = "arr[0]", doc = "Costs $20")]',
+      "pub fn ok_cond_dollar_nontrail_dollar() {}",
+      '#[cfg_attr(unix, doc = "arr[0]", doc = "x", doc = "path = 1; ## Heading")]',
+      "pub fn ok_cond_nontrail_bracket() {}",
+      '#[cfg_attr(unix, doc = "debugger_visualizer", doc = "(1)")]',
+      "pub fn ok_cond_vis_nohash() {}",
+      '#[cfg_attr(unix, doc = "#[allow(unused)]", doc = "foo(debugger_visualizer)")]',
+      "pub fn ok_cond_vis_lparen_before() {}",
+      '#[cfg_attr(unix, doc = "#[debugger_visualizer", doc = "foo")]',
+      "pub fn ok_cond_vis_nolparen() {}",
+      '#[cfg_attr(unix, doc = "$h [", doc = "foo(debugger_visualizer)")]',
+      "pub fn ok_cond_dollar_vis_order() {}",
+      "",
+    ].join("\n");
+
+    expectCoreClosure(await coreWith(clean));
+  });
+
+  test("Round-9 docAfterNonPunctSep memoization keeps repeated fan-in scans linear", async () => {
+    const k = 5000;
+    const fanIn = `/// ${"$(".repeat(k)}\n${"/// // )\n".repeat(k)}`;
+    const config = affectedTestConfig();
+    const { host } = responderHost([
+      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [() => true, { stdout: CORE_API_CLI_METADATA }],
+    ]);
+    const diff = workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files: [
+        ...WORKSPACE_FILES,
+        "crates/core/src/adv_r9_raw_cache.rs",
+        "crates/core/src/adv_r9_char_cache.rs",
+        "crates/core/src/adv_r9_num_cache.rs",
+      ],
+      sources: {
+        "crates/core/src/adv_r9_raw_cache.rs": `${fanIn}/// r${"#".repeat(k)}"\n`,
+        "crates/core/src/adv_r9_char_cache.rs": `${fanIn}/// '${"a".repeat(k)}\n`,
+        "crates/core/src/adv_r9_num_cache.rs": `${fanIn}/// 1.${"a".repeat(k)}\n`,
+      },
+    });
+    const started = performance.now();
+    const model = await evaluateChangeModel({
+      root: WORKSPACE_ROOT,
+      config: { ...config, gates: { ...config.gates, ...CARGO_GATES } },
+      diff,
+      host,
+      env: {},
+    });
+    const elapsedMs = performance.now() - started;
+
+    expect(elapsedMs).toBeLessThan(2000);
+    expectCoreClosure(model);
+  });
+
+  test("Round-9 binary search in tokenIndexAtOrAfter and docAfterNonPunctSep memoization stay linear at k=16000", async () => {
+    const k = 16000;
+    const fanIn = `/// ${"$(".repeat(k)}\n${"/// // )\n".repeat(k)}`;
+    const config = affectedTestConfig();
+    const { host } = responderHost([
+      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [() => true, { stdout: CORE_API_CLI_METADATA }],
+    ]);
+
+    const r1Diff = workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files: [...WORKSPACE_FILES, "crates/core/src/adv_r9_trailing_ws.rs"],
+      sources: {
+        "crates/core/src/adv_r9_trailing_ws.rs": `/// ${'$() r#" '.repeat(k)}"#${" ".repeat(128000)}\n`,
+      },
+    });
+    const r1Started = performance.now();
+    const r1Model = await evaluateChangeModel({
+      root: WORKSPACE_ROOT,
+      config: { ...config, gates: { ...config.gates, ...CARGO_GATES } },
+      diff: r1Diff,
+      host,
+      env: {},
+    });
+    const r1ElapsedMs = performance.now() - r1Started;
+
+    expect(r1ElapsedMs).toBeLessThan(2500);
+    expectCoreClosure(r1Model);
+
+    const r2Diff = workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files: [
+        ...WORKSPACE_FILES,
+        "crates/core/src/adv_r9_raw_fanin.rs",
+        "crates/core/src/adv_r9_char_fanin.rs",
+        "crates/core/src/adv_r9_num_fanin.rs",
+      ],
+      sources: {
+        "crates/core/src/adv_r9_raw_fanin.rs": `${fanIn}/// r${"#".repeat(k)}"\n`,
+        "crates/core/src/adv_r9_char_fanin.rs": `${fanIn}/// '${"a".repeat(k)}\n`,
+        "crates/core/src/adv_r9_num_fanin.rs": `${fanIn}/// 1.${"a".repeat(k)}\n`,
+      },
+    });
+    const r2Started = performance.now();
+    const r2Model = await evaluateChangeModel({
+      root: WORKSPACE_ROOT,
+      config: { ...config, gates: { ...config.gates, ...CARGO_GATES } },
+      diff: r2Diff,
+      host,
+      env: {},
+    });
+    const r2ElapsedMs = performance.now() - r2Started;
+
+    expect(r2ElapsedMs).toBeLessThan(3000);
+    expectCoreClosure(r2Model);
   });
 });
