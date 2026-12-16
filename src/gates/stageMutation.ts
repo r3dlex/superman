@@ -22,10 +22,11 @@ import { dirname, join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
 import { selectMutationFromChangeModel } from "../affected/mutationConsumer.ts";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
+import { detectPlantedNonEligibleEntry } from "../cache/store.ts";
 import { type ExecHost, type ExecResult, sanitizeChildToolEnv } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject, nonEmptyText } from "../json.ts";
-import type { ReceiptResultInput } from "../receipt.ts";
+import type { ReceiptResult, ReceiptResultInput } from "../receipt.ts";
 import { runTool } from "../runTool.ts";
 import {
   type BroadAuditAttempt,
@@ -106,6 +107,8 @@ export type StageMutationContext = {
   broadAuditPolicy?: { status: "deferred"; until: string; reason: string };
   gateDeclarations: readonly GateStatusDeclaration[];
   baseBroadProfile?: QualityProfileRecord;
+  plantedCache?: Readonly<Record<string, NonNullable<ReceiptResult["cached"]>>>;
+  cacheDirs?: { localDir?: string; actionsDir?: string; namespaces?: readonly string[] };
   host?: ExecHost;
   env: Record<string, string | undefined>;
   now: () => Date;
@@ -1655,6 +1658,9 @@ function buildG6SuccessOutcome(
     selection?: MutationSelection;
   },
 ): StageMutationOutcome {
+  const plantedCacheRejected =
+    Boolean(ctx.plantedCache && Object.hasOwn(ctx.plantedCache, "G6")) ||
+    Boolean(ctx.cacheDirs && detectPlantedNonEligibleEntry({ gate: "G6", ...ctx.cacheDirs }));
   return {
     result: {
       gate: "G6",
@@ -1665,6 +1671,9 @@ function buildG6SuccessOutcome(
     },
     quality: {
       lane: data.lane,
+      plantedCacheRejected,
+      freshExecutionRequired: true,
+      cacheReuseAllowed: false,
       existingFiles: data.existingFiles,
       existingSelectors: data.existingSelectors,
       newFiles: data.newFiles,

@@ -123,8 +123,13 @@ function makeMockGateHost(dir: string, files: Record<string, string>, diffOut: s
     [
       [({ args }: { args: string[] }) => args[1] === "--show-toplevel", { stdout: `${dir}\n` }],
       [
-        ({ args }: { args: string[] }) => args[0] === "rev-parse" && args.includes("--git-common-dir"),
+        ({ args }: { args: string[] }) =>
+          args[0] === "rev-parse" && args.includes("--absolute-git-dir") && args.includes("--git-common-dir"),
         { stdout: `${join(dir, ".git")}\n${join(dir, ".git")}\n${dir}\n` },
+      ],
+      [
+        ({ args }: { args: string[] }) => args[0] === "rev-parse" && args.includes("--git-common-dir"),
+        { stdout: `${join(dir, ".git")}\n` },
       ],
       [
         ({ args }: { args: string[] }) => args[0] === "rev-parse" && args.includes("HEAD^{commit}"),
@@ -683,8 +688,13 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
       [
         [({ args }: { args: string[] }) => args[1] === "--show-toplevel", { stdout: `${cwd}\n` }],
         [
-          ({ args }: { args: string[] }) => args[0] === "rev-parse" && args.includes("--git-common-dir"),
+          ({ args }: { args: string[] }) =>
+            args[0] === "rev-parse" && args.includes("--absolute-git-dir") && args.includes("--git-common-dir"),
           { stdout: `${join(cwd, ".git")}\n${join(cwd, ".git")}\n${cwd}\n` },
+        ],
+        [
+          ({ args }: { args: string[] }) => args[0] === "rev-parse" && args.includes("--git-common-dir"),
+          { stdout: `${join(cwd, ".git")}\n` },
         ],
         [
           ({ args }: { args: string[] }) => args[0] === "rev-parse" && args.includes("HEAD^{commit}"),

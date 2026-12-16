@@ -1,6 +1,10 @@
 import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { DiffCollection } from "../../src/affected/gitDiff.ts";
+import { sha256Prefixed } from "../../src/affected/runtimeIdentity.ts";
 import type { ChangedFile } from "../../src/affected/types.ts";
+import { canonicalJson } from "../../src/canonicalJson.ts";
 import type { SupermanConfig } from "../../src/config.ts";
 import { configTemplate } from "../../src/templates/config.ts";
 
@@ -41,6 +45,28 @@ export function cleanAffectedEnv(extra: Record<string, string | undefined> = {})
     }
   }
   return env;
+}
+
+export function writeValidSafetyLedger(root: string, config: SupermanConfig, updatedAt: string): void {
+  mkdirSync(join(root, ".superman-ci"), { recursive: true });
+  writeFileSync(
+    join(root, ".superman-ci", "safety-ledger.json"),
+    JSON.stringify({
+      version: 1,
+      repo: config.forge.repo,
+      state: "on",
+      updatedAt,
+      selectionMissRate: 0,
+      cacheQuarantines: [],
+      ...(config.affected
+        ? {
+            policyHash: sha256Prefixed(canonicalJson(config.affected)),
+            missResetAt: config.affected.missResetAt ?? null,
+            cacheResetAt: config.affected.cache?.resetAt ?? null,
+          }
+        : {}),
+    }),
+  );
 }
 
 /** Runs git with a scrubbed environment and deterministic test commit identity. */

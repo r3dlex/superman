@@ -179,6 +179,12 @@ export async function receiptDirectory(cwd: string, target?: GitTarget): Promise
   return gitPath(cwd, "superman/receipts", target);
 }
 
+export async function gitCommonDirectory(cwd: string, target?: GitTarget): Promise<string | undefined> {
+  const fact = await git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"], target);
+  const raw = fact.ok ? fact.stdout.trim() : undefined;
+  return raw ? resolve(cwd, raw) : undefined;
+}
+
 export async function configValue(
   cwd: string,
   key: string,

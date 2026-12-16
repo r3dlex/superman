@@ -22,8 +22,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { AffectedReceiptBlock } from "../affected/types.ts";
-import type { CommentsGateConfig, TypecheckCommands } from "../config.ts";
+import type { AffectedReceiptBlock, SafetyLedgerSummary } from "../affected/types.ts";
+import { isGateQuarantined } from "../cache/eligibility.ts";
+import { hashBytes } from "../cache/key.ts";
+import { isStageGateCacheActive, prepareStageGateCache, type StageGateCacheContext } from "../cache/stageContext.ts";
+import type { MatchedExecutionProfileInput } from "../cache/stageInputs.ts";
+import type { GateCacheRuntimeOptions } from "../cache/types.ts";
+import { canonicalJson } from "../canonicalJson.ts";
+import type { CommentsGateConfig, SupermanConfig, TypecheckCommands } from "../config.ts";
 import {
   type ExecHost,
   exec,
@@ -63,14 +69,8 @@ import {
   runG12Wiki,
 } from "./directGates.ts";
 import { applyProfileIdentity, loadExecutionProfiles } from "./executionProfiles.ts";
-import {
-  type CachedPassLookup,
-  type G2Scopes,
-  type GateScopePlan,
-  g2Commands,
-  planGateScopes,
-  withScope,
-} from "./gateScopes.ts";
+import { buildG2UnitsFromScopes } from "./g2Units.ts";
+import { type CachedPassLookup, type G2Scopes, type GateScopePlan, planGateScopes, withScope } from "./gateScopes.ts";
 import { evaluateFullCorpusDuplication } from "./jscpd.ts";
 import { type CriticalCaseSpec, criticalCaseArgv } from "./mutation.ts";
 import {
@@ -138,6 +138,9 @@ export type StageQualityOptions = {
   timeoutMs?: number;
   evaluatePolicyGate?: (gate: "G4" | "G8" | "G9") => Promise<ReceiptResultInput>;
   cachedPasses?: CachedPassLookup;
+  gateCache?: GateCacheRuntimeOptions;
+  config?: SupermanConfig;
+  safetyLedger?: SafetyLedgerSummary;
 };
 
 export type StageQualityOutcome = {
@@ -638,6 +641,8 @@ type GateDispatchContext = {
   baselinePct?: number;
   baseBroadProfile?: QualityProfileRecord;
   scopes?: GateScopePlan;
+  stageCache: StageGateCacheContext;
+  targetSubResults: ReceiptResultInput[];
   unarmed: { rule: string; reason: string }[];
   coverage?: Record<string, unknown>;
   quality?: Record<string, unknown>;
@@ -663,9 +668,10 @@ function criticalCaseRuns(scanRoot: string, model: AffectedReceiptBlock): { id: 
   return model.criticalAcceptance.cases.map((entry) => ({ id: entry.id, argv: criticalCaseArgv(scanRoot, entry) }));
 }
 
-function stageTestArgv(options: StageQualityOptions): readonly string[] {
+function stageTestArgv(options: StageQualityOptions, stageCache: StageGateCacheContext): readonly string[] {
   const baseTestArgv = options.testArgv ?? ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"];
-  return options.stage === "nightly" && !baseTestArgv.includes("--no-cache")
+  const forceNoCache = options.stage === "nightly" || stageCache.stageUncachedFullRequired;
+  return forceNoCache && baseTestArgv.includes("vitest") && !baseTestArgv.includes("--no-cache")
     ? [...baseTestArgv, "--no-cache"]
     : baseTestArgv;
 }
@@ -682,8 +688,51 @@ function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): Direct
   const sources = fullTreeForKnip
     ? d.candidateFiles
     : d.candidateFiles.filter((f) => matchesAny(d.policy.mutation.scope, f));
-  const tests = d.candidateFiles.filter((f) => f.startsWith("test/") && /\.test\.[cm]?[jt]sx?$/u.test(f));
-  const testArgv = stageTestArgv(d.options);
+  const testPatterns = d.options.config?.paths.tests;
+  const tests = testPatterns?.length
+    ? d.candidateFiles.filter((f) => matchesAny(testPatterns, f))
+    : d.candidateFiles.filter((f) => f.startsWith("test/") && /\.test\.[cm]?[jt]sx?$/u.test(f));
+  const testArgv = stageTestArgv(d.options, d.stageCache);
+  const g2Scope = d.scopes?.G2;
+  const hasCoveragePolicyFile =
+    (d.stageCache.active || Boolean(g2Scope)) && existsSync(join(d.scanRoot, ".superman/ci/coverage.json"));
+  const g2Plan = buildG2UnitsFromScopes({
+    affected: g2Scope ? { model: d.options.affectedModel as AffectedReceiptBlock, scopes: g2Scope } : undefined,
+    candidateFiles: d.candidateFiles,
+    fullTypecheckArgvs: configuredTypecheck(d.options),
+    fullTestArgv: testArgv,
+    projects: d.options.config?.affected?.typecheck.projects,
+    uncachedFullReason: d.stageCache.stageUncachedFullReason,
+    hasCoveragePolicy: hasCoveragePolicyFile,
+  });
+  const typecheckCommands = g2Plan.typecheckArgvs;
+  const criticalTestArgvs =
+    g2Scope?.critical.argvs ??
+    (d.stageCache.active ? d.policy.mutation.critical.map((entry) => criticalCaseArgv(d.scanRoot, entry)) : []);
+  const activeCache = d.stageCache.active ? d.stageCache : undefined;
+  const cacheRunG2Unit: DirectGateContext["cacheRunG2Unit"] = activeCache
+    ? async (unit, executeFresh) => {
+        const outcome = await activeCache.runUnit(
+          {
+            gate: unit.gate,
+            target: unit.target,
+            argv: unit.argv,
+            sourceFiles: unit.files,
+            testFiles: unit.gate === "G2-test" ? tests : undefined,
+            runtimeAssets: unit.runtimeAssets,
+            nonImportInputs: unit.nonImportInputs,
+            extraTools: unit.extraTools,
+            comparisonInputs: {
+              corpusScope: unit.corpusScope,
+              baseSha: d.options.baseSha,
+            },
+            bypassCacheReason: g2Plan.bypassCacheReason,
+          },
+          executeFresh,
+        );
+        return outcome.result;
+      }
+    : undefined;
   return {
     root: d.options.root,
     scanRoot: d.scanRoot,
@@ -699,8 +748,14 @@ function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): Direct
     ruleDeclarations: d.policy.ruleDeclarations,
     sourceFiles: sources,
     testFiles: tests,
-    typecheckCommands: configuredTypecheck(d.options),
+    typecheckCommands,
+    typecheckUnits: g2Plan.typecheckUnits,
+    denoCheckSources: sources,
     testArgv,
+    testArgvs: g2Plan.testArgvs,
+    testUnits: g2Plan.testUnits,
+    criticalTestArgvs,
+    cacheRunG2Unit,
     timeoutMs: d.options.timeoutMs,
   };
 }
@@ -912,13 +967,29 @@ function checkUnifiedCoverageReceipt(
       reason: `G2: coverage receipt has invalid execution ${String(report.execution)}`,
     };
   }
-  if (d.options.stage === "nightly" && (safeCachedFiles > 0 || report.execution !== "full")) {
-    return {
-      gate: "G2",
-      status: "fail",
-      kind: "policy-refusal",
-      reason: "G2: nightly coverage must be uncached full execution",
-    };
+  if (safeCachedFiles > 0 || report.execution !== "full") {
+    if (d.options.stage === "nightly") {
+      return {
+        gate: "G2",
+        status: "fail",
+        kind: "policy-refusal",
+        reason: "G2: nightly coverage must be uncached full execution",
+      };
+    }
+    const ledger = d.options.safetyLedger;
+    const covQuarantined = isGateQuarantined("G2-coverage", ledger?.cacheQuarantines ?? []);
+    const ledgerUnhealthy = ledger !== undefined && ledger.state !== "on";
+    const configuredStage = Boolean(d.options.config || ledger);
+    if (covQuarantined || ledgerUnhealthy || d.stageCache.active || (safeCachedFiles > 0 && configuredStage)) {
+      const reason = d.stageCache.stageUncachedFullReason
+        ? `G2: coverage must be uncached full execution (${d.stageCache.stageUncachedFullReason})`
+        : covQuarantined
+          ? "G2: G2-coverage is quarantined; coverage must be uncached full execution"
+          : ledgerUnhealthy
+            ? `G2: safety ledger state ${ledger.state} requires uncached full coverage`
+            : "G2: incremental or cached coverage reuse is forbidden without verified unchanged-coverage provenance";
+      return { gate: "G2", status: "fail", kind: "policy-refusal", reason };
+    }
   }
   const reportInventories = asObject(report.inventories);
   if (!reportInventories) {
@@ -994,13 +1065,11 @@ function checkCoverageSummary(
   return undefined;
 }
 
-async function runStageG2(d: GateDispatchContext, scopes: G2Scopes | undefined): Promise<ReceiptResultInput> {
+async function runStageG2(d: GateDispatchContext, _scopes: G2Scopes | undefined): Promise<ReceiptResultInput> {
   const startedMs = d.now().getTime();
-  const baseRes = await runG2TypecheckAndTests({
-    ...buildDirectCtx(d),
-    ...(scopes ? g2Commands(scopes) : {}),
-    scanRoot: d.options.root,
-  });
+  const baseRes = await runG2TypecheckAndTests({ ...buildDirectCtx(d), scanRoot: d.options.root });
+  const subResults = (asObject(baseRes.evidence)?.targetResults as ReceiptResultInput[] | undefined) ?? [];
+  d.targetSubResults.push(...subResults);
   if (baseRes.status !== "pass") return enforceDeclaredOutcome(baseRes, d);
   const covPolicyRes = readJsonStrict(join(d.scanRoot, ".superman/ci/coverage.json"));
   if (!covPolicyRes.ok) {
@@ -1064,28 +1133,71 @@ async function runStageG5(d: GateDispatchContext): Promise<ReceiptResultInput> {
     : d.changedFiles.includes("superman.ratchet.json") || candPct !== d.baselinePct
       ? candPct
       : undefined;
-  const outcome = await evaluateFullCorpusDuplication({
-    snapshot: d.scanRoot,
-    corpusFiles,
-    expectedVersion: d.policy.tools.jscpd ?? "5.4.3",
-    minTokens: d.policy.duplication.minTokens,
-    minLines: d.policy.duplication.minLines,
-    baselinePct: ratchet.proposed ? undefined : d.baselinePct,
-    proposedPct,
-    host: d.options.host,
-    env: d.env,
-    now: d.now,
-    timeoutMs: d.options.timeoutMs,
-  });
-  if (!outcome.ok) {
-    return { gate: "G5", status: "fail", kind: outcome.kind, reason: outcome.reason, toolVersion: outcome.toolVersion };
-  }
-  return {
-    gate: "G5",
-    status: "pass",
-    toolVersion: outcome.toolVersion,
-    metrics: { jscpdPct: outcome.percentage, clones: outcome.clones.length, sources: outcome.sources },
+  const effectiveBaselinePct = ratchet.proposed ? undefined : d.baselinePct;
+  const g5Scope = d.scopes?.G5;
+  const executeFresh = async (): Promise<ReceiptResultInput> => {
+    const outcome = await evaluateFullCorpusDuplication({
+      snapshot: d.scanRoot,
+      corpusFiles,
+      expectedVersion: d.policy.tools.jscpd ?? "5.4.3",
+      minTokens: d.policy.duplication.minTokens,
+      minLines: d.policy.duplication.minLines,
+      baselinePct: effectiveBaselinePct,
+      proposedPct,
+      host: d.options.host,
+      env: d.env,
+      now: d.now,
+      timeoutMs: d.options.timeoutMs,
+    });
+    if (!outcome.ok) {
+      return {
+        gate: "G5",
+        status: "fail",
+        kind: outcome.kind,
+        reason: outcome.reason,
+        toolVersion: outcome.toolVersion,
+      };
+    }
+    return {
+      gate: "G5",
+      status: "pass",
+      toolVersion: outcome.toolVersion,
+      metrics: { jscpdPct: outcome.percentage, clones: outcome.clones.length, sources: outcome.sources },
+    };
   };
+  if (d.stageCache.active) {
+    const baselineDigest = hashBytes(canonicalJson({ baselinePct: effectiveBaselinePct, proposedPct }));
+    const cached = await d.stageCache.runUnit(
+      {
+        gate: "G5",
+        target: "repo:jscpd",
+        argv: [
+          "pnpm",
+          "exec",
+          "jscpd",
+          "--config",
+          ".jscpd.json",
+          "--min-tokens",
+          String(d.policy.duplication.minTokens),
+          "--min-lines",
+          String(d.policy.duplication.minLines),
+        ],
+        sourceFiles: corpusFiles,
+        comparisonInputs: {
+          corpusScope: "full-corpus",
+          baseSha: d.options.baseSha,
+          baselineDigest,
+        },
+        bypassCacheReason:
+          d.stageCache.stageUncachedFullReason ??
+          (g5Scope?.cache === "never" ? "G5 scope disallows cache reuse" : undefined),
+      },
+      executeFresh,
+    );
+    return g5Scope ? withScope(cached.result, g5Scope) : cached.result;
+  }
+  const fresh = await executeFresh();
+  return g5Scope ? withScope(fresh, g5Scope) : fresh;
 }
 
 async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultInput> {
@@ -1115,6 +1227,13 @@ async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultI
     broadAuditPolicy: d.policy.broadAudit,
     gateDeclarations: d.policy.gateDeclarations,
     baseBroadProfile: d.baseBroadProfile,
+    cacheDirs: d.stageCache.active
+      ? {
+          localDir: d.stageCache.localDir,
+          actionsDir: d.stageCache.actionsDir,
+          namespaces: d.stageCache.readNamespaces,
+        }
+      : undefined,
     host: d.options.host,
     env: d.env,
     now: d.now,
@@ -1166,6 +1285,50 @@ async function runStageG1(d: GateDispatchContext): Promise<ReceiptResultInput> {
   return enforceDeclaredOutcome(res, d);
 }
 
+async function runStageG3(d: GateDispatchContext): Promise<ReceiptResultInput> {
+  const direct = buildDirectCtx(d, true);
+  const executeFresh = () => runG3Knip(direct);
+  if (d.stageCache.active) {
+    const cached = await d.stageCache.runUnit(
+      {
+        gate: "G3",
+        target: "repo:knip",
+        argv: ["pnpm", "exec", "knip", "--no-progress", "--reporter", "json"],
+        sourceFiles: d.candidateFiles,
+        comparisonInputs: { corpusScope: "full-corpus", baseSha: d.options.baseSha },
+        bypassCacheReason:
+          d.stageCache.stageUncachedFullReason ??
+          (d.scopes?.G3.cache === "never" ? "G3 scope disallows cache reuse" : undefined),
+      },
+      executeFresh,
+    );
+    return enforceDeclaredOutcome(cached.result, d);
+  }
+  return enforceDeclaredOutcome(await executeFresh(), d);
+}
+
+async function runStageG10(d: GateDispatchContext): Promise<ReceiptResultInput> {
+  const direct = buildDirectCtx(d);
+  const executeFresh = () => runG10Biome(direct);
+  if (d.stageCache.active) {
+    const cached = await d.stageCache.runUnit(
+      {
+        gate: "G10",
+        target: "repo:biome",
+        argv: ["pnpm", "exec", "biome", "ci", "--reporter=json"],
+        sourceFiles: d.candidateFiles,
+        comparisonInputs: { corpusScope: "full-corpus", baseSha: d.options.baseSha },
+        bypassCacheReason:
+          d.stageCache.stageUncachedFullReason ??
+          (d.scopes?.G10.cache === "never" ? "G10 scope disallows cache reuse" : undefined),
+      },
+      executeFresh,
+    );
+    return enforceDeclaredOutcome(cached.result, d);
+  }
+  return enforceDeclaredOutcome(await executeFresh(), d);
+}
+
 /** A planned gate's handler receives its scope from the plan before it runs (undefined without --affected). */
 type PlannedHandler<S> = (
   d: GateDispatchContext,
@@ -1179,13 +1342,13 @@ type PlannedHandler<S> = (
 const PLANNED_HANDLERS: { [G in keyof GateScopePlan]: PlannedHandler<GateScopePlan[G]> } = {
   G1: runStageG1,
   G2: runStageG2,
-  G3: async (d) => enforceDeclaredOutcome(await runG3Knip(buildDirectCtx(d, true)), d),
+  G3: runStageG3,
   G4: (d) => dispatchPolicyGate("G4", d),
   G5: runStageG5,
   G7: async (d) => enforceDeclaredOutcome(await runG7Skills(buildDirectCtx(d)), d),
   G8: (d) => dispatchPolicyGate("G8", d),
   G9: (d) => dispatchPolicyGate("G9", d),
-  G10: async (d) => enforceDeclaredOutcome(await runG10Biome(buildDirectCtx(d)), d),
+  G10: runStageG10,
   G11: async (d) => enforceDeclaredOutcome(await runG11Trivy(buildDirectCtx(d)), d),
   G12: (d) => enforceDeclaredOutcome(runG12Wiki(buildDirectCtx(d)), d),
   G13: (d) =>
@@ -1221,7 +1384,9 @@ async function runPlannedGate<G extends keyof GateScopePlan>(
   d: GateDispatchContext,
 ): Promise<ReceiptResultInput> {
   const scope = d.scopes?.[gate];
-  const result = cachedPassResult(gate, scope, d.options.cachedPasses) ?? (await PLANNED_HANDLERS[gate](d, scope));
+  const result =
+    (d.stageCache.active ? undefined : cachedPassResult(gate, scope, d.options.cachedPasses)) ??
+    (await PLANNED_HANDLERS[gate](d, scope));
   return scope ? withScope(result, scope) : result;
 }
 
@@ -1239,6 +1404,7 @@ export function buildExecutionIdentity(
   evaluatedSha: string,
   leg: string,
   env: Record<string, string | undefined>,
+  workerIdOverride?: string,
 ): Record<string, unknown> {
   const rawRunId = env.GITHUB_RUN_ID ?? "local";
   const parsedRunId = /^[1-9]\d*$/u.test(rawRunId) ? Number(rawRunId) : undefined;
@@ -1276,10 +1442,12 @@ export function buildExecutionIdentity(
     // persists credentials or reads privileged secrets; the CI receipt declares that.
     optional.access = { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false };
   }
+  const workerId = workerIdOverride ?? nonEmptyText(env.SUPERMAN_WORKER_ID);
   return {
     stage: `gate.${stage}`,
     runId: numericRunId ?? rawRunId,
     attempt,
+    ...(workerId ? { workerId } : {}),
     leg,
     platform: `${osPlatform}-${process.arch}`,
     os: osPlatform,
@@ -1296,8 +1464,9 @@ function applyExecutionProfileIdentity(
   leg: string,
   env: Record<string, string | undefined>,
   root: string,
+  workerIdOverride?: string,
 ): Record<string, unknown> {
-  const identity = buildExecutionIdentity(stage, evaluatedSha, leg, env);
+  const identity = buildExecutionIdentity(stage, evaluatedSha, leg, env, workerIdOverride);
   applyProfileIdentity(identity, loadExecutionProfiles(root), env);
   return identity;
 }
@@ -1624,7 +1793,7 @@ function finalizeStageOutcome(
   const stderrLines = results.filter((r) => r.status === "fail").map((r) => r.reason ?? `${r.gate}: fail`);
   if (inputIntegrity.status === "fail") stderrLines.push(inputIntegrity.reason);
   return {
-    results,
+    results: [...results, ...d.targetSubResults],
     selected,
     declarations: collectReceiptDeclarations(results, meta.stage, meta.leg),
     unarmed: d.unarmed,
@@ -1732,7 +1901,14 @@ function buildStageMeta(options: StageQualityOptions, env: Record<string, string
     stage: options.stage,
     leg,
     scoped: Boolean(options.gate),
-    executionIdentity: applyExecutionProfileIdentity(options.stage, options.evaluatedSha, leg, env, options.root),
+    executionIdentity: applyExecutionProfileIdentity(
+      options.stage,
+      options.evaluatedSha,
+      leg,
+      env,
+      options.root,
+      options.gateCache?.attempt?.workerId,
+    ),
     runtimeIdentity: buildRuntimeIdentity(),
     hbmCtx: {
       baseSha: options.baseSha,
@@ -1754,6 +1930,21 @@ function stagePolicyInputs(options: StageQualityOptions, policyInputs: readonly 
   const watchBaseline =
     !options.recordComments && isCommentGateEnabled(options.commentsConfig) && isRepoRelativePath(baselinePath);
   return watchBaseline ? [...policyInputs, baselinePath] : [...policyInputs];
+}
+
+function extractMatchedExecutionProfile(
+  executionIdentity: Record<string, unknown>,
+): MatchedExecutionProfileInput | undefined {
+  const profileId = nonEmptyText(executionIdentity.profileId);
+  if (!profileId) return undefined;
+  return {
+    profileId,
+    profileHash: nonEmptyText(executionIdentity.profileHash),
+    environmentKind: nonEmptyText(executionIdentity.environmentKind),
+    imageDigest: nonEmptyText(executionIdentity.imageDigest),
+    imageProvenance: nonEmptyText(executionIdentity.imageProvenance),
+    nativeInventory: executionIdentity.nativeInventory,
+  };
 }
 
 async function executePreparedStage(params: {
@@ -1792,6 +1983,47 @@ async function executePreparedStage(params: {
     );
   }
   const selected = selectStageGates(options, preflight.policy.stageGates[options.stage]);
+  const cacheTreeStatus =
+    options.stage === "pre-pr" &&
+    isStageGateCacheActive({ stage: options.stage, config: options.config, gateCache: options.gateCache, env })
+      ? await captureStatusSnapshot(options.root, "whole-tree", policyInputs, gitTarget)
+      : beforeStatus;
+  const dirtyWorkingTreeReason =
+    !cacheTreeStatus.ok || cacheTreeStatus.stdout.length > 0
+      ? "working tree is dirty; gate cache read/write disabled"
+      : undefined;
+  const stageCache = await prepareStageGateCache({
+    root: options.root,
+    scanRoot,
+    stage: options.stage,
+    baseSha: options.baseSha,
+    evaluatedSha: options.evaluatedSha,
+    branch: options.branch,
+    baseBranch: options.baseBranch ?? options.config?.forge.baseBranch ?? "main",
+    candidateFiles: trees.candidateFiles,
+    policyTools: preflight.policy.tools,
+    policyInputs: preflight.policy.policyInputs,
+    config: options.config,
+    affectedModel: options.affectedModel,
+    safetyLedger: options.safetyLedger,
+    gateCache: options.gateCache,
+    matchedExecutionProfile: extractMatchedExecutionProfile(preparedMeta.executionIdentity),
+    host: options.host,
+    env,
+    now,
+    gitTarget,
+    dirtyWorkingTreeReason,
+    realNodeHostVerified: nodeHost ? nodeHost.nodeDenoGlobal === "undefined" : undefined,
+  });
+  if (stageCache.policyRefusal) {
+    const gate = options.gate ?? options.stage;
+    return failStageOutcome(
+      { gate, status: "fail", kind: "policy-refusal", reason: stageCache.policyRefusal },
+      [gate],
+      evaluateIntegrityRecord(integrityScope, beforeStatus, beforeStatus),
+      preparedMeta,
+    );
+  }
   const d: GateDispatchContext = {
     options,
     policy: preflight.policy,
@@ -1809,19 +2041,30 @@ async function executePreparedStage(params: {
     ...(options.affectedModel
       ? {
           scopes: planGateScopes(options.affectedModel, {
-            fullTestArgv: stageTestArgv(options),
+            fullTestArgv: stageTestArgv(options, stageCache),
             fullTypecheckArgvs: configuredTypecheck(options),
             criticalCases: criticalCaseRuns(scanRoot, options.affectedModel),
             duplicationCorpus: preflight.policy.duplication.corpus,
           }),
         }
       : {}),
+    stageCache,
+    targetSubResults: [],
     unarmed: [],
     tempDirs,
   };
   const results = await runSelectedGates(selected, d);
   const afterStatus = await captureStatusSnapshot(options.root, integrityScope, policyInputs, gitTarget);
   const inputIntegrity = evaluateIntegrityRecord(integrityScope, beforeStatus, afterStatus);
+  if (d.stageCache.active && inputIntegrity.status === "pass") {
+    const postTreeStatus =
+      options.stage === "pre-pr"
+        ? await captureStatusSnapshot(options.root, "whole-tree", policyInputs, gitTarget)
+        : afterStatus;
+    if (postTreeStatus.ok && postTreeStatus.stdout.length === 0) {
+      d.stageCache.commitPendingWrites();
+    }
+  }
   return finalizeStageOutcome({ selected, results, inputIntegrity, nodeHost, pnpmVersion }, d, preparedMeta);
 }
 
