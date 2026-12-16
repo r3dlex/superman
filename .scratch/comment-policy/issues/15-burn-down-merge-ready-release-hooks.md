@@ -4,7 +4,7 @@
 
 **Blocked by:** spec/comment-policy-burn-src-1
 
-**Status:** blocked
+**Status:** ready-for-agent
 
 **Kind:** refactor
 
