@@ -43,8 +43,8 @@ function defaultBaseline(overrides?: Record<string, unknown>): string {
   return `${JSON.stringify({ version: 1, exclude: ["pnpm-lock.yaml"], directives: [], counts: {}, ...overrides }, null, 2)}\n`;
 }
 
-function sup011FixtureBaseline(): string {
-  return readFileSync(new URL("./fixtures/comment-baselines.sup011.json", import.meta.url), "utf8");
+function validBaselineFixture(): string {
+  return readFileSync(new URL("./fixtures/comment-baselines.valid.json", import.meta.url), "utf8");
 }
 
 function installPassTools(binDir: string): void {
@@ -194,9 +194,9 @@ function readLatestPreCommitReceipt(cwd: string): ParsedReceipt {
 }
 
 describe("G13 baseline comparison through superman gate pre-pr", () => {
-  test("gate pre-pr passes G13 on the SUP-011 fixture baseline the Archgate rule's tests accept when a listed file's count equals its baseline", async () => {
+  test("gate pre-pr passes G13 when a listed file's count equals its baseline and excluded files match the baseline's exclude patterns", async () => {
     const repo = makeCommentRepo({
-      baseline: sup011FixtureBaseline(),
+      baseline: validBaselineFixture(),
       files: {
         "src/legacy.ts": "// one\n// two\nexport const x = 1;\n",
         "pnpm-lock.yaml": "# generated lockfile comment\nlockfileVersion: '9.0'\n",
