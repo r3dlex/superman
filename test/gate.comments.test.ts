@@ -836,7 +836,7 @@ describe("G13 stage integration across pre-pr, ci, nightly, affected, undeclared
     });
   });
 
-  test("gate pre-pr and ci skip tracked YAML and JSON symlinks consistently and fail closed on missing regular files", async () => {
+  test("gate pre-pr and ci refuse tracked YAML and JSON symlinks consistently and fail closed on missing regular files", async () => {
     const toolAssets = JSON.stringify({
       archgate: {
         version: "0.61.0",
@@ -881,15 +881,19 @@ describe("G13 stage integration across pre-pr, ci, nightly, affected, undeclared
       env: repo.env,
       now: FIXED_NOW,
     });
-    expect(prePrRes.code, prePrRes.stderr).toBe(0);
+    expect(prePrRes.code).toBe(1);
     const prePrReceipt = JSON.parse(
       readFileSync(join(repo.cwd, ".superman-ci/symlink-prepr.json"), "utf8"),
     ) as ParsedReceipt;
     expect(prePrReceipt.results[0]).toMatchObject({
       gate: "G13",
-      status: "pass",
-      metrics: { scannedFiles: 5, proseComments: 0 },
+      status: "fail",
+      kind: "policy-refusal",
+      metrics: { scannedFiles: 5, proseComments: 0, failures: 2 },
     });
+    expect(prePrReceipt.results[0]?.reason).toContain("config/link.yaml");
+    expect(prePrReceipt.results[0]?.reason).toContain("config/link.json");
+    expect(prePrReceipt.results[0]?.reason).toContain("tracked symlink");
 
     const ciEventPath = join(repo.cwd, ".superman-ci/symlink-event.json");
     writeFiles(repo.cwd, { ".superman-ci/symlink-event.json": "{}\n" });
@@ -911,13 +915,17 @@ describe("G13 stage integration across pre-pr, ci, nightly, affected, undeclared
       env: ciEnv,
       now: FIXED_NOW,
     });
-    expect(ciRes.code, ciRes.stderr).toBe(0);
+    expect(ciRes.code).toBe(1);
     const ciReceipt = JSON.parse(readFileSync(join(repo.cwd, ".superman-ci/symlink-ci.json"), "utf8")) as ParsedReceipt;
     expect(ciReceipt.results[0]).toMatchObject({
       gate: "G13",
-      status: "pass",
-      metrics: { scannedFiles: 5, proseComments: 0 },
+      status: "fail",
+      kind: "policy-refusal",
+      metrics: { scannedFiles: 5, proseComments: 0, failures: 2 },
     });
+    expect(ciReceipt.results[0]?.reason).toContain("config/link.yaml");
+    expect(ciReceipt.results[0]?.reason).toContain("config/link.json");
+    expect(ciReceipt.results[0]?.reason).toContain("tracked symlink");
 
     rmSync(join(repo.cwd, "config/clean.yaml"));
     const missingRes = await runStageGate({
