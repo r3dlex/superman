@@ -154,6 +154,11 @@ const CANONICAL_UNTARGETED_TARGET: Partial<Record<string, string>> = {
   G10: "repo:biome",
 };
 
+function normalizePlatformId(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  return raw.startsWith("darwin-") ? `macos-${raw.slice("darwin-".length)}` : raw;
+}
+
 function normalizeSha256Digest(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   const normalized = raw.startsWith("sha256-")
@@ -183,7 +188,7 @@ function isAggregateFreshG2Pass(obj: Record<string, unknown>): boolean {
 function receiptContainsFreshPassingResult(receipt: Record<string, unknown>, entry: GateCacheEntry): boolean {
   if (!Array.isArray(receipt.results)) return false;
   const objects = receipt.results.map(asObject).filter((item): item is Record<string, unknown> => item !== undefined);
-  if (objects.some((obj) => obj.status === "fail")) return false;
+  if (objects.some((obj) => obj.status === "fail" || obj.status === "deferred")) return false;
   const exactMatches = objects.filter((obj) => obj.gate === entry.gate && obj.target === entry.target);
   if (exactMatches.some((obj) => !isFreshPassingResultForEntry(obj, entry))) return false;
   if (entry.gate.startsWith("G2-")) {
@@ -202,11 +207,10 @@ function receiptContainsFreshPassingResult(receipt: Record<string, unknown>, ent
 
 function validateReceiptIdentities(
   params: PublishRemoteCacheParams,
+  receiptExec: Record<string, unknown>,
   matchedProfile: ApprovedExecutionProfile,
 ): string | undefined {
   const { producerReceipt, expectedRun, producerExecutionIdentity, producerRuntimeIdentity } = params;
-  const receiptExec = asObject(producerReceipt.executionIdentity);
-  if (!receiptExec) return "producer receipt missing executionIdentity";
   const receiptRunId =
     typeof receiptExec.runId === "string" || typeof receiptExec.runId === "number"
       ? String(receiptExec.runId)
@@ -216,15 +220,12 @@ function validateReceiptIdentities(
     receiptExec.attempt !== expectedRun.attempt ||
     receiptExec.ref !== expectedRun.ref ||
     receiptExec.eventName !== expectedRun.eventName ||
-    receiptExec.platform !== producerExecutionIdentity.platform
+    normalizePlatformId(receiptExec.platform) !== normalizePlatformId(producerExecutionIdentity.platform)
   ) {
     return "producer receipt executionIdentity mismatches expected run or execution profile";
   }
-  if (receiptExec.repository !== undefined && receiptExec.repository !== expectedRun.repo) {
+  if (receiptExec.repository !== expectedRun.repo) {
     return "producer receipt executionIdentity repository mismatches expected repo";
-  }
-  if (receiptExec.profileId !== matchedProfile.profileId) {
-    return "producer receipt executionIdentity profileId mismatches approved profile";
   }
   const expectedProfileHash =
     matchedProfile.profileHash !== undefined
@@ -368,10 +369,20 @@ function validateProducerProvenance(
     return { ok: false, reason: "producer runtime identity is not in the approved runtime set" };
   }
 
+  const receiptExec = asObject(producerReceipt.executionIdentity);
+  if (!receiptExec) {
+    return { ok: false, reason: "producer receipt missing executionIdentity" };
+  }
+  const receiptProfileId = nonEmptyText(receiptExec.profileId);
+  if (!receiptProfileId) {
+    return { ok: false, reason: "producer receipt executionIdentity profileId mismatches approved profile" };
+  }
+  const expectedPlatform = normalizePlatformId(producerExecutionIdentity.platform);
   const matchedProfile = approvedProfiles.find((profile) => {
     if (
+      profile.profileId !== receiptProfileId ||
       profile.profilePolicyHash !== producerExecutionIdentity.profilePolicyHash ||
-      profile.platform !== producerExecutionIdentity.platform
+      normalizePlatformId(profile.platform) !== expectedPlatform
     ) {
       return false;
     }
@@ -388,7 +399,7 @@ function validateProducerProvenance(
     return { ok: false, reason: "producer execution profile is not in the approved profile set" };
   }
 
-  const receiptIdentityErr = validateReceiptIdentities(params, matchedProfile);
+  const receiptIdentityErr = validateReceiptIdentities(params, receiptExec, matchedProfile);
   if (receiptIdentityErr) return { ok: false, reason: receiptIdentityErr };
 
   if (consumerRuntimeIdentity) {

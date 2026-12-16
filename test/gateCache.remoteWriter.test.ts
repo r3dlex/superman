@@ -2,8 +2,13 @@ import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
 import { createRemoteCacheReader } from "../src/cache/remoteTransport.ts";
 import { type PublishRemoteCacheParams, publishRemoteCacheEntry } from "../src/cache/remoteWriter.ts";
+import { buildDefaultExecutionIdentity } from "../src/cache/stageInputs.ts";
 import type { GateCacheEntry } from "../src/cache/types.ts";
+import { applyProfileIdentity, loadExecutionProfiles } from "../src/gates/executionProfiles.ts";
+import { buildExecutionIdentity } from "../src/gates/stageQuality.ts";
 import { createReceipt } from "../src/receipt.ts";
+import { cleanAffectedEnv } from "./support/affectedEnv.ts";
+import { nodeHost } from "./support/execHost.ts";
 import { healthyLedger, makeEd25519Keys, sha } from "./support/gateCacheFixtures.ts";
 
 function makeMainEntry(overrides: Partial<GateCacheEntry> = {}): GateCacheEntry {
@@ -654,18 +659,117 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
     expect(outcome.ok).toBe(true);
   });
 
-  test("publishes when producer receipt executionIdentity omits optional repository", async () => {
+  test("publishes macOS arm64 receipt using buildExecutionIdentity, applyProfileIdentity, and darwin-arm64 buildDefaultExecutionIdentity", async () => {
+    const keys = makeEd25519Keys();
+    const base = makeValidPublishParams(keys);
+    const profiles = loadExecutionProfiles(process.cwd());
+    const macEnv = {
+      GITHUB_ACTIONS: "true",
+      GITHUB_RUN_ID: "900",
+      GITHUB_RUN_ATTEMPT: "1",
+      GITHUB_REPOSITORY: "r3dlex/superman",
+      GITHUB_EVENT_NAME: "push",
+      GITHUB_REF: "refs/heads/main",
+      SUPERMAN_JOB: "bootstrap (macos-15)",
+      RUNNER_NAME: "r3dlex-mbp-arm64-1",
+    };
+    const receiptExec = buildExecutionIdentity("ci", "a".repeat(40), "macos-arm64", macEnv);
+    applyProfileIdentity(receiptExec, profiles, macEnv);
+    receiptExec.platform = "macos-arm64";
+    receiptExec.os = "macos";
+    receiptExec.arch = "arm64";
+
+    const producerExec = buildDefaultExecutionIdentity({
+      root: process.cwd(),
+      scanRoot: process.cwd(),
+      stage: "ci",
+      baseSha: "9".repeat(40),
+      evaluatedSha: "a".repeat(40),
+      branch: "main",
+      baseBranch: "main",
+      safetyLedger: healthyLedger(),
+      policyTools: {},
+      policyInputs: [],
+      candidateFiles: [],
+      env: macEnv,
+      now: () => new Date("2026-12-16T12:00:00.000Z"),
+      gitTarget: { host: nodeHost(), env: cleanAffectedEnv() },
+      gateCache: {
+        executionIdentity: {
+          os: "darwin",
+          arch: "arm64",
+          provider: "self-hosted",
+          runnerSoftware: "actions-runner-2.334.0",
+          hostCharacteristics: { kernel: "24.3.0", cpu: "Apple M3", virtualization: "none" },
+        },
+      },
+    });
+    expect(producerExec.platform).toBe("darwin-arm64");
+    expect(receiptExec.platform).toBe("macos-arm64");
+
+    const mbpProfile = profiles.find((profile) => profile.id === "darwin-arm64-mbp");
+    expect(mbpProfile).toBeDefined();
+    if (!mbpProfile) return;
+
+    const outcome = await publishRemoteCacheEntry({
+      ...base,
+      entry: makeMainEntry({ producerRunId: "900" }),
+      expectedRun: { ...base.expectedRun, runId: "900" },
+      producerExecutionIdentity: producerExec,
+      producerReceipt: {
+        ...base.producerReceipt,
+        executionIdentity: receiptExec,
+      },
+      approvedProfiles: [
+        {
+          profileId: mbpProfile.id,
+          profilePolicyHash: producerExec.profilePolicyHash,
+          profileHash: mbpProfile.profileHash,
+          platform: mbpProfile.platform,
+          environmentKind: mbpProfile.environmentKind,
+        },
+      ],
+    });
+    expect(outcome.ok).toBe(true);
+  });
+
+  test("selects the matching approved profile by profileId when multiple profiles share the same platform", async () => {
     const keys = makeEd25519Keys();
     const base = makeValidPublishParams(keys);
     const outcome = await publishRemoteCacheEntry({
       ...base,
+      producerExecutionIdentity: {
+        ...base.producerExecutionIdentity,
+        os: "darwin",
+        arch: "arm64",
+        platform: "darwin-arm64",
+        hostCharacteristics: { kernel: "24.3.0", cpu: "Apple M2", virtualization: "none" },
+      },
       producerReceipt: {
         ...base.producerReceipt,
         executionIdentity: {
           ...(base.producerReceipt.executionIdentity as Record<string, unknown>),
-          repository: undefined,
+          platform: "macos-arm64",
+          profileId: "darwin-arm64-mini",
+          profileHash: "2".repeat(64),
         },
       },
+      approvedProfiles: [
+        {
+          profileId: "darwin-arm64-mbp",
+          profilePolicyHash: sha("b"),
+          profileHash: "1".repeat(64),
+          platform: "macos-arm64",
+          environmentKind: "existing-native",
+        },
+        {
+          profileId: "darwin-arm64-mini",
+          profilePolicyHash: sha("b"),
+          profileHash: "2".repeat(64),
+          platform: "macos-arm64",
+          environmentKind: "existing-native",
+        },
+      ],
     });
     expect(outcome.ok).toBe(true);
   });
@@ -985,6 +1089,32 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
       substr: "executionIdentity mismatches",
     },
     {
+      label: "missing receipt exec platform",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          executionIdentity: {
+            ...(base.producerReceipt.executionIdentity as Record<string, unknown>),
+            platform: undefined,
+          },
+        },
+      }),
+      substr: "executionIdentity mismatches",
+    },
+    {
+      label: "missing receipt exec repository",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          executionIdentity: {
+            ...(base.producerReceipt.executionIdentity as Record<string, unknown>),
+            repository: undefined,
+          },
+        },
+      }),
+      substr: "repository mismatches",
+    },
+    {
       label: "receipt exec repository mismatch",
       patch: (base) => ({
         producerReceipt: {
@@ -1021,10 +1151,10 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
           },
         },
       }),
-      substr: "profileId mismatches",
+      substr: "approved profile set",
     },
     {
-      label: "missing receipt exec profileHash",
+      label: "absent policy receipt profileHash",
       patch: (base) => ({
         producerReceipt: {
           ...base.producerReceipt,
@@ -1104,7 +1234,7 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
       substr: "imageDigest mismatches",
     },
     {
-      label: "mismatched imageDigest on image",
+      label: "mismatched imageDigest on image profile",
       patch: (base) => ({
         producerExecutionIdentity: {
           ...base.producerExecutionIdentity,
@@ -1158,7 +1288,7 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
       substr: "profileHash mismatches",
     },
     {
-      label: "receipt profileHash leading char",
+      label: "extra leading character in profileHash",
       patch: (base) => ({
         producerReceipt: {
           ...base.producerReceipt,
@@ -1171,7 +1301,7 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
       substr: "profileHash mismatches",
     },
     {
-      label: "receipt profileHash trailing char",
+      label: "extra trailing character in profileHash",
       patch: (base) => ({
         producerReceipt: {
           ...base.producerReceipt,
@@ -1203,7 +1333,7 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
       substr: "profileHash mismatches",
     },
     {
-      label: "missing receipt profileHash",
+      label: "absent explicit receipt profileHash",
       patch: (base) => ({
         approvedProfiles: base.approvedProfiles.map(
           (profile: PublishRemoteCacheParams["approvedProfiles"][number]) => ({
@@ -1496,6 +1626,19 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
           ...base.producerReceipt,
           results: [
             { gate: "G1", status: "fail" },
+            { gate: "G3", target: "repo:knip", status: "pass" },
+          ],
+        },
+      }),
+      substr: "lacks fresh passing result",
+    },
+    {
+      label: "contradicting deferred result on pass",
+      patch: (base) => ({
+        producerReceipt: {
+          ...base.producerReceipt,
+          results: [
+            { gate: "G6", status: "deferred", reason: "slow lane" },
             { gate: "G3", target: "repo:knip", status: "pass" },
           ],
         },
@@ -1952,7 +2095,7 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
       patch: () => ({
         approvedProfiles: [
           {
-            profileId: "linux-x64-img",
+            profileId: "linux-x64-ci",
             profilePolicyHash: sha("b"),
             platform: "linux-x64",
             environmentKind: "existing-image",
@@ -1966,7 +2109,7 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
       patch: () => ({
         approvedProfiles: [
           {
-            profileId: "linux-x64-img",
+            profileId: "linux-x64-ci",
             profilePolicyHash: sha("b"),
             platform: "linux-x64",
             environmentKind: "existing-image",
@@ -1982,7 +2125,7 @@ describe("Dedicated verified main and nightly remote cache writer", () => {
         producerExecutionIdentity: { ...base.producerExecutionIdentity, imageIdentity: { digest: sha("8") } },
         approvedProfiles: [
           {
-            profileId: "linux-x64-img",
+            profileId: "linux-x64-ci",
             profilePolicyHash: sha("b"),
             platform: "linux-x64",
             environmentKind: "existing-image",
