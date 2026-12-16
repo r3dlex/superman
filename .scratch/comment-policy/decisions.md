@@ -1,6 +1,6 @@
 # Comment-policy decisions — to-spec input
 
-**Date:** 2026-12-12, with the `to-tickets` round on 2026-12-13, a round on 2026-12-14 and a correction on 2026-12-15. **Source:** André's request that superman's code carry "as little comments as possible moving forward", then `grill-with-docs` (`grilling` + `domain-modeling`) rounds answered in popups.
+**Date:** 2026-12-12, with the `to-tickets` round on 2026-12-13, three rounds on 2026-12-14 and a correction on 2026-12-15. **Source:** André's request that superman's code carry "as little comments as possible moving forward", then `grill-with-docs` (`grilling` + `domain-modeling`) rounds answered in popups.
 **Status:** decisions, not implementation. `spec.md` and the tickets carry them; this record keeps the questions and the answers as André chose them.
 
 ## The request
@@ -134,9 +134,135 @@ Ticket 14 was written by following `to-tickets` from its installed file (C20). I
 
 **A tracker correction that is no decision.** Ticket 07 named `spec/comment-policy-biome-pin` as its blocker. That branch's PR #85 was closed unmerged on 2026-12-14 as obsolete, because PR #91 from `spec/tool-pins-2026-12` had already put Biome 2.6.11 on `main`. A blocker that names a branch is satisfied only by a merged PR from that branch, so ticket 07 could never start. Its blocker now names `spec/tool-pins-2026-12` and its status is `ready-for-agent`, so ticket 07 is available to an agent when this correction merges.
 
+## Round 8 (burn-down, 2026-12-14)
+
+André's two messages, verbatim:
+
+> Ensure you are working on removing most comments, as recently specified. This should prevent issues caused by agents leaving comments as workarounds or test facilitators.
+>
+> Please review this and confirm you are focusing on comment removal overall. Arcade and the biome will now enforce this to ensure you are addressing the correct task.
+
+> Ensure Opus 55 continues as the super agent, handling all heavy lifting. Your role should be limited to planning and coordination. Keep the heavy lifting on Opus 55 at an extra‑high level.
+
+"Arcade" in the first message is read as Archgate, and "the biome" as Biome. The second concerns how the session runs its agents; no decision in this record rests on it.
+
+Facts put to him, measured on `main` at `eef1ea1e`:
+
+- `.superman/comment-baselines.json` records 5,350 prose comments in 277 files: test suites 2,395 in 90 files; `.superman/deno-bootstrap/` 1,720 in 38; the top level of `src/` 259 in 38; `src/gates/` 211 in 24; `.scratch/` 162 in 14; `src/affected/` 145 in 21; `.superman/ci/` 127 in 8; `.archgate/` 113 in 8; `.github/` 63 in 1; `src/release/` 58 in 15; `src/mergeReady/` 45 in 8; `src/templates/` 27 in 9; `src/commands/` 12 in 1; `test/fixtures/` 7 in 1; `src/hooks/` 6 in 1.
+- `.superman/ci/mutation-dispositions.json` holds 88 dispositions: `src/gates/` 49, `src/git.ts` 15, `src/diff.ts` 11, `src/commands/` 8, `src/forge.ts` 4, `src/glob.ts` 1.
+- G13 is built but not armed in this repository. Until it is, SUP-011 lets a file's count fall below its baseline, reported as information, and the baseline itself falls only in a spec-kind PR.
+
+C30's question said that `src/` holds 763 prose comments in 127 files. The baseline file lists 117 files under `src/`, which is what the counts above add up to. `main` moved to `a2ec162d` the same day (PR #108, ticket 11), which changes neither file nor any file a disposition binds.
+
+The two questions and every option, verbatim, with the option he selected marked:
+
+C30. "Comment removal, round 1 is `src/` per the spec's order: 763 prose comments in 127 files (`test/` with 2,402 and the protected paths with 303 follow; the Deno twin's 1,720 stay recorded). The spec wants each area's glossary terms and ADRs merged before its comments go. How should round 1 be cut?"
+
+- "Tracer slice, then the rest (Recommended)": "One small slice goes end to end first and proves the process. Then one harvest PR covers the rest of src/ and five removal tickets run in parallel. Fewest PRs for you to see, and process faults surface on 109 comments, not 763." (selected)
+- "One harvest PR per slice": "Six harvest PRs and six tickets. Each PR is small to review, and each slice finishes on its own, but it is twice as many spec-kind PRs."
+- "All of src/ at once": "One harvest PR for all 763 comments, then six removal tickets in parallel. No tracer: a fault in the process shows up in every ticket at the same time."
+
+C31. "G13 is built but not yet armed in this repository. Until it is, the Archgate rule SUP-011 lets a file's count fall below its baseline (reported as info), and the baseline itself falls only in a spec-kind PR. When is G13 armed here?"
+
+- "In parallel (Recommended)": "Removal starts now under SUP-011. The arming PR is prepared alongside: it declares G13 here, records the counts as they then are, and removes the count rule (your decision C26). Tickets merged after it lower their baselines themselves." (selected)
+- "Arm first": "No removal ticket starts until G13 runs here. Every removal PR then lowers its own baselines from the first one on, but removal waits for a protected-config PR."
+- "After round 1": "src/ is burned down under SUP-011 alone, with one spec-kind PR lowering its baselines at the end. G13 is armed afterwards."
+
+| # | Question | André's answer | Effect |
+|---|---|---|---|
+| C30 | How is round 1 of the burn-down, `src/`, cut? | "Tracer slice, then the rest (Recommended)", with the preview below | One small slice goes end to end first. Then one harvest PR covers the rest of `src/`, and five removal tickets run in parallel |
+| C31 | When is G13 armed in this repository? | "In parallel (Recommended)" | Removal starts under SUP-011. The arming PR is prepared alongside: it declares G13 here, records the counts as they then are, and removes the count rule (C26). Tickets merged after it lower their baselines themselves |
+
+The preview André selected with C30, verbatim:
+
+```
+Slice 1 (tracer)   src/mergeReady, src/release, src/hooks
+                   109 comments, 24 files, no mutation dispositions
+  harvest PR  -> glossary terms, why ADRs, workaround ADRs
+  ticket 15   -> comments removed, names and tests carry the meaning
+
+Then one harvest PR for the rest of src/, and:
+  ticket 16   src/affected                 145 comments, 21 files
+  ticket 17   src/templates + src top level
+              without git/diff/forge/glob  ~250 comments
+  ticket 18   src/git.ts, diff.ts, forge.ts, glob.ts
+              reopens 31 mutation dispositions
+  ticket 19   src/gates, first half
+  ticket 20   src/gates, second half + src/commands
+              tickets 19 and 20 reopen 57 dispositions
+
+After 18 to 20: spec-kind PRs refresh the reopened dispositions.
+Later rounds: test/, then .archgate, .superman/ci, workflows.
+```
+
+Tickets 15 to 20 were written by following `to-tickets` from its installed file (C20); its quiz step is C30. Their Kind is `refactor`, as *Per area* in the spec already names burn-down tickets.
+
+**What the spec and the tickets add to the selected options, and where they differ from the preview.** The selected texts name no branch and no ticket number, and they do not say what a ticket merged before the arming PR does with its baselines. The spec adds both. The tracer slice is `src/mergeReady/`, `src/release/` and `src/hooks/`: its harvest PR `spec/comment-policy-burn-src-1`, then ticket 15. The harvest PR for the rest of `src/` is `spec/comment-policy-burn-src-2`, which follows ticket 15, and tickets 16 to 20 are each blocked by ticket 15 and that PR. A ticket PR whose base does not declare G13 leaves the baseline file unchanged, and a spec-kind baseline PR lowers its baselines afterwards, unless the arming PR merges before that baseline PR, because the arming PR records the counts as they then are (spec *Arming in parallel*). The preview's "After 18 to 20" is "after tickets 17, 18 and 20" in the spec, because a disposition binds a file of ticket 17 and none binds a file of ticket 19. Measured at `a2ec162d`:
+
+- Ticket 17 holds 256 prose comments in 43 files; the preview said about 250. It lists one disposition, which the preview did not show: a disposition of `src/commands/init.ts` also binds the bytes of `src/canonicalJson.ts`, `src/receipt.ts`, `src/templates/config.ts`, `src/templates/lock.ts` and `src/templates/runtime.ts`.
+- Ticket 18 lists 33 dispositions, not 31: two dispositions of `src/gates/protectedFields.ts` also bind the bytes of `src/git.ts`.
+- The preview left the split of `src/gates/` to the tickets. The agent split it by count and by topic: 107 prose comments in nine mutation and quality files for ticket 19, 104 in fifteen gate runner, policy and replay files for ticket 20. Every disposition of `src/gates/` belongs to a file of ticket 20, so ticket 20 lists all 57 of the preview's figure, and ticket 19 lists none and needs no refresh.
+- 65 of the 88 dispositions were already reopened: every one of `src/gates/`, `src/commands/` and `src/forge.ts`, and four of `src/git.ts` through the bytes of `.superman/ci/bootstrap.json`. Only ticket 18 reopens dispositions that still match their bytes, 23 of them.
+- A PR that changes the dispositions file may leave no disposition with a stale assumption (`src/gates/gateRunner.ts:600`, `src/gates/inventories.ts:453`), so each refresh rebinds every disposition then reopened, not only one ticket's; Round 9 decides when (C34). That allowance covers stale hashes only: a disposition whose file or assumption path is missing fails G4 on every spec-kind PR (`src/gates/inventories.ts:450`, `:489`), so a burn-down ticket renames and deletes no file that a disposition names (found on 2026-12-14 by a code review of this branch in the session that wrote it; that review is not in the repository).
+- The tickets measure each removal against a harvest record, `.scratch/comment-policy/harvest/src-1.md` and `src-2.md`, that the harvest PR writes. The record is the agent's addition (spec *Choices for review*).
+- G4 does not enforce that, while G13 is not armed, the baseline falls only in a spec-kind PR: as built by ticket 04, it judges a ticket PR's change to the baseline file by its ratchet rules whether or not G13 is declared, so it admits a lowered baseline (`src/gates/pathPolicy.ts`, `src/gates/commentBaselines.ts`; found on 2026-12-14 by a code review of this branch in the session that wrote it; that review is not in the repository). ADR 0004's 2026-12-13 amendment and v0 spec §5.3 ("where G13 runs") set the rule, and review holds it. This was not put to André.
+
+## Round 9 (2026-12-14, arming G13, the refresh and tests in burn-down tickets)
+
+Two dialogs on 2026-12-14. The first asked three questions about arming G13 and the disposition refresh (C32 to C34). A later one asked whether a burn-down ticket may add a test (C35). Each question and every option, verbatim, with the option he selected marked:
+
+C32. "Arming G13 here (branch spec/comment-policy-g13-arm, built and passing locally) needs an entry for every language the repository holds. Since PR #108 the repository holds one C# file, src/gates/csharp-comment-source/Program.cs (34 lines, the C# comment source itself). What should G13 do with C# here?"
+
+- "Declare n/a (Recommended)": "superman.config.json says C# is n/a with the reason that no CI leg provisions the .NET SDK. G13 does not scan Program.cs; review covers it. The Archgate rule never scanned C# either, so nothing is lost. This is what the branch holds now." (selected)
+- "Provision .NET in CI": "A separate spec-kind PR adds the .NET SDK pin to every CI leg first. G13 then scans Program.cs with the C# comment source. Arming waits for that PR; each CI run gets slower by the SDK setup."
+- "Move the file out of scope": "The baseline file's exclude list names src/gates/csharp-comment-source/. No C# declaration is needed. A later C# file elsewhere would fail G13 until C# is declared."
+
+C33. "With G13 armed, CI runs it and a failing G13 fails the required check. But superman merge-ready does not insist that a G13 result is present in the CI receipt: it treats G13 as optional, because the stage lists in .superman/ci/bootstrap.json stop at G11 and the Deno twin refuses any other gate id. Should merge-ready require G13?"
+
+- "Follow-up ticket (Recommended)": "Arming merges as built. One new ticket plus its spec-kind PR let the stage lists and the Deno twin name G13, so that merge-ready refuses a PR whose receipt lacks a G13 result. Until it lands, the required CI check is the only thing that enforces G13 at merge." (selected)
+- "Require it before arming": "The ticket and its spec-kind PR come first, and arming waits for them. No window in which G13 is armed but optional for merge-ready; comment removal still starts under the Archgate rule."
+- "Leave it optional": "No ticket. The required CI check already fails when G13 fails, and merge-ready keeps checking G1 to G11 only."
+
+C34. "Burn-down tickets 17, 18 and 20 remove comments from files whose bytes 88 mutation dispositions are bound to, so those dispositions go stale and need a refresh in a spec-kind PR (65 of the 88 are already stale today from earlier changes). A PR that touches the dispositions file must re-bind every stale one. When should the refresh happen?"
+
+- "Once, after all three (Recommended)": "One spec-kind PR refreshes all 88 after tickets 17, 18 and 20 have merged. One G6 measurement instead of three. Until then G6 re-judges any of those mutants a PR happens to touch." (selected)
+- "After each ticket": "Three spec-kind PRs, one after each of tickets 17, 18 and 20. Dispositions are never stale for long, at the cost of three G6 measurements, each re-binding all stale entries."
+- "Now, then once more": "One spec-kind PR refreshes the 65 that are already stale before any ticket starts, and a second one follows after the three tickets."
+
+C35. "The harvest for the tracer slice found comments whose meaning no existing test states: 3 rows (7 comments) need a new test, and one rename needs a fourth. The removal tickets are Kind: refactor. WORKFLOW.md says a refactor \"adds no assertion\"; the v0 spec says refactor tickets \"need no new assertion\"; G9 as built accepts a new test in a refactor PR. May a burn-down ticket add a test for behavior the code already has?"
+
+- "Yes, shown red once (Recommended)": "A burn-down ticket may add a test of behavior the code already has. The test is shown red once against a deliberately broken line and green on the real code, and the PR records both runs. WORKFLOW.md is amended to the v0 spec's wording in the tickets PR. No reason is lost and no comment has to stay." (selected)
+- "Those comments stay": "A comment whose meaning needs a new test stays recorded until a behavior ticket touches that code. The removal ticket removes the rest: in the tracer slice 102 of 109, with 7 left in the baseline file. WORKFLOW.md stays as it is."
+- "Yes, no red step": "A burn-down ticket may add such a test without showing it red. Simplest, but a test that can never fail would pass review unnoticed, and the TDD rule in WORKFLOW.md gets an exception."
+
+Facts put to him, and their sources as the dialogs gave them:
+
+- The C# file and its size: `src/gates/csharp-comment-source/Program.cs` on `origin/main` `a2ec162d` (PR #108).
+- "merge-ready treats G13 as optional", "the stage lists stop at G11" and "the Deno twin refuses any other gate id": the arming agent's report, which no reviewer had confirmed when the question was asked. This PR found each in the code at `a2ec162d`: `src/mergeReady/qualityAccounting.ts`, `.superman/ci/bootstrap.json` and `.superman/deno-bootstrap/direct-gates.ts`.
+- "88 dispositions" and "65 already stale": the tickets agent's report, which no reviewer had confirmed when the question was asked. Both reviews of head `29183a0e` recomputed them on 2026-12-14: 65 stale and 23 valid.
+- For C35: the 3 rows and 7 prose comments, from the harvest record `.scratch/comment-policy/harvest/src-1.md` at `f109290a`; the fourth test, from the harvest's spec review (row A2); `WORKFLOW.md`'s "a refactor adds no assertion" and the v0 spec's "Refactor tickets need no new assertion" (`.scratch/superman-v0/spec.md`), read on `origin/main` `a2ec162d`; "G9 as built accepts a new test in a refactor PR", from the tickets' standards review, which the lead had not re-verified. This PR read it: G9's refactor replay runs the configured test command at each commit and nothing else (`src/gates/replay.ts`).
+
+| # | Question | André's answer | Effect |
+|---|---|---|---|
+| C32 | What should G13 do with C# here? | "Declare n/a (Recommended)" | `superman.config.json` says C# is `n/a` with the reason that no CI leg provisions the .NET SDK. G13 does not scan `Program.cs`; review covers it |
+| C33 | Should `merge-ready` require G13? | "Follow-up ticket (Recommended)" | Arming merges as built. One new ticket plus its spec-kind PR let the stage lists and the Deno twin name G13, so that `merge-ready` refuses a PR whose receipt lacks a G13 result. Until it lands, the required CI check is the only thing that enforces G13 at merge |
+| C34 | When does the disposition refresh happen? | "Once, after all three (Recommended)" | One spec-kind PR refreshes all 88 after tickets 17, 18 and 20 have merged. Until then G6 re-judges any of those mutants a PR happens to touch |
+| C35 | May a burn-down ticket add a test for behavior the code already has? | "Yes, shown red once (Recommended)" | A burn-down ticket may add a test of behavior the code already has. The test is shown red once against a deliberately broken line and green on the real code, and the PR records both runs. `WORKFLOW.md` is amended to the v0 spec's wording in the tickets PR |
+
+**What this PR adds to the selected options, and where it differs.**
+
+- C32 is already in `spec/comment-policy-g13-arm`'s declaration, as its agent reported on 2026-12-14; the spec records it under *This repository under G13*.
+- Ticket 21 was written by following `to-tickets` from its installed file (C20). Its quiz was C33's dialog, and its breakdown is the option selected: one ticket, blocked by `spec/comment-policy-g13-arm` and by its spec-kind PR, named `spec/comment-policy-g13-required`. Verifying the facts before writing its criteria found that the change the option describes lies in two protected paths, the stage lists in `.superman/ci/bootstrap.json` and the twin in `.superman/deno-bootstrap/`, and that the code a stage list naming G13 needs is in place at `a2ec162d`. The stage-list validators accept ids up to G13 (`src/gates/qualityPolicy.ts`, `src/gates/inventories.ts`), the stage runner runs a listed G13 and adds no second result (`src/gates/stageQuality.ts`), and `merge-ready` requires a result for every gate the `ci` list names (`src/mergeReady/qualityAccounting.ts`). Ticket 21's criteria therefore hold on its base once its spec-kind PR has merged, and G9's behavior replay, which needs a test that fails on the base, finds none. Whether ticket 21 stays a ticket, or its spec-kind PR carries the whole change, was put to André on 2026-12-14 and is open (*Open*); the ticket says so and stays `blocked`.
+- C34's option says that the refresh covers all 88. The refresh is `spec/comment-policy-burn-src-dispositions`, and it rebinds every disposition then stale, as a PR that changes the dispositions file must (Round 8).
+- C35 is written into the six tickets as a criterion, into the spec under *Burn-down*, *Tests*, and into `WORKFLOW.md` beside its TDD rule and in its refactor rule, the two `WORKFLOW.md` sentences each with a dated marker. Each place says that the PR's description records both runs and that the broken line is never committed, which the option does not say: a broken line committed on the branch would fail G9's refactor replay, which runs the suite at every commit. This PR is the tickets PR the option names.
+- Ticket 22 is the agent's (spec *Choices for review*): André approved no ticket for the tests and the fixture that name the retired count rule.
+- Ticket 23 is the agent's (spec *Choices for review*). The arming PR's spec review found on 2026-12-14 that G13 reads regular files only, so a tracked symlink at a path it would scan passes unread, where the retired count rule read the file. Following the pattern of C33, arming merges as built with the limit recorded in the spec, and ticket 23, blocked by `spec/comment-policy-g13-arm` because the limit exists here only once arming retires the count rule, makes G13 fail such a symlink. André approved no ticket for it.
+- The `GLOSSARY.md` entries **Burn-down ticket**, **Harvest PR** and **Harvest record** are the agent's: the tickets and the spec use each as a term with rules of its own (spec *Per area*), and the glossary lacked them. André approved no entry.
+
 ## Open
 
 - The choices the spec makes that are the agent's and not André's, listed under *Choices for review* in the spec's Further Notes, the wording and position of the `AGENTS.md` line (C11) among them.
+- Whether ticket 21 stays a ticket, put to André on 2026-12-14 and not yet answered (Round 9). Once its spec-kind PR, `spec/comment-policy-g13-required`, holds every change C33 names, the code needs none, so the ticket has no red on its base. The v0 spec says that G13 runs "with its own outcome in every receipt whenever protected `superman.config.json` declares it" (`.scratch/superman-v0/spec.md`, *Prose comments*). The arming PR's spec review proposed another way: a `src/` change that makes `merge-ready` require a G13 result whenever the evaluated `superman.config.json` declares G13, which would give ticket 21 a red on its base. The PR that carries his answer, `spec/comment-policy-g13-required`, rewrites or removes ticket 21.
 
 ## Spec-kind amendment: Rust comment source (2026-12-14)
 
