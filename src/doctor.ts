@@ -5,6 +5,7 @@
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseElixirVersion, supportsXrefJson } from "./affected/elixir.ts";
+import { inspectRemoteCacheDoctor } from "./cache/remoteDoctor.ts";
 import { inspectCodegraphDoctor } from "./codegraphProbe.ts";
 import { loadConfigOrFail } from "./config.ts";
 import { type ExecHost, exec } from "./exec.ts";
@@ -465,6 +466,27 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
       tools.codegraph = codegraph.version as string;
       pass("codegraph");
     }
+  }
+
+  const remoteCache = inspectRemoteCacheDoctor(typed.affected?.cache?.remote, env);
+  tools.remoteCache = remoteCache.mode;
+  if (remoteCache.mode === "read-only" || remoteCache.mode === "read-write") {
+    diagnostics.push(`doctor: remote cache tier: ${remoteCache.mode}`);
+    results.push({
+      gate: "remote-cache",
+      status: "pass",
+      reason: `remote cache tier: ${remoteCache.mode}`,
+      evidence: { mode: remoteCache.mode, detail: remoteCache.detail },
+    });
+  } else if (remoteCache.configured) {
+    unarmed("remote-cache", `remote cache tier: off (${remoteCache.detail})`);
+  } else {
+    results.push({
+      gate: "remote-cache",
+      status: "pass",
+      reason: "remote cache tier: off",
+      evidence: { mode: "off", detail: remoteCache.detail },
+    });
   }
 
   let receiptPath: string | undefined;
