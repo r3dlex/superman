@@ -1,6 +1,8 @@
 // `superman audit [--since <date>]` (spec §5.2; §9.2 condition 7). It reads the
 // merges into the base branch since a date from the forge and reports every one
 // that bypassed the approval rules. It is read-only.
+import { evaluateAuditSafetyState } from "./audit/incidents.ts";
+import type { AuditSafetyEvaluationInput, AuditSafetyEvaluationResult } from "./audit/types.ts";
 import { loadConfigOrFail, type SupermanConfig } from "./config.ts";
 import type { ExecHost } from "./exec.ts";
 import {
@@ -22,6 +24,7 @@ export type AuditOptions = {
   host?: ExecHost;
   env?: Record<string, string | undefined>;
   since: string;
+  safetyAudit?: AuditSafetyEvaluationInput;
 };
 
 /** Per-PR incident input supplied to ticket 23's attribution ledger (spec §5.7). */
@@ -46,6 +49,7 @@ export type AuditResult = {
   stdout: string;
   stderr: string;
   incidentInputs?: AuditIncidentInput[];
+  safetyReport?: AuditSafetyEvaluationResult;
 };
 
 type PullSummary = {
@@ -334,6 +338,23 @@ function summary(config: SupermanConfig, since: string, found: Findings): string
   return `audit: since ${since}, ${counted} judged, ${verdict}\n`;
 }
 
+function formatSafetySummary(report: AuditSafetyEvaluationResult): { stdout: string; stderr: string; failed: boolean } {
+  const rateText = report.selectionMissRate === null ? "n/a" : `${(report.selectionMissRate * 100).toFixed(1)}%`;
+  const stdoutLines = [
+    `audit: safety state=${report.payload.state} windowPrs=${report.windowPrCount} selectionMissRate=${rateText} misses=${report.selectionMisses.length} stalePasses=${report.staleCachedPasses.length} flakes=${report.flakes.length} lookupMisses=${report.lookupMisses.length} unresolved=${report.unresolved.length} unavailableSelfHosted=${report.unavailableSelfHostedAttempts.length}`,
+  ];
+  const stderrLines: string[] = [];
+  for (const miss of report.selectionMisses) stderrLines.push(`audit: selection-miss ${miss.reason}`);
+  for (const stale of report.staleCachedPasses) stderrLines.push(`audit: stale-cached-pass ${stale.reason}`);
+  for (const item of report.unresolved) stderrLines.push(`audit: unresolved ${item.reason}`);
+  const failed = !report.trusted || report.selectionMisses.length > 0 || report.staleCachedPasses.length > 0;
+  return {
+    stdout: `${stdoutLines.join("\n")}\n`,
+    stderr: stderrLines.length > 0 ? `${stderrLines.join("\n")}\n` : "",
+    failed,
+  };
+}
+
 export async function runAudit(options: AuditOptions): Promise<AuditResult> {
   const sinceMs = parseSince(options.since);
   if (sinceMs === undefined) {
@@ -350,10 +371,25 @@ export async function runAudit(options: AuditOptions): Promise<AuditResult> {
   };
   try {
     const found = await findings(loaded.config, context, sinceMs);
-    const stdout =
+    let stdout =
       found.records.map((record) => `audit: ${record}\n`).join("") + summary(loaded.config, options.since, found);
-    const stderr = found.violations.map((line) => `audit: ${line}\n`).join("");
-    return { code: found.violations.length ? 1 : 0, stdout, stderr, incidentInputs: found.incidentInputs };
+    let stderr = found.violations.map((line) => `audit: ${line}\n`).join("");
+    let failed = found.violations.length > 0;
+    let safetyReport: AuditSafetyEvaluationResult | undefined;
+    if (options.safetyAudit) {
+      safetyReport = await evaluateAuditSafetyState(options.safetyAudit);
+      const formatted = formatSafetySummary(safetyReport);
+      stdout += formatted.stdout;
+      stderr += formatted.stderr;
+      failed = failed || formatted.failed;
+    }
+    return {
+      code: failed ? 1 : 0,
+      stdout,
+      stderr,
+      incidentInputs: found.incidentInputs,
+      ...(safetyReport ? { safetyReport } : {}),
+    };
   } catch (error) {
     if (error instanceof ToolFailure) return { code: 2, stdout: "", stderr: `audit: ${error.message}\n` };
     throw error;

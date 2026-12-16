@@ -669,7 +669,10 @@ function criticalCaseRuns(scanRoot: string, model: AffectedReceiptBlock): { id: 
 
 function stageTestArgv(options: StageQualityOptions, stageCache: StageGateCacheContext): readonly string[] {
   const baseTestArgv = options.testArgv ?? ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"];
-  const forceNoCache = options.stage === "nightly" || stageCache.stageUncachedFullRequired;
+  const forceNoCache =
+    options.stage === "nightly" ||
+    stageCache.stageUncachedFullRequired ||
+    options.affectedModel?.execution.uncachedFullRequired === true;
   return forceNoCache && baseTestArgv.includes("vitest") && !baseTestArgv.includes("--no-cache")
     ? [...baseTestArgv, "--no-cache"]
     : baseTestArgv;

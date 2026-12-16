@@ -1,3 +1,5 @@
+import type { LatestTrustedAuditIdentity } from "./safetyLedgerEnvelope.ts";
+
 export type CacheTier = "local" | "actions" | "remote";
 
 export type CacheEligibleGate = "G2-typecheck" | "G2-test" | "G3" | "G5" | "G10";
@@ -178,4 +180,6 @@ export type GateCacheRuntimeOptions = {
   lockouts?: readonly StalePassLockoutRecord[];
   requireCompleteModel?: boolean;
   remoteReader?: RemoteCacheLookup;
+  latestTrustedAudit?: LatestTrustedAuditIdentity;
+  requireSignedLedger?: boolean;
 };

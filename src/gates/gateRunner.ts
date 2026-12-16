@@ -9,6 +9,7 @@ import { buildForceFullRecord } from "../affected/forceFull.ts";
 import { resolveGithubBranchRef } from "../affected/gitDiff.ts";
 import { computeAffectedForRepo } from "../affected/model.ts";
 import type { AffectedReceiptBlock, SafetyLedgerSummary } from "../affected/types.ts";
+import type { LatestTrustedAuditIdentity } from "../cache/safetyLedgerEnvelope.ts";
 import { isStageGateCacheActive, resolveRepoSafetyLedger } from "../cache/stageContext.ts";
 import type { GateCacheRuntimeOptions } from "../cache/types.ts";
 import { type SupermanConfig, typecheckArgvs } from "../config.ts";
@@ -60,6 +61,8 @@ export type GateRunnerOptions = {
   gateCache?: GateCacheRuntimeOptions;
   /** Not exposed by the CLI: the trusted safety state; the change model defaults it to on. */
   safetyLedger?: SafetyLedgerSummary;
+  latestTrustedAudit?: LatestTrustedAuditIdentity;
+  requireSignedLedger?: boolean;
 };
 export type GateRunnerOutcome = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
 
@@ -751,6 +754,27 @@ function hasDefaultSafetyLedgerPath(root: string): boolean {
   }
 }
 
+function resolveLedgerForStage(params: {
+  root: string;
+  config: SupermanConfig;
+  options: GateRunnerOptions;
+  activeProviders?: readonly string[];
+  env: Record<string, string | undefined>;
+  now: () => Date;
+}): SafetyLedgerSummary {
+  return resolveRepoSafetyLedger({
+    root: params.root,
+    repo: params.config.forge.repo,
+    baseBranch: params.config.forge.baseBranch,
+    affected: params.config.affected,
+    activeProviders: params.activeProviders,
+    latestTrustedAudit: params.options.latestTrustedAudit ?? params.options.gateCache?.latestTrustedAudit,
+    requireSignedLedger: params.options.requireSignedLedger ?? params.options.gateCache?.requireSignedLedger,
+    now: params.now,
+    env: params.env,
+  });
+}
+
 function resolveGateSafetyLedger(params: {
   root: string;
   config: SupermanConfig;
@@ -768,15 +792,13 @@ function resolveGateSafetyLedger(params: {
   });
   const ledgerPresent =
     Boolean(nonEmptyText(params.env.SUPERMAN_SAFETY_LEDGER)) || hasDefaultSafetyLedgerPath(params.root);
-  if (!cacheActive && !ledgerPresent) return undefined;
-  return resolveRepoSafetyLedger({
-    root: params.root,
-    repo: params.config.forge.repo,
-    affected: params.config.affected,
-    activeProviders: params.activeProviders,
-    now: params.now,
-    env: params.env,
-  });
+  const signedRequired = Boolean(
+    params.options.requireSignedLedger ||
+      params.options.latestTrustedAudit ||
+      nonEmptyText(params.config.affected?.cache?.remote.publicKey),
+  );
+  if (!cacheActive && !ledgerPresent && !signedRequired) return undefined;
+  return resolveLedgerForStage(params);
 }
 
 async function resolveStageAffected(
@@ -861,13 +883,13 @@ export async function runStageGate(options: GateRunnerOptions): Promise<GateRunn
     if (!affectedRes.ok) return { code: 2, stdout: "", stderr: line(label, ": ", affectedRes.error) };
     affectedModel = affectedRes.model;
     if (safetyLedger?.state === "on" && !options.safetyLedger && affectedModel?.providers.length) {
-      const rechecked = resolveRepoSafetyLedger({
+      const rechecked = resolveLedgerForStage({
         root,
-        repo: config.forge.repo,
-        affected: config.affected,
+        config,
+        options,
         activeProviders: affectedModel.providers.map((p) => p.id),
-        now,
         env,
+        now,
       });
       if (rechecked.state !== "on") {
         safetyLedger = rechecked;
