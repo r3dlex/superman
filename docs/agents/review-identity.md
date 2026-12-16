@@ -94,9 +94,28 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    Or he made it in a dialog whose question and selection the PR's decision
    record reproduces verbatim, as `agent-merge-decisions.md` does for AM1 to
    AM4. What a record lists as the agent's own, written or chosen by the agent
-   and not by André, counts as neither: a PR whose record carries such a list
-   waits for André's act on the PR. The decisions record lists the acts found on
-   2026-12-15; an act of the kind counts whether or not the list names it.
+   and not by André, counts as neither. **(2026-12-16, decisions AM6 to
+   AM10)** André's act on such a list is his selection in a dialog that shows
+   him the PR's list of the agent's own choices, or a review or a comment from
+   his account, read above. The agent identity records every answer of such a
+   dialog word for word in a comment on the PR; nothing is posted from André's
+   account. Find those comments among the agent identity's comments:
+
+   ```bash
+   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --paginate repos/r3dlex/superman/issues/<pr>/comments --jq '.[] | select(.user.login == "r3dlex-superman-bot[bot]") | .body'
+   ```
+
+   The act is recorded when one of them carries the question, every option
+   offered, his selection, the list of choices he was shown and the PR's head
+   commit at that moment (AM9); mentions `br4vesirrobin` (AM10); holds a
+   selection that accepts the whole list (AM7); and shows, as text, the list
+   that the PR's record carries as the agent's own on the current head (AM8).
+   That head may differ from the one in the comment: a new head needs a new
+   dialog only when the list changed. Any other answer leaves the PR waiting
+   for a new dialog on the changed list (AM7). A PR whose record lists none of
+   the agent's own choices needs no such act.
+   The decisions record lists the acts found on 2026-12-15; an act of the kind
+   counts whether or not the list names it.
 
 3. A finding of medium severity or above is closed in one of three ways: fixed
    on a new head; withdrawn by the axis that raised it, or by a fresh review of
