@@ -14,7 +14,7 @@ const SHELL_TRUE = /\bshell\s*:\s*true\b/u;
 // The Deno runtime graph plus the product `src/` tree (decision 60): the
 // product `src/` tree, the operational Deno root, and the Deno candidate
 // surface, plus the Deno configuration and import-map inputs. Archgate
-// 0.61.0's rule-file security scan blocks imports between rule files, so this
+// 0.63.0's rule-file security scan blocks imports between rule files, so this
 // vocabulary is repeated verbatim across SUP-001, SUP-002, SUP-003 and SUP-006.
 const SOURCE = /\.[cm]?[jt]sx?$/u;
 const DENO_SOURCE = /^(?:src\/|\.superman\/deno-bootstrap\/|\.scratch\/superman-v0\/)/u;
@@ -665,6 +665,17 @@ function scanIdentifierToken(state: ScanState, tok: TokenContext): void {
   tok.lastWord = word;
 }
 
+function resetInsideOpenDelimiter(tok: TokenContext): void {
+  tok.expectRegex = true;
+  tok.afterTypeOp = true;
+  tok.afterDot = false;
+  tok.atStatementStart = false;
+  tok.canStartDecl = false;
+  tok.pendingBlock = false;
+  tok.canPrecedeForOf = false;
+  tok.lastWord = "";
+}
+
 function scanParenToken(state: ScanState, tok: TokenContext, c: string): boolean {
   if (c === "(") {
     state.out += advanceChar(state);
@@ -677,14 +688,7 @@ function scanParenToken(state: ScanState, tok: TokenContext, c: string): boolean
       savedBraceDepth: tok.braceStack.length,
       savedBracketDepth: tok.bracketAngleDepths.length,
     });
-    tok.expectRegex = true;
-    tok.afterTypeOp = true;
-    tok.afterDot = false;
-    tok.atStatementStart = false;
-    tok.canStartDecl = false;
-    tok.pendingBlock = false;
-    tok.canPrecedeForOf = false;
-    tok.lastWord = "";
+    resetInsideOpenDelimiter(tok);
     return true;
   }
   if (c !== ")") return false;
@@ -710,14 +714,7 @@ function scanBracketToken(state: ScanState, tok: TokenContext, c: string): boole
     state.out += advanceChar(state);
     if (tok.typeDecl === "pending" || tok.typeDecl === "importPending") tok.typeDecl = "none";
     tok.bracketAngleDepths.push(tok.angleStack.length);
-    tok.expectRegex = true;
-    tok.afterTypeOp = true;
-    tok.afterDot = false;
-    tok.atStatementStart = false;
-    tok.canStartDecl = false;
-    tok.pendingBlock = false;
-    tok.canPrecedeForOf = false;
-    tok.lastWord = "";
+    resetInsideOpenDelimiter(tok);
     return true;
   }
   if (c !== "]") return false;
@@ -1098,23 +1095,30 @@ function reportMemberAndReflectSpawns(
   }
 }
 
+function forEachObjectPatternProperty(
+  ctx: RuleContext,
+  tree: EsTreeProgram,
+  visit: (prop: EsTreeNode, line: number) => void,
+): void {
+  for (const pattern of ctx.findAstNodes(tree, "ObjectPattern")) {
+    for (const prop of (pattern.properties as EsTreeNode[] | undefined) ?? []) {
+      if (prop.type === "Property") visit(prop, prop.loc?.start.line ?? pattern.loc?.start.line ?? 1);
+    }
+  }
+}
+
 function reportNestedObjectPatternSpawns(
   ctx: RuleContext,
   tree: EsTreeProgram,
   reportOnce: (line: number, api: string) => void,
 ): void {
   // Catch nested destructuring such as `{ Deno: { Command } } = globalThis`.
-  for (const pattern of ctx.findAstNodes(tree, "ObjectPattern")) {
-    for (const prop of (pattern.properties as EsTreeNode[] | undefined) ?? []) {
-      if (prop.type !== "Property" || !staticPropertyNames(prop).includes("Deno")) continue;
-      for (const hit of collectPatternSpawnApis(
-        prop.value as EsTreeNode | undefined,
-        prop.loc?.start.line ?? pattern.loc?.start.line ?? 1,
-      )) {
-        reportOnce(hit.line, hit.api);
-      }
+  forEachObjectPatternProperty(ctx, tree, (prop, line) => {
+    if (!staticPropertyNames(prop).includes("Deno")) return;
+    for (const hit of collectPatternSpawnApis(prop.value as EsTreeNode | undefined, line)) {
+      reportOnce(hit.line, hit.api);
     }
-  }
+  });
 }
 
 function reportDestructuredSpawns(
@@ -1187,17 +1191,9 @@ function reportRuntimePatternReferences(
   tree: EsTreeProgram,
   reportReference: (line: number, name: string) => void,
 ): void {
-  for (const pattern of ctx.findAstNodes(tree, "ObjectPattern")) {
-    for (const prop of (pattern.properties as EsTreeNode[] | undefined) ?? []) {
-      if (prop.type === "Property") {
-        reportForbiddenCandidates(
-          staticPropertyNames(prop),
-          prop.loc?.start.line ?? pattern.loc?.start.line ?? 1,
-          reportReference,
-        );
-      }
-    }
-  }
+  forEachObjectPatternProperty(ctx, tree, (prop, line) => {
+    reportForbiddenCandidates(staticPropertyNames(prop), line, reportReference);
+  });
 }
 
 function reportRuntimeReferences(
@@ -1314,7 +1310,8 @@ function isExecSeam(file: string): boolean {
 export default {
   rules: {
     "child-process-only-in-exec": {
-      description: "Only src/exec.ts may import node:child_process",
+      description:
+        "No product source outside src/exec.ts may import node:child_process (deno-exec-boundary also bans it inside src/exec.ts per ADR 0016)",
       async check(ctx) {
         for (const file of ctx.scopedFiles) {
           if (!PRODUCT_SOURCE.test(file)) continue;

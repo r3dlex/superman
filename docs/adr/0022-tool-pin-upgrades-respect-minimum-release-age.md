@@ -17,6 +17,5 @@ pnpm enforces `minimumReleaseAge` over the lockfile: an entry published less tha
 ## Consequences
 
 - A pin-upgrade PR whose chosen release is younger than 24 hours stays open until the cutoff, or selects the newest aged release instead.
-- [.scratch/knip-pin-rollback/spec.md#1](../../.scratch/knip-pin-rollback/spec.md) records the first application: knip 6.56.0 → 6.55.0 (published 2026-12-09), with the ratchet hash refreshed for the changed inputs.
-- When knip 6.56.0 ages past its window, a later pin PR may move it forward again.
-- The first application's rollback was withdrawn on 2026-12-14: knip 6.56.0 aged past the window and ticket 63 (#93) merged it, so no rollback remains and every pin file matches main.
+- [.scratch/knip-pin-rollback/spec.md#1](../../.scratch/knip-pin-rollback/spec.md) prepared a temporary rollback (`knip 6.56.0 → 6.55.0`, published 2026-12-09) after PR #91 (`2e829a53`) merged `knip 6.56.0` on `main`, then withdrew it on 2026-12-14 in PR #111 (`323ebe18`): `knip 6.56.0` aged past its 24-hour window at 15:26Z, allowing ticket 63 (PR #93, `aa6d1040`, updating `src/` templates and `test/` oracles to match PR #91's pins) to install and merge cleanly, so no rollback landed and every pin file stayed on `6.56.0`.
+- Enforced partially by `SUP-012` (`.archgate/adrs/SUP-012-no-release-age-exclude.md`), which bans `minimumReleaseAgeExclude` / `minimum-release-age-exclude` across `package.json`, `pnpm-workspace.yaml`, `pnpm-workspace.yml`, and `.npmrc`. The 24-hour release-age selection/hold rule itself is **not enforceable** statically offline (it depends on external registry publish timestamps and is enforced by pnpm's `minimumReleaseAge` check during install and Gate 1 review).

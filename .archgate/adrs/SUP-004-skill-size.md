@@ -39,7 +39,7 @@ Only `ship` (≤150 lines), `adr-rule` (≤80), optional `plan-critic` (≤60), 
 
 ## Compliance and Enforcement
 
-Rule `skill-budget` inventories all `skills/*/SKILL.md`, even during changed-file checks, and checks names, individual/total lines and the flag. **No-op until M10 (ticket 09):** absent skills produce no findings, not evidence that future skill contents passed. M7c tickets 29–30 add the two knowledge skills.
+Rule `skill-budget` inventories all `skills/*/SKILL.md` via `ctx.glob`, even during staged or narrowed file checks, and checks allowed names, individual/total line budgets and the `disable-model-invocation: true` flag. Active today (`ship` and `adr-rule` landed in M10 / ticket 09); M7c tickets 29–30 add `wiki-ingest` and `wiki-lint` within the same budgets.
 
 ## References
 
