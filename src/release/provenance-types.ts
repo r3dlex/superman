@@ -1,5 +1,3 @@
-// Shared TypeScript contracts for `superman.release-provenance/1` release
-// build, digest, source-measurement, Trivy scan, and native conformance records.
 import type { AssembledArchive, AssembledPlatformArchive } from "./assemble.ts";
 import type { CompiledBinaryRecord } from "./compile.ts";
 import type { ConformanceCheckOutcome, ConformanceReport } from "./conformance.ts";

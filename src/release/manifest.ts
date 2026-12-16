@@ -1,7 +1,3 @@
-// Strict loader and validator for the adopted release-assets manifest
-// (`.superman/release/manifest.json`), `.superman/ci/tool-assets.json`, and
-// runtime manifests (`.superman/deno-bootstrap/runtime-*.json`). Consumes
-// protected policy unchanged and fails closed rather than inventing defaults.
 import { resolve } from "node:path";
 import { assertToolAssetAllowed, validateToolAssets } from "../gates/toolAssets.ts";
 import { nonEmptyText } from "../json.ts";

@@ -1,5 +1,3 @@
-// Shared fail-closed validation, hashing, and safe regular-file JSON helpers
-// for release bundle assembly, compilation, conformance, and provenance.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

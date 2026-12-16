@@ -1,8 +1,3 @@
-// Strict compile driver for all three documented release targets
-// (darwin-arm64, linux-x64, linux-arm64). Verifies exact compiler and target
-// denort digests before spawning via src/exec.ts, neutralizes compile startup
-// controls with env -i, forbids compile-time downloads, and rejects embedded
-// dev packages or uncontrolled overrides.
 import { mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { type ExecHost, runOwned } from "../exec.ts";

@@ -1,5 +1,3 @@
-// Deterministic POSIX USTAR .tar.gz encoder and fail-closed decoder with zero
-// third-party runtime dependencies and bounded iteration (no while loops).
 import { gunzipSync, gzipSync } from "node:zlib";
 import { assertSafeRelPath, failPolicy } from "./common.ts";
 
@@ -7,7 +5,8 @@ const BLOCK_SIZE = 512;
 const DEFAULT_MAX_TAR_BYTES = 134_217_728;
 const MAX_NAME_BYTES = 100;
 const MAX_PREFIX_BYTES = 155;
-const BATCH_STEPS: readonly undefined[] = Array.from({ length: 512 });
+const HEADERS_PER_BATCH = 512;
+const HEADER_BATCH: readonly undefined[] = Array.from({ length: HEADERS_PER_BATCH });
 
 export type TarEntry = {
   path: string;
@@ -99,7 +98,6 @@ export function encodeTarGz(entries: readonly TarEntry[]): Buffer {
   }
   chunks.push(Buffer.alloc(BLOCK_SIZE * 2));
   const gz = Buffer.from(gzipSync(Buffer.concat(chunks), { level: 6 }));
-  // Deterministic RFC 1952 header: zero mtime (bytes 4..7) and set Unix OS byte (byte 9).
   gz[4] = 0;
   gz[5] = 0;
   gz[6] = 0;
@@ -133,8 +131,8 @@ function parseTarEntryType(typeByte: number, path: string): void {
 
 function decodeTarFrom(tar: Buffer, entries: TarEntry[], seenFolded: Set<string>): number {
   let offset = 0;
-  for (const _outer of BATCH_STEPS) {
-    for (const _inner of BATCH_STEPS) {
+  for (const _outer of HEADER_BATCH) {
+    for (const _inner of HEADER_BATCH) {
       const header = tar.subarray(offset, offset + BLOCK_SIZE);
       if (isZeroBlock(header)) return offset;
       const expectedSum = parseOctal(header, 148, 8, "checksum");

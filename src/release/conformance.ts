@@ -1,7 +1,3 @@
-// Shared public CLI and canonical on-disk asset conformance suite for both
-// extracted source releases (provisioned deno + env -i neutralization) and
-// extracted compiled platform binaries (no deno on PATH), invoked from an
-// unrelated temporary cwd.
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";

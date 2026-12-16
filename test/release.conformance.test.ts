@@ -2136,6 +2136,26 @@ test("inspectPlatformBinary rejects cross-host substitution and verifies macOS A
   expect(linuxNoReadelf.unknowns[0]).toContain("readelf");
 });
 
+test("a Linux host without readelf inspects the binary with llvm-readelf", async () => {
+  const policy = loadReleasePolicy(REPO_ROOT);
+  const llvmReadelfOutput = readFileSync(
+    join(REPO_ROOT, "test", "fixtures", "llvm-readelf-23.1.7-denort-2.9.9-linux-x64.txt"),
+    "utf8",
+  );
+  const inspection = await inspectPlatformBinary({
+    policy,
+    platform: "linux-x64",
+    binaryPath: "/tmp/superman",
+    hostPlatform: "linux-x64",
+    host: responderHost([
+      [(c: Call) => c.program === "readelf", { throwNotFound: true }],
+      [(c: Call) => c.program === "llvm-readelf", { status: 0, stdout: llvmReadelfOutput }],
+    ]).host,
+  });
+  expect(inspection.minimumOsVerified).toBe(true);
+  expect(inspection.unknowns).toEqual([]);
+});
+
 test("B-3 hardening: timeout-signal-cleanup invokes the extracted release route with descendant cleanup and binary noninteractive-permission-denial probes actual sys denial under DENO_NO_PROMPT=0", async () => {
   const policy = loadReleasePolicy(REPO_ROOT);
   const fakeBin = join(makeTempDir("superman-b3-bin-"), "superman");

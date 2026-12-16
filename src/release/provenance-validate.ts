@@ -1,9 +1,3 @@
-// Fail-closed validator for `superman.release-provenance/1` manifests consumed
-// by ticket 11 before release promotion. Verifies every top-level identity,
-// strict allowed-key sets, runtime manifest digests, source archive/conformance,
-// finite bounded source coverage and mutation metrics, exact-archive Trivy
-// scans, and every platform artifact's pins, compile flags, schema/overlay
-// parity, and native conformance.
 import { asObject, nonEmptyText } from "../json.ts";
 import { SCHEMA_NAMES } from "../schema.ts";
 import { isCommitSha } from "../skills-policy.ts";

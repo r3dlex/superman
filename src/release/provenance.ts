@@ -1,7 +1,3 @@
-// Data-only build, provenance, digest, and conformance manifest builder
-// (`superman.release-provenance/1`) for ticket 11 to consume. Grants no
-// upload/signing authority and blocks on any missing, skipped, failed, or
-// non-native platform leg, cross-binding mismatch, or missing source measurement.
 import { nonEmptyText } from "../json.ts";
 import { isCommitSha, sortedRecord } from "../skills-policy.ts";
 import type { AssembledArchive } from "./assemble.ts";

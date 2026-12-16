@@ -1,8 +1,3 @@
-// Token-aware static module import-graph auditor for release compilation.
-// Reuses the bounded TypeScript/JavaScript lexer in `src/gates/mutationScope.ts`
-// (full regex, comment, string, and nested template-literal tracking) so only
-// allowlisted `node:` built-ins and regular `.ts` files strictly inside
-// `<sourceRoot>/src/` (excluding `*.test.ts`) are reachable.
 import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { mapBrackets, type SourceToken, scanTokens } from "../gates/mutationScope.ts";
