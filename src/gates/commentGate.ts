@@ -227,25 +227,36 @@ function missingBaselineResult(baselinePath: string): PreCommitCommentResult {
   };
 }
 
+function parseBaselineOrError(
+  baselinePath: string,
+  rawText: string,
+): { ok: true; baseline: CommentBaseline } | { ok: false; reason: string } {
+  try {
+    return { ok: true, baseline: parseCommentBaseline(rawText) };
+  } catch (error) {
+    return { ok: false, reason: `G13: malformed comment baseline file ${baselinePath}: ${(error as Error).message}` };
+  }
+}
+
 function loadBaselineFromText(
   baselinePath: string,
   rawText: string | undefined,
 ): { ok: true; baseline: CommentBaseline } | { ok: false; result: PreCommitCommentResult } {
   if (rawText === undefined) return { ok: false, result: missingBaselineResult(baselinePath) };
-  try {
-    return { ok: true, baseline: parseCommentBaseline(rawText) };
-  } catch (error) {
+  const parsed = parseBaselineOrError(baselinePath, rawText);
+  if (!parsed.ok) {
     return {
       ok: false,
       result: {
         gate: "G13",
         status: "fail",
         kind: "policy-refusal",
-        reason: `G13: malformed comment baseline file ${baselinePath}: ${(error as Error).message}`,
+        reason: parsed.reason,
         evidence: { baseline: baselinePath },
       },
     };
   }
+  return parsed;
 }
 
 function buildCommentOutcome(params: {
@@ -299,7 +310,7 @@ function invalidBaselinePathResult(baselinePath: string): PreCommitCommentResult
 function languageFinding(language: CommentLanguageName, detail: string): CommentFinding {
   return {
     file: `superman.config.json#/${SOURCES_POINTER}/${language}`,
-    message: `G13: language "${language}" ${detail}`,
+    message: `G13: superman.config.json (${SOURCES_POINTER}.${language}): language "${language}" ${detail}`,
   };
 }
 
@@ -377,11 +388,19 @@ type ScanAccumulator = {
   proseComments: number;
   counts: Record<string, number>;
   findings: CommentFinding[];
+  hasMeasureError: boolean;
   kind?: ResultKind;
 };
 
 function createScanAccumulator(): ScanAccumulator {
-  return { scannedFiles: 0, excludedFiles: 0, proseComments: 0, counts: Object.create(null), findings: [] };
+  return {
+    scannedFiles: 0,
+    excludedFiles: 0,
+    proseComments: 0,
+    counts: Object.create(null),
+    findings: [],
+    hasMeasureError: false,
+  };
 }
 
 function recordFileRead(
@@ -396,6 +415,7 @@ function recordFileRead(
   },
 ): void {
   if (outcome.read.kind === "missing") {
+    acc.hasMeasureError = true;
     acc.findings.push({ file, message: `G13: ${file}: cannot read ${outcome.sourceLabel} (${outcome.read.reason})` });
     return;
   }
@@ -438,6 +458,7 @@ async function runExternalSources(
       runtime,
     );
     if (!outcome.ok) {
+      acc.hasMeasureError = true;
       if (acc.kind === undefined) acc.kind = outcome.kind;
       acc.findings.push({ file: `${SOURCES_POINTER}.${target.language}`, message: outcome.reason });
       continue;
@@ -492,6 +513,154 @@ function writeRecordedBaseline(recordRoot: string, baselinePath: string, text: s
   return undefined;
 }
 
+function collectHeldLanguages(
+  trackedModes: ReadonlyMap<string, string>,
+  exclude: readonly string[],
+  acc: ScanAccumulator,
+): CommentLanguageName[] {
+  const held = new Set<CommentLanguageName>();
+  for (const [file, mode] of trackedModes) {
+    if (!isRegularGitMode(mode)) continue;
+    const target = commentTargetForFile(file);
+    if (!target) continue;
+    if (matchesAnyExclude(file, exclude)) {
+      acc.excludedFiles++;
+      continue;
+    }
+    held.add(sourceLanguageForTarget(target));
+  }
+  return [...held].sort();
+}
+
+function scanSnapshotEntry(params: {
+  file: string;
+  mode: string;
+  commentsConfig: CommentsGateConfig;
+  canonicalRoot: string;
+  baseline: CommentBaseline;
+  comparisonCounts: Record<string, number> | undefined;
+  declared: ResolvedLanguageSources;
+  acc: ScanAccumulator;
+  runs: Map<CommentLanguageName, ExternalRun>;
+}): void {
+  const { file, mode, commentsConfig, canonicalRoot, baseline, comparisonCounts, declared, acc, runs } = params;
+  const target = commentTargetForFile(file);
+  if (!target || matchesAnyExclude(file, baseline.exclude)) return;
+  const language = sourceLanguageForTarget(target);
+  if (!isRegularGitMode(mode)) {
+    if (mode === SYMLINK_GIT_MODE) recordTrackedSymlink(acc, file, language, commentsConfig.sources);
+    return;
+  }
+  const source = declared.sources.get(language);
+  if (source?.kind === "n/a") return;
+  if (isBuiltinTarget(target)) {
+    recordFileRead(acc, file, target, {
+      read: readRegularFileInRoot(canonicalRoot, file),
+      sourceLabel: "tracked file",
+      directives: baseline.directives,
+      baselineCounts: comparisonCounts,
+    });
+    return;
+  }
+  if (source?.kind !== "external") return;
+  const read = readRegularFileInRoot(canonicalRoot, file);
+  if (read.kind === "missing") {
+    acc.hasMeasureError = true;
+    acc.findings.push({ file, message: `G13: ${file}: cannot read tracked file (${read.reason})` });
+    return;
+  }
+  externalRunFor(runs, language, source).files.push({ path: file, content: read.content });
+}
+
+async function scanSnapshot(options: {
+  commentsConfig: CommentsGateConfig;
+  canonicalRoot: string;
+  trackedModes: ReadonlyMap<string, string>;
+  baseline: CommentBaseline;
+  comparisonCounts: Record<string, number> | undefined;
+  runtime: CommentSourceRuntime;
+}): Promise<{ acc: ScanAccumulator; declared: ResolvedLanguageSources }> {
+  const { commentsConfig, canonicalRoot, trackedModes, baseline, comparisonCounts, runtime } = options;
+  const acc = createScanAccumulator();
+  const held = collectHeldLanguages(trackedModes, baseline.exclude, acc);
+  const declared = resolveLanguageSources(commentsConfig.sources, held);
+  if (declared.findings.length > 0) {
+    acc.hasMeasureError = true;
+    acc.findings.push(...declared.findings);
+  }
+  const runs = new Map<CommentLanguageName, ExternalRun>();
+  for (const [file, mode] of trackedModes) {
+    scanSnapshotEntry({
+      file,
+      mode,
+      commentsConfig,
+      canonicalRoot,
+      baseline,
+      comparisonCounts,
+      declared,
+      acc,
+      runs,
+    });
+  }
+  await runDeclaredSources(acc, runs, baseline, runtime, comparisonCounts);
+  return { acc, declared };
+}
+
+export type CommentRecordOutcome = { code: 0 } | { code: 1 | 2; reason: string };
+
+export async function recordCommentSnapshot(options: {
+  commentsConfig: CommentsGateConfig | undefined;
+  scanRoot: string;
+  recordRoot: string;
+  trackedModes: ReadonlyMap<string, string>;
+  host?: ExecHost;
+  env?: Record<string, string | undefined>;
+  timeoutMs?: number;
+}): Promise<CommentRecordOutcome> {
+  if (!isCommentGateEnabled(options.commentsConfig)) {
+    return { code: 2, reason: "G13: prose-comment gate is not declared in superman.config.json" };
+  }
+  const baselinePath = resolveCommentBaselinePath(options.commentsConfig);
+  if (!isRepoRelativePath(baselinePath)) {
+    return {
+      code: 2,
+      reason: `G13: superman.config.json (gates.comments.baseline): invalid comment baseline path: ${baselinePath}`,
+    };
+  }
+  const canonicalRoot = realpathSync(options.scanRoot);
+  if (!isRegularGitMode(options.trackedModes.get(baselinePath))) {
+    return { code: 1, reason: `G13: missing comment baseline file in HEAD: ${baselinePath}` };
+  }
+  const baselineRead = readRegularFileInRoot(canonicalRoot, baselinePath);
+  if (baselineRead.kind === "missing") {
+    return { code: 2, reason: `G13: ${baselinePath}: cannot read tracked file (${baselineRead.reason})` };
+  }
+  const loaded = parseBaselineOrError(baselinePath, baselineRead.content);
+  if (!loaded.ok) return { code: 1, reason: loaded.reason };
+  const runtime: CommentSourceRuntime = { host: options.host, env: options.env, timeoutMs: options.timeoutMs };
+  const { acc } = await scanSnapshot({
+    commentsConfig: options.commentsConfig,
+    canonicalRoot,
+    trackedModes: options.trackedModes,
+    baseline: loaded.baseline,
+    comparisonCounts: undefined,
+    runtime,
+  });
+  if (acc.findings.length > 0) {
+    return {
+      code: acc.hasMeasureError ? 2 : 1,
+      reason: acc.findings.map((finding) => finding.message).join("\n"),
+    };
+  }
+  const writeError = writeRecordedBaseline(
+    options.recordRoot,
+    baselinePath,
+    serializeCommentBaseline(loaded.baseline, acc.counts),
+  );
+  if (writeError !== undefined) return { code: 1, reason: writeError };
+  return { code: 0 };
+}
+
 export async function evaluateCommentSnapshot(options: {
   commentsConfig: CommentsGateConfig | undefined;
   scanRoot: string;
@@ -499,7 +668,6 @@ export async function evaluateCommentSnapshot(options: {
   host?: ExecHost;
   env?: Record<string, string | undefined>;
   timeoutMs?: number;
-  recordRoot?: string;
 }): Promise<ReceiptResultInput> {
   if (!isCommentGateEnabled(options.commentsConfig)) {
     return {
@@ -518,61 +686,15 @@ export async function evaluateCommentSnapshot(options: {
     : undefined;
   const loaded = loadBaselineFromText(baselinePath, readContent(baselineRead));
   if (!loaded.ok) return loaded.result;
-  const acc = createScanAccumulator();
-  const held = new Set<CommentLanguageName>();
-  for (const [file, mode] of options.trackedModes) {
-    if (!isRegularGitMode(mode)) continue;
-    const target = commentTargetForFile(file);
-    if (!target) continue;
-    if (matchesAnyExclude(file, loaded.baseline.exclude)) {
-      acc.excludedFiles++;
-      continue;
-    }
-    held.add(sourceLanguageForTarget(target));
-  }
-  const declared = resolveLanguageSources(options.commentsConfig.sources, [...held].sort());
-  acc.findings.push(...declared.findings);
-  const comparisonCounts = options.recordRoot === undefined ? loaded.baseline.counts : undefined;
-  const runs = new Map<CommentLanguageName, ExternalRun>();
-  for (const [file, mode] of options.trackedModes) {
-    const target = commentTargetForFile(file);
-    if (!target || matchesAnyExclude(file, loaded.baseline.exclude)) continue;
-    const language = sourceLanguageForTarget(target);
-    if (!isRegularGitMode(mode)) {
-      if (mode === SYMLINK_GIT_MODE) recordTrackedSymlink(acc, file, language, options.commentsConfig.sources);
-      continue;
-    }
-    const source = declared.sources.get(language);
-    if (source?.kind === "n/a") continue;
-    if (isBuiltinTarget(target)) {
-      recordFileRead(acc, file, target, {
-        read: readRegularFileInRoot(canonicalRoot, file),
-        sourceLabel: "tracked file",
-        directives: loaded.baseline.directives,
-        baselineCounts: comparisonCounts,
-      });
-    } else if (source?.kind === "external") {
-      const read = readRegularFileInRoot(canonicalRoot, file);
-      if (read.kind === "missing") {
-        acc.findings.push({ file, message: `G13: ${file}: cannot read tracked file (${read.reason})` });
-        continue;
-      }
-      externalRunFor(runs, language, source).files.push({ path: file, content: read.content });
-    }
-  }
   const runtime: CommentSourceRuntime = { host: options.host, env: options.env, timeoutMs: options.timeoutMs };
-  await runDeclaredSources(acc, runs, loaded.baseline, runtime, comparisonCounts);
-  if (options.recordRoot !== undefined) {
-    if (acc.findings.length === 0) {
-      const writeError = writeRecordedBaseline(
-        options.recordRoot,
-        baselinePath,
-        serializeCommentBaseline(loaded.baseline, acc.counts),
-      );
-      if (writeError !== undefined) acc.findings.push({ file: baselinePath, message: writeError });
-    }
-    return buildCommentOutcome({ baselinePath, ...acc, emptyPreCommit: false, sources: declared.entries });
-  }
+  const { acc, declared } = await scanSnapshot({
+    commentsConfig: options.commentsConfig,
+    canonicalRoot,
+    trackedModes: options.trackedModes,
+    baseline: loaded.baseline,
+    comparisonCounts: loaded.baseline.counts,
+    runtime,
+  });
   appendDanglingBaselineFindings(loaded.baseline.counts, trackedSet, acc.findings);
   return buildCommentOutcome({ baselinePath, ...acc, emptyPreCommit: false, sources: declared.entries });
 }
@@ -586,7 +708,6 @@ export async function evaluateCommentTree(options: {
   host?: ExecHost;
   env?: Record<string, string | undefined>;
   timeoutMs?: number;
-  record?: boolean;
 }): Promise<ReceiptResultInput> {
   const entries = await lsTreeEntries(options.root, options.sha, options.gitTarget);
   if (!entries) {
@@ -604,7 +725,6 @@ export async function evaluateCommentTree(options: {
     host: options.host,
     env: options.env,
     timeoutMs: options.timeoutMs,
-    recordRoot: options.record ? options.root : undefined,
   });
 }
 

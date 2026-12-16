@@ -3,6 +3,7 @@ import { runAffectedCommand } from "./affected/cli.ts";
 import { parseSince, runAudit } from "./audit.ts";
 import { runClaim } from "./claim.ts";
 import { init } from "./commands/init.ts";
+import { runCommentsRecord } from "./comments.ts";
 import { runDoctor } from "./doctor.ts";
 import type { ExecHost } from "./exec.ts";
 import { type GateStage, runStageGate } from "./gates/gateRunner.ts";
@@ -25,7 +26,7 @@ export type RunOptions = {
 export type RunResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
 
 const USAGE =
-  "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--incremental] [--affected] [--broad-audit] [--release-revision <sha>] [--record-comments] | affected [--base <ref>] [--staged] [--json] | next | claim <ticket> [--release|--reclaim] | skills sync [--harness claude|codex|opencode] [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
+  "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--incremental] [--affected] [--broad-audit] [--release-revision <sha>] | affected [--base <ref>] [--staged] [--json] | comments record | next | claim <ticket> [--release|--reclaim] | skills sync [--harness claude|codex|opencode] [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>]\n";
 const DAY = 86_400_000;
 
 async function guarded(label: string, action: () => Promise<RunResult>): Promise<RunResult> {
@@ -161,7 +162,6 @@ type StageFlags = {
   affected?: boolean;
   broadAudit?: boolean;
   releaseRevision?: string;
-  recordComments?: boolean;
   error?: string;
 };
 
@@ -230,17 +230,9 @@ function parseStageFlags(stage: GateStage, rest: readonly string[]): StageFlags 
       parsed.broadAudit = true;
       continue;
     }
-    if (token === "--record-comments" && parsed.recordComments === undefined) {
-      parsed.recordComments = true;
-      continue;
-    }
     pendingFlag = token;
   }
   if (pendingFlag !== undefined) return undefined;
-  if (parsed.recordComments) {
-    if (parsed.gate !== undefined && parsed.gate !== "G13") return undefined;
-    return { ...parsed, gate: "G13" };
-  }
   return parsed;
 }
 
@@ -269,7 +261,6 @@ function dispatchGate(args: readonly string[], options: RunOptions): Promise<Run
         affected: parsed.affected,
         broadAudit: parsed.broadAudit,
         releaseRevision: parsed.releaseRevision,
-        recordComments: parsed.recordComments,
         host: options.host,
         env: options.env,
         now: dateNow,
@@ -298,6 +289,12 @@ export async function run(args: readonly string[], options: RunOptions = { cwd: 
   if (command === "affected") {
     return guarded("affected", () =>
       runAffectedCommand(args.slice(1), { cwd: options.cwd, host: options.host, env: options.env }),
+    );
+  }
+  if (command === "comments") {
+    if (args.length !== 2 || args[1] !== "record") return { code: 2, stdout: "", stderr: USAGE };
+    return guarded("comments record", () =>
+      runCommentsRecord({ cwd: options.cwd, host: options.host, env: options.env }),
     );
   }
   const gateResult = dispatchGate(args, options);

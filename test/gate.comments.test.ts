@@ -1080,11 +1080,15 @@ describe("G13 stage integration across pre-pr, ci, nightly, affected, undeclared
   });
 });
 
-describe("G13 recording mode through superman gate pre-pr", () => {
+describe("G13 recording through superman comments record", () => {
   const BASELINE = ".superman/comment-baselines.json";
 
   function readBaseline(cwd: string): Record<string, unknown> {
     return JSON.parse(readFileSync(join(cwd, BASELINE), "utf8")) as Record<string, unknown>;
+  }
+
+  function runCommentsRecordCli(repo: { cwd: string; env: Record<string, string | undefined> }) {
+    return run(["comments", "record"], { cwd: repo.cwd, host: nodeHost(), env: repo.env });
   }
 
   test("writes each tracked file's measured count, then G13 passes on the recorded baseline", async () => {
@@ -1095,9 +1099,9 @@ describe("G13 recording mode through superman gate pre-pr", () => {
         "config/clean.json": '{"port": 80}\n',
       },
     });
-    const recorded = await runG13PrePr(repo, "G13", ["--record-comments"]);
+    const recorded = await runCommentsRecordCli(repo);
     expect(recorded.code, recorded.stderr).toBe(0);
-    expect(recorded.receipt.inputIntegrity?.status).toBe("pass");
+    expect(recorded.stderr).toBe("");
     expect(readBaseline(repo.cwd).counts).toEqual({ "config/app.yaml": 1, "src/legacy.ts": 2 });
 
     gitIn(repo.cwd, "add", "-A");
@@ -1128,7 +1132,7 @@ describe("G13 recording mode through superman gate pre-pr", () => {
         "generated/out.yaml": "# excluded\nkey: 1\n",
       },
     });
-    const res = await runG13PrePr(repo, "G13", ["--record-comments"]);
+    const res = await runCommentsRecordCli(repo);
     expect(res.code, res.stderr).toBe(0);
     const recorded = readBaseline(repo.cwd);
     expect(recorded.decision).toBe("docs/adr/0001-comment-policy.md");
@@ -1147,7 +1151,7 @@ describe("G13 recording mode through superman gate pre-pr", () => {
 
   test("writes no decision field when the baseline carries none", async () => {
     const repo = makeCommentRepo({ files: { "config/notes.yaml": "a: 1 # one\n" } });
-    const res = await runG13PrePr(repo, "G13", ["--record-comments"]);
+    const res = await runCommentsRecordCli(repo);
     expect(res.code, res.stderr).toBe(0);
     expect(Object.hasOwn(readBaseline(repo.cwd), "decision")).toBe(false);
   });
@@ -1160,39 +1164,30 @@ describe("G13 recording mode through superman gate pre-pr", () => {
         "src/legacy.ts": "// one\n// two\nexport const legacy = 1;\n",
       },
     });
-    const res = await runG13PrePr(repo, "G13", ["--record-comments"]);
+    const res = await runCommentsRecordCli(repo);
     expect(res.code, res.stderr).toBe(0);
     expect(readBaseline(repo.cwd).counts).toEqual({ "src/legacy.ts": 2 });
   });
 
-  test("fails without writing the baseline when a file cannot be reconciled", async () => {
+  test("exits 1 without writing the baseline when a file cannot be reconciled", async () => {
     const original = defaultBaseline();
     const repo = makeCommentRepo({
       baseline: original,
       files: { "config/broken.yaml": "a: 'open\n", "config/ok.yaml": "ok: true\n" },
     });
-    const res = await runG13PrePr(repo, "G13", ["--record-comments"]);
+    const res = await runCommentsRecordCli(repo);
     expect(res.code).toBe(1);
-    const g13 = res.receipt.results.find((entry) => entry.gate === "G13");
-    expect(g13?.status).toBe("fail");
-    expect(g13?.reason).toContain("config/broken.yaml");
+    expect(res.stderr).toContain("config/broken.yaml");
     expect(readFileSync(join(repo.cwd, BASELINE), "utf8")).toBe(original);
   });
 
   test("writes the same bytes when run twice without a change in between", async () => {
     const repo = makeCommentRepo({ files: { "src/b.ts": "// b\n", "src/a.ts": "// a\n// a2\n" } });
-    const first = await runG13PrePr(repo, "G13", ["--record-comments"]);
+    const first = await runCommentsRecordCli(repo);
     expect(first.code, first.stderr).toBe(0);
     const firstBytes = readFileSync(join(repo.cwd, BASELINE), "utf8");
-    const second = await runG13PrePr(repo, "G13", ["--record-comments"]);
+    const second = await runCommentsRecordCli(repo);
     expect(second.code, second.stderr).toBe(0);
     expect(readFileSync(join(repo.cwd, BASELINE), "utf8")).toBe(firstBytes);
-  });
-
-  test("scopes the stage to G13 when --record-comments is given without --gate", async () => {
-    const repo = makeCommentRepo({ files: { "config/notes.yaml": "a: 1 # one\n" } });
-    const res = await runG13PrePr(repo, undefined, ["--record-comments"]);
-    expect(res.code, res.stderr).toBe(0);
-    expect(res.receipt.scope).toEqual(["G13"]);
   });
 });

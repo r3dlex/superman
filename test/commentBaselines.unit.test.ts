@@ -864,7 +864,7 @@ describe("validateCommentBaselineChange", () => {
 });
 
 describe("serializeCommentBaseline", () => {
-  test("keeps the decision, scope and directives and writes the positive counts in path order", () => {
+  test("keeps the decision, inline exclude list and directives and writes positive counts in path order", () => {
     const parsed = parseCommentBaseline(
       baseline({
         decision: "docs/adr/0001-comment-policy.md",
@@ -880,9 +880,7 @@ describe("serializeCommentBaseline", () => {
         "{",
         '  "version": 1,',
         '  "decision": "docs/adr/0001-comment-policy.md",',
-        '  "exclude": [',
-        '    "gen/**"',
-        "  ],",
+        '  "exclude": ["gen/**"],',
         '  "directives": [',
         "    {",
         '      "language": "typescript",',
@@ -896,6 +894,38 @@ describe("serializeCommentBaseline", () => {
         '    "a.ts": 1,',
         '    "z.yaml": 3',
         "  }",
+        "}",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  test("keeps exclude on one line at the 120-column limit and wraps across lines at 121 columns", () => {
+    const fitsAt120 = ["a".repeat(50), "b".repeat(48)];
+    const wrapsAt121 = ["a".repeat(50), "b".repeat(49)];
+    const inlineOut = serializeCommentBaseline(parseCommentBaseline(baseline({ exclude: fitsAt120 })), {});
+    expect(inlineOut).toBe(
+      [
+        "{",
+        '  "version": 1,',
+        `  "exclude": ["${"a".repeat(50)}", "${"b".repeat(48)}"],`,
+        '  "directives": [],',
+        '  "counts": {}',
+        "}",
+        "",
+      ].join("\n"),
+    );
+    const wrappedOut = serializeCommentBaseline(parseCommentBaseline(baseline({ exclude: wrapsAt121 })), {});
+    expect(wrappedOut).toBe(
+      [
+        "{",
+        '  "version": 1,',
+        '  "exclude": [',
+        `    "${"a".repeat(50)}",`,
+        `    "${"b".repeat(49)}"`,
+        "  ],",
+        '  "directives": [],',
+        '  "counts": {}',
         "}",
         "",
       ].join("\n"),
