@@ -19,7 +19,7 @@ Status meanings:
 | [`mutation-engines-decisions.md`](mutation-engines-decisions.md) | Decisions E1–E20 for `muex` and `cargo-mutants` (backing unbuilt tickets 35–37) |
 | [`mutation-engines-research.md`](mutation-engines-research.md) | Primary-source research on pinned `muex` 0.13.1 and `cargo-mutants` 27.1.0 (backing tickets 35–37) |
 | [`mutation-fast-lane-decisions.md`](mutation-fast-lane-decisions.md) | Decisions D15–D23 for the mutation fast-lane amendment (backing tickets 51–57) |
-| [`agent-merge-decisions.md`](agent-merge-decisions.md) | Decisions AM1–AM4 for the agent-merge amendment, and AM5–AM10 (2026-12-16) on André's act on a PR's list of the agent's own choices (spec §9.3, ADR 0001; no tickets) |
+| [`agent-merge-decisions.md`](agent-merge-decisions.md) | Decisions AM1–AM4 for the agent-merge amendment, and AM5–AM18 (2026-12-16) on André's act on a PR's list of the agent's own choices (spec §9.3, ADR 0001; no tickets) |
 | [`architecture-restructuring.md`](architecture-restructuring.md) | Architecture-restructuring amendment (spec.md §5.1, §5.4, §12.1, §14; tickets 69–72, milestone M7e) and `.superman/deno-bootstrap/` retirement sequence |
 
 ## Superseded

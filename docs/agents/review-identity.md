@@ -3,7 +3,7 @@
 The agents hold a second GitHub identity for review actions and merges,
 distinct from the agent identity that pushes and opens PRs. This page is the
 operational contract; the spec records the decisions (`identity.approvers`,
-spec §9.3, operator decisions 2026-12-09 and 2026-12-14).
+spec §9.3, operator decisions 2026-12-09, 2026-12-14 and 2026-12-16).
 
 ## What it is
 
@@ -69,6 +69,11 @@ Then:
 
 An approval that an agent's merge relies on takes the form in Merging.
 
+**(2026-12-16)** The record of André's answer in condition 6's dialog is no
+review action: it is the agent identity's comment, posted as
+`r3dlex-superman-bot[bot]` (spec §9.3, *Agent identity*), not through this
+wrapper (decisions AM6, AM9).
+
 ## Merging
 
 Spec §9.3 lists the agent-merge conditions (operator decision 2026-12-14,
@@ -82,40 +87,53 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    ```
 
 2. Check condition 6. If the PR makes a change for which the spec or
-   `WORKFLOW.md` gives André an act by name, find that act recorded in one of
-   two ways. Either André made it on the PR, as a review or a comment from his
-   account, `br4vesirrobin`:
+   `WORKFLOW.md` gives André an act by name, find that act recorded as spec
+   §9.3's condition 6 says: a review or a comment that he makes himself on the
+   PR, a dialog that the PR's decision record reproduces verbatim, or, for the
+   agent's own choices, the agent identity's record of a dialog. Read every
+   review, comment and review comment from his account, `br4vesirrobin`, with
+   its time:
 
    ```bash
-   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --paginate repos/r3dlex/superman/pulls/<pr>/reviews --jq '.[] | select(.user.login == "br4vesirrobin") | [.state, .commit_id, .body] | @tsv'
-   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --paginate repos/r3dlex/superman/issues/<pr>/comments --jq '.[] | select(.user.login == "br4vesirrobin") | .body'
+   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --paginate repos/r3dlex/superman/pulls/<pr>/reviews --jq '.[] | select(.user.login == "br4vesirrobin") | [.submitted_at, .state, .commit_id, .body] | @tsv'
+   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --paginate repos/r3dlex/superman/issues/<pr>/comments --jq '.[] | select(.user.login == "br4vesirrobin") | [.created_at, .body] | @tsv'
+   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --paginate repos/r3dlex/superman/pulls/<pr>/comments --jq '.[] | select(.user.login == "br4vesirrobin") | [.created_at, .body] | @tsv'
    ```
 
-   Or he made it in a dialog whose question and selection the PR's decision
-   record reproduces verbatim, as `agent-merge-decisions.md` does for AM1 to
-   AM4. What a record lists as the agent's own, written or chosen by the agent
-   and not by André, counts as neither. **(2026-12-16, decisions AM6 to
-   AM10)** André's act on such a list is his selection in a dialog that shows
-   him the PR's list of the agent's own choices, or a review or a comment from
-   his account, read above. The agent identity records every answer of such a
-   dialog word for word in a comment on the PR; nothing is posted from André's
-   account. Find those comments among the agent identity's comments:
+   These reads select by login: they show what his account wrote, not who
+   typed it (spec §9.3, *Residual risk*). A dialog that the PR's decision
+   record reproduces is read in that record, as `agent-merge-decisions.md`
+   reproduces AM1 to AM4.
+
+   **(2026-12-16, decisions AM5 to AM18)** For the agent's own choices, read
+   the PR's description, whose section "Agent's choices for review" holds the
+   list, and the agent identity's comments: first each one's id, times and
+   whether its rendered text mentions `br4vesirrobin`, then their text:
 
    ```bash
+   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api repos/r3dlex/superman/pulls/<pr> --jq .body
+   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --paginate -H "Accept: application/vnd.github.full+json" repos/r3dlex/superman/issues/<pr>/comments --jq '.[] | select(.user.login == "r3dlex-superman-bot[bot]") | [.id, .created_at, .updated_at, (.body_html | test("class=\"user-mention[^\"]*\"[^>]*href=\"https://github.com/br4vesirrobin\""))] | @tsv'
    env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --paginate repos/r3dlex/superman/issues/<pr>/comments --jq '.[] | select(.user.login == "r3dlex-superman-bot[bot]") | .body'
    ```
 
-   The act is recorded when one of them carries the question, every option
-   offered, his selection, the list of choices he was shown and the PR's head
-   commit at that moment (AM9); mentions `br4vesirrobin` (AM10); holds a
-   selection that accepts the whole list (AM7); and shows, as text, the list
-   that the PR's record carries as the agent's own on the current head (AM8).
-   That head may differ from the one in the comment: a new head needs a new
-   dialog only when the list changed. Any other answer leaves the PR waiting
-   for a new dialog on the changed list (AM7). A PR whose record lists none of
-   the agent's own choices needs no such act.
-   The decisions record lists the acts found on 2026-12-15; an act of the kind
-   counts whether or not the list names it.
+   A description without that section stops the merge until the agent adds
+   the section (AM18). Unless the section reads "none": while no comment of
+   the agent identity records an answer of André's on the list, his act is a
+   review or a comment of his read above; once one does, the act is recorded
+   when the latest such comment:
+
+   - carries the question, every option offered, his selection, his note if
+     he wrote one, the list and the head commit at that moment;
+   - mentions him outside code (the fourth column is `true`) and was never
+     edited (its two times are equal);
+   - holds a selection that accepts the whole list, with or without a note;
+   - lists the description's items as text, bullets and numbering ignored;
+   - is newer than every review, comment and review comment of his read above.
+
+   Otherwise the PR waits for a new dialog, whatever a newer review or
+   comment of his says (AM17). The decisions record lists the
+   acts found on 2026-12-15; an act of the kind counts whether or not the
+   list names it.
 
 3. A finding of medium severity or above is closed in one of three ways: fixed
    on a new head; withdrawn by the axis that raised it, or by a fresh review of
@@ -124,7 +142,8 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    re-raise it. An answer alone closes nothing. A context that reviews the
    change is given the diff, the decisions and standards it is judged by, the
    earlier findings and the answer to each; it is not given the argument for the
-   change, or the authoring conversation.
+   change, or the authoring conversation. Each axis also reports every choice
+   of the agent that the list of condition 6 omits (spec §9.3, condition 2).
 
    Once every axis of the code review of condition 2 approves the reviewed
    head, approve that head with a body that names it, every review verdict
