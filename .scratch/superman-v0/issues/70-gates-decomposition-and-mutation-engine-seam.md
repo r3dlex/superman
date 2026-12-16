@@ -4,13 +4,15 @@
 
 **What to build:** Break up the large gate orchestration monoliths under `src/gates/` per [architecture-restructuring.md](../architecture-restructuring.md) §2 and §4 without changing observable gate semantics or receipt schemas. Split `src/gates/directGates.ts` (940L) into one module per direct gate, slim `src/gates/stageQuality.ts` (1,884L) by extracting owned snapshot materialization and runtime-identity probing, decompose `src/gates/stageMutation.ts` (2,558L) and `src/gates/mutation.ts` (1,198L) behind the ADR 0020 `MutationEngine` port (`src/gates/mutation/engine.ts` + `engines/stryker.ts`), relocate `src/affected/mutationConsumer.ts` (350L) to `src/gates/mutation/changeSelection.ts` (breaking the final `affected -> gates` edge), and create the single authoritative L2 module `src/policy/mutationBudgets.ts` consolidating scattered fast, slow, refresh, and nightly mutation deadline and cap constants without changing live runtime values (consumed downward by both `src/gates/broadAudit.ts` — later `L2 src/policy/broadAudit.ts` — and `L4 src/gates/mutation/*`).
 
-**Blocked by:** 69
+**Blocked by:** 69, spec/superman-v0-architecture-resume
 
 **Status:** blocked
 
 **Kind:** refactor
 
 **Protected-path follow-up:** None.
+
+**Hold (2026-12-16):** this ticket waits until the comment-policy burn-down tickets for the files it touches have merged, through its blocker `spec/superman-v0-architecture-resume` (André, 2026-12-16; comment-policy C36, C37; [architecture-restructuring.md](../architecture-restructuring.md) §5.3).
 
 - [ ] `src/gates/directGates.ts` is split into cohesive per-gate modules under `src/gates/direct/{context,archgate,typecheckTests,knip,skills,biome,trivy,wiki}.ts` (preserving `DirectGateContext` and exact G1/G2/G3/G7/G10/G11/G12 receipt outputs, cohort-separated Biome 15/50/4 advisories, SUP-007 `.trivyignore` refusal, and GC01/GC02 declarations).
 - [ ] `src/gates/stageQuality.ts` is slimmed into a focused stage orchestrator by extracting owned commit-snapshot materialization (`src/gates/snapshot.ts`) and Node/Deno runtime-identity probing (`src/gates/runtimeIdentity.ts`), preserving `evaluateFullStageQuality`, `buildExecutionIdentity`, `buildRuntimeIdentity`, and `probeNodeToolHost` behavior identically.

@@ -4,13 +4,15 @@
 
 **What to build:** Establish Layer 0 (`src/core/`) and `src/policy/defaults.ts` per [architecture-restructuring.md](../architecture-restructuring.md) §2–§5 without changing any observable behavior. Extract pure data, hashing, safe regular-file traversal, and unified syntax lexers (`tsLexer`, `jsonc`, `toml`, `yamlScanner`) out of domain modules so that inverted cross-domain edges break cleanly (`canonicalJson -> receipt`, `gates -> templates`, `affected/tsResolve -> gates/effectiveConfig`, `templates/lock -> codegraph`, `release/import-audit -> gates/mutationScope`, and all 11 `release -> skills-policy` edges). Deduplicate all 3 TOML parsers, 3 of the 4 JSONC strippers (deferring `src/gates/effectiveConfig.ts`'s 11 dispositioned `parseJsonc`/`stripJsComments` lines to Ticket 71 per §5.2), and all 3 `src/` TypeScript lexers onto the shared `src/core/syntax/` implementations. Keep `src/release-tree.ts` and the other 5 bootstrap-referenced files untouched until Step C deletes `.superman/deno-bootstrap/` (the test-only fixture helper `src/release-tree.ts` is then relocated to `test/support/releaseTree.ts` in Ticket 71; the other files move per §4).
 
-**Blocked by:** none
+**Blocked by:** spec/superman-v0-architecture-resume
 
-**Status:** ready-for-agent
+**Status:** blocked
 
 **Kind:** refactor
 
 **Protected-path follow-up:** None.
+
+**Hold (2026-12-16):** this ticket waits until the comment-policy burn-down tickets for the files it touches have merged, through its blocker `spec/superman-v0-architecture-resume`, whose merge sets this ticket to `ready-for-agent` (André, 2026-12-16; comment-policy C36, C37; [architecture-restructuring.md](../architecture-restructuring.md) §5.3).
 
 - [ ] `src/core/` holds `json.ts` (absorbing duplicated strict JSON object/value parsers), `canonicalJson.ts` (taking ownership of `sorted()` from `src/receipt.ts` and `sortedRecord()` from `src/skills-policy.ts`), `hash.ts` (`sha256Bytes`, `sha256Hex`, `isCommitSha`), `fsSafe.ts` (`inspectDirectoryRoot`, `inspectNestedDirectory`, `inspectOptionalRegularFile`, `walkRegularFiles`, `findSymlinkSegment`, canonical-root regular-file reads), and `syntax/{tsLexer.ts,jsonc.ts,toml.ts,yamlScanner.ts}`; `src/core/` imports zero domain modules and zero subprocess/network seams (`src/exec.ts`, `node:child_process`).
 - [ ] `src/policy/defaults.ts` owns `protectedList`, `normalizeAdrsDir`, `PROTECTED_PACKAGE_POINTERS` (moved out of `src/templates/config.ts`), and `CODEGRAPH_PIN` (moved out of `src/codegraph.ts`), breaking all 3 `src/gates/{effectiveConfig,pathPolicy,protectedFields}.ts -> src/templates/config.ts` edges and `src/templates/lock.ts -> src/codegraph.ts`.
