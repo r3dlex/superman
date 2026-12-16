@@ -29,6 +29,26 @@ const PY_CANARY = {
   content: "# canary\n",
   comments: [{ line: 1, column: 1, text: "# canary" }],
 };
+const TOOL_ASSETS = JSON.stringify({
+  archgate: {
+    version: "0.61.0",
+    status: "accepted",
+    approval: "accepted fixture",
+    sourceCommit: "f65d99f56d02757cca94d53f6d717333770e0170",
+    "darwin-arm64": {
+      url: "https://github.com/archgate/cli/releases/download/v0.61.0/archgate-darwin-arm64.tar.gz",
+      sha256: "44c645602313bc6be7ef99ebc34c5e08f3169695b631bd9ab09bda0d3b699cf3",
+    },
+    "linux-x64": {
+      url: "https://github.com/archgate/cli/releases/download/v0.61.0/archgate-linux-x64.tar.gz",
+      sha256: "82037281f74617323715703db492d7284d75531cf8032bcf7af41148a9f416b3",
+    },
+    "linux-arm64": {
+      url: "https://github.com/archgate/cli/releases/download/v0.61.0/archgate-linux-arm64.tar.gz",
+      sha256: "a8b860aeb06df957e2128a4cb4ca4b1ce389c4390429bbffb4f7e6fe62674df1",
+    },
+  },
+});
 
 const tempDirs: string[] = [];
 const restoreModes: string[] = [];
@@ -336,6 +356,18 @@ describe("superman comments record", () => {
     expect(JSON.parse(readFileSync(join(repo.cwd, customPath), "utf8")).counts).toEqual({ "src/a.ts": 1 });
   });
 
+  test("records a configured baseline file located at repository root without parent directories", async () => {
+    const rootBaseline = "comment-baselines.json";
+    const repo = makeRepo({
+      commentsConfig: { enabled: true, baseline: rootBaseline, sources: BUILTIN_SOURCES },
+      baselinePath: rootBaseline,
+      files: { "src/a.ts": "// one\nexport const a = 1;\n" },
+    });
+    const res = await run(["comments", "record"], { cwd: repo.cwd, host: nodeHost(), env: repo.env });
+    expect(res).toEqual({ code: 0, stdout: "comments record: ok\n", stderr: "" });
+    expect(JSON.parse(readFileSync(join(repo.cwd, rootBaseline), "utf8")).counts).toEqual({ "src/a.ts": 1 });
+  });
+
   test("falls back to the OS temp directory when TMPDIR is undefined", async () => {
     const repo = makeRepo({ files: { "src/a.ts": "// one\nexport const a = 1;\n" } });
     const res = await run(["comments", "record"], {
@@ -544,14 +576,31 @@ describe("superman comments record exit codes", () => {
 
   test("exits 1 and names the baseline file when a parent directory of the baseline path is a dangling symlink", async () => {
     const repo = makeRepo({ files: { "src/a.ts": "// one\n" } });
+    const missingTarget = join(repo.cwd, "missing-target-dir");
     rmSync(join(repo.cwd, ".superman"), { recursive: true, force: true });
-    symlinkSync(join(repo.cwd, "missing-target-dir"), join(repo.cwd, ".superman"));
+    symlinkSync(missingTarget, join(repo.cwd, ".superman"));
 
     const res = await run(["comments", "record"], { cwd: repo.cwd, host: nodeHost(), env: repo.env });
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
     expect(res.stderr).toContain(BASELINE);
     expect(res.stderr).toContain("not a regular file");
+    expect(existsSync(missingTarget)).toBe(false);
+  });
+
+  test("exits 1 and writes nothing when a parent directory of the baseline path symlinks inside the repository", async () => {
+    const repo = makeRepo({ files: { "src/a.ts": "// one\n" } });
+    const inRepoTarget = join(repo.cwd, "alt-dir");
+    mkdirSync(inRepoTarget, { recursive: true });
+    rmSync(join(repo.cwd, ".superman"), { recursive: true, force: true });
+    symlinkSync(inRepoTarget, join(repo.cwd, ".superman"));
+
+    const res = await run(["comments", "record"], { cwd: repo.cwd, host: nodeHost(), env: repo.env });
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toContain(BASELINE);
+    expect(res.stderr).toContain("not a regular file");
+    expect(readdirSync(inRepoTarget)).toEqual([]);
   });
 
   test("exits 1 and names the baseline file when a regular file occupies a parent directory of the baseline path", async () => {
@@ -842,7 +891,7 @@ describe("superman comments record usage and gate flag refusal", () => {
 });
 
 describe("superman gate stages leave the comment baseline file unchanged", () => {
-  type StageReceipt = { results: { gate: string; status: string }[] };
+  type StageReceipt = { results: { gate: string; status: string; reason?: string }[] };
 
   test("gate pre-commit runs G13 and leaves the baseline file bytes unchanged", async () => {
     const original = defaultBaseline({ counts: { "src/a.ts": 1 } });
@@ -862,7 +911,9 @@ describe("superman gate stages leave the comment baseline file unchanged", () =>
       .filter((name) => name.startsWith("gate.pre-commit-"))
       .sort();
     const receipt = JSON.parse(readFileSync(join(receiptDir, files[files.length - 1]), "utf8")) as StageReceipt;
-    expect(receipt.results.find((entry) => entry.gate === "G13")?.status).toBe("fail");
+    const g13 = receipt.results.find((entry) => entry.gate === "G13");
+    expect(g13?.status).toBe("fail");
+    expect(g13?.reason).toContain("G13: src/a.ts");
     expect(readFileSync(join(repo.cwd, BASELINE), "utf8")).toBe(original);
   });
 
@@ -877,7 +928,10 @@ describe("superman gate stages leave the comment baseline file unchanged", () =>
       const repo = makeRepo({
         branch,
         baseline: original,
-        files: { "src/a.ts": "// one\nexport const a = 1;\n" },
+        files: {
+          ".superman/ci/tool-assets.json": `${TOOL_ASSETS}\n`,
+          "src/a.ts": "// one\nexport const a = 1;\n",
+        },
       });
       const receiptPath = `.superman-ci/${stage}-immutability.json`;
       let env = repo.env;
@@ -900,7 +954,9 @@ describe("superman gate stages leave the comment baseline file unchanged", () =>
       });
       expect(res.code).toBe(1);
       const receipt = JSON.parse(readFileSync(join(repo.cwd, receiptPath), "utf8")) as StageReceipt;
-      expect(receipt.results.find((entry) => entry.gate === "G13")?.status).toBe("fail");
+      const g13 = receipt.results.find((entry) => entry.gate === "G13");
+      expect(g13?.status).toBe("fail");
+      expect(g13?.reason).toContain("G13: src/a.ts");
       expect(readFileSync(join(repo.cwd, BASELINE), "utf8")).toBe(original);
     },
   );

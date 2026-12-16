@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -913,11 +913,39 @@ describe("recordCommentSnapshot", () => {
   test("exits 1 without throwing when a parent directory of the baseline path is a dangling symlink", async () => {
     const scanRoot = snapshotRoot({ [BASELINE]: baselineText(), "a.ts": "// a\n" });
     const recordRoot = snapshotRoot({});
-    symlinkSync(join(recordRoot, "nonexistent-dir"), join(recordRoot, ".superman"));
+    const missingTarget = join(recordRoot, "nonexistent-dir");
+    symlinkSync(missingTarget, join(recordRoot, ".superman"));
     const result = await recordCommentSnapshot(recordOptions(scanRoot, recordRoot, [BASELINE, "a.ts"]));
     expect(result.code).toBe(1);
     expect(result.code !== 0 && result.reason).toContain(BASELINE);
     expect(result.code !== 0 && result.reason).toContain("not a regular file");
+    expect(existsSync(missingTarget)).toBe(false);
+  });
+
+  test("exits 1 without writing when a parent directory of the baseline path symlinks inside the checkout", async () => {
+    const scanRoot = snapshotRoot({ [BASELINE]: baselineText(), "a.ts": "// a\n" });
+    const recordRoot = snapshotRoot({});
+    const inRepoDir = join(recordRoot, "alt-dir");
+    mkdirSync(inRepoDir, { recursive: true });
+    symlinkSync(inRepoDir, join(recordRoot, ".superman"));
+    const result = await recordCommentSnapshot(recordOptions(scanRoot, recordRoot, [BASELINE, "a.ts"]));
+    expect(result.code).toBe(1);
+    expect(result.code !== 0 && result.reason).toContain(BASELINE);
+    expect(result.code !== 0 && result.reason).toContain("not a regular file");
+    expect(existsSync(join(inRepoDir, "comment-baselines.json"))).toBe(false);
+  });
+
+  test("writes a root-level baseline file without parent directory segments", async () => {
+    const rootBaseline = "comment-baselines.json";
+    const scanRoot = snapshotRoot({ [rootBaseline]: baselineText(), "a.ts": "// a\n" });
+    const recordRoot = snapshotRoot({});
+    const result = await recordCommentSnapshot(
+      recordOptions(scanRoot, recordRoot, [rootBaseline, "a.ts"], {
+        commentsConfig: { enabled: true, baseline: rootBaseline, sources: BUILTIN_SOURCES },
+      }),
+    );
+    expect(result).toEqual({ code: 0 });
+    expect(JSON.parse(readFileSync(join(recordRoot, rootBaseline), "utf8")).counts).toEqual({ "a.ts": 1 });
   });
 
   test("exits 1 without throwing when a regular file occupies a parent directory of the baseline path", async () => {
