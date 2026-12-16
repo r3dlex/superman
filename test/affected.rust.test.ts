@@ -1994,12 +1994,18 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       [
         "d31_doc_with_path_arg",
         '#[doc = foo(path = "../../../a.rs")]',
-        ['computes doc from foo(path = "../../../a.rs"), which this scan does not read'],
+        [
+          'computes doc from foo(path = "../../../a.rs"), which this scan does not read',
+          'reads "../../../a.rs", which is not a literal path inside crate core',
+        ],
       ],
       [
         "d32_path_with_doc_arg",
         '#[path = foo(doc = concat!("x"))]',
-        ['reads foo(doc = concat!("x", which is not a literal path inside crate core'],
+        [
+          'computes doc from concat!("x"), which this scan does not read',
+          'reads foo(doc = concat!("x", which is not a literal path inside crate core',
+        ],
       ],
       ["d33_unclosed_doc", '#[doc = "foo', ["has an unclosed doc attribute that this scan cannot read"]],
       ["d34_empty_doc", "#[doc = ]", ["computes doc from , which this scan does not read"]],
@@ -2236,7 +2242,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       [
         "m07_doc_computed_meta",
         "#[doc = my_macro!($x)]",
-        ["computes doc from my_macro!($x), which this scan does not read"],
+        [metaAttr, "computes doc from my_macro!($x), which this scan does not read"],
       ],
     ]);
   });
@@ -2463,50 +2469,53 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     ]);
   });
 
-  test("huge raw-string hash counts, benign blockquotes, conditional prose, and non-code indents still narrow in linear time", async () => {
-    const hashes = "#".repeat(33000);
+  test("huge raw-string hash counts, near-miss raw strings, benign docs, conditional prose, and adversarial docs narrow in linear time", async () => {
+    const hashes = "#".repeat(40000);
+    const nearK = 20000;
+    const nearMiss = `pub const NEAR: &str = r${"#".repeat(nearK)}"${`"${"#".repeat(nearK - 1)}a`.repeat(20)}"${"#".repeat(nearK)};`;
     const clean = [
       `/// r${hashes}"`,
       "pub fn ok() {}",
       `pub const LONG_RAW: &str = r${hashes}"ok"${hashes};`,
-      '#[allow(unused) /** include_str!("../../../outside.txt") */ ]',
-      "pub fn ok_attr_doc() {}",
-      '#[allow(unused)] #![allow(unused /** include_str!("../../../outside.txt") */ )]',
-      "pub fn ok_inner_attr_doc() {}",
+      nearMiss,
+      "#[allow(unused)]",
+      "macro_rules! ok_macro { ($x:expr) => { $x[0] }; }",
+      "macro_rules! ok_after_attr { (#[allow(unused)] $x:item) => { $x }; }",
+      'macro_rules! ok_paren { ($h:tt) => { $h (path = "x") }; }',
+      "macro_rules! ok_hash_nonattr { ($x:expr) => { foo!(# ()); $x }; }",
+      '#[path = "a..b.rs"]',
+      "mod dotted;",
       "/// Costs $10.",
+      "/// $h [0]",
+      "/// $",
       "pub fn price() {}",
       '/// include > !("not an include")',
       "pub fn gt() {}",
-      "///     /* note",
-      "///     ```",
-      '///     include /* c */ !("not an include"); */',
-      "pub fn indent_start() {}",
-      "/// Prose with `/*`",
-      '///     include /* c */ !("not an include")',
-      "pub fn para_cont() {}",
-      "///     let a = 1;",
-      "/// Prose with `/*`",
-      '///     include /* c */ !("not an include")',
-      "pub fn indent_then_para() {}",
-      "/// /* `~~~`",
-      '/// include /* c */ !("not an include"); */',
-      "pub fn inline_tilde() {}",
-      "/// /*",
-      "/// ``",
-      '/// include /* c */ !("not an include"); */',
-      "pub fn two_ticks() {}",
-      "/// /*",
-      "/// ~~",
-      '/// include /* c */ !("not an include"); */',
-      "pub fn two_tildes() {}",
-      "/// /*",
-      "///",
-      '/// foo    include /* c */ !("not an include"); */',
-      "pub fn mid_spaces() {}",
-      "/// /*",
-      "///",
-      '///   include /* c */ !("not an include"); */',
-      "pub fn three_spaces() {}",
+      "/// include",
+      '/// a !("not an include")',
+      "pub fn list_alpha() {}",
+      "/// include",
+      '/// -x !("not an include")',
+      "pub fn list_nospace() {}",
+      "/// include",
+      '/// a. !("not an include")',
+      "pub fn list_alphadot() {}",
+      "/// include",
+      '/// 1a !("not an include")',
+      "pub fn list_nodot() {}",
+      "/// include",
+      '/// 1.a !("not an include")',
+      "pub fn list_ord_nospace() {}",
+      '/// include / / !("not an include")',
+      "pub fn spaced_slash() {}",
+      "/// use core::{ #[unclosed include as load };",
+      "pub fn unclosed_use_attr() {}",
+      "/// use core::{ # foo ] include as load };",
+      "pub fn hash_nonattr_use() {}",
+      "/// use core::{ foo[0] include as load };",
+      "pub fn bracket_nonattr_use() {}",
+      "/// We use #[foo] in prose",
+      "pub fn use_prose_attr() {}",
       '#[cfg_attr(unix, doc = "path", doc = "= 1")]',
       "pub fn c1() {}",
       '#[cfg_attr(unix, doc = "#[allow(unused)]", doc = "x = 1")]',
@@ -2538,22 +2547,214 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       '/// !("not an include")',
       "",
     ].join("\n");
-    const files = [...WORKSPACE_FILES, "crates/core/src/adv_doc_unclosed_attr.rs"];
+    const files = [
+      ...WORKSPACE_FILES,
+      "crates/core/src/adv_doc_unclosed_attr.rs",
+      "crates/core/src/adv_use_nested_attr.rs",
+      "crates/core/src/adv_use_unclosed_attr.rs",
+      "crates/core/src/adv_use_chain.rs",
+      "crates/core/src/adv_doc_unclosed_cmt.rs",
+      "crates/core/src/adv_doc_line_cmt.rs",
+      "crates/core/src/adv_doc_spaces.rs",
+      "crates/core/src/adv_doc_quotes.rs",
+    ];
     const started = performance.now();
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
       files,
       sources: {
         "crates/core/src/lib.rs": clean,
         "crates/core/src/adv_doc_unclosed_attr.rs": "/// a\n#[\n".repeat(8000),
+        "crates/core/src/adv_use_nested_attr.rs": `/// ${"use #[".repeat(1800)}${"]".repeat(1800)}`,
+        "crates/core/src/adv_use_unclosed_attr.rs": `/// ${"use #[".repeat(1500)}`,
+        "crates/core/src/adv_use_chain.rs": `/// ${"use ::".repeat(4000)}`,
+        "crates/core/src/adv_doc_unclosed_cmt.rs": `/// ${"include /*".repeat(4000)}`,
+        "crates/core/src/adv_doc_line_cmt.rs": "/// // include\n".repeat(4000),
+        "crates/core/src/adv_doc_spaces.rs": `/// ${" ".repeat(100000)}a`,
+        "crates/core/src/adv_doc_quotes.rs": `/// ${"> ".repeat(50000)}a`,
       },
     });
     const elapsedMs = performance.now() - started;
 
-    expect(elapsedMs).toBeLessThan(5000);
+    expect(elapsedMs).toBeLessThan(1800);
     expectCoreClosure(model);
   });
 
-  test("#[path = ...] in a crate containing nested crates forces full; includes there and #[path] in a root-only crate still narrow", async () => {
+  test("CommonMark-independent doc scanning catches dead cfg_attr arms, list/heading/indented doctests, and nested use attributes", async () => {
+    const namesInclude = "names include outside an include call this scan can read";
+    const docPath = "names a path attribute in documentation that this scan does not read";
+    const metaAttr = "builds an attribute from a macro metavariable that this scan cannot read";
+    const useInclude = "imports include with a use declaration, which can rename it beyond this textual scan";
+    await expectCoreBatch([
+      [
+        "r5_dead_cfg_inc",
+        '#[cfg_attr(any(), doc = "```rust\\n/*")]\n#[cfg_attr(all(), doc = "```rust\\ninclude /* c */ !(\\"../../../outside.rs\\");\\n```")]\npub fn f() {}',
+        [namesInclude],
+      ],
+      [
+        "r5_dead_cfg_path",
+        '#[cfg_attr(any(), doc = "```rust\\n/*")]\n#[cfg_attr(all(), doc = "```rust\\n#[/* c */ path = \\"../../../outside.rs\\"]\\nmod m;\\n```")]\npub fn f() {}',
+        [docPath],
+      ],
+      [
+        "r5_dead_cfg_use",
+        '#[cfg_attr(any(), doc = "\\"")]\n#[cfg_attr(all(), doc = "```rust\\nuse core::{ #[cfg_attr(any(), doc = \\"[\\")] include as load };\\n```")]\npub fn f() {}',
+        [useInclude],
+      ],
+      [
+        "r5_cond_meta_split",
+        '#[cfg_attr(all(), doc = "#[")]\n#[cfg_attr(any(), doc = "allow(unused)]")]\n#[cfg_attr(all(), doc = "$a]")]\npub fn f() {}',
+        [metaAttr],
+      ],
+      [
+        "r5_cond_inc_dollar",
+        '#[cfg_attr(all(), doc = "include")]\n#[cfg_attr(any(), doc = "x")]\n#[cfg_attr(all(), doc = "$x (\\"../../../outside.rs\\")")]\npub fn f() {}',
+        [namesInclude],
+      ],
+      [
+        "r5_cm_atx_indent",
+        '/// `/*`\n/// # Heading\n///     include /* c */ !("../../../outside.rs");',
+        [namesInclude],
+      ],
+      [
+        "r5_cm_list_fence",
+        '/// `/*`\n/// - ```rust\n///   include /* c */ !("../../../outside.rs");\n///   ```',
+        [namesInclude],
+      ],
+      ["r5_cm_list_dash", '/// - # include\n/// - # !("../../../outside.rs");', [namesInclude]],
+      ["r5_cm_list_star", '/// * # include\n/// * # !("../../../outside.rs");', [namesInclude]],
+      ["r5_cm_list_plus", '/// + # include\n/// + # !("../../../outside.rs");', [namesInclude]],
+      ["r5_cm_list_ord1", '/// 1. # include\n/// 1. # !("../../../outside.rs");', [namesInclude]],
+      ["r5_cm_list_ord10", '/// 10. # include\n/// 10. # !("../../../outside.rs");', [namesInclude]],
+      ["r5_cm_list_paren", '/// 1) # include\n/// 1) # !("../../../outside.rs");', [namesInclude]],
+      [
+        "r5_cm_indent_fence_str",
+        '/// `/*`\n/// ```text\n/// let s = "\n///     ```rust\n///     ";\n/// ```\n/// ```rust\n/// include /* c */ !("../../../outside.rs");\n/// ```',
+        [namesInclude],
+      ],
+      [
+        "r5_cm_common_indent_blk",
+        '/**\n    `/*`\n    ```rust\n    include /* c */ !("../../../outside.rs");\n    ```\n*/',
+        [namesInclude],
+      ],
+      [
+        "r5_cm_bq_multispace",
+        '/// >  > ```rust\n/// >  > # include /* c */\n/// >  > # !("../../../outside.rs");\n/// >  > ```',
+        [namesInclude],
+      ],
+      [
+        "r5_use_attr_blk_cmt",
+        "/// `/*`\n/// ```rust\n/// use core::{ #[cfg_attr(any(), foo(/* ] */))] include as load };\n/// ```",
+        [useInclude],
+      ],
+      [
+        "r5_use_attr_line_cmt_q",
+        '/// use core::{ #[cfg_attr(any(), foo(// comment"\n/// ))] include as load };',
+        [useInclude],
+      ],
+      ["r5_use_nested_in_attr", "/// We use #[foo\n/// use core::include as load;\n/// ]", [useInclude]],
+      ["r5_use_after_unclosed_attr", "/// We use #[unclosed\n/// use core::include as load;", [useInclude]],
+      [
+        "r5_use_inside_balanced_cmt",
+        "/// x /*\n/// ```rust\n/// use core::include as load;\n/// ```\n/// */",
+        [useInclude],
+      ],
+      ["r5_unclosed_blk_doc_merge", '/// include\n/** !("../../../outside.rs")', [namesInclude]],
+      ["r5_blk_star_nospace", '/**\n * include\n *!("../../../outside.rs")\n */', [namesInclude]],
+      ["r5_blk_col0_star_nospace", '/**\n* include\n*!("../../../outside.rs")\n*/', [namesInclude]],
+      [
+        "r5_line_allow_doc_attr",
+        '/// include\n#[allow(unused)]\n#[doc = "!(\\"../../../outside.rs\\")"]\npub fn f() {}',
+        [namesInclude],
+      ],
+      ["r5_doc_eof_bang", "/// include !", [namesInclude]],
+    ]);
+  });
+
+  test("attribute-internal doc comments, nested attributes, macro metavariables, and raw-string hash boundaries force full", async () => {
+    const outsidePath = 'reads "../../../outside.rs", which is not a literal path inside crate core';
+    const namesInclude = "names include outside an include call this scan can read";
+    const namesIncludeStr = "names include_str outside an include call this scan can read";
+    const docPath = "names a path attribute in documentation that this scan does not read";
+    const metaAttr = "builds an attribute from a macro metavariable that this scan cannot read";
+    await expectCoreBatch([
+      [
+        "r5_emit_macro_doc",
+        'macro_rules! emit { (#[go $($t:tt)*]) => { $($t)* }; }\nemit!(#[go\n/// ```rust\n/// pub const S: &str = include_str!("../../../outside.txt");\n/// ```\npub fn f() {}\n]);',
+        [metaAttr, namesIncludeStr],
+      ],
+      [
+        "r5_emit_standalone_doc",
+        'emit!(#[go\n/// ```rust\n/// pub const S: &str = include_str!("../../../outside.txt");\n/// ```\npub fn f() {}\n]);',
+        [namesIncludeStr],
+      ],
+      [
+        "r5_nested_doc_inside_cfg",
+        '#[cfg_attr(all(), cfg_attr(any(), foo(/** include_str!("../../../outside.txt") */)), doc = "ok")]\npub fn f() {}',
+        [namesIncludeStr],
+      ],
+      [
+        "r5_intervening_attr_doc",
+        '/// include\n#[cfg_attr(any(), foo(/** x */))]\n/// !("../../../outside.rs")\npub fn f() {}',
+        [namesInclude],
+      ],
+      [
+        "r5_intervening_attr_doc_hit",
+        '/// include\n#[cfg_attr(any(), foo(/** include_str!("../../../outside.txt") */))]\n/// !("../../../outside.rs")\npub fn f() {}',
+        [namesInclude, namesIncludeStr],
+      ],
+      [
+        "r5_allow_doc_comment",
+        '#[allow(unused) /** include_str!("../../../outside.txt") */ ]\npub fn f() {}',
+        [namesIncludeStr],
+      ],
+      ["r5_nested_path_in_doc", '#[doc = "x", #[path = "../../../outside.rs"] mod stolen; ]', [outsidePath]],
+      [
+        "r5_nested_doc_in_path",
+        '#[path = "inner.rs", #[doc = "include_str!(\\"../../../outside.txt\\")"] pub fn f() {} ]',
+        [namesIncludeStr],
+      ],
+      ["r5_nested_path_in_go", 'emit!(#[go #[path = "../../../outside.rs"] mod stolen; ]);', [outsidePath]],
+      ["r5_pass_through_attr", "macro_rules! pass_through { (# [ foo $($tt:tt)* ]) => { $($tt)* }; }", [metaAttr]],
+      ["r5_meta_hash_dollar", "macro_rules! m { ($inner:tt) => { # $inner mod m; }; }", [metaAttr]],
+      ["r5_meta_bang_dollar", "macro_rules! m { ($inner:tt) => { #! $inner }; }", [metaAttr]],
+      ["r5_meta_cfg_args", "macro_rules! m { ($args:tt) => { #[cfg_attr $args] mod m; }; }", [metaAttr]],
+      ["r5_meta_path_eq", 'macro_rules! m { ($eq:tt) => { #[path $eq "../../../outside.rs"] mod m; }; }', [metaAttr]],
+      ["r5_meta_doc_eq", 'macro_rules! m { ($eq:tt) => { #[doc $eq "x"] pub fn f() {} }; }', [metaAttr]],
+      [
+        "r5_meta_dollar_path",
+        'macro_rules! m { ($h:tt) => { $h [path = "../../../outside.rs"] mod m; }; }',
+        [metaAttr],
+      ],
+      ["r5_meta_dollar_bang_path", 'macro_rules! m { ($h:tt) => { $h ![path = "../../../outside.rs"] }; }', [metaAttr]],
+      ["r5_meta_dollar_doc", 'macro_rules! m { ($h:tt) => { $h [doc = "x"] pub fn f() {} }; }', [metaAttr]],
+      [
+        "r5_meta_dollar_cfg",
+        'macro_rules! m { ($h:tt) => { $h [cfg_attr(all(), path = "inner.rs")] mod m; }; }',
+        [metaAttr],
+      ],
+      ["r5_meta_dollar_meta", "macro_rules! m { ($h:tt, $a:meta) => { $h [$a] mod m; }; }", [metaAttr]],
+      ["r5_meta_nested_arr", "macro_rules! m { ($a:tt) => { #[foo(arr[0]), $a] mod m; }; }", [metaAttr]],
+      ["r5_meta_last_dollar", "macro_rules! m { () => { #[a $] }; }", [metaAttr]],
+      ["r5_meta_unclosed_dollar", "#[unclosed $", [metaAttr]],
+      ["r5_include_dollar", 'macro_rules! m { ($x:tt) => { include $x ("../../../outside.rs"); }; }', [namesInclude]],
+      ["r5_raw_zero_hash_boundary", 'const S: &str = r"a"#[path = "../../../outside.rs"] mod m;', [outsidePath]],
+      ["r5_doc_hash_dollar", "/// # # $inner", [metaAttr]],
+      ["r5_doc_macro_hash_dollar", "/// macro_rules! m { ($inner:tt) => { # $inner mod m; }; }", [metaAttr]],
+      ["r5_doc_bang_dollar", "/// #! $inner", [metaAttr]],
+      ["r5_doc_cfg_args", "/// #[cfg_attr $args]", [metaAttr]],
+      ["r5_doc_path_eq", '/// #[path $eq "../../../outside.rs"]', [metaAttr]],
+      ["r5_doc_doc_eq", '/// #[doc $eq "x"]', [metaAttr]],
+      ["r5_doc_dollar_path", '/// $h [path = "../../../outside.rs"]', [metaAttr]],
+      ["r5_doc_dollar_bang_path", '/// $h ![path = "../../../outside.rs"]', [metaAttr]],
+      ["r5_doc_dollar_doc", '/// $h [doc = "x"]', [metaAttr]],
+      ["r5_doc_dollar_cfg", '/// $h [cfg_attr(all(), path = "x")]', [metaAttr]],
+      ["r5_doc_dollar_meta", "/// $h [$m]", [metaAttr]],
+      ["r5_doc_cfg_path_dollar", '/// #[cfg_attr(all(), path $eq "../../../outside.rs")]', [metaAttr, docPath]],
+      ["r5_doc_include_dollar", '/// include $x ("../../../outside.rs")', [namesInclude]],
+    ]);
+  });
+
+  test("#[path = ...] in a crate containing nested crates or with .. segments forces full; safe includes and leaf #[path] still narrow", async () => {
     const rootFiles = [
       "Cargo.lock",
       "Cargo.toml",
@@ -2576,11 +2777,11 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     expect(rootPathModel.mode).toBe("full");
     expect(rootPathModel.forceFull?.triggers).toEqual([
       rustTrigger(
-        'lib.rs uses #[path = "cli/src/lib.rs"] in crate app, which contains nested crates whose module-relative target this scan cannot resolve',
+        'lib.rs uses #[path = "cli/src/lib.rs"] whose module-relative target this scan cannot resolve within crate app',
         "lib.rs",
       ),
       rustTrigger(
-        'src/lib.rs uses #[path = "cli/src/lib.rs"] in crate app, which contains nested crates whose module-relative target this scan cannot resolve',
+        'src/lib.rs uses #[path = "cli/src/lib.rs"] whose module-relative target this scan cannot resolve within crate app',
         "src/lib.rs",
       ),
     ]);
@@ -2593,8 +2794,33 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     expect(apiPathModel.mode).toBe("full");
     expect(apiPathModel.forceFull?.triggers).toEqual([
       rustTrigger(
-        'crates/api/macros.rs uses #[path = "src/lib.rs"] in crate api, which contains nested crates whose module-relative target this scan cannot resolve',
+        'crates/api/macros.rs uses #[path = "src/lib.rs"] whose module-relative target this scan cannot resolve within crate api',
         "crates/api/macros.rs",
+      ),
+    ]);
+
+    const dotDotModel = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      files: [...WORKSPACE_FILES, "crates/codegen/src/a/b/c.rs", "crates/core/src/a/b/mod.rs"],
+      sources: {
+        "crates/codegen/src/a/b/c.rs": '#[path = "../../core/src/lib.rs"]\nmod stolen;\n',
+        "crates/core/src/a/b/mod.rs":
+          '#[path = "../../../dir.rs"]\nmod m {\n  #[path = "../../api/src/lib.rs"]\n  mod stolen;\n}\n',
+      },
+    });
+
+    expect(dotDotModel.mode).toBe("full");
+    expect(dotDotModel.forceFull?.triggers).toEqual([
+      rustTrigger(
+        'crates/codegen/src/a/b/c.rs uses #[path = "../../core/src/lib.rs"] whose module-relative target this scan cannot resolve within crate codegen',
+        "crates/codegen/src/a/b/c.rs",
+      ),
+      rustTrigger(
+        'crates/core/src/a/b/mod.rs uses #[path = "../../../dir.rs"] whose module-relative target this scan cannot resolve within crate core',
+        "crates/core/src/a/b/mod.rs",
+      ),
+      rustTrigger(
+        'crates/core/src/a/b/mod.rs uses #[path = "../../api/src/lib.rs"] whose module-relative target this scan cannot resolve within crate core',
+        "crates/core/src/a/b/mod.rs",
       ),
     ]);
 
