@@ -283,7 +283,7 @@ describe("evaluateCommentSnapshot", () => {
     ).toEqual(missing);
   });
 
-  test("a symlink alone does not hold its language", async () => {
+  test("evaluateCommentSnapshot refuses an in-scope tracked symlink without marking its language held", async () => {
     const root = snapshotRoot({ [BASELINE]: baselineText() });
     symlinkSync("dangling.py", join(root, "link.py"));
     expect(
@@ -295,7 +295,12 @@ describe("evaluateCommentSnapshot", () => {
           ["link.py", "120000"],
         ]),
       }),
-    ).toMatchObject({ status: "pass", evidence: { sources: [{ language: "json", source: "builtin" }] } });
+    ).toMatchObject({
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G13: link.py: tracked symlink is not allowed inside G13 scope",
+      evidence: { sources: [{ language: "json", source: "builtin" }] },
+    });
   });
 
   test("a JSONC directive matches only JSONC files", async () => {
@@ -381,7 +386,7 @@ describe("evaluateCommentSnapshot", () => {
     });
   });
 
-  test("skips symlinks and non-regular tracked modes and fails closed on missing, non-regular or escaping files", async () => {
+  test("evaluateCommentSnapshot refuses tracked symlinks, skips gitlinks, and fails closed on missing, non-regular or escaping files", async () => {
     const outside = snapshotRoot({ "secret.yaml": "a: 1 # outside\n" });
     const root = snapshotRoot({ [BASELINE]: baselineText(), "ok.yaml": "a: 1\n", "sub.yaml": "a: 1 # c\n" });
     mkdirSync(join(root, "dir.yaml"));
@@ -404,13 +409,14 @@ describe("evaluateCommentSnapshot", () => {
     });
     expect(result.reason).toBe(
       [
+        "G13: link.yaml: tracked symlink is not allowed inside G13 scope",
         "G13: missing.yaml: cannot read tracked file (missing file missing.yaml)",
         "G13: dir.yaml: cannot read tracked file (non-regular file dir.yaml)",
         "G13: escape/secret.yaml: cannot read tracked file (path escapes scan root: escape/secret.yaml)",
         "G13: swapped.yaml: cannot read tracked file (non-regular file swapped.yaml)",
       ].join("\n"),
     );
-    expect(result.metrics).toEqual({ scannedFiles: 2, excludedFiles: 0, proseComments: 0, failures: 4 });
+    expect(result.metrics).toEqual({ scannedFiles: 2, excludedFiles: 0, proseComments: 0, failures: 5 });
   });
 });
 
@@ -424,7 +430,7 @@ describe("evaluateCommentTree", () => {
     ]).host;
   }
 
-  test("judges the regular files of the evaluated tree and skips its symlinks", async () => {
+  test("evaluateCommentTree judges regular files and refuses tracked symlinks", async () => {
     const scanRoot = snapshotRoot({ [BASELINE]: baselineText(), "a.yaml": "a: 1 # c\n", "link.yaml": "# link text\n" });
     const result = await evaluateCommentTree({
       commentsConfig: { enabled: true, sources: BUILTIN_SOURCES },
@@ -437,8 +443,13 @@ describe("evaluateCommentTree", () => {
         ),
       },
     });
-    expect(result.reason).toBe(`G13: a.yaml:1: prose comment (baseline 0). ${DESTINATIONS}`);
-    expect(result.metrics).toEqual({ scannedFiles: 2, excludedFiles: 0, proseComments: 1, failures: 1 });
+    expect(result.reason).toBe(
+      [
+        `G13: a.yaml:1: prose comment (baseline 0). ${DESTINATIONS}`,
+        "G13: link.yaml: tracked symlink is not allowed inside G13 scope",
+      ].join("\n"),
+    );
+    expect(result.metrics).toEqual({ scannedFiles: 2, excludedFiles: 0, proseComments: 1, failures: 2 });
   });
 
   test("fails closed when a declared external language's tracked file is missing from the scan root", async () => {
@@ -559,7 +570,7 @@ describe("evaluatePreCommitComments", () => {
     });
   });
 
-  test("skips staged symlinks and fails closed on unstaged or unreadable blobs", async () => {
+  test("evaluatePreCommitComments refuses staged symlinks and fails closed on unstaged or unreadable blobs", async () => {
     const result = await preCommit(
       {
         [BASELINE]: baseline,
@@ -574,11 +585,12 @@ describe("evaluatePreCommitComments", () => {
     );
     expect(result.reason).toBe(
       [
+        "G13: link.yaml: tracked symlink is not allowed inside G13 scope",
         "G13: ghost.yaml: cannot read staged file (not staged in index: ghost.yaml)",
         "G13: broken.yaml: cannot read staged file (cannot read staged blob: broken.yaml)",
       ].join("\n"),
     );
-    expect(result.metrics).toEqual({ scannedFiles: 0, excludedFiles: 0, proseComments: 0, failures: 2 });
+    expect(result.metrics).toEqual({ scannedFiles: 0, excludedFiles: 0, proseComments: 0, failures: 3 });
   });
 
   test("runs a declared external source over staged content and fails closed on a missing or symlinked staged file", async () => {
@@ -630,7 +642,12 @@ describe("evaluatePreCommitComments", () => {
         [BASELINE]: { mode: "100644", content: countsBaseline },
         "a.py": { mode: "120000", content: "# one\n" },
       }),
-    ).toMatchObject({ status: "n/a", metrics: { scannedFiles: 0, proseComments: 0 } });
+    ).toMatchObject({
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G13: a.py: tracked symlink is not allowed inside G13 scope",
+      metrics: { scannedFiles: 0, proseComments: 0, failures: 1 },
+    });
   });
 
   test("fails a staged file of a declared or undeclared external language and skips a builtin language declared n/a", async () => {

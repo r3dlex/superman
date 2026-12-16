@@ -26,7 +26,7 @@ import { lsTreeEntries } from "./effectiveConfig.ts";
 
 const DESTINATIONS =
   "Move meaning to a name or type, a behavior test, GLOSSARY.md, a why ADR (docs/adr/), or a workaround ADR (.archgate/adrs/WRK-*.md)";
-const REGULAR_GIT_MODES = new Set(["100644", "100755"]);
+const SYMLINK_GIT_MODE = "120000";
 const SOURCES_POINTER = "gates.comments.sources";
 
 type ExternalLanguage = Exclude<CommentLanguageName, "typescript" | "javascript" | "yaml" | "json">;
@@ -51,8 +51,6 @@ type CommentFinding = {
   column?: number;
   message: string;
 };
-
-type FileReadOutcome = { kind: "ok"; content: string } | { kind: "skip" } | { kind: "missing"; reason: string };
 
 type RegularFileRead = { kind: "ok"; content: string } | { kind: "missing"; reason: string };
 
@@ -109,8 +107,33 @@ function isBuiltinTarget(target: CommentFileTarget): target is BuiltinTarget {
   return isBuiltinCommentLanguage(sourceLanguageForTarget(target));
 }
 
-function isRegularTrackedFile(filePath: string, trackedModes: ReadonlyMap<string, string>): boolean {
-  return REGULAR_GIT_MODES.has(trackedModes.get(filePath) ?? "");
+function isRegularGitMode(mode: string | undefined): boolean {
+  return mode === "100644" || mode === "100755";
+}
+
+function trackedSymlinkFinding(file: string): CommentFinding {
+  return {
+    file,
+    message: `G13: ${file}: tracked symlink is not allowed inside G13 scope`,
+  };
+}
+
+function isDeclaredNaLanguage(
+  sources: Record<string, CommentSourceConfig> | undefined,
+  language: CommentLanguageName,
+): boolean {
+  return resolveLanguageSource(language, sources?.[language]).source?.kind === "n/a";
+}
+
+function recordTrackedSymlink(
+  acc: ScanAccumulator,
+  file: string,
+  language: CommentLanguageName,
+  sources: Record<string, CommentSourceConfig> | undefined,
+): void {
+  if (!isDeclaredNaLanguage(sources, language)) {
+    acc.findings.push(trackedSymlinkFinding(file));
+  }
 }
 
 function formatProseCommentFinding(file: string, lineNumber: number): string {
@@ -190,7 +213,7 @@ function applyComments(
   return { proseCount: measured };
 }
 
-function readContent(read: FileReadOutcome | undefined): string | undefined {
+function readContent(read: RegularFileRead | undefined): string | undefined {
   return read?.kind === "ok" ? read.content : undefined;
 }
 
@@ -366,13 +389,12 @@ function recordFileRead(
   file: string,
   target: BuiltinTarget,
   outcome: {
-    read: FileReadOutcome;
+    read: RegularFileRead;
     sourceLabel: string;
     directives: readonly CommentDirective[];
     baselineCounts: Record<string, number> | undefined;
   },
 ): void {
-  if (outcome.read.kind === "skip") return;
   if (outcome.read.kind === "missing") {
     acc.findings.push({ file, message: `G13: ${file}: cannot read ${outcome.sourceLabel} (${outcome.read.reason})` });
     return;
@@ -491,15 +513,15 @@ export async function evaluateCommentSnapshot(options: {
   if (!isRepoRelativePath(baselinePath)) return invalidBaselinePathResult(baselinePath);
   const canonicalRoot = realpathSync(options.scanRoot);
   const trackedSet = new Set(options.trackedModes.keys());
-  const baselineRead = isRegularTrackedFile(baselinePath, options.trackedModes)
+  const baselineRead = isRegularGitMode(options.trackedModes.get(baselinePath))
     ? readRegularFileInRoot(canonicalRoot, baselinePath)
     : undefined;
   const loaded = loadBaselineFromText(baselinePath, readContent(baselineRead));
   if (!loaded.ok) return loaded.result;
   const acc = createScanAccumulator();
   const held = new Set<CommentLanguageName>();
-  for (const file of options.trackedModes.keys()) {
-    if (!isRegularTrackedFile(file, options.trackedModes)) continue;
+  for (const [file, mode] of options.trackedModes) {
+    if (!isRegularGitMode(mode)) continue;
     const target = commentTargetForFile(file);
     if (!target) continue;
     if (matchesAnyExclude(file, loaded.baseline.exclude)) {
@@ -512,11 +534,14 @@ export async function evaluateCommentSnapshot(options: {
   acc.findings.push(...declared.findings);
   const comparisonCounts = options.recordRoot === undefined ? loaded.baseline.counts : undefined;
   const runs = new Map<CommentLanguageName, ExternalRun>();
-  for (const file of options.trackedModes.keys()) {
-    if (!isRegularTrackedFile(file, options.trackedModes)) continue;
+  for (const [file, mode] of options.trackedModes) {
     const target = commentTargetForFile(file);
     if (!target || matchesAnyExclude(file, loaded.baseline.exclude)) continue;
     const language = sourceLanguageForTarget(target);
+    if (!isRegularGitMode(mode)) {
+      if (mode === SYMLINK_GIT_MODE) recordTrackedSymlink(acc, file, language, options.commentsConfig.sources);
+      continue;
+    }
     const source = declared.sources.get(language);
     if (source?.kind === "n/a") continue;
     if (isBuiltinTarget(target)) {
@@ -583,10 +608,23 @@ export async function evaluateCommentTree(options: {
   });
 }
 
-async function readStagedRegularBlob(root: string, filePath: string, gitTarget: GitOptions): Promise<FileReadOutcome> {
-  const mode = await stagedMode(root, filePath, gitTarget);
+async function readStagedBaselineText(
+  root: string,
+  baselinePath: string,
+  gitTarget: GitOptions,
+): Promise<string | undefined> {
+  const mode = await stagedMode(root, baselinePath, gitTarget);
+  if (!isRegularGitMode(mode)) return undefined;
+  return showBlob(root, "", baselinePath, gitTarget);
+}
+
+async function readStagedRegularBlob(
+  root: string,
+  filePath: string,
+  mode: string | undefined,
+  gitTarget: GitOptions,
+): Promise<RegularFileRead> {
   if (mode === undefined) return { kind: "missing", reason: `not staged in index: ${filePath}` };
-  if (!REGULAR_GIT_MODES.has(mode)) return { kind: "skip" };
   const blob = await showBlob(root, "", filePath, gitTarget);
   if (blob === undefined) return { kind: "missing", reason: `cannot read staged blob: ${filePath}` };
   return { kind: "ok", content: blob };
@@ -604,19 +642,22 @@ export async function evaluatePreCommitComments(options: {
   const { root, commentsConfig, entries, gitTarget } = options;
   const baselinePath = resolveCommentBaselinePath(commentsConfig);
   if (!isRepoRelativePath(baselinePath)) return invalidBaselinePathResult(baselinePath);
-  const baselineRead = await readStagedRegularBlob(root, baselinePath, gitTarget);
-  const loaded = loadBaselineFromText(baselinePath, readContent(baselineRead));
+  const loaded = loadBaselineFromText(baselinePath, await readStagedBaselineText(root, baselinePath, gitTarget));
   if (!loaded.ok) return loaded.result;
   const acc = createScanAccumulator();
   const held = new Set<CommentLanguageName>();
+  const stagedModes = new Map<string, string | undefined>();
   for (const entry of entries) {
     if (entry.status === "D") continue;
     const target = commentTargetForFile(entry.path);
     if (!target) continue;
+    const mode = await stagedMode(root, entry.path, gitTarget);
+    stagedModes.set(entry.path, mode);
     if (matchesAnyExclude(entry.path, loaded.baseline.exclude)) {
-      acc.excludedFiles++;
+      if (isRegularGitMode(mode)) acc.excludedFiles++;
       continue;
     }
+    if (mode !== undefined && !isRegularGitMode(mode)) continue;
     held.add(sourceLanguageForTarget(target));
   }
   const declared = resolveLanguageSources(commentsConfig.sources, [...held].sort());
@@ -636,9 +677,14 @@ export async function evaluatePreCommitComments(options: {
     const target = commentTargetForFile(entry.path);
     if (!target || matchesAnyExclude(entry.path, loaded.baseline.exclude)) continue;
     const language = sourceLanguageForTarget(target);
+    const mode = stagedModes.get(entry.path);
+    if (mode !== undefined && !isRegularGitMode(mode)) {
+      if (mode === SYMLINK_GIT_MODE) recordTrackedSymlink(acc, entry.path, language, commentsConfig.sources);
+      continue;
+    }
     const source = declared.sources.get(language);
     if (source?.kind === "n/a") continue;
-    const read = await readStagedRegularBlob(root, entry.path, gitTarget);
+    const read = await readStagedRegularBlob(root, entry.path, mode, gitTarget);
     if (isBuiltinTarget(target)) {
       recordFileRead(acc, entry.path, target, {
         read,
@@ -654,7 +700,6 @@ export async function evaluatePreCommitComments(options: {
         });
         continue;
       }
-      if (read.kind === "skip") continue;
       externalRunFor(runs, language, source).files.push({ path: entry.path, content: read.content });
     }
   }
