@@ -64,6 +64,14 @@ type ResultFields = {
   reason?: string;
   delegatedTo?: string;
   toolVersion?: string;
+  engine?: string;
+  version?: string;
+  leg?: string;
+  selectionRule?: string;
+  notMeasured?: string[];
+  omissions?: string[];
+  rawCounts?: Record<string, number>;
+  engines?: Record<string, unknown>[];
   target?: string;
   durationMs?: number;
   score?: number;
@@ -143,6 +151,14 @@ function optionalResultFields(input: ReceiptResultInput): Record<string, unknown
     "reason",
     "delegatedTo",
     "toolVersion",
+    "engine",
+    "version",
+    "leg",
+    "selectionRule",
+    "notMeasured",
+    "omissions",
+    "rawCounts",
+    "engines",
     "target",
     "score",
     "baseScore",

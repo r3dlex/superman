@@ -336,7 +336,7 @@ function checkM05Counts(name: string, counts: QualityProfileRecord["counts"], sc
       `Profile "${name}": invalidating mutation counts (CompileError, RuntimeError, Ignored, Pending) must be 0`,
     );
   }
-  const rawSum = counts.Killed + counts.Survived + counts.NoCoverage + counts.Timeout;
+  const rawSum = counts.Killed + counts.Survived + counts.NoCoverage + counts.Timeout + (counts.Equivalent ?? 0);
   if (counts.totalMutants !== rawSum) {
     errors.push(`Profile "${name}": counts.totalMutants (${counts.totalMutants}) disagrees with raw sum (${rawSum})`);
   }
@@ -378,7 +378,7 @@ function validateM05ProfileTightening(
   after: QualityProfileRecord,
   errors: string[],
 ): void {
-  if (name === "broad") {
+  if (name === "broad" || name.startsWith("broad:")) {
     if (canonicalJson(before) !== canonicalJson(after)) {
       errors.push(`Profile "${name}": ticket PRs may not modify broad profile; needs a spec-kind PR or broad audit`);
     }
@@ -416,7 +416,8 @@ function validateSpecM05Doc(afterText: string): RatchetValidationResult {
   if (!res.ok) return { ok: false, errors: [`Proposed ratchet invalid: ${res.errors.join("; ")}`] };
   const rec = res.record as VersionedQualityRecord;
   const errors: string[] = [];
-  for (const [name, profile] of Object.entries(rec.profiles)) {
+  for (const [name, rawProfile] of Object.entries(rec.profiles)) {
+    const profile = rawProfile as QualityProfileRecord;
     if (rec.decision === undefined && profile.decision === undefined) {
       errors.push(`Profile "${name}": spec-kind ratchet update requires a decision citation`);
     }
@@ -441,8 +442,9 @@ function validateM05VersionedRatchet(beforeText: string, afterText: string): str
   for (const name of Object.keys(afterRec.profiles)) {
     if (!Object.hasOwn(beforeRec.profiles, name)) errors.push(`Ratchet profile "${name}" added: needs a spec-kind PR`);
   }
-  for (const [name, b] of Object.entries(beforeRec.profiles)) {
-    const a = afterRec.profiles[name as keyof typeof afterRec.profiles];
+  for (const [name, rawBefore] of Object.entries(beforeRec.profiles)) {
+    const b = rawBefore as QualityProfileRecord;
+    const a = afterRec.profiles[name];
     if (!a) errors.push(`Ratchet profile "${name}" deleted: needs a spec-kind PR`);
     else validateM05ProfileTightening(name, b, a, errors);
   }

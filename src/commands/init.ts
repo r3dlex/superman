@@ -11,12 +11,25 @@ import {
 import { unifiedDiff } from "../diff.ts";
 import type { ExecHost } from "../exec.ts";
 import { DEFAULT_COMMENT_BASELINE_PATH } from "../gates/commentBaselines.ts";
+import {
+  isEngineDeclaration,
+  type MutationEngineConfigEntry,
+  validateMutationEnginesConfig,
+} from "../gates/mutationEngine.ts";
 import { configValue, type GitOptions, gitPath, isLinkedWorktree, repoRoot, setLocalConfig } from "../git.ts";
 import { type Harness, parseHarness } from "../harness.ts";
 import { HOOK_MANAGER_PATHS } from "../lefthookPaths.ts";
 import { npmrcTemplate, provisionArgv, provisioningErrors } from "../provision.ts";
 import { codeownersTemplate, mergeAgents } from "../templates/agents.ts";
-import { CI_WORKFLOW, type CiProfile, ciProfileErrors, ciTemplate, requiredChecks } from "../templates/ci.ts";
+import {
+  CI_WORKFLOW,
+  type CiProfile,
+  ciProfileErrors,
+  ciTemplate,
+  MUTATION_DELEGATIONS_PATH,
+  mutationDelegationsTemplate,
+  requiredChecks,
+} from "../templates/ci.ts";
 import { commentBaselineTemplate } from "../templates/comments.ts";
 import {
   type ConfigOptions,
@@ -158,17 +171,37 @@ function forceText(existing: string | undefined, generated: Generated): string {
 
 type Identity = { appId: number; approver: string; appSlug: string };
 
-function generatedFiles(flags: Flags, agents: string, profile: CiProfile, identity: Identity): Generated[] {
+function readPolyglotMutationEngines(root: string, profile: CiProfile): MutationEngineConfigEntry[] | undefined {
+  if (profile.mutationEngines?.length) return profile.mutationEngines;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(read(join(root, "superman.config.json")) as string);
+  } catch {}
+  const gates = isRecord(parsed) && isRecord(parsed.gates) ? parsed.gates : undefined;
+  const mutation = gates && isRecord(gates.mutation) ? gates.mutation : undefined;
+  const entries =
+    mutation && Array.isArray(mutation.engines) ? (mutation.engines as MutationEngineConfigEntry[]) : undefined;
+  return entries && validateMutationEnginesConfig(entries).length === 0 ? entries : undefined;
+}
+
+function generatedFiles(
+  flags: Flags,
+  agents: string,
+  profile: CiProfile,
+  identity: Identity,
+  mutationEngines?: readonly MutationEngineConfigEntry[],
+): Generated[] {
   const configOptions: ConfigOptions = {
     ...identity,
     repo: profile.repository,
-    requiredChecks: requiredChecks(profile),
+    requiredChecks: requiredChecks(profile, mutationEngines),
     repoKind: flags.repoKind,
     whyAdrs: flags.whyAdrs,
     glossary: flags.glossary,
+    mutationEngines,
   };
   const whyAdrs = normalizeAdrsDir(flags.whyAdrs);
-  return [
+  const files: Generated[] = [
     {
       file: "superman.config.json",
       text: configTemplate(configOptions),
@@ -190,8 +223,16 @@ function generatedFiles(flags: Flags, agents: string, profile: CiProfile, identi
     { file: "AGENTS.md", text: agents },
     { file: "CODEOWNERS", text: codeownersTemplate(identity.approver) },
     { file: ".npmrc", text: npmrcTemplate() },
-    { file: CI_WORKFLOW, text: ciTemplate(profile) },
+    { file: CI_WORKFLOW, text: ciTemplate(profile, mutationEngines) },
   ];
+  if (mutationEngines?.some(isEngineDeclaration)) {
+    files.push({
+      file: MUTATION_DELEGATIONS_PATH,
+      text: mutationDelegationsTemplate(mutationEngines),
+      exact: true,
+    });
+  }
+  return files;
 }
 
 type Inputs = { ciProfile: string; approver: string; appSlug: string };
@@ -421,11 +462,18 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
       stderr: "init: AGENTS.md has <!-- superman:start --> without a later <!-- superman:end -->; fix the markers\n",
     };
   }
-  const files = generatedFiles(flags, agents, loaded.profile, {
-    appId,
-    approver: inputs.approver,
-    appSlug: inputs.appSlug,
-  });
+  const polyglotEngines = flags.repoKind === "polyglot" ? readPolyglotMutationEngines(root, loaded.profile) : [];
+  const files = generatedFiles(
+    flags,
+    agents,
+    loaded.profile,
+    {
+      appId,
+      approver: inputs.approver,
+      appSlug: inputs.appSlug,
+    },
+    polyglotEngines,
+  );
   if (flags.codegraphHarness !== undefined) {
     const codegraph = codegraphGeneratedFiles(root, flags.codegraphHarness, flags.codegraphBin);
     if (!codegraph.ok) return { code: 1, stdout: "", stderr: codegraph.error };

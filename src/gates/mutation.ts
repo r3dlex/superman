@@ -350,7 +350,9 @@ export function validateReviewedDispositions(
     throw new Error("G6: invalid mutation-dispositions.json");
   }
   const seen = new Set<string>();
-  return obj.dispositions.map((entry) => parseSingleDisposition(entry, readCandidateBytes, seen));
+  return obj.dispositions
+    .filter((entry) => asObject(entry)?.engine === undefined)
+    .map((entry) => parseSingleDisposition(entry, readCandidateBytes, seen));
 }
 
 /** Raw Stryker mutant status union. */

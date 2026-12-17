@@ -12,6 +12,8 @@ export type GateStatusDeclaration = {
   leg: string;
   status: "n/a" | "unarmed";
   reason: string;
+  engine?: string;
+  delegatedTo?: string;
 };
 
 export type RuleUnarmedDeclaration = {
@@ -98,6 +100,7 @@ export function evaluateGateStatus(
   const match = declarations.find(
     (entry) =>
       entry.gate === observation.gate &&
+      entry.engine === undefined &&
       entry.stage === context.stage &&
       entry.leg === context.leg &&
       entry.status === observation.status,

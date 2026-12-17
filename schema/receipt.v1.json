@@ -488,6 +488,29 @@
         "reason": { "type": "string", "minLength": 1 },
         "delegatedTo": { "type": "string", "minLength": 1 },
         "toolVersion": { "type": "string", "minLength": 1 },
+        "engine": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 },
+        "leg": { "type": "string", "minLength": 1 },
+        "selectionRule": { "type": "string", "minLength": 1 },
+        "notMeasured": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "omissions": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "rawCounts": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
+        "engines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
         "target": { "type": "string", "minLength": 1 },
         "durationMs": { "type": "integer", "minimum": 0 },
         "score": { "type": "number" },

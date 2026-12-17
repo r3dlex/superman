@@ -41,6 +41,7 @@ import {
 import { matchesAny } from "../glob.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import { line } from "../line.ts";
+import { loadLock } from "../lock.ts";
 import {
   formatCiAnnotations,
   formatCiArtifactName,
@@ -74,6 +75,7 @@ import { buildG2UnitsFromScopes } from "./g2Units.ts";
 import { type CachedPassLookup, type G2Scopes, type GateScopePlan, planGateScopes, withScope } from "./gateScopes.ts";
 import { evaluateFullCorpusDuplication } from "./jscpd.ts";
 import { type CriticalCaseSpec, criticalCaseArgv } from "./mutation.ts";
+import type { MutationEngineAdapter } from "./mutationEngine.ts";
 import {
   assertCompleteAccounting,
   evaluateGateStatus,
@@ -122,6 +124,8 @@ export type StageQualityOptions = {
   leg?: string;
   gate?: string;
   mutationLane?: "fast" | "slow";
+  mutationEngine?: string;
+  mutationAdapters?: readonly MutationEngineAdapter[];
   incremental?: boolean;
   broadAudit?: boolean;
   releaseRevision?: string;
@@ -202,6 +206,8 @@ function parseDeclarationEntry(
   if (entry.status !== "n/a" && entry.status !== "unarmed") {
     return { ok: false, reason: `GC01: invalid status ${String(entry.status)} for ${gate}/${stage}` };
   }
+  const engine = nonEmptyText(entry.engine);
+  const delegatedTo = nonEmptyText(entry.delegatedTo);
   return {
     ok: true,
     decl: {
@@ -210,6 +216,8 @@ function parseDeclarationEntry(
       leg: nonEmptyText(entry.leg) ?? defaultLeg,
       status: entry.status,
       reason,
+      ...(engine ? { engine } : {}),
+      ...(delegatedTo ? { delegatedTo } : {}),
     },
   };
 }
@@ -397,6 +405,10 @@ function loadBootstrapPolicy(
   const raw = rawRes.value;
   const declRes = parseDeclarationsMap(raw?.declarations, leg);
   if (!declRes.ok) return declRes;
+  const mutDelegRes = readJsonStrict(join(root, ".superman/ci/mutation-delegations.json"));
+  if (!mutDelegRes.ok) return { ok: false, reason: `policy-refusal: ${mutDelegRes.reason}` };
+  const mutDeclRes = parseDeclarationsMap(mutDelegRes.value?.declarations, leg);
+  if (!mutDeclRes.ok) return mutDeclRes;
   const ruleRes = parseRuleDeclarations(raw?.ruleDeclarations, leg);
   if (!ruleRes.ok) return ruleRes;
   const broadAuditRes = parseBroadAuditPolicy(raw?.broadAudit);
@@ -423,7 +435,7 @@ function loadBootstrapPolicy(
       hasDeclaredPolicyInputs,
       stageGates,
       stageMap,
-      gateDeclarations: declRes.list,
+      gateDeclarations: [...declRes.list, ...mutDeclRes.list],
       ruleDeclarations: ruleRes.list,
       g11Delegations: parseDelegationsMap(raw?.delegations),
       duplication: {
@@ -1206,6 +1218,7 @@ async function runStageG5(d: GateDispatchContext): Promise<ReceiptResultInput> {
 }
 
 async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultInput> {
+  const lockRes = existsSync(join(d.scanRoot, "superman.lock.json")) ? loadLock(d.scanRoot) : undefined;
   const outcome = await executeStageG6({
     root: d.options.root,
     scanRoot: d.scanRoot,
@@ -1217,6 +1230,11 @@ async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultI
     testedMergeSha: d.hbmCtx.testedMergeSha,
     evaluatedSha: d.options.evaluatedSha,
     mutationLane: d.options.mutationLane,
+    mutationEngine: d.options.mutationEngine ?? nonEmptyText(d.env.SUPERMAN_MUTATION_ENGINE),
+    mutationEngines: d.options.config?.gates.mutation?.engines,
+    mutationAdapters: d.options.mutationAdapters,
+    affectedProviders: d.options.affectedModel?.providers.map((entry) => entry.id),
+    lockTools: lockRes?.lock?.tools,
     incremental: d.options.incremental,
     broadAudit: d.options.broadAudit,
     releaseRevision: d.options.releaseRevision,
@@ -1739,6 +1757,12 @@ function collectToolVersions(
   for (const r of results) {
     const toolKey = GATE_TOOL_NAME[r.gate];
     if (r.toolVersion && toolKey) tools[toolKey] = r.toolVersion;
+    if (r.engine && r.version) tools[r.engine] = r.version;
+    for (const sub of r.engines ?? []) {
+      const eng = nonEmptyText(sub.engine);
+      const ver = nonEmptyText(sub.version);
+      if (eng && ver) tools[eng] = ver;
+    }
   }
   if (context.nodeHost?.nodeDenoGlobal === "undefined") tools.node = context.nodeHost.version;
   if (context.pnpmVersion) tools.pnpm = context.pnpmVersion;
