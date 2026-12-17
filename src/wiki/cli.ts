@@ -147,10 +147,11 @@ export async function runWikiCheckCommand(
 
   const nowMs = options.now ?? Date.now;
   const startedMs = nowMs();
-  if (!Number.isFinite(startedMs)) {
+  const startedDate = new Date(startedMs);
+  if (!Number.isFinite(startedDate.getTime())) {
     return { code: 2, stdout: "", stderr: line("wiki check: ", "invalid clock timestamp (expected finite epoch ms)") };
   }
-  const startedAt = new Date(startedMs).toISOString();
+  const startedAt = startedDate.toISOString();
   const gitTarget: GitOptions = { host: options.host, env: options.env };
 
   const repo = await loadRepoConfig(options.cwd, gitTarget, "wiki check");

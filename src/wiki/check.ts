@@ -28,6 +28,7 @@ import {
 } from "../vault.ts";
 import { matchesHeadingFragment, resolveWikiLinkTarget } from "./links.ts";
 import {
+  type ArchiveBodyInput,
   extractArchivedPrEntries,
   isLogArchivePage,
   parseActiveLog,
@@ -65,6 +66,7 @@ type ParsedPage =
       yamlError: { line: number; column: number; message: string };
       markdown: MarkdownParseResult;
       body: string;
+      bodyStartLine: number;
       rawText: string;
     }
   | {
@@ -75,6 +77,7 @@ type ParsedPage =
       frontmatter?: YamlValue;
       markdown: MarkdownParseResult;
       body: string;
+      bodyStartLine: number;
       rawText: string;
     };
 
@@ -251,6 +254,7 @@ function parsePageDocument(file: string, rawText: string): ParsedPage {
       hasFrontmatter: false,
       markdown: parseMarkdown(rawText, 1),
       body: rawText,
+      bodyStartLine: 1,
       rawText,
     };
   }
@@ -262,6 +266,7 @@ function parsePageDocument(file: string, rawText: string): ParsedPage {
       yamlError: { line: fm.line, column: 1, message: fm.message },
       markdown: parseMarkdown(rawText, 1),
       body: rawText,
+      bodyStartLine: 1,
       rawText,
     };
   }
@@ -272,6 +277,7 @@ function parsePageDocument(file: string, rawText: string): ParsedPage {
       hasFrontmatter: false,
       markdown: parseMarkdown(fm.body, fm.bodyStartLine),
       body: fm.body,
+      bodyStartLine: fm.bodyStartLine,
       rawText,
     };
   }
@@ -283,6 +289,7 @@ function parsePageDocument(file: string, rawText: string): ParsedPage {
       yamlError: { line: parsedYaml.line, column: parsedYaml.column, message: parsedYaml.message },
       markdown: parseMarkdown(fm.body, fm.bodyStartLine),
       body: fm.body,
+      bodyStartLine: fm.bodyStartLine,
       rawText,
     };
   }
@@ -293,6 +300,7 @@ function parsePageDocument(file: string, rawText: string): ParsedPage {
     frontmatter: parsedYaml.value,
     markdown: parseMarkdown(fm.body, fm.bodyStartLine),
     body: fm.body,
+    bodyStartLine: fm.bodyStartLine,
     rawText,
   };
 }
@@ -989,14 +997,14 @@ export async function evaluateWikiCheck(options: WikiStageOptions): Promise<Wiki
   if (headLogPage) {
     const headLog = parseActiveLog(headLogPage.rawText, WIKI_LOG_PATH);
     let baseLog: ReturnType<typeof parseActiveLog> | undefined;
-    const baseArchiveBodies = new Map<string, string>();
-    const headArchiveBodies = new Map<string, string>();
+    const baseArchiveBodies = new Map<string, ArchiveBodyInput>();
+    const headArchiveBodies = new Map<string, ArchiveBodyInput>();
 
     for (const file of indexedPages) {
       const page = headPages.get(file);
       const fm = page && !page.yamlError ? page.frontmatter : undefined;
       if (page?.kind === "concept" && isLogArchivePage(file, fm)) {
-        headArchiveBodies.set(file, page.body);
+        headArchiveBodies.set(file, { body: page.body, bodyStartLine: page.bodyStartLine });
       }
     }
 
@@ -1019,12 +1027,12 @@ export async function evaluateWikiCheck(options: WikiStageOptions): Promise<Wiki
       if (classifyWikiMarkdown(baseFile) !== "concept") continue;
       const raw = await diff.readBlob(diff.base, baseFile);
       if (raw === undefined) {
-        if (prRes.identity.required && isLogArchivePage(baseFile)) {
+        if (prRes.identity.required) {
           failures.push({
             file: baseFile,
             line: 1,
             code: "unreadable-base-history",
-            message: `cannot read base log archive ${baseFile} from ${diff.base} to verify PR log transition`,
+            message: `cannot read base wiki page ${baseFile} from ${diff.base} to verify PR log archive history`,
             fix: "fetch base commit history so G12 can verify base log archives",
           });
         }
@@ -1033,7 +1041,7 @@ export async function evaluateWikiCheck(options: WikiStageOptions): Promise<Wiki
       const parsedBase = parsePageDocument(baseFile, raw);
       const baseFm = parsedBase.yamlError ? undefined : parsedBase.frontmatter;
       if (isLogArchivePage(baseFile, baseFm)) {
-        baseArchiveBodies.set(baseFile, parsedBase.body);
+        baseArchiveBodies.set(baseFile, { body: parsedBase.body, bodyStartLine: parsedBase.bodyStartLine });
       }
     }
 

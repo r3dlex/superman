@@ -48,8 +48,9 @@ function advanceFence(line: string, current: FenceState | undefined): { next: Fe
 }
 
 type NonFenceLine = { lineNumber: number; lineText: string; afterBlank: boolean };
+type EntryLead = { kind: "bullet" | "heading"; indent: number };
 
-function iterateNonFenceLines(content: string): NonFenceLine[] {
+function iterateNonFenceLines(content: string, startLine = 1): NonFenceLine[] {
   const lines = content.replaceAll("\r\n", "\n").split("\n");
   const out: NonFenceLine[] = [];
   let fence: FenceState | undefined;
@@ -61,16 +62,36 @@ function iterateNonFenceLines(content: string): NonFenceLine[] {
       afterBlank = true;
       continue;
     }
-    out.push({ lineNumber: i + 1, lineText, afterBlank });
+    out.push({ lineNumber: startLine + i, lineText, afterBlank });
     afterBlank = false;
   }
   return out;
 }
 
-function parseLogEntryLead(lineText: string): { kind: "bullet" | "heading"; indent: number } | undefined {
+function parseLogEntryLead(lineText: string): EntryLead | undefined {
   const match = /^([ \t]*)(?:([-*+])|(#{3,6}))[ \t]/u.exec(lineText);
   if (!match) return undefined;
   return { kind: match[2] !== undefined ? "bullet" : "heading", indent: (match[1] as string).length };
+}
+
+function extractPrToken(lineText: string): string | undefined {
+  const match = /\bPR\s+#(0\d+|[1-9]\d*)\b/u.exec(stripInlineCodeSpans(lineText));
+  return match ? (match[1] as string) : undefined;
+}
+
+function continuesLogEntry(
+  active: EntryLead,
+  lineText: string,
+  afterBlank: boolean,
+  prLead: EntryLead | undefined,
+): boolean {
+  const isHeading = /^ {0,3}#{1,6}[ \t]/u.test(lineText);
+  if (active.kind === "heading") {
+    return !isHeading && !(prLead !== undefined && prLead.indent <= active.indent);
+  }
+  const leadingIndent = (/^[ \t]*/u.exec(lineText) as RegExpExecArray)[0].length;
+  const isBullet = /^[ \t]*[-*+][ \t]/u.test(lineText);
+  return leadingIndent > active.indent || (!afterBlank && !isHeading && !isBullet);
 }
 
 function isIndentedCodeAfterBlank(afterBlank: boolean, lineText: string): boolean {
@@ -147,15 +168,10 @@ export function parseActiveLog(content: string, file = WIKI_LOG_PATH): ActiveLog
       continue;
     }
 
+    const entryLead = parseLogEntryLead(lineText);
+    const rawNum = entryLead ? extractPrToken(lineText) : undefined;
     if (activeEntry) {
-      const leadingIndent = (/^[ \t]*/u.exec(lineText) as RegExpExecArray)[0].length;
-      const isHeading = /^ {0,3}#{1,6}[ \t]/u.test(lineText);
-      const isBullet = /^[ \t]*[-*+][ \t]/u.test(lineText);
-      const continuesHeading = activeEntry.kind === "heading" && !isHeading;
-      const continuesBullet =
-        activeEntry.kind === "bullet" &&
-        (leadingIndent > activeEntry.indent || (!afterBlank && !isHeading && !isBullet));
-      if (continuesHeading || continuesBullet) {
+      if (continuesLogEntry(activeEntry, lineText, afterBlank, rawNum !== undefined ? entryLead : undefined)) {
         activeEntry.text += `\n${lineText}`;
         continue;
       }
@@ -163,14 +179,7 @@ export function parseActiveLog(content: string, file = WIKI_LOG_PATH): ActiveLog
     }
 
     if (isIndentedCodeAfterBlank(afterBlank, lineText)) continue;
-
-    const entryLead = parseLogEntryLead(lineText);
-    if (!entryLead) continue;
-
-    const stripped = stripInlineCodeSpans(lineText);
-    const prMatch = /\bPR\s+#(0\d+|[1-9]\d*)\b/u.exec(stripped);
-    if (!prMatch) continue;
-    const rawNum = prMatch[1] as string;
+    if (!entryLead || rawNum === undefined) continue;
     if (rawNum.startsWith("0")) {
       failures.push({
         file,
@@ -216,19 +225,29 @@ export function parseActiveLog(content: string, file = WIKI_LOG_PATH): ActiveLog
   return { entries, failures };
 }
 
-export function extractArchivedPrEntries(archiveBodies: ReadonlyMap<string, string>): {
+export type ArchiveBodyInput = string | { body: string; bodyStartLine: number };
+
+export function extractArchivedPrEntries(archiveBodies: ReadonlyMap<string, ArchiveBodyInput>): {
   entries: Map<number, string>;
   failures: WikiFailure[];
 } {
   const entries = new Map<number, string>();
   const failures: WikiFailure[] = [];
-  for (const [file, body] of archiveBodies.entries()) {
-    for (const { lineNumber, lineText, afterBlank } of iterateNonFenceLines(body)) {
+  for (const [file, input] of archiveBodies.entries()) {
+    const { body, bodyStartLine } = typeof input === "string" ? { body: input, bodyStartLine: 1 } : input;
+    let activeEntry: EntryLead | undefined;
+    for (const { lineNumber, lineText, afterBlank } of iterateNonFenceLines(body, bodyStartLine)) {
+      const entryLead = parseLogEntryLead(lineText);
+      const rawNum = entryLead ? extractPrToken(lineText) : undefined;
+      if (activeEntry) {
+        if (continuesLogEntry(activeEntry, lineText, afterBlank, rawNum !== undefined ? entryLead : undefined)) {
+          continue;
+        }
+        activeEntry = undefined;
+      }
       if (isIndentedCodeAfterBlank(afterBlank, lineText)) continue;
-      if (!parseLogEntryLead(lineText)) continue;
-      const prMatch = /\bPR\s+#([1-9]\d*)\b/u.exec(stripInlineCodeSpans(lineText));
-      if (!prMatch) continue;
-      const prNumber = Number.parseInt(prMatch[1] as string, 10);
+      if (!entryLead || rawNum === undefined || rawNum.startsWith("0")) continue;
+      const prNumber = Number.parseInt(rawNum, 10);
       const existing = entries.get(prNumber);
       if (existing !== undefined) {
         failures.push({
@@ -244,6 +263,7 @@ export function extractArchivedPrEntries(archiveBodies: ReadonlyMap<string, stri
       } else {
         entries.set(prNumber, file);
       }
+      activeEntry = entryLead;
     }
   }
   return { entries, failures };
@@ -272,16 +292,18 @@ export function validatePrLogTransition(params: {
     }
   }
 
-  if (params.baseLog) {
-    for (const basePr of params.baseLog.entries.keys()) {
-      if (!params.headLog.entries.has(basePr) && !params.headArchivedPrs.has(basePr)) {
-        failures.push({
-          file: WIKI_LOG_PATH,
-          code: "rewritten-log-entry",
-          message: `existing PR #${basePr} log entry was removed or rewritten without archiving it in an indexed archive`,
-          fix: `preserve PR #${basePr} in ${WIKI_LOG_PATH} or move it into an indexed concept archive`,
-        });
-      }
+  const preservedBasePrs = new Set<number>([
+    ...(params.baseLog ? params.baseLog.entries.keys() : []),
+    ...params.baseArchivedPrs.keys(),
+  ]);
+  for (const basePr of preservedBasePrs) {
+    if (!params.headLog.entries.has(basePr) && !params.headArchivedPrs.has(basePr)) {
+      failures.push({
+        file: params.baseArchivedPrs.get(basePr) ?? WIKI_LOG_PATH,
+        code: "rewritten-log-entry",
+        message: `existing PR #${basePr} log entry was removed or rewritten without archiving it in an indexed archive`,
+        fix: `preserve PR #${basePr} in ${WIKI_LOG_PATH} or move it into an indexed concept archive`,
+      });
     }
   }
 
@@ -345,10 +367,11 @@ function isReleaseOrMainContext(params: {
 }): boolean {
   if (params.stage === "nightly") return true;
   const eventName = params.env.GITHUB_EVENT_NAME;
+  if (eventName === "pull_request" || eventName === "pull_request_target") return false;
   if (eventName === "schedule" || eventName === "workflow_dispatch" || eventName === "release") return true;
   if (params.env.GITHUB_REF?.startsWith("refs/tags/")) return true;
   if (params.branch === params.baseBranch) return true;
-  if (params.env.GITHUB_EVENT_NAME === "push" && params.env.GITHUB_REF === `refs/heads/${params.baseBranch}`) {
+  if (eventName === "push" && params.env.GITHUB_REF === `refs/heads/${params.baseBranch}`) {
     return true;
   }
   return false;

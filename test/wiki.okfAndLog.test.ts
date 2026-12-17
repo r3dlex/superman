@@ -898,11 +898,28 @@ describe("Active log parsing, archive discovery, and PR transitions", () => {
         "- PR #43: bullet entry",
         "### After Bullet",
         "merged_at: 2026-12-16",
-        "### PR #44: final",
+        "- PR #44: bullet before sibling",
+        "- unrelated sibling bullet with merged_at: 2026-12-16",
+        "### PR #45: final",
       ].join("\n"),
     );
     expect(parsed.failures).toEqual([]);
-    expect([...parsed.entries.keys()]).toEqual([42, 43, 44]);
+    expect([...parsed.entries.keys()]).toEqual([42, 43, 44, 45]);
+  });
+
+  test("starts a new bullet PR entry after a heading PR entry under the same date", () => {
+    const parsed = parseActiveLog(
+      ["# Log", "## 2026-12-16", "### PR #65: heading entry", "Summary line.", "- PR #66: bullet entry"].join("\n"),
+    );
+    expect(parsed.failures).toEqual([]);
+    expect([...parsed.entries.keys()]).toEqual([65, 66]);
+  });
+
+  test("absorbs non-PR bullet lines under a heading PR entry when checking fake merge metadata", () => {
+    const parsed = parseActiveLog(
+      ["# Log", "## 2026-12-16", "### PR #65: heading entry", "- merged_at: 2026-12-17T00:00:00Z"].join("\n"),
+    );
+    expect(parsed.failures).toContainEqual(expect.objectContaining({ code: "fake-merge-metadata", line: 3 }));
   });
 
   test.each([
@@ -940,27 +957,53 @@ describe("Active log parsing, archive discovery, and PR transitions", () => {
             "    - PR #97: indented code example",
             "- Mentioned `PR #96` in inline code",
             "- non-PR archive bullet note",
+            "- PR #04: leading zero ignored in archive",
             "  - PR  #5: indented first entry",
+            "    - follow-up referencing PR #5 inside sub-bullet",
             "  - PR  #8: multi-space entry",
             "### PR #123: heading entry",
+            "- non-PR summary bullet under heading",
+            "  - indented follow-up referencing PR #123",
+            "- PR #124: bullet right after archive heading",
           ].join("\n"),
         ],
       ]),
     );
     expect(archived.failures).toEqual([]);
-    expect([...archived.entries.keys()]).toEqual([5, 8, 123]);
+    expect([...archived.entries.keys()]).toEqual([5, 8, 123, 124]);
   });
 
-  test("rejects duplicate PR number within the same indexed log archive", () => {
+  test("rejects duplicate PR number within the same indexed log archive using bodyStartLine offset", () => {
     const archived = extractArchivedPrEntries(
-      new Map([["wiki/log-2026.md", "## 2026-12-01\n- PR #5: first\n- PR #5: duplicate\n"]]),
+      new Map([
+        ["wiki/log-2026.md", { body: "## 2026-12-01\n- PR #5: first\n- PR #5: duplicate\n", bodyStartLine: 5 }],
+      ]),
     );
     expect(archived.failures).toEqual([
       expect.objectContaining({
         file: "wiki/log-2026.md",
-        line: 3,
+        line: 7,
         code: "duplicate-pr-log-entry",
         message: expect.stringContaining("in indexed log archive wiki/log-2026.md"),
+      }),
+    ]);
+  });
+
+  test("rejects removing an archived base PR entry without preserving it in log or archive", () => {
+    const baseLog = parseActiveLog("# Log\n## 2026-12-15\n- PR #10: initial\n");
+    const failures = validatePrLogTransition({
+      prIdentity: { required: true, number: 42, source: "github-event", verified: true },
+      headLog: parseActiveLog("# Log\n## 2026-12-16\n- PR #42: dropped archive\n\n## 2026-12-15\n- PR #10: initial\n"),
+      baseLog,
+      baseArchivedPrs: new Map([[5, "wiki/log-2025.md"]]),
+      headArchivedPrs: new Map(),
+      headArchiveFailures: [],
+    });
+    expect(failures).toEqual([
+      expect.objectContaining({
+        file: "wiki/log-2025.md",
+        code: "rewritten-log-entry",
+        message: expect.stringContaining("PR #5"),
       }),
     ]);
   });
@@ -1179,7 +1222,7 @@ describe("Forge PR identity resolution", () => {
       baseBranch: "main",
       stage: "wiki-check",
       staged: false,
-      env: {},
+      env: { GITHUB_REF: "refs/heads/main" },
     });
     expect(res).toEqual({
       ok: true,
@@ -1243,6 +1286,29 @@ describe("Forge PR identity resolution", () => {
         verified: false,
         reason: "detached HEAD cannot verify a PR number without pull_request event or explicit release/main context",
       },
+    });
+  });
+
+  test.each([
+    { label: "pull_request event", eventName: "pull_request" },
+    { label: "pull_request_target event", eventName: "pull_request_target" },
+  ])("requires PR verification on fork $label even when branch matches baseBranch", async ({ eventName }) => {
+    const dir = mkdtempSync(join(tmpdir(), "superman-wiki-fork-"));
+    tempDirs.push(dir);
+    const eventPath = join(dir, "event.json");
+    writeFileSync(eventPath, JSON.stringify({ pull_request: { number: 77 } }));
+    const res = await resolveWikiPrIdentity({
+      cwd: dir,
+      repo: "acme/widgets",
+      branch: "main",
+      baseBranch: "main",
+      stage: "ci",
+      staged: false,
+      env: { GITHUB_EVENT_NAME: eventName, GITHUB_EVENT_PATH: eventPath },
+    });
+    expect(res).toEqual({
+      ok: true,
+      identity: { required: true, number: 77, source: "github-event", verified: true },
     });
   });
 

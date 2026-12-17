@@ -438,11 +438,14 @@ describe("Markdown link, heading, and code-context parsing", () => {
     expect(parseMarkdown(md, 1).headings.map((h: { slug: string }) => h.slug)).toEqual(expectedSlugs);
   });
 
-  test("strips inline formatting and disambiguates colliding pre-suffixed heading slugs", () => {
+  test("disambiguates colliding pre-suffixed heading slugs monotonically", () => {
     const seen = new Set<string>();
     expect(allocateHeadingSlug("Topic", seen)).toBe("topic");
     expect(allocateHeadingSlug("Topic 1", seen)).toBe("topic-1");
     expect(allocateHeadingSlug("Topic", seen)).toBe("topic-2");
+  });
+
+  test("strips inline formatting and wikilink syntax when slugifying a heading", () => {
     expect(
       slugifyHeadingBase(
         "  ![Alt Text](img.png) [[sub/page#s|Shown]] [[sub/page#sec]] [[plain]] ``code`` `x` \\# \\a *bold* ~del~  ",

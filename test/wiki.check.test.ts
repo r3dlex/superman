@@ -458,14 +458,6 @@ describe("wiki profile, budgets, paths, and staleness rules", () => {
       },
       expectedCode: "invalid-utf8",
     },
-    {
-      label: "case-colliding path in index",
-      mutate: (fixture: ReturnType<typeof createRepoWithPages>["fixture"]) => {
-        const targetOid = git(fixture.dir, "hash-object", "-w", "wiki/target.md");
-        git(fixture.dir, "update-index", "--add", "--cacheinfo", `100644,${targetOid},wiki/TARGET.md`);
-      },
-      expectedCode: "path-collision",
-    },
   ])("rejects $label in governed roots", async ({ mutate, expectedCode }) => {
     const { fixture, baseSha } = createRepoWithPages();
     fixture.checkout("spec/path-safety", true);
@@ -485,6 +477,32 @@ describe("wiki profile, budgets, paths, and staleness rules", () => {
     expect(result.code).toBe(1);
     const rec = readJsonFile<{ wiki: WikiReceiptData }>(result.receipt as string);
     expect(rec.wiki.failures.map((f: { code: string }) => f.code)).toContain(expectedCode);
+  });
+
+  test("rejects case-colliding path in index in governed roots", async () => {
+    const { fixture, baseSha } = createRepoWithPages();
+    fixture.checkout("spec/path-collision", true);
+    fixture.write(
+      "wiki/log.md",
+      "# Wiki Update Log\n\n## 2026-12-16\n\n- PR #49: case collision\n\n## 2026-12-15\n\n- PR #10: initial\n",
+    );
+    git(fixture.dir, "add", "wiki/log.md");
+    const targetOid = git(fixture.dir, "hash-object", "-w", "wiki/target.md");
+    git(fixture.dir, "update-index", "--add", "--cacheinfo", `100644,${targetOid},wiki/TARGET.md`);
+    git(fixture.dir, "commit", "-qm", "add unsafe entry");
+    const treeEntries = git(fixture.dir, "ls-tree", "-r", "--name-only", "HEAD", "wiki").split("\n");
+    expect(treeEntries).toContain("wiki/target.md");
+    expect(treeEntries).toContain("wiki/TARGET.md");
+
+    const result = await run(["wiki", "check", "--base", baseSha, "--pr", "49"], {
+      cwd: fixture.dir,
+      host: ghForBranch("spec/path-collision", 49),
+      now: () => FIXED_NOW_MS,
+    });
+
+    expect(result.code).toBe(1);
+    const rec = readJsonFile<{ wiki: WikiReceiptData }>(result.receipt as string);
+    expect(rec.wiki.failures.map((f: { code: string }) => f.code)).toContain("path-collision");
   });
 
   test.each([
@@ -710,6 +728,34 @@ describe("wiki check CLI exit codes and gate stage integration", () => {
     expect(g12Pass?.durationMs).toBeGreaterThan(0);
     expect(g12Pass?.durationMs).toBeLessThan(1000);
     expect(g12Pass?.evidence?.wiki?.requestedMode).toBe("affected");
+  });
+
+  test("staged pre-commit forwards change model force-full trigger into enabled G12", async () => {
+    const { fixture } = createRepoWithPages({ enableWikiGate: true, enableAffected: true });
+    fixture.write("package.json", '{"name":"fixture","private":true}\n');
+    fixture.write("tsconfig.json", '{"compilerOptions":{"noEmit":true},"include":["src/**/*.ts"]}\n');
+    fixture.write("src/index.ts", "export const ok = true;\n");
+    fixture.write(".scratch/demo/spec.md", "# Demo Spec\n");
+    fixture.write(".scratch/demo/issues/01-demo.md", "# Ticket 1\n\n**Kind:** behavior\n**Status:** ready-for-agent\n");
+    const updatedBase = fixture.commit("add project layout");
+    git(fixture.dir, "update-ref", "refs/remotes/origin/main", updatedBase);
+
+    fixture.checkout("ticket/demo-01", true);
+    fixture.write(".scratch/demo/issues/01-demo.md", "# Ticket 1\n\n**Kind:** behavior\n**Status:** resolved\n");
+    fixture.write("misc/unclaimed.bin", "payload\n");
+    git(fixture.dir, "add", ".scratch/demo/issues/01-demo.md", "misc/unclaimed.bin");
+
+    const res = await preCommit(fixture.dir, {
+      host: gitOnlyStubHost(),
+      now: () => new Date(FIXED_NOW_MS),
+    });
+    expect(res.code, res.stderr).toBe(0);
+    const rec = readLatestPreCommitReceipt<{
+      results: Array<{ gate: string; evidence?: { wiki?: WikiReceiptData } }>;
+    }>(fixture.dir);
+    const g12 = rec.results.find((r) => r.gate === "G12");
+    expect(g12?.evidence?.wiki?.actualMode).toBe("full");
+    expect(g12?.evidence?.wiki?.fallbackReason).toContain("misc/unclaimed.bin");
   });
 
   test("staged pre-commit blocks broken wikilink with G12 diagnostic when enabled", async () => {

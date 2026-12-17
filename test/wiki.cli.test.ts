@@ -103,11 +103,14 @@ describe("wiki check CLI command execution and receipt safety", () => {
     expect(res.stderr).toContain("superman --version");
   });
 
-  test("returns exit 2 when injected clock returns NaN", async () => {
+  test.each([
+    { label: "NaN", value: Number.NaN },
+    { label: "out-of-range finite epoch", value: 1e20 },
+  ])("returns exit 2 when injected clock returns $label", async ({ value }) => {
     const res = await runWikiCheckCommand(["--staged"], {
       cwd: repoDir,
       host: nodeHost(),
-      now: () => Number.NaN,
+      now: () => value,
     });
     expect(res.code).toBe(2);
     expect(res.stderr).toContain("invalid clock");

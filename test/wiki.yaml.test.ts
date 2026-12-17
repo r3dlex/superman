@@ -141,8 +141,85 @@ describe("YAML scalar parsing", () => {
       value: { a: "first", b: "second cont", c: 3 },
       tags: {},
     });
-    expect(parseYaml("a: first # end\n  orphaned")).toMatchObject({ ok: false, line: 2 });
-    expect(parseYaml("a: first\n  second # end\n  orphaned")).toMatchObject({ ok: false, line: 3 });
+  });
+
+  test.each([
+    { label: "first line inline comment", input: "a: first # end\n  orphaned", line: 2 },
+    { label: "continuation inline comment", input: "a: first\n  second # end\n  orphaned", line: 3 },
+    { label: "apostrophe scalar inline comment", input: "title: User's guide # end\n  orphaned", line: 2 },
+  ])("rejects orphaned continuation line after $label", ({ input, line }) => {
+    expect(parseYaml(input)).toMatchObject({ ok: false, line });
+  });
+
+  test("treats apostrophes and quotes inside plain scalars and keys as ordinary characters", () => {
+    expect(
+      parseYaml(
+        [
+          "title: User's guide   # updated",
+          "trail: plain   ",
+          "it's: value",
+          "items:",
+          "  - it's: nested",
+          "  - ab &c 'd: e'",
+          "  - User's note # note: ok",
+          "  - tab\t# comment: ok",
+          "  - foo# bar: 2",
+          "  - foo#\tbar: 3",
+          "  - # comment: ignored",
+          "    nested: 4",
+          "  - # empty: comment",
+        ].join("\n"),
+      ),
+    ).toEqual({
+      ok: true,
+      value: {
+        title: "User's guide",
+        trail: "plain",
+        "it's": "value",
+        items: [
+          { "it's": "nested" },
+          { "ab &c 'd": "e'" },
+          "User's note",
+          "tab",
+          { "foo# bar": 2 },
+          { "foo#\tbar": 3 },
+          { nested: 4 },
+          null,
+        ],
+      },
+      tags: {},
+    });
+  });
+
+  test("rejects ambiguous mapping colon following an apostrophe in a plain scalar", () => {
+    expect(parseYaml("title: it's broken: yes")).toMatchObject({
+      ok: false,
+      line: 1,
+      message: expect.stringContaining("ambiguous nested mapping colon"),
+    });
+  });
+
+  test("recognizes quoted keys after node properties and flow values containing quotes and tags", () => {
+    expect(
+      parseYaml(
+        "%TAG !e! tag:example.com,2026:\n---\n&k1   !e!key  'key '' : v': 1\nflow_seq: [it's, !e!s \"a]b\", 'c''d', { ? \"e:f\": 'g}h' }]\n",
+      ),
+    ).toEqual({
+      ok: true,
+      value: {
+        "key ' : v": 1,
+        flow_seq: ["it's", "a]b", "c'd", { "e:f": "g}h" }],
+      },
+      tags: { "/flow_seq/1": "!e!s" },
+    });
+  });
+
+  test("parses root flow collections containing apostrophes, tags, and quoted brackets", () => {
+    expect(parseYaml("[it's, !t \"a]b\", &a 'c''d', *a]")).toEqual({
+      ok: true,
+      value: ["it's", "a]b", "c'd", "c'd"],
+      tags: { "/1": "!t" },
+    });
   });
 
   test("parses multiline plain scalars with blank line paragraph breaks", () => {
@@ -786,8 +863,8 @@ describe("YAML tags, anchors, aliases, and safety defenses", () => {
         d: 'a " # \\ not comment',
         s: "a ' # not comment",
         c: "a: b",
-        pd: 'foo "bar \\" # baz"',
-        ps: "foo 'bar '' # baz'",
+        pd: 'foo "bar \\"',
+        ps: "foo 'bar ''",
         m1: "foo# bar",
         m2: "foo#\tbar",
       },

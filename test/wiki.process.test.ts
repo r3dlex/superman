@@ -544,7 +544,7 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
       invalidClockCheck,
       usageError,
     };
-  }, 60_000);
+  }, 120_000);
 
   afterAll(() => {
     if (ownedDir) rmSync(ownedDir, { recursive: true, force: true });

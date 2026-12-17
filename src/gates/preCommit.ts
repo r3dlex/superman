@@ -624,6 +624,7 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
             stage: "pre-commit",
             staged: true,
             full: false,
+            affectedModel: identity.affected,
             host: options.host,
             env: options.env,
             now,

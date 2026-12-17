@@ -297,10 +297,13 @@ describe("wiki check git tool errors and snapshot listing", () => {
     expect(res.stderr).toContain("bad index");
   });
 
-  test("returns exit 2 when evaluateWikiCheck receives a non-finite Date clock", async () => {
+  test.each([
+    { label: "NaN Date", clock: () => new Date(Number.NaN) },
+    { label: "out-of-range Date epoch", clock: () => new Date(1e20) },
+  ])("returns exit 2 when evaluateWikiCheck receives $label", async ({ clock }) => {
     const res = await runCheck(
       { branch: "main", baseFiles: baseKnowledgeFiles(), headFiles: baseKnowledgeFiles() },
-      { now: () => new Date(Number.NaN) },
+      { now: clock },
     );
     expect(res.code).toBe(2);
     expect(res.result).toMatchObject({ gate: "G12", status: "fail", kind: "failed-command" });
@@ -1578,7 +1581,9 @@ describe("wiki check closure reasons, fallbacks, warnings, and PR identity", () 
       { claimedPr: 42 },
     );
     expect(res.wiki.actualMode).toBe("affected");
-    expect(res.wiki.failures.some((f: { code: string }) => f.code === "unreadable-base-history")).toBe(false);
+    expect(res.wiki.failures).toContainEqual(
+      expect.objectContaining({ file: "wiki/unreadable-base.md", code: "unreadable-base-history" }),
+    );
     expect(showCalls).not.toContain(`${BASE_SHA}:.superman/vault/raw/doc.txt`);
     expect(showCalls).not.toContain(`${BASE_SHA}:wiki/added.md`);
     expect(res.wiki.closureDependents).toEqual([
@@ -1853,6 +1858,48 @@ describe("wiki check closure reasons, fallbacks, warnings, and PR identity", () 
     expect(res.code).toBe(1);
     expect(res.wiki.failures).toContainEqual(
       expect.objectContaining({ file: "wiki/log-2025.md", code: "unreadable-base-history" }),
+    );
+  });
+
+  test("fails closed with unreadable-base-history when base custom-path concept blob cannot be read", async () => {
+    const base = baseKnowledgeFiles();
+    base["wiki/history.md"] = { content: "", unreadable: true };
+    const head = baseKnowledgeFiles();
+    head["wiki/log.md"] = {
+      content: "# Log\n\n## 2026-12-16\n\n- PR #42: entry\n\n## 2026-12-15\n\n- PR #10: initial pages\n",
+    };
+    const res = await runCheck(
+      { branch: "ticket/pr-check", prNumber: 42, baseFiles: base, headFiles: head },
+      { claimedPr: 42 },
+    );
+    expect(res.code).toBe(1);
+    expect(res.wiki.failures).toContainEqual(
+      expect.objectContaining({ file: "wiki/history.md", code: "unreadable-base-history" }),
+    );
+  });
+
+  test("reports file-relative line numbers for duplicate PR entries in frontmatter log archives", async () => {
+    const base = baseKnowledgeFiles();
+    const head = baseKnowledgeFiles();
+    head["wiki/log-2025.md"] = {
+      content: [
+        "---",
+        "type: log-archive",
+        "---",
+        "",
+        "## 2025-12-01",
+        "- PR #5: first",
+        "- PR #5: duplicate on line 7",
+      ].join("\n"),
+    };
+    head["wiki/index.md"] = {
+      content:
+        '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [T](target.md)\n* [C](consumer.md)\n* [A](log-2025.md)\n',
+    };
+    const res = await runCheck({ branch: "main", baseFiles: base, headFiles: head }, { full: true });
+    expect(res.code).toBe(1);
+    expect(res.wiki.failures).toContainEqual(
+      expect.objectContaining({ file: "wiki/log-2025.md", line: 7, code: "duplicate-pr-log-entry" }),
     );
   });
 

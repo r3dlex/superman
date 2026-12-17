@@ -137,49 +137,24 @@ function isMarkerLine(lineText: string, marker: "---" | "..."): boolean {
   return lineText.startsWith(marker) && isLineTail(lineText.slice(3));
 }
 
-function scanOutsideQuotes(text: string, visit: (ch: string, index: number) => boolean): void {
-  let quote: "" | '"' | "'" = "";
-  let skipUntil = 0;
-  for (const [i, ch] of text.split("").entries()) {
-    if (i < skipUntil) continue;
-    if (quote === '"') {
-      if (ch === "\\") {
-        skipUntil = i + 2;
-      } else if (ch === '"') {
-        quote = "";
-      }
-      continue;
-    }
-    if (quote === "'") {
-      if (ch === "'") quote = "";
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (visit(ch, i)) return;
-  }
-}
-
 function isCommentStart(text: string, index: number): boolean {
   return index === 0 || text[index - 1] === " " || text[index - 1] === "\t";
 }
 
-function splitInlineComment(text: string): { text: string; hasComment: boolean } {
-  let cut = text.length;
-  scanOutsideQuotes(text, (ch, i) => {
-    if (ch === "#" && isCommentStart(text, i)) {
-      cut = i;
-      return true;
-    }
-    return false;
-  });
-  return { text: text.slice(0, cut).trimEnd(), hasComment: cut < text.length };
+function splitPlainInlineComment(text: string): { text: string; hasComment: boolean } {
+  const match = /[ \t]#/u.exec(text);
+  if (!match) return { text: text.trimEnd(), hasComment: false };
+  return { text: text.slice(0, match.index).trimEnd(), hasComment: true };
 }
 
-function stripInlineComment(text: string): string {
-  return splitInlineComment(text).text;
+function leadingPropertyEnd(text: string): number {
+  let pos = 0;
+  for (const _step of [0, 1]) {
+    const match = /^(?:&|!)\S*[ \t]+/u.exec(text.slice(pos));
+    if (!match) break;
+    pos += match[0].length;
+  }
+  return pos;
 }
 
 function isBlankOrComment(lineText: string): boolean {
@@ -248,30 +223,53 @@ function readNodeProperties(
 }
 
 function findBlockMappingColon(text: string): number | undefined {
+  const blockTokenStart = leadingPropertyEnd(text);
   let flowDepth = 0;
-  let found: number | undefined;
-  scanOutsideQuotes(text, (ch, i) => {
+  let quote: "" | '"' | "'" = "";
+  let skipUntil = 0;
+  for (const [i, ch] of text.split("").entries()) {
+    if (i < skipUntil) continue;
+    if (quote === '"') {
+      if (ch === "\\") {
+        skipUntil = i + 2;
+      } else if (ch === '"') {
+        quote = "";
+      }
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") {
+        if (text[i + 1] === "'") {
+          skipUntil = i + 2;
+        } else {
+          quote = "";
+        }
+      }
+      continue;
+    }
+    if (i === blockTokenStart && (ch === '"' || ch === "'")) {
+      quote = ch;
+      continue;
+    }
     if (ch === "[" || ch === "{") {
       flowDepth += 1;
-      return false;
+      continue;
     }
     if (ch === "]" || ch === "}") {
       if (flowDepth > 0) flowDepth -= 1;
-      return false;
+      continue;
     }
     if (ch === "#" && isCommentStart(text, i)) {
-      return true;
+      return undefined;
     }
     if (flowDepth === 0 && ch === ":") {
       const next = text[i + 1];
       if (next === undefined || next === " " || next === "\t") {
-        found = i;
-        return true;
+        return i;
       }
     }
-    return false;
-  });
-  return found;
+  }
+  return undefined;
 }
 
 type FlowCursor = {
@@ -528,7 +526,7 @@ function parseMultilinePlainScalar(
   firstLineText: string,
   minIndent: number,
 ): { raw: string; nextIdx: number } {
-  const first = splitInlineComment(firstLineText);
+  const first = splitPlainInlineComment(firstLineText);
   if (first.hasComment) return { raw: first.text, nextIdx: startIdx + 1 };
   const parts: string[] = [first.text];
   let nextIdx = startIdx + 1;
@@ -551,7 +549,7 @@ function parseMultilinePlainScalar(
     } else {
       parts.push(" ");
     }
-    const cleaned = splitInlineComment(trimmed);
+    const cleaned = splitPlainInlineComment(trimmed);
     parts.push(cleaned.text);
     nextIdx = idx + 1;
     if (cleaned.hasComment) break;
@@ -603,9 +601,8 @@ function parseInlineValue(
 ): { value: YamlValue; nextIdx: number } {
   const lineNumber = ctx.baseLine + lineIdx;
   const { props, rest } = readNodeProperties(rawAfterColon, ctx, lineNumber, inheritedProps);
-  const stripped = stripInlineComment(rest);
 
-  if (stripped === "") {
+  if (rest === "" || rest.startsWith("#")) {
     const nextIdx = skipBlankAndCommentLines(ctx.lines, lineIdx + 1);
     if (nextIdx < ctx.lines.length) {
       const nextLine = ctx.lines[nextIdx] as string;
@@ -618,15 +615,6 @@ function parseInlineValue(
     }
     const val = applyScalarTag("", false, props.rawTag, props.resolvedTag, lineNumber, 1);
     return { value: finishNode(ctx, pointer, props, val, lineNumber), nextIdx };
-  }
-
-  if (stripped.startsWith("*")) {
-    if (props.anchor !== undefined || props.rawTag !== undefined) {
-      throw new YamlSyntaxError("YAML alias cannot carry anchor or tag properties", lineNumber, 1);
-    }
-    const match = /^\*([^\s,[\]{}]+)$/u.exec(stripped);
-    if (!match) throw new YamlSyntaxError("invalid YAML alias syntax", lineNumber, 1);
-    return { value: resolveAlias(match[1] as string, ctx, depth, lineNumber), nextIdx: lineIdx + 1 };
   }
 
   if (rest.startsWith("|") || rest.startsWith(">")) {
@@ -642,6 +630,16 @@ function parseInlineValue(
 
   if (rest.startsWith('"') || rest.startsWith("'")) {
     return parseQuotedFromBlockLines(ctx, lineIdx, rest, props, pointer);
+  }
+
+  const stripped = splitPlainInlineComment(rest).text;
+  if (stripped.startsWith("*")) {
+    if (props.anchor !== undefined || props.rawTag !== undefined) {
+      throw new YamlSyntaxError("YAML alias cannot carry anchor or tag properties", lineNumber, 1);
+    }
+    const match = /^\*([^\s,[\]{}]+)$/u.exec(stripped);
+    if (!match) throw new YamlSyntaxError("invalid YAML alias syntax", lineNumber, 1);
+    return { value: resolveAlias(match[1] as string, ctx, depth, lineNumber), nextIdx: lineIdx + 1 };
   }
 
   if (findBlockMappingColon(stripped) !== undefined) {
@@ -855,7 +853,7 @@ function parseDirectivesAndMarkers(
     if (isBlankOrComment(lineText)) continue;
     if (lineText.startsWith("%YAML")) {
       if (sawYamlDirective) throw new YamlSyntaxError("duplicate %YAML directive", lineNumber, 1);
-      const cleaned = stripInlineComment(lineText);
+      const cleaned = splitPlainInlineComment(lineText).text;
       if (!/^[ \t]+1\.2$/u.test(cleaned.slice(5))) {
         throw new YamlSyntaxError(`unsupported %YAML directive "${lineText}"`, lineNumber, 1);
       }
@@ -863,7 +861,7 @@ function parseDirectivesAndMarkers(
       continue;
     }
     if (lineText.startsWith("%TAG")) {
-      const cleaned = stripInlineComment(lineText);
+      const cleaned = splitPlainInlineComment(lineText).text;
       const match = /^[ \t]+(!!?|![A-Za-z0-9-]+!)[ \t]+(\S+)$/u.exec(cleaned.slice(4));
       if (!match) throw new YamlSyntaxError(`invalid %TAG directive "${lineText}"`, lineNumber, 1);
       tagHandles.set(match[1] as string, match[2] as string);
