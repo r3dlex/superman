@@ -103,9 +103,8 @@ async function runPolyglotInit(cwd: string, profilePath: string, extra: string[]
   }
 }
 
-test("polyglot init renders delegation declarations, per-engine slow jobs, required checks, and reruns with zero diff", async () => {
-  const cwd = makePolyglotRepo();
-  const profilePath = writeProfileFile(
+function makePolyglotProfilePath(): string {
+  return writeProfileFile(
     makeCiProfile([
       { language: "ts", status: "n/a", reason: "assets have no TS tests yet" },
       {
@@ -126,42 +125,51 @@ test("polyglot init renders delegation declarations, per-engine slow jobs, requi
       },
     ]),
   );
+}
 
-  const first = await runPolyglotInit(cwd, profilePath);
-  expect(first).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
-  expect((ciTemplates as Record<string, unknown>).MUTATION_DELEGATIONS_PATH).toBe(DELEGATIONS_PATH);
-  expect(existsSync(join(cwd, DELEGATIONS_PATH))).toBe(true);
-
-  const workflowFirst = readFileSync(join(cwd, CI_WORKFLOW), "utf8");
-  const delegationsFirst = readFileSync(join(cwd, DELEGATIONS_PATH), "utf8");
-  const configFirst = readFileSync(join(cwd, "superman.config.json"), "utf8");
-
-  expect(workflowFirst).toContain("  g6-slow-cargo-mutants:\n    name: g6-slow (cargo-mutants)\n");
-  expect(workflowFirst).toContain("  g6-slow-muex:\n    name: g6-slow (muex)\n");
-  expect(workflowFirst.indexOf("  g6-slow-cargo-mutants:")).toBeLessThan(workflowFirst.indexOf("  g6-slow-muex:"));
-  expect(workflowFirst).toContain("    timeout-minutes: 60\n");
-  expect(workflowFirst).toContain("      SUPERMAN_LEG: linux-arm64\n");
-  expect(workflowFirst).toContain(
+test("polyglot init renders sorted per-engine slow workflow jobs for non-Stryker engines", async () => {
+  const cwd = makePolyglotRepo();
+  const profilePath = makePolyglotProfilePath();
+  expect(await runPolyglotInit(cwd, profilePath)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+  const workflow = readFileSync(join(cwd, CI_WORKFLOW), "utf8");
+  expect(workflow).toContain("  g6-slow-cargo-mutants:\n    name: g6-slow (cargo-mutants)\n");
+  expect(workflow).toContain("  g6-slow-muex:\n    name: g6-slow (muex)\n");
+  expect(workflow.indexOf("  g6-slow-cargo-mutants:")).toBeLessThan(workflow.indexOf("  g6-slow-muex:"));
+  expect(workflow).toContain("    timeout-minutes: 60\n");
+  expect(workflow).toContain("      SUPERMAN_LEG: linux-arm64\n");
+  expect(workflow).toContain(
     "superman gate ci --gate G6 --mutation-lane slow --mutation-engine muex --receipt .superman-ci/g6-slow-muex.json",
   );
+});
 
-  const parsedConfig = JSON.parse(configFirst) as {
-    forge: { requiredChecks: { workflow: string; job: string; app: string }[] };
-    gates: { mutation: { enabled: boolean } };
+test("polyglot init registers per-engine slow jobs in forge.requiredChecks", async () => {
+  const cwd = makePolyglotRepo();
+  const profilePath = makePolyglotProfilePath();
+  expect(await runPolyglotInit(cwd, profilePath)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+  const parsedConfig = JSON.parse(readFileSync(join(cwd, "superman.config.json"), "utf8")) as {
+    forge?: { requiredChecks?: { workflow: string; job: string; app: string }[] };
+    gates?: { mutation?: { enabled?: boolean } };
   };
-  expect(parsedConfig.gates.mutation.enabled).toBe(true);
-  expect(parsedConfig.forge.requiredChecks).toContainEqual({
+  expect(parsedConfig.gates?.mutation?.enabled).toBe(true);
+  expect(parsedConfig.forge?.requiredChecks).toContainEqual({
     workflow: CI_WORKFLOW,
     job: "g6-slow (cargo-mutants)",
     app: "github-actions",
   });
-  expect(parsedConfig.forge.requiredChecks).toContainEqual({
+  expect(parsedConfig.forge?.requiredChecks).toContainEqual({
     workflow: CI_WORKFLOW,
     job: "g6-slow (muex)",
     app: "github-actions",
   });
+});
 
-  const parsedDelegations = JSON.parse(delegationsFirst) as {
+test("polyglot init writes per-engine and gate-level delegation declarations", async () => {
+  const cwd = makePolyglotRepo();
+  const profilePath = makePolyglotProfilePath();
+  expect(await runPolyglotInit(cwd, profilePath)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+  expect((ciTemplates as Record<string, unknown>).MUTATION_DELEGATIONS_PATH).toBe(DELEGATIONS_PATH);
+  expect(existsSync(join(cwd, DELEGATIONS_PATH))).toBe(true);
+  const parsedDelegations = JSON.parse(readFileSync(join(cwd, DELEGATIONS_PATH), "utf8")) as {
     version: number;
     declarations: { gate: string; engine?: string; stage: string; leg: string; status: string; delegatedTo?: string }[];
   };
@@ -184,50 +192,67 @@ test("polyglot init renders delegation declarations, per-engine slow jobs, requi
       status: "n/a",
     }),
   );
+});
 
-  const second = await runPolyglotInit(cwd, profilePath);
-  expect(second).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+test("polyglot init reruns with zero diff across workflow, delegations, and config", async () => {
+  const cwd = makePolyglotRepo();
+  const profilePath = makePolyglotProfilePath();
+  expect(await runPolyglotInit(cwd, profilePath)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+  const workflowFirst = readFileSync(join(cwd, CI_WORKFLOW), "utf8");
+  expect(existsSync(join(cwd, DELEGATIONS_PATH))).toBe(true);
+  const delegationsFirst = readFileSync(join(cwd, DELEGATIONS_PATH), "utf8");
+  const configFirst = readFileSync(join(cwd, "superman.config.json"), "utf8");
+  expect(await runPolyglotInit(cwd, profilePath)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
   expect(readFileSync(join(cwd, CI_WORKFLOW), "utf8")).toBe(workflowFirst);
   expect(readFileSync(join(cwd, DELEGATIONS_PATH), "utf8")).toBe(delegationsFirst);
   expect(readFileSync(join(cwd, "superman.config.json"), "utf8")).toBe(configFirst);
 });
 
-test("polyglot init emits no slow job for Stryker and picks up engines from existing config on rerun", async () => {
+function setupExistingConfigPolyglotRepo(engines: unknown[]): { cwd: string; baseProfile: string } {
   const cwd = makePolyglotRepo();
   const baseProfile = writeProfileFile(makeCiProfile());
-  expect(await runPolyglotInit(cwd, baseProfile)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
-
   const cfgPath = join(cwd, "superman.config.json");
-  const cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as { gates: Record<string, unknown> };
-  cfg.gates.mutation = {
-    enabled: true,
-    engines: [
-      { language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [] },
-      {
-        language: "elixir",
-        tool: "muex",
-        scope: ["lib/**/*.ex"],
-        options: [],
-        normalLane: { budget: 20, p95TargetSeconds: 10, hardSeconds: 30 },
-      },
-    ],
+  writeFileSync(cfgPath, JSON.stringify({ gates: { mutation: { enabled: true, engines } } }));
+  return { cwd, baseProfile };
+}
+
+test("polyglot init omits slow job and required check for Stryker", async () => {
+  const { cwd, baseProfile } = setupExistingConfigPolyglotRepo([
+    { language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [] },
+    {
+      language: "elixir",
+      tool: "muex",
+      scope: ["lib/**/*.ex"],
+      options: [],
+      normalLane: { budget: 20, p95TargetSeconds: 10, hardSeconds: 30 },
+    },
+  ]);
+  expect(await runPolyglotInit(cwd, baseProfile, ["--force"])).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+  expect(readFileSync(join(cwd, CI_WORKFLOW), "utf8")).not.toContain("g6-slow (stryker)");
+  const updatedCfg = JSON.parse(readFileSync(join(cwd, "superman.config.json"), "utf8")) as {
+    forge: { requiredChecks: { job: string }[] };
   };
-  writeFileSync(cfgPath, `${JSON.stringify(cfg, null, 2)}\n`);
+  expect(updatedCfg.forge.requiredChecks.map((c) => c.job)).not.toContain("g6-slow (stryker)");
+});
 
-  const updated = await runPolyglotInit(cwd, baseProfile, ["--force"]);
-  expect(updated).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
-
-  const workflow = readFileSync(join(cwd, CI_WORKFLOW), "utf8");
-  expect(workflow).toContain("name: g6-slow (muex)");
-  expect(workflow).not.toContain("g6-slow (stryker)");
-  const updatedCfg = JSON.parse(readFileSync(cfgPath, "utf8")) as {
+test("polyglot init picks up mutation engines from existing config when profile omits them", async () => {
+  const { cwd, baseProfile } = setupExistingConfigPolyglotRepo([
+    { language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [] },
+    {
+      language: "elixir",
+      tool: "muex",
+      scope: ["lib/**/*.ex"],
+      options: [],
+      normalLane: { budget: 20, p95TargetSeconds: 10, hardSeconds: 30 },
+    },
+  ]);
+  expect(await runPolyglotInit(cwd, baseProfile, ["--force"])).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+  expect(readFileSync(join(cwd, CI_WORKFLOW), "utf8")).toContain("name: g6-slow (muex)");
+  const updatedCfg = JSON.parse(readFileSync(join(cwd, "superman.config.json"), "utf8")) as {
     forge: { requiredChecks: { job: string }[] };
   };
   expect(updatedCfg.forge.requiredChecks.map((c) => c.job)).toContain("g6-slow (muex)");
-  expect(updatedCfg.forge.requiredChecks.map((c) => c.job)).not.toContain("g6-slow (stryker)");
-
-  const rerun = await runPolyglotInit(cwd, baseProfile);
-  expect(rerun).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+  expect(await runPolyglotInit(cwd, baseProfile)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
 });
 
 test.each([
@@ -306,7 +331,37 @@ test("CI profile validation accepts macos-arm64, linux-x64, and all-leg Stryker 
   expect(errors).toEqual([]);
 });
 
-test("ciTemplate skips slow job when target leg is absent and requiredChecks falls back to profile engines", () => {
+test("ciProfileErrors rejects unknown status on mutationEngines entry", () => {
+  const lockTools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: DENO_VERSION };
+  const errors = ciProfileErrors(
+    makeCiProfile([{ language: "elixir", status: "deferred", reason: "wrong status" }]),
+    lockTools,
+  );
+  expect(errors.some((e) => e.includes("unsupported status"))).toBe(true);
+});
+
+test("ciProfileErrors rejects unsafe shell metacharacters in mutation engine tool identifier", () => {
+  const lockTools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: DENO_VERSION };
+  const errors = ciProfileErrors(
+    makeCiProfile([{ language: "elixir", tool: "muex; rm -rf /", scope: ["lib/**/*.ex"], options: [] }]),
+    lockTools,
+  );
+  expect(errors.some((e) => e.includes("^[a-z0-9]"))).toBe(true);
+});
+
+test("ciProfileErrors rejects workflow job slug collision across distinct mutation engine tools", () => {
+  const lockTools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: DENO_VERSION };
+  const errors = ciProfileErrors(
+    makeCiProfile([
+      { language: "elixir", tool: "foo.bar", scope: ["lib/**/*.ex"], options: [], leg: "linux-arm64" },
+      { language: "rust", tool: "foo-bar", scope: ["src/**/*.rs"], options: [], leg: "linux-arm64" },
+    ]),
+    lockTools,
+  );
+  expect(errors.some((e) => e.includes("collides with workflow job slug"))).toBe(true);
+});
+
+test("ciTemplate omits slow job when engine target leg is absent from profile", () => {
   const profile = makeCiProfile([
     { language: "elixir", tool: "muex", scope: ["lib/**/*.ex"], options: [], leg: "linux-arm64" },
   ]) as unknown as CiProfile;
@@ -315,11 +370,62 @@ test("ciTemplate skips slow job when target leg is absent and requiredChecks fal
     profiles: profile.profiles.filter((p) => p.id === "linux-x64"),
   };
   expect(ciTemplate(x64Only)).not.toContain("g6-slow-muex:");
+});
+
+test("requiredChecks derives slow job entries from profile mutationEngines when argument is omitted", () => {
+  const profile = makeCiProfile([
+    { language: "elixir", tool: "muex", scope: ["lib/**/*.ex"], options: [], leg: "linux-arm64" },
+  ]) as unknown as CiProfile;
   expect(requiredChecks(profile)).toContainEqual({
     workflow: CI_WORKFLOW,
     job: "g6-slow (muex)",
     app: "github-actions",
   });
+});
+
+test("requiredChecks omits slow job check for non-Stryker engine targeting all legs", () => {
+  const profile = makeCiProfile([
+    { language: "elixir", tool: "muex", scope: ["lib/**/*.ex"], options: [], leg: "all" },
+  ]) as unknown as CiProfile;
+  expect(requiredChecks(profile).map((c) => c.job)).not.toContain("g6-slow (muex)");
+});
+
+test("requiredChecks omits slow job check when engine target leg is absent from profile", () => {
+  const profile = makeCiProfile() as unknown as CiProfile;
+  const x64Only: CiProfile = {
+    ...profile,
+    profiles: profile.profiles.filter((p) => p.id === "linux-x64"),
+  };
+  const checkFn = requiredChecks as unknown as (p: CiProfile, e?: unknown[]) => { job: string }[];
+  expect(
+    checkFn(x64Only, [
+      { language: "elixir", tool: "muex", scope: ["lib/**/*.ex"], options: [], leg: "linux-arm64" },
+    ]).map((c) => c.job),
+  ).not.toContain("g6-slow (muex)");
+});
+
+test("ciTemplate omits slow job for Stryker even when Stryker targets a single platform leg", () => {
+  const profile = makeCiProfile([
+    { language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [], leg: "linux-x64" },
+  ]) as unknown as CiProfile;
+  expect(ciTemplate(profile)).not.toContain("g6-slow-stryker:");
+});
+
+test("requiredChecks omits slow job check for Stryker even when Stryker targets a single platform leg", () => {
+  const profile = makeCiProfile([
+    { language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [], leg: "linux-x64" },
+  ]) as unknown as CiProfile;
+  expect(requiredChecks(profile).map((c) => c.job)).not.toContain("g6-slow (stryker)");
+});
+
+test("polyglot init ignores existing config whose non-Stryker engine sets leg to all", async () => {
+  const { cwd, baseProfile } = setupExistingConfigPolyglotRepo([
+    { language: "rust", tool: "cargo-mutants", scope: ["src/**/*.rs"], options: [], leg: "linux-arm64" },
+    { language: "elixir", tool: "muex", scope: ["lib/**/*.ex"], options: [], leg: "all" },
+  ]);
+  expect(await runPolyglotInit(cwd, baseProfile, ["--force"])).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+  expect(existsSync(join(cwd, DELEGATIONS_PATH))).toBe(false);
+  expect(readFileSync(join(cwd, CI_WORKFLOW), "utf8")).not.toContain("g6-slow-muex:");
 });
 
 test("ts repo init ignores profile mutationEngines and emits no delegations file", async () => {

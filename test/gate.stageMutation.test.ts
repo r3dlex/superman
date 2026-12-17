@@ -510,7 +510,15 @@ test("G6 nightly falls back to lastAccepted.completedAt, hashes sorted+missing p
       },
     }),
   );
-  expect(declared.result).toEqual({ gate: "G6", status: "n/a", reason: "declared nightly daily-skip" });
+  expect(declared.result).toEqual({
+    gate: "G6",
+    status: "n/a",
+    reason: "declared nightly daily-skip",
+    engine: "stryker",
+    version: "10.1.1",
+    leg: "linux-x64",
+    selectionRule: "whole-scope",
+  });
   expect(seenShas).toEqual([MERGE_SHA, MERGE_SHA]);
   const ba = declared.broadAudit as {
     applicability: { required: boolean; requiredQualityInputsHash: string };

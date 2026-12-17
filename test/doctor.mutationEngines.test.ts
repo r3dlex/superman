@@ -34,6 +34,9 @@ function makeDoctorRepo(options: {
   lockTools?: Record<string, string>;
   strykerPkgPin?: string;
   strykerInstalled?: string;
+  strykerRunnerPkgPin?: string;
+  strykerRunnerInstalled?: string;
+  emptyPackageJson?: boolean;
 }): { root: string; denoBin: string; env: Record<string, string | undefined>; http: Http } {
   const root = mkdtempSync(join(tmpdir(), "superman-doc-eng-"));
   directories.push(root);
@@ -56,17 +59,26 @@ function makeDoctorRepo(options: {
       }),
     );
   }
-  if (options.strykerPkgPin !== undefined) {
-    writeFileSync(
-      join(root, "package.json"),
-      JSON.stringify({ name: "fixture", devDependencies: { "@stryker-mutator/core": options.strykerPkgPin } }),
-    );
+  if (options.strykerPkgPin !== undefined || options.strykerRunnerPkgPin !== undefined || options.emptyPackageJson) {
+    const devDependencies: Record<string, string> = {};
+    if (options.strykerPkgPin !== undefined) devDependencies["@stryker-mutator/core"] = options.strykerPkgPin;
+    if (options.strykerRunnerPkgPin !== undefined) {
+      devDependencies["@stryker-mutator/vitest-runner"] = options.strykerRunnerPkgPin;
+    }
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "fixture", devDependencies }));
   }
   if (options.strykerInstalled !== undefined) {
     mkdirSync(join(root, "node_modules", "@stryker-mutator", "core"), { recursive: true });
     writeFileSync(
       join(root, "node_modules", "@stryker-mutator", "core", "package.json"),
       JSON.stringify({ version: options.strykerInstalled }),
+    );
+  }
+  if (options.strykerRunnerInstalled !== undefined) {
+    mkdirSync(join(root, "node_modules", "@stryker-mutator", "vitest-runner"), { recursive: true });
+    writeFileSync(
+      join(root, "node_modules", "@stryker-mutator", "vitest-runner", "package.json"),
+      JSON.stringify({ version: options.strykerRunnerInstalled }),
     );
   }
   mkdirSync(join(root, ".superman", "ci"), { recursive: true });
@@ -361,9 +373,60 @@ test("doctor ignores language n/a entries while checking declared active engines
   expect(receipt.results).toContainEqual({ gate: "mutation-engines", status: "pass" });
 });
 
-test("doctor checks legacy package.json Stryker pin when gates.mutation omits engines array", async () => {
+test("doctor fails when legacy package.json Stryker pin differs from installed version", async () => {
   const { root, denoBin, env, http } = makeDoctorRepo({
     strykerPkgPin: "10.1.1",
+    strykerInstalled: "10.0.0",
+  });
+  const res = await runDoctor({ cwd: root, host: makeDoctorHost(denoBin), env, http, now: () => 1_700_000_000_000 });
+  expect(res.code).toBe(1);
+  expect(res.stderr).toContain("stryker 10.0.0 does not match the package.json pin 10.1.1");
+});
+
+test("doctor fails when mutation is enabled and package.json omits Stryker pin", async () => {
+  const { root, denoBin, env, http } = makeDoctorRepo({ emptyPackageJson: true });
+  const res = await runDoctor({ cwd: root, host: makeDoctorHost(denoBin), env, http, now: () => 1_700_000_000_000 });
+  expect(res.code).toBe(1);
+  expect(res.stderr).toContain("stryker pin is missing from package.json");
+});
+
+test("doctor fails with tool error when pinned vitest-runner package is not installed", async () => {
+  const { root, denoBin, env, http } = makeDoctorRepo({
+    strykerPkgPin: "10.1.1",
+    strykerInstalled: "10.1.1",
+    strykerRunnerPkgPin: "10.1.1",
+  });
+  const res = await runDoctor({ cwd: root, host: makeDoctorHost(denoBin), env, http, now: () => 1_700_000_000_000 });
+  expect(res.code).toBe(2);
+  expect(res.stderr).toContain("@stryker-mutator/vitest-runner is not installed");
+});
+
+test("doctor fails with exit 1 when installed vitest-runner differs from package.json pin", async () => {
+  const { root, denoBin, env, http } = makeDoctorRepo({
+    strykerPkgPin: "10.1.1",
+    strykerInstalled: "10.1.1",
+    strykerRunnerPkgPin: "10.1.1",
+    strykerRunnerInstalled: "10.0.0",
+  });
+  const res = await runDoctor({ cwd: root, host: makeDoctorHost(denoBin), env, http, now: () => 1_700_000_000_000 });
+  expect(res.code).toBe(1);
+  expect(res.stderr).toContain("@stryker-mutator/vitest-runner 10.0.0 does not match the package.json pin 10.1.1");
+});
+
+test("doctor passes when both Stryker core and vitest-runner packages match package.json pins", async () => {
+  const { root, denoBin, env, http } = makeDoctorRepo({
+    strykerPkgPin: "10.1.1",
+    strykerInstalled: "10.1.1",
+    strykerRunnerPkgPin: "10.1.1",
+    strykerRunnerInstalled: "10.1.1",
+  });
+  const res = await runDoctor({ cwd: root, host: makeDoctorHost(denoBin), env, http, now: () => 1_700_000_000_000 });
+  expect(res.code).toBe(0);
+});
+
+test("doctor checks legacy lockfile Stryker pin when package.json is absent", async () => {
+  const { root, denoBin, env, http } = makeDoctorRepo({
+    lockTools: { stryker: "10.1.1" },
     strykerInstalled: "10.0.0",
   });
   const res = await runDoctor({ cwd: root, host: makeDoctorHost(denoBin), env, http, now: () => 1_700_000_000_000 });

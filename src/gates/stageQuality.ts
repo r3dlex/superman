@@ -581,13 +581,14 @@ async function materializeSnapshot(
   }
 }
 
-async function validateBaseProductProfile(
-  product: QualityProfileRecord,
+async function validateBaseRatchetProfile(
+  profileKey: string,
+  profile: QualityProfileRecord,
   readBaseBlob: (path: string) => Promise<string | undefined>,
 ): Promise<string | undefined> {
   const paths = new Set<string>([
-    ...Object.keys(product.files),
-    ...product.dispositions.flatMap((disp) => disp.assumptions.map((a) => a.path)),
+    ...Object.keys(profile.files),
+    ...profile.dispositions.flatMap((disp) => disp.assumptions.map((a) => a.path)),
   ]);
   const blobs = new Map<string, Buffer>();
   for (const rel of paths) {
@@ -595,14 +596,14 @@ async function validateBaseProductProfile(
     if (content !== undefined) blobs.set(rel, Buffer.from(content, "utf8"));
   }
   const readBack = validateProfileReadBack({
-    record: product,
+    record: profile,
     role: "approved-base",
-    expectedProfile: "product",
+    expectedProfile: profile.profile,
     readFile: (rel) => blobs.get(rel),
   });
   return readBack.ok
     ? undefined
-    : `policy-refusal: invalid base superman.ratchet.json product profile: ${readBack.errors.join("; ")}`;
+    : `policy-refusal: invalid base superman.ratchet.json ${profileKey} profile: ${readBack.errors.join("; ")}`;
 }
 
 async function readBaseRatchet(
@@ -624,11 +625,14 @@ async function readBaseRatchet(
     };
   }
   if ("profiles" in parsed.record) {
-    const product = parsed.record.profiles.product;
-    if (product) {
-      const productErr = await validateBaseProductProfile(product, readBaseBlob);
-      if (productErr) return { ok: false, reason: productErr };
+    const profileKeys = Object.keys(parsed.record.profiles).sort();
+    for (const key of profileKeys) {
+      if (key !== "product" && !key.startsWith("product:") && !key.startsWith("broad:")) continue;
+      const profile = parsed.record.profiles[key] as QualityProfileRecord;
+      const profileErr = await validateBaseRatchetProfile(key, profile, readBaseBlob);
+      if (profileErr) return { ok: false, reason: profileErr };
     }
+    const product = parsed.record.profiles.product ?? parsed.record.profiles["product:stryker"];
     return {
       ok: true,
       baselinePct: product?.jscpdPct,

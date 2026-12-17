@@ -2,15 +2,20 @@
 // prints one line; a missing Trivy is a diagnostic that keeps exit 0 but says
 // the full local pre-PR/CI is blocked. The doctor never installs, repairs,
 // widens a grant or falls back to Node, and it never prints a credential.
-import { statSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { parseElixirVersion, supportsXrefJson } from "./affected/elixir.ts";
 import { inspectRemoteCacheDoctor } from "./cache/remoteDoctor.ts";
 import { inspectCodegraphDoctor } from "./codegraphProbe.ts";
 import { loadConfigOrFail } from "./config.ts";
 import { type ExecHost, exec } from "./exec.ts";
 import { isEngineDeclaration, type MutationEngineConfigEntry } from "./gates/mutationEngine.ts";
-import { readStrykerInstalledVersion, readStrykerPackagePin, STRYKER_ENGINE_NAME } from "./gates/strykerEngine.ts";
+import {
+  readStrykerInstalledVersion,
+  readStrykerPackagePin,
+  STRYKER_ENGINE_NAME,
+  verifyStrykerRunnerPin,
+} from "./gates/strykerEngine.ts";
 import { appKeyProblem, createIdentity, defaultHttp, type Http, IdentityError } from "./identity.ts";
 import { asObject } from "./json.ts";
 import { formatLockError, type Lock, loadLock } from "./lock.ts";
@@ -238,6 +243,13 @@ async function checkSingleMutationEnginePin(params: {
         },
       };
     }
+    const runnerCheck = verifyStrykerRunnerPin(cwd);
+    if (!runnerCheck.ok) {
+      return {
+        ok: false,
+        failure: { line: runnerCheck.reason, tool: runnerCheck.kind !== "policy-refusal" },
+      };
+    }
     return { ok: true, version: installed.version };
   }
   const expected = lock?.tools[tool];
@@ -274,7 +286,7 @@ async function checkMutationEnginePins(params: {
     for (const entry of mutation.engines) {
       if (isEngineDeclaration(entry)) toolsToCheck.push(entry.tool);
     }
-  } else if (readStrykerPackagePin(cwd) !== undefined) {
+  } else if (existsSync(join(cwd, "package.json")) || lock?.tools.stryker !== undefined) {
     toolsToCheck.push(STRYKER_ENGINE_NAME);
   }
   for (const tool of toolsToCheck) {

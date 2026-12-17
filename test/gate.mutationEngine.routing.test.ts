@@ -6,10 +6,10 @@ import { afterEach, expect, test } from "vitest";
 import type {
   EngineMutantRecord,
   EnginePreRunCountResult,
+  EngineReviewedDisposition,
   EngineRunSpec,
   MutationEngineAdapter,
   MutationEngineConfigEntry,
-  Row8ReviewedDisposition,
 } from "../src/gates/mutationEngine.ts";
 import type { GateStatusDeclaration } from "../src/gates/qualityPolicy.ts";
 import { executeStageG6, type StageMutationContext } from "../src/gates/stageMutation.ts";
@@ -495,7 +495,7 @@ test("only-equivalents selection skips measured run and scores zero in corpus la
 
 test("only-equivalents selection passes PR once all equivalents carry reviewed dispositions", async () => {
   const { dir, fileSha, baseParams } = makeOnlyEquivalentsFixture();
-  const dispositions: Row8ReviewedDisposition[] = ["eq1", "eq2"].map((op) => ({
+  const dispositions: EngineReviewedDisposition[] = ["eq1", "eq2"].map((op) => ({
     engine: "eng-eq",
     version: "1.0.0",
     file: "lib/a.ex",
@@ -607,15 +607,9 @@ test.each([
 });
 
 test.each([
-  { label: "PR normal lane refuses", extra: {}, expectedStatus: "fail" as const },
-  {
-    label: "PR slow lane refuses",
-    extra: { mutationLane: "slow" as const, mutationEngine: "eng-nl" },
-    expectedStatus: "fail" as const,
-  },
-  { label: "corpus lane passes", extra: { corpusLane: true }, expectedStatus: "pass" as const },
-  { label: "broad lane passes", extra: { broadAudit: true }, expectedStatus: "pass" as const },
-])("absent normalLane: $label", async ({ extra, expectedStatus }) => {
+  { label: "PR normal lane", extra: {} },
+  { label: "PR slow lane", extra: { mutationLane: "slow" as const, mutationEngine: "eng-nl" } },
+])("absent normalLane fails with policy refusal in $label", async ({ extra }) => {
   const dir = makeTempDir();
   writeText(dir, "mix.exs", "defmodule Demo.MixProject do end\n");
   writeText(dir, "lib/a.ex", "defmodule A do end\n");
@@ -628,8 +622,26 @@ test.each([
       ...extra,
     }),
   );
-  expect(outcome.result.status).toBe(expectedStatus);
-  if (expectedStatus === "fail") expect(outcome.result.kind).toBe("policy-refusal");
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+});
+
+test.each([
+  { label: "corpus lane", extra: { corpusLane: true } },
+  { label: "broad lane", extra: { broadAudit: true } },
+])("absent normalLane passes in $label", async ({ extra }) => {
+  const dir = makeTempDir();
+  writeText(dir, "mix.exs", "defmodule Demo.MixProject do end\n");
+  writeText(dir, "lib/a.ex", "defmodule A do end\n");
+  const adapter = makeRoutingAdapter({ name: "eng-nl" });
+  const outcome = await executeStageG6(
+    makeStageCtx(dir, {
+      lockTools: { "eng-nl": "1.0.0" },
+      mutationAdapters: [adapter],
+      mutationEngines: [{ language: "elixir", tool: "eng-nl", scope: ["lib/**/*.ex"], options: [] }],
+      ...extra,
+    }),
+  );
+  expect(outcome.result.status).toBe("pass");
 });
 
 test("leg hardSeconds sum plus Stryker overhead rejects totals over 75 minutes", async () => {
@@ -920,8 +932,7 @@ function makeDeadlineFixture(): {
   const dir = makeTempDir();
   writeText(dir, "mix.exs", "defmodule Demo.MixProject do end\n");
   writeText(dir, "lib/a.ex", "defmodule A do end\n");
-  let tick = 0;
-  const timestamps = [0, 0, 31_000];
+  let nowMs = 0;
   const timeoutObserved: number[] = [];
   const adapter = makeRoutingAdapter({
     name: "eng-dl",
@@ -935,6 +946,7 @@ function makeDeadlineFixture(): {
       budgetCount: 15,
     }),
     onMeasure: ({ outputPath }) => {
+      nowMs += 31_000;
       const mutants = Array.from({ length: 15 }, (_, idx) => makeMutant(`d${idx}`, "lib/a.ex", "caught"));
       writeFileSync(outputPath, JSON.stringify({ partial: false, controlPassed: true, mutants }), "utf8");
       return { ok: true };
@@ -943,7 +955,7 @@ function makeDeadlineFixture(): {
   return {
     dir,
     timeoutObserved,
-    clock: () => new Date(timestamps[Math.min(tick++, timestamps.length - 1)] as number),
+    clock: () => new Date(nowMs),
     shared: {
       lockTools: { "eng-dl": "1.0.0" },
       mutationAdapters: [adapter],
@@ -1034,4 +1046,369 @@ test("slow job reports n/a with reason when pre-run count starts no measured run
   );
   expect(outcome.result).toMatchObject({ gate: "G6", status: "n/a", engine: "eng-slow-na" });
   expect(outcome.result.reason).toContain("started no measured run");
+});
+
+test("slow job proceeding over budget validates sibling only-equivalents and includes them in score and rawCounts", async () => {
+  const dir = makeTempDir();
+  const srcA = "defmodule A do def f(x), do: x + 0 end\n";
+  const srcB = "defmodule B do def g(x), do: x + 1 end\n";
+  const shaA = createHash("sha256").update(srcA).digest("hex");
+  writeText(dir, "mix.exs", "defmodule Demo.MixProject do end\n");
+  writeText(dir, "lib/a.ex", srcA);
+  writeText(dir, "lib/b.ex", srcB);
+  writeText(
+    dir,
+    ".superman/ci/mutation-dispositions.json",
+    JSON.stringify({
+      version: 1,
+      dispositions: [
+        {
+          engine: "eng-slow-eq",
+          version: "1.0.0",
+          file: "lib/a.ex",
+          fileSha256: shaA,
+          line: 1,
+          span: { startLine: 1, endLine: 1 },
+          mutation: { op: "eq1" },
+          kind: "equivalent",
+          approved: "2026-12-16",
+          behaviour: "id",
+          domain: "int",
+          argument: "equiv",
+          evidence: "proof",
+          assumptions: [],
+        },
+      ],
+    }),
+  );
+  const adapter = makeRoutingAdapter({
+    name: "eng-slow-eq",
+    planRuns: () => [
+      { id: "r-eq", mode: "changed-lines", files: ["lib/a.ex"] },
+      { id: "r-meas", mode: "new-files", files: ["lib/b.ex"] },
+    ],
+    onCount: ({ run, outputPath }) => {
+      if (run.id === "r-eq") {
+        writeFileSync(
+          outputPath,
+          JSON.stringify({ partial: false, controlPassed: true, mutants: [makeMutant("eq1", "lib/a.ex", "equiv")] }),
+          "utf8",
+        );
+        return {
+          ok: true,
+          mode: "only-equivalents",
+          expectedCount: 1,
+          testableCount: 0,
+          equivalentCount: 1,
+          budgetCount: 0,
+          outputPath,
+        };
+      }
+      return { ok: true, mode: "measured", expectedCount: 3, testableCount: 3, equivalentCount: 0, budgetCount: 3 };
+    },
+    onMeasure: ({ outputPath }) => {
+      const mutants = [
+        makeMutant("m1", "lib/b.ex", "caught"),
+        makeMutant("m2", "lib/b.ex", "caught"),
+        makeMutant("m3", "lib/b.ex", "caught"),
+      ];
+      writeFileSync(outputPath, JSON.stringify({ partial: false, controlPassed: true, mutants }), "utf8");
+      return { ok: true };
+    },
+  });
+  const outcome = await executeStageG6(
+    makeStageCtx(dir, {
+      stage: "ci",
+      mutationLane: "slow",
+      mutationEngine: "eng-slow-eq",
+      baseFiles: ["mix.exs", "lib/a.ex"],
+      candidateFiles: ["mix.exs", "lib/a.ex", "lib/b.ex"],
+      changedFiles: ["lib/a.ex", "lib/b.ex"],
+      lockTools: { "eng-slow-eq": "1.0.0" },
+      mutationAdapters: [adapter],
+      mutationEngines: [
+        {
+          language: "elixir",
+          tool: "eng-slow-eq",
+          scope: ["lib/**/*.ex"],
+          options: [],
+          normalLane: { budget: 2, p95TargetSeconds: 10, hardSeconds: 30 },
+        },
+      ],
+    }),
+  );
+  expect(outcome.result).toMatchObject({
+    gate: "G6",
+    status: "pass",
+    score: 75,
+    rawCounts: { equiv: 1, caught: 3 },
+  });
+});
+
+test("slow job proceeding over budget fails closed when sibling only-equivalents report is missing", async () => {
+  const dir = makeTempDir();
+  writeText(dir, "mix.exs", "defmodule Demo.MixProject do end\n");
+  writeText(dir, "lib/a.ex", "defmodule A do end\n");
+  writeText(dir, "lib/b.ex", "defmodule B do end\n");
+  const adapter = makeRoutingAdapter({
+    name: "eng-slow-bad",
+    planRuns: () => [
+      { id: "r-eq", mode: "changed-lines", files: ["lib/a.ex"] },
+      { id: "r-meas", mode: "new-files", files: ["lib/b.ex"] },
+    ],
+    onCount: ({ run, outputPath }) =>
+      run.id === "r-eq"
+        ? {
+            ok: true,
+            mode: "only-equivalents",
+            expectedCount: 1,
+            testableCount: 0,
+            equivalentCount: 1,
+            budgetCount: 0,
+            outputPath,
+          }
+        : { ok: true, mode: "measured", expectedCount: 3, testableCount: 3, equivalentCount: 0, budgetCount: 3 },
+  });
+  const outcome = await executeStageG6(
+    makeStageCtx(dir, {
+      stage: "ci",
+      mutationLane: "slow",
+      mutationEngine: "eng-slow-bad",
+      baseFiles: ["mix.exs", "lib/a.ex"],
+      candidateFiles: ["mix.exs", "lib/a.ex", "lib/b.ex"],
+      changedFiles: ["lib/a.ex", "lib/b.ex"],
+      lockTools: { "eng-slow-bad": "1.0.0" },
+      mutationAdapters: [adapter],
+      mutationEngines: [
+        {
+          language: "elixir",
+          tool: "eng-slow-bad",
+          scope: ["lib/**/*.ex"],
+          options: [],
+          normalLane: { budget: 2, p95TargetSeconds: 10, hardSeconds: 30 },
+        },
+      ],
+    }),
+  );
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+});
+
+test("control and pre-run count elapsed time is deducted from aggregate hardSeconds deadline", async () => {
+  const dir = makeTempDir();
+  writeText(dir, "mix.exs", "defmodule Demo.MixProject do end\n");
+  writeText(dir, "lib/a.ex", "defmodule A do end\n");
+  let nowMs = 0;
+  const timeoutObserved: number[] = [];
+  const adapter = makeRoutingAdapter({
+    name: "eng-agg",
+    timeoutObserved,
+    onControl: () => {
+      nowMs += 10_000;
+      return { ok: true };
+    },
+    onCount: () => {
+      nowMs += 5_000;
+      return { ok: true, mode: "measured", expectedCount: 1, testableCount: 1, equivalentCount: 0, budgetCount: 1 };
+    },
+  });
+  const outcome = await executeStageG6(
+    makeStageCtx(dir, {
+      lockTools: { "eng-agg": "1.0.0" },
+      mutationAdapters: [adapter],
+      mutationEngines: [
+        {
+          language: "elixir",
+          tool: "eng-agg",
+          scope: ["lib/**/*.ex"],
+          options: [],
+          normalLane: { budget: 20, p95TargetSeconds: 15, hardSeconds: 30 },
+        },
+      ],
+      now: () => new Date(nowMs),
+    }),
+  );
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "pass" });
+  expect(timeoutObserved).toEqual([15_000]);
+});
+
+test("exceeding hardSeconds during unmutated control fails closed before pre-run count starts", async () => {
+  const dir = makeTempDir();
+  writeText(dir, "mix.exs", "defmodule Demo.MixProject do end\n");
+  writeText(dir, "lib/a.ex", "defmodule A do end\n");
+  let nowMs = 0;
+  let countStarted = false;
+  const adapter = makeRoutingAdapter({
+    name: "eng-ctrl-dl",
+    onControl: () => {
+      nowMs += 30_000;
+      return { ok: true };
+    },
+    onCount: () => {
+      countStarted = true;
+      return { ok: true, mode: "measured", expectedCount: 1, testableCount: 1, equivalentCount: 0, budgetCount: 1 };
+    },
+  });
+  const outcome = await executeStageG6(
+    makeStageCtx(dir, {
+      lockTools: { "eng-ctrl-dl": "1.0.0" },
+      mutationAdapters: [adapter],
+      mutationEngines: [
+        {
+          language: "elixir",
+          tool: "eng-ctrl-dl",
+          scope: ["lib/**/*.ex"],
+          options: [],
+          normalLane: { budget: 20, p95TargetSeconds: 15, hardSeconds: 30 },
+        },
+      ],
+      now: () => new Date(nowMs),
+    }),
+  );
+  expect(countStarted).toBe(false);
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "deadline-exceeded" });
+});
+
+test("exceeding hardSeconds during pre-run count fails closed before measured run starts", async () => {
+  const dir = makeTempDir();
+  writeText(dir, "mix.exs", "defmodule Demo.MixProject do end\n");
+  writeText(dir, "lib/a.ex", "defmodule A do end\n");
+  let nowMs = 0;
+  const measureCalled = { count: 0 };
+  const adapter = makeRoutingAdapter({
+    name: "eng-cnt-dl",
+    measureCalled,
+    onCount: () => {
+      nowMs += 30_000;
+      return { ok: true, mode: "measured", expectedCount: 1, testableCount: 1, equivalentCount: 0, budgetCount: 1 };
+    },
+  });
+  const outcome = await executeStageG6(
+    makeStageCtx(dir, {
+      lockTools: { "eng-cnt-dl": "1.0.0" },
+      mutationAdapters: [adapter],
+      mutationEngines: [
+        {
+          language: "elixir",
+          tool: "eng-cnt-dl",
+          scope: ["lib/**/*.ex"],
+          options: [],
+          normalLane: { budget: 20, p95TargetSeconds: 15, hardSeconds: 30 },
+        },
+      ],
+      now: () => new Date(nowMs),
+    }),
+  );
+  expect(measureCalled.count).toBe(0);
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "deadline-exceeded" });
+});
+
+test("disallowed option on second engine fails before first engine starts", async () => {
+  const dir = makeTempDir();
+  writeText(dir, "mix.exs", "defmodule Demo.MixProject do end\n");
+  writeText(dir, "Cargo.toml", '[package]\nname = "demo"\n');
+  writeText(dir, "lib/a.ex", "defmodule A do end\n");
+  writeText(dir, "src/lib.rs", "pub fn f() {}\n");
+  let firstStarted = false;
+  const exAdapter = makeRoutingAdapter({
+    name: "eng-first",
+    language: "elixir",
+    onControl: () => {
+      firstStarted = true;
+      return { ok: true };
+    },
+  });
+  const rsAdapter = makeRoutingAdapter({ name: "eng-second", language: "rust" });
+  const outcome = await executeStageG6(
+    makeStageCtx(dir, {
+      baseFiles: ["mix.exs", "Cargo.toml", "lib/a.ex", "src/lib.rs"],
+      candidateFiles: ["mix.exs", "Cargo.toml", "lib/a.ex", "src/lib.rs"],
+      changedFiles: ["lib/a.ex", "src/lib.rs"],
+      lockTools: { "eng-first": "1.0.0", "eng-second": "1.0.0" },
+      mutationAdapters: [exAdapter, rsAdapter],
+      mutationEngines: [
+        {
+          language: "elixir",
+          tool: "eng-first",
+          scope: ["lib/**/*.ex"],
+          options: ["--jobs=2"],
+          normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
+        },
+        {
+          language: "rust",
+          tool: "eng-second",
+          scope: ["src/**/*.rs"],
+          options: ["--forbidden"],
+          normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
+        },
+      ],
+    }),
+  );
+  expect(firstStarted).toBe(false);
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+});
+
+test("single delegated engine propagates delegatedTo onto top-level receipt result", async () => {
+  const { baseCtx, engineDecl } = makeAllDelegatedLegFixture();
+  const outcome = await executeStageG6({
+    ...baseCtx,
+    gateDeclarations: [
+      engineDecl,
+      { gate: "G6", stage: "ci", leg: "macos-arm64", status: "n/a", reason: "all engines delegated from macos-arm64" },
+    ],
+  });
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "n/a", delegatedTo: "linux-arm64" });
+});
+
+test("slow lane rejects unknown mutationEngine even when all languages are declared n/a", async () => {
+  const dir = makeTempDir();
+  writeText(dir, "mix.exs", "defmodule Demo.MixProject do end\n");
+  writeText(dir, "lib/a.ex", "defmodule A do end\n");
+  const outcome = await executeStageG6(
+    makeStageCtx(dir, {
+      mutationLane: "slow",
+      mutationEngine: "nonexistent",
+      mutationEngines: [{ language: "elixir", status: "n/a", reason: "no tests yet" }],
+    }),
+  );
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(outcome.result.reason).toContain("nonexistent");
+});
+
+test("slow lane without mutationEngine refuses ambiguous multi-engine non-Stryker configuration", async () => {
+  const dir = makeTempDir();
+  writeText(dir, "mix.exs", "defmodule Demo.MixProject do end\n");
+  writeText(dir, "Cargo.toml", '[package]\nname = "demo"\n');
+  writeText(dir, "lib/a.ex", "defmodule A do end\n");
+  writeText(dir, "src/lib.rs", "pub fn f() {}\n");
+  const outcome = await executeStageG6(
+    makeStageCtx(dir, {
+      mutationLane: "slow",
+      baseFiles: ["mix.exs", "Cargo.toml", "lib/a.ex", "src/lib.rs"],
+      candidateFiles: ["mix.exs", "Cargo.toml", "lib/a.ex", "src/lib.rs"],
+      changedFiles: ["lib/a.ex", "src/lib.rs"],
+      lockTools: { "eng-ex": "1.0.0", "eng-rs": "1.0.0" },
+      mutationAdapters: [
+        makeRoutingAdapter({ name: "eng-ex", language: "elixir" }),
+        makeRoutingAdapter({ name: "eng-rs", language: "rust" }),
+      ],
+      mutationEngines: [
+        {
+          language: "elixir",
+          tool: "eng-ex",
+          scope: ["lib/**/*.ex"],
+          options: [],
+          normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
+        },
+        {
+          language: "rust",
+          tool: "eng-rs",
+          scope: ["src/**/*.rs"],
+          options: [],
+          normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
+        },
+      ],
+    }),
+  );
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(outcome.result.reason).toContain("requires --mutation-engine");
 });

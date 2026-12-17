@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join, posix, sep } from "node:path";
 import { asObject } from "../json.ts";
+import { type EngineReviewedDisposition, validateEngineDispositions } from "./mutationEngine.ts";
 
 export type InventoryValidationOptions = {
   root: string;
@@ -519,6 +520,24 @@ function validateDisposition(rawEntry: unknown, seen: Set<string>, ctx: Disposit
   validateDispositionAssumptions(entry.assumptions, label, ctx);
 }
 
+function validateEngineDispositionRecord(disp: EngineReviewedDisposition, ctx: DispositionValidationCtx): void {
+  const label = `${disp.engine}:${disp.file}:${disp.line}`;
+  const fileBytes = ctx.readFile(disp.file);
+  if (fileBytes === undefined) {
+    ctx.errors.push(`${DISPOSITIONS_PATH}: disposition ${label} references missing file ${disp.file}`);
+  } else if (!ctx.allowReopened) {
+    const actualHash = createHash("sha256").update(fileBytes).digest("hex");
+    if (actualHash !== disp.fileSha256) {
+      ctx.errors.push(
+        `${DISPOSITIONS_PATH}: disposition ${label} has stale fileSha256 for ${disp.file} (expected ${disp.fileSha256}, actual ${actualHash})`,
+      );
+    }
+  }
+  for (const assumption of disp.assumptions) {
+    validateSingleAssumption(assumption, label, ctx);
+  }
+}
+
 function validateMutationDispositions(ctx: DispositionValidationCtx): void {
   const doc = readJsonObject(ctx.readFile, DISPOSITIONS_PATH, ctx.errors);
   if (doc === undefined) return;
@@ -528,8 +547,22 @@ function validateMutationDispositions(ctx: DispositionValidationCtx): void {
     return;
   }
   const seen = new Set<string>();
+  const engineEntries: unknown[] = [];
   for (const entry of doc.dispositions) {
+    const rec = asObject(entry);
+    if (rec !== undefined && rec.engine !== undefined) {
+      engineEntries.push(entry);
+      continue;
+    }
     validateDisposition(entry, seen, ctx);
+  }
+  const engineRes = validateEngineDispositions({ version: 1, dispositions: engineEntries });
+  if (!engineRes.ok) {
+    ctx.errors.push(`${DISPOSITIONS_PATH}: ${engineRes.reason}`);
+    return;
+  }
+  for (const disp of engineRes.dispositions) {
+    validateEngineDispositionRecord(disp, ctx);
   }
 }
 

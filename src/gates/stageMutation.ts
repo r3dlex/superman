@@ -62,7 +62,7 @@ import {
   type MutationEngineLane,
   type MutationLanguage,
   normalizePlatformLeg,
-  validateRow8Dispositions,
+  validateEngineDispositions,
 } from "./mutationEngine.ts";
 import { detectRepositoryLanguages, executeMutationEngineSeam } from "./mutationEngineRunner.ts";
 import { buildStrykerArgs, parseAddedLinesFromUnifiedDiff, validateStrykerConfig } from "./mutationScope.ts";
@@ -78,15 +78,20 @@ import { evaluateGateStatus, type GateStatusDeclaration } from "./qualityPolicy.
 import {
   computeSourceDigest,
   evaluateBroadFloor,
+  lookupEngineQualityProfile,
   type QualityProfileRecord,
   readQualityRecord,
   sha256Hex,
 } from "./qualityRecord.ts";
 import {
+  readStrykerInstalledPackageVersion,
+  readStrykerPackagePin,
   STRYKER_CHANGED_LINE_RULE,
+  STRYKER_CORE_PACKAGE,
   STRYKER_DEFAULT_VERSION,
   STRYKER_ENGINE_NAME,
   STRYKER_WHOLE_SCOPE_RULE,
+  verifyStrykerRunnerPin,
 } from "./strykerEngine.ts";
 
 export type StageMutationContext = {
@@ -404,8 +409,13 @@ function parseRatchetObject(raw: string, parsed: unknown): ParsedRatchetState {
   if ("profiles" in obj || "version" in obj) {
     const validated = readQualityRecord(raw);
     if (!validated.ok) return { status: "invalid", reason: validated.errors.join("; ") };
-    const product = (validated.record as { profiles: { product?: QualityProfileRecord } }).profiles.product;
-    if (!product) return { status: "empty-profiles" };
+    const profiles = (validated.record as { profiles: Record<string, QualityProfileRecord | undefined> }).profiles;
+    if (profiles.product && profiles.product.engine !== STRYKER_ENGINE_NAME) {
+      return { status: "invalid", reason: 'unscoped "product" profile must use engine "stryker"' };
+    }
+    const looked = lookupEngineQualityProfile(validated.record, "product", STRYKER_ENGINE_NAME);
+    if (looked.status !== "present") return { status: "empty-profiles" };
+    const product = looked.profile;
     return {
       status: "ok",
       hasJscpdPct: product.jscpdPct !== undefined,
@@ -705,7 +715,7 @@ function readBroadAuditState(
 function checkDeclaredNa(ctx: StageMutationContext, reason: string): ReceiptResultInput {
   const verdict = evaluateGateStatus({ gate: "G6", status: "n/a", reason }, ctx.gateDeclarations, {
     stage: ctx.stage,
-    leg: ctx.leg,
+    leg: normalizePlatformLeg(ctx.leg),
   });
   if (!verdict.ok) return { gate: "G6", status: "fail", kind: "policy-refusal", reason: verdict.reason };
   return { gate: "G6", status: "n/a", reason: verdict.reason };
@@ -2530,19 +2540,51 @@ function stampStrykerIdentity(
   };
 }
 
-function strykerSelectionRule(ctx: StageMutationContext, lane: MutationLaneKind): string {
-  return lane !== "broad" && ctx.mutationPolicy.pullRequestSelection === "changed-hunks"
+function strykerSelectionRule(ctx: StageMutationContext, lane: MutationLaneKind, wholeScopeRefresh = false): string {
+  return lane !== "broad" && !wholeScopeRefresh && ctx.mutationPolicy.pullRequestSelection === "changed-hunks"
     ? STRYKER_CHANGED_LINE_RULE
     : STRYKER_WHOLE_SCOPE_RULE;
+}
+
+function checkLegacyStrykerPackagePins(
+  scanRoot: string,
+): { ok: true } | { ok: false; kind: "missing-tool" | "policy-refusal"; reason: string } {
+  const corePin = readStrykerPackagePin(scanRoot);
+  if (corePin !== undefined) {
+    const installedCore = readStrykerInstalledPackageVersion(scanRoot, STRYKER_CORE_PACKAGE);
+    if (installedCore !== undefined && installedCore !== corePin) {
+      return {
+        ok: false,
+        kind: "policy-refusal",
+        reason: `G6: stryker installed version ${installedCore} does not match pin ${corePin}`,
+      };
+    }
+  }
+  const runnerCheck = verifyStrykerRunnerPin(scanRoot);
+  if (!runnerCheck.ok) {
+    return { ok: false, kind: runnerCheck.kind, reason: `G6: ${runnerCheck.reason}` };
+  }
+  return { ok: true };
 }
 
 async function executeStrykerStageG6(ctx: StageMutationContext): Promise<StageMutationOutcome> {
   const lane: MutationLaneKind =
     ctx.stage === "nightly" || ctx.broadAudit ? "broad" : ctx.mutationLane === "slow" ? "slow" : "normal";
-  const selectionRule = strykerSelectionRule(ctx, lane);
+  const initialSelectionRule = strykerSelectionRule(ctx, lane);
+  const pinCheck = checkLegacyStrykerPackagePins(ctx.scanRoot);
+  if (!pinCheck.ok) {
+    return {
+      result: stampStrykerIdentity(
+        ctx,
+        { gate: "G6", status: "fail", kind: pinCheck.kind, reason: pinCheck.reason },
+        initialSelectionRule,
+      ),
+    };
+  }
   const ratchetRes = await inspectQualityRatchet("G6", { ...ctx, toolVersion: ctx.tools.stryker });
-  if (!ratchetRes.ok) return { result: stampStrykerIdentity(ctx, ratchetRes.result, selectionRule) };
+  if (!ratchetRes.ok) return { result: stampStrykerIdentity(ctx, ratchetRes.result, initialSelectionRule) };
   const isWholeScopeRefresh = Boolean(ratchetRes.ratchet.proposed || ratchetRes.ratchet.tightening);
+  const selectionRule = strykerSelectionRule(ctx, lane, isWholeScopeRefresh);
   const critBegan = ctx.now().getTime();
   const criticalRes = await executeFreshCriticalCases({
     root: ctx.scanRoot,
@@ -2576,7 +2618,9 @@ async function executeStrykerStageG6(ctx: StageMutationContext): Promise<StageMu
       };
     }
     broadAudit = nightlyRes.broadAudit;
-    if (nightlyRes.skip) return { result: nightlyRes.skip, broadAudit };
+    if (nightlyRes.skip) {
+      return { result: stampStrykerIdentity(ctx, nightlyRes.skip, selectionRule), broadAudit };
+    }
     if (nightlyRes.compareBaseSha) {
       compareBaseSha = nightlyRes.compareBaseSha;
     } else {
@@ -2641,9 +2685,9 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
     if (!dispRaw.ok) {
       return { result: { gate: "G6", status: "fail", kind: "policy-refusal", reason: dispRaw.reason } };
     }
-    const row8 = validateRow8Dispositions(dispRaw.value);
-    if (!row8.ok) {
-      return { result: { gate: "G6", status: "fail", kind: "policy-refusal", reason: row8.reason } };
+    const engineDispositions = validateEngineDispositions(dispRaw.value);
+    if (!engineDispositions.ok) {
+      return { result: { gate: "G6", status: "fail", kind: "policy-refusal", reason: engineDispositions.reason } };
     }
     return executeMutationEngineSeam({
       root: ctx.root,
@@ -2665,7 +2709,7 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
       lockTools: ctx.lockTools ?? {},
       policyTools: ctx.tools,
       gateDeclarations: ctx.gateDeclarations,
-      dispositions: row8.dispositions,
+      dispositions: engineDispositions.dispositions,
       readGitBlob: ctx.readGitBlob,
       host: ctx.host,
       env: ctx.env,

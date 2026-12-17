@@ -3,7 +3,9 @@ import type { ExecHost } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import type { SchemaError } from "../schema.ts";
-import type { GateStatusDeclaration } from "./qualityPolicy.ts";
+import { type GateStatusDeclaration, normalizePlatformLeg, type PolicyStage } from "./qualityPolicy.ts";
+
+export { normalizePlatformLeg };
 
 export const MUTATION_LANGUAGES = ["ts", "elixir", "rust", "python", "csharp", "haskell"] as const;
 export type MutationLanguage = (typeof MUTATION_LANGUAGES)[number];
@@ -65,7 +67,7 @@ type MutantSpan = {
   endColumn?: number;
 };
 
-type Row8MutationFields = Record<string, string>;
+export type EngineMutationFields = Record<string, string>;
 
 export type EngineMutantRecord = {
   id: string;
@@ -73,19 +75,19 @@ export type EngineMutantRecord = {
   line: number;
   span: MutantSpan;
   rawOutcome: string;
-  mutation: Row8MutationFields;
+  mutation: EngineMutationFields;
   critical?: string;
   statusReason?: string;
 };
 
-export type Row8ReviewedDisposition = {
+export type EngineReviewedDisposition = {
   engine: string;
   version: string;
   file: string;
   fileSha256: string;
   line: number;
   span: MutantSpan;
-  mutation: Row8MutationFields;
+  mutation: EngineMutationFields;
   kind: "equivalent" | "temporal";
   approved: string;
   behaviour: string;
@@ -253,16 +255,23 @@ export function isEngineDeclaration(entry: MutationEngineConfigEntry): entry is 
   return !("status" in entry);
 }
 
-export function normalizePlatformLeg(leg: string): string {
-  return leg === "darwin-arm64" ? "macos-arm64" : leg;
-}
-
 function defaultEngineLeg(tool: string): MutationEngineLeg {
   return tool === "stryker" ? "all" : "linux-arm64";
 }
 
 export function resolveEngineLeg(entry: MutationEngineDeclaration, adapterLeg?: MutationEngineLeg): MutationEngineLeg {
   return entry.leg ?? adapterLeg ?? defaultEngineLeg(entry.tool);
+}
+
+export function resolveStageEngineLeg(
+  entry: MutationEngineDeclaration,
+  stage: PolicyStage,
+  adapterLeg?: MutationEngineLeg,
+): MutationEngineLeg {
+  if (stage === "nightly" && entry.tool === "stryker" && (entry.leg === undefined || entry.leg === "all")) {
+    return "linux-x64";
+  }
+  return resolveEngineLeg(entry, adapterLeg);
 }
 
 function isPositiveInt(value: unknown): value is number {
@@ -311,15 +320,27 @@ function validateNormalLaneConfig(normalLane: unknown, pointerPrefix: string): S
   return errors;
 }
 
-export function validateMutationEnginesConfig(
-  engines: readonly MutationEngineConfigEntry[] | undefined,
-): SchemaError[] {
-  if (!engines) return [];
+export function engineWorkflowSlug(tool: string): string {
+  return tool.replace(/[^a-z0-9_-]/gu, "-");
+}
+
+export function validateMutationEnginesConfig(engines: unknown): SchemaError[] {
+  if (engines === undefined) return [];
+  if (!Array.isArray(engines)) {
+    return [{ pointer: "/gates/mutation/engines", message: "engines must be an array" }];
+  }
+  const toolIdPattern = /^[a-z0-9][a-z0-9._-]*$/u;
   const errors: SchemaError[] = [];
   const seenLanguages = new Set<string>();
   const seenTools = new Set<string>();
-  for (const [index, entry] of engines.entries()) {
+  const seenSlugs = new Set<string>();
+  for (const [index, rawEntry] of engines.entries()) {
     const base = `/gates/mutation/engines/${index}`;
+    const entry = asObject(rawEntry);
+    if (!entry) {
+      errors.push({ pointer: base, message: "engine entry must be an object" });
+      continue;
+    }
     if (!isMutationLanguage(entry.language)) {
       errors.push({
         pointer: `${base}/language`,
@@ -331,25 +352,38 @@ export function validateMutationEnginesConfig(
       errors.push({ pointer: `${base}/language`, message: `duplicate declaration for language "${entry.language}"` });
     }
     seenLanguages.add(entry.language);
-    if (!isEngineDeclaration(entry)) {
+    if ("status" in entry) {
+      if (entry.status !== "n/a") {
+        errors.push({ pointer: `${base}/status`, message: `unsupported status "${String(entry.status)}"` });
+      }
       if (!nonEmptyText(entry.reason)) {
         errors.push({ pointer: `${base}/reason`, message: "n/a declaration requires a non-empty reason" });
       }
       continue;
     }
     const tool = nonEmptyText(entry.tool);
-    if (!tool) {
-      errors.push({ pointer: `${base}/tool`, message: "tool must be a non-empty string" });
+    if (!tool || !toolIdPattern.test(tool)) {
+      errors.push({ pointer: `${base}/tool`, message: 'tool must match "^[a-z0-9][a-z0-9._-]*$"' });
       continue;
     }
     if (seenTools.has(tool)) {
       errors.push({ pointer: `${base}/tool`, message: `duplicate declaration for tool "${tool}"` });
+    } else {
+      seenTools.add(tool);
+      const slug = engineWorkflowSlug(tool);
+      if (seenSlugs.has(slug)) {
+        errors.push({ pointer: `${base}/tool`, message: `tool "${tool}" collides with workflow job slug "${slug}"` });
+      }
+      seenSlugs.add(slug);
     }
-    seenTools.add(tool);
-    if (entry.scope.length === 0 || entry.scope.some((pattern) => !nonEmptyText(pattern))) {
+    if (
+      !Array.isArray(entry.scope) ||
+      entry.scope.length === 0 ||
+      entry.scope.some((pattern) => !nonEmptyText(pattern))
+    ) {
       errors.push({ pointer: `${base}/scope`, message: "scope must contain non-empty patterns" });
     }
-    if (entry.options.some((option) => !nonEmptyText(option))) {
+    if (!Array.isArray(entry.options) || entry.options.some((option) => !nonEmptyText(option))) {
       errors.push({ pointer: `${base}/options`, message: "options cannot contain empty or whitespace strings" });
     }
     if (tool === "stryker" && entry.normalLane !== undefined) {
@@ -359,6 +393,22 @@ export function validateMutationEnginesConfig(
     }
   }
   return errors;
+}
+
+function validateOptionValue(flagPart: string, value: string): string | undefined {
+  if (!nonEmptyText(value)) {
+    return `G6: engine option "${flagPart}" requires a non-empty value`;
+  }
+  if (value.startsWith("-")) {
+    return `G6: engine option "${flagPart}" requires a value`;
+  }
+  if (value.trim() !== value) {
+    return `G6: engine option "${flagPart}" value cannot have leading or trailing whitespace`;
+  }
+  if (/[\r\n\0]/u.test(value)) {
+    return `G6: engine option "${flagPart}" value cannot contain control characters`;
+  }
+  return undefined;
 }
 
 export function validateEngineOptions(
@@ -375,12 +425,8 @@ export function validateEngineOptions(
   let pending: { flagPart: string; spec: AllowedOptionSpec } | undefined;
   for (const token of options) {
     if (pending) {
-      if (token.startsWith("-")) {
-        return { ok: false, reason: `G6: engine option "${pending.flagPart}" requires a value` };
-      }
-      if (!nonEmptyText(token)) {
-        return { ok: false, reason: `G6: engine option "${pending.flagPart}" requires a non-empty value` };
-      }
+      const valueErr = validateOptionValue(pending.flagPart, token);
+      if (valueErr) return { ok: false, reason: valueErr };
       args.push(pending.spec.flag, token);
       if (pending.spec.omission) omissions.push(`${pending.spec.flag}=${token}`);
       pending = undefined;
@@ -408,9 +454,8 @@ export function validateEngineOptions(
       continue;
     }
     if (inlineValue !== undefined) {
-      if (!nonEmptyText(inlineValue)) {
-        return { ok: false, reason: `G6: engine option "${flagPart}" requires a non-empty value` };
-      }
+      const valueErr = validateOptionValue(flagPart, inlineValue);
+      if (valueErr) return { ok: false, reason: valueErr };
       args.push(spec.flag, inlineValue);
       if (spec.omission) omissions.push(`${spec.flag}=${inlineValue}`);
       continue;
@@ -444,7 +489,7 @@ function normalizedSpan(span: MutantSpan): (number | null)[] {
   return [span.startLine, span.startColumn ?? null, span.endLine, span.endColumn ?? null];
 }
 
-function sortedMutationFields(fields: Row8MutationFields): Record<string, string | number | boolean | null> {
+function sortedMutationFields(fields: EngineMutationFields): Record<string, string | number | boolean | null> {
   const out: Record<string, string | number | boolean | null> = {};
   for (const key of Object.keys(fields).sort()) {
     out[key] = fields[key] as string | number | boolean | null;
@@ -452,12 +497,12 @@ function sortedMutationFields(fields: Row8MutationFields): Record<string, string
   return out;
 }
 
-function row8LocationKey(params: {
+function engineLocationKey(params: {
   engine: string;
   file: string;
   line: number;
   span: MutantSpan;
-  mutation: Row8MutationFields;
+  mutation: EngineMutationFields;
 }): string {
   return createHash("sha256")
     .update(
@@ -472,14 +517,14 @@ function row8LocationKey(params: {
     .digest("hex");
 }
 
-export function computeRow8Identity(params: {
+export function computeEngineMutantIdentity(params: {
   engine: string;
   version: string;
   file: string;
   fileSha256: string;
   line: number;
   span: MutantSpan;
-  mutation: Row8MutationFields;
+  mutation: EngineMutationFields;
 }): string {
   return createHash("sha256")
     .update(
@@ -514,12 +559,12 @@ function parseMutantSpan(raw: unknown): MutantSpan | undefined {
   };
 }
 
-function parseMutationFields(raw: unknown): Row8MutationFields | undefined {
+function parseMutationFields(raw: unknown): EngineMutationFields | undefined {
   const obj = asObject(raw);
   if (!obj) return undefined;
   const entries = Object.entries(obj);
   if (entries.length === 0) return undefined;
-  const out: Row8MutationFields = {};
+  const out: EngineMutationFields = {};
   for (const [key, value] of entries) {
     if (!nonEmptyText(key) || typeof value !== "string") return undefined;
     out[key] = value;
@@ -527,7 +572,30 @@ function parseMutationFields(raw: unknown): Row8MutationFields | undefined {
   return out;
 }
 
-function parseRow8Assumptions(raw: unknown): { path: string; sha256: string }[] | undefined {
+export function validateEngineMutantEntry(
+  mutant: EngineMutantRecord,
+  readFileBytes: (relPath: string) => Buffer | undefined,
+): { ok: true; fileSha256: string } | { ok: false; reason: string } {
+  if (!isSafeRelativePath(mutant.file)) {
+    return { ok: false, reason: `corrupt mutant file path "${String(mutant.file)}"` };
+  }
+  if (!isPositiveInt(mutant.line)) {
+    return { ok: false, reason: `corrupt mutant line for ${mutant.file}` };
+  }
+  if (!parseMutantSpan(mutant.span)) {
+    return { ok: false, reason: `corrupt mutant span for ${mutant.file}:${mutant.line}` };
+  }
+  if (!parseMutationFields(mutant.mutation)) {
+    return { ok: false, reason: `corrupt mutant mutation fields for ${mutant.file}:${mutant.line}` };
+  }
+  const bytes = readFileBytes(mutant.file);
+  if (bytes === undefined) {
+    return { ok: false, reason: `missing source file "${mutant.file}"` };
+  }
+  return { ok: true, fileSha256: createHash("sha256").update(bytes).digest("hex") };
+}
+
+function parseEngineAssumptions(raw: unknown): { path: string; sha256: string }[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const out: { path: string; sha256: string }[] = [];
   for (const item of raw) {
@@ -540,9 +608,9 @@ function parseRow8Assumptions(raw: unknown): { path: string; sha256: string }[] 
   return out;
 }
 
-function parseSingleRow8Disposition(entry: unknown): Row8ReviewedDisposition | string {
+function parseSingleEngineDisposition(entry: unknown): EngineReviewedDisposition | string {
   const obj = asObject(entry);
-  if (!obj) return "G6: invalid row 8 disposition record";
+  if (!obj) return "G6: invalid engine disposition record";
   const engine = nonEmptyText(obj.engine);
   const version = nonEmptyText(obj.version);
   const behaviour = nonEmptyText(obj.behaviour);
@@ -550,25 +618,25 @@ function parseSingleRow8Disposition(entry: unknown): Row8ReviewedDisposition | s
   const argument = nonEmptyText(obj.argument);
   const evidence = nonEmptyText(obj.evidence);
   if (!engine || !version || !behaviour || !domain || !argument || !evidence) {
-    return "G6: row 8 disposition missing required text field";
+    return "G6: engine disposition missing required text field";
   }
-  if (!isSafeRelativePath(obj.file)) return "G6: row 8 disposition file must be a safe relative path";
+  if (!isSafeRelativePath(obj.file)) return "G6: engine disposition file must be a safe relative path";
   if (!isSha256Hex(obj.fileSha256)) {
-    return "G6: row 8 disposition fileSha256 must be 64-char hex";
+    return "G6: engine disposition fileSha256 must be 64-char hex";
   }
-  if (!isPositiveInt(obj.line)) return "G6: row 8 disposition line must be a positive integer";
+  if (!isPositiveInt(obj.line)) return "G6: engine disposition line must be a positive integer";
   const span = parseMutantSpan(obj.span);
-  if (!span) return "G6: row 8 disposition span is invalid";
+  if (!span) return "G6: engine disposition span is invalid";
   const mutation = parseMutationFields(obj.mutation);
-  if (!mutation) return "G6: row 8 disposition mutation fields must be a non-empty string map";
+  if (!mutation) return "G6: engine disposition mutation fields must be a non-empty string map";
   if (obj.kind !== "equivalent" && obj.kind !== "temporal") {
-    return 'G6: row 8 disposition kind must be "equivalent" or "temporal"';
+    return 'G6: engine disposition kind must be "equivalent" or "temporal"';
   }
   if (!isIsoDate(obj.approved)) {
-    return "G6: row 8 disposition approved must be YYYY-MM-DD";
+    return "G6: engine disposition approved must be YYYY-MM-DD";
   }
-  const assumptions = parseRow8Assumptions(obj.assumptions);
-  if (!assumptions) return "G6: row 8 disposition assumptions are invalid";
+  const assumptions = parseEngineAssumptions(obj.assumptions);
+  if (!assumptions) return "G6: engine disposition assumptions are invalid";
   return {
     engine,
     version,
@@ -587,24 +655,24 @@ function parseSingleRow8Disposition(entry: unknown): Row8ReviewedDisposition | s
   };
 }
 
-export function validateRow8Dispositions(
+export function validateEngineDispositions(
   raw: unknown,
-): { ok: true; dispositions: Row8ReviewedDisposition[] } | { ok: false; reason: string } {
+): { ok: true; dispositions: EngineReviewedDisposition[] } | { ok: false; reason: string } {
   if (raw === undefined) return { ok: true, dispositions: [] };
   const obj = asObject(raw);
   if (obj?.version !== 1 || !Array.isArray(obj.dispositions)) {
     return { ok: false, reason: "G6: invalid mutation-dispositions.json" };
   }
-  const dispositions: Row8ReviewedDisposition[] = [];
+  const dispositions: EngineReviewedDisposition[] = [];
   const seen = new Set<string>();
   for (const item of obj.dispositions) {
     const rec = asObject(item);
     if (rec && rec.engine === undefined) continue;
-    const parsed = parseSingleRow8Disposition(item);
+    const parsed = parseSingleEngineDisposition(item);
     if (typeof parsed === "string") return { ok: false, reason: parsed };
-    const key = row8LocationKey(parsed);
+    const key = engineLocationKey(parsed);
     if (seen.has(key))
-      return { ok: false, reason: `G6: duplicate row 8 disposition for ${parsed.file}:${parsed.line}` };
+      return { ok: false, reason: `G6: duplicate engine disposition for ${parsed.file}:${parsed.line}` };
     seen.add(key);
     dispositions.push(parsed);
   }
@@ -639,8 +707,8 @@ export type EvaluatedEngineOutcomes =
     }
   | { ok: false; kind: MutationEngineFailureKind; reason: string };
 
-function checkRow8DispositionMatch(params: {
-  disp: Row8ReviewedDisposition;
+function checkEngineDispositionMatch(params: {
+  disp: EngineReviewedDisposition;
   version: string;
   fileSha256: string;
   outcomeClass: "survived" | "timeout" | "equivalent";
@@ -676,21 +744,17 @@ export function evaluateEngineOutcomes(params: {
   lane: MutationEngineLane;
   outcomeTable: Readonly<Record<string, G6OutcomeClass>>;
   mutants: readonly EngineMutantRecord[];
-  dispositions: readonly Row8ReviewedDisposition[];
+  dispositions: readonly EngineReviewedDisposition[];
   readFileBytes: (relPath: string) => Buffer | undefined;
 }): EvaluatedEngineOutcomes {
   const counts = { killed: 0, survived: 0, timeout: 0, equivalent: 0, compilerRejected: 0 };
   const rawCounts: Record<string, number> = {};
   const blocking: Extract<EvaluatedEngineOutcomes, { ok: true }>["blocking"] = [];
   const resolved: Extract<EvaluatedEngineOutcomes, { ok: true }>["resolved"] = [];
-  const dispByLoc = new Map<string, Row8ReviewedDisposition>();
+  const dispByLoc = new Map<string, EngineReviewedDisposition>();
   for (const disp of params.dispositions) {
-    dispByLoc.set(row8LocationKey(disp), disp);
+    dispByLoc.set(engineLocationKey(disp), disp);
   }
-  const digestOf = (file: string): string => {
-    const bytes = params.readFileBytes(file);
-    return bytes !== undefined ? createHash("sha256").update(bytes).digest("hex") : "";
-  };
   const isPrLane = params.lane === "normal" || params.lane === "slow";
   for (const mutant of params.mutants) {
     const cls = Object.hasOwn(params.outcomeTable, mutant.rawOutcome)
@@ -710,6 +774,14 @@ export function evaluateEngineOutcomes(params: {
         reason: `G6: engine ${params.engine} reported invalidating outcome "${mutant.rawOutcome}"`,
       };
     }
+    const entryCheck = validateEngineMutantEntry(mutant, params.readFileBytes);
+    if (!entryCheck.ok) {
+      return {
+        ok: false,
+        kind: "incomplete-report",
+        reason: `G6: engine ${params.engine} reported ${entryCheck.reason}`,
+      };
+    }
     rawCounts[mutant.rawOutcome] = (rawCounts[mutant.rawOutcome] ?? 0) + 1;
     if (cls === "killed") {
       counts.killed += 1;
@@ -720,8 +792,8 @@ export function evaluateEngineOutcomes(params: {
       continue;
     }
     counts[cls] += 1;
-    const fileSha256 = digestOf(mutant.file);
-    const identity = computeRow8Identity({
+    const fileSha256 = entryCheck.fileSha256;
+    const identity = computeEngineMutantIdentity({
       engine: params.engine,
       version: params.version,
       file: mutant.file,
@@ -730,7 +802,7 @@ export function evaluateEngineOutcomes(params: {
       span: mutant.span,
       mutation: mutant.mutation,
     });
-    const locKey = row8LocationKey({
+    const locKey = engineLocationKey({
       engine: params.engine,
       file: mutant.file,
       line: mutant.line,
@@ -740,7 +812,7 @@ export function evaluateEngineOutcomes(params: {
     const matched = dispByLoc.get(locKey);
     let reopened: string | undefined;
     if (matched) {
-      const check = checkRow8DispositionMatch({
+      const check = checkEngineDispositionMatch({
         disp: matched,
         version: params.version,
         fileSha256,
@@ -865,15 +937,16 @@ export function resolveEngineLegDelegation(params: {
       reason: `G6: delegation declaration for engine ${params.engine} on ${params.stage}/${currentLeg} requires a non-empty reason`,
     };
   }
-  const delegatedTo = nonEmptyText(match.delegatedTo) ?? params.targetLeg;
-  if (normalizePlatformLeg(delegatedTo) === currentLeg) {
+  const expectedTarget = normalizePlatformLeg(params.targetLeg);
+  const declaredTarget = nonEmptyText(match.delegatedTo);
+  if (declaredTarget !== undefined && normalizePlatformLeg(declaredTarget) !== expectedTarget) {
     return {
       ok: false,
       kind: "policy-refusal",
-      reason: `G6: engine ${params.engine} cannot delegate to its own leg ${currentLeg}`,
+      reason: `G6: delegation declaration for engine ${params.engine} on ${params.stage}/${currentLeg} delegates to ${declaredTarget}, expected ${expectedTarget}`,
     };
   }
-  return { ok: true, mode: "delegated", delegatedTo, reason };
+  return { ok: true, mode: "delegated", delegatedTo: expectedTarget, reason };
 }
 
 export function buildPolyglotMutationDelegations(
@@ -885,11 +958,9 @@ export function buildPolyglotMutationDelegations(
   }
   const active = [...byTool.keys()].sort().map((tool) => byTool.get(tool) as MutationEngineDeclaration);
   const declarations: GateStatusDeclaration[] = [];
-  const legFor = (stage: "ci" | "nightly", engine: MutationEngineDeclaration): MutationEngineLeg =>
-    stage === "nightly" && engine.tool === "stryker" ? "linux-x64" : resolveEngineLeg(engine);
   for (const stage of ["ci", "nightly"] as const) {
     for (const engine of active) {
-      const targetLeg = legFor(stage, engine);
+      const targetLeg = resolveStageEngineLeg(engine, stage);
       if (targetLeg === "all") continue;
       for (const leg of NATIVE_PLATFORM_LEGS) {
         if (leg === targetLeg) continue;
@@ -907,7 +978,7 @@ export function buildPolyglotMutationDelegations(
     if (active.length === 0) continue;
     for (const leg of NATIVE_PLATFORM_LEGS) {
       const anyRunsHere = active.some((engine) => {
-        const targetLeg = legFor(stage, engine);
+        const targetLeg = resolveStageEngineLeg(engine, stage);
         return targetLeg === "all" || targetLeg === leg;
       });
       if (!anyRunsHere) {

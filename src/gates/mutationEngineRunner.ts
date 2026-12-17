@@ -25,11 +25,13 @@ import {
   checkLegHardSecondsBudget,
   type EngineMutantRecord,
   type EnginePreRunCountResult,
+  type EngineReviewedDisposition,
   type EngineRunSpec,
   type EngineSelectionPlan,
   type EvaluatedEngineOutcomes,
   evaluateEngineOutcomes,
   isEngineDeclaration,
+  isSafeRelativePath,
   MUTATION_LANGUAGES,
   type MutationEngineAdapter,
   type MutationEngineConfigEntry,
@@ -41,9 +43,9 @@ import {
   type MutationNormalLane,
   normalizePlatformLeg,
   planEngineSelection,
-  type Row8ReviewedDisposition,
-  resolveEngineLeg,
   resolveEngineLegDelegation,
+  resolveStageEngineLeg,
+  validateEngineMutantEntry,
   validateEngineOptions,
   validateMutationEnginesConfig,
 } from "./mutationEngine.ts";
@@ -55,17 +57,18 @@ import {
   type QualityProfileRecord,
   readQualityRecord,
   type VersionedQualityRecord,
+  validateProfileReadBack,
 } from "./qualityRecord.ts";
 import {
   readStrykerInstalledVersion,
   readStrykerPin,
   STRYKER_ENGINE_DESCRIPTOR,
   STRYKER_ENGINE_NAME,
+  verifyStrykerRunnerPin,
 } from "./strykerEngine.ts";
 
 const SLOW_LANE_CAP_MS = 3_000_000;
 const CORPUS_OR_BROAD_CAP_MS = 3_600_000;
-const SCORE_TOLERANCE = 0.010000001;
 
 type StrykerDelegateOutcome = {
   result: ReceiptResultInput;
@@ -93,7 +96,7 @@ export type MutationEngineSeamContext = {
   lockTools: Readonly<Record<string, string>>;
   policyTools: Readonly<Record<string, string>>;
   gateDeclarations: readonly GateStatusDeclaration[];
-  dispositions: readonly Row8ReviewedDisposition[];
+  dispositions: readonly EngineReviewedDisposition[];
   readGitBlob: (sha: string, path: string) => Promise<string | undefined>;
   host?: ExecHost;
   env: Record<string, string | undefined>;
@@ -262,39 +265,175 @@ async function loadVersionedRatchets(
   return { ok: true, records: { base, candidate } };
 }
 
+type EngineRatchetPlan = {
+  profileKind: "product" | "broad";
+  enforceMeasured: boolean;
+  forceWholeScope: boolean;
+  isRefresh?: boolean;
+  baseProfile?: QualityProfileRecord;
+  candProfile?: QualityProfileRecord;
+};
+
+async function validateRatchetProfileBlobs(params: {
+  ctx: MutationEngineSeamContext;
+  profile: QualityProfileRecord;
+  role: "approved-base" | "proposed";
+  expectedProfile: "product" | "broad";
+  label: string;
+}): Promise<string | undefined> {
+  const { ctx, profile, role, expectedProfile, label } = params;
+  const paths = new Set<string>([
+    ...Object.keys(profile.files),
+    ...profile.dispositions.flatMap((disp) => disp.assumptions.map((assumption) => assumption.path)),
+  ]);
+  const blobs = new Map<string, Buffer | undefined>();
+  for (const rel of paths) {
+    const sha = role === "approved-base" ? ctx.baseSha : ctx.evaluatedSha;
+    const fromGit = await ctx.readGitBlob(sha, rel);
+    blobs.set(
+      rel,
+      fromGit !== undefined
+        ? Buffer.from(fromGit, "utf8")
+        : role === "proposed" && ctx.candidateFiles.includes(rel)
+          ? readDiskBytes(ctx.scanRoot, rel)
+          : undefined,
+    );
+  }
+  const readBack = validateProfileReadBack({
+    record: profile,
+    role,
+    expectedProfile,
+    readFile: (rel) => blobs.get(rel),
+  });
+  return readBack.ok
+    ? undefined
+    : `G6: invalid ${role === "approved-base" ? "base" : "candidate"} profile "${label}": ${readBack.errors.join("; ")}`;
+}
+
+async function inspectEngineRatchetPreRun(params: {
+  ctx: MutationEngineSeamContext;
+  engine: string;
+  ratchets: RatchetRecords;
+}): Promise<{ ok: true; plan: EngineRatchetPlan } | { ok: false; reason: string }> {
+  const { ctx, engine, ratchets } = params;
+  const profileKind: "product" | "broad" = ctx.lane === "broad" ? "broad" : "product";
+  const label = `${profileKind}:${engine}`;
+  const baseProfile = unwrapProfile(lookupEngineQualityProfile(ratchets.base, profileKind, engine));
+  const candProfile = unwrapProfile(lookupEngineQualityProfile(ratchets.candidate, profileKind, engine));
+  if (!baseProfile && !candProfile) {
+    return {
+      ok: true,
+      plan: {
+        profileKind,
+        enforceMeasured: false,
+        forceWholeScope: false,
+      },
+    };
+  }
+  if (baseProfile) {
+    const baseErr = await validateRatchetProfileBlobs({
+      ctx,
+      profile: baseProfile,
+      role: "approved-base",
+      expectedProfile: profileKind,
+      label,
+    });
+    if (baseErr) return { ok: false, reason: baseErr };
+  }
+  if (candProfile) {
+    const candErr = await validateRatchetProfileBlobs({
+      ctx,
+      profile: candProfile,
+      role: "proposed",
+      expectedProfile: profileKind,
+      label,
+    });
+    if (candErr) return { ok: false, reason: candErr };
+  }
+  if (baseProfile && !candProfile) {
+    return { ok: false, reason: `G6: profile "${label}" cannot be deleted once recorded` };
+  }
+  const specKind = branchMatches("spec/{slug}", ctx.branch ?? "");
+  const candidateDoc = ratchets.candidate as VersionedQualityRecord;
+  if (!baseProfile && candProfile) {
+    if (!specKind) return { ok: false, reason: `G6: profile "${label}" initialization requires a spec-kind branch` };
+    if (!candProfile.decision && !candidateDoc.decision) {
+      return { ok: false, reason: `G6: profile "${label}" initialization requires a decision citation` };
+    }
+    return {
+      ok: true,
+      plan: { profileKind, enforceMeasured: true, forceWholeScope: true, candProfile },
+    };
+  }
+  const approved = baseProfile as QualityProfileRecord;
+  const proposed = candProfile as QualityProfileRecord;
+  const isRefresh = proposed.qualityInputsHash !== approved.qualityInputsHash;
+  if (isRefresh) {
+    if (!specKind) {
+      return { ok: false, reason: `G6: profile "${label}" baseline refresh requires a spec-kind branch` };
+    }
+    if (!proposed.decision && !candidateDoc.decision) {
+      return { ok: false, reason: `G6: profile "${label}" baseline refresh requires a decision citation` };
+    }
+    return {
+      ok: true,
+      plan: {
+        profileKind,
+        enforceMeasured: true,
+        forceWholeScope: true,
+        isRefresh: true,
+        baseProfile: approved,
+        candProfile: proposed,
+      },
+    };
+  }
+  const loweredCounts =
+    proposed.counts.Killed * approved.counts.totalMutants < approved.counts.Killed * proposed.counts.totalMutants;
+  if (loweredCounts) {
+    return {
+      ok: false,
+      reason: `G6: profile "${label}" cannot lower baseline from ${approved.mutationScore}% to ${proposed.mutationScore}% without a spec-kind refresh on changed inputs`,
+    };
+  }
+  const isTightened =
+    proposed.counts.Killed * approved.counts.totalMutants > approved.counts.Killed * proposed.counts.totalMutants;
+  const isCorpusOrBroad = ctx.lane === "corpus" || ctx.lane === "broad";
+  return {
+    ok: true,
+    plan: {
+      profileKind,
+      enforceMeasured: isCorpusOrBroad || isTightened,
+      forceWholeScope: isTightened,
+      isRefresh: false,
+      baseProfile: approved,
+      candProfile: proposed,
+    },
+  };
+}
+
 function checkEngineRatchetProfile(params: {
   engine: string;
-  lane: MutationEngineLane;
-  branch?: string;
   killed: number;
   denominator: number;
   score: number;
-  ratchets: RatchetRecords;
+  plan: EngineRatchetPlan;
 }): string | undefined {
-  if (params.lane !== "corpus" && params.lane !== "broad") return undefined;
-  const profileKind = params.lane === "broad" ? "broad" : "product";
-  const baseProfile = unwrapProfile(lookupEngineQualityProfile(params.ratchets.base, profileKind, params.engine));
-  const candProfile = unwrapProfile(lookupEngineQualityProfile(params.ratchets.candidate, profileKind, params.engine));
-  if (!baseProfile && !candProfile) return undefined;
-  if (!baseProfile && candProfile) {
-    if (!branchMatches("spec/{slug}", params.branch ?? "")) {
-      return `G6: profile "${profileKind}:${params.engine}" initialization requires a spec-kind branch`;
-    }
-    const candidateDoc = params.ratchets.candidate as VersionedQualityRecord;
-    if (!candProfile.decision && !candidateDoc.decision) {
-      return `G6: profile "${profileKind}:${params.engine}" initialization requires a decision citation`;
-    }
-    if (Math.abs(candProfile.mutationScore - params.score) > SCORE_TOLERANCE) {
-      return `G6: profile "${profileKind}:${params.engine}" recorded mutationScore ${candProfile.mutationScore} does not match measured ${params.score.toFixed(2)}`;
+  const { engine, killed, denominator, score, plan } = params;
+  if (!plan.enforceMeasured) return undefined;
+  const label = `${plan.profileKind}:${engine}`;
+  const { baseProfile, candProfile, isRefresh } = plan;
+  const proposed = candProfile as QualityProfileRecord;
+  if (!baseProfile || isRefresh) {
+    if (Math.round(Math.abs(proposed.mutationScore - score) * 100) > 1) {
+      return `G6: profile "${label}" recorded mutationScore ${proposed.mutationScore} does not match measured ${score.toFixed(2)}`;
     }
     return undefined;
   }
-  const approved = baseProfile as QualityProfileRecord;
-  if (params.killed * approved.counts.totalMutants < approved.counts.Killed * params.denominator) {
-    return `G6: profile "${profileKind}:${params.engine}" regressed: measured ${params.killed}/${params.denominator} (${params.score.toFixed(2)}%) below floor ${approved.counts.Killed}/${approved.counts.totalMutants} (${approved.mutationScore}%)`;
+  if (killed * baseProfile.counts.totalMutants < baseProfile.counts.Killed * denominator) {
+    return `G6: profile "${label}" regressed: measured ${killed}/${denominator} (${score.toFixed(2)}%) below floor ${baseProfile.counts.Killed}/${baseProfile.counts.totalMutants} (${baseProfile.mutationScore}%)`;
   }
-  if (candProfile && params.killed * candProfile.counts.totalMutants < candProfile.counts.Killed * params.denominator) {
-    return `G6: profile "${profileKind}:${params.engine}" measured ${params.killed}/${params.denominator} (${params.score.toFixed(2)}%) below tightened candidate ${candProfile.counts.Killed}/${candProfile.counts.totalMutants} (${candProfile.mutationScore}%)`;
+  if (killed * proposed.counts.totalMutants < proposed.counts.Killed * denominator) {
+    return `G6: profile "${label}" measured ${killed}/${denominator} (${score.toFixed(2)}%) below tightened candidate ${proposed.counts.Killed}/${proposed.counts.totalMutants} (${proposed.mutationScore}%)`;
   }
   return undefined;
 }
@@ -315,15 +454,28 @@ function defaultEngineRuns(selection: EngineSelectionPlan, lane: MutationEngineL
   return runs;
 }
 
-function readDiskBytes(scanRoot: string, relPath: string): Buffer | undefined {
-  const full = join(scanRoot, relPath);
-  return existsSync(full) ? readFileSync(full) : undefined;
+export function readDiskBytes(scanRoot: string, relPath: string): Buffer | undefined {
+  if (!isSafeRelativePath(relPath)) return undefined;
+  let bytes: Buffer | undefined;
+  try {
+    const rootReal = realpathSync(scanRoot);
+    const target = join(rootReal, relPath);
+    if (lstatSync(target).isFile()) {
+      const resolved = realpathSync(target);
+      if (resolved.startsWith(`${rootReal}${sep}`)) bytes = readFileSync(resolved);
+    }
+  } catch {}
+  return bytes;
 }
 
 function laneTimeoutMs(lane: MutationEngineLane, normalLane: MutationNormalLane | undefined): number {
   if (lane === "normal") return (normalLane as MutationNormalLane).hardSeconds * 1000;
   if (lane === "slow") return SLOW_LANE_CAP_MS;
   return CORPUS_OR_BROAD_CAP_MS;
+}
+
+function remainingLaneMs(ctx: MutationEngineSeamContext, laneStartedMs: number, timeoutMs: number): number {
+  return timeoutMs - Math.max(0, ctx.now().getTime() - laneStartedMs);
 }
 
 function deadlineFailureReason(
@@ -345,6 +497,20 @@ function validateOnlyEquivalentsRun(params: {
   sentinelMtimeMs: number;
 }): { ok: true; mutants: EngineMutantRecord[] } | { ok: false; kind: MutationEngineFailureKind; reason: string } {
   const { ctx, adapter, run, countRes, ownedRootReal, sentinelMtimeMs } = params;
+  if (!Number.isSafeInteger(countRes.expectedCount) || countRes.expectedCount < 1) {
+    return {
+      ok: false,
+      kind: "incomplete-report",
+      reason: `G6: ${adapter.name} only-equivalents count must report expectedCount >= 1`,
+    };
+  }
+  if (countRes.equivalentCount !== countRes.expectedCount) {
+    return {
+      ok: false,
+      kind: "incomplete-report",
+      reason: `G6: ${adapter.name} only-equivalents equivalentCount ${countRes.equivalentCount} does not match expectedCount ${countRes.expectedCount}`,
+    };
+  }
   const fileCheck = verifyFreshOwnedReportFile(ownedRootReal, countRes.outputPath, sentinelMtimeMs);
   if (!fileCheck.ok) return fileCheck;
   const parsed = adapter.parseReport({
@@ -367,6 +533,7 @@ function validateOnlyEquivalentsRun(params: {
       reason: `G6: ${adapter.name} only-equivalents report holds ${parsed.mutants.length} entries, expected ${countRes.expectedCount}`,
     };
   }
+  const readBytes = (rel: string) => readDiskBytes(ctx.scanRoot, rel);
   for (const mutant of parsed.mutants) {
     const cls = Object.hasOwn(adapter.outcomeTable, mutant.rawOutcome)
       ? adapter.outcomeTable[mutant.rawOutcome]
@@ -376,6 +543,14 @@ function validateOnlyEquivalentsRun(params: {
         ok: false,
         kind: "incomplete-report",
         reason: `G6: ${adapter.name} only-equivalents report contained non-equivalent outcome "${mutant.rawOutcome}"`,
+      };
+    }
+    const entryCheck = validateEngineMutantEntry(mutant, readBytes);
+    if (!entryCheck.ok) {
+      return {
+        ok: false,
+        kind: "incomplete-report",
+        reason: `G6: ${adapter.name} only-equivalents report contained ${entryCheck.reason}`,
       };
     }
   }
@@ -444,6 +619,11 @@ type PlannedMeasuredRun = {
   expectedCount: number;
 };
 
+type CollectedOnlyEquivalentRun = {
+  run: EngineRunSpec;
+  countRes: Extract<EnginePreRunCountResult, { ok: true; mode: "only-equivalents" }>;
+};
+
 async function collectPreRunCounts(params: {
   ctx: MutationEngineSeamContext;
   entry: MutationEngineDeclaration;
@@ -452,26 +632,32 @@ async function collectPreRunCounts(params: {
   runs: readonly EngineRunSpec[];
   declaredOptions: readonly string[];
   ownedRoot: string;
-  ownedRootReal: string;
-  sentinelMtimeMs: number;
+  laneStartedMs: number;
   timeoutMs: number;
 }): Promise<
   | {
       ok: true;
       measuredRuns: PlannedMeasuredRun[];
-      onlyEquivalentMutants: EngineMutantRecord[];
+      onlyEquivalentRuns: CollectedOnlyEquivalentRun[];
       totalBudgetCount: number;
       emptyReason?: string;
     }
   | { ok: false; kind: MutationEngineFailureKind; reason: string }
 > {
-  const { ctx, adapter, selection, runs, declaredOptions, ownedRoot, ownedRootReal, sentinelMtimeMs, timeoutMs } =
-    params;
+  const { ctx, entry, adapter, selection, runs, declaredOptions, ownedRoot, laneStartedMs, timeoutMs } = params;
   const measuredRuns: PlannedMeasuredRun[] = [];
-  const onlyEquivalentMutants: EngineMutantRecord[] = [];
+  const onlyEquivalentRuns: CollectedOnlyEquivalentRun[] = [];
   let totalBudgetCount = 0;
   let emptyReason: string | undefined;
   for (const run of runs) {
+    const remainingMs = remainingLaneMs(ctx, laneStartedMs, timeoutMs);
+    if (remainingMs <= 0) {
+      return {
+        ok: false,
+        kind: "deadline-exceeded",
+        reason: deadlineFailureReason(entry.tool, ctx.lane, entry.normalLane),
+      };
+    }
     const countDir = join(ownedRoot, `${run.id}-count`);
     mkdirSync(countDir);
     const countOutputPath = join(countDir, "report.json");
@@ -491,7 +677,7 @@ async function collectPreRunCounts(params: {
       run,
       argv,
       outputPath: countOutputPath,
-      timeoutMs,
+      timeoutMs: remainingMs,
     });
     if (!countRes.ok) return countRes;
     if (countRes.mode === "empty") {
@@ -499,24 +685,32 @@ async function collectPreRunCounts(params: {
       continue;
     }
     if (countRes.mode === "only-equivalents") {
-      if (ctx.lane !== "slow") {
-        const checked = validateOnlyEquivalentsRun({
-          ctx,
-          adapter,
-          run,
-          countRes,
-          ownedRootReal,
-          sentinelMtimeMs,
-        });
-        if (!checked.ok) return checked;
-        onlyEquivalentMutants.push(...checked.mutants);
-      }
+      onlyEquivalentRuns.push({ run, countRes });
       continue;
+    }
+    if (
+      !Number.isSafeInteger(countRes.expectedCount) ||
+      countRes.expectedCount < 1 ||
+      !Number.isSafeInteger(countRes.testableCount) ||
+      countRes.testableCount < 1
+    ) {
+      return {
+        ok: false,
+        kind: "incomplete-report",
+        reason: `G6: ${adapter.name} measured pre-run count must report expectedCount >= 1 and testableCount >= 1`,
+      };
     }
     totalBudgetCount += countRes.budgetCount;
     measuredRuns.push({ run, expectedCount: countRes.expectedCount });
   }
-  return { ok: true, measuredRuns, onlyEquivalentMutants, totalBudgetCount, emptyReason };
+  if (remainingLaneMs(ctx, laneStartedMs, timeoutMs) <= 0) {
+    return {
+      ok: false,
+      kind: "deadline-exceeded",
+      reason: deadlineFailureReason(entry.tool, ctx.lane, entry.normalLane),
+    };
+  }
+  return { ok: true, measuredRuns, onlyEquivalentRuns, totalBudgetCount, emptyReason };
 }
 
 async function executeMeasuredRuns(params: {
@@ -529,6 +723,7 @@ async function executeMeasuredRuns(params: {
   ownedRoot: string;
   ownedRootReal: string;
   sentinelMtimeMs: number;
+  laneStartedMs: number;
   timeoutMs: number;
 }): Promise<
   { ok: true; mutants: EngineMutantRecord[] } | { ok: false; kind: MutationEngineFailureKind; reason: string }
@@ -543,19 +738,12 @@ async function executeMeasuredRuns(params: {
     ownedRoot,
     ownedRootReal,
     sentinelMtimeMs,
+    laneStartedMs,
     timeoutMs,
   } = params;
-  const startedMs = ctx.now().getTime();
   const mutants: EngineMutantRecord[] = [];
   for (const planned of measuredRuns) {
-    const remainingMs = timeoutMs - Math.max(0, ctx.now().getTime() - startedMs);
-    if (remainingMs <= 0) {
-      return {
-        ok: false,
-        kind: "deadline-exceeded",
-        reason: deadlineFailureReason(entry.tool, ctx.lane, entry.normalLane),
-      };
-    }
+    const remainingMs = remainingLaneMs(ctx, laneStartedMs, timeoutMs);
     const measureDir = join(ownedRoot, `${planned.run.id}-measure`);
     mkdirSync(measureDir);
     const measureOutputPath = join(measureDir, "report.json");
@@ -578,8 +766,7 @@ async function executeMeasuredRuns(params: {
       timeoutMs: remainingMs,
     });
     if (!runRes.ok) return runRes;
-    const elapsedMs = Math.max(0, ctx.now().getTime() - startedMs);
-    if (elapsedMs >= timeoutMs) {
+    if (remainingLaneMs(ctx, laneStartedMs, timeoutMs) <= 0) {
       return {
         ok: false,
         kind: "deadline-exceeded",
@@ -653,9 +840,9 @@ function evaluateCollectedMutants(params: {
   selection: EngineSelectionPlan;
   omissions: string[];
   mutants: readonly EngineMutantRecord[];
-  ratchets: RatchetRecords;
+  ratchetPlan: EngineRatchetPlan;
 }): MutationEngineSubResult {
-  const { ctx, entry, adapter, version, currentLeg, selection, omissions, mutants, ratchets } = params;
+  const { ctx, entry, adapter, version, currentLeg, selection, omissions, mutants, ratchetPlan } = params;
   const meta = {
     version,
     leg: currentLeg,
@@ -692,12 +879,10 @@ function evaluateCollectedMutants(params: {
   }
   const ratchetErr = checkEngineRatchetProfile({
     engine: entry.tool,
-    lane: ctx.lane,
-    branch: ctx.branch,
     killed: evaluated.counts.killed,
     denominator: evaluated.denominator,
     score: evaluated.score as number,
-    ratchets,
+    plan: ratchetPlan,
   });
   if (ratchetErr) {
     return buildEngineFailureSubResult(entry, meta, "policy-refusal", ratchetErr, {
@@ -723,6 +908,47 @@ function evaluateCollectedMutants(params: {
   };
 }
 
+function validateCollectedOnlyEquivalentRuns(params: {
+  ctx: MutationEngineSeamContext;
+  entry: MutationEngineDeclaration;
+  adapter: MutationEngineAdapter;
+  version: string;
+  meta: { version?: string; leg: string; selectionRule: string; notMeasured?: string[]; omissions?: string[] };
+  onlyEquivalentRuns: readonly CollectedOnlyEquivalentRun[];
+  ownedRootReal: string;
+  sentinelMtimeMs: number;
+}): { ok: true; mutants: EngineMutantRecord[] } | { ok: false; sub: MutationEngineSubResult } {
+  const { ctx, entry, adapter, version, meta, onlyEquivalentRuns, ownedRootReal, sentinelMtimeMs } = params;
+  const mutants: EngineMutantRecord[] = [];
+  for (const item of onlyEquivalentRuns) {
+    const checked = validateOnlyEquivalentsRun({
+      ctx,
+      adapter,
+      run: item.run,
+      countRes: item.countRes,
+      ownedRootReal,
+      sentinelMtimeMs,
+    });
+    if (!checked.ok) {
+      return { ok: false, sub: buildEngineFailureSubResult(entry, meta, checked.kind, checked.reason) };
+    }
+    mutants.push(...checked.mutants);
+  }
+  const siblingCheck = evaluateEngineOutcomes({
+    engine: entry.tool,
+    version,
+    lane: ctx.lane,
+    outcomeTable: adapter.outcomeTable,
+    mutants,
+    dispositions: ctx.dispositions,
+    readFileBytes: (rel) => readDiskBytes(ctx.scanRoot, rel),
+  }) as Extract<EvaluatedEngineOutcomes, { ok: true }>;
+  if (siblingCheck.blocking.length > 0) {
+    return { ok: false, sub: blockingMutantsSubResult(entry, meta, siblingCheck, "only-equivalent mutant(s)") };
+  }
+  return { ok: true, mutants };
+}
+
 async function runAdapterEngine(params: {
   ctx: MutationEngineSeamContext;
   entry: MutationEngineDeclaration;
@@ -734,16 +960,29 @@ async function runAdapterEngine(params: {
   ratchets: RatchetRecords;
 }): Promise<MutationEngineSubResult> {
   const { ctx, entry, adapter, version, declaredOptions, omissions, currentLeg, ratchets } = params;
+  const ratchetPre = await inspectEngineRatchetPreRun({ ctx, engine: entry.tool, ratchets });
+  if (!ratchetPre.ok) {
+    return buildEngineFailureSubResult(
+      entry,
+      { version, leg: currentLeg, selectionRule: adapter.selectionRule, omissions },
+      "policy-refusal",
+      ratchetPre.reason,
+    );
+  }
+  const ratchetPlan = ratchetPre.plan;
+  const effectiveLane: MutationEngineLane = ratchetPlan.forceWholeScope && ctx.lane !== "broad" ? "corpus" : ctx.lane;
   const selection = planEngineSelection({
     selectionRule: adapter.selectionRule,
     scope: entry.scope,
     baseFiles: ctx.baseFiles,
     candidateFiles: ctx.candidateFiles,
     changedFiles: ctx.changedFiles,
-    lane: ctx.lane,
+    lane: effectiveLane,
     measureNewSource: adapter.measureNewSource !== false,
   });
-  const runs = adapter.planRuns ? adapter.planRuns(selection, ctx.lane) : defaultEngineRuns(selection, ctx.lane);
+  const runs = adapter.planRuns
+    ? adapter.planRuns(selection, effectiveLane)
+    : defaultEngineRuns(selection, effectiveLane);
   if (runs.length === 0) {
     return buildEmptySelectionSubResult({
       ctx,
@@ -756,6 +995,7 @@ async function runAdapterEngine(params: {
     });
   }
   const timeoutMs = laneTimeoutMs(ctx.lane, entry.normalLane);
+  const laneStartedMs = ctx.now().getTime();
   const ownedRoot = mkdtempSync(join(tmpdir(), "superman-g6-"));
   const meta = {
     version,
@@ -786,24 +1026,11 @@ async function runAdapterEngine(params: {
       runs,
       declaredOptions,
       ownedRoot,
-      ownedRootReal,
-      sentinelMtimeMs,
+      laneStartedMs,
       timeoutMs,
     });
     if (!preRun.ok) {
       return buildEngineFailureSubResult(entry, meta, preRun.kind, preRun.reason);
-    }
-    const siblingCheck = evaluateEngineOutcomes({
-      engine: entry.tool,
-      version,
-      lane: ctx.lane,
-      outcomeTable: adapter.outcomeTable,
-      mutants: preRun.onlyEquivalentMutants,
-      dispositions: ctx.dispositions,
-      readFileBytes: (rel) => readDiskBytes(ctx.scanRoot, rel),
-    }) as Extract<EvaluatedEngineOutcomes, { ok: true }>;
-    if (siblingCheck.blocking.length > 0) {
-      return blockingMutantsSubResult(entry, meta, siblingCheck, "only-equivalent mutant(s)");
     }
     if (ctx.lane === "slow") {
       const budget = (entry.normalLane as MutationNormalLane).budget;
@@ -830,7 +1057,18 @@ async function runAdapterEngine(params: {
         });
       }
     }
-    if (ctx.lane === "normal") {
+    const onlyEquivValidated = validateCollectedOnlyEquivalentRuns({
+      ctx,
+      entry,
+      adapter,
+      version,
+      meta,
+      onlyEquivalentRuns: preRun.onlyEquivalentRuns,
+      ownedRootReal,
+      sentinelMtimeMs,
+    });
+    if (!onlyEquivValidated.ok) return onlyEquivValidated.sub;
+    if (ctx.lane === "normal" && !ratchetPlan.forceWholeScope) {
       const budget = (entry.normalLane as MutationNormalLane).budget;
       if (preRun.totalBudgetCount > budget) {
         return buildEngineFailureSubResult(
@@ -841,7 +1079,7 @@ async function runAdapterEngine(params: {
         );
       }
     }
-    if (preRun.measuredRuns.length === 0 && preRun.onlyEquivalentMutants.length === 0) {
+    if (preRun.measuredRuns.length === 0 && onlyEquivValidated.mutants.length === 0) {
       return buildEmptySelectionSubResult({
         ctx,
         entry,
@@ -862,6 +1100,7 @@ async function runAdapterEngine(params: {
       ownedRoot,
       ownedRootReal,
       sentinelMtimeMs,
+      laneStartedMs,
       timeoutMs,
     });
     if (!measured.ok) {
@@ -875,49 +1114,33 @@ async function runAdapterEngine(params: {
       currentLeg,
       selection,
       omissions,
-      mutants: [...preRun.onlyEquivalentMutants, ...measured.mutants],
-      ratchets,
+      mutants: [...onlyEquivValidated.mutants, ...measured.mutants],
+      ratchetPlan,
     });
   } finally {
     rmSync(ownedRoot, { recursive: true });
   }
 }
 
+type PreparedLocalEngine = {
+  entry: MutationEngineDeclaration;
+  adapter?: MutationEngineAdapter;
+  isStryker: boolean;
+  selectionRule: string;
+  declaredOptions: string[];
+  omissions: string[];
+};
+
 async function runSingleLocalEngine(params: {
   ctx: MutationEngineSeamContext;
-  entry: MutationEngineDeclaration;
-  adapter: MutationEngineAdapter | undefined;
+  prepared: PreparedLocalEngine;
   currentLeg: string;
   ratchets: RatchetRecords;
 }): Promise<{ sub: MutationEngineSubResult; strykerOutcome?: StrykerDelegateOutcome }> {
-  const { ctx, entry, adapter, currentLeg, ratchets } = params;
-  const isStryker = entry.tool === STRYKER_ENGINE_NAME;
-  if (!isStryker && !adapter) {
-    return {
-      sub: buildEngineFailureSubResult(
-        entry,
-        { leg: currentLeg, selectionRule: "unregistered" },
-        "policy-refusal",
-        `G6: no registered mutation adapter for engine "${entry.tool}"`,
-      ),
-    };
-  }
-  const selectionRule = isStryker
-    ? STRYKER_ENGINE_DESCRIPTOR.selectionRule
-    : (adapter as MutationEngineAdapter).selectionRule;
-  const allowlist = isStryker
-    ? STRYKER_ENGINE_DESCRIPTOR.optionsAllowlist
-    : (adapter as MutationEngineAdapter).optionsAllowlist;
-  const builtInOmissions = isStryker ? [] : (adapter as MutationEngineAdapter).builtInOmissions;
-  const optCheck = validateEngineOptions(entry.options, allowlist);
-  if (!optCheck.ok) {
-    return {
-      sub: buildEngineFailureSubResult(entry, { leg: currentLeg, selectionRule }, "policy-refusal", optCheck.reason),
-    };
-  }
-  const omissions = [...builtInOmissions, ...optCheck.omissions];
+  const { ctx, prepared, currentLeg, ratchets } = params;
+  const { entry, adapter, isStryker, selectionRule, declaredOptions, omissions } = prepared;
   const pin = isStryker
-    ? readStrykerPin({ root: ctx.root, scanRoot: ctx.scanRoot, lockTools: ctx.lockTools, policyTools: ctx.policyTools })
+    ? readStrykerPin({ scanRoot: ctx.scanRoot, lockTools: ctx.lockTools, policyTools: ctx.policyTools })
     : (adapter as MutationEngineAdapter).readPin({
         root: ctx.root,
         scanRoot: ctx.scanRoot,
@@ -962,6 +1185,17 @@ async function runSingleLocalEngine(params: {
     };
   }
   if (isStryker) {
+    const runnerCheck = verifyStrykerRunnerPin(ctx.scanRoot);
+    if (!runnerCheck.ok) {
+      return {
+        sub: buildEngineFailureSubResult(
+          entry,
+          { version: installed.version, leg: currentLeg, selectionRule, omissions },
+          runnerCheck.kind,
+          `G6: ${runnerCheck.reason}`,
+        ),
+      };
+    }
     if (!ctx.runStrykerEngine) {
       return {
         sub: buildEngineFailureSubResult(
@@ -973,7 +1207,7 @@ async function runSingleLocalEngine(params: {
       };
     }
     const outcome = await ctx.runStrykerEngine(entry, {
-      declaredOptions: optCheck.args,
+      declaredOptions,
       version: installed.version,
     });
     const status = outcome.result.status === "pass" ? "pass" : outcome.result.status === "n/a" ? "n/a" : "fail";
@@ -996,7 +1230,7 @@ async function runSingleLocalEngine(params: {
     entry,
     adapter: adapter as MutationEngineAdapter,
     version: installed.version,
-    declaredOptions: optCheck.args,
+    declaredOptions,
     omissions,
     currentLeg,
     ratchets,
@@ -1040,6 +1274,7 @@ function aggregateLegResults(
         engine: single.engine,
         ...(single.version !== undefined ? { version: single.version, toolVersion: single.version } : {}),
         leg: single.leg,
+        ...(single.delegatedTo !== undefined ? { delegatedTo: single.delegatedTo } : {}),
         selectionRule: single.selectionRule,
         ...(single.notMeasured ? { notMeasured: single.notMeasured } : {}),
         ...(single.omissions ? { omissions: single.omissions } : {}),
@@ -1066,7 +1301,9 @@ function aggregateLegResults(
   }
   const budgetFails = subResults.filter((sub) => sub.kind === "slow-lane-required");
   if (budgetFails.length > 0) {
-    const names = budgetFails.map((sub) => `g6-slow (${sub.engine})`).join(", ");
+    const names = budgetFails
+      .map((sub) => (sub.engine === STRYKER_ENGINE_NAME ? "g6-slow" : `g6-slow (${sub.engine})`))
+      .join(", ");
     const reason =
       ctx.stage === "ci" ? `slow lane: ${names} carries the verdict` : budgetFails.map((sub) => sub.reason).join("; ");
     return wrapLegOutcome(
@@ -1152,6 +1389,10 @@ export async function executeMutationEngineSeam(ctx: MutationEngineSeamContext):
     );
   }
   const activeDeclarations = ctx.mutationEngines.filter(isEngineDeclaration);
+  const slowTarget = ctx.lane === "slow" ? ctx.mutationEngine : undefined;
+  if (slowTarget !== undefined && !activeDeclarations.some((entry) => entry.tool === slowTarget)) {
+    return policyRefusalOutcome(`G6: requested slow-lane mutation engine "${slowTarget}" is not declared`);
+  }
   if (activeDeclarations.length === 0) {
     const naReasons = ctx.mutationEngines
       .map((entry) => `${entry.language}: ${(entry as { reason: string }).reason}`)
@@ -1166,12 +1407,22 @@ export async function executeMutationEngineSeam(ctx: MutationEngineSeamContext):
       },
     };
   }
-  const slowTarget = ctx.lane === "slow" ? ctx.mutationEngine : undefined;
-  const selectedDeclarations = slowTarget
-    ? activeDeclarations.filter((entry) => entry.tool === slowTarget)
-    : activeDeclarations;
-  if (slowTarget && selectedDeclarations.length === 0) {
-    return policyRefusalOutcome(`G6: requested slow-lane mutation engine "${slowTarget}" is not declared`);
+  let selectedDeclarations: MutationEngineDeclaration[];
+  if (slowTarget !== undefined) {
+    selectedDeclarations = activeDeclarations.filter((entry) => entry.tool === slowTarget);
+  } else if (ctx.lane === "slow") {
+    const strykerOnly = activeDeclarations.filter((entry) => entry.tool === STRYKER_ENGINE_NAME);
+    if (strykerOnly.length > 0) {
+      selectedDeclarations = strykerOnly;
+    } else if (activeDeclarations.length === 1) {
+      selectedDeclarations = activeDeclarations;
+    } else {
+      return policyRefusalOutcome(
+        "G6: slow lane requires --mutation-engine when multiple non-Stryker engines are declared",
+      );
+    }
+  } else {
+    selectedDeclarations = activeDeclarations;
   }
   const adapterByName = new Map<string, MutationEngineAdapter>();
   for (const adapter of ctx.adapters) adapterByName.set(adapter.name, adapter);
@@ -1179,9 +1430,7 @@ export async function executeMutationEngineSeam(ctx: MutationEngineSeamContext):
   const localRuns: { entry: MutationEngineDeclaration; adapter?: MutationEngineAdapter }[] = [];
   for (const entry of selectedDeclarations) {
     const adapter = adapterByName.get(entry.tool);
-    const defaultLeg =
-      entry.tool === STRYKER_ENGINE_NAME && ctx.stage === "nightly" ? "linux-x64" : adapter?.canonicalLeg;
-    const targetLeg = resolveEngineLeg(entry, defaultLeg);
+    const targetLeg = resolveStageEngineLeg(entry, ctx.stage, adapter?.canonicalLeg);
     const delegation = resolveEngineLegDelegation({
       engine: entry.tool,
       targetLeg,
@@ -1241,14 +1490,55 @@ export async function executeMutationEngineSeam(ctx: MutationEngineSeamContext):
     });
     if (!capCheck.ok) return policyRefusalOutcome(capCheck.reason, currentLeg);
   }
+  const preparedLocalRuns: PreparedLocalEngine[] = [];
+  let optionPrecheckFailed = false;
+  for (const { entry, adapter } of localRuns) {
+    const isStryker = entry.tool === STRYKER_ENGINE_NAME;
+    if (!isStryker && !adapter) {
+      subResults.push(
+        buildEngineFailureSubResult(
+          entry,
+          { leg: currentLeg, selectionRule: "unregistered" },
+          "policy-refusal",
+          `G6: no registered mutation adapter for engine "${entry.tool}"`,
+        ),
+      );
+      continue;
+    }
+    const selectionRule = isStryker
+      ? STRYKER_ENGINE_DESCRIPTOR.selectionRule
+      : (adapter as MutationEngineAdapter).selectionRule;
+    const allowlist = isStryker
+      ? STRYKER_ENGINE_DESCRIPTOR.optionsAllowlist
+      : (adapter as MutationEngineAdapter).optionsAllowlist;
+    const builtInOmissions = isStryker ? [] : (adapter as MutationEngineAdapter).builtInOmissions;
+    const optCheck = validateEngineOptions(entry.options, allowlist);
+    if (!optCheck.ok) {
+      optionPrecheckFailed = true;
+      subResults.push(
+        buildEngineFailureSubResult(entry, { leg: currentLeg, selectionRule }, "policy-refusal", optCheck.reason),
+      );
+      continue;
+    }
+    preparedLocalRuns.push({
+      entry,
+      adapter,
+      isStryker,
+      selectionRule,
+      declaredOptions: optCheck.args,
+      omissions: [...builtInOmissions, ...optCheck.omissions],
+    });
+  }
+  if (optionPrecheckFailed) {
+    return aggregateLegResults(ctx, subResults, currentLeg);
+  }
   const ratchetsRes = await loadVersionedRatchets(ctx);
   if (!ratchetsRes.ok) return policyRefusalOutcome(ratchetsRes.reason, currentLeg);
   let strykerOutcome: StrykerDelegateOutcome | undefined;
-  for (const { entry, adapter } of localRuns) {
+  for (const prepared of preparedLocalRuns) {
     const ran = await runSingleLocalEngine({
       ctx,
-      entry,
-      adapter,
+      prepared,
       currentLeg,
       ratchets: ratchetsRes.records,
     });

@@ -9,6 +9,7 @@
  */
 import {
   buildPolyglotMutationDelegations,
+  engineWorkflowSlug,
   isEngineDeclaration,
   type MutationEngineConfigEntry,
   type MutationEngineDeclaration,
@@ -295,7 +296,11 @@ function mutationEnginesProfileErrors(raw: unknown): string[] {
       errors.push(`ci profile: mutationEngines[${index}]: language is required`);
       continue;
     }
-    if (item.status === "n/a") {
+    if (item.status !== undefined) {
+      if (item.status !== "n/a") {
+        errors.push(`ci profile: mutationEngines[${index}]: unsupported status ${String(item.status)}`);
+        continue;
+      }
       entries.push({
         language: item.language as MutationEngineConfigEntry["language"],
         status: "n/a",
@@ -574,14 +579,22 @@ function workflowHeader(profile: CiProfile): string[] {
   ];
 }
 
-function nonStrykerActiveEngines(
+function nonStrykerSlowJobEngines(
+  profile: CiProfile,
   engines: readonly MutationEngineConfigEntry[] | undefined,
-): MutationEngineDeclaration[] {
+): { engine: MutationEngineDeclaration; platform: CiPlatform }[] {
   const byTool = new Map<string, MutationEngineDeclaration>();
   for (const entry of engines ?? []) {
     if (isEngineDeclaration(entry) && entry.tool !== "stryker") byTool.set(entry.tool, entry);
   }
-  return [...byTool.keys()].sort().map((tool) => byTool.get(tool) as MutationEngineDeclaration);
+  const jobs: { engine: MutationEngineDeclaration; platform: CiPlatform }[] = [];
+  for (const tool of [...byTool.keys()].sort()) {
+    const engine = byTool.get(tool) as MutationEngineDeclaration;
+    const leg = resolveEngineLeg(engine);
+    const platform = profile.profiles.find((entry) => entry.id === leg);
+    if (platform) jobs.push({ engine, platform });
+  }
+  return jobs;
 }
 
 function singlePlatformRunsOn(platform: CiPlatform): string[] {
@@ -600,11 +613,8 @@ function slowMutationEngineJobs(
   actions: { checkout: string; uploadArtifact: string },
 ): string[] {
   const lines: string[] = [];
-  for (const engine of nonStrykerActiveEngines(engines)) {
-    const leg = resolveEngineLeg(engine);
-    const platform = profile.profiles.find((entry) => entry.id === leg);
-    if (!platform) continue;
-    const slug = engine.tool.replace(/[^a-z0-9_-]/giu, "-");
+  for (const { engine, platform } of nonStrykerSlowJobEngines(profile, engines)) {
+    const slug = engineWorkflowSlug(engine.tool);
     const receiptPath = `.superman-ci/g6-slow-${slug}.json`;
     lines.push(
       `  g6-slow-${slug}:`,
@@ -640,7 +650,7 @@ export function requiredChecks(
   const effectiveEngines = mutationEngines ?? profile.mutationEngines;
   return [
     ...profile.profiles.map((platform) => ({ workflow: CI_WORKFLOW, job: platform.check, app: "github-actions" })),
-    ...nonStrykerActiveEngines(effectiveEngines).map((engine) => ({
+    ...nonStrykerSlowJobEngines(profile, effectiveEngines).map(({ engine }) => ({
       workflow: CI_WORKFLOW,
       job: `g6-slow (${singleLine(engine.tool)})`,
       app: "github-actions",

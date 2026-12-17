@@ -6,6 +6,10 @@ import { nonEmptyText } from "../json.ts";
 
 export type PolicyStage = "pre-commit" | "pre-pr" | "ci" | "nightly";
 
+export function normalizePlatformLeg(leg: string): string {
+  return leg === "darwin-arm64" ? "macos-arm64" : leg;
+}
+
 export type GateStatusDeclaration = {
   gate: string;
   stage: PolicyStage;
@@ -97,12 +101,13 @@ export function evaluateGateStatus(
       reason: `${observation.gate}: ${observation.status} requires a non-empty reason`,
     };
   }
+  const normalizedLeg = normalizePlatformLeg(context.leg);
   const match = declarations.find(
     (entry) =>
       entry.gate === observation.gate &&
       entry.engine === undefined &&
       entry.stage === context.stage &&
-      entry.leg === context.leg &&
+      normalizePlatformLeg(entry.leg) === normalizedLeg &&
       entry.status === observation.status,
   );
   if (!match) {

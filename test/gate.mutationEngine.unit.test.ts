@@ -7,18 +7,19 @@ import { validateReviewedDispositions } from "../src/gates/mutation.ts";
 import {
   buildPolyglotMutationDelegations,
   checkLegHardSecondsBudget,
-  computeRow8Identity,
+  computeEngineMutantIdentity,
   type EngineMutantRecord,
+  type EngineReviewedDisposition,
   evaluateEngineOutcomes,
   type G6OutcomeClass,
   type MutationEngineConfigEntry,
   normalizePlatformLeg,
   planEngineSelection,
-  type Row8ReviewedDisposition,
   resolveEngineLegDelegation,
+  resolveStageEngineLeg,
+  validateEngineDispositions,
   validateEngineOptions,
   validateMutationEnginesConfig,
-  validateRow8Dispositions,
 } from "../src/gates/mutationEngine.ts";
 import type { GateStatusDeclaration } from "../src/gates/qualityPolicy.ts";
 import * as qualityRecord from "../src/gates/qualityRecord.ts";
@@ -75,7 +76,7 @@ function writeText(root: string, relPath: string, content: string): void {
   writeFileSync(full, content, "utf8");
 }
 
-function baseDisposition(overrides: Partial<Row8ReviewedDisposition> = {}): Row8ReviewedDisposition {
+function baseDisposition(overrides: Partial<EngineReviewedDisposition> = {}): EngineReviewedDisposition {
   return {
     engine: "fake-mutator",
     version: "1.2.3",
@@ -113,28 +114,24 @@ test("Stryker package pin reads dependencies when devDependencies is absent", ()
   expect(readStrykerPackagePin(dir)).toBe("10.2.0");
 });
 
-test("Stryker pin prefers scanRoot package.json over empty root", () => {
+test("Stryker pin prefers scanRoot package.json over lockfile and policy tools", () => {
   const scanRoot = makeTempDir();
-  const root = makeTempDir();
   writeText(scanRoot, "package.json", JSON.stringify({ devDependencies: { "@stryker-mutator/core": "10.3.0" } }));
-  expect(readStrykerPin({ root, scanRoot, lockTools: {}, policyTools: {} })).toBe("10.3.0");
-});
-
-test("Stryker pin falls back to root package.json when scanRoot has none", () => {
-  const scanRoot = makeTempDir();
-  const root = makeTempDir();
-  writeText(root, "package.json", JSON.stringify({ devDependencies: { "@stryker-mutator/core": "10.4.0" } }));
-  expect(readStrykerPin({ root, scanRoot, lockTools: { stryker: "10.5.0" }, policyTools: { stryker: "10.6.0" } })).toBe(
-    "10.4.0",
+  expect(readStrykerPin({ scanRoot, lockTools: { stryker: "10.5.0" }, policyTools: { stryker: "10.6.0" } })).toBe(
+    "10.3.0",
   );
 });
 
-test("Stryker pin falls back to policyTools when package.json and lockTools are absent", () => {
+test("Stryker pin falls back to lockfile tools before policy tools when scanRoot omits package.json", () => {
   const scanRoot = makeTempDir();
-  const emptyRoot = makeTempDir();
-  expect(readStrykerPin({ root: emptyRoot, scanRoot, lockTools: {}, policyTools: { stryker: "10.6.0" } })).toBe(
-    "10.6.0",
+  expect(readStrykerPin({ scanRoot, lockTools: { stryker: "10.5.0" }, policyTools: { stryker: "10.6.0" } })).toBe(
+    "10.5.0",
   );
+});
+
+test("Stryker pin falls back to policy tools when package.json and lockfile omit stryker", () => {
+  const scanRoot = makeTempDir();
+  expect(readStrykerPin({ scanRoot, lockTools: {}, policyTools: { stryker: "10.6.0" } })).toBe("10.6.0");
 });
 
 test("Stryker PATH version probe parses multi-digit prerelease semver", async () => {
@@ -160,9 +157,11 @@ test("Stryker PATH version probe reports policy-refusal when output lacks semver
   expect(res).toEqual({ ok: false, kind: "policy-refusal", reason: "stryker version is missing" });
 });
 
-test("normalizePlatformLeg maps darwin-arm64 to macos-arm64", () => {
-  expect(normalizePlatformLeg("darwin-arm64")).toBe("macos-arm64");
-  expect(normalizePlatformLeg("linux-x64")).toBe("linux-x64");
+test.each([
+  { label: "darwin-arm64 to macos-arm64", input: "darwin-arm64", expected: "macos-arm64" },
+  { label: "linux-x64 unchanged", input: "linux-x64", expected: "linux-x64" },
+])("platform leg normalization maps $label", ({ input, expected }) => {
+  expect(normalizePlatformLeg(input)).toBe(expected);
 });
 
 test.each([
@@ -260,9 +259,43 @@ test.each([
     label: "whitespace declared option",
     entry: { language: "elixir", tool: "muex", scope: ["lib/**/*.ex"], options: ["  "] },
   },
+  { label: "non-object engine entry", entry: "bad" },
+  { label: "unsupported n/a status", entry: { language: "elixir", status: "deferred", reason: "wrong" } },
+  {
+    label: "unsafe tool identifier",
+    entry: { language: "elixir", tool: "muex;evil", scope: ["lib/**/*.ex"], options: [] },
+  },
+  { label: "non-array scope field", entry: { language: "elixir", tool: "muex", scope: "lib/**/*.ex", options: [] } },
+  {
+    label: "non-array options field",
+    entry: { language: "elixir", tool: "muex", scope: ["lib/**/*.ex"], options: "--jobs" },
+  },
 ])("engine config validation rejects $label", ({ entry }) => {
   const errors = validateMutationEnginesConfig([entry as unknown as MutationEngineConfigEntry]);
   expect(errors.length).toBeGreaterThan(0);
+});
+
+test("engine config validation rejects non-array engines input", () => {
+  const errors = validateMutationEnginesConfig("bad");
+  expect(errors).toEqual([{ pointer: "/gates/mutation/engines", message: "engines must be an array" }]);
+});
+
+test("engine config validation rejects distinct tools colliding on workflow job slug", () => {
+  const errors = validateMutationEnginesConfig([
+    { language: "elixir", tool: "foo.bar", scope: ["lib/**/*.ex"], options: [] },
+    { language: "rust", tool: "foo-bar", scope: ["src/**/*.rs"], options: [] },
+  ]);
+  expect(errors.some((e: { message: string }) => e.message.includes("collides with workflow job slug"))).toBe(true);
+});
+
+test("engine config validation reports duplicate declaration for identical tool names", () => {
+  const errors = validateMutationEnginesConfig([
+    { language: "elixir", tool: "muex", scope: ["lib/**/*.ex"], options: [] },
+    { language: "rust", tool: "muex", scope: ["src/**/*.rs"], options: [] },
+  ]);
+  expect(errors.some((e: { message: string }) => e.message.includes('duplicate declaration for tool "muex"'))).toBe(
+    true,
+  );
 });
 
 test("engine config validation reports only the invalid field when hardSeconds is zero", () => {
@@ -338,8 +371,8 @@ test("leg hardSeconds budget check allows total exactly equal to 4500 seconds", 
   expect(exact).toEqual({ ok: true, totalHardSeconds: 4500 });
 });
 
-test("disposition identity returns a hex digest sensitive to span columns and key-order invariant", () => {
-  const withCols = computeRow8Identity({
+test("disposition identity returns a 64-char hex digest invariant to mutation field order", () => {
+  const first = computeEngineMutantIdentity({
     engine: "muex",
     version: "1.0.0",
     file: "lib/a.ex",
@@ -348,7 +381,7 @@ test("disposition identity returns a hex digest sensitive to span columns and ke
     span: { startLine: 1, startColumn: 2, endLine: 1, endColumn: 5 },
     mutation: { a: "1", b: "2" },
   });
-  const reordered = computeRow8Identity({
+  const reordered = computeEngineMutantIdentity({
     engine: "muex",
     version: "1.0.0",
     file: "lib/a.ex",
@@ -357,33 +390,38 @@ test("disposition identity returns a hex digest sensitive to span columns and ke
     span: { startLine: 1, startColumn: 2, endLine: 1, endColumn: 5 },
     mutation: { b: "2", a: "1" },
   });
-  const withoutStartCol = computeRow8Identity({
+  expect(first).toMatch(/^[a-f0-9]{64}$/u);
+  expect(first).toBe(reordered);
+});
+
+test.each([
+  { label: "omitting startColumn", span: { startLine: 1, endLine: 1, endColumn: 5 } },
+  { label: "omitting endColumn", span: { startLine: 1, startColumn: 2, endLine: 1 } },
+])("disposition identity changes when $label", ({ span }) => {
+  const full = computeEngineMutantIdentity({
     engine: "muex",
     version: "1.0.0",
     file: "lib/a.ex",
     fileSha256: SHA_A,
     line: 1,
-    span: { startLine: 1, endLine: 1, endColumn: 5 },
+    span: { startLine: 1, startColumn: 2, endLine: 1, endColumn: 5 },
     mutation: { a: "1", b: "2" },
   });
-  const withoutEndCol = computeRow8Identity({
+  const partial = computeEngineMutantIdentity({
     engine: "muex",
     version: "1.0.0",
     file: "lib/a.ex",
     fileSha256: SHA_A,
     line: 1,
-    span: { startLine: 1, startColumn: 2, endLine: 1 },
+    span,
     mutation: { a: "1", b: "2" },
   });
-  expect(withCols).toMatch(/^[a-f0-9]{64}$/u);
-  expect(withCols).toBe(reordered);
-  expect(withCols).not.toBe(withoutStartCol);
-  expect(withCols).not.toBe(withoutEndCol);
+  expect(full).not.toBe(partial);
 });
 
 test("disposition validator omits undefined span columns on parsed span", () => {
   const disp = baseDisposition({ span: { startLine: 2, endLine: 3 } });
-  const res = validateRow8Dispositions({ version: 1, dispositions: [disp] });
+  const res = validateEngineDispositions({ version: 1, dispositions: [disp] });
   expect(res.ok).toBe(true);
   if (res.ok) {
     expect(Object.hasOwn(res.dispositions[0]?.span as object, "startColumn")).toBe(false);
@@ -391,20 +429,19 @@ test("disposition validator omits undefined span columns on parsed span", () => 
   }
 });
 
-test("disposition validator skips legacy entries without engine and preserves assumptions", () => {
-  const disp = baseDisposition({
-    kind: "temporal",
-    span: { startLine: 2, startColumn: 10, endLine: 3, endColumn: 4 },
-  });
-  const sameCol = baseDisposition({
-    line: 4,
-    span: { startLine: 4, startColumn: 5, endLine: 4, endColumn: 5 },
-  });
-  const res = validateRow8Dispositions({
+test("disposition validator skips legacy entries without an engine field", () => {
+  const disp = baseDisposition({ kind: "temporal", span: { startLine: 2, startColumn: 10, endLine: 3, endColumn: 4 } });
+  const res = validateEngineDispositions({
     version: 1,
-    dispositions: [{ file: "src/legacy.ts", kind: "equivalent" }, disp, sameCol],
+    dispositions: [{ file: "src/legacy.ts", kind: "equivalent" }, disp],
   });
-  expect(res).toEqual({ ok: true, dispositions: [disp, sameCol] });
+  expect(res).toEqual({ ok: true, dispositions: [disp] });
+});
+
+test("disposition validator accepts single-column span where startColumn equals endColumn", () => {
+  const sameCol = baseDisposition({ line: 4, span: { startLine: 4, startColumn: 5, endLine: 4, endColumn: 5 } });
+  const res = validateEngineDispositions({ version: 1, dispositions: [sameCol] });
+  expect(res).toEqual({ ok: true, dispositions: [sameCol] });
 });
 
 test.each([
@@ -504,7 +541,7 @@ test.each([
     raw: { version: 1, dispositions: [baseDisposition(), baseDisposition()] },
   },
 ])("disposition validator rejects $label", ({ raw }) => {
-  const res = validateRow8Dispositions(raw);
+  const res = validateEngineDispositions(raw);
   expect(res.ok).toBe(false);
 });
 
@@ -638,7 +675,7 @@ test("outcome evaluator rejects invalidating outcome class as incomplete report"
   expect(res).toMatchObject({ ok: false, kind: "incomplete-report" });
 });
 
-test("outcome evaluator counts compiler-rejected outside denominator and blocks slow lane survivors", () => {
+test("outcome evaluator excludes compiler-rejected mutants from denominator", () => {
   const res = evaluateEngineOutcomes({
     engine: "fake-mutator",
     version: "1.2.3",
@@ -650,16 +687,58 @@ test("outcome evaluator counts compiler-rejected outside denominator and blocks 
       makeMutant({ id: "m3", rawOutcome: "unviable" }),
     ],
     dispositions: [],
-    readFileBytes: () => undefined,
+    readFileBytes: () => Buffer.from("src"),
   });
   expect(res.ok).toBe(true);
   if (res.ok) {
     expect(res.counts.compilerRejected).toBe(1);
     expect(res.denominator).toBe(2);
+  }
+});
+
+test("outcome evaluator blocks slow-lane survivors without adding absent critical or reopened keys", () => {
+  const res = evaluateEngineOutcomes({
+    engine: "fake-mutator",
+    version: "1.2.3",
+    lane: "slow",
+    outcomeTable: OUTCOMES,
+    mutants: [makeMutant({ id: "m2", rawOutcome: "missed" })],
+    dispositions: [],
+    readFileBytes: () => Buffer.from("src"),
+  });
+  expect(res.ok).toBe(true);
+  if (res.ok) {
     expect(res.blocking).toHaveLength(1);
     expect(Object.hasOwn(res.blocking[0] as object, "critical")).toBe(false);
     expect(Object.hasOwn(res.blocking[0] as object, "reopened")).toBe(false);
   }
+});
+
+test.each([
+  { label: "missing source file", mutant: makeMutant({ rawOutcome: "missed" }), bytes: undefined },
+  {
+    label: "traversal file path",
+    mutant: makeMutant({ file: "../secret.ex", rawOutcome: "missed" }),
+    bytes: Buffer.from("x"),
+  },
+  { label: "non-positive line", mutant: makeMutant({ line: 0, rawOutcome: "missed" }), bytes: Buffer.from("x") },
+  {
+    label: "invalid span",
+    mutant: makeMutant({ span: { startLine: 3, endLine: 1 }, rawOutcome: "missed" }),
+    bytes: Buffer.from("x"),
+  },
+  { label: "empty mutation map", mutant: makeMutant({ mutation: {}, rawOutcome: "missed" }), bytes: Buffer.from("x") },
+])("outcome evaluator fails closed on $label", ({ mutant, bytes }) => {
+  const res = evaluateEngineOutcomes({
+    engine: "fake-mutator",
+    version: "1.2.3",
+    lane: "normal",
+    outcomeTable: OUTCOMES,
+    mutants: [mutant],
+    dispositions: [],
+    readFileBytes: () => bytes,
+  });
+  expect(res).toMatchObject({ ok: false, kind: "incomplete-report" });
 });
 
 test("outcome evaluator blocks timeout in corpus lane and includes timeout in denominator", () => {
@@ -764,6 +843,18 @@ test.each([
       reason: "bad self",
     },
   },
+  {
+    label: "mismatched delegatedTo target leg",
+    decl: {
+      gate: "G6",
+      engine: "muex",
+      stage: "ci",
+      leg: "linux-x64",
+      status: "n/a",
+      delegatedTo: "macos-arm64",
+      reason: "wrong target",
+    },
+  },
 ])("delegation resolver refuses $label", ({ decl }) => {
   const res = resolveEngineLegDelegation({
     engine: "muex",
@@ -773,6 +864,27 @@ test.each([
     declarations: [decl as GateStatusDeclaration],
   });
   expect(res).toMatchObject({ ok: false, kind: "policy-refusal" });
+});
+
+test("delegation resolver normalizes darwin-arm64 target leg on delegatedTo check", () => {
+  const res = resolveEngineLegDelegation({
+    engine: "muex",
+    targetLeg: "macos-arm64",
+    stage: "ci",
+    leg: "linux-x64",
+    declarations: [
+      {
+        gate: "G6",
+        engine: "muex",
+        stage: "ci",
+        leg: "linux-x64",
+        status: "n/a",
+        delegatedTo: "darwin-arm64",
+        reason: "mac only",
+      } as unknown as GateStatusDeclaration,
+    ],
+  });
+  expect(res).toEqual({ ok: true, mode: "delegated", delegatedTo: "macos-arm64", reason: "mac only" });
 });
 
 test("delegation resolver defaults delegatedTo to targetLeg when omitted in declaration", () => {
@@ -786,7 +898,25 @@ test("delegation resolver defaults delegatedTo to targetLeg when omitted in decl
   expect(res).toEqual({ ok: true, mode: "delegated", delegatedTo: "linux-arm64", reason: "arm only" });
 });
 
-test("polyglot delegation builder sorts engines and separates CI and nightly Stryker legs", () => {
+test("stage leg resolver maps default or all-leg Stryker to linux-x64 on nightly", () => {
+  expect(
+    resolveStageEngineLeg(
+      { language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [], leg: "all" },
+      "nightly",
+    ),
+  ).toBe("linux-x64");
+});
+
+test("stage leg resolver preserves explicit single platform leg on nightly Stryker", () => {
+  expect(
+    resolveStageEngineLeg(
+      { language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [], leg: "linux-arm64" },
+      "nightly",
+    ),
+  ).toBe("linux-arm64");
+});
+
+test("polyglot delegation builder sorts engines and omits Stryker delegation on CI", () => {
   const decls = buildPolyglotMutationDelegations([
     { language: "python", status: "n/a", reason: "no python suite" },
     { language: "elixir", tool: "muex", scope: ["lib/**/*.ex"], options: [], leg: "linux-arm64" },
@@ -801,6 +931,16 @@ test("polyglot delegation builder sorts engines and separates CI and nightly Str
     "muex:linux-x64->linux-arm64",
     "muex:macos-arm64->linux-arm64",
   ]);
+});
+
+test("polyglot delegation builder delegates Stryker to linux-x64 on nightly and marks macos-arm64 gate n/a", () => {
+  const decls = buildPolyglotMutationDelegations([
+    { language: "python", status: "n/a", reason: "no python suite" },
+    { language: "elixir", tool: "muex", scope: ["lib/**/*.ex"], options: [], leg: "linux-arm64" },
+    { language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [] },
+    { language: "rust", tool: "cargo-mutants", scope: ["src/**/*.rs"], options: [], leg: "linux-arm64" },
+  ]);
+  type PolyglotDecl = { stage: string; engine?: string; leg: string; delegatedTo?: string };
   const nightlyDecls = decls.filter((d: PolyglotDecl) => d.stage === "nightly");
   expect(nightlyDecls.map((d: PolyglotDecl) => `${d.engine ?? "gate"}:${d.leg}->${d.delegatedTo ?? "na"}`)).toEqual([
     "cargo-mutants:linux-x64->linux-arm64",
@@ -916,7 +1056,7 @@ test.each([
   expect(res.errors).toHaveLength(1);
 });
 
-test("profile read-back and ratchet policy include Equivalent in totalMutants sum on tightening", () => {
+function makeEquivalentPair(): { base: QualityProfileRecord; tightened: QualityProfileRecord } {
   const base = makeQualityProfile({
     mutationScore: 50,
     counts: {
@@ -948,6 +1088,11 @@ test("profile read-back and ratchet policy include Equivalent in totalMutants su
       totalMutants: 6,
     } as QualityProfileRecord["counts"],
   });
+  return { base, tightened };
+}
+
+test("profile read-back includes Equivalent count in totalMutants sum", () => {
+  const { base } = makeEquivalentPair();
   const readBack = validateProfileReadBack({
     record: base,
     role: "proposed",
@@ -955,6 +1100,10 @@ test("profile read-back and ratchet policy include Equivalent in totalMutants su
     readFile: () => Buffer.from("export const a = 1;\n"),
   });
   expect(readBack.ok).toBe(true);
+});
+
+test("ratchet policy accepts tightening when totalMutants includes Equivalent count", () => {
+  const { base, tightened } = makeEquivalentPair();
   const beforeDoc = JSON.stringify({ version: 1, decision: "gate1.md#1", profiles: { "product:muex": base } });
   const afterDoc = JSON.stringify({ version: 1, decision: "gate1.md#1", profiles: { "product:muex": tightened } });
   expect(validateRatchetChange({ beforeText: beforeDoc, afterText: afterDoc, prKind: "ticket" })).toEqual({

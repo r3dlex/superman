@@ -5,14 +5,15 @@ import { dirname, join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { loadConfig } from "../src/config.ts";
 import type { ExecHost } from "../src/exec.ts";
+import { validatePolicyInventories } from "../src/gates/inventories.ts";
 import {
-  computeRow8Identity,
+  computeEngineMutantIdentity,
   type EngineMutantRecord,
   type EnginePreRunCountResult,
+  type EngineReviewedDisposition,
   type G6OutcomeClass,
   type MutationEngineAdapter,
   type MutationEngineConfigEntry,
-  type Row8ReviewedDisposition,
   validateEngineOptions,
 } from "../src/gates/mutationEngine.ts";
 import { evaluateGateStatus, type GateStatusDeclaration } from "../src/gates/qualityPolicy.ts";
@@ -527,7 +528,7 @@ test.each([
   expect(loaded.errors.length).toBeGreaterThan(0);
 });
 
-test("detects provider-reported csharp language and rejects undeclared scope", async () => {
+test("mutation gate fails with policy refusal when provider-reported csharp language has no declared engine", async () => {
   const dir = makeTempDir();
   writeText(dir, "App.csproj", "<Project />\n");
   const outcome = await executeStageG6(
@@ -615,10 +616,21 @@ test("Stryker installed version falls back to PATH probe when node_modules packa
   expect(found).toEqual({ ok: true, version: "10.1.1" });
 });
 
-test("Stryker pin reader falls back to lockTools and descriptor invalidates CompileError", () => {
+test("Stryker pin reader falls back to lockfile tools when scanRoot has no package.json pin", () => {
   const dir = makeTempDir();
-  const pin = readStrykerPin({ root: dir, scanRoot: dir, lockTools: { stryker: "10.1.1" }, policyTools: {} });
+  const pin = readStrykerPin({ scanRoot: dir, lockTools: { stryker: "10.1.1" }, policyTools: {} });
   expect(pin).toBe("10.1.1");
+});
+
+test("Stryker pin reader ignores root package.json when scanRoot omits package.json", () => {
+  const root = makeTempDir();
+  const scanRoot = makeTempDir();
+  writeText(root, "package.json", JSON.stringify({ devDependencies: { "@stryker-mutator/core": "10.1.1" } }));
+  const pin = readStrykerPin({ scanRoot, lockTools: {}, policyTools: {} });
+  expect(pin).toBeUndefined();
+});
+
+test("Stryker descriptor classifies CompileError as an invalidating outcome", () => {
   expect(STRYKER_ENGINE_DESCRIPTOR.outcomeTable.CompileError).toBe("invalid");
 });
 
@@ -719,13 +731,19 @@ test("two engines keep separate ratchet profiles and fail on the falling profile
         { language: "elixir", tool: "eng-ex", scope: ["lib/**/*.ex"], options: [] },
         { language: "rust", tool: "eng-rs", scope: ["src/**/*.rs"], options: [] },
       ],
-      readGitBlob: async (_sha: string, rel: string) => (rel === "superman.ratchet.json" ? baseRatchet : undefined),
+      readGitBlob: async (_sha: string, rel: string) => {
+        if (rel === "superman.ratchet.json") return baseRatchet;
+        if (rel === "lib/a.ex") return exContent;
+        if (rel === "src/lib.rs") return rsContent;
+        return undefined;
+      },
     }),
   );
 
   expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
   expect(outcome.result.score).toBeUndefined();
   expect(outcome.result.reason).toContain("product:eng-rs");
+  expect(outcome.result.reason).toContain("below floor");
   const engines = (outcome.result as Record<string, unknown>).engines as {
     engine: string;
     status: string;
@@ -1003,6 +1021,19 @@ test.each([
   { label: "flag where value expected", options: ["--jobs", "--fast-flag"] },
   { label: "empty inline value", options: ["--jobs="] },
   { label: "value on boolean flag", options: ["--fast-flag=true"] },
+  { label: "inline dash-prefixed flag", options: ["--preset=--skip-calls"] },
+  { label: "inline double-dash value", options: ["--preset=--"] },
+  { label: "inline negative value", options: ["--jobs=-1"] },
+  { label: "leading whitespace value", options: ["--jobs", " 2"] },
+  { label: "trailing whitespace value", options: ["--jobs", "2 "] },
+  { label: "inline leading whitespace value", options: ["--jobs= 2"] },
+  { label: "inline trailing whitespace value", options: ["--jobs=2 "] },
+  { label: "newline control char in value", options: ["--preset", "a\nb"] },
+  { label: "carriage return in value", options: ["--preset", "a\rb"] },
+  { label: "null byte in value", options: ["--preset", "a\0b"] },
+  { label: "inline newline control char", options: ["--preset=a\nb"] },
+  { label: "inline carriage return char", options: ["--preset=a\rb"] },
+  { label: "inline null byte char", options: ["--preset=a\0b"] },
 ])("options allowlist rejects $label before engine starts", async ({ options }) => {
   const dir = makeTempDir();
   writeText(dir, "mix.exs", "defmodule Demo.MixProject do end\n");
@@ -1037,12 +1068,8 @@ test.each([
   expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
 });
 
-test("allowlisted declared options precede required engine flags and record omissions", async () => {
-  const dir = makeTempDir();
-  writeText(dir, "mix.exs", "defmodule Demo.MixProject do end\n");
-  writeText(dir, "lib/a.ex", "defmodule A do end\n");
-  const observedArgvs: string[][] = [];
-  const adapter = makeFakeAdapter({ observedArgvs });
+test("engine option validator normalizes aliases and records omission flags", () => {
+  const adapter = makeFakeAdapter({});
   const checked = validateEngineOptions(
     ["-j", "2", "--preset=phoenix", "--fast-flag", "--omit-flag"],
     adapter.optionsAllowlist,
@@ -1052,6 +1079,14 @@ test("allowlisted declared options precede required engine flags and record omis
     args: ["--jobs", "2", "--preset", "phoenix", "--fast-flag", "--omit-flag"],
     omissions: ["--preset=phoenix", "--omit-flag"],
   });
+});
+
+test("allowlisted declared options precede required engine flags and record omissions", async () => {
+  const dir = makeTempDir();
+  writeText(dir, "mix.exs", "defmodule Demo.MixProject do end\n");
+  writeText(dir, "lib/a.ex", "defmodule A do end\n");
+  const observedArgvs: string[][] = [];
+  const adapter = makeFakeAdapter({ observedArgvs });
   const outcome = await executeStageG6(
     makeBaseStageCtx(dir, {
       leg: "linux-arm64",
@@ -1123,7 +1158,7 @@ test("new file never enters line selection and appears in notMeasured when lane 
 
 function setupReviewedDispositionFixture(): {
   dir: string;
-  disposition: Row8ReviewedDisposition;
+  disposition: EngineReviewedDisposition;
   runWithVersion: (version: string) => ReturnType<typeof executeStageG6>;
 } {
   const dir = makeTempDir();
@@ -1131,7 +1166,7 @@ function setupReviewedDispositionFixture(): {
   const fileSha = createHash("sha256").update(sourceA).digest("hex");
   writeText(dir, "mix.exs", "defmodule Demo.MixProject do end\n");
   writeText(dir, "lib/a.ex", sourceA);
-  const disposition: Row8ReviewedDisposition = {
+  const disposition: EngineReviewedDisposition = {
     engine: "fake-mutator",
     version: "1.2.3",
     file: "lib/a.ex",
@@ -1208,7 +1243,7 @@ function setupReviewedDispositionFixture(): {
 
 test("reviewed disposition identity digest is invariant to mutation field key order", () => {
   const { disposition } = setupReviewedDispositionFixture();
-  const idOne = computeRow8Identity({
+  const idOne = computeEngineMutantIdentity({
     engine: disposition.engine,
     version: disposition.version,
     file: disposition.file,
@@ -1217,7 +1252,7 @@ test("reviewed disposition identity digest is invariant to mutation field key or
     span: disposition.span,
     mutation: disposition.mutation,
   });
-  const idTwo = computeRow8Identity({
+  const idTwo = computeEngineMutantIdentity({
     engine: disposition.engine,
     version: disposition.version,
     file: disposition.file,
@@ -1283,4 +1318,276 @@ test("receipt creator preserves engine identity field on mutation gate results",
     durationMs: 1,
   });
   expect((receipt.results[0] as Record<string, unknown> | undefined)?.engine).toBe("stryker");
+});
+
+test("evaluateGateStatus matches darwin-arm64 declaration against macos-arm64 leg", () => {
+  const verdict = evaluateGateStatus(
+    { gate: "G6", status: "n/a", reason: "delegated" },
+    [{ gate: "G6", stage: "ci", leg: "darwin-arm64", status: "n/a", reason: "delegated on macOS" }],
+    { stage: "ci", leg: "macos-arm64" },
+  );
+  expect(verdict).toMatchObject({ ok: true, status: "n/a", reason: "delegated on macOS" });
+});
+
+function makeInventoryFiles(
+  dispositions: unknown[],
+  overrides: Record<string, string | undefined> = {},
+): Record<string, Buffer> {
+  const sourceA = "defmodule A do def f(x), do: x + 0 end\n";
+  const repoRoot = process.cwd();
+  const baseRead = (rel: string): Buffer | undefined => {
+    if (rel === ".superman/ci/mutation-dispositions.json") {
+      return Buffer.from(JSON.stringify({ version: 1, dispositions }), "utf8");
+    }
+    if (Object.hasOwn(overrides, rel)) {
+      const val = overrides[rel];
+      return val === undefined ? undefined : Buffer.from(val, "utf8");
+    }
+    if (rel === "lib/a.ex") return Buffer.from(sourceA, "utf8");
+    try {
+      return readFileSync(join(repoRoot, rel));
+    } catch {
+      return undefined;
+    }
+  };
+  return new Proxy<Record<string, Buffer>>(
+    {},
+    {
+      get(_target, prop) {
+        return typeof prop === "string" ? baseRead(prop) : undefined;
+      },
+    },
+  );
+}
+
+function validEngineInventoryDisposition(
+  sourceContent = "defmodule A do def f(x), do: x + 0 end\n",
+): EngineReviewedDisposition {
+  const fileSha = createHash("sha256").update(sourceContent).digest("hex");
+  return {
+    engine: "muex",
+    version: "1.2.3",
+    file: "lib/a.ex",
+    fileSha256: fileSha,
+    line: 1,
+    span: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 10 },
+    mutation: { mutator: "arith", description: "replace + 0" },
+    kind: "equivalent",
+    approved: "2026-12-16",
+    behaviour: "identity addition",
+    domain: "integers",
+    argument: "x + 0 equals x - 0",
+    evidence: "algebraic identity",
+    assumptions: [{ path: "lib/a.ex", sha256: fileSha }],
+  };
+}
+
+test("policy inventory validator accepts valid engine-scoped mutation disposition", () => {
+  const files = makeInventoryFiles([validEngineInventoryDisposition()]);
+  const res = validatePolicyInventories({ root: "/virtual", readFile: (rel) => files[rel] });
+  expect(res).toEqual({ ok: true, errors: [] });
+});
+
+test("policy inventory validator rejects malformed engine-scoped mutation disposition", () => {
+  const files = makeInventoryFiles([{ engine: "muex", version: "" }]);
+  const res = validatePolicyInventories({ root: "/virtual", readFile: (rel) => files[rel] });
+  expect(res.ok).toBe(false);
+  expect(res.errors.some((e) => e.includes("engine disposition"))).toBe(true);
+});
+
+test("policy inventory validator rejects engine-scoped disposition referencing missing file", () => {
+  const files = makeInventoryFiles([validEngineInventoryDisposition()], { "lib/a.ex": undefined });
+  const res = validatePolicyInventories({ root: "/virtual", readFile: (rel) => files[rel] });
+  expect(res.ok).toBe(false);
+  expect(res.errors.some((e) => e.includes("missing file lib/a.ex"))).toBe(true);
+});
+
+test("policy inventory validator rejects engine-scoped disposition with stale fileSha256", () => {
+  const files = makeInventoryFiles([validEngineInventoryDisposition()], {
+    "lib/a.ex": "defmodule A do def f(x), do: x + 1 end\n",
+  });
+  const res = validatePolicyInventories({ root: "/virtual", readFile: (rel) => files[rel] });
+  expect(res.ok).toBe(false);
+  expect(res.errors.some((e) => e.includes("stale fileSha256"))).toBe(true);
+});
+
+test("policy inventory validator permits stale engine-scoped disposition when allowReopenedDispositions is true", () => {
+  const files = makeInventoryFiles([validEngineInventoryDisposition()], {
+    "lib/a.ex": "defmodule A do def f(x), do: x + 1 end\n",
+  });
+  const res = validatePolicyInventories({
+    root: "/virtual",
+    readFile: (rel) => files[rel],
+    allowReopenedDispositions: true,
+  });
+  expect(res).toEqual({ ok: true, errors: [] });
+});
+
+test("policy inventory validator rejects engine-scoped disposition with stale separate assumption file", () => {
+  const disp = validEngineInventoryDisposition();
+  disp.assumptions = [{ path: "lib/dep.ex", sha256: createHash("sha256").update("original").digest("hex") }];
+  const files = makeInventoryFiles([disp], { "lib/dep.ex": "modified\n" });
+  const res = validatePolicyInventories({ root: "/virtual", readFile: (rel) => files[rel] });
+  expect(res.ok).toBe(false);
+  expect(res.errors.some((e) => e.includes("stale assumption lib/dep.ex"))).toBe(true);
+});
+
+test("legacy Stryker path rejects mismatched installed core version against package.json pin", async () => {
+  const dir = makeTempDir();
+  setupStrykerRepo(dir);
+  writeText(dir, "node_modules/@stryker-mutator/core/package.json", JSON.stringify({ version: "10.0.0" }));
+  const outcome = await executeStageG6(makeBaseStageCtx(dir));
+  expect(outcome.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "policy-refusal",
+    engine: "stryker",
+    selectionRule: "changed-line (D15)",
+  });
+  expect(outcome.result.reason).toContain("10.0.0");
+});
+
+test("legacy Stryker path rejects missing pinned vitest-runner package", async () => {
+  const dir = makeTempDir();
+  setupStrykerRepo(dir);
+  writeText(
+    dir,
+    "package.json",
+    JSON.stringify({
+      name: "fixture",
+      devDependencies: { "@stryker-mutator/core": "10.1.1", "@stryker-mutator/vitest-runner": "10.1.1" },
+    }),
+  );
+  const outcome = await executeStageG6(makeBaseStageCtx(dir));
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "missing-tool", engine: "stryker" });
+  expect(outcome.result.reason).toContain("@stryker-mutator/vitest-runner is not installed");
+});
+
+test("legacy Stryker path looks up product:stryker profile in superman.ratchet.json", async () => {
+  const dir = makeTempDir();
+  setupStrykerRepo(dir);
+  const srcA = readFileSync(join(dir, "src/a.ts"), "utf8");
+  const strykerRatchet = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:stryker": makeProfile({
+        profile: "product",
+        engine: "stryker",
+        file: "src/a.ts",
+        content: srcA,
+        killed: 1,
+        survived: 0,
+      }),
+    },
+  });
+  const outcome = await executeStageG6(
+    makeBaseStageCtx(dir, {
+      branch: "ticket/sample-01",
+      readGitBlob: async (sha: string, rel: string) =>
+        sha === SHA_MERGE && rel === "superman.ratchet.json" ? strykerRatchet : undefined,
+    }),
+  );
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(outcome.result.reason).toContain("spec-kind PR");
+});
+
+test("legacy Stryker path rejects unscoped product profile carrying non-Stryker engine", async () => {
+  const dir = makeTempDir();
+  setupStrykerRepo(dir);
+  const srcA = readFileSync(join(dir, "src/a.ts"), "utf8");
+  const badRatchet = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      product: makeProfile({
+        profile: "product",
+        engine: "muex",
+        file: "src/a.ts",
+        content: srcA,
+        killed: 1,
+        survived: 0,
+      }),
+    },
+  });
+  const outcome = await executeStageG6(
+    makeBaseStageCtx(dir, {
+      readGitBlob: async (_sha: string, rel: string) => (rel === "superman.ratchet.json" ? badRatchet : undefined),
+    }),
+  );
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(outcome.result.reason).toContain('must use engine "stryker"');
+});
+
+test("legacy Stryker path stamps whole-scope selectionRule when ratchet tightening forces whole-scope", async () => {
+  const dir = makeTempDir();
+  setupStrykerRepo(dir);
+  const srcA = readFileSync(join(dir, "src/a.ts"), "utf8");
+  const strykerCfg = readFileSync(join(dir, "stryker.config.json"), "utf8");
+  const cfgBytes = Buffer.from(strykerCfg, "utf8");
+  const cfgOid = createHash("sha1").update(`blob ${cfgBytes.length}\0`).update(cfgBytes).digest("hex");
+  const realHash = createHash("sha256")
+    .update(
+      JSON.stringify({
+        schema: "superman.bootstrap-quality/3",
+        tools: { stryker: "10.1.1", typescript: "5.9.3" },
+        policies: [["stryker.config.json", `100644 blob ${cfgOid}\tstryker.config.json\0`]],
+        scopes: {
+          duplication: ["src/**/*.ts"],
+          mutation: ["src/**/*.ts"],
+          pullRequest: ["src/**/*.ts"],
+          pullRequestSelection: "changed-hunks",
+        },
+        execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
+        critical: [],
+        checker: "superman-cli",
+        snapshotRunner: "superman-cli",
+      }),
+    )
+    .digest("hex");
+  const baseRatchet = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:stryker": {
+        ...makeProfile({
+          profile: "product",
+          engine: "stryker",
+          file: "src/a.ts",
+          content: srcA,
+          killed: 4,
+          survived: 1,
+        }),
+        qualityInputsHash: realHash,
+      },
+    },
+  });
+  const tightenedRatchet = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:stryker": {
+        ...makeProfile({
+          profile: "product",
+          engine: "stryker",
+          file: "src/a.ts",
+          content: srcA,
+          killed: 5,
+          survived: 0,
+        }),
+        qualityInputsHash: realHash,
+      },
+    },
+  });
+  const outcome = await executeStageG6(
+    makeBaseStageCtx(dir, {
+      host: makeStrykerFixtureHost(dir, { "src/a.ts": [makeStrykerMutant("m1", "Killed")] }, 1),
+      readGitBlob: async (sha: string, rel: string) => {
+        if (rel === "superman.ratchet.json") return sha === SHA_BASE ? baseRatchet : tightenedRatchet;
+        if (rel === "stryker.config.json") return strykerCfg;
+        return undefined;
+      },
+    }),
+  );
+  expect((outcome.result as Record<string, unknown>).selectionRule).toBe("whole-scope");
 });

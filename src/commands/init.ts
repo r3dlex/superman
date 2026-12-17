@@ -14,6 +14,7 @@ import { DEFAULT_COMMENT_BASELINE_PATH } from "../gates/commentBaselines.ts";
 import {
   isEngineDeclaration,
   type MutationEngineConfigEntry,
+  resolveEngineLeg,
   validateMutationEnginesConfig,
 } from "../gates/mutationEngine.ts";
 import { configValue, type GitOptions, gitPath, isLinkedWorktree, repoRoot, setLocalConfig } from "../git.ts";
@@ -181,7 +182,11 @@ function readPolyglotMutationEngines(root: string, profile: CiProfile): Mutation
   const mutation = gates && isRecord(gates.mutation) ? gates.mutation : undefined;
   const entries =
     mutation && Array.isArray(mutation.engines) ? (mutation.engines as MutationEngineConfigEntry[]) : undefined;
-  return entries && validateMutationEnginesConfig(entries).length === 0 ? entries : undefined;
+  if (!entries || validateMutationEnginesConfig(entries).length > 0) return undefined;
+  const hasInvalidNonStrykerLeg = entries.some(
+    (entry) => isEngineDeclaration(entry) && entry.tool !== "stryker" && resolveEngineLeg(entry) === "all",
+  );
+  return hasInvalidNonStrykerLeg ? undefined : entries;
 }
 
 function generatedFiles(

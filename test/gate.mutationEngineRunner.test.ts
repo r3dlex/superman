@@ -25,6 +25,7 @@ import {
   detectRepositoryLanguages,
   executeMutationEngineSeam,
   type MutationEngineSeamContext,
+  readDiskBytes,
 } from "../src/gates/mutationEngineRunner.ts";
 import type { GateStatusDeclaration } from "../src/gates/qualityPolicy.ts";
 import { computeSourceDigest, type QualityProfileRecord, sha256Hex } from "../src/gates/qualityRecord.ts";
@@ -332,7 +333,7 @@ test.each([
   expect(res.result.reason).toContain(expected);
 });
 
-test("empty selection rejects report escaping owned directory via symlinked parent", async () => {
+test("measured report verification rejects report escaping owned directory via symlinked parent", async () => {
   const dir = makeTempDir();
   setupElixir(dir);
   const outside = makeTempDir();
@@ -531,8 +532,11 @@ test("broad lane enforces broad engine ratchet profile", async () => {
     makeCtx(dir, {
       lane: "broad",
       adapters: [adapter],
-      readGitBlob: async (sha: string, path: string) =>
-        sha === SHA_BASE && path === "superman.ratchet.json" ? baseText : undefined,
+      readGitBlob: async (_sha: string, path: string) => {
+        if (path === "superman.ratchet.json") return baseText;
+        if (path === "lib/a.ex") return "defmodule A do end\n";
+        return undefined;
+      },
     }),
   );
   expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal", score: 50 });
@@ -590,104 +594,75 @@ test("pull-request normal lane ignores whole-corpus product floor when changed l
           assumptions: [],
         },
       ],
-      readGitBlob: async (sha: string, path: string) =>
-        sha === SHA_BASE && path === "superman.ratchet.json" ? baseText : undefined,
+      readGitBlob: async (_sha: string, path: string) => {
+        if (path === "superman.ratchet.json") return baseText;
+        if (path === "lib/a.ex") return src;
+        return undefined;
+      },
     }),
   );
   expect(res.result).toMatchObject({ gate: "G6", status: "pass", score: 0 });
 });
 
-test.each([
-  {
-    label: "root decision within 0.01 diff",
-    branch: "spec/init-eng",
-    rootDec: "gate1.md#1",
-    profDec: undefined,
-    score: 99.99,
-    ok: true,
-  },
-  {
-    label: "profile decision exact match",
-    branch: "spec/init-eng",
-    rootDec: undefined,
-    profDec: "gate1.md#2",
-    score: 100,
-    ok: true,
-  },
-  {
-    label: "spec branch missing decision",
-    branch: "spec/init-eng",
-    rootDec: undefined,
-    profDec: undefined,
-    score: 100,
-    ok: false,
-  },
-  {
-    label: "score drift over 0.01",
-    branch: "spec/init-eng",
-    rootDec: "gate1.md#1",
-    profDec: undefined,
-    score: 99.98,
-    ok: false,
-  },
-])("ratchet profile initialization checks $label", async ({ branch, rootDec, profDec, score, ok }) => {
+function runRatchetInitFixture(params: {
+  branch: string;
+  rootDec?: string;
+  profDec?: string;
+  killed: number;
+  survived: number;
+}) {
   const dir = makeTempDir();
   setupElixir(dir);
   const candText = JSON.stringify({
     version: 1,
-    ...(rootDec ? { decision: rootDec } : {}),
+    ...(params.rootDec ? { decision: params.rootDec } : {}),
     profiles: {
       "product:eng-a": makeProfile({
         profile: "product",
         engine: "eng-a",
         file: "lib/a.ex",
         content: "defmodule A do end\n",
-        killed: 1,
-        survived: 0,
-        scoreOverride: score,
-        ...(profDec ? { decision: profDec } : {}),
+        killed: params.killed,
+        survived: params.survived,
+        ...(params.profDec ? { decision: params.profDec } : {}),
       }),
     },
   });
-  const res = await executeMutationEngineSeam(
+  return executeMutationEngineSeam(
     makeCtx(dir, {
       lane: "corpus",
-      branch,
+      branch: params.branch,
       readGitBlob: async (sha: string, path: string) =>
         sha === SHA_EVAL && path === "superman.ratchet.json" ? candText : undefined,
     }),
   );
-  expect(res.result.status).toBe(ok ? "pass" : "fail");
+}
+
+test.each([
+  { label: "root decision within 0.01 diff", rootDec: "gate1.md#1", profDec: undefined, killed: 9999, survived: 1 },
+  { label: "profile decision exact match", rootDec: undefined, profDec: "gate1.md#2", killed: 1, survived: 0 },
+])("ratchet profile initialization passes with $label", async ({ rootDec, profDec, killed, survived }) => {
+  const res = await runRatchetInitFixture({ branch: "spec/init-eng", rootDec, profDec, killed, survived });
+  expect(res.result.status).toBe("pass");
 });
 
 test.each([
-  {
-    label: "exact base floor match passes",
-    candKilled: 4,
-    candSurvived: 1,
-    measuredKilled: 4,
-    measuredMissed: 1,
-    ok: true,
-  },
-  {
-    label: "tightened floor match passes",
-    candKilled: 9,
-    candSurvived: 1,
-    measuredKilled: 18,
-    measuredMissed: 2,
-    ok: true,
-  },
-  {
-    label: "below tightened floor fails",
-    candKilled: 9,
-    candSurvived: 1,
-    measuredKilled: 17,
-    measuredMissed: 3,
-    ok: false,
-  },
-])("ratchet tightening check: $label", async ({ candKilled, candSurvived, measuredKilled, measuredMissed, ok }) => {
+  { label: "spec branch missing decision", rootDec: undefined, profDec: undefined, killed: 1, survived: 0 },
+  { label: "score drift over 0.01", rootDec: "gate1.md#1", profDec: undefined, killed: 4999, survived: 1 },
+])("ratchet profile initialization refuses $label", async ({ rootDec, profDec, killed, survived }) => {
+  const res = await runRatchetInitFixture({ branch: "spec/init-eng", rootDec, profDec, killed, survived });
+  expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+});
+
+function runRatchetTightenFixture(params: {
+  candKilled: number;
+  candSurvived: number;
+  measuredKilled: number;
+  measuredMissed: number;
+}) {
   const dir = makeTempDir();
   setupElixir(dir);
+  const src = "defmodule A do end\n";
   const baseText = JSON.stringify({
     version: 1,
     decision: "gate1.md#1",
@@ -696,7 +671,7 @@ test.each([
         profile: "product",
         engine: "eng-a",
         file: "lib/a.ex",
-        content: "defmodule A do end\n",
+        content: src,
         killed: 4,
         survived: 1,
       }),
@@ -710,13 +685,13 @@ test.each([
         profile: "product",
         engine: "eng-a",
         file: "lib/a.ex",
-        content: "defmodule A do end\n",
-        killed: candKilled,
-        survived: candSurvived,
+        content: src,
+        killed: params.candKilled,
+        survived: params.candSurvived,
       }),
     },
   });
-  const total = measuredKilled + measuredMissed;
+  const total = params.measuredKilled + params.measuredMissed;
   const adapter = makeAdapter({
     onCount: () => ({
       ok: true,
@@ -728,24 +703,42 @@ test.each([
     }),
     onMeasure: ({ outputPath }) => {
       const mutants = [
-        ...Array.from({ length: measuredKilled }, (_, i) => makeMutant(`k${i}`, "lib/a.ex", "caught")),
-        ...Array.from({ length: measuredMissed }, (_, i) => makeMutant(`m${i}`, "lib/a.ex", "missed")),
+        ...Array.from({ length: params.measuredKilled }, (_, i) => makeMutant(`k${i}`, "lib/a.ex", "caught")),
+        ...Array.from({ length: params.measuredMissed }, (_, i) => makeMutant(`m${i}`, "lib/a.ex", "missed")),
       ];
       writeFileSync(outputPath, JSON.stringify({ partial: false, controlPassed: true, mutants }), "utf8");
       return { ok: true };
     },
   });
-  const res = await executeMutationEngineSeam(
+  return executeMutationEngineSeam(
     makeCtx(dir, {
       lane: "corpus",
       adapters: [adapter],
       readGitBlob: async (sha: string, path: string) => {
+        if (path === "lib/a.ex") return src;
         if (path !== "superman.ratchet.json") return undefined;
         return sha === SHA_BASE ? baseText : candText;
       },
     }),
   );
-  expect(res.result.status).toBe(ok ? "pass" : "fail");
+}
+
+test.each([
+  { label: "exact base floor match", candKilled: 4, candSurvived: 1, measuredKilled: 4, measuredMissed: 1 },
+  { label: "tightened candidate floor match", candKilled: 9, candSurvived: 1, measuredKilled: 18, measuredMissed: 2 },
+])("ratchet tightening passes on $label", async ({ candKilled, candSurvived, measuredKilled, measuredMissed }) => {
+  const res = await runRatchetTightenFixture({ candKilled, candSurvived, measuredKilled, measuredMissed });
+  expect(res.result.status).toBe("pass");
+});
+
+test("ratchet tightening refuses measured score below tightened candidate floor", async () => {
+  const res = await runRatchetTightenFixture({
+    candKilled: 9,
+    candSurvived: 1,
+    measuredKilled: 17,
+    measuredMissed: 3,
+  });
+  expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
 });
 
 test("corpus lane with zero in-scope files skips control and reports declared empty selection n/a", async () => {
@@ -879,7 +872,7 @@ test("only-equivalents verification accepts report with matching evaluatedSha", 
   expect(res.result).toMatchObject({ gate: "G6", status: "pass", score: 0 });
 });
 
-test("propagates pre-run count failure directly", async () => {
+test("engine seam fails when pre-run count returns failed-command", async () => {
   const dir = makeTempDir();
   setupElixir(dir);
   const adapter = makeAdapter({
@@ -889,7 +882,7 @@ test("propagates pre-run count failure directly", async () => {
   expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command", reason: "count failed" });
 });
 
-test("propagates measured run failure directly", async () => {
+test("engine seam fails when measured run returns failed-command", async () => {
   const dir = makeTempDir();
   setupElixir(dir);
   const adapter = makeAdapter({
@@ -963,8 +956,7 @@ test("multi-run timeout deducts elapsed time across runs and halts before next r
   setupElixir(dir);
   writeText(dir, "lib/b.ex", "defmodule B do end\n");
   const observedTimeouts: number[] = [];
-  const timestamps = [1000, 1000, 11_000, 31_000];
-  let idx = 0;
+  let nowMs = 1000;
   const adapter = makeAdapter({
     planRuns: () => [
       { id: "r1", mode: "changed-lines", files: ["lib/a.ex"] },
@@ -972,6 +964,7 @@ test("multi-run timeout deducts elapsed time across runs and halts before next r
     ],
     onMeasure: ({ run, outputPath, timeoutMs }) => {
       observedTimeouts.push(timeoutMs);
+      nowMs += 30_000;
       writeFileSync(
         outputPath,
         JSON.stringify({
@@ -987,7 +980,7 @@ test("multi-run timeout deducts elapsed time across runs and halts before next r
   const res = await executeMutationEngineSeam(
     makeCtx(dir, {
       adapters: [adapter],
-      now: () => new Date(timestamps[Math.min(idx++, timestamps.length - 1)] as number),
+      now: () => new Date(nowMs),
     }),
   );
   expect(observedTimeouts).toEqual([30_000]);
@@ -999,8 +992,7 @@ test("multi-run timeout passes reduced remaining budget to second run when time 
   setupElixir(dir);
   writeText(dir, "lib/b.ex", "defmodule B do end\n");
   const observedTimeouts: number[] = [];
-  const timestamps = [1000, 1000, 11_000, 11_000, 20_000];
-  let idx = 0;
+  let nowMs = 1000;
   const adapter = makeAdapter({
     planRuns: () => [
       { id: "r1", mode: "changed-lines", files: ["lib/a.ex"] },
@@ -1008,6 +1000,7 @@ test("multi-run timeout passes reduced remaining budget to second run when time 
     ],
     onMeasure: ({ run, outputPath, timeoutMs }) => {
       observedTimeouts.push(timeoutMs);
+      nowMs += 10_000;
       writeFileSync(
         outputPath,
         JSON.stringify({
@@ -1023,7 +1016,7 @@ test("multi-run timeout passes reduced remaining budget to second run when time 
   const res = await executeMutationEngineSeam(
     makeCtx(dir, {
       adapters: [adapter],
-      now: () => new Date(timestamps[Math.min(idx++, timestamps.length - 1)] as number),
+      now: () => new Date(nowMs),
     }),
   );
   expect(res.result).toMatchObject({ gate: "G6", status: "pass" });
@@ -1057,10 +1050,20 @@ test("empty selection preserves notMeasured files and omissions when populated",
 test("reaching exact hardSeconds boundary fails normal run with hardSeconds deadline reason", async () => {
   const dir = makeTempDir();
   setupElixir(dir);
-  const exactTimestamps = [0, 0, 30_000];
-  let i1 = 0;
+  let nowMs = 0;
+  const adapter = makeAdapter({
+    onMeasure: ({ outputPath }) => {
+      nowMs = 30_000;
+      writeFileSync(
+        outputPath,
+        JSON.stringify({ partial: false, controlPassed: true, mutants: [makeMutant("m1", "lib/a.ex", "caught")] }),
+        "utf8",
+      );
+      return { ok: true };
+    },
+  });
   const normalExact = await executeMutationEngineSeam(
-    makeCtx(dir, { now: () => new Date(exactTimestamps[Math.min(i1++, exactTimestamps.length - 1)] as number) }),
+    makeCtx(dir, { adapters: [adapter], now: () => new Date(nowMs) }),
   );
   expect(normalExact.result).toMatchObject({ gate: "G6", status: "fail", kind: "deadline-exceeded" });
   expect(normalExact.result.reason).toContain("hardSeconds deadline (30s)");
@@ -1069,8 +1072,7 @@ test("reaching exact hardSeconds boundary fails normal run with hardSeconds dead
 test("reaching slow lane cap fails slow run with slow lane deadline reason", async () => {
   const dir = makeTempDir();
   setupElixir(dir);
-  const slowTimestamps = [0, 0, 3_000_000];
-  let i2 = 0;
+  let nowMs = 0;
   const slowAdapter = makeAdapter({
     onCount: () => ({
       ok: true,
@@ -1081,6 +1083,7 @@ test("reaching slow lane cap fails slow run with slow lane deadline reason", asy
       budgetCount: 25,
     }),
     onMeasure: ({ outputPath }) => {
+      nowMs = 3_000_000;
       const mutants = Array.from({ length: 25 }, (_, i) => makeMutant(`m${i}`, "lib/a.ex", "caught"));
       writeFileSync(outputPath, JSON.stringify({ partial: false, controlPassed: true, mutants }), "utf8");
       return { ok: true };
@@ -1091,14 +1094,14 @@ test("reaching slow lane cap fails slow run with slow lane deadline reason", asy
       lane: "slow",
       mutationEngine: "eng-a",
       adapters: [slowAdapter],
-      now: () => new Date(slowTimestamps[Math.min(i2++, slowTimestamps.length - 1)] as number),
+      now: () => new Date(nowMs),
     }),
   );
   expect(slowExact.result).toMatchObject({ gate: "G6", status: "fail", kind: "deadline-exceeded" });
   expect(slowExact.result.reason).toContain("slow lane deadline");
 });
 
-test("blocking mutants classify critical-survivor when any mutant is critical and cap reported survivors at 20", async () => {
+function runManySurvivorsFixture(withCritical: boolean) {
   const dir = makeTempDir();
   setupElixir(dir);
   const adapter = makeAdapter({
@@ -1112,13 +1115,13 @@ test("blocking mutants classify critical-survivor when any mutant is critical an
     }),
     onMeasure: ({ outputPath }) => {
       const mutants = Array.from({ length: 25 }, (_, i) =>
-        makeMutant(`m${i}`, "lib/a.ex", "missed", i === 0 ? { critical: "critical-path" } : undefined),
+        makeMutant(`m${i}`, "lib/a.ex", "missed", withCritical && i === 0 ? { critical: "critical-path" } : undefined),
       );
       writeFileSync(outputPath, JSON.stringify({ partial: false, controlPassed: true, mutants }), "utf8");
       return { ok: true };
     },
   });
-  const res = await executeMutationEngineSeam(
+  return executeMutationEngineSeam(
     makeCtx(dir, {
       adapters: [adapter],
       mutationEngines: [
@@ -1132,7 +1135,16 @@ test("blocking mutants classify critical-survivor when any mutant is critical an
       ],
     }),
   );
+}
+
+test("blocking mutants classify critical-survivor when any mutant is marked critical", async () => {
+  const res = await runManySurvivorsFixture(true);
   expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "critical-survivor" });
+});
+
+test("blocking mutants cap reported survivors list at 20 entries", async () => {
+  const res = await runManySurvivorsFixture(false);
+  expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "mutation-survivor" });
   expect(res.result.survivors).toHaveLength(20);
 });
 
@@ -1514,9 +1526,8 @@ test("ratchet initialization accepts exact tolerance boundary difference", async
         engine: "eng-a",
         file: "lib/a.ex",
         content: "defmodule A do end\n",
-        killed: 0,
-        survived: 1,
-        scoreOverride: 0.010000001,
+        killed: 1,
+        survived: 9999,
       }),
     },
   });
@@ -1542,9 +1553,10 @@ test("ratchet initialization accepts exact tolerance boundary difference", async
   expect(res.result).toMatchObject({ gate: "G6", status: "pass", score: 0 });
 });
 
-test("ratchet check passes when base profile exists and candidate ratchet is absent", async () => {
+test("ratchet check refuses deleting recorded engine profile when candidate ratchet is absent", async () => {
   const dir = makeTempDir();
   setupElixir(dir);
+  const src = "defmodule A do end\n";
   const baseText = JSON.stringify({
     version: 1,
     decision: "gate1.md#1",
@@ -1553,7 +1565,7 @@ test("ratchet check passes when base profile exists and candidate ratchet is abs
         profile: "product",
         engine: "eng-a",
         file: "lib/a.ex",
-        content: "defmodule A do end\n",
+        content: src,
         killed: 1,
         survived: 0,
       }),
@@ -1562,34 +1574,37 @@ test("ratchet check passes when base profile exists and candidate ratchet is abs
   const res = await executeMutationEngineSeam(
     makeCtx(dir, {
       lane: "corpus",
-      readGitBlob: async (sha: string, path: string) =>
-        sha === SHA_BASE && path === "superman.ratchet.json" ? baseText : undefined,
+      readGitBlob: async (sha: string, path: string) => {
+        if (sha === SHA_BASE && path === "lib/a.ex") return src;
+        return sha === SHA_BASE && path === "superman.ratchet.json" ? baseText : undefined;
+      },
     }),
   );
-  expect(res.result).toMatchObject({ gate: "G6", status: "pass", score: 100 });
+  expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(res.result.reason).toContain("cannot be deleted");
 });
 
-test("measured empty selection omits empty rawCounts object", async () => {
+test.each([
+  { label: "zero expectedCount", expectedCount: 0, testableCount: 1 },
+  { label: "fractional expectedCount", expectedCount: 1.5, testableCount: 1 },
+  { label: "zero testableCount", expectedCount: 1, testableCount: 0 },
+  { label: "fractional testableCount", expectedCount: 1, testableCount: 1.5 },
+])("pre-run count refuses measured mode with $label", async ({ expectedCount, testableCount }) => {
   const dir = makeTempDir();
   setupElixir(dir);
   const adapter = makeAdapter({
     onCount: () => ({
       ok: true,
       mode: "measured",
-      expectedCount: 0,
-      testableCount: 0,
+      expectedCount,
+      testableCount,
       equivalentCount: 0,
       budgetCount: 0,
     }),
-    onMeasure: ({ outputPath }) => {
-      writeFileSync(outputPath, JSON.stringify({ partial: false, controlPassed: true, mutants: [] }), "utf8");
-      return { ok: true };
-    },
   });
   const res = await executeMutationEngineSeam(makeCtx(dir, { adapters: [adapter] }));
-  expect(res.result).toMatchObject({ gate: "G6", status: "n/a" });
-  expect(Object.hasOwn(res.result, "rawCounts")).toBe(false);
-  expect(Object.hasOwn((res.result.engines as object[])[0] as object, "rawCounts")).toBe(false);
+  expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(res.result.reason).toContain("expectedCount >= 1 and testableCount >= 1");
 });
 
 test("CI stage runs Stryker locally on linux-arm64 without requiring delegation", async () => {
@@ -1613,12 +1628,12 @@ test("CI stage runs Stryker locally on linux-arm64 without requiring delegation"
   expect(res.result).toMatchObject({ gate: "G6", status: "pass", leg: "linux-arm64" });
 });
 
-test("delegated non-Stryker engine records adapter selectionRule and unregistered engine records unregistered", async () => {
+function runDelegatedSelectionRuleFixture() {
   const dir = makeTempDir();
   setupElixir(dir);
   writeText(dir, "Cargo.toml", '[package]\nname = "demo"\n');
   writeText(dir, "src/lib.rs", "pub fn f() {}\n");
-  const res = await executeMutationEngineSeam(
+  return executeMutationEngineSeam(
     makeCtx(dir, {
       leg: "linux-x64",
       baseFiles: ["mix.exs", "lib/a.ex", "Cargo.toml", "src/lib.rs"],
@@ -1634,7 +1649,7 @@ test("delegated non-Stryker engine records adapter selectionRule and unregistere
           status: "n/a",
           delegatedTo: "linux-arm64",
           reason: "arm only",
-        },
+        } as unknown as GateStatusDeclaration,
         {
           gate: "G6",
           engine: "eng-unreg",
@@ -1643,7 +1658,7 @@ test("delegated non-Stryker engine records adapter selectionRule and unregistere
           status: "n/a",
           delegatedTo: "linux-arm64",
           reason: "arm only",
-        },
+        } as unknown as GateStatusDeclaration,
         { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "all delegated" },
       ],
       mutationEngines: [
@@ -1652,9 +1667,18 @@ test("delegated non-Stryker engine records adapter selectionRule and unregistere
       ],
     }),
   );
+}
+
+test("delegated registered non-Stryker engine records its adapter selectionRule", async () => {
+  const res = await runDelegatedSelectionRuleFixture();
   expect(res.result).toMatchObject({ gate: "G6", status: "n/a" });
   const subs = res.result.engines as { engine: string; selectionRule: string }[];
   expect(subs.find((s) => s.engine === "eng-a")?.selectionRule).toBe("eng-a-rule");
+});
+
+test("delegated unregistered non-Stryker engine records unregistered selectionRule", async () => {
+  const res = await runDelegatedSelectionRuleFixture();
+  const subs = res.result.engines as { engine: string; selectionRule: string }[];
   expect(subs.find((s) => s.engine === "eng-unreg")?.selectionRule).toBe("unregistered");
 });
 
@@ -1685,16 +1709,22 @@ function makeLegacyStageCtx(dir: string, overrides: Record<string, unknown> = {}
   } as unknown as StageMutationContext;
 }
 
-test("legacy Stryker path defaults missing tool version and records whole-scope for risk-affected", async () => {
+test("legacy Stryker path defaults missing tool version to 10.1.1", async () => {
+  const dir = makeTempDir();
+  writeText(dir, "src/a.ts", "export const x = 1;\n");
+  const outcome = await executeStageG6(makeLegacyStageCtx(dir, { tools: {} }));
+  expect(outcome.result).toMatchObject({ version: "10.1.1" });
+});
+
+test("legacy Stryker path records whole-scope selectionRule for risk-affected policy", async () => {
   const dir = makeTempDir();
   writeText(dir, "src/a.ts", "export const x = 1;\n");
   const riskAffected = await executeStageG6(
     makeLegacyStageCtx(dir, {
-      tools: {},
       mutationPolicy: { scope: ["src/**/*.ts"], pullRequestSelection: "risk-affected", budget: 40, critical: [] },
     }),
   );
-  expect(riskAffected.result).toMatchObject({ version: "10.1.1", selectionRule: "whole-scope" });
+  expect(riskAffected.result).toMatchObject({ selectionRule: "whole-scope" });
 });
 
 test("legacy Stryker path records whole-scope selection rule in broad lane", async () => {
@@ -2038,7 +2068,7 @@ test("stageQuality forwards affectedModel provider ids to mutation engine langua
   expect(csharpFail.results[0]?.reason).toContain("csharp");
 });
 
-test("stageQuality handles invalid superman.lock.json without crashing on lockTools", async () => {
+test("stageQuality fails G6 with missing version pin when superman.lock.json is malformed", async () => {
   const { root, baseSha, headSha } = makeStageQualityFixture({
     engines: [
       {
@@ -2069,4 +2099,1144 @@ test("stageQuality handles invalid superman.lock.json without crashing on lockTo
   expect(res.code).toBe(1);
   expect(res.results[0]?.reason).toContain("missing version pin");
   expect(Object.hasOwn(res.tools, "eng-a")).toBe(false);
+});
+
+test("ratchet pre-run check fails closed when base profile read-back detects tampered source hash", async () => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  const baseText = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:eng-a": makeProfile({
+        profile: "product",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: "defmodule Tampered do end\n",
+        killed: 1,
+        survived: 0,
+      }),
+    },
+  });
+  const res = await executeMutationEngineSeam(
+    makeCtx(dir, {
+      lane: "corpus",
+      readGitBlob: async (_sha: string, path: string) => {
+        if (path === "superman.ratchet.json") return baseText;
+        if (path === "lib/a.ex") return "defmodule A do end\n";
+        return undefined;
+      },
+    }),
+  );
+  expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(res.result.reason).toContain("invalid base profile");
+});
+
+test("ratchet pre-run check fails closed when candidate profile read-back detects tampered source hash", async () => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  const src = "defmodule A do end\n";
+  const baseText = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:eng-a": makeProfile({
+        profile: "product",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: src,
+        killed: 1,
+        survived: 0,
+      }),
+    },
+  });
+  const badCandText = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:eng-a": makeProfile({
+        profile: "product",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: "defmodule Tampered do end\n",
+        killed: 1,
+        survived: 0,
+      }),
+    },
+  });
+  const res = await executeMutationEngineSeam(
+    makeCtx(dir, {
+      lane: "corpus",
+      readGitBlob: async (sha: string, path: string) => {
+        if (path === "lib/a.ex") return src;
+        if (path === "superman.ratchet.json") return sha === SHA_BASE ? baseText : badCandText;
+        return undefined;
+      },
+    }),
+  );
+  expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(res.result.reason).toContain("invalid candidate profile");
+});
+
+test("ratchet pre-run check rejects lowering candidate baseline even when measured meets base", async () => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  const src = "defmodule A do end\n";
+  const baseText = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:eng-a": makeProfile({
+        profile: "product",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: src,
+        killed: 4,
+        survived: 1,
+      }),
+    },
+  });
+  const loweredCand = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:eng-a": makeProfile({
+        profile: "product",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: src,
+        killed: 3,
+        survived: 2,
+      }),
+    },
+  });
+  const res = await executeMutationEngineSeam(
+    makeCtx(dir, {
+      lane: "corpus",
+      readGitBlob: async (sha: string, path: string) => {
+        if (path === "lib/a.ex") return src;
+        if (path === "superman.ratchet.json") return sha === SHA_BASE ? baseText : loweredCand;
+        return undefined;
+      },
+    }),
+  );
+  expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(res.result.reason).toContain("cannot lower baseline");
+});
+
+test("ratchet refresh on changed qualityInputsHash passes on spec branch with decision and matching score", async () => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  const src = "defmodule A do end\n";
+  const baseText = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:eng-a": makeProfile({
+        profile: "product",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: src,
+        killed: 4,
+        survived: 1,
+      }),
+    },
+  });
+  const refreshedProf = {
+    ...makeProfile({ profile: "product", engine: "eng-a", file: "lib/a.ex", content: src, killed: 1, survived: 0 }),
+    qualityInputsHash: "b".repeat(64),
+  };
+  const candText = JSON.stringify({ version: 1, decision: "gate1.md#2", profiles: { "product:eng-a": refreshedProf } });
+  const res = await executeMutationEngineSeam(
+    makeCtx(dir, {
+      lane: "normal",
+      branch: "spec/refresh-eng",
+      readGitBlob: async (sha: string, path: string) => {
+        if (path === "lib/a.ex") return src;
+        if (path === "superman.ratchet.json") return sha === SHA_BASE ? baseText : candText;
+        return undefined;
+      },
+    }),
+  );
+  expect(res.result).toMatchObject({ gate: "G6", status: "pass", score: 100 });
+});
+
+test.each([
+  { label: "non-spec branch", branch: "ticket/sample-01", decision: "gate1.md#2", expected: "spec-kind branch" },
+  {
+    label: "missing decision citation",
+    branch: "spec/refresh-eng",
+    decision: undefined,
+    expected: "decision citation",
+  },
+])("ratchet refresh on changed qualityInputsHash refuses $label", async ({ branch, decision, expected }) => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  const src = "defmodule A do end\n";
+  const baseText = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:eng-a": makeProfile({
+        profile: "product",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: src,
+        killed: 4,
+        survived: 1,
+      }),
+    },
+  });
+  const refreshedProf = {
+    ...makeProfile({ profile: "product", engine: "eng-a", file: "lib/a.ex", content: src, killed: 1, survived: 0 }),
+    qualityInputsHash: "b".repeat(64),
+  };
+  const candText = JSON.stringify({
+    version: 1,
+    ...(decision ? { decision } : {}),
+    profiles: { "product:eng-a": refreshedProf },
+  });
+  const res = await executeMutationEngineSeam(
+    makeCtx(dir, {
+      lane: "normal",
+      branch,
+      readGitBlob: async (sha: string, path: string) => {
+        if (path === "lib/a.ex") return src;
+        if (path === "superman.ratchet.json") return sha === SHA_BASE ? baseText : candText;
+        return undefined;
+      },
+    }),
+  );
+  expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(res.result.reason).toContain(expected);
+});
+
+test("candidate ratchet tightening in PR normal lane switches to whole-scope and verifies tightened floor", async () => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  const srcA = "defmodule A do end\n";
+  const srcB = "defmodule B do end\n";
+  writeText(dir, "lib/b.ex", srcB);
+  const baseText = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:eng-a": makeProfile({
+        profile: "product",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: srcA,
+        killed: 4,
+        survived: 1,
+      }),
+    },
+  });
+  const tightenedText = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:eng-a": makeProfile({
+        profile: "product",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: srcA,
+        killed: 9,
+        survived: 1,
+      }),
+    },
+  });
+  const observedRunModes: string[] = [];
+  const adapter = makeAdapter({
+    onCount: ({ run }) => {
+      observedRunModes.push(run.mode);
+      return { ok: true, mode: "measured", expectedCount: 1, testableCount: 1, equivalentCount: 0, budgetCount: 1 };
+    },
+  });
+  const res = await executeMutationEngineSeam(
+    makeCtx(dir, {
+      lane: "normal",
+      baseFiles: ["mix.exs", "lib/a.ex", "lib/b.ex"],
+      candidateFiles: ["mix.exs", "lib/a.ex", "lib/b.ex"],
+      changedFiles: ["lib/a.ex"],
+      adapters: [adapter],
+      readGitBlob: async (sha: string, path: string) => {
+        if (path === "lib/a.ex") return srcA;
+        if (path === "superman.ratchet.json") return sha === SHA_BASE ? baseText : tightenedText;
+        return undefined;
+      },
+    }),
+  );
+  expect(observedRunModes).toEqual(["whole-scope"]);
+  expect(res.result).toMatchObject({ gate: "G6", status: "pass", score: 100 });
+});
+
+test("stageQuality base ratchet read-back rejects tampered engine-scoped product profile", async () => {
+  const { root, baseSha, headSha } = makeStageQualityFixture({
+    engines: [
+      {
+        language: "elixir",
+        tool: "eng-a",
+        scope: ["lib/**/*.ex"],
+        options: [],
+        normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
+      },
+    ],
+  });
+  const badBaseRatchet = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:eng-a": makeProfile({
+        profile: "product",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: "defmodule Tampered do end\n",
+        killed: 1,
+        survived: 0,
+      }),
+    },
+  });
+  writeText(root, "superman.ratchet.json", badBaseRatchet);
+  git(root, "add", "superman.ratchet.json");
+  git(root, "commit", "-qm", "tampered ratchet");
+  const tamperedSha = git(root, "rev-parse", "HEAD");
+  const loaded = loadConfig(root);
+  const res = await evaluateFullStageQuality({
+    root,
+    stage: "ci",
+    gate: "G6",
+    baseSha: tamperedSha,
+    evaluatedSha: headSha,
+    branch: "ticket/sample-01",
+    leg: "linux-arm64",
+    config: loaded.config,
+    mutationAdapters: [makeAdapter({ name: "eng-a", language: "elixir" })],
+    host: nodeHost(),
+    env: {},
+    now: () => new Date("2026-12-16T00:00:00Z"),
+  } as unknown as Parameters<typeof evaluateFullStageQuality>[0]);
+  expect(res.code).toBe(1);
+  expect(res.results[0]?.reason).toContain("invalid base superman.ratchet.json product:eng-a profile");
+  expect(baseSha).not.toBe(tamperedSha);
+});
+
+test.each([
+  { label: "zero expectedCount", expectedCount: 0, equivalentCount: 0, expectedReason: "expectedCount >= 1" },
+  { label: "fractional expectedCount", expectedCount: 1.5, equivalentCount: 1.5, expectedReason: "expectedCount >= 1" },
+  {
+    label: "mismatched equivalentCount",
+    expectedCount: 2,
+    equivalentCount: 1,
+    expectedReason: "does not match expectedCount",
+  },
+])("only-equivalents report validation rejects $label", async ({ expectedCount, equivalentCount, expectedReason }) => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  const adapter = makeAdapter({
+    onCount: ({ outputPath }) => {
+      writeFileSync(
+        outputPath,
+        JSON.stringify({ partial: false, controlPassed: true, mutants: [makeMutant("m1", "lib/a.ex", "equiv")] }),
+        "utf8",
+      );
+      return {
+        ok: true,
+        mode: "only-equivalents",
+        expectedCount,
+        testableCount: 0,
+        equivalentCount,
+        budgetCount: 0,
+        outputPath,
+      };
+    },
+  });
+  const res = await executeMutationEngineSeam(makeCtx(dir, { adapters: [adapter] }));
+  expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(res.result.reason).toContain(expectedReason);
+});
+
+test.each([
+  { label: "path traversal file", mutant: makeMutant("m1", "../outside.ex", "equiv") },
+  { label: "missing source file", mutant: makeMutant("m1", "lib/missing.ex", "equiv") },
+  { label: "non-positive line", mutant: makeMutant("m1", "lib/a.ex", "equiv", { line: 0 }) },
+  { label: "invalid span", mutant: makeMutant("m1", "lib/a.ex", "equiv", { span: { startLine: 2, endLine: 1 } }) },
+  { label: "empty mutation map", mutant: makeMutant("m1", "lib/a.ex", "equiv", { mutation: {} }) },
+])("only-equivalents report validation rejects mutant with $label", async ({ mutant }) => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  const adapter = makeAdapter({
+    onCount: ({ outputPath }) => {
+      writeFileSync(outputPath, JSON.stringify({ partial: false, controlPassed: true, mutants: [mutant] }), "utf8");
+      return {
+        ok: true,
+        mode: "only-equivalents",
+        expectedCount: 1,
+        testableCount: 0,
+        equivalentCount: 1,
+        budgetCount: 0,
+        outputPath,
+      };
+    },
+  });
+  const res = await executeMutationEngineSeam(makeCtx(dir, { adapters: [adapter] }));
+  expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+});
+
+test("measured report rejects mutant referencing symlink escaping scanRoot", async () => {
+  const dir = makeTempDir();
+  const outside = makeTempDir();
+  setupElixir(dir);
+  writeText(outside, "secret.ex", "defmodule Secret do end\n");
+  symlinkSync(join(outside, "secret.ex"), join(dir, "lib", "escape.ex"));
+  const adapter = makeAdapter({
+    onMeasure: ({ outputPath }) => {
+      writeFileSync(
+        outputPath,
+        JSON.stringify({ partial: false, controlPassed: true, mutants: [makeMutant("m1", "lib/escape.ex", "missed")] }),
+        "utf8",
+      );
+      return { ok: true };
+    },
+  });
+  const res = await executeMutationEngineSeam(makeCtx(dir, { adapters: [adapter] }));
+  expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(res.result.reason).toContain("missing source file");
+});
+
+test("Stryker deferring through mutation engines seam names g6-slow instead of g6-slow (stryker)", async () => {
+  const dir = makeTempDir();
+  writeText(dir, "package.json", JSON.stringify({ devDependencies: { "@stryker-mutator/core": "10.1.1" } }));
+  writeText(dir, "node_modules/@stryker-mutator/core/package.json", JSON.stringify({ version: "10.1.1" }));
+  writeText(dir, "src/a.ts", "export const x = 1;\n");
+  const res = await executeMutationEngineSeam(
+    makeCtx(dir, {
+      stage: "ci",
+      leg: "linux-x64",
+      baseFiles: ["package.json", "src/a.ts"],
+      candidateFiles: ["package.json", "src/a.ts"],
+      changedFiles: ["src/a.ts"],
+      mutationEngines: [{ language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [] }],
+      adapters: [],
+      runStrykerEngine: async () => ({
+        result: { gate: "G6", status: "deferred", kind: "slow-lane-required", reason: "over budget" },
+      }),
+    }),
+  );
+  expect(res.result).toMatchObject({ gate: "G6", status: "deferred", kind: "slow-lane-required" });
+  expect(res.result.reason).toBe("slow lane: g6-slow carries the verdict");
+});
+
+test("Stryker through seam fails when pinned vitest-runner package is missing", async () => {
+  const dir = makeTempDir();
+  writeText(
+    dir,
+    "package.json",
+    JSON.stringify({
+      devDependencies: { "@stryker-mutator/core": "10.1.1", "@stryker-mutator/vitest-runner": "10.1.1" },
+    }),
+  );
+  writeText(dir, "node_modules/@stryker-mutator/core/package.json", JSON.stringify({ version: "10.1.1" }));
+  writeText(dir, "src/a.ts", "export const x = 1;\n");
+  const res = await executeMutationEngineSeam(
+    makeCtx(dir, {
+      stage: "ci",
+      leg: "linux-x64",
+      baseFiles: ["package.json", "src/a.ts"],
+      candidateFiles: ["package.json", "src/a.ts"],
+      changedFiles: ["src/a.ts"],
+      mutationEngines: [{ language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [] }],
+      adapters: [],
+      runStrykerEngine: async () => ({ result: { gate: "G6", status: "pass", score: 100 } }),
+    }),
+  );
+  expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "missing-tool" });
+  expect(res.result.reason).toContain("@stryker-mutator/vitest-runner");
+});
+
+test("slow lane without mutationEngine selects Stryker when Stryker is declared alongside another engine", async () => {
+  const dir = makeTempDir();
+  writeText(dir, "package.json", JSON.stringify({ devDependencies: { "@stryker-mutator/core": "10.1.1" } }));
+  writeText(dir, "node_modules/@stryker-mutator/core/package.json", JSON.stringify({ version: "10.1.1" }));
+  writeText(dir, "mix.exs", "defmodule Demo.MixProject do end\n");
+  writeText(dir, "src/a.ts", "export const x = 1;\n");
+  writeText(dir, "lib/a.ex", "defmodule A do end\n");
+  let strykerRan = false;
+  const res = await executeMutationEngineSeam(
+    makeCtx(dir, {
+      lane: "slow",
+      leg: "linux-x64",
+      baseFiles: ["package.json", "mix.exs", "src/a.ts", "lib/a.ex"],
+      candidateFiles: ["package.json", "mix.exs", "src/a.ts", "lib/a.ex"],
+      changedFiles: ["src/a.ts", "lib/a.ex"],
+      mutationEngines: [
+        { language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [] },
+        {
+          language: "elixir",
+          tool: "eng-a",
+          scope: ["lib/**/*.ex"],
+          options: [],
+          normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
+        },
+      ],
+      adapters: [makeAdapter({})],
+      runStrykerEngine: async () => {
+        strykerRan = true;
+        return { result: { gate: "G6", status: "pass", score: 100 } };
+      },
+    }),
+  );
+  expect(strykerRan).toBe(true);
+  expect(res.result).toMatchObject({ gate: "G6", status: "pass", engine: "stryker" });
+});
+
+test("slow lane without mutationEngine selects sole non-Stryker engine unambiguously", async () => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  const res = await executeMutationEngineSeam(makeCtx(dir, { lane: "slow" }));
+  expect(res.result).toMatchObject({ gate: "G6", status: "n/a", engine: "eng-a" });
+});
+
+test("clock moving backwards clamps elapsed lane time to zero without inflating timeoutMs", async () => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  let nowMs = 50_000;
+  let observedTimeout = 0;
+  const adapter = makeAdapter({
+    onControl: () => {
+      nowMs = 40_000;
+      return { ok: true };
+    },
+    onMeasure: ({ outputPath, timeoutMs }) => {
+      observedTimeout = timeoutMs;
+      writeFileSync(
+        outputPath,
+        JSON.stringify({ partial: false, controlPassed: true, mutants: [makeMutant("m1", "lib/a.ex", "caught")] }),
+        "utf8",
+      );
+      return { ok: true };
+    },
+  });
+  const res = await executeMutationEngineSeam(makeCtx(dir, { adapters: [adapter], now: () => new Date(nowMs) }));
+  expect(res.result).toMatchObject({ gate: "G6", status: "pass" });
+  expect(Object.hasOwn(res.result, "delegatedTo")).toBe(false);
+  expect(observedTimeout).toBe(30_000);
+});
+
+test("readDiskBytes refuses unsafe relative paths with traversal", () => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  expect(readDiskBytes(dir, "../escape.ex")).toBeUndefined();
+});
+
+test("readDiskBytes refuses non-canonical parent-segment path resolving inside scanRoot", () => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  expect(readDiskBytes(dir, "lib/../lib/a.ex")).toBeUndefined();
+});
+
+test("readDiskBytes refuses file symlink even when target lies inside scanRoot", () => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  symlinkSync(join(dir, "lib", "a.ex"), join(dir, "lib", "link.ex"));
+  expect(readDiskBytes(dir, "lib/link.ex")).toBeUndefined();
+});
+
+test("readDiskBytes refuses regular file accessed through symlinked parent directory escaping scanRoot", () => {
+  const dir = makeTempDir();
+  const outside = makeTempDir();
+  setupElixir(dir);
+  writeText(outside, "secret.ex", "defmodule Secret do end\n");
+  symlinkSync(outside, join(dir, "lib", "ext"));
+  expect(readDiskBytes(dir, "lib/ext/secret.ex")).toBeUndefined();
+});
+
+test("ratchet pre-run check validates profile disposition assumption files from git blobs", async () => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  const src = "defmodule A do end\n";
+  const baseProf = {
+    ...makeProfile({ profile: "product", engine: "eng-a", file: "lib/a.ex", content: src, killed: 1, survived: 1 }),
+    dispositions: [
+      {
+        file: "lib/a.ex",
+        identity: "id-1",
+        kind: "equivalent" as const,
+        status: "Survived" as const,
+        approved: "2026-12-16",
+        behaviour: "id",
+        domain: "int",
+        argument: "equiv",
+        evidence: "proof",
+        assumptions: [{ path: "lib/dep.ex", sha256: createHash("sha256").update("expected").digest("hex") }],
+      },
+    ],
+  };
+  const doc = JSON.stringify({ version: 1, decision: "gate1.md#1", profiles: { "product:eng-a": baseProf } });
+  const res = await executeMutationEngineSeam(
+    makeCtx(dir, {
+      lane: "corpus",
+      readGitBlob: async (_sha: string, path: string) => {
+        if (path === "superman.ratchet.json") return doc;
+        if (path === "lib/a.ex") return src;
+        if (path === "lib/dep.ex") return "stale-dep";
+        return undefined;
+      },
+    }),
+  );
+  expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(res.result.reason).toContain("stale disposition");
+});
+
+test("ratchet pre-run check passes when profile disposition assumption file matches git blob", async () => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  const src = "defmodule A do end\n";
+  const baseProf = {
+    ...makeProfile({ profile: "product", engine: "eng-a", file: "lib/a.ex", content: src, killed: 1, survived: 1 }),
+    dispositions: [
+      {
+        file: "lib/a.ex",
+        identity: "id-1",
+        kind: "equivalent" as const,
+        status: "Survived" as const,
+        approved: "2026-12-16",
+        behaviour: "id",
+        domain: "int",
+        argument: "equiv",
+        evidence: "proof",
+        assumptions: [{ path: "lib/dep.ex", sha256: createHash("sha256").update("expected").digest("hex") }],
+      },
+    ],
+  };
+  const doc = JSON.stringify({ version: 1, decision: "gate1.md#1", profiles: { "product:eng-a": baseProf } });
+  const res = await executeMutationEngineSeam(
+    makeCtx(dir, {
+      lane: "corpus",
+      readGitBlob: async (_sha: string, path: string) => {
+        if (path === "superman.ratchet.json") return doc;
+        if (path === "lib/a.ex") return src;
+        if (path === "lib/dep.ex") return "expected";
+        return undefined;
+      },
+    }),
+  );
+  expect(res.result).toMatchObject({ gate: "G6", status: "pass" });
+});
+
+test("ratchet pre-run read-back reads base profile blobs from baseSha and candidate blobs from evaluatedSha", async () => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  const baseSrc = "defmodule A do def v, do: 1 end\n";
+  const candSrc = "defmodule A do def v, do: 2 end\n";
+  writeText(dir, "lib/a.ex", candSrc);
+  const baseDoc = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:eng-a": makeProfile({
+        profile: "product",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: baseSrc,
+        killed: 1,
+        survived: 0,
+      }),
+    },
+  });
+  const candDoc = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:eng-a": makeProfile({
+        profile: "product",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: candSrc,
+        killed: 1,
+        survived: 0,
+      }),
+    },
+  });
+  const res = await executeMutationEngineSeam(
+    makeCtx(dir, {
+      lane: "corpus",
+      readGitBlob: async (sha: string, path: string) => {
+        if (path === "superman.ratchet.json") return sha === SHA_BASE ? baseDoc : candDoc;
+        if (path === "lib/a.ex") return sha === SHA_BASE ? baseSrc : candSrc;
+        return undefined;
+      },
+    }),
+  );
+  expect(res.result).toMatchObject({ gate: "G6", status: "pass" });
+});
+
+test("ratchet base profile read-back refuses missing git blob without falling back to disk", async () => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  const src = "defmodule A do end\n";
+  const doc = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:eng-a": makeProfile({
+        profile: "product",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: src,
+        killed: 1,
+        survived: 0,
+      }),
+    },
+  });
+  const res = await executeMutationEngineSeam(
+    makeCtx(dir, {
+      lane: "corpus",
+      readGitBlob: async (_sha: string, path: string) => (path === "superman.ratchet.json" ? doc : undefined),
+    }),
+  );
+  expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(res.result.reason).toContain("invalid base profile");
+});
+
+test("ratchet candidate profile read-back refuses untracked disk file omitted from candidateFiles", async () => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  const src = "defmodule A do end\n";
+  writeText(dir, "lib/untracked.ex", src);
+  const doc = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:eng-a": makeProfile({
+        profile: "product",
+        engine: "eng-a",
+        file: "lib/untracked.ex",
+        content: src,
+        killed: 1,
+        survived: 0,
+      }),
+    },
+  });
+  const res = await executeMutationEngineSeam(
+    makeCtx(dir, {
+      lane: "corpus",
+      branch: "spec/init-untracked",
+      readGitBlob: async (sha: string, path: string) =>
+        sha === SHA_EVAL && path === "superman.ratchet.json" ? doc : undefined,
+    }),
+  );
+  expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(res.result.reason).toContain("invalid candidate profile");
+});
+
+test("ratchet profile initialization in PR normal lane forces whole-scope selection", async () => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  const src = "defmodule A do end\n";
+  writeText(dir, "lib/b.ex", "defmodule B do end\n");
+  const candDoc = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:eng-a": makeProfile({
+        profile: "product",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: src,
+        killed: 1,
+        survived: 0,
+      }),
+    },
+  });
+  const observedModes: string[] = [];
+  const adapter = makeAdapter({
+    onCount: ({ run }) => {
+      observedModes.push(run.mode);
+      return { ok: true, mode: "measured", expectedCount: 1, testableCount: 1, equivalentCount: 0, budgetCount: 1 };
+    },
+  });
+  const res = await executeMutationEngineSeam(
+    makeCtx(dir, {
+      lane: "normal",
+      branch: "spec/init-normal",
+      baseFiles: ["mix.exs", "lib/a.ex", "lib/b.ex"],
+      candidateFiles: ["mix.exs", "lib/a.ex", "lib/b.ex"],
+      changedFiles: ["lib/a.ex"],
+      adapters: [adapter],
+      readGitBlob: async (sha: string, path: string) =>
+        sha === SHA_EVAL && path === "superman.ratchet.json" ? candDoc : undefined,
+    }),
+  );
+  expect(observedModes).toEqual(["whole-scope"]);
+  expect(res.result).toMatchObject({ gate: "G6", status: "pass" });
+});
+
+test("ratchet refresh lowering baseline on changed qualityInputsHash forces whole-scope and passes when measured matches", async () => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  const src = "defmodule A do end\n";
+  const srcSha = createHash("sha256").update(src).digest("hex");
+  writeText(dir, "lib/b.ex", "defmodule B do end\n");
+  const baseDoc = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:eng-a": makeProfile({
+        profile: "product",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: src,
+        killed: 4,
+        survived: 1,
+      }),
+    },
+  });
+  const candDoc = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#2",
+    profiles: {
+      "product:eng-a": {
+        ...makeProfile({
+          profile: "product",
+          engine: "eng-a",
+          file: "lib/a.ex",
+          content: src,
+          killed: 1,
+          survived: 1,
+        }),
+        qualityInputsHash: "b".repeat(64),
+      },
+    },
+  });
+  const observedModes: string[] = [];
+  const adapter = makeAdapter({
+    onCount: ({ run }) => {
+      observedModes.push(run.mode);
+      return { ok: true, mode: "measured", expectedCount: 2, testableCount: 2, equivalentCount: 0, budgetCount: 2 };
+    },
+    onMeasure: ({ outputPath }) => {
+      writeFileSync(
+        outputPath,
+        JSON.stringify({
+          partial: false,
+          controlPassed: true,
+          mutants: [makeMutant("m1", "lib/a.ex", "caught"), makeMutant("eq1", "lib/a.ex", "equiv")],
+        }),
+        "utf8",
+      );
+      return { ok: true };
+    },
+  });
+  const res = await executeMutationEngineSeam(
+    makeCtx(dir, {
+      lane: "normal",
+      branch: "spec/refresh-lower",
+      baseFiles: ["mix.exs", "lib/a.ex", "lib/b.ex"],
+      candidateFiles: ["mix.exs", "lib/a.ex", "lib/b.ex"],
+      changedFiles: ["lib/a.ex"],
+      adapters: [adapter],
+      dispositions: [
+        {
+          engine: "eng-a",
+          version: "1.0.0",
+          file: "lib/a.ex",
+          fileSha256: srcSha,
+          line: 1,
+          span: { startLine: 1, endLine: 1 },
+          mutation: { op: "eq1" },
+          kind: "equivalent",
+          approved: "2026-12-16",
+          behaviour: "id",
+          domain: "int",
+          argument: "equiv",
+          evidence: "proof",
+          assumptions: [],
+        },
+      ],
+      readGitBlob: async (sha: string, path: string) => {
+        if (path === "lib/a.ex") return src;
+        if (path === "superman.ratchet.json") return sha === SHA_BASE ? baseDoc : candDoc;
+        return undefined;
+      },
+    }),
+  );
+  expect(observedModes).toEqual(["whole-scope"]);
+  expect(res.result).toMatchObject({ gate: "G6", status: "pass", score: 50 });
+});
+
+test("ratchet refresh fails when measured score drifts from refreshed candidate mutationScore", async () => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  const src = "defmodule A do end\n";
+  const baseDoc = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:eng-a": makeProfile({
+        profile: "product",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: src,
+        killed: 4,
+        survived: 1,
+      }),
+    },
+  });
+  const candDoc = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#2",
+    profiles: {
+      "product:eng-a": {
+        ...makeProfile({
+          profile: "product",
+          engine: "eng-a",
+          file: "lib/a.ex",
+          content: src,
+          killed: 1,
+          survived: 1,
+        }),
+        qualityInputsHash: "b".repeat(64),
+      },
+    },
+  });
+  const res = await executeMutationEngineSeam(
+    makeCtx(dir, {
+      lane: "corpus",
+      branch: "spec/refresh-drift",
+      readGitBlob: async (sha: string, path: string) => {
+        if (path === "lib/a.ex") return src;
+        if (path === "superman.ratchet.json") return sha === SHA_BASE ? baseDoc : candDoc;
+        return undefined;
+      },
+    }),
+  );
+  expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(res.result.reason).toContain("does not match measured");
+});
+
+test("broad lane tightening preserves broad lane argument passed to adapter planRuns", async () => {
+  const dir = makeTempDir();
+  setupElixir(dir);
+  const src = "defmodule A do end\n";
+  const baseDoc = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "broad:eng-a": makeProfile({
+        profile: "broad",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: src,
+        killed: 4,
+        survived: 1,
+      }),
+    },
+  });
+  const candDoc = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "broad:eng-a": makeProfile({
+        profile: "broad",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: src,
+        killed: 5,
+        survived: 0,
+      }),
+    },
+  });
+  const seenLanes: string[] = [];
+  const adapter = makeAdapter({
+    planRuns: (sel: { readonly wholeFiles: readonly string[] }, lane: string) => {
+      seenLanes.push(lane);
+      return [{ id: "whole", mode: "whole-scope", files: [...sel.wholeFiles] }];
+    },
+  });
+  const res = await executeMutationEngineSeam(
+    makeCtx(dir, {
+      lane: "broad",
+      adapters: [adapter],
+      readGitBlob: async (sha: string, path: string) => {
+        if (path === "lib/a.ex") return src;
+        if (path === "superman.ratchet.json") return sha === SHA_BASE ? baseDoc : candDoc;
+        return undefined;
+      },
+    }),
+  );
+  expect(seenLanes).toEqual(["broad"]);
+  expect(res.result).toMatchObject({ gate: "G6", status: "pass" });
+});
+
+test("stageQuality base ratchet read-back rejects tampered engine-scoped broad profile", async () => {
+  const { root, headSha } = makeStageQualityFixture({
+    engines: [
+      {
+        language: "elixir",
+        tool: "eng-a",
+        scope: ["lib/**/*.ex"],
+        options: [],
+        normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
+      },
+    ],
+  });
+  const badBroadRatchet = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "broad:eng-a": makeProfile({
+        profile: "broad",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: "defmodule Tampered do end\n",
+        killed: 1,
+        survived: 0,
+      }),
+    },
+  });
+  writeText(root, "superman.ratchet.json", badBroadRatchet);
+  git(root, "add", "superman.ratchet.json");
+  git(root, "commit", "-qm", "tampered broad ratchet");
+  const tamperedSha = git(root, "rev-parse", "HEAD");
+  const loaded = loadConfig(root);
+  const res = await evaluateFullStageQuality({
+    root,
+    stage: "ci",
+    gate: "G6",
+    baseSha: tamperedSha,
+    evaluatedSha: headSha,
+    branch: "ticket/sample-01",
+    leg: "linux-arm64",
+    config: loaded.config,
+    mutationAdapters: [makeAdapter({ name: "eng-a", language: "elixir" })],
+    host: nodeHost(),
+    env: {},
+    now: () => new Date("2026-12-16T00:00:00Z"),
+  } as unknown as Parameters<typeof evaluateFullStageQuality>[0]);
+  expect(res.code).toBe(1);
+  expect(res.results[0]?.reason).toContain("invalid base superman.ratchet.json broad:eng-a profile");
+});
+
+test("stageQuality base ratchet read-back validates engine profiles in sorted key order", async () => {
+  const { root, headSha } = makeStageQualityFixture({
+    engines: [
+      {
+        language: "elixir",
+        tool: "eng-a",
+        scope: ["lib/**/*.ex"],
+        options: [],
+        normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
+      },
+    ],
+  });
+  const multiTampered = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:z-eng": makeProfile({
+        profile: "product",
+        engine: "z-eng",
+        file: "lib/a.ex",
+        content: "tampered-z\n",
+        killed: 1,
+        survived: 0,
+      }),
+      "product:a-eng": makeProfile({
+        profile: "product",
+        engine: "a-eng",
+        file: "lib/a.ex",
+        content: "tampered-a\n",
+        killed: 1,
+        survived: 0,
+      }),
+    },
+  });
+  writeText(root, "superman.ratchet.json", multiTampered);
+  git(root, "add", "superman.ratchet.json");
+  git(root, "commit", "-qm", "unsorted tampered ratchets");
+  const tamperedSha = git(root, "rev-parse", "HEAD");
+  const loaded = loadConfig(root);
+  const res = await evaluateFullStageQuality({
+    root,
+    stage: "ci",
+    gate: "G6",
+    baseSha: tamperedSha,
+    evaluatedSha: headSha,
+    branch: "ticket/sample-01",
+    leg: "linux-arm64",
+    config: loaded.config,
+    mutationAdapters: [makeAdapter({ name: "eng-a", language: "elixir" })],
+    host: nodeHost(),
+    env: {},
+    now: () => new Date("2026-12-16T00:00:00Z"),
+  } as unknown as Parameters<typeof evaluateFullStageQuality>[0]);
+  expect(res.code).toBe(1);
+  expect(res.results[0]?.reason).toContain("invalid base superman.ratchet.json product:a-eng profile");
+});
+
+test("stageQuality base ratchet read-back skips bounded profiles while validating engine profiles", async () => {
+  const { root } = makeStageQualityFixture({
+    engines: [
+      {
+        language: "elixir",
+        tool: "eng-a",
+        scope: ["lib/**/*.ex"],
+        options: [],
+        normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
+      },
+    ],
+    lockContent: JSON.stringify({
+      version: 1,
+      pocock: { repo: "mattpocock/skills", sha: "0".repeat(40), files: {} },
+      overlay: { repo: "r3dlex/superman", version: "0.1.0", files: {} },
+      tools: { "eng-a": "1.0.0" },
+    }),
+  });
+  const srcA = readFileSync(join(root, "lib/a.ex"), "utf8");
+  const ratchetWithBounded = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      bounded: {
+        ...makeProfile({
+          profile: "product",
+          engine: "stryker",
+          file: "src/nonexistent.ts",
+          content: "ghost\n",
+          killed: 1,
+          survived: 0,
+        }),
+        profile: "bounded",
+        lane: "bounded",
+      },
+      "product:eng-a": makeProfile({
+        profile: "product",
+        engine: "eng-a",
+        file: "lib/a.ex",
+        content: srcA,
+        killed: 1,
+        survived: 0,
+      }),
+    },
+  });
+  writeText(root, "superman.ratchet.json", ratchetWithBounded);
+  git(root, "add", "superman.ratchet.json");
+  git(root, "commit", "-qm", "bounded + valid engine profile");
+  const commitSha = git(root, "rev-parse", "HEAD");
+  const loaded = loadConfig(root);
+  const res = await evaluateFullStageQuality({
+    root,
+    stage: "ci",
+    gate: "G6",
+    baseSha: commitSha,
+    evaluatedSha: commitSha,
+    branch: "ticket/sample-01",
+    leg: "linux-arm64",
+    config: loaded.config,
+    mutationAdapters: [makeAdapter({ name: "eng-a", language: "elixir" })],
+    host: nodeHost(),
+    env: {},
+    now: () => new Date("2026-12-16T00:00:00Z"),
+  } as unknown as Parameters<typeof evaluateFullStageQuality>[0]);
+  expect(res.code).toBe(0);
 });
