@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { createElixirProvider } from "../affected/elixir.ts";
@@ -23,7 +23,6 @@ import {
   type EvaluatedEngineOutcomes,
   evaluateEngineOutcomes,
   isEngineDeclaration,
-  isSafeRelativePath,
   MUTATION_LANGUAGES,
   type MutationEngineAdapter,
   type MutationEngineConfigEntry,
@@ -35,12 +34,16 @@ import {
   type MutationNormalLane,
   normalizePlatformLeg,
   planEngineSelection,
+  readDiskBytes,
   resolveEngineLegDelegation,
   resolveStageEngineLeg,
   validateEngineMutantEntry,
   validateEngineOptions,
   validateMutationEnginesConfig,
 } from "./mutationEngine.ts";
+
+export { readDiskBytes };
+
 import { evaluateGateStatus, type GateStatusDeclaration } from "./qualityPolicy.ts";
 import {
   type LegacyQualityRecord,
@@ -90,6 +93,7 @@ export type MutationEngineSeamContext = {
   gateDeclarations: readonly GateStatusDeclaration[];
   dispositions: readonly EngineReviewedDisposition[];
   readGitBlob: (sha: string, path: string) => Promise<string | undefined>;
+  materializeBaseSnapshot?: (files: readonly string[], baseShaOverride: string) => Promise<string | undefined>;
   host?: ExecHost;
   env: Record<string, string | undefined>;
   now: () => Date;
@@ -485,27 +489,20 @@ function defaultEngineRuns(selection: EngineSelectionPlan, lane: MutationEngineL
       : [];
   }
   const runs: EngineRunSpec[] = [];
-  if (selection.changedLineFiles.length > 0) {
+  if (lane === "compare") {
+    if (selection.wholeFiles.length > 0) {
+      runs.push(
+        { id: "base-whole-files", mode: "whole-files", revision: "base", files: selection.wholeFiles },
+        { id: "candidate-whole-files", mode: "whole-files", revision: "candidate", files: selection.wholeFiles },
+      );
+    }
+  } else if (selection.changedLineFiles.length > 0) {
     runs.push({ id: "changed-lines", mode: "changed-lines", files: selection.changedLineFiles });
   }
   if (selection.measuredNewFiles.length > 0) {
     runs.push({ id: "new-files", mode: "new-files", files: selection.measuredNewFiles });
   }
   return runs;
-}
-
-export function readDiskBytes(scanRoot: string, relPath: string): Buffer | undefined {
-  if (!isSafeRelativePath(relPath)) return undefined;
-  let bytes: Buffer | undefined;
-  try {
-    const rootReal = realpathSync(scanRoot);
-    const target = join(rootReal, relPath);
-    if (lstatSync(target).isFile()) {
-      const resolved = realpathSync(target);
-      if (resolved.startsWith(`${rootReal}${sep}`)) bytes = readFileSync(resolved);
-    }
-  } catch {}
-  return bytes;
 }
 
 function laneTimeoutMs(lane: MutationEngineLane, normalLane: MutationNormalLane | undefined): number {
@@ -709,6 +706,63 @@ type CollectedOnlyEquivalentRun = {
   countRes: Extract<EnginePreRunCountResult, { ok: true; mode: "only-equivalents" }>;
 };
 
+function adapterReportPath(adapter: MutationEngineAdapter, dir: string): string {
+  return join(dir, adapter.reportRelativePath ?? "report.json");
+}
+
+function runRootDir(ctx: MutationEngineSeamContext, run: EngineRunSpec, baseSnap?: string): string {
+  return run.revision === "base" ? (baseSnap as string) : ctx.scanRoot;
+}
+
+async function prepareAndBuildArgv(params: {
+  ctx: MutationEngineSeamContext;
+  adapter: MutationEngineAdapter;
+  mode: "count" | "measure";
+  run: EngineRunSpec;
+  runCwd: string;
+  runDir: string;
+  outputPath: string;
+  selection: EngineSelectionPlan;
+  lane: MutationEngineLane;
+  declaredOptions: readonly string[];
+  timeoutMs: number;
+}): Promise<
+  { ok: true; cwd: string; argv: string[] } | { ok: false; kind: MutationEngineFailureKind; reason: string }
+> {
+  const { ctx, adapter, mode, run, runCwd, runDir, outputPath, selection, lane, declaredOptions, timeoutMs } = params;
+  let execCwd = runCwd;
+  if (adapter.prepareRun) {
+    const prep = await adapter.prepareRun({
+      mode,
+      run,
+      root: ctx.root,
+      cwd: runCwd,
+      runDir,
+      outputPath,
+      selection,
+      lane,
+      baseSha: ctx.baseSha,
+      evaluatedSha: ctx.evaluatedSha,
+      env: ctx.env,
+      host: ctx.host,
+      timeoutMs,
+    });
+    if (!prep.ok) return prep;
+    execCwd = prep.cwd;
+  }
+  const requiredFlags = adapter.buildRequiredFlags({
+    mode,
+    run,
+    outputPath,
+    outputDir: runDir,
+    cwd: execCwd,
+    selection,
+    lane,
+    baseSha: ctx.baseSha,
+  });
+  return { ok: true, cwd: execCwd, argv: [...declaredOptions, ...requiredFlags] };
+}
+
 async function collectPreRunCounts(params: {
   ctx: MutationEngineSeamContext;
   entry: MutationEngineDeclaration;
@@ -720,6 +774,7 @@ async function collectPreRunCounts(params: {
   phaseIndex: number;
   declaredOptions: readonly string[];
   ownedRoot: string;
+  baseSnap?: string;
   laneStartedMs: number;
   timeoutMs: number;
 }): Promise<
@@ -743,6 +798,7 @@ async function collectPreRunCounts(params: {
     phaseIndex,
     declaredOptions,
     ownedRoot,
+    baseSnap,
     laneStartedMs,
     timeoutMs,
   } = params;
@@ -755,22 +811,28 @@ async function collectPreRunCounts(params: {
     if (remainingMs <= 0) return deadlineExceededFailure(entry, deadlineLane);
     const countDir = join(ownedRoot, `${phaseIndex}-${run.id}-count`);
     mkdirSync(countDir);
-    const countOutputPath = join(countDir, "report.json");
-    const requiredFlags = adapter.buildRequiredFlags({
+    const countOutputPath = adapterReportPath(adapter, countDir);
+    const runCwd = runRootDir(ctx, run, baseSnap);
+    const prepared = await prepareAndBuildArgv({
+      ctx,
+      adapter,
       mode: "count",
       run,
+      runCwd,
+      runDir: countDir,
       outputPath: countOutputPath,
       selection,
       lane,
-      baseSha: ctx.baseSha,
+      declaredOptions,
+      timeoutMs: remainingMs,
     });
-    const argv = [...declaredOptions, ...requiredFlags];
+    if (!prepared.ok) return prepared;
     const countRes = await adapter.runPreRunCount({
-      cwd: ctx.scanRoot,
+      cwd: prepared.cwd,
       env: ctx.env,
       host: ctx.host,
       run,
-      argv,
+      argv: prepared.argv,
       outputPath: countOutputPath,
       timeoutMs: remainingMs,
     });
@@ -804,6 +866,11 @@ async function collectPreRunCounts(params: {
   return { ok: true, measuredRuns, onlyEquivalentRuns, totalBudgetCount, emptyReason };
 }
 
+type MeasuredRunOutput = {
+  run: EngineRunSpec;
+  mutants: EngineMutantRecord[];
+};
+
 async function executeMeasuredRuns(params: {
   ctx: MutationEngineSeamContext;
   entry: MutationEngineDeclaration;
@@ -816,11 +883,13 @@ async function executeMeasuredRuns(params: {
   declaredOptions: readonly string[];
   ownedRoot: string;
   ownedRootReal: string;
+  baseSnap?: string;
   sentinelMtimeMs: number;
   laneStartedMs: number;
   timeoutMs: number;
 }): Promise<
-  { ok: true; mutants: EngineMutantRecord[] } | { ok: false; kind: MutationEngineFailureKind; reason: string }
+  | { ok: true; mutants: EngineMutantRecord[]; perRun: MeasuredRunOutput[] }
+  | { ok: false; kind: MutationEngineFailureKind; reason: string }
 > {
   const {
     ctx,
@@ -834,32 +903,40 @@ async function executeMeasuredRuns(params: {
     declaredOptions,
     ownedRoot,
     ownedRootReal,
+    baseSnap,
     sentinelMtimeMs,
     laneStartedMs,
     timeoutMs,
   } = params;
   const mutants: EngineMutantRecord[] = [];
+  const perRun: MeasuredRunOutput[] = [];
   for (const planned of measuredRuns) {
     const remainingMs = remainingLaneMs(ctx, laneStartedMs, timeoutMs);
     if (remainingMs <= 0) return deadlineExceededFailure(entry, deadlineLane);
     const measureDir = join(ownedRoot, `${phaseIndex}-${planned.run.id}-measure`);
     mkdirSync(measureDir);
-    const measureOutputPath = join(measureDir, "report.json");
-    const requiredFlags = adapter.buildRequiredFlags({
+    const measureOutputPath = adapterReportPath(adapter, measureDir);
+    const runCwd = runRootDir(ctx, planned.run, baseSnap);
+    const prepared = await prepareAndBuildArgv({
+      ctx,
+      adapter,
       mode: "measure",
       run: planned.run,
+      runCwd,
+      runDir: measureDir,
       outputPath: measureOutputPath,
       selection,
       lane,
-      baseSha: ctx.baseSha,
+      declaredOptions,
+      timeoutMs: remainingMs,
     });
-    const argv = [...declaredOptions, ...requiredFlags];
+    if (!prepared.ok) return prepared;
     const runRes = await adapter.runMeasured({
-      cwd: ctx.scanRoot,
+      cwd: prepared.cwd,
       env: ctx.env,
       host: ctx.host,
       run: planned.run,
-      argv,
+      argv: prepared.argv,
       outputPath: measureOutputPath,
       timeoutMs: remainingMs,
     });
@@ -869,12 +946,13 @@ async function executeMeasuredRuns(params: {
     if (!fileCheck.ok) return fileCheck;
     const parsed = adapter.parseReport({
       outputPath: measureOutputPath,
-      cwd: ctx.scanRoot,
+      cwd: runCwd,
       run: planned.run,
       mode: "measured",
     });
     if (!parsed.ok) return parsed;
-    if (parsed.stale || (parsed.evaluatedSha !== undefined && parsed.evaluatedSha !== ctx.evaluatedSha)) {
+    const expectedSha = planned.run.revision === "base" ? ctx.baseSha : ctx.evaluatedSha;
+    if (parsed.stale || (parsed.evaluatedSha !== undefined && parsed.evaluatedSha !== expectedSha)) {
       return { ok: false, kind: "stale-report", reason: `G6: stale mutation report for ${adapter.name}` };
     }
     if (!parsed.controlPassed) {
@@ -891,8 +969,9 @@ async function executeMeasuredRuns(params: {
       };
     }
     mutants.push(...parsed.mutants);
+    perRun.push({ run: planned.run, mutants: parsed.mutants });
   }
-  return { ok: true, mutants };
+  return { ok: true, mutants, perRun };
 }
 
 function evaluatePhaseOutcomes(params: {
@@ -902,8 +981,10 @@ function evaluatePhaseOutcomes(params: {
   lane: MutationEngineLane;
   version: string;
   mutants: readonly EngineMutantRecord[];
+  scanRoot?: string;
 }): EvaluatedEngineOutcomes {
   const { ctx, entry, adapter, lane, version, mutants } = params;
+  const root = params.scanRoot ?? ctx.scanRoot;
   return evaluateEngineOutcomes({
     engine: entry.tool,
     version,
@@ -911,7 +992,101 @@ function evaluatePhaseOutcomes(params: {
     outcomeTable: adapter.outcomeTable,
     mutants,
     dispositions: ctx.dispositions,
-    readFileBytes: (rel) => readDiskBytes(ctx.scanRoot, rel),
+    readFileBytes: (rel) => readDiskBytes(root, rel),
+  });
+}
+
+function evaluateComparePhase(params: {
+  ctx: MutationEngineSeamContext;
+  entry: MutationEngineDeclaration;
+  adapter: MutationEngineAdapter;
+  version: string;
+  currentLeg: string;
+  selection: EngineSelectionPlan;
+  omissions: string[];
+  perRun: readonly MeasuredRunOutput[];
+  baseSnap?: string;
+  ratchetPlan: EngineRatchetPlan;
+}): MutationEngineSubResult {
+  const { ctx, entry, adapter, version, currentLeg, selection, omissions, perRun, baseSnap, ratchetPlan } = params;
+  const meta = phaseMeta(version, currentLeg, selection, omissions);
+  const baseMutants = perRun.filter((r) => r.run.revision === "base").flatMap((r) => r.mutants);
+  const candWholeMutants = perRun
+    .filter((r) => r.run.mode === "whole-files" && r.run.revision !== "base")
+    .flatMap((r) => r.mutants);
+  const newFileMutants = perRun.filter((r) => r.run.mode === "new-files").flatMap((r) => r.mutants);
+  const baseEval = evaluatePhaseOutcomes({
+    ctx,
+    entry,
+    adapter,
+    lane: "compare",
+    version,
+    mutants: baseMutants,
+    scanRoot: baseSnap,
+  });
+  if (!baseEval.ok) return buildEngineFailureSubResult(entry, meta, baseEval.kind, baseEval.reason);
+  if (baseEval.blocking.length > 0) {
+    return blockingMutantsSubResult(entry, meta, baseEval, "base blocking mutant(s)");
+  }
+  const candEval = evaluatePhaseOutcomes({
+    ctx,
+    entry,
+    adapter,
+    lane: "compare",
+    version,
+    mutants: candWholeMutants,
+  });
+  if (!candEval.ok) return buildEngineFailureSubResult(entry, meta, candEval.kind, candEval.reason);
+  if (candEval.blocking.length > 0) {
+    return blockingMutantsSubResult(entry, meta, candEval, "blocking mutant(s)");
+  }
+  if (!baseEval.emptySelection) {
+    if (candEval.emptySelection) {
+      return buildEngineFailureSubResult(
+        entry,
+        meta,
+        "policy-refusal",
+        `G6: ${entry.tool} candidate produced zero denominator mutants against non-empty base`,
+      );
+    }
+    if (candEval.counts.killed * baseEval.denominator < baseEval.counts.killed * candEval.denominator) {
+      return buildEngineFailureSubResult(
+        entry,
+        meta,
+        "policy-refusal",
+        `G6: ${entry.tool} regressed against base (${(candEval.score as number).toFixed(2)}% < ${(baseEval.score as number).toFixed(2)}%)`,
+        {
+          score: candEval.score,
+          denominator: candEval.denominator,
+          killed: candEval.counts.killed,
+          rawCounts: candEval.rawCounts,
+        },
+      );
+    }
+  }
+  const newEval = evaluatePhaseOutcomes({
+    ctx,
+    entry,
+    adapter,
+    lane: "normal",
+    version,
+    mutants: newFileMutants,
+  });
+  if (!newEval.ok) return buildEngineFailureSubResult(entry, meta, newEval.kind, newEval.reason);
+  if (newEval.blocking.length > 0) {
+    return blockingMutantsSubResult(entry, meta, newEval, "new-file blocking mutant(s)");
+  }
+  return evaluateCollectedMutants({
+    ctx,
+    entry,
+    adapter,
+    lane: "compare",
+    version,
+    currentLeg,
+    selection,
+    omissions,
+    mutants: [...candWholeMutants, ...newFileMutants],
+    ratchetPlan,
   });
 }
 
@@ -1132,6 +1307,18 @@ async function runAdapterEngine(params: {
   phases.push(primaryPhase);
   const timeoutMs = laneTimeoutMs(deadlineLane, entry.normalLane);
   const laneStartedMs = ctx.now().getTime();
+  let baseSnap: string | undefined;
+  if (effectiveLane === "compare" && primaryPhase.selection.wholeFiles.length > 0) {
+    baseSnap = await ctx.materializeBaseSnapshot?.(primaryPhase.selection.wholeFiles, ctx.baseSha);
+    if (!baseSnap) {
+      return buildEngineFailureSubResult(
+        entry,
+        primaryMeta,
+        "incomplete-report",
+        `G6: failed to materialize base snapshot for ${entry.tool} comparison`,
+      );
+    }
+  }
   const ownedRoot = mkdtempSync(join(tmpdir(), "superman-g6-"));
   try {
     const ownedRootReal = realpathSync(ownedRoot);
@@ -1143,9 +1330,24 @@ async function runAdapterEngine(params: {
       env: ctx.env,
       host: ctx.host,
       timeoutMs,
+      scope: entry.scope,
+      candidateFiles: ctx.candidateFiles,
     });
     if (!controlRes.ok) {
       return buildEngineFailureSubResult(entry, primaryMeta, controlRes.kind, controlRes.reason);
+    }
+    if (baseSnap !== undefined) {
+      const baseControl = await adapter.runControl({
+        cwd: baseSnap,
+        env: ctx.env,
+        host: ctx.host,
+        timeoutMs,
+        scope: entry.scope,
+        candidateFiles: ctx.baseFiles,
+      });
+      if (!baseControl.ok) {
+        return buildEngineFailureSubResult(entry, primaryMeta, baseControl.kind, baseControl.reason);
+      }
     }
     const phasePreRuns: PhasePreRun[] = [];
     let totalBudgetCount = 0;
@@ -1163,6 +1365,7 @@ async function runAdapterEngine(params: {
         phaseIndex,
         declaredOptions,
         ownedRoot,
+        baseSnap,
         laneStartedMs,
         timeoutMs,
       });
@@ -1245,6 +1448,7 @@ async function runAdapterEngine(params: {
         declaredOptions,
         ownedRoot,
         ownedRootReal,
+        baseSnap,
         sentinelMtimeMs,
         laneStartedMs,
         timeoutMs,
@@ -1290,6 +1494,20 @@ async function runAdapterEngine(params: {
     const measured = await runMeasuredPhase(finalItem, finalIndex);
     if (!measured.ok) {
       return buildEngineFailureSubResult(entry, finalItem.meta, measured.kind, measured.reason);
+    }
+    if (finalItem.phase.lane === "compare") {
+      return evaluateComparePhase({
+        ctx,
+        entry,
+        adapter,
+        version,
+        currentLeg,
+        selection: finalItem.phase.selection,
+        omissions,
+        perRun: measured.perRun,
+        baseSnap,
+        ratchetPlan,
+      });
     }
     return evaluateCollectedMutants({
       ctx,

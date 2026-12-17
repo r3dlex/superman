@@ -433,3 +433,14 @@ test("doctor fails with exit 1 when installed Stryker differs from legacy lockfi
   expect(res.code).toBe(1);
   expect(res.stderr).toContain("stryker 10.0.0 does not match the superman.lock.json pin 10.1.1");
 });
+
+test("doctor reports Stryker core version mismatch before checking vitest-runner pin", async () => {
+  const { root, denoBin, env, http } = makeDoctorRepo({
+    strykerPkgPin: "10.1.1",
+    strykerInstalled: "10.0.0",
+    strykerRunnerPkgPin: "10.1.1",
+  });
+  const res = await runDoctor({ cwd: root, host: makeDoctorHost(denoBin), env, http, now: () => 1_700_000_000_000 });
+  expect(res.code).toBe(1);
+  expect(res.stderr).toContain("stryker 10.0.0 does not match the package.json pin 10.1.1");
+});

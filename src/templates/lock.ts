@@ -5,7 +5,7 @@ import { DENO_VERSION } from "./runtime.ts";
  * The initial reviewed lock. It records the exact pins the bootstrap already
  * uses; it contains no per-file skill hashes until `skills sync` runs.
  */
-export function lockTemplate(options?: { codegraph?: boolean }): string {
+export function lockTemplate(options?: { codegraph?: boolean; cargoMutantsVersion?: string }): string {
   const tools: Record<string, string> = {
     deno: DENO_VERSION,
     archgate: "0.63.0",
@@ -14,6 +14,7 @@ export function lockTemplate(options?: { codegraph?: boolean }): string {
     trivy: "0.77.0",
     lefthook: "2.3.2",
     ...(options?.codegraph ? { codegraph: CODEGRAPH_PIN.version } : {}),
+    ...(options?.cargoMutantsVersion ? { "cargo-mutants": options.cargoMutantsVersion } : {}),
     node: "26",
     pnpm: "12.29.0",
   };

@@ -1,0 +1,187 @@
+{
+  "outcomes": [
+    {
+      "scenario": "Baseline",
+      "summary": "Success",
+      "log_path": "log/baseline.log",
+      "diff_path": null,
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.429640208,
+          "process_status": "Success",
+          "argv": ["/opt/homebrew/bin/cargo", "test", "--no-run", "--verbose", "--package=three-mutant@0.1.0"]
+        },
+        {
+          "phase": "Test",
+          "duration": 0.341819125,
+          "process_status": "Success",
+          "argv": ["/opt/homebrew/bin/cargo", "test", "--verbose", "--package=three-mutant@0.1.0"]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/lib.rs:4:5: replace caught_clear with ()",
+          "package": "three-mutant",
+          "file": "src/lib.rs",
+          "function": {
+            "function_name": "caught_clear",
+            "return_type": "",
+            "span": {
+              "start": {
+                "line": 3,
+                "column": 1
+              },
+              "end": {
+                "line": 5,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 4,
+              "column": 5
+            },
+            "end": {
+              "line": 4,
+              "column": 15
+            }
+          },
+          "replacement": "()",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__lib.rs_line_4_col_5.log",
+      "diff_path": "diff/src__lib.rs_line_4_col_5.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.171967708,
+          "process_status": "Success",
+          "argv": ["/opt/homebrew/bin/cargo", "test", "--no-run", "--verbose", "--package=three-mutant@0.1.0"]
+        },
+        {
+          "phase": "Test",
+          "duration": 0.227558375,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": ["/opt/homebrew/bin/cargo", "test", "--verbose", "--package=three-mutant@0.1.0"]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/lib.rs:8:5: replace missed_mark with ()",
+          "package": "three-mutant",
+          "file": "src/lib.rs",
+          "function": {
+            "function_name": "missed_mark",
+            "return_type": "",
+            "span": {
+              "start": {
+                "line": 7,
+                "column": 1
+              },
+              "end": {
+                "line": 9,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 8,
+              "column": 5
+            },
+            "end": {
+              "line": 8,
+              "column": 15
+            }
+          },
+          "replacement": "()",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "MissedMutant",
+      "log_path": "log/src__lib.rs_line_8_col_5.log",
+      "diff_path": "diff/src__lib.rs_line_8_col_5.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.167511,
+          "process_status": "Success",
+          "argv": ["/opt/homebrew/bin/cargo", "test", "--no-run", "--verbose", "--package=three-mutant@0.1.0"]
+        },
+        {
+          "phase": "Test",
+          "duration": 0.280619583,
+          "process_status": "Success",
+          "argv": ["/opt/homebrew/bin/cargo", "test", "--verbose", "--package=three-mutant@0.1.0"]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/lib.rs:12:5: replace unviable_token -> Token with Default::default()",
+          "package": "three-mutant",
+          "file": "src/lib.rs",
+          "function": {
+            "function_name": "unviable_token",
+            "return_type": "-> Token",
+            "span": {
+              "start": {
+                "line": 11,
+                "column": 1
+              },
+              "end": {
+                "line": 13,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 12,
+              "column": 5
+            },
+            "end": {
+              "line": 12,
+              "column": 16
+            }
+          },
+          "replacement": "Default::default()",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "Unviable",
+      "log_path": "log/src__lib.rs_line_12_col_5.log",
+      "diff_path": "diff/src__lib.rs_line_12_col_5.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.110214,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": ["/opt/homebrew/bin/cargo", "test", "--no-run", "--verbose", "--package=three-mutant@0.1.0"]
+        }
+      ]
+    }
+  ],
+  "total_mutants": 3,
+  "missed": 1,
+  "caught": 1,
+  "timeout": 0,
+  "unviable": 1,
+  "success": 0,
+  "start_time": "2026-12-17T04:53:38.515389Z",
+  "end_time": "2026-12-17T04:53:40.257522Z",
+  "cargo_mutants_version": "27.1.0"
+}

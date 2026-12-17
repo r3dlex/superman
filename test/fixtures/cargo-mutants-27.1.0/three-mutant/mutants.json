@@ -1,0 +1,98 @@
+[
+  {
+    "diff": "--- src/lib.rs\n+++ replace caught_clear with ()\n@@ -1,12 +1,12 @@\n pub struct Token(u8);\n \n pub fn caught_clear(slot: &mut u32) {\n-    *slot = 0;\n+    () /* ~ changed by cargo-mutants ~ */\n }\n \n pub fn missed_mark(slot: &mut u32) {\n     *slot = 1;\n }\n \n pub fn unviable_token(code: u8) -> Token {\n     Token(code)\n",
+    "file": "src/lib.rs",
+    "function": {
+      "function_name": "caught_clear",
+      "return_type": "",
+      "span": {
+        "end": {
+          "column": 2,
+          "line": 5
+        },
+        "start": {
+          "column": 1,
+          "line": 3
+        }
+      }
+    },
+    "genre": "FnValue",
+    "name": "src/lib.rs:4:5: replace caught_clear with ()",
+    "package": "three-mutant",
+    "replacement": "()",
+    "span": {
+      "end": {
+        "column": 15,
+        "line": 4
+      },
+      "start": {
+        "column": 5,
+        "line": 4
+      }
+    }
+  },
+  {
+    "diff": "--- src/lib.rs\n+++ replace missed_mark with ()\n@@ -1,16 +1,16 @@\n pub struct Token(u8);\n \n pub fn caught_clear(slot: &mut u32) {\n     *slot = 0;\n }\n \n pub fn missed_mark(slot: &mut u32) {\n-    *slot = 1;\n+    () /* ~ changed by cargo-mutants ~ */\n }\n \n pub fn unviable_token(code: u8) -> Token {\n     Token(code)\n }\n \n #[cfg(test)]\n mod tests {\n",
+    "file": "src/lib.rs",
+    "function": {
+      "function_name": "missed_mark",
+      "return_type": "",
+      "span": {
+        "end": {
+          "column": 2,
+          "line": 9
+        },
+        "start": {
+          "column": 1,
+          "line": 7
+        }
+      }
+    },
+    "genre": "FnValue",
+    "name": "src/lib.rs:8:5: replace missed_mark with ()",
+    "package": "three-mutant",
+    "replacement": "()",
+    "span": {
+      "end": {
+        "column": 15,
+        "line": 8
+      },
+      "start": {
+        "column": 5,
+        "line": 8
+      }
+    }
+  },
+  {
+    "diff": "--- src/lib.rs\n+++ replace unviable_token -> Token with Default::default()\n@@ -4,17 +4,17 @@\n     *slot = 0;\n }\n \n pub fn missed_mark(slot: &mut u32) {\n     *slot = 1;\n }\n \n pub fn unviable_token(code: u8) -> Token {\n-    Token(code)\n+    Default::default() /* ~ changed by cargo-mutants ~ */\n }\n \n #[cfg(test)]\n mod tests {\n     use super::*;\n \n     #[test]\n     fn tests_caught_clear() {\n",
+    "file": "src/lib.rs",
+    "function": {
+      "function_name": "unviable_token",
+      "return_type": "-> Token",
+      "span": {
+        "end": {
+          "column": 2,
+          "line": 13
+        },
+        "start": {
+          "column": 1,
+          "line": 11
+        }
+      }
+    },
+    "genre": "FnValue",
+    "name": "src/lib.rs:12:5: replace unviable_token -> Token with Default::default()",
+    "package": "three-mutant",
+    "replacement": "Default::default()",
+    "span": {
+      "end": {
+        "column": 16,
+        "line": 12
+      },
+      "start": {
+        "column": 5,
+        "line": 12
+      }
+    }
+  }
+]

@@ -1,0 +1,4 @@
+{
+  "command": ["cargo", "mutants", "--check", "--no-config", "--output", "<fresh-dir>"],
+  "exit_code": 0
+}

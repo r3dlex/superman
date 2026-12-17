@@ -1,0 +1,11 @@
+{
+  "list": {
+    "command": ["cargo", "mutants", "--list", "--json", "--no-config"],
+    "exit_code": 0
+  },
+  "run": {
+    "command": ["cargo", "mutants", "--no-config", "--output", "<fresh-dir>"],
+    "exit_code": 2
+  },
+  "exit_code": 2
+}

@@ -9,7 +9,12 @@ import { inspectRemoteCacheDoctor } from "./cache/remoteDoctor.ts";
 import { inspectCodegraphDoctor } from "./codegraphProbe.ts";
 import { loadConfigOrFail } from "./config.ts";
 import { type ExecHost, exec } from "./exec.ts";
-import { isEngineDeclaration, type MutationEngineConfigEntry } from "./gates/mutationEngine.ts";
+import { CARGO_MUTANTS_ENGINE_NAME, readCargoMutantsInstalledVersion } from "./gates/cargoMutantsEngine.ts";
+import {
+  type EngineVersionResult,
+  isEngineDeclaration,
+  type MutationEngineConfigEntry,
+} from "./gates/mutationEngine.ts";
 import {
   readStrykerInstalledVersion,
   readStrykerPackagePin,
@@ -219,6 +224,24 @@ async function checkPins(
   return { failures, versions };
 }
 
+function matchEngineVersionResult(
+  tool: string,
+  installed: EngineVersionResult,
+  expected: string,
+  pinSource: string,
+): { ok: true; version: string } | { ok: false; failure: PinFailure } {
+  if (!installed.ok) {
+    return { ok: false, failure: { line: installed.reason, tool: installed.kind !== "policy-refusal" } };
+  }
+  if (installed.version !== expected) {
+    return {
+      ok: false,
+      failure: { line: `${tool} ${installed.version} does not match the ${pinSource} pin ${expected}`, tool: false },
+    };
+  }
+  return { ok: true, version: installed.version };
+}
+
 async function checkSingleMutationEnginePin(params: {
   tool: string;
   lock: Lock | undefined;
@@ -232,19 +255,13 @@ async function checkSingleMutationEnginePin(params: {
     const expected = pkgPin ?? lock?.tools.stryker;
     const pinSource = pkgPin !== undefined ? "package.json" : "superman.lock.json";
     if (!expected) return { ok: false, failure: { line: "stryker pin is missing from package.json", tool: false } };
-    const installed = await readStrykerInstalledVersion({ cwd, env, host });
-    if (!installed.ok) {
-      return { ok: false, failure: { line: installed.reason, tool: installed.kind !== "policy-refusal" } };
-    }
-    if (installed.version !== expected) {
-      return {
-        ok: false,
-        failure: {
-          line: `stryker ${installed.version} does not match the ${pinSource} pin ${expected}`,
-          tool: false,
-        },
-      };
-    }
+    const matched = matchEngineVersionResult(
+      tool,
+      await readStrykerInstalledVersion({ cwd, env, host }),
+      expected,
+      pinSource,
+    );
+    if (!matched.ok) return matched;
     const runnerCheck = verifyStrykerRunnerPin(cwd);
     if (!runnerCheck.ok) {
       return {
@@ -252,12 +269,14 @@ async function checkSingleMutationEnginePin(params: {
         failure: { line: runnerCheck.reason, tool: runnerCheck.kind !== "policy-refusal" },
       };
     }
-    return { ok: true, version: installed.version };
+    return matched;
   }
   const expected = lock?.tools[tool];
   if (!expected) return { ok: false, failure: { line: `${tool} pin is missing from superman.lock.json`, tool: false } };
-  const argv = tool === "cargo-mutants" ? ["cargo", "mutants", "--version"] : [tool, "--version"];
-  const probed = await exec(argv, { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
+  if (tool === CARGO_MUTANTS_ENGINE_NAME) {
+    return matchEngineVersionResult(tool, await readCargoMutantsInstalledVersion({ cwd, env, host }), expected, "lock");
+  }
+  const probed = await exec([tool, "--version"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
   if (probed.error?.code === "ENOENT") {
     return { ok: false, failure: { line: `${tool} is not installed`, tool: true } };
   }

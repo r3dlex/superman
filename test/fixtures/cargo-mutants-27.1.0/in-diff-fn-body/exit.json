@@ -1,0 +1,11 @@
+{
+  "list": {
+    "command": ["cargo", "mutants", "--list", "--json", "--no-config", "--in-diff", "diff.patch"],
+    "exit_code": 0
+  },
+  "run": {
+    "command": ["cargo", "mutants", "--no-config", "--in-diff", "diff.patch", "--output", "<fresh-dir>"],
+    "exit_code": 0
+  },
+  "exit_code": 0
+}

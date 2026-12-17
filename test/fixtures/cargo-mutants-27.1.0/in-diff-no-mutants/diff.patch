@@ -1,0 +1,8 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,4 +1,4 @@
+-pub const TAG: u32 = 1;
++pub const TAG: u32 = 2;
+ 
+ pub fn add_one(n: i32) -> i32 {
+     n + 1

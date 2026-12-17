@@ -6,6 +6,7 @@
  * execution with strict pre-spawn budget checks, report validation, timeout
  * replays, same-scope comparison, and source-bound broad floor read-back.
  */
+
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -35,6 +36,7 @@ import {
   evaluateBroadAuditClock,
   type LastAcceptedBroadAudit,
 } from "./broadAudit.ts";
+import { createCargoMutantsAdapter } from "./cargoMutantsEngine.ts";
 import { parseStrictJsonObject } from "./effectiveConfig.ts";
 import { type GateScope, withScope } from "./gateScopes.ts";
 import {
@@ -149,6 +151,7 @@ export type StageMutationContext = {
   lockTools?: Readonly<Record<string, string>>;
   declaredStrykerOptions?: readonly string[];
   corpusLane?: boolean;
+  compareLane?: boolean;
 };
 
 export type StageMutationOutcome = {
@@ -2673,6 +2676,7 @@ async function executeStrykerStageG6(ctx: StageMutationContext): Promise<StageMu
 function resolveSeamLane(ctx: StageMutationContext): MutationEngineLane {
   if (ctx.broadAudit) return "broad";
   if (ctx.corpusLane || ctx.stage === "nightly") return "corpus";
+  if (ctx.compareLane) return "compare";
   return ctx.mutationLane === "slow" ? "slow" : "normal";
 }
 
@@ -2718,7 +2722,7 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
       lane: resolveSeamLane(ctx),
       mutationEngines: ctx.mutationEngines,
       mutationEngine: ctx.mutationEngine,
-      adapters: ctx.mutationAdapters ?? [],
+      adapters: ctx.mutationAdapters ?? [createCargoMutantsAdapter()],
       detectedLanguages: ctx.detectedLanguages,
       affectedProviders: ctx.affectedProviders,
       baseFiles: ctx.baseFiles,
@@ -2729,6 +2733,7 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
       gateDeclarations: ctx.gateDeclarations,
       dispositions: engineDispositions.dispositions,
       readGitBlob: ctx.readGitBlob,
+      materializeBaseSnapshot: ctx.materializeBaseSnapshot,
       host: ctx.host,
       env: ctx.env,
       now: ctx.now,

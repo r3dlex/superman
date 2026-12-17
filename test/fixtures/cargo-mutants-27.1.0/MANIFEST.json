@@ -1,0 +1,221 @@
+{
+  "cargo_mutants_version": "cargo-mutants 27.1.0",
+  "cargo_version": "cargo 1.100.1 (3acc79c0c 2026-11-05) (Homebrew)",
+  "rustc_version": "rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew)",
+  "fixtures": {
+    "version.txt": {
+      "files": ["version.txt"],
+      "command": ["cargo", "mutants", "--version"],
+      "exit_code": 0,
+      "stdout": "cargo-mutants 27.1.0"
+    },
+    "three-mutant": {
+      "files": [
+        "three-mutant/mutants.json",
+        "three-mutant/outcomes.json",
+        "three-mutant/list.json",
+        "three-mutant/exit.json"
+      ],
+      "list_command": ["cargo", "mutants", "--list", "--json", "--no-config"],
+      "list_exit_code": 0,
+      "list_count": 3,
+      "run_command": ["cargo", "mutants", "--no-config", "--output", "<fresh-dir>"],
+      "exit_code": 2,
+      "summary": {
+        "cargo_mutants_version": "27.1.0",
+        "total_mutants": 3,
+        "caught": 1,
+        "missed": 1,
+        "timeout": 0,
+        "unviable": 1,
+        "success": 0,
+        "outcomes": [
+          {
+            "scenario": "Baseline",
+            "summary": "Success"
+          },
+          {
+            "scenario": "Mutant",
+            "name": "src/lib.rs:4:5: replace caught_clear with ()",
+            "file": "src/lib.rs",
+            "genre": "FnValue",
+            "replacement": "()",
+            "summary": "CaughtMutant"
+          },
+          {
+            "scenario": "Mutant",
+            "name": "src/lib.rs:8:5: replace missed_mark with ()",
+            "file": "src/lib.rs",
+            "genre": "FnValue",
+            "replacement": "()",
+            "summary": "MissedMutant"
+          },
+          {
+            "scenario": "Mutant",
+            "name": "src/lib.rs:12:5: replace unviable_token -> Token with Default::default()",
+            "file": "src/lib.rs",
+            "genre": "FnValue",
+            "replacement": "Default::default()",
+            "summary": "Unviable"
+          }
+        ]
+      }
+    },
+    "in-diff-fn-body": {
+      "files": [
+        "in-diff-fn-body/diff.patch",
+        "in-diff-fn-body/list.json",
+        "in-diff-fn-body/outcomes.json",
+        "in-diff-fn-body/exit.json"
+      ],
+      "list_command": ["cargo", "mutants", "--list", "--json", "--no-config", "--in-diff", "diff.patch"],
+      "list_exit_code": 0,
+      "list_count": 3,
+      "unfiltered_workspace_mutant_count": 8,
+      "run_command": ["cargo", "mutants", "--no-config", "--in-diff", "diff.patch", "--output", "<fresh-dir>"],
+      "exit_code": 0,
+      "summary": {
+        "cargo_mutants_version": "27.1.0",
+        "total_mutants": 3,
+        "caught": 3,
+        "missed": 0,
+        "timeout": 0,
+        "unviable": 0,
+        "success": 0,
+        "outcomes": [
+          {
+            "scenario": "Baseline",
+            "summary": "Success"
+          },
+          {
+            "scenario": "Mutant",
+            "name": "crates/core/src/lib.rs:2:5: replace touched -> i32 with 0",
+            "file": "crates/core/src/lib.rs",
+            "genre": "FnValue",
+            "replacement": "0",
+            "summary": "CaughtMutant"
+          },
+          {
+            "scenario": "Mutant",
+            "name": "crates/core/src/lib.rs:2:5: replace touched -> i32 with 1",
+            "file": "crates/core/src/lib.rs",
+            "genre": "FnValue",
+            "replacement": "1",
+            "summary": "CaughtMutant"
+          },
+          {
+            "scenario": "Mutant",
+            "name": "crates/core/src/lib.rs:2:5: replace touched -> i32 with -1",
+            "file": "crates/core/src/lib.rs",
+            "genre": "FnValue",
+            "replacement": "-1",
+            "summary": "CaughtMutant"
+          }
+        ]
+      }
+    },
+    "in-diff-no-mutants": {
+      "files": [
+        "in-diff-no-mutants/diff.patch",
+        "in-diff-no-mutants/stdout.txt",
+        "in-diff-no-mutants/stderr.txt",
+        "in-diff-no-mutants/exit.json"
+      ],
+      "command": ["cargo", "mutants", "--list", "--json", "--no-config", "--in-diff", "diff.patch"],
+      "exit_code": 0,
+      "stdout_bytes": 0,
+      "stderr": " INFO No mutants to filter\n"
+    },
+    "empty-list": {
+      "files": ["empty-list/stdout.txt", "empty-list/stderr.txt", "empty-list/exit.json"],
+      "command": ["cargo", "mutants", "--list", "--json", "--no-config", "--file", "nonexistent.rs"],
+      "exit_code": 0,
+      "stdout": "[]",
+      "stderr_bytes": 0
+    },
+    "baseline-failed": {
+      "files": ["baseline-failed/outcomes.json", "baseline-failed/exit.json"],
+      "command": ["cargo", "mutants", "--no-config", "--output", "<fresh-dir>"],
+      "exit_code": 4,
+      "summary": {
+        "cargo_mutants_version": "27.1.0",
+        "total_mutants": 0,
+        "caught": 0,
+        "missed": 0,
+        "timeout": 0,
+        "unviable": 0,
+        "success": 0,
+        "outcomes": [
+          {
+            "scenario": "Baseline",
+            "summary": "Failure"
+          }
+        ]
+      }
+    },
+    "timeout-hides-missed": {
+      "files": ["timeout-hides-missed/outcomes.json", "timeout-hides-missed/exit.json"],
+      "command": ["cargo", "mutants", "--timeout", "2", "--no-config", "--output", "<fresh-dir>"],
+      "exit_code": 3,
+      "summary": {
+        "cargo_mutants_version": "27.1.0",
+        "total_mutants": 2,
+        "caught": 0,
+        "missed": 1,
+        "timeout": 1,
+        "unviable": 0,
+        "success": 0,
+        "outcomes": [
+          {
+            "scenario": "Baseline",
+            "summary": "Success"
+          },
+          {
+            "scenario": "Mutant",
+            "name": "src/lib.rs:2:5: replace should_stop -> bool with false",
+            "file": "src/lib.rs",
+            "genre": "FnValue",
+            "replacement": "false",
+            "summary": "Timeout"
+          },
+          {
+            "scenario": "Mutant",
+            "name": "src/lib.rs:6:5: replace missed_mark with ()",
+            "file": "src/lib.rs",
+            "genre": "FnValue",
+            "replacement": "()",
+            "summary": "MissedMutant"
+          }
+        ]
+      }
+    },
+    "check-only-success": {
+      "files": ["check-only-success/outcomes.json", "check-only-success/exit.json"],
+      "command": ["cargo", "mutants", "--check", "--no-config", "--output", "<fresh-dir>"],
+      "exit_code": 0,
+      "summary": {
+        "cargo_mutants_version": "27.1.0",
+        "total_mutants": 1,
+        "caught": 0,
+        "missed": 0,
+        "timeout": 0,
+        "unviable": 0,
+        "success": 1,
+        "outcomes": [
+          {
+            "scenario": "Baseline",
+            "summary": "Success"
+          },
+          {
+            "scenario": "Mutant",
+            "name": "src/lib.rs:2:5: replace clear with ()",
+            "file": "src/lib.rs",
+            "genre": "FnValue",
+            "replacement": "()",
+            "summary": "Success"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,98 @@
+[
+  {
+    "diff": "--- crates/core/src/lib.rs\n+++ replace touched -> i32 with 0\n@@ -1,12 +1,10 @@\n pub fn touched(n: i32) -> i32 {\n-    let base = n;\n-    let delta = 2;\n-    base + delta\n+    0 /* ~ changed by cargo-mutants ~ */\n }\n \n pub fn untouched(n: i32) -> i32 {\n     n\n }\n \n #[cfg(test)]\n mod tests {\n",
+    "file": "crates/core/src/lib.rs",
+    "function": {
+      "function_name": "touched",
+      "return_type": "-> i32",
+      "span": {
+        "end": {
+          "column": 2,
+          "line": 5
+        },
+        "start": {
+          "column": 1,
+          "line": 1
+        }
+      }
+    },
+    "genre": "FnValue",
+    "name": "crates/core/src/lib.rs:2:5: replace touched -> i32 with 0",
+    "package": "sample-core",
+    "replacement": "0",
+    "span": {
+      "end": {
+        "column": 17,
+        "line": 4
+      },
+      "start": {
+        "column": 5,
+        "line": 2
+      }
+    }
+  },
+  {
+    "diff": "--- crates/core/src/lib.rs\n+++ replace touched -> i32 with 1\n@@ -1,12 +1,10 @@\n pub fn touched(n: i32) -> i32 {\n-    let base = n;\n-    let delta = 2;\n-    base + delta\n+    1 /* ~ changed by cargo-mutants ~ */\n }\n \n pub fn untouched(n: i32) -> i32 {\n     n\n }\n \n #[cfg(test)]\n mod tests {\n",
+    "file": "crates/core/src/lib.rs",
+    "function": {
+      "function_name": "touched",
+      "return_type": "-> i32",
+      "span": {
+        "end": {
+          "column": 2,
+          "line": 5
+        },
+        "start": {
+          "column": 1,
+          "line": 1
+        }
+      }
+    },
+    "genre": "FnValue",
+    "name": "crates/core/src/lib.rs:2:5: replace touched -> i32 with 1",
+    "package": "sample-core",
+    "replacement": "1",
+    "span": {
+      "end": {
+        "column": 17,
+        "line": 4
+      },
+      "start": {
+        "column": 5,
+        "line": 2
+      }
+    }
+  },
+  {
+    "diff": "--- crates/core/src/lib.rs\n+++ replace touched -> i32 with -1\n@@ -1,12 +1,10 @@\n pub fn touched(n: i32) -> i32 {\n-    let base = n;\n-    let delta = 2;\n-    base + delta\n+    -1 /* ~ changed by cargo-mutants ~ */\n }\n \n pub fn untouched(n: i32) -> i32 {\n     n\n }\n \n #[cfg(test)]\n mod tests {\n",
+    "file": "crates/core/src/lib.rs",
+    "function": {
+      "function_name": "touched",
+      "return_type": "-> i32",
+      "span": {
+        "end": {
+          "column": 2,
+          "line": 5
+        },
+        "start": {
+          "column": 1,
+          "line": 1
+        }
+      }
+    },
+    "genre": "FnValue",
+    "name": "crates/core/src/lib.rs:2:5: replace touched -> i32 with -1",
+    "package": "sample-core",
+    "replacement": "-1",
+    "span": {
+      "end": {
+        "column": 17,
+        "line": 4
+      },
+      "start": {
+        "column": 5,
+        "line": 2
+      }
+    }
+  }
+]
