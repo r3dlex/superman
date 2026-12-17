@@ -6,7 +6,7 @@ Its exit codes follow the agent's reading of §5.2 of the v0 spec (spec *Choices
 
 **Blocked by:** 05, spec/superman-v0-comments-record
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Kind:** behavior
 

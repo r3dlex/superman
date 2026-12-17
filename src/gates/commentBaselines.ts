@@ -594,15 +594,30 @@ function sortedPositiveCounts(counts: Readonly<Record<string, number>>): Record<
   return sorted;
 }
 
+const BASELINE_LINE_WIDTH = 120;
+
+function formatExcludeProperty(exclude: readonly string[]): string {
+  const inline = `  "exclude": [${exclude.map((pattern) => JSON.stringify(pattern)).join(", ")}],`;
+  if (inline.length <= BASELINE_LINE_WIDTH) return inline;
+  const items = exclude.map((pattern) => `    ${JSON.stringify(pattern)}`).join(",\n");
+  return `  "exclude": [\n${items}\n  ],`;
+}
+
+function formatJsonProperty(name: string, value: unknown, trailingComma: boolean): string {
+  const rendered = JSON.stringify(value, null, 2)
+    .split("\n")
+    .map((entry, index) => (index === 0 ? `  "${name}": ${entry}` : `  ${entry}`))
+    .join("\n");
+  return trailingComma ? `${rendered},` : rendered;
+}
+
 export function serializeCommentBaseline(baseline: CommentBaseline, counts: Readonly<Record<string, number>>): string {
-  const fields: readonly [string, unknown][] = [
-    ["version", baseline.version],
-    ["decision", baseline.decision],
-    ["exclude", baseline.exclude],
-    ["directives", baseline.directives.map(directiveRecord)],
-    ["counts", sortedPositiveCounts(counts)],
-  ];
-  return `${JSON.stringify(Object.fromEntries(fields), null, 2)}\n`;
+  const properties = [`  "version": ${baseline.version},`];
+  if (baseline.decision !== undefined) properties.push(`  "decision": ${JSON.stringify(baseline.decision)},`);
+  properties.push(formatExcludeProperty(baseline.exclude));
+  properties.push(formatJsonProperty("directives", baseline.directives.map(directiveRecord), true));
+  properties.push(formatJsonProperty("counts", sortedPositiveCounts(counts), false));
+  return `{\n${properties.join("\n")}\n}\n`;
 }
 
 export function parseCommentBaseline(rawText: string): CommentBaseline {

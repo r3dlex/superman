@@ -352,7 +352,7 @@ describe("G13 tracked symlink refusal across stages", () => {
     });
   });
 
-  test("gate pre-pr recording mode refuses to write the baseline when an in-scope tracked symlink exists", async () => {
+  test("comments record refuses to write the baseline when an in-scope tracked symlink exists", async () => {
     const original = baselineJson();
     const repo = createSymlinkRepo({
       baseline: original,
@@ -362,9 +362,9 @@ describe("G13 tracked symlink refusal across stages", () => {
     gitIn(repo.cwd, "add", "src/linked.ts");
     gitIn(repo.cwd, "commit", "-m", "track symlink");
 
-    const res = await runG13Stage(repo, "pre-pr", { extraArgs: ["--record-comments"] });
+    const res = await run(["comments", "record"], { cwd: repo.cwd, host: nodeHost(), env: repo.env });
     expect(res.code).toBe(1);
-    expect(g13Of(res.receipt)?.reason).toBe("G13: src/linked.ts: tracked symlink is not allowed inside G13 scope");
+    expect(res.stderr).toBe("G13: src/linked.ts: tracked symlink is not allowed inside G13 scope\n");
     expect(readFileSync(join(repo.cwd, BASELINE_PATH), "utf8")).toBe(original);
   });
 });
