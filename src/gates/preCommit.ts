@@ -47,6 +47,7 @@ import {
   normalizeGovernedPath,
   targetsGovernedRoot,
 } from "../vault.ts";
+import { evaluateWikiCheck } from "../wiki/check.ts";
 import { evaluatePreCommitComments, isCommentGateEnabled } from "./commentGate.ts";
 import { effectiveProtectedPaths } from "./effectiveConfig.ts";
 import { classifyBranch, evaluatePathPolicy } from "./pathPolicy.ts";
@@ -262,7 +263,7 @@ async function refuseBeforeTools(identity: RunIdentity, detail: RefusalDetail): 
   const checks: Check[] = [
     { gate: "G4", status: "fail", reason: detail.reason, durationMs: 0 },
     ...["G1", "G2", "G3", "G5", "G9", "G10"].map((gate) => skipped(gate, detail.skipReason)),
-    skipped("G12", "not installed"),
+    skipped("G12", identity.config.gates.wiki?.enabled === true ? detail.skipReason : "not installed"),
     ...(isCommentGateEnabled(identity.config.gates.comments) ? [skipped("G13", detail.skipReason)] : []),
   ];
   const written = await write(identity, checks, 1);
@@ -608,25 +609,50 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
       : undefined;
   const knip = config.gates.knip?.enabled ? ["knip"] : undefined;
 
-  const [archgateRun, typecheckRuns, lintRun, testsRun, knipRun, duplicationRun, commentsRun] = await Promise.all([
-    tool(root, archgate, options, started, now),
-    runInTurn(typecheckArgvs(config.gates.typecheck), (argv) => tool(root, argv, options, started, now)),
-    scope.changed.length ? tool(root, lint, options, started, now) : Promise.resolve(undefined),
-    testRun(root, tests, options, started, now),
-    knip ? tool(root, knip, options, started, now) : Promise.resolve(undefined),
-    duplication ? tool(root, duplication, options, started, now) : Promise.resolve(undefined),
-    isCommentGateEnabled(config.gates.comments)
-      ? evaluatePreCommitComments({
-          root,
-          commentsConfig: config.gates.comments,
-          entries,
-          gitTarget,
-          host: options.host,
-          env: options.env,
-          timeoutMs: options.timeoutMs,
-        }).then((result): Check => ({ ...result, durationMs: Math.max(0, Math.round(now().getTime() - started)) }))
-      : Promise.resolve(undefined),
-  ]);
+  const [archgateRun, typecheckRuns, lintRun, testsRun, knipRun, duplicationRun, wikiRun, commentsRun] =
+    await Promise.all([
+      tool(root, archgate, options, started, now),
+      runInTurn(typecheckArgvs(config.gates.typecheck), (argv) => tool(root, argv, options, started, now)),
+      scope.changed.length ? tool(root, lint, options, started, now) : Promise.resolve(undefined),
+      testRun(root, tests, options, started, now),
+      knip ? tool(root, knip, options, started, now) : Promise.resolve(undefined),
+      duplication ? tool(root, duplication, options, started, now) : Promise.resolve(undefined),
+      config.gates.wiki?.enabled === true
+        ? evaluateWikiCheck({
+            root,
+            config,
+            stage: "pre-commit",
+            staged: true,
+            full: false,
+            host: options.host,
+            env: options.env,
+            now,
+          }).then(
+            (evaluated): Check => ({
+              gate: "G12",
+              status: evaluated.code === 0 ? "pass" : "fail",
+              kind: evaluated.result.kind,
+              reason: evaluated.result.reason,
+              durationMs: Math.max(0, Math.round(now().getTime() - started)),
+              output: evaluated.stderr || undefined,
+              toolError: evaluated.code === 2,
+              metrics: evaluated.result.metrics,
+              evidence: evaluated.result.evidence as Record<string, unknown> | undefined,
+            }),
+          )
+        : Promise.resolve(undefined),
+      isCommentGateEnabled(config.gates.comments)
+        ? evaluatePreCommitComments({
+            root,
+            commentsConfig: config.gates.comments,
+            entries,
+            gitTarget,
+            host: options.host,
+            env: options.env,
+            timeoutMs: options.timeoutMs,
+          }).then((result): Check => ({ ...result, durationMs: Math.max(0, Math.round(now().getTime() - started)) }))
+        : Promise.resolve(undefined),
+    ]);
 
   const checks: Check[] = [
     fromTool("G1", archgateRun),
@@ -645,7 +671,7 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
     ...(preflight.mode === "pass" ? [preflight.g8] : []),
     testsRun ? workingTreeG9(fromTool("G9", testsRun)) : skipped("G9", "no staged test targets"),
     lintRun ? fromTool("G10", lintRun) : skipped("G10", "no staged paths"),
-    skipped("G12", "not installed"),
+    wikiRun ?? skipped("G12", "not installed"),
     ...(commentsRun ? [commentsRun] : []),
   ];
 

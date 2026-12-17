@@ -169,6 +169,7 @@ export type SupermanConfig = {
     jscpd?: { enabled: boolean; minTokens?: number };
     mutation?: { enabled: boolean; tool?: string };
     archgate?: { strict: boolean };
+    wiki?: { enabled: boolean };
     comments?: CommentsGateConfig;
   };
   affected?: AffectedConfig;

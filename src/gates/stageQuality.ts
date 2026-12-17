@@ -48,6 +48,7 @@ import {
   type ReceiptResult,
   type ReceiptResultInput,
 } from "../receipt.ts";
+import { evaluateWikiCheck } from "../wiki/check.ts";
 import { isRepoRelativePath } from "./commentBaselines.ts";
 import { evaluateCommentTree, isCommentGateEnabled, resolveCommentBaselinePath } from "./commentGate.ts";
 import {
@@ -1354,7 +1355,29 @@ const PLANNED_HANDLERS: { [G in keyof GateScopePlan]: PlannedHandler<GateScopePl
   G9: (d) => dispatchPolicyGate("G9", d),
   G10: runStageG10,
   G11: async (d) => enforceDeclaredOutcome(await runG11Trivy(buildDirectCtx(d)), d),
-  G12: (d) => enforceDeclaredOutcome(runG12Wiki(buildDirectCtx(d)), d),
+  G12: async (d) => {
+    if (d.options.config?.gates.wiki?.enabled === true) {
+      const evaluated = await evaluateWikiCheck({
+        root: d.options.root,
+        scanRoot: d.scanRoot,
+        config: d.options.config,
+        stage: d.options.stage,
+        staged: false,
+        full: d.options.affectedModel === undefined,
+        baseSha: d.options.baseSha,
+        headSha: d.hbmCtx.headSha,
+        testedMergeSha: d.hbmCtx.testedMergeSha,
+        evaluatedSha: d.options.evaluatedSha,
+        branch: d.options.branch,
+        affectedModel: d.options.affectedModel,
+        host: d.options.host,
+        env: d.env,
+        now: d.now,
+      });
+      return evaluated.result;
+    }
+    return enforceDeclaredOutcome(runG12Wiki(buildDirectCtx(d)), d);
+  },
   G13: (d) =>
     evaluateCommentTree({
       commentsConfig: d.options.commentsConfig,

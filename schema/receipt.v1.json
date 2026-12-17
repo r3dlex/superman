@@ -9,7 +9,7 @@
     "schema": { "const": "superman.receipt/1" },
     "kind": {
       "type": "string",
-      "enum": ["gate.pre-commit", "gate.pre-pr", "gate.ci", "gate.nightly", "doctor", "merge-ready"]
+      "enum": ["gate.pre-commit", "gate.pre-pr", "gate.ci", "gate.nightly", "doctor", "merge-ready", "wiki.check"]
     },
     "stage": {
       "type": "string",
@@ -69,6 +69,7 @@
       }
     },
     "broadAudit": { "type": "object", "additionalProperties": true },
+    "wiki": { "type": "object", "additionalProperties": true },
     "affected": { "$ref": "#/$defs/affected" },
     "annotations": {
       "type": "array",
