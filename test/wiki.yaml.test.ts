@@ -124,6 +124,7 @@ describe("YAML scalar parsing", () => {
 
   test.each([
     { label: "line continuation escape", input: 'v: "ok\\\n  \\q"', expectedLine: 2 },
+    { label: "line continuation blank line", input: 'v: "ok\\\n\n  \\q"', expectedLine: 3 },
     { label: "folded multiline double quote", input: 'v: "ok\n\n  \\q"', expectedLine: 3 },
     { label: "multiline single-quoted flow item", input: "a: ['one\n  two', : ]", expectedLine: 2 },
   ])("tracks exact error line for $label", ({ input, expectedLine }) => {
@@ -132,11 +133,29 @@ describe("YAML scalar parsing", () => {
 
   test("preserves escaped spaces and tabs before folded double-quoted line breaks", () => {
     const res = parseYaml(
-      'a: "hello\\   \n  world"\nb: "tab\\t\n  next"\nc: "a\\ \n  b"\nd: "a  \\\n  b"\ne: "a  \\\n\n  b"',
+      [
+        'a: "hello\\   \n  world"',
+        'b: "tab\\t\n  next"',
+        'c: "a\\ \n  b"',
+        'd: "a  \\\n  b"',
+        'e: "a  \\\n\n  b"',
+        'f: "a  \\\n   \n  b"',
+        'g: "a  \\\n\n\n  b"',
+        'h: "trim\t\n  tab"',
+      ].join("\n"),
     );
     expect(res).toEqual({
       ok: true,
-      value: { a: "hello  world", b: "tab\t next", c: "a  b", d: "a  b", e: "a   b" },
+      value: {
+        a: "hello  world",
+        b: "tab\t next",
+        c: "a  b",
+        d: "a  b",
+        e: "a  \nb",
+        f: "a  \nb",
+        g: "a  \n\nb",
+        h: "trim tab",
+      },
       tags: {},
     });
   });
@@ -408,6 +427,26 @@ describe("YAML scalar parsing", () => {
       label: "mid-scalar question quote in array",
       input: '[ what? "a, b ] # " ] : 1',
       expected: ['what? "a', "b"],
+    },
+    {
+      label: "empty line in multiline flow scalar",
+      input: "[a\n\nb]",
+      expected: ["a\nb"],
+    },
+    {
+      label: "spaced blank line in flow scalar",
+      input: "[a\n  \n  b]",
+      expected: ["a\nb"],
+    },
+    {
+      label: "blank line then folded line in flow",
+      input: "[a\n\nb\nc]",
+      expected: ["a\nb c"],
+    },
+    {
+      label: "tabs and multi-blank lines in flow",
+      input: "[a\t\n\tb\n  \t \n\n  c]",
+      expected: ["a b\n\nc"],
     },
   ])("parses flow collection with embedded delimiters or comments for $label", ({ input, expected }) => {
     const res = parseYaml(input);
@@ -1342,5 +1381,23 @@ describe("YAML tags, anchors, aliases, and safety defenses", () => {
     const res = parseYaml(payload);
     expect(res.ok).toBe(true);
     if (res.ok) expect(res.value).toBe(`${"a ".repeat(lineCount)}z`);
+  });
+
+  test("parses 65 KB space-prefixed multiline quoted scalar in linear time", () => {
+    const spaces = " ".repeat(65_000);
+    const payload = `"${spaces}a\n"`;
+    expect(payload.length).toBeLessThanOrEqual(65_536);
+    const res = parseYaml(payload);
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.value).toBe(`${spaces}a `);
+  });
+
+  test("parses 65 KB space-separated flow plain scalar in linear time", () => {
+    const spaces = " ".repeat(65_000);
+    const payload = `[a${spaces}a]`;
+    expect(payload.length).toBeLessThanOrEqual(65_536);
+    const res = parseYaml(payload);
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.value).toEqual([`a${spaces}a`]);
   });
 });

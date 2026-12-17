@@ -8,6 +8,8 @@ import {
   readDoubleQuotedScalar,
   readSingleQuotedScalar,
   resolveTagUri,
+  trimHorizontalEnd,
+  trimHorizontalStart,
   validateCollectionTag,
   YamlSyntaxError,
 } from "./yamlScalar.ts";
@@ -167,8 +169,8 @@ function isBlankOrComment(lineText: string): boolean {
 }
 
 function skipBlankAndCommentLines(lines: readonly string[], startIdx: number): number {
-  for (const [offset, lineText] of lines.slice(startIdx).entries()) {
-    if (!isBlankOrComment(lineText)) return startIdx + offset;
+  for (let i = startIdx; i < lines.length; i += 1) {
+    if (!isBlankOrComment(lines[i] as string)) return i;
   }
   return lines.length;
 }
@@ -330,6 +332,24 @@ function readFlowProperties(cursor: FlowCursor, ctx: ParserContext): NodePropert
   return props;
 }
 
+function foldFlowPlainScalar(raw: string): string {
+  const parts: string[] = [];
+  let blankLines = 0;
+  for (const lineText of raw.split("\n")) {
+    const cleaned = trimHorizontalStart(trimHorizontalEnd(lineText));
+    if (cleaned === "") {
+      blankLines += 1;
+      continue;
+    }
+    if (parts.length > 0) {
+      parts.push(blankLines === 0 ? " " : "\n".repeat(blankLines));
+    }
+    parts.push(cleaned);
+    blankLines = 0;
+  }
+  return parts.join("");
+}
+
 function readFlowPlainScalar(cursor: FlowCursor, stopOnColon: boolean): string {
   const start = cursor.pos;
   for (const ch of cursor.source.slice(start)) {
@@ -347,10 +367,7 @@ function readFlowPlainScalar(cursor: FlowCursor, stopOnColon: boolean): string {
     if (ch === "\n") cursor.line += 1;
     cursor.pos += ch.length;
   }
-  return cursor.source
-    .slice(start, cursor.pos)
-    .trim()
-    .replace(/[ \t]*\n[ \t]*/gu, " ");
+  return foldFlowPlainScalar(cursor.source.slice(start, cursor.pos));
 }
 
 function advanceFlowDelimiter(cursor: FlowCursor, closeChar: "]" | "}", kind: string): "closed" | "continue" {

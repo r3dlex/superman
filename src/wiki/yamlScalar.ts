@@ -189,10 +189,20 @@ function simpleEscapeMap(): Readonly<Record<string, string>> {
   };
 }
 
-function skipHorizontalSpace(source: string, start: number): number {
-  const re = /[ \t]+/uy;
-  re.lastIndex = start;
-  return re.exec(source) ? re.lastIndex : start;
+export function trimHorizontalEnd(text: string): string {
+  for (let end = text.length; text[end - 1] !== undefined; end -= 1) {
+    const ch = text[end - 1];
+    if (ch !== " " && ch !== "\t") return text.slice(0, end);
+  }
+  return "";
+}
+
+export function trimHorizontalStart(text: string): string {
+  for (let start = 0; text[start] !== undefined; start += 1) {
+    const ch = text[start];
+    if (ch !== " " && ch !== "\t") return text.slice(start);
+  }
+  return "";
 }
 
 function foldQuotedBreak(source: string, start: number): { text: string; nextIndex: number; linesAdded: number } {
@@ -233,7 +243,7 @@ function readQuotedScalar(
     }
     if (ch === "\n") {
       const folded = foldQuotedBreak(source, pos);
-      parts.push(seg.replace(/[ \t]+$/u, ""), folded.text);
+      parts.push(trimHorizontalEnd(seg), folded.text);
       seg = "";
       skipUntil = folded.nextIndex;
       line += folded.linesAdded;
@@ -256,11 +266,12 @@ export function readDoubleQuotedScalar(
     const next = source[pos + 1];
     if (next === undefined) throw new YamlSyntaxError("unterminated double-quoted scalar", startLine, 1);
     if (next === "\n") {
+      const folded = foldQuotedBreak(source, pos + 1);
       return {
         kind: "append",
-        text: "",
-        nextPos: skipHorizontalSpace(source, pos + 2),
-        linesAdded: 1,
+        text: "\n".repeat(folded.linesAdded - 1),
+        nextPos: folded.nextIndex,
+        linesAdded: folded.linesAdded,
       };
     }
     if (Object.hasOwn(escapes, next)) {
