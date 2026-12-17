@@ -1695,7 +1695,7 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
     expect(res.result).toMatchObject({ gate: "G6", status: "pass", score: 100 });
   });
 
-  test("passes compare lane for an unchanged critical module resolved by an approved temporal disposition", async () => {
+  test("passes compare lane when a compared critical module timeout matches base and is resolved by an approved temporal disposition", async () => {
     const candDir = makeTempDir("superman-muex-tempdisp-cand-");
     const baseDir = makeTempDir("superman-muex-tempdisp-base-");
     const src = "defmodule A do end\n";
@@ -1721,7 +1721,7 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
     expect(res.result).toMatchObject({ gate: "G6", status: "pass", score: 0 });
   });
 
-  test("passes compare lane for an unchanged critical module resolved by an approved equivalent disposition", async () => {
+  test("passes compare lane when a compared critical module equivalent matches base and is resolved by an approved equivalent disposition", async () => {
     const candDir = makeTempDir("superman-muex-eqdisp-cand-");
     const baseDir = makeTempDir("superman-muex-eqdisp-base-");
     const src = "defmodule A do end\n";
@@ -1818,7 +1818,7 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
     expect(baseCalls).toBe(0);
   });
 
-  test("covers every declared umbrella app via explicit --files and --test-paths in whole-scope corpus lane", async () => {
+  test("passes whole-scope corpus lane covering every declared umbrella app with explicit --files and --test-paths", async () => {
     const fx = setupUmbrellaCompareFixture();
     const fake = fx.buildCompareHost(0);
     let baseCalls = 0;
@@ -1841,10 +1841,20 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
     const muexCalls = fake.calls.filter((c) => c.args[0] === "muex");
     expect(muexCalls.every((c) => !c.args.includes("--since"))).toBe(true);
     expect(muexCalls.every((c) => !c.args.join(" ").includes("*"))).toBe(true);
-    expect(muexCalls.some((c) => argValue(c.args, "--files") === "apps/core/lib/math.ex")).toBe(true);
-    expect(muexCalls.some((c) => argValue(c.args, "--files") === "apps/web/lib/calc.ex,apps/web/lib/extra.ex")).toBe(
-      true,
-    );
+    expect(
+      muexCalls.some(
+        (c) =>
+          argValue(c.args, "--files") === "apps/core/lib/math.ex" &&
+          argValue(c.args, "--test-paths") === "apps/core/test",
+      ),
+    ).toBe(true);
+    expect(
+      muexCalls.some(
+        (c) =>
+          argValue(c.args, "--files") === "apps/web/lib/calc.ex,apps/web/lib/extra.ex" &&
+          argValue(c.args, "--test-paths") === "apps/web/test",
+      ),
+    ).toBe(true);
   });
 
   test("fails compare lane with deadline-exceeded when lane time expires before candidate control", async () => {
@@ -2005,13 +2015,19 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
     expect(muexCalls.every((call) => !call.args.includes("--since"))).toBe(true);
   });
 
-  test("passes compare lane when base and candidate are only-equivalents with distinct revision line bounds, SHAs, and criticalModules", async () => {
+  async function runOnlyEquivCompareFixture(opts: {
+    baseSrc: string;
+    candSrc: string;
+    baseLine: number;
+    candLine: number;
+    emitSha?: boolean;
+    criticalModules?: readonly { id: string; module: string }[];
+    dispositions?: readonly EngineReviewedDisposition[];
+  }) {
     const candDir = makeTempDir("superman-muex-cmpeq-cand-");
     const baseDir = makeTempDir("superman-muex-cmpeq-base-");
-    const baseSrc = "defmodule A do\n  def f(x), do: x\n  def g(x), do: x\n  def h(x), do: x\nend\n";
-    const candSrc = "defmodule A do\n  def f(x), do: x\nend\n";
-    setupPlainMixProject(candDir, { "lib/a.ex": candSrc });
-    setupPlainMixProject(baseDir, { "lib/a.ex": baseSrc });
+    setupPlainMixProject(candDir, { "lib/a.ex": opts.candSrc });
+    setupPlainMixProject(baseDir, { "lib/a.ex": opts.baseSrc });
     const seenParseCwds: { rev?: string; cwd: string }[] = [];
     const stubAdapter: MutationEngineAdapter = {
       name: "stub-eq-cmp",
@@ -2029,9 +2045,8 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
         writeFileSync(
           outputPath,
           JSON.stringify({
-            rev: run.revision,
-            line: run.revision === "base" ? 5 : 1,
-            sha: run.revision === "base" ? SHA_BASE : SHA_EVAL,
+            line: run.revision === "base" ? opts.baseLine : opts.candLine,
+            ...(opts.emitSha ? { sha: run.revision === "base" ? SHA_BASE : SHA_EVAL } : {}),
           }),
           "utf8",
         );
@@ -2048,12 +2063,12 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
       runMeasured: async () => ({ ok: true }),
       parseReport: ({ outputPath, cwd, run }) => {
         seenParseCwds.push({ rev: run.revision, cwd });
-        const doc = JSON.parse(readFileSync(outputPath, "utf8")) as { line: number; sha: string };
+        const doc = JSON.parse(readFileSync(outputPath, "utf8")) as { line: number; sha?: string };
         return {
           ok: true,
           partial: false,
           controlPassed: true,
-          evaluatedSha: doc.sha,
+          ...(doc.sha !== undefined ? { evaluatedSha: doc.sha } : {}),
           mutants: [
             {
               id: `eq-${doc.line}`,
@@ -2067,6 +2082,61 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
         };
       },
     };
+    const res = await executeMutationEngineSeam(
+      makeMuexSeamCtx(candDir, responderHost([]).host, {
+        stage: "ci",
+        lane: "compare",
+        baseFiles: ["mix.exs", "mix.lock", "lib/a.ex"],
+        candidateFiles: ["mix.exs", "mix.lock", "lib/a.ex"],
+        changedFiles: ["lib/a.ex"],
+        ...(opts.criticalModules ? { criticalModules: opts.criticalModules } : {}),
+        ...(opts.dispositions ? { dispositions: opts.dispositions } : {}),
+        adapters: [stubAdapter],
+        lockTools: { "stub-eq-cmp": "1.0.0" },
+        mutationEngines: [
+          {
+            language: "elixir",
+            tool: "stub-eq-cmp",
+            scope: ["lib/**/*.ex"],
+            options: [],
+            leg: "linux-arm64",
+            normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
+          },
+        ],
+        materializeBaseSnapshot: async () => baseDir,
+      }),
+    );
+    return { res, baseDir, candDir, seenParseCwds };
+  }
+
+  test("passes compare lane parsing and line-bounding only-equivalents reports against each revision root", async () => {
+    const out = await runOnlyEquivCompareFixture({
+      baseSrc: "defmodule A do\n  def f(x), do: x\n  def g(x), do: x\n  def h(x), do: x\nend\n",
+      candSrc: "defmodule A do\n  def f(x), do: x\nend\n",
+      baseLine: 5,
+      candLine: 1,
+    });
+    expect(out.res.result).toMatchObject({ gate: "G6", status: "pass" });
+    expect(out.seenParseCwds).toEqual([
+      { rev: "base", cwd: out.baseDir },
+      { rev: "candidate", cwd: out.candDir },
+    ]);
+  });
+
+  test("passes compare lane validating base only-equivalents evaluatedSha against baseSha rather than candidate evaluatedSha", async () => {
+    const out = await runOnlyEquivCompareFixture({
+      baseSrc: "defmodule A do\n  def f(x), do: x\nend\n",
+      candSrc: "defmodule A do\n  def f(x), do: x\nend\n",
+      baseLine: 1,
+      candLine: 1,
+      emitSha: true,
+    });
+    expect(out.res.result).toMatchObject({ gate: "G6", status: "pass" });
+  });
+
+  test("passes compare lane folding only-equivalents into score comparison and blocking critical modules on candidate only", async () => {
+    const baseSrc = "defmodule A do\n  def base_only(x), do: x\nend\n";
+    const candSrc = "defmodule A do\n  def cand_only(x), do: x\nend\n";
     const candDisp: EngineReviewedDisposition = {
       engine: "stub-eq-cmp",
       version: "1.0.0",
@@ -2083,36 +2153,16 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
       evidence: "fixture report",
       assumptions: [],
     };
-    const res = await executeMutationEngineSeam(
-      makeMuexSeamCtx(candDir, responderHost([]).host, {
-        stage: "ci",
-        lane: "compare",
-        baseFiles: ["mix.exs", "mix.lock", "lib/a.ex"],
-        candidateFiles: ["mix.exs", "mix.lock", "lib/a.ex"],
-        changedFiles: ["lib/a.ex"],
-        criticalModules: [{ id: "crit-a", module: "lib/a.ex" }],
-        dispositions: [candDisp],
-        adapters: [stubAdapter],
-        lockTools: { "stub-eq-cmp": "1.0.0" },
-        mutationEngines: [
-          {
-            language: "elixir",
-            tool: "stub-eq-cmp",
-            scope: ["lib/**/*.ex"],
-            options: [],
-            leg: "linux-arm64",
-            normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
-          },
-        ],
-        materializeBaseSnapshot: async () => baseDir,
-      }),
-    );
-    expect(res.result).toMatchObject({ gate: "G6", status: "pass", score: 0 });
-    expect(res.result.engines?.[0]).toMatchObject({ status: "pass", score: 0, denominator: 1 });
-    expect(seenParseCwds).toEqual([
-      { rev: "base", cwd: baseDir },
-      { rev: "candidate", cwd: candDir },
-    ]);
+    const out = await runOnlyEquivCompareFixture({
+      baseSrc,
+      candSrc,
+      baseLine: 1,
+      candLine: 1,
+      criticalModules: [{ id: "crit-a", module: "lib/a.ex" }],
+      dispositions: [candDisp],
+    });
+    expect(out.res.result).toMatchObject({ gate: "G6", status: "pass", score: 0 });
+    expect(out.res.result.engines?.[0]).toMatchObject({ status: "pass", score: 0, denominator: 1 });
   });
 });
 

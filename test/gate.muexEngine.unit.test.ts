@@ -1415,7 +1415,7 @@ describe("muex allowlist, workspace planning, and required flags", () => {
     expect(coreFlags.join(" ")).not.toContain("*");
   });
 
-  test("planRuns emits base, candidate, and new-files runs without --since for compare lane in an umbrella", () => {
+  test("planRuns emits base, candidate, and new-files runs for compare lane in an umbrella", () => {
     const dir = makeTwoAppUmbrellaRoot();
     const selection = makeSelection({
       wholeFiles: ["apps/web/lib/calc.ex"],
@@ -1451,18 +1451,29 @@ describe("muex allowlist, workspace planning, and required flags", () => {
         testPaths: ["apps/core/test"],
       },
     ]);
-    const [baseRun, candRun, newRun] = runs ?? [];
-    expect(baseRun && candRun && newRun).toBeDefined();
-    if (!baseRun || !candRun || !newRun) return;
-    const baseFlags = createMuexAdapter().buildRequiredFlags({
+  });
+
+  test.each([
+    { label: "base revision", revision: "base" as const },
+    { label: "candidate revision", revision: "candidate" as const },
+  ])("buildRequiredFlags omits --since for compare-lane whole-files $label", ({ revision }) => {
+    const flags = createMuexAdapter().buildRequiredFlags({
       mode: "measure",
-      run: baseRun,
+      run: {
+        id: `${revision}-whole-files-web`,
+        mode: "whole-files",
+        revision,
+        files: ["apps/web/lib/calc.ex"],
+        app: "web",
+        testPaths: ["apps/web/spec", "apps/web/test"],
+      },
       outputPath: "/tmp/cmp.json",
-      selection,
+      selection: makeSelection({ wholeFiles: ["apps/web/lib/calc.ex"] }),
       lane: "compare",
       baseSha: "base123",
     });
-    expect(baseFlags).not.toContain("--since");
+    expect(flags).not.toContain("--since");
+    expect(flags).toContain("apps/web/lib/calc.ex");
   });
 
   test("buildRequiredFlags defaults --test-paths to test when run omits testPaths", () => {
