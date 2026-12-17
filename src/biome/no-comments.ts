@@ -28,12 +28,8 @@ export function reportTokenComments(
   token: BiomeSyntaxToken,
   registerDiagnostic: BiomePluginRuntime["registerDiagnostic"],
 ): void {
-  for (const comment of token.leadingComments()) {
-    registerDiagnostic(comment, "information", NO_COMMENTS_MESSAGE);
-  }
-  for (const comment of token.trailingComments()) {
-    registerDiagnostic(comment, "information", NO_COMMENTS_MESSAGE);
-  }
+  for (const comment of token.leadingComments()) registerDiagnostic(comment, "information", NO_COMMENTS_MESSAGE);
+  for (const comment of token.trailingComments()) registerDiagnostic(comment, "information", NO_COMMENTS_MESSAGE);
 }
 
 export function reportSubtreeComments(
@@ -41,12 +37,8 @@ export function reportSubtreeComments(
   registerDiagnostic: BiomePluginRuntime["registerDiagnostic"],
 ): void {
   if ("childrenWithTokens" in root) {
-    for (const child of root.childrenWithTokens()) {
-      reportSubtreeComments(child, registerDiagnostic);
-    }
-  } else {
-    reportTokenComments(root, registerDiagnostic);
-  }
+    for (const child of root.childrenWithTokens()) reportSubtreeComments(child, registerDiagnostic);
+  } else reportTokenComments(root, registerDiagnostic);
 }
 
 export function createNoCommentsRule(runtime: BiomePluginRuntime) {
@@ -59,17 +51,17 @@ export function createNoCommentsRule(runtime: BiomePluginRuntime) {
 }
 
 export async function loadBiomePluginRuntime(
-  importer: (specifier: string) => Promise<unknown> = (specifier) => import(specifier),
+  importer: () => Promise<unknown> = () => import("@biomejs/" + "runtime/plugin"),
 ): Promise<BiomePluginRuntime | null> {
   try {
-    return (await importer(["@biomejs", "runtime", "plugin"].join("/"))) as BiomePluginRuntime;
+    return (await importer()) as BiomePluginRuntime;
   } catch {
     return null;
   }
 }
 
 export function buildPluginRule(runtime: BiomePluginRuntime | null) {
-  return runtime !== null ? createNoCommentsRule(runtime) : undefined;
+  return runtime ? createNoCommentsRule(runtime) : undefined;
 }
 
 export const noComments = buildPluginRule(await loadBiomePluginRuntime());

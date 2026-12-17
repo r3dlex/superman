@@ -301,11 +301,10 @@ function collectExtraExactEntries(
   exactPaths: readonly string[],
   entries: Map<string, TarEntry>,
 ): void {
-  for (const rel of exactPaths) {
+  for (const rel of exactPaths)
     if (!entries.has(rel)) {
       entries.set(rel, { path: rel, content: readRequiredRegularFile(sourceRoot, rel), mode: 0o644 });
     }
-  }
 }
 
 export function assembleSourceBundle(input: AssembleSourceBundleInput): AssembledArchive {

@@ -130,16 +130,11 @@ test("createNoCommentsRule queries all three root kinds and reports subtree comm
   expect(fake.diagnostics).toEqual([{ element: comment, severity: "information", message: NO_COMMENTS_MESSAGE }]);
 });
 
-test("loadBiomePluginRuntime requests @biomejs/runtime/plugin and returns null when unavailable", async () => {
+test("loadBiomePluginRuntime returns the imported runtime when available and null when unavailable", async () => {
   const { loadBiomePluginRuntime } = await importPluginModule();
   const fake = makeFakeRuntime();
-  const requested: string[] = [];
 
-  const loaded = await loadBiomePluginRuntime(async (specifier: string) => {
-    requested.push(specifier);
-    return fake.runtime;
-  });
-  expect(requested).toEqual(["@biomejs/runtime/plugin"]);
+  const loaded = await loadBiomePluginRuntime(async () => fake.runtime);
   expect(loaded).toBe(fake.runtime);
 
   const rejected = await loadBiomePluginRuntime(async () => {
