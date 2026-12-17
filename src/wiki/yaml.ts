@@ -147,6 +147,10 @@ function splitPlainInlineComment(text: string): { text: string; hasComment: bool
   return { text: text.slice(0, match.index).trimEnd(), hasComment: true };
 }
 
+function hasPlainMappingColon(text: string): boolean {
+  return /:(?:[ \t]|$)/u.test(splitPlainInlineComment(text).text);
+}
+
 function leadingPropertyEnd(text: string): number {
   let pos = 0;
   for (const _step of [0, 1]) {
@@ -222,47 +226,87 @@ function readNodeProperties(
   return { props, rest };
 }
 
-function findBlockMappingColon(text: string): number | undefined {
-  const blockTokenStart = leadingPropertyEnd(text);
-  let flowDepth = 0;
-  let quote: "" | '"' | "'" = "";
-  let skipUntil = 0;
+function scanQuotedEnd(text: string, start: number): number | undefined {
+  const opener = text[start];
+  let skipUntil = start + 1;
   for (const [i, ch] of text.split("").entries()) {
     if (i < skipUntil) continue;
-    if (quote === '"') {
+    if (opener === '"') {
       if (ch === "\\") {
         skipUntil = i + 2;
       } else if (ch === '"') {
-        quote = "";
+        return i + 1;
       }
-      continue;
-    }
-    if (quote === "'") {
-      if (ch === "'") {
-        if (text[i + 1] === "'") {
-          skipUntil = i + 2;
-        } else {
-          quote = "";
-        }
+    } else if (ch === "'") {
+      if (text[i + 1] === "'") {
+        skipUntil = i + 2;
+      } else {
+        return i + 1;
       }
-      continue;
     }
-    if (i === blockTokenStart && (ch === '"' || ch === "'")) {
-      quote = ch;
+  }
+  return undefined;
+}
+
+function scanFlowEnd(text: string, start: number): number | undefined {
+  let depth = 1;
+  let expectToken = true;
+  let justClosedQuote = false;
+  let skipUntil = start + 1;
+  for (const [i, ch] of text.split("").entries()) {
+    if (i < skipUntil) continue;
+    if (expectToken && (ch === '"' || ch === "'")) {
+      const end = scanQuotedEnd(text, i);
+      if (end === undefined) return undefined;
+      skipUntil = end;
+      justClosedQuote = true;
       continue;
     }
     if (ch === "[" || ch === "{") {
-      flowDepth += 1;
+      depth += 1;
       continue;
     }
     if (ch === "]" || ch === "}") {
-      if (flowDepth > 0) flowDepth -= 1;
+      depth -= 1;
+      if (depth === 0) return i;
       continue;
     }
+    if (ch === "#" && isCommentStart(text, i)) return undefined;
+    if (
+      ch === "," ||
+      (ch === "?" && (text[i + 1] === " " || text[i + 1] === "\t")) ||
+      (ch === ":" && (justClosedQuote || isFlowColonNext(text[i + 1])))
+    ) {
+      expectToken = true;
+      justClosedQuote = false;
+    } else if (expectToken && (ch === "&" || ch === "!")) {
+      skipUntil = i + (/^[^\s,[\]{}]+/u.exec(text.slice(i)) as RegExpExecArray)[0].length;
+    } else if (ch !== " " && ch !== "\t") {
+      expectToken = false;
+    }
+  }
+  return undefined;
+}
+
+function findBlockMappingColon(text: string): number | undefined {
+  const start = leadingPropertyEnd(text);
+  const first = text[start];
+  let scanFrom = start;
+  if (first === '"' || first === "'") {
+    const afterQuote = scanQuotedEnd(text, start);
+    if (afterQuote === undefined) return undefined;
+    scanFrom = afterQuote;
+  } else if (first === "[" || first === "{") {
+    const afterFlow = scanFlowEnd(text, start);
+    if (afterFlow === undefined) return undefined;
+    scanFrom = afterFlow;
+  }
+  for (const [i, ch] of text.split("").entries()) {
+    if (i < scanFrom) continue;
     if (ch === "#" && isCommentStart(text, i)) {
       return undefined;
     }
-    if (flowDepth === 0 && ch === ":") {
+    if (ch === ":") {
       const next = text[i + 1];
       if (next === undefined || next === " " || next === "\t") {
         return i;
@@ -542,7 +586,7 @@ function parseMultilinePlainScalar(
     if (trimmed.startsWith("#")) break;
     const indent = countIndent(lineText, ctx.baseLine + idx);
     if (indent <= minIndent) break;
-    if (findBlockMappingColon(trimmed) !== undefined || isBlockIndicator(trimmed, "-")) break;
+    if (hasPlainMappingColon(trimmed) || isBlockIndicator(trimmed, "-")) break;
     if (pendingBlanks > 0) {
       parts.push("\n".repeat(pendingBlanks));
       pendingBlanks = 0;
@@ -642,7 +686,7 @@ function parseInlineValue(
     return { value: resolveAlias(match[1] as string, ctx, depth, lineNumber), nextIdx: lineIdx + 1 };
   }
 
-  if (findBlockMappingColon(stripped) !== undefined) {
+  if (hasPlainMappingColon(stripped)) {
     throw new YamlSyntaxError("ambiguous nested mapping colon in plain scalar value", lineNumber, 1);
   }
 

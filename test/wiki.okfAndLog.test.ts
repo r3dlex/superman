@@ -923,24 +923,28 @@ describe("Active log parsing, archive discovery, and PR transitions", () => {
   });
 
   test.each([
-    { label: "type log-archive at custom path", file: "wiki/history.md", fm: { type: "log-archive" }, expected: true },
-    { label: "type log_archive at custom path", file: "wiki/history.md", fm: { type: "log_archive" }, expected: true },
-    { label: "root log-2025.md archive path", file: "log-2025.md", fm: { type: "concept" }, expected: true },
-    { label: "wiki/log-2025.md concept page", file: "wiki/log-2025.md", fm: { type: "concept" }, expected: true },
-    { label: "wiki/log-2025.md.bak non-markdown", file: "wiki/log-2025.md.bak", fm: undefined, expected: false },
-    { label: "wiki/logs/2025.md concept page", file: "wiki/logs/2025.md", fm: { type: "concept" }, expected: true },
-    { label: "other/wiki/logs/2025.md non-root", file: "other/wiki/logs/2025.md", fm: undefined, expected: false },
-    { label: "wiki/logs/2025.md.bak non-markdown", file: "wiki/logs/2025.md.bak", fm: undefined, expected: false },
-    { label: "ordinary concept page", file: "wiki/architecture.md", fm: { type: "concept" }, expected: false },
-    { label: "active wiki/log.md", file: "wiki/log.md", fm: undefined, expected: false },
+    { label: "type log-archive at custom path", file: "wiki/history.md", fm: { type: "log-archive" } },
+    { label: "type log_archive at custom path", file: "wiki/history.md", fm: { type: "log_archive" } },
+    { label: "root log-2025.md archive path", file: "log-2025.md", fm: { type: "concept" } },
+    { label: "wiki/log-2025.md concept page", file: "wiki/log-2025.md", fm: { type: "concept" } },
+    { label: "wiki/logs/2025.md concept page", file: "wiki/logs/2025.md", fm: { type: "concept" } },
+  ])("recognizes $label as a log archive", ({ file, fm }) => {
+    expect(isLogArchivePage(file, fm)).toBe(true);
+  });
+
+  test.each([
+    { label: "wiki/log-2025.md.bak non-markdown", file: "wiki/log-2025.md.bak", fm: undefined },
+    { label: "other/wiki/logs/2025.md non-root", file: "other/wiki/logs/2025.md", fm: undefined },
+    { label: "wiki/logs/2025.md.bak non-markdown", file: "wiki/logs/2025.md.bak", fm: undefined },
+    { label: "ordinary concept page", file: "wiki/architecture.md", fm: { type: "concept" } },
+    { label: "active wiki/log.md", file: "wiki/log.md", fm: undefined },
     {
       label: "prototype-inherited log-archive type",
       file: "wiki/ordinary.md",
       fm: Object.create({ type: "log-archive" }) as YamlValue,
-      expected: false,
     },
-  ])("classifies log-archive eligibility for $label", ({ file, fm, expected }) => {
-    expect(isLogArchivePage(file, fm)).toBe(expected);
+  ])("excludes $label from log-archive classification", ({ file, fm }) => {
+    expect(isLogArchivePage(file, fm)).toBe(false);
   });
 
   test("ignores fenced blocks, indented code, inline code, and prose in archives", () => {
@@ -1290,9 +1294,10 @@ describe("Forge PR identity resolution", () => {
   });
 
   test.each([
-    { label: "pull_request event", eventName: "pull_request" },
-    { label: "pull_request_target event", eventName: "pull_request_target" },
-  ])("requires PR verification on fork $label even when branch matches baseBranch", async ({ eventName }) => {
+    { label: "pull_request event in ci", eventName: "pull_request", stage: "ci" as const },
+    { label: "pull_request_target event in ci", eventName: "pull_request_target", stage: "ci" as const },
+    { label: "pull_request_target in wiki-check", eventName: "pull_request_target", stage: "wiki-check" as const },
+  ])("requires PR verification on fork $label even when branch matches baseBranch", async ({ eventName, stage }) => {
     const dir = mkdtempSync(join(tmpdir(), "superman-wiki-fork-"));
     tempDirs.push(dir);
     const eventPath = join(dir, "event.json");
@@ -1302,7 +1307,7 @@ describe("Forge PR identity resolution", () => {
       repo: "acme/widgets",
       branch: "main",
       baseBranch: "main",
-      stage: "ci",
+      stage,
       staged: false,
       env: { GITHUB_EVENT_NAME: eventName, GITHUB_EVENT_PATH: eventPath },
     });

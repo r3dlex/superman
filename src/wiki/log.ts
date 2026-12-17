@@ -359,6 +359,10 @@ function readEventPrNumber(eventPath: string): { ok: true; number: number } | { 
   return { ok: true, number: num as number };
 }
 
+function isPullRequestEvent(eventName: string | undefined): boolean {
+  return eventName === "pull_request" || eventName === "pull_request_target";
+}
+
 function isReleaseOrMainContext(params: {
   stage: "pre-commit" | "pre-pr" | "ci" | "nightly" | "wiki-check";
   branch: string;
@@ -367,7 +371,7 @@ function isReleaseOrMainContext(params: {
 }): boolean {
   if (params.stage === "nightly") return true;
   const eventName = params.env.GITHUB_EVENT_NAME;
-  if (eventName === "pull_request" || eventName === "pull_request_target") return false;
+  if (isPullRequestEvent(eventName)) return false;
   if (eventName === "schedule" || eventName === "workflow_dispatch" || eventName === "release") return true;
   if (params.env.GITHUB_REF?.startsWith("refs/tags/")) return true;
   if (params.branch === params.baseBranch) return true;
@@ -421,7 +425,7 @@ export async function resolveWikiPrIdentity(params: {
   }
 
   const eventPath = nonEmptyText(params.env.GITHUB_EVENT_PATH);
-  if (eventPath && (params.env.GITHUB_EVENT_NAME === "pull_request" || params.stage === "ci")) {
+  if (eventPath && (isPullRequestEvent(params.env.GITHUB_EVENT_NAME) || params.stage === "ci")) {
     const parsed = readEventPrNumber(eventPath);
     if (!parsed.ok) {
       return {

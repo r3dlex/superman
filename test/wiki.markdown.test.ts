@@ -423,18 +423,23 @@ describe("Markdown link, heading, and code-context parsing", () => {
   });
 
   test.each([
-    { label: "blockquote line", md: "> quote\n---", expectedSlugs: [] },
-    { label: "list item line", md: "- list\n---", expectedSlugs: [] },
-    { label: "thematic break line", md: "***  \n---", expectedSlugs: [] },
-    { label: "mid-line underline", md: "Not Setext\nfoo ---", expectedSlugs: [] },
-    { label: "trailing text on underline", md: "Not Setext\n--- extra", expectedSlugs: [] },
+    { label: "blockquote line", md: "> quote\n---" },
+    { label: "list item line", md: "- list\n---" },
+    { label: "thematic break line", md: "***  \n---" },
+    { label: "mid-line underline", md: "Not Setext\nfoo ---" },
+    { label: "trailing text on underline", md: "Not Setext\n--- extra" },
+  ])("ignores non-Setext underline after $label", ({ md }) => {
+    expect(parseMarkdown(md, 1).headings).toEqual([]);
+  });
+
+  test.each([
     { label: "non-blockquote mid-line angle", md: "foo > not-quote\n---", expectedSlugs: ["foo--not-quote"] },
     {
       label: "non-break text with dashes",
       md: "foo ---\n---\n---x\n---\na---b\n---",
       expectedSlugs: ["foo----", "---x", "a---b"],
     },
-  ])("classifies Setext heading eligibility for $label", ({ md, expectedSlugs }) => {
+  ])("extracts Setext heading for $label", ({ md, expectedSlugs }) => {
     expect(parseMarkdown(md, 1).headings.map((h: { slug: string }) => h.slug)).toEqual(expectedSlugs);
   });
 

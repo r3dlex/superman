@@ -191,12 +191,137 @@ describe("YAML scalar parsing", () => {
     });
   });
 
-  test("rejects ambiguous mapping colon following an apostrophe in a plain scalar", () => {
-    expect(parseYaml("title: it's broken: yes")).toMatchObject({
-      ok: false,
-      line: 1,
-      message: expect.stringContaining("ambiguous nested mapping colon"),
+  test.each([
+    { label: "apostrophe before colon", input: "title: it's broken: yes", line: 1 },
+    { label: "unquoted bracket before colon", input: "title: foo [bar: baz", line: 1 },
+    { label: "unquoted brace before colon", input: "title: foo {bar: baz", line: 1 },
+    { label: "trailing colon at end of plain scalar", input: "title: trailing:", line: 1 },
+    { label: "quoted colon on continuation line", input: 'title: first\n  "second: line"', line: 2 },
+  ])("rejects plain scalar with ambiguous mapping colon for $label", ({ input, line }) => {
+    expect(parseYaml(input)).toMatchObject({ ok: false, line });
+  });
+
+  test("parses block mapping key containing an unquoted opening bracket", () => {
+    expect(parseYaml("foo [bar: baz\nurls:\n  - http://example.com\n")).toEqual({
+      ok: true,
+      value: { "foo [bar": "baz", urls: ["http://example.com"] },
+      tags: {},
     });
+  });
+
+  test("parses root multiline quoted scalar containing a mapping colon", () => {
+    expect(parseYaml('"hello: world\n  cont"')).toEqual({
+      ok: true,
+      value: "hello: world cont",
+      tags: {},
+    });
+  });
+
+  test.each([
+    {
+      label: "double-quoted brace in sequence map",
+      input: 'sources:\n  - { label: "close }", ref: "docs/a.md" }',
+      expected: { sources: [{ label: "close }", ref: "docs/a.md" }] },
+    },
+    {
+      label: "single-quoted brace in sequence map",
+      input: "sources:\n  - { label: 'close }', ref: \"docs/a.md\" }",
+      expected: { sources: [{ label: "close }", ref: "docs/a.md" }] },
+    },
+    {
+      label: "quoted bracket in sequence flow array",
+      input: 'items:\n  - [ "array ]", k: 1 ]',
+      expected: { items: [["array ]", { k: 1 }]] },
+    },
+    {
+      label: "apostrophe and tagged bracket in root",
+      input: '[it\'s, !t "a]b", k: 1]',
+      expected: ["it's", "a]b", { k: 1 }],
+    },
+    {
+      label: "explicit space and tab flow keys",
+      input: "{ ? \"a}b\": 1, ?\t'c}d': 2, e: 3 }",
+      expected: { "a}b": 1, "c}d": 2, e: 3 },
+    },
+    {
+      label: "block-indented flow map with brace",
+      input: 'meta:\n  { label: "close }", ref: "docs/a.md" }',
+      expected: { meta: { label: "close }", ref: "docs/a.md" } },
+    },
+    {
+      label: "anchored and tagged sequence flow map",
+      input: 'items:\n  - &m !t { label: "close }", ref: "b" }',
+      expected: { items: [{ label: "close }", ref: "b" }] },
+    },
+    {
+      label: "JSON-style double-quoted brace value",
+      input: '{"a":"}", "": "x}", "b": 1}',
+      expected: { a: "}", "": "x}", b: 1 },
+    },
+    {
+      label: "JSON-style single-quoted brace value",
+      input: '{"a":\'}\', "b": 1}',
+      expected: { a: "}", b: 1 },
+    },
+    {
+      label: "anchored quote and nested flow array",
+      input: 'items:\n  - { a: [&x "y]z", *x], b: { c: 1 }, ref: "docs/a.md" }',
+      expected: { items: [{ a: ["y]z", "y]z"], b: { c: 1 }, ref: "docs/a.md" }] },
+    },
+    {
+      label: "apostrophe before quoted brace",
+      input: "items:\n  - { a: it's, b: \"don't close }\", c: 1 }",
+      expected: { items: [{ a: "it's", b: "don't close }", c: 1 }] },
+    },
+    {
+      label: "multi-word plain quote before brace",
+      input: "items:\n  - { a: foo 'bar, b: \"don't }\", c: 1 }",
+      expected: { items: [{ a: "foo 'bar", b: "don't }", c: 1 }] },
+    },
+    {
+      label: "multiline quoted bracket with colon",
+      input: '["unclosed ] : 1\n  still quoted", k: 1]',
+      expected: ["unclosed ] : 1 still quoted", { k: 1 }],
+    },
+    {
+      label: "plain colon-quote token in flow map",
+      input: "items:\n  - { a: x:'y, b: \"don't }\", c: 1 }",
+      expected: { items: [{ a: "x:'y", b: "don't }", c: 1 }] },
+    },
+    {
+      label: "leading colon-quote in flow array",
+      input: "items:\n  - [ :'y, \"don't ]\", k: 1 ]",
+      expected: { items: [[":'y", "don't ]", { k: 1 }]] },
+    },
+    {
+      label: "quoted item then plain colon-quote",
+      input: 'items:\n  - [ "q", :\'y, "don\'t ]", k: 1 ]',
+      expected: { items: [["q", ":'y", "don't ]", { k: 1 }]] },
+    },
+    {
+      label: "plain question-quote token in flow map",
+      input: "items:\n  - { a: ?'y, b: \"don't }\", c: 1 }",
+      expected: { items: [{ a: "?'y", b: "don't }", c: 1 }] },
+    },
+    {
+      label: "multiline flow comment bracket",
+      input: '["a", # comment ] : 1\n  "b"]',
+      expected: ["a", "b"],
+    },
+    {
+      label: "multiline quoted colon in root flow",
+      input: '["line1: a\n  line2", k: 1]',
+      expected: ["line1: a line2", { k: 1 }],
+    },
+    {
+      label: "multiline nested flow map with colon",
+      input: "[{ a: 1,\n  b: 2 }]",
+      expected: [{ a: 1, b: 2 }],
+    },
+  ])("parses flow collection containing quoted delimiters for $label", ({ input, expected }) => {
+    const res = parseYaml(input);
+    expect(res.ok, res.ok ? "" : res.message).toBe(true);
+    if (res.ok) expect(res.value).toEqual(expected);
   });
 
   test("recognizes quoted keys after node properties and flow values containing quotes and tags", () => {
@@ -694,6 +819,8 @@ describe("YAML tags, anchors, aliases, and safety defenses", () => {
       needle: "trailing characters after quoted mapping key",
     },
     { label: "block sequence key", input: "[1]: 2", needle: "non-scalar mapping key" },
+    { label: "nested block sequence key", input: "[[1]]: 2", needle: "non-scalar mapping key" },
+    { label: "quoted flow map key", input: '{"a": "}"}: 2', needle: "non-scalar mapping key" },
     { label: "block mapping key", input: "{a: 1}: 2", needle: "non-scalar mapping key" },
     {
       label: "unexpected bracket in flow scalar",
