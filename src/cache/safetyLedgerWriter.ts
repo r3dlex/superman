@@ -41,6 +41,8 @@ import {
   verifySafetyLedgerEnvelope,
 } from "./safetyLedgerEnvelope.ts";
 
+export { validateReceiptIdentities } from "./remoteWriter.ts";
+
 const SAFE_RUN_ID_PATTERN = /^[A-Za-z0-9._-]+$/u;
 const SAFETY_WRITER_ROLES = ["cache-writer", "safety-ledger-writer"] as const;
 const MAX_LEDGER_AGE_HOURS = 48;
@@ -135,6 +137,9 @@ function validateSafetyLedgerWriterProvenance(
   if (payloadErr) return payloadErr;
   if (payload.unresolvedIncidents > 0 && payload.state === "on") {
     return "safety ledger cannot enable optimization while unresolved incidents exist";
+  }
+  if (payload.state === "on" && payload.providerQuarantines.some((id) => id === "*" || id === "all")) {
+    return "safety ledger cannot enable optimization with wildcard provider quarantine";
   }
   if (!nonEmptyText(expectedRun.repo) || !nonEmptyText(expectedRun.baseBranch) || !nonEmptyText(expectedRun.runId)) {
     return "expected audit run identity is incomplete";

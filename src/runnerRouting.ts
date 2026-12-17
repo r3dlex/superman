@@ -1,7 +1,7 @@
 const HOSTED_RUNNER_PREFIXES = ["github actions", "hosted agent"] as const;
 
 export function isHostedRunnerName(name: string): boolean {
-  const lower = name.toLowerCase();
+  const lower = name.trim().toLowerCase();
   return HOSTED_RUNNER_PREFIXES.some((prefix) => lower.startsWith(prefix));
 }
 

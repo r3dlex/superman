@@ -21,6 +21,7 @@ import {
   buildRemoteSafetyLedgerLocation,
   createRemoteSafetyLedgerReader,
   publishSignedSafetyLedger,
+  validateReceiptIdentities,
 } from "../src/cache/safetyLedgerWriter.ts";
 import { prepareStageGateCache, resolveRepoSafetyLedger } from "../src/cache/stageContext.ts";
 import { canonicalJson } from "../src/canonicalJson.ts";
@@ -2159,6 +2160,16 @@ describe("trusted safety ledger writer and remote reader", () => {
       patch: { state: "on" as const, unresolvedIncidents: 1 },
       substr: "while unresolved incidents exist",
     },
+    {
+      label: "star wildcard quarantine with state on",
+      patch: { state: "on" as const, providerQuarantines: ["*"] },
+      substr: "wildcard provider quarantine",
+    },
+    {
+      label: "all wildcard quarantine with state on",
+      patch: { state: "on" as const, providerQuarantines: ["all"] },
+      substr: "wildcard provider quarantine",
+    },
   ])("publishSignedSafetyLedger rejects $label", async ({ patch, substr }) => {
     const keys = makeEd25519Keys();
     const payload = makeSafetyLedgerPayload(sha("f"), patch);
@@ -2187,11 +2198,10 @@ describe("trusted safety ledger writer and remote reader", () => {
     }
   });
 
-  test("publishSignedSafetyLedger accepts exact 48-hour age and exact 60-second clock skew timestamps", async () => {
+  test("publishSignedSafetyLedger accepts audit completedAt at exact 48-hour age boundary", async () => {
     const keys = makeEd25519Keys();
     const base = makeSafetyLedgerPayload(sha("f"));
     const payload = makeSafetyLedgerPayload(sha("f"), {
-      updatedAt: "2026-12-16T12:01:00.000Z",
       audit: { ...base.audit, completedAt: "2026-12-14T12:00:00.000Z" },
     });
     const outcome = await publishSignedSafetyLedger({
@@ -2213,6 +2223,129 @@ describe("trusted safety ledger writer and remote reader", () => {
       now: AUDIT_NOW,
     });
     expect(outcome.ok).toBe(true);
+  });
+
+  test("publishSignedSafetyLedger accepts updatedAt at exact 60-second clock skew boundary", async () => {
+    const keys = makeEd25519Keys();
+    const payload = makeSafetyLedgerPayload(sha("f"), {
+      updatedAt: "2026-12-16T12:01:00.000Z",
+    });
+    const outcome = await publishSignedSafetyLedger({
+      config: { url: null, bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      writerContext: makeWriterContext(),
+      env: {
+        SUPERMAN_JOB_ROLE: "safety-ledger-writer",
+        GITHUB_EVENT_NAME: "schedule",
+        GITHUB_REF: "refs/heads/main",
+        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: keys.privateKeyPem,
+      },
+      payload,
+      expectedRun: makeExpectedProducerRun(payload),
+      actualArtifactDigest: payload.audit.artifactDigest,
+      approvedProfiles: makeApprovedWriterProfiles(),
+      approvedRuntimes: makeApprovedWriterRuntimes(),
+      operatorSeparation: makeOperatorSeparation(),
+      publishRemote: false,
+      now: AUDIT_NOW,
+    });
+    expect(outcome.ok).toBe(true);
+  });
+
+  test("publishSignedSafetyLedger accepts non-wildcard providerQuarantines when state is on", async () => {
+    const keys = makeEd25519Keys();
+    const payload = makeSafetyLedgerPayload(sha("f"), {
+      state: "on",
+      providers: { ts: "on", elixir: "quarantined" },
+      providerQuarantines: ["elixir"],
+    });
+    const outcome = await publishSignedSafetyLedger({
+      config: { url: null, bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      writerContext: makeWriterContext(),
+      env: {
+        SUPERMAN_JOB_ROLE: "safety-ledger-writer",
+        GITHUB_EVENT_NAME: "schedule",
+        GITHUB_REF: "refs/heads/main",
+        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: keys.privateKeyPem,
+      },
+      payload,
+      expectedRun: makeExpectedProducerRun(payload),
+      actualArtifactDigest: payload.audit.artifactDigest,
+      approvedProfiles: makeApprovedWriterProfiles(),
+      approvedRuntimes: makeApprovedWriterRuntimes(),
+      operatorSeparation: makeOperatorSeparation(),
+      publishRemote: false,
+      now: AUDIT_NOW,
+    });
+    expect(outcome.ok).toBe(true);
+  });
+
+  test("publishSignedSafetyLedger accepts wildcard providerQuarantines when state is quarantined", async () => {
+    const keys = makeEd25519Keys();
+    const payload = makeSafetyLedgerPayload(sha("f"), {
+      state: "quarantined",
+      providerQuarantines: ["*"],
+    });
+    const outcome = await publishSignedSafetyLedger({
+      config: { url: null, bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      writerContext: makeWriterContext(),
+      env: {
+        SUPERMAN_JOB_ROLE: "safety-ledger-writer",
+        GITHUB_EVENT_NAME: "schedule",
+        GITHUB_REF: "refs/heads/main",
+        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: keys.privateKeyPem,
+      },
+      payload,
+      expectedRun: makeExpectedProducerRun(payload),
+      actualArtifactDigest: payload.audit.artifactDigest,
+      approvedProfiles: makeApprovedWriterProfiles(),
+      approvedRuntimes: makeApprovedWriterRuntimes(),
+      operatorSeparation: makeOperatorSeparation(),
+      publishRemote: false,
+      now: AUDIT_NOW,
+    });
+    expect(outcome.ok).toBe(true);
+  });
+
+  test("validateReceiptIdentities rejects an existing-image profile whose approved imageDigest is invalid", () => {
+    const payload = makeSafetyLedgerPayload(sha("f"), {
+      executionBinding: makeLedgerExecutionBinding({
+        profileId: "linux-arm64-image",
+        profilePolicyHash: sha("b"),
+        platform: "linux-arm64",
+        environmentKind: "existing-image",
+        imageDigest: sha("c"),
+        nativeInventoryHash: undefined,
+      }),
+    });
+    const expectedRun = makeExpectedProducerRun(payload);
+    const receiptExec = {
+      profileId: "linux-arm64-image",
+      profileHash: sha("b"),
+      platform: "linux-arm64",
+      environmentKind: "existing-image",
+      runId: expectedRun.runId,
+      attempt: expectedRun.attempt,
+      ref: expectedRun.ref,
+      eventName: expectedRun.eventName,
+      repository: expectedRun.repo,
+    };
+    const err = validateReceiptIdentities(
+      {
+        producerReceipt: { runtimeIdentity: payload.runtimeIdentity },
+        expectedRun,
+        producerExecutionIdentity: payload.executionBinding,
+        producerRuntimeIdentity: payload.runtimeIdentity,
+      },
+      receiptExec,
+      {
+        profileId: "linux-arm64-image",
+        profilePolicyHash: sha("b"),
+        platform: "linux-arm64",
+        environmentKind: "existing-image",
+        imageDigest: "not-a-digest",
+      },
+    );
+    expect(err).toContain("imageDigest mismatches approved profile");
   });
 
   test("publishSignedSafetyLedger accepts unresolvedIncidents when state is quarantined", async () => {
@@ -3704,6 +3837,39 @@ describe("signed safety ledger enforcement in local resolver and gate execution"
       gate: "G2",
       affected: false,
       receipt: ".superman-ci/quarantined-full-no-cache.json",
+      host,
+      env: { ...cleanAffectedEnv(), SUPERMAN_SAFETY_LEDGER: ledgerPath },
+      now: AUDIT_NOW,
+    });
+    expect(outcome.code, outcome.stderr).toBe(0);
+    expect(calls.find((c) => c.args.includes("vitest"))?.args).toContain("--no-cache");
+  });
+
+  test("runStageGate passes --no-cache to Vitest when safety ledger is on but quarantines G2-test", async () => {
+    const cfg = affectedTestConfig();
+    cfg.forge.repo = AUDIT_REPO;
+    delete cfg.affected;
+    const { root, baseSha, host, calls } = setupInProcessStageRepo(cfg);
+    const ledgerPath = join(root, "on-g2test-quarantined.json");
+    writeFileSync(
+      ledgerPath,
+      JSON.stringify({
+        version: 1,
+        repo: AUDIT_REPO,
+        state: "on",
+        updatedAt: "2026-12-16T10:00:00.000Z",
+        selectionMissRate: 0,
+        cacheQuarantines: ["G2-test"],
+      }),
+      "utf8",
+    );
+    const outcome = await runStageGate({
+      cwd: root,
+      stage: "pre-pr",
+      base: baseSha,
+      gate: "G2",
+      affected: false,
+      receipt: ".superman-ci/on-g2test-quarantined.json",
       host,
       env: { ...cleanAffectedEnv(), SUPERMAN_SAFETY_LEDGER: ledgerPath },
       now: AUDIT_NOW,

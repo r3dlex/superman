@@ -673,7 +673,8 @@ function stageTestArgv(options: StageQualityOptions, stageCache: StageGateCacheC
     options.stage === "nightly" ||
     stageCache.stageUncachedFullRequired ||
     options.affectedModel?.execution.uncachedFullRequired === true ||
-    (options.safetyLedger !== undefined && options.safetyLedger.state !== "on");
+    (options.safetyLedger !== undefined &&
+      (options.safetyLedger.state !== "on" || isGateQuarantined("G2-test", options.safetyLedger.cacheQuarantines)));
   return forceNoCache && baseTestArgv.includes("vitest") && !baseTestArgv.includes("--no-cache")
     ? [...baseTestArgv, "--no-cache"]
     : baseTestArgv;

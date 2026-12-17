@@ -72,8 +72,10 @@ export async function runBoundedCulpritReplay(params: BoundedCulpritReplayParams
   }
 
   const cap = Math.min(MAX_REPLAY_CANDIDATES, requestedCap);
-  const truncated = params.candidates.length > cap;
-  const bounded = truncated ? params.candidates.slice(params.candidates.length - cap) : [...params.candidates];
+  const preWindowCount = Math.max(0, params.candidates.length - cap);
+  const truncated = preWindowCount > 0;
+  const truncatedPrs = params.candidates.slice(0, preWindowCount).map((c) => c.pr);
+  const bounded = params.candidates.slice(preWindowCount);
   const deadlineMs = params.startedAtMs + params.timeoutMs;
   const memo = new Map<string, "pass" | "fail">();
   const replayedCommits: string[] = [];
@@ -148,7 +150,7 @@ export async function runBoundedCulpritReplay(params: BoundedCulpritReplayParams
       return {
         status: "unresolved",
         reason: baseEval.reason,
-        remainingCandidatePrs: bounded.map((c) => c.pr),
+        remainingCandidatePrs: params.candidates.map((c) => c.pr),
         replayedCommits,
       };
     }
@@ -158,7 +160,7 @@ export async function runBoundedCulpritReplay(params: BoundedCulpritReplayParams
         reason: truncated
           ? "regression already present before bounded rolling candidate window"
           : "target already failed at merge window base",
-        remainingCandidatePrs: (truncated ? params.candidates : bounded).map((c) => c.pr),
+        remainingCandidatePrs: params.candidates.map((c) => c.pr),
         replayedCommits,
       };
     }
@@ -208,7 +210,7 @@ export async function runBoundedCulpritReplay(params: BoundedCulpritReplayParams
       return {
         status: "unresolved",
         reason: baseEval.reason,
-        remainingCandidatePrs: bounded.slice(i).map((c) => c.pr),
+        remainingCandidatePrs: [...truncatedPrs, ...bounded.slice(i).map((c) => c.pr)],
         replayedCommits,
       };
     }
@@ -217,7 +219,7 @@ export async function runBoundedCulpritReplay(params: BoundedCulpritReplayParams
       return {
         status: "unresolved",
         reason: headEval.reason,
-        remainingCandidatePrs: bounded.slice(i).map((c) => c.pr),
+        remainingCandidatePrs: [...truncatedPrs, ...bounded.slice(i).map((c) => c.pr)],
         replayedCommits,
       };
     }
@@ -233,7 +235,7 @@ export async function runBoundedCulpritReplay(params: BoundedCulpritReplayParams
     reason: truncated
       ? "no culprit confirmed within bounded rolling candidate window"
       : "culprit replay was inconclusive across merge window candidates",
-    remainingCandidatePrs: (truncated ? params.candidates : bounded).map((c) => c.pr),
+    remainingCandidatePrs: params.candidates.map((c) => c.pr),
     replayedCommits,
   };
 }

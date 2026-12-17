@@ -330,6 +330,100 @@ describe("bounded base and head culprit replay", () => {
     }
   });
 
+  test("includes unexamined pre-window candidates when a truncated linear window fails on base replay", async () => {
+    const candidates = makeLinearPrWindow(55);
+    const result = await runBoundedCulpritReplay({
+      gate: "G2-test",
+      targetId: "ts:test/app.test.ts",
+      provider: "ts",
+      candidates,
+      timeoutMs: 60_000,
+      startedAtMs: AUDIT_NOW_MS,
+      now: () => AUDIT_NOW_MS,
+      runner: async () => ({
+        outcome: "error" as const,
+        runtimeEvidence: makeRuntimeEvidence(),
+        executionEvidence: makeExecutionEvidence("linux-x64"),
+        reason: "runner error on base",
+      }),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedProfiles: makeExpectedProfiles(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(result.status).toBe("unresolved");
+    if (result.status !== "unresolved") return;
+    expect(result.remainingCandidatePrs).toHaveLength(55);
+    expect(result.remainingCandidatePrs[0]).toBe(candidates[0]?.pr);
+  });
+
+  test("includes unexamined pre-window candidates when a truncated parallel window aborts mid-loop on base replay", async () => {
+    const candidates = Array.from({ length: 55 }, (_, i) =>
+      makeCandidatePr(i + 1, {
+        baseSha: makeHexCommit(1100 + i * 2),
+        headSha: makeHexCommit(1101 + i * 2),
+      }),
+    );
+    const secondBounded = candidates[6] as (typeof candidates)[number];
+    const result = await runBoundedCulpritReplay({
+      gate: "G2-test",
+      targetId: "ts:test/app.test.ts",
+      provider: "ts",
+      candidates,
+      timeoutMs: 60_000,
+      startedAtMs: AUDIT_NOW_MS,
+      now: () => AUDIT_NOW_MS,
+      runner: async ({ commitSha }: { commitSha: string }) => ({
+        outcome: commitSha === secondBounded.baseSha ? ("error" as const) : ("pass" as const),
+        runtimeEvidence: makeRuntimeEvidence(),
+        executionEvidence: makeExecutionEvidence("linux-x64"),
+        reason: "mid-loop base failure",
+      }),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedProfiles: makeExpectedProfiles(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(result.status).toBe("unresolved");
+    if (result.status !== "unresolved") return;
+    expect(result.remainingCandidatePrs).toHaveLength(54);
+    expect(result.remainingCandidatePrs[0]).toBe(candidates[0]?.pr);
+    expect(result.remainingCandidatePrs).not.toContain(candidates[5]?.pr);
+    expect(result.remainingCandidatePrs).toContain(secondBounded.pr);
+  });
+
+  test("includes unexamined pre-window candidates when a truncated parallel window aborts mid-loop on head replay", async () => {
+    const candidates = Array.from({ length: 55 }, (_, i) =>
+      makeCandidatePr(i + 1, {
+        baseSha: makeHexCommit(1300 + i * 2),
+        headSha: makeHexCommit(1301 + i * 2),
+      }),
+    );
+    const secondBounded = candidates[6] as (typeof candidates)[number];
+    const result = await runBoundedCulpritReplay({
+      gate: "G2-test",
+      targetId: "ts:test/app.test.ts",
+      provider: "ts",
+      candidates,
+      timeoutMs: 60_000,
+      startedAtMs: AUDIT_NOW_MS,
+      now: () => AUDIT_NOW_MS,
+      runner: async ({ commitSha }: { commitSha: string }) => ({
+        outcome: commitSha === secondBounded.headSha ? ("timeout" as const) : ("pass" as const),
+        runtimeEvidence: makeRuntimeEvidence(),
+        executionEvidence: makeExecutionEvidence("linux-x64"),
+        reason: "mid-loop head timeout",
+      }),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedProfiles: makeExpectedProfiles(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(result.status).toBe("unresolved");
+    if (result.status !== "unresolved") return;
+    expect(result.remainingCandidatePrs).toHaveLength(54);
+    expect(result.remainingCandidatePrs[0]).toBe(candidates[0]?.pr);
+    expect(result.remainingCandidatePrs).not.toContain(candidates[5]?.pr);
+    expect(result.remainingCandidatePrs).toContain(secondBounded.pr);
+  });
+
   test("includes unexamined pre-window candidates when a truncated parallel window ends unresolved", async () => {
     const candidates = Array.from({ length: 55 }, (_, i) =>
       makeCandidatePr(i + 1, {
@@ -1229,6 +1323,11 @@ describe("runtime and self-hosted execution evidence validation", () => {
       substr: "hosted runner",
     },
     {
+      label: "leading-space hosted runner name",
+      evidence: makeExecutionEvidence("linux-x64", { runnerName: "  GitHub Actions 2" }),
+      substr: "hosted runner",
+    },
+    {
       label: "hosted ubuntu-latest label",
       evidence: makeExecutionEvidence("linux-x64", { runsOn: ["self-hosted", "ubuntu-latest"] }),
       substr: "hosted label ubuntu-latest",
@@ -1481,7 +1580,7 @@ describe("runtime and self-hosted execution evidence validation", () => {
     expect(JSON.stringify(attempts)).toBe(beforeSnapshot);
   });
 
-  test("evaluateAuditLegs marks missing native platform or untrusted leg evidence as untrusted rather than a pass", () => {
+  test("evaluateAuditLegs marks a required platform with only an unavailable attempt as untrusted", () => {
     const missingArm = makePassingLegAttempts().filter((a) => a.platform !== "linux-arm64");
     const offlineArm: AuditLegAttempt = {
       runId: "100",

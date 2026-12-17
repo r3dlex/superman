@@ -123,6 +123,10 @@ function sanitizeAuditReset(
   return text as string;
 }
 
+function isWildcardProvider(provider: string): boolean {
+  return provider === "*" || provider === "all";
+}
+
 function buildSafetyLedgerPayload(params: {
   input: AuditSafetyEvaluationInput;
   legTrusted: boolean;
@@ -141,26 +145,29 @@ function buildSafetyLedgerPayload(params: {
   const repoSelectionDisabled =
     !legTrusted ||
     unresolved.length > 0 ||
-    activeSelection.some((rec) => rec.scope === "repository" || rec.provider === "*");
+    activeSelection.some((rec) => rec.scope === "repository" || isWildcardProvider(rec.provider));
 
-  const quarantinedProviderSet = new Set<string>();
   const providers: Record<string, SafetyLedgerProviderState> = {};
-  const allProviders = [...new Set([...input.configuredProviders, ...Object.keys(incidence.providerIncidence)])].sort(
-    compareText,
-  );
+  const providerQuarantines: string[] = [];
+  const activeQuarantinedProviders = activeSelection
+    .map((rec) => rec.provider)
+    .filter((provider) => !isWildcardProvider(provider));
+  const allProviders = [
+    ...new Set([
+      ...input.configuredProviders,
+      ...Object.keys(incidence.providerIncidence),
+      ...activeQuarantinedProviders,
+    ]),
+  ].sort(compareText);
   for (const provider of allProviders) {
     const directlyQuarantined = activeSelection.some((rec) => rec.provider === provider);
     if (repoSelectionDisabled || directlyQuarantined) {
       providers[provider] = "quarantined";
-      quarantinedProviderSet.add(provider);
+      providerQuarantines.push(provider);
     } else {
       providers[provider] = "on";
     }
   }
-  for (const rec of activeSelection) {
-    if (rec.provider !== "*") quarantinedProviderSet.add(rec.provider);
-  }
-  const providerQuarantines = [...quarantinedProviderSet].sort(compareText);
   const activeCacheGates = [...new Set(activeCache.map((rec) => rec.gate))].sort(compareText);
   const checkedProviders = input.configuredProviders.length > 0 ? input.configuredProviders : allProviders;
   const allConfiguredQuarantined =
@@ -202,7 +209,8 @@ function buildSafetyLedgerPayload(params: {
 export async function evaluateAuditSafetyState(
   input: AuditSafetyEvaluationInput,
 ): Promise<AuditSafetyEvaluationResult> {
-  const startedAtMs = input.startedAtMs ?? input.now();
+  const rawStartedAtMs = input.startedAtMs ?? input.now();
+  const startedAtMs = Number.isFinite(rawStartedAtMs) ? rawStartedAtMs : 0;
   const detectedAt = new Date(startedAtMs).toISOString();
   const cap = resolveWindowCap(input.windowSize);
 
@@ -224,6 +232,14 @@ export async function evaluateAuditSafetyState(
   const newSelectionQuarantines: SelectionQuarantineRecord[] = [];
   const newCacheQuarantines: CacheQuarantineRecord[] = [];
   const allCandidatePrNumbers = input.candidatePrs.map((pr) => pr.pr);
+
+  if (!Number.isFinite(rawStartedAtMs)) {
+    unresolved.push({
+      kind: "untrusted-evidence",
+      candidatePrs: allCandidatePrNumbers,
+      reason: "audit start clock timestamp is invalid",
+    });
+  }
 
   const missResetAt = sanitizeAuditReset(
     "missResetAt",
@@ -248,8 +264,13 @@ export async function evaluateAuditSafetyState(
     });
   }
 
-  const receiptWindow = input.candidatePrs.slice(-cap);
-  const missingReceiptPrs = receiptWindow.filter((pr) => !pr.receiptsPresent).map((pr) => pr.pr);
+  const receiptWindowSet = new Set([
+    ...input.candidatePrs.slice(-cap),
+    ...input.candidatePrs.filter((pr) => pr.mode === "affected").slice(-cap),
+  ]);
+  const missingReceiptPrs = input.candidatePrs
+    .filter((pr) => receiptWindowSet.has(pr) && !pr.receiptsPresent)
+    .map((pr) => pr.pr);
   if (missingReceiptPrs.length > 0) {
     unresolved.push({
       kind: "missing-receipts",
@@ -448,7 +469,15 @@ export async function evaluateAuditSafetyState(
   });
   const selectionQuarantines = [...(input.priorSelectionQuarantines ?? []), ...newSelectionQuarantines];
   const cacheQuarantines = [...(input.priorCacheQuarantines ?? []), ...newCacheQuarantines];
-  const updatedAt = new Date(input.now()).toISOString();
+  const rawUpdatedAtMs = input.now();
+  if (!Number.isFinite(rawUpdatedAtMs)) {
+    unresolved.push({
+      kind: "untrusted-evidence",
+      candidatePrs: allCandidatePrNumbers,
+      reason: "audit completion clock timestamp is invalid",
+    });
+  }
+  const updatedAt = new Date(Number.isFinite(rawUpdatedAtMs) ? rawUpdatedAtMs : startedAtMs).toISOString();
   const payload = buildSafetyLedgerPayload({
     input,
     legTrusted: legEvaluation.trusted,

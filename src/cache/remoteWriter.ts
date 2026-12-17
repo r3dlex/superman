@@ -273,7 +273,7 @@ export function validateReceiptIdentities(
   }
   if (matchedProfile.environmentKind === "existing-image") {
     const expectedImageDigest = normalizeSha256Digest(matchedProfile.imageDigest);
-    if (normalizeSha256Digest(receiptExec.imageDigest) !== expectedImageDigest) {
+    if (!expectedImageDigest || normalizeSha256Digest(receiptExec.imageDigest) !== expectedImageDigest) {
       return "producer receipt executionIdentity imageDigest mismatches approved profile";
     }
   } else if (receiptExec.imageDigest !== undefined) {

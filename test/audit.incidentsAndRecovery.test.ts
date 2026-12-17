@@ -628,10 +628,39 @@ describe("incident classification, rolling-50 incidence, and immediate quarantin
         ],
       }),
     );
-    expect(Object.keys(res.payload.providers)).toEqual(["elixir", "ts"]);
+    expect(Object.keys(res.payload.providers)).toEqual(["alpine", "elixir", "ts"]);
+    expect(res.payload.providers.alpine).toBe("quarantined");
     expect(res.payload.providers.ts).toBe("on");
     expect(res.payload.providers.elixir).toBe("quarantined");
     expect(res.payload.providerQuarantines).toEqual(["alpine", "elixir"]);
+  });
+
+  test("keeps optimization quarantined when configuredProviders is empty and an active prior provider quarantine exists", async () => {
+    const res = await evaluateAuditSafetyState(
+      makeBaseAuditEvaluationInput({
+        configuredProviders: [],
+        candidatePrs: [],
+        observations: [],
+        priorSelectionQuarantines: [makeSelectionQuarantine({ provider: "ts", status: "quarantined" })],
+      }),
+    );
+    expect(res.payload.state).toBe("quarantined");
+    expect(res.payload.providers).toEqual({ ts: "quarantined" });
+    expect(res.payload.providerQuarantines).toEqual(["ts"]);
+  });
+
+  test("disables repository selection when an active prior quarantine names the all wildcard provider", async () => {
+    const res = await evaluateAuditSafetyState(
+      makeBaseAuditEvaluationInput({
+        configuredProviders: ["ts", "elixir"],
+        priorSelectionQuarantines: [
+          makeSelectionQuarantine({ scope: "provider", provider: "all", status: "quarantined" }),
+        ],
+      }),
+    );
+    expect(res.payload.state).toBe("quarantined");
+    expect(res.payload.providers).toEqual({ elixir: "quarantined", ts: "quarantined" });
+    expect(res.payload.providerQuarantines).toEqual(["elixir", "ts"]);
   });
 
   test("sorts active cache quarantines and excludes recovered cache records", async () => {
@@ -765,7 +794,7 @@ describe("incident classification, rolling-50 incidence, and immediate quarantin
 
   test("flags missing receipts for full-mode PRs inside the rolling window", async () => {
     const prs = [
-      makeCandidatePr(1, { mode: "affected", receiptsPresent: false }),
+      makeCandidatePr(1, { mode: "full", receiptsPresent: false }),
       makeCandidatePr(2, { mode: "affected", receiptsPresent: true }),
       makeCandidatePr(3, { mode: "full", receiptsPresent: false }),
     ];
@@ -778,6 +807,86 @@ describe("incident classification, rolling-50 incidence, and immediate quarantin
     expect(res.unresolved).toHaveLength(1);
     expect(res.unresolved[0]?.kind).toBe("missing-receipts");
     expect(res.unresolved[0]?.candidatePrs).toEqual([103]);
+  });
+
+  test("flags missing receipts for an older affected PR preceded by cap receipt-bearing full PRs", async () => {
+    const prs = [
+      makeCandidatePr(1, { mode: "affected", receiptsPresent: false }),
+      makeCandidatePr(2, { mode: "full", receiptsPresent: true }),
+      makeCandidatePr(3, { mode: "full", receiptsPresent: true }),
+    ];
+    const res = await evaluateAuditSafetyState(
+      makeBaseAuditEvaluationInput({
+        candidatePrs: prs,
+        windowSize: 2,
+      }),
+    );
+    expect(res.payload.state).toBe("quarantined");
+    expect(res.unresolved).toEqual([
+      expect.objectContaining({
+        kind: "missing-receipts",
+        candidatePrs: [101],
+      }),
+    ]);
+  });
+
+  test("fails closed without throwing when audit startedAtMs is NaN", async () => {
+    const res = await evaluateAuditSafetyState(
+      makeBaseAuditEvaluationInput({
+        startedAtMs: Number.NaN,
+        now: () => AUDIT_NOW_MS,
+        observations: [
+          {
+            gate: "G2-test",
+            targetId: "ts:test/flake.test.ts",
+            provider: "ts",
+            wasSelected: false,
+            usedCache: false,
+            initialOutcome: "fail",
+            rerunOutcome: "pass",
+          },
+        ],
+      }),
+    );
+    expect(res.trusted).toBe(false);
+    expect(res.payload.state).toBe("quarantined");
+    expect(res.flakes[0]?.detectedAt).toBe("1970-01-01T00:00:00.000Z");
+    expect(res.payload.updatedAt).toBe("2026-12-16T12:00:00.000Z");
+    expect(res.unresolved).toContainEqual(
+      expect.objectContaining({
+        kind: "untrusted-evidence",
+        reason: "audit start clock timestamp is invalid",
+      }),
+    );
+  });
+
+  test("fails closed without throwing when audit completion clock now() returns NaN", async () => {
+    const res = await evaluateAuditSafetyState(
+      makeBaseAuditEvaluationInput({
+        startedAtMs: AUDIT_NOW_MS,
+        now: () => Number.NaN,
+      }),
+    );
+    expect(res.trusted).toBe(false);
+    expect(res.payload.state).toBe("quarantined");
+    expect(res.payload.updatedAt).toBe("2026-12-16T12:00:00.000Z");
+    expect(res.unresolved).toContainEqual(
+      expect.objectContaining({
+        kind: "untrusted-evidence",
+        reason: "audit completion clock timestamp is invalid",
+      }),
+    );
+  });
+
+  test("records payload updatedAt from completion clock now() when it advances past startedAtMs", async () => {
+    const res = await evaluateAuditSafetyState(
+      makeBaseAuditEvaluationInput({
+        startedAtMs: Date.parse("2026-12-16T10:00:00.000Z"),
+        now: () => AUDIT_NOW_MS,
+      }),
+    );
+    expect(res.trusted).toBe(true);
+    expect(res.payload.updatedAt).toBe("2026-12-16T12:00:00.000Z");
   });
 
   test("flags missing receipts for affected PRs inside the rolling window", async () => {
