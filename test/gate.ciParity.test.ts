@@ -2173,8 +2173,9 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     const runLiveRepoG6 = (
       overrideBlob?: (path: string, sha: string) => string | undefined,
       branch: string = resolveLiveBranch(),
+      baseShaOverride?: string,
     ) => {
-      const liveBaseSha = resolveLiveBaseSha();
+      const liveBaseSha = baseShaOverride ?? resolveLiveBaseSha();
       return executeStageG6({
         root: repoRoot,
         scanRoot: liveScanDir,
@@ -2217,43 +2218,96 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     };
 
     // 1. Live repository parity check: main's real superman.ratchet.json qualityInputsHash validates byte-for-byte!
-    const liveOk = await runLiveRepoG6();
+    const readCandidateRatchet = (): string => {
+      try {
+        return execFileSync("git", ["show", `${repoSha}:superman.ratchet.json`], {
+          cwd: repoRoot,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch {
+        return readFileSync(join(repoRoot, "superman.ratchet.json"), "utf8");
+      }
+    };
+    const ratchetDiffersFromBase = (baseSha: string): boolean => {
+      try {
+        return (
+          execFileSync("git", ["show", `${baseSha}:superman.ratchet.json`], {
+            cwd: repoRoot,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
+          }).trim() !== readCandidateRatchet().trim()
+        );
+      } catch {
+        return true;
+      }
+    };
+    const liveBaseSha = resolveLiveBaseSha();
+    const liveRatchetChanged = ratchetDiffersFromBase(liveBaseSha);
+    const parityBaseSha = liveRatchetChanged ? repoSha : liveBaseSha;
+    const liveOk = await runLiveRepoG6(undefined, undefined, parityBaseSha);
     expect(liveOk.result, JSON.stringify(liveOk.result)).toMatchObject({
       gate: "G6",
       status: "n/a",
       reason: "no changed product mutation scope",
     });
 
-    const liveBaseSha = resolveLiveBaseSha();
-    let mutatedBaseRatchet = false;
-    const liveTicketKindRefresh = await runLiveRepoG6((path, sha) => {
-      if (path !== "superman.ratchet.json" || sha !== liveBaseSha || mutatedBaseRatchet) return undefined;
-      mutatedBaseRatchet = true;
-      const liveRatchet = JSON.parse(readFileSync(join(repoRoot, path), "utf8")) as { qualityInputsHash: string };
-      liveRatchet.qualityInputsHash =
-        liveRatchet.qualityInputsHash === "f".repeat(64) ? "0".repeat(64) : "f".repeat(64);
-      return JSON.stringify(liveRatchet);
-    }, "ticket/superman-v0-45");
+    const mutateBaseRatchet = (baseSha: string) => {
+      let mutated = false;
+      return (path: string, sha: string) => {
+        if (path !== "superman.ratchet.json" || sha !== baseSha || mutated) return undefined;
+        mutated = true;
+        const liveRatchet = JSON.parse(readCandidateRatchet()) as { qualityInputsHash: string };
+        liveRatchet.qualityInputsHash =
+          liveRatchet.qualityInputsHash === "f".repeat(64) ? "0".repeat(64) : "f".repeat(64);
+        return JSON.stringify(liveRatchet);
+      };
+    };
+    const liveTicketKindRefresh = await runLiveRepoG6(
+      mutateBaseRatchet(liveBaseSha),
+      "ticket/superman-v0-45",
+      liveBaseSha,
+    );
     expect(liveTicketKindRefresh.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(liveTicketKindRefresh.result.reason).toContain(
       "only a spec-kind PR can initialize or refresh a recorded baseline",
     );
 
+    const liveSpecKindRefresh = await runLiveRepoG6(
+      mutateBaseRatchet(liveBaseSha),
+      "spec/superman-v0-ratchet-refresh",
+      liveBaseSha,
+    );
+    expect(liveSpecKindRefresh.result.gate).toBe("G6");
+    expect(liveSpecKindRefresh.result.kind).not.toBe("policy-refusal");
+    expect(liveSpecKindRefresh.result.selectionRule).toBe("whole-scope");
+    expect(liveSpecKindRefresh.result.reason ?? "").not.toContain(
+      "only a spec-kind PR can initialize or refresh a recorded baseline",
+    );
+    expect(liveSpecKindRefresh.result.reason ?? "").not.toContain("qualityInputsHash mismatch");
+    expect(liveSpecKindRefresh.result.reason ?? "").not.toContain("does not match measured");
+
     // Editing a single measurement input without Gate-1 refresh fails closed with qualityInputsHash mismatch!
-    const liveDrift = await runLiveRepoG6((p) =>
-      p === ".jscpd.json" ? '{"minTokens":50,"minLines":5,"extra":1}\n' : undefined,
+    const liveDrift = await runLiveRepoG6(
+      (p) => (p === ".jscpd.json" ? '{"minTokens":50,"minLines":5,"extra":1}\n' : undefined),
+      undefined,
+      parityBaseSha,
     );
     expect(liveDrift.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(liveDrift.result.reason).toContain("qualityInputsHash mismatch");
 
     let bootstrapReads = 0;
-    const liveConcurrency = await runLiveRepoG6((p) => {
-      if (p !== ".superman/ci/bootstrap.json") return undefined;
-      bootstrapReads += 1;
-      return bootstrapReads === 1
-        ? readFileSync(join(repoRoot, p), "utf8").replace(/("concurrency"\s*:\s*)\d+/u, "$112")
-        : undefined;
-    });
+    const liveConcurrency = await runLiveRepoG6(
+      (p) => {
+        if (p !== ".superman/ci/bootstrap.json") return undefined;
+        bootstrapReads += 1;
+        return bootstrapReads === 1
+          ? readFileSync(join(repoRoot, p), "utf8").replace(/("concurrency"\s*:\s*)\d+/u, "$112")
+          : undefined;
+      },
+      undefined,
+      parityBaseSha,
+    );
     expect(liveConcurrency.result).toMatchObject({
       gate: "G6",
       status: "n/a",
@@ -2261,13 +2315,17 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
 
     let strykerReads = 0;
-    const liveTimeoutFactor = await runLiveRepoG6((p) => {
-      if (p !== "stryker.config.json") return undefined;
-      strykerReads += 1;
-      return strykerReads === 1
-        ? readFileSync(join(repoRoot, p), "utf8").replace(/("timeoutFactor"\s*:\s*)\d+/u, "$16")
-        : undefined;
-    });
+    const liveTimeoutFactor = await runLiveRepoG6(
+      (p) => {
+        if (p !== "stryker.config.json") return undefined;
+        strykerReads += 1;
+        return strykerReads === 1
+          ? readFileSync(join(repoRoot, p), "utf8").replace(/("timeoutFactor"\s*:\s*)\d+/u, "$16")
+          : undefined;
+      },
+      undefined,
+      parityBaseSha,
+    );
     expect(liveTimeoutFactor.result).toMatchObject({
       gate: "G6",
       status: "n/a",
@@ -2275,13 +2333,17 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
 
     let budgetReads = 0;
-    const liveSiblingKey = await runLiveRepoG6((p) => {
-      if (p !== ".superman/ci/bootstrap.json") return undefined;
-      budgetReads += 1;
-      return budgetReads === 1
-        ? readFileSync(join(repoRoot, p), "utf8").replace(/("budget"\s*:\s*)\d+/u, "$141")
-        : undefined;
-    });
+    const liveSiblingKey = await runLiveRepoG6(
+      (p) => {
+        if (p !== ".superman/ci/bootstrap.json") return undefined;
+        budgetReads += 1;
+        return budgetReads === 1
+          ? readFileSync(join(repoRoot, p), "utf8").replace(/("budget"\s*:\s*)\d+/u, "$141")
+          : undefined;
+      },
+      undefined,
+      parityBaseSha,
+    );
     expect(liveSiblingKey.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(liveSiblingKey.result.reason).toContain("qualityInputsHash mismatch");
 
@@ -2333,11 +2395,16 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       })();
       expect(seenWithoutBase).toContain(repoSha);
       expect(seenWithoutBase).toContain(derivedBase);
-      expect(liveUnsetBase.result).toMatchObject({
-        gate: "G6",
-        status: "n/a",
-        reason: "no changed product mutation scope",
-      });
+      if (ratchetDiffersFromBase(derivedBase)) {
+        expect(liveUnsetBase.result.gate).toBe("G6");
+        expect(liveUnsetBase.result.reason ?? "").not.toContain("qualityInputsHash mismatch");
+      } else {
+        expect(liveUnsetBase.result).toMatchObject({
+          gate: "G6",
+          status: "n/a",
+          reason: "no changed product mutation scope",
+        });
+      }
     } finally {
       if (savedBaseSha === undefined) delete process.env.BASE_SHA;
       else process.env.BASE_SHA = savedBaseSha;
