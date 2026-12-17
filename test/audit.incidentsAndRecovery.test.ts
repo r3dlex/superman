@@ -809,7 +809,7 @@ describe("incident classification, rolling-50 incidence, and immediate quarantin
     expect(res.unresolved[0]?.candidatePrs).toEqual([103]);
   });
 
-  test("flags missing receipts for an older affected PR preceded by cap receipt-bearing full PRs", async () => {
+  test("flags missing receipts for an older affected PR followed by windowSize receipt-bearing full PRs", async () => {
     const prs = [
       makeCandidatePr(1, { mode: "affected", receiptsPresent: false }),
       makeCandidatePr(2, { mode: "full", receiptsPresent: true }),

@@ -3878,6 +3878,45 @@ describe("signed safety ledger enforcement in local resolver and gate execution"
     expect(calls.find((c) => c.args.includes("vitest"))?.args).toContain("--no-cache");
   });
 
+  test("runStageGate passes --no-cache to Vitest when affectedModel requires uncached full execution from a non-G2 cache quarantine", async () => {
+    const cfg = affectedTestConfig({
+      providers: ["glob"],
+      globs: [
+        { match: "apps/widget/**", target: "widget", test: ["pnpm", "exec", "vitest", "run", "test/widget.test.ts"] },
+      ],
+    });
+    cfg.forge.repo = AUDIT_REPO;
+    if (cfg.affected) delete cfg.affected.cache;
+    const { root, baseSha, host, calls } = setupInProcessStageRepo(cfg);
+    const ledgerPath = join(root, "on-g5-quarantined.json");
+    writeFileSync(
+      ledgerPath,
+      JSON.stringify({
+        version: 1,
+        repo: AUDIT_REPO,
+        state: "on",
+        updatedAt: "2026-12-16T10:00:00.000Z",
+        policyHash: computeAffectedPolicyHash(cfg.affected),
+        selectionMissRate: 0,
+        cacheQuarantines: ["G5"],
+      }),
+      "utf8",
+    );
+    const outcome = await runStageGate({
+      cwd: root,
+      stage: "pre-pr",
+      base: baseSha,
+      gate: "G2",
+      affected: false,
+      receipt: ".superman-ci/on-g5-quarantined.json",
+      host,
+      env: { ...cleanAffectedEnv(), SUPERMAN_SAFETY_LEDGER: ledgerPath },
+      now: AUDIT_NOW,
+    });
+    expect(outcome.code, outcome.stderr).toBe(0);
+    expect(calls.find((c) => c.args.includes("vitest"))?.args).toContain("--no-cache");
+  });
+
   test("runStageGate omits --no-cache when affected config is absent and safety ledger is on", async () => {
     const cfg = affectedTestConfig();
     cfg.forge.repo = AUDIT_REPO;
