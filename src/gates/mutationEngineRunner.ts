@@ -260,6 +260,7 @@ type EngineRatchetPlan = {
   profileKind: "product" | "broad";
   enforceMeasured: boolean;
   forceWholeScope: boolean;
+  isTightening?: boolean;
   isRefresh?: boolean;
   baseProfile?: QualityProfileRecord;
   candProfile?: QualityProfileRecord;
@@ -442,6 +443,7 @@ async function inspectEngineRatchetPreRun(params: {
       profileKind,
       enforceMeasured: true,
       forceWholeScope: true,
+      isTightening: !specKind,
       isRefresh: false,
       baseProfile: approved,
       candProfile: proposed,
@@ -606,9 +608,27 @@ function validateOnlyEquivalentsRun(params: {
   return { ok: true, mutants: parsed.mutants };
 }
 
+type EngineSubMeta = {
+  version?: string;
+  leg: string;
+  selectionRule: string;
+  notMeasured?: string[];
+  omissions?: string[];
+};
+
+function phaseMeta(version: string, leg: string, selection: EngineSelectionPlan, omissions: string[]): EngineSubMeta {
+  return {
+    version,
+    leg,
+    selectionRule: selection.selectionRule,
+    notMeasured: selection.notMeasured,
+    omissions,
+  };
+}
+
 function buildEngineFailureSubResult(
   entry: MutationEngineDeclaration,
-  meta: { version?: string; leg: string; selectionRule: string; notMeasured?: string[]; omissions?: string[] },
+  meta: EngineSubMeta,
   kind: MutationEngineFailureKind,
   reason: string,
   extra?: Partial<MutationEngineSubResult>,
@@ -628,6 +648,21 @@ function buildEngineFailureSubResult(
   };
 }
 
+function ratchetEmptySelectionFailure(
+  entry: MutationEngineDeclaration,
+  meta: EngineSubMeta,
+  ratchetPlan: EngineRatchetPlan,
+  rawCounts?: Record<string, number>,
+): MutationEngineSubResult {
+  return buildEngineFailureSubResult(
+    entry,
+    meta,
+    "policy-refusal",
+    `G6: ${entry.tool} empty selection cannot verify ratchet profile "${ratchetPlan.profileKind}:${entry.tool}"`,
+    rawCounts ? { rawCounts } : undefined,
+  );
+}
+
 function buildEmptySelectionSubResult(params: {
   ctx: MutationEngineSeamContext;
   entry: MutationEngineDeclaration;
@@ -637,8 +672,9 @@ function buildEmptySelectionSubResult(params: {
   omissions: string[];
   rawCounts?: Record<string, number>;
   fallbackReason: string;
+  allowSlowLaneNa?: boolean;
 }): MutationEngineSubResult {
-  const { ctx, entry, version, leg, selection, omissions, rawCounts, fallbackReason } = params;
+  const { ctx, entry, version, leg, selection, omissions, rawCounts, fallbackReason, allowSlowLaneNa } = params;
   const baseMeta = {
     language: entry.language,
     engine: entry.tool,
@@ -649,7 +685,7 @@ function buildEmptySelectionSubResult(params: {
     ...(omissions.length > 0 ? { omissions } : {}),
     ...(rawCounts ? { rawCounts } : {}),
   };
-  if (ctx.lane === "slow") {
+  if (allowSlowLaneNa) {
     return {
       ...baseMeta,
       status: "n/a",
@@ -681,6 +717,7 @@ async function collectPreRunCounts(params: {
   deadlineLane: MutationEngineLane;
   selection: EngineSelectionPlan;
   runs: readonly EngineRunSpec[];
+  phaseIndex: number;
   declaredOptions: readonly string[];
   ownedRoot: string;
   laneStartedMs: number;
@@ -703,6 +740,7 @@ async function collectPreRunCounts(params: {
     deadlineLane,
     selection,
     runs,
+    phaseIndex,
     declaredOptions,
     ownedRoot,
     laneStartedMs,
@@ -715,7 +753,7 @@ async function collectPreRunCounts(params: {
   for (const run of runs) {
     const remainingMs = remainingLaneMs(ctx, laneStartedMs, timeoutMs);
     if (remainingMs <= 0) return deadlineExceededFailure(entry, deadlineLane);
-    const countDir = join(ownedRoot, `${run.id}-count`);
+    const countDir = join(ownedRoot, `${phaseIndex}-${run.id}-count`);
     mkdirSync(countDir);
     const countOutputPath = join(countDir, "report.json");
     const requiredFlags = adapter.buildRequiredFlags({
@@ -774,6 +812,7 @@ async function executeMeasuredRuns(params: {
   deadlineLane: MutationEngineLane;
   selection: EngineSelectionPlan;
   measuredRuns: readonly PlannedMeasuredRun[];
+  phaseIndex: number;
   declaredOptions: readonly string[];
   ownedRoot: string;
   ownedRootReal: string;
@@ -791,6 +830,7 @@ async function executeMeasuredRuns(params: {
     deadlineLane,
     selection,
     measuredRuns,
+    phaseIndex,
     declaredOptions,
     ownedRoot,
     ownedRootReal,
@@ -802,7 +842,7 @@ async function executeMeasuredRuns(params: {
   for (const planned of measuredRuns) {
     const remainingMs = remainingLaneMs(ctx, laneStartedMs, timeoutMs);
     if (remainingMs <= 0) return deadlineExceededFailure(entry, deadlineLane);
-    const measureDir = join(ownedRoot, `${planned.run.id}-measure`);
+    const measureDir = join(ownedRoot, `${phaseIndex}-${planned.run.id}-measure`);
     mkdirSync(measureDir);
     const measureOutputPath = join(measureDir, "report.json");
     const requiredFlags = adapter.buildRequiredFlags({
@@ -855,9 +895,29 @@ async function executeMeasuredRuns(params: {
   return { ok: true, mutants };
 }
 
+function evaluatePhaseOutcomes(params: {
+  ctx: MutationEngineSeamContext;
+  entry: MutationEngineDeclaration;
+  adapter: MutationEngineAdapter;
+  lane: MutationEngineLane;
+  version: string;
+  mutants: readonly EngineMutantRecord[];
+}): EvaluatedEngineOutcomes {
+  const { ctx, entry, adapter, lane, version, mutants } = params;
+  return evaluateEngineOutcomes({
+    engine: entry.tool,
+    version,
+    lane,
+    outcomeTable: adapter.outcomeTable,
+    mutants,
+    dispositions: ctx.dispositions,
+    readFileBytes: (rel) => readDiskBytes(ctx.scanRoot, rel),
+  });
+}
+
 function blockingMutantsSubResult(
   entry: MutationEngineDeclaration,
-  meta: { version?: string; leg: string; selectionRule: string; notMeasured?: string[]; omissions?: string[] },
+  meta: EngineSubMeta,
   evaluated: {
     score?: number;
     denominator: number;
@@ -896,26 +956,15 @@ function evaluateCollectedMutants(params: {
   ratchetPlan: EngineRatchetPlan;
 }): MutationEngineSubResult {
   const { ctx, entry, adapter, lane, version, currentLeg, selection, omissions, mutants, ratchetPlan } = params;
-  const meta = {
-    version,
-    leg: currentLeg,
-    selectionRule: selection.selectionRule,
-    notMeasured: selection.notMeasured,
-    omissions,
-  };
-  const evaluated = evaluateEngineOutcomes({
-    engine: entry.tool,
-    version,
-    lane,
-    outcomeTable: adapter.outcomeTable,
-    mutants,
-    dispositions: ctx.dispositions,
-    readFileBytes: (rel) => readDiskBytes(ctx.scanRoot, rel),
-  });
+  const meta = phaseMeta(version, currentLeg, selection, omissions);
+  const evaluated = evaluatePhaseOutcomes({ ctx, entry, adapter, lane, version, mutants });
   if (!evaluated.ok) {
     return buildEngineFailureSubResult(entry, meta, evaluated.kind, evaluated.reason);
   }
   if (evaluated.emptySelection) {
+    if (ratchetPlan.enforceMeasured) {
+      return ratchetEmptySelectionFailure(entry, meta, ratchetPlan, evaluated.rawCounts);
+    }
     return buildEmptySelectionSubResult({
       ctx,
       entry,
@@ -967,7 +1016,7 @@ function validateCollectedOnlyEquivalentRuns(params: {
   adapter: MutationEngineAdapter;
   lane: MutationEngineLane;
   version: string;
-  meta: { version?: string; leg: string; selectionRule: string; notMeasured?: string[]; omissions?: string[] };
+  meta: EngineSubMeta;
   onlyEquivalentRuns: readonly CollectedOnlyEquivalentRun[];
   ownedRootReal: string;
   sentinelMtimeMs: number;
@@ -988,19 +1037,52 @@ function validateCollectedOnlyEquivalentRuns(params: {
     }
     mutants.push(...checked.mutants);
   }
-  const siblingCheck = evaluateEngineOutcomes({
-    engine: entry.tool,
-    version,
+  const siblingCheck = evaluatePhaseOutcomes({
+    ctx,
+    entry,
+    adapter,
     lane,
-    outcomeTable: adapter.outcomeTable,
+    version,
     mutants,
-    dispositions: ctx.dispositions,
-    readFileBytes: (rel) => readDiskBytes(ctx.scanRoot, rel),
   }) as Extract<EvaluatedEngineOutcomes, { ok: true }>;
   if (siblingCheck.blocking.length > 0) {
     return { ok: false, sub: blockingMutantsSubResult(entry, meta, siblingCheck, "only-equivalent mutant(s)") };
   }
   return { ok: true, mutants };
+}
+
+type EnginePhasePlan = {
+  lane: MutationEngineLane;
+  selection: EngineSelectionPlan;
+  runs: EngineRunSpec[];
+};
+
+type PhasePreRun = {
+  phase: EnginePhasePlan;
+  meta: EngineSubMeta;
+  measuredRuns: PlannedMeasuredRun[];
+  onlyEquivalentRuns: CollectedOnlyEquivalentRun[];
+  emptyReason?: string;
+};
+
+function planEnginePhase(params: {
+  ctx: MutationEngineSeamContext;
+  entry: MutationEngineDeclaration;
+  adapter: MutationEngineAdapter;
+  lane: MutationEngineLane;
+}): EnginePhasePlan {
+  const { ctx, entry, adapter, lane } = params;
+  const selection = planEngineSelection({
+    selectionRule: adapter.selectionRule,
+    scope: entry.scope,
+    baseFiles: ctx.baseFiles,
+    candidateFiles: ctx.candidateFiles,
+    changedFiles: ctx.changedFiles,
+    lane,
+    measureNewSource: adapter.measureNewSource !== false,
+  });
+  const runs = adapter.planRuns ? adapter.planRuns(selection, lane) : defaultEngineRuns(selection, lane);
+  return { lane, selection, runs };
 }
 
 async function runAdapterEngine(params: {
@@ -1026,39 +1108,31 @@ async function runAdapterEngine(params: {
   const ratchetPlan = ratchetPre.plan;
   const effectiveLane: MutationEngineLane = ratchetPlan.forceWholeScope && ctx.lane !== "broad" ? "corpus" : ctx.lane;
   const deadlineLane: MutationEngineLane = ctx.lane === "slow" ? "slow" : effectiveLane;
-  const selection = planEngineSelection({
-    selectionRule: adapter.selectionRule,
-    scope: entry.scope,
-    baseFiles: ctx.baseFiles,
-    candidateFiles: ctx.candidateFiles,
-    changedFiles: ctx.changedFiles,
-    lane: effectiveLane,
-    measureNewSource: adapter.measureNewSource !== false,
-  });
-  const runs = adapter.planRuns
-    ? adapter.planRuns(selection, effectiveLane)
-    : defaultEngineRuns(selection, effectiveLane);
-  if (runs.length === 0) {
+  const primaryPhase = planEnginePhase({ ctx, entry, adapter, lane: effectiveLane });
+  const primaryMeta = phaseMeta(version, currentLeg, primaryPhase.selection, omissions);
+  if (primaryPhase.runs.length === 0) {
+    if (ctx.lane !== "slow" && ratchetPlan.enforceMeasured) {
+      return ratchetEmptySelectionFailure(entry, primaryMeta, ratchetPlan);
+    }
     return buildEmptySelectionSubResult({
       ctx,
       entry,
       version,
       leg: currentLeg,
-      selection,
+      selection: primaryPhase.selection,
       omissions,
       fallbackReason: "no in-scope files selected",
+      allowSlowLaneNa: ctx.lane === "slow",
     });
   }
+  const phases: EnginePhasePlan[] = [];
+  if (ratchetPlan.isTightening && (ctx.lane === "normal" || ctx.lane === "slow")) {
+    phases.push(planEnginePhase({ ctx, entry, adapter, lane: ctx.lane }));
+  }
+  phases.push(primaryPhase);
   const timeoutMs = laneTimeoutMs(deadlineLane, entry.normalLane);
   const laneStartedMs = ctx.now().getTime();
   const ownedRoot = mkdtempSync(join(tmpdir(), "superman-g6-"));
-  const meta = {
-    version,
-    leg: currentLeg,
-    selectionRule: selection.selectionRule,
-    notMeasured: selection.notMeasured,
-    omissions,
-  };
   try {
     const ownedRootReal = realpathSync(ownedRoot);
     const sentinelPath = join(ownedRoot, ".sentinel");
@@ -1071,111 +1145,162 @@ async function runAdapterEngine(params: {
       timeoutMs,
     });
     if (!controlRes.ok) {
-      return buildEngineFailureSubResult(entry, meta, controlRes.kind, controlRes.reason);
+      return buildEngineFailureSubResult(entry, primaryMeta, controlRes.kind, controlRes.reason);
     }
-    const preRun = await collectPreRunCounts({
-      ctx,
-      entry,
-      adapter,
-      lane: effectiveLane,
-      deadlineLane,
-      selection,
-      runs,
-      declaredOptions,
-      ownedRoot,
-      laneStartedMs,
-      timeoutMs,
-    });
-    if (!preRun.ok) {
-      return buildEngineFailureSubResult(entry, meta, preRun.kind, preRun.reason);
+    const phasePreRuns: PhasePreRun[] = [];
+    let totalBudgetCount = 0;
+    for (let phaseIndex = 0; phaseIndex < phases.length; phaseIndex += 1) {
+      const phase = phases[phaseIndex] as EnginePhasePlan;
+      const meta = phaseMeta(version, currentLeg, phase.selection, omissions);
+      const preRun = await collectPreRunCounts({
+        ctx,
+        entry,
+        adapter,
+        lane: phase.lane,
+        deadlineLane,
+        selection: phase.selection,
+        runs: phase.runs,
+        phaseIndex,
+        declaredOptions,
+        ownedRoot,
+        laneStartedMs,
+        timeoutMs,
+      });
+      if (!preRun.ok) {
+        return buildEngineFailureSubResult(entry, meta, preRun.kind, preRun.reason);
+      }
+      totalBudgetCount += preRun.totalBudgetCount;
+      phasePreRuns.push({
+        phase,
+        meta,
+        measuredRuns: preRun.measuredRuns,
+        onlyEquivalentRuns: preRun.onlyEquivalentRuns,
+        emptyReason: preRun.emptyReason,
+      });
     }
     if (ctx.lane === "slow") {
       const budget = (entry.normalLane as MutationNormalLane).budget;
-      if (preRun.measuredRuns.length === 0) {
+      if (!phasePreRuns.some((item) => item.measuredRuns.length > 0)) {
         return buildEmptySelectionSubResult({
           ctx,
           entry,
           version,
           leg: currentLeg,
-          selection,
+          selection: primaryPhase.selection,
           omissions,
           fallbackReason: "pre-run count started no measured run",
+          allowSlowLaneNa: true,
         });
       }
-      if (preRun.totalBudgetCount <= budget) {
+      if (totalBudgetCount <= budget) {
         return buildEmptySelectionSubResult({
           ctx,
           entry,
           version,
           leg: currentLeg,
-          selection,
+          selection: primaryPhase.selection,
           omissions,
-          fallbackReason: `mutant count ${preRun.totalBudgetCount} within normalLane.budget ${budget}`,
+          fallbackReason: `mutant count ${totalBudgetCount} within normalLane.budget ${budget}`,
+          allowSlowLaneNa: true,
         });
       }
     }
-    const onlyEquivValidated = validateCollectedOnlyEquivalentRuns({
-      ctx,
-      entry,
-      adapter,
-      lane: effectiveLane,
-      version,
-      meta,
-      onlyEquivalentRuns: preRun.onlyEquivalentRuns,
-      ownedRootReal,
-      sentinelMtimeMs,
-    });
-    if (!onlyEquivValidated.ok) return onlyEquivValidated.sub;
+    const phaseOnlyEquivs: EngineMutantRecord[][] = [];
+    for (const item of phasePreRuns) {
+      const onlyEquivValidated = validateCollectedOnlyEquivalentRuns({
+        ctx,
+        entry,
+        adapter,
+        lane: item.phase.lane,
+        version,
+        meta: item.meta,
+        onlyEquivalentRuns: item.onlyEquivalentRuns,
+        ownedRootReal,
+        sentinelMtimeMs,
+      });
+      if (!onlyEquivValidated.ok) return onlyEquivValidated.sub;
+      phaseOnlyEquivs.push(onlyEquivValidated.mutants);
+    }
     if (ctx.lane === "normal") {
       const budget = (entry.normalLane as MutationNormalLane).budget;
-      if (preRun.totalBudgetCount > budget) {
+      if (totalBudgetCount > budget) {
         return buildEngineFailureSubResult(
           entry,
-          meta,
+          primaryMeta,
           "slow-lane-required",
-          `G6: ${entry.tool} mutant count ${preRun.totalBudgetCount} exceeds normalLane.budget ${budget}`,
+          `G6: ${entry.tool} mutant count ${totalBudgetCount} exceeds normalLane.budget ${budget}`,
         );
       }
     }
-    if (preRun.measuredRuns.length === 0 && onlyEquivValidated.mutants.length === 0) {
+    const runMeasuredPhase = (item: PhasePreRun, phaseIndex: number) =>
+      executeMeasuredRuns({
+        ctx,
+        entry,
+        adapter,
+        lane: item.phase.lane,
+        deadlineLane,
+        selection: item.phase.selection,
+        measuredRuns: item.measuredRuns,
+        phaseIndex,
+        declaredOptions,
+        ownedRoot,
+        ownedRootReal,
+        sentinelMtimeMs,
+        laneStartedMs,
+        timeoutMs,
+      });
+    const finalIndex = phasePreRuns.length - 1;
+    if (finalIndex > 0) {
+      const guard = phasePreRuns[0] as PhasePreRun;
+      const guardMeasured = await runMeasuredPhase(guard, 0);
+      if (!guardMeasured.ok) {
+        return buildEngineFailureSubResult(entry, guard.meta, guardMeasured.kind, guardMeasured.reason);
+      }
+      const guardEval = evaluatePhaseOutcomes({
+        ctx,
+        entry,
+        adapter,
+        lane: guard.phase.lane,
+        version,
+        mutants: guardMeasured.mutants,
+      });
+      if (!guardEval.ok) {
+        return buildEngineFailureSubResult(entry, guard.meta, guardEval.kind, guardEval.reason);
+      }
+      if (guardEval.blocking.length > 0) {
+        return blockingMutantsSubResult(entry, guard.meta, guardEval, "blocking mutant(s)");
+      }
+    }
+    const finalItem = phasePreRuns[finalIndex] as PhasePreRun;
+    const finalOnlyEquivs = phaseOnlyEquivs[finalIndex] as EngineMutantRecord[];
+    if (finalItem.measuredRuns.length === 0 && finalOnlyEquivs.length === 0) {
+      if (ratchetPlan.enforceMeasured) {
+        return ratchetEmptySelectionFailure(entry, finalItem.meta, ratchetPlan);
+      }
       return buildEmptySelectionSubResult({
         ctx,
         entry,
         version,
         leg: currentLeg,
-        selection,
+        selection: finalItem.phase.selection,
         omissions,
-        fallbackReason: preRun.emptyReason as string,
+        fallbackReason: finalItem.emptyReason as string,
       });
     }
-    const measured = await executeMeasuredRuns({
-      ctx,
-      entry,
-      adapter,
-      lane: effectiveLane,
-      deadlineLane,
-      selection,
-      measuredRuns: preRun.measuredRuns,
-      declaredOptions,
-      ownedRoot,
-      ownedRootReal,
-      sentinelMtimeMs,
-      laneStartedMs,
-      timeoutMs,
-    });
+    const measured = await runMeasuredPhase(finalItem, finalIndex);
     if (!measured.ok) {
-      return buildEngineFailureSubResult(entry, meta, measured.kind, measured.reason);
+      return buildEngineFailureSubResult(entry, finalItem.meta, measured.kind, measured.reason);
     }
     return evaluateCollectedMutants({
       ctx,
       entry,
       adapter,
-      lane: effectiveLane,
+      lane: finalItem.phase.lane,
       version,
       currentLeg,
-      selection,
+      selection: finalItem.phase.selection,
       omissions,
-      mutants: [...onlyEquivValidated.mutants, ...measured.mutants],
+      mutants: [...finalOnlyEquivs, ...measured.mutants],
       ratchetPlan,
     });
   } finally {
@@ -1341,6 +1466,7 @@ function aggregateLegResults(
         ...(single.omissions ? { omissions: single.omissions } : {}),
         ...(single.rawCounts ? { rawCounts: single.rawCounts } : {}),
         ...(strykerOutcome?.result.evidence !== undefined ? { evidence: strykerOutcome.result.evidence } : {}),
+        ...(strykerOutcome?.result.metrics !== undefined ? { metrics: strykerOutcome.result.metrics } : {}),
       }
     : { leg: currentLeg };
   const nonBudgetFails = subResults.filter((sub) => sub.status === "fail" && sub.kind !== "slow-lane-required");
