@@ -1,13 +1,4 @@
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { createElixirProvider } from "../affected/elixir.ts";
@@ -16,6 +7,7 @@ import { createPythonProvider } from "../affected/python.ts";
 import { createRustProvider } from "../affected/rust.ts";
 import { createTsProvider } from "../affected/ts.ts";
 import type { RepoContext } from "../affected/types.ts";
+import { canonicalJson } from "../canonicalJson.ts";
 import type { SupermanConfig } from "../config.ts";
 import type { ExecHost } from "../exec.ts";
 import { branchMatches } from "../glob.ts";
@@ -242,11 +234,10 @@ async function loadVersionedRatchets(
     ctx.readGitBlob(ctx.baseSha, "superman.ratchet.json"),
     ctx.readGitBlob(ctx.evaluatedSha, "superman.ratchet.json"),
   ]);
-  const diskCandPath = join(ctx.scanRoot, "superman.ratchet.json");
   const candBlob =
     gitCandBlob ??
-    (ctx.candidateFiles.includes("superman.ratchet.json") && existsSync(diskCandPath)
-      ? readFileSync(diskCandPath, "utf8")
+    (ctx.candidateFiles.includes("superman.ratchet.json")
+      ? readDiskBytes(ctx.scanRoot, "superman.ratchet.json")?.toString("utf8")
       : undefined);
   let base: VersionedQualityRecord | LegacyQualityRecord | undefined;
   let candidate: VersionedQualityRecord | LegacyQualityRecord | undefined;
@@ -279,9 +270,10 @@ async function validateRatchetProfileBlobs(params: {
   profile: QualityProfileRecord;
   role: "approved-base" | "proposed";
   expectedProfile: "product" | "broad";
+  expectedEngine: string;
   label: string;
 }): Promise<string | undefined> {
-  const { ctx, profile, role, expectedProfile, label } = params;
+  const { ctx, profile, role, expectedProfile, expectedEngine, label } = params;
   const paths = new Set<string>([
     ...Object.keys(profile.files),
     ...profile.dispositions.flatMap((disp) => disp.assumptions.map((assumption) => assumption.path)),
@@ -303,11 +295,33 @@ async function validateRatchetProfileBlobs(params: {
     record: profile,
     role,
     expectedProfile,
+    expectedEngine,
     readFile: (rel) => blobs.get(rel),
   });
   return readBack.ok
     ? undefined
     : `G6: invalid ${role === "approved-base" ? "base" : "candidate"} profile "${label}": ${readBack.errors.join("; ")}`;
+}
+
+function validateNonSpecProfileTightening(
+  label: string,
+  approved: QualityProfileRecord,
+  proposed: QualityProfileRecord,
+  isTightened: boolean,
+): string | undefined {
+  if (approved.scope !== proposed.scope || approved.lane !== proposed.lane || approved.decision !== proposed.decision) {
+    return `G6: profile "${label}" cannot change immutable fields without a spec-kind branch`;
+  }
+  if (canonicalJson(approved.dispositions) !== canonicalJson(proposed.dispositions)) {
+    return `G6: profile "${label}" cannot change dispositions without a spec-kind branch`;
+  }
+  if (Object.keys(approved.files).some((rel) => !Object.hasOwn(proposed.files, rel))) {
+    return `G6: profile "${label}" cannot drop bound files without a spec-kind branch`;
+  }
+  if (!isTightened) {
+    return `G6: profile "${label}" non-tightening edit requires a spec-kind branch`;
+  }
+  return undefined;
 }
 
 async function inspectEngineRatchetPreRun(params: {
@@ -336,16 +350,19 @@ async function inspectEngineRatchetPreRun(params: {
       profile: baseProfile,
       role: "approved-base",
       expectedProfile: profileKind,
+      expectedEngine: engine,
       label,
     });
     if (baseErr) return { ok: false, reason: baseErr };
   }
-  if (candProfile) {
+  const profileChanged = !baseProfile || canonicalJson(baseProfile) !== canonicalJson(candProfile);
+  if (candProfile && profileChanged) {
     const candErr = await validateRatchetProfileBlobs({
       ctx,
       profile: candProfile,
       role: "proposed",
       expectedProfile: profileKind,
+      expectedEngine: engine,
       label,
     });
     if (candErr) return { ok: false, reason: candErr };
@@ -367,6 +384,20 @@ async function inspectEngineRatchetPreRun(params: {
   }
   const approved = baseProfile as QualityProfileRecord;
   const proposed = candProfile as QualityProfileRecord;
+  const isCorpusOrBroad = ctx.lane === "corpus" || ctx.lane === "broad";
+  if (!profileChanged) {
+    return {
+      ok: true,
+      plan: {
+        profileKind,
+        enforceMeasured: isCorpusOrBroad,
+        forceWholeScope: false,
+        isRefresh: false,
+        baseProfile: approved,
+        candProfile: proposed,
+      },
+    };
+  }
   const isRefresh = proposed.qualityInputsHash !== approved.qualityInputsHash;
   if (isRefresh) {
     if (!specKind) {
@@ -397,13 +428,20 @@ async function inspectEngineRatchetPreRun(params: {
   }
   const isTightened =
     proposed.counts.Killed * approved.counts.totalMutants > approved.counts.Killed * proposed.counts.totalMutants;
-  const isCorpusOrBroad = ctx.lane === "corpus" || ctx.lane === "broad";
+  if (specKind) {
+    if (!proposed.decision && !candidateDoc.decision) {
+      return { ok: false, reason: `G6: profile "${label}" update requires a decision citation` };
+    }
+  } else {
+    const nonSpecErr = validateNonSpecProfileTightening(label, approved, proposed, isTightened);
+    if (nonSpecErr) return { ok: false, reason: nonSpecErr };
+  }
   return {
     ok: true,
     plan: {
       profileKind,
-      enforceMeasured: isCorpusOrBroad || isTightened,
-      forceWholeScope: isTightened,
+      enforceMeasured: true,
+      forceWholeScope: true,
       isRefresh: false,
       baseProfile: approved,
       candProfile: proposed,
@@ -486,6 +524,17 @@ function deadlineFailureReason(
   return lane === "normal"
     ? `G6: ${tool} reached normalLane hardSeconds deadline (${(normalLane as MutationNormalLane).hardSeconds}s)`
     : `G6: ${tool} reached ${lane} lane deadline`;
+}
+
+function deadlineExceededFailure(
+  entry: MutationEngineDeclaration,
+  lane: MutationEngineLane,
+): { ok: false; kind: "deadline-exceeded"; reason: string } {
+  return {
+    ok: false,
+    kind: "deadline-exceeded",
+    reason: deadlineFailureReason(entry.tool, lane, entry.normalLane),
+  };
 }
 
 function validateOnlyEquivalentsRun(params: {
@@ -598,7 +647,7 @@ function buildEmptySelectionSubResult(params: {
     selectionRule: selection.selectionRule,
     ...(selection.notMeasured.length > 0 ? { notMeasured: selection.notMeasured } : {}),
     ...(omissions.length > 0 ? { omissions } : {}),
-    ...(rawCounts && Object.keys(rawCounts).length > 0 ? { rawCounts } : {}),
+    ...(rawCounts ? { rawCounts } : {}),
   };
   if (ctx.lane === "slow") {
     return {
@@ -628,6 +677,7 @@ async function collectPreRunCounts(params: {
   ctx: MutationEngineSeamContext;
   entry: MutationEngineDeclaration;
   adapter: MutationEngineAdapter;
+  lane: MutationEngineLane;
   selection: EngineSelectionPlan;
   runs: readonly EngineRunSpec[];
   declaredOptions: readonly string[];
@@ -644,20 +694,14 @@ async function collectPreRunCounts(params: {
     }
   | { ok: false; kind: MutationEngineFailureKind; reason: string }
 > {
-  const { ctx, entry, adapter, selection, runs, declaredOptions, ownedRoot, laneStartedMs, timeoutMs } = params;
+  const { ctx, entry, adapter, lane, selection, runs, declaredOptions, ownedRoot, laneStartedMs, timeoutMs } = params;
   const measuredRuns: PlannedMeasuredRun[] = [];
   const onlyEquivalentRuns: CollectedOnlyEquivalentRun[] = [];
   let totalBudgetCount = 0;
   let emptyReason: string | undefined;
   for (const run of runs) {
     const remainingMs = remainingLaneMs(ctx, laneStartedMs, timeoutMs);
-    if (remainingMs <= 0) {
-      return {
-        ok: false,
-        kind: "deadline-exceeded",
-        reason: deadlineFailureReason(entry.tool, ctx.lane, entry.normalLane),
-      };
-    }
+    if (remainingMs <= 0) return deadlineExceededFailure(entry, lane);
     const countDir = join(ownedRoot, `${run.id}-count`);
     mkdirSync(countDir);
     const countOutputPath = join(countDir, "report.json");
@@ -666,7 +710,7 @@ async function collectPreRunCounts(params: {
       run,
       outputPath: countOutputPath,
       selection,
-      lane: ctx.lane,
+      lane,
       baseSha: ctx.baseSha,
     });
     const argv = [...declaredOptions, ...requiredFlags];
@@ -692,24 +736,20 @@ async function collectPreRunCounts(params: {
       !Number.isSafeInteger(countRes.expectedCount) ||
       countRes.expectedCount < 1 ||
       !Number.isSafeInteger(countRes.testableCount) ||
-      countRes.testableCount < 1
+      countRes.testableCount < 1 ||
+      !Number.isSafeInteger(countRes.budgetCount) ||
+      countRes.budgetCount < 1
     ) {
       return {
         ok: false,
         kind: "incomplete-report",
-        reason: `G6: ${adapter.name} measured pre-run count must report expectedCount >= 1 and testableCount >= 1`,
+        reason: `G6: ${adapter.name} measured pre-run count must report expectedCount >= 1, testableCount >= 1, and budgetCount >= 1`,
       };
     }
     totalBudgetCount += countRes.budgetCount;
     measuredRuns.push({ run, expectedCount: countRes.expectedCount });
   }
-  if (remainingLaneMs(ctx, laneStartedMs, timeoutMs) <= 0) {
-    return {
-      ok: false,
-      kind: "deadline-exceeded",
-      reason: deadlineFailureReason(entry.tool, ctx.lane, entry.normalLane),
-    };
-  }
+  if (remainingLaneMs(ctx, laneStartedMs, timeoutMs) <= 0) return deadlineExceededFailure(entry, lane);
   return { ok: true, measuredRuns, onlyEquivalentRuns, totalBudgetCount, emptyReason };
 }
 
@@ -717,6 +757,7 @@ async function executeMeasuredRuns(params: {
   ctx: MutationEngineSeamContext;
   entry: MutationEngineDeclaration;
   adapter: MutationEngineAdapter;
+  lane: MutationEngineLane;
   selection: EngineSelectionPlan;
   measuredRuns: readonly PlannedMeasuredRun[];
   declaredOptions: readonly string[];
@@ -732,6 +773,7 @@ async function executeMeasuredRuns(params: {
     ctx,
     entry,
     adapter,
+    lane,
     selection,
     measuredRuns,
     declaredOptions,
@@ -744,6 +786,7 @@ async function executeMeasuredRuns(params: {
   const mutants: EngineMutantRecord[] = [];
   for (const planned of measuredRuns) {
     const remainingMs = remainingLaneMs(ctx, laneStartedMs, timeoutMs);
+    if (remainingMs <= 0) return deadlineExceededFailure(entry, lane);
     const measureDir = join(ownedRoot, `${planned.run.id}-measure`);
     mkdirSync(measureDir);
     const measureOutputPath = join(measureDir, "report.json");
@@ -752,7 +795,7 @@ async function executeMeasuredRuns(params: {
       run: planned.run,
       outputPath: measureOutputPath,
       selection,
-      lane: ctx.lane,
+      lane,
       baseSha: ctx.baseSha,
     });
     const argv = [...declaredOptions, ...requiredFlags];
@@ -766,13 +809,7 @@ async function executeMeasuredRuns(params: {
       timeoutMs: remainingMs,
     });
     if (!runRes.ok) return runRes;
-    if (remainingLaneMs(ctx, laneStartedMs, timeoutMs) <= 0) {
-      return {
-        ok: false,
-        kind: "deadline-exceeded",
-        reason: deadlineFailureReason(entry.tool, ctx.lane, entry.normalLane),
-      };
-    }
+    if (remainingLaneMs(ctx, laneStartedMs, timeoutMs) <= 0) return deadlineExceededFailure(entry, lane);
     const fileCheck = verifyFreshOwnedReportFile(ownedRootReal, measureOutputPath, sentinelMtimeMs);
     if (!fileCheck.ok) return fileCheck;
     const parsed = adapter.parseReport({
@@ -835,6 +872,7 @@ function evaluateCollectedMutants(params: {
   ctx: MutationEngineSeamContext;
   entry: MutationEngineDeclaration;
   adapter: MutationEngineAdapter;
+  lane: MutationEngineLane;
   version: string;
   currentLeg: string;
   selection: EngineSelectionPlan;
@@ -842,7 +880,7 @@ function evaluateCollectedMutants(params: {
   mutants: readonly EngineMutantRecord[];
   ratchetPlan: EngineRatchetPlan;
 }): MutationEngineSubResult {
-  const { ctx, entry, adapter, version, currentLeg, selection, omissions, mutants, ratchetPlan } = params;
+  const { ctx, entry, adapter, lane, version, currentLeg, selection, omissions, mutants, ratchetPlan } = params;
   const meta = {
     version,
     leg: currentLeg,
@@ -853,7 +891,7 @@ function evaluateCollectedMutants(params: {
   const evaluated = evaluateEngineOutcomes({
     engine: entry.tool,
     version,
-    lane: ctx.lane,
+    lane,
     outcomeTable: adapter.outcomeTable,
     mutants,
     dispositions: ctx.dispositions,
@@ -912,13 +950,14 @@ function validateCollectedOnlyEquivalentRuns(params: {
   ctx: MutationEngineSeamContext;
   entry: MutationEngineDeclaration;
   adapter: MutationEngineAdapter;
+  lane: MutationEngineLane;
   version: string;
   meta: { version?: string; leg: string; selectionRule: string; notMeasured?: string[]; omissions?: string[] };
   onlyEquivalentRuns: readonly CollectedOnlyEquivalentRun[];
   ownedRootReal: string;
   sentinelMtimeMs: number;
 }): { ok: true; mutants: EngineMutantRecord[] } | { ok: false; sub: MutationEngineSubResult } {
-  const { ctx, entry, adapter, version, meta, onlyEquivalentRuns, ownedRootReal, sentinelMtimeMs } = params;
+  const { ctx, entry, adapter, lane, version, meta, onlyEquivalentRuns, ownedRootReal, sentinelMtimeMs } = params;
   const mutants: EngineMutantRecord[] = [];
   for (const item of onlyEquivalentRuns) {
     const checked = validateOnlyEquivalentsRun({
@@ -937,7 +976,7 @@ function validateCollectedOnlyEquivalentRuns(params: {
   const siblingCheck = evaluateEngineOutcomes({
     engine: entry.tool,
     version,
-    lane: ctx.lane,
+    lane,
     outcomeTable: adapter.outcomeTable,
     mutants,
     dispositions: ctx.dispositions,
@@ -994,7 +1033,7 @@ async function runAdapterEngine(params: {
       fallbackReason: "no in-scope files selected",
     });
   }
-  const timeoutMs = laneTimeoutMs(ctx.lane, entry.normalLane);
+  const timeoutMs = laneTimeoutMs(effectiveLane, entry.normalLane);
   const laneStartedMs = ctx.now().getTime();
   const ownedRoot = mkdtempSync(join(tmpdir(), "superman-g6-"));
   const meta = {
@@ -1022,6 +1061,7 @@ async function runAdapterEngine(params: {
       ctx,
       entry,
       adapter,
+      lane: effectiveLane,
       selection,
       runs,
       declaredOptions,
@@ -1061,6 +1101,7 @@ async function runAdapterEngine(params: {
       ctx,
       entry,
       adapter,
+      lane: effectiveLane,
       version,
       meta,
       onlyEquivalentRuns: preRun.onlyEquivalentRuns,
@@ -1094,6 +1135,7 @@ async function runAdapterEngine(params: {
       ctx,
       entry,
       adapter,
+      lane: effectiveLane,
       selection,
       measuredRuns: preRun.measuredRuns,
       declaredOptions,
@@ -1110,6 +1152,7 @@ async function runAdapterEngine(params: {
       ctx,
       entry,
       adapter,
+      lane: effectiveLane,
       version,
       currentLeg,
       selection,

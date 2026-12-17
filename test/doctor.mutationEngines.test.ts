@@ -424,12 +424,12 @@ test("doctor passes when both Stryker core and vitest-runner packages match pack
   expect(res.code).toBe(0);
 });
 
-test("doctor checks legacy lockfile Stryker pin when package.json is absent", async () => {
+test("doctor fails with exit 1 when installed Stryker differs from legacy lockfile pin and package.json is absent", async () => {
   const { root, denoBin, env, http } = makeDoctorRepo({
     lockTools: { stryker: "10.1.1" },
     strykerInstalled: "10.0.0",
   });
   const res = await runDoctor({ cwd: root, host: makeDoctorHost(denoBin), env, http, now: () => 1_700_000_000_000 });
   expect(res.code).toBe(1);
-  expect(res.stderr).toContain("stryker 10.0.0 does not match the package.json pin 10.1.1");
+  expect(res.stderr).toContain("stryker 10.0.0 does not match the superman.lock.json pin 10.1.1");
 });

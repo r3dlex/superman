@@ -414,7 +414,9 @@ function parseRatchetObject(raw: string, parsed: unknown): ParsedRatchetState {
       return { status: "invalid", reason: 'unscoped "product" profile must use engine "stryker"' };
     }
     const looked = lookupEngineQualityProfile(validated.record, "product", STRYKER_ENGINE_NAME);
-    if (looked.status !== "present") return { status: "empty-profiles" };
+    if (looked.status !== "present") {
+      return Object.keys(profiles).length === 0 ? { status: "empty-profiles" } : { status: "missing" };
+    }
     const product = looked.profile;
     return {
       status: "ok",
@@ -507,10 +509,13 @@ export async function inspectQualityRatchet(
       params.toolVersion,
     );
   }
-  if (baseState.status !== "missing" && candState.status === "missing") {
+  if (baseBlob !== undefined && candBlob === undefined) {
     return failRatchetPolicy(gate, "superman.ratchet.json cannot be deleted once recorded", params.toolVersion);
   }
-  if (baseState.status !== "empty-profiles" && candState.status === "empty-profiles") {
+  if (
+    (baseState.status === "ok" && candState.status === "missing") ||
+    (baseState.status !== "empty-profiles" && candState.status === "empty-profiles")
+  ) {
     return failRatchetPolicy(
       gate,
       baseState.status === "ok"
@@ -2530,7 +2535,11 @@ function stampStrykerIdentity(
   result: ReceiptResultInput,
   selectionRule: string,
 ): ReceiptResultInput {
-  const version = ctx.tools.stryker ?? STRYKER_DEFAULT_VERSION;
+  const version =
+    ctx.tools.stryker ??
+    readStrykerInstalledPackageVersion(ctx.scanRoot, STRYKER_CORE_PACKAGE) ??
+    readStrykerPackagePin(ctx.scanRoot) ??
+    STRYKER_DEFAULT_VERSION;
   return {
     ...result,
     engine: STRYKER_ENGINE_NAME,
@@ -2685,10 +2694,19 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
     if (!dispRaw.ok) {
       return { result: { gate: "G6", status: "fail", kind: "policy-refusal", reason: dispRaw.reason } };
     }
-    const engineDispositions = validateEngineDispositions(dispRaw.value);
-    if (!engineDispositions.ok) {
-      return { result: { gate: "G6", status: "fail", kind: "policy-refusal", reason: engineDispositions.reason } };
+    try {
+      validateReviewedDispositions(dispRaw.value, () => undefined);
+    } catch (error) {
+      return { result: { gate: "G6", status: "fail", kind: "policy-refusal", reason: (error as Error).message } };
     }
+    const engineDispositions = validateEngineDispositions(dispRaw.value) as {
+      ok: true;
+      dispositions: ReturnType<typeof validateEngineDispositions> extends infer R
+        ? R extends { ok: true; dispositions: infer D }
+          ? D
+          : never
+        : never;
+    };
     return executeMutationEngineSeam({
       root: ctx.root,
       scanRoot: ctx.scanRoot,

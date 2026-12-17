@@ -14,6 +14,7 @@ export type MutationEngineLeg = "macos-arm64" | "linux-x64" | "linux-arm64" | "a
 type NativePlatformLeg = "macos-arm64" | "linux-x64" | "linux-arm64";
 
 const NATIVE_PLATFORM_LEGS: readonly NativePlatformLeg[] = ["linux-arm64", "linux-x64", "macos-arm64"];
+const VALID_ENGINE_LEGS = new Set<unknown>(["macos-arm64", "linux-x64", "linux-arm64", "all"]);
 const NORMAL_LEG_JOB_CAP_SECONDS = 4500;
 const STRYKER_LEG_OVERHEAD_SECONDS = 60;
 
@@ -386,6 +387,12 @@ export function validateMutationEnginesConfig(engines: unknown): SchemaError[] {
     if (!Array.isArray(entry.options) || entry.options.some((option) => !nonEmptyText(option))) {
       errors.push({ pointer: `${base}/options`, message: "options cannot contain empty or whitespace strings" });
     }
+    if (entry.leg !== undefined && !VALID_ENGINE_LEGS.has(entry.leg)) {
+      errors.push({
+        pointer: `${base}/leg`,
+        message: 'leg must be "macos-arm64", "linux-x64", "linux-arm64", or "all"',
+      });
+    }
     if (tool === "stryker" && entry.normalLane !== undefined) {
       errors.push({ pointer: `${base}/normalLane`, message: "normalLane is forbidden on stryker" });
     } else if (entry.normalLane !== undefined) {
@@ -393,6 +400,14 @@ export function validateMutationEnginesConfig(engines: unknown): SchemaError[] {
     }
   }
   return errors;
+}
+
+function hasControlChar(value: string): boolean {
+  for (const ch of value) {
+    const code = ch.charCodeAt(0);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
 }
 
 function validateOptionValue(flagPart: string, value: string): string | undefined {
@@ -405,7 +420,7 @@ function validateOptionValue(flagPart: string, value: string): string | undefine
   if (value.trim() !== value) {
     return `G6: engine option "${flagPart}" value cannot have leading or trailing whitespace`;
   }
-  if (/[\r\n\0]/u.test(value)) {
+  if (hasControlChar(value)) {
     return `G6: engine option "${flagPart}" value cannot contain control characters`;
   }
   return undefined;

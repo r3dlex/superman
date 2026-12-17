@@ -86,8 +86,14 @@ import {
   type StageInventoryMap,
   validateStagePolicy,
 } from "./qualityPolicy.ts";
-import { type QualityProfileRecord, readQualityRecord, validateProfileReadBack } from "./qualityRecord.ts";
+import {
+  lookupEngineQualityProfile,
+  type QualityProfileRecord,
+  readQualityRecord,
+  validateProfileReadBack,
+} from "./qualityRecord.ts";
 import { executeStageG6, inspectQualityRatchet, readOptionalJsonObject } from "./stageMutation.ts";
+import { STRYKER_ENGINE_NAME } from "./strykerEngine.ts";
 import { assertToolAssetAllowed, type ToolAssetsDocument, validateToolAssets } from "./toolAssets.ts";
 
 type QualityStage = "pre-pr" | "ci" | "nightly";
@@ -207,7 +213,13 @@ function parseDeclarationEntry(
     return { ok: false, reason: `GC01: invalid status ${String(entry.status)} for ${gate}/${stage}` };
   }
   const engine = nonEmptyText(entry.engine);
+  if (entry.engine !== undefined && !engine) {
+    return { ok: false, reason: `GC01: invalid engine for ${gate}/${stage}` };
+  }
   const delegatedTo = nonEmptyText(entry.delegatedTo);
+  if (entry.delegatedTo !== undefined && !delegatedTo) {
+    return { ok: false, reason: `GC01: invalid delegatedTo for ${gate}/${stage}` };
+  }
   return {
     ok: true,
     decl: {
@@ -632,11 +644,16 @@ async function readBaseRatchet(
       const profileErr = await validateBaseRatchetProfile(key, profile, readBaseBlob);
       if (profileErr) return { ok: false, reason: profileErr };
     }
-    const product = parsed.record.profiles.product ?? parsed.record.profiles["product:stryker"];
+    const product = (
+      lookupEngineQualityProfile(parsed.record, "product", STRYKER_ENGINE_NAME) as { profile?: QualityProfileRecord }
+    ).profile;
+    const broadProfile = (
+      lookupEngineQualityProfile(parsed.record, "broad", STRYKER_ENGINE_NAME) as { profile?: QualityProfileRecord }
+    ).profile;
     return {
       ok: true,
       baselinePct: product?.jscpdPct,
-      broadProfile: parsed.record.profiles.broad,
+      broadProfile,
     };
   }
   return { ok: true, baselinePct: parsed.record.jscpdPct };

@@ -6,6 +6,7 @@ import { afterEach, expect, test } from "vitest";
 import { loadConfig } from "../src/config.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { validatePolicyInventories } from "../src/gates/inventories.ts";
+import { validateReviewedDispositions } from "../src/gates/mutation.ts";
 import {
   computeEngineMutantIdentity,
   type EngineMutantRecord,
@@ -26,7 +27,7 @@ import {
   sha256Hex,
 } from "../src/gates/qualityRecord.ts";
 import { validateRatchetChange } from "../src/gates/ratchetPolicy.ts";
-import { executeStageG6, type StageMutationContext } from "../src/gates/stageMutation.ts";
+import { executeStageG6, inspectQualityRatchet, type StageMutationContext } from "../src/gates/stageMutation.ts";
 import { readStrykerInstalledVersion, readStrykerPin, STRYKER_ENGINE_DESCRIPTOR } from "../src/gates/strykerEngine.ts";
 import { createReceipt, writeReceipt } from "../src/receipt.ts";
 import { responderHost } from "./support/execHost.ts";
@@ -1463,7 +1464,7 @@ test("legacy Stryker path rejects missing pinned vitest-runner package", async (
   expect(outcome.result.reason).toContain("@stryker-mutator/vitest-runner is not installed");
 });
 
-test("legacy Stryker path looks up product:stryker profile in superman.ratchet.json", async () => {
+test("legacy Stryker path refuses ticket PR initializing product:stryker profile in superman.ratchet.json", async () => {
   const dir = makeTempDir();
   setupStrykerRepo(dir);
   const srcA = readFileSync(join(dir, "src/a.ts"), "utf8");
@@ -1590,4 +1591,207 @@ test("legacy Stryker path stamps whole-scope selectionRule when ratchet tighteni
     }),
   );
   expect((outcome.result as Record<string, unknown>).selectionRule).toBe("whole-scope");
+});
+
+test("legacy quality ratchet allows spec PR initializing a non-Stryker engine profile in superman.ratchet.json", async () => {
+  const dir = makeTempDir();
+  setupStrykerRepo(dir);
+  const srcA = readFileSync(join(dir, "src/a.ts"), "utf8");
+  const muexOnly = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:muex": makeProfile({
+        profile: "product",
+        engine: "muex",
+        file: "src/a.ts",
+        content: srcA,
+        killed: 1,
+        survived: 0,
+      }),
+    },
+  });
+  const baseCtx = makeBaseStageCtx(dir, {
+    branch: "spec/init-muex",
+    readGitBlob: async (sha: string, rel: string) =>
+      sha === SHA_MERGE && rel === "superman.ratchet.json" ? muexOnly : undefined,
+  });
+  const inspected = await inspectQualityRatchet("G6", baseCtx);
+  expect(inspected).toEqual({ ok: true, ratchet: { tightening: false } });
+});
+
+test("legacy quality ratchet allows adding a non-Stryker engine profile on top of an empty base profiles object", async () => {
+  const dir = makeTempDir();
+  setupStrykerRepo(dir);
+  const srcA = readFileSync(join(dir, "src/a.ts"), "utf8");
+  const emptyBase = JSON.stringify({ version: 1, profiles: {} });
+  const muexOnly = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:muex": makeProfile({
+        profile: "product",
+        engine: "muex",
+        file: "src/a.ts",
+        content: srcA,
+        killed: 1,
+        survived: 0,
+      }),
+    },
+  });
+  const baseCtx = makeBaseStageCtx(dir, {
+    branch: "spec/init-muex",
+    readGitBlob: async (sha: string, rel: string) =>
+      rel === "superman.ratchet.json" ? (sha === SHA_BASE ? emptyBase : muexOnly) : undefined,
+  });
+  const inspected = await inspectQualityRatchet("G6", baseCtx);
+  expect(inspected).toEqual({ ok: true, ratchet: { tightening: false } });
+});
+
+test("legacy quality ratchet refuses removing recorded Stryker profile while retaining another engine profile", async () => {
+  const dir = makeTempDir();
+  setupStrykerRepo(dir);
+  const srcA = readFileSync(join(dir, "src/a.ts"), "utf8");
+  const baseDoc = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:stryker": makeProfile({
+        profile: "product",
+        engine: "stryker",
+        file: "src/a.ts",
+        content: srcA,
+        killed: 1,
+        survived: 0,
+      }),
+    },
+  });
+  const candDoc = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:muex": makeProfile({
+        profile: "product",
+        engine: "muex",
+        file: "src/a.ts",
+        content: srcA,
+        killed: 1,
+        survived: 0,
+      }),
+    },
+  });
+  const inspected = await inspectQualityRatchet(
+    "G6",
+    makeBaseStageCtx(dir, {
+      readGitBlob: async (sha: string, rel: string) =>
+        rel === "superman.ratchet.json" ? (sha === SHA_BASE ? baseDoc : candDoc) : undefined,
+    }),
+  );
+  expect(inspected.ok).toBe(false);
+  if (!inspected.ok) expect(inspected.result.reason).toContain("removes recorded product baseline");
+});
+
+test("legacy quality ratchet refuses deleting superman.ratchet.json when base held only non-Stryker profile", async () => {
+  const dir = makeTempDir();
+  setupStrykerRepo(dir);
+  const srcA = readFileSync(join(dir, "src/a.ts"), "utf8");
+  const baseDoc = JSON.stringify({
+    version: 1,
+    decision: "gate1.md#1",
+    profiles: {
+      "product:muex": makeProfile({
+        profile: "product",
+        engine: "muex",
+        file: "src/a.ts",
+        content: srcA,
+        killed: 1,
+        survived: 0,
+      }),
+    },
+  });
+  const inspected = await inspectQualityRatchet(
+    "G6",
+    makeBaseStageCtx(dir, {
+      readGitBlob: async (sha: string, rel: string) =>
+        sha === SHA_BASE && rel === "superman.ratchet.json" ? baseDoc : undefined,
+    }),
+  );
+  expect(inspected.ok).toBe(false);
+  if (!inspected.ok) expect(inspected.result.reason).toContain("cannot be deleted once recorded");
+});
+
+test("validateReviewedDispositions rejects malformed engine-scoped entry alongside legacy dispositions", () => {
+  expect(() =>
+    validateReviewedDispositions(
+      { version: 1, dispositions: [{ engine: "muex", version: "", file: "lib/a.ex" }] },
+      () => undefined,
+    ),
+  ).toThrow("engine disposition");
+});
+
+test("executeStageG6 with mutationEngines refuses malformed legacy disposition entry without engine field", async () => {
+  const dir = makeTempDir();
+  writeText(dir, "mix.exs", "defmodule Demo.MixProject do end\n");
+  writeText(dir, "lib/a.ex", "defmodule A do def f, do: 1 end\n");
+  writeText(
+    dir,
+    ".superman/ci/mutation-dispositions.json",
+    JSON.stringify({ version: 1, dispositions: [{ identity: "bad-legacy-only" }] }),
+  );
+  const outcome = await executeStageG6(
+    makeBaseStageCtx(dir, {
+      leg: "linux-arm64",
+      baseFiles: ["mix.exs", "lib/a.ex"],
+      candidateFiles: ["mix.exs", "lib/a.ex"],
+      changedFiles: ["lib/a.ex"],
+      lockTools: { muex: "1.0.0" },
+      mutationAdapters: [makeFakeAdapter({ name: "muex", languages: ["elixir"], canonicalLeg: "linux-arm64" })],
+      mutationEngines: [
+        {
+          language: "elixir",
+          tool: "muex",
+          scope: ["lib/**/*.ex"],
+          options: [],
+          normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
+        },
+      ],
+    }),
+  );
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(outcome.result.reason).toContain("disposition missing required text field");
+});
+
+test("legacy Stryker path stamps installed @stryker-mutator/core version when tool version is omitted", async () => {
+  const dir = makeTempDir();
+  setupStrykerRepo(dir);
+  writeText(
+    dir,
+    "node_modules/@stryker-mutator/core/package.json",
+    JSON.stringify({ name: "@stryker-mutator/core", version: "10.3.2" }),
+  );
+  const outcome = await executeStageG6(
+    makeBaseStageCtx(dir, {
+      tools: { typescript: "5.9.3" },
+      host: makeStrykerFixtureHost(dir, { "src/a.ts": [makeStrykerMutant("m1", "Killed")] }, 1),
+    }),
+  );
+  expect((outcome.result as Record<string, unknown>).version).toBe("10.3.2");
+});
+
+test("legacy Stryker path stamps package.json Stryker pin when installed core package and tool version are omitted", async () => {
+  const dir = makeTempDir();
+  setupStrykerRepo(dir);
+  rmSync(join(dir, "node_modules"), { recursive: true, force: true });
+  writeText(
+    dir,
+    "package.json",
+    JSON.stringify({ name: "fixture", devDependencies: { "@stryker-mutator/core": "10.4.0" } }),
+  );
+  const outcome = await executeStageG6(
+    makeBaseStageCtx(dir, {
+      tools: { typescript: "5.9.3" },
+      host: makeStrykerFixtureHost(dir, { "src/a.ts": [makeStrykerMutant("m1", "Killed")] }, 1),
+    }),
+  );
+  expect((outcome.result as Record<string, unknown>).version).toBe("10.4.0");
 });

@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, expect, test } from "vitest";
+import { afterAll, describe, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { configTemplate } from "../src/templates/config.ts";
@@ -580,4 +580,29 @@ test("gateRunner CI H/B/M trigger checks and omitted env guard fail fast via res
   // Omitted env (undefined) on pre-pr quality stage does not throw (kills options.env?.GITHUB_ACTIONS)
   const omittedEnvRes = await run(["gate", "pre-pr", "--gate", "G10"], { cwd, host, now: () => fixedMs });
   expect(omittedEnvRes.code).toBe(1);
+});
+
+describe("gate --mutation-engine CLI flag", () => {
+  test("CLI rejects --mutation-engine on nightly stage with exit 2", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-cli-me-"));
+    directories.push(cwd);
+    const nightly = await run(["gate", "nightly", "--mutation-engine", "muex"], { cwd });
+    expect(nightly.code).toBe(2);
+    expect(nightly.stderr).toContain("usage:");
+  });
+
+  test("CLI rejects duplicate --mutation-engine flag on ci stage with exit 2", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-cli-me-"));
+    directories.push(cwd);
+    const dup = await run(["gate", "ci", "--mutation-engine", "muex", "--mutation-engine", "other"], { cwd });
+    expect(dup.code).toBe(2);
+    expect(dup.stderr).toContain("usage:");
+  });
+
+  test("CLI accepts --mutation-engine on pre-pr stage without usage refusal", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-cli-me-"));
+    directories.push(cwd);
+    const res = await run(["gate", "pre-pr", "--gate", "G4", "--base", "HEAD", "--mutation-engine", "muex"], { cwd });
+    expect(res.stderr).not.toContain("usage:");
+  });
 });

@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import { validateReviewedDispositions } from "../src/gates/mutation.ts";
 import {
   buildPolyglotMutationDelegations,
@@ -21,6 +21,7 @@ import {
   validateEngineOptions,
   validateMutationEnginesConfig,
 } from "../src/gates/mutationEngine.ts";
+import { readDiskBytes } from "../src/gates/mutationEngineRunner.ts";
 import type { GateStatusDeclaration } from "../src/gates/qualityPolicy.ts";
 import * as qualityRecord from "../src/gates/qualityRecord.ts";
 import {
@@ -670,9 +671,10 @@ test("outcome evaluator rejects invalidating outcome class as incomplete report"
     outcomeTable: OUTCOMES,
     mutants: [makeMutant({ rawOutcome: "broken" })],
     dispositions: [],
-    readFileBytes: () => undefined,
+    readFileBytes: () => Buffer.from("src"),
   });
   expect(res).toMatchObject({ ok: false, kind: "incomplete-report" });
+  expect(res.ok ? "" : res.reason).toContain('invalidating outcome "broken"');
 });
 
 test("outcome evaluator excludes compiler-rejected mutants from denominator", () => {
@@ -1181,4 +1183,81 @@ test("ratchet policy rejects modifying an engine-scoped broad profile on a non-s
   const res = validateRatchetChange({ beforeText: before, afterText: after, prKind: "ticket" });
   expect(res.ok).toBe(false);
   expect(res.errors.some((e) => e.includes("may not modify broad profile"))).toBe(true);
+});
+
+describe("validateMutationEnginesConfig leg validation", () => {
+  test.each([
+    { label: "unknown platform string", leg: "windows-x64" },
+    { label: "non-string leg", leg: 42 },
+  ])("config validation rejects $label on engine entry", ({ leg }) => {
+    const errors = validateMutationEnginesConfig([
+      { language: "elixir", tool: "muex", scope: ["lib/**/*.ex"], options: [], leg },
+    ]);
+    expect(errors).toContainEqual({
+      pointer: "/gates/mutation/engines/0/leg",
+      message: 'leg must be "macos-arm64", "linux-x64", "linux-arm64", or "all"',
+    });
+  });
+
+  test.each(["macos-arm64", "linux-x64", "linux-arm64", "all"] as const)(
+    "config validation accepts valid leg %s on engine entry",
+    (leg) => {
+      const errors = validateMutationEnginesConfig([
+        { language: "elixir", tool: "muex", scope: ["lib/**/*.ex"], options: [], leg },
+      ]);
+      expect(errors).toEqual([]);
+    },
+  );
+});
+
+describe("validateEngineOptions control character bounds", () => {
+  const allowlist = [{ flag: "--preset", kind: "value" as const }];
+
+  test.each([
+    { label: "tab control char", value: "a\tb" },
+    { label: "unit separator 0x1f", value: "a\u001fb" },
+    { label: "DEL control char 0x7f", value: "a\u007fb" },
+  ])("option allowlist rejects $label in value", ({ value }) => {
+    const res = validateEngineOptions(["--preset", value], allowlist);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.reason).toContain("control characters");
+  });
+
+  test.each([
+    { label: "internal space 0x20", value: "a b" },
+    { label: "tilde boundary 0x7e", value: "a~b" },
+  ])("option allowlist accepts printable ASCII boundary $label", ({ value }) => {
+    const res = validateEngineOptions(["--preset", value], allowlist);
+    expect(res).toEqual({ ok: true, args: ["--preset", value], omissions: [] });
+  });
+});
+
+describe("readDiskBytes path containment", () => {
+  test("readDiskBytes refuses unsafe relative paths with traversal", () => {
+    const dir = makeTempDir();
+    writeText(dir, "lib/a.ex", "defmodule A do end\n");
+    expect(readDiskBytes(dir, "../escape.ex")).toBeUndefined();
+  });
+
+  test("readDiskBytes refuses non-canonical parent-segment path resolving inside scanRoot", () => {
+    const dir = makeTempDir();
+    writeText(dir, "lib/a.ex", "defmodule A do end\n");
+    expect(readDiskBytes(dir, "lib/../lib/a.ex")).toBeUndefined();
+  });
+
+  test("readDiskBytes refuses file symlink even when target lies inside scanRoot", () => {
+    const dir = makeTempDir();
+    writeText(dir, "lib/a.ex", "defmodule A do end\n");
+    symlinkSync(join(dir, "lib", "a.ex"), join(dir, "lib", "link.ex"));
+    expect(readDiskBytes(dir, "lib/link.ex")).toBeUndefined();
+  });
+
+  test("readDiskBytes refuses regular file accessed through symlinked parent directory escaping scanRoot", () => {
+    const dir = makeTempDir();
+    const outside = makeTempDir();
+    writeText(dir, "lib/a.ex", "defmodule A do end\n");
+    writeText(outside, "secret.ex", "defmodule Secret do end\n");
+    symlinkSync(outside, join(dir, "lib", "ext"));
+    expect(readDiskBytes(dir, "lib/ext/secret.ex")).toBeUndefined();
+  });
 });

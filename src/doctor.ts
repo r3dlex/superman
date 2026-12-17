@@ -228,7 +228,9 @@ async function checkSingleMutationEnginePin(params: {
 }): Promise<{ ok: true; version: string } | { ok: false; failure: PinFailure }> {
   const { tool, lock, cwd, env, host } = params;
   if (tool === STRYKER_ENGINE_NAME) {
-    const expected = readStrykerPackagePin(cwd) ?? lock?.tools.stryker;
+    const pkgPin = readStrykerPackagePin(cwd);
+    const expected = pkgPin ?? lock?.tools.stryker;
+    const pinSource = pkgPin !== undefined ? "package.json" : "superman.lock.json";
     if (!expected) return { ok: false, failure: { line: "stryker pin is missing from package.json", tool: false } };
     const installed = await readStrykerInstalledVersion({ cwd, env, host });
     if (!installed.ok) {
@@ -238,7 +240,7 @@ async function checkSingleMutationEnginePin(params: {
       return {
         ok: false,
         failure: {
-          line: `stryker ${installed.version} does not match the package.json pin ${expected}`,
+          line: `stryker ${installed.version} does not match the ${pinSource} pin ${expected}`,
           tool: false,
         },
       };

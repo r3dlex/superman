@@ -497,23 +497,3 @@ test.each([
   expect(res).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
   expect(existsSync(join(cwd, DELEGATIONS_PATH))).toBe(false);
 });
-
-test("CLI rejects --mutation-engine on nightly stage", async () => {
-  const cwd = makePolyglotRepo();
-  const nightly = await run(["gate", "nightly", "--mutation-engine", "muex"], { cwd });
-  expect(nightly.code).toBe(2);
-  expect(nightly.stderr).toContain("usage:");
-});
-
-test("CLI rejects duplicate --mutation-engine flag on ci stage", async () => {
-  const cwd = makePolyglotRepo();
-  const dup = await run(["gate", "ci", "--mutation-engine", "muex", "--mutation-engine", "other"], { cwd });
-  expect(dup.code).toBe(2);
-  expect(dup.stderr).toContain("usage:");
-});
-
-test("CLI accepts --mutation-engine on pre-pr stage without usage refusal", async () => {
-  const cwd = makePolyglotRepo();
-  const res = await run(["gate", "pre-pr", "--gate", "G4", "--base", "HEAD", "--mutation-engine", "muex"], { cwd });
-  expect(res.stderr).not.toContain("usage:");
-});
