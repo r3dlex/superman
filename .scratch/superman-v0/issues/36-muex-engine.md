@@ -6,7 +6,7 @@
 
 **Blocked by:** 35, 16
 
-**Status:** blocked
+**Status:** resolved
 
 **Kind:** behavior
 

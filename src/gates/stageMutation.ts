@@ -39,6 +39,7 @@ import {
 import { createCargoMutantsAdapter } from "./cargoMutantsEngine.ts";
 import { parseStrictJsonObject } from "./effectiveConfig.ts";
 import { type GateScope, withScope } from "./gateScopes.ts";
+import { createMuexAdapter } from "./muexEngine.ts";
 import {
   type CampaignSpan,
   type CriticalCaseSpec,
@@ -2722,7 +2723,7 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
       lane: resolveSeamLane(ctx),
       mutationEngines: ctx.mutationEngines,
       mutationEngine: ctx.mutationEngine,
-      adapters: ctx.mutationAdapters ?? [createCargoMutantsAdapter()],
+      adapters: ctx.mutationAdapters ?? [createCargoMutantsAdapter(), createMuexAdapter()],
       detectedLanguages: ctx.detectedLanguages,
       affectedProviders: ctx.affectedProviders,
       baseFiles: ctx.baseFiles,
@@ -2732,6 +2733,7 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
       policyTools: ctx.tools,
       gateDeclarations: ctx.gateDeclarations,
       dispositions: engineDispositions.dispositions,
+      criticalModules: ctx.mutationPolicy.critical,
       readGitBlob: ctx.readGitBlob,
       materializeBaseSnapshot: ctx.materializeBaseSnapshot,
       host: ctx.host,

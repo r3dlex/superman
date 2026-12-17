@@ -92,6 +92,7 @@ export type MutationEngineSeamContext = {
   policyTools: Readonly<Record<string, string>>;
   gateDeclarations: readonly GateStatusDeclaration[];
   dispositions: readonly EngineReviewedDisposition[];
+  criticalModules?: readonly { id: string; module: string }[];
   readGitBlob: (sha: string, path: string) => Promise<string | undefined>;
   materializeBaseSnapshot?: (files: readonly string[], baseShaOverride: string) => Promise<string | undefined>;
   host?: ExecHost;
@@ -542,9 +543,10 @@ function validateOnlyEquivalentsRun(params: {
   run: EngineRunSpec;
   countRes: Extract<EnginePreRunCountResult, { ok: true; mode: "only-equivalents" }>;
   countDirReal: string;
+  baseSnap?: string;
   sentinelMtimeMs: number;
 }): { ok: true; mutants: EngineMutantRecord[] } | { ok: false; kind: MutationEngineFailureKind; reason: string } {
-  const { ctx, adapter, run, countRes, countDirReal, sentinelMtimeMs } = params;
+  const { ctx, adapter, run, countRes, countDirReal, baseSnap, sentinelMtimeMs } = params;
   if (!Number.isSafeInteger(countRes.expectedCount) || countRes.expectedCount < 1) {
     return {
       ok: false,
@@ -561,14 +563,16 @@ function validateOnlyEquivalentsRun(params: {
   }
   const fileCheck = verifyFreshOwnedReportFile(countDirReal, countRes.outputPath, sentinelMtimeMs);
   if (!fileCheck.ok) return fileCheck;
+  const runCwd = runRootDir(ctx, run, baseSnap);
   const parsed = adapter.parseReport({
     outputPath: countRes.outputPath,
-    cwd: ctx.scanRoot,
+    cwd: runCwd,
     run,
     mode: "only-equivalents",
   });
   if (!parsed.ok) return parsed;
-  if (parsed.stale || (parsed.evaluatedSha !== undefined && parsed.evaluatedSha !== ctx.evaluatedSha)) {
+  const expectedSha = run.revision === "base" ? ctx.baseSha : ctx.evaluatedSha;
+  if (parsed.stale || (parsed.evaluatedSha !== undefined && parsed.evaluatedSha !== expectedSha)) {
     return { ok: false, kind: "stale-report", reason: `G6: stale only-equivalents report for ${adapter.name}` };
   }
   if (parsed.partial) {
@@ -581,7 +585,7 @@ function validateOnlyEquivalentsRun(params: {
       reason: `G6: ${adapter.name} only-equivalents report holds ${parsed.mutants.length} entries, expected ${countRes.expectedCount}`,
     };
   }
-  const readBytes = (rel: string) => readDiskBytes(ctx.scanRoot, rel);
+  const readBytes = (rel: string) => readDiskBytes(runCwd, rel);
   for (const mutant of parsed.mutants) {
     const cls = Object.hasOwn(adapter.outcomeTable, mutant.rawOutcome)
       ? adapter.outcomeTable[mutant.rawOutcome]
@@ -986,12 +990,19 @@ function evaluatePhaseOutcomes(params: {
 }): EvaluatedEngineOutcomes {
   const { ctx, entry, adapter, lane, version, mutants } = params;
   const root = params.scanRoot ?? ctx.scanRoot;
+  const criticalModules = ctx.criticalModules;
+  const taggedMutants = criticalModules?.length
+    ? mutants.map((mutant) => {
+        const matched = criticalModules.find((item) => item.module === mutant.file);
+        return matched ? { ...mutant, critical: matched.id } : mutant;
+      })
+    : mutants;
   return evaluateEngineOutcomes({
     engine: entry.tool,
     version,
     lane,
     outcomeTable: adapter.outcomeTable,
-    mutants,
+    mutants: taggedMutants,
     dispositions: ctx.dispositions,
     readFileBytes: (rel) => readDiskBytes(root, rel),
   });
@@ -1017,7 +1028,7 @@ function evaluateComparePhase(params: {
     .flatMap((r) => r.mutants);
   const newFileMutants = perRun.filter((r) => r.run.mode === "new-files").flatMap((r) => r.mutants);
   const baseEval = evaluatePhaseOutcomes({
-    ctx,
+    ctx: { ...ctx, criticalModules: undefined },
     entry,
     adapter,
     lane: "compare",
@@ -1194,10 +1205,14 @@ function validateCollectedOnlyEquivalentRuns(params: {
   version: string;
   meta: EngineSubMeta;
   onlyEquivalentRuns: readonly CollectedOnlyEquivalentRun[];
+  baseSnap?: string;
   sentinelMtimeMs: number;
-}): { ok: true; mutants: EngineMutantRecord[] } | { ok: false; sub: MutationEngineSubResult } {
-  const { ctx, entry, adapter, lane, version, meta, onlyEquivalentRuns, sentinelMtimeMs } = params;
+}):
+  | { ok: true; mutants: EngineMutantRecord[]; perRun: MeasuredRunOutput[] }
+  | { ok: false; sub: MutationEngineSubResult } {
+  const { ctx, entry, adapter, lane, version, meta, onlyEquivalentRuns, baseSnap, sentinelMtimeMs } = params;
   const mutants: EngineMutantRecord[] = [];
+  const perRun: MeasuredRunOutput[] = [];
   for (const item of onlyEquivalentRuns) {
     const checked = validateOnlyEquivalentsRun({
       ctx,
@@ -1205,12 +1220,14 @@ function validateCollectedOnlyEquivalentRuns(params: {
       run: item.run,
       countRes: item.countRes,
       countDirReal: item.countDirReal,
+      baseSnap,
       sentinelMtimeMs,
     });
     if (!checked.ok) {
       return { ok: false, sub: buildEngineFailureSubResult(entry, meta, checked.kind, checked.reason) };
     }
     mutants.push(...checked.mutants);
+    perRun.push({ run: item.run, mutants: checked.mutants });
   }
   const siblingCheck = evaluatePhaseOutcomes({
     ctx,
@@ -1218,12 +1235,12 @@ function validateCollectedOnlyEquivalentRuns(params: {
     adapter,
     lane,
     version,
-    mutants,
+    mutants: perRun.filter((item) => item.run.revision !== "base").flatMap((item) => item.mutants),
   }) as Extract<EvaluatedEngineOutcomes, { ok: true }>;
   if (siblingCheck.blocking.length > 0) {
     return { ok: false, sub: blockingMutantsSubResult(entry, meta, siblingCheck, "only-equivalent mutant(s)") };
   }
-  return { ok: true, mutants };
+  return { ok: true, mutants, perRun };
 }
 
 type EnginePhasePlan = {
@@ -1256,8 +1273,23 @@ function planEnginePhase(params: {
     lane,
     measureNewSource: adapter.measureNewSource !== false,
   });
-  const runs = adapter.planRuns ? adapter.planRuns(selection, lane) : defaultEngineRuns(selection, lane);
+  const runs = adapter.planRuns
+    ? adapter.planRuns(selection, lane, {
+        scanRoot: ctx.scanRoot,
+        candidateFiles: ctx.candidateFiles,
+        baseFiles: ctx.baseFiles,
+      })
+    : defaultEngineRuns(selection, lane);
   return { lane, selection, runs };
+}
+
+function findPlanError(
+  runs: readonly EngineRunSpec[],
+): { kind: MutationEngineFailureKind; reason: string } | undefined {
+  for (const run of runs) {
+    if (run.planError) return run.planError;
+  }
+  return undefined;
 }
 
 async function runAdapterEngine(params: {
@@ -1305,6 +1337,10 @@ async function runAdapterEngine(params: {
     phases.push(planEnginePhase({ ctx, entry, adapter, lane: ctx.lane }));
   }
   phases.push(primaryPhase);
+  for (const phase of phases) {
+    const planErr = findPlanError(phase.runs);
+    if (planErr) return buildEngineFailureSubResult(entry, primaryMeta, planErr.kind, planErr.reason);
+  }
   const timeoutMs = laneTimeoutMs(deadlineLane, entry.normalLane);
   const laneStartedMs = ctx.now().getTime();
   let baseSnap: string | undefined;
@@ -1318,17 +1354,35 @@ async function runAdapterEngine(params: {
         `G6: failed to materialize base snapshot for ${entry.tool} comparison`,
       );
     }
+    if (adapter.planRuns) {
+      const basePlanned = adapter.planRuns({ ...primaryPhase.selection, measuredNewFiles: [] }, "compare", {
+        scanRoot: baseSnap,
+        candidateFiles: ctx.baseFiles,
+        baseFiles: ctx.baseFiles,
+      });
+      const basePlanErr = findPlanError(basePlanned);
+      if (basePlanErr) return buildEngineFailureSubResult(entry, primaryMeta, basePlanErr.kind, basePlanErr.reason);
+      primaryPhase.runs = [
+        ...basePlanned.filter((run) => run.revision === "base"),
+        ...primaryPhase.runs.filter((run) => run.revision !== "base"),
+      ];
+    }
   }
   const ownedRoot = mkdtempSync(join(tmpdir(), "superman-g6-"));
   try {
     const sentinelPath = join(ownedRoot, ".sentinel");
     writeFileSync(sentinelPath, "", "utf8");
     const sentinelMtimeMs = lstatSync(sentinelPath).mtimeMs;
+    const candControlMs = remainingLaneMs(ctx, laneStartedMs, timeoutMs);
+    if (candControlMs <= 0) {
+      const fail = deadlineExceededFailure(entry, deadlineLane);
+      return buildEngineFailureSubResult(entry, primaryMeta, fail.kind, fail.reason);
+    }
     const controlRes = await adapter.runControl({
       cwd: ctx.scanRoot,
       env: ctx.env,
       host: ctx.host,
-      timeoutMs,
+      timeoutMs: candControlMs,
       scope: entry.scope,
       candidateFiles: ctx.candidateFiles,
     });
@@ -1336,11 +1390,16 @@ async function runAdapterEngine(params: {
       return buildEngineFailureSubResult(entry, primaryMeta, controlRes.kind, controlRes.reason);
     }
     if (baseSnap !== undefined) {
+      const baseControlMs = remainingLaneMs(ctx, laneStartedMs, timeoutMs);
+      if (baseControlMs <= 0) {
+        const fail = deadlineExceededFailure(entry, deadlineLane);
+        return buildEngineFailureSubResult(entry, primaryMeta, fail.kind, fail.reason);
+      }
       const baseControl = await adapter.runControl({
         cwd: baseSnap,
         env: ctx.env,
         host: ctx.host,
-        timeoutMs,
+        timeoutMs: baseControlMs,
         scope: entry.scope,
         candidateFiles: ctx.baseFiles,
       });
@@ -1407,7 +1466,7 @@ async function runAdapterEngine(params: {
         });
       }
     }
-    const phaseOnlyEquivs: EngineMutantRecord[][] = [];
+    const phaseOnlyEquivs: { mutants: EngineMutantRecord[]; perRun: MeasuredRunOutput[] }[] = [];
     for (const item of phasePreRuns) {
       const onlyEquivValidated = validateCollectedOnlyEquivalentRuns({
         ctx,
@@ -1417,10 +1476,11 @@ async function runAdapterEngine(params: {
         version,
         meta: item.meta,
         onlyEquivalentRuns: item.onlyEquivalentRuns,
+        baseSnap,
         sentinelMtimeMs,
       });
       if (!onlyEquivValidated.ok) return onlyEquivValidated.sub;
-      phaseOnlyEquivs.push(onlyEquivValidated.mutants);
+      phaseOnlyEquivs.push({ mutants: onlyEquivValidated.mutants, perRun: onlyEquivValidated.perRun });
     }
     if (ctx.lane === "normal") {
       const budget = (entry.normalLane as MutationNormalLane).budget;
@@ -1473,8 +1533,11 @@ async function runAdapterEngine(params: {
       }
     }
     const finalItem = phasePreRuns[finalIndex] as PhasePreRun;
-    const finalOnlyEquivs = phaseOnlyEquivs[finalIndex] as EngineMutantRecord[];
-    if (finalItem.measuredRuns.length === 0 && finalOnlyEquivs.length === 0) {
+    const finalOnlyEquivs = phaseOnlyEquivs[finalIndex] as {
+      mutants: EngineMutantRecord[];
+      perRun: MeasuredRunOutput[];
+    };
+    if (finalItem.measuredRuns.length === 0 && finalOnlyEquivs.mutants.length === 0) {
       if (ratchetPlan.enforceMeasured) {
         return ratchetEmptySelectionFailure(entry, finalItem.meta, ratchetPlan);
       }
@@ -1501,7 +1564,7 @@ async function runAdapterEngine(params: {
         currentLeg,
         selection: finalItem.phase.selection,
         omissions,
-        perRun: measured.perRun,
+        perRun: [...finalOnlyEquivs.perRun, ...measured.perRun],
         baseSnap,
         ratchetPlan,
       });
@@ -1515,7 +1578,7 @@ async function runAdapterEngine(params: {
       currentLeg,
       selection: finalItem.phase.selection,
       omissions,
-      mutants: [...finalOnlyEquivs, ...measured.mutants],
+      mutants: [...finalOnlyEquivs.mutants, ...measured.mutants],
       ratchetPlan,
     });
   } finally {

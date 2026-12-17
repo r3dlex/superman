@@ -117,6 +117,10 @@ export type EngineRunSpec = {
   mode: "changed-lines" | "new-files" | "whole-files" | "whole-scope";
   files: string[];
   revision?: "base" | "candidate";
+  app?: string;
+  testPaths?: string[];
+  unownedFiles?: string[];
+  planError?: { kind: MutationEngineFailureKind; reason: string };
 };
 
 export type EnginePreRunCountResult =
@@ -192,7 +196,11 @@ export type MutationEngineAdapter = {
     scope?: readonly string[];
     candidateFiles?: readonly string[];
   }) => Promise<{ ok: true } | { ok: false; kind: MutationEngineFailureKind; reason: string }>;
-  planRuns?: (selection: EngineSelectionPlan, lane: MutationEngineLane) => EngineRunSpec[];
+  planRuns?: (
+    selection: EngineSelectionPlan,
+    lane: MutationEngineLane,
+    ctx?: { scanRoot: string; candidateFiles: readonly string[]; baseFiles: readonly string[] },
+  ) => EngineRunSpec[];
   prepareRun?: (ctx: {
     mode: "count" | "measure";
     run: EngineRunSpec;
@@ -303,9 +311,10 @@ function isPositiveInt(value: unknown): value is number {
 }
 
 export function isSafeRelativePath(value: unknown): value is string {
-  if (typeof value !== "string" || value.length === 0 || value.trim() !== value) return false;
-  if (value.startsWith("/") || value.includes("\\") || value.includes("\0")) return false;
-  return !value.split("/").includes("..");
+  if (typeof value !== "string" || value.trim() !== value || value.includes("\\") || value.includes("\0")) {
+    return false;
+  }
+  return !value.split("/").some((segment) => segment === "" || segment === "." || segment === "..");
 }
 
 export function readDiskBytes(scanRoot: string, relPath: string): Buffer | undefined {

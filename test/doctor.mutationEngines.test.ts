@@ -6,6 +6,7 @@ import { afterEach, expect, test } from "vitest";
 import { runDoctor } from "../src/doctor.ts";
 import type { ExecHost } from "../src/exec.ts";
 import type { Http } from "../src/identity.ts";
+import { RECORDED_MIX_LOCK, RECORDED_MUEX_VERSION } from "./fixtures/muex-0.13.1/recorded.ts";
 import { type Reply, type Row, responderHost } from "./support/execHost.ts";
 
 const directories: string[] = [];
@@ -37,6 +38,7 @@ function makeDoctorRepo(options: {
   strykerRunnerPkgPin?: string;
   strykerRunnerInstalled?: string;
   emptyPackageJson?: boolean;
+  mixLock?: string;
 }): { root: string; denoBin: string; env: Record<string, string | undefined>; http: Http } {
   const root = mkdtempSync(join(tmpdir(), "superman-doc-eng-"));
   directories.push(root);
@@ -80,6 +82,9 @@ function makeDoctorRepo(options: {
       join(root, "node_modules", "@stryker-mutator", "vitest-runner", "package.json"),
       JSON.stringify({ version: options.strykerRunnerInstalled }),
     );
+  }
+  if (options.mixLock !== undefined) {
+    writeFileSync(join(root, "mix.lock"), options.mixLock);
   }
   mkdirSync(join(root, ".superman", "ci"), { recursive: true });
   mkdirSync(join(root, "src"), { recursive: true });
@@ -443,4 +448,64 @@ test("doctor reports Stryker core version mismatch before checking vitest-runner
   const res = await runDoctor({ cwd: root, host: makeDoctorHost(denoBin), env, http, now: () => 1_700_000_000_000 });
   expect(res.code).toBe(1);
   expect(res.stderr).toContain("stryker 10.0.0 does not match the package.json pin 10.1.1");
+  expect(res.stderr).not.toContain("vitest-runner");
+});
+
+test("doctor passes when declared muex version in recorded mix.lock matches superman.lock.json pin", async () => {
+  const { root, denoBin, env, http } = makeDoctorRepo({
+    lockTools: { muex: RECORDED_MUEX_VERSION },
+    mixLock: RECORDED_MIX_LOCK,
+    engines: [{ language: "elixir", tool: "muex", scope: ["lib/**/*.ex"], options: [] }],
+  });
+  const res = await runDoctor({ cwd: root, host: makeDoctorHost(denoBin), env, http, now: () => 1_700_000_000_000 });
+  expect(res.stderr).toBe("");
+  expect(res.code).toBe(0);
+  const receipt = JSON.parse(readFileSync(res.receipt as string, "utf8")) as {
+    tools: Record<string, unknown>;
+    results: { gate: string; status: string }[];
+  };
+  expect(receipt.results).toContainEqual({ gate: "mutation-engines", status: "pass" });
+  expect(receipt.tools.muex).toBe(RECORDED_MUEX_VERSION);
+});
+
+test("doctor fails with exit 1 when mix.lock muex version mismatches superman.lock.json pin", async () => {
+  const { root, denoBin, env, http } = makeDoctorRepo({
+    lockTools: { muex: "0.14.0" },
+    mixLock: RECORDED_MIX_LOCK,
+    engines: [{ language: "elixir", tool: "muex", scope: ["lib/**/*.ex"], options: [] }],
+  });
+  const res = await runDoctor({ cwd: root, host: makeDoctorHost(denoBin), env, http, now: () => 1_700_000_000_000 });
+  expect(res.code).toBe(1);
+  expect(res.stderr).toContain("muex 0.13.1 does not match the lock pin 0.14.0");
+});
+
+test("doctor fails with exit 1 when muex pin is missing from superman.lock.json", async () => {
+  const { root, denoBin, env, http } = makeDoctorRepo({
+    mixLock: RECORDED_MIX_LOCK,
+    engines: [{ language: "elixir", tool: "muex", scope: ["lib/**/*.ex"], options: [] }],
+  });
+  const res = await runDoctor({ cwd: root, host: makeDoctorHost(denoBin), env, http, now: () => 1_700_000_000_000 });
+  expect(res.code).toBe(1);
+  expect(res.stderr).toContain("muex pin is missing from superman.lock.json");
+});
+
+test("doctor fails with tool error exit 2 when mix.lock is absent for declared muex engine", async () => {
+  const { root, denoBin, env, http } = makeDoctorRepo({
+    lockTools: { muex: RECORDED_MUEX_VERSION },
+    engines: [{ language: "elixir", tool: "muex", scope: ["lib/**/*.ex"], options: [] }],
+  });
+  const res = await runDoctor({ cwd: root, host: makeDoctorHost(denoBin), env, http, now: () => 1_700_000_000_000 });
+  expect(res.code).toBe(2);
+  expect(res.stderr).toContain("mix.lock is missing");
+});
+
+test("doctor fails with exit 1 when mix.lock declares a non-hex muex dependency", async () => {
+  const { root, denoBin, env, http } = makeDoctorRepo({
+    lockTools: { muex: RECORDED_MUEX_VERSION },
+    mixLock: '%{\n  "muex": {:git, "https://example.com/muex.git", "abc", []},\n}\n',
+    engines: [{ language: "elixir", tool: "muex", scope: ["lib/**/*.ex"], options: [] }],
+  });
+  const res = await runDoctor({ cwd: root, host: makeDoctorHost(denoBin), env, http, now: () => 1_700_000_000_000 });
+  expect(res.code).toBe(1);
+  expect(res.stderr).toContain("pinned hex dependency");
 });
