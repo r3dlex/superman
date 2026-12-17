@@ -279,6 +279,9 @@ export function resolveSafetyLedger(options: ResolveSafetyLedgerOptions): Safety
   }
   const maxAgeHours = options.maxAgeHours ?? DEFAULT_MAX_AGE_HOURS;
   const nowMs = (options.now ?? (() => new Date()))().getTime();
+  if (!Number.isFinite(nowMs)) {
+    return untrustworthy("invalid safety ledger clock timestamp");
+  }
   return parseSafetyLedgerDocument(rawText, {
     repo: options.repo,
     maxAgeHours,

@@ -524,19 +524,29 @@ describe("incident classification, rolling-50 incidence, and immediate quarantin
   });
 
   test.each([
-    { label: "non-integer windowSize", windowSize: 2.5, expected: 3 },
-    { label: "zero windowSize", windowSize: 0, expected: 3 },
-    { label: "negative windowSize", windowSize: -1, expected: 3 },
-    { label: "windowSize exceeding 50", windowSize: 80, expected: 50 },
-  ])("computeRollingPrIncidence normalizes $label safely", ({ windowSize, expected }) => {
-    const prs = makeLinearPrWindow(windowSize > 50 ? 55 : 3, ["ts"]);
+    { label: "non-integer windowSize", windowSize: 2.5 },
+    { label: "zero windowSize", windowSize: 0 },
+    { label: "negative windowSize", windowSize: -1 },
+  ])("computeRollingPrIncidence falls back to 50 for $label", ({ windowSize }) => {
+    const prs = makeLinearPrWindow(3, ["ts"]);
     const incidence = computeRollingPrIncidence({
       candidatePrs: prs,
       selectionMisses: [],
       configuredProviders: ["ts"],
       windowSize,
     });
-    expect(incidence.windowPrCount).toBe(expected);
+    expect(incidence.windowPrCount).toBe(3);
+  });
+
+  test("computeRollingPrIncidence clamps windowSize above 50 to 50", () => {
+    const prs = makeLinearPrWindow(55, ["ts"]);
+    const incidence = computeRollingPrIncidence({
+      candidatePrs: prs,
+      selectionMisses: [],
+      configuredProviders: ["ts"],
+      windowSize: 80,
+    });
+    expect(incidence.windowPrCount).toBe(50);
   });
 
   test("sorts providerIncidence keys across configured, PR-observed, and miss-reported providers", () => {
@@ -607,7 +617,7 @@ describe("incident classification, rolling-50 incidence, and immediate quarantin
     expect(res.selectionQuarantines).toHaveLength(1);
   });
 
-  test("sorts provider and cache quarantine lists and keeps extra prior provider quarantines active", async () => {
+  test("sorts provider quarantine lists, ignores recovered records, and retains extra active providers", async () => {
     const res = await evaluateAuditSafetyState(
       makeBaseAuditEvaluationInput({
         configuredProviders: ["ts", "elixir"],
@@ -616,6 +626,18 @@ describe("incident classification, rolling-50 incidence, and immediate quarantin
           makeSelectionQuarantine({ provider: "alpine", status: "quarantined" }),
           makeSelectionQuarantine({ provider: "elixir", status: "quarantined" }),
         ],
+      }),
+    );
+    expect(Object.keys(res.payload.providers)).toEqual(["elixir", "ts"]);
+    expect(res.payload.providers.ts).toBe("on");
+    expect(res.payload.providers.elixir).toBe("quarantined");
+    expect(res.payload.providerQuarantines).toEqual(["alpine", "elixir"]);
+  });
+
+  test("sorts active cache quarantines and excludes recovered cache records", async () => {
+    const res = await evaluateAuditSafetyState(
+      makeBaseAuditEvaluationInput({
+        configuredProviders: ["ts"],
         priorCacheQuarantines: [
           makeCacheQuarantine({ gate: "G5", status: "quarantined" }),
           makeCacheQuarantine({ gate: "G10", status: "quarantined" }),
@@ -623,11 +645,44 @@ describe("incident classification, rolling-50 incidence, and immediate quarantin
         ],
       }),
     );
-    expect(Object.keys(res.payload.providers)).toEqual(["elixir", "ts"]);
-    expect(res.payload.providers.ts).toBe("on");
-    expect(res.payload.providers.elixir).toBe("quarantined");
-    expect(res.payload.providerQuarantines).toEqual(["alpine", "elixir"]);
     expect(res.payload.cacheQuarantines).toEqual(["G10", "G5"]);
+  });
+
+  test("quarantines optimization state when all configuredProviders are quarantined even if an unconfigured PR provider is on", async () => {
+    const res = await evaluateAuditSafetyState(
+      makeBaseAuditEvaluationInput({
+        configuredProviders: ["ts"],
+        candidatePrs: [makeCandidatePr(1, { providers: ["elixir"] })],
+        priorSelectionQuarantines: [makeSelectionQuarantine({ provider: "ts", status: "quarantined" })],
+      }),
+    );
+    expect(res.payload.providers).toEqual({ elixir: "on", ts: "quarantined" });
+    expect(res.payload.state).toBe("quarantined");
+  });
+
+  test("quarantines optimization state when configuredProviders is empty and every discovered provider is quarantined", async () => {
+    const prs = makeLinearPrWindow(2, ["ts"]);
+    const culprit = prs[1] as (typeof prs)[number];
+    const res = await evaluateAuditSafetyState(
+      makeBaseAuditEvaluationInput({
+        configuredProviders: [],
+        candidatePrs: prs,
+        observations: [
+          {
+            gate: "G2-test",
+            targetId: "ts:test/missed.test.ts",
+            provider: "ts",
+            wasSelected: false,
+            usedCache: false,
+            initialOutcome: "fail",
+            rerunOutcome: "fail",
+          },
+        ],
+        replayRunner: makeReplayForPr(new Set([culprit.headSha])),
+      }),
+    );
+    expect(res.payload.providers).toEqual({ ts: "quarantined" });
+    expect(res.payload.state).toBe("quarantined");
   });
 
   test("disables repository selection for active repository-scope quarantine without emitting wildcard provider", async () => {
@@ -693,11 +748,11 @@ describe("incident classification, rolling-50 incidence, and immediate quarantin
     expect(res.flakes[0]?.detectedAt).toBe("2026-12-16T11:22:33.000Z");
   });
 
-  test("ignores missing receipts for full-mode PRs and affected PRs outside the rolling window", async () => {
+  test("ignores missing receipts for PRs outside the rolling window", async () => {
     const prs = [
       makeCandidatePr(1, { mode: "affected", receiptsPresent: false }),
-      makeCandidatePr(2, { mode: "affected", receiptsPresent: true }),
-      makeCandidatePr(3, { mode: "full", receiptsPresent: false }),
+      makeCandidatePr(2, { mode: "full", receiptsPresent: false }),
+      makeCandidatePr(3, { mode: "affected", receiptsPresent: true }),
     ];
     const narrow = await evaluateAuditSafetyState(
       makeBaseAuditEvaluationInput({
@@ -708,7 +763,24 @@ describe("incident classification, rolling-50 incidence, and immediate quarantin
     expect(narrow.unresolved).toEqual([]);
   });
 
-  test("flags only affected PRs inside the rolling window when checking missing receipts", async () => {
+  test("flags missing receipts for full-mode PRs inside the rolling window", async () => {
+    const prs = [
+      makeCandidatePr(1, { mode: "affected", receiptsPresent: false }),
+      makeCandidatePr(2, { mode: "affected", receiptsPresent: true }),
+      makeCandidatePr(3, { mode: "full", receiptsPresent: false }),
+    ];
+    const res = await evaluateAuditSafetyState(
+      makeBaseAuditEvaluationInput({
+        candidatePrs: prs,
+        windowSize: 2,
+      }),
+    );
+    expect(res.unresolved).toHaveLength(1);
+    expect(res.unresolved[0]?.kind).toBe("missing-receipts");
+    expect(res.unresolved[0]?.candidatePrs).toEqual([103]);
+  });
+
+  test("flags missing receipts for affected PRs inside the rolling window", async () => {
     const prs = [
       makeCandidatePr(1, { mode: "full", receiptsPresent: false }),
       makeCandidatePr(2, { mode: "affected", receiptsPresent: false }),
@@ -725,13 +797,23 @@ describe("incident classification, rolling-50 incidence, and immediate quarantin
     expect(wider.unresolved[0]?.candidatePrs).toEqual([102]);
   });
 
-  test("records candidatePrs and explicit rerun outcome on inconclusive rerun and missing replay runner", async () => {
+  test("records candidatePrs on untrusted-evidence when legAttempts is empty", async () => {
     const prs = makeLinearPrWindow(2, ["ts"]);
     const res = await evaluateAuditSafetyState(
       makeBaseAuditEvaluationInput({
         candidatePrs: prs,
         legAttempts: [],
-        replayRunner: undefined,
+      }),
+    );
+    const untrusted = res.unresolved.find((u: { kind: string }) => u.kind === "untrusted-evidence");
+    expect(untrusted?.candidatePrs).toEqual([101, 102]);
+  });
+
+  test("records timeout rerun outcome and candidatePrs on an inconclusive rerun", async () => {
+    const prs = makeLinearPrWindow(2, ["ts"]);
+    const res = await evaluateAuditSafetyState(
+      makeBaseAuditEvaluationInput({
+        candidatePrs: prs,
         observations: [
           {
             gate: "G2-test",
@@ -742,6 +824,20 @@ describe("incident classification, rolling-50 incidence, and immediate quarantin
             initialOutcome: "fail",
             rerunOutcome: "timeout",
           },
+        ],
+      }),
+    );
+    expect(res.unresolved).toHaveLength(1);
+    expect(res.unresolved[0]?.reason).toContain("(timeout)");
+    expect(res.unresolved[0]?.candidatePrs).toEqual([101, 102]);
+  });
+
+  test("records missing-rerun label when rerunOutcome is omitted on a failed observation", async () => {
+    const prs = makeLinearPrWindow(2, ["ts"]);
+    const res = await evaluateAuditSafetyState(
+      makeBaseAuditEvaluationInput({
+        candidatePrs: prs,
+        observations: [
           {
             gate: "G2-test",
             targetId: "ts:test/missing-rerun.test.ts",
@@ -750,6 +846,20 @@ describe("incident classification, rolling-50 incidence, and immediate quarantin
             usedCache: false,
             initialOutcome: "fail",
           },
+        ],
+      }),
+    );
+    expect(res.unresolved).toHaveLength(1);
+    expect(res.unresolved[0]?.reason).toContain("(missing-rerun)");
+  });
+
+  test("records candidatePrs on selection-attribution when replayRunner is unavailable", async () => {
+    const prs = makeLinearPrWindow(2, ["ts"]);
+    const res = await evaluateAuditSafetyState(
+      makeBaseAuditEvaluationInput({
+        candidatePrs: prs,
+        replayRunner: undefined,
+        observations: [
           {
             gate: "G2-test",
             targetId: "ts:test/no-runner.test.ts",
@@ -762,31 +872,107 @@ describe("incident classification, rolling-50 incidence, and immediate quarantin
         ],
       }),
     );
-    expect(res.unresolved.find((u: { kind: string }) => u.kind === "untrusted-evidence")?.candidatePrs).toEqual([
-      101, 102,
-    ]);
-    const timeoutEntry = res.unresolved.find(
-      (u: { targetId?: string }) => u.targetId === "ts:test/timeout-rerun.test.ts",
-    );
-    expect(timeoutEntry?.reason).toContain("(timeout)");
-    expect(timeoutEntry?.candidatePrs).toEqual([101, 102]);
-    const missingEntry = res.unresolved.find(
-      (u: { targetId?: string }) => u.targetId === "ts:test/missing-rerun.test.ts",
-    );
-    expect(missingEntry?.reason).toContain("(missing-rerun)");
-    const noRunnerEntry = res.unresolved.find((u: { targetId?: string }) => u.targetId === "ts:test/no-runner.test.ts");
-    expect(noRunnerEntry?.candidatePrs).toEqual([101, 102]);
+    expect(res.unresolved).toHaveLength(1);
+    expect(res.unresolved[0]?.kind).toBe("selection-attribution");
+    expect(res.unresolved[0]?.candidatePrs).toEqual([101, 102]);
+    expect(res.unresolved[0]?.reason).toContain("culprit replay runner unavailable");
   });
 
-  test("defaults missing cacheKey and inputModelHash on stale cached passes and appends quarantine when prior records differ", async () => {
+  test("preserves repeatable failures of selected uncached targets in failedTargets without counting misses", async () => {
+    const res = await evaluateAuditSafetyState(
+      makeBaseAuditEvaluationInput({
+        observations: [
+          {
+            gate: "G2-test",
+            targetId: "ts:test/selected-fail.test.ts",
+            provider: "ts",
+            wasSelected: true,
+            usedCache: false,
+            initialOutcome: "fail",
+            rerunOutcome: "fail",
+          },
+          {
+            gate: "G3",
+            targetId: "repo:knip",
+            wasSelected: true,
+            usedCache: false,
+            initialOutcome: "fail",
+            rerunOutcome: "fail",
+          },
+        ],
+      }),
+    );
+    expect(res.selectionMisses).toEqual([]);
+    expect(res.staleCachedPasses).toEqual([]);
+    expect(res.failedTargets).toHaveLength(2);
+    expect(res.failedTargets[0]).toMatchObject({
+      gate: "G2-test",
+      targetId: "ts:test/selected-fail.test.ts",
+      provider: "ts",
+    });
+    expect(res.failedTargets[1]).toMatchObject({
+      gate: "G3",
+      targetId: "repo:knip",
+    });
+    expect("provider" in (res.failedTargets[1] ?? {})).toBe(false);
+  });
+
+  test.each([
+    { label: "invalid missResetAt", patch: { missResetAt: "not-a-timestamp" }, field: "missResetAt" },
+    { label: "blank missResetAt", patch: { missResetAt: "   " }, field: "missResetAt" },
+    { label: "future-dated missResetAt", patch: { missResetAt: "2026-12-16T12:02:00.000Z" }, field: "missResetAt" },
+    { label: "invalid cacheResetAt", patch: { cacheResetAt: "not-a-timestamp" }, field: "cacheResetAt" },
+    { label: "future-dated cacheResetAt", patch: { cacheResetAt: "2026-12-16T12:02:00.000Z" }, field: "cacheResetAt" },
+  ])("flags $label as untrusted evidence and emits null in the ledger payload", async ({ patch, field }) => {
+    const prs = makeLinearPrWindow(2, ["ts"]);
+    const res = await evaluateAuditSafetyState(
+      makeBaseAuditEvaluationInput({
+        candidatePrs: prs,
+        ...patch,
+      }),
+    );
+    expect(res.payload.state).toBe("quarantined");
+    expect(res.payload[field as "missResetAt" | "cacheResetAt"]).toBeNull();
+    expect(res.unresolved).toEqual([
+      expect.objectContaining({
+        kind: "untrusted-evidence",
+        candidatePrs: [101, 102],
+        reason: expect.stringContaining(`audit ${field} is invalid or future-dated`),
+      }),
+    ]);
+  });
+
+  test("accepts explicit null missResetAt and cacheResetAt without adding unresolved incidents", async () => {
+    const res = await evaluateAuditSafetyState(
+      makeBaseAuditEvaluationInput({
+        missResetAt: null,
+        cacheResetAt: null,
+      }),
+    );
+    expect(res.unresolved).toEqual([]);
+    expect(res.payload.state).toBe("on");
+    expect(res.payload.missResetAt).toBeNull();
+    expect(res.payload.cacheResetAt).toBeNull();
+  });
+
+  test("accepts valid missResetAt and cacheResetAt at exact 60-second clock skew", async () => {
+    const skewBoundary = "2026-12-16T12:01:00.000Z";
+    const res = await evaluateAuditSafetyState(
+      makeBaseAuditEvaluationInput({
+        missResetAt: skewBoundary,
+        cacheResetAt: skewBoundary,
+      }),
+    );
+    expect(res.unresolved).toEqual([]);
+    expect(res.payload.state).toBe("on");
+    expect(res.payload.missResetAt).toBe(skewBoundary);
+    expect(res.payload.cacheResetAt).toBe(skewBoundary);
+  });
+
+  test("defaults omitted cacheKey and inputModelHash on confirmed stale cached passes", async () => {
     const res = await evaluateAuditSafetyState(
       makeBaseAuditEvaluationInput({
         modelHash: sha("d"),
-        priorCacheQuarantines: [
-          makeCacheQuarantine({ gate: "G5", inputModelHash: sha("d"), status: "recovered" }),
-          makeCacheQuarantine({ gate: "G3", inputModelHash: sha("d"), status: "quarantined" }),
-          makeCacheQuarantine({ gate: "G5", inputModelHash: sha("e"), status: "quarantined" }),
-        ],
         observations: [
           {
             gate: "G5",
@@ -801,7 +987,34 @@ describe("incident classification, rolling-50 incidence, and immediate quarantin
     );
     expect(res.staleCachedPasses[0]?.cacheKey).toBe("unknown-key");
     expect(res.staleCachedPasses[0]?.inputModelHash).toBe(sha("d"));
+  });
+
+  test("appends a cache quarantine when prior records are recovered or differ by gate or inputModelHash", async () => {
+    const res = await evaluateAuditSafetyState(
+      makeBaseAuditEvaluationInput({
+        modelHash: sha("d"),
+        priorCacheQuarantines: [
+          makeCacheQuarantine({ gate: "G5", inputModelHash: sha("d"), status: "recovered" }),
+          makeCacheQuarantine({ gate: "G3", inputModelHash: sha("d"), status: "quarantined" }),
+          makeCacheQuarantine({ gate: "G5", inputModelHash: sha("e"), status: "quarantined" }),
+        ],
+        observations: [
+          {
+            gate: "G5",
+            targetId: "repo:jscpd",
+            wasSelected: true,
+            usedCache: true,
+            cacheKey: sha("5"),
+            inputModelHash: sha("d"),
+            initialOutcome: "fail",
+            rerunOutcome: "fail",
+          },
+        ],
+      }),
+    );
     expect(res.cacheQuarantines).toHaveLength(4);
+    expect(res.cacheQuarantines[3]?.gate).toBe("G5");
+    expect(res.cacheQuarantines[3]?.inputModelHash).toBe(sha("d"));
   });
 
   test("classifies replay bounded by rolling window as replay-bound", async () => {
@@ -848,7 +1061,43 @@ describe("incident classification, rolling-50 incidence, and immediate quarantin
     expect(inconclusive.unresolved[0]?.kind).toBe("selection-attribution");
   });
 
-  test("deduplicates repository quarantine on repeated unknown-provider misses while ignoring unrelated prior quarantines", async () => {
+  test("deduplicates repository quarantine across repeated unknown-provider selection misses", async () => {
+    const prs = [
+      makeCandidatePr(1, { providers: ["ts", "elixir"] }),
+      makeCandidatePr(2, { providers: ["ts", "elixir"] }),
+    ];
+    const culprit = prs[1] as (typeof prs)[number];
+    const res = await evaluateAuditSafetyState(
+      makeBaseAuditEvaluationInput({
+        candidatePrs: prs,
+        modelHash: sha("d"),
+        observations: [
+          {
+            gate: "G2-test",
+            targetId: "test/shared-a.test.ts",
+            wasSelected: false,
+            usedCache: false,
+            initialOutcome: "fail",
+            rerunOutcome: "fail",
+          },
+          {
+            gate: "G2-test",
+            targetId: "test/shared-b.test.ts",
+            wasSelected: false,
+            usedCache: false,
+            initialOutcome: "fail",
+            rerunOutcome: "fail",
+          },
+        ],
+        replayRunner: makeReplayForPr(new Set([culprit.headSha])),
+      }),
+    );
+    expect(res.unresolved).toHaveLength(2);
+    expect(res.selectionQuarantines).toHaveLength(1);
+    expect(res.selectionQuarantines[0]?.incidentId).toBe("miss-unknown-100-1-1");
+  });
+
+  test("appends a repository quarantine when prior selection quarantines are recovered or differ by scope or model hash", async () => {
     const prs = [
       makeCandidatePr(1, { providers: ["ts", "elixir"] }),
       makeCandidatePr(2, { providers: ["ts", "elixir"] }),
@@ -872,20 +1121,12 @@ describe("incident classification, rolling-50 incidence, and immediate quarantin
             initialOutcome: "fail",
             rerunOutcome: "fail",
           },
-          {
-            gate: "G2-test",
-            targetId: "test/shared-b.test.ts",
-            wasSelected: false,
-            usedCache: false,
-            initialOutcome: "fail",
-            rerunOutcome: "fail",
-          },
         ],
         replayRunner: makeReplayForPr(new Set([culprit.headSha])),
       }),
     );
-    expect(res.unresolved).toHaveLength(2);
     expect(res.selectionQuarantines).toHaveLength(4);
+    expect(res.selectionQuarantines[3]?.scope).toBe("repository");
     expect(res.selectionQuarantines[3]?.incidentId).toBe("miss-unknown-100-1-1");
   });
 
@@ -1100,14 +1341,24 @@ describe("separate reviewed selection and cache recovery", () => {
       patch: {
         activation: { ...makeSelectionRecoveryRequest().activation, recoveryRoute: "hosted-fallback" as const },
       },
-      substr: "hosted fallback is not a valid recovery route",
+      substr: "is not permitted; only existing-self-hosted is valid",
     },
     {
       label: "new-vm recovery route",
       patch: {
         activation: { ...makeSelectionRecoveryRequest().activation, recoveryRoute: "new-vm" as const },
       },
-      substr: "new VM infrastructure is not a valid recovery route",
+      substr: "is not permitted; only existing-self-hosted is valid",
+    },
+    {
+      label: "unknown recovery route",
+      patch: {
+        activation: {
+          ...makeSelectionRecoveryRequest().activation,
+          recoveryRoute: "disposable-cloud" as unknown as "existing-self-hosted",
+        },
+      },
+      substr: "is not permitted; only existing-self-hosted is valid",
     },
     {
       label: "wrong activation target",
@@ -1223,13 +1474,48 @@ describe("separate reviewed selection and cache recovery", () => {
     }
   });
 
-  test("applySelectionRecovery accepts exact 60-second clock skew and activation timestamp equal to executedAt", () => {
+  test("applySelectionRecovery accepts an omitted recoveryRoute on scoped activation", () => {
+    const baseReq = makeSelectionRecoveryRequest();
+    const res = applySelectionRecovery(
+      [makeSelectionQuarantine()],
+      makeSelectionRecoveryRequest({
+        activation: { ...baseReq.activation, recoveryRoute: undefined },
+      }),
+    );
+    expect(res.ok).toBe(true);
+  });
+
+  test("applySelectionRecovery accepts exact 60-second clock skew on verification executedAt", () => {
     const skewBoundary = "2026-12-16T12:01:00.000Z";
     const res = applySelectionRecovery(
       [makeSelectionQuarantine()],
       makeSelectionRecoveryRequest({
         freshVerification: makeFreshVerification({ executedAt: skewBoundary }),
         activation: { ...makeSelectionRecoveryRequest().activation, activatedAt: skewBoundary },
+      }),
+    );
+    expect(res.ok).toBe(true);
+  });
+
+  test("applySelectionRecovery accepts exact 60-second clock skew on activation activatedAt", () => {
+    const skewBoundary = "2026-12-16T12:01:00.000Z";
+    const res = applySelectionRecovery(
+      [makeSelectionQuarantine()],
+      makeSelectionRecoveryRequest({
+        freshVerification: makeFreshVerification({ executedAt: "2026-12-16T11:30:00.000Z" }),
+        activation: { ...makeSelectionRecoveryRequest().activation, activatedAt: skewBoundary },
+      }),
+    );
+    expect(res.ok).toBe(true);
+  });
+
+  test("applySelectionRecovery accepts an activation timestamp equal to verification executedAt", () => {
+    const sameTime = "2026-12-16T11:15:00.000Z";
+    const res = applySelectionRecovery(
+      [makeSelectionQuarantine()],
+      makeSelectionRecoveryRequest({
+        freshVerification: makeFreshVerification({ executedAt: sameTime }),
+        activation: { ...makeSelectionRecoveryRequest().activation, activatedAt: sameTime },
       }),
     );
     expect(res.ok).toBe(true);
@@ -1476,7 +1762,7 @@ describe("runAudit integration with attributed safety evaluation", () => {
     expect((result as { safetyReport?: { trusted: boolean } }).safetyReport?.trusted).toBe(true);
   });
 
-  test("reports selection misses, stale cached passes, and unresolved incidents on stderr and exits 1", async () => {
+  test("aggregates combined selection miss, stale cached pass, and unresolved incidents into one failing summary", async () => {
     const root = makeTempDir("superman-run-audit-fail-");
     const validConfig = readFileSync(new URL("./fixtures/config.valid.json", import.meta.url), "utf8");
     writeFileSync(join(root, "superman.config.json"), validConfig, "utf8");
@@ -1626,6 +1912,38 @@ describe("runAudit integration with attributed safety evaluation", () => {
     expect(result.code).toBe(1);
     expect(result.stdout).toContain("unresolved=1");
     expect(result.stderr).toContain("audit: unresolved");
+  });
+
+  test("exits 1 and reports selected uncached target failures on stderr", async () => {
+    const root = makeTempDir("superman-run-audit-target-fail-");
+    const validConfig = readFileSync(new URL("./fixtures/config.valid.json", import.meta.url), "utf8");
+    writeFileSync(join(root, "superman.config.json"), validConfig, "utf8");
+
+    const auditOptions = {
+      cwd: root,
+      host: makeEmptyForgeHost(),
+      env: { PATH: "/bin" },
+      since: "2026-12-01",
+      safetyAudit: makeBaseAuditEvaluationInput({
+        observations: [
+          {
+            gate: "G2-test",
+            targetId: "ts:test/selected-fail.test.ts",
+            provider: "ts",
+            wasSelected: true,
+            usedCache: false,
+            initialOutcome: "fail",
+            rerunOutcome: "fail",
+          },
+        ],
+      }),
+    };
+    const result = await runAudit(auditOptions);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain("failedTargets=1");
+    expect(result.stderr).toContain(
+      "audit: failed-target selected uncached target G2-test/ts:test/selected-fail.test.ts",
+    );
   });
 
   test("renders n/a selectionMissRate in audit safety summary when no affected PRs exist in window", async () => {

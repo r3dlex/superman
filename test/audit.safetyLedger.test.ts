@@ -1,11 +1,12 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { sign } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import { evaluateChangeModel } from "../src/affected/model.ts";
 import { computeAffectedPolicyHash, resolveSafetyLedger } from "../src/affected/safetyLedger.ts";
 import { executeCachedGateCheck } from "../src/cache/executor.ts";
-import { parseEd25519PrivateKey } from "../src/cache/remoteSigning.ts";
+import { parseEd25519PrivateKey, parseEd25519PublicKey } from "../src/cache/remoteSigning.ts";
 import type { RemoteFetch, RemoteFetchResponse } from "../src/cache/remoteTransport.ts";
 import {
   type LatestTrustedAuditIdentity,
@@ -22,7 +23,9 @@ import {
   publishSignedSafetyLedger,
 } from "../src/cache/safetyLedgerWriter.ts";
 import { prepareStageGateCache, resolveRepoSafetyLedger } from "../src/cache/stageContext.ts";
+import { canonicalJson } from "../src/canonicalJson.ts";
 import { runStageGate } from "../src/gates/gateRunner.ts";
+import { createReceipt } from "../src/receipt.ts";
 import { affectedTestConfig, cleanAffectedEnv, inMemoryDiff } from "./support/affectedEnv.ts";
 import {
   AUDIT_NOW,
@@ -1227,21 +1230,46 @@ describe("safety ledger payload runtime and execution binding validation", () =>
     expect(validateSafetyLedgerPayload(raw, AUDIT_NOW_MS)).toContain(substr);
   });
 
-  test("validateSafetyLedgerPayload accepts a valid recovery activation entry", () => {
-    const skewBoundary = "2026-12-16T12:01:00.000Z";
+  test("validateSafetyLedgerPayload accepts null selectionMissRate", () => {
+    const payload = makeSafetyLedgerPayload(sha("f"), { selectionMissRate: null });
+    expect(validateSafetyLedgerPayload(payload, AUDIT_NOW_MS)).toBeUndefined();
+  });
+
+  test("validateSafetyLedgerPayload accepts missResetAt at exact 60-second clock skew", () => {
+    const payload = makeSafetyLedgerPayload(sha("f"), { missResetAt: "2026-12-16T12:01:00.000Z" });
+    expect(validateSafetyLedgerPayload(payload, AUDIT_NOW_MS)).toBeUndefined();
+  });
+
+  test("validateSafetyLedgerPayload accepts cacheResetAt at exact 60-second clock skew", () => {
+    const payload = makeSafetyLedgerPayload(sha("f"), { cacheResetAt: "2026-12-16T12:01:00.000Z" });
+    expect(validateSafetyLedgerPayload(payload, AUDIT_NOW_MS)).toBeUndefined();
+  });
+
+  test("validateSafetyLedgerPayload accepts providerIncidence with zero affected PRs and null rate", () => {
     const payload = makeSafetyLedgerPayload(sha("f"), {
-      selectionMissRate: null,
-      missResetAt: skewBoundary,
-      cacheResetAt: skewBoundary,
       providerIncidence: {
         ts: { prCount: 10, affectedPrCount: 0, missPrCount: 0, rate: null },
+      },
+    });
+    expect(validateSafetyLedgerPayload(payload, AUDIT_NOW_MS)).toBeUndefined();
+  });
+
+  test("validateSafetyLedgerPayload accepts providerIncidence with rate 1 when all affected PRs missed", () => {
+    const payload = makeSafetyLedgerPayload(sha("f"), {
+      providerIncidence: {
         elixir: { prCount: 10, affectedPrCount: 5, missPrCount: 5, rate: 1 },
       },
+    });
+    expect(validateSafetyLedgerPayload(payload, AUDIT_NOW_MS)).toBeUndefined();
+  });
+
+  test("validateSafetyLedgerPayload accepts a cache recovery activation at exact 60-second clock skew", () => {
+    const payload = makeSafetyLedgerPayload(sha("f"), {
       recoveryActivations: [
         {
           kind: "cache",
           target: "G5",
-          activatedAt: skewBoundary,
+          activatedAt: "2026-12-16T12:01:00.000Z",
           fixCommitSha: "a".repeat(40),
           reviewRef: "PR #55",
           evidenceReceiptSha: "b".repeat(40),
@@ -1254,9 +1282,13 @@ describe("safety ledger payload runtime and execution binding validation", () =>
     expect(validateSafetyLedgerPayload(payload, AUDIT_NOW_MS)).toBeUndefined();
   });
 
-  test("validateSafetyLedgerPayload accepts selectionMissRate of 1 with valid selection recovery activation", () => {
+  test("validateSafetyLedgerPayload accepts selectionMissRate of 1", () => {
+    const payload = makeSafetyLedgerPayload(sha("f"), { selectionMissRate: 1 });
+    expect(validateSafetyLedgerPayload(payload, AUDIT_NOW_MS)).toBeUndefined();
+  });
+
+  test("validateSafetyLedgerPayload accepts a valid selection recovery activation", () => {
     const payload = makeSafetyLedgerPayload(sha("f"), {
-      selectionMissRate: 1,
       recoveryActivations: [
         {
           kind: "selection",
@@ -1273,22 +1305,257 @@ describe("safety ledger payload runtime and execution binding validation", () =>
     });
     expect(validateSafetyLedgerPayload(payload, AUDIT_NOW_MS)).toBeUndefined();
   });
+
+  test.each([
+    { label: "NaN clock timestamp", nowMs: Number.NaN },
+    { label: "infinite clock timestamp", nowMs: Number.POSITIVE_INFINITY },
+  ])("validateSafetyLedgerPayload rejects $label", ({ nowMs }) => {
+    expect(validateSafetyLedgerPayload(makeSafetyLedgerPayload(sha("f")), nowMs)).toContain(
+      "invalid verification clock timestamp",
+    );
+  });
+
+  test("verifySafetyLedgerEnvelope rejects a NaN clock timestamp before inspecting the envelope", () => {
+    const keys = makeEd25519Keys();
+    const res = verifySafetyLedgerEnvelope(null, {
+      trustedPublicKey: keys.publicKeyPem,
+      latestTrustedAudit: makeLatestTrustedAudit(),
+      repo: AUDIT_REPO,
+      nowMs: Number.NaN,
+    });
+    expect(res.state).toBe("untrustworthy");
+    expect(res.reason).toBe("invalid verification clock timestamp");
+  });
+
+  test.each([
+    { label: "mismatched provenance runId", patch: { runId: "999" } },
+    { label: "mismatched provenance attempt", patch: { attempt: 2 } },
+  ])("signSafetyLedgerEnvelope rejects $label", ({ patch }) => {
+    const keys = makeEd25519Keys();
+    const payload = makeSafetyLedgerPayload(sha("f"));
+    const key = parseEd25519PrivateKey(keys.privateKeyPem);
+    expect(key.ok).toBe(true);
+    if (!key.ok) return;
+    const res = signSafetyLedgerEnvelope({
+      payload,
+      provenance: makeWriterProvenance(payload, patch),
+      privateKey: key.key,
+      privateKeyPublicId: key.publicKeyId,
+      trustedPublicKey: keys.publicKeyPem,
+      signedAt: "2026-12-16T11:00:00.000Z",
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.reason).toContain("provenance mismatches payload repository or audit identity");
+  });
+
+  test.each([
+    { label: "mismatched provenance runId", patch: { runId: "999" } },
+    { label: "mismatched provenance attempt", patch: { attempt: 2 } },
+  ])("verifySafetyLedgerEnvelope rejects a signed envelope with $label", ({ patch }) => {
+    const keys = makeEd25519Keys();
+    const payload = makeSafetyLedgerPayload(sha("f"));
+    const priv = parseEd25519PrivateKey(keys.privateKeyPem);
+    const pub = parseEd25519PublicKey(keys.publicKeyPem);
+    expect(priv.ok && pub.ok).toBe(true);
+    if (!priv.ok || !pub.ok) return;
+    const unsigned = {
+      schema: SAFETY_LEDGER_ENVELOPE_SCHEMA,
+      algorithm: "Ed25519" as const,
+      keyId: pub.keyId,
+      signedAt: "2026-12-16T11:00:00.000Z",
+      payload,
+      provenance: makeWriterProvenance(payload, patch),
+    };
+    const signature = sign(null, Buffer.from(canonicalJson(unsigned), "utf8"), priv.key).toString("base64");
+    const res = verifySafetyLedgerEnvelope(
+      { ...unsigned, signature },
+      {
+        trustedPublicKey: keys.publicKeyPem,
+        latestTrustedAudit: makeLatestTrustedAudit(),
+        repo: AUDIT_REPO,
+        nowMs: AUDIT_NOW_MS,
+      },
+    );
+    expect(res.state).toBe("untrustworthy");
+    expect(res.reason).toContain("provenance mismatches payload repository or audit identity");
+  });
+
+  test("signSafetyLedgerEnvelope returns failure when cryptographic signing throws", () => {
+    const keys = makeEd25519Keys();
+    const payload = makeSafetyLedgerPayload(sha("f"));
+    const pub = parseEd25519PublicKey(keys.publicKeyPem);
+    expect(pub.ok).toBe(true);
+    if (!pub.ok) return;
+    const res = signSafetyLedgerEnvelope({
+      payload,
+      provenance: makeWriterProvenance(payload),
+      privateKey: pub.key,
+      privateKeyPublicId: pub.keyId,
+      trustedPublicKey: keys.publicKeyPem,
+      signedAt: "2026-12-16T11:00:00.000Z",
+    });
+    expect(res).toEqual({ ok: false, reason: "safety ledger envelope signing failed" });
+  });
+
+  test("verifySafetyLedgerEnvelope returns untrustworthy when canonical verification throws", () => {
+    const keys = makeEd25519Keys();
+    const payload = makeSafetyLedgerPayload(sha("f"));
+    const { envelope } = signLedgerFixture({
+      payload,
+      privateKeyPem: keys.privateKeyPem,
+      publicKeyPem: keys.publicKeyPem,
+    });
+    const unserializable = {
+      ...envelope,
+      payload: { ...payload, extraBigInt: 1n },
+    };
+    const res = verifySafetyLedgerEnvelope(unserializable, {
+      trustedPublicKey: keys.publicKeyPem,
+      latestTrustedAudit: makeLatestTrustedAudit(),
+      repo: AUDIT_REPO,
+      nowMs: AUDIT_NOW_MS,
+    });
+    expect(res.state).toBe("untrustworthy");
+    expect(res.reason).toContain("signature verification failed");
+  });
+
+  test.each([
+    { label: "star wildcard quarantine", providerQuarantines: ["*"] },
+    { label: "all wildcard quarantine", providerQuarantines: ["all"] },
+  ])("verifySafetyLedgerEnvelope rejects $label while optimization state is on", ({ providerQuarantines }) => {
+    const keys = makeEd25519Keys();
+    const { envelope } = signLedgerFixture({
+      payload: makeSafetyLedgerPayload(sha("f"), { state: "on", providerQuarantines }),
+      privateKeyPem: keys.privateKeyPem,
+      publicKeyPem: keys.publicKeyPem,
+    });
+    const res = verifySafetyLedgerEnvelope(envelope, {
+      trustedPublicKey: keys.publicKeyPem,
+      latestTrustedAudit: makeLatestTrustedAudit(),
+      repo: AUDIT_REPO,
+      nowMs: AUDIT_NOW_MS,
+    });
+    expect(res.state).toBe("untrustworthy");
+    expect(res.reason).toContain("wildcard provider quarantine");
+  });
+
+  test("verifySafetyLedgerEnvelope allows non-wildcard providerQuarantines for an inactive provider while state is on", () => {
+    const keys = makeEd25519Keys();
+    const { envelope } = signLedgerFixture({
+      payload: makeSafetyLedgerPayload(sha("f"), {
+        state: "on",
+        providers: { ts: "on", elixir: "quarantined" },
+        providerQuarantines: ["elixir"],
+      }),
+      privateKeyPem: keys.privateKeyPem,
+      publicKeyPem: keys.publicKeyPem,
+    });
+    const res = verifySafetyLedgerEnvelope(envelope, {
+      trustedPublicKey: keys.publicKeyPem,
+      latestTrustedAudit: makeLatestTrustedAudit(),
+      repo: AUDIT_REPO,
+      activeProviders: ["ts"],
+      nowMs: AUDIT_NOW_MS,
+    });
+    expect(res.state).toBe("on");
+  });
+
+  test("verifySafetyLedgerEnvelope allows wildcard providerQuarantines when state is quarantined", () => {
+    const keys = makeEd25519Keys();
+    const { envelope } = signLedgerFixture({
+      payload: makeSafetyLedgerPayload(sha("f"), { state: "quarantined", providerQuarantines: ["*"] }),
+      privateKeyPem: keys.privateKeyPem,
+      publicKeyPem: keys.publicKeyPem,
+    });
+    const res = verifySafetyLedgerEnvelope(envelope, {
+      trustedPublicKey: keys.publicKeyPem,
+      latestTrustedAudit: makeLatestTrustedAudit(),
+      repo: AUDIT_REPO,
+      nowMs: AUDIT_NOW_MS,
+    });
+    expect(res.state).toBe("quarantined");
+  });
+
+  test("verifySafetyLedgerEnvelope rejects an invalid artifactDigest on latestTrustedAudit", () => {
+    const keys = makeEd25519Keys();
+    const { envelope } = signLedgerFixture({
+      payload: makeSafetyLedgerPayload(sha("f")),
+      privateKeyPem: keys.privateKeyPem,
+      publicKeyPem: keys.publicKeyPem,
+    });
+    const res = verifySafetyLedgerEnvelope(envelope, {
+      trustedPublicKey: keys.publicKeyPem,
+      latestTrustedAudit: makeLatestTrustedAudit({ artifactDigest: "bad-digest" }),
+      repo: AUDIT_REPO,
+      nowMs: AUDIT_NOW_MS,
+    });
+    expect(res.state).toBe("untrustworthy");
+    expect(res.reason).toContain("invalid artifactDigest");
+  });
+
+  test("verifySafetyLedgerEnvelope rejects a mismatched latestTrustedAudit artifactDigest", () => {
+    const keys = makeEd25519Keys();
+    const { envelope } = signLedgerFixture({
+      payload: makeSafetyLedgerPayload(sha("f")),
+      privateKeyPem: keys.privateKeyPem,
+      publicKeyPem: keys.publicKeyPem,
+    });
+    const res = verifySafetyLedgerEnvelope(envelope, {
+      trustedPublicKey: keys.publicKeyPem,
+      latestTrustedAudit: makeLatestTrustedAudit({ artifactDigest: sha("0") }),
+      repo: AUDIT_REPO,
+      nowMs: AUDIT_NOW_MS,
+    });
+    expect(res.state).toBe("untrustworthy");
+    expect(res.reason).toContain("obsolete relative to latest trusted audit");
+  });
+
+  test("verifySafetyLedgerEnvelope accepts a matching latestTrustedAudit artifactDigest", () => {
+    const keys = makeEd25519Keys();
+    const payload = makeSafetyLedgerPayload(sha("f"));
+    const { envelope } = signLedgerFixture({
+      payload,
+      privateKeyPem: keys.privateKeyPem,
+      publicKeyPem: keys.publicKeyPem,
+    });
+    const res = verifySafetyLedgerEnvelope(envelope, {
+      trustedPublicKey: keys.publicKeyPem,
+      latestTrustedAudit: makeLatestTrustedAudit({ artifactDigest: payload.audit.artifactDigest }),
+      repo: AUDIT_REPO,
+      nowMs: AUDIT_NOW_MS,
+    });
+    expect(res.state).toBe("on");
+  });
 });
 
 describe("trusted safety ledger writer and remote reader", () => {
+  test("buildRemoteSafetyLedgerLocation builds the scoped objectKey and url for a valid location", () => {
+    const res = buildRemoteSafetyLedgerLocation({
+      baseUrl: "https://r2.example.test/bucket",
+      bucketPrefix: "superman/prod",
+      repo: "acme/widgets",
+      runId: "100",
+      attempt: 1,
+    });
+    expect(res).toEqual({
+      ok: true,
+      objectKey: "superman/prod/v1/acme/widgets/safety-ledger/100-1.json",
+      url: "https://r2.example.test/bucket/superman/prod/v1/acme/widgets/safety-ledger/100-1.json",
+    });
+  });
+
   test.each([
-    { label: "valid location", repo: "acme/widgets", prefix: "superman/prod", runId: "100", attempt: 1, ok: true },
-    { label: "unsafe prefix", repo: "acme/widgets", prefix: "../escape", runId: "100", attempt: 1, ok: false },
-    { label: "bad repo format", repo: "bad repo", prefix: "superman", runId: "100", attempt: 1, ok: false },
-    { label: "leading space in repo", repo: " acme/widgets", prefix: "superman", runId: "100", attempt: 1, ok: false },
-    { label: "trailing space in repo", repo: "acme/widgets ", prefix: "superman", runId: "100", attempt: 1, ok: false },
-    { label: "dot repo segment", repo: "./widgets", prefix: "superman", runId: "100", attempt: 1, ok: false },
-    { label: "dotdot repo segment", repo: "acme/..", prefix: "superman", runId: "100", attempt: 1, ok: false },
-    { label: "unsafe runId", repo: "acme/widgets", prefix: "superman", runId: "../100", attempt: 1, ok: false },
-    { label: "dot runId", repo: "acme/widgets", prefix: "superman", runId: ".", attempt: 1, ok: false },
-    { label: "dotdot runId", repo: "acme/widgets", prefix: "superman", runId: "..", attempt: 1, ok: false },
-    { label: "zero attempt", repo: "acme/widgets", prefix: "superman", runId: "100", attempt: 0, ok: false },
-  ])("buildRemoteSafetyLedgerLocation handles $label", ({ repo, prefix, runId, attempt, ok }) => {
+    { label: "unsafe prefix", repo: "acme/widgets", prefix: "../escape", runId: "100", attempt: 1 },
+    { label: "bad repo format", repo: "bad repo", prefix: "superman", runId: "100", attempt: 1 },
+    { label: "leading space in repo", repo: " acme/widgets", prefix: "superman", runId: "100", attempt: 1 },
+    { label: "trailing space in repo", repo: "acme/widgets ", prefix: "superman", runId: "100", attempt: 1 },
+    { label: "dot repo segment", repo: "./widgets", prefix: "superman", runId: "100", attempt: 1 },
+    { label: "dotdot repo segment", repo: "acme/..", prefix: "superman", runId: "100", attempt: 1 },
+    { label: "unsafe runId", repo: "acme/widgets", prefix: "superman", runId: "../100", attempt: 1 },
+    { label: "dot runId", repo: "acme/widgets", prefix: "superman", runId: ".", attempt: 1 },
+    { label: "dotdot runId", repo: "acme/widgets", prefix: "superman", runId: "..", attempt: 1 },
+    { label: "zero attempt", repo: "acme/widgets", prefix: "superman", runId: "100", attempt: 0 },
+  ])("buildRemoteSafetyLedgerLocation rejects $label", ({ repo, prefix, runId, attempt }) => {
     const res = buildRemoteSafetyLedgerLocation({
       baseUrl: "https://r2.example.test/bucket",
       bucketPrefix: prefix,
@@ -1296,11 +1563,7 @@ describe("trusted safety ledger writer and remote reader", () => {
       runId,
       attempt,
     });
-    expect(res.ok).toBe(ok);
-    if (res.ok) {
-      expect(res.objectKey).toBe("superman/prod/v1/acme/widgets/safety-ledger/100-1.json");
-      expect(res.url).toBe("https://r2.example.test/bucket/superman/prod/v1/acme/widgets/safety-ledger/100-1.json");
-    }
+    expect(res.ok).toBe(false);
   });
 
   test("publishSignedSafetyLedger signs and uploads a verified safety ledger through the trusted writer boundary", async () => {
@@ -1788,6 +2051,7 @@ describe("trusted safety ledger writer and remote reader", () => {
         profilePolicyHash: sha("b"),
         platform: "linux-arm64",
         environmentKind: "existing-native" as const,
+        imageDigest: sha("c"),
       },
     ];
     const outcome = await publishSignedSafetyLedger({
@@ -1814,7 +2078,12 @@ describe("trusted safety ledger writer and remote reader", () => {
 
   test("publishSignedSafetyLedger uses the system clock when now is omitted", async () => {
     const keys = makeEd25519Keys();
-    const payload = makeSafetyLedgerPayload(sha("f"));
+    const freshNow = new Date().toISOString();
+    const basePayload = makeSafetyLedgerPayload(sha("f"));
+    const payload = makeSafetyLedgerPayload(sha("f"), {
+      updatedAt: freshNow,
+      audit: { ...basePayload.audit, completedAt: freshNow },
+    });
     const outcome = await publishSignedSafetyLedger({
       config: { url: null, bucketPrefix: "superman", publicKey: keys.publicKeyPem },
       writerContext: makeWriterContext(),
@@ -1834,6 +2103,545 @@ describe("trusted safety ledger writer and remote reader", () => {
     });
     expect(outcome.ok).toBe(true);
     if (outcome.ok) expect(Number.isFinite(Date.parse(outcome.envelope.signedAt))).toBe(true);
+  });
+
+  test("publishSignedSafetyLedger rejects invalid now timestamp before provenance checks", async () => {
+    const keys = makeEd25519Keys();
+    const payload = makeSafetyLedgerPayload(sha("f"), { policyHash: "bad" });
+    const outcome = await publishSignedSafetyLedger({
+      config: { url: null, bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      writerContext: makeWriterContext(),
+      env: {
+        SUPERMAN_JOB_ROLE: "safety-ledger-writer",
+        GITHUB_EVENT_NAME: "schedule",
+        GITHUB_REF: "refs/heads/main",
+        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: keys.privateKeyPem,
+      },
+      payload,
+      expectedRun: makeExpectedProducerRun(payload),
+      actualArtifactDigest: payload.audit.artifactDigest,
+      approvedProfiles: makeApprovedWriterProfiles(),
+      approvedRuntimes: makeApprovedWriterRuntimes(),
+      operatorSeparation: makeOperatorSeparation({ credentialSeparationVerified: false }),
+      publishRemote: false,
+      now: () => new Date(Number.NaN),
+    });
+    expect(outcome).toEqual({
+      ok: false,
+      kind: "transport-error",
+      reason: "safety ledger writer timestamp is invalid",
+    });
+  });
+
+  test.each([
+    {
+      label: "future-dated updatedAt",
+      patch: { updatedAt: "2026-12-16T12:02:00.000Z" },
+      substr: "updatedAt is future-dated",
+    },
+    {
+      label: "expired updatedAt",
+      patch: { updatedAt: "2026-12-14T11:59:59.000Z" },
+      substr: "updatedAt expired",
+    },
+    {
+      label: "future-dated audit completedAt",
+      patch: { audit: { ...makeSafetyLedgerPayload(sha("f")).audit, completedAt: "2026-12-16T12:02:00.000Z" } },
+      substr: "audit.completedAt is future-dated",
+    },
+    {
+      label: "expired audit completedAt",
+      patch: { audit: { ...makeSafetyLedgerPayload(sha("f")).audit, completedAt: "2026-12-14T11:59:59.000Z" } },
+      substr: "audit.completedAt expired",
+    },
+    {
+      label: "unresolvedIncidents with state on",
+      patch: { state: "on" as const, unresolvedIncidents: 1 },
+      substr: "while unresolved incidents exist",
+    },
+  ])("publishSignedSafetyLedger rejects $label", async ({ patch, substr }) => {
+    const keys = makeEd25519Keys();
+    const payload = makeSafetyLedgerPayload(sha("f"), patch);
+    const outcome = await publishSignedSafetyLedger({
+      config: { url: null, bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      writerContext: makeWriterContext(),
+      env: {
+        SUPERMAN_JOB_ROLE: "safety-ledger-writer",
+        GITHUB_EVENT_NAME: "schedule",
+        GITHUB_REF: "refs/heads/main",
+        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: keys.privateKeyPem,
+      },
+      payload,
+      expectedRun: makeExpectedProducerRun(payload),
+      actualArtifactDigest: payload.audit.artifactDigest,
+      approvedProfiles: makeApprovedWriterProfiles(),
+      approvedRuntimes: makeApprovedWriterRuntimes(),
+      operatorSeparation: makeOperatorSeparation(),
+      publishRemote: false,
+      now: AUDIT_NOW,
+    });
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.kind).toBe("provenance-refused");
+      expect(outcome.reason).toContain(substr);
+    }
+  });
+
+  test("publishSignedSafetyLedger accepts exact 48-hour age and exact 60-second clock skew timestamps", async () => {
+    const keys = makeEd25519Keys();
+    const base = makeSafetyLedgerPayload(sha("f"));
+    const payload = makeSafetyLedgerPayload(sha("f"), {
+      updatedAt: "2026-12-16T12:01:00.000Z",
+      audit: { ...base.audit, completedAt: "2026-12-14T12:00:00.000Z" },
+    });
+    const outcome = await publishSignedSafetyLedger({
+      config: { url: null, bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      writerContext: makeWriterContext(),
+      env: {
+        SUPERMAN_JOB_ROLE: "safety-ledger-writer",
+        GITHUB_EVENT_NAME: "schedule",
+        GITHUB_REF: "refs/heads/main",
+        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: keys.privateKeyPem,
+      },
+      payload,
+      expectedRun: makeExpectedProducerRun(payload),
+      actualArtifactDigest: payload.audit.artifactDigest,
+      approvedProfiles: makeApprovedWriterProfiles(),
+      approvedRuntimes: makeApprovedWriterRuntimes(),
+      operatorSeparation: makeOperatorSeparation(),
+      publishRemote: false,
+      now: AUDIT_NOW,
+    });
+    expect(outcome.ok).toBe(true);
+  });
+
+  test("publishSignedSafetyLedger accepts unresolvedIncidents when state is quarantined", async () => {
+    const keys = makeEd25519Keys();
+    const payload = makeSafetyLedgerPayload(sha("f"), { state: "quarantined", unresolvedIncidents: 2 });
+    const outcome = await publishSignedSafetyLedger({
+      config: { url: null, bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      writerContext: makeWriterContext(),
+      env: {
+        SUPERMAN_JOB_ROLE: "safety-ledger-writer",
+        GITHUB_EVENT_NAME: "schedule",
+        GITHUB_REF: "refs/heads/main",
+        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: keys.privateKeyPem,
+      },
+      payload,
+      expectedRun: makeExpectedProducerRun(payload),
+      actualArtifactDigest: payload.audit.artifactDigest,
+      approvedProfiles: makeApprovedWriterProfiles(),
+      approvedRuntimes: makeApprovedWriterRuntimes(),
+      operatorSeparation: makeOperatorSeparation(),
+      publishRemote: false,
+      now: AUDIT_NOW,
+    });
+    expect(outcome.ok).toBe(true);
+  });
+
+  test("publishSignedSafetyLedger normalizes sha256-colon approved profile digest against sha256-dash payload", async () => {
+    const keys = makeEd25519Keys();
+    const payload = makeSafetyLedgerPayload(sha("f"), {
+      executionBinding: makeLedgerExecutionBinding({
+        profileId: "linux-arm64-image",
+        profilePolicyHash: sha("b"),
+        platform: "linux-arm64",
+        environmentKind: "existing-image",
+        imageDigest: `sha256-${"c".repeat(64)}`,
+        nativeInventoryHash: undefined,
+      }),
+    });
+    const profiles = makeApprovedWriterProfiles().map((p) =>
+      p.profileId === "linux-arm64-image" ? { ...p, imageDigest: `sha256:${"c".repeat(64)}` } : p,
+    );
+    const outcome = await publishSignedSafetyLedger({
+      config: { url: null, bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      writerContext: makeWriterContext(),
+      env: {
+        SUPERMAN_JOB_ROLE: "safety-ledger-writer",
+        GITHUB_EVENT_NAME: "schedule",
+        GITHUB_REF: "refs/heads/main",
+        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: keys.privateKeyPem,
+      },
+      payload,
+      expectedRun: makeExpectedProducerRun(payload),
+      actualArtifactDigest: payload.audit.artifactDigest,
+      approvedProfiles: profiles,
+      approvedRuntimes: makeApprovedWriterRuntimes(),
+      operatorSeparation: makeOperatorSeparation(),
+      publishRemote: false,
+      now: AUDIT_NOW,
+    });
+    expect(outcome.ok).toBe(true);
+  });
+
+  test("publishSignedSafetyLedger verifies a real createReceipt and execution-profiles darwin-to-macos fixture", async () => {
+    const keys = makeEd25519Keys();
+    const rawProfiles = JSON.parse(
+      readFileSync(new URL("../.superman/ci/execution-profiles.json", import.meta.url), "utf8"),
+    ) as {
+      profiles: {
+        id: string;
+        platform: string;
+        environmentKind: "existing-native" | "existing-image";
+        profileHash: string;
+      }[];
+    };
+    const macProfile = rawProfiles.profiles.find((p) => p.platform === "macos-arm64");
+    expect(macProfile).toBeDefined();
+    if (!macProfile) return;
+    const macPolicyHash = `sha256-${macProfile.profileHash}`;
+    const payload = makeSafetyLedgerPayload(sha("f"), {
+      executionBinding: makeLedgerExecutionBinding({
+        profileId: macProfile.id,
+        profilePolicyHash: macPolicyHash,
+        platform: "darwin-arm64",
+        environmentKind: "existing-native",
+        nativeInventoryHash: sha("e"),
+      }),
+    });
+    const receipt = createReceipt({
+      kind: "gate.nightly",
+      verdict: "pass",
+      startedAt: "2026-12-16T09:50:00.000Z",
+      durationMs: 1200,
+      repo: payload.repo,
+      branch: payload.baseBranch,
+      baseSha: "0".repeat(40),
+      headSha: payload.audit.commitSha,
+      testedMergeSha: payload.audit.commitSha,
+      evaluatedSha: payload.audit.commitSha,
+      inputIntegrity: { status: "pass", scope: "whole-tree" },
+      executionIdentity: {
+        profileId: macProfile.id,
+        profileHash: macProfile.profileHash,
+        platform: macProfile.platform,
+        environmentKind: "existing-native",
+        runId: payload.audit.runId,
+        attempt: payload.audit.attempt,
+        ref: `refs/heads/${payload.baseBranch}`,
+        eventName: "schedule",
+        repository: payload.repo,
+      },
+      runtimeIdentity: {
+        engine: payload.runtimeIdentity.engine,
+        version: payload.runtimeIdentity.version,
+        channel: payload.runtimeIdentity.channel,
+        launchForm: payload.runtimeIdentity.launchForm,
+        hostExecutableDigest: payload.runtimeIdentity.hostExecutableDigest,
+      },
+      results: [{ gate: "G2", status: "pass" }],
+    });
+    const outcome = await publishSignedSafetyLedger({
+      config: { url: null, bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      writerContext: makeWriterContext(),
+      env: {
+        SUPERMAN_JOB_ROLE: "safety-ledger-writer",
+        GITHUB_EVENT_NAME: "schedule",
+        GITHUB_REF: "refs/heads/main",
+        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: keys.privateKeyPem,
+      },
+      payload,
+      expectedRun: makeExpectedProducerRun(payload),
+      actualArtifactDigest: payload.audit.artifactDigest,
+      producerReceipt: receipt as unknown as Record<string, unknown>,
+      approvedProfiles: [
+        {
+          profileId: macProfile.id,
+          profilePolicyHash: macPolicyHash,
+          profileHash: macProfile.profileHash,
+          platform: macProfile.platform,
+          environmentKind: macProfile.environmentKind,
+        },
+      ],
+      approvedRuntimes: makeApprovedWriterRuntimes(),
+      operatorSeparation: makeOperatorSeparation(),
+      publishRemote: false,
+      now: AUDIT_NOW,
+    });
+    expect(outcome.ok).toBe(true);
+  });
+
+  test("publishSignedSafetyLedger accepts a passing producerReceipt when publishing a quarantined ledger", async () => {
+    const keys = makeEd25519Keys();
+    const payload = makeSafetyLedgerPayload(sha("f"), { state: "quarantined", unresolvedIncidents: 1 });
+    const receipt = createReceipt({
+      kind: "gate.nightly",
+      verdict: "pass",
+      startedAt: "2026-12-16T09:50:00.000Z",
+      durationMs: 900,
+      repo: payload.repo,
+      branch: payload.baseBranch,
+      baseSha: "0".repeat(40),
+      headSha: payload.audit.commitSha,
+      testedMergeSha: payload.audit.commitSha,
+      evaluatedSha: payload.audit.commitSha,
+      inputIntegrity: { status: "pass", scope: "whole-tree" },
+      executionIdentity: {
+        profileId: payload.executionBinding.profileId,
+        profileHash: payload.executionBinding.profilePolicyHash,
+        platform: payload.executionBinding.platform,
+        environmentKind: payload.executionBinding.environmentKind,
+        runId: payload.audit.runId,
+        attempt: payload.audit.attempt,
+        ref: `refs/heads/${payload.baseBranch}`,
+        eventName: "schedule",
+        repository: payload.repo,
+      },
+      runtimeIdentity: {
+        engine: payload.runtimeIdentity.engine,
+        version: payload.runtimeIdentity.version,
+        channel: payload.runtimeIdentity.channel,
+        launchForm: payload.runtimeIdentity.launchForm,
+        hostExecutableDigest: payload.runtimeIdentity.hostExecutableDigest,
+      },
+      results: [{ gate: "G2", status: "pass" }],
+    });
+    const outcome = await publishSignedSafetyLedger({
+      config: { url: null, bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      writerContext: makeWriterContext(),
+      env: {
+        SUPERMAN_JOB_ROLE: "safety-ledger-writer",
+        GITHUB_EVENT_NAME: "schedule",
+        GITHUB_REF: "refs/heads/main",
+        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: keys.privateKeyPem,
+      },
+      payload,
+      expectedRun: makeExpectedProducerRun(payload),
+      actualArtifactDigest: payload.audit.artifactDigest,
+      producerReceipt: receipt as unknown as Record<string, unknown>,
+      approvedProfiles: makeApprovedWriterProfiles(),
+      approvedRuntimes: makeApprovedWriterRuntimes(),
+      operatorSeparation: makeOperatorSeparation(),
+      publishRemote: false,
+      now: AUDIT_NOW,
+    });
+    expect(outcome.ok).toBe(true);
+  });
+
+  test("publishSignedSafetyLedger rejects a deferred producerReceipt even when publishing a quarantined ledger", async () => {
+    const keys = makeEd25519Keys();
+    const payload = makeSafetyLedgerPayload(sha("f"), { state: "quarantined", unresolvedIncidents: 1 });
+    const receipt = createReceipt({
+      kind: "gate.nightly",
+      verdict: "pass",
+      startedAt: "2026-12-16T09:50:00.000Z",
+      durationMs: 900,
+      repo: payload.repo,
+      branch: payload.baseBranch,
+      baseSha: "0".repeat(40),
+      headSha: payload.audit.commitSha,
+      testedMergeSha: payload.audit.commitSha,
+      evaluatedSha: payload.audit.commitSha,
+      inputIntegrity: { status: "pass", scope: "whole-tree" },
+      executionIdentity: {
+        profileId: payload.executionBinding.profileId,
+        profileHash: payload.executionBinding.profilePolicyHash,
+        platform: payload.executionBinding.platform,
+        environmentKind: payload.executionBinding.environmentKind,
+        runId: payload.audit.runId,
+        attempt: payload.audit.attempt,
+        ref: `refs/heads/${payload.baseBranch}`,
+        eventName: "schedule",
+        repository: payload.repo,
+      },
+      runtimeIdentity: {
+        engine: payload.runtimeIdentity.engine,
+        version: payload.runtimeIdentity.version,
+        channel: payload.runtimeIdentity.channel,
+        launchForm: payload.runtimeIdentity.launchForm,
+        hostExecutableDigest: payload.runtimeIdentity.hostExecutableDigest,
+      },
+      results: [{ gate: "G2", status: "pass" }],
+    });
+    const outcome = await publishSignedSafetyLedger({
+      config: { url: null, bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      writerContext: makeWriterContext(),
+      env: {
+        SUPERMAN_JOB_ROLE: "safety-ledger-writer",
+        GITHUB_EVENT_NAME: "schedule",
+        GITHUB_REF: "refs/heads/main",
+        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: keys.privateKeyPem,
+      },
+      payload,
+      expectedRun: makeExpectedProducerRun(payload),
+      actualArtifactDigest: payload.audit.artifactDigest,
+      producerReceipt: { ...(receipt as unknown as Record<string, unknown>), verdict: "deferred" },
+      approvedProfiles: makeApprovedWriterProfiles(),
+      approvedRuntimes: makeApprovedWriterRuntimes(),
+      operatorSeparation: makeOperatorSeparation(),
+      publishRemote: false,
+      now: AUDIT_NOW,
+    });
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.kind).toBe("provenance-refused");
+      expect(outcome.reason).toContain("failed identity or passing-verdict verification");
+    }
+  });
+
+  test("publishSignedSafetyLedger permits a failing producerReceipt when publishing a quarantined ledger", async () => {
+    const keys = makeEd25519Keys();
+    const payload = makeSafetyLedgerPayload(sha("f"), { state: "quarantined", unresolvedIncidents: 1 });
+    const receipt = createReceipt({
+      kind: "gate.nightly",
+      verdict: "fail",
+      startedAt: "2026-12-16T09:50:00.000Z",
+      durationMs: 900,
+      repo: payload.repo,
+      branch: payload.baseBranch,
+      baseSha: "0".repeat(40),
+      headSha: payload.audit.commitSha,
+      testedMergeSha: payload.audit.commitSha,
+      evaluatedSha: payload.audit.commitSha,
+      inputIntegrity: { status: "pass", scope: "whole-tree" },
+      executionIdentity: {
+        profileId: payload.executionBinding.profileId,
+        profileHash: payload.executionBinding.profilePolicyHash,
+        platform: payload.executionBinding.platform,
+        environmentKind: payload.executionBinding.environmentKind,
+        runId: payload.audit.runId,
+        attempt: payload.audit.attempt,
+        ref: `refs/heads/${payload.baseBranch}`,
+        eventName: "schedule",
+        repository: payload.repo,
+      },
+      runtimeIdentity: {
+        engine: payload.runtimeIdentity.engine,
+        version: payload.runtimeIdentity.version,
+        channel: payload.runtimeIdentity.channel,
+        launchForm: payload.runtimeIdentity.launchForm,
+        hostExecutableDigest: payload.runtimeIdentity.hostExecutableDigest,
+      },
+      results: [{ gate: "G2", status: "fail", kind: "failed-command" }],
+    });
+    const outcome = await publishSignedSafetyLedger({
+      config: { url: null, bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      writerContext: makeWriterContext(),
+      env: {
+        SUPERMAN_JOB_ROLE: "safety-ledger-writer",
+        GITHUB_EVENT_NAME: "schedule",
+        GITHUB_REF: "refs/heads/main",
+        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: keys.privateKeyPem,
+      },
+      payload,
+      expectedRun: makeExpectedProducerRun(payload),
+      actualArtifactDigest: payload.audit.artifactDigest,
+      producerReceipt: receipt as unknown as Record<string, unknown>,
+      approvedProfiles: makeApprovedWriterProfiles(),
+      approvedRuntimes: makeApprovedWriterRuntimes(),
+      operatorSeparation: makeOperatorSeparation(),
+      publishRemote: false,
+      now: AUDIT_NOW,
+    });
+    expect(outcome.ok).toBe(true);
+  });
+
+  test.each([
+    {
+      label: "unsupported receipt schema",
+      patch: { schema: "other/1" },
+      substr: "failed identity or passing-verdict verification",
+    },
+    {
+      label: "failing receipt when state is on",
+      patch: { verdict: "fail" },
+      substr: "failed identity or passing-verdict verification",
+    },
+    {
+      label: "missing executionIdentity",
+      patch: { executionIdentity: undefined },
+      substr: "missing executionIdentity",
+    },
+    {
+      label: "mismatched executionIdentity profileId",
+      patch: {
+        executionIdentity: {
+          profileId: "rogue-profile",
+          profileHash: sha("a"),
+          platform: "linux-x64",
+          environmentKind: "existing-native",
+          runId: "100",
+          attempt: 1,
+          ref: "refs/heads/main",
+          eventName: "schedule",
+          repository: AUDIT_REPO,
+        },
+      },
+      substr: "executionIdentity profileId mismatches",
+    },
+    {
+      label: "mismatched runtimeIdentity version",
+      patch: {
+        runtimeIdentity: {
+          engine: "deno",
+          version: "2.0.0",
+          channel: "stable",
+          launchForm: "source",
+          hostExecutableDigest: sha("1"),
+        },
+      },
+      substr: "runtimeIdentity mismatches",
+    },
+  ])("publishSignedSafetyLedger rejects producerReceipt with $label", async ({ patch, substr }) => {
+    const keys = makeEd25519Keys();
+    const payload = makeSafetyLedgerPayload(sha("f"));
+    const baseReceipt = createReceipt({
+      kind: "gate.nightly",
+      verdict: "pass",
+      startedAt: "2026-12-16T09:50:00.000Z",
+      durationMs: 900,
+      repo: payload.repo,
+      branch: payload.baseBranch,
+      baseSha: "0".repeat(40),
+      headSha: payload.audit.commitSha,
+      testedMergeSha: payload.audit.commitSha,
+      evaluatedSha: payload.audit.commitSha,
+      inputIntegrity: { status: "pass", scope: "whole-tree" },
+      executionIdentity: {
+        profileId: payload.executionBinding.profileId,
+        profileHash: payload.executionBinding.profilePolicyHash,
+        platform: payload.executionBinding.platform,
+        environmentKind: payload.executionBinding.environmentKind,
+        runId: payload.audit.runId,
+        attempt: payload.audit.attempt,
+        ref: `refs/heads/${payload.baseBranch}`,
+        eventName: "schedule",
+        repository: payload.repo,
+      },
+      runtimeIdentity: {
+        engine: payload.runtimeIdentity.engine,
+        version: payload.runtimeIdentity.version,
+        channel: payload.runtimeIdentity.channel,
+        launchForm: payload.runtimeIdentity.launchForm,
+        hostExecutableDigest: payload.runtimeIdentity.hostExecutableDigest,
+      },
+      results: [{ gate: "G2", status: "pass" }],
+    });
+    const outcome = await publishSignedSafetyLedger({
+      config: { url: null, bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      writerContext: makeWriterContext(),
+      env: {
+        SUPERMAN_JOB_ROLE: "safety-ledger-writer",
+        GITHUB_EVENT_NAME: "schedule",
+        GITHUB_REF: "refs/heads/main",
+        SUPERMAN_REMOTE_CACHE_SIGNING_KEY: keys.privateKeyPem,
+      },
+      payload,
+      expectedRun: makeExpectedProducerRun(payload),
+      actualArtifactDigest: payload.audit.artifactDigest,
+      producerReceipt: { ...(baseReceipt as unknown as Record<string, unknown>), ...patch },
+      approvedProfiles: makeApprovedWriterProfiles(),
+      approvedRuntimes: makeApprovedWriterRuntimes(),
+      operatorSeparation: makeOperatorSeparation(),
+      publishRemote: false,
+      now: AUDIT_NOW,
+    });
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.kind).toBe("provenance-refused");
+      expect(outcome.reason).toContain(substr);
+    }
   });
 
   test("publishSignedSafetyLedger rejects invalid payload schema before signing", async () => {
@@ -1915,15 +2723,29 @@ describe("trusted safety ledger writer and remote reader", () => {
     expect(res.state).toBe("on");
   });
 
+  test("createRemoteSafetyLedgerReader returns missing on HTTP 404", async () => {
+    const keys = makeEd25519Keys();
+    const reader = createRemoteSafetyLedgerReader({
+      config: { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      publicRead: true,
+      fetchFn: async () => makeJsonResponse(404, ""),
+      now: AUDIT_NOW,
+    });
+    const res = await reader({
+      repo: AUDIT_REPO,
+      latestTrustedAudit: makeLatestTrustedAudit(),
+    });
+    expect(res.state).toBe("missing");
+    expect(res.reason).toContain("not found");
+  });
+
   test.each([
-    { label: "404 missing object", status: 404, body: "", expectedState: "missing" as const, substr: "not found" },
-    { label: "HTTP 503 error", status: 503, body: "", expectedState: "untrustworthy" as const, substr: "HTTP 503" },
+    { label: "HTTP 503 error", status: 503, body: "", substr: "HTTP 503" },
     {
       label: "oversized content-length",
       status: 200,
       body: "{}",
       contentLength: "99999999",
-      expectedState: "untrustworthy" as const,
       substr: "maximum size limit",
     },
     {
@@ -1931,23 +2753,20 @@ describe("trusted safety ledger writer and remote reader", () => {
       status: 200,
       body: "x".repeat(2048),
       maxResponseBytes: 512,
-      expectedState: "untrustworthy" as const,
       substr: "maximum size limit",
     },
     {
       label: "malformed json",
       status: 200,
       body: "{broken",
-      expectedState: "untrustworthy" as const,
       substr: "malformed JSON",
     },
     {
       label: "network failure",
       throwNet: true,
-      expectedState: "untrustworthy" as const,
       substr: "network failure",
     },
-  ])("createRemoteSafetyLedgerReader handles $label", async (row) => {
+  ])("createRemoteSafetyLedgerReader returns untrustworthy on $label", async (row) => {
     const keys = makeEd25519Keys();
     const reader = createRemoteSafetyLedgerReader({
       config: { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem },
@@ -1963,11 +2782,35 @@ describe("trusted safety ledger writer and remote reader", () => {
       repo: AUDIT_REPO,
       latestTrustedAudit: makeLatestTrustedAudit(),
     });
-    expect(res.state).toBe(row.expectedState);
+    expect(res.state).toBe("untrustworthy");
     expect(res.reason).toContain(row.substr);
   });
 
-  test("createRemoteSafetyLedgerReader accepts exact maxResponseBytes content-length and default system clock", async () => {
+  test("createRemoteSafetyLedgerReader accepts a response matching exact maxResponseBytes content-length", async () => {
+    const keys = makeEd25519Keys();
+    const policyHash = sha("f");
+    const { serialized } = signLedgerFixture({
+      payload: makeSafetyLedgerPayload(policyHash),
+      privateKeyPem: keys.privateKeyPem,
+      publicKeyPem: keys.publicKeyPem,
+    });
+    const exactBytes = Buffer.byteLength(serialized, "utf8");
+    const reader = createRemoteSafetyLedgerReader({
+      config: { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      publicRead: true,
+      maxResponseBytes: exactBytes,
+      fetchFn: async () => makeJsonResponse(200, serialized, String(exactBytes)),
+      now: AUDIT_NOW,
+    });
+    const res = await reader({
+      repo: AUDIT_REPO,
+      maxAgeHours: 48,
+      latestTrustedAudit: makeLatestTrustedAudit(),
+    });
+    expect(res.state).toBe("on");
+  });
+
+  test("createRemoteSafetyLedgerReader uses the default system clock when now is omitted", async () => {
     const keys = makeEd25519Keys();
     const freshNow = new Date().toISOString();
     const policyHash = sha("f");
@@ -1981,12 +2824,10 @@ describe("trusted safety ledger writer and remote reader", () => {
       publicKeyPem: keys.publicKeyPem,
       signedAt: freshNow,
     });
-    const exactBytes = Buffer.byteLength(serialized, "utf8");
     const reader = createRemoteSafetyLedgerReader({
       config: { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem },
       publicRead: true,
-      maxResponseBytes: exactBytes,
-      fetchFn: async () => makeJsonResponse(200, serialized, String(exactBytes)),
+      fetchFn: async () => makeJsonResponse(200, serialized),
     });
     const res = await reader({
       repo: AUDIT_REPO,
@@ -1994,6 +2835,57 @@ describe("trusted safety ledger writer and remote reader", () => {
       latestTrustedAudit: makeLatestTrustedAudit({ completedAt: freshNow }),
     });
     expect(res.state).toBe("on");
+  });
+
+  test("createRemoteSafetyLedgerReader fails closed before network I/O on invalid clock even with publicRead", async () => {
+    const keys = makeEd25519Keys();
+    let fetchCalls = 0;
+    const reader = createRemoteSafetyLedgerReader({
+      config: { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      publicRead: true,
+      fetchFn: async () => {
+        fetchCalls += 1;
+        return makeJsonResponse(200, "{}");
+      },
+      now: () => new Date(Number.NaN),
+    });
+    const res = await reader({
+      repo: AUDIT_REPO,
+      latestTrustedAudit: makeLatestTrustedAudit(),
+    });
+    expect(res.state).toBe("untrustworthy");
+    expect(res.reason).toContain("invalid reader clock timestamp");
+    expect(fetchCalls).toBe(0);
+  });
+
+  test("createRemoteSafetyLedgerReader returns untrustworthy without throwing when SigV4 GET signing fails", async () => {
+    const keys = makeEd25519Keys();
+    let fetchCalls = 0;
+    let timeCalls = 0;
+    const flakyDate = new Date(AUDIT_NOW_MS);
+    flakyDate.getTime = () => {
+      timeCalls += 1;
+      return timeCalls === 1 ? AUDIT_NOW_MS : Number.NaN;
+    };
+    const reader = createRemoteSafetyLedgerReader({
+      config: { url: "https://r2.example.test/bucket", bucketPrefix: "superman", publicKey: keys.publicKeyPem },
+      env: {
+        SUPERMAN_REMOTE_CACHE_READ_ACCESS_KEY_ID: "AKIAREAD",
+        SUPERMAN_REMOTE_CACHE_READ_SECRET_ACCESS_KEY: "SECRETREAD",
+      },
+      fetchFn: async () => {
+        fetchCalls += 1;
+        return makeJsonResponse(200, "{}");
+      },
+      now: () => flakyDate,
+    });
+    const res = await reader({
+      repo: AUDIT_REPO,
+      latestTrustedAudit: makeLatestTrustedAudit(),
+    });
+    expect(res.state).toBe("untrustworthy");
+    expect(res.reason).toContain("failed signing remote safety ledger GET request");
+    expect(fetchCalls).toBe(0);
   });
 
   test.each([
@@ -2132,6 +3024,14 @@ describe("signed safety ledger enforcement in local resolver and gate execution"
       label: "only latestTrustedAudit",
       opts: { latestTrustedAudit: makeLatestTrustedAudit() },
     },
+    {
+      label: "only expectedRuntimeBinding",
+      opts: { expectedRuntimeBinding: makeLedgerRuntimeBinding() },
+    },
+    {
+      label: "only expectedExecutionBinding",
+      opts: { expectedExecutionBinding: makeLedgerExecutionBinding() },
+    },
   ])("resolveRepoSafetyLedger refuses an unsigned ledger when $label is set", ({ opts }) => {
     const root = makeTempDir("superman-unsigned-blocked-");
     const file = join(root, "ledger.json");
@@ -2147,15 +3047,73 @@ describe("signed safety ledger enforcement in local resolver and gate execution"
       }),
       "utf8",
     );
-    const res = resolveRepoSafetyLedger({
+    const ledgerOpts = {
       root,
       repo: AUDIT_REPO,
       ...opts,
       now: AUDIT_NOW,
       env: { SUPERMAN_SAFETY_LEDGER: file },
-    });
+    };
+    const res = resolveRepoSafetyLedger(ledgerOpts);
     expect(res.state).toBe("untrustworthy");
     expect(res.reason).toContain("unsigned safety ledger");
+  });
+
+  test.each([
+    {
+      label: "NaN clock timestamp",
+      patch: { now: () => new Date(Number.NaN) },
+      substr: "invalid safety ledger clock timestamp",
+    },
+    { label: "zero maxAgeHours", patch: { maxAgeHours: 0 }, substr: "invalid safety ledger maxAgeHours" },
+    { label: "NaN maxAgeHours", patch: { maxAgeHours: Number.NaN }, substr: "invalid safety ledger maxAgeHours" },
+  ])("resolveSafetyLedger fails closed on $label", ({ patch, substr }) => {
+    const root = makeTempDir("superman-invalid-clock-");
+    const file = join(root, "ledger.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        repo: AUDIT_REPO,
+        state: "on",
+        updatedAt: "2026-12-16T10:00:00.000Z",
+        selectionMissRate: 0,
+        cacheQuarantines: [],
+      }),
+      "utf8",
+    );
+    const res = resolveSafetyLedger({
+      root,
+      repo: AUDIT_REPO,
+      now: AUDIT_NOW,
+      env: { SUPERMAN_SAFETY_LEDGER: file },
+      ...patch,
+    });
+    expect(res.state).toBe("untrustworthy");
+    expect(res.reason).toContain(substr);
+  });
+
+  test("resolveSafetyLedger uses the default system clock when now is omitted", () => {
+    const root = makeTempDir("superman-default-clock-");
+    const file = join(root, "ledger.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        repo: AUDIT_REPO,
+        state: "on",
+        updatedAt: new Date().toISOString(),
+        selectionMissRate: 0,
+        cacheQuarantines: [],
+      }),
+      "utf8",
+    );
+    const res = resolveSafetyLedger({
+      root,
+      repo: AUDIT_REPO,
+      env: { SUPERMAN_SAFETY_LEDGER: file },
+    });
+    expect(res.state).toBe("on");
   });
 
   test("resolveSafetyLedger refuses an unsigned ledger when requireSigned is enabled", () => {
@@ -2713,6 +3671,72 @@ describe("signed safety ledger enforcement in local resolver and gate execution"
       gate: "G2",
       affected: true,
       receipt: ".superman-ci/unsigned-recheck-ok.json",
+      host,
+      env: { ...cleanAffectedEnv(), SUPERMAN_SAFETY_LEDGER: ledgerPath },
+      now: AUDIT_NOW,
+    });
+    expect(outcome.code, outcome.stderr).toBe(0);
+    expect(calls.find((c) => c.args.includes("vitest"))?.args).not.toContain("--no-cache");
+  });
+
+  test("runStageGate passes --no-cache to Vitest when affected config is absent and safety ledger is quarantined", async () => {
+    const cfg = affectedTestConfig();
+    cfg.forge.repo = AUDIT_REPO;
+    delete cfg.affected;
+    const { root, baseSha, host, calls } = setupInProcessStageRepo(cfg);
+    const ledgerPath = join(root, "quarantined-full.json");
+    writeFileSync(
+      ledgerPath,
+      JSON.stringify({
+        version: 1,
+        repo: AUDIT_REPO,
+        state: "quarantined",
+        updatedAt: "2026-12-16T10:00:00.000Z",
+        selectionMissRate: 0.1,
+        cacheQuarantines: [],
+      }),
+      "utf8",
+    );
+    const outcome = await runStageGate({
+      cwd: root,
+      stage: "pre-pr",
+      base: baseSha,
+      gate: "G2",
+      affected: false,
+      receipt: ".superman-ci/quarantined-full-no-cache.json",
+      host,
+      env: { ...cleanAffectedEnv(), SUPERMAN_SAFETY_LEDGER: ledgerPath },
+      now: AUDIT_NOW,
+    });
+    expect(outcome.code, outcome.stderr).toBe(0);
+    expect(calls.find((c) => c.args.includes("vitest"))?.args).toContain("--no-cache");
+  });
+
+  test("runStageGate omits --no-cache when affected config is absent and safety ledger is on", async () => {
+    const cfg = affectedTestConfig();
+    cfg.forge.repo = AUDIT_REPO;
+    delete cfg.affected;
+    const { root, baseSha, host, calls } = setupInProcessStageRepo(cfg);
+    const ledgerPath = join(root, "on-full.json");
+    writeFileSync(
+      ledgerPath,
+      JSON.stringify({
+        version: 1,
+        repo: AUDIT_REPO,
+        state: "on",
+        updatedAt: "2026-12-16T10:00:00.000Z",
+        selectionMissRate: 0,
+        cacheQuarantines: [],
+      }),
+      "utf8",
+    );
+    const outcome = await runStageGate({
+      cwd: root,
+      stage: "pre-pr",
+      base: baseSha,
+      gate: "G2",
+      affected: false,
+      receipt: ".superman-ci/on-full-cache-ok.json",
       host,
       env: { ...cleanAffectedEnv(), SUPERMAN_SAFETY_LEDGER: ledgerPath },
       now: AUDIT_NOW,

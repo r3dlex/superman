@@ -109,7 +109,13 @@ export function resolveRepoSafetyLedger(params: {
 }): SafetyLedgerSummary {
   const configuredPublicKey =
     nonEmptyText(params.trustedPublicKey) ?? nonEmptyText(params.affected?.cache?.remote.publicKey);
-  const requireSigned = Boolean(params.requireSignedLedger || configuredPublicKey || params.latestTrustedAudit);
+  const requireSigned = Boolean(
+    params.requireSignedLedger ||
+      configuredPublicKey ||
+      params.latestTrustedAudit ||
+      params.expectedRuntimeBinding ||
+      params.expectedExecutionBinding,
+  );
   return resolveSafetyLedger({
     root: params.root,
     repo: params.repo,

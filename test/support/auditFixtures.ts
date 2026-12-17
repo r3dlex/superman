@@ -143,6 +143,7 @@ type LatestTrustedAuditIdentity = {
   completedAt: string;
   conclusion: "success" | "failure";
   source: "forge-verified" | "remote-unverified";
+  artifactDigest?: string;
 };
 type SafetyLedgerRecoveryScope = {
   kind: "selection" | "cache";

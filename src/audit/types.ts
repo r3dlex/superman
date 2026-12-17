@@ -118,10 +118,23 @@ export type UnavailableSelfHostedAttempt = {
   reason: string;
 };
 
+export type FailedSelfHostedAttempt = {
+  runId: string;
+  attempt: number;
+  leg: string;
+  platform: NativePlatform;
+  profileId?: string;
+  status: "fail";
+  occurredAt: string;
+  receiptSha: string;
+  reason: string;
+};
+
 export type AuditLegEvaluation = {
   trusted: boolean;
   verifiedPassingPlatforms: NativePlatform[];
   unavailableAttempts: UnavailableSelfHostedAttempt[];
+  failedAttempts: FailedSelfHostedAttempt[];
   untrustedReasons: string[];
 };
 
@@ -366,14 +379,24 @@ export type AuditSafetyEvaluationInput = {
   ledgerExecutionBinding: SafetyLedgerExecutionBinding;
 };
 
+export type SelectedTargetFailure = {
+  gate: string;
+  targetId: string;
+  provider?: string;
+  detectedAt: string;
+  reason: string;
+};
+
 export type AuditSafetyEvaluationResult = {
   trusted: boolean;
   selectionMisses: SelectionMissIncident[];
   staleCachedPasses: StaleCachedPassIncident[];
+  failedTargets: SelectedTargetFailure[];
   flakes: FlakeIncident[];
   lookupMisses: LookupMissEvent[];
   unresolved: UnresolvedIncident[];
   unavailableSelfHostedAttempts: UnavailableSelfHostedAttempt[];
+  failedSelfHostedAttempts: FailedSelfHostedAttempt[];
   legEvaluation: AuditLegEvaluation;
   windowPrCount: number;
   selectionMissRate: number | null;

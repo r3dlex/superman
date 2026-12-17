@@ -262,6 +262,34 @@ export function resolveRemoteReaderRuntime(options: RemoteReaderOptions) {
   };
 }
 
+export function buildSignedRemoteGetHeaders(params: {
+  url: string;
+  region: string;
+  env: Record<string, string | undefined>;
+  now?: Date;
+  label: string;
+}): { ok: true; headers: Record<string, string> } | { ok: false; reason: string } {
+  const readCreds = resolveRemoteReadCredentials(params.env);
+  if (!readCreds) return { ok: true, headers: {} };
+  try {
+    return {
+      ok: true,
+      headers: signAwsV4Request({
+        method: "GET",
+        url: params.url,
+        region: params.region,
+        service: "s3",
+        accessKeyId: readCreds.accessKeyId,
+        secretAccessKey: readCreds.secretAccessKey,
+        sessionToken: readCreds.sessionToken,
+        now: params.now,
+      }).headers,
+    };
+  } catch {
+    return { ok: false, reason: `failed signing ${params.label} request` };
+  }
+}
+
 export function createRemoteCacheReader(options: RemoteReaderOptions): RemoteCacheLookup {
   const { env, fetchFn, timeoutMs, maxBytes, region, publicRead } = resolveRemoteReaderRuntime(options);
 
@@ -286,24 +314,15 @@ export function createRemoteCacheReader(options: RemoteReaderOptions): RemoteCac
     });
     if (!location.ok) return { hit: false, rejectionReason: location.reason };
 
-    const readCreds = resolveRemoteReadCredentials(env);
-    let headers: Record<string, string> = {};
-    if (readCreds) {
-      try {
-        headers = signAwsV4Request({
-          method: "GET",
-          url: location.url,
-          region,
-          service: "s3",
-          accessKeyId: readCreds.accessKeyId,
-          secretAccessKey: readCreds.secretAccessKey,
-          sessionToken: readCreds.sessionToken,
-          now: options.now?.(),
-        }).headers;
-      } catch {
-        return { hit: false, rejectionReason: "failed signing remote cache request" };
-      }
-    }
+    const signed = buildSignedRemoteGetHeaders({
+      url: location.url,
+      region,
+      env,
+      now: options.now?.(),
+      label: "remote cache",
+    });
+    if (!signed.ok) return { hit: false, rejectionReason: signed.reason };
+    const { headers } = signed;
 
     const fetched = await fetchWithTimeout(fetchFn, location.url, { method: "GET", headers }, timeoutMs);
     if (!fetched.ok) return { hit: false, rejectionReason: fetched.reason };

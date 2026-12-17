@@ -1,3 +1,4 @@
+import { isHexSha } from "../cache/key.ts";
 import { validateAuditExecutionEvidence, validateAuditRuntimeEvidence } from "./evidence.ts";
 import type {
   CandidatePrRecord,
@@ -53,6 +54,14 @@ export async function runBoundedCulpritReplay(params: BoundedCulpritReplayParams
       replayedCommits: [],
     };
   }
+  if (!Number.isFinite(params.startedAtMs)) {
+    return {
+      status: "unresolved",
+      reason: "invalid audit replay start timestamp",
+      remainingCandidatePrs: params.candidates.map((c) => c.pr),
+      replayedCommits: [],
+    };
+  }
   if (params.candidates.length === 0) {
     return {
       status: "unresolved",
@@ -74,22 +83,43 @@ export async function runBoundedCulpritReplay(params: BoundedCulpritReplayParams
     revision: "base" | "head",
     commitSha: string,
   ): Promise<EvalResult> => {
+    if (!isHexSha(commitSha)) {
+      return { ok: false, reason: `invalid replay commit SHA: ${commitSha}` };
+    }
     const cached = memo.get(commitSha);
     if (cached !== undefined) return { ok: true, outcome: cached };
-    if (params.now() >= deadlineMs) {
-      return { ok: false, reason: "protected audit replay timeout budget exceeded" };
+    const beforeMs = params.now();
+    if (!Number.isFinite(beforeMs) || beforeMs >= deadlineMs) {
+      return {
+        ok: false,
+        reason: !Number.isFinite(beforeMs)
+          ? "invalid audit replay clock timestamp"
+          : "protected audit replay timeout budget exceeded",
+      };
     }
-    const step = await params.runner({
-      candidate,
-      revision,
-      commitSha,
-      gate: params.gate,
-      targetId: params.targetId,
-      provider: params.provider,
-    });
+    let step: Awaited<ReturnType<CulpritReplayRunner>>;
+    try {
+      step = await params.runner({
+        candidate,
+        revision,
+        commitSha,
+        gate: params.gate,
+        targetId: params.targetId,
+        provider: params.provider,
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      return { ok: false, reason: `replay runner threw: ${msg}` };
+    }
     replayedCommits.push(commitSha);
-    if (params.now() >= deadlineMs) {
-      return { ok: false, reason: "protected audit replay timeout budget exceeded" };
+    const afterMs = params.now();
+    if (!Number.isFinite(afterMs) || afterMs >= deadlineMs) {
+      return {
+        ok: false,
+        reason: !Number.isFinite(afterMs)
+          ? "invalid audit replay clock timestamp"
+          : "protected audit replay timeout budget exceeded",
+      };
     }
     const rtErrors = validateAuditRuntimeEvidence(step.runtimeEvidence, params.expectedRuntime);
     if (rtErrors.length > 0) {
@@ -128,7 +158,7 @@ export async function runBoundedCulpritReplay(params: BoundedCulpritReplayParams
         reason: truncated
           ? "regression already present before bounded rolling candidate window"
           : "target already failed at merge window base",
-        remainingCandidatePrs: bounded.map((c) => c.pr),
+        remainingCandidatePrs: (truncated ? params.candidates : bounded).map((c) => c.pr),
         replayedCommits,
       };
     }
@@ -203,7 +233,7 @@ export async function runBoundedCulpritReplay(params: BoundedCulpritReplayParams
     reason: truncated
       ? "no culprit confirmed within bounded rolling candidate window"
       : "culprit replay was inconclusive across merge window candidates",
-    remainingCandidatePrs: bounded.map((c) => c.pr),
+    remainingCandidatePrs: (truncated ? params.candidates : bounded).map((c) => c.pr),
     replayedCommits,
   };
 }

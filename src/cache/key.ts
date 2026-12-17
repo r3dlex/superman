@@ -31,6 +31,16 @@ export function isSha256Digest(value: unknown): value is string {
   return typeof value === "string" && /^sha256-[a-f0-9]{64}$/u.test(value);
 }
 
+export function normalizeSha256Digest(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const normalized = raw.startsWith("sha256-")
+    ? raw
+    : raw.startsWith("sha256:")
+      ? `sha256-${raw.slice(7)}`
+      : `sha256-${raw}`;
+  return isSha256Digest(normalized) ? normalized : undefined;
+}
+
 export function isHexSha(value: unknown): value is string {
   return typeof value === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(value);
 }

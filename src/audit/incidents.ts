@@ -1,4 +1,5 @@
 import { compareText } from "../affected/forceFull.ts";
+import { parseStrictUtcTimestamp } from "../affected/safetyLedger.ts";
 import type {
   SafetyLedgerPayload,
   SafetyLedgerProviderIncidence,
@@ -14,11 +15,14 @@ import type {
   CandidatePrRecord,
   FlakeIncident,
   LookupMissEvent,
+  SelectedTargetFailure,
   SelectionMissIncident,
   SelectionQuarantineRecord,
   StaleCachedPassIncident,
   UnresolvedIncident,
 } from "./types.ts";
+
+const MAX_FUTURE_SKEW_MS = 60_000;
 
 export type RollingIncidenceResult = {
   windowPrCount: number;
@@ -98,6 +102,27 @@ function makeTargetUnresolved(
   };
 }
 
+function sanitizeAuditReset(
+  field: "missResetAt" | "cacheResetAt",
+  raw: string | null | undefined,
+  nowMs: number,
+  candidatePrs: readonly number[],
+  unresolved: UnresolvedIncident[],
+): string | null {
+  if (raw === null || raw === undefined) return null;
+  const text = nonEmptyText(raw);
+  const ms = text ? parseStrictUtcTimestamp(text) : undefined;
+  if (ms === undefined || ms > nowMs + MAX_FUTURE_SKEW_MS) {
+    unresolved.push({
+      kind: "untrusted-evidence",
+      candidatePrs: [...candidatePrs],
+      reason: `audit ${field} is invalid or future-dated: ${String(raw)}`,
+    });
+    return null;
+  }
+  return text as string;
+}
+
 function buildSafetyLedgerPayload(params: {
   input: AuditSafetyEvaluationInput;
   legTrusted: boolean;
@@ -106,6 +131,8 @@ function buildSafetyLedgerPayload(params: {
   incidence: RollingIncidenceResult;
   selectionQuarantines: readonly SelectionQuarantineRecord[];
   cacheQuarantines: readonly CacheQuarantineRecord[];
+  missResetAt: string | null;
+  cacheResetAt: string | null;
   updatedAt: string;
 }): SafetyLedgerPayload {
   const { input, legTrusted, unavailableCount, unresolved, incidence, selectionQuarantines, cacheQuarantines } = params;
@@ -135,8 +162,9 @@ function buildSafetyLedgerPayload(params: {
   }
   const providerQuarantines = [...quarantinedProviderSet].sort(compareText);
   const activeCacheGates = [...new Set(activeCache.map((rec) => rec.gate))].sort(compareText);
+  const checkedProviders = input.configuredProviders.length > 0 ? input.configuredProviders : allProviders;
   const allConfiguredQuarantined =
-    input.configuredProviders.length > 0 && input.configuredProviders.every((id) => providers[id] !== "on");
+    checkedProviders.length > 0 && checkedProviders.every((id) => providers[id] !== "on");
   const state: SafetyLedgerPayload["state"] = repoSelectionDisabled || allConfiguredQuarantined ? "quarantined" : "on";
 
   const reasonParts: string[] = [];
@@ -160,8 +188,8 @@ function buildSafetyLedgerPayload(params: {
     selectionMissRate: incidence.selectionMissRate,
     windowPrCount: incidence.windowPrCount,
     providerIncidence: incidence.providerIncidence,
-    missResetAt: input.missResetAt ?? null,
-    cacheResetAt: input.cacheResetAt ?? null,
+    missResetAt: params.missResetAt,
+    cacheResetAt: params.cacheResetAt,
     recoveryActivations: [...(input.recoveryActivations ?? [])],
     runtimeIdentity: input.ledgerRuntimeBinding,
     executionBinding: input.ledgerExecutionBinding,
@@ -184,31 +212,49 @@ export async function evaluateAuditSafetyState(
     expectedProfiles: input.expectedProfiles,
     expectedRuntime: input.expectedRuntime,
     expectedTools: input.expectedTools,
+    expectedRunId: input.audit.runId,
   });
 
   const selectionMisses: SelectionMissIncident[] = [];
   const staleCachedPasses: StaleCachedPassIncident[] = [];
+  const failedTargets: SelectedTargetFailure[] = [];
   const flakes: FlakeIncident[] = [];
   const lookupMisses: LookupMissEvent[] = [];
   const unresolved: UnresolvedIncident[] = [];
   const newSelectionQuarantines: SelectionQuarantineRecord[] = [];
   const newCacheQuarantines: CacheQuarantineRecord[] = [];
+  const allCandidatePrNumbers = input.candidatePrs.map((pr) => pr.pr);
+
+  const missResetAt = sanitizeAuditReset(
+    "missResetAt",
+    input.missResetAt,
+    startedAtMs,
+    allCandidatePrNumbers,
+    unresolved,
+  );
+  const cacheResetAt = sanitizeAuditReset(
+    "cacheResetAt",
+    input.cacheResetAt,
+    startedAtMs,
+    allCandidatePrNumbers,
+    unresolved,
+  );
 
   if (!legEvaluation.trusted) {
     unresolved.push({
       kind: "untrusted-evidence",
-      candidatePrs: input.candidatePrs.map((pr) => pr.pr),
+      candidatePrs: allCandidatePrNumbers,
       reason: legEvaluation.untrustedReasons.join("; "),
     });
   }
 
-  const affectedWindow = input.candidatePrs.filter((pr) => pr.mode === "affected").slice(-cap);
-  const missingReceiptPrs = affectedWindow.filter((pr) => !pr.receiptsPresent).map((pr) => pr.pr);
+  const receiptWindow = input.candidatePrs.slice(-cap);
+  const missingReceiptPrs = receiptWindow.filter((pr) => !pr.receiptsPresent).map((pr) => pr.pr);
   if (missingReceiptPrs.length > 0) {
     unresolved.push({
       kind: "missing-receipts",
       candidatePrs: missingReceiptPrs,
-      reason: `missing verified receipts for affected PR(s): ${missingReceiptPrs.join(", ")}`,
+      reason: `missing verified receipts for PR(s): ${missingReceiptPrs.join(", ")}`,
     });
   }
 
@@ -275,7 +321,16 @@ export async function evaluateAuditSafetyState(
       }
       continue;
     }
-    if (obs.wasSelected) continue;
+    if (obs.wasSelected) {
+      failedTargets.push({
+        gate: obs.gate,
+        targetId: obs.targetId,
+        ...(obs.provider ? { provider: obs.provider } : {}),
+        detectedAt,
+        reason: `selected uncached target ${obs.gate}/${obs.targetId} failed repeatably`,
+      });
+      continue;
+    }
     if (!input.replayRunner) {
       unresolved.push(
         makeTargetUnresolved(
@@ -402,6 +457,8 @@ export async function evaluateAuditSafetyState(
     incidence,
     selectionQuarantines,
     cacheQuarantines,
+    missResetAt,
+    cacheResetAt,
     updatedAt,
   });
 
@@ -409,10 +466,12 @@ export async function evaluateAuditSafetyState(
     trusted: legEvaluation.trusted && unresolved.length === 0,
     selectionMisses,
     staleCachedPasses,
+    failedTargets,
     flakes,
     lookupMisses,
     unresolved,
     unavailableSelfHostedAttempts: legEvaluation.unavailableAttempts,
+    failedSelfHostedAttempts: legEvaluation.failedAttempts,
     legEvaluation,
     windowPrCount: incidence.windowPrCount,
     selectionMissRate: incidence.selectionMissRate,

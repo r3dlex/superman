@@ -129,6 +129,8 @@ describe("bounded base and head culprit replay", () => {
   test("caps candidate replay to the rolling 50 relevant PRs and reports unresolved when regression predates the window", async () => {
     const candidates = makeLinearPrWindow(55);
     const failing = new Set(candidates.slice(2).map((c) => c.headSha));
+    const seenCommits = new Set<string>();
+    const innerRunner = makeCommitOutcomeRunner(failing);
     const result = await runBoundedCulpritReplay({
       gate: "G2-test",
       targetId: "ts:test/app.test.ts",
@@ -138,7 +140,17 @@ describe("bounded base and head culprit replay", () => {
       timeoutMs: 60_000,
       startedAtMs: AUDIT_NOW_MS,
       now: () => AUDIT_NOW_MS,
-      runner: makeCommitOutcomeRunner(failing),
+      runner: async (args: {
+        candidate: (typeof candidates)[number];
+        revision: "base" | "head";
+        commitSha: string;
+        gate: string;
+        targetId: string;
+        provider?: string;
+      }) => {
+        seenCommits.add(args.commitSha);
+        return innerRunner(args);
+      },
       expectedRuntime: makeExpectedRuntime(),
       expectedProfiles: makeExpectedProfiles(),
       expectedTools: makeExpectedTools(),
@@ -146,8 +158,203 @@ describe("bounded base and head culprit replay", () => {
     expect(result.status).toBe("unresolved");
     if (result.status !== "unresolved") return;
     expect(result.reason).toContain("bounded rolling candidate window");
-    expect(result.remainingCandidatePrs).toHaveLength(50);
-    expect(result.remainingCandidatePrs[0]).toBe(candidates[5]?.pr);
+    expect(result.remainingCandidatePrs).toHaveLength(55);
+    expect(result.remainingCandidatePrs[0]).toBe(candidates[0]?.pr);
+    expect(result.remainingCandidatePrs[54]).toBe(candidates[54]?.pr);
+    for (const preWindow of candidates.slice(0, 5)) {
+      expect(seenCommits.has(preWindow.baseSha)).toBe(false);
+    }
+  });
+
+  test("reports unresolved when culprit replay runner throws an Error", async () => {
+    const candidates = makeLinearPrWindow(2);
+    const result = await runBoundedCulpritReplay({
+      gate: "G2-test",
+      targetId: "ts:test/app.test.ts",
+      provider: "ts",
+      candidates,
+      timeoutMs: 60_000,
+      startedAtMs: AUDIT_NOW_MS,
+      now: () => AUDIT_NOW_MS,
+      runner: async () => {
+        throw new Error("worktree checkout failed");
+      },
+      expectedRuntime: makeExpectedRuntime(),
+      expectedProfiles: makeExpectedProfiles(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(result.status).toBe("unresolved");
+    if (result.status !== "unresolved") return;
+    expect(result.reason).toContain("replay runner threw");
+    expect(result.reason).toContain("worktree checkout failed");
+  });
+
+  test("reports unresolved when culprit replay runner throws a non-Error value", async () => {
+    const candidates = makeLinearPrWindow(2);
+    const result = await runBoundedCulpritReplay({
+      gate: "G2-test",
+      targetId: "ts:test/app.test.ts",
+      provider: "ts",
+      candidates,
+      timeoutMs: 60_000,
+      startedAtMs: AUDIT_NOW_MS,
+      now: () => AUDIT_NOW_MS,
+      runner: async () => {
+        throw "raw-crash";
+      },
+      expectedRuntime: makeExpectedRuntime(),
+      expectedProfiles: makeExpectedProfiles(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(result.status).toBe("unresolved");
+    if (result.status !== "unresolved") return;
+    expect(result.reason).toContain("raw-crash");
+  });
+
+  test("reports unresolved without invoking runner when startedAtMs is non-finite", async () => {
+    const candidates = makeLinearPrWindow(2);
+    let calls = 0;
+    const result = await runBoundedCulpritReplay({
+      gate: "G2-test",
+      targetId: "ts:test/app.test.ts",
+      provider: "ts",
+      candidates,
+      timeoutMs: 60_000,
+      startedAtMs: Number.NaN,
+      now: () => AUDIT_NOW_MS,
+      runner: async () => {
+        calls += 1;
+        return {
+          outcome: "pass" as const,
+          runtimeEvidence: makeRuntimeEvidence(),
+          executionEvidence: makeExecutionEvidence("linux-x64"),
+        };
+      },
+      expectedRuntime: makeExpectedRuntime(),
+      expectedProfiles: makeExpectedProfiles(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(result.status).toBe("unresolved");
+    expect(calls).toBe(0);
+    if (result.status === "unresolved") {
+      expect(result.reason).toContain("invalid audit replay start timestamp");
+      expect(result.remainingCandidatePrs).toEqual([101, 102]);
+    }
+  });
+
+  test("reports unresolved without invoking runner when clock now() returns NaN before replay", async () => {
+    const candidates = makeLinearPrWindow(2);
+    let calls = 0;
+    const result = await runBoundedCulpritReplay({
+      gate: "G2-test",
+      targetId: "ts:test/app.test.ts",
+      provider: "ts",
+      candidates,
+      timeoutMs: 60_000,
+      startedAtMs: AUDIT_NOW_MS,
+      now: () => Number.NaN,
+      runner: async () => {
+        calls += 1;
+        return {
+          outcome: "pass" as const,
+          runtimeEvidence: makeRuntimeEvidence(),
+          executionEvidence: makeExecutionEvidence("linux-x64"),
+        };
+      },
+      expectedRuntime: makeExpectedRuntime(),
+      expectedProfiles: makeExpectedProfiles(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(result.status).toBe("unresolved");
+    expect(calls).toBe(0);
+    if (result.status === "unresolved") {
+      expect(result.reason).toContain("invalid audit replay clock timestamp");
+    }
+  });
+
+  test("reports unresolved when clock now() returns NaN after a replay invocation", async () => {
+    const candidates = makeLinearPrWindow(2);
+    let ticks = 0;
+    const result = await runBoundedCulpritReplay({
+      gate: "G2-test",
+      targetId: "ts:test/app.test.ts",
+      provider: "ts",
+      candidates,
+      timeoutMs: 60_000,
+      startedAtMs: AUDIT_NOW_MS,
+      now: () => {
+        ticks += 1;
+        return ticks === 1 ? AUDIT_NOW_MS : Number.NaN;
+      },
+      runner: makeCommitOutcomeRunner(new Set()),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedProfiles: makeExpectedProfiles(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(result.status).toBe("unresolved");
+    if (result.status === "unresolved") {
+      expect(result.reason).toContain("invalid audit replay clock timestamp");
+    }
+  });
+
+  test.each([
+    { label: "non-hex baseSha", patch: { baseSha: "not-a-sha" } },
+    { label: "non-hex headSha", patch: { headSha: "not-a-sha" } },
+  ])("reports unresolved without invoking runner on candidate $label", async ({ patch }) => {
+    const candidates = [makeCandidatePr(1, patch)];
+    const seenCommits: string[] = [];
+    const result = await runBoundedCulpritReplay({
+      gate: "G2-test",
+      targetId: "ts:test/app.test.ts",
+      provider: "ts",
+      candidates,
+      timeoutMs: 60_000,
+      startedAtMs: AUDIT_NOW_MS,
+      now: () => AUDIT_NOW_MS,
+      runner: async ({ commitSha }: { commitSha: string }) => {
+        seenCommits.push(commitSha);
+        return {
+          outcome: "pass" as const,
+          runtimeEvidence: makeRuntimeEvidence(),
+          executionEvidence: makeExecutionEvidence("linux-x64"),
+        };
+      },
+      expectedRuntime: makeExpectedRuntime(),
+      expectedProfiles: makeExpectedProfiles(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(result.status).toBe("unresolved");
+    expect(seenCommits).not.toContain("not-a-sha");
+    if (result.status === "unresolved") {
+      expect(result.reason).toContain("invalid replay commit SHA");
+    }
+  });
+
+  test("includes unexamined pre-window candidates when a truncated parallel window ends unresolved", async () => {
+    const candidates = Array.from({ length: 55 }, (_, i) =>
+      makeCandidatePr(i + 1, {
+        baseSha: makeHexCommit(900 + i * 2),
+        headSha: makeHexCommit(901 + i * 2),
+      }),
+    );
+    const result = await runBoundedCulpritReplay({
+      gate: "G2-test",
+      targetId: "ts:test/app.test.ts",
+      provider: "ts",
+      candidates,
+      timeoutMs: 60_000,
+      startedAtMs: AUDIT_NOW_MS,
+      now: () => AUDIT_NOW_MS,
+      runner: makeCommitOutcomeRunner(new Set()),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedProfiles: makeExpectedProfiles(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(result.status).toBe("unresolved");
+    if (result.status !== "unresolved") return;
+    expect(result.remainingCandidatePrs).toHaveLength(55);
+    expect(result.remainingCandidatePrs[0]).toBe(candidates[0]?.pr);
+    expect(result.remainingCandidatePrs[54]).toBe(candidates[54]?.pr);
   });
 
   test("reports unresolved when protected audit timeout budget expires before replay completes", async () => {
@@ -570,6 +777,11 @@ describe("runtime and self-hosted execution evidence validation", () => {
       substr: "historical Node evidence",
     },
     {
+      label: "process.version compat label",
+      evidence: makeRuntimeEvidence({ verifiedBy: "process.version" }),
+      substr: "compatibility version label",
+    },
+    {
       label: "process.versions.node compat label",
       evidence: makeRuntimeEvidence({ verifiedBy: "process.versions.node" }),
       substr: "compatibility version label",
@@ -577,6 +789,11 @@ describe("runtime and self-hosted execution evidence validation", () => {
     {
       label: "node-compat-label verification",
       evidence: makeRuntimeEvidence({ verifiedBy: "node-compat-label" }),
+      substr: "compatibility version label",
+    },
+    {
+      label: "unrecognized verifiedBy probe",
+      evidence: makeRuntimeEvidence({ verifiedBy: "custom-probe" }),
       substr: "compatibility version label",
     },
     {
@@ -666,6 +883,97 @@ describe("runtime and self-hosted execution evidence validation", () => {
     expect(errors.some((e: string) => e.includes(substr))).toBe(true);
   });
 
+  test("validateAuditRuntimeEvidence accepts explicit actual-runtime-identity verifiedBy", () => {
+    expect(
+      validateAuditRuntimeEvidence(
+        makeRuntimeEvidence({ verifiedBy: "actual-runtime-identity" }),
+        makeExpectedRuntime(),
+      ),
+    ).toEqual([]);
+  });
+
+  test("validateAuditRuntimeEvidence rejects realNodeHostVerified false even when host fields are optional", () => {
+    const expected = makeExpectedRuntime({
+      requireRealNodeToolHost: false,
+      nodeToolHostVersion: undefined,
+      nodeToolHostDigest: undefined,
+    });
+    const evidence = makeRuntimeEvidence({
+      nodeToolHostVersion: undefined,
+      nodeToolHostDigest: undefined,
+      realNodeHostVerified: false,
+    });
+    expect(validateAuditRuntimeEvidence(evidence, expected)).toEqual(["Node tool host failed real-Node verification"]);
+  });
+
+  test("validateAuditRuntimeEvidence rejects invalid nodeToolHostDigest even when host policy is optional", () => {
+    const expected = makeExpectedRuntime({
+      requireRealNodeToolHost: false,
+      nodeToolHostVersion: undefined,
+      nodeToolHostDigest: undefined,
+    });
+    const evidence = makeRuntimeEvidence({
+      nodeToolHostVersion: undefined,
+      nodeToolHostDigest: "not-a-digest",
+      realNodeHostVerified: true,
+    });
+    expect(validateAuditRuntimeEvidence(evidence, expected)).toContain("Node tool host digest is invalid");
+  });
+
+  test("validateAuditRuntimeEvidence requires nodeToolHostVersion when requireRealNodeToolHost is true without pin", () => {
+    const expected = makeExpectedRuntime({
+      requireRealNodeToolHost: true,
+      nodeToolHostVersion: undefined,
+      nodeToolHostDigest: undefined,
+    });
+    const evidence = makeRuntimeEvidence({
+      nodeToolHostVersion: "   ",
+      nodeToolHostDigest: sha("7"),
+      realNodeHostVerified: true,
+    });
+    expect(validateAuditRuntimeEvidence(evidence, expected)).toEqual(["Node tool host version is required"]);
+  });
+
+  test("validateAuditRuntimeEvidence requires valid nodeToolHostDigest when requireRealNodeToolHost is true without pin", () => {
+    const expected = makeExpectedRuntime({
+      requireRealNodeToolHost: true,
+      nodeToolHostVersion: undefined,
+      nodeToolHostDigest: undefined,
+    });
+    const evidence = makeRuntimeEvidence({
+      nodeToolHostVersion: "26.15.0",
+      nodeToolHostDigest: undefined,
+      realNodeHostVerified: true,
+    });
+    expect(validateAuditRuntimeEvidence(evidence, expected)).toEqual(["Node tool host digest is required"]);
+  });
+
+  test("validateAuditRuntimeEvidence accepts sha256-colon nodeToolHostDigest matching sha256-dash expected policy", () => {
+    const expected = makeExpectedRuntime({
+      requireRealNodeToolHost: true,
+      nodeToolHostDigest: `sha256-${"7".repeat(64)}`,
+    });
+    const evidence = makeRuntimeEvidence({
+      nodeToolHostDigest: `sha256:${"7".repeat(64)}`,
+      realNodeHostVerified: true,
+    });
+    expect(validateAuditRuntimeEvidence(evidence, expected)).toEqual([]);
+  });
+
+  test("validateAuditRuntimeEvidence rejects invalid expected nodeToolHostDigest even when evidence omits it", () => {
+    const expected = makeExpectedRuntime({
+      requireRealNodeToolHost: true,
+      nodeToolHostDigest: "bad-expected-digest",
+    });
+    const evidence = makeRuntimeEvidence({
+      nodeToolHostDigest: undefined,
+      realNodeHostVerified: true,
+    });
+    expect(validateAuditRuntimeEvidence(evidence, expected)).toContain(
+      "Node tool host digest mismatches expected policy",
+    );
+  });
+
   test("validateAuditRuntimeEvidence allows omitting Node tool host fields when not required", () => {
     const expected = makeExpectedRuntime({
       requireRealNodeToolHost: false,
@@ -691,7 +999,7 @@ describe("runtime and self-hosted execution evidence validation", () => {
       nodeToolHostDigest: undefined,
       realNodeHostVerified: undefined,
     });
-    expect(validateAuditRuntimeEvidence(evidence, expected)).toContain("Node tool host failed real-Node verification");
+    expect(validateAuditRuntimeEvidence(evidence, expected)).toEqual(["Node tool host failed real-Node verification"]);
   });
 
   test("validateAuditRuntimeEvidence requires real-Node verification when nodeToolHostDigest is reported", () => {
@@ -705,7 +1013,7 @@ describe("runtime and self-hosted execution evidence validation", () => {
       nodeToolHostDigest: sha("7"),
       realNodeHostVerified: undefined,
     });
-    expect(validateAuditRuntimeEvidence(evidence, expected)).toContain("Node tool host failed real-Node verification");
+    expect(validateAuditRuntimeEvidence(evidence, expected)).toEqual(["Node tool host failed real-Node verification"]);
   });
 
   test("validateAuditRuntimeEvidence requires real-Node verification when policy mandates it without host fields", () => {
@@ -1106,6 +1414,18 @@ describe("runtime and self-hosted execution evidence validation", () => {
     expect(errors.some((e: string) => e.includes("existing-native inventory mismatches"))).toBe(true);
   });
 
+  test("validateAuditExecutionEvidence accepts sha256-colon imageDigest matching sha256-dash expected profile", () => {
+    const colonDigest = `sha256:${"c".repeat(64)}`;
+    expect(
+      validateAuditExecutionEvidence(
+        makeExecutionEvidence("linux-arm64", { imageDigest: colonDigest }),
+        makeExpectedProfiles(),
+        makeExpectedTools(),
+        "linux-arm64",
+      ),
+    ).toEqual([]);
+  });
+
   test("validateAuditExecutionEvidence rejects existing-native inventory with non-UTC recordedAt", () => {
     const baseProfile = makeExpectedProfiles().find((p) => p.platform === "linux-x64");
     expect(baseProfile).toBeDefined();
@@ -1144,7 +1464,8 @@ describe("runtime and self-hosted execution evidence validation", () => {
       expectedTools: makeExpectedTools(),
     });
     expect(evaluation.trusted).toBe(true);
-    expect(evaluation.verifiedPassingPlatforms).toEqual(["darwin-arm64", "linux-x64", "linux-arm64"]);
+    expect(evaluation.verifiedPassingPlatforms).toEqual(["darwin-arm64", "linux-arm64", "linux-x64"]);
+    expect(evaluation.failedAttempts).toEqual([]);
     expect(evaluation.unavailableAttempts).toEqual([
       {
         runId: "99",
@@ -1186,13 +1507,9 @@ describe("runtime and self-hosted execution evidence validation", () => {
     expect(res.untrustedReasons).toContain("missing verified passing leg for required native platform linux-arm64");
   });
 
-  test("evaluateAuditLegs refuses a failing leg or a leg with mismatched runtime as a passing platform", () => {
+  test("evaluateAuditLegs refuses a failing leg as a passing platform and preserves it in failedAttempts", () => {
     const attempts = makePassingLegAttempts().map((a) =>
-      a.platform === "linux-x64"
-        ? { ...a, runtimeEvidence: makeRuntimeEvidence({ engine: "node" }) }
-        : a.platform === "darwin-arm64"
-          ? { ...a, status: "fail" as const }
-          : a,
+      a.platform === "darwin-arm64" ? { ...a, status: "fail" as const, reason: "gate G2 failed" } : a,
     );
     const res = evaluateAuditLegs({
       attempts,
@@ -1203,9 +1520,310 @@ describe("runtime and self-hosted execution evidence validation", () => {
     });
     expect(res.trusted).toBe(false);
     expect(res.unavailableAttempts).toEqual([]);
-    expect(res.verifiedPassingPlatforms).toEqual(["linux-arm64"]);
-    expect(res.untrustedReasons.some((r: string) => r.includes("cannot establish a deno pass"))).toBe(true);
+    expect(res.failedAttempts).toHaveLength(1);
+    expect(res.failedAttempts[0]).toMatchObject({
+      platform: "darwin-arm64",
+      status: "fail",
+      profileId: "darwin-arm64-native",
+      reason: "gate G2 failed",
+    });
+    expect(res.verifiedPassingPlatforms).toEqual(["linux-arm64", "linux-x64"]);
     expect(res.untrustedReasons).toContain("missing verified passing leg for required native platform darwin-arm64");
+  });
+
+  test("evaluateAuditLegs refuses a passing leg with old Node runtime evidence", () => {
+    const attempts = makePassingLegAttempts().map((a) =>
+      a.platform === "linux-x64" ? { ...a, runtimeEvidence: makeRuntimeEvidence({ engine: "node" }) } : a,
+    );
+    const res = evaluateAuditLegs({
+      attempts,
+      requiredPlatforms: REQUIRED_PLATFORMS,
+      expectedProfiles: makeExpectedProfiles(),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(res.trusted).toBe(false);
+    expect(res.unavailableAttempts).toEqual([]);
+    expect(res.failedAttempts).toEqual([]);
+    expect(res.verifiedPassingPlatforms).toEqual(["darwin-arm64", "linux-arm64"]);
+    expect(res.untrustedReasons.some((r: string) => r.includes("cannot establish a deno pass"))).toBe(true);
+  });
+
+  test("evaluateAuditLegs fails closed when requiredPlatforms is empty", () => {
+    const res = evaluateAuditLegs({
+      attempts: makePassingLegAttempts(),
+      requiredPlatforms: [],
+      expectedProfiles: makeExpectedProfiles(),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(res.trusted).toBe(false);
+    expect(res.untrustedReasons).toContain("requiredPlatforms must include at least one native platform");
+  });
+
+  test.each([
+    { label: "blank runId", patch: { runId: "   " } },
+    { label: "zero attempt", patch: { attempt: 0 } },
+    { label: "non-integer attempt", patch: { attempt: 1.5 } },
+    { label: "non-hex receiptSha", patch: { receiptSha: "not-a-sha" } },
+    { label: "invalid occurredAt", patch: { occurredAt: "not-a-timestamp" } },
+  ])("evaluateAuditLegs rejects a passing leg with $label", ({ patch }) => {
+    const attempts = makePassingLegAttempts().map((a) => (a.platform === "linux-x64" ? { ...a, ...patch } : a));
+    const res = evaluateAuditLegs({
+      attempts,
+      requiredPlatforms: REQUIRED_PLATFORMS,
+      expectedProfiles: makeExpectedProfiles(),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(res.trusted).toBe(false);
+    expect(res.verifiedPassingPlatforms).not.toContain("linux-x64");
+    expect(res.untrustedReasons.some((r: string) => r.includes("invalid runId, attempt number"))).toBe(true);
+  });
+
+  test("evaluateAuditLegs rejects a passing leg whose runId mismatches expectedRunId", () => {
+    const attempts = makePassingLegAttempts().map((a) => (a.platform === "linux-x64" ? { ...a, runId: "999" } : a));
+    const res = evaluateAuditLegs({
+      attempts,
+      requiredPlatforms: REQUIRED_PLATFORMS,
+      expectedProfiles: makeExpectedProfiles(),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedTools: makeExpectedTools(),
+      expectedRunId: "100",
+    });
+    expect(res.trusted).toBe(false);
+    expect(res.verifiedPassingPlatforms).not.toContain("linux-x64");
+    expect(res.untrustedReasons.some((r: string) => r.includes("runId 999 mismatches expected 100"))).toBe(true);
+  });
+
+  test("evaluateAuditLegs rejects passing legs spanning inconsistent audit runIds", () => {
+    const attempts = makePassingLegAttempts().map((a) => (a.platform === "linux-x64" ? { ...a, runId: "101" } : a));
+    const res = evaluateAuditLegs({
+      attempts,
+      requiredPlatforms: REQUIRED_PLATFORMS,
+      expectedProfiles: makeExpectedProfiles(),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(res.trusted).toBe(false);
+    expect(res.verifiedPassingPlatforms).toEqual([]);
+    expect(res.untrustedReasons).toContain("passing legs span inconsistent audit runIds");
+  });
+
+  test("evaluateAuditLegs lets a newer failed attempt override an earlier pass on the same leg", () => {
+    const passing = makePassingLegAttempts();
+    const x64Pass = passing.find((a) => a.platform === "linux-x64") as AuditLegAttempt;
+    const newerFail: AuditLegAttempt = {
+      ...x64Pass,
+      attempt: 2,
+      status: "fail",
+      occurredAt: "2026-12-16T10:30:00.000Z",
+      receiptSha: "6".repeat(40),
+    };
+    const res = evaluateAuditLegs({
+      attempts: [...passing, newerFail],
+      requiredPlatforms: REQUIRED_PLATFORMS,
+      expectedProfiles: makeExpectedProfiles(),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(res.trusted).toBe(false);
+    expect(res.verifiedPassingPlatforms).toEqual(["darwin-arm64", "linux-arm64"]);
+    expect(res.failedAttempts).toHaveLength(1);
+    expect(res.failedAttempts[0]?.attempt).toBe(2);
+    expect(res.failedAttempts[0]?.reason).toBe("existing self-hosted attempt fail");
+  });
+
+  test("evaluateAuditLegs lets a newer unavailable attempt override an earlier pass on the same leg", () => {
+    const passing = makePassingLegAttempts();
+    const x64Pass = passing.find((a) => a.platform === "linux-x64") as AuditLegAttempt;
+    const newerOffline: AuditLegAttempt = {
+      ...x64Pass,
+      attempt: 2,
+      status: "offline",
+      occurredAt: "2026-12-16T10:30:00.000Z",
+      receiptSha: "5".repeat(40),
+    };
+    const res = evaluateAuditLegs({
+      attempts: [...passing, newerOffline],
+      requiredPlatforms: REQUIRED_PLATFORMS,
+      expectedProfiles: makeExpectedProfiles(),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(res.trusted).toBe(false);
+    expect(res.verifiedPassingPlatforms).toEqual(["darwin-arm64", "linux-arm64"]);
+    expect(res.unavailableAttempts).toHaveLength(1);
+  });
+
+  test("evaluateAuditLegs preserves an earlier failed attempt in failedAttempts when a later retry passes", () => {
+    const passing = makePassingLegAttempts().map((a) =>
+      a.platform === "linux-x64" ? { ...a, attempt: 2, occurredAt: "2026-12-16T10:30:00.000Z" } : a,
+    );
+    const x64Pass = passing.find((a) => a.platform === "linux-x64") as AuditLegAttempt;
+    const earlierFail: AuditLegAttempt = {
+      ...x64Pass,
+      attempt: 1,
+      status: "fail",
+      occurredAt: "2026-12-16T10:00:00.000Z",
+      receiptSha: "4".repeat(40),
+      reason: "transient runner error",
+    };
+    const res = evaluateAuditLegs({
+      attempts: [...passing, earlierFail],
+      requiredPlatforms: REQUIRED_PLATFORMS,
+      expectedProfiles: makeExpectedProfiles(),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(res.trusted).toBe(true);
+    expect(res.verifiedPassingPlatforms).toEqual(["darwin-arm64", "linux-arm64", "linux-x64"]);
+    expect(res.failedAttempts).toHaveLength(1);
+    expect(res.failedAttempts[0]?.attempt).toBe(1);
+  });
+
+  test("evaluateAuditLegs prefers a higher attempt within the same runId even with an earlier occurredAt", () => {
+    const passing = makePassingLegAttempts();
+    const x64Pass = passing.find((a) => a.platform === "linux-x64") as AuditLegAttempt;
+    const higherAttemptSkewedFail: AuditLegAttempt = {
+      ...x64Pass,
+      attempt: 2,
+      status: "fail",
+      occurredAt: "2026-12-16T09:50:00.000Z",
+      receiptSha: "7".repeat(40),
+    };
+    const res = evaluateAuditLegs({
+      attempts: [...passing, higherAttemptSkewedFail],
+      requiredPlatforms: REQUIRED_PLATFORMS,
+      expectedProfiles: makeExpectedProfiles(),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(res.trusted).toBe(false);
+    expect(res.verifiedPassingPlatforms).toEqual(["darwin-arm64", "linux-arm64"]);
+  });
+
+  test("evaluateAuditLegs keeps a passing higher attempt when an older attempt arrives later with a skewed newer timestamp", () => {
+    const passing = makePassingLegAttempts().map((a) =>
+      a.platform === "linux-x64" ? { ...a, attempt: 2, occurredAt: "2026-12-16T10:00:00.000Z" } : a,
+    );
+    const x64Pass = passing.find((a) => a.platform === "linux-x64") as AuditLegAttempt;
+    const lowerAttemptSkewedFail: AuditLegAttempt = {
+      ...x64Pass,
+      attempt: 1,
+      status: "fail",
+      occurredAt: "2026-12-16T10:30:00.000Z",
+      receiptSha: "6".repeat(40),
+    };
+    const res = evaluateAuditLegs({
+      attempts: [...passing, lowerAttemptSkewedFail],
+      requiredPlatforms: REQUIRED_PLATFORMS,
+      expectedProfiles: makeExpectedProfiles(),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(res.trusted).toBe(true);
+    expect(res.verifiedPassingPlatforms).toEqual(["darwin-arm64", "linux-arm64", "linux-x64"]);
+  });
+
+  test("evaluateAuditLegs keeps a newer passing run when an older failing run arrives later in the list", () => {
+    const newerPassing = makePassingLegAttempts().map((a) => ({
+      ...a,
+      runId: "101",
+      occurredAt: "2026-12-16T10:30:00.000Z",
+    }));
+    const x64NewerPass = newerPassing.find((a) => a.platform === "linux-x64") as AuditLegAttempt;
+    const olderRunFail: AuditLegAttempt = {
+      ...x64NewerPass,
+      runId: "100",
+      attempt: 1,
+      status: "fail",
+      occurredAt: "2026-12-16T10:00:00.000Z",
+      receiptSha: "5".repeat(40),
+    };
+    const res = evaluateAuditLegs({
+      attempts: [...newerPassing, olderRunFail],
+      requiredPlatforms: REQUIRED_PLATFORMS,
+      expectedProfiles: makeExpectedProfiles(),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(res.trusted).toBe(true);
+    expect(res.verifiedPassingPlatforms).toEqual(["darwin-arm64", "linux-arm64", "linux-x64"]);
+    expect(res.failedAttempts).toHaveLength(1);
+  });
+
+  test("evaluateAuditLegs prefers a newer occurredAt across distinct runIds even when the older run has a higher attempt", () => {
+    const passing = makePassingLegAttempts().map((a) =>
+      a.platform === "linux-x64" ? { ...a, attempt: 2, occurredAt: "2026-12-16T10:00:00.000Z" } : a,
+    );
+    const x64Pass = passing.find((a) => a.platform === "linux-x64") as AuditLegAttempt;
+    const newerRunFail: AuditLegAttempt = {
+      ...x64Pass,
+      runId: "101",
+      attempt: 1,
+      status: "fail",
+      occurredAt: "2026-12-16T10:30:00.000Z",
+      receiptSha: "3".repeat(40),
+    };
+    const res = evaluateAuditLegs({
+      attempts: [newerRunFail, ...passing],
+      requiredPlatforms: REQUIRED_PLATFORMS,
+      expectedProfiles: makeExpectedProfiles(),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(res.trusted).toBe(false);
+    expect(res.verifiedPassingPlatforms).toEqual(["darwin-arm64", "linux-arm64"]);
+  });
+
+  test("evaluateAuditLegs fails closed on a timestamp tie between a passing and failing attempt", () => {
+    const passing = makePassingLegAttempts();
+    const x64Pass = passing.find((a) => a.platform === "linux-x64") as AuditLegAttempt;
+    const tiedFail: AuditLegAttempt = {
+      ...x64Pass,
+      runId: "100",
+      attempt: 1,
+      status: "fail",
+      occurredAt: x64Pass.occurredAt,
+      receiptSha: "2".repeat(40),
+    };
+    const passFirst = evaluateAuditLegs({
+      attempts: [...passing, tiedFail],
+      requiredPlatforms: REQUIRED_PLATFORMS,
+      expectedProfiles: makeExpectedProfiles(),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedTools: makeExpectedTools(),
+    });
+    const failFirst = evaluateAuditLegs({
+      attempts: [tiedFail, ...passing],
+      requiredPlatforms: REQUIRED_PLATFORMS,
+      expectedProfiles: makeExpectedProfiles(),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(passFirst.trusted).toBe(false);
+    expect(failFirst.trusted).toBe(false);
+  });
+
+  test("evaluateAuditLegs withholds a platform when one leg passes and another leg on that platform fails", () => {
+    const passing = makePassingLegAttempts();
+    const x64Pass = passing.find((a) => a.platform === "linux-x64") as AuditLegAttempt;
+    const secondLegFail: AuditLegAttempt = {
+      ...x64Pass,
+      leg: "mutation (linux-x64)",
+      status: "fail",
+      receiptSha: "1".repeat(40),
+    };
+    const res = evaluateAuditLegs({
+      attempts: [...passing, secondLegFail],
+      requiredPlatforms: REQUIRED_PLATFORMS,
+      expectedProfiles: makeExpectedProfiles(),
+      expectedRuntime: makeExpectedRuntime(),
+      expectedTools: makeExpectedTools(),
+    });
+    expect(res.trusted).toBe(false);
+    expect(res.verifiedPassingPlatforms).toEqual(["darwin-arm64", "linux-arm64"]);
   });
 
   test("evaluateAuditLegs rejects a passing leg whose execution evidence fails even when runtime evidence is valid", () => {

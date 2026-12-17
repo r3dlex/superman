@@ -341,13 +341,18 @@ function summary(config: SupermanConfig, since: string, found: Findings): string
 function formatSafetySummary(report: AuditSafetyEvaluationResult): { stdout: string; stderr: string; failed: boolean } {
   const rateText = report.selectionMissRate === null ? "n/a" : `${(report.selectionMissRate * 100).toFixed(1)}%`;
   const stdoutLines = [
-    `audit: safety state=${report.payload.state} windowPrs=${report.windowPrCount} selectionMissRate=${rateText} misses=${report.selectionMisses.length} stalePasses=${report.staleCachedPasses.length} flakes=${report.flakes.length} lookupMisses=${report.lookupMisses.length} unresolved=${report.unresolved.length} unavailableSelfHosted=${report.unavailableSelfHostedAttempts.length}`,
+    `audit: safety state=${report.payload.state} windowPrs=${report.windowPrCount} selectionMissRate=${rateText} misses=${report.selectionMisses.length} stalePasses=${report.staleCachedPasses.length} failedTargets=${report.failedTargets.length} flakes=${report.flakes.length} lookupMisses=${report.lookupMisses.length} unresolved=${report.unresolved.length} unavailableSelfHosted=${report.unavailableSelfHostedAttempts.length} failedSelfHosted=${report.failedSelfHostedAttempts.length}`,
   ];
   const stderrLines: string[] = [];
   for (const miss of report.selectionMisses) stderrLines.push(`audit: selection-miss ${miss.reason}`);
   for (const stale of report.staleCachedPasses) stderrLines.push(`audit: stale-cached-pass ${stale.reason}`);
+  for (const targetFail of report.failedTargets) stderrLines.push(`audit: failed-target ${targetFail.reason}`);
   for (const item of report.unresolved) stderrLines.push(`audit: unresolved ${item.reason}`);
-  const failed = !report.trusted || report.selectionMisses.length > 0 || report.staleCachedPasses.length > 0;
+  const failed =
+    !report.trusted ||
+    report.selectionMisses.length > 0 ||
+    report.staleCachedPasses.length > 0 ||
+    report.failedTargets.length > 0;
   return {
     stdout: `${stdoutLines.join("\n")}\n`,
     stderr: stderrLines.length > 0 ? `${stderrLines.join("\n")}\n` : "",

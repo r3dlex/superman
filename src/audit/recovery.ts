@@ -91,11 +91,8 @@ function validateSharedVerification(
   }
 
   const act = request.activation;
-  if (act.recoveryRoute === "hosted-fallback") {
-    reasons.push("hosted fallback is not a valid recovery route");
-  }
-  if (act.recoveryRoute === "new-vm") {
-    reasons.push("new VM infrastructure is not a valid recovery route");
+  if (act.recoveryRoute !== undefined && act.recoveryRoute !== "existing-self-hosted") {
+    reasons.push(`recovery route ${act.recoveryRoute} is not permitted; only existing-self-hosted is valid`);
   }
   if (act.activationScope !== expectedScope) {
     reasons.push(`activationScope ${act.activationScope} cannot clear ${expectedScope} quarantine`);

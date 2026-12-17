@@ -672,7 +672,8 @@ function stageTestArgv(options: StageQualityOptions, stageCache: StageGateCacheC
   const forceNoCache =
     options.stage === "nightly" ||
     stageCache.stageUncachedFullRequired ||
-    options.affectedModel?.execution.uncachedFullRequired === true;
+    options.affectedModel?.execution.uncachedFullRequired === true ||
+    (options.safetyLedger !== undefined && options.safetyLedger.state !== "on");
   return forceNoCache && baseTestArgv.includes("vitest") && !baseTestArgv.includes("--no-cache")
     ? [...baseTestArgv, "--no-cache"]
     : baseTestArgv;

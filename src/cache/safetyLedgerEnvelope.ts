@@ -6,6 +6,9 @@ import { canonicalJson } from "../canonicalJson.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import { isHexSha, isSha256Digest } from "./key.ts";
 import { parseEd25519PublicKey, type RemoteWriteProvenance, validateRemoteWriteProvenance } from "./remoteSigning.ts";
+import type { LatestTrustedAuditIdentity } from "./types.ts";
+
+export type { LatestTrustedAuditIdentity } from "./types.ts";
 
 export const SAFETY_LEDGER_ENVELOPE_SCHEMA = "superman.safety-ledger/1" as const;
 
@@ -23,17 +26,6 @@ export type SafetyLedgerProviderIncidence = {
   affectedPrCount: number;
   missPrCount: number;
   rate: number | null;
-};
-
-export type LatestTrustedAuditIdentity = {
-  workflow: string;
-  runId: string;
-  attempt: number;
-  runNumber: number;
-  commitSha: string;
-  completedAt: string;
-  conclusion: "success" | "failure";
-  source: "forge-verified" | "remote-unverified";
 };
 
 export type SafetyLedgerAuditBinding = {
@@ -354,6 +346,7 @@ function validateProvidersMap(raw: unknown): string | undefined {
 }
 
 export function validateSafetyLedgerPayload(raw: unknown, nowMs: number): string | undefined {
+  if (!Number.isFinite(nowMs)) return "invalid verification clock timestamp";
   const doc = asObject(raw);
   if (!doc) return "safety ledger payload must be an object";
   if (doc.version !== 1) return `unsupported safety ledger payload version: ${String(doc.version)}`;
@@ -401,6 +394,8 @@ function validateProvenanceMatchesPayload(
   if (
     provenance.repo !== payload.repo ||
     provenance.branch !== payload.baseBranch ||
+    provenance.runId !== payload.audit.runId ||
+    provenance.attempt !== payload.audit.attempt ||
     provenance.commitSha !== payload.audit.commitSha ||
     provenance.artifactDigest !== payload.audit.artifactDigest
   ) {
@@ -424,11 +419,21 @@ function validateProvenanceMatchesPayload(
   return undefined;
 }
 
+function validateVerificationClock(maxAgeHours: number, nowMs: number): string | undefined {
+  if (!Number.isFinite(maxAgeHours) || maxAgeHours <= 0 || maxAgeHours > MAX_LEDGER_AGE_HOURS) {
+    return `invalid safety ledger maxAgeHours: ${String(maxAgeHours)} (must be in (0, 48])`;
+  }
+  if (!Number.isFinite(nowMs)) return "invalid verification clock timestamp";
+  return undefined;
+}
+
 export function validateLatestTrustedAudit(
   latest: LatestTrustedAuditIdentity | undefined,
   maxAgeHours: number,
   nowMs: number,
 ): string | undefined {
+  const clockErr = validateVerificationClock(maxAgeHours, nowMs);
+  if (clockErr) return clockErr;
   if (!latest) return "missing forge-verified latest trusted audit identity";
   if (latest.source !== "forge-verified") {
     return "unverified remote latest pointer is insufficient; forge-verified latest trusted audit is required";
@@ -440,6 +445,9 @@ export function validateLatestTrustedAudit(
     return "latest trusted audit identity has invalid attempt or runNumber";
   }
   if (!isHexSha(latest.commitSha)) return "latest trusted audit identity has invalid commitSha";
+  if (latest.artifactDigest !== undefined && !isSha256Digest(latest.artifactDigest)) {
+    return "latest trusted audit identity has invalid artifactDigest";
+  }
   const completed = checkTimestampBound("latestTrustedAudit.completedAt", latest.completedAt, nowMs, maxAgeHours);
   if (!completed.ok) return completed.reason;
   if (latest.conclusion !== "success") return "latest forge-verified trusted audit did not succeed";
@@ -488,9 +496,12 @@ export function signSafetyLedgerEnvelope(params: {
     payload: params.payload,
     provenance: params.provenance,
   };
-  const signature = sign(null, Buffer.from(envelopeSigningPayload(unsigned), "utf8"), params.privateKey).toString(
-    "base64",
-  );
+  let signature: string;
+  try {
+    signature = sign(null, Buffer.from(envelopeSigningPayload(unsigned), "utf8"), params.privateKey).toString("base64");
+  } catch {
+    return { ok: false, reason: "safety ledger envelope signing failed" };
+  }
   const envelope: SignedSafetyLedgerEnvelope = { ...unsigned, signature };
   return { ok: true, envelope, serialized: canonicalJson(envelope) };
 }
@@ -538,8 +549,12 @@ function verifyEnvelopeSignature(
     payload,
     provenance,
   };
-  const valid = verify(null, Buffer.from(envelopeSigningPayload(unsigned), "utf8"), pub.key, sigBytes);
-  if (!valid) return { ok: false, reason: "safety ledger envelope signature verification failed" };
+  try {
+    const valid = verify(null, Buffer.from(envelopeSigningPayload(unsigned), "utf8"), pub.key, sigBytes);
+    if (!valid) return { ok: false, reason: "safety ledger envelope signature verification failed" };
+  } catch {
+    return { ok: false, reason: "safety ledger envelope signature verification failed" };
+  }
   return { ok: true, payload, provenance };
 }
 
@@ -566,7 +581,8 @@ function validateScopeAndFreshness(
     payload.audit.attempt !== latest.attempt ||
     payload.audit.runNumber !== latest.runNumber ||
     payload.audit.commitSha !== latest.commitSha ||
-    payload.audit.completedAt !== latest.completedAt
+    payload.audit.completedAt !== latest.completedAt ||
+    (latest.artifactDigest !== undefined && payload.audit.artifactDigest !== latest.artifactDigest)
   ) {
     return `safety ledger audit run ${payload.audit.runId}#${payload.audit.attempt} is obsolete relative to latest trusted audit ${latest.runId}#${latest.attempt}`;
   }
@@ -595,6 +611,9 @@ function validateScopeAndFreshness(
       return `safety ledger provider ${id} is not active (status: ${String(payload.providers[id])})`;
     }
   }
+  if (payload.state === "on" && payload.providerQuarantines.some((id) => id === "*" || id === "all")) {
+    return "safety ledger cannot enable optimization with wildcard provider quarantine";
+  }
   if (payload.unresolvedIncidents > 0 && payload.state === "on") {
     return "safety ledger cannot enable optimization while unresolved incidents exist";
   }
@@ -606,12 +625,8 @@ export function verifySafetyLedgerEnvelope(
   options: VerifySafetyLedgerEnvelopeOptions,
 ): SafetyLedgerSummary {
   const maxAgeHours = options.maxAgeHours ?? MAX_LEDGER_AGE_HOURS;
-  if (!Number.isFinite(maxAgeHours) || maxAgeHours <= 0 || maxAgeHours > MAX_LEDGER_AGE_HOURS) {
-    return untrustworthy(`invalid safety ledger maxAgeHours: ${String(maxAgeHours)} (must be in (0, 48])`);
-  }
-  if (!Number.isFinite(options.nowMs)) {
-    return untrustworthy("invalid verification clock timestamp");
-  }
+  const clockErr = validateVerificationClock(maxAgeHours, options.nowMs);
+  if (clockErr) return untrustworthy(clockErr);
   const obj = asObject(raw);
   if (!obj) return untrustworthy("safety ledger envelope must be a JSON object");
   const sigCheck = verifyEnvelopeSignature(obj, options.trustedPublicKey, maxAgeHours, options.nowMs);

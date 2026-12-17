@@ -1,8 +1,10 @@
+import { parseStrictUtcTimestamp } from "../affected/safetyLedger.ts";
 import type { SafetyLedgerSummary } from "../affected/types.ts";
-import { nonEmptyText } from "../json.ts";
-import { isHexSha, isSha256Digest } from "./key.ts";
+import { asObject, nonEmptyText } from "../json.ts";
+import { isHexSha, isSha256Digest, normalizeSha256Digest } from "./key.ts";
 import { loadSigningPrivateKeyFromEnv } from "./remoteSigning.ts";
 import {
+  buildSignedRemoteGetHeaders,
   canAttemptRemoteRead,
   cancelResponseBody,
   fetchWithTimeout,
@@ -10,7 +12,6 @@ import {
   type RemoteFetch,
   type RemoteReaderOptions,
   readBoundedBody,
-  resolveRemoteReadCredentials,
   resolveRemoteReaderRuntime,
   resolveRemoteRepoPrefix,
   resolveRemoteWriteCredentials,
@@ -21,8 +22,11 @@ import {
   type ApprovedRuntimeSpec,
   buildRemoteWriteProvenance,
   type ExpectedProducerRun,
+  normalizePlatformId,
   type OperatorSeparationEvidence,
   putSignedRemoteJson,
+  validateProducerReceiptHeader,
+  validateReceiptIdentities,
   validateTrustedWriterBoundary,
   type WriterRoleContext,
 } from "./remoteWriter.ts";
@@ -36,11 +40,12 @@ import {
   validateSafetyLedgerPayload,
   verifySafetyLedgerEnvelope,
 } from "./safetyLedgerEnvelope.ts";
-import { signAwsV4Request } from "./sigv4.ts";
 
 const SAFE_RUN_ID_PATTERN = /^[A-Za-z0-9._-]+$/u;
 const SAFETY_WRITER_ROLES = ["cache-writer", "safety-ledger-writer"] as const;
 const MAX_LEDGER_AGE_HOURS = 48;
+const MAX_FUTURE_SKEW_MS = 60_000;
+const MS_PER_HOUR = 3_600_000;
 
 export type PublishSignedSafetyLedgerParams = {
   config: RemoteCacheConfig;
@@ -49,6 +54,7 @@ export type PublishSignedSafetyLedgerParams = {
   payload: SafetyLedgerPayload;
   expectedRun: ExpectedProducerRun;
   actualArtifactDigest: string;
+  producerReceipt?: Record<string, unknown>;
   approvedProfiles: readonly ApprovedExecutionProfile[];
   approvedRuntimes: readonly ApprovedRuntimeSpec[];
   operatorSeparation: OperatorSeparationEvidence;
@@ -84,8 +90,11 @@ function untrustworthy(reason: string): SafetyLedgerSummary {
   return { state: "untrustworthy", selectionMissRate: null, cacheQuarantines: [], reason };
 }
 
-function normalizePlatformId(raw: string): string {
-  return raw.startsWith("darwin-") ? `macos-${raw.slice("darwin-".length)}` : raw;
+function validateWriterFreshTimestamp(field: string, raw: string, nowMs: number): string | undefined {
+  const ms = parseStrictUtcTimestamp(raw) as number;
+  if (ms > nowMs + MAX_FUTURE_SKEW_MS) return `safety ledger ${field} is future-dated`;
+  if (nowMs - ms > MAX_LEDGER_AGE_HOURS * MS_PER_HOUR) return `safety ledger ${field} expired`;
+  return undefined;
 }
 
 export function buildRemoteSafetyLedgerLocation(params: {
@@ -119,8 +128,14 @@ function validateSafetyLedgerWriterProvenance(
   ) {
     return "operator credential-separation, protected storage, and persistent-host limit evidence is required";
   }
-  const payloadErr = validateSafetyLedgerPayload(payload, nowMs);
+  const payloadErr =
+    validateSafetyLedgerPayload(payload, nowMs) ??
+    validateWriterFreshTimestamp("updatedAt", payload.updatedAt, nowMs) ??
+    validateWriterFreshTimestamp("audit.completedAt", payload.audit.completedAt, nowMs);
   if (payloadErr) return payloadErr;
+  if (payload.unresolvedIncidents > 0 && payload.state === "on") {
+    return "safety ledger cannot enable optimization while unresolved incidents exist";
+  }
   if (!nonEmptyText(expectedRun.repo) || !nonEmptyText(expectedRun.baseBranch) || !nonEmptyText(expectedRun.runId)) {
     return "expected audit run identity is incomplete";
   }
@@ -157,20 +172,31 @@ function validateSafetyLedgerWriterProvenance(
   );
   if (!matchedRuntime) return "safety ledger runtime identity is not in the approved deno runtime set";
   const expectedPlatform = normalizePlatformId(payload.executionBinding.platform);
-  const matchedProfile = approvedProfiles.find((profile) => {
-    if (
-      profile.profileId !== payload.executionBinding.profileId ||
-      profile.profilePolicyHash !== payload.executionBinding.profilePolicyHash ||
-      normalizePlatformId(profile.platform) !== expectedPlatform ||
-      profile.environmentKind !== payload.executionBinding.environmentKind
-    ) {
-      return false;
-    }
-    return profile.environmentKind === "existing-image"
-      ? isSha256Digest(profile.imageDigest) && profile.imageDigest === payload.executionBinding.imageDigest
-      : true;
-  });
+  const matchedProfile = approvedProfiles.find(
+    (profile) =>
+      profile.profileId === payload.executionBinding.profileId &&
+      profile.profilePolicyHash === payload.executionBinding.profilePolicyHash &&
+      normalizePlatformId(profile.platform) === expectedPlatform &&
+      profile.environmentKind === payload.executionBinding.environmentKind &&
+      normalizeSha256Digest(payload.executionBinding.imageDigest) === normalizeSha256Digest(profile.imageDigest),
+  );
   if (!matchedProfile) return "safety ledger execution profile is not in the approved self-hosted profile set";
+  if (params.producerReceipt !== undefined) {
+    const receiptHeaderErr = validateProducerReceiptHeader(params.producerReceipt, expectedRun, payload.state !== "on");
+    if (receiptHeaderErr) return receiptHeaderErr;
+    const receiptExec = asObject(params.producerReceipt.executionIdentity);
+    if (!receiptExec) return "producer receipt missing executionIdentity";
+    return validateReceiptIdentities(
+      {
+        producerReceipt: params.producerReceipt,
+        expectedRun,
+        producerExecutionIdentity: payload.executionBinding,
+        producerRuntimeIdentity: payload.runtimeIdentity,
+      },
+      receiptExec,
+      matchedProfile,
+    );
+  }
   return undefined;
 }
 
@@ -186,6 +212,9 @@ export async function publishSignedSafetyLedger(
   if (roleErr) return { ok: false, kind: "role-refused", reason: roleErr };
 
   const now = (params.now ?? (() => new Date()))();
+  if (!Number.isFinite(now.getTime())) {
+    return { ok: false, kind: "transport-error", reason: "safety ledger writer timestamp is invalid" };
+  }
   const provErr = validateSafetyLedgerWriterProvenance(params, now.getTime());
   if (provErr) return { ok: false, kind: "provenance-refused", reason: provErr };
 
@@ -195,10 +224,6 @@ export async function publishSignedSafetyLedger(
   }
   const signingKey = loadSigningPrivateKeyFromEnv(params.env);
   if (!signingKey.ok) return { ok: false, kind: "credential-missing", reason: signingKey.reason };
-
-  if (!Number.isFinite(now.getTime())) {
-    return { ok: false, kind: "transport-error", reason: "safety ledger writer timestamp is invalid" };
-  }
   const provenance = buildRemoteWriteProvenance(params.expectedRun, {
     profileId: params.payload.executionBinding.profileId,
     profilePolicyHash: params.payload.executionBinding.profilePolicyHash,
@@ -265,10 +290,10 @@ export function createRemoteSafetyLedgerReader(
   return async (query) => {
     const nowDate = (options.now ?? (() => new Date()))();
     const nowMs = nowDate.getTime();
-    const maxAgeHours = query.maxAgeHours ?? MAX_LEDGER_AGE_HOURS;
-    if (!Number.isFinite(maxAgeHours) || maxAgeHours <= 0 || maxAgeHours > MAX_LEDGER_AGE_HOURS) {
-      return untrustworthy(`invalid safety ledger maxAgeHours: ${String(maxAgeHours)} (must be in (0, 48])`);
+    if (!Number.isFinite(nowMs)) {
+      return untrustworthy("invalid reader clock timestamp");
     }
+    const maxAgeHours = query.maxAgeHours ?? MAX_LEDGER_AGE_HOURS;
     const latestErr = validateLatestTrustedAudit(query.latestTrustedAudit, maxAgeHours, nowMs);
     if (latestErr) return untrustworthy(latestErr);
     const latest = query.latestTrustedAudit as LatestTrustedAuditIdentity;
@@ -290,19 +315,15 @@ export function createRemoteSafetyLedgerReader(
     });
     if (!location.ok) return untrustworthy(location.reason);
 
-    const readCreds = resolveRemoteReadCredentials(env);
-    const headers = readCreds
-      ? signAwsV4Request({
-          method: "GET",
-          url: location.url,
-          region,
-          service: "s3",
-          accessKeyId: readCreds.accessKeyId,
-          secretAccessKey: readCreds.secretAccessKey,
-          sessionToken: readCreds.sessionToken,
-          now: nowDate,
-        }).headers
-      : {};
+    const signed = buildSignedRemoteGetHeaders({
+      url: location.url,
+      region,
+      env,
+      now: nowDate,
+      label: "remote safety ledger GET",
+    });
+    if (!signed.ok) return untrustworthy(signed.reason);
+    const { headers } = signed;
 
     const fetched = await fetchWithTimeout(fetchFn, location.url, { method: "GET", headers }, timeoutMs);
     if (!fetched.ok) return untrustworthy(fetched.reason);

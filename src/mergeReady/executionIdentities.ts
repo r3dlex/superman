@@ -7,6 +7,7 @@ import { type ReviewedSelfHostedProfile, validateSelfHostedRouting } from "../ga
 import type { TicketKind } from "../gates/pathPolicy.ts";
 import { assertToolAssetAllowed, validateToolAssets } from "../gates/toolAssets.ts";
 import { asObject, nonEmptyText } from "../json.ts";
+import { isHostedRunnerName, sameLabelSet } from "../runnerRouting.ts";
 import type { ProtectedPolicyBundle } from "./policyLoader.ts";
 import { evaluateQualityAccounting } from "./qualityAccounting.ts";
 import {
@@ -45,19 +46,6 @@ export type ExecutionIdentityResult = {
   reasons: string[];
   legPlatforms: Map<string, NativePlatformId>;
 };
-
-const HOSTED_RUNNER_PREFIXES = ["github actions", "hosted agent"] as const;
-
-function isHostedRunnerName(name: string): boolean {
-  const lower = name.toLowerCase();
-  return HOSTED_RUNNER_PREFIXES.some((prefix) => lower.startsWith(prefix));
-}
-
-function sameLabelSet(left: readonly string[], right: readonly string[]): boolean {
-  const leftSet = new Set(left);
-  const rightSet = new Set(right);
-  return leftSet.size === rightSet.size && [...leftSet].every((label) => rightSet.has(label));
-}
 
 function isReadOnlyAccess(raw: unknown): boolean {
   const access = asObject(raw);
