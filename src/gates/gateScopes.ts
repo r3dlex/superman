@@ -7,11 +7,12 @@
  */
 import { compareText } from "../affected/forceFull.ts";
 import { expandChangedPaths } from "../affected/providers.ts";
-import type { AffectedReceiptBlock } from "../affected/types.ts";
+import type { AffectedReceiptBlock, ForceFullTrigger } from "../affected/types.ts";
 import { type TypecheckCommands, typecheckArgvs } from "../config.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject } from "../json.ts";
 import type { ReceiptResult, ReceiptResultInput } from "../receipt.ts";
+import { targetsGovernedRoot } from "../vault.ts";
 
 export type GateScope = {
   mode: "affected" | "full";
@@ -56,7 +57,7 @@ export type GateScopePlan = {
   G9: FullScope;
   G10: FullScope;
   G11: FullScope;
-  G12: FullScope;
+  G12: GateScope;
   G13: FullScope;
 };
 
@@ -193,6 +194,31 @@ function knowledgeInputs(model: AffectedReceiptBlock): string[] {
     .sort(compareText);
 }
 
+export function wikiForceFullTrigger(model: AffectedReceiptBlock | undefined): ForceFullTrigger | undefined {
+  return model?.forceFull?.triggers.find(
+    (trigger) => !(trigger.group === "unclaimed" && trigger.file !== undefined && targetsGovernedRoot(trigger.file)),
+  );
+}
+
+function g12Scope(model: AffectedReceiptBlock): GateScope {
+  const trigger = wikiForceFullTrigger(model);
+  const files = knowledgeInputs(model);
+  if (trigger) {
+    return {
+      mode: "full",
+      cache: "never",
+      reason: `change model forced full selection: ${trigger.reason}`,
+      files,
+    };
+  }
+  return {
+    mode: "affected",
+    cache: "never",
+    reason: "wiki impact closure validates changed knowledge files, inbound dependents, index, log, and budgets fresh",
+    files,
+  };
+}
+
 /** Derives every planned gate's governing scope from the change model before any gate runs. */
 export function planGateScopes(model: AffectedReceiptBlock, inputs: GateScopeInputs): GateScopePlan {
   const wholeCheck = (gate: keyof GateScopePlan | "critical-acceptance", reason: string): FullScope => ({
@@ -238,13 +264,7 @@ export function planGateScopes(model: AffectedReceiptBlock, inputs: GateScopeInp
       "Biome's rule and import-cycle graph is not proven complete for a narrower set; the whole repository is checked",
     ),
     G11: wholeCheck("G11", "fresh repository security and forge evidence"),
-    G12: {
-      ...wholeCheck(
-        "G12",
-        "wiki impact closure is ticket 28's; unknown impact runs the full check and never reuses a pass",
-      ),
-      files: knowledgeInputs(model),
-    },
+    G12: g12Scope(model),
     G13: { mode: "full", cache: "never", reason: "prose-comment gate runs fresh over every tracked in-scope file" },
   };
 }

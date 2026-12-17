@@ -165,9 +165,10 @@ describe("per-gate scope plan (ticket 13)", () => {
       },
       G11: { mode: "full", cache: "never", reason: "fresh repository security and forge evidence" },
       G12: {
-        mode: "full",
+        mode: "affected",
         cache: "never",
-        reason: "wiki impact closure is ticket 28's; unknown impact runs the full check and never reuses a pass",
+        reason:
+          "wiki impact closure validates changed knowledge files, inbound dependents, index, log, and budgets fresh",
         files: [],
       },
       G13: { mode: "full", cache: "never", reason: "prose-comment gate runs fresh over every tracked in-scope file" },
@@ -214,7 +215,7 @@ describe("per-gate scope plan (ticket 13)", () => {
     expect(scopes.G12).toEqual({
       mode: "full",
       cache: "never",
-      reason: "wiki impact closure is ticket 28's; unknown impact runs the full check and never reuses a pass",
+      reason: "change model forced full selection: protected policy path changed: .superman/vault/raw/source.pdf",
       files: [
         ".superman/vault/candidates/idea.md",
         ".superman/vault/raw/source.pdf",

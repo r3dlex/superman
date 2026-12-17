@@ -106,13 +106,14 @@ type ReceiptOptionalFields = {
   coverage?: Record<string, unknown>;
   quality?: Record<string, unknown>;
   broadAudit?: Record<string, unknown>;
+  wiki?: Record<string, unknown>;
   affected?: AffectedReceiptBlock;
   annotations?: string[];
 };
 
 export type Receipt = ReceiptOptionalFields & {
   schema: "superman.receipt/1";
-  kind: "gate.pre-commit" | "gate.pre-pr" | "gate.ci" | "gate.nightly" | "doctor" | "merge-ready";
+  kind: "gate.pre-commit" | "gate.pre-pr" | "gate.ci" | "gate.nightly" | "doctor" | "merge-ready" | "wiki.check";
   results: ReceiptResult[];
   verdict: "pass" | "fail" | "deferred" | "partial-feedback";
   startedAt: string;
@@ -245,6 +246,7 @@ const OPTIONAL_RECEIPT_KEYS = [
   "coverage",
   "quality",
   "broadAudit",
+  "wiki",
   "affected",
   "annotations",
 ] as const;
