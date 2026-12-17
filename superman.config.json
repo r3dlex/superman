@@ -140,6 +140,7 @@
           "/dependencies/@stryker-mutator~1core",
           "/dependencies/@stryker-mutator~1vitest-runner",
           "/dependencies/lefthook",
+          "/dependencies/vite",
           "/dependencies/@types~1node",
           "/devDependencies/archgate",
           "/devDependencies/tsrs",
@@ -153,6 +154,7 @@
           "/devDependencies/@stryker-mutator~1core",
           "/devDependencies/@stryker-mutator~1vitest-runner",
           "/devDependencies/lefthook",
+          "/devDependencies/vite",
           "/devDependencies/@types~1node",
           "/optionalDependencies/archgate",
           "/optionalDependencies/tsrs",
@@ -166,6 +168,7 @@
           "/optionalDependencies/@stryker-mutator~1core",
           "/optionalDependencies/@stryker-mutator~1vitest-runner",
           "/optionalDependencies/lefthook",
+          "/optionalDependencies/vite",
           "/optionalDependencies/@types~1node",
           "/peerDependencies/archgate",
           "/peerDependencies/tsrs",
@@ -179,6 +182,7 @@
           "/peerDependencies/@stryker-mutator~1core",
           "/peerDependencies/@stryker-mutator~1vitest-runner",
           "/peerDependencies/lefthook",
+          "/peerDependencies/vite",
           "/peerDependencies/@types~1node"
         ]
       }
