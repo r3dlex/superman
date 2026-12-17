@@ -2,13 +2,20 @@
 // prints one line; a missing Trivy is a diagnostic that keeps exit 0 but says
 // the full local pre-PR/CI is blocked. The doctor never installs, repairs,
 // widens a grant or falls back to Node, and it never prints a credential.
-import { statSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { parseElixirVersion, supportsXrefJson } from "./affected/elixir.ts";
 import { inspectRemoteCacheDoctor } from "./cache/remoteDoctor.ts";
 import { inspectCodegraphDoctor } from "./codegraphProbe.ts";
 import { loadConfigOrFail } from "./config.ts";
 import { type ExecHost, exec } from "./exec.ts";
+import { isEngineDeclaration, type MutationEngineConfigEntry } from "./gates/mutationEngine.ts";
+import {
+  readStrykerInstalledVersion,
+  readStrykerPackagePin,
+  STRYKER_ENGINE_NAME,
+  verifyStrykerRunnerPin,
+} from "./gates/strykerEngine.ts";
 import { appKeyProblem, createIdentity, defaultHttp, type Http, IdentityError } from "./identity.ts";
 import { asObject } from "./json.ts";
 import { formatLockError, type Lock, loadLock } from "./lock.ts";
@@ -212,6 +219,86 @@ async function checkPins(
   return { failures, versions };
 }
 
+async function checkSingleMutationEnginePin(params: {
+  tool: string;
+  lock: Lock | undefined;
+  cwd: string;
+  env: Record<string, string | undefined>;
+  host: ExecHost;
+}): Promise<{ ok: true; version: string } | { ok: false; failure: PinFailure }> {
+  const { tool, lock, cwd, env, host } = params;
+  if (tool === STRYKER_ENGINE_NAME) {
+    const pkgPin = readStrykerPackagePin(cwd);
+    const expected = pkgPin ?? lock?.tools.stryker;
+    const pinSource = pkgPin !== undefined ? "package.json" : "superman.lock.json";
+    if (!expected) return { ok: false, failure: { line: "stryker pin is missing from package.json", tool: false } };
+    const installed = await readStrykerInstalledVersion({ cwd, env, host });
+    if (!installed.ok) {
+      return { ok: false, failure: { line: installed.reason, tool: installed.kind !== "policy-refusal" } };
+    }
+    if (installed.version !== expected) {
+      return {
+        ok: false,
+        failure: {
+          line: `stryker ${installed.version} does not match the ${pinSource} pin ${expected}`,
+          tool: false,
+        },
+      };
+    }
+    const runnerCheck = verifyStrykerRunnerPin(cwd);
+    if (!runnerCheck.ok) {
+      return {
+        ok: false,
+        failure: { line: runnerCheck.reason, tool: runnerCheck.kind !== "policy-refusal" },
+      };
+    }
+    return { ok: true, version: installed.version };
+  }
+  const expected = lock?.tools[tool];
+  if (!expected) return { ok: false, failure: { line: `${tool} pin is missing from superman.lock.json`, tool: false } };
+  const argv = tool === "cargo-mutants" ? ["cargo", "mutants", "--version"] : [tool, "--version"];
+  const probed = await exec(argv, { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
+  if (probed.error?.code === "ENOENT") {
+    return { ok: false, failure: { line: `${tool} is not installed`, tool: true } };
+  }
+  if (probed.status !== 0) {
+    return { ok: false, failure: { line: `${tool} --version failed`, tool: true } };
+  }
+  const actual = firstVersion(probed.stdout);
+  if (!actual) return { ok: false, failure: { line: `${tool} version is missing`, tool: false } };
+  if (actual !== expected) {
+    return { ok: false, failure: { line: `${tool} ${actual} does not match the lock pin ${expected}`, tool: false } };
+  }
+  return { ok: true, version: actual };
+}
+
+async function checkMutationEnginePins(params: {
+  mutation: { enabled: boolean; tool?: string; engines?: MutationEngineConfigEntry[] } | undefined;
+  lock: Lock | undefined;
+  cwd: string;
+  env: Record<string, string | undefined>;
+  host: ExecHost;
+}): Promise<{ checked: number; failures: PinFailure[]; versions: Record<string, string> }> {
+  const failures: PinFailure[] = [];
+  const versions: Record<string, string> = {};
+  const { mutation, lock, cwd, env, host } = params;
+  if (!mutation?.enabled) return { checked: 0, failures, versions };
+  const toolsToCheck: string[] = [];
+  if (mutation.engines !== undefined) {
+    for (const entry of mutation.engines) {
+      if (isEngineDeclaration(entry)) toolsToCheck.push(entry.tool);
+    }
+  } else if (existsSync(join(cwd, "package.json")) || lock?.tools.stryker !== undefined) {
+    toolsToCheck.push(STRYKER_ENGINE_NAME);
+  }
+  for (const tool of toolsToCheck) {
+    const res = await checkSingleMutationEnginePin({ tool, lock, cwd, env, host });
+    if (res.ok) versions[tool] = res.version;
+    else failures.push(res.failure);
+  }
+  return { checked: toolsToCheck.length, failures, versions };
+}
+
 function checkAssetPins(lock: Lock, assetVersions: Record<string, string>): { checked: number; failures: string[] } {
   const failures: string[] = [];
   let checked = 0;
@@ -368,6 +455,11 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
   for (const failure of pins.failures) fail("pins", failure.line, failure.tool);
   if (lock && !pins.failures.length && Object.keys(pins.versions).length) pass("pins");
   for (const [name, version] of Object.entries(pins.versions)) tools[name] = version;
+
+  const enginePins = await checkMutationEnginePins({ mutation: typed.gates.mutation, lock, cwd, env, host });
+  for (const failure of enginePins.failures) fail("mutation-engines", failure.line, failure.tool);
+  if (enginePins.checked > 0 && !enginePins.failures.length) pass("mutation-engines");
+  for (const [name, version] of Object.entries(enginePins.versions)) tools[name] = version;
 
   const trivyBin = env.TRIVY_BIN || "trivy";
   const trivy = await exec([trivyBin, "--version"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);

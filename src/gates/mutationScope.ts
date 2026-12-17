@@ -479,6 +479,7 @@ export type StrykerArgOptions = {
   currentStrykerPin?: string;
   allowRangeSelectors?: boolean;
   incremental?: boolean;
+  declaredOptions?: readonly string[];
 };
 
 function isValidSelector(selector: string, allowRangeSelectors: boolean): boolean {
@@ -506,6 +507,7 @@ export function buildStrykerArgs(options: StrykerArgOptions): string[] {
     "stryker",
     "run",
     "stryker.config.json",
+    ...(options.declaredOptions ?? []),
     "--inPlace",
     "--force",
     ...(options.dryRunOnly ? ["--dryRunOnly"] : []),

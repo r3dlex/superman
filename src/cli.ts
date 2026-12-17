@@ -6,7 +6,7 @@ import { init } from "./commands/init.ts";
 import { runCommentsRecord } from "./comments.ts";
 import { runDoctor } from "./doctor.ts";
 import type { ExecHost } from "./exec.ts";
-import { type GateStage, runStageGate } from "./gates/gateRunner.ts";
+import { type GateRunnerOptions, type GateStage, runStageGate } from "./gates/gateRunner.ts";
 import { preCommit } from "./gates/preCommit.ts";
 import { type Harness, parseHarness } from "./harness.ts";
 import { hookPreCommit } from "./hooks/preCommit.ts";
@@ -154,17 +154,18 @@ async function dispatchSkills(args: readonly string[], options: RunOptions): Pro
   return { code: 2, stdout: "", stderr: USAGE };
 }
 
-type StageFlags = {
-  base?: string;
-  gate?: string;
-  receipt?: string;
-  mutationLane?: "fast" | "slow";
-  incremental?: boolean;
-  affected?: boolean;
-  broadAudit?: boolean;
-  releaseRevision?: string;
-  error?: string;
-};
+type StageFlags = Pick<
+  GateRunnerOptions,
+  | "base"
+  | "gate"
+  | "receipt"
+  | "mutationLane"
+  | "mutationEngine"
+  | "incremental"
+  | "affected"
+  | "broadAudit"
+  | "releaseRevision"
+> & { error?: string };
 
 const SHA_PATTERN = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 
@@ -189,6 +190,10 @@ function applyValueFlag(stage: GateStage, parsed: StageFlags, flag: string, valu
     (value === "fast" || value === "slow")
   ) {
     parsed.mutationLane = value;
+    return true;
+  }
+  if (flag === "--mutation-engine" && stage !== "nightly" && parsed.mutationEngine === undefined) {
+    parsed.mutationEngine = value;
     return true;
   }
   if (
@@ -258,6 +263,7 @@ function dispatchGate(args: readonly string[], options: RunOptions): Promise<Run
         gate: parsed.gate,
         receipt: parsed.receipt,
         mutationLane: parsed.mutationLane,
+        mutationEngine: parsed.mutationEngine,
         incremental: parsed.incremental,
         affected: parsed.affected,
         broadAudit: parsed.broadAudit,

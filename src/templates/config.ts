@@ -1,3 +1,4 @@
+import type { MutationEngineConfigEntry } from "../gates/mutationEngine.ts";
 import { schemaUrl } from "../schema.ts";
 import type { RequiredCheck } from "./ci.ts";
 import { commentGateConfig } from "./comments.ts";
@@ -14,6 +15,7 @@ export type ConfigOptions = {
   repoKind?: RepoKind;
   whyAdrs?: string;
   glossary?: string;
+  mutationEngines?: readonly MutationEngineConfigEntry[];
 };
 
 const TS_GATES = {
@@ -161,6 +163,9 @@ export function configTemplate(options: ConfigOptions): string {
           test: [],
           knip: { enabled: false },
           jscpd: { enabled: true, minTokens: 50 },
+          ...(options.mutationEngines?.length
+            ? { mutation: { enabled: true, engines: [...options.mutationEngines] } }
+            : {}),
           archgate: { strict: true },
           comments: commentGateConfig(),
         }

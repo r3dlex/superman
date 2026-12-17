@@ -48,6 +48,7 @@ export type GateRunnerOptions = {
   gate?: string;
   receipt?: string;
   mutationLane?: "fast" | "slow";
+  mutationEngine?: string;
   incremental?: boolean;
   affected?: boolean;
   broadAudit?: boolean;
@@ -331,6 +332,7 @@ async function evaluateQualityDriver(ctx: {
     branch: identity.branch,
     gate: options.gate,
     mutationLane: options.mutationLane,
+    mutationEngine: options.mutationEngine,
     incremental: options.incremental,
     broadAudit: options.broadAudit,
     releaseRevision: options.releaseRevision,

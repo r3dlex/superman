@@ -2340,7 +2340,15 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     expect(approverReceipt.baseSha).toBe(HEAD_SHA);
     expect(approverReceipt.broadAudit.clock.invalidOwnershipFindings).toEqual([]);
     expect(approverReceipt.broadAudit.clock.blocked).toBe(false);
-    expect(approverReceipt.results[0]).toEqual({ gate: "G6", status: "n/a", reason: "daily-skip" });
+    expect(approverReceipt.results[0]).toEqual({
+      engine: "stryker",
+      gate: "G6",
+      leg: "linux-x64",
+      reason: "daily-skip",
+      selectionRule: "whole-scope",
+      status: "n/a",
+      version: "10.1.1",
+    });
 
     const unarmedRes = await runStageGate({
       cwd: nightlyApproverRepo.cwd,

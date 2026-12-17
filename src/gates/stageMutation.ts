@@ -56,6 +56,15 @@ import {
   validateReviewedDispositions,
   validateStrykerReport,
 } from "./mutation.ts";
+import {
+  type MutationEngineAdapter,
+  type MutationEngineConfigEntry,
+  type MutationEngineLane,
+  type MutationLanguage,
+  normalizePlatformLeg,
+  validateEngineDispositions,
+} from "./mutationEngine.ts";
+import { detectRepositoryLanguages, executeMutationEngineSeam } from "./mutationEngineRunner.ts";
 import { buildStrykerArgs, parseAddedLinesFromUnifiedDiff, validateStrykerConfig } from "./mutationScope.ts";
 import {
   addedLineRanges,
@@ -69,10 +78,21 @@ import { evaluateGateStatus, type GateStatusDeclaration } from "./qualityPolicy.
 import {
   computeSourceDigest,
   evaluateBroadFloor,
+  lookupEngineQualityProfile,
   type QualityProfileRecord,
   readQualityRecord,
   sha256Hex,
 } from "./qualityRecord.ts";
+import {
+  readStrykerInstalledPackageVersion,
+  readStrykerPackagePin,
+  STRYKER_CHANGED_LINE_RULE,
+  STRYKER_CORE_PACKAGE,
+  STRYKER_DEFAULT_VERSION,
+  STRYKER_ENGINE_NAME,
+  STRYKER_WHOLE_SCOPE_RULE,
+  verifyStrykerRunnerPin,
+} from "./strykerEngine.ts";
 
 export type StageMutationContext = {
   root: string;
@@ -121,6 +141,14 @@ export type StageMutationContext = {
    * changed files stay `changedFiles`, the diff of the evaluated revision (B4: H's model never narrows M).
    */
   affectedForceFull?: AffectedReceiptBlock["forceFull"];
+  mutationEngines?: readonly MutationEngineConfigEntry[];
+  mutationEngine?: string;
+  mutationAdapters?: readonly MutationEngineAdapter[];
+  detectedLanguages?: readonly MutationLanguage[];
+  affectedProviders?: readonly string[];
+  lockTools?: Readonly<Record<string, string>>;
+  declaredStrykerOptions?: readonly string[];
+  corpusLane?: boolean;
 };
 
 export type StageMutationOutcome = {
@@ -381,8 +409,15 @@ function parseRatchetObject(raw: string, parsed: unknown): ParsedRatchetState {
   if ("profiles" in obj || "version" in obj) {
     const validated = readQualityRecord(raw);
     if (!validated.ok) return { status: "invalid", reason: validated.errors.join("; ") };
-    const product = (validated.record as { profiles: { product?: QualityProfileRecord } }).profiles.product;
-    if (!product) return { status: "empty-profiles" };
+    const profiles = (validated.record as { profiles: Record<string, QualityProfileRecord | undefined> }).profiles;
+    if (profiles.product && profiles.product.engine !== STRYKER_ENGINE_NAME) {
+      return { status: "invalid", reason: 'unscoped "product" profile must use engine "stryker"' };
+    }
+    const looked = lookupEngineQualityProfile(validated.record, "product", STRYKER_ENGINE_NAME);
+    if (looked.status !== "present") {
+      return Object.keys(profiles).length === 0 ? { status: "empty-profiles" } : { status: "missing" };
+    }
+    const product = looked.profile;
     return {
       status: "ok",
       hasJscpdPct: product.jscpdPct !== undefined,
@@ -474,10 +509,13 @@ export async function inspectQualityRatchet(
       params.toolVersion,
     );
   }
-  if (baseState.status !== "missing" && candState.status === "missing") {
+  if (baseBlob !== undefined && candBlob === undefined) {
     return failRatchetPolicy(gate, "superman.ratchet.json cannot be deleted once recorded", params.toolVersion);
   }
-  if (baseState.status !== "empty-profiles" && candState.status === "empty-profiles") {
+  if (
+    (baseState.status === "ok" && candState.status === "missing") ||
+    (baseState.status !== "empty-profiles" && candState.status === "empty-profiles")
+  ) {
     return failRatchetPolicy(
       gate,
       baseState.status === "ok"
@@ -682,7 +720,7 @@ function readBroadAuditState(
 function checkDeclaredNa(ctx: StageMutationContext, reason: string): ReceiptResultInput {
   const verdict = evaluateGateStatus({ gate: "G6", status: "n/a", reason }, ctx.gateDeclarations, {
     stage: ctx.stage,
-    leg: ctx.leg,
+    leg: normalizePlatformLeg(ctx.leg),
   });
   if (!verdict.ok) return { gate: "G6", status: "fail", kind: "policy-refusal", reason: verdict.reason };
   return { gate: "G6", status: "n/a", reason: verdict.reason };
@@ -1016,6 +1054,7 @@ async function runSingleStrykerMeasurement(
     concurrency: params.concurrency ?? ctx.mutationPolicy.concurrency ?? 3,
     allowRangeSelectors: true,
     ...(params.incremental ? { incremental: true } : {}),
+    ...(ctx.declaredStrykerOptions?.length ? { declaredOptions: ctx.declaredStrykerOptions } : {}),
   });
   const began = ctx.now().getTime();
   try {
@@ -1179,6 +1218,7 @@ async function runDryRunCount(
     dryRunOnly: true,
     allowRangeSelectors: true,
     concurrency: ctx.mutationPolicy.concurrency,
+    ...(ctx.declaredStrykerOptions?.length ? { declaredOptions: ctx.declaredStrykerOptions } : {}),
   });
   try {
     const dryRun = await runTool(
@@ -2490,24 +2530,70 @@ async function runMeasuredLane(ctx: StageMutationContext, prep: MeasuredLanePrep
   });
 }
 
-/** Runs the full G6 mutation gate pipeline (fresh criticals, scope, dry-run, fault controls, real Stryker, comparison). */
-export async function executeStageG6(ctx: StageMutationContext): Promise<StageMutationOutcome> {
-  if (ctx.incremental && (ctx.stage === "ci" || ctx.stage === "nightly")) {
-    return {
-      result: {
-        gate: "G6",
-        status: "fail",
+function stampStrykerIdentity(
+  ctx: StageMutationContext,
+  result: ReceiptResultInput,
+  selectionRule: string,
+): ReceiptResultInput {
+  const version =
+    ctx.tools.stryker ??
+    readStrykerInstalledPackageVersion(ctx.scanRoot, STRYKER_CORE_PACKAGE) ??
+    readStrykerPackagePin(ctx.scanRoot) ??
+    STRYKER_DEFAULT_VERSION;
+  return {
+    ...result,
+    engine: STRYKER_ENGINE_NAME,
+    version,
+    leg: normalizePlatformLeg(ctx.leg),
+    selectionRule,
+  };
+}
+
+function strykerSelectionRule(ctx: StageMutationContext, lane: MutationLaneKind, wholeScopeRefresh = false): string {
+  return lane !== "broad" && !wholeScopeRefresh && ctx.mutationPolicy.pullRequestSelection === "changed-hunks"
+    ? STRYKER_CHANGED_LINE_RULE
+    : STRYKER_WHOLE_SCOPE_RULE;
+}
+
+function checkLegacyStrykerPackagePins(
+  scanRoot: string,
+): { ok: true } | { ok: false; kind: "missing-tool" | "policy-refusal"; reason: string } {
+  const corePin = readStrykerPackagePin(scanRoot);
+  if (corePin !== undefined) {
+    const installedCore = readStrykerInstalledPackageVersion(scanRoot, STRYKER_CORE_PACKAGE);
+    if (installedCore !== undefined && installedCore !== corePin) {
+      return {
+        ok: false,
         kind: "policy-refusal",
-        reason:
-          "G6: --incremental is a local iteration passthrough; the ci and nightly stages refuse reused incremental evidence",
-      },
-    };
+        reason: `G6: stryker installed version ${installedCore} does not match pin ${corePin}`,
+      };
+    }
   }
+  const runnerCheck = verifyStrykerRunnerPin(scanRoot);
+  if (!runnerCheck.ok) {
+    return { ok: false, kind: runnerCheck.kind, reason: `G6: ${runnerCheck.reason}` };
+  }
+  return { ok: true };
+}
+
+async function executeStrykerStageG6(ctx: StageMutationContext): Promise<StageMutationOutcome> {
   const lane: MutationLaneKind =
     ctx.stage === "nightly" || ctx.broadAudit ? "broad" : ctx.mutationLane === "slow" ? "slow" : "normal";
+  const initialSelectionRule = strykerSelectionRule(ctx, lane);
+  const pinCheck = checkLegacyStrykerPackagePins(ctx.scanRoot);
+  if (!pinCheck.ok) {
+    return {
+      result: stampStrykerIdentity(
+        ctx,
+        { gate: "G6", status: "fail", kind: pinCheck.kind, reason: pinCheck.reason },
+        initialSelectionRule,
+      ),
+    };
+  }
   const ratchetRes = await inspectQualityRatchet("G6", { ...ctx, toolVersion: ctx.tools.stryker });
-  if (!ratchetRes.ok) return { result: ratchetRes.result };
+  if (!ratchetRes.ok) return { result: stampStrykerIdentity(ctx, ratchetRes.result, initialSelectionRule) };
   const isWholeScopeRefresh = Boolean(ratchetRes.ratchet.proposed || ratchetRes.ratchet.tightening);
+  const selectionRule = strykerSelectionRule(ctx, lane, isWholeScopeRefresh);
   const critBegan = ctx.now().getTime();
   const criticalRes = await executeFreshCriticalCases({
     root: ctx.scanRoot,
@@ -2517,7 +2603,13 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
   });
   const critMs = ctx.now().getTime() - critBegan;
   if (!criticalRes.ok) {
-    return { result: { gate: "G6", status: "fail", kind: criticalRes.kind, reason: criticalRes.reason } };
+    return {
+      result: stampStrykerIdentity(
+        ctx,
+        { gate: "G6", status: "fail", kind: criticalRes.kind, reason: criticalRes.reason },
+        selectionRule,
+      ),
+    };
   }
   const budget = lane === "normal" ? undefined : createLaneBudget(lane, () => ctx.now().getTime(), isWholeScopeRefresh);
   const prePhases = { controls: critMs, startup: 0, dryRun: 0 };
@@ -2528,9 +2620,16 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
   let nightlySingleCorpus = false;
   if (ctx.stage === "nightly") {
     const nightlyRes = await evaluateNightlyBroad(ctx);
-    if (!nightlyRes.ok) return { result: nightlyRes.result, broadAudit: nightlyRes.broadAudit };
+    if (!nightlyRes.ok) {
+      return {
+        result: stampStrykerIdentity(ctx, nightlyRes.result, selectionRule),
+        broadAudit: nightlyRes.broadAudit,
+      };
+    }
     broadAudit = nightlyRes.broadAudit;
-    if (nightlyRes.skip) return { result: nightlyRes.skip, broadAudit };
+    if (nightlyRes.skip) {
+      return { result: stampStrykerIdentity(ctx, nightlyRes.skip, selectionRule), broadAudit };
+    }
     if (nightlyRes.compareBaseSha) {
       compareBaseSha = nightlyRes.compareBaseSha;
     } else {
@@ -2539,7 +2638,9 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
     }
   }
   const loaded = loadStrykerPolicyInputs(ctx);
-  if (!loaded.ok) return { result: loaded.result, broadAudit };
+  if (!loaded.ok) {
+    return { result: stampStrykerIdentity(ctx, loaded.result, selectionRule), broadAudit };
+  }
   const workerTmpDir = mkdtempSync(join(tmpdir(), "superman-stryker-"));
   try {
     const strykerEnv = { ...createStrykerWorkerTmpEnv(workerTmpDir), SUPERMAN_REPO_ROOT: ctx.root };
@@ -2560,8 +2661,98 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
     };
     const outcome = await runMeasuredLane(ctx, prep);
     // Every lane of runMeasuredLane records its governing scope before it measures or returns.
-    return { ...outcome, result: withScope(outcome.result, prep.governing as GateScope) };
+    return {
+      ...outcome,
+      result: withScope(stampStrykerIdentity(ctx, outcome.result, selectionRule), prep.governing as GateScope),
+    };
   } finally {
     rmSync(workerTmpDir, { recursive: true });
   }
+}
+
+function resolveSeamLane(ctx: StageMutationContext): MutationEngineLane {
+  if (ctx.broadAudit) return "broad";
+  if (ctx.corpusLane || ctx.stage === "nightly") return "corpus";
+  return ctx.mutationLane === "slow" ? "slow" : "normal";
+}
+
+/** Runs the full G6 mutation gate pipeline (fresh criticals, scope, dry-run, fault controls, real Stryker, comparison). */
+export async function executeStageG6(ctx: StageMutationContext): Promise<StageMutationOutcome> {
+  if (ctx.incremental && (ctx.stage === "ci" || ctx.stage === "nightly")) {
+    return {
+      result: {
+        gate: "G6",
+        status: "fail",
+        kind: "policy-refusal",
+        reason:
+          "G6: --incremental is a local iteration passthrough; the ci and nightly stages refuse reused incremental evidence",
+      },
+    };
+  }
+  if (ctx.mutationEngines !== undefined) {
+    const dispRaw = readJsonStrict(join(ctx.scanRoot, ".superman/ci/mutation-dispositions.json"));
+    if (!dispRaw.ok) {
+      return { result: { gate: "G6", status: "fail", kind: "policy-refusal", reason: dispRaw.reason } };
+    }
+    try {
+      validateReviewedDispositions(dispRaw.value, () => undefined);
+    } catch (error) {
+      return { result: { gate: "G6", status: "fail", kind: "policy-refusal", reason: (error as Error).message } };
+    }
+    const engineDispositions = validateEngineDispositions(dispRaw.value) as {
+      ok: true;
+      dispositions: ReturnType<typeof validateEngineDispositions> extends infer R
+        ? R extends { ok: true; dispositions: infer D }
+          ? D
+          : never
+        : never;
+    };
+    return executeMutationEngineSeam({
+      root: ctx.root,
+      scanRoot: ctx.scanRoot,
+      stage: ctx.stage,
+      leg: ctx.leg,
+      branch: ctx.branch,
+      baseSha: ctx.baseSha,
+      evaluatedSha: ctx.evaluatedSha,
+      lane: resolveSeamLane(ctx),
+      mutationEngines: ctx.mutationEngines,
+      mutationEngine: ctx.mutationEngine,
+      adapters: ctx.mutationAdapters ?? [],
+      detectedLanguages: ctx.detectedLanguages,
+      affectedProviders: ctx.affectedProviders,
+      baseFiles: ctx.baseFiles,
+      candidateFiles: ctx.candidateFiles,
+      changedFiles: ctx.changedFiles,
+      lockTools: ctx.lockTools ?? {},
+      policyTools: ctx.tools,
+      gateDeclarations: ctx.gateDeclarations,
+      dispositions: engineDispositions.dispositions,
+      readGitBlob: ctx.readGitBlob,
+      host: ctx.host,
+      env: ctx.env,
+      now: ctx.now,
+      runStrykerEngine: (entry, options) =>
+        executeStrykerStageG6({
+          ...ctx,
+          mutationEngines: undefined,
+          mutationPolicy: { ...ctx.mutationPolicy, scope: entry.scope, pullRequestScope: entry.scope },
+          declaredStrykerOptions: options.declaredOptions,
+          tools: { ...ctx.tools, stryker: options.version },
+        }),
+    });
+  }
+  const detected = await detectRepositoryLanguages(ctx);
+  const undeclared = detected.filter((lang) => lang !== "ts");
+  if (undeclared.length > 0) {
+    return {
+      result: {
+        gate: "G6",
+        status: "fail",
+        kind: "policy-refusal",
+        reason: `G6: detected language(s) with no declared mutation engine or n/a: ${undeclared.join(", ")}`,
+      },
+    };
+  }
+  return executeStrykerStageG6(ctx);
 }

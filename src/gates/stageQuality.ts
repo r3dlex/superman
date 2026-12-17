@@ -41,6 +41,7 @@ import {
 import { matchesAny } from "../glob.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import { line } from "../line.ts";
+import { loadLock } from "../lock.ts";
 import {
   formatCiAnnotations,
   formatCiArtifactName,
@@ -74,6 +75,7 @@ import { buildG2UnitsFromScopes } from "./g2Units.ts";
 import { type CachedPassLookup, type G2Scopes, type GateScopePlan, planGateScopes, withScope } from "./gateScopes.ts";
 import { evaluateFullCorpusDuplication } from "./jscpd.ts";
 import { type CriticalCaseSpec, criticalCaseArgv } from "./mutation.ts";
+import type { MutationEngineAdapter } from "./mutationEngine.ts";
 import {
   assertCompleteAccounting,
   evaluateGateStatus,
@@ -84,8 +86,14 @@ import {
   type StageInventoryMap,
   validateStagePolicy,
 } from "./qualityPolicy.ts";
-import { type QualityProfileRecord, readQualityRecord, validateProfileReadBack } from "./qualityRecord.ts";
+import {
+  lookupEngineQualityProfile,
+  type QualityProfileRecord,
+  readQualityRecord,
+  validateProfileReadBack,
+} from "./qualityRecord.ts";
 import { executeStageG6, inspectQualityRatchet, readOptionalJsonObject } from "./stageMutation.ts";
+import { STRYKER_ENGINE_NAME } from "./strykerEngine.ts";
 import { assertToolAssetAllowed, type ToolAssetsDocument, validateToolAssets } from "./toolAssets.ts";
 
 type QualityStage = "pre-pr" | "ci" | "nightly";
@@ -122,6 +130,8 @@ export type StageQualityOptions = {
   leg?: string;
   gate?: string;
   mutationLane?: "fast" | "slow";
+  mutationEngine?: string;
+  mutationAdapters?: readonly MutationEngineAdapter[];
   incremental?: boolean;
   broadAudit?: boolean;
   releaseRevision?: string;
@@ -202,6 +212,14 @@ function parseDeclarationEntry(
   if (entry.status !== "n/a" && entry.status !== "unarmed") {
     return { ok: false, reason: `GC01: invalid status ${String(entry.status)} for ${gate}/${stage}` };
   }
+  const engine = nonEmptyText(entry.engine);
+  if (entry.engine !== undefined && !engine) {
+    return { ok: false, reason: `GC01: invalid engine for ${gate}/${stage}` };
+  }
+  const delegatedTo = nonEmptyText(entry.delegatedTo);
+  if (entry.delegatedTo !== undefined && !delegatedTo) {
+    return { ok: false, reason: `GC01: invalid delegatedTo for ${gate}/${stage}` };
+  }
   return {
     ok: true,
     decl: {
@@ -210,6 +228,8 @@ function parseDeclarationEntry(
       leg: nonEmptyText(entry.leg) ?? defaultLeg,
       status: entry.status,
       reason,
+      ...(engine ? { engine } : {}),
+      ...(delegatedTo ? { delegatedTo } : {}),
     },
   };
 }
@@ -397,6 +417,10 @@ function loadBootstrapPolicy(
   const raw = rawRes.value;
   const declRes = parseDeclarationsMap(raw?.declarations, leg);
   if (!declRes.ok) return declRes;
+  const mutDelegRes = readJsonStrict(join(root, ".superman/ci/mutation-delegations.json"));
+  if (!mutDelegRes.ok) return { ok: false, reason: `policy-refusal: ${mutDelegRes.reason}` };
+  const mutDeclRes = parseDeclarationsMap(mutDelegRes.value?.declarations, leg);
+  if (!mutDeclRes.ok) return mutDeclRes;
   const ruleRes = parseRuleDeclarations(raw?.ruleDeclarations, leg);
   if (!ruleRes.ok) return ruleRes;
   const broadAuditRes = parseBroadAuditPolicy(raw?.broadAudit);
@@ -423,7 +447,7 @@ function loadBootstrapPolicy(
       hasDeclaredPolicyInputs,
       stageGates,
       stageMap,
-      gateDeclarations: declRes.list,
+      gateDeclarations: [...declRes.list, ...mutDeclRes.list],
       ruleDeclarations: ruleRes.list,
       g11Delegations: parseDelegationsMap(raw?.delegations),
       duplication: {
@@ -569,13 +593,14 @@ async function materializeSnapshot(
   }
 }
 
-async function validateBaseProductProfile(
-  product: QualityProfileRecord,
+async function validateBaseRatchetProfile(
+  profileKey: string,
+  profile: QualityProfileRecord,
   readBaseBlob: (path: string) => Promise<string | undefined>,
 ): Promise<string | undefined> {
   const paths = new Set<string>([
-    ...Object.keys(product.files),
-    ...product.dispositions.flatMap((disp) => disp.assumptions.map((a) => a.path)),
+    ...Object.keys(profile.files),
+    ...profile.dispositions.flatMap((disp) => disp.assumptions.map((a) => a.path)),
   ]);
   const blobs = new Map<string, Buffer>();
   for (const rel of paths) {
@@ -583,14 +608,14 @@ async function validateBaseProductProfile(
     if (content !== undefined) blobs.set(rel, Buffer.from(content, "utf8"));
   }
   const readBack = validateProfileReadBack({
-    record: product,
+    record: profile,
     role: "approved-base",
-    expectedProfile: "product",
+    expectedProfile: profile.profile,
     readFile: (rel) => blobs.get(rel),
   });
   return readBack.ok
     ? undefined
-    : `policy-refusal: invalid base superman.ratchet.json product profile: ${readBack.errors.join("; ")}`;
+    : `policy-refusal: invalid base superman.ratchet.json ${profileKey} profile: ${readBack.errors.join("; ")}`;
 }
 
 async function readBaseRatchet(
@@ -612,15 +637,23 @@ async function readBaseRatchet(
     };
   }
   if ("profiles" in parsed.record) {
-    const product = parsed.record.profiles.product;
-    if (product) {
-      const productErr = await validateBaseProductProfile(product, readBaseBlob);
-      if (productErr) return { ok: false, reason: productErr };
+    const profileKeys = Object.keys(parsed.record.profiles).sort();
+    for (const key of profileKeys) {
+      if (key !== "product" && !key.startsWith("product:") && !key.startsWith("broad:")) continue;
+      const profile = parsed.record.profiles[key] as QualityProfileRecord;
+      const profileErr = await validateBaseRatchetProfile(key, profile, readBaseBlob);
+      if (profileErr) return { ok: false, reason: profileErr };
     }
+    const product = (
+      lookupEngineQualityProfile(parsed.record, "product", STRYKER_ENGINE_NAME) as { profile?: QualityProfileRecord }
+    ).profile;
+    const broadProfile = (
+      lookupEngineQualityProfile(parsed.record, "broad", STRYKER_ENGINE_NAME) as { profile?: QualityProfileRecord }
+    ).profile;
     return {
       ok: true,
       baselinePct: product?.jscpdPct,
-      broadProfile: parsed.record.profiles.broad,
+      broadProfile,
     };
   }
   return { ok: true, baselinePct: parsed.record.jscpdPct };
@@ -1206,6 +1239,7 @@ async function runStageG5(d: GateDispatchContext): Promise<ReceiptResultInput> {
 }
 
 async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultInput> {
+  const lockRes = existsSync(join(d.scanRoot, "superman.lock.json")) ? loadLock(d.scanRoot) : undefined;
   const outcome = await executeStageG6({
     root: d.options.root,
     scanRoot: d.scanRoot,
@@ -1217,6 +1251,11 @@ async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultI
     testedMergeSha: d.hbmCtx.testedMergeSha,
     evaluatedSha: d.options.evaluatedSha,
     mutationLane: d.options.mutationLane,
+    mutationEngine: d.options.mutationEngine ?? nonEmptyText(d.env.SUPERMAN_MUTATION_ENGINE),
+    mutationEngines: d.options.config?.gates.mutation?.engines,
+    mutationAdapters: d.options.mutationAdapters,
+    affectedProviders: d.options.affectedModel?.providers.map((entry) => entry.id),
+    lockTools: lockRes?.lock?.tools,
     incremental: d.options.incremental,
     broadAudit: d.options.broadAudit,
     releaseRevision: d.options.releaseRevision,
@@ -1739,6 +1778,12 @@ function collectToolVersions(
   for (const r of results) {
     const toolKey = GATE_TOOL_NAME[r.gate];
     if (r.toolVersion && toolKey) tools[toolKey] = r.toolVersion;
+    if (r.engine && r.version) tools[r.engine] = r.version;
+    for (const sub of r.engines ?? []) {
+      const eng = nonEmptyText(sub.engine);
+      const ver = nonEmptyText(sub.version);
+      if (eng && ver) tools[eng] = ver;
+    }
   }
   if (context.nodeHost?.nodeDenoGlobal === "undefined") tools.node = context.nodeHost.version;
   if (context.pnpmVersion) tools.pnpm = context.pnpmVersion;

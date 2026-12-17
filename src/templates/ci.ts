@@ -7,6 +7,16 @@
  * written. There is no hosted fallback, no new VM/image platform and no
  * `continue-on-error` failover.
  */
+import {
+  buildPolyglotMutationDelegations,
+  engineWorkflowSlug,
+  isEngineDeclaration,
+  type MutationEngineConfigEntry,
+  type MutationEngineDeclaration,
+  resolveEngineLeg,
+  validateMutationEnginesConfig,
+} from "../gates/mutationEngine.ts";
+
 type CiPlatform = {
   id: "macos-arm64" | "linux-x64" | "linux-arm64";
   check: string;
@@ -52,9 +62,12 @@ export type CiProfile = {
   coverage?: CiCoveragePolicy;
   broadMutation?: CiBroadMutationPolicy;
   jobLocalTools?: CiJobLocalTool[];
+  mutationEngines?: MutationEngineConfigEntry[];
 };
 
 export type RequiredCheck = { workflow: string; job: string; app: string };
+
+export const MUTATION_DELEGATIONS_PATH = ".superman/ci/mutation-delegations.json";
 
 /** The path the workflow is written to; the required checks name the same file. */
 export const CI_WORKFLOW = ".github/workflows/superman.yml";
@@ -274,11 +287,58 @@ function jobLocalToolsErrors(raw: unknown, lockTools: Record<string, string>): s
   return errors;
 }
 
+function mutationEnginesProfileErrors(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return ["ci profile: mutationEngines must be an array"];
+  const errors: string[] = [];
+  const entries: MutationEngineConfigEntry[] = [];
+  for (const [index, item] of raw.entries()) {
+    if (!isRecord(item) || !text(item.language)) {
+      errors.push(`ci profile: mutationEngines[${index}]: language is required`);
+      continue;
+    }
+    if (item.status !== undefined) {
+      if (item.status !== "n/a") {
+        errors.push(`ci profile: mutationEngines[${index}]: unsupported status ${String(item.status)}`);
+        continue;
+      }
+      entries.push({
+        language: item.language as MutationEngineConfigEntry["language"],
+        status: "n/a",
+        reason: String(item.reason ?? ""),
+      });
+      continue;
+    }
+    if (!text(item.tool) || !Array.isArray(item.scope) || !Array.isArray(item.options)) {
+      errors.push(`ci profile: mutationEngines[${index}]: tool, scope and options are required`);
+      continue;
+    }
+    if (!item.scope.every(text) || !item.options.every((opt) => typeof opt === "string")) {
+      errors.push(`ci profile: mutationEngines[${index}]: scope and options must contain strings`);
+      continue;
+    }
+    if (item.leg !== undefined && !["macos-arm64", "linux-x64", "linux-arm64", "all"].includes(item.leg as string)) {
+      errors.push(`ci profile: mutationEngines[${index}]: invalid leg ${String(item.leg)}`);
+      continue;
+    }
+    entries.push(item as MutationEngineDeclaration);
+  }
+  for (const err of validateMutationEnginesConfig(entries)) {
+    errors.push(`ci profile: ${err.pointer}: ${err.message}`);
+  }
+  for (const entry of entries) {
+    if (isEngineDeclaration(entry) && entry.tool !== "stryker" && resolveEngineLeg(entry) === "all") {
+      errors.push(`ci profile: mutationEngines: ${entry.tool} must target a single platform leg`);
+    }
+  }
+  return errors;
+}
+
 function optionalPolicyErrors(value: Partial<CiProfile>, lockTools: Record<string, string>): string[] {
   const errors: string[] = [];
   if (value.coverage !== undefined) errors.push(...coverageErrors(value.coverage));
   if (value.broadMutation !== undefined) errors.push(...broadMutationErrors(value.broadMutation));
   if (value.jobLocalTools !== undefined) errors.push(...jobLocalToolsErrors(value.jobLocalTools, lockTools));
+  if (value.mutationEngines !== undefined) errors.push(...mutationEnginesProfileErrors(value.mutationEngines));
   return errors;
 }
 
@@ -519,20 +579,91 @@ function workflowHeader(profile: CiProfile): string[] {
   ];
 }
 
+function nonStrykerSlowJobEngines(
+  profile: CiProfile,
+  engines: readonly MutationEngineConfigEntry[] | undefined,
+): { engine: MutationEngineDeclaration; platform: CiPlatform }[] {
+  const byTool = new Map<string, MutationEngineDeclaration>();
+  for (const entry of engines ?? []) {
+    if (isEngineDeclaration(entry) && entry.tool !== "stryker") byTool.set(entry.tool, entry);
+  }
+  const jobs: { engine: MutationEngineDeclaration; platform: CiPlatform }[] = [];
+  for (const tool of [...byTool.keys()].sort()) {
+    const engine = byTool.get(tool) as MutationEngineDeclaration;
+    const leg = resolveEngineLeg(engine);
+    const platform = profile.profiles.find((entry) => entry.id === leg);
+    if (platform) jobs.push({ engine, platform });
+  }
+  return jobs;
+}
+
+function singlePlatformRunsOn(platform: CiPlatform): string[] {
+  return text(platform.runnerGroup)
+    ? [
+        "    runs-on:",
+        `      group: ${quote(singleLine(platform.runnerGroup))}`,
+        `      labels: ${JSON.stringify(platform.runsOn)}`,
+      ]
+    : [`    runs-on: ${JSON.stringify(platform.runsOn)}`];
+}
+
+function slowMutationEngineJobs(
+  profile: CiProfile,
+  engines: readonly MutationEngineConfigEntry[] | undefined,
+  actions: { checkout: string; uploadArtifact: string },
+): string[] {
+  const lines: string[] = [];
+  for (const { engine, platform } of nonStrykerSlowJobEngines(profile, engines)) {
+    const slug = engineWorkflowSlug(engine.tool);
+    const receiptPath = `.superman-ci/g6-slow-${slug}.json`;
+    lines.push(
+      `  g6-slow-${slug}:`,
+      `    name: g6-slow (${singleLine(engine.tool)})`,
+      "    if: github.event_name == 'pull_request'",
+      "    timeout-minutes: 60",
+      "    env:",
+      `      HEAD_REF: ${ghaExpr("github.head_ref || github.ref_name")}`,
+      `      SUPERMAN_LEG: ${platform.id}`,
+      `      SUPERMAN_MUTATION_ENGINE: ${quote(singleLine(engine.tool))}`,
+      ...singlePlatformRunsOn(platform),
+      ...checkoutSteps(actions.checkout, profile.jobLocalTools),
+      `      - run: superman gate ci --gate G6 --mutation-lane slow --mutation-engine ${singleLine(engine.tool)} --receipt ${receiptPath}`,
+      ...uploadReceiptSteps(actions.uploadArtifact, receiptArtifactName(`g6-slow-${slug}-${platform.id}`), receiptPath),
+    );
+  }
+  return lines;
+}
+
+export function mutationDelegationsTemplate(engines: readonly MutationEngineConfigEntry[]): string {
+  return `${JSON.stringify({ version: 1, declarations: buildPolyglotMutationDelegations(engines) }, null, 2)}\n`;
+}
+
 /**
  * The checks the rendered workflow produces: the gates job is named by each
  * matrix entry's `check`, so the required checks are derived from the same
  * profile entries the matrix is, never written separately.
  */
-export function requiredChecks(profile: CiProfile): RequiredCheck[] {
-  return profile.profiles.map((platform) => ({ workflow: CI_WORKFLOW, job: platform.check, app: "github-actions" }));
+export function requiredChecks(
+  profile: CiProfile,
+  mutationEngines?: readonly MutationEngineConfigEntry[],
+): RequiredCheck[] {
+  const effectiveEngines = mutationEngines ?? profile.mutationEngines;
+  return [
+    ...profile.profiles.map((platform) => ({ workflow: CI_WORKFLOW, job: platform.check, app: "github-actions" })),
+    ...nonStrykerSlowJobEngines(profile, effectiveEngines).map(({ engine }) => ({
+      workflow: CI_WORKFLOW,
+      job: `g6-slow (${singleLine(engine.tool)})`,
+      app: "github-actions",
+    })),
+  ];
 }
 
 /**
  * Render the reviewed workflow. The caller validates first; this function
  * only emits the accepted profile and the Superman entrypoints.
  */
-export function ciTemplate(profile: CiProfile): string {
+export function ciTemplate(profile: CiProfile, mutationEngines?: readonly MutationEngineConfigEntry[]): string {
+  const effectiveEngines = mutationEngines ?? profile.mutationEngines;
   const withRunnerGroup = profile.profiles.every((platform) => text(platform.runnerGroup));
   const runsOn = matrixRunsOnLines(withRunnerGroup);
   const actions = {
@@ -558,6 +689,7 @@ export function ciTemplate(profile: CiProfile): string {
       receiptArtifactName(ghaExpr("matrix.platform")),
       ".superman-ci/gates.json",
     ),
+    ...slowMutationEngineJobs(profile, effectiveEngines, actions),
     "  nightly:",
     `    name: nightly (${ghaExpr("matrix.check")})`,
     "    if: github.event_name == 'schedule'",

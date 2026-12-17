@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import { canonicalJson } from "../canonicalJson.ts";
 import { asObject, nonEmptyText } from "../json.ts";
+import { isSafeRelativePath } from "./mutationEngine.ts";
 
 export type QualityProfileKind = "bounded" | "product" | "broad";
 type ReadBackRole = "proposed" | "approved-base";
@@ -23,6 +24,8 @@ export type MutationCounts = {
   RuntimeError: number;
   Ignored: number;
   Pending: number;
+  Equivalent?: number;
+  CompilerRejected?: number;
   totalMutants: number;
 };
 
@@ -78,7 +81,7 @@ export type LegacyQualityRecord = {
 
 export type VersionedQualityRecord = {
   version: 1;
-  profiles: Partial<Record<QualityProfileKind, QualityProfileRecord>>;
+  profiles: Partial<Record<string, QualityProfileRecord>>;
   decision?: string;
 };
 
@@ -165,7 +168,7 @@ export type QualityTransitionOptions = {
 };
 
 type QualityTransitionProfileSummary = {
-  profile: QualityProfileKind;
+  profile: string;
   action: "unchanged" | "tightened" | "initialized" | "refreshed" | "removed";
   baseScore?: number;
   proposedScore?: number;
@@ -213,7 +216,7 @@ const COUNT_KEYS = [
   "Pending",
   "totalMutants",
 ] as const;
-const COUNT_KEY_SET = new Set<string>(COUNT_KEYS);
+const OPTIONAL_COUNT_KEYS = ["Equivalent", "CompilerRejected"] as const;
 const INVALIDATING_COUNT_KEYS = ["CompileError", "RuntimeError", "Ignored", "Pending"] as const;
 const RAW_DISPOSITION_STATUSES: readonly DispositionStatus[] = ["Survived", "NoCoverage", "Timeout"];
 const RECEIPT_REF_KEYS = new Set(["receiptDigest", "verdict", "inputIntegrityStatus", "gateStatus", "reportPresent"]);
@@ -263,12 +266,6 @@ function isDecisionRef(value: unknown): value is string {
   return typeof value === "string" && DECISION_REF.test(value);
 }
 
-function isSafeRelativePath(value: unknown): value is string {
-  if (typeof value !== "string" || value.length === 0 || value.trim() !== value) return false;
-  if (value.startsWith("/") || value.includes("\\") || value.includes("\0")) return false;
-  return !value.split("/").includes("..");
-}
-
 function isNarrowedPrOrigin(lane: string, scope: string): boolean {
   return NARROWED_LANES.has(lane.trim().toLowerCase()) || NARROWED_SCOPE_PATTERN.test(scope);
 }
@@ -290,9 +287,15 @@ function validateCountsSchema(raw: unknown, label: string, errors: string[]): vo
     errors.push(`${label}.counts: must be an object`);
     return;
   }
-  checkAllowedKeys(counts, COUNT_KEY_SET, `${label}.counts`, errors);
+  const allowedKeys = new Set<string>([...COUNT_KEYS, ...OPTIONAL_COUNT_KEYS]);
+  checkAllowedKeys(counts, allowedKeys, `${label}.counts`, errors);
   for (const key of COUNT_KEYS) {
     if (!isNonNegativeInt(counts[key])) {
+      errors.push(`${label}.counts.${key}: must be a non-negative integer`);
+    }
+  }
+  for (const key of OPTIONAL_COUNT_KEYS) {
+    if (counts[key] !== undefined && !isNonNegativeInt(counts[key])) {
       errors.push(`${label}.counts.${key}: must be a non-negative integer`);
     }
   }
@@ -377,14 +380,24 @@ function validateFilesSchema(raw: unknown, label: string, errors: string[]): voi
   }
 }
 
+function parseQualityProfileKey(key: string): { kind: QualityProfileKind; engine?: string } | undefined {
+  if (PROFILE_KIND_SET.has(key)) return { kind: key as QualityProfileKind };
+  const match = /^(bounded|product|broad):([a-z0-9][a-z0-9._-]*)$/u.exec(key);
+  if (!match) return undefined;
+  return { kind: match[1] as QualityProfileKind, engine: match[2] };
+}
+
 function validateProfileCoreSchema(
   obj: Record<string, unknown>,
-  key: QualityProfileKind,
+  parsedKey: { kind: QualityProfileKind; engine?: string },
   label: string,
   errors: string[],
 ): void {
-  if (obj.profile !== key) errors.push(`${label}.profile: must equal "${key}"`);
+  if (obj.profile !== parsedKey.kind) errors.push(`${label}.profile: must equal "${parsedKey.kind}"`);
   if (!nonEmptyText(obj.engine)) errors.push(`${label}.engine: must be a non-empty string`);
+  else if (parsedKey.engine !== undefined && obj.engine !== parsedKey.engine) {
+    errors.push(`${label}.engine: must equal "${parsedKey.engine}"`);
+  }
   if (!nonEmptyText(obj.scope)) errors.push(`${label}.scope: must be a non-empty string`);
   if (!nonEmptyText(obj.lane)) errors.push(`${label}.lane: must be a non-empty string`);
   if (!isSha256Hex(obj.qualityInputsHash)) errors.push(`${label}.qualityInputsHash: must be 64-char hex`);
@@ -401,7 +414,12 @@ function validateProfileCoreSchema(
   }
 }
 
-function validateProfileSchema(key: QualityProfileKind, raw: unknown, errors: string[]): void {
+function validateProfileSchema(
+  key: string,
+  parsedKey: { kind: QualityProfileKind; engine?: string },
+  raw: unknown,
+  errors: string[],
+): void {
   const label = `profiles.${key}`;
   const obj = asObject(raw);
   if (!obj) {
@@ -409,7 +427,7 @@ function validateProfileSchema(key: QualityProfileKind, raw: unknown, errors: st
     return;
   }
   checkAllowedKeys(obj, PROFILE_KEYS, label, errors);
-  validateProfileCoreSchema(obj, key, label, errors);
+  validateProfileCoreSchema(obj, parsedKey, label, errors);
   validateFilesSchema(obj.files, label, errors);
   validateCountsSchema(obj.counts, label, errors);
   validateReceiptRefSchema(obj.receiptRef, label, errors);
@@ -447,10 +465,11 @@ function validateVersionedRecord(doc: Record<string, unknown>): QualityRecordRea
     return { ok: false, errors };
   }
   for (const [key, value] of Object.entries(profiles)) {
-    if (!PROFILE_KIND_SET.has(key)) {
+    const parsedKey = parseQualityProfileKey(key);
+    if (!parsedKey) {
       errors.push(`quality record: invalid profile name "${key}" (expected bounded, product, or broad)`);
     } else {
-      validateProfileSchema(key as QualityProfileKind, value, errors);
+      validateProfileSchema(key, parsedKey, value, errors);
     }
   }
   return errors.length
@@ -480,6 +499,18 @@ export function lookupQualityProfile(
   if (!record || !("profiles" in record)) return { status: "uninitialized" };
   const found = record.profiles[profile];
   return found ? { status: "present", profile: found } : { status: "uninitialized" };
+}
+
+export function lookupEngineQualityProfile(
+  record: VersionedQualityRecord | LegacyQualityRecord | undefined,
+  profile: QualityProfileKind,
+  engine: string,
+): ProfileLookupResult {
+  if (!record || !("profiles" in record)) return { status: "uninitialized" };
+  const scoped = record.profiles[`${profile}:${engine}`];
+  if (scoped) return { status: "present", profile: scoped };
+  const legacy = record.profiles[profile];
+  return legacy && legacy.engine === engine ? { status: "present", profile: legacy } : { status: "uninitialized" };
 }
 
 function validateSourceBytes(
@@ -528,11 +559,17 @@ function validateMutationCounts(counts: MutationCounts, prefix: string, errors: 
       integersValid = false;
     }
   }
+  for (const key of OPTIONAL_COUNT_KEYS) {
+    if (counts[key] !== undefined && !isNonNegativeInt(counts[key])) {
+      errors.push(`${prefix} counts.${key} must be a non-negative integer`);
+      integersValid = false;
+    }
+  }
   if (!integersValid) return undefined;
   for (const key of INVALIDATING_COUNT_KEYS) {
     if (counts[key] > 0) errors.push(`${prefix} invalidating mutation outcome ${key}=${counts[key]} must be 0`);
   }
-  const sum = counts.Killed + counts.Survived + counts.NoCoverage + counts.Timeout;
+  const sum = counts.Killed + counts.Survived + counts.NoCoverage + counts.Timeout + (counts.Equivalent ?? 0);
   if (sum === 0) {
     errors.push(`${prefix} totalMutants must be positive`);
     return undefined;
@@ -873,58 +910,61 @@ function validateLegacyTransition(
 const TICKET_IMMUTABLE_KEYS = ["scope", "engine", "lane", "qualityInputsHash", "decision"] as const;
 
 function validateTicketImmutableFields(
-  kind: QualityProfileKind,
+  profileKey: string,
   base: QualityProfileRecord,
   proposed: QualityProfileRecord,
   errors: string[],
 ): void {
   for (const key of TICKET_IMMUTABLE_KEYS) {
     if (base[key] !== proposed[key]) {
-      errors.push(`profile "${kind}": changing ${key} requires a spec-kind PR`);
+      errors.push(`profile "${profileKey}": changing ${key} requires a spec-kind PR`);
     }
   }
   if (canonicalJson(base.dispositions) !== canonicalJson(proposed.dispositions)) {
-    errors.push(`profile "${kind}": changing dispositions requires a spec-kind PR`);
+    errors.push(`profile "${profileKey}": changing dispositions requires a spec-kind PR`);
   }
   for (const relPath of Object.keys(base.files)) {
     if (!Object.hasOwn(proposed.files, relPath)) {
-      errors.push(`profile "${kind}": ticket PRs cannot drop bound file "${relPath}" from files`);
+      errors.push(`profile "${profileKey}": ticket PRs cannot drop bound file "${relPath}" from files`);
     }
   }
 }
 
 function evaluateTicketJscpd(
-  kind: QualityProfileKind,
+  profileKey: string,
   base: QualityProfileRecord,
   proposed: QualityProfileRecord,
   errors: string[],
 ): boolean {
   if (base.jscpdPct === undefined && proposed.jscpdPct === undefined) return false;
   if (base.jscpdPct === undefined || proposed.jscpdPct === undefined) {
-    errors.push(`profile "${kind}": adding or removing jscpdPct requires a spec-kind PR`);
+    errors.push(`profile "${profileKey}": adding or removing jscpdPct requires a spec-kind PR`);
     return false;
   }
-  if (proposed.jscpdPct > base.jscpdPct) errors.push(`profile "${kind}": jscpdPct raised`);
+  if (proposed.jscpdPct > base.jscpdPct) errors.push(`profile "${profileKey}": jscpdPct raised`);
   return proposed.jscpdPct < base.jscpdPct;
 }
 
 function validateTicketProfileTightening(
+  profileKey: string,
   kind: QualityProfileKind,
   base: QualityProfileRecord,
   proposed: QualityProfileRecord,
   errors: string[],
 ): void {
   if (kind === "broad") {
-    errors.push('profile "broad": ticket PRs cannot modify broad profile; only spec-kind PRs or broad audits own it');
+    errors.push(
+      `profile "${profileKey}": ticket PRs cannot modify broad profile; only spec-kind PRs or broad audits own it`,
+    );
     return;
   }
-  validateTicketImmutableFields(kind, base, proposed, errors);
+  validateTicketImmutableFields(profileKey, base, proposed, errors);
   const lhs = proposed.counts.Killed * base.counts.totalMutants;
   const rhs = base.counts.Killed * proposed.counts.totalMutants;
-  if (lhs < rhs) errors.push(`profile "${kind}": mutation score lowered`);
-  const jscpdTightened = evaluateTicketJscpd(kind, base, proposed, errors);
+  if (lhs < rhs) errors.push(`profile "${profileKey}": mutation score lowered`);
+  const jscpdTightened = evaluateTicketJscpd(profileKey, base, proposed, errors);
   if (lhs <= rhs && !jscpdTightened) {
-    errors.push(`profile "${kind}": ticket PRs may only update profile evidence with a valid tightening`);
+    errors.push(`profile "${profileKey}": ticket PRs may only update profile evidence with a valid tightening`);
   }
 }
 
@@ -940,7 +980,7 @@ type ProfileTransitionContext = {
 };
 
 function validateTransitionReadBack(
-  kind: QualityProfileKind,
+  parsedKey: { kind: QualityProfileKind; engine?: string },
   base: QualityProfileRecord | undefined,
   proposed: QualityProfileRecord | undefined,
   ctx: ProfileTransitionContext,
@@ -950,7 +990,8 @@ function validateTransitionReadBack(
       ...validateProfileReadBack({
         record: base,
         role: "approved-base",
-        expectedProfile: kind,
+        expectedProfile: parsedKey.kind,
+        expectedEngine: parsedKey.engine,
         readFile: ctx.baseReadFile,
       }).errors,
     );
@@ -960,7 +1001,8 @@ function validateTransitionReadBack(
       ...validateProfileReadBack({
         record: proposed,
         role: "proposed",
-        expectedProfile: kind,
+        expectedProfile: parsedKey.kind,
+        expectedEngine: parsedKey.engine,
         readFile: ctx.proposedReadFile,
       }).errors,
     );
@@ -968,57 +1010,80 @@ function validateTransitionReadBack(
 }
 
 function evaluateBothProfiles(
+  profileKey: string,
   kind: QualityProfileKind,
   base: QualityProfileRecord,
   proposed: QualityProfileRecord,
   ctx: ProfileTransitionContext,
 ): QualityTransitionProfileSummary {
   if (canonicalJson(base) === canonicalJson(proposed)) {
-    return { profile: kind, action: "unchanged", baseScore: base.mutationScore, proposedScore: proposed.mutationScore };
+    return {
+      profile: profileKey,
+      action: "unchanged",
+      baseScore: base.mutationScore,
+      proposedScore: proposed.mutationScore,
+    };
   }
   if (ctx.prKind === "spec") {
     const citation = proposed.decision ?? ctx.topDecision;
-    if (!citation) ctx.errors.push(`profile "${kind}": spec-kind refresh requires a decision citation`);
-    return { profile: kind, action: "refreshed", baseScore: base.mutationScore, proposedScore: proposed.mutationScore };
+    if (!citation) ctx.errors.push(`profile "${profileKey}": spec-kind refresh requires a decision citation`);
+    return {
+      profile: profileKey,
+      action: "refreshed",
+      baseScore: base.mutationScore,
+      proposedScore: proposed.mutationScore,
+    };
   }
-  validateTicketProfileTightening(kind, base, proposed, ctx.errors);
-  return { profile: kind, action: "tightened", baseScore: base.mutationScore, proposedScore: proposed.mutationScore };
+  validateTicketProfileTightening(profileKey, kind, base, proposed, ctx.errors);
+  return {
+    profile: profileKey,
+    action: "tightened",
+    baseScore: base.mutationScore,
+    proposedScore: proposed.mutationScore,
+  };
 }
 
 function evaluateAddedProfile(
-  kind: QualityProfileKind,
+  profileKey: string,
   proposed: QualityProfileRecord,
   ctx: ProfileTransitionContext,
 ): QualityTransitionProfileSummary {
   const citation = proposed.decision ?? ctx.topDecision;
-  if (ctx.prKind === "ticket") ctx.errors.push(`profile "${kind}": ticket PRs cannot initialize a new profile`);
-  else if (!citation) ctx.errors.push(`profile "${kind}": spec-kind initialization requires a decision citation`);
-  return { profile: kind, action: "initialized", proposedScore: proposed.mutationScore };
+  if (ctx.prKind === "ticket") ctx.errors.push(`profile "${profileKey}": ticket PRs cannot initialize a new profile`);
+  else if (!citation) ctx.errors.push(`profile "${profileKey}": spec-kind initialization requires a decision citation`);
+  return { profile: profileKey, action: "initialized", proposedScore: proposed.mutationScore };
 }
 
 function evaluateRemovedProfile(
-  kind: QualityProfileKind,
+  profileKey: string,
   base: QualityProfileRecord,
   ctx: ProfileTransitionContext,
 ): QualityTransitionProfileSummary {
-  if (ctx.prKind === "ticket") ctx.errors.push(`profile "${kind}": ticket PRs cannot remove a profile`);
+  if (ctx.prKind === "ticket") ctx.errors.push(`profile "${profileKey}": ticket PRs cannot remove a profile`);
   else if (ctx.proposed && !ctx.topDecision) {
-    ctx.errors.push(`profile "${kind}": spec-kind removal requires a decision citation`);
+    ctx.errors.push(`profile "${profileKey}": spec-kind removal requires a decision citation`);
   }
-  return { profile: kind, action: "removed", baseScore: base.mutationScore };
+  return { profile: profileKey, action: "removed", baseScore: base.mutationScore };
 }
 
 function evaluateProfileTransition(
-  kind: QualityProfileKind,
+  profileKey: string,
+  parsedKey: { kind: QualityProfileKind; engine?: string },
   ctx: ProfileTransitionContext,
 ): QualityTransitionProfileSummary | undefined {
-  const base = ctx.base?.profiles[kind];
-  const proposed = ctx.proposed?.profiles[kind];
+  const base = ctx.base?.profiles[profileKey];
+  const proposed = ctx.proposed?.profiles[profileKey];
   if (!base && !proposed) return undefined;
-  validateTransitionReadBack(kind, base, proposed, ctx);
-  if (!base) return evaluateAddedProfile(kind, proposed as QualityProfileRecord, ctx);
-  if (!proposed) return evaluateRemovedProfile(kind, base, ctx);
-  return evaluateBothProfiles(kind, base, proposed, ctx);
+  validateTransitionReadBack(parsedKey, base, proposed, ctx);
+  if (!base) return evaluateAddedProfile(profileKey, proposed as QualityProfileRecord, ctx);
+  if (!proposed) return evaluateRemovedProfile(profileKey, base, ctx);
+  return evaluateBothProfiles(profileKey, parsedKey.kind, base, proposed, ctx);
+}
+
+function orderedProfileKeys(ctx: ProfileTransitionContext): string[] {
+  const present = new Set([...Object.keys(ctx.base?.profiles ?? {}), ...Object.keys(ctx.proposed?.profiles ?? {})]);
+  const extras = [...present].filter((key) => !PROFILE_KIND_SET.has(key)).sort();
+  return [...PROFILE_KINDS, ...extras];
 }
 
 function compareVersionedTransition(ctx: ProfileTransitionContext): QualityTransitionResult {
@@ -1026,8 +1091,9 @@ function compareVersionedTransition(ctx: ProfileTransitionContext): QualityTrans
     ctx.errors.push("quality record: ticket PRs cannot change top-level decision");
   }
   const profiles: QualityTransitionProfileSummary[] = [];
-  for (const kind of PROFILE_KINDS) {
-    const summary = evaluateProfileTransition(kind, ctx);
+  for (const key of orderedProfileKeys(ctx)) {
+    const parsedKey = parseQualityProfileKey(key) as { kind: QualityProfileKind; engine?: string };
+    const summary = evaluateProfileTransition(key, parsedKey, ctx);
     if (summary) profiles.push(summary);
   }
   return { ok: ctx.errors.length === 0, profiles, errors: ctx.errors };

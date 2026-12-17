@@ -2,6 +2,7 @@
 // schema/config.v1.json. The schema is the one home of the accepted shape;
 // this module only names the file in the one-line error shape.
 import { posix } from "node:path";
+import { type MutationEngineConfigEntry, validateMutationEnginesConfig } from "./gates/mutationEngine.ts";
 import { loadJsonFile } from "./load.ts";
 import type { SchemaError } from "./schema.ts";
 
@@ -167,7 +168,7 @@ export type SupermanConfig = {
     testRelated?: string[];
     knip?: { enabled: boolean; workspaces?: string[] };
     jscpd?: { enabled: boolean; minTokens?: number };
-    mutation?: { enabled: boolean; tool?: string };
+    mutation?: { enabled: boolean; tool?: string; engines?: MutationEngineConfigEntry[] };
     archgate?: { strict: boolean };
     wiki?: { enabled: boolean };
     comments?: CommentsGateConfig;
@@ -188,8 +189,11 @@ export function asConfig(value: unknown): SupermanConfig {
 
 export function loadConfig(cwd: string): { config?: SupermanConfig; errors: SchemaError[] } {
   const { value, errors } = loadJsonFile<SupermanConfig>(cwd, "superman.config.json", "config");
-  const ignoreErrors = validateAffectedIgnore(value?.affected?.ignore);
-  if (ignoreErrors.length) return { errors: ignoreErrors };
+  const semanticErrors = [
+    ...validateAffectedIgnore(value?.affected?.ignore),
+    ...validateMutationEnginesConfig(value?.gates.mutation?.engines),
+  ];
+  if (semanticErrors.length) return { errors: semanticErrors };
   return { config: value, errors };
 }
 

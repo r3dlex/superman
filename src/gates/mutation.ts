@@ -6,6 +6,7 @@ import { type ExecHost, sanitizeChildToolEnv } from "../exec.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import type { ReceiptResultInput, ResultKind } from "../receipt.ts";
 import { runTool } from "../runTool.ts";
+import { validateEngineDispositions } from "./mutationEngine.ts";
 import { type MutantLocation, mutantIdentity, sourceShape } from "./mutationScope.ts";
 import { type ChangedLineRange, mutantWithinSelection } from "./mutationSelection.ts";
 
@@ -350,7 +351,12 @@ export function validateReviewedDispositions(
     throw new Error("G6: invalid mutation-dispositions.json");
   }
   const seen = new Set<string>();
-  return obj.dispositions.map((entry) => parseSingleDisposition(entry, readCandidateBytes, seen));
+  const reviewed = obj.dispositions
+    .filter((entry) => asObject(entry)?.engine === undefined)
+    .map((entry) => parseSingleDisposition(entry, readCandidateBytes, seen));
+  const engineCheck = validateEngineDispositions(raw);
+  if (!engineCheck.ok) throw new Error(engineCheck.reason);
+  return reviewed;
 }
 
 /** Raw Stryker mutant status union. */
