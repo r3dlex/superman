@@ -1,6 +1,6 @@
 # Comment-policy decisions — to-spec input
 
-**Date:** 2026-12-12, with the `to-tickets` round on 2026-12-13, three rounds on 2026-12-14, a correction on 2026-12-15 and a round on 2026-12-16. **Source:** André's request that superman's code carry "as little comments as possible moving forward", then `grill-with-docs` (`grilling` + `domain-modeling`) rounds answered in popups.
+**Date:** 2026-12-12, with the `to-tickets` round on 2026-12-13, three rounds on 2026-12-14, a correction on 2026-12-15 and two rounds on 2026-12-16. **Source:** André's request that superman's code carry "as little comments as possible moving forward", then `grill-with-docs` (`grilling` + `domain-modeling`) rounds answered in popups.
 **Status:** decisions, not implementation. `spec.md` and the tickets carry them; this record keeps the questions and the answers as André chose them.
 
 ## The request
@@ -302,6 +302,74 @@ Facts the questions rested on, and where each was read:
 - Neither option gives a ticket of this spec a blocker: tickets 15 to 20 wait for neither `spec/superman-v0-burn-down-first` nor `spec/superman-v0-architecture-resume` (the dated entry under C35 in Round 9).
 - The option's dated records of the conflict are under C35 in Round 9, in *Open*, and in the spec's *Tests*, *Dispositions*, *Ticket 21's open question* and *Tickets*.
 - The first dialog's question on the order of C34's refresh against v0 ticket 71 was not answered and stays open (*Open*).
+
+## Round 11 (2026-12-16, the second harvest)
+
+Two dialogs on 2026-12-16, after the five classifiers for tickets 16 to 20 had measured and classified the remaining 654 prose comments in 93 files of `src/` on `main` `f948c03b` (re-verified at `5f394bf7` after PRs #90, #136–#138 and #141–#149 merged). Dialog 1 asked four questions about workaround ADRs, their scope, comment-free sites and tool facts (C38 to C41); Dialog 2 asked three questions about the narrowed-typecheck citations, three gate problems found outside the comment work, and four clauses with no other home (C42 to C44). Each question and every option with its description, verbatim, with the option he selected marked:
+
+C38. "Next harvest PR (the remaining 654 comments in src/): eleven comments explain code that is shaped by a tool's behaviour. The classifiers measured each behaviour and drafted six workaround ADRs: Stryker loop bounds in src/affected, tsrs knowing only Node types (src/main.ts), Lefthook's JSON dump (src/templates/lefthook.ts), gh's error and download output (src/forge.ts; gh is not a pinned tool), jscpd's ignore markers (src/gates/jscpd.ts) and Stryker workers sharing TMPDIR (src/gates/stageMutation.ts). Which should the harvest PR write?"
+
+- "All six (Recommended)": "Each reason stays findable from its file once the comment is gone. The gh ADR names the measured version (2.107.0) and says gh is not pinned. No new ADR for src/provision.ts, because ADR 0003 already states its reason." (selected)
+- "Five; none for gh": "Workaround ADRs only for pinned tools, since a version bump can then find them. The two gh comments are deleted and the existing tests alone carry the behaviour, as the first harvest did for the same pattern."
+- "None; tests carry it": "All eleven comments are deleted and only the tests that hold the behaviour remain. No record says which tool and version shaped the code. This departs from ADR 0021's rule for workarounds."
+
+C39. "Next harvest PR: a workaround ADR is scoped to one file or one folder. In src/affected, 16 of 30 files have the Stryker-bounded loop shape, and v0 ticket 71 will move those files. Elsewhere only single files are affected (src/main.ts, lefthook.ts, forge.ts, jscpd.ts, stageMutation.ts), and v0 tickets 69-72 will move three of them. What scope should the new ADRs take?"
+
+- "Folder for affected, file elsewhere (Recommended)": "One ADR for src/affected/** survives ticket 71's moves. The five others are per file; one spec PR before v0 ticket 69 re-scopes the moved ones together with the existing WRK-004, which needs that PR anyway." (selected)
+- "Per file everywhere": "Three ADRs for the three src/affected files that carry a comment, plus the five others. Most precise, but needs extra re-scope PRs before ticket 71 and leaves 13 files of the same shape unrecorded."
+- "Folder everywhere": "Survives every planned move without re-scope PRs, but an ADR for src/gates/** or src/templates/** is then shown for dozens of files it has nothing to do with."
+
+C40. "Next harvest PR: the classifiers also found code shaped for a tool that carries no comment at all (for example bounded loops in src/harness.ts and src/gates/effectiveConfig.ts, Deno casts in src/exec.ts, ignore-marker refusals in src/gates/coverage.ts). No comment is removed there, so nothing is lost by the burn-down. Should these sites get a record?"
+
+- "List them in the harvest record only (Recommended)": "The record's Method section names each site, as the first harvest did. No ADR: for most of them no commit or measurement shows that a tool is the reason, and an ADR must state measured behaviour." (selected)
+- "Also write ADRs for them": "Up to about fifteen more workaround ADRs, several for files that v0 tickets 69-71 move soon, and some resting on an inferred reason."
+- "Record them when v0 moves the code": "Listed now; v0 tickets 69-71 write a record for a site when they extract or move it, through the v0 spec's own process."
+
+C41. "Next harvest PR: nine comments state facts about a tool that the code relies on without working around a defect (six about tsrs 0.20.1's TS6307 rules in src/affected, three about GitHub's API in src/merge-ready.ts and src/audit.ts). Tests already hold each behaviour, but the tool version lives only in comments, some of them in test files that the later test/ round will also clean. Where should these facts live?"
+
+- "Tests now; test/ round names versions (Recommended)": "This harvest treats them as held by the named tests. The later harvest for test/ decides where the versions and measured examples go (a workaround ADR scoped to the test file), so a pin bump still finds them." (selected)
+- "Workaround ADR entries now": "The tsrs facts become entries of the src/affected ADR and the GitHub facts get per-file ADRs now, although the code compensates for no defect."
+- "Tests only, no version": "The test titles carry the rules; no document names tsrs 0.20.1 or the GitHub behaviour once all comments are gone."
+
+C42. "Next harvest PR: four comments in src/affected cite 'André, 2026-12-12' for three rules of the narrowed typecheck (it runs a subset of the full typecheck's own commands; no declared project's outputs may be present; a changed project with a reference runs the full typecheck). Tests hold all three rules, but apart from these comments the only written record is PR #71's commit message, and v0 spec section 5.7 reads looser than the code. What should happen to that record when the comments go?"
+
+- "Delete only (Recommended)": "The tests hold the behaviour and the commit message keeps the history. The classifier judged the decisions easy to reverse, so they do not qualify for a why ADR."
+- "Delete, and fix spec 5.7": "As above, plus a separate v0 spec PR that writes the three rules into section 5.7 so the spec no longer reads looser than the code." (selected)
+- "Write a why ADR": "The harvest PR records the three rules as an ADR under docs/adr, against the classifier's judgement that they are not hard to reverse."
+
+C43. "The harvest work turned up three gate problems on main that are outside the comment work: (1) G5 can be bypassed, because jscpd honours ignore markers inside string literals that G5's guard does not look for (measured: a clone drops from 31.8% to 0%); (2) one existing test fails its CPU budget on this machine and cannot run in the gate's snapshot, so the local pre-PR stage refuses on every PR; (3) the Deno twin's path policy lacks the comment-baseline check that the Node one has (not yet verified whether that is intended). Should I have v0 tickets written for them?"
+
+- "One spec PR, three tickets (Recommended)": "An agent writes three v0 tickets in one spec-kind PR, with numbers after the reserved 68-72 and agreed with the session that owns that sequence. Ticket 3 first verifies whether the gap is intended." (selected)
+- "Tickets for 1 and 2 only": "The G5 bypass and the failing test get tickets; the Deno twin's missing check is only noted in the carry-over list."
+- "Record only, no tickets now": "All three stay in the carry-over list until the comment work is finished. The local pre-PR stage keeps refusing in the meantime."
+
+C44. "Next harvest PR: four comments say something that no test, name or existing document can hold: a claim of 'full parity' with the Deno twin that is already false (src/gates/pathPolicy.ts), a stale number (135 minutes where the code has 60, src/gates/stageMutation.ts), a note on why a hook body is kept as text for the coverage inventory (src/templates/runtime.ts), and a remark that the generated diff need not be minimal (src/diff.ts). What should the harvest decide for them?"
+
+- "Delete all four (Recommended)": "Two are false, and the other two grant latitude or explain placement without stating behaviour. No test or ADR is added for them." (selected)
+- "Delete; add the diff test": "As above, but a new test pins that two separate changes become one hunk. That turns today's latitude into a requirement a later minimal diff would have to change."
+- "Delete; ADR for generated text": "As the first option, plus a why ADR recording where generated text lives and why. The classifier judged it easy to reverse."
+
+Facts the questions rested on, and where each was verified at `5f394bf7`:
+
+- C38's "eleven comments": the 10 *workaround* rows (14 prose comment tokens: `16-CP15`, `16-MS1`, `16-TJ3+4`, `16-TJ5+6`, `17-MN1+2+3`, `17-TLH4`, `18-FG11`, `18-FG14`, `19-JS3`, `19-SM9`) plus `17-PV1` (`src/provision.ts`, whose reason is already in ADR 0003:19). Tool behavior was measured on 2026-12-16 on darwin-arm64 for `tsrs` 7.1.0-rc.4, Lefthook 2.3.2, `gh` 2.107.0, and jscpd 5.4.3; `WRK-007` reuses `WRK-002`–`WRK-006`'s Stryker 10.1.1 entry, and `WRK-012` cites `@stryker-mutator/core` 10.1.1 source (`child-process-proxy.js`, line 32) and Decision 67's `g6-slow` measurement.
+- C39's "16 of 30 files" in `src/affected`: measured at `f948c03b`; PR #90 (`847278be`) added `src/affected/safetyLedger.ts` (0 prose comments, no bounded-walk shape), making 16 of 31 files under `src/affected/**`.
+- C43's three defects: (1) measured on jscpd 5.4.3 (31.8% to 0% of 22 lines with markers in string literals, template literals or after `#`, `WRK-011`); (2) `test/affected.tsProvider.test.ts:501` runs `git ls-files` in the snapshot without `.git` and exceeds its 1000 ms CPU budget under G2's coverage collector; (3) `src/gates/pathPolicy.ts` runs `checkCommentBaselineFile` (lines 388, 427 and 464) while `.superman/deno-bootstrap/pr-policy.ts` has no comment-baseline check.
+
+| # | Question | André's answer | Effect |
+|---|---|---|---|
+| C38 | Which of the six drafted workaround ADRs should the second harvest PR write? | "All six (Recommended)" | Writes `WRK-007` to `WRK-012`; `WRK-010` (`src/forge.ts`) names the measured `gh` version (2.107.0) and states superman does not pin `gh`. No new ADR for `src/provision.ts` (ADR 0003:19 already holds it). The spec's *Workaround ADR* bullet is updated to cover unpinned PATH tools |
+| C39 | What scope should the new workaround ADRs take? | "Folder for affected, file elsewhere (Recommended)" | `WRK-007` scopes `src/affected/**` (surviving v0 ticket 71's moves); `WRK-008` to `WRK-012` scope one file each. One spec-kind PR before v0 ticket 69 re-scopes the moved ADRs (`WRK-010`, `WRK-011`, `WRK-012`) together with `WRK-004` |
+| C40 | Should comment-free code shaped for a tool get a record? | "List them in the harvest record only (Recommended)" | `.scratch/comment-policy/harvest/src-2.md` (*Method*) lists every comment-free site by path, line and behavior; no new ADR is written for them |
+| C41 | Where should the nine tool-fact prose comments (six tsrs 0.20.1, three GitHub API) live? | "Tests now; test/ round names versions (Recommended)" | All nine stay *test (held)* in `src-2.md`; the `test/` harvest round records the tool versions and measured examples in workaround ADRs scoped to those test files |
+| C42 | What happens to the four "André, 2026-12-12" narrowed-typecheck citations in `src/affected/`? | "Delete, and fix spec 5.7" | Rows `16-CP1`, `16-CP16`, `16-CP26` and `16-CP28` delete the citations while tests hold the rules; a separate v0 spec-kind PR (`spec/superman-v0-harvest-findings`) writes the three rules into v0 spec §5.7 |
+| C43 | Should v0 tickets be written for the three gate defects found on `main`? | "One spec PR, three tickets (Recommended)" | The separate v0 spec-kind PR `spec/superman-v0-harvest-findings` initially targeted three v0 tickets (jscpd ignore-marker guard, snapshot/CPU-budget dogfood test, Deno twin baseline-check verification) and carries two v0 tickets after verifying the Deno twin is unused, C14-frozen and retiring (dropping the Deno-twin ticket); this PR records the measured facts and names no ticket number |
+| C44 | What should the harvest decide for the four clauses with no other home? | "Delete all four (Recommended)" | Rows `20-PP1`, `19-SM6`, `17-TRT3` and `18-DF1` delete those clauses without adding a test or ADR, each stating in one clause why (false at `5f394bf7`, stale, or states no behavior) |
+
+**What this PR adds to the selected options.**
+
+- C38's selection authorizes a workaround ADR for an unpinned PATH tool (`gh`); this PR repairs the one sentence in `.scratch/comment-policy/spec.md` (*Policy*, **Workaround ADR**) that required a pinned version, citing C38. `SUP-011-no-prose-comments.rules.ts` checks no version text and does not change.
+- C42 and C43 name no branch; the separate v0 spec-kind PR is `spec/superman-v0-harvest-findings`. So that no reason is lost between two PRs (story 45), ticket 16 adds `spec/superman-v0-harvest-findings` to its `Blocked by:` line (`src/tickets.ts:18` and `src/gates/traceability.ts:71` admit any `spec/<branch>` blocker).
+- Tickets 16 to 20 stay `Status: blocked` at `8c708b26`, because ticket 15 (PR #134) is still open (`Status: ready-for-agent`) even though `spec/superman-v0-harvest-findings` (PR #140) merged at `8c708b26` (after PR #135 merged at `926ae698`); a follow-up `spec/comment-policy-*` PR sets their `Status:` lines to `ready-for-agent` once ticket 15 has merged, since neither a ticket PR nor a `spec/superman-v0-*` PR may edit `.scratch/comment-policy/issues/` under G4.
 
 ## Open
 

@@ -15,7 +15,7 @@
 - [ ] Every file of this ticket measures 0 prose comments on the head, as `pnpm exec archgate check --strict` measures it through SUP-011, or as `superman gate pre-pr --gate G13` measures it where the base declares G13.
 - [ ] Each removed prose comment's meaning is where `.scratch/comment-policy/harvest/src-2.md` sends it, or that record says the prose comment restated the code. The record names each prose comment by file and line at the commit it measured, and that commit stays the reference when the PR's base has moved on (spec *Per area*).
 - [ ] Each test the PR adds checks behavior the code already has. It goes red against a deliberately broken line of that code and green on the real code; the PR's description records both runs, and the broken line is never committed (C35; spec *Burn-down*, *Tests*).
-- [ ] Behavior is unchanged: G9's refactor replay passes the full suite at every commit, G6 passes or is `n/a` for a change that adds no line, and no behavior a test checks is dropped. Code review checks that no assertion is removed or loosened, and that a case split into one case per scenario keeps every assertion of the case it replaces.
+- [ ] Behavior is unchanged: G9's refactor replay passes the full suite at every commit, G6 passes (deleting the catch-only prose comment in `src/forge.ts` leaves one modified `} catch {}` line holding no selected mutant; the four new tests add lines only in `test/`, outside this ticket's files), and no behavior a test checks is dropped. Code review checks that no assertion is removed or loosened, and that a case split into one case per scenario keeps every assertion of the case it replaces.
 - [ ] No prose comment is added anywhere: every file the PR changes measures at most as many prose comments on the head as on the base.
 - [ ] A file the PR renames is a new file to SUP-011 and to G6: it holds no prose comment at its new path, and G6 measures it whole against the mutant budget (spec *Mutation*). A file or folder that a workaround ADR names as its scope is renamed, deleted or emptied only after the spec-kind PR that re-scopes that ADR (spec *Per area*), and `pnpm exec archgate check --strict` passes, the workaround ADR check included.
 - [ ] Baselines follow the base the PR is tested against (C31; spec *Arming in parallel*). Where the base does not declare G13, so that `git show <base>:superman.config.json | jq -e '.gates.comments.enabled'` exits non-zero, `git diff --quiet <base>...HEAD -- .superman/comment-baselines.json` exits 0, and SUP-011 reports each of the 4 files as `fell to 0`, or, for a file the PR renames or deletes, as `no longer exists`. Where the base declares G13, the PR removes the 4 entries, lowers or removes the entry of every other file whose count it lowers, and G13 passes.
@@ -26,10 +26,10 @@
 **Mutation dispositions:** 33 (story 46): the 31 that belong to these four files, and two of `src/gates/protectedFields.ts` that also bind the bytes of `src/git.ts`. At `0afa701c` this command prints all 33:
 
 ```sh
-jq -r '.dispositions[] | select(any(.assumptions[]; .path | IN("src/git.ts", "src/diff.ts", "src/forge.ts", "src/glob.ts"))) | .file + " " + (.identity | tojson)' .superman/ci/mutation-dispositions.json
+jq -r '.dispositions[] | select((.file | IN("src/git.ts", "src/diff.ts", "src/forge.ts", "src/glob.ts")) or any(.assumptions[]?; .path | IN("src/git.ts", "src/diff.ts", "src/forge.ts", "src/glob.ts"))) | .file + " " + (.identity | tojson)' .superman/ci/mutation-dispositions.json
 ```
 
-This ticket reopens 23 of them, which match their bound bytes at `0afa701c`:
+This ticket reopens 23 of them, which match their bound bytes at `0afa701c` (after PR #90 merged at `847278be`, changing `src/git.ts`, the 11 `src/git.ts` entries below are already reopened on `main`, leaving the 11 `src/diff.ts` entries and 1 `src/glob.ts` entry — 12 in all — newly reopened by this ticket):
 
 ```text
 src/diff.ts "BlockStatement:function:0fae60910ba052b120962fd5f74dde92296a8a71b2950e589bfdc16f955617ac+485:{\n    suffix++;\n  }->{}"
