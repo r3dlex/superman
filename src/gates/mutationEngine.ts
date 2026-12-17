@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { join, sep } from "node:path";
 import type { ExecHost } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import { asObject, nonEmptyText } from "../json.ts";
@@ -61,7 +63,7 @@ export type AllowedOptionSpec = {
   omission?: boolean;
 };
 
-type MutantSpan = {
+export type MutantSpan = {
   startLine: number;
   startColumn?: number;
   endLine: number;
@@ -98,7 +100,7 @@ export type EngineReviewedDisposition = {
   assumptions: { path: string; sha256: string }[];
 };
 
-export type MutationEngineLane = "normal" | "slow" | "corpus" | "broad";
+export type MutationEngineLane = "normal" | "slow" | "corpus" | "broad" | "compare";
 
 export type EngineSelectionPlan = {
   selectionRule: string;
@@ -112,8 +114,9 @@ export type EngineSelectionPlan = {
 
 export type EngineRunSpec = {
   id: string;
-  mode: "changed-lines" | "new-files" | "whole-scope";
+  mode: "changed-lines" | "new-files" | "whole-files" | "whole-scope";
   files: string[];
+  revision?: "base" | "candidate";
 };
 
 export type EnginePreRunCountResult =
@@ -145,7 +148,7 @@ export type EnginePreRunCountResult =
     }
   | { ok: false; kind: MutationEngineFailureKind; reason: string };
 
-type EngineReportResult =
+export type EngineReportResult =
   | {
       ok: true;
       partial: boolean;
@@ -169,6 +172,7 @@ export type MutationEngineAdapter = {
   readonly optionsAllowlist: readonly AllowedOptionSpec[];
   readonly outcomeTable: Readonly<Record<string, G6OutcomeClass>>;
   readonly measureNewSource?: boolean;
+  readonly reportRelativePath?: string;
   readPin: (ctx: {
     root: string;
     scanRoot: string;
@@ -185,12 +189,31 @@ export type MutationEngineAdapter = {
     env: Record<string, string | undefined>;
     host?: ExecHost;
     timeoutMs: number;
+    scope?: readonly string[];
+    candidateFiles?: readonly string[];
   }) => Promise<{ ok: true } | { ok: false; kind: MutationEngineFailureKind; reason: string }>;
   planRuns?: (selection: EngineSelectionPlan, lane: MutationEngineLane) => EngineRunSpec[];
+  prepareRun?: (ctx: {
+    mode: "count" | "measure";
+    run: EngineRunSpec;
+    root: string;
+    cwd: string;
+    runDir: string;
+    outputPath: string;
+    selection: EngineSelectionPlan;
+    lane: MutationEngineLane;
+    baseSha: string;
+    evaluatedSha: string;
+    env: Record<string, string | undefined>;
+    host?: ExecHost;
+    timeoutMs: number;
+  }) => Promise<{ ok: true; cwd: string } | { ok: false; kind: MutationEngineFailureKind; reason: string }>;
   buildRequiredFlags: (ctx: {
     mode: "count" | "measure";
     run: EngineRunSpec;
     outputPath: string;
+    outputDir?: string;
+    cwd?: string;
     selection: EngineSelectionPlan;
     lane: MutationEngineLane;
     baseSha: string;
@@ -283,6 +306,20 @@ export function isSafeRelativePath(value: unknown): value is string {
   if (typeof value !== "string" || value.length === 0 || value.trim() !== value) return false;
   if (value.startsWith("/") || value.includes("\\") || value.includes("\0")) return false;
   return !value.split("/").includes("..");
+}
+
+export function readDiskBytes(scanRoot: string, relPath: string): Buffer | undefined {
+  if (!isSafeRelativePath(relPath)) return undefined;
+  let bytes: Buffer | undefined;
+  try {
+    const rootReal = realpathSync(scanRoot);
+    const target = join(rootReal, relPath);
+    if (lstatSync(target).isFile()) {
+      const resolved = realpathSync(target);
+      if (resolved.startsWith(`${rootReal}${sep}`)) bytes = readFileSync(resolved);
+    }
+  } catch {}
+  return bytes;
 }
 
 function validateNormalLaneConfig(normalLane: unknown, pointerPrefix: string): SchemaError[] {
@@ -901,16 +938,17 @@ export function planEngineSelection(params: {
   const baseSet = new Set(params.baseFiles);
   const changedSet = new Set(params.changedFiles);
   const changedInScope = inScope.filter((file) => changedSet.has(file));
-  const changedLineFiles = changedInScope.filter((file) => baseSet.has(file));
+  const existingChanged = changedInScope.filter((file) => baseSet.has(file));
   const newFiles = changedInScope.filter((file) => !baseSet.has(file));
+  const isCompare = params.lane === "compare";
   return {
     selectionRule: params.selectionRule,
     changedFiles: changedInScope,
-    changedLineFiles,
+    changedLineFiles: isCompare ? [] : existingChanged,
     newFiles,
     measuredNewFiles: params.measureNewSource ? newFiles : [],
     notMeasured: params.measureNewSource ? [] : newFiles,
-    wholeFiles: [],
+    wholeFiles: isCompare ? existingChanged : [],
   };
 }
 

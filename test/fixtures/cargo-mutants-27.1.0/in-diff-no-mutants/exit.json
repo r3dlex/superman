@@ -1,0 +1,4 @@
+{
+  "command": ["cargo", "mutants", "--list", "--json", "--no-config", "--in-diff", "diff.patch"],
+  "exit_code": 0
+}

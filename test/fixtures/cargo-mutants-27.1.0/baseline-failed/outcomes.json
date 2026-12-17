@@ -1,0 +1,35 @@
+{
+  "outcomes": [
+    {
+      "scenario": "Baseline",
+      "summary": "Failure",
+      "log_path": "log/baseline.log",
+      "diff_path": null,
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.230210667,
+          "process_status": "Success",
+          "argv": ["/opt/homebrew/bin/cargo", "test", "--no-run", "--verbose", "--package=baseline-failed@0.1.0"]
+        },
+        {
+          "phase": "Test",
+          "duration": 0.22566625,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": ["/opt/homebrew/bin/cargo", "test", "--verbose", "--package=baseline-failed@0.1.0"]
+        }
+      ]
+    }
+  ],
+  "total_mutants": 0,
+  "missed": 0,
+  "caught": 0,
+  "timeout": 0,
+  "unviable": 0,
+  "success": 0,
+  "start_time": "2026-12-17T04:53:42.443898Z",
+  "end_time": "2026-12-17T04:53:42.900735Z",
+  "cargo_mutants_version": "27.1.0"
+}

@@ -1,0 +1,4 @@
+{
+  "command": ["cargo", "mutants", "--list", "--json", "--no-config", "--file", "nonexistent.rs"],
+  "exit_code": 0
+}

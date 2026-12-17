@@ -1,0 +1,9 @@
+--- a/crates/core/src/lib.rs
++++ b/crates/core/src/lib.rs
+@@ -1,5 +1,5 @@
+ pub fn touched(n: i32) -> i32 {
+     let base = n;
+-    let delta = 1;
++    let delta = 2;
+     base + delta
+ }

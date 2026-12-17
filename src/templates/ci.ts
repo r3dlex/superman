@@ -7,6 +7,12 @@
  * written. There is no hosted fallback, no new VM/image platform and no
  * `continue-on-error` failover.
  */
+
+import {
+  CARGO_MUTANTS_DEFAULT_VERSION,
+  CARGO_MUTANTS_ENGINE_NAME,
+  isSafeCargoMutantsPin,
+} from "../gates/cargoMutantsEngine.ts";
 import {
   buildPolyglotMutationDelegations,
   engineWorkflowSlug,
@@ -143,6 +149,16 @@ function toolErrors(
     if (!text(tools[name])) errors.push(`ci profile: ${id}: missing exact pin for ${name}`);
     else if (lockTools[name] !== tools[name]) {
       errors.push(`ci profile: ${id}: ${name} ${tools[name]} is not the reviewed ${lockTools[name] ?? "pin"}`);
+    }
+  }
+  if (Object.hasOwn(tools, CARGO_MUTANTS_ENGINE_NAME)) {
+    const rawPin = tools[CARGO_MUTANTS_ENGINE_NAME];
+    if (!text(rawPin) || !isSafeCargoMutantsPin(rawPin)) {
+      errors.push(`ci profile: ${id}: ${CARGO_MUTANTS_ENGINE_NAME} version must be a strict semver`);
+    } else if (Object.hasOwn(lockTools, CARGO_MUTANTS_ENGINE_NAME) && lockTools[CARGO_MUTANTS_ENGINE_NAME] !== rawPin) {
+      errors.push(
+        `ci profile: ${id}: ${CARGO_MUTANTS_ENGINE_NAME} ${rawPin} is not the reviewed ${lockTools[CARGO_MUTANTS_ENGINE_NAME]}`,
+      );
     }
   }
   return errors;
@@ -339,6 +355,12 @@ function optionalPolicyErrors(value: Partial<CiProfile>, lockTools: Record<strin
   if (value.broadMutation !== undefined) errors.push(...broadMutationErrors(value.broadMutation));
   if (value.jobLocalTools !== undefined) errors.push(...jobLocalToolsErrors(value.jobLocalTools, lockTools));
   if (value.mutationEngines !== undefined) errors.push(...mutationEnginesProfileErrors(value.mutationEngines));
+  if (Object.hasOwn(lockTools, CARGO_MUTANTS_ENGINE_NAME)) {
+    const lockPin = lockTools[CARGO_MUTANTS_ENGINE_NAME];
+    if (!text(lockPin) || !isSafeCargoMutantsPin(lockPin)) {
+      errors.push(`ci profile: lock pin for ${CARGO_MUTANTS_ENGINE_NAME} must be a strict semver`);
+    }
+  }
   return errors;
 }
 
@@ -369,6 +391,44 @@ function platformEntriesErrors(profiles: CiPlatform[], lockTools: Record<string,
   return errors;
 }
 
+function findCargoMutantsDeclaration(engines: readonly unknown[] | undefined): MutationEngineDeclaration | undefined {
+  return (engines ?? []).find(
+    (item): item is MutationEngineDeclaration =>
+      isRecord(item) &&
+      isEngineDeclaration(item as MutationEngineConfigEntry) &&
+      item.tool === CARGO_MUTANTS_ENGINE_NAME,
+  );
+}
+
+function cargoMutantsConsistencyErrors(
+  profiles: readonly CiPlatform[],
+  mutationEngines: unknown,
+  lockTools: Readonly<Record<string, string>>,
+): string[] {
+  if (Object.hasOwn(lockTools, CARGO_MUTANTS_ENGINE_NAME)) return [];
+  const declared: { id: string; pin: string }[] = [];
+  for (const platform of profiles) {
+    const tools = platform?.tools;
+    if (!isRecord(tools) || !Object.hasOwn(tools, CARGO_MUTANTS_ENGINE_NAME)) continue;
+    const rawPin = tools[CARGO_MUTANTS_ENGINE_NAME];
+    if (text(rawPin) && isSafeCargoMutantsPin(rawPin)) {
+      declared.push({ id: platform.id, pin: rawPin });
+    }
+  }
+  if (declared.length === 0) return [];
+  const cargoEntry = Array.isArray(mutationEngines) ? findCargoMutantsDeclaration(mutationEngines) : undefined;
+  const expectedPin = cargoEntry
+    ? (declared.find((item) => item.id === resolveEngineLeg(cargoEntry))?.pin ?? CARGO_MUTANTS_DEFAULT_VERSION)
+    : (declared[0] as { id: string; pin: string }).pin;
+  const errors: string[] = [];
+  for (const item of declared) {
+    if (item.pin !== expectedPin) {
+      errors.push(`ci profile: ${item.id}: ${CARGO_MUTANTS_ENGINE_NAME} ${item.pin} conflicts with ${expectedPin}`);
+    }
+  }
+  return errors;
+}
+
 /**
  * Every missing or unapproved fact, one line each. An empty array is the
  * only shape that may render a workflow.
@@ -380,7 +440,11 @@ export function ciProfileErrors(profile: unknown, lockTools: Record<string, stri
   if (!Array.isArray(value.profiles) || value.profiles.length !== REQUIRED_PLATFORMS.length) {
     return [...errors, "ci profile: exactly the three native platform profiles are required"];
   }
-  return [...errors, ...platformEntriesErrors(value.profiles, lockTools)];
+  return [
+    ...errors,
+    ...platformEntriesErrors(value.profiles, lockTools),
+    ...cargoMutantsConsistencyErrors(value.profiles, value.mutationEngines, lockTools),
+  ];
 }
 
 function quote(value: string): string {
@@ -452,7 +516,48 @@ function uploadReceiptSteps(uploadArtifactSha: string, artifactName: string, rec
   ];
 }
 
-function checkoutSteps(checkout: string, tools: readonly CiJobLocalTool[] | undefined): string[] {
+type CargoMutantsWorkflowConfig = {
+  leg: CiPlatform["id"];
+  pin: string;
+};
+
+function resolveCargoMutantsWorkflow(
+  profile: CiProfile,
+  engines: readonly MutationEngineConfigEntry[] | undefined,
+  lockTools?: Readonly<Record<string, string>>,
+): CargoMutantsWorkflowConfig | undefined {
+  const entry = findCargoMutantsDeclaration(engines);
+  if (!entry) return undefined;
+  const leg = resolveEngineLeg(entry);
+  const platform = profile.profiles.find((item) => item.id === leg);
+  if (!platform) return undefined;
+  const rawPin =
+    lockTools?.[CARGO_MUTANTS_ENGINE_NAME] ??
+    platform.tools[CARGO_MUTANTS_ENGINE_NAME] ??
+    CARGO_MUTANTS_DEFAULT_VERSION;
+  if (!isSafeCargoMutantsPin(rawPin)) {
+    throw new Error(`invalid ${CARGO_MUTANTS_ENGINE_NAME} pin: ${singleLine(rawPin)}`);
+  }
+  return { leg: platform.id, pin: rawPin };
+}
+
+function cargoMutantsInstallSteps(pin: string, matrixLeg?: CiPlatform["id"]): string[] {
+  return [
+    '      - name: "Install job-local cargo-mutants"',
+    ...(matrixLeg ? [`        if: matrix.platform == '${matrixLeg}'`] : []),
+    "        env:",
+    `          CARGO_MUTANTS_ROOT: ${quote(`${RUNNER_TEMP_PREFIX}cargo-mutants`)}`,
+    "        run: |",
+    `          cargo install --locked --version ${pin} cargo-mutants --root "$CARGO_MUTANTS_ROOT"`,
+    '          printf \'%s/bin\\n\' "$CARGO_MUTANTS_ROOT" >> "$GITHUB_PATH"',
+  ];
+}
+
+function checkoutSteps(
+  checkout: string,
+  tools: readonly CiJobLocalTool[] | undefined,
+  extraSteps: readonly string[] = [],
+): string[] {
   return [
     "    steps:",
     `      - uses: actions/checkout@${checkout}`,
@@ -460,6 +565,7 @@ function checkoutSteps(checkout: string, tools: readonly CiJobLocalTool[] | unde
     "          fetch-depth: 0",
     "          persist-credentials: false",
     ...jobLocalToolSteps(tools),
+    ...extraSteps,
     "      - run: superman doctor",
   ];
 }
@@ -475,6 +581,7 @@ function broadMutationCanonicalJob(
   scheduleIf: string,
   actions: { checkout: string; uploadArtifact: string },
   tools: readonly CiJobLocalTool[] | undefined,
+  cargoMutants?: CargoMutantsWorkflowConfig,
 ): string[] {
   const canonicalRunsOn = text(canonical.runnerGroup)
     ? [
@@ -483,6 +590,7 @@ function broadMutationCanonicalJob(
         `      labels: ${JSON.stringify(canonical.runsOn)}`,
       ]
     : [`    runs-on: ${JSON.stringify(canonical.runsOn)}`];
+  const cargoSteps = cargoMutants?.leg === "linux-x64" ? cargoMutantsInstallSteps(cargoMutants.pin) : [];
   return [
     "  broad-mutation:",
     "    name: broad-mutation (linux-x64)",
@@ -492,7 +600,7 @@ function broadMutationCanonicalJob(
     `      HEAD_REF: ${ghaExpr("github.ref_name")}`,
     "      SUPERMAN_LEG: linux-x64",
     ...canonicalRunsOn,
-    ...checkoutSteps(actions.checkout, tools),
+    ...checkoutSteps(actions.checkout, tools, cargoSteps),
     "      - run: superman gate nightly --broad-audit --receipt .superman-ci/broad-mutation.json",
     "        env:",
     '          SUPERMAN_CANONICAL_PLATFORM: "linux-x64"',
@@ -509,8 +617,17 @@ function broadMutationBoundaryJob(
   delegated: readonly CiPlatform[],
   scheduleIf: string,
   withRunnerGroup: boolean,
-  actions: { checkout: string; uploadArtifact: string; tools: readonly CiJobLocalTool[] | undefined },
+  actions: {
+    checkout: string;
+    uploadArtifact: string;
+    tools: readonly CiJobLocalTool[] | undefined;
+    cargoMutants?: CargoMutantsWorkflowConfig;
+  },
 ): string[] {
+  const cargoSteps =
+    actions.cargoMutants && actions.cargoMutants.leg !== "linux-x64"
+      ? cargoMutantsInstallSteps(actions.cargoMutants.pin, actions.cargoMutants.leg)
+      : [];
   return [
     "  broad-mutation-boundary:",
     `    name: broad-mutation-boundary (${ghaExpr("matrix.check")})`,
@@ -525,7 +642,7 @@ function broadMutationBoundaryJob(
     "      matrix:",
     ...matrixRows(delegated, withRunnerGroup),
     ...matrixRunsOnLines(withRunnerGroup),
-    ...checkoutSteps(actions.checkout, actions.tools),
+    ...checkoutSteps(actions.checkout, actions.tools, cargoSteps),
     "      - run: superman gate nightly --receipt .superman-ci/broad-mutation-boundary.json",
     "        env:",
     '          SUPERMAN_CANONICAL_PLATFORM: "linux-x64"',
@@ -544,6 +661,7 @@ function broadMutationJobs(
   profile: CiProfile,
   withRunnerGroup: boolean,
   actions: { checkout: string; uploadArtifact: string },
+  cargoMutants?: CargoMutantsWorkflowConfig,
 ): string[] {
   const broad = profile.broadMutation;
   if (!broad) return [];
@@ -552,10 +670,11 @@ function broadMutationJobs(
   const delegated = profile.profiles.filter((platform) => platform.id !== "linux-x64");
   const scheduleIf = `    if: github.event_name == 'schedule' && github.event.schedule == '${singleLine(broad.weeklyCron)}'`;
   return [
-    ...broadMutationCanonicalJob(canonical, scheduleIf, actions, profile.jobLocalTools),
+    ...broadMutationCanonicalJob(canonical, scheduleIf, actions, profile.jobLocalTools, cargoMutants),
     ...broadMutationBoundaryJob(delegated, scheduleIf, withRunnerGroup, {
       ...actions,
       tools: profile.jobLocalTools,
+      cargoMutants,
     }),
   ];
 }
@@ -611,11 +730,14 @@ function slowMutationEngineJobs(
   profile: CiProfile,
   engines: readonly MutationEngineConfigEntry[] | undefined,
   actions: { checkout: string; uploadArtifact: string },
+  cargoMutants?: CargoMutantsWorkflowConfig,
 ): string[] {
   const lines: string[] = [];
   for (const { engine, platform } of nonStrykerSlowJobEngines(profile, engines)) {
     const slug = engineWorkflowSlug(engine.tool);
     const receiptPath = `.superman-ci/g6-slow-${slug}.json`;
+    const cargoSteps =
+      engine.tool === CARGO_MUTANTS_ENGINE_NAME && cargoMutants ? cargoMutantsInstallSteps(cargoMutants.pin) : [];
     lines.push(
       `  g6-slow-${slug}:`,
       `    name: g6-slow (${singleLine(engine.tool)})`,
@@ -626,7 +748,7 @@ function slowMutationEngineJobs(
       `      SUPERMAN_LEG: ${platform.id}`,
       `      SUPERMAN_MUTATION_ENGINE: ${quote(singleLine(engine.tool))}`,
       ...singlePlatformRunsOn(platform),
-      ...checkoutSteps(actions.checkout, profile.jobLocalTools),
+      ...checkoutSteps(actions.checkout, profile.jobLocalTools, cargoSteps),
       `      - run: superman gate ci --gate G6 --mutation-lane slow --mutation-engine ${singleLine(engine.tool)} --receipt ${receiptPath}`,
       ...uploadReceiptSteps(actions.uploadArtifact, receiptArtifactName(`g6-slow-${slug}-${platform.id}`), receiptPath),
     );
@@ -662,8 +784,14 @@ export function requiredChecks(
  * Render the reviewed workflow. The caller validates first; this function
  * only emits the accepted profile and the Superman entrypoints.
  */
-export function ciTemplate(profile: CiProfile, mutationEngines?: readonly MutationEngineConfigEntry[]): string {
+export function ciTemplate(
+  profile: CiProfile,
+  mutationEngines?: readonly MutationEngineConfigEntry[],
+  lockTools?: Readonly<Record<string, string>>,
+): string {
   const effectiveEngines = mutationEngines ?? profile.mutationEngines;
+  const cargoMutants = resolveCargoMutantsWorkflow(profile, effectiveEngines, lockTools);
+  const matrixCargoSteps = cargoMutants ? cargoMutantsInstallSteps(cargoMutants.pin, cargoMutants.leg) : [];
   const withRunnerGroup = profile.profiles.every((platform) => text(platform.runnerGroup));
   const runsOn = matrixRunsOnLines(withRunnerGroup);
   const actions = {
@@ -682,14 +810,14 @@ export function ciTemplate(profile: CiProfile, mutationEngines?: readonly Mutati
     "      matrix:",
     ...matrixRows(profile.profiles, withRunnerGroup),
     ...runsOn,
-    ...checkoutSteps(actions.checkout, profile.jobLocalTools),
+    ...checkoutSteps(actions.checkout, profile.jobLocalTools, matrixCargoSteps),
     "      - run: superman gate ci --receipt .superman-ci/gates.json",
     ...uploadReceiptSteps(
       actions.uploadArtifact,
       receiptArtifactName(ghaExpr("matrix.platform")),
       ".superman-ci/gates.json",
     ),
-    ...slowMutationEngineJobs(profile, effectiveEngines, actions),
+    ...slowMutationEngineJobs(profile, effectiveEngines, actions, cargoMutants),
     "  nightly:",
     `    name: nightly (${ghaExpr("matrix.check")})`,
     "    if: github.event_name == 'schedule'",
@@ -700,14 +828,14 @@ export function ciTemplate(profile: CiProfile, mutationEngines?: readonly Mutati
     "      matrix:",
     ...matrixRows(profile.profiles, withRunnerGroup),
     ...runsOn,
-    ...checkoutSteps(actions.checkout, profile.jobLocalTools),
+    ...checkoutSteps(actions.checkout, profile.jobLocalTools, matrixCargoSteps),
     "      - run: superman gate nightly --receipt .superman-ci/nightly.json",
     ...uploadReceiptSteps(
       actions.uploadArtifact,
       receiptArtifactName(`nightly-${ghaExpr("matrix.platform")}`),
       ".superman-ci/nightly.json",
     ),
-    ...broadMutationJobs(profile, withRunnerGroup, actions),
+    ...broadMutationJobs(profile, withRunnerGroup, actions, cargoMutants),
   ];
   return `${lines.join("\n")}\n`;
 }

@@ -10,6 +10,7 @@ import {
 } from "../codegraph.ts";
 import { unifiedDiff } from "../diff.ts";
 import type { ExecHost } from "../exec.ts";
+import { CARGO_MUTANTS_DEFAULT_VERSION, CARGO_MUTANTS_ENGINE_NAME } from "../gates/cargoMutantsEngine.ts";
 import { DEFAULT_COMMENT_BASELINE_PATH } from "../gates/commentBaselines.ts";
 import {
   isEngineDeclaration,
@@ -189,12 +190,36 @@ function readPolyglotMutationEngines(root: string, profile: CiProfile): Mutation
   return hasInvalidNonStrykerLeg ? undefined : entries;
 }
 
+function readExistingCargoMutantsPin(root: string): string | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(read(join(root, "superman.lock.json")) as string);
+  } catch {}
+  const tools = isRecord(parsed) && isRecord(parsed.tools) ? parsed.tools : undefined;
+  const raw = tools?.[CARGO_MUTANTS_ENGINE_NAME];
+  return typeof raw === "string" ? raw : undefined;
+}
+
+function resolveInitCargoMutantsPin(
+  profile: CiProfile,
+  mutationEngines: readonly MutationEngineConfigEntry[] | undefined,
+  existingPin: string | undefined,
+): string | undefined {
+  const entry = mutationEngines?.find((item) => isEngineDeclaration(item) && item.tool === CARGO_MUTANTS_ENGINE_NAME);
+  if (!entry || !isEngineDeclaration(entry)) return undefined;
+  const platform = profile.profiles.find(
+    (item) => item.id === resolveEngineLeg(entry),
+  ) as CiProfile["profiles"][number];
+  return existingPin ?? platform.tools[CARGO_MUTANTS_ENGINE_NAME] ?? CARGO_MUTANTS_DEFAULT_VERSION;
+}
+
 function generatedFiles(
   flags: Flags,
   agents: string,
   profile: CiProfile,
   identity: Identity,
   mutationEngines?: readonly MutationEngineConfigEntry[],
+  cargoMutantsPin?: string,
 ): Generated[] {
   const configOptions: ConfigOptions = {
     ...identity,
@@ -212,7 +237,13 @@ function generatedFiles(
       text: configTemplate(configOptions),
       userOwnedGates: flags.repoKind === "polyglot",
     },
-    { file: "superman.lock.json", text: lockTemplate({ codegraph: flags.codegraphHarness !== undefined }) },
+    {
+      file: "superman.lock.json",
+      text: lockTemplate({
+        codegraph: flags.codegraphHarness !== undefined,
+        cargoMutantsVersion: cargoMutantsPin,
+      }),
+    },
     { file: ".archgate/adrs/GEN-001-adr-source.md", text: gen001AdrTemplate(whyAdrs) },
     { file: ".archgate/adrs/GEN-001-adr-source.rules.ts", text: gen001RulesTemplate(whyAdrs) },
     { file: DEFAULT_COMMENT_BASELINE_PATH, text: commentBaselineTemplate() },
@@ -228,7 +259,14 @@ function generatedFiles(
     { file: "AGENTS.md", text: agents },
     { file: "CODEOWNERS", text: codeownersTemplate(identity.approver) },
     { file: ".npmrc", text: npmrcTemplate() },
-    { file: CI_WORKFLOW, text: ciTemplate(profile, mutationEngines) },
+    {
+      file: CI_WORKFLOW,
+      text: ciTemplate(
+        profile,
+        mutationEngines,
+        cargoMutantsPin ? { [CARGO_MUTANTS_ENGINE_NAME]: cargoMutantsPin } : undefined,
+      ),
+    },
   ];
   if (mutationEngines?.some(isEngineDeclaration)) {
     files.push({
@@ -306,7 +344,7 @@ function codegraphGeneratedFiles(
   };
 }
 
-function profileErrors(path: string): { errors: string[]; profile?: CiProfile } {
+function profileErrors(path: string, existingCargoMutantsPin?: string): { errors: string[]; profile?: CiProfile } {
   const text = read(path);
   if (text === undefined) return { errors: [`init: cannot read ci profile: ${path}`] };
   let value: unknown;
@@ -315,7 +353,11 @@ function profileErrors(path: string): { errors: string[]; profile?: CiProfile } 
   } catch {
     return { errors: [`init: ci profile is not JSON: ${path}`] };
   }
-  const errors = ciProfileErrors(value, lockTools());
+  const tools = {
+    ...lockTools(),
+    ...(existingCargoMutantsPin !== undefined ? { [CARGO_MUTANTS_ENGINE_NAME]: existingCargoMutantsPin } : {}),
+  };
+  const errors = ciProfileErrors(value, tools);
   return errors.length
     ? { errors: errors.map((error) => `init: ${error}`) }
     : { errors: [], profile: value as CiProfile };
@@ -456,7 +498,8 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
   const pathConflict = await hooksPathConflict(root, gitTarget);
   if (pathConflict) return { code: 1, stdout: "", stderr: `${pathConflict}\n` };
 
-  const loaded = profileErrors(resolve(cwd, inputs.ciProfile));
+  const existingCargoMutantsPin = readExistingCargoMutantsPin(root);
+  const loaded = profileErrors(resolve(cwd, inputs.ciProfile), existingCargoMutantsPin);
   if (!loaded.profile) return { code: 2, stdout: "", stderr: `${loaded.errors.join("\n")}\n` };
 
   const agents = mergeAgents(read(join(root, "AGENTS.md")));
@@ -468,6 +511,20 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
     };
   }
   const polyglotEngines = flags.repoKind === "polyglot" ? readPolyglotMutationEngines(root, loaded.profile) : [];
+  const cargoMutantsPin = resolveInitCargoMutantsPin(loaded.profile, polyglotEngines, existingCargoMutantsPin);
+  if (cargoMutantsPin !== undefined) {
+    const resolvedErrors = ciProfileErrors(loaded.profile, {
+      ...lockTools(),
+      [CARGO_MUTANTS_ENGINE_NAME]: cargoMutantsPin,
+    });
+    if (resolvedErrors.length) {
+      return {
+        code: 2,
+        stdout: "",
+        stderr: `${resolvedErrors.map((error) => `init: ${error}`).join("\n")}\n`,
+      };
+    }
+  }
   const files = generatedFiles(
     flags,
     agents,
@@ -478,6 +535,7 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
       appSlug: inputs.appSlug,
     },
     polyglotEngines,
+    cargoMutantsPin,
   );
   if (flags.codegraphHarness !== undefined) {
     const codegraph = codegraphGeneratedFiles(root, flags.codegraphHarness, flags.codegraphBin);
