@@ -106,6 +106,52 @@ function makeSingleListEntry(file: string, replacement = "0"): string {
   ]);
 }
 
+function makeMultiOutcomes(summaries: readonly string[]): string {
+  return JSON.stringify({
+    outcomes: [
+      { scenario: "Baseline", summary: "Success", log_path: "log/b.log", diff_path: null, phase_results: [] },
+      ...summaries.map((summary, i) => ({
+        scenario: {
+          Mutant: {
+            name: `src/lib.rs:2:5: replace added with ${i}`,
+            package: "sample-core",
+            file: "src/lib.rs",
+            span: { start: { line: 2, column: 5 }, end: { line: 2, column: 10 } },
+            genre: "FnValue",
+            replacement: String(i),
+          },
+        },
+        summary,
+        log_path: "log/m.log",
+        diff_path: "diff/m.diff",
+        phase_results: [],
+      })),
+    ],
+    total_mutants: summaries.length,
+    missed: summaries.filter((s) => s === "MissedMutant").length,
+    caught: summaries.filter((s) => s === "CaughtMutant").length,
+    timeout: 0,
+    unviable: 0,
+    success: 0,
+    start_time: "2026-12-17T04:53:38.515389Z",
+    end_time: "2026-12-17T04:53:40.257522Z",
+    cargo_mutants_version: CARGO_MUTANTS_RECORDED_VERSION,
+  });
+}
+
+function makeMultiList(count: number): string {
+  return JSON.stringify(
+    Array.from({ length: count }, (_, i) => ({
+      name: `src/lib.rs:2:5: replace added with ${i}`,
+      package: "sample-core",
+      file: "src/lib.rs",
+      span: { start: { line: 2, column: 5 }, end: { line: 2, column: 10 } },
+      genre: "FnValue",
+      replacement: String(i),
+    })),
+  );
+}
+
 function hybridGitHost(cargoRules: readonly Row[]): {
   host: ExecHost;
   calls: { program: string; args: string[]; cwd?: string }[];
@@ -124,6 +170,162 @@ function hybridGitHost(cargoRules: readonly Row[]): {
     }
   }
   return { host: { Command: Command as unknown as ExecHost["Command"], kill() {}, cwd: real.cwd }, calls };
+}
+
+function setupMultiPackageWorkspace(root: string): void {
+  writeFixtureFile(
+    root,
+    "Cargo.toml",
+    [
+      "[ workspace ] # root workspace",
+      'default-members = ["crates/alpha"]',
+      "members = [",
+      '  "crates/x#1", "./crates/alpha//", # member after quoted hash',
+      '  "./crates/beta/",',
+      '  "./crates/ignored/",',
+      "]",
+      "exclude = [",
+      "  'crates/y#1', 'crates/ignored/',",
+      "] # trailing comment",
+      "",
+    ].join("\n"),
+  );
+  writeFixtureFile(
+    root,
+    "crates/alpha/Cargo.toml",
+    [
+      "[ package ]",
+      'rename = "ignored"',
+      'exclude = ["crates/alpha"]',
+      'name = "alpha-pkg" # primary name',
+      "name = aba",
+      "name = invalid_unquoted",
+      'name = "unterminated',
+      "name = 'unterminated",
+      'name = broken"',
+      "name = broken'",
+      'version = "0.1.0"',
+      "[[bin]]",
+      'name = "not-package-name"',
+      "[package.metadata]",
+      'name = "also-ignored"',
+      "",
+    ].join("\n"),
+  );
+  writeFixtureFile(root, "crates/beta/Cargo.toml", "[package]\nname = 'beta-pkg'\n");
+  writeFixtureFile(root, "crates/ignored/Cargo.toml", "[package]\nname = 'ignored-pkg'\n");
+  writeFixtureFile(root, "crates/orphan/Cargo.toml", "[package]\nname = 'orphan-pkg'\n");
+  writeFixtureFile(root, "crates/alpha/src/lib.rs", "pub fn a() {}\n");
+  writeFixtureFile(root, "crates/beta/src/lib.rs", "pub fn b() {}\n");
+  writeFixtureFile(root, "crates/ignored/src/lib.rs", "pub fn i() {}\n");
+  writeFixtureFile(root, "crates/orphan/src/lib.rs", "pub fn o() {}\n");
+}
+
+function setupPathCargoRepo(): {
+  root: string;
+  baseSha: string;
+  headSha: string;
+  env: Record<string, string>;
+} {
+  const root = tracker.track(initRepo("superman-cm-e2e-"));
+  const binDir = tracker.makeDir("superman-cm-bin-");
+  const fakeCargo = join(binDir, "cargo");
+  writeFileSync(
+    fakeCargo,
+    [
+      "#!/usr/bin/env node",
+      'const fs = require("node:fs");',
+      'const path = require("node:path");',
+      "const args = process.argv.slice(2);",
+      'if (args[0] === "mutants" && args.includes("--version")) {',
+      `  process.stdout.write(${JSON.stringify(CARGO_MUTANTS_FIXTURES.versionText)});`,
+      "  process.exit(0);",
+      "}",
+      'if (args[0] === "mutants" && args.includes("--list")) {',
+      `  process.stdout.write(${JSON.stringify(CARGO_MUTANTS_FIXTURES.inDiffFnBody.listJson)});`,
+      "  process.exit(0);",
+      "}",
+      'const outIdx = args.indexOf("--output");',
+      "if (outIdx !== -1) {",
+      '  const outDir = path.join(args[outIdx + 1], "mutants.out");',
+      "  fs.mkdirSync(outDir, { recursive: true });",
+      `  fs.writeFileSync(path.join(outDir, "outcomes.json"), ${JSON.stringify(CARGO_MUTANTS_FIXTURES.inDiffFnBody.outcomesJson)});`,
+      "  process.exit(0);",
+      "}",
+      "process.exit(1);",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  chmodSync(fakeCargo, 0o755);
+
+  const cfg = JSON.parse(
+    configTemplate({
+      repo: "acme/rust-app",
+      approver: "alice",
+      appId: 123456,
+      appSlug: "acme-bot",
+      repoKind: "polyglot",
+      requiredChecks: [
+        { workflow: ".github/workflows/superman.yml", job: "gates (ubuntu-24.04-arm)", app: "github-actions" },
+      ],
+      mutationEngines: [makeRustEngineEntry({ scope: ["crates/core/src/**/*.rs"] })],
+    }),
+  ) as { gates: Record<string, unknown> };
+  cfg.gates.typecheck = ["true"];
+  cfg.gates.lint = ["true"];
+  cfg.gates.test = ["true"];
+  writeFixtureFile(root, "superman.config.json", `${JSON.stringify(cfg, null, 2)}\n`);
+  writeFixtureFile(
+    root,
+    "superman.lock.json",
+    JSON.stringify({
+      version: 1,
+      pocock: { repo: "mattpocock/skills", sha: "0".repeat(40), files: {} },
+      overlay: { repo: "r3dlex/superman", version: "0.1.0", files: {} },
+      tools: { [CARGO_MUTANTS_ENGINE_NAME]: CARGO_MUTANTS_RECORDED_VERSION },
+    }),
+  );
+  writeFixtureFile(
+    root,
+    ".superman/ci/bootstrap.json",
+    JSON.stringify({
+      version: 1,
+      tools: {},
+      declarations: [],
+      stages: {
+        "pre-pr": ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"],
+        ci: ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"],
+        nightly: ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"],
+      },
+    }),
+  );
+  writeFixtureFile(
+    root,
+    ".superman/ci/tool-assets.json",
+    JSON.stringify({
+      deno: {
+        version: "2.9.9",
+        "linux-arm64": {
+          url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno-aarch64-unknown-linux-gnu.zip",
+          sha256: "a".repeat(64),
+          status: "accepted",
+          approval: "gate1.md#1",
+        },
+      },
+    }),
+  );
+  writeFixtureFile(root, "Cargo.toml", '[workspace]\nmembers = ["crates/core"]\n');
+  writeFixtureFile(root, "crates/core/Cargo.toml", '[package]\nname = "sample-core"\nversion = "0.1.0"\n');
+  writeFixtureFile(root, "crates/core/src/lib.rs", TOUCHED_BASE_SRC);
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "base");
+  const baseSha = git(root, "rev-parse", "HEAD");
+  writeFixtureFile(root, "crates/core/src/lib.rs", TOUCHED_CAND_SRC);
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "head");
+  const headSha = git(root, "rev-parse", "HEAD");
+  return { root, baseSha, headSha, env: { PATH: `${binDir}:${process.env.PATH ?? ""}` } };
 }
 
 describe("cargo-mutants pull-request line and new-file selection", () => {
@@ -281,54 +483,78 @@ describe("cargo-mutants pull-request line and new-file selection", () => {
     expect(cargoRunCalls.every((c) => c.cwd?.endsWith("/apps/sarif-core"))).toBe(true);
   });
 
-  test("uses merge-base SHA when available and falls back to baseSha on error, non-zero exit, or blank stdout", async () => {
+  test("uses git merge-base SHA with literal pathspecs and unquoted paths when merge-base succeeds", async () => {
     const root = tracker.makeDir();
     writeSingleCrate(root, "sample-core", TOUCHED_CAND_SRC);
     const mergeSha = "9".repeat(40);
-    const cases = [
-      { reply: { status: 0, stdout: `${mergeSha}\n` }, expectedBase: mergeSha },
-      { reply: { status: 1, stdout: `${mergeSha}\n` }, expectedBase: SHA_BASE },
-      { reply: { status: 0, stdout: "   \n" }, expectedBase: SHA_BASE },
-      { reply: { throwNotFound: true }, expectedBase: SHA_BASE },
-    ];
-    for (const item of cases) {
-      const diffArgsSeen: string[][] = [];
-      const { host } = makeCargoMutantsHost({
-        mergeBaseReply: item.reply,
-        diffReply: (call) => {
-          diffArgsSeen.push(call.args);
-          return { status: 0, stdout: "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,1 @@\n-a\n+b\n" };
-        },
-        listReply: { status: 0, stdout: makeSingleListEntry("src/lib.rs") },
-        measureReply: (call) => {
-          writeCargoMutantsOutput(
-            extractArgValue(call.args, "--output") as string,
-            makeSingleCaughtOutcomes("src/lib.rs"),
-          );
-          return { status: 0 };
-        },
-      });
-      const out = await executeMutationEngineSeam(makeSeamContext(root, host));
-      expect(out.result.status).toBe("pass");
-      expect(diffArgsSeen[0]).toContain(item.expectedBase);
-      expect(diffArgsSeen[0]).toContain(SHA_EVAL);
-      expect(diffArgsSeen[0]?.some((arg) => arg.startsWith("--relative="))).toBe(false);
-    }
+    const diffArgsSeen: string[][] = [];
+    const { host } = makeCargoMutantsHost({
+      mergeBaseReply: { status: 0, stdout: `${mergeSha}\n` },
+      diffReply: (call) => {
+        diffArgsSeen.push(call.args);
+        return { status: 0, stdout: "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,1 @@\n-a\n+b\n" };
+      },
+      listReply: { status: 0, stdout: makeSingleListEntry("src/lib.rs") },
+      measureReply: (call) => {
+        writeCargoMutantsOutput(
+          extractArgValue(call.args, "--output") as string,
+          makeSingleCaughtOutcomes("src/lib.rs"),
+        );
+        return { status: 0 };
+      },
+    });
+    const out = await executeMutationEngineSeam(makeSeamContext(root, host));
+    expect(out.result.status).toBe("pass");
+    expect(diffArgsSeen[0]?.slice(0, 4)).toEqual(["-c", "core.quotePath=false", "--literal-pathspecs", "diff"]);
+    expect(diffArgsSeen[0]).toContain(mergeSha);
+    expect(diffArgsSeen[0]).toContain(SHA_EVAL);
+    expect(diffArgsSeen[0]?.some((arg) => arg.startsWith("--relative="))).toBe(false);
   });
 
-  test("fails command when git diff exits non-zero during count or during measured preparation", async () => {
+  test.each([
+    { label: "non-zero exit", reply: { status: 1, stdout: `${"9".repeat(40)}\n` } },
+    { label: "blank stdout", reply: { status: 0, stdout: "   \n" } },
+    { label: "missing git binary ENOENT", reply: { throwNotFound: true } },
+  ])("falls back to baseSha when git merge-base returns $label", async ({ reply }) => {
     const root = tracker.makeDir();
     writeSingleCrate(root, "sample-core", TOUCHED_CAND_SRC);
-    const { host: countFailHost } = makeCargoMutantsHost({
-      diffReply: { status: 128, stderr: "fatal: bad object" },
+    const diffArgsSeen: string[][] = [];
+    const { host } = makeCargoMutantsHost({
+      mergeBaseReply: reply,
+      diffReply: (call) => {
+        diffArgsSeen.push(call.args);
+        return { status: 0, stdout: "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,1 @@\n-a\n+b\n" };
+      },
+      listReply: { status: 0, stdout: makeSingleListEntry("src/lib.rs") },
+      measureReply: (call) => {
+        writeCargoMutantsOutput(
+          extractArgValue(call.args, "--output") as string,
+          makeSingleCaughtOutcomes("src/lib.rs"),
+        );
+        return { status: 0 };
+      },
     });
-    const out = await executeMutationEngineSeam(makeSeamContext(root, countFailHost));
+    const out = await executeMutationEngineSeam(makeSeamContext(root, host));
+    expect(out.result.status).toBe("pass");
+    expect(diffArgsSeen[0]).toContain(SHA_BASE);
+    expect(diffArgsSeen[0]).toContain(SHA_EVAL);
+  });
+
+  test("fails with failed-command when git diff exits non-zero during pre-run count", async () => {
+    const root = tracker.makeDir();
+    writeSingleCrate(root, "sample-core", TOUCHED_CAND_SRC);
+    const { host } = makeCargoMutantsHost({ diffReply: { status: 128, stderr: "fatal: bad object" } });
+    const out = await executeMutationEngineSeam(makeSeamContext(root, host));
     expect(out.result.status).toBe("fail");
     expect(out.result.kind).toBe("failed-command");
     expect(out.result.reason).toContain("failed to build unified diff");
+  });
 
+  test("fails with failed-command when git diff exits non-zero during measured preparation", async () => {
+    const root = tracker.makeDir();
+    writeSingleCrate(root, "sample-core", TOUCHED_CAND_SRC);
     let diffCount = 0;
-    const { host: measureFailHost } = makeCargoMutantsHost({
+    const { host } = makeCargoMutantsHost({
       diffReply: () => {
         diffCount += 1;
         return diffCount === 1
@@ -337,10 +563,95 @@ describe("cargo-mutants pull-request line and new-file selection", () => {
       },
       listReply: { status: 0, stdout: makeSingleListEntry("src/lib.rs") },
     });
-    const measureFailOut = await executeMutationEngineSeam(makeSeamContext(root, measureFailHost));
-    expect(measureFailOut.result.status).toBe("fail");
-    expect(measureFailOut.result.kind).toBe("failed-command");
-    expect(measureFailOut.result.reason).toContain("failed to build unified diff");
+    const out = await executeMutationEngineSeam(makeSeamContext(root, host));
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("failed-command");
+    expect(out.result.reason).toContain("failed to build unified diff");
+  });
+
+  test("fails with deadline-exceeded when git diff exceeds timeout", async () => {
+    const root = tracker.makeDir();
+    writeSingleCrate(root, "sample-core", TOUCHED_CAND_SRC);
+    const adapter = createCargoMutantsAdapter();
+    const hangingGitHost = {
+      Command: class {
+        private readonly args: string[];
+        constructor(_program: string, options: { args: string[] }) {
+          this.args = options.args;
+        }
+        spawn() {
+          if (this.args[0] === "merge-base") {
+            return {
+              pid: 1,
+              stdout: new ReadableStream({
+                start(c) {
+                  c.enqueue(new TextEncoder().encode(`${SHA_BASE}\n`));
+                  c.close();
+                },
+              }),
+              stderr: new ReadableStream({
+                start(c) {
+                  c.close();
+                },
+              }),
+              status: Promise.resolve({ code: 0, signal: null }),
+              kill() {},
+            };
+          }
+          let resolveStatus!: (v: { code: number; signal: string | null }) => void;
+          const status = new Promise<{ code: number; signal: string | null }>((r) => {
+            resolveStatus = r;
+          });
+          return {
+            pid: 2,
+            stdout: new ReadableStream({
+              start(c) {
+                c.close();
+              },
+            }),
+            stderr: new ReadableStream({
+              start(c) {
+                c.close();
+              },
+            }),
+            status,
+            kill(sig: string) {
+              resolveStatus({ code: 0, signal: sig });
+            },
+          };
+        }
+      },
+      kill() {},
+      cwd: () => root,
+    };
+    const res = await adapter.prepareRun?.({
+      mode: "count",
+      run: { id: "changed-lines", mode: "changed-lines", files: ["src/lib.rs"] },
+      root,
+      cwd: root,
+      runDir: root,
+      outputPath: join(root, "mutants.out/outcomes.json"),
+      selection: {
+        selectionRule: CARGO_MUTANTS_SELECTION_RULE,
+        changedFiles: ["src/lib.rs"],
+        changedLineFiles: ["src/lib.rs"],
+        newFiles: [],
+        measuredNewFiles: [],
+        notMeasured: [],
+        wholeFiles: [],
+      },
+      lane: "normal",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_EVAL,
+      env: {},
+      host: hangingGitHost as unknown as ExecHost,
+      timeoutMs: 15,
+    });
+    expect(res).toEqual({
+      ok: false,
+      kind: "deadline-exceeded",
+      reason: "G6: cargo-mutants git diff timed out",
+    });
   });
 });
 
@@ -384,85 +695,48 @@ describe("cargo-mutants base-vs-candidate whole-file comparison", () => {
     }
   });
 
-  test("fails compare lane when candidate mutation score regresses below base and passes when equal with missed mutants", async () => {
+  test("passes compare lane when base and candidate match score with equal missed mutants", async () => {
     const baseDir = tracker.makeDir("superman-cm-base-");
     const candDir = tracker.makeDir("superman-cm-cand-");
     writeSingleCrate(baseDir, "sample-core", TOUCHED_BASE_SRC);
     writeSingleCrate(candDir, "sample-core", TOUCHED_CAND_SRC);
-    const makeOutcomes = (summaries: readonly string[]) =>
-      JSON.stringify({
-        outcomes: [
-          { scenario: "Baseline", summary: "Success", log_path: "log/b.log", diff_path: null, phase_results: [] },
-          ...summaries.map((summary, i) => ({
-            scenario: {
-              Mutant: {
-                name: `src/lib.rs:2:5: replace added with ${i}`,
-                package: "sample-core",
-                file: "src/lib.rs",
-                span: { start: { line: 2, column: 5 }, end: { line: 2, column: 10 } },
-                genre: "FnValue",
-                replacement: String(i),
-              },
-            },
-            summary,
-            log_path: "log/m.log",
-            diff_path: "diff/m.diff",
-            phase_results: [],
-          })),
-        ],
-        total_mutants: summaries.length,
-        missed: summaries.filter((s) => s === "MissedMutant").length,
-        caught: summaries.filter((s) => s === "CaughtMutant").length,
-        timeout: 0,
-        unviable: 0,
-        success: 0,
-        start_time: "2026-12-17T04:53:38.515389Z",
-        end_time: "2026-12-17T04:53:40.257522Z",
-        cargo_mutants_version: CARGO_MUTANTS_RECORDED_VERSION,
-      });
-    const makeList = (count: number) =>
-      JSON.stringify(
-        Array.from({ length: count }, (_, i) => ({
-          name: `src/lib.rs:2:5: replace added with ${i}`,
-          package: "sample-core",
-          file: "src/lib.rs",
-          span: { start: { line: 2, column: 5 }, end: { line: 2, column: 10 } },
-          genre: "FnValue",
-          replacement: String(i),
-        })),
-      );
-
-    const { host: equalHost } = makeCargoMutantsHost({
-      listReply: { status: 0, stdout: makeList(2) },
+    const { host } = makeCargoMutantsHost({
+      listReply: { status: 0, stdout: makeMultiList(2) },
       measureReply: (call) => {
         writeCargoMutantsOutput(
           extractArgValue(call.args, "--output") as string,
-          makeOutcomes(["CaughtMutant", "MissedMutant"]),
+          makeMultiOutcomes(["CaughtMutant", "MissedMutant"]),
         );
         return { status: 2 };
       },
     });
-    const equalOut = await executeMutationEngineSeam(
-      makeSeamContext(candDir, equalHost, {
+    const out = await executeMutationEngineSeam(
+      makeSeamContext(candDir, host, {
         lane: "compare",
         mutationEngines: [makeRustEngineEntry({ normalLane: undefined })],
         materializeBaseSnapshot: async () => baseDir,
       }),
     );
-    expect(equalOut.result.status).toBe("pass");
-    expect(equalOut.result.score).toBe(50);
+    expect(out.result.status).toBe("pass");
+    expect(out.result.score).toBe(50);
+  });
 
-    const { host: regressHost } = makeCargoMutantsHost({
-      listReply: (call) => ({ status: 0, stdout: makeList(call.cwd === baseDir ? 2 : 3) }),
+  test("fails compare lane with policy-refusal when candidate mutation score regresses below base", async () => {
+    const baseDir = tracker.makeDir("superman-cm-base-");
+    const candDir = tracker.makeDir("superman-cm-cand-");
+    writeSingleCrate(baseDir, "sample-core", TOUCHED_BASE_SRC);
+    writeSingleCrate(candDir, "sample-core", TOUCHED_CAND_SRC);
+    const { host } = makeCargoMutantsHost({
+      listReply: (call) => ({ status: 0, stdout: makeMultiList(call.cwd === baseDir ? 2 : 3) }),
       measureReply: (call) => {
         const summaries =
           call.cwd === baseDir ? ["CaughtMutant", "MissedMutant"] : ["CaughtMutant", "MissedMutant", "MissedMutant"];
-        writeCargoMutantsOutput(extractArgValue(call.args, "--output") as string, makeOutcomes(summaries));
+        writeCargoMutantsOutput(extractArgValue(call.args, "--output") as string, makeMultiOutcomes(summaries));
         return { status: 2 };
       },
     });
     const out = await executeMutationEngineSeam(
-      makeSeamContext(candDir, regressHost, {
+      makeSeamContext(candDir, host, {
         lane: "compare",
         mutationEngines: [makeRustEngineEntry({ normalLane: undefined })],
         materializeBaseSnapshot: async () => baseDir,
@@ -501,11 +775,15 @@ describe("cargo-mutants base-vs-candidate whole-file comparison", () => {
     expect(out.result.reason).toContain("zero denominator mutants against non-empty base");
   });
 
-  test("fails compare lane when base snapshot callback is omitted or returns undefined", async () => {
-    const candDir = tracker.makeDir("superman-cm-cand-");
-    writeSingleCrate(candDir, "sample-core", TOUCHED_CAND_SRC);
-    const { host } = makeCargoMutantsHost({});
-    for (const materializeBaseSnapshot of [undefined, async () => undefined]) {
+  test.each([
+    { label: "is omitted", materializeBaseSnapshot: undefined },
+    { label: "returns undefined", materializeBaseSnapshot: async () => undefined },
+  ])(
+    "fails compare lane with incomplete-report when base snapshot callback $label",
+    async ({ materializeBaseSnapshot }) => {
+      const candDir = tracker.makeDir("superman-cm-cand-");
+      writeSingleCrate(candDir, "sample-core", TOUCHED_CAND_SRC);
+      const { host } = makeCargoMutantsHost({});
       const out = await executeMutationEngineSeam(
         makeSeamContext(candDir, host, {
           lane: "compare",
@@ -516,8 +794,8 @@ describe("cargo-mutants base-vs-candidate whole-file comparison", () => {
       expect(out.result.status).toBe("fail");
       expect(out.result.kind).toBe("incomplete-report");
       expect(out.result.reason).toContain("failed to materialize base snapshot");
-    }
-  });
+    },
+  );
 
   test("compare lane passes when base report evaluatedSha matches baseSha rather than candidate evaluatedSha", async () => {
     const baseDir = tracker.makeDir("superman-cm-base-");
@@ -585,25 +863,30 @@ describe("cargo-mutants base-vs-candidate whole-file comparison", () => {
     expect(out.result.status).toBe("pass");
   });
 
-  test("fails compare lane when base revision contains mutants::skip or base timeout", async () => {
+  test("fails compare lane with policy-refusal when base revision contains mutants::skip", async () => {
     const baseDir = tracker.makeDir("superman-cm-base-");
     const candDir = tracker.makeDir("superman-cm-cand-");
     writeSingleCrate(baseDir, "sample-core", "#[mutants::skip]\npub fn f() {}\n");
     writeSingleCrate(candDir, "sample-core", TOUCHED_CAND_SRC);
     const { host } = makeCargoMutantsHost({});
-    const skipOut = await executeMutationEngineSeam(
+    const out = await executeMutationEngineSeam(
       makeSeamContext(candDir, host, {
         lane: "compare",
         mutationEngines: [makeRustEngineEntry({ normalLane: undefined })],
         materializeBaseSnapshot: async () => baseDir,
       }),
     );
-    expect(skipOut.result.status).toBe("fail");
-    expect(skipOut.result.kind).toBe("policy-refusal");
-    expect(skipOut.result.reason).toContain("mutants::skip at src/lib.rs:1");
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("policy-refusal");
+    expect(out.result.reason).toContain("mutants::skip at src/lib.rs:1");
+  });
 
+  test("fails compare lane with mutation-survivor when base revision has a timeout mutant", async () => {
+    const baseDir = tracker.makeDir("superman-cm-base-");
+    const candDir = tracker.makeDir("superman-cm-cand-");
     writeSingleCrate(baseDir, "sample-core", TOUCHED_BASE_SRC);
-    const { host: timeoutHost } = makeCargoMutantsHost({
+    writeSingleCrate(candDir, "sample-core", TOUCHED_CAND_SRC);
+    const { host } = makeCargoMutantsHost({
       listReply: { status: 0, stdout: makeSingleListEntry("src/lib.rs") },
       measureReply: (call) => {
         const summary = call.cwd === baseDir ? "Timeout" : "CaughtMutant";
@@ -614,26 +897,24 @@ describe("cargo-mutants base-vs-candidate whole-file comparison", () => {
         return { status: summary === "Timeout" ? 3 : 0 };
       },
     });
-    const timeoutOut = await executeMutationEngineSeam(
-      makeSeamContext(candDir, timeoutHost, {
+    const out = await executeMutationEngineSeam(
+      makeSeamContext(candDir, host, {
         lane: "compare",
         mutationEngines: [makeRustEngineEntry({ normalLane: undefined })],
         materializeBaseSnapshot: async () => baseDir,
       }),
     );
-    expect(timeoutOut.result.status).toBe("fail");
-    expect(timeoutOut.result.kind).toBe("mutation-survivor");
-    expect(timeoutOut.result.reason).toContain("base blocking mutant");
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("mutation-survivor");
+    expect(out.result.reason).toContain("base blocking mutant");
   });
 
-  test("fails compare lane when candidate has unresolved timeout or surviving new-file mutant", async () => {
+  test("fails compare lane with mutation-survivor when candidate whole-file run has a timeout mutant", async () => {
     const baseDir = tracker.makeDir("superman-cm-base-");
     const candDir = tracker.makeDir("superman-cm-cand-");
     writeSingleCrate(baseDir, "sample-core", TOUCHED_BASE_SRC);
     writeSingleCrate(candDir, "sample-core", TOUCHED_CAND_SRC);
-    writeFixtureFile(candDir, "src/new_mod.rs", ADDED_NEW_SRC);
-
-    const { host: candTimeoutHost } = makeCargoMutantsHost({
+    const { host } = makeCargoMutantsHost({
       listReply: { status: 0, stdout: makeSingleListEntry("src/lib.rs") },
       measureReply: (call) => {
         const summary = call.cwd === baseDir ? "CaughtMutant" : "Timeout";
@@ -644,17 +925,24 @@ describe("cargo-mutants base-vs-candidate whole-file comparison", () => {
         return { status: summary === "Timeout" ? 3 : 0 };
       },
     });
-    const timeoutOut = await executeMutationEngineSeam(
-      makeSeamContext(candDir, candTimeoutHost, {
+    const out = await executeMutationEngineSeam(
+      makeSeamContext(candDir, host, {
         lane: "compare",
         mutationEngines: [makeRustEngineEntry({ normalLane: undefined })],
         materializeBaseSnapshot: async () => baseDir,
       }),
     );
-    expect(timeoutOut.result.status).toBe("fail");
-    expect(timeoutOut.result.kind).toBe("mutation-survivor");
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("mutation-survivor");
+  });
 
-    const { host: newFailHost } = makeCargoMutantsHost({
+  test("fails compare lane with mutation-survivor when candidate new-file run has a MissedMutant", async () => {
+    const baseDir = tracker.makeDir("superman-cm-base-");
+    const candDir = tracker.makeDir("superman-cm-cand-");
+    writeSingleCrate(baseDir, "sample-core", TOUCHED_BASE_SRC);
+    writeSingleCrate(candDir, "sample-core", TOUCHED_CAND_SRC);
+    writeFixtureFile(candDir, "src/new_mod.rs", ADDED_NEW_SRC);
+    const { host } = makeCargoMutantsHost({
       listReply: (call) => ({
         status: 0,
         stdout: makeSingleListEntry(call.args.includes("src/new_mod.rs") ? "src/new_mod.rs" : "src/lib.rs"),
@@ -672,8 +960,8 @@ describe("cargo-mutants base-vs-candidate whole-file comparison", () => {
         return { status: isNew ? 2 : 0 };
       },
     });
-    const newOut = await executeMutationEngineSeam(
-      makeSeamContext(candDir, newFailHost, {
+    const out = await executeMutationEngineSeam(
+      makeSeamContext(candDir, host, {
         lane: "compare",
         mutationEngines: [makeRustEngineEntry({ normalLane: undefined })],
         baseFiles: ["Cargo.toml", "src/lib.rs"],
@@ -682,9 +970,9 @@ describe("cargo-mutants base-vs-candidate whole-file comparison", () => {
         materializeBaseSnapshot: async () => baseDir,
       }),
     );
-    expect(newOut.result.status).toBe("fail");
-    expect(newOut.result.kind).toBe("mutation-survivor");
-    expect(newOut.result.reason).toContain("new-file blocking mutant");
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("mutation-survivor");
+    expect(out.result.reason).toContain("new-file blocking mutant");
   });
 
   test("compare lane passes with only new files and skips base snapshot materialization", async () => {
@@ -719,99 +1007,54 @@ describe("cargo-mutants base-vs-candidate whole-file comparison", () => {
     expect(materialized).toBe(false);
   });
 
-  test("compare lane surfaces invalid outcomes on base, candidate whole-files, and new-files", async () => {
+  test.each([
+    { label: "base whole-files", badTarget: "base" as const },
+    { label: "candidate whole-files", badTarget: "cand" as const },
+    { label: "candidate new-files", badTarget: "new" as const },
+  ])("fails compare lane with incomplete-report on invalid Failure outcome in $label", async ({ badTarget }) => {
     const baseDir = tracker.makeDir("superman-cm-base-");
     const candDir = tracker.makeDir("superman-cm-cand-");
     writeSingleCrate(baseDir, "sample-core", TOUCHED_BASE_SRC);
     writeSingleCrate(candDir, "sample-core", TOUCHED_CAND_SRC);
     writeFixtureFile(candDir, "src/new_mod.rs", ADDED_NEW_SRC);
-
-    for (const badTarget of ["base", "cand", "new"] as const) {
-      const { host } = makeCargoMutantsHost({
-        listReply: (call) => ({
-          status: 0,
-          stdout: makeSingleListEntry(call.args.includes("src/new_mod.rs") ? "src/new_mod.rs" : "src/lib.rs"),
-        }),
-        measureReply: (call) => {
-          const isNew = call.args.includes("src/new_mod.rs");
-          const isBase = call.cwd === baseDir;
-          const bad =
-            (badTarget === "base" && isBase) ||
-            (badTarget === "cand" && !isBase && !isNew) ||
-            (badTarget === "new" && isNew);
-          writeCargoMutantsOutput(
-            extractArgValue(call.args, "--output") as string,
-            makeSingleCaughtOutcomes(isNew ? "src/new_mod.rs" : "src/lib.rs", "0", bad ? "Failure" : "CaughtMutant"),
-          );
-          return { status: 0 };
-        },
-      });
-      const res = await executeMutationEngineSeam(
-        makeSeamContext(candDir, host, {
-          lane: "compare",
-          mutationEngines: [makeRustEngineEntry({ normalLane: undefined })],
-          baseFiles: ["Cargo.toml", "src/lib.rs"],
-          candidateFiles: ["Cargo.toml", "src/lib.rs", "src/new_mod.rs"],
-          changedFiles: ["src/lib.rs", "src/new_mod.rs"],
-          materializeBaseSnapshot: async () => baseDir,
-        }),
-      );
-      expect(res.result.status).toBe("fail");
-      expect(res.result.kind).toBe("incomplete-report");
-    }
+    const { host } = makeCargoMutantsHost({
+      listReply: (call) => ({
+        status: 0,
+        stdout: makeSingleListEntry(call.args.includes("src/new_mod.rs") ? "src/new_mod.rs" : "src/lib.rs"),
+      }),
+      measureReply: (call) => {
+        const isNew = call.args.includes("src/new_mod.rs");
+        const isBase = call.cwd === baseDir;
+        const bad =
+          (badTarget === "base" && isBase) ||
+          (badTarget === "cand" && !isBase && !isNew) ||
+          (badTarget === "new" && isNew);
+        writeCargoMutantsOutput(
+          extractArgValue(call.args, "--output") as string,
+          makeSingleCaughtOutcomes(isNew ? "src/new_mod.rs" : "src/lib.rs", "0", bad ? "Failure" : "CaughtMutant"),
+        );
+        return { status: 0 };
+      },
+    });
+    const res = await executeMutationEngineSeam(
+      makeSeamContext(candDir, host, {
+        lane: "compare",
+        mutationEngines: [makeRustEngineEntry({ normalLane: undefined })],
+        baseFiles: ["Cargo.toml", "src/lib.rs"],
+        candidateFiles: ["Cargo.toml", "src/lib.rs", "src/new_mod.rs"],
+        changedFiles: ["src/lib.rs", "src/new_mod.rs"],
+        materializeBaseSnapshot: async () => baseDir,
+      }),
+    );
+    expect(res.result.status).toBe("fail");
+    expect(res.result.kind).toBe("incomplete-report");
   });
 });
 
 describe("cargo-mutants whole-scope package resolution", () => {
   test("resolves multi-package workspace with multi-line members, comments, quoted hashes, single quotes, and ignores [[bin]] name", () => {
     const root = tracker.makeDir();
-    writeFixtureFile(
-      root,
-      "Cargo.toml",
-      [
-        "[ workspace ] # root workspace",
-        'default-members = ["crates/alpha"]',
-        "members = [",
-        '  "crates/x#1", "./crates/alpha//", # member after quoted hash',
-        '  "./crates/beta/",',
-        '  "./crates/ignored/",',
-        "]",
-        "exclude = [",
-        "  'crates/y#1', 'crates/ignored/',",
-        "] # trailing comment",
-        "",
-      ].join("\n"),
-    );
-    writeFixtureFile(
-      root,
-      "crates/alpha/Cargo.toml",
-      [
-        "[ package ]",
-        'rename = "ignored"',
-        'exclude = ["crates/alpha"]',
-        'name = "alpha-pkg" # primary name',
-        "name = aba",
-        "name = invalid_unquoted",
-        'name = "unterminated',
-        "name = 'unterminated",
-        'name = broken"',
-        "name = broken'",
-        'version = "0.1.0"',
-        "[[bin]]",
-        'name = "not-package-name"',
-        "[package.metadata]",
-        'name = "also-ignored"',
-        "",
-      ].join("\n"),
-    );
-    writeFixtureFile(root, "crates/beta/Cargo.toml", "[package]\nname = 'beta-pkg'\n");
-    writeFixtureFile(root, "crates/ignored/Cargo.toml", "[package]\nname = 'ignored-pkg'\n");
-    writeFixtureFile(root, "crates/orphan/Cargo.toml", "[package]\nname = 'orphan-pkg'\n");
-    writeFixtureFile(root, "crates/alpha/src/lib.rs", "pub fn a() {}\n");
-    writeFixtureFile(root, "crates/beta/src/lib.rs", "pub fn b() {}\n");
-    writeFixtureFile(root, "crates/ignored/src/lib.rs", "pub fn i() {}\n");
-    writeFixtureFile(root, "crates/orphan/src/lib.rs", "pub fn o() {}\n");
-
+    setupMultiPackageWorkspace(root);
     const resolved = resolveCargoWorkspace(root, ["crates/beta/src/lib.rs", "crates/alpha/src/lib.rs"]);
     expect(resolved).toEqual({
       ok: true,
@@ -823,9 +1066,19 @@ describe("cargo-mutants whole-scope package resolution", () => {
         wsRelFiles: ["crates/alpha/src/lib.rs", "crates/beta/src/lib.rs"],
       },
     });
+  });
+
+  test("rejects workspace member listed in single-quoted multi-line exclude", () => {
+    const root = tracker.makeDir();
+    setupMultiPackageWorkspace(root);
     const ignoredRes = resolveCargoWorkspace(root, ["crates/ignored/src/lib.rs"]);
     expect(ignoredRes.ok).toBe(false);
     if (!ignoredRes.ok) expect(ignoredRes.reason).toContain("excluded from Cargo workspace");
+  });
+
+  test("rejects unlisted member and stray root source file in virtual workspace", () => {
+    const root = tracker.makeDir();
+    setupMultiPackageWorkspace(root);
     const orphanRes = resolveCargoWorkspace(root, ["crates/orphan/src/lib.rs"]);
     expect(orphanRes.ok).toBe(false);
     if (!orphanRes.ok) expect(orphanRes.reason).toContain("not a Cargo workspace member");
@@ -896,58 +1149,160 @@ describe("cargo-mutants whole-scope package resolution", () => {
     expect(measureCall?.args).not.toContain("--file");
   });
 
-  test("refuses files without Cargo.toml, invalid package names, excluded members, unlisted members, and multiple workspaces", () => {
-    const missing = tracker.makeDir();
-    writeFixtureFile(missing, "src/lib.rs", "pub fn f() {}\n");
-    expect(resolveCargoWorkspace(missing, ["src/lib.rs"]).ok).toBe(false);
-
-    const badName = tracker.makeDir();
-    writeFixtureFile(badName, "Cargo.toml", '[package]\nname = "123-bad"\n');
-    writeFixtureFile(badName, "src/lib.rs", "pub fn f() {}\n");
-    expect(resolveCargoWorkspace(badName, ["src/lib.rs"]).ok).toBe(false);
-    writeFixtureFile(badName, "Cargo.toml", '[package]\nname = "bad;pkg"\n');
-    expect(resolveCargoWorkspace(badName, ["src/lib.rs"]).ok).toBe(false);
-    writeFixtureFile(badName, "Cargo.toml", '[package]\nname = "a"\n');
-    writeFixtureFile(badName, "lib.rs", "pub fn f() {}\n");
-    const singleCharRes = resolveCargoWorkspace(badName, ["lib.rs"]);
-    expect(singleCharRes).toEqual({
+  test("resolves single-character crate name and root-level lib.rs as non-workspace crate", () => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "Cargo.toml", '[package]\nname = "a"\n');
+    writeFixtureFile(root, "lib.rs", "pub fn f() {}\n");
+    expect(resolveCargoWorkspace(root, ["lib.rs"])).toEqual({
       ok: true,
       workspace: {
         wsRelDir: "",
-        wsCwd: badName,
+        wsCwd: root,
         isWorkspace: false,
         packages: ["a"],
         wsRelFiles: ["lib.rs"],
       },
     });
-
-    const excluded = tracker.makeDir();
-    writeFixtureFile(excluded, "Cargo.toml", '[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/skip"]\n');
-    writeFixtureFile(excluded, "crates/skip/Cargo.toml", '[package]\nname = "skip-pkg"\n');
-    writeFixtureFile(excluded, "crates/skip/src/lib.rs", "pub fn f() {}\n");
-    const exclRes = resolveCargoWorkspace(excluded, ["crates/skip/src/lib.rs"]);
-    expect(exclRes.ok).toBe(false);
-    if (!exclRes.ok) expect(exclRes.reason).toContain("excluded from Cargo workspace");
-
-    const unlisted = tracker.makeDir();
-    writeFixtureFile(unlisted, "Cargo.toml", '[workspace]\nmembers = ["crates/core"]\n');
-    writeFixtureFile(unlisted, "crates/orphan/Cargo.toml", '[package]\nname = "orphan-pkg"\n');
-    writeFixtureFile(unlisted, "crates/orphan/src/lib.rs", "pub fn f() {}\n");
-    const unlistRes = resolveCargoWorkspace(unlisted, ["crates/orphan/src/lib.rs"]);
-    expect(unlistRes.ok).toBe(false);
-    if (!unlistRes.ok) expect(unlistRes.reason).toContain("not a Cargo workspace member");
-
-    const multi = tracker.makeDir();
-    writeFixtureFile(multi, "a/Cargo.toml", '[package]\nname = "pkg-a"\n');
-    writeFixtureFile(multi, "a/src/lib.rs", "pub fn a() {}\n");
-    writeFixtureFile(multi, "b/Cargo.toml", '[package]\nname = "pkg-b"\n');
-    writeFixtureFile(multi, "b/src/lib.rs", "pub fn b() {}\n");
-    const multiRes = resolveCargoWorkspace(multi, ["b/src/lib.rs", "a/src/lib.rs"]);
-    expect(multiRes.ok).toBe(false);
-    if (!multiRes.ok) expect(multiRes.reason).toContain("multiple Cargo workspaces: a, b");
   });
 
-  test("resolves root-package workspace, sub-crate under root package, omitted members, and independent nested crate", async () => {
+  test("refuses Rust file with no enclosing Cargo.toml", () => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "src/lib.rs", "pub fn f() {}\n");
+    expect(resolveCargoWorkspace(root, ["src/lib.rs"]).ok).toBe(false);
+  });
+
+  test.each([
+    { label: "leading digits", name: "123-bad" },
+    { label: "trailing punctuation", name: "bad;pkg" },
+  ])("refuses invalid Cargo package name with $label", ({ name }) => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "Cargo.toml", `[package]\nname = "${name}"\n`);
+    writeFixtureFile(root, "src/lib.rs", "pub fn f() {}\n");
+    expect(resolveCargoWorkspace(root, ["src/lib.rs"]).ok).toBe(false);
+  });
+
+  test("refuses workspace member matched by exclude pattern", () => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "Cargo.toml", '[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/skip"]\n');
+    writeFixtureFile(root, "crates/skip/Cargo.toml", '[package]\nname = "skip-pkg"\n');
+    writeFixtureFile(root, "crates/skip/src/lib.rs", "pub fn f() {}\n");
+    const res = resolveCargoWorkspace(root, ["crates/skip/src/lib.rs"]);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.reason).toContain("excluded from Cargo workspace");
+  });
+
+  test("refuses crate omitted from workspace members list", () => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "Cargo.toml", '[workspace]\nmembers = ["crates/core"]\n');
+    writeFixtureFile(root, "crates/orphan/Cargo.toml", '[package]\nname = "orphan-pkg"\n');
+    writeFixtureFile(root, "crates/orphan/src/lib.rs", "pub fn f() {}\n");
+    const res = resolveCargoWorkspace(root, ["crates/orphan/src/lib.rs"]);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.reason).toContain("not a Cargo workspace member");
+  });
+
+  test("refuses scope spanning multiple Cargo workspaces with sorted workspace paths", () => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "a/Cargo.toml", '[package]\nname = "pkg-a"\n');
+    writeFixtureFile(root, "a/src/lib.rs", "pub fn a() {}\n");
+    writeFixtureFile(root, "b/Cargo.toml", '[package]\nname = "pkg-b"\n');
+    writeFixtureFile(root, "b/src/lib.rs", "pub fn b() {}\n");
+    const res = resolveCargoWorkspace(root, ["b/src/lib.rs", "a/src/lib.rs"]);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.reason).toContain("multiple Cargo workspaces: a, b");
+  });
+
+  test("single-segment workspace members accepts top-level crate and rejects nested crate with same basename", () => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "Cargo.toml", '[workspace]\nmembers = ["core"]\n');
+    writeFixtureFile(root, "core/Cargo.toml", '[package]\nname = "top-core"\n');
+    writeFixtureFile(root, "core/src/lib.rs", "pub fn top() {}\n");
+    writeFixtureFile(root, "crates/core/Cargo.toml", '[package]\nname = "nested-core"\n');
+    writeFixtureFile(root, "crates/core/src/lib.rs", "pub fn nested() {}\n");
+    const topRes = resolveCargoWorkspace(root, ["core/src/lib.rs"]);
+    expect(topRes.ok).toBe(true);
+    if (topRes.ok) expect(topRes.workspace.packages).toEqual(["top-core"]);
+    const nestedRes = resolveCargoWorkspace(root, ["crates/core/src/lib.rs"]);
+    expect(nestedRes.ok).toBe(false);
+    if (!nestedRes.ok) expect(nestedRes.reason).toContain("not a Cargo workspace member");
+  });
+
+  test("single-segment workspace exclude rejects top-level crate while accepting nested crate with same basename", () => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "Cargo.toml", '[workspace]\nmembers = ["crates/*", "examples"]\nexclude = ["examples"]\n');
+    writeFixtureFile(root, "examples/Cargo.toml", '[package]\nname = "top-examples"\n');
+    writeFixtureFile(root, "examples/src/lib.rs", "pub fn top() {}\n");
+    writeFixtureFile(root, "crates/examples/Cargo.toml", '[package]\nname = "nested-examples"\n');
+    writeFixtureFile(root, "crates/examples/src/lib.rs", "pub fn nested() {}\n");
+    const topRes = resolveCargoWorkspace(root, ["examples/src/lib.rs"]);
+    expect(topRes.ok).toBe(false);
+    if (!topRes.ok) expect(topRes.reason).toContain("excluded from Cargo workspace");
+    const nestedRes = resolveCargoWorkspace(root, ["crates/examples/src/lib.rs"]);
+    expect(nestedRes.ok).toBe(true);
+    if (nestedRes.ok) expect(nestedRes.workspace.packages).toEqual(["nested-examples"]);
+  });
+
+  test("workspace exclude rejects descendant crate nested under excluded directory", () => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "Cargo.toml", '[workspace]\nmembers = ["tools/*"]\nexclude = ["tools"]\n');
+    writeFixtureFile(root, "tools/helper/Cargo.toml", '[package]\nname = "tool-helper"\n');
+    writeFixtureFile(root, "tools/helper/src/lib.rs", "pub fn h() {}\n");
+    const res = resolveCargoWorkspace(root, ["tools/helper/src/lib.rs"]);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.reason).toContain("excluded from Cargo workspace");
+  });
+
+  test("ignores fake [workspace] headers inside triple double-quoted and single-quoted multiline strings", () => {
+    const doubleRoot = tracker.makeDir();
+    writeFixtureFile(
+      doubleRoot,
+      "Cargo.toml",
+      [
+        "[package]",
+        'summary = """short"""',
+        'description = """start of multiline',
+        '\\"\\"\\" still inside multiline string',
+        "[workspace]",
+        'members = ["fake"]',
+        '"""',
+        'name = "real-double"',
+        "",
+      ].join("\n"),
+    );
+    writeFixtureFile(doubleRoot, "src/lib.rs", "pub fn d() {}\n");
+    const doubleRes = resolveCargoWorkspace(doubleRoot, ["src/lib.rs"]);
+    expect(doubleRes).toEqual({
+      ok: true,
+      workspace: {
+        wsRelDir: "",
+        wsCwd: doubleRoot,
+        isWorkspace: false,
+        packages: ["real-double"],
+        wsRelFiles: ["src/lib.rs"],
+      },
+    });
+
+    const singleRoot = tracker.makeDir();
+    writeFixtureFile(
+      singleRoot,
+      "Cargo.toml",
+      ["[package]", "description = '''start of literal", "[workspace]", "'''", 'name = "real-single"', ""].join("\n"),
+    );
+    writeFixtureFile(singleRoot, "src/lib.rs", "pub fn s() {}\n");
+    const singleRes = resolveCargoWorkspace(singleRoot, ["src/lib.rs"]);
+    expect(singleRes).toEqual({
+      ok: true,
+      workspace: {
+        wsRelDir: "",
+        wsCwd: singleRoot,
+        isWorkspace: false,
+        packages: ["real-single"],
+        wsRelFiles: ["src/lib.rs"],
+      },
+    });
+  });
+
+  test("resolves root-package workspace root and member crates ignoring [package] exclude", () => {
     const rootWs = tracker.makeDir();
     writeFixtureFile(
       rootWs,
@@ -963,32 +1318,75 @@ describe("cargo-mutants whole-scope package resolution", () => {
     const subRes = resolveCargoWorkspace(rootWs, ["crates/sub/src/lib.rs"]);
     expect(subRes.ok).toBe(true);
     if (subRes.ok) expect(subRes.workspace.packages).toEqual(["sub-pkg"]);
+  });
 
-    const omittedMembers = tracker.makeDir();
-    writeFixtureFile(omittedMembers, "Cargo.toml", '[package]\nname = "root-pkg"\n[workspace]\nresolver = "2"\n');
-    writeFixtureFile(omittedMembers, "crates/sub/Cargo.toml", '[package]\nname = "sub-pkg"\n');
-    writeFixtureFile(omittedMembers, "crates/sub/src/lib.rs", "pub fn s() {}\n");
-    const omittedRes = resolveCargoWorkspace(omittedMembers, ["crates/sub/src/lib.rs"]);
-    expect(omittedRes.ok).toBe(true);
-    if (omittedRes.ok) expect(omittedRes.workspace.packages).toEqual(["sub-pkg"]);
+  test("resolves sub-crate inside workspace whose manifest omits members list", () => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "Cargo.toml", '[package]\nname = "root-pkg"\n[workspace]\nresolver = "2"\n');
+    writeFixtureFile(root, "crates/sub/Cargo.toml", '[package]\nname = "sub-pkg"\n');
+    writeFixtureFile(root, "crates/sub/src/lib.rs", "pub fn s() {}\n");
+    const res = resolveCargoWorkspace(root, ["crates/sub/src/lib.rs"]);
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.workspace.packages).toEqual(["sub-pkg"]);
+  });
 
-    const nestedNonWs = tracker.makeDir();
-    writeFixtureFile(nestedNonWs, "Cargo.toml", '[package]\nname = "outer-pkg"\n');
-    writeFixtureFile(nestedNonWs, "sub/Cargo.toml", '[package]\nname = "inner-pkg"\n');
-    writeFixtureFile(nestedNonWs, "sub/src/lib.rs", "pub fn i() {}\n");
-    const nestedRes = resolveCargoWorkspace(nestedNonWs, ["sub/src/lib.rs"]);
-    expect(nestedRes.ok).toBe(true);
-    if (nestedRes.ok) {
-      expect(nestedRes.workspace.wsRelDir).toBe("sub");
-      expect(nestedRes.workspace.isWorkspace).toBe(false);
-      expect(nestedRes.workspace.packages).toEqual(["inner-pkg"]);
+  test("resolves independent nested crate under non-workspace outer Cargo.toml", () => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "Cargo.toml", '[package]\nname = "outer-pkg"\n');
+    writeFixtureFile(root, "sub/Cargo.toml", '[package]\nname = "inner-pkg"\n');
+    writeFixtureFile(root, "sub/src/lib.rs", "pub fn i() {}\n");
+    const res = resolveCargoWorkspace(root, ["sub/src/lib.rs"]);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.workspace.wsRelDir).toBe("sub");
+      expect(res.workspace.isWorkspace).toBe(false);
+      expect(res.workspace.packages).toEqual(["inner-pkg"]);
     }
+  });
 
-    const noManifest = tracker.makeDir();
-    writeFixtureFile(noManifest, "src/lib.rs", "pub fn f() {}\n");
+  test("resolves nested standalone [package] + [workspace] crate excluded by outer root workspace", () => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "Cargo.toml", '[workspace]\nmembers = ["crates/*"]\nexclude = ["standalone"]\n');
+    writeFixtureFile(root, "standalone/Cargo.toml", '[package]\nname = "standalone-pkg"\n[workspace]\n');
+    writeFixtureFile(root, "standalone/src/lib.rs", "pub fn s() {}\n");
+    const res = resolveCargoWorkspace(root, ["standalone/src/lib.rs"]);
+    expect(res).toEqual({
+      ok: true,
+      workspace: {
+        wsRelDir: "standalone",
+        wsCwd: join(root, "standalone"),
+        isWorkspace: true,
+        packages: ["standalone-pkg"],
+        wsRelFiles: ["src/lib.rs"],
+      },
+    });
+  });
+
+  test("resolves nested multi-crate [workspace] member excluded by outer root workspace", () => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "Cargo.toml", '[workspace]\nmembers = ["crates/*"]\nexclude = ["subws"]\n');
+    writeFixtureFile(root, "subws/Cargo.toml", '[workspace]\nmembers = ["inner-a"]\n');
+    writeFixtureFile(root, "subws/inner-a/Cargo.toml", '[package]\nname = "inner-a"\n');
+    writeFixtureFile(root, "subws/inner-a/src/lib.rs", "pub fn a() {}\n");
+    const res = resolveCargoWorkspace(root, ["subws/inner-a/src/lib.rs"]);
+    expect(res).toEqual({
+      ok: true,
+      workspace: {
+        wsRelDir: "subws",
+        wsCwd: join(root, "subws"),
+        isWorkspace: true,
+        packages: ["inner-a"],
+        wsRelFiles: ["inner-a/src/lib.rs"],
+      },
+    });
+  });
+
+  test("fails seam execution with policy-refusal when Cargo.toml cannot be resolved", async () => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "src/lib.rs", "pub fn f() {}\n");
     const { host } = makeCargoMutantsHost({});
     const seamRes = await executeMutationEngineSeam(
-      makeSeamContext(noManifest, host, {
+      makeSeamContext(root, host, {
         baseFiles: ["src/lib.rs"],
         candidateFiles: ["src/lib.rs"],
         changedFiles: ["src/lib.rs"],
@@ -999,7 +1397,7 @@ describe("cargo-mutants whole-scope package resolution", () => {
     expect(seamRes.result.reason).toContain("could not resolve a Cargo.toml package");
   });
 
-  test("buildCargoMutantsFlags formats single-crate and workspace flags across all run modes", () => {
+  test("buildCargoMutantsFlags emits --list --json --in-diff and trailing --no-config for single-crate changed-lines count", () => {
     expect(
       buildCargoMutantsFlags({
         mode: "count",
@@ -1010,7 +1408,9 @@ describe("cargo-mutants whole-scope package resolution", () => {
         diffPath: "/tmp/changes.diff",
       }),
     ).toEqual(["--list", "--json", "--in-diff", "/tmp/changes.diff", "--no-config"]);
+  });
 
+  test("buildCargoMutantsFlags emits --package, --in-diff, --no-config, and --output for workspace changed-lines measure", () => {
     expect(
       buildCargoMutantsFlags({
         mode: "measure",
@@ -1022,7 +1422,9 @@ describe("cargo-mutants whole-scope package resolution", () => {
         outputDir: "/tmp/out",
       }),
     ).toEqual(["--package", "core", "--in-diff", "/tmp/changes.diff", "--no-config", "--output", "/tmp/out"]);
+  });
 
+  test("buildCargoMutantsFlags emits --file, --no-config, and --output without --package for single-crate new-files measure", () => {
     expect(
       buildCargoMutantsFlags({
         mode: "measure",
@@ -1033,7 +1435,9 @@ describe("cargo-mutants whole-scope package resolution", () => {
         outputDir: "/tmp/out",
       }),
     ).toEqual(["--file", "src/new.rs", "--no-config", "--output", "/tmp/out"]);
+  });
 
+  test("buildCargoMutantsFlags emits --list --json, --package, --file, and --no-config for workspace whole-files count", () => {
     expect(
       buildCargoMutantsFlags({
         mode: "count",
@@ -1047,108 +1451,9 @@ describe("cargo-mutants whole-scope package resolution", () => {
 });
 
 describe("cargo-mutants default adapter end-to-end via PATH", () => {
-  test("fake cargo executable on PATH replays recorded 27.1.0 fixture through default stageQuality and executeStageG6 wiring", async () => {
-    const root = tracker.track(initRepo("superman-cm-e2e-"));
-    const binDir = tracker.makeDir("superman-cm-bin-");
-    const fakeCargo = join(binDir, "cargo");
-    writeFileSync(
-      fakeCargo,
-      [
-        "#!/usr/bin/env node",
-        'const fs = require("node:fs");',
-        'const path = require("node:path");',
-        "const args = process.argv.slice(2);",
-        'if (args[0] === "mutants" && args.includes("--version")) {',
-        `  process.stdout.write(${JSON.stringify(CARGO_MUTANTS_FIXTURES.versionText)});`,
-        "  process.exit(0);",
-        "}",
-        'if (args[0] === "mutants" && args.includes("--list")) {',
-        `  process.stdout.write(${JSON.stringify(CARGO_MUTANTS_FIXTURES.inDiffFnBody.listJson)});`,
-        "  process.exit(0);",
-        "}",
-        'const outIdx = args.indexOf("--output");',
-        "if (outIdx !== -1) {",
-        '  const outDir = path.join(args[outIdx + 1], "mutants.out");',
-        "  fs.mkdirSync(outDir, { recursive: true });",
-        `  fs.writeFileSync(path.join(outDir, "outcomes.json"), ${JSON.stringify(CARGO_MUTANTS_FIXTURES.inDiffFnBody.outcomesJson)});`,
-        "  process.exit(0);",
-        "}",
-        "process.exit(1);",
-        "",
-      ].join("\n"),
-      "utf8",
-    );
-    chmodSync(fakeCargo, 0o755);
-
-    const cfg = JSON.parse(
-      configTemplate({
-        repo: "acme/rust-app",
-        approver: "alice",
-        appId: 123456,
-        appSlug: "acme-bot",
-        repoKind: "polyglot",
-        requiredChecks: [
-          { workflow: ".github/workflows/superman.yml", job: "gates (ubuntu-24.04-arm)", app: "github-actions" },
-        ],
-        mutationEngines: [makeRustEngineEntry({ scope: ["crates/core/src/**/*.rs"] })],
-      }),
-    ) as { gates: Record<string, unknown> };
-    cfg.gates.typecheck = ["true"];
-    cfg.gates.lint = ["true"];
-    cfg.gates.test = ["true"];
-    writeFixtureFile(root, "superman.config.json", `${JSON.stringify(cfg, null, 2)}\n`);
-    writeFixtureFile(
-      root,
-      "superman.lock.json",
-      JSON.stringify({
-        version: 1,
-        pocock: { repo: "mattpocock/skills", sha: "0".repeat(40), files: {} },
-        overlay: { repo: "r3dlex/superman", version: "0.1.0", files: {} },
-        tools: { [CARGO_MUTANTS_ENGINE_NAME]: CARGO_MUTANTS_RECORDED_VERSION },
-      }),
-    );
-    writeFixtureFile(
-      root,
-      ".superman/ci/bootstrap.json",
-      JSON.stringify({
-        version: 1,
-        tools: {},
-        declarations: [],
-        stages: {
-          "pre-pr": ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"],
-          ci: ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"],
-          nightly: ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"],
-        },
-      }),
-    );
-    writeFixtureFile(
-      root,
-      ".superman/ci/tool-assets.json",
-      JSON.stringify({
-        deno: {
-          version: "2.9.9",
-          "linux-arm64": {
-            url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno-aarch64-unknown-linux-gnu.zip",
-            sha256: "a".repeat(64),
-            status: "accepted",
-            approval: "gate1.md#1",
-          },
-        },
-      }),
-    );
-    writeFixtureFile(root, "Cargo.toml", '[workspace]\nmembers = ["crates/core"]\n');
-    writeFixtureFile(root, "crates/core/Cargo.toml", '[package]\nname = "sample-core"\nversion = "0.1.0"\n');
-    writeFixtureFile(root, "crates/core/src/lib.rs", TOUCHED_BASE_SRC);
-    git(root, "add", "-A");
-    git(root, "commit", "-qm", "base");
-    const baseSha = git(root, "rev-parse", "HEAD");
-    writeFixtureFile(root, "crates/core/src/lib.rs", TOUCHED_CAND_SRC);
-    git(root, "add", "-A");
-    git(root, "commit", "-qm", "head");
-    const headSha = git(root, "rev-parse", "HEAD");
-
+  test("fake cargo executable on PATH passes G6 with score 100 and recorded omissions through default evaluateFullStageQuality wiring", async () => {
+    const { root, baseSha, headSha, env } = setupPathCargoRepo();
     const loaded = loadConfig(root);
-    const env = { PATH: `${binDir}:${process.env.PATH ?? ""}` };
     const stageRes = await evaluateFullStageQuality({
       root,
       stage: "ci",
@@ -1173,7 +1478,10 @@ describe("cargo-mutants default adapter end-to-end via PATH", () => {
       omissions: [...CARGO_MUTANTS_BUILT_IN_OMISSIONS],
       rawCounts: { CaughtMutant: 3 },
     });
+  });
 
+  test("fake cargo executable on PATH passes compare lane with score 100 through default executeStageG6 wiring", async () => {
+    const { root, baseSha, headSha, env } = setupPathCargoRepo();
     const compareBaseDir = tracker.makeDir("superman-cm-cmp-base-");
     writeFixtureFile(compareBaseDir, "Cargo.toml", '[workspace]\nmembers = ["crates/core"]\n');
     writeFixtureFile(compareBaseDir, "crates/core/Cargo.toml", '[package]\nname = "sample-core"\nversion = "0.1.0"\n');

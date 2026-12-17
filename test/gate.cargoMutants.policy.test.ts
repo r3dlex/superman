@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   CARGO_MUTANTS_BUILT_IN_OMISSIONS,
@@ -94,6 +94,38 @@ function makeOneList(file: string): string {
   ]);
 }
 
+function makeHangingHost(root: string) {
+  return {
+    Command: class {
+      spawn() {
+        let resolveStatus!: (v: { code: number; signal: string | null }) => void;
+        const status = new Promise<{ code: number; signal: string | null }>((r) => {
+          resolveStatus = r;
+        });
+        return {
+          pid: 1,
+          stdout: new ReadableStream({
+            start(c) {
+              c.close();
+            },
+          }),
+          stderr: new ReadableStream({
+            start(c) {
+              c.close();
+            },
+          }),
+          status,
+          kill(sig: string) {
+            resolveStatus({ code: 0, signal: sig });
+          },
+        };
+      }
+    },
+    kill() {},
+    cwd: () => root,
+  };
+}
+
 function makeFakeSiblingAdapter(budgetCount: number): MutationEngineAdapter {
   return {
     name: "fake-elixir",
@@ -171,13 +203,26 @@ describe("cargo-mutants pre-run count and completeness", () => {
     const out = await executeMutationEngineSeam(makeSeamContext(root, host));
     expect(out.result.status).toBe("n/a");
     expect(calls.some((c) => c.args.includes("--output"))).toBe(false);
+  });
 
+  test("parseCargoMutantsListOutput accepts whitespace-only stdout with padded multiline NoMutants INFO line in diff mode", () => {
     const wsEmpty = parseCargoMutantsListOutput("  \n", "other\n  INFO  No mutants to filter  \n", {
       isInDiff: true,
     });
     expect(wsEmpty.ok).toBe(true);
     if (wsEmpty.ok) expect(wsEmpty.mode).toBe("empty");
+  });
 
+  test("whole-scope pre-run count fails with incomplete-report on empty stdout even when NoMutants INFO line appears", async () => {
+    const root = tracker.makeDir();
+    writeSingleCrate(root, "sample-core", SAMPLE_SRC);
+    const { host } = makeCargoMutantsHost({
+      listReply: {
+        status: CARGO_MUTANTS_FIXTURES.inDiffNoMutants.exitCode,
+        stdout: CARGO_MUTANTS_FIXTURES.inDiffNoMutants.stdout,
+        stderr: CARGO_MUTANTS_FIXTURES.inDiffNoMutants.stderr,
+      },
+    });
     const wholeScopeRes = await executeMutationEngineSeam(makeSeamContext(root, host, { lane: "corpus" }));
     expect(wholeScopeRes.result.status).toBe("fail");
     expect(wholeScopeRes.result.kind).toBe("incomplete-report");
@@ -257,20 +302,27 @@ describe("cargo-mutants pre-run count and completeness", () => {
     }
   });
 
-  test("pre-run count fails on non-zero exit, missing binary ENOENT, and ETIMEDOUT", async () => {
+  test("pre-run count fails with failed-command on non-zero exit", async () => {
     const root = tracker.makeDir();
     writeSingleCrate(root, "sample-core", SAMPLE_SRC);
+    const { host } = makeCargoMutantsHost({ listReply: { status: 1, stderr: "boom" } });
+    const out = await executeMutationEngineSeam(makeSeamContext(root, host));
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("failed-command");
+  });
 
-    const { host: failHost } = makeCargoMutantsHost({ listReply: { status: 1, stderr: "boom" } });
-    const failOut = await executeMutationEngineSeam(makeSeamContext(root, failHost));
-    expect(failOut.result.status).toBe("fail");
-    expect(failOut.result.kind).toBe("failed-command");
+  test("pre-run count fails with missing-tool when cargo binary is ENOENT", async () => {
+    const root = tracker.makeDir();
+    writeSingleCrate(root, "sample-core", SAMPLE_SRC);
+    const { host } = makeCargoMutantsHost({ listReply: { throwNotFound: true } });
+    const out = await executeMutationEngineSeam(makeSeamContext(root, host));
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("missing-tool");
+  });
 
-    const { host: enoentHost } = makeCargoMutantsHost({ listReply: { throwNotFound: true } });
-    const enoentOut = await executeMutationEngineSeam(makeSeamContext(root, enoentHost));
-    expect(enoentOut.result.status).toBe("fail");
-    expect(enoentOut.result.kind).toBe("missing-tool");
-
+  test("pre-run count fails with deadline-exceeded when cargo mutants --list exceeds timeout", async () => {
+    const root = tracker.makeDir();
+    writeSingleCrate(root, "sample-core", SAMPLE_SRC);
     const adapter = createCargoMutantsAdapter();
     const run = { id: "whole-scope", mode: "whole-scope" as const, files: ["src/lib.rs"] };
     await adapter.prepareRun?.({
@@ -295,39 +347,10 @@ describe("cargo-mutants pre-run count and completeness", () => {
       env: {},
       timeoutMs: 1000,
     });
-    const hangingHost = {
-      Command: class {
-        spawn() {
-          let resolveStatus!: (v: { code: number; signal: string | null }) => void;
-          const status = new Promise<{ code: number; signal: string | null }>((r) => {
-            resolveStatus = r;
-          });
-          return {
-            pid: 1,
-            stdout: new ReadableStream({
-              start(c) {
-                c.close();
-              },
-            }),
-            stderr: new ReadableStream({
-              start(c) {
-                c.close();
-              },
-            }),
-            status,
-            kill(sig: string) {
-              resolveStatus({ code: 0, signal: sig });
-            },
-          };
-        }
-      },
-      kill() {},
-      cwd: () => root,
-    };
     const timeoutRes = await adapter.runPreRunCount({
       cwd: root,
       env: {},
-      host: hangingHost as unknown as Parameters<typeof adapter.runPreRunCount>[0]["host"],
+      host: makeHangingHost(root) as unknown as Parameters<typeof adapter.runPreRunCount>[0]["host"],
       run,
       argv: ["--list", "--json", "--no-config"],
       outputPath: join(root, "mutants.out/outcomes.json"),
@@ -351,10 +374,10 @@ describe("cargo-mutants pre-run count and completeness", () => {
     expect(out.result.reason).toContain("missing mutation report");
   });
 
-  test("fails G6 when outcomes.json has stale mtime or escapes owned directory via symlink", async () => {
+  test("fails G6 with stale-report when outcomes.json mtime predates run sentinel", async () => {
     const root = tracker.makeDir();
     writeSingleCrate(root, "sample-core", SAMPLE_SRC);
-    const { host: staleHost } = makeCargoMutantsHost({
+    const { host } = makeCargoMutantsHost({
       listReply: { status: 0, stdout: makeOneList("src/lib.rs") },
       measureReply: (call) => {
         const outDir = extractArgValue(call.args, "--output") as string;
@@ -364,13 +387,17 @@ describe("cargo-mutants pre-run count and completeness", () => {
         return { status: 0 };
       },
     });
-    const staleOut = await executeMutationEngineSeam(makeSeamContext(root, staleHost));
-    expect(staleOut.result.status).toBe("fail");
-    expect(staleOut.result.kind).toBe("stale-report");
+    const out = await executeMutationEngineSeam(makeSeamContext(root, host));
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("stale-report");
+  });
 
+  test("fails G6 with stale-report when outcomes.json escapes owned directory via external symlink", async () => {
+    const root = tracker.makeDir();
+    writeSingleCrate(root, "sample-core", SAMPLE_SRC);
     const externalDir = tracker.makeDir("superman-cm-ext-");
     writeCargoMutantsOutput(externalDir, makeCaughtOutcomes("src/lib.rs"));
-    const { host: symlinkHost } = makeCargoMutantsHost({
+    const { host } = makeCargoMutantsHost({
       listReply: { status: 0, stdout: makeOneList("src/lib.rs") },
       measureReply: (call) => {
         const outDir = extractArgValue(call.args, "--output") as string;
@@ -379,26 +406,100 @@ describe("cargo-mutants pre-run count and completeness", () => {
         return { status: 0 };
       },
     });
-    const symlinkOut = await executeMutationEngineSeam(makeSeamContext(root, symlinkHost));
-    expect(symlinkOut.result.status).toBe("fail");
-    expect(symlinkOut.result.kind).toBe("stale-report");
+    const out = await executeMutationEngineSeam(makeSeamContext(root, host));
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("stale-report");
   });
 
-  test("fails G6 when outcomes.json is missing a listed mutant or substitutes a different mutant", async () => {
+  test("fails G6 with stale-report when measureDir mutants.out symlinks into a sibling directory inside ownedRoot", async () => {
     const root = tracker.makeDir();
     writeSingleCrate(root, "sample-core", SAMPLE_SRC);
-    const { host: missingHost } = makeCargoMutantsHost({
+    const { host } = makeCargoMutantsHost({
+      listReply: { status: 0, stdout: makeOneList("src/lib.rs") },
+      measureReply: (call) => {
+        const measureDir = extractArgValue(call.args, "--output") as string;
+        const siblingDir = join(dirname(measureDir), "sibling-leak");
+        writeCargoMutantsOutput(siblingDir, makeCaughtOutcomes("src/lib.rs"));
+        symlinkSync(join(siblingDir, "mutants.out"), join(measureDir, "mutants.out"));
+        return { status: 0 };
+      },
+    });
+    const out = await executeMutationEngineSeam(makeSeamContext(root, host));
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("stale-report");
+    expect(out.result.reason).toContain("escapes run-owned output directory");
+  });
+
+  test("fails G6 with stale-report when only-equivalents count output symlinks into a sibling directory inside ownedRoot", async () => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "mix.exs", "defmodule Demo.MixProject do end\n");
+    writeFixtureFile(root, "lib/a.ex", "defmodule A do end\n");
+    const leakAdapter: MutationEngineAdapter = {
+      ...makeFakeSiblingAdapter(1),
+      runPreRunCount: async ({ outputPath }) => {
+        const countDir = dirname(outputPath);
+        const siblingDir = join(dirname(countDir), "sibling-count-leak");
+        mkdirSync(siblingDir, { recursive: true });
+        writeFileSync(
+          join(siblingDir, "report.json"),
+          JSON.stringify({ partial: false, controlPassed: true, mutants: [] }),
+        );
+        symlinkSync(siblingDir, join(countDir, "sub"));
+        return {
+          ok: true,
+          mode: "only-equivalents",
+          expectedCount: 1,
+          testableCount: 0,
+          equivalentCount: 1,
+          budgetCount: 0,
+          outputPath: join(countDir, "sub", "report.json"),
+        };
+      },
+    };
+    const { host } = makeCargoMutantsHost({});
+    const out = await executeMutationEngineSeam(
+      makeSeamContext(root, host, {
+        adapters: [leakAdapter],
+        mutationEngines: [
+          {
+            language: "elixir",
+            tool: "fake-elixir",
+            scope: ["lib/**/*.ex"],
+            options: [],
+            leg: "linux-arm64",
+            normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
+          },
+        ],
+        baseFiles: ["mix.exs", "lib/a.ex"],
+        candidateFiles: ["mix.exs", "lib/a.ex"],
+        changedFiles: ["lib/a.ex"],
+        lockTools: { "fake-elixir": "1.0.0" },
+      }),
+    );
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("stale-report");
+    expect(out.result.reason).toContain("escapes run-owned output directory");
+  });
+
+  test("fails G6 with incomplete-report when outcomes.json omits a listed mutant", async () => {
+    const root = tracker.makeDir();
+    writeSingleCrate(root, "sample-core", SAMPLE_SRC);
+    const { host } = makeCargoMutantsHost({
       listReply: { status: 0, stdout: CARGO_MUTANTS_FIXTURES.threeMutant.listJson },
       measureReply: (call) => {
         writeCargoMutantsOutput(extractArgValue(call.args, "--output") as string, makeCaughtOutcomes("src/lib.rs"));
         return { status: 0 };
       },
     });
-    const missingOut = await executeMutationEngineSeam(makeSeamContext(root, missingHost));
-    expect(missingOut.result.status).toBe("fail");
-    expect(missingOut.result.kind).toBe("incomplete-report");
-    expect(missingOut.result.reason).toContain("population does not match --list --json");
+    const out = await executeMutationEngineSeam(makeSeamContext(root, host));
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("incomplete-report");
+    expect(out.result.reason).toContain("population does not match --list --json");
+  });
 
+  test("fails G6 with incomplete-report when outcomes.json substitutes a different mutant", async () => {
+    const root = tracker.makeDir();
+    writeSingleCrate(root, "sample-core", SAMPLE_SRC);
     const twoListed = JSON.stringify([
       JSON.parse(makeOneList("src/lib.rs"))[0],
       {
@@ -434,35 +535,39 @@ describe("cargo-mutants pre-run count and completeness", () => {
       ],
       total_mutants: 2,
     });
-    const { host: substHost } = makeCargoMutantsHost({
+    const { host } = makeCargoMutantsHost({
       listReply: { status: 0, stdout: twoListed },
       measureReply: (call) => {
         writeCargoMutantsOutput(extractArgValue(call.args, "--output") as string, substitutedTwo);
         return { status: 0 };
       },
     });
-    const substOut = await executeMutationEngineSeam(makeSeamContext(root, substHost));
-    expect(substOut.result.status).toBe("fail");
-    expect(substOut.result.kind).toBe("incomplete-report");
-    expect(substOut.result.reason).toContain("population does not match --list --json");
+    const out = await executeMutationEngineSeam(makeSeamContext(root, host));
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("incomplete-report");
+    expect(out.result.reason).toContain("population does not match --list --json");
+  });
 
+  test("fails G6 with incomplete-report when outcomes.json contains an extra duplicate mutant", async () => {
+    const root = tracker.makeDir();
+    writeSingleCrate(root, "sample-core", SAMPLE_SRC);
     const oneMutant = JSON.parse(makeCaughtOutcomes("src/lib.rs")) as { outcomes: unknown[]; total_mutants: number };
     const extraOutcomes = JSON.stringify({
       ...oneMutant,
       outcomes: [...oneMutant.outcomes, oneMutant.outcomes[1]],
       total_mutants: 2,
     });
-    const { host: extraHost } = makeCargoMutantsHost({
+    const { host } = makeCargoMutantsHost({
       listReply: { status: 0, stdout: makeOneList("src/lib.rs") },
       measureReply: (call) => {
         writeCargoMutantsOutput(extractArgValue(call.args, "--output") as string, extraOutcomes);
         return { status: 0 };
       },
     });
-    const extraOut = await executeMutationEngineSeam(makeSeamContext(root, extraHost));
-    expect(extraOut.result.status).toBe("fail");
-    expect(extraOut.result.kind).toBe("incomplete-report");
-    expect(extraOut.result.reason).toContain("population does not match --list --json");
+    const out = await executeMutationEngineSeam(makeSeamContext(root, host));
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("incomplete-report");
+    expect(out.result.reason).toContain("population does not match --list --json");
   });
 });
 
@@ -514,17 +619,20 @@ describe("cargo-mutants exit code classification", () => {
     expect(out.result.reason).toContain(expected);
   });
 
-  test("measured run classifies missing binary, timeout, signal termination, and output overflow", async () => {
+  test("measured run fails with missing-tool when cargo binary is ENOENT", async () => {
     const root = tracker.makeDir();
     writeSingleCrate(root, "sample-core", SAMPLE_SRC);
-
-    const { host: enoentHost } = makeCargoMutantsHost({
+    const { host } = makeCargoMutantsHost({
       listReply: { status: 0, stdout: makeOneList("src/lib.rs") },
       measureReply: { throwNotFound: true },
     });
-    const enoentOut = await executeMutationEngineSeam(makeSeamContext(root, enoentHost));
-    expect(enoentOut.result.kind).toBe("missing-tool");
+    const out = await executeMutationEngineSeam(makeSeamContext(root, host));
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("missing-tool");
+  });
 
+  test("measured run fails with failed-command when terminated by a signal", async () => {
+    const root = tracker.makeDir();
     const adapter = createCargoMutantsAdapter();
     const run = { id: "whole-scope", mode: "whole-scope" as const, files: ["src/lib.rs"] };
     const signalHost = {
@@ -550,7 +658,7 @@ describe("cargo-mutants exit code classification", () => {
       kill() {},
       cwd: () => root,
     };
-    const sigRes = await adapter.runMeasured({
+    const res = await adapter.runMeasured({
       cwd: root,
       env: {},
       host: signalHost as unknown as Parameters<typeof adapter.runMeasured>[0]["host"],
@@ -559,53 +667,34 @@ describe("cargo-mutants exit code classification", () => {
       outputPath: join(root, "mutants.out/outcomes.json"),
       timeoutMs: 1000,
     });
-    expect(sigRes.ok).toBe(false);
-    if (!sigRes.ok) {
-      expect(sigRes.kind).toBe("failed-command");
-      expect(sigRes.reason).toContain("signal SIGKILL");
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.kind).toBe("failed-command");
+      expect(res.reason).toContain("signal SIGKILL");
     }
+  });
 
-    const timeoutHost = {
-      Command: class {
-        spawn() {
-          let resolveStatus!: (v: { code: number; signal: string | null }) => void;
-          const status = new Promise<{ code: number; signal: string | null }>((r) => {
-            resolveStatus = r;
-          });
-          return {
-            pid: 1,
-            stdout: new ReadableStream({
-              start(c) {
-                c.close();
-              },
-            }),
-            stderr: new ReadableStream({
-              start(c) {
-                c.close();
-              },
-            }),
-            status,
-            kill(sig: string) {
-              resolveStatus({ code: 0, signal: sig });
-            },
-          };
-        }
-      },
-      kill() {},
-      cwd: () => root,
-    };
-    const toRes = await adapter.runMeasured({
+  test("measured run fails with deadline-exceeded when process exceeds timeout", async () => {
+    const root = tracker.makeDir();
+    const adapter = createCargoMutantsAdapter();
+    const run = { id: "whole-scope", mode: "whole-scope" as const, files: ["src/lib.rs"] };
+    const res = await adapter.runMeasured({
       cwd: root,
       env: {},
-      host: timeoutHost as unknown as Parameters<typeof adapter.runMeasured>[0]["host"],
+      host: makeHangingHost(root) as unknown as Parameters<typeof adapter.runMeasured>[0]["host"],
       run,
       argv: ["--no-config", "--output", root],
       outputPath: join(root, "mutants.out/outcomes.json"),
       timeoutMs: 10,
     });
-    expect(toRes.ok).toBe(false);
-    if (!toRes.ok) expect(toRes.kind).toBe("deadline-exceeded");
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.kind).toBe("deadline-exceeded");
+  });
 
+  test("measured run fails with failed-command on output buffer overflow ENOBUFS", async () => {
+    const root = tracker.makeDir();
+    const adapter = createCargoMutantsAdapter();
+    const run = { id: "whole-scope", mode: "whole-scope" as const, files: ["src/lib.rs"] };
     const overflowHost = {
       Command: class {
         spawn() {
@@ -631,7 +720,7 @@ describe("cargo-mutants exit code classification", () => {
       kill() {},
       cwd: () => root,
     };
-    const ovRes = await adapter.runMeasured({
+    const res = await adapter.runMeasured({
       cwd: root,
       env: {},
       host: overflowHost as unknown as Parameters<typeof adapter.runMeasured>[0]["host"],
@@ -640,16 +729,16 @@ describe("cargo-mutants exit code classification", () => {
       outputPath: join(root, "mutants.out/outcomes.json"),
       timeoutMs: 5000,
     });
-    expect(ovRes.ok).toBe(false);
-    if (!ovRes.ok) {
-      expect(ovRes.kind).toBe("failed-command");
-      expect(ovRes.reason).toContain("ENOBUFS");
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.kind).toBe("failed-command");
+      expect(res.reason).toContain("ENOBUFS");
     }
   });
 });
 
 describe("cargo-mutants pull-request mutant budget", () => {
-  test("sums --list --json counts across --in-diff and --file runs and routes over-budget run to g6-slow (cargo-mutants)", async () => {
+  test("sums --list --json counts across --in-diff and --file runs and routes over-budget cargo-mutants to g6-slow (cargo-mutants)", async () => {
     const root = tracker.makeDir();
     writeSingleCrate(root, "sample-core", SAMPLE_SRC);
     writeFixtureFile(root, "src/added.rs", SAMPLE_SRC);
@@ -695,7 +784,20 @@ describe("cargo-mutants pull-request mutant budget", () => {
     const subs = ciOut.result.engines as MutationEngineSubResult[];
     expect(subs.find((s) => s.engine === CARGO_MUTANTS_ENGINE_NAME)?.kind).toBe("slow-lane-required");
     expect(subs.find((s) => s.engine === "fake-elixir")?.status).toBe("pass");
+  });
 
+  test("slow lane reports declared n/a when combined --in-diff and --file count stays within normalLane.budget", async () => {
+    const root = tracker.makeDir();
+    writeSingleCrate(root, "sample-core", SAMPLE_SRC);
+    writeFixtureFile(root, "src/added.rs", SAMPLE_SRC);
+    const { host } = makeCargoMutantsHost({
+      listReply: (call) => ({
+        status: 0,
+        stdout: call.args.includes("--in-diff")
+          ? CARGO_MUTANTS_FIXTURES.threeMutant.listJson
+          : makeOneList("src/added.rs"),
+      }),
+    });
     const slowWithinOut = await executeMutationEngineSeam(
       makeSeamContext(root, host, {
         stage: "ci",
@@ -711,7 +813,7 @@ describe("cargo-mutants pull-request mutant budget", () => {
     expect(slowWithinOut.result.reason).toContain("within normalLane.budget 10");
   });
 
-  test("counts NoMutants empty-stdout as 0 while summing sibling --file count against normalLane.budget", async () => {
+  test("counts NoMutants empty-stdout as 0 and fails with slow-lane-required when sibling --file count exceeds normalLane.budget", async () => {
     const root = tracker.makeDir();
     writeSingleCrate(root, "sample-core", SAMPLE_SRC);
     writeFixtureFile(root, "src/added.rs", SAMPLE_SRC);
@@ -736,27 +838,31 @@ describe("cargo-mutants pull-request mutant budget", () => {
     expect(out.result.reason).toContain("mutant count 3 exceeds normalLane.budget 2");
   });
 
-  test("requires normalLane in PR and slow lanes and prevents deferred when cargo-mutants has non-budget failure", async () => {
+  test.each([
+    { label: "pull-request normal lane", lane: "normal" as const, mutationEngine: undefined },
+    { label: "slow lane", lane: "slow" as const, mutationEngine: CARGO_MUTANTS_ENGINE_NAME },
+  ])("fails with policy-refusal when normalLane is omitted in $label", async ({ lane, mutationEngine }) => {
     const root = tracker.makeDir();
     writeSingleCrate(root, "sample-core", SAMPLE_SRC);
+    const { host } = makeCargoMutantsHost({});
+    const out = await executeMutationEngineSeam(
+      makeSeamContext(root, host, {
+        lane,
+        mutationEngine,
+        mutationEngines: [makeRustEngineEntry({ normalLane: undefined })],
+      }),
+    );
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("policy-refusal");
+    expect(out.result.reason).toContain("requires normalLane");
+  });
+
+  test("prevents deferred verdict and fails with policy-refusal when cargo-mutants has a non-budget failure alongside over-budget sibling", async () => {
+    const root = tracker.makeDir();
+    writeSingleCrate(root, "sample-core", "#[mutants::skip]\npub fn f() {}\n");
     writeFixtureFile(root, "mix.exs", "defmodule Demo.MixProject do end\n");
     writeFixtureFile(root, "lib/a.ex", "defmodule A do end\n");
     const { host } = makeCargoMutantsHost({});
-
-    for (const lane of ["normal", "slow"] as const) {
-      const missingOut = await executeMutationEngineSeam(
-        makeSeamContext(root, host, {
-          lane,
-          mutationEngine: lane === "slow" ? CARGO_MUTANTS_ENGINE_NAME : undefined,
-          mutationEngines: [makeRustEngineEntry({ normalLane: undefined })],
-        }),
-      );
-      expect(missingOut.result.status).toBe("fail");
-      expect(missingOut.result.kind).toBe("policy-refusal");
-      expect(missingOut.result.reason).toContain("requires normalLane");
-    }
-
-    writeFixtureFile(root, "src/lib.rs", "#[mutants::skip]\npub fn f() {}\n");
     const combinedOut = await executeMutationEngineSeam(
       makeSeamContext(root, host, {
         stage: "ci",
@@ -791,6 +897,16 @@ describe("cargo-mutants in-scope mutants::skip refusal", () => {
     { label: "cfg_attr form", code: "\n\n#[cfg_attr(test, mutants::skip)]\npub fn a() {}\n", line: 3 },
     { label: "whitespace around path", code: "#[mutants  ::  skip]\npub fn a() {}\n", line: 1 },
     { label: "multiline path separator", code: "pub fn a() {}\n#[mutants\n::\nskip]\npub fn b() {}\n", line: 2 },
+    { label: "empty block comments around path", code: "#[mutants/**/::/**/skip]\npub fn a() {}\n", line: 1 },
+    { label: "block comment before colons", code: "#[mutants/* note */::skip]\npub fn a() {}\n", line: 1 },
+    { label: "block comment after colons", code: "#[mutants::/* note */skip]\npub fn a() {}\n", line: 1 },
+    { label: "line comment before colons", code: "#[mutants // comment\n::skip]\npub fn a() {}\n", line: 1 },
+    { label: "empty line comment before colons", code: "#[mutants //\n::skip]\npub fn a() {}\n", line: 1 },
+    { label: "nested block comments around path", code: "#[mutants/* a /* b */ c */::skip]\npub fn a() {}\n", line: 1 },
+    { label: "cfg_attr with block comment", code: "#[cfg_attr(test, mutants/**/::skip)]\npub fn a() {}\n", line: 1 },
+    { label: "raw identifiers r#mutants::r#skip", code: "#[r#mutants::r#skip]\npub fn a() {}\n", line: 1 },
+    { label: "raw identifier r#mutants::skip", code: "#[r#mutants::skip]\npub fn a() {}\n", line: 1 },
+    { label: "raw identifier mutants::r#skip", code: "#[mutants::r#skip]\npub fn a() {}\n", line: 1 },
     { label: "mention inside comment", code: "// do not use mutants::skip\npub fn a() {}\n", line: 1 },
     { label: "mention inside string literal", code: 'pub const S: &str = "mutants::skip";\n', line: 1 },
   ])("refuses $label before cargo-mutants starts and reports exact location", async ({ code, line }) => {
@@ -804,7 +920,7 @@ describe("cargo-mutants in-scope mutants::skip refusal", () => {
     expect(calls.some((c) => c.args.includes("--list") || c.args.includes("--output"))).toBe(false);
   });
 
-  test("refuses mutants::skip in an unchanged parent in-scope Rust file and unreadable Rust files", async () => {
+  test("refuses mutants::skip in an unchanged parent in-scope Rust file before cargo-mutants starts", async () => {
     const root = tracker.makeDir();
     writeSingleCrate(root, "sample-core", "#[mutants::skip]\nmod child;\n");
     writeFixtureFile(root, "src/child.rs", "pub fn c() -> i32 { 1 }\n");
@@ -820,29 +936,50 @@ describe("cargo-mutants in-scope mutants::skip refusal", () => {
     expect(out.result.kind).toBe("policy-refusal");
     expect(out.result.reason).toContain("src/lib.rs:1");
     expect(calls.some((c) => c.args.includes("--list"))).toBe(false);
+  });
 
+  test("fails scanInScopeRustForMutantsSkip when an in-scope Rust file cannot be read", () => {
+    const root = tracker.makeDir();
     const missingScan = scanInScopeRustForMutantsSkip(root, ["src/**/*.rs"], ["src/missing.rs"]);
     expect(missingScan.ok).toBe(false);
     if (!missingScan.ok) expect(missingScan.reason).toContain("cannot read in-scope Rust file");
+  });
 
+  test("runControl passes when scope and candidateFiles are omitted", async () => {
+    const root = tracker.makeDir();
     const adapter = createCargoMutantsAdapter();
     expect(await adapter.runControl({ cwd: root, env: {}, timeoutMs: 1000 })).toEqual({ ok: true });
+  });
 
+  test("scanInScopeRustForMutantsSkip accepts non-Rust files, out-of-scope Rust files, unclosed comments, stray closers, and distinct identifiers", () => {
     const cleanDir = tracker.makeDir();
     writeFixtureFile(cleanDir, "src/notes.md", "mutants::skip is allowed in markdown\n");
     writeFixtureFile(cleanDir, "other/bench.rs", "#[mutants::skip]\npub fn b() {}\n");
     writeFixtureFile(
       cleanDir,
       "src/clean.rs",
-      'pub const A: &str = "mutantsX::skip"; pub const B: &str = "mutants::Xskip";\n',
+      [
+        'pub const A: &str = "mutantsX::skip";',
+        'pub const B: &str = "mutants::Xskip";',
+        'pub const C: &str = "other_mutants::skip";',
+        'pub const D: &str = "mutants::skip_all";',
+        'pub const E: &str = "mutants*/::skip";',
+        'pub const F: &str = "mutants/* unclosed :: skip";',
+        'pub const G: &str = "mutants/* a /* b */::skip";',
+        'pub const H: &str = "mutants..skip";',
+        "",
+      ].join("\n"),
     );
     expect(
       scanInScopeRustForMutantsSkip(cleanDir, ["src/**"], ["src/notes.md", "other/bench.rs", "src/clean.rs"]),
     ).toEqual({ ok: true });
+  });
 
-    writeFixtureFile(cleanDir, "src/z.rs", "#[mutants::skip]\npub fn z() {}\n");
-    writeFixtureFile(cleanDir, "src/a.rs", "#[mutants::skip]\npub fn a() {}\n");
-    const sortedRes = scanInScopeRustForMutantsSkip(cleanDir, ["src/**/*.rs"], ["src/z.rs", "src/a.rs"]);
+  test("scanInScopeRustForMutantsSkip reports the lexicographically first failing Rust file regardless of input order", () => {
+    const dir = tracker.makeDir();
+    writeFixtureFile(dir, "src/z.rs", "#[mutants::skip]\npub fn z() {}\n");
+    writeFixtureFile(dir, "src/a.rs", "#[mutants::skip]\npub fn a() {}\n");
+    const sortedRes = scanInScopeRustForMutantsSkip(dir, ["src/**/*.rs"], ["src/z.rs", "src/a.rs"]);
     expect(sortedRes.ok).toBe(false);
     if (!sortedRes.ok) expect(sortedRes.reason).toContain("src/a.rs:1");
   });
@@ -944,62 +1081,84 @@ describe("cargo-mutants option allowlist, required flags, omissions, and version
     expect(calls).toHaveLength(0);
   });
 
-  test("enforces exact installed cargo-mutants version against superman.lock.json pin", async () => {
-    const root = tracker.makeDir();
-    writeSingleCrate(root, "sample-core", SAMPLE_SRC);
-
+  test("parseCargoMutantsVersion extracts semver from standard and whitespace-padded cargo-mutants output", () => {
     expect(parseCargoMutantsVersion("cargo-mutants 27.1.0\n")).toBe("27.1.0");
     expect(parseCargoMutantsVersion("  cargo-mutants  27.10.12-rc.1  \r\n")).toBe("27.10.12-rc.1");
-    expect(parseCargoMutantsVersion("cargo 1.100.1\n")).toBeUndefined();
-    expect(parseCargoMutantsVersion("prefix cargo-mutants 27.1.0\n")).toBeUndefined();
-    expect(parseCargoMutantsVersion("cargo-mutants 27.1.0 extra\n")).toBeUndefined();
-    expect(parseCargoMutantsVersion("cargo-mutants   \n")).toBeUndefined();
-    expect(parseCargoMutantsVersion("cargo-mutants v27.1.0\n")).toBeUndefined();
-    expect(parseCargoMutantsVersion("cargo-mutants a.1.0\n")).toBeUndefined();
-    expect(parseCargoMutantsVersion("cargo-mutants 27.b.0\n")).toBeUndefined();
-    expect(parseCargoMutantsVersion("cargo-mutants 27.1.c\n")).toBeUndefined();
-    expect(parseCargoMutantsVersion("cargo-mutants 27.1.0-!\n")).toBeUndefined();
+  });
 
-    const { host: mismatchHost } = makeCargoMutantsHost({
+  test.each([
+    { label: "non-cargo-mutants tool banner", stdout: "cargo 1.100.1\n" },
+    { label: "prefixed banner", stdout: "prefix cargo-mutants 27.1.0\n" },
+    { label: "trailing tokens after semver", stdout: "cargo-mutants 27.1.0 extra\n" },
+    { label: "missing version token", stdout: "cargo-mutants   \n" },
+    { label: "v-prefixed semver", stdout: "cargo-mutants v27.1.0\n" },
+    { label: "non-numeric major", stdout: "cargo-mutants a.1.0\n" },
+    { label: "non-numeric minor", stdout: "cargo-mutants 27.b.0\n" },
+    { label: "non-numeric patch", stdout: "cargo-mutants 27.1.c\n" },
+    { label: "unsafe prerelease character", stdout: "cargo-mutants 27.1.0-!\n" },
+  ])("parseCargoMutantsVersion returns undefined for $label", ({ stdout }) => {
+    expect(parseCargoMutantsVersion(stdout)).toBeUndefined();
+  });
+
+  test("fails G6 with policy-refusal when installed cargo-mutants version mismatches superman.lock.json pin", async () => {
+    const root = tracker.makeDir();
+    writeSingleCrate(root, "sample-core", SAMPLE_SRC);
+    const { host } = makeCargoMutantsHost({
       versionReply: { status: 0, stdout: "cargo-mutants 27.0.0\n" },
     });
-    const mismatchOut = await executeMutationEngineSeam(makeSeamContext(root, mismatchHost));
-    expect(mismatchOut.result.status).toBe("fail");
-    expect(mismatchOut.result.kind).toBe("policy-refusal");
-    expect(mismatchOut.result.reason).toContain("does not match pin 27.1.0");
+    const out = await executeMutationEngineSeam(makeSeamContext(root, host));
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("policy-refusal");
+    expect(out.result.reason).toContain("does not match pin 27.1.0");
+  });
 
-    const { host: missingPinHost } = makeCargoMutantsHost({});
-    const missingPinOut = await executeMutationEngineSeam(makeSeamContext(root, missingPinHost, { lockTools: {} }));
-    expect(missingPinOut.result.status).toBe("fail");
-    expect(missingPinOut.result.kind).toBe("policy-refusal");
-    expect(missingPinOut.result.reason).toContain("missing version pin");
+  test("fails G6 with policy-refusal when cargo-mutants version pin is missing from superman.lock.json", async () => {
+    const root = tracker.makeDir();
+    writeSingleCrate(root, "sample-core", SAMPLE_SRC);
+    const { host } = makeCargoMutantsHost({});
+    const out = await executeMutationEngineSeam(makeSeamContext(root, host, { lockTools: {} }));
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("policy-refusal");
+    expect(out.result.reason).toContain("missing version pin");
+  });
 
-    const subMissing = await readCargoMutantsInstalledVersion({
+  test("readCargoMutantsInstalledVersion returns missing-tool when cargo reports no mutants subcommand", async () => {
+    const root = tracker.makeDir();
+    const res = await readCargoMutantsInstalledVersion({
       cwd: root,
       env: {},
       host: responderHost([[() => true, { status: 101, stderr: "error: no such command: `mutants`\n" }]]).host,
     });
-    expect(subMissing).toEqual({ ok: false, kind: "missing-tool", reason: "cargo-mutants is not installed" });
+    expect(res).toEqual({ ok: false, kind: "missing-tool", reason: "cargo-mutants is not installed" });
+  });
 
-    const enoent = await readCargoMutantsInstalledVersion({
+  test("readCargoMutantsInstalledVersion returns missing-tool when cargo binary is ENOENT", async () => {
+    const root = tracker.makeDir();
+    const res = await readCargoMutantsInstalledVersion({
       cwd: root,
       env: {},
       host: responderHost([[() => true, { throwNotFound: true }]]).host,
     });
-    expect(enoent).toEqual({ ok: false, kind: "missing-tool", reason: "cargo-mutants is not installed" });
+    expect(res).toEqual({ ok: false, kind: "missing-tool", reason: "cargo-mutants is not installed" });
+  });
 
-    const failed = await readCargoMutantsInstalledVersion({
+  test("readCargoMutantsInstalledVersion returns failed-command when cargo mutants --version exits non-zero", async () => {
+    const root = tracker.makeDir();
+    const res = await readCargoMutantsInstalledVersion({
       cwd: root,
       env: {},
       host: responderHost([[() => true, { status: 1, stderr: "internal error" }]]).host,
     });
-    expect(failed).toEqual({ ok: false, kind: "failed-command", reason: "cargo-mutants --version failed" });
+    expect(res).toEqual({ ok: false, kind: "failed-command", reason: "cargo-mutants --version failed" });
+  });
 
-    const badText = await readCargoMutantsInstalledVersion({
+  test("readCargoMutantsInstalledVersion returns policy-refusal when version output omits cargo-mutants semver", async () => {
+    const root = tracker.makeDir();
+    const res = await readCargoMutantsInstalledVersion({
       cwd: root,
       env: {},
       host: responderHost([[() => true, { status: 0, stdout: "cargo 1.100.1\n" }]]).host,
     });
-    expect(badText).toEqual({ ok: false, kind: "policy-refusal", reason: "cargo-mutants version is missing" });
+    expect(res).toEqual({ ok: false, kind: "policy-refusal", reason: "cargo-mutants version is missing" });
   });
 });

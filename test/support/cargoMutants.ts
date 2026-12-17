@@ -83,7 +83,7 @@ export function makeCargoMutantsHost(options: {
       options.mergeBaseReply ?? { status: 0, stdout: `${SHA_BASE}\n` },
     ],
     [
-      ({ program, args }) => program === "git" && args[0] === "diff",
+      ({ program, args }) => program === "git" && args.includes("diff"),
       options.diffReply ?? { status: 0, stdout: CARGO_MUTANTS_FIXTURES.inDiffFnBody.diffPatch },
     ],
     [

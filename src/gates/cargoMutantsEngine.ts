@@ -121,6 +121,45 @@ export async function readCargoMutantsInstalledVersion(ctx: {
   return { ok: true, version };
 }
 
+function skipRustTrivia(text: string, start: number): number {
+  let pos = start;
+  let blockDepth = 0;
+  const tokenRe = /\s|\/\/[^\n]*|\/\*|\*\//gu;
+  tokenRe.lastIndex = start;
+  for (const match of text.matchAll(tokenRe)) {
+    const token = match[0];
+    if (blockDepth > 0) {
+      if (token === "/*") blockDepth += 1;
+      else if (token === "*/") {
+        blockDepth -= 1;
+        if (blockDepth === 0) pos = match.index + 2;
+      }
+      continue;
+    }
+    if (match.index !== pos) break;
+    if (token === "/*") {
+      blockDepth = 1;
+    } else if (token !== "*/") {
+      pos = match.index + token.length;
+    }
+  }
+  return pos;
+}
+
+function findMutantsSkipLine(text: string): number | undefined {
+  for (const match of text.matchAll(/(?<!\w)(?:r#)?mutants(?!\w)/gu)) {
+    const afterMutants = skipRustTrivia(text, match.index + match[0].length);
+    if (!text.startsWith("::", afterMutants)) continue;
+    const afterColons = skipRustTrivia(text, afterMutants + 2);
+    const skipRe = /(?:r#)?skip(?!\w)/uy;
+    skipRe.lastIndex = afterColons;
+    if (skipRe.test(text)) {
+      return text.slice(0, match.index).split("\n").length;
+    }
+  }
+  return undefined;
+}
+
 export function scanInScopeRustForMutantsSkip(
   cwd: string,
   scope: readonly string[],
@@ -132,10 +171,8 @@ export function scanInScopeRustForMutantsSkip(
     if (bytes === undefined) {
       return { ok: false, file, reason: `G6: cargo-mutants cannot read in-scope Rust file "${file}"` };
     }
-    const text = bytes.toString("utf8");
-    const match = /mutants\s*::\s*skip/u.exec(text);
-    if (match) {
-      const line = text.slice(0, match.index).split("\n").length;
+    const line = findMutantsSkipLine(bytes.toString("utf8"));
+    if (line !== undefined) {
       return {
         ok: false,
         file,
@@ -195,11 +232,24 @@ function applyWorkspaceArray(
   else target.exclude.push(...items);
 }
 
+function hasClosingTripleQuote(text: string, quote: '"""' | "'''"): boolean {
+  if (quote === "'''") return text.includes("'''");
+  for (const match of text.matchAll(/\\.|"""/gu)) {
+    if (match[0] === '"""') return true;
+  }
+  return false;
+}
+
 function parseCargoManifest(rawText: string): ParsedCargoManifest {
   const state: ParsedCargoManifest = { hasWorkspace: false, exclude: [] };
   let section = "";
   let pending: { key: "members" | "exclude"; buffer: string } | undefined;
+  let multilineQuote: '"""' | "'''" | undefined;
   for (const rawLine of rawText.split(/\r?\n/u)) {
+    if (multilineQuote !== undefined) {
+      if (hasClosingTripleQuote(rawLine, multilineQuote)) multilineQuote = undefined;
+      continue;
+    }
     const line = stripTomlComment(rawLine).trim();
     if (pending) {
       pending.buffer = `${pending.buffer} ${line}`;
@@ -217,6 +267,11 @@ function parseCargoManifest(rawText: string): ParsedCargoManifest {
     const [rawKey, ...rest] = line.split("=");
     const key = (rawKey as string).trim();
     const value = rest.join("=").trim();
+    if (value.startsWith('"""') || value.startsWith("'''")) {
+      const triple = value.slice(0, 3) as '"""' | "'''";
+      if (!hasClosingTripleQuote(value.slice(3), triple)) multilineQuote = triple;
+      continue;
+    }
     if (section === "package" && key === "name") {
       const parsedName = unquoteTomlString(value);
       if (parsedName !== undefined) state.packageName = parsedName;
@@ -235,6 +290,20 @@ function ancestorDirs(file: string): string[] {
   return [...parts.map((_, idx) => parts.slice(0, parts.length - idx).join("/")), ""];
 }
 
+function matchesCargoMember(patterns: readonly string[], pkgRelToWs: string): boolean {
+  return matchesAny(
+    patterns.map((pattern) => `/${pattern}`),
+    `/${pkgRelToWs}`,
+  );
+}
+
+function matchesCargoExclude(patterns: readonly string[], pkgRelToWs: string): boolean {
+  return matchesAny(
+    patterns.flatMap((pattern) => [`/${pattern}`, `/${pattern}/**`]),
+    `/${pkgRelToWs}`,
+  );
+}
+
 function validateWorkspaceMembership(
   wsManifest: ParsedCargoManifest,
   wsDir: string,
@@ -243,10 +312,10 @@ function validateWorkspaceMembership(
 ): string | undefined {
   const pkgRelToWs = posix.relative(wsDir, pkgDir);
   if (pkgRelToWs === "") return undefined;
-  if (matchesAny(wsManifest.exclude, pkgRelToWs)) {
+  if (matchesCargoExclude(wsManifest.exclude, pkgRelToWs)) {
     return `G6: cargo-mutants package "${packageName}" at "${pkgRelToWs}" is excluded from Cargo workspace`;
   }
-  if (wsManifest.members !== undefined && !matchesAny(wsManifest.members, pkgRelToWs)) {
+  if (wsManifest.members !== undefined && !matchesCargoMember(wsManifest.members, pkgRelToWs)) {
     return `G6: cargo-mutants package "${packageName}" at "${pkgRelToWs}" is not a Cargo workspace member`;
   }
   return undefined;
@@ -268,7 +337,7 @@ function resolveFileCargoLocation(
     if (pkg === undefined && manifest.packageName !== undefined) {
       pkg = { dir, name: manifest.packageName, manifest };
     }
-    if (manifest.hasWorkspace) {
+    if (ws === undefined && manifest.hasWorkspace) {
       ws = { dir, manifest };
     }
   }
@@ -340,6 +409,9 @@ async function writeChangedFilesDiff(params: {
       : params.baseSha;
   const diffArgs = [
     "git",
+    "-c",
+    "core.quotePath=false",
+    "--literal-pathspecs",
     "diff",
     "--no-renames",
     "--no-ext-diff",
@@ -358,6 +430,13 @@ async function writeChangedFilesDiff(params: {
     { cwd: params.root, env: gitEnv, timeoutMs: params.timeoutMs, maxBytes: CARGO_MUTANTS_MAX_BYTES },
     params.host,
   );
+  if (diffRes.error?.code === "ETIMEDOUT") {
+    return {
+      ok: false,
+      kind: "deadline-exceeded",
+      reason: "G6: cargo-mutants git diff timed out",
+    };
+  }
   if (diffRes.error || diffRes.status !== 0) {
     return {
       ok: false,
@@ -514,7 +593,7 @@ function sameSortedKeys(expected: readonly string[], actual: readonly string[]):
 
 export function parseCargoMutantsOutcomes(
   rawText: string,
-  options?: { workspaceRelDir?: string; expectedPopulationKeys?: readonly string[] },
+  options?: { workspaceRelDir?: string; expectedPopulationKeys?: readonly string[]; expectedVersion?: string },
 ): EngineReportResult {
   const wsRelDir = options?.workspaceRelDir ?? "";
   let parsed: unknown;
@@ -524,16 +603,19 @@ export function parseCargoMutantsOutcomes(
     return { ok: false, kind: "incomplete-report", reason: "G6: cargo-mutants outcomes.json is malformed JSON" };
   }
   const obj = asObject(parsed);
-  if (
-    !obj ||
-    !Array.isArray(obj.outcomes) ||
-    typeof obj.total_mutants !== "number" ||
-    !nonEmptyText(obj.cargo_mutants_version)
-  ) {
+  const reportVersion = nonEmptyText(obj?.cargo_mutants_version);
+  if (!obj || !Array.isArray(obj.outcomes) || typeof obj.total_mutants !== "number" || !reportVersion) {
     return {
       ok: false,
       kind: "incomplete-report",
       reason: "G6: cargo-mutants outcomes.json has invalid top-level fields",
+    };
+  }
+  if (options?.expectedVersion !== undefined && reportVersion !== options.expectedVersion) {
+    return {
+      ok: false,
+      kind: "incomplete-report",
+      reason: `G6: cargo-mutants outcomes.json version ${reportVersion} does not match expected ${options.expectedVersion}`,
     };
   }
   const partial = !nonEmptyText(obj.end_time);
@@ -649,6 +731,7 @@ function classifyCargoMutantsRunResult(
 export function createCargoMutantsAdapter(): MutationEngineAdapter {
   const preparedByRun = new WeakMap<EngineRunSpec, PreparedCargoRun>();
   const listedKeysByRun = new WeakMap<EngineRunSpec, readonly string[] | undefined>();
+  let verifiedVersion: string | undefined;
   return {
     name: CARGO_MUTANTS_ENGINE_NAME,
     languages: ["rust"],
@@ -659,7 +742,11 @@ export function createCargoMutantsAdapter(): MutationEngineAdapter {
     outcomeTable: CARGO_MUTANTS_OUTCOME_TABLE,
     reportRelativePath: "mutants.out/outcomes.json",
     readPin: ({ lockTools }) => nonEmptyText(lockTools[CARGO_MUTANTS_ENGINE_NAME]),
-    readInstalledVersion: readCargoMutantsInstalledVersion,
+    readInstalledVersion: async (ctx) => {
+      const result = await readCargoMutantsInstalledVersion(ctx);
+      verifiedVersion = (result as { version?: string }).version;
+      return result;
+    },
     runControl: async ({ cwd, scope, candidateFiles }) => {
       const scan = scanInScopeRustForMutantsSkip(cwd, scope ?? [], candidateFiles ?? []);
       if (!scan.ok) {
@@ -740,10 +827,20 @@ export function createCargoMutantsAdapter(): MutationEngineAdapter {
     },
     parseReport: ({ outputPath, run }) => {
       const prepared = preparedByRun.get(run);
-      const rawText = readFileSync(outputPath, "utf8");
+      let rawText: string;
+      try {
+        rawText = readFileSync(outputPath, "utf8");
+      } catch {
+        return {
+          ok: false,
+          kind: "incomplete-report",
+          reason: `G6: cannot read cargo-mutants outcomes.json at ${outputPath}`,
+        };
+      }
       return parseCargoMutantsOutcomes(rawText, {
         workspaceRelDir: prepared?.wsRelDir,
         expectedPopulationKeys: listedKeysByRun.get(run),
+        expectedVersion: verifiedVersion,
       });
     },
   };

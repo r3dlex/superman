@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -36,21 +36,35 @@ function baseLockTools(): Record<string, string> {
 function makeProfile(options: {
   mutationEngines?: unknown[];
   cargoMutantsPin?: string;
+  perPlatformPins?: Partial<Record<"macos-arm64" | "linux-x64" | "linux-arm64", string>>;
   broadMutation?: boolean;
 }): Record<string, unknown> {
-  const tools: Record<string, string> = {
-    ...baseLockTools(),
-    ...(options.cargoMutantsPin !== undefined ? { "cargo-mutants": options.cargoMutantsPin } : {}),
+  const toolsFor = (id: "macos-arm64" | "linux-x64" | "linux-arm64"): Record<string, string> => {
+    const pin = options.perPlatformPins ? options.perPlatformPins[id] : options.cargoMutantsPin;
+    return {
+      ...baseLockTools(),
+      ...(pin !== undefined ? { "cargo-mutants": pin } : {}),
+    };
   };
-  const base = {
-    check: "",
-    os: "linux",
-    arch: "x64",
-    runsOn: ["self-hosted", "Linux", "X64", "r3dlex-org"],
-    runnerGroup: "r3dlex-org/default",
-    access: "public-pr-read-only",
-    nativeInventory: { recordedAt: "2026-12-17", host: "runner-x64", tools },
-    tools,
+  const makeEntry = (
+    id: "macos-arm64" | "linux-x64" | "linux-arm64",
+    check: string,
+    os: "macos" | "linux",
+    arch: "x64" | "arm64",
+    runsOn: string[],
+  ) => {
+    const tools = toolsFor(id);
+    return {
+      id,
+      check,
+      os,
+      arch,
+      runsOn,
+      runnerGroup: "r3dlex-org/default",
+      access: "public-pr-read-only",
+      nativeInventory: { recordedAt: "2026-12-17", host: `runner-${id}`, tools },
+      tools,
+    };
   };
   return {
     version: 1,
@@ -58,22 +72,14 @@ function makeProfile(options: {
     scheduleCron: "17 3 * * *",
     actions: { checkout: "a".repeat(40) },
     profiles: [
-      {
-        ...base,
-        id: "macos-arm64",
-        check: "gates (macos-15)",
-        os: "macos",
-        arch: "arm64",
-        runsOn: ["self-hosted", "macOS", "ARM64", "r3dlex-org"],
-      },
-      { ...base, id: "linux-x64", check: "gates (ubuntu-24.04)" },
-      {
-        ...base,
-        id: "linux-arm64",
-        check: "gates (ubuntu-24.04-arm)",
-        arch: "arm64",
-        runsOn: ["self-hosted", "Linux", "ARM64", "r3dlex-org"],
-      },
+      makeEntry("macos-arm64", "gates (macos-15)", "macos", "arm64", ["self-hosted", "macOS", "ARM64", "r3dlex-org"]),
+      makeEntry("linux-x64", "gates (ubuntu-24.04)", "linux", "x64", ["self-hosted", "Linux", "X64", "r3dlex-org"]),
+      makeEntry("linux-arm64", "gates (ubuntu-24.04-arm)", "linux", "arm64", [
+        "self-hosted",
+        "Linux",
+        "ARM64",
+        "r3dlex-org",
+      ]),
     ],
     ...(options.broadMutation
       ? { broadMutation: { canonicalPlatform: "linux-x64", weeklyCron: "0 4 * * 0", nativeBoundaryChecks: true } }
@@ -122,6 +128,14 @@ function sliceJob(workflow: string, jobKey: string): string {
   const nextJob = rest.search(/\n {2}[a-z0-9_-]+:\n/u);
   return nextJob === -1 ? workflow.slice(start) : workflow.slice(start, start + 1 + nextJob);
 }
+
+const RUST_ENGINE_ARM64 = {
+  language: "rust",
+  tool: "cargo-mutants",
+  scope: ["src/**/*.rs"],
+  options: [],
+  leg: "linux-arm64",
+};
 
 describe("polyglot init cargo-mutants workflow rendering", () => {
   test("renders job-local cargo install step in gates, g6-slow-cargo-mutants, and nightly, and omits it in g6-slow-muex", async () => {
@@ -178,120 +192,113 @@ describe("polyglot init cargo-mutants workflow rendering", () => {
     expect(await runPolyglotInit(cwd, profilePath)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
   });
 
-  test("renders job-local cargo install step in broad-mutation or broad-mutation-boundary matching target leg", () => {
+  test("renders cargo install only in broad-mutation-boundary when cargo-mutants targets linux-arm64", () => {
     const arm64Profile = makeProfile({
       broadMutation: true,
-      mutationEngines: [
-        { language: "rust", tool: "cargo-mutants", scope: ["src/**/*.rs"], options: [], leg: "linux-arm64" },
-      ],
+      mutationEngines: [RUST_ENGINE_ARM64],
     }) as unknown as CiProfile;
     const arm64Workflow = ciTemplate(arm64Profile);
     expect(sliceJob(arm64Workflow, "broad-mutation")).not.toContain("cargo install");
     const arm64Boundary = sliceJob(arm64Workflow, "broad-mutation-boundary");
     expect(arm64Boundary).toContain("if: matrix.platform == 'linux-arm64'");
     expect(arm64Boundary).toContain("cargo install --locked --version 27.1.0 cargo-mutants");
+  });
 
+  test("renders cargo install only in canonical broad-mutation when cargo-mutants targets linux-x64", () => {
     const x64Profile = makeProfile({
       broadMutation: true,
-      mutationEngines: [
-        { language: "rust", tool: "cargo-mutants", scope: ["src/**/*.rs"], options: [], leg: "linux-x64" },
-      ],
+      mutationEngines: [{ ...RUST_ENGINE_ARM64, leg: "linux-x64" }],
     }) as unknown as CiProfile;
     const x64Workflow = ciTemplate(x64Profile);
     const x64Canonical = sliceJob(x64Workflow, "broad-mutation");
     expect(x64Canonical).toContain("cargo install --locked --version 27.1.0 cargo-mutants");
     expect(x64Canonical).not.toContain("if: matrix.platform");
     expect(sliceJob(x64Workflow, "broad-mutation-boundary")).not.toContain("cargo install");
+  });
 
+  test("omits cargo install in broad-mutation workflow when no cargo-mutants engine is declared", () => {
     const noRustBroad = makeProfile({ broadMutation: true }) as unknown as CiProfile;
     expect(ciTemplate(noRustBroad)).not.toContain("cargo install");
   });
 
-  test("propagates reviewed cargo-mutants pin from target leg CI profile or existing superman.lock.json", async () => {
-    const cwdFromProfile = makePolyglotRepo();
-    const rawProfile = makeProfile({
-      mutationEngines: [
-        { language: "rust", tool: "cargo-mutants", scope: ["src/**/*.rs"], options: [], leg: "linux-arm64" },
-      ],
-    });
-    const profiles = rawProfile.profiles as { id: string; tools: Record<string, string> }[];
-    for (const p of profiles) {
-      if (p.id === "linux-arm64") p.tools["cargo-mutants"] = "27.2.0";
-    }
-    const profileWithPin = writeProfileFile(rawProfile);
-    expect(await runPolyglotInit(cwdFromProfile, profileWithPin)).toEqual({
-      code: 0,
-      stdout: "init: ok\n",
-      stderr: "",
-    });
-    expect(readFileSync(join(cwdFromProfile, CI_WORKFLOW), "utf8")).toContain(
-      "cargo install --locked --version 27.2.0 cargo-mutants",
-    );
-    const lockFromProfile = JSON.parse(readFileSync(join(cwdFromProfile, "superman.lock.json"), "utf8")) as {
-      tools: Record<string, string>;
-    };
-    expect(lockFromProfile.tools["cargo-mutants"]).toBe("27.2.0");
-
-    const cwdFromLock = makePolyglotRepo();
-    const renderLock = lockTemplate as (options?: Record<string, unknown>) => string;
-    writeFileSync(join(cwdFromLock, "superman.lock.json"), renderLock({ cargoMutantsVersion: "27.3.0-rc.1" }));
-    const profileNoPin = writeProfileFile(
+  test("propagates reviewed cargo-mutants pin from target leg CI profile into lockfile and workflow", async () => {
+    const cwd = makePolyglotRepo();
+    const profilePath = writeProfileFile(
       makeProfile({
-        mutationEngines: [
-          { language: "rust", tool: "cargo-mutants", scope: ["src/**/*.rs"], options: [], leg: "linux-arm64" },
-        ],
+        perPlatformPins: { "linux-arm64": "27.2.0" },
+        mutationEngines: [RUST_ENGINE_ARM64],
       }),
     );
-    expect(await runPolyglotInit(cwdFromLock, profileNoPin, ["--force"])).toEqual({
+    expect(await runPolyglotInit(cwd, profilePath)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+    expect(readFileSync(join(cwd, CI_WORKFLOW), "utf8")).toContain(
+      "cargo install --locked --version 27.2.0 cargo-mutants",
+    );
+    const lock = JSON.parse(readFileSync(join(cwd, "superman.lock.json"), "utf8")) as {
+      tools: Record<string, string>;
+    };
+    expect(lock.tools["cargo-mutants"]).toBe("27.2.0");
+  });
+
+  test("propagates reviewed cargo-mutants pin from existing superman.lock.json into workflow", async () => {
+    const cwd = makePolyglotRepo();
+    const renderLock = lockTemplate as (options?: Record<string, unknown>) => string;
+    writeFileSync(join(cwd, "superman.lock.json"), renderLock({ cargoMutantsVersion: "27.3.0-rc.1" }));
+    const profilePath = writeProfileFile(makeProfile({ mutationEngines: [RUST_ENGINE_ARM64] }));
+    expect(await runPolyglotInit(cwd, profilePath, ["--force"])).toEqual({
       code: 0,
       stdout: "init: ok\n",
       stderr: "",
     });
-    expect(readFileSync(join(cwdFromLock, CI_WORKFLOW), "utf8")).toContain(
+    expect(readFileSync(join(cwd, CI_WORKFLOW), "utf8")).toContain(
       "cargo install --locked --version 27.3.0-rc.1 cargo-mutants",
     );
-
-    for (const rawLock of ["null", "{}", JSON.stringify({ tools: { "cargo-mutants": 123 } })]) {
-      const edgeRepo = makePolyglotRepo();
-      writeFileSync(join(edgeRepo, "superman.lock.json"), rawLock);
-      expect(await runPolyglotInit(edgeRepo, profileNoPin, ["--force"])).toEqual({
-        code: 0,
-        stdout: "init: ok\n",
-        stderr: "",
-      });
-      const updatedLock = JSON.parse(readFileSync(join(edgeRepo, "superman.lock.json"), "utf8")) as {
-        tools: Record<string, string>;
-      };
-      expect(updatedLock.tools["cargo-mutants"]).toBe("27.1.0");
-    }
   });
 
-  test("omits cargo-mutants install step and lock pin when rust is n/a, only sibling engine is declared, or leg is absent", async () => {
+  test.each([
+    { label: "JSON null", rawLock: "null" },
+    { label: "missing tools object", rawLock: "{}" },
+    { label: "non-string cargo-mutants entry", rawLock: JSON.stringify({ tools: { "cargo-mutants": 123 } }) },
+  ])("falls back to default 27.1.0 pin when existing lockfile has $label", async ({ rawLock }) => {
+    const cwd = makePolyglotRepo();
+    writeFileSync(join(cwd, "superman.lock.json"), rawLock);
+    const profilePath = writeProfileFile(makeProfile({ mutationEngines: [RUST_ENGINE_ARM64] }));
+    expect(await runPolyglotInit(cwd, profilePath, ["--force"])).toEqual({
+      code: 0,
+      stdout: "init: ok\n",
+      stderr: "",
+    });
+    const updatedLock = JSON.parse(readFileSync(join(cwd, "superman.lock.json"), "utf8")) as {
+      tools: Record<string, string>;
+    };
+    expect(updatedLock.tools["cargo-mutants"]).toBe("27.1.0");
+  });
+
+  test("omits cargo install step when rust language is declared n/a", () => {
     const naProfile = makeProfile({
       mutationEngines: [{ language: "rust", status: "n/a", reason: "no rust crate" }],
     }) as unknown as CiProfile;
     expect(ciTemplate(naProfile)).not.toContain("cargo install");
+  });
 
+  test("omits cargo install step and lock pin when only a sibling mutation engine is declared", async () => {
     const muexOnlyObj = makeProfile({
       mutationEngines: [{ language: "elixir", tool: "muex", scope: ["lib/**/*.ex"], options: [], leg: "linux-arm64" }],
     });
     expect(ciTemplate(muexOnlyObj as unknown as CiProfile)).not.toContain("cargo install");
-    const muexCwd = makePolyglotRepo();
-    expect(await runPolyglotInit(muexCwd, writeProfileFile(muexOnlyObj))).toEqual({
+    const cwd = makePolyglotRepo();
+    expect(await runPolyglotInit(cwd, writeProfileFile(muexOnlyObj))).toEqual({
       code: 0,
       stdout: "init: ok\n",
       stderr: "",
     });
-    const muexLock = JSON.parse(readFileSync(join(muexCwd, "superman.lock.json"), "utf8")) as {
+    const lock = JSON.parse(readFileSync(join(cwd, "superman.lock.json"), "utf8")) as {
       tools: Record<string, string>;
     };
-    expect(muexLock.tools["cargo-mutants"]).toBeUndefined();
+    expect(lock.tools["cargo-mutants"]).toBeUndefined();
+  });
 
-    const x64Only = makeProfile({
-      mutationEngines: [
-        { language: "rust", tool: "cargo-mutants", scope: ["src/**/*.rs"], options: [], leg: "linux-arm64" },
-      ],
-    }) as unknown as CiProfile;
+  test("omits cargo install step when target leg platform is absent from profile", () => {
+    const x64Only = makeProfile({ mutationEngines: [RUST_ENGINE_ARM64] }) as unknown as CiProfile;
     const filtered: CiProfile = { ...x64Only, profiles: x64Only.profiles.filter((p) => p.id === "linux-x64") };
     expect(ciTemplate(filtered)).not.toContain("cargo install");
   });
@@ -306,12 +313,7 @@ describe("cargo-mutants pin validation against injection and drift", () => {
     { label: "non-semver word", pin: "latest" },
   ])("ciProfileErrors rejects $label in profile tools and lock tools", ({ pin }) => {
     const profileErrors = ciProfileErrors(
-      makeProfile({
-        cargoMutantsPin: pin,
-        mutationEngines: [
-          { language: "rust", tool: "cargo-mutants", scope: ["src/**/*.rs"], options: [], leg: "linux-arm64" },
-        ],
-      }),
+      makeProfile({ cargoMutantsPin: pin, mutationEngines: [RUST_ENGINE_ARM64] }),
       baseLockTools(),
     );
     expect(profileErrors.some((e) => e.includes("cargo-mutants version must be a strict semver"))).toBe(true);
@@ -320,43 +322,141 @@ describe("cargo-mutants pin validation against injection and drift", () => {
     expect(lockErrors.some((e) => e.includes("lock pin for cargo-mutants must be a strict semver"))).toBe(true);
   });
 
-  test("ciProfileErrors accepts matching profile and lock cargo-mutants pins and rejects drift", () => {
+  test("ciProfileErrors accepts matching profile and lock cargo-mutants pins", () => {
     expect(
       ciProfileErrors(makeProfile({ cargoMutantsPin: "27.1.0" }), {
         ...baseLockTools(),
         "cargo-mutants": "27.1.0",
       }),
     ).toEqual([]);
-    const errors = ciProfileErrors(makeProfile({ cargoMutantsPin: "27.0.0" }), {
-      ...baseLockTools(),
-      "cargo-mutants": "27.1.0",
-    });
-    expect(errors.some((e) => e.includes("cargo-mutants 27.0.0 is not the reviewed 27.1.0"))).toBe(true);
   });
 
-  test("ciTemplate throws on unsafe cargo-mutants pin and init refuses before writing files", async () => {
+  test("ciProfileErrors rejects drift between profile and lock cargo-mutants pins without duplicate conflict error", () => {
+    const errors = ciProfileErrors(
+      makeProfile({
+        perPlatformPins: { "linux-arm64": "27.1.0", "linux-x64": "27.0.0" },
+        mutationEngines: [RUST_ENGINE_ARM64],
+      }),
+      {
+        ...baseLockTools(),
+        "cargo-mutants": "27.1.0",
+      },
+    );
+    expect(errors.some((e) => e.includes("cargo-mutants 27.0.0 is not the reviewed 27.1.0"))).toBe(true);
+    expect(errors.some((e) => e.includes("conflicts with"))).toBe(false);
+  });
+
+  test("ciProfileErrors omits duplicate conflict error when a platform declares an invalid or non-string cargo-mutants pin", () => {
+    const badWord = ciProfileErrors(
+      makeProfile({
+        perPlatformPins: { "linux-arm64": "27.1.0", "linux-x64": "latest" },
+        mutationEngines: [RUST_ENGINE_ARM64],
+      }),
+      baseLockTools(),
+    );
+    expect(badWord.some((e) => e.includes("must be a strict semver"))).toBe(true);
+    expect(badWord.some((e) => e.includes("conflicts with"))).toBe(false);
+
+    const badTypeProfile = makeProfile({
+      perPlatformPins: { "linux-arm64": "27.1.0" },
+      mutationEngines: [RUST_ENGINE_ARM64],
+    });
+    const profiles = badTypeProfile.profiles as { id: string; tools: Record<string, unknown> }[];
+    const x64 = profiles.find((p) => p.id === "linux-x64");
+    if (x64) x64.tools["cargo-mutants"] = ["27.2.0"];
+    const badType = ciProfileErrors(badTypeProfile, baseLockTools());
+    expect(badType.some((e) => e.includes("must be a strict semver"))).toBe(true);
+    expect(badType.some((e) => e.includes("conflicts with"))).toBe(false);
+  });
+
+  test("ciProfileErrors rejects conflicting per-platform cargo-mutants pins when lockfile pin is absent", () => {
+    const withEngine = ciProfileErrors(
+      makeProfile({
+        perPlatformPins: { "linux-arm64": "27.2.0", "linux-x64": "27.0.0" },
+        mutationEngines: [RUST_ENGINE_ARM64],
+      }),
+      baseLockTools(),
+    );
+    expect(withEngine.some((e) => e.includes("linux-x64: cargo-mutants 27.0.0 conflicts with 27.2.0"))).toBe(true);
+
+    const withoutEngine = ciProfileErrors(
+      makeProfile({
+        perPlatformPins: { "linux-x64": "27.2.0", "linux-arm64": "27.0.0" },
+      }),
+      baseLockTools(),
+    );
+    expect(withoutEngine.some((e) => e.includes("linux-arm64: cargo-mutants 27.0.0 conflicts with 27.2.0"))).toBe(true);
+  });
+
+  test("ciProfileErrors rejects non-target platform cargo-mutants pin disagreeing with default effective pin on initial init", () => {
+    const errors = ciProfileErrors(
+      makeProfile({
+        perPlatformPins: { "linux-x64": "27.2.0" },
+        mutationEngines: [RUST_ENGINE_ARM64],
+      }),
+      baseLockTools(),
+    );
+    expect(errors.some((e) => e.includes("linux-x64: cargo-mutants 27.2.0 conflicts with 27.1.0"))).toBe(true);
+  });
+
+  test("ciProfileErrors accepts non-target platform pin matching default effective pin when target leg omits it", () => {
+    const errors = ciProfileErrors(
+      makeProfile({
+        perPlatformPins: { "linux-x64": "27.1.0" },
+        mutationEngines: [RUST_ENGINE_ARM64],
+      }),
+      baseLockTools(),
+    );
+    expect(errors).toEqual([]);
+  });
+
+  test("init exits 2 and writes no workflow or lockfile when per-platform cargo-mutants pins conflict", async () => {
+    const cwd = makePolyglotRepo();
+    const profilePath = writeProfileFile(
+      makeProfile({
+        perPlatformPins: { "linux-arm64": "27.2.0", "linux-x64": "27.0.0" },
+        mutationEngines: [RUST_ENGINE_ARM64],
+      }),
+    );
+    const res = await runPolyglotInit(cwd, profilePath);
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("cargo-mutants 27.0.0 conflicts with 27.2.0");
+    expect(existsSync(join(cwd, CI_WORKFLOW))).toBe(false);
+    expect(existsSync(join(cwd, "superman.lock.json"))).toBe(false);
+  });
+
+  test("ciTemplate throws invalid cargo-mutants pin error on unsafe pin", () => {
     const unsafeProfile = makeProfile({
       cargoMutantsPin: "27.1.0; echo pwn",
-      mutationEngines: [
-        { language: "rust", tool: "cargo-mutants", scope: ["src/**/*.rs"], options: [], leg: "linux-arm64" },
-      ],
+      mutationEngines: [RUST_ENGINE_ARM64],
     }) as unknown as CiProfile;
     expect(() => ciTemplate(unsafeProfile)).toThrow("invalid cargo-mutants pin");
+  });
 
+  test("init exits 2 on unsafe profile cargo-mutants pin without writing workflow or lockfile", async () => {
     const cwd = makePolyglotRepo();
-    const profilePath = writeProfileFile(unsafeProfile as unknown as Record<string, unknown>);
+    const profilePath = writeProfileFile(
+      makeProfile({
+        cargoMutantsPin: "27.1.0; echo pwn",
+        mutationEngines: [RUST_ENGINE_ARM64],
+      }),
+    );
     const res = await runPolyglotInit(cwd, profilePath);
     expect(res.code).toBe(2);
     expect(res.stderr).toContain("cargo-mutants version must be a strict semver");
+    expect(existsSync(join(cwd, CI_WORKFLOW))).toBe(false);
+    expect(existsSync(join(cwd, "superman.lock.json"))).toBe(false);
+  });
 
-    const badLockRepo = makePolyglotRepo();
-    writeFileSync(
-      join(badLockRepo, "superman.lock.json"),
-      JSON.stringify({ tools: { "cargo-mutants": "27.1.0; bad" } }),
-    );
-    const validProfile = writeProfileFile(makeProfile({}));
-    const badLockRes = await runPolyglotInit(badLockRepo, validProfile);
-    expect(badLockRes.code).toBe(2);
-    expect(badLockRes.stderr).toContain("lock pin for cargo-mutants must be a strict semver");
+  test("init exits 2 on unsafe existing lockfile cargo-mutants pin without modifying lockfile or writing workflow", async () => {
+    const cwd = makePolyglotRepo();
+    const badLockText = JSON.stringify({ tools: { "cargo-mutants": "27.1.0; bad" } });
+    writeFileSync(join(cwd, "superman.lock.json"), badLockText);
+    const profilePath = writeProfileFile(makeProfile({}));
+    const res = await runPolyglotInit(cwd, profilePath);
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("lock pin for cargo-mutants must be a strict semver");
+    expect(readFileSync(join(cwd, "superman.lock.json"), "utf8")).toBe(badLockText);
+    expect(existsSync(join(cwd, CI_WORKFLOW))).toBe(false);
   });
 });

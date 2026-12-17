@@ -289,7 +289,7 @@ describe("cargo-mutants outcome classification", () => {
     expect(out.result.reason).toContain("unmutated control failed");
   });
 
-  test("null end_time marks report partial and fails G6", () => {
+  test("null end_time marks parsed report partial", () => {
     const partialDoc = makeOutcomesDoc([{ scenario: "Baseline", summary: "Success" }, makeMutantScenario({})], {
       end_time: null,
     });
@@ -301,7 +301,47 @@ describe("cargo-mutants outcome classification", () => {
     }
   });
 
-  test("empty string replacement parses as valid mutant mutation field", () => {
+  test("partial report with null end_time fails G6 with incomplete-report", async () => {
+    const root = tracker.makeDir();
+    writeSingleCrate(root, "three-mutant", THREE_MUTANT_SRC);
+    const listed = JSON.stringify([JSON.parse(CARGO_MUTANTS_FIXTURES.threeMutant.listJson)[0]]);
+    const partialDoc = makeOutcomesDoc([{ scenario: "Baseline", summary: "Success" }, makeMutantScenario({})], {
+      end_time: null,
+    });
+    const { host } = makeCargoMutantsHost({
+      listReply: { status: 0, stdout: listed },
+      measureReply: (call) => {
+        writeCargoMutantsOutput(extractArgValue(call.args, "--output") as string, partialDoc);
+        return { status: 0 };
+      },
+    });
+    const out = await executeMutationEngineSeam(makeSeamContext(root, host, { lane: "corpus" }));
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("incomplete-report");
+    expect(out.result.reason).toContain("partial mutation report");
+  });
+
+  test("fails G6 with incomplete-report when outcomes.json cargo_mutants_version disagrees with verified version", async () => {
+    const root = tracker.makeDir();
+    writeSingleCrate(root, "three-mutant", THREE_MUTANT_SRC);
+    const listed = JSON.stringify([JSON.parse(CARGO_MUTANTS_FIXTURES.threeMutant.listJson)[0]]);
+    const mismatchedDoc = makeOutcomesDoc([{ scenario: "Baseline", summary: "Success" }, makeMutantScenario({})], {
+      cargo_mutants_version: "26.0.0",
+    });
+    const { host } = makeCargoMutantsHost({
+      listReply: { status: 0, stdout: listed },
+      measureReply: (call) => {
+        writeCargoMutantsOutput(extractArgValue(call.args, "--output") as string, mismatchedDoc);
+        return { status: 0 };
+      },
+    });
+    const out = await executeMutationEngineSeam(makeSeamContext(root, host, { lane: "corpus" }));
+    expect(out.result.status).toBe("fail");
+    expect(out.result.kind).toBe("incomplete-report");
+    expect(out.result.reason).toContain("version 26.0.0 does not match expected 27.1.0");
+  });
+
+  test("parseCargoMutantsOutcomes accepts empty string replacement as a valid mutant field", () => {
     const doc = makeOutcomesDoc([
       { scenario: "Baseline", summary: "Success" },
       makeMutantScenario({
@@ -346,7 +386,7 @@ describe("cargo-mutants outcome classification", () => {
     }
   });
 
-  test("standalone adapter parseReport reads outcomes.json without prior prepareRun", () => {
+  test("standalone adapter parseReport returns parsed mutants with workspace-relative paths without prior prepareRun", () => {
     const dir = tracker.makeDir();
     const reportPath = join(dir, "outcomes.json");
     writeFileSync(reportPath, CARGO_MUTANTS_FIXTURES.threeMutant.outcomesJson, "utf8");
@@ -362,6 +402,22 @@ describe("cargo-mutants outcome classification", () => {
       expect(res.controlPassed).toBe(true);
       expect(res.mutants).toHaveLength(3);
       expect(res.mutants[0]?.file).toBe("src/lib.rs");
+    }
+  });
+
+  test("standalone adapter parseReport returns incomplete-report when outcomes.json cannot be read", () => {
+    const dir = tracker.makeDir();
+    const adapter = createCargoMutantsAdapter();
+    const res = adapter.parseReport({
+      outputPath: join(dir, "missing-outcomes.json"),
+      cwd: dir,
+      run: { id: "whole-scope", mode: "whole-scope", files: ["src/lib.rs"] },
+      mode: "measured",
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.kind).toBe("incomplete-report");
+      expect(res.reason).toContain("cannot read cargo-mutants outcomes.json");
     }
   });
 

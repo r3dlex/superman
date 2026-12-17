@@ -541,10 +541,10 @@ function validateOnlyEquivalentsRun(params: {
   adapter: MutationEngineAdapter;
   run: EngineRunSpec;
   countRes: Extract<EnginePreRunCountResult, { ok: true; mode: "only-equivalents" }>;
-  ownedRootReal: string;
+  countDirReal: string;
   sentinelMtimeMs: number;
 }): { ok: true; mutants: EngineMutantRecord[] } | { ok: false; kind: MutationEngineFailureKind; reason: string } {
-  const { ctx, adapter, run, countRes, ownedRootReal, sentinelMtimeMs } = params;
+  const { ctx, adapter, run, countRes, countDirReal, sentinelMtimeMs } = params;
   if (!Number.isSafeInteger(countRes.expectedCount) || countRes.expectedCount < 1) {
     return {
       ok: false,
@@ -559,7 +559,7 @@ function validateOnlyEquivalentsRun(params: {
       reason: `G6: ${adapter.name} only-equivalents equivalentCount ${countRes.equivalentCount} does not match expectedCount ${countRes.expectedCount}`,
     };
   }
-  const fileCheck = verifyFreshOwnedReportFile(ownedRootReal, countRes.outputPath, sentinelMtimeMs);
+  const fileCheck = verifyFreshOwnedReportFile(countDirReal, countRes.outputPath, sentinelMtimeMs);
   if (!fileCheck.ok) return fileCheck;
   const parsed = adapter.parseReport({
     outputPath: countRes.outputPath,
@@ -704,6 +704,7 @@ type PlannedMeasuredRun = {
 type CollectedOnlyEquivalentRun = {
   run: EngineRunSpec;
   countRes: Extract<EnginePreRunCountResult, { ok: true; mode: "only-equivalents" }>;
+  countDirReal: string;
 };
 
 function adapterReportPath(adapter: MutationEngineAdapter, dir: string): string {
@@ -811,6 +812,7 @@ async function collectPreRunCounts(params: {
     if (remainingMs <= 0) return deadlineExceededFailure(entry, deadlineLane);
     const countDir = join(ownedRoot, `${phaseIndex}-${run.id}-count`);
     mkdirSync(countDir);
+    const countDirReal = realpathSync(countDir);
     const countOutputPath = adapterReportPath(adapter, countDir);
     const runCwd = runRootDir(ctx, run, baseSnap);
     const prepared = await prepareAndBuildArgv({
@@ -842,7 +844,7 @@ async function collectPreRunCounts(params: {
       continue;
     }
     if (countRes.mode === "only-equivalents") {
-      onlyEquivalentRuns.push({ run, countRes });
+      onlyEquivalentRuns.push({ run, countRes, countDirReal });
       continue;
     }
     if (
@@ -882,7 +884,6 @@ async function executeMeasuredRuns(params: {
   phaseIndex: number;
   declaredOptions: readonly string[];
   ownedRoot: string;
-  ownedRootReal: string;
   baseSnap?: string;
   sentinelMtimeMs: number;
   laneStartedMs: number;
@@ -902,7 +903,6 @@ async function executeMeasuredRuns(params: {
     phaseIndex,
     declaredOptions,
     ownedRoot,
-    ownedRootReal,
     baseSnap,
     sentinelMtimeMs,
     laneStartedMs,
@@ -915,6 +915,7 @@ async function executeMeasuredRuns(params: {
     if (remainingMs <= 0) return deadlineExceededFailure(entry, deadlineLane);
     const measureDir = join(ownedRoot, `${phaseIndex}-${planned.run.id}-measure`);
     mkdirSync(measureDir);
+    const measureDirReal = realpathSync(measureDir);
     const measureOutputPath = adapterReportPath(adapter, measureDir);
     const runCwd = runRootDir(ctx, planned.run, baseSnap);
     const prepared = await prepareAndBuildArgv({
@@ -942,7 +943,7 @@ async function executeMeasuredRuns(params: {
     });
     if (!runRes.ok) return runRes;
     if (remainingLaneMs(ctx, laneStartedMs, timeoutMs) <= 0) return deadlineExceededFailure(entry, deadlineLane);
-    const fileCheck = verifyFreshOwnedReportFile(ownedRootReal, measureOutputPath, sentinelMtimeMs);
+    const fileCheck = verifyFreshOwnedReportFile(measureDirReal, measureOutputPath, sentinelMtimeMs);
     if (!fileCheck.ok) return fileCheck;
     const parsed = adapter.parseReport({
       outputPath: measureOutputPath,
@@ -1193,10 +1194,9 @@ function validateCollectedOnlyEquivalentRuns(params: {
   version: string;
   meta: EngineSubMeta;
   onlyEquivalentRuns: readonly CollectedOnlyEquivalentRun[];
-  ownedRootReal: string;
   sentinelMtimeMs: number;
 }): { ok: true; mutants: EngineMutantRecord[] } | { ok: false; sub: MutationEngineSubResult } {
-  const { ctx, entry, adapter, lane, version, meta, onlyEquivalentRuns, ownedRootReal, sentinelMtimeMs } = params;
+  const { ctx, entry, adapter, lane, version, meta, onlyEquivalentRuns, sentinelMtimeMs } = params;
   const mutants: EngineMutantRecord[] = [];
   for (const item of onlyEquivalentRuns) {
     const checked = validateOnlyEquivalentsRun({
@@ -1204,7 +1204,7 @@ function validateCollectedOnlyEquivalentRuns(params: {
       adapter,
       run: item.run,
       countRes: item.countRes,
-      ownedRootReal,
+      countDirReal: item.countDirReal,
       sentinelMtimeMs,
     });
     if (!checked.ok) {
@@ -1321,7 +1321,6 @@ async function runAdapterEngine(params: {
   }
   const ownedRoot = mkdtempSync(join(tmpdir(), "superman-g6-"));
   try {
-    const ownedRootReal = realpathSync(ownedRoot);
     const sentinelPath = join(ownedRoot, ".sentinel");
     writeFileSync(sentinelPath, "", "utf8");
     const sentinelMtimeMs = lstatSync(sentinelPath).mtimeMs;
@@ -1418,7 +1417,6 @@ async function runAdapterEngine(params: {
         version,
         meta: item.meta,
         onlyEquivalentRuns: item.onlyEquivalentRuns,
-        ownedRootReal,
         sentinelMtimeMs,
       });
       if (!onlyEquivValidated.ok) return onlyEquivValidated.sub;
@@ -1447,7 +1445,6 @@ async function runAdapterEngine(params: {
         phaseIndex,
         declaredOptions,
         ownedRoot,
-        ownedRootReal,
         baseSnap,
         sentinelMtimeMs,
         laneStartedMs,

@@ -391,6 +391,45 @@ function platformEntriesErrors(profiles: CiPlatform[], lockTools: Record<string,
   return errors;
 }
 
+function findCargoMutantsDeclaration(
+  engines: readonly MutationEngineConfigEntry[] | undefined,
+): MutationEngineDeclaration | undefined {
+  return (engines ?? []).find(
+    (item): item is MutationEngineDeclaration => isEngineDeclaration(item) && item.tool === CARGO_MUTANTS_ENGINE_NAME,
+  );
+}
+
+function cargoMutantsConsistencyErrors(
+  profiles: readonly CiPlatform[],
+  mutationEngines: unknown,
+  lockTools: Readonly<Record<string, string>>,
+): string[] {
+  if (Object.hasOwn(lockTools, CARGO_MUTANTS_ENGINE_NAME)) return [];
+  const declared: { id: string; pin: string }[] = [];
+  for (const platform of profiles) {
+    const tools = platform?.tools;
+    if (!isRecord(tools) || !Object.hasOwn(tools, CARGO_MUTANTS_ENGINE_NAME)) continue;
+    const rawPin = tools[CARGO_MUTANTS_ENGINE_NAME];
+    if (text(rawPin) && isSafeCargoMutantsPin(rawPin)) {
+      declared.push({ id: platform.id, pin: rawPin });
+    }
+  }
+  if (declared.length === 0) return [];
+  const cargoEntry = Array.isArray(mutationEngines)
+    ? findCargoMutantsDeclaration(mutationEngines as readonly MutationEngineConfigEntry[])
+    : undefined;
+  const expectedPin = cargoEntry
+    ? (declared.find((item) => item.id === resolveEngineLeg(cargoEntry))?.pin ?? CARGO_MUTANTS_DEFAULT_VERSION)
+    : (declared[0] as { id: string; pin: string }).pin;
+  const errors: string[] = [];
+  for (const item of declared) {
+    if (item.pin !== expectedPin) {
+      errors.push(`ci profile: ${item.id}: ${CARGO_MUTANTS_ENGINE_NAME} ${item.pin} conflicts with ${expectedPin}`);
+    }
+  }
+  return errors;
+}
+
 /**
  * Every missing or unapproved fact, one line each. An empty array is the
  * only shape that may render a workflow.
@@ -402,7 +441,11 @@ export function ciProfileErrors(profile: unknown, lockTools: Record<string, stri
   if (!Array.isArray(value.profiles) || value.profiles.length !== REQUIRED_PLATFORMS.length) {
     return [...errors, "ci profile: exactly the three native platform profiles are required"];
   }
-  return [...errors, ...platformEntriesErrors(value.profiles, lockTools)];
+  return [
+    ...errors,
+    ...platformEntriesErrors(value.profiles, lockTools),
+    ...cargoMutantsConsistencyErrors(value.profiles, value.mutationEngines, lockTools),
+  ];
 }
 
 function quote(value: string): string {
@@ -484,9 +527,7 @@ function resolveCargoMutantsWorkflow(
   engines: readonly MutationEngineConfigEntry[] | undefined,
   lockTools?: Readonly<Record<string, string>>,
 ): CargoMutantsWorkflowConfig | undefined {
-  const entry = (engines ?? []).find(
-    (item): item is MutationEngineDeclaration => isEngineDeclaration(item) && item.tool === CARGO_MUTANTS_ENGINE_NAME,
-  );
+  const entry = findCargoMutantsDeclaration(engines);
   if (!entry) return undefined;
   const leg = resolveEngineLeg(entry);
   const platform = profile.profiles.find((item) => item.id === leg);
