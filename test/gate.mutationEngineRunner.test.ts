@@ -340,6 +340,41 @@ describe("language detection and empty selection", () => {
     expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(res.result.reason).toContain(expected);
   });
+
+  test("empty selection without measured mutants omits rawCounts key from result", async () => {
+    const dir = makeTempDir();
+    setupElixir(dir);
+    const res = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        lane: "corpus",
+        baseFiles: ["mix.exs"],
+        candidateFiles: ["mix.exs"],
+        changedFiles: [],
+      }),
+    );
+    expect(res.result).toMatchObject({ gate: "G6", status: "n/a" });
+    expect(Object.hasOwn(res.result, "rawCounts")).toBe(false);
+  });
+
+  test("empty selection made only of compiler-rejected mutants retains rawCounts on result", async () => {
+    const dir = makeTempDir();
+    setupElixir(dir);
+    const adapter = makeAdapter({
+      onMeasure: ({ outputPath }) => {
+        writeFileSync(
+          outputPath,
+          JSON.stringify({
+            partial: false,
+            controlPassed: true,
+            mutants: [makeMutant("m1", "lib/a.ex", "unviable")],
+          }),
+        );
+        return { ok: true };
+      },
+    });
+    const res = await executeMutationEngineSeam(makeCtx(dir, { adapters: [adapter] }));
+    expect(res.result).toMatchObject({ gate: "G6", status: "n/a", rawCounts: { unviable: 1 } });
+  });
 });
 
 describe("report freshness and path containment", () => {
@@ -751,6 +786,76 @@ describe("ratchet loading, initialization, and tightening", () => {
       measuredMissed: 3,
     });
     expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  });
+
+  test("ratchet initialization accepts exact tolerance boundary difference", async () => {
+    const dir = makeTempDir();
+    setupElixir(dir);
+    const candText = JSON.stringify({
+      version: 1,
+      decision: "gate1.md#1",
+      profiles: {
+        "product:eng-a": makeProfile({
+          profile: "product",
+          engine: "eng-a",
+          file: "lib/a.ex",
+          content: "defmodule A do end\n",
+          killed: 1,
+          survived: 9999,
+        }),
+      },
+    });
+    const adapter = makeAdapter({
+      onMeasure: ({ outputPath }) => {
+        writeFileSync(
+          outputPath,
+          JSON.stringify({ partial: false, controlPassed: true, mutants: [makeMutant("m1", "lib/a.ex", "missed")] }),
+          "utf8",
+        );
+        return { ok: true };
+      },
+    });
+    const res = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        lane: "corpus",
+        branch: "spec/init-boundary",
+        adapters: [adapter],
+        readGitBlob: async (sha: string, path: string) =>
+          sha === SHA_EVAL && path === "superman.ratchet.json" ? candText : undefined,
+      }),
+    );
+    expect(res.result).toMatchObject({ gate: "G6", status: "pass", score: 0 });
+  });
+
+  test("ratchet check refuses deleting recorded engine profile when candidate ratchet is absent", async () => {
+    const dir = makeTempDir();
+    setupElixir(dir);
+    const src = "defmodule A do end\n";
+    const baseText = JSON.stringify({
+      version: 1,
+      decision: "gate1.md#1",
+      profiles: {
+        "product:eng-a": makeProfile({
+          profile: "product",
+          engine: "eng-a",
+          file: "lib/a.ex",
+          content: src,
+          killed: 1,
+          survived: 0,
+        }),
+      },
+    });
+    const res = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        lane: "corpus",
+        readGitBlob: async (sha: string, path: string) => {
+          if (sha === SHA_BASE && path === "lib/a.ex") return src;
+          return sha === SHA_BASE && path === "superman.ratchet.json" ? baseText : undefined;
+        },
+      }),
+    );
+    expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(res.result.reason).toContain("cannot be deleted");
   });
 });
 
@@ -1207,6 +1312,147 @@ describe("evidence integrity, outcomes, and deadlines", () => {
     expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "mutation-survivor" });
     expect(res.result.reason).toContain("only-equivalent");
   });
+
+  test("report path occupied by a directory inside owned dir fails as stale-report", async () => {
+    const dir = makeTempDir();
+    setupElixir(dir);
+    const adapter = makeAdapter({
+      onMeasure: ({ outputPath }) => {
+        mkdirSync(outputPath);
+        return { ok: true };
+      },
+    });
+    const res = await executeMutationEngineSeam(makeCtx(dir, { adapters: [adapter] }));
+    expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "stale-report" });
+  });
+
+  test.each([
+    { label: "zero expectedCount", expectedCount: 0, testableCount: 1, budgetCount: 1 },
+    { label: "fractional expectedCount", expectedCount: 1.5, testableCount: 1, budgetCount: 1 },
+    { label: "zero testableCount", expectedCount: 1, testableCount: 0, budgetCount: 1 },
+    { label: "fractional testableCount", expectedCount: 1, testableCount: 1.5, budgetCount: 1 },
+    { label: "zero budgetCount", expectedCount: 1, testableCount: 1, budgetCount: 0 },
+    { label: "negative budgetCount", expectedCount: 1, testableCount: 1, budgetCount: -1 },
+    { label: "NaN budgetCount", expectedCount: 1, testableCount: 1, budgetCount: Number.NaN },
+    { label: "fractional budgetCount", expectedCount: 1, testableCount: 1, budgetCount: 1.5 },
+  ])("pre-run count refuses measured mode with $label", async ({ expectedCount, testableCount, budgetCount }) => {
+    const dir = makeTempDir();
+    setupElixir(dir);
+    const adapter = makeAdapter({
+      onCount: () => ({
+        ok: true,
+        mode: "measured",
+        expectedCount,
+        testableCount,
+        equivalentCount: 0,
+        budgetCount,
+      }),
+    });
+    const res = await executeMutationEngineSeam(makeCtx(dir, { adapters: [adapter] }));
+    expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(res.result.reason).toContain("expectedCount >= 1, testableCount >= 1, and budgetCount >= 1");
+  });
+
+  test("clock moving backwards clamps elapsed lane time to zero without inflating timeoutMs", async () => {
+    const dir = makeTempDir();
+    setupElixir(dir);
+    let nowMs = 50_000;
+    let observedTimeout = 0;
+    const adapter = makeAdapter({
+      onControl: () => {
+        nowMs = 40_000;
+        return { ok: true };
+      },
+      onMeasure: ({ outputPath, timeoutMs }) => {
+        observedTimeout = timeoutMs;
+        writeFileSync(
+          outputPath,
+          JSON.stringify({ partial: false, controlPassed: true, mutants: [makeMutant("m1", "lib/a.ex", "caught")] }),
+          "utf8",
+        );
+        return { ok: true };
+      },
+    });
+    const res = await executeMutationEngineSeam(makeCtx(dir, { adapters: [adapter], now: () => new Date(nowMs) }));
+    expect(res.result).toMatchObject({ gate: "G6", status: "pass" });
+    expect(Object.hasOwn(res.result, "delegatedTo")).toBe(false);
+    expect(observedTimeout).toBe(30_000);
+  });
+
+  test.each([
+    { label: "exact zero remaining time", secondTickMs: 30_000 },
+    { label: "negative remaining time", secondTickMs: 31_000 },
+  ])("measured phase refuses to spawn second run when remaining lane time is $label", async ({ secondTickMs }) => {
+    const dir = makeTempDir();
+    setupElixir(dir);
+    writeText(dir, "lib/b.ex", "defmodule B do end\n");
+    let nowMs = 1_000;
+    let measureCalls = 0;
+    const adapter = makeAdapter({
+      planRuns: () => [
+        { id: "r1", mode: "changed-lines", files: ["lib/a.ex"] },
+        { id: "r2", mode: "new-files", files: ["lib/b.ex"] },
+      ],
+      onMeasure: ({ run, outputPath }) => {
+        measureCalls += 1;
+        writeFileSync(
+          outputPath,
+          JSON.stringify({
+            partial: false,
+            controlPassed: true,
+            mutants: [makeMutant("m1", run.files[0] as string, "caught")],
+          }),
+        );
+        return { ok: true };
+      },
+      onParse: ({ outputPath }: { outputPath: string }) => {
+        nowMs = 1_000 + secondTickMs;
+        const parsed = JSON.parse(readFileSync(outputPath, "utf8")) as {
+          partial: boolean;
+          controlPassed: boolean;
+          mutants: EngineMutantRecord[];
+        };
+        return { ok: true, ...parsed };
+      },
+    });
+    const res = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        adapters: [adapter],
+        now: () => new Date(nowMs),
+      }),
+    );
+    expect(measureCalls).toBe(1);
+    expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "deadline-exceeded" });
+    expect(res.result.reason).toContain("hardSeconds deadline");
+  });
+
+  test("pre-run count finishing at exact lane deadline fails closed even on empty selection", async () => {
+    const dir = makeTempDir();
+    setupElixir(dir);
+    let nowMs = 1_000;
+    const adapter = makeAdapter({
+      onCount: () => {
+        nowMs = 1_000 + 30_000;
+        return {
+          ok: true,
+          mode: "empty",
+          expectedCount: 0,
+          testableCount: 0,
+          equivalentCount: 0,
+          budgetCount: 0,
+          reason: "nothing to mutate",
+        };
+      },
+    });
+    const res = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        adapters: [adapter],
+        now: () => new Date(nowMs),
+      }),
+    );
+    expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "deadline-exceeded" });
+    expect(res.result.reason).toContain("hardSeconds deadline");
+  });
 });
 
 describe("leg delegation, pins, and Stryker interoperability", () => {
@@ -1527,116 +1773,6 @@ describe("leg delegation, pins, and Stryker interoperability", () => {
     const localRes = await executeMutationEngineSeam(makeCtx(dir, { stage: "pre-pr", adapters: [overAdapter] }));
     expect(localRes.result).toMatchObject({ gate: "G6", status: "fail", kind: "slow-lane-required" });
     expect(localRes.result.reason).toContain("exceeds normalLane.budget 20");
-  });
-
-  test("report path occupied by a directory inside owned dir fails as stale-report", async () => {
-    const dir = makeTempDir();
-    setupElixir(dir);
-    const adapter = makeAdapter({
-      onMeasure: ({ outputPath }) => {
-        mkdirSync(outputPath);
-        return { ok: true };
-      },
-    });
-    const res = await executeMutationEngineSeam(makeCtx(dir, { adapters: [adapter] }));
-    expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "stale-report" });
-  });
-
-  test("ratchet initialization accepts exact tolerance boundary difference", async () => {
-    const dir = makeTempDir();
-    setupElixir(dir);
-    const candText = JSON.stringify({
-      version: 1,
-      decision: "gate1.md#1",
-      profiles: {
-        "product:eng-a": makeProfile({
-          profile: "product",
-          engine: "eng-a",
-          file: "lib/a.ex",
-          content: "defmodule A do end\n",
-          killed: 1,
-          survived: 9999,
-        }),
-      },
-    });
-    const adapter = makeAdapter({
-      onMeasure: ({ outputPath }) => {
-        writeFileSync(
-          outputPath,
-          JSON.stringify({ partial: false, controlPassed: true, mutants: [makeMutant("m1", "lib/a.ex", "missed")] }),
-          "utf8",
-        );
-        return { ok: true };
-      },
-    });
-    const res = await executeMutationEngineSeam(
-      makeCtx(dir, {
-        lane: "corpus",
-        branch: "spec/init-boundary",
-        adapters: [adapter],
-        readGitBlob: async (sha: string, path: string) =>
-          sha === SHA_EVAL && path === "superman.ratchet.json" ? candText : undefined,
-      }),
-    );
-    expect(res.result).toMatchObject({ gate: "G6", status: "pass", score: 0 });
-  });
-
-  test("ratchet check refuses deleting recorded engine profile when candidate ratchet is absent", async () => {
-    const dir = makeTempDir();
-    setupElixir(dir);
-    const src = "defmodule A do end\n";
-    const baseText = JSON.stringify({
-      version: 1,
-      decision: "gate1.md#1",
-      profiles: {
-        "product:eng-a": makeProfile({
-          profile: "product",
-          engine: "eng-a",
-          file: "lib/a.ex",
-          content: src,
-          killed: 1,
-          survived: 0,
-        }),
-      },
-    });
-    const res = await executeMutationEngineSeam(
-      makeCtx(dir, {
-        lane: "corpus",
-        readGitBlob: async (sha: string, path: string) => {
-          if (sha === SHA_BASE && path === "lib/a.ex") return src;
-          return sha === SHA_BASE && path === "superman.ratchet.json" ? baseText : undefined;
-        },
-      }),
-    );
-    expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
-    expect(res.result.reason).toContain("cannot be deleted");
-  });
-
-  test.each([
-    { label: "zero expectedCount", expectedCount: 0, testableCount: 1, budgetCount: 1 },
-    { label: "fractional expectedCount", expectedCount: 1.5, testableCount: 1, budgetCount: 1 },
-    { label: "zero testableCount", expectedCount: 1, testableCount: 0, budgetCount: 1 },
-    { label: "fractional testableCount", expectedCount: 1, testableCount: 1.5, budgetCount: 1 },
-    { label: "zero budgetCount", expectedCount: 1, testableCount: 1, budgetCount: 0 },
-    { label: "negative budgetCount", expectedCount: 1, testableCount: 1, budgetCount: -1 },
-    { label: "NaN budgetCount", expectedCount: 1, testableCount: 1, budgetCount: Number.NaN },
-    { label: "fractional budgetCount", expectedCount: 1, testableCount: 1, budgetCount: 1.5 },
-  ])("pre-run count refuses measured mode with $label", async ({ expectedCount, testableCount, budgetCount }) => {
-    const dir = makeTempDir();
-    setupElixir(dir);
-    const adapter = makeAdapter({
-      onCount: () => ({
-        ok: true,
-        mode: "measured",
-        expectedCount,
-        testableCount,
-        equivalentCount: 0,
-        budgetCount,
-      }),
-    });
-    const res = await executeMutationEngineSeam(makeCtx(dir, { adapters: [adapter] }));
-    expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
-    expect(res.result.reason).toContain("expectedCount >= 1, testableCount >= 1, and budgetCount >= 1");
   });
 
   test("CI stage runs Stryker locally on linux-arm64 without requiring delegation", async () => {
@@ -2189,7 +2325,7 @@ describe("only-equivalents and symlink containment verification", () => {
   });
 });
 
-describe("slow-lane selection, Stryker seam pins, and clock monotonicity", () => {
+describe("Stryker seam deferral, pins, and scope preservation", () => {
   test("Stryker deferring through mutation engines seam names g6-slow instead of g6-slow (stryker)", async () => {
     const dir = makeTempDir();
     writeText(dir, "package.json", JSON.stringify({ devDependencies: { "@stryker-mutator/core": "10.1.1" } }));
@@ -2240,6 +2376,52 @@ describe("slow-lane selection, Stryker seam pins, and clock monotonicity", () =>
     expect(res.result.reason).toContain("@stryker-mutator/vitest-runner");
   });
 
+  test("single-engine Stryker seam preserves evidence scope on returned receipt result", async () => {
+    const dir = makeTempDir();
+    writeText(dir, "package.json", JSON.stringify({ devDependencies: { "@stryker-mutator/core": "10.1.1" } }));
+    writeText(dir, "node_modules/@stryker-mutator/core/package.json", JSON.stringify({ version: "10.1.1" }));
+    writeText(dir, "src/a.ts", "export const x = 1;\n");
+    const scope = { mode: "full" as const, reason: "policy" };
+    const res = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        leg: "linux-x64",
+        baseFiles: ["package.json", "src/a.ts"],
+        candidateFiles: ["package.json", "src/a.ts"],
+        changedFiles: ["src/a.ts"],
+        mutationEngines: [{ language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [] }],
+        adapters: [],
+        runStrykerEngine: async () => ({
+          result: { gate: "G6", status: "pass", score: 100, evidence: { scope } },
+        }),
+      }),
+    );
+    expect(res.result).toMatchObject({ gate: "G6", status: "pass", engine: "stryker", evidence: { scope } });
+  });
+
+  test("single-engine Stryker seam omits evidence key when delegate returns no evidence", async () => {
+    const dir = makeTempDir();
+    writeText(dir, "package.json", JSON.stringify({ devDependencies: { "@stryker-mutator/core": "10.1.1" } }));
+    writeText(dir, "node_modules/@stryker-mutator/core/package.json", JSON.stringify({ version: "10.1.1" }));
+    writeText(dir, "src/a.ts", "export const x = 1;\n");
+    const res = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        leg: "linux-x64",
+        baseFiles: ["package.json", "src/a.ts"],
+        candidateFiles: ["package.json", "src/a.ts"],
+        changedFiles: ["src/a.ts"],
+        mutationEngines: [{ language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [] }],
+        adapters: [],
+        runStrykerEngine: async () => ({ result: { gate: "G6", status: "pass", score: 100 } }),
+      }),
+    );
+    expect(res.result).toMatchObject({ gate: "G6", status: "pass", engine: "stryker" });
+    expect(Object.hasOwn(res.result, "evidence")).toBe(false);
+  });
+});
+
+describe("slow-lane target resolution", () => {
   test("slow lane without mutationEngine selects Stryker when Stryker is declared alongside another engine", async () => {
     const dir = makeTempDir();
     writeText(dir, "package.json", JSON.stringify({ devDependencies: { "@stryker-mutator/core": "10.1.1" } }));
@@ -2281,32 +2463,6 @@ describe("slow-lane selection, Stryker seam pins, and clock monotonicity", () =>
     setupElixir(dir);
     const res = await executeMutationEngineSeam(makeCtx(dir, { lane: "slow" }));
     expect(res.result).toMatchObject({ gate: "G6", status: "n/a", engine: "eng-a" });
-  });
-
-  test("clock moving backwards clamps elapsed lane time to zero without inflating timeoutMs", async () => {
-    const dir = makeTempDir();
-    setupElixir(dir);
-    let nowMs = 50_000;
-    let observedTimeout = 0;
-    const adapter = makeAdapter({
-      onControl: () => {
-        nowMs = 40_000;
-        return { ok: true };
-      },
-      onMeasure: ({ outputPath, timeoutMs }) => {
-        observedTimeout = timeoutMs;
-        writeFileSync(
-          outputPath,
-          JSON.stringify({ partial: false, controlPassed: true, mutants: [makeMutant("m1", "lib/a.ex", "caught")] }),
-          "utf8",
-        );
-        return { ok: true };
-      },
-    });
-    const res = await executeMutationEngineSeam(makeCtx(dir, { adapters: [adapter], now: () => new Date(nowMs) }));
-    expect(res.result).toMatchObject({ gate: "G6", status: "pass" });
-    expect(Object.hasOwn(res.result, "delegatedTo")).toBe(false);
-    expect(observedTimeout).toBe(30_000);
   });
 });
 
@@ -2937,53 +3093,6 @@ describe("ratchet blob read-back, policy transitions, and PR whole-scope routing
     expect(res.result).toMatchObject({ gate: "G6", status: "pass" });
   });
 
-  test.each([
-    { label: "exact zero remaining time", secondTickMs: 30_000 },
-    { label: "negative remaining time", secondTickMs: 31_000 },
-  ])("measured phase refuses to spawn second run when remaining lane time is $label", async ({ secondTickMs }) => {
-    const dir = makeTempDir();
-    setupElixir(dir);
-    writeText(dir, "lib/b.ex", "defmodule B do end\n");
-    let nowMs = 1_000;
-    let measureCalls = 0;
-    const adapter = makeAdapter({
-      planRuns: () => [
-        { id: "r1", mode: "changed-lines", files: ["lib/a.ex"] },
-        { id: "r2", mode: "new-files", files: ["lib/b.ex"] },
-      ],
-      onMeasure: ({ run, outputPath }) => {
-        measureCalls += 1;
-        writeFileSync(
-          outputPath,
-          JSON.stringify({
-            partial: false,
-            controlPassed: true,
-            mutants: [makeMutant("m1", run.files[0] as string, "caught")],
-          }),
-        );
-        return { ok: true };
-      },
-      onParse: ({ outputPath }: { outputPath: string }) => {
-        nowMs = 1_000 + secondTickMs;
-        const parsed = JSON.parse(readFileSync(outputPath, "utf8")) as {
-          partial: boolean;
-          controlPassed: boolean;
-          mutants: EngineMutantRecord[];
-        };
-        return { ok: true, ...parsed };
-      },
-    });
-    const res = await executeMutationEngineSeam(
-      makeCtx(dir, {
-        adapters: [adapter],
-        now: () => new Date(nowMs),
-      }),
-    );
-    expect(measureCalls).toBe(1);
-    expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "deadline-exceeded" });
-    expect(res.result.reason).toContain("hardSeconds deadline");
-  });
-
   test("PR normal lane ratchet refresh uses corpus outcome semantics, corpus timeout cap, and corpus required flags", async () => {
     const dir = makeTempDir();
     setupElixir(dir);
@@ -3190,66 +3299,246 @@ describe("ratchet blob read-back, policy transitions, and PR whole-scope routing
     expect(res.result.reason).toContain("reached corpus lane deadline");
   });
 
-  test("pre-run count finishing at exact lane deadline fails closed even on empty selection", async () => {
+  test("PR normal lane over-budget whole-scope refresh fails as slow-lane-required and defers in CI", async () => {
     const dir = makeTempDir();
     setupElixir(dir);
-    let nowMs = 1_000;
-    const adapter = makeAdapter({
-      onCount: () => {
-        nowMs = 1_000 + 30_000;
-        return {
-          ok: true,
-          mode: "empty",
-          expectedCount: 0,
-          testableCount: 0,
-          equivalentCount: 0,
-          budgetCount: 0,
-          reason: "nothing to mutate",
-        };
+    const src = "defmodule A do end\n";
+    const candDoc = JSON.stringify({
+      version: 1,
+      decision: "gate1.md#1",
+      profiles: {
+        "product:eng-a": makeProfile({
+          profile: "product",
+          engine: "eng-a",
+          file: "lib/a.ex",
+          content: src,
+          killed: 4,
+          survived: 1,
+        }),
       },
+    });
+    const adapter = makeAdapter({
+      onCount: () => ({
+        ok: true,
+        mode: "measured",
+        expectedCount: 5,
+        testableCount: 5,
+        equivalentCount: 0,
+        budgetCount: 5,
+      }),
     });
     const res = await executeMutationEngineSeam(
       makeCtx(dir, {
+        stage: "ci",
+        lane: "normal",
+        branch: "spec/init-over-budget",
+        mutationEngines: [
+          {
+            language: "elixir",
+            tool: "eng-a",
+            scope: ["lib/**/*.ex"],
+            options: [],
+            normalLane: { budget: 2, p95TargetSeconds: 10, hardSeconds: 30 },
+          },
+        ],
         adapters: [adapter],
-        now: () => new Date(nowMs),
+        readGitBlob: async (sha: string, path: string) =>
+          sha === SHA_EVAL && path === "superman.ratchet.json" ? candDoc : undefined,
       }),
     );
-    expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "deadline-exceeded" });
-    expect(res.result.reason).toContain("hardSeconds deadline");
+    expect(res.result).toMatchObject({ gate: "G6", status: "deferred", kind: "slow-lane-required" });
+    expect(res.result.reason).toContain("g6-slow (eng-a)");
   });
 
-  test("empty selection without measured mutants omits rawCounts key from result", async () => {
+  test("slow lane over-budget whole-scope refresh executes under corpus outcome semantics and 50-minute cap", async () => {
     const dir = makeTempDir();
     setupElixir(dir);
-    const res = await executeMutationEngineSeam(
-      makeCtx(dir, {
-        lane: "corpus",
-        baseFiles: ["mix.exs"],
-        candidateFiles: ["mix.exs"],
-        changedFiles: [],
-      }),
-    );
-    expect(res.result).toMatchObject({ gate: "G6", status: "n/a" });
-    expect(Object.hasOwn(res.result, "rawCounts")).toBe(false);
-  });
-
-  test("empty selection made only of compiler-rejected mutants retains rawCounts on result", async () => {
-    const dir = makeTempDir();
-    setupElixir(dir);
+    const src = "defmodule A do end\n";
+    const candDoc = JSON.stringify({
+      version: 1,
+      decision: "gate1.md#1",
+      profiles: {
+        "product:eng-a": makeProfile({
+          profile: "product",
+          engine: "eng-a",
+          file: "lib/a.ex",
+          content: src,
+          killed: 4,
+          survived: 1,
+        }),
+      },
+    });
+    const seenFlagLanes: { mode: string; lane: string }[] = [];
+    const seenTimeouts: number[] = [];
     const adapter = makeAdapter({
-      onMeasure: ({ outputPath }) => {
+      onControl: ({ timeoutMs }) => {
+        seenTimeouts.push(timeoutMs);
+        return { ok: true };
+      },
+      onBuildFlags: ({ mode, lane }) => {
+        seenFlagLanes.push({ mode, lane });
+      },
+      onCount: ({ timeoutMs }) => {
+        seenTimeouts.push(timeoutMs);
+        return { ok: true, mode: "measured", expectedCount: 5, testableCount: 5, equivalentCount: 0, budgetCount: 5 };
+      },
+      onMeasure: ({ outputPath, timeoutMs }) => {
+        seenTimeouts.push(timeoutMs);
         writeFileSync(
           outputPath,
           JSON.stringify({
             partial: false,
             controlPassed: true,
-            mutants: [makeMutant("m1", "lib/a.ex", "unviable")],
+            mutants: [
+              makeMutant("m1", "lib/a.ex", "caught"),
+              makeMutant("m2", "lib/a.ex", "caught"),
+              makeMutant("m3", "lib/a.ex", "caught"),
+              makeMutant("m4", "lib/a.ex", "caught"),
+              makeMutant("m5", "lib/a.ex", "missed"),
+            ],
           }),
         );
         return { ok: true };
       },
     });
-    const res = await executeMutationEngineSeam(makeCtx(dir, { adapters: [adapter] }));
-    expect(res.result).toMatchObject({ gate: "G6", status: "n/a", rawCounts: { unviable: 1 } });
+    const res = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        lane: "slow",
+        branch: "spec/init-slow-over-budget",
+        mutationEngines: [
+          {
+            language: "elixir",
+            tool: "eng-a",
+            scope: ["lib/**/*.ex"],
+            options: [],
+            normalLane: { budget: 2, p95TargetSeconds: 10, hardSeconds: 30 },
+          },
+        ],
+        adapters: [adapter],
+        readGitBlob: async (sha: string, path: string) =>
+          sha === SHA_EVAL && path === "superman.ratchet.json" ? candDoc : undefined,
+      }),
+    );
+    expect(seenFlagLanes).toEqual([
+      { mode: "count", lane: "corpus" },
+      { mode: "measure", lane: "corpus" },
+    ]);
+    expect(seenTimeouts).toEqual([3_000_000, 3_000_000, 3_000_000]);
+    expect(res.result).toMatchObject({ gate: "G6", status: "pass", score: 80 });
+  });
+
+  test("slow lane whole-scope refresh enforces 50-minute slow lane cap and reports slow lane deadline on pre-run timeout", async () => {
+    const dir = makeTempDir();
+    setupElixir(dir);
+    const src = "defmodule A do end\n";
+    const candDoc = JSON.stringify({
+      version: 1,
+      decision: "gate1.md#1",
+      profiles: {
+        "product:eng-a": makeProfile({
+          profile: "product",
+          engine: "eng-a",
+          file: "lib/a.ex",
+          content: src,
+          killed: 1,
+          survived: 0,
+        }),
+      },
+    });
+    let nowMs = 1_000;
+    const adapter = makeAdapter({
+      onControl: () => {
+        nowMs = 1_000 + 3_000_000;
+        return { ok: true };
+      },
+    });
+    const res = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        lane: "slow",
+        branch: "spec/slow-pre-run-deadline",
+        mutationEngines: [
+          {
+            language: "elixir",
+            tool: "eng-a",
+            scope: ["lib/**/*.ex"],
+            options: [],
+            normalLane: { budget: 2, p95TargetSeconds: 10, hardSeconds: 30 },
+          },
+        ],
+        adapters: [adapter],
+        now: () => new Date(nowMs),
+        readGitBlob: async (sha: string, path: string) =>
+          sha === SHA_EVAL && path === "superman.ratchet.json" ? candDoc : undefined,
+      }),
+    );
+    expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "deadline-exceeded" });
+    expect(res.result.reason).toContain("reached slow lane deadline");
+  });
+
+  test("slow lane whole-scope refresh reports slow lane deadline when measured run reaches 50-minute cap", async () => {
+    const dir = makeTempDir();
+    setupElixir(dir);
+    const src = "defmodule A do end\n";
+    const candDoc = JSON.stringify({
+      version: 1,
+      decision: "gate1.md#1",
+      profiles: {
+        "product:eng-a": makeProfile({
+          profile: "product",
+          engine: "eng-a",
+          file: "lib/a.ex",
+          content: src,
+          killed: 1,
+          survived: 0,
+        }),
+      },
+    });
+    let nowMs = 1_000;
+    const adapter = makeAdapter({
+      onCount: () => ({
+        ok: true,
+        mode: "measured",
+        expectedCount: 1,
+        testableCount: 1,
+        equivalentCount: 0,
+        budgetCount: 5,
+      }),
+      onMeasure: ({ outputPath }) => {
+        nowMs = 1_000 + 3_000_000;
+        writeFileSync(
+          outputPath,
+          JSON.stringify({
+            partial: false,
+            controlPassed: true,
+            mutants: [makeMutant("m1", "lib/a.ex", "caught")],
+          }),
+        );
+        return { ok: true };
+      },
+    });
+    const res = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        lane: "slow",
+        branch: "spec/slow-measured-deadline",
+        mutationEngines: [
+          {
+            language: "elixir",
+            tool: "eng-a",
+            scope: ["lib/**/*.ex"],
+            options: [],
+            normalLane: { budget: 2, p95TargetSeconds: 10, hardSeconds: 30 },
+          },
+        ],
+        adapters: [adapter],
+        now: () => new Date(nowMs),
+        readGitBlob: async (sha: string, path: string) =>
+          sha === SHA_EVAL && path === "superman.ratchet.json" ? candDoc : undefined,
+      }),
+    );
+    expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "deadline-exceeded" });
+    expect(res.result.reason).toContain("reached slow lane deadline");
   });
 });

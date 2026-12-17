@@ -445,6 +445,10 @@ test("disposition validator accepts single-column span where startColumn equals 
   expect(res).toEqual({ ok: true, dispositions: [sameCol] });
 });
 
+test("disposition validator returns empty ok result when raw input is undefined", () => {
+  expect(validateEngineDispositions(undefined)).toEqual({ ok: true, dispositions: [] });
+});
+
 test.each([
   { label: "non-object root", raw: "bad" },
   { label: "wrong root version", raw: { version: 2, dispositions: [] } },

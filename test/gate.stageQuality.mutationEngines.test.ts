@@ -497,39 +497,6 @@ describe("mutation engine tool-version collection", () => {
     expect(slowEnvRes.tools["eng-a"]).toBe("1.0.0");
   });
 
-  test("stageQuality forwards affectedModel provider ids to mutation engine language checks", async () => {
-    const { root, baseSha, headSha } = makeTwoEngineStageQualityRepo();
-    const loaded = loadConfig(root);
-    const csharpFail = await evaluateFullStageQuality({
-      root,
-      stage: "ci",
-      gate: "G6",
-      baseSha,
-      evaluatedSha: headSha,
-      branch: "ticket/sample-01",
-      leg: "linux-arm64",
-      config: loaded.config,
-      mutationAdapters: [makeAdapter({ name: "eng-a", language: "elixir" })],
-      affectedModel: {
-        mode: "affected",
-        providers: [{ id: "csharp", detected: true, status: "ok", targets: [] }],
-        criticalAcceptance: { cases: [] },
-        execution: { cacheReuseAllowed: false, freshOnlyGates: [] },
-        targets: [],
-        changedFiles: [],
-        ignoredFiles: [],
-        forceFull: null,
-        typecheckFallback: null,
-        snapshotHash: `sha256-${SHA_HASH}`,
-      },
-      host: nodeHost(),
-      env: {},
-      now: () => new Date("2026-12-16T00:00:00Z"),
-    } as unknown as Parameters<typeof evaluateFullStageQuality>[0]);
-    expect(csharpFail.code).toBe(1);
-    expect(csharpFail.results[0]?.reason).toContain("csharp");
-  });
-
   test("stageQuality fails G6 with missing version pin when superman.lock.json is malformed", async () => {
     const { root, baseSha, headSha } = makeStageQualityFixture({
       engines: [
@@ -561,6 +528,41 @@ describe("mutation engine tool-version collection", () => {
     expect(res.code).toBe(1);
     expect(res.results[0]?.reason).toContain("missing version pin");
     expect(Object.hasOwn(res.tools, "eng-a")).toBe(false);
+  });
+});
+
+describe("mutation engine language scope forwarding", () => {
+  test("stageQuality forwards affectedModel provider ids to mutation engine language checks", async () => {
+    const { root, baseSha, headSha } = makeTwoEngineStageQualityRepo();
+    const loaded = loadConfig(root);
+    const csharpFail = await evaluateFullStageQuality({
+      root,
+      stage: "ci",
+      gate: "G6",
+      baseSha,
+      evaluatedSha: headSha,
+      branch: "ticket/sample-01",
+      leg: "linux-arm64",
+      config: loaded.config,
+      mutationAdapters: [makeAdapter({ name: "eng-a", language: "elixir" })],
+      affectedModel: {
+        mode: "affected",
+        providers: [{ id: "csharp", detected: true, status: "ok", targets: [] }],
+        criticalAcceptance: { cases: [] },
+        execution: { cacheReuseAllowed: false, freshOnlyGates: [] },
+        targets: [],
+        changedFiles: [],
+        ignoredFiles: [],
+        forceFull: null,
+        typecheckFallback: null,
+        snapshotHash: `sha256-${SHA_HASH}`,
+      },
+      host: nodeHost(),
+      env: {},
+      now: () => new Date("2026-12-16T00:00:00Z"),
+    } as unknown as Parameters<typeof evaluateFullStageQuality>[0]);
+    expect(csharpFail.code).toBe(1);
+    expect(csharpFail.results[0]?.reason).toContain("csharp");
   });
 });
 

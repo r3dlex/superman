@@ -678,6 +678,7 @@ async function collectPreRunCounts(params: {
   entry: MutationEngineDeclaration;
   adapter: MutationEngineAdapter;
   lane: MutationEngineLane;
+  deadlineLane: MutationEngineLane;
   selection: EngineSelectionPlan;
   runs: readonly EngineRunSpec[];
   declaredOptions: readonly string[];
@@ -694,14 +695,26 @@ async function collectPreRunCounts(params: {
     }
   | { ok: false; kind: MutationEngineFailureKind; reason: string }
 > {
-  const { ctx, entry, adapter, lane, selection, runs, declaredOptions, ownedRoot, laneStartedMs, timeoutMs } = params;
+  const {
+    ctx,
+    entry,
+    adapter,
+    lane,
+    deadlineLane,
+    selection,
+    runs,
+    declaredOptions,
+    ownedRoot,
+    laneStartedMs,
+    timeoutMs,
+  } = params;
   const measuredRuns: PlannedMeasuredRun[] = [];
   const onlyEquivalentRuns: CollectedOnlyEquivalentRun[] = [];
   let totalBudgetCount = 0;
   let emptyReason: string | undefined;
   for (const run of runs) {
     const remainingMs = remainingLaneMs(ctx, laneStartedMs, timeoutMs);
-    if (remainingMs <= 0) return deadlineExceededFailure(entry, lane);
+    if (remainingMs <= 0) return deadlineExceededFailure(entry, deadlineLane);
     const countDir = join(ownedRoot, `${run.id}-count`);
     mkdirSync(countDir);
     const countOutputPath = join(countDir, "report.json");
@@ -749,7 +762,7 @@ async function collectPreRunCounts(params: {
     totalBudgetCount += countRes.budgetCount;
     measuredRuns.push({ run, expectedCount: countRes.expectedCount });
   }
-  if (remainingLaneMs(ctx, laneStartedMs, timeoutMs) <= 0) return deadlineExceededFailure(entry, lane);
+  if (remainingLaneMs(ctx, laneStartedMs, timeoutMs) <= 0) return deadlineExceededFailure(entry, deadlineLane);
   return { ok: true, measuredRuns, onlyEquivalentRuns, totalBudgetCount, emptyReason };
 }
 
@@ -758,6 +771,7 @@ async function executeMeasuredRuns(params: {
   entry: MutationEngineDeclaration;
   adapter: MutationEngineAdapter;
   lane: MutationEngineLane;
+  deadlineLane: MutationEngineLane;
   selection: EngineSelectionPlan;
   measuredRuns: readonly PlannedMeasuredRun[];
   declaredOptions: readonly string[];
@@ -774,6 +788,7 @@ async function executeMeasuredRuns(params: {
     entry,
     adapter,
     lane,
+    deadlineLane,
     selection,
     measuredRuns,
     declaredOptions,
@@ -786,7 +801,7 @@ async function executeMeasuredRuns(params: {
   const mutants: EngineMutantRecord[] = [];
   for (const planned of measuredRuns) {
     const remainingMs = remainingLaneMs(ctx, laneStartedMs, timeoutMs);
-    if (remainingMs <= 0) return deadlineExceededFailure(entry, lane);
+    if (remainingMs <= 0) return deadlineExceededFailure(entry, deadlineLane);
     const measureDir = join(ownedRoot, `${planned.run.id}-measure`);
     mkdirSync(measureDir);
     const measureOutputPath = join(measureDir, "report.json");
@@ -809,7 +824,7 @@ async function executeMeasuredRuns(params: {
       timeoutMs: remainingMs,
     });
     if (!runRes.ok) return runRes;
-    if (remainingLaneMs(ctx, laneStartedMs, timeoutMs) <= 0) return deadlineExceededFailure(entry, lane);
+    if (remainingLaneMs(ctx, laneStartedMs, timeoutMs) <= 0) return deadlineExceededFailure(entry, deadlineLane);
     const fileCheck = verifyFreshOwnedReportFile(ownedRootReal, measureOutputPath, sentinelMtimeMs);
     if (!fileCheck.ok) return fileCheck;
     const parsed = adapter.parseReport({
@@ -1010,6 +1025,7 @@ async function runAdapterEngine(params: {
   }
   const ratchetPlan = ratchetPre.plan;
   const effectiveLane: MutationEngineLane = ratchetPlan.forceWholeScope && ctx.lane !== "broad" ? "corpus" : ctx.lane;
+  const deadlineLane: MutationEngineLane = ctx.lane === "slow" ? "slow" : effectiveLane;
   const selection = planEngineSelection({
     selectionRule: adapter.selectionRule,
     scope: entry.scope,
@@ -1033,7 +1049,7 @@ async function runAdapterEngine(params: {
       fallbackReason: "no in-scope files selected",
     });
   }
-  const timeoutMs = laneTimeoutMs(effectiveLane, entry.normalLane);
+  const timeoutMs = laneTimeoutMs(deadlineLane, entry.normalLane);
   const laneStartedMs = ctx.now().getTime();
   const ownedRoot = mkdtempSync(join(tmpdir(), "superman-g6-"));
   const meta = {
@@ -1062,6 +1078,7 @@ async function runAdapterEngine(params: {
       entry,
       adapter,
       lane: effectiveLane,
+      deadlineLane,
       selection,
       runs,
       declaredOptions,
@@ -1109,7 +1126,7 @@ async function runAdapterEngine(params: {
       sentinelMtimeMs,
     });
     if (!onlyEquivValidated.ok) return onlyEquivValidated.sub;
-    if (ctx.lane === "normal" && !ratchetPlan.forceWholeScope) {
+    if (ctx.lane === "normal") {
       const budget = (entry.normalLane as MutationNormalLane).budget;
       if (preRun.totalBudgetCount > budget) {
         return buildEngineFailureSubResult(
@@ -1136,6 +1153,7 @@ async function runAdapterEngine(params: {
       entry,
       adapter,
       lane: effectiveLane,
+      deadlineLane,
       selection,
       measuredRuns: preRun.measuredRuns,
       declaredOptions,
@@ -1322,6 +1340,7 @@ function aggregateLegResults(
         ...(single.notMeasured ? { notMeasured: single.notMeasured } : {}),
         ...(single.omissions ? { omissions: single.omissions } : {}),
         ...(single.rawCounts ? { rawCounts: single.rawCounts } : {}),
+        ...(strykerOutcome?.result.evidence !== undefined ? { evidence: strykerOutcome.result.evidence } : {}),
       }
     : { leg: currentLeg };
   const nonBudgetFails = subResults.filter((sub) => sub.status === "fail" && sub.kind !== "slow-lane-required");
