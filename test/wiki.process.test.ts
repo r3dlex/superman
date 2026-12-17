@@ -499,6 +499,7 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
         "--no-npm",
         "--no-remote",
         `--allow-read=${readRoots.join(",")}`,
+        "--allow-env=__STRYKER_ACTIVE_MUTANT__",
         clockProbeScript,
       ],
       { cwd: validDir, env: baseEnv, encoding: "utf8", timeout: 30_000 },
