@@ -2157,14 +2157,30 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       }
       return repoSha;
     };
-    const runLiveRepoG6 = (overrideBlob?: (path: string, sha: string) => string | undefined) => {
+    const resolveLiveBranch = (): string => {
+      const declared = process.env.HEAD_REF?.trim();
+      if (declared) return declared;
+      try {
+        const branch = execFileSync("git", ["branch", "--show-current"], {
+          cwd: repoRoot,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        }).trim();
+        if (branch) return branch;
+      } catch {}
+      return "ticket/superman-v0-45";
+    };
+    const runLiveRepoG6 = (
+      overrideBlob?: (path: string, sha: string) => string | undefined,
+      branch: string = resolveLiveBranch(),
+    ) => {
       const liveBaseSha = resolveLiveBaseSha();
       return executeStageG6({
         root: repoRoot,
         scanRoot: liveScanDir,
         stage: "ci",
         leg: "linux-x64",
-        branch: "ticket/superman-v0-45",
+        branch,
         baseSha: liveBaseSha,
         headSha: repoSha,
         testedMergeSha: repoSha,
@@ -2207,6 +2223,21 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       status: "n/a",
       reason: "no changed product mutation scope",
     });
+
+    const liveBaseSha = resolveLiveBaseSha();
+    let mutatedBaseRatchet = false;
+    const liveTicketKindRefresh = await runLiveRepoG6((path, sha) => {
+      if (path !== "superman.ratchet.json" || sha !== liveBaseSha || mutatedBaseRatchet) return undefined;
+      mutatedBaseRatchet = true;
+      const liveRatchet = JSON.parse(readFileSync(join(repoRoot, path), "utf8")) as { qualityInputsHash: string };
+      liveRatchet.qualityInputsHash =
+        liveRatchet.qualityInputsHash === "f".repeat(64) ? "0".repeat(64) : "f".repeat(64);
+      return JSON.stringify(liveRatchet);
+    }, "ticket/superman-v0-45");
+    expect(liveTicketKindRefresh.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(liveTicketKindRefresh.result.reason).toContain(
+      "only a spec-kind PR can initialize or refresh a recorded baseline",
+    );
 
     // Editing a single measurement input without Gate-1 refresh fails closed with qualityInputsHash mismatch!
     const liveDrift = await runLiveRepoG6((p) =>
