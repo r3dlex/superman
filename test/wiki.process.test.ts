@@ -35,11 +35,18 @@ type ConformanceState = {
   yamlBombCheck: ProcessResult;
   executableTagCheck: ProcessResult;
   duplicateKeyCheck: ProcessResult;
+  protoPollutionCheck: ProcessResult;
+  astralUnicodeCheck: ProcessResult;
   dateOnlyTimestampCheck: ProcessResult;
   brokenBasenameWikiCheck: ProcessResult;
   fakeMergeLogCheck: ProcessResult;
+  multiLineFakeMergeCheck: ProcessResult;
+  ordinaryConceptPrMentionCheck: ProcessResult;
+  sameArchiveDuplicateCheck: ProcessResult;
   symlinkCheck: ProcessResult;
   ciArmedGate: ProcessResult;
+  ciAffectedGate: ProcessResult;
+  invalidClockCheck: ProcessResult;
   usageError: ProcessResult;
 };
 
@@ -350,6 +357,18 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
       writeRepoFile(dir, "wiki/page.md", '---\ntype: concept\n"type": override\n---\n# Dup\n');
     });
 
+    const protoPollutionCheck = runAdversarial("proto-bypass", (dir) => {
+      writeRepoFile(
+        dir,
+        "wiki/page.md",
+        '---\n__proto__:\n  type: concept\n  okf_version: "0.2"\n  stale_after: 2026-12-16\n---\n# Proto\n',
+      );
+    });
+
+    const astralUnicodeCheck = runAdversarial("astral-unicode", (dir) => {
+      writeRepoFile(dir, "wiki/page.md", "---\ntype: concept\ntags: [🚀, ok]\n---\n\n# Astral\n");
+    });
+
     const dateOnlyTimestampCheck = runAdversarial("date-only", (dir) => {
       writeRepoFile(dir, "wiki/page.md", "---\ntype: concept\nstale_after: 2026-12-16\n---\n# DateOnly\n");
     });
@@ -363,6 +382,35 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
         dir,
         "wiki/log.md",
         "# Wiki Update Log\n\n## 2026-12-16\n\n- PR #63: merged_at: 2026-12-16T12:00:00Z\n\n## 2026-12-15\n\n- PR #10: baseline wiki\n",
+      );
+    });
+
+    const multiLineFakeMergeCheck = runAdversarial("multi-fake-merge", (dir) => {
+      writeRepoFile(
+        dir,
+        "wiki/log.md",
+        "# Wiki Update Log\n\n## 2026-12-16\n\n- PR #65: prepare validator\n  - merged_at: 2026-12-17T00:00:00Z\n\n## 2026-12-15\n\n- PR #10: baseline wiki\n",
+      );
+    });
+
+    const ordinaryConceptPrMentionCheck = runAdversarial("concept-pr-mention", (dir) => {
+      writeRepoFile(
+        dir,
+        "wiki/page.md",
+        "---\ntype: concept\n---\n\n# Architecture\n\n- PR #10 originally created the baseline wiki.\n",
+      );
+    });
+
+    const sameArchiveDuplicateCheck = runAdversarial("same-archive-dup", (dir) => {
+      writeRepoFile(
+        dir,
+        "wiki/log-2025.md",
+        "---\ntype: log-archive\n---\n\n# 2025\n\n## 2025-12-01\n\n- PR #5: first\n- PR #5: duplicate\n",
+      );
+      writeRepoFile(
+        dir,
+        "wiki/index.md",
+        '---\nokf_version: "0.2"\n---\n\n* [Update Log](log.md)\n* [2025 Archive](log-2025.md)\n* [Target](sub/target.md)\n* [Page](page.md)\n',
       );
     });
 
@@ -391,6 +439,14 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
         },
       }),
     );
+    const ciEnv = {
+      ...baseEnv,
+      GITHUB_ACTIONS: "true",
+      GITHUB_EVENT_NAME: "pull_request",
+      GITHUB_EVENT_PATH: ciEvent,
+      GITHUB_SHA: ciMerge,
+      HEAD_REF: "ticket/wiki-ci-03",
+    };
     const ciReceipt = join(ciDir, ".superman-ci/ci-g12.json");
     const ciArmedGate = runDenoCli({
       denoBin,
@@ -398,16 +454,61 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
       args: ["gate", "ci", "--base", ciBase, "--gate", "G12", "--receipt", ".superman-ci/ci-g12.json"],
       readRoots,
       writeRoots,
-      env: {
-        ...baseEnv,
-        GITHUB_ACTIONS: "true",
-        GITHUB_EVENT_NAME: "pull_request",
-        GITHUB_EVENT_PATH: ciEvent,
-        GITHUB_SHA: ciMerge,
-        HEAD_REF: "ticket/wiki-ci-03",
-      },
+      env: ciEnv,
       receiptPath: ciReceipt,
     });
+    const ciAffectedReceipt = join(ciDir, ".superman-ci/ci-g12-affected.json");
+    const ciAffectedGate = runDenoCli({
+      denoBin,
+      cwd: ciDir,
+      args: [
+        "gate",
+        "ci",
+        "--affected",
+        "--base",
+        ciBase,
+        "--gate",
+        "G12",
+        "--receipt",
+        ".superman-ci/ci-g12-affected.json",
+      ],
+      readRoots,
+      writeRoots,
+      env: ciEnv,
+      receiptPath: ciAffectedReceipt,
+    });
+
+    const clockProbeScript = join(owned, "clock-probe.ts");
+    writeFileSync(
+      clockProbeScript,
+      [
+        `import { runWikiCheckCommand } from ${JSON.stringify(new URL("../src/wiki/cli.ts", import.meta.url).href)};`,
+        `import { validateOkfFrontmatter } from ${JSON.stringify(new URL("../src/wiki/okf.ts", import.meta.url).href)};`,
+        `const cliRes = await runWikiCheckCommand(["--staged"], { cwd: ${JSON.stringify(validDir)}, now: () => Number.NaN });`,
+        `const okfRes = validateOkfFrontmatter({ file: "wiki/p.md", kind: "concept", hasFrontmatter: true, value: { type: "concept", stale_after: "2026-12-01T00:00:00Z" }, nowMs: Number.NaN, nowIso: "bad" });`,
+        "console.log(JSON.stringify({ cliCode: cliRes.code, cliStderr: cliRes.stderr, okfFailures: okfRes.failures }));",
+      ].join("\n"),
+    );
+    const clockRun = spawnSync(
+      denoBin,
+      [
+        "run",
+        "--no-prompt",
+        "--no-config",
+        "--no-lock",
+        "--no-npm",
+        "--no-remote",
+        `--allow-read=${readRoots.join(",")}`,
+        clockProbeScript,
+      ],
+      { cwd: validDir, env: baseEnv, encoding: "utf8", timeout: 30_000 },
+    );
+    const invalidClockCheck: ProcessResult = {
+      status: clockRun.status,
+      stdout: clockRun.stdout,
+      stderr: clockRun.stderr,
+      receipt: clockRun.status === 0 ? (JSON.parse(clockRun.stdout) as Record<string, unknown>) : undefined,
+    };
 
     const symlinkCheck = runAdversarial("symlink", (dir) => {
       symlinkSync("sub/target.md", join(dir, "wiki/escape-link.md"));
@@ -429,11 +530,18 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
       yamlBombCheck,
       executableTagCheck,
       duplicateKeyCheck,
+      protoPollutionCheck,
+      astralUnicodeCheck,
       dateOnlyTimestampCheck,
       brokenBasenameWikiCheck,
       fakeMergeLogCheck,
+      multiLineFakeMergeCheck,
+      ordinaryConceptPrMentionCheck,
+      sameArchiveDuplicateCheck,
       symlinkCheck,
       ciArmedGate,
+      ciAffectedGate,
+      invalidClockCheck,
       usageError,
     };
   }, 60_000);
@@ -503,6 +611,17 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
     expect(duplicateKeyCheck.stderr).toContain("duplicate YAML mapping key");
   });
 
+  test("blocks __proto__ YAML frontmatter bypass under pinned Deno", () => {
+    const { protoPollutionCheck } = requireState();
+    expect(protoPollutionCheck.status).toBe(1);
+    expect(protoPollutionCheck.stderr).toContain("okf-shape");
+  });
+
+  test("parses astral Unicode emojis inside flow sequences under pinned Deno", () => {
+    const { astralUnicodeCheck } = requireState();
+    expect(astralUnicodeCheck.status, astralUnicodeCheck.stderr).toBe(0);
+  });
+
   test("blocks date-only ISO timestamps under pinned Deno", () => {
     const { dateOnlyTimestampCheck } = requireState();
     expect(dateOnlyTimestampCheck.status).toBe(1);
@@ -521,24 +640,82 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
     expect(fakeMergeLogCheck.stderr).toContain("fake-merge-metadata");
   });
 
+  test("blocks multi-line fake future merge metadata in log sub-bullets under pinned Deno", () => {
+    const { multiLineFakeMergeCheck } = requireState();
+    expect(multiLineFakeMergeCheck.status).toBe(1);
+    expect(multiLineFakeMergeCheck.stderr).toContain("fake-merge-metadata");
+  });
+
+  test("passes ordinary concept page mentioning a prior PR without duplicate-log false positive under pinned Deno", () => {
+    const { ordinaryConceptPrMentionCheck } = requireState();
+    expect(ordinaryConceptPrMentionCheck.status, ordinaryConceptPrMentionCheck.stderr).toBe(0);
+  });
+
+  test("blocks duplicate PR numbers within the same indexed log archive under pinned Deno", () => {
+    const { sameArchiveDuplicateCheck } = requireState();
+    expect(sameArchiveDuplicateCheck.status).toBe(1);
+    expect(sameArchiveDuplicateCheck.stderr).toContain("duplicate-pr-log-entry");
+  });
+
   test("blocks committed symlinks inside governed roots under pinned Deno", () => {
     const { symlinkCheck } = requireState();
     expect(symlinkCheck.status).toBe(1);
     expect(symlinkCheck.stderr).toContain("[symlink]");
   });
 
-  test("executes armed blocking G12 inside gate ci under pinned Deno", () => {
+  test("executes full armed blocking G12 inside gate ci without --affected under pinned Deno", () => {
     const { pinnedDeno, ciArmedGate } = requireState();
     expect(ciArmedGate.status, ciArmedGate.stderr).toBe(0);
     const receipt = ciArmedGate.receipt as {
       kind: string;
       runtimeIdentity: { host: string; version: string };
-      results: Array<{ gate: string; status: string; evidence?: { wiki?: { prIdentity: { number: number } } } }>;
+      results: Array<{
+        gate: string;
+        status: string;
+        evidence?: {
+          scope?: { mode: string; cache: string };
+          wiki?: { actualMode: string; prIdentity: { number: number } };
+        };
+      }>;
     };
     expect(receipt.kind).toBe("gate.ci");
     expect(receipt.runtimeIdentity).toMatchObject({ host: "deno", version: pinnedDeno });
     expect(receipt.results[0]).toMatchObject({ gate: "G12", status: "pass" });
+    expect(receipt.results[0]?.evidence?.wiki?.actualMode).toBe("full");
+    expect(receipt.results[0]?.evidence?.scope).toMatchObject({ mode: "full", cache: "never" });
     expect(receipt.results[0]?.evidence?.wiki?.prIdentity.number).toBe(64);
+  });
+
+  test("executes affected armed blocking G12 inside gate ci --affected under pinned Deno", () => {
+    const { ciAffectedGate } = requireState();
+    expect(ciAffectedGate.status, ciAffectedGate.stderr).toBe(0);
+    const receipt = ciAffectedGate.receipt as {
+      results: Array<{
+        gate: string;
+        status: string;
+        evidence?: {
+          scope?: { mode: string; cache: string };
+          wiki?: { actualMode: string; prIdentity: { number: number } };
+        };
+      }>;
+    };
+    expect(receipt.results[0]).toMatchObject({ gate: "G12", status: "pass" });
+    expect(receipt.results[0]?.evidence?.wiki?.actualMode).toBe("affected");
+    expect(receipt.results[0]?.evidence?.scope).toMatchObject({ mode: "affected", cache: "never" });
+    expect(receipt.results[0]?.evidence?.wiki?.prIdentity.number).toBe(64);
+  });
+
+  test("fails closed on NaN injected clock under pinned Deno", () => {
+    const { invalidClockCheck } = requireState();
+    expect(invalidClockCheck.status, invalidClockCheck.stderr).toBe(0);
+    const probe = invalidClockCheck.receipt as {
+      cliCode: number;
+      cliStderr: string;
+      okfFailures: Array<{ code: string }>;
+    };
+    expect(probe.cliCode).toBe(2);
+    expect(probe.cliStderr).toContain("invalid clock");
+    expect(probe.okfFailures).toContainEqual(expect.objectContaining({ code: "invalid-clock" }));
   });
 
   test("exits 2 on invalid wiki check CLI flags under pinned Deno", () => {

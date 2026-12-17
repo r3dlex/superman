@@ -122,13 +122,27 @@ describe("YAML scalar parsing", () => {
     if (res.ok) expect((res.value as Record<string, unknown>).v).toBe("it's folded\nparagraph");
   });
 
-  test("tracks exact error lines across multiline quoted escapes and folds", () => {
-    const contErr = parseYaml('v: "ok\\\n  \\q"');
-    expect(contErr).toMatchObject({ ok: false, line: 2 });
-    const foldErr = parseYaml('v: "ok\n\n  \\q"');
-    expect(foldErr).toMatchObject({ ok: false, line: 3 });
-    const singleErr = parseYaml("a: ['one\n  two', : ]");
-    expect(singleErr).toMatchObject({ ok: false, line: 2 });
+  test.each([
+    { label: "line continuation escape", input: 'v: "ok\\\n  \\q"', expectedLine: 2 },
+    { label: "folded multiline double quote", input: 'v: "ok\n\n  \\q"', expectedLine: 3 },
+    { label: "multiline single-quoted flow item", input: "a: ['one\n  two', : ]", expectedLine: 2 },
+  ])("tracks exact error line for $label", ({ input, expectedLine }) => {
+    expect(parseYaml(input)).toMatchObject({ ok: false, line: expectedLine });
+  });
+
+  test("preserves escaped spaces and tabs before folded double-quoted line breaks", () => {
+    const res = parseYaml('a: "hello\\   \n  world"\nb: "tab\\t\n  next"');
+    expect(res).toEqual({ ok: true, value: { a: "hello  world", b: "tab\t next" }, tags: {} });
+  });
+
+  test("terminates multiline plain scalar at inline comment on first or continuation line", () => {
+    expect(parseYaml("a: first # end\nb: second\n  cont # stop\nc: 3")).toEqual({
+      ok: true,
+      value: { a: "first", b: "second cont", c: 3 },
+      tags: {},
+    });
+    expect(parseYaml("a: first # end\n  orphaned")).toMatchObject({ ok: false, line: 2 });
+    expect(parseYaml("a: first\n  second # end\n  orphaned")).toMatchObject({ ok: false, line: 3 });
   });
 
   test("parses multiline plain scalars with blank line paragraph breaks", () => {
@@ -159,14 +173,24 @@ describe("YAML scalar parsing", () => {
     },
     { label: "folded empty keep", input: "v: >+\n\n\nnext: 1", expected: "\n\n" },
     { label: "folded empty clip", input: "v: >\n\nnext: 1", expected: "" },
+    { label: "folded leading blank line", input: "v: >\n\n  hello\n", expected: "\nhello\n" },
+    {
+      label: "folded blank before indented",
+      input: "v: >-\n  normal\n\n    indented\n",
+      expected: "normal\n\n  indented",
+    },
+    { label: "folded indented to indented", input: "v: >2-\n    ind1\n\n    ind2\n", expected: "  ind1\n\n  ind2" },
   ])("parses multiline block scalar $label", ({ input, expected }) => {
     const res = parseYaml(input);
     expect(res.ok, res.ok ? "" : res.message).toBe(true);
     if (res.ok) expect((res.value as Record<string, unknown>).v).toBe(expected);
   });
 
-  test("parses root-level explicit-indent and empty-root block scalars", () => {
+  test("parses root-level explicit-indent block scalar", () => {
     expect(parseYaml("|2\n  root\n")).toEqual({ ok: true, value: "root\n", tags: {} });
+  });
+
+  test("parses empty-root keep block scalar preserving trailing spaces", () => {
     expect(parseYaml("|+\n   \n")).toEqual({ ok: true, value: "  \n", tags: {} });
   });
 
@@ -373,6 +397,17 @@ describe("YAML tags, anchors, aliases, and safety defenses", () => {
       label: "primary handle expanding to python",
       input: "%TAG ! tag:yaml.org,2002:python/\n---\nx: !apply [id]",
     },
+    { label: "percent-encoded js function tag", input: 'x: !!%6as/function "()=>1"' },
+    { label: "malformed percent escape in tag", input: 'x: !!%ZZ "bad"' },
+    { label: "ruby yaml.org authority tag", input: "x: !<tag:ruby.yaml.org,2002:object:Foo> {}" },
+    { label: "python yaml.org authority tag", input: "x: !<tag:python.yaml.org,2002:object/apply:os.system> [id]" },
+    { label: "javax script engine tag", input: "x: !!javax.script.ScriptEngine {}" },
+    { label: "bare javax tag", input: "x: !javax {}" },
+    { label: "suffixed object apply keyword tag", input: "x: !!object/apply:os.system [id]" },
+    { label: "suffixed object new keyword tag", input: "x: !!object/new:Foo {}" },
+    { label: "suffixed object construct keyword tag", input: "x: !!object/construct:Bar {}" },
+    { label: "suffixed function keyword tag", input: 'x: !!function:custom "()=>1"' },
+    { label: "suffixed exec keyword tag", input: 'x: !!exec/shell "id"' },
   ])("rejects executable YAML tag $label", ({ input }) => {
     const res = parseYaml(input);
     expect(res.ok).toBe(false);
@@ -680,193 +715,218 @@ describe("YAML tags, anchors, aliases, and safety defenses", () => {
     if (!res.ok) expect(res.message).toContain(needle);
   });
 
-  test("handles advanced comments, quotes, anchors, tags, flow forms, and line numbers", () => {
+  test("defines __proto__ as own data property without mutating prototypes across block, flow, and aliases", () => {
     const input = [
-      "# leading comment",
-      "%YAML  1.2 # yaml comment",
-      "%TAG  !e!  tag:example.com,2026: # tag comment",
-      "--- # start comment",
-      'quoted_hash_d: "a \\" # \\\\ not comment" # trailing',
-      "quoted_hash_s: 'a '' # not comment'\t# tab comment",
-      'quoted_key_colon: "a: b"',
-      'plain_with_dquote_hash: foo "bar \\" # baz" # real # second',
-      "plain_with_squote_hash: foo 'bar '' # baz'\t# tab real",
-      "plain_mid_hash_sp: foo# bar",
-      "plain_mid_hash_tab: foo#\tbar",
-      "empty_with_comment: # comment only",
-      "tab_after_anchor: &ta\t7",
-      "ref_ta: *ta",
-      "tab_after_colon:\t8",
-      '"key \\" : inside": 11',
-      "'key '' : inside': 12",
-      "unmatched_bracket]: 13",
-      "trimmed_key   : 14",
-      "a'b': 15",
-      '"null": 16',
-      "a: &ab multi_alias_key",
-      "*ab: 17",
-      'quoted_num_block: "true"',
-      'quoted_num_flow: [ "123" , "456" ]',
-      'flow_pair_spaced: [ "k" : 1 ]',
-      'flow_map_spaced: { "k" : 1 }',
-      'flow_quoted_val_space: { "k": "v" , "k2": "v2" }',
-      "flow_colon_tight: [ a:, b:]",
-      "flow_colon_ws: [ a:\t1, b:\n2 ]",
-      "flow_tab_comment: [ hello\t# tab comment\n, world# mid, next#\tmid ]",
-      "flow_nl_no_space: [\n  line1\n  line2\n]",
-      "flow_explicit_tight: {? only_tight}",
-      "flow_space_after_close: [1] ",
-      "plain_space_blank: p1",
-      "   ",
-      "  p2",
-      "",
-      "seq_comment_colon:",
-      "  - hello # note: not a mapping",
-      "  - foo#bar: 1",
-      "  - a:",
-      "  - b",
-      "  - ",
-      "  - &empty_seq",
-      "  - c",
-      "seq_then_key:",
-      "- 1",
-      "after_seq: 2",
-      "explicit_spaced:",
-      "  ?   spaced_k",
-      "  : 1",
-      "  ? # comment after q",
-      "    multi_k",
-      "  : 2",
-      "  ? hash_end#",
-      "  : 3",
-      "'single''key': 1",
-      '"double\\"key": 2',
-      "&anchor_q 'anchored_q': 3",
-      "&anchor_p anchored_p: 4",
-      "ref_q: *anchor_q",
-      "ref_p: *anchor_p",
-      "empty_anchor: &empty_val",
-      "ref_empty: *empty_val",
-      'anchored_quoted: &aq "hello"',
-      "ref_aq: *aq",
-      "anchored_block: &ab2 |-",
-      "  blk",
-      "ref_ab: *ab2",
-      "anchored_seq: &as",
-      "  - 1",
-      "ref_as: *as",
-      "flow_anchors: [ &fa 10, &fq 'hi', &fm { x: 2 }, &fs [ 3 ], *fa, *fq, *fm, *fs ]",
-      "flow_tags: [ !e!num 1, !e!str 'two', !e!seq [ 3 ], !e!map { a: 4 } ]",
-      "flow_empty_map: {}",
-      "flow_explicit: { ? only_key, empty_c:, empty_e: }",
-      "flow_pairs: [ p1:, p2: ]",
-      "flow_multiline: [",
-      "  # comment in flow",
-      "  hello\t",
-      "    world # inline flow comment",
-      "]",
-      "flow_colon_word: [ http://example.com, a:b ]",
-      "flow_tab_sep: { a:\t1, b:\n2 }",
-      "plain_stops_comment: line1",
-      "  # stops here",
-      "seq_comment_item:",
-      "  - # comment after dash",
-      "    nested: 1",
-      "  - ",
-      "    nested2: 2",
-      "explicit_no_val:",
-      "  ? k1",
-      "  ? k2",
-      "  :",
-      "  - s1",
-      '"a/b~c": !e!esc 9',
-      "next_line_props: !e!nl",
-      '  "wrapped"',
-      "... # end comment",
-      "",
-      "# trailing comment",
+      "__proto__: &p",
+      "  type: concept",
+      '  okf_version: "0.2"',
+      "alias_copy: *p",
+      "flow_map: { __proto__: { poisoned: true } }",
+      "flow_pair: [ __proto__: { pair: true } ]",
+      "explicit_map:",
+      "  ? __proto__",
+      "  : { explicit: true }",
+      "explicit_null:",
+      "  ? __proto__",
     ].join("\n");
-    const res = parseYaml(input, 10);
-    expect(res.ok, res.ok ? "" : `${res.line}:${res.column} ${res.message}`).toBe(true);
-    if (res.ok) {
-      expect(res.value).toMatchObject({
-        quoted_hash_d: 'a " # \\ not comment',
-        quoted_hash_s: "a ' # not comment",
-        quoted_key_colon: "a: b",
-        plain_with_dquote_hash: 'foo "bar \\" # baz"',
-        plain_with_squote_hash: "foo 'bar '' # baz'",
-        plain_mid_hash_sp: "foo# bar",
-        plain_mid_hash_tab: "foo#\tbar",
-        empty_with_comment: null,
-        tab_after_anchor: 7,
-        ref_ta: 7,
-        tab_after_colon: 8,
+    const res = parseYaml(input);
+    expect(res.ok, res.ok ? "" : res.message).toBe(true);
+    if (!res.ok) return;
+    const root = res.value as Record<string, unknown>;
+    expect(Object.getPrototypeOf(root)).toBe(Object.prototype);
+    expect(Object.hasOwn(root, "type")).toBe(false);
+    expect("type" in root).toBe(false);
+    expect(Object.getOwnPropertyDescriptor(root, "__proto__")).toEqual({
+      value: { type: "concept", okf_version: "0.2" },
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+    const flowMap = root.flow_map as Record<string, unknown>;
+    expect(Object.getPrototypeOf(flowMap)).toBe(Object.prototype);
+    expect(Object.hasOwn(flowMap, "__proto__")).toBe(true);
+    expect("poisoned" in flowMap).toBe(false);
+    const flowPair = (root.flow_pair as Array<Record<string, unknown>>)[0] as Record<string, unknown>;
+    expect(Object.getPrototypeOf(flowPair)).toBe(Object.prototype);
+    expect(Object.hasOwn(flowPair, "__proto__")).toBe(true);
+    const explicitMap = root.explicit_map as Record<string, unknown>;
+    expect(Object.hasOwn(explicitMap, "__proto__")).toBe(true);
+    const explicitNull = root.explicit_null as Record<string, unknown>;
+    expect(Object.hasOwn(explicitNull, "__proto__")).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(explicitNull, "__proto__")?.value).toBeNull();
+  });
+
+  test("parses astral Unicode emojis inside flow plain scalars without splitting surrogates", () => {
+    const res = parseYaml("tags: [🚀, ok, 🧪-lab]");
+    expect(res).toEqual({ ok: true, value: { tags: ["🚀", "ok", "🧪-lab"] }, tags: {} });
+  });
+
+  test("parses compact explicit-key block mapping inside block sequence", () => {
+    const res = parseYaml("items:\n  - ? alpha\n    : beta\n    k2: 2\n");
+    expect(res).toEqual({ ok: true, value: { items: [{ alpha: "beta", k2: 2 }] }, tags: {} });
+  });
+
+  test("rethrows unexpected non-YamlSyntaxError runtime errors from parseYaml", () => {
+    expect(() => parseYaml(null as unknown as string)).toThrow(TypeError);
+  });
+
+  test.each([
+    {
+      label: "directives with trailing comments",
+      input:
+        "# lead\n%YAML  1.2 # yaml\n%TAG  !e!  tag:example.com,2026: # tag\n--- # start\nk: !e!v 1\n... # end\n\n# tail",
+      expected: { k: 1 },
+      tags: { "/k": "!e!v" },
+    },
+    {
+      label: "quoted strings with hashes and colons",
+      input:
+        "d: \"a \\\" # \\\\ not comment\" # trailing\ns: 'a '' # not comment'\t# tab\nc: \"a: b\"\npd: foo \"bar \\\" # baz\" # real # 2\nps: foo 'bar '' # baz'\t# tab real\nm1: foo# bar\nm2: foo#\tbar",
+      expected: {
+        d: 'a " # \\ not comment',
+        s: "a ' # not comment",
+        c: "a: b",
+        pd: 'foo "bar \\" # baz"',
+        ps: "foo 'bar '' # baz'",
+        m1: "foo# bar",
+        m2: "foo#\tbar",
+      },
+    },
+    {
+      label: "empty value comment and tab separators",
+      input: "empty: # comment only\ntab_a: &ta\t7\nref_ta: *ta\ntab_c:\t8",
+      expected: { empty: null, tab_a: 7, ref_ta: 7, tab_c: 8 },
+    },
+    {
+      label: "quoted, punctuated, and alias keys",
+      input:
+        "\"key \\\" : inside\": 11\n'key '' : inside': 12\nunmatched_bracket]: 13\ntrimmed_key   : 14\na'b': 15\n\"null\": 16\na: &ab alias_k\n*ab: 17",
+      expected: {
         'key " : inside': 11,
         "key ' : inside": 12,
         "unmatched_bracket]": 13,
         trimmed_key: 14,
         "a'b'": 15,
         null: 16,
-        multi_alias_key: 17,
-        quoted_num_block: "true",
-        quoted_num_flow: ["123", "456"],
-        flow_pair_spaced: [{ k: 1 }],
-        flow_map_spaced: { k: 1 },
-        flow_quoted_val_space: { k: "v", k2: "v2" },
-        flow_colon_tight: [{ a: null }, { b: null }],
-        flow_colon_ws: [{ a: 1 }, { b: 2 }],
-        flow_tab_comment: ["hello", "world# mid", "next#\tmid"],
-        flow_nl_no_space: ["line1 line2"],
-        flow_explicit_tight: { only_tight: null },
-        flow_space_after_close: [1],
-        plain_space_blank: "p1\np2",
-        seq_comment_colon: ["hello", { "foo#bar": 1 }, { a: null }, "b", null, null, "c"],
-        seq_then_key: [1],
+        a: "alias_k",
+        alias_k: 17,
+      },
+    },
+    {
+      label: "quoted scalar preserving string type",
+      input: 'b: "true"\nf: [ "123" , "456" ]\nqv: { "k": "v" , "k2": "v2" }',
+      expected: { b: "true", f: ["123", "456"], qv: { k: "v", k2: "v2" } },
+    },
+    {
+      label: "flow colon spacing and pair items",
+      input:
+        'ps: [ "k" : 1 ]\nms: { "k" : 1 }\ntight: [ a:, b:]\nws: [ a:\t1, b:\n2 ]\npairs: [ p1:, p2: ]\nwords: [ http://example.com, a:b ]\ntab_map: { a:\t1, b:\n2 }',
+      expected: {
+        ps: [{ k: 1 }],
+        ms: { k: 1 },
+        tight: [{ a: null }, { b: null }],
+        ws: [{ a: 1 }, { b: 2 }],
+        pairs: [{ p1: null }, { p2: null }],
+        words: ["http://example.com", "a:b"],
+        tab_map: { a: 1, b: 2 },
+      },
+    },
+    {
+      label: "flow comments, empty map, explicit key",
+      input:
+        "tc: [ hello\t# tab\n, world# mid, next#\tmid ]\nnl: [\n  line1\n  line2\n]\net: {? only_tight}\nsp: [1] \nem: {}\nex: { ? only_key, empty_c:, empty_e: }\nml: [\n  # comment\n  hello\t\n    world # inline\n]",
+      expected: {
+        tc: ["hello", "world# mid", "next#\tmid"],
+        nl: ["line1 line2"],
+        et: { only_tight: null },
+        sp: [1],
+        em: {},
+        ex: { only_key: null, empty_c: null, empty_e: null },
+        ml: ["hello world"],
+      },
+    },
+    {
+      label: "multiline plain blank and comment stop",
+      input: "p: p1\n   \n  p2\n\ns: line1\n  # stops here",
+      expected: { p: "p1\np2", s: "line1" },
+    },
+    {
+      label: "block sequence colons and nesting",
+      input:
+        "items:\n  - hello # note: not a mapping\n  - foo#bar: 1\n  - a:\n  - b\n  - \n  - &empty_seq\n  - c\nseq_then:\n- 1\nafter_seq: 2\ncomment_items:\n  - # comment\n    nested: 1\n  - \n    nested2: 2",
+      expected: {
+        items: ["hello", { "foo#bar": 1 }, { a: null }, "b", null, null, "c"],
+        seq_then: [1],
         after_seq: 2,
-        explicit_spaced: { spaced_k: 1, multi_k: 2, "hash_end#": 3 },
+        comment_items: [{ nested: 1 }, { nested2: 2 }],
+      },
+    },
+    {
+      label: "explicit block keys with missing value",
+      input:
+        "ex:\n  ?   spaced_k\n  : 1\n  ? # comment\n    multi_k\n  : 2\n  ? hash_end#\n  : 3\nno_val:\n  ? k1\n  ? k2\n  :\n  - s1",
+      expected: {
+        ex: { spaced_k: 1, multi_k: 2, "hash_end#": 3 },
+        no_val: { k1: null, k2: ["s1"] },
+      },
+    },
+    {
+      label: "anchored keys, blocks, and flow nodes",
+      input:
+        "'single''key': 1\n\"double\\\"key\": 2\n&aqk 'anchored_q': 3\n&apk anchored_p: 4\nref_q: *aqk\nref_p: *apk\nempty_a: &ev\nref_e: *ev\naq: &aq \"hello\"\nref_aq: *aq\nab: &ab2 |-\n  blk\nref_ab: *ab2\nas: &as\n  - 1\nref_as: *as\nfa: [ &fa 10, &fq 'hi', &fm { x: 2 }, &fs [ 3 ], *fa, *fq, *fm, *fs ]",
+      expected: {
         "single'key": 1,
         'double"key': 2,
         anchored_q: 3,
         anchored_p: 4,
         ref_q: "anchored_q",
         ref_p: "anchored_p",
-        empty_anchor: null,
-        ref_empty: null,
-        anchored_quoted: "hello",
+        empty_a: null,
+        ref_e: null,
+        aq: "hello",
         ref_aq: "hello",
-        anchored_block: "blk",
+        ab: "blk",
         ref_ab: "blk",
-        anchored_seq: [1],
+        as: [1],
         ref_as: [1],
-        flow_anchors: [10, "hi", { x: 2 }, [3], 10, "hi", { x: 2 }, [3]],
+        fa: [10, "hi", { x: 2 }, [3], 10, "hi", { x: 2 }, [3]],
+      },
+    },
+    {
+      label: "flow tags, pointer escapes, next-line",
+      input:
+        '%TAG !e! tag:example.com,2026:\n---\nflow_tags: [ !e!num 1, !e!str \'two\', !e!seq [ 3 ], !e!map { a: 4 } ]\n"a/b~c": !e!esc 9\nnext_line: !e!nl\n  "wrapped"',
+      expected: {
         flow_tags: [1, "two", [3], { a: 4 }],
-        flow_empty_map: {},
-        flow_explicit: { only_key: null, empty_c: null, empty_e: null },
-        flow_pairs: [{ p1: null }, { p2: null }],
-        flow_multiline: ["hello world"],
-        flow_colon_word: ["http://example.com", "a:b"],
-        flow_tab_sep: { a: 1, b: 2 },
-        plain_stops_comment: "line1",
-        seq_comment_item: [{ nested: 1 }, { nested2: 2 }],
-        explicit_no_val: { k1: null, k2: ["s1"] },
         "a/b~c": 9,
-        next_line_props: "wrapped",
-      });
-      expect(res.tags["/a~1b~0c"]).toBe("!e!esc");
-      expect(res.tags["/flow_tags/0"]).toBe("!e!num");
-      expect(res.tags["/flow_tags/1"]).toBe("!e!str");
-      expect(res.tags["/flow_tags/2"]).toBe("!e!seq");
-      expect(res.tags["/flow_tags/3"]).toBe("!e!map");
-      expect(res.tags["/next_line_props"]).toBe("!e!nl");
+        next_line: "wrapped",
+      },
+      tags: {
+        "/flow_tags/0": "!e!num",
+        "/flow_tags/1": "!e!str",
+        "/flow_tags/2": "!e!seq",
+        "/flow_tags/3": "!e!map",
+        "/a~1b~0c": "!e!esc",
+        "/next_line": "!e!nl",
+      },
+    },
+  ])("parses YAML syntax for $label", ({ input, expected, tags }) => {
+    const res = parseYaml(input, 10);
+    expect(res.ok, res.ok ? "" : `${res.line}:${res.column} ${res.message}`).toBe(true);
+    if (res.ok) {
+      expect(res.value).toEqual(expected);
+      if (tags) expect(res.tags).toEqual(tags);
     }
   });
 
-  test("omits empty tag entries on untagged roots and records root tags at slash pointer", () => {
-    expect(parseYaml("a: 1")).toStrictEqual({ ok: true, value: { a: 1 }, tags: {} });
-    expect(parseYaml("[a: 1]")).toStrictEqual({ ok: true, value: [{ a: 1 }], tags: {} });
-    expect(parseYaml("{a: 1}")).toStrictEqual({ ok: true, value: { a: 1 }, tags: {} });
-    expect(parseYaml("{ c:}")).toStrictEqual({ ok: true, value: { c: null }, tags: {} });
-    expect(parseYaml("!root 5")).toStrictEqual({ ok: true, value: 5, tags: { "/": "!root" } });
+  test.each([
+    { label: "untagged block map", input: "a: 1", expected: { ok: true, value: { a: 1 }, tags: {} } },
+    { label: "untagged flow pair list", input: "[a: 1]", expected: { ok: true, value: [{ a: 1 }], tags: {} } },
+    { label: "untagged flow map", input: "{a: 1}", expected: { ok: true, value: { a: 1 }, tags: {} } },
+    { label: "untagged null flow map", input: "{ c:}", expected: { ok: true, value: { c: null }, tags: {} } },
+    { label: "tagged root scalar", input: "!root 5", expected: { ok: true, value: 5, tags: { "/": "!root" } } },
+  ])("records expected root tags for $label", ({ input, expected }) => {
+    expect(parseYaml(input)).toStrictEqual(expected);
   });
 
   test.each([
@@ -913,17 +973,30 @@ describe("YAML tags, anchors, aliases, and safety defenses", () => {
     });
   });
 
-  test("ignores non-marker lines containing triple dashes", () => {
-    expect(extractFrontmatter("prefix---\nkey: 1\n---")).toMatchObject({ ok: true, hasFrontmatter: false });
-    const nonStart = extractFrontmatter("---extra\nkey: 1\n---");
-    expect(nonStart.ok && nonStart.hasFrontmatter).toBe(false);
-    expect(extractFrontmatter("---\na: 1\nfoo---\n---extra\n--- \nbody")).toEqual({
-      ok: true,
-      hasFrontmatter: true,
-      yaml: "a: 1\nfoo---\n---extra\n",
-      yamlStartLine: 2,
-      body: "body",
-      bodyStartLine: 6,
-    });
+  test.each([
+    {
+      label: "prefixed opening line",
+      input: "prefix---\nkey: 1\n---",
+      expected: { ok: true, hasFrontmatter: false, body: "prefix---\nkey: 1\n---", bodyStartLine: 1 },
+    },
+    {
+      label: "suffixed opening line",
+      input: "---extra\nkey: 1\n---",
+      expected: { ok: true, hasFrontmatter: false, body: "---extra\nkey: 1\n---", bodyStartLine: 1 },
+    },
+    {
+      label: "non-marker lines inside frontmatter",
+      input: "---\na: 1\nfoo---\n---extra\n--- \nbody",
+      expected: {
+        ok: true,
+        hasFrontmatter: true,
+        yaml: "a: 1\nfoo---\n---extra\n",
+        yamlStartLine: 2,
+        body: "body",
+        bodyStartLine: 6,
+      },
+    },
+  ])("ignores non-marker triple-dash lines for $label", ({ input, expected }) => {
+    expect(extractFrontmatter(input)).toEqual(expected);
   });
 });

@@ -2,10 +2,17 @@ import { readFileSync } from "node:fs";
 import { type ExecHost, exec } from "../exec.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import { WIKI_LOG_PATH } from "../vault.ts";
-import { type FenceState, isClosingFence, parseOpeningFence } from "./markdown.ts";
+import { type FenceState, isClosingFence, parseOpeningFence, stripInlineCodeSpans } from "./markdown.ts";
 import { parseIsoDate } from "./timestamp.ts";
-import type { WikiFailure, WikiPrIdentity } from "./types.ts";
+import type { WikiFailure, WikiPrIdentity, YamlValue } from "./types.ts";
 import { extractFrontmatter } from "./yaml.ts";
+
+export function isLogArchivePage(file: string, frontmatter?: YamlValue): boolean {
+  const fmObj = asObject(frontmatter);
+  const typeVal = fmObj && Object.hasOwn(fmObj, "type") ? fmObj.type : undefined;
+  if (typeVal === "log-archive" || typeVal === "log_archive") return true;
+  return /(?:^|\/)log-[^/]+\.md$/u.test(file) || /^wiki\/logs\/.+\.md$/u.test(file);
+}
 
 type LogEntry = {
   prNumber: number;
@@ -40,6 +47,36 @@ function advanceFence(line: string, current: FenceState | undefined): { next: Fe
   return opening ? { next: opening, skip: true } : { next: undefined, skip: false };
 }
 
+type NonFenceLine = { lineNumber: number; lineText: string; afterBlank: boolean };
+
+function iterateNonFenceLines(content: string): NonFenceLine[] {
+  const lines = content.replaceAll("\r\n", "\n").split("\n");
+  const out: NonFenceLine[] = [];
+  let fence: FenceState | undefined;
+  let afterBlank = true;
+  for (const [i, lineText] of lines.entries()) {
+    const toggled = advanceFence(lineText, fence);
+    fence = toggled.next;
+    if (toggled.skip || lineText.trim() === "") {
+      afterBlank = true;
+      continue;
+    }
+    out.push({ lineNumber: i + 1, lineText, afterBlank });
+    afterBlank = false;
+  }
+  return out;
+}
+
+function parseLogEntryLead(lineText: string): { kind: "bullet" | "heading"; indent: number } | undefined {
+  const match = /^([ \t]*)(?:([-*+])|(#{3,6}))[ \t]/u.exec(lineText);
+  if (!match) return undefined;
+  return { kind: match[2] !== undefined ? "bullet" : "heading", indent: (match[1] as string).length };
+}
+
+function isIndentedCodeAfterBlank(afterBlank: boolean, lineText: string): boolean {
+  return afterBlank && /^(?: {4}|\t)/u.test(lineText);
+}
+
 export function parseActiveLog(content: string, file = WIKI_LOG_PATH): ActiveLogParse {
   const failures: WikiFailure[] = [];
   const entries = new Map<number, LogEntry>();
@@ -55,19 +92,34 @@ export function parseActiveLog(content: string, file = WIKI_LOG_PATH): ActiveLog
     return { entries, failures };
   }
 
-  const lines = content.replaceAll("\r\n", "\n").split("\n");
-  let fence: FenceState | undefined;
   let currentDate: string | undefined;
   let previousDate: string | undefined;
+  let activeEntry: (LogEntry & { kind: "bullet" | "heading"; indent: number }) | undefined;
 
-  for (const [i, lineText] of lines.entries()) {
-    const lineNumber = i + 1;
-    const toggled = advanceFence(lineText, fence);
-    fence = toggled.next;
-    if (toggled.skip) continue;
+  const flushActiveEntry = (): void => {
+    if (!activeEntry) return;
+    if (hasFakeFutureMergeMetadata(activeEntry.text)) {
+      failures.push({
+        file,
+        line: activeEntry.line,
+        code: "fake-merge-metadata",
+        message: `PR #${activeEntry.prNumber} log entry contains disallowed merge SHA or merge timestamp metadata`,
+        fix: "record the preparation date and PR number only; never invent a future squash SHA or merge timestamp",
+      });
+    }
+    entries.set(activeEntry.prNumber, {
+      prNumber: activeEntry.prNumber,
+      date: activeEntry.date,
+      line: activeEntry.line,
+      text: activeEntry.text,
+    });
+    activeEntry = undefined;
+  };
 
+  for (const { lineNumber, lineText, afterBlank } of iterateNonFenceLines(content)) {
     const h2 = /^ {0,3}##[ \t]+(.+?)[ \t]*#*[ \t]*$/u.exec(lineText);
     if (h2) {
+      flushActiveEntry();
       const heading = h2[1] as string;
       const parsedDate = parseIsoDate(heading);
       if (!parsedDate.ok) {
@@ -95,7 +147,28 @@ export function parseActiveLog(content: string, file = WIKI_LOG_PATH): ActiveLog
       continue;
     }
 
-    const prMatch = /\bPR\s+#(0\d+|[1-9]\d*)\b/u.exec(lineText);
+    if (activeEntry) {
+      const leadingIndent = (/^[ \t]*/u.exec(lineText) as RegExpExecArray)[0].length;
+      const isHeading = /^ {0,3}#{1,6}[ \t]/u.test(lineText);
+      const isBullet = /^[ \t]*[-*+][ \t]/u.test(lineText);
+      const continuesHeading = activeEntry.kind === "heading" && !isHeading;
+      const continuesBullet =
+        activeEntry.kind === "bullet" &&
+        (leadingIndent > activeEntry.indent || (!afterBlank && !isHeading && !isBullet));
+      if (continuesHeading || continuesBullet) {
+        activeEntry.text += `\n${lineText}`;
+        continue;
+      }
+      flushActiveEntry();
+    }
+
+    if (isIndentedCodeAfterBlank(afterBlank, lineText)) continue;
+
+    const entryLead = parseLogEntryLead(lineText);
+    if (!entryLead) continue;
+
+    const stripped = stripInlineCodeSpans(lineText);
+    const prMatch = /\bPR\s+#(0\d+|[1-9]\d*)\b/u.exec(stripped);
     if (!prMatch) continue;
     const rawNum = prMatch[1] as string;
     if (rawNum.startsWith("0")) {
@@ -129,17 +202,16 @@ export function parseActiveLog(content: string, file = WIKI_LOG_PATH): ActiveLog
       });
       continue;
     }
-    if (hasFakeFutureMergeMetadata(lineText)) {
-      failures.push({
-        file,
-        line: lineNumber,
-        code: "fake-merge-metadata",
-        message: `PR #${prNumber} log entry contains disallowed merge SHA or merge timestamp metadata`,
-        fix: "record the preparation date and PR number only; never invent a future squash SHA or merge timestamp",
-      });
-    }
-    entries.set(prNumber, { prNumber, date: currentDate, line: lineNumber, text: lineText });
+    activeEntry = {
+      prNumber,
+      date: currentDate,
+      line: lineNumber,
+      text: lineText,
+      kind: entryLead.kind,
+      indent: entryLead.indent,
+    };
   }
+  flushActiveEntry();
 
   return { entries, failures };
 }
@@ -151,23 +223,22 @@ export function extractArchivedPrEntries(archiveBodies: ReadonlyMap<string, stri
   const entries = new Map<number, string>();
   const failures: WikiFailure[] = [];
   for (const [file, body] of archiveBodies.entries()) {
-    const lines = body.replaceAll("\r\n", "\n").split("\n");
-    let fence: FenceState | undefined;
-    for (const [i, lineText] of lines.entries()) {
-      const toggled = advanceFence(lineText, fence);
-      fence = toggled.next;
-      if (toggled.skip) continue;
-      if (!/^[ \t]*(?:[-*+]|###)[ \t]/u.test(lineText)) continue;
-      const prMatch = /\bPR\s+#([1-9]\d*)\b/u.exec(lineText);
+    for (const { lineNumber, lineText, afterBlank } of iterateNonFenceLines(body)) {
+      if (isIndentedCodeAfterBlank(afterBlank, lineText)) continue;
+      if (!parseLogEntryLead(lineText)) continue;
+      const prMatch = /\bPR\s+#([1-9]\d*)\b/u.exec(stripInlineCodeSpans(lineText));
       if (!prMatch) continue;
       const prNumber = Number.parseInt(prMatch[1] as string, 10);
       const existing = entries.get(prNumber);
-      if (existing !== undefined && existing !== file) {
+      if (existing !== undefined) {
         failures.push({
           file,
-          line: i + 1,
+          line: lineNumber,
           code: "duplicate-pr-log-entry",
-          message: `PR #${prNumber} is duplicated across indexed log archives (${existing} and ${file})`,
+          message:
+            existing === file
+              ? `duplicate log entry for PR #${prNumber} in indexed log archive ${file}`
+              : `PR #${prNumber} is duplicated across indexed log archives (${existing} and ${file})`,
           fix: `keep PR #${prNumber} in a single log location`,
         });
       } else {
@@ -277,7 +348,9 @@ function isReleaseOrMainContext(params: {
   if (eventName === "schedule" || eventName === "workflow_dispatch" || eventName === "release") return true;
   if (params.env.GITHUB_REF?.startsWith("refs/tags/")) return true;
   if (params.branch === params.baseBranch) return true;
-  if (params.branch === "" && eventName !== "pull_request") return true;
+  if (params.env.GITHUB_EVENT_NAME === "push" && params.env.GITHUB_REF === `refs/heads/${params.baseBranch}`) {
+    return true;
+  }
   return false;
 }
 
@@ -359,6 +432,18 @@ export async function resolveWikiPrIdentity(params: {
         source: "github-event",
         verified: false,
         reason: "CI pull-request run is missing GITHUB_EVENT_PATH for forge PR verification",
+      },
+    };
+  }
+
+  if (params.branch === "") {
+    return {
+      ok: true,
+      identity: {
+        required: true,
+        source: "forge-api",
+        verified: false,
+        reason: "detached HEAD cannot verify a PR number without pull_request event or explicit release/main context",
       },
     };
   }

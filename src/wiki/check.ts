@@ -6,6 +6,7 @@ import { collectBranchDiff, collectStagedDiff, type DiffCollection } from "../af
 import type { AffectedReceiptBlock } from "../affected/types.ts";
 import type { SupermanConfig } from "../config.ts";
 import { type ExecHost, exec } from "../exec.ts";
+import { wikiForceFullTrigger } from "../gates/gateScopes.ts";
 import type { GitOptions } from "../git.ts";
 import { line } from "../line.ts";
 import type { ReceiptResultInput } from "../receipt.ts";
@@ -26,7 +27,13 @@ import {
   WIKI_LOG_PATH,
 } from "../vault.ts";
 import { matchesHeadingFragment, resolveWikiLinkTarget } from "./links.ts";
-import { extractArchivedPrEntries, parseActiveLog, resolveWikiPrIdentity, validatePrLogTransition } from "./log.ts";
+import {
+  extractArchivedPrEntries,
+  isLogArchivePage,
+  parseActiveLog,
+  resolveWikiPrIdentity,
+  validatePrLogTransition,
+} from "./log.ts";
 import { parseMarkdown } from "./markdown.ts";
 import { classifyWikiMarkdown, validateOkfFrontmatter, type WikiPageKind } from "./okf.ts";
 import type {
@@ -122,6 +129,16 @@ async function gitText(cwd: string, args: readonly string[], target: GitOptions)
   return { ok: true, stdout: res.stdout };
 }
 
+function isRegularFileMode(mode: string): boolean {
+  return mode === "100644" || mode === "100755";
+}
+
+function parseStrictByteSize(raw: string | undefined): number | undefined {
+  const trimmed = raw?.trim() ?? "";
+  if (!/^\d+$/u.test(trimmed)) return undefined;
+  return Number.parseInt(trimmed, 10);
+}
+
 async function listCommitGovernedEntries(
   root: string,
   revision: string,
@@ -137,8 +154,15 @@ async function listCommitGovernedEntries(
     if (!meta || !path || !targetsGovernedRoot(path)) continue;
     const [mode, , oid, sizeRaw] = meta.split(/ +/u);
     if (!mode || !oid) continue;
-    const parsed = Number.parseInt(sizeRaw ?? "", 10);
-    entries.push({ path, mode, oid, sizeBytes: Number.isFinite(parsed) ? parsed : 0 });
+    let sizeBytes = 0;
+    if (isRegularFileMode(mode)) {
+      const parsed = parseStrictByteSize(sizeRaw);
+      if (parsed === undefined) {
+        return { ok: false, error: `cannot determine blob size for ${path} (${oid})` };
+      }
+      sizeBytes = parsed;
+    }
+    entries.push({ path, mode, oid, sizeBytes });
   }
   return { ok: true, entries: entries.sort((a, b) => compareText(a.path, b.path)) };
 }
@@ -153,15 +177,25 @@ async function listStagedGovernedEntries(
   for (const record of staged.stdout.split("\0")) {
     const [meta, path] = record.split("\t");
     if (!meta || !path || !targetsGovernedRoot(path)) continue;
-    const [mode, oid] = meta.split(" ");
-    if (!mode || !oid) continue;
+    const [mode, oid, stage] = meta.split(" ");
+    if (!mode || !oid || !stage) continue;
+    if (stage !== "0") {
+      return { ok: false, error: `unmerged Git index entry (stage ${stage}) for ${path}; resolve conflicts first` };
+    }
     rawEntries.push({ mode, oid, path });
   }
   const entries: GovernedEntry[] = [];
   for (const item of rawEntries) {
-    const sizeOut = await gitText(root, ["cat-file", "-s", item.oid], target);
-    const parsed = sizeOut.ok ? Number.parseInt(sizeOut.stdout, 10) : 0;
-    entries.push({ path: item.path, mode: item.mode, oid: item.oid, sizeBytes: Number.isFinite(parsed) ? parsed : 0 });
+    let sizeBytes = 0;
+    if (isRegularFileMode(item.mode)) {
+      const sizeOut = await gitText(root, ["cat-file", "-s", item.oid], target);
+      const parsed = sizeOut.ok ? parseStrictByteSize(sizeOut.stdout) : undefined;
+      if (parsed === undefined) {
+        return { ok: false, error: `cannot determine staged blob size for ${item.path} (${item.oid})` };
+      }
+      sizeBytes = parsed;
+    }
+    entries.push({ path: item.path, mode: item.mode, oid: item.oid, sizeBytes });
   }
   return { ok: true, entries: entries.sort((a, b) => compareText(a.path, b.path)) };
 }
@@ -211,12 +245,10 @@ async function readStrictUtf8Blob(params: {
 function parsePageDocument(file: string, rawText: string): ParsedPage {
   const kind = classifyWikiMarkdown(file);
   if (kind === "active-log") {
-    const fm = extractFrontmatter(rawText);
-    const hasFrontmatter = !fm.ok || fm.hasFrontmatter;
     return {
       file,
       kind,
-      hasFrontmatter,
+      hasFrontmatter: false,
       markdown: parseMarkdown(rawText, 1),
       body: rawText,
       rawText,
@@ -680,6 +712,9 @@ export async function evaluateWikiCheck(options: WikiStageOptions): Promise<Wiki
   const now = options.now ?? (() => new Date());
   const nowDate = now();
   const nowMs = nowDate.getTime();
+  if (!Number.isFinite(nowMs)) {
+    return toolErrorEvaluation(options, "invalid-clock", "invalid clock timestamp (expected finite Date)");
+  }
   const nowIso = nowDate.toISOString();
   const env = options.env ?? process.env;
   const target: GitOptions = { host: options.host, env };
@@ -774,15 +809,20 @@ export async function evaluateWikiCheck(options: WikiStageOptions): Promise<Wiki
   }
 
   const changedTouches = expandChangedPaths(diff.changedFiles);
+  const changedAllPaths = new Set<string>();
   const changedKnowledgeSet = new Set<string>();
   const renamedOldPaths = new Set<string>();
   for (const touch of changedTouches) {
+    changedAllPaths.add(touch.path);
     if (targetsGovernedRoot(touch.path)) {
       changedKnowledgeSet.add(touch.path);
       if (touch.tag === "renamed-from") renamedOldPaths.add(touch.path);
     }
   }
   const changedKnowledgeFiles = [...changedKnowledgeSet].sort(compareText);
+  const validatorOrConfigPath = [...changedAllPaths]
+    .sort(compareText)
+    .find((p) => p === "superman.config.json" || p === "schema/vault.v1.json" || p.startsWith("src/wiki/"));
 
   const requestedMode: "affected" | "full" = options.full || options.stage === "nightly" ? "full" : "affected";
   let actualMode: "affected" | "full" = requestedMode;
@@ -795,15 +835,18 @@ export async function evaluateWikiCheck(options: WikiStageOptions): Promise<Wiki
   };
 
   if (actualMode === "affected") {
-    if (diff.shallowReason) forceFull(diff.shallowReason);
+    const modelTrigger = wikiForceFullTrigger(options.affectedModel);
+    if (diff.baseBranchPush) {
+      forceFull(`push event on base branch ${options.config.forge.baseBranch} always runs full validation`);
+    } else if (diff.shallowReason) forceFull(diff.shallowReason);
     else if (diff.base === "UNBORN") forceFull("unborn HEAD has no base commit; full validation required");
     else if (policyRes.fallback) forceFull(policyRes.fallback);
     else if (changedKnowledgeSet.has(VAULT_POLICY_PATH)) forceFull("vault policy changed; full validation required");
-    else if (!headPages.has(WIKI_INDEX_PATH)) forceFull("wiki/index.md is missing; full validation required");
+    else if (validatorOrConfigPath) {
+      forceFull(`wiki validator or config changed (${validatorOrConfigPath}); full validation required`);
+    } else if (!headPages.has(WIKI_INDEX_PATH)) forceFull("wiki/index.md is missing; full validation required");
     else if (parseUncertaintyReason) forceFull(parseUncertaintyReason);
-    else if (options.affectedModel?.forceFull?.group === "shallow-clone") {
-      forceFull(options.affectedModel.forceFull.reason);
-    }
+    else if (modelTrigger) forceFull(modelTrigger.reason);
   }
 
   const closureDependents: WikiClosureDependent[] = [];
@@ -852,9 +895,7 @@ export async function evaluateWikiCheck(options: WikiStageOptions): Promise<Wiki
     }
   }
 
-  closureDependents.sort(
-    (a, b) => compareText(a.file, b.file) || compareText(a.target, b.target) || compareText(a.reason, b.reason),
-  );
+  closureDependents.sort((a, b) => compareText(a.file, b.file) || compareText(a.target, b.target));
 
   for (const file of allMarkdownFiles) {
     const page = headPages.get(file);
@@ -953,24 +994,46 @@ export async function evaluateWikiCheck(options: WikiStageOptions): Promise<Wiki
 
     for (const file of indexedPages) {
       const page = headPages.get(file);
-      if (page?.kind === "concept") {
+      const fm = page && !page.yamlError ? page.frontmatter : undefined;
+      if (page?.kind === "concept" && isLogArchivePage(file, fm)) {
         headArchiveBodies.set(file, page.body);
       }
     }
 
-    if (!diff.shallowReason) {
-      if (diff.baseFiles.includes(WIKI_LOG_PATH)) {
-        const baseLogRaw = await diff.readBlob(diff.base, WIKI_LOG_PATH);
-        if (baseLogRaw !== undefined) baseLog = parseActiveLog(baseLogRaw, WIKI_LOG_PATH);
+    if (diff.baseFiles.includes(WIKI_LOG_PATH)) {
+      const baseLogRaw = await diff.readBlob(diff.base, WIKI_LOG_PATH);
+      if (baseLogRaw !== undefined) {
+        baseLog = parseActiveLog(baseLogRaw, WIKI_LOG_PATH);
+      } else if (prRes.identity.required) {
+        failures.push({
+          file: WIKI_LOG_PATH,
+          line: 1,
+          code: "unreadable-base-history",
+          message: `cannot read base ${WIKI_LOG_PATH} from ${diff.base} to verify PR log transition`,
+          fix: "fetch base commit history so G12 can verify base log entries",
+        });
       }
-      for (const baseFile of diff.baseFiles) {
-        if (!baseFile.startsWith("wiki/") || !baseFile.endsWith(".md")) continue;
-        if (classifyWikiMarkdown(baseFile) !== "concept") continue;
-        const raw = await diff.readBlob(diff.base, baseFile);
-        if (raw !== undefined) {
-          const parsedBase = parsePageDocument(baseFile, raw);
-          baseArchiveBodies.set(baseFile, parsedBase.body);
+    }
+    for (const baseFile of diff.baseFiles) {
+      if (!baseFile.startsWith("wiki/") || !baseFile.endsWith(".md")) continue;
+      if (classifyWikiMarkdown(baseFile) !== "concept") continue;
+      const raw = await diff.readBlob(diff.base, baseFile);
+      if (raw === undefined) {
+        if (prRes.identity.required && isLogArchivePage(baseFile)) {
+          failures.push({
+            file: baseFile,
+            line: 1,
+            code: "unreadable-base-history",
+            message: `cannot read base log archive ${baseFile} from ${diff.base} to verify PR log transition`,
+            fix: "fetch base commit history so G12 can verify base log archives",
+          });
         }
+        continue;
+      }
+      const parsedBase = parsePageDocument(baseFile, raw);
+      const baseFm = parsedBase.yamlError ? undefined : parsedBase.frontmatter;
+      if (isLogArchivePage(baseFile, baseFm)) {
+        baseArchiveBodies.set(baseFile, parsedBase.body);
       }
     }
 

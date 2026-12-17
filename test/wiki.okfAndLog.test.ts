@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   extractArchivedPrEntries,
+  isLogArchivePage,
   parseActiveLog,
   resolveWikiPrIdentity,
   validatePrLogTransition,
@@ -247,6 +248,155 @@ describe("OKF frontmatter shape and timestamp family validation", () => {
       nowIso: NOW_ISO,
     });
     expect(res.failures).toEqual([]);
+  });
+
+  test("accepts valid start and end timestamps inside usage_window", () => {
+    const res = validateOkfFrontmatter({
+      file: "wiki/window-se.md",
+      kind: "concept",
+      hasFrontmatter: true,
+      value: {
+        type: "note",
+        usage_window: { start: "2026-12-01T00:00:00Z", end: "2026-12-02T00:00:00Z" },
+      },
+      nowMs: NOW_MS,
+      nowIso: NOW_ISO,
+    });
+    expect(res.failures).toEqual([]);
+  });
+
+  test("rejects inverted start and end timestamps inside usage_window", () => {
+    const res = validateOkfFrontmatter({
+      file: "wiki/window-se-bad.md",
+      kind: "concept",
+      hasFrontmatter: true,
+      value: {
+        type: "note",
+        usage_window: { start: "2026-12-03T00:00:00Z", end: "2026-12-02T00:00:00Z" },
+      },
+      nowMs: NOW_MS,
+      nowIso: NOW_ISO,
+    });
+    expect(res.failures).toContainEqual(
+      expect.objectContaining({ code: "okf-shape", message: expect.stringContaining("start") }),
+    );
+  });
+
+  test("warns on expired stale_after inside singular source mapping", () => {
+    const res = validateOkfFrontmatter({
+      file: "wiki/single-source.md",
+      kind: "concept",
+      hasFrontmatter: true,
+      value: {
+        type: "concept",
+        source: {
+          ref: "raw/a.md",
+          last_modified: "2026-12-01T00:00:00Z",
+          stale_after: "2026-12-10T00:00:00Z",
+        },
+      },
+      nowMs: NOW_MS,
+      nowIso: NOW_ISO,
+    });
+    expect(res.failures).toEqual([]);
+    expect(res.warnings).toContainEqual(expect.objectContaining({ field: "source.stale_after", source: "raw/a.md" }));
+  });
+
+  test("rejects malformed timestamp inside singular source mapping", () => {
+    const res = validateOkfFrontmatter({
+      file: "wiki/single-source-bad.md",
+      kind: "concept",
+      hasFrontmatter: true,
+      value: {
+        type: "concept",
+        source: { last_modified: "2026-12-01" },
+      },
+      nowMs: NOW_MS,
+      nowIso: NOW_ISO,
+    });
+    expect(res.failures).toContainEqual(expect.objectContaining({ code: "invalid-timestamp" }));
+  });
+
+  test("ignores prototype-inherited type on concept frontmatter", () => {
+    const inherited = Object.create({ type: "concept", okf_version: "0.2" }) as Record<string, YamlValue>;
+    const res = validateOkfFrontmatter({
+      file: "wiki/proto.md",
+      kind: "concept",
+      hasFrontmatter: true,
+      value: inherited,
+      nowMs: NOW_MS,
+      nowIso: NOW_ISO,
+    });
+    expect(res.failures).toContainEqual(expect.objectContaining({ code: "okf-shape" }));
+  });
+
+  test("ignores prototype-inherited okf_version on root index frontmatter", () => {
+    const inherited = Object.create({ okf_version: "0.2" }) as Record<string, YamlValue>;
+    const res = validateOkfFrontmatter({
+      file: "wiki/index.md",
+      kind: "root-index",
+      hasFrontmatter: true,
+      value: inherited,
+      nowMs: NOW_MS,
+      nowIso: NOW_ISO,
+    });
+    expect(res.failures).toContainEqual(expect.objectContaining({ code: "malformed-reserved-file" }));
+  });
+
+  test("ignores prototype-inherited status and provenance on candidate frontmatter", () => {
+    const inherited = Object.create({
+      status: "pending",
+      sources: ["raw/a.md"],
+      source: "raw/a.md",
+      ticket: "t-1",
+      pr: 7,
+    }) as Record<string, YamlValue>;
+    inherited.type = "candidate";
+    const res = validateOkfFrontmatter({
+      file: ".superman/vault/candidates/p.md",
+      kind: "candidate",
+      hasFrontmatter: true,
+      value: inherited,
+      nowMs: NOW_MS,
+      nowIso: NOW_ISO,
+    });
+    expect(res.failures.map((f: { code: string }) => f.code)).toEqual([
+      "candidate-status",
+      "candidate-provenance",
+      "candidate-provenance",
+    ]);
+  });
+
+  test("ignores prototype-inherited source label identifiers on freshness warnings", () => {
+    const inherited = Object.create({
+      id: "proto-id",
+      ref: "proto-ref",
+      path: "proto-path",
+      url: "https://proto.example",
+    }) as Record<string, YamlValue>;
+    inherited.stale_after = "2026-12-01T00:00:00Z";
+    const res = validateOkfFrontmatter({
+      file: "wiki/proto-src.md",
+      kind: "concept",
+      hasFrontmatter: true,
+      value: { type: "concept", sources: [inherited] },
+      nowMs: NOW_MS,
+      nowIso: NOW_ISO,
+    });
+    expect(res.warnings[0]?.source).toBe("sources[0]");
+  });
+
+  test("fails closed with invalid-clock when evaluation clock is non-finite", () => {
+    const res = validateOkfFrontmatter({
+      file: "wiki/concept.md",
+      kind: "concept",
+      hasFrontmatter: true,
+      value: { type: "concept", stale_after: "2026-12-01T00:00:00Z" },
+      nowMs: Number.NaN,
+      nowIso: "invalid",
+    });
+    expect(res.warnings).toEqual([]);
+    expect(res.failures).toEqual([expect.objectContaining({ file: "wiki/concept.md", code: "invalid-clock" })]);
   });
 
   test("accepts optional actor-only generated, verified, and source entries without timestamps", () => {
@@ -562,22 +712,25 @@ describe("Active log parsing, archive discovery, and PR transitions", () => {
         "##   2026-12-16",
         "",
         "- PR  #5: no-promotion — note ## 2026-01-01 and merged: nope or merged: 123456 or merged: 2026-12-1 or merged at 2026-12-1 or merged: abcd-ef-gh",
-        "",
-        "```PR #777",
+        "```merged_at: 2026-12-16",
         "## 2020-01-01",
         "- PR #999: ignored inside fence",
         "```",
+        "    - PR #998: indented code right after fence",
+        "  ",
+        "    - PR #997: indented code after space-only blank line",
         "",
         "## 2026-12-15",
+        "merged_at: 2026-12-15",
         "",
-        "- PR #41: added architecture overview (squash commit xyz1234 is not hex)",
+        "  - PR #41:    added architecture overview (squash commit xyz1234 is not hex)",
         "",
       ].join("\n"),
     );
     expect(parsed.failures).toEqual([]);
     expect([...parsed.entries.keys()]).toEqual([5, 41]);
     expect(parsed.entries.get(5)?.line).toBe(5);
-    expect(parsed.entries.get(41)?.line).toBe(14);
+    expect(parsed.entries.get(41)?.line).toBe(17);
   });
 
   test("accepts single-heading active log without date order warning", () => {
@@ -673,12 +826,107 @@ describe("Active log parsing, archive discovery, and PR transitions", () => {
       code: "fake-merge-metadata",
       line: 3,
     },
+    {
+      label: "multi-line sub-bullet fake merge",
+      content: "# Log\n## 2026-12-16\n- PR #42: add validator\n  - merged_at: 2026-12-17T00:00:00Z\n",
+      code: "fake-merge-metadata",
+      line: 3,
+    },
+    {
+      label: "wrapped continuation fake merge",
+      content: "# Log\n## 2026-12-16\n- PR #42: add validator\nmerge_sha: deadbeef123\n",
+      code: "fake-merge-metadata",
+      line: 3,
+    },
+    {
+      label: "blank line indented fake merge",
+      content: "# Log\n## 2026-12-16\n- PR #42: add validator\n\n  - squash_sha: deadbeef123\n",
+      code: "fake-merge-metadata",
+      line: 3,
+    },
+    {
+      label: "heading entry multi-line fake merge",
+      content: "# Log\n## 2026-12-16\n### PR #42: add validator\n\nmerged_at: 2026-12-17T00:00:00Z\n",
+      code: "fake-merge-metadata",
+      line: 3,
+    },
+    {
+      label: "continuation mid-line hash fake merge",
+      content: "# Log\n## 2026-12-16\n- PR #42: add validator\nnote # merged_at: 2026-12-17T00:00:00Z\n",
+      code: "fake-merge-metadata",
+      line: 3,
+    },
+    {
+      label: "continuation hashtag fake merge",
+      content: "# Log\n## 2026-12-16\n- PR #42: add validator\n#tag merged_at: 2026-12-17T00:00:00Z\n",
+      code: "fake-merge-metadata",
+      line: 3,
+    },
+    {
+      label: "continuation mid-line dash fake merge",
+      content: "# Log\n## 2026-12-16\n- PR #42: add validator\nnote- merged_at: 2026-12-17T00:00:00Z\n",
+      code: "fake-merge-metadata",
+      line: 3,
+    },
   ])("rejects malformed active log $label", ({ content, code, line }) => {
     const parsed = parseActiveLog(content);
     expect(parsed.failures).toContainEqual(expect.objectContaining({ code, line }));
   });
 
-  test("ignores fenced blocks and prose mentions when extracting archived PR entries", () => {
+  test.each([
+    { label: "inline code PR mention", content: "# Log\n## 2026-12-16\n- Discussed `PR #42` in note\n" },
+    { label: "bare prose PR mention", content: "# Log\n## 2026-12-16\nProse - PR #42 without bullet\n" },
+    { label: "leading indented code PR bullet", content: "    - PR #42: leading indented code\n" },
+    { label: "space-only blank before indented code", content: "# Log\n## 2026-12-16\nNote\n  \n    - PR #42: code\n" },
+    { label: "indented code block PR bullet", content: "# Log\n## 2026-12-16\n\n    - PR #42: indented code\n" },
+    { label: "fenced code block PR bullet", content: "# Log\n## 2026-12-16\n```\n- PR #42: fenced\n```\n" },
+  ])("ignores non-entry PR token in active log for $label", ({ content }) => {
+    const parsed = parseActiveLog(content);
+    expect(parsed.failures).toEqual([]);
+    expect(parsed.entries.has(42)).toBe(false);
+  });
+
+  test("closes heading and bullet PR entries before subsequent subheadings", () => {
+    const parsed = parseActiveLog(
+      [
+        "# Log",
+        "## 2026-12-16",
+        "### PR #42: first",
+        "Details line.",
+        "  ### Notes",
+        "merged_at: 2026-12-16",
+        "- PR #43: bullet entry",
+        "### After Bullet",
+        "merged_at: 2026-12-16",
+        "### PR #44: final",
+      ].join("\n"),
+    );
+    expect(parsed.failures).toEqual([]);
+    expect([...parsed.entries.keys()]).toEqual([42, 43, 44]);
+  });
+
+  test.each([
+    { label: "type log-archive at custom path", file: "wiki/history.md", fm: { type: "log-archive" }, expected: true },
+    { label: "type log_archive at custom path", file: "wiki/history.md", fm: { type: "log_archive" }, expected: true },
+    { label: "root log-2025.md archive path", file: "log-2025.md", fm: { type: "concept" }, expected: true },
+    { label: "wiki/log-2025.md concept page", file: "wiki/log-2025.md", fm: { type: "concept" }, expected: true },
+    { label: "wiki/log-2025.md.bak non-markdown", file: "wiki/log-2025.md.bak", fm: undefined, expected: false },
+    { label: "wiki/logs/2025.md concept page", file: "wiki/logs/2025.md", fm: { type: "concept" }, expected: true },
+    { label: "other/wiki/logs/2025.md non-root", file: "other/wiki/logs/2025.md", fm: undefined, expected: false },
+    { label: "wiki/logs/2025.md.bak non-markdown", file: "wiki/logs/2025.md.bak", fm: undefined, expected: false },
+    { label: "ordinary concept page", file: "wiki/architecture.md", fm: { type: "concept" }, expected: false },
+    { label: "active wiki/log.md", file: "wiki/log.md", fm: undefined, expected: false },
+    {
+      label: "prototype-inherited log-archive type",
+      file: "wiki/ordinary.md",
+      fm: Object.create({ type: "log-archive" }) as YamlValue,
+      expected: false,
+    },
+  ])("classifies log-archive eligibility for $label", ({ file, fm, expected }) => {
+    expect(isLogArchivePage(file, fm)).toBe(expected);
+  });
+
+  test("ignores fenced blocks, indented code, inline code, and prose in archives", () => {
     const archived = extractArchivedPrEntries(
       new Map([
         [
@@ -688,9 +936,11 @@ describe("Active log parsing, archive discovery, and PR transitions", () => {
             "```",
             "- PR #99: fenced example",
             "```",
+            "",
+            "    - PR #97: indented code example",
+            "- Mentioned `PR #96` in inline code",
             "- non-PR archive bullet note",
             "  - PR  #5: indented first entry",
-            "- PR #5: repeated in same archive",
             "  - PR  #8: multi-space entry",
             "### PR #123: heading entry",
           ].join("\n"),
@@ -701,26 +951,43 @@ describe("Active log parsing, archive discovery, and PR transitions", () => {
     expect([...archived.entries.keys()]).toEqual([5, 8, 123]);
   });
 
-  test("fails when required PR identity is unverified or missing a PR number", () => {
-    const base = {
-      headLog: parseActiveLog("# Log\n## 2026-12-16\n- PR #42: entry\n"),
-      baseArchivedPrs: new Map<number, string>(),
-      headArchivedPrs: new Map<number, string>(),
-      headArchiveFailures: [],
-    };
-    const unverifiedDefault = validatePrLogTransition({
-      ...base,
+  test("rejects duplicate PR number within the same indexed log archive", () => {
+    const archived = extractArchivedPrEntries(
+      new Map([["wiki/log-2026.md", "## 2026-12-01\n- PR #5: first\n- PR #5: duplicate\n"]]),
+    );
+    expect(archived.failures).toEqual([
+      expect.objectContaining({
+        file: "wiki/log-2026.md",
+        line: 3,
+        code: "duplicate-pr-log-entry",
+        message: expect.stringContaining("in indexed log archive wiki/log-2026.md"),
+      }),
+    ]);
+  });
+
+  test("fails when required PR identity is unverified", () => {
+    const failures = validatePrLogTransition({
       prIdentity: { required: true, source: "forge-api", verified: false },
+      headLog: parseActiveLog("# Log\n## 2026-12-16\n- PR #42: entry\n"),
+      baseArchivedPrs: new Map(),
+      headArchivedPrs: new Map(),
+      headArchiveFailures: [],
     });
-    expect(unverifiedDefault[0]).toMatchObject({
+    expect(failures[0]).toMatchObject({
       code: "unverified-pr-identity",
       message: "cannot verify current PR number against forge context",
     });
-    const missingNumber = validatePrLogTransition({
-      ...base,
+  });
+
+  test("fails when required PR identity omits a PR number", () => {
+    const failures = validatePrLogTransition({
       prIdentity: { required: true, source: "forge-api", verified: true },
+      headLog: parseActiveLog("# Log\n## 2026-12-16\n- PR #42: entry\n"),
+      baseArchivedPrs: new Map(),
+      headArchivedPrs: new Map(),
+      headArchiveFailures: [],
     });
-    expect(missingNumber[0]?.code).toBe("unverified-pr-identity");
+    expect(failures[0]?.code).toBe("unverified-pr-identity");
   });
 
   test("rejects missing newly prepared PR entry in active log", () => {
@@ -734,7 +1001,7 @@ describe("Active log parsing, archive discovery, and PR transitions", () => {
     expect(failures.some((f: { code: string }) => f.code === "missing-pr-log-entry")).toBe(true);
   });
 
-  test("rejects reusing an archived base PR entry without a baseLog snapshot", () => {
+  test("rejects reusing an archived base PR entry without a base active-log snapshot", () => {
     const failures = validatePrLogTransition({
       prIdentity: { required: true, number: 10, source: "github-event", verified: true },
       headLog: parseActiveLog("# Log\n## 2026-12-16\n- PR #10: reused\n"),
@@ -804,7 +1071,13 @@ describe("Active log parsing, archive discovery, and PR transitions", () => {
         ["wiki/log-2026.md", "# Archive\n- PR #10: second\n"],
       ]),
     );
-    expect(archived.failures).toEqual([expect.objectContaining({ code: "duplicate-pr-log-entry", line: 2 })]);
+    expect(archived.failures).toEqual([
+      expect.objectContaining({
+        code: "duplicate-pr-log-entry",
+        line: 2,
+        message: expect.stringContaining("duplicated across indexed log archives"),
+      }),
+    ]);
   });
 });
 
@@ -830,7 +1103,7 @@ describe("Forge PR identity resolution", () => {
     });
   });
 
-  test("verifies PR number when staged check passes explicit claimedPr", async () => {
+  test("verifies PR number when staged check passes explicit PR number", async () => {
     const res = await resolveWikiPrIdentity({
       cwd: "/tmp",
       repo: "acme/widgets",
@@ -871,7 +1144,12 @@ describe("Forge PR identity resolution", () => {
       env: { GITHUB_REF: "refs/tags/v0.1.0" },
     },
     { label: "base branch main", stage: "wiki-check" as const, branch: "main", env: {} },
-    { label: "detached head outside PR", stage: "wiki-check" as const, branch: "", env: {} },
+    {
+      label: "detached push to base branch ref",
+      stage: "wiki-check" as const,
+      branch: "",
+      env: { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" },
+    },
   ])("invents no new PR on $label", async ({ stage, branch, env }) => {
     const res = await resolveWikiPrIdentity({
       cwd: "/tmp",
@@ -893,7 +1171,28 @@ describe("Forge PR identity resolution", () => {
     });
   });
 
-  test("requires PR verification on main when explicit claimedPr is passed", async () => {
+  test("fails closed on detached HEAD without explicit release, main push, or PR event", async () => {
+    const res = await resolveWikiPrIdentity({
+      cwd: "/tmp",
+      repo: "acme/widgets",
+      branch: "",
+      baseBranch: "main",
+      stage: "wiki-check",
+      staged: false,
+      env: {},
+    });
+    expect(res).toEqual({
+      ok: true,
+      identity: {
+        required: true,
+        source: "forge-api",
+        verified: false,
+        reason: "detached HEAD cannot verify a PR number without pull_request event or explicit release/main context",
+      },
+    });
+  });
+
+  test("requires PR verification on main when explicit PR number is passed", async () => {
     const res = await resolveWikiPrIdentity({
       cwd: "/tmp",
       repo: "acme/widgets",
@@ -908,7 +1207,7 @@ describe("Forge PR identity resolution", () => {
     expect(res).toEqual({ ok: true, identity: { required: true, number: 5, source: "forge-api", verified: true } });
   });
 
-  test("requires PR verification when GITHUB_REF only ends with refs/tags/ or detached head is pull_request", async () => {
+  test("requires PR verification when GITHUB_REF only ends with refs/tags/", async () => {
     const host = responderHost([[() => true, { stdout: JSON.stringify([{ number: 1 }]) }]]).host;
     const tagSuffix = await resolveWikiPrIdentity({
       cwd: "/tmp",
@@ -924,7 +1223,9 @@ describe("Forge PR identity resolution", () => {
       ok: true,
       identity: { required: true, number: 1, source: "forge-api", verified: true },
     });
+  });
 
+  test("fails closed on detached HEAD pull_request event without GITHUB_EVENT_PATH", async () => {
     const detachedPr = await resolveWikiPrIdentity({
       cwd: "/tmp",
       repo: "acme/widgets",
@@ -932,12 +1233,16 @@ describe("Forge PR identity resolution", () => {
       baseBranch: "main",
       stage: "wiki-check",
       staged: false,
-      host,
-      env: { GITHUB_EVENT_NAME: "pull_request" },
+      env: { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/heads/main" },
     });
     expect(detachedPr).toEqual({
       ok: true,
-      identity: { required: true, number: 1, source: "forge-api", verified: true },
+      identity: {
+        required: true,
+        source: "forge-api",
+        verified: false,
+        reason: "detached HEAD cannot verify a PR number without pull_request event or explicit release/main context",
+      },
     });
   });
 
@@ -962,7 +1267,7 @@ describe("Forge PR identity resolution", () => {
     });
   });
 
-  test("reads GITHUB_EVENT_PATH on ci stage even without GITHUB_EVENT_NAME and ignores it on non-PR wiki-check", async () => {
+  test("reads GITHUB_EVENT_PATH on ci stage without GITHUB_EVENT_NAME", async () => {
     const dir = mkdtempSync(join(tmpdir(), "superman-wiki-event-"));
     tempDirs.push(dir);
     const eventPath = join(dir, "event.json");
@@ -980,7 +1285,13 @@ describe("Forge PR identity resolution", () => {
       ok: true,
       identity: { required: true, number: 88, source: "github-event", verified: true },
     });
+  });
 
+  test("ignores GITHUB_EVENT_PATH on non-PR wiki-check and verifies via forge API", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "superman-wiki-event-"));
+    tempDirs.push(dir);
+    const eventPath = join(dir, "event.json");
+    writeFileSync(eventPath, JSON.stringify({ pull_request: { number: 88 } }));
     const nonPrRes = await resolveWikiPrIdentity({
       cwd: dir,
       repo: "acme/widgets",

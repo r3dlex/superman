@@ -150,12 +150,22 @@ function validateWindowRange(
   }
 }
 
+function ownProp(obj: Record<string, YamlValue>, key: string): YamlValue | undefined {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function validateUsageWindow(sink: ValidationSink, field: string, value: YamlValue | undefined): void {
   if (!isYamlRecord(value)) {
-    failShape(sink, field, "expected a mapping with from/to timestamps", `format ${field} as a YAML mapping`);
+    failShape(
+      sink,
+      field,
+      "expected a mapping with from/to or start/end timestamps",
+      `format ${field} as a YAML mapping`,
+    );
     return;
   }
   validateWindowRange(sink, field, value, "from", "to");
+  validateWindowRange(sink, field, value, "start", "end");
 }
 
 function validateUsage(sink: ValidationSink, field: string, value: YamlValue | undefined): void {
@@ -176,14 +186,58 @@ function validateUsage(sink: ValidationSink, field: string, value: YamlValue | u
   }
 }
 
-function sourceEntryLabel(entry: Record<string, YamlValue>, index: number): string {
+function sourceEntryLabel(entry: Record<string, YamlValue>, fallback: string): string {
   return (
-    nonEmptyString(entry.id) ??
-    nonEmptyString(entry.ref) ??
-    nonEmptyString(entry.path) ??
-    nonEmptyString(entry.url) ??
-    `sources[${index}]`
+    nonEmptyString(ownProp(entry, "id")) ??
+    nonEmptyString(ownProp(entry, "ref")) ??
+    nonEmptyString(ownProp(entry, "path")) ??
+    nonEmptyString(ownProp(entry, "url")) ??
+    fallback
   );
+}
+
+function validateSourceEntry(sink: ValidationSink, field: string, entry: YamlValue | undefined): void {
+  if (typeof entry === "string") {
+    if (entry.trim().length === 0) {
+      failShape(sink, field, "source string must be non-empty", `provide a non-empty source reference at ${field}`);
+    }
+    return;
+  }
+  if (!isYamlRecord(entry)) {
+    failShape(sink, field, "expected a non-empty string or source mapping", `format ${field} as a string or mapping`);
+    return;
+  }
+  for (const refKey of ["ref", "path", "url"] as const) {
+    if (Object.hasOwn(entry, refKey) && nonEmptyString(entry[refKey]) === undefined) {
+      failShape(
+        sink,
+        `${field}.${refKey}`,
+        "expected a non-empty string",
+        `set ${field}.${refKey} to a non-empty string`,
+      );
+    }
+  }
+  if (Object.hasOwn(entry, "last_modified")) {
+    validateTimestampField(sink, `${field}.last_modified`, entry.last_modified);
+  }
+  if (Object.hasOwn(entry, "stale_after")) {
+    validateStaleAfter(sink, `${field}.stale_after`, entry.stale_after, sourceEntryLabel(entry, field));
+  }
+  if (Object.hasOwn(entry, "verified")) {
+    validateVerified(sink, `${field}.verified`, entry.verified);
+  }
+  if (Object.hasOwn(entry, "generated")) {
+    validateGenerated(sink, `${field}.generated`, entry.generated);
+  }
+  if (Object.hasOwn(entry, "usage_window")) {
+    validateUsageWindow(sink, `${field}.usage_window`, entry.usage_window);
+  }
+  if (Object.hasOwn(entry, "usage")) {
+    validateUsage(sink, `${field}.usage`, entry.usage);
+  }
+  if (Object.hasOwn(entry, "at")) {
+    validateTimestampField(sink, `${field}.at`, entry.at);
+  }
 }
 
 function validateSources(sink: ValidationSink, value: YamlValue | undefined): void {
@@ -192,48 +246,7 @@ function validateSources(sink: ValidationSink, value: YamlValue | undefined): vo
     return;
   }
   for (const [i, entry] of value.entries()) {
-    const field = `sources[${i}]`;
-    if (typeof entry === "string") {
-      if (entry.trim().length === 0) {
-        failShape(sink, field, "source string must be non-empty", `provide a non-empty source reference at ${field}`);
-      }
-      continue;
-    }
-    if (!isYamlRecord(entry)) {
-      failShape(sink, field, "expected a non-empty string or source mapping", `format ${field} as a string or mapping`);
-      continue;
-    }
-    for (const refKey of ["ref", "path", "url"] as const) {
-      if (Object.hasOwn(entry, refKey) && nonEmptyString(entry[refKey]) === undefined) {
-        failShape(
-          sink,
-          `${field}.${refKey}`,
-          "expected a non-empty string",
-          `set ${field}.${refKey} to a non-empty string`,
-        );
-      }
-    }
-    if (Object.hasOwn(entry, "last_modified")) {
-      validateTimestampField(sink, `${field}.last_modified`, entry.last_modified);
-    }
-    if (Object.hasOwn(entry, "stale_after")) {
-      validateStaleAfter(sink, `${field}.stale_after`, entry.stale_after, sourceEntryLabel(entry, i));
-    }
-    if (Object.hasOwn(entry, "verified")) {
-      validateVerified(sink, `${field}.verified`, entry.verified);
-    }
-    if (Object.hasOwn(entry, "generated")) {
-      validateGenerated(sink, `${field}.generated`, entry.generated);
-    }
-    if (Object.hasOwn(entry, "usage_window")) {
-      validateUsageWindow(sink, `${field}.usage_window`, entry.usage_window);
-    }
-    if (Object.hasOwn(entry, "usage")) {
-      validateUsage(sink, `${field}.usage`, entry.usage);
-    }
-    if (Object.hasOwn(entry, "at")) {
-      validateTimestampField(sink, `${field}.at`, entry.at);
-    }
+    validateSourceEntry(sink, `sources[${i}]`, entry);
   }
 }
 
@@ -251,6 +264,7 @@ function validateOptionalTimestampFamilies(sink: ValidationSink, frontmatter: Re
   }
   if (Object.hasOwn(frontmatter, "usage")) validateUsage(sink, "usage", frontmatter.usage);
   if (Object.hasOwn(frontmatter, "sources")) validateSources(sink, frontmatter.sources);
+  if (Object.hasOwn(frontmatter, "source")) validateSourceEntry(sink, "source", frontmatter.source);
 }
 
 function validateOptionalStandardFields(sink: ValidationSink, frontmatter: Record<string, YamlValue>): void {
@@ -278,19 +292,21 @@ function isPositiveInteger(value: YamlValue | undefined): boolean {
 }
 
 function validateCandidateProvenance(sink: ValidationSink, frontmatter: Record<string, YamlValue>): void {
-  if (frontmatter.status !== "pending") {
+  const status = ownProp(frontmatter, "status");
+  if (status !== "pending") {
     sink.failures.push({
       file: sink.file,
       line: 1,
       code: "candidate-status",
-      message: `unresolved candidate must declare status: pending (got ${JSON.stringify(frontmatter.status ?? null)})`,
+      message: `unresolved candidate must declare status: pending (got ${JSON.stringify(status ?? null)})`,
       fix: 'set "status: pending" in candidate frontmatter; remove the candidate when promoted to wiki/',
     });
   }
-  const hasSourcesArray = Array.isArray(frontmatter.sources) && frontmatter.sources.length > 0;
+  const sources = ownProp(frontmatter, "sources");
+  const source = ownProp(frontmatter, "source");
+  const hasSourcesArray = Array.isArray(sources) && sources.length > 0;
   const hasSingleSource =
-    nonEmptyString(frontmatter.source) !== undefined ||
-    (isYamlRecord(frontmatter.source) && Object.keys(frontmatter.source).length > 0);
+    nonEmptyString(source) !== undefined || (isYamlRecord(source) && Object.keys(source).length > 0);
   if (!hasSourcesArray && !hasSingleSource) {
     sink.failures.push({
       file: sink.file,
@@ -300,8 +316,10 @@ function validateCandidateProvenance(sink: ValidationSink, frontmatter: Record<s
       fix: "add at least one source reference under sources: in candidate frontmatter",
     });
   }
-  const hasTicket = nonEmptyString(frontmatter.ticket) !== undefined || isPositiveInteger(frontmatter.ticket);
-  const hasPr = isPositiveInteger(frontmatter.pr);
+  const ticket = ownProp(frontmatter, "ticket");
+  const pr = ownProp(frontmatter, "pr");
+  const hasTicket = nonEmptyString(ticket) !== undefined || isPositiveInteger(ticket);
+  const hasPr = isPositiveInteger(pr);
   if (!hasTicket && !hasPr) {
     sink.failures.push({
       file: sink.file,
@@ -328,6 +346,17 @@ export function validateOkfFrontmatter(params: {
     failures: [],
     warnings: [],
   };
+
+  if (!Number.isFinite(params.nowMs)) {
+    sink.failures.push({
+      file: params.file,
+      line: 1,
+      code: "invalid-clock",
+      message: "invalid evaluation clock (expected finite epoch milliseconds)",
+      fix: "provide a valid finite clock when evaluating OKF timestamps",
+    });
+    return { failures: sink.failures, warnings: sink.warnings };
+  }
 
   if (params.kind === "active-log") {
     if (params.hasFrontmatter) {
@@ -370,28 +399,30 @@ export function validateOkfFrontmatter(params: {
   }
 
   const fm = params.value;
+  const okfVersion = ownProp(fm, "okf_version");
+  const typeVal = ownProp(fm, "type");
   if (params.kind === "root-index") {
-    if (fm.okf_version !== OKF_VERSION) {
+    if (okfVersion !== OKF_VERSION) {
       sink.failures.push({
         file: params.file,
         line: 1,
         code: "malformed-reserved-file",
-        message: `wiki/index.md must declare quoted okf_version: "${OKF_VERSION}" (got ${JSON.stringify(fm.okf_version ?? null)})`,
+        message: `wiki/index.md must declare quoted okf_version: "${OKF_VERSION}" (got ${JSON.stringify(okfVersion ?? null)})`,
         fix: `set okf_version: "${OKF_VERSION}" in wiki/index.md frontmatter`,
       });
     }
-    if (Object.hasOwn(fm, "type") && nonEmptyString(fm.type) === undefined) {
+    if (Object.hasOwn(fm, "type") && nonEmptyString(typeVal) === undefined) {
       failShape(sink, "type", "expected a non-empty string when present", "omit type or set a non-empty string");
     }
   } else if (params.kind === "nested-index") {
-    if (Object.hasOwn(fm, "okf_version") && fm.okf_version !== OKF_VERSION) {
+    if (Object.hasOwn(fm, "okf_version") && okfVersion !== OKF_VERSION) {
       failShape(sink, "okf_version", `expected quoted "${OKF_VERSION}"`, `set okf_version: "${OKF_VERSION}"`);
     }
-    if (Object.hasOwn(fm, "type") && nonEmptyString(fm.type) === undefined) {
+    if (Object.hasOwn(fm, "type") && nonEmptyString(typeVal) === undefined) {
       failShape(sink, "type", "expected a non-empty string when present", "omit type or set a non-empty string");
     }
   } else {
-    if (nonEmptyString(fm.type) === undefined) {
+    if (nonEmptyString(typeVal) === undefined) {
       failShape(
         sink,
         "type",
@@ -399,7 +430,7 @@ export function validateOkfFrontmatter(params: {
         "add a non-empty type: field to YAML frontmatter",
       );
     }
-    if (Object.hasOwn(fm, "okf_version") && fm.okf_version !== OKF_VERSION) {
+    if (Object.hasOwn(fm, "okf_version") && okfVersion !== OKF_VERSION) {
       failShape(sink, "okf_version", `expected quoted "${OKF_VERSION}"`, `set okf_version: "${OKF_VERSION}"`);
     }
   }

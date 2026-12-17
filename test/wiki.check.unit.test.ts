@@ -297,7 +297,17 @@ describe("wiki check git tool errors and snapshot listing", () => {
     expect(res.stderr).toContain("bad index");
   });
 
-  test("ignores malformed ls-tree and ls-files records and sorts governed inventory deterministically", async () => {
+  test("returns exit 2 when evaluateWikiCheck receives a non-finite Date clock", async () => {
+    const res = await runCheck(
+      { branch: "main", baseFiles: baseKnowledgeFiles(), headFiles: baseKnowledgeFiles() },
+      { now: () => new Date(Number.NaN) },
+    );
+    expect(res.code).toBe(2);
+    expect(res.result).toMatchObject({ gate: "G12", status: "fail", kind: "failed-command" });
+    expect(res.stderr).toContain("invalid clock");
+  });
+
+  test("ignores malformed ls-tree records and sorts commit governed inventory deterministically", async () => {
     const files: Record<string, FakeFile> = {
       "wiki/z-last.md": { content: "---\ntype: concept\n---\n\n# Z\n" },
       ...baseKnowledgeFiles({ concept_or_candidate: 100 }),
@@ -305,10 +315,9 @@ describe("wiki check git tool errors and snapshot listing", () => {
     };
     const gitlinkOid = "a".repeat(40);
     files["wiki/gitlink"] = { content: "", mode: "160000", sizeRaw: "-", oid: gitlinkOid };
-    files["wiki/weird-size.md"] = { content: "---\ntype: concept\n---\n\n# W\n", sizeRaw: "NaN" };
     files["src/code.ts"] = { content: "export const x = 1;\n" };
-
     const paddedOid = blobOid("---\ntype: concept\n---\n\n# P\n");
+
     const commitRes = await runCheck(
       {
         branch: "main",
@@ -338,6 +347,17 @@ describe("wiki check git tool errors and snapshot listing", () => {
         (f: { file: string; code: string }) => f.file === "wiki/gitlink" && f.code === "non-regular-file",
       ),
     ).toBe(true);
+  });
+
+  test("ignores malformed ls-files records and sorts staged governed inventory deterministically", async () => {
+    const files: Record<string, FakeFile> = {
+      "wiki/z-last.md": { content: "---\ntype: concept\n---\n\n# Z\n" },
+      ...baseKnowledgeFiles(),
+      "wiki/a-first.md": { content: "---\ntype: concept\n---\n\n# A\n" },
+    };
+    const gitlinkOid = "a".repeat(40);
+    files["wiki/gitlink"] = { content: "", mode: "160000", sizeRaw: "-", oid: gitlinkOid };
+    files["src/code.ts"] = { content: "export const x = 1;\n" };
 
     const stagedRes = await runCheck(
       {
@@ -345,8 +365,12 @@ describe("wiki check git tool errors and snapshot listing", () => {
         baseFiles: files,
         headFiles: files,
         catFileFailOids: new Set([gitlinkOid]),
-        catFileStdoutByOid: { [blobOid(files["wiki/weird-size.md"].content)]: "not-a-number\n" },
-        extraLsFilesRecords: ["no-tab", "100644 \twiki/no-oid.md"],
+        extraLsFilesRecords: [
+          "no-tab",
+          "100644  0\twiki/no-oid-with-stage.md",
+          ` ${gitlinkOid} 0\twiki/no-mode-with-stage.md`,
+          `100644 ${gitlinkOid}\twiki/no-stage.md`,
+        ],
       },
       { staged: true, baseRef: undefined },
     );
@@ -354,10 +378,90 @@ describe("wiki check git tool errors and snapshot listing", () => {
     expect(stagedRes.wiki.scannedFiles).not.toContain("src/code.ts");
     expect(stagedRes.wiki.scannedFiles).toEqual([...stagedRes.wiki.scannedFiles].sort());
   });
+
+  test.each([
+    { label: "non-numeric word", sizeRaw: "NaN" },
+    { label: "prefixed digits", sizeRaw: "x10" },
+    { label: "suffixed digits", sizeRaw: "10x" },
+  ])("fails closed with exit 2 when commit ls-tree returns $label size for a regular blob", async ({ sizeRaw }) => {
+    const files = baseKnowledgeFiles();
+    files["wiki/weird-size.md"] = { content: "---\ntype: concept\n---\n\n# W\n", sizeRaw };
+    const res = await runCheck({ branch: "main", baseFiles: files, headFiles: files }, { full: true });
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("cannot determine blob size for wiki/weird-size.md");
+  });
+
+  test("fails closed with exit 2 when commit ls-tree omits size column for a regular blob", async () => {
+    const files = baseKnowledgeFiles();
+    const oid = blobOid("---\ntype: concept\n---\n\n# M\n");
+    const res = await runCheck(
+      {
+        branch: "main",
+        baseFiles: files,
+        headFiles: files,
+        extraLsTreeRecords: [`100644 blob ${oid}\twiki/missing-size.md`],
+      },
+      { full: true },
+    );
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("cannot determine blob size for wiki/missing-size.md");
+  });
+
+  test("fails closed with exit 2 when staged cat-file returns non-numeric size for a regular blob", async () => {
+    const files = baseKnowledgeFiles();
+    files["wiki/weird-size.md"] = { content: "---\ntype: concept\n---\n\n# W\n" };
+    const res = await runCheck(
+      {
+        branch: "main",
+        baseFiles: files,
+        headFiles: files,
+        catFileStdoutByOid: { [blobOid(files["wiki/weird-size.md"].content)]: "not-a-number\n" },
+      },
+      { staged: true, baseRef: undefined },
+    );
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("cannot determine staged blob size for wiki/weird-size.md");
+  });
+
+  test("fails closed with exit 2 when staged cat-file fails for an executable blob", async () => {
+    const files = baseKnowledgeFiles();
+    const execOid = blobOid("#!/bin/sh\n");
+    files["wiki/script.sh"] = { content: "#!/bin/sh\n", mode: "100755", oid: execOid };
+    const res = await runCheck(
+      {
+        branch: "main",
+        baseFiles: files,
+        headFiles: files,
+        catFileFailOids: new Set([execOid]),
+      },
+      { staged: true, baseRef: undefined },
+    );
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("cannot determine staged blob size for wiki/script.sh");
+  });
+
+  test("fails closed with exit 2 when staged index contains an unmerged conflict stage", async () => {
+    const files = baseKnowledgeFiles();
+    const oid = blobOid("---\ntype: concept\n---\n\n# C\n");
+    const res = await runCheck(
+      {
+        branch: "main",
+        baseFiles: files,
+        headFiles: files,
+        extraLsFilesRecords: [`100644 ${oid} 2\twiki/conflict.md`],
+      },
+      { staged: true, baseRef: undefined },
+    );
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("unmerged Git index entry (stage 2) for wiki/conflict.md");
+  });
 });
 
 describe("wiki check disk UTF-8 verification, SHA-256 blobs, and symlinks", () => {
-  test("verifies valid UTF-8 and rejects invalid UTF-8 bytes directly from SHA-1 and SHA-256 disk blobs", async () => {
+  test.each([
+    { label: "SHA-1 disk blob", sha256: false },
+    { label: "SHA-256 disk blob", sha256: true },
+  ])("rejects invalid UTF-8 bytes directly from verified $label", async ({ sha256 }) => {
     const dir = makeTempDir();
     const policy = defaultPolicyText();
     const index = '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [Good](good.md)\n* [Bad](bad.md)\n';
@@ -373,7 +477,7 @@ describe("wiki check disk UTF-8 verification, SHA-256 blobs, and symlinks", () =
     writeFileSync(join(dir, "wiki/good.md"), good);
     writeFileSync(join(dir, "wiki/bad.md"), badBytes);
 
-    const badSha1 = createHash("sha1")
+    const badOid = createHash(sha256 ? "sha256" : "sha1")
       .update(`blob ${String(badBytes.byteLength)}\0`)
       .update(badBytes)
       .digest("hex");
@@ -382,44 +486,21 @@ describe("wiki check disk UTF-8 verification, SHA-256 blobs, and symlinks", () =
       "wiki/index.md": { content: index },
       "wiki/log.md": { content: log },
       "wiki/good.md": { content: good },
-      "wiki/bad.md": { content: "", oid: badSha1, sizeRaw: String(badBytes.byteLength) },
+      "wiki/bad.md": { content: "", oid: badOid, sizeRaw: String(badBytes.byteLength) },
     };
-    const res1 = await runCheck({ branch: "main", baseFiles: files, headFiles: files }, { root: dir });
-    expect(res1.code).toBe(1);
-    expect(res1.wiki.failures).toContainEqual(
+    const res = await runCheck({ branch: "main", sha256, baseFiles: files, headFiles: files }, { root: dir });
+    expect(res.code).toBe(1);
+    expect(res.wiki.failures).toContainEqual(
       expect.objectContaining({
         file: "wiki/bad.md",
         code: "invalid-utf8",
         message: "file contains invalid UTF-8 byte sequence",
       }),
     );
-    expect(res1.wiki.fallbackReason).toContain("unreadable or non-UTF-8");
-
-    const badSha256 = createHash("sha256")
-      .update(`blob ${String(badBytes.byteLength)}\0`)
-      .update(badBytes)
-      .digest("hex");
-    const sha256Files: Record<string, FakeFile> = {
-      ".superman/vault/vault.json": { content: policy },
-      "wiki/index.md": { content: index },
-      "wiki/log.md": { content: log },
-      "wiki/good.md": { content: good },
-      "wiki/bad.md": { content: "", oid: badSha256, sizeRaw: String(badBytes.byteLength) },
-    };
-    const res256 = await runCheck(
-      { branch: "main", sha256: true, baseFiles: sha256Files, headFiles: sha256Files },
-      { root: dir, full: true },
-    );
-    expect(res256.wiki.failures).toContainEqual(
-      expect.objectContaining({
-        file: "wiki/bad.md",
-        code: "invalid-utf8",
-        message: "file contains invalid UTF-8 byte sequence",
-      }),
-    );
+    expect(res.wiki.fallbackReason).toContain("unreadable or non-UTF-8");
   });
 
-  test("falls back to git snapshot when disk file is a symlink or mismatches OID, and flags bad git blobs", async () => {
+  test("falls back to git snapshot when disk file mismatches OID or is an on-disk symlink in staged mode", async () => {
     const dir = makeTempDir();
     mkdirSync(join(dir, "wiki"), { recursive: true });
     const badDiskBytes = Uint8Array.from([0xff, 0xfe, 0x80]);
@@ -431,21 +512,31 @@ describe("wiki check disk UTF-8 verification, SHA-256 blobs, and symlinks", () =
     writeFileSync(join(dir, "wiki/sym-backing.bin"), badDiskBytes);
     symlinkSync("sym-backing.bin", join(dir, "wiki/sym-staged.md"));
     const files = baseKnowledgeFiles();
-    files["wiki/replacement.md"] = { content: "---\ntype: concept\n---\n\nbad \uFFFD char\n" };
-    files["wiki/unreadable.md"] = { content: "---\ntype: concept\n---\n\n# U\n", unreadable: true };
     files["wiki/good.md"] = { content: "---\ntype: concept\n---\n\n# Good\n" };
     files["wiki/sym-staged.md"] = { content: "---\ntype: concept\n---\n\n# Sym\n", oid: badDiskOid };
     files["wiki/index.md"] = {
       content:
-        '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [Target](target.md)\n* [Consumer](consumer.md)\n* [Good](good.md)\n* [Sym](sym-staged.md)\n* [R](replacement.md)\n* [U](unreadable.md)\n',
+        '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [Target](target.md)\n* [Consumer](consumer.md)\n* [Good](good.md)\n* [Sym](sym-staged.md)\n',
     };
     const res = await runCheck(
       { branch: "main", baseFiles: files, headFiles: files },
       { root: dir, staged: true, baseRef: undefined },
     );
-    expect(res.code).toBe(1);
+    expect(res.code, res.stderr).toBe(0);
     expect(res.wiki.failures.some((f: { file: string }) => f.file === "wiki/good.md")).toBe(false);
     expect(res.wiki.failures.some((f: { file: string }) => f.file === "wiki/sym-staged.md")).toBe(false);
+  });
+
+  test("rejects UTF-8 replacement characters and unreadable blobs from git snapshots", async () => {
+    const files = baseKnowledgeFiles();
+    files["wiki/replacement.md"] = { content: "---\ntype: concept\n---\n\nbad \uFFFD char\n" };
+    files["wiki/unreadable.md"] = { content: "---\ntype: concept\n---\n\n# U\n", unreadable: true };
+    files["wiki/index.md"] = {
+      content:
+        '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [Target](target.md)\n* [Consumer](consumer.md)\n* [R](replacement.md)\n* [U](unreadable.md)\n',
+    };
+    const res = await runCheck({ branch: "main", baseFiles: files, headFiles: files }, { full: true });
+    expect(res.code).toBe(1);
     expect(res.wiki.failures).toContainEqual(
       expect.objectContaining({
         file: "wiki/replacement.md",
@@ -462,7 +553,7 @@ describe("wiki check disk UTF-8 verification, SHA-256 blobs, and symlinks", () =
     );
   });
 
-  test("detects on-disk symlink segments and unreadable directory segments in commit mode but skips in staged mode", async () => {
+  test("detects on-disk symlink and unreadable directory segments in commit mode", async () => {
     const dir = makeTempDir();
     mkdirSync(join(dir, "wiki/locked"), { recursive: true });
     writeFileSync(join(dir, "wiki/real.md"), "---\ntype: concept\n---\n\n# Real\n");
@@ -497,45 +588,78 @@ describe("wiki check disk UTF-8 verification, SHA-256 blobs, and symlinks", () =
           message: expect.stringContaining("cannot inspect path safety"),
         }),
       );
-
-      const stagedRes = await runCheck(
-        { branch: "main", baseFiles: files, headFiles: files },
-        { root: dir, staged: true, baseRef: undefined },
-      );
-      expect(stagedRes.wiki.failures.filter((f: { code: string }) => f.code === "symlink")).toEqual([]);
     } finally {
       chmodSync(join(dir, "wiki/locked"), 0o755);
     }
   });
+
+  test("skips on-disk symlink segment walk during staged index checks", async () => {
+    const dir = makeTempDir();
+    mkdirSync(join(dir, "wiki"), { recursive: true });
+    writeFileSync(join(dir, "wiki/real.md"), "---\ntype: concept\n---\n\n# Real\n");
+    symlinkSync("real.md", join(dir, "wiki/disk-link.md"));
+    const files = baseKnowledgeFiles();
+    files["wiki/disk-link.md"] = { content: "---\ntype: concept\n---\n\n# Link\n" };
+    files["wiki/index.md"] = {
+      content:
+        '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [Target](target.md)\n* [Consumer](consumer.md)\n* [L](disk-link.md)\n',
+    };
+    const stagedRes = await runCheck(
+      { branch: "main", baseFiles: files, headFiles: files },
+      { root: dir, staged: true, baseRef: undefined },
+    );
+    expect(stagedRes.wiki.failures.filter((f: { code: string }) => f.code === "symlink")).toEqual([]);
+  });
 });
 
 describe("wiki check inventory, policy, budget, link, and log rules", () => {
-  test("rejects unsafe path syntax, non-NFC aliases, duplicate folded paths, symlinks, and non-md candidates", async () => {
+  test.each([
+    {
+      label: "unsafe parent path",
+      path: "wiki/../escape.md",
+      file: { content: "---\ntype: concept\n---\n" },
+      code: "path-escape",
+    },
+    {
+      label: "non-NFC path alias",
+      path: "wiki/caf\u0065\u0301.md",
+      file: { content: "---\ntype: concept\n---\n" },
+      code: "path-collision",
+    },
+    {
+      label: "case-colliding path",
+      path: "wiki/TARGET.md",
+      file: { content: "---\ntype: concept\n---\n" },
+      code: "path-collision",
+    },
+    {
+      label: "committed symlink",
+      path: "wiki/link.md",
+      file: { content: "target.md", mode: "120000" },
+      code: "symlink",
+    },
+    {
+      label: "non-markdown candidate file",
+      path: ".superman/vault/candidates/not-md.txt",
+      file: { content: "bad" },
+      code: "malformed-reserved-file",
+    },
+  ])("rejects invalid governed inventory entry $label", async ({ path, file, code }) => {
     const files = baseKnowledgeFiles();
-    files["wiki/../escape.md"] = { content: "---\ntype: concept\n---\n\n# E\n" };
-    files["wiki/caf\u0065\u0301.md"] = { content: "---\ntype: concept\n---\n\n# C\n" };
-    files["wiki/TARGET.md"] = { content: "---\ntype: concept\n---\n\n# Dup\n" };
-    files["wiki/link.md"] = { content: "target.md", mode: "120000" };
+    files[path] = file;
+    const res = await runCheck({ branch: "main", baseFiles: files, headFiles: files }, { full: true });
+    expect(res.code).toBe(1);
+    expect(res.wiki.failures).toContainEqual(expect.objectContaining({ code }));
+  });
+
+  test("accepts .gitkeep and valid pending candidate Markdown inside candidates root", async () => {
+    const files = baseKnowledgeFiles();
     files[".superman/vault/candidates/.gitkeep"] = { content: "" };
     files[".superman/vault/candidates/valid.md"] = {
       content: "---\ntype: candidate\nstatus: pending\nsources:\n  - raw/a.md\nticket: t-1\n---\n\n# V\n",
     };
-    files[".superman/vault/candidates/not-md.txt"] = { content: "bad" };
-
     const res = await runCheck({ branch: "main", baseFiles: files, headFiles: files }, { full: true });
-    expect(res.code).toBe(1);
-    const byFile = new Map(res.wiki.failures.map((f: { file: string; code: string }) => [`${f.file}:${f.code}`, f]));
-    expect(byFile.has("wiki/../escape.md:path-escape")).toBe(true);
-    expect(byFile.has("wiki/caf\u0065\u0301.md:path-collision")).toBe(true);
-    expect(byFile.has("wiki/target.md:path-collision") || byFile.has("wiki/TARGET.md:path-collision")).toBe(true);
-    expect(byFile.has("wiki/link.md:symlink")).toBe(true);
-    expect(byFile.has(".superman/vault/candidates/not-md.txt:malformed-reserved-file")).toBe(true);
-    expect(res.wiki.failures.some((f: { file: string }) => f.file === ".superman/vault/candidates/.gitkeep")).toBe(
-      false,
-    );
-    expect(res.wiki.failures.some((f: { file: string }) => f.file === ".superman/vault/candidates/valid.md")).toBe(
-      false,
-    );
+    expect(res.code, res.stderr).toBe(0);
   });
 
   test.each([
@@ -582,7 +706,7 @@ describe("wiki check inventory, policy, budget, link, and log rules", () => {
     ).toBe(true);
   });
 
-  test("enforces exact byte budget boundaries across raw, log, index, subdirectory index, and candidate pages", async () => {
+  test("passes files at exact byte budget limits across all governed categories", async () => {
     const files = baseKnowledgeFiles({
       raw_source: 10,
       raw_total: 15,
@@ -606,58 +730,102 @@ describe("wiki check inventory, policy, budget, link, and log rules", () => {
       content: "---\ntype: concept\n---\n\n[a](target.md#alpha-heading)\n".padEnd(60, " "),
     };
     files[".superman/vault/candidates/c.md"] = {
-      content: "---\ntype: candidate\nstatus: candidate\n---\n\n# C\n".padEnd(60, " "),
+      content: "---\ntype: candidate\nstatus: pending\nsources: [a]\nticket: t\n---\n".slice(0, 60),
     };
     files["wiki/notes.txt"] = { content: "x".repeat(200) };
     files[".superman/vault/other.md"] = { content: "x".repeat(200) };
 
     const exactRes = await runCheck({ branch: "main", baseFiles: files, headFiles: files }, { full: true });
     expect(exactRes.wiki.failures.filter((f: { code: string }) => f.code === "budget-overflow")).toEqual([]);
-
-    files[".superman/vault/raw/a.bin"] = { content: "12345678901" };
-    files["wiki/log.md"] = { content: `${files["wiki/log.md"].content}x` };
-    files["wiki/index.md"] = { content: `${files["wiki/index.md"].content}x` };
-    files["wiki/sub/index.md"] = { content: `${files["wiki/sub/index.md"].content}x` };
-    files["wiki/target.md"] = { content: `${files["wiki/target.md"].content}x` };
-    files[".superman/vault/candidates/c.md"] = { content: `${files[".superman/vault/candidates/c.md"].content}x` };
-
-    const overRes = await runCheck({ branch: "main", baseFiles: files, headFiles: files }, { full: true });
-    const overFiles = new Set(
-      overRes.wiki.failures
-        .filter((f: { code: string }) => f.code === "budget-overflow")
-        .map((f: { file: string }) => f.file),
-    );
-    expect(overFiles.has(".superman/vault/raw/a.bin")).toBe(true);
-    expect(overFiles.has(".superman/vault/raw")).toBe(true);
-    expect(overFiles.has("wiki/log.md")).toBe(true);
-    expect(overFiles.has("wiki/index.md")).toBe(true);
-    expect(overFiles.has("wiki/sub/index.md")).toBe(true);
-    expect(overFiles.has("wiki/target.md")).toBe(true);
-    expect(overFiles.has(".superman/vault/candidates/c.md")).toBe(true);
-    expect(overFiles.has("wiki/notes.txt")).toBe(false);
-    expect(overFiles.has(".superman/vault/other.md")).toBe(false);
   });
 
-  test("reports invalid links, broken markdown and wikilinks, non-markdown fragments, and missing reserved files", async () => {
+  test.each([
+    {
+      label: "single raw source byte budget",
+      patch: (f: Record<string, FakeFile>) => {
+        f[".superman/vault/raw/a.bin"] = { content: "12345678901" };
+      },
+      expectedFile: ".superman/vault/raw/a.bin",
+    },
+    {
+      label: "total raw byte budget",
+      patch: (f: Record<string, FakeFile>) => {
+        f[".superman/vault/raw/a.bin"] = { content: "12345678" };
+        f[".superman/vault/raw/b.bin"] = { content: "12345678" };
+      },
+      expectedFile: ".superman/vault/raw",
+    },
+    {
+      label: "active log byte budget",
+      patch: (f: Record<string, FakeFile>) => {
+        f["wiki/log.md"] = { content: "# Log\n\n## 2026-12-15\n\n- PR #10: init\n".padEnd(51, " ") };
+      },
+      expectedFile: "wiki/log.md",
+    },
+    {
+      label: "root index byte budget",
+      patch: (f: Record<string, FakeFile>) => {
+        f["wiki/index.md"] = {
+          content: '---\nokf_version: "0.2"\n---\n\n* [L](log.md)\n* [T](target.md)\n* [C](consumer.md)\n'.padEnd(
+            121,
+            " ",
+          ),
+        };
+      },
+      expectedFile: "wiki/index.md",
+    },
+    {
+      label: "nested index byte budget",
+      patch: (f: Record<string, FakeFile>) => {
+        f["wiki/sub/index.md"] = { content: '---\nokf_version: "0.2"\n---\n\n# Sub\n'.padEnd(121, " ") };
+      },
+      expectedFile: "wiki/sub/index.md",
+    },
+    {
+      label: "concept page byte budget",
+      patch: (f: Record<string, FakeFile>) => {
+        f["wiki/target.md"] = { content: "---\ntype: concept\n---\n\n# T\n".padEnd(61, " ") };
+      },
+      expectedFile: "wiki/target.md",
+    },
+    {
+      label: "candidate page byte budget",
+      patch: (f: Record<string, FakeFile>) => {
+        f[".superman/vault/candidates/c.md"] = {
+          content: "---\ntype: candidate\nstatus: pending\n---\n".padEnd(61, " "),
+        };
+      },
+      expectedFile: ".superman/vault/candidates/c.md",
+    },
+  ])("reports budget-overflow when exceeding $label by one byte", async ({ patch, expectedFile }) => {
+    const files = baseKnowledgeFiles({
+      raw_source: 10,
+      raw_total: 15,
+      active_log: 50,
+      index: 120,
+      concept_or_candidate: 60,
+    });
+    files["wiki/notes.txt"] = { content: "x".repeat(200) };
+    files[".superman/vault/other.md"] = { content: "x".repeat(200) };
+    patch(files);
+    const res = await runCheck({ branch: "main", baseFiles: files, headFiles: files }, { full: true });
+    expect(res.wiki.failures).toContainEqual(expect.objectContaining({ file: expectedFile, code: "budget-overflow" }));
+    expect(
+      res.wiki.failures.some(
+        (f: { file: string; code: string }) => f.file === "wiki/notes.txt" && f.code === "budget-overflow",
+      ),
+    ).toBe(false);
+    expect(
+      res.wiki.failures.some(
+        (f: { file: string; code: string }) => f.file === ".superman/vault/other.md" && f.code === "budget-overflow",
+      ),
+    ).toBe(false);
+  });
+
+  test("reports missing reserved root index and active log and forces full mode", async () => {
     const files = baseKnowledgeFiles();
-    files[".superman/vault/raw/doc.txt"] = { content: "raw" };
     delete files["wiki/index.md"];
     delete files["wiki/log.md"];
-    files["wiki/target.md"] = {
-      content: [
-        "---",
-        "type: concept",
-        "---",
-        "",
-        "[ext](https://example.invalid/x)",
-        "[esc](../../outside.md)",
-        "[missing](nope.md)",
-        "[[missing-wiki]]",
-        "[raw-frag](../.superman/vault/raw/doc.txt#sec)",
-        "[bad-frag](consumer.md#no-such-heading)",
-      ].join("\n"),
-    };
-
     const res = await runCheck({ branch: "main", baseFiles: baseKnowledgeFiles(), headFiles: files });
     expect(res.code).toBe(1);
     expect(res.wiki.actualMode).toBe("full");
@@ -668,47 +836,68 @@ describe("wiki check inventory, policy, budget, link, and log rules", () => {
     expect(res.wiki.failures).toContainEqual(
       expect.objectContaining({ file: "wiki/log.md", code: "missing-reserved-file" }),
     );
-    expect(res.wiki.failures).toContainEqual(expect.objectContaining({ file: "wiki/target.md", code: "path-escape" }));
-    expect(res.wiki.failures).toContainEqual(
-      expect.objectContaining({
-        file: "wiki/target.md",
-        line: 7,
-        code: "broken-link",
-        fix: expect.stringContaining("inside wiki/ or .superman/vault/raw/"),
-      }),
-    );
-    expect(res.wiki.failures).toContainEqual(
-      expect.objectContaining({
-        file: "wiki/target.md",
-        line: 8,
-        code: "broken-link",
-        fix: expect.stringContaining("no basename search"),
-      }),
-    );
     expect(res.stderr).toContain("G12: wiki/index.md [missing-reserved-file]:");
-    expect(res.stderr).toContain("G12: wiki/target.md:7 [broken-link]:");
     expect(res.wiki.cached).toBe(false);
     expect(res.baseSha).toBe(BASE_SHA);
     expect(res.headSha).toBe(HEAD_SHA);
     expect(res.evaluatedSha).toBe(HEAD_SHA);
     expect(res.branch).toBe("main");
-    expect(res.wiki.failures).toContainEqual(
-      expect.objectContaining({
-        file: "wiki/target.md",
-        code: "broken-fragment",
-        message: expect.stringContaining("non-Markdown file"),
-      }),
-    );
-    expect(res.wiki.failures).toContainEqual(
-      expect.objectContaining({
-        file: "wiki/target.md",
-        code: "broken-fragment",
-        message: expect.stringContaining("missing heading fragment"),
-      }),
-    );
   });
 
-  test("rejects malformed frontmatter in index, concept, and active log and forces full mode", async () => {
+  test.each([
+    {
+      label: "escaping relative markdown link",
+      body: "[esc](../../outside.md)",
+      code: "path-escape",
+      needle: "escapes governed knowledge roots",
+    },
+    {
+      label: "missing markdown target",
+      body: "[missing](missing.md)",
+      code: "broken-link",
+      needle: "missing",
+      fixNeedle: "inside wiki/ or .superman/vault/raw/",
+    },
+    {
+      label: "missing wikilink target",
+      body: "[[missing-wiki]]",
+      code: "broken-link",
+      needle: "missing",
+      fixNeedle: "no basename search",
+    },
+    {
+      label: "fragment on non-Markdown raw target",
+      body: "[raw-frag](../.superman/vault/raw/doc.txt#sec)",
+      code: "broken-fragment",
+      needle: "non-Markdown file",
+    },
+    {
+      label: "missing heading fragment on concept",
+      body: "[bad-frag](consumer.md#no-such-heading)",
+      code: "broken-fragment",
+      needle: "missing heading fragment",
+    },
+  ])("reports exact link diagnostic for $label", async ({ body, code, needle, fixNeedle }) => {
+    const files = baseKnowledgeFiles();
+    files[".superman/vault/raw/doc.txt"] = { content: "raw" };
+    files["wiki/target.md"] = {
+      content: `---\ntype: concept\n---\n\n# Target\n\n## Alpha Heading\n\n[ext](https://example.invalid/x)\n${body}\n`,
+    };
+    const res = await runCheck({ branch: "main", baseFiles: baseKnowledgeFiles(), headFiles: files }, { full: true });
+    expect(res.code).toBe(1);
+    expect(res.wiki.failures).toContainEqual(
+      expect.objectContaining({
+        file: "wiki/target.md",
+        line: 10,
+        code,
+        message: expect.stringContaining(needle),
+        ...(fixNeedle ? { fix: expect.stringContaining(fixNeedle) } : {}),
+      }),
+    );
+    expect(res.stderr).toContain(`G12: wiki/target.md:10 [${code}]:`);
+  });
+
+  test("forces full mode and reports yaml-parse-error on malformed root index frontmatter", async () => {
     const idxFiles = baseKnowledgeFiles();
     idxFiles["wiki/index.md"] = { content: "---\nokf_version: [unterminated\n---\n" };
     const idxRes = await runCheck({ branch: "main", baseFiles: baseKnowledgeFiles(), headFiles: idxFiles });
@@ -718,37 +907,36 @@ describe("wiki check inventory, policy, budget, link, and log rules", () => {
     expect(idxRes.wiki.failures).toContainEqual(
       expect.objectContaining({ file: "wiki/index.md", code: "yaml-parse-error" }),
     );
+  });
 
-    const conceptFiles = baseKnowledgeFiles();
-    conceptFiles["wiki/target.md"] = { content: "---\ntype: concept\nno closing marker" };
-    conceptFiles["wiki/log.md"] = { content: "---\nunterminated frontmatter\n## 2026-12-15\n\n- PR #10: init\n" };
-    conceptFiles["wiki/bare.md"] = { content: "# Missing Frontmatter\n" };
-    conceptFiles["wiki/index.md"] = {
+  test("forces full mode and reports yaml-parse-error on malformed concept frontmatter", async () => {
+    const files = baseKnowledgeFiles();
+    files["wiki/target.md"] = { content: "---\ntype: concept\nno closing marker" };
+    const res = await runCheck({ branch: "main", baseFiles: baseKnowledgeFiles(), headFiles: files });
+    expect(res.code).toBe(1);
+    expect(res.wiki.actualMode).toBe("full");
+    expect(res.wiki.fallbackReason).toContain("malformed YAML frontmatter in wiki/target.md");
+    expect(res.wiki.failures).toContainEqual(
+      expect.objectContaining({ file: "wiki/target.md", code: "yaml-parse-error" }),
+    );
+  });
+
+  test("rejects missing frontmatter and flags unindexed page without requiring index self-listing", async () => {
+    const files = baseKnowledgeFiles();
+    files["wiki/bare.md"] = { content: "# Missing Frontmatter\n" };
+    files["wiki/index.md"] = {
       content:
         '---\nokf_version: "0.2"\n---\n\n* [Ext](https://example.invalid)\n* [Dead](dead.md)\n* [Log](log.md)\n* [Target](target.md)\n* [Consumer](consumer.md)\n',
     };
-    const conceptRes = await runCheck({ branch: "main", baseFiles: baseKnowledgeFiles(), headFiles: conceptFiles });
-    expect(conceptRes.code).toBe(1);
-    expect(conceptRes.wiki.actualMode).toBe("full");
-    expect(conceptRes.wiki.fallbackReason).toContain("malformed YAML frontmatter in wiki/target.md");
-    expect(conceptRes.wiki.failures).toContainEqual(
-      expect.objectContaining({ file: "wiki/target.md", code: "yaml-parse-error" }),
-    );
-    expect(conceptRes.wiki.failures).toContainEqual(
-      expect.objectContaining({
-        file: "wiki/log.md",
-        code: "malformed-reserved-file",
-        fix: expect.stringContaining("start with a Markdown heading"),
-      }),
-    );
-    expect(conceptRes.wiki.failures).toContainEqual(
+    const res = await runCheck({ branch: "main", baseFiles: baseKnowledgeFiles(), headFiles: files }, { full: true });
+    expect(res.wiki.failures).toContainEqual(
       expect.objectContaining({
         file: "wiki/bare.md",
         code: "missing-frontmatter",
         message: expect.stringContaining("missing required YAML frontmatter"),
       }),
     );
-    expect(conceptRes.wiki.failures).toContainEqual(
+    expect(res.wiki.failures).toContainEqual(
       expect.objectContaining({
         file: "wiki/index.md",
         code: "incomplete-index",
@@ -757,24 +945,35 @@ describe("wiki check inventory, policy, budget, link, and log rules", () => {
       }),
     );
     expect(
-      conceptRes.wiki.failures.some(
+      res.wiki.failures.some(
         (f: { code: string; message: string }) =>
           f.code === "incomplete-index" && f.message.includes('"wiki/index.md"'),
       ),
     ).toBe(false);
+  });
 
-    const logValidFm = baseKnowledgeFiles();
-    logValidFm["wiki/log.md"] = { content: "---\ntype: log\n---\n\n## 2026-12-15\n\n- PR #10: init\n" };
-    const logValidFmRes = await runCheck(
-      { branch: "main", baseFiles: baseKnowledgeFiles(), headFiles: logValidFm },
-      { full: true },
-    );
-    expect(logValidFmRes.wiki.failures).toContainEqual(
-      expect.objectContaining({ file: "wiki/log.md", code: "malformed-reserved-file" }),
+  test.each([
+    {
+      label: "unterminated frontmatter on active log",
+      content: "---\nunterminated\n## 2026-12-15\n\n- PR #10: init\n",
+    },
+    {
+      label: "valid YAML frontmatter on active log",
+      content: "---\ntype: log\n---\n\n## 2026-12-15\n\n- PR #10: init\n",
+    },
+  ])("rejects $label as malformed-reserved-file", async ({ content }) => {
+    const files = baseKnowledgeFiles();
+    files["wiki/log.md"] = { content };
+    const res = await runCheck({ branch: "main", baseFiles: baseKnowledgeFiles(), headFiles: files }, { full: true });
+    expect(res.wiki.failures).toContainEqual(
+      expect.objectContaining({
+        file: "wiki/log.md",
+        code: "malformed-reserved-file",
+      }),
     );
   });
 
-  test("sorts failures deterministically and bounds reported failures at 50", async () => {
+  test("reports exact 50 failures without truncation notice", async () => {
     const files = baseKnowledgeFiles();
     const lines = Array.from({ length: 50 }, (_, i) => `[m${String(i).padStart(2, "0")}](missing-${i}.md)`);
     files["wiki/target.md"] = {
@@ -785,7 +984,11 @@ describe("wiki check inventory, policy, budget, link, and log rules", () => {
     expect(exact50.wiki.failures).toHaveLength(50);
     expect(exact50.wiki.truncatedFailures).toBe(false);
     expect(exact50.stderr).not.toContain("truncated");
+  });
 
+  test("sorts failures deterministically and truncates reported output above 50 failures", async () => {
+    const files = baseKnowledgeFiles();
+    const lines = Array.from({ length: 50 }, (_, i) => `[m${String(i).padStart(2, "0")}](missing-${i}.md)`);
     files["wiki/target.md"] = {
       content: `---\ntype: concept\n---\n\n# Target\n\n## Alpha Heading\n\n[b](missing-b.md) [a](missing-a.md)\n${lines.join("\n")}\n`,
     };
@@ -800,98 +1003,99 @@ describe("wiki check inventory, policy, budget, link, and log rules", () => {
 });
 
 describe("wiki check closure reasons, fallbacks, warnings, and PR identity", () => {
-  test("classifies deleted, renamed, heading-removed, and changed-target closure dependents in affected mode", async () => {
-    const base = baseKnowledgeFiles();
-    base["wiki/deleted.md"] = { content: "---\ntype: concept\n---\n\n# Deleted\n" };
-    base["wiki/aaa-old.md"] = { content: "---\ntype: concept\n---\n\n# Old\n" };
-    base["wiki/preserved.md"] = { content: "---\ntype: concept\n---\n\n# Preserved\n\n## Keep\n" };
-    base["wiki/consumer.md"] = {
-      content: [
-        "---",
-        "type: concept",
-        "---",
-        "",
-        "# Consumer",
-        "",
-        "[del](deleted.md)",
-        "[ren](aaa-old.md)",
-        "[gone-h](target.md#alpha-heading)",
-        "[kept-h](preserved.md#keep)",
-        "[ext](https://example.invalid)",
-      ].join("\n"),
-    };
-    base["wiki/index.md"] = {
-      content:
-        '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [T](target.md)\n* [C](consumer.md)\n* [D](deleted.md)\n* [O](aaa-old.md)\n* [P](preserved.md)\n',
-    };
-
-    const head = { ...base };
-    delete head["wiki/deleted.md"];
-    delete head["wiki/aaa-old.md"];
-    head["wiki/zzz-new.md"] = { content: "---\ntype: concept\n---\n\n# New\n" };
-    head["wiki/target.md"] = { content: "---\ntype: concept\n---\n\n# Target\n\n## Beta Heading\n" };
-    head["wiki/preserved.md"] = { content: "---\ntype: concept\n---\n\n# Preserved\n\n## Keep\n\nUpdated.\n" };
-    head["wiki/index.md"] = {
-      content:
-        '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [T](target.md)\n* [C](consumer.md)\n* [N](zzz-new.md)\n* [P](preserved.md)\n',
-    };
-    head["wiki/log.md"] = {
-      content: "# Log\n\n## 2026-12-16\n\n- PR #42: update targets\n\n## 2026-12-15\n\n- PR #10: initial pages\n",
-    };
-
-    const res = await runCheck(
-      {
-        branch: "ticket/closure",
-        prNumber: 42,
-        baseFiles: base,
-        headFiles: head,
-        diffRecords: [
-          "D",
-          "wiki/deleted.md",
-          "R100",
-          "wiki/aaa-old.md",
-          "wiki/zzz-new.md",
-          "M",
-          "wiki/target.md",
-          "M",
-          "wiki/preserved.md",
-          "M",
-          "wiki/index.md",
-          "M",
-          "wiki/log.md",
-        ],
+  test.each([
+    {
+      label: "deleted target page",
+      setup: (base: Record<string, FakeFile>, head: Record<string, FakeFile>) => {
+        base["wiki/deleted.md"] = { content: "---\ntype: concept\n---\n\n# Deleted\n" };
+        base["wiki/consumer.md"] = {
+          content: "---\ntype: concept\n---\n\n[del](deleted.md)\n[ext](https://example.invalid)\n",
+        };
+        base["wiki/index.md"] = {
+          content:
+            '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [T](target.md)\n* [C](consumer.md)\n* [D](deleted.md)\n',
+        };
+        Object.assign(head, base);
+        delete head["wiki/deleted.md"];
+        head["wiki/index.md"] = {
+          content: '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [T](target.md)\n* [C](consumer.md)\n',
+        };
       },
-      { claimedPr: 42 },
-    );
-
-    expect(res.code).toBe(1);
-    expect(res.wiki.actualMode).toBe("affected");
-    expect(res.wiki.changedKnowledgeFiles).toEqual([...res.wiki.changedKnowledgeFiles].sort());
-    expect(res.wiki.closureDependents).toEqual([
-      {
-        file: "wiki/consumer.md",
-        target: "wiki/aaa-old.md",
-        reason: "inbound link to renamed target wiki/aaa-old.md",
-      },
-      {
+      diffRecords: ["D", "wiki/deleted.md", "M", "wiki/index.md", "M", "wiki/log.md"],
+      expected: {
         file: "wiki/consumer.md",
         target: "wiki/deleted.md",
         reason: "inbound link to deleted target wiki/deleted.md",
       },
-      {
-        file: "wiki/consumer.md",
-        target: "wiki/preserved.md#keep",
-        reason: "inbound link to changed target wiki/preserved.md",
+    },
+    {
+      label: "renamed target page",
+      setup: (base: Record<string, FakeFile>, head: Record<string, FakeFile>) => {
+        base["wiki/aaa-old.md"] = { content: "---\ntype: concept\n---\n\n# Old\n" };
+        base["wiki/consumer.md"] = { content: "---\ntype: concept\n---\n\n[ren](aaa-old.md)\n" };
+        base["wiki/index.md"] = {
+          content:
+            '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [T](target.md)\n* [C](consumer.md)\n* [O](aaa-old.md)\n',
+        };
+        Object.assign(head, base);
+        delete head["wiki/aaa-old.md"];
+        head["wiki/zzz-new.md"] = { content: "---\ntype: concept\n---\n\n# New\n" };
+        head["wiki/index.md"] = {
+          content:
+            '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [T](target.md)\n* [C](consumer.md)\n* [N](zzz-new.md)\n',
+        };
       },
-      {
+      diffRecords: ["R100", "wiki/aaa-old.md", "wiki/zzz-new.md", "M", "wiki/index.md", "M", "wiki/log.md"],
+      expected: {
+        file: "wiki/consumer.md",
+        target: "wiki/aaa-old.md",
+        reason: "inbound link to renamed target wiki/aaa-old.md",
+      },
+    },
+    {
+      label: "removed or renamed target heading",
+      setup: (base: Record<string, FakeFile>, head: Record<string, FakeFile>) => {
+        Object.assign(head, base);
+        head["wiki/target.md"] = { content: "---\ntype: concept\n---\n\n# Target\n\n## Beta Heading\n" };
+      },
+      diffRecords: ["M", "wiki/target.md", "M", "wiki/log.md"],
+      expected: {
         file: "wiki/consumer.md",
         target: "wiki/target.md#alpha-heading",
         reason: "inbound fragment link to removed or renamed heading #alpha-heading in wiki/target.md",
       },
-    ]);
+    },
+    {
+      label: "modified target keeping heading",
+      setup: (base: Record<string, FakeFile>, head: Record<string, FakeFile>) => {
+        Object.assign(head, base);
+        head["wiki/target.md"] = { content: "---\ntype: concept\n---\n\n# Target\n\n## Alpha Heading\n\nUpdated.\n" };
+      },
+      diffRecords: ["M", "wiki/target.md", "M", "wiki/log.md"],
+      expected: {
+        file: "wiki/consumer.md",
+        target: "wiki/target.md#alpha-heading",
+        reason: "inbound link to changed target wiki/target.md",
+      },
+    },
+  ])("classifies closure dependent for $label in affected mode", async ({ setup, diffRecords, expected }) => {
+    const base = baseKnowledgeFiles();
+    const head: Record<string, FakeFile> = {};
+    setup(base, head);
+    head["wiki/log.md"] = {
+      content: "# Log\n\n## 2026-12-16\n\n- PR #42: update target\n\n## 2026-12-15\n\n- PR #10: initial pages\n",
+    };
+    const res = await runCheck(
+      { branch: "ticket/closure", prNumber: 42, baseFiles: base, headFiles: head, diffRecords },
+      { claimedPr: 42 },
+    );
+    expect(res.wiki.actualMode).toBe("affected");
+    expect(res.wiki.changedKnowledgeFiles).toEqual([...res.wiki.changedKnowledgeFiles].sort());
+    expect(res.wiki.validatedPages).toContain("wiki/consumer.md");
+    expect(res.wiki.closureDependents).toEqual([expected]);
   });
 
-  test("forces full mode on unborn staged repo, shallow-clone change model, and nightly stage", async () => {
+  test("forces full mode on unborn staged repository without querying UNBORN base", async () => {
     const files = baseKnowledgeFiles();
     const unbornShowCalls: string[] = [];
     const unbornRes = await runCheck(
@@ -912,13 +1116,53 @@ describe("wiki check closure reasons, fallbacks, warnings, and PR identity", () 
     expect(unbornRes.branch).toBeUndefined();
     expect(unbornRes.wiki.actualMode).toBe("full");
     expect(unbornRes.wiki.fallbackReason).toContain("unborn HEAD");
+  });
 
-    const shallowModelRes = await runCheck(
+  test.each([
+    {
+      label: "affected-disabled trigger",
+      triggers: [
+        { group: "unclaimed", file: "wiki/log.md", reason: "unclaimed wiki/log.md" },
+        { group: "affected-disabled", reason: "--affected not requested; running full mode" },
+      ],
+      expectedReason: "--affected not requested; running full mode",
+    },
+    {
+      label: "shallow-clone after wiki unclaimed",
+      triggers: [
+        { group: "unclaimed", file: "wiki/log.md", reason: "unclaimed wiki/log.md" },
+        { group: "shallow-clone", reason: "shallow history from model" },
+      ],
+      expectedReason: "shallow history from model",
+    },
+    {
+      label: "policy force-full trigger",
+      triggers: [{ group: "policy", file: "superman.config.json", reason: "policy changed" }],
+      expectedReason: "policy changed",
+    },
+    {
+      label: "safety-ledger force-full trigger",
+      triggers: [{ group: "safety-ledger", reason: "ledger quarantined" }],
+      expectedReason: "ledger quarantined",
+    },
+    {
+      label: "non-wiki unclaimed trigger",
+      triggers: [{ group: "unclaimed", file: "misc/data.bin", reason: "unclaimed misc/data.bin" }],
+      expectedReason: "unclaimed misc/data.bin",
+    },
+    {
+      label: "unclaimed trigger without file path",
+      triggers: [{ group: "unclaimed", reason: "unclaimed without path" }],
+      expectedReason: "unclaimed without path",
+    },
+  ])("forces full mode when change model records $label", async ({ triggers, expectedReason }) => {
+    const files = baseKnowledgeFiles();
+    const res = await runCheck(
       { branch: "main", baseFiles: files, headFiles: files },
       {
         affectedModel: {
           mode: "full",
-          forceFull: { group: "shallow-clone", reason: "shallow history from model" },
+          forceFull: { group: triggers[0]?.group, reason: triggers[0]?.reason, triggers },
           baseSha: BASE_SHA,
           headSha: HEAD_SHA,
           evaluatedSha: HEAD_SHA,
@@ -930,14 +1174,105 @@ describe("wiki check closure reasons, fallbacks, warnings, and PR identity", () 
         } as unknown as WikiStageOptions["affectedModel"],
       },
     );
-    expect(shallowModelRes.wiki.actualMode).toBe("full");
-    expect(shallowModelRes.wiki.fallbackReason).toBe("shallow history from model");
+    expect(res.wiki.actualMode).toBe("full");
+    expect(res.wiki.fallbackReason).toBe(expectedReason);
+  });
 
+  test("stays in affected mode when change model forceFull contains only governed-root unclaimed triggers", async () => {
+    const files = baseKnowledgeFiles();
+    const res = await runCheck(
+      { branch: "main", baseFiles: files, headFiles: files, diffRecords: ["M", "wiki/log.md"] },
+      {
+        affectedModel: {
+          mode: "full",
+          forceFull: {
+            group: "unclaimed",
+            file: "wiki/log.md",
+            reason: "unclaimed wiki/log.md",
+            triggers: [{ group: "unclaimed", file: "wiki/log.md", reason: "unclaimed wiki/log.md" }],
+          },
+          baseSha: BASE_SHA,
+          headSha: HEAD_SHA,
+          evaluatedSha: HEAD_SHA,
+          snapshotHash: "sha256-test",
+          changedFiles: [],
+          affectedPackages: [],
+          affectedTargets: [],
+          providers: [],
+        } as unknown as WikiStageOptions["affectedModel"],
+      },
+    );
+    expect(res.wiki.actualMode).toBe("affected");
+    expect(res.wiki.fallbackReason).toBeNull();
+  });
+
+  test("forces full mode in nightly stage", async () => {
+    const files = baseKnowledgeFiles();
     const nightlyRes = await runCheck({ branch: "main", baseFiles: files, headFiles: files }, { stage: "nightly" });
     expect(nightlyRes.code).toBe(0);
     expect(nightlyRes.wiki.requestedMode).toBe("full");
     expect(nightlyRes.wiki.actualMode).toBe("full");
     expect(nightlyRes.wiki.fallbackReason).toContain("nightly stage");
+  });
+
+  test("forces full mode on base-branch push event in standalone wiki check", async () => {
+    const files = baseKnowledgeFiles();
+    const res = await runCheck(
+      { branch: "main", baseFiles: files, headFiles: files },
+      { env: { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" } },
+    );
+    expect(res.code).toBe(0);
+    expect(res.wiki.actualMode).toBe("full");
+    expect(res.wiki.fallbackReason).toContain("push event on base branch main");
+  });
+
+  test.each([
+    {
+      label: "superman.config.json change",
+      diffRecords: ["M", "superman.config.json"],
+      expected: "superman.config.json",
+    },
+    {
+      label: "schema/vault.v1.json change",
+      diffRecords: ["M", "schema/vault.v1.json"],
+      expected: "schema/vault.v1.json",
+    },
+    {
+      label: "src/wiki validator source change",
+      diffRecords: ["M", "src/wiki/check.ts"],
+      expected: "src/wiki/check.ts",
+    },
+    {
+      label: "sorted schema over config precedence",
+      diffRecords: ["R100", "superman.config.json", "schema/vault.v1.json"],
+      expected: "schema/vault.v1.json",
+    },
+  ])("forces full mode in standalone wiki check on $label", async ({ diffRecords, expected }) => {
+    const files = baseKnowledgeFiles();
+    const res = await runCheck({
+      branch: "main",
+      baseFiles: files,
+      headFiles: files,
+      diffRecords,
+    });
+    expect(res.code).toBe(0);
+    expect(res.wiki.actualMode).toBe("full");
+    expect(res.wiki.fallbackReason).toContain(expected);
+  });
+
+  test("reports malformed-reserved-file without yaml-parse-error when active log starts with broken frontmatter", async () => {
+    const files = baseKnowledgeFiles();
+    files["wiki/log.md"] = { content: "---\n[broken\n---\n\n## 2026-12-16\n" };
+    const res = await runCheck({ branch: "main", baseFiles: baseKnowledgeFiles(), headFiles: files }, { full: true });
+    expect(res.code).toBe(1);
+    expect(res.wiki.failures).toContainEqual(
+      expect.objectContaining({ file: "wiki/log.md", code: "malformed-reserved-file" }),
+    );
+    expect(
+      res.wiki.failures.some(
+        (f: { file: string; code: string }) => f.file === "wiki/log.md" && f.code === "yaml-parse-error",
+      ),
+    ).toBe(false);
   });
 
   test("returns exit 2 with sorted warnings and bounded failures when forge PR verification fails", async () => {
@@ -991,7 +1326,7 @@ describe("wiki check closure reasons, fallbacks, warnings, and PR identity", () 
     expect(res.branch).toBe("ticket/unverified");
   });
 
-  test("sorts freshness warnings on pass, honors base and head log archives, and defaults clock/env when omitted", async () => {
+  test("passes and sorts freshness warnings when older PR entries are moved to an indexed log archive", async () => {
     const base = baseKnowledgeFiles();
     base["wiki/sub/index.md"] = { content: '---\nokf_version: "0.2"\n---\n\n# Sub\n' };
     base["wiki/log-2025.md"] = {
@@ -1080,7 +1415,7 @@ describe("wiki check closure reasons, fallbacks, warnings, and PR identity", () 
     ]);
   });
 
-  test("scopes affected validation to index, log, changed files, and inbound dependents while skipping untouched pages", async () => {
+  test("scopes affected validation to index, log, and changed pages while skipping untouched pages", async () => {
     const base = baseKnowledgeFiles();
     base["wiki/untouched-bad.md"] = { content: "---\ntitle: missing type\n---\n\n# Untouched\n" };
     base["wiki/z-changed.md"] = { content: "---\ntype: concept\n---\n\n# Z\n" };
@@ -1153,7 +1488,9 @@ describe("wiki check closure reasons, fallbacks, warnings, and PR identity", () 
           f.file === ".superman/vault/candidates/bad.md" && f.code === "candidate-status",
       ),
     ).toBe(true);
+  });
 
+  test("validates only index and active log on code-only changes in affected mode", async () => {
     const codeOnlyRes = await runCheck({
       branch: "main",
       baseFiles: baseKnowledgeFiles(),
@@ -1162,7 +1499,9 @@ describe("wiki check closure reasons, fallbacks, warnings, and PR identity", () 
     });
     expect(codeOnlyRes.code, codeOnlyRes.stderr).toBe(0);
     expect(codeOnlyRes.wiki.validatedPages).toEqual(["wiki/index.md", "wiki/log.md"]);
+  });
 
+  test("omits deleted active log from validatedPages in affected mode", async () => {
     const noLogHead = { ...baseKnowledgeFiles() };
     delete noLogHead["wiki/log.md"];
     const noLogRes = await runCheck({
@@ -1175,26 +1514,29 @@ describe("wiki check closure reasons, fallbacks, warnings, and PR identity", () 
     expect(noLogRes.wiki.validatedPages).not.toContain("wiki/log.md");
   });
 
-  test("handles closure edge cases for raw fragments, newly added targets, missing base fragments, and unreadable base blobs", async () => {
+  test("classifies inbound dependents for raw fragments, newly added targets, and unreadable base targets", async () => {
     const base = baseKnowledgeFiles();
     base[".superman/vault/raw/doc.txt"] = { content: "v1" };
     base["wiki/unreadable-base.md"] = { content: "---\ntype: concept\n---\n\n# Old\n", unreadable: true };
+    base["wiki/z-consumer.md"] = {
+      content: "---\ntype: concept\n---\n\n[z-link](added.md#sec)\n",
+    };
     base["wiki/consumer.md"] = {
       content: [
         "---",
         "type: concept",
         "---",
         "",
-        "[raw-f](../.superman/vault/raw/doc.txt#frag)",
-        "[added-f](added.md#sec)",
-        "[no-frag](target.md)",
-        "[never-had](target.md#never-existed)",
         "[unreadable-f](unreadable-base.md#sec)",
+        "[never-had](target.md#never-existed)",
+        "[no-frag](target.md)",
+        "[added-f](added.md#sec)",
+        "[raw-f](../.superman/vault/raw/doc.txt#frag)",
       ].join("\n"),
     };
     base["wiki/index.md"] = {
       content:
-        '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [T](target.md)\n* [C](consumer.md)\n* [U](unreadable-base.md)\n',
+        '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [T](target.md)\n* [C](consumer.md)\n* [Z](z-consumer.md)\n* [U](unreadable-base.md)\n',
     };
 
     const head = { ...base };
@@ -1204,7 +1546,7 @@ describe("wiki check closure reasons, fallbacks, warnings, and PR identity", () 
     head["wiki/unreadable-base.md"] = { content: "---\ntype: concept\n---\n\n# New\n" };
     head["wiki/index.md"] = {
       content:
-        '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [T](target.md)\n* [C](consumer.md)\n* [A](added.md)\n* [U](unreadable-base.md)\n',
+        '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [T](target.md)\n* [C](consumer.md)\n* [Z](z-consumer.md)\n* [A](added.md)\n* [U](unreadable-base.md)\n',
     };
     head["wiki/log.md"] = {
       content: "# Log\n\n## 2026-12-16\n\n- PR #42: edits\n\n## 2026-12-15\n\n- PR #10: initial pages\n",
@@ -1236,6 +1578,7 @@ describe("wiki check closure reasons, fallbacks, warnings, and PR identity", () 
       { claimedPr: 42 },
     );
     expect(res.wiki.actualMode).toBe("affected");
+    expect(res.wiki.failures.some((f: { code: string }) => f.code === "unreadable-base-history")).toBe(false);
     expect(showCalls).not.toContain(`${BASE_SHA}:.superman/vault/raw/doc.txt`);
     expect(showCalls).not.toContain(`${BASE_SHA}:wiki/added.md`);
     expect(res.wiki.closureDependents).toEqual([
@@ -1264,15 +1607,23 @@ describe("wiki check closure reasons, fallbacks, warnings, and PR identity", () 
         target: "wiki/unreadable-base.md#sec",
         reason: "inbound link to changed target wiki/unreadable-base.md",
       },
+      {
+        file: "wiki/z-consumer.md",
+        target: "wiki/added.md#sec",
+        reason: "inbound link to changed target wiki/added.md",
+      },
     ]);
   });
 
-  test("triggers full fallback on shallow clone and vault policy changes without setting a fallback reason on explicit full", async () => {
+  test("triggers full fallback with reason on shallow clone diff", async () => {
     const files = baseKnowledgeFiles();
     const shallowRes = await runCheck({ branch: "main", shallow: true, baseFiles: files, headFiles: files });
     expect(shallowRes.wiki.actualMode).toBe("full");
     expect(shallowRes.wiki.fallbackReason).toContain("missing merge-base");
+  });
 
+  test("triggers full fallback with reason when vault policy file changes", async () => {
+    const files = baseKnowledgeFiles();
     const policyChangedRes = await runCheck({
       branch: "main",
       baseFiles: files,
@@ -1281,7 +1632,10 @@ describe("wiki check closure reasons, fallbacks, warnings, and PR identity", () 
     });
     expect(policyChangedRes.wiki.actualMode).toBe("full");
     expect(policyChangedRes.wiki.fallbackReason).toContain("vault policy changed");
+  });
 
+  test("records null fallbackReason when full mode is explicitly requested", async () => {
+    const files = baseKnowledgeFiles();
     const explicitFullRes = await runCheck(
       { branch: "main", baseFiles: files, headFiles: files, diffRecords: ["M", ".superman/vault/vault.json"] },
       { full: true },
@@ -1290,71 +1644,167 @@ describe("wiki check closure reasons, fallbacks, warnings, and PR identity", () 
     expect(explicitFullRes.wiki.fallbackReason).toBeNull();
   });
 
-  test("enforces PR log addition and prevents silent deletion of base active-log and archived PR entries", async () => {
+  test("rejects missing current PR log entry on feature branch", async () => {
     const base = baseKnowledgeFiles();
-    base["wiki/notes.txt"] = { content: "- PR #77: not markdown\n" };
-    base[".superman/vault/raw/archive.md"] = { content: "- PR #78: not in wiki\n" };
-    base["wiki/sub/index.md"] = { content: '---\nokf_version: "0.2"\n---\n\n- PR #79: nested index\n' };
-    base["wiki/unreadable-archive.md"] = { content: "- PR #80: unreadable\n", unreadable: true };
+    const res = await runCheck(
+      { branch: "ticket/pr-check", prNumber: 42, baseFiles: base, headFiles: base },
+      { claimedPr: 42 },
+    );
+    expect(res.code).toBe(1);
+    expect(res.wiki.failures).toContainEqual(expect.objectContaining({ code: "missing-pr-log-entry" }));
+  });
+
+  test("rejects deleting an existing base active-log PR entry without archiving", async () => {
+    const base = baseKnowledgeFiles();
+    const head = { ...base };
+    head["wiki/log.md"] = { content: "# Log\n\n## 2026-12-16\n\n- PR #42: dropped PR #10\n" };
+    const res = await runCheck(
+      { branch: "ticket/pr-check", prNumber: 42, baseFiles: base, headFiles: head },
+      { claimedPr: 42 },
+    );
+    expect(res.code).toBe(1);
+    expect(res.wiki.failures).toContainEqual(
+      expect.objectContaining({ code: "rewritten-log-entry", message: expect.stringContaining("PR #10") }),
+    );
+  });
+
+  test("rejects deleting an existing base active-log PR entry even on a shallow clone", async () => {
+    const base = baseKnowledgeFiles();
+    const head = { ...base };
+    head["wiki/log.md"] = { content: "# Log\n\n## 2026-12-16\n\n- PR #42: dropped PR #10\n" };
+    const res = await runCheck(
+      { branch: "ticket/pr-check", shallow: true, prNumber: 42, baseFiles: base, headFiles: head },
+      { claimedPr: 42 },
+    );
+    expect(res.code).toBe(1);
+    expect(res.wiki.actualMode).toBe("full");
+    expect(res.wiki.failures).toContainEqual(
+      expect.objectContaining({ code: "rewritten-log-entry", message: expect.stringContaining("PR #10") }),
+    );
+  });
+
+  test("rejects reusing an archived base PR entry as the current PR entry", async () => {
+    const base = baseKnowledgeFiles();
     base["wiki/log-2025.md"] = {
       content: "---\ntype: log-archive\n---\n\n# 2025\n\n## 2025-12-01\n\n- PR #5: archived\n",
     };
     base["wiki/index.md"] = {
       content:
-        '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [T](target.md)\n* [C](consumer.md)\n* [Sub](sub/index.md)\n* [A](log-2025.md)\n* [U](unreadable-archive.md)\n',
+        '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [T](target.md)\n* [C](consumer.md)\n* [A](log-2025.md)\n',
     };
-
-    const missingPrHead = { ...base };
-    missingPrHead["wiki/unreadable-archive.md"] = { content: "---\ntype: concept\n---\n\n# Ok\n" };
-    const missingPrRes = await runCheck(
-      { branch: "ticket/pr-check", prNumber: 42, baseFiles: base, headFiles: missingPrHead },
-      { claimedPr: 42 },
-    );
-    expect(missingPrRes.code).toBe(1);
-    expect(missingPrRes.wiki.failures).toContainEqual(expect.objectContaining({ code: "missing-pr-log-entry" }));
-
-    const lostActiveHead = { ...missingPrHead };
-    lostActiveHead["wiki/log.md"] = { content: "# Log\n\n## 2026-12-16\n\n- PR #42: dropped PR #10\n" };
-    const lostActiveRes = await runCheck(
-      { branch: "ticket/pr-check", prNumber: 42, baseFiles: base, headFiles: lostActiveHead },
-      { claimedPr: 42 },
-    );
-    expect(lostActiveRes.code).toBe(1);
-    expect(lostActiveRes.wiki.failures).toContainEqual(
-      expect.objectContaining({ code: "rewritten-log-entry", message: expect.stringContaining("PR #10") }),
-    );
-
-    const reusedArchiveHead = { ...missingPrHead };
-    reusedArchiveHead["wiki/log.md"] = {
+    const head = { ...base };
+    head["wiki/log.md"] = {
       content: "# Log\n\n## 2026-12-16\n\n- PR #5: reused archived PR\n\n## 2026-12-15\n\n- PR #10: initial pages\n",
     };
-    const reusedArchiveRes = await runCheck(
-      { branch: "ticket/pr-check", prNumber: 5, baseFiles: base, headFiles: reusedArchiveHead },
+    const res = await runCheck(
+      { branch: "ticket/pr-check", prNumber: 5, baseFiles: base, headFiles: head },
       { claimedPr: 5 },
     );
-    expect(reusedArchiveRes.code).toBe(1);
-    expect(reusedArchiveRes.wiki.failures).toContainEqual(
+    expect(res.code).toBe(1);
+    expect(res.wiki.failures).toContainEqual(
       expect.objectContaining({ code: "old-pr-log-entry", message: expect.stringContaining("PR #5") }),
     );
+  });
 
-    for (const ignoredPr of [77, 78, 79]) {
-      const okPrHead = { ...missingPrHead };
-      okPrHead["wiki/log.md"] = {
-        content: `# Log\n\n## 2026-12-16\n\n- PR #${ignoredPr}: fresh PR not in concept archive\n\n## 2026-12-15\n\n- PR #10: initial pages\n`,
-      };
-      const okPrRes = await runCheck(
-        { branch: "ticket/pr-check", prNumber: ignoredPr, baseFiles: base, headFiles: okPrHead },
-        { claimedPr: ignoredPr },
-      );
-      expect(okPrRes.code, okPrRes.stderr).toBe(0);
-    }
-
-    const shallowDropRes = await runCheck(
-      { branch: "ticket/pr-check", shallow: true, prNumber: 42, baseFiles: base, headFiles: lostActiveHead },
+  test("recognizes custom-path log-archive frontmatter page when archiving a prior PR", async () => {
+    const base = baseKnowledgeFiles();
+    base["wiki/history.md"] = {
+      content: "---\ntype: log-archive\n---\n\n# History\n\n## 2025-12-01\n\n- PR #5: archived\n",
+    };
+    base["wiki/index.md"] = {
+      content:
+        '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [T](target.md)\n* [C](consumer.md)\n* [H](history.md)\n',
+    };
+    const head = { ...base };
+    head["wiki/log.md"] = { content: "# Log\n\n## 2026-12-16\n\n- PR #42: archived PR #10\n" };
+    head["wiki/history.md"] = {
+      content:
+        "---\ntype: log-archive\n---\n\n# History\n\n## 2026-12-15\n\n- PR #10: initial pages\n\n## 2025-12-01\n\n- PR #5: archived\n",
+    };
+    const res = await runCheck(
+      { branch: "ticket/pr-check", prNumber: 42, baseFiles: base, headFiles: head },
       { claimedPr: 42 },
     );
-    expect(shallowDropRes.code, shallowDropRes.stderr).toBe(0);
+    expect(res.code, res.stderr).toBe(0);
+  });
 
+  test("does not report duplicate PR when an ordinary concept page mentions an active log PR", async () => {
+    const base = baseKnowledgeFiles();
+    base["wiki/architecture.md"] = {
+      content:
+        "---\ntype: concept\n---\n\n# Architecture\n\n- PR #10 introduced the pipeline.\n- PR #42 planned note.\n",
+    };
+    base["wiki/index.md"] = {
+      content:
+        '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [T](target.md)\n* [C](consumer.md)\n* [Arch](architecture.md)\n',
+    };
+    const headOk = { ...base };
+    headOk["wiki/log.md"] = {
+      content: "# Log\n\n## 2026-12-16\n\n- PR #42: update docs\n\n## 2026-12-15\n\n- PR #10: initial pages\n",
+    };
+    const okRes = await runCheck(
+      { branch: "ticket/arch-ok", prNumber: 42, baseFiles: base, headFiles: headOk },
+      { claimedPr: 42 },
+    );
+    expect(okRes.code, okRes.stderr).toBe(0);
+  });
+
+  test("rejects dropping an active log PR even when an ordinary concept page mentions it", async () => {
+    const base = baseKnowledgeFiles();
+    base["wiki/architecture.md"] = {
+      content: "---\ntype: concept\n---\n\n# Architecture\n\n- PR #10 introduced the pipeline.\n",
+    };
+    base["wiki/index.md"] = {
+      content:
+        '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [T](target.md)\n* [C](consumer.md)\n* [Arch](architecture.md)\n',
+    };
+    const headDropped = { ...base };
+    headDropped["wiki/log.md"] = { content: "# Log\n\n## 2026-12-16\n\n- PR #42: dropped PR #10\n" };
+    const dropRes = await runCheck(
+      { branch: "ticket/arch-drop", prNumber: 42, baseFiles: base, headFiles: headDropped },
+      { claimedPr: 42 },
+    );
+    expect(dropRes.code).toBe(1);
+    expect(dropRes.wiki.failures).toContainEqual(
+      expect.objectContaining({ code: "rewritten-log-entry", message: expect.stringContaining("PR #10") }),
+    );
+  });
+
+  test.each([
+    {
+      label: "non-markdown wiki log text file",
+      file: "wiki/log-2025.txt",
+      content: "---\ntype: log-archive\n---\n- PR #77: not markdown\n",
+      pr: 77,
+    },
+    { label: "raw vault markdown file", file: ".superman/vault/raw/archive.md", content: "- PR #78: raw\n", pr: 78 },
+    {
+      label: "nested logs subdirectory index",
+      file: "wiki/logs/index.md",
+      content: '---\nokf_version: "0.2"\n---\n\n- PR #79: nested index\n',
+      pr: 79,
+    },
+  ])("ignores non-archive PR mentions in base $label", async ({ file, content, pr }) => {
+    const base = baseKnowledgeFiles();
+    base[file] = { content };
+    if (file === "wiki/logs/index.md") {
+      base["wiki/index.md"] = {
+        content:
+          '---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [T](target.md)\n* [C](consumer.md)\n* [Logs](logs/index.md)\n',
+      };
+    }
+    const head = { ...base };
+    head["wiki/log.md"] = {
+      content: `# Log\n\n## 2026-12-16\n\n- PR #${pr}: fresh PR\n\n## 2026-12-15\n\n- PR #10: initial pages\n`,
+    };
+    const res = await runCheck(
+      { branch: "ticket/pr-check", prNumber: pr, baseFiles: base, headFiles: head },
+      { claimedPr: pr },
+    );
+    expect(res.code, res.stderr).toBe(0);
+  });
+
+  test("accepts initial active log creation when base commit has no wiki/log.md", async () => {
     const noBaseLogBase = { ...baseKnowledgeFiles() };
     delete noBaseLogBase["wiki/log.md"];
     const firstLogHead = { ...baseKnowledgeFiles() };
@@ -1372,13 +1822,47 @@ describe("wiki check closure reasons, fallbacks, warnings, and PR identity", () 
     );
     expect(firstLogRes.code, firstLogRes.stderr).toBe(0);
     expect(firstLogShows).not.toContain(`${BASE_SHA}:wiki/log.md`);
+  });
 
-    const unreadableBaseLog = { ...baseKnowledgeFiles() };
-    unreadableBaseLog["wiki/log.md"] = { content: "", unreadable: true };
-    const unreadableLogRes = await runCheck(
-      { branch: "ticket/pr-check", prNumber: 42, baseFiles: unreadableBaseLog, headFiles: firstLogHead },
+  test("fails closed with unreadable-base-history when base active log blob cannot be read", async () => {
+    const unreadableBase = { ...baseKnowledgeFiles() };
+    unreadableBase["wiki/log.md"] = { content: "", unreadable: true };
+    const head = { ...baseKnowledgeFiles() };
+    head["wiki/log.md"] = { content: "# Log\n\n## 2026-12-16\n\n- PR #42: entry\n" };
+    const res = await runCheck(
+      { branch: "ticket/pr-check", prNumber: 42, baseFiles: unreadableBase, headFiles: head },
       { claimedPr: 42 },
     );
-    expect(unreadableLogRes.code, unreadableLogRes.stderr).toBe(0);
+    expect(res.code).toBe(1);
+    expect(res.wiki.failures).toContainEqual(
+      expect.objectContaining({ file: "wiki/log.md", code: "unreadable-base-history" }),
+    );
+  });
+
+  test("fails closed with unreadable-base-history when base log archive blob cannot be read", async () => {
+    const base = baseKnowledgeFiles();
+    base["wiki/log-2025.md"] = { content: "", unreadable: true };
+    const head = baseKnowledgeFiles();
+    head["wiki/log.md"] = {
+      content: "# Log\n\n## 2026-12-16\n\n- PR #42: entry\n\n## 2026-12-15\n\n- PR #10: initial pages\n",
+    };
+    const res = await runCheck(
+      { branch: "ticket/pr-check", prNumber: 42, baseFiles: base, headFiles: head },
+      { claimedPr: 42 },
+    );
+    expect(res.code).toBe(1);
+    expect(res.wiki.failures).toContainEqual(
+      expect.objectContaining({ file: "wiki/log-2025.md", code: "unreadable-base-history" }),
+    );
+  });
+
+  test("ignores unreadable base log and base archive on base branch when no PR transition is required", async () => {
+    const base = baseKnowledgeFiles();
+    base["wiki/log.md"] = { content: "", unreadable: true };
+    base["wiki/log-2025.md"] = { content: "", unreadable: true };
+    const head = baseKnowledgeFiles();
+    const res = await runCheck({ branch: "main", baseFiles: base, headFiles: head }, { full: true });
+    expect(res.code, res.stderr).toBe(0);
+    expect(res.wiki.failures).toEqual([]);
   });
 });

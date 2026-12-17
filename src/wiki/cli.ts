@@ -120,6 +120,16 @@ async function resolveWikiReceiptPath(
   if (!inGit && !inProject) {
     return { ok: false, error: "receipt path must reside inside .superman-ci/ or git superman/receipts/" };
   }
+  if (inProject) {
+    const tracked = await exec(
+      ["git", "--literal-pathspecs", "ls-files", "--", relative(project, canonicalDest)],
+      { cwd: project, env: target.env },
+      target.host,
+    );
+    if (tracked.status !== 0 || tracked.stdout.length > 0) {
+      return { ok: false, error: "receipt path cannot overwrite a Git-tracked file" };
+    }
+  }
   return { ok: true, path: canonicalDest };
 }
 
@@ -137,6 +147,9 @@ export async function runWikiCheckCommand(
 
   const nowMs = options.now ?? Date.now;
   const startedMs = nowMs();
+  if (!Number.isFinite(startedMs)) {
+    return { code: 2, stdout: "", stderr: line("wiki check: ", "invalid clock timestamp (expected finite epoch ms)") };
+  }
   const startedAt = new Date(startedMs).toISOString();
   const gitTarget: GitOptions = { host: options.host, env: options.env };
 

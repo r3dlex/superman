@@ -115,7 +115,7 @@ function readLatestPreCommitReceipt<T>(repoDir: string): T {
   return readJsonFile<T>(join(dir, files[files.length - 1] as string));
 }
 
-describe("wiki check starting slice and impact closure", () => {
+describe("wiki check frontmatter, links, and impact closure", () => {
   test("passes a nontrivial YAML alias and Markdown reference-link page with a forge-verified PR log entry", async () => {
     const { fixture, baseSha } = createRepoWithPages();
     fixture.checkout("ticket/wiki-01", true);
@@ -435,21 +435,46 @@ describe("wiki profile, budgets, paths, and staleness rules", () => {
     expect(result.stderr).toContain("no basename search");
   });
 
-  test("rejects symlinks, executable files, case collisions, and invalid UTF-8 in governed roots", async () => {
+  test.each([
+    {
+      label: "committed symlink",
+      mutate: (fixture: ReturnType<typeof createRepoWithPages>["fixture"]) => {
+        fixture.symlink("target.md", "wiki/sym.md");
+      },
+      expectedCode: "symlink",
+    },
+    {
+      label: "executable file mode",
+      mutate: (fixture: ReturnType<typeof createRepoWithPages>["fixture"]) => {
+        fixture.write("wiki/exec.md", "---\ntype: concept\n---\n\n# Exec\n");
+        chmodSync(join(fixture.dir, "wiki/exec.md"), 0o755);
+      },
+      expectedCode: "non-regular-file",
+    },
+    {
+      label: "invalid UTF-8 bytes",
+      mutate: (fixture: ReturnType<typeof createRepoWithPages>["fixture"]) => {
+        fixture.write("wiki/bad-utf8.md", Uint8Array.from([0xff, 0xfe, 0x80]));
+      },
+      expectedCode: "invalid-utf8",
+    },
+    {
+      label: "case-colliding path in index",
+      mutate: (fixture: ReturnType<typeof createRepoWithPages>["fixture"]) => {
+        const targetOid = git(fixture.dir, "hash-object", "-w", "wiki/target.md");
+        git(fixture.dir, "update-index", "--add", "--cacheinfo", `100644,${targetOid},wiki/TARGET.md`);
+      },
+      expectedCode: "path-collision",
+    },
+  ])("rejects $label in governed roots", async ({ mutate, expectedCode }) => {
     const { fixture, baseSha } = createRepoWithPages();
     fixture.checkout("spec/path-safety", true);
-    fixture.symlink("target.md", "wiki/sym.md");
-    fixture.write("wiki/exec.md", "---\ntype: concept\n---\n\n# Exec\n");
-    chmodSync(join(fixture.dir, "wiki/exec.md"), 0o755);
-    fixture.write("wiki/bad-utf8.md", Uint8Array.from([0xff, 0xfe, 0x80]));
     fixture.write(
       "wiki/log.md",
-      "# Wiki Update Log\n\n## 2026-12-16\n\n- PR #49: bad paths\n\n## 2026-12-15\n\n- PR #10: initial\n",
+      "# Wiki Update Log\n\n## 2026-12-16\n\n- PR #49: bad path\n\n## 2026-12-15\n\n- PR #10: initial\n",
     );
-    fixture.commit("add unsafe files");
-    const targetOid = git(fixture.dir, "hash-object", "-w", "wiki/target.md");
-    git(fixture.dir, "update-index", "--add", "--cacheinfo", `100644,${targetOid},wiki/TARGET.md`);
-    git(fixture.dir, "commit", "-qm", "add case collision");
+    mutate(fixture);
+    fixture.commit("add unsafe entry");
 
     const result = await run(["wiki", "check", "--base", baseSha, "--pr", "49"], {
       cwd: fixture.dir,
@@ -459,39 +484,79 @@ describe("wiki profile, budgets, paths, and staleness rules", () => {
 
     expect(result.code).toBe(1);
     const rec = readJsonFile<{ wiki: WikiReceiptData }>(result.receipt as string);
-    const codes = new Set(rec.wiki.failures.map((f: { code: string }) => f.code));
-    expect(codes.has("symlink")).toBe(true);
-    expect(codes.has("non-regular-file")).toBe(true);
-    expect(codes.has("path-collision")).toBe(true);
-    expect(codes.has("invalid-utf8")).toBe(true);
+    expect(rec.wiki.failures.map((f: { code: string }) => f.code)).toContain(expectedCode);
   });
 
-  test("fails when concept, index, log, per-raw, or total-raw budgets overflow", async () => {
+  test.each([
+    {
+      label: "concept page budget",
+      mutate: (fixture: ReturnType<typeof createRepoWithPages>["fixture"]) => {
+        fixture.write("wiki/big.md", `---\ntype: concept\n---\n\n${"x".repeat(200)}\n`);
+      },
+      expectedFile: "wiki/big.md",
+    },
+    {
+      label: "root index budget",
+      mutate: (fixture: ReturnType<typeof createRepoWithPages>["fixture"]) => {
+        fixture.write(
+          "wiki/index.md",
+          `---\nokf_version: "0.2"\n---\n\n* [Log](log.md)\n* [Target](target.md)\n* [Consumer](consumer.md)\n${" ".repeat(100)}\n`,
+        );
+      },
+      expectedFile: "wiki/index.md",
+    },
+    {
+      label: "active log budget",
+      mutate: (fixture: ReturnType<typeof createRepoWithPages>["fixture"]) => {
+        fixture.write(
+          "wiki/log.md",
+          `# Wiki Update Log\n\n## 2026-12-16\n\n- PR #50: ${"z".repeat(120)}\n\n## 2026-12-15\n\n- PR #10: initial\n`,
+        );
+      },
+      expectedFile: "wiki/log.md",
+    },
+    {
+      label: "single raw source budget",
+      mutate: (fixture: ReturnType<typeof createRepoWithPages>["fixture"]) => {
+        fixture.write(
+          ".superman/vault/raw/a.bin",
+          Uint8Array.from({ length: 60 }, () => 65),
+        );
+      },
+      expectedFile: ".superman/vault/raw/a.bin",
+    },
+    {
+      label: "total raw sources budget",
+      mutate: (fixture: ReturnType<typeof createRepoWithPages>["fixture"]) => {
+        fixture.write(
+          ".superman/vault/raw/a.bin",
+          Uint8Array.from({ length: 45 }, () => 65),
+        );
+        fixture.write(
+          ".superman/vault/raw/b.bin",
+          Uint8Array.from({ length: 45 }, () => 66),
+        );
+      },
+      expectedFile: ".superman/vault/raw",
+    },
+  ])("fails with budget-overflow when exceeding $label", async ({ mutate, expectedFile }) => {
     const { fixture, baseSha } = createRepoWithPages();
     fixture.checkout("spec/budgets", true);
     const policy = readJsonFile<{ budgets_bytes: Record<string, number> }>(
       join(fixture.dir, ".superman/vault/vault.json"),
     );
     policy.budgets_bytes.concept_or_candidate = 100;
-    policy.budgets_bytes.index = 100;
-    policy.budgets_bytes.active_log = 100;
+    policy.budgets_bytes.index = 120;
+    policy.budgets_bytes.active_log = 120;
     policy.budgets_bytes.raw_source = 50;
     policy.budgets_bytes.raw_total = 80;
     fixture.write(".superman/vault/vault.json", `${JSON.stringify(policy, null, 2)}\n`);
-    fixture.write("wiki/big.md", `---\ntype: concept\n---\n\n${"x".repeat(200)}\n`);
-    fixture.write(
-      ".superman/vault/raw/a.bin",
-      Uint8Array.from({ length: 60 }, () => 65),
-    );
-    fixture.write(
-      ".superman/vault/raw/b.bin",
-      Uint8Array.from({ length: 40 }, () => 66),
-    );
     fixture.write(
       "wiki/log.md",
-      `# Wiki Update Log\n\n## 2026-12-16\n\n- PR #50: ${"z".repeat(120)}\n\n## 2026-12-15\n\n- PR #10: initial\n`,
+      "# Wiki Update Log\n\n## 2026-12-16\n\n- PR #50: budget check\n\n## 2026-12-15\n\n- PR #10: initial\n",
     );
-    fixture.commit("overflow every budget");
+    mutate(fixture);
+    fixture.commit("overflow budget");
 
     const result = await run(["wiki", "check", "--base", baseSha, "--pr", "50"], {
       cwd: fixture.dir,
@@ -501,33 +566,16 @@ describe("wiki profile, budgets, paths, and staleness rules", () => {
 
     expect(result.code).toBe(1);
     const rec = readJsonFile<{ wiki: WikiReceiptData }>(result.receipt as string);
-    const overflowFiles = new Set(
-      rec.wiki.failures
-        .filter((f: { code: string }) => f.code === "budget-overflow")
-        .map((f: { file: string }) => f.file),
-    );
-    expect(overflowFiles.has("wiki/big.md")).toBe(true);
-    expect(overflowFiles.has("wiki/index.md")).toBe(true);
-    expect(overflowFiles.has("wiki/log.md")).toBe(true);
-    expect(overflowFiles.has(".superman/vault/raw/a.bin")).toBe(true);
-    expect(overflowFiles.has(".superman/vault/raw")).toBe(true);
+    expect(rec.wiki.failures).toContainEqual(expect.objectContaining({ file: expectedFile, code: "budget-overflow" }));
   });
 
-  test("passes indexed log archives, external URLs without network, and warns on expired stale_after without renewing", async () => {
+  test("accepts indexed log archives and skips network checks on external URLs", async () => {
     const { fixture, baseSha } = createRepoWithPages();
     fixture.checkout("chore/wiki-archive", true);
-    const staleContent = [
-      "---",
-      "type: concept",
-      "stale_after: 2026-12-01T00:00:00Z",
-      "---",
-      "",
-      "# External & Stale",
-      "",
-      "External [ref](https://unreachable.example.invalid/spec) stays offline.",
-      "",
-    ].join("\n");
-    fixture.write("wiki/stale.md", staleContent);
+    fixture.write(
+      "wiki/external.md",
+      "---\ntype: concept\n---\n\n# External\n\nExternal [ref](https://unreachable.example.invalid/spec) stays offline.\n",
+    );
     fixture.write(
       "wiki/log-2026.md",
       ["---", "type: log-archive", "---", "", "# 2026 Archive", "", "## 2026-12-15", "", "- PR #10: initial", ""].join(
@@ -545,7 +593,7 @@ describe("wiki profile, budgets, paths, and staleness rules", () => {
         "* [2026 Log Archive](log-2026.md)",
         "* [Target](target.md)",
         "* [Consumer](consumer.md)",
-        "* [Stale](stale.md)",
+        "* [External](external.md)",
         "",
       ].join("\n"),
     );
@@ -553,11 +601,37 @@ describe("wiki profile, budgets, paths, and staleness rules", () => {
       "wiki/log.md",
       "# Wiki Update Log\n\n## 2026-12-16\n\n- PR #51: archived PR #10 into wiki/log-2026.md\n",
     );
-    fixture.commit("archive log and add stale page");
+    fixture.commit("archive log and add offline external URL");
 
     const result = await run(["wiki", "check", "--base", baseSha, "--pr", "51"], {
       cwd: fixture.dir,
       host: ghForBranch("chore/wiki-archive", 51),
+      now: () => FIXED_NOW_MS,
+    });
+
+    expect(result.code, result.stderr).toBe(0);
+    const rec = readJsonFile<{ wiki: WikiReceiptData }>(result.receipt as string);
+    expect(rec.wiki.warnings).toEqual([]);
+  });
+
+  test("warns on expired stale_after against injected clock without modifying the page", async () => {
+    const { fixture, baseSha } = createRepoWithPages();
+    fixture.checkout("chore/wiki-stale", true);
+    const staleContent = "---\ntype: concept\nstale_after: 2026-12-01T00:00:00Z\n---\n\n# Stale\n";
+    fixture.write("wiki/stale.md", staleContent);
+    fixture.write(
+      "wiki/index.md",
+      '---\nokf_version: "0.2"\n---\n\n* [Update Log](log.md)\n* [Target](target.md)\n* [Consumer](consumer.md)\n* [Stale](stale.md)\n',
+    );
+    fixture.write(
+      "wiki/log.md",
+      "# Wiki Update Log\n\n## 2026-12-16\n\n- PR #52: add stale page\n\n## 2026-12-15\n\n- PR #10: initial\n",
+    );
+    fixture.commit("add stale page");
+
+    const result = await run(["wiki", "check", "--base", baseSha, "--pr", "52"], {
+      cwd: fixture.dir,
+      host: ghForBranch("chore/wiki-stale", 52),
       now: () => FIXED_NOW_MS,
     });
 
@@ -685,7 +759,7 @@ describe("wiki check CLI exit codes and gate stage integration", () => {
     expect(res.stderr).toContain("cannot list staged index entries");
   });
 
-  test("pre-commit refusal skips G12 with refusal reason when enabled and not installed when disabled", async () => {
+  test("pre-commit refusal skips enabled G12 with refusal reason", async () => {
     const enabled = createRepoWithPages({ enableWikiGate: true });
     enabled.fixture.checkout("ticket/wiki-refuse-on", true);
     enabled.fixture.write(
@@ -704,7 +778,9 @@ describe("wiki check CLI exit codes and gate stage integration", () => {
     const g12On = enabledRec.results.find((r) => r.gate === "G12");
     expect(g12On).toMatchObject({ gate: "G12", status: "n/a" });
     expect(g12On?.reason).not.toBe("not installed");
+  });
 
+  test("pre-commit refusal records not installed for disabled G12", async () => {
     const disabled = createRepoWithPages({ enableWikiGate: false });
     disabled.fixture.checkout("ticket/wiki-refuse-off", true);
     disabled.fixture.write(
@@ -746,7 +822,7 @@ describe("wiki check CLI exit codes and gate stage integration", () => {
     });
     expect(nightlyRes.code, nightlyRes.stderr).toBe(0);
     const nightlyRec = readJsonFile<{
-      results: Array<{ gate: string; status: string; evidence?: { wiki?: WikiReceiptData } }>;
+      results: Array<{ gate: string; status: string; evidence?: { scope?: unknown; wiki?: WikiReceiptData } }>;
     }>(nightlyRes.receipt as string);
     expect(nightlyRec.results[0]).toMatchObject({ gate: "G12", status: "pass" });
     expect(nightlyRec.results[0]?.evidence?.wiki?.actualMode).toBe("full");
@@ -819,11 +895,136 @@ describe("wiki check CLI exit codes and gate stage integration", () => {
     expect(ciRec.results[0]).toMatchObject({ gate: "G12", status: "pass" });
     expect(ciRec.results[0]?.cached).toBeUndefined();
     expect(ciRec.results[0]?.evidence?.wiki?.requestedMode).toBe("affected");
+    expect(ciRec.results[0]?.evidence?.wiki?.actualMode).toBe("affected");
     expect(ciRec.results[0]?.evidence?.wiki?.prIdentity).toEqual({
       required: true,
       number: 88,
       source: "github-event",
       verified: true,
+    });
+  });
+
+  test("runs full G12 mode inside gate ci when --affected is not requested", async () => {
+    const { fixture } = createRepoWithPages({ enableWikiGate: true, enableAffected: true });
+    fixture.write("package.json", '{"name":"fixture","private":true}\n');
+    fixture.write("tsconfig.json", '{"compilerOptions":{"noEmit":true},"include":["src/**/*.ts"]}\n');
+    fixture.write("src/index.ts", "export const ok = true;\n");
+    fixture.write(
+      ".superman/ci/tool-assets.json",
+      readFileSync(new URL("../.superman/ci/tool-assets.json", import.meta.url), "utf8"),
+    );
+    const updatedBase = fixture.commit("add accepted tool-assets");
+    git(fixture.dir, "update-ref", "refs/remotes/origin/main", updatedBase);
+
+    fixture.checkout("ticket/wiki-ci-full", true);
+    fixture.write(
+      "wiki/log.md",
+      "# Wiki Update Log\n\n## 2026-12-16\n\n- PR #89: full CI run\n\n## 2026-12-15\n\n- PR #10: initial\n",
+    );
+    const headSha = fixture.commit("log PR 89");
+    git(fixture.dir, "checkout", "-q", "--detach", updatedBase);
+    git(fixture.dir, "merge", "--no-ff", "--no-edit", "-q", headSha);
+    const mergeSha = git(fixture.dir, "rev-parse", "HEAD");
+    const eventPath = fixture.eventFile({
+      pull_request: {
+        number: 89,
+        head: { sha: headSha, ref: "ticket/wiki-ci-full" },
+        base: { sha: updatedBase, ref: "main" },
+        merge_commit_sha: mergeSha,
+      },
+    });
+    const ciRes = await runStageGate({
+      cwd: fixture.dir,
+      stage: "ci",
+      base: updatedBase,
+      gate: "G12",
+      affected: false,
+      host: nodeHost(),
+      env: {
+        ...process.env,
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_EVENT_PATH: eventPath,
+        GITHUB_SHA: mergeSha,
+        HEAD_REF: "ticket/wiki-ci-full",
+      },
+      now: () => new Date(FIXED_NOW_MS),
+    });
+
+    expect(ciRes.code, ciRes.stderr).toBe(0);
+    const ciRec = readJsonFile<{
+      results: Array<{
+        gate: string;
+        status: string;
+        evidence?: { scope?: { mode: string; cache: string }; wiki?: WikiReceiptData };
+      }>;
+    }>(ciRes.receipt as string);
+    expect(ciRec.results[0]?.evidence?.wiki?.requestedMode).toBe("full");
+    expect(ciRec.results[0]?.evidence?.wiki?.actualMode).toBe("full");
+    expect(ciRec.results[0]?.evidence?.wiki?.fallbackReason).toBeNull();
+    expect(ciRec.results[0]?.evidence?.scope).toMatchObject({ mode: "full", cache: "never" });
+  });
+
+  test("records full scope on G12 evidence when internal fallback overrides affected mode", async () => {
+    const { fixture } = createRepoWithPages({ enableWikiGate: true, enableAffected: true });
+    fixture.write("package.json", '{"name":"fixture","private":true}\n');
+    fixture.write("tsconfig.json", '{"compilerOptions":{"noEmit":true},"include":["src/**/*.ts"]}\n');
+    fixture.write("src/index.ts", "export const ok = true;\n");
+    fixture.write(
+      ".superman/ci/tool-assets.json",
+      readFileSync(new URL("../.superman/ci/tool-assets.json", import.meta.url), "utf8"),
+    );
+    const updatedBase = fixture.commit("add accepted tool-assets");
+    git(fixture.dir, "update-ref", "refs/remotes/origin/main", updatedBase);
+
+    fixture.checkout("ticket/wiki-ci-fb", true);
+    fixture.write("wiki/target.md", "---\ntype: [broken\n---\n");
+    fixture.write(
+      "wiki/log.md",
+      "# Wiki Update Log\n\n## 2026-12-16\n\n- PR #90: malformed target\n\n## 2026-12-15\n\n- PR #10: initial\n",
+    );
+    const headSha = fixture.commit("malformed yaml");
+    git(fixture.dir, "checkout", "-q", "--detach", updatedBase);
+    git(fixture.dir, "merge", "--no-ff", "--no-edit", "-q", headSha);
+    const mergeSha = git(fixture.dir, "rev-parse", "HEAD");
+    const eventPath = fixture.eventFile({
+      pull_request: {
+        number: 90,
+        head: { sha: headSha, ref: "ticket/wiki-ci-fb" },
+        base: { sha: updatedBase, ref: "main" },
+        merge_commit_sha: mergeSha,
+      },
+    });
+    const ciRes = await runStageGate({
+      cwd: fixture.dir,
+      stage: "ci",
+      base: updatedBase,
+      gate: "G12",
+      affected: true,
+      host: nodeHost(),
+      env: {
+        ...process.env,
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_EVENT_PATH: eventPath,
+        GITHUB_SHA: mergeSha,
+        HEAD_REF: "ticket/wiki-ci-fb",
+      },
+      now: () => new Date(FIXED_NOW_MS),
+    });
+
+    expect(ciRes.code).toBe(1);
+    const ciRec = readJsonFile<{
+      results: Array<{
+        gate: string;
+        evidence?: { scope?: { mode: string; cache: string; reason: string }; wiki?: WikiReceiptData };
+      }>;
+    }>(ciRes.receipt as string);
+    expect(ciRec.results[0]?.evidence?.wiki?.actualMode).toBe("full");
+    expect(ciRec.results[0]?.evidence?.scope).toMatchObject({
+      mode: "full",
+      cache: "never",
+      reason: expect.stringContaining("malformed YAML frontmatter in wiki/target.md"),
     });
   });
 
@@ -845,8 +1046,9 @@ describe("wiki check CLI exit codes and gate stage integration", () => {
     });
     expect(prePrFullRes.code, prePrFullRes.stderr).toBe(0);
     const prePrFullRec = readJsonFile<{
-      results: Array<{ gate: string; status: string; evidence?: { wiki?: WikiReceiptData } }>;
+      results: Array<{ gate: string; status: string; evidence?: { scope?: unknown; wiki?: WikiReceiptData } }>;
     }>(prePrFullRes.receipt as string);
+    expect(prePrFullRec.results[0]?.evidence?.scope).toBeUndefined();
     expect(prePrFullRec.results[0]?.evidence?.wiki?.requestedMode).toBe("full");
   });
 });

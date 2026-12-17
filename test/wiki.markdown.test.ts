@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { matchesHeadingFragment, resolveWikiLinkTarget } from "../src/wiki/links.ts";
-import { allocateHeadingSlug, parseMarkdown, slugifyHeadingBase } from "../src/wiki/markdown.ts";
+import { allocateHeadingSlug, parseMarkdown, slugifyHeadingBase, stripInlineCodeSpans } from "../src/wiki/markdown.ts";
 import { parseIsoDate, parseIsoTimestamp } from "../src/wiki/timestamp.ts";
 
 describe("Markdown link, heading, and code-context parsing", () => {
@@ -125,11 +125,13 @@ describe("Markdown link, heading, and code-context parsing", () => {
     ]);
   });
 
-  test("parses nested images inside links while skipping nested links inside labels", () => {
+  test("extracts nested images inside inline, reference, and outer image labels", () => {
     const md = [
       "![diagram](assets/arch.png)",
-      "[![badge](assets/badge.svg) [not-nested](skip.md)](target.md)",
-      "[![ref-badge][pic] [not-nested](skip2.md)][ref-target]",
+      "[![badge](assets/badge.svg)](target.md)",
+      "[![ref-badge][pic]][ref-target]",
+      "![outer ![inner](assets/inner.png)](assets/outer.png)",
+      "![alt [not-a-link](ignored.md)](assets/alt.png)",
       "See [outer [v2] `]` \\] note](guide.md) and ![ref-img][pic] and ![pic].",
       "",
       "[pic]: assets/pic.png",
@@ -139,13 +141,52 @@ describe("Markdown link, heading, and code-context parsing", () => {
     expect(parsed.links).toEqual([
       { kind: "image", rawTarget: "assets/arch.png", label: "diagram", line: 1 },
       { kind: "image", rawTarget: "assets/badge.svg", label: "badge", line: 2 },
-      { kind: "inline", rawTarget: "target.md", label: "![badge](assets/badge.svg) [not-nested](skip.md)", line: 2 },
+      { kind: "inline", rawTarget: "target.md", label: "![badge](assets/badge.svg)", line: 2 },
       { kind: "image", rawTarget: "assets/pic.png", label: "ref-badge", line: 3 },
-      { kind: "reference", rawTarget: "ref-target.md", label: "![ref-badge][pic] [not-nested](skip2.md)", line: 3 },
-      { kind: "inline", rawTarget: "guide.md", label: "outer [v2] `]` \\] note", line: 4 },
-      { kind: "image", rawTarget: "assets/pic.png", label: "ref-img", line: 4 },
-      { kind: "image", rawTarget: "assets/pic.png", label: "pic", line: 4 },
+      { kind: "reference", rawTarget: "ref-target.md", label: "![ref-badge][pic]", line: 3 },
+      { kind: "image", rawTarget: "assets/inner.png", label: "inner", line: 4 },
+      { kind: "image", rawTarget: "assets/outer.png", label: "outer ![inner](assets/inner.png)", line: 4 },
+      { kind: "image", rawTarget: "assets/alt.png", label: "alt [not-a-link](ignored.md)", line: 5 },
+      { kind: "inline", rawTarget: "guide.md", label: "outer [v2] `]` \\] note", line: 6 },
+      { kind: "image", rawTarget: "assets/pic.png", label: "ref-img", line: 6 },
+      { kind: "image", rawTarget: "assets/pic.png", label: "pic", line: 6 },
     ]);
+  });
+
+  test.each([
+    {
+      label: "inline link inside inline link",
+      md: "[outer [inner](missing.md)](valid.md)",
+      expected: [{ kind: "inline", rawTarget: "missing.md", label: "inner", line: 1 }],
+    },
+    {
+      label: "inline link inside full reference link",
+      md: "[outer [inner](missing.md)][ref]\n\n[ref]: valid.md",
+      expected: [
+        { kind: "inline", rawTarget: "missing.md", label: "inner", line: 1 },
+        { kind: "reference", rawTarget: "valid.md", label: "ref", line: 1 },
+      ],
+    },
+    {
+      label: "reference link inside inline link",
+      md: "[outer [inner][r1]](valid.md)\n\n[r1]: missing.md",
+      expected: [{ kind: "reference", rawTarget: "missing.md", label: "inner", line: 1 }],
+    },
+    {
+      label: "wikilink inside inline link",
+      md: "[outer [[missing/page]]](valid.md)",
+      expected: [{ kind: "wikilink", rawTarget: "missing/page", label: "missing/page", line: 1 }],
+    },
+    {
+      label: "image plus nested link inside link",
+      md: "[![badge](badge.svg) [inner](missing.md)](valid.md)",
+      expected: [
+        { kind: "image", rawTarget: "badge.svg", label: "badge", line: 1 },
+        { kind: "inline", rawTarget: "missing.md", label: "inner", line: 1 },
+      ],
+    },
+  ])("gives innermost link precedence for $label", ({ md, expected }) => {
+    expect(parseMarkdown(md, 1).links).toEqual(expected);
   });
 
   test("ignores backslash-escaped links, images, and wikilinks while keeping escaped-bang inline links", () => {
@@ -160,21 +201,22 @@ describe("Markdown link, heading, and code-context parsing", () => {
     ]);
   });
 
-  test("handles wikilink line tracking and rejects multiline or nested-bracket wikilinks", () => {
-    const md = [
-      "First line",
-      "[[bad\nmultiline]] and [[bad[inner]]] and [[unclosed",
-      "]][[exact/id`]][after](after.md) `",
-      "[[second/id]]",
-      "",
-      "[[never-closed",
-    ].join("\n");
-    const parsed = parseMarkdown(md, 10);
-    expect(parsed.links).toEqual([
-      { kind: "wikilink", rawTarget: "exact/id`", label: "exact/id`", line: 13 },
-      { kind: "inline", rawTarget: "after.md", label: "after", line: 13 },
-      { kind: "wikilink", rawTarget: "second/id", label: "second/id", line: 14 },
+  test("tracks offset line numbers for valid wikilinks adjacent to inline links", () => {
+    const md = ["First line", "Second line", "[[exact/id`]][after](after.md) `", "[[second/id]]"].join("\n");
+    expect(parseMarkdown(md, 10).links).toEqual([
+      { kind: "wikilink", rawTarget: "exact/id`", label: "exact/id`", line: 12 },
+      { kind: "inline", rawTarget: "after.md", label: "after", line: 12 },
+      { kind: "wikilink", rawTarget: "second/id", label: "second/id", line: 13 },
     ]);
+  });
+
+  test("ignores multiline, nested-bracket, and unclosed wikilinks", () => {
+    const md = ["[[bad\nmultiline]] and [[bad[inner]]] and [[unclosed", "]]", "[[never-closed"].join("\n");
+    expect(parseMarkdown(md, 1).links).toEqual([]);
+  });
+
+  test("strips inline code spans while preserving escaped and unclosed backticks", () => {
+    expect(stripInlineCodeSpans("a `PR #42` \\`kept` ``PR #99`` ```unclosed")).toBe("a  \\`kept`  ```unclosed");
   });
 
   test("treats leading four-space block at document start as indented code", () => {
@@ -182,9 +224,15 @@ describe("Markdown link, heading, and code-context parsing", () => {
     expect(parsed.links).toEqual([{ kind: "inline", rawTarget: "live.md", label: "live", line: 4 }]);
   });
 
-  test("ignores code spans, fenced blocks, and indented code while parsing non-code indented continuations", () => {
+  test("ignores links inside inline code spans and parses links after unclosed backticks", () => {
+    const md =
+      "Inline `[fake](missing.md)` and ``[fake-dbl](missing.md)`` and `` ` [fake2](missing2.md) ` `` and ```[live](live.md) ``";
+    expect(parseMarkdown(md, 1).links).toEqual([{ kind: "inline", rawTarget: "live.md", label: "live", line: 1 }]);
+  });
+
+  test("ignores links and headings inside backtick and tilde fenced code blocks", () => {
     const md = [
-      "Inline `[fake](missing.md)` and ``[fake-dbl](missing.md)`` and `` ` [fake2](missing2.md) ` `` and ```[live-after-unclosed](live.md) ``",
+      "~~strike~~ [tilde-live](tilde-live.md)",
       "",
       "foo ```",
       "```not-a-fence`inline [live-info](info.md)",
@@ -193,114 +241,157 @@ describe("Markdown link, heading, and code-context parsing", () => {
       "foo ```",
       "[fenced-after-mid-ticks](missing.md)",
       "    ```",
+      "```trailing",
+      "[still-fenced-after-info](missing-info.md)",
       "``` trailing",
       "~~~",
       "``",
       "[fenced](missing.md)",
       "```",
-      "    [not-indented-after-fence](after-fence.md)",
+      "    [after-fence](after-fence.md)",
       "",
       "~~~~info`with-tick",
       "[tilde-fenced](missing.md)",
       "~~~",
+      "[still-in-four-tildes](missing2.md)",
       "~~~~  ",
-      "",
-      "  [two-space-not-code](two.md)",
-      "",
-      "foo    [mid-four-space](mid.md)",
-      "",
-      "Paragraph before indented line",
-      "    [continuation-not-code](cont.md)",
-      "",
-      "- list item",
-      "",
-      "    [list-after-blank](list-blank.md)",
-      "",
-      "- list with cont",
-      "  continuation line",
-      "",
-      "    [list-cont-after-blank](list.md)",
-      "",
-      "- list reset by one-space",
-      " one-space-not-cont",
-      "",
-      "    [indented-after-one-space](skip-one.md)",
-      "",
-      "- list reset by mid-two-space",
-      "a  b",
-      "",
-      "    [indented-after-mid-spaces](skip-mid.md)",
-      "",
-      "- list then fence resets list",
-      "```",
-      "```",
-      "",
-      "    [indented-after-fence-reset](skip-fence.md)",
-      "",
-      "- list then atx resets list",
-      "## Reset ATX",
-      "    [not-indented-after-atx](after-atx.md)",
-      "",
-      "    [indented-after-atx-reset](skip-atx.md)",
-      "",
-      "- list then ref resets list",
-      "[reset-ref]: r.md",
-      "",
-      "    [indented-after-ref-reset](skip-ref.md)",
-      "",
-      "- list then setext resets list",
-      "Reset Setext",
-      "===",
-      "",
-      "    [indented-after-setext-reset](skip-setext.md)",
-      "",
-      "ab. not-numbered",
-      "",
-      "    [indented-after-alpha-dot](skip-alpha.md)",
-      "",
-      "12x not-numbered",
-      "",
-      "    [indented-after-digits-x](skip-dx.md)",
-      "",
-      "foo - not-bullet",
-      "",
-      "    [indented-after-mid-dash](skip-mdash.md)",
-      "",
-      "\t[tab-indented-code](missing.md)",
-      "After tab [post](post.md).",
-      "",
-      "12. numbered item",
-      "",
-      "    [numbered-indented](num.md)",
     ].join("\n");
     const parsed = parseMarkdown(md, 1);
-    expect(parsed.headings.map((h: { slug: string }) => h.slug)).toEqual(["reset-atx", "reset-setext"]);
+    expect(parsed.headings).toEqual([]);
     expect(parsed.links).toEqual([
-      { kind: "inline", rawTarget: "live.md", label: "live-after-unclosed", line: 1 },
+      { kind: "inline", rawTarget: "tilde-live.md", label: "tilde-live", line: 1 },
       { kind: "inline", rawTarget: "info.md", label: "live-info", line: 4 },
-      { kind: "inline", rawTarget: "after-fence.md", label: "not-indented-after-fence", line: 15 },
-      { kind: "inline", rawTarget: "two.md", label: "two-space-not-code", line: 22 },
-      { kind: "inline", rawTarget: "mid.md", label: "mid-four-space", line: 24 },
-      { kind: "inline", rawTarget: "cont.md", label: "continuation-not-code", line: 27 },
-      { kind: "inline", rawTarget: "list-blank.md", label: "list-after-blank", line: 31 },
-      { kind: "inline", rawTarget: "list.md", label: "list-cont-after-blank", line: 36 },
-      { kind: "inline", rawTarget: "after-atx.md", label: "not-indented-after-atx", line: 56 },
-      { kind: "inline", rawTarget: "post.md", label: "post", line: 84 },
-      { kind: "inline", rawTarget: "num.md", label: "numbered-indented", line: 88 },
+      { kind: "inline", rawTarget: "after-fence.md", label: "after-fence", line: 17 },
     ]);
   });
 
-  test("extracts ATX and Setext headings, parses links inside headings, and excludes non-paragraph Setext lines", () => {
+  test("ignores links inside blockquote fences and closes fence when blockquote ends", () => {
     const md = [
-      "Prose before heading [p1](p1.md)",
+      "a > ```",
+      "> [after-mid-gt](mid-gt.md)",
+      "> ```ts",
+      "> [quoted-fence](missing.md)",
+      ">",
+      "> [still-quoted-fence](missing2.md)",
+      "> ```",
+      "> [live-quoted](live-q.md)",
+      "",
+      "> ~~~md",
+      "> [unclosed-quoted](missing3.md)",
+      "[after-blockquote-exit](after-bq.md)",
+      "> [new-blockquote](new-bq.md)",
+    ].join("\n");
+    expect(parseMarkdown(md, 1).links).toEqual([
+      { kind: "inline", rawTarget: "mid-gt.md", label: "after-mid-gt", line: 2 },
+      { kind: "inline", rawTarget: "live-q.md", label: "live-quoted", line: 8 },
+      { kind: "inline", rawTarget: "after-bq.md", label: "after-blockquote-exit", line: 12 },
+      { kind: "inline", rawTarget: "new-bq.md", label: "new-blockquote", line: 13 },
+    ]);
+  });
+
+  test("ignores links inside list-indented backtick and tilde fences across blank lines", () => {
+    const md = [
+      "1.  numbered item",
+      "    ```ts",
+      "    [list-fence](missing.md)",
+      "",
+      "    [list-fence-after-blank](missing2.md)",
+      "    ```",
+      "",
+      "    [live-after-list-fence](after-lf.md)",
+      "",
+      "-     wide bullet",
+      "      ~~~md",
+      "      [wide-tilde](missing3.md)",
+      "      ~~~",
+      "      [live-after-wide](after-wide.md)",
+      "",
+      "   - indented bullet",
+      "     ```",
+      "     [nested-fence](missing4.md)",
+      "    [less-indented-in-fence](missing5.md)",
+      "    ```",
+      "     [live-after-nested](after-nested.md)",
+    ].join("\n");
+    expect(parseMarkdown(md, 1).links).toEqual([
+      { kind: "inline", rawTarget: "after-lf.md", label: "live-after-list-fence", line: 8 },
+      { kind: "inline", rawTarget: "after-wide.md", label: "live-after-wide", line: 14 },
+      { kind: "inline", rawTarget: "after-nested.md", label: "live-after-nested", line: 21 },
+    ]);
+  });
+
+  test.each([
+    { label: "list reset by one-space line", md: "- item\n one-space\n\n    [skip](skip.md)" },
+    { label: "list reset by mid-line spaces", md: "- item\na  b\n\n    [skip](skip.md)" },
+    { label: "list reset by top-level fence", md: "- item\n```\n```\n\n    [skip](skip.md)" },
+    { label: "list reset by ATX heading", md: "- item\n## Reset ATX\n\n    [skip](skip.md)" },
+    { label: "list reset by reference def", md: "- item\n[r]: r.md\n\n    [skip](skip.md)" },
+    { label: "list reset by Setext heading", md: "- item\nReset Setext\n===\n\n    [skip](skip.md)" },
+    { label: "non-list two-space line", md: "  two-spaces\n\n    [skip](skip.md)" },
+    { label: "quoted list reset by unquoted indent", md: "> - item\n  unquoted\n\n    [skip](skip.md)" },
+    { label: "alpha dot non-numbered line", md: "ab. not-numbered\n\n    [skip](skip.md)" },
+    { label: "digits-x non-numbered line", md: "12x not-numbered\n\n    [skip](skip.md)" },
+    { label: "mid-line dash non-bullet", md: "foo - not-bullet\n\n    [skip](skip.md)" },
+    { label: "tab-indented code line", md: "\n\t[tab-code](skip.md)" },
+  ])("ignores indented code block after $label", ({ md }) => {
+    expect(parseMarkdown(md, 1).links).toEqual([]);
+  });
+
+  test.each([
+    { label: "two-space indented line", md: "\n  [two](two.md)", expected: "two.md" },
+    { label: "mid-line four spaces", md: "\nfoo    [mid](mid.md)", expected: "mid.md" },
+    { label: "paragraph continuation indent", md: "Para\n    [cont](cont.md)", expected: "cont.md" },
+    { label: "list continuation after blank", md: "- item\n\n    [lb](lb.md)", expected: "lb.md" },
+    { label: "indented list cont after blank", md: "- item\n  cont\n\n    [lc](lc.md)", expected: "lc.md" },
+    { label: "numbered list after blank", md: "12. item\n\n    [num](num.md)", expected: "num.md" },
+    { label: "indented line directly after ATX", md: "## H\n    [atx](atx.md)", expected: "atx.md" },
+    { label: "prose line after tab code", md: "\t[skip](skip.md)\nAfter [post](post.md).", expected: "post.md" },
+    {
+      label: "quoted list unquoted fence text",
+      md: "> -   item\n\n      ```\n      [live](live.md)",
+      expected: "live.md",
+    },
+    {
+      label: "four-space ticks after list reset",
+      md: "1.  item\nplain\n    ```\n    [live](live.md)",
+      expected: "live.md",
+    },
+    {
+      label: "under-indented ticks in wide list",
+      md: "-     wide\n\n  text```\n  [live](live.md)",
+      expected: "live.md",
+    },
+  ])("parses live link in non-code context $label", ({ md, expected }) => {
+    expect(parseMarkdown(md, 1).links.map((item: { rawTarget: string }) => item.rawTarget)).toEqual([expected]);
+  });
+
+  test("extracts Setext H1 and H2 headings and parses links inside Setext headings", () => {
+    const md = [
+      "Prose [p1](p1.md)",
       "  Top Title [h1](h1.md)  ",
       "  =========",
       "  =========",
-      "    [not-indented-after-setext](after-set.md)",
-      "Prose before H2 [p2](p2.md)",
+      "    [after-set](after-set.md)",
+      "Prose [p2](p2.md)",
       "Section Sub",
       "-----------  ",
-      "Prose before ATX [p3](p3.md)",
+    ].join("\n");
+    const parsed = parseMarkdown(md, 1);
+    expect(parsed.headings).toEqual([
+      { level: 1, text: "Top Title [h1](h1.md)", slug: "top-title-h1", line: 2 },
+      { level: 2, text: "Section Sub", slug: "section-sub", line: 7 },
+    ]);
+    expect(parsed.links).toEqual([
+      { kind: "inline", rawTarget: "p1.md", label: "p1", line: 1 },
+      { kind: "inline", rawTarget: "h1.md", label: "h1", line: 2 },
+      { kind: "inline", rawTarget: "after-set.md", label: "after-set", line: 5 },
+      { kind: "inline", rawTarget: "p2.md", label: "p2", line: 6 },
+    ]);
+  });
+
+  test("extracts ATX headings with Unicode, duplicates, links, and closing hashes", () => {
+    const md = [
+      "Prose [p3](p3.md)",
       "## Café Résumé   ",
       "## 日本語 見出し",
       "## API & CLI",
@@ -312,62 +403,39 @@ describe("Markdown link, heading, and code-context parsing", () => {
       "###",
       "#NoSpaceNotHeading",
       "foo # mid-hash",
-      "> quote",
-      "---",
-      "foo > not-quote",
-      "---",
-      "- list",
-      "---",
-      "***  ",
-      "---",
-      "foo ---",
-      "---",
-      "---x",
-      "---",
-      "a---b",
-      "---",
-      "    [indented-after-heading](ind.md)",
-      "",
-      "Not Setext 1",
-      "foo ---",
-      "Not Setext 2",
-      "--- extra",
-      "Trailing line at EOF",
     ].join("\n");
     const parsed = parseMarkdown(md, 1);
-    expect(
-      parsed.headings.map((h: { level: number; text: string; slug: string; line: number }) => ({
-        level: h.level,
-        text: h.text,
-        slug: h.slug,
-        line: h.line,
-      })),
-    ).toEqual([
-      { level: 1, text: "Top Title [h1](h1.md)", slug: "top-title-h1", line: 2 },
-      { level: 2, text: "Section Sub", slug: "section-sub", line: 7 },
-      { level: 2, text: "Café Résumé", slug: "café-résumé", line: 10 },
-      { level: 2, text: "日本語 見出し", slug: "日本語-見出し", line: 11 },
-      { level: 2, text: "API & CLI", slug: "api--cli", line: 12 },
-      { level: 2, text: "API & CLI", slug: "api--cli-1", line: 13 },
-      { level: 2, text: "API & CLI", slug: "api--cli-2", line: 14 },
-      { level: 2, text: "`Code` and [Link](x.md)", slug: "code-and-link", line: 15 },
-      { level: 2, text: "Mid # Hash", slug: "mid--hash", line: 16 },
-      { level: 2, text: "Tight##", slug: "tight", line: 17 },
-      { level: 3, text: "", slug: "", line: 18 },
-      { level: 2, text: "foo > not-quote", slug: "foo--not-quote", line: 23 },
-      { level: 2, text: "foo ---", slug: "foo----", line: 29 },
-      { level: 2, text: "---x", slug: "---x", line: 31 },
-      { level: 2, text: "a---b", slug: "a---b", line: 33 },
+    expect(parsed.headings).toEqual([
+      { level: 2, text: "Café Résumé", slug: "café-résumé", line: 2 },
+      { level: 2, text: "日本語 見出し", slug: "日本語-見出し", line: 3 },
+      { level: 2, text: "API & CLI", slug: "api--cli", line: 4 },
+      { level: 2, text: "API & CLI", slug: "api--cli-1", line: 5 },
+      { level: 2, text: "API & CLI", slug: "api--cli-2", line: 6 },
+      { level: 2, text: "`Code` and [Link](x.md)", slug: "code-and-link", line: 7 },
+      { level: 2, text: "Mid # Hash", slug: "mid--hash", line: 8 },
+      { level: 2, text: "Tight##", slug: "tight", line: 9 },
+      { level: 3, text: "", slug: "", line: 10 },
     ]);
     expect(parsed.links).toEqual([
-      { kind: "inline", rawTarget: "p1.md", label: "p1", line: 1 },
-      { kind: "inline", rawTarget: "h1.md", label: "h1", line: 2 },
-      { kind: "inline", rawTarget: "after-set.md", label: "not-indented-after-setext", line: 5 },
-      { kind: "inline", rawTarget: "p2.md", label: "p2", line: 6 },
-      { kind: "inline", rawTarget: "p3.md", label: "p3", line: 9 },
-      { kind: "inline", rawTarget: "x.md", label: "Link", line: 15 },
-      { kind: "inline", rawTarget: "ind.md", label: "indented-after-heading", line: 35 },
+      { kind: "inline", rawTarget: "p3.md", label: "p3", line: 1 },
+      { kind: "inline", rawTarget: "x.md", label: "Link", line: 7 },
     ]);
+  });
+
+  test.each([
+    { label: "blockquote line", md: "> quote\n---", expectedSlugs: [] },
+    { label: "list item line", md: "- list\n---", expectedSlugs: [] },
+    { label: "thematic break line", md: "***  \n---", expectedSlugs: [] },
+    { label: "mid-line underline", md: "Not Setext\nfoo ---", expectedSlugs: [] },
+    { label: "trailing text on underline", md: "Not Setext\n--- extra", expectedSlugs: [] },
+    { label: "non-blockquote mid-line angle", md: "foo > not-quote\n---", expectedSlugs: ["foo--not-quote"] },
+    {
+      label: "non-break text with dashes",
+      md: "foo ---\n---\n---x\n---\na---b\n---",
+      expectedSlugs: ["foo----", "---x", "a---b"],
+    },
+  ])("classifies Setext heading eligibility for $label", ({ md, expectedSlugs }) => {
+    expect(parseMarkdown(md, 1).headings.map((h: { slug: string }) => h.slug)).toEqual(expectedSlugs);
   });
 
   test("strips inline formatting and disambiguates colliding pre-suffixed heading slugs", () => {
@@ -586,6 +654,18 @@ describe("Internal Markdown and wikilink target resolution", () => {
       label: "bundle root escape above repo root",
       source: "wiki/a.md",
       link: { kind: "inline" as const, rawTarget: "/../../etc/passwd", label: "x", line: 1 },
+      code: "path-escape",
+    },
+    {
+      label: "bundle root bounce above wiki root",
+      source: "wiki/a.md",
+      link: { kind: "inline" as const, rawTarget: "/../wiki/target.md", label: "x", line: 1 },
+      code: "path-escape",
+    },
+    {
+      label: "bare bundle root slash",
+      source: "wiki/a.md",
+      link: { kind: "inline" as const, rawTarget: "/", label: "x", line: 1 },
       code: "path-escape",
     },
   ])("rejects invalid link $label", ({ source, link, code }) => {

@@ -1355,7 +1355,7 @@ const PLANNED_HANDLERS: { [G in keyof GateScopePlan]: PlannedHandler<GateScopePl
   G9: (d) => dispatchPolicyGate("G9", d),
   G10: runStageG10,
   G11: async (d) => enforceDeclaredOutcome(await runG11Trivy(buildDirectCtx(d)), d),
-  G12: async (d) => {
+  G12: async (d, scope) => {
     if (d.options.config?.gates.wiki?.enabled === true) {
       const evaluated = await evaluateWikiCheck({
         root: d.options.root,
@@ -1363,7 +1363,7 @@ const PLANNED_HANDLERS: { [G in keyof GateScopePlan]: PlannedHandler<GateScopePl
         config: d.options.config,
         stage: d.options.stage,
         staged: false,
-        full: d.options.affectedModel === undefined,
+        full: scope?.mode !== "affected",
         baseSha: d.options.baseSha,
         headSha: d.hbmCtx.headSha,
         testedMergeSha: d.hbmCtx.testedMergeSha,
@@ -1374,6 +1374,14 @@ const PLANNED_HANDLERS: { [G in keyof GateScopePlan]: PlannedHandler<GateScopePl
         env: d.env,
         now: d.now,
       });
+      if (scope) {
+        return withScope(evaluated.result, {
+          ...scope,
+          mode: evaluated.wiki.actualMode,
+          cache: "never",
+          ...(evaluated.wiki.fallbackReason ? { reason: evaluated.wiki.fallbackReason } : {}),
+        });
+      }
       return evaluated.result;
     }
     return enforceDeclaredOutcome(runG12Wiki(buildDirectCtx(d)), d);
@@ -1413,7 +1421,7 @@ async function runPlannedGate<G extends keyof GateScopePlan>(
   const result =
     (d.stageCache.active ? undefined : cachedPassResult(gate, scope, d.options.cachedPasses)) ??
     (await PLANNED_HANDLERS[gate](d, scope));
-  return scope ? withScope(result, scope) : result;
+  return scope && !asObject(result.evidence)?.scope ? withScope(result, scope) : result;
 }
 
 /** G6 is unplanned: its handler records the scope of the mutation lane that ran. */

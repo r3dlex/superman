@@ -37,12 +37,18 @@ export function resolveTagUri(
 }
 
 export function isUnsafeYamlTag(resolvedTag: string): boolean {
-  const tag = resolvedTag.toLowerCase();
-  const unsafePrefix = /^(?:!!?|tag:yaml\.org,2002:)(?:js|javascript|python|ruby|php|perl|java)(?:\/|:|\.|!|$)/u;
-  const unsafeSegment = /(?:^|[:/!])(?:js|javascript|python|ruby|php|perl|java)\//u;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(resolvedTag);
+  } catch {
+    return true;
+  }
+  const tag = decoded.toLowerCase();
+  const unsafeBareLang = /^(?:!!?|tag:yaml\.org,2002:)(?:js|javascript|python|ruby|php|perl|javax|java)(?:!|$)/u;
+  const unsafeLangPath = /(?:^|[:/!])(?:js|javascript|python|ruby|php|perl|javax|java)[/:.]/u;
   const unsafeKeyword =
-    /^(?:!!?|tag:yaml\.org,2002:)(?:exec|eval|function|regexp|undefined|object\/(?:apply|new|construct))$/u;
-  return unsafePrefix.test(tag) || unsafeSegment.test(tag) || unsafeKeyword.test(tag);
+    /^(?:!!?|tag:yaml\.org,2002:)(?:exec|eval|function|regexp|undefined|object\/(?:apply|new|construct))(?:[/:.!]|$)/u;
+  return unsafeBareLang.test(tag) || unsafeLangPath.test(tag) || unsafeKeyword.test(tag);
 }
 
 function isYamlNullText(raw: string): boolean {
@@ -209,6 +215,7 @@ function readQuotedScalar(
   let skipUntil = 0;
   let line = startLine;
   let out = "";
+  let protectedLen = 0;
   for (const [offset, ch] of rest.split("").entries()) {
     if (offset < skipUntil) continue;
     const pos = start + 1 + offset;
@@ -216,12 +223,13 @@ function readQuotedScalar(
     if (handled) {
       if (handled.kind === "done") return { value: out, endIndex: handled.endIndex, endLine: line };
       out += handled.text;
+      protectedLen = out.length;
       skipUntil = handled.nextOffset;
       line += handled.linesAdded;
       continue;
     }
     if (ch === "\n") {
-      out = out.replace(/[ \t]+$/u, "");
+      out = out.slice(0, protectedLen) + out.slice(protectedLen).replace(/[ \t]+$/u, "");
       const folded = foldQuotedBreak(source, pos);
       out += folded.text;
       skipUntil = folded.nextIndex - (start + 1);
@@ -309,23 +317,24 @@ function countLeadingSpaces(lineText: string): number {
 
 function foldBlockLines(contentLines: readonly string[]): string {
   let out = "";
-  for (const [i, current] of contentLines.entries()) {
-    if (i === 0) {
-      out += current;
+  let prevIndented: boolean | undefined;
+  let emptyCount = 0;
+  for (const current of contentLines) {
+    if (current === "") {
+      emptyCount += 1;
       continue;
     }
-    const prev = contentLines[i - 1] as string;
-    const prevIndented = prev[0] === " " || prev[0] === "\t";
     const curIndented = current[0] === " " || current[0] === "\t";
-    if (current === "") {
-      out += prevIndented ? "\n\n" : "\n";
-    } else if (prev === "") {
-      out += current;
+    if (prevIndented === undefined) {
+      out += "\n".repeat(emptyCount);
     } else if (prevIndented || curIndented) {
-      out += `\n${current}`;
+      out += "\n".repeat(emptyCount + 1);
     } else {
-      out += ` ${current}`;
+      out += emptyCount === 0 ? " " : "\n".repeat(emptyCount);
     }
+    out += current;
+    prevIndented = curIndented;
+    emptyCount = 0;
   }
   return out;
 }

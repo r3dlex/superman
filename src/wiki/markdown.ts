@@ -57,8 +57,56 @@ function isIndentedCodeLine(line: string): boolean {
   return /^(?: {4}|\t)/u.test(line);
 }
 
+function listMarkerIndent(line: string): number | undefined {
+  const match = /^( {0,3}(?:[-+*]|\d+[.)])[ \t]+)/u.exec(line);
+  return match ? (match[1] as string).length : undefined;
+}
+
 function isListItemLine(line: string): boolean {
-  return /^ {0,3}(?:[-+*]|\d+[.)])[ \t]/u.test(line);
+  return listMarkerIndent(line) !== undefined;
+}
+
+function stripBlockquotePrefix(line: string): { quoteDepth: number; rest: string } {
+  let rest = line;
+  let quoteDepth = 0;
+  for (const _step of line) {
+    const match = /^ {0,3}> ?/u.exec(rest);
+    if (!match) break;
+    quoteDepth += 1;
+    rest = rest.slice(match[0].length);
+  }
+  return { quoteDepth, rest };
+}
+
+function stripLeadingIndent(text: string, indentOffset: number): string {
+  const leadingSpaces = (/^ */u.exec(text) as RegExpExecArray)[0].length;
+  return text.slice(Math.min(leadingSpaces, indentOffset));
+}
+
+export function stripInlineCodeSpans(text: string): string {
+  let out = "";
+  let skipUntil = 0;
+  for (const [pos, ch] of text.split("").entries()) {
+    if (pos < skipUntil) continue;
+    if (ch === "\\" && isAsciiPunctuation(text[pos + 1])) {
+      out += text.slice(pos, pos + 2);
+      skipUntil = pos + 2;
+      continue;
+    }
+    if (ch === "`") {
+      const span = findCodeSpanEnd(text, pos);
+      if (span) {
+        skipUntil = span.endIndex;
+      } else {
+        const ticks = (/^`+/u.exec(text.slice(pos)) as RegExpExecArray)[0];
+        out += ticks;
+        skipUntil = pos + ticks.length;
+      }
+      continue;
+    }
+    out += ch;
+  }
+  return out;
 }
 
 function skipWs(text: string, pos: number): number {
@@ -269,6 +317,32 @@ function countLinesBefore(text: string, index: number): number {
   return text.slice(0, index).split("\n").length - 1;
 }
 
+function emitBracketLink(params: {
+  isImage: boolean;
+  kind: "inline" | "reference";
+  rawTarget: string;
+  label: string;
+  line: number;
+  definitions: ReadonlyMap<string, string>;
+  links: MarkdownLink[];
+}): boolean {
+  if (!params.isImage) {
+    const inner: MarkdownLink[] = [];
+    scanInlineText(params.label, params.line, params.definitions, inner, false);
+    if (inner.some((item) => item.kind !== "image")) return false;
+    params.links.push(...inner);
+  } else {
+    scanInlineText(params.label, params.line, params.definitions, params.links, true);
+  }
+  params.links.push({
+    kind: params.isImage ? "image" : params.kind,
+    rawTarget: params.rawTarget,
+    label: params.label,
+    line: params.line,
+  });
+  return true;
+}
+
 function scanInlineText(
   text: string,
   baseLine: number,
@@ -301,14 +375,10 @@ function scanInlineText(
 
     if (text[afterBracket] === "(") {
       const parsed = parseInlineParenDestination(text, afterBracket);
-      if (parsed) {
-        scanInlineText(label, line, definitions, links, true);
-        links.push({
-          kind: isImage ? "image" : "inline",
-          rawTarget: parsed.destination,
-          label,
-          line,
-        });
+      if (
+        parsed &&
+        emitBracketLink({ isImage, kind: "inline", rawTarget: parsed.destination, label, line, definitions, links })
+      ) {
         return parsed.endIndex;
       }
     }
@@ -319,14 +389,10 @@ function scanInlineText(
         const rawRef = text.slice(afterBracket + 1, refClose);
         const lookupKey = normalizeReferenceLabel(rawRef === "" ? label : rawRef);
         const resolved = definitions.get(lookupKey);
-        if (resolved !== undefined) {
-          scanInlineText(label, line, definitions, links, true);
-          links.push({
-            kind: isImage ? "image" : "reference",
-            rawTarget: resolved,
-            label,
-            line,
-          });
+        if (
+          resolved !== undefined &&
+          emitBracketLink({ isImage, kind: "reference", rawTarget: resolved, label, line, definitions, links })
+        ) {
           return refClose;
         }
       }
@@ -334,13 +400,12 @@ function scanInlineText(
 
     const shortcutKey = normalizeReferenceLabel(label);
     const shortcutDest = definitions.get(shortcutKey);
-    if (shortcutDest !== undefined && text[afterBracket] !== "(" && text[afterBracket] !== "[") {
-      links.push({
-        kind: isImage ? "image" : "reference",
-        rawTarget: shortcutDest,
-        label,
-        line,
-      });
+    if (
+      shortcutDest !== undefined &&
+      text[afterBracket] !== "(" &&
+      text[afterBracket] !== "[" &&
+      emitBracketLink({ isImage, kind: "reference", rawTarget: shortcutDest, label, line, definitions, links })
+    ) {
       return afterBracket;
     }
     return 0;
@@ -348,6 +413,26 @@ function scanInlineText(
 }
 
 type ProseSegment = { text: string; startLine: number };
+type ActiveFence = FenceState & { quoteDepth: number; indentOffset: number };
+
+function tryOpenBlockFence(
+  lineText: string,
+  prevWasList: boolean,
+  listIndent: number,
+  listQuoteDepth: number,
+): ActiveFence | undefined {
+  const { quoteDepth, rest } = stripBlockquotePrefix(lineText);
+  const direct = parseOpeningFence(rest);
+  if (direct) return { ...direct, quoteDepth, indentOffset: 0 };
+  if (prevWasList && quoteDepth === listQuoteDepth) {
+    const spaces = (/^ */u.exec(rest) as RegExpExecArray)[0].length;
+    if (spaces >= listIndent) {
+      const nested = parseOpeningFence(rest.slice(listIndent));
+      if (nested) return { ...nested, quoteDepth, indentOffset: listIndent };
+    }
+  }
+  return undefined;
+}
 
 export function parseMarkdown(body: string, bodyStartLine = 1): MarkdownParseResult {
   const normalized = body.replaceAll("\r\n", "\n");
@@ -357,9 +442,11 @@ export function parseMarkdown(body: string, bodyStartLine = 1): MarkdownParseRes
   const definitions = new Map<string, string>();
   const proseSegments: ProseSegment[] = [];
 
-  let fence: FenceState | undefined;
+  let fence: ActiveFence | undefined;
   let prevBlank = true;
   let prevWasList = false;
+  let listIndent = 0;
+  let listQuoteDepth = 0;
   let nextIdx = 0;
 
   let currentProse: string[] = [];
@@ -374,11 +461,18 @@ export function parseMarkdown(body: string, bodyStartLine = 1): MarkdownParseRes
     const lineNumber = bodyStartLine + idx;
 
     if (fence) {
-      if (isClosingFence(lineText, fence)) {
+      const stripped = stripBlockquotePrefix(lineText);
+      if (stripped.quoteDepth < fence.quoteDepth) {
         fence = undefined;
+      } else {
+        const candidate = stripLeadingIndent(stripped.rest, fence.indentOffset);
+        if (isClosingFence(candidate, fence)) {
+          prevWasList = fence.indentOffset > 0;
+          fence = undefined;
+        }
+        prevBlank = false;
+        continue;
       }
-      prevBlank = false;
-      continue;
     }
 
     if (lineText.trim() === "") {
@@ -387,11 +481,10 @@ export function parseMarkdown(body: string, bodyStartLine = 1): MarkdownParseRes
       continue;
     }
 
-    const opening = parseOpeningFence(lineText);
+    const opening = tryOpenBlockFence(lineText, prevWasList, listIndent, listQuoteDepth);
     if (opening) {
       flushProse();
       fence = opening;
-      prevWasList = false;
       continue;
     }
 
@@ -437,7 +530,15 @@ export function parseMarkdown(body: string, bodyStartLine = 1): MarkdownParseRes
 
     if (currentProse.length === 0) currentProseStart = lineNumber;
     currentProse.push(lineText);
-    prevWasList = isListItemLine(lineText) || (prevWasList && /^ {2,}/u.test(lineText));
+    const bq = stripBlockquotePrefix(lineText);
+    const markerIndent = listMarkerIndent(bq.rest);
+    if (markerIndent !== undefined) {
+      prevWasList = true;
+      listIndent = markerIndent;
+      listQuoteDepth = bq.quoteDepth;
+    } else {
+      prevWasList = prevWasList && bq.quoteDepth === listQuoteDepth && /^ {2,}/u.test(bq.rest);
+    }
     prevBlank = false;
   }
   flushProse();

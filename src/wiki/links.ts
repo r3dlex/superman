@@ -23,18 +23,22 @@ function decodePercent(raw: string): { ok: true; value: string } | { ok: false }
   }
 }
 
-function resolveRelativeWithinRepo(sourceFile: string, relativeTarget: string): string | undefined {
-  const baseSegments = posix.dirname(sourceFile).split("/");
+function resolveSegments(initial: readonly string[], relativeTarget: string): string | undefined {
+  const segments = [...initial];
   for (const part of relativeTarget.split("/")) {
     if (part === "" || part === ".") continue;
     if (part === "..") {
-      if (baseSegments.length === 0) return undefined;
-      baseSegments.pop();
+      if (segments.length === 0) return undefined;
+      segments.pop();
       continue;
     }
-    baseSegments.push(part);
+    segments.push(part);
   }
-  return baseSegments.join("/");
+  return segments.join("/");
+}
+
+function resolveRelativeWithinRepo(sourceFile: string, relativeTarget: string): string | undefined {
+  return resolveSegments(posix.dirname(sourceFile).split("/"), relativeTarget);
 }
 
 function isAllowedInternalDestination(sourceFile: string, targetFile: string): boolean {
@@ -173,8 +177,8 @@ export function resolveWikiLinkTarget(sourceFile: string, link: MarkdownLink): R
 
   let targetFile: string | undefined;
   if (decodedPath.startsWith("/")) {
-    const sub = resolveRelativeWithinRepo("wiki/index.md", decodedPath);
-    if (!sub?.startsWith("wiki/")) {
+    const inner = resolveSegments([], decodedPath);
+    if (!inner) {
       return {
         kind: "invalid",
         code: "path-escape",
@@ -182,7 +186,7 @@ export function resolveWikiLinkTarget(sourceFile: string, link: MarkdownLink): R
         fix: "target a file inside wiki/ with a valid bundle-root path",
       };
     }
-    targetFile = sub;
+    targetFile = `wiki/${inner}`;
   } else {
     targetFile = resolveRelativeWithinRepo(sourceFile, decodedPath);
   }

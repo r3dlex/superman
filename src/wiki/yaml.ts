@@ -89,6 +89,10 @@ function withActiveAnchor<T>(ctx: ParserContext, anchor: string | undefined, fn:
   }
 }
 
+function setMappingProp(obj: Record<string, YamlValue>, key: string, value: YamlValue): void {
+  Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 function cloneWithBudget(value: YamlValue, ctx: ParserContext, depth: number, line: number): YamlValue {
   checkDepth(depth, line);
   countNode(ctx, line);
@@ -98,7 +102,7 @@ function cloneWithBudget(value: YamlValue, ctx: ParserContext, depth: number, li
   }
   const out: Record<string, YamlValue> = {};
   for (const [k, v] of Object.entries(value)) {
-    out[k] = cloneWithBudget(v, ctx, depth + 1, line);
+    setMappingProp(out, k, cloneWithBudget(v, ctx, depth + 1, line));
   }
   return out;
 }
@@ -162,7 +166,7 @@ function isCommentStart(text: string, index: number): boolean {
   return index === 0 || text[index - 1] === " " || text[index - 1] === "\t";
 }
 
-function stripInlineComment(text: string): string {
+function splitInlineComment(text: string): { text: string; hasComment: boolean } {
   let cut = text.length;
   scanOutsideQuotes(text, (ch, i) => {
     if (ch === "#" && isCommentStart(text, i)) {
@@ -171,7 +175,11 @@ function stripInlineComment(text: string): string {
     }
     return false;
   });
-  return text.slice(0, cut).trimEnd();
+  return { text: text.slice(0, cut).trimEnd(), hasComment: cut < text.length };
+}
+
+function stripInlineComment(text: string): string {
+  return splitInlineComment(text).text;
 }
 
 function isBlankOrComment(lineText: string): boolean {
@@ -308,7 +316,7 @@ function readFlowPlainScalar(cursor: FlowCursor, stopOnColon: boolean): string {
       throw new YamlSyntaxError("ambiguous unquoted colon in flow scalar", cursor.line, 1);
     }
     if (ch === "\n") cursor.line += 1;
-    cursor.pos += 1;
+    cursor.pos += ch.length;
   }
   return cursor.source
     .slice(start, cursor.pos)
@@ -382,7 +390,9 @@ function parseFlowSequence(
       const mapKey = canonicalMappingKey(keyVal, itemLine);
       cursor.pos += 1;
       const val = parseFlowNode(cursor, ctx, depth + 1, childPointer(itemPointer, mapKey), false);
-      items.push({ [mapKey]: val });
+      const pair: Record<string, YamlValue> = {};
+      setMappingProp(pair, mapKey, val);
+      items.push(pair);
     } else {
       if (cursor.pos === itemStartPos) {
         throw new YamlSyntaxError("unexpected token in flow sequence", cursor.line, 1);
@@ -426,7 +436,7 @@ function parseFlowMapping(
     } else if (!explicitKey) {
       throw new YamlSyntaxError(`expected ':' after flow mapping key "${key}"`, cursor.line, 1);
     }
-    obj[key] = val;
+    setMappingProp(obj, key, val);
   });
   return finishNode(ctx, pointer, props, obj, startLine);
 }
@@ -518,7 +528,9 @@ function parseMultilinePlainScalar(
   firstLineText: string,
   minIndent: number,
 ): { raw: string; nextIdx: number } {
-  const parts: string[] = [stripInlineComment(firstLineText)];
+  const first = splitInlineComment(firstLineText);
+  if (first.hasComment) return { raw: first.text, nextIdx: startIdx + 1 };
+  const parts: string[] = [first.text];
   let nextIdx = startIdx + 1;
   let pendingBlanks = 0;
   for (const [offset, lineText] of ctx.lines.slice(startIdx + 1).entries()) {
@@ -539,8 +551,10 @@ function parseMultilinePlainScalar(
     } else {
       parts.push(" ");
     }
-    parts.push(stripInlineComment(trimmed));
+    const cleaned = splitInlineComment(trimmed);
+    parts.push(cleaned.text);
     nextIdx = idx + 1;
+    if (cleaned.hasComment) break;
   }
   return { raw: parts.join(""), nextIdx };
 }
@@ -701,7 +715,7 @@ function parseBlockSequence(
       let res: { value: YamlValue; nextIdx: number };
       if (isBlockIndicator(trimmedAfter, "-")) {
         res = parseCompactBlockItem(ctx, idx, itemCol, trimmedAfter, depth, itemPointer, "seq");
-      } else if (findBlockMappingColon(trimmedAfter) !== undefined) {
+      } else if (isBlockIndicator(trimmedAfter, "?") || findBlockMappingColon(trimmedAfter) !== undefined) {
         res = parseCompactBlockItem(ctx, idx, itemCol, trimmedAfter, depth, itemPointer, "map");
       } else {
         res = parseInlineValue(ctx, idx, trimmedAfter, seqIndent, depth + 1, itemPointer, false);
@@ -775,12 +789,12 @@ function parseBlockMapping(
               childPointer(pointer, keyRes.key),
               true,
             );
-            obj[keyRes.key] = valRes.value;
+            setMappingProp(obj, keyRes.key, valRes.value);
             idx = valRes.nextIdx;
             continue;
           }
         }
-        obj[keyRes.key] = null;
+        setMappingProp(obj, keyRes.key, null);
         idx = valIdx;
         continue;
       }
@@ -802,7 +816,7 @@ function parseBlockMapping(
         childPointer(pointer, key),
         true,
       );
-      obj[key] = valRes.value;
+      setMappingProp(obj, key, valRes.value);
       idx = valRes.nextIdx;
     }
   });
@@ -896,12 +910,17 @@ function parseDirectivesAndMarkers(
 }
 
 export function parseYaml(input: string, baseLine = 1): YamlParseResult {
-  if (Buffer.byteLength(input, "utf8") > MAX_YAML_BYTES) {
-    return { ok: false, line: baseLine, column: 1, message: `YAML input exceeds ${MAX_YAML_BYTES}-byte safety budget` };
-  }
-  const normalized = input.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
-  const rawLines = (normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized).split("\n");
   try {
+    if (Buffer.byteLength(input, "utf8") > MAX_YAML_BYTES) {
+      return {
+        ok: false,
+        line: baseLine,
+        column: 1,
+        message: `YAML input exceeds ${MAX_YAML_BYTES}-byte safety budget`,
+      };
+    }
+    const normalized = input.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+    const rawLines = (normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized).split("\n");
     const { contentLines, contentBaseLine, tagHandles } = parseDirectivesAndMarkers(rawLines, baseLine);
     const startIdx = skipBlankAndCommentLines(contentLines, 0);
     if (startIdx >= contentLines.length) {
@@ -925,8 +944,10 @@ export function parseYaml(input: string, baseLine = 1): YamlParseResult {
     }
     return { ok: true, value: parsed.value, tags: ctx.tags };
   } catch (error) {
-    const err = error as YamlSyntaxError;
-    return { ok: false, line: err.line, column: err.column, message: err.message };
+    if (error instanceof YamlSyntaxError) {
+      return { ok: false, line: error.line, column: error.column, message: error.message };
+    }
+    throw error;
   }
 }
 

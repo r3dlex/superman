@@ -94,14 +94,65 @@ describe("wiki check CLI command execution and receipt safety", () => {
     if (repoDir) rmSync(repoDir, { recursive: true, force: true });
   });
 
-  test("returns exit 2 with top-level usage on unknown wiki subcommand or non-wiki check command", async () => {
-    const unknownSub = await run(["wiki", "other"], { cwd: repoDir, host: nodeHost(), now: () => FIXED_NOW_MS });
-    expect(unknownSub.code).toBe(2);
-    expect(unknownSub.stderr).toContain("superman --version");
+  test.each([
+    { label: "unknown wiki subcommand", args: ["wiki", "other"] },
+    { label: "non-wiki check command", args: ["other", "check"] },
+  ])("returns exit 2 with top-level usage for $label", async ({ args }) => {
+    const res = await run(args, { cwd: repoDir, host: nodeHost(), now: () => FIXED_NOW_MS });
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("superman --version");
+  });
 
-    const nonWikiCheck = await run(["other", "check"], { cwd: repoDir, host: nodeHost(), now: () => FIXED_NOW_MS });
-    expect(nonWikiCheck.code).toBe(2);
-    expect(nonWikiCheck.stderr).toContain("superman --version");
+  test("returns exit 2 when injected clock returns NaN", async () => {
+    const res = await runWikiCheckCommand(["--staged"], {
+      cwd: repoDir,
+      host: nodeHost(),
+      now: () => Number.NaN,
+    });
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("invalid clock");
+    expect(res.receipt).toBeUndefined();
+  });
+
+  test("refuses writing a receipt over a Git-tracked file inside .superman-ci", async () => {
+    const trackedHost = interceptGit((args) => args.includes("--literal-pathspecs") && args.includes("ls-files"), {
+      status: 0,
+      stdout: ".superman-ci/tracked.json\n",
+    });
+    const res = await runWikiCheckCommand(["--staged", "--receipt", ".superman-ci/tracked.json"], {
+      cwd: repoDir,
+      host: trackedHost,
+      now: () => FIXED_NOW_MS,
+    });
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("Git-tracked file");
+  });
+
+  test("refuses writing a project receipt when git ls-files check exits non-zero", async () => {
+    const failingHost = interceptGit((args) => args.includes("--literal-pathspecs") && args.includes("ls-files"), {
+      status: 128,
+      stderr: "git ls-files error",
+    });
+    const res = await runWikiCheckCommand(["--staged", "--receipt", ".superman-ci/failed-check.json"], {
+      cwd: repoDir,
+      host: failingHost,
+      now: () => FIXED_NOW_MS,
+    });
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("Git-tracked file");
+  });
+
+  test("skips git tracked-file check when writing a receipt inside git superman receipts directory", async () => {
+    const failingHost = interceptGit((args) => args.includes("--literal-pathspecs") && args.includes("ls-files"), {
+      status: 128,
+      stderr: "unexpected ls-files call",
+    });
+    const res = await runWikiCheckCommand(["--staged", "--receipt", ".git/superman/receipts/git-only.json"], {
+      cwd: repoDir,
+      host: failingHost,
+      now: () => FIXED_NOW_MS,
+    });
+    expect(res.code, res.stderr).toBe(0);
   });
 
   test("returns exit 2 with usage text on invalid CLI arguments", async () => {
