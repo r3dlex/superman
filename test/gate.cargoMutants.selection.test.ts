@@ -569,18 +569,15 @@ describe("cargo-mutants pull-request line and new-file selection", () => {
     expect(out.result.reason).toContain("failed to build unified diff");
   });
 
-  test("fails with deadline-exceeded when git diff exceeds timeout", async () => {
-    const root = tracker.makeDir();
-    writeSingleCrate(root, "sample-core", TOUCHED_CAND_SRC);
-    const adapter = createCargoMutantsAdapter();
-    const hangingGitHost = {
+  function makeHangingGitHost(root: string, hangCommand: "merge-base" | "diff"): ExecHost {
+    return {
       Command: class {
         private readonly args: string[];
         constructor(_program: string, options: { args: string[] }) {
           this.args = options.args;
         }
         spawn() {
-          if (this.args[0] === "merge-base") {
+          if (hangCommand === "diff" && this.args[0] === "merge-base") {
             return {
               pid: 1,
               stdout: new ReadableStream({
@@ -623,7 +620,20 @@ describe("cargo-mutants pull-request line and new-file selection", () => {
       },
       kill() {},
       cwd: () => root,
-    };
+    } as unknown as ExecHost;
+  }
+
+  test.each([
+    { label: "git diff", hangCommand: "diff" as const, expectedReason: "G6: cargo-mutants git diff timed out" },
+    {
+      label: "git merge-base",
+      hangCommand: "merge-base" as const,
+      expectedReason: "G6: cargo-mutants git merge-base timed out",
+    },
+  ])("fails with deadline-exceeded when $label exceeds timeout", async ({ hangCommand, expectedReason }) => {
+    const root = tracker.makeDir();
+    writeSingleCrate(root, "sample-core", TOUCHED_CAND_SRC);
+    const adapter = createCargoMutantsAdapter();
     const res = await adapter.prepareRun?.({
       mode: "count",
       run: { id: "changed-lines", mode: "changed-lines", files: ["src/lib.rs"] },
@@ -644,13 +654,13 @@ describe("cargo-mutants pull-request line and new-file selection", () => {
       baseSha: SHA_BASE,
       evaluatedSha: SHA_EVAL,
       env: {},
-      host: hangingGitHost as unknown as ExecHost,
+      host: makeHangingGitHost(root, hangCommand),
       timeoutMs: 15,
     });
     expect(res).toEqual({
       ok: false,
       kind: "deadline-exceeded",
-      reason: "G6: cargo-mutants git diff timed out",
+      reason: expectedReason,
     });
   });
 });
@@ -1076,13 +1086,12 @@ describe("cargo-mutants whole-scope package resolution", () => {
     if (!ignoredRes.ok) expect(ignoredRes.reason).toContain("excluded from Cargo workspace");
   });
 
-  test("rejects unlisted member and stray root source file in virtual workspace", () => {
+  test("rejects stray root source file in virtual workspace without [package]", () => {
     const root = tracker.makeDir();
     setupMultiPackageWorkspace(root);
-    const orphanRes = resolveCargoWorkspace(root, ["crates/orphan/src/lib.rs"]);
-    expect(orphanRes.ok).toBe(false);
-    if (!orphanRes.ok) expect(orphanRes.reason).toContain("not a Cargo workspace member");
-    expect(resolveCargoWorkspace(root, ["stray.rs"]).ok).toBe(false);
+    const strayRes = resolveCargoWorkspace(root, ["stray.rs"]);
+    expect(strayRes.ok).toBe(false);
+    if (!strayRes.ok) expect(strayRes.reason).toContain("could not resolve a Cargo.toml package");
   });
 
   test("whole-scope run passes declared packages via --package without --in-diff or --file", async () => {
@@ -1212,34 +1221,57 @@ describe("cargo-mutants whole-scope package resolution", () => {
     if (!res.ok) expect(res.reason).toContain("multiple Cargo workspaces: a, b");
   });
 
-  test("single-segment workspace members accepts top-level crate and rejects nested crate with same basename", () => {
+  test("single-segment workspace members entry accepts top-level crate", () => {
     const root = tracker.makeDir();
     writeFixtureFile(root, "Cargo.toml", '[workspace]\nmembers = ["core"]\n');
     writeFixtureFile(root, "core/Cargo.toml", '[package]\nname = "top-core"\n');
     writeFixtureFile(root, "core/src/lib.rs", "pub fn top() {}\n");
-    writeFixtureFile(root, "crates/core/Cargo.toml", '[package]\nname = "nested-core"\n');
-    writeFixtureFile(root, "crates/core/src/lib.rs", "pub fn nested() {}\n");
     const topRes = resolveCargoWorkspace(root, ["core/src/lib.rs"]);
     expect(topRes.ok).toBe(true);
     if (topRes.ok) expect(topRes.workspace.packages).toEqual(["top-core"]);
+  });
+
+  test("single-segment workspace members entry rejects nested crate with same basename", () => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "Cargo.toml", '[workspace]\nmembers = ["core"]\n');
+    writeFixtureFile(root, "crates/core/Cargo.toml", '[package]\nname = "nested-core"\n');
+    writeFixtureFile(root, "crates/core/src/lib.rs", "pub fn nested() {}\n");
     const nestedRes = resolveCargoWorkspace(root, ["crates/core/src/lib.rs"]);
     expect(nestedRes.ok).toBe(false);
     if (!nestedRes.ok) expect(nestedRes.reason).toContain("not a Cargo workspace member");
   });
 
-  test("single-segment workspace exclude rejects top-level crate while accepting nested crate with same basename", () => {
+  test("single-segment workspace exclude entry rejects top-level crate", () => {
     const root = tracker.makeDir();
     writeFixtureFile(root, "Cargo.toml", '[workspace]\nmembers = ["crates/*", "examples"]\nexclude = ["examples"]\n');
     writeFixtureFile(root, "examples/Cargo.toml", '[package]\nname = "top-examples"\n');
     writeFixtureFile(root, "examples/src/lib.rs", "pub fn top() {}\n");
-    writeFixtureFile(root, "crates/examples/Cargo.toml", '[package]\nname = "nested-examples"\n');
-    writeFixtureFile(root, "crates/examples/src/lib.rs", "pub fn nested() {}\n");
     const topRes = resolveCargoWorkspace(root, ["examples/src/lib.rs"]);
     expect(topRes.ok).toBe(false);
     if (!topRes.ok) expect(topRes.reason).toContain("excluded from Cargo workspace");
+  });
+
+  test("single-segment workspace exclude entry accepts nested crate with same basename", () => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "Cargo.toml", '[workspace]\nmembers = ["crates/*", "examples"]\nexclude = ["examples"]\n');
+    writeFixtureFile(root, "crates/examples/Cargo.toml", '[package]\nname = "nested-examples"\n');
+    writeFixtureFile(root, "crates/examples/src/lib.rs", "pub fn nested() {}\n");
     const nestedRes = resolveCargoWorkspace(root, ["crates/examples/src/lib.rs"]);
     expect(nestedRes.ok).toBe(true);
     if (nestedRes.ok) expect(nestedRes.workspace.packages).toEqual(["nested-examples"]);
+  });
+
+  test.each([
+    { label: "repeated leading ./ prefix", member: "././core", dir: "core", pkg: "core-pkg" },
+    { label: "internal ./ segment", member: "a./b", dir: "a./b", pkg: "dot-pkg" },
+  ])("resolves workspace member pattern with $label", ({ member, dir, pkg }) => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "Cargo.toml", `[workspace]\nmembers = ["${member}"]\n`);
+    writeFixtureFile(root, `${dir}/Cargo.toml`, `[package]\nname = "${pkg}"\n`);
+    writeFixtureFile(root, `${dir}/src/lib.rs`, "pub fn f() {}\n");
+    const res = resolveCargoWorkspace(root, [`${dir}/src/lib.rs`]);
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.workspace.packages).toEqual([pkg]);
   });
 
   test("workspace exclude rejects descendant crate nested under excluded directory", () => {
@@ -1252,15 +1284,14 @@ describe("cargo-mutants whole-scope package resolution", () => {
     if (!res.ok) expect(res.reason).toContain("excluded from Cargo workspace");
   });
 
-  test("ignores fake [workspace] headers inside triple double-quoted and single-quoted multiline strings", () => {
-    const doubleRoot = tracker.makeDir();
-    writeFixtureFile(
-      doubleRoot,
-      "Cargo.toml",
-      [
+  test.each([
+    {
+      label: "triple double-quoted",
+      pkg: "real-double",
+      manifest: [
         "[package]",
         'summary = """short"""',
-        'description = """start of multiline',
+        'description = """""\\"""',
         '\\"\\"\\" still inside multiline string',
         "[workspace]",
         'members = ["fake"]',
@@ -1268,41 +1299,91 @@ describe("cargo-mutants whole-scope package resolution", () => {
         'name = "real-double"',
         "",
       ].join("\n"),
-    );
-    writeFixtureFile(doubleRoot, "src/lib.rs", "pub fn d() {}\n");
-    const doubleRes = resolveCargoWorkspace(doubleRoot, ["src/lib.rs"]);
-    expect(doubleRes).toEqual({
+    },
+    {
+      label: "triple single-quoted",
+      pkg: "real-single",
+      manifest: [
+        "[package]",
+        "description = '''start of literal",
+        "[workspace]",
+        "'''",
+        'name = "real-single"',
+        "",
+      ].join("\n"),
+    },
+  ])("ignores fake [workspace] headers inside $label multiline strings", ({ pkg, manifest }) => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "Cargo.toml", manifest);
+    writeFixtureFile(root, "src/lib.rs", "pub fn f() {}\n");
+    expect(resolveCargoWorkspace(root, ["src/lib.rs"])).toEqual({
       ok: true,
       workspace: {
         wsRelDir: "",
-        wsCwd: doubleRoot,
+        wsCwd: root,
         isWorkspace: false,
-        packages: ["real-double"],
-        wsRelFiles: ["src/lib.rs"],
-      },
-    });
-
-    const singleRoot = tracker.makeDir();
-    writeFixtureFile(
-      singleRoot,
-      "Cargo.toml",
-      ["[package]", "description = '''start of literal", "[workspace]", "'''", 'name = "real-single"', ""].join("\n"),
-    );
-    writeFixtureFile(singleRoot, "src/lib.rs", "pub fn s() {}\n");
-    const singleRes = resolveCargoWorkspace(singleRoot, ["src/lib.rs"]);
-    expect(singleRes).toEqual({
-      ok: true,
-      workspace: {
-        wsRelDir: "",
-        wsCwd: singleRoot,
-        isWorkspace: false,
-        packages: ["real-single"],
+        packages: [pkg],
         wsRelFiles: ["src/lib.rs"],
       },
     });
   });
 
-  test("resolves root-package workspace root and member crates ignoring [package] exclude", () => {
+  test.each([
+    {
+      label: "triple double-quote with quote and hash",
+      manifest: '[package]\ndescription = """a " # """\nname = "real-pkg"\n',
+    },
+    {
+      label: "triple single-quote with quote and hash",
+      manifest: "[package]\ndescription = '''a ' # '''\nname = \"real-pkg\"\n",
+    },
+    {
+      label: "triple double-quote with escaped quote",
+      manifest: '[package]\ndescription = """escaped \\" # """\nname = "real-pkg"\n',
+    },
+    {
+      label: "triple single-quote ending in backslash",
+      manifest: "[package]\ndescription = '''c:\\'''\nname = \"real-pkg\"\n",
+    },
+    {
+      label: "single double-quote with escaped quote",
+      manifest: '[package]\ndescription = "a \\" """\nname = "real-pkg"\n',
+    },
+    {
+      label: "empty triple-quoted value before hash",
+      manifest: '[package]\ndescription = """"""#comment\nname = "real-pkg"\n',
+    },
+    {
+      label: "triple double-quote ending in quote",
+      manifest: '[package]\ndescription = """a""""\nname = "real-pkg"\n',
+    },
+    {
+      label: "unterminated single-line double quote",
+      manifest: '[package]\ndescription = "unterminated\nname = "real-pkg"\n',
+    },
+  ])("parses Cargo.toml package name after single-line $label", ({ manifest }) => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "Cargo.toml", manifest);
+    writeFixtureFile(root, "src/lib.rs", "pub fn f() {}\n");
+    const res = resolveCargoWorkspace(root, ["src/lib.rs"]);
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.workspace.packages).toEqual(["real-pkg"]);
+  });
+
+  test("resolves root package of a root-package workspace", () => {
+    const rootWs = tracker.makeDir();
+    writeFixtureFile(
+      rootWs,
+      "Cargo.toml",
+      '[package]\nname = "root-pkg"\nexclude = ["crates/sub"]\n[workspace]\nmembers = ["crates/sub"]\n',
+    );
+    writeFixtureFile(rootWs, "src/lib.rs", "pub fn r() {}\n");
+    const rootRes = resolveCargoWorkspace(rootWs, ["src/lib.rs"]);
+    expect(rootRes.ok).toBe(true);
+    if (rootRes.ok) expect(rootRes.workspace.packages).toEqual(["root-pkg"]);
+  });
+
+  test("resolves workspace member crate while ignoring [package] exclude", () => {
     const rootWs = tracker.makeDir();
     writeFixtureFile(
       rootWs,
@@ -1310,11 +1391,7 @@ describe("cargo-mutants whole-scope package resolution", () => {
       '[package]\nname = "root-pkg"\nexclude = ["crates/sub"]\n[workspace]\nmembers = ["crates/sub"]\n',
     );
     writeFixtureFile(rootWs, "crates/sub/Cargo.toml", '[package]\nname = "sub-pkg"\n');
-    writeFixtureFile(rootWs, "src/lib.rs", "pub fn r() {}\n");
     writeFixtureFile(rootWs, "crates/sub/src/lib.rs", "pub fn s() {}\n");
-    const rootRes = resolveCargoWorkspace(rootWs, ["src/lib.rs"]);
-    expect(rootRes.ok).toBe(true);
-    if (rootRes.ok) expect(rootRes.workspace.packages).toEqual(["root-pkg"]);
     const subRes = resolveCargoWorkspace(rootWs, ["crates/sub/src/lib.rs"]);
     expect(subRes.ok).toBe(true);
     if (subRes.ok) expect(subRes.workspace.packages).toEqual(["sub-pkg"]);
@@ -1379,6 +1456,16 @@ describe("cargo-mutants whole-scope package resolution", () => {
         wsRelFiles: ["inner-a/src/lib.rs"],
       },
     });
+  });
+
+  test("rejects orphan file inside nested virtual [workspace] without crossing to outer [package]", () => {
+    const root = tracker.makeDir();
+    writeFixtureFile(root, "Cargo.toml", '[package]\nname = "outer-pkg"\n');
+    writeFixtureFile(root, "subws/Cargo.toml", '[workspace]\nmembers = ["inner"]\n');
+    writeFixtureFile(root, "subws/orphan.rs", "pub fn o() {}\n");
+    const res = resolveCargoWorkspace(root, ["subws/orphan.rs"]);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.reason).toContain("could not resolve a Cargo.toml package");
   });
 
   test("fails seam execution with policy-refusal when Cargo.toml cannot be resolved", async () => {

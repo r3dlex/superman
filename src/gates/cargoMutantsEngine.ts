@@ -121,39 +121,71 @@ export async function readCargoMutantsInstalledVersion(ctx: {
   return { ok: true, version };
 }
 
-function skipRustTrivia(text: string, start: number): number {
+const RUST_WHITESPACE_RE = /[\s\u0085\u200e\u200f]/uy;
+const RUST_MUTANTS_IDENT_RE = /(?<!\w)(?:r#)?mutants(?!\w)/gu;
+const RUST_SKIP_IDENT_RE = /(?:r#)?skip(?!\w)/uy;
+
+function indexBlockComments(text: string): { get(pos: number): number | undefined } {
+  const ends = new Map<number | undefined, number>();
+  const stack: number[] = [];
+  for (const match of text.matchAll(/\/\*|\*\//dgu)) {
+    if (match[0] === "/*") stack.push(match.index);
+    else ends.set(stack.pop(), ((match.indices as RegExpIndicesArray)[0] as [number, number])[1]);
+  }
+  return ends;
+}
+
+function indexLineCommentEnds(text: string): ReadonlyMap<number, number> {
+  const ends = new Map<number, number>();
+  let pending: number[] = [];
+  for (const match of text.matchAll(/\/\/|\n/gu)) {
+    if (match[0] === "\n") {
+      for (const pos of pending) ends.set(pos, match.index + 1);
+      pending = [];
+    } else {
+      pending.push(match.index);
+    }
+  }
+  return ends;
+}
+
+function nextRustTriviaPos(
+  text: string,
+  pos: number,
+  blockEnds: { get(pos: number): number | undefined },
+  lineEnds: ReadonlyMap<number, number>,
+): number | undefined {
+  RUST_WHITESPACE_RE.lastIndex = pos;
+  const ws = RUST_WHITESPACE_RE.exec(text);
+  return ws ? RUST_WHITESPACE_RE.lastIndex : (blockEnds.get(pos) ?? lineEnds.get(pos));
+}
+
+function skipRustTrivia(
+  text: string,
+  start: number,
+  blockEnds: { get(pos: number): number | undefined },
+  lineEnds: ReadonlyMap<number, number>,
+): number {
   let pos = start;
-  let blockDepth = 0;
-  const tokenRe = /\s|\/\/[^\n]*|\/\*|\*\//gu;
-  tokenRe.lastIndex = start;
-  for (const match of text.matchAll(tokenRe)) {
-    const token = match[0];
-    if (blockDepth > 0) {
-      if (token === "/*") blockDepth += 1;
-      else if (token === "*/") {
-        blockDepth -= 1;
-        if (blockDepth === 0) pos = match.index + 2;
-      }
-      continue;
-    }
-    if (match.index !== pos) break;
-    if (token === "/*") {
-      blockDepth = 1;
-    } else if (token !== "*/") {
-      pos = match.index + token.length;
-    }
+  for (
+    let next = nextRustTriviaPos(text, pos, blockEnds, lineEnds);
+    next;
+    next = nextRustTriviaPos(text, next, blockEnds, lineEnds)
+  ) {
+    pos = next;
   }
   return pos;
 }
 
 function findMutantsSkipLine(text: string): number | undefined {
-  for (const match of text.matchAll(/(?<!\w)(?:r#)?mutants(?!\w)/gu)) {
-    const afterMutants = skipRustTrivia(text, match.index + match[0].length);
+  const blockEnds = indexBlockComments(text);
+  const lineEnds = indexLineCommentEnds(text);
+  for (const match of text.matchAll(RUST_MUTANTS_IDENT_RE)) {
+    const afterMutants = skipRustTrivia(text, match.index + match[0].length, blockEnds, lineEnds);
     if (!text.startsWith("::", afterMutants)) continue;
-    const afterColons = skipRustTrivia(text, afterMutants + 2);
-    const skipRe = /(?:r#)?skip(?!\w)/uy;
-    skipRe.lastIndex = afterColons;
-    if (skipRe.test(text)) {
+    const afterColons = skipRustTrivia(text, afterMutants + 2, blockEnds, lineEnds);
+    RUST_SKIP_IDENT_RE.lastIndex = afterColons;
+    if (RUST_SKIP_IDENT_RE.test(text)) {
       return text.slice(0, match.index).split("\n").length;
     }
   }
@@ -184,26 +216,36 @@ export function scanInScopeRustForMutantsSkip(
   return { ok: true };
 }
 
-function stripTomlComment(line: string): string {
-  let out = "";
-  let quote: '"' | "'" | undefined;
-  for (const ch of line) {
+function scanTomlLine(rawLine: string): { line: string; unclosedMultiline?: '"""' | "'''" } {
+  let quote: '"' | "'" | '"""' | "'''" | undefined;
+  let skipUntil = 0;
+  for (const [i, ch] of rawLine.split("").entries()) {
+    if (i < skipUntil) continue;
     if (quote !== undefined) {
-      out += ch;
-      if (ch === quote) quote = undefined;
-    } else if (ch === "#") {
-      break;
-    } else {
-      if (ch === '"' || ch === "'") quote = ch;
-      out += ch;
+      if ((quote === '"' || quote === '"""') && ch === "\\") {
+        skipUntil = i + 2;
+      } else if (rawLine.startsWith(quote, i)) {
+        skipUntil = i + quote.length;
+        quote = undefined;
+      }
+      continue;
+    }
+    if (ch === "#") return { line: rawLine.slice(0, i) };
+    if (rawLine.startsWith('"""', i) || rawLine.startsWith("'''", i)) {
+      quote = rawLine.slice(i, i + 3) as '"""' | "'''";
+      skipUntil = i + 3;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
     }
   }
-  return out;
+  return {
+    line: rawLine,
+    unclosedMultiline: quote === '"""' || quote === "'''" ? quote : undefined,
+  };
 }
 
 function normalizeMemberPattern(raw: string): string {
-  const withoutDot = raw.startsWith("./") ? raw.slice(2) : raw;
-  return withoutDot.replace(/\/+$/u, "");
+  return raw.replace(/^(?:\.\/)+/u, "").replace(/\/+$/u, "");
 }
 
 function extractQuotedStrings(raw: string): string[] {
@@ -250,7 +292,12 @@ function parseCargoManifest(rawText: string): ParsedCargoManifest {
       if (hasClosingTripleQuote(rawLine, multilineQuote)) multilineQuote = undefined;
       continue;
     }
-    const line = stripTomlComment(rawLine).trim();
+    const scanned = scanTomlLine(rawLine);
+    if (scanned.unclosedMultiline !== undefined) {
+      multilineQuote = scanned.unclosedMultiline;
+      continue;
+    }
+    const line = scanned.line.trim();
     if (pending) {
       pending.buffer = `${pending.buffer} ${line}`;
       if (line.includes("]")) {
@@ -267,11 +314,6 @@ function parseCargoManifest(rawText: string): ParsedCargoManifest {
     const [rawKey, ...rest] = line.split("=");
     const key = (rawKey as string).trim();
     const value = rest.join("=").trim();
-    if (value.startsWith('"""') || value.startsWith("'''")) {
-      const triple = value.slice(0, 3) as '"""' | "'''";
-      if (!hasClosingTripleQuote(value.slice(3), triple)) multilineQuote = triple;
-      continue;
-    }
     if (section === "package" && key === "name") {
       const parsedName = unquoteTomlString(value);
       if (parsedName !== undefined) state.packageName = parsedName;
@@ -337,8 +379,9 @@ function resolveFileCargoLocation(
     if (pkg === undefined && manifest.packageName !== undefined) {
       pkg = { dir, name: manifest.packageName, manifest };
     }
-    if (ws === undefined && manifest.hasWorkspace) {
+    if (manifest.hasWorkspace) {
       ws = { dir, manifest };
+      break;
     }
   }
   if (!pkg || !/^[A-Za-z][A-Za-z0-9_-]*$/u.test(pkg.name)) {
@@ -403,6 +446,13 @@ async function writeChangedFilesDiff(params: {
     { cwd: params.root, env: gitEnv, timeoutMs: params.timeoutMs },
     params.host,
   );
+  if (mergeBase.error?.code === "ETIMEDOUT") {
+    return {
+      ok: false,
+      kind: "deadline-exceeded",
+      reason: "G6: cargo-mutants git merge-base timed out",
+    };
+  }
   const diffBase =
     !mergeBase.error && mergeBase.status === 0 && nonEmptyText(mergeBase.stdout)
       ? mergeBase.stdout.trim()

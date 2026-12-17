@@ -391,11 +391,12 @@ function platformEntriesErrors(profiles: CiPlatform[], lockTools: Record<string,
   return errors;
 }
 
-function findCargoMutantsDeclaration(
-  engines: readonly MutationEngineConfigEntry[] | undefined,
-): MutationEngineDeclaration | undefined {
+function findCargoMutantsDeclaration(engines: readonly unknown[] | undefined): MutationEngineDeclaration | undefined {
   return (engines ?? []).find(
-    (item): item is MutationEngineDeclaration => isEngineDeclaration(item) && item.tool === CARGO_MUTANTS_ENGINE_NAME,
+    (item): item is MutationEngineDeclaration =>
+      isRecord(item) &&
+      isEngineDeclaration(item as MutationEngineConfigEntry) &&
+      item.tool === CARGO_MUTANTS_ENGINE_NAME,
   );
 }
 
@@ -415,9 +416,7 @@ function cargoMutantsConsistencyErrors(
     }
   }
   if (declared.length === 0) return [];
-  const cargoEntry = Array.isArray(mutationEngines)
-    ? findCargoMutantsDeclaration(mutationEngines as readonly MutationEngineConfigEntry[])
-    : undefined;
+  const cargoEntry = Array.isArray(mutationEngines) ? findCargoMutantsDeclaration(mutationEngines) : undefined;
   const expectedPin = cargoEntry
     ? (declared.find((item) => item.id === resolveEngineLeg(cargoEntry))?.pin ?? CARGO_MUTANTS_DEFAULT_VERSION)
     : (declared[0] as { id: string; pin: string }).pin;

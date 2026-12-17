@@ -346,46 +346,62 @@ describe("cargo-mutants pin validation against injection and drift", () => {
     expect(errors.some((e) => e.includes("conflicts with"))).toBe(false);
   });
 
-  test("ciProfileErrors omits duplicate conflict error when a platform declares an invalid or non-string cargo-mutants pin", () => {
-    const badWord = ciProfileErrors(
-      makeProfile({
-        perPlatformPins: { "linux-arm64": "27.1.0", "linux-x64": "latest" },
+  test.each([
+    { label: "invalid non-semver string", value: "latest" as unknown },
+    { label: "non-string array", value: ["27.2.0"] as unknown },
+  ])(
+    "ciProfileErrors omits duplicate conflict error when a platform declares $label cargo-mutants pin",
+    ({ value }) => {
+      const profile = makeProfile({
+        perPlatformPins: { "linux-arm64": "27.1.0" },
         mutationEngines: [RUST_ENGINE_ARM64],
-      }),
-      baseLockTools(),
-    );
-    expect(badWord.some((e) => e.includes("must be a strict semver"))).toBe(true);
-    expect(badWord.some((e) => e.includes("conflicts with"))).toBe(false);
+      });
+      const profiles = profile.profiles as { id: string; tools: Record<string, unknown> }[];
+      const x64 = profiles.find((p) => p.id === "linux-x64");
+      if (x64) x64.tools["cargo-mutants"] = value;
+      const errors = ciProfileErrors(profile, baseLockTools());
+      expect(errors.some((e) => e.includes("must be a strict semver"))).toBe(true);
+      expect(errors.some((e) => e.includes("conflicts with"))).toBe(false);
+    },
+  );
 
-    const badTypeProfile = makeProfile({
-      perPlatformPins: { "linux-arm64": "27.1.0" },
-      mutationEngines: [RUST_ENGINE_ARM64],
-    });
-    const profiles = badTypeProfile.profiles as { id: string; tools: Record<string, unknown> }[];
-    const x64 = profiles.find((p) => p.id === "linux-x64");
-    if (x64) x64.tools["cargo-mutants"] = ["27.2.0"];
-    const badType = ciProfileErrors(badTypeProfile, baseLockTools());
-    expect(badType.some((e) => e.includes("must be a strict semver"))).toBe(true);
-    expect(badType.some((e) => e.includes("conflicts with"))).toBe(false);
-  });
+  test.each([
+    {
+      label: "declared Rust engine",
+      mutationEngines: [RUST_ENGINE_ARM64] as unknown[] | undefined,
+      perPlatformPins: { "linux-arm64": "27.2.0", "linux-x64": "27.0.0" },
+      expected: "linux-x64: cargo-mutants 27.0.0 conflicts with 27.2.0",
+    },
+    {
+      label: "no declared Rust engine",
+      mutationEngines: undefined as unknown[] | undefined,
+      perPlatformPins: { "linux-x64": "27.2.0", "linux-arm64": "27.0.0" },
+      expected: "linux-arm64: cargo-mutants 27.0.0 conflicts with 27.2.0",
+    },
+  ])(
+    "ciProfileErrors rejects conflicting per-platform cargo-mutants pins with $label when lockfile pin is absent",
+    ({ mutationEngines, perPlatformPins, expected }) => {
+      const errors = ciProfileErrors(
+        makeProfile({
+          perPlatformPins,
+          mutationEngines,
+        }),
+        baseLockTools(),
+      );
+      expect(errors.some((e) => e.includes(expected))).toBe(true);
+    },
+  );
 
-  test("ciProfileErrors rejects conflicting per-platform cargo-mutants pins when lockfile pin is absent", () => {
-    const withEngine = ciProfileErrors(
+  test("ciProfileErrors returns structured errors without throwing when mutationEngines contains non-object entries", () => {
+    const errors = ciProfileErrors(
       makeProfile({
-        perPlatformPins: { "linux-arm64": "27.2.0", "linux-x64": "27.0.0" },
-        mutationEngines: [RUST_ENGINE_ARM64],
+        perPlatformPins: { "linux-x64": "27.2.0" },
+        mutationEngines: [null, "rust"],
       }),
       baseLockTools(),
     );
-    expect(withEngine.some((e) => e.includes("linux-x64: cargo-mutants 27.0.0 conflicts with 27.2.0"))).toBe(true);
-
-    const withoutEngine = ciProfileErrors(
-      makeProfile({
-        perPlatformPins: { "linux-x64": "27.2.0", "linux-arm64": "27.0.0" },
-      }),
-      baseLockTools(),
-    );
-    expect(withoutEngine.some((e) => e.includes("linux-arm64: cargo-mutants 27.0.0 conflicts with 27.2.0"))).toBe(true);
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors.some((e) => e.includes("mutationEngines[0]"))).toBe(true);
   });
 
   test("ciProfileErrors rejects non-target platform cargo-mutants pin disagreeing with default effective pin on initial init", () => {
@@ -421,6 +437,24 @@ describe("cargo-mutants pin validation against injection and drift", () => {
     const res = await runPolyglotInit(cwd, profilePath);
     expect(res.code).toBe(2);
     expect(res.stderr).toContain("cargo-mutants 27.0.0 conflicts with 27.2.0");
+    expect(existsSync(join(cwd, CI_WORKFLOW))).toBe(false);
+    expect(existsSync(join(cwd, "superman.lock.json"))).toBe(false);
+  });
+
+  test("init exits 2 without writing files when superman.config.json declares cargo-mutants and non-target profile pin disagrees with resolved pin", async () => {
+    const cwd = makePolyglotRepo();
+    writeFileSync(
+      join(cwd, "superman.config.json"),
+      JSON.stringify({ gates: { mutation: { engines: [RUST_ENGINE_ARM64] } } }),
+    );
+    const profilePath = writeProfileFile(
+      makeProfile({
+        perPlatformPins: { "linux-x64": "27.2.0" },
+      }),
+    );
+    const res = await runPolyglotInit(cwd, profilePath);
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("init: ci profile: linux-x64: cargo-mutants 27.2.0 is not the reviewed 27.1.0");
     expect(existsSync(join(cwd, CI_WORKFLOW))).toBe(false);
     expect(existsSync(join(cwd, "superman.lock.json"))).toBe(false);
   });

@@ -512,6 +512,19 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
   }
   const polyglotEngines = flags.repoKind === "polyglot" ? readPolyglotMutationEngines(root, loaded.profile) : [];
   const cargoMutantsPin = resolveInitCargoMutantsPin(loaded.profile, polyglotEngines, existingCargoMutantsPin);
+  if (cargoMutantsPin !== undefined) {
+    const resolvedErrors = ciProfileErrors(loaded.profile, {
+      ...lockTools(),
+      [CARGO_MUTANTS_ENGINE_NAME]: cargoMutantsPin,
+    });
+    if (resolvedErrors.length) {
+      return {
+        code: 2,
+        stdout: "",
+        stderr: `${resolvedErrors.map((error) => `init: ${error}`).join("\n")}\n`,
+      };
+    }
+  }
   const files = generatedFiles(
     flags,
     agents,

@@ -903,6 +903,17 @@ describe("cargo-mutants in-scope mutants::skip refusal", () => {
     { label: "line comment before colons", code: "#[mutants // comment\n::skip]\npub fn a() {}\n", line: 1 },
     { label: "empty line comment before colons", code: "#[mutants //\n::skip]\npub fn a() {}\n", line: 1 },
     { label: "nested block comments around path", code: "#[mutants/* a /* b */ c */::skip]\npub fn a() {}\n", line: 1 },
+    { label: "slash-slash inside block comment", code: "#[mutants /* // */ ::skip]\npub fn a() {}\n", line: 1 },
+    { label: "block comment with // after colons", code: "#[mutants::/* // */skip]\npub fn a() {}\n", line: 1 },
+    {
+      label: "cfg_attr with // in block comment",
+      code: "#[cfg_attr(test, mutants /* // */ ::skip)]\npub fn a() {}\n",
+      line: 1,
+    },
+    { label: "NEXT LINE U+0085 whitespace", code: "#[mutants\u0085::skip]\npub fn a() {}\n", line: 1 },
+    { label: "LRM U+200E Pattern_White_Space", code: "#[mutants\u200e::skip]\npub fn a() {}\n", line: 1 },
+    { label: "RLM U+200F Pattern_White_Space", code: "#[mutants\u200f::skip]\npub fn a() {}\n", line: 1 },
+    { label: "closed skip inside unclosed comment", code: "mutants/* mutants/* */::skip\n", line: 1 },
     { label: "cfg_attr with block comment", code: "#[cfg_attr(test, mutants/**/::skip)]\npub fn a() {}\n", line: 1 },
     { label: "raw identifiers r#mutants::r#skip", code: "#[r#mutants::r#skip]\npub fn a() {}\n", line: 1 },
     { label: "raw identifier r#mutants::skip", code: "#[r#mutants::skip]\npub fn a() {}\n", line: 1 },
@@ -982,6 +993,19 @@ describe("cargo-mutants in-scope mutants::skip refusal", () => {
     const sortedRes = scanInScopeRustForMutantsSkip(dir, ["src/**/*.rs"], ["src/z.rs", "src/a.rs"]);
     expect(sortedRes.ok).toBe(false);
     if (!sortedRes.ok) expect(sortedRes.reason).toContain("src/a.rs:1");
+  });
+
+  test.each([
+    { label: "65 KB repeated unclosed block comments", content: "mutants/* ".repeat(6500) },
+    { label: "65 KB repeated single-line comments", content: "mutants//".repeat(6500) },
+  ])("scanInScopeRustForMutantsSkip completes $label within linear-time budget", ({ content }) => {
+    const dir = tracker.makeDir();
+    writeFixtureFile(dir, "src/large.rs", content);
+    const started = performance.now();
+    const res = scanInScopeRustForMutantsSkip(dir, ["src/**/*.rs"], ["src/large.rs"]);
+    const elapsedMs = performance.now() - started;
+    expect(res).toEqual({ ok: true });
+    expect(elapsedMs).toBeLessThan(250);
   });
 });
 
