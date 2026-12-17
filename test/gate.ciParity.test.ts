@@ -30,6 +30,7 @@ import { evaluateFullStageQuality } from "../src/gates/stageQuality.ts";
 import { runMergeReady } from "../src/merge-ready.ts";
 import { createReceipt, type ReceiptInput, writeReceipt } from "../src/receipt.ts";
 import { configTemplate } from "../src/templates/config.ts";
+import { readBiomeConfigForFixture } from "./support/biomeConfig.ts";
 import { type Call, nodeHost, type Row, responderHost } from "./support/execHost.ts";
 
 const dirs: string[] = [];
@@ -4467,7 +4468,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     writeFile(specRepo, ".superman/deno-bootstrap/g.ts", "export const g = (x: number) => {\n  return x > 0;\n};\n");
     writeFile(specRepo, ".superman/deno-bootstrap/c.ts", "export const c = 1;\n");
     writeFile(specRepo, ".superman/deno-bootstrap/critical/g.critical.test.ts", "export const ok = true;\n");
-    writeFile(specRepo, "biome.json", readFileSync(join(process.cwd(), "biome.json"), "utf8"));
+    writeFile(specRepo, "biome.json", readBiomeConfigForFixture(process.cwd()));
     writeFile(
       specRepo,
       ".superman/ci/coverage.json",

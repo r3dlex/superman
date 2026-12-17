@@ -9,6 +9,7 @@ import {
   validateDenoSourceMapBinding,
 } from "../src/gates/coverage.ts";
 import { configTemplate } from "../src/templates/config.ts";
+import { readBiomeConfigForFixture } from "./support/biomeConfig.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const DENO_BIN =
@@ -175,7 +176,7 @@ describe("actual-Deno operational parity fixtures (§5.4 / §5.10)", () => {
       });
 
       // Verify authentic Deno runtimeIdentity (not hardcoded Node!) on a quality-driver gate run
-      writeFile(repoDir, "biome.json", readFileSync(join(REPO_ROOT, "biome.json"), "utf8"));
+      writeFile(repoDir, "biome.json", readBiomeConfigForFixture(REPO_ROOT));
       writeFile(repoDir, ".gitignore", "\n");
       const g12ReceiptPath = join(repoDir, ".superman-ci", "deno-runtime.json");
       runCmd(DENO_BIN, [...denoFlags, "gate", "pre-pr", "--gate", "G12", "--receipt", g12ReceiptPath], repoDir);
@@ -330,7 +331,7 @@ describe("actual-Deno operational parity fixtures (§5.4 / §5.10)", () => {
   test("verifies explicit Biome errors fail while 15/50/4 structural findings stay cohort-separated advisories on actual-Deno files", () => {
     const dir = mkdtempSync(join(tmpdir(), "superman-biome-deno-"));
     directories.push(dir);
-    writeFile(dir, "biome.json", readFileSync(join(REPO_ROOT, "biome.json"), "utf8"));
+    writeFile(dir, "biome.json", readBiomeConfigForFixture(REPO_ROOT));
     writeFile(dir, ".gitignore", "\n");
     // Structural advisory only: 5 parameters (> 4 max), valid Deno code, 0 explicit errors
     writeFile(

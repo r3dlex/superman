@@ -296,6 +296,18 @@ function writeOptionalArchive(outputDir: string | undefined, archiveFile: string
   return dest;
 }
 
+function collectExtraExactEntries(
+  sourceRoot: string,
+  exactPaths: readonly string[],
+  entries: Map<string, TarEntry>,
+): void {
+  for (const rel of exactPaths) {
+    if (!entries.has(rel)) {
+      entries.set(rel, { path: rel, content: readRequiredRegularFile(sourceRoot, rel), mode: 0o644 });
+    }
+  }
+}
+
 export function assembleSourceBundle(input: AssembleSourceBundleInput): AssembledArchive {
   assertValidVersion(input.version);
   const overlaySkills = validateOverlaySelection(input.policy, input.overlaySkills);
@@ -303,6 +315,7 @@ export function assembleSourceBundle(input: AssembleSourceBundleInput): Assemble
   const entriesMap = new Map<string, TarEntry>();
   collectWalkedFiles(sourceRoot, "src", (rel) => rel.endsWith(".ts") && !rel.endsWith(".test.ts"), entriesMap);
   collectSharedReleaseEntries(sourceRoot, input.version, input.policy, overlaySkills, entriesMap);
+  collectExtraExactEntries(sourceRoot, input.policy.manifest.allowlist.sourceArchive.exact, entriesMap);
   const entries = [...entriesMap.values()];
   const summary = computeTreeSummary(entries, "source", input.policy, overlaySkills);
   const tarGz = encodeTarGz(entries);
@@ -346,6 +359,7 @@ export function assemblePlatformBundle(input: AssemblePlatformBundleInput): Asse
   const entriesMap = new Map<string, TarEntry>();
   entriesMap.set(binaryPathInArchive, { path: binaryPathInArchive, content: binaryBytes, mode: 0o755 });
   collectSharedReleaseEntries(sourceRoot, input.version, input.policy, overlaySkills, entriesMap);
+  collectExtraExactEntries(sourceRoot, input.policy.manifest.allowlist.platformArchive.exact, entriesMap);
   const entries = [...entriesMap.values()];
   const summary = computeTreeSummary(entries, "platform", input.policy, overlaySkills);
   const tarGz = encodeTarGz(entries);
