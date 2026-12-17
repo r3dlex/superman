@@ -428,7 +428,7 @@ describe("Markdown link, heading, and code-context parsing", () => {
     { label: "thematic break line", md: "***  \n---" },
     { label: "mid-line underline", md: "Not Setext\nfoo ---" },
     { label: "trailing text on underline", md: "Not Setext\n--- extra" },
-  ])("ignores non-Setext underline after $label", ({ md }) => {
+  ])("ignores non-Setext underline for $label", ({ md }) => {
     expect(parseMarkdown(md, 1).headings).toEqual([]);
   });
 

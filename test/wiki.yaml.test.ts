@@ -192,13 +192,38 @@ describe("YAML scalar parsing", () => {
   });
 
   test.each([
-    { label: "apostrophe before colon", input: "title: it's broken: yes", line: 1 },
-    { label: "unquoted bracket before colon", input: "title: foo [bar: baz", line: 1 },
-    { label: "unquoted brace before colon", input: "title: foo {bar: baz", line: 1 },
-    { label: "trailing colon at end of plain scalar", input: "title: trailing:", line: 1 },
-    { label: "quoted colon on continuation line", input: 'title: first\n  "second: line"', line: 2 },
-  ])("rejects plain scalar with ambiguous mapping colon for $label", ({ input, line }) => {
-    expect(parseYaml(input)).toMatchObject({ ok: false, line });
+    {
+      label: "apostrophe before colon",
+      input: "title: it's broken: yes",
+      line: 1,
+      needle: "ambiguous nested mapping colon",
+    },
+    {
+      label: "unquoted bracket before colon",
+      input: "title: foo [bar: baz",
+      line: 1,
+      needle: "ambiguous nested mapping colon",
+    },
+    {
+      label: "unquoted brace before colon",
+      input: "title: foo {bar: baz",
+      line: 1,
+      needle: "ambiguous nested mapping colon",
+    },
+    {
+      label: "trailing colon at end of plain scalar",
+      input: "title: trailing:",
+      line: 1,
+      needle: "ambiguous nested mapping colon",
+    },
+    {
+      label: "quoted colon on continuation line",
+      input: 'title: first\n  "second: line"',
+      line: 2,
+      needle: "unexpected indentation",
+    },
+  ])("rejects plain scalar with ambiguous mapping colon for $label", ({ input, line, needle }) => {
+    expect(parseYaml(input)).toMatchObject({ ok: false, line, message: expect.stringContaining(needle) });
   });
 
   test("parses block mapping key containing an unquoted opening bracket", () => {
@@ -318,7 +343,42 @@ describe("YAML scalar parsing", () => {
       input: "[{ a: 1,\n  b: 2 }]",
       expected: [{ a: 1, b: 2 }],
     },
-  ])("parses flow collection containing quoted delimiters for $label", ({ input, expected }) => {
+    {
+      label: "verbatim str tag with quoted brace",
+      input: 'items:\n  - { a: !<tag:yaml.org,2002:str> "close }", b: 1 }',
+      expected: { items: [{ a: "close }", b: 1 }] },
+    },
+    {
+      label: "verbatim seq tag with quoted bracket",
+      input: 'items:\n  - { a: !<tag:yaml.org,2002:seq> ["close ]"], b: 1 }',
+      expected: { items: [{ a: ["close ]"], b: 1 }] },
+    },
+    {
+      label: "explicit key with verbatim str tag",
+      input: '{ ? !<tag:yaml.org,2002:str> "a}": 1, b: 2 }',
+      expected: { "a}": 1, b: 2 },
+    },
+    {
+      label: "verbatim tag URI containing bracket",
+      input: "items:\n  - [ !<http://example.com/a]b> x, k: 1 ]",
+      expected: { items: [["x", { k: 1 }]] },
+    },
+    {
+      label: "empty and escaped single-quoted items",
+      input: "items:\n  - [ '', '''', '''''' ]",
+      expected: { items: [["", "'", "''"]] },
+    },
+    {
+      label: "multiline single-quoted doubled quote",
+      input: "['unclosed '' ] : 1\n  cont', k: 1]",
+      expected: ["unclosed ' ] : 1 cont", { k: 1 }],
+    },
+    {
+      label: "multiline escaped quote before bracket",
+      input: '["a\\" ] : 1\n  cont", k: 1]',
+      expected: ['a" ] : 1 cont', { k: 1 }],
+    },
+  ])("parses flow collection with embedded delimiters or comments for $label", ({ input, expected }) => {
     const res = parseYaml(input);
     expect(res.ok, res.ok ? "" : res.message).toBe(true);
     if (res.ok) expect(res.value).toEqual(expected);
@@ -716,6 +776,15 @@ describe("YAML tags, anchors, aliases, and safety defenses", () => {
     expect(parseYaml(`${exactNodes}\ne: 1`).ok).toBe(false);
   });
 
+  test("rejects 65 KB single-line quoted flow array at node budget in linear time", () => {
+    const payload = `[${Array.from({ length: 21_800 }, () => '""').join(",")}]`;
+    expect(payload.length).toBeGreaterThan(65_000);
+    expect(payload.length).toBeLessThanOrEqual(65_536);
+    const res = parseYaml(payload);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.message).toContain("YAML node budget exceeded");
+  });
+
   test("enforces exact 32 nesting depth budget", () => {
     expect(parseYaml(`${"[".repeat(31)}1${"]".repeat(31)}`).ok).toBe(true);
     expect(parseYaml(`${"[".repeat(32)}1${"]".repeat(32)}`).ok).toBe(false);
@@ -913,6 +982,17 @@ describe("YAML tags, anchors, aliases, and safety defenses", () => {
     },
     { label: "explicit key comment only at EOF", input: "? # comment only", needle: "missing key after explicit '?'" },
     { label: "flow colon at EOF", input: "a: [ k:", needle: "unterminated flow sequence" },
+    { label: "unclosed triple single-quoted scalar", input: "'''", needle: "unterminated single-quoted scalar" },
+    { label: "adjacent quote before unclosed tick", input: '[ "1" \'2 ]: 3', needle: "non-scalar mapping key" },
+    {
+      label: "plain bracket hiding quoted brackets",
+      input: 'items:\n  - [ a["]] : 1"] ]',
+      needle: 'unexpected "[" inside flow plain scalar',
+    },
+    { label: "quoted item before bracket colon tick", input: '["a"[:\'b]] : 1', needle: "non-scalar mapping key" },
+    { label: "empty nested list before unclosed tick", input: "[[] 'b] : 1", needle: "non-scalar mapping key" },
+    { label: "nested quoted list before colon tick", input: '[ ["a"]:\'b] : 1', needle: "non-scalar mapping key" },
+    { label: "quoted item with plain text colon tick", input: '["a"x:\'b] : 1', needle: "non-scalar mapping key" },
   ])("rejects syntax error $label", ({ input, needle }) => {
     const res = parseYaml(input);
     expect(res.ok).toBe(false);

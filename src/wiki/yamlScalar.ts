@@ -202,29 +202,28 @@ function foldQuotedBreak(source: string, start: number): { text: string; nextInd
 }
 
 type QuotedStep =
-  { kind: "done"; endIndex: number } | { kind: "append"; text: string; nextOffset: number; linesAdded: number };
+  { kind: "done"; endIndex: number } | { kind: "append"; text: string; nextPos: number; linesAdded: number };
 
 function readQuotedScalar(
   source: string,
   start: number,
   startLine: number,
   label: "double" | "single",
-  step: (ch: string, rest: string, offset: number, pos: number, line: number) => QuotedStep | undefined,
+  step: (ch: string, pos: number, line: number) => QuotedStep | undefined,
 ): { value: string; endIndex: number; endLine: number } {
-  const rest = source.slice(start + 1);
   let skipUntil = 0;
   let line = startLine;
   let out = "";
   let protectedLen = 0;
-  for (const [offset, ch] of rest.split("").entries()) {
-    if (offset < skipUntil) continue;
-    const pos = start + 1 + offset;
-    const handled = step(ch, rest, offset, pos, line);
+  for (let pos = start + 1; source[pos] !== undefined; pos += 1) {
+    if (pos < skipUntil) continue;
+    const ch = source[pos] as string;
+    const handled = step(ch, pos, line);
     if (handled) {
       if (handled.kind === "done") return { value: out, endIndex: handled.endIndex, endLine: line };
       out += handled.text;
       protectedLen = out.length;
-      skipUntil = handled.nextOffset;
+      skipUntil = handled.nextPos;
       line += handled.linesAdded;
       continue;
     }
@@ -232,7 +231,7 @@ function readQuotedScalar(
       out = out.slice(0, protectedLen) + out.slice(protectedLen).replace(/[ \t]+$/u, "");
       const folded = foldQuotedBreak(source, pos);
       out += folded.text;
-      skipUntil = folded.nextIndex - (start + 1);
+      skipUntil = folded.nextIndex;
       line += folded.linesAdded;
       continue;
     }
@@ -247,26 +246,26 @@ export function readDoubleQuotedScalar(
   startLine: number,
 ): { value: string; endIndex: number; endLine: number } {
   const escapes = simpleEscapeMap();
-  return readQuotedScalar(source, start, startLine, "double", (ch, rest, offset, pos, line) => {
+  return readQuotedScalar(source, start, startLine, "double", (ch, pos, line) => {
     if (ch === '"') return { kind: "done", endIndex: pos + 1 };
     if (ch !== "\\") return undefined;
-    const next = rest[offset + 1];
+    const next = source[pos + 1];
     if (next === undefined) throw new YamlSyntaxError("unterminated double-quoted scalar", startLine, 1);
     if (next === "\n") {
       return {
         kind: "append",
         text: "",
-        nextOffset: skipHorizontalSpace(source, pos + 2) - (start + 1),
+        nextPos: skipHorizontalSpace(source, pos + 2),
         linesAdded: 1,
       };
     }
     if (Object.hasOwn(escapes, next)) {
-      return { kind: "append", text: escapes[next] as string, nextOffset: offset + 2, linesAdded: 0 };
+      return { kind: "append", text: escapes[next] as string, nextPos: pos + 2, linesAdded: 0 };
     }
     if (next === "x" || next === "u" || next === "U") {
       const digits = next === "x" ? 2 : next === "u" ? 4 : 8;
       const decoded = decodeHexEscape(source, pos + 2, digits, line, 1);
-      return { kind: "append", text: decoded.char, nextOffset: decoded.nextIndex - (start + 1), linesAdded: 0 };
+      return { kind: "append", text: decoded.char, nextPos: decoded.nextIndex, linesAdded: 0 };
     }
     throw new YamlSyntaxError(`invalid escape sequence "\\${next}"`, line, 1);
   });
@@ -277,9 +276,9 @@ export function readSingleQuotedScalar(
   start: number,
   startLine: number,
 ): { value: string; endIndex: number; endLine: number } {
-  return readQuotedScalar(source, start, startLine, "single", (ch, rest, offset, pos) => {
+  return readQuotedScalar(source, start, startLine, "single", (ch, pos) => {
     if (ch !== "'") return undefined;
-    if (rest[offset + 1] === "'") return { kind: "append", text: "'", nextOffset: offset + 2, linesAdded: 0 };
+    if (source[pos + 1] === "'") return { kind: "append", text: "'", nextPos: pos + 2, linesAdded: 0 };
     return { kind: "done", endIndex: pos + 1 };
   });
 }
