@@ -61,3 +61,21 @@ Existing reviewed-pin oracle suites are the seams; each pin slice goes red at it
 - The linux-arm64 asset for 0.63.0 exists as a prerelease with digests registered in `tool-assets.json`; the CI linux-arm64 leg installs it checksum-verified.
 - Ratchet baseline refreshed in the spec-kind PR (`qualityInputsHash` recomputed, decision cited here as #1); mutation-disposition assumption hashes refreshed to the final `tool-assets.json`.
 - `gate pre-commit` green per commit; `gate pre-pr` green on the final head(s).
+
+### 4. Round 2 (2026-12-16): lefthook, tsrs and the CI node pin; knip held by the release-age window
+
+| Tool | From | To |
+| --- | --- | --- |
+| lefthook | 2.3.2 | 2.3.3 |
+| tsrs | 7.1.0-rc.4 | 7.1.0-rc.5 |
+| node (CI setup-node) | 26.14.0 | 26.15.0 |
+
+tsrs 7.1.0-rc.5 still targets TypeScript 7.1.1-rc, so the pair is unchanged (`typescript` stays `7.1.1-rc`). knip 6.56.1 and 6.56.2 were inside the 24-hour release-age window when checked (2026-12-16), so per `docs/adr/0022` knip stayed at 6.56.0 for this round. All other pins were already latest and are unchanged.
+
+### 5. vite 8.3.7 (security remediation for CVE-2026-140097)
+
+Trivy reported a CRITICAL in the transitive vite 8.3.5 (via vitest 5.1.2's declared range): vite RCE through the `__vite-browser-external` virtual module, fixed in 8.3.7 (published 2026-11-09). André chose the minimal fixed version. vite became a reviewed direct devDependency at 8.3.7; its four protectedFields pointers joined superman.config.json; its lockfile digest joined the pr-policy resolution profile; the baseline refresh rode the same PR (PR #148, already merged — the ratchet on main cites this decision).
+
+### 6. knip 6.56.2 after the release-age window
+
+knip 6.56.2 (published 2026-12-16 09:26Z) aged past the 24-hour window; it joins this PR as the newest eligible release per `docs/adr/0022`. Everything from decision 4 that changed is already listed there.
