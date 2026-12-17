@@ -10,6 +10,12 @@ import { type ExecuteCachedGateOutcome, executeCachedGateCheck } from "./executo
 import { validateStageIdentities } from "./key.ts";
 import { canAttemptRemoteRead, createRemoteCacheReader } from "./remoteTransport.ts";
 import {
+  type LatestTrustedAuditIdentity,
+  type SafetyLedgerExecutionBinding,
+  type SafetyLedgerRuntimeBinding,
+  verifySafetyLedgerEnvelope,
+} from "./safetyLedgerEnvelope.ts";
+import {
   buildDefaultExecutionIdentity,
   buildDefaultRuntimeIdentity,
   buildUnitKeyInput,
@@ -90,11 +96,26 @@ export function isStageGateCacheActive(params: {
 export function resolveRepoSafetyLedger(params: {
   root: string;
   repo: string;
+  baseBranch?: string;
   affected?: SupermanConfig["affected"];
   activeProviders?: readonly string[];
+  trustedPublicKey?: string | null;
+  latestTrustedAudit?: LatestTrustedAuditIdentity;
+  expectedRuntimeBinding?: SafetyLedgerRuntimeBinding;
+  expectedExecutionBinding?: SafetyLedgerExecutionBinding;
+  requireSignedLedger?: boolean;
   now: () => Date;
   env: Record<string, string | undefined>;
 }): SafetyLedgerSummary {
+  const configuredPublicKey =
+    nonEmptyText(params.trustedPublicKey) ?? nonEmptyText(params.affected?.cache?.remote.publicKey);
+  const requireSigned = Boolean(
+    params.requireSignedLedger ||
+      configuredPublicKey ||
+      params.latestTrustedAudit ||
+      params.expectedRuntimeBinding ||
+      params.expectedExecutionBinding,
+  );
   return resolveSafetyLedger({
     root: params.root,
     repo: params.repo,
@@ -105,6 +126,26 @@ export function resolveRepoSafetyLedger(params: {
           policyHash: computeAffectedPolicyHash(params.affected),
           missResetAt: params.affected.missResetAt ?? null,
           cacheResetAt: params.affected.cache?.resetAt ?? null,
+        }
+      : {}),
+    ...(requireSigned
+      ? {
+          requireSigned: true,
+          verifySignedEnvelope: (doc, ctx) =>
+            verifySafetyLedgerEnvelope(doc, {
+              trustedPublicKey: configuredPublicKey ?? "",
+              latestTrustedAudit: params.latestTrustedAudit,
+              repo: ctx.repo,
+              baseBranch: params.baseBranch,
+              maxAgeHours: ctx.maxAgeHours,
+              nowMs: ctx.nowMs,
+              policyHash: ctx.policyHash,
+              activeProviders: ctx.activeProviders,
+              missResetAt: ctx.missResetAt,
+              cacheResetAt: ctx.cacheResetAt,
+              expectedRuntime: params.expectedRuntimeBinding,
+              expectedExecution: params.expectedExecutionBinding,
+            }),
         }
       : {}),
     now: params.now,
@@ -152,8 +193,11 @@ export async function prepareStageGateCache(params: PrepareStageCacheParams): Pr
     resolveRepoSafetyLedger({
       root: params.root,
       repo: attempt.repo,
+      baseBranch: params.baseBranch,
       affected: params.config?.affected,
       activeProviders,
+      latestTrustedAudit: params.gateCache?.latestTrustedAudit,
+      requireSignedLedger: params.gateCache?.requireSignedLedger,
       now: params.now,
       env: params.env,
     });

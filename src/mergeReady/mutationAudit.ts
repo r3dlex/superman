@@ -249,6 +249,7 @@ export function evaluateMutationAudit(input: MutationAuditInput): MutationAuditO
 
   const data = input.bundle.broadAuditState.data;
   if (
+    data.schema === "superman.safety-ledger/1" ||
     data.kind === "optimization-safety-ledger" ||
     data.ledgerKind === "optimization-safety" ||
     data.contract === "ticket-23"

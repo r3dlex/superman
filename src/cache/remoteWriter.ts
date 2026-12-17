@@ -2,7 +2,7 @@ import type { SafetyLedgerSummary } from "../affected/types.ts";
 import { canonicalJson } from "../canonicalJson.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import { evaluateRemotePublishPermission } from "./eligibility.ts";
-import { isHexSha, isSha256Digest, validateStageIdentities } from "./key.ts";
+import { isHexSha, isSha256Digest, normalizeSha256Digest, validateStageIdentities } from "./key.ts";
 import { loadSigningPrivateKeyFromEnv, type RemoteWriteProvenance, signRemoteCacheEnvelope } from "./remoteSigning.ts";
 import {
   buildRemoteObjectLocation,
@@ -105,12 +105,13 @@ export type PublishRemoteCacheOutcome =
 const WRITER_ENVIRONMENT = "superman-cache-write";
 const DEFAULT_WRITE_TIMEOUT_MS = 10_000;
 
-function validateWriterBoundary(
+export function validateTrustedWriterBoundary(
   writerContext: WriterRoleContext,
   env: Record<string, string | undefined>,
   baseBranch: string,
+  allowedRoles: readonly string[] = ["cache-writer"],
 ): string | undefined {
-  if (writerContext.role !== "cache-writer") {
+  if (!allowedRoles.includes(writerContext.role)) {
     return `writer operation refused for non-writer role: ${writerContext.role}`;
   }
   if (writerContext.executionClass !== "data-only-writer") {
@@ -126,8 +127,8 @@ function validateWriterBoundary(
     return `writer operation refuses event ${writerContext.eventName}`;
   }
   const envRole = nonEmptyText(env.SUPERMAN_JOB_ROLE);
-  if (envRole !== "cache-writer") {
-    return "SUPERMAN_JOB_ROLE must be cache-writer to enter remote cache writer";
+  if (envRole !== writerContext.role) {
+    return `SUPERMAN_JOB_ROLE must be ${writerContext.role} to enter remote cache writer`;
   }
   if (env.SUPERMAN_SOURCE_EXECUTION === "1" || env.SUPERMAN_SOURCE_EXECUTION === "true") {
     return "source-execution jobs cannot enter the remote cache writer";
@@ -154,19 +155,9 @@ const CANONICAL_UNTARGETED_TARGET: Partial<Record<string, string>> = {
   G10: "repo:biome",
 };
 
-function normalizePlatformId(raw: unknown): string | undefined {
+export function normalizePlatformId(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   return raw.startsWith("darwin-") ? `macos-${raw.slice("darwin-".length)}` : raw;
-}
-
-function normalizeSha256Digest(raw: unknown): string | undefined {
-  if (typeof raw !== "string") return undefined;
-  const normalized = raw.startsWith("sha256-")
-    ? raw
-    : raw.startsWith("sha256:")
-      ? `sha256-${raw.slice(7)}`
-      : `sha256-${raw}`;
-  return isSha256Digest(normalized) ? normalized : undefined;
 }
 
 function isFreshPassingResultForEntry(obj: Record<string, unknown>, entry: GateCacheEntry): boolean {
@@ -205,12 +196,55 @@ function receiptContainsFreshPassingResult(receipt: Record<string, unknown>, ent
   return untargetedMatches.length > 0 && entry.target === CANONICAL_UNTARGETED_TARGET[entry.gate];
 }
 
-function validateReceiptIdentities(
-  params: PublishRemoteCacheParams,
+export function validateProducerReceiptHeader(
+  producerReceipt: Record<string, unknown>,
+  expectedRun: ExpectedProducerRun,
+  allowFailVerdict = false,
+): string | undefined {
+  const expectedReceiptKind = expectedRun.eventName === "schedule" ? "gate.nightly" : "gate.ci";
+  const verdictOk = allowFailVerdict
+    ? producerReceipt.verdict === "pass" || producerReceipt.verdict === "fail"
+    : producerReceipt.verdict === "pass";
+  if (
+    producerReceipt.schema !== "superman.receipt/1" ||
+    producerReceipt.kind !== expectedReceiptKind ||
+    producerReceipt.repo !== expectedRun.repo ||
+    producerReceipt.branch !== expectedRun.baseBranch ||
+    producerReceipt.prKind !== undefined ||
+    producerReceipt.testedMergeSha !== expectedRun.commitSha ||
+    producerReceipt.headSha !== expectedRun.commitSha ||
+    producerReceipt.evaluatedSha !== expectedRun.commitSha ||
+    !verdictOk
+  ) {
+    return "producer receipt failed identity or passing-verdict verification";
+  }
+  const integrity = asObject(producerReceipt.inputIntegrity);
+  if (integrity?.status !== "pass") {
+    return "producer receipt lacks passing inputIntegrity";
+  }
+  return undefined;
+}
+
+export function validateReceiptIdentities(
+  params: {
+    producerReceipt: Record<string, unknown>;
+    expectedRun: ExpectedProducerRun;
+    producerExecutionIdentity: { platform: string; profilePolicyHash: string };
+    producerRuntimeIdentity: {
+      engine: string;
+      version: string;
+      channel: string;
+      launchForm: string;
+      hostExecutableDigest: string;
+    };
+  },
   receiptExec: Record<string, unknown>,
   matchedProfile: ApprovedExecutionProfile,
 ): string | undefined {
   const { producerReceipt, expectedRun, producerExecutionIdentity, producerRuntimeIdentity } = params;
+  if (nonEmptyText(receiptExec.profileId) !== matchedProfile.profileId) {
+    return "producer receipt executionIdentity profileId mismatches approved profile";
+  }
   const receiptRunId =
     typeof receiptExec.runId === "string" || typeof receiptExec.runId === "number"
       ? String(receiptExec.runId)
@@ -239,7 +273,7 @@ function validateReceiptIdentities(
   }
   if (matchedProfile.environmentKind === "existing-image") {
     const expectedImageDigest = normalizeSha256Digest(matchedProfile.imageDigest);
-    if (normalizeSha256Digest(receiptExec.imageDigest) !== expectedImageDigest) {
+    if (!expectedImageDigest || normalizeSha256Digest(receiptExec.imageDigest) !== expectedImageDigest) {
       return "producer receipt executionIdentity imageDigest mismatches approved profile";
     }
   } else if (receiptExec.imageDigest !== undefined) {
@@ -329,24 +363,8 @@ function validateProducerProvenance(
   ) {
     return { ok: false, reason: "cache entry provenance does not match expected producing run" };
   }
-  const expectedReceiptKind = expectedRun.eventName === "schedule" ? "gate.nightly" : "gate.ci";
-  if (
-    producerReceipt.schema !== "superman.receipt/1" ||
-    producerReceipt.kind !== expectedReceiptKind ||
-    producerReceipt.repo !== expectedRun.repo ||
-    producerReceipt.branch !== expectedRun.baseBranch ||
-    producerReceipt.prKind !== undefined ||
-    producerReceipt.testedMergeSha !== expectedRun.commitSha ||
-    producerReceipt.headSha !== expectedRun.commitSha ||
-    producerReceipt.evaluatedSha !== expectedRun.commitSha ||
-    producerReceipt.verdict !== "pass"
-  ) {
-    return { ok: false, reason: "producer receipt failed identity or passing-verdict verification" };
-  }
-  const integrity = asObject(producerReceipt.inputIntegrity);
-  if (integrity?.status !== "pass") {
-    return { ok: false, reason: "producer receipt lacks passing inputIntegrity" };
-  }
+  const receiptHeaderErr = validateProducerReceiptHeader(producerReceipt, expectedRun);
+  if (receiptHeaderErr) return { ok: false, reason: receiptHeaderErr };
   if (!receiptContainsFreshPassingResult(producerReceipt, entry)) {
     return { ok: false, reason: `producer receipt lacks fresh passing result for ${entry.gate}/${entry.target}` };
   }
@@ -422,8 +440,95 @@ function validateProducerProvenance(
   return { ok: true, profileId: matchedProfile.profileId };
 }
 
+export function buildRemoteWriteProvenance(
+  expectedRun: ExpectedProducerRun,
+  binding: {
+    profileId: string;
+    profilePolicyHash: string;
+    platform: string;
+    runtimeEngine: "deno" | "node";
+    runtimeVersion: string;
+    runtimeLaunchForm: "source" | "compiled";
+    runtimeExecutableDigest: string;
+  },
+): RemoteWriteProvenance {
+  return {
+    repo: expectedRun.repo,
+    ref: expectedRun.ref,
+    branch: expectedRun.baseBranch,
+    eventName: expectedRun.eventName,
+    runId: expectedRun.runId,
+    attempt: expectedRun.attempt,
+    commitSha: expectedRun.commitSha,
+    artifactDigest: expectedRun.artifactDigest,
+    profileId: binding.profileId,
+    profilePolicyHash: binding.profilePolicyHash,
+    platform: binding.platform,
+    runtimeEngine: binding.runtimeEngine,
+    runtimeVersion: binding.runtimeVersion,
+    runtimeLaunchForm: binding.runtimeLaunchForm,
+    runtimeExecutableDigest: binding.runtimeExecutableDigest,
+  };
+}
+
+export async function putSignedRemoteJson<T extends { keyId: string; signature: string }>(params: {
+  location: { objectKey: string; url: string };
+  signed: { envelope: T; serialized: string };
+  env: Record<string, string | undefined>;
+  region?: string;
+  credentials: { accessKeyId: string; secretAccessKey: string; sessionToken?: string };
+  now: Date;
+  fetchFn?: RemoteFetch;
+  timeoutMs?: number;
+  label: string;
+}): Promise<
+  | { ok: true; objectKey: string; url: string; keyId: string; signature: string; serialized: string }
+  | { ok: false; kind: "transport-error"; reason: string }
+> {
+  let signedHeaders: Record<string, string>;
+  try {
+    signedHeaders = signAwsV4Request({
+      method: "PUT",
+      url: params.location.url,
+      region: resolveRemoteRegion(params.env, params.region),
+      service: "s3",
+      accessKeyId: params.credentials.accessKeyId,
+      secretAccessKey: params.credentials.secretAccessKey,
+      sessionToken: params.credentials.sessionToken,
+      headers: { "content-type": "application/json" },
+      body: params.signed.serialized,
+      now: params.now,
+    }).headers;
+  } catch {
+    return { ok: false, kind: "transport-error", reason: `failed signing ${params.label} PUT request` };
+  }
+  const response = await fetchWithTimeout(
+    params.fetchFn ?? defaultRemoteFetch,
+    params.location.url,
+    { method: "PUT", headers: signedHeaders, body: params.signed.serialized },
+    params.timeoutMs ?? DEFAULT_WRITE_TIMEOUT_MS,
+  );
+  if (!response.ok) return { ok: false, kind: "transport-error", reason: response.reason };
+  await cancelResponseBody(response.response);
+  if (response.response.status < 200 || response.response.status >= 300) {
+    return {
+      ok: false,
+      kind: "transport-error",
+      reason: `${params.label} PUT failed with HTTP ${response.response.status}`,
+    };
+  }
+  return {
+    ok: true,
+    objectKey: params.location.objectKey,
+    url: params.location.url,
+    keyId: params.signed.envelope.keyId,
+    signature: params.signed.envelope.signature,
+    serialized: params.signed.serialized,
+  };
+}
+
 export async function publishRemoteCacheEntry(params: PublishRemoteCacheParams): Promise<PublishRemoteCacheOutcome> {
-  const roleErr = validateWriterBoundary(params.writerContext, params.env, params.expectedRun.baseBranch);
+  const roleErr = validateTrustedWriterBoundary(params.writerContext, params.env, params.expectedRun.baseBranch);
   if (roleErr) return { ok: false, kind: "role-refused", reason: roleErr };
 
   const eligibility = evaluateRemotePublishPermission({
@@ -485,15 +590,7 @@ export async function publishRemoteCacheEntry(params: PublishRemoteCacheParams):
   if (!Number.isFinite(now.getTime())) {
     return { ok: false, kind: "transport-error", reason: "remote cache writer timestamp is invalid" };
   }
-  const provenance: RemoteWriteProvenance = {
-    repo: params.expectedRun.repo,
-    ref: params.expectedRun.ref,
-    branch: params.expectedRun.baseBranch,
-    eventName: params.expectedRun.eventName,
-    runId: params.expectedRun.runId,
-    attempt: params.expectedRun.attempt,
-    commitSha: params.expectedRun.commitSha,
-    artifactDigest: params.expectedRun.artifactDigest,
+  const provenance = buildRemoteWriteProvenance(params.expectedRun, {
     profileId: provenanceCheck.profileId,
     profilePolicyHash: params.producerExecutionIdentity.profilePolicyHash,
     platform: params.producerExecutionIdentity.platform,
@@ -501,7 +598,7 @@ export async function publishRemoteCacheEntry(params: PublishRemoteCacheParams):
     runtimeVersion: params.producerRuntimeIdentity.version,
     runtimeLaunchForm: params.producerRuntimeIdentity.launchForm,
     runtimeExecutableDigest: params.producerRuntimeIdentity.hostExecutableDigest,
-  };
+  });
   const signed = signRemoteCacheEnvelope({
     entry: entryCheck.entry,
     provenance,
@@ -514,46 +611,15 @@ export async function publishRemoteCacheEntry(params: PublishRemoteCacheParams):
     return { ok: false, kind: "credential-missing", reason: signed.reason };
   }
 
-  let signedHeaders: Record<string, string>;
-  try {
-    signedHeaders = signAwsV4Request({
-      method: "PUT",
-      url: location.url,
-      region: resolveRemoteRegion(params.env, params.region),
-      service: "s3",
-      accessKeyId: writeCreds.accessKeyId,
-      secretAccessKey: writeCreds.secretAccessKey,
-      sessionToken: writeCreds.sessionToken,
-      headers: { "content-type": "application/json" },
-      body: signed.serialized,
-      now,
-    }).headers;
-  } catch {
-    return { ok: false, kind: "transport-error", reason: "failed signing remote cache PUT request" };
-  }
-  const fetchFn = params.fetchFn ?? defaultRemoteFetch;
-  const timeoutMs = params.timeoutMs ?? DEFAULT_WRITE_TIMEOUT_MS;
-  const response = await fetchWithTimeout(
-    fetchFn,
-    location.url,
-    { method: "PUT", headers: signedHeaders, body: signed.serialized },
-    timeoutMs,
-  );
-  if (!response.ok) return { ok: false, kind: "transport-error", reason: response.reason };
-  await cancelResponseBody(response.response);
-  if (response.response.status < 200 || response.response.status >= 300) {
-    return {
-      ok: false,
-      kind: "transport-error",
-      reason: `remote cache PUT failed with HTTP ${response.response.status}`,
-    };
-  }
-  return {
-    ok: true,
-    objectKey: location.objectKey,
-    url: location.url,
-    keyId: signed.envelope.keyId,
-    signature: signed.envelope.signature,
-    serialized: signed.serialized,
-  };
+  return putSignedRemoteJson({
+    location,
+    signed,
+    env: params.env,
+    region: params.region,
+    credentials: writeCreds,
+    now,
+    fetchFn: params.fetchFn,
+    timeoutMs: params.timeoutMs,
+    label: "remote cache",
+  });
 }

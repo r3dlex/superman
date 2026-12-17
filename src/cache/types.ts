@@ -1,5 +1,17 @@
 export type CacheTier = "local" | "actions" | "remote";
 
+export type LatestTrustedAuditIdentity = {
+  workflow: string;
+  runId: string;
+  attempt: number;
+  runNumber: number;
+  commitSha: string;
+  completedAt: string;
+  conclusion: "success" | "failure";
+  source: "forge-verified" | "remote-unverified";
+  artifactDigest?: string;
+};
+
 export type CacheEligibleGate = "G2-typecheck" | "G2-test" | "G3" | "G5" | "G10";
 
 export type CorpusScope = "full-corpus" | "target-scope" | "selected-files";
@@ -178,4 +190,6 @@ export type GateCacheRuntimeOptions = {
   lockouts?: readonly StalePassLockoutRecord[];
   requireCompleteModel?: boolean;
   remoteReader?: RemoteCacheLookup;
+  latestTrustedAudit?: LatestTrustedAuditIdentity;
+  requireSignedLedger?: boolean;
 };

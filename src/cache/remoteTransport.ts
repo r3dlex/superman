@@ -138,22 +138,32 @@ export function validateBucketPrefix(
   return { ok: true, segments };
 }
 
+export function resolveRemoteRepoPrefix(
+  bucketPrefix: string,
+  repo: string,
+  label = "remote cache",
+): { ok: true; prefix: string } | { ok: false; reason: string } {
+  const prefixCheck = validateBucketPrefix(bucketPrefix);
+  if (!prefixCheck.ok) return prefixCheck;
+  const repoSegments = repo.split("/");
+  if (!SAFE_REPO_PATTERN.test(repo) || repoSegments.some((seg) => seg === "." || seg === "..")) {
+    return { ok: false, reason: `${label} repo identifier is invalid` };
+  }
+  return { ok: true, prefix: `${prefixCheck.segments.join("/")}/v1/${repo}` };
+}
+
 export function buildRemoteObjectLocation(params: {
   baseUrl: string;
   bucketPrefix: string;
   repo: string;
   key: string;
 }): { ok: true; objectKey: string; url: string } | { ok: false; reason: string } {
-  const prefixCheck = validateBucketPrefix(params.bucketPrefix);
-  if (!prefixCheck.ok) return prefixCheck;
-  const repoSegments = params.repo.split("/");
-  if (!SAFE_REPO_PATTERN.test(params.repo) || repoSegments.some((seg) => seg === "." || seg === "..")) {
-    return { ok: false, reason: "remote cache repo identifier is invalid" };
-  }
+  const repoPrefix = resolveRemoteRepoPrefix(params.bucketPrefix, params.repo);
+  if (!repoPrefix.ok) return repoPrefix;
   if (!isSha256Digest(params.key)) {
     return { ok: false, reason: "remote cache key must be a sha256 digest" };
   }
-  const objectKey = `${prefixCheck.segments.join("/")}/v1/${params.repo}/ac/${params.key}.json`;
+  const objectKey = `${repoPrefix.prefix}/ac/${params.key}.json`;
   return { ok: true, objectKey, url: `${params.baseUrl}/${objectKey}` };
 }
 
@@ -204,7 +214,7 @@ export async function cancelResponseBody(response: RemoteFetchResponse): Promise
   } catch {}
 }
 
-async function readBoundedBody(
+export async function readBoundedBody(
   response: RemoteFetchResponse,
   maxBytes: number,
 ): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
@@ -240,13 +250,48 @@ async function readBoundedBody(
   return { ok: true, text: bodyText };
 }
 
-export function createRemoteCacheReader(options: RemoteReaderOptions): RemoteCacheLookup {
+export function resolveRemoteReaderRuntime(options: RemoteReaderOptions) {
   const env = options.env ?? {};
-  const fetchFn = options.fetchFn ?? defaultRemoteFetch;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const maxBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
-  const region = resolveRemoteRegion(env, options.region);
-  const publicRead = isPublicRemoteReadEnabled(env, options.publicRead);
+  return {
+    env,
+    fetchFn: options.fetchFn ?? defaultRemoteFetch,
+    timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    maxBytes: options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
+    region: resolveRemoteRegion(env, options.region),
+    publicRead: isPublicRemoteReadEnabled(env, options.publicRead),
+  };
+}
+
+export function buildSignedRemoteGetHeaders(params: {
+  url: string;
+  region: string;
+  env: Record<string, string | undefined>;
+  now?: Date;
+  label: string;
+}): { ok: true; headers: Record<string, string> } | { ok: false; reason: string } {
+  const readCreds = resolveRemoteReadCredentials(params.env);
+  if (!readCreds) return { ok: true, headers: {} };
+  try {
+    return {
+      ok: true,
+      headers: signAwsV4Request({
+        method: "GET",
+        url: params.url,
+        region: params.region,
+        service: "s3",
+        accessKeyId: readCreds.accessKeyId,
+        secretAccessKey: readCreds.secretAccessKey,
+        sessionToken: readCreds.sessionToken,
+        now: params.now,
+      }).headers,
+    };
+  } catch {
+    return { ok: false, reason: `failed signing ${params.label} request` };
+  }
+}
+
+export function createRemoteCacheReader(options: RemoteReaderOptions): RemoteCacheLookup {
+  const { env, fetchFn, timeoutMs, maxBytes, region, publicRead } = resolveRemoteReaderRuntime(options);
 
   return async (params) => {
     if (!isCacheEligibleGate(params.gate)) {
@@ -269,24 +314,15 @@ export function createRemoteCacheReader(options: RemoteReaderOptions): RemoteCac
     });
     if (!location.ok) return { hit: false, rejectionReason: location.reason };
 
-    const readCreds = resolveRemoteReadCredentials(env);
-    let headers: Record<string, string> = {};
-    if (readCreds) {
-      try {
-        headers = signAwsV4Request({
-          method: "GET",
-          url: location.url,
-          region,
-          service: "s3",
-          accessKeyId: readCreds.accessKeyId,
-          secretAccessKey: readCreds.secretAccessKey,
-          sessionToken: readCreds.sessionToken,
-          now: options.now?.(),
-        }).headers;
-      } catch {
-        return { hit: false, rejectionReason: "failed signing remote cache request" };
-      }
-    }
+    const signed = buildSignedRemoteGetHeaders({
+      url: location.url,
+      region,
+      env,
+      now: options.now?.(),
+      label: "remote cache",
+    });
+    if (!signed.ok) return { hit: false, rejectionReason: signed.reason };
+    const { headers } = signed;
 
     const fetched = await fetchWithTimeout(fetchFn, location.url, { method: "GET", headers }, timeoutMs);
     if (!fetched.ok) return { hit: false, rejectionReason: fetched.reason };

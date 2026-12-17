@@ -15,6 +15,16 @@ const MS_PER_HOUR = 3_600_000;
 const MAX_LEDGER_BYTES = 1_048_576;
 const DEFAULT_LEDGER_REL = ".superman-ci/safety-ledger.json";
 
+type SignedLedgerVerificationContext = {
+  repo: string;
+  maxAgeHours: number;
+  nowMs: number;
+  policyHash?: string;
+  activeProviders?: readonly string[];
+  missResetAt?: string | null;
+  cacheResetAt?: string | null;
+};
+
 export type ResolveSafetyLedgerOptions = {
   root: string;
   repo: string;
@@ -27,16 +37,19 @@ export type ResolveSafetyLedgerOptions = {
   now?: () => Date;
   env?: Record<string, string | undefined>;
   override?: SafetyLedgerSummary;
+  requireSigned?: boolean;
+  verifySignedEnvelope?: (
+    doc: Record<string, unknown>,
+    context: SignedLedgerVerificationContext,
+  ) => SafetyLedgerSummary;
 };
 
-type ParseSafetyLedgerOptions = {
-  repo: string;
-  maxAgeHours: number;
-  nowMs: number;
-  policyHash?: string;
-  activeProviders?: readonly string[];
-  missResetAt?: string | null;
-  cacheResetAt?: string | null;
+type ParseSafetyLedgerOptions = SignedLedgerVerificationContext & {
+  requireSigned?: boolean;
+  verifySignedEnvelope?: (
+    doc: Record<string, unknown>,
+    context: SignedLedgerVerificationContext,
+  ) => SafetyLedgerSummary;
 };
 
 export function computeAffectedPolicyHash(affectedConfig: SupermanConfig["affected"]): string {
@@ -165,6 +178,23 @@ function parseSafetyLedgerDocument(rawText: string, options: ParseSafetyLedgerOp
   }
   const doc = asObject(parsed);
   if (!doc) return untrustworthy("safety ledger must be a JSON object");
+  if (doc.schema === "superman.safety-ledger/1") {
+    if (!options.verifySignedEnvelope) {
+      return untrustworthy("signed safety ledger requires Ed25519 signature and latest trusted audit verification");
+    }
+    return options.verifySignedEnvelope(doc, {
+      repo: options.repo,
+      maxAgeHours: options.maxAgeHours,
+      nowMs: options.nowMs,
+      policyHash: options.policyHash,
+      activeProviders: options.activeProviders,
+      missResetAt: options.missResetAt,
+      cacheResetAt: options.cacheResetAt,
+    });
+  }
+  if (options.requireSigned) {
+    return untrustworthy("unsigned safety ledger is refused when signature verification is required");
+  }
   if (doc.version !== 1) return untrustworthy(`unsupported safety ledger version: ${String(doc.version)}`);
   const repo = nonEmptyText(doc.repo);
   if (!repo || repo !== options.repo) {
@@ -249,6 +279,9 @@ export function resolveSafetyLedger(options: ResolveSafetyLedgerOptions): Safety
   }
   const maxAgeHours = options.maxAgeHours ?? DEFAULT_MAX_AGE_HOURS;
   const nowMs = (options.now ?? (() => new Date()))().getTime();
+  if (!Number.isFinite(nowMs)) {
+    return untrustworthy("invalid safety ledger clock timestamp");
+  }
   return parseSafetyLedgerDocument(rawText, {
     repo: options.repo,
     maxAgeHours,
@@ -257,5 +290,7 @@ export function resolveSafetyLedger(options: ResolveSafetyLedgerOptions): Safety
     activeProviders: options.activeProviders,
     missResetAt: options.missResetAt,
     cacheResetAt: options.cacheResetAt,
+    requireSigned: options.requireSigned,
+    verifySignedEnvelope: options.verifySignedEnvelope,
   });
 }
