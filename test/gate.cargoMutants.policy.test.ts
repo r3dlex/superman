@@ -897,6 +897,14 @@ describe("cargo-mutants in-scope mutants::skip refusal", () => {
     { label: "cfg_attr form", code: "\n\n#[cfg_attr(test, mutants::skip)]\npub fn a() {}\n", line: 3 },
     { label: "whitespace around path", code: "#[mutants  ::  skip]\npub fn a() {}\n", line: 1 },
     { label: "multiline path separator", code: "pub fn a() {}\n#[mutants\n::\nskip]\npub fn b() {}\n", line: 2 },
+    { label: "double space before colons", code: "#[mutants  ::skip]\npub fn a() {}\n", line: 1 },
+    { label: "block comment immediately before //", code: "#[mutants/**///\n::skip]\npub fn a() {}\n", line: 1 },
+    { label: "block comment then // after colons", code: "#[mutants::/**///\nskip]\npub fn a() {}\n", line: 1 },
+    {
+      label: "block comment before //// line comment",
+      code: "#[mutants /**///// comment\n::skip]\npub fn a() {}\n",
+      line: 1,
+    },
     { label: "empty block comments around path", code: "#[mutants/**/::/**/skip]\npub fn a() {}\n", line: 1 },
     { label: "block comment before colons", code: "#[mutants/* note */::skip]\npub fn a() {}\n", line: 1 },
     { label: "block comment after colons", code: "#[mutants::/* note */skip]\npub fn a() {}\n", line: 1 },
@@ -998,6 +1006,15 @@ describe("cargo-mutants in-scope mutants::skip refusal", () => {
   test.each([
     { label: "65 KB repeated unclosed block comments", content: "mutants/* ".repeat(6500) },
     { label: "65 KB repeated single-line comments", content: "mutants//".repeat(6500) },
+    { label: "65 KB // lines converging on spaces", content: `${"mutants//".repeat(3000)}\n${" ".repeat(38000)}` },
+    {
+      label: "65 KB // lines converging on /**/",
+      content: `${"mutants//".repeat(140)}\n${"/**/".repeat(16000)}`,
+    },
+    {
+      label: "64 KB // lines converging on //\\n",
+      content: `${"mutants//".repeat(140)}\n${"//\n".repeat(21000)}`,
+    },
   ])("scanInScopeRustForMutantsSkip completes $label within linear-time budget", ({ content }) => {
     const dir = tracker.makeDir();
     writeFixtureFile(dir, "src/large.rs", content);
@@ -1005,7 +1022,7 @@ describe("cargo-mutants in-scope mutants::skip refusal", () => {
     const res = scanInScopeRustForMutantsSkip(dir, ["src/**/*.rs"], ["src/large.rs"]);
     const elapsedMs = performance.now() - started;
     expect(res).toEqual({ ok: true });
-    expect(elapsedMs).toBeLessThan(250);
+    expect(elapsedMs).toBeLessThan(100);
   });
 });
 

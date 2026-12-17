@@ -121,16 +121,21 @@ export async function readCargoMutantsInstalledVersion(ctx: {
   return { ok: true, version };
 }
 
-const RUST_WHITESPACE_RE = /[\s\u0085\u200e\u200f]/uy;
+const RUST_WHITESPACE_RE = /[\s\u0085\u200e\u200f]+/duy;
 const RUST_MUTANTS_IDENT_RE = /(?<!\w)(?:r#)?mutants(?!\w)/gu;
 const RUST_SKIP_IDENT_RE = /(?:r#)?skip(?!\w)/uy;
 
-function indexBlockComments(text: string): { get(pos: number): number | undefined } {
-  const ends = new Map<number | undefined, number>();
+function indexBlockComments(text: string): ReadonlyMap<number, number> {
+  const ends = new Map<number, number>();
   const stack: number[] = [];
   for (const match of text.matchAll(/\/\*|\*\//dgu)) {
-    if (match[0] === "/*") stack.push(match.index);
-    else ends.set(stack.pop(), ((match.indices as RegExpIndicesArray)[0] as [number, number])[1]);
+    if (match[0] === "/*") {
+      stack.push(match.index);
+    } else {
+      for (const open of stack.splice(-1)) {
+        ends.set(open, ((match.indices as RegExpIndicesArray)[0] as [number, number])[1]);
+      }
+    }
   }
   return ends;
 }
@@ -138,7 +143,7 @@ function indexBlockComments(text: string): { get(pos: number): number | undefine
 function indexLineCommentEnds(text: string): ReadonlyMap<number, number> {
   const ends = new Map<number, number>();
   let pending: number[] = [];
-  for (const match of text.matchAll(/\/\/|\n/gu)) {
+  for (const match of text.matchAll(/(?=\/\/)|\n/gu)) {
     if (match[0] === "\n") {
       for (const pos of pending) ends.set(pos, match.index + 1);
       pending = [];
@@ -149,41 +154,45 @@ function indexLineCommentEnds(text: string): ReadonlyMap<number, number> {
   return ends;
 }
 
-function nextRustTriviaPos(
+function advanceRustTrivia(
   text: string,
   pos: number,
-  blockEnds: { get(pos: number): number | undefined },
+  blockEnds: ReadonlyMap<number, number>,
   lineEnds: ReadonlyMap<number, number>,
-): number | undefined {
+  memo: ReadonlyMap<number, number>,
+): { finalPos: number; nextPos?: number } {
+  const cached = memo.get(pos);
+  if (cached !== undefined) return { finalPos: cached };
   RUST_WHITESPACE_RE.lastIndex = pos;
   const ws = RUST_WHITESPACE_RE.exec(text);
-  return ws ? RUST_WHITESPACE_RE.lastIndex : (blockEnds.get(pos) ?? lineEnds.get(pos));
+  const afterWs = ws ? ((ws.indices as RegExpIndicesArray)[0] as [number, number])[1] : pos;
+  return { finalPos: afterWs, nextPos: blockEnds.get(afterWs) ?? lineEnds.get(afterWs) };
 }
 
 function skipRustTrivia(
   text: string,
   start: number,
-  blockEnds: { get(pos: number): number | undefined },
+  blockEnds: ReadonlyMap<number, number>,
   lineEnds: ReadonlyMap<number, number>,
+  memo: Map<number, number>,
 ): number {
-  let pos = start;
-  for (
-    let next = nextRustTriviaPos(text, pos, blockEnds, lineEnds);
-    next;
-    next = nextRustTriviaPos(text, next, blockEnds, lineEnds)
-  ) {
-    pos = next;
+  const trail = [start];
+  let step = advanceRustTrivia(text, start, blockEnds, lineEnds, memo);
+  for (; step.nextPos; step = advanceRustTrivia(text, step.nextPos, blockEnds, lineEnds, memo)) {
+    trail.push(step.nextPos);
   }
-  return pos;
+  for (const visited of trail) memo.set(visited, step.finalPos);
+  return step.finalPos;
 }
 
 function findMutantsSkipLine(text: string): number | undefined {
   const blockEnds = indexBlockComments(text);
   const lineEnds = indexLineCommentEnds(text);
+  const memo = new Map<number, number>();
   for (const match of text.matchAll(RUST_MUTANTS_IDENT_RE)) {
-    const afterMutants = skipRustTrivia(text, match.index + match[0].length, blockEnds, lineEnds);
+    const afterMutants = skipRustTrivia(text, match.index + match[0].length, blockEnds, lineEnds, memo);
     if (!text.startsWith("::", afterMutants)) continue;
-    const afterColons = skipRustTrivia(text, afterMutants + 2, blockEnds, lineEnds);
+    const afterColons = skipRustTrivia(text, afterMutants + 2, blockEnds, lineEnds, memo);
     RUST_SKIP_IDENT_RE.lastIndex = afterColons;
     if (RUST_SKIP_IDENT_RE.test(text)) {
       return text.slice(0, match.index).split("\n").length;
@@ -225,7 +234,10 @@ function scanTomlLine(rawLine: string): { line: string; unclosedMultiline?: '"""
       if ((quote === '"' || quote === '"""') && ch === "\\") {
         skipUntil = i + 2;
       } else if (rawLine.startsWith(quote, i)) {
-        skipUntil = i + quote.length;
+        if (quote.length === 3) {
+          const ch = quote[0];
+          skipUntil = i + 3 + (rawLine[i + 3] === ch ? (rawLine[i + 4] === ch ? 2 : 1) : 0);
+        }
         quote = undefined;
       }
       continue;

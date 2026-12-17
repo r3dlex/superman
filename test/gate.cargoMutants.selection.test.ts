@@ -1291,10 +1291,13 @@ describe("cargo-mutants whole-scope package resolution", () => {
       manifest: [
         "[package]",
         'summary = """short"""',
-        'description = """""\\"""',
+        'description = """""',
         '\\"\\"\\" still inside multiline string',
         "[workspace]",
         'members = ["fake"]',
+        '"""',
+        'extra = """open \\"""',
+        "[workspace]",
         '"""',
         'name = "real-double"',
         "",
@@ -1360,6 +1363,26 @@ describe("cargo-mutants whole-scope package resolution", () => {
     {
       label: "unterminated single-line double quote",
       manifest: '[package]\ndescription = "unterminated\nname = "real-pkg"\n',
+    },
+    {
+      label: "4-quote triple double-quote inline",
+      manifest: '[package]\nmeta = { a = """wxyz"""", b = """y""" }\nname = "real-pkg"\n',
+    },
+    {
+      label: "4-quote triple single-quote inline",
+      manifest: "[package]\nmeta = { a = '''wxyz'''', b = '''y''' }\nname = \"real-pkg\"\n",
+    },
+    {
+      label: "5-quote triple double-quote inline",
+      manifest: '[package]\nmeta = { a = """wxyz""""", b = """y""" }\nname = "real-pkg"\n',
+    },
+    {
+      label: "3-quote closer before hash triple-quote",
+      manifest: '[package]\ndescription = """x"""# """\nname = "real-pkg"\n',
+    },
+    {
+      label: "4-quote closer before hash triple-quote",
+      manifest: '[package]\ndescription = """x""""#"""\nname = "real-pkg"\n',
     },
   ])("parses Cargo.toml package name after single-line $label", ({ manifest }) => {
     const root = tracker.makeDir();

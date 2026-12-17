@@ -130,6 +130,7 @@ describe("cargo-mutants outcome classification", () => {
     expect(out.result.status).toBe("fail");
     expect(out.result.kind).toBe("mutation-survivor");
     expect(out.result.rawCounts).toEqual({ CaughtMutant: 1, MissedMutant: 1, Unviable: 1 });
+    expect((out.result.engines as Record<string, unknown>[])[0]?.denominator).toBe(2);
     const survivors = out.result.survivors as {
       file: string;
       line: number;

@@ -188,7 +188,12 @@ describe("polyglot init cargo-mutants workflow rendering", () => {
     const nightlyJob = sliceJob(workflow, "nightly");
     expect(nightlyJob).toContain("if: matrix.platform == 'linux-arm64'");
     expect(nightlyJob).toContain(installCmd);
+  });
 
+  test("polyglot init with cargo-mutants exits 0 idempotently on immediate rerun", async () => {
+    const cwd = makePolyglotRepo();
+    const profilePath = writeProfileFile(makeProfile({ mutationEngines: [RUST_ENGINE_ARM64] }));
+    expect(await runPolyglotInit(cwd, profilePath)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
     expect(await runPolyglotInit(cwd, profilePath)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
   });
 
@@ -305,19 +310,23 @@ describe("polyglot init cargo-mutants workflow rendering", () => {
 });
 
 describe("cargo-mutants pin validation against injection and drift", () => {
-  test.each([
+  const UNSAFE_PINS = [
     { label: "shell command separator", pin: "27.1.0; rm -rf /" },
     { label: "YAML newline injection", pin: "27.1.0\n      - run: evil" },
     { label: "command substitution", pin: "$(whoami)" },
     { label: "empty pin string", pin: "" },
     { label: "non-semver word", pin: "latest" },
-  ])("ciProfileErrors rejects $label in profile tools and lock tools", ({ pin }) => {
+  ];
+
+  test.each(UNSAFE_PINS)("ciProfileErrors rejects $label in profile tools", ({ pin }) => {
     const profileErrors = ciProfileErrors(
       makeProfile({ cargoMutantsPin: pin, mutationEngines: [RUST_ENGINE_ARM64] }),
       baseLockTools(),
     );
     expect(profileErrors.some((e) => e.includes("cargo-mutants version must be a strict semver"))).toBe(true);
+  });
 
+  test.each(UNSAFE_PINS)("ciProfileErrors rejects $label in lock tools", ({ pin }) => {
     const lockErrors = ciProfileErrors(makeProfile({}), { ...baseLockTools(), "cargo-mutants": pin });
     expect(lockErrors.some((e) => e.includes("lock pin for cargo-mutants must be a strict semver"))).toBe(true);
   });
