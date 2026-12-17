@@ -3416,3 +3416,212 @@ test("ticket 52: a local changed-line measurement passes --incremental to Stryke
   const plainMeasured = plain.calls.filter((call) => !call.args.includes("--dryRunOnly"));
   expect(plainMeasured[0].args).not.toContain("--incremental");
 });
+
+test("ticket 79: preserves DryRunExecutor stdout failure summary in reason and strykerTail when stderr throws a 12-line ConfigError stack trace", async () => {
+  const dir = setupRepo();
+  const esc = String.fromCharCode(27);
+  const dryStdout = [
+    ...Array.from({ length: 10 }, (_, i) => `12:00:00 (10) INFO DryRunExecutor warmup-${i + 1}`),
+    "12:00:01 (10) ERROR DryRunExecutor stale earlier failure",
+    `${esc}[91m12:00:05 (42) ERROR DryRunExecutor${esc}[39m One or more tests failed in the initial test run:`,
+    "\ttest/wiki.check.unit.test.ts > passes and sorts freshness warnings",
+    "\t\tAssertionError: G12: wiki/log.md [unverified-pr-identity]: no open forge PR",
+    "\t\t\tat test/wiki.check.unit.test.ts:1392:34",
+    "\t\t\tdetail-line-5",
+    "\t\t\tdetail-line-6",
+    "\t\t\tdetail-line-7",
+  ].join("\n");
+  const dryStderr = [
+    `${esc}[31mConfigError: There were failed tests in the initial test run.${esc}[0m`,
+    ...Array.from({ length: 11 }, (_, i) => `    at frame${i + 1} (file:///stryker.js:${i + 1}:1)`),
+  ].join("\n");
+
+  const outcome = await executeStageG6(
+    makeCtx(dir, makeHost(dir, { dryRun: { status: 1, stdout: dryStdout, stderr: dryStderr } }).host),
+  );
+  const expectedTail = [
+    "12:00:05 (42) ERROR DryRunExecutor One or more tests failed in the initial test run:",
+    "test/wiki.check.unit.test.ts > passes and sorts freshness warnings",
+    "AssertionError: G12: wiki/log.md [unverified-pr-identity]: no open forge PR",
+    "at test/wiki.check.unit.test.ts:1392:34",
+    "detail-line-5",
+    "detail-line-6",
+    "at frame8 (file:///stryker.js:8:1)",
+    "at frame9 (file:///stryker.js:9:1)",
+    "at frame10 (file:///stryker.js:10:1)",
+    "at frame11 (file:///stryker.js:11:1)",
+  ].join("\n");
+  expect(outcome.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "failed-command",
+    reason:
+      "G6: Stryker dry run failed: ConfigError: There were failed tests in the initial test run.; 12:00:05 (42) ERROR DryRunExecutor One or more tests failed in the initial test run: | test/wiki.check.unit.test.ts > passes and sorts freshness warnings | AssertionError: G12: wiki/log.md [unverified-pr-identity]: no open forge PR | at test/wiki.check.unit.test.ts:1392:34",
+  });
+  expect((outcome.result.evidence as Record<string, unknown> | undefined)?.strykerTail).toBe(expectedTail);
+  expect(outcome.quality?.failureTail).toBe(expectedTail);
+});
+
+async function runDryFailure(dir: string, stdout: string, stderr: string) {
+  const outcome = await executeStageG6(makeCtx(dir, makeHost(dir, { dryRun: { status: 1, stdout, stderr } }).host));
+  const tail = (outcome.result.evidence as Record<string, unknown> | undefined)?.strykerTail as string | undefined;
+  return { outcome, tail };
+}
+
+test("ticket 79: enforces two-stream line budgets across DryRunExecutor and plain tails", async () => {
+  const dir = setupRepo();
+  const dryAtZero = await runDryFailure(
+    dir,
+    ["ERROR DryRunExecutor failed at line 0", "d1", "d2", "d3", "d4", "d5", "d6"].join("\n"),
+    Array.from({ length: 10 }, (_, i) => `e${i + 1}`).join("\n"),
+  );
+  expect(dryAtZero.tail).toBe(
+    ["ERROR DryRunExecutor failed at line 0", "d1", "d2", "d3", "d4", "d5", "e7", "e8", "e9", "e10"].join("\n"),
+  );
+
+  const dryAfterPrefix = await runDryFailure(
+    dir,
+    [
+      ...Array.from({ length: 8 }, (_, i) => `INFO p-${i + 1}`),
+      "ERROR DryRunExecutor late",
+      "test/b.test.ts > late",
+    ].join("\n"),
+    Array.from({ length: 10 }, (_, i) => `e${i + 1}`).join("\n"),
+  );
+  expect(dryAfterPrefix.tail).toBe(
+    ["ERROR DryRunExecutor late", "test/b.test.ts > late", "e3", "e4", "e5", "e6", "e7", "e8", "e9", "e10"].join("\n"),
+  );
+
+  const bothLong = await runDryFailure(
+    dir,
+    Array.from({ length: 12 }, (_, i) => `out-${i + 1}`).join("\n"),
+    Array.from({ length: 12 }, (_, i) => `err-${i + 1}`).join("\n"),
+  );
+  expect(bothLong.outcome.result.reason).toBe("G6: Stryker dry run failed: err-1");
+  expect(bothLong.tail).toBe(
+    ["out-7", "out-8", "out-9", "out-10", "out-11", "out-12", "err-9", "err-10", "err-11", "err-12"].join("\n"),
+  );
+});
+
+test("ticket 79: enforces single-stream line and two-stream character budgets", async () => {
+  const dir = setupRepo();
+  const stderrOnly = await runDryFailure(
+    dir,
+    "",
+    `${"E".repeat(500)}\n${Array.from({ length: 11 }, (_, i) => `s${i + 1}`).join("\n")}`,
+  );
+  expect(stderrOnly.outcome.result.reason).toBe(`G6: Stryker dry run failed: ${"E".repeat(400)}`);
+  expect(stderrOnly.tail).toBe(Array.from({ length: 10 }, (_, i) => `s${i + 2}`).join("\n"));
+
+  const stdoutOnlyPlain = await runDryFailure(dir, Array.from({ length: 12 }, (_, i) => `p-${i + 1}`).join("\n"), "");
+  expect(stdoutOnlyPlain.outcome.result.reason).toBe("G6: Stryker dry run failed: exit 1");
+  expect(stdoutOnlyPlain.tail).toBe(Array.from({ length: 10 }, (_, i) => `p-${i + 3}`).join("\n"));
+
+  const stdoutOnlyDryLines = await runDryFailure(
+    dir,
+    ["INFO boot", "ERROR DryRunExecutor boom", ...Array.from({ length: 11 }, (_, i) => `f-${i + 1}`)].join("\n"),
+    "",
+  );
+  expect(stdoutOnlyDryLines.outcome.result.reason).toBe(
+    "G6: Stryker dry run failed: exit 1; ERROR DryRunExecutor boom | f-1 | f-2 | f-3",
+  );
+  expect(stdoutOnlyDryLines.tail).toBe(
+    ["ERROR DryRunExecutor boom", ...Array.from({ length: 9 }, (_, i) => `f-${i + 1}`)].join("\n"),
+  );
+
+  const stdoutOnlyDry = await runDryFailure(dir, `ERROR DryRunExecutor head-first ${"x".repeat(1050)}\ntrailing`, "");
+  expect(stdoutOnlyDry.outcome.result.reason).toBe(
+    `G6: Stryker dry run failed: exit 1; ${`ERROR DryRunExecutor head-first ${"x".repeat(1050)}`.slice(0, 400)}`,
+  );
+  expect(stdoutOnlyDry.tail).toBe(`ERROR DryRunExecutor head-first ${"x".repeat(1050)}`.slice(0, 1000));
+
+  expect((await runDryFailure(dir, `S${"a".repeat(699)}`, `E${"b".repeat(699)}`)).tail).toBe(
+    `${"a".repeat(600)}\n${"b".repeat(399)}`,
+  );
+  expect((await runDryFailure(dir, "o".repeat(100), `H${"e".repeat(999)}`)).tail).toBe(
+    `${"o".repeat(100)}\n${"e".repeat(899)}`,
+  );
+  expect((await runDryFailure(dir, "o".repeat(900), "e".repeat(50))).tail).toBe(
+    `${"o".repeat(900)}\n${"e".repeat(50)}`,
+  );
+});
+
+test("ticket 79: combines spawn ETIMEDOUT with DryRunExecutor stdout summary", async () => {
+  const dir = setupRepo();
+  const baseHost = makeHost(dir).host as NonNullable<StageMutationContext["host"]>;
+  const timedOutHost = interceptCommand(baseHost, (opts, delegate) => {
+    if (!opts.args.includes("stryker") || opts.args.includes("--dryRunOnly")) return delegate();
+    let resolveStatus!: (val: { code: number; signal: string | null }) => void;
+    const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
+      resolveStatus = resolve;
+    });
+    const enc = new TextEncoder();
+    return {
+      pid: 4243,
+      stdout: new ReadableStream({
+        start(c) {
+          c.enqueue(enc.encode("12:00:00 (1) ERROR DryRunExecutor Initial test run timed out!\n\tstill running\n"));
+          c.close();
+        },
+      }),
+      stderr: new ReadableStream({
+        start(c) {
+          c.enqueue(enc.encode("ignored stderr headline\n"));
+          c.close();
+        },
+      }),
+      status,
+      kill(signal: string) {
+        resolveStatus({ code: 143, signal });
+      },
+    };
+  });
+  const timedOut = await executeStageG6(makeCtx(dir, timedOutHost, { timeoutMs: 30 }));
+  expect(timedOut.result.reason).toBe(
+    "G6: Stryker run failed: spawn pnpm ETIMEDOUT; 12:00:00 (1) ERROR DryRunExecutor Initial test run timed out! | still running",
+  );
+  expect((timedOut.result.evidence as Record<string, unknown> | undefined)?.strykerTail).toBe(
+    "12:00:00 (1) ERROR DryRunExecutor Initial test run timed out!\nstill running\nignored stderr headline",
+  );
+});
+
+test("ticket 79: protects UTF-16 surrogate pairs at head-cap, two-stream join, and 64 KiB scan boundaries", async () => {
+  const dir = setupRepo();
+  const prefix399 = `ERROR DryRunExecutor ${"k".repeat(378)}`;
+  const highMin = await runDryFailure(dir, `${prefix399}${String.fromCodePoint(0x10000)}`, "err");
+  expect(highMin.outcome.result.reason).toBe(`G6: Stryker dry run failed: err; ${prefix399}`);
+  const highMax = await runDryFailure(dir, `${prefix399}${String.fromCodePoint(0x10ffff)}`, "err");
+  expect(highMax.outcome.result.reason).toBe(`G6: Stryker dry run failed: err; ${prefix399}`);
+  const pairEnd = await runDryFailure(dir, `${prefix399.slice(0, 398)}${String.fromCodePoint(0x10000)}Z`, "err");
+  expect(pairEnd.outcome.result.reason).toBe(
+    `G6: Stryker dry run failed: err; ${prefix399.slice(0, 398)}${String.fromCodePoint(0x10000)}`,
+  );
+  const bmpEdge = await runDryFailure(dir, `${prefix399}\uD7FFZ`, "err");
+  expect(bmpEdge.outcome.result.reason).toBe(`G6: Stryker dry run failed: err; ${prefix399}\uD7FF`);
+
+  const errSurrogateSplit = await runDryFailure(
+    dir,
+    `S${"a".repeat(699)}`,
+    `${"z".repeat(300)}${String.fromCodePoint(0x1f400)}${"b".repeat(398)}`,
+  );
+  expect(errSurrogateSplit.tail).toBe(`${"a".repeat(601)}\n${"b".repeat(398)}`);
+
+  const stderrScanSplit = await runDryFailure(
+    dir,
+    "",
+    `${"A".repeat(4463)}${String.fromCodePoint(0x1f400)}ConfigError: boom\n${"x".repeat(65_517)}`,
+  );
+  expect(stderrScanSplit.outcome.result.reason).toBe("G6: Stryker dry run failed: ConfigError: boom");
+
+  const stdoutScanSplit = await runDryFailure(
+    dir,
+    `${"A".repeat(4463)}${String.fromCodePoint(0x1f400)}ERROR DryRunExecutor fail\n${"x".repeat(65_509)}`,
+    "",
+  );
+  expect(stdoutScanSplit.outcome.result.reason).toBe(
+    `G6: Stryker dry run failed: exit 1; ERROR DryRunExecutor fail | ${"x".repeat(372)}`,
+  );
+  const expectedScanTail = `ERROR DryRunExecutor fail\n${"x".repeat(974)}`;
+  expect(stdoutScanSplit.tail).toBe(expectedScanTail);
+  expect(stdoutScanSplit.outcome.quality?.failureTail).toBe(expectedScanTail);
+});

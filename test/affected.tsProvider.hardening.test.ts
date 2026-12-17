@@ -2219,7 +2219,9 @@ describe("Ticket 14 adversarial review hardening — Findings 1–12 & Nits 1–
       touches: [{ path: "p/m0/index.ts", tag: "changed" }],
       config: makeConfig(),
     });
-    expect(performance.now() - t0).toBeLessThan(1000);
+    if (!("__stryker__" in globalThis)) {
+      expect(performance.now() - t0).toBeLessThan(1000);
+    }
     expect(dagRes.status).toBe("verified");
     expect(dagRes.targets.length).toBe(73);
   });

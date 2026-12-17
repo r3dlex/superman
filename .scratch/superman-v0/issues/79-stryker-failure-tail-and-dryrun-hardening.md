@@ -1,0 +1,22 @@
+# 79: Preserve Stryker failure diagnostics and harden dry-run tests
+
+**What to build:** Fix three failure-diagnosis and dry-run stability bugs uncovered while investigating CI `g6-slow` run 50158100012:
+
+1. In `src/gates/stageMutation.ts:898` (`sanitizeTailLines`), `src/gates/stageMutation.ts:925` (`sanitizeStrykerTail`), and `src/gates/stageMutation.ts:951` (`buildStrykerFailureResult`), sanitize `stdout` and `stderr` independently within a surrogate-safe 64 KiB scan window (`capTailChars`) while preserving all ANSI/OSC/CSI stripping, C0/DEL stripping, bounded output (`<= 10` lines, `<= 1000` chars), and head+tail UTF-16 surrogate-pair safety. Reserve bounded `stdout` line and character budgets (`6` lines / `600` chars when both streams are non-empty) so a 12-line `stderr` `ConfigError` stack trace never erases `stdout` diagnostics, anchor `stdout` extraction at the last `ERROR DryRunExecutor` block when present (using head-truncation so failing test names and assertions stay visible), and surface the sanitized `DryRunExecutor` summary alongside the sanitized `stderr` headline (or spawn error / exit status) in `result.reason`.
+2. In `test/affected.tsProvider.hardening.test.ts:2222`, guard only the wall-clock `expect(performance.now() - t0).toBeLessThan(1000)` check with `if (!("__stryker__" in globalThis))` (matching `test/affected.tsProvider.test.ts:22`), while keeping `expect(dagRes.status).toBe("verified")` and `expect(dagRes.targets.length).toBe(73)` unconditionally enforced.
+3. In `test/wiki.check.unit.test.ts:227` (`runCheck`), ensure `env` always defaults to `{}` even when callers pass `env: undefined` (and drop the `env: undefined` override at `test/wiki.check.unit.test.ts:1391`), and add a regression test proving ambient `HEAD_REF`, `GITHUB_HEAD_REF`, `BASE_REF`, `BASE_SHA`, and `HEAD_SHA` values in `process.env` cannot hijack fixture branch identity.
+
+**Why this ticket exists:** When Stryker fails in `--dryRunOnly` or mutation execution with `ConfigError: There were failed tests in the initial test run.`, Stryker logs failing Vitest test names and assertions to `stdout` (`ERROR DryRunExecutor`) while printing a 12-line `ConfigError` stack trace to `stderr`. Concatenating `stdout + "\n" + stderr` and taking the last 10 lines / 1000 chars erased `stdout` diagnostics from both `evidence.strykerTail` / `quality.failureTail` and `result.reason`. Separately, under Stryker `--inPlace` instrumentation on contended CI runners, the unguarded wall-clock assertion at `test/affected.tsProvider.hardening.test.ts:2222` can flake, and `test/wiki.check.unit.test.ts:1333` passed `env: undefined`, allowing ambient `HEAD_REF` in `process.env` to hijack the fixture branch during `resolveWikiPrIdentity`.
+
+**Blocked by:** none
+
+**Status:** resolved
+
+**Kind:** behavior
+
+- [x] `sanitizeStrykerTail` (`src/gates/stageMutation.ts:925`) preserves bounded `stdout` and `stderr` tails when both streams are non-empty (`<= 10` lines, `<= 1000` chars), anchors `stdout` at the last `ERROR DryRunExecutor` failure block when present, and preserves all existing ANSI/OSC/CSI, C0/DEL, 64 KiB scan-window, and UTF-16 surrogate-pair invariants.
+- [x] `buildStrykerFailureResult` (`src/gates/stageMutation.ts:951`) surfaces a sanitized, bounded `DryRunExecutor` summary alongside the sanitized error headline in `result.reason` while keeping non-`DryRunExecutor` failure messages backwards-compatible.
+- [x] New regression tests in `test/gate.stageMutation.test.ts` fail red on base `481e1f73` and pass green on head, and changed-hunks Stryker on `src/gates/stageMutation.ts:879-978` achieves 100% mutant kills (`0` survived, `0` no-coverage).
+- [x] `test/affected.tsProvider.hardening.test.ts:2222` guards only `performance.now() - t0` under `if (!("__stryker__" in globalThis))` while keeping `dagRes.status` and `dagRes.targets.length` assertions unconditional.
+- [x] `test/wiki.check.unit.test.ts:227` (`runCheck`) isolates default `env` from ambient CI/git variables even when `env: undefined` is passed, `test/wiki.check.unit.test.ts:1333` passes under `HEAD_REF=spec/ambient-leak`, and a dedicated regression test verifies isolation against `HEAD_REF`, `GITHUB_HEAD_REF`, `BASE_REF`, `BASE_SHA`, and `HEAD_SHA`.
+- [x] Zero new prose comments in all modified files (preserving exact G13 baselines), zero `as any` or inline suppressions, and `tsrs --noEmit`, `biome ci --diagnostic-level=error`, `knip`, `archgate check --strict --base 481e1f73`, G4, G8, G13, and `checkMarkdownCitations` pass.
