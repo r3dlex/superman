@@ -190,15 +190,18 @@ function simpleEscapeMap(): Readonly<Record<string, string>> {
 }
 
 function skipHorizontalSpace(source: string, start: number): number {
-  const match = /^[ \t]+/u.exec(source.slice(start));
-  return match ? start + match[0].length : start;
+  const re = /[ \t]+/uy;
+  re.lastIndex = start;
+  return re.exec(source) ? re.lastIndex : start;
 }
 
 function foldQuotedBreak(source: string, start: number): { text: string; nextIndex: number; linesAdded: number } {
-  const match = (/^(?:\n[ \t]*)+/u.exec(source.slice(start)) as RegExpExecArray)[0];
+  const re = /(?:\n[ \t]*)+/uy;
+  re.lastIndex = start;
+  const match = (re.exec(source) as RegExpExecArray)[0];
   const breaks = match.split("\n").length - 1;
   const text = breaks === 1 ? " " : "\n".repeat(breaks - 1);
-  return { text, nextIndex: start + match.length, linesAdded: breaks };
+  return { text, nextIndex: re.lastIndex, linesAdded: breaks };
 }
 
 type QuotedStep =
@@ -213,29 +216,30 @@ function readQuotedScalar(
 ): { value: string; endIndex: number; endLine: number } {
   let skipUntil = 0;
   let line = startLine;
-  let out = "";
-  let protectedLen = 0;
+  const parts: string[] = [];
+  let seg = "";
   for (let pos = start + 1; source[pos] !== undefined; pos += 1) {
     if (pos < skipUntil) continue;
     const ch = source[pos] as string;
     const handled = step(ch, pos, line);
     if (handled) {
-      if (handled.kind === "done") return { value: out, endIndex: handled.endIndex, endLine: line };
-      out += handled.text;
-      protectedLen = out.length;
+      if (handled.kind === "done")
+        return { value: `${parts.join("")}${seg}`, endIndex: handled.endIndex, endLine: line };
+      parts.push(seg, handled.text);
+      seg = "";
       skipUntil = handled.nextPos;
       line += handled.linesAdded;
       continue;
     }
     if (ch === "\n") {
-      out = out.slice(0, protectedLen) + out.slice(protectedLen).replace(/[ \t]+$/u, "");
       const folded = foldQuotedBreak(source, pos);
-      out += folded.text;
+      parts.push(seg.replace(/[ \t]+$/u, ""), folded.text);
+      seg = "";
       skipUntil = folded.nextIndex;
       line += folded.linesAdded;
       continue;
     }
-    out += ch;
+    seg += ch;
   }
   throw new YamlSyntaxError(`unterminated ${label}-quoted scalar`, startLine, 1);
 }

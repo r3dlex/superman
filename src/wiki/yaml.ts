@@ -226,13 +226,13 @@ function readNodeProperties(
   return { props, rest };
 }
 
-function scanQuotedEnd(text: string, start: number): number | undefined {
+function scanQuotedEnd(text: string, start: number): number {
   const re = text[start] === '"' ? /"(?:\\.|[^"\\])*"/uy : /'(?:''|[^'])*'(?!')/uy;
   re.lastIndex = start;
-  return re.exec(text) ? re.lastIndex : undefined;
+  return re.exec(text) ? re.lastIndex : text.length;
 }
 
-function scanFlowEnd(text: string, start: number): number | undefined {
+function scanFlowEnd(text: string, start: number): number {
   let depth = 1;
   let expectToken = true;
   let justClosedQuote = false;
@@ -241,17 +241,15 @@ function scanFlowEnd(text: string, start: number): number | undefined {
     if (i < skipUntil) continue;
     const ch = text[i] as string;
     if (expectToken && (ch === '"' || ch === "'")) {
-      const end = scanQuotedEnd(text, i);
-      if (end === undefined) return undefined;
-      skipUntil = end;
+      skipUntil = scanQuotedEnd(text, i);
       expectToken = false;
       justClosedQuote = true;
       continue;
     }
     if (expectToken && (ch === "&" || ch === "!")) {
-      const re = /(?:!<[^\s>]+>|[^\s,[\]{}]+)/uy;
+      const re = ch === "!" && text[i + 1] === "<" ? /!<[^\s>]+>/uy : /[^\s,[\]{}]+/uy;
       re.lastIndex = i;
-      re.exec(text);
+      if (!re.exec(text)) return text.length;
       skipUntil = re.lastIndex;
       continue;
     }
@@ -265,10 +263,10 @@ function scanFlowEnd(text: string, start: number): number | undefined {
       expectToken = false;
       justClosedQuote = false;
     } else if (ch === "#" && isCommentStart(text, i)) {
-      return undefined;
+      return text.length;
     } else if (
       ch === "," ||
-      (ch === "?" && (text[i + 1] === " " || text[i + 1] === "\t")) ||
+      (expectToken && ch === "?" && (text[i + 1] === " " || text[i + 1] === "\t")) ||
       (ch === ":" && (justClosedQuote || isFlowColonNext(text[i + 1])))
     ) {
       expectToken = true;
@@ -278,24 +276,19 @@ function scanFlowEnd(text: string, start: number): number | undefined {
       justClosedQuote = false;
     }
   }
-  return undefined;
+  return text.length;
 }
 
 function findBlockMappingColon(text: string): number | undefined {
   const start = leadingPropertyEnd(text);
   const first = text[start];
-  let scanFrom = start;
-  if (first === '"' || first === "'") {
-    const afterQuote = scanQuotedEnd(text, start);
-    if (afterQuote === undefined) return undefined;
-    scanFrom = afterQuote;
-  } else if (first === "[" || first === "{") {
-    const afterFlow = scanFlowEnd(text, start);
-    if (afterFlow === undefined) return undefined;
-    scanFrom = afterFlow;
-  }
-  for (let i = start; text[i] !== undefined; i += 1) {
-    if (i < scanFrom) continue;
+  const scanFrom =
+    first === '"' || first === "'"
+      ? scanQuotedEnd(text, start)
+      : first === "[" || first === "{"
+        ? scanFlowEnd(text, start)
+        : start;
+  for (let i = scanFrom; text[i] !== undefined; i += 1) {
     const ch = text[i] as string;
     if (ch === "#" && isCommentStart(text, i)) {
       return undefined;

@@ -131,8 +131,14 @@ describe("YAML scalar parsing", () => {
   });
 
   test("preserves escaped spaces and tabs before folded double-quoted line breaks", () => {
-    const res = parseYaml('a: "hello\\   \n  world"\nb: "tab\\t\n  next"');
-    expect(res).toEqual({ ok: true, value: { a: "hello  world", b: "tab\t next" }, tags: {} });
+    const res = parseYaml(
+      'a: "hello\\   \n  world"\nb: "tab\\t\n  next"\nc: "a\\ \n  b"\nd: "a  \\\n  b"\ne: "a  \\\n\n  b"',
+    );
+    expect(res).toEqual({
+      ok: true,
+      value: { a: "hello  world", b: "tab\t next", c: "a  b", d: "a  b", e: "a   b" },
+      tags: {},
+    });
   });
 
   test("terminates multiline plain scalar at inline comment on first or continuation line", () => {
@@ -304,6 +310,11 @@ describe("YAML scalar parsing", () => {
       expected: { items: [{ a: "foo 'bar", b: "don't }", c: 1 }] },
     },
     {
+      label: "single-char word before tick and brace",
+      input: "items:\n  - { a: x 'bar, b: \"don't }\", c: 1 }",
+      expected: { items: [{ a: "x 'bar", b: "don't }", c: 1 }] },
+    },
+    {
       label: "multiline quoted bracket with colon",
       input: '["unclosed ] : 1\n  still quoted", k: 1]',
       expected: ["unclosed ] : 1 still quoted", { k: 1 }],
@@ -377,6 +388,26 @@ describe("YAML scalar parsing", () => {
       label: "multiline escaped quote before bracket",
       input: '["a\\" ] : 1\n  cont", k: 1]',
       expected: ['a" ] : 1 cont', { k: 1 }],
+    },
+    {
+      label: "mid-scalar question tick in root array",
+      input: "[ what? 'a, b ] # it's ] : 1",
+      expected: ["what? 'a", "b"],
+    },
+    {
+      label: "mid-scalar question tick in seq array",
+      input: "items:\n  - [ what? 'a, b ] # it's ] : 1",
+      expected: { items: [["what? 'a", "b"]] },
+    },
+    {
+      label: "mid-scalar question tick in flow map",
+      input: "{ a: what? 'b } # it's } : 1",
+      expected: { a: "what? 'b" },
+    },
+    {
+      label: "mid-scalar question quote in array",
+      input: '[ what? "a, b ] # " ] : 1',
+      expected: ['what? "a', "b"],
     },
   ])("parses flow collection with embedded delimiters or comments for $label", ({ input, expected }) => {
     const res = parseYaml(input);
@@ -776,15 +807,6 @@ describe("YAML tags, anchors, aliases, and safety defenses", () => {
     expect(parseYaml(`${exactNodes}\ne: 1`).ok).toBe(false);
   });
 
-  test("rejects 65 KB single-line quoted flow array at node budget in linear time", () => {
-    const payload = `[${Array.from({ length: 21_800 }, () => '""').join(",")}]`;
-    expect(payload.length).toBeGreaterThan(65_000);
-    expect(payload.length).toBeLessThanOrEqual(65_536);
-    const res = parseYaml(payload);
-    expect(res.ok).toBe(false);
-    if (!res.ok) expect(res.message).toContain("YAML node budget exceeded");
-  });
-
   test("enforces exact 32 nesting depth budget", () => {
     expect(parseYaml(`${"[".repeat(31)}1${"]".repeat(31)}`).ok).toBe(true);
     expect(parseYaml(`${"[".repeat(32)}1${"]".repeat(32)}`).ok).toBe(false);
@@ -993,6 +1015,16 @@ describe("YAML tags, anchors, aliases, and safety defenses", () => {
     { label: "empty nested list before unclosed tick", input: "[[] 'b] : 1", needle: "non-scalar mapping key" },
     { label: "nested quoted list before colon tick", input: '[ ["a"]:\'b] : 1', needle: "non-scalar mapping key" },
     { label: "quoted item with plain text colon tick", input: '["a"x:\'b] : 1', needle: "non-scalar mapping key" },
+    { label: "angle-bracket anchor flow key", input: "[&<x> 1]: 2", needle: "non-scalar mapping key" },
+    { label: "tagged non-verbatim flow key", input: "[!t 1]: 2", needle: "non-scalar mapping key" },
+    {
+      label: "verbatim-tagged quoted flow key",
+      input: '[!<tag:yaml.org,2002:str> "a]"]: 2',
+      needle: "non-scalar mapping key",
+    },
+    { label: "unclosed verbatim tag before colon", input: "[!<bad] : 1", needle: "invalid YAML tag syntax" },
+    { label: "question tick after quoted flow item", input: '[ "a" ? \'b] : 1', needle: "non-scalar mapping key" },
+    { label: "question tick after plain flow item", input: "[ a? 'b] : 1", needle: "non-scalar mapping key" },
   ])("rejects syntax error $label", ({ input, needle }) => {
     const res = parseYaml(input);
     expect(res.ok).toBe(false);
@@ -1282,5 +1314,33 @@ describe("YAML tags, anchors, aliases, and safety defenses", () => {
     },
   ])("ignores non-marker triple-dash lines for $label", ({ input, expected }) => {
     expect(extractFrontmatter(input)).toEqual(expected);
+  });
+
+  test("rejects 65 KB single-line quoted flow array at node budget in linear time", () => {
+    const payload = `[${Array.from({ length: 21_800 }, () => '""').join(",")}]`;
+    expect(payload.length).toBeGreaterThan(65_000);
+    expect(payload.length).toBeLessThanOrEqual(65_536);
+    const res = parseYaml(payload);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.message).toContain("YAML node budget exceeded");
+  });
+
+  test("rejects 65 KB repeated malformed verbatim tag array in linear time", () => {
+    const payload = `[${Array.from({ length: 21_800 }, () => "!<").join(",")}]`;
+    expect(payload.length).toBeGreaterThan(65_000);
+    expect(payload.length).toBeLessThanOrEqual(65_536);
+    const res = parseYaml(payload);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.message).toContain("invalid YAML tag syntax");
+  });
+
+  test("parses 65 KB multiline quoted scalar in linear time", () => {
+    const lineCount = 21_000;
+    const payload = `"${"a \n".repeat(lineCount)}z"`;
+    expect(payload.length).toBeGreaterThan(60_000);
+    expect(payload.length).toBeLessThanOrEqual(65_536);
+    const res = parseYaml(payload);
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.value).toBe(`${"a ".repeat(lineCount)}z`);
   });
 });
