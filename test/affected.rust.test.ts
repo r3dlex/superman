@@ -1488,7 +1488,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     });
     const elapsedMs = performance.now() - started;
 
-    expect(elapsedMs).toBeLessThan(2200);
+    expect(elapsedMs).toBeLessThan(strykerTimingBudgetMs(2200));
     expectCoreClosure(model);
 
     const crateCount = 200;
@@ -1553,7 +1553,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     });
     const chainElapsedMs = performance.now() - chainStarted;
 
-    expect(chainElapsedMs).toBeLessThan(3000);
+    expect(chainElapsedMs).toBeLessThan(strykerTimingBudgetMs(3000));
     expectNarrowedTo(chainModel, ["rust:c199"]);
   });
 
@@ -2334,7 +2334,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     });
     const elapsedMs = performance.now() - started;
 
-    expect(elapsedMs).toBeLessThan(5000);
+    expect(elapsedMs).toBeLessThan(strykerTimingBudgetMs(5000));
     expect(model.mode).toBe("full");
     expect(model.forceFull?.triggers).toEqual([
       rustTrigger(
@@ -2757,7 +2757,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     });
     const elapsedMs = performance.now() - started;
 
-    expect(elapsedMs).toBeLessThan(4000);
+    expect(elapsedMs).toBeLessThan(strykerTimingBudgetMs(4000));
     expectCoreClosure(model);
   });
 
@@ -3224,7 +3224,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     });
     const elapsedMs = performance.now() - started;
 
-    expect(elapsedMs).toBeLessThan(3000);
+    expect(elapsedMs).toBeLessThan(strykerTimingBudgetMs(3000));
     expectCoreClosure(model);
   });
 
@@ -3256,7 +3256,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     });
     const elapsedMs = performance.now() - started;
 
-    expect(elapsedMs).toBeLessThan(4000);
+    expect(elapsedMs).toBeLessThan(strykerTimingBudgetMs(4000));
     expectCoreClosure(model);
   });
 
@@ -3944,7 +3944,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     const serialized = JSON.stringify(model);
 
     expect(model.mode).toBe("full");
-    expect(elapsedMs).toBeLessThan(3000);
+    expect(elapsedMs).toBeLessThan(strykerTimingBudgetMs(3000));
     expect(new Set(triggers.map((trigger) => trigger.file))).toEqual(
       new Set([
         "crates/core/src/deep_path.rs",
@@ -4369,7 +4369,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     });
     const elapsedMs = performance.now() - started;
 
-    expect(elapsedMs).toBeLessThan(2000);
+    expect(elapsedMs).toBeLessThan(strykerTimingBudgetMs(2000));
     expectCoreClosure(model);
   });
 
@@ -4398,7 +4398,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     });
     const r1ElapsedMs = performance.now() - r1Started;
 
-    expect(r1ElapsedMs).toBeLessThan(2500);
+    expect(r1ElapsedMs).toBeLessThan(strykerTimingBudgetMs(2500));
     expectCoreClosure(r1Model);
 
     const r2Diff = workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }], {
@@ -4424,7 +4424,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     });
     const r2ElapsedMs = performance.now() - r2Started;
 
-    expect(r2ElapsedMs).toBeLessThan(3000);
+    expect(r2ElapsedMs).toBeLessThan(strykerTimingBudgetMs(3000));
     expectCoreClosure(r2Model);
   });
 
@@ -4708,3 +4708,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     expectCoreClosure(await coreWith(clean));
   });
 });
+
+function strykerTimingBudgetMs(baseMs: number): number {
+  return "__stryker__" in globalThis ? Math.min(Math.round(baseMs * 1.5), 5000) : baseMs;
+}
