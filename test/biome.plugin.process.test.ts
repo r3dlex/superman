@@ -411,7 +411,7 @@ test("Biome plugin leaves biome check exiting 0 and superman gate pre-commit pas
     [{ path: "src/marked.ts", start: { line: 1, column: 1 }, end: { line: 1, column: 20 } }],
   );
 
-  const gateResult = await preCommit(cwd, { host: nodeHost() });
+  const gateResult = await preCommit(cwd, { host: nodeHost(), env: { ...process.env, ARCHGATE_BIN: undefined } });
   expect(gateResult.code, gateResult.stderr).toBe(0);
   expect(gateResult.stdout).toContain("gate pre-commit: ok");
   const checks = readLatestPreCommitReceipt(cwd).results as Array<{ gate: string; status: string }>;

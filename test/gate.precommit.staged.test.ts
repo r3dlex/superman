@@ -92,7 +92,7 @@ function createRepo(ticketKind: "behavior" | "knowledge" = "behavior"): { cwd: s
   git(cwd, "commit", "-m", "base");
   const baseSha = git(cwd, "rev-parse", "HEAD");
   git(cwd, "update-ref", "refs/remotes/origin/main", baseSha);
-  return { cwd, env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` } };
+  return { cwd, env: { ...process.env, ARCHGATE_BIN: "", PATH: `${binDir}:${process.env.PATH ?? ""}` } };
 }
 
 describe("preCommit — staged index-commit G4/G8 preflight when origin/<baseBranch> exists", () => {
@@ -439,7 +439,15 @@ describe("preCommit — stagedSnapshotPreflight unit branches via responderHost"
         "src/a.ts": "export const a = 2;\n",
       },
     });
-    const okRes = await preCommit(statusEdit.cwd, { host: statusEdit.host, now: FIXED_NOW });
+    const prevArchgateBin = process.env.ARCHGATE_BIN;
+    delete process.env.ARCHGATE_BIN;
+    let okRes: Awaited<ReturnType<typeof preCommit>>;
+    try {
+      okRes = await preCommit(statusEdit.cwd, { host: statusEdit.host, now: FIXED_NOW });
+    } finally {
+      if (prevArchgateBin === undefined) delete process.env.ARCHGATE_BIN;
+      else process.env.ARCHGATE_BIN = prevArchgateBin;
+    }
     expect(okRes.code, okRes.stderr).toBe(0);
     const ctCall = statusEdit.calls.find((c) => c.args.includes("commit-tree"));
     expect(ctCall?.args).toEqual([

@@ -1,6 +1,18 @@
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test } from "vitest";
 
 import type { ExecHost } from "../src/exec.ts";
 import { preCommit } from "../src/gates/preCommit.ts";
@@ -8,7 +20,14 @@ import { type Call, nodeHost, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
 const directories: string[] = [];
+let savedArchgateBin: string | undefined;
+beforeEach(() => {
+  savedArchgateBin = process.env.ARCHGATE_BIN;
+  delete process.env.ARCHGATE_BIN;
+});
 afterEach(() => {
+  if (savedArchgateBin === undefined) delete process.env.ARCHGATE_BIN;
+  else process.env.ARCHGATE_BIN = savedArchgateBin;
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
@@ -571,4 +590,140 @@ test("G5 real jscpd fails with exit 1 on duplicates, honors minTokens and passes
   expect(cleanResult.code, cleanResult.stderr).toBe(0);
   const cleanResults = receipt(cleanCwd).results as { gate: string; status: string }[];
   expect(cleanResults.find((entry) => entry.gate === "G5")?.status).toBe("pass");
+});
+
+test("preCommit honors ARCHGATE_BIN, passes ARCHGATE_TELEMETRY=0, and refuses npm archgate shims", async () => {
+  const { cwd } = fixture({ branch: "ticket/demo-01" });
+  writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(cwd, "src/a.ts");
+
+  const toolDir = mkdtempSync(join(tmpdir(), "superman-precommit-archgate-"));
+  directories.push(toolDir);
+  const logFile = join(toolDir, "archgate-call.json");
+  const customArchgate = join(toolDir, "custom-archgate");
+  writeFileSync(
+    customArchgate,
+    `#!/usr/bin/env node\nimport { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(logFile)}, JSON.stringify({ argv: process.argv.slice(2), telemetry: process.env.ARCHGATE_TELEMETRY }));\nprocess.exit(0);\n`,
+    { mode: 0o755 },
+  );
+
+  const customRes = await preCommit(cwd, {
+    host: nodeHost(),
+    env: { ...process.env, ARCHGATE_BIN: `  ${customArchgate}  `, ARCHGATE_TELEMETRY: "1" },
+  });
+  expect(customRes.code, customRes.stderr).toBe(0);
+  expect(existsSync(logFile)).toBe(true);
+  expect(JSON.parse(readFileSync(logFile, "utf8"))).toEqual({
+    argv: ["check", "--staged"],
+    telemetry: "0",
+  });
+
+  const strictFixture = fixture({
+    branch: "ticket/demo-01",
+    gates: {
+      typecheck: ["node", "tools/fake.mjs", "typecheck"],
+      lint: ["node", "tools/fake.mjs", "lint"],
+      lintStaged: ["node", "tools/fake.mjs", "lint", "--staged"],
+      test: ["node", "tools/fake.mjs", "test"],
+      testRelated: ["node", "tools/fake.mjs", "testRelated"],
+      knip: { enabled: false },
+      jscpd: { enabled: false },
+      archgate: { strict: true },
+    },
+  });
+  writeFileSync(join(strictFixture.cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(strictFixture.cwd, "src/a.ts");
+  const strictLog = join(toolDir, "strict-call.json");
+  const strictArchgate = join(toolDir, "strict-archgate");
+  writeFileSync(
+    strictArchgate,
+    `#!/usr/bin/env node\nimport { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(strictLog)}, JSON.stringify({ argv: process.argv.slice(2), telemetry: process.env.ARCHGATE_TELEMETRY }));\nprocess.exit(0);\n`,
+    { mode: 0o755 },
+  );
+  const prevArchgateBin = process.env.ARCHGATE_BIN;
+  process.env.ARCHGATE_BIN = strictArchgate;
+  try {
+    const inheritedRes = await preCommit(strictFixture.cwd, { host: nodeHost() });
+    expect(inheritedRes.code, inheritedRes.stderr).toBe(0);
+    expect(existsSync(strictLog)).toBe(true);
+    expect(JSON.parse(readFileSync(strictLog, "utf8"))).toEqual({
+      argv: ["check", "--staged", "--strict"],
+      telemetry: "0",
+    });
+  } finally {
+    if (prevArchgateBin === undefined) delete process.env.ARCHGATE_BIN;
+    else process.env.ARCHGATE_BIN = prevArchgateBin;
+  }
+
+  const shimMarker = join(toolDir, "shim-ran.txt");
+  const cjsShim = join(toolDir, "archgate", "shims", "npm", "archgate.cjs");
+  mkdirSync(join(toolDir, "archgate", "shims", "npm"), { recursive: true });
+  writeFileSync(
+    cjsShim,
+    `#!/usr/bin/env node\nimport { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(shimMarker)}, "ran");\n`,
+    { mode: 0o755 },
+  );
+  const cjsLink = join(toolDir, "brew-archgate");
+  symlinkSync(cjsShim, cjsLink);
+
+  const shimClockBase = Date.parse("2099-01-01T00:00:00.000Z");
+  let shimTicks = 0;
+  const shimRes = await preCommit(cwd, {
+    host: nodeHost(),
+    env: { ...process.env, ARCHGATE_BIN: cjsLink },
+    now: () => new Date(shimClockBase + (shimTicks++ === 0 ? 0 : 25)),
+  });
+  expect(shimRes.code).toBe(2);
+  expect(shimRes.stderr).toContain(
+    `archgate resolves to npm shim ${realpathSync(cjsShim)}; set ARCHGATE_BIN to the native binary (for example ~/.archgate/bin/archgate)`,
+  );
+  expect(existsSync(shimMarker)).toBe(false);
+  const g1 = (
+    receipt(cwd).results as { gate: string; status: string; kind?: string; reason?: string; durationMs?: number }[]
+  ).find((entry) => entry.gate === "G1");
+  expect(g1).toMatchObject({
+    gate: "G1",
+    status: "fail",
+    kind: "failed-command",
+    durationMs: 25,
+  });
+
+  const pnpmShim = join(toolDir, "pnpm-archgate");
+  writeFileSync(
+    pnpmShim,
+    "#!/bin/sh\n# cmd-shim-target=../.pnpm/archgate@0.63.0/node_modules/archgate/shims/npm/archgate.cjs\nexit 0\n",
+    { mode: 0o755 },
+  );
+  const pnpmShimRes = await preCommit(cwd, {
+    host: nodeHost(),
+    env: { ...process.env, ARCHGATE_BIN: pnpmShim },
+  });
+  expect(pnpmShimRes.code).toBe(2);
+  expect(pnpmShimRes.stderr).toContain(realpathSync(pnpmShim));
+
+  const relShimFixture = fixture({ branch: "ticket/demo-01" });
+  writeFileSync(join(relShimFixture.cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(relShimFixture.cwd, "src/a.ts");
+  const localPnpmShim = join(relShimFixture.cwd, "node_modules", ".bin", "archgate");
+  writeFileSync(
+    localPnpmShim,
+    "#!/bin/sh\n# cmd-shim-target=../.pnpm/archgate@0.63.0/node_modules/archgate/shims/npm/archgate.cjs\nexit 0\n",
+    { mode: 0o755 },
+  );
+  const callerNativeDir = join(toolDir, "caller-native");
+  mkdirSync(callerNativeDir, { recursive: true });
+  writeFileSync(join(callerNativeDir, "archgate"), "#!/usr/bin/env node\nprocess.exit(0);\n", { mode: 0o755 });
+  const bareLocalRes = await preCommit(relShimFixture.cwd, {
+    host: nodeHost(),
+    env: { ...process.env, PATH: `${callerNativeDir}:${process.env.PATH ?? ""}`, ARCHGATE_BIN: "archgate" },
+  });
+  expect(bareLocalRes.code).toBe(2);
+  expect(bareLocalRes.stderr).toContain(realpathSync(localPnpmShim));
+
+  const relShimRes = await preCommit(relShimFixture.cwd, {
+    host: nodeHost(),
+    env: { ...process.env, ARCHGATE_BIN: "./node_modules/.bin/archgate" },
+  });
+  expect(relShimRes.code).toBe(2);
+  expect(relShimRes.stderr).toContain(realpathSync(localPnpmShim));
 });

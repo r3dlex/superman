@@ -1,6 +1,6 @@
 import { chmodSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { run as rawRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { runStageGate as rawRunStageGate } from "../src/gates/gateRunner.ts";
@@ -14,6 +14,12 @@ import { createGitAndGhHost, createWikiRepo, readJsonFile } from "./support/wiki
 
 const cleanupDirs: string[] = [];
 const FIXED_NOW_MS = Date.parse("2026-12-16T12:00:00.000Z");
+let savedArchgateBin: string | undefined;
+
+beforeEach(() => {
+  savedArchgateBin = process.env.ARCHGATE_BIN;
+  delete process.env.ARCHGATE_BIN;
+});
 
 function run(args: string[], options?: Parameters<typeof rawRun>[1]) {
   return rawRun(
@@ -31,6 +37,8 @@ function preCommit(cwd: string, options: Parameters<typeof rawPreCommit>[1] = {}
 }
 
 afterEach(() => {
+  if (savedArchgateBin === undefined) delete process.env.ARCHGATE_BIN;
+  else process.env.ARCHGATE_BIN = savedArchgateBin;
   for (const dir of cleanupDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 

@@ -13,6 +13,7 @@ import {
   readSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -97,16 +98,16 @@ function archgateEnv(isolatedHome: string): NodeJS.ProcessEnv {
   };
 }
 
-function resolvePinnedArchgate(isolatedHome: string): string {
+function resolvePinnedArchgate(isolatedHome: string, env: NodeJS.ProcessEnv = process.env): string {
   const expected = BOOTSTRAP.tools.archgate;
   const binName = process.platform === "win32" ? "archgate.exe" : "archgate";
-  const explicit = process.env.ARCHGATE_BIN;
-  const pathCandidates = (process.env.PATH ?? "")
+  const explicit = env.ARCHGATE_BIN?.trim();
+  const pathCandidates = (env.PATH ?? "")
     .split(delimiter)
     .filter(Boolean)
     .map((dir) => join(dir, binName));
-  if (process.env.HOME) pathCandidates.push(join(process.env.HOME, ".archgate", "bin", binName));
-  const binary = explicit && existsSync(explicit) ? explicit : pathCandidates.find(isNativeArchgate);
+  if (env.HOME) pathCandidates.push(join(env.HOME, ".archgate", "bin", binName));
+  const binary = explicit && isNativeArchgate(explicit) ? explicit : pathCandidates.find(isNativeArchgate);
   if (!binary) {
     throw new Error(`tool error: pinned archgate ${expected} binary unavailable on ARCHGATE_BIN or PATH`);
   }
@@ -666,4 +667,42 @@ test("adr-rule uses configured local why-ADR paths, requires accepted status, ta
   const after = runArchgate(sampleRoot, ["check", "--strict", "--output", "json"]);
   expect(after.status, after.output).toBe(0);
   expect(JSON.parse(after.stdout)).toMatchObject({ pass: true, total: 2, passed: 2, failed: 0, errors: 0 });
+});
+
+test("resolvePinnedArchgate ignores a non-native .cjs shim in ARCHGATE_BIN and never executes it", () => {
+  const isolatedHome = makeTempDir("superman-archgate-home-");
+  const nativeBinary = resolvePinnedArchgate(isolatedHome);
+
+  const shimDir = makeTempDir("superman-archgate-cjs-shim-");
+  const marker = join(shimDir, "shim-executed.txt");
+  const cjsShim = join(shimDir, "lib", "shims", "npm", "archgate.cjs");
+  mkdirSync(dirname(cjsShim), { recursive: true });
+  writeFileSync(
+    cjsShim,
+    `#!/usr/bin/env node\nconst fs = require("node:fs");\nfs.writeFileSync(${JSON.stringify(marker)}, "executed");\n`,
+    { mode: 0o755 },
+  );
+  const shimBinDir = join(shimDir, "bin");
+  mkdirSync(shimBinDir, { recursive: true });
+  const shimLink = join(shimBinDir, process.platform === "win32" ? "archgate.exe" : "archgate");
+  symlinkSync(cjsShim, shimLink);
+
+  const emptyHome = makeTempDir("superman-archgate-empty-home-");
+  const resolved = resolvePinnedArchgate(isolatedHome, {
+    ARCHGATE_BIN: shimLink,
+    PATH: `${shimBinDir}${delimiter}${dirname(nativeBinary)}`,
+    HOME: emptyHome,
+  });
+  expect(resolved).not.toBe(shimLink);
+  expect(isNativeArchgate(resolved)).toBe(true);
+  expect(existsSync(marker)).toBe(false);
+
+  expect(() =>
+    resolvePinnedArchgate(isolatedHome, {
+      ARCHGATE_BIN: shimLink,
+      PATH: shimBinDir,
+      HOME: emptyHome,
+    }),
+  ).toThrow(/binary unavailable on ARCHGATE_BIN or PATH/u);
+  expect(existsSync(marker)).toBe(false);
 });

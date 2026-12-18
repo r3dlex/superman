@@ -15,6 +15,7 @@ import { asObject, nonEmptyText } from "../json.ts";
 import type { ReceiptResultInput } from "../receipt.ts";
 import { listOutcome, runInTurn, runTool } from "../runTool.ts";
 import { runSkillsVerify } from "../skills.ts";
+import { archgateNpmShimMessage, findArchgateNpmShim, toolEnvironment } from "../toolEnv.ts";
 import type { G2TargetUnit } from "./g2Units.ts";
 import {
   evaluateGateStatus,
@@ -264,7 +265,12 @@ export async function runG1Archgate(ctx: DirectGateContext): Promise<ReceiptResu
       `G1 (SUP-007): Trivy ignore/config files are forbidden: ${forbidden.join(", ")}`,
     );
   }
-  const cmd = ctx.env.ARCHGATE_BIN ? [ctx.env.ARCHGATE_BIN] : ["pnpm", "exec", "archgate"];
+  const explicitArchgate = ctx.env.ARCHGATE_BIN?.trim();
+  if (explicitArchgate) {
+    const shimPath = findArchgateNpmShim(explicitArchgate, toolEnvironment(ctx.scanRoot, ctx.env).PATH, ctx.scanRoot);
+    if (shimPath) return failResult("G1", "failed-command", `G1: ${archgateNpmShimMessage(shimPath)}`);
+  }
+  const cmd = explicitArchgate ? [explicitArchgate] : ["pnpm", "exec", "archgate"];
   const env = { ...ctx.env, ARCHGATE_TELEMETRY: "0" };
   const ver = await runTool(ctx.scanRoot, [...cmd, "--version"], { host: ctx.host, env }, DEFAULT_TIMEOUT_MS);
   if (ver.error?.code === "ENOENT") return failResult("G1", "missing-tool", "G1: archgate is missing");

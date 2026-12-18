@@ -5,12 +5,13 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { run as cliRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
@@ -103,7 +104,9 @@ type Route = {
   stdout?: string;
   stderr?: string;
   code?: number;
+  signal?: string | null;
   missing?: boolean;
+  throwError?: unknown;
   hang?: boolean;
 };
 
@@ -130,6 +133,7 @@ function fakeHost(routes: Route[], execPath = "/opt/deno"): Host {
       );
       if (!route) throw new Error(`unexpected ${program} ${options.args.join(" ")}`);
       if (route.missing) throw Object.assign(new Error(`missing ${program}`), { name: "NotFound" });
+      if (route.throwError !== undefined) throw route.throwError;
       this.route = route;
     }
     spawn() {
@@ -138,7 +142,7 @@ function fakeHost(routes: Route[], execPath = "/opt/deno"): Host {
         pid: 1,
         stdout: stream(this.route.stdout ?? ""),
         stderr: stream(this.route.stderr ?? ""),
-        status: Promise.resolve({ code: this.route.code ?? 0, signal: null }),
+        status: Promise.resolve({ code: this.route.code ?? 0, signal: this.route.signal ?? null }),
         kill() {},
       };
     }
@@ -948,7 +952,7 @@ test("a pinned tool whose --version exits nonzero is a tool error", async () => 
   writeFileSync(join(data.root, "superman.lock.json"), JSON.stringify(lock));
   const result = await doctor(data, baseRoutes([{ program: "pnpm", args: ["--version"], code: 1 }]));
   expect(result.code).toBe(2);
-  expect(result.stderr).toBe("doctor: pnpm --version failed\n");
+  expect(result.stderr).toBe("doctor: pnpm --version failed (pnpm: exit 1)\n");
 });
 
 test("a pinned tool without a parsable version fails", async () => {
@@ -1612,4 +1616,349 @@ test("doctor refuses superman.lock.json vs tool-assets.json drift and omits vacu
     }),
   );
   expect((await doctor(protoOnly)).code).toBe(0);
+});
+
+test("doctor refuses archgate npm shims on ARCHGATE_BIN and PATH while allowing synthetic scripts and native binaries", async () => {
+  const data = fixture();
+  const lock = JSON.parse(readFileSync(join(data.root, "superman.lock.json"), "utf8")) as {
+    tools: Record<string, string>;
+  };
+  lock.tools.archgate = "0.63.0";
+  writeFileSync(join(data.root, "superman.lock.json"), JSON.stringify(lock));
+
+  const toolsDir = directory();
+  const cjsShim = join(toolsDir, "lib", "node_modules", "archgate", "shims", "npm", "archgate.cjs");
+  mkdirSync(join(toolsDir, "lib", "node_modules", "archgate", "shims", "npm"), { recursive: true });
+  writeFileSync(cjsShim, "#!/usr/bin/env node\n", { mode: 0o755 });
+  mkdirSync(join(toolsDir, "brew-bin"), { recursive: true });
+  const brewLink = join(toolsDir, "brew-bin", "archgate");
+  symlinkSync(cjsShim, brewLink);
+
+  const pnpmDir = join(toolsDir, "pnpm-bin");
+  mkdirSync(pnpmDir, { recursive: true });
+  const pnpmShim = join(pnpmDir, "archgate");
+  writeFileSync(
+    pnpmShim,
+    "#!/bin/sh\nexec node '../.pnpm/archgate@0.63.0/node_modules/archgate/shims/npm/archgate.cjs' \"$@\"\n",
+    { mode: 0o755 },
+  );
+
+  const winShimDir = join(toolsDir, "win-bin");
+  mkdirSync(winShimDir, { recursive: true });
+  const winShim = join(winShimDir, "archgate");
+  const winPrefix = "#!/bin/sh\n";
+  const winRef = "SHIMS\\NPM\\ARCHGATE.CJS";
+  writeFileSync(winShim, `${winPrefix}${" ".repeat(16_384 - winPrefix.length - winRef.length)}${winRef}`, {
+    mode: 0o755,
+  });
+
+  const oversizedDir = join(toolsDir, "native-bin");
+  mkdirSync(oversizedDir, { recursive: true });
+  const oversizedBin = join(oversizedDir, "archgate");
+  writeFileSync(oversizedBin, `${"x".repeat(16_385 - winRef.length)}${winRef}`, { mode: 0o755 });
+
+  const syntheticDir = join(toolsDir, "fake-bin");
+  mkdirSync(syntheticDir, { recursive: true });
+  const syntheticBin = join(syntheticDir, "archgate");
+  writeFileSync(syntheticBin, "#!/bin/sh\necho 0.63.0\n", { mode: 0o755 });
+
+  const dirNamedArchgate = join(toolsDir, "dir-bin");
+  mkdirSync(join(dirNamedArchgate, "archgate"), { recursive: true });
+
+  const brokenDir = join(toolsDir, "broken-bin");
+  mkdirSync(brokenDir, { recursive: true });
+  const brokenLink = join(brokenDir, "archgate");
+  symlinkSync(join(toolsDir, "does-not-exist", "archgate.cjs"), brokenLink);
+
+  const brewHost = fakeHost(baseRoutes(), data.denoBin);
+  const brewResult = await run(["doctor"], {
+    cwd: data.root,
+    host: brewHost.host,
+    env: environment(data, { ARCHGATE_BIN: `  ${brewLink}  ` }),
+    http: fakeHttp(appRoutes()).http,
+    now: () => now,
+  });
+  expect(brewResult.code).toBe(2);
+  expect(brewResult.stderr).toBe(
+    `doctor: archgate resolves to npm shim ${realpathSync(cjsShim)}; set ARCHGATE_BIN to the native binary (for example ~/.archgate/bin/archgate)\n`,
+  );
+  expect(brewHost.calls.some((call) => call.program.includes("archgate"))).toBe(false);
+
+  const pathShimHost = fakeHost(baseRoutes(), data.denoBin);
+  const pathShimResult = await run(["doctor"], {
+    cwd: data.root,
+    host: pathShimHost.host,
+    env: environment(data, {
+      ARCHGATE_BIN: "   ",
+      PATH: `${delimiter}${dirNamedArchgate}${delimiter}${pnpmDir}`,
+    }),
+    http: fakeHttp(appRoutes()).http,
+    now: () => now,
+  });
+  expect(pathShimResult.code).toBe(2);
+  expect(pathShimResult.stderr).toBe(
+    `doctor: archgate resolves to npm shim ${realpathSync(pnpmShim)}; set ARCHGATE_BIN to the native binary (for example ~/.archgate/bin/archgate)\n`,
+  );
+  expect(pathShimHost.calls.some((call) => call.program.includes("archgate"))).toBe(false);
+
+  const winShimResult = await doctor(
+    data,
+    baseRoutes([{ program: winShim, args: ["--version"], stdout: "0.63.0\n" }]),
+    environment(data, { ARCHGATE_BIN: winShim }),
+  );
+  expect(winShimResult.code).toBe(2);
+  expect(winShimResult.stderr).toBe(
+    `doctor: archgate resolves to npm shim ${realpathSync(winShim)}; set ARCHGATE_BIN to the native binary (for example ~/.archgate/bin/archgate)\n`,
+  );
+
+  const oversizedResult = await doctor(
+    data,
+    baseRoutes([{ program: oversizedBin, args: ["--version"], stdout: "0.63.0\n" }]),
+    environment(data, { ARCHGATE_BIN: oversizedBin }),
+  );
+  expect(oversizedResult.code, oversizedResult.stderr).toBe(0);
+
+  const syntheticResult = await doctor(
+    data,
+    baseRoutes([{ program: syntheticBin, args: ["--version"], stdout: "0.63.0\n" }]),
+    environment(data, { ARCHGATE_BIN: syntheticBin }),
+  );
+  expect(syntheticResult.code, syntheticResult.stderr).toBe(0);
+
+  const brokenResult = await doctor(
+    data,
+    baseRoutes([{ program: brokenLink, args: ["--version"], missing: true }]),
+    environment(data, { ARCHGATE_BIN: brokenLink }),
+  );
+  expect(brokenResult.code).toBe(2);
+  expect(brokenResult.stderr).toBe("doctor: archgate is not installed\n");
+
+  const dirResult = await doctor(
+    data,
+    baseRoutes([{ program: join(dirNamedArchgate, "archgate"), args: ["--version"], missing: true }]),
+    environment(data, { ARCHGATE_BIN: join(dirNamedArchgate, "archgate") }),
+  );
+  expect(dirResult.code).toBe(2);
+  expect(dirResult.stderr).toBe("doctor: archgate is not installed\n");
+
+  const nonArchgateData = fixture();
+  const nonArchgateLock = JSON.parse(readFileSync(join(nonArchgateData.root, "superman.lock.json"), "utf8")) as {
+    tools: Record<string, string>;
+  };
+  nonArchgateLock.tools.biome = "2.6.11";
+  writeFileSync(join(nonArchgateData.root, "superman.lock.json"), JSON.stringify(nonArchgateLock));
+  const nonArchgateDir = directory();
+  writeFileSync(
+    join(nonArchgateDir, "biome"),
+    "#!/bin/sh\n# cmd-shim-target=../.pnpm/archgate@0.63.0/node_modules/archgate/shims/npm/archgate.cjs\n",
+    { mode: 0o755 },
+  );
+  const nonArchgateResult = await doctor(
+    nonArchgateData,
+    baseRoutes([{ program: "biome", args: ["--version"], stdout: "Version: 2.6.11\n" }]),
+    environment(nonArchgateData, { PATH: nonArchgateDir }),
+  );
+  expect(nonArchgateResult.code, nonArchgateResult.stderr).toBe(0);
+});
+
+test("doctor pinned tool --version failures include resolved path and errno, timeout, signal, or exit code", async () => {
+  const data = fixture();
+  const lock = JSON.parse(readFileSync(join(data.root, "superman.lock.json"), "utf8")) as {
+    tools: Record<string, string>;
+  };
+  lock.tools.tsrs = "7.1.0";
+  lock.tools.biome = "2.6.11";
+  writeFileSync(join(data.root, "superman.lock.json"), JSON.stringify(lock));
+
+  const binDir = directory();
+  const tsrsPath = join(binDir, "tsrs");
+  writeFileSync(tsrsPath, "not-an-executable", { mode: 0o755 });
+
+  const enoexecRes = await doctor(
+    data,
+    baseRoutes([
+      {
+        program: "tsrs",
+        args: ["--version"],
+        throwError: Object.assign(new Error("spawn ENOEXEC"), { code: "ENOEXEC" }),
+      },
+      { program: "biome", args: ["--version"], signal: "SIGKILL" },
+    ]),
+    environment(data, { PATH: binDir }),
+  );
+  expect(enoexecRes.code).toBe(2);
+  expect(enoexecRes.stderr).toBe(
+    `doctor: tsrs --version failed (${tsrsPath}: ENOEXEC)\ndoctor: biome --version failed (biome: signal SIGKILL)\n`,
+  );
+
+  const msgErrRes = await doctor(
+    data,
+    baseRoutes([
+      { program: "tsrs", args: ["--version"], throwError: new Error("exec format failed") },
+      { program: "biome", args: ["--version"], throwError: "raw-spawn-error" },
+    ]),
+    environment(data, { PATH: binDir }),
+  );
+  expect(msgErrRes.code).toBe(2);
+  expect(msgErrRes.stderr).toBe(
+    `doctor: tsrs --version failed (${tsrsPath}: exec format failed)\ndoctor: biome --version failed (biome: raw-spawn-error)\n`,
+  );
+
+  vi.useFakeTimers();
+  try {
+    const pending = doctor(
+      data,
+      baseRoutes([
+        { program: "tsrs", args: ["--version"], hang: true },
+        { program: "biome", args: ["--version"], stdout: "Version: 2.6.11\n" },
+      ]),
+      environment(data, { PATH: binDir }),
+    );
+    await vi.advanceTimersByTimeAsync(35_000);
+    const timedOut = await pending;
+    expect(timedOut.code).toBe(2);
+    expect(timedOut.stderr).toBe(`doctor: tsrs --version failed (${tsrsPath}: ETIMEDOUT)\n`);
+  } finally {
+    vi.useRealTimers();
+  }
+
+  const emptyPathSegData = fixture();
+  const emptyPathSegLock = JSON.parse(readFileSync(join(emptyPathSegData.root, "superman.lock.json"), "utf8")) as {
+    tools: Record<string, string>;
+  };
+  emptyPathSegLock.tools.archgate = "0.63.0";
+  writeFileSync(join(emptyPathSegData.root, "superman.lock.json"), JSON.stringify(emptyPathSegLock));
+  const pkgPath = join(binDir, "package.json");
+  writeFileSync(pkgPath, "{}\n", { mode: 0o644 });
+  const emptyPathSegRes = await doctor(
+    emptyPathSegData,
+    baseRoutes([{ program: "package.json", args: ["--version"], code: 1 }]),
+    environment(emptyPathSegData, { ARCHGATE_BIN: "package.json", PATH: `${delimiter}${binDir}` }),
+  );
+  expect(emptyPathSegRes.code).toBe(2);
+  expect(emptyPathSegRes.stderr).toBe(`doctor: archgate --version failed (${pkgPath}: exit 1)\n`);
+});
+
+test("doctor handles unreadable PATH dirs, symlink loops, execute-only binaries, non-executable PATH shadowing, and cwd-relative commands", async () => {
+  const data = fixture();
+  const lock = JSON.parse(readFileSync(join(data.root, "superman.lock.json"), "utf8")) as {
+    tools: Record<string, string>;
+  };
+  lock.tools.archgate = "0.63.0";
+  lock.tools.tsrs = "7.1.0";
+  writeFileSync(join(data.root, "superman.lock.json"), JSON.stringify(lock));
+
+  const toolsDir = directory();
+  const blockedDir = join(toolsDir, "blocked-dir");
+  mkdirSync(blockedDir, { recursive: true });
+  const shimDir = join(toolsDir, "shim-dir");
+  mkdirSync(shimDir, { recursive: true });
+  const shimPath = join(shimDir, "archgate");
+  writeFileSync(
+    shimPath,
+    "#!/bin/sh\n# cmd-shim-target=../.pnpm/archgate@0.63.0/node_modules/archgate/shims/npm/archgate.cjs\n",
+    { mode: 0o755 },
+  );
+  const nonExecDir = join(toolsDir, "non-exec-dir");
+  mkdirSync(nonExecDir, { recursive: true });
+  const nonExecArchgate = join(nonExecDir, "archgate");
+  writeFileSync(nonExecArchgate, "#!/bin/sh\necho 0.63.0\n", { mode: 0o644 });
+  const nonExecTsrs1 = join(nonExecDir, "tsrs");
+  writeFileSync(nonExecTsrs1, "not-exec-1", { mode: 0o644 });
+  const nonExecDir2 = join(toolsDir, "non-exec-dir-2");
+  mkdirSync(nonExecDir2, { recursive: true });
+  writeFileSync(join(nonExecDir2, "tsrs"), "not-exec-2", { mode: 0o644 });
+
+  const loopA = join(toolsDir, "loop-a");
+  const loopB = join(toolsDir, "loop-b");
+  symlinkSync(loopB, loopA);
+  symlinkSync(loopA, loopB);
+
+  const execOnlyBin = join(toolsDir, "exec-only-archgate");
+  writeFileSync(execOnlyBin, "#!/bin/sh\necho 0.63.0\n", { mode: 0o111 });
+
+  const relDir = join(data.root, "rel-bin");
+  mkdirSync(relDir, { recursive: true });
+  const relShim = join(relDir, "archgate-shim");
+  writeFileSync(
+    relShim,
+    "#!/bin/sh\n# cmd-shim-target=../.pnpm/archgate@0.63.0/node_modules/archgate/shims/npm/archgate.cjs\n",
+    { mode: 0o755 },
+  );
+  const relTool = join(relDir, "archgate-fail");
+  writeFileSync(relTool, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const backslashTool = join(data.root, "sub\\archgate");
+  writeFileSync(backslashTool, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+
+  chmodSync(blockedDir, 0o000);
+  try {
+    const shadowedShimRes = await doctor(
+      data,
+      baseRoutes([{ program: "tsrs", args: ["--version"], code: 1 }]),
+      environment(data, {
+        PATH: `${blockedDir}${delimiter}${nonExecDir}${delimiter}${nonExecDir2}${delimiter}${shimDir}`,
+      }),
+    );
+    expect(shadowedShimRes.code).toBe(2);
+    expect(shadowedShimRes.stderr).toContain(
+      `doctor: archgate resolves to npm shim ${realpathSync(shimPath)}; set ARCHGATE_BIN to the native binary (for example ~/.archgate/bin/archgate)`,
+    );
+    expect(shadowedShimRes.stderr).toContain(`doctor: tsrs --version failed (${nonExecTsrs1}: exit 1)`);
+
+    const loopRes = await doctor(
+      data,
+      baseRoutes([
+        { program: loopA, args: ["--version"], throwError: Object.assign(new Error("ELOOP"), { code: "ELOOP" }) },
+        { program: "tsrs", args: ["--version"], stdout: "tsrs 7.1.0\n" },
+      ]),
+      environment(data, { ARCHGATE_BIN: loopA, PATH: blockedDir }),
+    );
+    expect(loopRes.code).toBe(2);
+    expect(loopRes.stderr).toBe(`doctor: archgate --version failed (${loopA}: ELOOP)\n`);
+
+    const execOnlyRes = await doctor(
+      data,
+      baseRoutes([
+        { program: execOnlyBin, args: ["--version"], stdout: "0.63.0\n" },
+        { program: "tsrs", args: ["--version"], stdout: "tsrs 7.1.0\n" },
+      ]),
+      environment(data, { ARCHGATE_BIN: execOnlyBin }),
+    );
+    expect(execOnlyRes.code, execOnlyRes.stderr).toBe(0);
+
+    const relShimRes = await doctor(
+      data,
+      baseRoutes([{ program: "tsrs", args: ["--version"], stdout: "tsrs 7.1.0\n" }]),
+      environment(data, { ARCHGATE_BIN: "./rel-bin/archgate-shim", PATH: "" }),
+    );
+    expect(relShimRes.code).toBe(2);
+    expect(relShimRes.stderr).toBe(
+      `doctor: archgate resolves to npm shim ${realpathSync(relShim)}; set ARCHGATE_BIN to the native binary (for example ~/.archgate/bin/archgate)\n`,
+    );
+
+    const relFailRes = await doctor(
+      data,
+      baseRoutes([
+        { program: "./rel-bin/archgate-fail", args: ["--version"], code: 1 },
+        { program: "tsrs", args: ["--version"], stdout: "tsrs 7.1.0\n" },
+      ]),
+      environment(data, { ARCHGATE_BIN: "./rel-bin/archgate-fail", PATH: "" }),
+    );
+    expect(relFailRes.code).toBe(2);
+    expect(relFailRes.stderr).toBe(`doctor: archgate --version failed (${relTool}: exit 1)\n`);
+
+    const backslashRes = await doctor(
+      data,
+      baseRoutes([
+        { program: "sub\\archgate", args: ["--version"], code: 1 },
+        { program: "tsrs", args: ["--version"], stdout: "tsrs 7.1.0\n" },
+      ]),
+      environment(data, { ARCHGATE_BIN: "sub\\archgate", PATH: "" }),
+    );
+    expect(backslashRes.code).toBe(2);
+    expect(backslashRes.stderr).toBe(`doctor: archgate --version failed (${backslashTool}: exit 1)\n`);
+  } finally {
+    chmodSync(blockedDir, 0o755);
+    chmodSync(execOnlyBin, 0o644);
+  }
 });

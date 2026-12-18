@@ -1,4 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
@@ -2474,5 +2483,141 @@ describe("directGates mutation-killing edge assertions", () => {
       ).status,
     ).toBe("pass");
     expect(unpinnedDenoHost.calls.some((c) => c.program === "/bin/deno" && c.args.includes("check"))).toBe(true);
+  });
+
+  test("runG1Archgate refuses ARCHGATE_BIN npm shims without executing them and keeps synthetic scripts working", async () => {
+    const root = makeRepo({ "src/a.ts": "export const a = 1;\n" });
+    const shimRoot = mkdtempSync(join(tmpdir(), "superman-g1-shim-"));
+    dirs.push(shimRoot);
+
+    const cjsShim = join(shimRoot, "archgate", "shims", "npm", "archgate.cjs");
+    mkdirSync(join(shimRoot, "archgate", "shims", "npm"), { recursive: true });
+    writeFileSync(cjsShim, "#!/usr/bin/env node\n", { mode: 0o755 });
+    const cjsLink = join(shimRoot, "archgate-link");
+    symlinkSync(cjsShim, cjsLink);
+
+    const pnpmShim = join(shimRoot, "pnpm-archgate");
+    writeFileSync(
+      pnpmShim,
+      "#!/bin/sh\n# cmd-shim-target=../.pnpm/archgate@0.63.0/node_modules/archgate/shims/npm/archgate.cjs\n",
+      { mode: 0o755 },
+    );
+
+    const fakeBin = join(shimRoot, "fake-archgate");
+    writeFileSync(fakeBin, "#!/bin/sh\necho 0.63.0\n", { mode: 0o755 });
+
+    const neverCalled = responderHost([], root);
+    const linkRes = await runG1Archgate(
+      baseCtx(root, neverCalled.host, { env: { PATH: "/usr/bin", ARCHGATE_BIN: `  ${cjsLink}  ` } }),
+    );
+    expect(linkRes).toMatchObject({
+      gate: "G1",
+      status: "fail",
+      kind: "failed-command",
+      reason: `G1: archgate resolves to npm shim ${realpathSync(cjsShim)}; set ARCHGATE_BIN to the native binary (for example ~/.archgate/bin/archgate)`,
+    });
+    expect(neverCalled.calls).toHaveLength(0);
+
+    const pnpmRes = await runG1Archgate(
+      baseCtx(root, neverCalled.host, { env: { PATH: "/usr/bin", ARCHGATE_BIN: pnpmShim } }),
+    );
+    expect(pnpmRes).toMatchObject({
+      gate: "G1",
+      status: "fail",
+      kind: "failed-command",
+      reason: `G1: archgate resolves to npm shim ${realpathSync(pnpmShim)}; set ARCHGATE_BIN to the native binary (for example ~/.archgate/bin/archgate)`,
+    });
+    expect(neverCalled.calls).toHaveLength(0);
+
+    const fakeHost = responderHost(
+      [
+        [({ program, args }) => program === fakeBin && args.includes("--version"), { stdout: "0.61.0\n" }],
+        [
+          ({ program, args }) => program === fakeBin && args.includes("check"),
+          { stdout: JSON.stringify({ pass: true, total: 1, totalViolations: 0 }) },
+        ],
+      ],
+      root,
+    );
+    const fakeRes = await runG1Archgate(
+      baseCtx(root, fakeHost.host, { env: { PATH: "/usr/bin", ARCHGATE_BIN: ` ${fakeBin} ` } }),
+    );
+    expect(fakeRes.status).toBe("pass");
+
+    const blankHost = responderHost(
+      [
+        [({ program, args }) => program === "pnpm" && args.includes("--version"), { stdout: "0.61.0\n" }],
+        [
+          ({ program, args }) => program === "pnpm" && args.includes("check"),
+          { stdout: JSON.stringify({ pass: true, total: 1, totalViolations: 0 }) },
+        ],
+      ],
+      root,
+    );
+    const blankRes = await runG1Archgate(
+      baseCtx(root, blankHost.host, { env: { PATH: "/usr/bin", ARCHGATE_BIN: "   " } }),
+    );
+    expect(blankRes.status).toBe("pass");
+    expect(blankHost.calls[0]?.program).toBe("pnpm");
+
+    const localShimBin = join(root, "node_modules", ".bin", "archgate");
+    mkdirSync(join(root, "node_modules", ".bin"), { recursive: true });
+    writeFileSync(
+      localShimBin,
+      "#!/bin/sh\n# cmd-shim-target=../.pnpm/archgate@0.63.0/node_modules/archgate/shims/npm/archgate.cjs\n",
+      { mode: 0o755 },
+    );
+    const callerNativeDir = join(shimRoot, "caller-native");
+    mkdirSync(callerNativeDir, { recursive: true });
+    writeFileSync(join(callerNativeDir, "archgate"), "#!/bin/sh\necho 0.61.0\n", { mode: 0o755 });
+    const bareLocalRes = await runG1Archgate(
+      baseCtx(root, neverCalled.host, { env: { PATH: callerNativeDir, ARCHGATE_BIN: "archgate" } }),
+    );
+    expect(bareLocalRes).toMatchObject({
+      gate: "G1",
+      status: "fail",
+      kind: "failed-command",
+      reason: `G1: archgate resolves to npm shim ${realpathSync(localShimBin)}; set ARCHGATE_BIN to the native binary (for example ~/.archgate/bin/archgate)`,
+    });
+    expect(neverCalled.calls).toHaveLength(0);
+
+    const relShimDir = join(root, "rel-g1-shim");
+    mkdirSync(relShimDir, { recursive: true });
+    const relShimPath = join(relShimDir, "archgate");
+    writeFileSync(
+      relShimPath,
+      "#!/bin/sh\n# cmd-shim-target=../.pnpm/archgate@0.63.0/node_modules/archgate/shims/npm/archgate.cjs\n",
+      { mode: 0o755 },
+    );
+    const relRes = await runG1Archgate(
+      baseCtx(root, neverCalled.host, { env: { PATH: "/usr/bin", ARCHGATE_BIN: "./rel-g1-shim/archgate" } }),
+    );
+    expect(relRes).toMatchObject({
+      gate: "G1",
+      status: "fail",
+      kind: "failed-command",
+      reason: `G1: archgate resolves to npm shim ${realpathSync(relShimPath)}; set ARCHGATE_BIN to the native binary (for example ~/.archgate/bin/archgate)`,
+    });
+
+    const unreadableBin = join(shimRoot, "exec-only-archgate");
+    writeFileSync(unreadableBin, "#!/bin/sh\necho 0.61.0\n", { mode: 0o111 });
+    try {
+      const execOnlyHost = responderHost(
+        [
+          [({ program, args }) => program === unreadableBin && args.includes("--version"), { stdout: "0.61.0\n" }],
+          [
+            ({ program, args }) => program === unreadableBin && args.includes("check"),
+            { stdout: JSON.stringify({ pass: true, total: 1, totalViolations: 0 }) },
+          ],
+        ],
+        root,
+      );
+      const execOnlyRes = await runG1Archgate(
+        baseCtx(root, execOnlyHost.host, { env: { PATH: "/usr/bin", ARCHGATE_BIN: unreadableBin } }),
+      );
+      expect(execOnlyRes.status).toBe("pass");
+    } finally {
+      chmodSync(unreadableBin, 0o644);
+    }
   });
 });
