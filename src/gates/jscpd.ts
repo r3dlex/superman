@@ -120,10 +120,8 @@ export function validateJscpdConfig(
 
 /** Matches jscpd 5.4.3's slash-comment scan for forbidden source-level jscpd ignore directives. */
 export function detectSourceIgnoreRange(source: string): boolean {
-  for (const [comment] of source.matchAll(/\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/gu)) {
-    if (comment.includes("jscpd:ignore-start") || comment.includes("jscpd:ignore-end")) return true;
-  }
-  return false;
+  const prefix = "jscpd:";
+  return source.includes(`${prefix}ignore-start`) || source.includes(`${prefix}ignore-end`);
 }
 
 function canonicalRelativePath(snapshot: string, target: string): { ok: true; file: string } | { ok: false } {

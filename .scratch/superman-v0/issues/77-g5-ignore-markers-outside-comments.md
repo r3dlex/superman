@@ -12,7 +12,7 @@ Make G5 refuse any corpus file containing either ignore marker anywhere in its s
 
 **Blocked by:** None
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Kind:** behavior
 

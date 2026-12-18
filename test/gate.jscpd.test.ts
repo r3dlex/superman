@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, test } from "vitest";
 import {
   detectSourceIgnoreRange,
@@ -8,7 +9,7 @@ import {
   validateJscpdConfig,
   validateJscpdReport,
 } from "../src/gates/jscpd.ts";
-import { responderHost } from "./support/execHost.ts";
+import { nodeHost, responderHost } from "./support/execHost.ts";
 
 const dirs: string[] = [];
 
@@ -73,6 +74,50 @@ function validReport(
   };
 }
 
+const DUPLICATE_BLOCK = [
+  "export function computeScore(alpha: number, beta: number, gamma: number): number {",
+  "  const first = alpha * 3 + beta * 5;",
+  "  const second = gamma * 7 - alpha * 2;",
+  "  const third = first * second + beta;",
+  "  const fourth = third - gamma * 11;",
+  "  const fifth = fourth + alpha * 13;",
+  "  const sixth = fifth - beta * 17;",
+  "  return sixth + gamma * 19;",
+  "}",
+].join("\n");
+
+const UNIQUE_ALPHA = [
+  "export function alphaSummary(input: readonly number[]): number {",
+  "  let total = 0;",
+  "  for (const item of input) {",
+  "    total += item * 2 + 1;",
+  "  }",
+  "  return total;",
+  "}",
+  'export const ALPHA_LABEL = "alpha-unique";',
+].join("\n");
+
+const UNIQUE_BETA = [
+  "export function betaTransform(entries: ReadonlyMap<string, number>): string[] {",
+  "  const labels: string[] = [];",
+  "  for (const [key, count] of entries) {",
+  '    labels.push(key + "=" + String(count));',
+  "  }",
+  "  return labels.sort();",
+  "}",
+  'export const BETA_LABEL = "beta-unique";',
+].join("\n");
+
+const JSCPD_FLOOR_CONFIG = JSON.stringify({ minTokens: 50, minLines: 5 });
+
+const WRAPPED_IGNORE_MARKERS: ReadonlyArray<readonly [string, string, string]> = [
+  ["double-quoted", 'const start = "jscpd:ignore-start";', 'const end = "jscpd:ignore-end";'],
+  ["single-quoted", "const start = 'jscpd:ignore-start';", "const end = 'jscpd:ignore-end';"],
+  ["template-literal", "const start = `jscpd:ignore-start`;", "const end = `jscpd:ignore-end`;"],
+  ["hash-prefixed", "# jscpd:ignore-start", "# jscpd:ignore-end"],
+  ["regex-literal", "const start = /jscpd:ignore-start/;", "const end = /jscpd:ignore-end/;"],
+];
+
 describe("G5 jscpd config, ignore-range detection, and full-corpus report validation", () => {
   test("validates .jscpd.json clone floors and refuses threshold or ignore fields", () => {
     expect(validateJscpdConfig({ minTokens: 50, minLines: 5 }, { minTokens: 50, minLines: 5 })).toEqual({
@@ -92,18 +137,88 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
     ).toBe(false);
   });
 
-  test("detects source-level jscpd ignore ranges in line and block comments", () => {
+  test("detects paired and unpaired source-level jscpd ignore markers anywhere in source", () => {
     expect(detectSourceIgnoreRange("const a = 1;\n")).toBe(false);
-    expect(detectSourceIgnoreRange('const s = "jscpd:ignore-start";\n')).toBe(false);
-    expect(detectSourceIgnoreRange("// jscpd:ignore-start\nconst a = 1;\n// jscpd:ignore-end\n")).toBe(true);
-    expect(detectSourceIgnoreRange("/* jscpd:ignore-start */\nconst a = 1;\n/* jscpd:ignore-end */\n")).toBe(true);
-    expect(detectSourceIgnoreRange("// jscpd:ignore-start\nconst a = 1;\n")).toBe(true);
-    expect(detectSourceIgnoreRange("// jscpd:ignore-end\nconst a = 1;\n")).toBe(true);
-    expect(detectSourceIgnoreRange("/* jscpd:ignore-start jscpd:ignore-end */\nconst a = 1;\n")).toBe(true);
-    expect(detectSourceIgnoreRange("/* jscpd:ignore-start\nconst a = 1;\n")).toBe(true);
+    expect(detectSourceIgnoreRange('const x = "ignore-start ignore-end";\n')).toBe(false);
+    expect(detectSourceIgnoreRange('const x = "jscpd:ignore-other";\n')).toBe(false);
+    expect(detectSourceIgnoreRange("const start = 1;\nconst end = 2;\n")).toBe(false);
+
+    const forbiddenSamples = [
+      "// jscpd:ignore-start\nconst a = 1;\n// jscpd:ignore-end\n",
+      "// jscpd:ignore-start\nconst a = 1;\n",
+      "// jscpd:ignore-end\nconst a = 1;\n",
+      "/* jscpd:ignore-start */\nconst a = 1;\n/* jscpd:ignore-end */\n",
+      "/* jscpd:ignore-start jscpd:ignore-end */\nconst a = 1;\n",
+      "/* jscpd:ignore-start\nconst a = 1;\n",
+      "/* jscpd:ignore-end */\nconst a = 1;\n",
+      'const s = "jscpd:ignore-start";\nconst a = 1;\nconst e = "jscpd:ignore-end";\n',
+      'const s = "jscpd:ignore-start";\n',
+      'const e = "jscpd:ignore-end";\n',
+      "const s = 'jscpd:ignore-start';\nconst a = 1;\nconst e = 'jscpd:ignore-end';\n",
+      "const s = 'jscpd:ignore-start';\n",
+      "const e = 'jscpd:ignore-end';\n",
+      "const s = `jscpd:ignore-start`;\nconst a = 1;\nconst e = `jscpd:ignore-end`;\n",
+      "const s = `jscpd:ignore-start`;\n",
+      "const e = `jscpd:ignore-end`;\n",
+      "# jscpd:ignore-start\nconst a = 1;\n# jscpd:ignore-end\n",
+      "# jscpd:ignore-start\nconst a = 1;\n",
+      "# jscpd:ignore-end\nconst a = 1;\n",
+      "const s = /jscpd:ignore-start/;\nconst a = 1;\nconst e = /jscpd:ignore-end/;\n",
+      "const s = /jscpd:ignore-start/;\n",
+      "const e = /jscpd:ignore-end/;\n",
+      "jscpd:ignore-start\nconst a = 1;\njscpd:ignore-end\n",
+      "jscpd:ignore-start\n",
+      "jscpd:ignore-end\n",
+      "const a = 1;\r\n// jscpd:ignore-start\r\n",
+      "const a = 1;\0jscpd:ignore-start\n",
+    ];
+    for (const sample of forbiddenSamples) {
+      expect(detectSourceIgnoreRange(sample), sample).toBe(true);
+    }
+
     expect(detectSourceIgnoreRange(readFileSync(new URL("../src/gates/jscpd.ts", import.meta.url), "utf8"))).toBe(
       false,
     );
+  });
+
+  test("real jscpd refuses duplicate blocks wrapped in string-literal, template-literal, hash, or regex ignore markers", async () => {
+    const bootstrap = JSON.parse(readFileSync(new URL("../.superman/ci/bootstrap.json", import.meta.url), "utf8")) as {
+      tools: { jscpd: string };
+    };
+    const expectedVersion = bootstrap.tools.jscpd;
+    const repoBin = fileURLToPath(new URL("../node_modules/.bin", import.meta.url));
+    const env = { ...process.env, PATH: process.env.PATH ? `${repoBin}:${process.env.PATH}` : repoBin };
+    const baseFiles = {
+      "package.json": "{}",
+      ".jscpd.json": JSCPD_FLOOR_CONFIG,
+      "src/a.ts": `${UNIQUE_ALPHA}\n\n${DUPLICATE_BLOCK}\n`,
+    };
+    const runReal = (bSource: string) =>
+      evaluateFullCorpusDuplication({
+        snapshot: makeWorkspace({ ...baseFiles, "src/b.ts": bSource }),
+        corpusFiles: ["src/a.ts", "src/b.ts"],
+        expectedVersion,
+        baselinePct: 0,
+        host: nodeHost(),
+        env,
+      });
+
+    const plainRes = await runReal(`${UNIQUE_BETA}\n\n${DUPLICATE_BLOCK}\n`);
+    expect(plainRes.ok).toBe(false);
+    if (!plainRes.ok) {
+      expect(plainRes.kind).toBe("policy-refusal");
+      expect(plainRes.reason).toContain("full-corpus duplication regression");
+      expect(plainRes.toolVersion).toBe(expectedVersion);
+    }
+
+    for (const [label, startMarker, endMarker] of WRAPPED_IGNORE_MARKERS) {
+      const res = await runReal(`${UNIQUE_BETA}\n\n${startMarker}\n${DUPLICATE_BLOCK}\n${endMarker}\n`);
+      expect(res, label).toEqual({
+        ok: false,
+        kind: "policy-refusal",
+        reason: "G5: source-level jscpd ignore range is forbidden: src/b.ts",
+      });
+    }
   });
 
   test("rejects partial/undersized corpus, clipped percentage, and clone escaping corpus", () => {
