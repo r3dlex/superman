@@ -84,7 +84,7 @@
     "src/affected/compilerProjects.ts": 33,
     "src/affected/elixir.ts": 5,
     "src/affected/elixirMix.ts": 6,
-    "src/affected/forceFull.ts": 14,
+    "src/affected/forceFull.ts": 13,
     "src/affected/gitDiff.ts": 3,
     "src/affected/model.ts": 3,
     "src/affected/monorepoShared.ts": 13,

@@ -13,6 +13,7 @@ import {
 import { matchesAny } from "../glob.ts";
 import { expandChangedPaths, type PathTouch, repositoryFiles, tagSuffix } from "./changedPaths.ts";
 import { projectEdgeRefusal, verifyCompilerProjects } from "./compilerProjects.ts";
+import { createCsharpProvider } from "./csharp.ts";
 import { createElixirProvider } from "./elixir.ts";
 import { compareText } from "./forceFull.ts";
 import { createHaskellProvider } from "./haskell.ts";
@@ -403,6 +404,7 @@ export function resolveProviders(
     ["moon", createMoonProvider()],
     ["nx", createNxProvider()],
     ["turbo", createTurboProvider()],
+    ["csharp", createCsharpProvider()],
     ["elixir", createElixirProvider()],
     ["glob", createGlobProvider()],
     ["haskell", createHaskellProvider()],

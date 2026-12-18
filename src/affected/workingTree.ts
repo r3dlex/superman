@@ -39,6 +39,9 @@ const LOCAL_PACKAGE_MARKERS = ["link:", "file:", "workspace:", '"link": true', '
  */
 const UNWALKED = ["node_modules", ".git"];
 
+const TSRS_LINKED_FILE_EFFECT =
+  "the compiler reads what it links to with no project reference and no TS6307, so an undeclared project edge is not proven absent";
+
 /**
  * A working-tree directory's entries, or why it cannot be listed. Only a directory that is not there (ENOENT) or
  * a file on its path (ENOTDIR) lists none; any other error proves nothing absent.
@@ -74,14 +77,19 @@ export function workingTreeEntries(root: string, dirs: readonly string[]): Found
  * way puts elsewhere (a listing would follow it). Every other entry is walked in turn (a file lists nothing), and
  * a Set visits each once.
  */
-export function symlinkRefusal(read: readonly string[], root: string): Refusal {
+export function symlinkRefusal(
+  read: readonly string[],
+  root: string,
+  linkedFileEffect = TSRS_LINKED_FILE_EFFECT,
+  unwalkedNames: readonly string[] = UNWALKED,
+): Refusal {
   for (const dir of read) {
     const real = resolvedEntry(root, dir);
     if (real.ok && real.value.join(sep) !== relative(root, resolve(root, dir))) {
-      return `${dir} resolves to ${real.value.join("/")} through a symlink: the compiler reads what it links to with no project reference and no TS6307, so an undeclared project edge is not proven absent`;
+      return `${dir} resolves to ${real.value.join("/")} through a symlink: ${linkedFileEffect}`;
     }
   }
-  const unwalked = new Set(read.flatMap((dir) => UNWALKED.map((name) => posix.join(dir, name))));
+  const unwalked = new Set(read.flatMap((dir) => unwalkedNames.map((name) => posix.join(dir, name))));
   const pending = new Set(read);
   for (const dir of pending) {
     const listed = listDirectory(root, dir);
@@ -90,7 +98,7 @@ export function symlinkRefusal(read: readonly string[], root: string): Refusal {
       const path = posix.join(dir, entry.name);
       if (unwalked.has(path)) continue;
       if (entry.isSymbolicLink()) {
-        return `${path} is a symlink where a compiler project reads sources (its root, or a declared input outside it): the compiler reads what it links to with no project reference and no TS6307, so an undeclared project edge is not proven absent`;
+        return `${path} is a symlink where a compiler project reads sources (its root, or a declared input outside it): ${linkedFileEffect}`;
       }
       pending.add(path);
     }
