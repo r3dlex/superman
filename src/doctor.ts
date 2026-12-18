@@ -10,6 +10,7 @@ import { inspectCodegraphDoctor } from "./codegraphProbe.ts";
 import { loadConfigOrFail } from "./config.ts";
 import { type ExecHost, exec } from "./exec.ts";
 import { CARGO_MUTANTS_ENGINE_NAME, readCargoMutantsInstalledVersion } from "./gates/cargoMutantsEngine.ts";
+import { MUEX_ENGINE_NAME, readMuexInstalledVersion } from "./gates/muexEngine.ts";
 import {
   type EngineVersionResult,
   isEngineDeclaration,
@@ -275,6 +276,9 @@ async function checkSingleMutationEnginePin(params: {
   if (!expected) return { ok: false, failure: { line: `${tool} pin is missing from superman.lock.json`, tool: false } };
   if (tool === CARGO_MUTANTS_ENGINE_NAME) {
     return matchEngineVersionResult(tool, await readCargoMutantsInstalledVersion({ cwd, env, host }), expected, "lock");
+  }
+  if (tool === MUEX_ENGINE_NAME) {
+    return matchEngineVersionResult(tool, readMuexInstalledVersion(cwd), expected, "lock");
   }
   const probed = await exec([tool, "--version"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
   if (probed.error?.code === "ENOENT") {

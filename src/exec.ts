@@ -13,6 +13,7 @@ export type ExecOptions = {
   timeoutMs?: number;
   maxBytes?: number;
   killSignal?: "SIGTERM" | "SIGKILL";
+  stopOnStdoutLine?: (line: string) => boolean;
   /** Accepted only to refuse it: the seam never uses a shell. */
   shell?: boolean;
 };
@@ -23,6 +24,7 @@ export type ExecResult = {
   stdout: string;
   stderr: string;
   error?: { code: "ENOENT" | "ENOBUFS" | "ETIMEDOUT"; message: string };
+  stoppedEarly?: boolean;
   pid?: number;
 };
 
@@ -167,17 +169,38 @@ function isNotFound(error: unknown): boolean {
   return error instanceof Error && (error.name === "NotFound" || (error as { code?: string }).code === "ENOENT");
 }
 
-async function read(stream: ReadableStream<Uint8Array>, limit: number, overflow: () => void): Promise<string> {
+async function read(
+  stream: ReadableStream<Uint8Array>,
+  limit: number,
+  overflow: () => void,
+  stop?: { shouldStopLine: (line: string) => boolean; onStop: () => void },
+): Promise<string> {
   const decoder = new TextDecoder();
   const chunks: string[] = [];
   let size = 0;
-  for await (const chunk of stream) {
+  const pendingParts: string[] = [];
+  outer: for await (const chunk of stream) {
     size += chunk.byteLength;
     if (size > limit) {
       overflow();
       break;
     }
-    chunks.push(decoder.decode(chunk, { stream: true }));
+    const text = decoder.decode(chunk, { stream: true });
+    chunks.push(text);
+    if (stop) {
+      const parts = text.split("\n");
+      const tail = parts.pop() as string;
+      for (const seg of parts) {
+        pendingParts.push(seg);
+        const rawLine = pendingParts.join("");
+        pendingParts.length = 0;
+        if (stop.shouldStopLine(rawLine.replace(/\r$/u, ""))) {
+          stop.onStop();
+          break outer;
+        }
+      }
+      pendingParts.push(tail);
+    }
   }
   chunks.push(decoder.decode());
   return chunks.join("");
@@ -238,6 +261,7 @@ async function run(
   }
   let timedOut = false;
   let overflowed = false;
+  let stoppedEarly = false;
   const kill = () => {
     if (detached && child.pid > 0) {
       try {
@@ -258,12 +282,26 @@ async function run(
         kill();
       }, options.timeoutMs)
     : undefined;
+  const stdoutStop = options.stopOnStdoutLine
+    ? {
+        shouldStopLine: options.stopOnStdoutLine,
+        onStop: () => {
+          stoppedEarly = true;
+          kill();
+        },
+      }
+    : undefined;
   const [, stdout, stderr, status] = await Promise.all([
     inputBytes === undefined ? Promise.resolve() : writeInput(child.stdin, inputBytes),
-    read(child.stdout, limit, () => {
-      overflowed = true;
-      kill();
-    }),
+    read(
+      child.stdout,
+      limit,
+      () => {
+        overflowed = true;
+        kill();
+      },
+      stdoutStop,
+    ),
     read(child.stderr, limit, () => {
       if (!overflowed) {
         overflowed = true;
@@ -286,6 +324,8 @@ async function run(
     result.signal = killSignal;
   } else if (overflowed) {
     result.error = { code: "ENOBUFS", message: `spawn ${argv[0]} ENOBUFS` };
+  } else if (stoppedEarly) {
+    result.stoppedEarly = true;
   }
   return result;
 }

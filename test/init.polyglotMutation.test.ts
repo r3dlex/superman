@@ -497,3 +497,14 @@ test.each([
   expect(res).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
   expect(existsSync(join(cwd, DELEGATIONS_PATH))).toBe(false);
 });
+
+test("polyglot init with declared muex engine renders no separate muex download or archive install step", async () => {
+  const cwd = makePolyglotRepo();
+  const profilePath = makePolyglotProfilePath();
+  expect(await runPolyglotInit(cwd, profilePath)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+  const workflow = readFileSync(join(cwd, CI_WORKFLOW), "utf8");
+  expect(workflow).toContain("  g6-slow-muex:\n    name: g6-slow (muex)\n");
+  expect(workflow).not.toMatch(/mix\s+archive\.install/u);
+  expect(workflow).not.toMatch(/muex[^\n]*(?:\.ez|escript|download|curl|wget|hex\.pm)/iu);
+  expect(workflow).not.toMatch(/(?:curl|wget|gh\s+release\s+download)[^\n]*muex/iu);
+});

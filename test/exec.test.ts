@@ -680,3 +680,171 @@ test("hostRuntimeAllowAll probes all seven Deno permission classes safely", () =
     runtime.Deno = before;
   }
 });
+
+function chunkedHost(
+  chunks: readonly (string | Uint8Array)[],
+  options: { closeAfterMs?: number; ignoreKill?: boolean } = {},
+) {
+  const childKills: string[] = [];
+  const groupKills: { pid: number; signal: string }[] = [];
+  let pulled = 0;
+  const host: ExecHost = {
+    Command: class {
+      spawn() {
+        let settle!: (value: { code: number; signal: string | null }) => void;
+        const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
+          settle = resolve;
+        });
+        let controllerRef: ReadableStreamDefaultController<Uint8Array> | undefined;
+        let done = false;
+        let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+        const finish = (code: number, signal: string | null) => {
+          if (done) return;
+          done = true;
+          if (fallbackTimer) clearTimeout(fallbackTimer);
+          try {
+            controllerRef?.close();
+          } catch {}
+          settle({ code, signal });
+        };
+        if (options.closeAfterMs !== undefined) {
+          fallbackTimer = setTimeout(() => finish(0, "SIGTERM"), options.closeAfterMs);
+        }
+        const stdout = new ReadableStream<Uint8Array>(
+          {
+            start(controller) {
+              controllerRef = controller;
+            },
+            pull(controller) {
+              if (pulled < chunks.length) {
+                const next = chunks[pulled] as string | Uint8Array;
+                pulled += 1;
+                controller.enqueue(typeof next === "string" ? new TextEncoder().encode(next) : next);
+                if (pulled === chunks.length && options.closeAfterMs === undefined) finish(0, null);
+              }
+            },
+          },
+          { highWaterMark: 0 },
+        );
+        return {
+          pid: 901,
+          stdout,
+          stderr: stream(""),
+          status,
+          kill(signal: string) {
+            childKills.push(signal);
+            if (!options.ignoreKill) finish(0, signal);
+          },
+        };
+      }
+    } as unknown as ExecHost["Command"],
+    kill(pid: number, signal: string) {
+      groupKills.push({ pid, signal });
+    },
+    cwd: () => "/fake/cwd",
+  };
+  return { host, childKills, groupKills, pulled: () => pulled };
+}
+
+function stoppedEarlyFlag(result: unknown): boolean | undefined {
+  return (result as { stoppedEarly?: boolean }).stoppedEarly;
+}
+
+test("stopOnStdoutLine kills the child early on a matching completed line split across chunks and sets stoppedEarly", async () => {
+  const seenLines: string[] = [];
+  const chunked = chunkedHost(
+    [
+      new Uint8Array([0x0a, 0x61, 0x0d, 0x62, 0x0a, 0xc3]),
+      new Uint8Array([0xa9, 0x0a, ...new TextEncoder().encode("Found 3 equivalent mutant(s)\nTesting 1")]),
+      "3 mutation(s)\r\n",
+      "Running tests...\n",
+    ],
+    { closeAfterMs: 40 },
+  );
+  const result = await runOwned(
+    ["mix", "muex"],
+    {
+      stopOnStdoutLine: (line: string) => {
+        seenLines.push(line);
+        return /^Testing [1-9]\d* mutation\(s\)[ \t]*$/u.test(line);
+      },
+    } as ExecOptions,
+    chunked.host,
+  );
+  expect(stoppedEarlyFlag(result)).toBe(true);
+  expect(result.error).toBeUndefined();
+  expect(seenLines).toEqual(["", "a\rb", "é", "Found 3 equivalent mutant(s)", "Testing 13 mutation(s)"]);
+  expect(result.stdout).toBe("\na\rb\né\nFound 3 equivalent mutant(s)\nTesting 13 mutation(s)\r\n");
+  expect(result.stdout).not.toContain("Running tests...");
+  expect(chunked.pulled()).toBe(3);
+  expect(chunked.childKills).toEqual(["SIGKILL"]);
+  expect(chunked.groupKills).toContainEqual({ pid: -901, signal: "SIGKILL" });
+});
+
+test("stopOnStdoutLine lets the child finish naturally across many chunks in linear time without stoppedEarly when no line matches", async () => {
+  const chunks = Array.from({ length: 2_000 }, (_, i) => `progress line ${i}\n`);
+  let lineCount = 0;
+  const chunked = chunkedHost(chunks);
+  const result = await exec(
+    ["mix", "muex"],
+    {
+      stopOnStdoutLine: (line: string) => {
+        lineCount += 1;
+        return line.startsWith("Testing ");
+      },
+    } as ExecOptions,
+    chunked.host,
+  );
+  expect(result.status).toBe(0);
+  expect(stoppedEarlyFlag(result)).toBeUndefined();
+  expect(lineCount).toBe(2_000);
+  expect(chunked.childKills).toEqual([]);
+});
+
+test("stopOnStdoutLine preserves ENOBUFS precedence when a stdout chunk exceeds maxBytes", async () => {
+  const chunked = chunkedHost(["Testing 13 mutation(s)\n"]);
+  const result = await exec(
+    ["mix", "muex"],
+    { maxBytes: 8, stopOnStdoutLine: (line: string) => line.includes("Testing") } as ExecOptions,
+    chunked.host,
+  );
+  expect(result.error?.code).toBe("ENOBUFS");
+  expect(stoppedEarlyFlag(result)).toBeUndefined();
+});
+
+test("stopOnStdoutLine preserves ETIMEDOUT precedence when the child ignores early kill", async () => {
+  const chunked = chunkedHost(["Testing 13 mutation(s)\n", "after stop\n"], { closeAfterMs: 60, ignoreKill: true });
+  const result = await exec(
+    ["mix", "muex"],
+    { timeoutMs: 10, stopOnStdoutLine: (line: string) => line.includes("Testing") } as ExecOptions,
+    chunked.host,
+  );
+  expect(chunked.pulled()).toBe(1);
+  expect(result.stdout).toBe("Testing 13 mutation(s)\n");
+  expect(chunked.childKills).toEqual(["SIGTERM", "SIGTERM"]);
+  expect(result.error?.code).toBe("ETIMEDOUT");
+  expect(stoppedEarlyFlag(result)).toBeUndefined();
+});
+
+test("stopOnStdoutLine buffers 20,000 non-newline chunks in linear time before matching a trailing trigger line", async () => {
+  const chunks = Array.from({ length: 20_000 }, () => "x".repeat(50));
+  chunks.push("\nTesting 1 mutation(s)\n", "ignored tail\n");
+  const seenLengths: number[] = [];
+  const chunked = chunkedHost(chunks, { closeAfterMs: 200 });
+  const startedAt = Date.now();
+  const result = await runOwned(
+    ["mix", "muex"],
+    {
+      maxBytes: 2_000_000,
+      stopOnStdoutLine: (line: string) => {
+        seenLengths.push(line.length);
+        return /^Testing [1-9]\d* mutation\(s\)$/u.test(line);
+      },
+    } as ExecOptions,
+    chunked.host,
+  );
+  expect(Date.now() - startedAt).toBeLessThan(1_000);
+  expect(stoppedEarlyFlag(result)).toBe(true);
+  expect(seenLengths).toEqual([1_000_000, "Testing 1 mutation(s)".length]);
+  expect(chunked.pulled()).toBe(20_001);
+});
