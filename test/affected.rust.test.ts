@@ -29,7 +29,7 @@ import {
 import { CARGO_VERSION, CARGO_VERSION_MISSING_TOOLCHAIN } from "./fixtures/cargoVersion.ts";
 import { affectedTestConfig, cleanAffectedEnv, inMemoryDiff } from "./support/affectedEnv.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
-import { cpuElapsedMs, scaledTimingBudgetMs } from "./support/timingBudget.ts";
+import { cpuElapsedMs, isUnderStryker, scaledTimingBudgetMs } from "./support/timingBudget.ts";
 
 const CARGO_GATES = {
   test: ["cargo", "test", "--workspace"],
@@ -4340,7 +4340,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
   });
 
   test("Round-9 docAfterNonPunctSep memoization keeps repeated fan-in scans linear", async () => {
-    const k = 5000;
+    const k = isUnderStryker() ? 1000 : 5000;
     const fanIn = `${"/// // $\n".repeat(k)}/// () `;
     const config = affectedTestConfig();
     const { host } = responderHost([
@@ -4375,8 +4375,9 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
   });
 
   test("Round-9 binary search in tokenIndexAtOrAfter and docAfterNonPunctSep memoization stay linear at k=16000", async () => {
-    const k = 16000;
-    const fanIn = `${"/// // $\n".repeat(k)}/// () `;
+    const r1k = isUnderStryker() ? 1600 : 16000;
+    const r2k = isUnderStryker() ? 6000 : 16000;
+    const fanIn = `${"/// // $\n".repeat(r2k)}/// () `;
     const config = affectedTestConfig();
     const { host } = responderHost([
       [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
@@ -4386,7 +4387,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     const r1Diff = workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }], {
       files: [...WORKSPACE_FILES, "crates/core/src/adv_r9_trailing_ws.rs"],
       sources: {
-        "crates/core/src/adv_r9_trailing_ws.rs": `/// ${'$() r#"a"# x '.repeat(k)}${" ".repeat(128000)}\n`,
+        "crates/core/src/adv_r9_trailing_ws.rs": `/// ${'$() r#"a"# x '.repeat(r1k)}${" ".repeat(r1k * 8)}\n`,
       },
     });
     const r1Started = process.cpuUsage();
@@ -4410,9 +4411,9 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
         "crates/core/src/adv_r9_num_fanin.rs",
       ],
       sources: {
-        "crates/core/src/adv_r9_raw_fanin.rs": `${fanIn}r${"#".repeat(k)}"\n`,
-        "crates/core/src/adv_r9_char_fanin.rs": `${fanIn}'${"a".repeat(k)}\n`,
-        "crates/core/src/adv_r9_num_fanin.rs": `${fanIn}1.${"a".repeat(k)}\n`,
+        "crates/core/src/adv_r9_raw_fanin.rs": `${fanIn}r${"#".repeat(r2k)}"\n`,
+        "crates/core/src/adv_r9_char_fanin.rs": `${fanIn}'${"a".repeat(r2k)}\n`,
+        "crates/core/src/adv_r9_num_fanin.rs": `${fanIn}1.${"a".repeat(r2k)}\n`,
       },
     });
     const r2Started = process.cpuUsage();
