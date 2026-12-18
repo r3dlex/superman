@@ -1,6 +1,3 @@
-// Unprivileged source and platform .tar.gz release bundle assembly,
-// allowlist/exclusion/path-safety enforcement, verified extraction, and
-// SHA256SUMS formatting/verification (spec §12, §12.1; ADR 0016).
 import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { matchesAny } from "../glob.ts";
@@ -79,8 +76,7 @@ export type VerifyBundleOptions = {
   overlaySkills: readonly string[];
   expectedOverlayHashes?: Record<string, string>;
   expectedEmbeddedSchemaDigests?: Record<string, string>;
-  /** Hard decompression bound; defaults to the release-bundle safety cap. */
-  maxArchiveBytes?: number;
+  maxTarBytes?: number;
 };
 
 export type VerifiedExtractedBundle = {
@@ -404,11 +400,11 @@ export function extractVerifiedTarGz(
   options: VerifyBundleOptions,
 ): VerifiedExtractedBundle {
   const overlaySkills = validateOverlaySelection(options.policy, options.overlaySkills);
-  const maxArchiveBytes = options.maxArchiveBytes;
-  if (maxArchiveBytes !== undefined && (!Number.isSafeInteger(maxArchiveBytes) || maxArchiveBytes <= 0)) {
-    failPolicy("maxArchiveBytes must be a positive safe integer");
+  const maxTarBytes = options.maxTarBytes;
+  if (maxTarBytes !== undefined && (!Number.isSafeInteger(maxTarBytes) || maxTarBytes <= 0)) {
+    failPolicy("maxTarBytes must be a positive safe integer");
   }
-  const entries = decodeTarGz(archiveBytes, maxArchiveBytes);
+  const entries = decodeTarGz(archiveBytes, maxTarBytes);
   computeTreeSummary(entries, options.kind, options.policy, overlaySkills);
   const root = resolve(targetDir);
   const rootState = inspectDirectoryRoot(root, root);

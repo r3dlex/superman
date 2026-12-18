@@ -1156,6 +1156,17 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     expect(badBase64Len.stderr).toContain("invalid base64");
   });
 
+  test("merge-ready reads protected policy at the base: a bootstrap.json only the head holds is missing", async () => {
+    const result = await runWith(
+      buildState({
+        baseOverrides: { ".superman/ci/bootstrap.json": undefined },
+        headOverrides: { ".superman/ci/bootstrap.json": { text: JSON.stringify(defaultBootstrapJson()) } },
+      }),
+    );
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("protected .superman/ci/bootstrap.json is missing");
+  });
+
   test("validates safe repo paths, pull-file payloads, zero/omitted changed_files, and sorted output", async () => {
     for (const badName of [
       "",

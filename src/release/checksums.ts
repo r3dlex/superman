@@ -1,5 +1,3 @@
-// Deterministic SHA256SUMS formatting and fail-closed verification for
-// release archives without upload or signing authority.
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { inspectDirectoryRoot, inspectOptionalRegularFile } from "../skills-policy.ts";

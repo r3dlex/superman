@@ -1,7 +1,3 @@
-// Complete quality accounting for `merge-ready` (spec §5.4, §5.5, §8).
-// Validates G1–G11/G12 stage completeness, GC01 no-vacuous-green declarations,
-// GC02 per-leg G11 delegation with cross-leg execution proof, `g6-slow`
-// deferred-lane resolution, 4-metric coverage floors, and G9 replay integrity.
 import { type CoverageInventoryPolicy, parseCoverageInventoryPolicy } from "../gates/coverage.ts";
 import type { TicketKind } from "../gates/pathPolicy.ts";
 import {
@@ -342,7 +338,6 @@ function validateLegAccounting(
   );
 }
 
-/** Validates complete §5.5 quality accounting across all paired CI leg receipts. */
 export function evaluateQualityAccounting(input: QualityAccountingContext): string[] {
   const reasons: string[] = [];
   const stagesObj = asObject(input.bootstrap.stages);

@@ -438,7 +438,7 @@ test("assembleSourceBundle, assemblePlatformBundle, extraction, and SHA256SUMS w
       policy,
       kind: "platform",
       overlaySkills: ["ship", "adr-rule"],
-      maxArchiveBytes: 1,
+      maxTarBytes: 1,
     }),
   ).toThrow("exceeds decompression limit");
   expect(() =>
@@ -446,9 +446,9 @@ test("assembleSourceBundle, assemblePlatformBundle, extraction, and SHA256SUMS w
       policy,
       kind: "platform",
       overlaySkills: ["ship", "adr-rule"],
-      maxArchiveBytes: 0,
+      maxTarBytes: 0,
     }),
-  ).toThrow("maxArchiveBytes must be a positive safe integer");
+  ).toThrow("maxTarBytes must be a positive safe integer");
   expect(resolveReleaseRoot({ runtime: { standalone: true, execPath: join(extracted, "superman") } })).toBe(extracted);
   expect(
     resolveOnDiskSkillsDir({
@@ -523,6 +523,18 @@ test("assembleSourceBundle, assemblePlatformBundle, extraction, and SHA256SUMS w
   const symRes = verifySha256Sums(`${source.archiveSha256}  sym.tar.gz\n`, outDir);
   expect(symRes.ok).toBe(false);
   expect(symRes.issues.some((i: string) => i.includes("symlink"))).toBe(true);
+});
+
+test("extractVerifiedTarGz refuses a NaN maxTarBytes before decompression", () => {
+  const policy = loadReleasePolicy(REPO_ROOT);
+  expect(() =>
+    extractVerifiedTarGz(Buffer.alloc(0), makeTempDir("superman-ext-nan-"), {
+      policy,
+      kind: "platform",
+      overlaySkills: ["ship", "adr-rule"],
+      maxTarBytes: Number.NaN,
+    }),
+  ).toThrow("maxTarBytes must be a positive safe integer");
 });
 
 test("assemble and verify fail closed on bad inputs, missing/non-MIT LICENSE, symlinks, tampering, and schema parity errors", () => {

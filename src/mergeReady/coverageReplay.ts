@@ -1,6 +1,3 @@
-// Four-metric coverage inventory and G9 replay/quality validators for `merge-ready`.
-// Aligns receipt coverage enforcement with `src/gates/coverage.ts` and binds
-// required G9 behavior/refactor replay and quality ratchet/survivor accounting.
 import type { CoverageInventoryPolicy, CoverageMetricTotals } from "../gates/coverage.ts";
 import type { TicketKind } from "../gates/pathPolicy.ts";
 import { asObject, nonEmptyText } from "../json.ts";
@@ -95,7 +92,6 @@ function validateCoverageTotals(
   }
 }
 
-/** Validates receipt coverage inventories, file membership, 0/0 prohibition, and four-metric floors. */
 export function validateReceiptCoverage(
   receipt: Record<string, unknown>,
   jobName: string,
@@ -213,7 +209,6 @@ function validateRefactorReplay(
   }
 }
 
-/** Validates G9 behavior/refactor replay bindings and receipt quality ratchet/critical survivor status. */
 export function validateReplayAndQuality(input: ReplayQualityInput, reasons: string[]): void {
   const { receipt, jobName, requiredReplay } = input;
   validateBehaviorReplay(receipt, jobName, requiredReplay === "behavior", reasons);

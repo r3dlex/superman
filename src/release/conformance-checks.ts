@@ -1,6 +1,3 @@
-// Focused fixture and check helpers for the shared public CLI conformance suite
-// (linked worktree, controlled external tools, noninteractive permission denial,
-// timeout/signal cleanup, and all-three-harness CLI sync).
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { type ExecHost, type ExecResult, runOwned } from "../exec.ts";
@@ -382,9 +379,7 @@ export async function runAllThreeHarnessesSyncCheck(options: {
   if (inspectOptionalRegularFile(claudePath, ".claude/settings.json").state === "file") {
     try {
       parsedClaude = JSON.parse(readFileSync(claudePath, "utf8"));
-    } catch {
-      // Malformed .claude/settings.json leaves parsedClaude undefined.
-    }
+    } catch {}
   }
   const enabled = asObject(asObject(parsedClaude)?.enabledPlugins);
   const hasClaude = Boolean(
@@ -405,9 +400,7 @@ export async function runAllThreeHarnessesSyncCheck(options: {
     const rawOpenCode = readFileSync(opencodePath, "utf8");
     try {
       parsedOpenCode = JSON.parse(rawOpenCode);
-    } catch {
-      // Malformed opencode.json leaves parsedOpenCode undefined.
-    }
+    } catch {}
   }
   const rawSkills = asObject(parsedOpenCode)?.skills;
   const skillObj = asObject(rawSkills);
@@ -464,9 +457,7 @@ function verifyDescendantCleanup(
   if (gone) return "cleaned";
   try {
     killDescendant(childPid);
-  } catch {
-    // Best-effort cleanup if the descendant exited between the probe and kill.
-  }
+  } catch {}
   return "alive";
 }
 

@@ -1,6 +1,3 @@
-// Native binary platform metadata verification (macOS Mach-O LC_BUILD_VERSION,
-// codesign, quarantine xattr; Linux ELF interpreter and highest GLIBC version).
-// Never substitutes cross-host inspection for native execution evidence.
 import { resolve } from "node:path";
 import { type ExecHost, runOwned } from "../exec.ts";
 import { requireText } from "./common.ts";
@@ -226,8 +223,6 @@ async function inspectLinuxBinary(
   expectedGlibcCeiling: string,
 ): Promise<Omit<PlatformBinaryInspection, "platform" | "nativeHostVerified">> {
   const { failures, unknowns, details } = createInspectState();
-  // Minimal Linux hosts may ship LLVM without binutils; llvm-readelf emits the
-  // same headers/sections/dynamic/version view, so accept either real parser.
   let elf: Awaited<ReturnType<typeof runOwned>> | undefined;
   const probeFailures: string[] = [];
   for (const readelf of ["readelf", "llvm-readelf"]) {

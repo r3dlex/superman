@@ -1,4 +1,3 @@
-// Shared types and helpers across `src/mergeReady/*` admission modules.
 import { SHA_PATTERN } from "../forge.ts";
 import { nonEmptyText } from "../json.ts";
 

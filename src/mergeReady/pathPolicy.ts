@@ -1,8 +1,3 @@
-// Condition 5 forge-recomputed G4 path policy (spec §5.4, §9.2).
-// Fetches the PR's changed files, base/head Git trees, and blobs directly from
-// the forge and executes Ticket 05's exact `evaluatePathPolicy` and
-// `resolveTicketTraceability` through a forge-backed `ExecHost`, never trusting
-// the CI receipt's G4 verdict.
 import type { SupermanConfig } from "../config.ts";
 import type { ExecHost } from "../exec.ts";
 import { type ForgeContext, gh, ToolFailure } from "../forge.ts";
@@ -123,8 +118,7 @@ function splitLines(text: string): string[] {
   return trimmed.length === 0 ? [] : trimmed.split("\n");
 }
 
-/** Minimal exact line diff between two file revisions (zero `while`/counter loops). */
-function buildUnifiedDiff(before: string | undefined, after: string | undefined): string {
+function formatChangedSpan(before: string | undefined, after: string | undefined): string {
   const oldLines = before === undefined ? [] : splitLines(before);
   const newLines = after === undefined ? [] : splitLines(after);
   const firstDiff = oldLines.findIndex((line, index) => line !== newLines[index]);
@@ -236,7 +230,7 @@ async function handleDiff(state: ForgeGitState, args: readonly string[]): Promis
     readForgeBlob(state, leftRev, filterPath as string),
     readForgeBlob(state, rightRev, filterPath as string),
   ]);
-  return { code: 0, stdout: buildUnifiedDiff(before, after) };
+  return { code: 0, stdout: formatChangedSpan(before, after) };
 }
 
 async function handleShow(state: ForgeGitState, spec: string): Promise<{ code: number; stdout: string }> {
@@ -310,7 +304,6 @@ function formatFinding(file: string | undefined, message: string): string {
   return file ? `condition 5: ${file}: ${message}` : `condition 5: ${message}`;
 }
 
-/** Fetches the PR's changed file list from the forge (including renamed `previous_filename`). */
 async function fetchPullChangedFiles(
   context: ForgeContext,
   prNumber: string,
@@ -325,7 +318,6 @@ async function fetchPullChangedFiles(
   return parsePullFiles(rawPages, prNumber, expectedChangedFiles);
 }
 
-/** Recomputes full G4 path policy and ticket traceability from forge files and trees. */
 export async function evaluateForgePathPolicy(input: ForgePathPolicyInput): Promise<ForgePathPolicyOutcome> {
   const { changedFiles, truncationReasons } = await fetchPullChangedFiles(
     input.context,

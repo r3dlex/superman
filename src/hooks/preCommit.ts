@@ -1,17 +1,3 @@
-/**
- * The controlled hook adapter. The generated Git hook is an accepted-runtime entry that
- * calls `superman hook pre-commit`; this module validates the actual runtime,
- * the reviewed inventory, the pinned Lefthook executable and its *effective*
- * config, then delegates exactly one static argv:
- *
- *   lefthook run pre-commit --no-auto-install --no-stage-fixed
- *
- * Lefthook executes even that static `run` through `sh -c`. That is the
- * bounded external-wrapper exception in §5.6, not permission for shell gate
- * commands: the gate itself is argv-only and Superman owns staged selection.
- * The adapter never installs, syncs, stages, stashes or rewrites Git config.
- */
-
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { canonicalJson } from "../canonicalJson.ts";
@@ -128,12 +114,7 @@ async function tool(
 
 type GateReceipt = { state: "ok"; exitCode: number } | { state: "missing" | "invalid"; exitCode?: undefined };
 
-/**
- * The gate receipt this run produced. Names sort by HEAD sha, not time, so a
- * name cannot bind a receipt to a run: only a receipt whose `startedAt` is at
- * or after this run's start counts, and two such receipts are ambiguous.
- */
-async function runGateReceipt(cwd: string, runStartedAt: string, target?: GitOptions): Promise<GateReceipt> {
+async function gateReceiptOfThisRun(cwd: string, runStartedAt: string, target?: GitOptions): Promise<GateReceipt> {
   const directory = await receiptDirectory(cwd, target);
   if (directory === undefined) return { state: "missing" };
   const resolved = resolve(cwd, directory);
@@ -145,7 +126,7 @@ async function runGateReceipt(cwd: string, runStartedAt: string, target?: GitOpt
     try {
       receipt = JSON.parse(readFileSync(join(resolved, name), "utf8")) as typeof receipt;
     } catch {
-      continue; // an unreadable receipt cannot be placed in time, so it vouches for no run
+      continue;
     }
     if (typeof receipt.startedAt === "string" && receipt.startedAt >= runStartedAt) fresh.push(receipt);
   }
@@ -191,12 +172,6 @@ async function writeHookReceipt(record: HookReceiptRecord): Promise<{ ok: true }
   }
 }
 
-/**
- * Validate, then delegate one static job. A missing/wrong tool, an unexpected
- * config, an environment bypass or a mismatched effective config is exit 2
- * before Lefthook runs. A gate failure is exit 1 because Git hooks cannot
- * carry more; the hook receipt keeps Superman's own 1 or 2.
- */
 export async function hookPreCommit(
   cwd: string,
   args: readonly string[] = [],
@@ -213,7 +188,6 @@ export async function hookPreCommit(
   if (!repo.ok) return { code: 2, stdout: "", stderr: repo.stderr };
   const { root } = repo;
   const refuse = async (stderr: string): Promise<HookResult> => {
-    // A fail-closed pre-run refusal still leaves the diagnostic hook receipt.
     await writeHookReceipt({
       cwd: root,
       supermanExit: 2,
@@ -260,7 +234,7 @@ export async function hookPreCommit(
   if (run.error) {
     return refuse(line(`hook pre-commit: Lefthook could not run: ${run.error.message}`));
   }
-  const receipt = await runGateReceipt(root, startedAt, gitTarget);
+  const receipt = await gateReceiptOfThisRun(root, startedAt, gitTarget);
   const lefthookExit = run.status;
   const supermanExit = receipt.exitCode;
   const written = await writeHookReceipt({
@@ -283,7 +257,6 @@ export async function hookPreCommit(
   }
   if (lefthookExit === 0 && receipt.exitCode === 0) return { code: 0, stdout: output, stderr: "" };
   if (lefthookExit !== 0 && receipt.exitCode !== 0) return { code: 1, stdout: output, stderr: "" };
-  // Lefthook's exit and Superman's receipt disagree: a tool failure, not a pass.
   return {
     code: 2,
     stdout: output,

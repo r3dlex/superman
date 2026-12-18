@@ -585,6 +585,15 @@ test("a malformed gate receipt is not a pass", async () => {
   expect(result.stderr).toContain("no matching Superman receipt");
 });
 
+test("an unreadable gate receipt beside this run's receipt is skipped and the hook passes", async () => {
+  const fix = fastFixture();
+  mkdirSync(fix.receiptDir, { recursive: true });
+  writeFileSync(join(fix.receiptDir, `gate.pre-commit-${"f".repeat(40)}-2999-01-01T00-00-00-000Z.json`), "not json");
+  const result = await fix.run();
+  expect(result.code, result.stdout + result.stderr).toBe(0);
+  expect(fastHookReceipt(fix.receiptDir)).toMatchObject({ supermanExit: 0 });
+});
+
 test("a tampered owned runtime config fails closed", async () => {
   const fix = fastFixture();
   writeFileSync(join(fix.cwd, ".superman", "deno.json"), '{"imports":{"x":"https://evil.test/x.ts"}}\n');
@@ -723,6 +732,13 @@ test("a refusal hook receipt records a plausible duration (a ceiling, not AC 21)
   const receipt = fastHookReceipt(fix.receiptDir);
   expect(receipt.durationMs as number).toBeGreaterThanOrEqual(0);
   expect(receipt.durationMs as number).toBeLessThan(DURATION_CEILING_MS);
+});
+
+test("a refusal after the repository config loads leaves a hook receipt with supermanExit 2 and lefthookExit null", async () => {
+  const fix = fastFixture({ version: "2.2.1" });
+  const result = await fix.run();
+  expect(result.code).toBe(2);
+  expect(fastHookReceipt(fix.receiptDir)).toMatchObject({ supermanExit: 2, lefthookExit: null });
 });
 
 test("a gate receipt that starts exactly when the run starts is fresh", async () => {

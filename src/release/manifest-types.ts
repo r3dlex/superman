@@ -1,6 +1,3 @@
-// Type definitions for the adopted release-assets manifest
-// (`.superman/release/manifest.json`) and loaded release policy.
-
 export const RELEASE_PLATFORMS = ["darwin-arm64", "linux-x64", "linux-arm64"] as const;
 export type ReleasePlatform = (typeof RELEASE_PLATFORMS)[number];
 export const RELEASE_ASSETS_SCHEMA = "superman.release-assets/1";
