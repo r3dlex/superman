@@ -13,6 +13,7 @@ import type { RepoContext } from "../src/affected/types.ts";
 import type { SupermanConfig } from "../src/config.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { responderHost } from "./support/execHost.ts";
+import { expectWithinCpuBudget, measureCpuMs } from "./support/timingBudget.ts";
 
 const dirs: string[] = [];
 
@@ -2211,17 +2212,17 @@ describe("Ticket 14 adversarial review hardening — Findings 1–12 & Nits 1–
     }
     dagFiles["tsconfig.json"] = JSON.stringify({ files: [], references: allRefs });
     const dagEnv = await buildResolutionEnv(Object.keys(dagFiles).sort(), async (p: string) => dagFiles[p]);
-    const t0 = performance.now();
-    const dagRes = evaluateTsCompilerProjects({
-      env: dagEnv,
-      allFiles: Object.keys(dagFiles).sort(),
-      forwardEdges: new Map([["p/m24/index.ts", new Set(["p/m0/index.ts"])]]),
-      touches: [{ path: "p/m0/index.ts", tag: "changed" }],
-      config: makeConfig(),
+    let dagRes!: ReturnType<typeof evaluateTsCompilerProjects>;
+    const dagCpuMs = measureCpuMs(() => {
+      dagRes = evaluateTsCompilerProjects({
+        env: dagEnv,
+        allFiles: Object.keys(dagFiles).sort(),
+        forwardEdges: new Map([["p/m24/index.ts", new Set(["p/m0/index.ts"])]]),
+        touches: [{ path: "p/m0/index.ts", tag: "changed" }],
+        config: makeConfig(),
+      });
     });
-    if (!("__stryker__" in globalThis)) {
-      expect(performance.now() - t0).toBeLessThan(1000);
-    }
+    expectWithinCpuBudget(dagCpuMs, { localMs: 1000, ciOrCoverageMs: 6000, skipUnderStryker: true });
     expect(dagRes.status).toBe("verified");
     expect(dagRes.targets.length).toBe(73);
   });

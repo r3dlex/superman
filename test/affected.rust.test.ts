@@ -29,6 +29,7 @@ import {
 import { CARGO_VERSION, CARGO_VERSION_MISSING_TOOLCHAIN } from "./fixtures/cargoVersion.ts";
 import { affectedTestConfig, cleanAffectedEnv, inMemoryDiff } from "./support/affectedEnv.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
+import { cpuElapsedMs, scaledTimingBudgetMs } from "./support/timingBudget.ts";
 
 const CARGO_GATES = {
   test: ["cargo", "test", "--workspace"],
@@ -1478,7 +1479,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
         "crates/core/src/adv_r7_nested_doc.rs": `${"#[cfg_attr(".repeat(1000)}${"]".repeat(1000)}`,
       },
     });
-    const started = performance.now();
+    const started = process.cpuUsage();
     const model = await evaluateChangeModel({
       root: WORKSPACE_ROOT,
       config: { ...config, gates: { ...config.gates, ...CARGO_GATES } },
@@ -1486,9 +1487,9 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       host,
       env: {},
     });
-    const elapsedMs = performance.now() - started;
+    const elapsedMs = cpuElapsedMs(started);
 
-    expect(elapsedMs).toBeLessThan(strykerTimingBudgetMs(2200));
+    expect(elapsedMs).toBeLessThan(rustTimingBudgetMs(2200));
     expectCoreClosure(model);
 
     const crateCount = 200;
@@ -1543,7 +1544,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
         "crates/c0/src/lib.rs": `#[macro_export]\nmacro_rules! m { () => {}; }\n${'#[path = "inner.rs"]\nmod m;\n'.repeat(4000)}`,
       },
     });
-    const chainStarted = performance.now();
+    const chainStarted = process.cpuUsage();
     const chainModel = await evaluateChangeModel({
       root: WORKSPACE_ROOT,
       config: { ...config, gates: { ...config.gates, ...CARGO_GATES } },
@@ -1551,9 +1552,9 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       host: chainHost,
       env: {},
     });
-    const chainElapsedMs = performance.now() - chainStarted;
+    const chainElapsedMs = cpuElapsedMs(chainStarted);
 
-    expect(chainElapsedMs).toBeLessThan(strykerTimingBudgetMs(3000));
+    expect(chainElapsedMs).toBeLessThan(rustTimingBudgetMs(3000));
     expectNarrowedTo(chainModel, ["rust:c199"]);
   });
 
@@ -2317,7 +2318,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "crates/core/src/adv_doc_comment.rs",
       "crates/core/src/adv_suffix.rs",
     ];
-    const started = performance.now();
+    const started = process.cpuUsage();
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
       files,
       sources: {
@@ -2332,9 +2333,9 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
         "crates/core/src/adv_suffix.rs": '"a"r'.repeat(8000),
       },
     });
-    const elapsedMs = performance.now() - started;
+    const elapsedMs = cpuElapsedMs(started);
 
-    expect(elapsedMs).toBeLessThan(strykerTimingBudgetMs(5000));
+    expect(elapsedMs).toBeLessThan(rustTimingBudgetMs(5000));
     expect(model.mode).toBe("full");
     expect(model.forceFull?.triggers).toEqual([
       rustTrigger(
@@ -2740,7 +2741,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "crates/core/src/adv_doc_spaces.rs",
       "crates/core/src/adv_doc_quotes.rs",
     ];
-    const started = performance.now();
+    const started = process.cpuUsage();
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
       files,
       sources: {
@@ -2755,9 +2756,9 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
         "crates/core/src/adv_doc_quotes.rs": `/// ${"> ".repeat(50000)}a`,
       },
     });
-    const elapsedMs = performance.now() - started;
+    const elapsedMs = cpuElapsedMs(started);
 
-    expect(elapsedMs).toBeLessThan(strykerTimingBudgetMs(4000));
+    expect(elapsedMs).toBeLessThan(rustTimingBudgetMs(4000));
     expectCoreClosure(model);
   });
 
@@ -3214,7 +3215,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
         "crates/core/src/adv_r6_unclosed_cache.rs": `/// ${"use #[".repeat(350)}${" a".repeat(14000)}`,
       },
     });
-    const started = performance.now();
+    const started = process.cpuUsage();
     const model = await evaluateChangeModel({
       root: WORKSPACE_ROOT,
       config: { ...config, gates: { ...config.gates, ...CARGO_GATES } },
@@ -3222,9 +3223,9 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       host,
       env: {},
     });
-    const elapsedMs = performance.now() - started;
+    const elapsedMs = cpuElapsedMs(started);
 
-    expect(elapsedMs).toBeLessThan(strykerTimingBudgetMs(3000));
+    expect(elapsedMs).toBeLessThan(rustTimingBudgetMs(3000));
     expectCoreClosure(model);
   });
 
@@ -3240,7 +3241,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "crates/core/src/adv_r6_quoted_str.rs",
       "crates/core/src/adv_r6_merge_nest.rs",
     ];
-    const started = performance.now();
+    const started = process.cpuUsage();
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
       files,
       sources: {
@@ -3254,9 +3255,9 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
         "crates/core/src/adv_r6_merge_nest.rs": `/// x\n${"#[a(/** b */ ".repeat(8000)}${")]".repeat(8000)}`,
       },
     });
-    const elapsedMs = performance.now() - started;
+    const elapsedMs = cpuElapsedMs(started);
 
-    expect(elapsedMs).toBeLessThan(strykerTimingBudgetMs(4000));
+    expect(elapsedMs).toBeLessThan(rustTimingBudgetMs(4000));
     expectCoreClosure(model);
   });
 
@@ -3931,7 +3932,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
         "crates/core/src/deep_cfg_doc.rs": `${"#[cfg_attr(a, doc = f(".repeat(depth)}x${"))]".repeat(depth)}`,
       },
     });
-    const started = performance.now();
+    const started = process.cpuUsage();
     const model = await evaluateChangeModel({
       root: WORKSPACE_ROOT,
       config: { ...config, gates: { ...config.gates, ...CARGO_GATES } },
@@ -3939,12 +3940,12 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       host,
       env: {},
     });
-    const elapsedMs = performance.now() - started;
+    const elapsedMs = cpuElapsedMs(started);
     const triggers = model.forceFull?.triggers ?? [];
     const serialized = JSON.stringify(model);
 
     expect(model.mode).toBe("full");
-    expect(elapsedMs).toBeLessThan(strykerTimingBudgetMs(3000));
+    expect(elapsedMs).toBeLessThan(rustTimingBudgetMs(3000));
     expect(new Set(triggers.map((trigger) => trigger.file))).toEqual(
       new Set([
         "crates/core/src/deep_path.rs",
@@ -4359,7 +4360,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
         "crates/core/src/adv_r9_num_cache.rs": `${fanIn}1.${"a".repeat(k)}\n`,
       },
     });
-    const started = performance.now();
+    const started = process.cpuUsage();
     const model = await evaluateChangeModel({
       root: WORKSPACE_ROOT,
       config: { ...config, gates: { ...config.gates, ...CARGO_GATES } },
@@ -4367,9 +4368,9 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       host,
       env: {},
     });
-    const elapsedMs = performance.now() - started;
+    const elapsedMs = cpuElapsedMs(started);
 
-    expect(elapsedMs).toBeLessThan(strykerTimingBudgetMs(2000));
+    expect(elapsedMs).toBeLessThan(rustTimingBudgetMs(2000));
     expectCoreClosure(model);
   });
 
@@ -4388,7 +4389,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
         "crates/core/src/adv_r9_trailing_ws.rs": `/// ${'$() r#"a"# x '.repeat(k)}${" ".repeat(128000)}\n`,
       },
     });
-    const r1Started = performance.now();
+    const r1Started = process.cpuUsage();
     const r1Model = await evaluateChangeModel({
       root: WORKSPACE_ROOT,
       config: { ...config, gates: { ...config.gates, ...CARGO_GATES } },
@@ -4396,9 +4397,9 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       host,
       env: {},
     });
-    const r1ElapsedMs = performance.now() - r1Started;
+    const r1ElapsedMs = cpuElapsedMs(r1Started);
 
-    expect(r1ElapsedMs).toBeLessThan(strykerTimingBudgetMs(2500));
+    expect(r1ElapsedMs).toBeLessThan(rustTimingBudgetMs(2500));
     expectCoreClosure(r1Model);
 
     const r2Diff = workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }], {
@@ -4414,7 +4415,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
         "crates/core/src/adv_r9_num_fanin.rs": `${fanIn}1.${"a".repeat(k)}\n`,
       },
     });
-    const r2Started = performance.now();
+    const r2Started = process.cpuUsage();
     const r2Model = await evaluateChangeModel({
       root: WORKSPACE_ROOT,
       config: { ...config, gates: { ...config.gates, ...CARGO_GATES } },
@@ -4422,9 +4423,9 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       host,
       env: {},
     });
-    const r2ElapsedMs = performance.now() - r2Started;
+    const r2ElapsedMs = cpuElapsedMs(r2Started);
 
-    expect(r2ElapsedMs).toBeLessThan(strykerTimingBudgetMs(3000));
+    expect(r2ElapsedMs).toBeLessThan(rustTimingBudgetMs(3000));
     expectCoreClosure(r2Model);
   });
 
@@ -4709,6 +4710,6 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
   });
 });
 
-function strykerTimingBudgetMs(baseMs: number): number {
-  return "__stryker__" in globalThis ? Math.min(Math.round(baseMs * 1.5), 5000) : baseMs;
+function rustTimingBudgetMs(baseMs: number): number {
+  return scaledTimingBudgetMs(baseMs, { strykerMultiplier: 1.5, maxStrykerMs: 5000 });
 }

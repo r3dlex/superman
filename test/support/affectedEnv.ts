@@ -21,7 +21,69 @@ const SAFE_ENV_KEYS = [
   "SystemRoot",
   "COMSPEC",
   "SUPERMAN_DENO_BIN",
+  "SUPERMAN_NODE_BIN",
+  "DENO_DIR",
 ] as const;
+
+const AMBIENT_CI_ENV_PATTERN = /^(?:GIT_|GITHUB_|GH_|RUNNER_|SUPERMAN_)/u;
+const AMBIENT_CI_ENV_KEYS = new Set(["HEAD_SHA", "BASE_SHA", "HEAD_REF", "BASE_REF", "CI", "TSRS_FAST"]);
+const AMBIENT_PRESERVED_KEYS = new Set(["SUPERMAN_DENO_BIN", "SUPERMAN_NODE_BIN"]);
+
+export const POISONED_AMBIENT_ENV: Readonly<Record<string, string>> = {
+  HEAD_REF: "ticket/superman-v0-99",
+  BASE_REF: "main",
+  HEAD_SHA: "1".repeat(40),
+  BASE_SHA: "0".repeat(40),
+  GITHUB_HEAD_REF: "ticket/superman-v0-99",
+  GITHUB_BASE_REF: "main",
+  GITHUB_ACTIONS: "true",
+  GITHUB_EVENT_NAME: "pull_request",
+  GITHUB_EVENT_PATH: "/nonexistent/ambient-event.json",
+  GITHUB_REF: "refs/pull/999/merge",
+  GIT_DIR: "/nonexistent/ambient-git-dir",
+  GIT_WORK_TREE: "/nonexistent/ambient-work-tree",
+  GIT_INDEX_FILE: "/nonexistent/ambient-index",
+  GIT_CONFIG_GLOBAL: "/nonexistent/ambient-gitconfig",
+  CI: "true",
+};
+
+export async function withAmbientProcessEnv<T>(
+  overrides: Readonly<Record<string, string | undefined>>,
+  fn: () => Promise<T> | T,
+): Promise<T> {
+  const saved = new Map<string, string | undefined>();
+  try {
+    for (const [key, value] of Object.entries(overrides)) {
+      saved.set(key, process.env[key]);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    return await fn();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+export async function withCleanAmbientProcessEnv<T>(fn: () => Promise<T> | T): Promise<T> {
+  const saved = new Map<string, string | undefined>();
+  try {
+    for (const key of Object.keys(process.env)) {
+      if (!AMBIENT_PRESERVED_KEYS.has(key) && (AMBIENT_CI_ENV_PATTERN.test(key) || AMBIENT_CI_ENV_KEYS.has(key))) {
+        saved.set(key, process.env[key]);
+        delete process.env[key];
+      }
+    }
+    return await fn();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
 
 /**
  * Builds an isolated child environment scrubbed of host CI, GitHub Actions,

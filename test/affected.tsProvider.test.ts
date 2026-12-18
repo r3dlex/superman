@@ -19,16 +19,9 @@ import { loadConfig, type SupermanConfig } from "../src/config.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
+import { cpuElapsedMs, isCoverageInstrumented, isUnderStryker } from "./support/timingBudget.ts";
 
 const dirs: string[] = [];
-
-type VitestWorkerState = {
-  config?: {
-    coverage?: {
-      enabled?: boolean;
-    };
-  };
-};
 
 const SNAPSHOT_SKIP_ANY_DEPTH_DIRS = new Set([".git", "node_modules", ".stryker-tmp", ".pnpm-store"]);
 const SNAPSHOT_SKIP_ROOT_DIRS = new Set([
@@ -40,12 +33,6 @@ const SNAPSHOT_SKIP_ROOT_DIRS = new Set([
   ".superman/tmp",
 ]);
 const STRYKER_TRANSIENT_ROOT_FILE = /^stryker-setup-[^/]+\.js$/u;
-
-function isCoverageInstrumented(): boolean {
-  if (process.env.NODE_V8_COVERAGE || "__coverage__" in globalThis) return true;
-  const worker = (globalThis as { __vitest_worker__?: VitestWorkerState }).__vitest_worker__;
-  return worker?.config?.coverage?.enabled === true;
-}
 
 function joinRelPath(relDir: string, name: string): string {
   return relDir ? `${relDir}/${name}` : name;
@@ -92,7 +79,7 @@ function listRepositoryFiles(repoRoot: string): string[] {
  * mutant-switch overhead rather than provider cost and the budget says nothing.
  */
 function expectWithinProviderBudget(cpuMs: number): void {
-  if ("__stryker__" in globalThis) return;
+  if (isUnderStryker()) return;
   const ceilingMs = process.env.CI || isCoverageInstrumented() ? 6000 : 1000;
   expect(cpuMs).toBeLessThan(ceilingMs);
 }
@@ -554,8 +541,7 @@ describe("Ticket 14 AC 6: gate-module change selects narrow unit tests + declare
       host: nodeHost(),
       env: cleanAffectedEnv(),
     });
-    const cpu = process.cpuUsage(cpu0);
-    const providerCpuMs = (cpu.user + cpu.system) / 1000;
+    const providerCpuMs = cpuElapsedMs(cpu0);
 
     expect(res.ok).toBe(true);
     if (!res.ok) return;
@@ -586,6 +572,7 @@ describe("Ticket 14 AC 6: gate-module change selects narrow unit tests + declare
         "src/affected/tsProjects.ts",
         "src/affected/tsResolve.ts",
         "src/affected/tsRules.ts",
+        "test/support/timingBudget.ts",
       ]),
     ].sort();
     const cfg = structuredClone(loaded.config);
@@ -644,8 +631,7 @@ describe("Ticket 14 AC 6: gate-module change selects narrow unit tests + declare
         readBlob: async (_rev: string, p: string) => contentByPath.get(p),
       },
     });
-    const cpu = process.cpuUsage(cpu0);
-    const cpuMs = (cpu.user + cpu.system) / 1000;
+    const cpuMs = cpuElapsedMs(cpu0);
     expectWithinProviderBudget(cpuMs);
     expect(model.mode).toBe("affected");
     expect(model.forceFull).toBeNull();

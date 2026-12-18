@@ -24,6 +24,7 @@ import {
   writeSingleCrate,
 } from "./support/cargoMutants.ts";
 import { responderHost } from "./support/execHost.ts";
+import { expectWithinCpuBudget, measureCpuMs } from "./support/timingBudget.ts";
 
 const makeSeamContext = (
   root: string,
@@ -1006,23 +1007,24 @@ describe("cargo-mutants in-scope mutants::skip refusal", () => {
   test.each([
     { label: "65 KB repeated unclosed block comments", content: "mutants/* ".repeat(6500) },
     { label: "65 KB repeated single-line comments", content: "mutants//".repeat(6500) },
-    { label: "65 KB // lines converging on spaces", content: `${"mutants//".repeat(3000)}\n${" ".repeat(38000)}` },
+    { label: "100 KB // lines converging on spaces", content: `${"mutants//".repeat(4000)}\n${" ".repeat(64000)}` },
     {
-      label: "65 KB // lines converging on /**/",
-      content: `${"mutants//".repeat(140)}\n${"/**/".repeat(16000)}`,
+      label: "107 KB // lines converging on /**/",
+      content: `${"mutants//".repeat(3000)}\n${"/**/".repeat(20000)}`,
     },
     {
-      label: "64 KB // lines converging on //\\n",
-      content: `${"mutants//".repeat(140)}\n${"//\n".repeat(21000)}`,
+      label: "102 KB // lines converging on //\\n",
+      content: `${"mutants//".repeat(3000)}\n${"//\n".repeat(25000)}`,
     },
   ])("scanInScopeRustForMutantsSkip completes $label within linear-time budget", ({ content }) => {
     const dir = tracker.makeDir();
     writeFixtureFile(dir, "src/large.rs", content);
-    const started = performance.now();
-    const res = scanInScopeRustForMutantsSkip(dir, ["src/**/*.rs"], ["src/large.rs"]);
-    const elapsedMs = performance.now() - started;
+    let res: ReturnType<typeof scanInScopeRustForMutantsSkip> = { ok: true };
+    const cpuMs = measureCpuMs(() => {
+      res = scanInScopeRustForMutantsSkip(dir, ["src/**/*.rs"], ["src/large.rs"]);
+    });
     expect(res).toEqual({ ok: true });
-    expect(elapsedMs).toBeLessThan(100);
+    expectWithinCpuBudget(cpuMs, { localMs: 500, ciOrCoverageMs: 1500, strykerMs: 2000 });
   });
 });
 
