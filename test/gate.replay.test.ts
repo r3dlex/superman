@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { SupermanConfig } from "../src/config.ts";
 import type { ExecHost } from "../src/exec.ts";
 import {
@@ -18,6 +18,7 @@ import { git, initRepo } from "./support/git.ts";
 
 const directories: string[] = [];
 afterEach(() => {
+  vi.useRealTimers();
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
@@ -3616,4 +3617,284 @@ test("real Vitest 5.0.5 E2E behavior replay validates JSON report, completion re
     ),
   );
   expect(receipt.verdict).toBe("pass");
+});
+
+function emptyOrTextStream(text: string): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (text) controller.enqueue(new TextEncoder().encode(text));
+      controller.close();
+    },
+  });
+}
+
+function spawnControlledChild(
+  resolved: Reply,
+  completeAfterMs: number | undefined,
+  onKillReady: (kill: (signal: string) => void) => void,
+) {
+  let finish!: (res: { code: number; signal: string | null }) => void;
+  const status = new Promise<{ code: number; signal: string | null }>((resolveStatus) => {
+    finish = resolveStatus;
+  });
+  const timer =
+    completeAfterMs !== undefined
+      ? setTimeout(() => finish({ code: resolved.status ?? 0, signal: null }), completeAfterMs)
+      : undefined;
+  const kill = (signal: string) => {
+    if (timer !== undefined) clearTimeout(timer);
+    finish({ code: 0, signal });
+  };
+  onKillReady(kill);
+  return {
+    pid: 1,
+    stdout: emptyOrTextStream(resolved.stdout ?? ""),
+    stderr: emptyOrTextStream(resolved.stderr ?? ""),
+    status,
+    kill,
+  };
+}
+
+type ControlledTimerOptions = {
+  onMatch: (call: Call) => boolean;
+  completeAfterMs?: number;
+  reply?: Reply | ((call: Call) => Reply);
+};
+
+function controlledTimerHost(options: ControlledTimerOptions): {
+  host: ExecHost;
+  spawned: Promise<Call>;
+  forceKill: (signal: string) => void;
+} {
+  const { host: baseHost } = responderHost([
+    [(c) => c.program === "git" && c.args.includes("rev-list"), { stdout: `${"1".repeat(40)}\n` }],
+    ...gitSnapshotRows(),
+  ]);
+  let resolveSpawned!: (call: Call) => void;
+  const spawned = new Promise<Call>((resolveCall) => {
+    resolveSpawned = resolveCall;
+  });
+  let activeKill: ((signal: string) => void) | undefined;
+  const host: ExecHost = {
+    cwd: baseHost.cwd,
+    kill() {},
+    Command: class {
+      private readonly call: Call;
+      constructor(
+        private readonly program: string,
+        private readonly commandOptions: { args: string[]; cwd?: string; env?: Record<string, string> },
+      ) {
+        this.call = { program, args: commandOptions.args, cwd: commandOptions.cwd, env: commandOptions.env };
+      }
+      spawn() {
+        if (!options.onMatch(this.call)) {
+          return new baseHost.Command(this.program, {
+            ...this.commandOptions,
+            stdin: "null",
+            stdout: "piped",
+            stderr: "piped",
+            detached: false,
+          }).spawn();
+        }
+        const resolved =
+          typeof options.reply === "function" ? options.reply(this.call) : (options.reply ?? { status: 0 });
+        resolveSpawned(this.call);
+        return spawnControlledChild(resolved, options.completeAfterMs, (kill) => {
+          activeKill = kill;
+        });
+      }
+    } as unknown as ExecHost["Command"],
+  };
+  return {
+    host,
+    spawned,
+    forceKill(signal: string) {
+      activeKill?.(signal);
+    },
+  };
+}
+
+function assertReplayRunnerEnvParity(env: Record<string, string> | undefined): void {
+  expect(env?.ARCHGATE_TELEMETRY).toBe("0");
+  expect(env?.PNPM_CONFIG_IGNORE_PNPMFILE).toBe("true");
+  expect(env?.PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN).toBe("false");
+  expect(env?.PNPM_CONFIG_IGNORE_SCRIPTS).toBe("true");
+  expect(env?.PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS).toBe("false");
+}
+
+test("runRefactorReplay default timeout allows full-suite runs completing at 95_000 ms", async () => {
+  vi.useFakeTimers();
+  const oid = "1".repeat(40);
+  const controlled = controlledTimerHost({
+    onMatch: (call) => call.program === "pnpm" && call.args.includes("vitest"),
+    completeAfterMs: 95_000,
+    reply: { status: 0 },
+  });
+  let settled = false;
+  const resultPromise = runRefactorReplay({
+    cwd: "/repo",
+    baseSha: BASE,
+    candidateSha: oid,
+    config: makeConfig(),
+    host: controlled.host,
+  }).then((result) => {
+    settled = true;
+    return result;
+  });
+  try {
+    await controlled.spawned;
+    await vi.advanceTimersByTimeAsync(95_000);
+    expect(settled).toBe(true);
+    const result = await resultPromise;
+    expect(result.ok, result.reason).toBe(true);
+    expect(result.refactorReplay).toEqual({
+      baseSha: BASE,
+      candidateSha: oid,
+      commits: [{ sha: oid, status: "pass" }],
+    });
+  } finally {
+    if (!settled) {
+      controlled.forceKill("SIGKILL");
+      await resultPromise;
+    }
+    vi.useRealTimers();
+  }
+});
+
+test("runRefactorReplay default timeout bounds hung full-suite runs at 600_000 ms", async () => {
+  vi.useFakeTimers();
+  const oid = "1".repeat(40);
+  const controlled = controlledTimerHost({
+    onMatch: (call) => call.program === "pnpm" && call.args.includes("vitest"),
+  });
+  let settled = false;
+  const resultPromise = runRefactorReplay({
+    cwd: "/repo",
+    baseSha: BASE,
+    candidateSha: oid,
+    config: makeConfig(),
+    host: controlled.host,
+  }).then((result) => {
+    settled = true;
+    return result;
+  });
+  try {
+    await controlled.spawned;
+    await vi.advanceTimersByTimeAsync(599_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toBe(true);
+    const result = await resultPromise;
+    expect(result.ok).toBe(false);
+    expect(result.reason).toContain("ETIMEDOUT");
+  } finally {
+    if (!settled) {
+      controlled.forceKill("SIGKILL");
+      await resultPromise;
+    }
+    vi.useRealTimers();
+  }
+});
+
+test("runBehaviorReplay preserves the 90_000 ms default timeout", async () => {
+  vi.useFakeTimers();
+  const testFile = "test/a.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
+  const controlled = controlledTimerHost({
+    onMatch: (call) => call.program === "pnpm" && call.args.includes("vitest"),
+  });
+  let settled = false;
+  const resultPromise = runBehaviorReplay({
+    cwd: "/repo",
+    baseSha: BASE,
+    candidateSha: CANDIDATE,
+    config: makeConfig(),
+    changedFiles: [testFile],
+    baseTree: new Map(),
+    candidateTree: new Map([[testFile, regular]]),
+    host: controlled.host,
+  }).then((result) => {
+    settled = true;
+    return result;
+  });
+  try {
+    await controlled.spawned;
+    await vi.advanceTimersByTimeAsync(89_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toBe(true);
+    const result = await resultPromise;
+    expect(result.ok).toBe(false);
+    expect(result.reason).toContain("ETIMEDOUT");
+  } finally {
+    if (!settled) {
+      controlled.forceKill("SIGKILL");
+      await resultPromise;
+    }
+    vi.useRealTimers();
+  }
+});
+
+test("runRefactorReplay runnerEnv enforces ARCHGATE_TELEMETRY=0 and PNPM_CONFIG_IGNORE_PNPMFILE=true", async () => {
+  const oid = "1".repeat(40);
+  const { host, calls } = responderHost([
+    [(call) => call.program === "git" && call.args.includes("rev-list"), { stdout: `${oid}\n` }],
+    ...gitSnapshotRows(),
+    [(call) => call.program === "pnpm" && call.args.includes("vitest"), { status: 0 }],
+  ]);
+  const result = await runRefactorReplay({
+    cwd: "/repo",
+    baseSha: BASE,
+    candidateSha: oid,
+    config: makeConfig(),
+    host,
+    env: { PATH: "/usr/bin", ARCHGATE_TELEMETRY: "1", PNPM_CONFIG_IGNORE_PNPMFILE: "false" },
+  });
+  expect(result.ok, result.reason).toBe(true);
+  const vitestCall = calls.find((call) => call.program === "pnpm" && call.args.includes("vitest"));
+  assertReplayRunnerEnvParity(vitestCall?.env);
+});
+
+test("runBehaviorReplay runnerEnv enforces ARCHGATE_TELEMETRY=0 and PNPM_CONFIG_IGNORE_PNPMFILE=true", async () => {
+  const testFile = "test/a.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
+  const { host, calls } = responderHost([
+    ...gitSnapshotRows(),
+    [
+      (call) => call.program === "pnpm" && call.args.includes("vitest"),
+      (call) => {
+        const isBase = call.cwd?.endsWith("/base");
+        return writeVitestReports(call, [
+          {
+            file: testFile,
+            status: isBase ? "failed" : "passed",
+            assertions: [
+              {
+                ancestorTitles: [],
+                title: "env",
+                fullName: "env",
+                status: isBase ? "failed" : "passed",
+                failureMessages: isBase ? ["AssertionError: base"] : [],
+              },
+            ],
+          },
+        ]);
+      },
+    ],
+  ]);
+  const result = await runBehaviorReplay({
+    cwd: "/repo",
+    baseSha: BASE,
+    candidateSha: CANDIDATE,
+    config: makeConfig(),
+    changedFiles: [testFile],
+    baseTree: new Map(),
+    candidateTree: new Map([[testFile, regular]]),
+    host,
+    env: { PATH: "/usr/bin", ARCHGATE_TELEMETRY: "1", PNPM_CONFIG_IGNORE_PNPMFILE: "false" },
+  });
+  expect(result.ok, result.reason).toBe(true);
+  const vitestCalls = calls.filter((call) => call.program === "pnpm" && call.args.includes("vitest"));
+  expect(vitestCalls).toHaveLength(2);
+  for (const call of vitestCalls) assertReplayRunnerEnvParity(call.env);
 });
