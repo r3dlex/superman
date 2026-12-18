@@ -878,6 +878,11 @@ function checkOriginalsRestored(snapshotDir: string, originals: Map<string, stri
 
 const STRYKER_TAIL_MAX_LINES = 10;
 const STRYKER_TAIL_MAX_CHARS = 1000;
+const STRYKER_TAIL_STDOUT_RESERVE_LINES = 6;
+const STRYKER_TAIL_STDOUT_RESERVE_CHARS = 600;
+const STRYKER_DRY_RUN_REASON_MAX_LINES = 4;
+const STRYKER_REASON_MAX_CHARS = 400;
+const STRYKER_DRY_RUN_ERROR_MARKER = "ERROR DryRunExecutor";
 const STRYKER_TAIL_SCAN_CHARS = 65_536;
 const ESC = String.fromCharCode(27);
 const BEL = String.fromCharCode(7);
@@ -890,20 +895,57 @@ const CONTROL_CHAR_RE = new RegExp(
   "gu",
 );
 
-function sanitizeStrykerTail(stdout: string, stderr: string): string {
-  const raw = `${stdout.slice(-STRYKER_TAIL_SCAN_CHARS)}\n${stderr.slice(-STRYKER_TAIL_SCAN_CHARS)}`;
-  const capped = raw
+function sanitizeTailLines(raw: string): string[] {
+  const windowed = capTailChars(raw, STRYKER_TAIL_SCAN_CHARS);
+  return windowed
     .replace(ANSI_TERMINAL_ESCAPE_RE, "")
     .replace(CONTROL_CHAR_RE, "")
     .replaceAll("\r", "\n")
     .split("\n")
     .map((entry) => entry.trim())
-    .filter(Boolean)
-    .slice(-STRYKER_TAIL_MAX_LINES)
-    .join("\n")
-    .slice(-STRYKER_TAIL_MAX_CHARS);
+    .filter(Boolean);
+}
+
+function capTailChars(text: string, maxChars: number): string {
+  const capped = text.slice(-maxChars);
   const first = capped.charCodeAt(0);
   return first >= 0xdc00 && first <= 0xdfff ? capped.slice(1) : capped;
+}
+
+function capHeadChars(text: string, maxChars: number): string {
+  const capped = text.slice(0, maxChars);
+  const last = capped.charCodeAt(capped.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? capped.slice(0, -1) : capped;
+}
+
+function selectStdoutLines(lines: readonly string[], dryRunIdx: number, maxLines: number): readonly string[] {
+  return dryRunIdx >= 0 ? lines.slice(dryRunIdx, dryRunIdx + maxLines) : lines.slice(-maxLines);
+}
+
+function sanitizeStrykerTail(outLines: readonly string[], errLines: readonly string[], dryRunIdx: number): string {
+  const hasDryRun = dryRunIdx >= 0;
+  const capOut = (text: string, maxChars: number): string =>
+    hasDryRun ? capHeadChars(text, maxChars) : capTailChars(text, maxChars);
+  if (errLines.length === 0) {
+    return capOut(selectStdoutLines(outLines, dryRunIdx, STRYKER_TAIL_MAX_LINES).join("\n"), STRYKER_TAIL_MAX_CHARS);
+  }
+  if (outLines.length === 0) {
+    return capTailChars(errLines.slice(-STRYKER_TAIL_MAX_LINES).join("\n"), STRYKER_TAIL_MAX_CHARS);
+  }
+  const availableOut = hasDryRun ? outLines.length - dryRunIdx : outLines.length;
+  const errMaxLines = Math.max(
+    STRYKER_TAIL_MAX_LINES - availableOut,
+    STRYKER_TAIL_MAX_LINES - STRYKER_TAIL_STDOUT_RESERVE_LINES,
+  );
+  const errKept = errLines.slice(-errMaxLines);
+  const outKept = selectStdoutLines(outLines, dryRunIdx, STRYKER_TAIL_MAX_LINES - errKept.length);
+  const outRaw = outKept.join("\n");
+  const errRaw = errKept.join("\n");
+  const joinBudget = STRYKER_TAIL_MAX_CHARS - 1;
+  const errMaxChars = Math.max(joinBudget - outRaw.length, joinBudget - STRYKER_TAIL_STDOUT_RESERVE_CHARS);
+  const errPart = capTailChars(errRaw, errMaxChars);
+  const outPart = capOut(outRaw, joinBudget - errPart.length);
+  return `${outPart}\n${errPart}`;
 }
 
 function buildStrykerFailureResult(
@@ -911,13 +953,25 @@ function buildStrykerFailureResult(
   label: "run" | "dry run",
   run: StrykerRunOutput,
 ): ReceiptResultInput {
-  const msg = run.error?.message ?? (run.stderr.trim() || `exit ${String(run.status)}`);
-  const tail = sanitizeStrykerTail(run.stdout, run.stderr);
+  const outLines = sanitizeTailLines(run.stdout);
+  const errLines = sanitizeTailLines(run.stderr);
+  const dryRunIdx = outLines.findLastIndex((entry) => entry.includes(STRYKER_DRY_RUN_ERROR_MARKER));
+  const dryRunSummary =
+    dryRunIdx >= 0
+      ? capHeadChars(
+          outLines.slice(dryRunIdx, dryRunIdx + STRYKER_DRY_RUN_REASON_MAX_LINES).join(" | "),
+          STRYKER_REASON_MAX_CHARS,
+        )
+      : "";
+  const errHeadline = capHeadChars(errLines[0] ?? "", STRYKER_REASON_MAX_CHARS);
+  const msg = run.error?.message ?? (errHeadline || `exit ${String(run.status)}`);
+  const detail = dryRunSummary ? `${msg}; ${dryRunSummary}` : msg;
+  const tail = sanitizeStrykerTail(outLines, errLines, dryRunIdx);
   return {
     gate: "G6",
     status: "fail",
     kind: "failed-command",
-    reason: `G6: Stryker ${label} failed: ${msg}`,
+    reason: `G6: Stryker ${label} failed: ${detail}`,
     toolVersion: ctx.tools.stryker,
     ...(tail ? { evidence: { strykerTail: tail } } : {}),
   };

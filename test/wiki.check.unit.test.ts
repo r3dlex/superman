@@ -236,17 +236,18 @@ function runCheck(state: FakeRepoState, overrides: Partial<WikiStageOptions> = {
   ) as SupermanConfig;
   config.forge.baseBranch = "main";
   const host = buildFakeHost(state);
+  const { env, ...rest } = overrides;
   return evaluateWikiCheck({
-    root: overrides.root ?? "/nonexistent-fake-root",
+    root: rest.root ?? "/nonexistent-fake-root",
     config,
     stage: "wiki-check",
     staged: false,
     full: false,
     baseRef: BASE_SHA,
     host,
-    env: {},
     now: () => FIXED_NOW,
-    ...overrides,
+    ...rest,
+    env: env ?? {},
   });
 }
 
@@ -1387,7 +1388,7 @@ describe("wiki check closure reasons, fallbacks, warnings, and PR identity", () 
           "wiki/consumer.md",
         ],
       },
-      { claimedPr: 42, now: undefined, env: undefined, testedMergeSha: MERGE_SHA },
+      { claimedPr: 42, now: undefined, testedMergeSha: MERGE_SHA },
     );
     expect(res.code, res.stderr).toBe(0);
     expect(res.stdout).toContain("wiki check: ok (affected,");
@@ -1911,5 +1912,41 @@ describe("wiki check closure reasons, fallbacks, warnings, and PR identity", () 
     const res = await runCheck({ branch: "main", baseFiles: base, headFiles: head }, { full: true });
     expect(res.code, res.stderr).toBe(0);
     expect(res.wiki.failures).toEqual([]);
+  });
+
+  test("isolates runCheck from ambient CI and git branch env vars", async () => {
+    const keys = ["HEAD_REF", "GITHUB_HEAD_REF", "BASE_REF", "BASE_SHA", "HEAD_SHA"] as const;
+    const saved = new Map<string, string | undefined>(keys.map((key) => [key, process.env[key]]));
+    process.env.HEAD_REF = "spec/ambient-leak";
+    process.env.GITHUB_HEAD_REF = "spec/ambient-gh";
+    process.env.BASE_REF = "ambient-base";
+    process.env.BASE_SHA = "0".repeat(40);
+    process.env.HEAD_SHA = "f".repeat(40);
+    try {
+      const base = baseKnowledgeFiles();
+      const head = { ...base };
+      head["wiki/log.md"] = {
+        content:
+          "# Log\n\n## 2026-12-16\n\n- PR #42: ambient env isolated\n\n## 2026-12-15\n\n- PR #10: initial pages\n",
+      };
+      const defaultRes = await runCheck(
+        { branch: "ticket/archive-ok", prNumber: 42, baseFiles: base, headFiles: head },
+        { claimedPr: 42 },
+      );
+      expect(defaultRes.code, defaultRes.stderr).toBe(0);
+      expect(defaultRes.branch).toBe("ticket/archive-ok");
+
+      const undefEnvRes = await runCheck(
+        { branch: "ticket/archive-ok", prNumber: 42, baseFiles: base, headFiles: head },
+        { claimedPr: 42, env: undefined },
+      );
+      expect(undefEnvRes.code, undefEnvRes.stderr).toBe(0);
+      expect(undefEnvRes.branch).toBe("ticket/archive-ok");
+    } finally {
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 });
