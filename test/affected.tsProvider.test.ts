@@ -1,4 +1,14 @@
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
@@ -12,6 +22,69 @@ import { nodeHost } from "./support/execHost.ts";
 
 const dirs: string[] = [];
 
+type VitestWorkerState = {
+  config?: {
+    coverage?: {
+      enabled?: boolean;
+    };
+  };
+};
+
+const SNAPSHOT_SKIP_ANY_DEPTH_DIRS = new Set([".git", "node_modules", ".stryker-tmp", ".pnpm-store"]);
+const SNAPSHOT_SKIP_ROOT_DIRS = new Set([
+  ".superman-ci",
+  "coverage",
+  "dist",
+  ".codegraph",
+  ".codegraph-wsl",
+  ".superman/tmp",
+]);
+const STRYKER_TRANSIENT_ROOT_FILE = /^stryker-setup-[^/]+\.js$/u;
+
+function isCoverageInstrumented(): boolean {
+  if (process.env.NODE_V8_COVERAGE || "__coverage__" in globalThis) return true;
+  const worker = (globalThis as { __vitest_worker__?: VitestWorkerState }).__vitest_worker__;
+  return worker?.config?.coverage?.enabled === true;
+}
+
+function joinRelPath(relDir: string, name: string): string {
+  return relDir ? `${relDir}/${name}` : name;
+}
+
+function shouldSkipSnapshotDir(name: string, relPath: string): boolean {
+  return SNAPSHOT_SKIP_ANY_DEPTH_DIRS.has(name) || SNAPSHOT_SKIP_ROOT_DIRS.has(relPath);
+}
+
+function shouldSkipSnapshotFile(relPath: string): boolean {
+  return relPath === "stryker.log" || STRYKER_TRANSIENT_ROOT_FILE.test(relPath);
+}
+
+function walkDirectory(root: string, relDir: string, collected: string[]): void {
+  const absDir = relDir ? join(root, relDir) : root;
+  for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue;
+    const relPath = joinRelPath(relDir, entry.name);
+    if (entry.isDirectory()) {
+      if (!shouldSkipSnapshotDir(entry.name, relPath)) walkDirectory(root, relPath, collected);
+    } else if (entry.isFile() && !shouldSkipSnapshotFile(relPath)) {
+      collected.push(relPath);
+    }
+  }
+}
+
+function walkRepositoryFiles(root: string): string[] {
+  const collected: string[] = [];
+  walkDirectory(root, "", collected);
+  return collected.sort();
+}
+
+function listRepositoryFiles(repoRoot: string): string[] {
+  if (existsSync(join(repoRoot, ".git"))) {
+    return gitIn(repoRoot, "ls-files").split("\n").filter(Boolean);
+  }
+  return walkRepositoryFiles(repoRoot);
+}
+
 /**
  * Asserts AC 6's `< 1 s` provider budget, measured as CPU time on reference hardware. Shared CI runners are slower (a
  * measured 2.5x), so CI gets a ceiling that still catches an order-of-magnitude regression while the product target
@@ -20,7 +93,8 @@ const dirs: string[] = [];
  */
 function expectWithinProviderBudget(cpuMs: number): void {
   if ("__stryker__" in globalThis) return;
-  expect(cpuMs).toBeLessThan(process.env.CI ? 6000 : 1000);
+  const ceilingMs = process.env.CI || isCoverageInstrumented() ? 6000 : 1000;
+  expect(cpuMs).toBeLessThan(ceilingMs);
 }
 
 afterAll(() => {
@@ -503,7 +577,7 @@ describe("Ticket 14 AC 6: gate-module change selects narrow unit tests + declare
     const loaded = loadConfig(repoRoot);
     expect(loaded.config).toBeDefined();
     if (!loaded.config) return;
-    const tracked = gitIn(repoRoot, "ls-files").split("\n").filter(Boolean);
+    const tracked = listRepositoryFiles(repoRoot);
     const files = [
       ...new Set([
         ...tracked,

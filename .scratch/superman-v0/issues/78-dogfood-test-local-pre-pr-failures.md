@@ -13,7 +13,7 @@ Make the dogfood test succeed reliably both inside `.git`-less `pre-pr` snapshot
 
 **Blocked by:** None
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Kind:** refactor
 
