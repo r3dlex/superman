@@ -100,13 +100,17 @@ const recorded = join(output, "recorded.jsonl");
 const recordedB = join(output, "recorded-b.jsonl");
 const a = fixture(record(recorded));
 const b = fixture(record(recordedB));
-const normal = await preCommit(a, { timeoutMs: 5000 });
-const overflowResult = await preCommit(fixture(overflow), { maxBytes: 1024, timeoutMs: 5000 });
+const cleanEnv = { ...process.env, ARCHGATE_BIN: undefined };
+const normal = await preCommit(a, { timeoutMs: 5000, env: cleanEnv });
+const overflowResult = await preCommit(fixture(overflow), { maxBytes: 1024, timeoutMs: 5000, env: cleanEnv });
 const marker = join(output, "marker");
-process.env.MARKER = marker;
-const slowResult = await preCommit(fixture(slow), { timeoutMs: 200 });
+const slowEnv = { ...cleanEnv, MARKER: marker };
+const slowResult = await preCommit(fixture(slow), { timeoutMs: 200, env: slowEnv });
 await new Promise((resolve) => setTimeout(resolve, 900));
-const concurrent = await Promise.all([preCommit(a, { timeoutMs: 5000 }), preCommit(b, { timeoutMs: 5000 })]);
+const concurrent = await Promise.all([
+  preCommit(a, { timeoutMs: 5000, env: cleanEnv }),
+  preCommit(b, { timeoutMs: 5000, env: cleanEnv }),
+]);
 const readCalls = (path) => existsSync(path) ? readFileSync(path, "utf8").split("\\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
 console.log(JSON.stringify({
   normal: { code: normal.code, stderr: normal.stderr },

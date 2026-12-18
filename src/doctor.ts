@@ -8,7 +8,7 @@ import { parseElixirVersion, supportsXrefJson } from "./affected/elixir.ts";
 import { inspectRemoteCacheDoctor } from "./cache/remoteDoctor.ts";
 import { inspectCodegraphDoctor } from "./codegraphProbe.ts";
 import { loadConfigOrFail } from "./config.ts";
-import { type ExecHost, exec } from "./exec.ts";
+import { type ExecHost, type ExecResult, exec } from "./exec.ts";
 import { CARGO_MUTANTS_ENGINE_NAME, readCargoMutantsInstalledVersion } from "./gates/cargoMutantsEngine.ts";
 import { MUEX_ENGINE_NAME, readMuexInstalledVersion } from "./gates/muexEngine.ts";
 import {
@@ -28,6 +28,7 @@ import { formatLockError, type Lock, loadLock } from "./lock.ts";
 import { type ReceiptInput, receiptDirectory, writeReceipt } from "./receipt.ts";
 import { escapeRegex, normalizeRemote, parseHttpsRemoteUrl } from "./remote.ts";
 import { probeRuntime, RuntimeProbeError } from "./runtime.ts";
+import { archgateNpmShimMessage, findArchgateNpmShim, resolveCommandPath } from "./toolEnv.ts";
 
 export type DoctorOptions = {
   cwd: string;
@@ -189,6 +190,92 @@ async function checkPushCredential(options: {
 
 type PinFailure = { line: string; tool: boolean };
 
+function spawnErrorDetail(error: unknown): string {
+  if (error instanceof Error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code || error.message;
+  }
+  return String(error);
+}
+
+function formatPinVersionFailure(params: {
+  toolName: string;
+  program: string;
+  pathValue: string | undefined;
+  cwd: string;
+  detail: string;
+}): string {
+  const resolved = resolveCommandPath(params.program, params.pathValue, params.cwd) ?? params.program;
+  return `${params.toolName} --version failed (${resolved}: ${params.detail})`;
+}
+
+function formatExecFailureDetail(result: ExecResult): string {
+  if (result.error) return result.error.code;
+  if (result.signal) return `signal ${result.signal}`;
+  return `exit ${String(result.status)}`;
+}
+
+type PinCheckOutcome = { ok: true; version: string } | { ok: false; failure: PinFailure };
+type PinCheckContext = { cwd: string; env: Record<string, string | undefined>; host: ExecHost };
+
+async function checkSinglePin(
+  tool: (typeof PINNED_TOOLS)[number],
+  expected: string,
+  ctx: PinCheckContext,
+): Promise<PinCheckOutcome> {
+  const { cwd, env, host } = ctx;
+  const program = (tool.envVar && env[tool.envVar]?.trim()) || tool.bin;
+  if (tool.name === "archgate") {
+    const shimPath = findArchgateNpmShim(program, env.PATH, cwd);
+    if (shimPath) return { ok: false, failure: { line: archgateNpmShimMessage(shimPath), tool: true } };
+  }
+  let result: ExecResult;
+  try {
+    result = await exec([program, "--version"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
+  } catch (error) {
+    return {
+      ok: false,
+      failure: {
+        line: formatPinVersionFailure({
+          toolName: tool.name,
+          program,
+          pathValue: env.PATH,
+          cwd,
+          detail: spawnErrorDetail(error),
+        }),
+        tool: true,
+      },
+    };
+  }
+  if (result.error?.code === "ENOENT") {
+    return { ok: false, failure: { line: `${tool.name} is not installed`, tool: true } };
+  }
+  if (result.error || result.status !== 0) {
+    return {
+      ok: false,
+      failure: {
+        line: formatPinVersionFailure({
+          toolName: tool.name,
+          program,
+          pathValue: env.PATH,
+          cwd,
+          detail: formatExecFailureDetail(result),
+        }),
+        tool: true,
+      },
+    };
+  }
+  const actual = tool.parse(result.stdout);
+  if (!actual) return { ok: false, failure: { line: `${tool.name} version is missing`, tool: false } };
+  if (actual !== expected) {
+    return {
+      ok: false,
+      failure: { line: `${tool.name} ${actual} does not match the lock pin ${expected}`, tool: false },
+    };
+  }
+  return { ok: true, version: actual };
+}
+
 async function checkPins(
   lock: Lock | undefined,
   cwd: string,
@@ -198,29 +285,13 @@ async function checkPins(
   const failures: PinFailure[] = [];
   const versions: Record<string, string> = {};
   if (!lock) return { failures, versions };
+  const ctx: PinCheckContext = { cwd, env, host };
   for (const tool of PINNED_TOOLS) {
     const expected = lock.tools[tool.name];
     if (!expected) continue;
-    const program = (tool.envVar && env[tool.envVar]) || tool.bin;
-    const result = await exec([program, "--version"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
-    if (result.error?.code === "ENOENT") {
-      failures.push({ line: `${tool.name} is not installed`, tool: true });
-      continue;
-    }
-    if (result.error || result.status !== 0) {
-      failures.push({ line: `${tool.name} --version failed`, tool: true });
-      continue;
-    }
-    const actual = tool.parse(result.stdout);
-    if (!actual) {
-      failures.push({ line: `${tool.name} version is missing`, tool: false });
-      continue;
-    }
-    if (actual !== expected) {
-      failures.push({ line: `${tool.name} ${actual} does not match the lock pin ${expected}`, tool: false });
-      continue;
-    }
-    versions[tool.name] = actual;
+    const outcome = await checkSinglePin(tool, expected, ctx);
+    if (outcome.ok) versions[tool.name] = outcome.version;
+    else failures.push(outcome.failure);
   }
   return { failures, versions };
 }

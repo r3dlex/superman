@@ -36,6 +36,7 @@ import {
 } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { failureReason, failureReport, listOutcome, runInTurn, runTool } from "../runTool.ts";
+import { archgateNpmShimMessage, findArchgateNpmShim, toolEnvironment } from "../toolEnv.ts";
 import {
   foldedGovernedIdentity,
   GOVERNED_FILE_MODE,
@@ -123,6 +124,36 @@ const GIT_HOOK_REPO_ENV = [
   "GIT_ALTERNATE_OBJECT_DIRECTORIES",
   "GIT_PREFIX",
 ] as const;
+
+async function runPreCommitArchgate(params: {
+  root: string;
+  strict: boolean;
+  options: PreCommitOptions;
+  started: number;
+  now: () => Date;
+}): Promise<Check> {
+  const { root, strict, options, started, now } = params;
+  const sourceEnv = options.env ?? process.env;
+  const explicit = sourceEnv.ARCHGATE_BIN?.trim();
+  const bin = explicit || "archgate";
+  const argv = strict ? [bin, "check", "--staged", "--strict"] : [bin, "check", "--staged"];
+  if (explicit) {
+    const shimPath = findArchgateNpmShim(explicit, toolEnvironment(root, sourceEnv).PATH, root);
+    if (shimPath) {
+      return {
+        gate: "G1",
+        status: "fail",
+        kind: "failed-command",
+        reason: archgateNpmShimMessage(shimPath),
+        durationMs: Math.max(0, Math.round(now().getTime() - started)),
+        argv,
+        toolError: true,
+      };
+    }
+  }
+  const archgateOptions: PreCommitOptions = { ...options, env: { ...sourceEnv, ARCHGATE_TELEMETRY: "0" } };
+  return fromTool("G1", await tool(root, argv, archgateOptions, started, now));
+}
 
 function testToolOptions(options: PreCommitOptions): PreCommitOptions {
   const env: Record<string, string | undefined> = { ...(options.env ?? process.env) };
@@ -585,11 +616,6 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
     identity.affected = affectedRes.model;
   }
 
-  const archgate = [
-    ...(config.gates.archgate?.strict
-      ? ["archgate", "check", "--staged", "--strict"]
-      : ["archgate", "check", "--staged"]),
-  ];
   const lintArgv = config.gates.lintStaged ?? config.gates.lint;
   const tests = testCommands(scope, config);
   const lint = [...lintArgv, ...(scope.changed.length ? ["--", ...lintPaths(scope)] : [])];
@@ -609,9 +635,15 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
       : undefined;
   const knip = config.gates.knip?.enabled ? ["knip"] : undefined;
 
-  const [archgateRun, typecheckRuns, lintRun, testsRun, knipRun, duplicationRun, wikiRun, commentsRun] =
+  const [archgateCheck, typecheckRuns, lintRun, testsRun, knipRun, duplicationRun, wikiRun, commentsRun] =
     await Promise.all([
-      tool(root, archgate, options, started, now),
+      runPreCommitArchgate({
+        root,
+        strict: Boolean(config.gates.archgate?.strict),
+        options,
+        started,
+        now,
+      }),
       runInTurn(typecheckArgvs(config.gates.typecheck), (argv) => tool(root, argv, options, started, now)),
       scope.changed.length ? tool(root, lint, options, started, now) : Promise.resolve(undefined),
       testRun(root, tests, options, started, now),
@@ -656,7 +688,7 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
     ]);
 
   const checks: Check[] = [
-    fromTool("G1", archgateRun),
+    archgateCheck,
     typecheckCheck(typecheckRuns),
     testsRun ? fromTool("G2 tests", testsRun) : skipped("G2 tests", "no staged test targets"),
     knipRun ? fromTool("G3", knipRun) : skipped("G3", "disabled in config"),

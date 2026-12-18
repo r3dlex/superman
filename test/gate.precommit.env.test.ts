@@ -86,7 +86,7 @@ test("preCommit strips Git hook repo-override env vars when running test command
   const explicit = preCommitHost(cwd, "M\0src/a.ts\0A\0test/a.test.ts\0");
   const result = await preCommit(cwd, {
     host: explicit.host,
-    env: { ...process.env, ...HOOK_GIT_ENV, CUSTOM_TEST_KEEP: "yes" },
+    env: { ...process.env, ARCHGATE_BIN: undefined, ...HOOK_GIT_ENV, CUSTOM_TEST_KEEP: "yes" },
   });
   expect(result.code, result.stderr).toBe(0);
 
@@ -110,8 +110,10 @@ test("preCommit strips inherited process.env GIT_* overrides when options.env is
   const cwd = fastPreCommitFixture();
   const previousGitDir = process.env.GIT_DIR;
   const previousKeep = process.env.CUSTOM_INHERITED_KEEP;
+  const previousArchgateBin = process.env.ARCHGATE_BIN;
   process.env.GIT_DIR = HOOK_GIT_ENV.GIT_DIR;
   process.env.CUSTOM_INHERITED_KEEP = "yes";
+  delete process.env.ARCHGATE_BIN;
   try {
     const inherited = preCommitHost(cwd, "M\0src/a.ts\0");
     const inheritedResult = await preCommit(cwd, { host: inherited.host });
@@ -126,5 +128,7 @@ test("preCommit strips inherited process.env GIT_* overrides when options.env is
     else process.env.GIT_DIR = previousGitDir;
     if (previousKeep === undefined) delete process.env.CUSTOM_INHERITED_KEEP;
     else process.env.CUSTOM_INHERITED_KEEP = previousKeep;
+    if (previousArchgateBin === undefined) delete process.env.ARCHGATE_BIN;
+    else process.env.ARCHGATE_BIN = previousArchgateBin;
   }
 });

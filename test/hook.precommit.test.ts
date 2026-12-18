@@ -630,7 +630,7 @@ test("direct and hook runs see the same partial/hostile staged scope", async () 
   writeFileSync(join(cwd, "src", "line\nbreak.ts"), "export const n = 1;\n");
   git(cwd, "add", "--", "src/with space.ts", "src/line\nbreak.ts");
 
-  const direct = await preCommit(cwd, { host: nodeHost(), env: { ...process.env } });
+  const direct = await preCommit(cwd, { host: nodeHost(), env: { ...process.env, ARCHGATE_BIN: undefined } });
   expect(direct.code, direct.stderr).toBe(0);
   const directCalls = readFileSync(join(cwd, "tools-calls.jsonl"), "utf8")
     .split("\n")

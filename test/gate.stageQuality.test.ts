@@ -2,10 +2,12 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -4391,5 +4393,136 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     } finally {
       rmSync(isolatedTmp, { recursive: true, force: true });
     }
+  });
+
+  test("pre-pr materializeSnapshot isolates snapshot node_modules per entry so cache writes stay out of repo node_modules", async () => {
+    const externalStore = mkdtempSync(join(tmpdir(), "superman-ext-nm-"));
+    directories.push(externalStore);
+    const sourceNm = join(externalStore, "node_modules");
+    mkdirSync(join(sourceNm, ".pnpm", "demo-pkg@1.0.0", "node_modules", "demo-pkg"), { recursive: true });
+    writeFileSync(
+      join(sourceNm, ".pnpm", "demo-pkg@1.0.0", "node_modules", "demo-pkg", "cli.js"),
+      "#!/usr/bin/env node\n",
+      "utf8",
+    );
+    symlinkSync(join(".pnpm", "demo-pkg@1.0.0", "node_modules", "demo-pkg"), join(sourceNm, "demo-pkg"));
+    mkdirSync(join(sourceNm, "@scope"), { recursive: true });
+    symlinkSync(
+      join("..", ".pnpm", "demo-pkg@1.0.0", "node_modules", "demo-pkg"),
+      join(sourceNm, "@scope", "demo-pkg"),
+    );
+    mkdirSync(join(sourceNm, ".bin"), { recursive: true });
+    symlinkSync(
+      join("..", ".pnpm", "demo-pkg@1.0.0", "node_modules", "demo-pkg", "cli.js"),
+      join(sourceNm, ".bin", "demo-cli"),
+    );
+    symlinkSync(join(".pnpm", "missing@1.0.0", "node_modules", "missing"), join(sourceNm, "broken-pkg"));
+    symlinkSync(join("..", ".pnpm", "missing@1.0.0", "cli.js"), join(sourceNm, ".bin", "broken-cli"));
+    writeFileSync(join(sourceNm, ".modules.yaml"), "layoutVersion: 5\n", "utf8");
+    writeFileSync(join(sourceNm, ".pnpm-workspace-state-v1.json"), "{}\n", "utf8");
+    mkdirSync(join(sourceNm, ".vitest-cache"), { recursive: true });
+    writeFileSync(join(sourceNm, ".vitest-cache", "old.json"), "{}\n", "utf8");
+
+    let inspected = false;
+    const repo = setupVirtualStage({
+      extraRows: [
+        [
+          ({ args }) => args.includes("biome") && args.includes("ci"),
+          ({ cwd: callCwd }) => {
+            inspected = true;
+            const snapNm = join(callCwd ?? "", "node_modules");
+            expect(lstatSync(snapNm).isDirectory()).toBe(true);
+            expect(lstatSync(snapNm).isSymbolicLink()).toBe(false);
+            expect(readlinkSync(join(snapNm, "demo-pkg"))).toBe(realpathSync(join(sourceNm, "demo-pkg")));
+            expect(readlinkSync(join(snapNm, "@scope"))).toBe(realpathSync(join(sourceNm, "@scope")));
+            expect(readlinkSync(join(snapNm, ".pnpm"))).toBe(realpathSync(join(sourceNm, ".pnpm")));
+            expect(readdirSync(snapNm).includes("broken-pkg")).toBe(false);
+            expect(existsSync(join(snapNm, ".modules.yaml"))).toBe(false);
+            expect(existsSync(join(snapNm, ".pnpm-workspace-state-v1.json"))).toBe(false);
+            expect(existsSync(join(snapNm, ".vitest-cache"))).toBe(false);
+            const snapBin = join(snapNm, ".bin");
+            expect(lstatSync(snapBin).isDirectory()).toBe(true);
+            expect(lstatSync(snapBin).isSymbolicLink()).toBe(false);
+            expect(readdirSync(snapBin)).toEqual(["demo-cli"]);
+            expect(readlinkSync(join(snapBin, "demo-cli"))).toBe(realpathSync(join(sourceNm, ".bin", "demo-cli")));
+            mkdirSync(join(snapNm, ".vite-temp"), { recursive: true });
+            writeFileSync(join(snapNm, ".vite-temp", "entry.mjs"), "export {};\n", "utf8");
+            expect(existsSync(join(sourceNm, ".vite-temp"))).toBe(false);
+            return { stdout: JSON.stringify({ diagnostics: [] }) };
+          },
+        ],
+      ],
+    });
+    symlinkSync(sourceNm, join(repo.root, "node_modules"));
+
+    const res = await evaluateFullStageQuality({
+      root: repo.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-86",
+      leg: "linux-x64",
+      gate: "G10",
+      host: repo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(res.code, res.stderr).toBe(0);
+    expect(inspected).toBe(true);
+    expect(existsSync(join(sourceNm, ".vite-temp"))).toBe(false);
+    expect(readlinkSync(join(sourceNm, "demo-pkg"))).toBe(join(".pnpm", "demo-pkg@1.0.0", "node_modules", "demo-pkg"));
+
+    const fileBinRepo = setupVirtualStage({
+      extraRows: [
+        [
+          ({ args }) => args.includes("biome") && args.includes("ci"),
+          ({ cwd: callCwd }) => {
+            expect(existsSync(join(callCwd ?? "", "node_modules", ".bin"))).toBe(false);
+            return { stdout: JSON.stringify({ diagnostics: [] }) };
+          },
+        ],
+      ],
+    });
+    mkdirSync(join(fileBinRepo.root, "node_modules"), { recursive: true });
+    writeFileSync(join(fileBinRepo.root, "node_modules", ".bin"), "not-a-dir", "utf8");
+    const fileBinRes = await evaluateFullStageQuality({
+      root: fileBinRepo.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-86",
+      leg: "linux-x64",
+      gate: "G10",
+      host: fileBinRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(fileBinRes.code, fileBinRes.stderr).toBe(0);
+
+    const fileNmRepo = setupVirtualStage({
+      extraRows: [
+        [
+          ({ args }) => args.includes("biome") && args.includes("ci"),
+          ({ cwd: callCwd }) => {
+            expect(existsSync(join(callCwd ?? "", "node_modules"))).toBe(false);
+            return { stdout: JSON.stringify({ diagnostics: [] }) };
+          },
+        ],
+      ],
+    });
+    writeFileSync(join(fileNmRepo.root, "node_modules"), "not-a-dir", "utf8");
+    const fileNmRes = await evaluateFullStageQuality({
+      root: fileNmRepo.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-86",
+      leg: "linux-x64",
+      gate: "G10",
+      host: fileNmRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(fileNmRes.code, fileNmRes.stderr).toBe(0);
   });
 });

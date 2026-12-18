@@ -11,7 +11,7 @@ afterEach(() => {
 });
 
 function gate(cwd: string) {
-  return run(["gate", "pre-commit"], { cwd, host: nodeHost() });
+  return run(["gate", "pre-commit"], { cwd, host: nodeHost(), env: { ...process.env, ARCHGATE_BIN: undefined } });
 }
 
 type ToolCall = { argv: string[]; cwd: string; env: Record<string, string>; staged: string[] };

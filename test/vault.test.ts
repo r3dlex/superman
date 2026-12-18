@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { run as rawRun } from "../src/cli.ts";
 import type { SupermanConfig } from "../src/config.ts";
 import type { ExecHost } from "../src/exec.ts";
@@ -43,6 +43,12 @@ import { nodeHost, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
 const directories: string[] = [];
+let savedArchgateBin: string | undefined;
+
+beforeEach(() => {
+  savedArchgateBin = process.env.ARCHGATE_BIN;
+  delete process.env.ARCHGATE_BIN;
+});
 
 function run(args: string[], options?: Parameters<typeof rawRun>[1]) {
   return rawRun(
@@ -70,6 +76,8 @@ function evaluatePathPolicy(options: Parameters<typeof rawEvaluatePathPolicy>[0]
   return rawEvaluatePathPolicy({ ...options, target: cleanTarget });
 }
 afterEach(() => {
+  if (savedArchgateBin === undefined) delete process.env.ARCHGATE_BIN;
+  else process.env.ARCHGATE_BIN = savedArchgateBin;
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
