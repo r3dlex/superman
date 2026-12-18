@@ -538,6 +538,53 @@ describe("report freshness and path containment", () => {
     expect(Object.hasOwn(res.result, "omissions")).toBe(false);
     expect(existsSync(capturedOwnedRoot)).toBe(false);
   });
+
+  test("report timestamp within 1s clock-skew tolerance behind sentinel is accepted as fresh", async () => {
+    const dir = makeTempDir();
+    setupElixir(dir);
+    let capturedOwnedRoot = "";
+    const adapter = makeAdapter({
+      onMeasure: ({ outputPath }) => {
+        capturedOwnedRoot = dirname(dirname(outputPath));
+        const sentinelSec = Math.floor(lstatSync(join(capturedOwnedRoot, ".sentinel")).mtimeMs / 1000);
+        writeFileSync(
+          outputPath,
+          JSON.stringify({ partial: false, controlPassed: true, mutants: [makeMutant("m1", "lib/a.ex", "caught")] }),
+          "utf8",
+        );
+        utimesSync(outputPath, sentinelSec - 1, sentinelSec - 1);
+        return { ok: true };
+      },
+    });
+    const res = await executeMutationEngineSeam(makeCtx(dir, { adapters: [adapter] }));
+    expect(res.result).toMatchObject({ gate: "G6", status: "pass" });
+    expect(Object.hasOwn(res.result, "notMeasured")).toBe(false);
+    expect(Object.hasOwn(res.result, "omissions")).toBe(false);
+    expect(existsSync(capturedOwnedRoot)).toBe(false);
+  });
+
+  test("report timestamp older than 1s clock-skew tolerance behind sentinel is rejected as stale-report", async () => {
+    const dir = makeTempDir();
+    setupElixir(dir);
+    let capturedOwnedRoot = "";
+    const adapter = makeAdapter({
+      onMeasure: ({ outputPath }) => {
+        capturedOwnedRoot = dirname(dirname(outputPath));
+        const sentinelSec = Math.floor(lstatSync(join(capturedOwnedRoot, ".sentinel")).mtimeMs / 1000);
+        writeFileSync(
+          outputPath,
+          JSON.stringify({ partial: false, controlPassed: true, mutants: [makeMutant("m1", "lib/a.ex", "caught")] }),
+          "utf8",
+        );
+        utimesSync(outputPath, sentinelSec - 2, sentinelSec - 2);
+        return { ok: true };
+      },
+    });
+    const res = await executeMutationEngineSeam(makeCtx(dir, { adapters: [adapter] }));
+    expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "stale-report" });
+    expect(res.result.reason).toContain("stale mutation report");
+    expect(existsSync(capturedOwnedRoot)).toBe(false);
+  });
 });
 
 describe("ratchet loading, initialization, and tightening", () => {

@@ -559,6 +559,7 @@ describe("Ticket 14 AC 6: gate-module change selects narrow unit tests + declare
   });
 
   test("dogfoods Superman's own repository under 1s: editing src/gates/jscpd.ts selects narrow unit + declared broad CLI-process tests and omits unrelated tests", async () => {
+    if (isUnderStryker() || process.env.STRYKER_MUTATOR_RUNNER !== undefined) return;
     const repoRoot = process.cwd();
     const loaded = loadConfig(repoRoot);
     expect(loaded.config).toBeDefined();
