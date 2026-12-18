@@ -142,6 +142,7 @@ type PreparedBehavior = {
 };
 
 const DEFAULT_REPLAY_TIMEOUT_MS = 90_000;
+const DEFAULT_REFACTOR_REPLAY_TIMEOUT_MS = 600_000;
 const TYPECHECK_TIMEOUT_MS = 20_000;
 const MAX_REPLAY_BYTES = 16 * 1024 * 1024;
 const TREE_META = /^([0-7]{6}) \S+ [0-9a-f]{40,64}$/u;
@@ -283,8 +284,10 @@ function runnerEnv(
     CI: "true",
     NO_COLOR: "1",
     TSRS_FAST: undefined,
+    ARCHGATE_TELEMETRY: "0",
     PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false",
     PNPM_CONFIG_IGNORE_SCRIPTS: "true",
+    PNPM_CONFIG_IGNORE_PNPMFILE: "true",
     PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS: "false",
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_SYSTEM: "/dev/null",
@@ -993,7 +996,7 @@ async function runRefactorCommits(
   temporary: string,
 ): Promise<RefactorReplayResult> {
   const ctx: GitContext = { host: input.host, env: input.env };
-  const timeoutMs = input.timeoutMs ?? DEFAULT_REPLAY_TIMEOUT_MS;
+  const timeoutMs = input.timeoutMs ?? DEFAULT_REFACTOR_REPLAY_TIMEOUT_MS;
   const commits: RefactorReplayCommit[] = [];
   mkdirSync(join(temporary, "home"));
   for (let index = 0; index < commitShas.length; index += 1) {
