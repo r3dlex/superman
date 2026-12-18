@@ -25,3 +25,5 @@ Historically the npm name changed from `@r3dlex/superman` to `superman-ai` on 20
 - The first usable v0 release waits for all v0 work, including both Deno distribution forms, M7b/M7c and reviewed activation follow-ups. A placeholder is not evidence of usable distribution. Source and binary behavior, assets and complete source measurements remain unverified; no implementation or publication occurs in this design amendment.
 
 Sources: [public package metadata](https://registry.npmjs.org/superman-ai), [trusted publishing](https://docs.npmjs.com/trusted-publishers/), [staged publishing](https://docs.npmjs.com/staged-publishing/).
+
+**Later amendment (December 2026; ADRs 0024–0027):** The one-tree requirement remains, now carrying a root Agent Plugins manifest and four supported Harnesses including GitHub Copilot CLI. The no-npm/npx and human-only tag-authority clauses are superseded for v0 by the reviewed npm launcher/platform packages and merge-authorized automated release; see ADR 0026 and spec §12.

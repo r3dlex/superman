@@ -82,7 +82,7 @@ _Avoid_: auto-merge conditions, merge rules
 The model conversation that wrote a change, together with any fork of it. A context that reviews the change is given the diff, the decisions and standards it is judged by, the earlier findings and the answer to each; it is not given the argument for the change, or the authoring conversation.
 _Avoid_: author (the PR's author is the agent identity), same session (a session can start fresh subagents that did not author the change)
 
-**Gate (G1–G13)**:
+**Gate (G1–G15)**:
 One deterministic acceptance check within the delivery workflow, with a pass, fail or not-applicable outcome.
 _Avoid_: hook, policy, check (when the gate is meant)
 
@@ -288,6 +288,20 @@ _Avoid_: selection miss, cache miss
 The identity of a gate/target execution and its complete inputs. Matching keys alone do not establish current permission to reuse a pass.
 _Avoid_: cache id, fingerprint
 
+### Versioning and distribution
+
+**Release version**:
+The single Semantic Version shared by the CLI, every package manifest, the Lock's overlay projection, package metadata and the `vX.Y.Z` release tag; its sole source is the Agent Plugins manifest at the repository root.
+_Avoid_: package version (one derived copy), build version, image tag
+
+**Version-bump class**:
+The `major`, `minor`, `patch` or `none` classification declared in a PR body that fixes the exact Release version step that PR applies; `none` leaves the version unchanged and triggers no release.
+_Avoid_: semver label, bump type, changeset
+
+**Automated release**:
+The reviewed workflow that, after a PR whose Version-bump class is not `none` merges, verifies the merged revision, creates the `vX.Y.Z` tag and publishes the GitHub Release and npm packages.
+_Avoid_: auto-publish, bot bump, CI release
+
 ### Decisions and skills
 
 **Why ADR**:
@@ -315,5 +329,5 @@ The reviewed record of selected skill revisions, content identities and tool pin
 _Avoid_: manifest, pins file
 
 **Harness**:
-An agent runtime that loads skills and plugins: Claude Code, Codex or OpenCode.
+An agent runtime that loads skills and plugins: Claude Code, OpenAI Codex, OpenCode or GitHub Copilot CLI.
 _Avoid_: IDE, client, host
