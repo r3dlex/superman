@@ -64,6 +64,7 @@ import {
 
 const SLOW_LANE_CAP_MS = 3_000_000;
 const CORPUS_OR_BROAD_CAP_MS = 3_600_000;
+const REPORT_MTIME_SKEW_TOLERANCE_SEC = 1;
 
 type StrykerDelegateOutcome = {
   result: ReceiptResultInput;
@@ -217,7 +218,7 @@ function verifyFreshOwnedReportFile(
   if (!realFile.startsWith(`${ownedRootReal}${sep}`)) {
     return { ok: false, kind: "stale-report", reason: "G6: mutation report escapes run-owned output directory" };
   }
-  if (stat.mtimeMs < sentinelMtimeMs) {
+  if (Math.floor(stat.mtimeMs / 1000) < Math.floor(sentinelMtimeMs / 1000) - REPORT_MTIME_SKEW_TOLERANCE_SEC) {
     return { ok: false, kind: "stale-report", reason: `G6: stale mutation report at ${outputPath}` };
   }
   return { ok: true };

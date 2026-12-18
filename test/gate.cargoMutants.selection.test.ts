@@ -692,8 +692,7 @@ describe("cargo-mutants base-vs-candidate whole-file comparison", () => {
       }),
     );
 
-    expect(out.result.status).toBe("pass");
-    expect(out.result.score).toBe(100);
+    expect(out.result).toMatchObject({ status: "pass", score: 100 });
     expect(seenCwds).toEqual([baseDir, candDir]);
     const fileCalls = calls.filter((c) => c.program === "cargo" && !c.args.includes("--version"));
     expect(fileCalls).toHaveLength(4);
