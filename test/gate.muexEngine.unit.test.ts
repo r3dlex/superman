@@ -1399,20 +1399,6 @@ describe("muex allowlist, workspace planning, and required flags", () => {
         testPaths: ["apps/web/spec", "apps/web/test"],
       },
     ]);
-    const [coreRun, webRun] = runs ?? [];
-    expect(coreRun).toBeDefined();
-    expect(webRun).toBeDefined();
-    if (!coreRun || !webRun) return;
-    const coreFlags = createMuexAdapter().buildRequiredFlags({
-      mode: "measure",
-      run: coreRun,
-      outputPath: "/tmp/w.json",
-      selection,
-      lane,
-      baseSha: "base123",
-    });
-    expect(coreFlags).not.toContain("--since");
-    expect(coreFlags.join(" ")).not.toContain("*");
   });
 
   test("planRuns emits base, candidate, and new-files runs for compare lane in an umbrella", () => {

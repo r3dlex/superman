@@ -2021,13 +2021,17 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
     baseLine: number;
     candLine: number;
     baseMutantFile?: string;
+    candMutantFile?: string;
     emitSha?: boolean;
     criticalModules?: readonly { id: string; module: string }[];
     dispositions?: readonly EngineReviewedDisposition[];
   }) {
     const candDir = makeTempDir("superman-muex-cmpeq-cand-");
     const baseDir = makeTempDir("superman-muex-cmpeq-base-");
-    setupPlainMixProject(candDir, { "lib/a.ex": opts.candSrc });
+    setupPlainMixProject(candDir, {
+      "lib/a.ex": opts.candSrc,
+      ...(opts.candMutantFile ? { [opts.candMutantFile]: opts.candSrc } : {}),
+    });
     setupPlainMixProject(baseDir, {
       "lib/a.ex": opts.baseSrc,
       ...(opts.baseMutantFile ? { [opts.baseMutantFile]: opts.baseSrc } : {}),
@@ -2049,7 +2053,7 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
         writeFileSync(
           outputPath,
           JSON.stringify({
-            file: run.revision === "base" ? (opts.baseMutantFile ?? "lib/a.ex") : "lib/a.ex",
+            file: run.revision === "base" ? (opts.baseMutantFile ?? "lib/a.ex") : (opts.candMutantFile ?? "lib/a.ex"),
             line: run.revision === "base" ? opts.baseLine : opts.candLine,
             ...(opts.emitSha ? { sha: run.revision === "base" ? SHA_BASE : SHA_EVAL } : {}),
           }),
@@ -2121,6 +2125,7 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
       baseLine: 1,
       candLine: 1,
       baseMutantFile: "lib/base_only.ex",
+      candMutantFile: "lib/cand_only.ex",
     });
     expect(out.res.result).toMatchObject({ gate: "G6", status: "pass" });
     expect(out.seenParseCwds).toEqual([
