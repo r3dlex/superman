@@ -12,6 +12,7 @@ import {
   runOwned,
   sanitizeChildToolEnv,
 } from "../src/exec.ts";
+import { scaledTimingBudgetMs } from "./support/timingBudget.ts";
 
 type FakeCall = { program: string; options: Record<string, unknown> };
 type FakeChildSpec = {
@@ -830,8 +831,8 @@ test("stopOnStdoutLine buffers 20,000 non-newline chunks in linear time before m
   const chunks = Array.from({ length: 20_000 }, () => "x".repeat(50));
   chunks.push("\nTesting 1 mutation(s)\n", "ignored tail\n");
   const seenLengths: number[] = [];
-  const chunked = chunkedHost(chunks, { closeAfterMs: 200 });
-  const startedAt = Date.now();
+  const chunked = chunkedHost(chunks, { closeAfterMs: scaledTimingBudgetMs(200) });
+  const startedAt = performance.now();
   const result = await runOwned(
     ["mix", "muex"],
     {
@@ -843,7 +844,7 @@ test("stopOnStdoutLine buffers 20,000 non-newline chunks in linear time before m
     } as ExecOptions,
     chunked.host,
   );
-  expect(Date.now() - startedAt).toBeLessThan(1_000);
+  expect(performance.now() - startedAt).toBeLessThan(scaledTimingBudgetMs(1_000));
   expect(stoppedEarlyFlag(result)).toBe(true);
   expect(seenLengths).toEqual([1_000_000, "Testing 1 mutation(s)".length]);
   expect(chunked.pulled()).toBe(20_001);

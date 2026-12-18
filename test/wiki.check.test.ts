@@ -1,18 +1,34 @@
 import { chmodSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { run } from "../src/cli.ts";
+import { run as rawRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
-import { runStageGate } from "../src/gates/gateRunner.ts";
-import { preCommit } from "../src/gates/preCommit.ts";
+import { runStageGate as rawRunStageGate } from "../src/gates/gateRunner.ts";
+import { preCommit as rawPreCommit } from "../src/gates/preCommit.ts";
 import { parseWikiCheckArgs } from "../src/wiki/cli.ts";
 import type { WikiReceiptData } from "../src/wiki/types.ts";
+import { cleanAffectedEnv, POISONED_AMBIENT_ENV, withAmbientProcessEnv } from "./support/affectedEnv.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
 import { git } from "./support/git.ts";
 import { createGitAndGhHost, createWikiRepo, readJsonFile } from "./support/wikiFixture.ts";
 
 const cleanupDirs: string[] = [];
 const FIXED_NOW_MS = Date.parse("2026-12-16T12:00:00.000Z");
+
+function run(args: string[], options?: Parameters<typeof rawRun>[1]) {
+  return rawRun(
+    args,
+    options ? { ...options, env: options.env ?? cleanAffectedEnv() } : { cwd: process.cwd(), env: cleanAffectedEnv() },
+  );
+}
+
+function runStageGate(options: Parameters<typeof rawRunStageGate>[0]) {
+  return rawRunStageGate({ ...options, env: options.env ?? cleanAffectedEnv() });
+}
+
+function preCommit(cwd: string, options: Parameters<typeof rawPreCommit>[1] = {}) {
+  return rawPreCommit(cwd, { ...options, env: options.env ?? cleanAffectedEnv() });
+}
 
 afterEach(() => {
   for (const dir of cleanupDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -906,14 +922,13 @@ describe("wiki check CLI exit codes and gate stage integration", () => {
       },
     });
 
-    const ciEnv = {
-      ...process.env,
+    const ciEnv = cleanAffectedEnv({
       GITHUB_ACTIONS: "true",
       GITHUB_EVENT_NAME: "pull_request",
       GITHUB_EVENT_PATH: eventPath,
       GITHUB_SHA: mergeSha,
       HEAD_REF: "ticket/wiki-ci-1",
-    };
+    });
 
     let cacheLookups = 0;
     const ciRes = await runStageGate({
@@ -986,14 +1001,13 @@ describe("wiki check CLI exit codes and gate stage integration", () => {
       gate: "G12",
       affected: false,
       host: nodeHost(),
-      env: {
-        ...process.env,
+      env: cleanAffectedEnv({
         GITHUB_ACTIONS: "true",
         GITHUB_EVENT_NAME: "pull_request",
         GITHUB_EVENT_PATH: eventPath,
         GITHUB_SHA: mergeSha,
         HEAD_REF: "ticket/wiki-ci-full",
-      },
+      }),
       now: () => new Date(FIXED_NOW_MS),
     });
 
@@ -1048,14 +1062,13 @@ describe("wiki check CLI exit codes and gate stage integration", () => {
       gate: "G12",
       affected: true,
       host: nodeHost(),
-      env: {
-        ...process.env,
+      env: cleanAffectedEnv({
         GITHUB_ACTIONS: "true",
         GITHUB_EVENT_NAME: "pull_request",
         GITHUB_EVENT_PATH: eventPath,
         GITHUB_SHA: mergeSha,
         HEAD_REF: "ticket/wiki-ci-fb",
-      },
+      }),
       now: () => new Date(FIXED_NOW_MS),
     });
 
@@ -1096,5 +1109,34 @@ describe("wiki check CLI exit codes and gate stage integration", () => {
     }>(prePrFullRes.receipt as string);
     expect(prePrFullRec.results[0]?.evidence?.scope).toBeUndefined();
     expect(prePrFullRec.results[0]?.evidence?.wiki?.requestedMode).toBe("full");
+  });
+
+  test("isolates wiki check and nightly stage gate from poisoned ambient CI and git env vars", async () => {
+    await withAmbientProcessEnv(POISONED_AMBIENT_ENV, async () => {
+      const { fixture, baseSha } = createRepoWithPages({ enableWikiGate: true, enableAffected: true });
+      fixture.write(
+        ".superman/ci/tool-assets.json",
+        readFileSync(new URL("../.superman/ci/tool-assets.json", import.meta.url), "utf8"),
+      );
+      const updatedBase = fixture.commit("add accepted tool-assets");
+      git(fixture.dir, "update-ref", "refs/remotes/origin/main", updatedBase);
+
+      const checkRes = await run(["wiki", "check", "--base", baseSha], {
+        cwd: fixture.dir,
+        host: nodeHost(),
+        now: () => FIXED_NOW_MS,
+      });
+      expect(checkRes.code, checkRes.stderr).toBe(0);
+
+      const nightlyRes = await runStageGate({
+        cwd: fixture.dir,
+        stage: "nightly",
+        base: baseSha,
+        gate: "G12",
+        host: nodeHost(),
+        now: () => new Date(FIXED_NOW_MS),
+      });
+      expect(nightlyRes.code, nightlyRes.stderr).toBe(0);
+    });
   });
 });

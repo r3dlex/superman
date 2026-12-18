@@ -9,6 +9,7 @@ import {
   validateDenoSourceMapBinding,
 } from "../src/gates/coverage.ts";
 import { configTemplate } from "../src/templates/config.ts";
+import { cleanAffectedEnv, POISONED_AMBIENT_ENV, withAmbientProcessEnv } from "./support/affectedEnv.ts";
 import { readBiomeConfigForFixture } from "./support/biomeConfig.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
@@ -33,7 +34,7 @@ function runCmd(bin: string, args: string[], cwd: string, env?: Record<string, s
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, ...env },
+      env: cleanAffectedEnv(env),
     });
     return { status: 0, stdout, stderr: "" };
   } catch (err) {
@@ -61,7 +62,7 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 describe("actual-Deno operational parity fixtures (§5.4 / §5.10)", () => {
-  test("executes real Deno 2.9.9 checker on valid and invalid Deno module graphs and runs CLI src/main.ts over a real B/H/M repository", () => {
+  test("executes real Deno 2.9.9 checker on valid and invalid Deno module graphs and runs CLI src/main.ts over a real B/H/M repository", async () => {
     const ver = runCmd(DENO_BIN, ["--version"], REPO_ROOT);
     expect(ver.status).toBe(0);
     expect(ver.stdout).toContain("deno 2.9.9");
@@ -155,13 +156,15 @@ describe("actual-Deno operational parity fixtures (§5.4 / §5.10)", () => {
       expect(refusedAffected.stderr).toContain("--affected");
 
       const receiptPath = join(repoDir, ".superman-ci", "deno-hbm.json");
-      const ciRun = runCmd(DENO_BIN, [...denoFlags, "gate", "ci", "--gate", "G4", "--receipt", receiptPath], repoDir, {
-        GITHUB_ACTIONS: "true",
-        GITHUB_EVENT_NAME: "pull_request",
-        GITHUB_EVENT_PATH: eventPath,
-        GITHUB_SHA: mergeSha,
-        HEAD_REF: "ticket/demo-01",
-      });
+      const ciRun = await withAmbientProcessEnv(POISONED_AMBIENT_ENV, () =>
+        runCmd(DENO_BIN, [...denoFlags, "gate", "ci", "--gate", "G4", "--receipt", receiptPath], repoDir, {
+          GITHUB_ACTIONS: "true",
+          GITHUB_EVENT_NAME: "pull_request",
+          GITHUB_EVENT_PATH: eventPath,
+          GITHUB_SHA: mergeSha,
+          HEAD_REF: "ticket/demo-01",
+        }),
+      );
       expect(ciRun.status, ciRun.stderr).toBe(0);
       const receipt = JSON.parse(readFileSync(receiptPath, "utf8"));
       expect(receipt).toMatchObject({
@@ -179,7 +182,9 @@ describe("actual-Deno operational parity fixtures (§5.4 / §5.10)", () => {
       writeFile(repoDir, "biome.json", readBiomeConfigForFixture(REPO_ROOT));
       writeFile(repoDir, ".gitignore", "\n");
       const g12ReceiptPath = join(repoDir, ".superman-ci", "deno-runtime.json");
-      runCmd(DENO_BIN, [...denoFlags, "gate", "pre-pr", "--gate", "G12", "--receipt", g12ReceiptPath], repoDir);
+      await withAmbientProcessEnv(POISONED_AMBIENT_ENV, () =>
+        runCmd(DENO_BIN, [...denoFlags, "gate", "pre-pr", "--gate", "G12", "--receipt", g12ReceiptPath], repoDir),
+      );
       const rtReceipt = JSON.parse(readFileSync(g12ReceiptPath, "utf8"));
       expect(rtReceipt.runtimeIdentity).toMatchObject({ host: "deno", version: "2.9.9" });
     } finally {

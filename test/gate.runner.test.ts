@@ -14,14 +14,24 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import { runAudit } from "../src/audit.ts";
-import { runStageGate } from "../src/gates/gateRunner.ts";
+import { runStageGate as rawRunStageGate } from "../src/gates/gateRunner.ts";
 import { runMergeReady } from "../src/merge-ready.ts";
 import { configTemplate } from "../src/templates/config.ts";
+import {
+  cleanAffectedEnv,
+  POISONED_AMBIENT_ENV,
+  withAmbientProcessEnv,
+  withCleanAmbientProcessEnv,
+} from "./support/affectedEnv.ts";
 import { affectedBlock } from "./support/changeModel.ts";
 import { nodeHost, type Reply, type Row, responderHost } from "./support/execHost.ts";
 
 const directories: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-06T12:00:00.000Z");
+
+function runStageGate(options: Parameters<typeof rawRunStageGate>[0]) {
+  return rawRunStageGate({ ...options, env: options.env ?? cleanAffectedEnv() });
+}
 // Base's GateStage is "pre-pr" | "ci"; cast keeps G9 base compiler evidence clean.
 const NIGHTLY_STAGE = "nightly" as unknown as Parameters<typeof runStageGate>[0]["stage"];
 const BASE_SHA = "1".repeat(40);
@@ -188,6 +198,7 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
                 cwd: callCwd ?? cwd,
                 encoding: "utf8",
                 stdio: ["ignore", "pipe", "pipe"],
+                env: cleanAffectedEnv(),
               }),
               stderr: "",
             };
@@ -300,7 +311,7 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
     git(cwd, "add", ".");
     git(cwd, "commit", "-m", "implement feature");
 
-    const env = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` };
+    const env = cleanAffectedEnv({ PATH: `${binDir}:${process.env.PATH ?? ""}` });
     const pass = await runStageGate({ cwd, stage: "pre-pr", gate: "G9", host: nodeHost(), env, now: FIXED_NOW });
     expect(pass.code, pass.stderr).toBe(0);
     expect(pass.stdout).toContain("G9: pass");
@@ -330,7 +341,7 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
     writeFile(cwd, "test/feature.test.ts", "export const updated = true;\n");
     git(cwd, "add", ".");
     git(cwd, "commit", "-m", "implement feature");
-    const env = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` };
+    const env = cleanAffectedEnv({ PATH: `${binDir}:${process.env.PATH ?? ""}` });
 
     const run = await runStageGate({
       cwd,
@@ -370,7 +381,7 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
     writeFile(cwd, "src/feature.ts", "export function value(): number {\n  return 1 + 0;\n}\n");
     git(cwd, "add", "src/feature.ts");
     git(cwd, "commit", "-m", "refactor step 1");
-    const env = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` };
+    const env = cleanAffectedEnv({ PATH: `${binDir}:${process.env.PATH ?? ""}` });
 
     const refactorPass = await runStageGate({
       cwd,
@@ -463,14 +474,13 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
         gate: "G4",
         host: nodeHost(),
         now: FIXED_NOW,
-        env: {
-          ...process.env,
+        env: cleanAffectedEnv({
           GITHUB_ACTIONS: "true",
           GITHUB_EVENT_NAME: "pull_request",
           GITHUB_EVENT_PATH: eventPath,
           GITHUB_SHA: mergeSha,
           HEAD_REF: "ticket/demo-01",
-        },
+        }),
       });
       expect(ciPass.code).toBe(0);
       const receipt = JSON.parse(readFileSync(ciPass.receipt as string, "utf8"));
@@ -488,14 +498,13 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
         gate: "G4",
         host: nodeHost(),
         now: FIXED_NOW,
-        env: {
-          ...process.env,
+        env: cleanAffectedEnv({
           GITHUB_ACTIONS: "true",
           GITHUB_EVENT_NAME: "pull_request",
           GITHUB_EVENT_PATH: eventPath,
           GITHUB_SHA: headSha,
           HEAD_REF: "ticket/demo-01",
-        },
+        }),
       });
       expect(ciMismatch.code).toBe(1);
       expect(ciMismatch.stderr).toContain("H/B/M");
@@ -610,6 +619,20 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
     });
     expect(badCite.code).toBe(1);
     expect(badCite.stderr).toContain("does-not-exist.md");
+  });
+
+  test("isolates runStageGate from poisoned ambient CI and git env vars", async () => {
+    const res = await withAmbientProcessEnv(POISONED_AMBIENT_ENV, () => {
+      const { cwd } = createRepo();
+      git(cwd, "checkout", "-b", "ticket/demo-01");
+      writeFile(cwd, "src/feature.ts", "export function value(): number {\n  return 2;\n}\n");
+      git(cwd, "add", "src/feature.ts");
+      git(cwd, "commit", "-m", "update feature");
+      return runStageGate({ cwd, stage: "pre-pr", gate: "G4", host: nodeHost(), now: FIXED_NOW });
+    });
+    expect(res.code, res.stderr).toBe(0);
+    const receipt = JSON.parse(readFileSync(res.receipt as string, "utf8"));
+    expect(receipt.branch).toBe("ticket/demo-01");
   });
 });
 
@@ -949,13 +972,17 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
 
     // Custom base, default env & default now, default receipt naming format
     const custom = setupVirtualRunner({ baseRef: "refs/heads/release" });
-    const customRes = await runStageGate({
-      cwd: custom.cwd,
-      stage: "pre-pr",
-      base: "refs/heads/release",
-      gate: "G4",
-      host: custom.host,
-    });
+    const customRes = await withAmbientProcessEnv(POISONED_AMBIENT_ENV, () =>
+      withCleanAmbientProcessEnv(() =>
+        rawRunStageGate({
+          cwd: custom.cwd,
+          stage: "pre-pr",
+          base: "refs/heads/release",
+          gate: "G4",
+          host: custom.host,
+        }),
+      ),
+    );
     expect(customRes.code, customRes.stderr).toBe(0);
     expect(basename(customRes.receipt as string)).toMatch(
       new RegExp(`^gate\\.pre-pr-${HEAD_SHA}-\\d{4}-\\d{2}-\\d{2}T`),

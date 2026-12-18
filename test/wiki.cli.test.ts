@@ -1,14 +1,26 @@
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { run } from "../src/cli.ts";
+import { run as rawRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
-import { parseWikiCheckArgs, runWikiCheckCommand } from "../src/wiki/cli.ts";
+import { parseWikiCheckArgs, runWikiCheckCommand as rawRunWikiCheckCommand } from "../src/wiki/cli.ts";
+import { cleanAffectedEnv, POISONED_AMBIENT_ENV, withAmbientProcessEnv } from "./support/affectedEnv.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
 import { git } from "./support/git.ts";
 import { createWikiRepo, readJsonFile } from "./support/wikiFixture.ts";
 
 const FIXED_NOW_MS = Date.parse("2026-12-16T12:00:00.000Z");
+
+function run(args: string[], options?: Parameters<typeof rawRun>[1]) {
+  return rawRun(
+    args,
+    options ? { ...options, env: options.env ?? cleanAffectedEnv() } : { cwd: process.cwd(), env: cleanAffectedEnv() },
+  );
+}
+
+function runWikiCheckCommand(args: readonly string[], options: Parameters<typeof rawRunWikiCheckCommand>[1]) {
+  return rawRunWikiCheckCommand(args, { ...options, env: options.env ?? cleanAffectedEnv() });
+}
 
 function interceptGit(
   match: (args: readonly string[]) => boolean,
@@ -345,5 +357,34 @@ describe("wiki check CLI command execution and receipt safety", () => {
     } finally {
       chmodSync(roDir, 0o755);
     }
+  });
+
+  test("isolates wiki check CLI execution from poisoned ambient CI and git env vars without invoking gh", async () => {
+    const real = nodeHost();
+    let ghInvoked = false;
+    const noGhHost: ExecHost = {
+      Command: class {
+        private readonly inner: InstanceType<ExecHost["Command"]>;
+        constructor(program: string, options: ConstructorParameters<ExecHost["Command"]>[1]) {
+          if (program === "gh") ghInvoked = true;
+          this.inner = new real.Command(program, options);
+        }
+        spawn() {
+          return this.inner.spawn();
+        }
+      } as unknown as ExecHost["Command"],
+      kill: real.kill,
+      cwd: real.cwd,
+    };
+    const res = await withAmbientProcessEnv(POISONED_AMBIENT_ENV, () => {
+      expect(git(repoDir, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+      return runWikiCheckCommand(["--base", baseSha, "--receipt", ".superman-ci/ambient-isolated.json"], {
+        cwd: repoDir,
+        host: noGhHost,
+        now: () => FIXED_NOW_MS,
+      });
+    });
+    expect(res.code, res.stderr).toBe(0);
+    expect(ghInvoked).toBe(false);
   });
 });

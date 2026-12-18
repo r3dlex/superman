@@ -11,12 +11,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { run } from "../src/cli.ts";
+import { run as rawRun } from "../src/cli.ts";
 import type { SupermanConfig } from "../src/config.ts";
 import type { ExecHost } from "../src/exec.ts";
-import { runStageGate } from "../src/gates/gateRunner.ts";
-import { evaluatePathPolicy } from "../src/gates/pathPolicy.ts";
-import { preCommit } from "../src/gates/preCommit.ts";
+import { runStageGate as rawRunStageGate } from "../src/gates/gateRunner.ts";
+import { evaluatePathPolicy as rawEvaluatePathPolicy } from "../src/gates/pathPolicy.ts";
+import { preCommit as rawPreCommit } from "../src/gates/preCommit.ts";
 import { computeScope } from "../src/gates/scope.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
 import { DENO_VERSION } from "../src/templates/runtime.ts";
@@ -38,10 +38,37 @@ import {
   type VaultPolicy,
   validateVaultPolicy,
 } from "../src/vault.ts";
+import { cleanAffectedEnv, POISONED_AMBIENT_ENV, withAmbientProcessEnv } from "./support/affectedEnv.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
 const directories: string[] = [];
+
+function run(args: string[], options?: Parameters<typeof rawRun>[1]) {
+  return rawRun(
+    args,
+    options ? { ...options, env: options.env ?? cleanAffectedEnv() } : { cwd: process.cwd(), env: cleanAffectedEnv() },
+  );
+}
+
+function runStageGate(options: Parameters<typeof rawRunStageGate>[0]) {
+  return rawRunStageGate({ ...options, env: options.env ?? cleanAffectedEnv() });
+}
+
+function preCommit(cwd: string, options: Parameters<typeof rawPreCommit>[1] = {}) {
+  return rawPreCommit(cwd, { ...options, env: options.env ?? cleanAffectedEnv() });
+}
+
+function evaluatePathPolicy(options: Parameters<typeof rawEvaluatePathPolicy>[0]) {
+  const target = options.target;
+  const cleanTarget =
+    target === undefined
+      ? { env: cleanAffectedEnv() }
+      : "Command" in target
+        ? { host: target, env: cleanAffectedEnv() }
+        : { ...target, env: target.env ?? cleanAffectedEnv() };
+  return rawEvaluatePathPolicy({ ...options, target: cleanTarget });
+}
 afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
@@ -124,7 +151,7 @@ function createProfilePath(): string {
 async function runInit(cwd: string, args: string[] = []) {
   return run(
     ["init", ...args, "--ci-profile", createProfilePath(), "--approver", "octo-approver", "--app-slug", "acme-agent"],
-    { cwd, host: nodeHost(), env: { ...process.env, SUPERMAN_APP_ID: "123456" } },
+    { cwd, host: nodeHost(), env: cleanAffectedEnv({ SUPERMAN_APP_ID: "123456" }) },
   );
 }
 
@@ -1000,14 +1027,13 @@ describe("Ticket 27 — AGENTS budget, privacy, and G12 n/a (not installed)", ()
       stage: "ci",
       gate: "G12",
       host,
-      env: {
-        ...process.env,
+      env: cleanAffectedEnv({
         GITHUB_ACTIONS: "true",
         GITHUB_EVENT_NAME: "pull_request",
         GITHUB_EVENT_PATH: eventPath,
         GITHUB_SHA: mergeSha,
         HEAD_REF: "spec/demo",
-      },
+      }),
       now: () => new Date("2026-12-07T12:02:00.000Z"),
     });
     expect(ciG12.code).toBe(1);
@@ -1022,6 +1048,19 @@ describe("Ticket 27 — AGENTS budget, privacy, and G12 n/a (not installed)", ()
     };
     expect(ciReceipt.verdict).toBe("fail");
     expect(ciReceipt.results.some((r) => r.gate === "G12" && r.status === "pass")).toBe(false);
+
+    const poisonedPrePrG12 = await withAmbientProcessEnv(POISONED_AMBIENT_ENV, () => {
+      expect(git(cwd, "rev-parse", "HEAD")).toBe(mergeSha);
+      return runStageGate({
+        cwd,
+        stage: "pre-pr",
+        gate: "G12",
+        host,
+        now: () => new Date("2026-12-07T12:03:00.000Z"),
+      });
+    });
+    expect(poisonedPrePrG12.code).toBe(1);
+    expect(poisonedPrePrG12.stderr).toMatch(/^G12: /mu);
   });
 });
 
@@ -1074,7 +1113,7 @@ describe("Ticket 27 — security and spec hardening", () => {
       ],
       cwd,
     );
-    return preCommit(cwd, { host, env: { ...process.env } });
+    return preCommit(cwd, { host, env: cleanAffectedEnv() });
   }
 
   const BASE_TREE: Record<string, { text: string; mode?: string }> = {
@@ -1484,7 +1523,7 @@ describe("Ticket 27 — security and spec hardening", () => {
     ]);
     const initRes = await run(
       ["init", "--ci-profile", createProfilePath(), "--approver", "octo-approver", "--app-slug", "acme-agent"],
-      { cwd: tmp, host, env: { ...process.env, SUPERMAN_APP_ID: "123456" } },
+      { cwd: tmp, host, env: cleanAffectedEnv({ SUPERMAN_APP_ID: "123456" }) },
     );
     expect(initRes.code).toBe(1);
     expect(initRes.stderr).toMatch(/init: cannot inspect \.npmrc:.*ELOOP/u);
