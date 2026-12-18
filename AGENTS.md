@@ -1,5 +1,3 @@
-Before a chore, change request or bugfix, follow its flow in WORKFLOW.md.
-
 ## Agent skills
 
 ### Issue tracker
