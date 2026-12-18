@@ -4,7 +4,7 @@
 
 **Blocked by:** 15, spec/comment-policy-burn-src-2, spec/superman-v0-harvest-findings
 
-**Status:** blocked
+**Status:** ready-for-agent
 
 **Kind:** refactor
 
