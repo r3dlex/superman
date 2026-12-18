@@ -3,7 +3,7 @@
 The agents hold a second GitHub identity for review actions and merges,
 distinct from the agent identity that pushes and opens PRs. This page is the
 operational contract; the spec records the decisions (`identity.approvers`,
-spec §9.3, operator decisions 2026-12-09 and 2026-12-14).
+spec §9.3, operator decisions 2026-12-09, 2026-12-14 and 2026-12-16).
 
 ## What it is
 
@@ -69,6 +69,11 @@ Then:
 
 An approval that an agent's merge relies on takes the form in Merging.
 
+**(2026-12-16)** The record of André's answer in condition 6's dialog is no
+review action: it is the agent identity's comment, posted as
+`r3dlex-superman-bot[bot]` (spec §9.3, *Agent identity*), not through this
+wrapper (decisions AM6, AM9).
+
 ## Merging
 
 Spec §9.3 lists the agent-merge conditions (operator decision 2026-12-14,
@@ -81,22 +86,64 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api /user --jq .login   # prints glenn-the-frog
    ```
 
-2. Check condition 6. If the PR makes a change for which the spec or
-   `WORKFLOW.md` gives André an act by name, find that act recorded in one of
-   two ways. Either André made it on the PR, as a review or a comment from his
-   account, `br4vesirrobin`:
+2. Check condition 6. Read the PR's head and description, every review,
+   comment and review comment from André's account, `br4vesirrobin`, the
+   agent identity's comments and the review identity's approving reviews,
+   one JSON line per item:
 
    ```bash
-   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --paginate repos/r3dlex/superman/pulls/<pr>/reviews --jq '.[] | select(.user.login == "br4vesirrobin") | [.state, .commit_id, .body] | @tsv'
-   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --paginate repos/r3dlex/superman/issues/<pr>/comments --jq '.[] | select(.user.login == "br4vesirrobin") | .body'
+   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api repos/r3dlex/superman/pulls/<pr> --jq '{head: .head.sha, body} | @json'
+   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --paginate repos/r3dlex/superman/pulls/<pr>/reviews --jq '.[] | select(.user.login == "br4vesirrobin" or (.user.login == "glenn-the-frog" and .state == "APPROVED")) | {login: .user.login, id, submitted_at, state, commit_id, body} | @json'
+   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --paginate -H "Accept: application/vnd.github.full+json" repos/r3dlex/superman/issues/<pr>/comments --jq '.[] | select(.user.login == "br4vesirrobin" or .user.login == "r3dlex-superman-bot[bot]") | {login: .user.login, id, created_at, updated_at, mention: (.body_html | test("class=\"user-mention[^\"]*\"[^>]*href=\"https://github.com/br4vesirrobin\"")), body} | @json'
+   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --paginate repos/r3dlex/superman/pulls/<pr>/comments --jq '.[] | select(.user.login == "br4vesirrobin") | {id, created_at, updated_at, body} | @json'
    ```
 
-   Or he made it in a dialog whose question and selection the PR's decision
-   record reproduces verbatim, as `agent-merge-decisions.md` does for AM1 to
-   AM4. What a record lists as the agent's own, written or chosen by the agent
-   and not by André, counts as neither: a PR whose record carries such a list
-   waits for André's act on the PR. The decisions record lists the acts found on
-   2026-12-15; an act of the kind counts whether or not the list names it.
+   These reads select by login: they show what his account wrote, not who
+   typed it (spec §9.3, *Residual risk*). Against either a dialog record (its
+   `created_at`) or André's approving review (its `submitted_at`), a comment
+   or review comment of his is newer when its `created_at` or `updated_at`
+   is later, and a review of his is newer when its `submitted_at` is later
+   (a review has only its `submitted_at`; AM12, AM21).
+
+   If the PR makes a change for which the spec or `WORKFLOW.md` gives André
+   an act by name, find that act recorded as spec §9.3's condition 6 says: a
+   review or a comment that he makes himself on the PR, read above, or a
+   dialog that the PR's decision record reproduces verbatim, read in that
+   record as `agent-merge-decisions.md` reproduces AM1 to AM4. The decisions
+   record lists the acts found on 2026-12-15; an act of the kind counts
+   whether or not the list names it.
+
+   **(2026-12-16, decisions AM5 to AM21)** For the agent's own choices, the
+   list is the description's section "Agent's choices for review". A
+   description without that section stops the merge until the agent adds
+   the section (AM18). Compare the section with the quote in the review
+   identity's latest `APPROVED` review whose `commit_id` is the head read
+   above, as text, ignoring bullets, numbering and quote markers; if they
+   differ, the PR goes back to review (step 3), and to André if its items
+   changed (AM19). If no `APPROVED` review of the review identity exists on
+   that head yet, this comparison cannot pass until step 3 posts one on that
+   head quoting the section, and the agent verifies it before merging in
+   step 5 (spec §9.3, condition 2; step 4). Unless the section reads "none",
+   the agent identity's comments that record an answer of André's on the
+   list decide:
+
+   - While there is none, his act is a review of his whose `state` is
+     `APPROVED` and whose `commit_id` is the head read above, only if no
+     comment, review comment or review of his is newer than its
+     `submitted_at`; any newer review, comment or review comment of his,
+     whatever it says, makes the PR wait for a dialog, while older comments
+     or reviews before his approval that are not newer than it do not block
+     (AM20, AM21). Where he has no `APPROVED` review on that head, any other
+     review or comment of his makes the agent ask him in a dialog (AM20).
+   - Once there is one, the act is recorded when the latest such record
+     carries the question, every option offered, his selection, his note if
+     he wrote one, the list and the head commit at that moment; has
+     `mention` true and equal `created_at` and `updated_at`; holds a
+     selection that accepts the whole list, with or without a note; lists
+     the section's items as text, ignoring bullets, numbering and quote
+     markers; and no review, comment or review comment of his is newer than
+     it. Otherwise the PR waits for a new dialog, whatever a newer review or
+     comment of his says (AM17).
 
 3. A finding of medium severity or above is closed in one of three ways: fixed
    on a new head; withdrawn by the axis that raised it, or by a fresh review of
@@ -105,15 +152,19 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    re-raise it. An answer alone closes nothing. A context that reviews the
    change is given the diff, the decisions and standards it is judged by, the
    earlier findings and the answer to each; it is not given the argument for the
-   change, or the authoring conversation.
+   change, or the authoring conversation. Each axis also reports every choice
+   of the agent that the list of condition 6 omits (spec §9.3, condition 2).
 
    Once every axis of the code review of condition 2 approves the reviewed
    head, approve that head with a body that names it, every review verdict
    given on it, in order, and every finding left open; and that names each
    finding of medium severity or above raised on the PR as fixed (on which
    head), withdrawn (by which review, with its reason) or answered and
-   accepted (by which review). This form binds the approval to the reviewed
-   head, so a later push leaves it on a stale head:
+   accepted (by which review); and that quotes the PR description's section
+   "Agent's choices for review" as the reviewers checked it, a section that
+   reads "none" as "none" (spec §9.3, condition 2, AM19). This form binds
+   the approval to the reviewed head, so a later push leaves it on a stale
+   head:
 
    ```bash
    env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --method POST repos/r3dlex/superman/pulls/<pr>/reviews -f commit_id=<reviewed head> -f event=APPROVE -F body=@<file>
