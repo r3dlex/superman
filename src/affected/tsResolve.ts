@@ -928,5 +928,6 @@ export function resolveTsSpecifier(
     return { status: "external" };
   }
   if (isNodeBuiltinSpecifier(specifier)) return { status: "external" };
+  if (specifier === "@biomejs/runtime/plugin" && env.declaredDeps.has("@biomejs/biome")) return { status: "external" };
   return { status: "unresolved", reason: `unresolved bare specifier "${specifier}" in ${fromFile}` };
 }

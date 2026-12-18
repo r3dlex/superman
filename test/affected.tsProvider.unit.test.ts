@@ -3030,3 +3030,72 @@ describe("ts provider snapshot availability and typecheck ownership", () => {
     expect(res.reason).toContain("missing or incompatible explicit tsrs typecheck argv");
   });
 });
+
+describe("static string concatenation specifiers and Biome virtual plugin runtime resolution", () => {
+  test("folds constant string-literal concatenation in dynamic import and require calls while failing closed on non-literals", () => {
+    const valid = parseTsSource(
+      [
+        'const runtime = import("@biomejs/" + "runtime/plugin");',
+        'const triple = import("./a" + "/b" + ".ts");',
+        'const emptyHead = import("" + "./empty-head.ts");',
+        'const withAttr = import("./data" + ".json", { with: { type: "json" } });',
+        'const cjs = require("./mod" + ".cjs");',
+        "void [runtime, triple, emptyHead, withAttr, cjs];",
+      ].join("\n"),
+    );
+    expect(valid.issues).toEqual([]);
+    expect(valid.specifiers).toEqual([
+      { specifier: "@biomejs/runtime/plugin", kind: "import" },
+      { specifier: "./a/b.ts", kind: "import" },
+      { specifier: "./empty-head.ts", kind: "import" },
+      { specifier: "./data.json", kind: "import" },
+      { specifier: "./mod.cjs", kind: "require" },
+    ]);
+
+    for (const [source, expectedKind] of [
+      ['import("./a" + dynamicPart)', "dynamic-import"],
+      ['import("./a" + "/b" + dynamicPart)', "dynamic-import"],
+      ['import("./a" + )', "dynamic-import"],
+      ['import("./a" - ".ts")', "dynamic-import"],
+      ['require("./a" + ".cjs", extra)', "dynamic-require"],
+    ] as const) {
+      const parsed = parseTsSource(source);
+      expect(parsed.specifiers).toEqual([]);
+      expect(parsed.issues).toHaveLength(1);
+      expect(parsed.issues[0]?.kind).toBe(expectedKind);
+    }
+  });
+
+  test("resolves @biomejs/runtime/plugin as external only when @biomejs/biome is declared", async () => {
+    const withBiomeFiles: Record<string, string> = {
+      "package.json": JSON.stringify({
+        name: "with-biome",
+        private: true,
+        devDependencies: { "@biomejs/biome": "2.6.11" },
+      }),
+      "src/biome/no-comments.ts": 'export const load = () => import("@biomejs/" + "runtime/plugin");\n',
+    };
+    const withBiomeEnv = await buildResolutionEnv(
+      Object.keys(withBiomeFiles).sort(),
+      async (path: string) => withBiomeFiles[path],
+    );
+    expect(resolveTsSpecifier("src/biome/no-comments.ts", "@biomejs/runtime/plugin", "import", withBiomeEnv)).toEqual({
+      status: "external",
+    });
+    expect(
+      resolveTsSpecifier("src/biome/no-comments.ts", "@biomejs/runtime/other", "import", withBiomeEnv).status,
+    ).toBe("unresolved");
+
+    const withoutBiomeFiles: Record<string, string> = {
+      "package.json": JSON.stringify({ name: "without-biome", private: true }),
+      "src/biome/no-comments.ts": 'export const load = () => import("@biomejs/" + "runtime/plugin");\n',
+    };
+    const withoutBiomeEnv = await buildResolutionEnv(
+      Object.keys(withoutBiomeFiles).sort(),
+      async (path: string) => withoutBiomeFiles[path],
+    );
+    expect(
+      resolveTsSpecifier("src/biome/no-comments.ts", "@biomejs/runtime/plugin", "import", withoutBiomeEnv).status,
+    ).toBe("unresolved");
+  });
+});

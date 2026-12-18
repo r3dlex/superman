@@ -45,12 +45,13 @@ function makeTempDir(prefix: string): string {
 
 function makeMinimalReleaseSource(): string {
   const root = makeTempDir("superman-min-src-");
-  mkdirSync(join(root, "src"), { recursive: true });
+  mkdirSync(join(root, "src", "biome"), { recursive: true });
   mkdirSync(join(root, "schema"), { recursive: true });
   mkdirSync(join(root, "skills", "ship"), { recursive: true });
   mkdirSync(join(root, ".superman"), { recursive: true });
   writeFileSync(join(root, "src", "main.ts"), "export const ok = true;\n");
   writeFileSync(join(root, "src", "main.test.ts"), "// excluded\n");
+  writeFileSync(join(root, "src", "biome", "no-comments.ts"), "export const noComments = undefined;\n");
   for (const name of ["config", "hook", "lock", "receipt", "vault"]) {
     cpSync(join(REPO_ROOT, "schema", `${name}.v1.json`), join(root, "schema", `${name}.v1.json`));
   }
@@ -960,4 +961,101 @@ test("assemble and verify fail closed on bad inputs, missing/non-MIT LICENSE, sy
   expect(
     sharpCollisionCheck.issues.some((i: string) => i.includes("duplicate filename in SHA256SUMS: SS.tar.gz")),
   ).toBe(true);
+});
+
+function makePluginReleasePolicy() {
+  const pluginPolicy = structuredClone(loadReleasePolicy(REPO_ROOT));
+  pluginPolicy.manifest.allowlist.sourceArchive.exact.push("NOTICE");
+  pluginPolicy.manifest.allowlist.sourceArchive.required.push("NOTICE", "src/biome/no-comments.ts");
+  pluginPolicy.manifest.allowlist.platformArchive.exact.push("src/biome/no-comments.ts");
+  pluginPolicy.manifest.allowlist.platformArchive.required.push("src/biome/no-comments.ts");
+  return pluginPolicy;
+}
+
+test("assembleSourceBundle and assemblePlatformBundle pack extra allowlisted exact entries on disk", () => {
+  const pluginPolicy = makePluginReleasePolicy();
+  const srcRoot = makeMinimalReleaseSource();
+  writeFileSync(join(srcRoot, "NOTICE"), "Superman notice\n");
+  const fakeBin = join(makeTempDir("superman-exact-bin-"), "superman");
+  writeFileSync(fakeBin, Buffer.from("#!/bin/sh\nexit 0\n"), { mode: 0o755 });
+
+  let sourceBundle!: ReturnType<typeof assembleSourceBundle>;
+  expect(() => {
+    sourceBundle = assembleSourceBundle({
+      policy: pluginPolicy,
+      version: "0.1.0",
+      sourceRoot: srcRoot,
+      overlaySkills: ["ship"],
+    });
+  }).not.toThrow();
+  expect(sourceBundle.fileDigests.NOTICE).toBe(sha256Hex("Superman notice\n"));
+  expect(sourceBundle.fileDigests["src/biome/no-comments.ts"]).toBeDefined();
+  const extractedSource = extractVerifiedTarGz(sourceBundle.tarGz, makeTempDir("superman-exact-src-"), {
+    policy: pluginPolicy,
+    kind: "source",
+    overlaySkills: ["ship"],
+  });
+  expect(extractedSource.ok, extractedSource.issues.join("\n")).toBe(true);
+  expect(existsSync(join(extractedSource.extractedRoot, "NOTICE"))).toBe(true);
+  expect(existsSync(join(extractedSource.extractedRoot, "src/biome/no-comments.ts"))).toBe(true);
+
+  let platformBundle!: ReturnType<typeof assemblePlatformBundle>;
+  expect(() => {
+    platformBundle = assemblePlatformBundle({
+      policy: pluginPolicy,
+      version: "0.1.0",
+      platform: "darwin-arm64",
+      sourceRoot: srcRoot,
+      binaryPath: fakeBin,
+      overlaySkills: ["ship"],
+      expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
+    });
+  }).not.toThrow();
+  expect(platformBundle.fileDigests["src/biome/no-comments.ts"]).toBe(
+    sourceBundle.fileDigests["src/biome/no-comments.ts"],
+  );
+  const extractedPlatform = extractVerifiedTarGz(platformBundle.tarGz, makeTempDir("superman-exact-plat-"), {
+    policy: pluginPolicy,
+    kind: "platform",
+    overlaySkills: ["ship"],
+    expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
+  });
+  expect(extractedPlatform.ok, extractedPlatform.issues.join("\n")).toBe(true);
+  expect(existsSync(join(extractedPlatform.extractedRoot, "src/biome/no-comments.ts"))).toBe(true);
+  expect(statSync(join(extractedPlatform.extractedRoot, "src/biome/no-comments.ts")).mode & 0o111).toBe(0);
+});
+
+test("assemblePlatformBundle fails closed when an extra exact entry is missing or symlinked", () => {
+  const pluginPolicy = makePluginReleasePolicy();
+  const fakeBin = join(makeTempDir("superman-exact-bin-fail-"), "superman");
+  writeFileSync(fakeBin, Buffer.from("#!/bin/sh\nexit 0\n"), { mode: 0o755 });
+
+  const missingRoot = makeMinimalReleaseSource();
+  rmSync(join(missingRoot, "src/biome/no-comments.ts"));
+  expect(() =>
+    assemblePlatformBundle({
+      policy: pluginPolicy,
+      version: "0.1.0",
+      platform: "darwin-arm64",
+      sourceRoot: missingRoot,
+      binaryPath: fakeBin,
+      overlaySkills: ["ship"],
+      expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
+    }),
+  ).toThrow("missing required release file: src/biome/no-comments.ts");
+
+  const symlinkRoot = makeMinimalReleaseSource();
+  rmSync(join(symlinkRoot, "src/biome/no-comments.ts"));
+  symlinkSync(join(symlinkRoot, "src/main.ts"), join(symlinkRoot, "src/biome/no-comments.ts"));
+  expect(() =>
+    assemblePlatformBundle({
+      policy: pluginPolicy,
+      version: "0.1.0",
+      platform: "darwin-arm64",
+      sourceRoot: symlinkRoot,
+      binaryPath: fakeBin,
+      overlaySkills: ["ship"],
+      expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
+    }),
+  ).toThrow("symlink");
 });

@@ -444,6 +444,15 @@ function parseExportReexport(tokens: readonly Token[], i: number, specifiers: St
   if (spec !== undefined) specifiers.push({ specifier: spec, kind: isTypeOnly ? "type" : "import" });
 }
 
+function readStaticStringConcat(tokens: readonly Token[], index: number): { value: string; next: number } | undefined {
+  const head = strAt(tokens, index);
+  if (head === undefined) return undefined;
+  const next = index + 1;
+  if (!isPunct(tokens, next, "+")) return { value: head, next };
+  const tail = readStaticStringConcat(tokens, index + 2);
+  return tail ? { value: head + tail.value, next: tail.next } : undefined;
+}
+
 function parseCallLikeSpecifier(
   tokens: readonly Token[],
   openIndex: number,
@@ -451,12 +460,12 @@ function parseCallLikeSpecifier(
   specifiers: StaticSpecifier[],
   issues: DynamicImportIssue[],
 ): void {
-  const literal = strAt(tokens, openIndex + 1);
+  const literal = readStaticStringConcat(tokens, openIndex + 1);
   if (
     literal !== undefined &&
-    (isPunct(tokens, openIndex + 2, ")") || (kind === "import" && isPunct(tokens, openIndex + 2, ",")))
+    (isPunct(tokens, literal.next, ")") || (kind === "import" && isPunct(tokens, literal.next, ",")))
   ) {
-    specifiers.push({ specifier: literal, kind });
+    specifiers.push({ specifier: literal.value, kind });
     return;
   }
   if (isColonKeyNext(tokens, openIndex + 2)) return;

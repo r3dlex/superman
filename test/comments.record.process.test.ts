@@ -1,16 +1,16 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
+import { readBiomeConfigForFixture } from "./support/biomeConfig.ts";
 import { nodeHost } from "./support/execHost.ts";
 
 const REPO_ROOT = join(import.meta.dirname, "..");
 const BIOME_BIN = join(REPO_ROOT, "node_modules", ".bin", "biome");
-const BIOME_CONFIG = join(REPO_ROOT, "biome.json");
 const BASELINE = ".superman/comment-baselines.json";
 const BUILTIN_SOURCES = {
   typescript: { kind: "builtin" },
@@ -37,7 +37,7 @@ function makeBiomeFixture(baseline: Record<string, unknown>, files: Record<strin
   const cwd = mkdtempSync(join(tmpdir(), "superman-comments-biome-"));
   tempDirs.push(cwd);
   gitIn(cwd, "init", "-b", "main");
-  copyFileSync(BIOME_CONFIG, join(cwd, "biome.json"));
+  writeFileSync(join(cwd, "biome.json"), readBiomeConfigForFixture(REPO_ROOT), "utf8");
   const config = JSON.parse(
     configTemplate({
       repoKind: "ts",
