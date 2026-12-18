@@ -11,7 +11,14 @@ spec §9.3, operator decisions 2026-12-09, 2026-12-14 and 2026-12-16).
   (recorded on 2026-12-14, spec §9.3). Whoever holds its token can change the
   repository's settings, rulesets and collaborators, and the tag ruleset lists
   the admin role as a bypass actor, so this identity can create, move or delete
-  tags, including the `v*` tags ADR 0006 reserves to André. It is also an
+  tags. The packaging amendment supersedes André-only tag authority: the
+  reviewed release workflow alone is authorized to create release tags for
+  merged non-`none` PRs under spec §12.2 (except the one-time human-authorized
+  first-publication path in `spec/superman-v0-release`); no agent identity is
+  authorized to create, update or delete tags
+  or publish; the fence below forbids tag creation, moving or deletion, and
+  publication (this identity's admin bypass remains a technical permission the
+  fence forbids using, §9.3). It is also an
   owner of the `r3dlex` organization, which makes it `admin` on every
   repository of the organization; spec §9.3 gives it acts on `r3dlex/superman`
   only, and the fence's "every other act on the forge" covers every other
@@ -28,7 +35,8 @@ spec §9.3, operator decisions 2026-12-09, 2026-12-14 and 2026-12-16).
   identity's or André's: pushing branches and opening PRs stay the agent
   identity's.
 - **It never** resolves a review thread, updates a PR's branch, merges with
-  `--admin`, or changes settings, rulesets, collaborators or tags. A thread it
+  `--admin`, creates, moves or deletes tags, publishes release artifacts, or
+  changes settings, rulesets or collaborators. A thread it
   opened is André's to resolve: the agent identity resolves no approver's
   thread (spec §6.1, step 8), and `main`'s ruleset requires every thread
   resolved before a merge.
