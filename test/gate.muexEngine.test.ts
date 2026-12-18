@@ -2020,6 +2020,7 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
     candSrc: string;
     baseLine: number;
     candLine: number;
+    baseMutantFile?: string;
     emitSha?: boolean;
     criticalModules?: readonly { id: string; module: string }[];
     dispositions?: readonly EngineReviewedDisposition[];
@@ -2027,7 +2028,10 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
     const candDir = makeTempDir("superman-muex-cmpeq-cand-");
     const baseDir = makeTempDir("superman-muex-cmpeq-base-");
     setupPlainMixProject(candDir, { "lib/a.ex": opts.candSrc });
-    setupPlainMixProject(baseDir, { "lib/a.ex": opts.baseSrc });
+    setupPlainMixProject(baseDir, {
+      "lib/a.ex": opts.baseSrc,
+      ...(opts.baseMutantFile ? { [opts.baseMutantFile]: opts.baseSrc } : {}),
+    });
     const seenParseCwds: { rev?: string; cwd: string }[] = [];
     const stubAdapter: MutationEngineAdapter = {
       name: "stub-eq-cmp",
@@ -2045,6 +2049,7 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
         writeFileSync(
           outputPath,
           JSON.stringify({
+            file: run.revision === "base" ? (opts.baseMutantFile ?? "lib/a.ex") : "lib/a.ex",
             line: run.revision === "base" ? opts.baseLine : opts.candLine,
             ...(opts.emitSha ? { sha: run.revision === "base" ? SHA_BASE : SHA_EVAL } : {}),
           }),
@@ -2063,7 +2068,7 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
       runMeasured: async () => ({ ok: true }),
       parseReport: ({ outputPath, cwd, run }) => {
         seenParseCwds.push({ rev: run.revision, cwd });
-        const doc = JSON.parse(readFileSync(outputPath, "utf8")) as { line: number; sha?: string };
+        const doc = JSON.parse(readFileSync(outputPath, "utf8")) as { file: string; line: number; sha?: string };
         return {
           ok: true,
           partial: false,
@@ -2072,7 +2077,7 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
           mutants: [
             {
               id: `eq-${doc.line}`,
-              file: "lib/a.ex",
+              file: doc.file,
               line: doc.line,
               span: { startLine: doc.line, endLine: doc.line },
               mutation: { mutator: "EqMutator", description: `eq line ${doc.line}` },
@@ -2109,12 +2114,13 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
     return { res, baseDir, candDir, seenParseCwds };
   }
 
-  test("passes compare lane parsing and line-bounding only-equivalents reports against each revision root", async () => {
+  test("passes compare lane parsing and resolving only-equivalents report files against each revision root", async () => {
     const out = await runOnlyEquivCompareFixture({
-      baseSrc: "defmodule A do\n  def f(x), do: x\n  def g(x), do: x\n  def h(x), do: x\nend\n",
+      baseSrc: "defmodule A do\n  def f(x), do: x\nend\n",
       candSrc: "defmodule A do\n  def f(x), do: x\nend\n",
-      baseLine: 5,
+      baseLine: 1,
       candLine: 1,
+      baseMutantFile: "lib/base_only.ex",
     });
     expect(out.res.result).toMatchObject({ gate: "G6", status: "pass" });
     expect(out.seenParseCwds).toEqual([
@@ -2134,7 +2140,7 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
     expect(out.res.result).toMatchObject({ gate: "G6", status: "pass" });
   });
 
-  test("passes compare lane folding only-equivalents into score comparison and blocking critical modules on candidate only", async () => {
+  test("passes compare lane folding only-equivalents into score comparison and enforcing critical modules on candidate only", async () => {
     const baseSrc = "defmodule A do\n  def base_only(x), do: x\nend\n";
     const candSrc = "defmodule A do\n  def cand_only(x), do: x\nend\n";
     const candDisp: EngineReviewedDisposition = {
@@ -2156,7 +2162,7 @@ describe("base-vs-candidate comparison and whole-scope lanes", () => {
     const out = await runOnlyEquivCompareFixture({
       baseSrc,
       candSrc,
-      baseLine: 1,
+      baseLine: 2,
       candLine: 1,
       criticalModules: [{ id: "crit-a", module: "lib/a.ex" }],
       dispositions: [candDisp],
