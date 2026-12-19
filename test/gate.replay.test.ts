@@ -1012,6 +1012,31 @@ test("a typecheck configured as a list compiles base and candidate with every co
   }
 });
 
+test("a typecheck configured as a list compiles the base with every command before the candidate's first command", async () => {
+  const list = [
+    ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/core/tsconfig.json"],
+    ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/app/tsconfig.json"],
+  ];
+  const missing = {
+    status: 2,
+    stdout: "test/sym.test.ts(1,1): error TS2305: Module '\"../src/newMod.ts\"' has no exported member 'missingFn'.\n",
+  };
+  const clean = { status: 0, stdout: "" };
+  const { result, tsrs } = await replayWithTypecheck(
+    (call) => (call.args.includes("packages/core/tsconfig.json") ? clean : missing),
+    clean,
+    { typecheck: list },
+  );
+  expect(result.ok, result.reason).toBe(true);
+  expect(result.behaviorReplay?.baseOutcome).toMatchObject({ classification: "missing-symbol" });
+  expect(tsrs.map((call) => `${call.cwd?.split("/").at(-1)} ${call.args[call.args.indexOf("-p") + 1]}`)).toEqual([
+    "base packages/core/tsconfig.json",
+    "base packages/app/tsconfig.json",
+    "candidate packages/core/tsconfig.json",
+    "candidate packages/app/tsconfig.json",
+  ]);
+});
+
 test("a clean base typecheck is missing compiler evidence, never the fallback diagnostic refusal", async () => {
   // The base compile exits 0 with no stderr: there is no compiler evidence for the base failure at all, so G6
   // must refuse as unavailable (baseErrors.length === 0) instead of falling through to the diagnostics check

@@ -1,10 +1,3 @@
-/**
- * G9 red–green behavior replay and refactor commit-history replay.
- *
- * All subprocess execution goes through `src/exec.ts` (`exec` / `runOwned`)
- * with explicit argv arrays, isolated temporary snapshots, and sanitized child
- * environments. Temporary directories are always removed in `finally`.
- */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -352,9 +345,7 @@ function blocked(reason: string): SnapshotEval {
 function parseJson(raw: string): unknown {
   try {
     return JSON.parse(raw);
-  } catch {
-    // Invalid JSON returns undefined.
-  }
+  } catch {}
 }
 
 function parseVitestReport(raw: string): VitestJsonReport | undefined {
@@ -429,8 +420,6 @@ async function confirmMissingWithTypecheck(
   if (!ctx.config.gates.typecheck.length) {
     return "G9: missing symbol or module compiler evidence unavailable";
   }
-  // Each configured command compiles its own project; a list's commands together are the full typecheck. Every
-  // command runs, one at a time, base first, so a list never runs two compilers at once.
   const compile = (cwd: string) =>
     runInTurn(typecheckArgvs(ctx.config.gates.typecheck), (argv) =>
       runOwned(

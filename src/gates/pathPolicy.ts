@@ -1,14 +1,3 @@
-/**
- * G4 path policy evaluator and branch classifier (spec §5.3–5.4, full parity
- * with `.superman/deno-bootstrap/pr-policy.ts`).
- *
- * Classifies branches into `main`, `spec` (including single-hyphen and legacy
- * double-hyphen lanes landed onto the longest base spec slug), `ticket`,
- * `chore/skills-*`, `chore/wiki-*`, or a single-line `unknown` refusal.
- * Enforces effective policy closure, protected fields, ratchet monotonicity,
- * regular-file knowledge exceptions, base-declared `Kind: knowledge` lockdown,
- * candidate-tree NFC lowercase collisions, and case/Unicode protected aliases.
- */
 import { parseNameStatusZ } from "../affected/gitDiff.ts";
 import type { ProtectedField, SupermanConfig } from "../config.ts";
 import { exec } from "../exec.ts";
@@ -160,7 +149,6 @@ function matchTicketBranch(
   return { slug: match[compiled.slugGroup], number, rawNumber };
 }
 
-/** Classifies a branch name into its G4 PR kind or a single-line refusal. */
 export function classifyBranch(branch: string, options: ClassifyBranchOptions): BranchClassification {
   const baseBranch = options.baseBranch ?? "main";
   if (branch === baseBranch) return { kind: "main" };
@@ -463,7 +451,6 @@ async function evaluateTicketFiles(
     } else if (file === baselinePath) {
       await checkCommentBaselineFile(options, "ticket", findings);
     } else if (file === "package.json" && !policyPaths.has(file)) {
-      // Protected package fields are validated separately; unrelated metadata stays editable.
     } else if (
       policyPaths.has(file) ||
       isDisallowedGovernedWrite(file) ||
@@ -497,7 +484,6 @@ function deduplicateFindings(findings: readonly PathPolicyFinding[]): PathPolicy
   return unique;
 }
 
-/** Evaluates full G4 path policy for `baseSha...candidateSha` on `branch`. */
 export async function evaluatePathPolicy(options: PathPolicyOptions): Promise<PathPolicyResult> {
   const [baseEntries, candidateEntries, diffText] = await Promise.all([
     lsTreeEntries(options.cwd, options.baseSha, options.target),
