@@ -53,6 +53,18 @@ test("recognizes required sections only as level-two ATX headings with valid spa
     ok: false,
     missing: ["Summary"],
   });
+  expect(validatePrBody(validBody.replace("## Summary", "a# Summary"))).toEqual({
+    ok: false,
+    missing: ["Summary"],
+  });
+  expect(validatePrBody(validBody.replace("## Summary", "# Summary"))).toEqual({
+    ok: false,
+    missing: ["Summary"],
+  });
+  expect(validatePrBody(validBody.replace("## Evidence", "# Evidence"))).toEqual({
+    ok: false,
+    missing: ["Evidence"],
+  });
   expect(validatePrBody(validBody.replace("## Summary", "####### Summary"))).toEqual({
     ok: false,
     missing: ["Summary"],
@@ -187,6 +199,15 @@ test("parses heading boundaries, trailing whitespace, and tab-separated closing 
   const levelZeroLikeLine = validBody.replace("Tests pass.", [" \tNote", "", "Tests pass."].join("\n"));
   expect(validatePrBody(levelZeroLikeLine)).toEqual({ ok: true });
 
+  expect(validatePrBody(validBody.replace("Changes the thing.", "##"))).toEqual({
+    ok: false,
+    missing: ["Summary"],
+  });
+  expect(validatePrBody(validBody.replace("Tests pass.", "#"))).toEqual({
+    ok: false,
+    missing: ["Evidence"],
+  });
+
   const subheadingOnlySummary = validBody.replace("Changes the thing.", ["### Child", "", "Child text."].join("\n"));
   expect(validatePrBody(subheadingOnlySummary)).toEqual({ ok: true });
 });
@@ -253,6 +274,15 @@ test("handles HTML comments line-wise without stripping delimiters inside fences
 
   const multilineCommentClosedHeading = validBody.replace("## Summary", ["<!--", "-->## Summary"].join("\n"));
   expect(validatePrBody(multilineCommentClosedHeading)).toEqual({ ok: true });
+
+  expect(validatePrBody(validBody.replace("## Evidence", "<!-->## Evidence"))).toEqual({
+    ok: false,
+    missing: ["Evidence", "Merge Danger", "Rule conflict"],
+  });
+  expect(validatePrBody(validBody.replace("## Evidence", "<!--->## Evidence"))).toEqual({
+    ok: false,
+    missing: ["Evidence", "Merge Danger", "Rule conflict"],
+  });
 });
 
 test("does not strip hashes that are not preceded by whitespace", () => {

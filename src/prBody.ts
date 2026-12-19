@@ -23,35 +23,42 @@ function isBlank(text: string): boolean {
 }
 
 function headingOf(line: string, index: number): Heading[] {
-  let cursor = 0;
-  while (line[cursor] === " ") cursor += 1;
-  if (cursor > 3) return [];
-  const hashStart = cursor;
-  while (line[cursor] === "#") cursor += 1;
-  const level = cursor - hashStart;
-  if (level === 0) return [];
-  if (line[cursor] !== " " && line[cursor] !== "\t") return [];
-  while (line[cursor] === " " || line[cursor] === "\t") cursor += 1;
-  let end = line.length;
-  while (line[end - 1] === " " || line[end - 1] === "\t") end -= 1;
-  let closingHashes = end;
-  while (line[closingHashes - 1] === "#") closingHashes -= 1;
-  if (line[closingHashes - 1] === " " || line[closingHashes - 1] === "\t") {
-    end = closingHashes;
-    while (line[end - 1] === " " || line[end - 1] === "\t") end -= 1;
+  const content = line.trimStart();
+  const indent = line.length - content.length;
+  if (indent > 3) return [];
+  if (content[0] !== "#") return [];
+  let level = 1;
+  if (content[1] === "#") level = 2;
+  const separator = content[level];
+  if (separator === undefined) return [{ index, level, title: "", line }];
+  if (separator !== " " && separator !== "\t") return [];
+  const titleText = content
+    .slice(level + 1)
+    .trimStart()
+    .trimEnd();
+  let title = titleText;
+  let end = titleText.length;
+  for (const ch of Array.from(titleText).reverse()) {
+    if (ch !== "#") break;
+    end -= 1;
   }
-  return [{ index, level, title: line.slice(cursor, end), line }];
+  if (titleText[end - 1] === " " || titleText[end - 1] === "\t") {
+    title = titleText.slice(0, end - 1).trimEnd();
+  }
+  return [{ index, level, title, line }];
 }
 
 function fenceOf(line: string): Fence | undefined {
-  let indent = 0;
-  while (line[indent] === " ") indent += 1;
+  const trimmed = line.trimStart();
+  const indent = line.length - trimmed.length;
   if (indent > 3) return undefined;
-  const trimmed = line.slice(indent);
   const char = trimmed[0];
   if (char !== "`" && char !== "~") return undefined;
   let length = 0;
-  while (trimmed[length] === char) length += 1;
+  for (const ch of trimmed) {
+    if (ch !== char) break;
+    length += 1;
+  }
   if (length < 3) return undefined;
   return { char, length, rest: trimmed.slice(length) };
 }
@@ -61,25 +68,23 @@ function closingFence(line: string, fence: Fence): boolean {
   return marker !== undefined && marker.char === fence.char && marker.length >= fence.length && isBlank(marker.rest);
 }
 
+function stripRemaining(rest: string, text: string): { text: string; inComment: boolean } {
+  const parts = rest.split("<!--");
+  const before = parts.shift() ?? "";
+  if (parts.length === 0) return { text: text + before, inComment: false };
+  const afterOpen = parts.join("<!--");
+  const closes = afterOpen.split("-->");
+  if (closes.length < 2) return { text: text + before, inComment: true };
+  closes.shift();
+  return stripRemaining(closes.join("-->"), text + before);
+}
+
 function stripComments(line: string, inComment: boolean): { text: string; inComment: boolean } {
-  let text = "";
-  let index = 0;
-  if (inComment) {
-    const end = line.indexOf("-->", index);
-    if (end === -1) return { text, inComment: true };
-    index = end + 3;
-  }
-  for (;;) {
-    const start = line.indexOf("<!--", index);
-    if (start === -1) {
-      text += line.slice(index);
-      return { text, inComment: false };
-    }
-    text += line.slice(index, start);
-    const end = line.indexOf("-->", start);
-    if (end === -1) return { text, inComment: true };
-    index = end + 3;
-  }
+  if (!inComment) return stripRemaining(line, "");
+  const parts = line.split("-->");
+  if (parts.length < 2) return { text: "", inComment: true };
+  parts.shift();
+  return stripRemaining(parts.join("-->"), "");
 }
 
 function parseBody(body: string): { lines: string[]; headings: Heading[] } {
@@ -129,7 +134,7 @@ export function validatePrBody(body: string): PrBodyValidation {
       (heading) => heading.level === 2 && heading.title.toLowerCase() === section.toLowerCase(),
     );
     const heading = headings[position];
-    const next = headings.slice(position + 1).find((candidate) => candidate.level <= 2);
+    const next = headings[position + 1];
     const end = next?.index ?? lines.length;
     const hasContent =
       heading !== undefined &&
