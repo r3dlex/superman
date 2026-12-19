@@ -1517,15 +1517,15 @@ The format survey above retains historical descriptions of upstream npm capabili
 | 21 | M7b | Gate cache: content-hash key, local and Actions tiers | 13 | Actions cache step lands with 24's follow-up |
 | 22 | M7b | Remote gate cache: read-only PRs, signed writes from `main` | 21 | `spec/superman-v0-remote-cache`: `affected.cache.remote` (url, public key) in `superman.config.json`, `superman-cache-write` Environment wiring; R2 bucket and keys are a manual André step |
 | 23 | M7b | Attributed incidents, PR incidence and fresh safety ledger | 13, 07, 22 | Trusted audit/writer identities and retention are configured with 24 |
-| 24 | M7b | Complete-provider activation, verified typechecks and separate writers | 14, 15, 16, 17, 18, 19, 20, 21, 22, 23 | Protected affected config/workflows, GEN-002/local ADR, §8 runner/image/access profiles, live fresh-ledger and manual setup evidence |
+| 24 | M7b | Complete-provider activation, verified typechecks and separate writers | None | Protected affected config/workflows, GEN-002/local ADR, §8 runner/image/access profiles, live fresh-ledger and manual setup evidence |
 | 25 | post-v0 | Go provider (`go list -deps -json`) | 12 | none |
 | 26 | post-v0 | Affected deploys (design only in v0) | 24 | deploy workflow, when built |
 | 27 | M7c | Vault/wiki scaffold and governed writes | 04, 05 | `spec/superman-v0-vault`: vault.json, scaffold, ≤25-line AGENTS; G12 not installed yet |
 | 28 | M7c | General OKF validator and blocking G12 | 27, 13, spec/superman-v0-vault | `spec/superman-v0-wiki-gate`: activate full-parser gate/policy/checks with its own log entry |
-| 29 | M7c | wiki-ingest and ship handoff | 28, 09, spec/superman-v0-wiki-gate, spec/superman-v0-wiki-gate-activate | `spec/superman-v0-wiki-skills`: hashes/catalog and draft-first ingest activation |
-| 30 | M7c | wiki-lint and nightly wiki-only PRs | 29, 24, spec/superman-v0-wiki-skills, spec/superman-v0-wiki-skills-activate | `spec/superman-v0-wiki-maintenance`: isolated bot/model runner after manual credential setup |
+| 29 | M7c | wiki-ingest and ship handoff | spec/superman-v0-wiki-gate-activate | `spec/superman-v0-wiki-skills`: hashes/catalog and draft-first ingest activation |
+| 30 | M7c | wiki-lint and nightly wiki-only PRs | 29, 24, spec/superman-v0-wiki-skills-activate | `spec/superman-v0-wiki-maintenance`: isolated bot/model runner after manual credential setup |
 | 31 | M7c | Optional pinned CodeGraph MCP context | 27, 10, spec/superman-v0-vault | `spec/superman-v0-codegraph`: selected-harness config/ignore adoption, no installer |
-| 32 | M7c | Superman's own reviewed wiki | 29, 30, 31, spec/superman-v0-wiki-skills, spec/superman-v0-wiki-maintenance, spec/superman-v0-wiki-maintenance-activate, spec/superman-v0-codegraph, spec/superman-v0-codegraph-activate | No new policy; candidate→wiki/index/log dogfood PR closes M7c |
+| 32 | M7c | Superman's own reviewed wiki | 29, 30, spec/superman-v0-wiki-maintenance-activate, spec/superman-v0-codegraph-activate | No new policy; candidate→wiki/index/log dogfood PR closes M7c |
 | 33 | M10c | Deno release bundles and native binary parity | 06, 10, spec/superman-v0-release-assets | Consume already-reviewed policy; release workflow/uploader activation remains ticket 11's follow-up |
 | 34 | M1 follow-up | Harden pr open and doctor after the ticket 01–03 review | spec/superman-v0--g6-pr-lane-narrow, spec/superman-v0-harden-policy | Prerequisite `spec/superman-v0-harden-policy` widens SUP-002 to `src/` and defers `deno.digests` to Row A1 (decision 60); `ticket/superman-v0-34` lands the remaining push-identity and doctor fixes (decision 51) |
 | 35 | M7d | Mutation-engine seam, declarations and pins **(2026-12-01)** | 13 | none |
