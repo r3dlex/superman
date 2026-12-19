@@ -1,12 +1,3 @@
-/**
- * Zero-runtime-dependency TypeScript/JavaScript import, re-export, require,
- * literal dynamic-import, and triple-slash reference extractor (ADR 0003,
- * spec §5.7). Strips comments, strings, templates, and regex literals so
- * non-code text never creates false dependency edges, while detecting
- * non-literal `import(expr)`, `require(expr)`, `createRequire`, aliased
- * `require`, and ambient/module augmentations.
- */
-
 export type ImportKind = "import" | "require" | "type";
 
 type StaticSpecifier = { specifier: string; kind: ImportKind };
@@ -480,7 +471,6 @@ function isPropertyOrDeclPrev(tokens: readonly Token[], index: number): boolean 
   return isPunct(tokens, index, ".") || isId(tokens, index, "function") || isId(tokens, index, "class");
 }
 
-/** Extracts static specifiers, dynamic loader issues, and top-level module/ambient flags from TS/JS source text. */
 export function parseTsSource(source: string, jsx = false): ParsedTsSource {
   const { tokens, tripleSlashRefs, issues } = lexTs(source, jsx);
   const specifiers: StaticSpecifier[] = [...tripleSlashRefs];

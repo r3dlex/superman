@@ -1,8 +1,3 @@
-/**
- * Read-only Git inspection for the shared change model: H/B/M separation,
- * rename/delete-aware `--name-status -z -M` diff parsing, shallow-clone
- * merge-base detection, and snapshot object hashing through `src/exec.ts`.
- */
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -52,7 +47,6 @@ async function runGit(
   return { stdout: outcome.stdout };
 }
 
-/** Parses `git diff --name-status -z -M` output preserving rename old paths and deletions. */
 export function parseNameStatusZ(stdout: string): ChangedFile[] {
   const tokens = stdout.split("\0");
   const files: ChangedFile[] = [];
@@ -255,7 +249,6 @@ async function resolveBaseRevision(
   return { ok: true, baseSha: baseOut.stdout.trim() };
 }
 
-/** Extracts a branch name from GitHub ref env vars without letting tags spoof branches. */
 export function resolveGithubBranchRef(env: Record<string, string | undefined>): string {
   if (env.GITHUB_REF) {
     return env.GITHUB_REF.startsWith("refs/heads/") ? env.GITHUB_REF.slice(11) : "";

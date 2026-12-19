@@ -1,8 +1,3 @@
-/**
- * Declared broad process rules, runtime assets, non-import inputs, and
- * `affected.links` target drafting helpers for the TS/JS provider (ADR 0010,
- * spec §5.7, §5.10).
- */
 import type { AffectedGlobRule, AffectedTargetKind, SupermanConfig } from "../config.ts";
 import { matchesAny } from "../glob.ts";
 import { compareText, DEFAULT_AFFECTED_IGNORE, normalizeRepoPath, type PathTouch } from "./forceFull.ts";

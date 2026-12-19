@@ -462,6 +462,39 @@ describe("verified compiler-project typecheck scope (ticket 13 AC 8)", () => {
     );
   });
 
+  test("an output option in a config a project extends counts even where the project's own config overrides it, so tracked outputs there run the full typecheck", async () => {
+    const json = (value: Record<string, unknown>) => `${JSON.stringify(value)}\n`;
+    const model = await modelFor("packages/util/src/u.ts", {
+      "packages/util/tsconfig.json": json({
+        extends: "./tsconfig.base.json",
+        compilerOptions: { outDir: "dist" },
+        include: ["src/**/*.ts"],
+      }),
+      "packages/util/tsconfig.base.json": json({ compilerOptions: { composite: true, outDir: "lib" } }),
+      "packages/util/lib/u.d.ts": "export declare const u: number;\n",
+    });
+    expect(typecheckArgvs(model)).toEqual([]);
+    expect(model.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; compiler project util has tracked output packages/util/lib/u.d.ts (outDir packages/util/lib); generated outputs are not proof`,
+    );
+  });
+
+  test("composite: true in a project's own config cannot hide composite: false in a config it extends, so the full typecheck runs", async () => {
+    const json = (value: Record<string, unknown>) => `${JSON.stringify(value)}\n`;
+    const model = await modelFor("packages/util/src/u.ts", {
+      "packages/util/tsconfig.json": json({
+        extends: "./tsconfig.base.json",
+        compilerOptions: { composite: true },
+        include: ["src/**/*.ts"],
+      }),
+      "packages/util/tsconfig.base.json": json({ compilerOptions: { composite: false } }),
+    });
+    expect(typecheckArgvs(model)).toEqual([]);
+    expect(model.typecheckFallback?.reason).toBe(
+      `${GLOB_UNAVAILABLE}; packages/util/tsconfig.json does not set compilerOptions.composite: true, so the compiler does not refuse an import outside compiler project util; an undeclared project edge is not proven absent`,
+    );
+  });
+
   test("declarations any declared project would emit beside its sources, and build info there, are outputs when tracked, so the full typecheck runs", async () => {
     const outputs: [string, string][] = [
       ["packages/core/src/a.ts", "packages/core/src/a.d.ts"],

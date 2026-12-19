@@ -1,8 +1,3 @@
-/**
- * Shared change-model orchestrator (GLOSSARY.md, ADR 0010, ADR 0016,
- * spec §5.5, §5.7, §5.10). Produces the exact `AffectedReceiptBlock` consumed
- * identically by `superman affected --json` and every gate stage receipt.
- */
 import type { AffectedTargetKind, SupermanConfig } from "../config.ts";
 import type { ExecHost } from "../exec.ts";
 import { asObject, nonEmptyText } from "../json.ts";
@@ -610,7 +605,6 @@ async function runProvidersInPrecedenceOrder(
   return [...monorepoRuns, ...otherRuns].sort((left, right) => compareText(left.summary.id, right.summary.id));
 }
 
-/** Pure change-model evaluator given resolved Git diff, config, and providers. */
 export async function evaluateChangeModel(options: EvaluateChangeModelOptions): Promise<AffectedReceiptBlock> {
   const safetyLedger: SafetyLedgerSummary = {
     ...(options.safetyLedger ?? DEFAULT_SAFETY_LEDGER),
@@ -643,7 +637,6 @@ export async function evaluateChangeModel(options: EvaluateChangeModelOptions): 
   return assembleAffectedReceipt({ options, runs, runtimeIdentity, criticalAcceptance, safetyLedger });
 }
 
-/** Resolves the Git diff and computes the `AffectedReceiptBlock` for a repository. */
 export async function computeAffectedForRepo(
   options: ComputeRepoAffectedOptions,
 ): Promise<{ ok: true; model: AffectedReceiptBlock } | { ok: false; error: string }> {

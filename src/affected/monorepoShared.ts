@@ -1,10 +1,3 @@
-/**
- * Shared monorepo provider core (Ticket 15, ADR 0010, spec §5.4–5.7):
- * native project/package graph validation, root ownership & overlap checks,
- * bounded reverse-dependent transitive closure (zero `while` loops),
- * SUP-008 runner command refusal, conservative required-test closure,
- * verified complete-project typecheck scoping, and fail-closed subprocess execution.
- */
 import type { AffectedTargetConfig, AffectedTargetKind, SupermanConfig } from "../config.ts";
 import { type ExecHost, exec } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
@@ -97,12 +90,10 @@ type ResolvedCommands = {
   sourceDependencies: string[];
 };
 
-/** Collects deduplicated, code-unit sorted repo-relative paths across changes, deletes, and renames. */
 export function uniqueChangedPaths(changed: readonly ChangedFile[]): string[] {
   return [...new Set(expandChangedPaths(changed).map((touch) => touch.path))].sort(compareText);
 }
 
-/** Returns exact sorted candidate paths matching any of the given repo-relative filenames (case-insensitively). */
 export function findRepoFiles(files: readonly string[], names: readonly string[]): string[] {
   const wanted = new Set(names.map((name) => normalizeRepoPath(name).toLowerCase()));
   const matched = new Set<string>();
@@ -113,19 +104,16 @@ export function findRepoFiles(files: readonly string[], names: readonly string[]
   return [...matched].sort(compareText);
 }
 
-/** Checks whether the evaluated candidate file list contains any of the specified root config files. */
 export function hasRepoFile(files: readonly string[], names: readonly string[]): boolean {
   return findRepoFiles(files, names).length > 0;
 }
 
-/** Rejects glob syntax outside `src/glob.ts`'s `*`/`**`/`?` subset so patterns never silently under-match. */
 export function assertSupportedGlobPattern(pattern: string, label: string): void {
   if (/[{}[\]]/u.test(pattern) || /[@+!*?]\(/u.test(pattern)) {
     throw new Error(`${label} uses unsupported dynamic/glob syntax: ${pattern}`);
   }
 }
 
-/** Validates a git revision argument before passing it to `nx` or `turbo` CLI queries. */
 export function isSafeGitRevision(ref: string): boolean {
   if (!ref || ref === "STAGED" || ref === "UNBORN" || ref === "WORKTREE" || ref.startsWith("-") || ref.includes("..")) {
     return false;
@@ -133,7 +121,6 @@ export function isSafeGitRevision(ref: string): boolean {
   return /^[A-Za-z0-9._/~^@+-]+$/u.test(ref);
 }
 
-/** Parses tool JSON strictly and fails closed on empty or malformed output. */
 export function parseJsonStrict(raw: string, label: string): unknown {
   const trimmed = raw.trim();
   if (!trimmed) throw new Error(`${label} returned empty JSON output`);
@@ -144,7 +131,6 @@ export function parseJsonStrict(raw: string, label: string): unknown {
   }
 }
 
-/** Executes a monorepo query tool through `src/exec.ts` with explicit env and `provider-missing:<id>` mapping. */
 export async function runMonorepoTool(options: MonorepoToolOptions): Promise<MonorepoToolOutput> {
   const childEnv: Record<string, string | undefined> = {
     ...(options.env ?? process.env),
@@ -173,7 +159,6 @@ export async function runMonorepoTool(options: MonorepoToolOptions): Promise<Mon
   return { status: outcome.status ?? 1, stdout: outcome.stdout, stderr: outcome.stderr };
 }
 
-/** Validates a repo-relative path or pattern; rejects empty, root-claiming `.`, absolute, or traversal paths. */
 export function normalizeRelativeRepoInput(rawPath: string, label: string): string {
   if (!rawPath || /^[A-Za-z]:/u.test(rawPath)) {
     throw new Error(`${label}: ${rawPath}`);
@@ -185,12 +170,10 @@ export function normalizeRelativeRepoInput(rawPath: string, label: string): stri
   return normalized;
 }
 
-/** Validates a repo-relative project root; rejects empty, root-claiming `.`, absolute, or traversal paths. */
 function normalizeProjectRoot(rawRoot: string, providerId: MonorepoProviderId, projectId: string): string {
   return normalizeRelativeRepoInput(rawRoot, `${providerId} project ${projectId} has invalid root path`);
 }
 
-/** Returns true when a repo-relative path lies strictly inside a validated project root. */
 export function isUnderProjectRoot(filePath: string, root: string): boolean {
   return filePath === root || filePath.startsWith(`${root}/`);
 }
@@ -348,7 +331,6 @@ function checkForbiddenRunnerArgv(argv: readonly string[], fromEnvSplit: boolean
   return false;
 }
 
-/** Refuses configured test/typecheck commands that resolve to moon/Nx/Turborepo binaries (SUP-008). */
 export function isForbiddenMonorepoRunnerArgv(argv: readonly string[]): boolean {
   return checkForbiddenRunnerArgv(argv, false);
 }
@@ -561,7 +543,6 @@ function collectDirectOwnership(params: {
   return { directIds, claimed, rootClaimed, reasonsByProject };
 }
 
-/** Verifies a native monorepo graph and produces conservative `ProviderOutput` or throws fail-closed. */
 export function evaluateMonorepoGraph(graph: MonorepoNativeGraph, input: AffectedProviderInput): ProviderOutput {
   if (graph.globalTriggerReason) {
     throw new Error(`${graph.providerId} global/workspace input trigger: ${graph.globalTriggerReason}`);

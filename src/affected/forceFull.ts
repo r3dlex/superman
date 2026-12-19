@@ -1,18 +1,11 @@
-/**
- * Built-in force-full trigger classification, ignore precedence, and runtime
- * asset protection for the shared change model (spec §5.7, §5.10, ADR 0010,
- * ADR 0016).
- */
 import { posix } from "node:path";
 import { isBlanketMarkdownIgnore, type SupermanConfig } from "../config.ts";
 import { matchesAny } from "../glob.ts";
 import { LEFTHOOK_PATHS } from "../lefthookPaths.ts";
 import type { ChangedFile, ForceFullGroup, ForceFullRecord, ForceFullTrigger } from "./types.ts";
 
-/** Default documentation ignores. Never emits blanket `**\/*.md`. */
 export const DEFAULT_AFFECTED_IGNORE: readonly string[] = ["docs/**", ".scratch/**"];
 
-/** §5.10 deno runtime, launch, config, lock, import-map, declaration, capability, env, compile, denort and build inputs. */
 const DENO_RUNTIME_PATTERNS: readonly string[] = [
   ".deno-version",
   "**/deno.json",
@@ -41,7 +34,6 @@ const DENO_RUNTIME_PATTERNS: readonly string[] = [
   "**/release-assets*.json",
 ];
 
-/** Detected-language lockfiles and toolchain version pins (spec §5.7). */
 const LOCK_TOOLCHAIN_PATTERNS: readonly string[] = [
   "pnpm-lock.yaml",
   "package-lock.json",
@@ -104,10 +96,8 @@ export function isRootPath(path: string): boolean {
   return !path.includes("/");
 }
 
-/** Provider configuration files that alter the whole workspace graph (spec §5.7). */
 const PROVIDER_CONFIG_PATTERNS: readonly string[] = [".moon/**", "nx.json", "turbo.json", "turbo.jsonc"];
 
-/** Built-in protected policy inputs (spec §5.3, §5.7). */
 const BUILT_IN_POLICY_PATTERNS: readonly string[] = [
   "superman.config.json",
   "superman.lock.json",
@@ -161,7 +151,6 @@ const GROUP_PRECEDENCE: Record<ForceFullGroup, number> = {
 
 export type PathTouch = { path: string; tag: "changed" | "deleted" | "renamed-from" | "renamed-to" };
 
-/** Code-unit string comparator for locale-independent byte-stable sorting. */
 export function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
@@ -171,7 +160,6 @@ export function normalizeRepoPath(path: string): string {
   return normalized === "." || normalized === "./" ? "" : normalized;
 }
 
-/** Expands each changed file into both old and new paths so base + candidate ownership merge cleanly. */
 export function expandChangedPaths(changed: readonly ChangedFile[]): PathTouch[] {
   const touches: PathTouch[] = [];
   for (const entry of changed) {
@@ -204,7 +192,6 @@ function matchesConfigProtected(path: string, config: SupermanConfig): boolean {
   return config.paths.protectedFields.some((entry) => normalizeRepoPath(entry.file).toLowerCase() === lower);
 }
 
-/** Classifies a single repository path into its highest-specificity force-full trigger, if any. */
 export function classifyForceFullPath(rawPath: string, config: SupermanConfig): ForceFullTrigger | undefined {
   const path = normalizeRepoPath(rawPath);
   if (!path || path === ".." || path.startsWith("../") || path.startsWith("/")) {
@@ -243,7 +230,6 @@ export function classifyForceFullPath(rawPath: string, config: SupermanConfig): 
   return undefined;
 }
 
-/** Collects force-full triggers across changed files (including renamed old paths). */
 export function collectFileForceFullTriggers(
   changedFiles: readonly ChangedFile[],
   config: SupermanConfig,
@@ -260,7 +246,6 @@ export function collectFileForceFullTriggers(
   return triggers;
 }
 
-/** Checks whether a path is a declared runtime asset or packaged skill that doc ignores must never suppress. */
 function isDeclaredRuntimeAsset(
   path: string,
   config: SupermanConfig,
@@ -295,7 +280,6 @@ function isDeclaredRuntimeAsset(
   return false;
 }
 
-/** Returns true only when an unclaimed path is non-runtime documentation covered by `affected.ignore`. */
 export function isIgnorableDocumentation(
   rawPath: string,
   config: SupermanConfig,
@@ -310,7 +294,6 @@ export function isIgnorableDocumentation(
   return matchesAny(normalizePatterns(ignorePatterns), path);
 }
 
-/** Deterministic deduplication and ordering of force-full triggers into a `ForceFullRecord`. */
 export function buildForceFullRecord(triggers: readonly ForceFullTrigger[]): ForceFullRecord | null {
   if (triggers.length === 0) return null;
   const seen = new Set<string>();

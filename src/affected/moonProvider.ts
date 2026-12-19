@@ -1,10 +1,3 @@
-/**
- * moon monorepo affected provider (Ticket 15, ADR 0010, spec §5.4–5.7).
- * Recorded against `moon 2.4.3`:
- * - Native graph: `moon project-graph --json`
- * - Affected query: `moon query projects --affected --downstream deep` with JSON stdin `{"files":[...]}`
- * - v2 fallback: `moon query affected --downstream deep` with JSON stdin `{"files":[...]}`
- */
 import { asObject, nonEmptyText } from "../json.ts";
 import { normalizeRepoPath } from "./forceFull.ts";
 import {
@@ -201,7 +194,6 @@ function findMoonProjectConfigChange(changedPaths: readonly string[]): string | 
   return undefined;
 }
 
-/** Creates the built-in `moon` monorepo provider (recorded against moon 2.4.3). */
 export function createMoonProvider(): AffectedProvider {
   return {
     id: "moon",

@@ -1,11 +1,3 @@
-/**
- * Pure snapshot-based TS/JS/deno module resolution: TS ESM `.js`->`.ts` mapping,
- * `tsconfig.json` `extends`/`paths`/`baseUrl`/`include`/`exclude`/`files`,
- * `package.json` `exports`/`imports` with multi-condition edge emission,
- * workspace discovery, and deno `deno.json(c)`/`import_map*.json`/custom
- * `importMap` support with fail-closed detection of unsupported resolution
- * forms (spec §5.7, §5.10, ADR 0010, ADR 0016).
- */
 import { posix } from "node:path";
 import { parseJsonc } from "../gates/effectiveConfig.ts";
 import { matchesAny } from "../glob.ts";
@@ -13,13 +5,6 @@ import { asObject, text } from "../json.ts";
 import { compareText, normalizeRepoPath } from "./forceFull.ts";
 import type { ImportKind } from "./tsParser.ts";
 
-/**
- * Node's built-in module names, as `node:module`'s `isBuiltin` reports them for bare specifiers (itself not
- * importable here: release policy forbids `node:module` in the compiled binary). A name missing from this list
- * is only ever treated as unresolved, which fails closed to the full required-test selection. The process-spawn
- * built-in is deliberately absent: `test/exec.test.ts` bans its name anywhere outside the exec seam, and leaving it
- * out only means an import of it stays unresolved.
- */
 const NODE_BUILTIN_MODULE_NAMES: ReadonlySet<string> = new Set([
   "assert",
   "assert/strict",
@@ -78,7 +63,6 @@ const NODE_BUILTIN_MODULE_NAMES: ReadonlySet<string> = new Set([
   "zlib",
 ]);
 
-/** Whether a bare specifier's root names a Node built-in module (`node:` specifiers are handled before resolution). */
 function isNodeBuiltinSpecifier(specifier: string): boolean {
   return NODE_BUILTIN_MODULE_NAMES.has(specifier.split("/")[0] as string);
 }
@@ -163,7 +147,6 @@ const DEP_SECTIONS = ["dependencies", "devDependencies", "peerDependencies", "op
 const UNSUPPORTED_DENO_KEYS = ["scopes", "workspace", "links", "patch"] as const;
 const KNOWN_CONDITIONS = ["types", "import", "require", "node", "deno", "default"] as const;
 
-/** Anchored glob matcher: patterns without `/` match only root-level paths, while `**` spans depths. */
 export function matchesAnchored(patterns: readonly string[], path: string): boolean {
   return matchesAny(
     patterns.map((p) => `/${p}`),
@@ -229,7 +212,6 @@ function collectSiblings(stem: string, exts: readonly string[], fileSet: Readonl
   return hits;
 }
 
-/** Resolves a normalized repo path candidate against `fileSet`, emitting all present runtime and declaration siblings. */
 function resolveRepoFiles(candidate: string | undefined, fileSet: ReadonlySet<string>): string[] {
   if (!candidate) return [];
   const clean = candidate.endsWith("/") ? candidate.slice(0, -1) : candidate;
@@ -606,19 +588,10 @@ async function loadAllDenoConfigs(params: {
   }
 }
 
-/**
- * Options for {@link buildResolutionEnv}.
- */
 export type ResolutionEnvOptions = {
-  /**
-   * Omit tsconfig parse/`extends`/cycle issues. Another provider owns typecheck scope in that mode and reports them;
-   * here they only mean some aliases are unknown, and every specifier that needed one is already unresolved, which
-   * fails closed on its own.
-   */
   omitTsconfigIssues?: boolean;
 };
 
-/** Builds a pure snapshot resolution environment from the tracked file inventory and revision blob reader. */
 export async function buildResolutionEnv(
   files: readonly string[],
   read: (path: string) => Promise<string | undefined>,
@@ -878,7 +851,6 @@ function resolveDenoLocalAlias(specifier: string, env: TsResolutionEnv): string[
   return [];
 }
 
-/** Resolves a static TS/JS/deno specifier within a snapshot resolution environment. */
 export function resolveTsSpecifier(
   fromFile: string,
   specifier: string,
