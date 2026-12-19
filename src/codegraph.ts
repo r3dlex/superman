@@ -1,6 +1,3 @@
-// Optional pinned CodeGraph MCP context contract (spec §5.9, ADR 0013).
-// External `@colbymchenry/codegraph@1.6.7` supplies agent-only stdio context;
-// never launch-time install, never gate authority, never redistributed.
 import { realpathSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
 import {
@@ -59,9 +56,6 @@ export const CODEGRAPH_IGNORE_ENTRIES = ["/.codegraph/", "/.codegraph-wsl/"] as 
 const CODEGRAPH_IGNORE_COMMENT = "# optional external agent context; never gate evidence";
 const OPENCODE_SCHEMA_URL = "https://opencode.ai/config.json";
 const CODEGRAPH_SERVER_KEY = "codegraph";
-// Strict minimal allowlist of safe OS/runtime variables forwarded to external
-// `codegraph` probes; ambient secrets, daemon overrides, and runtime-hijack
-// variables are never forwarded.
 const ALLOWED_PROBE_ENV_KEYS = new Set([
   "PATH",
   "HOME",
@@ -165,7 +159,6 @@ function normalizedProgramBase(posixPath: string): string {
   return base.replace(/\.(?:exe|cmd|bat|ps1|mjs|cjs|js|sh)$/u, "");
 }
 
-/** Validates an independently provisioned CodeGraph executable (never npx/installer/shell). */
 export function validateCodegraphExecutable(executable: string): string | undefined {
   if (!executable || /[\s\p{Cc}]/u.test(executable)) {
     return "codegraph executable must be a non-empty path without whitespace or control characters";
@@ -196,7 +189,6 @@ function canonicalRepoPath(value: string): string {
   }
 }
 
-/** Builds the exact reviewed stdio MCP launch specification for one repository root. */
 export function buildCodegraphLaunchSpec(repoPath: string, executable = CODEGRAPH_SERVER_KEY): CodegraphLaunchSpec {
   if (!repoPath || /[\p{Cc}]/u.test(repoPath)) {
     throw new Error("codegraph repository path must not be empty or contain control characters");
@@ -213,7 +205,6 @@ export function buildCodegraphLaunchSpec(repoPath: string, executable = CODEGRAP
   };
 }
 
-/** Builds a strict allowlisted child environment for CodeGraph probes and forces all four spec opt-outs. */
 export function buildCodegraphProbeEnv(baseEnv: Record<string, string | undefined>): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(baseEnv)) {
@@ -265,7 +256,6 @@ function validateLaunchEnv(env: Record<string, string>): string[] {
   return issues;
 }
 
-/** Validates a parsed CodeGraph MCP launch specification against spec §5.9. */
 export function validateCodegraphLaunch(
   spec: { command: string; args: readonly string[]; env: Record<string, string> },
   expectedRepoRoot: string,
@@ -314,9 +304,7 @@ function stripJsonc(raw: string): string {
 function parseJsonConfig(raw: string, allowComments: boolean): Record<string, unknown> | undefined {
   try {
     return asObject(JSON.parse(allowComments ? stripJsonc(raw) : raw));
-  } catch {
-    // Malformed JSON falls through to undefined.
-  }
+  } catch {}
   return undefined;
 }
 
@@ -426,7 +414,6 @@ type ParsedCodexCodegraph = {
   seenHeaders: Set<string>;
 };
 
-/** Walks characters outside single/double quoted TOML strings until `visit` returns true. */
 function walkUnquotedToml(input: string, visit: (ch: string, index: number) => boolean | undefined): void {
   let quote: '"' | "'" | null = null;
   let escaped = false;
@@ -743,7 +730,6 @@ function mergeCodexMcpConfig(existingText: string | undefined, spec: CodegraphLa
   return { ok: true, text: `${prefix}${block.replaceAll("\n", eol)}${eol}`, alreadyMatched: false };
 }
 
-/** Merges the reviewed CodeGraph MCP server into the selected host config, preserving sibling settings. */
 export function mergeHostMcpConfig(
   harness: Harness,
   existingText: string | undefined,
@@ -866,7 +852,6 @@ function inspectCodexMcpConfig(file: string, raw: string, expectedRepoRoot: stri
   return { harness: "codex", file, hasCodegraph: true, command: parsed.command, issues };
 }
 
-/** Validates a host MCP configuration file against the selected harness dialect and spec §5.9. */
 export function inspectHostMcpConfig(
   harness: Harness,
   file: string,
@@ -888,7 +873,6 @@ function normalizeGitignoreEntry(line: string): { negated: boolean; target: stri
   return undefined;
 }
 
-/** Returns required CodeGraph root ignore entries that are absent or negated in `.gitignore`. */
 export function inspectCodegraphGitignore(text: string | undefined): string[] {
   const ignored = new Map<string, boolean>(CODEGRAPH_IGNORE_ENTRIES.map((entry) => [entry, false]));
   if (text !== undefined) {
@@ -900,7 +884,6 @@ export function inspectCodegraphGitignore(text: string | undefined): string[] {
   return CODEGRAPH_IGNORE_ENTRIES.filter((entry) => !ignored.get(entry));
 }
 
-/** Merges missing CodeGraph root ignore entries into `.gitignore`, byte-stably preserving existing text. */
 export function mergeCodegraphGitignore(existingText: string | undefined): { text: string; missing: string[] } {
   const missing = inspectCodegraphGitignore(existingText);
   if (existingText === undefined) {

@@ -1,7 +1,3 @@
-// One forge identity for both supported modes (spec §9.3). The mode comes from
-// `identity.agent` alone: App mode mints an installation token from the App
-// key, machine-user mode uses the bot's supplied token. Both expose the same
-// four values so doctor and `pr open` never branch on the mode themselves.
 import { createPrivateKey, sign } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import type { AgentIdentity, AppIdentity } from "./config.ts";
@@ -19,7 +15,6 @@ export type HttpRequest = {
 
 type HttpResponse = { status: number; text(): Promise<string> };
 
-/** The narrow HTTP surface App metadata needs; tests pass a fake. */
 export type Http = (url: string, init: HttpRequest) => Promise<HttpResponse>;
 
 export type IdentityContext = {
@@ -39,7 +34,6 @@ export type ForgeIdentity = {
   expectedAuthor(): string;
 };
 
-/** A refusal the doctor prints as its own one-line failure. */
 export class IdentityError extends Error {
   constructor(
     message: string,
@@ -75,7 +69,6 @@ function jsonBase64url(value: unknown): string {
   return base64url(new TextEncoder().encode(JSON.stringify(value)));
 }
 
-/** GitHub App keys are PKCS#1 or PKCS#8 PEM; `createPrivateKey` accepts both. */
 function privateKey(pem: string) {
   try {
     return createPrivateKey(pem);
