@@ -6,16 +6,7 @@
  * environments. Temporary directories are always removed in `finally`.
  */
 import { createHash } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { type SupermanConfig, typecheckArgvs } from "../config.ts";
@@ -23,7 +14,7 @@ import { type ExecHost, type ExecResult, exec, runOwned } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import type { BehaviorReplay, RefactorReplay, RefactorReplayCommit, ReplayOutcome } from "../receipt.ts";
 import { runInTurn } from "../runTool.ts";
-import { toolEnvironment } from "../toolEnv.ts";
+import { linkSnapshotNodeModules, toolEnvironment } from "../toolEnv.ts";
 
 export type BehaviorReplayInput = {
   cwd: string;
@@ -145,6 +136,7 @@ const DEFAULT_REPLAY_TIMEOUT_MS = 90_000;
 const DEFAULT_REFACTOR_REPLAY_TIMEOUT_MS = 600_000;
 const TYPECHECK_TIMEOUT_MS = 20_000;
 const MAX_REPLAY_BYTES = 16 * 1024 * 1024;
+const MAX_DIAGNOSTIC_DETAIL_LENGTH = 160;
 const TREE_META = /^([0-7]{6}) \S+ [0-9a-f]{40,64}$/u;
 const TREE_RECORD = /^(([0-7]{6}) \S+ [0-9a-f]{40,64})\t(.+)$/u;
 const CANNOT_FIND_MODULE = /^Cannot find module '([^']+)' imported from /u;
@@ -331,13 +323,6 @@ async function loadTree(
   return tree;
 }
 
-function linkNodeModules(sourceRoot: string, snapshotPath: string): void {
-  const sourceModules = join(sourceRoot, "node_modules");
-  if (!existsSync(sourceModules) || !existsSync(snapshotPath)) return;
-  const targetModules = join(snapshotPath, "node_modules");
-  if (!existsSync(targetModules)) symlinkSync(realpathSync(sourceModules), targetModules, "dir");
-}
-
 async function materializeSnapshot(
   spec: { sourceRoot: string; temporary: string; name: string; sha: string },
   ctx: GitContext,
@@ -356,7 +341,7 @@ async function materializeSnapshot(
       return { ok: false, reason: `G9: failed to materialize ${spec.name} snapshot: ${detail}` };
     }
   }
-  linkNodeModules(spec.sourceRoot, snapshotPath);
+  linkSnapshotNodeModules(spec.sourceRoot, snapshotPath);
   return { ok: true, path: snapshotPath };
 }
 
@@ -570,6 +555,79 @@ function recordSuiteAncestors(
   }
 }
 
+function stripControlChars(line: string): string {
+  let cleaned = "";
+  for (const ch of line) {
+    const code = ch.charCodeAt(0);
+    if (code >= 0x20 && code !== 0x7f) cleaned += ch;
+    else if (code === 0x09) cleaned += " ";
+  }
+  return cleaned;
+}
+
+function sanitizeDiagnosticLine(raw: string): string {
+  for (const line of raw.replaceAll("\r", "\n").split("\n")) {
+    const single = stripControlChars(line).replace(/ +/gu, " ").trim();
+    if (single) {
+      return single.length > MAX_DIAGNOSTIC_DETAIL_LENGTH
+        ? `${single.slice(0, MAX_DIAGNOSTIC_DETAIL_LENGTH - 3)}...`
+        : single;
+    }
+  }
+  return "";
+}
+
+function formatStatusLabel(status: unknown): string {
+  if (typeof status !== "string") return "unknown";
+  return sanitizeDiagnosticLine(status) || "<empty>";
+}
+
+function formatNonAssertionFailure(
+  name: "base" | "candidate",
+  relPath: string,
+  status: unknown,
+  messages: readonly unknown[],
+): string {
+  const prefix = `G9: ${name} failure is not a completed behavior assertion (${relPath})`;
+  if (status !== "failed") {
+    return `${prefix}: status=${formatStatusLabel(status)} [hint: expected failed status with AssertionError messages]`;
+  }
+  if (messages.length === 0) {
+    return `${prefix}: status=failed (no failure messages) [hint: failed test reported no AssertionError messages]`;
+  }
+  if (messages.some((msg) => typeof msg !== "string")) {
+    return `${prefix}: non-string failure message [hint: expected string failureMessages starting with "AssertionError:"]`;
+  }
+  const strings = messages as readonly string[];
+  const hasAssertion = strings.some((msg) => msg.startsWith("AssertionError:"));
+  const offending = strings.find((msg) => !msg.startsWith("AssertionError:")) as string;
+  const detail = sanitizeDiagnosticLine(offending) || "status=failed";
+  const hint = hasAssertion
+    ? "AssertionError mixed with non-assertion failure"
+    : strings.length > 1
+      ? `multiple non-assertion failures (${strings.length})`
+      : "runtime error instead of AssertionError";
+  return `${prefix}: ${detail} [hint: ${hint}]`;
+}
+
+function formatFileSetupFailure(
+  name: "base" | "candidate",
+  relPath: string,
+  knownTest: boolean,
+  file: FileReport,
+): string {
+  const prefix = `G9: ${name} setup/import failure or unknown test file (${sanitizeDiagnosticLine(relPath)})`;
+  if (!knownTest) {
+    return `${prefix}: unexpected test file [hint: reported test file is not in changed tests]`;
+  }
+  const rawMessage = file.message as string;
+  if (rawMessage.length > 0) {
+    const detail = sanitizeDiagnosticLine(rawMessage) || "blank file message";
+    return `${prefix}: ${detail} [hint: file-level import/transform/setup error]`;
+  }
+  return `${prefix}: status=${formatStatusLabel(file.status)}, no assertionResults [hint: test file produced no completed assertions]`;
+}
+
 function classifyAssertion(
   name: "base" | "candidate",
   relPath: string,
@@ -595,11 +653,11 @@ function classifyAssertion(
     data.failed += 1;
   } else if (name === "base" && status === "failed" && messages.length === 1 && typeof messages[0] === "string") {
     const symbolMatch = MISSING_SYMBOL_RUNTIME.exec(messages[0]);
-    if (!symbolMatch) return `G9: ${name} failure is not a completed behavior assertion`;
+    if (!symbolMatch) return formatNonAssertionFailure(name, relPath, assertion.status, messages);
     data.missingSymbols.push({ path: relPath, symbol: symbolMatch[1] });
     data.failed += 1;
   } else {
-    return `G9: ${name} failure is not a completed behavior assertion`;
+    return formatNonAssertionFailure(name, relPath, assertion.status, messages);
   }
   recordSuiteAncestors(data.suites, relPath, assertion.ancestorTitles as string[], status === "failed");
   return undefined;
@@ -638,11 +696,12 @@ function collectSuiteData(ctx: RunContext, report: VitestJsonReport): ParsedSuit
     }
     const relPath = relative(baseReal, safeRealpath(file.name)).replaceAll("\\", "/");
     data.reported.push(relPath);
+    const knownTest = ctx.tests.includes(relPath);
     const loadMatch = CANNOT_FIND_MODULE.exec(file.message);
     if (
       ctx.name === "base" &&
       loadMatch &&
-      ctx.tests.includes(relPath) &&
+      knownTest &&
       file.status === "failed" &&
       Array.isArray(file.assertionResults) &&
       file.assertionResults.length === 0
@@ -652,12 +711,12 @@ function collectSuiteData(ctx: RunContext, report: VitestJsonReport): ParsedSuit
       continue;
     }
     if (
-      !ctx.tests.includes(relPath) ||
+      !knownTest ||
       file.message.length > 0 ||
       !Array.isArray(file.assertionResults) ||
       file.assertionResults.length === 0
     ) {
-      return `G9: ${ctx.name} setup/import failure or unknown test file`;
+      return formatFileSetupFailure(ctx.name, relPath, knownTest, file);
     }
     const fileError = collectFileAssertions(ctx.name, relPath, file, data);
     if (fileError) return fileError;
