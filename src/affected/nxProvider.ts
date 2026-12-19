@@ -1,10 +1,3 @@
-/**
- * Nx monorepo affected provider (Ticket 15, ADR 0010, spec §5.4–5.7).
- * Recorded against `nx 24.1.1`:
- * - Native graph: `nx graph --file=<tmp.json>` (cleaned up in `finally`)
- * - Affected query: `nx show projects --affected --base=<base> --head=<head> --json`
- * - Non-interactive env: `CI=true NX_DAEMON=false NX_INTERACTIVE=false`
- */
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -250,7 +243,6 @@ async function readNxNativeGraph(input: AffectedProviderInput): Promise<ParsedNx
   }
 }
 
-/** Creates the built-in `nx` monorepo provider (recorded against nx 24.1.1). */
 export function createNxProvider(): AffectedProvider {
   return {
     id: "nx",
