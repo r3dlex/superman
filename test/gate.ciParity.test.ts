@@ -1333,6 +1333,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
           head: { sha: headSha, ref: "spec/demo-gate-ci" },
           base: { sha: prBaseSha },
           merge_commit_sha: mergeSha,
+          body: "## Summary\n\nA note.\n\n## Agent's choices for review\n\nnone\n\n## Evidence\n\nTests pass.\n\n## Merge Danger\n\nLow.\n\n## Rule conflict\n\nNone.\n",
         },
       }),
     );

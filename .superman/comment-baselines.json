@@ -196,7 +196,7 @@
     "test/gate.scope.test.ts": 2,
     "test/gate.stageMutation.test.ts": 46,
     "test/gate.stageQuality.test.ts": 90,
-    "test/gate.traceability.test.ts": 20,
+    "test/gate.traceability.test.ts": 19,
     "test/git.test.ts": 2,
     "test/harness.test.ts": 24,
     "test/hook.precommit.test.ts": 5,
