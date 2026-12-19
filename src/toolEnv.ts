@@ -1,4 +1,14 @@
-import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  symlinkSync,
+} from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 
 /**
@@ -79,4 +89,37 @@ export function findArchgateNpmShim(program: string, pathValue: string | undefin
 
 export function archgateNpmShimMessage(shimPath: string): string {
   return `archgate resolves to npm shim ${shimPath}; set ARCHGATE_BIN to the native binary (for example ~/.archgate/bin/archgate)`;
+}
+
+function tryRealpath(filePath: string): string | undefined {
+  try {
+    return realpathSync(filePath);
+  } catch {}
+  return undefined;
+}
+
+function linkRealpathEntry(sourceDir: string, targetDir: string, name: string): void {
+  const target = tryRealpath(join(sourceDir, name));
+  if (target) symlinkSync(target, join(targetDir, name));
+}
+
+export function linkSnapshotNodeModules(sourceRoot: string, snapshotPath: string): void {
+  const resolvedSource = tryRealpath(join(sourceRoot, "node_modules"));
+  if (!resolvedSource || !statSync(resolvedSource).isDirectory() || !existsSync(snapshotPath)) return;
+  const targetNodeModules = join(snapshotPath, "node_modules");
+  if (existsSync(targetNodeModules)) return;
+  mkdirSync(targetNodeModules);
+  for (const entry of readdirSync(resolvedSource)) {
+    if (!entry.startsWith(".") || entry === ".pnpm") {
+      linkRealpathEntry(resolvedSource, targetNodeModules, entry);
+    }
+  }
+  const sourceBin = join(resolvedSource, ".bin");
+  if (statSync(sourceBin, { throwIfNoEntry: false })?.isDirectory()) {
+    const targetBin = join(targetNodeModules, ".bin");
+    mkdirSync(targetBin);
+    for (const command of readdirSync(sourceBin)) {
+      linkRealpathEntry(sourceBin, targetBin, command);
+    }
+  }
 }

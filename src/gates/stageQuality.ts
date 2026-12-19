@@ -17,7 +17,6 @@ import {
   realpathSync,
   rmSync,
   statSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -49,6 +48,7 @@ import {
   type ReceiptResult,
   type ReceiptResultInput,
 } from "../receipt.ts";
+import { linkSnapshotNodeModules } from "../toolEnv.ts";
 import { evaluateWikiCheck } from "../wiki/check.ts";
 import { isRepoRelativePath } from "./commentBaselines.ts";
 import { evaluateCommentTree, isCommentGateEnabled, resolveCommentBaselinePath } from "./commentGate.ts";
@@ -557,32 +557,6 @@ async function captureStatusSnapshot(
   return gitOut(root, args, target);
 }
 
-function tryRealpath(filePath: string): string | undefined {
-  try {
-    return realpathSync(filePath);
-  } catch {}
-  return undefined;
-}
-
-function linkSnapshotNodeModules(resolvedSource: string, targetNodeModules: string): void {
-  mkdirSync(targetNodeModules);
-  for (const entry of readdirSync(resolvedSource)) {
-    if (!entry.startsWith(".") || entry === ".pnpm") {
-      const target = tryRealpath(join(resolvedSource, entry));
-      if (target) symlinkSync(target, join(targetNodeModules, entry));
-    }
-  }
-  const sourceBin = join(resolvedSource, ".bin");
-  if (statSync(sourceBin, { throwIfNoEntry: false })?.isDirectory()) {
-    const targetBin = join(targetNodeModules, ".bin");
-    mkdirSync(targetBin);
-    for (const command of readdirSync(sourceBin)) {
-      const target = tryRealpath(join(sourceBin, command));
-      if (target) symlinkSync(target, join(targetBin, command));
-    }
-  }
-}
-
 async function materializeSnapshot(
   root: string,
   sha: string,
@@ -608,10 +582,7 @@ async function materializeSnapshot(
       mkdirSync(dirname(dest), { recursive: true });
       writeFileSync(dest, blob.stdout, "utf8");
     }
-    const resolvedNodeModules = tryRealpath(join(root, "node_modules"));
-    if (resolvedNodeModules && statSync(resolvedNodeModules).isDirectory()) {
-      linkSnapshotNodeModules(resolvedNodeModules, join(snap, "node_modules"));
-    }
+    linkSnapshotNodeModules(root, snap);
     return snap;
   } catch (err) {
     rmSync(snap, { recursive: true });

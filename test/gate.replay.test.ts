@@ -1,5 +1,15 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import type { SupermanConfig } from "../src/config.ts";
@@ -3897,4 +3907,520 @@ test("runBehaviorReplay runnerEnv enforces ARCHGATE_TELEMETRY=0 and PNPM_CONFIG_
   const vitestCalls = calls.filter((call) => call.program === "pnpm" && call.args.includes("vitest"));
   expect(vitestCalls).toHaveLength(2);
   for (const call of vitestCalls) assertReplayRunnerEnvParity(call.env);
+});
+
+test("runBehaviorReplay enriches assertion-level non-assertion failure diagnostics with relPath, bounded detail, and hint", async () => {
+  const testFile = "test/diag.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
+  const runCase = async (assertion: Record<string, unknown>, candidateFailure = false) =>
+    runBehaviorReplay({
+      cwd: "/repo",
+      baseSha: BASE,
+      candidateSha: CANDIDATE,
+      config: makeConfig(),
+      changedFiles: [testFile],
+      baseTree: new Map(),
+      candidateTree: new Map([[testFile, regular]]),
+      host: responderHost([
+        ...gitSnapshotRows(),
+        [
+          (call) => call.program === "pnpm" && call.args.includes("vitest"),
+          (call) => {
+            const isBase = call.cwd?.endsWith("/base");
+            const activeAssertion =
+              candidateFailure && isBase
+                ? {
+                    ancestorTitles: [],
+                    title: "diag",
+                    fullName: "diag",
+                    status: "failed",
+                    failureMessages: ["AssertionError: base red"],
+                  }
+                : assertion;
+            return writeVitestReports(call, [
+              {
+                file: testFile,
+                status: "failed",
+                assertions: [activeAssertion as FakeAssertion],
+              },
+            ]);
+          },
+        ],
+      ]).host,
+    });
+
+  const refErr = await runCase({
+    ancestorTitles: [],
+    title: "diag",
+    fullName: "diag",
+    status: "failed",
+    failureMessages: ["ReferenceError: candidateHelper is not defined\n    at test/diag.test.ts:12:3"],
+  });
+  expect(refErr.ok).toBe(false);
+  expect(refErr.behaviorReplay?.baseOutcome.status).toBe("blocked");
+  expect(refErr.reason).toBe(
+    "G9: base failure is not a completed behavior assertion (test/diag.test.ts): ReferenceError: candidateHelper is not defined [hint: runtime error instead of AssertionError]",
+  );
+
+  const typeErr = await runCase({
+    ancestorTitles: [],
+    title: "diag",
+    fullName: "diag",
+    status: "failed",
+    failureMessages: ["TypeError: Cannot read properties of undefined (reading 'bar')\n    at stack"],
+  });
+  expect(typeErr.ok).toBe(false);
+  expect(typeErr.reason).toBe(
+    "G9: base failure is not a completed behavior assertion (test/diag.test.ts): TypeError: Cannot read properties of undefined (reading 'bar') [hint: runtime error instead of AssertionError]",
+  );
+
+  const sanitized = await runCase({
+    ancestorTitles: [],
+    title: "diag",
+    fullName: "diag",
+    status: "failed",
+    failureMessages: ["\n  \u0000\n  SyntaxError:\tUn\u0007expected   tok\u007fen  \r\nsecond line"],
+  });
+  expect(sanitized.ok).toBe(false);
+  expect(sanitized.reason).toBe(
+    "G9: base failure is not a completed behavior assertion (test/diag.test.ts): SyntaxError: Unexpected token [hint: runtime error instead of AssertionError]",
+  );
+
+  const bareCr = await runCase({
+    ancestorTitles: [],
+    title: "diag",
+    fullName: "diag",
+    status: "failed",
+    failureMessages: ["RangeError: first\rsecond"],
+  });
+  expect(bareCr.ok).toBe(false);
+  expect(bareCr.reason).toBe(
+    "G9: base failure is not a completed behavior assertion (test/diag.test.ts): RangeError: first [hint: runtime error instead of AssertionError]",
+  );
+
+  const exact160 = `Error: ${"a".repeat(153)}`;
+  const atLimit = await runCase({
+    ancestorTitles: [],
+    title: "diag",
+    fullName: "diag",
+    status: "failed",
+    failureMessages: [exact160],
+  });
+  expect(atLimit.ok).toBe(false);
+  expect(atLimit.reason).toBe(
+    `G9: base failure is not a completed behavior assertion (test/diag.test.ts): ${exact160} [hint: runtime error instead of AssertionError]`,
+  );
+
+  const over160 = `Error: ${"b".repeat(154)}`;
+  const truncated = await runCase({
+    ancestorTitles: [],
+    title: "diag",
+    fullName: "diag",
+    status: "failed",
+    failureMessages: [over160],
+  });
+  expect(truncated.ok).toBe(false);
+  expect(truncated.reason).toBe(
+    `G9: base failure is not a completed behavior assertion (test/diag.test.ts): Error: ${"b".repeat(150)}... [hint: runtime error instead of AssertionError]`,
+  );
+
+  const mixed = await runCase({
+    ancestorTitles: [],
+    title: "diag",
+    fullName: "diag",
+    status: "failed",
+    failureMessages: ["AssertionError: expected 1 to be 2", "ReferenceError: helper is not defined\n    at line"],
+  });
+  expect(mixed.ok).toBe(false);
+  expect(mixed.reason).toBe(
+    "G9: base failure is not a completed behavior assertion (test/diag.test.ts): ReferenceError: helper is not defined [hint: AssertionError mixed with non-assertion failure]",
+  );
+
+  const multiRuntime = await runCase({
+    ancestorTitles: [],
+    title: "diag",
+    fullName: "diag",
+    status: "failed",
+    failureMessages: [
+      "TypeError: (0 , __vite_ssr_import_0__.x) is not a function",
+      "TypeError: (0 , __vite_ssr_import_0__.y) is not a function",
+    ],
+  });
+  expect(multiRuntime.ok).toBe(false);
+  expect(multiRuntime.reason).toBe(
+    "G9: base failure is not a completed behavior assertion (test/diag.test.ts): TypeError: (0 , __vite_ssr_import_0__.x) is not a function [hint: multiple non-assertion failures (2)]",
+  );
+
+  const nonString = await runCase({
+    ancestorTitles: [],
+    title: "diag",
+    fullName: "diag",
+    status: "failed",
+    failureMessages: ["AssertionError: x", 123],
+  });
+  expect(nonString.ok).toBe(false);
+  expect(nonString.reason).toBe(
+    'G9: base failure is not a completed behavior assertion (test/diag.test.ts): non-string failure message [hint: expected string failureMessages starting with "AssertionError:"]',
+  );
+
+  const emptyMsgs = await runCase({
+    ancestorTitles: [],
+    title: "diag",
+    fullName: "diag",
+    status: "failed",
+    failureMessages: [],
+  });
+  expect(emptyMsgs.ok).toBe(false);
+  expect(emptyMsgs.reason).toBe(
+    "G9: base failure is not a completed behavior assertion (test/diag.test.ts): status=failed (no failure messages) [hint: failed test reported no AssertionError messages]",
+  );
+
+  const blankMsg = await runCase({
+    ancestorTitles: [],
+    title: "diag",
+    fullName: "diag",
+    status: "failed",
+    failureMessages: ["   \n\u0000"],
+  });
+  expect(blankMsg.ok).toBe(false);
+  expect(blankMsg.reason).toBe(
+    "G9: base failure is not a completed behavior assertion (test/diag.test.ts): status=failed [hint: runtime error instead of AssertionError]",
+  );
+
+  const passedWithMsg = await runCase({
+    ancestorTitles: [],
+    title: "diag",
+    fullName: "diag",
+    status: "passed",
+    failureMessages: ["AssertionError: x"],
+  });
+  expect(passedWithMsg.ok).toBe(false);
+  expect(passedWithMsg.reason).toBe(
+    "G9: base failure is not a completed behavior assertion (test/diag.test.ts): status=passed [hint: expected failed status with AssertionError messages]",
+  );
+
+  const blankStatus = await runCase({
+    ancestorTitles: [],
+    title: "diag",
+    fullName: "diag",
+    status: "   ",
+    failureMessages: [],
+  });
+  expect(blankStatus.ok).toBe(false);
+  expect(blankStatus.reason).toBe(
+    "G9: base failure is not a completed behavior assertion (test/diag.test.ts): status=<empty> [hint: expected failed status with AssertionError messages]",
+  );
+
+  const nonStringStatus = await runBehaviorReplay({
+    cwd: "/repo",
+    baseSha: BASE,
+    candidateSha: CANDIDATE,
+    config: makeConfig(),
+    changedFiles: [testFile],
+    baseTree: new Map(),
+    candidateTree: new Map([[testFile, regular]]),
+    host: responderHost([
+      ...gitSnapshotRows(),
+      [
+        (call) => call.program === "pnpm" && call.args.includes("vitest"),
+        (call) => {
+          const outIdx = call.args.indexOf("--outputFile");
+          const reportPath = call.args[outIdx + 1];
+          const completionPath = call.env?.SUPERMAN_REPLAY_COMPLETION ?? "";
+          const abs = join(call.cwd ?? "", testFile);
+          writeFileSync(
+            reportPath,
+            JSON.stringify({
+              numTotalTestSuites: 1,
+              numPassedTestSuites: 0,
+              numFailedTestSuites: 1,
+              numPendingTestSuites: 0,
+              numTotalTests: 1,
+              numPassedTests: 0,
+              numFailedTests: 1,
+              numPendingTests: 0,
+              numTodoTests: 0,
+              success: false,
+              testResults: [
+                {
+                  name: abs,
+                  status: "failed",
+                  message: "",
+                  assertionResults: [
+                    { ancestorTitles: [], title: "diag", fullName: "diag", status: 42, failureMessages: [] },
+                  ],
+                },
+              ],
+            }),
+          );
+          writeFileSync(
+            completionPath,
+            JSON.stringify({
+              schema: 1,
+              modules: 1,
+              tests: [{ file: abs, fullName: "diag", status: "failed" }],
+              suiteErrors: 0,
+              unhandledErrors: 0,
+              hookFailures: 0,
+              unfinishedHooks: 0,
+              reason: "failed",
+            }),
+          );
+          return { status: 1, stdout: `JSON report written to ${reportPath}\n`, stderr: "" };
+        },
+      ],
+    ]).host,
+  });
+  expect(nonStringStatus.ok).toBe(false);
+  expect(nonStringStatus.reason).toBe(
+    "G9: base failure is not a completed behavior assertion (test/diag.test.ts): status=unknown [hint: expected failed status with AssertionError messages]",
+  );
+
+  const candErr = await runCase(
+    {
+      ancestorTitles: [],
+      title: "diag",
+      fullName: "diag",
+      status: "failed",
+      failureMessages: ["TypeError: (0 , __vite_ssr_import_0__.fn) is not a function"],
+    },
+    true,
+  );
+  expect(candErr.ok).toBe(false);
+  expect(candErr.behaviorReplay?.candidateOutcome.status).toBe("blocked");
+  expect(candErr.reason).toBe(
+    "G9: candidate failure is not a completed behavior assertion (test/diag.test.ts): TypeError: (0 , __vite_ssr_import_0__.fn) is not a function [hint: runtime error instead of AssertionError]",
+  );
+});
+
+test("runBehaviorReplay enriches file-level setup, import, transform, and empty assertionResults diagnostics", async () => {
+  const testFile = "test/diag.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
+  const runFileCase = async (fileEntry: Record<string, unknown>) =>
+    runBehaviorReplay({
+      cwd: "/repo",
+      baseSha: BASE,
+      candidateSha: CANDIDATE,
+      config: makeConfig(),
+      changedFiles: [testFile],
+      baseTree: new Map(),
+      candidateTree: new Map([[testFile, regular]]),
+      host: responderHost([
+        ...gitSnapshotRows(),
+        [
+          (call) => call.program === "pnpm" && call.args.includes("vitest"),
+          (call) => {
+            const outIdx = call.args.indexOf("--outputFile");
+            const reportPath = call.args[outIdx + 1];
+            const completionPath = call.env?.SUPERMAN_REPLAY_COMPLETION ?? "";
+            const cwd = call.cwd ?? "";
+            const resolvedEntry = {
+              ...fileEntry,
+              name: String(fileEntry.name).replace("$CWD", cwd),
+            };
+            writeFileSync(
+              reportPath,
+              JSON.stringify({
+                numTotalTestSuites: 1,
+                numPassedTestSuites: 0,
+                numFailedTestSuites: 1,
+                numPendingTestSuites: 0,
+                numTotalTests: 0,
+                numPassedTests: 0,
+                numFailedTests: 0,
+                numPendingTests: 0,
+                numTodoTests: 0,
+                success: false,
+                testResults: [resolvedEntry],
+              }),
+            );
+            writeFileSync(
+              completionPath,
+              JSON.stringify({
+                schema: 1,
+                modules: 1,
+                tests: [],
+                suiteErrors: 1,
+                unhandledErrors: 0,
+                hookFailures: 0,
+                unfinishedHooks: 0,
+                reason: "failed",
+              }),
+            );
+            return { status: 1, stdout: `JSON report written to ${reportPath}\n`, stderr: "" };
+          },
+        ],
+      ]).host,
+    });
+
+  const syntaxErr = await runFileCase({
+    name: `$CWD/${testFile}`,
+    status: "failed",
+    message: "SyntaxError: Unexpected token (3:10)\n  at transform",
+    assertionResults: [],
+  });
+  expect(syntaxErr.ok).toBe(false);
+  expect(syntaxErr.reason).toBe(
+    "G9: base setup/import failure or unknown test file (test/diag.test.ts): SyntaxError: Unexpected token (3:10) [hint: file-level import/transform/setup error]",
+  );
+
+  const blankMessage = await runFileCase({
+    name: `$CWD/${testFile}`,
+    status: "failed",
+    message: "  \n\u0000",
+    assertionResults: [],
+  });
+  expect(blankMessage.ok).toBe(false);
+  expect(blankMessage.reason).toBe(
+    "G9: base setup/import failure or unknown test file (test/diag.test.ts): blank file message [hint: file-level import/transform/setup error]",
+  );
+
+  const emptyAssertions = await runFileCase({
+    name: `$CWD/${testFile}`,
+    status: "failed",
+    message: "",
+    assertionResults: [],
+  });
+  expect(emptyAssertions.ok).toBe(false);
+  expect(emptyAssertions.reason).toBe(
+    "G9: base setup/import failure or unknown test file (test/diag.test.ts): status=failed, no assertionResults [hint: test file produced no completed assertions]",
+  );
+
+  const emptyStatus = await runFileCase({
+    name: `$CWD/${testFile}`,
+    status: "",
+    message: "",
+    assertionResults: [],
+  });
+  expect(emptyStatus.ok).toBe(false);
+  expect(emptyStatus.reason).toBe(
+    "G9: base setup/import failure or unknown test file (test/diag.test.ts): status=<empty>, no assertionResults [hint: test file produced no completed assertions]",
+  );
+
+  const nonStringFileStatus = await runFileCase({
+    name: `$CWD/${testFile}`,
+    status: 99,
+    message: "",
+    assertionResults: [],
+  });
+  expect(nonStringFileStatus.ok).toBe(false);
+  expect(nonStringFileStatus.reason).toBe(
+    "G9: base setup/import failure or unknown test file (test/diag.test.ts): status=unknown, no assertionResults [hint: test file produced no completed assertions]",
+  );
+
+  const unknownFile = await runFileCase({
+    name: "$CWD/test/other.test.ts",
+    status: "failed",
+    message: "",
+    assertionResults: [
+      {
+        ancestorTitles: [],
+        title: "t",
+        fullName: "t",
+        status: "failed",
+        failureMessages: ["AssertionError: x"],
+      },
+    ],
+  });
+  expect(unknownFile.ok).toBe(false);
+  expect(unknownFile.reason).toBe(
+    "G9: base setup/import failure or unknown test file (test/other.test.ts): unexpected test file [hint: reported test file is not in changed tests]",
+  );
+});
+
+test("runBehaviorReplay and runRefactorReplay isolate snapshot node_modules per entry so .vite writes never leak to repo", async () => {
+  const storeRoot = mkdtempSync(join(tmpdir(), "superman-g9-nm-store-"));
+  directories.push(storeRoot);
+  const sourceNm = join(storeRoot, "node_modules");
+  mkdirSync(join(sourceNm, ".pnpm", "demo-pkg@1.0.0", "node_modules", "demo-pkg"), { recursive: true });
+  mkdirSync(join(sourceNm, "@scope", "pkg"), { recursive: true });
+  mkdirSync(join(sourceNm, ".bin"), { recursive: true });
+  mkdirSync(join(sourceNm, ".vitest-cache"), { recursive: true });
+  writeFileSync(join(sourceNm, ".pnpm", "demo-pkg@1.0.0", "node_modules", "demo-pkg", "index.js"), "export {};\n");
+  writeFileSync(join(sourceNm, ".modules.yaml"), "layoutVersion: 5\n");
+  writeFileSync(join(sourceNm, ".vitest-cache", "old.json"), "{}\n");
+  symlinkSync(join(".pnpm", "demo-pkg@1.0.0", "node_modules", "demo-pkg"), join(sourceNm, "demo-pkg"));
+  symlinkSync(join(".pnpm", "missing@1.0.0", "node_modules", "missing"), join(sourceNm, "broken-pkg"));
+  symlinkSync(join("..", ".pnpm", "missing@1.0.0", "cli.js"), join(sourceNm, ".bin", "broken-cli"));
+
+  const repo = initRepo("superman-g9-nm-iso-");
+  directories.push(repo);
+  mkdirSync(join(repo, "src"), { recursive: true });
+  mkdirSync(join(repo, "test"), { recursive: true });
+  symlinkSync(sourceNm, join(repo, "node_modules"), "dir");
+
+  writeFileSync(join(repo, "src", "val.ts"), "export const val = 1;\n");
+  git(repo, "add", "src/val.ts");
+  git(repo, "commit", "-qm", "base");
+  const baseSha = git(repo, "rev-parse", "HEAD");
+
+  writeFileSync(join(repo, "src", "val.ts"), "export const val = 2;\n");
+  writeFileSync(join(repo, "test", "val.test.ts"), "export const t = true;\n");
+  git(repo, "add", "src/val.ts", "test/val.test.ts");
+  git(repo, "commit", "-qm", "candidate");
+  const candidateSha = git(repo, "rev-parse", "HEAD");
+
+  const realSourceNm = realpathSync(sourceNm);
+  const checkIsolationLines = [
+    'import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";',
+    'import { join } from "node:path";',
+    "const cwd = process.cwd();",
+    'const snapNm = join(cwd, "node_modules");',
+    `const sourceNm = ${JSON.stringify(realSourceNm)};`,
+    'if (!lstatSync(snapNm).isDirectory() || lstatSync(snapNm).isSymbolicLink()) { console.error("node_modules is not an isolated directory"); process.exit(2); }',
+    'if (readlinkSync(join(snapNm, "demo-pkg")) !== realpathSync(join(sourceNm, "demo-pkg"))) { console.error("demo-pkg mismatch"); process.exit(2); }',
+    'if (readlinkSync(join(snapNm, "@scope")) !== realpathSync(join(sourceNm, "@scope"))) { console.error("@scope mismatch"); process.exit(2); }',
+    'if (readlinkSync(join(snapNm, ".pnpm")) !== realpathSync(join(sourceNm, ".pnpm"))) { console.error(".pnpm mismatch"); process.exit(2); }',
+    'if (readdirSync(snapNm).includes("broken-pkg") || existsSync(join(snapNm, ".modules.yaml")) || existsSync(join(snapNm, ".vitest-cache"))) { console.error("leaked hidden or dangling entry"); process.exit(2); }',
+    'const snapBin = join(snapNm, ".bin");',
+    'if (!lstatSync(snapBin).isDirectory() || lstatSync(snapBin).isSymbolicLink() || readdirSync(snapBin).includes("broken-cli")) { console.error(".bin isolation failed"); process.exit(2); }',
+    'mkdirSync(join(snapNm, ".vite"), { recursive: true });',
+    'writeFileSync(join(snapNm, ".vite", "cache.json"), "{}");',
+  ];
+
+  const fakeVitest = [
+    "#!/usr/bin/env node",
+    ...checkIsolationLines,
+    "const args = process.argv.slice(2);",
+    'const out = args[args.indexOf("--outputFile") + 1];',
+    "const comp = process.env.SUPERMAN_REPLAY_COMPLETION;",
+    'const isCandidate = readFileSync(join(cwd, "src", "val.ts"), "utf8").includes("= 2");',
+    'const testPath = join(cwd, "test", "val.test.ts");',
+    'const status = isCandidate ? "passed" : "failed";',
+    "writeFileSync(out, JSON.stringify({",
+    "  numTotalTestSuites: 1, numPassedTestSuites: isCandidate ? 1 : 0, numFailedTestSuites: isCandidate ? 0 : 1, numPendingTestSuites: 0,",
+    "  numTotalTests: 1, numPassedTests: isCandidate ? 1 : 0, numFailedTests: isCandidate ? 0 : 1, numPendingTests: 0, numTodoTests: 0,",
+    '  snapshot: {}, startTime: 1, success: isCandidate, testResults: [{ name: testPath, status, message: "", assertionResults: [{ ancestorTitles: [], title: "val", fullName: "val", status, failureMessages: isCandidate ? [] : ["AssertionError: expected 1 to be 2"] }] }],',
+    "}));",
+    'writeFileSync(comp, JSON.stringify({ schema: 1, modules: 1, tests: [{ file: testPath, fullName: "val", status }], suiteErrors: 0, unhandledErrors: 0, hookFailures: 0, unfinishedHooks: 0, reason: isCandidate ? "passed" : "failed" }));',
+    'process.stdout.write("JSON report written to " + out + "\\n");',
+    "process.exit(isCandidate ? 0 : 1);",
+    "",
+  ].join("\n");
+  writeFileSync(join(sourceNm, ".bin", "vitest"), fakeVitest, { mode: 0o755 });
+
+  const fakeRefactorRunner = ["#!/usr/bin/env node", ...checkIsolationLines, "process.exit(0);", ""].join("\n");
+  writeFileSync(join(sourceNm, ".bin", "check-iso"), fakeRefactorRunner, { mode: 0o755 });
+
+  const beh = await runBehaviorReplay({
+    cwd: repo,
+    baseSha,
+    candidateSha,
+    config: makeConfig({ test: ["vitest", "run"] }),
+    changedFiles: ["src/val.ts", "test/val.test.ts"],
+    host: nodeHost(),
+  });
+  expect(beh.ok, beh.reason).toBe(true);
+  expect(existsSync(join(sourceNm, ".vite"))).toBe(false);
+  expect(readlinkSync(join(sourceNm, "demo-pkg"))).toBe(join(".pnpm", "demo-pkg@1.0.0", "node_modules", "demo-pkg"));
+
+  const ref = await runRefactorReplay({
+    cwd: repo,
+    baseSha,
+    candidateSha,
+    config: makeConfig({ test: ["check-iso"] }),
+    host: nodeHost(),
+  });
+  expect(ref.ok, ref.reason).toBe(true);
+  expect(existsSync(join(sourceNm, ".vite"))).toBe(false);
 });
