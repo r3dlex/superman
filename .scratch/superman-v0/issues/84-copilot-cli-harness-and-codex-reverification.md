@@ -10,7 +10,7 @@
 
 **Kind:** behavior
 
-**Protected-path follow-up:** `spec/superman-v0-copilot-catalog` — after implementation/fixtures, adopt `.github/plugin/marketplace.json` and any protected catalog registration, record the verified Copilot CLI surface/evidence and update §12.1's Codex root-manifest precedence verified facts and VERIFY items. The follow-up also records the fourth-Harness results without claiming unverified Copilot surfaces.
+**Protected-path follow-up:** `spec/superman-v0-copilot-catalog` — after implementation/fixtures, protect/register/verify the committed `.github/plugin/marketplace.json` and any protected catalog registration in policy/fixtures, record the verified Copilot CLI surface/evidence and update §12.1's Codex root-manifest precedence verified facts and VERIFY items. The follow-up also records the fourth-Harness results without claiming unverified Copilot surfaces.
 
 - [ ] `.github/plugin/marketplace.json` identifies the `superman` marketplace and `superman` plugin with the canonical source, and installation through the installed GitHub Copilot CLI resolves the plugin and exposes `adr-rule` and `ship` from the root `skills/` tree with the canonical release version; invalid/mismatched catalog metadata fails validation.
 - [ ] `superman skills sync --harness copilot` is implemented with the existing sync/skills behavior, preserves byte-stable/refusal semantics and uses the checked copy fallback only when the Harness cannot pin the plugin; Claude remains the default and existing harnesses keep their behavior.

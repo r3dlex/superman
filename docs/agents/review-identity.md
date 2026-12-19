@@ -31,8 +31,9 @@ spec §9.3, operator decisions 2026-12-09, 2026-12-14 and 2026-12-16).
 - **Its acts:** as the review identity an agent reads `r3dlex/superman`, takes
   the review actions §9.3 listed on 2026-12-09 (approve, request changes,
   comment and re-request review), and, under the 2026-12-14 amendment, merges
-  with the printed command. Every other act on the forge is the agent
-  identity's or André's: pushing branches and opening PRs stay the agent
+  with the printed command. Every other act by an agent on the forge is the agent
+  identity's or André's, except the reviewed release workflow's §12.2
+  tag/release/npm publication: pushing branches and opening PRs stay the agent
   identity's.
 - **It never** resolves a review thread, updates a PR's branch, merges with
   `--admin`, creates, moves or deletes tags, publishes release artifacts, or
