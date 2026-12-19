@@ -1205,6 +1205,17 @@ test("the latest review decides by time, whatever order GitHub lists the reviews
   expect(result.code).toBe(0);
 });
 
+test("an approver's comment after their approval does not withdraw it", async () => {
+  const forge = passingForge();
+  forge.reviews = [
+    ...forge.reviews,
+    { id: 10, user: { login: APPROVER }, state: "COMMENTED", commit_id: H, submitted_at: "2026-12-04T12:00:00Z" },
+  ];
+  const result = await mergeReady(forge);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
 test("a review by a deleted account is no approver's review", async () => {
   const forge = passingForge();
   forge.reviews = [

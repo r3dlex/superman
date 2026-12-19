@@ -71,6 +71,11 @@ describe("matchesAny", () => {
     expect(matchesAny([".archgate/**", "CODEOWNERS"], "codeowners", { caseInsensitive: true })).toBe(true);
     expect(matchesAny([".archgate/**"], ".ARCHGATE/a.ts")).toBe(false);
   });
+
+  test("a decomposed pattern matches its path in either Unicode form", () => {
+    expect(matchesAny(["cafe\u0301/**"], "caf\u00e9/rule.ts")).toBe(true);
+    expect(matchesAny(["cafe\u0301/**"], "cafe\u0301/rule.ts")).toBe(true);
+  });
 });
 
 describe("branchMatches", () => {
@@ -139,5 +144,11 @@ describe("compileTicketBranch and parseTicketBranch", () => {
 
     const reversed = { pattern: /^work\/(\d+)-([A-Za-z0-9._-]+)$/u, slugGroup: 2, nnGroup: 1 };
     expect(parseTicketBranch(reversed, "work/03-demo")).toEqual({ slug: "demo", number: 3 });
+  });
+
+  test("a parenthesis in a ticket template is literal, so the placeholders keep their group numbers", () => {
+    const compiled = compileTicketBranch("fix(x)/{slug}-{nn}");
+    expect(compiled).toEqual({ pattern: /^fix\(x\)\/([A-Za-z0-9._-]+)-(\d+)$/u, slugGroup: 1, nnGroup: 2 });
+    expect(compiled && parseTicketBranch(compiled, "fix(x)/demo-03")).toEqual({ slug: "demo", number: 3 });
   });
 });

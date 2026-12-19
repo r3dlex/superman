@@ -24,6 +24,7 @@ import {
   treeMode,
 } from "../src/git.ts";
 import { type Call, nodeHost, type Reply, responderHost } from "./support/execHost.ts";
+import { git, initRepo } from "./support/git.ts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -131,6 +132,19 @@ describe("git facts", () => {
     expect(await stagedEntries("x", host)).toEqual([
       { status: "M", path: "line\nbreak.ts" },
       { status: "A", path: "with space.ts" },
+    ]);
+  });
+
+  test("stagedEntries reports a staged rename as a delete of the old path and an add of the new one", async () => {
+    const cwd = initRepo("superman-git-rename-");
+    directories.push(cwd);
+    writeFileSync(join(cwd, "old.ts"), "export const kept = 1;\n");
+    git(cwd, "add", "old.ts");
+    git(cwd, "commit", "-q", "-m", "base");
+    git(cwd, "mv", "old.ts", "new.ts");
+    expect(await stagedEntries(cwd, nodeHost())).toEqual([
+      { status: "A", path: "new.ts" },
+      { status: "D", path: "old.ts" },
     ]);
   });
 

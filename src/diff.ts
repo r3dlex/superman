@@ -1,8 +1,3 @@
-/**
- * A small unified diff for `init`'s refuse/diff path. It does not need to be
- * a minimal edit script: one hunk around the common prefix and suffix shows
- * the caller exactly which bytes a `--force` would replace.
- */
 export function unifiedDiff(file: string, before: string, after: string): string {
   if (before === after) return "";
   const left = before.split("\n");

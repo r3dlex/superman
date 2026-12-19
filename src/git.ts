@@ -1,9 +1,3 @@
-/**
- * Read-only Git facts the gate needs. Every call goes through the product's
- * one spawn seam, `src/exec.ts`, with an explicit cwd and an argv array. A
- * failure is returned as a fact, not thrown, so the gate can turn it into a
- * tool error or a fail-closed result at its own seam.
- */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { type ExecHost, exec } from "./exec.ts";
@@ -50,10 +44,6 @@ export async function headSha(cwd: string, target?: GitTarget): Promise<string |
   return fact.ok ? fact.stdout.trim() : undefined;
 }
 
-/**
- * The other parents a merge commit will record. `MERGE_HEAD` holds one line
- * per merged commit; an absent file is not a merge.
- */
 export async function mergeParents(cwd: string, target?: GitTarget): Promise<string[]> {
   const fact = await git(cwd, ["rev-parse", "--git-path", "MERGE_HEAD"], target);
   if (!fact.ok) return [];
@@ -64,12 +54,6 @@ export async function mergeParents(cwd: string, target?: GitTarget): Promise<str
   }
 }
 
-/**
- * `git diff --cached --name-status -z --no-renames` is the one staged-scope
- * source. `-z` keeps spaces, quotes and newlines in a filename inside one
- * argv-safe record; `--no-renames` keeps a rename visible as its delete and
- * add so a check never silently checks a path that is not in the index.
- */
 export async function stagedEntries(cwd: string, target?: GitTarget): Promise<StagedEntry[] | undefined> {
   const fact = await git(cwd, ["diff", "--cached", "--name-status", "-z", "--no-renames"], target);
   if (!fact.ok) return undefined;
@@ -200,11 +184,6 @@ export async function setLocalConfig(cwd: string, key: string, value: string, ta
   return fact.ok;
 }
 
-/**
- * A linked worktree's git dir differs from the common dir. Both paths are
- * asked for in absolute form: Git otherwise prints one absolute and one
- * relative from a subdirectory, and they never compare equal.
- */
 export async function isLinkedWorktree(cwd: string, target?: GitTarget): Promise<boolean> {
   const dirs = await git(cwd, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], target);
   if (!dirs.ok) return false;

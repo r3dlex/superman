@@ -2,13 +2,6 @@ import { escapeRegex } from "./remote.ts";
 
 export type MatchOptions = { caseInsensitive?: boolean };
 
-/**
- * The path-glob subset the config's `paths.protected` and `paths.tests`
- * declarations use. A pattern without `/` matches a basename at any depth;
- * a pattern with `/` matches the whole repository-relative path. `**` spans
- * segments (including newlines), `*` stays inside one segment and `?` matches
- * one character. Both pattern and path are NFC-normalized.
- */
 function matchesGlob(pattern: string, path: string, options?: MatchOptions): boolean {
   const normalizedPattern = pattern.normalize("NFC");
   const normalized = path.normalize("NFC").replaceAll("\\", "/").replace(/^\.\//u, "");
@@ -49,10 +42,6 @@ function toRegExp(pattern: string): string {
   return result;
 }
 
-/**
- * A configured branch template such as `ticket/{slug}-{nn}` becomes the
- * pattern it describes. Only the documented placeholders are special.
- */
 export function branchTemplate(template: string): RegExp {
   const escaped = escapeRegex(template);
   const pattern = escaped.replaceAll("\\{slug\\}", "([A-Za-z0-9._-]+)").replaceAll("\\{nn\\}", "(\\d+)");
@@ -70,9 +59,6 @@ export type TicketBranchTemplate = {
 };
 
 export function compileTicketBranch(rawTemplate: string): TicketBranchTemplate | undefined {
-  // branchTemplate() turns each {slug} and {nn} into a capture group in
-  // left-to-right order and escapes all other parentheses; require each
-  // placeholder exactly once so group indices are unambiguous.
   const placeholders = [...rawTemplate.matchAll(/\{(slug|nn)\}/gu)].map((match) => match[1]);
   const slugGroup = placeholders.indexOf("slug") + 1;
   const nnGroup = placeholders.indexOf("nn") + 1;
