@@ -645,6 +645,16 @@ async function runCandidateSuites(
   return { suites: recorded };
 }
 
+function childFailure(
+  label: string,
+  result: { status: number | null; signal: string | null; error?: { code?: string } },
+): Error {
+  const code = (Object(result.error) as { code?: string }).code;
+  return new Error(
+    `${label} (status=${String(result.status)}, signal=${String(result.signal)}, error.code=${String(code)})`,
+  );
+}
+
 async function main() {
   const { requestedMode, onlyInventory } = parseArgs(Deno.args);
   const fallbackReason =
@@ -1044,7 +1054,8 @@ async function main() {
         },
       );
       writeStreams(emitted);
-      if (emitted.error || emitted.signal || emitted.status !== 0) throw new Error("Coverage Deno emit failed");
+      if (emitted.error || emitted.signal || emitted.status !== 0)
+        throw childFailure("Coverage Deno emit failed", emitted);
       const denoTestResult = await runOwned(
         "node",
         ["--test", `--test-concurrency=${testConcurrency}`, "--test-reporter=tap", ...denoTests],
@@ -1059,7 +1070,7 @@ async function main() {
       );
       writeStreams(denoTestResult);
       if (denoTestResult.error || denoTestResult.signal || denoTestResult.status !== 0)
-        throw new Error("Coverage process tests failed");
+        throw childFailure("Coverage process tests failed", denoTestResult);
       assertClean();
     }
 
@@ -1082,7 +1093,7 @@ async function main() {
         );
         writeStreams(nodeTestResult);
         if (nodeTestResult.error || nodeTestResult.signal || nodeTestResult.status !== 0)
-          throw new Error("Coverage Node process tests failed");
+          throw childFailure("Coverage Node process tests failed", nodeTestResult);
       }
       if (runCandidate && candidateScope) {
         candidateMeasurement = await runCandidateSuites(root, candidateScope.suites, workDir, nodeChildEnv);
@@ -1111,7 +1122,7 @@ async function main() {
       );
       writeStreams(vitestResult);
       if (vitestResult.error || vitestResult.signal || vitestResult.status !== 0)
-        throw new Error("Coverage Vitest tests failed");
+        throw childFailure("Coverage Vitest tests failed", vitestResult);
       assertClean();
       const vitestStat = lstatSync(vitestOut, { throwIfNoEntry: false });
       if (!vitestStat?.isFile() || vitestStat.isSymbolicLink() || vitestStat.nlink !== 1)
@@ -1157,7 +1168,7 @@ async function main() {
       );
       writeStreams(converted);
       if (converted.error || converted.signal || converted.status !== 0)
-        throw new Error("Coverage conversion host failed");
+        throw childFailure("Coverage conversion host failed", converted);
       assertClean();
     }
   } finally {
