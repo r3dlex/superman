@@ -68,8 +68,7 @@ const LOCK_TOOLCHAIN_PATTERNS: readonly string[] = [
   "global.json",
 ];
 
-/** Root build, workspace, and compiler configuration inputs (spec §5.7). */
-const ROOT_BUILD_PATTERNS: readonly string[] = [
+const BUILD_CONFIG_PATTERNS: readonly string[] = [
   "tsconfig.json",
   "**/tsconfig*.json",
   "jsconfig.json",
@@ -89,15 +88,21 @@ const ROOT_BUILD_PATTERNS: readonly string[] = [
   "pytest.toml",
   ".pytest.toml",
   "tox.ini",
-  "Directory.Build.props",
-  "Directory.Build.targets",
   "Directory.Packages.props",
   "*.sln",
   "*.slnx",
+  "*.slnf",
+  "NuGet.config",
   "cabal.project*",
   "stack.yaml",
   "hie.yaml",
 ];
+
+export const DIRECTORY_BUILD_FILES: readonly string[] = ["Directory.Build.props", "Directory.Build.targets"];
+
+export function isRootPath(path: string): boolean {
+  return !path.includes("/");
+}
 
 /** Provider configuration files that alter the whole workspace graph (spec §5.7). */
 const PROVIDER_CONFIG_PATTERNS: readonly string[] = [".moon/**", "nx.json", "turbo.json", "turbo.jsonc"];
@@ -211,8 +216,11 @@ export function classifyForceFullPath(rawPath: string, config: SupermanConfig): 
   if (matchesAny(LOCK_TOOLCHAIN_PATTERNS, path, { caseInsensitive: true })) {
     return { group: "lock-toolchain", file: path, reason: `lockfile or toolchain pin changed: ${path}` };
   }
-  if (matchesAny(ROOT_BUILD_PATTERNS, path, { caseInsensitive: true })) {
-    return { group: "root-build", file: path, reason: `root build or compiler config changed: ${path}` };
+  if (
+    matchesAny(BUILD_CONFIG_PATTERNS, path, { caseInsensitive: true }) ||
+    (isRootPath(path) && matchesAny(DIRECTORY_BUILD_FILES, path, { caseInsensitive: true }))
+  ) {
+    return { group: "root-build", file: path, reason: `build or compiler config changed: ${path}` };
   }
   if (matchesAny(PROVIDER_CONFIG_PATTERNS, path, { caseInsensitive: true })) {
     return { group: "provider-global", file: path, reason: `provider workspace config changed: ${path}` };

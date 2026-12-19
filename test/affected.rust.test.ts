@@ -821,7 +821,7 @@ describe("rust provider: complete-crate typecheck from the same package graph (A
         { files: [...WORKSPACE_FILES, config] },
       );
 
-      const reason = `root build or compiler config changed: ${config}`;
+      const reason = `build or compiler config changed: ${config}`;
       expect(model.mode).toBe("full");
       expect(model.forceFull).toEqual({
         group: "root-build",
